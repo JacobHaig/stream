@@ -1,0 +1,133 @@
+package dataflow
+
+import (
+	"context"
+	"fmt"
+	"iter"
+
+	"github.com/uhstray-io/stream/zset"
+)
+
+// Source is the erased form of a stream.Source[T]. The engine plans and
+// reads every epoch through it. All Source nodes have Kind() == KindSource.
+//
+// Offsets are the bytes of a stream.Offset: opaque, source-defined positions
+// that the engine stores in its offset log. A nil offset is the beginning.
+type Source interface {
+	Node
+	// Name is stable across runs; it keys the source's offsets in
+	// checkpoints. Names are unique inside one graph.
+	Name() string
+	// Latest returns an offset that covers the data available now after
+	// from, within the source's own batch limits. It returns from when there
+	// is nothing new.
+	Latest(ctx context.Context, from []byte) ([]byte, error)
+	// Read returns exactly the changes in (from, to] as a zset.Batch[T]
+	// boxed in `any`. Pass the result unchanged to Graph.Exec. Read is
+	// deterministic: the engine replays a range after a crash.
+	Read(ctx context.Context, from, to []byte) (any, error)
+	// Origin returns the typed source behind the node: the stream.Source[T]
+	// value given to Pipeline.Read, or nil if unknown. Type-assert it against
+	// optional interfaces, for example interface{ TableLocation() string } to
+	// find a source that reads another pipeline's table.
+	Origin() any
+}
+
+// TableKind is the kind of a stored table.
+type TableKind int
+
+// The table kinds.
+const (
+	// StreamingTable stores an append-only stream: every delta has only
+	// positive weights.
+	StreamingTable TableKind = iota + 1
+	// MaterializedView stores a query result kept up to date incrementally.
+	// Its deltas can contain retractions.
+	MaterializedView
+	// AutoCDC is an SCD type 1 table: one current row per key.
+	AutoCDC
+	// AutoCDCHistory is an SCD type 2 table: every version of every key.
+	AutoCDCHistory
+)
+
+// String returns "streaming_table", "materialized_view", "auto_cdc" or
+// "auto_cdc_history".
+func (k TableKind) String() string {
+	switch k {
+	case StreamingTable:
+		return "streaming_table"
+	case MaterializedView:
+		return "materialized_view"
+	case AutoCDC:
+		return "auto_cdc"
+	case AutoCDCHistory:
+		return "auto_cdc_history"
+	}
+	return fmt.Sprintf("TableKind(%d)", int(k))
+}
+
+// AppendOnly reports whether every delta of a table of this kind has only
+// positive weights.
+func (k TableKind) AppendOnly() bool { return k == StreamingTable }
+
+// Table is the erased form of a stored table. All Table nodes have
+// Kind() == KindTable. The table's delta for an epoch is the node's output in
+// the Result of Graph.Exec.
+//
+// The engine writes the delta to the table format at Location(), and then
+// commits it to each extra sink in Sinks().
+type Table interface {
+	Node
+	// Name is the table name, unique inside the pipeline.
+	Name() string
+	// TableKind tells how the table is maintained.
+	TableKind() TableKind
+	// Location is where the table is stored: the Location(url) option of
+	// the table if it was given, otherwise the pipeline's Storage(url) joined
+	// with the table name. It is "" when neither was given.
+	Location() string
+	// Changes yields each row of delta (the table's output for an epoch)
+	// boxed in `any`, with its weight. Rows are the user's row type (or
+	// stream.Versioned[T] for AutoCDCHistory); encode them with
+	// encoding/json. A nil delta yields nothing.
+	Changes(delta any) iter.Seq2[any, int64]
+	// Sinks returns the extra targets added with stream.ExportTo, in the
+	// order they were given.
+	Sinks() []Sink
+	// Expectations returns the counts of the most recent Step, one entry per
+	// expectation, in the order they were declared. Empty when the table has
+	// no expectations.
+	Expectations() []ExpectationResult
+}
+
+// Sink is the erased form of a stream.Sink[T].
+type Sink interface {
+	// Name identifies the sink in logs.
+	Name() string
+	// Commit stores delta (the table's output for epoch, a zset.Batch[T]
+	// boxed in `any`) atomically. It must be idempotent: committing an epoch
+	// that is already committed is a no-op.
+	Commit(ctx context.Context, epoch uint64, delta any) error
+}
+
+// TypedSink has the same method set as stream.Sink[T]; any stream.Sink[T]
+// satisfies it.
+type TypedSink[T any] interface {
+	Name() string
+	Commit(ctx context.Context, epoch uint64, delta zset.Batch[T]) error
+}
+
+// EraseSink returns the erased form of a typed sink.
+func EraseSink[T any](s TypedSink[T]) Sink { return erasedSink[T]{s} }
+
+type erasedSink[T any] struct{ s TypedSink[T] }
+
+func (e erasedSink[T]) Name() string { return e.s.Name() }
+
+func (e erasedSink[T]) Commit(ctx context.Context, epoch uint64, delta any) error {
+	b, err := batchOf[T](delta)
+	if err != nil {
+		return fmt.Errorf("sink %s: %w", e.s.Name(), err)
+	}
+	return e.s.Commit(ctx, epoch, b)
+}

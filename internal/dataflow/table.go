@@ -1,0 +1,295 @@
+package dataflow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"iter"
+
+	"github.com/uhstray-io/stream/zset"
+)
+
+// Policy is what a table does with a row that fails an expectation.
+type Policy int
+
+// The expectation policies.
+const (
+	// Warn keeps the row and counts it as failed.
+	Warn Policy = iota + 1
+	// Drop removes the row and counts it as failed.
+	Drop
+	// Fail stops the epoch with an *ExpectationError.
+	Fail
+)
+
+// String returns "warn", "drop" or "fail".
+func (p Policy) String() string {
+	switch p {
+	case Warn:
+		return "warn"
+	case Drop:
+		return "drop"
+	case Fail:
+		return "fail"
+	}
+	return fmt.Sprintf("Policy(%d)", int(p))
+}
+
+// Expectation is a named rule that the rows entering a table must follow.
+type Expectation[T any] struct {
+	Name   string
+	Check  func(T) bool
+	Policy Policy
+}
+
+// ExpectationResult counts the rows that passed and failed one expectation
+// during one epoch. Rows are counted by weight, and only added rows
+// (positive weights) are counted: a retraction of a row is not a new record.
+// Drop applies to retractions too, so that a dropped row is never retracted.
+type ExpectationResult struct {
+	Name   string
+	Policy Policy
+	Passed int64
+	Failed int64
+}
+
+// ExpectationError is returned (wrapped) by Step when a row fails an
+// expectation whose policy is Fail.
+type ExpectationError struct {
+	Table       string // table name
+	Expectation string // expectation name
+	Failed      int64  // number of failing rows in the epoch
+	Row         any    // the first failing row
+}
+
+// Error implements error.
+func (e *ExpectationError) Error() string {
+	return fmt.Sprintf("table %s: expectation %s failed for %d row(s), first: %+v", e.Table, e.Expectation, e.Failed, e.Row)
+}
+
+// ErrNotAppendOnly is returned (wrapped) by Step when a table whose input
+// must be append-only (a streaming table or an AUTO CDC table) receives a
+// change with a negative weight.
+var ErrNotAppendOnly = errors.New("retraction in an append-only input")
+
+// TableConfig holds the settings shared by all table nodes.
+type TableConfig struct {
+	Name     string // unique inside the pipeline
+	Location string // resolved storage location, may be ""
+	Sinks    []Sink // extra targets
+}
+
+// Stage is the per-table transformation between the input (after
+// expectations) and the stored delta: identity for streaming tables and
+// materialized views, AUTO CDC state for the CDC tables. Its methods are
+// unexported; build one with SCD1Stage, SCD2Stage or Project.
+type Stage[I, O any] interface {
+	step(zset.Batch[I]) (zset.Batch[O], error)
+	stateful() bool
+	snapshot(io.Writer) error
+	restore(io.Reader) error
+}
+
+// TableNode is the node of a stored table. It applies the expectations to its
+// input, checks the append-only rule, runs its stage (identity or AUTO CDC),
+// and outputs the table's delta. It implements Table.
+type TableNode[I, O comparable] struct {
+	nodeBase
+	cfg        TableConfig
+	kind       TableKind
+	expects    []Expectation[I]
+	appendOnly bool
+	stage      Stage[I, O]
+	last       []ExpectationResult
+}
+
+func newTable[I, O comparable](kind TableKind, cfg TableConfig, input NodeID, expects []Expectation[I], st Stage[I, O]) *TableNode[I, O] {
+	return &TableNode[I, O]{
+		nodeBase:   newBase("table "+cfg.Name, input),
+		cfg:        cfg,
+		kind:       kind,
+		expects:    expects,
+		appendOnly: kind != MaterializedView,
+		stage:      st,
+	}
+}
+
+// NewStreamingTable returns a streaming table node. Its input must be
+// append-only; a negative weight fails the epoch with ErrNotAppendOnly.
+func NewStreamingTable[T comparable](cfg TableConfig, input NodeID, expects []Expectation[T]) *TableNode[T, T] {
+	return newTable(StreamingTable, cfg, input, expects, identity[T]{})
+}
+
+// NewMaterializedView returns a materialized view node. Its delta is
+// consolidated.
+func NewMaterializedView[T comparable](cfg TableConfig, input NodeID, expects []Expectation[T]) *TableNode[T, T] {
+	return newTable(MaterializedView, cfg, input, expects, identity[T]{consolidate: true})
+}
+
+// Kind returns KindTable.
+func (n *TableNode[I, O]) Kind() Kind { return KindTable }
+
+// Name implements Table.
+func (n *TableNode[I, O]) Name() string { return n.cfg.Name }
+
+// TableKind implements Table.
+func (n *TableNode[I, O]) TableKind() TableKind { return n.kind }
+
+// Location implements Table.
+func (n *TableNode[I, O]) Location() string { return n.cfg.Location }
+
+// Sinks implements Table.
+func (n *TableNode[I, O]) Sinks() []Sink { return n.cfg.Sinks }
+
+// Expectations implements Table.
+func (n *TableNode[I, O]) Expectations() []ExpectationResult { return n.last }
+
+// Changes implements Table. It panics if delta is not a zset.Batch[O].
+func (n *TableNode[I, O]) Changes(delta any) iter.Seq2[any, int64] {
+	b, err := batchOf[O](delta)
+	if err != nil {
+		panic(fmt.Sprintf("table %s: %v", n.cfg.Name, err))
+	}
+	return func(yield func(any, int64) bool) {
+		for _, c := range b {
+			if !yield(c.Row, c.Weight) {
+				return
+			}
+		}
+	}
+}
+
+// Stateful implements Node.
+func (n *TableNode[I, O]) Stateful() bool { return n.stage.stateful() }
+
+// Snapshot implements Node.
+func (n *TableNode[I, O]) Snapshot(w io.Writer) error { return n.stage.snapshot(w) }
+
+// Restore implements Node.
+func (n *TableNode[I, O]) Restore(r io.Reader) error { return n.stage.restore(r) }
+
+// Step implements Node.
+func (n *TableNode[I, O]) Step(_ context.Context, inputs []any) (any, error) {
+	in, err := batchOf[I](inputs[0])
+	if err != nil {
+		return nil, err
+	}
+	in, err = n.expect(in)
+	if err != nil {
+		return nil, err
+	}
+	if n.appendOnly {
+		for _, c := range in {
+			if c.Weight < 0 {
+				return nil, fmt.Errorf("%w: %s %s got weight %d for row %+v", ErrNotAppendOnly, n.kind, n.cfg.Name, c.Weight, c.Row)
+			}
+		}
+	}
+	return n.stage.step(in)
+}
+
+// expect applies the expectations to in and records their counts.
+func (n *TableNode[I, O]) expect(in zset.Batch[I]) (zset.Batch[I], error) {
+	if len(n.expects) == 0 {
+		return in, nil
+	}
+	res := make([]ExpectationResult, len(n.expects))
+	for j, e := range n.expects {
+		res[j] = ExpectationResult{Name: e.Name, Policy: e.Policy}
+	}
+	n.last = res
+	var out zset.Batch[I]
+	dropped := false
+	failed := -1 // index of the first Fail expectation that failed
+	var failedRow any
+	for i, c := range in {
+		keep := true
+		for j, e := range n.expects {
+			ok := e.Check(c.Row)
+			if c.Weight > 0 {
+				if ok {
+					res[j].Passed += c.Weight
+				} else {
+					res[j].Failed += c.Weight
+				}
+			}
+			if ok {
+				continue
+			}
+			switch e.Policy {
+			case Drop:
+				keep = false
+			case Fail:
+				if c.Weight > 0 && failed < 0 {
+					failed, failedRow = j, c.Row
+				}
+			}
+		}
+		switch {
+		case !keep && !dropped:
+			dropped = true
+			out = append(make(zset.Batch[I], 0, len(in)), in[:i]...)
+		case keep && dropped:
+			out = append(out, c)
+		}
+	}
+	if failed >= 0 {
+		return nil, &ExpectationError{Table: n.cfg.Name, Expectation: n.expects[failed].Name, Failed: res[failed].Failed, Row: failedRow}
+	}
+	if !dropped {
+		return in, nil
+	}
+	return out, nil
+}
+
+// NewCDCTable returns an AUTO CDC table node. kind must be AutoCDC or
+// AutoCDCHistory; st is built from SCD1Stage or SCD2Stage, optionally
+// wrapped by Project. Its input must be append-only.
+func NewCDCTable[I, O comparable](kind TableKind, cfg TableConfig, input NodeID, expects []Expectation[I], st Stage[I, O]) *TableNode[I, O] {
+	if kind != AutoCDC && kind != AutoCDCHistory {
+		panic(fmt.Sprintf("dataflow: NewCDCTable with kind %s", kind))
+	}
+	return newTable(kind, cfg, input, expects, st)
+}
+
+// Project returns a stage that runs st and then applies f to every output
+// row. A projection is linear, so applying it to the deltas gives the
+// projection of the table; changes whose projections cancel are dropped.
+// The state stays in st.
+func Project[I, M any, O comparable](st Stage[I, M], f func(M) O) Stage[I, O] {
+	return projectStage[I, M, O]{inner: st, f: f}
+}
+
+type projectStage[I, M any, O comparable] struct {
+	inner Stage[I, M]
+	f     func(M) O
+}
+
+func (s projectStage[I, M, O]) step(b zset.Batch[I]) (zset.Batch[O], error) {
+	m, err := s.inner.step(b)
+	if err != nil || len(m) == 0 {
+		return nil, err
+	}
+	out := make(zset.Batch[O], len(m))
+	for i, c := range m {
+		out[i] = zset.Change[O]{Row: s.f(c.Row), Weight: c.Weight}
+	}
+	return zset.Consolidate(out), nil
+}
+func (s projectStage[I, M, O]) stateful() bool             { return s.inner.stateful() }
+func (s projectStage[I, M, O]) snapshot(w io.Writer) error { return s.inner.snapshot(w) }
+func (s projectStage[I, M, O]) restore(r io.Reader) error  { return s.inner.restore(r) }
+
+// identity is the stage of streaming tables and materialized views.
+type identity[T comparable] struct{ consolidate bool }
+
+func (s identity[T]) step(b zset.Batch[T]) (zset.Batch[T], error) {
+	if s.consolidate {
+		return zset.Consolidate(b), nil
+	}
+	return b, nil
+}
+func (identity[T]) stateful() bool           { return false }
+func (identity[T]) snapshot(io.Writer) error { return nil }
+func (identity[T]) restore(io.Reader) error  { return nil }
