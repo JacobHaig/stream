@@ -115,6 +115,7 @@ func Compile(ctx context.Context, p *Pipeline, opts ...CompileOption) (*Program,
 		}
 	}
 	if len(errs) > 0 {
+		markMixed(errs)
 		return nil, errors.Join(errs...)
 	}
 	prog := &Program{name: p.Name}
@@ -165,6 +166,21 @@ func SourceSchema(f func(ctx context.Context, src Source) (*row.Schema, error)) 
 // input's column order, the rule the running union also follows).
 func TableSchema(f func(table string) *row.Schema) CompileOption {
 	return func(c *compiler) { c.storedOf = f }
+}
+
+// markMixed makes waiting errors stop matching ErrNoColumnsYet when the
+// compile has other errors too.
+func markMixed(errs []error) {
+	for _, err := range errs {
+		if be := (*BindError)(nil); !errors.As(err, &be) || !be.InputEmpty {
+			for _, e := range errs {
+				if errors.As(e, &be) && be.InputEmpty {
+					be.mixed = true
+				}
+			}
+			return
+		}
+	}
 }
 
 // errUpstream marks a table that reads a table with errors.
@@ -421,6 +437,10 @@ func (c *compiler) scan(s Scan) (*op, error) {
 		alias := cmp(s.Alias, name)
 		o := &op{rel: relOf(si.schema, alias), schema: si.schema}
 		o.rel.live = true
+		o.rel.inputs = []string{name}
+		if si.schema.Len() == 0 {
+			o.rel.empty = []string{name}
+		}
 		if a, ok := si.src.(AppendOnlySource); ok && !a.AppendOnly() {
 			o.rel.retracts = "source " + name + " can contain retractions"
 		}
@@ -466,6 +486,7 @@ func (c *compiler) scan(s Scan) (*op, error) {
 	alias := cmp(s.Alias, s.Table)
 	o := &op{rel: ts.out, schema: ts.info.Schema}
 	o.rel.cols = slices.Clone(ts.out.cols)
+	o.rel.inputs = []string{s.Table}
 	for i := range o.rel.cols {
 		o.rel.cols[i].table = alias
 	}
@@ -621,7 +642,7 @@ func bindExpectations(es []Expectation, r rel) ([]dataflow.Expectation[row.Row],
 		seen[e.Name] = true
 		b, err := bindExpr(e.Cond, r)
 		if err != nil {
-			return nil, nil, bindErr("expectation %s: %s", e.Name, strings.TrimPrefix(err.Error(), "plan: "))
+			return nil, nil, prefixed("expectation "+e.Name, err)
 		}
 		if b.kind != row.KindBool && b.kind != row.KindNull {
 			return nil, nil, bindErr("expectation %s: %s is %s, want boolean", e.Name, e.Cond, sqlType(b.kind))

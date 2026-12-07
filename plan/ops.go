@@ -273,6 +273,9 @@ func unionOp(ins []*op) (*op, error) {
 		cols[j].table = ""
 	}
 	o := &op{rel: rel{cols: cols, retracts: retracts}, inputs: ins}
+	for _, in := range ins {
+		o.rel = o.rel.withEmpty(in.rel)
+	}
 	o.schema = o.rel.schema()
 	o.explain = newExplain("union", fmt.Sprintf("%d inputs", len(ins)), o.schema, ins...)
 	o.needIn = func(need []bool) [][]bool {
@@ -402,6 +405,9 @@ func unionByNameOp(ins []*op, columns []string, stored *row.Schema) (*op, error)
 	}
 	fixedOut := fixedCols || !live
 	o := &op{rel: rel{cols: cols, retracts: retracts, live: !fixedOut}, inputs: ins}
+	for _, in := range ins {
+		o.rel = o.rel.withEmpty(in.rel)
+	}
 	o.schema = o.rel.schema()
 	detail := "BY NAME"
 	if fixedCols {

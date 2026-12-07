@@ -313,3 +313,57 @@ func TestNewGraphIsFresh(t *testing.T) {
 		t.Errorf("second graph = %v", got)
 	}
 }
+
+// A column that does not resolve while a source has no columns yet (an
+// empty landing folder) is a waiting error: BindError.InputEmpty, and
+// ErrNoColumnsYet when every problem of the compile is of that kind.
+func TestNoColumnsYet(t *testing.T) {
+	empty := &memSource{name: "page_views_raw", schema: row.MustSchema()}
+	check := func(name string, tables []*Table, column string) {
+		t.Helper()
+		_, err := Compile(context.Background(), pipe(tables...))
+		if !errors.Is(err, ErrNoColumnsYet) {
+			t.Fatalf("%s: error %v, want ErrNoColumnsYet", name, err)
+		}
+		var be *BindError
+		if !errors.As(err, &be) || be.Column != column || be.Input != "page_views_raw" || !be.InputEmpty || be.Table == "" {
+			t.Errorf("%s: BindError %+v", name, be)
+		}
+	}
+	byUser := Aggregate{Input: Scan{Source: empty}, Keys: []Item{{Expr: C("user_id")}}, Aggs: []Agg{{Func: AggCount}}}
+	check("direct", []*Table{mv("t", byUser)}, "user_id")
+	check("through a star table", []*Table{
+		{Name: "bronze", Kind: StreamingTable, Query: Project{Input: Scan{Source: empty}, Items: []Item{{Star: true}}}},
+		mv("silver", Filter{Input: Scan{Table: "bronze"}, Cond: IsNotNull(C("user_id"))}),
+	}, "user_id")
+	check("join", []*Table{mv("j", Join{Left: Scan{Source: orders, Alias: "o"}, Right: Scan{Source: empty, Alias: "p"},
+		Kind: InnerJoin, On: Eq(C("o.id"), C("p.order_id"))})}, "p.order_id")
+	check("cdc keys", []*Table{{Name: "c", Kind: AutoCDC, Query: Scan{Source: empty},
+		CDC: &CDC{Keys: []string{"user_id"}, Sequence: C("ts")}}}, "user_id")
+	check("two waiting tables", []*Table{mv("t", byUser), mv("u", Filter{Input: Scan{Source: empty}, Cond: C("ok")})}, "user_id")
+
+	// A typo against a source with columns is not waiting, but has the
+	// column, input and suggestion.
+	_, err := Compile(context.Background(), pipe(mv("t", Filter{Input: Scan{Source: orders}, Cond: Gt(C("amout"), V(1))})))
+	var be *BindError
+	if errors.Is(err, ErrNoColumnsYet) || !errors.As(err, &be) ||
+		be.Column != "amout" || be.Input != "orders" || be.InputEmpty || be.Suggestion != "amount" {
+		t.Errorf("typo: %v %+v", err, be)
+	}
+	// A waiting error and another error: the compile is not just waiting.
+	_, err = Compile(context.Background(), pipe(mv("t", byUser), mv("u", Filter{Input: Scan{Source: orders}, Cond: C("nope")})))
+	if err == nil || errors.Is(err, ErrNoColumnsYet) {
+		t.Errorf("mixed errors: %v matches ErrNoColumnsYet", err)
+	}
+
+	// SELECT * over the empty source compiles and follows the columns once
+	// data arrives.
+	r := newRunner(t, compileT(t, pipe(mv("all", Project{Input: Scan{Source: empty}, Items: []Item{{Star: true}}}))))
+	r.mustStep(map[string]Batch{"page_views_raw": ins(schema("user_id int, page string"), R(1, "/"))})
+	if got := names(r.schemas["all"]); got != "user_id,page" {
+		t.Errorf("schema %s", got)
+	}
+	if got := r.rows("all"); !slices.Equal(got, []string{"(1, /)"}) {
+		t.Errorf("rows %v", got)
+	}
+}

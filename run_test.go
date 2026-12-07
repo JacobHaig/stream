@@ -323,3 +323,19 @@ CREATE FLOW e AS INSERT INTO typed BY NAME SELECT id, extra FROM STREAM(src);
 	}
 	t.Log(err)
 }
+
+// A source with no data yet gives plan.ErrNoColumnsYet through the root
+// package's error wrapper, so tools can wait instead of failing.
+func TestNoColumnsYetPassesThrough(t *testing.T) {
+	p := stream.NewPipeline("empty")
+	raw := p.ReadFiles("files", "mem://empty-landing/v/", stream.JSON)
+	p.StreamingTable("t", raw.Select("user_id"))
+	_, err := p.Compile(t.Context())
+	if !errors.Is(err, plan.ErrNoColumnsYet) {
+		t.Fatalf("got %v, want plan.ErrNoColumnsYet", err)
+	}
+	var be *plan.BindError
+	if !errors.As(err, &be) || be.Column != "user_id" {
+		t.Fatalf("BindError not reachable or no column: %v", err)
+	}
+}

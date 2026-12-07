@@ -21,13 +21,13 @@ func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expecta
 	for _, k := range d.Keys {
 		b, err := bindExpr(Col{Name: k}, q.rel)
 		if err != nil {
-			return nil, bindErr("KEYS: %s", trimPlan(err))
+			return nil, prefixed("KEYS", err)
 		}
 		keys = append(keys, b)
 	}
 	seqB, err := bindExpr(d.Sequence, q.rel)
 	if err != nil {
-		return nil, bindErr("SEQUENCE BY: %s", trimPlan(err))
+		return nil, prefixed("SEQUENCE BY", err)
 	}
 	seqKind := seqB.kind
 	switch seqKind {
@@ -39,7 +39,7 @@ func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expecta
 	if d.DeleteWhen != nil {
 		b, err := bindExpr(d.DeleteWhen, q.rel)
 		if err != nil {
-			return nil, bindErr("APPLY AS DELETE WHEN: %s", trimPlan(err))
+			return nil, prefixed("APPLY AS DELETE WHEN", err)
 		}
 		if b.kind != row.KindBool && b.kind != row.KindNull {
 			return nil, bindErr("APPLY AS DELETE WHEN %s is %s, want boolean", d.DeleteWhen, sqlType(b.kind))
@@ -57,7 +57,7 @@ func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expecta
 		for _, name := range d.Columns {
 			p, err := q.rel.lookup(Col{Name: name})
 			if err != nil {
-				return nil, bindErr("COLUMNS: %s", trimPlan(err))
+				return nil, prefixed("COLUMNS", err)
 			}
 			pos = append(pos, p)
 		}
@@ -66,7 +66,7 @@ func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expecta
 		for _, name := range d.Except {
 			p, err := q.rel.lookup(Col{Name: name})
 			if err != nil {
-				return nil, bindErr("COLUMNS * EXCEPT: %s", trimPlan(err))
+				return nil, prefixed("COLUMNS * EXCEPT", err)
 			}
 			drop[p] = true
 		}
@@ -94,7 +94,7 @@ func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expecta
 	if err != nil {
 		return nil, err
 	}
-	o := &op{rel: rel{cols: cols, live: live, retracts: "AUTO CDC table " + t.Name + " updates its rows"}, inputs: []*op{in}}
+	o := &op{rel: rel{cols: cols, live: live, retracts: "AUTO CDC table " + t.Name + " updates its rows"}.withEmpty(q.rel), inputs: []*op{in}}
 	o.schema = o.rel.schema()
 	if identity && !history {
 		o.schema = in.schema
@@ -186,11 +186,4 @@ func definitionCDC(d *CDC) string {
 		s += " COLUMNS * EXCEPT (" + identList(d.Except) + ")"
 	}
 	return s
-}
-
-func trimPlan(err error) string {
-	if be, ok := err.(*BindError); ok {
-		return be.Msg
-	}
-	return err.Error()
 }

@@ -75,7 +75,7 @@ func (c *compiler) joinOp(j Join, above []Expr) (*op, error) {
 	if jp.lookup && jp.kind != InnerJoin {
 		return nil, bindErr("a lookup join must be an INNER join, not %s", jp.kind)
 	}
-	jp.comb = rel{cols: append(append([]relCol(nil), l.rel.cols...), r.rel.cols...)}
+	jp.comb = rel{cols: append(append([]relCol(nil), l.rel.cols...), r.rel.cols...)}.withEmpty(l.rel, r.rel)
 	semi := jp.kind == SemiJoin || jp.kind == AntiJoin
 
 	var pushL, pushR, rest []Expr

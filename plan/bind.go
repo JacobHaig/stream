@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -27,6 +28,28 @@ type rel struct {
 	// retracts says why the output can contain negative weights ("" means
 	// append-only).
 	retracts string
+	// inputs names the sources and pipeline tables scanned below.
+	inputs []string
+	// empty names those of them whose schema has no columns yet, such as
+	// a folder no file has arrived in.
+	empty []string
+}
+
+// withEmpty returns r with the inputs and empty inputs of others added.
+func (r rel) withEmpty(others ...rel) rel {
+	add := func(to []string, names []string) []string {
+		for _, e := range names {
+			if !slices.Contains(to, e) {
+				to = append(slices.Clip(to), e)
+			}
+		}
+		return to
+	}
+	for _, o := range others {
+		r.inputs = add(r.inputs, o.inputs)
+		r.empty = add(r.empty, o.empty)
+	}
+	return r
 }
 
 func (r rel) width() int { return len(r.cols) }
@@ -74,6 +97,46 @@ func relOf(s *row.Schema, table string) rel {
 type BindError struct {
 	Table string // the table being compiled, when known
 	Msg   string
+	// Column is the column reference that did not resolve (as written,
+	// such as "user_id" or "p.order_id"), when that is the error.
+	Column string
+	// Input is the source or pipeline table the column was looked up in:
+	// the input whose schema has no columns yet when InputEmpty is set,
+	// else the input when there is only one ("" when there are several).
+	Input string
+	// InputEmpty is set when Input has no columns yet (an empty landing
+	// folder, say): the schema is not known until data arrives.
+	InputEmpty bool
+	// Suggestion is the closest existing column name ("" if none is
+	// close).
+	Suggestion string
+
+	mixed bool // the compile also failed for other reasons
+}
+
+// ErrNoColumnsYet is matched (errors.Is) by the error of a Compile in which
+// every problem is a column that does not resolve because its input has no
+// columns yet (BindError.InputEmpty): the pipeline is waiting for data.
+// When the compile also has other problems, no error matches it.
+var ErrNoColumnsYet = errors.New("plan: an input has no columns yet")
+
+// Unwrap returns ErrNoColumnsYet for a waiting error (see ErrNoColumnsYet).
+func (e *BindError) Unwrap() error {
+	if e.InputEmpty && !e.mixed {
+		return ErrNoColumnsYet
+	}
+	return nil
+}
+
+// prefixed returns err with prefix added to its message, keeping the
+// fields of a BindError.
+func prefixed(prefix string, err error) error {
+	if be, ok := err.(*BindError); ok {
+		c := *be
+		c.Msg = prefix + ": " + be.Msg
+		return &c
+	}
+	return bindErr("%s: %v", prefix, err)
 }
 
 func (e *BindError) Error() string {
@@ -125,16 +188,32 @@ func (r rel) notFound(c Col) error {
 		want = c.Table + "." + c.Name
 	}
 	msg := fmt.Sprintf("column %s does not exist", c)
-	if s := closest(want, names); s != "" {
-		msg += fmt.Sprintf("; did you mean %s?", s)
+	suggest := closest(want, names)
+	if suggest != "" {
+		msg += fmt.Sprintf("; did you mean %s?", suggest)
 	}
-	if len(names) == 0 {
-		return bindErr("%s; the input has no columns yet", msg)
+	switch {
+	case len(r.empty) > 0 && len(names) == 0:
+		msg += fmt.Sprintf("; the input has no columns yet (%s has no data yet)", strings.Join(r.empty, ", "))
+	case len(r.empty) > 0:
+		msg += fmt.Sprintf("; %s has no columns yet (no data yet)", strings.Join(r.empty, ", "))
+	case len(names) == 0:
+		msg += "; the input has no columns"
 	}
 	if len(names) > 12 {
 		names = append(names[:12:12], "...")
 	}
-	return bindErr("%s (columns: %s)", msg, strings.Join(names, ", "))
+	if len(names) > 0 {
+		msg += fmt.Sprintf(" (columns: %s)", strings.Join(names, ", "))
+	}
+	e := &BindError{Msg: msg, Column: want, Suggestion: suggest}
+	switch {
+	case len(r.empty) > 0:
+		e.Input, e.InputEmpty = r.empty[0], true
+	case len(r.inputs) == 1:
+		e.Input = r.inputs[0]
+	}
+	return e
 }
 
 // closest returns the candidate nearest to name by edit distance (ignoring

@@ -47,7 +47,7 @@ func expandStar(it Item, r rel) ([]int, error) {
 	except := map[string]bool{}
 	for _, name := range it.Except {
 		if _, err := r.lookup(Col{Table: it.Table, Name: name}); err != nil {
-			return nil, bindErr("%s: %v", it.String(), strings.TrimPrefix(err.Error(), "plan: "))
+			return nil, prefixed(it.String(), err)
 		}
 		except[name] = true
 	}
@@ -106,7 +106,7 @@ func projectOp(p Project, in *op) (*op, error) {
 		exprs = append(exprs, b)
 		reads = append(reads, exprCols(it.Expr, in.rel)...)
 	}
-	if len(cols) == 0 {
+	if len(cols) == 0 && !(star && in.rel.live) {
 		return nil, bindErr("SELECT list is empty")
 	}
 	if p.Alias != "" {
@@ -133,7 +133,7 @@ func projectOp(p Project, in *op) (*op, error) {
 		}
 	}
 
-	o := &op{rel: rel{cols: cols, live: live, retracts: in.rel.retracts}, inputs: []*op{in}}
+	o := &op{rel: rel{cols: cols, live: live, retracts: in.rel.retracts}.withEmpty(in.rel), inputs: []*op{in}}
 	o.schema = o.rel.schema()
 	items := make([]string, len(p.Items))
 	for i, it := range p.Items {

@@ -76,7 +76,7 @@ func aggregateOp(a Aggregate, in *op) (*op, error) {
 	if len(cols) == 0 {
 		return nil, bindErr("aggregate has no keys and no aggregates")
 	}
-	o := &op{rel: rel{cols: cols, retracts: "an aggregate updates its rows"}, inputs: []*op{in}}
+	o := &op{rel: rel{cols: cols, retracts: "an aggregate updates its rows"}.withEmpty(in.rel), inputs: []*op{in}}
 	o.schema = o.rel.schema()
 	detail := strings.Join(parts, ", ")
 	if len(a.Keys) > 0 {
