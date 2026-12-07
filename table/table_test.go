@@ -856,3 +856,57 @@ func TestStaleWriterAfterDrop(t *testing.T) {
 		}
 	})
 }
+
+// A full refresh resets an ExportTo table sink: the table is dropped, the
+// next commit starts a new table, and readers of the old table are told to
+// refresh.
+func TestSinkReset(t *testing.T) {
+	eachLocation(t, func(t *testing.T, loc string) {
+		ctx := t.Context()
+		sink := table.Sink[row](loc, writerA)
+		for e := uint64(1); e <= 3; e++ {
+			if err := sink.Commit(ctx, e, zset.Insert(row{int(e), "old"})); err != nil {
+				t.Fatal(err)
+			}
+		}
+		src := table.Source[row]("feed", loc)
+		off, err := src.Latest(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before, err := table.Log(ctx, loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, ok := sink.(interface{ Reset(context.Context) error })
+		if !ok {
+			t.Fatal("table sink does not implement Reset")
+		}
+		if err := r.Reset(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := sink.Commit(ctx, 4, zset.Insert(row{4, "new"})); err != nil {
+			t.Fatal(err)
+		}
+		if got := snapshotMap(t, loc); !maps.Equal(got, map[row]int64{{4, "new"}: 1}) {
+			t.Fatalf("snapshot after reset = %v", got)
+		}
+		after, err := table.Log(ctx, loc)
+		if err != nil || len(after) != 1 || after[0].TableID == before[0].TableID {
+			t.Fatalf("log after reset = %+v, %v; want one commit with a new table id", after, err)
+		}
+		if _, err := src.Latest(ctx, off); err == nil || !strings.Contains(err.Error(), "recreated") {
+			t.Fatalf("old reader offset after reset: err = %v, want a recreated error", err)
+		}
+		// Epochs restart too: a full refresh commits epoch 1 again.
+		if err := r.Reset(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := sink.Commit(ctx, 1, zset.Insert(row{1, "again"})); err != nil {
+			t.Fatal(err)
+		}
+		if got := snapshotMap(t, loc); !maps.Equal(got, map[row]int64{{1, "again"}: 1}) {
+			t.Fatalf("snapshot after second reset = %v", got)
+		}
+	})
+}

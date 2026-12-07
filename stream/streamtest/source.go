@@ -119,7 +119,10 @@ type Sink[T comparable] struct {
 	commits map[uint64]zset.Batch[T]
 }
 
-var _ stream.Sink[int] = (*Sink[int])(nil)
+var (
+	_ stream.Sink[int]      = (*Sink[int])(nil)
+	_ stream.ResettableSink = (*Sink[int])(nil)
+)
 
 // NewSink returns an empty sink.
 func NewSink[T comparable](name string) *Sink[T] {
@@ -138,6 +141,15 @@ func (s *Sink[T]) Commit(_ context.Context, epoch uint64, delta zset.Batch[T]) e
 	}
 	s.epochs = append(s.epochs, epoch)
 	s.commits[epoch] = slices.Clone(delta)
+	return nil
+}
+
+// Reset implements stream.ResettableSink: it forgets every commit.
+func (s *Sink[T]) Reset(context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.epochs = nil
+	s.commits = map[uint64]zset.Batch[T]{}
 	return nil
 }
 

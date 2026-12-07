@@ -20,7 +20,8 @@ type EventType string
 const (
 	// EventRunStarted: the pipeline started (after waiting for upstreams).
 	EventRunStarted EventType = "run_started"
-	// EventFullRefresh: checkpoints were deleted and tables dropped.
+	// EventFullRefresh: extra sinks were reset, tables dropped and
+	// checkpoints deleted. Cause says why.
 	EventFullRefresh EventType = "full_refresh"
 	// EventRecovered: the pipeline loaded its last committed epoch.
 	// Message says whether an unfinished epoch will be replayed.
@@ -63,9 +64,12 @@ type Event struct {
 	// Nodes lists the number of changes each node output in the epoch.
 	Nodes []NodeEvent `json:"nodes,omitempty"`
 	// Tables lists what each table committed, with expectation counts.
-	Tables  []TableEvent `json:"tables,omitempty"`
-	Message string       `json:"message,omitempty"`
-	Error   string       `json:"error,omitempty"`
+	Tables []TableEvent `json:"tables,omitempty"`
+	// Cause says why a full refresh happened: "requested" (FullRefresh)
+	// or "upstream <pipeline>" (the cascade from a refreshed upstream).
+	Cause   string `json:"cause,omitempty"`
+	Message string `json:"message,omitempty"`
+	Error   string `json:"error,omitempty"`
 }
 
 // SourceEvent is the planned range (From, To] of one source.
@@ -168,6 +172,9 @@ func (l *eventLog) slog(ev Event) {
 			na = append(na, slog.Int(fmt.Sprintf("%d %s", n.ID, n.Label), n.Rows))
 		}
 		attrs = append(attrs, slog.Group("nodes", na...))
+	}
+	if ev.Cause != "" {
+		attrs = append(attrs, slog.String("cause", ev.Cause))
 	}
 	if ev.Message != "" {
 		attrs = append(attrs, slog.String("message", ev.Message))

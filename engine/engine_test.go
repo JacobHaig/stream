@@ -23,12 +23,12 @@ import (
 
 // reportPipeline reads the spend table of the sales pipeline (a change feed
 // with retractions) and keeps the total spend.
-func reportPipeline(storage, salesStorage string) *stream.Pipeline {
+func reportPipeline(storage, salesStorage string, opts ...stream.Option) *stream.Pipeline {
 	p := stream.NewPipeline("report", stream.Storage(storage))
 	spend := p.Read(table.Source[stream.KV[int64, int64]]("sales_spend", loc(salesStorage, "spend")))
 	total := spend.GroupBy(func(stream.KV[int64, int64]) int64 { return 0 }).
 		Sum(func(kv stream.KV[int64, int64]) int64 { return kv.Value })
-	p.MaterializedView("total_spend", total)
+	p.MaterializedView("total_spend", total, opts...)
 	return p
 }
 
@@ -468,10 +468,10 @@ func TestFullRefresh(t *testing.T) {
 	}
 }
 
-// TestFullRefreshKeepsSinkEpochs: an ExportTo sink that is idempotent by
-// epoch (table.Sink) must see the epochs after a full refresh. If epoch
-// numbers restarted at 1, it would skip every epoch up to its old last one.
-func TestFullRefreshKeepsSinkEpochs(t *testing.T) {
+// TestFullRefreshResetsSinks: a full refresh resets ExportTo sinks, so a
+// table.Sink export equals a first run (no duplicates), and epoch numbers
+// continue above the old ones, so the export sees the new epochs.
+func TestFullRefreshResetsSinks(t *testing.T) {
 	storage, ckpt, exp := memURL("s"), memURL("ckpt"), memURL("export")
 	src := streamtest.NewSource[Item]("items")
 	build := func() *stream.Pipeline {
@@ -495,23 +495,242 @@ func TestFullRefreshKeepsSinkEpochs(t *testing.T) {
 		src.Insert(it)
 		run() // epochs 1, 2, 3
 	}
-	if err := table.Drop(t.Context(), exp); err != nil { // the export is rebuilt too
-		t.Fatal(err)
-	}
 	e := run(FullRefresh()) // epoch 4, with all 3 rows
 	if st := statusOf(t, e, "p"); st.LastEpoch != 4 {
 		t.Errorf("last epoch %d after full refresh, want 4", st.LastEpoch)
 	}
+	equalMaps(t, "export after refresh", contents[Item](t, exp), maps.Clone(want))
 	src.Insert(Item{SKU: "b", Qty: 9})
 	want[Item{SKU: "b", Qty: 9}]++
 	run() // epoch 5
-	equalMaps(t, "export", contents[Item](t, exp), want)
+	equalMaps(t, "export", contents[Item](t, exp), maps.Clone(want))
 	equalMaps(t, "t", contents[Item](t, loc(storage, "t")), maps.Clone(want))
 
 	// A second refresh counts on from the highest epoch again.
 	e = run(FullRefresh())
 	if st := statusOf(t, e, "p"); st.LastEpoch != 6 {
 		t.Errorf("last epoch %d after second full refresh, want 6", st.LastEpoch)
+	}
+	equalMaps(t, "export after second refresh", contents[Item](t, exp), want)
+}
+
+// TestFullRefreshNeedsResettableSinks: a sink that cannot reset fails the
+// refresh before anything is changed.
+func TestFullRefreshNeedsResettableSinks(t *testing.T) {
+	lake, ckpt := memURL("s"), memURL("ckpt")
+	src := streamtest.NewSource[Item]("items")
+	build := func() *stream.Pipeline {
+		p := stream.NewPipeline("p", stream.Storage(lake))
+		p.StreamingTable("t", p.Read[Item](src), stream.ExportTo[Item](recordingSink[Item]{name: "plain", log: &orderLog{}}))
+		return p
+	}
+	src.Insert(Item{SKU: "a", Qty: 1})
+	e := New(testOpts(ckpt)...)
+	e.Add(build(), Triggered())
+	if err := e.Run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	keys := func() []string {
+		b, err := storage.Open(t.Context(), ckpt+"/p")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for info, err := range b.List(t.Context(), "") {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasPrefix(info.Key, eventsDir) {
+				out = append(out, info.Key)
+			}
+		}
+		return out
+	}
+	before := keys()
+
+	e = New(testOpts(ckpt)...)
+	e.Add(build(), Triggered(), FullRefresh())
+	err := e.Run(t.Context())
+	for _, w := range []string{"pipeline p", "table t", "sink plain", "implement stream.ResettableSink"} {
+		if err == nil || !strings.Contains(err.Error(), w) {
+			t.Fatalf("err = %v, want it to mention %q", err, w)
+		}
+	}
+	if after := keys(); !slices.Equal(before, after) {
+		t.Errorf("checkpoints changed: before %v after %v", before, after)
+	}
+	equalMaps(t, "t", contents[Item](t, loc(lake, "t")), map[Item]int64{{SKU: "a", Qty: 1}: 1})
+}
+
+// refreshSetup is the cascade fixture: sales, report (reads sales' spend
+// table and exports its total to a table.Sink) and inventory (unrelated).
+type refreshSetup struct {
+	t                             *testing.T
+	sales, report, inv, exp, ckpt string
+	in                            salesInputs
+	items                         *streamtest.Source[Item]
+	orders                        []Order
+	allItems                      []Item
+	customers                     []Customer
+}
+
+func newRefreshSetup(t *testing.T) *refreshSetup {
+	s := &refreshSetup{t: t, sales: memURL("sales"), report: memURL("report"), inv: memURL("inv"),
+		exp: memURL("export"), ckpt: memURL("ckpt"), in: newSalesInputs(),
+		items: streamtest.NewSource[Item]("items"), customers: customerBatch()}
+	s.in.customers.Insert(s.customers...)
+	return s
+}
+
+func (s *refreshSetup) push(round int64) {
+	b := orderBatch(round*20, 20)
+	s.orders = append(s.orders, b...)
+	s.in.orders.Insert(b...)
+	it := Item{SKU: "k", Qty: round + 1}
+	s.allItems = append(s.allItems, it)
+	s.items.Insert(it)
+}
+
+// engine returns an engine with the three pipelines; refresh lists the
+// pipelines that get FullRefresh.
+func (s *refreshSetup) engine(opts []Option, refresh ...string) *Engine {
+	e := New(testOpts(s.ckpt, opts...)...)
+	with := func(name string) []PipelineOption {
+		if slices.Contains(refresh, name) {
+			return []PipelineOption{FullRefresh()}
+		}
+		return nil
+	}
+	report := reportPipeline(s.report, s.sales,
+		stream.ExportTo[stream.KV[int64, int64]](table.Sink[stream.KV[int64, int64]](s.exp, table.WriterID{Pipeline: "report", Table: "export"})))
+	for _, err := range []error{
+		e.Add(salesPipeline(s.sales, s.in, nil), Triggered(), with("sales")...),
+		e.Add(report, Triggered(), with("report")...),
+		e.Add(inventoryPipeline(s.inv, s.items), Triggered(), with("inventory")...),
+	} {
+		if err != nil {
+			s.t.Fatal(err)
+		}
+	}
+	return e
+}
+
+// check compares every table and the export with a from-scratch reference.
+func (s *refreshSetup) check() {
+	t := s.t
+	t.Helper()
+	checkSales(t, s.sales, s.orders, s.customers)
+	checkReport(t, s.report, s.orders)
+	equalMaps(t, "export", contents[stream.KV[int64, int64]](t, s.exp), contents[stream.KV[int64, int64]](t, loc(s.report, "total_spend")))
+	checkInventory(t, s.inv, s.allItems)
+	for _, p := range []string{"sales", "report", "inventory"} {
+		if _, ok, err := (checkpoints{mustSub(t, s.ckpt, p)}).readMarker(t.Context()); err != nil || ok {
+			t.Errorf("%s: refresh marker left behind (err %v)", p, err)
+		}
+	}
+}
+
+// refreshCauses returns the causes of the full_refresh events of a pipeline.
+func (s *refreshSetup) refreshCauses(p string) []string {
+	evs, err := ReadEvents(s.t.Context(), s.ckpt, p)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	var out []string
+	for _, ev := range evs {
+		if ev.Type == EventFullRefresh {
+			out = append(out, ev.Cause)
+		}
+	}
+	return out
+}
+
+func mustSub(t *testing.T, url, p string) storage.Bucket {
+	t.Helper()
+	b, err := storage.Open(t.Context(), url+"/"+p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// TestFullRefreshCascade: refreshing sales also refreshes report, which
+// reads sales' table; inventory is left alone.
+func TestFullRefreshCascade(t *testing.T) {
+	s := newRefreshSetup(t)
+	for round := range int64(2) {
+		s.push(round)
+		if err := s.engine(nil).Run(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.push(2)
+	e := s.engine(nil, "sales")
+	if err := e.Run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	s.check()
+	if got := s.refreshCauses("sales"); !slices.Equal(got, []string{"requested"}) {
+		t.Errorf("sales refresh causes %v", got)
+	}
+	if got := s.refreshCauses("report"); !slices.Equal(got, []string{"upstream sales"}) {
+		t.Errorf("report refresh causes %v", got)
+	}
+	if got := s.refreshCauses("inventory"); len(got) != 0 {
+		t.Errorf("inventory refreshed: %v", got)
+	}
+	if st := statusOf(t, e, "inventory"); st.LastEpoch != 3 {
+		t.Errorf("inventory last epoch %d, want 3 (not refreshed)", st.LastEpoch)
+	}
+	// Later runs are normal again.
+	s.push(3)
+	if err := s.engine(nil).Run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	s.check()
+}
+
+// TestFullRefreshCrash crashes a cascading refresh at each step; a restart
+// without FullRefresh finishes it.
+func TestFullRefreshCrash(t *testing.T) {
+	for _, c := range []struct {
+		pipeline string
+		point    hookPoint
+	}{
+		{"sales", hookRefreshAfterSinks},
+		{"sales", hookRefreshAfterDrop},
+		{"report", hookRefreshAfterSinks},
+		{"report", hookRefreshAfterDrop},
+	} {
+		t.Run(c.pipeline+"_"+string(c.point), func(t *testing.T) {
+			s := newRefreshSetup(t)
+			for round := range int64(2) {
+				s.push(round)
+				if err := s.engine(nil).Run(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			crash := withHook(func(p string, point hookPoint, _ uint64) error {
+				if p == c.pipeline && point == c.point {
+					return permanent(errCrash)
+				}
+				return nil
+			})
+			if err := s.engine([]Option{crash}, "sales").Run(t.Context()); !errors.Is(err, errCrash) {
+				t.Fatalf("crash run: err = %v", err)
+			}
+			s.push(2)
+			if err := s.engine(nil).Run(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			s.check()
+			if got := s.refreshCauses("report"); !slices.Equal(got, []string{"upstream sales"}) {
+				t.Errorf("report refresh causes %v, want one", got)
+			}
+			if got := s.refreshCauses("sales"); !slices.Equal(got, []string{"requested"}) {
+				t.Errorf("sales refresh causes %v, want one", got)
+			}
+		})
 	}
 }
 

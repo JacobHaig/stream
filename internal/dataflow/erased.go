@@ -117,8 +117,32 @@ type TypedSink[T any] interface {
 	Commit(ctx context.Context, epoch uint64, delta zset.Batch[T]) error
 }
 
-// EraseSink returns the erased form of a typed sink.
-func EraseSink[T any](s TypedSink[T]) Sink { return erasedSink[T]{s} }
+// Resetter is an optional interface of an erased Sink. A sink returned by
+// EraseSink implements it exactly when the typed sink implements
+// stream.ResettableSink (which has the same method), so
+// `r, ok := s.(dataflow.Resetter)` tells whether the sink can be reset.
+// A full refresh calls Reset before reprocessing from the beginning.
+type Resetter interface {
+	Reset(ctx context.Context) error
+}
+
+// EraseSink returns the erased form of a typed sink. The result implements
+// Resetter if and only if s does.
+func EraseSink[T any](s TypedSink[T]) Sink {
+	if r, ok := s.(Resetter); ok {
+		return resettableSink[T]{erasedSink: erasedSink[T]{s}, r: r}
+	}
+	return erasedSink[T]{s}
+}
+
+// resettableSink is the erased form of a typed sink that can be reset.
+type resettableSink[T any] struct {
+	erasedSink[T]
+	r Resetter
+}
+
+// Reset implements Resetter by calling the typed sink's Reset.
+func (s resettableSink[T]) Reset(ctx context.Context) error { return s.r.Reset(ctx) }
 
 type erasedSink[T any] struct{ s TypedSink[T] }
 

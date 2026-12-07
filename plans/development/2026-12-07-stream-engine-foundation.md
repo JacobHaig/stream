@@ -468,9 +468,13 @@ source of truth.
   silently skips data.
 - **File-source offsets record each file's size and ETag**, so replay fails
   loudly if a file changed. Files must be immutable once visible.
-- **Full refresh never reuses epoch numbers.** `epoch_base.json` survives the
-  refresh. Export sinks are not dropped: they receive the full data again
-  after a refresh (open decision).
+- **Full refresh is complete** (user decision, 2026-12-07). Every output ends
+  up as it was right after the initial load. Export sinks must implement
+  `stream.ResettableSink`; otherwise the refresh fails before anything is
+  deleted. Pipelines downstream in the same engine are refreshed too. A
+  `refresh_in_progress.json` marker makes an interrupted refresh finish on
+  restart. Epoch numbers are never reused (`epoch_base.json` survives). A
+  refresh can only rebuild what the sources still hold.
 - **`stream.TableLocation` and `table.NormalizeLocation`** define one canonical
   form for table locations. The engine uses it to infer dependencies between
   pipelines.

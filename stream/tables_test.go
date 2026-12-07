@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/stream"
 	"github.com/uhstray-io/stream/stream/streamtest"
 	"github.com/uhstray-io/stream/zset"
@@ -420,5 +421,33 @@ func TestSourceOriginIsTheReadSource(t *testing.T) {
 	}
 	if got := g.Sources()[0].Origin(); got != stream.Source[item](src) {
 		t.Fatalf("Origin = %v, want the source given to Read", got)
+	}
+}
+
+// An ExportTo sink that implements stream.ResettableSink is reachable as a
+// dataflow.Resetter from the built graph, and Reset reaches the typed sink.
+func TestExportToResettableSink(t *testing.T) {
+	src := streamtest.NewSource[item]("items")
+	sink := streamtest.NewSink[item]("export")
+	p := stream.NewPipeline("reset")
+	p.StreamingTable("t", p.Read(src), stream.ExportTo[item](sink))
+	g, err := p.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	s := g.Tables()[0].Sinks()[0]
+	if err := s.Commit(ctx, 1, zset.Insert(item{ID: 1})); err != nil {
+		t.Fatal(err)
+	}
+	r, ok := s.(dataflow.Resetter)
+	if !ok {
+		t.Fatal("the erased sink is not a dataflow.Resetter")
+	}
+	if err := r.Reset(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.Epochs()) != 0 || len(sink.Contents()) != 0 {
+		t.Fatalf("sink not reset: epochs %v", sink.Epochs())
 	}
 }

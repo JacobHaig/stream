@@ -69,6 +69,9 @@ const (
 	hookAfterExec    hookPoint = "after_exec"    // the graph ran, nothing committed
 	hookAfterTables  hookPoint = "after_tables"  // tables and sinks committed
 	hookAfterState   hookPoint = "after_state"   // the state snapshot is written
+
+	hookRefreshAfterSinks hookPoint = "refresh_after_sinks" // full refresh: sinks reset
+	hookRefreshAfterDrop  hookPoint = "refresh_after_drop"  // full refresh: tables dropped
 )
 
 // hookFunc is called at each hook point. A non-nil error fails the attempt
@@ -89,6 +92,14 @@ type runner struct {
 	caught    sync.Once
 	ok        bool // the first pass succeeded; written before caughtUp closes
 
+	// refresh is the full refresh to do before processing, nil if none.
+	// refreshDone closes when it is done (at once if there is none), or on
+	// exit; refreshOK is written before it closes.
+	refresh     *refreshMarker
+	refreshDone chan struct{}
+	refreshOnce sync.Once
+	refreshOK   bool
+
 	// Set when run returns.
 	result  error
 	stopped bool // result is the context's error
@@ -108,13 +119,14 @@ type runner struct {
 func newRunner(e *Engine, d *pipelineDef, b storage.Bucket, sem chan struct{}, runID string) *runner {
 	log := e.cfg.log
 	return &runner{
-		e:        e,
-		def:      d,
-		sem:      sem,
-		ckpt:     checkpoints{b},
-		ev:       &eventLog{pipeline: d.name, log: log, run: runID, bucket: b},
-		log:      log,
-		caughtUp: make(chan struct{}),
+		e:           e,
+		def:         d,
+		sem:         sem,
+		ckpt:        checkpoints{b},
+		ev:          &eventLog{pipeline: d.name, log: log, run: runID, bucket: b},
+		log:         log,
+		caughtUp:    make(chan struct{}),
+		refreshDone: make(chan struct{}),
 	}
 }
 
@@ -135,6 +147,7 @@ func (r *runner) run(ctx context.Context) {
 	// Any error after ctx was canceled is a stop, not a failure: the
 	// pipeline was interrupted, and resumes from its checkpoints.
 	r.stopped = err != nil && ctx.Err() != nil
+	r.markRefreshDone(false)
 	r.markCaughtUp(err == nil)
 
 	ev := Event{DurationMS: time.Since(start).Milliseconds()}
@@ -163,6 +176,11 @@ func (r *runner) run(ctx context.Context) {
 // loop is the body of run.
 func (r *runner) loop(ctx context.Context) error {
 	r.setState(StateWaiting)
+	if r.refresh != nil {
+		if err := r.waitRefreshes(ctx); err != nil {
+			return err
+		}
+	}
 	if !r.def.trigger.continuous {
 		if err := r.waitUpstreams(ctx); err != nil {
 			return err
@@ -289,35 +307,16 @@ func (r *runner) start(ctx context.Context, _ int) error {
 	if err != nil {
 		return permanent(err)
 	}
-	if r.def.fullRefresh && !r.def.refreshed {
+	if r.refresh != nil {
 		if err := r.fullRefresh(ctx, g); err != nil {
 			return err
 		}
 	}
+	r.markRefreshDone(true)
 	if err := r.recover(ctx, g); err != nil {
 		return err
 	}
 	return r.openWriters(ctx)
-}
-
-// fullRefresh deletes the checkpoints and drops every table.
-func (r *runner) fullRefresh(ctx context.Context, g *dataflow.Graph) error {
-	base, err := r.ckpt.raiseBase(ctx)
-	if err != nil {
-		return fmt.Errorf("full refresh: %w", err)
-	}
-	if err := r.ckpt.clear(ctx); err != nil {
-		return fmt.Errorf("full refresh: delete checkpoints: %w", err)
-	}
-	for _, t := range g.Tables() {
-		if err := r.e.cfg.tables.drop(ctx, t.Location()); err != nil {
-			return fmt.Errorf("full refresh: drop table %s: %w", t.Name(), err)
-		}
-	}
-	r.def.refreshed = true
-	r.ev.emit(Event{Type: EventFullRefresh, Epoch: base,
-		Message: fmt.Sprintf("checkpoints deleted and tables dropped; epochs continue after %d", base)})
-	return nil
 }
 
 // recover loads the last committed epoch into g and finds a planned but

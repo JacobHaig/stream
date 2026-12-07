@@ -142,3 +142,44 @@ func TestSourceOrigin(t *testing.T) {
 		t.Fatalf("Origin = %v", got)
 	}
 }
+
+type plainSink struct{ commits int }
+
+func (s *plainSink) Name() string { return "plain" }
+func (s *plainSink) Commit(context.Context, uint64, zset.Batch[int]) error {
+	s.commits++
+	return nil
+}
+
+type resetSink struct {
+	plainSink
+	resets int
+}
+
+func (s *resetSink) Reset(context.Context) error {
+	s.resets++
+	return nil
+}
+
+func TestEraseSinkForwardsResetOnlyWhenSupported(t *testing.T) {
+	ctx := context.Background()
+	plain := EraseSink[int](&plainSink{})
+	if _, ok := plain.(Resetter); ok {
+		t.Fatal("a sink without Reset is a Resetter")
+	}
+	rs := &resetSink{}
+	erased := EraseSink[int](rs)
+	r, ok := erased.(Resetter)
+	if !ok {
+		t.Fatal("a sink with Reset is not a Resetter")
+	}
+	if err := erased.Commit(ctx, 1, zset.Insert(1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Reset(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rs.commits != 1 || rs.resets != 1 || erased.Name() != "plain" {
+		t.Fatalf("commits %d resets %d name %q", rs.commits, rs.resets, erased.Name())
+	}
+}

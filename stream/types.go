@@ -42,6 +42,13 @@ type Sink[T any] interface {
 	Commit(ctx context.Context, epoch uint64, delta zset.Batch[T]) error
 }
 
+// ResettableSink is a Sink that can delete everything it has received.
+// A full refresh calls Reset before reprocessing, so the sink ends up
+// exactly as if the pipeline had run for the first time.
+type ResettableSink interface {
+	Reset(ctx context.Context) error
+}
+
 // KV is a key with a value: the row type of aggregates.
 type KV[K, V any] struct {
 	Key   K `json:"key"`

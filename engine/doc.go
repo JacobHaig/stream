@@ -52,6 +52,7 @@
 //	<checkpoints>/<pipeline>/commits/<epoch>.json  the "done" marker
 //	<checkpoints>/<pipeline>/events/<run>-<seq>.jsonl  the event log
 //	<checkpoints>/<pipeline>/epoch_base.json       see Full refresh
+//	<checkpoints>/<pipeline>/refresh_in_progress.json  see Full refresh
 //
 // Epoch numbers in file names have 20 digits with leading zeros, so that a
 // sorted listing is in epoch order. The engine keeps the files of the last
@@ -96,15 +97,44 @@
 //
 // # Full refresh
 //
-// FullRefresh deletes the pipeline's checkpoints (not its event log) and
-// drops each of its tables, then runs from the beginning of every source.
-// Epoch numbers are never reused: before it deletes anything, the engine
-// writes the largest epoch used so far to epoch_base.json, and the epochs
-// after the refresh count on from there. Extra sinks (stream.ExportTo) are
-// not dropped, and they are idempotent by epoch number; with new numbers they
-// receive every epoch after the refresh, including the first one, which
-// holds all the data again. Drop or reset such sinks yourself if they must
-// not receive the data twice.
-// Pipelines that read the refreshed tables keep their own offsets into the
-// old change feed, so they usually need a full refresh as well.
+// A full refresh is complete: afterwards every output of the pipeline is as
+// it was right after the first run over the same data. FullRefresh asks for
+// one on the next Run. It works in this order:
+//
+//  1. Plan. The refreshed set is the pipelines that asked for it, plus every
+//     pipeline of this engine that depends on one of them, directly or not,
+//     through DependsOn or by reading its tables (the cascade). Their state
+//     and offsets describe the old tables, so they must start over too.
+//  2. Validate. Every extra sink (stream.ExportTo) of every refreshed
+//     pipeline must implement stream.ResettableSink. If one does not, Run
+//     fails with an error that names the pipeline, the table and the sink,
+//     and nothing is changed.
+//  3. Mark. Each refreshed pipeline gets refresh_in_progress.json, which
+//     holds its epoch base: the largest epoch number it used so far. All
+//     markers are written before anything is deleted.
+//  4. Refresh, upstream pipelines first. For each pipeline: write the epoch
+//     base to epoch_base.json, reset the extra sinks, drop the tables,
+//     delete the checkpoints (not the event log or the epoch base), then
+//     delete the marker. A full_refresh event records the cause: "requested"
+//     or "upstream <pipeline>". A pipeline does not start its refresh until
+//     its refreshed upstreams have finished theirs.
+//  5. Run from the beginning of every source.
+//
+// Each step can be repeated. A pipeline that finds its marker at start
+// finishes the refresh before it processes anything, even without
+// FullRefresh, so a crash during a refresh is completed by the next Run.
+//
+// Epoch numbers are never reused: the epochs after a refresh count on from
+// the epoch base. Sinks and tables are idempotent by epoch number, so a
+// reused number would be skipped.
+//
+// Limits:
+//
+//   - A refresh can only rebuild what the sources still hold. Files that
+//     were deleted, and change-feed or log entries past their retention, are
+//     lost, as in Databricks.
+//   - The cascade covers only pipelines in this engine. A pipeline in
+//     another engine or process that reads a refreshed table fails with the
+//     table package's "table was dropped or recreated; run a full refresh of
+//     the reading pipeline" error, until it is refreshed too.
 package engine

@@ -126,9 +126,11 @@ func (t Trigger) String() string {
 // PipelineOption configures one pipeline added with Add.
 type PipelineOption func(*pipelineDef)
 
-// FullRefresh deletes the pipeline's checkpoints and drops each of its
-// tables before the first run, so it processes every source from the
-// beginning. It applies to the first Run only.
+// FullRefresh rebuilds the pipeline from the beginning of its sources on
+// the first Run: it resets the extra sinks, drops the tables and deletes the
+// checkpoints, and does the same for every pipeline of this engine that
+// depends on it. Every extra sink must implement stream.ResettableSink.
+// See the package documentation.
 func FullRefresh() PipelineOption { return func(d *pipelineDef) { d.fullRefresh = true } }
 
 // DependsOn declares that the pipeline depends on the named pipelines, in
@@ -253,13 +255,32 @@ func (e *Engine) Run(ctx context.Context) error {
 		sem = make(chan struct{}, e.cfg.maxConcurrent)
 	}
 	runID := time.Now().UTC().Format("20060102T150405.000000000Z")
-	runners := make(map[string]*runner, len(defs))
+	buckets := make(map[string]storage.Bucket, len(defs))
 	for _, d := range defs {
 		b, err := storage.Sub(root, d.name)
 		if err != nil {
 			return fmt.Errorf("engine: pipeline %s: checkpoints: %w", d.name, err)
 		}
-		runners[d.name] = newRunner(e, d, b, sem, runID)
+		buckets[d.name] = b
+	}
+	refresh, err := planRefresh(ctx, buckets, defs, upstreams)
+	if err != nil {
+		if ctx.Err() != nil {
+			for _, d := range defs {
+				e.setStatus(d, func(s *Status) { s.State = StateStopped })
+			}
+		}
+		return err
+	}
+	runners := make(map[string]*runner, len(defs))
+	for _, d := range defs {
+		r := newRunner(e, d, buckets[d.name], sem, runID)
+		if m, ok := refresh[d.name]; ok {
+			r.refresh = &m
+		} else {
+			r.markRefreshDone(true)
+		}
+		runners[d.name] = r
 	}
 	for _, d := range defs {
 		r := runners[d.name]

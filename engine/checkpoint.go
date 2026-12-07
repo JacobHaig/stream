@@ -27,6 +27,10 @@ const (
 	// Sinks are idempotent by epoch number; a reused number would make
 	// them skip the new epoch.
 	baseKey = "epoch_base.json"
+
+	// markerKey exists while a full refresh is decided but not finished.
+	// A pipeline that finds it at start finishes the refresh first.
+	markerKey = "refresh_in_progress.json"
 )
 
 // baseRecord is the content of baseKey.
@@ -252,25 +256,78 @@ func (c checkpoints) highest(ctx context.Context) (uint64, error) {
 	return high, nil
 }
 
-// raiseBase sets the epoch base to the largest epoch number ever used, so
-// that the epochs after clear continue above it. Call it before clear.
-func (c checkpoints) raiseBase(ctx context.Context) (uint64, error) {
-	high, err := c.highest(ctx)
+// writeBase sets the epoch base.
+func (c checkpoints) writeBase(ctx context.Context, base uint64) error {
+	data, err := json.Marshal(baseRecord{Base: base, Time: time.Now().UTC()})
 	if err != nil {
-		return 0, err
-	}
-	data, err := json.Marshal(baseRecord{Base: high, Time: time.Now().UTC()})
-	if err != nil {
-		return 0, permanent(err)
+		return permanent(err)
 	}
 	if err := c.b.Put(ctx, baseKey, bytes.NewReader(data)); err != nil {
-		return 0, fmt.Errorf("write %s: %w", baseKey, err)
+		return fmt.Errorf("write %s: %w", baseKey, err)
 	}
-	return high, nil
+	return nil
 }
 
-// clear deletes every offset, state and commit file. The event log and the
-// epoch base stay.
+// refreshMarker is the content of markerKey: a full refresh that was
+// decided and not finished.
+type refreshMarker struct {
+	// Base is the largest epoch used before the refresh; the epochs after
+	// it count on from Base.
+	Base uint64 `json:"base"`
+	// Cause is "requested" or "upstream <pipeline>".
+	Cause string    `json:"cause"`
+	Time  time.Time `json:"time"`
+}
+
+// readMarker reads the refresh marker. ok is false if there is none.
+func (c checkpoints) readMarker(ctx context.Context) (m refreshMarker, ok bool, err error) {
+	data, err := c.read(ctx, markerKey)
+	if errors.Is(err, storage.ErrNotExist) {
+		return refreshMarker{}, false, nil
+	}
+	if err != nil {
+		return refreshMarker{}, false, err
+	}
+	if err := json.Unmarshal(data, &m); err != nil {
+		return refreshMarker{}, false, permanent(fmt.Errorf("%s: %w", markerKey, err))
+	}
+	return m, true, nil
+}
+
+// writeMarker writes the refresh marker if there is none, and returns the
+// stored one.
+func (c checkpoints) writeMarker(ctx context.Context, m refreshMarker) (refreshMarker, error) {
+	data, err := json.Marshal(m)
+	if err != nil {
+		return refreshMarker{}, permanent(err)
+	}
+	err = c.b.PutIfAbsent(ctx, markerKey, bytes.NewReader(data))
+	if errors.Is(err, storage.ErrExists) {
+		stored, ok, err := c.readMarker(ctx)
+		if err != nil {
+			return refreshMarker{}, err
+		}
+		if ok {
+			return stored, nil
+		}
+		return refreshMarker{}, fmt.Errorf("%s: exists, then vanished", markerKey)
+	}
+	if err != nil {
+		return refreshMarker{}, fmt.Errorf("write %s: %w", markerKey, err)
+	}
+	return m, nil
+}
+
+// deleteMarker deletes the refresh marker: the refresh is complete.
+func (c checkpoints) deleteMarker(ctx context.Context) error {
+	if err := c.b.Delete(ctx, markerKey); err != nil && !errors.Is(err, storage.ErrNotExist) {
+		return fmt.Errorf("delete %s: %w", markerKey, err)
+	}
+	return nil
+}
+
+// clear deletes every offset, state and commit file. The event log, the
+// epoch base and the refresh marker stay.
 // Commit records go first, as in prune.
 func (c checkpoints) clear(ctx context.Context) error {
 	for _, dir := range []string{commitsDir, stateDir, offsetsDir} {
