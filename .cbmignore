@@ -1,0 +1,27 @@
+# codebase-memory-mcp: committed but not worth indexing.
+# The graph already honours .gitignore; this file is for the rest.
+
+# Always
+.worktrees/
+.remember/
+graphify-out/
+.codebase-memory/
+**/testdata/
+**/fixtures/
+**/__snapshots__/
+*.min.js
+**/*.generated.*
+
+# Go
+vendor/
+bin/
+
+# Secrets pass: credential material never enters snippet range
+secrets/
+**/secrets/
+*.env
+**/credentials.json
+*.key
+*.pem
+*_rsa
+*_ed25519

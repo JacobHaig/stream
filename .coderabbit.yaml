@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-US
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  review_status: true
+  auto_review:
+    enabled: true
+    drafts: false
+  path_instructions:
+    - path: "**/*.md"
+      instructions: "Prose clarity and broken links only; do not nitpick style."
+    - path: "**/*.go"
+      instructions: >-
+        Standard library only: flag any import that is not from the Go standard
+        library or this module (ADR-0002). Flag a generic method on Stream[T]
+        whose result type wraps T (for example Stream[Pair[T, U]]); it must be a
+        package function (ADR-0005). Incremental operators must handle negative
+        weights and need a property test against the reference evaluator.
+        Watch for data races and for per-row type assertions in the runtime.
+    - path: "go.mod"
+      instructions: "go.mod must have no require block (ADR-0002)."
+    - path: "plans/architecture/**"
+      instructions: >-
+        ADRs are append-only. Flag any edit to an accepted record other than
+        setting its Status to Superseded and filling Superseded by.
+  tools:
+    markdownlint: { enabled: true }
+    gitleaks: { enabled: true }
+    golangci-lint: { enabled: true }
+    shellcheck: { enabled: true }
