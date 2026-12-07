@@ -1,0 +1,152 @@
+package parser_test
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/uhstray-io/stream/sql/parser"
+	"github.com/uhstray-io/stream/sql/token"
+)
+
+func TestErrorMessageWithCaret(t *testing.T) {
+	src := "CREATE OR REFRESH MATERIALIZED VIEW daily AS\nSELECT day,\n  count(*) FORM page_views\nGROUP BY day"
+	_, err := parser.ParseFile("silver.sql", src)
+	want := `silver.sql:3:12: expected FROM, found "FORM"
+ 3 |   count(*) FORM page_views
+   |            ^
+hint: did you mean FROM?`
+	if err == nil || err.Error() != want {
+		t.Fatalf("got\n%v\nwant\n%s", err, want)
+	}
+	var e *token.Error
+	if !errors.As(err, &e) || e.Pos.Line != 3 || e.Pos.Col != 12 || e.Hint != "did you mean FROM?" {
+		t.Fatalf("error fields: %+v", e)
+	}
+}
+
+// TestErrors checks the first line and the hint of many errors.
+func TestErrors(t *testing.T) {
+	tests := []struct{ src, msg, hint string }{
+		// Misspelled keywords.
+		{"SELECT a FORM t", `1:10: expected FROM, found "FORM"`, "did you mean FROM?"},
+		{"SELECT * FORM t", `1:10: expected FROM, found "FORM"`, "did you mean FROM?"},
+		{"SELECT a FROM t WEHRE x = 1", `1:17: expected WHERE, found "WEHRE"`, "did you mean WHERE?"},
+		{"SELECT a FROM t GRUOP BY a", `1:17: expected GROUP, found "GRUOP"`, "did you mean GROUP?"},
+		{"SELECT a FROM t GROUP BY a ORDR BY a", `1:28: expected ORDER, found "ORDR"`, "did you mean ORDER?"},
+		{"SELECT a FROM t GROUP a", `1:23: expected BY, found "a"`, ""},
+		{"SLECT a FROM t", `1:1: expected CREATE, found "SLECT"`, ""},
+		{"CRATE STREAMING TABLE t", `1:1: expected CREATE, found "CRATE"`, "did you mean CREATE?"},
+		{"CREATE OR REFRESH STREAMNG TABLE t", `1:19: expected STREAMING, found "STREAMNG"`, "did you mean STREAMING?"},
+		{"CREATE MATERIALISED VIEW v AS SELECT 1", `1:8: expected MATERIALIZED, found "MATERIALISED"`, "did you mean MATERIALIZED?"},
+		{"CREATE STREAMING TABLE t (CONSTRAINT c EXPECT (a) ON VIOLATION DORP ROW)", `1:64: expected DROP, found "DORP"`, "did you mean DROP?"},
+		{"CREATE FLOW f AS AUTO CDC INTO t FROM s KEYZ (id) SEQUENCE BY seq", `1:41: expected KEYS, found "KEYZ"`, "did you mean KEYS?"},
+		{"CREATE FLOW f AS AUTO CDC INTO t FROM s KEYS (id) SEQUENCE BY seq STORD AS SCD TYPE 1", `1:67: expected STORED, found "STORD"`, "did you mean STORED?"},
+		{"SELECT CASE WHEN a THEN b EDN", `1:27: expected END, found "EDN"`, "did you mean END?"},
+		{"SELECT CAST(a AS BIGINTT)", `1:18: unknown type "BIGINTT"`, "did you mean BIGINT?"},
+		{"SELECT CAST(a AS widget)", `1:18: unknown type "widget"`, ""},
+
+		// Statements.
+		{"-- q\nSELECT 1", `2:1: expected CREATE, found "SELECT"`, "a pipeline file holds CREATE statements; to define a dataset from this query, write CREATE MATERIALIZED VIEW name AS SELECT ..."},
+		{"CREATE TABLE t AS SELECT 1", "1:8: CREATE TABLE is not supported in a pipeline", "use CREATE STREAMING TABLE or CREATE MATERIALIZED VIEW"},
+		{"CREATE VIEW v AS SELECT 1", "1:8: CREATE VIEW is not supported in a pipeline", "use CREATE STREAMING TABLE or CREATE MATERIALIZED VIEW"},
+		{"CREATE MATERIALIZED VIEW v", "1:27: expected AS, found end of input", ""},
+		{"CREATE MATERIALIZED VIEW v SELECT 1", `1:28: expected AS, found "SELECT"`, ""},
+		{"CREATE STREAMING TABLE t SELECT 1", `1:26: expected AS, ";" or end of input, found "SELECT"`, ""},
+		{"CREATE STREAMING TABLE t COMMENT 'a' COMMENT 'b'", "1:38: duplicate COMMENT clause", ""},
+		{"CREATE STREAMING TABLE t (a INT, CONSTRAINT c CHECK (a > 0))", "1:47: CHECK constraints are not supported", "use CONSTRAINT name EXPECT (condition)"},
+		{"CREATE STREAMING TABLE t (a)", `1:28: expected a type name, found ")"`, ""},
+		{"CREATE STREAMING TABLE select AS SELECT 1", `1:24: expected table name, found "select"`, "SELECT is a reserved word; to use it as a name, quote it: `select`"},
+		{"CREATE STREAMING TABLE a CREATE STREAMING TABLE b", `1:26: expected AS, ";" or end of input, found "CREATE"`, ""},
+		{"CREATE MATERIALIZED VIEW v AS SELECT 1 CREATE MATERIALIZED VIEW w AS SELECT 2", `1:40: expected ";" or end of input, found "CREATE"`, ""},
+		{"CREATE OR REFRESH FLOW f AS INSERT INTO t BY NAME SELECT 1", "1:19: CREATE FLOW does not take OR REFRESH or PRIVATE", "write CREATE FLOW name AS ..."},
+		{"CREATE FLOW f AS INSERT INTO t SELECT 1", `1:32: expected BY NAME, found "SELECT"`, "an append flow matches columns by name: INSERT INTO target BY NAME SELECT ..."},
+		{"CREATE FLOW f AS UPDATE t", `1:18: expected AUTO CDC or INSERT INTO, found "UPDATE"`, ""},
+		{"CREATE FLOW f AS AUTO CDC INTO t FROM s SEQUENCE BY seq", "1:56: expected KEYS, found end of input", ""},
+		{"CREATE FLOW f AS AUTO CDC INTO t FROM s KEYS (id)", "1:50: expected SEQUENCE BY, found end of input", ""},
+		{"CREATE FLOW f AS AUTO CDC INTO t FROM s KEYS (id) KEYS (x) SEQUENCE BY seq", "1:51: duplicate KEYS clause", ""},
+		{"CREATE FLOW f AS AUTO CDC INTO t FROM s KEYS (id) SEQUENCE BY seq STORED AS SCD TYPE 3", "1:86: expected 1 or 2, found number 3", ""},
+		{"CREATE FLOW f AS AUTO CDC INTO t FROM s KEYS (id) SEQUENCE BY seq TRACK HISTORY ON (a)", "1:84: TRACK HISTORY ON needs STORED AS SCD TYPE 2", ""},
+
+		// Queries.
+		{"SELECT", "1:7: expected an expression, found end of input", ""},
+		{"SELECT a,", "1:10: expected an expression, found end of input", ""},
+		{"SELECT a FROM", "1:14: expected table name, found end of input", ""},
+		{"SELECT a FROM t WHERE", "1:22: expected an expression, found end of input", ""},
+		{"SELECT a b c", `1:12: expected end of input, found "c"`, ""},
+		{"SELECT a FROM t JOIN u", "1:23: expected ON or USING, found end of input", ""},
+		{"SELECT a FROM t JOIN u WHERE x", `1:24: expected ON or USING, found "WHERE"`, ""},
+		{"SELECT a FROM t CROSS JOIN u ON x", "1:30: CROSS JOIN cannot have ON", "use INNER JOIN ... ON"},
+		{"SELECT a FROM t NATURAL JOIN u", "1:17: NATURAL JOIN is not supported", "name the join columns with JOIN ... USING (columns) or ON"},
+		{"SELECT a FROM t INTERSECT SELECT a FROM u", "1:17: INTERSECT is not supported", "UNION ALL is the supported set operation"},
+		{"SELECT a FROM t EXCEPT SELECT a FROM u", "1:17: EXCEPT is not supported", "UNION ALL is the supported set operation"},
+		{"SELECT * AS x FROM t", "1:10: * cannot have an alias", ""},
+		{"SELECT a AS FROM t", `1:13: expected alias name, found "FROM"`, "FROM is a reserved word; to use it as a name, quote it: `FROM`"},
+		{"SELECT a FROM (SELECT b FROM t", "1:31: expected \")\", found end of input", ""},
+		{"VALUES (1)", `1:1: expected CREATE, found "VALUES"`, ""},
+
+		// Expressions.
+		{"SELECT a +", "1:11: expected an expression, found end of input", ""},
+		{"SELECT (a", `1:10: expected ")", found end of input`, ""},
+		{"SELECT a IN ()", "1:13: IN needs at least one value", ""},
+		{"SELECT a IN (SELECT b FROM t)", "1:14: IN (subquery) is not supported", "use a LEFT SEMI JOIN or LEFT ANTI JOIN"},
+		{"SELECT (SELECT 1)", "1:9: subqueries in expressions are not supported", "use a JOIN"},
+		{"SELECT EXISTS (SELECT 1)", "1:8: EXISTS (subquery) is not supported", "use a LEFT SEMI JOIN"},
+		{"SELECT a IS TRUE", "1:13: IS TRUE is not supported", "use = TRUE, = FALSE, IS NULL or <=>"},
+		{"SELECT a IS 1", "1:13: expected NULL, found number 1", ""},
+		{"SELECT a BETWEEN 1", "1:19: expected AND, found end of input", ""},
+		{"SELECT CASE END", `1:13: expected WHEN, found "END"`, ""},
+		{"SELECT CAST(a)", `1:14: expected AS, found ")"`, ""},
+		{"SELECT sum(*)", "1:12: sum(*) is not valid; only count(*) takes *", ""},
+		{"SELECT f(a", `1:11: expected "," or ")", found end of input`, ""},
+		{"SELECT row_number() OVER (ORDER BY a)", "1:21: window functions (OVER ...) are not supported", ""},
+		{"SELECT count(*) FILTER (WHERE a)", "1:17: aggregate FILTER (WHERE ...) is not supported", "use count_if or CASE WHEN inside the aggregate"},
+		{"SELECT a[0]", "1:9: subscripts ([...]) are not supported", "use element_at(array, index) or get_json_object"},
+		{"SELECT raw:a.b", "1:11: the : JSON path operator is not supported", "use get_json_object(column, '$.path')"},
+		{"SELECT INTERVAL 1 DAY", "1:8: INTERVAL literals are not supported", ""},
+		{"SELECT 1 + t.*", "1:14: t.* is only allowed in a select list", ""},
+		{"SELECT a FROM t GROUP BY a ORDR", `1:28: expected ORDER, found "ORDR"`, "did you mean ORDER?"},
+		{"SELECT a AS b c", `1:15: expected end of input, found "c"`, ""},
+		{"SELECT a FROM read_files('x' 'y')", `1:30: expected "," or ")", found string 'y'`, ""},
+		{"SELECT f(*)", "1:10: f(*) is not valid; only count(*) takes *", ""},
+		{"SELECT 1 + *", "1:12: * is only allowed in a select list and in count(*)", ""},
+		{"SELECT (a, b)", "1:10: row values such as (a, b) are not supported", ""},
+		{"SELECT a ! b", `1:10: unexpected character "!"`, "use NOT for negation and <> or != for not equal"},
+		{"SELECT 1.5L", "1:8: invalid number 1.5L: the L suffix needs an integer", ""},
+		{"SELECT CAST(a AS DECIMAL(40, 2))", "1:18: invalid DECIMAL precision or scale: precision must be 1 to 38 and scale at most the precision", ""},
+		{"SELECT CAST(a AS VARCHAR)", `1:25: expected "(", found ")"`, ""},
+		{"SELECT a FROM t WHERE x = 'unclosed", "1:27: string is not closed: missing '", ""},
+	}
+	for _, tt := range tests {
+		// Sources that start with SELECT are parsed as queries, the rest
+		// as files.
+		_, err := parser.ParseFile("q.sql", tt.src)
+		if strings.HasPrefix(tt.src, "SELECT") {
+			_, err = parser.ParseQuery("q.sql", tt.src)
+		}
+		var e *token.Error
+		if !errors.As(err, &e) {
+			t.Errorf("%q: error %v is not a *token.Error", tt.src, err)
+			continue
+		}
+		if got, want := e.Short(), "q.sql:"+tt.msg; got != want {
+			t.Errorf("%q\n got %s\nwant %s", tt.src, got, want)
+		}
+		if e.Hint != tt.hint {
+			t.Errorf("%q: hint %q, want %q", tt.src, e.Hint, tt.hint)
+		}
+	}
+}
+
+func TestDeepNestingIsAnError(t *testing.T) {
+	src := "SELECT "
+	for range 5000 {
+		src += "("
+	}
+	src += "1"
+	_, err := parser.ParseQuery("deep.sql", src)
+	var e *token.Error
+	if !errors.As(err, &e) || e.Msg != "query is nested too deeply" {
+		t.Fatalf("got %v", err)
+	}
+}
