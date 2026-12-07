@@ -87,11 +87,18 @@ func writeNode(b *strings.Builder, n Node) {
 		writeNode(b, *n)
 	case Union:
 		b.WriteString("(")
+		sep := " UNION ALL "
+		if n.ByName {
+			sep = " UNION ALL BY NAME "
+		}
 		for i, in := range n.Inputs {
 			if i > 0 {
-				b.WriteString(" UNION ALL ")
+				b.WriteString(sep)
 			}
 			writeNode(b, in)
+		}
+		if len(n.Columns) > 0 {
+			b.WriteString(" COLUMNS (" + identList(n.Columns) + ")")
 		}
 		b.WriteString(")")
 	case *Union:

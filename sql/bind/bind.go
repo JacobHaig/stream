@@ -43,6 +43,10 @@ type Config struct {
 	// where the table is defined ("file.sql:3:1"), so that later errors
 	// about the table can point at its definition.
 	Defined func(table, at string)
+	// Inputs, when set, is called by Files for each table that flows write
+	// to, with a description of each input of its by-name union, in order:
+	// "the table's query" or "flow <name>".
+	Inputs func(table string, inputs []string)
 }
 
 func (c *Config) udf(name string) (*plan.Func, bool) {

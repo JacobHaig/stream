@@ -43,11 +43,13 @@ func cfg() *bind.Config { return &bind.Config{Sources: fakeSources{}} }
 
 func bindFile(t *testing.T, src string) string {
 	t.Helper()
+	conf := cfg()
+	conf.Tables = []string{"a2"}
 	f, err := parser.ParseFile("test.sql", src)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tables, err := bind.Files(cfg(), f)
+	tables, err := bind.Files(conf, f)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +160,7 @@ KEYS (id, region) SEQUENCE BY ts COLUMNS (id, region, v) STORED AS SCD TYPE 2;
 `)
 	want := lines(
 		"table all_events STREAMING TABLE",
-		"  union all",
+		"  union all by name",
 		"    scan raw",
 		"    scan source b_files = files(mem://more/, csv)",
 		"table hist AUTO CDC SCD2",
@@ -310,5 +312,25 @@ func TestClosest(t *testing.T) {
 	}
 	if _, ok := bind.Closest("zzzz", []string{"user_id", "page"}); ok {
 		t.Fatal("matched a far name")
+	}
+}
+
+func TestInsertIntoByName(t *testing.T) {
+	got := bindFile(t, `
+CREATE STREAMING TABLE t (id BIGINT, name STRING);
+CREATE FLOW a AS INSERT INTO t BY NAME SELECT id, name FROM STREAM(a2);
+CREATE FLOW b AS INSERT INTO t BY NAME SELECT name, id FROM STREAM(a2);
+`)
+	want := lines(
+		"table t STREAMING TABLE",
+		"  project CAST(id AS BIGINT) AS id, CAST(name AS STRING) AS name",
+		"    union all by name (id, name)",
+		"      project id, name",
+		"        scan a2",
+		"      project name, id",
+		"        scan a2",
+	)
+	if got != want {
+		t.Fatalf("got\n%swant\n%s", got, want)
 	}
 }

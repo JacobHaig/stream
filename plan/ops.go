@@ -338,3 +338,83 @@ func distinctOp(in *op) *op {
 	}
 	return o
 }
+
+// unionByNameOp concatenates inputs matching columns by name. stored, when
+// set, is the target's stored schema: its columns come first, in its order.
+func unionByNameOp(ins []*op, columns []string, stored *row.Schema) (*op, error) {
+	if len(ins) == 0 {
+		return nil, bindErr("UNION ALL BY NAME has no inputs")
+	}
+	var cols []relCol
+	index := map[string]int{}
+	add := func(name string, k row.Kind) {
+		index[name] = len(cols)
+		cols = append(cols, relCol{name: name, kind: k})
+	}
+	for _, name := range columns {
+		if _, dup := index[name]; dup {
+			return nil, bindErr("UNION ALL BY NAME: column %s is listed twice", quoteIdent(name))
+		}
+		add(name, row.KindNull)
+	}
+	if stored != nil {
+		for j := range stored.Len() {
+			add(stored.Column(j).Name, stored.Column(j).Kind)
+		}
+	}
+	fixedCols := len(columns) > 0
+	var retracts string
+	live := false
+	for i, in := range ins {
+		if retracts == "" {
+			retracts = in.rel.retracts
+		}
+		live = live || in.rel.live
+		seen := map[string]bool{}
+		for _, c := range in.rel.cols {
+			if seen[c.name] {
+				return nil, bindErr("UNION ALL BY NAME: input %d has two columns named %s; give one an alias", i+1, quoteIdent(c.name))
+			}
+			seen[c.name] = true
+			j, ok := index[c.name]
+			if !ok {
+				if fixedCols {
+					msg := fmt.Sprintf("UNION ALL BY NAME: input %d has column %s, which is not in the column list (%s)",
+						i+1, quoteIdent(c.name), identList(columns))
+					if s := closest(c.name, columns); s != "" {
+						msg += "; did you mean " + quoteIdent(s) + "?"
+					}
+					return nil, bindErr("%s", msg)
+				}
+				add(c.name, c.kind)
+				continue
+			}
+			k, ok := commonKind(cols[j].kind, c.kind)
+			if cols[j].kind == row.KindNull {
+				k, ok = c.kind, true
+			}
+			if !ok {
+				return nil, bindErr("UNION ALL BY NAME: column %s is %s in one input and %s in input %d; CAST one of them",
+					quoteIdent(c.name), sqlType(cols[j].kind), sqlType(c.kind), i+1)
+			}
+			cols[j].kind = k
+		}
+	}
+	fixedOut := fixedCols || !live
+	o := &op{rel: rel{cols: cols, retracts: retracts, live: !fixedOut}, inputs: ins}
+	o.schema = o.rel.schema()
+	detail := "BY NAME"
+	if fixedCols {
+		detail += " COLUMNS (" + identList(columns) + ")"
+	}
+	o.explain = newExplain("union", detail, o.schema, ins...)
+	// Every input is read whole: columns are matched by name at run time.
+	o.add = func(g *gctx, ids []dataflow.NodeID) dataflow.NodeID {
+		bound := make([]*row.Schema, len(ins))
+		for i, in := range ins {
+			bound[i] = in.schema
+		}
+		return g.node(o.explain, dataflow.NewRowUnionByName(ids, bound, o.schema, fixedOut, castValue))
+	}
+	return o, nil
+}

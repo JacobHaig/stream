@@ -143,7 +143,14 @@ func formatNode(b *strings.Builder, n plan.Node, depth int) {
 		formatNode(b, n.Left, depth+1)
 		formatNode(b, n.Right, depth+1)
 	case plan.Union:
-		fmt.Fprintf(b, "%sunion all\n", pad)
+		byName := ""
+		if n.ByName {
+			byName = " by name"
+			if len(n.Columns) > 0 {
+				byName += " (" + strings.Join(n.Columns, ", ") + ")"
+			}
+		}
+		fmt.Fprintf(b, "%sunion all%s\n", pad, byName)
 		for _, in := range n.Inputs {
 			formatNode(b, in, depth+1)
 		}

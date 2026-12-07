@@ -121,6 +121,9 @@ func (env *refEnv) eval(n Node) refRel {
 	case Join:
 		return env.join(n)
 	case Union:
+		if n.ByName {
+			return env.unionByName(n)
+		}
 		var r rel
 		var inputs []refRel
 		for i, x := range n.Inputs {
@@ -158,6 +161,52 @@ func (env *refEnv) eval(n Node) refRel {
 		return refRel{r: in.r, rows: out}
 	}
 	panic(fmt.Sprintf("ref: %T", n))
+}
+
+func (env *refEnv) unionByName(n Union) refRel {
+	var inputs []refRel
+	var cols []relCol
+	find := func(name string) int {
+		for j, c := range cols {
+			if c.name == name {
+				return j
+			}
+		}
+		return -1
+	}
+	for _, name := range n.Columns {
+		cols = append(cols, relCol{name: name})
+	}
+	for _, x := range n.Inputs {
+		in := env.eval(x)
+		inputs = append(inputs, in)
+		for _, c := range in.r.cols {
+			j := find(c.name)
+			switch {
+			case j < 0:
+				cols = append(cols, relCol{name: c.name, kind: c.kind})
+			case cols[j].kind == row.KindNull:
+				cols[j].kind = c.kind
+			default:
+				cols[j].kind, _ = commonKind(cols[j].kind, c.kind)
+			}
+		}
+	}
+	out := bag{}
+	for _, in := range inputs {
+		for x, w := range in.rows {
+			vals := make([]row.Value, len(cols))
+			for j, c := range in.r.cols {
+				k := find(c.name)
+				vals[k] = x.Get(j)
+				if !vals[k].IsNull() && cols[k].kind != row.KindNull {
+					vals[k] = castValue(vals[k], cols[k].kind)
+				}
+			}
+			out[row.Make(vals...)] += w
+		}
+	}
+	return refRel{r: rel{cols: cols}, rows: clean(out)}
 }
 
 func clean(b bag) bag {
@@ -527,6 +576,15 @@ func refQueries() map[string]Node {
 		"union_widen": Union{Inputs: []Node{
 			Project{Input: a, Items: []Item{{Expr: C("f")}}},
 			Project{Input: b, Items: []Item{{Expr: C("w")}}},
+		}},
+		"union_by_name": Union{ByName: true, Inputs: []Node{
+			Project{Input: a, Items: []Item{{Expr: C("k")}, {Expr: C("s")}, {Expr: C("v")}}},
+			Project{Input: b, Items: []Item{{Expr: C("s")}, {Expr: C("w"), Name: "f"}, {Expr: C("k")}}},
+			Project{Input: a, Items: []Item{{Expr: C("f")}, {Expr: Fn("upper", C("s")), Name: "t"}}},
+		}},
+		"union_by_name_cols": Union{ByName: true, Columns: []string{"s", "missing", "k"}, Inputs: []Node{
+			Project{Input: b, Items: []Item{{Expr: C("k")}, {Expr: C("s")}}},
+			Project{Input: a, Items: []Item{{Expr: C("s")}, {Expr: C("f"), Name: "k"}}},
 		}},
 		"distinct": Distinct{Input: Project{Input: a, Items: []Item{{Expr: C("k")}, {Expr: C("s")}}}},
 		"having": Filter{Input: Aggregate{Input: b, Keys: []Item{{Expr: C("s")}}, Aggs: []Agg{{Func: AggCount, Name: "n"}}},

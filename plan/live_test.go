@@ -171,3 +171,99 @@ func TestStarReplaceRename(t *testing.T) {
 		t.Errorf("rename of a missing column: %v", err)
 	}
 }
+
+// UNION ALL BY NAME matches columns by name; without a column list it
+// follows columns that its inputs gain at run time.
+func TestUnionByNameLive(t *testing.T) {
+	s1 := &memSource{name: "s1", schema: schema("id int, a string")}
+	s2 := &memSource{name: "s2", schema: schema("b string, id int")}
+	p := pipe(
+		mv("u", Union{ByName: true, Inputs: []Node{Scan{Source: s1}, Scan{Source: s2}}}),
+		mv("fixed", Union{ByName: true, Columns: []string{"id", "a", "c"}, Inputs: []Node{Scan{Source: s1}, Project{Input: Scan{Source: s2}, Items: []Item{{Expr: C("id")}}}}}),
+	)
+	prog := compileT(t, p)
+	if got := NodeString(p.Tables[1].Query); got != "(STREAM(s1) UNION ALL BY NAME (SELECT id FROM STREAM(s2)) COLUMNS (id, a, c))" {
+		t.Errorf("NodeString = %s", got)
+	}
+	r := newRunner(t, prog)
+	r.mustStep(map[string]Batch{"s1": ins(s1.schema, R(1, "x")), "s2": ins(s2.schema, R("y", 2))})
+	// s2 gains c, then s1 gains c too: one column.
+	r.mustStep(map[string]Batch{"s2": ins(schema("b string, id int, c int"), R("z", 3, 30))})
+	r.mustStep(map[string]Batch{"s1": ins(schema("id int, a string, c int"), R(4, "w", 40))})
+	if got, want := names(r.schemas["u"]), "id,a,b,c"; got != want {
+		t.Errorf("u schema %s, want %s", got, want)
+	}
+	if got, want := r.rows("u"), []string{"(1, x)", "(2, NULL, y)", "(3, NULL, z, 30)", "(4, w, NULL, 40)"}; !slices.Equal(got, want) {
+		t.Errorf("u = %v, want %v", got, want)
+	}
+	if got, want := names(r.schemas["fixed"]), "id,a,c"; got != want {
+		t.Errorf("fixed schema %s, want %s", got, want)
+	}
+	if got, want := r.rows("fixed"), []string{"(1, x)", "(2)", "(3)", "(4, w, 40)"}; !slices.Equal(got, want) {
+		t.Errorf("fixed = %v, want %v", got, want)
+	}
+	_, err := Compile(context.Background(), pipe(mv("t", Union{ByName: true, Columns: []string{"id", "b2"}, Inputs: []Node{Scan{Source: s2}}})))
+	if err == nil || !strings.Contains(err.Error(), "input 1 has column b, which is not in the column list (id, b2); did you mean b2?") {
+		t.Errorf("error %v", err)
+	}
+}
+
+// The order of columns a BY NAME union gains at run time is the order of
+// arrival. A recompile with the stored schema (TableSchema) keeps those
+// positions, whatever order the source schemas list them in, so rows keep
+// their identity.
+func TestUnionByNameStableAcrossRecompile(t *testing.T) {
+	base1, base2 := schema("id int, a string"), schema("id int")
+	for _, cFirst := range []bool{true, false} {
+		s1 := &memSource{name: "s1", schema: base1}
+		s2 := &memSource{name: "s2", schema: base2}
+		p := pipe(mv("u", Union{ByName: true, Inputs: []Node{Scan{Source: s1}, Scan{Source: s2}}}))
+		r := newRunner(t, compileT(t, p))
+		s1b, s2c := schema("id int, a string, b string"), schema("id int, c int")
+		first := map[string]Batch{"s2": ins(s2c, R(2, 20))}
+		second := map[string]Batch{"s1": ins(s1b, R(1, "x", "y"))}
+		if !cFirst {
+			first, second = second, first
+		}
+		r.mustStep(first)
+		r.mustStep(second)
+		stored := r.schemas["u"]
+		want := "id,a,c,b"
+		if !cFirst {
+			want = "id,a,b,c"
+		}
+		if got := names(stored); got != want {
+			t.Fatalf("c first %v: running schema %s, want %s", cFirst, got, want)
+		}
+
+		// Recompile against the evolved sources, with and without the
+		// stored schema.
+		evolved := SourceSchema(func(_ context.Context, s Source) (*row.Schema, error) {
+			if s.Name() == "s1" {
+				return s1b, nil
+			}
+			return s2c, nil
+		})
+		hinted, err := Compile(context.Background(), p, evolved, TableSchema(func(string) *row.Schema { return stored }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := names(hinted.Table("u").Schema); got != want {
+			t.Errorf("c first %v: recompiled schema %s, want the stored %s", cFirst, got, want)
+		}
+		// The same input rows give the same output rows as before.
+		r2 := newRunner(t, hinted)
+		r2.mustStep(map[string]Batch{"s1": ins(s1b, R(1, "x", "y")), "s2": ins(s2c, R(2, 20))})
+		if got, want := r2.rows("u"), r.rows("u"); !slices.Equal(got, want) {
+			t.Errorf("c first %v: recompiled rows %v, want %v", cFirst, got, want)
+		}
+		// Without the stored schema the order is the fixed rule.
+		plain, err := Compile(context.Background(), p, evolved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := names(plain.Table("u").Schema); got != "id,a,b,c" {
+			t.Errorf("unhinted schema %s", got)
+		}
+	}
+}

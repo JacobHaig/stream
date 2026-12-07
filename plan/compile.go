@@ -156,6 +156,17 @@ func SourceSchema(f func(ctx context.Context, src Source) (*row.Schema, error)) 
 	}
 }
 
+// TableSchema gives Compile the stored schema of each table (nil when the
+// table has none yet). Compile uses it where the output column order is
+// decided at run time, so that a recompiled pipeline keeps the positions
+// of the stored rows: a table whose query is a UNION ALL BY NAME without a
+// column list starts with the stored columns, in stored order, then adds
+// the columns the stored schema lacks (first input first, then each
+// input's column order, the rule the running union also follows).
+func TableSchema(f func(table string) *row.Schema) CompileOption {
+	return func(c *compiler) { c.storedOf = f }
+}
+
 // errUpstream marks a table that reads a table with errors.
 var errUpstream = errors.New("plan: an input table has errors")
 
@@ -165,6 +176,8 @@ type compiler struct {
 	sources map[string]*sourceInfo
 	tables  map[string]*tableState
 	cur     *tableState // table being compiled
+	// storedOf returns the stored schema of a table, or nil.
+	storedOf func(table string) *row.Schema
 	// schemaOf returns the schema a source is bound against.
 	schemaOf func(ctx context.Context, src Source) (*row.Schema, error)
 }
@@ -369,6 +382,12 @@ func (c *compiler) compile(n Node) (*op, error) {
 			}
 			ins[i] = in
 		}
+		if n.ByName {
+			return unionByNameOp(ins, n.Columns, nil)
+		}
+		if len(n.Columns) > 0 {
+			return nil, bindErr("UNION ALL: Columns needs ByName")
+		}
 		return unionOp(ins)
 	case Distinct:
 		in, err := c.compile(n.Input)
@@ -513,7 +532,7 @@ func (c *compiler) table(ts *tableState) error {
 	default:
 		return bindErr("unknown table kind %d", t.Kind)
 	}
-	q, err := c.compile(t.Query)
+	q, err := c.query(t)
 	if err != nil {
 		return err
 	}
@@ -563,6 +582,28 @@ func (c *compiler) table(ts *tableState) error {
 	ts.info.Definition = definition(t)
 	ts.info.Fingerprint = c.fingerprint(ts)
 	return nil
+}
+
+// query compiles the query of t, using the stored schema of t for a
+// by-name union at its root.
+func (c *compiler) query(t *Table) (*op, error) {
+	u, ok := deref(t.Query).(Union)
+	if !ok || !u.ByName || len(u.Columns) > 0 || c.storedOf == nil {
+		return c.compile(t.Query)
+	}
+	stored := c.storedOf(t.Name)
+	if stored == nil {
+		return c.compile(t.Query)
+	}
+	ins := make([]*op, len(u.Inputs))
+	for i, x := range u.Inputs {
+		in, err := c.compile(x)
+		if err != nil {
+			return nil, err
+		}
+		ins[i] = in
+	}
+	return unionByNameOp(ins, nil, stored)
 }
 
 // bindExpectations compiles the expectations of a table.

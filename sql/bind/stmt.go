@@ -15,6 +15,7 @@ type def struct {
 	cdc    *ast.CreateFlow // the AUTO CDC flow, if any
 	cdcIn  *ast.File       // its file
 	flows  []plan.Node     // INSERT INTO flows, in order
+	fnames []string        // the flow names, for errors
 	first  ast.Pos         // position of the definition, for duplicate errors
 }
 
@@ -132,9 +133,6 @@ func (b *binder) createTable(st *ast.CreateTable) *plan.Table {
 	if st.Query != nil {
 		b.srcCtx = t.Name
 		t.Query = b.query(st.Query, nil)
-		if len(st.Columns) > 0 {
-			t.Query = b.castColumns(t.Query, st.Columns)
-		}
 	}
 	return t
 }
@@ -196,6 +194,7 @@ func (b *binder) flow(st *ast.CreateFlow, defs map[string]*def) {
 			return
 		}
 		d.flows = append(d.flows, b.query(body.Query, nil))
+		d.fnames = append(d.fnames, "flow "+st.Name.String())
 	default:
 		b.fail(st.Pos(), "unsupported flow", "")
 	}
@@ -265,14 +264,30 @@ func (b *binder) finish(d *def) *plan.Table {
 	if t.Query != nil {
 		inputs = append([]plan.Node{t.Query}, inputs...)
 	}
-	switch len(inputs) {
-	case 0:
+	if len(inputs) == 0 {
 		b.fail(d.create.Pos(), "streaming table "+t.Name+" has no query and no flow writes to it", "add AS SELECT ..., or a CREATE FLOW ... INTO "+t.Name)
 		return nil
-	case 1:
+	}
+	cols := d.create.Columns
+	if len(d.flows) == 0 {
 		t.Query = inputs[0]
-	default:
-		t.Query = plan.Union{Inputs: inputs}
+	} else {
+		// INSERT INTO ... BY NAME: flows match the table's columns by name.
+		u := plan.Union{Inputs: inputs, ByName: true}
+		for _, c := range cols {
+			u.Columns = append(u.Columns, c.Name.Name)
+		}
+		t.Query = u
+		if b.cfg.Inputs != nil {
+			var names []string
+			if len(inputs) > len(d.flows) {
+				names = append(names, "the table's query")
+			}
+			b.cfg.Inputs(t.Name, append(names, d.fnames...))
+		}
+	}
+	if len(cols) > 0 {
+		t.Query = b.castColumns(t.Query, cols)
 	}
 	return t
 }

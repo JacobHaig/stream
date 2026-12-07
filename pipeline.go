@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -34,7 +35,8 @@ type Pipeline struct {
 	funcs  map[string]*plan.Func
 	views  map[string]plan.Node
 	errs   []error
-	at     map[string]string // table -> where it is defined, for errors
+	at     map[string]string   // table -> where it is defined, for errors
+	inputs map[string][]string // table -> its by-name union inputs, for errors
 }
 
 type tableDef struct {
@@ -45,6 +47,7 @@ type tableDef struct {
 type appendFlow struct {
 	target string
 	df     *DataFrame
+	at     string // where AppendFlow was called
 }
 
 // PipelineOption configures a pipeline.
@@ -61,6 +64,7 @@ func Parallelism(n int) PipelineOption { return func(p *Pipeline) { p.parallelis
 func NewPipeline(name string, opts ...PipelineOption) *Pipeline {
 	p := &Pipeline{name: name, byName: map[string]*tableDef{}, funcs: map[string]*plan.Func{},
 		views: map[string]plan.Node{}, at: map[string]string{}}
+	p.inputs = map[string][]string{}
 	for _, o := range opts {
 		o(p)
 	}
@@ -375,7 +379,11 @@ func kindName(k plan.TableKind) string {
 // AppendFlow adds df as another input of the streaming table target: its
 // rows are appended to the table (CREATE FLOW ... AS INSERT INTO in SQL).
 func (p *Pipeline) AppendFlow(target string, df *DataFrame) {
-	p.flows = append(p.flows, appendFlow{target: target, df: df})
+	f := appendFlow{target: target, df: df}
+	if _, file, line, ok := runtime.Caller(1); ok {
+		f.at = filepath.Base(file) + ":" + strconv.Itoa(line)
+	}
+	p.flows = append(p.flows, f)
 }
 
 // View names a query so that SQL (p.SQL, SQL files) can read it like a
@@ -504,6 +512,7 @@ func (p *Pipeline) Plan() (*plan.Pipeline, error) {
 	if len(p.sql) > 0 {
 		cfg := p.bindConfig()
 		cfg.Defined = func(table, at string) { p.at[table] = at }
+		cfg.Inputs = func(table string, in []string) { p.inputs[table] = in }
 		for _, d := range p.tables {
 			cfg.Tables = append(cfg.Tables, d.t.Name)
 		}
@@ -532,11 +541,11 @@ func (p *Pipeline) Plan() (*plan.Pipeline, error) {
 		case f.df.err != nil:
 			errs = append(errs, fmt.Errorf("AppendFlow(%s): %w", f.target, f.df.err))
 		default:
-			if u, ok := target.Query.(plan.Union); ok {
-				target.Query = plan.Union{Inputs: append(append([]plan.Node{}, u.Inputs...), f.df.node)}
-			} else {
-				target.Query = plan.Union{Inputs: []plan.Node{target.Query, f.df.node}}
+			if p.inputs[f.target] == nil {
+				p.inputs[f.target] = []string{"the table's query"}
 			}
+			p.inputs[f.target] = append(p.inputs[f.target], "AppendFlow at "+f.at)
+			target.Query = appendByName(target.Query, f.df.node)
 		}
 	}
 	if err := errors.Join(errs...); err != nil {
@@ -560,6 +569,24 @@ func (p *Pipeline) Compile(ctx context.Context) (*plan.Program, error) {
 	return prog, nil
 }
 
+// appendByName adds flow as another input of a table's query, matching
+// columns by name (INSERT INTO ... BY NAME). A query that is already a
+// by-name union, possibly under the casts of a declared schema, gains an
+// input; any other query becomes the first input of a new one.
+func appendByName(q, flow plan.Node) plan.Node {
+	if p, ok := q.(plan.Project); ok {
+		if u, ok := p.Input.(plan.Union); ok && u.ByName {
+			p.Input = appendByName(u, flow)
+			return p
+		}
+	}
+	if u, ok := q.(plan.Union); ok && u.ByName {
+		u.Inputs = append(append([]plan.Node{}, u.Inputs...), flow)
+		return u
+	}
+	return plan.Union{Inputs: []plan.Node{q, flow}, ByName: true}
+}
+
 // locate adds where a table is defined to each compile error about it.
 func (p *Pipeline) locate(err error) error {
 	if j, ok := err.(interface{ Unwrap() []error }); ok {
@@ -571,17 +598,40 @@ func (p *Pipeline) locate(err error) error {
 		return errors.Join(out...)
 	}
 	var be *plan.BindError
-	if errors.As(err, &be) && p.at[be.Table] != "" {
-		return &locatedError{err: err, at: p.at[be.Table]}
+	if !errors.As(err, &be) {
+		return err
 	}
-	return err
+	le := &locatedError{err: err, at: p.at[be.Table]}
+	if m := unionInput.FindStringSubmatch(be.Msg); m != nil {
+		if i, _ := strconv.Atoi(m[1]); i >= 1 && i <= len(p.inputs[be.Table]) {
+			le.input = "input " + m[1] + " is " + p.inputs[be.Table][i-1]
+		}
+	}
+	if le.at == "" && le.input == "" {
+		return err
+	}
+	return le
 }
 
-// locatedError is a compile error with where its table is defined.
+// unionInput finds the 1-based input number in a by-name union error.
+var unionInput = regexp.MustCompile(`BY NAME: input (\d+) `)
+
+// locatedError is a compile error with where its table is defined and, for
+// a by-name union, which flow the failing input is.
 type locatedError struct {
-	err error
-	at  string
+	err   error
+	at    string
+	input string
 }
 
-func (e *locatedError) Error() string { return e.err.Error() + " (table defined at " + e.at + ")" }
+func (e *locatedError) Error() string {
+	var notes []string
+	if e.input != "" {
+		notes = append(notes, e.input)
+	}
+	if e.at != "" {
+		notes = append(notes, "table defined at "+e.at)
+	}
+	return e.err.Error() + " (" + strings.Join(notes, "; ") + ")"
+}
 func (e *locatedError) Unwrap() error { return e.err }

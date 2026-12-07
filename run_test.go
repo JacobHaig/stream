@@ -271,3 +271,55 @@ func TestFileSourceForwardsSchemaMethods(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// INSERT INTO ... BY NAME and AppendFlow match columns by name: a flow
+// with the columns in another order, or with fewer columns, writes the
+// right values. Without a declared schema a new column is appended; with
+// one, an undeclared column is an error.
+func TestFlowsMatchColumnsByName(t *testing.T) {
+	land := "mem://byname"
+	put(t, land, "u/1.jsonl", `{"id":1,"name":"ann","extra":"x"}`)
+	p := stream.NewPipeline("byname")
+	p.SQLFile("flows.sql", `
+CREATE STREAMING TABLE src AS SELECT * FROM STREAM read_files('mem://byname/u/', format => 'json');
+CREATE STREAMING TABLE t;
+CREATE FLOW a AS INSERT INTO t BY NAME SELECT id, name FROM STREAM(src);
+CREATE FLOW b AS INSERT INTO t BY NAME SELECT name, id + 10 AS id FROM STREAM(src);
+CREATE FLOW c AS INSERT INTO t BY NAME SELECT id + 20 AS id FROM STREAM(src);
+CREATE FLOW d AS INSERT INTO t BY NAME SELECT extra, id + 30 AS id FROM STREAM(src);
+CREATE STREAMING TABLE typed (id BIGINT, name STRING);
+CREATE FLOW e AS INSERT INTO typed BY NAME SELECT name, id FROM STREAM(src);
+`)
+	src := p.ReadTable("src")
+	p.AppendFlow("typed", src.Select("name", stream.Col("id").Add(100).As("id")))
+	prog, err := p.Compile(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newRunner(prog)
+	r.epoch(t)
+	want := strings.Join([]string{
+		"id=1 name=ann x1",
+		"id=11 name=ann x1",
+		"id=21 x1",
+		"id=31 name=NULL extra=x x1",
+	}, "\n")
+	if got := r.contents("t"); got != want {
+		t.Fatalf("t =\n%s\nwant\n%s", got, want)
+	}
+	if got, want := r.contents("typed"), "id=1 name=ann x1\nid=101 name=ann x1"; got != want {
+		t.Fatalf("typed =\n%s\nwant\n%s", got, want)
+	}
+
+	bad := stream.NewPipeline("byname")
+	bad.SQLFile("bad.sql", `
+CREATE STREAMING TABLE src AS SELECT * FROM STREAM read_files('mem://byname/u/', format => 'json');
+CREATE STREAMING TABLE typed (id BIGINT, name STRING);
+CREATE FLOW e AS INSERT INTO typed BY NAME SELECT id, extra FROM STREAM(src);
+`)
+	_, err = bad.Compile(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "column extra") || !strings.Contains(err.Error(), "input 1 is flow e") {
+		t.Fatalf("an undeclared column must be an error naming the flow, got %v", err)
+	}
+	t.Log(err)
+}

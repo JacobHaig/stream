@@ -15,9 +15,10 @@ import (
 //
 // Unless the node is fixed, a column that an input gains at run time and
 // that the output does not have yet is appended to the output, in the order
-// in which the node first sees such columns. That order is not part of a
-// snapshot: after a restore, columns are matched again from the schemas
-// the graph was compiled with.
+// in which the node first sees them: within one epoch, first input first,
+// then each input's column order. That order is not part of a snapshot; it
+// is recorded by the stored schema of the target table, which the compiler
+// reads back (plan.TableSchema) so that a new graph keeps the positions.
 type RowUnionByName struct {
 	nodeBase
 	stateless

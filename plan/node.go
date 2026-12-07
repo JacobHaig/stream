@@ -206,6 +206,20 @@ type Join struct {
 // compatible kinds; names come from the first input.
 type Union struct {
 	Inputs []Node
+	// ByName matches columns by name, not position (UNION ALL BY NAME). The
+	// output has the first input's columns, then the columns of later
+	// inputs that it lacks, in order of first appearance; an input without
+	// a column gives NULL, and kinds widen as for a positional union. A
+	// column that an input gains at run time is appended (in the order the
+	// union first sees such columns: within one epoch, first input first,
+	// then each input's column order), unless Columns is set. For a table
+	// whose query is such a union, Compile with TableSchema keeps the
+	// stored column order, so a recompile keeps row positions.
+	ByName bool
+	// Columns (ByName only), when set, are the output columns, in order:
+	// the target's declared columns. A column no input has is NULL (kind
+	// NULL); an input column not in the list is an error.
+	Columns []string
 }
 
 // Distinct removes duplicate rows (SELECT DISTINCT).
