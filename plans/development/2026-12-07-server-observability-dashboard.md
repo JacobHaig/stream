@@ -180,6 +180,36 @@ dashboard quickly.
 - **Live updates** come over SSE. When the browser reconnects, it catches up
   from the API.
 
+### 4.4.1 Dashboard requirements (user, 2026-12-07)
+
+The panel must read like a Databricks pipelines and workloads view:
+
+- **A DAG on every pipeline page and on the overview page:**
+  - an all-pipelines graph showing the dependencies between pipelines;
+  - each pipeline's table graph (bronze → silver → gold);
+  - live state colours: idle, queued, running, completed, failed,
+    recomputing;
+  - edges labelled with rows moved in the last update.
+- **A workloads panel:** everything running right now, with each pipeline's
+  current update and its running flows, a progress indicator, elapsed time,
+  and what is queued next or waiting for its schedule.
+- **All pipelines:** their state, trigger and next check, last update result,
+  backlog, and throughput sparklines.
+- **Metrics on the dashboard itself**, not only at `/metrics`:
+  - **Resource use:** process CPU, heap and RSS memory, GC pauses and
+    goroutines (from `runtime/metrics`), and operator state size for each
+    pipeline and each node, as charts over time.
+  - **Tables:** row count, size on disk (data bytes and file count), versions,
+    the time of the last commit, and growth over time.
+  - **Updates:** duration, rows per second, rows added and removed, retries,
+    and whether a table was **recomputed** (no-op, schema grow, recompute by
+    difference, full refresh) with the reason, plus expectation pass and fail
+    rates.
+  - **Sources:** backlog over time, time since new input was last seen, and
+    poll latency.
+- **Charts:** our own small SVG chart helpers (line, bar, sparkline). There
+  are no chart libraries, because of the stdlib-only, no-build-step rule.
+
 ### 4.5 Config (`config`, new)
 
 - `stream.yaml` is read by **our own parser for a strict YAML subset**:
@@ -216,3 +246,10 @@ dashboard quickly.
       restart (tested).
 - [ ] The dashboard works offline from the single binary; there are no
       external requests.
+- [ ] **Live dashboard review.** An agent starts `stream serve` with the
+      example pipelines on a free port. Port 8080 is in use by the user, so it
+      checks first and uses 8081 or the next free port. It drives real data
+      through the service, including the day-2 `seq` schema change and a
+      recompute. It opens the dashboard in a real browser and reviews every
+      page against §4.4 and §4.4.1, with screenshots. It reports visual and
+      functional defects, and they are fixed before the wave is committed.
