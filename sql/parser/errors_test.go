@@ -150,3 +150,21 @@ func TestDeepNestingIsAnError(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// TestFragmentErrors: errors in SQL fragments from the Go API point into the
+// fragment text. With no name, the message starts at the position.
+func TestFragmentErrors(t *testing.T) {
+	_, err := parser.ParseExpr("", "user_id IS NOT NUL")
+	want := "1:16: expected NULL, found \"NUL\"\n 1 | user_id IS NOT NUL\n   |                ^\nhint: did you mean NULL?"
+	if err == nil || err.Error() != want {
+		t.Fatalf("got\n%v\nwant\n%s", err, want)
+	}
+	_, err = parser.ParseSelectItem("SelectExpr", "lower(page) AS")
+	if err == nil || !strings.HasPrefix(err.Error(), "SelectExpr:1:15: expected alias name, found end of input\n 1 | lower(page) AS\n") {
+		t.Fatalf("got\n%v", err)
+	}
+	_, err = parser.ParseSelectItem("", "* EXCEPT (op seq)")
+	if err == nil || !strings.HasPrefix(err.Error(), `1:14: expected ")", found "seq"`) {
+		t.Fatalf("got\n%v", err)
+	}
+}
