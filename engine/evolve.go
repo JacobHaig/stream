@@ -1,0 +1,502 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/plan"
+	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/storage"
+	"github.com/uhstray-io/stream/zset"
+)
+
+// tableMeta is what the checkpoints remember about a dynamic table: the
+// definition it was last committed with and its schema. Every commit record
+// carries it for every dynamic table, so it survives checkpoint retention.
+type tableMeta struct {
+	Fingerprint string      `json:"fingerprint,omitempty"`
+	Definition  string      `json:"definition,omitempty"`
+	Schema      *row.Schema `json:"schema,omitempty"`
+}
+
+// recomputePlan marks an epoch as a recompute by difference in the offset
+// log, so a replay after a crash does the same.
+type recomputePlan struct {
+	// Reasons maps what caused the recompute (a table, or "source <name>")
+	// to the reason.
+	Reasons map[string]string `json:"reasons"`
+	// NewDataOnly are tables whose new definition applies to new data
+	// only (refresh_policy = 'new_data_only'): they get the new rows of the
+	// epoch, not a recomputed history.
+	NewDataOnly []string `json:"new_data_only,omitempty"`
+}
+
+func (p *recomputePlan) String() string {
+	var parts []string
+	for _, k := range slices.Sorted(maps.Keys(p.Reasons)) {
+		parts = append(parts, k+": "+p.Reasons[k])
+	}
+	return strings.Join(parts, "; ")
+}
+
+// Decision is what the engine does with a dynamic table when a pipeline
+// starts, after comparing its definition and schema with the stored ones.
+type Decision string
+
+// The decisions.
+const (
+	// DecisionNew: the pipeline has no committed epoch yet.
+	DecisionNew Decision = "new"
+	// DecisionUnchanged: same definition and schema.
+	DecisionUnchanged Decision = "unchanged"
+	// DecisionSchemaGrew: columns were appended; stored rows stay valid.
+	DecisionSchemaGrew Decision = "schema_grew"
+	// DecisionRecompute: the table is recomputed and only the difference
+	// with its stored contents is written.
+	DecisionRecompute Decision = "recompute"
+	// DecisionNewDataOnly: the definition changed and the table's
+	// refresh_policy is new_data_only: the new definition applies to new
+	// data only.
+	DecisionNewDataOnly Decision = "new_data_only"
+	// DecisionBreaking: a column was renamed, dropped or narrowed. The
+	// pipeline fails until it gets a full refresh.
+	DecisionBreaking Decision = "breaking"
+)
+
+// tableDecision is the decision for one table, with its reason.
+type tableDecision struct {
+	table    string
+	decision Decision
+	reason   string
+}
+
+// decide compares the compiled tables of a dynamic pipeline with the stored
+// metadata (plan §3). committed says whether the pipeline has committed an
+// epoch. It returns one decision per table, the recompute to plan (nil if
+// none), and an error naming every breaking change.
+func decide(prog *program, stored map[string]tableMeta, committed bool) ([]tableDecision, *recomputePlan, error) {
+	var out []tableDecision
+	rc := &recomputePlan{Reasons: map[string]string{}}
+	var breaking []string
+	for _, t := range prog.tables {
+		d := decideTable(t, stored, committed, prog.policy[t.Name])
+		out = append(out, d)
+		switch d.decision {
+		case DecisionRecompute:
+			rc.Reasons[t.Name] = d.reason
+		case DecisionNewDataOnly:
+			rc.NewDataOnly = append(rc.NewDataOnly, t.Name)
+		case DecisionBreaking:
+			breaking = append(breaking, fmt.Sprintf("table %s: %s", t.Name, d.reason))
+		}
+	}
+	if committed {
+		for _, name := range slices.Sorted(maps.Keys(stored)) {
+			if prog.table(name) == nil {
+				out = append(out, tableDecision{name, DecisionRecompute, "table removed from the pipeline; its stored data is left in place"})
+				rc.Reasons[name] = "table removed"
+			}
+		}
+	}
+	if len(breaking) > 0 {
+		return out, nil, permanent(fmt.Errorf("full refresh needed: %s", strings.Join(breaking, "; ")))
+	}
+	if len(rc.Reasons) == 0 {
+		// Only new_data_only changes (or none): the old state is kept.
+		return out, nil, nil
+	}
+	return out, rc, nil
+}
+
+func decideTable(t *plan.TableInfo, stored map[string]tableMeta, committed bool, policy string) tableDecision {
+	d := tableDecision{table: t.Name}
+	if !committed {
+		d.decision, d.reason = DecisionNew, "first run"
+		return d
+	}
+	m, ok := stored[t.Name]
+	if !ok {
+		if policy == PolicyNewDataOnly {
+			d.decision, d.reason = DecisionNewDataOnly, "new table; refresh_policy = new_data_only, so it starts with new data only"
+			return d
+		}
+		d.decision, d.reason = DecisionRecompute, "new table: computed from the history of its inputs"
+		return d
+	}
+
+	changes, impact := schemaChanges(m.Schema, t.Schema, m.Definition == t.Definition)
+	if impact == row.ImpactBreaking {
+		d.decision, d.reason = DecisionBreaking, describeChanges(changes)
+		return d
+	}
+	if impact == row.ImpactWiden {
+		d.decision, d.reason = DecisionRecompute, describeChanges(changes)
+		return d
+	}
+	if m.Fingerprint != t.Fingerprint {
+		why := "definition changed"
+		if m.Definition == t.Definition {
+			why = fmt.Sprintf("an input changed (%s)", strings.Join(t.Inputs, ", "))
+		}
+		if policy == PolicyNewDataOnly {
+			d.decision, d.reason = DecisionNewDataOnly, why+"; refresh_policy = new_data_only: the new definition applies to new data only"
+			return d
+		}
+		d.decision, d.reason = DecisionRecompute, why
+		return d
+	}
+	if impact == row.ImpactAppend {
+		d.decision, d.reason = DecisionSchemaGrew, describeChanges(changes)
+		return d
+	}
+	d.decision, d.reason = DecisionUnchanged, "same definition and schema"
+	return d
+}
+
+// schemaChanges compares a stored schema with a current one. When the
+// definition is the same, a current schema that is an older form of the
+// stored one is not a change: the stored table grew at run time (a star
+// picked up a new source column) and the compiler saw an older sample of
+// the source. When the definition changed, a missing column is a real drop.
+func schemaChanges(stored, current *row.Schema, sameDefinition bool) ([]row.Change, row.Impact) {
+	if stored == nil || current == nil {
+		return nil, 0
+	}
+	changes := row.Diff(stored, current)
+	impact := row.MaxImpact(changes)
+	if impact > row.ImpactAppend && sameDefinition {
+		if back := row.Diff(current, stored); row.MaxImpact(back) <= row.ImpactWiden && onlyGrowth(back) {
+			return nil, 0
+		}
+	}
+	return changes, impact
+}
+
+// onlyGrowth reports whether every change appends or widens a column.
+func onlyGrowth(changes []row.Change) bool {
+	for _, c := range changes {
+		if c.Impact != row.ImpactAppend && c.Impact != row.ImpactWiden {
+			return false
+		}
+	}
+	return true
+}
+
+func describeChanges(changes []row.Change) string {
+	parts := make([]string, len(changes))
+	for i, c := range changes {
+		parts[i] = c.String()
+	}
+	return strings.Join(parts, ", ")
+}
+
+// schemaSource is implemented by dynamic sources that know their schema at
+// an offset and the schema changes of an epoch (files.RowsSource and
+// table.RowsSource).
+type schemaSource interface {
+	SchemaAt(ctx context.Context, at []byte) (*row.Schema, error)
+	SchemaChanges(ctx context.Context, from, to []byte) ([]row.Change, error)
+}
+
+// sourceSchemas returns the schema function for compiling a dynamic
+// pipeline: a source is bound against its schema at the committed offset,
+// so that the compiled tables describe the data the stored tables hold;
+// columns that arrive later are picked up at run time.
+func sourceSchemas(offsets map[string][]byte) sourceSchemaFunc {
+	return func(ctx context.Context, src plan.Source) (*row.Schema, error) {
+		if off := offsets[src.Name()]; off != nil {
+			if s, ok := src.(schemaSource); ok {
+				sch, err := s.SchemaAt(ctx, off)
+				if err != nil {
+					return nil, err
+				}
+				if sch != nil {
+					return sch, nil
+				}
+			}
+		}
+		return src.Schema(ctx)
+	}
+}
+
+// sourceSchemaEvents reports the schema changes of the planned epoch for
+// every dynamic source, and returns the widenings and breaking changes.
+func (r *runner) sourceSchemaEvents(ctx context.Context, rec offsetRecord) (widen, breaking map[string]string, err error) {
+	for _, src := range r.g.Sources() {
+		s, ok := src.Origin().(schemaSource)
+		rng, planned := rec.Sources[src.Name()]
+		if !ok || !planned || bytes.Equal(rng.From, rng.To) {
+			continue
+		}
+		var changes []row.Change
+		if err := guard("source "+src.Name()+": schema changes", func() (err error) {
+			changes, err = s.SchemaChanges(ctx, rng.From, rng.To)
+			return err
+		}); err != nil {
+			return nil, nil, err
+		}
+		if rng.From == nil {
+			var sch *row.Schema
+			if err := guard("source "+src.Name()+": schema", func() (err error) {
+				sch, err = s.SchemaAt(ctx, rng.To)
+				return err
+			}); err != nil {
+				return nil, nil, err
+			}
+			r.ev.emit(Event{Type: EventSchemaChanged, Epoch: rec.Epoch, Source: src.Name(),
+				Schema: sch.String(), Message: "initial schema"})
+			continue
+		}
+		if len(changes) == 0 {
+			continue
+		}
+		r.ev.emit(Event{Type: EventSchemaChanged, Epoch: rec.Epoch, Source: src.Name(),
+			Changes: changeStrings(changes), Message: describeChanges(changes)})
+		switch row.MaxImpact(changes) {
+		case row.ImpactWiden:
+			if widen == nil {
+				widen = map[string]string{}
+			}
+			widen["source "+src.Name()] = describeChanges(changes)
+		case row.ImpactBreaking:
+			if breaking == nil {
+				breaking = map[string]string{}
+			}
+			breaking["source "+src.Name()] = describeChanges(changes)
+		}
+	}
+	return widen, breaking, nil
+}
+
+func changeStrings(changes []row.Change) []string {
+	out := make([]string, len(changes))
+	for i, c := range changes {
+		out[i] = c.String()
+	}
+	return out
+}
+
+// tableSchemaEvent reports a change of a dynamic table's schema between its
+// last commit and this epoch; the first commit reports the initial schema.
+func (r *runner) tableSchemaEvent(epoch uint64, name string, old, cur *row.Schema) {
+	if cur == nil {
+		return
+	}
+	if old == nil {
+		r.ev.emit(Event{Type: EventSchemaChanged, Epoch: epoch, Table: name, Schema: cur.String(), Message: "initial schema"})
+		return
+	}
+	changes := row.Diff(old, cur)
+	if len(changes) == 0 {
+		return
+	}
+	r.ev.emit(Event{Type: EventSchemaChanged, Epoch: epoch, Table: name, Schema: cur.String(),
+		Changes: changeStrings(changes), Message: describeChanges(changes)})
+}
+
+// executeRecompute runs a recompute by difference: a fresh graph reads every
+// source from the beginning up to the planned end offsets, which gives the
+// full new contents of every table under the current definitions. Each
+// table then commits only the difference with its stored contents (nothing
+// when they are equal), as a normal idempotent epoch. Tables listed in
+// NewDataOnly commit only the output of the new data of the epoch. The
+// fresh graph's state becomes the pipeline's state.
+func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt int) (*dataflow.Result, []TableEvent, error) {
+	epoch := rec.Epoch
+	// Compile against the source schemas at the end of the epoch: a
+	// widened column (Int to Float) must be bound as widened, and the
+	// stored values are rewritten through the new graph.
+	prog, err := compile(ctx, r.def.p, sourceSchemas(rec.ends()))
+	if err != nil {
+		var be *plan.BindError
+		if errors.As(err, &be) {
+			return nil, nil, permanent(err)
+		}
+		return nil, nil, err
+	}
+	g, err := prog.build()
+	if err != nil {
+		return nil, nil, permanent(err)
+	}
+	read := func(src dataflow.Source, from, to []byte) (any, error) {
+		var b any
+		err := guard("source "+src.Name()+": read", func() (err error) {
+			b, err = src.Read(ctx, from, to)
+			return err
+		})
+		if err != nil && from == nil && errors.Is(err, storage.ErrNotExist) {
+			return nil, permanent(fmt.Errorf("recompute (%s): source %s cannot replay its history: %w; "+
+				"set the table property %s = '%s' on the changed tables to apply their new definition to new data only, or run a full refresh",
+				rec.Recompute, src.Name(), err, RefreshPolicy, PolicyNewDataOnly))
+		}
+		return b, err
+	}
+	exec := func(rangeOf func(sourceRange) (from, to []byte)) (*dataflow.Result, error) {
+		batches := map[dataflow.NodeID]any{}
+		for _, src := range g.Sources() {
+			rng, ok := rec.Sources[src.Name()]
+			if !ok {
+				continue
+			}
+			from, to := rangeOf(rng)
+			if bytes.Equal(from, to) {
+				continue
+			}
+			b, err := read(src, from, to)
+			if err != nil {
+				return nil, err
+			}
+			batches[src.ID()] = b
+		}
+		return g.Exec(ctx, batches)
+	}
+
+	// contents[t] is the full new contents; fresh[t] the output of the new
+	// data only (split mode).
+	var res *dataflow.Result
+	contents := map[string]dataflow.RowBatch{}
+	fresh := map[string]dataflow.RowBatch{}
+	if len(rec.Recompute.NewDataOnly) == 0 {
+		res, err = exec(func(s sourceRange) ([]byte, []byte) { return nil, s.To })
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, t := range g.Tables() {
+			b, _ := res.Output(t.ID()).(dataflow.RowBatch)
+			contents[t.Name()] = dataflow.RowBatch{Schema: b.Schema, Rows: zset.Consolidate(b.Rows)}
+		}
+	} else {
+		hist, err := exec(func(s sourceRange) ([]byte, []byte) { return nil, s.From })
+		if err != nil {
+			return nil, nil, err
+		}
+		res, err = exec(func(s sourceRange) ([]byte, []byte) { return s.From, s.To })
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, t := range g.Tables() {
+			h, _ := hist.Output(t.ID()).(dataflow.RowBatch)
+			n, _ := res.Output(t.ID()).(dataflow.RowBatch)
+			sch := n.Schema
+			if sch == nil {
+				sch = h.Schema
+			}
+			contents[t.Name()] = dataflow.RowBatch{Schema: sch, Rows: zset.Consolidate(zset.Concat(h.Rows, n.Rows))}
+			fresh[t.Name()] = dataflow.RowBatch{Schema: sch, Rows: zset.Consolidate(n.Rows)}
+		}
+	}
+	if err := r.hook(hookAfterExec, epoch); err != nil {
+		return nil, nil, err
+	}
+
+	// Diff each table with what is stored, and commit the difference.
+	deltas := map[string]dataflow.RowBatch{}
+	computed := map[string]int{}
+	for _, t := range g.Tables() {
+		c := contents[t.Name()]
+		computed[t.Name()] = len(c.Rows)
+		if slices.Contains(rec.Recompute.NewDataOnly, t.Name()) {
+			deltas[t.Name()] = fresh[t.Name()]
+			continue
+		}
+		var stored zset.Batch[row.Row]
+		if err := guard("table "+t.Name()+": snapshot", func() (err error) {
+			_, stored, err = r.e.cfg.tables.snapshot(ctx, t.Location())
+			return err
+		}); err != nil {
+			return nil, nil, fmt.Errorf("recompute: read table %s: %w", t.Name(), err)
+		}
+		diff := zset.Consolidate(zset.Concat(c.Rows, zset.Negate(stored)))
+		deltas[t.Name()] = dataflow.RowBatch{Schema: c.Schema, Rows: diff}
+	}
+	r.g, r.prog = g, prog
+	out := func(t dataflow.Table) any { return deltas[t.Name()] }
+	tables, err := r.commitTables(ctx, epoch, out)
+	if err != nil {
+		return nil, nil, err
+	}
+	for i := range tables {
+		tables[i].Recomputed = true
+		tables[i].RowsComputed = computed[tables[i].Name]
+	}
+	return res, tables, nil
+}
+
+// readCheckpoint reads what start needs: the latest committed epoch, its
+// end offsets and table metadata, and the planned epochs after it.
+type checkpointState struct {
+	epoch     uint64 // latest committed epoch, or the epoch base
+	committed bool   // a commit record exists
+	offsets   map[string][]byte
+	meta      map[string]tableMeta
+	pending   []offsetRecord // planned epochs after epoch, in order
+}
+
+func (r *runner) readCheckpoint(ctx context.Context) (checkpointState, error) {
+	var cs checkpointState
+	epoch, found, err := r.ckpt.latestCommit(ctx)
+	if err != nil {
+		return cs, err
+	}
+	cs.offsets, cs.meta = map[string][]byte{}, map[string]tableMeta{}
+	if !found {
+		// Nothing committed since the start or the last full refresh:
+		// count on from the epoch base.
+		if epoch, err = r.ckpt.base(ctx); err != nil {
+			return cs, err
+		}
+	} else {
+		rec, ok, err := r.ckpt.readOffsets(ctx, epoch)
+		if err != nil {
+			return cs, err
+		}
+		if !ok {
+			return cs, permanent(fmt.Errorf("epoch %d is committed but its offset log is missing", epoch))
+		}
+		cs.offsets = rec.ends()
+		commit, err := r.ckpt.readCommit(ctx, epoch)
+		if err != nil {
+			return cs, err
+		}
+		for name, t := range commit.Tables {
+			if t.Fingerprint != "" || t.Schema != nil {
+				cs.meta[name] = t.tableMeta
+			}
+		}
+	}
+	cs.epoch, cs.committed = epoch, found
+	// At most two planned epochs: a normal one, and the recompute that
+	// superseded it.
+	for e := epoch + 1; e <= epoch+2; e++ {
+		rec, ok, err := r.ckpt.readOffsets(ctx, e)
+		if err != nil {
+			return cs, err
+		}
+		if !ok {
+			break
+		}
+		cs.pending = append(cs.pending, rec)
+	}
+	return cs, nil
+}
+
+// emitDecisions records the decision for every table.
+func (r *runner) emitDecisions(ds []tableDecision) {
+	for _, d := range ds {
+		r.ev.emit(Event{Type: EventTableDecision, Epoch: r.epoch, Table: d.table, Decision: d.decision, Message: d.reason})
+	}
+	r.e.setStatus(r.def, func(s *Status) {
+		for _, d := range ds {
+			i := slices.IndexFunc(s.Tables, func(ts TableStatus) bool { return ts.Name == d.table })
+			if i >= 0 {
+				s.Tables[i].Decision, s.Tables[i].Reason = d.decision, d.reason
+			}
+		}
+	})
+}

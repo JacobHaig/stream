@@ -857,7 +857,7 @@ func TestInferSpellings(t *testing.T) {
 			e := New(testOpts(memURL("ckpt"))...)
 			e.Add(pa, Triggered())
 			e.Add(pb, Triggered())
-			ups, err := plan(e.defs)
+			ups, err := planDAG(e.defs)
 			if err != nil {
 				t.Fatal(err)
 			}

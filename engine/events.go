@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 )
 
@@ -45,7 +46,18 @@ const (
 	EventRunStopped EventType = "run_stopped"
 	// EventRunFailed: the run failed.
 	EventRunFailed EventType = "run_failed"
+	// EventTableDecision: when a dynamic pipeline starts, what the engine
+	// does with each table after comparing its definition and schema with
+	// the stored ones (Decision, with the reason in Message).
+	EventTableDecision EventType = "table_decision"
+	// EventSchemaChanged: the schema of a source (Source) or a table
+	// (Table) changed in an epoch. The first epoch reports the initial
+	// schema (Message "initial schema"); later ones list Changes.
+	EventSchemaChanged EventType = "schema_changed"
 )
+
+// CauseRecompute is the Cause of the events of a recompute by difference.
+const CauseRecompute = "recompute"
 
 // Event is one entry of a pipeline's event log. Fields that do not apply to
 // an event type are empty.
@@ -66,10 +78,21 @@ type Event struct {
 	// Tables lists what each table committed, with expectation counts.
 	Tables []TableEvent `json:"tables,omitempty"`
 	// Cause says why a full refresh happened: "requested" (FullRefresh)
-	// or "upstream <pipeline>" (the cascade from a refreshed upstream).
-	Cause   string `json:"cause,omitempty"`
-	Message string `json:"message,omitempty"`
-	Error   string `json:"error,omitempty"`
+	// or "upstream <pipeline>" (the cascade from a refreshed upstream). On
+	// epoch events it is "recompute" for a recompute by difference.
+	Cause string `json:"cause,omitempty"`
+	// Table and Source name what a table_decision or schema_changed event
+	// is about.
+	Table  string `json:"table,omitempty"`
+	Source string `json:"source,omitempty"`
+	// Decision is the decision of a table_decision event.
+	Decision Decision `json:"decision,omitempty"`
+	// Schema is the schema after a schema_changed event, as text.
+	Schema string `json:"schema,omitempty"`
+	// Changes lists the schema changes of a schema_changed event.
+	Changes []string `json:"changes,omitempty"`
+	Message string   `json:"message,omitempty"`
+	Error   string   `json:"error,omitempty"`
 }
 
 // SourceEvent is the planned range (From, To] of one source.
@@ -97,6 +120,13 @@ type TableEvent struct {
 	// had this epoch (a replay).
 	Committed    bool               `json:"committed"`
 	Expectations []ExpectationEvent `json:"expectations,omitempty"`
+	// Recomputed is set in a recompute by difference: RowsComputed is the
+	// size of the table's recomputed contents, and Rows the size of the
+	// difference written.
+	Recomputed   bool `json:"recomputed,omitempty"`
+	RowsComputed int  `json:"rows_computed,omitempty"`
+
+	schema *row.Schema // a dynamic table's schema after the epoch
 }
 
 // ExpectationEvent counts the rows that passed and failed one expectation in
@@ -172,6 +202,18 @@ func (l *eventLog) slog(ev Event) {
 			na = append(na, slog.Int(fmt.Sprintf("%d %s", n.ID, n.Label), n.Rows))
 		}
 		attrs = append(attrs, slog.Group("nodes", na...))
+	}
+	if ev.Table != "" {
+		attrs = append(attrs, slog.String("table", ev.Table))
+	}
+	if ev.Source != "" {
+		attrs = append(attrs, slog.String("source", ev.Source))
+	}
+	if ev.Decision != "" {
+		attrs = append(attrs, slog.String("decision", string(ev.Decision)))
+	}
+	if len(ev.Changes) > 0 {
+		attrs = append(attrs, slog.Any("changes", ev.Changes))
 	}
 	if ev.Cause != "" {
 		attrs = append(attrs, slog.String("cause", ev.Cause))

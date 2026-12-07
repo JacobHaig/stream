@@ -5,12 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/uhstray-io/stream/storage"
-	"github.com/uhstray-io/stream/stream"
 
 	// Register the s3:// scheme for checkpoint and table URLs.
 	_ "github.com/uhstray-io/stream/storage/s3"
@@ -144,7 +144,7 @@ func DependsOn(names ...string) PipelineOption {
 // pipelineDef is one added pipeline.
 type pipelineDef struct {
 	name        string
-	p           *stream.Pipeline
+	p           Pipeline
 	trigger     Trigger
 	fullRefresh bool
 	dependsOn   []string
@@ -158,7 +158,7 @@ type pipelineDef struct {
 // and returns an error if it is invalid, if a pipeline with the same name
 // was added already, or if the engine is running. Run also returns every
 // error of Add, so a program may ignore Add's result.
-func (e *Engine) Add(p *stream.Pipeline, trigger Trigger, opts ...PipelineOption) error {
+func (e *Engine) Add(p Pipeline, trigger Trigger, opts ...PipelineOption) error {
 	err := e.add(p, trigger, opts)
 	if err != nil {
 		e.mu.Lock()
@@ -168,8 +168,8 @@ func (e *Engine) Add(p *stream.Pipeline, trigger Trigger, opts ...PipelineOption
 	return err
 }
 
-func (e *Engine) add(p *stream.Pipeline, trigger Trigger, opts []PipelineOption) error {
-	if p == nil {
+func (e *Engine) add(p Pipeline, trigger Trigger, opts []PipelineOption) error {
+	if p == nil || reflect.ValueOf(p).Kind() == reflect.Pointer && reflect.ValueOf(p).IsNil() {
 		return errors.New("engine: Add: nil pipeline")
 	}
 	d := &pipelineDef{name: p.Name(), p: p, trigger: trigger}
@@ -179,13 +179,16 @@ func (e *Engine) add(p *stream.Pipeline, trigger Trigger, opts []PipelineOption)
 	if trigger.continuous && trigger.interval <= 0 {
 		return fmt.Errorf("engine: pipeline %s: Continuous interval must be positive, got %s", d.name, trigger.interval)
 	}
-	g, err := p.Build()
+	if err := check(p); err != nil {
+		return fmt.Errorf("engine: %w", err)
+	}
+	sh, err := shapeOf(p)
 	if err != nil {
 		return fmt.Errorf("engine: %w", err)
 	}
 	var tables []TableStatus
-	for _, t := range g.Tables() {
-		tables = append(tables, TableStatus{Name: t.Name(), Location: t.Location()})
+	for _, t := range sh.tables {
+		tables = append(tables, TableStatus{Name: t.name, Location: t.location})
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -241,7 +244,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	if e.cfg.checkpoints == "" {
 		return errors.New("engine: no checkpoint location: use engine.Checkpoints(url)")
 	}
-	upstreams, err := plan(defs)
+	upstreams, err := planDAG(defs)
 	if err != nil {
 		return err
 	}
@@ -385,6 +388,10 @@ type TableStatus struct {
 	// Expectations has the pass and fail counts of each expectation, in
 	// the order they were declared. It is empty until the first commit.
 	Expectations []ExpectationStatus
+	// Decision and Reason say what the engine decided for a dynamic table
+	// when the pipeline last started (see Decision).
+	Decision Decision
+	Reason   string
 }
 
 // ExpectationStatus counts the rows that passed and failed one expectation.

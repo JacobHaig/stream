@@ -137,4 +137,51 @@
 //     another engine or process that reads a refreshed table fails with the
 //     table package's "table was dropped or recreated; run a full refresh of
 //     the reading pipeline" error, until it is refreshed too.
+//
+// # Schema and definition changes
+//
+// A dynamic pipeline (one with Plan, see Pipeline) is compiled each time it
+// starts. Every commit record keeps, per dynamic table, the fingerprint of
+// its definition, the definition text and its schema. At start the engine
+// compares them with the compiled pipeline and decides, per table, with a
+// table_decision event that gives the reason (also in Status.Tables):
+//
+//   - new: the pipeline has not committed yet.
+//   - unchanged: same definition and schema.
+//   - schema_grew: columns were appended (a source gained a field that a
+//     star selects). Stored rows stay valid, read with null in the new
+//     columns; nothing is rewritten.
+//   - recompute: the definition changed, an input was recomputed, a new
+//     table was added, or a column was widened (Int to Float). The table is
+//     recomputed by difference, below.
+//   - new_data_only: the definition changed and the table has the property
+//     refresh_policy = 'new_data_only'. Stored rows are kept; the new
+//     definition applies to data that arrives from now on.
+//   - breaking: a column was dropped, renamed or narrowed. The pipeline
+//     fails with "full refresh needed: <reason>" and writes nothing, until
+//     it runs with FullRefresh.
+//
+// Recompute by difference. A fresh graph reads every source from its
+// beginning up to the end offsets of the epoch, which gives the full new
+// contents of every table. Each table commits only the difference with its
+// stored contents, so an unchanged table writes nothing, and tables
+// downstream change only where the recomputed rows did. The epoch is a
+// normal idempotent epoch with cause "recompute" in its commit record and
+// events; the fresh graph's state becomes the pipeline's state. The offset
+// log marks the epoch as a recompute, so a crash during it replays the same
+// recompute. If the decisions change before any table committed it (for
+// example refresh_policy was set because the recompute failed), it is
+// planned again under a new epoch number. A source that can no longer
+// replay its history (deleted files) fails the recompute with an error that
+// suggests new_data_only or a full refresh.
+//
+// Widening is detected both in the compiled schema and in the source
+// schema changes of each planned epoch; values stored as Int are rewritten
+// as Float by the recompute.
+//
+// Events: schema_changed per source and per table, with the changes (the
+// first epoch reports "initial schema"); table_decision per table; and per
+// committed table the rows written and, for a recompute, the rows computed.
+// Typed pipelines (with Build) have none of this: their schema is the Go
+// type.
 package engine

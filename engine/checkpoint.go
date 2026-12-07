@@ -45,6 +45,8 @@ type offsetRecord struct {
 	Epoch   uint64                 `json:"epoch"`
 	Time    time.Time              `json:"time"`
 	Sources map[string]sourceRange `json:"sources"`
+	// Recompute is set for a recompute by difference.
+	Recompute *recomputePlan `json:"recompute,omitempty"`
 }
 
 // sourceRange is the range (From, To] of one source in one epoch. Offsets
@@ -68,14 +70,17 @@ type commitRecord struct {
 	Epoch      uint64                 `json:"epoch"`
 	Time       time.Time              `json:"time"`
 	DurationMS int64                  `json:"duration_ms"`
+	Cause      string                 `json:"cause,omitempty"` // "recompute" or empty
 	Tables     map[string]tableCommit `json:"tables,omitempty"`
 }
 
-// tableCommit is what one table committed in an epoch.
+// tableCommit is what one table committed in an epoch, and, for a dynamic
+// table, its definition fingerprint and schema after the epoch.
 type tableCommit struct {
 	Rows      int   `json:"rows"`
 	Version   int64 `json:"version,omitempty"`
 	Committed bool  `json:"committed"`
+	tableMeta
 }
 
 // epochKey returns the key of an epoch file, such as
@@ -179,6 +184,19 @@ func (c checkpoints) writeState(ctx context.Context, epoch uint64, data []byte) 
 		return fmt.Errorf("write state of epoch %d: %w", epoch, err)
 	}
 	return nil
+}
+
+// readCommit reads commits/<epoch>.json.
+func (c checkpoints) readCommit(ctx context.Context, epoch uint64) (commitRecord, error) {
+	data, err := c.read(ctx, epochKey(commitsDir, epoch, ".json"))
+	if err != nil {
+		return commitRecord{}, err
+	}
+	var rec commitRecord
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return commitRecord{}, permanent(fmt.Errorf("commit log of epoch %d: %w", epoch, err))
+	}
+	return rec, nil
 }
 
 // writeCommit writes commits/<epoch>.json. If it exists already, the epoch

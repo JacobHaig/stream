@@ -4,7 +4,8 @@ import (
 	"context"
 	"iter"
 
-	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/zset"
 )
 
 // tableWriter writes one table's deltas, one commit per epoch. It is the
@@ -16,6 +17,8 @@ type tableWriter interface {
 	Commit(ctx context.Context, epoch uint64, changes iter.Seq2[any, int64]) (version int64, committed bool, err error)
 	// LastEpoch returns the last epoch this writer committed.
 	LastEpoch(ctx context.Context) (epoch uint64, ok bool, err error)
+	// CommitRows is Commit for a dynamic table, with the rows' schema.
+	CommitRows(ctx context.Context, epoch uint64, schema *row.Schema, changes iter.Seq2[row.Row, int64]) (version int64, committed bool, err error)
 }
 
 // tableStore opens table writers and drops tables. The default uses package
@@ -23,6 +26,8 @@ type tableWriter interface {
 type tableStore struct {
 	open func(ctx context.Context, location, pipeline, table string) (tableWriter, error)
 	drop func(ctx context.Context, location string) error
+	// snapshot reads a dynamic table's current contents, consolidated.
+	snapshot func(ctx context.Context, location string) (*row.Schema, zset.Batch[row.Row], error)
 }
 
 // tableLocationer is implemented by sources that read a stored table, such
@@ -34,8 +39,8 @@ type tableLocationer interface {
 
 // sourceTableLocation returns the table location that src reads, if src
 // reads a stored table.
-func sourceTableLocation(src dataflow.Source) (string, bool) {
-	if t, ok := src.Origin().(tableLocationer); ok {
+func sourceTableLocation(origin any) (string, bool) {
+	if t, ok := origin.(tableLocationer); ok {
 		if loc := t.TableLocation(); loc != "" {
 			return loc, true
 		}

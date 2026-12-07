@@ -15,5 +15,6 @@ var defaultTables = tableStore{
 		}
 		return w, nil
 	},
-	drop: table.Drop,
+	drop:     table.Drop,
+	snapshot: table.RowSnapshot,
 }

@@ -9,10 +9,12 @@ import (
 	"maps"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/storage"
 )
 
@@ -105,13 +107,18 @@ type runner struct {
 	stopped bool // result is the context's error
 
 	// Pipeline state, owned by the run goroutine.
-	g       *dataflow.Graph
-	writers map[string]tableWriter // by table name
-	epoch   uint64                 // last committed epoch, 0 if none
-	offsets map[string][]byte      // end offsets of epoch
-	snap    []byte                 // operator state after epoch
-	pending *offsetRecord          // plan of epoch+1, once written
-	skipped bool                   // the last plan found no new data
+	prog       *program             // the compiled definition
+	meta       map[string]tableMeta // dynamic tables, as of epoch
+	recompute  *recomputePlan       // a recompute to plan next, nil if none
+	superseded uint64               // a planned epoch that a recompute replaces
+	decisions  []tableDecision      // the decisions of the last start
+	g          *dataflow.Graph
+	writers    map[string]tableWriter // by table name
+	epoch      uint64                 // last committed epoch, 0 if none
+	offsets    map[string][]byte      // end offsets of epoch
+	snap       []byte                 // operator state after epoch; nil: fresh graph
+	pending    *offsetRecord          // plan of epoch+1, once written
+	skipped    bool                   // the last plan found no new data
 }
 
 // newRunner returns a runner whose checkpoints and event log live in b,
@@ -181,7 +188,10 @@ func (r *runner) loop(ctx context.Context) error {
 			return err
 		}
 	}
-	if !r.def.trigger.continuous {
+	// A Triggered pipeline runs after its upstreams caught up. A dynamic
+	// one also waits when Continuous: it is compiled against the schemas
+	// of the tables it reads, so they must exist.
+	if _, dynamic := r.def.p.(planPipeline); !r.def.trigger.continuous || dynamic {
 		if err := r.waitUpstreams(ctx); err != nil {
 			return err
 		}
@@ -300,76 +310,160 @@ func (r *runner) retry(ctx context.Context, epoch uint64, f func(ctx context.Con
 	}
 }
 
-// start prepares the pipeline: full refresh if asked, build the graph,
-// recover from the checkpoints, and open the table writers.
+// start prepares the pipeline: full refresh if one is due, compile it,
+// compare dynamic tables with the stored metadata, recover from the
+// checkpoints, and open the table writers.
 func (r *runner) start(ctx context.Context, _ int) error {
-	g, err := r.def.p.Build()
-	if err != nil {
-		return permanent(err)
-	}
 	if r.refresh != nil {
-		if err := r.fullRefresh(ctx, g); err != nil {
+		sh, err := shapeOf(r.def.p)
+		if err != nil {
+			return permanent(err)
+		}
+		if err := r.fullRefresh(ctx, sh); err != nil {
 			return err
 		}
 	}
 	r.markRefreshDone(true)
-	if err := r.recover(ctx, g); err != nil {
-		return err
-	}
-	return r.openWriters(ctx)
-}
 
-// recover loads the last committed epoch into g and finds a planned but
-// unfinished epoch to replay.
-func (r *runner) recover(ctx context.Context, g *dataflow.Graph) error {
-	epoch, found, err := r.ckpt.latestCommit(ctx)
+	cs, err := r.readCheckpoint(ctx)
 	if err != nil {
 		return err
 	}
-	offsets := map[string][]byte{}
-	if !found {
-		// Nothing committed since the start or the last full refresh:
-		// count on from the epoch base.
-		if epoch, err = r.ckpt.base(ctx); err != nil {
-			return err
+	prog, err := compile(ctx, r.def.p, sourceSchemas(cs.offsets))
+	if err != nil {
+		var be *plan.BindError
+		if errors.As(err, &be) {
+			return permanent(err)
 		}
+		return err
 	}
-	if found {
-		rec, ok, err := r.ckpt.readOffsets(ctx, epoch)
+	r.prog = prog
+	r.epoch, r.offsets, r.meta = cs.epoch, cs.offsets, cs.meta
+	r.pending, r.recompute, r.superseded = nil, nil, 0
+
+	var decisions []tableDecision
+	if prog.dynamic {
+		ds, rc, err := decide(prog, cs.meta, cs.committed)
+		r.emitDecisions(ds)
 		if err != nil {
 			return err
 		}
-		if !ok {
-			return permanent(fmt.Errorf("epoch %d is committed but its offset log is missing", epoch))
+		decisions, r.recompute = ds, rc
+	}
+	r.decisions = decisions
+
+	// Pending epochs: replay the last one planned. A normal epoch that was
+	// planned under an older definition cannot be replayed when the
+	// definition changed; the recompute supersedes it, under the next
+	// epoch number.
+	g, err := prog.build()
+	if err != nil {
+		return permanent(err)
+	}
+	msg := "no unfinished epoch"
+	if n := len(cs.pending); n > 0 {
+		last := cs.pending[n-1]
+		replan := false
+		if last.Recompute != nil && !samePlan(last.Recompute, r.recompute) {
+			// The decisions changed since the recompute was planned (for
+			// example a refresh_policy was set because it failed). It can
+			// be planned again if no table has committed it yet.
+			if replan, err = r.untouched(ctx, g, last.Epoch); err != nil {
+				return err
+			}
 		}
-		offsets = rec.ends()
-		state, err := r.ckpt.readState(ctx, epoch)
+		switch {
+		case last.Recompute != nil && replan:
+			r.superseded = last.Epoch
+			msg = fmt.Sprintf("recompute epoch %d was planned but nothing of it was committed, and the decisions changed: it is planned again", last.Epoch)
+		case last.Recompute != nil:
+			r.pending, r.recompute = &last, nil
+			msg = fmt.Sprintf("recompute epoch %d was planned but not committed: replaying it", last.Epoch)
+		case r.recompute != nil:
+			r.superseded = last.Epoch
+			msg = fmt.Sprintf("epoch %d was planned but not committed, and the definition changed: a recompute replaces it", last.Epoch)
+		default:
+			r.pending = &last
+			msg = fmt.Sprintf("epoch %d was planned but not committed: replaying it", last.Epoch)
+		}
+	}
+
+	r.snap = nil // nil: a fresh graph is the state
+	recomputing := r.recompute != nil || (r.pending != nil && r.pending.Recompute != nil)
+	if cs.committed && !recomputing {
+		state, err := r.ckpt.readState(ctx, cs.epoch)
 		if err != nil {
 			return err
 		}
 		if err := guard("restore", func() error { return g.Restore(bytes.NewReader(state)) }); err != nil {
-			return permanent(fmt.Errorf("restore state of epoch %d (if the pipeline definition changed, use engine.FullRefresh): %w", epoch, err))
+			return permanent(restoreError(cs.epoch, decisions, err))
+		}
+		r.snap = state
+	}
+	r.g = g
+	if cs.committed || len(cs.pending) > 0 {
+		r.ev.emit(Event{Type: EventRecovered, Epoch: cs.epoch, Message: msg})
+	}
+	r.e.setStatus(r.def, func(s *Status) { s.LastEpoch = cs.epoch })
+	return r.openWriters(ctx)
+}
+
+// widened turns the decisions of the tables that were left as they are
+// into recomputes, because a source widened a column.
+func (r *runner) widened(widen map[string]string) {
+	reason := (&recomputePlan{Reasons: widen}).String() + ": stored values are rewritten as the wider type"
+	var ds []tableDecision
+	for i, d := range r.decisions {
+		if d.decision == DecisionUnchanged || d.decision == DecisionSchemaGrew {
+			r.decisions[i] = tableDecision{d.table, DecisionRecompute, reason}
+			ds = append(ds, r.decisions[i])
 		}
 	}
-	var snap bytes.Buffer
-	if err := guard("snapshot", func() error { return g.Snapshot(&snap) }); err != nil {
-		return permanent(err)
+	r.emitDecisions(ds)
+}
+
+// untouched reports whether no table of g has committed epoch (or a later
+// one). Sinks commit after their table, so they have not seen it either.
+func (r *runner) untouched(ctx context.Context, g *dataflow.Graph, epoch uint64) (bool, error) {
+	for _, t := range g.Tables() {
+		w, err := r.e.cfg.tables.open(ctx, t.Location(), r.def.name, t.Name())
+		if err != nil {
+			return false, fmt.Errorf("open table %s: %w", t.Name(), err)
+		}
+		last, ok, err := w.LastEpoch(ctx)
+		if err != nil {
+			return false, fmt.Errorf("table %s: %w", t.Name(), err)
+		}
+		if ok && last >= epoch {
+			return false, nil
+		}
 	}
-	pending, ok, err := r.ckpt.readOffsets(ctx, epoch+1)
-	if err != nil {
-		return err
+	return true, nil
+}
+
+// samePlan reports whether two recompute plans recompute the same tables
+// for the same reasons.
+func samePlan(a, b *recomputePlan) bool {
+	if a == nil || b == nil {
+		return a == b
 	}
-	r.g, r.epoch, r.offsets, r.snap, r.pending = g, epoch, offsets, snap.Bytes(), nil
-	msg := "no unfinished epoch"
-	if ok {
-		r.pending = &pending
-		msg = fmt.Sprintf("epoch %d was planned but not committed: replaying it", epoch+1)
+	return maps.Equal(a.Reasons, b.Reasons) &&
+		slices.Equal(slices.Sorted(slices.Values(a.NewDataOnly)), slices.Sorted(slices.Values(b.NewDataOnly)))
+}
+
+// restoreError explains a state snapshot that does not fit the graph.
+func restoreError(epoch uint64, ds []tableDecision, err error) error {
+	var kept []string
+	for _, d := range ds {
+		if d.decision == DecisionNewDataOnly {
+			kept = append(kept, d.table)
+		}
 	}
-	if found || ok {
-		r.ev.emit(Event{Type: EventRecovered, Epoch: epoch, Message: msg})
+	if len(kept) > 0 {
+		return fmt.Errorf("full refresh needed: the new definition of %s changes the operator state, so it cannot keep the state of epoch %d (refresh_policy = %s): %w",
+			strings.Join(kept, ", "), epoch, PolicyNewDataOnly, err)
 	}
-	r.e.setStatus(r.def, func(s *Status) { s.LastEpoch = epoch })
-	return nil
+	return fmt.Errorf("restore state of epoch %d (if the pipeline definition changed, use engine.FullRefresh): %w", epoch, err)
 }
 
 // openWriters opens a writer for every table and checks that no table is
@@ -377,9 +471,9 @@ func (r *runner) recover(ctx context.Context, g *dataflow.Graph) error {
 // do not know about (for example after the checkpoints were deleted by hand)
 // would silently ignore the new epochs with the same numbers.
 func (r *runner) openWriters(ctx context.Context) error {
-	limit := r.epoch
+	limit := max(r.epoch, r.superseded)
 	if r.pending != nil {
-		limit = r.pending.Epoch
+		limit = max(limit, r.pending.Epoch)
 	}
 	r.writers = map[string]tableWriter{}
 	for _, t := range r.g.Tables() {
@@ -400,15 +494,18 @@ func (r *runner) openWriters(ctx context.Context) error {
 }
 
 // reset rebuilds the graph and restores the state of the last committed
-// epoch. The engine calls it after a failed attempt, because a failed Exec
-// leaves some nodes with the epoch applied and others without.
+// epoch (or keeps it fresh when that is the state). The engine calls it
+// after a failed attempt, because a failed Exec leaves some nodes with the
+// epoch applied and others without.
 func (r *runner) reset() error {
-	g, err := r.def.p.Build()
+	g, err := r.prog.build()
 	if err != nil {
 		return permanent(err)
 	}
-	if err := guard("restore", func() error { return g.Restore(bytes.NewReader(r.snap)) }); err != nil {
-		return permanent(fmt.Errorf("restore state of epoch %d: %w", r.epoch, err))
+	if r.snap != nil {
+		if err := guard("restore", func() error { return g.Restore(bytes.NewReader(r.snap)) }); err != nil {
+			return permanent(fmt.Errorf("restore state of epoch %d: %w", r.epoch, err))
+		}
 	}
 	r.g = g
 	return nil
@@ -466,10 +563,15 @@ func (r *runner) failed(ctx context.Context, epoch uint64, err error) {
 
 // plan returns the plan of the next epoch: the pending one if there is one,
 // else a new plan written to the offset log. It returns nil when no source
-// has new data.
+// has new data and no recompute is due.
+//
+// A recompute by difference is planned when the pipeline started with a
+// changed definition or schema (see decide), and when a source's schema
+// widened a column in this epoch (old values must be re-encoded).
 func (r *runner) plan(ctx context.Context) (*offsetRecord, error) {
 	if r.pending == nil {
-		rec := offsetRecord{Epoch: r.epoch + 1, Time: time.Now().UTC(), Sources: map[string]sourceRange{}}
+		next := max(r.epoch, r.superseded) + 1
+		rec := offsetRecord{Epoch: next, Time: time.Now().UTC(), Sources: map[string]sourceRange{}}
 		changed := false
 		for _, src := range r.g.Sources() {
 			from := r.offsets[src.Name()]
@@ -486,20 +588,40 @@ func (r *runner) plan(ctx context.Context) (*offsetRecord, error) {
 			}
 			rec.Sources[src.Name()] = sourceRange{From: from, To: to}
 		}
-		if !changed {
+		if !changed && r.recompute == nil {
 			return nil, nil
+		}
+		widen, breaking, err := r.sourceSchemaEvents(ctx, rec)
+		if err != nil {
+			return nil, err
+		}
+		if len(breaking) > 0 {
+			rc := recomputePlan{Reasons: breaking}
+			return nil, permanent(fmt.Errorf("full refresh needed: %s", rc.String()))
+		}
+		rec.Recompute = r.recompute
+		if len(widen) > 0 {
+			if rec.Recompute == nil {
+				rec.Recompute = &recomputePlan{Reasons: map[string]string{}}
+			}
+			maps.Copy(rec.Recompute.Reasons, widen)
+			r.widened(widen)
 		}
 		stored, err := r.ckpt.writeOffsets(ctx, rec)
 		if err != nil {
 			return nil, err
 		}
-		r.pending = &stored
+		r.pending, r.recompute = &stored, nil
 		srcs := make([]SourceEvent, 0, len(stored.Sources))
 		for _, name := range slices.Sorted(maps.Keys(stored.Sources)) {
 			s := stored.Sources[name]
 			srcs = append(srcs, SourceEvent{Name: name, From: s.From, To: s.To})
 		}
-		r.ev.emit(Event{Type: EventEpochPlanned, Epoch: stored.Epoch, Sources: srcs})
+		ev := Event{Type: EventEpochPlanned, Epoch: stored.Epoch, Sources: srcs}
+		if stored.Recompute != nil {
+			ev.Cause, ev.Message = CauseRecompute, stored.Recompute.String()
+		}
+		r.ev.emit(ev)
 	}
 	if err := r.hook(hookAfterOffsets, r.pending.Epoch); err != nil {
 		return nil, err
@@ -516,39 +638,32 @@ func (r *runner) hook(p hookPoint, epoch uint64) error {
 
 // execute runs one attempt of an epoch with a written plan: read, run the
 // graph, commit the tables and sinks, write the state, write the commit
-// record.
+// record. A recompute epoch runs executeRecompute instead of the first
+// three steps.
 func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) error {
 	start := time.Now()
 	epoch := rec.Epoch
-	r.ev.emit(Event{Type: EventEpochStarted, Epoch: epoch, Attempt: attempt})
+	ev := Event{Type: EventEpochStarted, Epoch: epoch, Attempt: attempt}
+	if rec.Recompute != nil {
+		ev.Cause = CauseRecompute
+	}
+	r.ev.emit(ev)
 
-	batches := map[dataflow.NodeID]any{}
-	for _, src := range r.g.Sources() {
-		rng, ok := rec.Sources[src.Name()]
-		if !ok || bytes.Equal(rng.From, rng.To) {
-			continue // no new data; a missing entry is an empty batch
-		}
-		var b any
-		err := guard("source "+src.Name()+": read", func() (err error) {
-			b, err = src.Read(ctx, rng.From, rng.To)
-			return err
-		})
+	var res *dataflow.Result
+	var tables []TableEvent
+	var err error
+	if rec.Recompute != nil {
+		res, tables, err = r.executeRecompute(ctx, rec, attempt)
 		if err != nil {
 			return err
 		}
-		batches[src.ID()] = b
-	}
-	res, err := r.g.Exec(ctx, batches)
-	if err != nil {
-		return err
-	}
-	if err := r.hook(hookAfterExec, epoch); err != nil {
-		return err
-	}
-
-	tables, err := r.commitTables(ctx, epoch, res)
-	if err != nil {
-		return err
+	} else {
+		if res, err = r.executeNormal(ctx, rec); err != nil {
+			return err
+		}
+		if tables, err = r.commitTables(ctx, epoch, func(t dataflow.Table) any { return res.Output(t.ID()) }); err != nil {
+			return err
+		}
 	}
 	if err := r.hook(hookAfterTables, epoch); err != nil {
 		return err
@@ -565,11 +680,34 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 		return err
 	}
 
+	// The table metadata after this epoch: every dynamic table, with the
+	// current definition and its latest schema.
+	meta := maps.Clone(r.meta)
+	if r.prog.dynamic {
+		meta = map[string]tableMeta{}
+		for _, t := range r.prog.tables {
+			m := tableMeta{Fingerprint: t.Fingerprint, Definition: t.Definition, Schema: r.meta[t.Name].Schema}
+			if m.Schema == nil {
+				m.Schema = t.Schema
+			}
+			meta[t.Name] = m
+		}
+		for _, te := range tables {
+			if te.schema != nil {
+				m := meta[te.Name]
+				m.Schema = te.schema
+				meta[te.Name] = m
+			}
+		}
+	}
 	commit := commitRecord{Epoch: epoch, Time: time.Now().UTC(), DurationMS: time.Since(start).Milliseconds(),
 		Tables: map[string]tableCommit{}}
+	if rec.Recompute != nil {
+		commit.Cause = CauseRecompute
+	}
 	var rows int64
 	for _, t := range tables {
-		commit.Tables[t.Name] = tableCommit{Rows: t.Rows, Version: t.Version, Committed: t.Committed}
+		commit.Tables[t.Name] = tableCommit{Rows: t.Rows, Version: t.Version, Committed: t.Committed, tableMeta: meta[t.Name]}
 		rows += int64(t.Rows)
 	}
 	if err := r.ckpt.writeCommit(ctx, commit); err != nil {
@@ -577,13 +715,20 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 	}
 
 	// The epoch is done.
-	r.epoch, r.offsets, r.snap, r.pending = epoch, rec.ends(), state.Bytes(), nil
+	for _, t := range tables {
+		r.tableSchemaEvent(epoch, t.Name, r.meta[t.Name].Schema, t.schema)
+	}
+	r.epoch, r.offsets, r.snap, r.pending, r.meta = epoch, rec.ends(), state.Bytes(), nil, meta
 	nodes := make([]NodeEvent, 0, r.g.Len())
 	for _, n := range r.g.Nodes() {
 		nodes = append(nodes, NodeEvent{ID: int(n.ID()), Label: n.Label(), Rows: res.Rows(n.ID())})
 	}
-	r.ev.emit(Event{Type: EventEpochCommitted, Epoch: epoch, Attempt: attempt,
-		DurationMS: time.Since(start).Milliseconds(), Nodes: nodes, Tables: tables})
+	done := Event{Type: EventEpochCommitted, Epoch: epoch, Attempt: attempt,
+		DurationMS: time.Since(start).Milliseconds(), Nodes: nodes, Tables: tables}
+	if rec.Recompute != nil {
+		done.Cause, done.Message = CauseRecompute, rec.Recompute.String()
+	}
+	r.ev.emit(done)
 	r.e.setStatus(r.def, func(s *Status) {
 		s.LastEpoch = epoch
 		s.LastCommit = time.Now()
@@ -601,12 +746,40 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 	return nil
 }
 
-// commitTables writes every table's delta to its location and its extra
-// sinks. Tables are independent, so they commit in parallel, at most
-// Parallelism() at once.
-func (r *runner) commitTables(ctx context.Context, epoch uint64, res *dataflow.Result) ([]TableEvent, error) {
+// executeNormal reads the planned ranges and runs the graph.
+func (r *runner) executeNormal(ctx context.Context, rec offsetRecord) (*dataflow.Result, error) {
+	batches := map[dataflow.NodeID]any{}
+	for _, src := range r.g.Sources() {
+		rng, ok := rec.Sources[src.Name()]
+		if !ok || bytes.Equal(rng.From, rng.To) {
+			continue // no new data; a missing entry is an empty batch
+		}
+		var b any
+		err := guard("source "+src.Name()+": read", func() (err error) {
+			b, err = src.Read(ctx, rng.From, rng.To)
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+		batches[src.ID()] = b
+	}
+	res, err := r.g.Exec(ctx, batches)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.hook(hookAfterExec, rec.Epoch); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// commitTables writes every table's delta (out(t)) to its location and
+// its extra sinks. Tables are independent, so they commit in parallel, at
+// most Parallelism() at once.
+func (r *runner) commitTables(ctx context.Context, epoch uint64, out func(dataflow.Table) any) ([]TableEvent, error) {
 	tables := r.g.Tables()
-	out := make([]TableEvent, len(tables))
+	evs := make([]TableEvent, len(tables))
 	errs := make([]error, len(tables))
 	sem := make(chan struct{}, r.g.Parallelism())
 	var wg sync.WaitGroup
@@ -614,31 +787,47 @@ func (r *runner) commitTables(ctx context.Context, epoch uint64, res *dataflow.R
 		wg.Go(func() {
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			out[i], errs[i] = r.commitTable(ctx, epoch, t, res)
+			evs[i], errs[i] = r.commitTable(ctx, epoch, t, out(t))
 		})
 	}
 	wg.Wait()
-	return out, errors.Join(errs...)
+	return evs, errors.Join(errs...)
 }
 
-func (r *runner) commitTable(ctx context.Context, epoch uint64, t dataflow.Table, res *dataflow.Result) (TableEvent, error) {
-	te := TableEvent{Name: t.Name(), Rows: res.Rows(t.ID())}
+// commitTable commits one table's delta. A dynamic table's delta is a
+// dataflow.RowBatch: it is written with CommitRows and its schema, also
+// when it has no rows but its schema changed, so the table records the
+// new schema.
+func (r *runner) commitTable(ctx context.Context, epoch uint64, t dataflow.Table, delta any) (TableEvent, error) {
+	te := TableEvent{Name: t.Name()}
+	if l, ok := delta.(interface{ Len() int }); ok {
+		te.Rows = l.Len()
+	}
 	for _, x := range t.Expectations() {
 		te.Expectations = append(te.Expectations, ExpectationEvent{Name: x.Name, Policy: x.Policy.String(), Passed: x.Passed, Failed: x.Failed})
 	}
-	delta := res.Output(t.ID())
-	if te.Rows > 0 {
-		var v int64
-		var committed bool
-		err := guard("table "+t.Name()+": commit", func() (err error) {
-			v, committed, err = r.writers[t.Name()].Commit(ctx, epoch, t.Changes(delta))
+	w := r.writers[t.Name()]
+	var v int64
+	var committed bool
+	var err error
+	if b, ok := delta.(dataflow.RowBatch); ok {
+		te.schema = b.Schema
+		if te.Rows > 0 || (b.Schema != nil && !b.Schema.Equal(r.meta[t.Name()].Schema)) {
+			err = guard("table "+t.Name()+": commit", func() (err error) {
+				v, committed, err = w.CommitRows(ctx, epoch, b.Schema, b.Rows.Rows())
+				return err
+			})
+		}
+	} else if te.Rows > 0 {
+		err = guard("table "+t.Name()+": commit", func() (err error) {
+			v, committed, err = w.Commit(ctx, epoch, t.Changes(delta))
 			return err
 		})
-		if err != nil {
-			return te, fmt.Errorf("table %s: commit epoch %d: %w", t.Name(), epoch, err)
-		}
-		te.Version, te.Committed = v, committed
 	}
+	if err != nil {
+		return te, fmt.Errorf("table %s: commit epoch %d: %w", t.Name(), epoch, err)
+	}
+	te.Version, te.Committed = v, committed
 	for _, s := range t.Sinks() {
 		if err := guard("sink "+s.Name()+": commit", func() error { return s.Commit(ctx, epoch, delta) }); err != nil {
 			return te, fmt.Errorf("table %s: sink %s: commit epoch %d: %w", t.Name(), s.Name(), epoch, err)

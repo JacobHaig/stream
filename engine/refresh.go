@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/storage"
 )
 
@@ -69,16 +68,16 @@ func planRefresh(ctx context.Context, buckets map[string]storage.Bucket, defs []
 		if _, ok := cause[d.name]; !ok {
 			continue
 		}
-		g, err := d.p.Build()
+		sh, err := shapeOf(d.p)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("engine: %w", err))
 			continue
 		}
-		for _, t := range g.Tables() {
-			for _, s := range t.Sinks() {
-				if _, ok := s.(dataflow.Resetter); !ok {
+		for _, t := range sh.tables {
+			for _, k := range t.sinks {
+				if k.reset == nil {
 					errs = append(errs, fmt.Errorf("engine: full refresh of pipeline %s (%s): table %s: sink %s cannot be reset: implement stream.ResettableSink",
-						d.name, cause[d.name], t.Name(), s.Name()))
+						d.name, cause[d.name], t.name, k.name))
 				}
 			}
 		}
@@ -142,28 +141,27 @@ func (r *runner) markRefreshDone(ok bool) {
 // drops the tables, deletes the checkpoints and then the marker. Every step
 // can be repeated, so a refresh interrupted at any point is finished by the
 // next start.
-func (r *runner) fullRefresh(ctx context.Context, g *dataflow.Graph) error {
+func (r *runner) fullRefresh(ctx context.Context, sh shape) error {
 	m := *r.refresh
 	if err := r.ckpt.writeBase(ctx, m.Base); err != nil {
 		return fmt.Errorf("full refresh: %w", err)
 	}
-	for _, t := range g.Tables() {
-		for _, s := range t.Sinks() {
-			rs, ok := s.(dataflow.Resetter)
-			if !ok { // checked by planRefresh
-				return permanent(fmt.Errorf("full refresh: table %s: sink %s cannot be reset: implement stream.ResettableSink", t.Name(), s.Name()))
+	for _, t := range sh.tables {
+		for _, k := range t.sinks {
+			if k.reset == nil { // checked by planRefresh
+				return permanent(fmt.Errorf("full refresh: table %s: sink %s cannot be reset: implement stream.ResettableSink", t.name, k.name))
 			}
-			if err := guard("sink "+s.Name()+": reset", func() error { return rs.Reset(ctx) }); err != nil {
-				return fmt.Errorf("full refresh: table %s: reset sink %s: %w", t.Name(), s.Name(), err)
+			if err := guard("sink "+k.name+": reset", func() error { return k.reset(ctx) }); err != nil {
+				return fmt.Errorf("full refresh: table %s: reset sink %s: %w", t.name, k.name, err)
 			}
 		}
 	}
 	if err := r.hook(hookRefreshAfterSinks, m.Base); err != nil {
 		return err
 	}
-	for _, t := range g.Tables() {
-		if err := r.e.cfg.tables.drop(ctx, t.Location()); err != nil {
-			return fmt.Errorf("full refresh: drop table %s: %w", t.Name(), err)
+	for _, t := range sh.tables {
+		if err := r.e.cfg.tables.drop(ctx, t.location); err != nil {
+			return fmt.Errorf("full refresh: drop table %s: %w", t.name, err)
 		}
 	}
 	if err := r.hook(hookRefreshAfterDrop, m.Base); err != nil {

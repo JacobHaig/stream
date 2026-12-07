@@ -9,35 +9,35 @@ import (
 	"github.com/uhstray-io/stream/table"
 )
 
-// plan checks the whole set of pipelines and returns the upstreams of each
+// planDAG checks the whole set of pipelines and returns the upstreams of each
 // one: the explicit DependsOn names plus the pipelines whose tables it reads
 // through a table source. It reports every problem at once.
-func plan(defs []*pipelineDef) (map[string][]string, error) {
+func planDAG(defs []*pipelineDef) (map[string][]string, error) {
 	var errs []error
 	type tableRef struct{ pipeline, table string }
 	owner := map[string]tableRef{} // normalized table location -> its table
 	reads := map[string][]string{}
 	for _, d := range defs {
-		g, err := d.p.Build()
+		sh, err := shapeOf(d.p)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("engine: %w", err))
 			continue
 		}
-		for _, t := range g.Tables() {
-			if t.Location() == "" {
-				errs = append(errs, fmt.Errorf("engine: pipeline %s: table %s has no location: use stream.Storage(url) on the pipeline or stream.Location(url) on the table", d.name, t.Name()))
+		for _, t := range sh.tables {
+			if t.location == "" {
+				errs = append(errs, fmt.Errorf("engine: pipeline %s: table %s has no location: use stream.Storage(url) on the pipeline or stream.Location(url) on the table", d.name, t.name))
 				continue
 			}
-			loc := table.NormalizeLocation(t.Location())
+			loc := table.NormalizeLocation(t.location)
 			if o, ok := owner[loc]; ok {
 				errs = append(errs, fmt.Errorf("engine: table %s of pipeline %s and table %s of pipeline %s are both stored at %s",
-					o.table, o.pipeline, t.Name(), d.name, t.Location()))
+					o.table, o.pipeline, t.name, d.name, t.location))
 				continue
 			}
-			owner[loc] = tableRef{d.name, t.Name()}
+			owner[loc] = tableRef{d.name, t.name}
 		}
-		for _, s := range g.Sources() {
-			if loc, ok := sourceTableLocation(s); ok {
+		for _, src := range sh.sources {
+			if loc, ok := sourceTableLocation(src); ok {
 				reads[d.name] = append(reads[d.name], table.NormalizeLocation(loc))
 			}
 		}
