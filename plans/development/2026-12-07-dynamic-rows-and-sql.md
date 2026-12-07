@@ -10,15 +10,67 @@
 
 The user's requirement (2026-12-07): pipelines must not need Go structs or
 declared data types. The schema is discovered from the data and **evolves on its
-own**. Pipelines are written like raw SQL, are **incremental**, and are
-**reasonably fast**. Compile-time type checks may be given up for this. If this
-cannot be done, the framework is not viable for the user. This is now the
-**primary** way to use the framework. The typed struct API stays as an optional
-layer over the same engine.
+own**. Pipelines are **incremental** and **reasonably fast**. Compile-time
+type checks may be given up for this. If this cannot be done, the framework is
+not viable for the user.
+
+There are two front ends, and both compile to one logical plan (§4.5):
+
+1. **A dynamic Go API (primary):** DataFrame-style, like PySpark. Columns are
+   named by strings, there are no structs, and the schema comes from the data.
+2. **SQL (optional):** the same plans written as SQL text or `.sql` files, in
+   the Databricks pipeline syntax.
+
+The typed struct API stays as a third, optional layer over the same engine.
 
 ## 2. What the user writes
 
-A folder of `.sql` files, run by one binary: `stream run ./pipelines`.
+### 2.1 Go, with no structs (primary)
+
+```go
+p := stream.NewPipeline("shop", stream.Storage("s3://lake/shop"))
+
+raw := p.StreamingTable("page_views_raw",
+    p.ReadFiles("page_view_files", "s3://landing/page_views/", stream.JSON,
+        stream.Evolve(stream.AddNewColumns)))
+
+views := p.StreamingTable("page_views",
+    raw.Select("user_id", "page", "day"),          // or raw.Select("*") to follow new columns
+    stream.Expect("has_user", stream.Col("user_id").IsNotNull(), stream.Drop))
+
+p.MaterializedView("views_per_day",
+    views.GroupBy("day").Agg(stream.Count().As("views")))
+
+users := p.AutoCDC("users", p.ReadFiles("user_files", "s3://landing/users/", stream.CSV),
+    stream.Keys("id"), stream.SequenceBy("seq"),
+    stream.DeleteWhen(stream.Col("op").Eq("delete")), stream.Except("op", "seq"))
+
+perCountry := views.Join(users, stream.Col("user_id").Eq(stream.Col("id"))).
+    GroupBy("country").Agg(stream.Count().As("views"))
+
+isVIP := stream.Func("is_vip", func(country string, views int64) bool { return views > 100 })
+vips := perCountry.Where(isVIP.Call(stream.Col("country"), stream.Col("views")))
+
+clean := raw.Where("user_id IS NOT NULL").SelectExpr("lower(page) AS page", "day") // SQL snippets inside Go
+```
+
+- **The dynamic table type is not generic.** So `Join` and every other
+  operator is a normal method, rows need not be comparable structs, and the
+  generic-method rule of the foundation plan (§2.3) does not apply here.
+- **Generics appear only where they help.** `stream.Func` maps typed Go
+  function arguments to dynamic column values, with conversion checked at
+  build time.
+- **Mistakes are caught at build time.** A misspelled column or a type
+  mismatch is reported when the pipeline is built, before any data is read.
+- **Names may change in this release.** The working names above (`Table`,
+  `Col`, `Agg`, `ReadFiles`) are the target shape; final names are settled in
+  wave B, and the API may live in a new package if that keeps `stream`
+  clean.
+
+### 2.2 SQL (optional)
+
+A folder of `.sql` files, run by one binary: `stream run ./pipelines`. The
+same queries can be embedded in Go with `p.SQL(name, query)`.
 
 ```sql
 -- bronze.sql
@@ -146,8 +198,12 @@ The supported subset (Databricks syntax):
   built**, so a typo or a type mismatch fails before any data is processed.
   Expressions compile to closures over column positions; there is no AST
   walking per row.
-- **Planning:** SQL compiles to the existing incremental operators, run over
-  `row.Row`. Every operator also derives its output schema.
+- **Planning:** SQL is **bound into the shared logical plan** (package
+  `plan`), the same IR that the Go API builds. The plan is optimized (pushdown
+  of projections and filters) and compiled to the existing incremental
+  operators over `row.Row`. Every operator also derives its output schema.
+- **Expressions:** `stream.Col("x").Eq(...)` in Go, a SQL fragment string, and
+  full SQL all produce the same plan expression nodes.
 
 ### 4.6 Runtime changes
 
@@ -195,7 +251,9 @@ If any target is missed by a wide margin, the next step is batch-at-a-time
 |---|---|---|
 | A | **Rows**: `row` (values, rows, schemas, evolution) plus format inference and the JSON/CSV row parsers | `row/`, `format/` (row parsers in new files) |
 | A | **SQL front end**: lexer, parser, AST, normalized printer (for fingerprints), and the function catalog with signatures | `sql/` (parser and AST subpackages) |
-| B | **Planner**: binder, type checking, expression compilation, SQL → dataflow over Rows, schema propagation | `sql/` (planner), plus additions to `stream`/`internal/dataflow` agreed with core |
+| B | **Logical plan and compiler**: plan IR, expressions, schema propagation, optimizer, compile to dataflow over Rows, fingerprints | `plan/` (new), plus additions to `internal/dataflow` agreed with core |
+| B | **Dynamic Go API (primary)**: the §2.1 API, `stream.Func`, SQL fragments in Go | `stream/` (new files) or a new package |
+| B | **SQL binder**: SQL AST → logical plan | `sql/` (binder) |
 | B | **Dynamic storage**: schema in the table log, positional rows, `files.Rows` with evolution modes and `_rescued_data` | `table/`, `source/files/` |
 | B | **Engine**: fingerprints, schema diff, recompute by difference, breaking-change reports | `engine/` |
 | C | **CLI and examples**: `cmd/stream`, a bronze/silver/gold example that runs the user's exact `seq`-column scenario, end-to-end tests | `cmd/`, `examples/`, `e2e/` |
@@ -203,7 +261,7 @@ If any target is missed by a wide margin, the next step is batch-at-a-time
 
 ## 6. Done criteria
 
-- [ ] The user's scenario passes end to end with no Go structs. Bronze ingests
+- [ ] The user's scenario passes end to end with no Go structs, **written once in the Go API and once in SQL, with identical results**. Bronze ingests
       JSON. A new `seq` field appears on day 2. Bronze gains the column.
       `SELECT *` silver gains it with no rewrite of old rows. Explicit-column
       silver writes nothing extra. Editing silver's query recomputes it and
