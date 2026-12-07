@@ -105,7 +105,10 @@ func check(p Pipeline) error {
 type sourceSchemaFunc func(ctx context.Context, src plan.Source) (*row.Schema, error)
 
 // compile returns the program of a pipeline definition.
-func compile(ctx context.Context, p Pipeline, schemaOf sourceSchemaFunc) (*program, error) {
+//
+// stored holds the stored schemas of the tables: a table whose columns
+// grow at run time (UNION ALL BY NAME) starts with them, in stored order.
+func compile(ctx context.Context, p Pipeline, schemaOf sourceSchemaFunc, stored map[string]tableMeta) (*program, error) {
 	switch d := p.(type) {
 	case typedPipeline:
 		return &program{build: d.Build}, nil
@@ -114,7 +117,7 @@ func compile(ctx context.Context, p Pipeline, schemaOf sourceSchemaFunc) (*progr
 		if err != nil {
 			return nil, err
 		}
-		prog, err := compilePlan(ctx, pp, schemaOf)
+		prog, err := compilePlan(ctx, pp, schemaOf, stored)
 		if err != nil {
 			return nil, err
 		}
@@ -247,7 +250,8 @@ func joinLocation(storage, name string) string {
 }
 
 // compilePlan compiles a logical plan, binding each source against
-// schemaOf.
-func compilePlan(ctx context.Context, pp *plan.Pipeline, schemaOf sourceSchemaFunc) (*plan.Program, error) {
-	return plan.Compile(ctx, pp, plan.SourceSchema(schemaOf))
+// schemaOf and starting each table from its stored schema.
+func compilePlan(ctx context.Context, pp *plan.Pipeline, schemaOf sourceSchemaFunc, stored map[string]tableMeta) (*plan.Program, error) {
+	return plan.Compile(ctx, pp, plan.SourceSchema(schemaOf),
+		plan.TableSchema(func(table string) *row.Schema { return stored[table].Schema }))
 }

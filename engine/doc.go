@@ -175,6 +175,18 @@
 // replay its history (deleted files) fails the recompute with an error that
 // suggests new_data_only or a full refresh.
 //
+// A recompute of a table with a lookup join joins every left row with the
+// right side as it is now, as a full refresh would: rows output earlier,
+// when the right side was older, may change. The decision's reason says
+// so ("lookup join rows use the current right side; earlier output may
+// change"). Set refresh_policy = 'new_data_only' on the table to keep the
+// old rows as they are.
+//
+// Each compile binds every source against its schema at the committed
+// offset (plan.SourceSchema) and starts every table from its stored schema
+// (plan.TableSchema), so a table whose columns grow while it runs (UNION
+// ALL BY NAME) keeps its column order across restarts.
+//
 // Widening is detected both in the compiled schema and in the source
 // schema changes of each planned epoch; values stored as Int are rewritten
 // as Float by the recompute.
@@ -184,4 +196,34 @@
 // committed table the rows written and, for a recompute, the rows computed.
 // Typed pipelines (with Build) have none of this: their schema is the Go
 // type.
+//
+// # Starting before the data
+//
+// A dynamic pipeline can start before its input exists, as a server does
+// when it starts on an empty landing folder. A source that can grow (files,
+// table feeds) and has no data is bound with no columns (SELECT * over it
+// compiles and picks up the columns as they arrive); a table of another
+// pipeline of the same engine that has no commits yet is bound against the
+// schema that pipeline compiled for it, so a downstream pipeline compiles
+// as soon as its upstream does. When the only problems of the compile are
+// columns of inputs with no columns yet (plan.ErrNoColumnsYet), the
+// pipeline does not fail: it waits, in StateWaiting, with the reason in
+// Status.Waiting and an EventWaiting event, such as "waiting for column
+// user_id from source raw (table silver)". A Continuous pipeline compiles
+// again at each poll and starts once binding succeeds; its first epoch is a
+// first run (decision new), not a recompute, and an EventWaiting event says
+// the input is ready. A Triggered run ends in StateWaiting, and Run
+// returns nil.
+//
+// A column that is missing from an input that has data is probably a typo.
+// A Continuous pipeline keeps waiting, because the column may still arrive,
+// with the suggestion in the reason ("waiting: unknown column usr_id in
+// table views from page_view_files (did you mean user_id?)"); a Triggered
+// run, a one-shot or CI run, fails with it.
+//
+// A source that cannot tell its schema at an offset may widen a column
+// that only the dataflow sees (dataflow.ErrSchemaChanged). The engine then
+// reads the epoch's batches for their schema, compiles again and applies
+// the decisions above: a widening becomes a recompute that replaces the
+// planned epoch.
 package engine

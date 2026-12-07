@@ -86,6 +86,9 @@ func decide(prog *program, stored map[string]tableMeta, committed bool) ([]table
 	var breaking []string
 	for _, t := range prog.tables {
 		d := decideTable(t, stored, committed, prog.policy[t.Name])
+		if d.decision == DecisionRecompute {
+			d.reason += lookupNote(t)
+		}
 		out = append(out, d)
 		switch d.decision {
 		case DecisionRecompute:
@@ -157,6 +160,27 @@ func decideTable(t *plan.TableInfo, stored map[string]tableMeta, committed bool,
 	}
 	d.decision, d.reason = DecisionUnchanged, "same definition and schema"
 	return d
+}
+
+// lookupNote is added to the reason of a recompute of a table with a
+// lookup join: the recompute joins every left row with the right side as
+// it is now, as a full refresh would, so rows it output earlier (joined
+// with an older right side) may change.
+func lookupNote(t *plan.TableInfo) string {
+	if t == nil || !hasLookup(t.Explain) {
+		return ""
+	}
+	return "; lookup join rows use the current right side; earlier output may change"
+}
+
+func hasLookup(x *plan.Explain) bool {
+	if x == nil {
+		return false
+	}
+	if x.Op == "join" && strings.Contains(x.Detail, " LOOKUP JOIN") {
+		return true
+	}
+	return slices.ContainsFunc(x.Children, hasLookup)
 }
 
 // schemaChanges compares a stored schema with a current one. When the
@@ -312,7 +336,7 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 	// Compile against the source schemas at the end of the epoch: a
 	// widened column (Int to Float) must be bound as widened, and the
 	// stored values are rewritten through the new graph.
-	prog, err := compile(ctx, r.def.p, sourceSchemas(rec.ends()))
+	prog, err := compile(ctx, r.def.p, r.inputSchemas(rec.ends(), nil), r.meta)
 	if err != nil {
 		var be *plan.BindError
 		if errors.As(err, &be) {

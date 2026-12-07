@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 
 	// Register the s3:// scheme for checkpoint and table URLs.
@@ -30,6 +31,11 @@ type Engine struct {
 	byName  map[string]*pipelineDef
 	addErrs []error
 	running bool
+
+	// Compiled schemas of dynamic tables by location, for pipelines that
+	// read them before they have data.
+	hintMu sync.Mutex
+	hints  map[string]*row.Schema
 }
 
 // config holds the engine options.
@@ -43,6 +49,7 @@ type config struct {
 	keep          int
 	tables        tableStore
 	hook          hookFunc // test hook, nil in production
+	onEvent       func(Event)
 }
 
 // Option configures an Engine.
@@ -76,6 +83,12 @@ func Backoff(initial, max time.Duration) Option {
 // and commit files. Older ones are deleted. The default is 10; values below
 // 1 mean 1.
 func KeepCheckpoints(n int) Option { return func(c *config) { c.keep = n } }
+
+// OnEvent calls f with every event as it is emitted, after the logger and
+// before it is written to the event log files. f runs on the pipeline's
+// goroutine, so pipelines running at the same time call it concurrently;
+// it must be quick and must not call back into the engine's Run.
+func OnEvent(f func(Event)) Option { return func(c *config) { c.onEvent = f } }
 
 // New returns an engine with no pipelines.
 func New(opts ...Option) *Engine {
@@ -331,7 +344,9 @@ const (
 	// StatePending: added, and not started in the current Run (or Run was
 	// not called yet).
 	StatePending State = "pending"
-	// StateWaiting: waiting for upstream pipelines or for a free slot.
+	// StateWaiting: waiting for upstream pipelines, for a free slot, or
+	// (Status.Waiting) for input data that a dynamic pipeline needs to
+	// compile.
 	StateWaiting State = "waiting"
 	// StateRunning: processing epochs.
 	StateRunning State = "running"
@@ -365,6 +380,10 @@ type Status struct {
 	// LastError is the error that failed the pipeline, or the last
 	// retryable error of the current epoch.
 	LastError error
+	// Waiting is why a dynamic pipeline waits for its input, such as
+	// "waiting for data from raw: table silver: column user_id does not
+	// exist; the input has no columns yet". Empty when it does not wait.
+	Waiting string
 	// Epochs is the number of epochs this engine committed.
 	Epochs int64
 	// Rows is the number of changes this engine wrote to the pipeline's

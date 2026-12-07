@@ -54,6 +54,11 @@ const (
 	// (Table) changed in an epoch. The first epoch reports the initial
 	// schema (Message "initial schema"); later ones list Changes.
 	EventSchemaChanged EventType = "schema_changed"
+	// EventWaiting: a dynamic pipeline cannot compile yet because its input
+	// has no data or lacks a column (Message has the reason, with a
+	// suggestion for a column name that looks mistyped), or it compiled
+	// after waiting ("input is ready").
+	EventWaiting EventType = "waiting"
 )
 
 // CauseRecompute is the Cause of the events of a recompute by difference.
@@ -114,6 +119,10 @@ type TableEvent struct {
 	Name string `json:"name"`
 	// Rows is the number of changes in the table's delta.
 	Rows int `json:"rows"`
+	// Added and Removed sum the positive and the negative weights of the
+	// delta (Removed is positive): an update counts once in each.
+	Added   int64 `json:"added"`
+	Removed int64 `json:"removed"`
 	// Version is the table version written, when Committed.
 	Version int64 `json:"version,omitempty"`
 	// Committed is false when the delta was empty or when the table already
@@ -145,6 +154,7 @@ type eventLog struct {
 	pipeline string
 	log      *slog.Logger
 	run      string // run id: start time of Engine.Run
+	on       func(Event)
 
 	mu     sync.Mutex
 	bucket storage.Bucket // the pipeline's checkpoint directory
@@ -159,6 +169,9 @@ func (l *eventLog) emit(ev Event) {
 		ev.Time = time.Now().UTC()
 	}
 	l.slog(ev)
+	if l.on != nil {
+		l.on(ev)
+	}
 	l.mu.Lock()
 	l.buf = append(l.buf, ev)
 	l.mu.Unlock()

@@ -6,15 +6,20 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	dyn "github.com/uhstray-io/stream"
+	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/table"
+	"github.com/uhstray-io/stream/zset"
 )
 
 // lake is a test setup for dynamic pipelines: a landing folder of JSON
@@ -457,10 +462,96 @@ func TestDynamicRecomputeCrash(t *testing.T) {
 	}
 }
 
-// TestDynamicContinuousDownstream: a Continuous dynamic pipeline that reads
-// another pipeline's table waits until that table exists before it
-// compiles, then follows it.
-func TestDynamicContinuousDownstream(t *testing.T) {
+// serve runs e in the background as a server does, and returns a stop
+// function that cancels it and checks that it stopped cleanly. Use inside
+// synctest.
+func serve(t *testing.T, e *Engine) (stop func()) {
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- e.Run(ctx) }()
+	return func() {
+		t.Helper()
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("Run after cancel: %v", err)
+		}
+	}
+}
+
+// settle lets a Continuous engine poll a few times.
+func settle() {
+	time.Sleep(3 * time.Second)
+	synctest.Wait()
+}
+
+func countEvents(t *testing.T, ckpt, pipeline string, match func(Event) bool) int {
+	t.Helper()
+	evs, err := ReadEvents(t.Context(), ckpt, pipeline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, ev := range evs {
+		if match(ev) {
+			n++
+		}
+	}
+	return n
+}
+
+// TestDynamicStartsBeforeData: a server starts on an empty landing folder.
+// The pipeline waits for its columns, then starts as files arrive; its
+// first epoch is a first run, not a recompute.
+func TestDynamicStartsBeforeData(t *testing.T) {
+	t.Run("triggered", func(t *testing.T) {
+		l := newLake(t)
+		e := l.mustRun(tiers(l, ""))
+		st := statusOf(t, e, "tiers")
+		if st.State != StateWaiting || !strings.Contains(st.Waiting, "raw") || !strings.Contains(st.Waiting, "column id") {
+			t.Errorf("status %s %q, want waiting for raw and column id", st.State, st.Waiting)
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		l := newLake(t)
+		e := New(testOpts(l.ckpt)...)
+		if err := e.Add(tiers(l, ""), Continuous(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		stop := serve(t, e)
+		settle()
+		st := statusOf(t, e, "tiers")
+		if st.State != StateWaiting || !strings.Contains(st.Waiting, "waiting for column id from source raw") {
+			t.Errorf("before data: status %s %q", st.State, st.Waiting)
+		}
+
+		l.drop(`{"id":1,"amount":10}`, `{"id":2,"amount":3}`)
+		settle()
+		st = statusOf(t, e, "tiers")
+		if st.Waiting != "" || st.State != StateIdle || st.LastEpoch == 0 {
+			t.Errorf("after data: status %s %q epoch %d", st.State, st.Waiting, st.LastEpoch)
+		}
+		for name, d := range decisions(t, e, "tiers") {
+			if d != DecisionNew {
+				t.Errorf("%s decision %s, want new", name, d)
+			}
+		}
+		l.drop(`{"id":3,"amount":4}`)
+		settle()
+		stop()
+		sameAs(t, l, tiersAt(""), "bronze", "silver")
+		if n := countEvents(t, l.ckpt, "tiers", func(ev Event) bool { return ev.Cause == CauseRecompute }); n != 0 {
+			t.Errorf("%d recompute events, want none", n)
+		}
+		if n := countEvents(t, l.ckpt, "tiers", func(ev Event) bool { return ev.Type == EventWaiting }); n != 2 {
+			t.Errorf("%d waiting events, want 2 (waiting, then ready)", n)
+		}
+	})
+}
+
+// TestDynamicDownstreamBeforeUpstream: a pipeline that reads another
+// pipeline's table compiles against the schema the upstream compiled,
+// before the upstream commits anything, and then follows it.
+func TestDynamicDownstreamBeforeUpstream(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := newLake(t)
 		l.drop(`{"id":1,"amount":10}`)
@@ -468,31 +559,259 @@ func TestDynamicContinuousDownstream(t *testing.T) {
 		up.StreamingTable("bronze", up.ReadFiles("raw", l.landing, dyn.JSON))
 		downStorage := memURL("down")
 		down := dyn.NewPipeline("down", dyn.Storage(downStorage))
-		down.MaterializedView("silver", down.FromSource(table.Rows("bronze_feed", joinLocation(l.storage, "bronze"))).Select("id"))
+		down.MaterializedView("silver", down.ReadTable(joinLocation(l.storage, "bronze")).Select("id"))
 
-		e := New(testOpts(l.ckpt)...)
+		// The upstream's first epoch is held until release.
+		release := make(chan struct{})
+		hold := withHook(func(p string, point hookPoint, _ uint64) error {
+			if p == "up" && point == hookAfterOffsets {
+				<-release
+			}
+			return nil
+		})
+		e := New(testOpts(l.ckpt, hold)...)
 		if err := e.Add(down, Continuous(time.Second)); err != nil {
 			t.Fatal(err)
 		}
 		if err := e.Add(up, Continuous(time.Second)); err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan error, 1)
-		go func() { done <- e.Run(ctx) }()
-
-		time.Sleep(3 * time.Second)
-		synctest.Wait()
+		stop := serve(t, e)
+		settle()
+		st := statusOf(t, e, "down")
+		if st.Waiting != "" || st.State != StateIdle {
+			t.Errorf("down before the upstream commits: %s %q, want idle (compiled from the upstream's schema)", st.State, st.Waiting)
+		}
+		close(release)
+		settle()
 		l.drop(`{"id":2,"amount":3}`)
-		time.Sleep(3 * time.Second)
-		synctest.Wait()
+		settle()
+		stop()
 		got, _ := readRows(t, joinLocation(downStorage, "silver"))
 		if want := map[string]int64{"id=1:int": 1, "id=2:int": 1}; !maps.Equal(got, want) {
 			t.Errorf("silver %v, want %v", got, want)
 		}
-		cancel()
-		if err := <-done; err != nil {
-			t.Fatalf("Run after cancel: %v", err)
+	})
+}
+
+// TestDynamicTypoWaits: a column that does not exist in a source that has
+// data. A Continuous pipeline waits and says which name was probably
+// meant; a Triggered run fails with the same suggestion.
+func TestDynamicTypoWaits(t *testing.T) {
+	typo := func(l *lake) *dyn.Pipeline {
+		p := dyn.NewPipeline("typo", dyn.Storage(l.storage))
+		p.StreamingTable("views", p.ReadFiles("page_view_files", l.landing, dyn.JSON).Select("usr_id"))
+		return p
+	}
+	synctest.Test(t, func(t *testing.T) {
+		l := newLake(t)
+		l.drop(`{"user_id":1,"page":"home"}`)
+		e := New(testOpts(l.ckpt)...)
+		if err := e.Add(typo(l), Continuous(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		stop := serve(t, e)
+		settle()
+		l.drop(`{"user_id":2,"page":"about"}`)
+		settle()
+		st := statusOf(t, e, "typo")
+		stop()
+		if st.State != StateWaiting || !strings.Contains(st.Waiting, "waiting: unknown column usr_id") || !strings.Contains(st.Waiting, "did you mean user_id") {
+			t.Errorf("status %s %q, want waiting with a suggestion", st.State, st.Waiting)
+		}
+		if n := countEvents(t, l.ckpt, "typo", func(ev Event) bool {
+			return ev.Type == EventWaiting && strings.Contains(ev.Message, "did you mean user_id")
+		}); n != 1 {
+			t.Errorf("%d waiting events with the suggestion, want 1", n)
 		}
 	})
+	t.Run("triggered", func(t *testing.T) {
+		l := newLake(t)
+		l.drop(`{"user_id":1,"page":"home"}`)
+		e, err := l.run(typo(l))
+		if err == nil || !strings.Contains(err.Error(), "did you mean user_id") {
+			t.Fatalf("run error %v, want one with the suggestion", err)
+		}
+		if st := statusOf(t, e, "typo"); st.State != StateFailed {
+			t.Errorf("state %s, want failed", st.State)
+		}
+	})
+}
+
+// sampleSource is a source that cannot tell its schema at an offset: its
+// Schema is the schema of its first batch (a sample), so a widening is
+// found only at run time, by the dataflow (ErrSchemaChanged).
+type sampleSource struct {
+	batches []dataflow.RowBatch
+}
+
+func (s *sampleSource) Name() string { return "sample" }
+func (s *sampleSource) Schema(context.Context) (*row.Schema, error) {
+	return s.batches[0].Schema, nil
+}
+func (s *sampleSource) Latest(_ context.Context, from []byte) ([]byte, error) {
+	return []byte(strconv.Itoa(len(s.batches))), nil
+}
+func (s *sampleSource) Read(_ context.Context, from, to []byte) (plan.Batch, error) {
+	lo, _ := strconv.Atoi(string(from))
+	hi, _ := strconv.Atoi(string(to))
+	out := dataflow.RowBatch{Schema: s.batches[hi-1].Schema}
+	for _, b := range s.batches[lo:hi] {
+		for _, c := range b.Rows {
+			vals := make([]row.Value, out.Schema.Len())
+			for i := range vals {
+				vals[i] = c.Row.Get(i)
+				if vals[i].Kind() == row.KindInt && out.Schema.Column(i).Kind == row.KindFloat {
+					vals[i] = row.Float(float64(vals[i].Int()))
+				}
+			}
+			out.Rows = append(out.Rows, zset.Change[row.Row]{Row: row.Make(vals...), Weight: c.Weight})
+		}
+	}
+	return out, nil
+}
+
+// TestDynamicSchemaChangedAtRunTime: a widening that only the dataflow
+// sees is compiled again and recomputed, as if it had been found at plan
+// time.
+func TestDynamicSchemaChangedAtRunTime(t *testing.T) {
+	l := newLake(t)
+	ints := row.MustSchema(row.Column{ID: 1, Name: "id", Kind: row.KindInt}, row.Column{ID: 2, Name: "amount", Kind: row.KindInt})
+	floats := row.MustSchema(row.Column{ID: 1, Name: "id", Kind: row.KindInt}, row.Column{ID: 2, Name: "amount", Kind: row.KindFloat})
+	src := &sampleSource{batches: []dataflow.RowBatch{{Schema: ints, Rows: zset.Batch[row.Row]{
+		{Row: row.Make(row.Int(1), row.Int(10)), Weight: 1},
+	}}}}
+	def := func(l *lake) *dyn.Pipeline {
+		p := dyn.NewPipeline("sample", dyn.Storage(l.storage))
+		p.StreamingTable("bronze", p.FromSource(src))
+		return p
+	}
+	l.mustRun(def(l))
+	src.batches = append(src.batches, dataflow.RowBatch{Schema: floats, Rows: zset.Batch[row.Row]{
+		{Row: row.Make(row.Int(2), row.Float(2.5)), Weight: 1},
+	}})
+	e := l.mustRun(def(l))
+	if d := decisions(t, e, "sample")["bronze"]; d != DecisionRecompute {
+		t.Errorf("bronze decision %s, want recompute", d)
+	}
+	got, sch := l.rows("bronze")
+	want := map[string]int64{"id=1:int amount=10.0:float": 1, "id=2:int amount=2.5:float": 1}
+	if !maps.Equal(got, want) {
+		t.Errorf("bronze %v (schema %s), want %v", got, sch, want)
+	}
+	if ev := lastCommit(t, l.ckpt, "sample"); ev.Cause != CauseRecompute {
+		t.Errorf("cause %q, want recompute", ev.Cause)
+	}
+	if !hasEvent(t, l.ckpt, "sample", func(ev Event) bool {
+		return ev.Type == EventSchemaChanged && strings.Contains(ev.Message, "at run time")
+	}) {
+		t.Error("no event for the schema change found at run time")
+	}
+	// A new process starts from the sample again, and follows.
+	src.batches = append(src.batches, dataflow.RowBatch{Schema: floats, Rows: zset.Batch[row.Row]{
+		{Row: row.Make(row.Int(3), row.Float(1)), Weight: 1},
+	}})
+	l.mustRun(def(l))
+	if got, _ := l.rows("bronze"); got["id=3:int amount=1.0:float"] != 1 || len(got) != 3 {
+		t.Errorf("bronze after a restart %v", got)
+	}
+}
+
+// TestDynamicRecomputeLookupJoin pins what a recompute does to a table
+// with a lookup join: it joins every order with the users as they are now,
+// as a full refresh would. An order that found no user when it arrived
+// gains its row; the decision says so.
+func TestDynamicRecomputeLookupJoin(t *testing.T) {
+	l := newLake(t)
+	users := memURL("users")
+	def := func(where string) func(*lake) *dyn.Pipeline {
+		return func(l *lake) *dyn.Pipeline {
+			p := dyn.NewPipeline("shop", dyn.Storage(l.storage))
+			p.StreamingTable("orders", p.ReadFiles("order_files", l.landing, dyn.JSON))
+			p.StreamingTable("users", p.ReadFiles("user_files", users, dyn.JSON))
+			j := p.ReadTable("orders").Join(p.ReadTable("users"), "user_id = id", dyn.Lookup).Select("oid", "name")
+			if where != "" {
+				j = j.Where(where)
+			}
+			p.StreamingTable("enriched", j)
+			return p
+		}
+	}
+	addUser := func(n int, line string) {
+		b, err := storage.Open(t.Context(), users)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Put(t.Context(), fmt.Sprintf("u-%d.json", n), strings.NewReader(line+"\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Day 1: order 1 is for user 2, who does not exist yet.
+	addUser(1, `{"id":1,"name":"ann"}`)
+	l.drop(`{"oid":1,"user_id":2}`, `{"oid":2,"user_id":1}`)
+	l.mustRun(def("")(l))
+	// Day 2: user 2 arrives. A lookup join does not change past output.
+	addUser(2, `{"id":2,"name":"cy"}`)
+	l.mustRun(def("")(l))
+	if got, _ := l.rows("enriched"); !maps.Equal(got, map[string]int64{"oid=2:int name=ann:string": 1}) {
+		t.Fatalf("enriched before the edit %v", got)
+	}
+
+	// Day 3: the definition changes. The recompute joins order 1 with
+	// user 2, as a full refresh would.
+	e := l.mustRun(def("oid > 0")(l))
+	st := statusOf(t, e, "shop")
+	i := slices.IndexFunc(st.Tables, func(ts TableStatus) bool { return ts.Name == "enriched" })
+	if ts := st.Tables[i]; ts.Decision != DecisionRecompute ||
+		!strings.Contains(ts.Reason, "lookup join rows use the current right side; earlier output may change") {
+		t.Errorf("enriched: %s %q", ts.Decision, ts.Reason)
+	}
+	want := map[string]int64{"oid=1:int name=cy:string": 1, "oid=2:int name=ann:string": 1}
+	if got, _ := l.rows("enriched"); !maps.Equal(got, want) {
+		t.Errorf("enriched after the recompute %v, want %v", got, want)
+	}
+	sameAs(t, l, def("oid > 0"), "enriched")
+}
+
+// TestOnEvent: the OnEvent hook sees every event live, and table events
+// count the rows added and removed.
+func TestOnEvent(t *testing.T) {
+	l := newLake(t)
+	l.drop(`{"id":1,"amount":10}`, `{"id":2,"amount":3}`)
+	var mu sync.Mutex
+	var seen []Event
+	hook := OnEvent(func(ev Event) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, ev)
+	})
+	l.mustRun(tiers(l, ""), hook)
+	l.drop(`{"id":3,"amount":7}`)
+	l.mustRun(tiers(l, "amount > 3"), hook)
+
+	mu.Lock()
+	defer mu.Unlock()
+	stored, err := ReadEvents(t.Context(), l.ckpt, "tiers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != len(stored) {
+		t.Errorf("OnEvent saw %d events, the log has %d", len(seen), len(stored))
+	}
+	var last Event
+	for _, ev := range seen {
+		if ev.Type == EventEpochCommitted {
+			last = ev
+		}
+	}
+	for _, te := range last.Tables {
+		// silver: id 3 is added, id 2 (amount 3) is removed.
+		if te.Name == "silver" && (te.Added != 1 || te.Removed != 1) {
+			t.Errorf("silver +%d -%d, want +1 -1", te.Added, te.Removed)
+		}
+		if te.Name == "bronze" && (te.Added != 1 || te.Removed != 0) {
+			t.Errorf("bronze +%d -%d, want +1 -0", te.Added, te.Removed)
+		}
+	}
 }

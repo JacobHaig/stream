@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
-	"github.com/uhstray-io/stream/plan"
+	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 )
 
@@ -37,8 +37,10 @@ func permanent(err error) error {
 func retryable(err error) bool {
 	var pe *permanentError
 	var ee *dataflow.ExpectationError
+	var we *waitingError
 	switch {
 	case errors.As(err, &pe),
+		errors.As(err, &we),
 		errors.As(err, &ee),
 		errors.Is(err, dataflow.ErrNotAppendOnly),
 		errors.Is(err, dataflow.ErrSnapshotMismatch),
@@ -107,11 +109,14 @@ type runner struct {
 	stopped bool // result is the context's error
 
 	// Pipeline state, owned by the run goroutine.
-	prog       *program             // the compiled definition
-	meta       map[string]tableMeta // dynamic tables, as of epoch
-	recompute  *recomputePlan       // a recompute to plan next, nil if none
-	superseded uint64               // a planned epoch that a recompute replaces
-	decisions  []tableDecision      // the decisions of the last start
+	prog       *program               // the compiled definition
+	meta       map[string]tableMeta   // dynamic tables, as of epoch
+	recompute  *recomputePlan         // a recompute to plan next, nil if none
+	superseded uint64                 // a planned epoch that a recompute replaces
+	decisions  []tableDecision        // the decisions of the last start
+	waiting    string                 // why the pipeline waits for input
+	compileAt  map[string][]byte      // offsets to bind sources at, over the committed ones
+	seen       map[string]*row.Schema // schemas read from sources without SchemaAt
 	g          *dataflow.Graph
 	writers    map[string]tableWriter // by table name
 	epoch      uint64                 // last committed epoch, 0 if none
@@ -130,7 +135,7 @@ func newRunner(e *Engine, d *pipelineDef, b storage.Bucket, sem chan struct{}, r
 		def:         d,
 		sem:         sem,
 		ckpt:        checkpoints{b},
-		ev:          &eventLog{pipeline: d.name, log: log, run: runID, bucket: b},
+		ev:          &eventLog{pipeline: d.name, log: log, run: runID, bucket: b, on: e.cfg.onEvent},
 		log:         log,
 		caughtUp:    make(chan struct{}),
 		refreshDone: make(chan struct{}),
@@ -150,6 +155,11 @@ func (r *runner) markCaughtUp(ok bool) {
 func (r *runner) run(ctx context.Context) {
 	start := time.Now()
 	err := r.loop(ctx)
+	var we *waitingError
+	waiting := errors.As(err, &we)
+	if waiting {
+		err = nil // a Triggered run whose input is not there yet
+	}
 	r.result = err
 	// Any error after ctx was canceled is a stop, not a failure: the
 	// pipeline was interrupted, and resumes from its checkpoints.
@@ -160,6 +170,8 @@ func (r *runner) run(ctx context.Context) {
 	ev := Event{DurationMS: time.Since(start).Milliseconds()}
 	var state State
 	switch {
+	case waiting:
+		ev.Type, state, ev.Message = EventRunCompleted, StateWaiting, we.reason
 	case err == nil:
 		ev.Type, state = EventRunCompleted, StateCompleted
 	case r.stopped:
@@ -188,10 +200,10 @@ func (r *runner) loop(ctx context.Context) error {
 			return err
 		}
 	}
-	// A Triggered pipeline runs after its upstreams caught up. A dynamic
-	// one also waits when Continuous: it is compiled against the schemas
-	// of the tables it reads, so they must exist.
-	if _, dynamic := r.def.p.(planPipeline); !r.def.trigger.continuous || dynamic {
+	// A Triggered pipeline runs after its upstreams caught up. A
+	// Continuous one starts at once; a dynamic one waits (Status.Waiting)
+	// until the tables it reads have a schema.
+	if !r.def.trigger.continuous {
 		if err := r.waitUpstreams(ctx); err != nil {
 			return err
 		}
@@ -207,9 +219,26 @@ func (r *runner) loop(ctx context.Context) error {
 	}()
 	r.setState(StateRunning)
 	r.ev.emit(Event{Type: EventRunStarted, Message: r.def.trigger.String()})
-	if err := r.retry(ctx, 0, r.start); err != nil {
-		return err
+	for {
+		err := r.retry(ctx, 0, r.start)
+		var we *waitingError
+		if !errors.As(err, &we) {
+			if err != nil {
+				return err
+			}
+			break
+		}
+		// The input is not there yet. A Triggered run ends here; a
+		// Continuous one compiles again at each poll.
+		r.setWaiting(we.reason)
+		if !r.def.trigger.continuous {
+			return err
+		}
+		if err := r.pause(ctx, &held); err != nil {
+			return err
+		}
 	}
+	r.setWaiting("")
 	for {
 		if err := r.drain(ctx); err != nil {
 			return err
@@ -218,23 +247,65 @@ func (r *runner) loop(ctx context.Context) error {
 		if !r.def.trigger.continuous {
 			return nil
 		}
-		r.release()
-		held = false
 		r.setState(StateIdle)
-		t := time.NewTimer(r.def.trigger.interval)
-		select {
-		case <-ctx.Done():
-			t.Stop()
-			return context.Cause(ctx)
-		case <-t.C:
-		}
-		r.setState(StateWaiting)
-		if err := r.acquire(ctx); err != nil {
+		if err := r.pause(ctx, &held); err != nil {
 			return err
 		}
-		held = true
+	}
+}
+
+// readSchemas reads the epoch's batch of every source that cannot tell
+// its schema at an offset, and keeps the schema of the batch: the next
+// compile binds against it.
+func (r *runner) readSchemas(ctx context.Context, rec offsetRecord) error {
+	for _, src := range r.g.Sources() {
+		if _, ok := src.Origin().(schemaSource); ok {
+			continue
+		}
+		rng, ok := rec.Sources[src.Name()]
+		if !ok || bytes.Equal(rng.From, rng.To) {
+			continue
+		}
+		var b any
+		if err := guard("source "+src.Name()+": read", func() (err error) {
+			b, err = src.Read(ctx, rng.From, rng.To)
+			return err
+		}); err != nil {
+			return err
+		}
+		if rb, ok := b.(dataflow.RowBatch); ok && rb.Schema != nil {
+			if r.seen == nil {
+				r.seen = map[string]*row.Schema{}
+			}
+			r.seen[src.Name()] = rb.Schema
+		}
+	}
+	return nil
+}
+
+// pause gives up the pipeline's slot until the next poll of a Continuous
+// pipeline, then takes a slot again.
+func (r *runner) pause(ctx context.Context, held *bool) error {
+	r.release()
+	*held = false
+	t := time.NewTimer(r.def.trigger.interval)
+	select {
+	case <-ctx.Done():
+		t.Stop()
+		return context.Cause(ctx)
+	case <-t.C:
+	}
+	if r.waiting == "" {
+		r.setState(StateWaiting)
+	}
+	if err := r.acquire(ctx); err != nil {
+		return err
+	}
+	*held = true
+	if r.waiting == "" {
 		r.setState(StateRunning)
 	}
+	return nil
 }
 
 // waitUpstreams waits until every upstream pipeline has caught up once.
@@ -329,14 +400,15 @@ func (r *runner) start(ctx context.Context, _ int) error {
 	if err != nil {
 		return err
 	}
-	prog, err := compile(ctx, r.def.p, sourceSchemas(cs.offsets))
+	at := maps.Clone(cs.offsets)
+	maps.Copy(at, r.compileAt)
+	probe := &inputProbe{}
+	prog, err := compile(ctx, r.def.p, r.inputSchemas(at, probe), cs.meta)
 	if err != nil {
-		var be *plan.BindError
-		if errors.As(err, &be) {
-			return permanent(err)
-		}
-		return err
+		return r.compileError(err, probe)
 	}
+	r.e.publish(prog.tables)
+	r.compileAt = nil
 	r.prog = prog
 	r.epoch, r.offsets, r.meta = cs.epoch, cs.offsets, cs.meta
 	r.pending, r.recompute, r.superseded = nil, nil, 0
@@ -415,7 +487,7 @@ func (r *runner) widened(widen map[string]string) {
 	var ds []tableDecision
 	for i, d := range r.decisions {
 		if d.decision == DecisionUnchanged || d.decision == DecisionSchemaGrew {
-			r.decisions[i] = tableDecision{d.table, DecisionRecompute, reason}
+			r.decisions[i] = tableDecision{d.table, DecisionRecompute, reason + lookupNote(r.prog.table(d.table))}
 			ds = append(ds, r.decisions[i])
 		}
 	}
@@ -513,6 +585,7 @@ func (r *runner) reset() error {
 
 // drain runs epochs until no source has new data.
 func (r *runner) drain(ctx context.Context) error {
+	var recompiled uint64 // the epoch that was compiled again, once
 	for {
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
@@ -539,6 +612,9 @@ func (r *runner) drain(ctx context.Context) error {
 		r.skipped = false
 		err = r.retry(ctx, next, func(ctx context.Context, attempt int) error {
 			err := r.execute(ctx, *rec, attempt)
+			if err != nil && errors.Is(err, dataflow.ErrSchemaChanged) {
+				return permanent(err) // recompiled below, not retried
+			}
 			if err != nil {
 				if rerr := r.reset(); rerr != nil {
 					return fmt.Errorf("%w (and reset failed: %w)", err, rerr)
@@ -546,6 +622,21 @@ func (r *runner) drain(ctx context.Context) error {
 			}
 			return err
 		})
+		if err != nil && r.prog.dynamic && rec.Recompute == nil && recompiled != next && errors.Is(err, dataflow.ErrSchemaChanged) {
+			// A source changed a compiled column during the epoch (a kind
+			// widened). Compile again against the schemas at the end of
+			// the epoch and apply the usual decisions: a widening becomes
+			// a recompute that replaces the planned epoch.
+			recompiled = next
+			r.ev.emit(Event{Type: EventSchemaChanged, Epoch: next, Message: "schema changed at run time: compiling again", Error: err.Error()})
+			r.compileAt = rec.ends()
+			if err = r.readSchemas(ctx, *rec); err == nil {
+				err = r.retry(ctx, next, r.start)
+			}
+			if err == nil {
+				continue
+			}
+		}
 		if err != nil {
 			r.failed(ctx, next, err)
 			return err
@@ -802,6 +893,24 @@ func (r *runner) commitTable(ctx context.Context, epoch uint64, t dataflow.Table
 	te := TableEvent{Name: t.Name()}
 	if l, ok := delta.(interface{ Len() int }); ok {
 		te.Rows = l.Len()
+	}
+	if te.Rows > 0 {
+		weights := func(w int64) {
+			if w > 0 {
+				te.Added += w
+			} else {
+				te.Removed -= w
+			}
+		}
+		if b, ok := delta.(dataflow.RowBatch); ok {
+			for _, c := range b.Rows {
+				weights(c.Weight)
+			}
+		} else {
+			for _, w := range t.Changes(delta) {
+				weights(w)
+			}
+		}
 	}
 	for _, x := range t.Expectations() {
 		te.Expectations = append(te.Expectations, ExpectationEvent{Name: x.Name, Policy: x.Policy.String(), Passed: x.Passed, Failed: x.Failed})
