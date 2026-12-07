@@ -13,7 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
+	"github.com/uhstray-io/stream/zset"
 )
 
 // Compact rewrites the live files of the table at location as one
@@ -61,38 +63,15 @@ func compactOnce(ctx context.Context, s *store) (done bool, err error) {
 		return true, nil
 	}
 
-	// Consolidate by the encoded row, in order of first appearance.
-	var order []string
-	weights := map[string]int64{}
-	for _, f := range st.live {
-		err := eachLine(ctx, s, f.Path, func(l line) error {
-			key := string(l.R)
-			if _, ok := weights[key]; !ok {
-				order = append(order, key)
-			}
-			weights[key] += l.W
-			return nil
-		})
-		if err != nil {
-			return false, err
-		}
-	}
 	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf) // like Writer: no HTML escaping, so keys stay stable
-	enc.SetEscapeHTML(false)
 	var rows int64
-	for _, key := range order {
-		w := weights[key]
-		switch {
-		case w < 0:
-			return false, s.errorf("compact version %d: row %s has negative total weight %d (corrupt table)", v, key, w)
-		case w == 0:
-			continue
-		}
-		if err := enc.Encode(line{W: w, R: json.RawMessage(key)}); err != nil {
-			return false, s.errorf("compact: encode row: %w", err)
-		}
-		rows++
+	if st.schema != nil {
+		rows, err = compactRows(ctx, s, st, &buf)
+	} else {
+		rows, err = compactTyped(ctx, s, st, &buf)
+	}
+	if err != nil {
+		return false, err
 	}
 
 	txn := strings.ToLower(rand.Text())
@@ -122,6 +101,10 @@ func compactOnce(ctx context.Context, s *store) (done bool, err error) {
 		DataChange: false,
 		Checkpoint: true,
 		Writers:    writers,
+		// A dynamic table's checkpoint repeats its schema, so that readers
+		// stop at the checkpoint.
+		SchemaVersion: st.schemaVersion,
+		Schema:        st.schema,
 	}
 	err = s.claim(ctx, c)
 	if err == nil {
@@ -137,4 +120,66 @@ func compactOnce(ctx context.Context, s *store) (done bool, err error) {
 		return false, nil
 	}
 	return false, s.errorf("compact: %w", err)
+}
+
+// compactTyped writes the consolidated contents of a typed table to buf.
+// Rows are consolidated by their JSON encoding, in order of first
+// appearance, so it works without the row type.
+func compactTyped(ctx context.Context, s *store, st state, buf *bytes.Buffer) (int64, error) {
+	var order []string
+	weights := map[string]int64{}
+	for _, f := range st.live {
+		err := eachLine(ctx, s, f.Path, func(l line) error {
+			key := string(l.R)
+			if _, ok := weights[key]; !ok {
+				order = append(order, key)
+			}
+			weights[key] += l.W
+			return nil
+		})
+		if err != nil {
+			return 0, err
+		}
+	}
+	enc := json.NewEncoder(buf) // like Writer: no HTML escaping, so keys stay stable
+	enc.SetEscapeHTML(false)
+	var rows int64
+	for _, key := range order {
+		w := weights[key]
+		switch {
+		case w < 0:
+			return 0, s.errorf("compact version %d: row %s has negative total weight %d (corrupt table)", st.version, key, w)
+		case w == 0:
+			continue
+		}
+		if err := enc.Encode(line{W: w, R: json.RawMessage(key)}); err != nil {
+			return 0, s.errorf("compact: encode row: %w", err)
+		}
+		rows++
+	}
+	return rows, nil
+}
+
+// compactRows writes the consolidated contents of a dynamic table to buf.
+// Rows are decoded and consolidated by identity, so rows written under
+// different schema versions (with fewer trailing columns) merge correctly.
+func compactRows(ctx context.Context, s *store, st state, buf *bytes.Buffer) (int64, error) {
+	var all zset.Batch[row.Row]
+	var err error
+	for _, f := range st.live {
+		if all, err = readRowFile(ctx, s, f.Path, all); err != nil {
+			return 0, err
+		}
+	}
+	var line []byte
+	var rows int64
+	for _, c := range zset.Consolidate(all) {
+		if c.Weight < 0 {
+			return 0, s.errorf("compact version %d: row %v has negative total weight %d (corrupt table)", st.version, c.Row, c.Weight)
+		}
+		line = appendRowLine(line[:0], c.Weight, c.Row)
+		buf.Write(line)
+		rows++
+	}
+	return rows, nil
 }

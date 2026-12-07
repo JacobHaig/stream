@@ -100,6 +100,7 @@ func (s *scd1[T, K]) step(in zset.Batch[T]) (zset.Batch[T], error) {
 }
 
 func (s *scd1[T, K]) stateful() bool             { return true }
+func (s *scd1[T, K]) stateSize() int             { return len(s.state) }
 func (s *scd1[T, K]) snapshot(w io.Writer) error { return encodeState(w, s.state) }
 func (s *scd1[T, K]) restore(r io.Reader) error {
 	st := map[K]scd1Entry[T]{}
@@ -206,6 +207,7 @@ func (s *scd2[T, K, O]) versions(out zset.Batch[O], evs []scd2Event[T], w int64)
 }
 
 func (s *scd2[T, K, O]) stateful() bool             { return true }
+func (s *scd2[T, K, O]) stateSize() int             { return len(s.state) }
 func (s *scd2[T, K, O]) snapshot(w io.Writer) error { return encodeState(w, s.state) }
 func (s *scd2[T, K, O]) restore(r io.Reader) error {
 	st := map[K][]scd2Event[T]{}

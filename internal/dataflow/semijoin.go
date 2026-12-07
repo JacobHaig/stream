@@ -18,6 +18,19 @@ type SemiJoinNode[T, U, K comparable] struct {
 	rk    func(U) K
 	left  index[K, T]
 	right map[K]int64
+
+	match     func(T, U) bool // residual predicate; nil means none
+	rightRows index[K, U]     // the right rows, kept only with a residual
+}
+
+// WithMatch sets a residual predicate: a left row matches a right row with
+// the same key only when match returns true. The right rows are then kept,
+// and the status of every left row of a touched key is recomputed. It
+// returns n.
+func (n *SemiJoinNode[T, U, K]) WithMatch(match func(T, U) bool) *SemiJoinNode[T, U, K] {
+	n.match = match
+	n.rightRows = index[K, U]{}
+	return n
 }
 
 // NewSemiJoin returns a semi-join node, or an anti-join node when anti is
@@ -37,6 +50,9 @@ func NewSemiJoin[T, U, K comparable](anti bool, left, right NodeID, lk func(T) K
 // Stateful implements Node.
 func (n *SemiJoinNode[T, U, K]) Stateful() bool { return true }
 
+// StateSize implements StateSizer: the keys held on both sides.
+func (n *SemiJoinNode[T, U, K]) StateSize() int { return len(n.left) + len(n.right) + len(n.rightRows) }
+
 // Step implements Node.
 func (n *SemiJoinNode[T, U, K]) Step(_ context.Context, inputs []any) (any, error) {
 	dl, err := batchOf[T](inputs[0])
@@ -46,6 +62,9 @@ func (n *SemiJoinNode[T, U, K]) Step(_ context.Context, inputs []any) (any, erro
 	dr, err := batchOf[U](inputs[1])
 	if err != nil {
 		return nil, err
+	}
+	if n.match != nil {
+		return n.stepResidual(dl, dr), nil
 	}
 	var keys keyOrder[K]
 	dR := map[K]int64{}
@@ -90,19 +109,60 @@ func (n *SemiJoinNode[T, U, K]) Step(_ context.Context, inputs []any) (any, erro
 	return out, nil
 }
 
-type semiJoinState[K, T comparable] struct {
-	Left  []indexEntry[K, T]
-	Right map[K]int64
+// stepResidual is Step with a residual predicate.
+func (n *SemiJoinNode[T, U, K]) stepResidual(dl zset.Batch[T], dr zset.Batch[U]) zset.Batch[T] {
+	var keys keyOrder[K]
+	for _, c := range dl {
+		keys.add(n.lk(c.Row))
+	}
+	for _, c := range dr {
+		keys.add(n.rk(c.Row))
+	}
+	var out zset.Batch[T]
+	emit := func(k K, sign int64) {
+		rs := n.rightRows.rows(k)
+		for _, l := range n.left.rows(k) {
+			matched := false
+			for _, r := range rs {
+				if r.Weight > 0 && n.match(l.Row, r.Row) {
+					matched = true
+					break
+				}
+			}
+			if matched != n.anti {
+				out = append(out, zset.Change[T]{Row: l.Row, Weight: sign * l.Weight})
+			}
+		}
+	}
+	for _, k := range keys.keys {
+		emit(k, -1)
+	}
+	for _, c := range dl {
+		n.left.add(n.lk(c.Row), c.Row, c.Weight)
+	}
+	for _, c := range dr {
+		n.rightRows.add(n.rk(c.Row), c.Row, c.Weight)
+	}
+	for _, k := range keys.keys {
+		emit(k, 1)
+	}
+	return zset.ConsolidateBy(out, func(t T) T { return t })
+}
+
+type semiJoinState[K, T, U comparable] struct {
+	Left      []indexEntry[K, T]
+	Right     map[K]int64
+	RightRows []indexEntry[K, U]
 }
 
 // Snapshot implements Node.
 func (n *SemiJoinNode[T, U, K]) Snapshot(w io.Writer) error {
-	return encodeState(w, semiJoinState[K, T]{Left: n.left.entries(), Right: n.right})
+	return encodeState(w, semiJoinState[K, T, U]{Left: n.left.entries(), Right: n.right, RightRows: n.rightRows.entries()})
 }
 
 // Restore implements Node.
 func (n *SemiJoinNode[T, U, K]) Restore(r io.Reader) error {
-	var st semiJoinState[K, T]
+	var st semiJoinState[K, T, U]
 	if err := decodeState(r, &st); err != nil {
 		return err
 	}
@@ -110,6 +170,9 @@ func (n *SemiJoinNode[T, U, K]) Restore(r io.Reader) error {
 	n.right = st.Right
 	if n.right == nil {
 		n.right = map[K]int64{}
+	}
+	if n.match != nil {
+		n.rightRows = loadIndex(st.RightRows)
 	}
 	return nil
 }

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 	_ "github.com/uhstray-io/stream/storage/s3" // so that s3:// locations always work
 )
@@ -81,6 +82,15 @@ type Commit struct {
 	Checkpoint bool `json:"checkpoint,omitempty"`
 	// Writers is set on checkpoints: the last epoch of every writer so far.
 	Writers []WriterEpoch `json:"writers,omitempty"`
+	// SchemaVersion is set on every commit of a dynamic table (one written
+	// with Writer.CommitRows): the version of the schema its rows use. It
+	// starts at 1 and grows by one each time the schema changes. It is 0
+	// for typed tables.
+	SchemaVersion int64 `json:"schemaVersion,omitempty"`
+	// Schema is set when a commit changes the schema of a dynamic table,
+	// and on every checkpoint of a dynamic table: the schema in force from
+	// this commit on.
+	Schema *row.Schema `json:"schema,omitempty"`
 }
 
 // store is a table location opened as a bucket.
@@ -259,10 +269,12 @@ func (s *store) claim(ctx context.Context, c Commit) error {
 // state is the table at one version: its live files and the last epoch of
 // each writer.
 type state struct {
-	version int64
-	tableID string
-	live    []AddFile // in the order they were added
-	writers map[WriterID]WriterEpoch
+	version       int64
+	tableID       string
+	schema        *row.Schema // nil for typed tables
+	schemaVersion int64
+	live          []AddFile // in the order they were added
+	writers       map[WriterID]WriterEpoch
 }
 
 // stateAt rebuilds the table state at version v. It reads the log backwards
@@ -287,6 +299,9 @@ func (s *store) stateAt(ctx context.Context, v int64) (state, error) {
 			return state{}, s.errorf("the table was dropped and recreated while it was read (version %d); try again", c.Version)
 		}
 		st.tableID = c.TableID
+		if c.Schema != nil {
+			st.schema, st.schemaVersion = c.Schema, c.SchemaVersion
+		}
 		if c.Checkpoint {
 			st.live = slices.Clone(c.Adds)
 			for _, we := range c.Writers {

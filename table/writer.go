@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 )
 
@@ -35,6 +36,10 @@ type Writer struct {
 	known   int64       // every commit up to this version has been read
 	last    WriterEpoch // the writer's last commit, valid if has
 	has     bool
+
+	// The table's schema as of version known (dynamic tables only).
+	schema        *row.Schema
+	schemaVersion int64
 }
 
 // OpenWriter returns a Writer for the table at location. The table does not
@@ -79,6 +84,33 @@ func (w *Writer) ID() WriterID { return w.id }
 // created again) since, the Writer forgets what it knew and reads the log
 // again, so a Writer that outlives a Drop starts from the new log.
 func (w *Writer) Commit(ctx context.Context, epoch uint64, changes iter.Seq2[any, int64]) (version int64, committed bool, err error) {
+	return w.commit(ctx, epoch, nil, func(buf *bytes.Buffer) (int64, error) {
+		enc := json.NewEncoder(buf)
+		enc.SetEscapeHTML(false)
+		var rows int64
+		if changes == nil {
+			return 0, nil
+		}
+		for r, weight := range changes {
+			if weight == 0 {
+				continue
+			}
+			if err := enc.Encode(struct {
+				W int64 `json:"w"`
+				R any   `json:"r"`
+			}{weight, r}); err != nil {
+				return 0, w.s.errorf("encode row: %w", err)
+			}
+			rows++
+		}
+		return rows, nil
+	})
+}
+
+// commit is the commit path shared by Commit (schema == nil, typed rows) and
+// CommitRows (dynamic rows with their schema). encode writes the data file
+// content and returns the number of changes.
+func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, encode func(*bytes.Buffer) (int64, error)) (version int64, committed bool, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if _, err := w.refresh(ctx, ""); err != nil {
@@ -87,9 +119,12 @@ func (w *Writer) Commit(ctx context.Context, epoch uint64, changes iter.Seq2[any
 	if w.has && w.last.Epoch >= epoch {
 		return w.last.Version, false, nil
 	}
+	if _, _, err := w.schemaFor(schema); err != nil {
+		return 0, false, err
+	}
 
 	txn := strings.ToLower(rand.Text())
-	adds, err := w.writeData(ctx, txn, changes)
+	adds, err := w.writeData(ctx, txn, encode)
 	if err != nil {
 		return 0, false, err
 	}
@@ -98,19 +133,26 @@ func (w *Writer) Commit(ctx context.Context, epoch uint64, changes iter.Seq2[any
 		if w.known == 0 {
 			tableID = strings.ToLower(rand.Text()) // this commit creates the table
 		}
-		c := Commit{
-			Version:    w.known + 1,
-			TableID:    tableID,
-			Timestamp:  time.Now().UTC(),
-			Writer:     &w.id,
-			Epoch:      epoch,
-			Txn:        txn,
-			Adds:       adds,
-			DataChange: len(adds) > 0,
+		sv, newSchema, err := w.schemaFor(schema)
+		if err != nil {
+			return 0, false, err
 		}
-		err := w.s.claim(ctx, c)
+		c := Commit{
+			Version:       w.known + 1,
+			TableID:       tableID,
+			Timestamp:     time.Now().UTC(),
+			Writer:        &w.id,
+			Epoch:         epoch,
+			Txn:           txn,
+			Adds:          adds,
+			DataChange:    len(adds) > 0,
+			SchemaVersion: sv,
+			Schema:        newSchema,
+		}
+		err = w.s.claim(ctx, c)
 		if err == nil {
 			w.tableID = tableID
+			w.observe(c)
 			w.record(c.Version, epoch)
 			w.s.writeHint(ctx, c.Version)
 			return c.Version, true, nil
@@ -141,27 +183,61 @@ func (w *Writer) Commit(ctx context.Context, epoch uint64, changes iter.Seq2[any
 	}
 }
 
-// writeData writes the non-zero changes to a new data file and returns it
-// as the commit's adds (nil when there are none). The version in the file
-// name is the version the writer expects to claim; it is only a hint.
-func (w *Writer) writeData(ctx context.Context, txn string, changes iter.Seq2[any, int64]) ([]AddFile, error) {
+// schemaFor decides the schema fields of a commit, given the schema of the
+// rows being committed (nil for a typed commit) and the table's current
+// schema as the writer knows it. It returns the commit's SchemaVersion and
+// the schema to record (nil when it does not change).
+//
+//   - A typed commit on a dynamic table, or a dynamic commit on a typed
+//     table that has commits, is an error.
+//   - Equal schemas (no row.Diff changes): no schema is recorded.
+//   - The rows' schema grows the table's (appended or widened columns): it is
+//     recorded as the next schema version.
+//   - The rows' schema is an older form of the table's (the table grew since
+//     this writer's input did): the rows fit the table's schema, so the
+//     commit uses it unchanged.
+//   - Anything else (rename, drop, narrowing) is a breaking change: an error
+//     that asks for a full refresh.
+func (w *Writer) schemaFor(given *row.Schema) (int64, *row.Schema, error) {
+	cur := w.schema
+	switch {
+	case given == nil && w.schemaVersion > 0:
+		return 0, nil, w.s.errorf("table is dynamic (it has a schema): write it with CommitRows")
+	case given == nil:
+		return 0, nil, nil
+	case w.schemaVersion == 0 && w.known > 0:
+		return 0, nil, w.s.errorf("table is typed (its commits have no schema): write it with Commit")
+	case cur == nil:
+		return 1, given, nil
+	}
+	forward := row.Diff(cur, given)
+	switch {
+	case len(forward) == 0:
+		return w.schemaVersion, nil, nil
+	case row.MaxImpact(forward) < row.ImpactBreaking:
+		return w.schemaVersion + 1, given, nil
+	case row.MaxImpact(row.Diff(given, cur)) < row.ImpactBreaking:
+		return w.schemaVersion, nil, nil
+	}
+	return 0, nil, w.s.errorf("breaking schema change %v -> %v (%v): the table needs a full refresh", cur, given, forward)
+}
+
+// observe updates the writer's view of the table schema with commit c.
+func (w *Writer) observe(c Commit) {
+	w.schemaVersion = c.SchemaVersion
+	if c.Schema != nil {
+		w.schema = c.Schema
+	}
+}
+
+// writeData writes the encoded changes to a new data file and returns it as
+// the commit's adds (nil when there are none). The version in the file name
+// is the version the writer expects to claim; it is only a hint.
+func (w *Writer) writeData(ctx context.Context, txn string, encode func(*bytes.Buffer) (int64, error)) ([]AddFile, error) {
 	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	var rows int64
-	if changes != nil {
-		for row, weight := range changes {
-			if weight == 0 {
-				continue
-			}
-			if err := enc.Encode(struct {
-				W int64 `json:"w"`
-				R any   `json:"r"`
-			}{weight, row}); err != nil {
-				return nil, w.s.errorf("encode row: %w", err)
-			}
-			rows++
-		}
+	rows, err := encode(&buf)
+	if err != nil {
+		return nil, err
 	}
 	if rows == 0 {
 		return nil, nil
@@ -236,6 +312,7 @@ func (w *Writer) refresh(ctx context.Context, txn string) (mine int64, err error
 				break
 			}
 			w.known = c.Version
+			w.observe(c)
 			if c.Writer != nil && *c.Writer == w.id {
 				w.record(c.Version, c.Epoch)
 				if txn != "" && c.Txn == txn {
@@ -253,43 +330,58 @@ func (w *Writer) refresh(ctx context.Context, txn string) (mine int64, err error
 // reset forgets everything the writer knew about the log.
 func (w *Writer) reset() {
 	w.loaded, w.tableID, w.known, w.last, w.has = false, "", 0, WriterEpoch{}, false
+	w.schema, w.schemaVersion = nil, 0
 }
 
-// load reads the latest version and the writer's last epoch. It returns the
-// version of a commit of this writer that carries txn, if it finds one.
+// load reads the latest version, the writer's last epoch and the table's
+// current schema. It reads the log backwards until it has found both the
+// writer's latest commit and the latest schema (or a checkpoint, which
+// records both). It returns the version of a commit of this writer that
+// carries txn, if it finds one.
 func (w *Writer) load(ctx context.Context, txn string) (mine int64, err error) {
 	latest, err := w.s.latest(ctx)
 	if err != nil {
 		return 0, err
 	}
 	w.known = latest
-	for v := latest; v >= 1; v-- {
+	needOwn, needSchema := true, false
+	for v := latest; v >= 1 && (needOwn || needSchema); v-- {
 		c, err := w.s.mustReadCommit(ctx, v)
 		if err != nil {
 			return 0, err
 		}
 		if v == latest {
 			w.tableID = c.TableID
+			w.schemaVersion = c.SchemaVersion
+			needSchema = c.SchemaVersion > 0
 		} else if c.TableID != w.tableID {
 			return 0, w.s.errorf("the table was dropped and recreated while it was read (version %d); try again", v)
 		}
-		if c.Writer != nil && *c.Writer == w.id {
+		if needSchema && c.Schema != nil {
+			w.schema, needSchema = c.Schema, false
+		}
+		if needOwn && c.Writer != nil && *c.Writer == w.id {
 			w.record(c.Version, c.Epoch)
 			if txn != "" && c.Txn == txn {
 				mine = c.Version
 			}
-			return mine, nil
+			needOwn = false
 		}
 		if c.Checkpoint {
-			for _, we := range c.Writers {
-				if we.WriterID == w.id {
-					w.record(we.Version, we.Epoch)
+			if needOwn {
+				for _, we := range c.Writers {
+					if we.WriterID == w.id {
+						w.record(we.Version, we.Epoch)
+					}
 				}
 			}
-			return 0, nil
+			break
 		}
 	}
-	return 0, nil
+	if needSchema {
+		return 0, w.s.errorf("version %d has schema version %d, but no commit records that schema (corrupt table)", latest, w.schemaVersion)
+	}
+	return mine, nil
 }
 
 // Drop deletes the table at location: its hint, its log (newest version

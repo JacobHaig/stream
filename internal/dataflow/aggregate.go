@@ -53,6 +53,9 @@ func NewGroup[T any, K comparable, A any, R, O comparable](input NodeID, key fun
 // Stateful implements Node.
 func (n *GroupNode[T, K, A, R, O]) Stateful() bool { return true }
 
+// StateSize implements StateSizer: the number of groups.
+func (n *GroupNode[T, K, A, R, O]) StateSize() int { return len(n.state) }
+
 // Step implements Node.
 func (n *GroupNode[T, K, A, R, O]) Step(_ context.Context, inputs []any) (any, error) {
 	in, err := batchOf[T](inputs[0])

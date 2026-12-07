@@ -36,6 +36,17 @@ type JoinNode[L, R, K, O comparable] struct {
 	rightOnly func(R) O
 	left      index[K, L]
 	right     index[K, R]
+	match     func(L, R) bool // residual predicate; nil means none
+}
+
+// WithMatch sets a residual predicate: a left and a right row with equal
+// keys only join when match returns true. For outer joins, a row is
+// unmatched when no row of the other side with its key passes match; that
+// status is recomputed for every key a batch touches, at a cost of
+// |left rows of the key| x |right rows of the key|. It returns n.
+func (n *JoinNode[L, R, K, O]) WithMatch(match func(L, R) bool) *JoinNode[L, R, K, O] {
+	n.match = match
+	return n
 }
 
 // NewJoin returns a join node. pair builds the output row for a matching
@@ -59,6 +70,9 @@ func NewJoin[L, R, K, O comparable](
 // Stateful implements Node.
 func (n *JoinNode[L, R, K, O]) Stateful() bool { return true }
 
+// StateSize implements StateSizer: the keys held on both sides.
+func (n *JoinNode[L, R, K, O]) StateSize() int { return len(n.left) + len(n.right) }
+
 // matchFlip records, for one key, whether each side had rows before the
 // epoch and has rows after it.
 type matchFlip struct{ lOld, lNew, rOld, rNew bool }
@@ -72,6 +86,9 @@ func (n *JoinNode[L, R, K, O]) Step(_ context.Context, inputs []any) (any, error
 	dr, err := batchOf[R](inputs[1])
 	if err != nil {
 		return nil, err
+	}
+	if n.match != nil {
+		return n.stepResidual(dl, dr), nil
 	}
 	var out zset.Batch[O]
 	emit := func(o O, w int64) {
@@ -151,6 +168,88 @@ func (n *JoinNode[L, R, K, O]) Step(_ context.Context, inputs []any) (any, error
 	return out, nil
 }
 
+// stepResidual is Step with a residual predicate.
+func (n *JoinNode[L, R, K, O]) stepResidual(dl zset.Batch[L], dr zset.Batch[R]) zset.Batch[O] {
+	var out zset.Batch[O]
+	emit := func(o O, w int64) {
+		if w != 0 {
+			out = append(out, zset.Change[O]{Row: o, Weight: w})
+		}
+	}
+	outer := n.mode != InnerJoin
+	var keys keyOrder[K]
+	if outer {
+		for _, c := range dl {
+			keys.add(n.lk(c.Row))
+		}
+		for _, c := range dr {
+			keys.add(n.rk(c.Row))
+		}
+		for _, k := range keys.keys {
+			n.unmatched(k, -1, emit)
+		}
+	}
+	for _, c := range dl {
+		for _, r := range n.right.rows(n.lk(c.Row)) {
+			if n.match(c.Row, r.Row) {
+				emit(n.pair(c.Row, r.Row), c.Weight*r.Weight)
+			}
+		}
+	}
+	for _, c := range dl {
+		n.left.add(n.lk(c.Row), c.Row, c.Weight)
+	}
+	for _, c := range dr {
+		for _, l := range n.left.rows(n.rk(c.Row)) {
+			if n.match(l.Row, c.Row) {
+				emit(n.pair(l.Row, c.Row), l.Weight*c.Weight)
+			}
+		}
+	}
+	for _, c := range dr {
+		n.right.add(n.rk(c.Row), c.Row, c.Weight)
+	}
+	if outer {
+		for _, k := range keys.keys {
+			n.unmatched(k, 1, emit)
+		}
+	}
+	return out
+}
+
+// unmatched emits, with weights times sign, the rows of key k that have no
+// match on the other side (left rows; right rows too for a full join).
+func (n *JoinNode[L, R, K, O]) unmatched(k K, sign int64, emit func(O, int64)) {
+	ls, rs := n.left.rows(k), n.right.rows(k)
+	for _, l := range ls {
+		matched := false
+		for _, r := range rs {
+			if r.Weight > 0 && n.match(l.Row, r.Row) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			emit(n.leftOnly(l.Row), sign*l.Weight)
+		}
+	}
+	if n.mode != FullJoin {
+		return
+	}
+	for _, r := range rs {
+		matched := false
+		for _, l := range ls {
+			if l.Weight > 0 && n.match(l.Row, r.Row) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			emit(n.rightOnly(r.Row), sign*r.Weight)
+		}
+	}
+}
+
 // flips computes the match status of every key touched by dl or dr, before
 // either delta is integrated.
 func (n *JoinNode[L, R, K, O]) flips(dl zset.Batch[L], dr zset.Batch[R], keys *keyOrder[K]) map[K]matchFlip {
@@ -217,6 +316,9 @@ func NewLookupJoin[L, R, K, O comparable](left, right NodeID, lk func(L) K, rk f
 
 // Stateful implements Node.
 func (n *LookupJoinNode[L, R, K, O]) Stateful() bool { return true }
+
+// StateSize implements StateSizer: the keys held on the right side.
+func (n *LookupJoinNode[L, R, K, O]) StateSize() int { return len(n.right) }
 
 // Step implements Node.
 func (n *LookupJoinNode[L, R, K, O]) Step(_ context.Context, inputs []any) (any, error) {

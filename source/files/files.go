@@ -48,6 +48,7 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/format"
+	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 	_ "github.com/uhstray-io/stream/storage/s3" // so that s3:// URLs always work
 	"github.com/uhstray-io/stream/stream"
@@ -62,6 +63,13 @@ type config struct {
 	glob     string
 	skip     bool
 	onSkip   func(*BadRecordError)
+
+	// Rows only.
+	mode       row.Evolution
+	fold       bool
+	schema     *row.Schema
+	sample     int
+	readerOpts []format.RowsOption
 }
 
 // MaxFilesPerEpoch limits how many new files one epoch reads. n <= 0 means
@@ -148,11 +156,6 @@ func (s *source[T]) bucket(ctx context.Context) (storage.Bucket, error) {
 }
 
 func (s *source[T]) Latest(ctx context.Context, from stream.Offset) (stream.Offset, error) {
-	if s.cfg.glob != "" {
-		if _, err := path.Match(s.cfg.glob, ""); err != nil {
-			return nil, s.errorf("glob %q: %w", s.cfg.glob, err)
-		}
-	}
 	done, err := decodeOffset(from)
 	if err != nil {
 		return nil, s.errorf("%w", err)
@@ -161,37 +164,54 @@ func (s *source[T]) Latest(ctx context.Context, from stream.Offset) (stream.Offs
 	if err != nil {
 		return nil, err
 	}
+	added, err := listNew(ctx, b, s.cfg, done, s.errorf)
+	if err != nil || len(added) == 0 {
+		return from, err
+	}
+	return encodeOffset(union(done, added))
+}
+
+// listNew lists the files under the prefix that match the options and are
+// not in done (sorted by key), up to MaxFilesPerEpoch, in key order.
+func listNew(ctx context.Context, b storage.Bucket, cfg config, done []fileEntry, errorf func(string, ...any) error) ([]fileEntry, error) {
+	if cfg.glob != "" {
+		if _, err := path.Match(cfg.glob, ""); err != nil {
+			return nil, errorf("glob %q: %w", cfg.glob, err)
+		}
+	}
 	var added []fileEntry
 	for info, err := range b.List(ctx, "") {
 		if err != nil {
-			return nil, s.errorf("list: %w", err)
+			return nil, errorf("list: %w", err)
 		}
 		key := info.Key
-		if ignored(key) || !s.matches(key) || contains(done, key) {
+		if ignored(key) || !cfg.matches(key) || contains(done, key) {
 			continue
 		}
 		added = append(added, entryOf(info))
-		if s.cfg.maxFiles > 0 && len(added) >= s.cfg.maxFiles {
+		if cfg.maxFiles > 0 && len(added) >= cfg.maxFiles {
 			break
 		}
 	}
-	if len(added) == 0 {
-		return from, nil
-	}
+	return added, nil
+}
+
+// union returns the entries of done and added, sorted by key.
+func union(done, added []fileEntry) []fileEntry {
 	all := append(slices.Clone(done), added...)
 	slices.SortFunc(all, func(a, b fileEntry) int { return strings.Compare(a.Key, b.Key) })
-	return encodeOffset(all)
+	return all
 }
 
 func (s *source[T]) errorf(format string, args ...any) error {
 	return fmt.Errorf("files source %s (%s): "+format, append([]any{s.name, s.url}, args...)...)
 }
 
-func (s *source[T]) matches(key string) bool {
-	if s.cfg.glob == "" {
+func (c config) matches(key string) bool {
+	if c.glob == "" {
 		return true
 	}
-	ok, _ := path.Match(s.cfg.glob, key)
+	ok, _ := path.Match(c.glob, key)
 	return ok
 }
 
@@ -246,55 +266,81 @@ func (s *source[T]) Read(ctx context.Context, from, to stream.Offset) (zset.Batc
 // readFile decodes every row of one file, applying the bad-record policy. It
 // fails if the file no longer matches the size and version in the offset.
 func (s *source[T]) readFile(ctx context.Context, b storage.Bucket, f fileEntry) ([]T, error) {
+	data, err := fetch(ctx, b, f, s.errorf)
+	if err != nil {
+		return nil, err
+	}
+	var rows []T
+	err = decodeSkipping(f.Key, data, s.codec.Name() == "csv", s.cfg, func(data []byte) error {
+		var err error
+		rows, err = decodeAll(s.codec, data)
+		return err
+	})
+	return rows, err
+}
+
+// fetch reads a whole file after checking that it still matches its offset
+// entry (size and ETag or modification time).
+func fetch(ctx context.Context, b storage.Bucket, f fileEntry, errorf func(string, ...any) error) ([]byte, error) {
 	info, err := b.Stat(ctx, f.Key)
 	if err != nil {
-		return nil, s.errorf("%w", err)
+		return nil, errorf("%w", err)
 	}
 	if now := entryOf(info); now != f {
-		return nil, s.changed(f, now)
+		return nil, changed(errorf, f, now)
 	}
 	rc, err := b.Open(ctx, f.Key)
 	if err != nil {
-		return nil, s.errorf("%w", err)
+		return nil, errorf("%w", err)
 	}
 	data, err := io.ReadAll(rc)
 	rc.Close()
 	if err != nil {
-		return nil, s.errorf("read %s: %w", f.Key, err)
+		return nil, errorf("read %s: %w", f.Key, err)
 	}
 	if int64(len(data)) != f.Size {
 		now := f
 		now.Size = int64(len(data))
-		return nil, s.changed(f, now)
+		return nil, changed(errorf, f, now)
 	}
-	key := f.Key
+	return data, nil
+}
+
+// decodeSkipping runs decode on data. On a decode error it applies the
+// bad-record policy: by default the error is returned as a *BadRecordError;
+// with SkipBadRecords the bad line is blanked and decode runs again on the
+// whole file. header says the first line of the file is a header (CSV),
+// whose errors are never skipped. Errors that are not about one record
+// (no line number, or a new column under FailOnNewColumns) are never
+// skipped either.
+func decodeSkipping(key string, data []byte, header bool, cfg config, decode func([]byte) error) error {
 	for {
-		rows, err := decodeAll(s.codec, data)
+		err := decode(data)
 		if err == nil {
-			return rows, nil
+			return nil
 		}
 		bad := &BadRecordError{File: key, Err: err}
 		var de *format.DecodeError
 		if errors.As(err, &de) {
 			bad.Line = de.Line
 		}
-		if !s.cfg.skip || bad.Line <= 0 || (s.codec.Name() == "csv" && bad.Line == firstLine(data)) {
-			return nil, bad
+		if !cfg.skip || bad.Line <= 0 || errors.Is(err, row.ErrNewColumn) || (header && bad.Line == firstLine(data)) {
+			return bad
 		}
 		var ok bool
 		if data, ok = blankLine(data, bad.Line); !ok {
-			return nil, bad
+			return bad
 		}
-		if s.cfg.onSkip != nil {
-			s.cfg.onSkip(bad)
+		if cfg.onSkip != nil {
+			cfg.onSkip(bad)
 		}
 	}
 }
 
 // changed is the error for a file that differs from what its offset entry
 // recorded.
-func (s *source[T]) changed(was, now fileEntry) error {
-	return s.errorf("file %s changed after it was planned (was size %d etag %q mtime %v, now size %d etag %q mtime %v): files must be immutable once visible",
+func changed(errorf func(string, ...any) error, was, now fileEntry) error {
+	return errorf("file %s changed after it was planned (was size %d etag %q mtime %v, now size %d etag %q mtime %v): files must be immutable once visible",
 		was.Key, was.Size, was.ETag, was.ModTime, now.Size, now.ETag, now.ModTime)
 }
 

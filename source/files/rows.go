@@ -1,0 +1,428 @@
+package files
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"sync"
+
+	"github.com/uhstray-io/stream/format"
+	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/storage"
+	"github.com/uhstray-io/stream/zset"
+)
+
+// Format is a file format for dynamic rows (Rows).
+type Format struct {
+	// Name is "json" or "csv". A "csv" file's first line is its header.
+	Name string
+	// Open returns a reader of rows that starts from the schema given with
+	// format.WithSchema and evolves it per format.WithEvolution.
+	Open func(r io.Reader, opts ...format.RowsOption) *format.RowReader
+}
+
+// The dynamic row formats.
+var (
+	// JSON is JSON Lines, read with format.JSONRows.
+	JSON = Format{Name: "json", Open: format.JSONRows}
+	// CSV is CSV with a header line, read with format.CSVRows.
+	CSV = Format{Name: "csv", Open: format.CSVRows}
+)
+
+// Evolve sets the schema evolution mode of Rows (default
+// row.AddNewColumns): what happens when a file has a field the schema lacks,
+// or a value that does not fit its column. See row.Evolution. The mode
+// applies after the initial schema is known (see Rows).
+func Evolve(mode row.Evolution) Option { return func(c *config) { c.mode = mode } }
+
+// CaseInsensitive makes Rows match field names to columns
+// case-insensitively, as Spark does.
+func CaseInsensitive() Option { return func(c *config) { c.fold = true } }
+
+// WithSchema sets the schema Rows starts from. Then there is no inference
+// from a sample.
+func WithSchema(s *row.Schema) Option { return func(c *config) { c.schema = s } }
+
+// SampleFiles sets how many files (the first ones, in key order) Rows reads
+// to infer the initial schema (default 10).
+func SampleFiles(n int) Option { return func(c *config) { c.sample = max(n, 1) } }
+
+// ReaderOptions passes extra options to the format reader, such as
+// format.CSVAllStrings or format.CSVComma.
+func ReaderOptions(opts ...format.RowsOption) Option {
+	return func(c *config) { c.readerOpts = append(c.readerOpts, opts...) }
+}
+
+// Rows returns a source of dynamic rows (row.Row) read from the files under
+// url, in the style of Auto Loader with schema inference and evolution. It
+// implements plan.Source. The file rules (immutable files, ignored keys,
+// MaxFilesPerEpoch, Glob, the bad-record policy) are those of Source.
+//
+// # Schema
+//
+// On first start the initial schema is inferred from the first SampleFiles
+// files with row.AddNewColumns (unless WithSchema gives it). From then on,
+// each epoch reads its new files in key order and evolves the schema per the
+// Evolve mode: AddNewColumns appends new fields as columns and widens types
+// (Null to any kind, Int to Float); Rescue puts new fields and conflicting
+// values in the _rescued_data column; FailOnNewColumns fails the epoch on a
+// new field; None drops new fields. Columns are only appended, so rows read
+// earlier stay valid.
+//
+// Every value of a batch has exactly the kind of its column: Int values in a
+// Float column are converted to Float, so 5 and 5.0 are the same row.
+//
+// # Determinism
+//
+// The offset holds the files read so far (key, size, ETag), the schema in
+// force when the epoch started ("base") and the schema after it ("schema").
+// Latest decodes the new files to compute that schema, and Read decodes them
+// again from the pinned base schema, so a replay after a crash gives the
+// same rows and the same schema; Read fails if it does not. A decode error
+// is therefore reported by Latest (and again by Read on a replay).
+// SchemaChanges reports what an epoch changed.
+func Rows(name, url string, f Format, opts ...Option) *RowsSource {
+	cfg := config{sample: 10}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	return &RowsSource{name: name, url: url, format: f, cfg: cfg}
+}
+
+// RowsSource is the source returned by Rows.
+type RowsSource struct {
+	name   string
+	url    string
+	format Format
+	cfg    config
+
+	mu      sync.Mutex
+	b       storage.Bucket
+	initial *row.Schema // the inferred initial schema, once known
+	pinned  *row.Schema // the schema at the last offset seen
+	cache   *epochCache // the rows decoded by the last Latest
+}
+
+type epochCache struct {
+	from, to []byte
+	rows     zset.Batch[row.Row]
+}
+
+// Name implements plan.Source.
+func (s *RowsSource) Name() string { return s.name }
+
+// AppendOnly reports true: file rows are only added.
+func (s *RowsSource) AppendOnly() bool { return true }
+
+func (s *RowsSource) errorf(format string, args ...any) error {
+	return fmt.Errorf("files source %s (%s): "+format, append([]any{s.name, s.url}, args...)...)
+}
+
+func (s *RowsSource) bucket(ctx context.Context) (storage.Bucket, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.b == nil {
+		b, err := storage.Open(ctx, s.url)
+		if err != nil {
+			return nil, s.errorf("%w", err)
+		}
+		s.b = b
+	}
+	return s.b, nil
+}
+
+// Schema implements plan.Source: the schema at the last offset this source
+// planned or read, or else the initial schema (inferred from a sample).
+func (s *RowsSource) Schema(ctx context.Context) (*row.Schema, error) {
+	s.mu.Lock()
+	p := s.pinned
+	s.mu.Unlock()
+	if p != nil {
+		return p, nil
+	}
+	return s.initialSchema(ctx)
+}
+
+// SchemaAt returns the schema in force at offset at; for nil, the initial
+// schema.
+func (s *RowsSource) SchemaAt(ctx context.Context, at []byte) (*row.Schema, error) {
+	if len(at) == 0 {
+		return s.initialSchema(ctx)
+	}
+	o, err := decodeRowsOffset(at)
+	if err != nil {
+		return nil, s.errorf("%w", err)
+	}
+	return o.Schema, nil
+}
+
+// SchemaChanges returns the schema changes of the epoch (from, to]:
+// row.Diff of the schema at from (none at the beginning) and the schema at
+// to. It reads only the offsets. table.RowsSource has the same method.
+func (s *RowsSource) SchemaChanges(_ context.Context, from, to []byte) ([]row.Change, error) {
+	f, err := decodeRowsOffset(from)
+	if err != nil {
+		return nil, s.errorf("%w", err)
+	}
+	e, err := decodeRowsOffset(to)
+	if err != nil {
+		return nil, s.errorf("%w", err)
+	}
+	return row.Diff(f.Schema, e.Schema), nil
+}
+
+// initialSchema infers the schema the first epoch starts from, once.
+func (s *RowsSource) initialSchema(ctx context.Context) (*row.Schema, error) {
+	if s.cfg.schema != nil {
+		return s.cfg.schema, nil
+	}
+	s.mu.Lock()
+	done := s.initial
+	s.mu.Unlock()
+	if done != nil {
+		return done, nil
+	}
+	b, err := s.bucket(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sampleCfg := s.cfg
+	sampleCfg.maxFiles = s.cfg.sample
+	files, err := listNew(ctx, b, sampleCfg, nil, s.errorf)
+	if err != nil {
+		return nil, err
+	}
+	schema := row.MustSchema()
+	for _, f := range files {
+		if _, schema, err = s.decodeFile(ctx, b, f, schema, row.AddNewColumns); err != nil {
+			return nil, err
+		}
+	}
+	s.mu.Lock()
+	if s.initial == nil {
+		s.initial = schema
+	}
+	schema = s.initial
+	s.mu.Unlock()
+	return schema, nil
+}
+
+// Latest implements plan.Source. It decodes the new files to compute the
+// schema at the new offset.
+func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
+	f, err := decodeRowsOffset(from)
+	if err != nil {
+		return nil, s.errorf("%w", err)
+	}
+	base := f.Schema
+	if len(from) == 0 {
+		if base, err = s.initialSchema(ctx); err != nil {
+			return nil, err
+		}
+	}
+	b, err := s.bucket(ctx)
+	if err != nil {
+		return nil, err
+	}
+	added, err := listNew(ctx, b, s.cfg, f.Files, s.errorf)
+	if err != nil {
+		return nil, err
+	}
+	if len(added) == 0 {
+		return from, nil
+	}
+	rows, end, err := s.decodeEpoch(ctx, b, base, added)
+	if err != nil {
+		return nil, err
+	}
+	to, err := encodeRowsOffset(rowsOffset{Files: union(f.Files, added), Base: base, Schema: end})
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.cache = &epochCache{from: slices.Clone(from), to: to, rows: rows}
+	s.pinned = end
+	s.mu.Unlock()
+	return to, nil
+}
+
+// Read implements plan.Source: the rows of the files in to that are not in
+// from, read from the schema pinned in to, with the schema at to.
+func (s *RowsSource) Read(ctx context.Context, from, to []byte) (dataflow.RowBatch, error) {
+	f, err := decodeRowsOffset(from)
+	if err != nil {
+		return dataflow.RowBatch{}, s.errorf("%w", err)
+	}
+	e, err := decodeRowsOffset(to)
+	if err != nil {
+		return dataflow.RowBatch{}, s.errorf("%w", err)
+	}
+	var files []fileEntry
+	for _, fe := range e.Files {
+		if !contains(f.Files, fe.Key) {
+			files = append(files, fe)
+		}
+	}
+	if len(files) != len(e.Files)-len(f.Files) {
+		return dataflow.RowBatch{}, s.errorf("read range: the from offset is not a subset of the to offset")
+	}
+	if len(files) == 0 {
+		return dataflow.RowBatch{Schema: f.Schema}, nil
+	}
+	if len(from) > 0 && f.Schema.Fingerprint() != e.Base.Fingerprint() {
+		return dataflow.RowBatch{}, s.errorf("read range: the schema at the from offset is not the base schema of the to offset")
+	}
+	s.mu.Lock()
+	c := s.cache
+	if c != nil && bytes.Equal(c.from, from) && bytes.Equal(c.to, to) {
+		s.cache = nil
+	} else {
+		c = nil
+	}
+	s.mu.Unlock()
+	rows := zset.Batch[row.Row](nil)
+	if c != nil {
+		rows = c.rows
+	} else {
+		b, err := s.bucket(ctx)
+		if err != nil {
+			return dataflow.RowBatch{}, err
+		}
+		var end *row.Schema
+		rows, end, err = s.decodeEpoch(ctx, b, e.Base, files)
+		if err != nil {
+			return dataflow.RowBatch{}, err
+		}
+		if end.Fingerprint() != e.Schema.Fingerprint() {
+			return dataflow.RowBatch{}, s.errorf("replay of the epoch gave schema %v, but the offset pinned %v", end, e.Schema)
+		}
+	}
+	s.mu.Lock()
+	s.pinned = e.Schema
+	s.mu.Unlock()
+	return dataflow.RowBatch{Schema: e.Schema, Rows: rows}, nil
+}
+
+// decodeEpoch reads files in order, evolving the schema from base, and
+// returns their rows (every value converted to its column's final kind) and
+// the final schema.
+func (s *RowsSource) decodeEpoch(ctx context.Context, b storage.Bucket, base *row.Schema, files []fileEntry) (zset.Batch[row.Row], *row.Schema, error) {
+	schema := base
+	var out zset.Batch[row.Row]
+	for _, f := range files {
+		rows, next, err := s.decodeFile(ctx, b, f, schema, s.cfg.mode)
+		if err != nil {
+			return nil, nil, err
+		}
+		schema = next
+		for _, r := range rows {
+			out = append(out, zset.Change[row.Row]{Row: r, Weight: 1})
+		}
+	}
+	return normalize(out, schema), schema, nil
+}
+
+// decodeFile reads one file from schema in the given mode and returns its
+// rows and the evolved schema, applying the bad-record policy.
+func (s *RowsSource) decodeFile(ctx context.Context, b storage.Bucket, f fileEntry, schema *row.Schema, mode row.Evolution) ([]row.Row, *row.Schema, error) {
+	data, err := fetch(ctx, b, f, s.errorf)
+	if err != nil {
+		return nil, nil, err
+	}
+	opts := append([]format.RowsOption{format.WithSchema(schema), format.WithEvolution(mode)}, s.cfg.readerOpts...)
+	if s.cfg.fold {
+		opts = append(opts, format.WithCaseInsensitiveNames())
+	}
+	var rows []row.Row
+	var end *row.Schema
+	err = decodeSkipping(f.Key, data, s.format.Name == "csv", s.cfg, func(data []byte) error {
+		rows = rows[:0]
+		rr := s.format.Open(bytes.NewReader(data), opts...)
+		for r, err := range rr.All() {
+			if err != nil {
+				return err
+			}
+			rows = append(rows, r)
+		}
+		end = rr.Schema()
+		return nil
+	})
+	if err != nil {
+		var bad *BadRecordError
+		if errors.As(err, &bad) {
+			return nil, nil, s.errorf("%w", err)
+		}
+		return nil, nil, err
+	}
+	if end == nil {
+		end = schema
+	}
+	return rows, end, nil
+}
+
+// normalize converts Int values in Float columns of schema to Float, so that
+// every value has exactly its column's kind (one identity per number).
+func normalize(b zset.Batch[row.Row], schema *row.Schema) zset.Batch[row.Row] {
+	var floats []int
+	for i := range schema.Len() {
+		if schema.Column(i).Kind == row.KindFloat {
+			floats = append(floats, i)
+		}
+	}
+	if len(floats) == 0 {
+		return b
+	}
+	var rb row.Builder
+	for i, c := range b {
+		fix := false
+		for _, p := range floats {
+			if p < c.Row.Len() && c.Row.Get(p).Kind() == row.KindInt {
+				fix = true
+				break
+			}
+		}
+		if !fix {
+			continue
+		}
+		for p, v := range c.Row.All() {
+			if v.Kind() == row.KindInt && schema.Column(p).Kind == row.KindFloat {
+				v = row.Float(float64(v.Int()))
+			}
+			rb.Set(p, v)
+		}
+		b[i].Row = rb.Row()
+	}
+	return b
+}
+
+// rowsOffset is the offset of a Rows source.
+type rowsOffset struct {
+	Files []fileEntry `json:"files"`
+	// Base is the schema in force when the epoch that ended at this offset
+	// started; Schema is the schema after it.
+	Base   *row.Schema `json:"base,omitempty"`
+	Schema *row.Schema `json:"schema,omitempty"`
+}
+
+func encodeRowsOffset(o rowsOffset) ([]byte, error) { return json.Marshal(o) }
+
+func decodeRowsOffset(o []byte) (rowsOffset, error) {
+	var out rowsOffset
+	if len(o) == 0 {
+		return out, nil
+	}
+	if err := json.Unmarshal(o, &out); err != nil {
+		return rowsOffset{}, fmt.Errorf("invalid offset: %w", err)
+	}
+	for i := 1; i < len(out.Files); i++ {
+		if out.Files[i-1].Key >= out.Files[i].Key {
+			return rowsOffset{}, errors.New("invalid offset: files are not sorted by key, or repeat")
+		}
+	}
+	return out, nil
+}

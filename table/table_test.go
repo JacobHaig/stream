@@ -23,7 +23,7 @@ import (
 	"github.com/uhstray-io/stream/zset"
 )
 
-type row struct {
+type rec struct {
 	K int    `json:"k"`
 	V string `json:"v"`
 }
@@ -67,7 +67,7 @@ func mustOpen(t *testing.T, loc string, id table.WriterID) *table.Writer {
 	return w
 }
 
-func mustCommit(t *testing.T, w *table.Writer, epoch uint64, b zset.Batch[row]) (int64, bool) {
+func mustCommit(t *testing.T, w *table.Writer, epoch uint64, b zset.Batch[rec]) (int64, bool) {
 	t.Helper()
 	v, ok, err := w.Commit(t.Context(), epoch, changes(b))
 	if err != nil {
@@ -76,9 +76,9 @@ func mustCommit(t *testing.T, w *table.Writer, epoch uint64, b zset.Batch[row]) 
 	return v, ok
 }
 
-func snapshotMap(t *testing.T, loc string) map[row]int64 {
+func snapshotMap(t *testing.T, loc string) map[rec]int64 {
 	t.Helper()
-	b, err := table.SnapshotBatch[row](t.Context(), loc)
+	b, err := table.SnapshotBatch[rec](t.Context(), loc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,13 +92,13 @@ func TestWriterIdempotent(t *testing.T) {
 		if _, ok, err := w.LastEpoch(ctx); err != nil || ok {
 			t.Fatalf("LastEpoch on new table = ok %v, err %v; want no epoch", ok, err)
 		}
-		if v, ok := mustCommit(t, w, 1, zset.Insert(row{1, "a"})); v != 1 || !ok {
+		if v, ok := mustCommit(t, w, 1, zset.Insert(rec{1, "a"})); v != 1 || !ok {
 			t.Fatalf("first commit = (%d, %v), want (1, true)", v, ok)
 		}
-		if v, ok := mustCommit(t, w, 1, zset.Insert(row{1, "a"})); v != 1 || ok {
+		if v, ok := mustCommit(t, w, 1, zset.Insert(rec{1, "a"})); v != 1 || ok {
 			t.Fatalf("same epoch again = (%d, %v), want (1, false)", v, ok)
 		}
-		if v, ok := mustCommit(t, w, 2, zset.Insert(row{2, "b"})); v != 2 || !ok {
+		if v, ok := mustCommit(t, w, 2, zset.Insert(rec{2, "b"})); v != 2 || !ok {
 			t.Fatalf("epoch 2 = (%d, %v), want (2, true)", v, ok)
 		}
 
@@ -108,16 +108,16 @@ func TestWriterIdempotent(t *testing.T) {
 			t.Fatalf("LastEpoch after reopen = (%d, %v, %v), want 2", e, ok, err)
 		}
 		for _, epoch := range []uint64{1, 2} {
-			if v, ok := mustCommit(t, w2, epoch, zset.Insert(row{9, "dup"})); v != 2 || ok {
+			if v, ok := mustCommit(t, w2, epoch, zset.Insert(rec{9, "dup"})); v != 2 || ok {
 				t.Fatalf("replayed epoch %d = (%d, %v), want (2, false)", epoch, v, ok)
 			}
 		}
 		// Another writer is independent.
 		wb := mustOpen(t, loc, table.WriterID{Pipeline: "p", Table: "b"})
-		if v, ok := mustCommit(t, wb, 1, zset.Insert(row{3, "c"})); v != 3 || !ok {
+		if v, ok := mustCommit(t, wb, 1, zset.Insert(rec{3, "c"})); v != 3 || !ok {
 			t.Fatalf("other writer epoch 1 = (%d, %v), want (3, true)", v, ok)
 		}
-		want := map[row]int64{{1, "a"}: 1, {2, "b"}: 1, {3, "c"}: 1}
+		want := map[rec]int64{{1, "a"}: 1, {2, "b"}: 1, {3, "c"}: 1}
 		if got := snapshotMap(t, loc); !maps.Equal(got, want) {
 			t.Fatalf("snapshot = %v, want %v", got, want)
 		}
@@ -128,12 +128,12 @@ func TestEmptyDeltaRecordsEpoch(t *testing.T) {
 	eachLocation(t, func(t *testing.T, loc string) {
 		ctx := t.Context()
 		w := mustOpen(t, loc, writerA)
-		mustCommit(t, w, 1, zset.Insert(row{1, "a"}))
+		mustCommit(t, w, 1, zset.Insert(rec{1, "a"}))
 		if v, ok := mustCommit(t, w, 2, nil); v != 2 || !ok {
 			t.Fatalf("empty commit = (%d, %v), want (2, true)", v, ok)
 		}
 		// Weight-0 changes count as empty.
-		mustCommit(t, w, 3, zset.Batch[row]{{Row: row{5, "z"}, Weight: 0}})
+		mustCommit(t, w, 3, zset.Batch[rec]{{Row: rec{5, "z"}, Weight: 0}})
 		e, ok, err := mustOpen(t, loc, writerA).LastEpoch(ctx)
 		if err != nil || !ok || e != 3 {
 			t.Fatalf("LastEpoch = (%d, %v, %v), want 3", e, ok, err)
@@ -146,7 +146,7 @@ func TestEmptyDeltaRecordsEpoch(t *testing.T) {
 			t.Fatalf("log = %+v; want 3 commits, only the first a data change", log)
 		}
 		n := 0
-		for cs, err := range table.Changes[row](ctx, loc, 0) {
+		for cs, err := range table.Changes[rec](ctx, loc, 0) {
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -176,7 +176,7 @@ func TestConcurrentWriters(t *testing.T) {
 					return
 				}
 				for e := uint64(1); e <= epochs; e++ {
-					b := zset.Insert(row{i*100 + int(e), id.Pipeline})
+					b := zset.Insert(rec{i*100 + int(e), id.Pipeline})
 					if _, ok, err := w.Commit(ctx, e, changes(b)); err != nil || !ok {
 						errs <- fmt.Errorf("%v epoch %d: ok %v err %v", id, e, ok, err)
 						return
@@ -224,7 +224,7 @@ func TestSameWriterRace(t *testing.T) {
 			w := mustOpen(t, loc, writerA)
 			wg.Go(func() {
 				for e := uint64(1); e <= epochs; e++ {
-					if _, _, err := w.Commit(ctx, e, changes(zset.Insert(row{int(e), "x"}))); err != nil {
+					if _, _, err := w.Commit(ctx, e, changes(zset.Insert(rec{int(e), "x"}))); err != nil {
 						t.Error(err)
 						return
 					}
@@ -254,16 +254,16 @@ func TestSnapshotMatchesIntegratedDeltas(t *testing.T) {
 		ctx := t.Context()
 		rng := mrand.New(mrand.NewPCG(1, 2))
 		w := mustOpen(t, loc, writerA)
-		want := map[row]int64{}
+		want := map[rec]int64{}
 		for e := uint64(1); e <= 40; e++ {
-			var b zset.Batch[row]
+			var b zset.Batch[rec]
 			for range rng.IntN(6) {
-				b = append(b, zset.Change[row]{Row: row{rng.IntN(8), "v"}, Weight: int64(1 + rng.IntN(2))})
+				b = append(b, zset.Change[rec]{Row: rec{rng.IntN(8), "v"}, Weight: int64(1 + rng.IntN(2))})
 			}
 			// Retract some existing rows (never below zero).
 			for _, r := range slices.Collect(maps.Keys(want)) {
 				if rng.IntN(4) == 0 {
-					b = append(b, zset.Change[row]{Row: r, Weight: -want[r]})
+					b = append(b, zset.Change[rec]{Row: r, Weight: -want[r]})
 				}
 			}
 			mustCommit(t, w, e, b)
@@ -277,8 +277,8 @@ func TestSnapshotMatchesIntegratedDeltas(t *testing.T) {
 				t.Fatalf("epoch %d: snapshot = %v, want %v", e, got, want)
 			}
 		}
-		feed := map[row]int64{}
-		for cs, err := range table.Changes[row](ctx, loc, 0) {
+		feed := map[rec]int64{}
+		for cs, err := range table.Changes[rec](ctx, loc, 0) {
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -291,7 +291,7 @@ func TestSnapshotMatchesIntegratedDeltas(t *testing.T) {
 			t.Fatalf("integrated change feed = %v, want %v", feed, want)
 		}
 		// Snapshot expands weights.
-		rows, err := table.Snapshot[row](ctx, loc)
+		rows, err := table.Snapshot[rec](ctx, loc)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -309,9 +309,9 @@ func TestCompactionKeepsWriterEpochs(t *testing.T) {
 	eachLocation(t, func(t *testing.T, loc string) {
 		ctx := t.Context()
 		w := mustOpen(t, loc, writerA)
-		mustCommit(t, w, 1, zset.Insert(row{1, "a"}))
-		mustCommit(t, w, 2, zset.Insert(row{2, "<b&>"}))
-		mustCommit(t, w, 3, zset.Delete(row{1, "a"}))
+		mustCommit(t, w, 1, zset.Insert(rec{1, "a"}))
+		mustCommit(t, w, 2, zset.Insert(rec{2, "<b&>"}))
+		mustCommit(t, w, 3, zset.Delete(rec{1, "a"}))
 		if err := table.Compact(ctx, loc); err != nil {
 			t.Fatal(err)
 		}
@@ -335,11 +335,11 @@ func TestCompactionKeepsWriterEpochs(t *testing.T) {
 		if e, ok, err := w2.LastEpoch(ctx); err != nil || !ok || e != 3 {
 			t.Fatalf("LastEpoch after compaction = (%d, %v, %v), want 3", e, ok, err)
 		}
-		if _, ok := mustCommit(t, w2, 3, zset.Insert(row{7, "dup"})); ok {
+		if _, ok := mustCommit(t, w2, 3, zset.Insert(rec{7, "dup"})); ok {
 			t.Fatal("replayed epoch 3 committed after compaction")
 		}
 		// Later rows cancel against the compacted file (HTML characters too).
-		mustCommit(t, w2, 4, zset.Delete(row{2, "<b&>"}))
+		mustCommit(t, w2, 4, zset.Delete(rec{2, "<b&>"}))
 		if err := table.Compact(ctx, loc); err != nil {
 			t.Fatal(err)
 		}
@@ -352,9 +352,9 @@ func TestCompactionKeepsWriterEpochs(t *testing.T) {
 func TestNegativeWeightIsCorruption(t *testing.T) {
 	eachLocation(t, func(t *testing.T, loc string) {
 		w := mustOpen(t, loc, writerA)
-		mustCommit(t, w, 1, zset.Insert(row{1, "a"}))
-		mustCommit(t, w, 2, zset.Delete(row{2, "never added"}))
-		if _, err := table.SnapshotBatch[row](t.Context(), loc); err == nil || !strings.Contains(err.Error(), "negative") {
+		mustCommit(t, w, 1, zset.Insert(rec{1, "a"}))
+		mustCommit(t, w, 2, zset.Delete(rec{2, "never added"}))
+		if _, err := table.SnapshotBatch[rec](t.Context(), loc); err == nil || !strings.Contains(err.Error(), "negative") {
 			t.Fatalf("snapshot err = %v, want negative weight error", err)
 		}
 		if err := table.Compact(t.Context(), loc); err == nil || !strings.Contains(err.Error(), "negative") {
@@ -366,10 +366,10 @@ func TestNegativeWeightIsCorruption(t *testing.T) {
 func TestEmptyTable(t *testing.T) {
 	eachLocation(t, func(t *testing.T, loc string) {
 		ctx := t.Context()
-		if rows, err := table.Snapshot[row](ctx, loc); err != nil || len(rows) != 0 {
+		if rows, err := table.Snapshot[rec](ctx, loc); err != nil || len(rows) != 0 {
 			t.Fatalf("snapshot of missing table = %v, %v", rows, err)
 		}
-		src := table.Source[row]("feed", loc)
+		src := table.Source[rec]("feed", loc)
 		if to, err := src.Latest(ctx, nil); err != nil || to != nil {
 			t.Fatalf("Latest on missing table = %q, %v", to, err)
 		}
@@ -387,7 +387,7 @@ func TestDrop(t *testing.T) {
 		ctx := t.Context()
 		w := mustOpen(t, loc, writerA)
 		for e := uint64(1); e <= 3; e++ {
-			mustCommit(t, w, e, zset.Insert(row{int(e), "x"}))
+			mustCommit(t, w, e, zset.Insert(rec{int(e), "x"}))
 		}
 		b, err := storage.Open(ctx, loc)
 		if err != nil {
@@ -396,7 +396,7 @@ func TestDrop(t *testing.T) {
 		if err := b.Put(ctx, "other/keep.txt", strings.NewReader("keep")); err != nil {
 			t.Fatal(err)
 		}
-		src := table.Source[row]("feed", loc)
+		src := table.Source[rec]("feed", loc)
 		off, err := src.Latest(ctx, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -419,7 +419,7 @@ func TestDrop(t *testing.T) {
 			t.Fatalf("Latest after drop = %v, want full refresh error", err)
 		}
 		// The table starts again from version 1 with a fresh writer.
-		if v, ok := mustCommit(t, mustOpen(t, loc, writerA), 1, zset.Insert(row{1, "new"})); v != 1 || !ok {
+		if v, ok := mustCommit(t, mustOpen(t, loc, writerA), 1, zset.Insert(rec{1, "new"})); v != 1 || !ok {
 			t.Fatalf("commit after drop = (%d, %v)", v, ok)
 		}
 	})
@@ -430,7 +430,7 @@ func TestHintRecovery(t *testing.T) {
 		ctx := t.Context()
 		w := mustOpen(t, loc, writerA)
 		for e := uint64(1); e <= 5; e++ {
-			mustCommit(t, w, e, zset.Insert(row{int(e), "x"}))
+			mustCommit(t, w, e, zset.Insert(rec{int(e), "x"}))
 		}
 		b, err := storage.Open(ctx, loc)
 		if err != nil {
@@ -456,11 +456,11 @@ func TestSourceChangeFeed(t *testing.T) {
 	eachLocation(t, func(t *testing.T, loc string) {
 		ctx := t.Context()
 		w := mustOpen(t, loc, writerA)
-		mustCommit(t, w, 1, zset.Insert(row{1, "a"}, row{2, "b"}))
+		mustCommit(t, w, 1, zset.Insert(rec{1, "a"}, rec{2, "b"}))
 		mustCommit(t, w, 2, nil) // empty: not in the feed
-		mustCommit(t, w, 3, zset.Update(row{1, "a"}, row{1, "A"}))
+		mustCommit(t, w, 3, zset.Update(rec{1, "a"}, rec{1, "A"}))
 
-		src := table.Source[row]("feed", loc)
+		src := table.Source[rec]("feed", loc)
 		if tl, ok := src.(interface{ TableLocation() string }); !ok || tl.TableLocation() != table.NormalizeLocation(loc) {
 			t.Fatalf("TableLocation missing or wrong (want %q)", table.NormalizeLocation(loc))
 		}
@@ -475,7 +475,7 @@ func TestSourceChangeFeed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := map[row]int64{{1, "A"}: 1, {2, "b"}: 1}
+		want := map[rec]int64{{1, "A"}: 1, {2, "b"}: 1}
 		if got := zset.ToMap(b1); !maps.Equal(got, want) {
 			t.Fatalf("Read(nil, 3) = %v, want %v", got, want)
 		}
@@ -493,13 +493,13 @@ func TestSourceChangeFeed(t *testing.T) {
 		if again, err := src.Latest(ctx, to); err != nil || string(again) != string(to) {
 			t.Fatalf("Latest(3) with only non-data commits = %q, %v", again, err)
 		}
-		mustCommit(t, w, 5, zset.Delete(row{2, "b"}))
+		mustCommit(t, w, 5, zset.Delete(rec{2, "b"}))
 		to2, err := src.Latest(ctx, to)
 		if err != nil || version(t, to2) != 6 {
 			t.Fatalf("Latest(3) = %q, %v; want 6", to2, err)
 		}
 		b3, err := src.Read(ctx, to, to2)
-		if err != nil || !zset.Equal(b3, zset.Delete(row{2, "b"})) {
+		if err != nil || !zset.Equal(b3, zset.Delete(rec{2, "b"})) {
 			t.Fatalf("Read(3, 6) = %v, %v", b3, err)
 		}
 		if _, err := src.Read(ctx, to2, to); err == nil {
@@ -513,15 +513,15 @@ func TestSourceMaxCommitsAndAppendOnly(t *testing.T) {
 		ctx := t.Context()
 		w := mustOpen(t, loc, writerA)
 		for e := uint64(1); e <= 5; e++ {
-			mustCommit(t, w, e, zset.Insert(row{int(e), "x"}))
+			mustCommit(t, w, e, zset.Insert(rec{int(e), "x"}))
 		}
-		src := table.Source[row]("orders_feed", loc, table.MaxCommitsPerEpoch(2), table.AppendOnly())
+		src := table.Source[rec]("orders_feed", loc, table.MaxCommitsPerEpoch(2), table.AppendOnly())
 		if src.Name() != "orders_feed" || !src.(stream.AppendOnlySource).AppendOnly() {
 			t.Fatal("options not applied")
 		}
 		var offsets []int64
 		var from stream.Offset
-		total := map[row]int64{}
+		total := map[rec]int64{}
 		for {
 			to, err := src.Latest(ctx, from)
 			if err != nil {
@@ -544,7 +544,7 @@ func TestSourceMaxCommitsAndAppendOnly(t *testing.T) {
 		if len(total) != 5 {
 			t.Fatalf("read %d rows, want 5", len(total))
 		}
-		mustCommit(t, w, 6, zset.Delete(row{1, "x"}))
+		mustCommit(t, w, 6, zset.Delete(rec{1, "x"}))
 		to, _ := src.Latest(ctx, from)
 		if _, err := src.Read(ctx, from, to); err == nil || !strings.Contains(err.Error(), "AppendOnly") {
 			t.Fatalf("Read of a retraction from an AppendOnly source = %v, want error", err)
@@ -639,27 +639,27 @@ func TestS3(t *testing.T) {
 	ctx := t.Context()
 
 	w := mustOpen(t, loc, writerA)
-	mustCommit(t, w, 1, zset.Insert(row{1, "a"}, row{2, "b"}))
+	mustCommit(t, w, 1, zset.Insert(rec{1, "a"}, rec{2, "b"}))
 
 	// The commit of version 2 is applied, then the response fails (and so
 	// do the client's retries, which then see 412).
 	srv.InjectFault(s3test.Fault{Method: "PUT", Key: "tables/orders/_log/00000000000000000002.json", Status: 500, AfterApply: true})
-	v, ok, err := w.Commit(ctx, 2, changes(zset.Delete(row{1, "a"})))
+	v, ok, err := w.Commit(ctx, 2, changes(zset.Delete(rec{1, "a"})))
 	if err != nil || v != 2 || !ok {
 		t.Fatalf("commit with lost response = (%d, %v, %v), want (2, true, nil)", v, ok, err)
 	}
 	// Replaying the epoch from a fresh writer is a no-op.
-	if v, ok := mustCommit(t, mustOpen(t, loc, writerA), 2, zset.Delete(row{1, "a"})); v != 2 || ok {
+	if v, ok := mustCommit(t, mustOpen(t, loc, writerA), 2, zset.Delete(rec{1, "a"})); v != 2 || ok {
 		t.Fatalf("replay = (%d, %v), want (2, false)", v, ok)
 	}
 
 	// A failure that is not applied: the commit fails, the data file is an
 	// orphan, and the retry succeeds.
 	srv.InjectFault(s3test.Fault{Method: "PUT", Key: "tables/orders/_log/00000000000000000003.json", Status: 403, Code: "AccessDenied"})
-	if _, _, err := w.Commit(ctx, 3, changes(zset.Insert(row{3, "c"}))); err == nil {
+	if _, _, err := w.Commit(ctx, 3, changes(zset.Insert(rec{3, "c"}))); err == nil {
 		t.Fatal("commit with a failed log write: want error")
 	}
-	if v, ok := mustCommit(t, w, 3, zset.Insert(row{3, "c"})); v != 3 || !ok {
+	if v, ok := mustCommit(t, w, 3, zset.Insert(rec{3, "c"})); v != 3 || !ok {
 		t.Fatalf("retried commit = (%d, %v), want (3, true)", v, ok)
 	}
 	var dataFiles int
@@ -674,11 +674,11 @@ func TestS3(t *testing.T) {
 	if err := table.Compact(ctx, loc); err != nil {
 		t.Fatal(err)
 	}
-	want := map[row]int64{{2, "b"}: 1, {3, "c"}: 1}
+	want := map[rec]int64{{2, "b"}: 1, {3, "c"}: 1}
 	if got := snapshotMap(t, loc); !maps.Equal(got, want) {
 		t.Fatalf("snapshot = %v, want %v", got, want)
 	}
-	src := table.Source[row]("feed", loc)
+	src := table.Source[rec]("feed", loc)
 	to, err := src.Latest(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -702,7 +702,7 @@ func TestOpenWriterValidates(t *testing.T) {
 	if _, err := table.OpenWriter(context.Background(), "", writerA); err == nil {
 		t.Fatal("want error for an empty location")
 	}
-	if _, err := table.SnapshotBatch[row](context.Background(), "nope://x"); err == nil || errors.Is(err, storage.ErrNotExist) {
+	if _, err := table.SnapshotBatch[rec](context.Background(), "nope://x"); err == nil || errors.Is(err, storage.ErrNotExist) {
 		t.Fatalf("unknown scheme: err = %v", err)
 	}
 }
@@ -741,7 +741,7 @@ func TestNormalizeLocation(t *testing.T) {
 			if got != want {
 				t.Errorf("NormalizeLocation(%q) = %q, want %q", in, got, want)
 			}
-			if tl := table.Source[row]("feed", in).(interface{ TableLocation() string }).TableLocation(); tl != want {
+			if tl := table.Source[rec]("feed", in).(interface{ TableLocation() string }).TableLocation(); tl != want {
 				t.Errorf("TableLocation(%q) = %q, want %q", in, tl, want)
 			}
 		}
@@ -757,12 +757,12 @@ func TestNormalizeLocation(t *testing.T) {
 	}
 	// A pipeline's table location and a source naming the same table match.
 	p := stream.NewPipeline("up", stream.Storage("mem://lake/up/?x=1"))
-	p.StreamingTable("orders", p.Read(streamtest.NewSource[row]("in")))
+	p.StreamingTable("orders", p.Read(streamtest.NewSource[rec]("in")))
 	g, err := p.Build()
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := table.Source[row]("feed", "mem://lake//up/orders?x=1").(interface{ TableLocation() string })
+	src := table.Source[rec]("feed", "mem://lake//up/orders?x=1").(interface{ TableLocation() string })
 	if got, want := src.TableLocation(), table.NormalizeLocation(g.Tables()[0].Location()); got != want {
 		t.Fatalf("TableLocation = %q, normalized pipeline table location = %q", got, want)
 	}
@@ -775,9 +775,9 @@ func TestSourceDetectsRecreatedTable(t *testing.T) {
 	eachLocation(t, func(t *testing.T, loc string) {
 		ctx := t.Context()
 		w := mustOpen(t, loc, writerA)
-		mustCommit(t, w, 1, zset.Insert(row{1, "old1"}))
-		mustCommit(t, w, 2, zset.Insert(row{2, "old2"}))
-		src := table.Source[row]("feed", loc)
+		mustCommit(t, w, 1, zset.Insert(rec{1, "old1"}))
+		mustCommit(t, w, 2, zset.Insert(rec{2, "old2"}))
+		src := table.Source[rec]("feed", loc)
 		off, err := src.Latest(ctx, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -790,7 +790,7 @@ func TestSourceDetectsRecreatedTable(t *testing.T) {
 		}
 		w2 := mustOpen(t, loc, writerA)
 		for e := uint64(1); e <= 3; e++ {
-			mustCommit(t, w2, e, zset.Insert(row{int(e) * 10, "new"}))
+			mustCommit(t, w2, e, zset.Insert(rec{int(e) * 10, "new"}))
 		}
 		if _, err := src.Latest(ctx, off); err == nil || !strings.Contains(err.Error(), "full refresh") {
 			t.Fatalf("Latest after recreate = %v, want a full refresh error", err)
@@ -810,7 +810,7 @@ func TestSourceDetectsRecreatedTable(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, err := src.Read(ctx, nil, to)
-		if err != nil || !zset.Equal(got, zset.Insert(row{10, "new"}, row{20, "new"}, row{30, "new"})) {
+		if err != nil || !zset.Equal(got, zset.Insert(rec{10, "new"}, rec{20, "new"}, rec{30, "new"})) {
 			t.Fatalf("fresh read = %v, %v", got, err)
 		}
 	})
@@ -824,17 +824,17 @@ func TestStaleWriterAfterDrop(t *testing.T) {
 		ctx := t.Context()
 		w := mustOpen(t, loc, writerA)
 		for e := uint64(1); e <= 5; e++ {
-			mustCommit(t, w, e, zset.Insert(row{int(e), "x"}))
+			mustCommit(t, w, e, zset.Insert(rec{int(e), "x"}))
 		}
 		if err := table.Drop(ctx, loc); err != nil {
 			t.Fatal(err)
 		}
 		other := mustOpen(t, loc, table.WriterID{Pipeline: "q", Table: "b"})
-		mustCommit(t, other, 1, zset.Insert(row{100, "y"}))
-		if v, ok := mustCommit(t, w, 6, zset.Insert(row{6, "x"})); v != 2 || !ok {
+		mustCommit(t, other, 1, zset.Insert(rec{100, "y"}))
+		if v, ok := mustCommit(t, w, 6, zset.Insert(rec{6, "x"})); v != 2 || !ok {
 			t.Fatalf("stale writer commit = (%d, %v), want (2, true)", v, ok)
 		}
-		want := map[row]int64{{100, "y"}: 1, {6, "x"}: 1}
+		want := map[rec]int64{{100, "y"}: 1, {6, "x"}: 1}
 		if got := snapshotMap(t, loc); !maps.Equal(got, want) {
 			t.Fatalf("snapshot = %v, want %v", got, want)
 		}
@@ -843,7 +843,7 @@ func TestStaleWriterAfterDrop(t *testing.T) {
 		if err := table.Drop(ctx, loc); err != nil {
 			t.Fatal(err)
 		}
-		if v, ok := mustCommit(t, w, 1, zset.Insert(row{1, "again"})); v != 1 || !ok {
+		if v, ok := mustCommit(t, w, 1, zset.Insert(rec{1, "again"})); v != 1 || !ok {
 			t.Fatalf("epoch 1 after drop = (%d, %v), want (1, true)", v, ok)
 		}
 		if e, ok, err := w.LastEpoch(ctx); err != nil || !ok || e != 1 {
@@ -863,13 +863,13 @@ func TestStaleWriterAfterDrop(t *testing.T) {
 func TestSinkReset(t *testing.T) {
 	eachLocation(t, func(t *testing.T, loc string) {
 		ctx := t.Context()
-		sink := table.Sink[row](loc, writerA)
+		sink := table.Sink[rec](loc, writerA)
 		for e := uint64(1); e <= 3; e++ {
-			if err := sink.Commit(ctx, e, zset.Insert(row{int(e), "old"})); err != nil {
+			if err := sink.Commit(ctx, e, zset.Insert(rec{int(e), "old"})); err != nil {
 				t.Fatal(err)
 			}
 		}
-		src := table.Source[row]("feed", loc)
+		src := table.Source[rec]("feed", loc)
 		off, err := src.Latest(ctx, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -885,10 +885,10 @@ func TestSinkReset(t *testing.T) {
 		if err := r.Reset(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if err := sink.Commit(ctx, 4, zset.Insert(row{4, "new"})); err != nil {
+		if err := sink.Commit(ctx, 4, zset.Insert(rec{4, "new"})); err != nil {
 			t.Fatal(err)
 		}
-		if got := snapshotMap(t, loc); !maps.Equal(got, map[row]int64{{4, "new"}: 1}) {
+		if got := snapshotMap(t, loc); !maps.Equal(got, map[rec]int64{{4, "new"}: 1}) {
 			t.Fatalf("snapshot after reset = %v", got)
 		}
 		after, err := table.Log(ctx, loc)
@@ -902,10 +902,10 @@ func TestSinkReset(t *testing.T) {
 		if err := r.Reset(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if err := sink.Commit(ctx, 1, zset.Insert(row{1, "again"})); err != nil {
+		if err := sink.Commit(ctx, 1, zset.Insert(rec{1, "again"})); err != nil {
 			t.Fatal(err)
 		}
-		if got := snapshotMap(t, loc); !maps.Equal(got, map[row]int64{{1, "again"}: 1}) {
+		if got := snapshotMap(t, loc); !maps.Equal(got, map[rec]int64{{1, "again"}: 1}) {
 			t.Fatalf("snapshot after second reset = %v", got)
 		}
 	})

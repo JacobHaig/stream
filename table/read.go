@@ -25,6 +25,9 @@ func SnapshotBatch[T comparable](ctx context.Context, location string) (zset.Bat
 	if err != nil {
 		return nil, err
 	}
+	if st.schema != nil {
+		return nil, s.errorf("the table is dynamic (it has a schema): read it with RowSnapshot")
+	}
 	var all zset.Batch[T]
 	for _, f := range st.live {
 		if all, err = readFile(ctx, s, f.Path, all); err != nil {
@@ -93,6 +96,10 @@ func Changes[T comparable](ctx context.Context, location string, fromVersion int
 				tableID = c.TableID
 			} else if c.TableID != tableID {
 				fail(s.errorf("the table was dropped and recreated while its change feed was read (version %d)", v))
+				return
+			}
+			if c.SchemaVersion > 0 {
+				fail(s.errorf("the table is dynamic (it has a schema): read it with table.Rows"))
 				return
 			}
 			if !c.DataChange {

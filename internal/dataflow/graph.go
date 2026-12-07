@@ -9,6 +9,7 @@ import (
 	"io"
 	"runtime/debug"
 	"sync"
+	"time"
 )
 
 // Graph is the erased form of one pipeline. Nodes are kept in insertion
@@ -94,9 +95,29 @@ func (g *Graph) Table(name string) Table {
 	return nil
 }
 
-// Result holds the output of every node for one epoch.
+// Result holds the output of every node for one epoch, and per-node
+// statistics.
 type Result struct {
 	outputs []any
+	stats   []NodeStats
+}
+
+// NodeStats measures one node during one Exec.
+type NodeStats struct {
+	RowsIn   int           // changes in the node's inputs (for a source: read)
+	RowsOut  int           // changes in its output
+	Duration time.Duration // time spent in Step
+}
+
+// Stats returns the statistics of node id for this epoch.
+func (r *Result) Stats(id NodeID) NodeStats { return r.stats[id] }
+
+// lenOf returns the number of changes in a boxed batch.
+func lenOf(v any) int {
+	if l, ok := v.(interface{ Len() int }); ok {
+		return l.Len()
+	}
+	return 0
 }
 
 // Output returns the output batch of node id, a zset.Batch[X] boxed in `any`.
@@ -104,12 +125,7 @@ type Result struct {
 func (r *Result) Output(id NodeID) any { return r.outputs[id] }
 
 // Rows returns the number of changes in the output of node id.
-func (r *Result) Rows(id NodeID) int {
-	if l, ok := r.outputs[id].(interface{ Len() int }); ok {
-		return l.Len()
-	}
-	return 0
-}
+func (r *Result) Rows(id NodeID) int { return lenOf(r.outputs[id]) }
 
 // Exec runs one epoch through the graph. sources maps each source node's ID
 // to the batch that Source.Read returned for this epoch; a missing entry is
@@ -124,13 +140,13 @@ func (r *Result) Rows(id NodeID) int {
 // applied the epoch and others have not. Restore a snapshot (or build a new
 // graph) before trying the epoch again.
 func (g *Graph) Exec(ctx context.Context, sources map[NodeID]any) (*Result, error) {
-	res := &Result{outputs: make([]any, len(g.nodes))}
+	res := &Result{outputs: make([]any, len(g.nodes)), stats: make([]NodeStats, len(g.nodes))}
 	if g.parallelism <= 1 || len(g.nodes) <= 1 {
 		for _, n := range g.nodes {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			out, err := g.step(ctx, n, res.outputs, sources)
+			out, err := g.step(ctx, n, res, sources)
 			if err != nil {
 				return nil, err
 			}
@@ -166,7 +182,7 @@ func (g *Graph) Exec(ctx context.Context, sources map[NodeID]any) (*Result, erro
 			if ctx.Err() != nil {
 				return
 			}
-			out, err := g.step(ctx, n, res.outputs, sources)
+			out, err := g.step(ctx, n, res, sources)
 			if err != nil {
 				cancel(err)
 				return
@@ -182,7 +198,8 @@ func (g *Graph) Exec(ctx context.Context, sources map[NodeID]any) (*Result, erro
 }
 
 // step runs one node and turns a panic into an error.
-func (g *Graph) step(ctx context.Context, n Node, outputs []any, sources map[NodeID]any) (out any, err error) {
+func (g *Graph) step(ctx context.Context, n Node, res *Result, sources map[NodeID]any) (out any, err error) {
+	outputs := res.outputs
 	defer func() {
 		if p := recover(); p != nil {
 			err = fmt.Errorf("dataflow: %s: panic: %v\n%s", n.Label(), p, debug.Stack())
@@ -197,10 +214,16 @@ func (g *Graph) step(ctx context.Context, n Node, outputs []any, sources map[Nod
 			inputs[i] = outputs[in]
 		}
 	}
+	start := time.Now()
 	out, err = n.Step(ctx, inputs)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", n.Label(), err)
 	}
+	st := NodeStats{RowsOut: lenOf(out), Duration: time.Since(start)}
+	for _, in := range inputs {
+		st.RowsIn += lenOf(in)
+	}
+	res.stats[n.ID()] = st
 	return out, nil
 }
 

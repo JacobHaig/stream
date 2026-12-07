@@ -48,6 +48,20 @@
 // of every commit after a given version, skipping commits whose dataChange is
 // false. The offset of a Source is a version.
 //
+// # Dynamic tables
+//
+// A dynamic table holds row.Row values instead of a Go type. It is written
+// with Writer.CommitRows (or RowSink) and read with RowSnapshot and Rows.
+// Every commit records the schema version its rows use, and a commit that
+// changes the schema (and every checkpoint) records the schema itself, so
+// SchemaHistory can list the versions. Rows are stored by position as
+// {"w": <weight>, "r": [<values>]} with a kind-preserving value encoding
+// (see rowcodec.go), so a row reads back exactly as it was written, and a
+// row written under an older schema is the same row under a newer one. The
+// schema only grows: appended columns and widened kinds; anything else is a
+// breaking change that needs a full refresh. Typed and dynamic commits never
+// mix in one table.
+//
 // # Compaction
 //
 // Compact writes one consolidated file with the current contents, and a

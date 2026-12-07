@@ -31,6 +31,9 @@ func NewDistinct[T, K comparable](input NodeID, key func(T) K) *DistinctNode[T, 
 // Stateful implements Node.
 func (n *DistinctNode[T, K]) Stateful() bool { return true }
 
+// StateSize implements StateSizer: the number of keys.
+func (n *DistinctNode[T, K]) StateSize() int { return len(n.state) }
+
 // Step implements Node.
 func (n *DistinctNode[T, K]) Step(_ context.Context, inputs []any) (any, error) {
 	in, err := batchOf[T](inputs[0])

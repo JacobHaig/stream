@@ -89,6 +89,7 @@ type Stage[I, O any] interface {
 	stateful() bool
 	snapshot(io.Writer) error
 	restore(io.Reader) error
+	stateSize() int
 }
 
 // TableNode is the node of a stored table. It applies the expectations to its
@@ -162,6 +163,9 @@ func (n *TableNode[I, O]) Changes(delta any) iter.Seq2[any, int64] {
 
 // Stateful implements Node.
 func (n *TableNode[I, O]) Stateful() bool { return n.stage.stateful() }
+
+// StateSize implements StateSizer: the keys held by an AUTO CDC table.
+func (n *TableNode[I, O]) StateSize() int { return n.stage.stateSize() }
 
 // Snapshot implements Node.
 func (n *TableNode[I, O]) Snapshot(w io.Writer) error { return n.stage.snapshot(w) }
@@ -280,6 +284,7 @@ func (s projectStage[I, M, O]) step(b zset.Batch[I]) (zset.Batch[O], error) {
 func (s projectStage[I, M, O]) stateful() bool             { return s.inner.stateful() }
 func (s projectStage[I, M, O]) snapshot(w io.Writer) error { return s.inner.snapshot(w) }
 func (s projectStage[I, M, O]) restore(r io.Reader) error  { return s.inner.restore(r) }
+func (s projectStage[I, M, O]) stateSize() int             { return s.inner.stateSize() }
 
 // identity is the stage of streaming tables and materialized views.
 type identity[T comparable] struct{ consolidate bool }
@@ -293,3 +298,4 @@ func (s identity[T]) step(b zset.Batch[T]) (zset.Batch[T], error) {
 func (identity[T]) stateful() bool           { return false }
 func (identity[T]) snapshot(io.Writer) error { return nil }
 func (identity[T]) restore(io.Reader) error  { return nil }
+func (identity[T]) stateSize() int           { return 0 }
