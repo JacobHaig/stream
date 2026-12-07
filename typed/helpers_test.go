@@ -1,4 +1,4 @@
-package stream_test
+package typed_test
 
 import (
 	"fmt"
@@ -7,9 +7,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/uhstray-io/stream/stream"
-	"github.com/uhstray-io/stream/stream/streamtest"
-	"github.com/uhstray-io/stream/stream/streamtest/ref"
+	"github.com/uhstray-io/stream/typed"
+	"github.com/uhstray-io/stream/typed/typedtest"
+	"github.com/uhstray-io/stream/typed/typedtest/ref"
 	"github.com/uhstray-io/stream/zset"
 )
 
@@ -92,34 +92,34 @@ func rngFor(seed int) *rand.Rand { return rand.New(rand.NewPCG(uint64(seed), 0x5
 
 // checkUnary runs a one-input query incrementally and compares it with the
 // reference after every epoch.
-func checkUnary[O comparable](t *testing.T, build func(stream.Stream[item]) stream.Stream[O], want func(ref.Multiset[item]) ref.Multiset[O]) {
+func checkUnary[O comparable](t *testing.T, build func(typed.Stream[item]) typed.Stream[O], want func(ref.Multiset[item]) ref.Multiset[O]) {
 	t.Helper()
 	for seed := range seeds {
 		rng := rngFor(seed)
-		src := streamtest.NewSource[item]("items").AllowRetractions()
-		p := stream.NewPipeline("prop", stream.Parallelism(1+seed%3))
+		src := typedtest.NewSource[item]("items").AllowRetractions()
+		p := typed.NewPipeline("prop", typed.Parallelism(1+seed%3))
 		out := p.MaterializedView("out", build(p.Read(src)))
-		h := streamtest.MustNew(t, p)
+		h := typedtest.MustNew(t, p)
 		g := newGen(rng, randItem)
 		for epoch := 1; epoch <= epochs; epoch++ {
 			src.Push(g.next())
 			h.MustStep(t)
-			assertMultiset(t, fmt.Sprintf("seed %d epoch %d", seed, epoch), streamtest.Contents(h, out), want(g.live))
+			assertMultiset(t, fmt.Sprintf("seed %d epoch %d", seed, epoch), typedtest.Contents(h, out), want(g.live))
 		}
 	}
 }
 
 // checkBinary runs a two-input query incrementally and compares it with the
 // reference after every epoch.
-func checkBinary[O comparable](t *testing.T, build func(stream.Stream[item], stream.Stream[other]) stream.Stream[O], want func(ref.Multiset[item], ref.Multiset[other]) ref.Multiset[O]) {
+func checkBinary[O comparable](t *testing.T, build func(typed.Stream[item], typed.Stream[other]) typed.Stream[O], want func(ref.Multiset[item], ref.Multiset[other]) ref.Multiset[O]) {
 	t.Helper()
 	for seed := range seeds {
 		rng := rngFor(seed)
-		left := streamtest.NewSource[item]("left").AllowRetractions()
-		right := streamtest.NewSource[other]("right").AllowRetractions()
-		p := stream.NewPipeline("prop", stream.Parallelism(1+seed%3))
+		left := typedtest.NewSource[item]("left").AllowRetractions()
+		right := typedtest.NewSource[other]("right").AllowRetractions()
+		p := typed.NewPipeline("prop", typed.Parallelism(1+seed%3))
 		out := p.MaterializedView("out", build(p.Read(left), p.Read(right)))
-		h := streamtest.MustNew(t, p)
+		h := typedtest.MustNew(t, p)
 		gl, gr := newGen(rng, randItem), newGen(rng, randOther)
 		for epoch := 1; epoch <= epochs; epoch++ {
 			// Some epochs change only one side.
@@ -133,7 +133,7 @@ func checkBinary[O comparable](t *testing.T, build func(stream.Stream[item], str
 				right.Push(gr.next())
 			}
 			h.MustStep(t)
-			assertMultiset(t, fmt.Sprintf("seed %d epoch %d", seed, epoch), streamtest.Contents(h, out), want(gl.live, gr.live))
+			assertMultiset(t, fmt.Sprintf("seed %d epoch %d", seed, epoch), typedtest.Contents(h, out), want(gl.live, gr.live))
 		}
 	}
 }

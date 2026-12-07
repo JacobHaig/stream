@@ -15,26 +15,26 @@ import (
 
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/storage/s3/s3test"
-	"github.com/uhstray-io/stream/stream"
-	"github.com/uhstray-io/stream/stream/streamtest"
 	"github.com/uhstray-io/stream/table"
+	"github.com/uhstray-io/stream/typed"
+	"github.com/uhstray-io/stream/typed/typedtest"
 	"github.com/uhstray-io/stream/zset"
 )
 
 // reportPipeline reads the spend table of the sales pipeline (a change feed
 // with retractions) and keeps the total spend.
-func reportPipeline(storage, salesStorage string, opts ...stream.Option) *stream.Pipeline {
-	p := stream.NewPipeline("report", stream.Storage(storage))
-	spend := p.Read(table.Source[stream.KV[int64, int64]]("sales_spend", loc(salesStorage, "spend")))
-	total := spend.GroupBy(func(stream.KV[int64, int64]) int64 { return 0 }).
-		Sum(func(kv stream.KV[int64, int64]) int64 { return kv.Value })
+func reportPipeline(storage, salesStorage string, opts ...typed.Option) *typed.Pipeline {
+	p := typed.NewPipeline("report", typed.Storage(storage))
+	spend := p.Read(table.Source[typed.KV[int64, int64]]("sales_spend", loc(salesStorage, "spend")))
+	total := spend.GroupBy(func(typed.KV[int64, int64]) int64 { return 0 }).
+		Sum(func(kv typed.KV[int64, int64]) int64 { return kv.Value })
 	p.MaterializedView("total_spend", total, opts...)
 	return p
 }
 
 // inventoryPipeline is independent of the others.
-func inventoryPipeline(storage string, items *streamtest.Source[Item]) *stream.Pipeline {
-	p := stream.NewPipeline("inventory", stream.Storage(storage))
+func inventoryPipeline(storage string, items *typedtest.Source[Item]) *typed.Pipeline {
+	p := typed.NewPipeline("inventory", typed.Storage(storage))
 	all := p.StreamingTable("items", p.Read(items))
 	p.MaterializedView("stock", all.GroupBy(func(i Item) string { return i.SKU }).Sum(func(i Item) int64 { return i.Qty }))
 	return p
@@ -48,8 +48,8 @@ func checkReport(t *testing.T, storage string, orders []Order) {
 			total += o.Amount
 		}
 	}
-	want := map[stream.KV[int64, int64]]int64{{Key: 0, Value: total}: 1}
-	equalMaps(t, "total_spend", contents[stream.KV[int64, int64]](t, loc(storage, "total_spend")), want)
+	want := map[typed.KV[int64, int64]]int64{{Key: 0, Value: total}: 1}
+	equalMaps(t, "total_spend", contents[typed.KV[int64, int64]](t, loc(storage, "total_spend")), want)
 }
 
 func checkInventory(t *testing.T, storage string, items []Item) {
@@ -60,12 +60,12 @@ func checkInventory(t *testing.T, storage string, items []Item) {
 		wantItems[it]++
 		sums[it.SKU] += it.Qty
 	}
-	wantStock := map[stream.KV[string, int64]]int64{}
+	wantStock := map[typed.KV[string, int64]]int64{}
 	for k, v := range sums {
-		wantStock[stream.KV[string, int64]{Key: k, Value: v}] = 1
+		wantStock[typed.KV[string, int64]{Key: k, Value: v}] = 1
 	}
 	equalMaps(t, "items", contents[Item](t, loc(storage, "items")), wantItems)
-	equalMaps(t, "stock", contents[stream.KV[string, int64]](t, loc(storage, "stock")), wantStock)
+	equalMaps(t, "stock", contents[typed.KV[string, int64]](t, loc(storage, "stock")), wantStock)
 }
 
 // TestThreePipelines runs three pipelines at once: sales (a table DAG with
@@ -75,7 +75,7 @@ func checkInventory(t *testing.T, storage string, items []Item) {
 func TestThreePipelines(t *testing.T) {
 	salesStorage, reportStorage, invStorage, ckpt := memURL("sales"), memURL("report"), memURL("inv"), memURL("ckpt")
 	in := newSalesInputs()
-	items := streamtest.NewSource[Item]("items")
+	items := typedtest.NewSource[Item]("items")
 
 	e := New(testOpts(ckpt)...)
 	for _, err := range []error{
@@ -473,11 +473,11 @@ func TestFullRefresh(t *testing.T) {
 // continue above the old ones, so the export sees the new epochs.
 func TestFullRefreshResetsSinks(t *testing.T) {
 	storage, ckpt, exp := memURL("s"), memURL("ckpt"), memURL("export")
-	src := streamtest.NewSource[Item]("items")
-	build := func() *stream.Pipeline {
-		p := stream.NewPipeline("p", stream.Storage(storage))
+	src := typedtest.NewSource[Item]("items")
+	build := func() *typed.Pipeline {
+		p := typed.NewPipeline("p", typed.Storage(storage))
 		p.StreamingTable("t", p.Read[Item](src),
-			stream.ExportTo[Item](table.Sink[Item](exp, table.WriterID{Pipeline: "p", Table: "export"})))
+			typed.ExportTo[Item](table.Sink[Item](exp, table.WriterID{Pipeline: "p", Table: "export"})))
 		return p
 	}
 	run := func(opts ...PipelineOption) *Engine {
@@ -518,10 +518,10 @@ func TestFullRefreshResetsSinks(t *testing.T) {
 // refresh before anything is changed.
 func TestFullRefreshNeedsResettableSinks(t *testing.T) {
 	lake, ckpt := memURL("s"), memURL("ckpt")
-	src := streamtest.NewSource[Item]("items")
-	build := func() *stream.Pipeline {
-		p := stream.NewPipeline("p", stream.Storage(lake))
-		p.StreamingTable("t", p.Read[Item](src), stream.ExportTo[Item](recordingSink[Item]{name: "plain", log: &orderLog{}}))
+	src := typedtest.NewSource[Item]("items")
+	build := func() *typed.Pipeline {
+		p := typed.NewPipeline("p", typed.Storage(lake))
+		p.StreamingTable("t", p.Read[Item](src), typed.ExportTo[Item](recordingSink[Item]{name: "plain", log: &orderLog{}}))
 		return p
 	}
 	src.Insert(Item{SKU: "a", Qty: 1})
@@ -568,7 +568,7 @@ type refreshSetup struct {
 	t                             *testing.T
 	sales, report, inv, exp, ckpt string
 	in                            salesInputs
-	items                         *streamtest.Source[Item]
+	items                         *typedtest.Source[Item]
 	orders                        []Order
 	allItems                      []Item
 	customers                     []Customer
@@ -577,7 +577,7 @@ type refreshSetup struct {
 func newRefreshSetup(t *testing.T) *refreshSetup {
 	s := &refreshSetup{t: t, sales: memURL("sales"), report: memURL("report"), inv: memURL("inv"),
 		exp: memURL("export"), ckpt: memURL("ckpt"), in: newSalesInputs(),
-		items: streamtest.NewSource[Item]("items"), customers: customerBatch()}
+		items: typedtest.NewSource[Item]("items"), customers: customerBatch()}
 	s.in.customers.Insert(s.customers...)
 	return s
 }
@@ -602,7 +602,7 @@ func (s *refreshSetup) engine(opts []Option, refresh ...string) *Engine {
 		return nil
 	}
 	report := reportPipeline(s.report, s.sales,
-		stream.ExportTo[stream.KV[int64, int64]](table.Sink[stream.KV[int64, int64]](s.exp, table.WriterID{Pipeline: "report", Table: "export"})))
+		typed.ExportTo[typed.KV[int64, int64]](table.Sink[typed.KV[int64, int64]](s.exp, table.WriterID{Pipeline: "report", Table: "export"})))
 	for _, err := range []error{
 		e.Add(salesPipeline(s.sales, s.in, nil), Triggered(), with("sales")...),
 		e.Add(report, Triggered(), with("report")...),
@@ -621,7 +621,7 @@ func (s *refreshSetup) check() {
 	t.Helper()
 	checkSales(t, s.sales, s.orders, s.customers)
 	checkReport(t, s.report, s.orders)
-	equalMaps(t, "export", contents[stream.KV[int64, int64]](t, s.exp), contents[stream.KV[int64, int64]](t, loc(s.report, "total_spend")))
+	equalMaps(t, "export", contents[typed.KV[int64, int64]](t, s.exp), contents[typed.KV[int64, int64]](t, loc(s.report, "total_spend")))
 	checkInventory(t, s.inv, s.allItems)
 	for _, p := range []string{"sales", "report", "inventory"} {
 		if _, ok, err := (checkpoints{mustSub(t, s.ckpt, p)}).readMarker(t.Context()); err != nil || ok {
@@ -736,18 +736,18 @@ func TestFullRefreshCrash(t *testing.T) {
 
 // panicky wraps a source and panics in Latest or Read when asked.
 type panicky struct {
-	*streamtest.Source[Boom]
+	*typedtest.Source[Boom]
 	inLatest, inRead bool
 }
 
-func (p panicky) Latest(ctx context.Context, from stream.Offset) (stream.Offset, error) {
+func (p panicky) Latest(ctx context.Context, from typed.Offset) (typed.Offset, error) {
 	if p.inLatest {
 		panic("boom in Latest")
 	}
 	return p.Source.Latest(ctx, from)
 }
 
-func (p panicky) Read(ctx context.Context, from, to stream.Offset) (zset.Batch[Boom], error) {
+func (p panicky) Read(ctx context.Context, from, to typed.Offset) (zset.Batch[Boom], error) {
 	if p.inRead {
 		panic("boom in Read")
 	}
@@ -778,27 +778,27 @@ func (panicSink) Commit(context.Context, uint64, zset.Batch[Boom]) error {
 func TestPanicsOutsideExec(t *testing.T) {
 	tests := []struct {
 		name  string
-		build func(storage string, src *streamtest.Source[Boom]) *stream.Pipeline
+		build func(storage string, src *typedtest.Source[Boom]) *typed.Pipeline
 		row   Boom
 		want  string
 	}{
-		{"source latest", func(storage string, src *streamtest.Source[Boom]) *stream.Pipeline {
-			p := stream.NewPipeline("bad", stream.Storage(storage))
+		{"source latest", func(storage string, src *typedtest.Source[Boom]) *typed.Pipeline {
+			p := typed.NewPipeline("bad", typed.Storage(storage))
 			p.StreamingTable("t", p.Read[Boom](panicky{Source: src, inLatest: true}))
 			return p
 		}, Boom{1}, "boom in Latest"},
-		{"source read", func(storage string, src *streamtest.Source[Boom]) *stream.Pipeline {
-			p := stream.NewPipeline("bad", stream.Storage(storage))
+		{"source read", func(storage string, src *typedtest.Source[Boom]) *typed.Pipeline {
+			p := typed.NewPipeline("bad", typed.Storage(storage))
 			p.StreamingTable("t", p.Read[Boom](panicky{Source: src, inRead: true}))
 			return p
 		}, Boom{1}, "boom in Read"},
-		{"sink commit", func(storage string, src *streamtest.Source[Boom]) *stream.Pipeline {
-			p := stream.NewPipeline("bad", stream.Storage(storage))
-			p.StreamingTable("t", p.Read(src), stream.ExportTo[Boom](panicSink{}))
+		{"sink commit", func(storage string, src *typedtest.Source[Boom]) *typed.Pipeline {
+			p := typed.NewPipeline("bad", typed.Storage(storage))
+			p.StreamingTable("t", p.Read(src), typed.ExportTo[Boom](panicSink{}))
 			return p
 		}, Boom{1}, "boom in Sink.Commit"},
-		{"row encoding", func(storage string, src *streamtest.Source[Boom]) *stream.Pipeline {
-			p := stream.NewPipeline("bad", stream.Storage(storage))
+		{"row encoding", func(storage string, src *typedtest.Source[Boom]) *typed.Pipeline {
+			p := typed.NewPipeline("bad", typed.Storage(storage))
 			p.StreamingTable("t", p.Read(src))
 			return p
 		}, Boom{-1}, "boom in MarshalJSON"},
@@ -806,7 +806,7 @@ func TestPanicsOutsideExec(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ckpt := memURL("ckpt")
-			src := streamtest.NewSource[Boom]("in")
+			src := typedtest.NewSource[Boom]("in")
 			src.Insert(tt.row)
 			var log orderLog
 			good, goodSrc := chainPipeline("good", memURL("good"), &log)
@@ -850,9 +850,9 @@ func TestInferSpellings(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			pa := stream.NewPipeline("writer", stream.Storage(c.writer))
-			pa.StreamingTable("t", pa.Read(streamtest.NewSource[Item]("in")))
-			pb := stream.NewPipeline("reader", stream.Storage(memURL("reader")))
+			pa := typed.NewPipeline("writer", typed.Storage(c.writer))
+			pa.StreamingTable("t", pa.Read(typedtest.NewSource[Item]("in")))
+			pb := typed.NewPipeline("reader", typed.Storage(memURL("reader")))
 			pb.MaterializedView("copy", pb.Read(table.Source[Item]("writer_t", c.reader)))
 			e := New(testOpts(memURL("ckpt"))...)
 			e.Add(pa, Triggered())
@@ -870,11 +870,11 @@ func TestInferSpellings(t *testing.T) {
 
 // recordingSource records each Latest call in a shared log.
 type recordingSource[T any] struct {
-	*streamtest.Source[T]
+	*typedtest.Source[T]
 	log *orderLog
 }
 
-func (s recordingSource[T]) Latest(ctx context.Context, from stream.Offset) (stream.Offset, error) {
+func (s recordingSource[T]) Latest(ctx context.Context, from typed.Offset) (typed.Offset, error) {
 	s.log.add("latest " + s.Name())
 	return s.Source.Latest(ctx, from)
 }
@@ -904,11 +904,11 @@ func (l *orderLog) add(s string) {
 
 // chainPipeline is a one-table pipeline that logs its source reads and
 // table commits.
-func chainPipeline(name, storage string, log *orderLog) (*stream.Pipeline, *streamtest.Source[Item]) {
-	src := streamtest.NewSource[Item](name + "_in")
-	p := stream.NewPipeline(name, stream.Storage(storage))
+func chainPipeline(name, storage string, log *orderLog) (*typed.Pipeline, *typedtest.Source[Item]) {
+	src := typedtest.NewSource[Item](name + "_in")
+	p := typed.NewPipeline(name, typed.Storage(storage))
 	p.StreamingTable("t", p.Read[Item](recordingSource[Item]{src, log}),
-		stream.ExportTo[Item](recordingSink[Item]{name: name, log: log}))
+		typed.ExportTo[Item](recordingSink[Item]{name: name, log: log}))
 	return p, src
 }
 
@@ -920,7 +920,7 @@ func TestDependsOn(t *testing.T) {
 	a, srcA := chainPipeline("a", memURL("a"), &log)
 	b, srcB := chainPipeline("b", memURL("b"), &log)
 	c, srcC := chainPipeline("c", memURL("c"), &log)
-	for _, s := range []*streamtest.Source[Item]{srcA, srcB, srcC} {
+	for _, s := range []*typedtest.Source[Item]{srcA, srcB, srcC} {
 		s.Insert(Item{SKU: "x", Qty: 1})
 	}
 	e := New(testOpts(ckpt, MaxConcurrentPipelines(2))...)
@@ -944,10 +944,10 @@ func TestDependsOn(t *testing.T) {
 // pipeline, is not retried, and skips pipelines that depend on it.
 func TestFailExpectation(t *testing.T) {
 	ckpt := memURL("ckpt")
-	strictSrc := streamtest.NewSource[Item]("in")
-	strict := stream.NewPipeline("strict", stream.Storage(memURL("strict")))
+	strictSrc := typedtest.NewSource[Item]("in")
+	strict := typed.NewPipeline("strict", typed.Storage(memURL("strict")))
 	strict.StreamingTable("t", strict.Read(strictSrc),
-		stream.Expect("qty_positive", func(i Item) bool { return i.Qty > 0 }, stream.Fail))
+		typed.Expect("qty_positive", func(i Item) bool { return i.Qty > 0 }, typed.Fail))
 	strictSrc.Insert(Item{SKU: "ok", Qty: 1}, Item{SKU: "bad", Qty: -1})
 
 	var log orderLog
@@ -961,7 +961,7 @@ func TestFailExpectation(t *testing.T) {
 	e.Add(okP, Triggered())
 	e.Add(after, Triggered(), DependsOn("strict"))
 	err := e.Run(t.Context())
-	var ee *stream.ExpectationError
+	var ee *typed.ExpectationError
 	if !errors.As(err, &ee) || ee.Expectation != "qty_positive" {
 		t.Fatalf("err = %v, want an ExpectationError", err)
 	}
@@ -981,14 +981,14 @@ func TestFailExpectation(t *testing.T) {
 
 // TestNotAppendOnlyIsNotRetried feeds a retraction to a streaming table.
 func TestNotAppendOnlyIsNotRetried(t *testing.T) {
-	src := streamtest.NewSource[Item]("in")
-	p := stream.NewPipeline("p", stream.Storage(memURL("p")))
+	src := typedtest.NewSource[Item]("in")
+	p := typed.NewPipeline("p", typed.Storage(memURL("p")))
 	p.StreamingTable("t", p.Read(src))
 	src.Delete(Item{SKU: "x", Qty: 1})
 	e := New(testOpts(memURL("ckpt"))...)
 	e.Add(p, Triggered())
 	err := e.Run(t.Context())
-	if !errors.Is(err, stream.ErrNotAppendOnly) {
+	if !errors.Is(err, typed.ErrNotAppendOnly) {
 		t.Fatalf("err = %v, want ErrNotAppendOnly", err)
 	}
 	if st := statusOf(t, e, "p"); st.Retries != 0 {
@@ -998,9 +998,9 @@ func TestNotAppendOnlyIsNotRetried(t *testing.T) {
 
 // TestPlanErrors checks the checks that Run makes before it starts.
 func TestPlanErrors(t *testing.T) {
-	one := func(name, storage string) *stream.Pipeline {
-		p := stream.NewPipeline(name, stream.Storage(storage))
-		p.StreamingTable("t", p.Read(streamtest.NewSource[Item]("in")))
+	one := func(name, storage string) *typed.Pipeline {
+		p := typed.NewPipeline(name, typed.Storage(storage))
+		p.StreamingTable("t", p.Read(typedtest.NewSource[Item]("in")))
 		return p
 	}
 	tests := []struct {
@@ -1015,9 +1015,9 @@ func TestPlanErrors(t *testing.T) {
 		}, "cycle: a -> b -> c -> a"},
 		{"inferred cycle", func(e *Engine) {
 			sa, sb := memURL("a"), memURL("b")
-			pa := stream.NewPipeline("a", stream.Storage(sa))
+			pa := typed.NewPipeline("a", typed.Storage(sa))
 			pa.MaterializedView("t", pa.Read(table.Source[Item]("b_t", loc(sb, "t"))))
-			pb := stream.NewPipeline("b", stream.Storage(sb))
+			pb := typed.NewPipeline("b", typed.Storage(sb))
 			pb.MaterializedView("t", pb.Read(table.Source[Item]("a_t", loc(sa, "t"))))
 			e.Add(pa, Triggered())
 			e.Add(pb, Triggered())
@@ -1063,8 +1063,8 @@ func TestPlanErrors(t *testing.T) {
 // TestKeepCheckpoints checks that old epochs are pruned.
 func TestKeepCheckpoints(t *testing.T) {
 	ckpt := memURL("ckpt")
-	src := streamtest.NewSource[Item]("in")
-	p := stream.NewPipeline("p", stream.Storage(memURL("p")))
+	src := typedtest.NewSource[Item]("in")
+	p := typed.NewPipeline("p", typed.Storage(memURL("p")))
 	p.StreamingTable("t", p.Read(src))
 	e := New(testOpts(ckpt, KeepCheckpoints(2))...)
 	e.Add(p, Triggered())
@@ -1106,8 +1106,8 @@ func TestKeepCheckpoints(t *testing.T) {
 // (without FullRefresh) is detected instead of silently skipping epochs.
 func TestTableAheadOfCheckpoints(t *testing.T) {
 	ckpt := memURL("ckpt")
-	src := streamtest.NewSource[Item]("in")
-	p := stream.NewPipeline("p", stream.Storage(memURL("p")))
+	src := typedtest.NewSource[Item]("in")
+	p := typed.NewPipeline("p", typed.Storage(memURL("p")))
 	p.StreamingTable("t", p.Read(src))
 	src.Insert(Item{SKU: "x", Qty: 1})
 	e := New(testOpts(ckpt)...)

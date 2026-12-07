@@ -1,4 +1,4 @@
-package streamtest
+package typedtest
 
 import (
 	"context"
@@ -7,11 +7,11 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/uhstray-io/stream/stream"
+	"github.com/uhstray-io/stream/typed"
 	"github.com/uhstray-io/stream/zset"
 )
 
-// Source is an in-memory, replayable stream.Source. Each Push adds one entry
+// Source is an in-memory, replayable typed.Source. Each Push adds one entry
 // to its log; an offset is the number of entries read. A harness Step reads
 // every entry pushed since the previous Step, so one Push per Step gives one
 // batch per epoch. Several harnesses (or engines) can read the same Source
@@ -24,7 +24,7 @@ type Source[T any] struct {
 	entries []zset.Batch[T]
 }
 
-var _ stream.Source[int] = (*Source[int])(nil)
+var _ typed.Source[int] = (*Source[int])(nil)
 
 // NewSource returns an empty, append-only source.
 func NewSource[T any](name string) *Source[T] {
@@ -32,14 +32,14 @@ func NewSource[T any](name string) *Source[T] {
 }
 
 // AllowRetractions marks the source as one whose batches can contain
-// negative weights (see stream.AppendOnlySource), so that Build lets it feed
+// negative weights (see typed.AppendOnlySource), so that Build lets it feed
 // only materialized views. It returns s.
 func (s *Source[T]) AllowRetractions() *Source[T] {
 	s.retracts = true
 	return s
 }
 
-// AppendOnly implements stream.AppendOnlySource.
+// AppendOnly implements typed.AppendOnlySource.
 func (s *Source[T]) AppendOnly() bool { return !s.retracts }
 
 // Push appends a batch to the log. The batch is copied. Pushing negative
@@ -64,11 +64,11 @@ func (s *Source[T]) Len() int {
 	return len(s.entries)
 }
 
-// Name implements stream.Source.
+// Name implements typed.Source.
 func (s *Source[T]) Name() string { return s.name }
 
-// Latest implements stream.Source: everything pushed so far.
-func (s *Source[T]) Latest(_ context.Context, from stream.Offset) (stream.Offset, error) {
+// Latest implements typed.Source: everything pushed so far.
+func (s *Source[T]) Latest(_ context.Context, from typed.Offset) (typed.Offset, error) {
 	n, err := decodeOffset(from)
 	if err != nil {
 		return nil, err
@@ -79,8 +79,8 @@ func (s *Source[T]) Latest(_ context.Context, from stream.Offset) (stream.Offset
 	return from, nil
 }
 
-// Read implements stream.Source: the entries in (from, to], concatenated.
-func (s *Source[T]) Read(_ context.Context, from, to stream.Offset) (zset.Batch[T], error) {
+// Read implements typed.Source: the entries in (from, to], concatenated.
+func (s *Source[T]) Read(_ context.Context, from, to typed.Offset) (zset.Batch[T], error) {
 	lo, err := decodeOffset(from)
 	if err != nil {
 		return nil, err
@@ -92,25 +92,25 @@ func (s *Source[T]) Read(_ context.Context, from, to stream.Offset) (zset.Batch[
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if lo > hi || hi > uint64(len(s.entries)) {
-		return nil, fmt.Errorf("streamtest: source %s: bad range (%d, %d] of %d entries", s.name, lo, hi, len(s.entries))
+		return nil, fmt.Errorf("typedtest: source %s: bad range (%d, %d] of %d entries", s.name, lo, hi, len(s.entries))
 	}
 	return zset.Concat(s.entries[lo:hi]...), nil
 }
 
-func encodeOffset(n uint64) stream.Offset { return binary.BigEndian.AppendUint64(nil, n) }
+func encodeOffset(n uint64) typed.Offset { return binary.BigEndian.AppendUint64(nil, n) }
 
-func decodeOffset(o stream.Offset) (uint64, error) {
+func decodeOffset(o typed.Offset) (uint64, error) {
 	switch len(o) {
 	case 0:
 		return 0, nil
 	case 8:
 		return binary.BigEndian.Uint64(o), nil
 	}
-	return 0, fmt.Errorf("streamtest: bad offset %x", []byte(o))
+	return 0, fmt.Errorf("typedtest: bad offset %x", []byte(o))
 }
 
-// Sink is an in-memory stream.Sink that records every committed epoch. Use
-// it with stream.ExportTo. It is safe for concurrent use.
+// Sink is an in-memory typed.Sink that records every committed epoch. Use
+// it with typed.ExportTo. It is safe for concurrent use.
 type Sink[T comparable] struct {
 	name string
 
@@ -120,8 +120,8 @@ type Sink[T comparable] struct {
 }
 
 var (
-	_ stream.Sink[int]      = (*Sink[int])(nil)
-	_ stream.ResettableSink = (*Sink[int])(nil)
+	_ typed.Sink[int]      = (*Sink[int])(nil)
+	_ typed.ResettableSink = (*Sink[int])(nil)
 )
 
 // NewSink returns an empty sink.
@@ -129,10 +129,10 @@ func NewSink[T comparable](name string) *Sink[T] {
 	return &Sink[T]{name: name, commits: map[uint64]zset.Batch[T]{}}
 }
 
-// Name implements stream.Sink.
+// Name implements typed.Sink.
 func (s *Sink[T]) Name() string { return s.name }
 
-// Commit implements stream.Sink. Committing an epoch twice is a no-op.
+// Commit implements typed.Sink. Committing an epoch twice is a no-op.
 func (s *Sink[T]) Commit(_ context.Context, epoch uint64, delta zset.Batch[T]) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -144,7 +144,7 @@ func (s *Sink[T]) Commit(_ context.Context, epoch uint64, delta zset.Batch[T]) e
 	return nil
 }
 
-// Reset implements stream.ResettableSink: it forgets every commit.
+// Reset implements typed.ResettableSink: it forgets every commit.
 func (s *Sink[T]) Reset(context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

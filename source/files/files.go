@@ -51,7 +51,7 @@ import (
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 	_ "github.com/uhstray-io/stream/storage/s3" // so that s3:// URLs always work
-	"github.com/uhstray-io/stream/stream"
+	"github.com/uhstray-io/stream/typed"
 	"github.com/uhstray-io/stream/zset"
 )
 
@@ -117,7 +117,7 @@ func (e *BadRecordError) Unwrap() error { return e.Err }
 // name keys the source's offsets in checkpoints. It is required, and it must
 // stay the same when the landing location moves: with a new name, every
 // file would be read again.
-func Source[T comparable](name, url string, codec format.Codec[T], opts ...Option) stream.Source[T] {
+func Source[T comparable](name, url string, codec format.Codec[T], opts ...Option) typed.Source[T] {
 	var cfg config
 	for _, o := range opts {
 		o(&cfg)
@@ -135,7 +135,7 @@ type source[T comparable] struct {
 	b  storage.Bucket
 }
 
-var _ stream.AppendOnlySource = (*source[int])(nil)
+var _ typed.AppendOnlySource = (*source[int])(nil)
 
 func (s *source[T]) Name() string { return s.name }
 
@@ -155,7 +155,7 @@ func (s *source[T]) bucket(ctx context.Context) (storage.Bucket, error) {
 	return s.b, nil
 }
 
-func (s *source[T]) Latest(ctx context.Context, from stream.Offset) (stream.Offset, error) {
+func (s *source[T]) Latest(ctx context.Context, from typed.Offset) (typed.Offset, error) {
 	done, err := decodeOffset(from)
 	if err != nil {
 		return nil, s.errorf("%w", err)
@@ -225,7 +225,7 @@ func ignored(key string) bool {
 	return false
 }
 
-func (s *source[T]) Read(ctx context.Context, from, to stream.Offset) (zset.Batch[T], error) {
+func (s *source[T]) Read(ctx context.Context, from, to typed.Offset) (zset.Batch[T], error) {
 	done, err := decodeOffset(from)
 	if err != nil {
 		return nil, s.errorf("%w", err)
@@ -424,17 +424,17 @@ type offsetDoc struct {
 	Files []fileEntry `json:"files"`
 }
 
-func encodeOffset(files []fileEntry) (stream.Offset, error) {
+func encodeOffset(files []fileEntry) (typed.Offset, error) {
 	data, err := json.Marshal(offsetDoc{Files: files})
 	if err != nil {
 		return nil, err
 	}
-	return stream.Offset(data), nil
+	return typed.Offset(data), nil
 }
 
 // decodeOffset returns the entries of an offset, sorted by key; nil for the
 // beginning.
-func decodeOffset(o stream.Offset) ([]fileEntry, error) {
+func decodeOffset(o typed.Offset) ([]fileEntry, error) {
 	if len(o) == 0 {
 		return nil, nil
 	}

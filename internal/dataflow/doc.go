@@ -22,7 +22,7 @@
 //
 // # Running one epoch
 //
-// The engine (or the streamtest harness) runs an epoch like this:
+// The engine (or the typedtest harness) runs an epoch like this:
 //
 //	batches := map[dataflow.NodeID]any{}
 //	for _, src := range g.Sources() {

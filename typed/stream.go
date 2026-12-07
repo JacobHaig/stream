@@ -1,4 +1,4 @@
-package stream
+package typed
 
 import (
 	"github.com/uhstray-io/stream/internal/dataflow"

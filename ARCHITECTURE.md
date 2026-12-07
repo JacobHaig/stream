@@ -55,9 +55,13 @@ there is one runtime, not one per table kind (ADR-0001).
 
 | Package | Role |
 |---|---|
+| `.` (package `stream`) | **Primary user API**: the struct-free DataFrame API (`NewPipeline`, `ReadFiles`, `Select`, `Where`, `Join`, `GroupBy().Agg()`, `Func`), `p.SQL` and `LoadSQLDir` |
+| `row/` | Dynamic values, comparable positional rows, schemas and schema evolution |
+| `plan/` | Logical plan shared by both front ends: binding, schema propagation, optimizer, compiler to the dataflow, fingerprints, `Explain` |
+| `sql/` (`token`, `lexer`, `ast`, `parser`, `funcs`, `bind`) | SQL front end: Databricks pipeline syntax parsed and bound into `plan` |
 | `zset/` | `Change`, `Batch`, consolidation and integration helpers |
-| `stream/` | User API: `Pipeline`, `Stream[T]`, operators, options, expectations, and the `Source[T]` / `Sink[T]` contracts |
-| `stream/streamtest/` | Test harness: run a graph epoch by epoch in memory, plus the reference (from-scratch) evaluator |
+| `typed/` | Optional typed API over Go structs: `Pipeline`, `Stream[T]`, operators, and the typed `Source[T]` / `Sink[T]` contracts |
+| `typed/typedtest/` | Test harness for typed pipelines, plus the reference (from-scratch) evaluator |
 | `internal/dataflow/` | Erased graph: `Node` interface, typed operator nodes, topological order, plan validation |
 | `storage/` | `Bucket` interface, URL opener, local disk and in-memory backends |
 | `storage/s3/` | Our own S3 client: SigV4 signing, List/Get/Put, conditional Put, Delete |

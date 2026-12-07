@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/uhstray-io/stream/stream"
+	"github.com/uhstray-io/stream/typed"
 	"github.com/uhstray-io/stream/zset"
 )
 
@@ -18,7 +18,7 @@ import (
 // Writer, so the next Commit creates a new table with a new table id.
 // Readers of the old table (table.Source) then fail with a "dropped or
 // recreated" error until their pipeline is fully refreshed too.
-func Sink[T comparable](location string, id WriterID) stream.Sink[T] {
+func Sink[T comparable](location string, id WriterID) typed.Sink[T] {
 	return &tableSink[T]{loc: location, id: id}
 }
 
@@ -30,7 +30,7 @@ type tableSink[T comparable] struct {
 	w  *Writer
 }
 
-var _ stream.ResettableSink = (*tableSink[int])(nil)
+var _ typed.ResettableSink = (*tableSink[int])(nil)
 
 func (t *tableSink[T]) Name() string { return "table." + t.id.Pipeline + "." + t.id.Table }
 

@@ -13,8 +13,8 @@ import (
 	"github.com/uhstray-io/stream/source/files"
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/storage/s3/s3test"
-	"github.com/uhstray-io/stream/stream"
-	"github.com/uhstray-io/stream/stream/streamtest"
+	"github.com/uhstray-io/stream/typed"
+	"github.com/uhstray-io/stream/typed/typedtest"
 	"github.com/uhstray-io/stream/zset"
 )
 
@@ -53,7 +53,7 @@ func put(t *testing.T, b storage.Bucket, key, content string) {
 	}
 }
 
-func latest[T any](t *testing.T, src stream.Source[T], from stream.Offset) stream.Offset {
+func latest[T any](t *testing.T, src typed.Source[T], from typed.Offset) typed.Offset {
 	t.Helper()
 	to, err := src.Latest(t.Context(), from)
 	if err != nil {
@@ -62,7 +62,7 @@ func latest[T any](t *testing.T, src stream.Source[T], from stream.Offset) strea
 	return to
 }
 
-func read[T any](t *testing.T, src stream.Source[T], from, to stream.Offset) zset.Batch[T] {
+func read[T any](t *testing.T, src typed.Source[T], from, to typed.Offset) zset.Batch[T] {
 	t.Helper()
 	b, err := src.Read(t.Context(), from, to)
 	if err != nil {
@@ -71,7 +71,7 @@ func read[T any](t *testing.T, src stream.Source[T], from, to stream.Offset) zse
 	return b
 }
 
-func offsetFiles(t *testing.T, o stream.Offset) []string {
+func offsetFiles(t *testing.T, o typed.Offset) []string {
 	t.Helper()
 	var doc struct {
 		Files []struct {
@@ -103,7 +103,7 @@ func TestIncremental(t *testing.T) {
 		put(t, b, "_tmp/d.jsonl", "garbage")
 
 		src := files.Source[order]("orders", url, format.JSONLines[order]())
-		if a, ok := src.(stream.AppendOnlySource); !ok || !a.AppendOnly() {
+		if a, ok := src.(typed.AppendOnlySource); !ok || !a.AppendOnly() {
 			t.Fatal("file source must be append-only")
 		}
 		if src.Name() != "orders" {
@@ -152,7 +152,7 @@ func TestMaxFilesPerEpoch(t *testing.T) {
 			put(t, b, k+".jsonl", `{"id":`+k+`}`)
 		}
 		src := files.Source[order]("orders", url, format.JSONLines[order](), files.MaxFilesPerEpoch(2))
-		var from stream.Offset
+		var from typed.Offset
 		var epochs [][]int64
 		for {
 			to := latest(t, src, from)
@@ -235,22 +235,22 @@ func TestBadRecords(t *testing.T) {
 // A file source feeding a streaming table, epoch by epoch.
 func TestInPipeline(t *testing.T) {
 	backends(t, func(t *testing.T, url string, b storage.Bucket) {
-		p := stream.NewPipeline("ingest")
+		p := typed.NewPipeline("ingest")
 		orders := p.StreamingTable("orders",
 			p.Read(files.Source[order]("orders", url, format.JSONLines[order](), files.MaxFilesPerEpoch(1))),
-			stream.Expect("positive", func(o order) bool { return o.Amount > 0 }, stream.Drop))
-		h := streamtest.MustNew(t, p)
+			typed.Expect("positive", func(o order) bool { return o.Amount > 0 }, typed.Drop))
+		h := typedtest.MustNew(t, p)
 
 		put(t, b, "1.jsonl", `{"id":1,"amount":10}`+"\n"+`{"id":2,"amount":-1}`)
 		put(t, b, "2.jsonl", `{"id":3,"amount":30}`)
 		h.MustStep(t)
-		if got := streamtest.Contents(h, orders); !maps.Equal(got, map[order]int64{{1, 10}: 1}) {
+		if got := typedtest.Contents(h, orders); !maps.Equal(got, map[order]int64{{1, 10}: 1}) {
 			t.Fatalf("after epoch 1: %v", got)
 		}
 		h.MustStep(t)
 		h.MustStep(t) // nothing new
 		want := map[order]int64{{1, 10}: 1, {3, 30}: 1}
-		if got := streamtest.Contents(h, orders); !maps.Equal(got, want) {
+		if got := typedtest.Contents(h, orders); !maps.Equal(got, want) {
 			t.Fatalf("after epoch 3: %v, want %v", got, want)
 		}
 	})

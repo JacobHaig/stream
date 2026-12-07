@@ -1,6 +1,6 @@
 package sales
 
-import "github.com/uhstray-io/stream/stream"
+import "github.com/uhstray-io/stream/typed"
 
 // Locations says where the examples keep their data. Each field is a URL that
 // storage.Open accepts: a local folder, or an s3:// URL.
@@ -39,7 +39,7 @@ func (l Locations) PipelineStorage(pipeline string) string { return under(l.Lake
 // stream.Storage uses, so this is exactly where the pipeline stores the
 // table. Another pipeline uses it to read the table with table.Source.
 func (l Locations) Table(pipeline, table string) string {
-	return stream.TableLocation(l.PipelineStorage(pipeline), table)
+	return typed.TableLocation(l.PipelineStorage(pipeline), table)
 }
 
 // under returns the folder name inside the folder or URL parent. A query
@@ -48,4 +48,4 @@ func (l Locations) Table(pipeline, table string) string {
 //	under("s3://b/demo?region=eu-west-1", "lake") == "s3://b/demo/lake?region=eu-west-1"
 //
 // It uses the same rule as table locations.
-func under(parent, name string) string { return stream.TableLocation(parent, name) }
+func under(parent, name string) string { return typed.TableLocation(parent, name) }

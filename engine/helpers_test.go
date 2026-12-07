@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/uhstray-io/stream/stream"
-	"github.com/uhstray-io/stream/stream/streamtest"
 	"github.com/uhstray-io/stream/table"
+	"github.com/uhstray-io/stream/typed"
+	"github.com/uhstray-io/stream/typed/typedtest"
 	"github.com/uhstray-io/stream/zset"
 )
 
@@ -94,24 +94,24 @@ func statusOf(t testing.TB, e *Engine, name string) Status {
 
 // salesInputs holds the sources of the sales pipeline.
 type salesInputs struct {
-	orders    *streamtest.Source[Order]
-	customers *streamtest.Source[Customer]
+	orders    *typedtest.Source[Order]
+	customers *typedtest.Source[Customer]
 }
 
 func newSalesInputs() salesInputs {
 	return salesInputs{
-		orders:    streamtest.NewSource[Order]("orders"),
-		customers: streamtest.NewSource[Customer]("customers"),
+		orders:    typedtest.NewSource[Order]("orders"),
+		customers: typedtest.NewSource[Customer]("customers"),
 	}
 }
 
-func positive(o Order) bool                              { return o.Amount > 0 }
-func orderCustomer(o Order) int64                        { return o.Customer }
-func orderAmount(o Order) int64                          { return o.Amount }
-func customerID(c Customer) int64                        { return c.ID }
-func bigSpender(kv stream.KV[int64, int64]) bool         { return kv.Value >= 100 }
-func joinedRegion(p stream.Pair[Order, Customer]) string { return p.Right.Region }
-func joinedAmount(p stream.Pair[Order, Customer]) int64  { return p.Left.Amount }
+func positive(o Order) bool                             { return o.Amount > 0 }
+func orderCustomer(o Order) int64                       { return o.Customer }
+func orderAmount(o Order) int64                         { return o.Amount }
+func customerID(c Customer) int64                       { return c.ID }
+func bigSpender(kv typed.KV[int64, int64]) bool         { return kv.Value >= 100 }
+func joinedRegion(p typed.Pair[Order, Customer]) string { return p.Right.Region }
+func joinedAmount(p typed.Pair[Order, Customer]) int64  { return p.Left.Amount }
 
 // salesPipeline is a multi-table DAG:
 //
@@ -123,15 +123,15 @@ func joinedAmount(p stream.Pair[Order, Customer]) int64  { return p.Left.Amount 
 // joinHook, if set, runs inside a Map after the join, on every joined order.
 // The join has stateful inputs, so a panic there fails an epoch after some
 // operators have applied it (mid-Exec).
-func salesPipeline(storage string, in salesInputs, joinHook func(Order)) *stream.Pipeline {
-	p := stream.NewPipeline("sales", stream.Storage(storage), stream.Parallelism(4))
-	orders := p.StreamingTable("orders", p.Read(in.orders), stream.Expect("positive", positive, stream.Drop))
+func salesPipeline(storage string, in salesInputs, joinHook func(Order)) *typed.Pipeline {
+	p := typed.NewPipeline("sales", typed.Storage(storage), typed.Parallelism(4))
+	orders := p.StreamingTable("orders", p.Read(in.orders), typed.Expect("positive", positive, typed.Drop))
 	spend := p.MaterializedView("spend", orders.GroupBy(orderCustomer).Sum(orderAmount))
 	p.MaterializedView("big_spenders", spend.Filter(bigSpender))
 	customers := p.StreamingTable("customers", p.Read(in.customers))
-	joined := stream.Join(orders, customers, orderCustomer, customerID)
+	joined := typed.Join(orders, customers, orderCustomer, customerID)
 	if joinHook != nil {
-		joined = joined.Map[stream.Pair[Order, Customer]](func(p stream.Pair[Order, Customer]) stream.Pair[Order, Customer] {
+		joined = joined.Map[typed.Pair[Order, Customer]](func(p typed.Pair[Order, Customer]) typed.Pair[Order, Customer] {
 			joinHook(p.Left)
 			return p
 		})
@@ -158,18 +158,18 @@ func withHook(h hookFunc) Option { return func(c *config) { c.hook = h } }
 type salesRef struct {
 	orders    map[Order]int64
 	customers map[Customer]int64
-	spend     map[stream.KV[int64, int64]]int64
-	big       map[stream.KV[int64, int64]]int64
-	revenue   map[stream.KV[string, int64]]int64
+	spend     map[typed.KV[int64, int64]]int64
+	big       map[typed.KV[int64, int64]]int64
+	revenue   map[typed.KV[string, int64]]int64
 }
 
 func refSales(orders []Order, customers []Customer) salesRef {
 	r := salesRef{
 		orders:    map[Order]int64{},
 		customers: map[Customer]int64{},
-		spend:     map[stream.KV[int64, int64]]int64{},
-		big:       map[stream.KV[int64, int64]]int64{},
-		revenue:   map[stream.KV[string, int64]]int64{},
+		spend:     map[typed.KV[int64, int64]]int64{},
+		big:       map[typed.KV[int64, int64]]int64{},
+		revenue:   map[typed.KV[string, int64]]int64{},
 	}
 	sums := map[int64]int64{}
 	for _, o := range orders {
@@ -179,7 +179,7 @@ func refSales(orders []Order, customers []Customer) salesRef {
 		}
 	}
 	for k, v := range sums {
-		kv := stream.KV[int64, int64]{Key: k, Value: v}
+		kv := typed.KV[int64, int64]{Key: k, Value: v}
 		r.spend[kv] = 1
 		if bigSpender(kv) {
 			r.big[kv] = 1
@@ -198,7 +198,7 @@ func refSales(orders []Order, customers []Customer) salesRef {
 	}
 	for k, v := range regions {
 		if seen[k] {
-			r.revenue[stream.KV[string, int64]{Key: k, Value: v}] = 1
+			r.revenue[typed.KV[string, int64]{Key: k, Value: v}] = 1
 		}
 	}
 	return r
@@ -210,9 +210,9 @@ func checkSales(t testing.TB, storage string, orders []Order, customers []Custom
 	want := refSales(orders, customers)
 	equalMaps(t, "orders", contents[Order](t, loc(storage, "orders")), want.orders)
 	equalMaps(t, "customers", contents[Customer](t, loc(storage, "customers")), want.customers)
-	equalMaps(t, "spend", contents[stream.KV[int64, int64]](t, loc(storage, "spend")), want.spend)
-	equalMaps(t, "big_spenders", contents[stream.KV[int64, int64]](t, loc(storage, "big_spenders")), want.big)
-	equalMaps(t, "revenue_by_region", contents[stream.KV[string, int64]](t, loc(storage, "revenue_by_region")), want.revenue)
+	equalMaps(t, "spend", contents[typed.KV[int64, int64]](t, loc(storage, "spend")), want.spend)
+	equalMaps(t, "big_spenders", contents[typed.KV[int64, int64]](t, loc(storage, "big_spenders")), want.big)
+	equalMaps(t, "revenue_by_region", contents[typed.KV[string, int64]](t, loc(storage, "revenue_by_region")), want.revenue)
 }
 
 // orderBatch returns n orders with IDs from first, some with a non-positive

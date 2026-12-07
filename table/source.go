@@ -12,7 +12,7 @@ import (
 	"sync"
 
 	"github.com/uhstray-io/stream/storage"
-	"github.com/uhstray-io/stream/stream"
+	"github.com/uhstray-io/stream/typed"
 	"github.com/uhstray-io/stream/zset"
 )
 
@@ -49,7 +49,7 @@ func MaxCommitsPerEpoch(n int) SourceOption { return func(c *sourceConfig) { c.m
 // writes it), or dropped and created again, Latest and Read fail with an
 // error that asks for a full refresh of the reading pipeline: the old
 // offset does not describe the new table.
-func Source[T comparable](name, location string, opts ...SourceOption) stream.Source[T] {
+func Source[T comparable](name, location string, opts ...SourceOption) typed.Source[T] {
 	var cfg sourceConfig
 	for _, o := range opts {
 		o(&cfg)
@@ -187,13 +187,13 @@ func (t *feed) recreated(s *store, o offset) error {
 
 type tableSource[T comparable] struct{ feed }
 
-var _ stream.AppendOnlySource = (*tableSource[int])(nil)
+var _ typed.AppendOnlySource = (*tableSource[int])(nil)
 
-func (t *tableSource[T]) Latest(ctx context.Context, from stream.Offset) (stream.Offset, error) {
+func (t *tableSource[T]) Latest(ctx context.Context, from typed.Offset) (typed.Offset, error) {
 	return t.latest(ctx, from)
 }
 
-func (t *tableSource[T]) Read(ctx context.Context, from, to stream.Offset) (zset.Batch[T], error) {
+func (t *tableSource[T]) Read(ctx context.Context, from, to typed.Offset) (zset.Batch[T], error) {
 	var out zset.Batch[T]
 	_, _, _, err := t.each(ctx, from, to, func(s *store, _, _ offset, c Commit) error {
 		if c.SchemaVersion > 0 {

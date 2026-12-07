@@ -1,19 +1,19 @@
-// Package streamtest runs pipelines in memory, epoch by epoch, without the
+// Package typedtest runs pipelines in memory, epoch by epoch, without the
 // engine. It provides an in-memory replayable Source, an in-memory Sink, and
 // a Harness that reads every table's deltas and integrated contents.
 //
-//	src := streamtest.NewSource[Order]("orders")
-//	p := stream.NewPipeline("test")
+//	src := typedtest.NewSource[Order]("orders")
+//	p := typed.NewPipeline("test")
 //	orders := p.StreamingTable("orders", p.Read(src))
 //
-//	h := streamtest.MustNew(t, p)
+//	h := typedtest.MustNew(t, p)
 //	src.Insert(Order{ID: 1, Amount: 10})
 //	h.MustStep(t)
-//	got := streamtest.Contents(h, orders) // map[Order]int64
+//	got := typedtest.Contents(h, orders) // map[Order]int64
 //
 // The reference evaluator for property tests is in package
-// streamtest/ref.
-package streamtest
+// typedtest/ref.
+package typedtest
 
 import (
 	"bytes"
@@ -25,7 +25,7 @@ import (
 	"testing"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
-	"github.com/uhstray-io/stream/stream"
+	"github.com/uhstray-io/stream/typed"
 	"github.com/uhstray-io/stream/zset"
 )
 
@@ -40,7 +40,7 @@ type Harness struct {
 
 // New builds p and returns a harness for the new graph. Every call gives an
 // independent run with fresh operator state.
-func New(p *stream.Pipeline) (*Harness, error) {
+func New(p *typed.Pipeline) (*Harness, error) {
 	g, err := p.Build()
 	if err != nil {
 		return nil, err
@@ -53,7 +53,7 @@ func New(p *stream.Pipeline) (*Harness, error) {
 }
 
 // MustNew is New that fails the test on error.
-func MustNew(tb testing.TB, p *stream.Pipeline) *Harness {
+func MustNew(tb testing.TB, p *typed.Pipeline) *Harness {
 	tb.Helper()
 	h, err := New(p)
 	if err != nil {
@@ -92,7 +92,7 @@ func (h *Harness) Step(ctx context.Context) error {
 	for _, t := range h.g.Tables() {
 		for _, s := range t.Sinks() {
 			if err := s.Commit(ctx, epoch, res.Output(t.ID())); err != nil {
-				return rollback(fmt.Errorf("streamtest: table %s: sink %s: %w", t.Name(), s.Name(), err))
+				return rollback(fmt.Errorf("typedtest: table %s: sink %s: %w", t.Name(), s.Name(), err))
 			}
 		}
 	}
@@ -136,7 +136,7 @@ func (h *Harness) MustStep(tb testing.TB) {
 // latest epoch.
 type ExpectationCount struct {
 	Name   string
-	Policy stream.Policy
+	Policy typed.Policy
 	Passed int64
 	Failed int64
 }
@@ -146,11 +146,11 @@ type ExpectationCount struct {
 func (h *Harness) Expectations(table string) []ExpectationCount {
 	t := h.g.Table(table)
 	if t == nil {
-		panic(fmt.Sprintf("streamtest: no table %q", table))
+		panic(fmt.Sprintf("typedtest: no table %q", table))
 	}
 	var out []ExpectationCount
 	for _, r := range t.Expectations() {
-		out = append(out, ExpectationCount{Name: r.Name, Policy: stream.Policy(r.Policy), Passed: r.Passed, Failed: r.Failed})
+		out = append(out, ExpectationCount{Name: r.Name, Policy: typed.Policy(r.Policy), Passed: r.Passed, Failed: r.Failed})
 	}
 	return out
 }
@@ -214,14 +214,14 @@ func (h *Harness) Restore(cp Checkpoint) error {
 }
 
 // deltasOf returns the recorded deltas of table s.
-func deltasOf[T comparable](h *Harness, s stream.Stream[T]) []zset.Batch[T] {
+func deltasOf[T comparable](h *Harness, s typed.Stream[T]) []zset.Batch[T] {
 	name := s.Table()
 	if name == "" {
-		panic("streamtest: the stream is not a table; pass the stream returned by a table method")
+		panic("typedtest: the stream is not a table; pass the stream returned by a table method")
 	}
 	raw, ok := h.deltas[name]
 	if !ok {
-		panic(fmt.Sprintf("streamtest: no table %q in the harness", name))
+		panic(fmt.Sprintf("typedtest: no table %q in the harness", name))
 	}
 	out := make([]zset.Batch[T], len(raw))
 	for i, v := range raw {
@@ -230,7 +230,7 @@ func deltasOf[T comparable](h *Harness, s stream.Stream[T]) []zset.Batch[T] {
 		}
 		b, ok := v.(zset.Batch[T])
 		if !ok {
-			panic(fmt.Sprintf("streamtest: table %q has rows of type %T, not %T", name, v, b))
+			panic(fmt.Sprintf("typedtest: table %q has rows of type %T, not %T", name, v, b))
 		}
 		out[i] = b
 	}
@@ -238,7 +238,7 @@ func deltasOf[T comparable](h *Harness, s stream.Stream[T]) []zset.Batch[T] {
 }
 
 // Delta returns the delta of table s in the latest epoch.
-func Delta[T comparable](h *Harness, s stream.Stream[T]) zset.Batch[T] {
+func Delta[T comparable](h *Harness, s typed.Stream[T]) zset.Batch[T] {
 	ds := deltasOf(h, s)
 	if len(ds) == 0 {
 		return nil
@@ -248,13 +248,13 @@ func Delta[T comparable](h *Harness, s stream.Stream[T]) zset.Batch[T] {
 
 // Deltas returns the delta of table s for every epoch; Deltas(h, s)[i] is
 // the delta of epoch i+1.
-func Deltas[T comparable](h *Harness, s stream.Stream[T]) []zset.Batch[T] {
+func Deltas[T comparable](h *Harness, s typed.Stream[T]) []zset.Batch[T] {
 	return deltasOf(h, s)
 }
 
 // Contents returns the current contents of table s: the sum of all its
 // deltas, as a multiset of rows.
-func Contents[T comparable](h *Harness, s stream.Stream[T]) map[T]int64 {
+func Contents[T comparable](h *Harness, s typed.Stream[T]) map[T]int64 {
 	m := map[T]int64{}
 	for _, d := range deltasOf(h, s) {
 		zset.Integrate(m, d)
@@ -265,7 +265,7 @@ func Contents[T comparable](h *Harness, s stream.Stream[T]) map[T]int64 {
 // Rows returns the current contents of table s as a list of rows, each row
 // repeated by its weight, in no particular order. Rows with a negative
 // weight are not listed.
-func Rows[T comparable](h *Harness, s stream.Stream[T]) []T {
+func Rows[T comparable](h *Harness, s typed.Stream[T]) []T {
 	var out []T
 	for r, w := range Contents(h, s) {
 		for range w {
@@ -281,7 +281,7 @@ func Rows[T comparable](h *Harness, s stream.Stream[T]) []T {
 func (h *Harness) Trace(table string) string {
 	raw, ok := h.deltas[table]
 	if !ok {
-		panic(fmt.Sprintf("streamtest: no table %q", table))
+		panic(fmt.Sprintf("typedtest: no table %q", table))
 	}
 	var b strings.Builder
 	for i, d := range raw {

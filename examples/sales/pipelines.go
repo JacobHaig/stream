@@ -3,8 +3,8 @@ package sales
 import (
 	"github.com/uhstray-io/stream/format"
 	"github.com/uhstray-io/stream/source/files"
-	"github.com/uhstray-io/stream/stream"
 	"github.com/uhstray-io/stream/table"
+	"github.com/uhstray-io/stream/typed"
 )
 
 // A pipeline is only a definition: the functions below describe tables and
@@ -25,8 +25,8 @@ import (
 //	orders            every valid order (a streaming table)
 //	customers         the latest version of each customer (AUTO CDC, SCD type 1)
 //	customer_history  every version of each customer (AUTO CDC, SCD type 2)
-func Ingest(loc Locations) *stream.Pipeline {
-	p := stream.NewPipeline("ingest", stream.Storage(loc.PipelineStorage("ingest")))
+func Ingest(loc Locations) *typed.Pipeline {
+	p := typed.NewPipeline("ingest", typed.Storage(loc.PipelineStorage("ingest")))
 
 	// 1. Read the order files. Each file is read once: a file that was read
 	//    in an earlier run is not read again. The name "order_files" is how
@@ -38,7 +38,7 @@ func Ingest(loc Locations) *stream.Pipeline {
 	//    that every order must follow. With stream.Drop, an order that
 	//    breaks the rule is left out of the table (and counted).
 	p.StreamingTable("orders", rawOrders,
-		stream.Expect("amount_is_positive", amountIsPositive, stream.Drop))
+		typed.Expect("amount_is_positive", amountIsPositive, typed.Drop))
 
 	// 3. Read the customer change files (CSV).
 	changeFiles := files.Source("customer_files", loc.CustomerFiles(), format.CSV[CustomerChange]())
@@ -50,16 +50,16 @@ func Ingest(loc Locations) *stream.Pipeline {
 	//    delete the customer. customerDetails says what to store: the
 	//    customer without the Seq and Op columns.
 	p.AutoCDCAs("customers", changes, customerDetails,
-		stream.Key(eventCustomer),
-		stream.SequenceBy(customerSeq),
-		stream.DeleteWhen(isDelete))
+		typed.Key(eventCustomer),
+		typed.SequenceBy(customerSeq),
+		typed.DeleteWhen(isDelete))
 
 	// 5. customer_history: every version of every customer (SCD type 2).
 	//    It reads the same events as step 4 and stores the same columns.
 	p.AutoCDCHistoryAs("customer_history", changes, customerDetails,
-		stream.Key(eventCustomer),
-		stream.SequenceBy(customerSeq),
-		stream.DeleteWhen(isDelete))
+		typed.Key(eventCustomer),
+		typed.SequenceBy(customerSeq),
+		typed.DeleteWhen(isDelete))
 
 	return p
 }
@@ -74,8 +74,8 @@ func Ingest(loc Locations) *stream.Pipeline {
 //	                          whose customer does not exist
 //
 // Because it reads tables of "ingest", the engine runs it after "ingest".
-func Analytics(loc Locations) *stream.Pipeline {
-	p := stream.NewPipeline("analytics", stream.Storage(loc.PipelineStorage("analytics")))
+func Analytics(loc Locations) *typed.Pipeline {
+	p := typed.NewPipeline("analytics", typed.Storage(loc.PipelineStorage("analytics")))
 
 	// 1. Read the orders table of "ingest". table.Source reads the table's
 	//    changes, so each run only reads what is new. The name
@@ -100,7 +100,7 @@ func Analytics(loc Locations) *stream.Pipeline {
 	//    joined rows by the customer's region, then sum the amounts.
 	//    An order whose customer does not exist has no match, so it is not
 	//    counted here.
-	ordersWithCustomer := stream.Join(orders, customers, orderCustomer, customerID)
+	ordersWithCustomer := typed.Join(orders, customers, orderCustomer, customerID)
 	ordersByRegion := ordersWithCustomer.GroupBy(regionOfOrder)
 	revenuePerRegion := ordersByRegion.Sum(amountOfOrder)
 	p.MaterializedView("revenue_per_region", revenuePerRegion)
@@ -113,7 +113,7 @@ func Analytics(loc Locations) *stream.Pipeline {
 	// 6. Orders per region: a left join keeps every order, also the ones
 	//    whose customer does not exist. Group by region ("unknown" when
 	//    there is no customer), then count.
-	ordersWithMaybeCustomer := stream.LeftJoin(orders, customers, orderCustomer, customerID)
+	ordersWithMaybeCustomer := typed.LeftJoin(orders, customers, orderCustomer, customerID)
 	ordersByMaybeRegion := ordersWithMaybeCustomer.GroupBy(regionOrUnknown)
 	ordersPerRegion := ordersByMaybeRegion.Count()
 	p.MaterializedView("orders_per_region", ordersPerRegion)
@@ -127,8 +127,8 @@ func Analytics(loc Locations) *stream.Pipeline {
 //
 //	large_orders               every order with an amount of 100 or more
 //	large_orders_per_customer  how many large orders each customer has
-func Audit(loc Locations) *stream.Pipeline {
-	p := stream.NewPipeline("audit", stream.Storage(loc.PipelineStorage("audit")))
+func Audit(loc Locations) *typed.Pipeline {
+	p := typed.NewPipeline("audit", typed.Storage(loc.PipelineStorage("audit")))
 
 	// 1. Read the order files. This source is separate from the one in
 	//    "ingest": each pipeline keeps track of its own progress.

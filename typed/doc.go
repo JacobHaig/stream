@@ -3,16 +3,16 @@
 // and expectations.
 //
 // A pipeline is a definition. Build turns it into a runnable graph; the
-// engine (or the streamtest harness) runs that graph one epoch at a time.
+// engine (or the typedtest harness) runs that graph one epoch at a time.
 //
-//	p := stream.NewPipeline("sales", stream.Storage("s3://lake/sales"))
+//	p := typed.NewPipeline("sales", typed.Storage("s3://lake/sales"))
 //
 //	// Read a source. Nothing is stored yet.
 //	rawOrders := p.Read(orderSource)
 //
 //	// A streaming table: every new order is appended once.
 //	orders := p.StreamingTable("orders", rawOrders,
-//		stream.Expect("amount_is_positive", amountIsPositive, stream.Drop))
+//		typed.Expect("amount_is_positive", amountIsPositive, typed.Drop))
 //
 //	// A materialized view: total spend per customer, kept up to date.
 //	spend := orders.GroupBy(orderCustomer).Sum(orderAmount)
@@ -37,4 +37,4 @@
 // methods (Filter, Map, GroupBy, ...). Operators whose result wraps the
 // element type, such as Join returning Stream[Pair[L, R]], are package
 // functions: a method returning such a type would be an instantiation cycle.
-package stream
+package typed

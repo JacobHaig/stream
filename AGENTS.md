@@ -15,9 +15,10 @@ weights), and the engine runs in micro-batch epochs with exactly-once output.
 ## Stack & layout
 
 - Stack: Go 1.27, standard library only. Module `github.com/uhstray-io/stream`.
-- Packages (target layout, see [ARCHITECTURE.md](ARCHITECTURE.md)): `zset/`,
-  `stream/`, `stream/streamtest/`, `internal/dataflow/`, `storage/`,
-  `storage/s3/`, `format/`, `source/files/`, `table/`, `engine/`, `examples/`.
+- Packages (see [ARCHITECTURE.md](ARCHITECTURE.md)): the root package `stream`
+  (primary struct-free API), `row/`, `plan/`, `sql/...`, `zset/`, `typed/`,
+  `typed/typedtest/`, `internal/dataflow/`, `storage/`, `storage/s3/`,
+  `format/`, `source/files/`, `table/`, `engine/`, `cmd/stream/`, `examples/`.
 - Tests: `_test.go` files next to the code. Docs: `plans/`.
 - Build and check: `make check` (gofmt check, `go vet`, `go test -race ./...`).
 

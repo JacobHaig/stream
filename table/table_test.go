@@ -17,9 +17,9 @@ import (
 
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/storage/s3/s3test"
-	"github.com/uhstray-io/stream/stream"
-	"github.com/uhstray-io/stream/stream/streamtest"
 	"github.com/uhstray-io/stream/table"
+	"github.com/uhstray-io/stream/typed"
+	"github.com/uhstray-io/stream/typed/typedtest"
 	"github.com/uhstray-io/stream/zset"
 )
 
@@ -464,7 +464,7 @@ func TestSourceChangeFeed(t *testing.T) {
 		if tl, ok := src.(interface{ TableLocation() string }); !ok || tl.TableLocation() != table.NormalizeLocation(loc) {
 			t.Fatalf("TableLocation missing or wrong (want %q)", table.NormalizeLocation(loc))
 		}
-		if a, ok := src.(stream.AppendOnlySource); !ok || a.AppendOnly() {
+		if a, ok := src.(typed.AppendOnlySource); !ok || a.AppendOnly() {
 			t.Fatal("table source must report AppendOnly() == false by default")
 		}
 		to, err := src.Latest(ctx, nil)
@@ -516,11 +516,11 @@ func TestSourceMaxCommitsAndAppendOnly(t *testing.T) {
 			mustCommit(t, w, e, zset.Insert(rec{int(e), "x"}))
 		}
 		src := table.Source[rec]("orders_feed", loc, table.MaxCommitsPerEpoch(2), table.AppendOnly())
-		if src.Name() != "orders_feed" || !src.(stream.AppendOnlySource).AppendOnly() {
+		if src.Name() != "orders_feed" || !src.(typed.AppendOnlySource).AppendOnly() {
 			t.Fatal("options not applied")
 		}
 		var offsets []int64
-		var from stream.Offset
+		var from typed.Offset
 		total := map[rec]int64{}
 		for {
 			to, err := src.Latest(ctx, from)
@@ -567,16 +567,16 @@ func orderAmount(o order) int64   { return o.Amount }
 func TestPipelineReadsChangeFeed(t *testing.T) {
 	loc := "mem://tabletest/" + strings.ToLower(rand.Text()) + "/spend"
 
-	orders := streamtest.NewSource[order]("orders").AllowRetractions()
-	up := stream.NewPipeline("up")
+	orders := typedtest.NewSource[order]("orders").AllowRetractions()
+	up := typed.NewPipeline("up")
 	spend := up.MaterializedView("spend", up.Read(orders).GroupBy(orderCustomer).Sum(orderAmount),
-		stream.ExportTo(table.Sink[stream.KV[int64, int64]](loc, table.WriterID{Pipeline: "up", Table: "spend"})))
-	uh := streamtest.MustNew(t, up)
+		typed.ExportTo(table.Sink[typed.KV[int64, int64]](loc, table.WriterID{Pipeline: "up", Table: "spend"})))
+	uh := typedtest.MustNew(t, up)
 
-	down := stream.NewPipeline("down")
-	feed := down.Read(table.Source[stream.KV[int64, int64]]("spend_feed", loc))
-	bigSpenders := down.MaterializedView("big", feed.Filter(func(kv stream.KV[int64, int64]) bool { return kv.Value >= 100 }))
-	dh := streamtest.MustNew(t, down)
+	down := typed.NewPipeline("down")
+	feed := down.Read(table.Source[typed.KV[int64, int64]]("spend_feed", loc))
+	bigSpenders := down.MaterializedView("big", feed.Filter(func(kv typed.KV[int64, int64]) bool { return kv.Value >= 100 }))
+	dh := typedtest.MustNew(t, down)
 
 	rng := mrand.New(mrand.NewPCG(3, 4))
 	live := map[order]int64{}
@@ -610,22 +610,22 @@ func TestPipelineReadsChangeFeed(t *testing.T) {
 		for o, w := range live {
 			totals[o.Customer] += o.Amount * w
 		}
-		want := map[stream.KV[int64, int64]]int64{}
+		want := map[typed.KV[int64, int64]]int64{}
 		for c, sum := range totals {
 			if sum >= 100 {
-				want[stream.KV[int64, int64]{Key: c, Value: sum}] = 1
+				want[typed.KV[int64, int64]{Key: c, Value: sum}] = 1
 			}
 		}
-		if got := streamtest.Contents(dh, bigSpenders); !maps.Equal(got, want) {
+		if got := typedtest.Contents(dh, bigSpenders); !maps.Equal(got, want) {
 			t.Fatalf("epoch %d: downstream = %v, want %v", epoch, got, want)
 		}
 		// The stored table equals the upstream view.
-		snap, err := table.SnapshotBatch[stream.KV[int64, int64]](t.Context(), loc)
+		snap, err := table.SnapshotBatch[typed.KV[int64, int64]](t.Context(), loc)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := zset.ToMap(snap); !maps.Equal(got, streamtest.Contents(uh, spend)) {
-			t.Fatalf("epoch %d: table snapshot = %v, upstream view = %v", epoch, got, streamtest.Contents(uh, spend))
+		if got := zset.ToMap(snap); !maps.Equal(got, typedtest.Contents(uh, spend)) {
+			t.Fatalf("epoch %d: table snapshot = %v, upstream view = %v", epoch, got, typedtest.Contents(uh, spend))
 		}
 	}
 }
@@ -708,7 +708,7 @@ func TestOpenWriterValidates(t *testing.T) {
 }
 
 // version returns the table version in a table source offset.
-func version(t *testing.T, o stream.Offset) int64 {
+func version(t *testing.T, o typed.Offset) int64 {
 	t.Helper()
 	var doc struct {
 		Table   string
@@ -756,8 +756,8 @@ func TestNormalizeLocation(t *testing.T) {
 		}
 	}
 	// A pipeline's table location and a source naming the same table match.
-	p := stream.NewPipeline("up", stream.Storage("mem://lake/up/?x=1"))
-	p.StreamingTable("orders", p.Read(streamtest.NewSource[rec]("in")))
+	p := typed.NewPipeline("up", typed.Storage("mem://lake/up/?x=1"))
+	p.StreamingTable("orders", p.Read(typedtest.NewSource[rec]("in")))
 	g, err := p.Build()
 	if err != nil {
 		t.Fatal(err)
@@ -801,7 +801,7 @@ func TestSourceDetectsRecreatedTable(t *testing.T) {
 			t.Fatalf("Read after recreate = %v, want a full refresh error", err)
 		}
 		// Bare-version offsets from before table ids are rejected.
-		if _, err := src.Latest(ctx, stream.Offset("2")); err == nil {
+		if _, err := src.Latest(ctx, typed.Offset("2")); err == nil {
 			t.Fatal("bare version offset: want error")
 		}
 		// A reader starting over sees only the new table.

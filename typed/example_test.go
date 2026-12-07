@@ -1,12 +1,12 @@
-package stream_test
+package typed_test
 
 import (
 	"context"
 	"fmt"
 	"slices"
 
-	"github.com/uhstray-io/stream/stream"
-	"github.com/uhstray-io/stream/stream/streamtest"
+	"github.com/uhstray-io/stream/typed"
+	"github.com/uhstray-io/stream/typed/typedtest"
 )
 
 // Order is a row of the orders source.
@@ -25,7 +25,7 @@ type CustomerChange struct {
 }
 
 // OrderWithCustomer is an order joined with its customer.
-type OrderWithCustomer = stream.Pair[Order, CustomerChange]
+type OrderWithCustomer = typed.Pair[Order, CustomerChange]
 
 func amountIsPositive(o Order) bool       { return o.Amount > 0 }
 func orderCustomer(o Order) int64         { return o.CustomerID }
@@ -38,20 +38,20 @@ func amountOf(p OrderWithCustomer) int64  { return p.Left.Amount }
 
 // salesTables are the tables of the sales pipeline that the example prints.
 type salesTables struct {
-	spendPerCustomer stream.Stream[stream.KV[int64, int64]]
-	revenuePerRegion stream.Stream[stream.KV[string, int64]]
+	spendPerCustomer typed.Stream[typed.KV[int64, int64]]
+	revenuePerRegion typed.Stream[typed.KV[string, int64]]
 }
 
 // defineSales defines the pipeline of the plan, step by step.
-func defineSales(orderFiles stream.Source[Order], customerChanges stream.Source[CustomerChange]) (*stream.Pipeline, salesTables) {
-	p := stream.NewPipeline("sales", stream.Storage("mem://lake/sales"))
+func defineSales(orderFiles typed.Source[Order], customerChanges typed.Source[CustomerChange]) (*typed.Pipeline, salesTables) {
+	p := typed.NewPipeline("sales", typed.Storage("mem://lake/sales"))
 
 	// 1. Read a source. Nothing is stored yet.
 	rawOrders := p.Read(orderFiles)
 
 	// 2. Streaming table with an expectation.
 	orders := p.StreamingTable("orders", rawOrders,
-		stream.Expect("amount_is_positive", amountIsPositive, stream.Drop))
+		typed.Expect("amount_is_positive", amountIsPositive, typed.Drop))
 
 	// 3. Materialized view: total spend per customer.
 	spendPerCustomer := orders.GroupBy(orderCustomer).Sum(orderAmount)
@@ -59,12 +59,12 @@ func defineSales(orderFiles stream.Source[Order], customerChanges stream.Source[
 
 	// 4. AUTO CDC, SCD type 1: one current row per customer.
 	customers := p.AutoCDC("customers", p.Read(customerChanges),
-		stream.Key(customerID),
-		stream.SequenceBy(customerLSN),
-		stream.DeleteWhen(isDelete))
+		typed.Key(customerID),
+		typed.SequenceBy(customerLSN),
+		typed.DeleteWhen(isDelete))
 
 	// 5. Join (a package function) then aggregate.
-	ordersWithCustomer := stream.Join(orders, customers, orderCustomer, customerID)
+	ordersWithCustomer := typed.Join(orders, customers, orderCustomer, customerID)
 	revenuePerRegion := ordersWithCustomer.GroupBy(regionOf).Sum(amountOf)
 	revenue := p.MaterializedView("revenue_per_region", revenuePerRegion)
 
@@ -83,11 +83,11 @@ func printRows[T comparable](name string, rows []T) {
 
 // Example runs the sales pipeline of the plan in memory, two epochs long.
 func Example() {
-	orderFiles := streamtest.NewSource[Order]("orders")
-	customerChanges := streamtest.NewSource[CustomerChange]("customer_changes")
+	orderFiles := typedtest.NewSource[Order]("orders")
+	customerChanges := typedtest.NewSource[CustomerChange]("customer_changes")
 	p, tables := defineSales(orderFiles, customerChanges)
 
-	h, err := streamtest.New(p)
+	h, err := typedtest.New(p)
 	if err != nil {
 		fmt.Println(err)
 		return
@@ -107,8 +107,8 @@ func Example() {
 		fmt.Println(err)
 		return
 	}
-	printRows("spend:", streamtest.Rows(h, tables.spendPerCustomer))
-	printRows("revenue:", streamtest.Rows(h, tables.revenuePerRegion))
+	printRows("spend:", typedtest.Rows(h, tables.spendPerCustomer))
+	printRows("revenue:", typedtest.Rows(h, tables.revenuePerRegion))
 
 	// Epoch 2: customer 2 moves to the eu region. The revenue view is
 	// updated without recomputing it.
@@ -117,7 +117,7 @@ func Example() {
 		fmt.Println(err)
 		return
 	}
-	printRows("revenue:", streamtest.Rows(h, tables.revenuePerRegion))
+	printRows("revenue:", typedtest.Rows(h, tables.revenuePerRegion))
 
 	// Output:
 	// spend: [{1 30} {2 20}]
@@ -128,13 +128,13 @@ func Example() {
 // ExamplePipeline_AutoCDCHistory shows a late event being placed into the
 // history of a key.
 func ExamplePipeline_AutoCDCHistory() {
-	changes := streamtest.NewSource[CustomerChange]("customer_changes")
-	p := stream.NewPipeline("customers")
+	changes := typedtest.NewSource[CustomerChange]("customer_changes")
+	p := typed.NewPipeline("customers")
 	history := p.AutoCDCHistory("customer_history", p.Read(changes),
-		stream.Key(customerID),
-		stream.SequenceBy(customerLSN),
-		stream.DeleteWhen(isDelete))
-	h, err := streamtest.New(p)
+		typed.Key(customerID),
+		typed.SequenceBy(customerLSN),
+		typed.DeleteWhen(isDelete))
+	h, err := typedtest.New(p)
 	if err != nil {
 		fmt.Println(err)
 		return
@@ -156,8 +156,8 @@ func ExamplePipeline_AutoCDCHistory() {
 		return
 	}
 
-	rows := streamtest.Rows(h, history)
-	slices.SortFunc(rows, func(a, b stream.Versioned[CustomerChange]) int { return int(a.ValidFrom - b.ValidFrom) })
+	rows := typedtest.Rows(h, history)
+	slices.SortFunc(rows, func(a, b typed.Versioned[CustomerChange]) int { return int(a.ValidFrom - b.ValidFrom) })
 	for _, v := range rows {
 		fmt.Printf("%s from %d to %d current=%v\n", v.Row.Region, v.ValidFrom, v.ValidTo, v.Current)
 	}

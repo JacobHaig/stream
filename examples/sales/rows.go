@@ -1,6 +1,6 @@
 package sales
 
-import "github.com/uhstray-io/stream/stream"
+import "github.com/uhstray-io/stream/typed"
 
 // Order is one line of an orders file. The files are JSON Lines, so the
 // field names come from the `json` tags:
@@ -46,17 +46,17 @@ type Customer struct {
 
 // CustomerVersion is one row of the customer_history table: one version of a
 // customer, valid from one Seq to the next.
-type CustomerVersion = stream.Versioned[Customer]
+type CustomerVersion = typed.Versioned[Customer]
 
 // OrderWithCustomer is an order joined with its customer (inner join).
-type OrderWithCustomer = stream.Pair[Order, Customer]
+type OrderWithCustomer = typed.Pair[Order, Customer]
 
 // OrderWithMaybeCustomer is an order joined with its customer, if the
 // customer exists (left join). Right.Valid is false when there is no customer.
-type OrderWithMaybeCustomer = stream.Pair[Order, stream.Opt[Customer]]
+type OrderWithMaybeCustomer = typed.Pair[Order, typed.Opt[Customer]]
 
 // CustomerTotal is a customer ID with a number (a sum or a count).
-type CustomerTotal = stream.KV[int64, int64]
+type CustomerTotal = typed.KV[int64, int64]
 
 // RegionTotal is a region with a number (a sum or a count).
-type RegionTotal = stream.KV[string, int64]
+type RegionTotal = typed.KV[string, int64]

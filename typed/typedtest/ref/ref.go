@@ -11,7 +11,7 @@ import (
 	"cmp"
 	"slices"
 
-	"github.com/uhstray-io/stream/stream"
+	"github.com/uhstray-io/stream/typed"
 )
 
 // Multiset is the integrated contents of a stream: each row with its total
@@ -87,7 +87,7 @@ func Keys[T, K comparable](in Multiset[T], key func(T) K) map[K]bool {
 
 // Group computes one KV row per group with a positive total weight. f gets
 // the group's rows, each repeated by its weight, in no particular order.
-func Group[T, K, V comparable](in Multiset[T], key func(T) K, f func(rows []T) V) Multiset[stream.KV[K, V]] {
+func Group[T, K, V comparable](in Multiset[T], key func(T) K, f func(rows []T) V) Multiset[typed.KV[K, V]] {
 	groups := map[K][]T{}
 	totals := map[K]int64{}
 	for r, w := range in {
@@ -97,22 +97,22 @@ func Group[T, K, V comparable](in Multiset[T], key func(T) K, f func(rows []T) V
 			groups[k] = append(groups[k], r)
 		}
 	}
-	out := Multiset[stream.KV[K, V]]{}
+	out := Multiset[typed.KV[K, V]]{}
 	for k, n := range totals {
 		if n > 0 {
-			add(out, stream.KV[K, V]{Key: k, Value: f(groups[k])}, 1)
+			add(out, typed.KV[K, V]{Key: k, Value: f(groups[k])}, 1)
 		}
 	}
 	return out
 }
 
 // Count counts the rows of each group.
-func Count[T, K comparable](in Multiset[T], key func(T) K) Multiset[stream.KV[K, int64]] {
+func Count[T, K comparable](in Multiset[T], key func(T) K) Multiset[typed.KV[K, int64]] {
 	return Group(in, key, func(rows []T) int64 { return int64(len(rows)) })
 }
 
 // Sum adds up value per group.
-func Sum[T, K comparable](in Multiset[T], key func(T) K, value func(T) int64) Multiset[stream.KV[K, int64]] {
+func Sum[T, K comparable](in Multiset[T], key func(T) K, value func(T) int64) Multiset[typed.KV[K, int64]] {
 	return Group(in, key, func(rows []T) int64 {
 		var s int64
 		for _, r := range rows {
@@ -123,7 +123,7 @@ func Sum[T, K comparable](in Multiset[T], key func(T) K, value func(T) int64) Mu
 }
 
 // SumFloat adds up value per group.
-func SumFloat[T, K comparable](in Multiset[T], key func(T) K, value func(T) float64) Multiset[stream.KV[K, float64]] {
+func SumFloat[T, K comparable](in Multiset[T], key func(T) K, value func(T) float64) Multiset[typed.KV[K, float64]] {
 	return Group(in, key, func(rows []T) float64 {
 		var s float64
 		for _, r := range rows {
@@ -134,7 +134,7 @@ func SumFloat[T, K comparable](in Multiset[T], key func(T) K, value func(T) floa
 }
 
 // Avg is the mean of value per group.
-func Avg[T, K comparable](in Multiset[T], key func(T) K, value func(T) float64) Multiset[stream.KV[K, float64]] {
+func Avg[T, K comparable](in Multiset[T], key func(T) K, value func(T) float64) Multiset[typed.KV[K, float64]] {
 	return Group(in, key, func(rows []T) float64 {
 		var s float64
 		for _, r := range rows {
@@ -145,7 +145,7 @@ func Avg[T, K comparable](in Multiset[T], key func(T) K, value func(T) float64) 
 }
 
 // Min is the smallest value per group.
-func Min[T, K comparable, V cmp.Ordered](in Multiset[T], key func(T) K, value func(T) V) Multiset[stream.KV[K, V]] {
+func Min[T, K comparable, V cmp.Ordered](in Multiset[T], key func(T) K, value func(T) V) Multiset[typed.KV[K, V]] {
 	return Group(in, key, func(rows []T) V {
 		vs := make([]V, len(rows))
 		for i, r := range rows {
@@ -156,7 +156,7 @@ func Min[T, K comparable, V cmp.Ordered](in Multiset[T], key func(T) K, value fu
 }
 
 // Max is the largest value per group.
-func Max[T, K comparable, V cmp.Ordered](in Multiset[T], key func(T) K, value func(T) V) Multiset[stream.KV[K, V]] {
+func Max[T, K comparable, V cmp.Ordered](in Multiset[T], key func(T) K, value func(T) V) Multiset[typed.KV[K, V]] {
 	return Group(in, key, func(rows []T) V {
 		vs := make([]V, len(rows))
 		for i, r := range rows {
@@ -169,7 +169,7 @@ func Max[T, K comparable, V cmp.Ordered](in Multiset[T], key func(T) K, value fu
 // Aggregate folds the rows of each group with agg.Add from the zero
 // accumulator. The order of rows is unspecified, so agg must not depend on
 // it.
-func Aggregate[T, K comparable, A any, R comparable](in Multiset[T], key func(T) K, agg stream.Aggregator[T, A, R]) Multiset[stream.KV[K, R]] {
+func Aggregate[T, K comparable, A any, R comparable](in Multiset[T], key func(T) K, agg typed.Aggregator[T, A, R]) Multiset[typed.KV[K, R]] {
 	return Group(in, key, func(rows []T) R {
 		var acc A
 		for _, r := range rows {
@@ -180,12 +180,12 @@ func Aggregate[T, K comparable, A any, R comparable](in Multiset[T], key func(T)
 }
 
 // Join is the inner equi-join.
-func Join[L, R, K comparable](l Multiset[L], r Multiset[R], lk func(L) K, rk func(R) K) Multiset[stream.Pair[L, R]] {
-	out := Multiset[stream.Pair[L, R]]{}
+func Join[L, R, K comparable](l Multiset[L], r Multiset[R], lk func(L) K, rk func(R) K) Multiset[typed.Pair[L, R]] {
+	out := Multiset[typed.Pair[L, R]]{}
 	for a, wa := range l {
 		for b, wb := range r {
 			if lk(a) == rk(b) {
-				add(out, stream.Pair[L, R]{Left: a, Right: b}, wa*wb)
+				add(out, typed.Pair[L, R]{Left: a, Right: b}, wa*wb)
 			}
 		}
 	}
@@ -203,37 +203,37 @@ func totals[T, K comparable](m Multiset[T], key func(T) K) map[K]int64 {
 
 // LeftJoin is the left outer equi-join. A key is matched when the right
 // rows with that key have a positive total weight.
-func LeftJoin[L, R, K comparable](l Multiset[L], r Multiset[R], lk func(L) K, rk func(R) K) Multiset[stream.Pair[L, stream.Opt[R]]] {
-	out := Multiset[stream.Pair[L, stream.Opt[R]]]{}
+func LeftJoin[L, R, K comparable](l Multiset[L], r Multiset[R], lk func(L) K, rk func(R) K) Multiset[typed.Pair[L, typed.Opt[R]]] {
+	out := Multiset[typed.Pair[L, typed.Opt[R]]]{}
 	rt := totals(r, rk)
 	for a, wa := range l {
 		if rt[lk(a)] <= 0 {
-			add(out, stream.Pair[L, stream.Opt[R]]{Left: a}, wa)
+			add(out, typed.Pair[L, typed.Opt[R]]{Left: a}, wa)
 		}
 	}
 	for p, w := range Join(l, r, lk, rk) {
-		add(out, stream.Pair[L, stream.Opt[R]]{Left: p.Left, Right: stream.Some(p.Right)}, w)
+		add(out, typed.Pair[L, typed.Opt[R]]{Left: p.Left, Right: typed.Some(p.Right)}, w)
 	}
 	return out
 }
 
 // FullJoin is the full outer equi-join.
-func FullJoin[L, R, K comparable](l Multiset[L], r Multiset[R], lk func(L) K, rk func(R) K) Multiset[stream.Pair[stream.Opt[L], stream.Opt[R]]] {
-	type P = stream.Pair[stream.Opt[L], stream.Opt[R]]
+func FullJoin[L, R, K comparable](l Multiset[L], r Multiset[R], lk func(L) K, rk func(R) K) Multiset[typed.Pair[typed.Opt[L], typed.Opt[R]]] {
+	type P = typed.Pair[typed.Opt[L], typed.Opt[R]]
 	out := Multiset[P]{}
 	lt, rt := totals(l, lk), totals(r, rk)
 	for a, wa := range l {
 		if rt[lk(a)] <= 0 {
-			add(out, P{Left: stream.Some(a)}, wa)
+			add(out, P{Left: typed.Some(a)}, wa)
 		}
 	}
 	for b, wb := range r {
 		if lt[rk(b)] <= 0 {
-			add(out, P{Right: stream.Some(b)}, wb)
+			add(out, P{Right: typed.Some(b)}, wb)
 		}
 	}
 	for p, w := range Join(l, r, lk, rk) {
-		add(out, P{Left: stream.Some(p.Left), Right: stream.Some(p.Right)}, w)
+		add(out, P{Left: typed.Some(p.Left), Right: typed.Some(p.Right)}, w)
 	}
 	return out
 }
@@ -283,14 +283,14 @@ func SCD1[T, K comparable](events []T, key func(T) K, seq func(T) int64, isDelet
 // SCD2 is the reference for AutoCDCHistory: per key, events sorted by
 // sequence; every non-delete event is a version valid until the next event,
 // and the last one is current.
-func SCD2[T, K comparable](events []T, key func(T) K, seq func(T) int64, isDelete func(T) bool) Multiset[stream.Versioned[T]] {
-	out := Multiset[stream.Versioned[T]]{}
+func SCD2[T, K comparable](events []T, key func(T) K, seq func(T) int64, isDelete func(T) bool) Multiset[typed.Versioned[T]] {
+	out := Multiset[typed.Versioned[T]]{}
 	for _, evs := range sortedEvents(events, key, seq) {
 		for i, e := range evs {
 			if isDelete != nil && isDelete(e) {
 				continue
 			}
-			v := stream.Versioned[T]{Row: e, ValidFrom: seq(e), Current: true}
+			v := typed.Versioned[T]{Row: e, ValidFrom: seq(e), Current: true}
 			if i+1 < len(evs) {
 				v.ValidTo, v.Current = seq(evs[i+1]), false
 			}
