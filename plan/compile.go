@@ -1,0 +1,674 @@
+package plan
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"maps"
+	"runtime"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/row"
+)
+
+// Program is a compiled pipeline. NewGraph returns a runnable graph with
+// fresh operator state; the table descriptions do not change.
+type Program struct {
+	name   string
+	tables []*TableInfo
+	build  func() *dataflow.Graph
+}
+
+// TableInfo describes one compiled table.
+type TableInfo struct {
+	Name     string
+	Kind     TableKind
+	Location string
+	// Schema is the table's schema when the pipeline was compiled. A table
+	// whose query has a live star grows at run time; each delta carries its
+	// current schema.
+	Schema *row.Schema
+	// Fingerprint is a hex digest of the table's normalized definition and
+	// the fingerprints of the tables and sources it reads.
+	Fingerprint string
+	// Definition is the normalized text the fingerprint is computed from.
+	Definition string
+	// Explain is the compiled operator tree, with expression text.
+	Explain *Explain
+	// Inputs are the names of the pipeline tables and sources it reads.
+	Inputs []string
+	// Properties are the table's properties (a copy).
+	Properties map[string]string
+}
+
+// Explain is one operator of a compiled table, as the dashboard shows it.
+type Explain struct {
+	Op       string     // operator: scan, filter, project, aggregate, join, union, distinct, table
+	Detail   string     // expression text, such as the filter condition
+	Schema   string     // output columns, such as "a int, b string"
+	NodeID   int        // dataflow node that runs it (-1 when fused into its parent)
+	Children []*Explain // inputs
+}
+
+// Name returns the pipeline name.
+func (p *Program) Name() string { return p.name }
+
+// Tables returns the tables in topological order.
+func (p *Program) Tables() []*TableInfo { return p.tables }
+
+// Table returns the named table, or nil.
+func (p *Program) Table(name string) *TableInfo {
+	for _, t := range p.tables {
+		if t.Name == name {
+			return t
+		}
+	}
+	return nil
+}
+
+// NewGraph returns a new runnable graph with fresh operator state. Graphs
+// of programs compiled from the same pipeline definition have the same
+// nodes, IDs and labels, whatever the source schemas, so a snapshot of one
+// restores into another (Graph.Snapshot, Graph.Restore). Each source node
+// has the plan.Source as its Origin.
+func (p *Program) NewGraph() *dataflow.Graph { return p.build() }
+
+// Compile binds, optimizes and compiles a pipeline. It calls Schema on every
+// source once. All problems are reported together (errors.Join); binding
+// problems are *BindError values. A table that reads a table with errors is
+// not compiled and adds no error of its own.
+func Compile(ctx context.Context, p *Pipeline, opts ...CompileOption) (*Program, error) {
+	if p == nil {
+		return nil, errors.New("plan: nil pipeline")
+	}
+	c := &compiler{ctx: ctx, p: p, sources: map[string]*sourceInfo{}, tables: map[string]*tableState{},
+		schemaOf: func(ctx context.Context, s Source) (*row.Schema, error) { return s.Schema(ctx) }}
+	for _, o := range opts {
+		o(c)
+	}
+	order, err := c.order()
+	if err != nil {
+		return nil, err
+	}
+	var errs []error
+	if p.Parallelism < 0 {
+		errs = append(errs, fmt.Errorf("plan: pipeline %s: parallelism %d is negative", p.Name, p.Parallelism))
+	}
+	for _, t := range order {
+		ts := c.tables[t.Name]
+		if err := c.table(ts); err != nil {
+			ts.failed = true
+			if !errors.Is(err, errUpstream) {
+				var be *BindError
+				if errors.As(err, &be) && be.Table == "" {
+					be.Table = t.Name
+				} else if be == nil {
+					err = fmt.Errorf("plan: table %s: %w", t.Name, err)
+				}
+				errs = append(errs, err)
+			}
+		}
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	prog := &Program{name: p.Name}
+	var built []*tableState
+	for _, t := range order {
+		ts := c.tables[t.Name]
+		prog.tables = append(prog.tables, ts.info)
+		built = append(built, ts)
+	}
+	name, par := p.Name, p.Parallelism
+	if par == 0 {
+		par = runtime.GOMAXPROCS(0)
+	}
+	build := func(record bool) *dataflow.Graph {
+		g := &gctx{g: dataflow.NewGraph(name, par), sources: map[string]dataflow.NodeID{},
+			tables: map[string]dataflow.NodeID{}, record: record}
+		for _, ts := range built {
+			g.tables[ts.def.Name] = ts.root.build(g)
+		}
+		return g.g
+	}
+	build(true)
+	prog.build = func() *dataflow.Graph { return build(false) }
+	return prog, nil
+}
+
+// CompileOption changes how Compile works.
+type CompileOption func(*compiler)
+
+// SourceSchema makes Compile get the schema of each source from f instead
+// of calling Source.Schema. An engine that restarts from a checkpoint uses
+// it to bind against the schema at the committed offset. f is called once
+// per source name.
+func SourceSchema(f func(ctx context.Context, src Source) (*row.Schema, error)) CompileOption {
+	return func(c *compiler) {
+		if f != nil {
+			c.schemaOf = f
+		}
+	}
+}
+
+// errUpstream marks a table that reads a table with errors.
+var errUpstream = errors.New("plan: an input table has errors")
+
+type compiler struct {
+	ctx     context.Context
+	p       *Pipeline
+	sources map[string]*sourceInfo
+	tables  map[string]*tableState
+	cur     *tableState // table being compiled
+	// schemaOf returns the schema a source is bound against.
+	schemaOf func(ctx context.Context, src Source) (*row.Schema, error)
+}
+
+type sourceInfo struct {
+	src    Source
+	schema *row.Schema
+	err    error
+}
+
+type tableState struct {
+	def    *Table
+	failed bool
+	root   *op // table node
+	out    rel // the table as a scan sees it
+	info   *TableInfo
+	reads  []string // inputs, in order of first use
+}
+
+// order validates table names and returns the tables in topological order
+// (each after the tables it reads), keeping definition order otherwise.
+func (c *compiler) order() ([]*Table, error) {
+	var errs []error
+	for i, t := range c.p.Tables {
+		if t == nil {
+			errs = append(errs, fmt.Errorf("plan: table %d is nil", i+1))
+			continue
+		}
+		if err := checkName(t.Name); err != nil {
+			errs = append(errs, fmt.Errorf("plan: table %q: %v", t.Name, err))
+			continue
+		}
+		if c.tables[t.Name] != nil {
+			errs = append(errs, fmt.Errorf("plan: table %s is defined twice", t.Name))
+			continue
+		}
+		c.tables[t.Name] = &tableState{def: t}
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	const (
+		unvisited = iota
+		visiting
+		done
+	)
+	state := map[string]int{}
+	var order []*Table
+	var path []string
+	var visit func(t *Table) error
+	visit = func(t *Table) error {
+		switch state[t.Name] {
+		case done:
+			return nil
+		case visiting:
+			i := slices.Index(path, t.Name)
+			return fmt.Errorf("plan: tables read each other in a cycle: %s", strings.Join(append(path[i:], t.Name), " -> "))
+		}
+		state[t.Name] = visiting
+		path = append(path, t.Name)
+		for _, name := range tableRefs(t.Query) {
+			if u := c.tables[name]; u != nil {
+				if err := visit(u.def); err != nil {
+					return err
+				}
+			}
+		}
+		path = path[:len(path)-1]
+		state[t.Name] = done
+		order = append(order, t)
+		return nil
+	}
+	for _, t := range c.p.Tables {
+		if err := visit(t); err != nil {
+			return nil, err
+		}
+	}
+	return order, nil
+}
+
+// tableRefs returns the pipeline tables a query scans.
+func tableRefs(n Node) []string {
+	var out []string
+	walkNodes(n, func(n Node) {
+		if s, ok := n.(Scan); ok && s.Source == nil && s.Table != "" {
+			out = append(out, s.Table)
+		}
+	})
+	return out
+}
+
+// walkNodes calls f for n and every node below it, with pointers
+// dereferenced.
+func walkNodes(n Node, f func(Node)) {
+	n = deref(n)
+	if n == nil {
+		return
+	}
+	f(n)
+	switch n := n.(type) {
+	case Filter:
+		walkNodes(n.Input, f)
+	case Project:
+		walkNodes(n.Input, f)
+	case Aggregate:
+		walkNodes(n.Input, f)
+	case Join:
+		walkNodes(n.Left, f)
+		walkNodes(n.Right, f)
+	case Union:
+		for _, in := range n.Inputs {
+			walkNodes(in, f)
+		}
+	case Distinct:
+		walkNodes(n.Input, f)
+	}
+}
+
+// deref turns a pointer node into its value.
+func deref(n Node) Node {
+	switch n := n.(type) {
+	case *Scan:
+		return *n
+	case *Filter:
+		return *n
+	case *Project:
+		return *n
+	case *Aggregate:
+		return *n
+	case *Join:
+		return *n
+	case *Union:
+		return *n
+	case *Distinct:
+		return *n
+	}
+	return n
+}
+
+// checkName validates a table name: it becomes part of a storage path.
+func checkName(name string) error {
+	switch {
+	case name == "":
+		return errors.New("empty name")
+	case name == "." || name == "..":
+		return fmt.Errorf("invalid name %q", name)
+	case strings.ContainsAny(name, "/\\?#%*:\"<>| \t\r\n"):
+		return fmt.Errorf("invalid name %q: use letters, digits, '-', '_' and '.'", name)
+	}
+	return nil
+}
+
+// tableLocation is stream.TableLocation.
+func tableLocation(storageURL, name string) string {
+	if storageURL == "" {
+		return ""
+	}
+	path, query, hasQuery := strings.Cut(storageURL, "?")
+	path = strings.TrimRight(path, "/") + "/" + name
+	if hasQuery {
+		path += "?" + query
+	}
+	return path
+}
+
+// compile binds and compiles a query node.
+func (c *compiler) compile(n Node) (*op, error) {
+	switch n := deref(n).(type) {
+	case nil:
+		return nil, bindErr("missing query")
+	case Scan:
+		return c.scan(n)
+	case Filter:
+		if j, ok := deref(n.Input).(Join); ok {
+			return c.joinOp(j, conjuncts(n.Cond))
+		}
+		in, err := c.compile(n.Input)
+		if err != nil {
+			return nil, err
+		}
+		return filterOp(in, n.Cond)
+	case Project:
+		in, err := c.compile(n.Input)
+		if err != nil {
+			return nil, err
+		}
+		return projectOp(n, in)
+	case Aggregate:
+		in, err := c.compile(n.Input)
+		if err != nil {
+			return nil, err
+		}
+		return aggregateOp(n, in)
+	case Join:
+		return c.joinOp(n, nil)
+	case Union:
+		ins := make([]*op, len(n.Inputs))
+		for i, x := range n.Inputs {
+			in, err := c.compile(x)
+			if err != nil {
+				return nil, err
+			}
+			ins[i] = in
+		}
+		return unionOp(ins)
+	case Distinct:
+		in, err := c.compile(n.Input)
+		if err != nil {
+			return nil, err
+		}
+		return distinctOp(in), nil
+	default:
+		return nil, bindErr("unsupported plan node %T", n)
+	}
+}
+
+func (c *compiler) read(name string) {
+	if !slices.Contains(c.cur.reads, name) {
+		c.cur.reads = append(c.cur.reads, name)
+	}
+}
+
+// scan compiles a Scan of a source or a pipeline table.
+func (c *compiler) scan(s Scan) (*op, error) {
+	switch {
+	case s.Source != nil && s.Table != "":
+		return nil, bindErr("scan of %s: set Table or Source, not both", s.Table)
+	case s.Source != nil:
+		name := s.Source.Name()
+		si, err := c.source(s.Source)
+		if err != nil {
+			return nil, err
+		}
+		c.read(name)
+		alias := cmp(s.Alias, name)
+		o := &op{rel: relOf(si.schema, alias), schema: si.schema}
+		o.rel.live = true
+		if a, ok := si.src.(AppendOnlySource); ok && !a.AppendOnly() {
+			o.rel.retracts = "source " + name + " can contain retractions"
+		}
+		detail := "source " + quoteIdent(name)
+		if s.Alias != "" {
+			detail += " AS " + quoteIdent(s.Alias)
+		}
+		o.explain = newExplain("scan", detail, si.schema)
+		src := si.src
+		o.add = func(g *gctx, _ []dataflow.NodeID) dataflow.NodeID {
+			if id, ok := g.sources[name]; ok {
+				if g.record {
+					o.explain.NodeID = int(id)
+				}
+				return id
+			}
+			n := dataflow.NewRowSource(name, si.schema, src, src.Latest, src.Read)
+			id := g.node(o.explain, n)
+			g.sources[name] = id
+			return id
+		}
+		return o, nil
+	case s.Table == "":
+		return nil, bindErr("scan has neither a table nor a source")
+	}
+	ts := c.tables[s.Table]
+	if ts == nil {
+		var names []string
+		for n := range c.tables {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		msg := fmt.Sprintf("table %s does not exist", quoteIdent(s.Table))
+		if m := closest(s.Table, names); m != "" {
+			msg += fmt.Sprintf("; did you mean %s?", quoteIdent(m))
+		}
+		return nil, bindErr("%s", msg)
+	}
+	if ts.failed || ts.info == nil {
+		return nil, errUpstream
+	}
+	c.read(s.Table)
+	alias := cmp(s.Alias, s.Table)
+	o := &op{rel: ts.out, schema: ts.info.Schema}
+	o.rel.cols = slices.Clone(ts.out.cols)
+	for i := range o.rel.cols {
+		o.rel.cols[i].table = alias
+	}
+	detail := "table " + quoteIdent(s.Table)
+	if s.Alias != "" {
+		detail += " AS " + quoteIdent(s.Alias)
+	}
+	o.explain = newExplain("scan", detail, ts.info.Schema)
+	name := s.Table
+	o.add = func(g *gctx, _ []dataflow.NodeID) dataflow.NodeID {
+		id := g.tables[name]
+		if g.record {
+			o.explain.NodeID = int(id)
+		}
+		return id
+	}
+	return o, nil
+}
+
+func cmp(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// source returns the schema of a source, once per name.
+func (c *compiler) source(src Source) (*sourceInfo, error) {
+	name := src.Name()
+	if err := checkName(name); err != nil {
+		return nil, fmt.Errorf("source %q: %v", name, err)
+	}
+	if si := c.sources[name]; si != nil {
+		if si.src != src {
+			return nil, fmt.Errorf("two different sources are named %s; give each source a unique name", name)
+		}
+		return si, si.err
+	}
+	si := &sourceInfo{src: src}
+	si.schema, si.err = c.schemaOf(c.ctx, src)
+	if si.err == nil && si.schema == nil {
+		si.err = errors.New("Schema returned nil")
+	}
+	if si.err != nil {
+		si.err = fmt.Errorf("source %s: %w", name, si.err)
+	}
+	c.sources[name] = si
+	return si, si.err
+}
+
+// table compiles one table definition.
+func (c *compiler) table(ts *tableState) error {
+	t := ts.def
+	c.cur = ts
+	switch t.Kind {
+	case StreamingTable, MaterializedView:
+		if t.CDC != nil {
+			return bindErr("CDC is only valid for AUTO CDC tables, not for a %s", t.Kind)
+		}
+	case AutoCDC, AutoCDCHistory:
+		if t.CDC == nil {
+			return bindErr("an AUTO CDC table needs CDC (keys and sequence)")
+		}
+	default:
+		return bindErr("unknown table kind %d", t.Kind)
+	}
+	q, err := c.compile(t.Query)
+	if err != nil {
+		return err
+	}
+	if (t.Kind == AutoCDC || t.Kind == AutoCDCHistory) && q.rel.retracts != "" {
+		return bindErr("AUTO CDC reads a stream of change events, which must be append-only, but %s", q.rel.retracts)
+	}
+	if t.Kind == StreamingTable && q.rel.retracts != "" {
+		return bindErr("a streaming table needs an append-only input, but %s; use a materialized view, or a lookup join for a stream-static join", q.rel.retracts)
+	}
+	expects, texts, err := bindExpectations(t.Expectations, q.rel)
+	if err != nil {
+		return err
+	}
+	cfg := dataflow.TableConfig{Name: t.Name, Location: cmp(t.Location, tableLocation(c.p.Storage, t.Name))}
+	for _, s := range t.Sinks {
+		if s == nil {
+			return bindErr("sink is nil")
+		}
+		cfg.Sinks = append(cfg.Sinks, dataflow.EraseRowSink(s))
+	}
+	var root *op
+	if t.CDC != nil {
+		root, err = cdcOp(t, q, cfg, expects)
+	} else {
+		root = plainTableOp(t, q, cfg, expects)
+	}
+	if err != nil {
+		return err
+	}
+	if len(texts) > 0 {
+		root.explain.Detail += " EXPECT " + strings.Join(texts, ", ")
+	}
+	root.narrow(nil)
+	ts.root = root
+	ts.out = root.rel
+	ts.info = &TableInfo{
+		Name:     t.Name,
+		Kind:     t.Kind,
+		Location: cfg.Location,
+		Schema:   root.schema,
+		Explain:  root.explain,
+		Inputs:   ts.reads,
+	}
+	if len(t.Properties) > 0 {
+		ts.info.Properties = maps.Clone(t.Properties)
+	}
+	ts.info.Definition = definition(t)
+	ts.info.Fingerprint = c.fingerprint(ts)
+	return nil
+}
+
+// bindExpectations compiles the expectations of a table.
+func bindExpectations(es []Expectation, r rel) ([]dataflow.Expectation[row.Row], []string, error) {
+	var out []dataflow.Expectation[row.Row]
+	var texts []string
+	seen := map[string]bool{}
+	for _, e := range es {
+		if e.Name == "" {
+			return nil, nil, bindErr("expectation %s has no name", str(e.Cond))
+		}
+		if seen[e.Name] {
+			return nil, nil, bindErr("expectation %s is defined twice", e.Name)
+		}
+		seen[e.Name] = true
+		b, err := bindExpr(e.Cond, r)
+		if err != nil {
+			return nil, nil, bindErr("expectation %s: %s", e.Name, strings.TrimPrefix(err.Error(), "plan: "))
+		}
+		if b.kind != row.KindBool && b.kind != row.KindNull {
+			return nil, nil, bindErr("expectation %s: %s is %s, want boolean", e.Name, e.Cond, sqlType(b.kind))
+		}
+		out = append(out, dataflow.Expectation[row.Row]{Name: e.Name, Check: b.pred(), Policy: e.Policy})
+		texts = append(texts, fmt.Sprintf("%s: %s ON VIOLATION %s", e.Name, str(e.Cond), e.Policy))
+	}
+	return out, texts, nil
+}
+
+// plainTableOp is the node of a streaming table or materialized view.
+func plainTableOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expectation[row.Row]) *op {
+	o := &op{rel: q.rel, schema: q.schema, inputs: []*op{q}}
+	if t.Kind == MaterializedView {
+		o.rel.retracts = "materialized view " + t.Name + " updates its rows"
+	}
+	detail := t.Kind.String() + " " + quoteIdent(t.Name)
+	o.explain = newExplain("table", detail, q.schema, q)
+	kind := t.Kind
+	o.add = func(g *gctx, ids []dataflow.NodeID) dataflow.NodeID {
+		var n *dataflow.TableNode[row.Row, row.Row]
+		if kind == MaterializedView {
+			n = dataflow.NewMaterializedView(cfg, ids[0], expects)
+		} else {
+			n = dataflow.NewStreamingTable(cfg, ids[0], expects)
+		}
+		return g.node(o.explain, dataflow.NewRowTable(n, []*row.Schema{q.schema}, o.schema, passThrough, detail))
+	}
+	return o
+}
+
+// definition is the normalized text a table's fingerprint is computed
+// from: what decides the table's contents. Comment, location, sinks and
+// properties are not part of it.
+func definition(t *Table) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s %s\nAS %s\n", t.Kind, quoteIdent(t.Name), NodeString(t.Query))
+	for _, e := range t.Expectations {
+		fmt.Fprintf(&b, "EXPECT %s: %s ON VIOLATION %s\n", quoteIdent(e.Name), str(e.Cond), e.Policy)
+	}
+	if d := t.CDC; d != nil {
+		keys := make([]string, len(d.Keys))
+		for i, k := range d.Keys {
+			keys[i] = quoteIdent(k)
+		}
+		fmt.Fprintf(&b, "KEYS (%s) SEQUENCE BY %s", strings.Join(keys, ", "), str(d.Sequence))
+		if d.DeleteWhen != nil {
+			fmt.Fprintf(&b, " APPLY AS DELETE WHEN %s", str(d.DeleteWhen))
+		}
+		if len(d.Columns) > 0 {
+			fmt.Fprintf(&b, " COLUMNS %s", identList(d.Columns))
+		}
+		if len(d.Except) > 0 {
+			fmt.Fprintf(&b, " COLUMNS * EXCEPT (%s)", identList(d.Except))
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+func identList(names []string) string {
+	q := make([]string, len(names))
+	for i, n := range names {
+		q[i] = quoteIdent(n)
+	}
+	return strings.Join(q, ", ")
+}
+
+// fingerprint hashes the table's definition with the fingerprints of the
+// tables and the names of the sources it reads.
+func (c *compiler) fingerprint(ts *tableState) string {
+	h := sha256.New()
+	h.Write([]byte(ts.info.Definition))
+	reads := slices.Clone(ts.reads)
+	sort.Strings(reads)
+	for _, name := range reads {
+		if u := c.tables[name]; u != nil && u.info != nil {
+			fmt.Fprintf(h, "\ntable %s %s", name, u.info.Fingerprint)
+		} else {
+			fmt.Fprintf(h, "\nsource %s", name)
+			// A source that describes itself (a URL and format, say) is
+			// part of the definition.
+			if si := c.sources[name]; si != nil {
+				if s, ok := si.src.(fmt.Stringer); ok {
+					fmt.Fprintf(h, " %s", s.String())
+				}
+			}
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}

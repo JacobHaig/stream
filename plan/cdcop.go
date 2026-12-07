@@ -1,0 +1,196 @@
+package plan
+
+import (
+	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/row"
+)
+
+// cdcOp compiles an AUTO CDC table: q is the stream of change events.
+func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expectation[row.Row]) (*op, error) {
+	d := t.CDC
+	if len(d.Keys) == 0 {
+		return nil, bindErr("AUTO CDC needs at least one key column (KEYS)")
+	}
+	if d.Sequence == nil {
+		return nil, bindErr("AUTO CDC needs a sequence (SEQUENCE BY)")
+	}
+	if len(d.Columns) > 0 && len(d.Except) > 0 {
+		return nil, bindErr("AUTO CDC: set COLUMNS or COLUMNS * EXCEPT, not both")
+	}
+	var keys []bexpr
+	for _, k := range d.Keys {
+		b, err := bindExpr(Col{Name: k}, q.rel)
+		if err != nil {
+			return nil, bindErr("KEYS: %s", trimPlan(err))
+		}
+		keys = append(keys, b)
+	}
+	seqB, err := bindExpr(d.Sequence, q.rel)
+	if err != nil {
+		return nil, bindErr("SEQUENCE BY: %s", trimPlan(err))
+	}
+	seqKind := seqB.kind
+	switch seqKind {
+	case row.KindInt, row.KindTimestamp, row.KindDate:
+	default:
+		return nil, bindErr("SEQUENCE BY %s is %s, want an int, timestamp or date", d.Sequence, sqlType(seqKind))
+	}
+	var isDelete func(row.Row) bool
+	if d.DeleteWhen != nil {
+		b, err := bindExpr(d.DeleteWhen, q.rel)
+		if err != nil {
+			return nil, bindErr("APPLY AS DELETE WHEN: %s", trimPlan(err))
+		}
+		if b.kind != row.KindBool && b.kind != row.KindNull {
+			return nil, bindErr("APPLY AS DELETE WHEN %s is %s, want boolean", d.DeleteWhen, sqlType(b.kind))
+		}
+		isDelete = b.pred()
+	}
+
+	// Stored columns.
+	wIn := q.rel.width()
+	var pos []int
+	live := q.rel.live
+	switch {
+	case len(d.Columns) > 0:
+		live = false
+		for _, name := range d.Columns {
+			p, err := q.rel.lookup(Col{Name: name})
+			if err != nil {
+				return nil, bindErr("COLUMNS: %s", trimPlan(err))
+			}
+			pos = append(pos, p)
+		}
+	default:
+		drop := map[int]bool{}
+		for _, name := range d.Except {
+			p, err := q.rel.lookup(Col{Name: name})
+			if err != nil {
+				return nil, bindErr("COLUMNS * EXCEPT: %s", trimPlan(err))
+			}
+			drop[p] = true
+		}
+		for i := range wIn {
+			if !drop[i] {
+				pos = append(pos, i)
+			}
+		}
+	}
+	cols := make([]relCol, len(pos))
+	identity := len(pos) == wIn
+	for i, p := range pos {
+		cols[i] = q.rel.cols[p]
+		cols[i].table = ""
+		identity = identity && p == i
+	}
+	history := t.Kind == AutoCDCHistory
+	if history {
+		live = false
+		cols = append(cols, relCol{name: StartAtColumn, kind: seqKind}, relCol{name: EndAtColumn, kind: seqKind})
+	}
+
+	// Events with a NULL sequence are ignored.
+	in, err := filterOp(q, IsNotNull(d.Sequence))
+	if err != nil {
+		return nil, err
+	}
+	o := &op{rel: rel{cols: cols, live: live, retracts: "AUTO CDC table " + t.Name + " updates its rows"}, inputs: []*op{in}}
+	o.schema = o.rel.schema()
+	if identity && !history {
+		o.schema = in.schema
+	}
+	detail := t.Kind.String() + " " + quoteIdent(t.Name) + " " + definitionCDC(d)
+	o.explain = newExplain("table", detail, o.schema, in)
+	schema := fixed(o.schema)
+	switch {
+	case identity && !history && live:
+		schema = passThrough
+	case live:
+		schema = liveSchema(o.schema, cols, wIn)
+	}
+	nStored := len(pos)
+	seqEval := seqB.eval
+	seq := func(r row.Row) int64 { return seqInt(seqEval(r)) }
+	kind := t.Kind
+	o.add = func(g *gctx, ids []dataflow.NodeID) dataflow.NodeID {
+		key := keyFunc(keys)
+		project := func(r row.Row) row.Row {
+			out := r
+			if !identity {
+				out = row.Project(r, pos)
+			}
+			if live {
+				if n := r.Len(); n > wIn {
+					out = row.Concat(out, nStored, row.Project(r, span(wIn, n)))
+				}
+			} else if out.Len() > nStored {
+				out = row.Project(out, span(0, nStored))
+			}
+			return out
+		}
+		var n *dataflow.TableNode[row.Row, row.Row]
+		if history {
+			version := func(r row.Row, from, to int64, current bool) row.Row {
+				end := row.Null()
+				if !current {
+					end = seqValue(seqKind, to)
+				}
+				return row.Concat(project(r), nStored, row.Make(seqValue(seqKind, from), end))
+			}
+			n = dataflow.NewCDCTable(kind, cfg, ids[0], expects, dataflow.SCD2Stage(key, seq, isDelete, version))
+		} else {
+			st := dataflow.SCD1Stage(key, seq, isDelete)
+			if !identity || !live {
+				st = dataflow.Project(st, project)
+			}
+			n = dataflow.NewCDCTable(kind, cfg, ids[0], expects, st)
+		}
+		return g.node(o.explain, dataflow.NewRowTable(n, []*row.Schema{in.schema}, o.schema, schema, detail))
+	}
+	return o, nil
+}
+
+// seqInt turns a sequence value into the int64 the CDC stages order by.
+func seqInt(v row.Value) int64 {
+	switch v.Kind() {
+	case row.KindInt:
+		return v.Int()
+	case row.KindTimestamp:
+		return v.Micros()
+	case row.KindDate:
+		return v.Days()
+	}
+	return 0
+}
+
+// seqValue is the inverse of seqInt.
+func seqValue(k row.Kind, x int64) row.Value {
+	switch k {
+	case row.KindTimestamp:
+		return row.TimestampMicros(x)
+	case row.KindDate:
+		return row.Date(x)
+	}
+	return row.Int(x)
+}
+
+func definitionCDC(d *CDC) string {
+	s := "KEYS (" + identList(d.Keys) + ") SEQUENCE BY " + str(d.Sequence)
+	if d.DeleteWhen != nil {
+		s += " APPLY AS DELETE WHEN " + str(d.DeleteWhen)
+	}
+	if len(d.Columns) > 0 {
+		s += " COLUMNS " + identList(d.Columns)
+	}
+	if len(d.Except) > 0 {
+		s += " COLUMNS * EXCEPT (" + identList(d.Except) + ")"
+	}
+	return s
+}
+
+func trimPlan(err error) string {
+	if be, ok := err.(*BindError); ok {
+		return be.Msg
+	}
+	return err.Error()
+}

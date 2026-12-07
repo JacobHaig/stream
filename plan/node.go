@@ -1,0 +1,298 @@
+package plan
+
+import (
+	"context"
+
+	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/row"
+)
+
+// Batch is one epoch's delta of a dynamic stream: rows with weights, and
+// the schema they are read against. Sources return it, dynamic table deltas
+// are it, and sinks receive it.
+type Batch = dataflow.RowBatch
+
+// Source is a replayable source of dynamic rows. It is the dynamic
+// counterpart of stream.Source[T]; offsets are the same opaque bytes.
+type Source interface {
+	// Name is stable across runs; it keys the source's offsets.
+	Name() string
+	// Schema returns the schema known now (from a sample of the data, or a
+	// stored log). Compile binds names against it. The schema of later
+	// batches may only extend it (append columns, widen NULL columns).
+	Schema(ctx context.Context) (*row.Schema, error)
+	// Latest returns an offset covering the data available now after from
+	// (nil = the beginning); from when there is nothing new.
+	Latest(ctx context.Context, from []byte) ([]byte, error)
+	// Read returns exactly the changes in (from, to] and the schema they
+	// are read against. It must be deterministic.
+	Read(ctx context.Context, from, to []byte) (Batch, error)
+}
+
+// AppendOnlySource is an optional interface of a Source whose batches can
+// contain negative weights: it returns false. Sources that do not implement
+// it are treated as append-only.
+type AppendOnlySource interface {
+	AppendOnly() bool
+}
+
+// Sink receives a dynamic table's delta once per epoch. It may also
+// implement dataflow.Resetter (Reset(ctx) error) for full refreshes.
+type Sink interface {
+	Name() string
+	// Commit stores the delta for epoch atomically and idempotently.
+	Commit(ctx context.Context, epoch uint64, delta Batch) error
+}
+
+// Node is a logical plan node: a query over dynamic rows.
+type Node interface {
+	node()
+}
+
+// Scan reads a table of the same pipeline (Table) or an external source
+// (Source). Exactly one of them is set. Alias qualifies column references
+// (alias.col); it defaults to the table or source name.
+type Scan struct {
+	Table  string
+	Source Source
+	Alias  string
+}
+
+// Filter keeps the rows for which Cond is TRUE (WHERE, HAVING).
+type Filter struct {
+	Input Node
+	Cond  Expr
+}
+
+// Item is one output of a Project or one grouping key of an Aggregate.
+//
+// Either Expr is set (with an optional output Name; the default is the
+// column name for a column reference, else the expression text), or Star is
+// true: all input columns, optionally only those of table Table, without
+// the columns named in Except. A star is live: columns the input gains at
+// run time are appended to the output.
+type Item struct {
+	Expr   Expr
+	Name   string
+	Star   bool
+	Table  string
+	Except []string
+	// Replace (star only) holds named expression items. Each replaces the
+	// star's column of the same name in place; when the star has no such
+	// column it is appended after the star's columns. This is
+	// DataFrame.WithColumn: add or replace. Printed * REPLACE (e AS n).
+	Replace []Item
+	// Rename (star only) renames star columns in place. An unknown From is
+	// an error. Printed * RENAME (a AS b).
+	Rename []Rename
+}
+
+// Rename renames one column of a star.
+type Rename struct {
+	From, To string
+}
+
+// Project computes output columns (SELECT list).
+type Project struct {
+	Input Node
+	Items []Item
+	// Alias, when set, qualifies every output column (a subquery alias:
+	// FROM (SELECT ...) AS alias). Otherwise a plain column reference or a
+	// star keeps the qualifier of its input column.
+	Alias string
+}
+
+// AggFunc is an aggregate function.
+type AggFunc uint8
+
+// The aggregate functions.
+const (
+	AggCount   AggFunc = iota + 1 // count(*) when Args is empty, else count(x, ...)
+	AggSum                        // sum(x)
+	AggMin                        // min(x)
+	AggMax                        // max(x)
+	AggAvg                        // avg(x)
+	AggCountIf                    // count_if(cond)
+)
+
+var aggNames = [...]string{AggCount: "count", AggSum: "sum", AggMin: "min", AggMax: "max", AggAvg: "avg", AggCountIf: "count_if"}
+
+// String returns the SQL name.
+func (f AggFunc) String() string {
+	if int(f) < len(aggNames) && aggNames[f] != "" {
+		return aggNames[f]
+	}
+	return "agg?"
+}
+
+// ParseAggFunc returns the aggregate with the given SQL name (case
+// insensitive; "mean" is avg).
+func ParseAggFunc(name string) (AggFunc, bool) {
+	switch lower(name) {
+	case "count":
+		return AggCount, true
+	case "sum":
+		return AggSum, true
+	case "min":
+		return AggMin, true
+	case "max":
+		return AggMax, true
+	case "avg", "mean":
+		return AggAvg, true
+	case "count_if":
+		return AggCountIf, true
+	}
+	return 0, false
+}
+
+// Agg is one aggregate output column, such as count(DISTINCT x) AS n.
+type Agg struct {
+	Func     AggFunc
+	Args     []Expr
+	Distinct bool
+	Name     string // output name; default the call text
+}
+
+// Aggregate groups its input by Keys and computes Aggs per group. The
+// output columns are the keys, then the aggregates. Without keys there is
+// one group (it has a row only while the input is not empty). Use a Project
+// over it for expressions over aggregates, and a Filter for HAVING.
+type Aggregate struct {
+	Input Node
+	Keys  []Item // Expr items only
+	Aggs  []Agg
+}
+
+// JoinKind is the kind of a join.
+type JoinKind uint8
+
+// The join kinds.
+const (
+	InnerJoin JoinKind = iota + 1
+	LeftJoin
+	RightJoin
+	FullJoin
+	SemiJoin // LEFT SEMI: left rows with a match
+	AntiJoin // LEFT ANTI: left rows without a match
+)
+
+var joinNames = [...]string{InnerJoin: "INNER", LeftJoin: "LEFT", RightJoin: "RIGHT", FullJoin: "FULL", SemiJoin: "LEFT SEMI", AntiJoin: "LEFT ANTI"}
+
+// String returns the SQL keyword(s).
+func (k JoinKind) String() string {
+	if int(k) < len(joinNames) && joinNames[k] != "" {
+		return joinNames[k]
+	}
+	return "join?"
+}
+
+// Join joins Left and Right ON a condition. The equality conjuncts of On
+// that compare a left expression with a right expression become the join
+// keys; the rest is a residual predicate. At least one equality is needed.
+// The output columns are the left columns then the right ones (only the
+// left ones for SemiJoin and AntiJoin).
+//
+// Lookup makes an inner join stream-static: each new left row is joined
+// with the right side as it is in that epoch, and later right changes never
+// retract output, so the result is append-only when the left side is.
+type Join struct {
+	Left, Right Node
+	Kind        JoinKind
+	On          Expr
+	Lookup      bool
+}
+
+// Union is UNION ALL. Inputs must have the same number of columns, with
+// compatible kinds; names come from the first input.
+type Union struct {
+	Inputs []Node
+}
+
+// Distinct removes duplicate rows (SELECT DISTINCT).
+type Distinct struct {
+	Input Node
+}
+
+func (Scan) node()      {}
+func (Filter) node()    {}
+func (Project) node()   {}
+func (Aggregate) node() {}
+func (Join) node()      {}
+func (Union) node()     {}
+func (Distinct) node()  {}
+
+// TableKind is how a table is maintained.
+type TableKind = dataflow.TableKind
+
+// The table kinds.
+const (
+	StreamingTable   = dataflow.StreamingTable
+	MaterializedView = dataflow.MaterializedView
+	AutoCDC          = dataflow.AutoCDC        // SCD type 1
+	AutoCDCHistory   = dataflow.AutoCDCHistory // SCD type 2
+)
+
+// Policy is what a table does with a row that fails an expectation.
+type Policy = dataflow.Policy
+
+// The expectation policies.
+const (
+	Warn = dataflow.Warn
+	Drop = dataflow.Drop
+	Fail = dataflow.Fail
+)
+
+// Expectation is a named rule for the rows entering a table (for AUTO CDC
+// tables: the change events).
+type Expectation struct {
+	Name   string
+	Cond   Expr
+	Policy Policy
+}
+
+// CDC describes an AUTO CDC flow: Table.Query is the stream of change
+// events.
+type CDC struct {
+	// Keys are the key columns (KEYS (...)). Required.
+	Keys []string
+	// Sequence orders events per key (SEQUENCE BY). Required; it must be an
+	// int, timestamp or date expression. Events with a NULL sequence are
+	// ignored.
+	Sequence Expr
+	// DeleteWhen marks delete events (APPLY AS DELETE WHEN). Optional.
+	DeleteWhen Expr
+	// Columns, when set, are the event columns stored (COLUMNS a, b).
+	Columns []string
+	// Except are event columns not stored (COLUMNS * EXCEPT (...)). Without
+	// Columns, the stored columns follow new event columns (live star).
+	Except []string
+}
+
+// SCD2 tables add these columns after the stored event columns.
+const (
+	StartAtColumn = "__START_AT" // sequence of the event that created the version
+	EndAtColumn   = "__END_AT"   // sequence of the next event; NULL while current
+)
+
+// Table is one table definition.
+type Table struct {
+	Name         string
+	Kind         TableKind
+	Query        Node
+	Expectations []Expectation
+	CDC          *CDC   // AutoCDC and AutoCDCHistory only
+	Location     string // overrides Pipeline.Storage joined with Name
+	Sinks        []Sink // extra targets (ExportTo)
+	Comment      string
+	Properties   map[string]string
+}
+
+// Pipeline is a set of table definitions. Tables may read each other by
+// name (Scan.Table), in any order of definition, as long as there is no
+// cycle.
+type Pipeline struct {
+	Name        string
+	Storage     string // default table location; a table is at Storage/Name
+	Parallelism int    // nodes run at once; 0 means GOMAXPROCS
+	Tables      []*Table
+}

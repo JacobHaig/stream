@@ -1,0 +1,578 @@
+package plan
+
+import (
+	"fmt"
+	"math/rand/v2"
+	"slices"
+	"testing"
+
+	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/zset"
+)
+
+// The reference evaluator computes a query from scratch over the integrated
+// inputs, with the textbook definition of each operator. It shares only
+// expression evaluation (bindExpr) with the compiler; expressions have
+// their own tests.
+
+type bag map[row.Row]int64
+
+type refRel struct {
+	r    rel
+	rows bag
+}
+
+type refEnv struct {
+	sources map[string]*memSource
+	data    map[string]bag // integrated source contents
+	tables  map[string]refRel
+}
+
+func must[T any](x T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return x
+}
+
+func (env *refEnv) eval(n Node) refRel {
+	switch n := deref(n).(type) {
+	case Scan:
+		if n.Source != nil {
+			name := n.Source.Name()
+			return refRel{r: relOf(env.sources[name].schema, cmp(n.Alias, name)), rows: env.data[name]}
+		}
+		t := env.tables[n.Table]
+		r := rel{cols: slices.Clone(t.r.cols)}
+		for i := range r.cols {
+			r.cols[i].table = cmp(n.Alias, n.Table)
+		}
+		return refRel{r: r, rows: t.rows}
+	case Filter:
+		in := env.eval(n.Input)
+		b := must(bindExpr(n.Cond, in.r))
+		out := bag{}
+		for x, w := range in.rows {
+			if isTrue(b.eval(x)) {
+				out[x] += w
+			}
+		}
+		return refRel{r: in.r, rows: out}
+	case Project:
+		in := env.eval(n.Input)
+		var cols []relCol
+		var evals []func(row.Row) row.Value
+		for _, it := range n.Items {
+			if it.Star {
+				first := len(cols)
+				for _, p := range must(expandStar(it, in.r)) {
+					cols = append(cols, in.r.cols[p])
+					evals = append(evals, func(x row.Row) row.Value { return x.Get(p) })
+				}
+				for _, rn := range it.Rename {
+					for j := first; j < len(cols); j++ {
+						if cols[j].name == rn.From {
+							cols[j].name = rn.To
+						}
+					}
+				}
+			replace:
+				for _, rp := range it.Replace {
+					b := must(bindExpr(rp.Expr, in.r))
+					c := relCol{name: rp.Name, kind: b.kind}
+					if b.col >= 0 {
+						c.table = in.r.cols[b.col].table
+					}
+					for j := first; j < len(cols); j++ {
+						if cols[j].name == rp.Name {
+							cols[j], evals[j] = c, b.eval
+							continue replace
+						}
+					}
+					cols = append(cols, c)
+					evals = append(evals, b.eval)
+				}
+				continue
+			}
+			b := must(bindExpr(it.Expr, in.r))
+			c := relCol{name: outName(it), kind: b.kind}
+			if b.col >= 0 && !b.konst {
+				c.table = in.r.cols[b.col].table
+			}
+			cols = append(cols, c)
+			evals = append(evals, b.eval)
+		}
+		if n.Alias != "" {
+			for i := range cols {
+				cols[i].table = n.Alias
+			}
+		}
+		out := bag{}
+		for x, w := range in.rows {
+			vals := make([]row.Value, len(evals))
+			for i, f := range evals {
+				vals[i] = f(x)
+			}
+			out[row.Make(vals...)] += w
+		}
+		return refRel{r: rel{cols: cols}, rows: clean(out)}
+	case Aggregate:
+		return env.aggregate(n)
+	case Join:
+		return env.join(n)
+	case Union:
+		var r rel
+		var inputs []refRel
+		for i, x := range n.Inputs {
+			in := env.eval(x)
+			inputs = append(inputs, in)
+			if i == 0 {
+				r = rel{cols: slices.Clone(in.r.cols)}
+				for j := range r.cols {
+					r.cols[j].table = ""
+				}
+			}
+			for j, c := range in.r.cols {
+				r.cols[j].kind, _ = commonKind(r.cols[j].kind, c.kind)
+			}
+		}
+		out := bag{}
+		for _, in := range inputs {
+			for x, w := range in.rows {
+				vals := make([]row.Value, len(r.cols))
+				for j, c := range r.cols {
+					vals[j] = castValue(x.Get(j), c.kind)
+				}
+				out[row.Make(vals...)] += w
+			}
+		}
+		return refRel{r: r, rows: clean(out)}
+	case Distinct:
+		in := env.eval(n.Input)
+		out := bag{}
+		for x, w := range in.rows {
+			if w > 0 {
+				out[x] = 1
+			}
+		}
+		return refRel{r: in.r, rows: out}
+	}
+	panic(fmt.Sprintf("ref: %T", n))
+}
+
+func clean(b bag) bag {
+	for x, w := range b {
+		if w == 0 {
+			delete(b, x)
+		}
+	}
+	return b
+}
+
+func (env *refEnv) aggregate(n Aggregate) refRel {
+	in := env.eval(n.Input)
+	var cols []relCol
+	var keys []func(row.Row) row.Value
+	for _, it := range n.Keys {
+		b := must(bindExpr(it.Expr, in.r))
+		c := relCol{name: outName(it), kind: b.kind}
+		if b.col >= 0 {
+			c.table = in.r.cols[b.col].table
+		}
+		cols = append(cols, c)
+		keys = append(keys, b.eval)
+	}
+	type grp struct {
+		key  row.Row
+		rows []zset.Change[row.Row]
+	}
+	groups := map[row.Row]*grp{}
+	for x, w := range in.rows {
+		vals := make([]row.Value, len(keys))
+		for i, f := range keys {
+			vals[i] = f(x)
+		}
+		k := row.Make(vals...)
+		if groups[k] == nil {
+			groups[k] = &grp{key: k}
+		}
+		groups[k].rows = append(groups[k].rows, zset.Change[row.Row]{Row: x, Weight: w})
+	}
+	var specs []aggSpec
+	for _, a := range n.Aggs {
+		sp := must(bindAgg(a, in.r))
+		specs = append(specs, sp)
+		name := a.Name
+		if name == "" {
+			name = a.call()
+		}
+		cols = append(cols, relCol{name: name, kind: sp.kind})
+	}
+	out := bag{}
+	for _, g := range groups {
+		var total int64
+		for _, c := range g.rows {
+			total += c.Weight
+		}
+		if total <= 0 {
+			continue
+		}
+		vals := make([]row.Value, len(specs))
+		for i, sp := range specs {
+			vals[i] = refAgg(sp, g.rows)
+		}
+		out[row.Concat(g.key, len(keys), row.Make(vals...))]++
+	}
+	return refRel{r: rel{cols: cols}, rows: out}
+}
+
+// refAgg computes one aggregate of a group from scratch.
+func refAgg(sp aggSpec, rows []zset.Change[row.Row]) row.Value {
+	argRow := func(x row.Row) (row.Row, bool) {
+		vals := make([]row.Value, len(sp.args))
+		for i, f := range sp.args {
+			vals[i] = f(x)
+			if vals[i].IsNull() {
+				return row.Row{}, false
+			}
+		}
+		return row.Make(vals...), true
+	}
+	switch sp.fn {
+	case AggCount:
+		var n int64
+		seen := map[row.Row]int64{}
+		for _, c := range rows {
+			if len(sp.args) == 0 {
+				n += c.Weight
+				continue
+			}
+			a, ok := argRow(c.Row)
+			if !ok {
+				continue
+			}
+			if sp.distinct {
+				seen[a] += c.Weight
+			} else {
+				n += c.Weight
+			}
+		}
+		if sp.distinct {
+			for _, w := range seen {
+				if w > 0 {
+					n++
+				}
+			}
+		}
+		return row.Int(n)
+	case AggCountIf:
+		var n int64
+		for _, c := range rows {
+			if isTrue(sp.args[0](c.Row)) {
+				n += c.Weight
+			}
+		}
+		return row.Int(n)
+	case AggMin, AggMax:
+		var best row.Value
+		for _, c := range rows {
+			v := sp.args[0](c.Row)
+			if v.IsNull() || c.Weight <= 0 {
+				continue
+			}
+			if best.IsNull() || (sp.fn == AggMin && row.Compare(v, best) < 0) || (sp.fn == AggMax && row.Compare(v, best) > 0) {
+				best = v
+			}
+		}
+		return best
+	}
+	// sum, avg
+	vals := map[row.Value]int64{}
+	for _, c := range rows {
+		v := sp.args[0](c.Row)
+		if v.IsNull() {
+			continue
+		}
+		vals[v] += c.Weight
+	}
+	var n, si int64
+	var sf float64
+	isFloat := sp.kind == row.KindFloat
+	for v, w := range vals {
+		if sp.distinct {
+			if w <= 0 {
+				continue
+			}
+			w = 1
+		}
+		n += w
+		if v.Kind() == row.KindInt {
+			si += w * v.Int()
+		} else {
+			sf += float64(w) * v.Float()
+			isFloat = true
+		}
+	}
+	if n <= 0 {
+		return row.Null()
+	}
+	if sp.fn == AggAvg {
+		return row.Float((float64(si) + sf) / float64(n))
+	}
+	if !isFloat {
+		return row.Int(si)
+	}
+	return row.Float(float64(si) + sf)
+}
+
+func (env *refEnv) join(j Join) refRel {
+	l, r := env.eval(j.Left), env.eval(j.Right)
+	lw := l.r.width()
+	comb := rel{cols: append(slices.Clone(l.r.cols), r.r.cols...)}
+	on := func(row.Row) bool { return true }
+	if j.On != nil {
+		on = must(bindExpr(j.On, comb)).pred()
+	}
+	pair := func(a, b row.Row) row.Row { return row.Concat(a, lw, b) }
+	out := bag{}
+	rMatched := map[row.Row]bool{}
+	for a, wa := range l.rows {
+		matched := false
+		for b, wb := range r.rows {
+			if !on(pair(a, b)) {
+				continue
+			}
+			matched = true
+			rMatched[b] = true
+			if j.Kind != SemiJoin && j.Kind != AntiJoin {
+				out[pair(a, b)] += wa * wb
+			}
+		}
+		switch {
+		case j.Kind == SemiJoin && matched, j.Kind == AntiJoin && !matched:
+			out[a] += wa
+		case !matched && (j.Kind == LeftJoin || j.Kind == FullJoin):
+			out[a] += wa
+		}
+	}
+	if j.Kind == RightJoin || j.Kind == FullJoin {
+		for b, wb := range r.rows {
+			if !rMatched[b] {
+				out[row.Concat(row.Row{}, lw, b)] += wb
+			}
+		}
+	}
+	if j.Kind == SemiJoin || j.Kind == AntiJoin {
+		return refRel{r: l.r, rows: clean(out)}
+	}
+	return refRel{r: comb, rows: clean(out)}
+}
+
+// Random data.
+
+var testA = &memSource{name: "a", schema: schema("k int, v int, f double, s string"), retracting: true}
+var testB = &memSource{name: "b", schema: schema("k int, w int, s string"), retracting: true}
+
+func pick[T any](rng *rand.Rand, xs ...T) T { return xs[rng.IntN(len(xs))] }
+
+func randValue(rng *rand.Rand, k row.Kind) row.Value {
+	if rng.IntN(6) == 0 {
+		return row.Null()
+	}
+	switch k {
+	case row.KindInt:
+		return row.Int(int64(rng.IntN(8) - 2))
+	case row.KindFloat:
+		return row.Float(float64(rng.IntN(12)-4) / 2)
+	case row.KindString:
+		return row.String(pick(rng, "a", "b", "c", "B", "ab"))
+	}
+	panic(k)
+}
+
+func randRow(rng *rand.Rand, s *row.Schema) row.Row {
+	vals := make([]row.Value, s.Len())
+	for i := range vals {
+		vals[i] = randValue(rng, s.Column(i).Kind)
+	}
+	// Small key domain, so joins and groups hit.
+	if rng.IntN(5) > 0 {
+		vals[0] = row.Int(int64(rng.IntN(4)))
+	}
+	return row.Make(vals...)
+}
+
+// randBatch returns a batch of inserts and retractions of rows that are in
+// cur, and applies it to cur.
+func randBatch(rng *rand.Rand, s *row.Schema, cur bag) Batch {
+	b := Batch{Schema: s}
+	for range rng.IntN(7) {
+		x := randRow(rng, s)
+		w := int64(1 + rng.IntN(2)/1*boolInt(rng.IntN(5) == 0))
+		b.Rows = append(b.Rows, zset.Change[row.Row]{Row: x, Weight: w})
+		cur[x] += w
+	}
+	var present []row.Row
+	for x := range cur {
+		present = append(present, x)
+	}
+	slices.SortFunc(present, func(a, b row.Row) int { return cmpStr(a.Encoding(), b.Encoding()) })
+	for range rng.IntN(4) {
+		if len(present) == 0 {
+			break
+		}
+		x := present[rng.IntN(len(present))]
+		if cur[x] <= 0 {
+			continue
+		}
+		b.Rows = append(b.Rows, zset.Change[row.Row]{Row: x, Weight: -1})
+		cur[x]--
+		if cur[x] == 0 {
+			delete(cur, x)
+		}
+	}
+	return b
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func cmpStr(a, b string) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	}
+	return 0
+}
+
+// refQueries are the queries checked against the reference. Every operator
+// kind appears, over sources that retract.
+func refQueries() map[string]Node {
+	a := Scan{Source: testA}
+	b := Scan{Source: testB}
+	aa := Scan{Source: testA, Alias: "x"}
+	bb := Scan{Source: testB, Alias: "y"}
+	on := Eq(C("x.k"), C("y.k"))
+	onResid := And(on, Lt(C("x.v"), C("y.w")))
+	q := map[string]Node{
+		"filter":         Filter{Input: a, Cond: And(Gt(C("v"), V(1)), Ne(C("s"), V("b")))},
+		"filter_or_null": Filter{Input: a, Cond: Or(IsNull(C("v")), Between{X: C("f"), Lo: V(-1), Hi: V(1)})},
+		"project": Project{Input: a, Items: []Item{
+			{Expr: C("k")},
+			{Expr: Add(Mul(C("v"), V(2)), V(1)), Name: "x"},
+			{Expr: Fn("upper", C("s")), Name: "u"},
+			{Expr: Case{Whens: []When{{Cond: Gt(C("v"), V(2)), Then: V("hi")}}, Else: V("lo")}, Name: "c"},
+			{Expr: Div(C("f"), C("v")), Name: "d"},
+			{Expr: Fn("coalesce", C("s"), V("?")), Name: "s2"},
+		}},
+		"star_replace": Project{Input: a, Items: []Item{{Star: true,
+			Replace: []Item{{Expr: Fn("upper", C("s")), Name: "s"}, {Expr: Mul(C("v"), C("k")), Name: "vk"}},
+			Rename:  []Rename{{From: "f", To: "ff"}}}}},
+		"project_star_except": Project{Input: a, Items: []Item{{Star: true, Except: []string{"f"}}, {Expr: Like{X: C("s"), Pattern: V("a%")}, Name: "l"}}},
+		"group": Aggregate{Input: a, Keys: []Item{{Expr: C("k")}}, Aggs: []Agg{
+			{Func: AggCount},
+			{Func: AggCount, Args: []Expr{C("v")}},
+			{Func: AggCount, Args: []Expr{C("s")}, Distinct: true},
+			{Func: AggSum, Args: []Expr{C("v")}},
+			{Func: AggSum, Args: []Expr{C("f")}},
+			{Func: AggSum, Args: []Expr{C("v")}, Distinct: true},
+			{Func: AggAvg, Args: []Expr{C("v")}},
+			{Func: AggMin, Args: []Expr{C("s")}},
+			{Func: AggMax, Args: []Expr{C("f")}},
+			{Func: AggCountIf, Args: []Expr{Gt(C("v"), V(2))}},
+		}},
+		"group_expr": Aggregate{Input: a, Keys: []Item{{Expr: Fn("lower", C("s")), Name: "ls"}, {Expr: IsNull(C("v")), Name: "nv"}},
+			Aggs: []Agg{{Func: AggSum, Args: []Expr{Add(C("v"), C("f"))}}, {Func: AggCount, Args: []Expr{C("k"), C("v")}, Distinct: true}}},
+		"global":      Aggregate{Input: a, Aggs: []Agg{{Func: AggCount}, {Func: AggMax, Args: []Expr{C("v")}}}},
+		"inner":       Join{Left: aa, Right: bb, Kind: InnerJoin, On: on},
+		"left":        Join{Left: aa, Right: bb, Kind: LeftJoin, On: on},
+		"right":       Join{Left: aa, Right: bb, Kind: RightJoin, On: on},
+		"full":        Join{Left: aa, Right: bb, Kind: FullJoin, On: on},
+		"semi":        Join{Left: aa, Right: bb, Kind: SemiJoin, On: on},
+		"anti":        Join{Left: aa, Right: bb, Kind: AntiJoin, On: on},
+		"inner_resid": Join{Left: aa, Right: bb, Kind: InnerJoin, On: onResid},
+		"left_resid":  Join{Left: aa, Right: bb, Kind: LeftJoin, On: onResid},
+		"right_resid": Join{Left: aa, Right: bb, Kind: RightJoin, On: onResid},
+		"full_resid":  Join{Left: aa, Right: bb, Kind: FullJoin, On: onResid},
+		"semi_resid":  Join{Left: aa, Right: bb, Kind: SemiJoin, On: onResid},
+		"anti_resid":  Join{Left: aa, Right: bb, Kind: AntiJoin, On: onResid},
+		"left_on_sides": Join{Left: aa, Right: bb, Kind: LeftJoin,
+			On: And(on, Gt(C("y.w"), V(0)), Ne(C("x.s"), V("a")))},
+		"full_float_key": Join{Left: aa, Right: bb, Kind: FullJoin, On: Eq(C("x.f"), C("y.w"))},
+		"cross_resid":    Join{Left: aa, Right: bb, Kind: LeftJoin, On: Lt(C("x.v"), C("y.w"))},
+		"two_keys":       Join{Left: aa, Right: bb, Kind: InnerJoin, On: And(on, Eq(C("y.s"), C("x.s")))},
+		// Filter pushdown and projection narrowing.
+		"where_join": Filter{Input: Join{Left: aa, Right: bb, Kind: LeftJoin, On: on},
+			Cond: And(Gt(C("x.v"), V(0)), IsNull(C("y.w")), Ne(C("x.s"), C("y.s")))},
+		"where_left_null": Filter{Input: Join{Left: aa, Right: bb, Kind: LeftJoin, On: on}, Cond: IsNull(C("y.w"))},
+		"where_semi":      Filter{Input: Join{Left: aa, Right: bb, Kind: AntiJoin, On: on}, Cond: Gt(C("v"), V(0))},
+		"where_full":      Filter{Input: Join{Left: aa, Right: bb, Kind: FullJoin, On: on}, Cond: Gt(C("x.v"), V(0))},
+		"where_right":     Filter{Input: Join{Left: aa, Right: bb, Kind: RightJoin, On: on}, Cond: And(Gt(C("y.w"), V(0)), Gt(C("x.v"), V(0)))},
+		"narrow": Project{Input: Join{Left: aa, Right: bb, Kind: InnerJoin, On: on},
+			Items: []Item{{Expr: C("x.v")}, {Expr: C("y.w")}}},
+		"agg_join": Aggregate{Input: Join{Left: aa, Right: bb, Kind: FullJoin, On: on},
+			Keys: []Item{{Expr: C("y.s")}}, Aggs: []Agg{{Func: AggSum, Args: []Expr{C("x.v")}}, {Func: AggCount}}},
+		"lookup_free_three": Join{Left: Join{Left: aa, Right: bb, Kind: InnerJoin, On: on},
+			Right: Scan{Source: testB, Alias: "z"}, Kind: LeftJoin, On: Eq(C("z.w"), C("x.v"))},
+		"union": Union{Inputs: []Node{
+			Project{Input: a, Items: []Item{{Expr: C("k")}, {Expr: C("s")}}},
+			Project{Input: b, Items: []Item{{Expr: C("k")}, {Expr: C("s")}}},
+		}},
+		"union_widen": Union{Inputs: []Node{
+			Project{Input: a, Items: []Item{{Expr: C("f")}}},
+			Project{Input: b, Items: []Item{{Expr: C("w")}}},
+		}},
+		"distinct": Distinct{Input: Project{Input: a, Items: []Item{{Expr: C("k")}, {Expr: C("s")}}}},
+		"having": Filter{Input: Aggregate{Input: b, Keys: []Item{{Expr: C("s")}}, Aggs: []Agg{{Func: AggCount, Name: "n"}}},
+			Cond: Gt(C("n"), V(1))},
+	}
+	return q
+}
+
+func TestOperatorsMatchReference(t *testing.T) {
+	queries := refQueries()
+	var names []string
+	for n := range queries {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	var tables []*Table
+	for _, n := range names {
+		tables = append(tables, mv(n, queries[n]))
+	}
+	// A view over a view, through a table scan.
+	tables = append(tables, mv("of_view", Filter{Input: Scan{Table: "group", Alias: "g"}, Cond: Gt(C("g.count(*)"), V(1))}))
+	queries["of_view"] = Filter{Input: Scan{Table: "group", Alias: "g"}, Cond: Gt(C("g.count(*)"), V(1))}
+	names = append(names, "of_view")
+
+	for seed := range uint64(20) {
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			rng := rand.New(rand.NewPCG(seed, 7))
+			prog := compileT(t, &Pipeline{Name: "ref", Parallelism: 1 + int(seed%3), Tables: tables})
+			r := newRunner(t, prog)
+			env := &refEnv{sources: map[string]*memSource{"a": testA, "b": testB},
+				data: map[string]bag{"a": {}, "b": {}}}
+			for step := range 12 {
+				in := map[string]Batch{"a": randBatch(rng, testA.schema, env.data["a"])}
+				if rng.IntN(3) > 0 {
+					in["b"] = randBatch(rng, testB.schema, env.data["b"])
+				}
+				r.mustStep(in)
+				env.tables = map[string]refRel{}
+				for _, n := range names {
+					want := env.eval(queries[n])
+					env.tables[n] = want
+					if got, w := r.rows(n), bagText(want.rows); !slices.Equal(got, w) {
+						t.Fatalf("step %d: table %s:\n got %v\nwant %v", step, n, got, w)
+					}
+				}
+			}
+		})
+	}
+}

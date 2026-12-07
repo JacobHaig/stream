@@ -1,0 +1,253 @@
+package plan
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/row"
+)
+
+// outName returns the default output name of an expression item.
+func outName(it Item) string {
+	if it.Name != "" {
+		return it.Name
+	}
+	switch c := it.Expr.(type) {
+	case Col:
+		return c.Name
+	case *Col:
+		return c.Name
+	}
+	return str(it.Expr)
+}
+
+// expandStar returns the input positions a star item selects.
+func expandStar(it Item, r rel) ([]int, error) {
+	if it.Table != "" {
+		found := false
+		var tables []string
+		for _, c := range r.cols {
+			if c.table == it.Table {
+				found = true
+				break
+			}
+			if c.table != "" && !contains(tables, c.table) {
+				tables = append(tables, c.table)
+			}
+		}
+		if !found {
+			msg := "table " + quoteIdent(it.Table) + " is not in the input of " + it.String()
+			if s := closest(it.Table, tables); s != "" {
+				msg += "; did you mean " + quoteIdent(s) + "?"
+			}
+			return nil, bindErr("%s", msg)
+		}
+	}
+	except := map[string]bool{}
+	for _, name := range it.Except {
+		if _, err := r.lookup(Col{Table: it.Table, Name: name}); err != nil {
+			return nil, bindErr("%s: %v", it.String(), strings.TrimPrefix(err.Error(), "plan: "))
+		}
+		except[name] = true
+	}
+	var pos []int
+	for i, c := range r.cols {
+		if (it.Table == "" || c.table == it.Table) && !except[c.name] {
+			pos = append(pos, i)
+		}
+	}
+	return pos, nil
+}
+
+func contains(ss []string, s string) bool {
+	for _, x := range ss {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// projectOp computes the SELECT list of p over in.
+func projectOp(p Project, in *op) (*op, error) {
+	var (
+		cols   []relCol
+		exprs  []bexpr
+		reads  []int // input positions read
+		star   bool
+		simple = true // every output is an input column
+	)
+	for _, it := range p.Items {
+		if it.Star {
+			star = true
+			if err := starItems(it, in.rel, &cols, &exprs, &reads, &simple); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if len(it.Replace) > 0 || len(it.Rename) > 0 {
+			return nil, bindErr("%s: REPLACE and RENAME need a star item", it)
+		}
+		if it.Expr == nil {
+			return nil, bindErr("SELECT item %d has no expression", len(cols)+1)
+		}
+		b, err := bindExpr(it.Expr, in.rel)
+		if err != nil {
+			return nil, err
+		}
+		c := relCol{name: outName(it), kind: b.kind}
+		if b.col >= 0 && !b.konst {
+			c.table = in.rel.cols[b.col].table
+		} else {
+			simple = false
+		}
+		cols = append(cols, c)
+		exprs = append(exprs, b)
+		reads = append(reads, exprCols(it.Expr, in.rel)...)
+	}
+	if len(cols) == 0 {
+		return nil, bindErr("SELECT list is empty")
+	}
+	if p.Alias != "" {
+		for i := range cols {
+			cols[i].table = p.Alias
+		}
+	}
+	live := star && in.rel.live
+	wIn, wOut := in.rel.width(), len(cols)
+
+	// SELECT * over the whole input: no node, the rows do not change.
+	if simple && wOut == wIn && live == in.rel.live {
+		identity := true
+		for i, e := range exprs {
+			if e.col != i || cols[i].name != in.rel.cols[i].name {
+				identity = false
+				break
+			}
+		}
+		if identity {
+			o := *in
+			o.rel.cols = cols
+			return &o, nil
+		}
+	}
+
+	o := &op{rel: rel{cols: cols, live: live, retracts: in.rel.retracts}, inputs: []*op{in}}
+	o.schema = o.rel.schema()
+	items := make([]string, len(p.Items))
+	for i, it := range p.Items {
+		items[i] = it.String()
+	}
+	detail := strings.Join(items, ", ")
+	o.explain = newExplain("project", detail, o.schema, in)
+	o.needIn = func([]bool) [][]bool {
+		if star {
+			return [][]bool{nil}
+		}
+		return [][]bool{needOf(wIn, reads)}
+	}
+	schema := fixed(o.schema)
+	if live {
+		schema = liveSchema(o.schema, cols, wIn)
+	}
+	pos := make([]int, len(exprs))
+	for i, e := range exprs {
+		pos[i] = e.col
+	}
+	evals := make([]func(row.Row) row.Value, len(exprs))
+	for i, e := range exprs {
+		evals[i] = e.eval
+	}
+	o.add = func(g *gctx, ids []dataflow.NodeID) dataflow.NodeID {
+		var f func(row.Row) row.Row
+		if simple {
+			f = func(r row.Row) row.Row { return row.Project(r, pos) }
+		} else {
+			var b row.Builder
+			f = func(r row.Row) row.Row {
+				for i, ev := range evals {
+					b.Set(i, ev(r))
+				}
+				return b.Row()
+			}
+		}
+		if live {
+			inner := f
+			f = func(r row.Row) row.Row {
+				out := inner(r)
+				if n := r.Len(); n > wIn {
+					out = row.Concat(out, wOut, row.Project(r, span(wIn, n)))
+				}
+				return out
+			}
+		}
+		m := dataflow.NewMap(ids[0], f)
+		return g.node(o.explain, rowNode(m, o.inputs, schema, detail))
+	}
+	return o, nil
+}
+
+// starItems appends the outputs of a star item: the selected input columns,
+// renamed and replaced as the item says.
+func starItems(it Item, in rel, cols *[]relCol, exprs *[]bexpr, reads *[]int, simple *bool) error {
+	pos, err := expandStar(it, in)
+	if err != nil {
+		return err
+	}
+	first := len(*cols)
+	for _, i := range pos {
+		*cols = append(*cols, in.cols[i])
+		*exprs = append(*exprs, bexpr{kind: in.cols[i].kind, col: i, eval: func(r row.Row) row.Value { return r.Get(i) }})
+		*reads = append(*reads, i)
+	}
+	find := func(name string) int {
+		for j := first; j < len(*cols); j++ {
+			if (*cols)[j].name == name {
+				return j
+			}
+		}
+		return -1
+	}
+	for _, rn := range it.Rename {
+		j := find(rn.From)
+		if j < 0 {
+			var names []string
+			for _, c := range (*cols)[first:] {
+				names = append(names, c.name)
+			}
+			msg := fmt.Sprintf("%s: column %s is not in the star", it, quoteIdent(rn.From))
+			if s := closest(rn.From, names); s != "" {
+				msg += "; did you mean " + quoteIdent(s) + "?"
+			}
+			return bindErr("%s", msg)
+		}
+		if rn.To == "" {
+			return bindErr("%s: RENAME of %s has no new name", it, quoteIdent(rn.From))
+		}
+		(*cols)[j].name = rn.To
+	}
+	for _, r := range it.Replace {
+		if r.Name == "" || r.Expr == nil || r.Star {
+			return bindErr("%s: every REPLACE item needs an expression and a name", it)
+		}
+		b, err := bindExpr(r.Expr, in)
+		if err != nil {
+			return err
+		}
+		c := relCol{name: r.Name, kind: b.kind}
+		if b.col >= 0 && !b.konst {
+			c.table = in.cols[b.col].table
+		} else {
+			*simple = false
+		}
+		*reads = append(*reads, exprCols(r.Expr, in)...)
+		if j := find(r.Name); j >= 0 {
+			(*cols)[j], (*exprs)[j] = c, b
+		} else {
+			*cols = append(*cols, c)
+			*exprs = append(*exprs, b)
+		}
+	}
+	return nil
+}

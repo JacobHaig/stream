@@ -1,0 +1,895 @@
+package plan
+
+import (
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/uhstray-io/stream/row"
+)
+
+// relCol is one column of a relation: a node's output as the binder sees
+// it. Names may repeat (a join of two tables with an id column each); a
+// qualifier tells them apart.
+type relCol struct {
+	table string
+	name  string
+	kind  row.Kind
+}
+
+// rel is the bound output of a node.
+type rel struct {
+	cols []relCol
+	// live means the node passes through columns that its input gains at
+	// run time, appended after cols.
+	live bool
+	// retracts says why the output can contain negative weights ("" means
+	// append-only).
+	retracts string
+}
+
+func (r rel) width() int { return len(r.cols) }
+
+// schema returns the relation as a row schema. Repeated names get a
+// numeric suffix (id, id_2), because schema names are unique.
+func (r rel) schema() *row.Schema {
+	return schemaOf(r.cols, nil)
+}
+
+// schemaOf builds a schema from relation columns followed by extra columns.
+func schemaOf(cols []relCol, extra []row.Column) *row.Schema {
+	out := make([]row.Column, 0, len(cols)+len(extra))
+	used := make(map[string]bool, len(cols)+len(extra))
+	add := func(name string, k row.Kind) {
+		n := name
+		for i := 2; used[n]; i++ {
+			n = fmt.Sprintf("%s_%d", name, i)
+		}
+		used[n] = true
+		out = append(out, row.Column{ID: len(out) + 1, Name: n, Kind: k, Nullable: true})
+	}
+	for _, c := range cols {
+		add(c.name, c.kind)
+	}
+	for _, c := range extra {
+		add(c.Name, c.Kind)
+	}
+	return row.MustSchema(out...)
+}
+
+// relOf returns the relation of a schema, with every column qualified by
+// table.
+func relOf(s *row.Schema, table string) rel {
+	r := rel{cols: make([]relCol, s.Len())}
+	for i := range s.Len() {
+		c := s.Column(i)
+		r.cols[i] = relCol{table: table, name: c.Name, kind: c.Kind}
+	}
+	return r
+}
+
+// BindError is a name or type error found while binding. Its message names
+// the expression and, for an unknown column, the closest name.
+type BindError struct {
+	Table string // the table being compiled, when known
+	Msg   string
+}
+
+func (e *BindError) Error() string {
+	if e.Table != "" {
+		return "plan: table " + e.Table + ": " + e.Msg
+	}
+	return "plan: " + e.Msg
+}
+
+func bindErr(format string, args ...any) error { return &BindError{Msg: fmt.Sprintf(format, args...)} }
+
+// lookup resolves a column reference to a position.
+func (r rel) lookup(c Col) (int, error) {
+	var found []int
+	for i, rc := range r.cols {
+		if rc.name == c.Name && (c.Table == "" || c.Table == rc.table) {
+			found = append(found, i)
+		}
+	}
+	switch len(found) {
+	case 1:
+		return found[0], nil
+	case 0:
+		return -1, r.notFound(c)
+	}
+	var tables []string
+	for _, i := range found {
+		tables = append(tables, r.cols[i].table)
+	}
+	return -1, bindErr("column %s is ambiguous: it is in %s; qualify it, such as %s.%s",
+		c, strings.Join(tables, " and "), quoteIdent(tables[0]), quoteIdent(c.Name))
+}
+
+func (r rel) notFound(c Col) error {
+	var names []string
+	seen := map[string]bool{}
+	for _, rc := range r.cols {
+		n := rc.name
+		if c.Table != "" && rc.table != "" {
+			n = rc.table + "." + rc.name
+		}
+		if !seen[n] {
+			seen[n] = true
+			names = append(names, n)
+		}
+	}
+	want := c.Name
+	if c.Table != "" {
+		want = c.Table + "." + c.Name
+	}
+	msg := fmt.Sprintf("column %s does not exist", c)
+	if s := closest(want, names); s != "" {
+		msg += fmt.Sprintf("; did you mean %s?", s)
+	}
+	if len(names) == 0 {
+		return bindErr("%s; the input has no columns yet", msg)
+	}
+	if len(names) > 12 {
+		names = append(names[:12:12], "...")
+	}
+	return bindErr("%s (columns: %s)", msg, strings.Join(names, ", "))
+}
+
+// closest returns the candidate nearest to name by edit distance (ignoring
+// case), or "" when none is near enough.
+func closest(name string, candidates []string) string {
+	best, bestD := "", -1
+	ln := strings.ToLower(name)
+	for _, c := range candidates {
+		d := editDistance(ln, strings.ToLower(c))
+		if bestD < 0 || d < bestD {
+			best, bestD = c, d
+		}
+	}
+	if bestD < 0 || bestD > max(2, len(name)/3) {
+		return ""
+	}
+	return best
+}
+
+func editDistance(a, b string) int {
+	ra, rb := []rune(a), []rune(b)
+	prev := make([]int, len(rb)+1)
+	cur := make([]int, len(rb)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(ra); i++ {
+		cur[0] = i
+		for j := 1; j <= len(rb); j++ {
+			cost := 1
+			if ra[i-1] == rb[j-1] {
+				cost = 0
+			}
+			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
+		}
+		prev, cur = cur, prev
+	}
+	return prev[len(rb)]
+}
+
+// bexpr is a bound, compiled expression.
+type bexpr struct {
+	kind     row.Kind
+	eval     func(row.Row) row.Value
+	konst    bool      // a constant; val holds it
+	val      row.Value // the constant
+	volatile bool      // not a function of its inputs (never folded)
+	col      int       // the input position when the expression is a plain column, else -1
+	text     string
+}
+
+func constant(v row.Value, text string) bexpr {
+	return bexpr{kind: v.Kind(), konst: true, val: v, col: -1, text: text,
+		eval: func(row.Row) row.Value { return v }}
+}
+
+// typedConstant is a constant whose kind is k even when the value is NULL.
+func typedConstant(v row.Value, k row.Kind, text string) bexpr {
+	b := constant(v, text)
+	b.kind = k
+	return b
+}
+
+// folded returns b evaluated once when all args are constant and nothing is
+// volatile; otherwise b.
+func folded(b bexpr, args ...bexpr) bexpr {
+	if b.volatile {
+		return b
+	}
+	for _, a := range args {
+		if !a.konst {
+			return b
+		}
+	}
+	return typedConstant(b.eval(row.Row{}), b.kind, b.text)
+}
+
+// pred returns a compiled predicate: TRUE passes, FALSE and NULL do not.
+func (b bexpr) pred() func(row.Row) bool {
+	if b.konst {
+		t := isTrue(b.val)
+		return func(row.Row) bool { return t }
+	}
+	f := b.eval
+	return func(r row.Row) bool { return isTrue(f(r)) }
+}
+
+// bindExpr binds e against the columns of r.
+func bindExpr(e Expr, r rel) (bexpr, error) {
+	b := exprBinder{r: r}
+	return b.bind(e)
+}
+
+type exprBinder struct{ r rel }
+
+func (b exprBinder) bindAll(es []Expr) ([]bexpr, error) {
+	out := make([]bexpr, len(es))
+	for i, e := range es {
+		x, err := b.bind(e)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = x
+	}
+	return out, nil
+}
+
+func (b exprBinder) bind(e Expr) (bexpr, error) {
+	switch e := e.(type) {
+	case nil:
+		return bexpr{}, bindErr("missing expression")
+	case Col:
+		p, err := b.r.lookup(e)
+		if err != nil {
+			return bexpr{}, err
+		}
+		return bexpr{kind: b.r.cols[p].kind, col: p, text: e.String(),
+			eval: func(r row.Row) row.Value { return r.Get(p) }}, nil
+	case *Col:
+		return b.bind(*e)
+	case Lit:
+		return constant(e.Value, e.String()), nil
+	case Cast:
+		x, err := b.bind(e.X)
+		if err != nil {
+			return bexpr{}, err
+		}
+		if !e.To.Valid() {
+			return bexpr{}, bindErr("%s: invalid type", e)
+		}
+		to, f := e.To, x.eval
+		if x.kind == to {
+			x.text = e.String()
+			return x, nil
+		}
+		return folded(bexpr{kind: to, col: -1, text: e.String(), volatile: x.volatile,
+			eval: func(r row.Row) row.Value { return castValue(f(r), to) }}, x), nil
+	case Unary:
+		return b.unary(e)
+	case Binary:
+		return b.binary(e)
+	case In:
+		return b.in(e)
+	case Between:
+		inside := And(Ge(e.X, e.Lo), Le(e.X, e.Hi))
+		if e.Not {
+			inside = Not(inside)
+		}
+		x, err := b.bind(inside)
+		x.text = e.String()
+		return x, err
+	case Like:
+		return b.like(e)
+	case Case:
+		return b.caseExpr(e)
+	case Call:
+		return b.call(e)
+	case UDF:
+		return b.udf(e)
+	}
+	return bexpr{}, bindErr("unsupported expression %T", e)
+}
+
+func (b exprBinder) unary(e Unary) (bexpr, error) {
+	x, err := b.bind(e.X)
+	if err != nil {
+		return bexpr{}, err
+	}
+	f := x.eval
+	out := bexpr{col: -1, text: e.String(), volatile: x.volatile}
+	switch e.Op {
+	case OpNot:
+		if x.kind != row.KindBool && x.kind != row.KindNull {
+			return bexpr{}, bindErr("%s: NOT needs a boolean, but %s is %s", e, e.X, x.kind)
+		}
+		out.kind = row.KindBool
+		out.eval = func(r row.Row) row.Value {
+			v := f(r)
+			if v.Kind() != row.KindBool {
+				return vNull
+			}
+			return boolValue(!v.Bool())
+		}
+	case OpNeg:
+		if !isNumeric(x.kind) && x.kind != row.KindNull {
+			return bexpr{}, bindErr("%s: cannot negate %s, which is %s", e, e.X, x.kind)
+		}
+		out.kind = x.kind
+		out.eval = func(r row.Row) row.Value {
+			v := f(r)
+			switch v.Kind() {
+			case row.KindInt:
+				return row.Int(-v.Int())
+			case row.KindFloat:
+				return row.Float(-v.Float())
+			}
+			return vNull
+		}
+	case OpIsNull, OpIsNotNull:
+		want := e.Op == OpIsNull
+		out.kind = row.KindBool
+		if x.col >= 0 {
+			p := x.col
+			out.eval = func(r row.Row) row.Value { return boolValue(r.Get(p).IsNull() == want) }
+		} else {
+			out.eval = func(r row.Row) row.Value { return boolValue(f(r).IsNull() == want) }
+		}
+	default:
+		return bexpr{}, bindErr("%s: %s is not a unary operator", e, e.Op)
+	}
+	return folded(out, x), nil
+}
+
+func (b exprBinder) binary(e Binary) (bexpr, error) {
+	l, err := b.bind(e.L)
+	if err != nil {
+		return bexpr{}, err
+	}
+	r, err := b.bind(e.R)
+	if err != nil {
+		return bexpr{}, err
+	}
+	out := bexpr{col: -1, text: e.String(), volatile: l.volatile || r.volatile}
+	lf, rf := l.eval, r.eval
+	switch e.Op {
+	case OpAnd, OpOr:
+		for _, x := range []struct {
+			b bexpr
+			e Expr
+		}{{l, e.L}, {r, e.R}} {
+			if x.b.kind != row.KindBool && x.b.kind != row.KindNull {
+				return bexpr{}, bindErr("%s: %s needs booleans, but %s is %s", e, e.Op, x.e, x.b.kind)
+			}
+		}
+		out.kind = row.KindBool
+		if e.Op == OpAnd {
+			out.eval = func(rw row.Row) row.Value {
+				a := lf(rw)
+				if a.Kind() == row.KindBool && !a.Bool() {
+					return vFalse
+				}
+				c := rf(rw)
+				if c.Kind() == row.KindBool && !c.Bool() {
+					return vFalse
+				}
+				if a.IsNull() || c.IsNull() {
+					return vNull
+				}
+				return vTrue
+			}
+		} else {
+			out.eval = func(rw row.Row) row.Value {
+				a := lf(rw)
+				if isTrue(a) {
+					return vTrue
+				}
+				c := rf(rw)
+				if isTrue(c) {
+					return vTrue
+				}
+				if a.IsNull() || c.IsNull() {
+					return vNull
+				}
+				return vFalse
+			}
+		}
+	case OpEq, OpNe, OpLt, OpLe, OpGt, OpGe:
+		l, r, err = coerceCompare(e, l, r)
+		if err != nil {
+			return bexpr{}, err
+		}
+		out.kind = row.KindBool
+		out.eval = compareEval(e.Op, l, r)
+	case OpAdd, OpSub, OpMul, OpDiv, OpMod:
+		k, err := arithKind(e, l, r)
+		if err != nil {
+			return bexpr{}, err
+		}
+		out.kind = k
+		op := e.Op
+		out.eval = func(rw row.Row) row.Value {
+			a := lf(rw)
+			if a.IsNull() {
+				return vNull
+			}
+			c := rf(rw)
+			if c.IsNull() {
+				return vNull
+			}
+			return arith(op, a, c)
+		}
+	case OpConcat:
+		out.kind = row.KindString
+		out.eval = func(rw row.Row) row.Value {
+			a, ok1 := toText(lf(rw))
+			c, ok2 := toText(rf(rw))
+			if !ok1 || !ok2 {
+				return vNull
+			}
+			return row.String(a + c)
+		}
+	default:
+		return bexpr{}, bindErr("%s: %s is not a binary operator", e, e.Op)
+	}
+	return folded(out, l, r), nil
+}
+
+func arithKind(e Binary, l, r bexpr) (row.Kind, error) {
+	for _, x := range []struct {
+		b bexpr
+		e Expr
+	}{{l, e.L}, {r, e.R}} {
+		if !isNumeric(x.b.kind) && x.b.kind != row.KindNull {
+			hint := ""
+			if isTemporal(x.b.kind) {
+				hint = "; use date_add, date_sub or datediff for dates"
+			} else if x.b.kind == row.KindString {
+				hint = "; use CAST(... AS BIGINT) or CAST(... AS DOUBLE)"
+			}
+			return 0, bindErr("%s: %s needs numbers, but %s is %s%s", e, e.Op, x.e, x.b.kind, hint)
+		}
+	}
+	switch {
+	case e.Op == OpDiv:
+		return row.KindFloat, nil
+	case l.kind == row.KindFloat || r.kind == row.KindFloat:
+		return row.KindFloat, nil
+	case l.kind == row.KindNull && r.kind == row.KindNull:
+		return row.KindNull, nil
+	}
+	return row.KindInt, nil
+}
+
+// comparableKinds reports whether values of kinds a and b can be compared.
+func comparableKinds(a, b row.Kind) bool {
+	switch {
+	case a == row.KindNull || b == row.KindNull || a == b:
+		return true
+	case isNumeric(a) && isNumeric(b), isTemporal(a) && isTemporal(b):
+		return true
+	}
+	return false
+}
+
+// coerceCompare checks that l and r can be compared, converting a string
+// to a date or timestamp when the other side is one (a constant string is
+// converted once, here).
+func coerceCompare(e Expr, l, r bexpr) (bexpr, bexpr, error) {
+	conv := func(s bexpr, to row.Kind) (bexpr, error) {
+		if s.konst {
+			v := castValue(s.val, to)
+			if v.IsNull() && !s.val.IsNull() {
+				return bexpr{}, bindErr("%s: cannot read %s as a %s", e, s.text, to)
+			}
+			return typedConstant(v, to, s.text), nil
+		}
+		f := s.eval
+		return bexpr{kind: to, col: -1, text: s.text, volatile: s.volatile,
+			eval: func(rw row.Row) row.Value { return castValue(f(rw), to) }}, nil
+	}
+	var err error
+	switch {
+	case l.kind == row.KindString && isTemporal(r.kind):
+		l, err = conv(l, r.kind)
+	case r.kind == row.KindString && isTemporal(l.kind):
+		r, err = conv(r, l.kind)
+	case !comparableKinds(l.kind, r.kind):
+		return l, r, bindErr("%s: cannot compare %s (%s) with %s (%s); use CAST", e, l.text, l.kind, r.text, r.kind)
+	}
+	return l, r, err
+}
+
+// compareEval compiles a comparison, with a fast path for a column against
+// an integer constant.
+func compareEval(op Op, l, r bexpr) func(row.Row) row.Value {
+	if l.col >= 0 && r.konst && r.val.Kind() == row.KindInt {
+		p, c, cv := l.col, r.val.Int(), r.val
+		return func(rw row.Row) row.Value {
+			v := rw.Get(p)
+			switch v.Kind() {
+			case row.KindInt:
+				x := v.Int()
+				return boolValue(compareOp(op, cmpInt(x, c)))
+			case row.KindNull:
+				return vNull
+			}
+			return boolValue(compareOp(op, row.Compare(v, cv)))
+		}
+	}
+	if r.konst && r.val.IsNull() || l.konst && l.val.IsNull() {
+		return func(row.Row) row.Value { return vNull }
+	}
+	lf, rf := l.eval, r.eval
+	return func(rw row.Row) row.Value {
+		a := lf(rw)
+		if a.IsNull() {
+			return vNull
+		}
+		c := rf(rw)
+		if c.IsNull() {
+			return vNull
+		}
+		return boolValue(compareOp(op, row.Compare(a, c)))
+	}
+}
+
+func cmpInt(a, b int64) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	}
+	return 0
+}
+
+// normNum maps an integral float to the equal int, so that IN lists match
+// numbers of either kind with one map lookup.
+func normNum(v row.Value) row.Value {
+	if v.Kind() == row.KindFloat {
+		f := v.Float()
+		if f == float64(int64(f)) && f >= -0x1p63 && f < 0x1p63 {
+			return row.Int(int64(f))
+		}
+	}
+	return v
+}
+
+func (b exprBinder) in(e In) (bexpr, error) {
+	x, err := b.bind(e.X)
+	if err != nil {
+		return bexpr{}, err
+	}
+	list, err := b.bindAll(e.List)
+	if err != nil {
+		return bexpr{}, err
+	}
+	allConst := true
+	for i := range list {
+		if list[i], x, err = coerceIn(e, list[i], x); err != nil {
+			return bexpr{}, err
+		}
+		allConst = allConst && list[i].konst
+	}
+	not := e.Not
+	out := bexpr{kind: row.KindBool, col: -1, text: e.String(), volatile: x.volatile}
+	xf := x.eval
+	if allConst {
+		set := make(map[row.Value]struct{}, len(list))
+		hasNull := false
+		for _, l := range list {
+			if l.val.IsNull() {
+				hasNull = true
+				continue
+			}
+			set[normNum(l.val)] = struct{}{}
+		}
+		out.eval = func(rw row.Row) row.Value {
+			v := xf(rw)
+			if v.IsNull() {
+				return vNull
+			}
+			if _, ok := set[normNum(v)]; ok {
+				return boolValue(!not)
+			}
+			if hasNull {
+				return vNull
+			}
+			return boolValue(not)
+		}
+		return folded(out, x), nil
+	}
+	fs := make([]func(row.Row) row.Value, len(list))
+	for i, l := range list {
+		fs[i] = l.eval
+		out.volatile = out.volatile || l.volatile
+	}
+	out.eval = func(rw row.Row) row.Value {
+		v := xf(rw)
+		if v.IsNull() {
+			return vNull
+		}
+		hasNull := false
+		for _, f := range fs {
+			c := f(rw)
+			if c.IsNull() {
+				hasNull = true
+			} else if row.Compare(v, c) == 0 {
+				return boolValue(!not)
+			}
+		}
+		if hasNull {
+			return vNull
+		}
+		return boolValue(not)
+	}
+	return out, nil
+}
+
+func coerceIn(e Expr, item, x bexpr) (bexpr, bexpr, error) {
+	x2, item2, err := coerceCompare(e, x, item)
+	return item2, x2, err
+}
+
+func (b exprBinder) like(e Like) (bexpr, error) {
+	x, err := b.bind(e.X)
+	if err != nil {
+		return bexpr{}, err
+	}
+	p, err := b.bind(e.Pattern)
+	if err != nil {
+		return bexpr{}, err
+	}
+	if p.kind != row.KindString && p.kind != row.KindNull {
+		return bexpr{}, bindErr("%s: the pattern must be a string, but it is %s", e, p.kind)
+	}
+	not, fold := e.Not, e.Fold
+	xf := x.eval
+	out := bexpr{kind: row.KindBool, col: -1, text: e.String(), volatile: x.volatile || p.volatile}
+	if p.konst {
+		if p.val.IsNull() {
+			return typedConstant(vNull, row.KindBool, out.text), nil
+		}
+		m := compileLike(p.val.Str(), fold)
+		out.eval = func(rw row.Row) row.Value {
+			s, ok := toText(xf(rw))
+			if !ok {
+				return vNull
+			}
+			return boolValue(m.match(s) != not)
+		}
+		return folded(out, x), nil
+	}
+	pf := p.eval
+	out.eval = func(rw row.Row) row.Value {
+		s, ok := toText(xf(rw))
+		pv := pf(rw)
+		if !ok || pv.IsNull() {
+			return vNull
+		}
+		pt, _ := toText(pv)
+		return boolValue(compileLike(pt, fold).match(s) != not)
+	}
+	return out, nil
+}
+
+// commonKind returns the kind that values of kinds a and b both convert to
+// without loss of meaning.
+func commonKind(a, b row.Kind) (row.Kind, bool) {
+	switch {
+	case a == b, b == row.KindNull:
+		return a, true
+	case a == row.KindNull:
+		return b, true
+	case isNumeric(a) && isNumeric(b):
+		return row.KindFloat, true
+	case isTemporal(a) && isTemporal(b):
+		return row.KindTimestamp, true
+	}
+	return 0, false
+}
+
+// widenTo returns f converting its results to kind k when that is a
+// widening (int to float, date to timestamp).
+func widenTo(f func(row.Row) row.Value, from, k row.Kind) func(row.Row) row.Value {
+	if from == k || from == row.KindNull {
+		return f
+	}
+	return func(r row.Row) row.Value {
+		v := f(r)
+		if v.Kind() != k && !v.IsNull() {
+			return castValue(v, k)
+		}
+		return v
+	}
+}
+
+func (b exprBinder) caseExpr(e Case) (bexpr, error) {
+	var conds, thens []bexpr
+	for _, w := range e.Whens {
+		cond := w.Cond
+		if e.Operand != nil {
+			cond = Eq(e.Operand, w.Cond)
+		}
+		c, err := b.bind(cond)
+		if err != nil {
+			return bexpr{}, err
+		}
+		if c.kind != row.KindBool && c.kind != row.KindNull {
+			return bexpr{}, bindErr("%s: WHEN %s is %s, not a boolean", e, w.Cond, c.kind)
+		}
+		t, err := b.bind(w.Then)
+		if err != nil {
+			return bexpr{}, err
+		}
+		conds, thens = append(conds, c), append(thens, t)
+	}
+	if len(conds) == 0 {
+		return bexpr{}, bindErr("%s: CASE needs at least one WHEN", e)
+	}
+	els := typedConstant(vNull, row.KindNull, "NULL")
+	if e.Else != nil {
+		var err error
+		if els, err = b.bind(e.Else); err != nil {
+			return bexpr{}, err
+		}
+	}
+	k := els.kind
+	for i, t := range thens {
+		var ok bool
+		if k, ok = commonKind(k, t.kind); !ok {
+			return bexpr{}, bindErr("%s: THEN %s is %s, which does not fit %s", e, e.Whens[i].Then, t.kind, k)
+		}
+	}
+	cf := make([]func(row.Row) bool, len(conds))
+	tf := make([]func(row.Row) row.Value, len(thens))
+	all := []bexpr{els}
+	volatile := els.volatile
+	for i := range conds {
+		cf[i] = conds[i].pred()
+		tf[i] = widenTo(thens[i].eval, thens[i].kind, k)
+		all = append(all, conds[i], thens[i])
+		volatile = volatile || conds[i].volatile || thens[i].volatile
+	}
+	ef := widenTo(els.eval, els.kind, k)
+	out := bexpr{kind: k, col: -1, text: e.String(), volatile: volatile,
+		eval: func(r row.Row) row.Value {
+			for i, c := range cf {
+				if c(r) {
+					return tf[i](r)
+				}
+			}
+			return ef(r)
+		}}
+	return folded(out, all...), nil
+}
+
+func (b exprBinder) udf(e UDF) (bexpr, error) {
+	f := e.Fn
+	if f == nil || f.Call == nil {
+		return bexpr{}, bindErr("%s: the function is not set", e)
+	}
+	if len(e.Args) != len(f.Args) {
+		return bexpr{}, bindErr("%s: %s takes %d argument(s), got %d", e, f.Name, len(f.Args), len(e.Args))
+	}
+	args, err := b.bindAll(e.Args)
+	if err != nil {
+		return bexpr{}, err
+	}
+	for i, a := range args {
+		if !convertible(a.kind, f.Args[i]) {
+			return bexpr{}, bindErr("%s: argument %d (%s) is %s, but %s takes %s", e, i+1, e.Args[i], a.kind, f.Name, f.Args[i])
+		}
+	}
+	fs := make([]func(row.Row) row.Value, len(args))
+	volatile := f.Volatile
+	for i, a := range args {
+		fs[i] = a.eval
+		volatile = volatile || a.volatile
+	}
+	kinds, call, nullSafe := f.Args, f.Call, f.NullSafe
+	out := bexpr{kind: f.Result, col: -1, text: e.String(), volatile: volatile,
+		eval: func(r row.Row) row.Value {
+			var buf [4]row.Value
+			vals := buf[:0]
+			for i, af := range fs {
+				v := af(r)
+				if !v.IsNull() && v.Kind() != kinds[i] {
+					if v = castValue(v, kinds[i]); v.IsNull() {
+						return vNull
+					}
+				}
+				if v.IsNull() && !nullSafe {
+					return vNull
+				}
+				vals = append(vals, v)
+			}
+			return call(vals)
+		}}
+	return folded(out, args...), nil
+}
+
+// convertible reports whether a value of kind from may be passed where kind
+// to is expected.
+func convertible(from, to row.Kind) bool {
+	switch {
+	case from == to, from == row.KindNull, to == row.KindString:
+		return true
+	case isNumeric(from) && isNumeric(to), isTemporal(from) && isTemporal(to):
+		return true
+	case from == row.KindString && (isTemporal(to) || to == row.KindBytes):
+		return true
+	}
+	return false
+}
+
+// columnsOf returns the sorted positions of r that e refers to, or an error
+// if a name does not resolve.
+func columnsOf(e Expr, r rel) ([]int, error) {
+	var out []int
+	var err error
+	walkExpr(e, func(x Expr) {
+		c, ok := x.(Col)
+		if !ok || err != nil {
+			return
+		}
+		var p int
+		if p, err = r.lookup(c); err == nil {
+			out = append(out, p)
+		}
+	})
+	sort.Ints(out)
+	return slices.Compact(out), err
+}
+
+// walkExpr calls f for e and every expression inside it.
+func walkExpr(e Expr, f func(Expr)) {
+	if e == nil {
+		return
+	}
+	f(e)
+	switch e := e.(type) {
+	case Cast:
+		walkExpr(e.X, f)
+	case Unary:
+		walkExpr(e.X, f)
+	case Binary:
+		walkExpr(e.L, f)
+		walkExpr(e.R, f)
+	case In:
+		walkExpr(e.X, f)
+		for _, x := range e.List {
+			walkExpr(x, f)
+		}
+	case Between:
+		walkExpr(e.X, f)
+		walkExpr(e.Lo, f)
+		walkExpr(e.Hi, f)
+	case Like:
+		walkExpr(e.X, f)
+		walkExpr(e.Pattern, f)
+	case Case:
+		walkExpr(e.Operand, f)
+		for _, w := range e.Whens {
+			walkExpr(w.Cond, f)
+			walkExpr(w.Then, f)
+		}
+		walkExpr(e.Else, f)
+	case Call:
+		for _, x := range e.Args {
+			walkExpr(x, f)
+		}
+	case UDF:
+		for _, x := range e.Args {
+			walkExpr(x, f)
+		}
+	}
+}
