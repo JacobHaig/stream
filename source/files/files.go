@@ -1,0 +1,405 @@
+// Package files is a stream source that reads files from a directory or an
+// object-store prefix, in the style of Databricks Auto Loader: it lists the
+// prefix, and reads each new file exactly once.
+//
+//	orders := files.Source[Order]("orders", "s3://landing/orders/", format.JSONLines[Order]())
+//	raw := p.Read(orders)
+//
+// The URL is anything storage.Open accepts: a local path, file://, mem:// or
+// s3:// (package storage/s3 is imported, so s3:// always works).
+//
+// # Files
+//
+// Files must be immutable once visible: once a file appears under the
+// prefix, its content must not change, and it must stay until it has been
+// processed (a replay reads it again). Write each file atomically (write
+// elsewhere, then rename; an S3 PUT is atomic). The offset records each
+// file's size and ETag (or modification time where the backend has no
+// ETag); if a file no longer matches when it is read, Read fails with an
+// error rather than return different rows on a replay. A file that changes
+// after it was processed is never read again: the source tracks keys, not
+// versions. Keys with a segment that starts with '.'
+// or '_' (for example "_SUCCESS" or ".part-0.tmp") are ignored. A file that
+// appears later is picked up even if its key sorts before files already read.
+//
+// # Offsets
+//
+// The offset is the set of files processed so far, sorted by key, as JSON:
+// {"files": [{"key": ..., "size": ..., "etag": ...}, ...]}. Each epoch
+// (Latest) adds up to MaxFilesPerEpoch new keys, in key order. Read(from, to)
+// reads the files in to that are not in from, in key order, so a replay of
+// the same range returns the same batch. The offset grows with the number of
+// files; compacting it to a high-water mark is planned for phase 3.
+//
+// Every row is a change with weight +1: the source is append-only.
+package files
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"path"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/uhstray-io/stream/format"
+	"github.com/uhstray-io/stream/storage"
+	_ "github.com/uhstray-io/stream/storage/s3" // so that s3:// URLs always work
+	"github.com/uhstray-io/stream/stream"
+	"github.com/uhstray-io/stream/zset"
+)
+
+// Option configures Source.
+type Option func(*config)
+
+type config struct {
+	maxFiles int
+	glob     string
+	skip     bool
+	onSkip   func(*BadRecordError)
+}
+
+// MaxFilesPerEpoch limits how many new files one epoch reads. n <= 0 means
+// no limit (the default).
+func MaxFilesPerEpoch(n int) Option { return func(c *config) { c.maxFiles = n } }
+
+// Glob reads only files whose key, relative to the source prefix, matches
+// pattern with path.Match. '*' does not match '/': use "*.jsonl" for files
+// directly under the prefix and "*/*.jsonl" for one level of subdirectories.
+// A malformed pattern makes Latest fail.
+func Glob(pattern string) Option { return func(c *config) { c.glob = pattern } }
+
+// SkipBadRecords makes the source skip records that cannot be decoded,
+// instead of failing the epoch (the default). onSkip, if not nil, is called
+// for each skipped record; use it to count or log them. It can be called
+// from several goroutines, and again for the same record when the engine
+// replays an epoch.
+//
+// A skipped record is the line where the decode error starts: the source
+// blanks that line and decodes the file again. This suits JSON Lines and CSV
+// records on one line. An error that has no line number, and for CSV an
+// error on the first line of the file (the header), still fails the epoch.
+func SkipBadRecords(onSkip func(*BadRecordError)) Option {
+	return func(c *config) { c.skip, c.onSkip = true, onSkip }
+}
+
+// BadRecordError reports a record that could not be decoded: the file, the
+// 1-based line where the record starts (0 if unknown) and the cause, which
+// is usually a *format.DecodeError.
+type BadRecordError struct {
+	File string
+	Line int
+	Err  error
+}
+
+func (e *BadRecordError) Error() string {
+	return fmt.Sprintf("files: %s: %v", e.File, e.Err)
+}
+
+func (e *BadRecordError) Unwrap() error { return e.Err }
+
+// Source returns a source that reads the files under url with codec. See the
+// package documentation.
+//
+// name keys the source's offsets in checkpoints. It is required, and it must
+// stay the same when the landing location moves: with a new name, every
+// file would be read again.
+func Source[T comparable](name, url string, codec format.Codec[T], opts ...Option) stream.Source[T] {
+	var cfg config
+	for _, o := range opts {
+		o(&cfg)
+	}
+	return &source[T]{name: name, url: url, codec: codec, cfg: cfg}
+}
+
+type source[T comparable] struct {
+	name  string
+	url   string
+	codec format.Codec[T]
+	cfg   config
+
+	mu sync.Mutex
+	b  storage.Bucket
+}
+
+var _ stream.AppendOnlySource = (*source[int])(nil)
+
+func (s *source[T]) Name() string { return s.name }
+
+// AppendOnly implements stream.AppendOnlySource: file rows are only added.
+func (s *source[T]) AppendOnly() bool { return true }
+
+func (s *source[T]) bucket(ctx context.Context) (storage.Bucket, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.b == nil {
+		b, err := storage.Open(ctx, s.url)
+		if err != nil {
+			return nil, fmt.Errorf("files %s: %w", s.url, err)
+		}
+		s.b = b
+	}
+	return s.b, nil
+}
+
+func (s *source[T]) Latest(ctx context.Context, from stream.Offset) (stream.Offset, error) {
+	if s.cfg.glob != "" {
+		if _, err := path.Match(s.cfg.glob, ""); err != nil {
+			return nil, s.errorf("glob %q: %w", s.cfg.glob, err)
+		}
+	}
+	done, err := decodeOffset(from)
+	if err != nil {
+		return nil, s.errorf("%w", err)
+	}
+	b, err := s.bucket(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var added []fileEntry
+	for info, err := range b.List(ctx, "") {
+		if err != nil {
+			return nil, s.errorf("list: %w", err)
+		}
+		key := info.Key
+		if ignored(key) || !s.matches(key) || contains(done, key) {
+			continue
+		}
+		added = append(added, entryOf(info))
+		if s.cfg.maxFiles > 0 && len(added) >= s.cfg.maxFiles {
+			break
+		}
+	}
+	if len(added) == 0 {
+		return from, nil
+	}
+	all := append(slices.Clone(done), added...)
+	slices.SortFunc(all, func(a, b fileEntry) int { return strings.Compare(a.Key, b.Key) })
+	return encodeOffset(all)
+}
+
+func (s *source[T]) errorf(format string, args ...any) error {
+	return fmt.Errorf("files source %s (%s): "+format, append([]any{s.name, s.url}, args...)...)
+}
+
+func (s *source[T]) matches(key string) bool {
+	if s.cfg.glob == "" {
+		return true
+	}
+	ok, _ := path.Match(s.cfg.glob, key)
+	return ok
+}
+
+// ignored reports whether a key has a hidden segment ('.' or '_' first).
+func ignored(key string) bool {
+	for seg := range strings.SplitSeq(key, "/") {
+		if strings.HasPrefix(seg, ".") || strings.HasPrefix(seg, "_") {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *source[T]) Read(ctx context.Context, from, to stream.Offset) (zset.Batch[T], error) {
+	done, err := decodeOffset(from)
+	if err != nil {
+		return nil, s.errorf("%w", err)
+	}
+	upto, err := decodeOffset(to)
+	if err != nil {
+		return nil, s.errorf("%w", err)
+	}
+	var files []fileEntry
+	for _, f := range upto {
+		if !contains(done, f.Key) {
+			files = append(files, f)
+		}
+	}
+	if len(files) != len(upto)-len(done) {
+		return nil, s.errorf("read range: the from offset is not a subset of the to offset")
+	}
+	if len(files) == 0 {
+		return nil, nil
+	}
+	b, err := s.bucket(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out zset.Batch[T]
+	for _, f := range files {
+		rows, err := s.readFile(ctx, b, f)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			out = append(out, zset.Change[T]{Row: r, Weight: 1})
+		}
+	}
+	return out, nil
+}
+
+// readFile decodes every row of one file, applying the bad-record policy. It
+// fails if the file no longer matches the size and version in the offset.
+func (s *source[T]) readFile(ctx context.Context, b storage.Bucket, f fileEntry) ([]T, error) {
+	info, err := b.Stat(ctx, f.Key)
+	if err != nil {
+		return nil, s.errorf("%w", err)
+	}
+	if now := entryOf(info); now != f {
+		return nil, s.changed(f, now)
+	}
+	rc, err := b.Open(ctx, f.Key)
+	if err != nil {
+		return nil, s.errorf("%w", err)
+	}
+	data, err := io.ReadAll(rc)
+	rc.Close()
+	if err != nil {
+		return nil, s.errorf("read %s: %w", f.Key, err)
+	}
+	if int64(len(data)) != f.Size {
+		now := f
+		now.Size = int64(len(data))
+		return nil, s.changed(f, now)
+	}
+	key := f.Key
+	for {
+		rows, err := decodeAll(s.codec, data)
+		if err == nil {
+			return rows, nil
+		}
+		bad := &BadRecordError{File: key, Err: err}
+		var de *format.DecodeError
+		if errors.As(err, &de) {
+			bad.Line = de.Line
+		}
+		if !s.cfg.skip || bad.Line <= 0 || (s.codec.Name() == "csv" && bad.Line == firstLine(data)) {
+			return nil, bad
+		}
+		var ok bool
+		if data, ok = blankLine(data, bad.Line); !ok {
+			return nil, bad
+		}
+		if s.cfg.onSkip != nil {
+			s.cfg.onSkip(bad)
+		}
+	}
+}
+
+// changed is the error for a file that differs from what its offset entry
+// recorded.
+func (s *source[T]) changed(was, now fileEntry) error {
+	return s.errorf("file %s changed after it was planned (was size %d etag %q mtime %v, now size %d etag %q mtime %v): files must be immutable once visible",
+		was.Key, was.Size, was.ETag, was.ModTime, now.Size, now.ETag, now.ModTime)
+}
+
+func decodeAll[T any](codec format.Codec[T], data []byte) ([]T, error) {
+	var rows []T
+	for row, err := range codec.Decode(bytes.NewReader(data)) {
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
+}
+
+// firstLine returns the 1-based number of the first non-blank line.
+func firstLine(data []byte) int {
+	n := 1
+	for l := range bytes.Lines(data) {
+		if len(bytes.TrimSpace(l)) > 0 {
+			return n
+		}
+		n++
+	}
+	return 0
+}
+
+// blankLine returns data with the content of line n (1-based) removed and
+// its newline kept, so that later lines keep their numbers. It reports false
+// if the line does not exist or is already blank (no progress possible).
+func blankLine(data []byte, n int) ([]byte, bool) {
+	start := 0
+	for i := 1; i < n; i++ {
+		j := bytes.IndexByte(data[start:], '\n')
+		if j < 0 {
+			return nil, false
+		}
+		start += j + 1
+	}
+	end := len(data)
+	if j := bytes.IndexByte(data[start:], '\n'); j >= 0 {
+		end = start + j
+	}
+	if len(bytes.TrimSpace(data[start:end])) == 0 {
+		return nil, false
+	}
+	out := make([]byte, 0, len(data)-(end-start))
+	out = append(out, data[:start]...)
+	return append(out, data[end:]...), true
+}
+
+// fileEntry is one processed file in an offset: its key and the size and
+// version it had when it was planned.
+type fileEntry struct {
+	Key  string `json:"key"`
+	Size int64  `json:"size"`
+	// ETag is the backend's version tag. ModTime is recorded only when
+	// there is no ETag.
+	ETag    string    `json:"etag,omitempty"`
+	ModTime time.Time `json:"mtime,omitzero"`
+}
+
+func entryOf(info storage.ObjectInfo) fileEntry {
+	e := fileEntry{Key: info.Key, Size: info.Size, ETag: info.ETag}
+	if e.ETag == "" {
+		e.ModTime = info.ModTime.UTC()
+	}
+	return e
+}
+
+// contains reports whether the sorted entries hold key.
+func contains(entries []fileEntry, key string) bool {
+	_, found := slices.BinarySearchFunc(entries, key, func(e fileEntry, k string) int { return strings.Compare(e.Key, k) })
+	return found
+}
+
+// TODO(phase 3): the offset lists every file ever processed, so it grows
+// without bound. Compact it to a high-water mark plus a recent set, as
+// planned in plans/development/2026-12-07-stream-engine-foundation.md
+// (section 6.6 and section 9, phase 3).
+type offsetDoc struct {
+	Files []fileEntry `json:"files"`
+}
+
+func encodeOffset(files []fileEntry) (stream.Offset, error) {
+	data, err := json.Marshal(offsetDoc{Files: files})
+	if err != nil {
+		return nil, err
+	}
+	return stream.Offset(data), nil
+}
+
+// decodeOffset returns the entries of an offset, sorted by key; nil for the
+// beginning.
+func decodeOffset(o stream.Offset) ([]fileEntry, error) {
+	if len(o) == 0 {
+		return nil, nil
+	}
+	var doc offsetDoc
+	if err := json.Unmarshal(o, &doc); err != nil {
+		return nil, fmt.Errorf("invalid offset: %w", err)
+	}
+	for i := 1; i < len(doc.Files); i++ {
+		if doc.Files[i-1].Key >= doc.Files[i].Key {
+			return nil, errors.New("invalid offset: files are not sorted by key, or repeat")
+		}
+	}
+	return doc.Files, nil
+}

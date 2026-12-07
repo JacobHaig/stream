@@ -1,0 +1,375 @@
+package table
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/uhstray-io/stream/storage"
+	_ "github.com/uhstray-io/stream/storage/s3" // so that s3:// locations always work
+)
+
+// Object keys inside a table location.
+const (
+	logPrefix  = "_log/"
+	hintKey    = "_log/_last"
+	dataPrefix = "data/"
+)
+
+// WriterID identifies who writes a table; commits are idempotent per writer
+// and epoch.
+type WriterID struct {
+	Pipeline string `json:"pipeline"`
+	Table    string `json:"table"`
+}
+
+// String returns "pipeline/table".
+func (id WriterID) String() string { return id.Pipeline + "/" + id.Table }
+
+// AddFile is a data file added by a commit.
+type AddFile struct {
+	// Path is the file's key relative to the table location.
+	Path string `json:"path"`
+	// Rows is the number of changes (lines) in the file.
+	Rows int64 `json:"rows"`
+	// Bytes is the file size.
+	Bytes int64 `json:"bytes"`
+}
+
+// WriterEpoch is the last epoch a writer committed, and the version of that
+// commit. Checkpoint commits carry one for every writer of the table.
+type WriterEpoch struct {
+	WriterID
+	Epoch   uint64 `json:"epoch"`
+	Version int64  `json:"version"`
+}
+
+// Commit is one entry of the table log.
+type Commit struct {
+	// Version is the table version this commit creates, starting at 1.
+	Version int64 `json:"version"`
+	// TableID is a random id chosen by the commit that created the table
+	// (version 1) and repeated in every later commit. A table that is
+	// dropped and created again gets a new id, so readers and writers can
+	// tell that a version number now names different content.
+	TableID string `json:"tableId"`
+	// Timestamp is when the writer created the commit.
+	Timestamp time.Time `json:"timestamp"`
+	// Writer and Epoch identify the writer's epoch. Writer is nil for
+	// compaction commits.
+	Writer *WriterID `json:"writer,omitempty"`
+	Epoch  uint64    `json:"epoch,omitempty"`
+	// Txn is a random id. A writer uses it to recognise its own commit when
+	// the response to its write was lost.
+	Txn string `json:"txn"`
+	// Adds are the data files this commit adds.
+	Adds []AddFile `json:"adds"`
+	// Removes are the paths of the data files this commit removes.
+	Removes []string `json:"removes"`
+	// DataChange is false if the commit does not change the table contents
+	// (compaction, empty delta). The change feed skips such commits.
+	DataChange bool `json:"dataChange"`
+	// Checkpoint marks a commit after which the live files are exactly its
+	// Adds (compaction). Readers stop scanning the log backwards here.
+	Checkpoint bool `json:"checkpoint,omitempty"`
+	// Writers is set on checkpoints: the last epoch of every writer so far.
+	Writers []WriterEpoch `json:"writers,omitempty"`
+}
+
+// store is a table location opened as a bucket.
+type store struct {
+	loc string
+	b   storage.Bucket
+}
+
+func openStore(ctx context.Context, location string) (*store, error) {
+	b, err := storage.Open(ctx, location)
+	if err != nil {
+		return nil, fmt.Errorf("table %s: %w", location, err)
+	}
+	return &store{loc: location, b: b}, nil
+}
+
+func (s *store) errorf(format string, args ...any) error {
+	return fmt.Errorf("table %s: "+format, append([]any{s.loc}, args...)...)
+}
+
+func logKey(v int64) string { return fmt.Sprintf("%s%020d.json", logPrefix, v) }
+
+// parseLogKey returns the version of a log key, or false for other keys.
+func parseLogKey(key string) (int64, bool) {
+	name, ok := strings.CutPrefix(key, logPrefix)
+	if !ok {
+		return 0, false
+	}
+	digits, ok := strings.CutSuffix(name, ".json")
+	if !ok || len(digits) != 20 {
+		return 0, false
+	}
+	v, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil || v <= 0 {
+		return 0, false
+	}
+	return v, true
+}
+
+// readCommit reads the commit of version v. The error wraps
+// storage.ErrNotExist if there is none.
+func (s *store) readCommit(ctx context.Context, v int64) (Commit, error) {
+	data, err := s.get(ctx, logKey(v))
+	if err != nil {
+		return Commit{}, err
+	}
+	var c Commit
+	if err := json.Unmarshal(data, &c); err != nil {
+		return Commit{}, s.errorf("version %d: decode commit: %w", v, err)
+	}
+	if c.Version != v {
+		return Commit{}, s.errorf("log entry %s holds version %d", logKey(v), c.Version)
+	}
+	return c, nil
+}
+
+// mustReadCommit is readCommit for a version that must exist.
+func (s *store) mustReadCommit(ctx context.Context, v int64) (Commit, error) {
+	c, err := s.readCommit(ctx, v)
+	if errors.Is(err, storage.ErrNotExist) {
+		return Commit{}, s.errorf("log version %d is missing (the table was dropped, or is corrupt): %w", v, err)
+	}
+	return c, err
+}
+
+func (s *store) get(ctx context.Context, key string) ([]byte, error) {
+	rc, err := s.b.Open(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		return nil, s.errorf("read %s: %w", key, err)
+	}
+	return data, nil
+}
+
+func (s *store) exists(ctx context.Context, key string) (bool, error) {
+	_, err := s.b.Stat(ctx, key)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, storage.ErrNotExist):
+		return false, nil
+	}
+	return false, err
+}
+
+// latest returns the latest version, 0 for a table with no commits. It
+// starts from the _last hint (or a listing of _log/ when the hint is missing
+// or wrong) and checks forward for later versions.
+func (s *store) latest(ctx context.Context) (int64, error) {
+	v, err := s.hint(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if v > 0 {
+		ok, err := s.exists(ctx, logKey(v))
+		if err != nil {
+			return 0, err
+		}
+		if !ok {
+			v = 0
+		}
+	}
+	if v == 0 {
+		if v, err = s.listLatest(ctx); err != nil {
+			return 0, err
+		}
+	}
+	for {
+		ok, err := s.exists(ctx, logKey(v+1))
+		if err != nil {
+			return 0, err
+		}
+		if !ok {
+			return v, nil
+		}
+		v++
+	}
+}
+
+// hint returns the version in _log/_last, or 0 if it is missing or garbled.
+func (s *store) hint(ctx context.Context) (int64, error) {
+	data, err := s.get(ctx, hintKey)
+	if errors.Is(err, storage.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	v, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
+	if err != nil || v < 0 {
+		return 0, nil
+	}
+	return v, nil
+}
+
+// writeHint records v as the latest version. It is best effort: readers
+// verify the hint, so a failed or stale write does no harm.
+func (s *store) writeHint(ctx context.Context, v int64) {
+	_ = s.b.Put(ctx, hintKey, strings.NewReader(strconv.FormatInt(v, 10)))
+}
+
+// listLatest lists _log/ and returns the highest version.
+func (s *store) listLatest(ctx context.Context) (int64, error) {
+	var latest int64
+	for info, err := range s.b.List(ctx, logPrefix) {
+		if err != nil {
+			return 0, s.errorf("list log: %w", err)
+		}
+		if v, ok := parseLogKey(info.Key); ok && v > latest {
+			latest = v
+		}
+	}
+	return latest, nil
+}
+
+// claim writes the log entry of c with PutIfAbsent. The error wraps
+// storage.ErrExists if another commit has the version already.
+func (s *store) claim(ctx context.Context, c Commit) error {
+	if c.Adds == nil {
+		c.Adds = []AddFile{}
+	}
+	if c.Removes == nil {
+		c.Removes = []string{}
+	}
+	data, err := json.Marshal(c)
+	if err != nil {
+		return s.errorf("encode commit: %w", err)
+	}
+	return s.b.PutIfAbsent(ctx, logKey(c.Version), bytes.NewReader(data))
+}
+
+// state is the table at one version: its live files and the last epoch of
+// each writer.
+type state struct {
+	version int64
+	tableID string
+	live    []AddFile // in the order they were added
+	writers map[WriterID]WriterEpoch
+}
+
+// stateAt rebuilds the table state at version v. It reads the log backwards
+// from v to the latest checkpoint (or version 1), then applies the commits
+// forwards.
+func (s *store) stateAt(ctx context.Context, v int64) (state, error) {
+	st := state{version: v, writers: map[WriterID]WriterEpoch{}}
+	var commits []Commit
+	for u := v; u >= 1; u-- {
+		c, err := s.mustReadCommit(ctx, u)
+		if err != nil {
+			return state{}, err
+		}
+		commits = append(commits, c)
+		if c.Checkpoint {
+			break
+		}
+	}
+	slices.Reverse(commits)
+	for _, c := range commits {
+		if c.TableID != commits[0].TableID {
+			return state{}, s.errorf("the table was dropped and recreated while it was read (version %d); try again", c.Version)
+		}
+		st.tableID = c.TableID
+		if c.Checkpoint {
+			st.live = slices.Clone(c.Adds)
+			for _, we := range c.Writers {
+				st.writers[we.WriterID] = we
+			}
+		} else {
+			if len(c.Removes) > 0 {
+				st.live = slices.DeleteFunc(st.live, func(f AddFile) bool {
+					return slices.Contains(c.Removes, f.Path)
+				})
+			}
+			st.live = append(st.live, c.Adds...)
+		}
+		if c.Writer != nil {
+			if old, ok := st.writers[*c.Writer]; !ok || c.Epoch >= old.Epoch {
+				st.writers[*c.Writer] = WriterEpoch{WriterID: *c.Writer, Epoch: c.Epoch, Version: c.Version}
+			}
+		}
+	}
+	return st, nil
+}
+
+// line is one change in a data file, with the row still encoded.
+type line struct {
+	W int64           `json:"w"`
+	R json.RawMessage `json:"r"`
+}
+
+// typedLine is one change in a data file, decoded.
+type typedLine[T any] struct {
+	W int64 `json:"w"`
+	R T     `json:"r"`
+}
+
+// eachLine decodes the lines of a data file into L (line or typedLine[T]).
+func eachLine[L any](ctx context.Context, s *store, path string, fn func(L) error) error {
+	rc, err := s.b.Open(ctx, path)
+	if err != nil {
+		return s.errorf("data file %s: %w", path, err)
+	}
+	defer rc.Close()
+	dec := json.NewDecoder(rc)
+	for n := 1; ; n++ {
+		var l L
+		if err := dec.Decode(&l); err == io.EOF {
+			return nil
+		} else if err != nil {
+			return s.errorf("data file %s: change %d: %w", path, n, err)
+		}
+		if err := fn(l); err != nil {
+			return err
+		}
+	}
+}
+
+// Log returns every commit of the table at location, oldest first. It is
+// meant for tools and tests; it reads the whole log.
+func Log(ctx context.Context, location string) ([]Commit, error) {
+	s, err := openStore(ctx, location)
+	if err != nil {
+		return nil, err
+	}
+	v, err := s.latest(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Commit, 0, v)
+	for u := int64(1); u <= v; u++ {
+		c, err := s.mustReadCommit(ctx, u)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+// LatestVersion returns the latest version of the table at location, or 0
+// if it has no commits.
+func LatestVersion(ctx context.Context, location string) (int64, error) {
+	s, err := openStore(ctx, location)
+	if err != nil {
+		return 0, err
+	}
+	return s.latest(ctx)
+}
