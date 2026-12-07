@@ -173,7 +173,7 @@ var errCrash = errors.New("simulated crash")
 // restarts it with a fresh engine and checks that the tables equal a
 // single clean run (exactly-once).
 func TestCrashRecovery(t *testing.T) {
-	for _, point := range []hookPoint{hookAfterOffsets, hookAfterExec, hookAfterTables, hookAfterState} {
+	for _, point := range []hookPoint{hookAfterOffsets, hookAfterExec, hookAfterTables, hookAfterNodes, hookAfterState} {
 		t.Run(string(point), func(t *testing.T) {
 			crash := withHook(func(_ string, p hookPoint, epoch uint64) error {
 				if p == point && epoch == 2 {

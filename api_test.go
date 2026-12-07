@@ -282,3 +282,62 @@ func TestReadTableByLocationCompiles(t *testing.T) {
 		t.Fatalf("got\n%s", got)
 	}
 }
+
+func TestTableLocation(t *testing.T) {
+	for _, c := range []struct{ storage, want string }{
+		{"s3://lake/shop", "s3://lake/shop/users"},
+		{"s3://lake/shop/", "s3://lake/shop/users"},
+		{"s3://lake/shop?region=eu", "s3://lake/shop/users?region=eu"},
+		{"", ""},
+	} {
+		if got := stream.TableLocation(c.storage, "users"); got != c.want {
+			t.Errorf("TableLocation(%q) = %q, want %q", c.storage, got, c.want)
+		}
+		if got := plan.TableLocation(c.storage, "users"); got != stream.TableLocation(c.storage, "users") {
+			t.Errorf("differs from plan.TableLocation: %q", got)
+		}
+	}
+	p := stream.NewPipeline("x", stream.Storage("mem://lake"))
+	p.StreamingTable("moved", p.ReadTable("t"), stream.Location("mem://elsewhere/m"))
+	if got := p.TableLocation("moved"); got != "mem://elsewhere/m" {
+		t.Errorf("Location option ignored: %q", got)
+	}
+	if got := p.TableLocation("other"); got != "mem://lake/other" {
+		t.Errorf("default: %q", got)
+	}
+}
+
+func TestEpochLimits(t *testing.T) {
+	p := stream.NewPipeline("x")
+	goDF := p.ReadFiles("f_files", "mem://in/", stream.JSON, stream.MaxFilesPerEpoch(10), stream.MaxBytesPerEpoch(64<<20))
+	sqlDF := p.SQL("f", "SELECT * FROM STREAM read_files('mem://in/', format => 'json', maxFilesPerEpoch => 10, maxBytesPerEpoch => 67108864)")
+	g, err := goDF.Plan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := sqlDF.Plan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bind.Format(g) != bind.Format(s) {
+		t.Fatalf("Go and SQL differ\n%s%s", bind.Format(g), bind.Format(s))
+	}
+	if !strings.Contains(bind.Format(g), "maxbytesperepoch => '67108864'") {
+		t.Fatalf("got %s", bind.Format(g))
+	}
+	for _, ok := range []string{"'128m'", "'1GiB'", "'64 MB'", "0", "1024"} {
+		df := p.SQL("q", "SELECT * FROM read_files('mem://in/', format => 'json', maxBytesPerEpoch => "+ok+")")
+		if err := df.Err(); err != nil {
+			t.Errorf("%s: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"'lots'", "-1", "'12x'"} {
+		df := p.SQL("q", "SELECT * FROM read_files('mem://in/', format => 'json', maxBytesPerEpoch => "+bad+")")
+		if err := df.Err(); err == nil || !strings.Contains(err.Error(), "maxBytesPerEpoch") {
+			t.Errorf("%s: got %v", bad, err)
+		}
+	}
+	if err := p.ReadFiles("f", "mem://in/", stream.JSON, stream.MaxFilesPerEpoch(-1)).Err(); err == nil {
+		t.Error("negative maxFilesPerEpoch accepted")
+	}
+}

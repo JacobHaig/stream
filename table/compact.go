@@ -1,7 +1,7 @@
 package table
 
 import (
-	"bytes"
+	"bufio"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/zset"
 )
@@ -63,26 +62,20 @@ func compactOnce(ctx context.Context, s *store) (done bool, err error) {
 		return true, nil
 	}
 
-	var buf bytes.Buffer
-	var rows int64
-	if st.schema != nil {
-		rows, err = compactRows(ctx, s, st, &buf)
-	} else {
-		rows, err = compactTyped(ctx, s, st, &buf)
-	}
+	txn := strings.ToLower(rand.Text())
+	path := fmt.Sprintf("%s%020d-%s.jsonl", dataPrefix, v+1, txn)
+	f, err := s.writeDataFile(ctx, path, func(buf *bufio.Writer) (int64, error) {
+		if st.schema != nil {
+			return compactRows(ctx, s, st, buf)
+		}
+		return compactTyped(ctx, s, st, buf)
+	})
 	if err != nil {
 		return false, err
 	}
-
-	txn := strings.ToLower(rand.Text())
 	var adds []AddFile
-	if rows > 0 {
-		path := fmt.Sprintf("%s%020d-%s.jsonl", dataPrefix, v+1, txn)
-		size := int64(buf.Len())
-		if err := s.b.Put(ctx, path, &buf); err != nil {
-			return false, s.errorf("compact: write data file: %w", err)
-		}
-		adds = []AddFile{{Path: path, Rows: rows, Bytes: size}}
+	if f.Rows > 0 {
+		adds = []AddFile{f}
 	}
 	removes := make([]string, len(st.live))
 	for i, f := range st.live {
@@ -125,7 +118,7 @@ func compactOnce(ctx context.Context, s *store) (done bool, err error) {
 // compactTyped writes the consolidated contents of a typed table to buf.
 // Rows are consolidated by their JSON encoding, in order of first
 // appearance, so it works without the row type.
-func compactTyped(ctx context.Context, s *store, st state, buf *bytes.Buffer) (int64, error) {
+func compactTyped(ctx context.Context, s *store, st state, buf *bufio.Writer) (int64, error) {
 	var order []string
 	weights := map[string]int64{}
 	for _, f := range st.live {
@@ -163,13 +156,10 @@ func compactTyped(ctx context.Context, s *store, st state, buf *bytes.Buffer) (i
 // compactRows writes the consolidated contents of a dynamic table to buf.
 // Rows are decoded and consolidated by identity, so rows written under
 // different schema versions (with fewer trailing columns) merge correctly.
-func compactRows(ctx context.Context, s *store, st state, buf *bytes.Buffer) (int64, error) {
-	var all zset.Batch[row.Row]
-	var err error
-	for _, f := range st.live {
-		if all, err = readRowFile(ctx, s, f.Path, all); err != nil {
-			return 0, err
-		}
+func compactRows(ctx context.Context, s *store, st state, buf *bufio.Writer) (int64, error) {
+	all, err := readRowFiles(ctx, s, st.live, nil)
+	if err != nil {
+		return 0, err
 	}
 	var line []byte
 	var rows int64

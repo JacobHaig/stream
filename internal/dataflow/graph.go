@@ -23,6 +23,7 @@ type Graph struct {
 	nodes       []Node
 	sources     []Source
 	tables      []Table
+	changed     []bool // by node: state may differ from the last snapshot
 }
 
 // NewGraph returns an empty graph for the named pipeline. parallelism is the
@@ -58,6 +59,7 @@ func (g *Graph) Add(n Node) NodeID {
 	}
 	nb.setID(id)
 	g.nodes = append(g.nodes, n)
+	g.changed = append(g.changed, true)
 	if s, ok := n.(Source); ok && n.Kind() == KindSource {
 		g.sources = append(g.sources, s)
 	}
@@ -100,6 +102,7 @@ func (g *Graph) Table(name string) Table {
 type Result struct {
 	outputs []any
 	stats   []NodeStats
+	given   map[NodeID]any // outputs given to ExecGiven, not computed
 }
 
 // NodeStats measures one node during one Exec.
@@ -124,8 +127,14 @@ func lenOf(v any) int {
 // It is nil when the node produced an empty batch.
 func (r *Result) Output(id NodeID) any { return r.outputs[id] }
 
-// Rows returns the number of changes in the output of node id.
-func (r *Result) Rows(id NodeID) int { return lenOf(r.outputs[id]) }
+// Rows returns the number of changes in the output of node id: 0 for a node
+// whose output was given (ExecGiven).
+func (r *Result) Rows(id NodeID) int {
+	if _, ok := r.given[id]; ok {
+		return 0
+	}
+	return lenOf(r.outputs[id])
+}
 
 // Exec runs one epoch through the graph. sources maps each source node's ID
 // to the batch that Source.Read returned for this epoch; a missing entry is
@@ -140,7 +149,16 @@ func (r *Result) Rows(id NodeID) int { return lenOf(r.outputs[id]) }
 // applied the epoch and others have not. Restore a snapshot (or build a new
 // graph) before trying the epoch again.
 func (g *Graph) Exec(ctx context.Context, sources map[NodeID]any) (*Result, error) {
-	res := &Result{outputs: make([]any, len(g.nodes)), stats: make([]NodeStats, len(g.nodes))}
+	return g.ExecGiven(ctx, sources, nil)
+}
+
+// ExecGiven is Exec in which the nodes in given do not run: their output is
+// the given value (nil for an empty batch), and their state is untouched.
+// It runs part of a graph, for example the tables that a changed
+// definition recomputes, with the stored contents of the tables they read
+// given as the output of those tables' nodes.
+func (g *Graph) ExecGiven(ctx context.Context, sources map[NodeID]any, given map[NodeID]any) (*Result, error) {
+	res := &Result{outputs: make([]any, len(g.nodes)), stats: make([]NodeStats, len(g.nodes)), given: given}
 	if g.parallelism <= 1 || len(g.nodes) <= 1 {
 		for _, n := range g.nodes {
 			if err := ctx.Err(); err != nil {
@@ -199,6 +217,9 @@ func (g *Graph) Exec(ctx context.Context, sources map[NodeID]any) (*Result, erro
 
 // step runs one node and turns a panic into an error.
 func (g *Graph) step(ctx context.Context, n Node, res *Result, sources map[NodeID]any) (out any, err error) {
+	if v, ok := res.given[n.ID()]; ok {
+		return v, nil
+	}
 	outputs := res.outputs
 	defer func() {
 		if p := recover(); p != nil {
@@ -219,6 +240,7 @@ func (g *Graph) step(ctx context.Context, n Node, res *Result, sources map[NodeI
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", n.Label(), err)
 	}
+	g.stepped(n, inputs, out)
 	st := NodeStats{RowsOut: lenOf(out), Duration: time.Since(start)}
 	for _, in := range inputs {
 		st.RowsIn += lenOf(in)
@@ -263,6 +285,11 @@ func (g *Graph) Snapshot(w io.Writer) error {
 	if err := gob.NewEncoder(w).Encode(&snap); err != nil {
 		return fmt.Errorf("dataflow: snapshot %s: %w", g.name, err)
 	}
+	for _, n := range g.nodes {
+		if n.Stateful() {
+			g.Snapshotted(n.ID())
+		}
+	}
 	return nil
 }
 
@@ -302,6 +329,11 @@ func (g *Graph) Restore(r io.Reader) error {
 	}
 	if seen != want {
 		return fmt.Errorf("%w: snapshot has %d stateful nodes, graph has %d", ErrSnapshotMismatch, seen, want)
+	}
+	for _, n := range g.nodes {
+		if n.Stateful() {
+			g.Snapshotted(n.ID())
+		}
 	}
 	return nil
 }

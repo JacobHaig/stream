@@ -26,7 +26,7 @@
 //  3. Commit outputs. Each table's delta is committed to its table
 //     location, then to its extra sinks (stream.ExportTo). Table and sink
 //     commits are idempotent by epoch.
-//  4. Checkpoint. The operator state is written to state/E.gob, then the
+//  4. Checkpoint. The operator state is written (see below), then the
 //     commit record commits/E.json. The commit record is the single marker
 //     that epoch E is done.
 //
@@ -48,7 +48,8 @@
 // Under the Checkpoints URL, each pipeline has its own directory:
 //
 //	<checkpoints>/<pipeline>/offsets/<epoch>.json  the plan of each epoch
-//	<checkpoints>/<pipeline>/state/<epoch>.gob     operator state after it
+//	<checkpoints>/<pipeline>/state/<epoch>.json    operator state after it: a manifest
+//	<checkpoints>/<pipeline>/state/nodes/<epoch>-<node>.bin  state of one node
 //	<checkpoints>/<pipeline>/commits/<epoch>.json  the "done" marker
 //	<checkpoints>/<pipeline>/events/<run>-<seq>.jsonl  the event log
 //	<checkpoints>/<pipeline>/epoch_base.json       see Full refresh
@@ -58,6 +59,22 @@
 // sorted listing is in epoch order. The engine keeps the files of the last
 // KeepCheckpoints epochs and deletes older ones. Event files are not
 // deleted.
+//
+// Operator state is saved per node, and only for the nodes an epoch
+// changed: a node whose inputs were empty keeps its files. A changed node
+// is written as a delta (what changed since it was last written: the rows a
+// join integrated, the groups an aggregate touched) until its deltas add up
+// to its full snapshot, or 32 of them; then in full again. The manifest
+// state/E.json lists, per stateful node, its full snapshot and deltas, so a
+// snapshot costs about the size of the epoch, not of the state. Node files
+// are written before the manifest and the manifest before the commit
+// record; a crash in between replays the epoch from the previous manifest,
+// and files that no kept manifest points to are deleted with old
+// checkpoints. State over dynamic rows uses a length-prefixed binary
+// encoding; typed state uses encoding/gob. Checkpoints written as one gob
+// file per epoch (state/E.gob) are still read, and converted to a
+// manifest at the next start. StateSize reports the size of a pipeline's
+// state.
 //
 // # Pipeline DAG
 //
@@ -150,10 +167,14 @@
 //   - unchanged: same definition and schema.
 //   - schema_grew: columns were appended (a source gained a field that a
 //     star selects). Stored rows stay valid, read with null in the new
-//     columns; nothing is rewritten.
+//     columns; nothing is rewritten. When the field arrives only while the
+//     epoch reads its files, the table is decided unchanged at start and
+//     changes to schema_grew ("column seq added upstream") when the epoch
+//     commits, with a table_decision event of that epoch.
 //   - recompute: the definition changed, an input was recomputed, a new
 //     table was added, or a column was widened (Int to Float). The table is
-//     recomputed by difference, below.
+//     recomputed by difference, below. "an input changed (...)" names only
+//     the inputs that changed.
 //   - new_data_only: the definition changed and the table has the property
 //     refresh_policy = 'new_data_only'. Stored rows are kept; the new
 //     definition applies to data that arrives from now on.
@@ -161,11 +182,15 @@
 //     fails with "full refresh needed: <reason>" and writes nothing, until
 //     it runs with FullRefresh.
 //
-// Recompute by difference. A fresh graph reads every source from its
-// beginning up to the end offsets of the epoch, which gives the full new
-// contents of every table. Each table commits only the difference with its
-// stored contents, so an unchanged table writes nothing, and tables
-// downstream change only where the recomputed rows did. The epoch is a
+// Recompute by difference. The recomputed tables are those decided
+// recompute and every table downstream of one. They run in a fresh graph
+// from the beginning of their sources up to the end offsets of the epoch;
+// a kept table they read (unchanged definition, inputs not recomputed)
+// gives its stored contents instead of being recomputed, so its sources
+// are not read again. Kept tables keep their state and take in the epoch's
+// new data as in a normal epoch. Each recomputed table commits only the
+// difference with its stored contents, so tables downstream change only
+// where the recomputed rows did. The epoch is a
 // normal idempotent epoch with cause "recompute" in its commit record and
 // events; the fresh graph's state becomes the pipeline's state. The offset
 // log marks the epoch as a recompute, so a crash during it replays the same

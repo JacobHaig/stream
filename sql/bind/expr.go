@@ -135,9 +135,9 @@ var binaryOps = map[ast.BinaryOp]plan.Op{
 func (c *exprCtx) column(e *ast.ColumnRef) plan.Expr {
 	switch len(e.Parts) {
 	case 1:
-		return plan.Col{Name: e.Parts[0].Name}
+		return plan.Col{Name: e.Parts[0].Name, Pos: c.b.pos(e.Pos())}
 	case 2:
-		return plan.Col{Table: e.Parts[0].Name, Name: e.Parts[1].Name}
+		return plan.Col{Table: e.Parts[0].Name, Name: e.Parts[1].Name, Pos: c.b.pos(e.Pos())}
 	}
 	c.b.fail(e.Pos(), "nested names such as "+ast.String(e)+" are not supported", "use table.column")
 	return null
@@ -268,7 +268,7 @@ func (c *exprCtx) call(e *ast.FuncCall) plan.Expr {
 		return c.aggregate(f, e)
 	}
 	b.checkCall(f, e)
-	return plan.Call{Name: f.Name, Args: c.exprs(e.Args)}
+	return plan.Call{Name: f.Name, Args: c.exprs(e.Args), Pos: c.b.pos(e.Pos())}
 }
 
 func aggHint(clause string) string {

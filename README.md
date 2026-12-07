@@ -11,52 +11,62 @@ streaming tables, materialized views and CDC tables all run on one incremental
 engine. Output is exactly-once: the engine works in micro-batch epochs with an
 offset log and a commit log.
 
-## A short example
+## Quick start
+
+No Go structs and no declared types: columns are named by strings, and each
+schema comes from the data and grows when new fields appear.
 
 ```go
-type Order struct {
-    ID         int64 `json:"id"`
-    CustomerID int64 `json:"customer_id"`
-    Amount     int64 `json:"amount"`
-}
+import (
+    "github.com/uhstray-io/stream"
+    "github.com/uhstray-io/stream/engine"
+)
 
-func amountIsPositive(o Order) bool { return o.Amount > 0 }
-func orderCustomer(o Order) int64   { return o.CustomerID }
-func orderAmount(o Order) int64     { return o.Amount }
+// 1. A pipeline. Its tables are stored under the lake folder.
+p := stream.NewPipeline("shop", stream.Storage("s3://lake/shop"))
 
-p := stream.NewPipeline("sales", stream.Storage("s3://lake/sales"))
+// 2. Bronze: read JSON files; the schema comes from the data.
+viewFiles := p.ReadFiles("page_view_files", "s3://landing/page_views/", stream.JSON)
+raw := p.StreamingTable("page_views_raw", viewFiles)
 
-// Read new order files. Nothing is stored yet.
-rawOrders := p.Read(files.Source[Order]("s3://landing/orders/", format.JSONLines[Order]()))
+// 3. Silver: every column ("*" follows new columns), only rows with a user.
+hasUser := stream.Expect("has_user", "user_id IS NOT NULL", stream.Drop)
+views := p.StreamingTable("page_views", raw.Select("*"), hasUser)
 
-// A streaming table that drops rows that break a rule.
-orders := p.StreamingTable("orders", rawOrders,
-    stream.Expect("amount_is_positive", amountIsPositive, stream.Drop))
+// 4. Gold: views per day, kept up to date incrementally.
+p.MaterializedView("views_per_day", views.GroupBy("day").Agg(stream.Count().As("views")))
 
-// A materialized view, kept up to date incrementally.
-p.MaterializedView("spend_per_customer", orders.GroupBy(orderCustomer).Sum(orderAmount))
-
-// Run it.
+// 5. Run it: process what is there, then stop.
 e := engine.New(engine.Checkpoints("s3://lake/_checkpoints"))
 e.Add(p, engine.Triggered())
 err := e.Run(ctx)
 ```
 
-## Examples
+The same pipeline can be written in SQL, in `.sql` files that
+`stream run DIR` runs:
 
-Runnable examples are in [examples/](examples/README.md). They run three
-pipelines in one engine: file ingestion with an expectation and AUTO CDC
-(SCD type 1 and 2), a pipeline of materialized views (aggregates, joins, an
-anti-join, a left join) that reads the first pipeline's tables, and an
-independent pipeline that runs at the same time.
-
-```sh
-go run ./examples/local      # on the local disk, in a new temporary folder
-go run ./examples/s3 -bucket demo -endpoint http://localhost:9000 -path-style   # on MinIO
+```sql
+CREATE OR REFRESH STREAMING TABLE page_views (
+  CONSTRAINT has_user EXPECT (user_id IS NOT NULL) ON VIOLATION DROP ROW
+) AS SELECT * FROM STREAM(page_views_raw);
 ```
 
-[examples/README.md](examples/README.md) walks through the pipelines step by
-step and shows how to run the S3 example with MinIO.
+## Examples
+
+Runnable examples are in [examples/](examples/README.md), with a
+step-by-step walkthrough:
+
+```sh
+go run ./examples/medallion       # bronze, silver and gold over four days, in Go
+go run ./examples/medallion-sql   # the same pipeline as .sql files; same output
+go run ./examples/local           # three pipelines in one engine, on the local disk
+go run ./examples/s3 -bucket demo -endpoint http://localhost:9000 -path-style   # the same on MinIO
+go run ./examples/typed           # the optional API with Go structs
+```
+
+The medallion example shows schema evolution (a new field appears on day 2),
+an edited table definition that is recomputed and writes only the rows that
+differ (day 3), AUTO CDC with updates and deletes, and incremental days.
 
 ## Status
 

@@ -29,6 +29,7 @@ type GroupNode[T any, K comparable, A any, R, O comparable] struct {
 	agg   Agg[T, A, R]
 	out   func(K, R) O
 	state map[K]*groupState[A, O]
+	dirty map[K]struct{} // groups changed since the last snapshot
 }
 
 type groupState[A any, O comparable] struct {
@@ -76,6 +77,12 @@ func (n *GroupNode[T, K, A, R, O]) Step(_ context.Context, inputs []any) (any, e
 		touched.add(k)
 		st.acc = n.agg.Add(st.acc, c.Row, c.Weight)
 		st.count += c.Weight
+	}
+	if n.dirty == nil {
+		n.dirty = map[K]struct{}{}
+	}
+	for _, k := range touched.keys {
+		n.dirty[k] = struct{}{}
 	}
 	var out zset.Batch[O]
 	for _, k := range touched.keys {
@@ -127,8 +134,44 @@ func (n *GroupNode[T, K, A, R, O]) Restore(r io.Reader) error {
 	for _, e := range es {
 		n.state[e.Key] = &groupState[A, O]{acc: e.Acc, count: e.Count, out: e.Out, hasOut: e.HasOut}
 	}
+	n.dirty = nil
 	return nil
 }
+
+// groupDelta is the change of a group node's state: the groups that
+// changed, and the keys of the groups that went away.
+type groupDelta[K comparable, A any, O comparable] struct {
+	Set []groupEntry[K, A, O]
+	Del []K
+}
+
+func (n *GroupNode[T, K, A, R, O]) snapshotDelta(w io.Writer) error {
+	var d groupDelta[K, A, O]
+	for k := range n.dirty {
+		if st := n.state[k]; st != nil {
+			d.Set = append(d.Set, groupEntry[K, A, O]{Key: k, Acc: st.acc, Count: st.count, Out: st.out, HasOut: st.hasOut})
+		} else {
+			d.Del = append(d.Del, k)
+		}
+	}
+	return encodeState(w, d)
+}
+
+func (n *GroupNode[T, K, A, R, O]) restoreDelta(r io.Reader) error {
+	var d groupDelta[K, A, O]
+	if err := decodeState(r, &d); err != nil {
+		return err
+	}
+	for _, k := range d.Del {
+		delete(n.state, k)
+	}
+	for _, e := range d.Set {
+		n.state[e.Key] = &groupState[A, O]{acc: e.Acc, count: e.Count, out: e.Out, hasOut: e.HasOut}
+	}
+	return nil
+}
+
+func (n *GroupNode[T, K, A, R, O]) clearDelta() { n.dirty = nil }
 
 // CountAgg counts the rows of a group.
 func CountAgg[T any]() Agg[T, int64, int64] {

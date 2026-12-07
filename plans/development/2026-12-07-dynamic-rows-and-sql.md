@@ -245,6 +245,92 @@ These are measured by benchmarks, not promised.
 If any target is missed by a wide margin, the next step is batch-at-a-time
 (columnar) expression evaluation, not a redesign.
 
+#### Measured results (2026-12-07)
+
+- **Machine:** Apple M5, 10 cores, 24 GB, GOMAXPROCS=10, go1.27.4, local
+  disk. Other agents were running, with a load average of 1.5 to 2.9. Use
+  CPU time and allocations to compare runs, because they depend less on
+  this load than wall time does.
+- **Data set:** 1M page views (about 10 fields with a nested object; 212 MiB
+  of JSON Lines in 100 files), 100k users, and 152k user change events
+  (CSV, 10 files; inserts, updates, deletes, out of order).
+- **Pipeline:** bronze `read_files` JSON → silver filter, projection and
+  `has_user` expectation → gold `GROUP BY page, device`, plus AUTO CDC
+  users and a join `GROUP BY country, tier`. It runs end to end through the
+  engine with a Triggered run, unless the table says otherwise.
+- **Before and after:** "Before" is one run before the hot-spot fixes.
+  "After" is the median of 3 runs after the fixes: per-node delta state in
+  a binary encoding, partial recompute, a row-line decoder for stored
+  tables, streaming table writes, and a cap on each epoch.
+
+| Step | Wall before → after | Rows/s after | CPU before → after | Allocated before → after | Peak heap before → after |
+|---|---:|---:|---:|---:|---:|
+| Initial load, bronze only | 1.30 → 1.23 s | 811k | 1.31 → 1.20 s | 1.21 GiB → 587 MiB | 535 → 184 MiB |
+| Initial load, + silver | 1.49 → 1.43 s | 698k | 1.74 → 1.53 s | 1.59 GiB → 791 MiB | 823 → 256 MiB |
+| Initial load, + gold `GROUP BY` | 1.52 → 1.57 s | 637k | 1.77 → 1.58 s | 1.61 GiB → 811 MiB | 764 → 240 MiB |
+| Initial load, full medallion (Go API) | 2.05 → 2.17 s | 461k | 2.62 → 2.35 s | 2.41 → 1.41 GiB | 1.06 GiB → 646 MiB |
+| Initial load, full medallion (SQL) | 2.08 → 2.18 s | 458k | 2.66 → 2.46 s | 2.41 → 1.41 GiB | 1.16 GiB → 545 MiB |
+| +10k rows, a new engine per update | 430 → 353 ms | 28k | 517 → 324 ms | 774 → 265 MiB | 346 → 187 MiB |
+| +10k rows, a running engine | 259 → 158 ms | 63k | 210 → 39 ms | 336 → 13 MiB | 396 → 138 MiB |
+| +10k rows with a new field | 424 → 388 ms | 26k | 486 → 365 ms | 793 → 285 MiB | 314 → 198 MiB |
+| Silver filter edited: recompute by difference | 5.22 → 1.46 s | 761k | 6.26 → 1.73 s | 4.76 → 1.31 GiB | 1.37 GiB → 905 MiB |
+| The same edit, from scratch (for comparison) | 2.17 → 2.33 s | 476k | 2.76 → 2.62 s | 2.47 → 1.49 GiB | 1.07 GiB → 519 MiB |
+| AUTO CDC only: 1M users, 1.52M events | 1.79 → 1.77 s | 858k | 2.41 → 2.33 s | 2.68 → 2.30 GiB | 1.0 GiB → 974 MiB |
+
+The medallion's operator state is 23 MiB after the initial load (27 MiB
+before). For 1M users, the CDC state is 53 MiB and the stored table is
+45 MiB. All checks pass, before and after:
+
+- the gold tables equal values computed from the generator;
+- Go and SQL give the same plan and the same tables;
+- a schema change rewrites no old rows;
+- recompute by difference equals a from-scratch run.
+
+Every target above is met end to end.
+
+**Fixed:**
+
+1. **A full snapshot of the operator state in every epoch.** This made 96%
+   of the bytes allocated in a running-engine update. Now only the nodes
+   whose state changed are written, as deltas in a binary encoding. A
+   10k-row update to a running engine now uses 39 ms of CPU (was 210 ms)
+   and allocates 13 MiB (was 336 MiB).
+2. **Slow recompute.** A reflective JSON decode of stored tables, and an
+   unneeded recompute of the unchanged bronze table, made recompute by
+   difference 2.4× slower than from scratch. Now it is 1.6× faster than from
+   scratch (1.46 s against 2.33 s), with 5.6× fewer objects allocated.
+3. **Memory churn in the initial load.** Growing write buffers, whole-file
+   reads and unbounded epochs caused this. Now the full load allocates 42%
+   less, and its peak heap is 40% lower (646 MiB, was 1.06 GiB). Bronze alone
+   peaks at 184 MiB (was 535 MiB).
+
+**Still open:**
+
+- **A latency floor for each epoch.** A running-engine update takes 158 ms
+  of wall time but only 39 ms of CPU. A 1k-row update also takes about
+  140 ms. The rest is waiting, probably for the file syncs of each epoch
+  (data files, logs, state, commit). This is not confirmed. This floor,
+  not computation, now sets small-update latency.
+- **Parallelism.** End-to-end runs use 1.0 to 1.3 of 10 cores. Throughput
+  per core is good, but the epochs run mostly on one core.
+- **Starting a new engine.** An update with a new engine (`--once`) uses
+  324 ms of CPU, against 39 ms in a running engine. Most of the difference
+  is restoring the operator state (rebuilding the join and CDC indexes) and
+  the garbage collection that follows.
+- **Peak heap of the CDC and recompute steps.** AUTO CDC over 1M users
+  peaks at 974 MiB, and recompute at 905 MiB. Neither changed much.
+
+**How to run the benchmarks:**
+
+- `go run ./bench/cmd/report` prints this table at full size. Add
+  `-repeat 3` for the median of 3 runs (use it on a busy machine), and
+  `-size small` for a quick run.
+- To profile one step, add `-profile load|warm|cold|recompute|...` with
+  `-cpuprofile FILE` and `-memprofile FILE`.
+- `go test ./bench/...` runs the suite at a small size and checks the results.
+- `go test -bench . ./bench/` runs the benchmarks at 1M rows. Set
+  `BENCH_SIZE=small` for a quick run.
+
 ## 5. Work breakdown
 
 | Wave | Workstream | Owns |

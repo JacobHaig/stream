@@ -14,8 +14,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 
+	"github.com/uhstray-io/stream/examples/internal/cli"
 	"github.com/uhstray-io/stream/examples/sales"
 )
 
@@ -48,7 +48,7 @@ func parseFlags() config {
 // run is the whole program. Tests call it directly.
 func run(ctx context.Context, cfg config, out io.Writer) error {
 	// 1. Choose the folder that holds everything.
-	dir, err := chooseFolder(cfg.dir)
+	dir, err := cli.DataFolder(cfg.dir, "shop")
 	if err != nil {
 		return err
 	}
@@ -59,30 +59,9 @@ func run(ctx context.Context, cfg config, out io.Writer) error {
 	loc := sales.LocationsUnder(dir)
 
 	// 3. Run the walkthrough.
-	if err := sales.Walkthrough(ctx, out, loc, sales.NewLogger(cfg.verbose)); err != nil {
+	if err := sales.Walkthrough(ctx, out, loc, cli.Logger(cfg.verbose)); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "\nThe files, tables and checkpoints are in %s\n", dir)
 	return nil
-}
-
-// chooseFolder returns the absolute path of the data folder. With an empty
-// dir it creates a new temporary folder. Otherwise dir must be new or empty:
-// in a folder from an earlier run, the old files were already read, and the
-// example would have nothing to do.
-func chooseFolder(dir string) (string, error) {
-	if dir == "" {
-		return os.MkdirTemp("", "stream-example-")
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return "", err
-	}
-	if len(entries) > 0 {
-		return "", fmt.Errorf("folder %s is not empty: choose a new or empty folder", dir)
-	}
-	return filepath.Abs(dir)
 }

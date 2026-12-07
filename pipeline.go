@@ -74,6 +74,22 @@ func NewPipeline(name string, opts ...PipelineOption) *Pipeline {
 // Name returns the pipeline name.
 func (p *Pipeline) Name() string { return p.name }
 
+// TableLocation returns where a pipeline stores the table name by default:
+// the storage URL joined with the name, with any query parameters kept at
+// the end. It is the rule the compiler and the engine use.
+//
+//	stream.TableLocation("s3://lake/shop?region=eu", "users") // "s3://lake/shop/users?region=eu"
+func TableLocation(storage, name string) string { return plan.TableLocation(storage, name) }
+
+// TableLocation returns where this pipeline stores the table name: the
+// table's Location option if it has one, else TableLocation(storage, name).
+func (p *Pipeline) TableLocation(name string) string {
+	if d, ok := p.byName[name]; ok && d.t.Location != "" {
+		return d.t.Location
+	}
+	return TableLocation(p.storage, name)
+}
+
 // ---------------------------------------------------------------------------
 // Sources
 
@@ -98,6 +114,20 @@ func Evolve(mode Evolution) ReadOption {
 // Glob reads only the files whose name matches the pattern (path.Match).
 func Glob(pattern string) ReadOption {
 	return func(o map[string]string) { o["pathglobfilter"] = pattern }
+}
+
+// MaxFilesPerEpoch limits how many new files one epoch reads (default
+// 1000; 0 means no limit). In SQL: maxFilesPerEpoch => 100.
+func MaxFilesPerEpoch(n int) ReadOption {
+	return func(o map[string]string) { o["maxfilesperepoch"] = strconv.Itoa(n) }
+}
+
+// MaxBytesPerEpoch limits the total size of the new files one epoch reads,
+// so that a large backlog is processed in several epochs (default 128 MiB;
+// 0 means no limit). An epoch always reads at least one file. In SQL:
+// maxBytesPerEpoch => '64m' (bytes, or a number with k, m, g or t).
+func MaxBytesPerEpoch(n int64) ReadOption {
+	return func(o map[string]string) { o["maxbytesperepoch"] = strconv.FormatInt(n, 10) }
 }
 
 // FileOption sets a read_files option by name, as in SQL: FileOption("sep", ";").

@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/plan"
@@ -191,7 +190,7 @@ func shapeOfPlan(pp *plan.Pipeline) shape {
 	for _, t := range pp.Tables {
 		loc := t.Location
 		if loc == "" {
-			loc = joinLocation(pp.Storage, t.Name)
+			loc = plan.TableLocation(pp.Storage, t.Name)
 		}
 		st := shapeTable{name: t.Name, location: loc}
 		for _, k := range t.Sinks {
@@ -233,20 +232,6 @@ func walkSources(n plan.Node, f func(plan.Source)) {
 			walkSources(in, f)
 		}
 	}
-}
-
-// joinLocation joins a storage URL with a table name, before any query,
-// like stream.Storage does.
-func joinLocation(storage, name string) string {
-	if storage == "" {
-		return ""
-	}
-	path, query, hasQuery := strings.Cut(storage, "?")
-	path = strings.TrimRight(path, "/") + "/" + name
-	if hasQuery {
-		path += "?" + query
-	}
-	return path
 }
 
 // compilePlan compiles a logical plan, binding each source against

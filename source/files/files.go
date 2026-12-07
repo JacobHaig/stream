@@ -60,6 +60,7 @@ type Option func(*config)
 
 type config struct {
 	maxFiles int
+	maxBytes int64
 	glob     string
 	skip     bool
 	onSkip   func(*BadRecordError)
@@ -73,8 +74,22 @@ type config struct {
 }
 
 // MaxFilesPerEpoch limits how many new files one epoch reads. n <= 0 means
-// no limit (the default).
+// no limit. The default is no limit for Source and 1000 for Rows.
 func MaxFilesPerEpoch(n int) Option { return func(c *config) { c.maxFiles = n } }
+
+// MaxBytesPerEpoch limits the total size of the new files one epoch reads,
+// so that a large backlog is processed in several epochs instead of being
+// held in memory at once. An epoch always takes at least one file, even a
+// larger one. n <= 0 means no limit. The default is no limit for Source and
+// DefaultMaxBytesPerEpoch for Rows.
+//
+// Splitting a backlog does not affect exactly-once processing: each epoch's
+// files are recorded in its offset, and later epochs take the files that no
+// offset holds yet.
+func MaxBytesPerEpoch(n int64) Option { return func(c *config) { c.maxBytes = n } }
+
+// DefaultMaxBytesPerEpoch is the MaxBytesPerEpoch default of Rows.
+const DefaultMaxBytesPerEpoch = 128 << 20
 
 // Glob reads only files whose key, relative to the source prefix, matches
 // pattern with path.Match. '*' does not match '/': use "*.jsonl" for files
@@ -172,7 +187,8 @@ func (s *source[T]) Latest(ctx context.Context, from typed.Offset) (typed.Offset
 }
 
 // listNew lists the files under the prefix that match the options and are
-// not in done (sorted by key), up to MaxFilesPerEpoch, in key order.
+// not in done (sorted by key), in key order, up to MaxFilesPerEpoch and
+// MaxBytesPerEpoch.
 func listNew(ctx context.Context, b storage.Bucket, cfg config, done []fileEntry, errorf func(string, ...any) error) ([]fileEntry, error) {
 	if cfg.glob != "" {
 		if _, err := path.Match(cfg.glob, ""); err != nil {
@@ -180,6 +196,7 @@ func listNew(ctx context.Context, b storage.Bucket, cfg config, done []fileEntry
 		}
 	}
 	var added []fileEntry
+	var size int64
 	for info, err := range b.List(ctx, "") {
 		if err != nil {
 			return nil, errorf("list: %w", err)
@@ -188,7 +205,11 @@ func listNew(ctx context.Context, b storage.Bucket, cfg config, done []fileEntry
 		if ignored(key) || !cfg.matches(key) || contains(done, key) {
 			continue
 		}
+		if cfg.maxBytes > 0 && len(added) > 0 && size+info.Size > cfg.maxBytes {
+			break
+		}
 		added = append(added, entryOf(info))
+		size += info.Size
 		if cfg.maxFiles > 0 && len(added) >= cfg.maxFiles {
 			break
 		}
@@ -293,14 +314,23 @@ func fetch(ctx context.Context, b storage.Bucket, f fileEntry, errorf func(strin
 	if err != nil {
 		return nil, errorf("%w", err)
 	}
-	data, err := io.ReadAll(rc)
-	rc.Close()
+	defer rc.Close()
+	// Read exactly the recorded size into one buffer of that size, then
+	// make sure the file does not go on.
+	data := make([]byte, f.Size)
+	n, err := io.ReadFull(rc, data)
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) && f.Size > 0 {
+		now := f
+		now.Size = int64(n)
+		return nil, changed(errorf, f, now)
+	}
 	if err != nil {
 		return nil, errorf("read %s: %w", f.Key, err)
 	}
-	if int64(len(data)) != f.Size {
+	var more [1]byte
+	if m, _ := io.ReadFull(rc, more[:]); m > 0 {
 		now := f
-		now.Size = int64(len(data))
+		now.Size = f.Size + 1 // at least
 		return nil, changed(errorf, f, now)
 	}
 	return data, nil

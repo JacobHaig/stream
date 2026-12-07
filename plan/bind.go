@@ -110,6 +110,9 @@ type BindError struct {
 	// Suggestion is the closest existing column name ("" if none is
 	// close).
 	Suggestion string
+	// Pos is where the offending expression is written, when the front
+	// end recorded it (SQL); zero otherwise. Error prefixes it.
+	Pos Pos
 
 	mixed bool // the compile also failed for other reasons
 }
@@ -140,10 +143,40 @@ func prefixed(prefix string, err error) error {
 }
 
 func (e *BindError) Error() string {
+	s := "plan: " + e.Msg
 	if e.Table != "" {
-		return "plan: table " + e.Table + ": " + e.Msg
+		s = "plan: table " + e.Table + ": " + e.Msg
 	}
-	return "plan: " + e.Msg
+	if e.Pos.IsValid() {
+		s = e.Pos.String() + ": " + s
+	}
+	return s
+}
+
+// at sets the position of err to pos when err is a BindError without one.
+func at(err error, pos Pos) error {
+	if be, ok := err.(*BindError); ok && !be.Pos.IsValid() && pos.IsValid() {
+		be.Pos = pos
+	}
+	return err
+}
+
+// firstPos returns the position of the first expression inside e that has
+// one.
+func firstPos(e Expr) Pos {
+	var p Pos
+	walkExpr(e, func(x Expr) {
+		if p.IsValid() {
+			return
+		}
+		switch x := x.(type) {
+		case Col:
+			p = x.Pos
+		case Call:
+			p = x.Pos
+		}
+	})
+	return p
 }
 
 func bindErr(format string, args ...any) error { return &BindError{Msg: fmt.Sprintf(format, args...)} }
@@ -206,7 +239,7 @@ func (r rel) notFound(c Col) error {
 	if len(names) > 0 {
 		msg += fmt.Sprintf(" (columns: %s)", strings.Join(names, ", "))
 	}
-	e := &BindError{Msg: msg, Column: want, Suggestion: suggest}
+	e := &BindError{Msg: msg, Column: want, Suggestion: suggest, Pos: c.Pos}
 	switch {
 	case len(r.empty) > 0:
 		e.Input, e.InputEmpty = r.empty[0], true
@@ -304,7 +337,11 @@ func (b bexpr) pred() func(row.Row) bool {
 // bindExpr binds e against the columns of r.
 func bindExpr(e Expr, r rel) (bexpr, error) {
 	b := exprBinder{r: r}
-	return b.bind(e)
+	x, err := b.bind(e)
+	if err != nil {
+		return x, at(err, firstPos(e))
+	}
+	return x, nil
 }
 
 type exprBinder struct{ r rel }
@@ -328,7 +365,7 @@ func (b exprBinder) bind(e Expr) (bexpr, error) {
 	case Col:
 		p, err := b.r.lookup(e)
 		if err != nil {
-			return bexpr{}, err
+			return bexpr{}, at(err, e.Pos)
 		}
 		return bexpr{kind: b.r.cols[p].kind, col: p, text: e.String(),
 			eval: func(r row.Row) row.Value { return r.Get(p) }}, nil
@@ -370,7 +407,8 @@ func (b exprBinder) bind(e Expr) (bexpr, error) {
 	case Case:
 		return b.caseExpr(e)
 	case Call:
-		return b.call(e)
+		x, err := b.call(e)
+		return x, at(err, e.Pos)
 	case UDF:
 		return b.udf(e)
 	}
@@ -921,7 +959,9 @@ func columnsOf(e Expr, r rel) ([]int, error) {
 			return
 		}
 		var p int
-		if p, err = r.lookup(c); err == nil {
+		if p, err = r.lookup(c); err != nil {
+			err = at(err, c.Pos)
+		} else {
 			out = append(out, p)
 		}
 	})

@@ -85,7 +85,7 @@ func decide(prog *program, stored map[string]tableMeta, committed bool) ([]table
 	rc := &recomputePlan{Reasons: map[string]string{}}
 	var breaking []string
 	for _, t := range prog.tables {
-		d := decideTable(t, stored, committed, prog.policy[t.Name])
+		d := decideTable(t, stored, committed, prog.policy[t.Name], changedInputs(prog, stored, t))
 		if d.decision == DecisionRecompute {
 			d.reason += lookupNote(t)
 		}
@@ -117,7 +117,30 @@ func decide(prog *program, stored map[string]tableMeta, committed bool) ([]table
 	return out, rc, nil
 }
 
-func decideTable(t *plan.TableInfo, stored map[string]tableMeta, committed bool, policy string) tableDecision {
+// changedInputs returns the inputs of t that changed since the stored
+// commit: the pipeline tables whose fingerprint differs from the stored
+// one (or that are new). When none did, t's fingerprint changed through a
+// source it reads (a source's name or options are in it), so the sources
+// are named.
+func changedInputs(prog *program, stored map[string]tableMeta, t *plan.TableInfo) []string {
+	var tables, sources []string
+	for _, in := range t.Inputs {
+		u := prog.table(in)
+		if u == nil {
+			sources = append(sources, in)
+			continue
+		}
+		if m, ok := stored[in]; !ok || m.Fingerprint != u.Fingerprint {
+			tables = append(tables, in)
+		}
+	}
+	if len(tables) > 0 {
+		return tables
+	}
+	return sources
+}
+
+func decideTable(t *plan.TableInfo, stored map[string]tableMeta, committed bool, policy string, changed []string) tableDecision {
 	d := tableDecision{table: t.Name}
 	if !committed {
 		d.decision, d.reason = DecisionNew, "first run"
@@ -145,7 +168,7 @@ func decideTable(t *plan.TableInfo, stored map[string]tableMeta, committed bool,
 	if m.Fingerprint != t.Fingerprint {
 		why := "definition changed"
 		if m.Definition == t.Definition {
-			why = fmt.Sprintf("an input changed (%s)", strings.Join(t.Inputs, ", "))
+			why = fmt.Sprintf("an input changed (%s)", strings.Join(changed, ", "))
 		}
 		if policy == PolicyNewDataOnly {
 			d.decision, d.reason = DecisionNewDataOnly, why+"; refresh_policy = new_data_only: the new definition applies to new data only"
@@ -308,20 +331,62 @@ func changeStrings(changes []row.Change) []string {
 
 // tableSchemaEvent reports a change of a dynamic table's schema between its
 // last commit and this epoch; the first commit reports the initial schema.
-func (r *runner) tableSchemaEvent(epoch uint64, name string, old, cur *row.Schema) {
+// It returns the changes (nil for the first commit).
+func (r *runner) tableSchemaEvent(epoch uint64, name string, old, cur *row.Schema) []row.Change {
 	if cur == nil {
-		return
+		return nil
 	}
 	if old == nil {
 		r.ev.emit(Event{Type: EventSchemaChanged, Epoch: epoch, Table: name, Schema: cur.String(), Message: "initial schema"})
-		return
+		return nil
 	}
 	changes := row.Diff(old, cur)
 	if len(changes) == 0 {
-		return
+		return nil
 	}
 	r.ev.emit(Event{Type: EventSchemaChanged, Epoch: epoch, Table: name, Schema: cur.String(),
 		Changes: changeStrings(changes), Message: describeChanges(changes)})
+	return changes
+}
+
+// grewAtRunTime updates the decisions of the tables whose schema grew while
+// epoch ran: a source got a new column after the pipeline was compiled, so
+// the table was decided unchanged but its schema changed. The decision
+// becomes schema_grew, in the epoch's events and in the Status.
+func (r *runner) grewAtRunTime(epoch uint64, grew map[string][]row.Change) {
+	var ds []tableDecision
+	for i, d := range r.decisions {
+		changes := grew[d.table]
+		if len(changes) == 0 || d.decision != DecisionUnchanged {
+			continue
+		}
+		r.decisions[i] = tableDecision{d.table, DecisionSchemaGrew, describeUpstream(changes)}
+		ds = append(ds, r.decisions[i])
+	}
+	for _, d := range ds {
+		r.ev.emit(Event{Type: EventTableDecision, Epoch: epoch, Table: d.table, Decision: d.decision, Message: d.reason})
+	}
+	r.e.setStatus(r.def, func(s *Status) {
+		for _, d := range ds {
+			if i := slices.IndexFunc(s.Tables, func(ts TableStatus) bool { return ts.Name == d.table }); i >= 0 {
+				s.Tables[i].Decision, s.Tables[i].Reason = d.decision, d.reason
+			}
+		}
+	})
+}
+
+// describeUpstream describes schema changes that came from an input of a
+// table, as in "column seq added upstream".
+func describeUpstream(changes []row.Change) string {
+	parts := make([]string, len(changes))
+	for i, c := range changes {
+		if c.Op == row.AddColumn {
+			parts[i] = fmt.Sprintf("column %s added upstream", c.Column)
+		} else {
+			parts[i] = c.String() + " upstream"
+		}
+	}
+	return strings.Join(parts, ", ")
 }
 
 // executeRecompute runs a recompute by difference: a fresh graph reads every
@@ -379,6 +444,12 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 			batches[src.ID()] = b
 		}
 		return g.Exec(ctx, batches)
+	}
+
+	if len(rec.Recompute.NewDataOnly) == 0 {
+		if res, tables, ok, err := r.recomputePart(ctx, rec, prog, g, read); ok || err != nil {
+			return res, tables, err
+		}
 	}
 
 	// contents[t] is the full new contents; fresh[t] the output of the new
@@ -439,17 +510,255 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 		diff := zset.Consolidate(zset.Concat(c.Rows, zset.Negate(stored)))
 		deltas[t.Name()] = dataflow.RowBatch{Schema: c.Schema, Rows: diff}
 	}
-	r.g, r.prog = g, prog
+	r.g, r.prog, r.lineage = g, prog, false
 	out := func(t dataflow.Table) any { return deltas[t.Name()] }
 	tables, err := r.commitTables(ctx, epoch, out)
 	if err != nil {
 		return nil, nil, err
 	}
+	// Every table ran from the beginning, but only those that the plan
+	// recomputes (and their downstream) count as recomputed. The others
+	// gave their stored rows again, and a new_data_only table wrote only
+	// the epoch's new data.
+	redo := recomputedTables(g, owners(g), rec.Recompute)
 	for i := range tables {
-		tables[i].Recomputed = true
-		tables[i].RowsComputed = computed[tables[i].Name]
+		if redo[tables[i].Name] && !slices.Contains(rec.Recompute.NewDataOnly, tables[i].Name) {
+			tables[i].Recomputed = true
+			tables[i].RowsComputed = computed[tables[i].Name]
+		}
 	}
 	return res, tables, nil
+}
+
+// recomputePart is a recompute that leaves alone the tables it does not
+// need to recompute: those whose definition is unchanged and whose inputs
+// are not recomputed. They keep their state and process the epoch's new
+// data as in a normal epoch; their sources are not read from the
+// beginning. The recomputed tables run from the beginning of their
+// sources, with the stored contents of the kept tables they read as input.
+// It returns ok false, having done nothing, when it cannot tell which
+// state belongs to which table (the full recompute then runs).
+func (r *runner) recomputePart(ctx context.Context, rec offsetRecord, prog *program, g *dataflow.Graph,
+	read func(src dataflow.Source, from, to []byte) (any, error)) (*dataflow.Result, []TableEvent, bool, error) {
+	base := r.kept
+	if base == nil {
+		base = r.manifest
+	}
+	if base == nil {
+		return nil, nil, false, nil
+	}
+	own := owners(g)
+	if slices.Contains(own, "?") {
+		return nil, nil, false, nil
+	}
+
+	redo := recomputedTables(g, own, rec.Recompute)
+	if len(redo) == len(g.Tables()) {
+		return nil, nil, false, nil
+	}
+
+	// Restore the kept tables' state, found by table and place.
+	seq := map[string]int{}
+	for _, n := range g.Nodes() {
+		if !n.Stateful() {
+			continue
+		}
+		table := own[n.ID()]
+		s := seq[table]
+		seq[table]++
+		if table == "" || redo[table] {
+			continue
+		}
+		i := slices.IndexFunc(base.Nodes, func(nm nodeManifest) bool {
+			return nm.Table == table && nm.Seq == s && nm.Label == n.Label()
+		})
+		if i < 0 {
+			return nil, nil, false, nil
+		}
+		if err := r.restoreNode(ctx, g, n.ID(), base.Epoch, base.Nodes[i]); err != nil {
+			var rf *restoreFailed
+			if errors.As(err, &rf) {
+				return nil, nil, false, nil
+			}
+			return nil, nil, false, err
+		}
+	}
+
+	// readFor reads every source that a node of the selected tables reads.
+	readFor := func(selected func(table string) bool, rangeOf func(sourceRange) (from, to []byte)) (map[dataflow.NodeID]any, error) {
+		batches := map[dataflow.NodeID]any{}
+		for _, src := range g.Sources() {
+			rng, ok := rec.Sources[src.Name()]
+			if !ok {
+				continue
+			}
+			used := false
+			for _, n := range g.Nodes() {
+				if selected(own[n.ID()]) && slices.Contains(n.Inputs(), src.ID()) {
+					used = true
+					break
+				}
+			}
+			from, to := rangeOf(rng)
+			if !used || bytes.Equal(from, to) {
+				continue
+			}
+			b, err := read(src, from, to)
+			if err != nil {
+				return nil, err
+			}
+			batches[src.ID()] = b
+		}
+		return batches, nil
+	}
+	// given returns the nodes of the other tables, as not run.
+	given := func(selected func(table string) bool) map[dataflow.NodeID]any {
+		m := map[dataflow.NodeID]any{}
+		for _, n := range g.Nodes() {
+			if t := own[n.ID()]; t != "" && !selected(t) {
+				m[n.ID()] = nil
+			}
+		}
+		return m
+	}
+	keep := func(t string) bool { return !redo[t] }
+	again := func(t string) bool { return redo[t] }
+
+	// 1. The kept tables process the epoch's new data.
+	batches, err := readFor(keep, func(s sourceRange) ([]byte, []byte) { return s.From, s.To })
+	if err != nil {
+		return nil, nil, true, err
+	}
+	kept := map[string]dataflow.RowBatch{}
+	if len(batches) > 0 {
+		res, err := g.ExecGiven(ctx, batches, given(keep))
+		if err != nil {
+			return nil, nil, true, err
+		}
+		for _, t := range g.Tables() {
+			if keep(t.Name()) {
+				b, _ := res.Output(t.ID()).(dataflow.RowBatch)
+				kept[t.Name()] = b
+			}
+		}
+	}
+
+	// 2. The recomputed tables run from the beginning, reading the kept
+	// tables' contents after this epoch.
+	in := given(again)
+	for _, t := range g.Tables() {
+		if !keep(t.Name()) {
+			continue
+		}
+		read := false
+		for _, n := range g.Nodes() {
+			if again(own[n.ID()]) && slices.Contains(n.Inputs(), t.ID()) {
+				read = true
+				break
+			}
+		}
+		if !read {
+			continue
+		}
+		var sch *row.Schema
+		var stored zset.Batch[row.Row]
+		if err := guard("table "+t.Name()+": snapshot", func() (err error) {
+			sch, stored, err = r.e.cfg.tables.snapshot(ctx, t.Location())
+			return err
+		}); err != nil {
+			return nil, nil, true, fmt.Errorf("recompute: read table %s: %w", t.Name(), err)
+		}
+		contents := dataflow.RowBatch{Schema: sch, Rows: stored}
+		last, ok, err := r.writers[t.Name()].LastEpoch(ctx)
+		if err != nil {
+			return nil, nil, true, err
+		}
+		if d := kept[t.Name()]; (!ok || last < rec.Epoch) && len(d.Rows) > 0 {
+			// The epoch's change is not stored yet.
+			contents.Rows = zset.Consolidate(zset.Concat(stored, d.Rows))
+			if d.Schema != nil {
+				contents.Schema = d.Schema
+			}
+		}
+		in[t.ID()] = contents
+	}
+	batches, err = readFor(again, func(s sourceRange) ([]byte, []byte) { return nil, s.To })
+	if err != nil {
+		return nil, nil, true, err
+	}
+	res, err := g.ExecGiven(ctx, batches, in)
+	if err != nil {
+		return nil, nil, true, err
+	}
+	if err := r.hook(hookAfterExec, rec.Epoch); err != nil {
+		return nil, nil, true, err
+	}
+
+	// Commit the kept tables' change and the recomputed tables' difference.
+	deltas := map[string]dataflow.RowBatch{}
+	computed := map[string]int{}
+	for _, t := range g.Tables() {
+		if keep(t.Name()) {
+			deltas[t.Name()] = kept[t.Name()]
+			continue
+		}
+		b, _ := res.Output(t.ID()).(dataflow.RowBatch)
+		c := zset.Consolidate(b.Rows)
+		computed[t.Name()] = len(c)
+		var stored zset.Batch[row.Row]
+		if err := guard("table "+t.Name()+": snapshot", func() (err error) {
+			_, stored, err = r.e.cfg.tables.snapshot(ctx, t.Location())
+			return err
+		}); err != nil {
+			return nil, nil, true, fmt.Errorf("recompute: read table %s: %w", t.Name(), err)
+		}
+		deltas[t.Name()] = dataflow.RowBatch{Schema: b.Schema, Rows: zset.Consolidate(zset.Concat(c, zset.Negate(stored)))}
+	}
+	r.g, r.prog, r.lineage = g, prog, false
+	tables, err := r.commitTables(ctx, rec.Epoch, func(t dataflow.Table) any { return deltas[t.Name()] })
+	if err != nil {
+		return nil, nil, true, err
+	}
+	for i := range tables {
+		if redo[tables[i].Name] {
+			tables[i].Recomputed = true
+			tables[i].RowsComputed = computed[tables[i].Name]
+		}
+	}
+	return res, tables, true, nil
+}
+
+// recomputedTables returns the tables a recompute recomputes: those the
+// plan names, those that read a source whose column widened, and every
+// table downstream of one. own is owners(g).
+func recomputedTables(g *dataflow.Graph, own []string, rc *recomputePlan) map[string]bool {
+	redo := map[string]bool{}
+	for key := range rc.Reasons {
+		if src, ok := strings.CutPrefix(key, "source "); ok {
+			for _, n := range g.Nodes() {
+				for _, in := range n.Inputs() {
+					if s, ok := g.Node(in).(dataflow.Source); ok && g.Node(in).Kind() == dataflow.KindSource && s.Name() == src && own[n.ID()] != "" {
+						redo[own[n.ID()]] = true
+					}
+				}
+			}
+		} else if g.Table(key) != nil {
+			redo[key] = true
+		}
+	}
+	for _, t := range g.Tables() { // topological order
+		for _, n := range g.Nodes() {
+			if own[n.ID()] != t.Name() {
+				continue
+			}
+			for _, in := range n.Inputs() {
+				if u, ok := g.Node(in).(dataflow.Table); ok && g.Node(in).Kind() == dataflow.KindTable && in != t.ID() && redo[u.Name()] {
+					redo[t.Name()] = true
+				}
+			}
+		}
+	}
+	return redo
 }
 
 // readCheckpoint reads what start needs: the latest committed epoch, its

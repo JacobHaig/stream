@@ -2,6 +2,7 @@ package files_test
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -239,6 +240,58 @@ func TestRowsCSVAndOptions(t *testing.T) {
 		_, b2 := epoch(t, src2, nil)
 		if names(b2.Schema) != "id" || !zset.Equal(b2.Rows, zset.Insert(row.Make(row.String("4")))) {
 			t.Fatalf("fixed schema = %v %v", b2.Schema, b2.Rows)
+		}
+	})
+}
+
+// A backlog larger than the per-epoch byte cap is read over several epochs:
+// every row exactly once, and each epoch replays to the same rows.
+func TestRowsBacklogSplitByBytes(t *testing.T) {
+	backends(t, func(t *testing.T, url string, b storage.Bucket) {
+		const n = 9
+		want := zset.Batch[row.Row]{}
+		for i := range n {
+			line := fmt.Sprintf(`{"id":%d,"pad":"%s"}`, i, strings.Repeat("x", 80))
+			put(t, b, fmt.Sprintf("f%02d.jsonl", i), line)
+			want = append(want, zset.Insert(row.Make(row.Int(int64(i)), row.String(strings.Repeat("x", 80))))...)
+		}
+		// About two files per epoch; a single file larger than the cap is
+		// still taken alone.
+		opts := []files.Option{files.MaxBytesPerEpoch(200)}
+		src := files.Rows("backlog", url, files.JSON, opts...)
+		var got zset.Batch[row.Row]
+		var offsets [][]byte
+		var from []byte
+		for range n + 1 {
+			to, batch := epoch(t, src, from)
+			if string(to) == string(from) {
+				break
+			}
+			if len(batch.Rows) == 0 || len(batch.Rows) > 2 {
+				t.Fatalf("epoch has %d rows, want 1 or 2", len(batch.Rows))
+			}
+			got = append(got, batch.Rows...)
+			offsets = append(offsets, from, to)
+			from = to
+		}
+		if len(offsets)/2 < n/2 {
+			t.Fatalf("%d epochs, want the backlog split", len(offsets)/2)
+		}
+		if !zset.Equal(zset.Consolidate(got), zset.Consolidate(want)) {
+			t.Fatalf("rows = %v, want each once", got)
+		}
+		// A new source (a restart) replays each recorded epoch identically.
+		again := files.Rows("backlog", url, files.JSON, opts...)
+		var replay zset.Batch[row.Row]
+		for i := 0; i < len(offsets); i += 2 {
+			r, err := again.Read(t.Context(), offsets[i], offsets[i+1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			replay = append(replay, r.Rows...)
+		}
+		if !zset.Equal(zset.Consolidate(replay), zset.Consolidate(want)) {
+			t.Fatalf("replay = %v", replay)
 		}
 	})
 }

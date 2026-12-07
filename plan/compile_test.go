@@ -367,3 +367,46 @@ func TestNoColumnsYet(t *testing.T) {
 		t.Errorf("rows %v", got)
 	}
 }
+
+// Positions recorded by a front end prefix the error; without one the text
+// does not change.
+func TestBindErrorPos(t *testing.T) {
+	q := func(c Col) *Pipeline {
+		return pipe(mv("t", Project{Input: Scan{Source: orders}, Items: []Item{{Expr: Fn("upper", Add(c, V(1)))}}}))
+	}
+	_, err := Compile(context.Background(), q(Col{Name: "amout"}))
+	if got := err.Error(); !strings.HasPrefix(got, "plan: table t: column amout does not exist") {
+		t.Errorf("no position: %q", got)
+	}
+	_, err = Compile(context.Background(), q(Col{Name: "amout", Pos: Pos{File: "q.sql", Line: 3, Column: 14}}))
+	var be *BindError
+	if !errors.As(err, &be) || be.Pos != (Pos{File: "q.sql", Line: 3, Column: 14}) ||
+		!strings.HasPrefix(err.Error(), "q.sql:3:14: plan: table t: column amout does not exist") {
+		t.Errorf("with position: %v", err)
+	}
+	// A type error has the position of the first positioned expression in
+	// it.
+	c := Call{Name: "upper", Args: []Expr{Col{Name: "amount", Pos: Pos{Line: 2, Column: 9}}}, Pos: Pos{Line: 2, Column: 3}}
+	_, err = Compile(context.Background(), pipe(mv("t", Filter{Input: Scan{Source: orders}, Cond: Gt(c, V(1))})))
+	if !errors.As(err, &be) || be.Pos != (Pos{Line: 2, Column: 3}) {
+		t.Errorf("type error: %v", err)
+	}
+	// Positions are not part of the plan text.
+	if NodeString(q(Col{Name: "a", Pos: Pos{Line: 1, Column: 1}}).Tables[0].Query) != NodeString(q(Col{Name: "a"}).Tables[0].Query) {
+		t.Error("NodeString depends on Pos")
+	}
+}
+
+func TestTableLocation(t *testing.T) {
+	for _, c := range [][3]string{
+		{"", "t", ""},
+		{"s3://b/lake", "t", "s3://b/lake/t"},
+		{"s3://b/lake//", "t", "s3://b/lake/t"},
+		{"s3://b/lake/?region=x&y=1", "orders", "s3://b/lake/orders?region=x&y=1"},
+		{"file:///tmp/x", "t", "file:///tmp/x/t"},
+	} {
+		if got := TableLocation(c[0], c[1]); got != c[2] {
+			t.Errorf("TableLocation(%q, %q) = %q, want %q", c[0], c[1], got, c[2])
+		}
+	}
+}

@@ -59,10 +59,12 @@ type Node interface {
 	Step(ctx context.Context, inputs []any) (any, error)
 	// Stateful reports whether the node keeps state between epochs.
 	Stateful() bool
-	// Snapshot writes the node's state with encoding/gob. Stateless nodes
-	// write nothing.
+	// Snapshot writes the node's state: in the binary state format when
+	// its state is over row.Row (see state.go), else with encoding/gob.
+	// Stateless nodes write nothing.
 	Snapshot(w io.Writer) error
-	// Restore replaces the node's state with one written by Snapshot.
+	// Restore replaces the node's state with one written by Snapshot, in
+	// either format.
 	Restore(r io.Reader) error
 }
 

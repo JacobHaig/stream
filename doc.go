@@ -57,6 +57,20 @@
 // Where a column is expected (Select, GroupBy, Drop, Keys, Sum, Min, ...),
 // a string is a column name.
 //
+// # Reading files
+//
+// ReadFiles (read_files in SQL) takes these options:
+//
+//	Go                          SQL option              meaning
+//	Evolve(mode)                schemaEvolutionMode     addNewColumns (default), rescue, failOnNewColumns, none
+//	Glob(pattern)               pathGlobFilter          read only matching file names
+//	MaxFilesPerEpoch(n)         maxFilesPerEpoch        new files per epoch (default 1000; 0: no limit)
+//	MaxBytesPerEpoch(n)         maxBytesPerEpoch        bytes per epoch (default 128 MiB; 0: no limit; SQL also takes '64m')
+//	FileOption("sep", ";")      sep, delimiter          CSV field separator
+//	FileOption("inferSchema", "false")  inferSchema     read every CSV column as a string
+//
+// SQL option names are not case-sensitive.
+//
 // # Change data capture
 //
 // AutoCDC keeps the latest row per key from a stream of change events:

@@ -1,0 +1,420 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/storage"
+)
+
+// Operator state is saved per node. After each epoch, only the nodes whose
+// state changed are written, most of them as a delta (the change since the
+// node was last written); the others keep their earlier files. A manifest,
+// state/<epoch>.json, lists for every stateful node the files that rebuild
+// it: a full snapshot followed by deltas, in order. Node files are
+// state/nodes/<epoch>-<node>.bin, by the epoch that wrote them.
+//
+// Crash safety: an epoch writes its node files, then its manifest, then its
+// commit record. A crash before the manifest leaves files no manifest
+// points to; the replay of the epoch writes them again (an epoch's state is
+// a deterministic function of the earlier state and the epoch), and prune
+// deletes files that no kept manifest points to. A crash after the manifest
+// but before the commit replays the epoch from the previous manifest, whose
+// files are untouched.
+//
+// Checkpoints written before this layout hold one gob file per epoch,
+// state/<epoch>.gob. They are still read; the first start converts the
+// state into a manifest.
+
+const (
+	nodesDir         = stateDir + "nodes/"
+	manifestVersion  = 2
+	maxDeltas        = 32 // deltas in a chain before a node is written in full again
+	minFullForDeltas = 64 << 10
+)
+
+// stateManifest is state/<epoch>.json.
+type stateManifest struct {
+	Version int            `json:"version"`
+	Epoch   uint64         `json:"epoch"`
+	Graph   string         `json:"graph"`
+	Nodes   []nodeManifest `json:"nodes"`
+}
+
+// nodeManifest lists the files of one node: a full snapshot, then deltas.
+type nodeManifest struct {
+	ID    int    `json:"id"`
+	Label string `json:"label"`
+	// Table is the table whose computation the node is part of, and Seq
+	// its place among that table's stateful nodes. A recompute that keeps
+	// a table finds the table's state by them, as node IDs can change when
+	// other tables are edited.
+	Table string    `json:"table,omitempty"`
+	Seq   int       `json:"seq"`
+	Files []nodeRef `json:"files"`
+}
+
+// nodeRef is one file of a node.
+type nodeRef struct {
+	Epoch uint64 `json:"epoch"` // the epoch that wrote it
+	Size  int    `json:"size"`
+	Delta bool   `json:"delta,omitempty"`
+}
+
+func nodeKey(epoch uint64, id int) string {
+	return fmt.Sprintf("%s%020d-%d.bin", nodesDir, epoch, id)
+}
+
+func parseNodeKey(key string) (epoch uint64, ok bool) {
+	name, ok := strings.CutPrefix(key, nodesDir)
+	if !ok || len(name) < 22 || name[20] != '-' {
+		return 0, false
+	}
+	e, err := strconv.ParseUint(name[:20], 10, 64)
+	return e, err == nil
+}
+
+// size is the number of bytes of the node's files.
+func (n nodeManifest) size() (full, deltas int) {
+	for i, f := range n.Files {
+		if i == 0 {
+			full = f.Size
+		} else {
+			deltas += f.Size
+		}
+	}
+	return full, deltas
+}
+
+func (m *stateManifest) node(id int, label string) *nodeManifest {
+	if m == nil {
+		return nil
+	}
+	for i := range m.Nodes {
+		if m.Nodes[i].ID == id && m.Nodes[i].Label == label {
+			return &m.Nodes[i]
+		}
+	}
+	return nil
+}
+
+// readManifest reads state/<epoch>.json; ok is false when it does not exist.
+func (c checkpoints) readManifest(ctx context.Context, epoch uint64) (*stateManifest, bool, error) {
+	data, err := c.read(ctx, epochKey(stateDir, epoch, ".json"))
+	if errors.Is(err, storage.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	var m stateManifest
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, false, permanent(fmt.Errorf("state manifest of epoch %d: %w", epoch, err))
+	}
+	if m.Version != manifestVersion {
+		return nil, false, permanent(fmt.Errorf("state manifest of epoch %d has version %d; this engine reads version %d", epoch, m.Version, manifestVersion))
+	}
+	return &m, true, nil
+}
+
+func (c checkpoints) writeManifest(ctx context.Context, m *stateManifest) error {
+	data, err := json.Marshal(m)
+	if err != nil {
+		return permanent(fmt.Errorf("encode state manifest: %w", err))
+	}
+	if err := c.b.Put(ctx, epochKey(stateDir, m.Epoch, ".json"), bytes.NewReader(data)); err != nil {
+		return fmt.Errorf("write state of epoch %d: %w", m.Epoch, err)
+	}
+	return nil
+}
+
+// saveState writes the state of r.g after epoch: the changed nodes (as
+// deltas when the graph continues the state of r.manifest), then the
+// manifest. It returns the manifest; the caller makes it r.manifest once
+// the epoch is committed.
+func (r *runner) saveState(ctx context.Context, epoch uint64) (*stateManifest, error) {
+	prev := r.manifest
+	if !r.lineage {
+		prev = nil // a new graph: every node is written in full
+	}
+	m := &stateManifest{Version: manifestVersion, Epoch: epoch, Graph: r.g.Name()}
+	var written []dataflow.NodeID
+	own := owners(r.g)
+	seq := map[string]int{}
+	for _, n := range r.g.Nodes() {
+		if !n.Stateful() {
+			continue
+		}
+		id := n.ID()
+		table := own[id]
+		s := seq[table]
+		seq[table]++
+		p := prev.node(int(id), n.Label())
+		if p != nil && !r.g.Changed(id) {
+			kept := *p
+			kept.Table, kept.Seq = table, s
+			m.Nodes = append(m.Nodes, kept)
+			continue
+		}
+		var buf bytes.Buffer
+		files, delta := []nodeRef(nil), false
+		if p != nil && r.g.CanDelta(id) && len(p.Files) <= maxDeltas {
+			if err := guard("snapshot", func() error { return r.g.SnapshotNode(id, &buf, true) }); err != nil {
+				return nil, permanent(err)
+			}
+			// Keep a chain no larger than its full snapshot (or a small
+			// floor), so restoring reads at most about twice the state.
+			full, deltas := p.size()
+			if deltas+buf.Len() <= max(full, minFullForDeltas) {
+				delta = true
+				files = append(slices.Clone(p.Files), nodeRef{Epoch: epoch, Size: buf.Len(), Delta: true})
+			} else {
+				buf.Reset()
+			}
+		}
+		if !delta {
+			if err := guard("snapshot", func() error { return r.g.SnapshotNode(id, &buf, false) }); err != nil {
+				return nil, permanent(err)
+			}
+			files = []nodeRef{{Epoch: epoch, Size: buf.Len()}}
+		}
+		if err := r.ckpt.b.Put(ctx, nodeKey(epoch, int(id)), bytes.NewReader(buf.Bytes())); err != nil {
+			return nil, fmt.Errorf("write state of epoch %d: %w", epoch, err)
+		}
+		m.Nodes = append(m.Nodes, nodeManifest{ID: int(id), Label: n.Label(), Table: table, Seq: s, Files: files})
+		written = append(written, id)
+	}
+	if err := r.hook(hookAfterNodes, epoch); err != nil {
+		return nil, err
+	}
+	if err := r.ckpt.writeManifest(ctx, m); err != nil {
+		return nil, err
+	}
+	for _, id := range written {
+		r.g.Snapshotted(id)
+	}
+	r.lineage = true
+	return m, nil
+}
+
+// loadState restores g from the state of a committed epoch. It returns the
+// manifest of that state. A checkpoint of the gob layout is restored, then
+// converted: its state is written again as a manifest, so that later
+// epochs can write deltas and reset can read it.
+func (r *runner) loadState(ctx context.Context, g *dataflow.Graph, epoch uint64) (*stateManifest, error) {
+	m, ok, err := r.ckpt.readManifest(ctx, epoch)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		data, err := r.ckpt.read(ctx, epochKey(stateDir, epoch, ".gob"))
+		if errors.Is(err, storage.ErrNotExist) {
+			return nil, permanent(fmt.Errorf("epoch %d is committed but its state snapshot is missing", epoch))
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := guard("restore", func() error { return g.Restore(bytes.NewReader(data)) }); err != nil {
+			return nil, &restoreFailed{err}
+		}
+		saved, prevG, prevLineage := r.manifest, r.g, r.lineage
+		r.g, r.lineage = g, false
+		m, err := r.saveState(ctx, epoch)
+		r.manifest, r.g, r.lineage = saved, prevG, prevLineage
+		return m, err
+	}
+	if m.Graph != g.Name() {
+		return nil, &restoreFailed{fmt.Errorf("%w: written by pipeline %q, not %q", dataflow.ErrSnapshotMismatch, m.Graph, g.Name())}
+	}
+	want := 0
+	for _, n := range g.Nodes() {
+		if n.Stateful() {
+			want++
+		}
+	}
+	if len(m.Nodes) != want {
+		return nil, &restoreFailed{fmt.Errorf("%w: the state has %d stateful nodes, the graph has %d", dataflow.ErrSnapshotMismatch, len(m.Nodes), want)}
+	}
+	for _, nm := range m.Nodes {
+		if err := r.restoreNode(ctx, g, dataflow.NodeID(nm.ID), m.Epoch, nm); err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// restoreNode restores node id of g from the files of nm, a node of the
+// manifest of epoch.
+func (r *runner) restoreNode(ctx context.Context, g *dataflow.Graph, id dataflow.NodeID, epoch uint64, nm nodeManifest) error {
+	var files [][]byte
+	for _, f := range nm.Files {
+		data, err := r.ckpt.read(ctx, nodeKey(f.Epoch, nm.ID))
+		if errors.Is(err, storage.ErrNotExist) {
+			return permanent(fmt.Errorf("state of epoch %d: node %d (%s): file of epoch %d is missing", epoch, nm.ID, nm.Label, f.Epoch))
+		}
+		if err != nil {
+			return err
+		}
+		files = append(files, data)
+	}
+	if len(files) == 0 {
+		return permanent(fmt.Errorf("state of epoch %d: node %d (%s) has no files", epoch, nm.ID, nm.Label))
+	}
+	if err := guard("restore", func() error {
+		return g.RestoreNode(id, nm.Label, files[0], files[1:]...)
+	}); err != nil {
+		return &restoreFailed{err}
+	}
+	return nil
+}
+
+// owners returns, for every node of g, the table it computes: the table's
+// own node, and the operators between it and the sources and other tables
+// it reads. Sources belong to no table (""). A node that two tables share
+// is marked "?".
+func owners(g *dataflow.Graph) []string {
+	own := make([]string, g.Len())
+	for _, t := range g.Tables() {
+		seen := map[dataflow.NodeID]bool{}
+		stack := []dataflow.NodeID{t.ID()}
+		for len(stack) > 0 {
+			id := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			n := g.Node(id)
+			if seen[id] || (id != t.ID() && (n.Kind() == dataflow.KindSource || n.Kind() == dataflow.KindTable)) {
+				continue
+			}
+			seen[id] = true
+			if own[id] != "" && own[id] != t.Name() {
+				own[id] = "?"
+			} else {
+				own[id] = t.Name()
+			}
+			stack = append(stack, n.Inputs()...)
+		}
+	}
+	return own
+}
+
+// restoreFailed is an error of loadState from the graph rather than from
+// storage: the saved state does not fit the graph, or cannot be decoded.
+type restoreFailed struct{ err error }
+
+func (e *restoreFailed) Error() string { return e.err.Error() }
+func (e *restoreFailed) Unwrap() error { return e.err }
+
+// pruneState deletes the manifests and gob files of the epochs before
+// keepFrom, then every node file of an epoch up to upTo that no remaining
+// manifest points to: superseded full snapshots and their deltas, and files
+// of attempts that crashed before their manifest.
+func (r *runner) pruneState(ctx context.Context, keepFrom, upTo uint64) error {
+	c := r.ckpt
+	var kept []uint64
+	var old, files []string
+	for info, err := range c.b.List(ctx, stateDir) {
+		if err != nil {
+			return err
+		}
+		switch k := info.Key; {
+		case strings.HasPrefix(k, nodesDir):
+			files = append(files, k)
+		default:
+			if e, ok := parseEpochKey(k, stateDir, ".json"); ok {
+				if e < keepFrom {
+					old = append(old, k)
+				} else {
+					kept = append(kept, e)
+				}
+			} else if e, ok := parseEpochKey(k, stateDir, ".gob"); ok && e < keepFrom {
+				old = append(old, k)
+			}
+		}
+	}
+	for _, k := range old {
+		if err := c.b.Delete(ctx, k); err != nil && !errors.Is(err, storage.ErrNotExist) {
+			return err
+		}
+	}
+	live := map[string]bool{}
+	for _, e := range kept {
+		m := r.manifests[e]
+		if m == nil {
+			var ok bool
+			var err error
+			if m, ok, err = c.readManifest(ctx, e); err != nil {
+				return err
+			} else if !ok {
+				continue
+			}
+		}
+		for _, n := range m.Nodes {
+			for _, f := range n.Files {
+				live[nodeKey(f.Epoch, n.ID)] = true
+			}
+		}
+	}
+	for e := range r.manifests {
+		if e < keepFrom {
+			delete(r.manifests, e)
+		}
+	}
+	for _, k := range files {
+		if e, ok := parseNodeKey(k); ok && e <= upTo && !live[k] {
+			if err := c.b.Delete(ctx, k); err != nil && !errors.Is(err, storage.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// remember keeps a manifest in memory, so that pruning need not read it.
+func (r *runner) remember(m *stateManifest) {
+	if r.manifests == nil {
+		r.manifests = map[uint64]*stateManifest{}
+	}
+	r.manifests[m.Epoch] = m
+}
+
+// StateSize returns the size in bytes of the operator state of a pipeline
+// as of its latest committed epoch: the files its state manifest points
+// to (a full snapshot per node plus the deltas written since). It is 0
+// when the pipeline has not committed, and the gob file's size for a
+// checkpoint written before state manifests.
+func StateSize(ctx context.Context, location, pipeline string) (int64, error) {
+	root, err := storage.Open(ctx, location)
+	if err != nil {
+		return 0, err
+	}
+	b, err := storage.Sub(root, pipeline)
+	if err != nil {
+		return 0, err
+	}
+	c := checkpoints{b}
+	epoch, found, err := c.latestCommit(ctx)
+	if err != nil || !found {
+		return 0, err
+	}
+	m, ok, err := c.readManifest(ctx, epoch)
+	if err != nil {
+		return 0, err
+	}
+	if !ok {
+		data, err := c.read(ctx, epochKey(stateDir, epoch, ".gob"))
+		return int64(len(data)), err
+	}
+	var n int64
+	for _, nm := range m.Nodes {
+		for _, f := range nm.Files {
+			n += int64(f.Size)
+		}
+	}
+	return n, nil
+}

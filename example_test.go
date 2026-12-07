@@ -109,3 +109,16 @@ func ExampleFunc() {
 	// filter is_vip(country, views)
 	//   scan views_per_country
 }
+
+// Where a table is stored: its pipeline's storage joined with its name.
+func ExampleTableLocation() {
+	fmt.Println(stream.TableLocation("s3://lake/shop", "users"))
+	fmt.Println(stream.TableLocation("s3://lake/shop?region=eu", "users"))
+
+	p := stream.NewPipeline("shop", stream.Storage("mem://lake"))
+	fmt.Println(p.TableLocation("page_views"))
+	// Output:
+	// s3://lake/shop/users
+	// s3://lake/shop/users?region=eu
+	// mem://lake/page_views
+}

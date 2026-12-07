@@ -129,9 +129,11 @@ type TableEvent struct {
 	// had this epoch (a replay).
 	Committed    bool               `json:"committed"`
 	Expectations []ExpectationEvent `json:"expectations,omitempty"`
-	// Recomputed is set in a recompute by difference: RowsComputed is the
-	// size of the table's recomputed contents, and Rows the size of the
-	// difference written.
+	// Recomputed is set for a table that a recompute by difference
+	// recomputed: RowsComputed is the size of the table's recomputed
+	// contents, and Rows the size of the difference written. The other
+	// tables of a recompute epoch (unchanged, new_data_only) leave it
+	// false.
 	Recomputed   bool `json:"recomputed,omitempty"`
 	RowsComputed int  `json:"rows_computed,omitempty"`
 

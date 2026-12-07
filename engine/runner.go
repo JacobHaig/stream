@@ -72,6 +72,7 @@ const (
 	hookAfterOffsets hookPoint = "after_offsets" // the offset log is written
 	hookAfterExec    hookPoint = "after_exec"    // the graph ran, nothing committed
 	hookAfterTables  hookPoint = "after_tables"  // tables and sinks committed
+	hookAfterNodes   hookPoint = "after_nodes"   // node state files written, no manifest yet
 	hookAfterState   hookPoint = "after_state"   // the state snapshot is written
 
 	hookRefreshAfterSinks hookPoint = "refresh_after_sinks" // full refresh: sinks reset
@@ -118,12 +119,16 @@ type runner struct {
 	compileAt  map[string][]byte      // offsets to bind sources at, over the committed ones
 	seen       map[string]*row.Schema // schemas read from sources without SchemaAt
 	g          *dataflow.Graph
-	writers    map[string]tableWriter // by table name
-	epoch      uint64                 // last committed epoch, 0 if none
-	offsets    map[string][]byte      // end offsets of epoch
-	snap       []byte                 // operator state after epoch; nil: fresh graph
-	pending    *offsetRecord          // plan of epoch+1, once written
-	skipped    bool                   // the last plan found no new data
+	writers    map[string]tableWriter    // by table name
+	epoch      uint64                    // last committed epoch, 0 if none
+	offsets    map[string][]byte         // end offsets of epoch
+	manifest   *stateManifest            // the saved state of epoch; nil: a fresh graph is the state
+	lineage    bool                      // g continues the state of manifest (deltas apply)
+	kept       *stateManifest            // state of epoch that a recompute keeps tables from, when g is fresh; nil once an epoch commits
+	stateProg  *program                  // the program whose graph saved manifest
+	manifests  map[uint64]*stateManifest // known manifests, for pruning
+	pending    *offsetRecord             // plan of epoch+1, once written
+	skipped    bool                      // the last plan found no new data
 }
 
 // newRunner returns a runner whose checkpoints and event log live in b,
@@ -409,7 +414,7 @@ func (r *runner) start(ctx context.Context, _ int) error {
 	}
 	r.e.publish(prog.tables)
 	r.compileAt = nil
-	r.prog = prog
+	r.prog, r.stateProg = prog, prog
 	r.epoch, r.offsets, r.meta = cs.epoch, cs.offsets, cs.meta
 	r.pending, r.recompute, r.superseded = nil, nil, 0
 
@@ -460,17 +465,31 @@ func (r *runner) start(ctx context.Context, _ int) error {
 		}
 	}
 
-	r.snap = nil // nil: a fresh graph is the state
+	r.manifest, r.lineage, r.kept = nil, false, nil // a fresh graph is the state
 	recomputing := r.recompute != nil || (r.pending != nil && r.pending.Recompute != nil)
-	if cs.committed && !recomputing {
-		state, err := r.ckpt.readState(ctx, cs.epoch)
+	if cs.committed && recomputing {
+		// The graph stays fresh, but a recompute restores the state of the
+		// tables it keeps from this manifest.
+		m, ok, err := r.ckpt.readManifest(ctx, cs.epoch)
 		if err != nil {
 			return err
 		}
-		if err := guard("restore", func() error { return g.Restore(bytes.NewReader(state)) }); err != nil {
-			return permanent(restoreError(cs.epoch, decisions, err))
+		if ok {
+			r.kept = m
+			r.remember(m)
 		}
-		r.snap = state
+	}
+	if cs.committed && !recomputing {
+		m, err := r.loadState(ctx, g, cs.epoch)
+		var rf *restoreFailed
+		if errors.As(err, &rf) {
+			return permanent(restoreError(cs.epoch, decisions, rf.err))
+		}
+		if err != nil {
+			return err
+		}
+		r.manifest, r.lineage = m, true
+		r.remember(m)
 	}
 	r.g = g
 	if cs.committed || len(cs.pending) > 0 {
@@ -569,17 +588,28 @@ func (r *runner) openWriters(ctx context.Context) error {
 // epoch (or keeps it fresh when that is the state). The engine calls it
 // after a failed attempt, because a failed Exec leaves some nodes with the
 // epoch applied and others without.
-func (r *runner) reset() error {
-	g, err := r.prog.build()
+func (r *runner) reset(ctx context.Context) error {
+	// A failed recompute may have swapped in its new program before the
+	// commit; the state to restore belongs to the program that saved it.
+	prog := r.prog
+	if r.manifest != nil && r.stateProg != nil {
+		prog = r.stateProg
+	}
+	g, err := prog.build()
 	if err != nil {
 		return permanent(err)
 	}
-	if r.snap != nil {
-		if err := guard("restore", func() error { return g.Restore(bytes.NewReader(r.snap)) }); err != nil {
-			return permanent(fmt.Errorf("restore state of epoch %d: %w", r.epoch, err))
+	if r.manifest != nil {
+		_, err := r.loadState(ctx, g, r.manifest.Epoch)
+		var rf *restoreFailed
+		if errors.As(err, &rf) {
+			return permanent(fmt.Errorf("restore state of epoch %d: %w", r.manifest.Epoch, rf.err))
+		}
+		if err != nil {
+			return err
 		}
 	}
-	r.g = g
+	r.g, r.prog, r.lineage = g, prog, r.manifest != nil
 	return nil
 }
 
@@ -616,7 +646,7 @@ func (r *runner) drain(ctx context.Context) error {
 				return permanent(err) // recompiled below, not retried
 			}
 			if err != nil {
-				if rerr := r.reset(); rerr != nil {
+				if rerr := r.reset(ctx); rerr != nil {
 					return fmt.Errorf("%w (and reset failed: %w)", err, rerr)
 				}
 			}
@@ -760,11 +790,8 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 		return err
 	}
 
-	var state bytes.Buffer
-	if err := guard("snapshot", func() error { return r.g.Snapshot(&state) }); err != nil {
-		return permanent(err)
-	}
-	if err := r.ckpt.writeState(ctx, epoch, state.Bytes()); err != nil {
+	manifest, err := r.saveState(ctx, epoch)
+	if err != nil {
 		return err
 	}
 	if err := r.hook(hookAfterState, epoch); err != nil {
@@ -806,10 +833,18 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 	}
 
 	// The epoch is done.
+	grew := map[string][]row.Change{}
 	for _, t := range tables {
-		r.tableSchemaEvent(epoch, t.Name, r.meta[t.Name].Schema, t.schema)
+		if changes := r.tableSchemaEvent(epoch, t.Name, r.meta[t.Name].Schema, t.schema); len(changes) > 0 {
+			grew[t.Name] = changes
+		}
 	}
-	r.epoch, r.offsets, r.snap, r.pending, r.meta = epoch, rec.ends(), state.Bytes(), nil, meta
+	r.grewAtRunTime(epoch, grew)
+	r.epoch, r.offsets, r.manifest, r.pending, r.meta = epoch, rec.ends(), manifest, nil, meta
+	// The graph that saved manifest is the state now: a recompute's kept
+	// manifest no longer applies, and reset rebuilds this program.
+	r.kept, r.stateProg = nil, r.prog
+	r.remember(manifest)
 	nodes := make([]NodeEvent, 0, r.g.Len())
 	for _, n := range r.g.Nodes() {
 		nodes = append(nodes, NodeEvent{ID: int(n.ID()), Label: n.Label(), Rows: res.Rows(n.ID())})
@@ -829,7 +864,12 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 		s.addEpoch(tables)
 	})
 	if epoch >= uint64(r.e.cfg.keep) {
-		if err := r.ckpt.prune(ctx, epoch-uint64(r.e.cfg.keep)+1); err != nil {
+		keepFrom := epoch - uint64(r.e.cfg.keep) + 1
+		err := r.ckpt.prune(ctx, keepFrom)
+		if err == nil {
+			err = r.pruneState(ctx, keepFrom, epoch)
+		}
+		if err != nil {
 			r.log.Warn("engine: delete old checkpoints", "pipeline", r.def.name, "error", err)
 		}
 	}

@@ -93,6 +93,15 @@ func newBinder(cfg *Config, file *ast.File) *binder {
 	return b
 }
 
+// pos returns pos as a plan position in the file being bound, so that
+// plan.Compile errors can point at the SQL text.
+func (b *binder) pos(pos ast.Pos) plan.Pos {
+	if b.file == nil || !pos.IsValid() {
+		return plan.Pos{}
+	}
+	return plan.Pos{File: b.file.Name, Line: pos.Line, Column: pos.Col}
+}
+
 // fail records an error at pos.
 func (b *binder) fail(pos ast.Pos, msg, hint string) {
 	b.errs = append(b.errs, b.file.Error(pos, msg, hint))

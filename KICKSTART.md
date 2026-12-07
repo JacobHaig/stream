@@ -25,9 +25,12 @@ make cover   # tests with a coverage report (coverage.out)
 Run the examples (see [examples/README.md](examples/README.md)):
 
 ```sh
-go run ./examples/local      # on the local disk, in a new temporary folder
+go run ./examples/medallion       # bronze/silver/gold over four days, written in Go
+go run ./examples/medallion-sql   # the same pipeline as .sql files
+go run ./examples/local           # three pipelines in one engine, on the local disk
 go run ./examples/s3 -bucket demo -endpoint http://localhost:9000 -path-style   # on MinIO
-go test -race ./e2e/...      # end-to-end tests: local folder and fake S3
+go run ./examples/typed           # the optional struct API
+go test -race ./examples/... ./e2e/...   # smoke tests and end-to-end tests (local folder and fake S3)
 ```
 
 Optional: S3 integration tests run against MinIO or LocalStack when

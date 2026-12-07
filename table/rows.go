@@ -1,10 +1,13 @@
 package table
 
 import (
-	"bytes"
+	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"iter"
+	"slices"
 	"sync"
 	"time"
 
@@ -40,7 +43,7 @@ func (w *Writer) CommitRows(ctx context.Context, epoch uint64, schema *row.Schem
 	if schema == nil {
 		schema = row.MustSchema()
 	}
-	return w.commit(ctx, epoch, schema, func(buf *bytes.Buffer) (int64, error) {
+	return w.commit(ctx, epoch, schema, func(buf *bufio.Writer) (int64, error) {
 		var n int64
 		var line []byte
 		if changes == nil {
@@ -95,11 +98,9 @@ func RowSnapshot(ctx context.Context, location string) (*row.Schema, zset.Batch[
 	if st.schema == nil && len(st.live) > 0 {
 		return nil, nil, s.errorf("the table is typed (it has no schema): read it with Snapshot")
 	}
-	var all zset.Batch[row.Row]
-	for _, f := range st.live {
-		if all, err = readRowFile(ctx, s, f.Path, all); err != nil {
-			return nil, nil, err
-		}
+	all, err := readRowFiles(ctx, s, st.live, nil)
+	if err != nil {
+		return nil, nil, err
 	}
 	out := zset.Consolidate(all)
 	for _, c := range out {
@@ -110,21 +111,44 @@ func RowSnapshot(ctx context.Context, location string) (*row.Schema, zset.Batch[
 	return st.schema, out, nil
 }
 
-// readRowFile appends the changes of one dynamic data file to into.
+// readRowFile appends the changes of one dynamic data file to into, with
+// the hand-written decoder of rowdecode.go.
 func readRowFile(ctx context.Context, s *store, path string, into zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
-	var b row.Builder
-	err := eachLine(ctx, s, path, func(l rowLine) error {
-		if l.W == 0 {
-			return nil
+	rc, err := s.b.Open(ctx, path)
+	if err != nil {
+		return nil, s.errorf("data file %s: %w", path, err)
+	}
+	defer rc.Close()
+	d := newRowDecoder(rc)
+	for {
+		r, w, err := d.next()
+		if errors.Is(err, io.EOF) {
+			return into, nil
 		}
-		r, err := decodeRow(l.R, &b)
 		if err != nil {
-			return s.errorf("data file %s: %w", path, err)
+			return nil, s.errorf("data file %s: %w", path, err)
 		}
-		into = append(into, zset.Change[row.Row]{Row: r, Weight: l.W})
-		return nil
-	})
-	return into, err
+		if w != 0 {
+			into = append(into, zset.Change[row.Row]{Row: r, Weight: w})
+		}
+	}
+}
+
+// readRowFiles reads several data files into one batch, sized up front from
+// the row counts the commits recorded.
+func readRowFiles(ctx context.Context, s *store, files []AddFile, into zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
+	var n int64
+	for _, f := range files {
+		n += f.Rows
+	}
+	into = slices.Grow(into, int(n))
+	var err error
+	for _, f := range files {
+		if into, err = readRowFile(ctx, s, f.Path, into); err != nil {
+			return nil, err
+		}
+	}
+	return into, nil
 }
 
 // SchemaEntry is one version of a dynamic table's schema.
@@ -331,13 +355,7 @@ func (t *RowsSource) Read(ctx context.Context, from, to []byte) (dataflow.RowBat
 
 // readRowDelta appends the rows of every file c adds to into.
 func readRowDelta(ctx context.Context, s *store, c Commit, into zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
-	var err error
-	for _, f := range c.Adds {
-		if into, err = readRowFile(ctx, s, f.Path, into); err != nil {
-			return nil, err
-		}
-	}
-	return into, nil
+	return readRowFiles(ctx, s, c.Adds, into)
 }
 
 // RowSink returns a plan.Sink that commits each epoch's row batch to the

@@ -1,5 +1,6 @@
-// Package sales holds the pipelines, the sample data and the printing helpers
-// that the examples in examples/local and examples/s3 share.
+// Package sales holds the three pipelines, the sample data and the printing
+// helpers that examples/local and examples/s3 share. There are no Go structs:
+// columns are named by strings and the schemas come from the data.
 //
 // The story is a small shop. Orders arrive as JSON Lines files, and changes to
 // customers (new customer, moved to another region, deleted) arrive as CSV
@@ -13,7 +14,7 @@
 //   - "audit" reads the order files on its own and keeps the large orders.
 //     It does not depend on the other pipelines, so it runs at the same time.
 //
-// Read the files in this order: rows.go (the row types), rules.go (the small
-// functions the pipelines use), pipelines.go (the pipelines), data.go (the
-// sample files), engine.go (running the pipelines) and report.go (printing).
+// Read the files in this order: data.go (the sample files), pipelines.go
+// (the pipelines), engine.go (running them), walkthrough.go (the steps) and
+// report.go (printing).
 package sales

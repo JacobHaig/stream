@@ -27,6 +27,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/uhstray-io/stream/examples/internal/cli"
 	"github.com/uhstray-io/stream/examples/sales"
 )
 
@@ -87,7 +88,7 @@ func run(ctx context.Context, cfg config, out io.Writer) error {
 	loc := sales.LocationsUnder(root)
 
 	// 3. Run the walkthrough. It is the same as in the local example.
-	return sales.Walkthrough(ctx, out, loc, sales.NewLogger(cfg.verbose))
+	return sales.Walkthrough(ctx, out, loc, cli.Logger(cfg.verbose))
 }
 
 // rootURL builds a URL such as

@@ -42,7 +42,7 @@ type pipelineSources struct{}
 // readFilesOptions are the read_files options a file source understands.
 var readFilesOptions = map[string]bool{
 	"format": true, "schemaevolutionmode": true, "pathglobfilter": true, "header": true,
-	"delimiter": true, "sep": true, "maxfilesperepoch": true, "inferschema": true,
+	"delimiter": true, "sep": true, "maxfilesperepoch": true, "maxbytesperepoch": true, "inferschema": true,
 }
 
 func (pipelineSources) ReadFiles(name, url string, opts map[string]string) (plan.Source, error) {

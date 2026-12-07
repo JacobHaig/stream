@@ -21,6 +21,28 @@ type Expr interface {
 type Col struct {
 	Table string
 	Name  string
+	Pos   Pos // where the reference is written (zero when unknown)
+}
+
+// Pos is a position in a source file, set by front ends (the SQL binder)
+// so that compile errors can point at the text. It is not part of the
+// plan: printing and fingerprints ignore it.
+type Pos struct {
+	File   string
+	Line   int // 1-based; 0 means no position
+	Column int // 1-based
+}
+
+// IsValid reports whether p is a real position.
+func (p Pos) IsValid() bool { return p.Line > 0 }
+
+// String returns "file:line:col", or "line:col" without a file name.
+func (p Pos) String() string {
+	s := fmt.Sprintf("%d:%d", p.Line, p.Column)
+	if p.File != "" {
+		s = p.File + ":" + s
+	}
+	return s
 }
 
 // Lit is a constant.
@@ -31,6 +53,7 @@ type Lit struct{ Value row.Value }
 type Call struct {
 	Name string
 	Args []Expr
+	Pos  Pos // where the call is written (zero when unknown)
 }
 
 // Cast converts X to a kind: CAST(x AS type).

@@ -346,8 +346,12 @@ func checkName(name string) error {
 	return nil
 }
 
-// tableLocation is stream.TableLocation.
-func tableLocation(storageURL, name string) string {
+// TableLocation returns where a pipeline with Storage storageURL stores the
+// table name, when the table sets no Location: the URL path joined with the
+// name, with any query parameters kept at the end.
+// TableLocation("s3://b/lake?region=x", "orders") is
+// "s3://b/lake/orders?region=x". It returns "" when storageURL is "".
+func TableLocation(storageURL, name string) string {
 	if storageURL == "" {
 		return ""
 	}
@@ -567,7 +571,7 @@ func (c *compiler) table(ts *tableState) error {
 	if err != nil {
 		return err
 	}
-	cfg := dataflow.TableConfig{Name: t.Name, Location: cmp(t.Location, tableLocation(c.p.Storage, t.Name))}
+	cfg := dataflow.TableConfig{Name: t.Name, Location: cmp(t.Location, TableLocation(c.p.Storage, t.Name))}
 	for _, s := range t.Sinks {
 		if s == nil {
 			return bindErr("sink is nil")

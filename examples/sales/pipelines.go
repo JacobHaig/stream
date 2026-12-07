@@ -1,15 +1,11 @@
 package sales
 
-import (
-	"github.com/uhstray-io/stream/format"
-	"github.com/uhstray-io/stream/source/files"
-	"github.com/uhstray-io/stream/table"
-	"github.com/uhstray-io/stream/typed"
-)
+import "github.com/uhstray-io/stream"
 
 // A pipeline is only a definition: the functions below describe tables and
-// how to compute them, and nothing runs until the engine runs the pipeline
-// (see engine.go).
+// how to compute them. Nothing runs until the engine runs the pipeline (see
+// engine.go). There are no Go structs: columns are named by strings, and the
+// schema of every table comes from the data.
 //
 // There are three kinds of tables:
 //
@@ -25,41 +21,41 @@ import (
 //	orders            every valid order (a streaming table)
 //	customers         the latest version of each customer (AUTO CDC, SCD type 1)
 //	customer_history  every version of each customer (AUTO CDC, SCD type 2)
-func Ingest(loc Locations) *typed.Pipeline {
-	p := typed.NewPipeline("ingest", typed.Storage(loc.PipelineStorage("ingest")))
+func Ingest(loc Locations) *stream.Pipeline {
+	p := stream.NewPipeline("ingest", stream.Storage(loc.PipelineStorage("ingest")))
 
-	// 1. Read the order files. Each file is read once: a file that was read
-	//    in an earlier run is not read again. The name "order_files" is how
-	//    the checkpoints remember which files this source has read.
-	orderFiles := files.Source("order_files", loc.OrderFiles(), format.JSONLines[Order]())
-	rawOrders := p.Read(orderFiles)
+	// 1. Read the order files. Each file is read once. The name
+	//    "order_files" is how the checkpoints remember which files were read.
+	orderFiles := p.ReadFiles("order_files", loc.OrderFiles(), stream.JSON)
 
-	// 2. Store the orders in a streaming table. The expectation is a rule
-	//    that every order must follow. With stream.Drop, an order that
-	//    breaks the rule is left out of the table (and counted).
-	p.StreamingTable("orders", rawOrders,
-		typed.Expect("amount_is_positive", amountIsPositive, typed.Drop))
+	// 2. Store the orders in a streaming table. The expectation is a rule:
+	//    an order whose amount is not above zero is dropped (and counted).
+	amountIsPositive := stream.Expect("amount_is_positive", "amount > 0", stream.Drop)
+	p.StreamingTable("orders", orderFiles, amountIsPositive)
 
 	// 3. Read the customer change files (CSV).
-	changeFiles := files.Source("customer_files", loc.CustomerFiles(), format.CSV[CustomerChange]())
-	changes := p.Read(changeFiles)
+	customerChanges := p.ReadFiles("customer_files", loc.CustomerFiles(), stream.CSV)
 
 	// 4. customers: one row per customer, the newest version only
-	//    (SCD type 1). Key says which events are about the same customer.
-	//    SequenceBy says which event is newer. DeleteWhen says which events
-	//    delete the customer. customerDetails says what to store: the
-	//    customer without the Seq and Op columns.
-	p.AutoCDCAs("customers", changes, customerDetails,
-		typed.Key(eventCustomer),
-		typed.SequenceBy(customerSeq),
-		typed.DeleteWhen(isDelete))
+	//    (SCD type 1). Keys says which changes are about the same customer.
+	//    SequenceBy says which change is newer. DeleteWhen says which
+	//    changes delete the customer. Except leaves the seq and op columns
+	//    out of the table.
+	p.AutoCDC("customers", customerChanges,
+		stream.Keys("id"),
+		stream.SequenceBy("seq"),
+		stream.DeleteWhen("op = 'delete'"),
+		stream.Except("op", "seq"))
 
 	// 5. customer_history: every version of every customer (SCD type 2).
-	//    It reads the same events as step 4 and stores the same columns.
-	p.AutoCDCHistoryAs("customer_history", changes, customerDetails,
-		typed.Key(eventCustomer),
-		typed.SequenceBy(customerSeq),
-		typed.DeleteWhen(isDelete))
+	//    It reads the same changes as step 4. Each version has the columns
+	//    __START_AT and __END_AT: the seq values it is valid between.
+	p.AutoCDC("customer_history", customerChanges,
+		stream.Keys("id"),
+		stream.SequenceBy("seq"),
+		stream.DeleteWhen("op = 'delete'"),
+		stream.Except("op", "seq"),
+		stream.SCD2())
 
 	return p
 }
@@ -74,49 +70,39 @@ func Ingest(loc Locations) *typed.Pipeline {
 //	                          whose customer does not exist
 //
 // Because it reads tables of "ingest", the engine runs it after "ingest".
-func Analytics(loc Locations) *typed.Pipeline {
-	p := typed.NewPipeline("analytics", typed.Storage(loc.PipelineStorage("analytics")))
+func Analytics(loc Locations) *stream.Pipeline {
+	p := stream.NewPipeline("analytics", stream.Storage(loc.PipelineStorage("analytics")))
 
-	// 1. Read the orders table of "ingest". table.Source reads the table's
-	//    changes, so each run only reads what is new. The name
-	//    "ingest_orders" is how the checkpoints remember how far this
-	//    pipeline has read. AppendOnly says that the table only ever grows
-	//    (it is a streaming table).
-	ordersTable := table.Source[Order]("ingest_orders", loc.Table("ingest", "orders"), table.AppendOnly())
-	orders := p.Read(ordersTable)
+	// 1. Read the orders and customers tables of "ingest". ReadTable with a
+	//    location reads the table's changes, so each run only reads what
+	//    is new.
+	orders := p.ReadTable(loc.Table("ingest", "orders"))
+	customers := p.ReadTable(loc.Table("ingest", "customers"))
 
-	// 2. Read the customers table of "ingest". This table can change and
-	//    lose rows (updates and deletes), so it is not AppendOnly.
-	customersTable := table.Source[Customer]("ingest_customers", loc.Table("ingest", "customers"))
-	customers := p.Read(customersTable)
-
-	// 3. Spend per customer: group the orders by customer, then sum the
+	// 2. Spend per customer: group the orders by customer, then add up the
 	//    amounts of each group.
-	ordersByCustomer := orders.GroupBy(orderCustomer)
-	spendPerCustomer := ordersByCustomer.Sum(orderAmount)
-	p.MaterializedView("spend_per_customer", spendPerCustomer)
+	spend := orders.GroupBy("customer_id").Agg(stream.Sum("amount").As("spent"))
+	p.MaterializedView("spend_per_customer", spend)
 
-	// 4. Revenue per region: join each order with its customer, group the
-	//    joined rows by the customer's region, then sum the amounts.
-	//    An order whose customer does not exist has no match, so it is not
-	//    counted here.
-	ordersWithCustomer := typed.Join(orders, customers, orderCustomer, customerID)
-	ordersByRegion := ordersWithCustomer.GroupBy(regionOfOrder)
-	revenuePerRegion := ordersByRegion.Sum(amountOfOrder)
-	p.MaterializedView("revenue_per_region", revenuePerRegion)
+	// 3. Revenue per region: join each order with its customer, group by the
+	//    customer's region, then add up the amounts. An order whose customer
+	//    does not exist has no match, so it is not counted.
+	ordersWithCustomer := orders.Join(customers, "customer_id = id")
+	revenue := ordersWithCustomer.GroupBy("region").Agg(stream.Sum("amount").As("revenue"))
+	p.MaterializedView("revenue_per_region", revenue)
 
-	// 5. Customers without orders: keep the customers whose ID matches no
-	//    order's customer ID (an anti-join).
-	customersWithoutOrders := customers.AntiJoin(orders, customerID, orderCustomer)
-	p.MaterializedView("customers_without_orders", customersWithoutOrders)
+	// 4. Customers without orders: keep the customers that match no order
+	//    (an anti-join).
+	withoutOrders := customers.Join(orders, "id = customer_id", stream.Anti)
+	p.MaterializedView("customers_without_orders", withoutOrders)
 
-	// 6. Orders per region: a left join keeps every order, also the ones
-	//    whose customer does not exist. Group by region ("unknown" when
-	//    there is no customer), then count.
-	ordersWithMaybeCustomer := typed.LeftJoin(orders, customers, orderCustomer, customerID)
-	ordersByMaybeRegion := ordersWithMaybeCustomer.GroupBy(regionOrUnknown)
-	ordersPerRegion := ordersByMaybeRegion.Count()
-	p.MaterializedView("orders_per_region", ordersPerRegion)
+	// 5. Orders per region: a left join keeps every order, also the ones
+	//    whose customer does not exist; their region is NULL, which we turn
+	//    into "unknown". Then count the orders of each region.
+	allOrders := orders.Join(customers, "customer_id = id", stream.Left)
+	withRegion := allOrders.WithColumn("region", "coalesce(region, 'unknown')")
+	perRegion := withRegion.GroupBy("region").Agg(stream.Count().As("orders"))
+	p.MaterializedView("orders_per_region", perRegion)
 
 	return p
 }
@@ -127,22 +113,19 @@ func Analytics(loc Locations) *typed.Pipeline {
 //
 //	large_orders               every order with an amount of 100 or more
 //	large_orders_per_customer  how many large orders each customer has
-func Audit(loc Locations) *typed.Pipeline {
-	p := typed.NewPipeline("audit", typed.Storage(loc.PipelineStorage("audit")))
+func Audit(loc Locations) *stream.Pipeline {
+	p := stream.NewPipeline("audit", stream.Storage(loc.PipelineStorage("audit")))
 
 	// 1. Read the order files. This source is separate from the one in
 	//    "ingest": each pipeline keeps track of its own progress.
-	orderFiles := files.Source("order_files", loc.OrderFiles(), format.JSONLines[Order]())
-	rawOrders := p.Read(orderFiles)
+	orderFiles := p.ReadFiles("order_files", loc.OrderFiles(), stream.JSON)
 
 	// 2. Keep only the large orders, and append them to a streaming table.
-	largeOrders := rawOrders.Filter(isLargeOrder)
-	storedLargeOrders := p.StreamingTable("large_orders", largeOrders)
+	largeOrders := p.StreamingTable("large_orders", orderFiles.Where("amount >= 100"))
 
 	// 3. Count the large orders of each customer.
-	largeOrdersByCustomer := storedLargeOrders.GroupBy(orderCustomer)
-	largeOrdersPerCustomer := largeOrdersByCustomer.Count()
-	p.MaterializedView("large_orders_per_customer", largeOrdersPerCustomer)
+	perCustomer := largeOrders.GroupBy("customer_id").Agg(stream.Count().As("large_orders"))
+	p.MaterializedView("large_orders_per_customer", perCustomer)
 
 	return p
 }

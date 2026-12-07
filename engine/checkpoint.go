@@ -168,24 +168,6 @@ func (c checkpoints) writeOffsets(ctx context.Context, rec offsetRecord) (offset
 	return rec, nil
 }
 
-// readState reads state/<epoch>.gob.
-func (c checkpoints) readState(ctx context.Context, epoch uint64) ([]byte, error) {
-	data, err := c.read(ctx, epochKey(stateDir, epoch, ".gob"))
-	if errors.Is(err, storage.ErrNotExist) {
-		return nil, permanent(fmt.Errorf("epoch %d is committed but its state snapshot is missing", epoch))
-	}
-	return data, err
-}
-
-// writeState writes state/<epoch>.gob. It replaces a snapshot left by an
-// earlier attempt of the same epoch, which holds the same state.
-func (c checkpoints) writeState(ctx context.Context, epoch uint64, data []byte) error {
-	if err := c.b.Put(ctx, epochKey(stateDir, epoch, ".gob"), bytes.NewReader(data)); err != nil {
-		return fmt.Errorf("write state of epoch %d: %w", epoch, err)
-	}
-	return nil
-}
-
 // readCommit reads commits/<epoch>.json.
 func (c checkpoints) readCommit(ctx context.Context, epoch uint64) (commitRecord, error) {
 	data, err := c.read(ctx, epochKey(commitsDir, epoch, ".json"))
@@ -218,7 +200,7 @@ func (c checkpoints) writeCommit(ctx context.Context, rec commitRecord) error {
 // leaves a commit record without its state.
 func (c checkpoints) prune(ctx context.Context, keepFrom uint64) error {
 	for _, d := range []struct{ dir, ext string }{
-		{commitsDir, ".json"}, {stateDir, ".gob"}, {offsetsDir, ".json"},
+		{commitsDir, ".json"}, {offsetsDir, ".json"}, // state: see pruneState
 	} {
 		var old []string
 		for info, err := range c.b.List(ctx, d.dir) {

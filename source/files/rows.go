@@ -61,7 +61,10 @@ func ReaderOptions(opts ...format.RowsOption) Option {
 // Rows returns a source of dynamic rows (row.Row) read from the files under
 // url, in the style of Auto Loader with schema inference and evolution. It
 // implements plan.Source. The file rules (immutable files, ignored keys,
-// MaxFilesPerEpoch, Glob, the bad-record policy) are those of Source.
+// MaxFilesPerEpoch, MaxBytesPerEpoch, Glob, the bad-record policy) are those
+// of Source, except that Rows limits each epoch by default to 1000 files and
+// DefaultMaxBytesPerEpoch bytes, so a large backlog is read in several
+// epochs.
 //
 // # Schema
 //
@@ -87,7 +90,7 @@ func ReaderOptions(opts ...format.RowsOption) Option {
 // is therefore reported by Latest (and again by Read on a replay).
 // SchemaChanges reports what an epoch changed.
 func Rows(name, url string, f Format, opts ...Option) *RowsSource {
-	cfg := config{sample: 10}
+	cfg := config{sample: 10, maxFiles: 1000, maxBytes: DefaultMaxBytesPerEpoch}
 	for _, o := range opts {
 		o(&cfg)
 	}
@@ -192,7 +195,7 @@ func (s *RowsSource) initialSchema(ctx context.Context) (*row.Schema, error) {
 		return nil, err
 	}
 	sampleCfg := s.cfg
-	sampleCfg.maxFiles = s.cfg.sample
+	sampleCfg.maxFiles, sampleCfg.maxBytes = s.cfg.sample, s.cfg.maxBytes
 	files, err := listNew(ctx, b, sampleCfg, nil, s.errorf)
 	if err != nil {
 		return nil, err

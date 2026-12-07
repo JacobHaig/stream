@@ -172,7 +172,8 @@ func TestCompileErrorsNameTheColumn(t *testing.T) {
 	sqlP := stream.NewPipeline("typo")
 	sqlP.SQLFile("silver.sql", "CREATE STREAMING TABLE t AS\nSELECT user_di, page FROM STREAM read_files('mem://typo/', format => 'json');")
 	_, err = sqlP.Compile(t.Context())
-	if err == nil || !strings.Contains(err.Error(), "did you mean user_id?") || !strings.Contains(err.Error(), "(table defined at silver.sql:1:1)") {
+	if err == nil || !strings.Contains(err.Error(), "did you mean user_id?") || !strings.Contains(err.Error(), "(table defined at silver.sql:1:1)") ||
+		!strings.Contains(err.Error(), "silver.sql:2:8: ") {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -337,5 +338,29 @@ func TestNoColumnsYetPassesThrough(t *testing.T) {
 	var be *plan.BindError
 	if !errors.As(err, &be) || be.Column != "user_id" {
 		t.Fatalf("BindError not reachable or no column: %v", err)
+	}
+}
+
+// maxFilesPerEpoch and maxBytesPerEpoch split a backlog over epochs.
+func TestEpochLimitsSplitBacklog(t *testing.T) {
+	for _, opt := range []string{"maxFilesPerEpoch => 1", "maxBytesPerEpoch => 1"} {
+		land := "mem://limits-" + strings.Fields(opt)[0]
+		put(t, land, "v/1.jsonl", `{"a":1}`)
+		put(t, land, "v/2.jsonl", `{"a":2}`)
+		p := stream.NewPipeline("limits")
+		p.SQLFile("p.sql", "CREATE STREAMING TABLE t AS SELECT * FROM STREAM read_files('"+land+"/v/', format => 'json', "+opt+");")
+		prog, err := p.Compile(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := newRunner(prog)
+		r.epoch(t)
+		if got := r.contents("t"); got != "a=1 x1" {
+			t.Fatalf("%s: epoch 1 = %q, want one file", opt, got)
+		}
+		r.epoch(t)
+		if got := r.contents("t"); got != "a=1 x1\na=2 x1" {
+			t.Fatalf("%s: epoch 2 = %q", opt, got)
+		}
 	}
 }

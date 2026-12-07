@@ -1,7 +1,7 @@
 package table
 
 import (
-	"bytes"
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -84,7 +84,7 @@ func (w *Writer) ID() WriterID { return w.id }
 // created again) since, the Writer forgets what it knew and reads the log
 // again, so a Writer that outlives a Drop starts from the new log.
 func (w *Writer) Commit(ctx context.Context, epoch uint64, changes iter.Seq2[any, int64]) (version int64, committed bool, err error) {
-	return w.commit(ctx, epoch, nil, func(buf *bytes.Buffer) (int64, error) {
+	return w.commit(ctx, epoch, nil, func(buf *bufio.Writer) (int64, error) {
 		enc := json.NewEncoder(buf)
 		enc.SetEscapeHTML(false)
 		var rows int64
@@ -110,7 +110,7 @@ func (w *Writer) Commit(ctx context.Context, epoch uint64, changes iter.Seq2[any
 // commit is the commit path shared by Commit (schema == nil, typed rows) and
 // CommitRows (dynamic rows with their schema). encode writes the data file
 // content and returns the number of changes.
-func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, encode func(*bytes.Buffer) (int64, error)) (version int64, committed bool, err error) {
+func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, encode func(*bufio.Writer) (int64, error)) (version int64, committed bool, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if _, err := w.refresh(ctx, ""); err != nil {
@@ -230,24 +230,16 @@ func (w *Writer) observe(c Commit) {
 	}
 }
 
-// writeData writes the encoded changes to a new data file and returns it as
-// the commit's adds (nil when there are none). The version in the file name
-// is the version the writer expects to claim; it is only a hint.
-func (w *Writer) writeData(ctx context.Context, txn string, encode func(*bytes.Buffer) (int64, error)) ([]AddFile, error) {
-	var buf bytes.Buffer
-	rows, err := encode(&buf)
-	if err != nil {
+// writeData streams the encoded changes to a new data file and returns it
+// as the commit's adds (nil when there are none). The version in the file
+// name is the version the writer expects to claim; it is only a hint.
+func (w *Writer) writeData(ctx context.Context, txn string, encode func(*bufio.Writer) (int64, error)) ([]AddFile, error) {
+	path := fmt.Sprintf("%s%020d-%s.jsonl", dataPrefix, w.known+1, txn)
+	f, err := w.s.writeDataFile(ctx, path, encode)
+	if err != nil || f.Rows == 0 {
 		return nil, err
 	}
-	if rows == 0 {
-		return nil, nil
-	}
-	path := fmt.Sprintf("%s%020d-%s.jsonl", dataPrefix, w.known+1, txn)
-	size := int64(buf.Len())
-	if err := w.s.b.Put(ctx, path, &buf); err != nil {
-		return nil, w.s.errorf("write data file: %w", err)
-	}
-	return []AddFile{{Path: path, Rows: rows, Bytes: size}}, nil
+	return []AddFile{f}, nil
 }
 
 // LastEpoch returns the last epoch this writer committed to the table; ok

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -81,7 +83,7 @@ func (l *lake) mustRun(p Pipeline, opts ...Option) *Engine {
 // rows reads a dynamic table as "col=value ..." strings with counts.
 func (l *lake) rows(name string) (map[string]int64, *row.Schema) {
 	l.t.Helper()
-	return readRows(l.t, joinLocation(l.storage, name))
+	return readRows(l.t, plan.TableLocation(l.storage, name))
 }
 
 func readRows(t *testing.T, loc string) (map[string]int64, *row.Schema) {
@@ -192,16 +194,37 @@ func TestDynamicMedallionScenario(t *testing.T) {
 	// Day 2: a new field, seq.
 	l.drop(`{"id":4,"user":"a","amount":5,"seq":7}`)
 	e = l.mustRun(medallion(l, ""))
-	// The tables reading bronze's star may see the new column at compile
-	// time (schema_grew) or only when it arrives (unchanged); the others
-	// are unchanged. Nothing is recomputed either way.
-	for name, d := range decisions(t, e, "shop") {
-		ok := d == DecisionUnchanged || (d == DecisionSchemaGrew && (name == "bronze" || name == "silver_all"))
-		if !ok {
-			t.Errorf("day 2: %s decision %s, want unchanged (the column arrives with the data)", name, d)
+	// The column arrives while the files are read: bronze and silver_all
+	// (SELECT *) start unchanged and change to schema_grew, in the Status
+	// and in the epoch's events. Nothing is recomputed.
+	for _, ts := range statusOf(t, e, "shop").Tables {
+		want, reason := DecisionUnchanged, "same definition and schema"
+		if ts.Name == "bronze" || ts.Name == "silver_all" {
+			want, reason = DecisionSchemaGrew, "column seq added upstream"
+		}
+		if ts.Decision != want || ts.Reason != reason {
+			t.Errorf("day 2: %s decision %s (%s), want %s (%s)", ts.Name, ts.Decision, ts.Reason, want, reason)
 		}
 	}
 	ev := lastCommit(t, l.ckpt, "shop")
+	grew := map[string]bool{}
+	evs0, err := ReadEvents(t.Context(), l.ckpt, "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range evs0 {
+		if x.Type == EventTableDecision && x.Epoch == ev.Epoch && x.Decision == DecisionSchemaGrew {
+			grew[x.Table] = true
+		}
+	}
+	if !grew["bronze"] || !grew["silver_all"] || len(grew) != 2 {
+		t.Errorf("day 2: schema_grew events in epoch %d for %v, want bronze and silver_all", ev.Epoch, grew)
+	}
+	for _, te := range ev.Tables {
+		if te.Recomputed {
+			t.Errorf("day 2: %s recomputed", te.Name)
+		}
+	}
 	if got := tableRows(ev); got["silver_all"] != 1 || got["silver_cols"] != 1 || got["bronze"] != 1 {
 		t.Errorf("day 2 rows written %v: want one new row per table and no rewrite", got)
 	}
@@ -387,16 +410,35 @@ func TestDynamicBreakingChange(t *testing.T) {
 }
 
 // TestDynamicNewDataOnly: a source whose history is gone cannot be
-// replayed. A recompute fails with an error that names the way out;
-// refresh_policy = 'new_data_only' applies the new definition to new data.
+// replayed. Editing a table that reads the stored bronze table still works:
+// it is recomputed from bronze's stored rows, not from the files. Editing
+// bronze itself needs the files, so the recompute fails with an error that
+// names the way out; refresh_policy = 'new_data_only' applies the new
+// definitions to new data.
 func TestDynamicNewDataOnly(t *testing.T) {
+	def := func(l *lake, bronzeWhere, silverWhere string, opts ...dyn.TableOption) *dyn.Pipeline {
+		p := dyn.NewPipeline("tiers", dyn.Storage(l.storage))
+		bronze := p.ReadFiles("raw", l.landing, dyn.JSON)
+		if bronzeWhere != "" {
+			bronze = bronze.Where(bronzeWhere)
+		}
+		p.StreamingTable("bronze", bronze, opts...)
+		p.StreamingTable("silver", p.ReadTable("bronze").Select("id", "amount").Where(silverWhere), opts...)
+		return p
+	}
 	l := newLake(t)
 	l.drop(`{"id":1,"amount":10}`, `{"id":2,"amount":3}`)
-	l.mustRun(tiers(l, ""))
+	l.mustRun(def(l, "", "amount > 0"))
 	l.remove(1)
 	l.drop(`{"id":3,"amount":1}`, `{"id":4,"amount":8}`)
 
-	_, err := l.run(tiers(l, "amount > 3"))
+	l.mustRun(def(l, "", "amount > 3"))
+	want := map[string]int64{"id=1:int amount=10:int": 1, "id=4:int amount=8:int": 1}
+	if got, _ := l.rows("silver"); !maps.Equal(got, want) {
+		t.Errorf("silver after its edit %v, want %v", got, want)
+	}
+
+	_, err := l.run(def(l, "amount > 1", "amount > 3"))
 	if err == nil || !strings.Contains(err.Error(), "new_data_only") || !strings.Contains(err.Error(), "full refresh") {
 		t.Fatalf("run error %v, want one that offers new_data_only and full refresh", err)
 	}
@@ -404,21 +446,25 @@ func TestDynamicNewDataOnly(t *testing.T) {
 		t.Errorf("error %v does not wrap storage.ErrNotExist", err)
 	}
 
-	e := l.mustRun(tiers(l, "amount > 3", dyn.Property(RefreshPolicy, PolicyNewDataOnly)))
-	if d := decisions(t, e, "tiers")["silver"]; d != DecisionNewDataOnly {
-		t.Errorf("silver decision %s, want new_data_only", d)
+	l.drop(`{"id":5,"amount":0}`, `{"id":6,"amount":7}`)
+	policy := dyn.Property(RefreshPolicy, PolicyNewDataOnly)
+	e := l.mustRun(def(l, "amount > 1", "amount > 3", policy))
+	for name, d := range decisions(t, e, "tiers") {
+		if d != DecisionNewDataOnly {
+			t.Errorf("%s decision %s, want new_data_only", name, d)
+		}
 	}
-	// Old rows stay as they were; new rows follow the new filter.
-	want := map[string]int64{"id=1:int amount=10:int": 1, "id=2:int amount=3:int": 1, "id=4:int amount=8:int": 1}
+	// Old rows stay as they were; new rows follow the new filters.
+	want["id=6:int amount=7:int"] = 1
 	if got, _ := l.rows("silver"); !maps.Equal(got, want) {
 		t.Errorf("silver %v, want %v", got, want)
 	}
 
-	// The next run sees the definition as stored.
-	l.drop(`{"id":5,"amount":9}`)
-	e = l.mustRun(tiers(l, "amount > 3", dyn.Property(RefreshPolicy, PolicyNewDataOnly)))
-	if d := decisions(t, e, "tiers")["silver"]; d != DecisionUnchanged {
-		t.Errorf("next run: silver decision %s, want unchanged", d)
+	// The next run sees the definitions as stored.
+	l.drop(`{"id":7,"amount":9}`)
+	e = l.mustRun(def(l, "amount > 1", "amount > 3", policy))
+	if d := decisions(t, e, "tiers")["bronze"]; d != DecisionUnchanged {
+		t.Errorf("next run: bronze decision %s, want unchanged", d)
 	}
 }
 
@@ -426,7 +472,7 @@ func TestDynamicNewDataOnly(t *testing.T) {
 // restarts: the tables end up equal to a from-scratch run, with only the
 // difference written once.
 func TestDynamicRecomputeCrash(t *testing.T) {
-	for _, point := range []hookPoint{hookAfterOffsets, hookAfterExec, hookAfterTables, hookAfterState} {
+	for _, point := range []hookPoint{hookAfterOffsets, hookAfterExec, hookAfterTables, hookAfterNodes, hookAfterState} {
 		t.Run(string(point), func(t *testing.T) {
 			l := newLake(t)
 			l.drop(`{"id":1,"amount":10}`, `{"id":2,"amount":3}`, `{"id":3,"amount":4}`)
@@ -449,14 +495,15 @@ func TestDynamicRecomputeCrash(t *testing.T) {
 			if ev.Epoch != 2 || ev.Cause != CauseRecompute {
 				t.Errorf("last commit epoch %d cause %q, want 2 recompute", ev.Epoch, ev.Cause)
 			}
-			// silver: id 2 leaves; bronze: one new row. After the tables
-			// committed, the replay finds nothing left to write.
+			// silver: id 2 leaves; bronze is kept and gets its one new
+			// row, as in a normal epoch (a replay skips its commit). After
+			// the tables committed, silver's difference is already stored.
 			want := 1
-			if point == hookAfterTables || point == hookAfterState {
+			if point == hookAfterTables || point == hookAfterNodes || point == hookAfterState {
 				want = 0
 			}
-			if got := tableRows(ev); got["silver"] != want || got["bronze"] != want {
-				t.Errorf("rows written %v, want %d per table", got, want)
+			if got := tableRows(ev); got["silver"] != want || got["bronze"] != 1 {
+				t.Errorf("rows written %v, want silver %d, bronze 1", got, want)
 			}
 		})
 	}
@@ -559,7 +606,7 @@ func TestDynamicDownstreamBeforeUpstream(t *testing.T) {
 		up.StreamingTable("bronze", up.ReadFiles("raw", l.landing, dyn.JSON))
 		downStorage := memURL("down")
 		down := dyn.NewPipeline("down", dyn.Storage(downStorage))
-		down.MaterializedView("silver", down.ReadTable(joinLocation(l.storage, "bronze")).Select("id"))
+		down.MaterializedView("silver", down.ReadTable(plan.TableLocation(l.storage, "bronze")).Select("id"))
 
 		// The upstream's first epoch is held until release.
 		release := make(chan struct{})
@@ -587,7 +634,7 @@ func TestDynamicDownstreamBeforeUpstream(t *testing.T) {
 		l.drop(`{"id":2,"amount":3}`)
 		settle()
 		stop()
-		got, _ := readRows(t, joinLocation(downStorage, "silver"))
+		got, _ := readRows(t, plan.TableLocation(downStorage, "silver"))
 		if want := map[string]int64{"id=1:int": 1, "id=2:int": 1}; !maps.Equal(got, want) {
 			t.Errorf("silver %v, want %v", got, want)
 		}
@@ -812,6 +859,168 @@ func TestOnEvent(t *testing.T) {
 		}
 		if te.Name == "bronze" && (te.Added != 1 || te.Removed != 0) {
 			t.Errorf("bronze +%d -%d, want +1 -0", te.Added, te.Removed)
+		}
+	}
+}
+
+// countingStore counts the objects opened through countmem:// URLs, which
+// are mem:// buckets.
+var countingStore = struct {
+	once  sync.Once
+	mu    sync.Mutex
+	opens map[string]int
+}{opens: map[string]int{}}
+
+type countingBucket struct {
+	storage.Bucket
+	prefix string
+}
+
+func (b countingBucket) Open(ctx context.Context, key string) (io.ReadCloser, error) {
+	countingStore.mu.Lock()
+	countingStore.opens[b.prefix+key]++
+	countingStore.mu.Unlock()
+	return b.Bucket.Open(ctx, key)
+}
+
+func countingURL(what string) string {
+	countingStore.once.Do(func() {
+		storage.Register("countmem", func(ctx context.Context, u *url.URL) (storage.Bucket, error) {
+			b, err := storage.Open(ctx, "mem://"+u.Host+u.Path)
+			if err != nil {
+				return nil, err
+			}
+			return countingBucket{b, u.Host + u.Path + "/"}, nil
+		})
+	})
+	return "count" + memURL(what)
+}
+
+// opened returns how many times each landing file was opened since the
+// last call.
+func opened(l *lake) map[string]int {
+	countingStore.mu.Lock()
+	defer countingStore.mu.Unlock()
+	out := map[string]int{}
+	host := strings.TrimPrefix(l.landing, "countmem://")
+	for k, n := range countingStore.opens {
+		if rest, ok := strings.CutPrefix(k, host+"/"); ok {
+			out[rest] = n
+			delete(countingStore.opens, k)
+		}
+	}
+	return out
+}
+
+// TestRecomputeKeepsUnchangedTables: editing silver recomputes silver
+// from bronze's stored rows. Bronze, unchanged, is not recomputed: its
+// source files are not read again, and it still takes in new files.
+func TestRecomputeKeepsUnchangedTables(t *testing.T) {
+	l := newLake(t)
+	l.landing = countingURL("landing")
+	l.drop(`{"id":1,"amount":10}`, `{"id":2,"amount":3}`)
+	l.drop(`{"id":3,"amount":4}`)
+	l.mustRun(tiers(l, ""))
+	if n := opened(l); n["day-001.json"] == 0 {
+		t.Fatalf("the first run opened %v: the counter does not work", n)
+	}
+
+	e := l.mustRun(tiers(l, "amount > 3"))
+	if n := opened(l); len(n) != 0 {
+		t.Errorf("silver's edit opened bronze's files %v", n)
+	}
+	if ds := decisions(t, e, "tiers"); ds["bronze"] != DecisionUnchanged || ds["silver"] != DecisionRecompute {
+		t.Errorf("decisions %v", ds)
+	}
+	ev := lastCommit(t, l.ckpt, "tiers")
+	for _, te := range ev.Tables {
+		if te.Recomputed != (te.Name == "silver") {
+			t.Errorf("%s: recomputed %v", te.Name, te.Recomputed)
+		}
+	}
+	if got := tableRows(ev); got["silver"] != 1 || got["bronze"] != 0 {
+		t.Errorf("rows written %v, want silver 1 (id 2 leaves), bronze 0", got)
+	}
+	sameAs(t, l, tiersAt("amount > 3"), "bronze", "silver")
+
+	// A new file and an edit in the same epoch: bronze reads only the new
+	// file.
+	l.drop(`{"id":4,"amount":8}`, `{"id":5,"amount":2}`)
+	opened(l) // forget the reads of the from-scratch comparison
+	l.mustRun(tiers(l, "amount > 4"))
+	n := opened(l)
+	if n["day-001.json"] != 0 || n["day-002.json"] != 0 || n["day-003.json"] == 0 {
+		t.Errorf("opened %v, want only the new file", n)
+	}
+	sameAs(t, l, tiersAt("amount > 4"), "bronze", "silver")
+}
+
+// TestDecisionNamesChangedInputs: a table with two inputs names only the
+// input whose definition changed.
+func TestDecisionNamesChangedInputs(t *testing.T) {
+	users := memURL("users")
+	putFile(t, users, "u.json", `{"id":1,"name":"ann"}`+"\n"+`{"id":2,"name":"bob"}`)
+	def := func(where string) func(*lake) *dyn.Pipeline {
+		return func(l *lake) *dyn.Pipeline {
+			p := dyn.NewPipeline("pair", dyn.Storage(l.storage))
+			p.StreamingTable("bronze", p.ReadFiles("order_files", l.landing, dyn.JSON))
+			orders := p.ReadTable("bronze").Select("user_id", "amount")
+			if where != "" {
+				orders = orders.Where(where)
+			}
+			p.StreamingTable("orders", orders)
+			p.StreamingTable("users", p.ReadFiles("user_files", users, dyn.JSON))
+			p.MaterializedView("per_name", p.ReadTable("orders").Join(p.ReadTable("users"), "user_id = id").
+				GroupBy("name").Agg(dyn.Count().As("n")))
+			return p
+		}
+	}
+	l := newLake(t)
+	l.drop(`{"user_id":1,"amount":10}`, `{"user_id":2,"amount":3}`)
+	l.mustRun(def("")(l))
+	e := l.mustRun(def("amount > 3")(l))
+	for _, ts := range statusOf(t, e, "pair").Tables {
+		if ts.Name == "per_name" && (ts.Decision != DecisionRecompute || ts.Reason != "an input changed (orders)") {
+			t.Errorf("per_name: %s (%s), want recompute (an input changed (orders))", ts.Decision, ts.Reason)
+		}
+	}
+	for _, te := range lastCommit(t, l.ckpt, "pair").Tables {
+		if want := te.Name == "orders" || te.Name == "per_name"; te.Recomputed != want {
+			t.Errorf("%s: recomputed %v, want %v", te.Name, te.Recomputed, want)
+		}
+	}
+	sameAs(t, l, def("amount > 3"), "orders", "users", "per_name")
+}
+
+// TestRecomputedOnlyForRecomputedTables: when a recompute epoch also has a
+// new_data_only table, every table runs from the beginning, but only the
+// tables downstream of the change are reported as recomputed.
+func TestRecomputedOnlyForRecomputedTables(t *testing.T) {
+	def := func(where string, opts ...dyn.TableOption) func(*lake) *dyn.Pipeline {
+		return func(l *lake) *dyn.Pipeline {
+			p := dyn.NewPipeline("tiers", dyn.Storage(l.storage))
+			p.StreamingTable("bronze", p.ReadFiles("raw", l.landing, dyn.JSON))
+			p.StreamingTable("silver", p.ReadTable("bronze").Select("id", "amount").Where(where), opts...)
+			p.MaterializedView("gold", p.ReadTable("silver").GroupBy().Agg(dyn.Count().As("n")))
+			return p
+		}
+	}
+	l := newLake(t)
+	l.drop(`{"id":1,"amount":10}`, `{"id":2,"amount":3}`)
+	l.mustRun(def("amount > 0")(l))
+	l.drop(`{"id":3,"amount":2}`, `{"id":4,"amount":8}`)
+	e := l.mustRun(def("amount > 3", dyn.Property(RefreshPolicy, PolicyNewDataOnly))(l))
+	ds := decisions(t, e, "tiers")
+	if ds["bronze"] != DecisionUnchanged || ds["silver"] != DecisionNewDataOnly || ds["gold"] != DecisionRecompute {
+		t.Fatalf("decisions %v", ds)
+	}
+	ev := lastCommit(t, l.ckpt, "tiers")
+	if ev.Cause != CauseRecompute {
+		t.Fatalf("cause %q, want recompute", ev.Cause)
+	}
+	for _, te := range ev.Tables {
+		if want := te.Name == "gold"; te.Recomputed != want {
+			t.Errorf("%s: recomputed %v, want %v", te.Name, te.Recomputed, want)
 		}
 	}
 }

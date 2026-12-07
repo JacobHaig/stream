@@ -28,8 +28,8 @@ func TestRun(t *testing.T) {
 	}
 	for _, want := range []string{
 		"analytics  completed",
-		"+ order 106: customer 3, amount 150",
-		"+ region us: revenue 230",
+		"+ order_id=106 customer_id=3 amount=150",
+		"+ region=us revenue=230",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output has no line %q:\n%s", want, out.String())

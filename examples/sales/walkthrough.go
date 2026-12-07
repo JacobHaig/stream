@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 )
 
 // Walkthrough is the whole example, step by step. Both examples call it; they
@@ -28,18 +27,14 @@ func Walkthrough(ctx context.Context, out io.Writer, loc Locations, logger *slog
 		return err
 	}
 
-	// 3. Print every table.
+	// 3. Print every table. Keep the contents, so that step 6 can show
+	//    what the second run changed.
 	heading(out, "3. The tables after the first run")
-	if err := PrintTables(ctx, out, loc); err != nil {
-		return err
-	}
-
-	// Remember the version of every table now, so that step 6 can show
-	// what the second run changed.
-	before, err := TableVersions(ctx, loc)
+	before, err := ReadTables(ctx, loc)
 	if err != nil {
 		return err
 	}
+	PrintTables(out, before)
 
 	// 4. Drop the second batch of files.
 	heading(out, "4. Write the second batch of files")
@@ -58,7 +53,12 @@ func Walkthrough(ctx context.Context, out io.Writer, loc Locations, logger *slog
 
 	// 6. Print what changed in each table.
 	heading(out, "6. What the second run changed (+ added, - removed)")
-	return PrintChanges(ctx, out, loc, before)
+	after, err := ReadTables(ctx, loc)
+	if err != nil {
+		return err
+	}
+	PrintChanges(out, before, after)
+	return nil
 }
 
 // RunPipelines creates an engine with the three pipelines, runs it until
@@ -70,21 +70,8 @@ func RunPipelines(ctx context.Context, out io.Writer, loc Locations, logger *slo
 		return err
 	}
 	runErr := e.Run(ctx)
-	if err := PrintStatus(out, e.Status()); err != nil {
-		return err
-	}
+	PrintStatus(out, e.Status())
 	return runErr
-}
-
-// NewLogger returns the logger for the engine's event log. By default it only
-// shows warnings and errors; verbose shows every event (epochs planned and
-// committed, rows per table, expectation counts).
-func NewLogger(verbose bool) *slog.Logger {
-	level := slog.LevelWarn
-	if verbose {
-		level = slog.LevelInfo
-	}
-	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 }
 
 // heading prints a section title.
