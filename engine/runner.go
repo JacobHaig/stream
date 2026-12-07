@@ -1,0 +1,649 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"runtime/debug"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/storage"
+)
+
+// permanentError marks an error that a retry cannot fix.
+type permanentError struct{ err error }
+
+func (p *permanentError) Error() string { return p.err.Error() }
+func (p *permanentError) Unwrap() error { return p.err }
+
+// permanent marks err as not retryable. It returns nil for nil.
+func permanent(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &permanentError{err}
+}
+
+// retryable reports whether trying again may succeed. Errors from user data
+// and plan mismatches are deterministic, so they are not retried.
+func retryable(err error) bool {
+	var pe *permanentError
+	var ee *dataflow.ExpectationError
+	switch {
+	case errors.As(err, &pe),
+		errors.As(err, &ee),
+		errors.Is(err, dataflow.ErrNotAppendOnly),
+		errors.Is(err, dataflow.ErrSnapshotMismatch),
+		errors.Is(err, context.Canceled),
+		errors.Is(err, context.DeadlineExceeded):
+		return false
+	}
+	return true
+}
+
+// guard runs f and turns a panic into an error that is not retried, with
+// the stack in its message (and so in the event log). Graph.Exec recovers
+// panics in operators itself; guard covers the other places where user code
+// runs: sources, sinks, the row encoding in table commits, and state
+// snapshots. A panic fails its pipeline, never the process.
+func guard(what string, f func() error) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = permanent(fmt.Errorf("%s: panic: %v\n%s", what, p, debug.Stack()))
+		}
+	}()
+	return f()
+}
+
+// hookPoint names a point of the epoch protocol where tests inject crashes.
+type hookPoint string
+
+const (
+	hookAfterOffsets hookPoint = "after_offsets" // the offset log is written
+	hookAfterExec    hookPoint = "after_exec"    // the graph ran, nothing committed
+	hookAfterTables  hookPoint = "after_tables"  // tables and sinks committed
+	hookAfterState   hookPoint = "after_state"   // the state snapshot is written
+)
+
+// hookFunc is called at each hook point. A non-nil error fails the attempt
+// as if the step had failed. Tests use it to simulate crashes.
+type hookFunc func(pipeline string, point hookPoint, epoch uint64) error
+
+// runner runs one pipeline during one Engine.Run.
+type runner struct {
+	e    *Engine
+	def  *pipelineDef
+	sem  chan struct{} // shared slot semaphore; nil means no limit
+	ckpt checkpoints
+	ev   *eventLog
+	log  *slog.Logger
+
+	upstreams []*runner
+	caughtUp  chan struct{} // closed after the first full pass, or on exit
+	caught    sync.Once
+	ok        bool // the first pass succeeded; written before caughtUp closes
+
+	// Set when run returns.
+	result  error
+	stopped bool // result is the context's error
+
+	// Pipeline state, owned by the run goroutine.
+	g       *dataflow.Graph
+	writers map[string]tableWriter // by table name
+	epoch   uint64                 // last committed epoch, 0 if none
+	offsets map[string][]byte      // end offsets of epoch
+	snap    []byte                 // operator state after epoch
+	pending *offsetRecord          // plan of epoch+1, once written
+	skipped bool                   // the last plan found no new data
+}
+
+// newRunner returns a runner whose checkpoints and event log live in b,
+// the pipeline's directory under the checkpoint location.
+func newRunner(e *Engine, d *pipelineDef, b storage.Bucket, sem chan struct{}, runID string) *runner {
+	log := e.cfg.log
+	return &runner{
+		e:        e,
+		def:      d,
+		sem:      sem,
+		ckpt:     checkpoints{b},
+		ev:       &eventLog{pipeline: d.name, log: log, run: runID, bucket: b},
+		log:      log,
+		caughtUp: make(chan struct{}),
+	}
+}
+
+// markCaughtUp releases the pipelines that wait for this one.
+func (r *runner) markCaughtUp(ok bool) {
+	r.caught.Do(func() {
+		r.ok = ok
+		close(r.caughtUp)
+	})
+}
+
+// run runs the pipeline until it completes, fails or ctx is canceled, and
+// records the outcome.
+func (r *runner) run(ctx context.Context) {
+	start := time.Now()
+	err := r.loop(ctx)
+	r.result = err
+	// Any error after ctx was canceled is a stop, not a failure: the
+	// pipeline was interrupted, and resumes from its checkpoints.
+	r.stopped = err != nil && ctx.Err() != nil
+	r.markCaughtUp(err == nil)
+
+	ev := Event{DurationMS: time.Since(start).Milliseconds()}
+	var state State
+	switch {
+	case err == nil:
+		ev.Type, state = EventRunCompleted, StateCompleted
+	case r.stopped:
+		ev.Type, state = EventRunStopped, StateStopped
+	default:
+		ev.Type, state = EventRunFailed, StateFailed
+		ev.Error = err.Error()
+	}
+	r.ev.emit(ev)
+	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	r.ev.flush(fctx)
+	cancel()
+	r.e.setStatus(r.def, func(s *Status) {
+		s.State = state
+		if state == StateFailed {
+			s.LastError = err
+		}
+	})
+}
+
+// loop is the body of run.
+func (r *runner) loop(ctx context.Context) error {
+	r.setState(StateWaiting)
+	if !r.def.trigger.continuous {
+		if err := r.waitUpstreams(ctx); err != nil {
+			return err
+		}
+	}
+	if err := r.acquire(ctx); err != nil {
+		return err
+	}
+	held := true
+	defer func() {
+		if held {
+			r.release()
+		}
+	}()
+	r.setState(StateRunning)
+	r.ev.emit(Event{Type: EventRunStarted, Message: r.def.trigger.String()})
+	if err := r.retry(ctx, 0, r.start); err != nil {
+		return err
+	}
+	for {
+		if err := r.drain(ctx); err != nil {
+			return err
+		}
+		r.markCaughtUp(true)
+		if !r.def.trigger.continuous {
+			return nil
+		}
+		r.release()
+		held = false
+		r.setState(StateIdle)
+		t := time.NewTimer(r.def.trigger.interval)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return context.Cause(ctx)
+		case <-t.C:
+		}
+		r.setState(StateWaiting)
+		if err := r.acquire(ctx); err != nil {
+			return err
+		}
+		held = true
+		r.setState(StateRunning)
+	}
+}
+
+// waitUpstreams waits until every upstream pipeline has caught up once.
+func (r *runner) waitUpstreams(ctx context.Context) error {
+	for _, up := range r.upstreams {
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-up.caughtUp:
+		}
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+		if !up.ok {
+			return permanent(fmt.Errorf("%w: %s", ErrUpstreamFailed, up.def.name))
+		}
+	}
+	return nil
+}
+
+func (r *runner) acquire(ctx context.Context) error {
+	if r.sem == nil {
+		return nil
+	}
+	select {
+	case r.sem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
+}
+
+func (r *runner) release() {
+	if r.sem != nil {
+		<-r.sem
+	}
+}
+
+func (r *runner) setState(st State) {
+	r.e.setStatus(r.def, func(s *Status) { s.State = st })
+}
+
+// retry calls f until it succeeds, fails with an error that is not
+// retryable, or fails more than the configured number of retries. It sleeps
+// with exponential backoff between attempts.
+func (r *runner) retry(ctx context.Context, epoch uint64, f func(ctx context.Context, attempt int) error) error {
+	delay := r.e.cfg.backoffMin
+	for attempt := 1; ; attempt++ {
+		err := f(ctx, attempt)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+		if !retryable(err) || attempt > r.e.cfg.retries {
+			return err
+		}
+		r.ev.emit(Event{Type: EventEpochRetry, Epoch: epoch, Attempt: attempt, Error: err.Error(),
+			Message: fmt.Sprintf("retrying in %s", delay)})
+		r.e.setStatus(r.def, func(s *Status) {
+			s.Retries++
+			s.LastError = err
+		})
+		t := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return context.Cause(ctx)
+		case <-t.C:
+		}
+		delay = min(delay*2, r.e.cfg.backoffMax)
+	}
+}
+
+// start prepares the pipeline: full refresh if asked, build the graph,
+// recover from the checkpoints, and open the table writers.
+func (r *runner) start(ctx context.Context, _ int) error {
+	g, err := r.def.p.Build()
+	if err != nil {
+		return permanent(err)
+	}
+	if r.def.fullRefresh && !r.def.refreshed {
+		if err := r.fullRefresh(ctx, g); err != nil {
+			return err
+		}
+	}
+	if err := r.recover(ctx, g); err != nil {
+		return err
+	}
+	return r.openWriters(ctx)
+}
+
+// fullRefresh deletes the checkpoints and drops every table.
+func (r *runner) fullRefresh(ctx context.Context, g *dataflow.Graph) error {
+	base, err := r.ckpt.raiseBase(ctx)
+	if err != nil {
+		return fmt.Errorf("full refresh: %w", err)
+	}
+	if err := r.ckpt.clear(ctx); err != nil {
+		return fmt.Errorf("full refresh: delete checkpoints: %w", err)
+	}
+	for _, t := range g.Tables() {
+		if err := r.e.cfg.tables.drop(ctx, t.Location()); err != nil {
+			return fmt.Errorf("full refresh: drop table %s: %w", t.Name(), err)
+		}
+	}
+	r.def.refreshed = true
+	r.ev.emit(Event{Type: EventFullRefresh, Epoch: base,
+		Message: fmt.Sprintf("checkpoints deleted and tables dropped; epochs continue after %d", base)})
+	return nil
+}
+
+// recover loads the last committed epoch into g and finds a planned but
+// unfinished epoch to replay.
+func (r *runner) recover(ctx context.Context, g *dataflow.Graph) error {
+	epoch, found, err := r.ckpt.latestCommit(ctx)
+	if err != nil {
+		return err
+	}
+	offsets := map[string][]byte{}
+	if !found {
+		// Nothing committed since the start or the last full refresh:
+		// count on from the epoch base.
+		if epoch, err = r.ckpt.base(ctx); err != nil {
+			return err
+		}
+	}
+	if found {
+		rec, ok, err := r.ckpt.readOffsets(ctx, epoch)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return permanent(fmt.Errorf("epoch %d is committed but its offset log is missing", epoch))
+		}
+		offsets = rec.ends()
+		state, err := r.ckpt.readState(ctx, epoch)
+		if err != nil {
+			return err
+		}
+		if err := guard("restore", func() error { return g.Restore(bytes.NewReader(state)) }); err != nil {
+			return permanent(fmt.Errorf("restore state of epoch %d (if the pipeline definition changed, use engine.FullRefresh): %w", epoch, err))
+		}
+	}
+	var snap bytes.Buffer
+	if err := guard("snapshot", func() error { return g.Snapshot(&snap) }); err != nil {
+		return permanent(err)
+	}
+	pending, ok, err := r.ckpt.readOffsets(ctx, epoch+1)
+	if err != nil {
+		return err
+	}
+	r.g, r.epoch, r.offsets, r.snap, r.pending = g, epoch, offsets, snap.Bytes(), nil
+	msg := "no unfinished epoch"
+	if ok {
+		r.pending = &pending
+		msg = fmt.Sprintf("epoch %d was planned but not committed: replaying it", epoch+1)
+	}
+	if found || ok {
+		r.ev.emit(Event{Type: EventRecovered, Epoch: epoch, Message: msg})
+	}
+	r.e.setStatus(r.def, func(s *Status) { s.LastEpoch = epoch })
+	return nil
+}
+
+// openWriters opens a writer for every table and checks that no table is
+// ahead of the checkpoints. A table that committed an epoch the checkpoints
+// do not know about (for example after the checkpoints were deleted by hand)
+// would silently ignore the new epochs with the same numbers.
+func (r *runner) openWriters(ctx context.Context) error {
+	limit := r.epoch
+	if r.pending != nil {
+		limit = r.pending.Epoch
+	}
+	r.writers = map[string]tableWriter{}
+	for _, t := range r.g.Tables() {
+		w, err := r.e.cfg.tables.open(ctx, t.Location(), r.def.name, t.Name())
+		if err != nil {
+			return fmt.Errorf("open table %s: %w", t.Name(), err)
+		}
+		last, ok, err := w.LastEpoch(ctx)
+		if err != nil {
+			return fmt.Errorf("table %s: %w", t.Name(), err)
+		}
+		if ok && last > limit {
+			return permanent(fmt.Errorf("table %s at %s has epoch %d committed, but the checkpoints end at epoch %d: use engine.FullRefresh", t.Name(), t.Location(), last, limit))
+		}
+		r.writers[t.Name()] = w
+	}
+	return nil
+}
+
+// reset rebuilds the graph and restores the state of the last committed
+// epoch. The engine calls it after a failed attempt, because a failed Exec
+// leaves some nodes with the epoch applied and others without.
+func (r *runner) reset() error {
+	g, err := r.def.p.Build()
+	if err != nil {
+		return permanent(err)
+	}
+	if err := guard("restore", func() error { return g.Restore(bytes.NewReader(r.snap)) }); err != nil {
+		return permanent(fmt.Errorf("restore state of epoch %d: %w", r.epoch, err))
+	}
+	r.g = g
+	return nil
+}
+
+// drain runs epochs until no source has new data.
+func (r *runner) drain(ctx context.Context) error {
+	for {
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+		next := r.epoch + 1
+		var rec *offsetRecord
+		err := r.retry(ctx, next, func(ctx context.Context, _ int) error {
+			var err error
+			rec, err = r.plan(ctx)
+			return err
+		})
+		if err != nil {
+			r.failed(ctx, next, err)
+			return err
+		}
+		if rec == nil {
+			if !r.skipped {
+				r.skipped = true
+				r.ev.emit(Event{Type: EventEpochSkipped, Epoch: next, Message: "no new data"})
+				r.ev.flush(ctx)
+			}
+			return nil
+		}
+		r.skipped = false
+		err = r.retry(ctx, next, func(ctx context.Context, attempt int) error {
+			err := r.execute(ctx, *rec, attempt)
+			if err != nil {
+				if rerr := r.reset(); rerr != nil {
+					return fmt.Errorf("%w (and reset failed: %w)", err, rerr)
+				}
+			}
+			return err
+		})
+		if err != nil {
+			r.failed(ctx, next, err)
+			return err
+		}
+	}
+}
+
+// failed records the failure of an epoch.
+func (r *runner) failed(ctx context.Context, epoch uint64, err error) {
+	if ctx.Err() != nil {
+		return // stopped, not failed
+	}
+	r.ev.emit(Event{Type: EventEpochFailed, Epoch: epoch, Error: err.Error()})
+}
+
+// plan returns the plan of the next epoch: the pending one if there is one,
+// else a new plan written to the offset log. It returns nil when no source
+// has new data.
+func (r *runner) plan(ctx context.Context) (*offsetRecord, error) {
+	if r.pending == nil {
+		rec := offsetRecord{Epoch: r.epoch + 1, Time: time.Now().UTC(), Sources: map[string]sourceRange{}}
+		changed := false
+		for _, src := range r.g.Sources() {
+			from := r.offsets[src.Name()]
+			var to []byte
+			err := guard("source "+src.Name()+": latest", func() (err error) {
+				to, err = src.Latest(ctx, from)
+				return err
+			})
+			if err != nil {
+				return nil, err
+			}
+			if !bytes.Equal(from, to) {
+				changed = true
+			}
+			rec.Sources[src.Name()] = sourceRange{From: from, To: to}
+		}
+		if !changed {
+			return nil, nil
+		}
+		stored, err := r.ckpt.writeOffsets(ctx, rec)
+		if err != nil {
+			return nil, err
+		}
+		r.pending = &stored
+		srcs := make([]SourceEvent, 0, len(stored.Sources))
+		for _, name := range slices.Sorted(maps.Keys(stored.Sources)) {
+			s := stored.Sources[name]
+			srcs = append(srcs, SourceEvent{Name: name, From: s.From, To: s.To})
+		}
+		r.ev.emit(Event{Type: EventEpochPlanned, Epoch: stored.Epoch, Sources: srcs})
+	}
+	if err := r.hook(hookAfterOffsets, r.pending.Epoch); err != nil {
+		return nil, err
+	}
+	return r.pending, nil
+}
+
+func (r *runner) hook(p hookPoint, epoch uint64) error {
+	if r.e.cfg.hook == nil {
+		return nil
+	}
+	return r.e.cfg.hook(r.def.name, p, epoch)
+}
+
+// execute runs one attempt of an epoch with a written plan: read, run the
+// graph, commit the tables and sinks, write the state, write the commit
+// record.
+func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) error {
+	start := time.Now()
+	epoch := rec.Epoch
+	r.ev.emit(Event{Type: EventEpochStarted, Epoch: epoch, Attempt: attempt})
+
+	batches := map[dataflow.NodeID]any{}
+	for _, src := range r.g.Sources() {
+		rng, ok := rec.Sources[src.Name()]
+		if !ok || bytes.Equal(rng.From, rng.To) {
+			continue // no new data; a missing entry is an empty batch
+		}
+		var b any
+		err := guard("source "+src.Name()+": read", func() (err error) {
+			b, err = src.Read(ctx, rng.From, rng.To)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		batches[src.ID()] = b
+	}
+	res, err := r.g.Exec(ctx, batches)
+	if err != nil {
+		return err
+	}
+	if err := r.hook(hookAfterExec, epoch); err != nil {
+		return err
+	}
+
+	tables, err := r.commitTables(ctx, epoch, res)
+	if err != nil {
+		return err
+	}
+	if err := r.hook(hookAfterTables, epoch); err != nil {
+		return err
+	}
+
+	var state bytes.Buffer
+	if err := guard("snapshot", func() error { return r.g.Snapshot(&state) }); err != nil {
+		return permanent(err)
+	}
+	if err := r.ckpt.writeState(ctx, epoch, state.Bytes()); err != nil {
+		return err
+	}
+	if err := r.hook(hookAfterState, epoch); err != nil {
+		return err
+	}
+
+	commit := commitRecord{Epoch: epoch, Time: time.Now().UTC(), DurationMS: time.Since(start).Milliseconds(),
+		Tables: map[string]tableCommit{}}
+	var rows int64
+	for _, t := range tables {
+		commit.Tables[t.Name] = tableCommit{Rows: t.Rows, Version: t.Version, Committed: t.Committed}
+		rows += int64(t.Rows)
+	}
+	if err := r.ckpt.writeCommit(ctx, commit); err != nil {
+		return err
+	}
+
+	// The epoch is done.
+	r.epoch, r.offsets, r.snap, r.pending = epoch, rec.ends(), state.Bytes(), nil
+	nodes := make([]NodeEvent, 0, r.g.Len())
+	for _, n := range r.g.Nodes() {
+		nodes = append(nodes, NodeEvent{ID: int(n.ID()), Label: n.Label(), Rows: res.Rows(n.ID())})
+	}
+	r.ev.emit(Event{Type: EventEpochCommitted, Epoch: epoch, Attempt: attempt,
+		DurationMS: time.Since(start).Milliseconds(), Nodes: nodes, Tables: tables})
+	r.e.setStatus(r.def, func(s *Status) {
+		s.LastEpoch = epoch
+		s.LastCommit = time.Now()
+		s.LastError = nil
+		s.Epochs++
+		s.Rows += rows
+		s.addEpoch(tables)
+	})
+	if epoch >= uint64(r.e.cfg.keep) {
+		if err := r.ckpt.prune(ctx, epoch-uint64(r.e.cfg.keep)+1); err != nil {
+			r.log.Warn("engine: delete old checkpoints", "pipeline", r.def.name, "error", err)
+		}
+	}
+	r.ev.flush(ctx)
+	return nil
+}
+
+// commitTables writes every table's delta to its location and its extra
+// sinks. Tables are independent, so they commit in parallel, at most
+// Parallelism() at once.
+func (r *runner) commitTables(ctx context.Context, epoch uint64, res *dataflow.Result) ([]TableEvent, error) {
+	tables := r.g.Tables()
+	out := make([]TableEvent, len(tables))
+	errs := make([]error, len(tables))
+	sem := make(chan struct{}, r.g.Parallelism())
+	var wg sync.WaitGroup
+	for i, t := range tables {
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			out[i], errs[i] = r.commitTable(ctx, epoch, t, res)
+		})
+	}
+	wg.Wait()
+	return out, errors.Join(errs...)
+}
+
+func (r *runner) commitTable(ctx context.Context, epoch uint64, t dataflow.Table, res *dataflow.Result) (TableEvent, error) {
+	te := TableEvent{Name: t.Name(), Rows: res.Rows(t.ID())}
+	for _, x := range t.Expectations() {
+		te.Expectations = append(te.Expectations, ExpectationEvent{Name: x.Name, Policy: x.Policy.String(), Passed: x.Passed, Failed: x.Failed})
+	}
+	delta := res.Output(t.ID())
+	if te.Rows > 0 {
+		var v int64
+		var committed bool
+		err := guard("table "+t.Name()+": commit", func() (err error) {
+			v, committed, err = r.writers[t.Name()].Commit(ctx, epoch, t.Changes(delta))
+			return err
+		})
+		if err != nil {
+			return te, fmt.Errorf("table %s: commit epoch %d: %w", t.Name(), epoch, err)
+		}
+		te.Version, te.Committed = v, committed
+	}
+	for _, s := range t.Sinks() {
+		if err := guard("sink "+s.Name()+": commit", func() error { return s.Commit(ctx, epoch, delta) }); err != nil {
+			return te, fmt.Errorf("table %s: sink %s: commit epoch %d: %w", t.Name(), s.Name(), epoch, err)
+		}
+	}
+	return te, nil
+}

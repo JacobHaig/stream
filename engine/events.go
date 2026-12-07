@@ -1,0 +1,246 @@
+package engine
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/uhstray-io/stream/storage"
+)
+
+// EventType names an event in the event log.
+type EventType string
+
+// The event types.
+const (
+	// EventRunStarted: the pipeline started (after waiting for upstreams).
+	EventRunStarted EventType = "run_started"
+	// EventFullRefresh: checkpoints were deleted and tables dropped.
+	EventFullRefresh EventType = "full_refresh"
+	// EventRecovered: the pipeline loaded its last committed epoch.
+	// Message says whether an unfinished epoch will be replayed.
+	EventRecovered EventType = "recovered"
+	// EventEpochPlanned: the offset log entry of an epoch was written.
+	EventEpochPlanned EventType = "epoch_planned"
+	// EventEpochStarted: an attempt to execute an epoch started.
+	EventEpochStarted EventType = "epoch_started"
+	// EventEpochCommitted: the epoch is done (its commit record exists).
+	EventEpochCommitted EventType = "epoch_committed"
+	// EventEpochRetry: an attempt failed with a retryable error; the epoch
+	// will be tried again after a backoff.
+	EventEpochRetry EventType = "epoch_retry"
+	// EventEpochFailed: the epoch failed for good; the pipeline fails.
+	EventEpochFailed EventType = "epoch_failed"
+	// EventEpochSkipped: no source had new data.
+	EventEpochSkipped EventType = "epoch_skipped"
+	// EventRunCompleted: a Triggered run processed all available data.
+	EventRunCompleted EventType = "run_completed"
+	// EventRunStopped: the run stopped because its context was canceled.
+	EventRunStopped EventType = "run_stopped"
+	// EventRunFailed: the run failed.
+	EventRunFailed EventType = "run_failed"
+)
+
+// Event is one entry of a pipeline's event log. Fields that do not apply to
+// an event type are empty.
+type Event struct {
+	Time     time.Time `json:"time"`
+	Pipeline string    `json:"pipeline"`
+	Type     EventType `json:"type"`
+	// Epoch is the epoch the event is about.
+	Epoch uint64 `json:"epoch,omitempty"`
+	// Attempt counts attempts of the epoch, from 1.
+	Attempt int `json:"attempt,omitempty"`
+	// DurationMS is how long the epoch (or run) took, in milliseconds.
+	DurationMS int64 `json:"duration_ms,omitempty"`
+	// Sources lists the planned offset range of each source.
+	Sources []SourceEvent `json:"sources,omitempty"`
+	// Nodes lists the number of changes each node output in the epoch.
+	Nodes []NodeEvent `json:"nodes,omitempty"`
+	// Tables lists what each table committed, with expectation counts.
+	Tables  []TableEvent `json:"tables,omitempty"`
+	Message string       `json:"message,omitempty"`
+	Error   string       `json:"error,omitempty"`
+}
+
+// SourceEvent is the planned range (From, To] of one source.
+type SourceEvent struct {
+	Name string `json:"name"`
+	From []byte `json:"from"`
+	To   []byte `json:"to"`
+}
+
+// NodeEvent is the output size of one node in one epoch.
+type NodeEvent struct {
+	ID    int    `json:"id"`
+	Label string `json:"label"`
+	Rows  int    `json:"rows"`
+}
+
+// TableEvent is what one table committed in one epoch.
+type TableEvent struct {
+	Name string `json:"name"`
+	// Rows is the number of changes in the table's delta.
+	Rows int `json:"rows"`
+	// Version is the table version written, when Committed.
+	Version int64 `json:"version,omitempty"`
+	// Committed is false when the delta was empty or when the table already
+	// had this epoch (a replay).
+	Committed    bool               `json:"committed"`
+	Expectations []ExpectationEvent `json:"expectations,omitempty"`
+}
+
+// ExpectationEvent counts the rows that passed and failed one expectation in
+// one epoch.
+type ExpectationEvent struct {
+	Name   string `json:"name"`
+	Policy string `json:"policy"`
+	Passed int64  `json:"passed"`
+	Failed int64  `json:"failed"`
+}
+
+// eventLog sends events to slog and buffers them for the JSON Lines files
+// under <checkpoints>/<pipeline>/events/. Each flush writes one new file
+// (object stores cannot append), named <run>-<seq>.jsonl.
+type eventLog struct {
+	pipeline string
+	log      *slog.Logger
+	run      string // run id: start time of Engine.Run
+
+	mu     sync.Mutex
+	bucket storage.Bucket // the pipeline's checkpoint directory
+	seq    int
+	buf    []Event
+}
+
+// emit records an event.
+func (l *eventLog) emit(ev Event) {
+	ev.Pipeline = l.pipeline
+	if ev.Time.IsZero() {
+		ev.Time = time.Now().UTC()
+	}
+	l.slog(ev)
+	l.mu.Lock()
+	l.buf = append(l.buf, ev)
+	l.mu.Unlock()
+}
+
+// slog writes one event to the logger.
+func (l *eventLog) slog(ev Event) {
+	level := slog.LevelInfo
+	switch ev.Type {
+	case EventEpochFailed, EventRunFailed:
+		level = slog.LevelError
+	case EventEpochRetry:
+		level = slog.LevelWarn
+	case EventEpochSkipped, EventEpochStarted, EventEpochPlanned:
+		level = slog.LevelDebug
+	}
+	ctx := context.Background()
+	if !l.log.Enabled(ctx, level) {
+		return
+	}
+	attrs := []slog.Attr{slog.String("pipeline", ev.Pipeline)}
+	if ev.Epoch != 0 {
+		attrs = append(attrs, slog.Uint64("epoch", ev.Epoch))
+	}
+	if ev.Attempt != 0 {
+		attrs = append(attrs, slog.Int("attempt", ev.Attempt))
+	}
+	if ev.DurationMS != 0 {
+		attrs = append(attrs, slog.Int64("duration_ms", ev.DurationMS))
+	}
+	for _, t := range ev.Tables {
+		ta := []any{slog.Int("rows", t.Rows), slog.Bool("committed", t.Committed)}
+		for _, x := range t.Expectations {
+			ta = append(ta, slog.Group("expect_"+x.Name, "passed", x.Passed, "failed", x.Failed))
+		}
+		attrs = append(attrs, slog.Group("table_"+t.Name, ta...))
+	}
+	if len(ev.Nodes) > 0 && l.log.Enabled(ctx, slog.LevelDebug) {
+		na := make([]any, 0, len(ev.Nodes))
+		for _, n := range ev.Nodes {
+			na = append(na, slog.Int(fmt.Sprintf("%d %s", n.ID, n.Label), n.Rows))
+		}
+		attrs = append(attrs, slog.Group("nodes", na...))
+	}
+	if ev.Message != "" {
+		attrs = append(attrs, slog.String("message", ev.Message))
+	}
+	if ev.Error != "" {
+		attrs = append(attrs, slog.String("error", ev.Error))
+	}
+	l.log.LogAttrs(ctx, level, "engine: "+string(ev.Type), attrs...)
+}
+
+// flush writes the buffered events to a new file. A write error is logged
+// and the events are dropped: the event log must never stop a pipeline.
+func (l *eventLog) flush(ctx context.Context) {
+	l.mu.Lock()
+	b, evs := l.bucket, l.buf
+	if b == nil || len(evs) == 0 {
+		l.mu.Unlock()
+		return
+	}
+	l.buf = nil
+	l.seq++
+	key := fmt.Sprintf("%s%s-%08d.jsonl", eventsDir, l.run, l.seq)
+	l.mu.Unlock()
+
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	for _, ev := range evs {
+		if err := enc.Encode(ev); err != nil {
+			l.log.Warn("engine: encode event", "pipeline", l.pipeline, "error", err)
+			return
+		}
+	}
+	if err := b.Put(ctx, key, &buf); err != nil {
+		l.log.Warn("engine: write event log", "pipeline", l.pipeline, "key", key, "error", err)
+	}
+}
+
+// ReadEvents reads the event log of a pipeline from the checkpoint location
+// given to Checkpoints, oldest first.
+func ReadEvents(ctx context.Context, checkpointsURL, pipeline string) ([]Event, error) {
+	root, err := storage.Open(ctx, checkpointsURL)
+	if err != nil {
+		return nil, fmt.Errorf("engine: %w", err)
+	}
+	b, err := storage.Sub(root, pipeline)
+	if err != nil {
+		return nil, fmt.Errorf("engine: %w", err)
+	}
+	var keys []string
+	for info, err := range b.List(ctx, eventsDir) {
+		if err != nil {
+			return nil, fmt.Errorf("engine: list events: %w", err)
+		}
+		keys = append(keys, info.Key)
+	}
+	var evs []Event
+	for _, k := range keys {
+		data, err := checkpoints{b}.read(ctx, k)
+		if err != nil {
+			return nil, fmt.Errorf("engine: %w", err)
+		}
+		sc := bufio.NewScanner(bytes.NewReader(data))
+		sc.Buffer(nil, 64<<20)
+		for sc.Scan() {
+			var ev Event
+			if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
+				return nil, fmt.Errorf("engine: event file %s: %w", k, err)
+			}
+			evs = append(evs, ev)
+		}
+		if err := sc.Err(); err != nil {
+			return nil, fmt.Errorf("engine: event file %s: %w", k, err)
+		}
+	}
+	return evs, nil
+}
