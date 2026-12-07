@@ -1,0 +1,210 @@
+package stream
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"unicode"
+
+	"github.com/uhstray-io/stream/plan"
+	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/sql/bind"
+	"github.com/uhstray-io/stream/table"
+)
+
+// Evolution is what a file source does when the data has fields that its
+// schema lacks.
+type Evolution = row.Evolution
+
+// The evolution modes.
+const (
+	// AddNewColumns adds new fields as columns, and widens a column's type
+	// when needed (int to double). The default.
+	AddNewColumns = row.AddNewColumns
+	// Rescue keeps the schema; new fields and values of the wrong type go
+	// to the _rescued_data column as JSON.
+	Rescue = row.Rescue
+	// FailOnNewColumns stops with an error when a new field appears.
+	FailOnNewColumns = row.FailOnNewColumns
+	// NoEvolution keeps the schema and drops new fields.
+	NoEvolution = row.None
+)
+
+// sources makes the sources of both front ends, so that ReadFiles in Go and
+// read_files in SQL give equal sources for equal arguments.
+func (p *Pipeline) sources() bind.Sources { return pipelineSources{} }
+
+type pipelineSources struct{}
+
+// readFilesOptions are the read_files options a file source understands.
+var readFilesOptions = map[string]bool{
+	"format": true, "schemaevolutionmode": true, "pathglobfilter": true, "header": true,
+	"delimiter": true, "sep": true, "maxfilesperepoch": true, "inferschema": true,
+}
+
+func (pipelineSources) ReadFiles(name, url string, opts map[string]string) (plan.Source, error) {
+	if url == "" {
+		return nil, errors.New("empty path")
+	}
+	var unknown []string
+	for k := range opts {
+		if !readFilesOptions[k] {
+			unknown = append(unknown, k)
+		}
+	}
+	if len(unknown) > 0 {
+		sort.Strings(unknown)
+		known := make([]string, 0, len(readFilesOptions))
+		for k := range readFilesOptions {
+			known = append(known, k)
+		}
+		msg := "unknown read_files option " + strings.Join(unknown, ", ")
+		if h := bind.DidYouMean(unknown[0], known); h != "" {
+			msg += "; " + h
+		}
+		return nil, errors.New(msg)
+	}
+	switch f := strings.ToLower(opts["format"]); f {
+	case "json", "csv":
+		opts["format"] = f
+	case "":
+		return nil, errors.New("read_files needs a format: format => 'json' or 'csv'")
+	default:
+		return nil, fmt.Errorf("unsupported format %q: use json or csv", f)
+	}
+	if _, _, err := fileOptions(opts); err != nil {
+		return nil, err
+	}
+	return &fileSource{name: name, url: url, opts: opts}, nil
+}
+
+func (pipelineSources) ReadTable(location string) (plan.Source, error) {
+	return table.Rows(FeedName(location), location), nil
+}
+
+// FeedName returns the default source name for the change feed of the table
+// at location: its last path element, with characters that are not valid in
+// a source name replaced by '_'. "s3://lake/shop/bronze/" gives "bronze".
+// The name keys the feed's progress, so it stays the same if the lake moves.
+func FeedName(location string) string {
+	loc := location
+	if _, rest, ok := strings.Cut(loc, "://"); ok {
+		loc = rest
+	}
+	loc = strings.TrimRight(loc, "/")
+	if i := strings.LastIndex(loc, "/"); i >= 0 {
+		loc = loc[i+1:]
+	}
+	out := []rune(loc)
+	for i, r := range out {
+		if !(r == '-' || r == '_' || r == '.' || unicode.IsLetter(r) || unicode.IsDigit(r)) {
+			out[i] = '_'
+		}
+	}
+	name := string(out)
+	if name == "" || name == "." || name == ".." {
+		return "table_feed"
+	}
+	return name
+}
+
+// fileSource is a read_files source. It opens the underlying file source
+// on first use, so that building a pipeline reads nothing.
+type fileSource struct {
+	name, url string
+	opts      map[string]string
+
+	once sync.Once
+	src  plan.Source
+	err  error
+}
+
+// Name implements plan.Source.
+func (s *fileSource) Name() string { return s.name }
+
+// String describes the source as read_files(...), for plans and
+// fingerprints.
+func (s *fileSource) String() string {
+	keys := make([]string, 0, len(s.opts))
+	for k := range s.opts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	b.WriteString("read_files('" + strings.ReplaceAll(s.url, "'", "''") + "'")
+	for _, k := range keys {
+		b.WriteString(", " + k + " => '" + strings.ReplaceAll(s.opts[k], "'", "''") + "'")
+	}
+	b.WriteString(")")
+	return b.String()
+}
+
+func (s *fileSource) open() (plan.Source, error) {
+	s.once.Do(func() { s.src, s.err = openFiles(s.name, s.url, s.opts) })
+	return s.src, s.err
+}
+
+// Schema implements plan.Source.
+func (s *fileSource) Schema(ctx context.Context) (*row.Schema, error) {
+	src, err := s.open()
+	if err != nil {
+		return nil, err
+	}
+	return src.Schema(ctx)
+}
+
+// Latest implements plan.Source.
+func (s *fileSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
+	src, err := s.open()
+	if err != nil {
+		return nil, err
+	}
+	return src.Latest(ctx, from)
+}
+
+// Read implements plan.Source.
+func (s *fileSource) Read(ctx context.Context, from, to []byte) (plan.Batch, error) {
+	src, err := s.open()
+	if err != nil {
+		return plan.Batch{}, err
+	}
+	return src.Read(ctx, from, to)
+}
+
+// AppendOnly implements plan.AppendOnlySource: new files only add rows.
+func (s *fileSource) AppendOnly() bool { return true }
+
+// SchemaAt returns the schema in force at an offset, when the underlying
+// source can tell (the engine uses it to report schema changes).
+func (s *fileSource) SchemaAt(ctx context.Context, at []byte) (*row.Schema, error) {
+	src, err := s.open()
+	if err != nil {
+		return nil, err
+	}
+	sa, ok := src.(interface {
+		SchemaAt(context.Context, []byte) (*row.Schema, error)
+	})
+	if !ok {
+		return src.Schema(ctx)
+	}
+	return sa.SchemaAt(ctx, at)
+}
+
+// SchemaChanges returns what the epoch (from, to] changed in the schema,
+// when the underlying source can tell.
+func (s *fileSource) SchemaChanges(ctx context.Context, from, to []byte) ([]row.Change, error) {
+	src, err := s.open()
+	if err != nil {
+		return nil, err
+	}
+	sc, ok := src.(interface {
+		SchemaChanges(context.Context, []byte, []byte) ([]row.Change, error)
+	})
+	if !ok {
+		return nil, nil
+	}
+	return sc.SchemaChanges(ctx, from, to)
+}

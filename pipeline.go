@@ -1,0 +1,587 @@
+package stream
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+
+	"github.com/uhstray-io/stream/plan"
+	"github.com/uhstray-io/stream/sql/ast"
+	"github.com/uhstray-io/stream/sql/bind"
+	"github.com/uhstray-io/stream/sql/parser"
+	"github.com/uhstray-io/stream/table"
+)
+
+// Pipeline is a set of tables that read sources and each other. Build one
+// with NewPipeline, add tables, then call Plan or Compile. Nothing is read
+// until the pipeline runs.
+//
+// A Pipeline is not safe for concurrent use while it is being built.
+type Pipeline struct {
+	name        string
+	storage     string
+	parallelism int
+
+	tables []*tableDef
+	byName map[string]*tableDef
+	flows  []appendFlow
+	sql    []*ast.File // SQL files, bound by Plan
+	funcs  map[string]*plan.Func
+	views  map[string]plan.Node
+	errs   []error
+	at     map[string]string // table -> where it is defined, for errors
+}
+
+type tableDef struct {
+	t   *plan.Table
+	err error
+}
+
+type appendFlow struct {
+	target string
+	df     *DataFrame
+}
+
+// PipelineOption configures a pipeline.
+type PipelineOption func(*Pipeline)
+
+// Storage sets where tables are stored: a table is at url/name. url is a
+// storage URL, such as s3://bucket/lake, file:///data or mem://test.
+func Storage(url string) PipelineOption { return func(p *Pipeline) { p.storage = url } }
+
+// Parallelism sets how many operators run at once (0: GOMAXPROCS).
+func Parallelism(n int) PipelineOption { return func(p *Pipeline) { p.parallelism = n } }
+
+// NewPipeline returns an empty pipeline.
+func NewPipeline(name string, opts ...PipelineOption) *Pipeline {
+	p := &Pipeline{name: name, byName: map[string]*tableDef{}, funcs: map[string]*plan.Func{},
+		views: map[string]plan.Node{}, at: map[string]string{}}
+	for _, o := range opts {
+		o(p)
+	}
+	return p
+}
+
+// Name returns the pipeline name.
+func (p *Pipeline) Name() string { return p.name }
+
+// ---------------------------------------------------------------------------
+// Sources
+
+// Format is the format of source files.
+type Format string
+
+// The file formats.
+const (
+	JSON Format = "json" // one JSON object per line
+	CSV  Format = "csv"  // a header line, then rows
+)
+
+// ReadOption configures ReadFiles.
+type ReadOption func(map[string]string)
+
+// Evolve sets what happens when the files have fields the schema lacks
+// (default AddNewColumns).
+func Evolve(mode Evolution) ReadOption {
+	return func(o map[string]string) { o["schemaevolutionmode"] = mode.String() }
+}
+
+// Glob reads only the files whose name matches the pattern (path.Match).
+func Glob(pattern string) ReadOption {
+	return func(o map[string]string) { o["pathglobfilter"] = pattern }
+}
+
+// FileOption sets a read_files option by name, as in SQL: FileOption("sep", ";").
+func FileOption(name, value string) ReadOption {
+	return func(o map[string]string) { o[strings.ToLower(name)] = value }
+}
+
+// ReadFiles reads the files under url as a stream of rows. name keys the
+// source's progress and must be stable across runs. The schema is inferred
+// from the files and evolves as new fields appear.
+//
+//	raw := p.ReadFiles("page_view_files", "s3://landing/page_views/", stream.JSON)
+func (p *Pipeline) ReadFiles(name, url string, format Format, opts ...ReadOption) *DataFrame {
+	o := map[string]string{"format": string(format)}
+	for _, f := range opts {
+		f(o)
+	}
+	d := &DataFrame{p: p}
+	if name == "" {
+		d.err = errors.New("ReadFiles: empty source name")
+		return d
+	}
+	src, err := p.sources().ReadFiles(name, url, o)
+	if err != nil {
+		d.err = fmt.Errorf("ReadFiles(%q): %w", name, err)
+		return d
+	}
+	d.node = plan.Scan{Source: src}
+	return d
+}
+
+// ReadTable reads a table. A plain name is a table of this pipeline (which
+// may be defined later); a location (a URL or a path) is a table stored
+// there by another pipeline, read as its change feed, with the source name
+// FeedName(location). Use ReadTableFeed to choose the source name.
+func (p *Pipeline) ReadTable(nameOrLocation string) *DataFrame {
+	d := &DataFrame{p: p}
+	if nameOrLocation == "" {
+		d.err = errors.New("ReadTable: empty name")
+		return d
+	}
+	if !isLocation(nameOrLocation) {
+		d.node = plan.Scan{Table: nameOrLocation}
+		return d
+	}
+	src, err := p.sources().ReadTable(nameOrLocation)
+	if err != nil {
+		d.err = fmt.Errorf("ReadTable(%q): %w", nameOrLocation, err)
+		return d
+	}
+	d.node = plan.Scan{Source: src}
+	return d
+}
+
+// ReadTableFeed reads the change feed of the table stored at location
+// under the source name name, which keys its progress and must be stable.
+func (p *Pipeline) ReadTableFeed(name, location string) *DataFrame {
+	d := &DataFrame{p: p}
+	if name == "" || location == "" {
+		d.err = errors.New("ReadTableFeed: empty name or location")
+		return d
+	}
+	d.node = plan.Scan{Source: table.Rows(name, location)}
+	return d
+}
+
+func isLocation(s string) bool {
+	return strings.Contains(s, "://") || strings.HasPrefix(s, "/") || strings.HasPrefix(s, "./")
+}
+
+// FromSource reads any plan.Source, such as a custom source written in Go.
+func (p *Pipeline) FromSource(src plan.Source) *DataFrame {
+	d := &DataFrame{p: p}
+	if src == nil {
+		d.err = errors.New("FromSource: nil source")
+		return d
+	}
+	d.node = plan.Scan{Source: src}
+	return d
+}
+
+// ---------------------------------------------------------------------------
+// Tables
+
+// TableOption configures a table: Expect, Comment, Property, Location, and
+// for AutoCDC Keys, SequenceBy, DeleteWhen, Except, Columns and SCD2.
+type TableOption func(*tableConfig)
+
+type tableConfig struct {
+	p            *Pipeline
+	expectations []plan.Expectation
+	comment      string
+	props        map[string]string
+	location     string
+	cdc          plan.CDC
+	cdcSet       []string // names of CDC options used
+	scd2         bool
+	errs         []error
+}
+
+func (c *tableConfig) cdcOpt(name string) { c.cdcSet = append(c.cdcSet, name) }
+
+// Policy is what a table does with a row that fails an expectation.
+type Policy = plan.Policy
+
+// The expectation policies.
+const (
+	Warn = plan.Warn // keep the row and count it
+	Drop = plan.Drop // drop the row and count it
+	Fail = plan.Fail // stop the update
+)
+
+// Expect adds a named rule that rows entering the table must meet. cond is
+// an Expr or SQL text.
+//
+//	stream.Expect("has_user", stream.Col("user_id").IsNotNull(), stream.Drop)
+//	stream.Expect("has_user", "user_id IS NOT NULL", stream.Drop)
+func Expect(name string, cond any, policy Policy) TableOption {
+	return func(c *tableConfig) {
+		e, err := c.p.condition("Expect("+name+")", cond)
+		c.errs = append(c.errs, err)
+		c.expectations = append(c.expectations, plan.Expectation{Name: name, Cond: e, Policy: policy})
+	}
+}
+
+// Comment sets the table's description.
+func Comment(text string) TableOption { return func(c *tableConfig) { c.comment = text } }
+
+// Property sets a table property.
+func Property(key, value string) TableOption {
+	return func(c *tableConfig) {
+		if c.props == nil {
+			c.props = map[string]string{}
+		}
+		c.props[key] = value
+	}
+}
+
+// RefreshPolicy sets what happens when a streaming table's query is
+// edited: "recompute" (the default) recomputes it from its inputs, and
+// "new_data_only" applies the new query to new data only. It is the table
+// property refresh_policy, as in SQL TBLPROPERTIES.
+func RefreshPolicy(policy string) TableOption { return Property("refresh_policy", policy) }
+
+// Location stores the table at url instead of under the pipeline's Storage.
+func Location(url string) TableOption { return func(c *tableConfig) { c.location = url } }
+
+// Keys are the key columns of an AutoCDC table. Required.
+func Keys(cols ...string) TableOption {
+	return func(c *tableConfig) { c.cdcOpt("Keys"); c.cdc.Keys = append(c.cdc.Keys, cols...) }
+}
+
+// SequenceBy orders the change events of each key (a column name, SQL text
+// or an Expr). Required for AutoCDC.
+func SequenceBy(col any) TableOption {
+	return func(c *tableConfig) {
+		c.cdcOpt("SequenceBy")
+		e, err := c.p.condition("SequenceBy", col)
+		c.errs = append(c.errs, err)
+		c.cdc.Sequence = e
+	}
+}
+
+// DeleteWhen marks the change events that delete their key (an Expr or SQL
+// text).
+func DeleteWhen(cond any) TableOption {
+	return func(c *tableConfig) {
+		c.cdcOpt("DeleteWhen")
+		e, err := c.p.condition("DeleteWhen", cond)
+		c.errs = append(c.errs, err)
+		c.cdc.DeleteWhen = e
+	}
+}
+
+// Except leaves event columns out of an AutoCDC table (COLUMNS * EXCEPT).
+// New event columns are still added.
+func Except(cols ...string) TableOption {
+	return func(c *tableConfig) { c.cdcOpt("Except"); c.cdc.Except = append(c.cdc.Except, cols...) }
+}
+
+// Columns stores only these event columns in an AutoCDC table.
+func Columns(cols ...string) TableOption {
+	return func(c *tableConfig) { c.cdcOpt("Columns"); c.cdc.Columns = append(c.cdc.Columns, cols...) }
+}
+
+// SCD2 keeps the history of every key in an AutoCDC table (SCD type 2),
+// with __START_AT and __END_AT columns. The default is SCD type 1: the
+// latest row per key.
+func SCD2() TableOption { return func(c *tableConfig) { c.cdcOpt("SCD2"); c.scd2 = true } }
+
+// StreamingTable defines a table that processes each input row once, in
+// order of arrival. It returns the table, for other tables to read.
+func (p *Pipeline) StreamingTable(name string, df *DataFrame, opts ...TableOption) *DataFrame {
+	return p.define(name, plan.StreamingTable, df, opts)
+}
+
+// MaterializedView defines a table that always equals the result of its
+// query; it is kept up to date incrementally.
+func (p *Pipeline) MaterializedView(name string, df *DataFrame, opts ...TableOption) *DataFrame {
+	return p.define(name, plan.MaterializedView, df, opts)
+}
+
+// AutoCDC defines a table kept up to date from a stream of change events:
+// the latest row per key (or its history, with SCD2).
+//
+//	users := p.AutoCDC("users", events,
+//		stream.Keys("id"), stream.SequenceBy("seq"),
+//		stream.DeleteWhen(stream.Col("op").Eq("delete")), stream.Except("op", "seq"))
+func (p *Pipeline) AutoCDC(name string, events *DataFrame, opts ...TableOption) *DataFrame {
+	return p.define(name, plan.AutoCDC, events, opts)
+}
+
+func (p *Pipeline) define(name string, kind plan.TableKind, df *DataFrame, opts []TableOption) *DataFrame {
+	out := &DataFrame{p: p, node: plan.Scan{Table: name}}
+	t := &plan.Table{Name: name, Kind: kind}
+	var errs []error
+	if name == "" {
+		errs = append(errs, errors.New("empty table name"))
+	}
+	if df == nil {
+		errs = append(errs, errors.New("nil DataFrame"))
+	} else {
+		t.Query = df.node
+		errs = append(errs, df.err)
+		if df.p != p {
+			errs = append(errs, errors.New("the query reads a different pipeline"))
+		}
+	}
+	c := &tableConfig{p: p}
+	for _, o := range opts {
+		o(c)
+	}
+	errs = append(errs, c.errs...)
+	t.Expectations, t.Comment, t.Properties, t.Location = c.expectations, c.comment, c.props, c.location
+	if kind == plan.AutoCDC {
+		cdc := c.cdc
+		t.CDC = &cdc
+		if c.scd2 {
+			t.Kind = plan.AutoCDCHistory
+		}
+		if len(cdc.Keys) == 0 {
+			errs = append(errs, errors.New("AutoCDC needs Keys(...)"))
+		}
+		if cdc.Sequence == nil {
+			errs = append(errs, errors.New("AutoCDC needs SequenceBy(...)"))
+		}
+		if len(cdc.Except) > 0 && len(cdc.Columns) > 0 {
+			errs = append(errs, errors.New("use Except or Columns, not both"))
+		}
+	} else if len(c.cdcSet) > 0 {
+		errs = append(errs, fmt.Errorf("%s is an AutoCDC option; this is a %s", strings.Join(c.cdcSet, ", "), kindName(kind)))
+	}
+	def := &tableDef{t: t}
+	if _, file, line, ok := runtime.Caller(2); ok && p.at[name] == "" {
+		p.at[name] = filepath.Base(file) + ":" + strconv.Itoa(line)
+	}
+	if err := errors.Join(errs...); err != nil {
+		def.err = fmt.Errorf("table %s: %w", name, err)
+	}
+	if _, dup := p.byName[name]; dup && name != "" {
+		def.err = errors.Join(def.err, fmt.Errorf("table %s is defined twice", name))
+	} else {
+		p.byName[name] = def
+	}
+	p.tables = append(p.tables, def)
+	return out
+}
+
+func kindName(k plan.TableKind) string {
+	switch k {
+	case plan.MaterializedView:
+		return "materialized view"
+	case plan.StreamingTable:
+		return "streaming table"
+	}
+	return "AutoCDC table"
+}
+
+// AppendFlow adds df as another input of the streaming table target: its
+// rows are appended to the table (CREATE FLOW ... AS INSERT INTO in SQL).
+func (p *Pipeline) AppendFlow(target string, df *DataFrame) {
+	p.flows = append(p.flows, appendFlow{target: target, df: df})
+}
+
+// View names a query so that SQL (p.SQL, SQL files) can read it like a
+// table. It is not stored; it is inlined where it is read. It returns the
+// query, aliased as name.
+func (p *Pipeline) View(name string, df *DataFrame) *DataFrame {
+	p.views[name] = df.node
+	if df.err != nil {
+		p.errs = append(p.errs, fmt.Errorf("view %s: %w", name, df.err))
+	}
+	return df.Alias(name)
+}
+
+// Register makes Go functions callable by name from SQL text (p.SQL,
+// Where("is_vip(country, views)"), SQL files).
+func (p *Pipeline) Register(fns ...*UDF) {
+	for _, f := range fns {
+		if f.err != nil {
+			p.errs = append(p.errs, f.err)
+			continue
+		}
+		p.funcs[f.fn.Name] = f.fn
+	}
+}
+
+// ---------------------------------------------------------------------------
+// SQL
+
+// SQL returns the query written in SQL, reading this pipeline's tables and
+// views by name:
+//
+//	vips := p.SQL("vips", "SELECT country, views FROM per_country WHERE views > 100")
+//
+// name is used in error messages and names read_files sources (name_files).
+func (p *Pipeline) SQL(name, query string) *DataFrame {
+	n, err := bind.Query(p.bindConfig(), name, query)
+	return &DataFrame{p: p, node: n, err: err}
+}
+
+// SQLFile adds the statements of a SQL file (CREATE STREAMING TABLE,
+// CREATE MATERIALIZED VIEW, CREATE FLOW) to the pipeline. name is used in
+// error messages. The statements are bound when the pipeline is built, so
+// they may read tables defined in Go, before or after this call.
+func (p *Pipeline) SQLFile(name, src string) {
+	f, err := parser.ParseFile(name, src)
+	if err != nil {
+		p.errs = append(p.errs, err)
+		return
+	}
+	p.sql = append(p.sql, f)
+}
+
+// LoadSQLDir adds every .sql file directly in dir, in name order.
+func (p *Pipeline) LoadSQLDir(dir string) error {
+	paths, err := filepath.Glob(filepath.Join(dir, "*.sql"))
+	if err != nil {
+		return err
+	}
+	if len(paths) == 0 {
+		return fmt.Errorf("stream: no .sql files in %s", dir)
+	}
+	files, err := bind.ParseFiles(paths...)
+	if err != nil {
+		return err
+	}
+	p.sql = append(p.sql, files...)
+	return nil
+}
+
+// LoadSQLDir returns the pipeline defined by the .sql files in dir. One
+// folder is one pipeline, named after the folder.
+func LoadSQLDir(dir string, opts ...PipelineOption) (*Pipeline, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(abs); err != nil {
+		return nil, err
+	}
+	p := NewPipeline(filepath.Base(abs), opts...)
+	if err := p.LoadSQLDir(dir); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func (p *Pipeline) bindConfig() *bind.Config {
+	return &bind.Config{Sources: p.sources(), Funcs: p.funcs, Views: p.views}
+}
+
+// condition converts a condition argument: an Expr, or SQL text.
+func (p *Pipeline) condition(what string, v any) (plan.Expr, error) {
+	switch v := v.(type) {
+	case string:
+		e, err := bind.Expr(p.bindConfig(), what, v)
+		if err != nil {
+			return nil, err
+		}
+		return e, nil
+	case Expr:
+		e, err := v.Plan()
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", what, err)
+		}
+		return e, nil
+	case nil:
+		return nil, fmt.Errorf("%s: nil condition", what)
+	}
+	return nil, fmt.Errorf("%s: %T is not a condition; use an Expr or SQL text", what, v)
+}
+
+// ---------------------------------------------------------------------------
+// Building
+
+// Plan returns the pipeline's logical plan. It reports every mistake made
+// while the pipeline was built: bad arguments, bad SQL, duplicate tables.
+// Column names are checked by Compile, which reads the source schemas.
+func (p *Pipeline) Plan() (*plan.Pipeline, error) {
+	errs := append([]error{}, p.errs...)
+	out := &plan.Pipeline{Name: p.name, Storage: p.storage, Parallelism: p.parallelism}
+	for _, d := range p.tables {
+		errs = append(errs, d.err)
+		t := *d.t
+		out.Tables = append(out.Tables, &t)
+	}
+	if len(p.sql) > 0 {
+		cfg := p.bindConfig()
+		cfg.Defined = func(table, at string) { p.at[table] = at }
+		for _, d := range p.tables {
+			cfg.Tables = append(cfg.Tables, d.t.Name)
+		}
+		tables, err := bind.Files(cfg, p.sql...)
+		errs = append(errs, err)
+		for _, t := range tables {
+			if _, dup := p.byName[t.Name]; dup {
+				errs = append(errs, fmt.Errorf("table %s is defined both in Go and in SQL", t.Name))
+				continue
+			}
+			out.Tables = append(out.Tables, t)
+		}
+	}
+	for _, f := range p.flows {
+		var target *plan.Table
+		for _, t := range out.Tables {
+			if t.Name == f.target {
+				target = t
+			}
+		}
+		switch {
+		case target == nil:
+			errs = append(errs, fmt.Errorf("AppendFlow: unknown table %s", f.target))
+		case target.Kind != plan.StreamingTable:
+			errs = append(errs, fmt.Errorf("AppendFlow: %s is not a streaming table", f.target))
+		case f.df.err != nil:
+			errs = append(errs, fmt.Errorf("AppendFlow(%s): %w", f.target, f.df.err))
+		default:
+			if u, ok := target.Query.(plan.Union); ok {
+				target.Query = plan.Union{Inputs: append(append([]plan.Node{}, u.Inputs...), f.df.node)}
+			} else {
+				target.Query = plan.Union{Inputs: []plan.Node{target.Query, f.df.node}}
+			}
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, fmt.Errorf("pipeline %s: %w", p.name, err)
+	}
+	return out, nil
+}
+
+// Compile builds the pipeline: it checks every column name and type
+// against the source schemas (reading them, but no data) and returns a
+// runnable program. Every problem is reported, with the table it is in.
+func (p *Pipeline) Compile(ctx context.Context) (*plan.Program, error) {
+	pl, err := p.Plan()
+	if err != nil {
+		return nil, err
+	}
+	prog, err := plan.Compile(ctx, pl)
+	if err != nil {
+		return nil, fmt.Errorf("pipeline %s: %w", p.name, p.locate(err))
+	}
+	return prog, nil
+}
+
+// locate adds where a table is defined to each compile error about it.
+func (p *Pipeline) locate(err error) error {
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		errs := j.Unwrap()
+		out := make([]error, len(errs))
+		for i, e := range errs {
+			out[i] = p.locate(e)
+		}
+		return errors.Join(out...)
+	}
+	var be *plan.BindError
+	if errors.As(err, &be) && p.at[be.Table] != "" {
+		return &locatedError{err: err, at: p.at[be.Table]}
+	}
+	return err
+}
+
+// locatedError is a compile error with where its table is defined.
+type locatedError struct {
+	err error
+	at  string
+}
+
+func (e *locatedError) Error() string { return e.err.Error() + " (table defined at " + e.at + ")" }
+func (e *locatedError) Unwrap() error { return e.err }

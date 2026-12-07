@@ -1,0 +1,468 @@
+package bind
+
+import (
+	"strings"
+
+	"github.com/uhstray-io/stream/plan"
+	"github.com/uhstray-io/stream/sql/ast"
+)
+
+// scope holds the CTEs visible in a query, innermost last.
+type scope struct {
+	parent *scope
+	ctes   map[string]plan.Node
+}
+
+func (s *scope) lookup(name string) (plan.Node, bool) {
+	for ; s != nil; s = s.parent {
+		if n, ok := s.ctes[name]; ok {
+			return n, true
+		}
+	}
+	return nil, false
+}
+
+func (s *scope) names() []string {
+	var out []string
+	for ; s != nil; s = s.parent {
+		out = append(out, sortedKeys(s.ctes)...)
+	}
+	return out
+}
+
+// query binds a query.
+func (b *binder) query(q *ast.Query, sc *scope) plan.Node {
+	if q.OrderBy != nil {
+		b.fail(q.OrderBy.Pos(), "ORDER BY has no meaning in a table definition", "a table is an unordered set of rows; remove ORDER BY")
+	}
+	if q.Limit != nil {
+		b.fail(q.Limit.Pos(), "LIMIT is not supported in a table definition", "remove LIMIT")
+	}
+	if len(q.With) > 0 {
+		sc = &scope{parent: sc, ctes: map[string]plan.Node{}}
+		for _, cte := range q.With {
+			n := b.query(cte.Query, sc)
+			if len(cte.Columns) > 0 {
+				n = b.renameColumns(n, cte)
+			}
+			if _, dup := sc.ctes[cte.Name.Name]; dup {
+				b.fail(cte.Name.Pos(), "CTE "+cte.Name.Name+" is defined twice", "")
+			}
+			sc.ctes[cte.Name.Name] = n
+		}
+	}
+	return b.setExpr(q.Body, sc)
+}
+
+// renameColumns applies the column list of WITH name (a, b) AS (...). It
+// works when the query ends in a select list without *.
+func (b *binder) renameColumns(n plan.Node, cte *ast.CTE) plan.Node {
+	p, ok := n.(plan.Project)
+	if ok {
+		for _, it := range p.Items {
+			if it.Star {
+				ok = false
+			}
+		}
+	}
+	if !ok || len(p.Items) != len(cte.Columns) {
+		b.fail(cte.Name.Pos(), "a CTE column list needs a select list of the same length without *", "alias the select items instead: SELECT x AS a, ...")
+		return n
+	}
+	items := make([]plan.Item, len(p.Items))
+	copy(items, p.Items)
+	for i, c := range cte.Columns {
+		items[i].Name = c.Name
+	}
+	return plan.Project{Input: p.Input, Items: items}
+}
+
+func (b *binder) setExpr(e ast.SetExpr, sc *scope) plan.Node {
+	switch e := e.(type) {
+	case *ast.Select:
+		return b.selectBlock(e, sc)
+	case *ast.Query:
+		return b.query(e, sc)
+	case *ast.SetOp:
+		var inputs []plan.Node
+		b.unionInputs(e, sc, &inputs)
+		if e.All {
+			return plan.Union{Inputs: inputs}
+		}
+		return plan.Distinct{Input: plan.Union{Inputs: inputs}}
+	}
+	b.fail(e.Pos(), "unsupported query", "")
+	return plan.Union{}
+}
+
+// unionInputs flattens a chain of UNION ALL (or of UNION) into one list.
+func (b *binder) unionInputs(e *ast.SetOp, sc *scope, out *[]plan.Node) {
+	for _, side := range []ast.SetExpr{e.Left, e.Right} {
+		if s, ok := side.(*ast.SetOp); ok && s.All == e.All && side == e.Left {
+			b.unionInputs(s, sc, out)
+			continue
+		}
+		*out = append(*out, b.setExpr(side, sc))
+	}
+}
+
+// selectBlock binds one SELECT.
+func (b *binder) selectBlock(s *ast.Select, sc *scope) plan.Node {
+	if s.From == nil {
+		b.fail(s.Pos(), "SELECT without FROM is not supported", "")
+		return plan.Union{}
+	}
+	n := b.from(s.From, sc)
+	if s.Where != nil {
+		c := &exprCtx{b: b, clause: "WHERE"}
+		n = plan.Filter{Input: n, Cond: c.expr(s.Where)}
+	}
+	grouped := len(s.GroupBy) > 0 || s.GroupByAll || s.Having != nil
+	if !grouped {
+		for _, it := range s.Items {
+			if containsAgg(it.Expr) {
+				grouped = true
+				break
+			}
+		}
+	}
+	if grouped {
+		n = b.aggregate(s, n)
+	} else {
+		n = b.project(n, s.Items, "the select list")
+	}
+	if s.Distinct {
+		n = plan.Distinct{Input: n}
+	}
+	return n
+}
+
+// project binds a select list without aggregates over n. A lone * is n
+// itself.
+func (b *binder) project(n plan.Node, items []*ast.SelectItem, clause string) plan.Node {
+	if len(items) == 1 {
+		if st, ok := items[0].Expr.(*ast.Star); ok && len(st.Qualifier) == 0 && len(st.Except) == 0 {
+			return n
+		}
+	}
+	c := &exprCtx{b: b, clause: clause}
+	out := plan.Project{Input: n}
+	for i, it := range items {
+		b.atItem(i)
+		out.Items = append(out.Items, b.item(c, it))
+	}
+	return out
+}
+
+func (b *binder) item(c *exprCtx, it *ast.SelectItem) plan.Item {
+	if st, ok := it.Expr.(*ast.Star); ok {
+		return b.star(st)
+	}
+	out := plan.Item{Expr: c.expr(it.Expr)}
+	if it.Alias != nil {
+		out.Name = it.Alias.Name
+		if col, ok := out.Expr.(plan.Col); ok && col.Name == out.Name {
+			out.Name = ""
+		}
+	}
+	return out
+}
+
+func (b *binder) star(st *ast.Star) plan.Item {
+	out := plan.Item{Star: true}
+	switch len(st.Qualifier) {
+	case 0:
+	case 1:
+		out.Table = st.Qualifier[0].Name
+	default:
+		b.fail(st.Pos(), "a qualified * may name only one table or alias", "")
+	}
+	for _, e := range st.Except {
+		if len(e.Parts) != 1 {
+			b.fail(e.Pos(), "EXCEPT takes plain column names", "")
+			continue
+		}
+		out.Except = append(out.Except, e.Parts[0].Name)
+	}
+	return out
+}
+
+// aggregate binds a SELECT with GROUP BY, HAVING or aggregate calls.
+func (b *binder) aggregate(s *ast.Select, n plan.Node) plan.Node {
+	sc := newAggScope()
+	plain := &exprCtx{b: b, clause: "GROUP BY"}
+	for _, it := range s.Items {
+		if st, ok := it.Expr.(*ast.Star); ok {
+			b.fail(st.Pos(), "* is not valid in a query with GROUP BY or aggregates", "name the columns")
+			return n
+		}
+	}
+	// The group keys.
+	keyExprs := s.GroupBy
+	if s.GroupByAll {
+		keyExprs = nil
+		for _, it := range s.Items {
+			if !containsAgg(it.Expr) {
+				keyExprs = append(keyExprs, it.Expr)
+			}
+		}
+	}
+	for _, k := range keyExprs {
+		ke, alias := b.groupKey(k, s.Items)
+		if ke == nil {
+			continue
+		}
+		e := plain.expr(ke)
+		it := plan.Item{Expr: e, Name: alias}
+		if col, ok := e.(plan.Col); ok && col.Name == alias {
+			it.Name = ""
+		}
+		if containsAgg(ke) {
+			b.fail(k.Pos(), "GROUP BY cannot contain an aggregate function", "")
+			continue
+		}
+		sc.addKey(it)
+	}
+	// The select list: aggregates become references.
+	post := &exprCtx{b: b, clause: "the select list", agg: sc}
+	items := make([]plan.Item, len(s.Items))
+	for i, it := range s.Items {
+		b.atItem(i)
+		sc.top, sc.alias = it.Expr, ""
+		if it.Alias != nil {
+			sc.alias = it.Alias.Name
+		}
+		items[i] = plan.Item{Expr: post.expr(it.Expr)}
+		if it.Alias != nil {
+			items[i].Name = it.Alias.Name
+		}
+	}
+	sc.top, sc.alias = nil, ""
+	var having plan.Expr
+	if s.Having != nil {
+		hc := &exprCtx{b: b, clause: "HAVING", agg: sc}
+		having = hc.expr(s.Having)
+	}
+	var out plan.Node = plan.Aggregate{Input: n, Keys: sc.keys, Aggs: sc.aggs}
+	if having != nil {
+		out = plan.Filter{Input: out, Cond: having}
+	}
+	if isIdentity(items, sc) {
+		return out
+	}
+	for i := range items {
+		if col, ok := items[i].Expr.(plan.Col); ok && col.Table == "" && col.Name == items[i].Name {
+			items[i].Name = ""
+		}
+	}
+	return plan.Project{Input: out, Items: items}
+}
+
+// isIdentity reports whether the select list is the keys and then the
+// aggregates, each under its own name, so that no Project is needed.
+func isIdentity(items []plan.Item, sc *aggScope) bool {
+	names := append(append([]string{}, sc.keyNames...), aggNames(sc)...)
+	if len(items) != len(names) {
+		return false
+	}
+	for i, it := range items {
+		col, ok := it.Expr.(plan.Col)
+		if !ok || col.Table != "" || col.Name != names[i] || it.Name != "" && it.Name != names[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func aggNames(sc *aggScope) []string {
+	out := make([]string, len(sc.aggs))
+	for i, a := range sc.aggs {
+		out[i] = sc.aggText[aggCall(a)]
+	}
+	return out
+}
+
+func aggCall(a plan.Agg) string {
+	a.Name = ""
+	return a.String()
+}
+
+// groupKey resolves a GROUP BY entry: an ordinal or an alias of the select
+// list stands for that item's expression. It returns the expression and
+// the alias of the select item it matches, if any.
+func (b *binder) groupKey(k ast.Expr, items []*ast.SelectItem) (ast.Expr, string) {
+	if l, ok := k.(*ast.Literal); ok && l.Kind == ast.LitInt {
+		v, err := literalValue(l)
+		i := 0
+		if err == nil {
+			i = int(v.Int())
+		}
+		if i < 1 || i > len(items) {
+			b.fail(l.Pos(), "GROUP BY position "+l.Value+" is not in the select list", "")
+			return nil, ""
+		}
+		it := items[i-1]
+		return it.Expr, aliasOf(it)
+	}
+	if ref, ok := k.(*ast.ColumnRef); ok && len(ref.Parts) == 1 {
+		for _, it := range items {
+			if it.Alias != nil && it.Alias.Name == ref.Parts[0].Name {
+				if _, isCol := it.Expr.(*ast.ColumnRef); !isCol {
+					return it.Expr, it.Alias.Name
+				}
+			}
+		}
+	}
+	text := ast.String(k)
+	for _, it := range items {
+		if ast.String(it.Expr) == text {
+			return k, aliasOf(it)
+		}
+	}
+	return k, ""
+}
+
+func aliasOf(it *ast.SelectItem) string {
+	if it.Alias != nil {
+		return it.Alias.Name
+	}
+	return ""
+}
+
+// ---------------------------------------------------------------------------
+// FROM
+
+func (b *binder) from(r ast.TableRef, sc *scope) plan.Node {
+	switch r := r.(type) {
+	case *ast.TableName:
+		return b.tableName(r, sc)
+	case *ast.TableFunc:
+		return b.tableFunc(r)
+	case *ast.Subquery:
+		n := b.query(r.Query, sc)
+		if r.Alias != nil {
+			n = b.alias(n, r.Alias)
+		}
+		return n
+	case *ast.Join:
+		return b.join(r, sc)
+	}
+	b.fail(r.Pos(), "unsupported FROM item", "")
+	return plan.Union{}
+}
+
+// alias qualifies the columns of n with name.
+func (b *binder) alias(n plan.Node, id *ast.Ident) plan.Node { return Alias(n, id.Name) }
+
+func (b *binder) tableName(r *ast.TableName, sc *scope) plan.Node {
+	if len(r.Name) != 1 {
+		b.fail(r.Name.Pos(), "qualified table names such as "+r.Name.String()+" are not supported", "use the table name")
+		return plan.Union{}
+	}
+	name := r.Name.Last()
+	var n plan.Node
+	if cte, ok := sc.lookup(name); ok {
+		n = Alias(cte, name)
+	} else if v, ok := b.cfg.Views[name]; ok {
+		n = Alias(v, name)
+	} else if isLocation(name) {
+		n = b.external(r.Name.Pos(), name)
+	} else {
+		if b.cfg.CheckTables && !b.tables[name] {
+			cands := append(sortedKeys(b.tables), sc.names()...)
+			cands = append(cands, sortedKeys(b.cfg.Views)...)
+			b.fail(r.Name.Pos(), "unknown table "+name, DidYouMean(name, cands))
+		}
+		n = plan.Scan{Table: name}
+	}
+	if r.Alias != nil {
+		n = b.alias(n, r.Alias)
+	}
+	return n
+}
+
+// isLocation reports whether a table name is a location (a URL or a path)
+// rather than a pipeline table.
+func isLocation(name string) bool {
+	return strings.Contains(name, "://") || strings.HasPrefix(name, "/") || strings.HasPrefix(name, "./")
+}
+
+func (b *binder) external(pos ast.Pos, loc string) plan.Node {
+	if b.cfg.Sources == nil {
+		b.fail(pos, "cannot read the table at "+loc+": no source factory is configured", "")
+		return plan.Union{}
+	}
+	src, err := b.cfg.Sources.ReadTable(loc)
+	if err != nil {
+		b.fail(pos, err.Error(), "")
+		return plan.Union{}
+	}
+	return plan.Scan{Source: src}
+}
+
+// tableFunc binds read_files(path, option => value, ...).
+func (b *binder) tableFunc(r *ast.TableFunc) plan.Node {
+	if r.Name != "read_files" {
+		b.fail(r.Pos(), "unknown table function "+r.Name, DidYouMean(r.Name, []string{"read_files"}))
+		return plan.Union{}
+	}
+	var url string
+	opts := map[string]string{}
+	for i, a := range r.Args {
+		if na, ok := a.(*ast.NamedArg); ok {
+			l, ok := na.Value.(*ast.Literal)
+			if !ok {
+				b.fail(na.Value.Pos(), "the option "+na.Name.Name+" must be a constant", "")
+				continue
+			}
+			opts[strings.ToLower(na.Name.Name)] = l.Value
+			continue
+		}
+		l, ok := a.(*ast.Literal)
+		if i != 0 || !ok || l.Kind != ast.LitString {
+			b.fail(a.Pos(), "read_files takes a path string, then name => value options", "read_files('s3://bucket/dir/', format => 'json')")
+			continue
+		}
+		url = l.Value
+	}
+	if url == "" {
+		b.fail(r.Pos(), "read_files needs a path", "read_files('s3://bucket/dir/', format => 'json')")
+		return plan.Union{}
+	}
+	if b.cfg.Sources == nil {
+		b.fail(r.Pos(), "read_files needs a source factory (bind.Config.Sources)", "")
+		return plan.Union{}
+	}
+	name := b.sourceName()
+	src, err := b.cfg.Sources.ReadFiles(name, url, opts)
+	if err != nil {
+		b.fail(r.Pos(), err.Error(), "")
+		return plan.Union{}
+	}
+	var n plan.Node = plan.Scan{Source: src}
+	if r.Alias != nil {
+		n = b.alias(n, r.Alias)
+	}
+	return n
+}
+
+var joinKinds = map[ast.JoinType]plan.JoinKind{
+	ast.InnerJoin: plan.InnerJoin, ast.LeftJoin: plan.LeftJoin, ast.RightJoin: plan.RightJoin,
+	ast.FullJoin: plan.FullJoin, ast.LeftSemiJoin: plan.SemiJoin, ast.LeftAntiJoin: plan.AntiJoin,
+}
+
+func (b *binder) join(j *ast.Join, sc *scope) plan.Node {
+	left := b.from(j.Left, sc)
+	right := b.from(j.Right, sc)
+	kind, ok := joinKinds[j.Type]
+	if !ok {
+		b.fail(j.Pos(), j.Type.String()+" is not supported", "join ON an equality: a JOIN b ON a.k = b.k")
+		return left
+	}
+	if len(j.Using) > 0 {
+		b.fail(j.Using[0].Pos(), "JOIN ... USING is not supported", "write ON left.col = right.col")
+		return left
+	}
+	c := &exprCtx{b: b, clause: "a join condition"}
+	return plan.Join{Left: left, Right: right, Kind: kind, On: c.expr(j.On)}
+}
