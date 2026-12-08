@@ -135,7 +135,12 @@ sequenceDiagram
    epoch. Write `offsets/<epoch>.json` (the from/to range per source) with
    `PutIfAbsent`.
 2. **Execute.** Read each source's range and step the graph. Nodes whose inputs
-   are ready run in parallel, up to `Parallelism`.
+   are ready run in parallel, up to `Parallelism`. Inside a node, large
+   batches of maps, filters and join probes are split into parts that run at
+   the same time; each part writes its own slice of the output, in input
+   order. The file source decodes the files of an epoch in parallel and
+   takes the results in key order. The output does not depend on the number
+   of cores.
 3. **Commit outputs.** Every table sink commits its delta for this epoch.
    Commits are idempotent: committing the same epoch twice is a no-op.
 4. **Checkpoint.** Write the operator state snapshot, then the commit-log entry
@@ -192,6 +197,16 @@ open, stat, put (atomic replace), put-if-absent, delete. Backends: local disk
 (temp file + rename; `os.Link` or `O_EXCL` for put-if-absent), in-memory, and
 our own S3 client (SigV4; `If-None-Match: *` for put-if-absent). URLs pick the
 backend: a path or `file://`, `mem://`, `s3://`.
+
+A local write is durable when it returns. On macOS that costs two
+`F_FULLFSYNC` calls (file and directory), about 4 ms each, so the engine puts
+the writes of an epoch in one `storage.SyncGroup`: each write gets a plain
+`fsync`; the offset log, table log entries, commit record and event log are
+*ordered* writes, which issue one shared `F_BARRIERFSYNC` before their rename;
+data files and state files are *deferred*, as only a later ordered write
+names them; one `F_FULLFSYNC` after the commit record makes the epoch
+durable. On other systems `fsync` is the durability point and every write is
+synced as before.
 
 ## Key decisions
 

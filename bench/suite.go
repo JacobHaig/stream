@@ -17,6 +17,7 @@ import (
 	"github.com/uhstray-io/stream/bench/gen"
 	"github.com/uhstray-io/stream/engine"
 	"github.com/uhstray-io/stream/sql/bind"
+	"github.com/uhstray-io/stream/storage"
 )
 
 // Config configures Suite.
@@ -32,7 +33,7 @@ type Config struct {
 }
 
 // Steps are the step keys Config.Profile accepts.
-var Steps = []string{"bronze", "silver", "gold", "load", "sql", "cold", "warm", "schema", "recompute", "scratch", "cdc"}
+var Steps = []string{"bronze", "silver", "gold", "load", "sql", "cold", "warm", "warm1", "schema", "recompute", "scratch", "cdc"}
 
 // Result is one measured step.
 type Result struct {
@@ -257,32 +258,32 @@ func (s *suite) run() error {
 	if err != nil {
 		return fmt.Errorf("start warm engine: %w", err)
 	}
-	var warm []Measure
-	for range size.Updates {
-		publish, err := l.PrepareViews(size.UpdateRows, false)
-		if err != nil {
-			w.Stop()
-			return err
-		}
-		n := w.Epochs()
-		m, err := s.measure("warm", func() error {
-			if err := publish(); err != nil {
-				return err
-			}
-			return w.WaitEpoch(n, 5*time.Minute)
-		})
-		if err != nil {
-			w.Stop()
-			return fmt.Errorf("warm update: %w", err)
-		}
-		warm = append(warm, m)
+	warm, err := s.warmUpdates("warm", w, size.UpdateRows, size.Updates)
+	if stopErr := w.Stop(); err == nil && stopErr != nil {
+		err = fmt.Errorf("warm engine: %w", stopErr)
 	}
-	if err := w.Stop(); err != nil {
-		return fmt.Errorf("warm engine: %w", err)
+	if err != nil {
+		return err
 	}
-	m, spread = summarize(warm)
-	s.add("warm", fmt.Sprintf("+%d rows in 1 file, running engine (5 ms poll)", size.UpdateRows), size.UpdateRows, m,
-		fmt.Sprintf("median of %d (%s), file appears → epoch committed", len(warm), spread))
+	s.add("warm", fmt.Sprintf("+%d rows in 1 file, running engine (5 ms poll)", size.UpdateRows), size.UpdateRows, warm.m,
+		fmt.Sprintf("median of %d (%s), file appears → epoch committed; %s", size.Updates, warm.spread, warm.detail))
+
+	// The fixed cost of an update: one row into a running engine that
+	// polls every millisecond.
+	w, err = StartWarm(s.ctx, goP, goT, time.Millisecond)
+	if err != nil {
+		return fmt.Errorf("start warm engine: %w", err)
+	}
+	n1 := 2 * size.Updates
+	warm1, err := s.warmUpdates("warm1", w, 1, n1)
+	if stopErr := w.Stop(); err == nil && stopErr != nil {
+		err = fmt.Errorf("warm engine: %w", stopErr)
+	}
+	if err != nil {
+		return err
+	}
+	s.add("warm1", "+1 row in 1 file, running engine (1 ms poll)", 1, warm1.m,
+		fmt.Sprintf("median of %d (%s), file appears → epoch committed; %s", n1, warm1.spread, warm1.detail))
 	s.check("gold tables equal the generator after the updates", l.CheckGold(s.ctx, goT, DefaultWhere))
 
 	// (c) A schema change: a new field appears.
@@ -414,6 +415,56 @@ func samePlan(a, b *stream.Pipeline) error {
 
 // summarize returns the measure of the median-wall run (allocations are
 // the mean over all runs) and "min–max" of the wall times.
+// warmRun is the summary of warmUpdates.
+type warmRun struct {
+	m      Measure
+	spread string
+	detail string // the epoch's own duration and the sync calls per update
+}
+
+// warmUpdates measures count updates of rows rows each into the running
+// engine w, as step key: from the moment the file appears until the epoch
+// is committed.
+func (s *suite) warmUpdates(key string, w *Warm, rows, count int) (warmRun, error) {
+	var ms []Measure
+	var epochs []time.Duration
+	var syncs storage.SyncStats
+	for range count {
+		publish, err := s.l.PrepareViews(rows, false)
+		if err != nil {
+			return warmRun{}, err
+		}
+		n := w.Epochs()
+		before := storage.LocalSyncStats()
+		m, err := s.measure(key, func() error {
+			if err := publish(); err != nil {
+				return err
+			}
+			return w.WaitEpoch(n, 5*time.Minute)
+		})
+		if err != nil {
+			return warmRun{}, fmt.Errorf("%s update: %w", key, err)
+		}
+		// The sync calls up to the commit. The event log written after it
+		// is counted with the next update.
+		syncs = syncs.Add(storage.LocalSyncStats().Sub(before))
+		ms = append(ms, m)
+		if d := w.LastEpoch(); d > 0 {
+			epochs = append(epochs, d)
+		}
+	}
+	m, spread := summarize(ms)
+	slices.Sort(epochs)
+	detail := ""
+	if len(epochs) > 0 {
+		detail = fmt.Sprintf("epoch itself %s (median); ", epochs[len(epochs)/2].Round(100*time.Microsecond))
+	}
+	c := int64(count)
+	detail += fmt.Sprintf("per update: %d objects written, %d full syncs, %d barriers, %d plain fsyncs",
+		syncs.Writes/c, syncs.FullSyncs/c, syncs.Barriers/c, syncs.PlainSyncs/c)
+	return warmRun{m: m, spread: spread, detail: detail}, nil
+}
+
 func summarize(ms []Measure) (Measure, string) {
 	if len(ms) == 0 {
 		return Measure{}, ""

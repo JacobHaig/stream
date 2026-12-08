@@ -240,9 +240,10 @@ func (s *store) hint(ctx context.Context) (int64, error) {
 }
 
 // writeHint records v as the latest version. It is best effort: readers
-// verify the hint, so a failed or stale write does no harm.
+// verify the hint, so a failed, stale or torn write does no harm, and in a
+// sync group it is a deferred write.
 func (s *store) writeHint(ctx context.Context, v int64) {
-	_ = s.b.Put(ctx, hintKey, strings.NewReader(strconv.FormatInt(v, 10)))
+	_ = s.b.Put(storage.Defer(ctx), hintKey, strings.NewReader(strconv.FormatInt(v, 10)))
 }
 
 // listLatest lists _log/ and returns the highest version.
@@ -261,7 +262,8 @@ func (s *store) listLatest(ctx context.Context) (int64, error) {
 
 // claim writes the log entry of c with PutIfAbsent and returns its size.
 // The error wraps storage.ErrExists if another commit has the version
-// already.
+// already. In a sync group, the entry is an ordered write: it lands after
+// the data files it names, which were written before it.
 func (s *store) claim(ctx context.Context, c Commit) (int64, error) {
 	if c.Adds == nil {
 		c.Adds = []AddFile{}

@@ -39,8 +39,84 @@ type JoinNode[L, R, K, O comparable] struct {
 	rightOnly func(R) O
 	left      index[K, L]
 	right     index[K, R]
-	match     func(L, R) bool  // residual predicate; nil means none
-	log       joinLog[K, L, R] // changes integrated since the last snapshot
+	match     func(L, R) bool               // residual predicate; nil means none
+	log       joinLog[K, L, R]              // changes integrated since the last snapshot
+	forks     *forks[JoinFuncs[L, R, K, O]] // nil: probes run on one goroutine
+}
+
+// JoinFuncs are the row functions of a join: the keys, and the output rows
+// of a matching pair and of unmatched rows.
+type JoinFuncs[L, R, K, O any] struct {
+	LeftKey   func(L) K
+	RightKey  func(R) K
+	Pair      func(L, R) O
+	LeftOnly  func(L) O
+	RightOnly func(R) O
+}
+
+// Parallel lets the join probe a large batch against the other side's index
+// in parts that run at the same time (the index is only read). fork returns
+// a new copy of the join's functions, for one part; copies must give the
+// same results as the functions given to NewJoin. The state is updated on
+// one goroutine as before, and the output is the same as without Parallel.
+// It does not apply with a residual predicate (WithMatch).
+func (n *JoinNode[L, R, K, O]) Parallel(fork func() JoinFuncs[L, R, K, O]) *JoinNode[L, R, K, O] {
+	n.forks = &forks[JoinFuncs[L, R, K, O]]{fork: fork}
+	return n
+}
+
+// funcs returns the functions of parts parts of a probe; part 0 uses the
+// node's own.
+func (n *JoinNode[L, R, K, O]) funcs(parts int) []JoinFuncs[L, R, K, O] {
+	own := JoinFuncs[L, R, K, O]{LeftKey: n.lk, RightKey: n.rk, Pair: n.pair, LeftOnly: n.leftOnly, RightOnly: n.rightOnly}
+	if parts <= 1 {
+		return []JoinFuncs[L, R, K, O]{own}
+	}
+	return n.forks.get(own, parts)
+}
+
+// probeParts returns into how many parts to split a probe of rows rows.
+func (n *JoinNode[L, R, K, O]) probeParts(rows int) int {
+	if n.forks == nil {
+		return 1
+	}
+	return chunks(rows)
+}
+
+// probe runs body over the rows of a batch of size rows, in parts: body
+// emits the output of rows [lo, hi) with the part's functions into its own
+// batch. The parts' batches are appended to out in order, so out is what
+// one pass over all rows would give.
+func (n *JoinNode[L, R, K, O]) probe(rows int, out zset.Batch[O], body func(f JoinFuncs[L, R, K, O], lo, hi int, emit func(O, int64))) zset.Batch[O] {
+	parts := n.probeParts(rows)
+	fs := n.funcs(parts)
+	if parts <= 1 {
+		body(fs[0], 0, rows, func(o O, w int64) {
+			if w != 0 {
+				out = append(out, zset.Change[O]{Row: o, Weight: w})
+			}
+		})
+		return out
+	}
+	outs := make([]zset.Batch[O], parts)
+	forChunks(rows, parts, func(part, lo, hi int) {
+		var mine zset.Batch[O]
+		body(fs[part], lo, hi, func(o O, w int64) {
+			if w != 0 {
+				mine = append(mine, zset.Change[O]{Row: o, Weight: w})
+			}
+		})
+		outs[part] = mine
+	})
+	total := len(out)
+	for _, o := range outs {
+		total += len(o)
+	}
+	out = append(make(zset.Batch[O], 0, total), out...)
+	for _, o := range outs {
+		out = append(out, o...)
+	}
+	return out
 }
 
 // joinLog records the batches a join integrated since its state was last
@@ -65,6 +141,30 @@ func (lg *joinLog[K, L, R]) addLeft(ix index[K, L], key func(L) K, d zset.Batch[
 		lg.lkeys = append(lg.lkeys, k)
 	}
 	lg.left = append(lg.left, d)
+}
+
+// addLeftKeyed is addLeft with the keys of d's rows already computed.
+func (lg *joinLog[K, L, R]) addLeftKeyed(ix index[K, L], keys []K, d zset.Batch[L]) {
+	if len(d) == 0 {
+		return
+	}
+	for i, c := range d {
+		ix.add(keys[i], c.Row, c.Weight)
+	}
+	lg.lkeys = append(lg.lkeys, keys...)
+	lg.left = append(lg.left, d)
+}
+
+// addRightKeyed is addRight with the keys of d's rows already computed.
+func (lg *joinLog[K, L, R]) addRightKeyed(ix index[K, R], keys []K, d zset.Batch[R]) {
+	if len(d) == 0 {
+		return
+	}
+	for i, c := range d {
+		ix.add(keys[i], c.Row, c.Weight)
+	}
+	lg.rkeys = append(lg.rkeys, keys...)
+	lg.right = append(lg.right, d)
 }
 
 // addRight integrates a right delta into ix and records it.
@@ -160,31 +260,41 @@ func (n *JoinNode[L, R, K, O]) Step(_ context.Context, inputs []any) (any, error
 		}
 	}
 
-	// ΔA⋈B, then integrate ΔA, then (A+ΔA)⋈ΔB = A⋈ΔB + ΔA⋈ΔB.
-	for _, c := range dl {
-		k := n.lk(c.Row)
-		for _, r := range n.right.rows(k) {
-			emit(n.pair(c.Row, r.Row), c.Weight*r.Weight)
-		}
-		if outer {
-			if f := flips[k]; !f.rOld && !f.rNew {
-				emit(n.leftOnly(c.Row), c.Weight)
+	// ΔA⋈B, then integrate ΔA, then (A+ΔA)⋈ΔB = A⋈ΔB + ΔA⋈ΔB. The probes
+	// only read the indexes; they may run in parts (see Parallel). The
+	// keys they compute are kept for the index updates.
+	lkeys := make([]K, len(dl))
+	out = n.probe(len(dl), out, func(f JoinFuncs[L, R, K, O], lo, hi int, emit func(O, int64)) {
+		for i, c := range dl[lo:hi] {
+			k := f.LeftKey(c.Row)
+			lkeys[lo+i] = k
+			for _, r := range n.right.rows(k) {
+				emit(f.Pair(c.Row, r.Row), c.Weight*r.Weight)
+			}
+			if outer {
+				if fl := flips[k]; !fl.rOld && !fl.rNew {
+					emit(f.LeftOnly(c.Row), c.Weight)
+				}
 			}
 		}
-	}
-	n.log.addLeft(n.left, n.lk, dl)
-	for _, c := range dr {
-		k := n.rk(c.Row)
-		for _, l := range n.left.rows(k) {
-			emit(n.pair(l.Row, c.Row), l.Weight*c.Weight)
-		}
-		if full {
-			if f := flips[k]; !f.lOld && !f.lNew {
-				emit(n.rightOnly(c.Row), c.Weight)
+	})
+	n.log.addLeftKeyed(n.left, lkeys, dl)
+	rkeys := make([]K, len(dr))
+	out = n.probe(len(dr), out, func(f JoinFuncs[L, R, K, O], lo, hi int, emit func(O, int64)) {
+		for i, c := range dr[lo:hi] {
+			k := f.RightKey(c.Row)
+			rkeys[lo+i] = k
+			for _, l := range n.left.rows(k) {
+				emit(f.Pair(l.Row, c.Row), l.Weight*c.Weight)
+			}
+			if full {
+				if fl := flips[k]; !fl.lOld && !fl.lNew {
+					emit(f.RightOnly(c.Row), c.Weight)
+				}
 			}
 		}
-	}
-	n.log.addRight(n.right, n.rk, dr)
+	})
+	n.log.addRightKeyed(n.right, rkeys, dr)
 
 	if outer {
 		// Emit rows that lost their last match, using the new state.

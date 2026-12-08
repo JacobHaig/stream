@@ -63,6 +63,7 @@ type Local struct {
 	root              string
 	caseInsensitive   bool
 	normalizesUnicode bool
+	dev               *device // for sync groups; nil: writes are always durable
 }
 
 // NewLocal returns a Bucket rooted at dir, creating the directory if it does
@@ -78,10 +79,11 @@ func NewLocal(dir string) (*Local, error) {
 		return nil, fmt.Errorf("storage: local bucket %q: %w", dir, err)
 	}
 	l := &Local{root: abs}
-	if err := l.ensureRoot(); err != nil {
+	if err := l.ensureRoot(modeDurable); err != nil {
 		return nil, fmt.Errorf("storage: local bucket %q: %w", dir, err)
 	}
 	l.caseInsensitive, l.normalizesUnicode = probeFolding(filepath.Join(abs, tmpDirName))
+	l.dev = localDevice(abs)
 	return l, nil
 }
 
@@ -199,9 +201,9 @@ func (l *Local) Stat(ctx context.Context, key string) (ObjectInfo, error) {
 
 // writeTemp copies r into a new, synced file in the bucket's temporary
 // directory and returns its path.
-func (l *Local) writeTemp(ctx context.Context, r io.Reader) (string, error) {
+func (l *Local) writeTemp(ctx context.Context, r io.Reader, mode writeMode) (string, error) {
 	dir := filepath.Join(l.root, tmpDirName)
-	if err := l.ensureRoot(); err != nil {
+	if err := l.ensureRoot(mode); err != nil {
 		return "", err
 	}
 	if err := os.Mkdir(dir, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
@@ -213,7 +215,7 @@ func (l *Local) writeTemp(ctx context.Context, r io.Reader) (string, error) {
 	}
 	_, err = io.Copy(f, ctxReader{ctx: ctx, r: r})
 	if err == nil {
-		err = f.Sync()
+		err = syncFile(f, mode)
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
@@ -227,7 +229,7 @@ func (l *Local) writeTemp(ctx context.Context, r io.Reader) (string, error) {
 
 // ensureRoot creates the root directory if needed, syncing it into its
 // parent. The root is never pruned, so this does not race with Delete.
-func (l *Local) ensureRoot() error {
+func (l *Local) ensureRoot(mode writeMode) error {
 	if fi, err := os.Stat(l.root); err == nil {
 		if !fi.IsDir() {
 			return fmt.Errorf("%s is not a directory", l.root)
@@ -237,18 +239,18 @@ func (l *Local) ensureRoot() error {
 	if err := os.MkdirAll(l.root, 0o755); err != nil {
 		return err
 	}
-	return syncDir(filepath.Dir(l.root))
+	return syncDir(filepath.Dir(l.root), mode)
 }
 
 // ensureDir creates dir, which is under the root, one level at a time, and
 // syncs each directory it creates into its parent. A level that already
 // exists is accepted; if a concurrent Delete prunes it before the next
 // level is made, the next Mkdir fails with ENOENT and the caller retries.
-func (l *Local) ensureDir(dir string) error {
+func (l *Local) ensureDir(dir string, mode writeMode) error {
 	if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
 		return nil
 	}
-	if err := l.ensureRoot(); err != nil {
+	if err := l.ensureRoot(mode); err != nil {
 		return err
 	}
 	rel, err := filepath.Rel(l.root, dir)
@@ -262,7 +264,7 @@ func (l *Local) ensureDir(dir string) error {
 		err := os.Mkdir(p, 0o755)
 		switch {
 		case err == nil:
-			if err := syncDir(parent); err != nil {
+			if err := syncDir(parent, mode); err != nil {
 				return err
 			}
 		case errors.Is(err, fs.ErrExist):
@@ -286,11 +288,11 @@ var errPrefixConflict = errors.New("key is a prefix of other keys, so the local 
 // by hard link (PutIfAbsent), which returns ErrExists only if dst is an
 // existing non-directory. It retries the races with a concurrent Delete
 // pruning dst's parent directories.
-func (l *Local) place(tmp, dst string, link bool) error {
+func (l *Local) place(tmp, dst string, link bool, mode writeMode) error {
 	dir := filepath.Dir(dst)
 	for attempt := 0; ; attempt++ {
 		retry := attempt < maxDirRaces
-		if err := l.ensureDir(dir); err != nil {
+		if err := l.ensureDir(dir, mode); err != nil {
 			// ENOENT: an ancestor was pruned between two Mkdir calls.
 			// EINVAL: macOS reports Mkdir in a directory being removed so.
 			if retry && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.EINVAL)) {
@@ -305,7 +307,7 @@ func (l *Local) place(tmp, dst string, link bool) error {
 			err = os.Rename(tmp, dst)
 		}
 		if err == nil {
-			return syncDir(dir)
+			return syncDir(dir, mode)
 		}
 		if errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENAMETOOLONG) {
 			return err
@@ -345,9 +347,10 @@ func linkUnsupported(err error) bool {
 	return false
 }
 
-// syncDir makes a rename, link or new entry in dir durable. Directories
+// syncDir makes a rename, link or new entry in dir durable (for a write in
+// a sync group: as durable as the group's mode makes it). Directories
 // cannot be synced on Windows, where the change is durable on its own.
-func syncDir(dir string) error {
+func syncDir(dir string, mode writeMode) error {
 	if runtime.GOOS == "windows" {
 		return nil
 	}
@@ -355,11 +358,44 @@ func syncDir(dir string) error {
 	if err != nil {
 		return err
 	}
-	err = d.Sync()
+	err = syncFile(d, mode)
 	if cerr := d.Close(); err == nil {
 		err = cerr
 	}
 	return err
+}
+
+// syncMode returns the sync group and write mode of a write made with ctx.
+// A bucket whose device is unknown writes durably.
+func (l *Local) syncMode(ctx context.Context) (*SyncGroup, writeMode) {
+	g, mode := syncFrom(ctx)
+	if g == nil || (deviceSyncs && l.dev == nil) {
+		return nil, modeDurable
+	}
+	return g, mode
+}
+
+// beforePlace orders the finished temporary file of an ordered write, and
+// every write of its group that finished earlier, before the name that
+// place is about to give it: a barrier on the bucket's device, after a
+// full flush of the other devices the group wrote to (a barrier orders one
+// device only). Concurrent callers share the barrier.
+func (l *Local) beforePlace(g *SyncGroup, mode writeMode) error {
+	if mode != modeOrdered || !deviceSyncs {
+		return nil
+	}
+	if err := g.flushOthers(l.dev); err != nil {
+		return err
+	}
+	return l.dev.sync(false, l.root)
+}
+
+// placed records a finished write of a sync group.
+func (l *Local) placed(g *SyncGroup) {
+	stats.writes.Add(1)
+	if g != nil {
+		g.wrote(l.dev, l.root)
+	}
 }
 
 // Put implements Bucket.
@@ -368,14 +404,20 @@ func (l *Local) Put(ctx context.Context, key string, r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := l.writeTemp(ctx, r)
+	g, mode := l.syncMode(ctx)
+	tmp, err := l.writeTemp(ctx, r, mode)
+	if err == nil {
+		err = l.beforePlace(g, mode)
+	}
 	if err != nil {
+		os.Remove(tmp)
 		return fmt.Errorf("storage: local put %q: %w", key, err)
 	}
-	if err := l.place(tmp, p, false); err != nil {
+	if err := l.place(tmp, p, false, mode); err != nil {
 		os.Remove(tmp)
 		return l.wrapPlaceErr(key, err)
 	}
+	l.placed(g)
 	return nil
 }
 
@@ -395,25 +437,30 @@ func (l *Local) PutIfAbsent(ctx context.Context, key string, r io.Reader) error 
 	if err != nil {
 		return err
 	}
-	tmp, err := l.writeTemp(ctx, r)
+	g, mode := l.syncMode(ctx)
+	tmp, err := l.writeTemp(ctx, r, mode)
 	if err != nil {
 		return fmt.Errorf("storage: local put %q: %w", key, err)
 	}
 	defer os.Remove(tmp)
+	if err := l.beforePlace(g, mode); err != nil {
+		return fmt.Errorf("storage: local put %q: %w", key, err)
+	}
 
-	err = l.place(tmp, p, true)
+	err = l.place(tmp, p, true, mode)
 	if errors.Is(err, errLinkUnsupported) {
-		err = l.copyExclusive(tmp, p)
+		err = l.copyExclusive(tmp, p, mode)
 	}
 	if err != nil {
 		return l.wrapPlaceErr(key, err)
 	}
+	l.placed(g)
 	return nil
 }
 
 // copyExclusive is the PutIfAbsent fallback for file systems without hard
 // links. Its directory is already made by the failed link attempt.
-func (l *Local) copyExclusive(src, dst string) error {
+func (l *Local) copyExclusive(src, dst string, mode writeMode) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -431,7 +478,7 @@ func (l *Local) copyExclusive(src, dst string) error {
 	}
 	_, err = io.Copy(out, in)
 	if err == nil {
-		err = out.Sync()
+		err = syncFile(out, mode)
 	}
 	if cerr := out.Close(); err == nil {
 		err = cerr
@@ -440,7 +487,7 @@ func (l *Local) copyExclusive(src, dst string) error {
 		os.Remove(dst)
 		return err
 	}
-	return syncDir(filepath.Dir(dst))
+	return syncDir(filepath.Dir(dst), mode)
 }
 
 // Delete implements Bucket. It also removes parent directories that become

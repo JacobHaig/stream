@@ -69,6 +69,13 @@ func (u *UDF) Call(args ...any) Expr {
 // parameters a NULL argument gives NULL without a call. The function may
 // also return (R, error): an error makes the result NULL.
 //
+// The function must be pure: the same arguments always give the same
+// result. An update takes back an old row by calling the function on it
+// again, so a function that gives a different result leaves wrong rows.
+// Large batches are split into parts that run at the same time, so the
+// function is called from several goroutines at once: it must not change
+// shared state without a lock.
+//
 //	isVIP := stream.Func("is_vip", func(country string, views int64) bool { return views > 100 })
 //
 // The types are checked when the pipeline is built. Func calls through
