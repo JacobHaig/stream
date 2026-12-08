@@ -139,10 +139,15 @@ sequenceDiagram
    batches of maps, filters and join probes are split into parts that run at
    the same time; each part writes its own slice of the output, in input
    order. The file source decodes the files of an epoch in parallel and
-   takes the results in key order. The output does not depend on the number
-   of cores.
+   takes the results in key order. When an epoch has fewer files than
+   cores, a large JSON Lines file is decoded in parts that start at line
+   starts, in the same way. The output does not depend on the number of
+   cores.
 3. **Commit outputs.** Every table sink commits its delta for this epoch.
-   Commits are idempotent: committing the same epoch twice is a no-op.
+   Commits are idempotent: committing the same epoch twice is a no-op. A
+   dynamic table's data file is encoded in parts of 4096 changes at the
+   same time and written in order, so its bytes do not depend on the
+   number of cores.
 4. **Checkpoint.** Write the operator state snapshot, then the commit-log entry
    `commits/<epoch>.json`. The commit-log entry is the single point that marks
    the epoch done.
@@ -207,6 +212,12 @@ data files and state files are *deferred*, as only a later ordered write
 names them; one `F_FULLFSYNC` after the commit record makes the epoch
 durable. On other systems `fsync` is the durability point and every write is
 synced as before.
+
+The server's update history is not part of exactly-once. Each record is an
+ordered write of a sync group that is never flushed: it is whole before its
+name appears, and it becomes durable with the next `F_FULLFSYNC` of the
+drive (the next epoch's commit). A power loss can lose the records written
+since then.
 
 ## Key decisions
 

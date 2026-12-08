@@ -109,6 +109,8 @@ func ReaderOptions(opts ...format.RowsOption) Option {
 // decoded from a schema that an earlier file of the epoch then changed is
 // decoded again, so the rows, the schema, the errors and the skipped
 // records are exactly those of decoding the files one after another. When
+// an epoch has fewer files than GOMAXPROCS, a large JSON Lines file is
+// decoded in the same way in parts that start at line starts. When
 // a limit leaves files for a later epoch, the next epoch is decoded ahead
 // while the engine runs the current one.
 func Rows(name, url string, f Format, opts ...Option) *RowsSource {
