@@ -181,6 +181,16 @@ func readRowFileUpTo(ctx context.Context, s *store, path string, into zset.Batch
 		return nil, s.errorf("data file %s: %w", path, err)
 	}
 	defer rc.Close()
+	if limit < 0 {
+		err := eachRowBlock(ctx, rc, func(b zset.Batch[row.Row]) error {
+			into = append(into, b...)
+			return nil
+		})
+		if err != nil {
+			return nil, s.errorf("data file %s: %w", path, err)
+		}
+		return into, nil
+	}
 	d := newRowDecoder(rc)
 	for {
 		r, w, err := d.next()

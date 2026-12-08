@@ -3,7 +3,6 @@ package table
 import (
 	"context"
 	"errors"
-	"io"
 	"iter"
 
 	"github.com/uhstray-io/stream/row"
@@ -93,19 +92,18 @@ func eachRowChange(ctx context.Context, s *store, path string, f func(zset.Chang
 		return s.errorf("data file %s: %w", path, err)
 	}
 	defer rc.Close()
-	d := newRowDecoder(rc)
-	for {
-		r, w, err := d.next()
-		if errors.Is(err, io.EOF) {
-			return nil
+	err = eachRowBlock(ctx, rc, func(b zset.Batch[row.Row]) error {
+		for _, c := range b {
+			if !f(c) {
+				return errStopped
+			}
 		}
-		if err != nil {
-			return s.errorf("data file %s: %w", path, err)
-		}
-		if w != 0 && !f(zset.Change[row.Row]{Row: r, Weight: w}) {
-			return errStopped
-		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, errStopped) {
+		return s.errorf("data file %s: %w", path, err)
 	}
+	return err
 }
 
 // prefetch runs produce in a goroutine, one chunk ahead of the consumer.
