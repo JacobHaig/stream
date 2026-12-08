@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"reflect"
+	"runtime"
 	"testing"
 
 	"github.com/uhstray-io/stream/zset"
@@ -16,8 +17,19 @@ type strRow struct{ s string }
 // batches of string-shaped rows) against ConsolidateBy, which uses a map:
 // the same rows, weights and order.
 func TestConsolidateLargeMatchesMap(t *testing.T) {
+	for _, procs := range []int{1, 3, 8} {
+		prev := runtime.GOMAXPROCS(procs)
+		consolidateLarge(t, procs)
+		runtime.GOMAXPROCS(prev)
+	}
+}
+
+// consolidateLarge is TestConsolidateLargeMatchesMap at one GOMAXPROCS.
+// Batches from 1<<16 rows are consolidated on several cores.
+func consolidateLarge(t *testing.T, procs int) {
+	t.Helper()
 	rng := rand.New(rand.NewPCG(3, 4))
-	for _, n := range []int{300, 5000, 100_000} {
+	for _, n := range []int{300, 5000, 100_000, 300_000} {
 		b := make(zset.Batch[strRow], n)
 		s := make(zset.Batch[string], n)
 		for i := range b {
@@ -28,11 +40,11 @@ func TestConsolidateLargeMatchesMap(t *testing.T) {
 		}
 		want := zset.ConsolidateBy(b, func(r strRow) strRow { return r })
 		if got := zset.Consolidate(b); !reflect.DeepEqual(got, want) {
-			t.Fatalf("n=%d: struct rows: table and map consolidation differ", n)
+			t.Fatalf("procs %d, n=%d: struct rows: table and map consolidation differ", procs, n)
 		}
 		wantS := zset.ConsolidateBy(s, func(r string) string { return r })
 		if got := zset.Consolidate(s); !reflect.DeepEqual(got, wantS) {
-			t.Fatalf("n=%d: string rows: table and map consolidation differ", n)
+			t.Fatalf("procs %d, n=%d: string rows: table and map consolidation differ", procs, n)
 		}
 	}
 }

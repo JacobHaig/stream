@@ -17,6 +17,8 @@ import (
 	"maps"
 	"math"
 	"reflect"
+	"runtime"
+	"sync"
 	"unsafe"
 )
 
@@ -98,6 +100,9 @@ func stringShaped[T any]() bool {
 // the batch: about 8 bytes per change, where a map takes about 30, so a
 // large batch is consolidated in less memory and time.
 func consolidateStrings[T comparable](b Batch[T]) Batch[T] {
+	if workers := min(runtime.GOMAXPROCS(0), 8); workers > 1 && len(b) >= minParallel {
+		return consolidateParallel(b, workers)
+	}
 	size := 1
 	for size < 2*len(b) {
 		size <<= 1
@@ -132,6 +137,88 @@ func consolidateStrings[T comparable](b Batch[T]) Batch[T] {
 	}
 	clear(out[n:])
 	return out[:n]
+}
+
+// minParallel is the batch size from which consolidateStrings works on
+// several cores.
+const minParallel = 1 << 16
+
+// consolidateParallel is consolidateStrings on workers goroutines, with the
+// same result at any number of workers. A hash of each row gives it a
+// shard: equal rows share a shard. Each worker takes the rows of its
+// shards in batch order: the first of a set of equal rows takes its place
+// in out with the sum of their weights, and the others leave a weight of
+// 0 at theirs. Last, out keeps the rows with a weight other than 0 in
+// batch order, which is the order of first appearance consolidateStrings
+// gives. Beyond what consolidateStrings uses, it needs one byte per row.
+func consolidateParallel[T comparable](b Batch[T], workers int) Batch[T] {
+	n := len(b)
+	shards := uint64(workers)
+	seed := maphash.MakeSeed()
+	hash := func(i int) uint64 { return maphash.String(seed, *(*string)(unsafe.Pointer(&b[i].Row))) }
+	shardOf := make([]uint8, n) // workers <= 8
+	counts := make([][]int, workers)
+	var wg sync.WaitGroup
+	step := (n + workers - 1) / workers
+	for w := range workers {
+		lo, hi := w*step, min((w+1)*step, n)
+		c := make([]int, workers)
+		counts[w] = c
+		wg.Go(func() {
+			for i := lo; i < hi; i++ {
+				s := hash(i) % shards
+				shardOf[i] = uint8(s)
+				c[s]++
+			}
+		})
+	}
+	wg.Wait()
+
+	out := make(Batch[T], n)
+	for s := range workers {
+		rows := 0
+		for _, c := range counts {
+			rows += c[s]
+		}
+		wg.Go(func() {
+			size := 1
+			for size < 2*rows {
+				size <<= 1
+			}
+			mask := uint64(size - 1)
+			table := make([]int32, size) // 0 is empty; otherwise 1 + a position in b
+			for i, sh := range shardOf {
+				if sh != uint8(s) {
+					continue
+				}
+				j := (hash(i) / shards) & mask
+				for {
+					k := table[j]
+					if k == 0 {
+						table[j] = int32(i + 1)
+						out[i] = b[i]
+						break
+					}
+					if b[k-1].Row == b[i].Row {
+						out[k-1].Weight += b[i].Weight
+						break
+					}
+					j = (j + 1) & mask
+				}
+			}
+		})
+	}
+	wg.Wait()
+
+	m := 0
+	for _, c := range out {
+		if c.Weight != 0 {
+			out[m] = c
+			m++
+		}
+	}
+	clear(out[m:])
+	return out[:m]
 }
 
 // ConsolidateBy is Consolidate for rows that are equal when their keys are
