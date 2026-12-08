@@ -12,6 +12,7 @@ import (
 	"runtime/metrics"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -128,17 +129,31 @@ type Warm struct {
 	e      *engine.Engine
 	cancel context.CancelFunc
 	done   chan error
+	last   atomic.Int64 // duration of the last committed epoch, in ns
 }
 
 // StartWarm starts p with a Continuous trigger and waits until it has
 // caught up with the data already there.
 func StartWarm(ctx context.Context, p engine.Pipeline, t Target, interval time.Duration) (*Warm, error) {
-	e := engine.New(engine.Checkpoints(t.Checkpoints), engine.Logger(quiet), engine.Retries(0))
+	w := &Warm{done: make(chan error, 1)}
+	// The epoch's own duration: the sum of its stages, from planning to
+	// its commit.
+	onEvent := func(ev engine.Event) {
+		if ev.Type != engine.EventEpochCommitted {
+			return
+		}
+		var us int64
+		for _, st := range ev.Stages {
+			us += st.DurationUS
+		}
+		w.last.Store(us * int64(time.Microsecond))
+	}
+	e := engine.New(engine.Checkpoints(t.Checkpoints), engine.Logger(quiet), engine.Retries(0), engine.OnEvent(onEvent))
 	if err := e.Add(p, engine.Continuous(interval)); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	w := &Warm{e: e, cancel: cancel, done: make(chan error, 1)}
+	w.e, w.cancel = e, cancel
 	go func() { w.done <- e.Run(ctx) }()
 	deadline := time.Now().Add(10 * time.Minute)
 	for {
@@ -178,6 +193,10 @@ func (w *Warm) WaitEpoch(n int64, timeout time.Duration) error {
 		time.Sleep(200 * time.Microsecond)
 	}
 }
+
+// LastEpoch returns how long the last committed epoch took, as the engine
+// measured its stages (planning to commit), or 0.
+func (w *Warm) LastEpoch() time.Duration { return time.Duration(w.last.Load()) }
 
 // Stop stops the warm engine.
 func (w *Warm) Stop() error {
