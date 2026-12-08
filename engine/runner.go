@@ -835,7 +835,9 @@ func (r *runner) hook(p hookPoint, epoch uint64) error {
 // record. A recompute epoch runs executeRecompute instead of the first
 // three steps.
 func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) error {
-	start := time.Now()
+	// The epoch's time counts its planning, which ran before execute: the
+	// plan is one of its stages (see stageNames).
+	start := time.Now().Add(-r.planTime)
 	epoch := rec.Epoch
 	ev := Event{Type: EventEpochStarted, Epoch: epoch, Attempt: attempt}
 	if rec.Recompute != nil {
