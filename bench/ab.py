@@ -47,6 +47,8 @@ def fmt(vals):
 
 
 def main():
+    # Step names hold "→"; a redirected stdout on Windows is not UTF-8.
+    sys.stdout.reconfigure(encoding="utf-8")
     base, head, n, flags = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4:]
     res = {"base": [], "head": []}
     for i in range(n):
