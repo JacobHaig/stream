@@ -242,13 +242,13 @@ func (g *Graph) step(ctx context.Context, n Node, res *Result, sources map[NodeI
 			inputs[i] = outputs[in]
 		}
 	}
-	start := time.Now()
+	sw := startStopwatch()
 	out, err = n.Step(ctx, inputs)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", n.Label(), err)
 	}
 	g.stepped(n, inputs, out)
-	st := NodeStats{RowsOut: lenOf(out), Duration: time.Since(start)}
+	st := NodeStats{RowsOut: lenOf(out), Duration: sw.elapsed()}
 	for _, in := range inputs {
 		st.RowsIn += lenOf(in)
 	}

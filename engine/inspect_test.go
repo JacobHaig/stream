@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"testing"
 
 	dyn "github.com/uhstray-io/stream"
@@ -151,15 +152,21 @@ func TestRecomputeNodeOrigins(t *testing.T) {
 		}
 		got := map[string]string{}
 		var all []string
+		var ranNS int64
 		for _, n := range ev.Nodes {
 			v := fmt.Sprintf("%d/%s", n.Rows, n.Origin)
 			all = append(all, n.Label+"="+v)
 			got[n.Label] = v
 			switch n.Origin {
 			case "":
-				if n.DurationNS <= 0 || n.DurationUS != n.DurationNS/1000 {
+				// On Windows the clock counts in steps of about 100 ns, so
+				// a step over a few rows can take 0 steps. Elsewhere it
+				// counts nanoseconds, and a node that ran took some.
+				zeroOK := runtime.GOOS == "windows" && n.DurationNS == 0
+				if (n.DurationNS <= 0 && !zeroOK) || n.DurationUS != n.DurationNS/1000 {
 					t.Errorf("%s: node %s ran but reports %d ns, %d us", when, n.Label, n.DurationNS, n.DurationUS)
 				}
+				ranNS += n.DurationNS
 			case NodeStoredRows, NodeSkipped:
 				if n.DurationNS != 0 {
 					t.Errorf("%s: node %s did not run but reports %d ns", when, n.Label, n.DurationNS)
@@ -172,6 +179,9 @@ func TestRecomputeNodeOrigins(t *testing.T) {
 			if got[label] != v {
 				t.Errorf("%s: node %s = %q, want %q (nodes: %v)", when, label, got[label], v, all)
 			}
+		}
+		if ranNS <= 0 {
+			t.Errorf("%s: the nodes that ran report no time together", when)
 		}
 	}
 
