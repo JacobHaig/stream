@@ -354,13 +354,14 @@ func (pr *Project) PipelineOf(table string) *Pipeline {
 	return nil
 }
 
-// rel returns path relative to the root when it is below it.
+// rel returns path relative to the root when it is below it, with forward
+// slashes on every system because users see it; else path unchanged.
 func (pr *Project) rel(path string) string {
 	if pr.Root == "" {
 		return path
 	}
 	if r, err := filepath.Rel(pr.Root, path); err == nil && !strings.HasPrefix(r, "..") {
-		return r
+		return filepath.ToSlash(r)
 	}
 	return path
 }

@@ -224,10 +224,11 @@ func sqlDirs(root string) ([]sqlDir, error) {
 	return out, err
 }
 
-// rel returns path relative to root when it is below it.
+// rel returns path relative to root when it is below it, with forward
+// slashes on every system because users see it; else path unchanged.
 func rel(root, path string) string {
 	if r, err := filepath.Rel(root, path); err == nil && !strings.HasPrefix(r, "..") {
-		return r
+		return filepath.ToSlash(r)
 	}
 	return path
 }
