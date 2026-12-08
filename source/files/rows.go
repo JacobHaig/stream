@@ -96,6 +96,16 @@ func ReaderOptions(opts ...format.RowsOption) Option {
 // same rows and the same schema; Read fails if it does not. A decode error
 // is therefore reported by Latest (and again by Read on a replay).
 // SchemaChanges reports what an epoch changed.
+//
+// # Parallel decoding
+//
+// The files of an epoch are decoded at the same time, up to GOMAXPROCS at
+// once, and the results are taken in key order (see decodeOrdered). A file
+// decoded from a schema that an earlier file of the epoch then changed is
+// decoded again, so the rows, the schema, the errors and the skipped
+// records are exactly those of decoding the files one after another. When
+// a limit leaves files for a later epoch, the next epoch is decoded ahead
+// while the engine runs the current one.
 func Rows(name, url string, f Format, opts ...Option) *RowsSource {
 	cfg := config{sample: 10, maxFiles: 1000, maxBytes: DefaultMaxBytesPerEpoch}
 	for _, o := range opts {
