@@ -83,6 +83,7 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 |-----|----------|--------|--------|
 | [ADR-0005](2026/2026-12.md#adr-0005--use-generic-methods-where-go-allows-package-functions-for-type-wrapping-operators-and-an-erased-runtime-graph) | Generic methods where allowed; package functions for type-wrapping operators; typed API over an erased graph | Accepted | 2026-12 |
 | [ADR-0007](2026/2026-12.md#adr-0007--make-struct-free-dynamic-rows-the-primary-data-model-with-go-and-sql-binding-into-one-logical-plan) | Dynamic rows are primary; Go and SQL bind into one logical plan | Accepted | 2026-12 |
+| [ADR-0013](2026/2026-12.md#adr-0013--keep-a-package-public-only-when-users-need-it-put-the-rest-under-internal) | A package is public only when users need it; the rest lives under `internal/` | Accepted | 2026-12 |
 
 ### Operations
 

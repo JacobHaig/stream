@@ -20,7 +20,8 @@ Template: [../TEMPLATE.md](../TEMPLATE.md).
 | ADR-0010 | 2026-12-07 | Run pipelines as one long-lived process with an embedded dashboard, API and metrics | Operations | Accepted | Medium | [2026-12.md](2026-12.md) |
 | ADR-0011 | 2026-12-08 | Make an epoch durable with one full device flush, with ordering barriers for the writes before it | Storage and table format | Accepted | High | [2026-12.md](2026-12.md) |
 | ADR-0012 | 2026-12-08 | Split large batches into parallel parts whose output does not depend on the number of cores; user functions must be pure | Runtime model | Accepted | High | [2026-12.md](2026-12.md) |
+| ADR-0013 | 2026-12-08 | Keep a package public only when users need it; put the rest under internal/ | API design | Accepted | Medium | [2026-12.md](2026-12.md) |
 
 ## Months
 
-- [2026-12](2026-12.md) — ADR-0001 to ADR-0012
+- [2026-12](2026-12.md) — ADR-0001 to ADR-0013
