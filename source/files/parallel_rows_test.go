@@ -159,3 +159,85 @@ func TestRowsPrefetchIsTransparent(t *testing.T) {
 		t.Fatalf("%d epochs and %d skipped records (%v), want 4 and 1", epochs, len(skipped), skipped)
 	}
 }
+
+// A large file in an epoch of few files is decoded in parts. The rows, the
+// schema, the errors (with their line numbers) and the skipped records must
+// be those of decoding the file whole, at any GOMAXPROCS, in every
+// evolution mode. (Not parallel: it sets GOMAXPROCS.)
+func TestRowsSplitFileIsSequential(t *testing.T) {
+	dir := t.TempDir()
+	b, err := storage.Open(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Two files of about 1.5 MB. The schema changes in the middle of a
+	// file, so later parts must be decoded again: a new field, a widened
+	// column, a conflicting value, bad lines, blank lines, and a line
+	// longer than a part.
+	for i := range 2 {
+		var sb strings.Builder
+		for j := range 12_000 {
+			id := i*100_000 + j
+			switch {
+			case i == 0 && j == 3001:
+				fmt.Fprintf(&sb, `{"id":%d,"page":"p","extra":true}`+"\n", id)
+			case i == 0 && j == 5002:
+				fmt.Fprintf(&sb, `{"id":%d,"page":"p","score":2.5}`+"\n", id)
+			case i == 0 && j == 7003:
+				fmt.Fprintf(&sb, `{"id":"text-%d","page":"p"}`+"\n", id)
+			case i == 0 && j == 8004, i == 1 && j == 11_999:
+				sb.WriteString("{not json\n")
+			case j%4000 == 10:
+				sb.WriteString("\n")
+			case i == 1 && j == 0:
+				fmt.Fprintf(&sb, `{"id":%d,"page":"p","first_%d":1}`+"\n", id, i)
+			case i == 1 && j == 6000:
+				fmt.Fprintf(&sb, `{"id":%d,"page":"%s"}`+"\n", id, strings.Repeat("y", 600_000))
+			case i == 1 && j == 9000:
+				fmt.Fprintf(&sb, `{"id":%d,"page":"p","late":"x"}`+"\n", id)
+			default:
+				fmt.Fprintf(&sb, `{"id":%d,"page":"p%d","score":%d,"pad":"%s"}`+"\n", id, j%7, j, strings.Repeat("z", 60))
+			}
+		}
+		put(t, b, fmt.Sprintf("f%d.jsonl", i), sb.String())
+	}
+	type outcome struct {
+		err     string
+		schema  string
+		rows    zset.Batch[row.Row]
+		skipped []string
+	}
+	run := func(procs int, mode row.Evolution, skip bool) outcome {
+		defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(procs))
+		var o outcome
+		opts := []files.Option{files.Evolve(mode), files.SampleFiles(1)}
+		if skip {
+			opts = append(opts, files.SkipBadRecords(func(e *files.BadRecordError) { o.skipped = append(o.skipped, e.Error()) }))
+		}
+		src := files.Rows("v", dir, files.JSON, opts...)
+		to, err := src.Latest(t.Context(), nil)
+		if err == nil {
+			var batch dataflow.RowBatch
+			if batch, err = src.Read(t.Context(), nil, to); err == nil {
+				o.schema, o.rows = batch.Schema.String()+" "+batch.Schema.Fingerprint(), batch.Rows
+			}
+		}
+		if err != nil {
+			o.err = err.Error()
+		}
+		return o
+	}
+	for _, mode := range []row.Evolution{row.AddNewColumns, row.Rescue, row.FailOnNewColumns, row.None} {
+		for _, skip := range []bool{false, true} {
+			want := run(1, mode, skip)
+			for _, procs := range []int{3, 8} {
+				got := run(procs, mode, skip)
+				if got.err != want.err || got.schema != want.schema || !slices.Equal(got.skipped, want.skipped) || !slices.Equal(got.rows, want.rows) {
+					t.Errorf("%v skip=%v GOMAXPROCS=%d differs from GOMAXPROCS=1:\nerr %q / %q\nschema %v / %v\nskipped %v / %v\nrows %d / %d",
+						mode, skip, procs, got.err, want.err, got.schema, want.schema, got.skipped, want.skipped, len(got.rows), len(want.rows))
+				}
+			}
+			t.Logf("%v skip=%v: %d rows, err %q, skipped %v", mode, skip, len(want.rows), want.err, want.skipped)
+		}
+	}
+}
