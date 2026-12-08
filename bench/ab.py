@@ -30,7 +30,8 @@ def ms(text):
 
 
 def run(binary, flags):
-    p = subprocess.run([binary, *flags], capture_output=True, text=True)
+    # The report prints UTF-8 ("µs"); do not use the console code page.
+    p = subprocess.run([binary, *flags], capture_output=True, text=True, encoding="utf-8")
     rows = {}
     for line in p.stdout.splitlines():
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
@@ -53,7 +54,9 @@ def main():
             res[side].append(run(binary, flags))
             print(f"run {i + 1} {side} done", file=sys.stderr)
     loads = [r[2] for s in res.values() for r in s if r[2] is not None]
-    print(f"runs per side: {n}, alternating; load average {min(loads):.1f}–{max(loads):.1f}")
+    # Windows has no load average, so the report prints none there.
+    load = f"load average {min(loads):.1f}–{max(loads):.1f}" if loads else "load average not available"
+    print(f"runs per side: {n}, alternating; {load}")
     print(f"checks passed: base {sum(r[1] for r in res['base'])}/{n}, head {sum(r[1] for r in res['head'])}/{n}")
     print(f"{'step':58} {'base wall ms':>22} {'head wall ms':>22} {'ratio':>6}  {'base cpu':>8} {'head cpu':>8}  verdict")
     for step in res["base"][0][0]:

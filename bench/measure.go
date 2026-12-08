@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/uhstray-io/stream/engine"
@@ -49,14 +48,6 @@ func readMetrics() []metrics.Sample {
 	}
 	metrics.Read(s)
 	return s
-}
-
-func cpuTime() time.Duration {
-	var ru syscall.Rusage
-	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &ru); err != nil {
-		return 0
-	}
-	return time.Duration(ru.Utime.Nano() + ru.Stime.Nano())
 }
 
 // Run measures f. It collects garbage first, so PeakHeap starts from the

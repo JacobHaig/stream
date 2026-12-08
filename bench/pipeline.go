@@ -16,10 +16,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/bench/gen"
+	"github.com/uhstray-io/stream/sql/ast"
 )
 
 // Size is the size of a benchmark run.
@@ -211,7 +211,8 @@ func (l *Lake) GoPipeline(t Target, d Def) *stream.Pipeline {
 
 // SQLFiles returns the medallion as SQL files (name to text).
 func (l *Lake) SQLFiles(d Def) map[string]string {
-	q := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+	// QuoteString escapes backslashes too, as in a Windows path.
+	q := ast.QuoteString
 	files := map[string]string{
 		"1_bronze.sql": fmt.Sprintf(`CREATE OR REFRESH STREAMING TABLE %s AS
 SELECT * FROM STREAM read_files(%s, format => 'json');
