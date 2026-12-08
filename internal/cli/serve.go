@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -117,11 +118,24 @@ func serve(ctx context.Context, env *Env, arg, addr string, verbose bool) error 
 
 // listenError explains why serve cannot listen on addr.
 func listenError(addr string, err error) error {
-	if errors.Is(err, syscall.EADDRINUSE) {
+	if addrInUse(err) {
 		return fmt.Errorf("cannot listen on %s: the port is already in use (by another stream serve or another program). "+
 			"Stop that program, or choose a free port with --addr or server.address in stream.yaml", addr)
 	}
 	return fmt.Errorf("cannot listen on %s: %v", addr, err)
+}
+
+// wsaeaddrinuse is the Windows sockets error for an address in use.
+// Windows returns it, not syscall.EADDRINUSE, when a port is taken.
+const wsaeaddrinuse = 10048
+
+// addrInUse reports whether err says that the address is already in use.
+func addrInUse(err error) bool {
+	if errors.Is(err, syscall.EADDRINUSE) {
+		return true
+	}
+	var errno syscall.Errno
+	return runtime.GOOS == "windows" && errors.As(err, &errno) && errno == wsaeaddrinuse
 }
 
 // printBanner prints what serve runs and where to look.
