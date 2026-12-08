@@ -77,6 +77,15 @@ type Commit struct {
 	// DataChange is false if the commit does not change the table contents
 	// (compaction, empty delta). The change feed skips such commits.
 	DataChange bool `json:"dataChange"`
+	// RowsAdded and RowsRemoved are the sums of the positive weights and of
+	// the negated negative weights of the commit's changes (Z-set
+	// semantics: an update is one removal and one addition). Rows is the
+	// number of live rows after the commit: the sum of the weights of the
+	// table's contents. A checkpoint repeats Rows. Commits written before
+	// these counts existed have no Rows in the log; Log fills it in.
+	RowsAdded   int64  `json:"rowsAdded,omitempty"`
+	RowsRemoved int64  `json:"rowsRemoved,omitempty"`
+	Rows        *int64 `json:"rows,omitempty"`
 	// Checkpoint marks a commit after which the live files are exactly its
 	// Adds (compaction). Readers stop scanning the log backwards here.
 	Checkpoint bool `json:"checkpoint,omitempty"`
@@ -250,9 +259,10 @@ func (s *store) listLatest(ctx context.Context) (int64, error) {
 	return latest, nil
 }
 
-// claim writes the log entry of c with PutIfAbsent. The error wraps
-// storage.ErrExists if another commit has the version already.
-func (s *store) claim(ctx context.Context, c Commit) error {
+// claim writes the log entry of c with PutIfAbsent and returns its size.
+// The error wraps storage.ErrExists if another commit has the version
+// already.
+func (s *store) claim(ctx context.Context, c Commit) (int64, error) {
 	if c.Adds == nil {
 		c.Adds = []AddFile{}
 	}
@@ -261,9 +271,9 @@ func (s *store) claim(ctx context.Context, c Commit) error {
 	}
 	data, err := json.Marshal(c)
 	if err != nil {
-		return s.errorf("encode commit: %w", err)
+		return 0, s.errorf("encode commit: %w", err)
 	}
-	return s.b.PutIfAbsent(ctx, logKey(c.Version), bytes.NewReader(data))
+	return int64(len(data)), s.b.PutIfAbsent(ctx, logKey(c.Version), bytes.NewReader(data))
 }
 
 // state is the table at one version: its live files and the last epoch of
@@ -275,13 +285,21 @@ type state struct {
 	schemaVersion int64
 	live          []AddFile // in the order they were added
 	writers       map[WriterID]WriterEpoch
+
+	// rows is the live row count at the version, if rowsKnown (the commit
+	// recorded it). noRemovals is true if no live file holds a negative
+	// weight: they come from a checkpoint (consolidated) or from commits
+	// that recorded RowsRemoved == 0.
+	rows       int64
+	rowsKnown  bool
+	noRemovals bool
 }
 
 // stateAt rebuilds the table state at version v. It reads the log backwards
 // from v to the latest checkpoint (or version 1), then applies the commits
 // forwards.
 func (s *store) stateAt(ctx context.Context, v int64) (state, error) {
-	st := state{version: v, writers: map[WriterID]WriterEpoch{}}
+	st := state{version: v, writers: map[WriterID]WriterEpoch{}, noRemovals: true, rowsKnown: v == 0}
 	var commits []Commit
 	for u := v; u >= 1; u-- {
 		c, err := s.mustReadCommit(ctx, u)
@@ -301,6 +319,16 @@ func (s *store) stateAt(ctx context.Context, v int64) (state, error) {
 		st.tableID = c.TableID
 		if c.Schema != nil {
 			st.schema, st.schemaVersion = c.Schema, c.SchemaVersion
+		}
+		if c.Rows != nil {
+			st.rows, st.rowsKnown = *c.Rows, true
+		} else {
+			st.rows, st.rowsKnown = 0, false
+		}
+		if c.Checkpoint {
+			st.noRemovals = true
+		} else if len(c.Adds) > 0 && (c.Rows == nil || c.RowsRemoved > 0) {
+			st.noRemovals = false
 		}
 		if c.Checkpoint {
 			st.live = slices.Clone(c.Adds)
@@ -358,7 +386,11 @@ func eachLine[L any](ctx context.Context, s *store, path string, fn func(L) erro
 }
 
 // Log returns every commit of the table at location, oldest first. It is
-// meant for tools and tests; it reads the whole log.
+// meant for tools and dashboards; it reads the whole log, and no data
+// files. Every returned commit has RowsAdded, RowsRemoved and Rows set:
+// for commits written before the log recorded counts, Log computes them
+// from the data files of those commits, once per process (a writer's next
+// commit records the count, so later versions need no data reads).
 func Log(ctx context.Context, location string) ([]Commit, error) {
 	s, err := openStore(ctx, location)
 	if err != nil {
@@ -375,6 +407,9 @@ func Log(ctx context.Context, location string) ([]Commit, error) {
 			return nil, err
 		}
 		out = append(out, c)
+	}
+	if err := s.fillCounts(ctx, out); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

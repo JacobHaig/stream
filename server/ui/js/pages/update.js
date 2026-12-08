@@ -1,0 +1,292 @@
+// #/update/PIPELINE/ID — one update: graph, Gantt timeline of flows and
+// stages, and per-flow details (decision, schema changes, expectations,
+// operators with their expressions, SQL and the explained plan).
+
+import { h, fill, fmtNum, fmtDur, fmtBytes, fmtTime, fmtAgo, esc, now, clear, sum, stateClass, KIND_LABEL, ORIGIN_LABEL, plural, isRecompute } from '../util.js';
+import * as api from '../api.js';
+import { meter } from '../charts.js';
+import { renderDAG, nodeTipHTML } from '../dag.js';
+import { gantt, buildTrace, traceGantt } from '../gantt.js';
+import { segmented, kpi, card, table, stateBadge, causeText, decisionBadge, errorBox, pipelineLink, tableLink, codeBlock, operatorList, tabs, layerChip, kindChip, confirmDialog, toast } from '../components.js';
+import { liveReloader } from './live.js';
+
+async function findPipeline(id) {
+  const { pipelines } = await api.pipelines();
+  for (const p of pipelines) {
+    try { await api.update(p.name, id); return p.name; } catch { /* not this one */ }
+  }
+  throw new Error(`update ${id} was not found in any pipeline`);
+}
+
+export async function mount(ctx) {
+  const id = ctx.args.id;
+  const name = ctx.args.pipeline || (await findPipeline(id));
+  ctx.setCrumbs([{ label: 'Pipelines', href: '#/pipelines' }, { label: name, href: '#/pipeline/' + encodeURIComponent(name) }, { label: `Update #${id}` }]);
+  const el = h('div');
+  const expanded = new Set((ctx.query.get('flow') || '').split(',').filter(Boolean));
+  const flowTab = new Map(); // flow -> tab id
+  let lastSig = '', dagBox = null, timelineHost = h('div');
+  let view = ctx.query.get('view') || 'trace'; // trace: span tree; flows: flows with details
+  const collapsed = new Set();
+
+  async function load() {
+    const [u, p, ups] = await Promise.all([api.update(name, id), api.pipeline(name).catch(() => null), api.updates(name, { limit: 200 }).catch(() => ({ updates: [] }))]);
+    flowTimes(u);
+    paint(u, p, ups.updates);
+  }
+
+  const toggle = (u, f) => {
+    if (expanded.has(f)) expanded.delete(f); else expanded.add(f);
+    const q = new URLSearchParams(ctx.query); q.set('flow', [...expanded].join(',')); if (!expanded.size) q.delete('flow');
+    ctx.setQuery(q);
+    paintTimeline(u);
+  };
+
+  function flowDetail(u, f) {
+    const tab = flowTab.get(f.table) || 'overview';
+    const setTab = (t) => { flowTab.set(f.table, t); paintTimeline(u); };
+    const box = h('div');
+    box.append(tabs([
+      { id: 'overview', label: 'Overview' },
+      { id: 'operators', label: 'Operators', count: f.operators.length },
+      { id: 'plan', label: 'Explain' },
+      { id: 'sql', label: 'Definition' },
+    ], tab, setTab));
+    if (tab === 'overview') {
+      const exps = f.expectations;
+      box.append(h('div', { class: 'flow-detail' },
+        h('div', null,
+          h('h4', null, 'Result'),
+          h('dl', { class: 'kv' },
+            h('dt', null, 'Table'), h('dd', null, tableLink(name, f.table), ' ', kindChip(f.kind), ' ', layerChip(f.layer)),
+            h('dt', null, 'State'), h('dd', null, stateBadge(f.state)),
+            h('dt', null, 'Decision'), h('dd', null, decisionBadge(f.decision) || '—', f.decision?.reason ? h('div', { class: 'muted', style: { marginTop: '4px' } }, f.decision.reason) : null),
+            h('dt', null, 'Rows read'), h('dd', null, fmtNum(f.rows_read)),
+            h('dt', null, 'Rows written'), h('dd', null, h('span', { style: { color: 'var(--ok)' } }, '+' + fmtNum(f.rows_added)), '  ', h('span', { style: { color: 'var(--failed)' } }, '−' + fmtNum(f.rows_removed))),
+            h('dt', null, 'Bytes written'), h('dd', null, f.bytes ? fmtBytes(f.bytes) : '—'),
+            h('dt', null, 'Duration'), h('dd', { title: overheadTitle(f) }, flowDurLabel(f, true)),
+            f.stages.length ? [h('dt', null, 'Stages'), h('dd', null, f.stages.map((s) => `${s.name} ${s.duration_ms == null ? '…' : fmtDur(s.duration_ms)}`).join(' · '))] : null),
+          f.error ? h('div', { style: { marginTop: '12px' } }, errorBox('Error', f.error)) : null),
+        h('div', null,
+          h('h4', null, 'Schema changes'),
+          f.schema_changes.length ? h('ul', { style: { margin: '0 0 14px', paddingLeft: '18px' } }, f.schema_changes.map((c) => h('li', { class: 'schema-change' }, c))) : h('p', { class: 'muted', style: { margin: '0 0 14px' } }, 'None'),
+          h('h4', null, 'Expectations'),
+          exps.length ? table([
+            { label: 'Expectation', render: (e) => h('div', null, h('div', { class: 'name' }, e.name), e.rule || e.expr ? h('div', { class: 'sub mono' }, e.rule || e.expr) : null) },
+            { label: 'Policy', render: (e) => h('span', { class: 'chip' }, e.policy || 'warn') },
+            { label: 'Passed', num: true, render: (e) => fmtNum(e.passed) },
+            { label: 'Failed', num: true, render: (e) => (e.failed ? h('b', { style: { color: 'var(--failed)' } }, fmtNum(e.failed)) : '0') },
+            { label: '', render: (e) => h('div', { style: { width: '80px' } }, meter([{ value: e.passed, color: 'var(--ok)', name: 'passed' }, { value: e.failed, color: 'var(--failed)', name: 'failed' }])) },
+          ], exps, { compact: true }) : h('p', { class: 'muted', style: { margin: 0 } }, 'This table has no expectations.'))));
+    } else if (tab === 'operators') box.append(operatorList(f.operators));
+    else if (tab === 'plan') box.append(f.plan ? codeBlock(f.plan, 'plan') : h('p', { class: 'muted' }, 'No plan recorded.'));
+    else box.append(f.sql ? codeBlock(f.sql) : h('p', { class: 'muted' }, 'No definition recorded.'));
+    return box;
+  }
+
+  function paintTimeline(u) {
+    const running = u.state === 'running';
+    const ends = u.flows.map((f) => (f.duration_ms != null ? f.start_ms + f.duration_ms : f.start_ms));
+    const spanEnds = (u.spans || []).map((sp) => (sp.start_ms || 0) + (sp.duration_ms || 0));
+    const total = running ? Math.max(now() - u.started, ...ends, ...spanEnds) : Math.max(u.duration_ms || 0, ...ends, ...spanEnds, 1);
+    const setView = (v) => { view = v; const q = new URLSearchParams(ctx.query); q.set('view', v); ctx.setQuery(q); paintTimeline(u); };
+    const bar = h('div', { class: 'row', style: { padding: '10px 14px', borderBottom: '1px solid var(--border)' } },
+      segmented([['trace', 'Span tree'], ['flows', 'Flows and details']], view, setView),
+      h('span', { class: 'muted', style: { fontSize: '12px' } }, view === 'trace' ? 'update → epoch → its stages, and each flow → its operators; click a row to fold it, hover for expressions' : 'each flow with its stages; duration is the flow\'s own work, from its read to its table commit (plan and checkpoint are shared by the epoch); click a row for details'));
+    if (view === 'trace') {
+      const ops = u.flows.filter((f) => f.state !== 'skipped').flatMap((f) => f.operators || []).filter((o) => !o.origin);
+      // updates recorded before the engine timed operators have none
+      const untimed = ops.length && !ops.some((o) => o.time_ns != null || o.time_us != null || o.time_ms > 0) && !(u.spans || []).some((sp) => sp.kind === 'operator' && (sp.duration_ns != null || sp.duration_us != null || sp.duration_ms > 0));
+      fill(timelineHost, bar,
+        untimed ? h('div', { class: 'timing-note' }, h('b', null, 'No operator timing in this update.'), 'Operators show as ◇ markers with the rows they output. Updates from before the engine timed operators have none.') : null,
+        traceGantt(buildTrace(u), { total, collapsed, onToggle: (k) => { if (collapsed.has(k)) collapsed.delete(k); else collapsed.add(k); paintTimeline(u); } }));
+      return;
+    }
+    const g = gantt({
+      total, expanded,
+      onToggle: (t) => toggle(u, t),
+      rows: u.flows.map((f) => {
+        // operators run interleaved inside the compute stage; show them from its start
+        // scans start with the read stage, the other operators with compute
+        const comp = f.stages.find((s) => s.name === 'compute');
+        const read = f.stages.find((s) => s.name === 'read');
+        const base = comp ? comp.start_ms : f.start_ms;
+        return {
+          id: f.table, label: f.table, state: isRecompute(f.decision) && f.state === 'running' ? 'recomputing' : f.state,
+          sub: KIND_LABEL[f.kind] ? (f.kind === 'materialized_view' ? 'MV' : f.kind === 'streaming_table' ? 'ST' : KIND_LABEL[f.kind]) : '',
+          badge: f.decision && !['new_data', 'none', 'unchanged', 'new_data_only'].includes(f.decision.kind) ? decisionBadge(f.decision) : f.schema_changes.length ? h('span', { class: 'dec dec-schema_grew' }, 'schema') : null,
+          start: f.start_ms, dur: f.duration_ms, durLabel: f.duration_ms == null ? null : flowDurLabel(f), durTitle: overheadTitle(f), shared: f.overhead_ms ? ['plan', 'checkpoint'] : [],
+          segments: f.stages.map((s) => ({ name: s.name, start: s.start_ms, dur: s.duration_ms })),
+          children: f.operators.map((o) => ({
+            kind: o.kind, label: o.label || o.kind, sub: o.expr, note: o.origin ? ORIGIN_LABEL[o.origin] || o.origin : '', skipped: o.origin === 'skipped', start: o.kind === 'scan' && read ? read.start_ms : base, dur: o.origin ? null : o.time_ns != null || o.time_us != null ? o.time_ms : o.time_ms || null,
+            tip: `<div class="tt-title">${esc(o.label)}</div><div class="tt-kv"><span>Rows</span><b>${esc(fmtNum(o.rows_in))} → ${esc(fmtNum(o.rows_out))}</b></div><div class="tt-kv"><span>Time</span><b>${esc(fmtDur(o.time_ms))}</b></div>${o.state_bytes ? `<div class="tt-kv"><span>State</span><b>${esc(fmtBytes(o.state_bytes))}</b></div>` : ''}<div class="tt-note mono">${esc(o.expr || '')}</div>`,
+          })),
+          detail: () => flowDetail(u, f),
+        };
+      }),
+    });
+    fill(timelineHost, bar, g);
+  }
+
+  function paint(u, p, ups) {
+    const running = u.state === 'running';
+    const idx = ups.findIndex((x) => x.id === u.id);
+    const newer = idx > 0 ? ups[idx - 1] : null, older = idx >= 0 && idx < ups.length - 1 ? ups[idx + 1] : null;
+    const flows = u.flows || [];
+    const nav = (x, t) => (x ? h('a', { class: 'btn sm', href: `#/update/${encodeURIComponent(name)}/${encodeURIComponent(x.id)}` }, t) : h('button', { class: 'btn sm', disabled: true }, t));
+    const head = h('div', { class: 'page-head' },
+      h('div', null,
+        h('h1', null, `Update #${u.id}`, stateBadge(u.state, { lg: true })),
+        h('div', { class: 'sub' },
+          h('span', null, 'Pipeline ', pipelineLink(name)),
+          h('span', null, 'Cause: ', causeText(u.cause), u.reason ? h('span', { class: 'muted' }, ' · ' + u.reason) : null),
+          h('span', { title: fmtTime(u.started, true) }, 'Started ', fmtTime(u.started, true), ` (${fmtAgo(u.started)})`),
+          u.retries ? h('span', { style: { color: 'var(--waiting)' } }, `${u.retries} retr${u.retries === 1 ? 'y' : 'ies'}`) : null)),
+      h('div', { class: 'actions' },
+        nav(older, '← Older'), nav(newer, 'Newer →'),
+        running ? h('button', { class: 'btn danger', onclick: async () => { if (await confirmDialog('Cancel this update?', 'It stops between steps; committed tables stay correct.', 'Cancel update', true)) { try { await api.control(name, 'cancel'); toast('Cancel requested'); } catch (e) { toast(e.message, true); } } } }, 'Cancel') : null));
+
+    const totalExpPassed = sum(flows, (f) => sum(f.expectations, (e) => e.passed));
+    const totalExpFailed = sum(flows, (f) => sum(f.expectations, (e) => e.failed));
+    const done = flows.filter((f) => f.state === 'completed').length;
+    const kpis = h('div', { class: 'kpis' },
+      kpi(running ? 'Elapsed' : 'Duration', running ? fmtDur(now() - u.started) : fmtDur(u.duration_ms), { accent: running ? 'running' : null, d: u.ended ? 'ended ' + fmtTime(u.ended) : running ? 'still running' : '' }),
+      kpi('Flows', `${done}/${flows.length}`, { d: flows.filter((f) => f.state === 'failed').length ? `${flows.filter((f) => f.state === 'failed').length} failed` : 'completed', accent: flows.some((f) => f.state === 'failed') ? 'failed' : null }),
+      kpi('Rows read', fmtNum(u.rows_read || sum(flows, (f) => f.rows_read))),
+      kpi('Rows written', fmtNum(u.rows_added + u.rows_removed), { d: `+${fmtNum(u.rows_added)}  −${fmtNum(u.rows_removed)}` }),
+      kpi('Bytes written', (u.bytes_written || sum(flows, (f) => f.bytes)) ? fmtBytes(u.bytes_written || sum(flows, (f) => f.bytes)) : '—', { d: (u.bytes_written || sum(flows, (f) => f.bytes)) ? '' : 'not reported' }),
+      totalExpPassed + totalExpFailed ? kpi('Expectations', fmtNum(totalExpFailed) + ' failed', { d: `${plural(totalExpPassed, 'row')} passed`, accent: totalExpFailed ? 'failed' : null }) : kpi('Expectations', '—', { d: 'none checked' }),
+      kpi('Schema changes', String(u.schema_changes.length), { d: u.schema_changes.length ? u.schema_changes.join('; ') : 'none' }),
+      kpi('Recomputed', String(u.recomputed.length), { d: u.recomputed.length ? (u.full_refresh ? 'full refresh: ' : '') + u.recomputed.join(', ') : 'no recompute', accent: u.recomputed.length ? 'recomputing' : null }));
+
+    const alerts = [];
+    if (u.error) alerts.push(errorBox(u.state === 'canceled' ? 'Canceled' : 'Update failed', u.error));
+    if (u.epochs_elided) alerts.push(h('div', { class: 'warn-box', style: { borderColor: 'var(--border)', background: 'var(--panel-2)' } },
+      h('b', null, `${plural(u.epochs_elided, 'epoch')} not shown. `),
+      `This update ran epochs ${u.first_epoch ?? '?'} to ${u.last_epoch ?? '?'}; the first and last 50 are kept${u.events_elided ? `, and ${plural(u.events_elided, 'event')} in between are left out` : ''}.`));
+    if (u.state === 'waiting' && u.message) alerts.push(h('div', { class: 'warn-box' }, h('b', null, 'Waiting for input. '), u.message));
+    if (u.schema_changes.length) alerts.push(h('div', { class: 'warn-box', style: { borderColor: 'color-mix(in srgb, var(--k-source) 45%, transparent)', background: 'color-mix(in srgb, var(--k-source) 7%, transparent)' } },
+      h('b', { style: { color: 'var(--k-source)' } }, 'Schema changed. '), u.schema_changes.join(' · ')));
+
+    // graph of the pipeline, colored by this update's flows
+    let graphCard = null;
+    if (p) {
+      const byTable = new Map(flows.map((f) => [f.table, f]));
+      const nodes = p.graph.nodes.map((n) => {
+        const f = ['source', 'external'].includes(n.kind) ? null : byTable.get(n.name) || byTable.get(n.id);
+        if (!f) return { ...n, status: n.kind === 'source' || n.kind === 'external' ? n.status : 'idle', rows: n.kind === 'source' ? n.rows : null, decision: null, duration_ms: null };
+        return { ...n, status: isRecompute(f.decision) && f.state === 'running' ? 'recomputing' : f.state, rows: null, change: `+${fmtNum(f.rows_added)} −${fmtNum(f.rows_removed)}`, rows_added: f.rows_added, rows_removed: f.rows_removed, rows_last: f.rows_added + f.rows_removed, duration_ms: f.flow_ms, decision: f.decision, schema_changes: f.schema_changes, expectations: f.expectations.length ? { passed: sum(f.expectations, (e) => e.passed), failed: sum(f.expectations, (e) => e.failed) } : null };
+      });
+      const edges = p.graph.edges.map((e) => {
+        const from = p.graph.nodes.find((n) => n.id === e.from);
+        const f = byTable.get(e.from);
+        // rows on an edge come only from this update: the changes the upstream
+        // table wrote, or for a source or external table what the downstream
+        // flow scanned from it; otherwise the edge has no label
+        const rows = f ? f.rows_added + f.rows_removed : scannedRows(byTable.get(e.to), from, e.from);
+        return { ...e, rows, cross: from?.kind === 'external' };
+      });
+      const sig = JSON.stringify(nodes.map((n) => [n.id, n.status, n.rows, n.change, n.duration_ms]));
+      if (sig !== lastSig || !dagBox) {
+        lastSig = sig;
+        dagBox = renderDAG({ nodes, edges }, {
+          nodeTip: nodeTipHTML, maxHeight: 420,
+          onNodeClick: (n) => {
+            if (['source', 'external'].includes(n.kind) || !byTable.has(n.name)) { if (n.kind === 'external' && n.pipeline) location.hash = `#/table/${encodeURIComponent(n.pipeline)}/${encodeURIComponent(n.name)}`; return; }
+            expanded.add(n.name); view = 'flows'; paintTimeline(u);
+            timelineHost.querySelector('.g-row.open')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          },
+        });
+      }
+      graphCard = card('Flow graph', dagBox, { hint: 'rows on edges are the changes each table wrote in this update; click a table to open its flow' });
+    }
+
+    paintTimeline(u);
+    const flowCols = [
+      { label: 'Flow', render: (f) => h('div', { class: 'row' }, h('span', { class: 'dot st-' + stateClass(f.state) }), h('span', { class: 'name' }, tableLink(name, f.table)), layerChip(f.layer)) },
+      { label: 'Kind', render: (f) => kindChip(f.kind) },
+      { label: 'State', render: (f) => stateBadge(f.state) },
+      { label: 'Decision', render: (f) => decisionBadge(f.decision) || '—' },
+      { label: 'Read', num: true, render: (f) => fmtNum(f.rows_read) },
+      { label: 'Added', num: true, render: (f) => h('span', { style: { color: f.rows_added ? 'var(--ok)' : null } }, '+' + fmtNum(f.rows_added)) },
+      { label: 'Removed', num: true, render: (f) => h('span', { style: { color: f.rows_removed ? 'var(--failed)' : null } }, '−' + fmtNum(f.rows_removed)) },
+      { label: 'Bytes', num: true, render: (f) => (f.bytes ? fmtBytes(f.bytes) : '—') },
+      { label: 'Expectations', render: (f) => (f.expectations.length ? h('div', { style: { minWidth: '110px' } }, h('div', { class: 'sub' }, `${fmtNum(sum(f.expectations, (e) => e.failed))} failed`), meter([{ value: sum(f.expectations, (e) => e.passed), color: 'var(--ok)', name: 'passed' }, { value: sum(f.expectations, (e) => e.failed), color: 'var(--failed)', name: 'failed' }])) : h('span', { class: 'muted' }, '—')) },
+      { label: 'Schema', render: (f) => (f.schema_changes.length ? h('span', { class: 'schema-change' }, f.schema_changes.join('; ')) : h('span', { class: 'muted' }, '—')) },
+      { label: 'Duration', num: true, render: (f) => (f.duration_ms == null ? (f.state === 'running' ? h('span', { class: 'live-dur' }, 'running…') : '—') : h('span', { title: overheadTitle(f) }, flowDurLabel(f))) },
+    ];
+
+    fill(el, head,
+      alerts.length ? h('div', { class: 'stack', style: { marginBottom: '16px' } }, alerts) : null,
+      kpis,
+      graphCard, graphCard ? h('div', { style: { height: '16px' } }) : null,
+      card('Timeline', timelineHost, { flush: true }),
+      h('div', { style: { height: '16px' } }),
+      card('Flows', table(flowCols, flows, { onRow: (f) => toggle(u, f.table), selected: (f) => expanded.has(f.table) }), { flush: true }),
+      u.events && u.events.length ? h('div', { style: { marginTop: '16px' } }, card('Events', table([
+        { label: 'Time', render: (e) => fmtTime(e.time) }, { label: 'Type', render: (e) => h('span', { class: 'mono' }, e.type) },
+        { label: 'Table', render: (e) => e.table || '' }, { label: 'Message', render: (e) => e.message || e.error || '' }], u.events, { compact: true }), { flush: true })) : null);
+  }
+
+  try {
+    await load();
+  } catch (e) {
+    // the engine drops runs that found nothing to do, so an event can name an
+    // update id that was never kept
+    if (e.status === 404 && name) return { el: notRecorded(name, id) };
+    throw e;
+  }
+  const live = liveReloader(load, { tick: 0, filter: (ev) => !ev.data || !ev.data.pipeline || ev.data.pipeline === name });
+  // a running update's elapsed time moves every second
+  const t = setInterval(() => { if (!document.hidden && el.querySelector('.live-dur')) live.onLive({ type: 'tick' }); }, 2000);
+  return { el, onLive: live.onLive, destroy: () => { live.destroy(); clearInterval(t); } };
+}
+
+
+// flowTimes gives each flow one duration: its own work, from its read to its
+// table commit (the flow span). The plan and checkpoint stages are shared by
+// the whole epoch, so they are reported apart as epoch overhead. Without a
+// flow span (old history), the flow's duration is used as it is.
+function flowTimes(u) {
+  // an update can run several epochs: a table's flow time is the sum of its
+  // flow spans across them
+  const own = new Map();
+  for (const sp of u.spans || []) {
+    if (sp.kind !== 'flow' || sp.duration_ms == null) continue;
+    const k = sp.table || sp.name;
+    own.set(k, (own.get(k) || 0) + sp.duration_ms);
+  }
+  for (const f of u.flows) {
+    f.flow_ms = own.has(f.table) && f.duration_ms != null ? Math.min(own.get(f.table), f.duration_ms) : f.duration_ms;
+    f.overhead_ms = f.duration_ms != null && f.flow_ms != null && f.duration_ms - f.flow_ms >= 0.5 ? f.duration_ms - f.flow_ms : 0;
+  }
+}
+
+// flowDurLabel is "94 ms", with the epoch overhead in long form when asked.
+function flowDurLabel(f, long) {
+  if (f.flow_ms == null) return f.state === 'running' ? 'running…' : '—';
+  return long && f.overhead_ms ? `flow ${fmtDur(f.flow_ms)} · epoch overhead ${fmtDur(f.overhead_ms)}` : fmtDur(f.flow_ms);
+}
+const overheadTitle = (f) => (f.overhead_ms ? `the flow's own work, from its read to its table commit; the epoch adds ${fmtDur(f.overhead_ms)} of shared plan and checkpoint` : '');
+
+// notRecorded is the page for an update id the server did not keep.
+function notRecorded(name, id) {
+  return h('div', { class: 'empty-state' },
+    h('h3', null, 'No update recorded'),
+    h('p', null, `Update #${id} of ${name} found nothing to do, so the server did not keep it. Its events are still in the event log.`),
+    h('div', { class: 'row', style: { justifyContent: 'center' } },
+      h('a', { class: 'btn', href: '#/pipeline/' + encodeURIComponent(name) }, 'Open ' + name),
+      h('a', { class: 'btn', href: '#/events?pipeline=' + encodeURIComponent(name) }, 'Event log')));
+}
+
+// scannedRows is how many rows flow f read from an input in this update: the
+// rows out of its scan of that input, or its rows read when it has only that
+// one input. null when the update does not say.
+function scannedRows(f, node, id) {
+  if (!f) return null;
+  const names = [id, node?.name, node?.pipeline && node?.name ? `${node.pipeline}.${node.name}` : null].filter(Boolean).map((n) => String(n).replace(/^source:/, ''));
+  const scan = (f.operators || []).find((o) => o.kind === 'scan' && names.some((n) => o.expr === `source ${n}` || o.expr === `table ${n}`));
+  if (scan) return scan.origin || scan.rows_out == null ? null : scan.rows_out;
+  const inputs = f.inputs || [];
+  return inputs.length === 1 && inputs[0] === id && f.rows_read != null ? f.rows_read : null;
+}

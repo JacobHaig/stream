@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/plan"
@@ -67,6 +68,10 @@ const (
 	// DecisionBreaking: a column was renamed, dropped or narrowed. The
 	// pipeline fails until it gets a full refresh.
 	DecisionBreaking Decision = "breaking"
+	// DecisionFullRefresh: the table was dropped and is rebuilt from the
+	// beginning of its sources by a full refresh, requested for its
+	// pipeline or for an upstream pipeline (the reason says which).
+	DecisionFullRefresh Decision = "full_refresh"
 )
 
 // tableDecision is the decision for one table, with its reason.
@@ -349,15 +354,55 @@ func (r *runner) tableSchemaEvent(epoch uint64, name string, old, cur *row.Schem
 	return changes
 }
 
+// updateDecisions makes the decisions of an update (Engine.RunPipeline)
+// that continues from the graph in memory: the definitions and schemas are
+// those the last epoch committed, so every table is unchanged. A column that arrives in the update makes its tables
+// schema_grew (grewAtRunTime), a widening makes them recompute (widened).
+func (r *runner) updateDecisions() {
+	if !r.prog.dynamic {
+		if ds, err := r.typedDecisions(false); err == nil {
+			r.decisions = ds
+			r.emitDecisions(ds)
+		}
+		return
+	}
+	ds := make([]tableDecision, 0, len(r.prog.tables))
+	for _, t := range r.prog.tables {
+		ds = append(ds, tableDecision{t.Name, DecisionUnchanged, "same definition and schema"})
+	}
+	r.decisions = ds
+	r.emitDecisions(ds)
+}
+
+// typedDecisions returns the decisions of a typed pipeline's tables: new
+// (first run) or unchanged. Typed pipelines have no schema evolution.
+func (r *runner) typedDecisions(first bool) ([]tableDecision, error) {
+	sh, err := shapeOf(r.def.p)
+	if err != nil {
+		return nil, permanent(err)
+	}
+	d := tableDecision{decision: DecisionUnchanged, reason: "same definition"}
+	if first {
+		d.decision, d.reason = DecisionNew, "first run"
+	}
+	ds := make([]tableDecision, 0, len(sh.tables))
+	for _, t := range sh.tables {
+		d.table = t.name
+		ds = append(ds, d)
+	}
+	return ds, nil
+}
+
 // grewAtRunTime updates the decisions of the tables whose schema grew while
 // epoch ran: a source got a new column after the pipeline was compiled, so
-// the table was decided unchanged but its schema changed. The decision
-// becomes schema_grew, in the epoch's events and in the Status.
+// the table was decided unchanged (or new, and an earlier epoch of the run
+// created it) but its schema changed. The decision becomes schema_grew, in
+// the epoch's events and in the Status.
 func (r *runner) grewAtRunTime(epoch uint64, grew map[string][]row.Change) {
 	var ds []tableDecision
 	for i, d := range r.decisions {
 		changes := grew[d.table]
-		if len(changes) == 0 || d.decision != DecisionUnchanged {
+		if len(changes) == 0 || (d.decision != DecisionUnchanged && d.decision != DecisionNew) {
 			continue
 		}
 		r.decisions[i] = tableDecision{d.table, DecisionSchemaGrew, describeUpstream(changes)}
@@ -415,10 +460,12 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 	}
 	read := func(src dataflow.Source, from, to []byte) (any, error) {
 		var b any
+		start := time.Now()
 		err := guard("source "+src.Name()+": read", func() (err error) {
 			b, err = src.Read(ctx, from, to)
 			return err
 		})
+		r.clock.add("read", time.Since(start))
 		if err != nil && from == nil && errors.Is(err, storage.ErrNotExist) {
 			return nil, permanent(fmt.Errorf("recompute (%s): source %s cannot replay its history: %w; "+
 				"set the table property %s = '%s' on the changed tables to apply their new definition to new data only, or run a full refresh",
@@ -635,6 +682,7 @@ func (r *runner) recomputePart(ctx context.Context, rec offsetRecord, prog *prog
 		if err != nil {
 			return nil, nil, true, err
 		}
+		r.keptRes = res
 		for _, t := range g.Tables() {
 			if keep(t.Name()) {
 				b, _ := res.Output(t.ID()).(dataflow.RowBatch)

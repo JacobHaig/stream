@@ -1,0 +1,16 @@
+# Typos at every level are all reported, with a hint.
+nmae: shop
+storag: ./data
+server:
+  adress: 127.0.0.1:9000
+  Metrics: false
+history: { max_update: 5 }
+defaults:
+  trigger: { every: 1m }
+  refresh-policy: recompute
+  expectations: { onviolation: drop }
+pipelines:
+  - name: a
+    sql: a
+    paralelism: 2
+    colour: blue

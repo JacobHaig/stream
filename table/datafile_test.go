@@ -27,7 +27,7 @@ func TestDataFilePanicStopsPut(t *testing.T) {
 		var recovered any
 		func() {
 			defer func() { recovered = recover() }()
-			s.writeDataFile(t.Context(), "data/x.jsonl", func(w *bufio.Writer) (int64, error) {
+			s.writeDataFile(t.Context(), "data/x.jsonl", func(w *bufio.Writer) (counts, error) {
 				w.Write(bytes.Repeat([]byte("a"), 300<<10)) // over the buffer: Put starts
 				panic("encode panicked")
 			})

@@ -1,0 +1,2 @@
+locations.yaml:1:10: storage "ftp://host/x": unsupported URL scheme "ftp" (use a local path, file://, or s3://)
+locations.yaml:2:14: checkpoints "s3:///nobucket" has no bucket; use s3://bucket/prefix

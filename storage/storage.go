@@ -24,6 +24,13 @@
 //
 //	import _ "github.com/uhstray-io/stream/storage/s3"
 //
+// Registered s3:// buckets take their credentials from the AWS_* environment
+// variables. To use explicit settings, or different settings for different
+// pipelines in one process, build an Opener with s3.Opener and pass it to
+// the code that opens buckets: as an option where one exists, or with
+// WithOpener on the context, which Open consults. There is no process-wide
+// storage configuration.
+//
 // # Keys
 //
 // Keys are non-empty UTF-8 strings of '/'-separated segments. A key may not

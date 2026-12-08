@@ -1,0 +1,7 @@
+# S3 secrets must come from the environment, and come in pairs.
+s3:
+  endpoint: localhost:9000/minio
+  access_key_id: AKIAEXAMPLE
+  secret_access_key: hunter2
+  session_token: ${PRESENT}
+storage: s3://lake/shop

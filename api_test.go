@@ -266,14 +266,15 @@ func TestFeedName(t *testing.T) {
 // A table read by location compiles: its source has a valid name.
 func TestReadTableByLocationCompiles(t *testing.T) {
 	ctx := t.Context()
-	up := stream.NewPipeline("up", stream.Storage("mem://feedlake"))
-	put(t, "mem://feedin", "v/1.jsonl", `{"a":1}`)
-	up.StreamingTable("bronze", up.ReadFiles("files", "mem://feedin/v/", stream.JSON))
+	lake, in := memURL(t), memURL(t)
+	up := stream.NewPipeline("up", stream.Storage(lake))
+	put(t, in, "v/1.jsonl", `{"a":1}`)
+	up.StreamingTable("bronze", up.ReadFiles("files", in+"/v/", stream.JSON))
 	if _, err := up.Compile(ctx); err != nil {
 		t.Fatal(err)
 	}
 	down := stream.NewPipeline("down")
-	down.MaterializedView("copy", down.ReadTable("mem://feedlake/bronze"))
+	down.MaterializedView("copy", down.ReadTable(lake+"/bronze"))
 	pl, err := down.Plan()
 	if err != nil {
 		t.Fatal(err)
@@ -339,5 +340,37 @@ func TestEpochLimits(t *testing.T) {
 	}
 	if err := p.ReadFiles("f", "mem://in/", stream.JSON, stream.MaxFilesPerEpoch(-1)).Err(); err == nil {
 		t.Error("negative maxFilesPerEpoch accepted")
+	}
+}
+
+// DefaultReadOptions fills in read_files options in Go and SQL; options a
+// source sets itself win.
+func TestDefaultReadOptions(t *testing.T) {
+	p := stream.NewPipeline("x", stream.DefaultReadOptions(stream.Evolve(stream.Rescue), stream.MaxFilesPerEpoch(5)))
+	cases := []struct {
+		df   *stream.DataFrame
+		want string
+	}{
+		{p.ReadFiles("f", "mem://in/", stream.JSON),
+			"read_files('mem://in/', format => 'json', maxfilesperepoch => '5', schemaevolutionmode => 'rescue')"},
+		{p.ReadFiles("f", "mem://in/", stream.JSON, stream.Evolve(stream.FailOnNewColumns)),
+			"read_files('mem://in/', format => 'json', maxfilesperepoch => '5', schemaevolutionmode => 'failOnNewColumns')"},
+		{p.SQL("q", "SELECT * FROM read_files('mem://in/', format => 'json')"),
+			"read_files('mem://in/', format => 'json', maxfilesperepoch => '5', schemaevolutionmode => 'rescue')"},
+		{p.SQL("q", "SELECT * FROM read_files('mem://in/', format => 'json', schemaEvolutionMode => 'none')"),
+			"read_files('mem://in/', format => 'json', maxfilesperepoch => '5', schemaevolutionmode => 'none')"},
+	}
+	for i, c := range cases {
+		n, err := c.df.Plan()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := bind.Format(n); !strings.Contains(got, c.want) {
+			t.Errorf("case %d: got %s, want %s", i, got, c.want)
+		}
+	}
+	bad := stream.NewPipeline("x", stream.DefaultReadOptions(stream.FileOption("bogus", "1")))
+	if err := bad.ReadFiles("f", "mem://in/", stream.JSON).Err(); err == nil || !strings.Contains(err.Error(), "unknown read_files option bogus") {
+		t.Fatalf("got %v", err)
 	}
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"maps"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -353,4 +355,106 @@ func TestRowsS3(t *testing.T) {
 
 func batch(s *row.Schema, b zset.Batch[row.Row]) dataflow.RowBatch {
 	return dataflow.RowBatch{Schema: s, Rows: b}
+}
+
+func TestSourceKind(t *testing.T) {
+	type kinder interface{ Kind() string }
+	if k := any(table.Rows("t", "mem://x/t")).(kinder).Kind(); k != "table" {
+		t.Fatalf("Rows Kind = %q", k)
+	}
+	if k := any(table.Source[int]("t", "mem://x/t")).(kinder).Kind(); k != "table" {
+		t.Fatalf("Source Kind = %q", k)
+	}
+}
+
+func TestLastCommitBytes(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	loc := "file://" + dir
+	// stored returns the bytes of the data files and log entries on disk.
+	stored := func() int64 {
+		var n int64
+		filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+			if err == nil && !d.IsDir() && filepath.Base(p) != "_last" && !strings.Contains(p, ".storage-tmp") {
+				info, _ := d.Info()
+				n += info.Size()
+			}
+			return nil
+		})
+		return n
+	}
+	w, err := table.OpenWriter(ctx, loc, table.WriterID{Pipeline: "p", Table: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := row.MustSchema(col("id", row.KindInt))
+	commitRows(t, w, 1, s, zset.Insert(row.Make(row.Int(1)), row.Make(row.Int(2))))
+	first := w.LastCommitBytes()
+	if first <= 0 || first != stored() {
+		t.Fatalf("LastCommitBytes after the first commit = %d, stored %d", first, stored())
+	}
+	// Replaying a committed epoch stores nothing.
+	if _, committed, err := w.CommitRows(ctx, 1, s, zset.Insert(row.Make(row.Int(3))).Rows()); err != nil || committed {
+		t.Fatalf("replay committed=%v err=%v", committed, err)
+	}
+	if n := w.LastCommitBytes(); n != 0 {
+		t.Fatalf("LastCommitBytes after a replay = %d, want 0", n)
+	}
+	// An empty delta stores only its log entry.
+	before := stored()
+	commitRows(t, w, 2, s, nil)
+	if n := w.LastCommitBytes(); n <= 0 || n != stored()-before {
+		t.Fatalf("LastCommitBytes after an empty delta = %d, stored %d", n, stored()-before)
+	}
+}
+
+func TestFeedBacklog(t *testing.T) {
+	ctx := t.Context()
+	loc := "file://" + t.TempDir()
+	w, err := table.OpenWriter(ctx, loc, table.WriterID{Pipeline: "p", Table: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := row.MustSchema(col("id", row.KindInt))
+	var data int64
+	for e := range uint64(3) {
+		commitRows(t, w, e+1, s, zset.Insert(row.Make(row.Int(int64(e)))))
+		data += w.LastCommitBytes()
+	}
+	commitRows(t, w, 4, s, nil) // an empty delta: no data change
+	type backlogger interface {
+		Backlog(context.Context, []byte) (int, int64, error)
+	}
+	src := table.Rows("t", loc, table.MaxCommitsPerEpoch(1))
+	typedSrc := any(table.Source[int]("t", loc)).(backlogger)
+	for _, b := range []backlogger{src, typedSrc} {
+		n, size, err := b.Backlog(ctx, nil)
+		if err != nil || n != 3 || size <= 0 || size >= data {
+			t.Fatalf("Backlog(nil) = %d versions, %d bytes, %v; want 3 versions, under %d bytes", n, size, err, data)
+		}
+	}
+	o1, err := src.Latest(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _, err := src.Backlog(ctx, o1); err != nil || n != 2 {
+		t.Fatalf("Backlog after one version = %d, %v; want 2", n, err)
+	}
+	o := o1
+	for range 3 {
+		if o, err = src.Latest(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, size, err := src.Backlog(ctx, o); err != nil || n != 0 || size != 0 {
+		t.Fatalf("Backlog when caught up = %d, %d, %v", n, size, err)
+	}
+	// A recreated table is an error, as for Latest.
+	if err := table.Drop(ctx, loc); err != nil {
+		t.Fatal(err)
+	}
+	commitRows(t, w, 5, s, zset.Insert(row.Make(row.Int(9))))
+	if _, _, err := src.Backlog(ctx, o1); err == nil {
+		t.Fatal("Backlog accepted an offset of a dropped table")
+	}
 }

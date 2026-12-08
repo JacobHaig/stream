@@ -43,22 +43,22 @@ func (w *Writer) CommitRows(ctx context.Context, epoch uint64, schema *row.Schem
 	if schema == nil {
 		schema = row.MustSchema()
 	}
-	return w.commit(ctx, epoch, schema, func(buf *bufio.Writer) (int64, error) {
-		var n int64
+	return w.commit(ctx, epoch, schema, func(buf *bufio.Writer) (counts, error) {
+		var n counts
 		var line []byte
 		if changes == nil {
-			return 0, nil
+			return n, nil
 		}
 		for r, weight := range changes {
 			if weight == 0 {
 				continue
 			}
 			if err := checkFits(schema, r); err != nil {
-				return 0, w.s.errorf("commit rows: %w", err)
+				return counts{}, w.s.errorf("commit rows: %w", err)
 			}
 			line = appendRowLine(line[:0], weight, r)
 			buf.Write(line)
-			n++
+			n.add(weight)
 		}
 		return n, nil
 	})
@@ -111,9 +111,87 @@ func RowSnapshot(ctx context.Context, location string) (*row.Schema, zset.Batch[
 	return st.schema, out, nil
 }
 
+// RowPreview returns up to limit rows of the dynamic table at location
+// (fewer if it has fewer), with the schema and version they were read at,
+// and total, the table's live row count at that version (the sum of the
+// weights). Everything comes from one version, read once.
+//
+// When no live data file holds a negative weight (an append-only table, or
+// one compacted since its last removal), RowPreview stops reading files as
+// soon as it has limit rows, and total comes from the log. Otherwise it
+// reads and consolidates the whole table, as RowSnapshot does. A row with
+// a weight above 1 counts as that many rows. The rows come in the order
+// they first appear in the live files.
+func RowPreview(ctx context.Context, location string, limit int) (schema *row.Schema, version int64, rows zset.Batch[row.Row], total int64, err error) {
+	s, err := openStore(ctx, location)
+	if err != nil {
+		return nil, 0, nil, 0, err
+	}
+	v, err := s.latest(ctx)
+	if err != nil {
+		return nil, 0, nil, 0, err
+	}
+	st, err := s.stateAt(ctx, v)
+	if err != nil {
+		return nil, 0, nil, 0, err
+	}
+	if st.schema == nil && len(st.live) > 0 {
+		return nil, 0, nil, 0, s.errorf("the table is typed (it has no schema): read it with Snapshot")
+	}
+	limit = max(limit, 0)
+	if st.noRemovals && st.rowsKnown {
+		var got zset.Batch[row.Row]
+		for _, f := range st.live {
+			if len(got) >= limit {
+				break
+			}
+			if got, err = readRowFileUpTo(ctx, s, f.Path, got, limit); err != nil {
+				return nil, 0, nil, 0, err
+			}
+		}
+		return st.schema, v, takeRows(zset.Consolidate(got), limit), st.rows, nil
+	}
+	all, err := readRowFiles(ctx, s, st.live, nil)
+	if err != nil {
+		return nil, 0, nil, 0, err
+	}
+	out := zset.Consolidate(all)
+	for _, c := range out {
+		if c.Weight < 0 {
+			return nil, 0, nil, 0, s.errorf("version %d: row %v has negative total weight %d (corrupt table)", v, c.Row, c.Weight)
+		}
+		total += c.Weight
+	}
+	return st.schema, v, takeRows(out, limit), total, nil
+}
+
+// takeRows returns the first changes of b that hold limit rows in all,
+// lowering the weight of the last one if needed.
+func takeRows(b zset.Batch[row.Row], limit int) zset.Batch[row.Row] {
+	left := int64(limit)
+	for i, c := range b {
+		if c.Weight >= left {
+			out := b[: i+1 : i+1]
+			out[i].Weight = left
+			if left == 0 {
+				out = out[:i]
+			}
+			return out
+		}
+		left -= c.Weight
+	}
+	return b
+}
+
 // readRowFile appends the changes of one dynamic data file to into, with
 // the hand-written decoder of rowdecode.go.
 func readRowFile(ctx context.Context, s *store, path string, into zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
+	return readRowFileUpTo(ctx, s, path, into, -1)
+}
+
+// readRowFileUpTo is readRowFile that stops once into holds limit changes
+// (limit < 0: no limit).
+func readRowFileUpTo(ctx context.Context, s *store, path string, into zset.Batch[row.Row], limit int) (zset.Batch[row.Row], error) {
 	rc, err := s.b.Open(ctx, path)
 	if err != nil {
 		return nil, s.errorf("data file %s: %w", path, err)
@@ -130,6 +208,9 @@ func readRowFile(ctx context.Context, s *store, path string, into zset.Batch[row
 		}
 		if w != 0 {
 			into = append(into, zset.Change[row.Row]{Row: r, Weight: w})
+			if limit >= 0 && len(into) >= limit {
+				return into, nil
+			}
 		}
 	}
 }

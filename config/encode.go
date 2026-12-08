@@ -1,0 +1,112 @@
+package config
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+// YAML writes the effective config, with every default filled in, in the
+// format Parse reads. Secrets are written as "<redacted>", which Parse
+// rejects, so the output is for display; everything else round-trips. Pipelines found from the
+// folder layout are written as a pipelines list.
+func (c *Config) YAML() []byte {
+	var b strings.Builder
+	w := func(indent int, key, value string) {
+		fmt.Fprintf(&b, "%s%s: %s\n", strings.Repeat("  ", indent), key, value)
+	}
+	section := func(key string) { fmt.Fprintf(&b, "%s:\n", key) }
+	secret := func(s Secret) string { return quote(s.String()) }
+
+	if c.Name != "" {
+		w(0, "name", quote(c.Name))
+	}
+	w(0, "storage", quote(c.Storage))
+	w(0, "checkpoints", quote(c.Checkpoints))
+	if !c.S3.IsZero() {
+		section("s3")
+		w(1, "endpoint", quote(c.S3.Endpoint))
+		w(1, "region", quote(c.S3.Region))
+		w(1, "path_style", strconv.FormatBool(c.S3.PathStyle))
+		w(1, "access_key_id", quote(c.S3.AccessKeyID))
+		if c.S3.SecretAccessKey != "" {
+			w(1, "secret_access_key", secret(c.S3.SecretAccessKey))
+		}
+		if c.S3.SessionToken != "" {
+			w(1, "session_token", secret(c.S3.SessionToken))
+		}
+	}
+	section("server")
+	w(1, "address", quote(c.Server.Address))
+	w(1, "dashboard", strconv.FormatBool(c.Server.Dashboard))
+	w(1, "metrics", strconv.FormatBool(c.Server.Metrics))
+	w(1, "auth_token", secret(c.Server.AuthToken))
+	w(1, "allow_unauthenticated", strconv.FormatBool(c.Server.AllowUnauthenticated))
+	section("history")
+	w(1, "max_updates", strconv.Itoa(c.History.MaxUpdates))
+	w(1, "retention", formatDuration(c.History.Retention))
+	section("log")
+	w(1, "level", c.Log.Level)
+	w(1, "format", c.Log.Format)
+	section("defaults")
+	writeSettings(&b, 1, c.Defaults)
+	if len(c.Pipelines) > 0 {
+		section("pipelines")
+		for _, p := range c.Pipelines {
+			fmt.Fprintf(&b, "  - name: %s\n", quote(p.Name))
+			sql := make([]string, len(p.SQL))
+			for i, s := range p.SQL {
+				sql[i] = quote(s)
+			}
+			w(2, "sql", "["+strings.Join(sql, ", ")+"]")
+			writeSettings(&b, 2, p.Settings)
+		}
+	}
+	return []byte(b.String())
+}
+
+func writeSettings(b *strings.Builder, indent int, s Settings) {
+	pad := strings.Repeat("  ", indent)
+	var trig string
+	switch s.Trigger.Kind {
+	case TriggerEvery:
+		trig = "{ every: " + formatDuration(s.Trigger.Every) + " }"
+	case TriggerCron:
+		trig = "{ cron: " + quote(s.Trigger.Cron)
+		if s.Trigger.Timezone != "" {
+			trig += ", timezone: " + quote(s.Trigger.Timezone)
+		}
+		trig += " }"
+	default:
+		trig = string(s.Trigger.Kind)
+	}
+	fmt.Fprintf(b, "%strigger: %s\n", pad, trig)
+	fmt.Fprintf(b, "%sparallelism: %d\n", pad, s.Parallelism)
+	fmt.Fprintf(b, "%srefresh_policy: %s\n", pad, s.RefreshPolicy)
+	fmt.Fprintf(b, "%sschema_evolution: %s\n", pad, s.SchemaEvolution)
+	fmt.Fprintf(b, "%sexpectations:\n%s  on_violation: %s\n", pad, pad, s.Expectations.OnViolation)
+}
+
+// quote writes s as a double-quoted scalar that Parse reads back as s,
+// with "${" escaped so that it is not expanded.
+func quote(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch {
+		case r == '"' || r == '\\':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case r < ' ' || r == 0x7f:
+			fmt.Fprintf(&b, `\x%02x`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return strings.ReplaceAll(b.String(), "${", "$${")
+}

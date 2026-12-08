@@ -1,0 +1,6 @@
+pipelines.yaml:4:5: pipelines[1]: two pipelines are named "ok" (the other is at line 2)
+pipelines.yaml:6:5: pipelines[2] needs sql: a folder of .sql files, a .sql file, or a list of them
+pipelines.yaml:7:5: pipelines[3] must be a mapping (key: value), not the value "just-a-string"
+pipelines.yaml:8:3: pipelines[4] is empty; give it at least sql:
+pipelines.yaml:9:5: pipelines[5]: pipeline name "a/b" cannot contain / or \
+pipelines.yaml:11:5: pipelines[6] needs sql: a folder of .sql files, a .sql file, or a list of them

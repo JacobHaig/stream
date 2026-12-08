@@ -1,0 +1,11 @@
+bad_values.yaml:2:16: history.max_updates must be a whole number, not "lots"
+bad_values.yaml:3:14: history.retention: invalid duration "30 days": remove the spaces (write durations like 30s, 7d or 1h30m)
+bad_values.yaml:5:14: server.dashboard must be true or false, not "yes"
+bad_values.yaml:6:12: server.metrics must be a single value, not a list
+bad_values.yaml:7:15: log.level must be one of debug, info, warn, error, not "verbose"
+bad_values.yaml:9:16: defaults.parallelism must be at least 0, not -1
+bad_values.yaml:10:21: defaults.schema_evolution must be one of addNewColumns, rescue, failOnNewColumns, none, not "merge"
+bad_values.yaml:11:19: defaults.refresh_policy must be one of recompute, new_data_only, not "sometimes"
+bad_values.yaml:13:19: defaults.expectations.on_violation must be one of warn, drop, fail, not "explode"
+bad_values.yaml:14:19: s3.path_style must be true or false, not "maybe"
+bad_values.yaml:14:34: s3.region: environment variable NOT_SET is not set (write ${NOT_SET:-} to allow it to be empty)

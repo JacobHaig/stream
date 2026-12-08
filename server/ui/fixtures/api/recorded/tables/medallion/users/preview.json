@@ -1,0 +1,37 @@
+{
+ "pipeline": "medallion",
+ "table": "users",
+ "version": 1,
+ "columns": [
+  {
+   "name": "id",
+   "type": "int",
+   "nullable": true
+  },
+  {
+   "name": "name",
+   "type": "string",
+   "nullable": true
+  },
+  {
+   "name": "country",
+   "type": "string",
+   "nullable": true
+  }
+ ],
+ "rows": [
+  [
+   1,
+   "ann",
+   "be"
+  ],
+  [
+   3,
+   "monitor",
+   "us"
+  ]
+ ],
+ "limit": 100,
+ "total": 2,
+ "truncated": false
+}

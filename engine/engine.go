@@ -31,6 +31,7 @@ type Engine struct {
 	byName  map[string]*pipelineDef
 	addErrs []error
 	running bool
+	live    *live // set by the first RunPipeline
 
 	// Compiled schemas of dynamic tables by location, for pipelines that
 	// read them before they have data.
@@ -50,6 +51,7 @@ type config struct {
 	tables        tableStore
 	hook          hookFunc // test hook, nil in production
 	onEvent       func(Event)
+	opener        storage.Opener
 }
 
 // Option configures an Engine.
@@ -89,6 +91,40 @@ func KeepCheckpoints(n int) Option { return func(c *config) { c.keep = n } }
 // goroutine, so pipelines running at the same time call it concurrently;
 // it must be quick and must not call back into the engine's Run.
 func OnEvent(f func(Event)) Option { return func(c *config) { c.onEvent = f } }
+
+// WithOpener makes the engine open storage with o instead of the process
+// default (storage.Open): the checkpoint location, and the storage of every
+// pipeline (its tables, files and table feeds) that does not set its own
+// opener (stream.Opener). Build o with s3.Opener to give the engine its own
+// S3 endpoint and credentials. ReadEvents and ReadCheckpoint take the
+// opener from their context: pass storage.WithOpener(ctx, o).
+func WithOpener(o storage.Opener) Option { return func(c *config) { c.opener = o } }
+
+// openerOf is implemented by pipelines that open storage with their own
+// opener (stream.Pipeline with stream.Opener).
+type openerOf interface {
+	Opener() storage.Opener
+}
+
+// storageContext returns ctx with the engine's opener, for the checkpoint
+// location.
+func (e *Engine) storageContext(ctx context.Context) context.Context {
+	if e.cfg.opener == nil {
+		return ctx
+	}
+	return storage.WithOpener(ctx, e.cfg.opener)
+}
+
+// pipelineContext returns ctx with the opener of pipeline d: its own, else
+// the engine's.
+func (e *Engine) pipelineContext(ctx context.Context, d *pipelineDef) context.Context {
+	if p, ok := d.p.(openerOf); ok {
+		if o := p.Opener(); o != nil {
+			return storage.WithOpener(ctx, o)
+		}
+	}
+	return e.storageContext(ctx)
+}
 
 // New returns an engine with no pipelines.
 func New(opts ...Option) *Engine {
@@ -205,7 +241,7 @@ func (e *Engine) add(p Pipeline, trigger Trigger, opts []PipelineOption) error {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.running {
+	if e.running || e.live != nil {
 		return fmt.Errorf("engine: Add %s: the engine is running", d.name)
 	}
 	if _, ok := e.byName[d.name]; ok {
@@ -240,6 +276,10 @@ func (e *Engine) Run(ctx context.Context) error {
 		e.mu.Unlock()
 		return errors.New("engine: Run is already running")
 	}
+	if e.live != nil {
+		e.mu.Unlock()
+		return errors.New("engine: Run: the engine runs updates with RunPipeline")
+	}
 	if len(e.addErrs) > 0 {
 		err := errors.Join(e.addErrs...)
 		e.mu.Unlock()
@@ -261,7 +301,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	root, err := storage.Open(ctx, e.cfg.checkpoints)
+	root, err := storage.Open(e.storageContext(ctx), e.cfg.checkpoints)
 	if err != nil {
 		return fmt.Errorf("engine: open checkpoints: %w", err)
 	}
@@ -279,7 +319,7 @@ func (e *Engine) Run(ctx context.Context) error {
 		}
 		buckets[d.name] = b
 	}
-	refresh, err := planRefresh(ctx, buckets, defs, upstreams)
+	refresh, err := planRefresh(ctx, buckets, defs, upstreams, func(d *pipelineDef) bool { return d.fullRefresh && !d.refreshed })
 	if err != nil {
 		if ctx.Err() != nil {
 			for _, d := range defs {
@@ -312,7 +352,7 @@ func (e *Engine) Run(ctx context.Context) error {
 
 	var wg sync.WaitGroup
 	for _, d := range defs {
-		wg.Go(func() { runners[d.name].run(ctx) })
+		wg.Go(func() { runners[d.name].run(e.pipelineContext(ctx, d)) })
 	}
 	wg.Wait()
 
@@ -391,6 +431,10 @@ type Status struct {
 	Rows int64
 	// Retries is the number of failed attempts that were retried.
 	Retries int64
+	// Updates is the number of updates run with RunPipeline, and
+	// LastUpdate their last result.
+	Updates    int64
+	LastUpdate *UpdateResult
 	// Tables has one entry per table, in the pipeline's order, with
 	// totals over the epochs this engine committed.
 	Tables []TableStatus
@@ -407,8 +451,9 @@ type TableStatus struct {
 	// Expectations has the pass and fail counts of each expectation, in
 	// the order they were declared. It is empty until the first commit.
 	Expectations []ExpectationStatus
-	// Decision and Reason say what the engine decided for a dynamic table
-	// when the pipeline last started (see Decision).
+	// Decision and Reason say what the engine decided for the table when
+	// the pipeline last started or updated (see Decision). A typed table
+	// is new on its first run, then unchanged, or full_refresh.
 	Decision Decision
 	Reason   string
 }

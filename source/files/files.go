@@ -6,7 +6,10 @@
 //	raw := p.Read(orders)
 //
 // The URL is anything storage.Open accepts: a local path, file://, mem:// or
-// s3:// (package storage/s3 is imported, so s3:// always works).
+// s3:// (package storage/s3 is imported, so s3:// always works). s3:// URLs
+// take credentials from the AWS_* environment, unless the context carries an
+// opener (storage.WithOpener) or the source has one (WithOpener), for
+// example from s3.Opener with explicit settings.
 //
 // # Files
 //
@@ -62,6 +65,7 @@ type config struct {
 	maxFiles int
 	maxBytes int64
 	glob     string
+	open     storage.Opener
 	skip     bool
 	onSkip   func(*BadRecordError)
 
@@ -90,6 +94,20 @@ func MaxBytesPerEpoch(n int64) Option { return func(c *config) { c.maxBytes = n 
 
 // DefaultMaxBytesPerEpoch is the MaxBytesPerEpoch default of Rows.
 const DefaultMaxBytesPerEpoch = 128 << 20
+
+// WithOpener makes the source open its URL with open (for example one built
+// by s3.Opener with explicit credentials) instead of storage.Open. It takes
+// precedence over an opener carried by the context (see storage.WithOpener).
+func WithOpener(open storage.Opener) Option { return func(c *config) { c.open = open } }
+
+// openBucket opens url with the configured opener, or else storage.Open,
+// which honours an opener carried by ctx.
+func (c *config) openBucket(ctx context.Context, url string) (storage.Bucket, error) {
+	if c.open != nil {
+		return c.open(ctx, url)
+	}
+	return storage.Open(ctx, url)
+}
 
 // Glob reads only files whose key, relative to the source prefix, matches
 // pattern with path.Match. '*' does not match '/': use "*.jsonl" for files
@@ -157,11 +175,32 @@ func (s *source[T]) Name() string { return s.name }
 // AppendOnly implements stream.AppendOnlySource: file rows are only added.
 func (s *source[T]) AppendOnly() bool { return true }
 
+// Kind returns "files", the kind of this source.
+func (s *source[T]) Kind() string { return "files" }
+
+// Path returns the URL the source reads, with the Glob pattern, if any,
+// joined to its path.
+func (s *source[T]) Path() string { return SourcePath(s.url, s.cfg.glob) }
+
+// Backlog returns how many matching files, and how many bytes, are not yet
+// read past the offset from. It lists the folder once and reads no file.
+func (s *source[T]) Backlog(ctx context.Context, from []byte) (files int, bytes int64, err error) {
+	done, err := decodeOffset(from)
+	if err != nil {
+		return 0, 0, s.errorf("%w", err)
+	}
+	b, err := s.bucket(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	return backlog(ctx, b, s.cfg, done, s.errorf)
+}
+
 func (s *source[T]) bucket(ctx context.Context) (storage.Bucket, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.b == nil {
-		b, err := storage.Open(ctx, s.url)
+		b, err := s.cfg.openBucket(ctx, s.url)
 		if err != nil {
 			return nil, fmt.Errorf("files %s: %w", s.url, err)
 		}
@@ -215,6 +254,44 @@ func listNew(ctx context.Context, b storage.Bucket, cfg config, done []fileEntry
 		}
 	}
 	return added, nil
+}
+
+// backlog counts the files under the prefix that match the options and are
+// not in done, and their total size, from one listing without reading any
+// file. The per-epoch limits do not apply: this is everything waiting.
+func backlog(ctx context.Context, b storage.Bucket, cfg config, done []fileEntry, errorf func(string, ...any) error) (files int, bytes int64, err error) {
+	if cfg.glob != "" {
+		if _, err := path.Match(cfg.glob, ""); err != nil {
+			return 0, 0, errorf("glob %q: %w", cfg.glob, err)
+		}
+	}
+	for info, err := range b.List(ctx, "") {
+		if err != nil {
+			return 0, 0, errorf("list: %w", err)
+		}
+		if ignored(info.Key) || !cfg.matches(info.Key) || contains(done, info.Key) {
+			continue
+		}
+		files++
+		bytes += info.Size
+	}
+	return files, bytes, nil
+}
+
+// SourcePath returns url with the glob pattern, if any, joined to its path
+// (before any query string): the files a source made with Glob(glob)
+// reads, as its Path method reports it. Wrappers can use it to describe a
+// source without opening it.
+func SourcePath(url, glob string) string {
+	if glob == "" {
+		return url
+	}
+	base, query, hasQuery := strings.Cut(url, "?")
+	out := strings.TrimSuffix(base, "/") + "/" + glob
+	if hasQuery {
+		out += "?" + query
+	}
+	return out
 }
 
 // union returns the entries of done and added, sorted by key.

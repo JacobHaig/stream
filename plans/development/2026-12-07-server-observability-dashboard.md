@@ -1,7 +1,7 @@
 # Server mode, observability and dashboard
 
 - **Date:** 2026-12-07
-- **Status:** Planned (wave D, after the dynamic rows and SQL waves A–C)
+- **Status:** Built (wave D). The live dashboard review in §6 is still open.
 - **Branch:** `feat/engine-foundation`
 - **Builds on:** `2026-12-07-stream-engine-foundation.md` and
   `2026-12-07-dynamic-rows-and-sql.md`
@@ -52,7 +52,7 @@ pipelines:
     trigger: { every: 1m }
 
 server:
-  address: 127.0.0.1:8080           # localhost by default
+  address: 127.0.0.1:8081           # the default: this machine only
   dashboard: true
   metrics: true                     # Prometheus at /metrics
 ```
@@ -69,7 +69,7 @@ $ stream validate         # parse, bind and print every table's schema and plan
 srv := server.New(
     server.Pipelines(ingest, analytics),     // built with the dynamic Go API or p.SQL
     server.Checkpoints("s3://lake/_checkpoints"),
-    server.Address("127.0.0.1:8080"),
+    server.Address("127.0.0.1:8081"),
     server.Dashboard(), server.Metrics(),
 )
 log.Fatal(srv.Run(ctx))                      // same service, dashboard and API as `stream serve`
@@ -233,23 +233,77 @@ The panel must read like a Databricks pipelines and workloads view:
 
 ## 6. Done criteria
 
-- [ ] `stream serve` with the §2.1 folder runs indefinitely. Dropping a new
+- [x] `stream serve` with the §2.1 folder runs indefinitely. Dropping a new
       JSON file is picked up at the next check. The update shows in the
-      dashboard with each table's flow, timings and rows.
-- [ ] The same service runs from Go (§2.2), mixing a Go-API pipeline and a SQL
-      pipeline.
-- [ ] The day-2 `seq` scenario shows in the dashboard as a schema change on
+      dashboard with each table's flow, timings and rows. *(e2e
+      `TestServeMedallionDays`, through the API that the dashboard reads.)*
+- [x] The same service runs from Go (§2.2), mixing a Go-API pipeline and a SQL
+      pipeline. *(e2e `TestServeMixedGoAndSQL`: a Go-API pipeline reads a
+      table of the SQL medallion pipeline in one `server.New`.)*
+- [x] The day-2 `seq` scenario shows in the dashboard as a schema change on
       bronze ("column added") and as a recompute decision on each downstream
-      table.
-- [ ] `/metrics` scrapes cleanly; the metric names in §4.2 exist.
-- [ ] SIGTERM during an update leaves the tables exactly-once correct after a
-      restart (tested).
-- [ ] The dashboard works offline from the single binary; there are no
-      external requests.
-- [ ] **Live dashboard review.** An agent starts `stream serve` with the
+      table. *(e2e `TestServeMedallionDays`, days 2 and 3.)*
+- [x] `/metrics` scrapes cleanly; the metric names in §4.2 exist. *(e2e
+      `TestServeMonitoring`.)*
+- [x] SIGTERM during an update leaves the tables exactly-once correct after a
+      restart (tested). *(e2e `TestServeStopMidUpdate`.)*
+- [x] The dashboard works offline from the single binary; there are no
+      external requests. *(e2e `TestServeMonitoring` checks every embedded
+      file for external URLs.)*
+- [x] **Live dashboard review.** An agent starts `stream serve` with the
       example pipelines on a free port. Port 8080 is in use by the user, so it
       checks first and uses 8081 or the next free port. It drives real data
       through the service, including the day-2 `seq` schema change and a
       recompute. It opens the dashboard in a real browser and reviews every
       page against §4.4 and §4.4.1, with screenshots. It reports visual and
       functional defects, and they are fixed before the wave is committed.
+      *(Two review rounds on 2026-12-07. The first found 12 defects, among
+      them wrong row counts for tables with removals. The second confirmed
+      all 12 fixed and found 5 minor ones. Four were fixed before the commit. The fifth, two decision events for one table when a column arrives mid-update, is accurate history and stays. Not
+      covered: real narrow windows, because the browser kept a 2000 px
+      viewport, and typing a token into the dashboard's token form.)*
+
+## 7. What changed during the build
+
+The build kept the plan's shape. These points differ from the text above,
+or were decided while building.
+
+- **The scheduler is in package `schedule/`, not `engine/`** (§4.1). It
+  drives the engine through its public API only.
+- **A long-lived engine.** The scheduler holds one engine for every
+  pipeline. Each update is one `Engine.RunPipeline` call, and
+  `Engine.Stop` ends the running updates at a safe point. Between updates
+  the engine keeps each pipeline's compiled graph and operator state in
+  memory, so an update reads only what is new.
+- **An explicit storage opener.** Credentials for S3 are given with a
+  `storage.Opener` (built by `s3.Opener`), not read from a process-wide
+  setting. It is passed with `stream.Opener` (a pipeline),
+  `engine.WithOpener` (the engine's checkpoints) and `server.Opener` (the
+  server's table reads and update history). `stream.yaml` builds one from
+  its `s3:` section, whose secrets must be `${VAR}`. We rejected a global
+  default (such as `s3.SetDefaults`): a library-level global breaks two
+  configs with different credentials in one process.
+- **One auth environment variable: `STREAM_TOKEN`.** The config key is
+  `server.auth_token` (not `server.token`). A placeholder token such as
+  `<redacted>` is an error.
+- **The dashboard's static files need no token; the API does.** The HTML,
+  JavaScript and CSS hold no data, so a browser loads them. On a 401 the
+  dashboard asks for the token, keeps it for the browser session and sends
+  it as a bearer header (and as `?token=` only for the SSE stream).
+  `/api/*` and `/metrics` need the token; `/healthz` and `/readyz` do not,
+  and they return only a status word. The reason a server is not ready is
+  in `/api/info`.
+- **Live row counts for each table version.** Each commit in the table
+  log records the number of live rows after it. The dashboard shows row
+  counts for each version without reading the data.
+- **`NodeEvent.Origin`.** In a recompute by difference, a node that did
+  not run says where its output came from: `stored_table_rows` (a kept
+  table read from storage) or `skipped`.
+- **Unknown numbers are `null`** in the API, not 0. For example, the row
+  count of a table version from before row counts were recorded is null.
+- **Bounded history.** An update keeps its first 50 and its last 50 epochs
+  in detail; the epochs between are folded into one summary. A long
+  backlog therefore costs the same per epoch. The update history is also
+  limited by `history.max_updates` and `history.retention`.
+- **`server.FromConfig` takes a loaded config** (`config.Load` or
+  `config.Discover`), not a file name (§2.2).

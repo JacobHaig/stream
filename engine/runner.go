@@ -75,6 +75,7 @@ const (
 	hookAfterNodes   hookPoint = "after_nodes"   // node state files written, no manifest yet
 	hookAfterState   hookPoint = "after_state"   // the state snapshot is written
 
+	hookBeforeTurn        hookPoint = "before_turn"         // RunPipeline: checks done, the turn not yet taken
 	hookRefreshAfterSinks hookPoint = "refresh_after_sinks" // full refresh: sinks reset
 	hookRefreshAfterDrop  hookPoint = "refresh_after_drop"  // full refresh: tables dropped
 )
@@ -110,25 +111,30 @@ type runner struct {
 	stopped bool // result is the context's error
 
 	// Pipeline state, owned by the run goroutine.
-	prog       *program               // the compiled definition
-	meta       map[string]tableMeta   // dynamic tables, as of epoch
-	recompute  *recomputePlan         // a recompute to plan next, nil if none
-	superseded uint64                 // a planned epoch that a recompute replaces
-	decisions  []tableDecision        // the decisions of the last start
-	waiting    string                 // why the pipeline waits for input
-	compileAt  map[string][]byte      // offsets to bind sources at, over the committed ones
-	seen       map[string]*row.Schema // schemas read from sources without SchemaAt
-	g          *dataflow.Graph
-	writers    map[string]tableWriter    // by table name
-	epoch      uint64                    // last committed epoch, 0 if none
-	offsets    map[string][]byte         // end offsets of epoch
-	manifest   *stateManifest            // the saved state of epoch; nil: a fresh graph is the state
-	lineage    bool                      // g continues the state of manifest (deltas apply)
-	kept       *stateManifest            // state of epoch that a recompute keeps tables from, when g is fresh; nil once an epoch commits
-	stateProg  *program                  // the program whose graph saved manifest
-	manifests  map[uint64]*stateManifest // known manifests, for pruning
-	pending    *offsetRecord             // plan of epoch+1, once written
-	skipped    bool                      // the last plan found no new data
+	prog         *program               // the compiled definition
+	meta         map[string]tableMeta   // dynamic tables, as of epoch
+	recompute    *recomputePlan         // a recompute to plan next, nil if none
+	superseded   uint64                 // a planned epoch that a recompute replaces
+	decisions    []tableDecision        // the decisions of the last start
+	waiting      string                 // why the pipeline waits for input
+	compileAt    map[string][]byte      // offsets to bind sources at, over the committed ones
+	seen         map[string]*row.Schema // schemas read from sources without SchemaAt
+	g            *dataflow.Graph
+	writers      map[string]tableWriter    // by table name
+	epoch        uint64                    // last committed epoch, 0 if none
+	offsets      map[string][]byte         // end offsets of epoch
+	manifest     *stateManifest            // the saved state of epoch; nil: a fresh graph is the state
+	lineage      bool                      // g continues the state of manifest (deltas apply)
+	kept         *stateManifest            // state of epoch that a recompute keeps tables from, when g is fresh; nil once an epoch commits
+	stateProg    *program                  // the program whose graph saved manifest
+	manifests    map[uint64]*stateManifest // known manifests, for pruning
+	refreshCause string                    // the cause of the full refresh this start did, until its decisions are out
+	pending      *offsetRecord             // plan of epoch+1, once written
+	planTime     time.Duration             // how long planning pending took
+	clock        *stageClock               // the steps of the current attempt
+	keptRes      *dataflow.Result          // a partial recompute: the kept tables' run over the epoch's new data
+	updateFirst  uint64                    // the first epoch the current update committed
+	skipped      bool                      // the last plan found no new data
 }
 
 // newRunner returns a runner whose checkpoints and event log live in b,
@@ -159,7 +165,13 @@ func (r *runner) markCaughtUp(ok bool) {
 // records the outcome.
 func (r *runner) run(ctx context.Context) {
 	start := time.Now()
-	err := r.loop(ctx)
+	r.finish(ctx, start, r.loop(ctx))
+}
+
+// finish records the outcome of a run (or of an update, see
+// Engine.RunPipeline) that started at start and ended with err, and
+// returns the pipeline's state.
+func (r *runner) finish(ctx context.Context, start time.Time, err error) State {
 	var we *waitingError
 	waiting := errors.As(err, &we)
 	if waiting {
@@ -195,6 +207,7 @@ func (r *runner) run(ctx context.Context) {
 			s.LastError = err
 		}
 	})
+	return state
 }
 
 // loop is the body of run.
@@ -421,11 +434,26 @@ func (r *runner) start(ctx context.Context, _ int) error {
 	var decisions []tableDecision
 	if prog.dynamic {
 		ds, rc, err := decide(prog, cs.meta, cs.committed)
+		if err == nil && r.refreshCause != "" {
+			ds = refreshDecisions(ds, r.refreshCause)
+		}
 		r.emitDecisions(ds)
 		if err != nil {
 			return err
 		}
 		decisions, r.recompute = ds, rc
+	} else {
+		// A typed pipeline has no stored definition to compare with: its
+		// tables are new on the first run and unchanged after.
+		ds, err := r.typedDecisions(!cs.committed)
+		if err != nil {
+			return err
+		}
+		if r.refreshCause != "" {
+			ds = refreshDecisions(ds, r.refreshCause)
+		}
+		r.emitDecisions(ds)
+		decisions = ds
 	}
 	r.decisions = decisions
 
@@ -496,7 +524,11 @@ func (r *runner) start(ctx context.Context, _ int) error {
 		r.ev.emit(Event{Type: EventRecovered, Epoch: cs.epoch, Message: msg})
 	}
 	r.e.setStatus(r.def, func(s *Status) { s.LastEpoch = cs.epoch })
-	return r.openWriters(ctx)
+	if err := r.openWriters(ctx); err != nil {
+		return err
+	}
+	r.refreshCause = "" // the decisions of the refresh are out
+	return nil
 }
 
 // widened turns the decisions of the tables that were left as they are
@@ -622,11 +654,13 @@ func (r *runner) drain(ctx context.Context) error {
 		}
 		next := r.epoch + 1
 		var rec *offsetRecord
+		planStart := time.Now()
 		err := r.retry(ctx, next, func(ctx context.Context, _ int) error {
 			var err error
 			rec, err = r.plan(ctx)
 			return err
 		})
+		r.planTime = time.Since(planStart)
 		if err != nil {
 			r.failed(ctx, next, err)
 			return err
@@ -769,6 +803,8 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 		ev.Cause = CauseRecompute
 	}
 	r.ev.emit(ev)
+	r.clock = newStageClock(r.planTime)
+	r.keptRes = nil
 
 	var res *dataflow.Result
 	var tables []TableEvent
@@ -789,7 +825,12 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 	if err := r.hook(hookAfterTables, epoch); err != nil {
 		return err
 	}
+	r.clock.lap("write")
 
+	// The tables committed: finish the epoch even if ctx is canceled now
+	// (see commitContext).
+	ctx, cancel := r.commitContext(ctx)
+	defer cancel()
 	manifest, err := r.saveState(ctx, epoch)
 	if err != nil {
 		return err
@@ -831,6 +872,7 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 	if err := r.ckpt.writeCommit(ctx, commit); err != nil {
 		return err
 	}
+	r.clock.lap("checkpoint")
 
 	// The epoch is done.
 	grew := map[string][]row.Change{}
@@ -841,16 +883,20 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 	}
 	r.grewAtRunTime(epoch, grew)
 	r.epoch, r.offsets, r.manifest, r.pending, r.meta = epoch, rec.ends(), manifest, nil, meta
+	if r.updateFirst == 0 {
+		r.updateFirst = epoch
+	}
 	// The graph that saved manifest is the state now: a recompute's kept
 	// manifest no longer applies, and reset rebuilds this program.
 	r.kept, r.stateProg = nil, r.prog
 	r.remember(manifest)
 	nodes := make([]NodeEvent, 0, r.g.Len())
+	state := manifest.stateBytes()
 	for _, n := range r.g.Nodes() {
-		nodes = append(nodes, NodeEvent{ID: int(n.ID()), Label: n.Label(), Rows: res.Rows(n.ID())})
+		nodes = append(nodes, r.nodeEvent(res, n, state[int(n.ID())]))
 	}
 	done := Event{Type: EventEpochCommitted, Epoch: epoch, Attempt: attempt,
-		DurationMS: time.Since(start).Milliseconds(), Nodes: nodes, Tables: tables}
+		DurationMS: time.Since(start).Milliseconds(), Nodes: nodes, Tables: tables, Stages: r.clock.events()}
 	if rec.Recompute != nil {
 		done.Cause, done.Message = CauseRecompute, rec.Recompute.String()
 	}
@@ -895,6 +941,7 @@ func (r *runner) executeNormal(ctx context.Context, rec offsetRecord) (*dataflow
 		}
 		batches[src.ID()] = b
 	}
+	r.clock.lap("read")
 	res, err := r.g.Exec(ctx, batches)
 	if err != nil {
 		return nil, err
@@ -905,10 +952,75 @@ func (r *runner) executeNormal(ctx context.Context, rec offsetRecord) (*dataflow
 	return res, nil
 }
 
+// nodeEvent describes what node n did in the epoch whose result is res.
+// In a partial recompute, the nodes of the kept tables are given in res
+// (they do not run from the beginning): such a node reports the stored
+// rows it gave, or its run over the epoch's new data (r.keptRes), or that
+// it did not run at all. A source runs in res; when it read the epoch's
+// new data for the kept tables, it reports that read.
+func (r *runner) nodeEvent(res *dataflow.Result, n dataflow.Node, stateBytes int64) NodeEvent {
+	ne := NodeEvent{ID: int(n.ID()), Label: n.Label(), StateBytes: stateBytes}
+	from := res
+	if out, given := res.Given(n.ID()); given {
+		if out != nil {
+			ne.Origin = NodeStoredRows
+			if l, ok := out.(interface{ Len() int }); ok {
+				ne.Rows = l.Len()
+			}
+			return ne
+		}
+		if r.keptRes == nil {
+			ne.Origin = NodeSkipped
+			return ne
+		}
+		if _, given := r.keptRes.Given(n.ID()); given {
+			ne.Origin = NodeSkipped
+			return ne
+		}
+		from = r.keptRes
+	} else if n.Kind() == dataflow.KindSource && r.keptRes != nil && r.keptRes.Rows(n.ID()) > 0 {
+		from = r.keptRes
+	}
+	st := from.Stats(n.ID())
+	ne.Rows, ne.RowsIn = from.Rows(n.ID()), st.RowsIn
+	ne.DurationMS, ne.DurationUS, ne.DurationNS = st.Duration.Milliseconds(), st.Duration.Microseconds(), st.Duration.Nanoseconds()
+	return ne
+}
+
+// commitGrace is how long the commit of an epoch may go on after its
+// context is canceled.
+const commitGrace = 30 * time.Second
+
+// commitContext returns the context of an epoch's commit steps (tables,
+// sinks, state, commit record). A cancel stops a pipeline between steps,
+// never inside a commit: the context is canceled only commitGrace after
+// ctx is, or at once when the engine is stopped hard (Stop's context
+// ended before the epoch did). A commit that is cut off is safe anyway:
+// the epoch is replayed.
+func (r *runner) commitContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	c, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stops := []func() bool{context.AfterFunc(ctx, func() { time.AfterFunc(commitGrace, cancel) })}
+	if hard := r.e.hardContext(); hard != nil {
+		stops = append(stops, context.AfterFunc(hard, cancel))
+	}
+	return c, func() {
+		for _, stop := range stops {
+			stop()
+		}
+		cancel()
+	}
+}
+
 // commitTables writes every table's delta (out(t)) to its location and
 // its extra sinks. Tables are independent, so they commit in parallel, at
 // most Parallelism() at once.
 func (r *runner) commitTables(ctx context.Context, epoch uint64, out func(dataflow.Table) any) ([]TableEvent, error) {
+	r.clock.lap("compute")
+	if err := ctx.Err(); err != nil {
+		return nil, context.Cause(ctx) // canceled before the commit: stop here
+	}
+	ctx, cancel := r.commitContext(ctx)
+	defer cancel()
 	tables := r.g.Tables()
 	evs := make([]TableEvent, len(tables))
 	errs := make([]error, len(tables))
@@ -930,6 +1042,13 @@ func (r *runner) commitTables(ctx context.Context, epoch uint64, out func(datafl
 // when it has no rows but its schema changed, so the table records the
 // new schema.
 func (r *runner) commitTable(ctx context.Context, epoch uint64, t dataflow.Table, delta any) (TableEvent, error) {
+	start := time.Now()
+	te, err := r.commitTableTimed(ctx, epoch, t, delta)
+	te.DurationMS = time.Since(start).Milliseconds()
+	return te, err
+}
+
+func (r *runner) commitTableTimed(ctx context.Context, epoch uint64, t dataflow.Table, delta any) (TableEvent, error) {
 	te := TableEvent{Name: t.Name()}
 	if l, ok := delta.(interface{ Len() int }); ok {
 		te.Rows = l.Len()
@@ -977,6 +1096,9 @@ func (r *runner) commitTable(ctx context.Context, epoch uint64, t dataflow.Table
 		return te, fmt.Errorf("table %s: commit epoch %d: %w", t.Name(), epoch, err)
 	}
 	te.Version, te.Committed = v, committed
+	if bw, ok := w.(bytesWriter); ok && committed {
+		te.BytesWritten = bw.LastCommitBytes()
+	}
 	for _, s := range t.Sinks() {
 		if err := guard("sink "+s.Name()+": commit", func() error { return s.Commit(ctx, epoch, delta) }); err != nil {
 			return te, fmt.Errorf("table %s: sink %s: commit epoch %d: %w", t.Name(), s.Name(), epoch, err)

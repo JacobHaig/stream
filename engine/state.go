@@ -384,37 +384,22 @@ func (r *runner) remember(m *stateManifest) {
 }
 
 // StateSize returns the size in bytes of the operator state of a pipeline
-// as of its latest committed epoch: the files its state manifest points
-// to (a full snapshot per node plus the deltas written since). It is 0
-// when the pipeline has not committed, and the gob file's size for a
-// checkpoint written before state manifests.
+// as of its latest committed epoch (Checkpoint.StateBytes of
+// ReadCheckpoint).
 func StateSize(ctx context.Context, location, pipeline string) (int64, error) {
-	root, err := storage.Open(ctx, location)
-	if err != nil {
-		return 0, err
+	cp, err := ReadCheckpoint(ctx, location, pipeline)
+	return cp.StateBytes, err
+}
+
+// stateBytes returns the size of each node's files, by node ID.
+func (m *stateManifest) stateBytes() map[int]int64 {
+	out := map[int]int64{}
+	if m == nil {
+		return out
 	}
-	b, err := storage.Sub(root, pipeline)
-	if err != nil {
-		return 0, err
-	}
-	c := checkpoints{b}
-	epoch, found, err := c.latestCommit(ctx)
-	if err != nil || !found {
-		return 0, err
-	}
-	m, ok, err := c.readManifest(ctx, epoch)
-	if err != nil {
-		return 0, err
-	}
-	if !ok {
-		data, err := c.read(ctx, epochKey(stateDir, epoch, ".gob"))
-		return int64(len(data)), err
-	}
-	var n int64
 	for _, nm := range m.Nodes {
-		for _, f := range nm.Files {
-			n += int64(f.Size)
-		}
+		full, deltas := nm.size()
+		out[nm.ID] = int64(full + deltas)
 	}
-	return n, nil
+	return out
 }

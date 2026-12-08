@@ -97,6 +97,29 @@
 //     in any order; it is only not up to date until its upstreams have
 //     written.
 //
+// # Updates on demand
+//
+// A server or a scheduler keeps one engine and runs updates with
+// RunPipeline instead of Run: each call processes the data available for
+// one pipeline and returns an UpdateResult. The engine keeps every
+// pipeline's compiled graph, table writers and operator state in memory
+// between updates; only the first update (and the first after a failure,
+// a stop or a full refresh) compiles the pipeline and loads its state from
+// the checkpoints. Updates of different pipelines run at the same time;
+// updates of one pipeline run one after the other; an update waits for the
+// running update of each upstream pipeline. RunOptions.FullRefresh
+// refreshes the pipeline in its update and its downstream pipelines at
+// their next updates; until the upstream's refresh has run, they fail with
+// ErrUpstreamRefreshPending. Stop ends the updates and waits for the epochs
+// being committed. ReadCheckpoint reads a pipeline's checkpoints without
+// running it.
+//
+// A cancel (of Run's or RunPipeline's context) stops a pipeline between
+// steps: reading and computing stop at once, and the epoch is replayed
+// later; the commit of an epoch (tables, sinks, state, commit record),
+// once started, finishes first, unless it takes more than 30 seconds
+// more.
+//
 // # Event log and status
 //
 // The engine writes structured events (run started, epoch planned, started,
@@ -178,6 +201,10 @@
 //   - new_data_only: the definition changed and the table has the property
 //     refresh_policy = 'new_data_only'. Stored rows are kept; the new
 //     definition applies to data that arrives from now on.
+//   - full_refresh: a full refresh dropped the table and rebuilds it from
+//     the beginning of its sources ("full refresh requested", or "full
+//     refresh of upstream <pipeline>" for the cascade). Typed tables get
+//     this decision too.
 //   - breaking: a column was dropped, renamed or narrowed. The pipeline
 //     fails with "full refresh needed: <reason>" and writes nothing, until
 //     it runs with FullRefresh.

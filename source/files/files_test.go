@@ -1,8 +1,10 @@
 package files_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -288,4 +290,87 @@ func TestChangedFileFailsRead(t *testing.T) {
 			t.Fatalf("Latest after a change = %s, want %s", again, to)
 		}
 	})
+}
+
+// The hooks the dashboard uses to describe a file source.
+type describer interface {
+	Kind() string
+	Path() string
+	Backlog(ctx context.Context, from []byte) (files int, bytes int64, err error)
+}
+
+var (
+	_ describer = files.Source[order]("o", "file:///x", format.JSONLines[order]()).(describer)
+	_ describer = (*files.RowsSource)(nil)
+)
+
+func TestPathAndBacklog(t *testing.T) {
+	if p := files.Rows("v", "s3://bkt/in/?region=x", files.JSON, files.Glob("*.jsonl")).Path(); p != "s3://bkt/in/*.jsonl?region=x" {
+		t.Fatalf("Path with glob = %q", p)
+	}
+	if p := files.Rows("v", "file:///data/in", files.JSON).Path(); p != "file:///data/in" {
+		t.Fatalf("Path = %q", p)
+	}
+	backends(t, func(t *testing.T, url string, b storage.Bucket) {
+		ctx := t.Context()
+		for _, k := range []string{"1", "2", "3"} {
+			put(t, b, k+".jsonl", `{"id":`+k+`}`)
+		}
+		put(t, b, "_hidden.jsonl", `{"id":9}`)
+		put(t, b, "notes.txt", "x")
+		typedSrc := files.Source[order]("o", url, format.JSONLines[order](), files.Glob("*.jsonl"), files.MaxFilesPerEpoch(1)).(describer)
+		rows := files.Rows("v", url, files.JSON, files.Glob("*.jsonl"), files.MaxFilesPerEpoch(1))
+		check := func(d describer, from []byte, wantFiles int) {
+			t.Helper()
+			n, size, err := d.Backlog(ctx, from)
+			if err != nil || n != wantFiles || size != int64(wantFiles*len(`{"id":1}`)) {
+				t.Fatalf("%s Backlog = %d files, %d bytes, %v; want %d files", d.Kind(), n, size, err, wantFiles)
+			}
+		}
+		check(typedSrc, nil, 3)
+		check(rows, nil, 3)
+		o1 := latest(t, files.Source[order]("o", url, format.JSONLines[order](), files.Glob("*.jsonl"), files.MaxFilesPerEpoch(1)), nil)
+		check(typedSrc, o1, 2)
+		r1, _ := epoch(t, rows, nil)
+		check(rows, r1, 2)
+		r2, _ := epoch(t, rows, r1)
+		r3, _ := epoch(t, rows, r2)
+		check(rows, r3, 0)
+		if _, _, err := rows.Backlog(ctx, []byte("not json")); err == nil {
+			t.Fatal("Backlog accepted a bad offset")
+		}
+	})
+}
+
+// TestTwoS3ConfigsInOneProcess reads the same URL from two fake S3
+// endpoints with different credentials, chosen by files.WithOpener and by
+// the context, with no cross-talk.
+func TestTwoS3ConfigsInOneProcess(t *testing.T) {
+	srvA, srvB := s3test.NewServer(t), s3test.NewServer(t)
+	for srv, id := range map[*s3test.Server]int64{srvA: 1, srvB: 2} {
+		srv.CreateBucket("lake")
+		b, err := storage.Open(storage.WithOpener(t.Context(), srv.Opener()), "s3://lake/landing")
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(t, b, "f.jsonl", fmt.Sprintf(`{"id":%d,"amount":10}`+"\n", id))
+	}
+	const url = "s3://lake/landing/"
+	codec := format.JSONLines[order]()
+	readAll := func(ctx context.Context, src typed.Source[order]) zset.Batch[order] {
+		to, err := src.Latest(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		batch, err := src.Read(ctx, nil, to)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return batch
+	}
+	gotA := readAll(t.Context(), files.Source("a", url, codec, files.WithOpener(srvA.Opener())))
+	gotB := readAll(storage.WithOpener(t.Context(), srvB.Opener()), files.Source("b", url, codec))
+	if len(gotA) != 1 || gotA[0].Row.ID != 1 || len(gotB) != 1 || gotB[0].Row.ID != 2 {
+		t.Fatalf("A read %v, B read %v", gotA, gotB)
+	}
 }

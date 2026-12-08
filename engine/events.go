@@ -78,8 +78,11 @@ type Event struct {
 	DurationMS int64 `json:"duration_ms,omitempty"`
 	// Sources lists the planned offset range of each source.
 	Sources []SourceEvent `json:"sources,omitempty"`
-	// Nodes lists the number of changes each node output in the epoch.
+	// Nodes lists what each node did in the epoch.
 	Nodes []NodeEvent `json:"nodes,omitempty"`
+	// Stages lists how long each step of a committed epoch took, in
+	// order: plan, read, compute, write, checkpoint (see StageEvent).
+	Stages []StageEvent `json:"stages,omitempty"`
 	// Tables lists what each table committed, with expectation counts.
 	Tables []TableEvent `json:"tables,omitempty"`
 	// Cause says why a full refresh happened: "requested" (FullRefresh)
@@ -107,11 +110,62 @@ type SourceEvent struct {
 	To   []byte `json:"to"`
 }
 
-// NodeEvent is the output size of one node in one epoch.
+// NodeEvent is what one node did in one epoch.
 type NodeEvent struct {
 	ID    int    `json:"id"`
 	Label string `json:"label"`
-	Rows  int    `json:"rows"`
+	// Rows is the number of changes in the node's output, and RowsIn the
+	// number in its inputs (for a source: what it read).
+	Rows   int `json:"rows"`
+	RowsIn int `json:"rows_in"`
+	// DurationMS, DurationUS and DurationNS are the time the node spent in
+	// the epoch, in milliseconds, microseconds and nanoseconds (most nodes
+	// take less than a millisecond; a node with no input, less than a
+	// microsecond).
+	DurationMS int64 `json:"duration_ms"`
+	DurationUS int64 `json:"duration_us"`
+	DurationNS int64 `json:"duration_ns"`
+	// StateBytes is the size of a stateful node's saved state after the
+	// epoch: its full snapshot plus the deltas written since. 0 for a
+	// stateless node.
+	StateBytes int64 `json:"state_bytes,omitempty"`
+	// Origin says where the node's output came from, when the node did
+	// not compute it: in a recompute by difference, the nodes of the
+	// tables that are kept are not run from the beginning (see
+	// NodeOrigin). Empty for a node that ran.
+	Origin NodeOrigin `json:"origin,omitempty"`
+}
+
+// NodeOrigin says where a node's output came from in an epoch in which the
+// node did not run.
+type NodeOrigin string
+
+const (
+	// NodeStoredRows: the node is a kept table read by a recomputed one;
+	// its output is the table's stored rows (Rows counts them), read from
+	// the table, not from its sources.
+	NodeStoredRows NodeOrigin = "stored_table_rows"
+	// NodeSkipped: the node belongs to a kept table and did not run at
+	// all in the epoch (no source had new data for the kept tables). A
+	// kept table's node that ran over the epoch's new data, even with no
+	// rows, reports that run with an empty Origin.
+	NodeSkipped NodeOrigin = "skipped"
+)
+
+// StageEvent is the time one step of an epoch took. The steps are:
+//
+//   - plan: find the new data of each source and write the offset log.
+//   - read: read the sources' new data.
+//   - compute: run the graph.
+//   - write: commit the tables and their extra sinks.
+//   - checkpoint: save the operator state and write the commit record.
+//
+// For a retried epoch they are the times of the attempt that committed
+// (plan is the time of the planning, done once).
+type StageEvent struct {
+	Name       string `json:"name"`
+	DurationMS int64  `json:"duration_ms"`
+	DurationUS int64  `json:"duration_us"`
 }
 
 // TableEvent is what one table committed in one epoch.
@@ -136,6 +190,11 @@ type TableEvent struct {
 	// false.
 	Recomputed   bool `json:"recomputed,omitempty"`
 	RowsComputed int  `json:"rows_computed,omitempty"`
+	// DurationMS is how long the table's commit took (the table and its
+	// extra sinks). BytesWritten is what the commit wrote to the table's
+	// location: data files and log. It is 0 when nothing was committed.
+	DurationMS   int64 `json:"duration_ms"`
+	BytesWritten int64 `json:"bytes_written"`
 
 	schema *row.Schema // a dynamic table's schema after the epoch
 }
@@ -270,7 +329,8 @@ func (l *eventLog) flush(ctx context.Context) {
 }
 
 // ReadEvents reads the event log of a pipeline from the checkpoint location
-// given to Checkpoints, oldest first.
+// given to Checkpoints, oldest first. It opens the location with the opener
+// of ctx: for an engine with WithOpener, pass storage.WithOpener(ctx, o).
 func ReadEvents(ctx context.Context, checkpointsURL, pipeline string) ([]Event, error) {
 	root, err := storage.Open(ctx, checkpointsURL)
 	if err != nil {

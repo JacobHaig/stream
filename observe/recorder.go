@@ -1,0 +1,1172 @@
+package observe
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/uhstray-io/stream/engine"
+	"github.com/uhstray-io/stream/storage"
+)
+
+// Recorder builds the run model from engine events. Give its Handle method
+// to engine.OnEvent. A scheduler calls Begin before it starts an engine run,
+// so the update gets its cause; without Begin, a run_started event opens an
+// update with cause "run".
+//
+// The recorder keeps the last HistoryLimit updates of each pipeline in
+// memory, and with Persist, writes each finished update to
+// <checkpoints>/<pipeline>/updates/<id>.json so that a restart keeps the
+// history (Load reads it back).
+//
+// All methods are safe for concurrent use.
+type Recorder struct {
+	limit   int
+	ringCap int
+	log     *slog.Logger
+	metrics *Metrics
+	persist string // checkpoints URL, or ""
+	keepFor time.Duration
+	now     func() time.Time
+	// instance tells this recorder's message sequence from another
+	// process's (SSE ids carry it): sequences restart at 1.
+	instance string
+
+	mu     sync.Mutex
+	pipes  map[string]*pipeRec
+	seq    int64
+	ring   []Message // the last ringCap messages, oldest first
+	subs   map[*Subscription]struct{}
+	root   storage.Bucket // opened lazily from persist
+	opener storage.Opener // opens the persist location; nil: storage.Open's default
+}
+
+// RecorderOption configures a Recorder.
+type RecorderOption func(*Recorder)
+
+// DefaultMaxUpdates is the default HistoryLimit (config.DefaultMaxUpdates).
+const DefaultMaxUpdates = 1000
+
+// HistoryLimit sets how many finished updates per pipeline are kept (in
+// memory and on disk). The default is DefaultMaxUpdates.
+func HistoryLimit(n int) RecorderOption { return func(r *Recorder) { r.limit = max(n, 1) } }
+
+// Retention drops finished updates that ended longer than d ago, in memory
+// and on disk; 0 (the default) keeps them until HistoryLimit.
+func Retention(d time.Duration) RecorderOption { return func(r *Recorder) { r.keepFor = max(d, 0) } }
+
+// EventBuffer sets how many messages (events, update and pipeline
+// changes) are kept for the event log and SSE catch-up. The default is
+// 5000.
+func EventBuffer(n int) RecorderOption { return func(r *Recorder) { r.ringCap = max(n, 10) } }
+
+// Persist writes finished updates under the checkpoint location (a
+// storage URL), in <url>/<pipeline>/updates/.
+func Persist(checkpointsURL string) RecorderOption {
+	return func(r *Recorder) { r.persist = checkpointsURL }
+}
+
+// WithMetrics makes the recorder update the metric families of m.
+func WithMetrics(m *Metrics) RecorderOption { return func(r *Recorder) { r.metrics = m } }
+
+// Opener makes the recorder open the Persist location with open (such as
+// an s3.Opener built from explicit settings) instead of storage.Open's
+// default.
+func Opener(open storage.Opener) RecorderOption { return func(r *Recorder) { r.opener = open } }
+
+// WithLogger sets the logger for persistence errors.
+func WithLogger(l *slog.Logger) RecorderOption { return func(r *Recorder) { r.log = l } }
+
+// NewRecorder returns an empty recorder.
+func NewRecorder(opts ...RecorderOption) *Recorder {
+	r := &Recorder{limit: DefaultMaxUpdates, ringCap: 5000, log: slog.Default(), now: time.Now,
+		pipes: map[string]*pipeRec{}, subs: map[*Subscription]struct{}{}, instance: newInstance()}
+	for _, o := range opts {
+		o(r)
+	}
+	return r
+}
+
+// pipeRec is the recorder's state of one pipeline.
+type pipeRec struct {
+	name    string
+	trigger string
+	info    *PipelineInfo
+	nextID  int64
+	cur     *updateRec
+	history []*Update // finished, oldest first
+	// tableRows totals the changes written per table since the recorder
+	// started.
+	tableRows map[string]int64
+}
+
+// updateRec is an open update.
+type updateRec struct {
+	u     Update
+	flows map[string]int // table -> index in u.Flows
+	// epochs are the first keepEpochs epochs of the update and the last
+	// keepEpochs; the ones between are folded into elided, so that an
+	// update that drains a long backlog costs the same per epoch.
+	epochs []*epochRec
+	elided elidedEpochs
+	mark   time.Time // end of the previous step, start of the next plan
+	nodes  map[int]*nodeTotals
+	drop   bool // a no-op update: not kept in the history
+}
+
+type epochRec struct {
+	epoch                       uint64
+	planned, started, committed time.Time
+	planStart                   time.Time
+	cause                       string
+	tables                      []string // tables that wrote changes
+	failed                      bool
+	stages                      []engine.StageEvent
+	tableUS                     map[string]int64 // commit time of each table
+	nodes                       []engine.NodeEvent
+}
+
+// keepEpochs is how many epochs an update keeps in detail at each end
+// (for its spans, stages and epoch list); keepEvents the same for events.
+const (
+	keepEpochs = 50
+	keepEvents = 500
+)
+
+// elidedEpochs sums up the epochs an update did not keep in detail.
+type elidedEpochs struct {
+	n          int
+	failed     bool
+	from, to   uint64
+	start, end time.Time
+	flowMS     map[string]int64 // each flow's time in them
+}
+
+// add folds e into the summary.
+func (x *elidedEpochs) add(e *epochRec, flows []Flow) {
+	if x.n == 0 {
+		x.from, x.start, x.flowMS = e.epoch, e.planStart, map[string]int64{}
+	}
+	x.n++
+	x.to, x.end = e.epoch, laterTime(x.end, e.committed)
+	x.failed = x.failed || e.failed
+	for _, f := range flows {
+		x.flowMS[f.Table] += e.flowMS(f.Table)
+	}
+}
+
+func laterTime(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+// addEpoch adds an epoch record, folding the oldest of the last ones into
+// the elided summary when there are more than 2*keepEpochs.
+func (ur *updateRec) addEpoch(e *epochRec) {
+	ur.epochs = append(ur.epochs, e)
+	if len(ur.epochs) <= 2*keepEpochs {
+		return
+	}
+	if old := ur.epochs[keepEpochs]; old.failed || !old.committed.IsZero() {
+		ur.elided.add(old, ur.u.Flows)
+		ur.epochs = slices.Delete(ur.epochs, keepEpochs, keepEpochs+1)
+	}
+}
+
+// keepFirstLast appends v to list, keeping the first and the last keep
+// values: it returns the list and whether a value was dropped.
+func keepFirstLast[T any](list []T, v T, keep int) ([]T, bool) {
+	list = append(list, v)
+	if len(list) <= 2*keep {
+		return list, false
+	}
+	return slices.Delete(list, keep, keep+1), true
+}
+
+// flowMS is the time of the table's flow in the epoch, as the timeline
+// counts it.
+func (e *epochRec) flowMS(table string) int64 {
+	if e.started.IsZero() || e.committed.IsZero() {
+		return 0
+	}
+	if len(e.stages) == 0 {
+		return e.committed.Sub(e.started).Milliseconds()
+	}
+	var ms int64
+	for _, st := range e.stages {
+		us := st.DurationUS
+		if w, ok := e.tableUS[table]; ok && st.Name == "write" && w > 0 && w < us {
+			us = w
+		}
+		ms += us / 1000
+	}
+	return ms
+}
+
+// nodeTotals adds up a dataflow node's NodeEvents over an update.
+type nodeTotals struct {
+	rowsIn, rowsOut, ns, stateBytes int64
+	origin                          string
+}
+
+// stageLayout places the epoch's stages back to back, ending when the
+// epoch committed; it returns each stage's start, or nil when the engine
+// reported no stages.
+func (e *epochRec) stageLayout() []time.Time {
+	if len(e.stages) == 0 || e.committed.IsZero() {
+		return nil
+	}
+	var total int64
+	for _, st := range e.stages {
+		total += st.DurationUS
+	}
+	at := e.committed.Add(-time.Duration(total) * time.Microsecond)
+	out := make([]time.Time, len(e.stages))
+	for i, st := range e.stages {
+		out[i] = at
+		at = at.Add(time.Duration(st.DurationUS) * time.Microsecond)
+	}
+	return out
+}
+
+// stage returns the index of the named stage, or -1.
+func (e *epochRec) stage(name string) int {
+	return slices.IndexFunc(e.stages, func(s engine.StageEvent) bool { return s.Name == name })
+}
+
+func (r *Recorder) pipe(name string) *pipeRec {
+	p, ok := r.pipes[name]
+	if !ok {
+		p = &pipeRec{name: name, nextID: 1, tableRows: map[string]int64{}}
+		r.pipes[name] = p
+	}
+	return p
+}
+
+// Register tells the recorder about a pipeline: its description (for flows,
+// operators and plans) and its trigger text. It may be called again with a
+// newer description.
+func (r *Recorder) Register(info *PipelineInfo, trigger string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p := r.pipe(info.Name)
+	p.info, p.trigger = info, trigger
+}
+
+// Info returns the registered description of a pipeline, or nil.
+func (r *Recorder) Info(pipeline string) *PipelineInfo {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if p, ok := r.pipes[pipeline]; ok {
+		return p.info
+	}
+	return nil
+}
+
+// Begin opens a queued update for a pipeline and returns its id. reason
+// says why it runs (Update.Reason). The next run_started event of the
+// pipeline starts it. If an update is already open, Begin returns its id
+// and changes nothing.
+func (r *Recorder) Begin(pipeline, cause, reason string, fullRefresh bool) int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p := r.pipe(pipeline)
+	if p.cur != nil {
+		return p.cur.u.ID
+	}
+	ur := r.open(p, cause)
+	ur.u.FullRefresh, ur.u.Reason = fullRefresh, reason
+	r.publishUpdate(ur)
+	return ur.u.ID
+}
+
+func (r *Recorder) open(p *pipeRec, cause string) *updateRec {
+	now := r.now().UTC()
+	ur := &updateRec{flows: map[string]int{}, nodes: map[int]*nodeTotals{}, mark: now,
+		u: Update{Pipeline: p.name, ID: p.nextID, Cause: cause, Trigger: p.trigger, State: UpdateQueued,
+			Queued: now, Recomputed: []string{}, SchemaChanges: []string{}}}
+	p.nextID++
+	if p.info != nil {
+		for _, t := range p.info.Tables {
+			ur.flow(t.Name, p.info)
+		}
+	}
+	ur.u.FlowsTotal = len(ur.u.Flows)
+	p.cur = ur
+	return ur
+}
+
+// flow returns the flow of a table, creating it.
+func (ur *updateRec) flow(table string, info *PipelineInfo) *Flow {
+	if i, ok := ur.flows[table]; ok {
+		return &ur.u.Flows[i]
+	}
+	f := Flow{Table: table, Kind: KindStreamingTable, Layer: "bronze", State: FlowQueued, Stages: []Stage{},
+		Expectations: []Expectation{}, SchemaChanges: []SchemaChange{}, Operators: []Operator{}}
+	if t := info.Table(table); t != nil {
+		f.Kind, f.Layer, f.Inputs = t.Kind, t.Layer, t.Inputs
+		f.Expectations = append(f.Expectations, t.Expectations...)
+		f.Operators = Operators(t.Explain)
+		f.Plan, f.SQL = PlanText(t.Explain), t.Definition
+	}
+	ur.flows[table] = len(ur.u.Flows)
+	ur.u.Flows = append(ur.u.Flows, f)
+	return &ur.u.Flows[len(ur.u.Flows)-1]
+}
+
+// Cancel ends a queued update that never started (the run was canceled
+// before the engine started it). A running update ends with the engine's
+// run_stopped event instead.
+func (r *Recorder) Cancel(pipeline string, state UpdateState, msg string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, ok := r.pipes[pipeline]
+	if !ok || p.cur == nil {
+		return
+	}
+	if state == "" {
+		state = UpdateCanceled
+	}
+	p.cur.u.Message = msg
+	if state == UpdateFailed {
+		p.cur.u.Error = msg
+	}
+	r.finish(p, state)
+}
+
+// Handle records one engine event. It is meant for engine.OnEvent.
+func (r *Recorder) Handle(ev engine.Event) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p := r.pipe(ev.Pipeline)
+	ur := p.cur
+	if ur == nil {
+		ur = r.open(p, CauseRun)
+	}
+	now := ev.Time.UTC()
+	if now.IsZero() {
+		now = r.now().UTC()
+	}
+	u := &ur.u
+	if u.State == UpdateQueued && ev.Type != engine.EventRunCompleted && ev.Type != engine.EventRunFailed && ev.Type != engine.EventRunStopped {
+		u.State = UpdateRunning
+		u.Started = &now
+		ur.mark = now
+	}
+	r.event(p, ur, ev)
+	m := r.metrics
+
+	switch ev.Type {
+	case engine.EventFullRefresh:
+		u.FullRefresh = true
+		ur.mark = now
+	case engine.EventTableDecision:
+		// The latest decision of a table wins: one made at start can
+		// change while an epoch runs (unchanged -> schema_grew).
+		f := ur.flow(ev.Table, p.info)
+		d := &Decision{Kind: string(ev.Decision), Reason: ev.Message}
+		if d.Kind == "new" && f.Decision != nil && f.Decision.Kind == DecisionFullRefresh {
+			d = f.Decision // the refresh recreates the table: it stays a full refresh
+		}
+		f.Decision = d
+		if m != nil {
+			m.TableDecisions.With(p.name, ev.Table, d.Kind).Inc()
+		}
+	case engine.EventWaiting:
+		if ev.Message != "input is ready: compiled" {
+			u.Message = ev.Message
+		}
+	case engine.EventSchemaChanged:
+		sc := SchemaChange{Epoch: ev.Epoch, Changes: ev.Changes, Schema: ev.Schema, Initial: ev.Message == "initial schema"}
+		if ev.Table != "" {
+			f := ur.flow(ev.Table, p.info)
+			f.SchemaChanges = append(f.SchemaChanges, sc)
+			if !sc.Initial && len(sc.Changes) > 0 {
+				u.SchemaChanges = appendNew(u.SchemaChanges, ev.Table)
+				if m != nil {
+					m.SchemaChanges.With(p.name, ev.Table).Inc()
+				}
+			}
+		}
+	case engine.EventEpochPlanned:
+		er := &epochRec{epoch: ev.Epoch, planned: now, planStart: ur.mark, cause: ev.Cause}
+		ur.addEpoch(er)
+		ur.mark = now
+		if ev.Cause == engine.CauseRecompute && ev.Message != "" {
+			u.Message = ev.Message
+		}
+	case engine.EventEpochStarted:
+		er := ur.epochRec(ev.Epoch, now)
+		if er.started.IsZero() || ev.Attempt > 1 {
+			er.started = now
+		}
+		for i := range u.Flows {
+			if u.Flows[i].State != FlowFailed {
+				u.Flows[i].State, u.Flows[i].Stage = FlowRunning, "run"
+			}
+		}
+		u.FlowsDone = 0
+	case engine.EventEpochRetry:
+		u.Retries++
+		if m != nil {
+			m.EpochRetries.With(p.name).Inc()
+		}
+	case engine.EventEpochCommitted:
+		r.committed(p, ur, ev, now)
+	case engine.EventEpochFailed:
+		er := ur.epochRec(ev.Epoch, now)
+		er.failed, er.committed = true, now
+		u.Error = ev.Error
+		for i := range u.Flows {
+			if u.Flows[i].State == FlowRunning {
+				u.Flows[i].State, u.Flows[i].Stage, u.Flows[i].Error = FlowFailed, "", ev.Error
+			}
+		}
+	case engine.EventRunCompleted:
+		if ev.Message != "" {
+			u.Message = ev.Message
+			r.finish(p, UpdateWaiting)
+		} else {
+			r.finish(p, UpdateCompleted)
+		}
+		return
+	case engine.EventRunStopped:
+		r.finish(p, UpdateCanceled)
+		return
+	case engine.EventRunFailed:
+		u.Error = ev.Error
+		r.finish(p, UpdateFailed)
+		return
+	}
+	r.publishUpdate(ur)
+}
+
+func (ur *updateRec) epochRec(epoch uint64, now time.Time) *epochRec {
+	for _, e := range ur.epochs {
+		if e.epoch == epoch {
+			return e
+		}
+	}
+	e := &epochRec{epoch: epoch, planned: now, planStart: now}
+	ur.addEpoch(e)
+	return e
+}
+
+// committed records an epoch_committed event.
+func (r *Recorder) committed(p *pipeRec, ur *updateRec, ev engine.Event, now time.Time) {
+	u, m := &ur.u, r.metrics
+	er := ur.epochRec(ev.Epoch, now)
+	er.committed = now
+	if er.started.IsZero() {
+		er.started = now.Add(-time.Duration(ev.DurationMS) * time.Millisecond)
+	}
+	ur.mark = now
+	if u.FirstEpoch == 0 {
+		u.FirstEpoch = ev.Epoch
+	}
+	u.LastEpoch = ev.Epoch
+	var dropped bool
+	if u.Epochs, dropped = keepFirstLast(u.Epochs, ev.Epoch, keepEpochs); dropped {
+		u.EpochsElided++
+	}
+	if m != nil {
+		m.Epochs.With(p.name).Inc()
+	}
+	er.stages, er.nodes, er.tableUS = ev.Stages, ev.Nodes, map[string]int64{}
+	for _, st := range ev.Stages {
+		if m != nil {
+			m.StageDuration.With(p.name, st.Name).Observe(float64(st.DurationUS) / 1e6)
+		}
+	}
+	for _, n := range ev.Nodes {
+		t := ur.nodes[n.ID]
+		if t == nil {
+			t = &nodeTotals{}
+			ur.nodes[n.ID] = t
+		}
+		t.rowsIn += int64(n.RowsIn)
+		t.rowsOut += int64(n.Rows)
+		t.ns += nodeNS(n)
+		t.stateBytes = n.StateBytes
+		t.origin = string(n.Origin)
+		if strings.HasPrefix(n.Label, "source ") {
+			u.RowsRead += int64(n.Rows)
+		}
+	}
+	for _, te := range ev.Tables {
+		f := ur.flow(te.Name, p.info)
+		f.Rows += int64(te.Rows)
+		f.RowsAdded += te.Added
+		f.RowsRemoved += te.Removed
+		f.Bytes += te.BytesWritten
+		u.BytesWritten += te.BytesWritten
+		er.tableUS[te.Name] = te.DurationMS * 1000
+		if m != nil && te.BytesWritten > 0 {
+			m.BytesWritten.With(p.name, te.Name).Add(float64(te.BytesWritten))
+		}
+		if te.Committed && te.Version > 0 {
+			f.Versions = append(f.Versions, te.Version)
+		}
+		if te.Recomputed {
+			f.Recomputed = true
+			f.RowsComputed += int64(te.RowsComputed)
+			u.Recomputed = appendNew(u.Recomputed, te.Name)
+		}
+		for _, x := range te.Expectations {
+			j := slices.IndexFunc(f.Expectations, func(e Expectation) bool { return e.Name == x.Name })
+			if j < 0 {
+				f.Expectations = append(f.Expectations, Expectation{Name: x.Name, Policy: x.Policy, Rule: p.info.Table(te.Name).rule(x.Name)})
+				j = len(f.Expectations) - 1
+			}
+			f.Expectations[j].Passed += x.Passed
+			f.Expectations[j].Failed += x.Failed
+			u.Expectations.Passed += x.Passed
+			u.Expectations.Failed += x.Failed
+			if m != nil {
+				m.ExpectationPassed.With(p.name, te.Name, x.Name).Add(float64(x.Passed))
+				m.ExpectationFailed.With(p.name, te.Name, x.Name).Add(float64(x.Failed))
+			}
+		}
+		u.Rows += int64(te.Rows)
+		u.RowsAdded += te.Added
+		u.RowsRemoved += te.Removed
+		p.tableRows[te.Name] += int64(te.Rows)
+		if te.Rows > 0 {
+			er.tables = append(er.tables, te.Name)
+		}
+		if m != nil {
+			m.RowsWritten.With(p.name, te.Name, "added").Add(float64(te.Added))
+			m.RowsWritten.With(p.name, te.Name, "removed").Add(float64(te.Removed))
+		}
+	}
+	// Operators and per-flow timings.
+	for i := range u.Flows {
+		f := &u.Flows[i]
+		if f.State != FlowFailed {
+			f.State, f.Stage = FlowCompleted, ""
+		}
+		var read int64
+		for j := range f.Operators {
+			op := &f.Operators[j]
+			if op.Node == nil {
+				continue
+			}
+			if t := ur.nodes[*op.Node]; t != nil {
+				op.RowsIn, op.RowsOut, op.StateBytes = t.rowsIn, t.rowsOut, t.stateBytes
+				op.TimeNS, op.TimeUS, op.TimeMS, op.Origin = t.ns, t.ns/1000, t.ns/1_000_000, t.origin
+				if op.Kind == "scan" {
+					read += op.RowsOut
+				}
+			}
+		}
+		if m != nil && read > f.RowsRead {
+			m.RowsRead.With(p.name, f.Table).Add(float64(read - f.RowsRead))
+		}
+		f.RowsRead = read
+	}
+	u.FlowsDone = len(u.Flows)
+}
+
+// finish ends the open update of p.
+func (r *Recorder) finish(p *pipeRec, state UpdateState) {
+	ur := p.cur
+	p.cur = nil
+	u := &ur.u
+	now := r.now().UTC()
+	u.State = state
+	u.Ended = &now
+	start := u.Queued
+	if u.Started != nil {
+		start = *u.Started
+	}
+	u.DurationMS = now.Sub(start).Milliseconds()
+	u.ElapsedMS = 0
+	for i := range u.Flows {
+		f := &u.Flows[i]
+		f.Stage = ""
+		switch {
+		case f.State == FlowRunning && state == UpdateFailed:
+			f.State = FlowFailed
+		case f.State == FlowRunning || f.State == FlowQueued:
+			f.State = FlowSkipped
+		}
+	}
+	u.FlowsDone = 0
+	for _, f := range u.Flows {
+		if f.State == FlowCompleted || f.State == FlowFailed {
+			u.FlowsDone++
+		}
+	}
+	u.Progress = 1
+	ur.decide()
+	ur.timeline()
+	u.Spans = ur.spans()
+
+	// A run that did nothing (a poll with no new data) is not an update
+	// worth keeping, unless someone asked for it, the service started, or
+	// it ended badly. Its id is not given out again: its events carry it.
+	noop := state == UpdateCompleted && len(u.Epochs) == 0 && !u.FullRefresh &&
+		u.Cause != CauseManual && u.Cause != CauseFullRefresh && u.Cause != CauseOnce && u.Cause != CauseStartup &&
+		len(u.SchemaChanges) == 0
+	if state == UpdateWaiting && len(p.history) > 0 {
+		last := p.history[len(p.history)-1]
+		noop = last.State == UpdateWaiting && last.Message == u.Message && u.Cause != CauseManual
+	}
+	if noop {
+		sum := u.Summary()
+		r.publish("update", func(int64) any { return sum })
+		return
+	}
+	done := *u
+	p.history = append(p.history, &done)
+	// Drop what is over the limit, then what is past the retention (the
+	// update just finished always stays).
+	cut := max(len(p.history)-r.limit, 0)
+	for cut < len(p.history)-1 && r.expired(p.history[cut], now) {
+		cut++
+	}
+	var expired []int64
+	for _, old := range p.history[:cut] {
+		expired = append(expired, old.ID)
+	}
+	p.history = slices.Delete(p.history, 0, cut)
+	if m := r.metrics; m != nil {
+		m.Updates.With(p.name, u.Cause, string(state)).Inc()
+		m.UpdateDuration.With(p.name, u.Cause).Observe(float64(u.DurationMS) / 1000)
+	}
+	r.publishUpdate(ur)
+	if r.persist != "" {
+		r.save(&done, expired)
+	}
+}
+
+// expired reports whether u is older than the retention.
+func (r *Recorder) expired(u *Update, now time.Time) bool {
+	return r.keepFor > 0 && u.Ended != nil && now.Sub(*u.Ended) > r.keepFor
+}
+
+// decide marks the tables a full refresh rebuilt as recomputed (the
+// engine decides every table of every update; a full refresh is not a
+// recompute by difference, but the table was computed again from the
+// start).
+func (ur *updateRec) decide() {
+	u := &ur.u
+	for i := range u.Flows {
+		f := &u.Flows[i]
+		if f.Decision != nil && f.Decision.Kind == DecisionFullRefresh {
+			f.Recomputed = true
+			u.Recomputed = appendNew(u.Recomputed, f.Table)
+		}
+	}
+}
+
+// timeline sets each flow's start, duration and stages from the epochs.
+func (ur *updateRec) timeline() {
+	u := &ur.u
+	if u.Started == nil {
+		return
+	}
+	t0 := *u.Started
+	ms := func(t time.Time) int64 { return max(t.Sub(t0).Milliseconds(), 0) }
+	for i := range u.Flows {
+		f := &u.Flows[i]
+		f.Stages = []Stage{}
+		var first time.Time
+		dur := ur.elided.flowMS[f.Table] // the epochs not kept: no stages
+		for _, e := range ur.epochs {
+			if e.started.IsZero() || e.committed.IsZero() {
+				continue
+			}
+			if starts := e.stageLayout(); starts != nil {
+				// The engine's stages; the write stage is the table's
+				// own commit when it wrote.
+				for i, st := range e.stages {
+					us := st.DurationUS
+					if w, ok := e.tableUS[f.Table]; ok && st.Name == "write" && w > 0 && w < us {
+						us = w
+					}
+					if first.IsZero() {
+						first = starts[i]
+					}
+					f.Stages = append(f.Stages, Stage{Name: st.Name, StartMS: ms(starts[i]), DurationMS: us / 1000, DurationUS: us})
+					dur += us / 1000
+				}
+				continue
+			}
+			if first.IsZero() {
+				first = e.started
+				f.Stages = append(f.Stages, Stage{Name: "plan", StartMS: ms(e.planStart), DurationMS: e.planned.Sub(e.planStart).Milliseconds()})
+			}
+			dur += e.committed.Sub(e.started).Milliseconds()
+			f.Stages = append(f.Stages, Stage{Name: "run", StartMS: ms(e.started), DurationMS: e.committed.Sub(e.started).Milliseconds()})
+		}
+		if !first.IsZero() {
+			f.StartMS = ms(first)
+			f.DurationMS = dur
+		}
+		if f.State == FlowCompleted || f.State == FlowFailed {
+			f.Progress = 1
+		}
+	}
+}
+
+// spans builds the timeline tree of the update.
+func (ur *updateRec) spans() []Span {
+	u := &ur.u
+	if u.Started == nil {
+		return nil
+	}
+	t0 := *u.Started
+	ms := func(t time.Time) int64 { return max(t.Sub(t0).Milliseconds(), 0) }
+	end := t0.Add(time.Duration(u.DurationMS) * time.Millisecond)
+	if u.Ended != nil {
+		end = *u.Ended
+	}
+	spans := []Span{{ID: 0, Parent: -1, Kind: "update", Name: fmt.Sprintf("update %d", u.ID), DurationMS: end.Sub(t0).Milliseconds(), State: string(u.State)}}
+	add := func(s Span) int {
+		s.ID = len(spans)
+		spans = append(spans, s)
+		return s.ID
+	}
+	for i, e := range ur.epochs {
+		if i == keepEpochs && ur.elided.n > 0 {
+			x := ur.elided
+			state := "completed"
+			if x.failed {
+				state = "failed"
+			}
+			add(Span{Parent: 0, Kind: "epoch", Name: fmt.Sprintf("%d epochs not shown (%d to %d)", x.n, x.from, x.to),
+				StartMS: ms(x.start), DurationMS: x.end.Sub(x.start).Milliseconds(), State: state,
+				Attrs: map[string]string{"elided": fmt.Sprint(x.n), "from_epoch": fmt.Sprint(x.from), "to_epoch": fmt.Sprint(x.to)}})
+		}
+		stop := e.committed
+		if stop.IsZero() {
+			stop = end
+		}
+		state := "completed"
+		switch {
+		case e.failed:
+			state = "failed"
+		case e.committed.IsZero():
+			state = string(u.State)
+		}
+		name := fmt.Sprintf("epoch %d", e.epoch)
+		if e.cause != "" {
+			name += " (" + e.cause + ")"
+		}
+		ep := add(Span{Parent: 0, Kind: "epoch", Name: name, Epoch: e.epoch, StartMS: ms(e.planStart), DurationMS: stop.Sub(e.planStart).Milliseconds(), State: state})
+		if starts := e.stageLayout(); starts != nil {
+			ur.stageSpans(e, starts, ep, state, ms, add)
+			continue
+		}
+		add(Span{Parent: ep, Kind: "stage", Name: "plan", Epoch: e.epoch, StartMS: ms(e.planStart), DurationMS: e.planned.Sub(e.planStart).Milliseconds()})
+		if e.started.IsZero() {
+			continue
+		}
+		run := add(Span{Parent: ep, Kind: "stage", Name: "run", Epoch: e.epoch, StartMS: ms(e.started), DurationMS: stop.Sub(e.started).Milliseconds(), State: state})
+		for _, f := range u.Flows {
+			wrote := slices.Contains(e.tables, f.Table)
+			add(Span{Parent: run, Kind: "flow", Name: f.Table, Table: f.Table, Epoch: e.epoch, StartMS: ms(e.started),
+				DurationMS: stop.Sub(e.started).Milliseconds(), State: state, Attrs: map[string]string{"wrote": fmt.Sprint(wrote)}})
+		}
+	}
+	return spans
+}
+
+// stageSpans adds the spans of an epoch the engine reported stages for:
+// one span per stage, and one per flow (from the read stage to the end of
+// the table's commit) with a span per operator under it.
+func (ur *updateRec) stageSpans(e *epochRec, starts []time.Time, ep int, state string, ms func(time.Time) int64, add func(Span) int) {
+	end := func(i int) time.Time {
+		return starts[i].Add(time.Duration(e.stages[i].DurationUS) * time.Microsecond)
+	}
+	for i, st := range e.stages {
+		add(Span{Parent: ep, Kind: "stage", Name: st.Name, Epoch: e.epoch, StartMS: ms(starts[i]),
+			DurationMS: st.DurationUS / 1000, DurationUS: st.DurationUS})
+	}
+	at := func(name string, fallback time.Time) time.Time {
+		if i := e.stage(name); i >= 0 {
+			return starts[i]
+		}
+		return fallback
+	}
+	read := at("read", starts[0])
+	compute := at("compute", read)
+	nodes := map[int]engine.NodeEvent{}
+	for _, n := range e.nodes {
+		nodes[n.ID] = n
+	}
+	for _, f := range ur.u.Flows {
+		stop := at("write", compute)
+		if i := e.stage("write"); i >= 0 {
+			if w, ok := e.tableUS[f.Table]; ok && w > 0 {
+				stop = starts[i].Add(time.Duration(w) * time.Microsecond)
+			} else if i > 0 {
+				stop = end(i - 1)
+			}
+		}
+		us := stop.Sub(read).Microseconds()
+		wrote := slices.Contains(e.tables, f.Table)
+		fs := add(Span{Parent: ep, Kind: "flow", Name: f.Table, Table: f.Table, Epoch: e.epoch, StartMS: ms(read),
+			DurationMS: us / 1000, DurationUS: us, State: state, Attrs: map[string]string{"wrote": fmt.Sprint(wrote)}})
+		for _, op := range f.Operators {
+			if op.Node == nil {
+				continue
+			}
+			n, ok := nodes[*op.Node]
+			if !ok {
+				continue
+			}
+			start := compute
+			if op.Kind == "scan" {
+				start = read
+			}
+			node := *op.Node
+			nns := nodeNS(n)
+			attrs := map[string]string{"rows_in": fmt.Sprint(n.RowsIn), "rows_out": fmt.Sprint(n.Rows)}
+			if n.StateBytes > 0 {
+				attrs["state_bytes"] = fmt.Sprint(n.StateBytes)
+			}
+			if n.Origin != "" {
+				attrs["origin"] = string(n.Origin)
+			}
+			add(Span{Parent: fs, Kind: "operator", Name: op.Label, Table: f.Table, Node: &node, Epoch: e.epoch,
+				StartMS: ms(start), DurationMS: nns / 1_000_000, DurationUS: nns / 1000, DurationNS: nns, Attrs: attrs})
+		}
+	}
+}
+
+// nodeNS is a node's time in nanoseconds, from the most precise field the
+// engine filled in.
+func nodeNS(n engine.NodeEvent) int64 {
+	switch {
+	case n.DurationNS > 0:
+		return n.DurationNS
+	case n.DurationUS > 0:
+		return n.DurationUS * 1000
+	}
+	return n.DurationMS * 1_000_000
+}
+
+// event converts and publishes an engine event and keeps it with the update.
+func (r *Recorder) event(p *pipeRec, ur *updateRec, ev engine.Event) {
+	oe := Event{Time: ev.Time.UTC(), Pipeline: ev.Pipeline, UpdateID: ur.u.ID, Type: string(ev.Type), Level: levelOf(ev.Type),
+		Epoch: ev.Epoch, Attempt: ev.Attempt, DurationMS: ev.DurationMS, Table: ev.Table, Source: ev.Source,
+		Decision: string(ev.Decision), Cause: ev.Cause, Changes: ev.Changes, Message: ev.Message, Error: ev.Error}
+	for _, t := range ev.Tables {
+		oe.Rows += int64(t.Rows)
+	}
+	r.publish("event", func(seq int64) any { oe.Seq = seq; return oe })
+	var dropped bool
+	if ur.u.Events, dropped = keepFirstLast(ur.u.Events, oe, keepEvents); dropped {
+		ur.u.EventsElided++
+	}
+}
+
+// ServiceEvent records an event of the service itself (update_queued,
+// paused, resumed, update_canceled ...).
+func (r *Recorder) ServiceEvent(pipeline, typ, level, msg string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	oe := Event{Time: r.now().UTC(), Pipeline: pipeline, Type: typ, Level: level, Message: msg}
+	if p, ok := r.pipes[pipeline]; ok && p.cur != nil {
+		oe.UpdateID = p.cur.u.ID
+	}
+	r.publish("event", func(seq int64) any { oe.Seq = seq; return oe })
+}
+
+func levelOf(t engine.EventType) string {
+	switch t {
+	case engine.EventEpochFailed, engine.EventRunFailed:
+		return "error"
+	case engine.EventEpochRetry:
+		return "warn"
+	case engine.EventEpochSkipped, engine.EventEpochStarted, engine.EventEpochPlanned:
+		return "debug"
+	}
+	return "info"
+}
+
+// view returns a copy of an open update with the running values set.
+func (r *Recorder) view(ur *updateRec) Update {
+	u := ur.u
+	u.Flows = slices.Clone(u.Flows)
+	for i := range u.Flows {
+		f := &u.Flows[i]
+		// The slices the recorder changes in place.
+		f.Operators = slices.Clone(f.Operators)
+		f.Expectations = slices.Clone(f.Expectations)
+		f.SchemaChanges = slices.Clone(f.SchemaChanges)
+		f.Versions = slices.Clone(f.Versions)
+	}
+	u.Events = slices.Clone(u.Events)
+	if !u.State.Done() {
+		start := u.Queued
+		if u.Started != nil {
+			start = *u.Started
+		}
+		u.ElapsedMS = r.now().Sub(start).Milliseconds()
+		u.DurationMS = u.ElapsedMS
+		if u.FlowsTotal > 0 {
+			u.Progress = float64(u.FlowsDone) / float64(u.FlowsTotal)
+		}
+		ur2 := *ur
+		ur2.u = u
+		ur2.timeline()
+		u.Spans = ur2.spans()
+		u.Flows = ur2.u.Flows
+		if u.State == UpdateRunning {
+			for i := range u.Flows {
+				if u.Flows[i].State == FlowRunning && u.Flows[i].Stage == "" {
+					u.Flows[i].Stage = "run"
+				}
+			}
+		}
+	}
+	return u
+}
+
+func (r *Recorder) publishUpdate(ur *updateRec) {
+	sum := r.summary(ur)
+	r.publish("update", func(int64) any { return sum })
+}
+
+// summary returns the summary of an update (open or finished) with the
+// running values set, without building its flows' timeline or spans.
+func (r *Recorder) summary(ur *updateRec) Update {
+	u := ur.u.Summary()
+	u.Epochs = slices.Clone(u.Epochs)
+	u.Recomputed = slices.Clone(u.Recomputed)
+	u.SchemaChanges = slices.Clone(u.SchemaChanges)
+	if !u.State.Done() {
+		start := u.Queued
+		if u.Started != nil {
+			start = *u.Started
+		}
+		u.ElapsedMS = r.now().Sub(start).Milliseconds()
+		u.DurationMS = u.ElapsedMS
+		if u.FlowsTotal > 0 {
+			u.Progress = float64(u.FlowsDone) / float64(u.FlowsTotal)
+		}
+	}
+	return u
+}
+
+// CurrentSummary returns the summary of the open update of a pipeline:
+// Current without flows, spans and events, and much cheaper.
+func (r *Recorder) CurrentSummary(pipeline string) (Update, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, ok := r.pipes[pipeline]
+	if !ok || p.cur == nil {
+		return Update{}, false
+	}
+	return r.summary(p.cur), true
+}
+
+// Current returns the open (queued or running) update of a pipeline.
+func (r *Recorder) Current(pipeline string) (Update, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, ok := r.pipes[pipeline]
+	if !ok || p.cur == nil {
+		return Update{}, false
+	}
+	return r.view(p.cur), true
+}
+
+// Last returns the last finished update of a pipeline.
+func (r *Recorder) Last(pipeline string) (Update, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, ok := r.pipes[pipeline]
+	if !ok || len(p.history) == 0 {
+		return Update{}, false
+	}
+	return *p.history[len(p.history)-1], true
+}
+
+// Update returns one update, open or finished, with its detail.
+func (r *Recorder) Update(pipeline string, id int64) (Update, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, ok := r.pipes[pipeline]
+	if !ok {
+		return Update{}, false
+	}
+	if p.cur != nil && p.cur.u.ID == id {
+		return r.view(p.cur), true
+	}
+	for _, u := range p.history {
+		if u.ID == id {
+			return *u, true
+		}
+	}
+	return Update{}, false
+}
+
+// Updates returns update summaries, newest first: the open one, then the
+// finished ones, those with an id below before (0: no bound), at most
+// limit.
+func (r *Recorder) Updates(pipeline string, before int64, limit int) []Update {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := []Update{}
+	p, ok := r.pipes[pipeline]
+	if !ok {
+		return out
+	}
+	if p.cur != nil && (before == 0 || p.cur.u.ID < before) {
+		out = append(out, r.summary(p.cur))
+	}
+	for i := len(p.history) - 1; i >= 0 && len(out) < limit; i-- {
+		if u := p.history[i]; before == 0 || u.ID < before {
+			out = append(out, u.Summary())
+		}
+	}
+	return out
+}
+
+// History returns the finished updates of a pipeline, oldest first, with
+// detail. Callers must not modify them.
+func (r *Recorder) History(pipeline string) []*Update {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if p, ok := r.pipes[pipeline]; ok {
+		return slices.Clone(p.history)
+	}
+	return nil
+}
+
+// TableRows returns the changes written per table since the recorder
+// started.
+func (r *Recorder) TableRows(pipeline string) map[string]int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := map[string]int64{}
+	if p, ok := r.pipes[pipeline]; ok {
+		for k, v := range p.tableRows {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// Recent returns the last finished updates of all pipelines, newest first.
+func (r *Recorder) Recent(limit int) []Update {
+	r.mu.Lock()
+	var all []Update
+	for _, p := range r.pipes {
+		for _, u := range p.history {
+			all = append(all, u.Summary())
+		}
+	}
+	r.mu.Unlock()
+	slices.SortFunc(all, func(a, b Update) int { return b.Ended.Compare(*a.Ended) })
+	if len(all) > limit {
+		all = all[:limit]
+	}
+	return all
+}
+
+// ---- persistence ----
+
+func (r *Recorder) bucket(ctx context.Context, pipeline string) (storage.Bucket, error) {
+	if r.root == nil {
+		if r.opener != nil {
+			ctx = storage.WithOpener(ctx, r.opener)
+		}
+		root, err := storage.Open(ctx, r.persist)
+		if err != nil {
+			return nil, err
+		}
+		r.root = root
+	}
+	return storage.Sub(r.root, pipeline+"/updates")
+}
+
+// save writes a finished update and deletes the expired ones (called with
+// r.mu held).
+func (r *Recorder) save(u *Update, expired []int64) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	b, err := r.bucket(ctx, u.Pipeline)
+	if err == nil {
+		err = b.Put(ctx, fmt.Sprintf("%020d.json", u.ID), bytes.NewReader(mustJSON(u)))
+	}
+	for _, id := range expired {
+		if err == nil {
+			err = b.Delete(ctx, fmt.Sprintf("%020d.json", id))
+		}
+	}
+	if err != nil {
+		r.log.Warn("observe: save update", "pipeline", u.Pipeline, "update_id", u.ID, "error", err)
+	}
+}
+
+// Load reads the persisted history of the named pipelines (with Persist).
+// Update ids continue after the largest one found.
+func (r *Recorder) Load(ctx context.Context, pipelines ...string) error {
+	if r.persist == "" {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, name := range pipelines {
+		b, err := r.bucket(ctx, name)
+		if err != nil {
+			return fmt.Errorf("observe: load history of %s: %w", name, err)
+		}
+		var keys []string
+		for info, err := range b.List(ctx, "") {
+			if err != nil {
+				return fmt.Errorf("observe: load history of %s: %w", name, err)
+			}
+			if strings.HasSuffix(info.Key, ".json") {
+				keys = append(keys, info.Key)
+			}
+		}
+		if len(keys) > r.limit {
+			keys = keys[len(keys)-r.limit:]
+		}
+		p := r.pipe(name)
+		var loaded []*Update
+		for _, k := range keys {
+			data, err := readAll(ctx, b, k)
+			if err != nil {
+				return fmt.Errorf("observe: load history of %s: %w", name, err)
+			}
+			var u Update
+			if err := json.Unmarshal(data, &u); err != nil {
+				r.log.Warn("observe: skip unreadable update", "pipeline", name, "key", k, "error", err)
+				continue
+			}
+			p.nextID = max(p.nextID, u.ID+1)
+			if r.expired(&u, r.now()) {
+				if err := b.Delete(ctx, k); err != nil {
+					r.log.Warn("observe: delete expired update", "pipeline", name, "key", k, "error", err)
+				}
+				continue
+			}
+			loaded = append(loaded, &u)
+		}
+		p.history = append(loaded, p.history...)
+	}
+	return nil
+}
+
+func mustJSON(v any) []byte {
+	data, err := json.Marshal(v)
+	if err != nil {
+		data, _ = json.Marshal(map[string]string{"error": err.Error()})
+	}
+	return data
+}

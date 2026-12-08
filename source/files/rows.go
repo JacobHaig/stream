@@ -122,6 +122,27 @@ func (s *RowsSource) Name() string { return s.name }
 // AppendOnly reports true: file rows are only added.
 func (s *RowsSource) AppendOnly() bool { return true }
 
+// Kind returns "files", the kind of this source.
+func (s *RowsSource) Kind() string { return "files" }
+
+// Path returns the URL the source reads, with the Glob pattern, if any,
+// joined to its path.
+func (s *RowsSource) Path() string { return SourcePath(s.url, s.cfg.glob) }
+
+// Backlog returns how many matching files, and how many bytes, are not yet
+// read past the offset from. It lists the folder once and reads no file.
+func (s *RowsSource) Backlog(ctx context.Context, from []byte) (files int, bytes int64, err error) {
+	o, err := decodeRowsOffset(from)
+	if err != nil {
+		return 0, 0, s.errorf("%w", err)
+	}
+	b, err := s.bucket(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	return backlog(ctx, b, s.cfg, o.Files, s.errorf)
+}
+
 func (s *RowsSource) errorf(format string, args ...any) error {
 	return fmt.Errorf("files source %s (%s): "+format, append([]any{s.name, s.url}, args...)...)
 }
@@ -130,7 +151,7 @@ func (s *RowsSource) bucket(ctx context.Context) (storage.Bucket, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.b == nil {
-		b, err := storage.Open(ctx, s.url)
+		b, err := s.cfg.openBucket(ctx, s.url)
 		if err != nil {
 			return nil, s.errorf("%w", err)
 		}

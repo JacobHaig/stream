@@ -127,6 +127,13 @@ func lenOf(v any) int {
 // It is nil when the node produced an empty batch.
 func (r *Result) Output(id NodeID) any { return r.outputs[id] }
 
+// Given reports whether the output of node id was given to ExecGiven
+// (the node did not run), and the given value (nil for an empty batch).
+func (r *Result) Given(id NodeID) (out any, ok bool) {
+	out, ok = r.given[id]
+	return out, ok
+}
+
 // Rows returns the number of changes in the output of node id: 0 for a node
 // whose output was given (ExecGiven).
 func (r *Result) Rows(id NodeID) int {

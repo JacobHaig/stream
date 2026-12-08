@@ -6,7 +6,11 @@
 // # Layout
 //
 // A table lives at a location: any URL that storage.Open accepts (a local
-// path, file://, mem:// or s3://). Under it:
+// path, file://, mem:// or s3://). Every function that takes a context opens
+// the location with storage.Open, so an opener carried by the context (see
+// storage.WithOpener, for example one from s3.Opener with explicit
+// credentials) applies to writers, commits and reads alike; sources also
+// take one explicitly with WithOpener. Under it:
 //
 //	_log/00000000000000000001.json   commit of version 1 (20-digit, zero-padded)
 //	_log/00000000000000000002.json   commit of version 2

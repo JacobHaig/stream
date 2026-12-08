@@ -1,0 +1,160 @@
+// #/metrics — resource use, state size, table growth, sources, updates.
+
+import { h, fill, fmtNum, fmtBytes, fmtDur, toMs, now, clear, esc, stateClass, plural, countUnit } from '../util.js';
+import * as api from '../api.js';
+import { lineChart, barChart, color } from '../charts.js';
+import { kpi, card, segmented, table } from '../components.js';
+import { liveReloader } from './live.js';
+
+const RANGES = [['15m', 15 * 60e3], ['1h', 3600e3], ['6h', 6 * 3600e3], ['24h', 24 * 3600e3]];
+
+export async function mount(ctx) {
+  ctx.setCrumbs([{ label: 'Metrics' }]);
+  const el = h('div');
+  let range = ctx.query.get('range') || '1h';
+  let data = null, ups = [];
+  const livePts = []; // runtime points that arrived over SSE since the last load
+
+  async function load() {
+    const span = RANGES.find((r) => r[0] === range)[1];
+    const [m, ps] = await Promise.all([api.metrics(now() - span), api.pipelines()]);
+    const lists = await Promise.all(ps.pipelines.map((p) => api.updates(p.name, { limit: 50 }).then((x) => x.updates.map((u) => ({ ...u, pipeline: p.name }))).catch(() => [])));
+    // the metric points carry no version count; the table stats do
+    const stats = await Promise.all((m.tables || []).map((t) => (t.points.at(-1)?.version != null ? null : api.tableStats(t.pipeline, t.table).catch(() => null))));
+    (m.tables || []).forEach((t, i) => { t.versions = t.points.at(-1)?.version ?? stats[i]?.versions ?? null; });
+    data = m; ups = lists.flat();
+    livePts.length = 0;
+    paint();
+  }
+
+  function paint() {
+    const span = RANGES.find((r) => r[0] === range)[1];
+    const t1 = now(), t0 = t1 - span;
+    const inRange = (t) => t >= t0 - 1;
+    const rt = [...(data.runtime || []), ...livePts].map((p) => ({ ...p, t: toMs(p.t) })).filter((p) => inRange(p.t)).sort((a, b) => a.t - b.t);
+    const last = rt.at(-1) || {};
+    const ser = (key, name, c, o = {}) => ({ name, color: c, points: rt.map((p) => [p.t, o.f ? o.f(p[key]) : p[key]]), ...o });
+    // with less data than the range (a server that just started), fit the
+    // axis to the data so it is not squeezed against the right edge
+    const firstT = Math.min(...[rt[0]?.t, ...(data.tables || []).map((t) => toMs(t.points[0]?.t)), ...(data.sources || []).map((x) => toMs(x.points[0]?.t)), ...ups.filter((u) => u.started && inRange(u.started)).map((u) => u.started)].filter((v) => v > 0));
+    const xDomain = [Number.isFinite(firstT) && firstT > t0 ? Math.max(t0, Math.min(firstT, t1 - 60e3)) : t0, t1];
+
+    const head = h('div', { class: 'page-head' },
+      h('div', null, h('h1', null, 'Metrics'), h('div', { class: 'sub' }, h('span', null, 'Process, pipelines, tables and sources. Prometheus text is at '), h('a', { href: '/metrics', target: '_blank' }, '/metrics'))),
+      h('div', { class: 'actions' }, segmented(RANGES.map(([k]) => [k, k]), range, (r) => { range = r; const q = new URLSearchParams(ctx.query); q.set('range', r); ctx.setQuery(q); load(); })));
+
+    const kpis = h('div', { class: 'kpis' },
+      kpi('CPU', last.cpu_pct != null ? last.cpu_pct.toFixed(1) : '—', { unit: '%', d: 'process, all cores' }),
+      kpi('Heap', fmtBytes(last.heap_bytes), { d: 'live Go heap' }),
+      kpi('RSS', fmtBytes(last.rss_bytes), { d: 'resident memory' }),
+      kpi('Goroutines', fmtNum(last.goroutines)),
+      kpi('GC pause', last.gc_pause_ns != null ? fmtDur(last.gc_pause_ns / 1e6, { precise: true }) : '—', { d: 'latest cycle' }),
+      kpi('Throughput', fmtNum(last.rows_per_sec), { unit: 'rows/s', d: 'all pipelines' }));
+
+    const chart = (title, c, hint) => card(title, c, { hint });
+    const resource = h('div', { class: 'grid g2' },
+      chart('CPU', lineChart({ series: [ser('cpu_pct', 'CPU %', 'var(--c1)', { area: true })], yFormat: (v) => v.toFixed(0) + '%', xDomain, yMin: 0 }), 'percent of one core × cores'),
+      chart('Memory', lineChart({ series: [ser('rss_bytes', 'RSS', 'var(--c5)'), ser('heap_bytes', 'Heap', 'var(--c2)', { area: true })], yFormat: fmtBytes, xDomain, yMin: 0 })),
+      chart('Goroutines', lineChart({ series: [ser('goroutines', 'Goroutines', 'var(--c3)')], xDomain })),
+      chart('GC pause', lineChart({ series: [ser('gc_pause_ns', 'Pause', 'var(--c4)', { f: (v) => (v == null ? null : v / 1e6) })], yFormat: (v) => fmtDur(v, { precise: true }), xDomain, yMin: 0 })));
+
+    // state size per pipeline (sum of nodes) and the top nodes
+    const stateSeries = data.state || [];
+    // a pipeline's node "" series is its whole state; per-node series are its
+    // parts, so they are summed only when the whole is missing
+    const whole = new Set(stateSeries.filter((sr) => !sr.node).map((sr) => sr.pipeline));
+    const byPipe = new Map();
+    for (const sr of stateSeries) {
+      if (sr.node && whole.has(sr.pipeline)) continue;
+      const m = byPipe.get(sr.pipeline) || new Map();
+      for (const p of sr.points) { const t = toMs(p.t); if (inRange(t)) m.set(t, (m.get(t) || 0) + p.bytes); }
+      byPipe.set(sr.pipeline, m);
+    }
+    const pipeSeries = [...byPipe.entries()].map(([p, m], i) => ({ name: p, color: color(i), points: [...m.entries()].sort((a, b) => a[0] - b[0]) }));
+    const topNodes = stateSeries.map((sr) => ({ ...sr, last: sr.points.at(-1)?.bytes || 0, first: sr.points.find((p) => inRange(toMs(p.t)))?.bytes || 0 })).sort((a, b) => b.last - a.last).slice(0, 8);
+
+    // tables: size now and growth
+    const tables = (data.tables || []).map((t) => {
+      const pts = t.points.map((p) => ({ ...p, t: toMs(p.t) }));
+      const lastP = pts.at(-1) || {};
+      const before = [...pts].reverse().find((p) => p.t <= t0) || pts[0] || {};
+      return { ...t, rows: lastP.rows, bytes: lastP.bytes, files: lastP.files, growth: (lastP.rows || 0) - (before.rows || 0), last: lastP.t };
+    }).sort((a, b) => (b.bytes || 0) - (a.bytes || 0));
+    const topTables = tables.slice(0, 6);
+
+    // sources: backlog over time
+    const srcSeries = (data.sources || []).map((s, i) => ({ name: `${s.pipeline}.${s.source}`, color: color(i), points: s.points.map((p) => [toMs(p.t), p.backlog]).filter((p) => inRange(p[0])) }));
+    const srcRows = (data.sources || []).map((s) => { const l = s.points.at(-1) || {}; return { ...s, backlog: l.backlog, poll_ms: l.poll_ms, since_new_ms: l.since_new_ms }; });
+
+    // updates: duration and throughput, recompute counts
+    const upd = ups.filter((u) => u.started && inRange(u.started)).sort((a, b) => a.started - b.started);
+    const pipes = [...new Set(ups.map((u) => u.pipeline))];
+    const durSeries = pipes.map((p, i) => ({ name: p, color: color(i), points: upd.filter((u) => u.pipeline === p && u.duration_ms != null).map((u) => [u.started, u.duration_ms]) }));
+    const rpsSeries = pipes.map((p, i) => ({ name: p, color: color(i), points: upd.filter((u) => u.pipeline === p && u.duration_ms).map((u) => [u.started, ((u.rows_added + u.rows_removed) / u.duration_ms) * 1000]) }));
+    const recomputes = upd.filter((u) => u.recomputed.length);
+    const expTot = upd.reduce((a, u) => ({ p: a.p + (u.exp_passed || 0), f: a.f + (u.exp_failed || 0) }), { p: 0, f: 0 });
+
+    fill(el, head, kpis,
+      h('div', { class: 'section-title' }, 'Process resources'), resource,
+      h('div', { class: 'section-title' }, 'Operator state'),
+      h('div', { class: 'grid g2' },
+        chart('State size per pipeline', lineChart({ series: pipeSeries, stacked: true, yFormat: fmtBytes, xDomain, empty: 'No stateful operators' }), 'joins, aggregates and CDC keep state'),
+        card('Largest state, by node', table([
+          { label: 'Node', render: (n) => h('div', null, h('div', { class: 'name' }, n.node || 'whole pipeline'), h('div', { class: 'sub' }, n.table ? `${n.pipeline}.${n.table}` : n.pipeline)) },
+          { label: 'Size', num: true, render: (n) => fmtBytes(n.last) },
+          { label: 'Change', num: true, render: (n) => { const d = n.last - n.first; return h('span', { style: { color: d > 0 ? 'var(--waiting)' : 'var(--ok)' } }, (d >= 0 ? '+' : '−') + fmtBytes(Math.abs(d))); } },
+        ], topNodes, { compact: true, empty: 'No stateful operators.' }), { flush: true })),
+      h('div', { class: 'section-title' }, 'Updates'),
+      h('div', { class: 'grid g2' },
+        chart('Update duration', lineChart({ series: durSeries, yFormat: (v) => fmtDur(v), xDomain, yMin: 0 }), 'per update, by pipeline'),
+        chart('Rows per second', lineChart({ series: rpsSeries, yFormat: fmtNum, xDomain, yMin: 0 }), 'rows written ÷ update duration')),
+      h('div', { style: { height: '16px' } }),
+      h('div', { class: 'grid g3' },
+        card('Update outcomes', barChart({
+          bars: pipes.map((p) => { const us = upd.filter((u) => u.pipeline === p); const c = (st) => us.filter((u) => stateClass(u.state) === st).length; return { stack: [{ value: c('ok'), color: 'var(--ok)' }, { value: c('failed'), color: 'var(--failed)' }, { value: c('canceled'), color: 'var(--canceled)' }, { value: c('running'), color: 'var(--running)' }], tip: `<div class="tt-title">${esc(p)}</div><div class="tt-kv"><span>Completed</span><b>${c('ok')}</b></div><div class="tt-kv"><span>Failed</span><b>${c('failed')}</b></div><div class="tt-kv"><span>Canceled</span><b>${c('canceled')}</b></div>` }; }),
+          xLabel: (i) => pipes[i], height: 170, legend: [{ name: 'Completed', color: 'var(--ok)' }, { name: 'Failed', color: 'var(--failed)' }, { name: 'Canceled', color: 'var(--canceled)' }],
+        }), { hint: 'in range' }),
+        card('Recomputes and schema changes', table([
+          { label: 'Update', render: (u) => h('a', { href: `#/update/${encodeURIComponent(u.pipeline)}/${encodeURIComponent(u.id)}` }, `${u.pipeline} #${u.id}`) },
+          { label: 'What', render: (u) => h('div', null, u.recomputed.length ? h('div', { style: { color: u.full_refresh ? 'var(--k-sink)' : 'var(--recomputing)' } }, (u.full_refresh ? 'full refresh of ' : 'recomputed ') + u.recomputed.join(', ')) : null, u.schema_changes.map((c) => h('div', { class: 'schema-change' }, c))) },
+        ], upd.filter((u) => u.recomputed.length || u.schema_changes.length).reverse(), { compact: true, empty: 'None in this range.' }), { flush: true, hint: plural(recomputes.length, 'recompute') }),
+        card('Expectations', h('div', { class: 'stack' },
+          h('div', { class: 'stats-row' },
+            h('div', { class: 'mini-stat' }, h('span', { class: 'k' }, 'Rows passed'), h('span', { class: 'v' }, fmtNum(expTot.p))),
+            h('div', { class: 'mini-stat' }, h('span', { class: 'k' }, 'Rows failed'), h('span', { class: 'v', style: { color: expTot.f ? 'var(--failed)' : null } }, fmtNum(expTot.f))),
+            h('div', { class: 'mini-stat' }, h('span', { class: 'k' }, 'Fail rate'), h('span', { class: 'v' }, expTot.p + expTot.f ? ((expTot.f / (expTot.p + expTot.f)) * 100).toFixed(2) + '%' : '—'))),
+          barChart({ bars: upd.filter((u) => u.exp_passed + u.exp_failed).slice(-30).map((u) => ({ value: u.exp_failed, color: 'var(--failed)', tip: `<div class="tt-title">${esc(u.pipeline)} #${esc(u.id)}</div><div class="tt-kv"><span>Failed</span><b>${esc(fmtNum(u.exp_failed))}</b></div><div class="tt-kv"><span>Passed</span><b>${esc(fmtNum(u.exp_passed))}</b></div>` })), height: 110, empty: 'No expectations in range' })), { hint: 'failed rows per update' })),
+      h('div', { class: 'section-title' }, 'Tables'),
+      h('div', { class: 'grid g2' },
+        chart('Table size over time', lineChart({ series: topTables.map((t, i) => ({ name: `${t.pipeline}.${t.table}`, color: color(i), points: t.points.map((p) => [toMs(p.t), p.bytes]) })), yFormat: fmtBytes, xDomain }), 'largest tables'),
+        card('All tables', table([
+          { label: 'Table', render: (t) => h('a', { class: 'name', href: `#/table/${encodeURIComponent(t.pipeline)}/${encodeURIComponent(t.table)}` }, `${t.pipeline}.${t.table}`) },
+          { label: 'Rows', num: true, render: (t) => fmtNum(t.rows) },
+          { label: 'Size', num: true, render: (t) => fmtBytes(t.bytes) },
+          { label: 'Files', num: true, render: (t) => fmtNum(t.files) },
+          { label: 'Versions', num: true, render: (t) => (t.versions == null ? h('span', { class: 'muted' }, '—') : fmtNum(t.versions)) },
+          { label: 'Growth', num: true, render: (t) => h('span', { style: { color: t.growth > 0 ? 'var(--ok)' : t.growth < 0 ? 'var(--failed)' : null } }, (t.growth >= 0 ? '+' : '') + fmtNum(t.growth)) },
+        ], tables, { compact: true, empty: 'No tables yet.' }), { flush: true, hint: 'growth over the selected range' })),
+      h('div', { class: 'section-title' }, 'Sources'),
+      h('div', { class: 'grid g2' },
+        chart('Backlog', lineChart({ series: srcSeries, xDomain, yMin: 0 }), 'files or versions waiting to be read'),
+        card('Source status', table([
+          { label: 'Source', render: (s) => h('div', null, h('div', { class: 'name' }, s.source), h('div', { class: 'sub' }, s.pipeline)) },
+          { label: 'Backlog', num: true, render: (s) => (s.backlog == null || s.backlog < 0 ? h('span', { class: 'muted', title: 'unknown: the source could not be read' }, '—') : s.backlog ? h('b', { style: { color: 'var(--waiting)' } }, countUnit(s.backlog, s.unit)) : h('span', { class: 'muted' }, countUnit(0, s.unit))) },
+          { label: 'Since new input', num: true, render: (s) => (s.since_new_ms == null || s.since_new_ms < 0 ? h('span', { class: 'muted' }, 'none yet') : fmtDur(s.since_new_ms)) },
+          { label: 'Poll latency', num: true, render: (s) => fmtDur(s.poll_ms) },
+        ], srcRows, { compact: true, empty: 'No sources.' }), { flush: true })));
+  }
+
+  await load();
+  const live = liveReloader(load, { tick: 30000 });
+  const repaint = (() => { let t; return () => { clearTimeout(t); t = setTimeout(() => { if (data) paint(); }, 300); }; })();
+  return {
+    el,
+    onLive(ev) {
+      if (ev.type === 'metrics' && ev.data) { livePts.push(ev.data); if (livePts.length > 2000) livePts.shift(); repaint(); return; }
+      live.onLive(ev);
+    },
+    destroy: live.destroy,
+  };
+}

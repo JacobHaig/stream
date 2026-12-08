@@ -10,20 +10,48 @@ import (
 	"sync"
 )
 
-// An Opener creates a Bucket from a parsed URL. Backends that live in other
-// packages register one with Register.
-type Opener func(ctx context.Context, u *url.URL) (Bucket, error)
+// An Opener opens the Bucket that a URL names. Open is the default Opener.
+// Code that opens buckets by URL takes an Opener (as an option, or through
+// the context, see WithOpener) so that one process can run with several
+// storage configurations, such as two S3 endpoints with different
+// credentials. Package storage/s3 builds one from explicit settings with
+// s3.Opener.
+type Opener func(ctx context.Context, url string) (Bucket, error)
+
+var _ Opener = Open
+
+// A SchemeOpener creates a Bucket from a parsed URL of one scheme. Backends
+// that live in other packages register one with Register.
+type SchemeOpener func(ctx context.Context, u *url.URL) (Bucket, error)
 
 var openers struct {
 	sync.RWMutex
-	m map[string]Opener
+	m map[string]SchemeOpener
+}
+
+type openerKey struct{}
+
+// WithOpener returns a context that carries open. Open, and so every
+// package that opens buckets with storage.Open (tables, file sources, the
+// engine's checkpoints), then opens URLs with open instead of the default.
+// The carried opener is scoped to the context, not the process, so two
+// pipelines can use two configurations at once. A nil open removes a
+// carried opener.
+func WithOpener(ctx context.Context, open Opener) context.Context {
+	return context.WithValue(ctx, openerKey{}, open)
+}
+
+// OpenerFrom returns the opener carried by ctx, or nil.
+func OpenerFrom(ctx context.Context) Opener {
+	o, _ := ctx.Value(openerKey{}).(Opener)
+	return o
 }
 
 // Register makes a backend available to Open under a URL scheme. It is meant
 // to be called from the backend package's init function. Register panics if
 // open is nil, if the scheme is "file" or "mem" (built in), or if the scheme
 // is already registered.
-func Register(scheme string, open Opener) {
+func Register(scheme string, open SchemeOpener) {
 	scheme = strings.ToLower(scheme)
 	if open == nil {
 		panic("storage: Register opener is nil")
@@ -34,7 +62,7 @@ func Register(scheme string, open Opener) {
 	openers.Lock()
 	defer openers.Unlock()
 	if openers.m == nil {
-		openers.m = make(map[string]Opener)
+		openers.m = make(map[string]SchemeOpener)
 	}
 	if _, dup := openers.m[scheme]; dup {
 		panic("storage: Register called twice for scheme " + scheme)
@@ -42,7 +70,7 @@ func Register(scheme string, open Opener) {
 	openers.m[scheme] = open
 }
 
-func lookupOpener(scheme string) (Opener, []string) {
+func lookupOpener(scheme string) (SchemeOpener, []string) {
 	openers.RLock()
 	defer openers.RUnlock()
 	if o, ok := openers.m[scheme]; ok {
@@ -56,12 +84,25 @@ func lookupOpener(scheme string) (Opener, []string) {
 	return nil, schemes
 }
 
-// Open returns the Bucket that rawURL names. The accepted forms are listed in
-// the package documentation. A string without "://" is a local path.
+// Open returns the Bucket that rawURL names. If ctx carries an opener (see
+// WithOpener), Open delegates to it, passing a context without the opener so
+// that an opener which falls back to Open cannot recurse; otherwise it
+// behaves like OpenDefault.
+func Open(ctx context.Context, rawURL string) (Bucket, error) {
+	if o := OpenerFrom(ctx); o != nil {
+		return o(WithOpener(ctx, nil), rawURL)
+	}
+	return OpenDefault(ctx, rawURL)
+}
+
+// OpenDefault opens rawURL with the built-in backends and the registered
+// schemes, ignoring any opener carried by ctx. The accepted forms are listed
+// in the package documentation. A string without "://" is a local path.
+// Openers use it as their fallback for schemes they do not handle.
 //
 // The s3 scheme needs package storage/s3 to be imported (it registers itself);
-// if it is not, Open says so in its error.
-func Open(ctx context.Context, rawURL string) (Bucket, error) {
+// if it is not, OpenDefault says so in its error.
+func OpenDefault(ctx context.Context, rawURL string) (Bucket, error) {
 	if rawURL == "" {
 		return nil, fmt.Errorf("storage: empty URL")
 	}

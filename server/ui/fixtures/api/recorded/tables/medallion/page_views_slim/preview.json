@@ -1,0 +1,67 @@
+{
+ "pipeline": "medallion",
+ "table": "page_views_slim",
+ "version": 1,
+ "columns": [
+  {
+   "name": "user_id",
+   "type": "int",
+   "nullable": true
+  },
+  {
+   "name": "page",
+   "type": "string",
+   "nullable": true
+  },
+  {
+   "name": "day",
+   "type": "string",
+   "nullable": true
+  }
+ ],
+ "rows": [
+  [
+   1,
+   "/home",
+   "2026-12-01"
+  ],
+  [
+   2,
+   "/cart",
+   "2026-12-01"
+  ],
+  [
+   3,
+   "/health",
+   "2026-12-01"
+  ],
+  [
+   1,
+   "/pay",
+   "2026-12-02"
+  ],
+  [
+   2,
+   "/home",
+   "2026-12-02"
+  ],
+  [
+   3,
+   "/health",
+   "2026-12-02"
+  ],
+  [
+   1,
+   "/home",
+   "2026-12-04"
+  ],
+  [
+   3,
+   "/health",
+   "2026-12-04"
+  ]
+ ],
+ "limit": 100,
+ "total": 8,
+ "truncated": false
+}

@@ -37,6 +37,13 @@ type Writer struct {
 	last    WriterEpoch // the writer's last commit, valid if has
 	has     bool
 
+	lastBytes int64 // what the last Commit or CommitRows wrote; see LastCommitBytes
+
+	// The live row count (sum of weights) as of version known, if
+	// rowsKnown. Version 0 (no table) has 0 rows.
+	rows      int64
+	rowsKnown bool
+
 	// The table's schema as of version known (dynamic tables only).
 	schema        *row.Schema
 	schemaVersion int64
@@ -56,6 +63,17 @@ func OpenWriter(ctx context.Context, location string, id WriterID) (*Writer, err
 }
 
 func newWriter(s *store, id WriterID) *Writer { return &Writer{s: s, id: id} }
+
+// LastCommitBytes returns the bytes that the writer's last Commit or
+// CommitRows stored: its data file plus its log entry. A commit of an empty
+// delta still stores a small log entry that records the epoch, so it is not
+// 0. It is 0 when that call committed nothing (the epoch was already
+// committed) or failed. Commits do not write checkpoints; Compact does.
+func (w *Writer) LastCommitBytes() int64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.lastBytes
+}
 
 // Location returns the table location.
 func (w *Writer) Location() string { return w.s.loc }
@@ -84,12 +102,12 @@ func (w *Writer) ID() WriterID { return w.id }
 // created again) since, the Writer forgets what it knew and reads the log
 // again, so a Writer that outlives a Drop starts from the new log.
 func (w *Writer) Commit(ctx context.Context, epoch uint64, changes iter.Seq2[any, int64]) (version int64, committed bool, err error) {
-	return w.commit(ctx, epoch, nil, func(buf *bufio.Writer) (int64, error) {
+	return w.commit(ctx, epoch, nil, func(buf *bufio.Writer) (counts, error) {
 		enc := json.NewEncoder(buf)
 		enc.SetEscapeHTML(false)
-		var rows int64
+		var n counts
 		if changes == nil {
-			return 0, nil
+			return n, nil
 		}
 		for r, weight := range changes {
 			if weight == 0 {
@@ -99,20 +117,21 @@ func (w *Writer) Commit(ctx context.Context, epoch uint64, changes iter.Seq2[any
 				W int64 `json:"w"`
 				R any   `json:"r"`
 			}{weight, r}); err != nil {
-				return 0, w.s.errorf("encode row: %w", err)
+				return counts{}, w.s.errorf("encode row: %w", err)
 			}
-			rows++
+			n.add(weight)
 		}
-		return rows, nil
+		return n, nil
 	})
 }
 
 // commit is the commit path shared by Commit (schema == nil, typed rows) and
 // CommitRows (dynamic rows with their schema). encode writes the data file
 // content and returns the number of changes.
-func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, encode func(*bufio.Writer) (int64, error)) (version int64, committed bool, err error) {
+func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, encode func(*bufio.Writer) (counts, error)) (version int64, committed bool, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.lastBytes = 0
 	if _, err := w.refresh(ctx, ""); err != nil {
 		return 0, false, err
 	}
@@ -124,9 +143,13 @@ func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, e
 	}
 
 	txn := strings.ToLower(rand.Text())
-	adds, err := w.writeData(ctx, txn, encode)
+	adds, n, err := w.writeData(ctx, txn, encode)
 	if err != nil {
 		return 0, false, err
+	}
+	var dataBytes int64
+	for _, a := range adds {
+		dataBytes += a.Bytes
 	}
 	for attempt := 1; ; attempt++ {
 		tableID := w.tableID
@@ -137,6 +160,15 @@ func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, e
 		if err != nil {
 			return 0, false, err
 		}
+		if !w.rowsKnown {
+			// The previous commit has no row count (it was written before
+			// counts existed): count the live rows once.
+			if w.rows, err = w.s.liveRows(ctx, w.known); err != nil {
+				return 0, false, err
+			}
+			w.rowsKnown = true
+		}
+		total := w.rows + n.added - n.removed
 		c := Commit{
 			Version:       w.known + 1,
 			TableID:       tableID,
@@ -146,15 +178,19 @@ func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, e
 			Txn:           txn,
 			Adds:          adds,
 			DataChange:    len(adds) > 0,
+			RowsAdded:     n.added,
+			RowsRemoved:   n.removed,
+			Rows:          &total,
 			SchemaVersion: sv,
 			Schema:        newSchema,
 		}
-		err = w.s.claim(ctx, c)
+		logBytes, err := w.s.claim(ctx, c)
 		if err == nil {
 			w.tableID = tableID
 			w.observe(c)
 			w.record(c.Version, epoch)
 			w.s.writeHint(ctx, c.Version)
+			w.lastBytes = dataBytes + logBytes
 			return c.Version, true, nil
 		}
 		// Another writer took the version, or the outcome is unknown. Read
@@ -164,7 +200,9 @@ func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, e
 			return 0, false, fmt.Errorf("%w (and reading the log back failed: %v)", w.s.errorf("commit epoch %d: %w", epoch, err), rerr)
 		}
 		if mine > 0 {
+			// The claim did land (its outcome was unknown).
 			w.s.writeHint(ctx, mine)
+			w.lastBytes = dataBytes + logBytes
 			return mine, true, nil
 		}
 		if w.has && w.last.Epoch >= epoch {
@@ -228,18 +266,29 @@ func (w *Writer) observe(c Commit) {
 	if c.Schema != nil {
 		w.schema = c.Schema
 	}
+	w.observeRows(c)
+}
+
+// observeRows updates the writer's live row count with commit c, the
+// latest commit it knows.
+func (w *Writer) observeRows(c Commit) {
+	if c.Rows != nil {
+		w.rows, w.rowsKnown = *c.Rows, true
+	} else {
+		w.rowsKnown = false
+	}
 }
 
 // writeData streams the encoded changes to a new data file and returns it
 // as the commit's adds (nil when there are none). The version in the file
 // name is the version the writer expects to claim; it is only a hint.
-func (w *Writer) writeData(ctx context.Context, txn string, encode func(*bufio.Writer) (int64, error)) ([]AddFile, error) {
+func (w *Writer) writeData(ctx context.Context, txn string, encode func(*bufio.Writer) (counts, error)) ([]AddFile, counts, error) {
 	path := fmt.Sprintf("%s%020d-%s.jsonl", dataPrefix, w.known+1, txn)
-	f, err := w.s.writeDataFile(ctx, path, encode)
+	f, n, err := w.s.writeDataFile(ctx, path, encode)
 	if err != nil || f.Rows == 0 {
-		return nil, err
+		return nil, counts{}, err
 	}
-	return []AddFile{f}, nil
+	return []AddFile{f}, n, nil
 }
 
 // LastEpoch returns the last epoch this writer committed to the table; ok
@@ -323,6 +372,7 @@ func (w *Writer) refresh(ctx context.Context, txn string) (mine int64, err error
 func (w *Writer) reset() {
 	w.loaded, w.tableID, w.known, w.last, w.has = false, "", 0, WriterEpoch{}, false
 	w.schema, w.schemaVersion = nil, 0
+	w.rows, w.rowsKnown = 0, false
 }
 
 // load reads the latest version, the writer's last epoch and the table's
@@ -345,6 +395,7 @@ func (w *Writer) load(ctx context.Context, txn string) (mine int64, err error) {
 		if v == latest {
 			w.tableID = c.TableID
 			w.schemaVersion = c.SchemaVersion
+			w.observeRows(c)
 			needSchema = c.SchemaVersion > 0
 		} else if c.TableID != w.tableID {
 			return 0, w.s.errorf("the table was dropped and recreated while it was read (version %d); try again", v)

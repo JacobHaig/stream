@@ -64,7 +64,7 @@ func compactOnce(ctx context.Context, s *store) (done bool, err error) {
 
 	txn := strings.ToLower(rand.Text())
 	path := fmt.Sprintf("%s%020d-%s.jsonl", dataPrefix, v+1, txn)
-	f, err := s.writeDataFile(ctx, path, func(buf *bufio.Writer) (int64, error) {
+	f, n, err := s.writeDataFile(ctx, path, func(buf *bufio.Writer) (counts, error) {
 		if st.schema != nil {
 			return compactRows(ctx, s, st, buf)
 		}
@@ -92,6 +92,9 @@ func compactOnce(ctx context.Context, s *store) (done bool, err error) {
 		Adds:       adds,
 		Removes:    removes,
 		DataChange: false,
+		// Compaction does not change the contents: the live count is the
+		// sum of the consolidated weights.
+		Rows:       &n.added,
 		Checkpoint: true,
 		Writers:    writers,
 		// A dynamic table's checkpoint repeats its schema, so that readers
@@ -99,7 +102,7 @@ func compactOnce(ctx context.Context, s *store) (done bool, err error) {
 		SchemaVersion: st.schemaVersion,
 		Schema:        st.schema,
 	}
-	err = s.claim(ctx, c)
+	_, err = s.claim(ctx, c)
 	if err == nil {
 		s.writeHint(ctx, c.Version)
 		return true, nil
@@ -118,7 +121,7 @@ func compactOnce(ctx context.Context, s *store) (done bool, err error) {
 // compactTyped writes the consolidated contents of a typed table to buf.
 // Rows are consolidated by their JSON encoding, in order of first
 // appearance, so it works without the row type.
-func compactTyped(ctx context.Context, s *store, st state, buf *bufio.Writer) (int64, error) {
+func compactTyped(ctx context.Context, s *store, st state, buf *bufio.Writer) (counts, error) {
 	var order []string
 	weights := map[string]int64{}
 	for _, f := range st.live {
@@ -131,45 +134,45 @@ func compactTyped(ctx context.Context, s *store, st state, buf *bufio.Writer) (i
 			return nil
 		})
 		if err != nil {
-			return 0, err
+			return counts{}, err
 		}
 	}
 	enc := json.NewEncoder(buf) // like Writer: no HTML escaping, so keys stay stable
 	enc.SetEscapeHTML(false)
-	var rows int64
+	var n counts
 	for _, key := range order {
 		w := weights[key]
 		switch {
 		case w < 0:
-			return 0, s.errorf("compact version %d: row %s has negative total weight %d (corrupt table)", st.version, key, w)
+			return counts{}, s.errorf("compact version %d: row %s has negative total weight %d (corrupt table)", st.version, key, w)
 		case w == 0:
 			continue
 		}
 		if err := enc.Encode(line{W: w, R: json.RawMessage(key)}); err != nil {
-			return 0, s.errorf("compact: encode row: %w", err)
+			return counts{}, s.errorf("compact: encode row: %w", err)
 		}
-		rows++
+		n.add(w)
 	}
-	return rows, nil
+	return n, nil
 }
 
 // compactRows writes the consolidated contents of a dynamic table to buf.
 // Rows are decoded and consolidated by identity, so rows written under
 // different schema versions (with fewer trailing columns) merge correctly.
-func compactRows(ctx context.Context, s *store, st state, buf *bufio.Writer) (int64, error) {
+func compactRows(ctx context.Context, s *store, st state, buf *bufio.Writer) (counts, error) {
 	all, err := readRowFiles(ctx, s, st.live, nil)
 	if err != nil {
-		return 0, err
+		return counts{}, err
 	}
 	var line []byte
-	var rows int64
+	var n counts
 	for _, c := range zset.Consolidate(all) {
 		if c.Weight < 0 {
-			return 0, s.errorf("compact version %d: row %v has negative total weight %d (corrupt table)", st.version, c.Row, c.Weight)
+			return counts{}, s.errorf("compact version %d: row %v has negative total weight %d (corrupt table)", st.version, c.Row, c.Weight)
 		}
 		line = appendRowLine(line[:0], c.Weight, c.Row)
 		buf.Write(line)
-		rows++
+		n.add(c.Weight)
 	}
-	return rows, nil
+	return n, nil
 }

@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/uhstray-io/stream"
@@ -90,6 +93,38 @@ func (r *runner) contents(name string) string {
 	return strings.Join(lines, "\n")
 }
 
+var memSeq atomic.Int64
+
+// memURL returns a mem:// bucket URL that no other test, and no other run
+// of this test (go test -count), uses: mem:// buckets live as long as the
+// process.
+func memURL(t *testing.T) string {
+	name := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' {
+			return r
+		}
+		return '-'
+	}, t.Name())
+	return fmt.Sprintf("mem://%s-%d", name, memSeq.Add(1))
+}
+
+// loadSQLDir reads every .sql file of dir into p, with "mem://landing"
+// replaced by land.
+func loadSQLDir(t *testing.T, p *stream.Pipeline, dir, land string) {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(dir, "*.sql"))
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("no SQL files in %s: %v", dir, err)
+	}
+	for _, path := range paths {
+		src, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.SQLFile(filepath.Base(path), strings.ReplaceAll(string(src), "mem://landing", land))
+	}
+}
+
 func put(t *testing.T, url, key, data string) {
 	t.Helper()
 	b, err := storage.Open(context.Background(), url)
@@ -104,21 +139,19 @@ func put(t *testing.T, url, key, data string) {
 // The scenario of testdata/medallion, run with the Go and the SQL front end
 // on the same files, gives the same tables after every epoch.
 func TestGoAndSQLGiveTheSameResults(t *testing.T) {
-	land := "mem://landing"
+	land := memURL(t)
 	put(t, land, "page_views/day1.jsonl",
 		`{"user_id":1,"page":"/home","day":"d1"}`+"\n"+
 			`{"user_id":2,"page":"/cart","day":"d1"}`+"\n"+
 			`{"user_id":null,"page":"/home","day":"d1"}`)
 	put(t, land, "users/u1.csv", "id,name,country,op,seq\n1,ann,nl,upsert,1\n2,bob,de,upsert,1\n")
 
-	goProg, err := medallionGo().Compile(t.Context())
+	goProg, err := medallionGo(land).Compile(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	sqlP, err := stream.LoadSQLDir("testdata/medallion")
-	if err != nil {
-		t.Fatal(err)
-	}
+	sqlP := stream.NewPipeline("medallion")
+	loadSQLDir(t, sqlP, "testdata/medallion", land)
 	sqlProg, err := sqlP.Compile(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -155,9 +188,10 @@ func TestGoAndSQLGiveTheSameResults(t *testing.T) {
 }
 
 func TestCompileErrorsNameTheColumn(t *testing.T) {
-	put(t, "mem://typo", "v.jsonl", `{"user_id":1,"page":"/home"}`)
+	land := memURL(t)
+	put(t, land, "v.jsonl", `{"user_id":1,"page":"/home"}`)
 	p := stream.NewPipeline("typo")
-	raw := p.ReadFiles("files", "mem://typo/", stream.JSON)
+	raw := p.ReadFiles("files", land+"/", stream.JSON)
 	p.StreamingTable("t", raw.Select("user_di", "page"))
 	_, err := p.Compile(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "user_di") || !strings.Contains(err.Error(), "did you mean user_id?") ||
@@ -170,7 +204,7 @@ func TestCompileErrorsNameTheColumn(t *testing.T) {
 	}
 
 	sqlP := stream.NewPipeline("typo")
-	sqlP.SQLFile("silver.sql", "CREATE STREAMING TABLE t AS\nSELECT user_di, page FROM STREAM read_files('mem://typo/', format => 'json');")
+	sqlP.SQLFile("silver.sql", "CREATE STREAMING TABLE t AS\nSELECT user_di, page FROM STREAM read_files('"+land+"/', format => 'json');")
 	_, err = sqlP.Compile(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "did you mean user_id?") || !strings.Contains(err.Error(), "(table defined at silver.sql:1:1)") ||
 		!strings.Contains(err.Error(), "silver.sql:2:8: ") {
@@ -181,7 +215,7 @@ func TestCompileErrorsNameTheColumn(t *testing.T) {
 // A SELECT * silver table follows a column that bronze gains; WithColumn
 // adds a new column and replaces an existing one.
 func TestLiveStarAndWithColumn(t *testing.T) {
-	land := "mem://star"
+	land := memURL(t)
 	put(t, land, "v/1.jsonl", `{"user_id":1,"page":"/Home"}`)
 	p := stream.NewPipeline("star")
 	raw := p.StreamingTable("raw", p.ReadFiles("files", land+"/v/", stream.JSON))
@@ -209,11 +243,11 @@ func TestLiveStarAndWithColumn(t *testing.T) {
 // SQL constructs that the binder rewrites (CTEs, subquery aliases, HAVING,
 // expressions over aggregates, UNION ALL) compile and give the right rows.
 func TestSQLShapesRun(t *testing.T) {
-	land := "mem://shapes"
+	land := memURL(t)
 	put(t, land, "o/1.jsonl", `{"id":1,"cust":"a","amount":10}`+"\n"+`{"id":2,"cust":"a","amount":30}`+"\n"+`{"id":3,"cust":"b","amount":5}`)
 	p := stream.NewPipeline("shapes")
-	p.SQLFile("p.sql", `
-CREATE STREAMING TABLE orders AS SELECT * FROM STREAM read_files('mem://shapes/o/', format => 'json');
+	p.SQLFile("p.sql", strings.ReplaceAll(`
+CREATE STREAMING TABLE orders AS SELECT * FROM STREAM read_files('LAND/o/', format => 'json');
 CREATE MATERIALIZED VIEW big AS
 WITH per AS (SELECT cust, sum(amount) AS total, count(*) AS n FROM orders GROUP BY cust)
 SELECT c.cust, c.total / c.n AS mean FROM per c WHERE c.total > 1;
@@ -223,7 +257,7 @@ CREATE MATERIALIZED VIEW joined AS
 SELECT o.id, s.total FROM orders o JOIN (SELECT cust, sum(amount) AS total FROM orders GROUP BY cust) s ON o.cust = s.cust;
 CREATE MATERIALIZED VIEW both AS
 SELECT id FROM orders WHERE cust = 'a' UNION ALL SELECT id FROM orders WHERE amount < 10;
-`)
+`, "LAND", land))
 	prog, err := p.Compile(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -245,9 +279,10 @@ SELECT id FROM orders WHERE cust = 'a' UNION ALL SELECT id FROM orders WHERE amo
 // The read_files wrapper forwards the optional schema methods of the file
 // source, which the engine uses to report schema changes.
 func TestFileSourceForwardsSchemaMethods(t *testing.T) {
-	put(t, "mem://fwd", "v/1.jsonl", `{"a":1}`)
+	land := memURL(t)
+	put(t, land, "v/1.jsonl", `{"a":1}`)
 	p := stream.NewPipeline("fwd")
-	n, err := p.ReadFiles("f", "mem://fwd/v/", stream.JSON).Plan()
+	n, err := p.ReadFiles("f", land+"/v/", stream.JSON).Plan()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,11 +313,11 @@ func TestFileSourceForwardsSchemaMethods(t *testing.T) {
 // right values. Without a declared schema a new column is appended; with
 // one, an undeclared column is an error.
 func TestFlowsMatchColumnsByName(t *testing.T) {
-	land := "mem://byname"
+	land := memURL(t)
 	put(t, land, "u/1.jsonl", `{"id":1,"name":"ann","extra":"x"}`)
 	p := stream.NewPipeline("byname")
-	p.SQLFile("flows.sql", `
-CREATE STREAMING TABLE src AS SELECT * FROM STREAM read_files('mem://byname/u/', format => 'json');
+	p.SQLFile("flows.sql", strings.ReplaceAll(`
+CREATE STREAMING TABLE src AS SELECT * FROM STREAM read_files('LAND/u/', format => 'json');
 CREATE STREAMING TABLE t;
 CREATE FLOW a AS INSERT INTO t BY NAME SELECT id, name FROM STREAM(src);
 CREATE FLOW b AS INSERT INTO t BY NAME SELECT name, id + 10 AS id FROM STREAM(src);
@@ -290,7 +325,7 @@ CREATE FLOW c AS INSERT INTO t BY NAME SELECT id + 20 AS id FROM STREAM(src);
 CREATE FLOW d AS INSERT INTO t BY NAME SELECT extra, id + 30 AS id FROM STREAM(src);
 CREATE STREAMING TABLE typed (id BIGINT, name STRING);
 CREATE FLOW e AS INSERT INTO typed BY NAME SELECT name, id FROM STREAM(src);
-`)
+`, "LAND", land))
 	src := p.ReadTable("src")
 	p.AppendFlow("typed", src.Select("name", stream.Col("id").Add(100).As("id")))
 	prog, err := p.Compile(t.Context())
@@ -313,11 +348,11 @@ CREATE FLOW e AS INSERT INTO typed BY NAME SELECT name, id FROM STREAM(src);
 	}
 
 	bad := stream.NewPipeline("byname")
-	bad.SQLFile("bad.sql", `
-CREATE STREAMING TABLE src AS SELECT * FROM STREAM read_files('mem://byname/u/', format => 'json');
+	bad.SQLFile("bad.sql", strings.ReplaceAll(`
+CREATE STREAMING TABLE src AS SELECT * FROM STREAM read_files('LAND/u/', format => 'json');
 CREATE STREAMING TABLE typed (id BIGINT, name STRING);
 CREATE FLOW e AS INSERT INTO typed BY NAME SELECT id, extra FROM STREAM(src);
-`)
+`, "LAND", land))
 	_, err = bad.Compile(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "column extra") || !strings.Contains(err.Error(), "input 1 is flow e") {
 		t.Fatalf("an undeclared column must be an error naming the flow, got %v", err)
@@ -329,7 +364,7 @@ CREATE FLOW e AS INSERT INTO typed BY NAME SELECT id, extra FROM STREAM(src);
 // package's error wrapper, so tools can wait instead of failing.
 func TestNoColumnsYetPassesThrough(t *testing.T) {
 	p := stream.NewPipeline("empty")
-	raw := p.ReadFiles("files", "mem://empty-landing/v/", stream.JSON)
+	raw := p.ReadFiles("files", memURL(t)+"/v/", stream.JSON)
 	p.StreamingTable("t", raw.Select("user_id"))
 	_, err := p.Compile(t.Context())
 	if !errors.Is(err, plan.ErrNoColumnsYet) {
@@ -344,7 +379,7 @@ func TestNoColumnsYetPassesThrough(t *testing.T) {
 // maxFilesPerEpoch and maxBytesPerEpoch split a backlog over epochs.
 func TestEpochLimitsSplitBacklog(t *testing.T) {
 	for _, opt := range []string{"maxFilesPerEpoch => 1", "maxBytesPerEpoch => 1"} {
-		land := "mem://limits-" + strings.Fields(opt)[0]
+		land := memURL(t)
 		put(t, land, "v/1.jsonl", `{"a":1}`)
 		put(t, land, "v/2.jsonl", `{"a":2}`)
 		p := stream.NewPipeline("limits")
@@ -362,5 +397,84 @@ func TestEpochLimitsSplitBacklog(t *testing.T) {
 		if got := r.contents("t"); got != "a=1 x1\na=2 x1" {
 			t.Fatalf("%s: epoch 2 = %q", opt, got)
 		}
+	}
+}
+
+// privOpener serves the made-up scheme priv:// from the backing bucket, so
+// only a pipeline with this opener can read priv:// URLs.
+func privOpener(calls *atomic.Int64, backing string) storage.Opener {
+	return func(ctx context.Context, url string) (storage.Bucket, error) {
+		calls.Add(1)
+		rest, ok := strings.CutPrefix(url, "priv://")
+		if !ok {
+			return nil, fmt.Errorf("privOpener: %s", url)
+		}
+		return storage.Open(storage.WithOpener(ctx, nil), backing+"/"+rest)
+	}
+}
+
+// A pipeline's Opener is used by its file sources and table feeds, in Go
+// and in SQL, with no global state.
+func TestPipelineOpener(t *testing.T) {
+	backing := memURL(t)
+	put(t, backing, "v/1.jsonl", `{"a":1}`)
+	var calls atomic.Int64
+	open := privOpener(&calls, backing)
+
+	p := stream.NewPipeline("priv", stream.Opener(open))
+	if p.Opener() == nil {
+		t.Fatal("Opener() is nil")
+	}
+	p.StreamingTable("go_t", p.ReadFiles("go_files", "priv://v/", stream.JSON))
+	p.SQLFile("p.sql", "CREATE STREAMING TABLE sql_t AS SELECT * FROM STREAM read_files('priv://v/', format => 'json');")
+	prog, err := p.Compile(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newRunner(prog)
+	r.epoch(t)
+	for _, tb := range []string{"go_t", "sql_t"} {
+		if got := r.contents(tb); got != "a=1 x1" {
+			t.Errorf("%s = %q", tb, got)
+		}
+	}
+	if calls.Load() == 0 {
+		t.Fatal("the opener was not used")
+	}
+
+	plain := stream.NewPipeline("plain")
+	plain.StreamingTable("t", plain.ReadFiles("f", "priv://v/", stream.JSON))
+	if _, err := plain.Compile(t.Context()); err == nil {
+		t.Fatal("a pipeline without the opener read priv://")
+	}
+	if stream.NewPipeline("x").Opener() != nil {
+		t.Fatal("default Opener() must be nil")
+	}
+}
+
+// The read_files wrapper forwards Kind, Path and Backlog to the file source.
+func TestFileSourceForwardsDashboardMethods(t *testing.T) {
+	land := memURL(t)
+	put(t, land, "v/1.jsonl", `{"a":1}`)
+	put(t, land, "v/2.jsonl", `{"a":2}`)
+	n, err := stream.NewPipeline("d").ReadFiles("f", land+"/v/", stream.JSON).Plan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := n.(plan.Scan).Source
+	ds, ok := src.(interface {
+		Kind() string
+		Path() string
+		Backlog(context.Context, []byte) (int, int64, error)
+	})
+	if !ok {
+		t.Fatalf("%T does not forward Kind, Path and Backlog", src)
+	}
+	if ds.Kind() != "files" || !strings.Contains(ds.Path(), land+"/v") {
+		t.Fatalf("Kind %q, Path %q", ds.Kind(), ds.Path())
+	}
+	files, bytes, err := ds.Backlog(t.Context(), nil)
+	if err != nil || files != 2 || bytes == 0 {
+		t.Fatalf("Backlog = %d files, %d bytes, %v", files, bytes, err)
 	}
 }

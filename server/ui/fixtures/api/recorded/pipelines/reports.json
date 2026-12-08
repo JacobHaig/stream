@@ -1,0 +1,185 @@
+{
+ "name": "reports",
+ "state": "idle",
+ "paused": false,
+ "trigger": {
+  "kind": "every",
+  "every": "1h0m0s"
+ },
+ "next_check": "2026-12-08T03:47:21.007139Z",
+ "origin": "go",
+ "path": "reports.go",
+ "upstreams": [
+  "medallion"
+ ],
+ "downstreams": [],
+ "tables": 1,
+ "backlog": 0,
+ "last_update": {
+  "pipeline": "reports",
+  "id": "7",
+  "cause": "full_refresh",
+  "reason": "full refresh of upstream medallion",
+  "trigger": "every 1h0m0s",
+  "state": "completed",
+  "full_refresh": true,
+  "queued": "2026-12-08T02:47:20.878552Z",
+  "started": "2026-12-08T02:47:20.878831Z",
+  "ended": "2026-12-08T02:47:20.989252Z",
+  "duration_ms": 110,
+  "epochs": [
+   4
+  ],
+  "first_epoch": 4,
+  "last_epoch": 4,
+  "rows": 4,
+  "rows_added": 4,
+  "rows_removed": 0,
+  "rows_read": 8,
+  "bytes_written": 607,
+  "retries": 0,
+  "expectations": {
+   "passed": 0,
+   "failed": 0
+  },
+  "recomputed": [
+   "views_per_page"
+  ],
+  "schema_changes": [],
+  "flows_done": 1,
+  "flows_total": 1,
+  "progress": 1
+ },
+ "current_update": null,
+ "queued": null,
+ "waiting": null,
+ "error": null,
+ "history": [
+  {
+   "id": "1",
+   "state": "waiting",
+   "cause": "startup",
+   "started": "2026-12-08T02:47:15.71234Z",
+   "duration_ms": 0,
+   "rows": 0
+  },
+  {
+   "id": "2",
+   "state": "completed",
+   "cause": "upstream",
+   "started": "2026-12-08T02:47:16.582997Z",
+   "duration_ms": 93,
+   "rows": 3
+  },
+  {
+   "id": "3",
+   "state": "completed",
+   "cause": "upstream",
+   "started": "2026-12-08T02:47:17.502276Z",
+   "duration_ms": 75,
+   "rows": 5
+  },
+  {
+   "id": "4",
+   "state": "completed",
+   "cause": "startup",
+   "started": "2026-12-08T02:47:18.377481Z",
+   "duration_ms": 9,
+   "rows": 0
+  },
+  {
+   "id": "5",
+   "state": "completed",
+   "cause": "upstream",
+   "started": "2026-12-08T02:47:19.257136Z",
+   "duration_ms": 90,
+   "rows": 4
+  },
+  {
+   "id": "6",
+   "state": "completed",
+   "cause": "manual",
+   "started": "2026-12-08T02:47:19.970383Z",
+   "duration_ms": 0,
+   "rows": 0
+  },
+  {
+   "id": "7",
+   "state": "completed",
+   "cause": "full_refresh",
+   "started": "2026-12-08T02:47:20.878831Z",
+   "duration_ms": 110,
+   "rows": 4
+  }
+ ],
+ "state_bytes": 572,
+ "now": "2026-12-08T02:47:26.290882Z",
+ "sources": [
+  {
+   "name": "page_views_slim_feed",
+   "kind": "table",
+   "path": "medallion/page_views_slim",
+   "last_check": "2026-12-08T02:47:20.973359Z",
+   "poll_ms": 0,
+   "last_new_input": "2026-12-08T02:47:20.973359Z",
+   "backlog": 0,
+   "backlog_unit": "versions",
+   "offset": "version 1",
+   "backlog_bytes": 0
+  }
+ ],
+ "graph": {
+  "nodes": [
+   {
+    "id": "medallion.page_views_slim",
+    "name": "page_views_slim",
+    "kind": "external",
+    "pipeline": "medallion",
+    "layer": "source",
+    "status": "completed",
+    "rows": 8,
+    "rows_added": 8,
+    "rows_removed": 0,
+    "rows_last": 8,
+    "duration_ms": 189,
+    "backlog": 0,
+    "backlog_unit": "versions"
+   },
+   {
+    "id": "views_per_page",
+    "name": "views_per_page",
+    "kind": "materialized_view",
+    "pipeline": "reports",
+    "layer": "gold",
+    "status": "completed",
+    "rows": 4,
+    "rows_added": 4,
+    "rows_removed": 0,
+    "rows_last": 4,
+    "duration_ms": 80,
+    "decision": {
+     "kind": "full_refresh",
+     "reason": "full refresh of upstream medallion"
+    }
+   }
+  ],
+  "edges": [
+   {
+    "from": "medallion.page_views_slim",
+    "to": "views_per_page",
+    "rows": 8
+   }
+  ]
+ },
+ "config": {
+  "checkpoints": "/srv/shop/_lake/_checkpoints/reports",
+  "name": "reports",
+  "origin": "go",
+  "sql": "reports.go",
+  "storage": "/srv/shop/_lake",
+  "trigger": {
+   "kind": "every",
+   "every": "1h0m0s"
+  }
+ }
+}

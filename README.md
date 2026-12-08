@@ -51,6 +51,67 @@ CREATE OR REFRESH STREAMING TABLE page_views (
 ) AS SELECT * FROM STREAM(page_views_raw);
 ```
 
+## Command line
+
+Install the `stream` command with `go install ./cmd/stream`. The commands
+take a project folder (every folder with `.sql` files is a pipeline) or its
+`stream.yaml` file:
+
+```sh
+stream validate DIR             # parse and bind every SQL file; print each table's schema and plan
+stream run DIR                  # process what is there, then stop (--continuous keeps running)
+stream show TABLE --dir DIR     # print a table's rows, schema, or version history
+stream serve DIR                # run as a service, with a dashboard, an API and metrics
+```
+
+## Run it as a service
+
+`stream serve` runs the pipelines until it is stopped. It checks the
+sources for new input, runs an update when there is some, and serves a
+dashboard, an HTTP API and Prometheus metrics. A `stream.yaml` in the
+project folder sets the storage, the triggers and the server:
+
+```yaml
+name: shop
+storage: s3://lake/shop             # or a local folder; default ./_lake
+s3:                                 # optional; else the AWS_* environment variables
+  region: eu-west-1
+  access_key_id: ${S3_KEY_ID}
+  secret_access_key: ${S3_SECRET}
+pipelines:
+  - name: ingest
+    sql: pipelines/ingest           # every .sql file in the folder
+    trigger: { every: 30s }
+  - name: analytics
+    sql: pipelines/analytics
+    trigger: { cron: "@hourly" }
+```
+
+```sh
+$ stream serve my-lake
+stream serve shop: ingest (every 30s), analytics (cron "@hourly")
+  dashboard    http://127.0.0.1:8081/
+  metrics      http://127.0.0.1:8081/metrics
+  ...
+Ctrl-C to stop.
+```
+
+- **Dashboard:** open the printed URL. It shows every pipeline, its graph
+  of tables, each update with its flows and timings, and each table's
+  schema, versions and rows.
+- **Metrics:** Prometheus text format at `/metrics`. `/healthz` and
+  `/readyz` are for health checks.
+- **Auth:** the default address, `127.0.0.1:8081`, is reachable from this
+  machine only, and needs no token. To listen on another address
+  (`--addr` or `server.address`), set a token in `STREAM_TOKEN`. The API
+  and `/metrics` then need `Authorization: Bearer <token>`, and the
+  dashboard asks for the token.
+- **Stop:** Ctrl-C or SIGTERM stops cleanly. Running updates resume from
+  their checkpoints at the next start.
+
+The same server runs inside a Go program with `server.New` (Go pipelines)
+or `server.FromConfig` (a loaded `stream.yaml`).
+
 ## Examples
 
 Runnable examples are in [examples/](examples/README.md), with a

@@ -33,6 +33,25 @@ go run ./examples/typed           # the optional struct API
 go test -race ./examples/... ./e2e/...   # smoke tests and end-to-end tests (local folder and fake S3)
 ```
 
+## Serve an example and open the dashboard
+
+`examples/medallion-sql` can make a project folder that `stream serve`
+runs: its `.sql` files, `landing/` with four days of input files, and
+`_lake/` with the tables.
+
+```sh
+go run ./examples/medallion-sql -dir ./demo   # ./demo must be new or empty
+go run ./cmd/stream serve ./demo              # or: go install ./cmd/stream, then stream serve ./demo
+```
+
+`stream serve` prints the dashboard URL (default `http://127.0.0.1:8081/`)
+and runs until Ctrl-C. Open the URL in a browser. The folder has no
+`stream.yaml`, so `demo` is one pipeline, named after the folder, that
+checks its sources every 10 seconds. To see a new update, add a file to
+`demo/landing/page_views/`: write it elsewhere first and then move it
+there, so that the pipeline never reads half a file. If port 8081 is
+taken, `serve` fails; pick another port with `--addr 127.0.0.1:8090`.
+
 Optional: S3 integration tests run against MinIO or LocalStack when
 `STREAM_S3_TEST_ENDPOINT` is set. Without it they are skipped, and the S3 client
 is tested against an in-process fake server.

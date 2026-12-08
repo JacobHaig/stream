@@ -1,0 +1,92 @@
+{
+ "pipeline": "reports",
+ "id": "1",
+ "cause": "startup",
+ "reason": "the service started",
+ "trigger": "every 1h0m0s",
+ "state": "waiting",
+ "queued": "2026-12-08T02:47:15.712314Z",
+ "started": "2026-12-08T02:47:15.71234Z",
+ "ended": "2026-12-08T02:47:15.712409Z",
+ "duration_ms": 0,
+ "rows": 0,
+ "rows_added": 0,
+ "rows_removed": 0,
+ "rows_read": 0,
+ "bytes_written": 0,
+ "retries": 0,
+ "expectations": {
+  "passed": 0,
+  "failed": 0
+ },
+ "recomputed": [],
+ "schema_changes": [],
+ "flows_done": 0,
+ "flows_total": 1,
+ "progress": 1,
+ "message": "waiting for column page from source page_views_slim_feed (table views_per_page)",
+ "flows": [
+  {
+   "table": "views_per_page",
+   "kind": "materialized_view",
+   "layer": "gold",
+   "state": "skipped",
+   "start_ms": 0,
+   "duration_ms": 0,
+   "progress": 0,
+   "stages": [],
+   "rows": 0,
+   "rows_added": 0,
+   "rows_removed": 0,
+   "rows_read": 0,
+   "bytes": 0,
+   "expectations": [],
+   "schema_changes": [],
+   "operators": null,
+   "inputs": [
+    "source:page_views_slim_feed"
+   ]
+  }
+ ],
+ "spans": [
+  {
+   "id": 0,
+   "parent": -1,
+   "kind": "update",
+   "name": "update 1",
+   "start_ms": 0,
+   "duration_ms": 0,
+   "state": "waiting"
+  }
+ ],
+ "events": [
+  {
+   "seq": 17,
+   "time": "2026-12-08T02:47:15.71234Z",
+   "pipeline": "reports",
+   "update_id": "1",
+   "type": "run_started",
+   "level": "info",
+   "cause": "startup",
+   "message": "update"
+  },
+  {
+   "seq": 19,
+   "time": "2026-12-08T02:47:15.712402Z",
+   "pipeline": "reports",
+   "update_id": "1",
+   "type": "waiting",
+   "level": "info",
+   "message": "waiting for column page from source page_views_slim_feed (table views_per_page)"
+  },
+  {
+   "seq": 21,
+   "time": "2026-12-08T02:47:15.712407Z",
+   "pipeline": "reports",
+   "update_id": "1",
+   "type": "run_completed",
+   "level": "info",
+   "message": "waiting for column page from source page_views_slim_feed (table views_per_page)"
+  }
+ ]
+}

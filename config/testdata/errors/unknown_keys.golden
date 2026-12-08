@@ -1,0 +1,9 @@
+unknown_keys.yaml:2:1: unknown key "nmae" in the config; did you mean "name"?
+unknown_keys.yaml:3:1: unknown key "storag" in the config; did you mean "storage"?
+unknown_keys.yaml:5:3: unknown key "adress" in server; did you mean "address"?
+unknown_keys.yaml:6:3: unknown key "Metrics" in server; did you mean "metrics"?
+unknown_keys.yaml:7:12: unknown key "max_update" in history; did you mean "max_updates"?
+unknown_keys.yaml:10:3: unknown key "refresh-policy" in defaults; did you mean "refresh_policy"?
+unknown_keys.yaml:11:19: unknown key "onviolation" in defaults.expectations; did you mean "on_violation"?
+unknown_keys.yaml:15:5: unknown key "paralelism" in pipelines[0]; did you mean "parallelism"?
+unknown_keys.yaml:16:5: unknown key "colour" in pipelines[0] (known keys: name, sql, trigger, parallelism, refresh_policy, schema_evolution, expectations)

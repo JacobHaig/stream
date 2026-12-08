@@ -16,7 +16,7 @@ import (
 // If encode writes nothing, no file is created and the result is zero. If
 // encode or the write fails, or encode panics, Put sees a read error and
 // stores nothing.
-func (s *store) writeDataFile(ctx context.Context, path string, encode func(*bufio.Writer) (int64, error)) (AddFile, error) {
+func (s *store) writeDataFile(ctx context.Context, path string, encode func(*bufio.Writer) (counts, error)) (AddFile, counts, error) {
 	pw := &pipePut{ctx: ctx, b: s.b, key: path}
 	// If encode panics (the engine recovers panics from commits), stop Put
 	// so that it stores nothing and its goroutine ends, then panic again.
@@ -27,23 +27,23 @@ func (s *store) writeDataFile(ctx context.Context, path string, encode func(*buf
 		}
 	}()
 	bw := bufio.NewWriterSize(pw, 256<<10)
-	rows, err := encode(bw)
+	n, err := encode(bw)
 	if err == nil {
 		err = bw.Flush()
 	}
 	if err != nil {
 		pw.abort(err)
-		return AddFile{}, err
+		return AddFile{}, counts{}, err
 	}
-	if rows == 0 {
+	if n.changes == 0 {
 		pw.abort(io.ErrUnexpectedEOF) // nothing was started; this is a no-op
-		return AddFile{}, nil
+		return AddFile{}, counts{}, nil
 	}
 	size, err := pw.close()
 	if err != nil {
-		return AddFile{}, s.errorf("write data file %s: %w", path, err)
+		return AddFile{}, counts{}, s.errorf("write data file %s: %w", path, err)
 	}
-	return AddFile{Path: path, Rows: rows, Bytes: size}, nil
+	return AddFile{Path: path, Rows: n.changes, Bytes: size}, n, nil
 }
 
 // pipePut is an io.Writer that starts Bucket.Put on its first Write and

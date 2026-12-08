@@ -22,7 +22,14 @@ type SourceOption func(*sourceConfig)
 type sourceConfig struct {
 	appendOnly bool
 	maxCommits int
+	open       storage.Opener
 }
+
+// WithOpener makes the source open its table with open (for example one
+// built by s3.Opener with explicit credentials) instead of storage.Open. It
+// takes precedence over an opener carried by the context (see
+// storage.WithOpener).
+func WithOpener(open storage.Opener) SourceOption { return func(c *sourceConfig) { c.open = open } }
 
 // AppendOnly asserts that the table only ever receives positive weights
 // (for example a streaming table), so the source can feed a streaming
@@ -70,6 +77,9 @@ type feed struct {
 
 func (t *feed) Name() string { return t.name }
 
+// Kind returns "table", the kind of this source.
+func (t *feed) Kind() string { return "table" }
+
 // AppendOnly implements stream.AppendOnlySource.
 func (t *feed) AppendOnly() bool { return t.cfg.appendOnly }
 
@@ -83,6 +93,9 @@ func (t *feed) store(ctx context.Context) (*store, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.s == nil {
+		if t.cfg.open != nil {
+			ctx = storage.WithOpener(ctx, t.cfg.open)
+		}
 		s, err := openStore(ctx, t.loc)
 		if err != nil {
 			return nil, err
@@ -93,53 +106,91 @@ func (t *feed) store(ctx context.Context) (*store, error) {
 }
 
 func (t *feed) latest(ctx context.Context, from []byte) ([]byte, error) {
-	s, err := t.store(ctx)
-	if err != nil {
-		return nil, err
-	}
-	f, err := decodeOffset(from)
-	if err != nil {
-		return nil, s.errorf("source %s: %w", t.name, err)
-	}
-	latest, err := s.latest(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if f.Version > 0 {
-		if latest < f.Version {
-			return nil, t.recreated(s, f)
-		}
-		c, err := s.mustReadCommit(ctx, f.Version)
-		if err != nil {
-			return nil, err
-		}
-		if c.TableID != f.Table {
-			return nil, t.recreated(s, f)
-		}
-	}
-	to, n := f, 0
-	for v := f.Version + 1; v <= latest; v++ {
-		c, err := s.mustReadCommit(ctx, v)
-		if err != nil {
-			return nil, err
-		}
-		if to.Version == 0 && to.Table == "" {
-			to.Table = c.TableID
-		} else if c.TableID != to.Table {
-			return nil, t.recreated(s, f)
-		}
+	var to offset
+	n := 0
+	f, err := t.after(ctx, from, func(v int64, c Commit) bool {
+		to.Table = c.TableID
 		if !c.DataChange {
-			continue
+			return true
 		}
 		to.Version, n = v, n+1
-		if t.cfg.maxCommits > 0 && n >= t.cfg.maxCommits {
-			break
-		}
+		return t.cfg.maxCommits <= 0 || n < t.cfg.maxCommits
+	})
+	if err != nil {
+		return nil, err
 	}
-	if to.Version == f.Version {
+	if to.Version == 0 || to.Version == f.Version {
 		return from, nil
 	}
 	return encodeOffset(to)
+}
+
+// Backlog returns how many data-changing versions of the table come after
+// the offset from (versions are this source's unit, in place of files), and
+// the total bytes of their data files. It reads the log entries in that
+// range, not the data files. Versions that change no data (such as
+// checkpoints, or commits of empty deltas) are not counted: the source
+// skips them too. MaxCommitsPerEpoch does not apply.
+func (t *feed) Backlog(ctx context.Context, from []byte) (versions int, bytes int64, err error) {
+	_, err = t.after(ctx, from, func(_ int64, c Commit) bool {
+		if c.DataChange {
+			versions++
+			for _, a := range c.Adds {
+				bytes += a.Bytes
+			}
+		}
+		return true
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+	return versions, bytes, nil
+}
+
+// after calls fn for each commit after the offset from, oldest first, until
+// fn returns false. It checks that from and every commit belong to the same
+// table, and returns the decoded from.
+func (t *feed) after(ctx context.Context, from []byte, fn func(v int64, c Commit) bool) (offset, error) {
+	s, err := t.store(ctx)
+	if err != nil {
+		return offset{}, err
+	}
+	f, err := decodeOffset(from)
+	if err != nil {
+		return offset{}, s.errorf("source %s: %w", t.name, err)
+	}
+	latest, err := s.latest(ctx)
+	if err != nil {
+		return offset{}, err
+	}
+	if f.Version > 0 {
+		if latest < f.Version {
+			return offset{}, t.recreated(s, f)
+		}
+		c, err := s.mustReadCommit(ctx, f.Version)
+		if err != nil {
+			return offset{}, err
+		}
+		if c.TableID != f.Table {
+			return offset{}, t.recreated(s, f)
+		}
+	}
+	table := f.Table
+	for v := f.Version + 1; v <= latest; v++ {
+		c, err := s.mustReadCommit(ctx, v)
+		if err != nil {
+			return offset{}, err
+		}
+		if table == "" {
+			table = c.TableID
+		} else if c.TableID != table {
+			return offset{}, t.recreated(s, f)
+		}
+		if !fn(v, c) {
+			break
+		}
+	}
+	return f, nil
 }
 
 // each calls fn for every commit in (from, to], oldest first, after checking

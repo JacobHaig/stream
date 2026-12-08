@@ -1,0 +1,322 @@
+{
+ "name": "medallion",
+ "state": "failed",
+ "paused": false,
+ "trigger": {
+  "kind": "every",
+  "every": "50ms"
+ },
+ "next_check": "2026-12-08T02:47:55.173504Z",
+ "origin": "sql",
+ "path": "/srv/shop",
+ "upstreams": [],
+ "downstreams": [
+  "reports"
+ ],
+ "tables": 6,
+ "backlog": 1,
+ "last_update": {
+  "pipeline": "medallion",
+  "id": "7",
+  "cause": "new_data",
+  "reason": "cannot read page_views_raw_files",
+  "trigger": "every 50ms",
+  "state": "failed",
+  "queued": "2026-12-08T02:47:21.644673Z",
+  "started": "2026-12-08T02:47:21.646158Z",
+  "ended": "2026-12-08T02:47:25.150955Z",
+  "duration_ms": 3504,
+  "rows": 0,
+  "rows_added": 0,
+  "rows_removed": 0,
+  "rows_read": 0,
+  "bytes_written": 0,
+  "retries": 3,
+  "expectations": {
+   "passed": 0,
+   "failed": 0
+  },
+  "recomputed": [],
+  "schema_changes": [],
+  "flows_done": 0,
+  "flows_total": 6,
+  "progress": 1,
+  "error": "source page_views_raw_files: latest: files source page_views_raw_files (landing/page_views/): files: day5.jsonl: jsonl: line 2: jsontext: invalid character 'o' in literal null (expecting 'u') after offset 1"
+ },
+ "current_update": null,
+ "queued": null,
+ "waiting": null,
+ "error": "source page_views_raw_files: latest: files source page_views_raw_files (landing/page_views/): files: day5.jsonl: jsonl: line 2: jsontext: invalid character 'o' in literal null (expecting 'u') after offset 1",
+ "history": [
+  {
+   "id": "1",
+   "state": "waiting",
+   "cause": "startup",
+   "started": "2026-12-08T02:47:15.668311Z",
+   "duration_ms": 3,
+   "rows": 0
+  },
+  {
+   "id": "2",
+   "state": "completed",
+   "cause": "new_data",
+   "started": "2026-12-08T02:47:16.371507Z",
+   "duration_ms": 195,
+   "rows": 17
+  },
+  {
+   "id": "3",
+   "state": "completed",
+   "cause": "new_data",
+   "started": "2026-12-08T02:47:17.294094Z",
+   "duration_ms": 177,
+   "rows": 18
+  },
+  {
+   "id": "4",
+   "state": "completed",
+   "cause": "startup",
+   "started": "2026-12-08T02:47:18.207458Z",
+   "duration_ms": 151,
+   "rows": 7
+  },
+  {
+   "id": "5",
+   "state": "completed",
+   "cause": "new_data",
+   "started": "2026-12-08T02:47:19.041854Z",
+   "duration_ms": 198,
+   "rows": 10
+  },
+  {
+   "id": "6",
+   "state": "completed",
+   "cause": "full_refresh",
+   "started": "2026-12-08T02:47:20.616867Z",
+   "duration_ms": 244,
+   "rows": 28
+  },
+  {
+   "id": "7",
+   "state": "failed",
+   "cause": "new_data",
+   "started": "2026-12-08T02:47:21.646158Z",
+   "duration_ms": 3504,
+   "rows": 0
+  }
+ ],
+ "state_bytes": 1281,
+ "now": "2026-12-08T02:47:26.278865Z",
+ "sources": [
+  {
+   "name": "page_views_raw_files",
+   "kind": "files",
+   "path": "landing/page_views/",
+   "last_check": "2026-12-08T02:47:21.644309Z",
+   "poll_ms": 0,
+   "last_new_input": "2026-12-08T02:47:20.84461Z",
+   "backlog": 1,
+   "backlog_unit": "files",
+   "offset": "3 files",
+   "backlog_bytes": 57,
+   "error": "files source page_views_raw_files (landing/page_views/): files: day5.jsonl: jsonl: line 2: jsontext: invalid character 'o' in literal null (expecting 'u') after offset 1"
+  },
+  {
+   "name": "users_cdc_files",
+   "kind": "files",
+   "path": "landing/users/",
+   "last_check": "2026-12-08T02:47:21.644665Z",
+   "poll_ms": 0,
+   "last_new_input": "2026-12-08T02:47:20.84461Z",
+   "backlog": 0,
+   "backlog_unit": "files",
+   "offset": "3 files",
+   "backlog_bytes": 0
+  }
+ ],
+ "graph": {
+  "nodes": [
+   {
+    "id": "source:page_views_raw_files",
+    "name": "page_views_raw_files",
+    "kind": "source",
+    "pipeline": "medallion",
+    "layer": "source",
+    "status": "failed",
+    "rows": null,
+    "rows_added": 0,
+    "rows_removed": 0,
+    "rows_last": 0,
+    "duration_ms": 0,
+    "backlog": 1,
+    "backlog_unit": "files",
+    "error": "files source page_views_raw_files (landing/page_views/): files: day5.jsonl: jsonl: line 2: jsontext: invalid character 'o' in literal null (expecting 'u') after offset 1"
+   },
+   {
+    "id": "source:users_cdc_files",
+    "name": "users_cdc_files",
+    "kind": "source",
+    "pipeline": "medallion",
+    "layer": "source",
+    "status": "idle",
+    "rows": null,
+    "rows_added": 0,
+    "rows_removed": 0,
+    "rows_last": 0,
+    "duration_ms": 0,
+    "backlog": 0,
+    "backlog_unit": "files"
+   },
+   {
+    "id": "page_views_raw",
+    "name": "page_views_raw",
+    "kind": "streaming_table",
+    "pipeline": "medallion",
+    "layer": "bronze",
+    "status": "completed",
+    "rows": 9,
+    "rows_added": 9,
+    "rows_removed": 0,
+    "rows_last": 9,
+    "duration_ms": 193,
+    "decision": {
+     "kind": "full_refresh",
+     "reason": "full refresh requested"
+    }
+   },
+   {
+    "id": "page_views",
+    "name": "page_views",
+    "kind": "streaming_table",
+    "pipeline": "medallion",
+    "layer": "silver",
+    "status": "completed",
+    "rows": 5,
+    "rows_added": 5,
+    "rows_removed": 0,
+    "rows_last": 5,
+    "duration_ms": 185,
+    "decision": {
+     "kind": "full_refresh",
+     "reason": "full refresh requested"
+    }
+   },
+   {
+    "id": "views_per_day",
+    "name": "views_per_day",
+    "kind": "materialized_view",
+    "pipeline": "medallion",
+    "layer": "gold",
+    "status": "completed",
+    "rows": 3,
+    "rows_added": 3,
+    "rows_removed": 0,
+    "rows_last": 3,
+    "duration_ms": 201,
+    "decision": {
+     "kind": "full_refresh",
+     "reason": "full refresh requested"
+    }
+   },
+   {
+    "id": "users",
+    "name": "users",
+    "kind": "auto_cdc",
+    "pipeline": "medallion",
+    "layer": "bronze",
+    "status": "completed",
+    "rows": 2,
+    "rows_added": 2,
+    "rows_removed": 0,
+    "rows_last": 2,
+    "duration_ms": 197,
+    "decision": {
+     "kind": "full_refresh",
+     "reason": "full refresh requested"
+    }
+   },
+   {
+    "id": "views_per_country",
+    "name": "views_per_country",
+    "kind": "materialized_view",
+    "pipeline": "medallion",
+    "layer": "gold",
+    "status": "completed",
+    "rows": 1,
+    "rows_added": 1,
+    "rows_removed": 0,
+    "rows_last": 1,
+    "duration_ms": 185,
+    "decision": {
+     "kind": "full_refresh",
+     "reason": "full refresh requested"
+    }
+   },
+   {
+    "id": "page_views_slim",
+    "name": "page_views_slim",
+    "kind": "streaming_table",
+    "pipeline": "medallion",
+    "layer": "silver",
+    "status": "completed",
+    "rows": 8,
+    "rows_added": 8,
+    "rows_removed": 0,
+    "rows_last": 8,
+    "duration_ms": 189,
+    "decision": {
+     "kind": "full_refresh",
+     "reason": "full refresh requested"
+    }
+   }
+  ],
+  "edges": [
+   {
+    "from": "source:page_views_raw_files",
+    "to": "page_views_raw",
+    "rows": 9
+   },
+   {
+    "from": "page_views_raw",
+    "to": "page_views",
+    "rows": 9
+   },
+   {
+    "from": "page_views",
+    "to": "views_per_day",
+    "rows": 5
+   },
+   {
+    "from": "source:users_cdc_files",
+    "to": "users",
+    "rows": 5
+   },
+   {
+    "from": "page_views",
+    "to": "views_per_country",
+    "rows": 5
+   },
+   {
+    "from": "users",
+    "to": "views_per_country",
+    "rows": 2
+   },
+   {
+    "from": "page_views_raw",
+    "to": "page_views_slim",
+    "rows": 9
+   }
+  ]
+ },
+ "config": {
+  "checkpoints": "/srv/shop/_lake/_checkpoints/medallion",
+  "name": "medallion",
+  "origin": "sql",
+  "sql": "/srv/shop",
+  "storage": "/srv/shop/_lake",
+  "trigger": {
+   "kind": "every",
+   "every": "50ms"
+  }
+ }
+}

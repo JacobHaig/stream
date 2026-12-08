@@ -389,3 +389,76 @@ func TestStatMissingBucketIsNotExist(t *testing.T) {
 		t.Errorf("Open in missing bucket matched ErrNotExist: %v", err)
 	}
 }
+
+// TestOpenerIsolation runs two S3 configurations in one process: each
+// opener reaches only its own endpoint with its own credentials, and the
+// environment's (wrong) credentials are never used.
+func TestOpenerIsolation(t *testing.T) {
+	t.Setenv("AWS_ACCESS_KEY_ID", "WRONG")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "wrong")
+	srvA := s3test.NewServer(t, s3test.WithRegion("eu-west-1"),
+		s3test.WithCredentials(s3.Credentials{AccessKeyID: "AKA", SecretAccessKey: "secret-a"}))
+	srvB := s3test.NewServer(t, s3test.WithRegion("ap-east-1"),
+		s3test.WithCredentials(s3.Credentials{AccessKeyID: "AKB", SecretAccessKey: "secret-b", SessionToken: "tok-b"}))
+	srvA.CreateBucket("lake")
+	srvB.CreateBucket("lake")
+	ctxA := storage.WithOpener(t.Context(), srvA.Opener())
+	ctxB := storage.WithOpener(t.Context(), srvB.Opener())
+
+	for _, c := range []struct {
+		ctx  context.Context
+		body string
+	}{{ctxA, "from A"}, {ctxB, "from B"}} {
+		b, err := storage.Open(c.ctx, "s3://lake/tables/t")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Put(c.ctx, "x", strings.NewReader(c.body)); err != nil {
+			t.Fatalf("Put %q: %v", c.body, err)
+		}
+	}
+	for srv, want := range map[*s3test.Server]string{srvA: "from A", srvB: "from B"} {
+		if got, _ := srv.Object("lake", "tables/t/x"); string(got) != want {
+			t.Errorf("server holds %q, want %q (cross-talk)", got, want)
+		}
+	}
+	// Without an opener the environment is used, and it is wrong.
+	b, err := storage.Open(t.Context(), srvA.URL("lake", "tables/t"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Stat(t.Context(), "x"); err == nil {
+		t.Error("default opener used credentials other than the environment's")
+	}
+	// Other schemes fall back to the default backends.
+	m, err := storage.Open(ctxA, "mem://"+t.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Put(ctxA, "k", strings.NewReader("v")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := storage.Open(ctxA, "s3://lake/p?bogus=1"); err == nil {
+		t.Error("opener accepted an unknown URL parameter")
+	}
+}
+
+// An opener that itself calls storage.Open with the context it was given
+// gets the default behaviour instead of recursing.
+func TestOpenerDoesNotRecurse(t *testing.T) {
+	calls := 0
+	var open storage.Opener = func(ctx context.Context, url string) (storage.Bucket, error) {
+		calls++
+		return storage.Open(ctx, url)
+	}
+	ctx := storage.WithOpener(t.Context(), open)
+	if _, err := storage.Open(ctx, "mem://"+t.Name()); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Errorf("opener called %d times, want 1", calls)
+	}
+	if storage.OpenerFrom(storage.WithOpener(ctx, nil)) != nil {
+		t.Error("WithOpener(ctx, nil) did not remove the opener")
+	}
+}

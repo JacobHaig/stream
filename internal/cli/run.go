@@ -1,0 +1,251 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/uhstray-io/stream/engine"
+)
+
+// defaultInterval is how often a continuous run checks its sources.
+const defaultInterval = 10 * time.Second
+
+func init() {
+	Register(&Command{
+		Name:    "run",
+		Summary: "run the SQL pipelines in a folder: once, or continuously until stopped",
+		Usage:   "stream run DIR|stream.yaml [--once | --continuous[=10s]] [flags]",
+		Help: `Pipelines
+  Every folder under DIR (DIR included) that holds .sql files is one
+  pipeline, named after the folder. Folders whose names start with "_" or
+  "." are skipped. A query may read a table of another pipeline by its
+  name; the engine finds the dependency and runs the pipelines in order.
+  Relative paths in the SQL, such as read_files('landing/views/', ...),
+  are relative to DIR. With a stream.yaml in DIR (or given instead of
+  DIR), its pipelines, storage, checkpoints and parallelism are used, and
+  the flags override them; its triggers are for 'stream serve'.
+
+Storage
+  Tables are stored at <storage>/<table>. The default storage is DIR/_lake
+  and the default checkpoints are DIR/_lake/_checkpoints (with --storage
+  set: <storage>/_checkpoints). Any storage URL works: a path, file://,
+  mem:// or s3://.
+
+Modes
+  --once processes the data that is there and stops. Without it, stream
+  runs until SIGINT (Ctrl-C) or SIGTERM, checking the sources every
+  interval (--continuous=30s to change it), and then stops cleanly: the
+  update in progress finishes or is discarded, and the next run continues
+  from the checkpoints. A table whose input has no data yet waits; it is
+  not an error.
+
+Exit status: 0 on success (and after a clean stop), 1 when a pipeline failed.`,
+		Flags: func(fs *flag.FlagSet) func(context.Context, *Env, []string) error {
+			o := &runOptions{interval: defaultInterval}
+			fs.BoolVar(&o.once, "once", false, "process the data that is there, then stop")
+			fs.Var((*continuousFlag)(o), "continuous", "run until stopped, checking sources every `interval` (default 10s)")
+			fs.StringVar(&o.storage, "storage", "", "table storage `URL` (default DIR/_lake)")
+			fs.StringVar(&o.checkpoints, "checkpoints", "", "checkpoint `URL` (default DIR/_lake/_checkpoints, or <storage>/_checkpoints)")
+			fs.Var((*listFlag)(&o.refresh), "full-refresh", "rebuild `TABLE` (its pipeline and every pipeline downstream) from the beginning of the sources; \"all\" for every pipeline; may repeat")
+			fs.IntVar(&o.parallelism, "parallelism", 0, "operators run at once per pipeline (default: number of CPUs)")
+			fs.BoolVar(&o.verbose, "v", false, "verbose: print initial schemas, skipped checks and the engine log")
+			return func(ctx context.Context, env *Env, args []string) error {
+				if len(args) != 1 {
+					return usageError("want one folder or stream.yaml, got %d arguments", len(args))
+				}
+				if o.once && o.continuousSet {
+					return usageError("--once and --continuous cannot be used together")
+				}
+				return run(ctx, env, args[0], o)
+			}
+		},
+	})
+}
+
+type runOptions struct {
+	once          bool
+	continuousSet bool
+	interval      time.Duration
+	storage       string
+	checkpoints   string
+	refresh       []string
+	parallelism   int
+	verbose       bool
+}
+
+// continuousFlag is --continuous or --continuous=30s.
+type continuousFlag runOptions
+
+func (f *continuousFlag) IsBoolFlag() bool { return true }
+
+func (f *continuousFlag) String() string {
+	if f == nil || !f.continuousSet {
+		return ""
+	}
+	return f.interval.String()
+}
+
+func (f *continuousFlag) Set(s string) error {
+	f.continuousSet = true
+	switch s {
+	case "true":
+		f.interval = defaultInterval
+		return nil
+	case "false":
+		f.continuousSet = false
+		return nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		return fmt.Errorf("want a positive duration such as 30s or 1m, got %q", s)
+	}
+	f.interval = d
+	return nil
+}
+
+// listFlag collects a repeatable, comma-separated flag.
+type listFlag []string
+
+func (f *listFlag) String() string { return strings.Join(*f, ",") }
+
+func (f *listFlag) Set(s string) error {
+	for v := range strings.SplitSeq(s, ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			*f = append(*f, v)
+		}
+	}
+	return nil
+}
+
+func run(ctx context.Context, env *Env, dir string, o *runOptions) error {
+	pr, err := loadProjectConfig(dir, loadOptions{storage: o.storage, checkpoints: o.checkpoints, parallelism: o.parallelism})
+	if err != nil {
+		printErrors(env, env.Stderr, splitErrors(err))
+		return failed
+	}
+	refresh, err := refreshSet(pr, o.refresh)
+	if err != nil {
+		return &ExitError{Code: 2, Err: err}
+	}
+
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	names := make([]string, len(pr.pipelines))
+	for i, sp := range pr.pipelines {
+		names[i] = sp.name
+	}
+	logger := slog.New(slog.DiscardHandler)
+	if o.verbose {
+		logger = slog.New(slog.NewTextHandler(env.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	}
+	sum := newSummary(env, o.verbose, names)
+	e := engine.New(engine.Checkpoints(pr.checkpoints), engine.Logger(logger), engine.OnEvent(sum.event),
+		engine.WithOpener(pr.opener))
+	trigger := engine.Triggered()
+	if !o.once {
+		trigger = engine.Continuous(o.interval)
+	}
+	var addErrs []string
+	for _, sp := range pr.pipelines {
+		var opts []engine.PipelineOption
+		if refresh[sp.name] {
+			opts = append(opts, engine.FullRefresh())
+		}
+		if err := e.Add(sp.p, trigger, opts...); err != nil {
+			_, carets := pr.describeErrors(err)
+			addErrs = append(addErrs, carets...)
+		}
+	}
+	if len(addErrs) > 0 {
+		printErrors(env, env.Stderr, addErrs)
+		return failed
+	}
+
+	mode := "once"
+	if !o.once {
+		mode = fmt.Sprintf("continuous, checking sources every %s; Ctrl-C to stop", o.interval)
+	}
+	fmt.Fprintf(env.Stdout, "%s %s (%s)\n", env.style(ansiBold, "stream run"), strings.Join(names, ", "), mode)
+	fmt.Fprintf(env.Stdout, "  storage      %s\n  checkpoints  %s\n", pr.storage, pr.checkpoints)
+	if len(refresh) > 0 {
+		var rs []string
+		for _, n := range names {
+			if refresh[n] {
+				rs = append(rs, n)
+			}
+		}
+		fmt.Fprintf(env.Stdout, "  full refresh %s (and every pipeline downstream)\n", strings.Join(rs, ", "))
+	}
+
+	// After the first signal, a second one stops the process at once.
+	runDone := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			stop()
+			fmt.Fprintln(env.Stderr, "stream: stopping after the current step (press Ctrl-C again to quit at once)")
+		case <-runDone:
+		}
+	}()
+	start := time.Now()
+	runErr := e.Run(ctx)
+	close(runDone)
+
+	sum.final(e.Status(), time.Since(start))
+	if runErr != nil {
+		if ctx.Err() != nil && errors.Is(runErr, context.Canceled) && !hasFailure(e.Status()) {
+			return nil // stopped by a signal: a clean stop
+		}
+		fmt.Fprintln(env.Stderr)
+		_, carets := pr.describeErrors(runErr)
+		printErrors(env, env.Stderr, carets)
+		return failed
+	}
+	return nil
+}
+
+func hasFailure(st []engine.Status) bool {
+	return slices.ContainsFunc(st, func(s engine.Status) bool { return s.State == engine.StateFailed })
+}
+
+// refreshSet maps the --full-refresh values (tables, or "all") to the
+// pipelines that define them.
+func refreshSet(pr *project, values []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	for _, v := range values {
+		if v == "all" {
+			for _, sp := range pr.pipelines {
+				out[sp.name] = true
+			}
+			continue
+		}
+		sp := pr.pipelineOf(v)
+		if sp == nil {
+			// A pipeline name works too.
+			for _, p := range pr.pipelines {
+				if p.name == v {
+					sp = p
+				}
+			}
+		}
+		if sp == nil {
+			var all []string
+			for _, p := range pr.pipelines {
+				all = append(all, p.tables...)
+			}
+			return nil, fmt.Errorf("--full-refresh %s: no such table; tables: %s", v, strings.Join(all, ", "))
+		}
+		out[sp.name] = true
+	}
+	return out, nil
+}

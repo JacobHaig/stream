@@ -17,8 +17,16 @@
 //	srv := s3test.NewServer(t)
 //	b := srv.Bucket(t, "lake") // a storage.Bucket backed by bucket "lake"
 //
-// Typical use with code that takes URLs (credentials go through the
-// environment, so such a test cannot call t.Parallel):
+// Typical use with code that takes URLs, with the server's settings carried
+// by an explicit opener (parallel-safe; several servers can coexist):
+//
+//	srv := s3test.NewServer(t)
+//	srv.CreateBucket("lake")
+//	ctx := storage.WithOpener(t.Context(), srv.Opener())
+//	b, err := storage.Open(ctx, "s3://lake/tables/orders")
+//
+// Or with credentials in the environment (such a test cannot call
+// t.Parallel):
 //
 //	srv := s3test.NewServer(t)
 //	srv.SetEnv(t)
@@ -186,6 +194,15 @@ func (s *Server) URL(bucket, prefix string) string {
 	u := url.URL{Scheme: "s3", Host: bucket, Path: "/" + strings.Trim(prefix, "/"), RawQuery: q.Encode()}
 	return u.String()
 }
+
+// Opener returns a storage.Opener that opens s3:// URLs on this server with
+// its credentials, region and endpoint (path style), and other URLs with
+// storage.OpenDefault. Unlike SetEnv it touches no process-wide state, so
+// tests that use it can run in parallel and can use several servers at once:
+// pass it to an option such as files.WithOpener, or carry it on the context
+// with storage.WithOpener, and use plain s3://bucket/prefix URLs. Buckets are
+// not created; call CreateBucket.
+func (s *Server) Opener() storage.Opener { return s3.Opener(s.Config()) }
 
 // SetEnv sets AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN and
 // AWS_REGION to the server's values for the duration of the test, with

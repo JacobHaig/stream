@@ -12,11 +12,12 @@ import (
 // medallionGo is the scenario of testdata/medallion written in Go, in small
 // named steps. SQL names a read_files source after its table or flow
 // (<name>_files); the Go version uses the same names.
-func medallionGo() *stream.Pipeline {
+// land is the landing URL, mem://landing in the SQL files.
+func medallionGo(land string) *stream.Pipeline {
 	p := stream.NewPipeline("medallion")
 
 	// Bronze: raw page views, as they land.
-	viewFiles := p.ReadFiles("page_views_raw_files", "mem://landing/page_views/", stream.JSON)
+	viewFiles := p.ReadFiles("page_views_raw_files", land+"/page_views/", stream.JSON)
 	raw := p.StreamingTable("page_views_raw", viewFiles)
 
 	// Silver: the columns we use, and only rows with a user.
@@ -29,7 +30,7 @@ func medallionGo() *stream.Pipeline {
 	p.MaterializedView("views_per_day", perDay)
 
 	// Users, kept up to date from change events.
-	userEvents := p.ReadFiles("users_cdc_files", "mem://landing/users/", stream.CSV)
+	userEvents := p.ReadFiles("users_cdc_files", land+"/users/", stream.CSV)
 	users := p.AutoCDC("users", userEvents,
 		stream.Keys("id"),
 		stream.SequenceBy("seq"),
@@ -45,7 +46,7 @@ func medallionGo() *stream.Pipeline {
 }
 
 func TestGoAndSQLBuildTheSamePlan(t *testing.T) {
-	goPlan, err := medallionGo().Plan()
+	goPlan, err := medallionGo("mem://landing").Plan()
 	if err != nil {
 		t.Fatal(err)
 	}

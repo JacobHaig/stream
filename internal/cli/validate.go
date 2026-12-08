@@ -1,0 +1,484 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+
+	"github.com/uhstray-io/stream/plan"
+	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/sql/bind"
+	"github.com/uhstray-io/stream/table"
+)
+
+func init() {
+	Register(&Command{
+		Name:    "validate",
+		Summary: "parse and bind every SQL file; print each table's schema and plan",
+		Usage:   "stream validate DIR|stream.yaml [--json]",
+		Help: `Every folder under DIR with .sql files is one pipeline, or stream.yaml lists
+them (see 'stream run -h'); the config is checked too.
+validate reads the schema of every source (not its data), binds every query
+and prints, per table: its kind, inputs, schema and compiled plan. A table
+that reads a source with no data yet shows "schema not known until data
+arrives"; that is not an error.
+
+Exit status: 0 when every file is valid, 1 when there are errors.`,
+		Flags: func(fs *flag.FlagSet) func(context.Context, *Env, []string) error {
+			asJSON := fs.Bool("json", false, "print the report as JSON")
+			storage := fs.String("storage", "", "table storage URL (default DIR/_lake); used for table locations")
+			return func(ctx context.Context, env *Env, args []string) error {
+				if len(args) != 1 {
+					return usageError("want one folder or stream.yaml, got %d arguments", len(args))
+				}
+				return validate(ctx, env, args[0], *storage, *asJSON)
+			}
+		},
+	})
+}
+
+// report is what validate prints, as text or JSON.
+type report struct {
+	Root        string           `json:"root"`
+	Storage     string           `json:"storage"`
+	Checkpoints string           `json:"checkpoints"`
+	Pipelines   []pipelineReport `json:"pipelines"`
+	Errors      []string         `json:"errors,omitempty"` // errors not tied to one pipeline
+	OK          bool             `json:"ok"`
+}
+
+type pipelineReport struct {
+	Name   string        `json:"name"`
+	Dir    string        `json:"dir"`
+	Files  []string      `json:"files"`
+	Tables []tableReport `json:"tables"`
+	Errors []string      `json:"errors,omitempty"`
+	carets []string      // Errors with the source line and a caret, for text output
+}
+
+type tableReport struct {
+	Name         string         `json:"name"`
+	Kind         string         `json:"kind"`
+	DefinedAt    string         `json:"defined_at,omitempty"`
+	Location     string         `json:"location"`
+	Inputs       []string       `json:"inputs"`
+	Expectations []string       `json:"expectations,omitempty"`
+	SchemaKnown  bool           `json:"schema_known"`
+	Schema       []columnReport `json:"schema"`
+	// Waiting says why the table cannot be compiled yet (no data).
+	Waiting string `json:"waiting,omitempty"`
+	// Plan is the compiled operator tree, when the pipeline compiled.
+	Plan *explainReport `json:"plan,omitempty"`
+	// Definition is the logical plan as text.
+	Definition string `json:"definition"`
+}
+
+type columnReport struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+
+type explainReport struct {
+	Op       string           `json:"op"`
+	Detail   string           `json:"detail,omitempty"`
+	Schema   string           `json:"schema,omitempty"`
+	Children []*explainReport `json:"children,omitempty"`
+}
+
+func validate(ctx context.Context, env *Env, dir, storage string, asJSON bool) error {
+	pr, err := loadProjectConfig(dir, loadOptions{storage: storage})
+	if err != nil {
+		if asJSON {
+			writeJSON(env.Stdout, report{Errors: splitErrors(err)})
+		} else {
+			printErrors(env, env.Stderr, splitErrors(err))
+		}
+		return failed
+	}
+	rep := describe(ctx, pr)
+	if asJSON {
+		if err := writeJSON(env.Stdout, rep); err != nil {
+			return err
+		}
+	} else {
+		printReport(env, rep)
+	}
+	if !rep.OK {
+		return failed
+	}
+	return nil
+}
+
+// describe binds and compiles every pipeline of a project, upstream
+// pipelines first. A table of another pipeline that has no data yet is
+// bound against the schema compiled for it, as the engine does.
+func describe(ctx context.Context, pr *project) report {
+	rep := report{Root: pr.root, Storage: pr.storage, Checkpoints: pr.checkpoints, OK: true}
+	plans := map[*sqlPipeline]*plan.Pipeline{}
+	planErrs := map[*sqlPipeline]error{}
+	for _, sp := range pr.pipelines {
+		plans[sp], planErrs[sp] = sp.p.Plan()
+	}
+	hints := map[string]*row.Schema{} // normalized table location -> compiled schema
+	schemaOf := func(ctx context.Context, src plan.Source) (*row.Schema, error) {
+		s, err := src.Schema(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if s.Len() == 0 {
+			if t, ok := src.(interface{ TableLocation() string }); ok {
+				if h := hints[t.TableLocation()]; h != nil {
+					return h, nil
+				}
+			}
+		}
+		if s == nil {
+			s = row.MustSchema()
+		}
+		return s, nil
+	}
+	reports := map[*sqlPipeline]pipelineReport{}
+	for _, sp := range upstreamFirst(pr, plans) {
+		p := pipelineReport{Name: sp.name, Dir: rel(pr.root, sp.dir), Tables: []tableReport{}}
+		if p.Dir == "." {
+			p.Dir = ""
+		}
+		for _, f := range sp.files {
+			p.Files = append(p.Files, rel(pr.root, f))
+		}
+		pl := plans[sp]
+		if err := planErrs[sp]; err != nil {
+			p.Errors, p.carets = pr.describeErrors(err)
+			rep.OK = false
+			reports[sp] = p
+			continue
+		}
+		defs := map[string]*plan.Table{}
+		for _, t := range pl.Tables {
+			defs[t.Name] = t
+		}
+		prog, err := plan.Compile(ctx, pl, plan.SourceSchema(schemaOf))
+		if err == nil {
+			for _, ti := range prog.Tables() {
+				tr := tableOf(sp, pr, defs[ti.Name])
+				tr.Inputs = ti.Inputs
+				tr.Location = ti.Location
+				tr.Plan = explainOf(ti.Explain)
+				setSchema(&tr, ti.Schema)
+				p.Tables = append(p.Tables, tr)
+				hints[table.NormalizeLocation(ti.Location)] = ti.Schema
+			}
+			reports[sp] = p
+			continue
+		}
+		// The pipeline did not compile: show the logical plans, and say
+		// which tables wait for data and which have errors.
+		waiting := map[string]string{}
+		for _, e := range unjoin(err) {
+			if t, why, ok := waitingFor(e); ok {
+				waiting[t] = why
+				continue
+			}
+			plain, caret := pr.describeError(e)
+			p.Errors = append(p.Errors, plain)
+			p.carets = append(p.carets, caret)
+		}
+		if len(p.Errors) > 0 {
+			rep.OK = false
+		}
+		for _, t := range pl.Tables {
+			tr := tableOf(sp, pr, t)
+			tr.Inputs = inputsOf(t.Query)
+			tr.Waiting = waiting[t.Name]
+			p.Tables = append(p.Tables, tr)
+		}
+		// A table that reads a waiting table waits too.
+		for changed := true; changed; {
+			changed = false
+			for i := range p.Tables {
+				tr := &p.Tables[i]
+				if tr.Waiting != "" {
+					continue
+				}
+				for _, in := range tr.Inputs {
+					if waiting[in] != "" {
+						tr.Waiting = "waiting for " + in
+						waiting[tr.Name] = tr.Waiting
+						changed = true
+						break
+					}
+				}
+			}
+		}
+		reports[sp] = p
+	}
+	for _, sp := range pr.pipelines {
+		rep.Pipelines = append(rep.Pipelines, reports[sp])
+	}
+	return rep
+}
+
+// upstreamFirst orders the pipelines so that a pipeline comes after the
+// pipelines whose tables it reads (as far as there is no cycle).
+func upstreamFirst(pr *project, plans map[*sqlPipeline]*plan.Pipeline) []*sqlPipeline {
+	var out []*sqlPipeline
+	state := map[*sqlPipeline]int{} // 1 visiting, 2 done
+	var visit func(sp *sqlPipeline)
+	visit = func(sp *sqlPipeline) {
+		if state[sp] != 0 {
+			return
+		}
+		state[sp] = 1
+		if pl := plans[sp]; pl != nil {
+			for _, t := range pl.Tables {
+				for _, in := range inputsOf(t.Query) {
+					if up := pr.pipelineOf(in); up != nil && up != sp {
+						visit(up)
+					}
+				}
+			}
+		}
+		state[sp] = 2
+		out = append(out, sp)
+	}
+	for _, sp := range pr.pipelines {
+		visit(sp)
+	}
+	return out
+}
+
+func tableOf(sp *sqlPipeline, pr *project, t *plan.Table) tableReport {
+	tr := tableReport{Name: t.Name, Kind: kindText(t.Kind), DefinedAt: sp.at[t.Name], Location: pr.tableLocation(t.Name),
+		Schema: []columnReport{}, Inputs: []string{}}
+	if t.Location != "" {
+		tr.Location = t.Location
+	}
+	for _, e := range t.Expectations {
+		tr.Expectations = append(tr.Expectations, fmt.Sprintf("%s: %s (on violation %s)", e.Name, e.Cond, e.Policy))
+	}
+	tr.Definition = bind.FormatTable(t)
+	return tr
+}
+
+func setSchema(tr *tableReport, s *row.Schema) {
+	tr.SchemaKnown = s.Len() > 0
+	for _, c := range s.Columns() {
+		tr.Schema = append(tr.Schema, columnReport{Name: c.Name, Type: c.Kind.String()})
+	}
+}
+
+func explainOf(e *plan.Explain) *explainReport {
+	if e == nil {
+		return nil
+	}
+	r := &explainReport{Op: e.Op, Detail: e.Detail, Schema: e.Schema}
+	for _, c := range e.Children {
+		r.Children = append(r.Children, explainOf(c))
+	}
+	return r
+}
+
+// inputsOf lists the tables and sources a query reads, in order.
+func inputsOf(n plan.Node) []string {
+	out := []string{}
+	var walk func(plan.Node)
+	walk = func(n plan.Node) {
+		switch n := n.(type) {
+		case plan.Scan:
+			name := n.Table
+			if n.Source != nil {
+				name = n.Source.Name()
+			}
+			if name != "" && !slices.Contains(out, name) {
+				out = append(out, name)
+			}
+		case plan.Filter:
+			walk(n.Input)
+		case plan.Project:
+			walk(n.Input)
+		case plan.Aggregate:
+			walk(n.Input)
+		case plan.Distinct:
+			walk(n.Input)
+		case plan.Join:
+			walk(n.Left)
+			walk(n.Right)
+		case plan.Union:
+			for _, in := range n.Inputs {
+				walk(in)
+			}
+		}
+	}
+	walk(n)
+	return out
+}
+
+// kindText names a table kind as in SQL.
+func kindText(k plan.TableKind) string {
+	switch k {
+	case plan.StreamingTable:
+		return "streaming table"
+	case plan.MaterializedView:
+		return "materialized view"
+	case plan.AutoCDC:
+		return "auto cdc (scd 1)"
+	case plan.AutoCDCHistory:
+		return "auto cdc (scd 2)"
+	}
+	return k.String()
+}
+
+// unjoin returns the errors of an errors.Join tree, flattened.
+func unjoin(err error) []error {
+	if err == nil {
+		return nil
+	}
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		var out []error
+		for _, e := range j.Unwrap() {
+			out = append(out, unjoin(e)...)
+		}
+		return out
+	}
+	// fmt.Errorf("pipeline x: %w", joined) wraps a joined error: keep the
+	// inner errors, which already name their table.
+	if inner := errors.Unwrap(err); inner != nil {
+		if _, ok := inner.(interface{ Unwrap() []error }); ok {
+			return unjoin(inner)
+		}
+	}
+	return []error{err}
+}
+
+func splitErrors(err error) []string {
+	var out []string
+	for _, e := range unjoin(err) {
+		out = append(out, e.Error())
+	}
+	return out
+}
+
+// waitingFor reports whether a compile error only means that an input has
+// no data yet, and returns the table and a reason such as "waiting for
+// column user_id from page_views_raw (no data yet)".
+func waitingFor(err error) (table, why string, ok bool) {
+	var be *plan.BindError
+	if !errors.As(err, &be) || !be.InputEmpty {
+		return "", "", false
+	}
+	why = "waiting for data"
+	if be.Column != "" {
+		why = "waiting for column " + be.Column
+	}
+	if be.Input != "" {
+		why += " from " + be.Input
+	}
+	return be.Table, why + " (no data yet)", true
+}
+
+func printErrors(env *Env, w io.Writer, errs []string) {
+	label := "error:"
+	if (w == env.Stderr && env.ErrColor) || (w == env.Stdout && env.Color) {
+		label = ansiRed + label + ansiReset
+	}
+	for _, e := range errs {
+		fmt.Fprintf(w, "%s %s\n", label, strings.TrimRight(e, "\n"))
+	}
+}
+
+func printReport(env *Env, rep report) {
+	w := env.Stdout
+	fmt.Fprintf(w, "storage      %s\ncheckpoints  %s\n", rep.Storage, rep.Checkpoints)
+	var nTables, nErrs, nWait int
+	for _, p := range rep.Pipelines {
+		fmt.Fprintf(w, "\n%s %s  (%s, %s)\n", env.style(ansiBold, "pipeline"), env.style(ansiBold+ansiCyan, p.Name),
+			plural(int64(len(p.Files)), "file", "files"), plural(int64(len(p.Tables)), "table", "tables"))
+		for _, t := range p.Tables {
+			nTables++
+			printTable(env, t)
+		}
+		if len(p.Errors) > 0 {
+			fmt.Fprintln(w)
+			printErrors(env, w, p.carets)
+			nErrs += len(p.Errors)
+		}
+		for _, t := range p.Tables {
+			if t.Waiting != "" {
+				nWait++
+			}
+		}
+	}
+	fmt.Fprintln(w)
+	switch {
+	case nErrs > 0:
+		fmt.Fprintln(w, env.style(ansiRed, fmt.Sprintf("%s found.", plural(int64(nErrs), "error", "errors"))))
+	case nWait > 0:
+		fmt.Fprintf(w, "%s %s valid; %d wait for data.\n", env.style(ansiGreen, "ok:"), plural(int64(nTables), "table", "tables"), nWait)
+	default:
+		fmt.Fprintf(w, "%s %s valid.\n", env.style(ansiGreen, "ok:"), plural(int64(nTables), "table", "tables"))
+	}
+}
+
+func printTable(env *Env, t tableReport) {
+	w := env.Stdout
+	fmt.Fprintf(w, "\n  %s  %s", env.style(ansiBold, t.Name), t.Kind)
+	if t.DefinedAt != "" {
+		fmt.Fprintf(w, "  %s", env.style(ansiDim, t.DefinedAt))
+	}
+	fmt.Fprintln(w)
+	fmt.Fprintf(w, "    inputs    %s\n", orNone(strings.Join(t.Inputs, ", ")))
+	for _, e := range t.Expectations {
+		fmt.Fprintf(w, "    expect    %s\n", e)
+	}
+	switch {
+	case t.Waiting != "":
+		fmt.Fprintf(w, "    schema    %s\n", env.style(ansiYellow, "schema not known until data arrives: "+t.Waiting))
+	case !t.SchemaKnown:
+		fmt.Fprintf(w, "    schema    %s\n", env.style(ansiYellow, "schema not known until data arrives"))
+	default:
+		g := &grid{}
+		for _, c := range t.Schema {
+			g.add(c.Name, c.Type)
+		}
+		fmt.Fprintf(w, "    schema\n")
+		g.write(w, env, "      ")
+	}
+	fmt.Fprintf(w, "    plan\n")
+	if t.Plan != nil {
+		printExplain(env, w, t.Plan, "      ", "", true, true)
+		return
+	}
+	for line := range strings.SplitSeq(strings.TrimRight(t.Definition, "\n"), "\n") {
+		fmt.Fprintf(w, "      %s\n", line)
+	}
+}
+
+// printExplain draws an operator tree.
+func printExplain(env *Env, w io.Writer, e *explainReport, indent, prefix string, last, root bool) {
+	connector, childPrefix := "", prefix
+	if !root {
+		connector, childPrefix = "├─ ", prefix+"│  "
+		if last {
+			connector, childPrefix = "└─ ", prefix+"   "
+		}
+	}
+	text := e.Op
+	if e.Detail != "" {
+		text += " " + e.Detail
+	}
+	fmt.Fprintf(w, "%s%s%s\n", indent, env.style(ansiDim, prefix+connector), text)
+	for i, c := range e.Children {
+		printExplain(env, w, c, indent, childPrefix, i == len(e.Children)-1, false)
+	}
+}
+
+func orNone(s string) string {
+	if s == "" {
+		return "(none)"
+	}
+	return s
+}

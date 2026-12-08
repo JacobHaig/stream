@@ -1,0 +1,121 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/uhstray-io/stream/storage"
+)
+
+// Checkpoint describes the checkpoints of one pipeline, as ReadCheckpoint
+// reads them without running the pipeline.
+type Checkpoint struct {
+	// Epoch is the last committed epoch, 0 when none.
+	Epoch uint64
+	// Committed is when Epoch was committed, and DurationMS how long it
+	// took. Cause is "recompute" for a recompute by difference.
+	Committed  time.Time
+	DurationMS int64
+	Cause      string
+	// Ends are the end offsets of every source at Epoch: what the
+	// pipeline has read. A source's offset is opaque, as Source.Latest
+	// returned it.
+	Ends map[string][]byte
+	// Pending is set when an epoch after Epoch was planned (its offsets
+	// are written) but not committed: it is in flight, or it was
+	// interrupted and the next run replays it first. PendingEpoch is its
+	// number, and PendingRecompute says it is a recompute by difference.
+	Pending          bool
+	PendingEpoch     uint64
+	PendingRecompute bool
+	// RefreshPending is set when a full refresh was started and not
+	// finished; the next run finishes it.
+	RefreshPending bool
+	// StateBytes is the size of the operator state at Epoch: the files
+	// that rebuild it (a full snapshot per node, plus deltas). Nodes has
+	// the size of each stateful node.
+	StateBytes int64
+	Nodes      []NodeState
+}
+
+// NodeState is the saved state of one stateful node.
+type NodeState struct {
+	ID    int
+	Label string
+	// Table is the table whose computation the node is part of.
+	Table string
+	// Bytes is the size of its files: Files files, the first one a full
+	// snapshot and the others deltas.
+	Bytes int64
+	Files int
+}
+
+// ReadCheckpoint reads the checkpoints of a pipeline under the checkpoint
+// location url (the engine's Checkpoints). A pipeline with no checkpoints
+// gives a zero Checkpoint and no error. It reads only; it is safe while the
+// pipeline runs, and then gives the state as of some recent epoch. It opens
+// url with the opener of ctx: for an engine with WithOpener, pass
+// storage.WithOpener(ctx, o).
+func ReadCheckpoint(ctx context.Context, url, pipeline string) (Checkpoint, error) {
+	var cp Checkpoint
+	root, err := storage.Open(ctx, url)
+	if err != nil {
+		return cp, err
+	}
+	b, err := storage.Sub(root, pipeline)
+	if err != nil {
+		return cp, err
+	}
+	c := checkpoints{b}
+	if _, ok, err := c.readMarker(ctx); err != nil {
+		return cp, err
+	} else if ok {
+		cp.RefreshPending = true
+	}
+	epoch, found, err := c.latestCommit(ctx)
+	if err != nil {
+		return cp, err
+	}
+	if found {
+		cp.Epoch = epoch
+		rec, err := c.readCommit(ctx, epoch)
+		if err != nil {
+			return cp, fmt.Errorf("engine: pipeline %s: %w", pipeline, err)
+		}
+		cp.Committed, cp.DurationMS, cp.Cause = rec.Time, rec.DurationMS, rec.Cause
+		off, ok, err := c.readOffsets(ctx, epoch)
+		if err != nil {
+			return cp, fmt.Errorf("engine: pipeline %s: %w", pipeline, err)
+		}
+		if ok {
+			cp.Ends = off.ends()
+		}
+		m, ok, err := c.readManifest(ctx, epoch)
+		if err != nil {
+			return cp, fmt.Errorf("engine: pipeline %s: %w", pipeline, err)
+		}
+		if ok {
+			for _, nm := range m.Nodes {
+				full, deltas := nm.size()
+				ns := NodeState{ID: nm.ID, Label: nm.Label, Table: nm.Table, Bytes: int64(full + deltas), Files: len(nm.Files)}
+				cp.Nodes = append(cp.Nodes, ns)
+				cp.StateBytes += ns.Bytes
+			}
+		} else if data, err := c.read(ctx, epochKey(stateDir, epoch, ".gob")); err == nil {
+			cp.StateBytes = int64(len(data)) // written before state manifests
+		}
+	}
+	base, err := c.base(ctx) // epochs continue after a full refresh's base
+	if err != nil {
+		return cp, err
+	}
+	next, ok, err := c.readOffsets(ctx, max(cp.Epoch, base)+1)
+	if err != nil {
+		return cp, fmt.Errorf("engine: pipeline %s: %w", pipeline, err)
+	}
+	if ok {
+		cp.Pending, cp.PendingEpoch, cp.PendingRecompute = true, next.Epoch, next.Recompute != nil
+	}
+	return cp, nil
+}

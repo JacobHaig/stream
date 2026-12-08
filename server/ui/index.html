@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="darkreader-lock">
+<meta name="color-scheme" content="dark light">
+<title>stream · pipelines</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%235b9cff'/%3E%3Cpath d='M7 20c4 0 4-8 9-8s5 8 9 8' stroke='white' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+<script src="js/theme.js"></script>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" aria-label="Navigation">
+    <div class="brand">
+      <span class="logo"><svg width="16" height="16" viewBox="0 0 32 32" aria-hidden="true"><path d="M3 20c5 0 5-9 13-9s8 9 13 9" stroke="white" stroke-width="4" fill="none" stroke-linecap="round"/></svg></span>
+      <span>stream<small id="brand-sub">pipelines console</small></span>
+    </div>
+    <nav class="nav" id="nav-main"></nav>
+    <div class="nav-head"><span>Pipelines</span></div>
+    <nav class="nav" id="nav-pipelines"></nav>
+    <div class="sidebar-foot" id="sidebar-foot"></div>
+  </aside>
+  <div class="main">
+    <header class="topbar">
+      <div class="crumbs" id="crumbs"></div>
+      <div class="top-actions">
+        <span class="fixture-flag" id="fixture-flag" hidden title="Data comes from recorded fixtures, not a running server">FIXTURES</span>
+        <span class="live live-connecting" id="live" title="Live updates"><i></i><span>Connecting</span></span>
+        <button class="icon-btn" id="theme-btn" title="Toggle theme" aria-label="Toggle theme"></button>
+      </div>
+    </header>
+    <main class="content" id="content" tabindex="-1"></main>
+  </div>
+</div>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

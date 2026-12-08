@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/uhstray-io/stream/storage"
@@ -13,8 +14,9 @@ import (
 // they can be, and writes their refresh markers. It returns the marker of
 // each refreshed pipeline.
 //
-// A pipeline is refreshed when FullRefresh asked for it (on the first Run
-// only), when it has a marker left by an unfinished refresh, or when one of
+// A pipeline is refreshed when requested asks for it (FullRefresh on the
+// first Run, or RunOptions.FullRefresh), when it has a marker left by an
+// unfinished refresh, or when one of
 // its upstreams, direct or not, is refreshed (the cascade): a downstream
 // pipeline's state and offsets describe the old upstream tables.
 //
@@ -22,7 +24,8 @@ import (
 // done touches nothing. All markers are written before any pipeline starts
 // to destroy data, so after a crash every pipeline of the cascade finishes
 // its refresh, even one that had not started yet.
-func planRefresh(ctx context.Context, buckets map[string]storage.Bucket, defs []*pipelineDef, ups map[string][]string) (map[string]refreshMarker, error) {
+func planRefresh(ctx context.Context, buckets map[string]storage.Bucket, defs []*pipelineDef, ups map[string][]string,
+	requested func(*pipelineDef) bool) (map[string]refreshMarker, error) {
 	downs := map[string][]string{}
 	for _, d := range defs {
 		for _, up := range ups[d.name] {
@@ -41,7 +44,7 @@ func planRefresh(ctx context.Context, buckets map[string]storage.Bucket, defs []
 		case ok:
 			markers[d.name] = m
 			cause[d.name] = m.Cause
-		case d.fullRefresh && !d.refreshed:
+		case requested(d):
 			cause[d.name] = "requested"
 		default:
 			continue
@@ -177,7 +180,23 @@ func (r *runner) fullRefresh(ctx context.Context, sh shape) error {
 		r.def.refreshed = true // FullRefresh applies to one Run only
 	}
 	r.refresh = nil
+	r.refreshCause = m.Cause
 	r.ev.emit(Event{Type: EventFullRefresh, Epoch: m.Base, Cause: m.Cause,
 		Message: fmt.Sprintf("sinks reset, tables dropped, checkpoints deleted; epochs continue after %d", m.Base)})
 	return nil
+}
+
+// refreshDecisions turns the decisions of the tables a full refresh reset
+// into full_refresh, with the refresh's cause ("requested" or
+// "upstream <pipeline>") as the reason.
+func refreshDecisions(ds []tableDecision, cause string) []tableDecision {
+	reason := "full refresh requested"
+	if up, ok := strings.CutPrefix(cause, "upstream "); ok {
+		reason = "full refresh of upstream " + up
+	}
+	out := make([]tableDecision, len(ds))
+	for i, d := range ds {
+		out[i] = tableDecision{d.table, DecisionFullRefresh, reason}
+	}
+	return out
 }

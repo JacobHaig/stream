@@ -15,7 +15,7 @@ import (
 	"github.com/uhstray-io/stream/sql/ast"
 	"github.com/uhstray-io/stream/sql/bind"
 	"github.com/uhstray-io/stream/sql/parser"
-	"github.com/uhstray-io/stream/table"
+	"github.com/uhstray-io/stream/storage"
 )
 
 // Pipeline is a set of tables that read sources and each other. Build one
@@ -27,6 +27,10 @@ type Pipeline struct {
 	name        string
 	storage     string
 	parallelism int
+	opener      storage.Opener
+	// readDefaults are read_files options for every file source of the
+	// pipeline that does not set them itself.
+	readDefaults map[string]string
 
 	tables []*tableDef
 	byName map[string]*tableDef
@@ -59,6 +63,32 @@ func Storage(url string) PipelineOption { return func(p *Pipeline) { p.storage =
 
 // Parallelism sets how many operators run at once (0: GOMAXPROCS).
 func Parallelism(n int) PipelineOption { return func(p *Pipeline) { p.parallelism = n } }
+
+// Opener makes the pipeline open storage (its tables, files and table
+// feeds) with o instead of the process default, so that pipelines in one
+// process can use different S3 endpoints and credentials. Build o with
+// s3.Opener. The engine runs the pipeline with it too.
+func Opener(o storage.Opener) PipelineOption { return func(p *Pipeline) { p.opener = o } }
+
+// DefaultReadOptions sets read_files options for every file source of the
+// pipeline, in Go (ReadFiles) and in SQL (read_files). An option that a
+// source sets itself wins.
+//
+//	p := stream.NewPipeline("shop", stream.DefaultReadOptions(stream.Evolve(stream.Rescue)))
+func DefaultReadOptions(opts ...ReadOption) PipelineOption {
+	return func(p *Pipeline) {
+		if p.readDefaults == nil {
+			p.readDefaults = map[string]string{}
+		}
+		for _, o := range opts {
+			o(p.readDefaults)
+		}
+	}
+}
+
+// Opener returns the pipeline's storage opener, or nil when it uses the
+// default (or the one its context carries).
+func (p *Pipeline) Opener() storage.Opener { return p.opener }
 
 // NewPipeline returns an empty pipeline.
 func NewPipeline(name string, opts ...PipelineOption) *Pipeline {
@@ -190,7 +220,7 @@ func (p *Pipeline) ReadTableFeed(name, location string) *DataFrame {
 		d.err = errors.New("ReadTableFeed: empty name or location")
 		return d
 	}
-	d.node = plan.Scan{Source: table.Rows(name, location)}
+	d.node = plan.Scan{Source: pipelineSources{open: p.opener}.tableFeed(name, location)}
 	return d
 }
 
@@ -591,6 +621,9 @@ func (p *Pipeline) Compile(ctx context.Context) (*plan.Program, error) {
 	pl, err := p.Plan()
 	if err != nil {
 		return nil, err
+	}
+	if p.opener != nil {
+		ctx = storage.WithOpener(ctx, p.opener)
 	}
 	prog, err := plan.Compile(ctx, pl)
 	if err != nil {

@@ -1,0 +1,14 @@
+history:
+  max_updates: lots
+  retention: 30 days
+server:
+  dashboard: yes
+  metrics: [true]
+log: { level: verbose, format: json }
+defaults:
+  parallelism: -1
+  schema_evolution: merge
+  refresh_policy: sometimes
+  expectations:
+    on_violation: explode
+s3: { path_style: maybe, region: ${NOT_SET} }

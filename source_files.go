@@ -10,6 +10,7 @@ import (
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/source/files"
+	"github.com/uhstray-io/stream/storage"
 )
 
 // fileOptions converts read_files options to file source options. It is
@@ -102,10 +103,13 @@ func parseBytes(s string) (int64, error) {
 }
 
 // openFiles opens the dynamic file source of read_files.
-func openFiles(name, url string, opts map[string]string) (plan.Source, error) {
+func openFiles(name, url string, opts map[string]string, open storage.Opener) (plan.Source, error) {
 	f, fo, err := fileOptions(opts)
 	if err != nil {
 		return nil, err
+	}
+	if open != nil {
+		fo = append(fo, files.WithOpener(open))
 	}
 	return files.Rows(name, url, f, fo...), nil
 }

@@ -69,12 +69,26 @@ there is one runtime, not one per table kind (ADR-0001).
 | `source/files/` | File source like Auto Loader: list a prefix, read each new file once |
 | `table/` | Our table format: commit log of Z-set delta files, snapshots, change feed, compaction |
 | `engine/` | Runs many pipelines: epochs, DAG scheduling, offset log, commit log, checkpoints, triggers, event log, retries |
+| `observe/` | The run model the dashboard shows (pipelines, updates, flows, epochs, spans), recorded from engine events, with persisted update history and metric samples |
+| `observe/metrics/` | Our own metrics library: counters, gauges, histograms, and the Prometheus text format |
+| `schedule/` | The long-lived service: triggers (every, continuous, cron, manual, once), cheap source checks, upstream wake-ups, control (pause, resume, run now, full refresh, cancel) |
+| `server/` | `stream serve` as a library: HTTP API, SSE, `/metrics`, health checks, auth; `server.New` (Go pipelines) and `server.FromConfig` (`stream.yaml`) |
+| `server/ui/` | The embedded dashboard: plain HTML, CSS and JavaScript with no build step |
+| `config/` | Reads `stream.yaml` with our own strict YAML-subset parser: defaults, validation with line numbers, `${VAR}` expansion |
+| `internal/sqlproject/` | Builds the pipelines of a SQL project (folders of `.sql` files and their defaults), shared by the CLI and `server.FromConfig` |
+| `internal/cli/` | The `stream` commands: `run`, `validate`, `show`, `serve` |
+| `cmd/stream/` | The `stream` binary: a thin `main` over `internal/cli` |
 | `examples/` | Runnable programs (local and S3) |
 
 Dependencies point inward: `zset` depends on nothing; `stream` and
 `internal/dataflow` depend on `zset`; `storage` and `format` stand alone;
 `table` and `source/files` build on `stream`, `storage` and `format`; `engine`
-uses all of them. No package imports a third-party module (ADR-0002).
+uses all of them. The service is layered on top: `config` stands alone;
+`observe` records `engine` events; `schedule` drives `engine` and reports to
+`observe`; `server` puts `schedule`, `observe` and `internal/sqlproject`
+behind HTTP; `internal/cli` uses `server`; `cmd/stream` is `internal/cli`.
+The engine does not import any of them. No package imports a third-party
+module (ADR-0002).
 
 ## Typed at the edges, erased inside
 

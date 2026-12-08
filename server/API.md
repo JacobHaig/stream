@@ -1,0 +1,462 @@
+# Server API
+
+The JSON API of `stream serve` and `server.New(...).Run(ctx)`. The Go types
+are in [`observe/model.go`](../observe/model.go); this file lists every
+endpoint with an example. Examples are under [`ui/fixtures/api/`](ui/fixtures/api/), one file per
+path (the URL tree is mirrored, the query string dropped). Responses from a
+real run are under `ui/fixtures/api/recorded/` (`/api/x` is `recorded/x.json`,
+plus `events.sse`): the `examples/medallion-sql` pipeline ("medallion") over
+the four days of `examples/pageviews`, with a Go pipeline "reports" that
+reads `page_views_slim`. Both first wait for input (no files yet); day 2 adds
+`seq`; day 3 restarts the service with the edited silver.sql (recompute by
+difference); day 4 deletes bob; then a manual run of reports, a full refresh
+of medallion, and a file that is not JSON, so medallion's last update failed. The
+project folder is shown as `/srv/shop`. Regenerate them with
+`STREAM_RECORD_FIXTURES=1 go test ./server -run TestRecordFixtures`.
+- Triggers are `{"kind": "every", "every": "10s"}`, `{"kind": "continuous"}`,
+  `{"kind": "cron", "cron": "0 6 * * *", "timezone": "Europe/Paris"}`
+  (timezone absent means the server's local zone), `{"kind": "manual"}` or
+  `{"kind": "once"}`.
+
+Conventions:
+
+- JSON names are `snake_case`. Times are RFC 3339 UTC strings. Durations are
+  milliseconds (`*_ms`). Update ids are **strings of digits** (`"18"`), per
+  pipeline, counting up from 1 and kept across restarts. An id is never
+  given to two updates. A run that found nothing to do (a check with no
+  new input, a repeated wait) is not kept, so ids can have gaps; the run
+  at service start is kept even when it finds nothing.
+- Errors: a non-2xx status with `{"error": "message"}`.
+  404 for an unknown pipeline, table or update; 400 for a bad parameter;
+  401 without a valid token; 403 for a control action on a read-only server;
+  409 for a `cancel` with no update running or queued; 503 for a control
+  action while the service is not running (starting or shutting down).
+  Every other control action returns 202 when accepted, even when it
+  changes nothing (pausing a paused pipeline, resuming a running one).
+- Auth: when a token is set (`server.Token`, config `server.auth_token`, or
+  `STREAM_TOKEN`), every endpoint
+  except `/healthz` and `/readyz` needs `Authorization: Bearer <token>`. The
+  SSE endpoint also accepts `?token=` because `EventSource` cannot send
+  headers. Without a token, a server that listens on a non-loopback address
+  is read-only: control POSTs return 403, unless `server.AllowUnauthenticated()`
+  (config `server.allow_unauthenticated`) is set.
+- Engine decisions (`decision.kind`) are the engine's words: `new`,
+  `unchanged`, `schema_grew`, `recompute`, `new_data_only`, `breaking`,
+  `full_refresh` (a full refresh rebuilt the table: reason
+  `full refresh requested` on the pipeline asked for, `full refresh of
+  upstream <pipeline>` on the ones downstream of it).
+- Update causes: `schedule`, `new_data`, `manual`, `startup`, `upstream`,
+  `full_refresh`, `once`, `run`.
+- Update states: `queued`, `running`, `completed`, `failed`, `canceled`,
+  `waiting` (the input is not there yet; not a failure).
+- Pipeline states: `idle`, `queued`, `running`, `waiting`, `paused`,
+  `failed`, `completed` (a once pipeline that finished), `stopped`.
+- Graph node `status`: `idle`, `queued`, `running`, `completed`, `failed`,
+  `recomputing`, `skipped`.
+
+| Method and path | Returns (Go type) |
+|---|---|
+| `GET /api/info` | `ServerInfo` |
+| `GET /api/pipelines` | `PipelineList`: every pipeline plus the links between pipelines |
+| `GET /api/pipelines/{p}` | `PipelineDetail`: graph, sources, config |
+| `GET /api/pipelines/{p}/updates?before=&limit=` | `UpdateList`, newest first, without flows (limit default 50, max 500) |
+| `GET /api/pipelines/{p}/updates/{id}` | `Update` with `flows`, `spans` and `events` |
+| `GET /api/tables/{p}/{t}` | `Table`: schema, schema history, versions, stats, plan, decisions, history |
+| `GET /api/tables/{p}/{t}/preview?limit=` | `Preview` (limit default 100, max 1000) |
+| `GET /api/workloads` | `Workloads`: running, queued, waiting, scheduled, recent |
+| `GET /api/metrics?since=` | `MetricSeries`: runtime, table, state and source series (`since` is RFC 3339 or unix ms) |
+| `GET /api/log?pipeline=&type=&level=&update=&limit=` | `Log`: event log, newest last (limit default 200, max 2000) |
+| `GET /api/events` | Server-Sent Events, see below |
+| `POST /api/pipelines/{p}/run` | `ControlResult`: queue an update now (cause `manual`) |
+| `POST /api/pipelines/{p}/full-refresh` | `ControlResult`: queue a full refresh (and of its downstreams) |
+| `POST /api/pipelines/{p}/pause` | `ControlResult`: no new updates; a running one finishes |
+| `POST /api/pipelines/{p}/resume` | `ControlResult` |
+| `POST /api/pipelines/{p}/cancel` | `ControlResult`: stop the running update (it resumes safely from its checkpoint) |
+| `GET /metrics` | Prometheus text format 0.0.4 |
+| `GET /healthz` | `200 ok` while the process serves |
+| `GET /readyz` | `200 ready`, or `503` with the reason: checkpoints not loaded yet, or a pipeline failing |
+| `GET /` and other paths | the dashboard (`server/ui`), `index.html` for client routes |
+
+## GET /api/info
+
+```json
+{"name":"shop","version":"devel","now":"2026-12-07T15:41:58Z","started_at":"2026-12-07T15:24:40Z",
+ "address":"127.0.0.1:8081","read_only":false,"auth":false,"checkpoints":"s3://lake/_checkpoints",
+ "go_version":"go1.27.4","pipelines":2}
+```
+
+## GET /api/pipelines
+
+```json
+{
+  "now": "2026-12-07T15:41:58Z",
+  "pipelines": [
+    {
+      "name": "ingest", "state": "running", "paused": false,
+      "trigger": {"kind": "every", "every": "30s"},
+      "next_check": null, "origin": "sql", "path": "pipelines/ingest",
+      "upstreams": [], "downstreams": ["analytics"], "tables": 2, "sources": 1, "backlog": 3,
+      "last_update": {
+        "pipeline": "ingest", "id": "23", "cause": "new_data", "trigger": "every 30s", "state": "completed",
+        "queued": "2026-12-07T15:41:12.800Z", "started": "2026-12-07T15:41:12.822Z", "ended": "2026-12-07T15:41:14.391Z",
+        "duration_ms": 1569, "epochs": [23], "rows": 24020, "rows_added": 22287, "rows_removed": 1733,
+        "rows_read": 22976, "bytes_written": 0, "retries": 0, "expectations": {"passed": 4721, "failed": 17},
+        "recomputed": [], "schema_changes": [], "flows_done": 2, "flows_total": 2, "progress": 1
+      },
+      "current_update": {"pipeline": "ingest", "id": "24", "state": "running", "elapsed_ms": 1900, "progress": 0.5, "...": "as above"},
+      "queued": null,
+      "waiting": null,
+      "error": null,
+      "history": [{"id": "22", "state": "completed", "cause": "new_data", "started": "2026-12-07T15:40:42Z", "duration_ms": 1300, "rows": 12000}],
+      "state_bytes": 2048
+    }
+  ],
+  "links": [
+    {"from": {"pipeline": "ingest", "table": "page_views"}, "to": {"pipeline": "analytics", "table": "page_views"}, "rows": 506}
+  ]
+}
+```
+
+`links[].to.table` is the name of the reading source (for SQL pipelines,
+the table name it reads). `queued` is `{"reason": "...", "since": "..."}`
+while an update waits for a slot or for an upstream refresh.
+
+## GET /api/pipelines/{p}
+
+The `Pipeline` fields, plus:
+
+```json
+{
+  "now": "2026-12-07T15:41:58Z",
+  "sources": [
+    {"name": "ingest.page_views", "kind": "table", "path": "ingest/page_views",
+     "last_check": "2026-12-07T15:41:49Z", "poll_ms": 28, "last_new_input": "2026-12-07T15:32:03Z",
+     "backlog": 0, "backlog_unit": "versions", "offset": "version 34"},
+    {"name": "page_view_files", "kind": "files", "path": "landing/views/",
+     "last_check": "2026-12-07T15:41:49Z", "poll_ms": 3, "last_new_input": null,
+     "backlog": 2, "backlog_unit": "files", "backlog_bytes": 48211, "offset": "12 files"}
+  ],
+  "graph": {
+    "nodes": [
+      {"id": "ingest.page_views", "name": "page_views", "kind": "external", "pipeline": "ingest",
+       "layer": "source", "status": "completed", "rows": 1817, "rows_added": 46, "rows_removed": 0, "rows_last": 46,
+       "duration_ms": 900, "backlog": 0, "backlog_unit": "versions"},
+      {"id": "daily_views", "name": "daily_views", "kind": "materialized_view", "pipeline": "analytics",
+       "layer": "silver", "status": "recomputing", "rows": 3907, "rows_added": 30, "rows_removed": 16, "rows_last": 46, "duration_ms": 1500,
+       "decision": {"kind": "recompute", "reason": "input page_views was recomputed"}}
+    ],
+    "edges": [{"from": "ingest.page_views", "to": "daily_views", "rows": 506}]
+  },
+  "config": {"name": "analytics", "trigger": {"kind": "every", "every": "1m0s"},
+             "checkpoints": "s3://lake/_checkpoints/analytics", "storage": "s3://lake/shop", "sql": "pipelines/analytics"}
+}
+```
+
+Source nodes (`source`, and `external` nodes for another pipeline's table)
+also carry the source's `backlog` (null when unknown), `backlog_unit` and
+last check `error`, as in `sources`; a source whose check failed has status
+`failed`.
+
+Graph node numbers: `rows` is the table's live rows at its latest version
+(null when unknown and for sources); `rows_added` and `rows_removed` are
+what the latest update that ran the table added and removed, `rows_last`
+their sum.
+
+Node ids: a table of the pipeline is its name; a source is `source:<name>`;
+a table of another pipeline is `<pipeline>.<table>`. `layer` is `source`
+for sources and external tables, then `bronze`, `silver`, `gold` by depth
+(deeper tables are `gold`).
+
+Sources: `path` is the URL of a files source with its glob, or
+`<pipeline>/<table>` for a table source. `backlog` is the number of files
+(or table versions) waiting after the committed offset; `backlog_bytes` is
+the size of the waiting files (or of the data files of the waiting
+versions). Both are `null` when unknown (for example while a source cannot
+be listed); the pipeline's `backlog` adds up the known ones. The API never
+sends a sentinel such as -1 for an unknown number: unknown is `null`
+(also `since_new_ms` in the metric series, and an operator's `node` when
+it is fused into its parent). The `stream_source_backlog` gauge has no
+series for a source whose backlog is unknown.
+
+Use `null` checks, not `> 0`: a known backlog of 0 is `0`.
+
+## GET /api/pipelines/{p}/updates?before=&limit=
+
+```json
+{"updates": [{"pipeline": "analytics", "id": "18", "state": "completed", "...": "Update summary"}],
+ "before": "18"}
+```
+
+Pass `before` back to get the next (older) page; it is absent on the last
+page.
+
+## GET /api/pipelines/{p}/updates/{id}
+
+The `Update` fields, plus `flows`, `spans` and `events`:
+
+```json
+{
+  "pipeline": "analytics", "id": "3", "cause": "upstream", "state": "completed",
+  "started": "2026-12-07T10:00:00.410Z", "ended": "2026-12-07T10:00:01.910Z", "duration_ms": 1500,
+  "recomputed": ["daily_views"], "schema_changes": ["daily_views"],
+  "flows": [
+    {
+      "table": "daily_views", "kind": "materialized_view", "layer": "silver", "state": "completed",
+      "decision": {"kind": "recompute", "reason": "input page_views was recomputed"}, "recomputed": true,
+      "start_ms": 12, "duration_ms": 1478, "progress": 1,
+      "stages": [{"name": "plan", "start_ms": 12, "duration_ms": 3, "duration_us": 3120},
+                 {"name": "read", "start_ms": 15, "duration_ms": 610, "duration_us": 610400},
+                 {"name": "compute", "start_ms": 625, "duration_ms": 820, "duration_us": 820150},
+                 {"name": "write", "start_ms": 1445, "duration_ms": 31, "duration_us": 31000},
+                 {"name": "checkpoint", "start_ms": 1490, "duration_ms": 9, "duration_us": 9300}],
+      "rows": 46, "rows_added": 30, "rows_removed": 16, "rows_read": 1550, "rows_computed": 181, "bytes": 18432,
+      "versions": [7],
+      "expectations": [{"name": "valid_day", "policy": "drop", "rule": "day IS NOT NULL", "passed": 181, "failed": 0}],
+      "schema_changes": [{"epoch": 3, "changes": ["compatible: add column \"seq\" int at 4"], "schema": "day date, page string, views int, users int, seq int"}],
+      "operators": [
+        {"id": 1, "kind": "table", "label": "daily_views", "inputs": [2], "node": 5, "rows_in": 46, "rows_out": 46, "time_ms": 0, "time_us": 410, "state_bytes": 0},
+        {"id": 2, "kind": "aggregate", "label": "aggregate", "expr": "day, page: count(*) AS views", "schema": "day date, page string, views int",
+         "inputs": [3], "node": 4, "state": true, "rows_in": 1550, "rows_out": 46, "time_ms": 812, "time_us": 812300, "state_bytes": 20480},
+        {"id": 3, "kind": "scan", "label": "scan", "expr": "page_views", "inputs": [], "node": 0, "rows_in": 0, "rows_out": 1550, "time_ms": 601, "time_us": 601200, "state_bytes": 0}
+      ],
+      "plan": "table daily_views\n└─ aggregate  [day, page: count(*) AS views]\n   └─ scan  [page_views]",
+      "sql": "CREATE MATERIALIZED VIEW daily_views AS SELECT ...",
+      "inputs": ["page_views"]
+    }
+  ],
+  "spans": [
+    {"id": 0, "parent": -1, "kind": "update", "name": "update 3", "start_ms": 0, "duration_ms": 1500, "state": "completed"},
+    {"id": 1, "parent": 0, "kind": "epoch", "name": "epoch 3", "epoch": 3, "start_ms": 0, "duration_ms": 1492},
+    {"id": 2, "parent": 1, "kind": "stage", "name": "plan", "epoch": 3, "start_ms": 12, "duration_ms": 3, "duration_us": 3120},
+    {"id": 3, "parent": 1, "kind": "stage", "name": "read", "epoch": 3, "start_ms": 15, "duration_ms": 610, "duration_us": 610400},
+    {"...": "compute, write, checkpoint stages"},
+    {"id": 7, "parent": 1, "kind": "flow", "name": "daily_views", "table": "daily_views", "epoch": 3, "start_ms": 15,
+     "duration_ms": 1461, "duration_us": 1461400, "attrs": {"wrote": "true"}},
+    {"id": 8, "parent": 7, "kind": "operator", "name": "aggregate", "table": "daily_views", "node": 4, "epoch": 3,
+     "start_ms": 625, "duration_ms": 812, "duration_us": 812300, "attrs": {"rows_in": "1550", "rows_out": "46", "state_bytes": "20480"}}
+  ],
+  "events": [{"seq": 812, "time": "2026-12-07T10:00:00.410Z", "pipeline": "analytics", "update_id": "3",
+              "type": "run_started", "level": "info", "message": "triggered"}]
+}
+```
+
+Decisions: every flow of an update that ran has a `decision`, from the
+engine, which decides every table in every update: `new` (first run),
+`unchanged` ("same definition and schema"), `schema_grew` (a column
+arrived, possibly during the update), `recompute`, ... The latest decision
+of the update wins. In a full refresh, every table is `full_refresh` with
+reason "full refresh requested" or "full refresh of upstream ingest", and
+is `recomputed`. `reason` on an update says why it ran ("woken by ingest
+(page_views)" lists only the tables it reads). Expectations carry their
+`rule` (condition text; absent for typed pipelines).
+
+Success rates: count `completed` against `failed` only. `waiting` (no
+input yet) and `canceled` updates are neither a success nor a failure;
+the `stream_updates_total` counter has the state label to do the same.
+
+Timings: the engine reports each committed epoch's stages (`plan`, `read`,
+`compute`, `write`, `checkpoint`), each node's time, and each table's own
+commit time. The stages are laid out back to back, ending when the epoch
+committed. A flow's stages are its epochs' stages, with `write` replaced by
+the table's own commit. Spans: update > epoch > stage, and update > epoch >
+flow (from the start of `read` to the end of the table's commit) >
+operator (one per operator that runs as a node; scans start with `read`,
+the others with `compute`; operators fused into their parent, whose `node`
+is `null`, have no span).
+An update with many epochs (draining a backlog) keeps the first 50 and the
+last 50 in detail: between them one `epoch` span named "N epochs not
+shown (A to B)" (attrs `elided`, `from_epoch`, `to_epoch`) covers the
+rest, whose time still counts in each flow's `duration_ms` but adds no
+stages. `epochs` lists the same first and last 50, `epochs_elided` counts
+the others, and `first_epoch`/`last_epoch` give the whole range. `events`
+keeps the first 500 and the last 500 (`events_elided` counts the others).
+`duration_us` and `time_us` keep the times under 1 ms; operators also have
+`time_ns` and operator spans `duration_ns`, for times under 1 µs. An operator's
+`origin` (also in its span's attrs) is set in a partial recompute, such as
+after a definition edit: `stored_table_rows` for a kept table that a
+recomputed table reads (its stored rows were fed in, read from the table,
+not from files: show "read from stored table"; `rows_out` counts them), or
+`skipped` for a kept table's node that did not run at all (no source had
+new data for the kept tables). It is absent when the node ran, even with 0
+rows; for a kept table's node that ran, the rows and time are those of its
+run over the epoch's new data. Epochs from before
+the engine reported stages have `plan` and `run` stages instead. `bytes` and
+`bytes_written` are the data files plus the log entries written.
+
+## GET /api/tables/{p}/{t}
+
+```json
+{
+  "pipeline": "analytics", "name": "daily_views", "kind": "materialized_view", "layer": "silver",
+  "location": "/srv/lake/daily_views",
+  "schema": [{"name": "day", "type": "date", "nullable": true}, {"name": "seq", "type": "int", "nullable": true}],
+  "schema_history": [
+    {"version": 1, "table_version": 1, "time": "2026-12-07T09:00:02Z", "update_id": "1", "changes": ["initial schema: day, page, views, users"], "columns": []},
+    {"version": 2, "table_version": 7, "time": "2026-12-07T10:00:01Z", "update_id": "3", "changes": ["compatible: add column \"seq\" int at 4"], "columns": []}
+  ],
+  "versions": [
+    {"version": 7, "time": "2026-12-07T10:00:01Z", "operation": "WRITE", "writer": "analytics/daily_views", "epoch": 3,
+     "update_id": "3", "rows": 3907, "rows_added": 30, "rows_removed": 16, "files": 1, "files_removed": 0, "bytes": 2210, "data_change": true}
+  ],
+  "stats": {"rows": 3907, "bytes": 1233431, "files": 36, "versions": 7, "last_commit": "2026-12-07T10:00:01Z"},
+  "sql": "CREATE MATERIALIZED VIEW daily_views AS ...", "plan": "table daily_views\n└─ ...",
+  "operators": [{"id": 1, "kind": "table", "label": "daily_views", "inputs": [2], "node": 5, "rows_in": 46, "rows_out": 46, "time_ms": 0, "time_us": 410, "time_ns": 410200, "state_bytes": 0}],
+  "operators_update": "3",
+  "fingerprint": "4be1...", "upstream": ["ingest.page_views"],
+  "decisions": [{"kind": "recompute", "reason": "input page_views was recomputed", "update_id": "3", "time": "2026-12-07T10:00:00.410Z"}],
+  "history": [{"update_id": "3", "time": "2026-12-07T10:00:01.910Z", "state": "completed", "rows": 46, "rows_added": 30,
+               "rows_removed": 16, "duration_ms": 1480, "decision": "recompute", "recomputed": true,
+               "expectations": [{"name": "valid_day", "policy": "drop", "passed": 181, "failed": 0}]}]
+}
+```
+
+`stats.rows` is the table's live rows at its latest version, and a
+version's `rows` the live rows after it (both null when unknown);
+`rows_added` and `rows_removed` are what the version added and removed (an
+updated row counts once in each). `operation` is `WRITE`, `COMPACT` or
+`CHECKPOINT`. `operators` carry the rows and times of the update named by
+`operators_update`, the last one that ran the table with the current plan
+(absent when none did: the numbers are then 0). `decisions` lists the
+table's decision in every recent update that ran it, newest first.
+
+## GET /api/tables/{p}/{t}/preview?limit=
+
+```json
+{"pipeline": "analytics", "table": "daily_views", "version": 7,
+ "columns": [{"name": "day", "type": "date", "nullable": true}, {"name": "views", "type": "int", "nullable": true}],
+ "rows": [["2026-12-06", 41], ["2026-12-07", 12]], "limit": 100, "total": 2, "truncated": false}
+```
+
+A row with weight `n > 1` appears `n` times (capped by `limit`).
+
+## GET /api/workloads
+
+```json
+{
+  "now": "2026-12-07T15:41:58Z",
+  "running": [{"pipeline": "ingest", "update": {"id": "24", "state": "running", "elapsed_ms": 1900, "progress": 0.5, "...": "Update summary"},
+               "flows": [{"table": "page_views", "state": "running", "stage": "run", "progress": 0.5, "rows_read": 0, "...": "Flow without operators"}]}],
+  "queued": [{"pipeline": "analytics", "reason": "woken by ingest (page_views version 35)", "since": "2026-12-07T15:41:56Z"}],
+  "waiting": [{"pipeline": "billing", "reason": "waiting for column user_id from source raw (table silver)"}],
+  "scheduled": [{"pipeline": "analytics", "trigger": {"kind": "every", "every": "1m0s"}, "next_check": "2026-12-07T15:42:49Z"}],
+  "recent": [{"pipeline": "ingest", "id": "23", "state": "completed", "...": "Update summary"}]
+}
+```
+
+## GET /api/metrics?since=
+
+```json
+{
+  "now": "2026-12-07T15:41:58Z", "interval_ms": 5000,
+  "runtime": [{"t": "2026-12-07T15:41:55Z", "cpu_pct": 54.1, "heap_bytes": 117289210, "rss_bytes": 210069355,
+               "goroutines": 66, "gc_count": 4000, "gc_pause_ns": 595059, "updates_running": 1, "rows_per_sec": 6391}],
+  "tables": [{"pipeline": "ingest", "table": "page_views", "points": [{"t": "2026-12-07T15:41:55Z", "rows": 1817, "bytes": 245295, "files": 1}]}],
+  "state": [{"pipeline": "analytics", "node": "", "points": [{"t": "2026-12-07T15:41:55Z", "bytes": 8192}]},
+            {"pipeline": "analytics", "node": "4 aggregate", "table": "daily_views", "points": [{"t": "2026-12-07T15:41:55Z", "bytes": 8000}]}],
+  "sources": [{"pipeline": "ingest", "source": "page_view_files", "unit": "files",
+               "points": [{"t": "2026-12-07T15:41:55Z", "backlog": 0, "poll_ms": 3, "since_new_ms": 94104},
+                          {"t": "2026-12-07T15:42:00Z", "backlog": null, "poll_ms": 2, "since_new_ms": null}]}]
+}
+```
+
+The server keeps one hour of samples (720 at 5 s). `state` has one series
+per pipeline with `node: ""` (the checkpointed state size); per-node series
+appear when the engine reports them. `rss_bytes` is the memory the Go runtime
+has mapped from the OS (`/memory/classes/total:bytes`).
+
+## GET /api/log
+
+```json
+{"events": [{"seq": 812, "time": "2026-12-07T15:41:44.412Z", "pipeline": "analytics", "update_id": "18",
+             "type": "epoch_committed", "level": "info", "epoch": 18, "duration_ms": 1852, "rows": 5344}]}
+```
+
+Event `type` is the engine's event type (`run_started`, `epoch_planned`,
+`epoch_started`, `epoch_committed`, `epoch_retry`, `epoch_failed`,
+`epoch_skipped`, `run_completed`, `run_stopped`, `run_failed`,
+`table_decision`, `schema_changed`, `waiting`, `full_refresh`, `recovered`)
+or a service event: `update_queued`, `update_canceled`, `paused`, `resumed`.
+
+## GET /api/events (SSE)
+
+`Content-Type: text/event-stream`. Each message has an `id` (the event
+sequence) and one of these `event` names; `data` is one line of JSON:
+
+| event | data | sent when |
+|---|---|---|
+| `event` | `Event` | every engine and service event |
+| `update` | `Update` summary | an update is queued, starts, commits an epoch, or ends |
+| `pipeline` | `Pipeline` | a pipeline's state, schedule or pause changes |
+
+```
+retry: 3000
+
+id: 9f3c01ab-812
+event: event
+data: {"seq":812,"time":"2026-12-07T15:41:44.412Z","pipeline":"analytics","update_id":"18","type":"epoch_committed","level":"info","epoch":18,"rows":5344}
+
+id: 9f3c01ab-813
+event: update
+data: {"pipeline":"analytics","id":"18","state":"completed","...":"..."}
+
+: keepalive
+```
+
+A comment line `: keepalive` comes every 15 s. A message id is
+`<instance>-<seq>`: the instance changes every time the server starts, and
+`seq` is the message's sequence in that process (the `seq` of an `Event`).
+On reconnect, the browser sends `Last-Event-ID`; the server replays the
+newer messages it still holds (at least the last 5000). If the id is older than
+that, or from an earlier process (the server restarted), the server sends
+`event: reset` (data `{}`): reload from the API. `?after=<id>` does the
+same as `Last-Event-ID`; a bare number is a sequence of this process, and a
+value that is not an id is a 400.
+
+## Control
+
+`POST /api/pipelines/{p}/run|full-refresh|pause|resume|cancel`, no body.
+
+```json
+{"ok": true, "pipeline": "analytics", "action": "run", "update_id": "19", "message": "queued"}
+```
+
+All five return 202 when accepted (`cancel` with nothing running or
+queued: 409). `update_id` is set for `run` and `full-refresh` when the
+update has already opened, and for `cancel` (the canceled update; absent
+when only a queued request was dropped). `full-refresh` refreshes the
+pipeline and, after it, every pipeline that reads its tables (directly or
+not); each of their tables gets the decision `full_refresh`. Canceling a
+full refresh that has not started yet lets the pipelines downstream of it
+go on with their own refresh. `cancel` stops the running update
+between steps; the exactly-once protocol makes the stop safe, and the next
+update continues from the last checkpoint.
+
+## Monitoring
+
+`GET /metrics` (Prometheus text format):
+
+| Metric | Type | Labels |
+|---|---|---|
+| `stream_updates_total` | counter | pipeline, cause, state |
+| `stream_update_duration_seconds` | histogram | pipeline, cause |
+| `stream_epochs_total` | counter | pipeline |
+| `stream_epoch_retries_total` | counter | pipeline |
+| `stream_flow_rows_written_total` | counter | pipeline, table, sign (`added`, `removed`) |
+| `stream_flow_rows_read_total` | counter | pipeline, table |
+| `stream_flow_bytes_written_total` | counter | pipeline, table |
+| `stream_epoch_stage_seconds` | histogram | pipeline, stage (`plan`, `read`, `compute`, `write`, `checkpoint`) |
+| `stream_expectation_passed_total` | counter | pipeline, table, expectation |
+| `stream_expectation_failed_total` | counter | pipeline, table, expectation |
+| `stream_table_decisions_total` | counter | pipeline, table, decision |
+| `stream_schema_changes_total` | counter | pipeline, table |
+| `stream_source_backlog` | gauge | pipeline, source |
+| `stream_source_poll_seconds` | histogram | pipeline |
+| `stream_state_bytes` | gauge | pipeline, node (`"<id> <label>"`, such as `"4 aggregate"`; `""` for the whole pipeline) |
+| `stream_pipeline_state` | gauge (1 for the current state) | pipeline, state |
+| `stream_table_bytes`, `stream_table_files`, `stream_table_rows`, `stream_table_versions` | gauge | pipeline, table |
+| `stream_table_last_commit_timestamp_seconds` | gauge | pipeline, table |
+| `process_cpu_seconds_total` | counter | |
+| `go_memstats_heap_alloc_bytes`, `go_memory_total_bytes` | gauge | |
+| `go_goroutines` | gauge | |
+| `go_gc_cycles_total` | counter | |
+| `go_gc_pause_seconds_total` | counter | |

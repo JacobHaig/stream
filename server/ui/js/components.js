@@ -1,0 +1,189 @@
+// Shared UI pieces used by several pages.
+
+import { h, s, esc, fmtNum, fmtDur, fmtAgo, fmtTime, stateClass, label, DECISION_LABEL, CAUSE_LABEL, KIND_LABEL, ORIGIN_LABEL, plural } from './util.js';
+import { tip } from './charts.js';
+import * as api from './api.js';
+
+const STATE_TEXT = { completed: 'Completed', running: 'Running', failed: 'Failed', queued: 'Queued', waiting: 'Waiting', idle: 'Idle', canceled: 'Canceled', paused: 'Paused', pending: 'Pending', stopped: 'Stopped', skipped: 'Skipped', recomputing: 'Recomputing' };
+
+export function stateBadge(st, o = {}) {
+  const c = stateClass(st);
+  return h('span', { class: ['badge', 'st-' + c, o.lg && 'lg'] }, h('span', { class: 'dot' }), STATE_TEXT[st] || label({}, st || 'idle'));
+}
+
+export const dot = (st) => h('span', { class: 'dot st-' + stateClass(st), title: st || '' });
+
+export function decisionBadge(d) {
+  if (!d || !d.kind) return null;
+  const el = h('span', { class: 'dec dec-' + d.kind }, label(DECISION_LABEL, d.kind));
+  if (d.reason) tip(el, `<b>${esc(label(DECISION_LABEL, d.kind))}</b><div class="tt-note" style="border:0;margin:2px 0 0;padding:0">${esc(d.reason)}</div>`);
+  return el;
+}
+
+export const causeText = (c) => h('span', { class: 'cause' }, label(CAUSE_LABEL, c));
+export const layerChip = (l) => (l && l !== 'source' ? h('span', { class: 'chip layer-' + l }, l) : null);
+export const kindChip = (k) => (k ? h('span', { class: 'chip kind kind-' + k }, KIND_LABEL[k] || k) : null);
+
+export function kpi(k, v, o = {}) {
+  return h('div', { class: ['kpi', o.accent && 'accent-' + o.accent], title: o.title || null },
+    h('div', { class: 'k' }, k),
+    h('div', { class: 'v' }, v, o.unit ? h('small', null, o.unit) : null),
+    o.d != null ? h('div', { class: 'd' }, o.d) : null,
+    o.spark || null);
+}
+
+export function card(title, body, o = {}) {
+  return h('section', { class: ['card', o.class] },
+    title != null ? h('div', { class: 'card-head' }, h('h2', null, title), o.hint ? h('span', { class: 'hint' }, o.hint) : null, o.tools ? h('div', { class: 'tools' }, o.tools) : null) : null,
+    h('div', { class: ['card-body', o.flush && 'flush'] }, body));
+}
+
+export function tabs(list, current, onChange) {
+  return h('div', { class: 'tabs', role: 'tablist' }, list.map((t) => h('button', {
+    class: t.id === current && 'on', role: 'tab', 'aria-selected': String(t.id === current), onclick: () => onChange(t.id),
+  }, t.label, t.count != null ? h('span', { class: 'count' }, t.count) : null)));
+}
+
+export function segmented(list, current, onChange) {
+  return h('div', { class: 'seg' }, list.map(([id, l]) => h('button', { class: id === current && 'on', onclick: () => onChange(id) }, l)));
+}
+
+export function table(cols, rows, o = {}) {
+  const t = h('table', { class: ['tbl', o.compact && 'compact'] },
+    h('thead', null, h('tr', null, cols.map((c) => h('th', { class: c.num && 'num', style: c.width ? { width: c.width } : null }, c.label)))),
+    h('tbody', null, rows.map((r, i) => {
+      const tr = h('tr', { class: [o.onRow && 'clickable', o.selected && o.selected(r) && 'sel', o.rowClass && o.rowClass(r)] },
+        cols.map((c) => h('td', { class: [c.num && 'num', c.mono && 'mono'] }, c.render ? c.render(r, i) : r[c.key])));
+      if (o.onRow) tr.addEventListener('click', (e) => { if (!e.target.closest('a,button')) o.onRow(r, e); });
+      return tr;
+    })));
+  if (!rows.length && o.empty) return h('div', null, t, h('div', { class: 'empty-state small' }, o.empty));
+  return h('div', { class: 'tbl-wrap' }, t);
+}
+
+export function errorBox(title, msg) {
+  return h('div', { class: 'error-box' }, h('div', null, h('b', null, title), msg ? h('pre', null, msg) : null));
+}
+
+export function pageError(e) {
+  const unauth = e && e.status === 401;
+  return h('div', { class: 'empty-state' },
+    h('h3', null, unauth ? 'This server needs a token' : e && e.status === 404 ? 'Not found' : 'Could not load this page'),
+    h('p', null, e && e.message ? e.message : String(e)),
+
+    !api.FIXTURES && !unauth && !(e && e.status === 404) ? h('p', { class: 'faint' }, 'Tip: open the dashboard with ?fixtures=1 to see recorded example data.') : null);
+}
+
+
+// ---- SQL / plan highlighting ----------------------------------------------------------
+
+const KW = new Set('SELECT FROM WHERE GROUP BY ORDER HAVING JOIN LEFT RIGHT FULL INNER OUTER ON AS AND OR NOT NULL IS IN CREATE STREAMING TABLE MATERIALIZED VIEW STREAM CONSTRAINT EXPECT VIOLATION DROP ROW FAIL UPDATE APPLY CHANGES INTO KEYS SEQUENCE STORED SCD TYPE ALL DISTINCT UNION CAST CASE WHEN THEN ELSE END LIMIT WITH TIMESTAMP DECIMAL BIGINT STRING COUNT SUM REPLACE EXCEPT RENAME LIKE BETWEEN TRUE FALSE'.split(' '));
+const isKW = (w) => KW.has(w.toUpperCase());
+
+export function highlightSQL(src) {
+  const out = [];
+  const re = /(--[^\n]*)|('(?:[^']|'')*')|(\b\d+(?:\.\d+)?\b)|([A-Za-z_][A-Za-z0-9_]*)(?=\s*\()|([A-Za-z_][A-Za-z0-9_]*)|([\s\S])/g;
+  let m;
+  while ((m = re.exec(src))) {
+    if (m[1]) out.push(`<span class="cm">${esc(m[1])}</span>`);
+    else if (m[2]) out.push(`<span class="str">${esc(m[2])}</span>`);
+    else if (m[3]) out.push(`<span class="num">${esc(m[3])}</span>`);
+    else if (m[4]) out.push(isKW(m[4]) ? `<span class="kw">${esc(m[4])}</span>` : `<span class="fn">${esc(m[4])}</span>`);
+    else if (m[5]) out.push(isKW(m[5]) ? `<span class="kw">${esc(m[5])}</span>` : esc(m[5]));
+    else out.push(esc(m[6]));
+  }
+  return out.join('');
+}
+
+export function highlightPlan(src) {
+  return String(src).split('\n').map((line) => {
+    const m = line.match(/^([\s└├│─]*)([^[]+?)(\s*\[.*\])?$/);
+    if (!m) return highlightSQL(line);
+    return `<span class="p-tree">${esc(m[1])}</span><span class="p-op">${esc(m[2])}</span>${m[3] ? `<span class="p-br">${highlightSQL(m[3])}</span>` : ''}`;
+  }).join('\n');
+}
+
+export function codeBlock(src, kind = 'sql') {
+  const pre = h('pre', { class: 'code' });
+  pre.innerHTML = kind === 'plan' ? highlightPlan(src || '') : highlightSQL(src || '');
+  return pre;
+}
+
+// ---- operators ----------------------------------------------------------------------------
+
+export function operatorList(ops) {
+  if (!ops || !ops.length) return h('div', { class: 'muted' }, 'No operator details.');
+  return h('div', { class: 'ops' }, ops.map((o) => h('div', { class: ['op', o.origin === 'skipped' && 'op-skipped'] },
+    h('div', { class: 'k' }, o.kind || 'op'),
+    h('div', { class: 'e' }, h('b', null, o.label || o.name || ''), o.expr || o.expression || ''),
+    h('div', { class: 'm' },
+      o.origin ? h('div', { class: 'op-origin' }, ORIGIN_LABEL[o.origin] || o.origin) : null,
+      opRows(o),
+      o.origin ? null : (o.time_ns != null || o.time_us != null) && !(o.time_ms > 0) ? h('div', null, '< 1 µs') : o.time_ms > 0 ? h('div', null, fmtDur(o.time_ms)) : null,
+      o.state_bytes ? h('div', null, 'state ' + fmtBytesShort(o.state_bytes)) : null))));
+}
+// opRows is an operator's row counts with their unit. A plan operator with no
+// run behind it (no counts, no time) shows nothing rather than "0 → 0".
+function opRows(o) {
+  const ran = o.time_ns != null || o.time_us != null || o.time_ms > 0 || o.rows_in > 0 || o.rows_out > 0;
+  if (!ran) return null;
+  if (o.origin === 'skipped') return null;
+  if (!(o.rows_in > 0)) return h('div', null, o.rows_out > 0 ? plural(o.rows_out, 'row') + ' out' : '0 rows · no new input');
+  return h('div', null, `${fmtNum(o.rows_in)} → ${plural(o.rows_out || 0, 'row')}`);
+}
+function fmtBytesShort(b) { const u = ['B', 'KB', 'MB', 'GB']; let i = 0; while (b >= 1024 && i < 3) { b /= 1024; i++; } return b.toFixed(b < 10 && i ? 1 : 0) + ' ' + u[i]; }
+
+// ---- modal / toast -------------------------------------------------------------------------
+
+export function confirmDialog(title, text, okLabel = 'Confirm', danger = false) {
+  return new Promise((resolve) => {
+    const close = (v) => { back.remove(); document.removeEventListener('keydown', onKey); resolve(v); };
+    const onKey = (e) => { if (e.key === 'Escape') close(false); };
+    const ok = h('button', { class: ['btn', danger ? 'primary' : 'primary'], style: danger ? { background: 'var(--failed)', borderColor: 'var(--failed)' } : null, onclick: () => close(true) }, okLabel);
+    const back = h('div', { class: 'modal-back', onclick: (e) => { if (e.target === back) close(false); } },
+      h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true' }, h('h3', null, title), h('p', null, text),
+        h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => close(false) }, 'Cancel'), ok)));
+    document.body.append(back);
+    document.addEventListener('keydown', onKey);
+    ok.focus();
+  });
+}
+
+let toastBox;
+export function toast(msg, err) {
+  if (!toastBox) { toastBox = h('div', { class: 'toast-box', 'aria-live': 'polite' }); document.body.append(toastBox); }
+  const t = h('div', { class: ['toast', err && 'err'] }, msg);
+  toastBox.append(t);
+  setTimeout(() => t.remove(), 4200);
+}
+
+// ---- pipeline controls -----------------------------------------------------------------------
+
+const ICONS = {
+  play: 'M5 3l9 5-9 5z', pause: 'M5 3v10M11 3v10', refresh: 'M13 8a5 5 0 1 1-1.5-3.6M13 2v3h-3', stop: 'M4 4h8v8H4z', resume: 'M5 3l9 5-9 5z',
+};
+export function icon(name) { return s('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' }, s('path', { d: ICONS[name] })); }
+
+export function controls(p, after) {
+  const run = async (action, msg) => {
+    try { await api.control(p.name, action); toast(`${p.name}: ${msg}${api.FIXTURES ? ' (fixture mode: no server)' : ''}`); api.invalidate('/api/'); after && after(); } catch (e) { toast(`${p.name}: ${e.message}`, true); }
+  };
+  const running = p.state === 'running' || !!p.current_update;
+  const paused = p.state === 'paused' || p.paused;
+  if (api.INFO.read_only) return [h('span', { class: 'badge outline', title: 'This server listens on a network address without a token, so control actions are off.' }, 'Read-only server')];
+  return [
+    running ? h('button', { class: 'btn danger', onclick: async () => { if (await confirmDialog('Cancel the running update?', `The update of ${p.name} stops between steps. Committed tables stay exactly-once correct.`, 'Cancel update', true)) run('cancel', 'cancel requested'); } }, icon('stop'), 'Cancel') : null,
+    paused ? h('button', { class: 'btn', onclick: () => run('resume', 'resumed') }, icon('resume'), 'Resume') : h('button', { class: 'btn', onclick: () => run('pause', 'paused') }, icon('pause'), 'Pause'),
+    h('button', { class: 'btn', onclick: async () => { if (await confirmDialog('Full refresh?', `This drops every table of ${p.name}, deletes its checkpoints and recomputes everything from the sources. Downstream pipelines refresh too.`, 'Full refresh', true)) run('full-refresh', 'full refresh started'); } }, icon('refresh'), 'Full refresh'),
+    h('button', { class: 'btn primary', disabled: running || null, onclick: () => run('run', 'update requested') }, icon('play'), 'Run now'),
+  ];
+}
+
+export function updateLink(p, id, text) { return h('a', { href: `#/update/${encodeURIComponent(p)}/${encodeURIComponent(id)}` }, text ?? `#${id}`); }
+export function tableLink(p, t, text) { return h('a', { href: `#/table/${encodeURIComponent(p)}/${encodeURIComponent(t)}` }, text ?? t); }
+export function pipelineLink(p, text) { return h('a', { href: `#/pipeline/${encodeURIComponent(p)}` }, text ?? p); }
+
+export function whenCell(t) {
+  const el = h('span', { class: 'nowrap', title: fmtTime(t, true) }, fmtAgo(t));
+  return el;
+}

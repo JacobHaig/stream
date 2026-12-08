@@ -11,7 +11,9 @@ import (
 
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/source/files"
 	"github.com/uhstray-io/stream/sql/bind"
+	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/table"
 )
 
@@ -35,9 +37,17 @@ const (
 
 // sources makes the sources of both front ends, so that ReadFiles in Go and
 // read_files in SQL give equal sources for equal arguments.
-func (p *Pipeline) sources() bind.Sources { return pipelineSources{} }
+func (p *Pipeline) sources() bind.Sources {
+	return pipelineSources{open: p.opener, defaults: p.readDefaults}
+}
 
-type pipelineSources struct{}
+// pipelineSources makes sources that open storage with the pipeline's
+// opener, when it has one, and fills in the pipeline's default read_files
+// options.
+type pipelineSources struct {
+	open     storage.Opener
+	defaults map[string]string
+}
 
 // readFilesOptions are the read_files options a file source understands.
 var readFilesOptions = map[string]bool{
@@ -45,7 +55,15 @@ var readFilesOptions = map[string]bool{
 	"delimiter": true, "sep": true, "maxfilesperepoch": true, "maxbytesperepoch": true, "inferschema": true,
 }
 
-func (pipelineSources) ReadFiles(name, url string, opts map[string]string) (plan.Source, error) {
+func (ps pipelineSources) ReadFiles(name, url string, opts map[string]string) (plan.Source, error) {
+	merged := make(map[string]string, len(opts)+len(ps.defaults))
+	for k, v := range ps.defaults {
+		merged[k] = v
+	}
+	for k, v := range opts {
+		merged[k] = v
+	}
+	opts = merged
 	if url == "" {
 		return nil, errors.New("empty path")
 	}
@@ -78,11 +96,18 @@ func (pipelineSources) ReadFiles(name, url string, opts map[string]string) (plan
 	if _, _, err := fileOptions(opts); err != nil {
 		return nil, err
 	}
-	return &fileSource{name: name, url: url, opts: opts}, nil
+	return &fileSource{name: name, url: url, opts: opts, opener: ps.open}, nil
 }
 
-func (pipelineSources) ReadTable(location string) (plan.Source, error) {
-	return table.Rows(FeedName(location), location), nil
+func (ps pipelineSources) ReadTable(location string) (plan.Source, error) {
+	return ps.tableFeed(FeedName(location), location), nil
+}
+
+func (ps pipelineSources) tableFeed(name, location string) *table.RowsSource {
+	if ps.open != nil {
+		return table.Rows(name, location, table.WithOpener(ps.open))
+	}
+	return table.Rows(name, location)
 }
 
 // FeedName returns the default source name for the change feed of the table
@@ -116,6 +141,7 @@ func FeedName(location string) string {
 type fileSource struct {
 	name, url string
 	opts      map[string]string
+	opener    storage.Opener // nil: the opener of the context, or the default
 
 	once sync.Once
 	src  plan.Source
@@ -143,7 +169,7 @@ func (s *fileSource) String() string {
 }
 
 func (s *fileSource) open() (plan.Source, error) {
-	s.once.Do(func() { s.src, s.err = openFiles(s.name, s.url, s.opts) })
+	s.once.Do(func() { s.src, s.err = openFiles(s.name, s.url, s.opts, s.opener) })
 	return s.src, s.err
 }
 
@@ -207,4 +233,38 @@ func (s *fileSource) SchemaChanges(ctx context.Context, from, to []byte) ([]row.
 		return nil, nil
 	}
 	return sc.SchemaChanges(ctx, from, to)
+}
+
+// The optional source methods that fileSource forwards.
+var (
+	_ plan.Source           = (*fileSource)(nil)
+	_ plan.AppendOnlySource = (*fileSource)(nil)
+	_ interface {
+		SchemaAt(context.Context, []byte) (*row.Schema, error)
+		SchemaChanges(context.Context, []byte, []byte) ([]row.Change, error)
+		Kind() string
+		Path() string
+		Backlog(context.Context, []byte) (int, int64, error)
+	} = (*fileSource)(nil)
+)
+
+// Kind returns the kind of source, for dashboards.
+func (s *fileSource) Kind() string { return "files" }
+
+// Path returns where the source reads from, for dashboards. It does no I/O.
+func (s *fileSource) Path() string { return files.SourcePath(s.url, s.opts["pathglobfilter"]) }
+
+// Backlog returns how many files and bytes after from are not read yet.
+func (s *fileSource) Backlog(ctx context.Context, from []byte) (files int, bytes int64, err error) {
+	src, err := s.open()
+	if err != nil {
+		return 0, 0, err
+	}
+	b, ok := src.(interface {
+		Backlog(context.Context, []byte) (int, int64, error)
+	})
+	if !ok {
+		return 0, 0, nil
+	}
+	return b.Backlog(ctx, from)
 }

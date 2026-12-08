@@ -18,7 +18,21 @@ weights), and the engine runs in micro-batch epochs with exactly-once output.
 - Packages (see [ARCHITECTURE.md](ARCHITECTURE.md)): the root package `stream`
   (primary struct-free API), `row/`, `plan/`, `sql/...`, `zset/`, `typed/`,
   `typed/typedtest/`, `internal/dataflow/`, `storage/`, `storage/s3/`,
-  `format/`, `source/files/`, `table/`, `engine/`, `cmd/stream/`, `examples/`.
+  `format/`, `source/files/`, `table/`, `engine/`, `examples/`. The service
+  (`stream serve`) is built from:
+  - `observe/`: the run model the dashboard shows, recorded from engine
+    events, with update history (`observe/metrics/`: our own metrics library
+    and the Prometheus text format);
+  - `schedule/`: the long-lived service: triggers, source checks, upstream
+    wake-ups, and control (pause, resume, run now, full refresh, cancel);
+  - `server/`: the HTTP API, SSE, `/metrics`, health checks and auth
+    (`server/ui/`: the embedded dashboard, plain HTML, CSS and JavaScript);
+  - `config/`: `stream.yaml`, read by our own strict YAML-subset parser;
+  - `internal/sqlproject/`: builds the pipelines of a SQL project, for the
+    CLI and `server.FromConfig`;
+  - `internal/cli/`: the `stream` commands (`run`, `validate`, `show`,
+    `serve`);
+  - `cmd/stream/`: the `stream` binary, a thin `main` over `internal/cli`.
 - Tests: `_test.go` files next to the code. Docs: `plans/`.
 - Build and check: `make check` (gofmt check, `go vet`, `go test -race ./...`).
 

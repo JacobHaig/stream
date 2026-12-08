@@ -910,3 +910,54 @@ func TestSinkReset(t *testing.T) {
 		}
 	})
 }
+
+// TestTwoS3ConfigsInOneProcess writes and reads the same table URL through
+// two fake S3 endpoints with different credentials, one selected by the
+// context and one by the source option, with no cross-talk.
+func TestTwoS3ConfigsInOneProcess(t *testing.T) {
+	srvA, srvB := s3test.NewServer(t), s3test.NewServer(t)
+	srvA.CreateBucket("lake")
+	srvB.CreateBucket("lake")
+	const loc = "s3://lake/tables/orders"
+	ctxA := storage.WithOpener(t.Context(), srvA.Opener())
+	ctxB := storage.WithOpener(t.Context(), srvB.Opener())
+
+	sink := table.Sink[rec](loc, writerA)
+	for e := uint64(1); e <= 2; e++ {
+		if err := sink.Commit(ctxA, e, zset.Insert(rec{int(e), "a"})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := table.Sink[rec](loc, writerA).Commit(ctxB, 1, zset.Insert(rec{100, "b"})); err != nil {
+		t.Fatal(err)
+	}
+	gotA, err := table.Snapshot[rec](ctxA, loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotB, err := table.Snapshot[rec](ctxB, loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.SortFunc(gotA, func(x, y rec) int { return x.K - y.K })
+	if !slices.Equal(gotA, []rec{{1, "a"}, {2, "a"}}) || !slices.Equal(gotB, []rec{{100, "b"}}) {
+		t.Fatalf("snapshots A=%v B=%v", gotA, gotB)
+	}
+
+	// A source with an explicit opener ignores the context's.
+	src := table.Source[rec]("feed", loc, table.WithOpener(srvB.Opener()))
+	to, err := src.Latest(ctxA, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err := src.Read(ctxA, nil, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batch) != 1 || batch[0].Row != (rec{100, "b"}) {
+		t.Fatalf("source with server B's opener read %v", batch)
+	}
+	if v, err := table.LatestVersion(ctxB, loc); err != nil || v != 1 {
+		t.Fatalf("B latest version = %d, %v", v, err)
+	}
+}

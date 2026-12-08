@@ -21,6 +21,12 @@ type tableWriter interface {
 	CommitRows(ctx context.Context, epoch uint64, schema *row.Schema, changes iter.Seq2[row.Row, int64]) (version int64, committed bool, err error)
 }
 
+// bytesWriter is implemented by table writers that report what their last
+// commit wrote (data files and log), in bytes.
+type bytesWriter interface {
+	LastCommitBytes() int64
+}
+
 // tableStore opens table writers and drops tables. The default uses package
 // table; tests can replace it.
 type tableStore struct {
