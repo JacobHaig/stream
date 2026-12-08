@@ -143,26 +143,24 @@ func (lg *joinLog[K, L, R]) addLeft(ix index[K, L], key func(L) K, d zset.Batch[
 	lg.left = append(lg.left, d)
 }
 
-// addLeftKeyed is addLeft with the keys of d's rows already computed.
+// addLeftKeyed is addLeft with the keys of d's rows already computed. A
+// long batch is applied on several cores, with the same result.
 func (lg *joinLog[K, L, R]) addLeftKeyed(ix index[K, L], keys []K, d zset.Batch[L]) {
 	if len(d) == 0 {
 		return
 	}
-	for i, c := range d {
-		ix.add(keys[i], c.Row, c.Weight)
-	}
+	replayIndex(ix, keys, d)
 	lg.lkeys = append(lg.lkeys, keys...)
 	lg.left = append(lg.left, d)
 }
 
-// addRightKeyed is addRight with the keys of d's rows already computed.
+// addRightKeyed is addRight with the keys of d's rows already computed. A
+// long batch is applied on several cores, with the same result.
 func (lg *joinLog[K, L, R]) addRightKeyed(ix index[K, R], keys []K, d zset.Batch[R]) {
 	if len(d) == 0 {
 		return
 	}
-	for i, c := range d {
-		ix.add(keys[i], c.Row, c.Weight)
-	}
+	replayIndex(ix, keys, d)
 	lg.rkeys = append(lg.rkeys, keys...)
 	lg.right = append(lg.right, d)
 }
