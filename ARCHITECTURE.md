@@ -258,6 +258,15 @@ names them; one `F_FULLFSYNC` after the commit record makes the epoch
 durable. On other systems `fsync` is the durability point and every write is
 synced as before.
 
+On Windows the local backend needs three things the other systems give for
+free. A plain rename onto a name that another process has open fails, so
+`Put` renames with POSIX semantics (`FileRenameInfoEx`), and readers open
+files with share-delete, so a reader never blocks a writer. Directories are
+flushed like files: NTFS does not promise that a rename is durable on its
+own. Keys that Windows cannot store as file names (`CON`, `a:b`, a trailing
+dot, and so on) are refused with an error that names the problem
+(`storage.ValidateLocalKey`).
+
 The server's update history is not part of exactly-once. Each record is an
 ordered write of a sync group that is never flushed: it is whole before its
 name appears, and it becomes durable with the next `F_FULLFSYNC` of the

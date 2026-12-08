@@ -45,6 +45,12 @@ All four plans in `plans/development/` are complete and merged to `main`.
 
 `make check` (gofmt, `go vet`, `go test -race ./...`) passes on `main`.
 
+Since then, branch `fix/windows-support` makes the whole suite pass on
+Windows too (it had never run there: 70 tests failed in 10 packages), and
+fixes a data race in `Pipeline.Plan` that affected every system. CI runs on
+Linux and Windows. Speed figures in §6 were measured on the owner's Mac;
+numbers from a Windows machine are not comparable with them.
+
 ## 3. Repository map
 
 The package table with each package's role is in
@@ -156,7 +162,9 @@ that every run's result checks passed.
    is about 2× live). The +1-row floor is the durability flush and should
    stay.
 3. **Branch protection and remote CI** on GitHub: not configured yet. CI
-   runs once the repo is pushed.
+   runs once the repo is pushed. On a private repo, Windows runner minutes
+   cost twice as much as Linux ones and macOS ten times; macOS is not in
+   the CI matrix yet. Ask the owner before adding it.
 4. **Plane:** the owner tracks work in Plane, but this repo has no Plane
    project or module binding yet.
 5. **Later phases** (foundation plan §9): event-time windows with watermarks,
@@ -186,6 +194,14 @@ that every run's result checks passed.
 - **The code graph misses Go 1.27 generic methods.** Its parser fails on
   parts of `typed/stream.go` and all of `typed/group.go`; read those files
   directly.
+- **On Windows, `syscall.ENOTDIR` is "path not found".** Go maps
+  `ENOTDIR` to `ERROR_PATH_NOT_FOUND`, so a folder removed by a concurrent
+  `Delete` looks like a file standing in the path. `storage` checks which
+  it is before giving up; keep that check if you touch `place`.
+- **On Windows, Go's clock moves about every 0.5 ms.** Node step times use
+  the performance counter there (`internal/dataflow/clock_windows.go`).
+- **Paths shown to users use `/`** on every system when they are relative
+  to the project; absolute paths stay in the system's own form.
 - **`go test ./...` skips folders that start with `.` or `_`**, so agent
   worktrees under `.claude/worktrees/` never run in the main tree's tests.
 
