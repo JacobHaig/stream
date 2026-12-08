@@ -116,6 +116,7 @@ type RowsSource struct {
 	initial *row.Schema // the inferred initial schema, once known
 	pinned  *row.Schema // the schema at the last offset seen
 	cache   *epochCache // the rows decoded by the last Latest
+	next    *prefetched // the next epoch, being decoded ahead
 }
 
 type epochCache struct {
@@ -228,7 +229,7 @@ func (s *RowsSource) initialSchema(ctx context.Context) (*row.Schema, error) {
 	if err != nil {
 		return nil, err
 	}
-	schema, err := s.decodeFiles(ctx, b, row.MustSchema(), row.AddNewColumns, files, func([]row.Row) {})
+	schema, err := s.decodeFiles(ctx, b, row.MustSchema(), row.AddNewColumns, files, s.cfg.onSkip, func([]row.Row) {})
 	if err != nil {
 		return nil, err
 	}
@@ -258,14 +259,14 @@ func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	added, err := listNew(ctx, b, s.cfg, f.Files, s.errorf)
+	added, more, err := listNewMore(ctx, b, s.cfg, f.Files, s.errorf)
 	if err != nil {
 		return nil, err
 	}
 	if len(added) == 0 {
 		return from, nil
 	}
-	rows, end, err := s.decodeEpoch(ctx, b, base, added)
+	rows, end, err := s.nextEpoch(ctx, from, base, added)
 	if err != nil {
 		return nil, err
 	}
@@ -277,7 +278,77 @@ func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 	s.cache = &epochCache{from: slices.Clone(from), to: to, rows: rows}
 	s.pinned = end
 	s.mu.Unlock()
+	if more {
+		s.prefetch(ctx, b, to, union(f.Files, added), end)
+	}
 	return to, nil
+}
+
+// A backlog is read in several epochs. While the engine runs one epoch,
+// the source already decodes the files of the next one (the "prefetch"),
+// so that the next Latest only checks that the listing still gives the
+// same files and takes the result. The result is that of decoding them in
+// Latest; when anything differs, Latest decodes the files itself.
+type prefetched struct {
+	from    []byte        // the offset the next epoch starts at
+	base    *row.Schema   // the schema it starts from
+	done    chan struct{} // closed when the fields below are set
+	files   []fileEntry
+	rows    zset.Batch[row.Row]
+	end     *row.Schema
+	skipped []*BadRecordError
+	err     error
+}
+
+// prefetch starts decoding the epoch after the offset to, whose files are
+// read, with schema base. It runs until done or until ctx ends.
+func (s *RowsSource) prefetch(ctx context.Context, b storage.Bucket, to []byte, read []fileEntry, base *row.Schema) {
+	p := &prefetched{from: to, base: base, done: make(chan struct{})}
+	s.mu.Lock()
+	s.next = p
+	s.mu.Unlock()
+	go func() {
+		defer close(p.done)
+		files, err := listNew(ctx, b, s.cfg, read, s.errorf)
+		if err != nil || len(files) == 0 {
+			p.err = errors.Join(err, errNoPrefetch)
+			return
+		}
+		p.files = files
+		p.rows, p.end, p.err = s.decodeEpoch(ctx, b, base, files, func(bad *BadRecordError) { p.skipped = append(p.skipped, bad) })
+	}()
+}
+
+var errNoPrefetch = errors.New("nothing prefetched")
+
+// nextEpoch returns the rows and the final schema of the epoch that starts
+// at from with schema base and reads files: the prefetched result when it
+// is for exactly these files and this schema, else a decode of the files.
+func (s *RowsSource) nextEpoch(ctx context.Context, from []byte, base *row.Schema, files []fileEntry) (zset.Batch[row.Row], *row.Schema, error) {
+	s.mu.Lock()
+	p := s.next
+	s.next = nil
+	s.mu.Unlock()
+	if p != nil && bytes.Equal(p.from, from) {
+		select {
+		case <-p.done:
+			if p.err == nil && slices.Equal(p.files, files) && sameSchema(p.base, base) {
+				if s.cfg.onSkip != nil {
+					for _, bad := range p.skipped {
+						s.cfg.onSkip(bad)
+					}
+				}
+				return p.rows, p.end, nil
+			}
+		case <-ctx.Done():
+			return nil, nil, context.Cause(ctx)
+		}
+	}
+	b, err := s.bucket(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return s.decodeEpoch(ctx, b, base, files, s.cfg.onSkip)
 }
 
 // Read implements plan.Source: the rows of the files in to that are not in
@@ -323,7 +394,7 @@ func (s *RowsSource) Read(ctx context.Context, from, to []byte) (dataflow.RowBat
 			return dataflow.RowBatch{}, err
 		}
 		var end *row.Schema
-		rows, end, err = s.decodeEpoch(ctx, b, e.Base, files)
+		rows, end, err = s.decodeEpoch(ctx, b, e.Base, files, s.cfg.onSkip)
 		if err != nil {
 			return dataflow.RowBatch{}, err
 		}
@@ -340,10 +411,10 @@ func (s *RowsSource) Read(ctx context.Context, from, to []byte) (dataflow.RowBat
 // decodeEpoch reads files in order, evolving the schema from base, and
 // returns their rows (every value converted to its column's final kind) and
 // the final schema.
-func (s *RowsSource) decodeEpoch(ctx context.Context, b storage.Bucket, base *row.Schema, files []fileEntry) (zset.Batch[row.Row], *row.Schema, error) {
+func (s *RowsSource) decodeEpoch(ctx context.Context, b storage.Bucket, base *row.Schema, files []fileEntry, onSkip func(*BadRecordError)) (zset.Batch[row.Row], *row.Schema, error) {
 	var parts [][]row.Row
 	total := 0
-	schema, err := s.decodeFiles(ctx, b, base, s.cfg.mode, files, func(rows []row.Row) {
+	schema, err := s.decodeFiles(ctx, b, base, s.cfg.mode, files, onSkip, func(rows []row.Row) {
 		parts = append(parts, rows)
 		total += len(rows)
 	})
@@ -364,7 +435,7 @@ func (s *RowsSource) decodeEpoch(ctx context.Context, b storage.Bucket, base *ro
 // final schema. The files are decoded in parallel (see decodeOrdered); the
 // rows, the schema, the errors and the calls of the onSkip callback are
 // those of decoding the files one after another.
-func (s *RowsSource) decodeFiles(ctx context.Context, b storage.Bucket, start *row.Schema, mode row.Evolution, files []fileEntry, keep func([]row.Row)) (*row.Schema, error) {
+func (s *RowsSource) decodeFiles(ctx context.Context, b storage.Bucket, start *row.Schema, mode row.Evolution, files []fileEntry, onSkip func(*BadRecordError), keep func([]row.Row)) (*row.Schema, error) {
 	type fileRows struct {
 		rows    []row.Row
 		skipped []*BadRecordError
@@ -382,9 +453,9 @@ func (s *RowsSource) decodeFiles(ctx context.Context, b storage.Bucket, start *r
 			return unitResult[*row.Schema, fileRows]{out: out, end: end, err: err}
 		},
 		func(_ int, out fileRows) error {
-			if s.cfg.onSkip != nil {
+			if onSkip != nil {
 				for _, bad := range out.skipped {
-					s.cfg.onSkip(bad)
+					onSkip(bad)
 				}
 			}
 			keep(out.rows)

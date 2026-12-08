@@ -229,31 +229,36 @@ func (s *source[T]) Latest(ctx context.Context, from typed.Offset) (typed.Offset
 // not in done (sorted by key), in key order, up to MaxFilesPerEpoch and
 // MaxBytesPerEpoch.
 func listNew(ctx context.Context, b storage.Bucket, cfg config, done []fileEntry, errorf func(string, ...any) error) ([]fileEntry, error) {
+	added, _, err := listNewMore(ctx, b, cfg, done, errorf)
+	return added, err
+}
+
+// listNewMore is listNew that also reports whether a limit left new files
+// out (more files wait for the next epoch).
+func listNewMore(ctx context.Context, b storage.Bucket, cfg config, done []fileEntry, errorf func(string, ...any) error) (added []fileEntry, more bool, err error) {
 	if cfg.glob != "" {
 		if _, err := path.Match(cfg.glob, ""); err != nil {
-			return nil, errorf("glob %q: %w", cfg.glob, err)
+			return nil, false, errorf("glob %q: %w", cfg.glob, err)
 		}
 	}
-	var added []fileEntry
 	var size int64
+	full := false
 	for info, err := range b.List(ctx, "") {
 		if err != nil {
-			return nil, errorf("list: %w", err)
+			return nil, false, errorf("list: %w", err)
 		}
 		key := info.Key
 		if ignored(key) || !cfg.matches(key) || contains(done, key) {
 			continue
 		}
-		if cfg.maxBytes > 0 && len(added) > 0 && size+info.Size > cfg.maxBytes {
-			break
+		if full || cfg.maxBytes > 0 && len(added) > 0 && size+info.Size > cfg.maxBytes {
+			return added, true, nil
 		}
 		added = append(added, entryOf(info))
 		size += info.Size
-		if cfg.maxFiles > 0 && len(added) >= cfg.maxFiles {
-			break
-		}
+		full = cfg.maxFiles > 0 && len(added) >= cfg.maxFiles
 	}
-	return added, nil
+	return added, false, nil
 }
 
 // backlog counts the files under the prefix that match the options and are

@@ -100,3 +100,62 @@ func TestRowsParallelDecodeIsSequential(t *testing.T) {
 		}
 	}
 }
+
+// With a backlog, the source decodes the next epoch ahead. What an epoch
+// returns must not depend on it: the same as a fresh source that reads the
+// same offsets, also when a file appears between two epochs (the listing
+// changes and the decoded-ahead result is not used).
+func TestRowsPrefetchIsTransparent(t *testing.T) {
+	dir := t.TempDir()
+	b, err := storage.Open(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := func(name string, field string, n int) {
+		var sb strings.Builder
+		for j := range n {
+			fmt.Fprintf(&sb, `{"id":%d,"%s":%d}`+"\n", j, field, j)
+		}
+		put(t, b, name, sb.String())
+	}
+	for i := range 12 {
+		file(fmt.Sprintf("f%02d.jsonl", i), "a", 100)
+	}
+	var skipped []string
+	src := files.Rows("v", dir, files.JSON, files.MaxFilesPerEpoch(4),
+		files.SkipBadRecords(func(e *files.BadRecordError) { skipped = append(skipped, e.Error()) }))
+	epochs := 0
+	var from []byte
+	for epoch := 0; ; epoch++ {
+		if epoch == 1 {
+			// Sorts before the files not read yet: the epoch decoded
+			// ahead no longer matches the listing.
+			file("f04a.jsonl", "b", 10)
+			put(t, b, "f04b.jsonl", "{bad\n{\"id\":1}\n")
+		}
+		to, err := src.Latest(t.Context(), from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(to) == string(from) {
+			break
+		}
+		got, err := src.Read(t.Context(), from, to)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fresh := files.Rows("v", dir, files.JSON, files.MaxFilesPerEpoch(4), files.SkipBadRecords(nil))
+		want, err := fresh.Read(t.Context(), from, to)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Schema.Fingerprint() != want.Schema.Fingerprint() || !slices.Equal(got.Rows, want.Rows) {
+			t.Fatalf("epoch %d: %v %d rows, a fresh read gives %v %d rows", epoch, got.Schema, len(got.Rows), want.Schema, len(want.Rows))
+		}
+		epochs++
+		from = to
+	}
+	if epochs != 4 || len(skipped) != 1 {
+		t.Fatalf("%d epochs and %d skipped records (%v), want 4 and 1", epochs, len(skipped), skipped)
+	}
+}
