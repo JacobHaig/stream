@@ -19,28 +19,60 @@ import (
 // Restore tells the two apart by the first byte: 0xB1 never starts a gob
 // stream (a gob message starts with its length, a byte below 0x80 or a
 // byte count of 0xF8 to 0xFF), so snapshots written before keep working.
+//
+// Versions:
+//
+//   - 1: the first binary format (joins and distinct).
+//   - 2: a join's delta stores the key of each row next to the row, so a
+//     restore does not compute the keys again; AUTO CDC state is binary
+//     too (it was gob). Everything else is encoded as in version 1, and a
+//     reader of version 2 reads version 1.
 const (
-	stateMagic   = 0xB1
-	stateVersion = 1
+	stateMagic      = 0xB1
+	stateVersion    = 2
+	minStateVersion = 1
 )
 
 // isBinaryState reports whether b was written by a stateWriter.
 func isBinaryState(b []byte) bool { return len(b) > 0 && b[0] == stateMagic }
 
-// stateWriter builds a binary state.
-type stateWriter struct{ b []byte }
-
-func newStateWriter() *stateWriter {
-	return &stateWriter{b: append(make([]byte, 0, 4096), stateMagic, stateVersion)}
+// stateWriter writes a binary state to an io.Writer in chunks of about
+// stateChunk bytes, so a large state is not held in memory a second time
+// while it is written. The first write error sticks; close returns it.
+type stateWriter struct {
+	b   []byte
+	dst io.Writer
+	err error
 }
 
-func (w *stateWriter) uvarint(x uint64) { w.b = binary.AppendUvarint(w.b, x) }
-func (w *stateWriter) varint(x int64)   { w.b = binary.AppendVarint(w.b, x) }
+const stateChunk = 64 << 10
+
+func newStateWriter(dst io.Writer) *stateWriter {
+	return &stateWriter{b: append(make([]byte, 0, 4096), stateMagic, stateVersion), dst: dst}
+}
+
+// spill writes the buffer out once it holds a chunk.
+func (w *stateWriter) spill() {
+	if len(w.b) >= stateChunk {
+		w.write()
+	}
+}
+
+func (w *stateWriter) write() {
+	if w.err == nil && len(w.b) > 0 {
+		_, w.err = w.dst.Write(w.b)
+	}
+	w.b = w.b[:0]
+}
+
+func (w *stateWriter) uvarint(x uint64) { w.b = binary.AppendUvarint(w.b, x); w.spill() }
+func (w *stateWriter) varint(x int64)   { w.b = binary.AppendVarint(w.b, x); w.spill() }
 func (w *stateWriter) count(n int)      { w.uvarint(uint64(n)) }
 
 func (w *stateWriter) str(s string) {
-	w.uvarint(uint64(len(s)))
+	w.b = binary.AppendUvarint(w.b, uint64(len(s)))
 	w.b = append(w.b, s...)
+	w.spill()
 }
 
 func (w *stateWriter) bool(v bool) {
@@ -49,11 +81,13 @@ func (w *stateWriter) bool(v bool) {
 	} else {
 		w.b = append(w.b, 0)
 	}
+	w.spill()
 }
 
-func (w *stateWriter) flush(dst io.Writer) error {
-	_, err := dst.Write(w.b)
-	return err
+// close writes what is still buffered and returns the first write error.
+func (w *stateWriter) close() error {
+	w.write()
+	return w.err
 }
 
 // errState is the error (wrapped) of a binary state that cannot be read.
@@ -63,19 +97,23 @@ var errState = errors.New("dataflow: invalid binary state")
 // string, so the rows it returns share that memory instead of each being
 // copied. The first error sticks; reads after it return zero values.
 type stateReader struct {
-	s   string
-	at  int
-	err error
+	s       string
+	at      int
+	version byte
+	err     error
 }
 
+// newStateReader returns a reader of b, which must not change afterwards:
+// the reader, and the rows and keys it returns, share its memory. Bytes
+// from readState meet this.
 func newStateReader(b []byte) (*stateReader, error) {
 	if len(b) < 2 || b[0] != stateMagic {
 		return nil, fmt.Errorf("%w: bad header", errState)
 	}
-	if b[1] != stateVersion {
-		return nil, fmt.Errorf("%w: version %d, want %d", errState, b[1], stateVersion)
+	if b[1] < minStateVersion || b[1] > stateVersion {
+		return nil, fmt.Errorf("%w: version %d, want %d to %d", errState, b[1], minStateVersion, stateVersion)
 	}
-	return &stateReader{s: string(b), at: 2}, nil
+	return &stateReader{s: unsafe.String(&b[0], len(b)), at: 2, version: b[1]}, nil
 }
 
 func (r *stateReader) fail(err error) {
@@ -216,22 +254,42 @@ func putIndex[K, T comparable](w *stateWriter, ix index[K, T], kc codec[K], tc c
 	}
 }
 
+// slabRows is the number of changes getIndex allocates at a time.
+const slabRows = 4096
+
 // getIndex reads an index written by putIndex, keeping each bag's order.
+// The rows of a saved bag are distinct, so they are taken as they are,
+// without the search that bag.add does. Bags and their rows are carved
+// from a few large allocations rather than allocated one by one; a bag
+// that grows later moves its rows to a slice of its own, as append does.
 func getIndex[K, T comparable](r *stateReader, kc codec[K], tc codec[T]) index[K, T] {
 	n := r.count()
 	ix := make(index[K, T], n)
-	for range n {
+	bags := make([]bag[T], n)
+	var slab []zset.Change[T]
+	for i := range n {
 		k := kc.get(r)
 		m := r.count()
-		b := &bag[T]{}
+		if m > len(slab) {
+			slab = make([]zset.Change[T], max(m, slabRows))
+		}
+		rows := slab[0:0:m]
+		slab = slab[m:]
+		b := &bags[i]
 		for range m {
 			v := tc.get(r)
-			b.add(v, r.varint())
+			w := r.varint()
+			if w == 0 {
+				continue
+			}
+			rows = append(rows, zset.Change[T]{Row: v, Weight: w})
+			b.total += w
 		}
 		if r.err != nil {
 			return nil
 		}
-		if len(b.rows) > 0 {
+		if len(rows) > 0 {
+			b.rows = rows
 			ix[k] = b
 		}
 	}
@@ -262,6 +320,21 @@ func putBatches[T any](w *stateWriter, bs []zset.Batch[T], tc codec[T]) {
 	}
 }
 
+// putKeyedBatches writes batches as one list of changes, each with its
+// key: keys[i] is the key of the i-th change of the batches in order.
+func putKeyedBatches[K, T any](w *stateWriter, bs []zset.Batch[T], keys []K, kc codec[K], tc codec[T]) {
+	w.count(len(keys))
+	i := 0
+	for _, b := range bs {
+		for j := range b {
+			kc.put(w, &keys[i])
+			tc.put(w, &b[j].Row)
+			w.varint(b[j].Weight)
+			i++
+		}
+	}
+}
+
 // getChanges reads a list written by putChanges.
 func getChanges[T any](r *stateReader, tc codec[T]) []zset.Change[T] {
 	n := r.count()
@@ -276,8 +349,47 @@ func getChanges[T any](r *stateReader, tc codec[T]) []zset.Change[T] {
 	return out
 }
 
-// readState reads all of a node's state.
+// getKeyedChanges reads a list written by putKeyedBatches.
+func getKeyedChanges[K, T any](r *stateReader, kc codec[K], tc codec[T]) ([]K, []zset.Change[T]) {
+	n := r.count()
+	keys := make([]K, 0, n)
+	out := make([]zset.Change[T], 0, n)
+	for range n {
+		keys = append(keys, kc.get(r))
+		v := tc.get(r)
+		out = append(out, zset.Change[T]{Row: v, Weight: r.varint()})
+		if r.err != nil {
+			return nil, nil
+		}
+	}
+	return keys, out
+}
+
+// ownedBytes is the reader Graph.RestoreNode gives a node: readState
+// returns its bytes without a copy, because nothing changes them later.
+type ownedBytes struct {
+	b    []byte
+	read bool
+}
+
+// Read implements io.Reader, for nodes that decode with encoding/gob.
+func (o *ownedBytes) Read(p []byte) (int, error) {
+	if o.read || len(o.b) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, o.b)
+	o.b = o.b[n:]
+	return n, nil
+}
+
+// readState reads all of a node's state. The result never changes
+// afterwards, so newStateReader may share its memory: from an ownedBytes
+// it is the bytes themselves, from another reader a new slice.
 func readState(r io.Reader) ([]byte, error) {
+	if o, ok := r.(*ownedBytes); ok && !o.read {
+		o.read = true
+		return o.b, nil
+	}
 	b, err := io.ReadAll(r)
 	if err != nil {
 		return nil, fmt.Errorf("dataflow: read state: %w", err)

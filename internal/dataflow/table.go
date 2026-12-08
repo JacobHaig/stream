@@ -173,6 +173,29 @@ func (n *TableNode[I, O]) Snapshot(w io.Writer) error { return n.stage.snapshot(
 // Restore implements Node.
 func (n *TableNode[I, O]) Restore(r io.Reader) error { return n.stage.restore(r) }
 
+// deltaStage is implemented by stages that can save the change of their
+// state since it was last saved (see deltaNode). deltas returns nil when
+// the stage cannot (its types have no binary codec).
+type deltaStage interface {
+	deltas() deltaNode
+}
+
+func (n *TableNode[I, O]) stageDeltas() deltaNode {
+	if d, ok := n.stage.(deltaStage); ok {
+		return d.deltas()
+	}
+	return nil
+}
+
+func (n *TableNode[I, O]) canDelta() bool                  { return n.stageDeltas() != nil }
+func (n *TableNode[I, O]) snapshotDelta(w io.Writer) error { return n.stageDeltas().snapshotDelta(w) }
+func (n *TableNode[I, O]) restoreDelta(r io.Reader) error  { return n.stageDeltas().restoreDelta(r) }
+func (n *TableNode[I, O]) clearDelta() {
+	if d := n.stageDeltas(); d != nil {
+		d.clearDelta()
+	}
+}
+
 // Step implements Node.
 func (n *TableNode[I, O]) Step(_ context.Context, inputs []any) (any, error) {
 	in, err := batchOf[I](inputs[0])
@@ -285,6 +308,12 @@ func (s projectStage[I, M, O]) stateful() bool             { return s.inner.stat
 func (s projectStage[I, M, O]) snapshot(w io.Writer) error { return s.inner.snapshot(w) }
 func (s projectStage[I, M, O]) restore(r io.Reader) error  { return s.inner.restore(r) }
 func (s projectStage[I, M, O]) stateSize() int             { return s.inner.stateSize() }
+func (s projectStage[I, M, O]) deltas() deltaNode {
+	if d, ok := s.inner.(deltaStage); ok {
+		return d.deltas()
+	}
+	return nil
+}
 
 // identity is the stage of streaming tables and materialized views.
 type identity[T comparable] struct{ consolidate bool }

@@ -17,4 +17,5 @@ var defaultTables = tableStore{
 	},
 	drop:     table.Drop,
 	snapshot: table.RowSnapshot,
+	chunks:   table.RowChunks,
 }

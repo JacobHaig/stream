@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -605,6 +606,7 @@ func (r *runner) recomputePart(ctx context.Context, rec offsetRecord, prog *prog
 	}
 
 	// Restore the kept tables' state, found by table and place.
+	var jobs []restoreJob
 	seq := map[string]int{}
 	for _, n := range g.Nodes() {
 		if !n.Stateful() {
@@ -622,13 +624,14 @@ func (r *runner) recomputePart(ctx context.Context, rec offsetRecord, prog *prog
 		if i < 0 {
 			return nil, nil, false, nil
 		}
-		if err := r.restoreNode(ctx, g, n.ID(), base.Epoch, base.Nodes[i]); err != nil {
-			var rf *restoreFailed
-			if errors.As(err, &rf) {
-				return nil, nil, false, nil
-			}
-			return nil, nil, false, err
+		jobs = append(jobs, restoreJob{id: n.ID(), nm: base.Nodes[i]})
+	}
+	if err := r.restoreNodes(ctx, g, base.Epoch, jobs); err != nil {
+		var rf *restoreFailed
+		if errors.As(err, &rf) {
+			return nil, nil, false, nil
 		}
+		return nil, nil, false, err
 	}
 
 	// readFor reads every source that a node of the selected tables reads.
@@ -692,8 +695,22 @@ func (r *runner) recomputePart(ctx context.Context, rec offsetRecord, prog *prog
 	}
 
 	// 2. The recomputed tables run from the beginning, reading the kept
-	// tables' contents after this epoch.
-	in := given(again)
+	// tables' contents after this epoch. The contents are fed in chunks,
+	// one run of the graph per chunk, so that a large table is never held
+	// in memory whole; the operators are incremental, so the sum of the
+	// runs' outputs is the output of one run over all of it.
+	split := true // a node that is not split-safe needs the contents in one run
+	for _, n := range g.Nodes() {
+		if again(own[n.ID()]) && !dataflow.SplitSafe(n) {
+			split = false
+		}
+	}
+	var feeds []recomputeFeed
+	defer func() {
+		for _, f := range feeds {
+			f.stop()
+		}
+	}()
 	for _, t := range g.Tables() {
 		if !keep(t.Name()) {
 			continue
@@ -708,35 +725,59 @@ func (r *runner) recomputePart(ctx context.Context, rec offsetRecord, prog *prog
 		if !read {
 			continue
 		}
-		var sch *row.Schema
-		var stored zset.Batch[row.Row]
-		if err := guard("table "+t.Name()+": snapshot", func() (err error) {
-			sch, stored, err = r.e.cfg.tables.snapshot(ctx, t.Location())
-			return err
-		}); err != nil {
-			return nil, nil, true, fmt.Errorf("recompute: read table %s: %w", t.Name(), err)
-		}
-		contents := dataflow.RowBatch{Schema: sch, Rows: stored}
+		var extra dataflow.RowBatch
 		last, ok, err := r.writers[t.Name()].LastEpoch(ctx)
 		if err != nil {
 			return nil, nil, true, err
 		}
 		if d := kept[t.Name()]; (!ok || last < rec.Epoch) && len(d.Rows) > 0 {
-			// The epoch's change is not stored yet.
-			contents.Rows = zset.Consolidate(zset.Concat(stored, d.Rows))
-			if d.Schema != nil {
-				contents.Schema = d.Schema
-			}
+			extra = d // the epoch's change is not stored yet
 		}
-		in[t.ID()] = contents
+		f, err := r.openFeed(ctx, t, extra, split)
+		if err != nil {
+			return nil, nil, true, err
+		}
+		feeds = append(feeds, f)
 	}
 	batches, err = readFor(again, func(s sourceRange) ([]byte, []byte) { return nil, s.To })
 	if err != nil {
 		return nil, nil, true, err
 	}
-	res, err := g.ExecGiven(ctx, batches, in)
-	if err != nil {
-		return nil, nil, true, err
+	outs := map[string][]zset.Batch[row.Row]{}
+	schemas := map[string]*row.Schema{}
+	var res *dataflow.Result
+	for first := true; ; first = false {
+		in := given(again)
+		more := false
+		for i := range feeds {
+			b, ok, err := feeds[i].next()
+			if err != nil {
+				return nil, nil, true, err
+			}
+			more = more || ok
+			in[feeds[i].id] = b
+		}
+		if !first && !more {
+			break
+		}
+		run, err := g.ExecGiven(ctx, batches, in)
+		if err != nil {
+			return nil, nil, true, err
+		}
+		batches = nil // the sources were read from the beginning in the first run
+		for _, t := range g.Tables() {
+			if keep(t.Name()) {
+				continue
+			}
+			b, _ := run.Output(t.ID()).(dataflow.RowBatch)
+			if len(b.Rows) > 0 {
+				outs[t.Name()] = append(outs[t.Name()], b.Rows)
+			}
+			if b.Schema != nil {
+				schemas[t.Name()] = b.Schema
+			}
+		}
+		res = dataflow.SumResults(res, run)
 	}
 	if err := r.hook(hookAfterExec, rec.Epoch); err != nil {
 		return nil, nil, true, err
@@ -750,8 +791,8 @@ func (r *runner) recomputePart(ctx context.Context, rec offsetRecord, prog *prog
 			deltas[t.Name()] = kept[t.Name()]
 			continue
 		}
-		b, _ := res.Output(t.ID()).(dataflow.RowBatch)
-		c := zset.Consolidate(b.Rows)
+		c := zset.Consolidate(zset.Concat(outs[t.Name()]...))
+		delete(outs, t.Name())
 		computed[t.Name()] = len(c)
 		var stored zset.Batch[row.Row]
 		if err := guard("table "+t.Name()+": snapshot", func() (err error) {
@@ -760,7 +801,7 @@ func (r *runner) recomputePart(ctx context.Context, rec offsetRecord, prog *prog
 		}); err != nil {
 			return nil, nil, true, fmt.Errorf("recompute: read table %s: %w", t.Name(), err)
 		}
-		deltas[t.Name()] = dataflow.RowBatch{Schema: b.Schema, Rows: zset.Consolidate(zset.Concat(c, zset.Negate(stored)))}
+		deltas[t.Name()] = dataflow.RowBatch{Schema: schemas[t.Name()], Rows: difference(c, stored)}
 	}
 	r.g, r.prog, r.lineage = g, prog, false
 	tables, err := r.commitTables(ctx, rec.Epoch, func(t dataflow.Table) any { return deltas[t.Name()] })
@@ -774,6 +815,85 @@ func (r *runner) recomputePart(ctx context.Context, rec offsetRecord, prog *prog
 		}
 	}
 	return res, tables, true, nil
+}
+
+// recomputeChunk is the number of stored rows a recompute feeds the graph
+// at a time. Tests lower it.
+var recomputeChunk = 1 << 17
+
+// recomputeFeed feeds the stored contents of a kept table to a recompute,
+// a chunk at a time, then the epoch's change of the table if it is not
+// stored yet.
+type recomputeFeed struct {
+	id     dataflow.NodeID
+	schema *row.Schema
+	next   func() (dataflow.RowBatch, bool, error) // ok is false when done
+	stop   func()
+}
+
+// openFeed opens the feed of kept table t. extra is the epoch's change of
+// t that is not stored yet (empty if none). Unless split is true, the feed
+// gives all of it in one chunk.
+func (r *runner) openFeed(ctx context.Context, t dataflow.Table, extra dataflow.RowBatch, split bool) (recomputeFeed, error) {
+	f := recomputeFeed{id: t.ID(), stop: func() {}}
+	var chunks iter.Seq2[zset.Batch[row.Row], error]
+	err := guard("table "+t.Name()+": read", func() (err error) {
+		if !split || r.e.cfg.tables.chunks == nil || hasRemovals(extra.Rows) {
+			// Consolidate the stored rows with the change, as one chunk.
+			var stored zset.Batch[row.Row]
+			f.schema, stored, err = r.e.cfg.tables.snapshot(ctx, t.Location())
+			if len(extra.Rows) > 0 {
+				stored = zset.Consolidate(zset.Concat(stored, extra.Rows))
+			}
+			chunks = func(yield func(zset.Batch[row.Row], error) bool) { yield(stored, nil) }
+			extra.Rows = nil
+			return err
+		}
+		f.schema, chunks, err = r.e.cfg.tables.chunks(ctx, t.Location(), recomputeChunk)
+		return err
+	})
+	if err != nil {
+		return f, fmt.Errorf("recompute: read table %s: %w", t.Name(), err)
+	}
+	if extra.Schema != nil {
+		f.schema = extra.Schema
+	}
+	pull, stop := iter.Pull2(chunks)
+	f.stop = stop
+	done := false
+	f.next = func() (dataflow.RowBatch, bool, error) {
+		if !done {
+			b, err, ok := pull()
+			switch {
+			case ok && err != nil:
+				return dataflow.RowBatch{}, false, fmt.Errorf("recompute: read table %s: %w", t.Name(), err)
+			case ok:
+				return dataflow.RowBatch{Schema: f.schema, Rows: b}, true, nil
+			}
+			done = true
+			if len(extra.Rows) > 0 {
+				return dataflow.RowBatch{Schema: f.schema, Rows: extra.Rows}, true, nil
+			}
+		}
+		return dataflow.RowBatch{Schema: f.schema}, false, nil
+	}
+	return f, nil
+}
+
+// hasRemovals reports whether b has a negative weight.
+func hasRemovals(b zset.Batch[row.Row]) bool {
+	return slices.ContainsFunc(b, func(c zset.Change[row.Row]) bool { return c.Weight < 0 })
+}
+
+// difference returns the consolidated change from stored to c (both
+// consolidated): c minus stored.
+func difference(c, stored zset.Batch[row.Row]) zset.Batch[row.Row] {
+	all := make(zset.Batch[row.Row], 0, len(c)+len(stored))
+	all = append(all, c...)
+	for _, s := range stored {
+		all = append(all, zset.Change[row.Row]{Row: s.Row, Weight: -s.Weight})
+	}
+	return zset.Consolidate(all)
 }
 
 // recomputedTables returns the tables a recompute recomputes: those the

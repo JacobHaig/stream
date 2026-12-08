@@ -34,6 +34,9 @@ type tableStore struct {
 	drop func(ctx context.Context, location string) error
 	// snapshot reads a dynamic table's current contents, consolidated.
 	snapshot func(ctx context.Context, location string) (*row.Schema, zset.Batch[row.Row], error)
+	// chunks reads a dynamic table's current contents in chunks of about n
+	// rows, not necessarily consolidated. Nil means read the snapshot.
+	chunks func(ctx context.Context, location string, n int) (*row.Schema, iter.Seq2[zset.Batch[row.Row], error], error)
 }
 
 // tableLocationer is implemented by sources that read a stored table, such
