@@ -7,9 +7,9 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/uhstray-io/stream/internal/sql/ast"
+	"github.com/uhstray-io/stream/internal/sql/parser"
 	"github.com/uhstray-io/stream/plan"
-	"github.com/uhstray-io/stream/sql/ast"
-	"github.com/uhstray-io/stream/sql/parser"
 )
 
 // ParseFiles reads and parses .sql files. All syntax errors are reported

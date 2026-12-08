@@ -22,9 +22,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/uhstray-io/stream/sql/ast"
-	"github.com/uhstray-io/stream/sql/lexer"
-	"github.com/uhstray-io/stream/sql/token"
+	"github.com/uhstray-io/stream/internal/sql/ast"
+	"github.com/uhstray-io/stream/internal/sql/lexer"
+	"github.com/uhstray-io/stream/internal/sql/token"
 )
 
 // maxDepth bounds the nesting of expressions, queries and FROM items, so

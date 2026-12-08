@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/uhstray-io/stream/internal/sql/bind"
+	"github.com/uhstray-io/stream/internal/sql/parser"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
-	"github.com/uhstray-io/stream/sql/bind"
-	"github.com/uhstray-io/stream/sql/parser"
 )
 
 // schemaSource is a source with a fixed schema, so plan.Compile can bind.

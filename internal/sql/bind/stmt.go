@@ -3,8 +3,8 @@ package bind
 import (
 	"errors"
 
+	"github.com/uhstray-io/stream/internal/sql/ast"
 	"github.com/uhstray-io/stream/plan"
-	"github.com/uhstray-io/stream/sql/ast"
 )
 
 // def is one table being assembled from a CREATE and the flows into it.

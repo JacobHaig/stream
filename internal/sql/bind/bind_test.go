@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/uhstray-io/stream/internal/sql/bind"
+	"github.com/uhstray-io/stream/internal/sql/parser"
+	"github.com/uhstray-io/stream/internal/sql/token"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
-	"github.com/uhstray-io/stream/sql/bind"
-	"github.com/uhstray-io/stream/sql/parser"
-	"github.com/uhstray-io/stream/sql/token"
 )
 
 // fakeSource is a source that only has a name, for binding tests.
@@ -53,7 +53,7 @@ func bindFile(t *testing.T, src string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return bind.FormatPipeline(&plan.Pipeline{Tables: tables})
+	return plan.FormatPipeline(&plan.Pipeline{Tables: tables})
 }
 
 func bindQuery(t *testing.T, src string) string {
@@ -62,7 +62,7 @@ func bindQuery(t *testing.T, src string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return bind.Format(n)
+	return plan.Format(n)
 }
 
 func lines(s ...string) string { return strings.Join(s, "\n") + "\n" }
@@ -273,7 +273,7 @@ func TestUDFAndViews(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := lines("filter is_vip(country, views)", "  project * AS recent", "    filter (d > 1)", "      scan t")
-	if got := bind.Format(n); got != want {
+	if got := plan.Format(n); got != want {
 		t.Fatalf("got\n%swant\n%s", got, want)
 	}
 	if _, err := bind.Query(conf, "q", "SELECT is_vip(a) FROM t"); err == nil || !strings.Contains(err.Error(), "is_vip takes 2 arguments") {
@@ -287,7 +287,7 @@ func TestSelectList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := bind.Format(n), lines("project lower(page) AS page, day", "  scan t"); got != want {
+	if got, want := plan.Format(n), lines("project lower(page) AS page, day", "  scan t"); got != want {
 		t.Fatalf("got\n%swant\n%s", got, want)
 	}
 	_, err = bind.SelectList(cfg(), "SelectExpr", in, []string{"day", "lowr(page)"})
@@ -297,7 +297,7 @@ func TestSelectList(t *testing.T) {
 }
 
 func TestLoadDir(t *testing.T) {
-	p, err := bind.LoadDir("../../testdata/medallion", cfg())
+	p, err := bind.LoadDir("../../../testdata/medallion", cfg())
 	if err != nil {
 		t.Fatal(err)
 	}

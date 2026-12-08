@@ -7,9 +7,9 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/uhstray-io/stream/internal/sql/bind"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
-	"github.com/uhstray-io/stream/sql/bind"
 )
 
 // Kind is the type of a column's values.

@@ -16,7 +16,7 @@ import (
 	"github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/bench/gen"
 	"github.com/uhstray-io/stream/engine"
-	"github.com/uhstray-io/stream/sql/bind"
+	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/storage"
 )
 
@@ -407,7 +407,7 @@ func samePlan(a, b *stream.Pipeline) error {
 	if err != nil {
 		return err
 	}
-	if fa, fb := bind.FormatPipeline(pa), bind.FormatPipeline(pb); fa != fb {
+	if fa, fb := plan.FormatPipeline(pa), plan.FormatPipeline(pb); fa != fb {
 		return fmt.Errorf("plans differ\n--- Go\n%s--- SQL\n%s", fa, fb)
 	}
 	return nil

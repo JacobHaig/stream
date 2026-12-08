@@ -4,8 +4,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/uhstray-io/stream/sql/ast"
-	"github.com/uhstray-io/stream/sql/token"
+	"github.com/uhstray-io/stream/internal/sql/ast"
+	"github.com/uhstray-io/stream/internal/sql/token"
 )
 
 var exprCandidates = []string{"NULL", "TRUE", "FALSE", "CASE", "CAST", "NOT"}

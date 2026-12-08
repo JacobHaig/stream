@@ -47,7 +47,7 @@
 package ast
 
 import (
-	"github.com/uhstray-io/stream/sql/token"
+	"github.com/uhstray-io/stream/internal/sql/token"
 )
 
 // Pos is a position in the source; see token.Pos.

@@ -6,7 +6,6 @@ import (
 
 	"github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/plan"
-	"github.com/uhstray-io/stream/sql/bind"
 )
 
 // medallionGo is the scenario of testdata/medallion written in Go, in small
@@ -58,7 +57,7 @@ func TestGoAndSQLBuildTheSamePlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, s := bind.FormatPipeline(goPlan), bind.FormatPipeline(sqlPlan)
+	g, s := plan.FormatPipeline(goPlan), plan.FormatPipeline(sqlPlan)
 	if g != s {
 		t.Fatalf("plans differ\n--- Go\n%s--- SQL\n%s", g, s)
 	}
@@ -122,8 +121,8 @@ func TestGoAndSQLExpressionsMatch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if bind.Format(g) != bind.Format(s) {
-				t.Fatalf("plans differ\n--- Go\n%s--- SQL\n%s", bind.Format(g), bind.Format(s))
+			if plan.Format(g) != plan.Format(s) {
+				t.Fatalf("plans differ\n--- Go\n%s--- SQL\n%s", plan.Format(g), plan.Format(s))
 			}
 		})
 	}
@@ -139,9 +138,9 @@ func TestHavingShape(t *testing.T) {
 	}
 	f, ok := n.(plan.Filter)
 	if !ok {
-		t.Fatalf("got %T, want a filter over the aggregate:\n%s", n, bind.Format(n))
+		t.Fatalf("got %T, want a filter over the aggregate:\n%s", n, plan.Format(n))
 	}
 	if _, ok := f.Input.(plan.Aggregate); !ok || !strings.Contains(f.Cond.String(), "n") {
-		t.Fatalf("unexpected shape:\n%s", bind.Format(n))
+		t.Fatalf("unexpected shape:\n%s", plan.Format(n))
 	}
 }

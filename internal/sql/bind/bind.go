@@ -5,8 +5,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/uhstray-io/stream/internal/sql/ast"
 	"github.com/uhstray-io/stream/plan"
-	"github.com/uhstray-io/stream/sql/ast"
 )
 
 // Sources makes the sources that a query reads from outside the pipeline.

@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/uhstray-io/stream/sql/ast"
-	"github.com/uhstray-io/stream/sql/parser"
+	"github.com/uhstray-io/stream/internal/sql/ast"
+	"github.com/uhstray-io/stream/internal/sql/parser"
 )
 
 // The plan's example pipeline (§2.2), parsed as one file.

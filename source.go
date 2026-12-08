@@ -10,10 +10,10 @@ import (
 	"sync"
 	"unicode"
 
+	"github.com/uhstray-io/stream/internal/sql/bind"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/source/files"
-	"github.com/uhstray-io/stream/sql/bind"
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/table"
 )

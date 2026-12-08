@@ -13,10 +13,10 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/uhstray-io/stream/internal/sql/ast"
+	"github.com/uhstray-io/stream/internal/sql/bind"
+	"github.com/uhstray-io/stream/internal/sql/parser"
 	"github.com/uhstray-io/stream/plan"
-	"github.com/uhstray-io/stream/sql/ast"
-	"github.com/uhstray-io/stream/sql/bind"
-	"github.com/uhstray-io/stream/sql/parser"
 	"github.com/uhstray-io/stream/storage"
 )
 

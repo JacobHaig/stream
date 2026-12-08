@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/uhstray-io/stream/internal/sql/token"
 	"github.com/uhstray-io/stream/plan"
-	"github.com/uhstray-io/stream/sql/token"
 )
 
 // describeError returns the text of a pipeline error, once without and

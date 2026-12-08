@@ -3,7 +3,7 @@ package token_test
 import (
 	"testing"
 
-	"github.com/uhstray-io/stream/sql/token"
+	"github.com/uhstray-io/stream/internal/sql/token"
 )
 
 func TestSuggest(t *testing.T) {

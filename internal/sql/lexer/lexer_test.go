@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/uhstray-io/stream/sql/lexer"
-	"github.com/uhstray-io/stream/sql/token"
+	"github.com/uhstray-io/stream/internal/sql/lexer"
+	"github.com/uhstray-io/stream/internal/sql/token"
 )
 
 // show renders tokens compactly: kind:text, with string values quoted.

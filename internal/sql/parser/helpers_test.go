@@ -5,9 +5,9 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/uhstray-io/stream/sql/ast"
-	"github.com/uhstray-io/stream/sql/parser"
-	"github.com/uhstray-io/stream/sql/token"
+	"github.com/uhstray-io/stream/internal/sql/ast"
+	"github.com/uhstray-io/stream/internal/sql/parser"
+	"github.com/uhstray-io/stream/internal/sql/token"
 )
 
 var posType = reflect.TypeFor[token.Pos]()

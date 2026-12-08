@@ -19,7 +19,7 @@ import (
 
 	"github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/bench/gen"
-	"github.com/uhstray-io/stream/sql/ast"
+	"github.com/uhstray-io/stream/internal/sql/ast"
 )
 
 // Size is the size of a benchmark run.

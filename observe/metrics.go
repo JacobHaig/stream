@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	m "github.com/uhstray-io/stream/observe/metrics"
+	m "github.com/uhstray-io/stream/internal/metrics"
 	"github.com/uhstray-io/stream/table"
 )
 

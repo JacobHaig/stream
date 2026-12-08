@@ -4,10 +4,10 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/uhstray-io/stream/internal/sql/bind"
+	"github.com/uhstray-io/stream/internal/sql/funcs"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
-	"github.com/uhstray-io/stream/sql/bind"
-	"github.com/uhstray-io/stream/sql/funcs"
 )
 
 // Expr is a column expression, such as Col("user_id").IsNotNull(). Build

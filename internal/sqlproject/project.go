@@ -19,10 +19,10 @@ import (
 
 	stream "github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/config"
+	"github.com/uhstray-io/stream/internal/sql/ast"
+	"github.com/uhstray-io/stream/internal/sql/parser"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
-	"github.com/uhstray-io/stream/sql/ast"
-	"github.com/uhstray-io/stream/sql/parser"
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/table"
 )

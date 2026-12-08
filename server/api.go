@@ -18,8 +18,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/uhstray-io/stream/internal/metrics"
 	"github.com/uhstray-io/stream/observe"
-	"github.com/uhstray-io/stream/observe/metrics"
 	"github.com/uhstray-io/stream/schedule"
 	"github.com/uhstray-io/stream/server/ui"
 )

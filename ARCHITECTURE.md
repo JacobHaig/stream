@@ -64,8 +64,8 @@ there is one runtime, not one per table kind (ADR-0001).
 |---|---|
 | `.` (package `stream`) | **Primary user API**: the struct-free DataFrame API (`NewPipeline`, `ReadFiles`, `Select`, `Where`, `Join`, `GroupBy().Agg()`, `Func`), `p.SQL` and `LoadSQLDir` |
 | `row/` | Dynamic values, comparable positional rows, schemas and schema evolution |
-| `plan/` | Logical plan shared by both front ends: binding, schema propagation, optimizer, compiler to the dataflow, fingerprints, `Explain` |
-| `sql/` (`token`, `lexer`, `ast`, `parser`, `funcs`, `bind`) | SQL front end: Databricks pipeline syntax parsed and bound into `plan` |
+| `plan/` | Logical plan shared by both front ends: binding, schema propagation, optimizer, compiler to the dataflow, fingerprints, `Explain`, and `Format`, the canonical text of a plan |
+| `internal/sql/` (`token`, `lexer`, `ast`, `parser`, `funcs`, `bind`) | SQL front end: Databricks pipeline syntax parsed and bound into `plan`. Users reach it through `p.SQL` and `LoadSQLDir` |
 | `zset/` | `Change`, `Batch`, consolidation and integration helpers |
 | `typed/` | Optional typed API over Go structs: `Pipeline`, `Stream[T]`, operators, and the typed `Source[T]` / `Sink[T]` contracts |
 | `typed/typedtest/` | Test harness for typed pipelines, plus the reference (from-scratch) evaluator |
@@ -77,7 +77,7 @@ there is one runtime, not one per table kind (ADR-0001).
 | `table/` | Our table format: commit log of Z-set delta files, snapshots, change feed, compaction |
 | `engine/` | Runs many pipelines: epochs, DAG scheduling, offset log, commit log, checkpoints, triggers, event log, retries |
 | `observe/` | The run model the dashboard shows (pipelines, updates, flows, epochs, spans), recorded from engine events, with persisted update history and metric samples |
-| `observe/metrics/` | Our own metrics library: counters, gauges, histograms, and the Prometheus text format |
+| `internal/metrics/` | Our own metrics library: counters, gauges, histograms, and the Prometheus text format |
 | `schedule/` | The long-lived service: triggers (every, continuous, cron, manual, once), cheap source checks, upstream wake-ups, control (pause, resume, run now, full refresh, cancel) |
 | `server/` | `stream serve` as a library: HTTP API, SSE, `/metrics`, health checks, auth; `server.New` (Go pipelines) and `server.FromConfig` (`stream.yaml`) |
 | `server/ui/` | The embedded dashboard: plain HTML, CSS and JavaScript with no build step |
@@ -86,6 +86,12 @@ there is one runtime, not one per table kind (ADR-0001).
 | `internal/cli/` | The `stream` commands: `run`, `validate`, `show`, `serve` |
 | `cmd/stream/` | The `stream` binary: a thin `main` over `internal/cli` |
 | `examples/` | Runnable programs (local and S3) |
+
+**What is public.** A package outside `internal/` is a promise to users
+that it does not break. A package stays public only when a user needs it:
+they import it, or a public signature names its types (for example
+`plan.Source` in `FromSource`, `zset.Batch` in `typed`, `schedule.Trigger`
+in `server.Pipeline`). Everything else lives under `internal/`.
 
 Dependencies point inward: `zset` depends on nothing; `stream` and
 `internal/dataflow` depend on `zset`; `storage` and `format` stand alone;

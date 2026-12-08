@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/uhstray-io/stream/sql/funcs"
+	"github.com/uhstray-io/stream/internal/sql/funcs"
 )
 
 func TestCatalogCoversThePlan(t *testing.T) {

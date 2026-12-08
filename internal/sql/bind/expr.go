@@ -5,10 +5,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/uhstray-io/stream/internal/sql/ast"
+	"github.com/uhstray-io/stream/internal/sql/funcs"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
-	"github.com/uhstray-io/stream/sql/ast"
-	"github.com/uhstray-io/stream/sql/funcs"
 )
 
 // exprCtx binds expressions. With agg set, the expression is evaluated

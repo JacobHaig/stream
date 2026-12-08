@@ -4,7 +4,7 @@ import (
 	"fmt"
 
 	"github.com/uhstray-io/stream"
-	"github.com/uhstray-io/stream/sql/bind"
+	"github.com/uhstray-io/stream/plan"
 )
 
 // A bronze, silver and gold pipeline with no Go structs, in small steps.
@@ -33,7 +33,7 @@ func Example() {
 		fmt.Println(err)
 		return
 	}
-	fmt.Print(bind.FormatPipeline(pl))
+	fmt.Print(plan.FormatPipeline(pl))
 	// Output:
 	// table page_views STREAMING TABLE
 	//   expect has_user (user_id IS NOT NULL) on violation DROP ROW
@@ -59,7 +59,7 @@ func ExampleDataFrame_Where() {
 	clean := withUser.SelectExpr("lower(page) AS page", "day")
 
 	n, _ := clean.Plan()
-	fmt.Print(bind.Format(n))
+	fmt.Print(plan.Format(n))
 	// Output:
 	// project lower(page) AS page, day
 	//   filter (user_id IS NOT NULL)
@@ -83,7 +83,7 @@ func ExamplePipeline_AutoCDC() {
 	p.AutoCDC("users", events, key, order, isDelete, dropColumns)
 
 	pl, _ := p.Plan()
-	fmt.Print(bind.FormatPipeline(pl))
+	fmt.Print(plan.FormatPipeline(pl))
 	// Output:
 	// table users AUTO CDC SCD1
 	//   keys (id) sequence by seq delete when (op = 'delete') columns * except (op, seq)
@@ -104,7 +104,7 @@ func ExampleFunc() {
 	vips := perCountry.Where(isVIP.Call(stream.Col("country"), stream.Col("views")))
 
 	n, _ := vips.Plan()
-	fmt.Print(bind.Format(n))
+	fmt.Print(plan.Format(n))
 	// Output:
 	// filter is_vip(country, views)
 	//   scan views_per_country

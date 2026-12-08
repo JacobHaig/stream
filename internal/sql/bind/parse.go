@@ -1,8 +1,8 @@
 package bind
 
 import (
-	"github.com/uhstray-io/stream/sql/ast"
-	"github.com/uhstray-io/stream/sql/parser"
+	"github.com/uhstray-io/stream/internal/sql/ast"
+	"github.com/uhstray-io/stream/internal/sql/parser"
 )
 
 func parseQuery(name, src string) (*ast.Query, error) { return parser.ParseQuery(name, src) }

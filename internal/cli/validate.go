@@ -11,7 +11,6 @@ import (
 
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
-	"github.com/uhstray-io/stream/sql/bind"
 	"github.com/uhstray-io/stream/table"
 )
 
@@ -260,7 +259,7 @@ func tableOf(sp *sqlPipeline, pr *project, t *plan.Table) tableReport {
 	for _, e := range t.Expectations {
 		tr.Expectations = append(tr.Expectations, fmt.Sprintf("%s: %s (on violation %s)", e.Name, e.Cond, e.Policy))
 	}
-	tr.Definition = bind.FormatTable(t)
+	tr.Definition = plan.FormatTable(t)
 	return tr
 }
 

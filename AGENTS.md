@@ -24,12 +24,12 @@ works. Then read ARCHITECTURE.md and `plans/architecture/DECISIONS.md`.
 
 - Stack: Go 1.27, standard library only. Module `github.com/uhstray-io/stream`.
 - Packages (see [ARCHITECTURE.md](ARCHITECTURE.md)): the root package `stream`
-  (primary struct-free API), `row/`, `plan/`, `sql/...`, `zset/`, `typed/`,
+  (primary struct-free API), `row/`, `plan/`, `internal/sql/...`, `zset/`, `typed/`,
   `typed/typedtest/`, `internal/dataflow/`, `storage/`, `storage/s3/`,
   `format/`, `source/files/`, `table/`, `engine/`, `examples/`. The service
   (`stream serve`) is built from:
   - `observe/`: the run model the dashboard shows, recorded from engine
-    events, with update history (`observe/metrics/`: our own metrics library
+    events, with update history (`internal/metrics/`: our own metrics library
     and the Prometheus text format);
   - `schedule/`: the long-lived service: triggers, source checks, upstream
     wake-ups, and control (pause, resume, run now, full refresh, cancel);

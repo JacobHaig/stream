@@ -9,7 +9,6 @@ import (
 	"github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
-	"github.com/uhstray-io/stream/sql/bind"
 	"github.com/uhstray-io/stream/zset"
 )
 
@@ -62,7 +61,7 @@ func TestMixGoAndSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := bind.FormatPipeline(pl)
+	got := plan.FormatPipeline(pl)
 	for _, want := range []string{
 		"table per_day MATERIALIZED VIEW\n  aggregate keys (day) aggs (count(*) AS n)\n    scan views\n",
 		"scan source views\n",
@@ -82,7 +81,7 @@ func TestReadFilesOptions(t *testing.T) {
 	}
 	n, _ := ok.Plan()
 	want := "read_files('mem://in/', format => 'csv', pathglobfilter => '*.csv', schemaevolutionmode => 'rescue', sep => ';')"
-	if got := bind.Format(n); !strings.Contains(got, want) {
+	if got := plan.Format(n); !strings.Contains(got, want) {
 		t.Fatalf("got %s, want %s", got, want)
 	}
 	bad := p.ReadFiles("f", "mem://in/", stream.Format("xml"))
@@ -130,7 +129,7 @@ func TestWithColumnRenameDrop(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := bind.Format(n); got != c.want {
+		if got := plan.Format(n); got != c.want {
 			t.Errorf("got\n%swant\n%s", got, c.want)
 		}
 	}
@@ -279,7 +278,7 @@ func TestReadTableByLocationCompiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := bind.FormatPipeline(pl); !strings.Contains(got, "scan source bronze\n") {
+	if got := plan.FormatPipeline(pl); !strings.Contains(got, "scan source bronze\n") {
 		t.Fatalf("got\n%s", got)
 	}
 }
@@ -320,11 +319,11 @@ func TestEpochLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bind.Format(g) != bind.Format(s) {
-		t.Fatalf("Go and SQL differ\n%s%s", bind.Format(g), bind.Format(s))
+	if plan.Format(g) != plan.Format(s) {
+		t.Fatalf("Go and SQL differ\n%s%s", plan.Format(g), plan.Format(s))
 	}
-	if !strings.Contains(bind.Format(g), "maxbytesperepoch => '67108864'") {
-		t.Fatalf("got %s", bind.Format(g))
+	if !strings.Contains(plan.Format(g), "maxbytesperepoch => '67108864'") {
+		t.Fatalf("got %s", plan.Format(g))
 	}
 	for _, ok := range []string{"'128m'", "'1GiB'", "'64 MB'", "0", "1024"} {
 		df := p.SQL("q", "SELECT * FROM read_files('mem://in/', format => 'json', maxBytesPerEpoch => "+ok+")")
@@ -365,7 +364,7 @@ func TestDefaultReadOptions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := bind.Format(n); !strings.Contains(got, c.want) {
+		if got := plan.Format(n); !strings.Contains(got, c.want) {
 			t.Errorf("case %d: got %s, want %s", i, got, c.want)
 		}
 	}

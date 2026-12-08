@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/uhstray-io/stream/internal/sql/bind"
 	"github.com/uhstray-io/stream/plan"
-	"github.com/uhstray-io/stream/sql/bind"
 )
 
 // DataFrame is a query over rows with no declared type: a source, a table
