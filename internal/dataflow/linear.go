@@ -41,13 +41,25 @@ func (n *FilterNode[T]) Step(_ context.Context, inputs []any) (any, error) {
 		parts = chunks(len(in))
 	}
 	if parts <= 1 {
-		var out zset.Batch[T]
-		for _, c := range in {
+		// Batches are not changed once made, so while every row passes,
+		// the output is the input itself and no copy is made.
+		for i, c := range in {
 			if n.keep(c.Row) {
-				out = append(out, c)
+				continue
 			}
+			out := make(zset.Batch[T], i, len(in)-1)
+			copy(out, in[:i])
+			for _, c := range in[i+1:] {
+				if n.keep(c.Row) {
+					out = append(out, c)
+				}
+			}
+			if len(out) == 0 {
+				return zset.Batch[T](nil), nil
+			}
+			return out, nil
 		}
-		return out, nil
+		return in, nil
 	}
 	fs := n.forks.get(n.keep, parts)
 	outs := make([]zset.Batch[T], parts)
@@ -65,8 +77,11 @@ func (n *FilterNode[T]) Step(_ context.Context, inputs []any) (any, error) {
 	for _, o := range outs {
 		total += len(o)
 	}
-	if total == 0 {
+	switch total {
+	case 0:
 		return zset.Batch[T](nil), nil
+	case len(in):
+		return in, nil // every row passed
 	}
 	out := make(zset.Batch[T], 0, total)
 	for _, o := range outs {

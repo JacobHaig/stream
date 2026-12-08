@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -261,12 +263,70 @@ func (r *runner) loadState(ctx context.Context, g *dataflow.Graph, epoch uint64)
 	if len(m.Nodes) != want {
 		return nil, &restoreFailed{fmt.Errorf("%w: the state has %d stateful nodes, the graph has %d", dataflow.ErrSnapshotMismatch, len(m.Nodes), want)}
 	}
-	for _, nm := range m.Nodes {
-		if err := r.restoreNode(ctx, g, dataflow.NodeID(nm.ID), m.Epoch, nm); err != nil {
-			return nil, err
-		}
+	jobs := make([]restoreJob, len(m.Nodes))
+	for i, nm := range m.Nodes {
+		jobs[i] = restoreJob{id: dataflow.NodeID(nm.ID), nm: nm}
+	}
+	if err := r.restoreNodes(ctx, g, m.Epoch, jobs); err != nil {
+		return nil, err
 	}
 	return m, nil
+}
+
+// restoreJob is a node to restore: node id of the graph from the files of
+// nm.
+type restoreJob struct {
+	id dataflow.NodeID
+	nm nodeManifest
+}
+
+// restoreNodes restores the nodes of jobs, of the manifest of epoch, at
+// the same time: the state of one node does not depend on another's. It
+// returns the error of the first job in order that failed.
+func (r *runner) restoreNodes(ctx context.Context, g *dataflow.Graph, epoch uint64, jobs []restoreJob) error {
+	if len(jobs) == 1 {
+		return r.restoreNode(ctx, g, jobs[0].id, epoch, jobs[0].nm)
+	}
+	errs := make([]error, len(jobs))
+	sem := make(chan struct{}, max(runtime.GOMAXPROCS(0), 1))
+	var wg sync.WaitGroup
+	for i, j := range jobs {
+		sem <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-sem }()
+			errs[i] = r.restoreNode(ctx, g, j.id, epoch, j.nm)
+		})
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readNodeFile reads a node file whose size the manifest recorded, into a
+// buffer of that size. A file of another size is still read whole.
+func (r *runner) readNodeFile(ctx context.Context, key string, size int) ([]byte, error) {
+	rc, err := r.ckpt.b.Open(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	data := make([]byte, size, size+1)
+	n, err := io.ReadFull(rc, data)
+	switch {
+	case errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF):
+		return data[:n], nil
+	case err != nil:
+		return nil, fmt.Errorf("read %s: %w", key, err)
+	}
+	rest, err := io.ReadAll(rc)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", key, err)
+	}
+	return append(data, rest...), nil
 }
 
 // restoreNode restores node id of g from the files of nm, a node of the
@@ -274,7 +334,7 @@ func (r *runner) loadState(ctx context.Context, g *dataflow.Graph, epoch uint64)
 func (r *runner) restoreNode(ctx context.Context, g *dataflow.Graph, id dataflow.NodeID, epoch uint64, nm nodeManifest) error {
 	var files [][]byte
 	for _, f := range nm.Files {
-		data, err := r.ckpt.read(ctx, nodeKey(f.Epoch, nm.ID))
+		data, err := r.readNodeFile(ctx, nodeKey(f.Epoch, nm.ID), f.Size)
 		if errors.Is(err, storage.ErrNotExist) {
 			return permanent(fmt.Errorf("state of epoch %d: node %d (%s): file of epoch %d is missing", epoch, nm.ID, nm.Label, f.Epoch))
 		}

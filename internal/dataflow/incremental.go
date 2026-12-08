@@ -1,7 +1,6 @@
 package dataflow
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 )
@@ -31,12 +30,22 @@ type deltaNode interface {
 	clearDelta()
 }
 
+// multiDeltaNode is implemented by delta nodes that apply a chain of
+// deltas faster at once than one by one. The bytes are the node's to keep
+// (see ownedBytes).
+type multiDeltaNode interface {
+	restoreDeltas(bs [][]byte) error
+}
+
 // deltaOf returns n as a deltaNode, looking through wrappers.
 func deltaOf(n Node) (deltaNode, bool) {
 	if rn, ok := n.(*RowNode); ok {
 		n = rn.inner
 	}
 	d, ok := n.(deltaNode)
+	if c, can := n.(interface{ canDelta() bool }); ok && can && !c.canDelta() {
+		return nil, false
+	}
 	return d, ok
 }
 
@@ -94,7 +103,7 @@ func (g *Graph) RestoreNode(id NodeID, label string, full []byte, deltas ...[]by
 	if n.Label() != label || !n.Stateful() {
 		return fmt.Errorf("%w: node %d is %q, snapshot has %q", ErrSnapshotMismatch, id, n.Label(), label)
 	}
-	if err := n.Restore(bytes.NewReader(full)); err != nil {
+	if err := n.Restore(&ownedBytes{b: full}); err != nil {
 		return fmt.Errorf("dataflow: restore %s: %w", n.Label(), err)
 	}
 	if len(deltas) > 0 {
@@ -102,9 +111,15 @@ func (g *Graph) RestoreNode(id NodeID, label string, full []byte, deltas ...[]by
 		if !ok {
 			return fmt.Errorf("%w: node %d (%s) cannot read deltas", ErrSnapshotMismatch, id, label)
 		}
-		for i, b := range deltas {
-			if err := d.restoreDelta(bytes.NewReader(b)); err != nil {
-				return fmt.Errorf("dataflow: restore %s: delta %d: %w", n.Label(), i+1, err)
+		if m, ok := d.(multiDeltaNode); ok {
+			if err := m.restoreDeltas(deltas); err != nil {
+				return fmt.Errorf("dataflow: restore %s: %w", n.Label(), err)
+			}
+		} else {
+			for i, b := range deltas {
+				if err := d.restoreDelta(&ownedBytes{b: b}); err != nil {
+					return fmt.Errorf("dataflow: restore %s: delta %d: %w", n.Label(), i+1, err)
+				}
 			}
 		}
 		d.clearDelta()

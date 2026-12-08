@@ -131,7 +131,7 @@ func (n *DistinctNode[T, K]) write(w io.Writer, keys, del []K, delta bool) error
 		}
 		return encodeState(w, d)
 	}
-	sw := newStateWriter()
+	sw := newStateWriter(w)
 	sw.count(len(keys))
 	for i := range keys {
 		g := n.state[keys[i]]
@@ -146,7 +146,7 @@ func (n *DistinctNode[T, K]) write(w io.Writer, keys, del []K, delta bool) error
 	for i := range del {
 		kc.put(sw, &del[i])
 	}
-	return sw.flush(w)
+	return sw.close()
 }
 
 // read reads what write wrote; full is false for a delta.

@@ -12,8 +12,12 @@
 package zset
 
 import (
+	"hash/maphash"
 	"iter"
 	"maps"
+	"math"
+	"reflect"
+	"unsafe"
 )
 
 // Change is one row with a weight: +1 means "this row was added", -1 means
@@ -67,7 +71,67 @@ func Update[T any](old, new T) Batch[T] {
 // Consolidate merges equal rows by adding their weights and drops rows whose
 // weight sums to zero. Rows keep the order of their first appearance.
 func Consolidate[T comparable](b Batch[T]) Batch[T] {
+	if len(b) >= minTable && len(b) < math.MaxInt32/4 && stringShaped[T]() {
+		return consolidateStrings(b)
+	}
 	return ConsolidateBy(b, func(r T) T { return r })
+}
+
+// minTable is the batch size from which Consolidate of a string-shaped
+// row type uses an open-addressing table instead of a map.
+const minTable = 256
+
+// stringShaped reports whether T is a string, or a struct whose only field
+// is a string (such as row.Row): its value is a string header, so it can
+// be hashed as a string.
+func stringShaped[T any]() bool {
+	t := reflect.TypeFor[T]()
+	if t.Kind() == reflect.String {
+		return true
+	}
+	return t.Kind() == reflect.Struct && t.NumField() == 1 && t.Field(0).Type.Kind() == reflect.String &&
+		t.Size() == unsafe.Sizeof("")
+}
+
+// consolidateStrings is Consolidate for a string-shaped T. Its index is a
+// table of int32 positions with linear probing, at least twice as large as
+// the batch: about 8 bytes per change, where a map takes about 30, so a
+// large batch is consolidated in less memory and time.
+func consolidateStrings[T comparable](b Batch[T]) Batch[T] {
+	size := 1
+	for size < 2*len(b) {
+		size <<= 1
+	}
+	mask := uint64(size - 1)
+	table := make([]int32, size) // 0 is empty; otherwise 1 + a position in out
+	seed := maphash.MakeSeed()
+	out := make(Batch[T], 0, len(b))
+	for _, c := range b {
+		s := *(*string)(unsafe.Pointer(&c.Row))
+		i := maphash.String(seed, s) & mask
+		for {
+			j := table[i]
+			if j == 0 {
+				out = append(out, c)
+				table[i] = int32(len(out))
+				break
+			}
+			if out[j-1].Row == c.Row {
+				out[j-1].Weight += c.Weight
+				break
+			}
+			i = (i + 1) & mask
+		}
+	}
+	n := 0
+	for _, c := range out {
+		if c.Weight != 0 {
+			out[n] = c
+			n++
+		}
+	}
+	clear(out[n:])
+	return out[:n]
 }
 
 // ConsolidateBy is Consolidate for rows that are equal when their keys are

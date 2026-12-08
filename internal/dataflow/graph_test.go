@@ -114,19 +114,20 @@ func TestRestoreRejectsMismatch(t *testing.T) {
 
 func TestBagRemovalAndGrowth(t *testing.T) {
 	var b bag[int]
-	for i := range 20 {
+	n := 2 * (smallBag + 2)
+	for i := range n {
 		b.add(i, 1)
 	}
 	if b.pos == nil {
 		t.Fatal("large bag has no index")
 	}
-	for i := 0; i < 20; i += 2 {
+	for i := 0; i < n; i += 2 {
 		b.add(i, -1)
 	}
-	if len(b.rows) != 10 || b.total != 10 {
+	if len(b.rows) != n/2 || b.total != int64(n/2) {
 		t.Fatalf("len %d total %d", len(b.rows), b.total)
 	}
-	for i := range 20 {
+	for i := range n {
 		want := int64(i % 2)
 		if got := b.weight(i); got != want {
 			t.Fatalf("weight(%d) = %d, want %d", i, got, want)
