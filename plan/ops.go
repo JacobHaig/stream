@@ -147,7 +147,8 @@ func narrowOp(in *op, keep []bool) *op {
 	o.rel.live = false
 	o.explain = newExplain("narrow", detail, in.schema, in)
 	o.add = func(g *gctx, ids []dataflow.NodeID) dataflow.NodeID {
-		m := dataflow.NewMap(ids[0], func(r row.Row) row.Row { return row.Project(r, pos) })
+		narrow := func(r row.Row) row.Row { return row.Project(r, pos) }
+		m := dataflow.NewMap(ids[0], narrow).Parallel(func() func(row.Row) row.Row { return narrow })
 		return g.node(o.explain, rowNode(m, o.inputs, fixed(o.schema), detail))
 	}
 	return o
@@ -216,6 +217,10 @@ func filterOp(in *op, cond Expr) (*op, error) {
 	keep := b.pred()
 	o.add = func(g *gctx, ids []dataflow.NodeID) dataflow.NodeID {
 		f := dataflow.NewFilter(ids[0], keep)
+		if !b.volatile {
+			// A bound predicate keeps no scratch state: the parts share it.
+			f.Parallel(func() func(row.Row) bool { return keep })
+		}
 		return g.node(o.explain, rowNode(f, o.inputs, passThrough, text))
 	}
 	return o, nil
@@ -292,7 +297,7 @@ func unionOp(ins []*op) (*op, error) {
 			if f == nil {
 				continue
 			}
-			m := dataflow.NewMap(ids[i], f)
+			m := dataflow.NewMap(ids[i], f).Parallel(func() func(row.Row) row.Row { return conform(in.rel, cols) })
 			ids[i] = g.node(nil, rowNode(m, []*op{in}, fixed(o.schema), "conform input"))
 		}
 		u := dataflow.NewUnion[row.Row](ids...)

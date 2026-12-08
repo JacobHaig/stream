@@ -730,20 +730,16 @@ func (r *runner) plan(ctx context.Context) (*offsetRecord, error) {
 		next := max(r.epoch, r.superseded) + 1
 		rec := offsetRecord{Epoch: next, Time: time.Now().UTC(), Sources: map[string]sourceRange{}}
 		changed := false
-		for _, src := range r.g.Sources() {
+		ends, err := r.latest(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for i, src := range r.g.Sources() {
 			from := r.offsets[src.Name()]
-			var to []byte
-			err := guard("source "+src.Name()+": latest", func() (err error) {
-				to, err = src.Latest(ctx, from)
-				return err
-			})
-			if err != nil {
-				return nil, err
-			}
-			if !bytes.Equal(from, to) {
+			if !bytes.Equal(from, ends[i]) {
 				changed = true
 			}
-			rec.Sources[src.Name()] = sourceRange{From: from, To: to}
+			rec.Sources[src.Name()] = sourceRange{From: from, To: ends[i]}
 		}
 		if !changed && r.recompute == nil {
 			return nil, nil
@@ -794,6 +790,37 @@ func (r *runner) group() *storage.SyncGroup {
 		r.sg = storage.NewSyncGroup()
 	}
 	return r.sg
+}
+
+// latest asks every source for its latest offset, in parallel (sources
+// are independent), and returns the offsets in source order. The error is
+// that of the first source, in source order, that failed.
+func (r *runner) latest(ctx context.Context) ([][]byte, error) {
+	srcs := r.g.Sources()
+	ends := make([][]byte, len(srcs))
+	errs := make([]error, len(srcs))
+	one := func(i int) {
+		src := srcs[i]
+		errs[i] = guard("source "+src.Name()+": latest", func() (err error) {
+			ends[i], err = src.Latest(ctx, r.offsets[src.Name()])
+			return err
+		})
+	}
+	if len(srcs) == 1 {
+		one(0)
+	} else {
+		var wg sync.WaitGroup
+		for i := range srcs {
+			wg.Go(func() { one(i) })
+		}
+		wg.Wait()
+	}
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+	return ends, nil
 }
 
 func (r *runner) hook(p hookPoint, epoch uint64) error {

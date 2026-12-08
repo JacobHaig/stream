@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
@@ -348,22 +349,40 @@ func (jp *joinPlan) node(li, ri dataflow.NodeID) (dataflow.Node, func(row.Row) b
 	if jp.lookup {
 		return dataflow.NewLookupJoin(li, ri, lk, rk, pair), resid
 	}
+	// The key functions may keep scratch state: a part of a parallel probe
+	// gets keys of its own. The other functions keep none. Volatile keys
+	// stay on one goroutine.
+	parallel := resid == nil
+	for _, k := range append(slices.Clone(jp.lkeys), jp.rkeys...) {
+		parallel = parallel && !k.volatile
+	}
+	rightOnly := func(r row.Row) row.Row { return row.Concat(row.Row{}, lw, tr(r)) }
 	switch jp.kind {
 	case RightJoin:
 		// A right join is a left join with the sides swapped.
-		n := dataflow.NewJoin(dataflow.LeftJoin, ri, li, rk, lk,
-			func(r, l row.Row) row.Row { return pair(l, r) },
-			func(r row.Row) row.Row { return row.Concat(row.Row{}, lw, tr(r)) }, nil)
+		swapped := func(r, l row.Row) row.Row { return pair(l, r) }
+		n := dataflow.NewJoin(dataflow.LeftJoin, ri, li, rk, lk, swapped, rightOnly, nil)
 		if resid != nil {
 			n.WithMatch(func(r, l row.Row) bool { return match(l, r) })
+		}
+		if parallel {
+			n.Parallel(func() dataflow.JoinFuncs[row.Row, row.Row, row.Row, row.Row] {
+				return dataflow.JoinFuncs[row.Row, row.Row, row.Row, row.Row]{
+					LeftKey: nullKeyFunc(jp.rkeys, 2), RightKey: nullKeyFunc(jp.lkeys, 1), Pair: swapped, LeftOnly: rightOnly}
+			})
 		}
 		return n, nil
 	}
 	mode := map[JoinKind]dataflow.JoinMode{InnerJoin: dataflow.InnerJoin, LeftJoin: dataflow.LeftJoin, FullJoin: dataflow.FullJoin}[jp.kind]
-	n := dataflow.NewJoin(mode, li, ri, lk, rk, pair, tl,
-		func(r row.Row) row.Row { return row.Concat(row.Row{}, lw, tr(r)) })
+	n := dataflow.NewJoin(mode, li, ri, lk, rk, pair, tl, rightOnly)
 	if resid != nil {
 		n.WithMatch(match)
+	}
+	if parallel {
+		n.Parallel(func() dataflow.JoinFuncs[row.Row, row.Row, row.Row, row.Row] {
+			return dataflow.JoinFuncs[row.Row, row.Row, row.Row, row.Row]{
+				LeftKey: nullKeyFunc(jp.lkeys, 1), RightKey: nullKeyFunc(jp.rkeys, 2), Pair: pair, LeftOnly: tl, RightOnly: rightOnly}
+		})
 	}
 	return n, nil
 }

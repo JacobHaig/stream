@@ -135,7 +135,12 @@ sequenceDiagram
    epoch. Write `offsets/<epoch>.json` (the from/to range per source) with
    `PutIfAbsent`.
 2. **Execute.** Read each source's range and step the graph. Nodes whose inputs
-   are ready run in parallel, up to `Parallelism`.
+   are ready run in parallel, up to `Parallelism`. Inside a node, large
+   batches of maps, filters and join probes are split into parts that run at
+   the same time; each part writes its own slice of the output, in input
+   order. The file source decodes the files of an epoch in parallel and
+   takes the results in key order. The output does not depend on the number
+   of cores.
 3. **Commit outputs.** Every table sink commits its delta for this epoch.
    Commits are idempotent: committing the same epoch twice is a no-op.
 4. **Checkpoint.** Write the operator state snapshot, then the commit-log entry

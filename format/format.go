@@ -18,7 +18,9 @@ type Codec[T any] interface {
 
 	// Decode returns the rows in r. The sequence reads r as it is iterated,
 	// so it can be iterated only once. On the first error it yields the zero
-	// T and the error, then stops.
+	// T and the error, then stops. Decode must be safe to call from
+	// several goroutines at once (each with its own r): the file source
+	// decodes several files in parallel.
 	Decode(r io.Reader) iter.Seq2[T, error]
 
 	// Encode writes rows to w. It returns the first error.

@@ -159,7 +159,13 @@ func projectOp(p Project, in *op) (*op, error) {
 	for i, e := range exprs {
 		evals[i] = e.eval
 	}
-	o.add = func(g *gctx, ids []dataflow.NodeID) dataflow.NodeID {
+	volatile := false
+	for _, e := range exprs {
+		volatile = volatile || e.volatile
+	}
+	// project makes the row function; each call gives a copy with its own
+	// scratch builder, so that copies can run at the same time.
+	project := func() func(row.Row) row.Row {
 		var f func(row.Row) row.Row
 		if simple {
 			f = func(r row.Row) row.Row { return row.Project(r, pos) }
@@ -182,7 +188,15 @@ func projectOp(p Project, in *op) (*op, error) {
 				return out
 			}
 		}
-		m := dataflow.NewMap(ids[0], f)
+		return f
+	}
+	o.add = func(g *gctx, ids []dataflow.NodeID) dataflow.NodeID {
+		m := dataflow.NewMap(ids[0], project())
+		if !volatile {
+			// A volatile expression (such as now()) is left on one
+			// goroutine: it gives no repeatable result anyway.
+			m.Parallel(project)
+		}
 		return g.node(o.explain, rowNode(m, o.inputs, schema, detail))
 	}
 	return o, nil
