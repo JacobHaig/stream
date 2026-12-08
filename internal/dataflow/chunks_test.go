@@ -2,6 +2,7 @@ package dataflow
 
 import (
 	"context"
+	"math/rand/v2"
 	"runtime"
 	"slices"
 	"strings"
@@ -69,5 +70,70 @@ func TestMapParallelPanic(t *testing.T) {
 	_, err := g.Exec(context.Background(), map[NodeID]any{src: in})
 	if err == nil || !strings.Contains(err.Error(), "panic: boom") {
 		t.Fatalf("got %v, want the panic as an error", err)
+	}
+}
+
+// A join that probes in parallel parts gives exactly the output of one that
+// does not, in the same order, and the same state, over epochs of large
+// random batches with retractions, in every join mode.
+func TestJoinParallelIsSequential(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(8))
+	type pair = [2]int
+	funcs := func() JoinFuncs[pair, pair, int, [4]int] {
+		return JoinFuncs[pair, pair, int, [4]int]{
+			LeftKey:   func(l pair) int { return l[0] },
+			RightKey:  func(r pair) int { return r[0] },
+			Pair:      func(l, r pair) [4]int { return [4]int{l[0], l[1], r[0], r[1]} },
+			LeftOnly:  func(l pair) [4]int { return [4]int{l[0], l[1], -1, -1} },
+			RightOnly: func(r pair) [4]int { return [4]int{-1, -1, r[0], r[1]} },
+		}
+	}
+	newJoin := func(mode JoinMode) *JoinNode[pair, pair, int, [4]int] {
+		f := funcs()
+		return NewJoin(mode, 0, 1, f.LeftKey, f.RightKey, f.Pair, f.LeftOnly, f.RightOnly)
+	}
+	rng := rand.New(rand.NewPCG(3, 4))
+	batch := func(n, keys int, live map[pair]int) zset.Batch[pair] {
+		var b zset.Batch[pair]
+		for range n {
+			p := pair{rng.IntN(keys), rng.IntN(50)}
+			w := int64(1)
+			if live[p] > 0 && rng.IntN(4) == 0 {
+				w = -1
+			}
+			live[p] += int(w)
+			b = append(b, zset.Change[pair]{Row: p, Weight: w})
+		}
+		return b
+	}
+	for _, mode := range []JoinMode{InnerJoin, LeftJoin, FullJoin} {
+		seq, par := newJoin(mode), newJoin(mode).Parallel(funcs)
+		ll, lr := map[pair]int{}, map[pair]int{}
+		for epoch := range 4 {
+			dl, dr := batch(40_000, 5_000, ll), batch(20_000*(epoch%2), 5_000, lr)
+			a, err := seq.Step(context.Background(), []any{dl, dr})
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := par.Step(context.Background(), []any{dl, dr})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(a.(zset.Batch[[4]int]), b.(zset.Batch[[4]int])) {
+				t.Fatalf("mode %d epoch %d: parallel join output differs (%d vs %d changes)", mode, epoch, len(b.(zset.Batch[[4]int])), len(a.(zset.Batch[[4]int])))
+			}
+		}
+		// The states are the same: a probe of every key on both sides
+		// (on one goroutine) sees the same rows, in the same order.
+		var all zset.Batch[pair]
+		for k := range 5_000 {
+			all = append(all, zset.Change[pair]{Row: pair{k, -7}, Weight: 1})
+		}
+		seq.forks, par.forks = nil, nil
+		a, _ := seq.Step(context.Background(), []any{all, all})
+		b, _ := par.Step(context.Background(), []any{all, all})
+		if !slices.Equal(a.(zset.Batch[[4]int]), b.(zset.Batch[[4]int])) {
+			t.Fatalf("mode %d: the states differ", mode)
+		}
 	}
 }
