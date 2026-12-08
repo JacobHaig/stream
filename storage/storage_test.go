@@ -3,6 +3,7 @@ package storage_test
 import (
 	"context"
 	"errors"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -27,7 +28,7 @@ func TestLocalContract(t *testing.T) {
 			t.Fatal(err)
 		}
 		return b
-	})
+	}, storagetest.Rejects(storage.ValidateLocalKey))
 }
 
 func TestSubContract(t *testing.T) {
@@ -59,7 +60,7 @@ func TestLocalSubContract(t *testing.T) {
 			t.Fatal(err)
 		}
 		return b
-	})
+	}, storagetest.Rejects(storage.ValidateLocalKey))
 }
 
 func TestValidateKey(t *testing.T) {
@@ -285,6 +286,38 @@ func TestLocalNameFolding(t *testing.T) {
 	}
 	if _, err := os.ReadDir(filepath.Join(b.Root(), ".storage-tmp")); err != nil {
 		t.Errorf("probe directory: %v", err)
+	}
+}
+
+// A reader that has an object open must not stop Delete, nor a new Put of
+// the same key, and keeps reading what it opened. On Windows this needs
+// the reader to share delete access.
+func TestLocalDeleteWhileOpen(t *testing.T) {
+	b, err := storage.NewLocal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	if err := b.Put(ctx, "d/k", strings.NewReader("old")); err != nil {
+		t.Fatal(err)
+	}
+	r, err := b.Open(ctx, "d/k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if err := b.Delete(ctx, "d/k"); err != nil {
+		t.Fatalf("Delete while open: %v", err)
+	}
+	if _, err := b.Stat(ctx, "d/k"); !errors.Is(err, storage.ErrNotExist) {
+		t.Fatalf("Stat after Delete: %v, want ErrNotExist", err)
+	}
+	if err := b.Put(ctx, "d/k", strings.NewReader("new")); err != nil {
+		t.Fatalf("Put after Delete while open: %v", err)
+	}
+	got, err := io.ReadAll(r)
+	if err != nil || string(got) != "old" {
+		t.Fatalf("open reader read %q, %v; want old", got, err)
 	}
 }
 

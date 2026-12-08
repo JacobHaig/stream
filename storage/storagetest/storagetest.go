@@ -23,9 +23,29 @@ import (
 	"github.com/uhstray-io/stream/storage"
 )
 
+// An Option changes what Run expects of a bucket.
+type Option func(*options)
+
+type options struct {
+	rejects func(key string) error
+}
+
+// Rejects says that the bucket cannot store some keys that ValidateKey
+// allows: check returns ErrInvalidKey for each of them. For those keys
+// every operation must fail with ErrInvalidKey; the other special keys
+// must work as usual. The local backend on Windows uses it with
+// storage.ValidateLocalKey.
+func Rejects(check func(key string) error) Option {
+	return func(o *options) { o.rejects = check }
+}
+
 // Run runs the Bucket contract tests as subtests of t. newBucket must return
 // a new, empty bucket each time it is called.
-func Run(t *testing.T, newBucket func(t *testing.T) storage.Bucket) {
+func Run(t *testing.T, newBucket func(t *testing.T) storage.Bucket, opts ...Option) {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
 	tests := []struct {
 		name string
 		fn   func(t *testing.T, b storage.Bucket)
@@ -44,7 +64,7 @@ func Run(t *testing.T, newBucket func(t *testing.T) storage.Bucket) {
 		{"ListPrefix", testListPrefix},
 		{"ListEarlyStop", testListEarlyStop},
 		{"ListInfo", testListInfo},
-		{"SpecialKeys", testSpecialKeys},
+		{"SpecialKeys", func(t *testing.T, b storage.Bucket) { testSpecialKeys(t, b, o.rejects) }},
 		{"InvalidKeys", testInvalidKeys},
 		{"FailedReader", testFailedReader},
 		{"CanceledContext", testCanceledContext},
@@ -446,11 +466,19 @@ var specialKeys = []string{
 	"a b/ c /d ",
 }
 
-func testSpecialKeys(t *testing.T, b storage.Bucket) {
+func testSpecialKeys(t *testing.T, b storage.Bucket, rejects func(string) error) {
+	var keys []string
 	for _, k := range specialKeys {
+		if rejects != nil && rejects(k) != nil {
+			checkRejected(t, b, k)
+			continue
+		}
+		keys = append(keys, k)
+	}
+	for _, k := range keys {
 		put(t, b, k, "v:"+k)
 	}
-	for _, k := range specialKeys {
+	for _, k := range keys {
 		if got := read(t, b, k); got != "v:"+k {
 			t.Errorf("Open(%q) = %q", k, got)
 		}
@@ -458,14 +486,14 @@ func testSpecialKeys(t *testing.T, b storage.Bucket) {
 			t.Errorf("Stat(%q): %v", k, err)
 		}
 	}
-	want := slices.Sorted(slices.Values(specialKeys))
+	want := slices.Sorted(slices.Values(keys))
 	if got := list(t, b, ""); !slices.Equal(got, want) {
 		t.Errorf("List:\n got %q\nwant %q", got, want)
 	}
 	if got := list(t, b, "with space/"); !slices.Equal(got, []string{"with space/file name.txt"}) {
 		t.Errorf("List(with space/) = %q", got)
 	}
-	for _, k := range specialKeys {
+	for _, k := range keys {
 		if err := b.Delete(t.Context(), k); err != nil {
 			t.Errorf("Delete(%q): %v", k, err)
 		}
@@ -481,25 +509,32 @@ var invalidKeys = []string{
 }
 
 func testInvalidKeys(t *testing.T, b storage.Bucket) {
-	ctx := t.Context()
 	for _, k := range invalidKeys {
-		check := func(op string, err error) {
-			t.Helper()
-			if !errors.Is(err, storage.ErrInvalidKey) {
-				t.Errorf("%s(%q): err = %v, want ErrInvalidKey", op, k, err)
-			}
-		}
-		_, err := b.Open(ctx, k)
-		check("Open", err)
-		_, err = b.Stat(ctx, k)
-		check("Stat", err)
-		check("Put", b.Put(ctx, k, strings.NewReader("x")))
-		check("PutIfAbsent", b.PutIfAbsent(ctx, k, strings.NewReader("x")))
-		check("Delete", b.Delete(ctx, k))
+		checkRejected(t, b, k)
 	}
 	if got := list(t, b, ""); len(got) != 0 {
 		t.Errorf("invalid keys created objects: %q", got)
 	}
+}
+
+// checkRejected checks that every operation on key fails with
+// ErrInvalidKey.
+func checkRejected(t *testing.T, b storage.Bucket, k string) {
+	t.Helper()
+	ctx := t.Context()
+	check := func(op string, err error) {
+		t.Helper()
+		if !errors.Is(err, storage.ErrInvalidKey) {
+			t.Errorf("%s(%q): err = %v, want ErrInvalidKey", op, k, err)
+		}
+	}
+	_, err := b.Open(ctx, k)
+	check("Open", err)
+	_, err = b.Stat(ctx, k)
+	check("Stat", err)
+	check("Put", b.Put(ctx, k, strings.NewReader("x")))
+	check("PutIfAbsent", b.PutIfAbsent(ctx, k, strings.NewReader("x")))
+	check("Delete", b.Delete(ctx, k))
 }
 
 type failingReader struct{ n int }

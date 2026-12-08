@@ -54,7 +54,7 @@ func TestLocalSyncGroupContract(t *testing.T) {
 					t.Fatal(err)
 				}
 				return grouped{Bucket: b, g: storage.NewSyncGroup(), deferred: deferred}
-			})
+			}, storagetest.Rejects(storage.ValidateLocalKey))
 		})
 	}
 }
@@ -104,10 +104,16 @@ func TestSyncGroupCalls(t *testing.T) {
 		return storage.LocalSyncStats().Sub(before)
 	}
 	darwin := runtime.GOOS == "darwin"
+	// A durable put syncs the file and its directory, but a directory
+	// cannot be synced on Windows.
+	perPut := int64(2)
+	if runtime.GOOS == "windows" {
+		perPut = 1
+	}
 
 	// Outside a group: the file and its directory are synced in full.
-	if got := put(ctx, "d/durable"); got.Writes != 1 || got.FullSyncs != 2 || got.Barriers != 0 {
-		t.Errorf("durable put: %+v, want 1 write, 2 full syncs, no barrier", got)
+	if got := put(ctx, "d/durable"); got.Writes != 1 || got.FullSyncs != perPut || got.Barriers != 0 {
+		t.Errorf("durable put: %+v, want 1 write, %d full syncs, no barrier", got, perPut)
 	}
 
 	g := storage.NewSyncGroup()
@@ -134,8 +140,8 @@ func TestSyncGroupCalls(t *testing.T) {
 		}
 	} else {
 		// fsync is the durability point: group writes sync as durable ones.
-		if ordered.FullSyncs != 2 || deferred.FullSyncs != 2 || flush.FullSyncs != 0 {
-			t.Errorf("ordered %+v, deferred %+v, flush %+v: want 2, 2 and 0 full syncs", ordered, deferred, flush)
+		if ordered.FullSyncs != perPut || deferred.FullSyncs != perPut || flush.FullSyncs != 0 {
+			t.Errorf("ordered %+v, deferred %+v, flush %+v: want %d, %d and 0 full syncs", ordered, deferred, flush, perPut, perPut)
 		}
 	}
 	if again != (storage.SyncStats{}) {
@@ -147,8 +153,8 @@ func TestSyncGroupCalls(t *testing.T) {
 	if got := put(storage.Defer(g.Ordered(ctx)), "d/defer"); darwin && got.Barriers != 0 {
 		t.Errorf("Defer(ordered) put: %+v, want no barrier", got)
 	}
-	if got := put(storage.Defer(ctx), "d/plain"); got.FullSyncs != 2 {
-		t.Errorf("Defer(no group) put: %+v, want 2 full syncs", got)
+	if got := put(storage.Defer(ctx), "d/plain"); got.FullSyncs != perPut {
+		t.Errorf("Defer(no group) put: %+v, want %d full syncs", got, perPut)
 	}
 	if err := g.Flush(ctx); err != nil {
 		t.Fatal(err)

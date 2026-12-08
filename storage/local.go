@@ -55,6 +55,11 @@ const maxDirRaces = 64
 //     object ("a" and "a/b"), because "a" cannot be both a file and a
 //     directory.
 //   - The segment ".storage-tmp" is reserved.
+//   - On Windows a segment must also be a name Windows allows (see
+//     ValidateLocalKey): "a?b", "CON" or "end." are ErrInvalidKey there.
+//     Readers share delete access and Put renames with POSIX semantics,
+//     so, as on other systems, an object can be replaced or deleted while
+//     it is being read.
 //   - List skips files whose names are not valid keys, and does not descend
 //     into symbolic links to directories (symbolic links to files are
 //     listed).
@@ -121,14 +126,31 @@ func probeFolding(dir string) (caseInsensitive, normalizes bool) {
 	return same(stem + "A" + nfc), same(stem + "a" + nfd)
 }
 
-func (l *Local) path(key string) (string, error) {
+// ValidateLocalKey reports whether the local backend can store key on
+// this system. It is ValidateKey, plus two rules of the local backend: the
+// segment ".storage-tmp" is reserved, and on Windows a segment must be a
+// name Windows allows (no < > : " | ? * or control characters, no
+// trailing dot or space, not a device name such as CON or NUL, at most
+// 255 UTF-16 code units). Every operation on a key it rejects fails with
+// ErrInvalidKey.
+func ValidateLocalKey(key string) error {
 	if err := ValidateKey(key); err != nil {
-		return "", err
+		return err
 	}
 	for seg := range strings.SplitSeq(key, "/") {
 		if seg == tmpDirName {
-			return "", fmt.Errorf("%w %q: segment %q is reserved by the local backend", ErrInvalidKey, key, tmpDirName)
+			return fmt.Errorf("%w %q: segment %q is reserved by the local backend", ErrInvalidKey, key, tmpDirName)
 		}
+		if reason := localNameProblem(seg); reason != "" {
+			return fmt.Errorf("%w %q: %s", ErrInvalidKey, key, reason)
+		}
+	}
+	return nil
+}
+
+func (l *Local) path(key string) (string, error) {
+	if err := ValidateLocalKey(key); err != nil {
+		return "", err
 	}
 	return filepath.Join(l.root, filepath.FromSlash(key)), nil
 }
@@ -164,7 +186,7 @@ func (l *Local) Open(ctx context.Context, key string) (io.ReadCloser, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	f, err := os.Open(p)
+	f, err := openRead(p)
 	if err != nil {
 		return nil, l.wrapErr("open", key, err)
 	}
@@ -295,7 +317,8 @@ func (l *Local) place(tmp, dst string, link bool, mode writeMode) error {
 		if err := l.ensureDir(dir, mode); err != nil {
 			// ENOENT: an ancestor was pruned between two Mkdir calls.
 			// EINVAL: macOS reports Mkdir in a directory being removed so.
-			if retry && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.EINVAL)) {
+			if retry && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.EINVAL) || transientErr(err)) {
+				racePause(attempt)
 				continue
 			}
 			return err
@@ -304,18 +327,35 @@ func (l *Local) place(tmp, dst string, link bool, mode writeMode) error {
 		if link {
 			err = os.Link(tmp, dst)
 		} else {
-			err = os.Rename(tmp, dst)
+			err = rename(tmp, dst)
 		}
 		if err == nil {
 			return syncDir(dir, mode)
 		}
-		if errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENAMETOOLONG) {
+		if errors.Is(err, syscall.ENAMETOOLONG) {
 			return err
 		}
+		if errors.Is(err, syscall.ENOTDIR) {
+			// A parent of the key is a file: not retried. On Windows
+			// ENOTDIR is also "path not found", which a concurrent Delete
+			// that pruned dir causes; that is retried.
+			if !retry || l.fileInPath(dir) {
+				return err
+			}
+			racePause(attempt)
+			continue
+		}
 		if retry && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.EINVAL)) {
+			racePause(attempt)
 			continue // the parent was pruned after ensureDir (EINVAL on macOS)
 		}
 		fi, serr := os.Lstat(dst)
+		if retry && transientErr(err) && !(serr == nil && fi.IsDir()) {
+			// Windows: the parent is being removed, or another writer
+			// holds dst for a moment.
+			racePause(attempt)
+			continue
+		}
 		if serr == nil && fi.IsDir() {
 			// An empty directory left by a pruning race can be replaced.
 			if retry && os.Remove(dst) == nil {
@@ -338,7 +378,24 @@ func (l *Local) place(tmp, dst string, link bool, mode writeMode) error {
 	}
 }
 
+// fileInPath reports whether the nearest existing ancestor of dir (or dir
+// itself) under the root is not a directory.
+func (l *Local) fileInPath(dir string) bool {
+	for d := dir; strings.HasPrefix(d, l.root); d = filepath.Dir(d) {
+		if fi, err := os.Lstat(d); err == nil {
+			return !fi.IsDir()
+		}
+		if d == l.root {
+			break
+		}
+	}
+	return false
+}
+
 func linkUnsupported(err error) bool {
+	if linkUnsupportedOS(err) {
+		return true
+	}
 	for _, e := range []syscall.Errno{syscall.EPERM, syscall.ENOTSUP, syscall.EOPNOTSUPP, syscall.EXDEV, syscall.EMLINK} {
 		if errors.Is(err, e) {
 			return true
