@@ -45,6 +45,9 @@ type Recorder struct {
 	subs   map[*Subscription]struct{}
 	root   storage.Bucket // opened lazily from persist
 	opener storage.Opener // opens the persist location; nil: storage.Open's default
+	// sync orders the writes of the history; it is never flushed (see
+	// save).
+	sync *storage.SyncGroup
 }
 
 // RecorderOption configures a Recorder.
@@ -86,7 +89,7 @@ func WithLogger(l *slog.Logger) RecorderOption { return func(r *Recorder) { r.lo
 // NewRecorder returns an empty recorder.
 func NewRecorder(opts ...RecorderOption) *Recorder {
 	r := &Recorder{limit: DefaultMaxUpdates, ringCap: 5000, log: slog.Default(), now: time.Now,
-		pipes: map[string]*pipeRec{}, subs: map[*Subscription]struct{}{}, instance: newInstance()}
+		pipes: map[string]*pipeRec{}, subs: map[*Subscription]struct{}{}, instance: newInstance(), sync: storage.NewSyncGroup()}
 	for _, o := range opts {
 		o(r)
 	}
@@ -1095,12 +1098,22 @@ func (r *Recorder) bucket(ctx context.Context, pipeline string) (storage.Bucket,
 
 // save writes a finished update and deletes the expired ones (called with
 // r.mu held).
+//
+// Exactly-once does not depend on the history, so a record is not made
+// durable on its own, which costs two full flushes of the drive (about 8 ms
+// on macOS). It is an ordered write of a sync group that is never flushed:
+// a plain fsync and a write barrier. The record is whole before its name
+// appears, and it becomes durable with the next full flush of the drive,
+// such as the commit of the engine's next epoch. A power loss before then
+// can lose the records written since the last full flush (they are absent,
+// not torn); a crash of the process loses nothing. Where fsync is durable
+// (not macOS), the record is durable when save returns, as before.
 func (r *Recorder) save(u *Update, expired []int64) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	b, err := r.bucket(ctx, u.Pipeline)
 	if err == nil {
-		err = b.Put(ctx, fmt.Sprintf("%020d.json", u.ID), bytes.NewReader(mustJSON(u)))
+		err = b.Put(r.sync.Ordered(ctx), fmt.Sprintf("%020d.json", u.ID), bytes.NewReader(mustJSON(u)))
 	}
 	for _, id := range expired {
 		if err == nil {

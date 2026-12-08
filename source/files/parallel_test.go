@@ -125,6 +125,47 @@ func TestDecodeOrderedStops(t *testing.T) {
 	waitGoroutines(t, before)
 }
 
+// One large JSON Lines file in an epoch is split into parts, at line
+// starts; many files, or a CSV file, are not.
+func TestUnits(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(8))
+	parts := func(f Format, sizes ...int64) []int {
+		var files []fileEntry
+		for i, n := range sizes {
+			files = append(files, fileEntry{Key: fmt.Sprint(i), Size: n})
+		}
+		var out []int
+		for _, u := range (&RowsSource{format: f}).units(files) {
+			if u.part == 0 {
+				out = append(out, u.parts)
+			}
+		}
+		return out
+	}
+	for _, c := range []struct {
+		f     Format
+		sizes []int64
+		want  []int
+	}{
+		{JSON, []int64{2_200_000}, []int{8}},
+		{JSON, []int64{2_200_000, 100}, []int{8, 1}},
+		{JSON, []int64{400_000}, []int{1}},
+		{CSV, []int64{2_200_000}, []int{1}},
+		{JSON, slices.Repeat([]int64{2_200_000}, 8), slices.Repeat([]int{1}, 8)},
+	} {
+		if got := parts(c.f, c.sizes...); !slices.Equal(got, c.want) {
+			t.Errorf("%s %v: parts %v, want %v", c.f.Name, c.sizes, got, c.want)
+		}
+	}
+
+	data := []byte("ab\ncd\n\nlong line\n")
+	for x, want := range []int{0, 3, 3, 3, 6, 6, 6, 7, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17} {
+		if got := lineStart(data, x); got != want {
+			t.Errorf("lineStart(%d) = %d, want %d", x, got, want)
+		}
+	}
+}
+
 func waitGoroutines(t *testing.T, want int) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)

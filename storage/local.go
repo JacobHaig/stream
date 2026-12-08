@@ -213,7 +213,7 @@ func (l *Local) writeTemp(ctx context.Context, r io.Reader, mode writeMode) (str
 	if err != nil {
 		return "", err
 	}
-	_, err = io.Copy(f, ctxReader{ctx: ctx, r: r})
+	_, err = copyCtx(ctx, f, r)
 	if err == nil {
 		err = syncFile(f, mode)
 	}

@@ -34,7 +34,7 @@ func BenchmarkRowSnapshot(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	if _, _, err := w.CommitRows(b.Context(), 1, s, rows.Rows()); err != nil {
+	if _, _, err := w.CommitRows(b.Context(), 1, s, rows); err != nil {
 		b.Fatal(err)
 	}
 	b.ReportAllocs()
@@ -60,7 +60,7 @@ func BenchmarkCommitRows(b *testing.B) {
 	epoch := uint64(0)
 	for b.Loop() {
 		epoch++
-		if _, _, err := w.CommitRows(b.Context(), epoch, s, rows.Rows()); err != nil {
+		if _, _, err := w.CommitRows(b.Context(), epoch, s, rows); err != nil {
 			b.Fatal(err)
 		}
 	}

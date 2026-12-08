@@ -3,12 +3,14 @@ package observe
 import (
 	"encoding/json"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/uhstray-io/stream/engine"
 	"github.com/uhstray-io/stream/plan"
+	"github.com/uhstray-io/stream/storage"
 )
 
 var t0 = time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
@@ -199,6 +201,31 @@ func TestRecorderPersistAndSubscribe(t *testing.T) {
 	var e Event
 	if err := json.Unmarshal(replay[0].Data, &e); err != nil {
 		t.Error(err)
+	}
+}
+
+// A record of the history on local disk is ordered but not flushed on its
+// own: on macOS it costs no full flush of the drive (two before). A new
+// recorder reads it back.
+func TestRecorderPersistLocalNoFullSync(t *testing.T) {
+	dir := t.TempDir()
+	r := NewRecorder(Persist(dir))
+	r.Register(info(), "manual")
+	before := storage.LocalSyncStats()
+	for i := range 3 {
+		r.Begin("shop", CauseManual, "", false)
+		run(r, uint64(i+1), 2)
+	}
+	syncs := storage.LocalSyncStats().Sub(before)
+	if runtime.GOOS == "darwin" && (syncs.FullSyncs != 0 || syncs.Barriers == 0) {
+		t.Errorf("saving 3 updates: %d full syncs and %d barriers, want none and some", syncs.FullSyncs, syncs.Barriers)
+	}
+	r2 := NewRecorder(Persist(dir))
+	if err := r2.Load(t.Context(), "shop"); err != nil {
+		t.Fatal(err)
+	}
+	if h := r2.History("shop"); len(h) != 3 || h[2].ID != 3 {
+		t.Fatalf("loaded %d updates, want 3", len(h))
 	}
 }
 

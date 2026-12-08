@@ -18,7 +18,7 @@ type tableWriter interface {
 	// LastEpoch returns the last epoch this writer committed.
 	LastEpoch(ctx context.Context) (epoch uint64, ok bool, err error)
 	// CommitRows is Commit for a dynamic table, with the rows' schema.
-	CommitRows(ctx context.Context, epoch uint64, schema *row.Schema, changes iter.Seq2[row.Row, int64]) (version int64, committed bool, err error)
+	CommitRows(ctx context.Context, epoch uint64, schema *row.Schema, changes zset.Batch[row.Row]) (version int64, committed bool, err error)
 }
 
 // bytesWriter is implemented by table writers that report what their last

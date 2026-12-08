@@ -1,12 +1,10 @@
 package table
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
-	"iter"
 	"slices"
 	"sync"
 	"time"
@@ -26,6 +24,8 @@ import (
 // CommitRows is Commit for a dynamic table: it appends one epoch's delta of
 // rows, read against schema. Every value of every row must fit its column
 // (row.Fits). It has the same idempotency and concurrency rules as Commit.
+// The data file holds the changes in the order of the batch; it is encoded
+// in parts at the same time, and its bytes do not depend on GOMAXPROCS.
 //
 // The schema is compared with the table's current schema (row.Diff):
 //
@@ -39,28 +39,12 @@ import (
 //
 // A typed table (written with Commit) cannot be written with CommitRows, nor
 // the other way round.
-func (w *Writer) CommitRows(ctx context.Context, epoch uint64, schema *row.Schema, changes iter.Seq2[row.Row, int64]) (version int64, committed bool, err error) {
+func (w *Writer) CommitRows(ctx context.Context, epoch uint64, schema *row.Schema, changes zset.Batch[row.Row]) (version int64, committed bool, err error) {
 	if schema == nil {
 		schema = row.MustSchema()
 	}
-	return w.commit(ctx, epoch, schema, func(buf *bufio.Writer) (counts, error) {
-		var n counts
-		var line []byte
-		if changes == nil {
-			return n, nil
-		}
-		for r, weight := range changes {
-			if weight == 0 {
-				continue
-			}
-			if err := checkFits(schema, r); err != nil {
-				return counts{}, w.s.errorf("commit rows: %w", err)
-			}
-			line = appendRowLine(line[:0], weight, r)
-			buf.Write(line)
-			n.add(weight)
-		}
-		return n, nil
+	return w.commit(ctx, epoch, schema, func(ctx context.Context, path string) (AddFile, counts, error) {
+		return w.s.writeRowsFile(ctx, path, schema, changes)
 	})
 }
 
@@ -472,7 +456,7 @@ func (t *RowsSink) Commit(ctx context.Context, epoch uint64, delta dataflow.RowB
 	}
 	w := t.w
 	t.mu.Unlock()
-	_, _, err := w.CommitRows(ctx, epoch, delta.Schema, delta.Rows.Rows())
+	_, _, err := w.CommitRows(ctx, epoch, delta.Schema, delta.Rows)
 	return err
 }
 

@@ -1173,7 +1173,7 @@ func (r *runner) commitTableTimed(ctx context.Context, epoch uint64, t dataflow.
 		te.schema = b.Schema
 		if te.Rows > 0 || (b.Schema != nil && !b.Schema.Equal(r.meta[t.Name()].Schema)) {
 			err = guard("table "+t.Name()+": commit", func() (err error) {
-				v, committed, err = w.CommitRows(ctx, epoch, b.Schema, b.Rows.Rows())
+				v, committed, err = w.CommitRows(ctx, epoch, b.Schema, b.Rows)
 				return err
 			})
 		}

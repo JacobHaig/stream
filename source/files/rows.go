@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"slices"
 	"sync"
 
@@ -31,12 +32,16 @@ type Format struct {
 	// not refer to the bytes they were read from: the file buffer can be
 	// used again for the next file.
 	ownsNoBytes bool
+	// lineRecords is set for a format whose reader keeps no state from
+	// one line to the next but the schema, with errors numbered by line:
+	// a large file can be decoded in parts that start at line starts.
+	lineRecords bool
 }
 
 // The dynamic row formats.
 var (
 	// JSON is JSON Lines, read with format.JSONRows.
-	JSON = Format{Name: "json", Open: format.JSONRows, ownsNoBytes: true}
+	JSON = Format{Name: "json", Open: format.JSONRows, ownsNoBytes: true, lineRecords: true}
 	// CSV is CSV with a header line, read with format.CSVRows.
 	CSV = Format{Name: "csv", Open: format.CSVRows, ownsNoBytes: true}
 )
@@ -104,6 +109,8 @@ func ReaderOptions(opts ...format.RowsOption) Option {
 // decoded from a schema that an earlier file of the epoch then changed is
 // decoded again, so the rows, the schema, the errors and the skipped
 // records are exactly those of decoding the files one after another. When
+// an epoch has fewer files than GOMAXPROCS, a large JSON Lines file is
+// decoded in the same way in parts that start at line starts. When
 // a limit leaves files for a later epoch, the next epoch is decoded ahead
 // while the engine runs the current one.
 func Rows(name, url string, f Format, opts ...Option) *RowsSource {
@@ -441,28 +448,36 @@ func (s *RowsSource) decodeEpoch(ctx context.Context, b storage.Bucket, base *ro
 }
 
 // decodeFiles decodes files in key order from schema start in the given
-// mode, passes the rows of each file to keep, in order, and returns the
-// final schema. The files are decoded in parallel (see decodeOrdered); the
-// rows, the schema, the errors and the calls of the onSkip callback are
-// those of decoding the files one after another.
+// mode, passes the rows of each file (or part of a file) to keep, in
+// order, and returns the final schema. The files are decoded in parallel
+// (see decodeOrdered), whole or in parts (see units); the rows, the schema,
+// the errors and the calls of the onSkip callback are those of decoding
+// the files one after another.
 func (s *RowsSource) decodeFiles(ctx context.Context, b storage.Bucket, start *row.Schema, mode row.Evolution, files []fileEntry, onSkip func(*BadRecordError), keep func([]row.Row)) (*row.Schema, error) {
-	type fileRows struct {
+	type unitRows struct {
 		rows    []row.Row
 		skipped []*BadRecordError
 	}
-	workers := decodeWorkers(len(files))
+	units := s.units(files)
+	shared := make([]sharedFile, len(files)) // the content of the files decoded in parts
+	workers := decodeWorkers(len(units))
 	cfg := orderedConfig{workers: workers, window: 4 * workers, budget: s.cfg.maxBytes,
-		cost: func(i int) int64 { return files[i].Size }, firstAlone: start.Len() == 0}
-	return decodeOrdered(ctx, len(files), cfg, start, sameSchema,
-		func(ctx context.Context, i int, from *row.Schema) unitResult[*row.Schema, fileRows] {
-			var out fileRows
-			rows, end, err := s.decodeFile(ctx, b, files[i], from, mode, func(bad *BadRecordError) {
-				out.skipped = append(out.skipped, bad)
-			})
-			out.rows = rows
-			return unitResult[*row.Schema, fileRows]{out: out, end: end, err: err}
+		cost: func(i int) int64 { return units[i].size }, firstAlone: start.Len() == 0}
+	return decodeOrdered(ctx, len(units), cfg, start, sameSchema,
+		func(ctx context.Context, i int, from *row.Schema) unitResult[*row.Schema, unitRows] {
+			u := units[i]
+			var out unitRows
+			skipped := func(bad *BadRecordError) { out.skipped = append(out.skipped, bad) }
+			var end *row.Schema
+			var err error
+			if u.parts == 1 {
+				out.rows, end, err = s.decodeFile(ctx, b, files[u.file], from, mode, skipped)
+			} else {
+				out.rows, end, err = s.decodePart(ctx, b, files[u.file], &shared[u.file], u.part, u.parts, from, mode, skipped)
+			}
+			return unitResult[*row.Schema, unitRows]{out: out, end: end, err: err}
 		},
-		func(_ int, out fileRows) error {
+		func(_ int, out unitRows) error {
 			if onSkip != nil {
 				for _, bad := range out.skipped {
 					onSkip(bad)
@@ -471,6 +486,44 @@ func (s *RowsSource) decodeFiles(ctx context.Context, b storage.Bucket, start *r
 			keep(out.rows)
 			return nil
 		})
+}
+
+// decodeUnit is what one call of decodeOrdered decodes: a whole file
+// (parts == 1), or part `part` of `parts` of a file.
+type decodeUnit struct {
+	file, part, parts int
+	size              int64 // the bytes of the unit, about
+}
+
+// minPartBytes is the smallest part a file is split into.
+const minPartBytes = 256 << 10
+
+// units returns the units in which decodeFiles decodes files, in order. A
+// file is one unit, unless the epoch has fewer files than goroutines and
+// the format reads lines on their own (JSON Lines): then a file of at least
+// two parts is split into parts of about the same size, so that one large
+// file still uses every core. A part is the lines that start in its share
+// of the bytes, and it is decoded from the schema the part before it ended
+// with, so the parts give what the whole file gives.
+func (s *RowsSource) units(files []fileEntry) []decodeUnit {
+	units := make([]decodeUnit, 0, len(files))
+	procs := runtime.GOMAXPROCS(0)
+	split := s.format.lineRecords && len(files) < procs
+	var total int64
+	for _, f := range files {
+		total += f.Size
+	}
+	part := max(minPartBytes, total/int64(2*procs))
+	for i, f := range files {
+		parts := 1
+		if split {
+			parts = int(max(f.Size/part, 1))
+		}
+		for p := range parts {
+			units = append(units, decodeUnit{file: i, part: p, parts: parts, size: f.Size / int64(parts)})
+		}
+	}
+	return units
 }
 
 // sameSchema reports whether a and b are the same schema for a reader:
@@ -498,6 +551,88 @@ func (s *RowsSource) decodeFile(ctx context.Context, b storage.Bucket, f fileEnt
 	if err != nil {
 		return nil, nil, err
 	}
+	rows, end, err := s.decodeData(f.Key, data, schema, mode, skipped)
+	return rows, end, s.badRecord(err)
+}
+
+// decodePart decodes part `part` of `parts` of file f as decodeFile
+// decodes a whole file. The part is the lines that start in its share of
+// the bytes; sf holds the file content, read once for all the parts. Line
+// numbers in errors and skipped records count from the start of the file.
+func (s *RowsSource) decodePart(ctx context.Context, b storage.Bucket, f fileEntry, sf *sharedFile, part, parts int, schema *row.Schema, mode row.Evolution, skipped func(*BadRecordError)) ([]row.Row, *row.Schema, error) {
+	sf.once.Do(func() { sf.data, sf.err = fetch(ctx, b, f, s.errorf, nil) })
+	if sf.err != nil {
+		return nil, nil, sf.err
+	}
+	data := sf.data
+	lo, hi := lineStart(data, len(data)*part/parts), lineStart(data, len(data)*(part+1)/parts)
+	before := -1 // lines before the part, counted when an error needs them
+	shift := func(err error) {
+		if before < 0 {
+			before = bytes.Count(data[:lo], []byte{'\n'})
+		}
+		shiftLines(err, before)
+	}
+	rows, end, err := s.decodeData(f.Key, data[lo:hi], schema, mode, func(bad *BadRecordError) {
+		shift(bad)
+		skipped(bad)
+	})
+	if err != nil {
+		shift(err)
+	}
+	return rows, end, s.badRecord(err)
+}
+
+// sharedFile is the content of a file decoded in parts.
+type sharedFile struct {
+	once sync.Once
+	data []byte
+	err  error
+}
+
+// lineStart returns the first position at or after x where a line starts
+// (len(data) if none does).
+func lineStart(data []byte, x int) int {
+	if x <= 0 {
+		return 0
+	}
+	if x >= len(data) {
+		return len(data)
+	}
+	i := bytes.IndexByte(data[x-1:], '\n')
+	if i < 0 {
+		return len(data)
+	}
+	return x + i
+}
+
+// shiftLines adds n to the line numbers of err: those of a
+// *BadRecordError and of the *format.DecodeError in it.
+func shiftLines(err error, n int) {
+	var bad *BadRecordError
+	if errors.As(err, &bad) && bad.Line > 0 {
+		bad.Line += n
+	}
+	var de *format.DecodeError
+	if errors.As(err, &de) && de.Line > 0 {
+		de.Line += n
+	}
+}
+
+// badRecord names the source in a *BadRecordError; other errors are
+// returned as they are.
+func (s *RowsSource) badRecord(err error) error {
+	var bad *BadRecordError
+	if errors.As(err, &bad) {
+		return s.errorf("%w", err)
+	}
+	return err
+}
+
+// decodeData decodes data, the content of one file (or the lines of a part
+// of it) from schema in the given mode, and returns its rows and the
+// evolved schema, applying the bad-record policy (see decodeSkipping).
+func (s *RowsSource) decodeData(key string, data []byte, schema *row.Schema, mode row.Evolution, skipped func(*BadRecordError)) ([]row.Row, *row.Schema, error) {
 	cfg := s.cfg
 	cfg.onSkip = skipped
 	opts := append([]format.RowsOption{format.WithSchema(schema), format.WithEvolution(mode)}, s.cfg.readerOpts...)
@@ -506,7 +641,7 @@ func (s *RowsSource) decodeFile(ctx context.Context, b storage.Bucket, f fileEnt
 	}
 	var rows []row.Row
 	var end *row.Schema
-	err = decodeSkipping(f.Key, data, s.format.Name == "csv", cfg, func(data []byte) error {
+	err := decodeSkipping(key, data, s.format.Name == "csv", cfg, func(data []byte) error {
 		if rows == nil {
 			// At most one row per line: no growing, and no garbage.
 			rows = make([]row.Row, 0, bytes.Count(data, []byte{'\n'})+1)
@@ -523,10 +658,6 @@ func (s *RowsSource) decodeFile(ctx context.Context, b storage.Bucket, f fileEnt
 		return nil
 	})
 	if err != nil {
-		var bad *BadRecordError
-		if errors.As(err, &bad) {
-			return nil, nil, s.errorf("%w", err)
-		}
 		return nil, nil, err
 	}
 	if end == nil {
