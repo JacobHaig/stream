@@ -13,9 +13,11 @@ import (
 // The output of a pipeline does not depend on the number of cores: the
 // same input gives byte-identical table data at GOMAXPROCS=1 (every step
 // sequential) and at GOMAXPROCS=8 (files decoded in parallel, nodes run at
-// the same time). The run includes an epoch in which a file in the middle
-// adds a field, so the parallel decode must decode later files again.
-// (Not parallel: it sets GOMAXPROCS.)
+// the same time, data files encoded in parts). The run includes an epoch
+// in which a file in the middle adds a field, so the parallel decode must
+// decode later files again, and an epoch of two large files, which are
+// decoded in parts; the second adds a field, so its later parts are
+// decoded again. (Not parallel: it sets GOMAXPROCS.)
 func TestOutputIsTheSameAtAnyGOMAXPROCS(t *testing.T) {
 	ctx := t.Context()
 	l, err := NewLake(t.TempDir(), Small)
@@ -43,6 +45,12 @@ func TestOutputIsTheSameAtAnyGOMAXPROCS(t *testing.T) {
 	runAll()
 	for i := range 6 {
 		if err := l.AddViews(300, i == 2); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runAll()
+	for i := range 2 {
+		if err := l.AddViews(6000, i == 1); err != nil {
 			t.Fatal(err)
 		}
 	}
