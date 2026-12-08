@@ -1,6 +1,7 @@
 package bind
 
 import (
+	"path/filepath"
 	"strings"
 
 	"github.com/uhstray-io/stream/plan"
@@ -382,9 +383,19 @@ func (b *binder) tableName(r *ast.TableName, sc *scope) plan.Node {
 }
 
 // isLocation reports whether a table name is a location (a URL or a path)
-// rather than a pipeline table.
+// rather than a pipeline table. Keep it the same as isLocation in package
+// stream.
 func isLocation(name string) bool {
-	return strings.Contains(name, "://") || strings.HasPrefix(name, "/") || strings.HasPrefix(name, "./")
+	return strings.Contains(name, "://") || strings.HasPrefix(name, "/") || strings.HasPrefix(name, "./") ||
+		isOSPath(name)
+}
+
+// isOSPath reports whether s is a path in the form of this system that
+// the checks above miss. On Windows that is C:\x, C:/x, \\server\share,
+// \x and .\x. On Unix it adds nothing: the checks above cover it.
+func isOSPath(s string) bool {
+	sep := string(filepath.Separator)
+	return filepath.IsAbs(s) || strings.HasPrefix(s, sep) || strings.HasPrefix(s, "."+sep)
 }
 
 func (b *binder) external(pos ast.Pos, loc string) plan.Node {

@@ -370,7 +370,7 @@ func TestSourceKind(t *testing.T) {
 func TestLastCommitBytes(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	loc := "file://" + dir
+	loc := fileURL(dir)
 	// stored returns the bytes of the data files and log entries on disk.
 	stored := func() int64 {
 		var n int64
@@ -410,7 +410,7 @@ func TestLastCommitBytes(t *testing.T) {
 
 func TestFeedBacklog(t *testing.T) {
 	ctx := t.Context()
-	loc := "file://" + t.TempDir()
+	loc := fileURL(t.TempDir())
 	w, err := table.OpenWriter(ctx, loc, table.WriterID{Pipeline: "p", Table: "t"})
 	if err != nil {
 		t.Fatal(err)

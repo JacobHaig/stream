@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -293,6 +294,9 @@ func decodeOffset(o []byte) (offset, error) {
 //
 //   - a bare path becomes an absolute file:// URL ("./t" and "/abs/t" become
 //     "file:///abs/t"); "file://localhost/x" becomes "file:///x";
+//   - on Windows a file:// path is resolved as storage opens it: C:\x
+//     becomes "file:///C:/x", and "file:///x" (no drive) is on the current
+//     drive, so it becomes "file:///C:/x" when the current drive is C:;
 //   - the scheme is lower-cased;
 //   - the path is cleaned: repeated '/', "." and ".." segments and a trailing
 //     '/' are removed ("mem://a//t/" becomes "mem://a/t");
@@ -305,15 +309,11 @@ func NormalizeLocation(location string) string {
 		return ""
 	}
 	if !strings.Contains(location, "://") {
-		abs, err := filepath.Abs(location)
-		if err != nil {
+		p, ok := localURLPath(location)
+		if !ok {
 			return strings.TrimRight(location, "/")
 		}
-		abs = filepath.ToSlash(abs)
-		if !strings.HasPrefix(abs, "/") {
-			abs = "/" + abs // Windows: C:/x
-		}
-		return "file://" + abs
+		return "file://" + p
 	}
 	u, err := url.Parse(location)
 	if err != nil {
@@ -325,7 +325,19 @@ func NormalizeLocation(location string) string {
 		host = ""
 	}
 	p := u.Path
-	if p != "" {
+	switch {
+	case p == "":
+	case scheme == "file" && runtime.GOOS == "windows":
+		// On Windows, storage opens file:///C:/x as C:\x, and file:///x as
+		// \x on the current drive. Resolve the path the same way, so that
+		// file:///x, file:///C:/x and the bare path C:\x compare equal.
+		if len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+			p = p[1:]
+		}
+		if abs, ok := localURLPath(p); ok {
+			p = abs
+		}
+	default:
 		if p = path.Clean("/" + p); p == "/" {
 			p = ""
 		}
@@ -339,4 +351,23 @@ func NormalizeLocation(location string) string {
 		}
 	}
 	return out
+}
+
+// localURLPath returns the path part of the file:// URL of the local path p:
+// p made absolute, with forward slashes and a leading '/'. On Windows the
+// drive letter is upper-cased, so C:\x and c:\x both give "/C:/x". It
+// reports false when p cannot be made absolute.
+func localURLPath(p string) (string, bool) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", false
+	}
+	if v := filepath.VolumeName(abs); len(v) == 2 && v[1] == ':' {
+		abs = strings.ToUpper(v) + abs[2:]
+	}
+	abs = filepath.ToSlash(abs)
+	if !strings.HasPrefix(abs, "/") {
+		abs = "/" + abs // Windows: C:/x
+	}
+	return abs, true
 }

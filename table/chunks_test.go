@@ -53,7 +53,7 @@ func TestRowChunks(t *testing.T) {
 		}
 	}
 
-	loc := "file://" + t.TempDir()
+	loc := fileURL(t.TempDir())
 	w, err := table.OpenWriter(ctx, loc, table.WriterID{Pipeline: "p", Table: "t"})
 	if err != nil {
 		t.Fatal(err)

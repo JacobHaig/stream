@@ -49,7 +49,7 @@ func deref(p *int64) any {
 func TestRowCounts(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	loc := "file://" + dir
+	loc := fileURL(dir)
 	s := row.MustSchema(col("id", row.KindInt), col("v", row.KindString))
 	r := func(id int64, v string) row.Row { return row.Make(row.Int(id), row.String(v)) }
 	w, err := table.OpenWriter(ctx, loc, table.WriterID{Pipeline: "p", Table: "t"})
@@ -141,7 +141,7 @@ func TestRowCounts(t *testing.T) {
 // Typed tables (Commit) and their compaction count the same way.
 func TestRowCountsTyped(t *testing.T) {
 	ctx := t.Context()
-	loc := "file://" + t.TempDir()
+	loc := fileURL(t.TempDir())
 	w, err := table.OpenWriter(ctx, loc, table.WriterID{Pipeline: "p", Table: "t"})
 	if err != nil {
 		t.Fatal(err)
@@ -211,14 +211,14 @@ func TestRowPreview(t *testing.T) {
 	}
 
 	// No table yet.
-	if sc, v, rows, total, err := table.RowPreview(ctx, "file://"+t.TempDir(), 5); err != nil || sc != nil || v != 0 || len(rows) != 0 || total != 0 {
+	if sc, v, rows, total, err := table.RowPreview(ctx, fileURL(t.TempDir()), 5); err != nil || sc != nil || v != 0 || len(rows) != 0 || total != 0 {
 		t.Fatalf("empty preview = %v %d %v %d %v", sc, v, rows, total, err)
 	}
 
 	// Append-only: the preview stops after the first file. Deleting a
 	// later data file proves that it is not read.
 	dir := t.TempDir()
-	loc := "file://" + dir
+	loc := fileURL(dir)
 	w := open(loc)
 	for e := range int64(3) {
 		commitRows(t, w, uint64(e+1), s, ids(e*10, e*10+10))
@@ -233,7 +233,7 @@ func TestRowPreview(t *testing.T) {
 	}
 
 	// With removals it consolidates: the rows match RowSnapshot.
-	loc = "file://" + t.TempDir()
+	loc = fileURL(t.TempDir())
 	w = open(loc)
 	commitRows(t, w, 1, s, ids(0, 10))
 	commitRows(t, w, 2, s, zset.Delete(row.Make(row.Int(0)), row.Make(row.Int(1)), row.Make(row.Int(2)), row.Make(row.Int(3))))

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"net/url"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -843,8 +845,8 @@ func TestPanicsOutsideExec(t *testing.T) {
 func TestInferSpellings(t *testing.T) {
 	dir := t.TempDir()
 	cases := []struct{ name, writer, reader string }{
-		{"bare path and file URL", dir + "/a", "file://" + dir + "/a/t"},
-		{"file URL and bare path", "file://" + dir + "/b", dir + "/b/t"},
+		{"bare path and file URL", dir + "/a", fileURL(dir + "/a/t")},
+		{"file URL and bare path", fileURL(dir + "/b"), dir + "/b/t"},
 		{"trailing slash", dir + "/c", dir + "/c/t/"},
 		{"mem double slash", "mem://infer/d", "mem://infer//d/t"},
 	}
@@ -1127,4 +1129,14 @@ func TestTableAheadOfCheckpoints(t *testing.T) {
 	if err := e.Run(t.Context()); err == nil || !strings.Contains(err.Error(), "FullRefresh") {
 		t.Fatalf("err = %v, want a hint to use FullRefresh", err)
 	}
+}
+
+// fileURL returns the file:// URL of the local path p, such as
+// file:///tmp/x on Unix and file:///C:/x on Windows.
+func fileURL(p string) string {
+	p = filepath.ToSlash(p)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p // Windows: C:/x
+	}
+	return (&url.URL{Scheme: "file", Path: p}).String()
 }

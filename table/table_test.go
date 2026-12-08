@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"maps"
 	mrand "math/rand/v2"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -725,13 +727,24 @@ func TestNormalizeLocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, group := range [][]string{
+	groups := [][]string{
 		{"/tmp/x/t", "/tmp/x/t/", "/tmp/x//t", "/tmp/x/./t", "file:///tmp/x/t", "file:///tmp/x/t/", "file://localhost/tmp/x/t", "FILE:///tmp/x/t"},
-		{"./rel/t", "rel/t", "rel/t/", "file://" + filepath.ToSlash(wd) + "/rel/t"},
+		{"./rel/t", "rel/t", "rel/t/", fileURL(filepath.Join(wd, "rel", "t"))},
 		{"mem://a/t", "mem://a//t", "mem://a/t/", "mem://a/./t"},
 		{"mem://a"},
 		{"s3://b/p/t?region=x&endpoint=http://h:1/", "s3://b/p/t/?endpoint=http%3A%2F%2Fh%3A1%2F&region=x", "s3://b//p/t?region=x&endpoint=http://h:1/"},
-	} {
+	}
+	// abs is how "/tmp/x/t" normalizes: on Windows a path without a drive
+	// is on the drive of the working directory, as storage opens it.
+	abs := "file:///tmp/x/t"
+	if runtime.GOOS == "windows" {
+		vol := filepath.VolumeName(wd) // such as C:
+		abs = "file:///" + strings.ToUpper(vol) + "/tmp/x/t"
+		lower := strings.ToLower(vol)
+		groups[0] = append(groups[0], vol+`\tmp\x\t`, lower+`\tmp\x\t\`, lower+"/tmp/x/t",
+			"file:///"+vol+"/tmp/x/t", "file:///"+lower+"/tmp/x/t/", `\tmp\x\t`)
+	}
+	for _, group := range groups {
 		want := table.NormalizeLocation(group[0])
 		if table.NormalizeLocation(want) != want {
 			t.Errorf("NormalizeLocation is not idempotent on %q", want)
@@ -747,7 +760,7 @@ func TestNormalizeLocation(t *testing.T) {
 		}
 	}
 	for in, want := range map[string]string{
-		"/tmp/x/t":         "file:///tmp/x/t",
+		"/tmp/x/t":         abs,
 		"mem://a//t/":      "mem://a/t",
 		"s3://b/t?z=1&a=2": "s3://b/t?a=2&z=1",
 	} {
@@ -960,4 +973,14 @@ func TestTwoS3ConfigsInOneProcess(t *testing.T) {
 	if v, err := table.LatestVersion(ctxB, loc); err != nil || v != 1 {
 		t.Fatalf("B latest version = %d, %v", v, err)
 	}
+}
+
+// fileURL returns the file:// URL of the local path p, such as
+// file:///tmp/x on Unix and file:///C:/x on Windows.
+func fileURL(p string) string {
+	p = filepath.ToSlash(p)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p // Windows: C:/x
+	}
+	return (&url.URL{Scheme: "file", Path: p}).String()
 }

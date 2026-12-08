@@ -229,8 +229,19 @@ func (p *Pipeline) ReadTableFeed(name, location string) *DataFrame {
 	return d
 }
 
+// isLocation reports whether s is a location (a URL or a path) rather than
+// a table name. Keep it the same as isLocation in package sql/bind.
 func isLocation(s string) bool {
-	return strings.Contains(s, "://") || strings.HasPrefix(s, "/") || strings.HasPrefix(s, "./")
+	return strings.Contains(s, "://") || strings.HasPrefix(s, "/") || strings.HasPrefix(s, "./") ||
+		isOSPath(s)
+}
+
+// isOSPath reports whether s is a path in the form of this system that
+// the checks above miss. On Windows that is C:\x, C:/x, \\server\share,
+// \x and .\x. On Unix it adds nothing: the checks above cover it.
+func isOSPath(s string) bool {
+	sep := string(filepath.Separator)
+	return filepath.IsAbs(s) || strings.HasPrefix(s, sep) || strings.HasPrefix(s, "."+sep)
 }
 
 // FromSource reads any plan.Source, such as a custom source written in Go.

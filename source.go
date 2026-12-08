@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -114,13 +115,16 @@ func (ps pipelineSources) tableFeed(name, location string) *table.RowsSource {
 // at location: its last path element, with characters that are not valid in
 // a source name replaced by '_'. "s3://lake/shop/bronze/" gives "bronze".
 // The name keys the feed's progress, so it stays the same if the lake moves.
+// A path may also use the separator of this system: on Windows
+// C:\lake\bronze gives "bronze" too.
 func FeedName(location string) string {
 	loc := location
 	if _, rest, ok := strings.Cut(loc, "://"); ok {
 		loc = rest
 	}
-	loc = strings.TrimRight(loc, "/")
-	if i := strings.LastIndex(loc, "/"); i >= 0 {
+	seps := "/" + string(filepath.Separator) // "//" on Unix, so only '/'
+	loc = strings.TrimRight(loc, seps)
+	if i := strings.LastIndexAny(loc, seps); i >= 0 {
 		loc = loc[i+1:]
 	}
 	out := []rune(loc)
