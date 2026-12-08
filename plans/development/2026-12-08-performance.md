@@ -1,7 +1,7 @@
 # Make the engine much faster
 
 Date: 2026-12-08
-Status: in progress
+Status: P1 to P4 merged; open items in §5.3
 Follows: [2026-12-07-dynamic-rows-and-sql.md](2026-12-07-dynamic-rows-and-sql.md) §4.7, "Still open"
 
 ## 1. Goal
@@ -137,6 +137,58 @@ one batch. A node counts as split-safe unless it says otherwise. A new
 operator whose output depends on how its input is split must opt out;
 `TestRecomputeInChunks` reruns the recompute tests with 1-row chunks to
 catch that.
+
+### 5.3 After P1 to P4 (merged at `986c085`)
+
+The method is the same as in 5.1: 5 alternating runs per side against the base `c3e13f2`. The load average was 2.7 to 6.0. Every bench check passed in all 10 runs.
+
+| Step (1M rows) | Before | After | Speedup | Target |
+|---|---:|---:|---:|---:|
+| +1 row, running engine | about 130 ms | 12 ms [10–12] | about 11× | ≤ 10 ms, missed by about 2 ms |
+| +10k rows, running engine | 164 ms [162–167] | 28 ms [24–29] | 5.9× | ≤ 25 ms, missed by about 3 ms |
+| +10k rows, a new engine per update | 356 ms [356–361] | 75 ms [73–78] | 4.7× | ≤ 100 ms, **met** |
+| +10k rows with a new field | 381 ms [373–383] | 88 ms [86–91] | 4.3× | |
+| Initial load, bronze only | 1.22 s [1.21–1.24] | 0.28 s [0.26–0.30] | 4.4× | ≤ 0.3 s, **met** |
+| Initial load, full medallion (Go API) | 2.19 s [2.18–2.20] | 0.64 s [0.61–0.66] | 3.4× | ≤ 0.6 s, missed by about 0.04 s |
+| Initial load, full medallion (SQL) | 2.17 s [2.15–2.21] | 0.65 s [0.63–0.66] | 3.4× | |
+| Recompute by difference | 1.49 s [1.46–1.50] | 0.65 s [0.64–0.70] | 2.3× | ≤ 0.5 s, missed |
+| The same edit, from scratch | 2.32 s [2.27–2.35] | 0.67 s [0.66–0.72] | 3.5× | |
+| AUTO CDC only | 1.79 s [1.74–1.88] | 0.70 s [0.70–0.71] | 2.5× | |
+
+**On the real artifact.** The demo project, `stream serve` with the
+medallion SQL, was restarted on the new binary. It used checkpoints
+written by the old binary, and they loaded: the startup update
+completed, and the table counts did not change.
+
+| | Old binary | New binary |
+|---|---:|---:|
+| A served 1-row update, as the dashboard shows it | 96–144 ms (6 updates) | 13–21 ms (12 updates) |
+
+P4 changed how the update history is saved. Each record is now
+written in order, but without a full flush of the drive. A process
+crash loses nothing. On macOS, a power loss can lose the records
+written since the last full flush, which is normally the next epoch
+commit. A record is then missing, never partly written. The history
+is not part of exactly-once.
+
+**What limits each step now:**
+
+- **1-row update:** the one F_FULLFSYNC of an epoch, about 4 ms. That
+  flush is what makes the epoch durable, so it stays.
+- **+10k rows:** compute, mostly adds to the join index (7.6 ms), plus
+  the checkpoint flush.
+- **Medallion load:** the decode of epoch 1, plus a full flush that
+  now drains 50 to 65 MB at once.
+- **Recompute:** CPU-bound execution and consolidation.
+
+**Still open:**
+
+- Recompute ≤ 0.5 s.
+- The CDC peak heap, 507 MiB against a target of 500 MiB. The garbage
+  collector's goal of about 2× the live heap bounds it.
+- The CPU time of the initial load is about 30% higher than before
+  (2.9 s against 2.4 s, for a 3.4× lower wall time). That is the price
+  of parallel parsing: more GC, and slower cores take part.
 
 Decision: user-defined functions now run on several goroutines at once. They
 already had to be pure, because an update takes back a row by calling the
