@@ -284,7 +284,10 @@ func (w *Writer) observeRows(c Commit) {
 // name is the version the writer expects to claim; it is only a hint.
 func (w *Writer) writeData(ctx context.Context, txn string, encode func(*bufio.Writer) (counts, error)) ([]AddFile, counts, error) {
 	path := fmt.Sprintf("%s%020d-%s.jsonl", dataPrefix, w.known+1, txn)
-	f, n, err := w.s.writeDataFile(ctx, path, encode)
+	// In a sync group the data file need not be ordered on its own: only
+	// the log entry names it, and that entry is an ordered write, which
+	// comes after it (see storage.SyncGroup).
+	f, n, err := w.s.writeDataFile(storage.Defer(ctx), path, encode)
 	if err != nil || f.Rows == 0 {
 		return nil, counts{}, err
 	}
