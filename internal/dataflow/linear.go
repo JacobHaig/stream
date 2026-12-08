@@ -13,12 +13,21 @@ import (
 type FilterNode[T any] struct {
 	nodeBase
 	stateless
-	keep func(T) bool
+	keep  func(T) bool
+	forks *forks[func(T) bool] // nil: keep runs on one goroutine
 }
 
 // NewFilter returns a filter node over input.
 func NewFilter[T any](input NodeID, keep func(T) bool) *FilterNode[T] {
 	return &FilterNode[T]{nodeBase: newBase("filter", input), keep: keep}
+}
+
+// Parallel lets the node test a large batch in parts that run at the same
+// time, as MapNode.Parallel does; fork returns a new copy of the
+// predicate. The output is the same as without Parallel.
+func (n *FilterNode[T]) Parallel(fork func() func(T) bool) *FilterNode[T] {
+	n.forks = &forks[func(T) bool]{fork: fork}
+	return n
 }
 
 // Step implements Node.
@@ -27,11 +36,41 @@ func (n *FilterNode[T]) Step(_ context.Context, inputs []any) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out zset.Batch[T]
-	for _, c := range in {
-		if n.keep(c.Row) {
-			out = append(out, c)
+	parts := 1
+	if n.forks != nil {
+		parts = chunks(len(in))
+	}
+	if parts <= 1 {
+		var out zset.Batch[T]
+		for _, c := range in {
+			if n.keep(c.Row) {
+				out = append(out, c)
+			}
 		}
+		return out, nil
+	}
+	fs := n.forks.get(n.keep, parts)
+	outs := make([]zset.Batch[T], parts)
+	forChunks(len(in), parts, func(part, lo, hi int) {
+		keep := fs[part]
+		var mine zset.Batch[T]
+		for _, c := range in[lo:hi] {
+			if keep(c.Row) {
+				mine = append(mine, c)
+			}
+		}
+		outs[part] = mine
+	})
+	total := 0
+	for _, o := range outs {
+		total += len(o)
+	}
+	if total == 0 {
+		return zset.Batch[T](nil), nil
+	}
+	out := make(zset.Batch[T], 0, total)
+	for _, o := range outs {
+		out = append(out, o...)
 	}
 	return out, nil
 }

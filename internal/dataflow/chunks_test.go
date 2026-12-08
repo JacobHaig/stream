@@ -50,6 +50,26 @@ func TestMapParallelIsSequential(t *testing.T) {
 	}
 }
 
+// A parallel filter keeps the rows a sequential one keeps, in order.
+func TestFilterParallelIsSequential(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(8))
+	in := make(zset.Batch[int], 100_000)
+	for i := range in {
+		in[i] = zset.Change[int]{Row: i * 7919 % 1000, Weight: int64(i%5 - 2)}
+	}
+	for _, keep := range []func(int) bool{
+		func(x int) bool { return x%3 == 0 },
+		func(int) bool { return false },
+		func(x int) bool { return x > 990 },
+	} {
+		seq, _ := NewFilter(0, keep).Step(context.Background(), []any{in})
+		par, _ := NewFilter(0, keep).Parallel(func() func(int) bool { return keep }).Step(context.Background(), []any{in})
+		if !slices.Equal(seq.(zset.Batch[int]), par.(zset.Batch[int])) {
+			t.Fatal("parallel filter output differs from the sequential one")
+		}
+	}
+}
+
 // A panic in a part is reported by the graph as an error, as a panic on
 // the node's own goroutine is.
 func TestMapParallelPanic(t *testing.T) {

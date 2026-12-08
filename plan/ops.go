@@ -217,6 +217,10 @@ func filterOp(in *op, cond Expr) (*op, error) {
 	keep := b.pred()
 	o.add = func(g *gctx, ids []dataflow.NodeID) dataflow.NodeID {
 		f := dataflow.NewFilter(ids[0], keep)
+		if !b.volatile {
+			// A bound predicate keeps no scratch state: the parts share it.
+			f.Parallel(func() func(row.Row) bool { return keep })
+		}
 		return g.node(o.explain, rowNode(f, o.inputs, passThrough, text))
 	}
 	return o, nil
