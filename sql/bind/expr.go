@@ -1,0 +1,414 @@
+package bind
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/uhstray-io/stream/plan"
+	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/sql/ast"
+	"github.com/uhstray-io/stream/sql/funcs"
+)
+
+// exprCtx binds expressions. With agg set, the expression is evaluated
+// after an aggregation: aggregate calls become references to aggregate
+// outputs, group keys become references to key outputs, and other column
+// references are errors.
+type exprCtx struct {
+	b      *binder
+	clause string // for errors: "WHERE", "the select list", ...
+	agg    *aggScope
+	inAgg  bool // inside the arguments of an aggregate call
+}
+
+var null = plan.Lit{Value: row.Null()}
+
+// expr binds e.
+func (c *exprCtx) expr(e ast.Expr) plan.Expr {
+	if c.agg != nil && !c.inAgg {
+		return c.post(e)
+	}
+	return c.node(e)
+}
+
+func (c *exprCtx) exprs(es []ast.Expr) []plan.Expr {
+	out := make([]plan.Expr, len(es))
+	for i, e := range es {
+		out[i] = c.expr(e)
+	}
+	return out
+}
+
+// node binds one node; its children go through expr.
+func (c *exprCtx) node(e ast.Expr) plan.Expr {
+	b := c.b
+	switch e := e.(type) {
+	case *ast.ColumnRef:
+		return c.column(e)
+	case *ast.Literal:
+		return b.literal(e)
+	case *ast.Star:
+		b.fail(e.Pos(), "* is not valid in "+c.clause, "name the columns, or use * only as a select item")
+		return null
+	case *ast.Unary:
+		switch e.Op {
+		case ast.OpNeg:
+			if l, ok := e.X.(*ast.Literal); ok && (l.Kind == ast.LitInt || l.Kind == ast.LitDecimal || l.Kind == ast.LitFloat) {
+				return negate(b.literal(l))
+			}
+			return plan.Unary{Op: plan.OpNeg, X: c.expr(e.X)}
+		case ast.OpPlus:
+			return c.expr(e.X)
+		case ast.OpNot:
+			return plan.Not(c.expr(e.X))
+		}
+		b.fail(e.Pos(), "operator "+e.Op.String()+" is not supported", "")
+		return null
+	case *ast.Binary:
+		op, ok := binaryOps[e.Op]
+		if !ok {
+			hint := ""
+			if e.Op == ast.OpNullSafeEq {
+				hint = "write (a = b OR (a IS NULL AND b IS NULL))"
+			}
+			b.fail(e.OpPos, "operator "+e.Op.String()+" is not supported", hint)
+			return null
+		}
+		return plan.Binary{Op: op, L: c.expr(e.X), R: c.expr(e.Y)}
+	case *ast.IsNull:
+		if e.Not {
+			return plan.IsNotNull(c.expr(e.X))
+		}
+		return plan.IsNull(c.expr(e.X))
+	case *ast.InList:
+		return plan.In{X: c.expr(e.X), List: c.exprs(e.List), Not: e.Not}
+	case *ast.Between:
+		return plan.Between{X: c.expr(e.X), Lo: c.expr(e.Lo), Hi: c.expr(e.Hi), Not: e.Not}
+	case *ast.Like:
+		if e.Op == ast.OpRLike {
+			b.fail(e.Pattern.Pos(), "RLIKE is not supported", "use LIKE with % and _")
+			return null
+		}
+		if e.Escape != nil && e.Escape.Value != `\` {
+			b.fail(e.Escape.Pos(), "only the default escape character \\ is supported", "")
+		}
+		return plan.Like{X: c.expr(e.X), Pattern: c.expr(e.Pattern), Not: e.Not, Fold: e.Op == ast.OpILike}
+	case *ast.Case:
+		out := plan.Case{}
+		if e.Operand != nil {
+			out.Operand = c.expr(e.Operand)
+		}
+		for _, w := range e.Whens {
+			out.Whens = append(out.Whens, plan.When{Cond: c.expr(w.Cond), Then: c.expr(w.Result)})
+		}
+		if e.Else != nil {
+			out.Else = c.expr(e.Else)
+		}
+		return out
+	case *ast.Cast:
+		if e.Try {
+			b.fail(e.CastPos, "TRY_CAST is not supported", "use CAST")
+		}
+		k, ok := b.kind(e.Type)
+		if !ok {
+			return null
+		}
+		return plan.Cast{X: c.expr(e.X), To: k}
+	case *ast.FuncCall:
+		return c.call(e)
+	case *ast.NamedArg:
+		b.fail(e.Pos(), "a named argument (name => value) is valid only in read_files", "")
+		return null
+	}
+	b.fail(e.Pos(), fmt.Sprintf("unsupported expression %T", e), "")
+	return null
+}
+
+var binaryOps = map[ast.BinaryOp]plan.Op{
+	ast.OpOr: plan.OpOr, ast.OpAnd: plan.OpAnd, ast.OpEq: plan.OpEq, ast.OpNe: plan.OpNe,
+	ast.OpLt: plan.OpLt, ast.OpLe: plan.OpLe, ast.OpGt: plan.OpGt, ast.OpGe: plan.OpGe,
+	ast.OpAdd: plan.OpAdd, ast.OpSub: plan.OpSub, ast.OpMul: plan.OpMul, ast.OpDiv: plan.OpDiv,
+	ast.OpMod: plan.OpMod, ast.OpConcat: plan.OpConcat,
+}
+
+func (c *exprCtx) column(e *ast.ColumnRef) plan.Expr {
+	switch len(e.Parts) {
+	case 1:
+		return plan.Col{Name: e.Parts[0].Name, Pos: c.b.pos(e.Pos())}
+	case 2:
+		return plan.Col{Table: e.Parts[0].Name, Name: e.Parts[1].Name, Pos: c.b.pos(e.Pos())}
+	}
+	c.b.fail(e.Pos(), "nested names such as "+ast.String(e)+" are not supported", "use table.column")
+	return null
+}
+
+func negate(e plan.Expr) plan.Expr {
+	l, ok := e.(plan.Lit)
+	if !ok {
+		return plan.Unary{Op: plan.OpNeg, X: e}
+	}
+	switch l.Value.Kind() {
+	case row.KindInt:
+		return plan.Lit{Value: row.Int(-l.Value.Int())}
+	case row.KindFloat:
+		return plan.Lit{Value: row.Float(-l.Value.Float())}
+	}
+	return plan.Unary{Op: plan.OpNeg, X: e}
+}
+
+// literal converts a literal to a value.
+func (b *binder) literal(l *ast.Literal) plan.Expr {
+	v, err := literalValue(l)
+	if err != nil {
+		b.fail(l.Pos(), err.Error(), "")
+		return null
+	}
+	return plan.Lit{Value: v}
+}
+
+func literalValue(l *ast.Literal) (row.Value, error) {
+	switch l.Kind {
+	case ast.LitNull:
+		return row.Null(), nil
+	case ast.LitBool:
+		return row.Bool(l.Value == "TRUE"), nil
+	case ast.LitInt:
+		s := strings.TrimRight(l.Value, "LSY")
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return row.Value{}, fmt.Errorf("integer %s is out of range", l.Value)
+		}
+		return row.Int(n), nil
+	case ast.LitDecimal, ast.LitFloat:
+		s := strings.TrimSuffix(l.Value, "BD")
+		s = strings.TrimRight(s, "DF")
+		f, err := strconv.ParseFloat(s, 64)
+		if err != nil {
+			return row.Value{}, fmt.Errorf("bad number %s", l.Value)
+		}
+		return row.Float(f), nil
+	case ast.LitString:
+		return row.String(l.Value), nil
+	case ast.LitDate:
+		v, err := row.ParseDate(l.Value)
+		if err != nil {
+			return row.Value{}, fmt.Errorf("bad DATE literal %q", l.Value)
+		}
+		return v, nil
+	case ast.LitTimestamp, ast.LitTimestampNTZ:
+		v, err := row.ParseTimestamp(l.Value)
+		if err != nil {
+			return row.Value{}, fmt.Errorf("bad TIMESTAMP literal %q", l.Value)
+		}
+		return v, nil
+	}
+	return row.Value{}, fmt.Errorf("unsupported literal %s", l.Kind)
+}
+
+// KindOf returns the row kind for a SQL type name such as BIGINT or STRING.
+func KindOf(name string) (row.Kind, bool) {
+	switch strings.ToUpper(name) {
+	case "TINYINT", "SMALLINT", "INT", "BIGINT":
+		return row.KindInt, true
+	case "FLOAT", "DOUBLE", "DECIMAL":
+		return row.KindFloat, true
+	case "STRING", "VARCHAR", "CHAR":
+		return row.KindString, true
+	case "BINARY":
+		return row.KindBytes, true
+	case "BOOLEAN":
+		return row.KindBool, true
+	case "DATE":
+		return row.KindDate, true
+	case "TIMESTAMP", "TIMESTAMP_NTZ", "TIMESTAMP_LTZ":
+		return row.KindTimestamp, true
+	}
+	return 0, false
+}
+
+func (b *binder) kind(t *ast.DataType) (row.Kind, bool) {
+	k, ok := KindOf(t.Name)
+	if !ok {
+		b.fail(t.Pos(), "type "+t.Name+" is not supported", "use BIGINT, DOUBLE, STRING, BOOLEAN, BINARY, DATE or TIMESTAMP")
+	}
+	return k, ok
+}
+
+// call binds a function call.
+func (c *exprCtx) call(e *ast.FuncCall) plan.Expr {
+	b := c.b
+	f, ok := funcs.Lookup(e.Name)
+	if !ok {
+		if u, ok := b.cfg.udf(e.Name); ok {
+			if e.Star || e.Distinct {
+				b.fail(e.Pos(), e.Name+" is a Go function; it takes neither * nor DISTINCT", "")
+			}
+			if len(e.Args) != len(u.Args) {
+				b.fail(e.Pos(), fmt.Sprintf("%s takes %d argument%s, got %d", u.Name, len(u.Args), plural(len(u.Args)), len(e.Args)), "")
+			}
+			return plan.UDF{Fn: u, Args: c.exprs(e.Args)}
+		}
+		b.fail(e.Pos(), "unknown function "+e.Name, DidYouMean(e.Name, b.funcNames()))
+		return null
+	}
+	switch f.Class {
+	case funcs.Table:
+		b.fail(e.Pos(), f.Name+" is a table function", "use it in FROM: SELECT * FROM STREAM "+f.Name+"(...)")
+		return null
+	case funcs.Aggregate:
+		if c.agg == nil {
+			b.fail(e.Pos(), "aggregate function "+f.Name+" is not allowed in "+c.clause, aggHint(c.clause))
+			return null
+		}
+		if c.inAgg {
+			b.fail(e.Pos(), "aggregate function "+f.Name+" cannot be nested in another aggregate", "")
+			return null
+		}
+		return c.aggregate(f, e)
+	}
+	b.checkCall(f, e)
+	return plan.Call{Name: f.Name, Args: c.exprs(e.Args), Pos: c.b.pos(e.Pos())}
+}
+
+func aggHint(clause string) string {
+	if clause == "WHERE" {
+		return "filter on aggregates with HAVING"
+	}
+	return ""
+}
+
+// checkCall checks the number of arguments, * and DISTINCT. Types are
+// checked by plan.Compile.
+func (b *binder) checkCall(f *funcs.Func, e *ast.FuncCall) {
+	for _, a := range e.Args {
+		if na, ok := a.(*ast.NamedArg); ok {
+			b.fail(na.Pos(), "a named argument (name => value) is valid only in read_files", "")
+			return
+		}
+	}
+	if _, err := f.Check(funcs.Call{Args: make([]funcs.Type, len(e.Args)), Star: e.Star, Distinct: e.Distinct}); err != nil {
+		b.fail(e.Pos(), err.Error(), "")
+	}
+}
+
+func (b *binder) funcNames() []string {
+	var out []string
+	for _, f := range funcs.All() {
+		if f.Class != funcs.Table {
+			out = append(out, f.Name)
+			out = append(out, f.Aliases...)
+		}
+	}
+	return append(out, sortedKeys(b.cfg.Funcs)...)
+}
+
+func plural(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
+}
+
+// ---------------------------------------------------------------------------
+// Aggregation
+
+// aggScope collects the aggregates and group keys of one SELECT block.
+type aggScope struct {
+	keys     []plan.Item
+	keyNames []string          // output name of each key
+	keyText  map[string]string // bound key expression text -> output name
+	aggs     []plan.Agg
+	aggText  map[string]string // aggregate call text -> output name
+	alias    string            // alias of the select item being bound, for its top-level aggregate
+	top      ast.Expr          // the select item expression being bound
+}
+
+func newAggScope() *aggScope {
+	return &aggScope{keyText: map[string]string{}, aggText: map[string]string{}}
+}
+
+func (s *aggScope) addKey(it plan.Item) {
+	name := it.Name
+	if name == "" {
+		if col, ok := it.Expr.(plan.Col); ok {
+			name = col.Name
+		} else {
+			name = it.Expr.String()
+		}
+	}
+	s.keys = append(s.keys, it)
+	s.keyNames = append(s.keyNames, name)
+	s.keyText[it.Expr.String()] = name
+}
+
+// aggregate registers an aggregate call and returns a reference to its
+// output column.
+func (c *exprCtx) aggregate(f *funcs.Func, e *ast.FuncCall) plan.Expr {
+	b := c.b
+	b.checkCall(f, e)
+	fn, ok := plan.ParseAggFunc(f.Name)
+	if !ok {
+		b.fail(e.Pos(), "aggregate function "+f.Name+" is not supported", "")
+		return null
+	}
+	inner := &exprCtx{b: b, clause: "the arguments of " + f.Name, agg: c.agg, inAgg: true}
+	a := plan.Agg{Func: fn, Args: inner.exprs(e.Args), Distinct: e.Distinct}
+	text := a.String()
+	if name, ok := c.agg.aggText[text]; ok {
+		return plan.Col{Name: name}
+	}
+	name := text
+	if c.agg.top == ast.Expr(e) && c.agg.alias != "" {
+		name = c.agg.alias
+		a.Name = name
+	}
+	c.agg.aggText[text] = name
+	c.agg.aggs = append(c.agg.aggs, a)
+	return plan.Col{Name: name}
+}
+
+// post binds an expression evaluated after aggregation.
+func (c *exprCtx) post(e ast.Expr) plan.Expr {
+	if f, ok := e.(*ast.FuncCall); ok {
+		if fn, ok := funcs.Lookup(f.Name); ok && fn.Class == funcs.Aggregate {
+			return c.call(f)
+		}
+	}
+	if !containsAgg(e) {
+		if _, isLit := e.(*ast.Literal); isLit {
+			return c.node(e)
+		}
+		probe := &binder{cfg: c.b.cfg, file: c.b.file, tables: c.b.tables, srcSeen: map[string]int{}}
+		pc := &exprCtx{b: probe, clause: c.clause}
+		bound := pc.node(e)
+		if len(probe.errs) == 0 {
+			if name, ok := c.agg.keyText[bound.String()]; ok {
+				return plan.Col{Name: name}
+			}
+		}
+		if col, ok := e.(*ast.ColumnRef); ok {
+			c.b.fail(col.Pos(), "column "+ast.String(col)+" must be in GROUP BY or inside an aggregate function",
+				"add it to GROUP BY, or wrap it in an aggregate such as max("+ast.String(col)+")")
+			return null
+		}
+	}
+	return c.node(e)
+}
+
+// containsAgg reports whether e calls an aggregate function.
+func containsAgg(e ast.Expr) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if f, ok := n.(*ast.FuncCall); ok {
+			if fn, ok := funcs.Lookup(f.Name); ok && fn.Class == funcs.Aggregate {
+				found = true
+			}
+		}
+		if _, ok := n.(*ast.Query); ok {
+			return false
+		}
+		return !found
+	})
+	return found
+}

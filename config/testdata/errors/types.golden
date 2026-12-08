@@ -1,0 +1,4 @@
+types.yaml:2:3: server must be a mapping (key: value), not a list
+types.yaml:3:10: history must be a mapping (key: value), not the value "5"
+types.yaml:4:12: pipelines must be a list (- name: ...), not a mapping
+types.yaml:5:7: name must be a single value, not a list

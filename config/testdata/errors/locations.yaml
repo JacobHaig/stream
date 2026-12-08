@@ -1,0 +1,4 @@
+storage: ftp://host/x
+checkpoints: s3:///nobucket
+pipelines:
+  - sql: x

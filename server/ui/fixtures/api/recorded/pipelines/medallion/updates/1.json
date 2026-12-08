@@ -1,0 +1,215 @@
+{
+ "pipeline": "medallion",
+ "id": "1",
+ "cause": "startup",
+ "reason": "the service started",
+ "trigger": "every 50ms",
+ "state": "waiting",
+ "queued": "2026-12-08T02:47:15.668061Z",
+ "started": "2026-12-08T02:47:15.668311Z",
+ "ended": "2026-12-08T02:47:15.672201Z",
+ "duration_ms": 3,
+ "rows": 0,
+ "rows_added": 0,
+ "rows_removed": 0,
+ "rows_read": 0,
+ "bytes_written": 0,
+ "retries": 0,
+ "expectations": {
+  "passed": 0,
+  "failed": 0
+ },
+ "recomputed": [],
+ "schema_changes": [],
+ "flows_done": 0,
+ "flows_total": 6,
+ "progress": 1,
+ "message": "waiting for column user_id from source page_views_raw_files (table page_views); waiting for column id from source users_cdc_files (table users); waiting for column user_id from source page_views_raw_files (table page_views_slim)",
+ "flows": [
+  {
+   "table": "page_views_raw",
+   "kind": "streaming_table",
+   "layer": "bronze",
+   "state": "skipped",
+   "start_ms": 0,
+   "duration_ms": 0,
+   "progress": 0,
+   "stages": [],
+   "rows": 0,
+   "rows_added": 0,
+   "rows_removed": 0,
+   "rows_read": 0,
+   "bytes": 0,
+   "expectations": [],
+   "schema_changes": [],
+   "operators": null,
+   "inputs": [
+    "source:page_views_raw_files"
+   ]
+  },
+  {
+   "table": "views_per_day",
+   "kind": "materialized_view",
+   "layer": "gold",
+   "state": "skipped",
+   "start_ms": 0,
+   "duration_ms": 0,
+   "progress": 0,
+   "stages": [],
+   "rows": 0,
+   "rows_added": 0,
+   "rows_removed": 0,
+   "rows_read": 0,
+   "bytes": 0,
+   "expectations": [],
+   "schema_changes": [],
+   "operators": null,
+   "inputs": [
+    "page_views"
+   ]
+  },
+  {
+   "table": "views_per_country",
+   "kind": "materialized_view",
+   "layer": "gold",
+   "state": "skipped",
+   "start_ms": 0,
+   "duration_ms": 0,
+   "progress": 0,
+   "stages": [],
+   "rows": 0,
+   "rows_added": 0,
+   "rows_removed": 0,
+   "rows_read": 0,
+   "bytes": 0,
+   "expectations": [],
+   "schema_changes": [],
+   "operators": null,
+   "inputs": [
+    "page_views",
+    "users"
+   ]
+  },
+  {
+   "table": "page_views",
+   "kind": "streaming_table",
+   "layer": "silver",
+   "state": "skipped",
+   "start_ms": 0,
+   "duration_ms": 0,
+   "progress": 0,
+   "stages": [],
+   "rows": 0,
+   "rows_added": 0,
+   "rows_removed": 0,
+   "rows_read": 0,
+   "bytes": 0,
+   "expectations": [
+    {
+     "name": "has_user",
+     "policy": "drop",
+     "rule": "user_id IS NOT NULL",
+     "passed": 0,
+     "failed": 0
+    }
+   ],
+   "schema_changes": [],
+   "operators": null,
+   "inputs": [
+    "page_views_raw"
+   ]
+  },
+  {
+   "table": "page_views_slim",
+   "kind": "streaming_table",
+   "layer": "silver",
+   "state": "skipped",
+   "start_ms": 0,
+   "duration_ms": 0,
+   "progress": 0,
+   "stages": [],
+   "rows": 0,
+   "rows_added": 0,
+   "rows_removed": 0,
+   "rows_read": 0,
+   "bytes": 0,
+   "expectations": [
+    {
+     "name": "has_user",
+     "policy": "drop",
+     "rule": "user_id IS NOT NULL",
+     "passed": 0,
+     "failed": 0
+    }
+   ],
+   "schema_changes": [],
+   "operators": null,
+   "inputs": [
+    "page_views_raw"
+   ]
+  },
+  {
+   "table": "users",
+   "kind": "auto_cdc",
+   "layer": "bronze",
+   "state": "skipped",
+   "start_ms": 0,
+   "duration_ms": 0,
+   "progress": 0,
+   "stages": [],
+   "rows": 0,
+   "rows_added": 0,
+   "rows_removed": 0,
+   "rows_read": 0,
+   "bytes": 0,
+   "expectations": [],
+   "schema_changes": [],
+   "operators": null,
+   "inputs": [
+    "source:users_cdc_files"
+   ]
+  }
+ ],
+ "spans": [
+  {
+   "id": 0,
+   "parent": -1,
+   "kind": "update",
+   "name": "update 1",
+   "start_ms": 0,
+   "duration_ms": 3,
+   "state": "waiting"
+  }
+ ],
+ "events": [
+  {
+   "seq": 7,
+   "time": "2026-12-08T02:47:15.668311Z",
+   "pipeline": "medallion",
+   "update_id": "1",
+   "type": "run_started",
+   "level": "info",
+   "cause": "startup",
+   "message": "update"
+  },
+  {
+   "seq": 9,
+   "time": "2026-12-08T02:47:15.672187Z",
+   "pipeline": "medallion",
+   "update_id": "1",
+   "type": "waiting",
+   "level": "info",
+   "message": "waiting for column user_id from source page_views_raw_files (table page_views); waiting for column id from source users_cdc_files (table users); waiting for column user_id from source page_views_raw_files (table page_views_slim)"
+  },
+  {
+   "seq": 11,
+   "time": "2026-12-08T02:47:15.672198Z",
+   "pipeline": "medallion",
+   "update_id": "1",
+   "type": "run_completed",
+   "level": "info",
+   "duration_ms": 3,
+   "message": "waiting for column user_id from source page_views_raw_files (table page_views); waiting for column id from source users_cdc_files (table users); waiting for column user_id from source page_views_raw_files (table page_views_slim)"
+  }
+ ]
+}

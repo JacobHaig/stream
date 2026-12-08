@@ -1,0 +1,99 @@
+// #/pipelines — every pipeline, the all-pipelines graph and headline numbers.
+
+import { h, fill, fmtNum, fmtDur, fmtAgo, fmtIn, triggerText, stateClass, sum, now, clear, esc, plural, OPEN } from '../util.js';
+import * as api from '../api.js';
+import { sparkline } from '../charts.js';
+import { renderDAG, drawPipelineNode } from '../dag.js';
+import { kpi, card, table, stateBadge, causeText, updateLink, whenCell } from '../components.js';
+import { liveReloader } from './live.js';
+
+export async function mount(ctx) {
+  ctx.setCrumbs([{ label: 'Pipelines' }]);
+  const el = h('div');
+  let lastSig = '';
+  let dagBox = h('div');
+
+  async function load() {
+    const data = await api.pipelines();
+    paint(data);
+  }
+
+  function paint({ pipelines: ps, links }) {
+    const running = ps.filter((p) => p.current_update || p.state === 'running');
+    const failed = ps.filter((p) => p.state === 'failed');
+    const hourAgo = now() - 3600e3;
+    const recent = ps.flatMap((p) => p.history).filter((u) => u.started >= hourAgo);
+    const rowsHour = sum(recent, (u) => u.rows ?? (u.rows_added + u.rows_removed));
+    const tables = sum(ps, (p) => (typeof p.tables === 'number' ? p.tables : (p.tables || []).length));
+    const backlog = sum(ps, (p) => p.backlog);
+    const expFailed = sum(ps, (p) => p.last_update?.exp_failed);
+    const okRate = (() => { const done = ps.flatMap((p) => p.history).filter((u) => u.state === 'completed' || u.state === 'failed'); return done.length ? done.filter((u) => u.state === 'completed').length / done.length : null; })();
+
+    const head = h('div', { class: 'page-head' },
+      h('div', null, h('h1', null, 'Pipelines'),
+        h('div', { class: 'sub' }, h('span', null, plural(ps.length, 'pipeline')), h('span', null, plural(tables, 'table')), h('span', null, plural(links.length, 'cross-pipeline edge')))),
+      h('div', { class: 'actions' }, h('a', { class: 'btn', href: '#/workloads' }, 'Workloads'), h('a', { class: 'btn', href: '#/metrics' }, 'Metrics')));
+
+    const kpis = h('div', { class: 'kpis' },
+      kpi('Running now', String(running.length), { accent: running.length ? 'running' : null, d: running.map((p) => p.name).join(', ') || 'nothing running' }),
+      kpi('Failed', String(failed.length), { accent: failed.length ? 'failed' : 'ok', d: failed.map((p) => p.name).join(', ') || 'all healthy' }),
+      kpi('Rows changed (1h)', fmtNum(rowsHour), { d: `${plural(recent.length, 'update')} in the last hour` }),
+      kpi('Update success', okRate == null ? '—' : (okRate * 100).toFixed(1) + '%', { d: 'over recent updates', accent: okRate != null && okRate < 0.9 ? 'failed' : null }),
+      kpi('Source backlog', fmtNum(backlog), { d: backlog ? 'files or versions waiting' : 'all caught up', accent: backlog > 5 ? 'failed' : null }),
+      kpi('Expectation failures', fmtNum(expFailed), { d: 'rows in the latest updates', accent: expFailed ? 'failed' : null }));
+
+    // all-pipelines graph: one node per pipeline, edges from cross-pipeline links
+    const sig = JSON.stringify(ps.map((p) => [p.name, p.state, p.last_update?.id, p.current_update?.id]));
+    if (sig !== lastSig) {
+      lastSig = sig;
+      const pairs = new Map();
+      for (const l of links) {
+        const k = l.from.pipeline + '→' + l.to.pipeline;
+        const e = pairs.get(k) || { from: l.from.pipeline, to: l.to.pipeline, rows: 0, tables: [] };
+        e.rows += l.rows || 0; e.tables.push(`${l.from.table} → ${l.to.table}`);
+        pairs.set(k, e);
+      }
+      for (const p of ps) for (const u of p.upstreams) if (![...pairs.values()].some((e) => e.from === u && e.to === p.name)) pairs.set(u + '→' + p.name, { from: u, to: p.name, tables: [] });
+      const nodes = ps.map((p) => {
+        const lu = p.current_update || p.last_update;
+        const nt = typeof p.tables === 'number' ? p.tables : (p.tables || []).length;
+        return {
+          id: p.name, name: p.name, status: p.state, href: '#/pipeline/' + encodeURIComponent(p.name),
+          sub: `${nt} table${nt === 1 ? '' : 's'} · ${triggerText(p.trigger)}`,
+          meta: p.current_update ? `update #${p.current_update.id} running · ${fmtDur(now() - p.current_update.started)}`
+            : lu ? `#${lu.id} ${lu.state} · ${fmtDur(lu.duration_ms)} · ${fmtAgo(lu.started)}` : 'no updates yet',
+        };
+      });
+      dagBox = renderDAG({ nodes, edges: [...pairs.values()].map((e) => ({ ...e, label: e.tables.join(', ') })) }, {
+        drawNode: drawPipelineNode, nodeW: 236, nodeH: 66, gapX: 170, legendKinds: false, maxHeight: 360,
+        edgeLabel: (e) => (e.tables.length ? `${plural(e.tables.length, 'table')}${e.rows ? ' · ' + plural(e.rows, 'row') : ''}` : 'depends'),
+        nodeTip: (n) => {
+          const p = ps.find((x) => x.name === n.id);
+          return `<div class="tt-title">${esc(n.name)}</div><div class="tt-kv"><span>State</span><b>${esc(p.state)}</b></div><div class="tt-kv"><span>Trigger</span><b>${esc(triggerText(p.trigger))}</b></div>`
+            + (p.upstreams.length ? `<div class="tt-kv"><span>Reads from</span><b>${esc(p.upstreams.join(', '))}</b></div>` : '')
+            + (p.error ? `<div class="tt-note" style="color:var(--failed)">${esc(p.error)}</div>` : '') + (p.waiting ? `<div class="tt-note">${esc(p.waiting)}</div>` : '');
+        },
+        ariaLabel: 'Graph of pipelines and the tables they share',
+      });
+    }
+
+    const cols = [
+      { label: 'Pipeline', render: (p) => h('div', null, h('div', { class: 'name' }, h('a', { href: '#/pipeline/' + encodeURIComponent(p.name) }, p.name)), h('div', { class: 'sub' }, p.origin === 'sql' ? p.path || 'SQL pipeline' : 'Go pipeline', p.upstreams.length ? ` · reads ${p.upstreams.join(', ')}` : '')) },
+      { label: 'State', render: (p) => h('div', null, stateBadge(p.state), p.error ? h('div', { class: 'sub', style: { color: 'var(--failed)', maxWidth: '220px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: p.error }, p.error) : p.waiting ? h('div', { class: 'sub', style: { maxWidth: '220px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: p.waiting }, p.waiting) : p.queued ? h('div', { class: 'sub', title: p.queued.reason }, 'queued ' + fmtAgo(p.queued.since)) : null) },
+      { label: 'Trigger', render: (p) => h('div', null, h('div', null, triggerText(p.trigger)), h('div', { class: 'sub' }, p.current_update ? 'running now' : p.next_check ? 'next check ' + fmtIn(p.next_check) : p.trigger?.kind === 'manual' ? 'runs on demand' : '—')) },
+      { label: 'Last update', render: (p) => { const u = p.current_update || p.last_update; return u ? h('div', null, h('div', { class: 'row' }, updateLink(p.name, u.id), stateBadge(u.state)), h('div', { class: 'sub' }, causeText(u.cause), ' · ', whenCell(u.started))) : h('span', { class: 'muted' }, 'never'); } },
+      { label: 'Duration', num: true, render: (p) => { const u = p.current_update || p.last_update; return u ? (u.duration_ms == null && u.started ? h('span', { class: 'live-dur' }, fmtDur(now() - u.started) + '…') : fmtDur(u.duration_ms)) : '—'; } },
+      { label: 'Rows per update', render: (p) => sparkline(p.history.map((u) => ({ v: u.rows ?? u.rows_added + u.rows_removed, color: `var(--${stateClass(u.state) === 'ok' ? 'accent' : stateClass(u.state)})`, tip: `#${u.id} · ${u.state} · ${fmtNum(u.rows ?? 0)} rows · ${fmtDur(u.duration_ms)}` })), { kind: 'bar', width: 140, height: 26, slots: 20 }) },
+      { label: 'Backlog', num: true, render: (p) => (p.backlog ? h('b', { style: { color: p.backlog > 5 ? 'var(--waiting)' : null } }, fmtNum(p.backlog)) : h('span', { class: 'muted' }, '0')) },
+      { label: 'Tables', num: true, render: (p) => (typeof p.tables === 'number' ? p.tables : (p.tables || []).length) },
+    ];
+    fill(el, head, kpis,
+      card('Pipeline graph', dagBox, { hint: 'Pipelines and the tables they read from each other. Click a pipeline to open it.' }),
+      h('div', { style: { height: '16px' } }),
+      card('All pipelines', table(cols, ps, { onRow: (p) => { location.hash = '#/pipeline/' + encodeURIComponent(p.name); }, empty: 'No pipelines are registered.' }), { flush: true }));
+  }
+
+  await load();
+  const live = liveReloader(load, { tick: 5000 });
+  return { el, onLive: live.onLive, destroy: live.destroy };
+}

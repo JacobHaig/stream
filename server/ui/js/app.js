@@ -1,0 +1,292 @@
+// App shell: hash router, sidebar, top bar, theme, live status.
+// Pages are modules exporting mount(ctx) → {el, onLive?(ev), destroy?()}.
+
+import { h, s, clear, debounce, stateClass } from './util.js';
+import * as api from './api.js';
+import { hideTip } from './charts.js';
+import { pageError } from './components.js';
+import * as pipelinesPage from './pages/pipelines.js';
+import * as pipelinePage from './pages/pipeline.js';
+import * as updatePage from './pages/update.js';
+import * as tablePage from './pages/table.js';
+import * as workloadsPage from './pages/workloads.js';
+import * as metricsPage from './pages/metrics.js';
+import * as eventsPage from './pages/events.js';
+
+const content = document.getElementById('content');
+const crumbsEl = document.getElementById('crumbs');
+
+const NAV = [
+  ['pipelines', 'Pipelines', 'M2 4h12M2 8h12M2 12h7'],
+  ['workloads', 'Workloads', 'M2 13V8m4 5V4m4 9V6m4 7V2'],
+  ['metrics', 'Metrics', 'M2 12l3-4 3 2 3-5 3 3'],
+  ['events', 'Event log', 'M3 3h10v10H3zM5.5 6h5M5.5 8.5h5M5.5 11h3'],
+];
+
+const ROUTES = [
+  [/^\/?$/, () => ({ page: pipelinesPage, nav: 'pipelines' })],
+  [/^\/pipelines$/, () => ({ page: pipelinesPage, nav: 'pipelines' })],
+  [/^\/pipeline\/([^/]+)$/, (m) => ({ page: pipelinePage, nav: 'pipelines', args: { pipeline: m[1] } })],
+  [/^\/update\/([^/]+)\/([^/]+)$/, (m) => ({ page: updatePage, nav: 'pipelines', args: { pipeline: m[1], id: m[2] } })],
+  [/^\/update\/([^/]+)$/, (m) => ({ page: updatePage, nav: 'pipelines', args: { id: m[1] } })],
+  [/^\/table\/([^/]+)\/([^/]+)$/, (m) => ({ page: tablePage, nav: 'pipelines', args: { pipeline: m[1], table: m[2] } })],
+  [/^\/table\/([^/]+)$/, (m) => ({ page: tablePage, nav: 'pipelines', args: { table: m[1] } })],
+  [/^\/workloads$/, () => ({ page: workloadsPage, nav: 'workloads' })],
+  [/^\/metrics$/, () => ({ page: metricsPage, nav: 'metrics' })],
+  [/^\/events$/, () => ({ page: eventsPage, nav: 'events' })],
+];
+
+let current = null; // {page, inst, route}
+
+function parse() {
+  const raw = location.hash.replace(/^#/, '') || '/pipelines';
+  const [path, qs] = raw.split('?');
+  for (const [re, f] of ROUTES) {
+    const m = path.match(re);
+    if (m) {
+      const r = f(m.map((x, i) => (i ? decodeURIComponent(x) : x)));
+      r.query = new URLSearchParams(qs || '');
+      r.path = path;
+      return r;
+    }
+  }
+  return null;
+}
+
+// ctx given to pages
+const ctx = {
+  setCrumbs(list) {
+    clear(crumbsEl);
+    list.forEach((c, i) => {
+      if (i) crumbsEl.append(h('span', { class: 'sep' }, '/'));
+      crumbsEl.append(c.href && i < list.length - 1 ? h('a', { href: c.href }, c.label) : h('b', null, c.label));
+    });
+    document.title = [...list].reverse().map((c) => c.label).join(' · ') + ' · stream';
+  },
+  // setQuery updates the query part of the hash without re-mounting the page
+  setQuery(q) {
+    const path = location.hash.replace(/^#/, '').split('?')[0] || '/pipelines';
+    const str = q.toString();
+    history.replaceState(null, '', '#' + path + (str ? '?' + str : ''));
+  },
+};
+
+async function route() {
+  if (locked) return; // the token form is up: no page renders behind it
+  hideTip();
+  const r = parse();
+  if (current && current.inst && current.inst.destroy) current.inst.destroy();
+  current = null;
+  for (const a of document.querySelectorAll('#nav-main a')) a.classList.toggle('active', !!r && a.dataset.id === r.nav);
+  highlightPipelineNav(r && r.args && r.args.pipeline);
+  clear(content);
+  if (!r) {
+    ctx.setCrumbs([{ label: 'Not found' }]);
+    content.append(h('div', { class: 'empty-state' }, h('h3', null, 'Page not found'), h('p', null, h('a', { href: '#/pipelines' }, 'Go to pipelines'))));
+    return;
+  }
+  const holder = h('div');
+  content.append(holder);
+  holder.append(h('div', { class: 'loading' }, 'Loading…'));
+  const token = {};
+  current = { route: r, token };
+  try {
+    const inst = await r.page.mount({ ...ctx, args: r.args || {}, query: r.query });
+    if (current.token !== token) { inst && inst.destroy && inst.destroy(); return; }
+    current.inst = inst;
+    clear(holder);
+    holder.append(inst.el);
+  } catch (e) {
+    console.error(e);
+    if (current.token !== token) return;
+    clear(holder);
+    holder.append(pageError(e));
+  }
+  content.focus({ preventScroll: true });
+}
+
+// ---- sidebar ---------------------------------------------------------------------
+
+function buildNav() {
+  const nav = document.getElementById('nav-main');
+  for (const [id, labelText, d] of NAV) {
+    nav.append(h('a', { href: '#/' + id, 'data-id': id },
+      s('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' }, s('path', { d })), labelText,
+      h('span', { class: 'count', id: 'nav-count-' + id, hidden: true })));
+  }
+}
+
+let pipelineNames = [];
+// setSidebarState recolours one pipeline's dot from a live pipeline event,
+// without waiting for the next list fetch.
+function setSidebarState(p) {
+  const a = document.querySelector(`#nav-pipelines a[data-p="${CSS.escape(p.name)}"]`);
+  if (!a) return;
+  a.title = `${p.name}: ${p.state}`;
+  const d = a.querySelector('.dot');
+  if (d) d.className = 'dot st-' + stateClass(p.state);
+}
+
+async function refreshSidebar() {
+  try {
+    const { pipelines } = await api.pipelines();
+    pipelineNames = pipelines.map((p) => p.name);
+    const nav = clear(document.getElementById('nav-pipelines'));
+    for (const p of pipelines) {
+      nav.append(h('a', { class: 'pl', href: '#/pipeline/' + encodeURIComponent(p.name), 'data-p': p.name, title: `${p.name}: ${p.state}` },
+        h('span', { class: 'dot st-' + stateClass(p.state) }), p.name));
+    }
+    highlightPipelineNav(current && current.route && current.route.args && current.route.args.pipeline);
+    const running = pipelines.filter((p) => p.current_update || p.state === 'running').length;
+    const wl = document.getElementById('nav-count-workloads');
+    wl.hidden = !running; wl.textContent = running;
+    const failed = pipelines.filter((p) => p.state === 'failed').length;
+    const pc = document.getElementById('nav-count-pipelines');
+    pc.hidden = false; pc.textContent = pipelines.length;
+    pc.style.color = failed ? 'var(--failed)' : '';
+    pc.title = failed ? `${failed} failed` : '';
+  } catch { /* the page shows the error */ }
+}
+
+function highlightPipelineNav(name) {
+  for (const a of document.querySelectorAll('#nav-pipelines a')) a.classList.toggle('active', a.dataset.p === name);
+}
+
+// ---- theme ------------------------------------------------------------------------
+
+const SUN = 'M8 3V1.5M8 14.5V13M3 8H1.5M14.5 8H13M4.5 4.5l-1-1M12.5 12.5l-1-1M4.5 11.5l-1 1M12.5 3.5l-1 1M8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z';
+const MOON = 'M13 9.5A5.5 5.5 0 0 1 6.5 3a5.5 5.5 0 1 0 6.5 6.5z';
+function themeButton() {
+  const btn = document.getElementById('theme-btn');
+  const paint = () => {
+    const t = document.documentElement.dataset.theme;
+    clear(btn).append(s('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' }, s('path', { d: t === 'dark' ? SUN : MOON })));
+    btn.title = t === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';
+  };
+  btn.addEventListener('click', () => {
+    const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = t;
+    try { localStorage.setItem('stream.theme', t); } catch { /* ignore */ }
+    paint();
+  });
+  paint();
+}
+
+// ---- live --------------------------------------------------------------------------
+
+function liveStatus() {
+  const el = document.getElementById('live');
+  api.onStatus((st) => {
+    el.className = 'live live-' + st;
+    el.lastElementChild.textContent = st === 'live' ? 'Live' : st === 'down' ? 'Reconnecting' : st === 'off' ? 'Not connected' : 'Connecting';
+    el.title = st === 'live' ? 'Receiving live updates' : st === 'off' ? 'Live updates start after the server accepts a token' : 'Live updates are not connected; data may be stale';
+  });
+  const refresh = debounce(refreshSidebar, 800);
+  // a second, later refresh catches a state change that lands after the last event
+  const settle = debounce(refreshSidebar, 3000);
+  api.onLive((ev) => {
+    if (ev.type === 'pipeline' && ev.data && ev.data.name) setSidebarState(api.normPipelineSummary(ev.data));
+    if (ev.type !== 'metrics') { refresh(); settle(); }
+    if (current && current.inst && current.inst.onLive) current.inst.onLive(ev);
+  });
+}
+
+// ---- start ----------------------------------------------------------------------------
+
+// balanceKpis lays each KPI row out in balanced rows: as many columns as fit
+// (cards at least KPI_MIN wide), then spread evenly, so 6 cards become 3+3 and
+// never 5+1.
+const KPI_MIN = 150, KPI_GAP = 12;
+function balanceKpis(row) {
+  const n = row.children.length;
+  if (!n) return;
+  const fit = Math.max(1, Math.floor((row.clientWidth + KPI_GAP) / (KPI_MIN + KPI_GAP)));
+  const cols = n <= fit ? n : Math.ceil(n / Math.ceil(n / fit));
+  row.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+}
+const kpiObserver = new ResizeObserver((entries) => { for (const e of entries) balanceKpis(e.target); });
+new MutationObserver(() => {
+  for (const row of document.querySelectorAll('#content .kpis:not([data-balanced])')) { row.dataset.balanced = '1'; kpiObserver.observe(row); balanceKpis(row); }
+}).observe(document.getElementById('content'), { childList: true, subtree: true });
+
+buildNav();
+themeButton();
+liveStatus();
+if (api.FIXTURES) {
+  document.getElementById('fixture-flag').hidden = false;
+  document.getElementById('brand-sub').textContent = 'fixture mode';
+}
+document.getElementById('sidebar-foot').textContent = api.FIXTURES ? 'Recorded example data' : location.host;
+window.addEventListener('hashchange', route);
+// ---- token gate ------------------------------------------------------------
+// A server with a token answers 401 on /api/*. Until /api/info accepts the
+// token, the app shows only the token form; the token is kept in
+// sessionStorage. A 401 later on (the token was rotated) brings the form back.
+
+let locked = false, booted = false;
+
+function applyInfo(inf) {
+  if (api.FIXTURES) return;
+  if (inf.name) document.getElementById('brand-sub').textContent = inf.name;
+  if (inf.version) document.getElementById('sidebar-foot').textContent = `${inf.address || location.host} · ${inf.version}${inf.read_only ? ' · read-only' : ''}`;
+}
+
+async function boot() {
+  const had = !!api.token();
+  try {
+    applyInfo(await api.info());
+  } catch (e) {
+    if (e.status === 401) { showTokenForm(had ? 'wrong' : ''); return; }
+  }
+  locked = false; booted = true;
+  refreshSidebar();
+  route();
+  api.startLive();
+}
+
+function showTokenForm(why) {
+  locked = true;
+  api.stopLive();
+  if (current && current.inst && current.inst.destroy) current.inst.destroy();
+  current = null;
+  hideTip();
+  clear(document.getElementById('nav-pipelines'));
+  ctx.setCrumbs([{ label: 'Connect' }]);
+  const inp = h('input', { class: 'search', type: 'password', id: 'token-input', autocomplete: 'current-password', placeholder: 'Token', 'aria-label': 'Server token', required: true });
+  const msg = h('p', { class: 'token-msg', role: 'alert' }, why === 'wrong' ? 'Wrong token. Check it and try again.' : why === 'rotated' ? 'The server no longer accepts the saved token. Enter the current one.' : '');
+  const btn = h('button', { class: 'btn primary', type: 'submit' }, 'Connect');
+  const form = h('form', { class: 'token-form', onsubmit: async (e) => {
+    e.preventDefault();
+    const v = inp.value.trim();
+    if (!v) return;
+    btn.disabled = true; msg.textContent = '';
+    api.setToken(v);
+    try {
+      applyInfo(await api.info());
+    } catch (err) {
+      btn.disabled = false;
+      msg.textContent = err.status === 401 ? 'Wrong token. Check it and try again.' : 'Cannot reach the server: ' + err.message;
+      inp.select();
+      return;
+    }
+    api.invalidate('/api/');
+    locked = false; booted = true;
+    refreshSidebar();
+    route();
+    api.startLive();
+  } },
+    h('h1', null, 'Connect to this server'),
+    h('p', { class: 'muted' }, 'This server needs its access token (the STREAM_TOKEN it was started with).'),
+    h('div', { class: 'row' }, inp, btn), msg);
+  const content = document.getElementById('content');
+  clear(content).append(h('div', { class: 'token-gate' }, form));
+  inp.focus();
+}
+
+// only a 401 after a good start means the token changed
+api.onUnauthorized(() => { if (booted && !locked) showTokenForm('rotated'); });
+boot();
+// relative times ("12s ago") drift; refresh the sidebar now and then even when idle
+setInterval(() => { if (!locked) refreshSidebar(); }, 30000);
+
+export { pipelineNames };

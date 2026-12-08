@@ -1,0 +1,246 @@
+package dataflow
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+
+	"github.com/uhstray-io/stream/zset"
+)
+
+// DistinctNode keeps one row per key: the first row (in arrival order) that
+// is present for that key. When that row is removed while other rows with
+// the same key remain, the node switches to another one with -old +new. When
+// no row is left for a key, the node retracts its row.
+type DistinctNode[T, K comparable] struct {
+	nodeBase
+	key   func(T) K
+	state map[K]*distinctGroup[T]
+	dirty map[K]struct{} // keys changed since the last snapshot
+}
+
+type distinctGroup[T comparable] struct {
+	rows   bag[T]
+	rep    T
+	hasRep bool
+}
+
+// NewDistinct returns a distinct-by-key node over input.
+func NewDistinct[T, K comparable](input NodeID, key func(T) K) *DistinctNode[T, K] {
+	return &DistinctNode[T, K]{nodeBase: newBase("distinct", input), key: key, state: map[K]*distinctGroup[T]{}}
+}
+
+// Stateful implements Node.
+func (n *DistinctNode[T, K]) Stateful() bool { return true }
+
+// StateSize implements StateSizer: the number of keys.
+func (n *DistinctNode[T, K]) StateSize() int { return len(n.state) }
+
+// Step implements Node.
+func (n *DistinctNode[T, K]) Step(_ context.Context, inputs []any) (any, error) {
+	in, err := batchOf[T](inputs[0])
+	if err != nil {
+		return nil, err
+	}
+	var touched keyOrder[K]
+	for _, c := range in {
+		k := n.key(c.Row)
+		g := n.state[k]
+		if g == nil {
+			g = &distinctGroup[T]{}
+			n.state[k] = g
+		}
+		touched.add(k)
+		g.rows.add(c.Row, c.Weight)
+	}
+	if n.dirty == nil {
+		n.dirty = map[K]struct{}{}
+	}
+	for _, k := range touched.keys {
+		n.dirty[k] = struct{}{}
+	}
+	var out zset.Batch[T]
+	for _, k := range touched.keys {
+		g := n.state[k]
+		if g.rows.total <= 0 {
+			if g.hasRep {
+				out = append(out, zset.Change[T]{Row: g.rep, Weight: -1})
+			}
+			delete(n.state, k)
+			continue
+		}
+		if g.hasRep && g.rows.weight(g.rep) > 0 {
+			continue
+		}
+		rep, ok := firstPositive(g.rows.rows)
+		if !ok {
+			continue
+		}
+		if g.hasRep {
+			if g.rep == rep {
+				continue
+			}
+			out = append(out, zset.Change[T]{Row: g.rep, Weight: -1})
+		}
+		out = append(out, zset.Change[T]{Row: rep, Weight: 1})
+		g.rep, g.hasRep = rep, true
+	}
+	return out, nil
+}
+
+func firstPositive[T any](rows []zset.Change[T]) (T, bool) {
+	for _, c := range rows {
+		if c.Weight > 0 {
+			return c.Row, true
+		}
+	}
+	var zero T
+	return zero, false
+}
+
+type distinctEntry[T, K comparable] struct {
+	Key    K
+	Rows   []zset.Change[T]
+	Rep    T
+	HasRep bool
+}
+
+// Snapshot implements Node.
+func (n *DistinctNode[T, K]) Snapshot(w io.Writer) error {
+	keys := make([]K, 0, len(n.state))
+	for k := range n.state {
+		keys = append(keys, k)
+	}
+	return n.write(w, keys, nil, false)
+}
+
+// write writes the groups of keys, then (delta) the keys in del, of groups
+// that went away.
+func (n *DistinctNode[T, K]) write(w io.Writer, keys, del []K, delta bool) error {
+	tc, ok1 := codecOf[T]()
+	kc, ok2 := codecOf[K]()
+	if !ok1 || !ok2 {
+		d := distinctDelta[T, K]{Del: del}
+		for _, k := range keys {
+			g := n.state[k]
+			d.Set = append(d.Set, distinctEntry[T, K]{Key: k, Rows: g.rows.rows, Rep: g.rep, HasRep: g.hasRep})
+		}
+		if !delta {
+			return encodeState(w, d.Set) // the full form, as before
+		}
+		return encodeState(w, d)
+	}
+	sw := newStateWriter(w)
+	sw.count(len(keys))
+	for i := range keys {
+		g := n.state[keys[i]]
+		kc.put(sw, &keys[i])
+		putChanges(sw, g.rows.rows, tc)
+		sw.bool(g.hasRep)
+		if g.hasRep {
+			tc.put(sw, &g.rep)
+		}
+	}
+	sw.count(len(del))
+	for i := range del {
+		kc.put(sw, &del[i])
+	}
+	return sw.close()
+}
+
+// read reads what write wrote; full is false for a delta.
+func (n *DistinctNode[T, K]) read(r io.Reader, full bool) (distinctDelta[T, K], error) {
+	var d distinctDelta[T, K]
+	b, err := readState(r)
+	if err != nil {
+		return d, err
+	}
+	if !isBinaryState(b) {
+		if full {
+			err = decodeState(bytes.NewReader(b), &d.Set)
+		} else {
+			err = decodeState(bytes.NewReader(b), &d)
+		}
+		return d, err
+	}
+	tc, ok1 := codecOf[T]()
+	kc, ok2 := codecOf[K]()
+	if !ok1 || !ok2 {
+		return d, fmt.Errorf("%w: binary state for a distinct of %T", errState, *new(T))
+	}
+	sr, err := newStateReader(b)
+	if err != nil {
+		return d, err
+	}
+	m := sr.count()
+	for range m {
+		e := distinctEntry[T, K]{Key: kc.get(sr), Rows: getChanges(sr, tc)}
+		if e.HasRep = sr.bool(); e.HasRep {
+			e.Rep = tc.get(sr)
+		}
+		if sr.err != nil {
+			break
+		}
+		d.Set = append(d.Set, e)
+	}
+	for range sr.count() {
+		d.Del = append(d.Del, kc.get(sr))
+	}
+	return d, sr.done()
+}
+
+// distinctDelta is a set of groups (all of them in a full snapshot) and
+// the keys of the groups that went away.
+type distinctDelta[T, K comparable] struct {
+	Set []distinctEntry[T, K]
+	Del []K
+}
+
+func (n *DistinctNode[T, K]) apply(d distinctDelta[T, K]) {
+	for _, k := range d.Del {
+		delete(n.state, k)
+	}
+	for _, e := range d.Set {
+		g := &distinctGroup[T]{rep: e.Rep, hasRep: e.HasRep}
+		for _, c := range e.Rows {
+			g.rows.add(c.Row, c.Weight)
+		}
+		n.state[e.Key] = g
+	}
+}
+
+// Restore implements Node.
+func (n *DistinctNode[T, K]) Restore(r io.Reader) error {
+	d, err := n.read(r, true)
+	if err != nil {
+		return err
+	}
+	n.state = make(map[K]*distinctGroup[T], len(d.Set))
+	n.dirty = nil
+	n.apply(d)
+	return nil
+}
+
+func (n *DistinctNode[T, K]) snapshotDelta(w io.Writer) error {
+	var keys, del []K
+	for k := range n.dirty {
+		if n.state[k] != nil {
+			keys = append(keys, k)
+		} else {
+			del = append(del, k)
+		}
+	}
+	return n.write(w, keys, del, true)
+}
+
+func (n *DistinctNode[T, K]) restoreDelta(r io.Reader) error {
+	d, err := n.read(r, false)
+	if err != nil {
+		return err
+	}
+	n.apply(d)
+	return nil
+}
+
+func (n *DistinctNode[T, K]) clearDelta() { n.dirty = nil }

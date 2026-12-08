@@ -1,0 +1,34 @@
+# Binaries
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+/bin/
+
+# Test and coverage output
+*.test
+*.out
+coverage.html
+*.prof
+
+# Go workspace files (local only)
+go.work
+go.work.sum
+
+# Local scratch data from examples and tests
+/_scratch/
+
+# Agent worktrees and local agent state
+/.claude/worktrees/
+/.claude/settings.local.json
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Local env and secrets
+.env
+.env.*

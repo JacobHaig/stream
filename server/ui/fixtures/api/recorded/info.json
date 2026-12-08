@@ -1,0 +1,13 @@
+{
+ "name": "shop",
+ "version": "(devel)",
+ "now": "2026-12-08T02:47:26.268628Z",
+ "started_at": "2026-12-08T02:47:18.202663Z",
+ "address": "127.0.0.1:8081",
+ "read_only": false,
+ "auth": false,
+ "checkpoints": "/srv/shop/_lake/_checkpoints",
+ "go_version": "go1.27.4",
+ "pipelines": 2,
+ "ready": true
+}

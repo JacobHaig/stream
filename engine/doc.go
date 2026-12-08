@@ -1,0 +1,281 @@
+// Package engine runs many pipelines at the same time, with exactly-once
+// output.
+//
+// # Use
+//
+//	e := engine.New(engine.Checkpoints("s3://lake/_checkpoints"))
+//	e.Add(sales, engine.Triggered())
+//	e.Add(report, engine.Triggered(), engine.DependsOn("sales"))
+//	e.Add(inventory, engine.Continuous(10*time.Second))
+//	err := e.Run(ctx)
+//
+// Every table of every pipeline must have a storage location: the
+// pipeline's stream.Storage(url) or the table's stream.Location(url). The
+// engine writes each table's changes to that location in the table format
+// of package table.
+//
+// # Epochs and exactly-once
+//
+// One pipeline run is a loop of epochs (micro-batches). Epoch E is:
+//
+//  1. Plan. For each source, to = Latest(from), where from is the end of
+//     epoch E-1. If no source has new data, the epoch is skipped. Otherwise
+//     the plan {from, to per source} is written to offsets/E.json with
+//     PutIfAbsent. From now on, epoch E means exactly these offsets.
+//  2. Execute. Read (from, to] from each source and run the graph.
+//  3. Commit outputs. Each table's delta is committed to its table
+//     location, then to its extra sinks (stream.ExportTo). Table and sink
+//     commits are idempotent by epoch.
+//  4. Checkpoint. The operator state is written (see below), then the
+//     commit record commits/E.json. The commit record is the single marker
+//     that epoch E is done.
+//
+// Recovery: the engine finds the latest commit record E, restores the
+// operator state of E, and continues from the end offsets of E. If
+// offsets/E+1.json exists without commits/E+1.json, epoch E+1 was planned but
+// not finished: the engine runs it again with exactly those offsets. Sources
+// are deterministic and commits are idempotent, so the replay gives the same
+// output, and output that was already committed is not written twice.
+//
+// When an epoch fails, the engine restores the operator state of the last
+// committed epoch (the graph is half-applied after a failed run) and tries
+// the same epoch again with backoff. Expectation failures (stream.Fail),
+// append-only violations and snapshot mismatches are deterministic, so they
+// are not retried: the pipeline is marked failed at once.
+//
+// # Checkpoint layout
+//
+// Under the Checkpoints URL, each pipeline has its own directory:
+//
+//	<checkpoints>/<pipeline>/offsets/<epoch>.json  the plan of each epoch
+//	<checkpoints>/<pipeline>/state/<epoch>.json    operator state after it: a manifest
+//	<checkpoints>/<pipeline>/state/nodes/<epoch>-<node>.bin  state of one node
+//	<checkpoints>/<pipeline>/commits/<epoch>.json  the "done" marker
+//	<checkpoints>/<pipeline>/events/<run>-<seq>.jsonl  the event log
+//	<checkpoints>/<pipeline>/epoch_base.json       see Full refresh
+//	<checkpoints>/<pipeline>/refresh_in_progress.json  see Full refresh
+//
+// Epoch numbers in file names have 20 digits with leading zeros, so that a
+// sorted listing is in epoch order. The engine keeps the files of the last
+// KeepCheckpoints epochs and deletes older ones. Event files are not
+// deleted.
+//
+// Operator state is saved per node, and only for the nodes an epoch
+// changed: a node whose inputs were empty keeps its files. A changed node
+// is written as a delta (what changed since it was last written: the rows a
+// join integrated, the groups an aggregate touched) until its deltas add up
+// to its full snapshot, or 32 of them; then in full again. The manifest
+// state/E.json lists, per stateful node, its full snapshot and deltas, so a
+// snapshot costs about the size of the epoch, not of the state. Node files
+// are written before the manifest and the manifest before the commit
+// record; a crash in between replays the epoch from the previous manifest,
+// and files that no kept manifest points to are deleted with old
+// checkpoints. State over dynamic rows uses a length-prefixed binary
+// encoding; typed state uses encoding/gob. Checkpoints written as one gob
+// file per epoch (state/E.gob) are still read, and converted to a
+// manifest at the next start. StateSize reports the size of a pipeline's
+// state.
+//
+// # Pipeline DAG
+//
+// Pipelines depend on each other through stored tables: pipeline B reads
+// pipeline A's table with table.Source. The engine sees this and adds the
+// dependency A -> B by itself. DependsOn adds dependencies by name. A cycle
+// is an error, reported by Run before anything starts.
+//
+// Independent pipelines run at the same time, at most
+// MaxConcurrentPipelines at once. Dependencies change only when a pipeline
+// starts:
+//
+//   - A Triggered pipeline waits until each of its upstreams has caught up
+//     once: a Triggered upstream has finished its run, a Continuous upstream
+//     has finished its first pass over the data that was available. If an
+//     upstream fails, the downstream pipeline fails with ErrUpstreamFailed
+//     and does not run.
+//   - A Continuous pipeline does not wait. It reads its upstream tables'
+//     change feeds and picks up new versions on each pass, so it is correct
+//     in any order; it is only not up to date until its upstreams have
+//     written.
+//
+// # Updates on demand
+//
+// A server or a scheduler keeps one engine and runs updates with
+// RunPipeline instead of Run: each call processes the data available for
+// one pipeline and returns an UpdateResult. The engine keeps every
+// pipeline's compiled graph, table writers and operator state in memory
+// between updates; only the first update (and the first after a failure,
+// a stop or a full refresh) compiles the pipeline and loads its state from
+// the checkpoints. Updates of different pipelines run at the same time;
+// updates of one pipeline run one after the other; an update waits for the
+// running update of each upstream pipeline. RunOptions.FullRefresh
+// refreshes the pipeline in its update and its downstream pipelines at
+// their next updates; until the upstream's refresh has run, they fail with
+// ErrUpstreamRefreshPending. Stop ends the updates and waits for the epochs
+// being committed. ReadCheckpoint reads a pipeline's checkpoints without
+// running it.
+//
+// A cancel (of Run's or RunPipeline's context) stops a pipeline between
+// steps: reading and computing stop at once, and the epoch is replayed
+// later; the commit of an epoch (tables, sinks, state, commit record),
+// once started, finishes first, unless it takes more than 30 seconds
+// more.
+//
+// # Event log and status
+//
+// The engine writes structured events (run started, epoch planned, started,
+// committed, failed, retried and skipped, rows per node, expectation counts,
+// durations) to its slog.Logger and to JSON Lines files under
+// <checkpoints>/<pipeline>/events/. ReadEvents reads them back.
+// Engine.Status returns the state of every pipeline, with running totals
+// per table (rows written, expectation pass and fail counts).
+//
+// A panic in user code never stops the process. A panic in a source, a sink
+// or a row type's JSON encoding fails its pipeline at once, with the stack in
+// the error and the event log. A panic in an operator is turned into an error
+// by the graph and retried like other epoch errors. Other pipelines keep
+// running either way.
+//
+// # Full refresh
+//
+// A full refresh is complete: afterwards every output of the pipeline is as
+// it was right after the first run over the same data. FullRefresh asks for
+// one on the next Run. It works in this order:
+//
+//  1. Plan. The refreshed set is the pipelines that asked for it, plus every
+//     pipeline of this engine that depends on one of them, directly or not,
+//     through DependsOn or by reading its tables (the cascade). Their state
+//     and offsets describe the old tables, so they must start over too.
+//  2. Validate. Every extra sink (stream.ExportTo) of every refreshed
+//     pipeline must implement stream.ResettableSink. If one does not, Run
+//     fails with an error that names the pipeline, the table and the sink,
+//     and nothing is changed.
+//  3. Mark. Each refreshed pipeline gets refresh_in_progress.json, which
+//     holds its epoch base: the largest epoch number it used so far. All
+//     markers are written before anything is deleted.
+//  4. Refresh, upstream pipelines first. For each pipeline: write the epoch
+//     base to epoch_base.json, reset the extra sinks, drop the tables,
+//     delete the checkpoints (not the event log or the epoch base), then
+//     delete the marker. A full_refresh event records the cause: "requested"
+//     or "upstream <pipeline>". A pipeline does not start its refresh until
+//     its refreshed upstreams have finished theirs.
+//  5. Run from the beginning of every source.
+//
+// Each step can be repeated. A pipeline that finds its marker at start
+// finishes the refresh before it processes anything, even without
+// FullRefresh, so a crash during a refresh is completed by the next Run.
+//
+// Epoch numbers are never reused: the epochs after a refresh count on from
+// the epoch base. Sinks and tables are idempotent by epoch number, so a
+// reused number would be skipped.
+//
+// Limits:
+//
+//   - A refresh can only rebuild what the sources still hold. Files that
+//     were deleted, and change-feed or log entries past their retention, are
+//     lost, as in Databricks.
+//   - The cascade covers only pipelines in this engine. A pipeline in
+//     another engine or process that reads a refreshed table fails with the
+//     table package's "table was dropped or recreated; run a full refresh of
+//     the reading pipeline" error, until it is refreshed too.
+//
+// # Schema and definition changes
+//
+// A dynamic pipeline (one with Plan, see Pipeline) is compiled each time it
+// starts. Every commit record keeps, per dynamic table, the fingerprint of
+// its definition, the definition text and its schema. At start the engine
+// compares them with the compiled pipeline and decides, per table, with a
+// table_decision event that gives the reason (also in Status.Tables):
+//
+//   - new: the pipeline has not committed yet.
+//   - unchanged: same definition and schema.
+//   - schema_grew: columns were appended (a source gained a field that a
+//     star selects). Stored rows stay valid, read with null in the new
+//     columns; nothing is rewritten. When the field arrives only while the
+//     epoch reads its files, the table is decided unchanged at start and
+//     changes to schema_grew ("column seq added upstream") when the epoch
+//     commits, with a table_decision event of that epoch.
+//   - recompute: the definition changed, an input was recomputed, a new
+//     table was added, or a column was widened (Int to Float). The table is
+//     recomputed by difference, below. "an input changed (...)" names only
+//     the inputs that changed.
+//   - new_data_only: the definition changed and the table has the property
+//     refresh_policy = 'new_data_only'. Stored rows are kept; the new
+//     definition applies to data that arrives from now on.
+//   - full_refresh: a full refresh dropped the table and rebuilds it from
+//     the beginning of its sources ("full refresh requested", or "full
+//     refresh of upstream <pipeline>" for the cascade). Typed tables get
+//     this decision too.
+//   - breaking: a column was dropped, renamed or narrowed. The pipeline
+//     fails with "full refresh needed: <reason>" and writes nothing, until
+//     it runs with FullRefresh.
+//
+// Recompute by difference. The recomputed tables are those decided
+// recompute and every table downstream of one. They run in a fresh graph
+// from the beginning of their sources up to the end offsets of the epoch;
+// a kept table they read (unchanged definition, inputs not recomputed)
+// gives its stored contents instead of being recomputed, so its sources
+// are not read again. Kept tables keep their state and take in the epoch's
+// new data as in a normal epoch. Each recomputed table commits only the
+// difference with its stored contents, so tables downstream change only
+// where the recomputed rows did. The epoch is a
+// normal idempotent epoch with cause "recompute" in its commit record and
+// events; the fresh graph's state becomes the pipeline's state. The offset
+// log marks the epoch as a recompute, so a crash during it replays the same
+// recompute. If the decisions change before any table committed it (for
+// example refresh_policy was set because the recompute failed), it is
+// planned again under a new epoch number. A source that can no longer
+// replay its history (deleted files) fails the recompute with an error that
+// suggests new_data_only or a full refresh.
+//
+// A recompute of a table with a lookup join joins every left row with the
+// right side as it is now, as a full refresh would: rows output earlier,
+// when the right side was older, may change. The decision's reason says
+// so ("lookup join rows use the current right side; earlier output may
+// change"). Set refresh_policy = 'new_data_only' on the table to keep the
+// old rows as they are.
+//
+// Each compile binds every source against its schema at the committed
+// offset (plan.SourceSchema) and starts every table from its stored schema
+// (plan.TableSchema), so a table whose columns grow while it runs (UNION
+// ALL BY NAME) keeps its column order across restarts.
+//
+// Widening is detected both in the compiled schema and in the source
+// schema changes of each planned epoch; values stored as Int are rewritten
+// as Float by the recompute.
+//
+// Events: schema_changed per source and per table, with the changes (the
+// first epoch reports "initial schema"); table_decision per table; and per
+// committed table the rows written and, for a recompute, the rows computed.
+// Typed pipelines (with Build) have none of this: their schema is the Go
+// type.
+//
+// # Starting before the data
+//
+// A dynamic pipeline can start before its input exists, as a server does
+// when it starts on an empty landing folder. A source that can grow (files,
+// table feeds) and has no data is bound with no columns (SELECT * over it
+// compiles and picks up the columns as they arrive); a table of another
+// pipeline of the same engine that has no commits yet is bound against the
+// schema that pipeline compiled for it, so a downstream pipeline compiles
+// as soon as its upstream does. When the only problems of the compile are
+// columns of inputs with no columns yet (plan.ErrNoColumnsYet), the
+// pipeline does not fail: it waits, in StateWaiting, with the reason in
+// Status.Waiting and an EventWaiting event, such as "waiting for column
+// user_id from source raw (table silver)". A Continuous pipeline compiles
+// again at each poll and starts once binding succeeds; its first epoch is a
+// first run (decision new), not a recompute, and an EventWaiting event says
+// the input is ready. A Triggered run ends in StateWaiting, and Run
+// returns nil.
+//
+// A column that is missing from an input that has data is probably a typo.
+// A Continuous pipeline keeps waiting, because the column may still arrive,
+// with the suggestion in the reason ("waiting: unknown column usr_id in
+// table views from page_view_files (did you mean user_id?)"); a Triggered
+// run, a one-shot or CI run, fails with it.
+//
+// A source that cannot tell its schema at an offset may widen a column
+// that only the dataflow sees (dataflow.ErrSchemaChanged). The engine then
+// reads the epoch's batches for their schema, compiles again and applies
+// the decisions above: a widening becomes a recompute that replaces the
+// planned epoch.
+package engine

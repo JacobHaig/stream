@@ -1,0 +1,480 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/uhstray-io/stream/storage"
+)
+
+// ErrStopped is returned by RunPipeline after Stop.
+var ErrStopped = errors.New("engine: stopped")
+
+// ErrUnknownPipeline is returned by RunPipeline for a name that was not
+// added.
+var ErrUnknownPipeline = errors.New("engine: unknown pipeline")
+
+// ErrUpstreamRefreshPending is returned (wrapped) by RunPipeline for a
+// pipeline whose upstream has a full refresh that has not run yet: the
+// upstream must update first, or this pipeline would read tables that are
+// about to be dropped.
+var ErrUpstreamRefreshPending = errors.New("engine: an upstream pipeline has a full refresh pending")
+
+// RunOptions configures one update started with RunPipeline.
+type RunOptions struct {
+	// FullRefresh rebuilds the pipeline from the beginning of its sources
+	// in this update, as FullRefresh does for Run: its extra sinks are
+	// reset, its tables dropped and its checkpoints deleted. Every
+	// pipeline of the engine that depends on it, directly or not, is
+	// refreshed at its next update.
+	FullRefresh bool
+	// Cause says why the update runs (such as "schedule", "manual" or
+	// "upstream sales"). It is the Cause of the update's run_started event.
+	Cause string
+}
+
+// UpdateResult is the outcome of one update.
+type UpdateResult struct {
+	Pipeline string
+	// State is StateCompleted, StateWaiting (a dynamic pipeline whose input
+	// has no data yet; see Waiting), StateFailed or StateStopped.
+	State   State
+	Waiting string
+	// FirstEpoch and LastEpoch are the epochs the update committed (0 when
+	// none); Epochs counts them and Rows counts the changes written.
+	FirstEpoch uint64
+	LastEpoch  uint64
+	Epochs     int64
+	Rows       int64
+	// Started is set when the update compiled the pipeline and loaded its
+	// state from the checkpoints: the first update, the first after a
+	// failure, a stop or a full refresh. Other updates continue from the
+	// graph and state held in memory.
+	Started    bool
+	DurationMS int64
+}
+
+// live is the state of an engine that runs updates with RunPipeline.
+type live struct {
+	upstreams map[string][]string
+	order     []string // pipelines in dependency order, upstreams first
+	buckets   map[string]storage.Bucket
+	runners   map[string]*liveRunner
+	sem       chan struct{}
+	runID     string
+
+	stop       context.Context // canceled by Stop
+	stopCancel context.CancelCauseFunc
+	hard       context.Context // canceled when Stop gives up waiting
+	hardCancel context.CancelFunc
+	stopped    bool
+	inflight   int
+	idle       chan struct{} // closed when inflight drops to 0 after Stop
+}
+
+// liveRunner is a pipeline's runner kept between updates.
+type liveRunner struct {
+	r *runner
+	// turn is held by the running update (and briefly by others that wait
+	// for it): updates of one pipeline run one at a time.
+	turn chan struct{}
+	// ready is set when r holds the pipeline's compiled graph and state;
+	// otherwise the next update starts it from the checkpoints. Guarded
+	// by turn.
+	ready bool
+	// refreshPending is set when a full refresh is planned for this
+	// pipeline and has not run. Guarded by Engine.mu.
+	refreshPending bool
+}
+
+// hardContext returns the context that a hard stop cancels, nil if the
+// engine does not run updates.
+func (e *Engine) hardContext() context.Context {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.live == nil {
+		return nil
+	}
+	return e.live.hard
+}
+
+// RunPipeline runs one update of the named pipeline: it processes the data
+// available now, epoch by epoch, as a Triggered Run does, and returns. The
+// engine keeps the pipeline's compiled graph and operator state in memory
+// between updates, so an update only plans, reads and processes the new
+// data; the first update of a pipeline (and the first after a failure, a
+// stop or a full refresh) compiles it and loads its state from the
+// checkpoints. Exactly-once and crash safety are those of Run.
+//
+// Updates of different pipelines run at the same time (at most
+// MaxConcurrentPipelines at once); updates of one pipeline run one after
+// the other. An update waits until no update of an upstream pipeline is
+// running, so that it sees the upstream's committed tables; an update whose
+// upstream has a full refresh pending fails with ErrUpstreamRefreshPending.
+//
+// Canceling ctx stops the update between steps: never inside the commit of
+// an epoch, which finishes first. The epoch that was planned and not
+// committed is replayed by the next update. A stopped update returns
+// StateStopped and the context's error.
+//
+// The first RunPipeline checks the whole set of pipelines, as Run does;
+// after it, Add and Run return an error. RunPipeline returns the error of
+// a failed update; the result has the outcome either way.
+func (e *Engine) RunPipeline(ctx context.Context, name string, opts RunOptions) (UpdateResult, error) {
+	res := UpdateResult{Pipeline: name}
+	l, lr, err := e.enter(ctx, name)
+	if err != nil {
+		return res, err
+	}
+	defer e.leave()
+	// The update stops when ctx is canceled or the engine is stopped, and
+	// opens storage with the pipeline's opener.
+	ctx, cancel := context.WithCancelCause(e.pipelineContext(ctx, lr.r.def))
+	defer cancel(nil)
+	defer context.AfterFunc(l.stop, func() { cancel(context.Cause(l.stop)) })()
+
+	// Wait for the upstreams' running updates, without holding this
+	// pipeline: an upstream's full refresh takes the turns of its
+	// downstream pipelines.
+	for _, up := range l.upstreams[name] {
+		if err := takeTurn(ctx, l.runners[up]); err != nil {
+			return e.notRun(res, lr, err)
+		}
+		<-l.runners[up].turn
+	}
+	if err := e.refreshPending(l, name); err != nil {
+		return e.notRun(res, lr, err)
+	}
+	if err := lr.r.hook(hookBeforeTurn, 0); err != nil {
+		return e.notRun(res, lr, err)
+	}
+	if err := takeTurn(ctx, lr); err != nil {
+		return e.notRun(res, lr, err)
+	}
+	defer func() { <-lr.turn }()
+	// Check again with the turn held: an upstream's full refresh may have
+	// been planned since. It sets the flags while it holds this
+	// pipeline's turn, and they stay set until its refresh is done, so
+	// now the check holds for the whole update.
+	if err := e.refreshPending(l, name); err != nil {
+		return e.notRun(res, lr, err)
+	}
+	if opts.FullRefresh {
+		if err := e.planLiveRefresh(ctx, l, name); err != nil {
+			return e.notRun(res, lr, err)
+		}
+	}
+	return e.update(ctx, l, lr, opts)
+}
+
+// refreshPending returns ErrUpstreamRefreshPending if an upstream of name
+// has a full refresh that has not run.
+func (e *Engine) refreshPending(l *live, name string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var pending []string
+	for _, up := range l.upstreams[name] {
+		if l.runners[up].refreshPending {
+			pending = append(pending, up)
+		}
+	}
+	if len(pending) > 0 {
+		return fmt.Errorf("%w: pipeline %s: %v must update first", ErrUpstreamRefreshPending, name, pending)
+	}
+	return nil
+}
+
+// takeTurn waits for the turn of a pipeline.
+func takeTurn(ctx context.Context, lr *liveRunner) error {
+	select {
+	case lr.turn <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
+}
+
+// notRun returns the result of an update that did not start.
+func (e *Engine) notRun(res UpdateResult, lr *liveRunner, err error) (UpdateResult, error) {
+	res.State = StateFailed
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrStopped) {
+		res.State = StateStopped
+	}
+	return res, err
+}
+
+// enter prepares the engine for updates on the first call, and counts an
+// update in flight.
+func (e *Engine) enter(ctx context.Context, name string) (*live, *liveRunner, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.running {
+		return nil, nil, errors.New("engine: RunPipeline: Run is running")
+	}
+	if e.live == nil {
+		l, err := e.prepareLive(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		e.live = l
+	}
+	l := e.live
+	if l.stopped {
+		return nil, nil, ErrStopped
+	}
+	lr := l.runners[name]
+	if lr == nil {
+		return nil, nil, fmt.Errorf("%w: %s", ErrUnknownPipeline, name)
+	}
+	l.inflight++
+	return l, lr, nil
+}
+
+func (e *Engine) leave() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	l := e.live
+	l.inflight--
+	if l.inflight == 0 && l.stopped && l.idle != nil {
+		close(l.idle)
+		l.idle = nil
+	}
+}
+
+// prepareLive checks the pipelines and builds their runners. It runs with
+// e.mu held.
+func (e *Engine) prepareLive(ctx context.Context) (*live, error) {
+	if len(e.addErrs) > 0 {
+		return nil, errors.Join(e.addErrs...)
+	}
+	if e.cfg.checkpoints == "" {
+		return nil, errors.New("engine: no checkpoint location: use engine.Checkpoints(url)")
+	}
+	defs := e.defs
+	upstreams, err := planDAG(defs)
+	if err != nil {
+		return nil, err
+	}
+	root, err := storage.Open(e.storageContext(ctx), e.cfg.checkpoints)
+	if err != nil {
+		return nil, fmt.Errorf("engine: open checkpoints: %w", err)
+	}
+	l := &live{upstreams: upstreams, buckets: map[string]storage.Bucket{}, runners: map[string]*liveRunner{},
+		runID: time.Now().UTC().Format("20060102T150405.000000000Z")}
+	l.stop, l.stopCancel = context.WithCancelCause(context.Background())
+	l.hard, l.hardCancel = context.WithCancel(context.Background())
+	if e.cfg.maxConcurrent > 0 {
+		l.sem = make(chan struct{}, e.cfg.maxConcurrent)
+	}
+	for _, d := range defs {
+		b, err := storage.Sub(root, d.name)
+		if err != nil {
+			return nil, fmt.Errorf("engine: pipeline %s: checkpoints: %w", d.name, err)
+		}
+		l.buckets[d.name] = b
+		r := newRunner(e, d, b, l.sem, l.runID)
+		r.markRefreshDone(true)
+		l.runners[d.name] = &liveRunner{r: r, turn: make(chan struct{}, 1)}
+		d.status.Upstreams = upstreams[d.name]
+		d.status.State = StatePending
+		d.status.LastError = nil
+	}
+	l.order = dependencyOrder(defs, upstreams)
+	// A FullRefresh option of Add, and markers left by a refresh that a
+	// crash interrupted, apply to the first updates.
+	markers, err := planRefresh(ctx, l.buckets, defs, upstreams, func(d *pipelineDef) bool { return d.fullRefresh && !d.refreshed })
+	if err != nil {
+		return nil, err
+	}
+	for name, m := range markers {
+		lr := l.runners[name]
+		lr.r.refresh, lr.refreshPending = &m, true
+	}
+	return l, nil
+}
+
+// dependencyOrder returns the pipelines' names with every pipeline after
+// its upstreams (the DAG has no cycle).
+func dependencyOrder(defs []*pipelineDef, ups map[string][]string) []string {
+	var out []string
+	done := map[string]bool{}
+	var visit func(n string)
+	visit = func(n string) {
+		if done[n] {
+			return
+		}
+		done[n] = true
+		for _, up := range ups[n] {
+			visit(up)
+		}
+		out = append(out, n)
+	}
+	for _, d := range defs {
+		visit(d.name)
+	}
+	return out
+}
+
+// planLiveRefresh plans a full refresh of name and of the pipelines
+// downstream of it. It runs with name's turn held. It waits for the
+// running updates of the downstream pipelines (taking their turns, in
+// dependency order), so that none reads a table that is dropped.
+func (e *Engine) planLiveRefresh(ctx context.Context, l *live, name string) error {
+	downs := map[string]bool{name: true}
+	var held []*liveRunner
+	defer func() {
+		for _, lr := range held {
+			<-lr.turn
+		}
+	}()
+	for _, n := range l.order {
+		if n == name {
+			continue
+		}
+		for _, up := range l.upstreams[n] {
+			if downs[up] {
+				downs[n] = true
+			}
+		}
+		if downs[n] {
+			lr := l.runners[n]
+			if err := takeTurn(ctx, lr); err != nil {
+				return err
+			}
+			held = append(held, lr)
+		}
+	}
+	// Plan over the cascade only: these are the runners whose turns are
+	// held (name's by the caller), so their fields can be written. Other
+	// pipelines with a refresh marker got it with its runner set (at
+	// prepareLive, or by the refresh that wrote it), and their updates may
+	// be running now.
+	e.mu.Lock()
+	var defs []*pipelineDef
+	for _, d := range e.defs {
+		if downs[d.name] {
+			defs = append(defs, d)
+		}
+	}
+	e.mu.Unlock()
+	markers, err := planRefresh(ctx, l.buckets, defs, l.upstreams, func(d *pipelineDef) bool { return d.name == name })
+	if err != nil {
+		return err
+	}
+	for n, m := range markers {
+		lr := l.runners[n]
+		lr.r.refresh, lr.ready = &m, false // guarded by the turn
+		e.mu.Lock()
+		lr.refreshPending = true
+		e.mu.Unlock()
+	}
+	return nil
+}
+
+// update runs one update of a pipeline whose turn is held.
+func (e *Engine) update(ctx context.Context, l *live, lr *liveRunner, opts RunOptions) (UpdateResult, error) {
+	r := lr.r
+	start := time.Now()
+	before := e.statusOf(r.def)
+	res := UpdateResult{Pipeline: r.def.name}
+	r.updateFirst = 0
+	err := func() error {
+		r.setState(StateWaiting)
+		if err := r.acquire(ctx); err != nil {
+			return err
+		}
+		defer r.release()
+		r.setState(StateRunning)
+		msg := "update"
+		if opts.FullRefresh {
+			msg = "update with full refresh"
+		}
+		r.ev.emit(Event{Type: EventRunStarted, Cause: opts.Cause, Message: msg})
+		if !lr.ready {
+			res.Started = true
+			err := r.retry(ctx, 0, r.start)
+			e.mu.Lock()
+			lr.refreshPending = r.refresh != nil
+			e.mu.Unlock()
+			if err != nil {
+				var we *waitingError
+				if errors.As(err, &we) {
+					r.setWaiting(we.reason)
+				}
+				return err
+			}
+			r.setWaiting("")
+			lr.ready = true
+		} else {
+			r.updateDecisions()
+		}
+		return r.drain(ctx)
+	}()
+	if err != nil {
+		// The graph may hold a half-applied epoch: start from the
+		// checkpoints next time.
+		lr.ready = false
+	}
+	res.State = r.finish(ctx, start, err)
+	after := e.statusOf(r.def)
+	res.Epochs, res.Rows = after.Epochs-before.Epochs, after.Rows-before.Rows
+	if res.Epochs > 0 {
+		res.FirstEpoch, res.LastEpoch = r.updateFirst, after.LastEpoch
+	}
+	res.Waiting = after.Waiting
+	res.DurationMS = time.Since(start).Milliseconds()
+	e.mu.Lock()
+	r.def.status.Updates++
+	last := res
+	r.def.status.LastUpdate = &last
+	e.mu.Unlock()
+	if res.State == StateWaiting || res.State == StateCompleted {
+		return res, nil
+	}
+	return res, r.result
+}
+
+func (e *Engine) statusOf(d *pipelineDef) Status {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return d.status
+}
+
+// Stop ends the updates of an engine that runs them with RunPipeline. It
+// stops the running updates between steps, as a cancel of their context
+// does, and waits until they return: an epoch being committed finishes
+// first. If ctx ends before they return, Stop cancels the commits too
+// (which is safe: the epochs are replayed) and returns ctx's error once
+// they return. After Stop, RunPipeline returns ErrStopped. Stop of an
+// engine that never ran an update does nothing.
+func (e *Engine) Stop(ctx context.Context) error {
+	e.mu.Lock()
+	l := e.live
+	if l == nil {
+		e.mu.Unlock()
+		return nil
+	}
+	l.stopped = true
+	var idle chan struct{}
+	if l.inflight > 0 {
+		if l.idle == nil {
+			l.idle = make(chan struct{})
+		}
+		idle = l.idle
+	}
+	e.mu.Unlock()
+	l.stopCancel(ErrStopped)
+	if idle == nil {
+		return nil
+	}
+	select {
+	case <-idle:
+		return nil
+	case <-ctx.Done():
+		l.hardCancel()
+		<-idle
+		return context.Cause(ctx)
+	}
+}

@@ -1,0 +1,162 @@
+# stream
+
+A Go framework for declarative streaming data pipelines: streaming tables,
+materialized views, AUTO CDC (SCD type 1 and 2), expectations, joins and
+aggregates, and an engine that runs many pipelines at the same time. It is in
+the style of Databricks Lakeflow / Spark Declarative Pipelines, written in Go
+with the standard library only.
+
+Every dataset is a stream of changes (a Z-set: rows with +1/-1 weights), so
+streaming tables, materialized views and CDC tables all run on one incremental
+engine. Output is exactly-once: the engine works in micro-batch epochs with an
+offset log and a commit log.
+
+## Quick start
+
+No Go structs and no declared types: columns are named by strings, and each
+schema comes from the data and grows when new fields appear.
+
+```go
+import (
+    "github.com/uhstray-io/stream"
+    "github.com/uhstray-io/stream/engine"
+)
+
+// 1. A pipeline. Its tables are stored under the lake folder.
+p := stream.NewPipeline("shop", stream.Storage("s3://lake/shop"))
+
+// 2. Bronze: read JSON files; the schema comes from the data.
+viewFiles := p.ReadFiles("page_view_files", "s3://landing/page_views/", stream.JSON)
+raw := p.StreamingTable("page_views_raw", viewFiles)
+
+// 3. Silver: every column ("*" follows new columns), only rows with a user.
+hasUser := stream.Expect("has_user", "user_id IS NOT NULL", stream.Drop)
+views := p.StreamingTable("page_views", raw.Select("*"), hasUser)
+
+// 4. Gold: views per day, kept up to date incrementally.
+p.MaterializedView("views_per_day", views.GroupBy("day").Agg(stream.Count().As("views")))
+
+// 5. Run it: process what is there, then stop.
+e := engine.New(engine.Checkpoints("s3://lake/_checkpoints"))
+e.Add(p, engine.Triggered())
+err := e.Run(ctx)
+```
+
+The same pipeline can be written in SQL, in `.sql` files that
+`stream run DIR` runs:
+
+```sql
+CREATE OR REFRESH STREAMING TABLE page_views (
+  CONSTRAINT has_user EXPECT (user_id IS NOT NULL) ON VIOLATION DROP ROW
+) AS SELECT * FROM STREAM(page_views_raw);
+```
+
+## Command line
+
+Install the `stream` command with `go install ./cmd/stream`. The commands
+take a project folder (every folder with `.sql` files is a pipeline) or its
+`stream.yaml` file:
+
+```sh
+stream validate DIR             # parse and bind every SQL file; print each table's schema and plan
+stream run DIR                  # process what is there, then stop (--continuous keeps running)
+stream show TABLE --dir DIR     # print a table's rows, schema, or version history
+stream serve DIR                # run as a service, with a dashboard, an API and metrics
+```
+
+## Run it as a service
+
+`stream serve` runs the pipelines until it is stopped. It checks the
+sources for new input, runs an update when there is some, and serves a
+dashboard, an HTTP API and Prometheus metrics. A `stream.yaml` in the
+project folder sets the storage, the triggers and the server:
+
+```yaml
+name: shop
+storage: s3://lake/shop             # or a local folder; default ./_lake
+s3:                                 # optional; else the AWS_* environment variables
+  region: eu-west-1
+  access_key_id: ${S3_KEY_ID}
+  secret_access_key: ${S3_SECRET}
+pipelines:
+  - name: ingest
+    sql: pipelines/ingest           # every .sql file in the folder
+    trigger: { every: 30s }
+  - name: analytics
+    sql: pipelines/analytics
+    trigger: { cron: "@hourly" }
+```
+
+```sh
+$ stream serve my-lake
+stream serve shop: ingest (every 30s), analytics (cron "@hourly")
+  dashboard    http://127.0.0.1:8081/
+  metrics      http://127.0.0.1:8081/metrics
+  ...
+Ctrl-C to stop.
+```
+
+- **Dashboard:** open the printed URL. It shows every pipeline, its graph
+  of tables, each update with its flows and timings, and each table's
+  schema, versions and rows.
+- **Metrics:** Prometheus text format at `/metrics`. `/healthz` and
+  `/readyz` are for health checks.
+- **Auth:** the default address, `127.0.0.1:8081`, is reachable from this
+  machine only, and needs no token. To listen on another address
+  (`--addr` or `server.address`), set a token in `STREAM_TOKEN`. The API
+  and `/metrics` then need `Authorization: Bearer <token>`, and the
+  dashboard asks for the token.
+- **Stop:** Ctrl-C or SIGTERM stops cleanly. Running updates resume from
+  their checkpoints at the next start.
+
+The same server runs inside a Go program with `server.New` (Go pipelines)
+or `server.FromConfig` (a loaded `stream.yaml`).
+
+## Examples
+
+Runnable examples are in [examples/](examples/README.md), with a
+step-by-step walkthrough:
+
+```sh
+go run ./examples/medallion       # bronze, silver and gold over four days, in Go
+go run ./examples/medallion-sql   # the same pipeline as .sql files; same output
+go run ./examples/local           # three pipelines in one engine, on the local disk
+go run ./examples/s3 -bucket demo -endpoint http://localhost:9000 -path-style   # the same on MinIO
+go run ./examples/typed           # the optional API with Go structs
+```
+
+The medallion example shows schema evolution (a new field appears on day 2),
+an edited table definition that is recomputed and writes only the rows that
+differ (day 3), AUTO CDC with updates and deletes, and incremental days.
+
+## Status
+
+A working single-process engine. Pipelines are written in Go or SQL with
+no structs. The engine supports schema evolution, recompute by difference,
+exactly-once output, local and S3 storage, and a service with a dashboard.
+Everything above runs today and is covered by tests (`make check`).
+
+Speed at 1M rows (median of 5 runs on a laptop):
+
+| Step | Time |
+|---|---:|
+| Add 1 row to a running pipeline | 12 ms |
+| Add 10k rows to a running pipeline | 28 ms |
+| Initial load, bronze, silver and gold | 0.64 s |
+| Recompute after a query edit | 0.65 s |
+
+Not yet built: event-time windows, Parquet, state larger than memory,
+Kafka and database CDC connectors, distributed execution. See
+[the handoff](plans/development/2026-12-08-project-state-and-handoff.md)
+for the full state and the open work.
+
+Requires Go 1.27. No third-party modules.
+
+## Conventions
+
+- **[AGENTS.md](AGENTS.md)** — canonical operating instructions for AI agents.
+- **[KICKSTART.md](KICKSTART.md)** — set up, run, and develop here.
+- **[ARCHITECTURE.md](ARCHITECTURE.md)** — current-state architecture.
+- **[Project state and handoff](plans/development/2026-12-08-project-state-and-handoff.md)**
+  — what is built, the artifacts, the open work. Start here to continue.
+- **[plans/](plans/)** — development plans and architecture decision records.

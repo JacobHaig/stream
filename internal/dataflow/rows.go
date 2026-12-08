@@ -1,0 +1,308 @@
+package dataflow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"iter"
+	"slices"
+
+	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/zset"
+)
+
+// RowBatch is the value that crosses every dynamic (row.Row) edge of a
+// graph, boxed in `any`: one epoch's delta plus the schema its rows are read
+// against. Schemas only grow, so Rows encoded against an older schema are
+// valid under Schema. A dynamic table's delta (Result.Output of its node) is
+// a RowBatch; type-assert it to get the schema that goes with the delta.
+type RowBatch struct {
+	Schema *row.Schema
+	Rows   zset.Batch[row.Row]
+}
+
+// Len returns the number of changes, so Result.Rows works for row batches.
+func (b RowBatch) Len() int { return len(b.Rows) }
+
+// Describer is implemented by nodes that can describe their work in more
+// detail than Label, such as the expression text of a filter.
+type Describer interface {
+	Detail() string
+}
+
+// RowNode adapts a node that works on zset.Batch[row.Row] to dynamic edges,
+// which carry RowBatch values. It unwraps its inputs, runs the inner node,
+// and wraps the output with the output schema, computed from the latest
+// input schemas. The inner node keeps all operator state.
+type RowNode struct {
+	nodeBase
+	inner  Node
+	last   []*row.Schema
+	schema func(in []*row.Schema) *row.Schema
+	detail string
+
+	cacheIn  []*row.Schema
+	cacheOut *row.Schema
+}
+
+// NewRowNode wraps inner, which must not be added to a graph itself. bound
+// holds the schema of each input at compile time; schema computes the
+// output schema from the current input schemas (each at least as wide as
+// its bound schema). detail is the text Detail returns.
+func NewRowNode(inner Node, bound []*row.Schema, schema func(in []*row.Schema) *row.Schema, detail string) *RowNode {
+	return &RowNode{
+		nodeBase: newBase(inner.Label(), inner.Inputs()...),
+		inner:    inner,
+		last:     append([]*row.Schema(nil), bound...),
+		schema:   schema,
+		detail:   detail,
+	}
+}
+
+// Kind implements Node.
+func (n *RowNode) Kind() Kind { return n.inner.Kind() }
+
+// Detail implements Describer.
+func (n *RowNode) Detail() string { return n.detail }
+
+// Stateful implements Node.
+func (n *RowNode) Stateful() bool { return n.inner.Stateful() }
+
+// Snapshot implements Node.
+func (n *RowNode) Snapshot(w io.Writer) error { return n.inner.Snapshot(w) }
+
+// Restore implements Node.
+func (n *RowNode) Restore(r io.Reader) error { return n.inner.Restore(r) }
+
+// StateSize implements StateSizer when the inner node does.
+func (n *RowNode) StateSize() int {
+	if s, ok := n.inner.(StateSizer); ok {
+		return s.StateSize()
+	}
+	return 0
+}
+
+// Step implements Node.
+func (n *RowNode) Step(ctx context.Context, inputs []any) (any, error) {
+	ins := make([]any, len(inputs))
+	for i, v := range inputs {
+		b, err := rowBatchOf(v)
+		if err != nil {
+			return nil, err
+		}
+		if b.Schema != nil && b.Schema.Len() >= n.last[i].Len() {
+			n.last[i] = b.Schema
+		}
+		if b.Rows != nil {
+			ins[i] = b.Rows
+		}
+	}
+	out, err := n.inner.Step(ctx, ins)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := batchOf[row.Row](out)
+	if err != nil {
+		return nil, err
+	}
+	return RowBatch{Schema: n.outSchema(), Rows: rows}, nil
+}
+
+// OutputSchema returns the output schema for the latest input schemas.
+func (n *RowNode) OutputSchema() *row.Schema { return n.outSchema() }
+
+func (n *RowNode) outSchema() *row.Schema {
+	if n.cacheOut != nil && slices.Equal(n.cacheIn, n.last) {
+		return n.cacheOut
+	}
+	n.cacheIn = append(n.cacheIn[:0], n.last...)
+	n.cacheOut = n.schema(n.last)
+	return n.cacheOut
+}
+
+func rowBatchOf(v any) (RowBatch, error) {
+	switch b := v.(type) {
+	case nil:
+		return RowBatch{}, nil
+	case RowBatch:
+		return b, nil
+	}
+	return RowBatch{}, fmt.Errorf("dataflow: input is %T, want dataflow.RowBatch", v)
+}
+
+// ErrSchemaChanged is the error (wrapped) of an epoch in which a dynamic
+// source delivers a schema that changes a column the pipeline was compiled
+// against (a widened or changed kind, a renamed column). Appended columns
+// are not a change. Compile the pipeline again to read the new schema.
+var ErrSchemaChanged = errors.New("dataflow: source schema changed a compiled column")
+
+// RowSourceNode is the node of a dynamic source. It implements Source; Read
+// returns a RowBatch.
+type RowSourceNode struct {
+	nodeBase
+	stateless
+	name   string
+	origin any
+	latest func(ctx context.Context, from []byte) ([]byte, error)
+	read   func(ctx context.Context, from, to []byte) (RowBatch, error)
+	bound  *row.Schema
+	last   *row.Schema
+}
+
+// NewRowSource returns a dynamic source node. bound is the schema known at
+// compile time; origin is the user's source value (see Source.Origin).
+func NewRowSource(name string, bound *row.Schema, origin any,
+	latest func(ctx context.Context, from []byte) ([]byte, error),
+	read func(ctx context.Context, from, to []byte) (RowBatch, error),
+) *RowSourceNode {
+	return &RowSourceNode{nodeBase: newBase("source " + name), name: name, origin: origin,
+		latest: latest, read: read, bound: bound, last: bound}
+}
+
+// Kind returns KindSource.
+func (n *RowSourceNode) Kind() Kind { return KindSource }
+
+// Name implements Source.
+func (n *RowSourceNode) Name() string { return n.name }
+
+// Origin implements Source.
+func (n *RowSourceNode) Origin() any { return n.origin }
+
+// Latest implements Source.
+func (n *RowSourceNode) Latest(ctx context.Context, from []byte) ([]byte, error) {
+	to, err := n.latest(ctx, from)
+	if err != nil {
+		return nil, fmt.Errorf("source %s: latest: %w", n.name, err)
+	}
+	return to, nil
+}
+
+// Read implements Source; the result is a RowBatch.
+func (n *RowSourceNode) Read(ctx context.Context, from, to []byte) (any, error) {
+	b, err := n.read(ctx, from, to)
+	if err != nil {
+		return nil, fmt.Errorf("source %s: read: %w", n.name, err)
+	}
+	return b, nil
+}
+
+// Step implements Node: it passes the batch read for this epoch on, with
+// the latest schema when the batch has none.
+func (n *RowSourceNode) Step(_ context.Context, inputs []any) (any, error) {
+	var v any
+	if len(inputs) > 0 {
+		v = inputs[0]
+	}
+	b, err := rowBatchOf(v)
+	if err != nil {
+		return nil, err
+	}
+	if b.Schema != nil && b.Schema != n.last {
+		if err := n.check(b.Schema); err != nil {
+			return nil, err
+		}
+		if b.Schema.Len() >= n.last.Len() {
+			n.last = b.Schema
+		}
+	}
+	b.Schema = n.last
+	return b, nil
+}
+
+// check reports ErrSchemaChanged when s changes a bound column.
+func (n *RowSourceNode) check(s *row.Schema) error {
+	if s.Len() < n.bound.Len() {
+		return fmt.Errorf("%w: source %s has %d columns, the pipeline was compiled for %d", ErrSchemaChanged, n.name, s.Len(), n.bound.Len())
+	}
+	for i := range n.bound.Len() {
+		b, c := n.bound.Column(i), s.Column(i)
+		if b.Name != c.Name || b.Kind != c.Kind {
+			return fmt.Errorf("%w: source %s column %d is %s %s, the pipeline was compiled for %s %s",
+				ErrSchemaChanged, n.name, i+1, c.Name, c.Kind, b.Name, b.Kind)
+		}
+	}
+	return nil
+}
+
+// RowTable is a dynamic table node: a RowNode around a TableNode over
+// row.Row. It implements Table; its deltas are RowBatch values.
+type RowTable struct {
+	*RowNode
+	table Table
+	bound *row.Schema
+}
+
+// NewRowTable wraps a table node over row.Row. bound is the table's schema
+// at compile time.
+func NewRowTable(inner Table, inputBound []*row.Schema, bound *row.Schema, schema func(in []*row.Schema) *row.Schema, detail string) *RowTable {
+	return &RowTable{RowNode: NewRowNode(inner, inputBound, schema, detail), table: inner, bound: bound}
+}
+
+// Name implements Table.
+func (t *RowTable) Name() string { return t.table.Name() }
+
+// TableKind implements Table.
+func (t *RowTable) TableKind() TableKind { return t.table.TableKind() }
+
+// Location implements Table.
+func (t *RowTable) Location() string { return t.table.Location() }
+
+// Sinks implements Table. The sinks receive RowBatch deltas.
+func (t *RowTable) Sinks() []Sink { return t.table.Sinks() }
+
+// Expectations implements Table.
+func (t *RowTable) Expectations() []ExpectationResult { return t.table.Expectations() }
+
+// RowSchema returns the table's schema at compile time. Each delta carries
+// the current schema, which may be wider (live star).
+func (t *RowTable) RowSchema() *row.Schema { return t.bound }
+
+// Changes implements Table: delta is a RowBatch; rows are row.Row values.
+func (t *RowTable) Changes(delta any) iter.Seq2[any, int64] {
+	b, err := rowBatchOf(delta)
+	if err != nil {
+		panic(fmt.Sprintf("table %s: %v", t.Name(), err))
+	}
+	return t.table.Changes(b.Rows)
+}
+
+// TypedRowSink has the method set of plan.Sink.
+type TypedRowSink interface {
+	Name() string
+	Commit(ctx context.Context, epoch uint64, delta RowBatch) error
+}
+
+// EraseRowSink returns the erased form of a dynamic sink. The result
+// implements Resetter if and only if s does.
+func EraseRowSink(s TypedRowSink) Sink {
+	if r, ok := s.(Resetter); ok {
+		return resettableRowSink{rowSink{s}, r}
+	}
+	return rowSink{s}
+}
+
+type rowSink struct{ s TypedRowSink }
+
+func (s rowSink) Name() string { return s.s.Name() }
+
+func (s rowSink) Commit(ctx context.Context, epoch uint64, delta any) error {
+	b, err := rowBatchOf(delta)
+	if err != nil {
+		return fmt.Errorf("sink %s: %w", s.s.Name(), err)
+	}
+	return s.s.Commit(ctx, epoch, b)
+}
+
+type resettableRowSink struct {
+	rowSink
+	r Resetter
+}
+
+func (s resettableRowSink) Reset(ctx context.Context) error { return s.r.Reset(ctx) }
+
+// StateSizer is implemented by stateful nodes that can report how much state
+// they hold: the number of keys (groups, join keys, CDC keys) in memory.
+type StateSizer interface {
+	StateSize() int
+}

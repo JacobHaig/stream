@@ -1,0 +1,235 @@
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	stream "github.com/uhstray-io/stream"
+	"github.com/uhstray-io/stream/internal/sqlproject"
+	"github.com/uhstray-io/stream/storage"
+)
+
+// Defaults for the lake under a pipeline folder.
+const (
+	lakeDir        = "_lake"
+	checkpointsDir = "_checkpoints"
+)
+
+// project is a folder of SQL pipelines: DIR and every folder below it
+// that holds .sql files. Each such folder is one pipeline, named after the
+// folder. Folders whose names start with "_" or "." are skipped (the
+// default lake, _lake, lives in DIR). The pipelines are built by package
+// internal/sqlproject; project adds what the commands print.
+type project struct {
+	root        string // absolute DIR
+	storage     string // tables are at storage/<table>
+	checkpoints string
+	pipelines   []*sqlPipeline
+	locations   map[string]string // table -> its own location, when it has one
+	opener      storage.Opener    // from the config's s3 section; nil: the default
+}
+
+// sqlPipeline is one folder of .sql files.
+type sqlPipeline struct {
+	name   string
+	dir    string            // absolute
+	files  []string          // absolute, in name order
+	src    []string          // the text of each file
+	tables []string          // tables its files define, in order
+	at     map[string]string // table -> "file.sql:line"
+	p      *sqlproject.Pipeline
+}
+
+// loadOptions say where tables and checkpoints go.
+type loadOptions struct {
+	storage     string // default <root>/_lake
+	checkpoints string // default <storage>/_checkpoints when storage is the default
+	parallelism int
+	// configure, when set, is called on each pipeline before its SQL files
+	// are added, so Go code can add tables, functions and sources (a hook
+	// for programs that embed the CLI, and for tests).
+	configure func(*stream.Pipeline)
+}
+
+// defaultLake returns the default storage and checkpoint locations of a
+// pipeline folder.
+func defaultLake(root string) (storage, checkpoints string) {
+	storage = filepath.Join(root, lakeDir)
+	return storage, filepath.Join(storage, checkpointsDir)
+}
+
+// absURL makes a relative local path absolute; URLs are kept.
+func absURL(u string) (string, error) {
+	if u == "" || strings.Contains(u, "://") {
+		return u, nil
+	}
+	return filepath.Abs(u)
+}
+
+// loadProject finds the pipelines under dir, parses every file and builds
+// one pipeline per folder (see sqlproject.Load). A table may read a table
+// of another pipeline by its name: it reads that table's change feed, and
+// the engine runs the pipelines in dependency order.
+//
+// It changes the working folder to dir, so that relative paths in the SQL
+// are relative to dir.
+//
+// Syntax errors in every file, and tables defined twice, are reported
+// together. Binding errors are reported by Plan and Compile.
+func loadProject(dir string, o loadOptions) (*project, error) {
+	root, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	if fi, err := os.Stat(root); err != nil {
+		return nil, err
+	} else if !fi.IsDir() {
+		return nil, fmt.Errorf("%s is not a folder", dir)
+	}
+	storage, checkpoints := o.storage, o.checkpoints
+	defStorage, defCkpt := defaultLake(root)
+	if storage == "" {
+		storage = defStorage
+		if checkpoints == "" {
+			checkpoints = defCkpt
+		}
+	}
+	if checkpoints == "" {
+		checkpoints = joinURL(storage, checkpointsDir)
+	}
+	if storage, err = absURL(storage); err != nil {
+		return nil, err
+	}
+	if checkpoints, err = absURL(checkpoints); err != nil {
+		return nil, err
+	}
+
+	dirs, err := sqlDirs(root)
+	if err != nil {
+		return nil, err
+	}
+	if len(dirs) == 0 {
+		return nil, fmt.Errorf("no .sql files in %s or its folders", dir)
+	}
+	var errs []error
+	byName := map[string]sqlDir{}
+	var specs []sqlproject.Spec
+	var folders []string
+	for _, d := range dirs {
+		name := filepath.Base(d.dir)
+		if prev, ok := byName[name]; ok {
+			errs = append(errs, fmt.Errorf("two pipelines are named %s: %s and %s; rename one folder", name, rel(root, prev.dir), rel(root, d.dir)))
+			continue
+		}
+		byName[name] = d
+		specs = append(specs, sqlproject.Spec{Name: name, Files: d.files})
+		folders = append(folders, d.dir)
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	sp, err := sqlproject.Load(sqlproject.Options{Root: root, Storage: storage, Checkpoints: checkpoints,
+		Parallelism: o.parallelism, Configure: o.configure}, specs)
+	if err != nil {
+		return nil, err
+	}
+	// Relative paths in the SQL (read_files('landing/views/', ...)) are
+	// relative to DIR, wherever stream is started from.
+	if err := os.Chdir(root); err != nil {
+		return nil, err
+	}
+	return fromSQLProject(sp, folders), nil
+}
+
+// fromSQLProject wraps a loaded project; dirs are the pipelines' folders,
+// in order.
+func fromSQLProject(sp *sqlproject.Project, dirs []string) *project {
+	pr := &project{root: sp.Root, storage: sp.Storage, checkpoints: sp.Checkpoints, locations: sp.Locations,
+		opener: sp.Opener()}
+	for i, p := range sp.Pipelines {
+		pr.pipelines = append(pr.pipelines, &sqlPipeline{name: p.Name(), dir: dirs[i], files: p.Files, src: p.Src,
+			tables: p.Tables, at: p.At, p: p})
+	}
+	return pr
+}
+
+// tableLocation returns where a table is stored: its own location if it
+// has one, else <storage>/<name>.
+func (pr *project) tableLocation(name string) string {
+	if loc := pr.locations[name]; loc != "" {
+		return loc
+	}
+	return joinURL(pr.storage, name)
+}
+
+// joinURL joins a storage URL or path with a name.
+func joinURL(base, name string) string {
+	if strings.Contains(base, "://") {
+		return stream.TableLocation(base, name) // keeps a query at the end
+	}
+	return filepath.Join(base, name)
+}
+
+// pipelineOf returns the pipeline that defines a table, or nil.
+func (pr *project) pipelineOf(table string) *sqlPipeline {
+	for _, sp := range pr.pipelines {
+		if slices.Contains(sp.tables, table) {
+			return sp
+		}
+	}
+	return nil
+}
+
+type sqlDir struct {
+	dir   string
+	files []string
+}
+
+// sqlDirs returns every folder under root (root included) with .sql
+// files, in path order.
+func sqlDirs(root string) ([]sqlDir, error) {
+	var out []sqlDir
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			return nil
+		}
+		if path != root && (strings.HasPrefix(d.Name(), "_") || strings.HasPrefix(d.Name(), ".")) {
+			return filepath.SkipDir
+		}
+		entries, err := os.ReadDir(path)
+		if err != nil {
+			return err
+		}
+		var files []string
+		for _, e := range entries {
+			if !e.IsDir() && strings.EqualFold(filepath.Ext(e.Name()), ".sql") {
+				files = append(files, filepath.Join(path, e.Name()))
+			}
+		}
+		if len(files) > 0 {
+			slices.Sort(files)
+			out = append(out, sqlDir{dir: path, files: files})
+		}
+		return nil
+	})
+	return out, err
+}
+
+// rel returns path relative to root when it is below it.
+func rel(root, path string) string {
+	if r, err := filepath.Rel(root, path); err == nil && !strings.HasPrefix(r, "..") {
+		return r
+	}
+	return path
+}
+
+func itoa(n int64) string { return strconv.FormatInt(n, 10) }

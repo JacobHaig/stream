@@ -1,0 +1,216 @@
+package funcs
+
+func p(name string, accepts TypeSet) Param { return Param{Name: name, Accepts: accepts} }
+
+func constant(name string, accepts TypeSet) Param {
+	return Param{Name: name, Accepts: accepts, Const: true}
+}
+
+// catalog lists the built-in functions, sorted by name. It covers plan
+// §4.5: the aggregates, COALESCE, the string, date and JSON functions, plus a
+// few small helpers that the planner can implement in a line or two.
+var catalog = []*Func{
+	{
+		Name: "abs", Class: Scalar, Params: []Param{p("x", Numeric)}, MinArgs: 1,
+		Rule: SameAsFirst, Deterministic: true,
+		Doc: "abs(x): the absolute value of x.",
+	},
+	{
+		Name: "avg", Aliases: []string{"mean"}, Class: Aggregate, Params: []Param{p("x", Numeric)}, MinArgs: 1,
+		Rule: AvgRule, Deterministic: true, Distinct: true,
+		Doc: "avg(x): the mean of the non-null values; NULL for an empty group. DOUBLE, or DECIMAL for a DECIMAL argument.",
+	},
+	{
+		Name: "coalesce", Class: Scalar, Params: []Param{p("x", AnyType)}, MinArgs: 1, Variadic: true,
+		Rule: CommonOfAll, Deterministic: true,
+		Doc: "coalesce(x, ...): the first argument that is not NULL.",
+	},
+	{
+		Name: "concat", Class: Scalar, Params: []Param{p("x", AnyType)}, MinArgs: 1, Variadic: true,
+		Rule: Fixed, Returns: String, Deterministic: true,
+		Doc: "concat(x, ...): the arguments as strings, joined. NULL if any argument is NULL.",
+	},
+	{
+		Name: "concat_ws", Class: Scalar, Params: []Param{p("sep", Text), p("x", AnyType)}, MinArgs: 1, Variadic: true,
+		Rule: Fixed, Returns: String, Deterministic: true,
+		Doc: "concat_ws(sep, x, ...): the non-null arguments as strings, joined with sep.",
+	},
+	{
+		Name: "count", Class: Aggregate, Params: []Param{p("x", AnyType)}, MinArgs: 1, Variadic: true,
+		Rule: Fixed, Returns: Int, Deterministic: true, Star: true, Distinct: true,
+		Doc: "count(*): the number of rows. count(x, ...): the number of rows where no argument is NULL. count(DISTINCT x, ...): the number of distinct such values.",
+	},
+	{
+		Name: "count_if", Class: Aggregate, Params: []Param{p("cond", Boolean)}, MinArgs: 1,
+		Rule: Fixed, Returns: Int, Deterministic: true,
+		Doc: "count_if(cond): the number of rows where cond is TRUE.",
+	},
+	{
+		Name: "current_date", Class: Scalar, Rule: Fixed, Returns: Date, Deterministic: false,
+		Doc: "current_date(): the date at the start of the update, in UTC. May also be written without parentheses.",
+	},
+	{
+		Name: "current_timestamp", Aliases: []string{"now"}, Class: Scalar, Rule: Fixed, Returns: Timestamp, Deterministic: false,
+		Doc: "current_timestamp(): the time at the start of the update. May also be written without parentheses.",
+	},
+	{
+		Name: "date_add", Class: Scalar, Params: []Param{p("start", Of(Date, Timestamp, String)), p("days", Integer)}, MinArgs: 2,
+		Rule: Fixed, Returns: Date, Deterministic: true,
+		Doc: "date_add(start, days): the date days after start.",
+	},
+	{
+		Name: "date_part", Class: Scalar, Params: []Param{constant("field", Text), p("source", Temporal)}, MinArgs: 2,
+		Rule: Fixed, Returns: Int, Deterministic: true,
+		Doc: "date_part(field, source): a part of a date or timestamp as an integer. field is one of YEAR, QUARTER, MONTH, WEEK, DAY, DAYOFWEEK, DAYOFYEAR, HOUR, MINUTE, SECOND. extract(field FROM source) is parsed as this function.",
+	},
+	{
+		Name: "date_sub", Class: Scalar, Params: []Param{p("start", Of(Date, Timestamp, String)), p("days", Integer)}, MinArgs: 2,
+		Rule: Fixed, Returns: Date, Deterministic: true,
+		Doc: "date_sub(start, days): the date days before start.",
+	},
+	{
+		Name: "date_trunc", Class: Scalar, Params: []Param{constant("unit", Text), p("ts", Of(Date, Timestamp, String))}, MinArgs: 2,
+		Rule: Fixed, Returns: Timestamp, Deterministic: true,
+		Doc: "date_trunc(unit, ts): ts truncated to unit: YEAR, QUARTER, MONTH, WEEK, DAY, HOUR, MINUTE, SECOND, MILLISECOND or MICROSECOND.",
+	},
+	{
+		Name: "datediff", Class: Scalar, Params: []Param{p("end", Of(Date, Timestamp, String)), p("start", Of(Date, Timestamp, String))}, MinArgs: 2,
+		Rule: Fixed, Returns: Int, Deterministic: true,
+		Doc: "datediff(end, start): the number of days from start to end.",
+	},
+	{
+		Name: "day", Aliases: []string{"dayofmonth"}, Class: Scalar, Params: []Param{p("d", Temporal)}, MinArgs: 1,
+		Rule: Fixed, Returns: Int, Deterministic: true,
+		Doc: "day(d): the day of the month, 1 to 31.",
+	},
+	{
+		Name: "get_json_object", Class: Scalar, Params: []Param{p("json", Text), constant("path", Text)}, MinArgs: 2,
+		Rule: Fixed, Returns: String, Deterministic: true,
+		Doc: "get_json_object(json, path): the value at a JSONPath such as '$.a.b[0]' in the JSON text, as a string; NULL if the path is missing or the text is not valid JSON.",
+	},
+	{
+		Name: "greatest", Class: Scalar, Params: []Param{p("x", AnyType)}, MinArgs: 2, Variadic: true,
+		Rule: CommonOfAll, Deterministic: true,
+		Doc: "greatest(x, y, ...): the largest non-null argument.",
+	},
+	{
+		Name: "hour", Class: Scalar, Params: []Param{p("ts", Temporal)}, MinArgs: 1,
+		Rule: Fixed, Returns: Int, Deterministic: true,
+		Doc: "hour(ts): the hour, 0 to 23.",
+	},
+	{
+		Name: "if", Aliases: []string{"iff"}, Class: Scalar, Params: []Param{p("cond", Boolean), p("then", AnyType), p("else", AnyType)}, MinArgs: 3,
+		Rule: CommonOfRest, Deterministic: true,
+		Doc: "if(cond, a, b): a if cond is TRUE, else b.",
+	},
+	{
+		Name: "ifnull", Aliases: []string{"nvl"}, Class: Scalar, Params: []Param{p("x", AnyType), p("y", AnyType)}, MinArgs: 2,
+		Rule: CommonOfAll, Deterministic: true,
+		Doc: "ifnull(x, y): x if it is not NULL, else y.",
+	},
+	{
+		Name: "least", Class: Scalar, Params: []Param{p("x", AnyType)}, MinArgs: 2, Variadic: true,
+		Rule: CommonOfAll, Deterministic: true,
+		Doc: "least(x, y, ...): the smallest non-null argument.",
+	},
+	{
+		Name: "length", Aliases: []string{"char_length", "character_length", "len"}, Class: Scalar, Params: []Param{p("s", Of(String, Bytes))}, MinArgs: 1,
+		Rule: Fixed, Returns: Int, Deterministic: true,
+		Doc: "length(s): the number of characters in a string, or of bytes in a BINARY value.",
+	},
+	{
+		Name: "lower", Aliases: []string{"lcase"}, Class: Scalar, Params: []Param{p("s", Text)}, MinArgs: 1,
+		Rule: Fixed, Returns: String, Deterministic: true,
+		Doc: "lower(s): s in lower case.",
+	},
+	{
+		Name: "ltrim", Class: Scalar, Params: []Param{p("s", Text), p("chars", Text)}, MinArgs: 1,
+		Rule: Fixed, Returns: String, Deterministic: true,
+		Doc: "ltrim(s [, chars]): s without leading spaces, or without leading characters from chars. trim(LEADING chars FROM s) is parsed as ltrim(s, chars).",
+	},
+	{
+		Name: "max", Class: Aggregate, Params: []Param{p("x", AnyType)}, MinArgs: 1,
+		Rule: SameAsFirst, Deterministic: true, Distinct: true,
+		Doc: "max(x): the largest non-null value; NULL for an empty group.",
+	},
+	{
+		Name: "min", Class: Aggregate, Params: []Param{p("x", AnyType)}, MinArgs: 1,
+		Rule: SameAsFirst, Deterministic: true, Distinct: true,
+		Doc: "min(x): the smallest non-null value; NULL for an empty group.",
+	},
+	{
+		Name: "minute", Class: Scalar, Params: []Param{p("ts", Temporal)}, MinArgs: 1,
+		Rule: Fixed, Returns: Int, Deterministic: true,
+		Doc: "minute(ts): the minute, 0 to 59.",
+	},
+	{
+		Name: "month", Class: Scalar, Params: []Param{p("d", Temporal)}, MinArgs: 1,
+		Rule: Fixed, Returns: Int, Deterministic: true,
+		Doc: "month(d): the month, 1 to 12.",
+	},
+	{
+		Name: "nullif", Class: Scalar, Params: []Param{p("x", AnyType), p("y", AnyType)}, MinArgs: 2,
+		Rule: SameAsFirst, Deterministic: true,
+		Doc: "nullif(x, y): NULL if x = y, else x.",
+	},
+	{
+		Name: "read_files", Class: Table, Params: []Param{constant("path", Text)}, MinArgs: 1,
+		NamedOptions: true, Deterministic: true,
+		Doc: "read_files(path, format => 'json' | 'csv', option => value, ...): the files under path as a table. Read with STREAM, it is an incremental source of new files.",
+	},
+	{
+		Name: "replace", Class: Scalar, Params: []Param{p("s", Text), p("search", Text), p("replacement", Text)}, MinArgs: 2,
+		Rule: Fixed, Returns: String, Deterministic: true,
+		Doc: "replace(s, search [, replacement]): s with every search replaced by replacement (by default, removed).",
+	},
+	{
+		Name: "round", Class: Scalar, Params: []Param{p("x", Numeric), constant("digits", Integer)}, MinArgs: 1,
+		Rule: SameAsFirst, Deterministic: true,
+		Doc: "round(x [, digits]): x rounded half up to digits decimal places (default 0).",
+	},
+	{
+		Name: "rtrim", Class: Scalar, Params: []Param{p("s", Text), p("chars", Text)}, MinArgs: 1,
+		Rule: Fixed, Returns: String, Deterministic: true,
+		Doc: "rtrim(s [, chars]): s without trailing spaces, or without trailing characters from chars. trim(TRAILING chars FROM s) is parsed as rtrim(s, chars).",
+	},
+	{
+		Name: "second", Class: Scalar, Params: []Param{p("ts", Temporal)}, MinArgs: 1,
+		Rule: Fixed, Returns: Int, Deterministic: true,
+		Doc: "second(ts): the second, 0 to 59.",
+	},
+	{
+		Name: "substring", Aliases: []string{"substr"}, Class: Scalar, Params: []Param{p("s", Text), p("pos", Integer), p("len", Integer)}, MinArgs: 2,
+		Rule: Fixed, Returns: String, Deterministic: true,
+		Doc: "substring(s, pos [, len]): the part of s from the 1-based position pos (negative counts from the end), of at most len characters. substring(s FROM pos FOR len) is parsed as this function.",
+	},
+	{
+		Name: "sum", Class: Aggregate, Params: []Param{p("x", Numeric)}, MinArgs: 1,
+		Rule: SumRule, Deterministic: true, Distinct: true,
+		Doc: "sum(x): the sum of the non-null values; NULL for an empty group. BIGINT for integers, DOUBLE for floats, DECIMAL for decimals.",
+	},
+	{
+		Name: "to_date", Class: Scalar, Params: []Param{p("x", Of(String, Date, Timestamp)), constant("fmt", Text)}, MinArgs: 1,
+		Rule: Fixed, Returns: Date, Deterministic: true,
+		Doc: "to_date(x [, fmt]): x as a DATE, parsing a string with the Databricks datetime pattern fmt (default yyyy-MM-dd); NULL if it does not parse.",
+	},
+	{
+		Name: "to_timestamp", Class: Scalar, Params: []Param{p("x", Of(String, Date, Timestamp)), constant("fmt", Text)}, MinArgs: 1,
+		Rule: Fixed, Returns: Timestamp, Deterministic: true,
+		Doc: "to_timestamp(x [, fmt]): x as a TIMESTAMP, parsing a string with the Databricks datetime pattern fmt (default: ISO 8601); NULL if it does not parse.",
+	},
+	{
+		Name: "trim", Aliases: []string{"btrim"}, Class: Scalar, Params: []Param{p("s", Text), p("chars", Text)}, MinArgs: 1,
+		Rule: Fixed, Returns: String, Deterministic: true,
+		Doc: "trim(s [, chars]): s without leading and trailing spaces, or characters from chars. trim(BOTH chars FROM s) is parsed as trim(s, chars). Note the order: the string comes first.",
+	},
+	{
+		Name: "upper", Aliases: []string{"ucase"}, Class: Scalar, Params: []Param{p("s", Text)}, MinArgs: 1,
+		Rule: Fixed, Returns: String, Deterministic: true,
+		Doc: "upper(s): s in upper case.",
+	},
+	{
+		Name: "year", Class: Scalar, Params: []Param{p("d", Temporal)}, MinArgs: 1,
+		Rule: Fixed, Returns: Int, Deterministic: true,
+		Doc: "year(d): the year.",
+	},
+}

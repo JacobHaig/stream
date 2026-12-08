@@ -1,0 +1,3 @@
+# Reordered so merge=ours survives the binary macro
+# (binary = -diff -merge -text, so "merge=ours binary" would unset merge).
+graph.db.zst binary merge=ours

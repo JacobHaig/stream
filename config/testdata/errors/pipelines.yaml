@@ -1,0 +1,11 @@
+pipelines:
+  - name: ok
+    sql: [a, b]
+  - name: ok
+    sql: c
+  - name: nosql
+  - just-a-string
+  -
+  - name: a/b
+    sql: d
+  - sql: []

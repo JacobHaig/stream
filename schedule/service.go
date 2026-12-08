@@ -1,0 +1,1615 @@
+// Package schedule runs pipelines as a long-lived service: each pipeline
+// has a trigger (every, continuous, cron, manual, once), the service checks
+// its sources cheaply and runs an update when there is new input, wakes
+// pipelines when an upstream pipeline commits a table they read, and can
+// pause, resume, run now, full refresh and cancel.
+//
+// The service drives package engine through its public API: one
+// long-lived engine holds every pipeline (as Triggered), and each update is
+// one Engine.RunPipeline call. Between updates the engine keeps each
+// pipeline's compiled graph and operator state in memory, so an update only
+// reads what is new. Exactly-once output comes from the engine's
+// checkpoints, so a canceled or interrupted update resumes safely at the
+// next one.
+//
+// Dependencies between pipelines come from their table sources (a pipeline
+// that reads a table another pipeline of the service writes) and from
+// DependsOn. At start, a pipeline's first update waits until its upstreams
+// finished their first update. A full refresh cascades to every pipeline
+// downstream, which refreshes after its upstreams did.
+package schedule
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/uhstray-io/stream/engine"
+	"github.com/uhstray-io/stream/observe"
+	"github.com/uhstray-io/stream/storage"
+)
+
+// Errors of the control methods.
+var (
+	ErrUnknownPipeline = errors.New("schedule: unknown pipeline")
+	ErrNotRunning      = errors.New("schedule: no update is running or queued")
+	ErrStopped         = errors.New("schedule: the service is not running")
+)
+
+// Service runs pipelines on their triggers. Create it with New, add
+// pipelines with Add, then call Run.
+type Service struct {
+	cfg config
+	rec *observe.Recorder
+	met *observe.Metrics
+
+	mu      sync.Mutex
+	pipes   []*pipe
+	byName  map[string]*pipe
+	running bool
+	ran     bool // Run was called: a service runs once
+	stopped bool // Run's context was canceled: no new updates
+	started time.Time
+	ready   bool
+	sem     chan struct{}
+	runs    int // updates running now
+	rows    int64
+	// eng runs every update: one long-lived engine for the service's
+	// pipelines, built by Run. Between updates it keeps each pipeline's
+	// compiled graph and state in memory.
+	eng *engine.Engine
+}
+
+type config struct {
+	checkpoints string
+	log         *slog.Logger
+	engineOpts  []engine.Option
+	idle        time.Duration
+	grace       time.Duration
+	maxRunning  int
+	failBackoff time.Duration
+	unready     int
+}
+
+// Option configures a Service.
+type Option func(*config)
+
+// Checkpoints sets the checkpoint location of every pipeline (required).
+func Checkpoints(url string) Option { return func(c *config) { c.checkpoints = url } }
+
+// Logger sets the logger; the default is slog.Default().
+func Logger(l *slog.Logger) Option { return func(c *config) { c.log = l } }
+
+// EngineOptions adds options to the engine of every update (Retries,
+// Backoff, KeepCheckpoints ...). Checkpoints, Logger and OnEvent are set by
+// the service.
+func EngineOptions(opts ...engine.Option) Option {
+	return func(c *config) { c.engineOpts = append(c.engineOpts, opts...) }
+}
+
+// ContinuousIdle sets how long a Continuous pipeline waits after a check
+// that found nothing new. The default is 1s.
+func ContinuousIdle(d time.Duration) Option { return func(c *config) { c.idle = d } }
+
+// ShutdownGrace sets how long Run waits, after its context is canceled,
+// for running updates to stop: they stop between steps, and an epoch whose
+// commit has started finishes first. After the grace the commits are cut
+// too. The default is 10s; 0 cuts at once. Either is safe: the next start
+// resumes from the last checkpoint and replays an unfinished epoch.
+func ShutdownGrace(d time.Duration) Option { return func(c *config) { c.grace = d } }
+
+// MaxConcurrentUpdates limits how many updates run at once; 0 (the
+// default) is no limit.
+func MaxConcurrentUpdates(n int) Option { return func(c *config) { c.maxRunning = n } }
+
+// FailureBackoff sets the first delay before a failed pipeline is tried
+// again without new input; it doubles up to 10 minutes. The default is 30s.
+func FailureBackoff(d time.Duration) Option { return func(c *config) { c.failBackoff = d } }
+
+// UnreadyAfter sets after how many failed updates in a row a pipeline makes
+// the service not ready (Ready). The default is 3.
+func UnreadyAfter(n int) Option { return func(c *config) { c.unready = max(n, 1) } }
+
+// New returns a service. rec receives the run model of every update; m (may
+// be nil) gets the scheduler's metrics. If rec is nil, the service makes
+// one.
+func New(rec *observe.Recorder, m *observe.Metrics, opts ...Option) *Service {
+	cfg := config{log: slog.Default(), idle: time.Second, grace: 10 * time.Second, failBackoff: 30 * time.Second, unready: 3}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	if rec == nil {
+		rec = observe.NewRecorder(observe.WithMetrics(m))
+	}
+	s := &Service{cfg: cfg, rec: rec, met: m, byName: map[string]*pipe{}}
+	if cfg.maxRunning > 0 {
+		s.sem = make(chan struct{}, cfg.maxRunning)
+	}
+	return s
+}
+
+// Recorder returns the service's recorder.
+func (s *Service) Recorder() *observe.Recorder { return s.rec }
+
+// Checkpoints returns the checkpoint location.
+func (s *Service) Checkpoints() string { return s.cfg.checkpoints }
+
+// pipe is one pipeline of the service.
+type pipe struct {
+	s         *Service
+	published []byte                          // the last snapshot published (JSON), to skip repeats
+	planned   map[uint64][]engine.SourceEvent // source ranges of the running update's epochs
+	name      string
+	p         engine.Pipeline
+	trig      Trigger
+	origin    string
+	path      string
+	dependsOn []string
+	info      *observe.PipelineInfo
+	wake      chan struct{}
+	firstDone chan struct{} // closed after the first update (any outcome)
+
+	// Guarded by Service.mu.
+	state       observe.PipelineState
+	paused      bool
+	next        time.Time
+	upstreams   []string
+	downstreams []string
+	request     *request // an update asked for, not started yet
+	queued      *observe.Queued
+	cancel      context.CancelFunc // of the running or queued update
+	canceled    bool               // cancel was asked for the current update
+	waiting     string
+	lastErr     string
+	failures    int
+	lastFail    time.Time
+	sources     map[string]*observe.SourceStatus
+	seen        map[string][]byte // latest offsets when the last update started
+	stateBytes  int64
+	nodeState   []observe.NodeState // per node, at the last checkpoint read
+	done        bool                // a once pipeline that ran
+	refreshing  bool                // a full refresh is pending or running
+}
+
+// request is an update asked for by a person, an upstream or the start.
+type request struct {
+	cause       string
+	reason      string
+	fullRefresh bool
+	since       time.Time
+}
+
+// PipelineOption configures a pipeline added with Add.
+type PipelineOption func(*pipe)
+
+// DependsOn adds dependencies on other pipelines of the service, besides
+// the ones found through table sources.
+func DependsOn(names ...string) PipelineOption {
+	return func(p *pipe) { p.dependsOn = append(p.dependsOn, names...) }
+}
+
+// Origin describes where the pipeline comes from, for the dashboard:
+// "sql" with the folder, "dataframe" or "typed". The default is found
+// from the definition (dataframe or typed).
+func Origin(origin, path string) PipelineOption {
+	return func(p *pipe) { p.origin, p.path = origin, path }
+}
+
+// Add adds a pipeline (built with the DataFrame API, loaded from SQL, or a
+// typed pipeline) with its trigger. It describes the pipeline (compiling
+// it if it can; a pipeline whose input is not there yet still works).
+func (s *Service) Add(ctx context.Context, p engine.Pipeline, t Trigger, opts ...PipelineOption) error {
+	if p == nil {
+		return errors.New("schedule: Add: nil pipeline")
+	}
+	if t.kind == "every" && t.interval <= 0 {
+		return fmt.Errorf("schedule: pipeline %s: every needs a positive interval", p.Name())
+	}
+	info, err := observe.Describe(ctx, p)
+	if err != nil {
+		return fmt.Errorf("schedule: pipeline %s: %w", p.Name(), err)
+	}
+	pp := &pipe{s: s, name: p.Name(), p: p, trig: t, info: info, wake: make(chan struct{}, 1),
+		firstDone: make(chan struct{}), state: observe.PipelineIdle, sources: map[string]*observe.SourceStatus{}}
+	for _, o := range opts {
+		o(pp)
+	}
+	if pp.origin == "" {
+		pp.origin = info.Origin
+	}
+	info.Origin, info.Path = pp.origin, pp.path
+	for _, src := range info.Sources {
+		pp.sources[src.Name] = &observe.SourceStatus{Name: src.Name, Kind: src.Kind, Path: src.Path}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running {
+		return fmt.Errorf("schedule: Add %s: the service is running", pp.name)
+	}
+	if _, ok := s.byName[pp.name]; ok {
+		return fmt.Errorf("schedule: pipeline %s added twice", pp.name)
+	}
+	s.pipes = append(s.pipes, pp)
+	s.byName[pp.name] = pp
+	s.rec.Register(info, t.String())
+	return nil
+}
+
+// Names returns the pipeline names in the order they were added.
+func (s *Service) Names() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, len(s.pipes))
+	for i, p := range s.pipes {
+		out[i] = p.name
+	}
+	return out
+}
+
+// Pipeline returns the definition of a pipeline.
+func (s *Service) Pipeline(name string) (engine.Pipeline, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p, ok := s.byName[name]; ok {
+		return p.p, true
+	}
+	return nil, false
+}
+
+// plan finds the dependencies between pipelines and checks them.
+func (s *Service) plan() error {
+	owner := map[string]string{} // normalized table location -> pipeline
+	var errs []error
+	for _, p := range s.pipes {
+		for _, t := range p.info.Tables {
+			if t.Location == "" {
+				continue
+			}
+			loc := observe.NormalizeLocation(t.Location)
+			if o, ok := owner[loc]; ok && o != p.name {
+				errs = append(errs, fmt.Errorf("schedule: pipelines %s and %s both write %s", o, p.name, t.Location))
+			}
+			owner[loc] = p.name
+		}
+	}
+	for _, p := range s.pipes {
+		ups := []string{}
+		for _, n := range p.dependsOn {
+			if s.byName[n] == nil {
+				errs = append(errs, fmt.Errorf("schedule: pipeline %s depends on %s, which was not added", p.name, n))
+				continue
+			}
+			if n != p.name {
+				ups = append(ups, n)
+			}
+		}
+		for _, src := range p.info.Sources {
+			if src.TableLocation == "" {
+				continue
+			}
+			if o, ok := owner[observe.NormalizeLocation(src.TableLocation)]; ok && o != p.name {
+				ups = append(ups, o)
+			}
+		}
+		slices.Sort(ups)
+		p.upstreams = slices.Compact(ups)
+	}
+	s.setLayers(owner)
+	for _, p := range s.pipes {
+		p.downstreams = []string{}
+		for _, q := range s.pipes {
+			if slices.Contains(q.upstreams, p.name) {
+				p.downstreams = append(p.downstreams, q.name)
+			}
+		}
+	}
+	// Cycles.
+	state := map[string]int{}
+	var visit func(n string, path []string) []string
+	visit = func(n string, path []string) []string {
+		switch state[n] {
+		case 1:
+			return append(path, n)
+		case 2:
+			return nil
+		}
+		state[n] = 1
+		for _, up := range s.byName[n].upstreams {
+			if c := visit(up, append(path, n)); c != nil {
+				return c
+			}
+		}
+		state[n] = 2
+		return nil
+	}
+	for _, p := range s.pipes {
+		if c := visit(p.name, nil); c != nil {
+			errs = append(errs, fmt.Errorf("schedule: pipeline dependencies have a cycle: %s", strings.Join(c, " <- ")))
+			break
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// setLayers sets the table layers of every pipeline, counting the depth of
+// the tables they read in other pipelines (with s.mu held). A
+// PipelineInfo is never changed once others may read it (the recorder
+// reads it under its own lock): a pipeline whose layers change gets a new
+// copy, registered with the recorder again.
+func (s *Service) setLayers(owner map[string]string) {
+	done := map[string]bool{}
+	var visit func(p *pipe, stack []string)
+	visit = func(p *pipe, stack []string) {
+		if done[p.name] || slices.Contains(stack, p.name) {
+			return
+		}
+		srcDepth := map[string]int{}
+		for _, src := range p.info.Sources {
+			srcDepth[src.Name] = -1
+			if src.TableLocation == "" {
+				continue
+			}
+			loc := observe.NormalizeLocation(src.TableLocation)
+			o, ok := owner[loc]
+			if !ok || o == p.name {
+				continue
+			}
+			up := s.byName[o]
+			visit(up, append(stack, p.name))
+			for _, t := range up.info.Tables {
+				if observe.NormalizeLocation(t.Location) == loc {
+					srcDepth[src.Name] = t.Depth
+				}
+			}
+		}
+		info := p.info.Clone()
+		observe.SetLayers(info, func(src string) int { return srcDepth[src] })
+		changed := false
+		for i, t := range info.Tables {
+			old := p.info.Tables[i]
+			changed = changed || t.Depth != old.Depth || t.Layer != old.Layer
+		}
+		if changed {
+			p.info = info
+			s.rec.Register(info, p.trig.String())
+		}
+		done[p.name] = true
+	}
+	for _, p := range s.pipes {
+		visit(p, nil)
+	}
+}
+
+// Run runs the service until ctx is canceled (or, when every pipeline is
+// Once, until they all ran). It returns nil on a clean shutdown. All
+// updates run on one long-lived engine, which keeps each pipeline's graph
+// and state in memory between updates. When ctx is canceled, running
+// updates stop between steps (a started commit gets ShutdownGrace to
+// finish); either way the tables stay exactly-once correct. Run may be
+// called once: a second call returns an error.
+func (s *Service) Run(ctx context.Context) error {
+	s.mu.Lock()
+	if s.running {
+		s.mu.Unlock()
+		return errors.New("schedule: Run is already running")
+	}
+	if s.ran {
+		s.mu.Unlock()
+		return errors.New("schedule: Run was already called: a Service runs once; create a new one with New")
+	}
+	if s.cfg.checkpoints == "" {
+		s.mu.Unlock()
+		return errors.New("schedule: no checkpoint location: use schedule.Checkpoints(url)")
+	}
+	if err := s.plan(); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	s.running, s.ran, s.stopped, s.started = true, true, false, time.Now()
+	pipes := slices.Clone(s.pipes)
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.running, s.ready = false, false
+		s.mu.Unlock()
+	}()
+
+	if _, err := storage.Open(ctx, s.cfg.checkpoints); err != nil {
+		return fmt.Errorf("schedule: open checkpoints: %w", err)
+	}
+	names := make([]string, 0, len(pipes))
+	for _, p := range pipes {
+		names = append(names, p.name)
+	}
+	if err := s.rec.Load(ctx, names...); err != nil {
+		s.cfg.log.Warn("schedule: load update history", "error", err)
+	}
+	// Read every checkpoint once: the service is ready after this.
+	for _, p := range pipes {
+		if cp, err := engine.ReadCheckpoint(ctx, s.cfg.checkpoints, p.name); err == nil {
+			s.setStateBytes(p, cp)
+		}
+	}
+
+	// One engine runs every update.
+	opts := append([]engine.Option{engine.Checkpoints(s.cfg.checkpoints), engine.Logger(s.cfg.log),
+		engine.OnEvent(s.handleEvent)}, s.cfg.engineOpts...)
+	eng := engine.New(opts...)
+	for _, p := range pipes {
+		if err := eng.Add(p.p, engine.Triggered()); err != nil {
+			return fmt.Errorf("schedule: pipeline %s: %w", p.name, err)
+		}
+	}
+	s.mu.Lock()
+	s.eng = eng
+	s.mu.Unlock()
+
+	// Updates run under hard, which outlives ctx: when ctx ends, the
+	// engine stops them between steps (Stop), then hard ends.
+	hard, cancelHard := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelHard()
+	stopped := make(chan struct{})
+	stopEngine := func(grace time.Duration) {
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), max(grace, 0))
+		defer cancel()
+		if err := eng.Stop(sctx); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+			s.cfg.log.Warn("schedule: stop the engine", "error", err)
+		}
+		cancelHard()
+	}
+	stopGrace := context.AfterFunc(ctx, func() {
+		defer close(stopped)
+		s.mu.Lock()
+		s.stopped = true
+		s.mu.Unlock()
+		stopEngine(s.cfg.grace)
+	})
+	defer func() {
+		if stopGrace() {
+			stopEngine(s.cfg.grace) // every pipeline was Once: release the engine
+		} else {
+			<-stopped
+		}
+	}()
+
+	s.mu.Lock()
+	s.ready = true
+	for _, p := range pipes {
+		if p.trig.Kind() != "manual" {
+			cause := observe.CauseStartup
+			if p.trig.Kind() == "once" {
+				cause = observe.CauseOnce
+			}
+			p.request = &request{cause: cause, reason: "the service started", since: time.Now()}
+		} else {
+			close(p.firstDone)
+		}
+		s.setState(p, observe.PipelineIdle)
+	}
+	s.mu.Unlock()
+
+	allOnce := true
+	for _, p := range pipes {
+		allOnce = allOnce && p.trig.Kind() == "once"
+	}
+	loopCtx := ctx
+	var wg sync.WaitGroup
+	for _, p := range pipes {
+		wg.Go(func() { p.loop(loopCtx, hard) })
+	}
+	wg.Wait()
+	s.mu.Lock()
+	for _, p := range pipes {
+		if !p.done || p.state != observe.PipelineFailed && p.state != observe.PipelineCompleted {
+			s.setState(p, observe.PipelineStopped)
+		}
+	}
+	var errs []error
+	if allOnce {
+		for _, p := range pipes {
+			if p.lastErr != "" {
+				errs = append(errs, fmt.Errorf("pipeline %s: %s", p.name, p.lastErr))
+			}
+		}
+	}
+	s.mu.Unlock()
+	return errors.Join(errs...)
+}
+
+// loop is the life of one pipeline in the service.
+func (p *pipe) loop(ctx, hard context.Context) {
+	s := p.s
+	firstClosed := false
+	defer func() {
+		if !firstClosed && p.trig.Kind() != "manual" {
+			close(p.firstDone)
+		}
+	}()
+	lastCheck := time.Now()
+	for {
+		s.mu.Lock()
+		if p.trig.Kind() == "once" && p.done {
+			s.mu.Unlock()
+			return
+		}
+		var timer <-chan time.Time
+		var t *time.Timer
+		if p.request == nil && !p.paused {
+			if next, ok := p.trig.next(lastCheck, s.cfg.idle); ok {
+				if p.failures > 0 {
+					next = laterOf(next, p.lastFail.Add(backoff(s.cfg.failBackoff, p.failures)))
+				}
+				p.next = next
+				t = time.NewTimer(time.Until(next))
+				timer = t.C
+			} else {
+				p.next = time.Time{}
+			}
+		} else {
+			p.next = time.Time{}
+		}
+		s.publish(p)
+		ready := p.request != nil && (!p.paused || p.request.cause == observe.CauseManual || p.request.fullRefresh)
+		s.mu.Unlock()
+
+		scheduled := false
+		if !ready {
+			select {
+			case <-ctx.Done():
+				stopTimer(t)
+				return
+			case <-p.wake:
+			case <-timer:
+				scheduled = true
+			}
+			stopTimer(t)
+		}
+		if ctx.Err() != nil {
+			return
+		}
+
+		s.mu.Lock()
+		req := p.request
+		paused := p.paused
+		s.mu.Unlock()
+		if req != nil && paused && req.cause != observe.CauseManual && !req.fullRefresh {
+			continue // kept until resume
+		}
+		if req == nil && !scheduled {
+			continue
+		}
+		if req == nil {
+			// A scheduled check: run only when a source has new input.
+			lastCheck = time.Now()
+			newData, reason, forced := p.check(ctx)
+			if !newData && !forced {
+				continue
+			}
+			cause := observe.CauseNewData
+			if p.trig.Kind() == "cron" {
+				cause = observe.CauseSchedule
+			}
+			req = &request{cause: cause, reason: reason, since: time.Now()}
+			s.mu.Lock()
+			if p.request == nil {
+				p.request = req
+			} else {
+				req = p.request
+			}
+			s.mu.Unlock()
+		}
+		// Hold the first update until the upstreams ran theirs, and a full
+		// refresh until refreshing upstreams finished.
+		if !p.waitUpstreams(ctx) {
+			return
+		}
+		p.runUpdate(ctx, hard)
+		lastCheck = time.Now()
+		if !firstClosed && p.trig.Kind() != "manual" {
+			firstClosed = true
+			close(p.firstDone)
+		}
+	}
+}
+
+func laterOf(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+func backoff(base time.Duration, failures int) time.Duration {
+	d := base
+	for i := 1; i < failures && d < 10*time.Minute; i++ {
+		d *= 2
+	}
+	return min(d, 10*time.Minute)
+}
+
+func stopTimer(t *time.Timer) {
+	if t != nil {
+		t.Stop()
+	}
+}
+
+// waitUpstreams waits, queued, until the upstreams finished their first
+// update and until no upstream has a full refresh pending. It reads the
+// request again each time: when the request is dropped (Cancel) or held
+// (Pause) while it waits, the wait ends unqueued, and runUpdate then finds
+// nothing to run. It returns false when ctx is canceled.
+func (p *pipe) waitUpstreams(ctx context.Context) bool {
+	s := p.s
+	for {
+		s.mu.Lock()
+		req := p.request
+		if req == nil || p.paused && req.cause != observe.CauseManual && !req.fullRefresh {
+			s.unqueue(p)
+			s.mu.Unlock()
+			return true
+		}
+		var blocker string
+		var wait <-chan struct{}
+		for _, name := range p.upstreams {
+			up := s.byName[name]
+			select {
+			case <-up.firstDone:
+			default:
+				blocker, wait = "waiting for upstream "+name+" to run first", up.firstDone
+			}
+			if blocker == "" && req.fullRefresh && up.refreshing {
+				blocker = "waiting for the full refresh of upstream " + name
+			}
+			if blocker != "" {
+				break
+			}
+		}
+		if blocker == "" {
+			s.mu.Unlock()
+			return true
+		}
+		if p.queued == nil || p.queued.Reason != blocker {
+			p.queued = &observe.Queued{Reason: blocker, Since: time.Now().UTC()}
+			s.setState(p, observe.PipelineQueued)
+		}
+		s.mu.Unlock()
+		var t *time.Timer
+		var tick <-chan time.Time
+		if wait == nil {
+			// An upstream's refresh ends with a wake; poll as well.
+			t = time.NewTimer(time.Second)
+			tick = t.C
+		}
+		select {
+		case <-ctx.Done():
+			stopTimer(t)
+			return false
+		case <-wait:
+		case <-p.wake:
+		case <-tick:
+		}
+		stopTimer(t)
+	}
+}
+
+// unqueue ends a queued wait that will not run (with s.mu held).
+func (s *Service) unqueue(p *pipe) {
+	if p.queued == nil {
+		return
+	}
+	p.queued = nil
+	if p.state == observe.PipelineQueued {
+		s.setState(p, observe.PipelineIdle) // or paused
+	}
+}
+
+// check polls the sources of a pipeline: newData is true when a source has
+// input after the committed offsets and after what the last update saw;
+// forced is true when the pipeline should run anyway (a pending epoch, an
+// unknown source, a retry after a failure).
+func (p *pipe) check(ctx context.Context) (newData bool, reason string, forced bool) {
+	s := p.s
+	start := time.Now()
+	cp, err := engine.ReadCheckpoint(ctx, s.cfg.checkpoints, p.name)
+	if err != nil {
+		return false, "", true
+	}
+	s.setStateBytes(p, cp)
+	s.mu.Lock()
+	seen, info := p.seen, p.info
+	failures := p.failures
+	failed := failures > 0 && time.Since(p.lastFail) >= backoff(s.cfg.failBackoff, failures)
+	s.mu.Unlock()
+	if cp.Pending {
+		return true, "an unfinished epoch is pending", false
+	}
+	if cp.RefreshPending {
+		return true, "an unfinished full refresh is pending", false
+	}
+	var news, bad []string
+	for _, src := range info.Sources {
+		t0 := time.Now()
+		st := observe.SourceStatus{Name: src.Name, Kind: src.Kind, Path: src.Path}
+		committed := cp.Ends[src.Name]
+		st.Offset = observe.DescribeOffset(committed)
+		if src.Latest == nil {
+			forced = true
+		} else if latest, err := src.Latest(ctx, committed); err != nil {
+			st.Error = err.Error()
+			bad = append(bad, src.Name)
+		} else {
+			if src.Backlog == nil {
+				if n, unit, ok := observe.Backlog(committed, latest); ok {
+					st.Backlog, st.BacklogUnit = &n, unit
+				}
+			}
+			if !bytes.Equal(latest, committed) && !bytes.Equal(latest, seen[src.Name]) {
+				news = append(news, src.Name)
+			}
+		}
+		if err := sourceBacklog(ctx, src, committed, &st); err != nil && st.Error == "" {
+			st.Error = err.Error()
+		}
+		now := time.Now().UTC()
+		st.LastCheck = &now
+		st.PollMS = now.Sub(t0).Milliseconds()
+		s.mu.Lock()
+		if old := p.sources[src.Name]; old != nil {
+			st.LastNewInput = old.LastNewInput
+		}
+		if slices.Contains(news, src.Name) {
+			st.LastNewInput = &now
+		}
+		p.sources[src.Name] = &st
+		s.mu.Unlock()
+		s.setBacklogMetric(p, st)
+	}
+	if s.met != nil {
+		s.met.SourcePoll.With(p.name).Observe(time.Since(start).Seconds())
+	}
+	if len(news) > 0 {
+		return true, "new input in " + strings.Join(news, ", "), false
+	}
+	// A source that cannot be read: run an update, so that the error is
+	// recorded as a failed update (and retried with the failure backoff).
+	if len(bad) > 0 && (failures == 0 || failed) {
+		return false, "cannot read " + strings.Join(bad, ", "), true
+	}
+	if failed {
+		return false, "retry after a failure", true
+	}
+	return false, "", forced
+}
+
+// runUpdate runs one update of the pending request.
+func (p *pipe) runUpdate(ctx, hard context.Context) {
+	s := p.s
+	s.mu.Lock()
+	req := p.request
+	if req == nil || s.stopped {
+		s.unqueue(p)
+		s.mu.Unlock()
+		return
+	}
+	if p.paused && req.cause != observe.CauseManual && !req.fullRefresh {
+		// Paused after the check: the request waits for Resume.
+		s.unqueue(p)
+		s.mu.Unlock()
+		return
+	}
+	p.request = nil
+	p.canceled = false
+	info := p.info
+	uctx, cancel := context.WithCancel(hard)
+	defer cancel()
+	p.cancel = cancel
+	if req.fullRefresh {
+		p.refreshing = true
+	}
+	s.mu.Unlock()
+
+	if info.CompileError != "" {
+		// The input may be there now: compile again for the flows' plans.
+		if ni, err := s.Redescribe(uctx, p.name); err == nil {
+			info = ni
+		}
+	}
+	id := s.rec.Begin(p.name, req.cause, req.reason, req.fullRefresh)
+	s.rec.ServiceEvent(p.name, "update_queued", "info", fmt.Sprintf("update %d queued: %s", id, orText(req.reason, req.cause)))
+
+	// Wait for a slot.
+	if s.sem != nil {
+		s.mu.Lock()
+		p.queued = &observe.Queued{Reason: "waiting for a free slot", Since: time.Now().UTC()}
+		s.setState(p, observe.PipelineQueued)
+		s.mu.Unlock()
+		select {
+		case s.sem <- struct{}{}:
+			defer func() { <-s.sem }()
+		case <-uctx.Done():
+			s.release(p)
+			s.rec.Cancel(p.name, observe.UpdateCanceled, "canceled before it started")
+			s.endUpdate(p, req, nil)
+			return
+		case <-ctx.Done():
+			s.release(p)
+			s.rec.Cancel(p.name, observe.UpdateCanceled, "the service stopped")
+			s.endUpdate(p, req, nil)
+			return
+		}
+	}
+
+	// Record what the sources hold now, so that a failed update is not
+	// retried until new input arrives (or the failure backoff passes).
+	seen := map[string][]byte{}
+	for _, src := range info.Sources {
+		if src.Latest == nil {
+			continue
+		}
+		if cur, err := src.Latest(uctx, nil); err == nil {
+			seen[src.Name] = cur
+		}
+	}
+
+	s.mu.Lock()
+	p.queued = nil
+	p.seen = seen
+	s.runs++
+	s.setState(p, observe.PipelineRunning)
+	s.mu.Unlock()
+
+	s.mu.Lock()
+	p.planned = nil
+	eng := s.eng
+	s.mu.Unlock()
+	res, err := eng.RunPipeline(uctx, p.name, engine.RunOptions{FullRefresh: req.fullRefresh, Cause: req.cause})
+	refreshPending := errors.Is(err, engine.ErrUpstreamRefreshPending)
+	if errors.Is(err, engine.ErrStopped) {
+		err = nil // the service is shutting down
+	}
+	// The engine may stop before it starts the update (a bad definition,
+	// a refresh it cannot do, a cancel while waiting).
+	s.release(p)
+	if _, open := s.rec.CurrentSummary(p.name); open {
+		switch {
+		case refreshPending:
+			// Not a failure: the upstream's refresh commits, which wakes
+			// this pipeline again.
+			s.rec.Cancel(p.name, observe.UpdateWaiting, "waiting for the full refresh of an upstream pipeline")
+		case uctx.Err() != nil || res.State == engine.StateStopped:
+			s.rec.Cancel(p.name, observe.UpdateCanceled, "canceled")
+		case err != nil:
+			s.rec.Cancel(p.name, observe.UpdateFailed, err.Error())
+		default:
+			s.rec.Cancel(p.name, observe.UpdateCompleted, "")
+		}
+	}
+	if refreshPending {
+		err = nil
+	}
+	s.mu.Lock()
+	s.runs--
+	switch {
+	case refreshPending:
+		p.waiting = "waiting for the full refresh of an upstream pipeline"
+	case res.State == engine.StateWaiting:
+		p.waiting = res.Waiting
+	case res.State == engine.StateCompleted:
+		p.waiting = ""
+	}
+	s.mu.Unlock()
+	if (uctx.Err() != nil || res.State == engine.StateStopped) && err != nil {
+		err = nil // canceled or shut down: not a failure
+		s.mu.Lock()
+		p.seen = nil // run again at the next check
+		s.mu.Unlock()
+	}
+	s.endUpdate(p, req, err)
+	if hard.Err() == nil {
+		p.refreshSources(hard, err == nil && res.State == engine.StateCompleted)
+	}
+
+	// A pipeline whose input was missing when it was added has no compiled
+	// plan yet; one whose schema changed has a stale one. Describe it again
+	// so the next updates show their plans and operators.
+	s.mu.Lock()
+	stale := info.CompileError != ""
+	s.mu.Unlock()
+	if u, ok := s.rec.Last(p.name); ok && u.ID > 0 && len(u.SchemaChanges) > 0 {
+		stale = true
+	}
+	if stale && hard.Err() == nil {
+		dctx, dcancel := context.WithTimeout(hard, time.Minute)
+		if _, err := s.Redescribe(dctx, p.name); err != nil {
+			s.cfg.log.Debug("schedule: describe again", "pipeline", p.name, "error", err)
+		}
+		dcancel()
+	}
+}
+
+// sourceBacklog fills the backlog of st from the source's own count (files
+// listed, or table versions in the log), which works even when a file is
+// bad and Latest fails. The backlog stays unknown (nil) if the source
+// cannot count.
+func sourceBacklog(ctx context.Context, src *observe.SourceInfo, committed []byte, st *observe.SourceStatus) error {
+	if src.Backlog == nil {
+		return nil
+	}
+	n, size, err := src.Backlog(ctx, committed)
+	if err != nil {
+		return err
+	}
+	count := int64(n)
+	st.Backlog, st.BacklogBytes, st.BacklogUnit = &count, &size, "files"
+	if src.Kind == "table" {
+		st.BacklogUnit = "versions"
+	}
+	return nil
+}
+
+// refreshSources counts the sources' backlogs again after an update, from
+// the offsets it committed. After an update that completed, the engine
+// read every source, so earlier read errors are cleared.
+func (p *pipe) refreshSources(ctx context.Context, completed bool) {
+	s := p.s
+	cp, err := engine.ReadCheckpoint(ctx, s.cfg.checkpoints, p.name)
+	if err != nil {
+		return
+	}
+	s.setStateBytes(p, cp)
+	s.mu.Lock()
+	info := p.info
+	s.mu.Unlock()
+	for _, src := range info.Sources {
+		var st observe.SourceStatus
+		counted := src.Backlog != nil && sourceBacklog(ctx, src, cp.Ends[src.Name], &st) == nil
+		s.mu.Lock()
+		cur := p.sources[src.Name]
+		if cur != nil {
+			if completed {
+				cur.Error = ""
+			}
+			if counted {
+				cur.Backlog, cur.BacklogBytes, cur.BacklogUnit = st.Backlog, st.BacklogBytes, st.BacklogUnit
+			}
+			cur.Offset = observe.DescribeOffset(cp.Ends[src.Name])
+			st = *cur
+		}
+		s.mu.Unlock()
+		if cur != nil && counted {
+			s.setBacklogMetric(p, st)
+		}
+	}
+}
+
+// setBacklogMetric sets the backlog gauge of a source, or removes it when
+// the backlog is unknown.
+func (s *Service) setBacklogMetric(p *pipe, st observe.SourceStatus) {
+	if s.met == nil {
+		return
+	}
+	if st.Backlog == nil {
+		s.met.SourceBacklog.Delete(p.name, st.Name)
+		return
+	}
+	s.met.SourceBacklog.With(p.name, st.Name).Set(float64(*st.Backlog))
+}
+
+// handleEvent is the engine's OnEvent: it records the event and follows
+// the sources and commits of the running updates.
+func (s *Service) handleEvent(ev engine.Event) {
+	s.mu.Lock()
+	p := s.byName[ev.Pipeline]
+	if p != nil && (ev.Type == engine.EventRunCompleted || ev.Type == engine.EventRunStopped || ev.Type == engine.EventRunFailed) {
+		// The update ends: Cancel has nothing to stop from here on. Drop
+		// the handle before the recorder shows the update finished, so a
+		// Cancel that sees it finished gets ErrNotRunning.
+		p.cancel = nil
+	}
+	s.mu.Unlock()
+	s.rec.Handle(ev)
+	if p == nil {
+		return
+	}
+	switch ev.Type {
+	case engine.EventEpochPlanned:
+		s.mu.Lock()
+		if p.planned == nil {
+			p.planned = map[uint64][]engine.SourceEvent{}
+		}
+		p.planned[ev.Epoch] = ev.Sources
+		s.mu.Unlock()
+	case engine.EventEpochCommitted:
+		var tables []string
+		var rows int64
+		for _, t := range ev.Tables {
+			rows += int64(t.Rows)
+			if t.Committed {
+				tables = append(tables, t.Name)
+			}
+		}
+		s.mu.Lock()
+		s.rows += rows
+		now := time.Now().UTC()
+		for _, se := range p.planned[ev.Epoch] {
+			st := p.sources[se.Name]
+			if st == nil {
+				continue
+			}
+			// The engine read the source when it planned the epoch. The
+			// backlog is counted again when the update ends.
+			st.LastCheck = &now
+			st.Error = "" // read and committed: any earlier read error is over
+			if !bytes.Equal(se.From, se.To) {
+				st.LastNewInput = &now
+				st.Offset = observe.DescribeOffset(se.To)
+			}
+		}
+		delete(p.planned, ev.Epoch)
+		s.mu.Unlock()
+		if len(tables) > 0 {
+			s.wakeDownstream(p, tables)
+		}
+	case engine.EventWaiting:
+		s.mu.Lock()
+		if ev.Message == "input is ready: compiled" {
+			p.waiting = ""
+		} else {
+			p.waiting = ev.Message
+		}
+		s.mu.Unlock()
+	}
+}
+
+func orText(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// release drops the cancel handle of p's update before the update is
+// recorded as finished (see handleEvent).
+func (s *Service) release(p *pipe) {
+	s.mu.Lock()
+	p.cancel = nil
+	s.mu.Unlock()
+}
+
+// endUpdate records the outcome of an update.
+func (s *Service) endUpdate(p *pipe, req *request, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p.cancel = nil
+	p.queued = nil
+	if req.fullRefresh {
+		p.refreshing = false
+		for _, d := range p.downstreams {
+			s.wakeLocked(s.byName[d])
+		}
+	}
+	if p.trig.Kind() == "once" {
+		p.done = true
+	}
+	switch {
+	case err != nil:
+		p.lastErr = err.Error()
+		p.failures++
+		p.lastFail = time.Now()
+		s.setState(p, observe.PipelineFailed)
+	case p.waiting != "":
+		p.lastErr = ""
+		p.failures = 0
+		s.setState(p, observe.PipelineWaiting)
+	default:
+		p.lastErr = ""
+		p.failures = 0
+		if p.done {
+			s.setState(p, observe.PipelineCompleted)
+		} else if p.paused {
+			s.setState(p, observe.PipelinePaused)
+		} else {
+			s.setState(p, observe.PipelineIdle)
+		}
+	}
+	if s.stopped {
+		s.setState(p, observe.PipelineStopped)
+	}
+}
+
+// wakeDownstream asks every pipeline that reads one of the tables for an
+// update.
+func (s *Service) wakeDownstream(p *pipe, tables []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, d := range p.downstreams {
+		q := s.byName[d]
+		reads, viaTables := readsOf(q, p, tables)
+		if viaTables && len(reads) == 0 {
+			continue // q reads other tables of p
+		}
+		if q.request == nil {
+			reason := "woken by " + p.name
+			if len(reads) > 0 {
+				reason += " (" + strings.Join(reads, ", ") + ")"
+			}
+			q.request = &request{cause: observe.CauseUpstream, since: time.Now(), reason: reason}
+		}
+		s.wakeLocked(q)
+	}
+}
+
+// readsOf returns which of the tables p committed q reads through its
+// table sources. viaTables is false when q reads no table of p at all (it
+// depends on p through DependsOn): then every commit of p wakes it.
+func readsOf(q, p *pipe, tables []string) (reads []string, viaTables bool) {
+	read := map[string]bool{}
+	for _, src := range q.info.Sources {
+		if src.TableLocation != "" {
+			read[observe.NormalizeLocation(src.TableLocation)] = true
+		}
+	}
+	for _, t := range p.info.Tables {
+		if t.Location == "" || !read[observe.NormalizeLocation(t.Location)] {
+			continue
+		}
+		viaTables = true
+		if slices.Contains(tables, t.Name) {
+			reads = append(reads, t.Name)
+		}
+	}
+	return reads, viaTables
+}
+
+func (s *Service) wakeLocked(p *pipe) {
+	select {
+	case p.wake <- struct{}{}:
+	default:
+	}
+}
+
+// setState changes a pipeline's state (with s.mu held) and publishes it.
+func (s *Service) setState(p *pipe, st observe.PipelineState) {
+	if p.paused && (st == observe.PipelineIdle) {
+		st = observe.PipelinePaused
+	}
+	p.state = st
+	if s.met != nil {
+		s.met.SetPipelineState(p.name, st)
+	}
+	s.publish(p)
+}
+
+func (s *Service) setStateBytes(p *pipe, cp engine.Checkpoint) {
+	nodes := make([]observe.NodeState, 0, len(cp.Nodes))
+	for _, n := range cp.Nodes {
+		nodes = append(nodes, observe.NodeState{Node: nodeName(n.ID, n.Label), Table: n.Table, Bytes: n.Bytes})
+	}
+	s.mu.Lock()
+	old := p.nodeState
+	p.stateBytes, p.nodeState = cp.StateBytes, nodes
+	s.mu.Unlock()
+	if s.met == nil {
+		return
+	}
+	// A recompiled pipeline (after a failure, stop or full refresh) can
+	// number its nodes differently: drop the series of the old ones.
+	for _, o := range old {
+		if !slices.ContainsFunc(nodes, func(n observe.NodeState) bool { return n.Node == o.Node }) {
+			s.met.StateBytes.Delete(p.name, o.Node)
+		}
+	}
+	s.met.StateBytes.With(p.name, "").Set(float64(cp.StateBytes))
+	for _, n := range nodes {
+		s.met.StateBytes.With(p.name, n.Node).Set(float64(n.Bytes))
+	}
+}
+
+// NodeState returns the saved state of each dataflow node of a pipeline at
+// the last checkpoint the service read.
+func (s *Service) NodeState(name string) []observe.NodeState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p, ok := s.byName[name]; ok {
+		return slices.Clone(p.nodeState)
+	}
+	return nil
+}
+
+// nodeName is the node label of the state metrics: "<id> <label>", such
+// as "4 aggregate".
+func nodeName(id int, label string) string {
+	if label == "" {
+		return strconv.Itoa(id)
+	}
+	return strconv.Itoa(id) + " " + label
+}
+
+// publish sends the pipeline's snapshot to the recorder's subscribers
+// (with s.mu held).
+// publish sends p's snapshot to the live subscribers (with s.mu held)
+// when it changed. Snapshots share the recorder's ring with the event log,
+// so an idle pipeline must not fill it. A next check that moves on every
+// idle loop (continuous, or a short interval) does not count as a change.
+func (s *Service) publish(p *pipe) {
+	snap := s.snapshot(p)
+	key := snap
+	if p.trig.kind == "continuous" || p.trig.kind == "every" && p.trig.interval < 10*time.Second {
+		key.NextCheck = nil
+	}
+	b, err := json.Marshal(key)
+	if err == nil && bytes.Equal(b, p.published) {
+		return
+	}
+	p.published = b
+	s.rec.PublishPipeline(snap)
+}
+
+// ---- control ----
+
+func (s *Service) get(name string) (*pipe, error) {
+	p, ok := s.byName[name]
+	if !ok {
+		return nil, fmt.Errorf("%w %q", ErrUnknownPipeline, name)
+	}
+	return p, nil
+}
+
+// RunNow asks for an update of the pipeline now (cause manual). It runs
+// even when the pipeline is paused. It returns at once.
+func (s *Service) RunNow(name string) error {
+	return s.ask(name, &request{cause: observe.CauseManual, reason: "run now"})
+}
+
+// FullRefresh asks for a full refresh of the pipeline and of every
+// pipeline downstream of it; each refreshes after its upstreams did.
+func (s *Service) FullRefresh(name string) error {
+	s.mu.Lock()
+	if !s.running || s.stopped {
+		s.mu.Unlock()
+		return ErrStopped
+	}
+	p, err := s.get(name)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	set := []*pipe{p}
+	for i := 0; i < len(set); i++ {
+		for _, d := range set[i].downstreams {
+			if q := s.byName[d]; !slices.Contains(set, q) {
+				set = append(set, q)
+			}
+		}
+	}
+	for i, q := range set {
+		reason := "full refresh requested"
+		if i > 0 {
+			reason = "full refresh of upstream " + name
+		}
+		q.refreshing = true
+		q.request = &request{cause: observe.CauseFullRefresh, reason: reason, fullRefresh: true, since: time.Now()}
+		s.wakeLocked(q)
+	}
+	s.mu.Unlock()
+	s.rec.ServiceEvent(name, "full_refresh_requested", "info", fmt.Sprintf("full refresh of %d pipeline(s)", len(set)))
+	return nil
+}
+
+func (s *Service) ask(name string, r *request) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.running || s.stopped {
+		return ErrStopped
+	}
+	p, err := s.get(name)
+	if err != nil {
+		return err
+	}
+	r.since = time.Now()
+	// A person's request replaces a pending upstream or scheduled one, but
+	// not a full refresh.
+	if p.request == nil || !p.request.fullRefresh {
+		p.request = r
+	}
+	s.wakeLocked(p)
+	return nil
+}
+
+// Pause stops new updates of the pipeline (a running one finishes).
+// Requests that arrive while paused (upstream commits) run on Resume;
+// RunNow and FullRefresh still run.
+func (s *Service) Pause(name string) error {
+	s.mu.Lock()
+	p, err := s.get(name)
+	if err == nil {
+		p.paused = true
+		if p.state == observe.PipelineIdle {
+			s.setState(p, observe.PipelinePaused)
+		}
+		s.wakeLocked(p)
+	}
+	s.mu.Unlock()
+	if err == nil {
+		s.rec.ServiceEvent(name, "paused", "info", "paused")
+	}
+	return err
+}
+
+// Resume lets the pipeline run again.
+func (s *Service) Resume(name string) error {
+	s.mu.Lock()
+	p, err := s.get(name)
+	if err == nil {
+		p.paused = false
+		if p.state == observe.PipelinePaused {
+			s.setState(p, observe.PipelineIdle)
+		}
+		s.wakeLocked(p)
+	}
+	s.mu.Unlock()
+	if err == nil {
+		s.rec.ServiceEvent(name, "resumed", "info", "resumed")
+	}
+	return err
+}
+
+// Cancel stops the running or queued update of the pipeline. The engine
+// stops between steps; the exactly-once protocol makes the stop safe and
+// the next update continues from the last checkpoint. It returns the id
+// of the canceled update, or ErrNotRunning.
+func (s *Service) Cancel(name string) (int64, error) {
+	s.mu.Lock()
+	p, err := s.get(name)
+	if err != nil {
+		s.mu.Unlock()
+		return 0, err
+	}
+	if p.cancel == nil {
+		if req := p.request; req != nil {
+			p.request = nil // a request that has not started
+			s.unqueue(p)
+			if req.fullRefresh && p.refreshing {
+				// The refresh will not run: downstreams waiting for it
+				// go on (their own refresh requests stay).
+				p.refreshing = false
+				for _, d := range p.downstreams {
+					s.wakeLocked(s.byName[d])
+				}
+			}
+			s.wakeLocked(p)
+			s.mu.Unlock()
+			s.rec.ServiceEvent(name, "update_canceled", "info", "a pending request was dropped")
+			return 0, nil
+		}
+		s.mu.Unlock()
+		return 0, ErrNotRunning
+	}
+	p.canceled = true
+	p.cancel()
+	s.mu.Unlock()
+	u, _ := s.rec.CurrentSummary(name)
+	s.rec.ServiceEvent(name, "update_canceled", "info", fmt.Sprintf("update %d canceled", u.ID))
+	return u.ID, nil
+}
+
+// ---- status ----
+
+// Healthy reports whether the service is alive (Run is running).
+func (s *Service) Healthy() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.running
+}
+
+// Ready reports whether the service is ready: Run has loaded every
+// checkpoint and no pipeline failed UnreadyAfter updates in a row. The
+// reason says why not.
+func (s *Service) Ready() (bool, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.running || !s.ready {
+		return false, "checkpoints are not loaded yet"
+	}
+	if s.stopped {
+		return false, "shutting down"
+	}
+	var failing []string
+	for _, p := range s.pipes {
+		if p.failures >= s.cfg.unready {
+			failing = append(failing, fmt.Sprintf("%s failed %d updates in a row: %s", p.name, p.failures, p.lastErr))
+		}
+	}
+	if len(failing) > 0 {
+		return false, strings.Join(failing, "; ")
+	}
+	return true, ""
+}
+
+// Started returns when Run started.
+func (s *Service) Started() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.started
+}
+
+// RunningUpdates returns the number of running updates and the changes
+// written since the service started.
+func (s *Service) RunningUpdates() (running int, rows int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.runs, s.rows
+}
+
+// Pipelines returns a snapshot of every pipeline, in the order they were
+// added.
+func (s *Service) Pipelines() []observe.Pipeline {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]observe.Pipeline, 0, len(s.pipes))
+	for _, p := range s.pipes {
+		out = append(out, s.snapshot(p))
+	}
+	return out
+}
+
+// Snapshot returns a snapshot of one pipeline.
+func (s *Service) Snapshot(name string) (observe.Pipeline, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.byName[name]
+	if !ok {
+		return observe.Pipeline{}, false
+	}
+	return s.snapshot(p), true
+}
+
+// Info returns the description of a pipeline.
+func (s *Service) Info(name string) (*observe.PipelineInfo, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.byName[name]
+	if !ok {
+		return nil, false
+	}
+	return p.info, true
+}
+
+// Redescribe compiles the pipeline again (for its current plans and
+// schemas) and keeps the new description.
+func (s *Service) Redescribe(ctx context.Context, name string) (*observe.PipelineInfo, error) {
+	s.mu.Lock()
+	p, ok := s.byName[name]
+	s.mu.Unlock()
+	if !ok {
+		return nil, fmt.Errorf("%w %q", ErrUnknownPipeline, name)
+	}
+	info, err := observe.Describe(ctx, p.p)
+	if err != nil {
+		return nil, err
+	}
+	info.Origin, info.Path = p.origin, p.path
+	s.mu.Lock()
+	p.info = info
+	owner := map[string]string{}
+	for _, q := range s.pipes {
+		for _, t := range q.info.Tables {
+			if t.Location != "" {
+				owner[observe.NormalizeLocation(t.Location)] = q.name
+			}
+		}
+	}
+	s.setLayers(owner)
+	info = p.info // with its layers
+	s.rec.Register(info, p.trig.String())
+	s.mu.Unlock()
+	return info, nil
+}
+
+// Sources returns the status of a pipeline's sources.
+func (s *Service) Sources(name string) []observe.SourceStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.byName[name]
+	if !ok {
+		return nil
+	}
+	out := []observe.SourceStatus{}
+	for _, src := range p.info.Sources {
+		if st := p.sources[src.Name]; st != nil {
+			c := *st
+			c.Path = s.sourcePath(src)
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// sourcePath is the path shown for a source (with s.mu held): the folder
+// of a files source, or "<pipeline>/<table>" for a table source that reads
+// a table of a service pipeline.
+func (s *Service) sourcePath(src *observe.SourceInfo) string {
+	if src.TableLocation == "" {
+		return src.Path
+	}
+	loc := observe.NormalizeLocation(src.TableLocation)
+	for _, q := range s.pipes {
+		for _, t := range q.info.Tables {
+			if t.Location != "" && observe.NormalizeLocation(t.Location) == loc {
+				return q.name + "/" + t.Name
+			}
+		}
+	}
+	return src.Path
+}
+
+// Trigger returns a pipeline's trigger.
+func (s *Service) Trigger(name string) (Trigger, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.byName[name]
+	if !ok {
+		return Trigger{}, false
+	}
+	return p.trig, true
+}
+
+// snapshot builds the API view of a pipeline (with s.mu held).
+func (s *Service) snapshot(p *pipe) observe.Pipeline {
+	out := observe.Pipeline{Name: p.name, State: p.state, Paused: p.paused, Trigger: p.trig.API(),
+		Origin: p.origin, Path: p.path, Upstreams: nonNil(p.upstreams), Downstreams: nonNil(p.downstreams),
+		Tables: len(p.info.Tables), Sources: len(p.info.Sources), Queued: p.queued, StateBytes: p.stateBytes,
+		History: []observe.UpdatePoint{}}
+	if !p.next.IsZero() {
+		n := p.next.UTC()
+		out.NextCheck = &n
+	}
+	for _, st := range p.sources {
+		if st.Backlog != nil {
+			out.Backlog += *st.Backlog
+		}
+	}
+	if p.waiting != "" {
+		w := p.waiting
+		out.Waiting = &w
+	}
+	if p.lastErr != "" {
+		e := p.lastErr
+		out.Error = &e
+	}
+	if p.request != nil && p.queued == nil && p.cancel == nil {
+		out.Queued = &observe.Queued{Reason: orText(p.request.reason, p.request.cause), Since: p.request.since.UTC()}
+	}
+	if u, ok := s.rec.CurrentSummary(p.name); ok {
+		sum := u.Summary()
+		out.CurrentUpdate = &sum
+	}
+	if u, ok := s.rec.Last(p.name); ok {
+		sum := u.Summary()
+		out.LastUpdate = &sum
+	}
+	hist := s.rec.History(p.name)
+	if len(hist) > 30 {
+		hist = hist[len(hist)-30:]
+	}
+	for _, u := range hist {
+		out.History = append(out.History, observe.UpdatePoint{ID: u.ID, State: u.State, Cause: u.Cause,
+			Started: u.Started, DurationMS: u.DurationMS, Rows: u.Rows})
+	}
+	return out
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return slices.Clone(s)
+}

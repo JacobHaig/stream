@@ -1,0 +1,97 @@
+# Architecture Decisions — master index
+
+Every architecture decision record (ADR) for this repository. **This file is the entry
+point**: it groups decisions by domain and points at where each one is written in full.
+
+## How this is organised
+
+```
+plans/architecture/
+├── DECISIONS.md          ← you are here: domains → decisions → location
+├── TEMPLATE.md           the record template; copy it, do not improvise
+├── YYYY/
+│   ├── INDEX.md          that year's decision log — one table row per ADR
+│   └── YYYY-MM.md        the records themselves, in full, one file per month
+```
+
+Find a decision three ways: **by domain** (the tables below), **by date** (the year
+`INDEX.md`), or **by number** (`ADR-NNNN` is globally sequential and never reused).
+
+## The rules that make this worth keeping
+
+1. **One decision per record.** If a proposal contains two decisions, it is two records.
+   Multi-phase work — short-term, then long-term — is one record per phase.
+2. **Records are append-only. Never edit an accepted record.** If the decision changes,
+   write a new record that supersedes it and link the two. This preserves *when and why*
+   the direction shifted, which is the whole point.
+3. **Never delete a record**, including a rejected one. A rejected option that stays
+   visible stops the team re-litigating it next year.
+4. **Only architecturally significant decisions.** It qualifies if it affects the
+   system's structure, a key quality attribute, or is **difficult to reverse**. A
+   reversible implementation choice is not an ADR.
+5. **A record is not a design guide.** State the decision so it stands alone; link
+   supplemental exploration rather than inlining it. The deliberation belongs in the
+   experience store, not here.
+6. **Never hide a consequence.** The negative ones are the reason anyone reads this later.
+7. **Record confidence.** A significant decision made with low confidence is worth
+   flagging so a future reader knows it was a judgement call under uncertainty, not a
+   settled matter.
+
+## Status values
+
+| Status | Meaning |
+|---|---|
+| `Proposed` | Written, not yet agreed |
+| `Accepted` | Agreed and in force |
+| `Superseded by ADR-NNNN` | Replaced; the record stays, the pointer is added |
+| `Deprecated` | No longer applies, nothing replaced it |
+| `Rejected` | Considered and declined — kept deliberately |
+
+## Decisions by domain
+
+<!-- Add a row when an ADR is accepted. Keep one line per decision; detail lives in the
+     monthly file. Domains are added as needed — do not force a decision into a domain
+     that does not fit. -->
+
+### Runtime model
+
+| ADR | Decision | Status | Record |
+|-----|----------|--------|--------|
+| [ADR-0001](2026/2026-12.md#adr-0001--use-one-z-set-change-model-dbsp-for-all-table-kinds) | One Z-set change model (DBSP) runs streaming tables, MVs and CDC | Accepted | 2026-12 |
+| [ADR-0003](2026/2026-12.md#adr-0003--get-exactly-once-output-from-micro-batch-epochs-with-an-offset-log-and-a-commit-log) | Micro-batch epochs with an offset log and a commit log for exactly-once | Accepted | 2026-12 |
+| [ADR-0006](2026/2026-12.md#adr-0006--keep-operator-state-in-memory-with-a-full-snapshot-per-checkpoint-v1) | State store v1: in-memory state, full snapshot per checkpoint | Superseded by ADR-0009 | 2026-12 |
+| [ADR-0008](2026/2026-12.md#adr-0008--handle-a-changed-definition-or-schema-by-recomputing-and-committing-only-the-difference) | A changed definition or schema is recomputed; only the difference is committed | Accepted | 2026-12 |
+| [ADR-0009](2026/2026-12.md#adr-0009--save-operator-state-per-node-as-a-full-snapshot-plus-deltas-listed-in-a-manifest-per-epoch) | Operator state saved per node: full snapshot plus deltas, with a manifest per epoch | Accepted | 2026-12 |
+| [ADR-0012](2026/2026-12.md#adr-0012--split-large-batches-into-parallel-parts-whose-output-does-not-depend-on-the-number-of-cores-user-functions-must-be-pure) | Parallel parts inside operators, output independent of core count; UDFs must be pure | Accepted | 2026-12 |
+
+### Dependencies
+
+| ADR | Decision | Status | Record |
+|-----|----------|--------|--------|
+| [ADR-0002](2026/2026-12.md#adr-0002--use-the-go-standard-library-only-no-third-party-modules) | Zero external dependencies: standard library only | Accepted | 2026-12 |
+
+### Storage and table format
+
+| ADR | Decision | Status | Record |
+|-----|----------|--------|--------|
+| [ADR-0004](2026/2026-12.md#adr-0004--store-tables-in-our-own-format-a-commit-log-of-z-set-delta-files) | Our own table format: commit log of Z-set delta files, JSON Lines data | Accepted | 2026-12 |
+| [ADR-0011](2026/2026-12.md#adr-0011--make-an-epoch-durable-with-one-full-device-flush-with-ordering-barriers-for-the-writes-before-it) | One full device flush per epoch; ordering barriers before it | Accepted | 2026-12 |
+
+### API design
+
+| ADR | Decision | Status | Record |
+|-----|----------|--------|--------|
+| [ADR-0005](2026/2026-12.md#adr-0005--use-generic-methods-where-go-allows-package-functions-for-type-wrapping-operators-and-an-erased-runtime-graph) | Generic methods where allowed; package functions for type-wrapping operators; typed API over an erased graph | Accepted | 2026-12 |
+| [ADR-0007](2026/2026-12.md#adr-0007--make-struct-free-dynamic-rows-the-primary-data-model-with-go-and-sql-binding-into-one-logical-plan) | Dynamic rows are primary; Go and SQL bind into one logical plan | Accepted | 2026-12 |
+
+### Operations
+
+| ADR | Decision | Status | Record |
+|-----|----------|--------|--------|
+| [ADR-0010](2026/2026-12.md#adr-0010--run-pipelines-as-one-long-lived-process-with-an-embedded-dashboard-api-and-metrics) | One long-lived process: scheduler, dashboard, API and metrics | Accepted | 2026-12 |
+
+## Years
+
+| Year | Decisions | Index |
+|------|-----------|-------|
+| 2026 | 12 | [2026/INDEX.md](2026/INDEX.md) |

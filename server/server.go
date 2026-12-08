@@ -1,0 +1,478 @@
+// Package server runs pipelines as a long-lived service with an HTTP API,
+// a live event stream, Prometheus metrics, health checks and the embedded
+// dashboard (package server/ui). It uses net/http only.
+//
+//	srv := server.New(
+//	    server.Pipelines(ingest, analytics),
+//	    server.Checkpoints("s3://lake/_checkpoints"),
+//	    server.Address("127.0.0.1:8080"),
+//	    server.Dashboard(), server.Metrics(),
+//	)
+//	log.Fatal(srv.Run(ctx))
+//
+// Run stops cleanly on ctx cancel, SIGINT or SIGTERM: running updates get
+// a grace period, the HTTP server drains, and Run returns nil.
+//
+// Security defaults: the server listens on 127.0.0.1. A bearer token
+// (Token, or the STREAM_TOKEN environment variable) protects every
+// endpoint except /healthz and /readyz. Without a token, a server on a
+// non-loopback address is read-only: control actions are refused. Control
+// POSTs from another origin are refused (CSRF), and a loopback server
+// only answers Host names that are loopback (DNS rebinding).
+//
+// The JSON API is described in API.md next to this file.
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"runtime"
+	"runtime/debug"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/uhstray-io/stream/config"
+	"github.com/uhstray-io/stream/engine"
+	"github.com/uhstray-io/stream/observe"
+	"github.com/uhstray-io/stream/schedule"
+	"github.com/uhstray-io/stream/storage"
+	"github.com/uhstray-io/stream/table"
+)
+
+// DefaultTrigger is the trigger of pipelines given with Pipelines: every
+// config.DefaultEvery (10s).
+var DefaultTrigger = schedule.Every(config.DefaultEvery)
+
+// Server is the service with its HTTP API.
+type Server struct {
+	cfg     serverConfig
+	svc     *schedule.Service
+	rec     *observe.Recorder
+	met     *observe.Metrics
+	sampler *observe.Sampler
+	mux     *http.ServeMux
+	handler http.Handler // mux, with the Opener option in each request
+	addErrs []error
+
+	mu      sync.Mutex
+	addr    string // the address Run listens on
+	tables  map[string]tableSample
+	started time.Time
+}
+
+type tableSample struct {
+	version int64
+	stats   observe.TableStats
+}
+
+type serverConfig struct {
+	name        string
+	version     string
+	checkpoints string
+	opener      storage.Opener
+	address     string
+	token       string
+	allowAnon   bool
+	dashboard   bool
+	metrics     bool
+	signals     bool
+	listener    net.Listener
+	onListen    func(addr string)
+	log         *slog.Logger
+	history     int
+	retention   time.Duration
+	interval    time.Duration
+	keep        int
+	svcOpts     []schedule.Option
+	engOpts     []engine.Option
+	pipelines   []pipelineSpec
+}
+
+type pipelineSpec struct {
+	p    engine.Pipeline
+	t    schedule.Trigger
+	opts []schedule.PipelineOption
+}
+
+// Option configures a Server.
+type Option func(*serverConfig)
+
+// Pipelines adds pipelines with DefaultTrigger (every 10s).
+func Pipelines(ps ...engine.Pipeline) Option {
+	return func(c *serverConfig) {
+		for _, p := range ps {
+			c.pipelines = append(c.pipelines, pipelineSpec{p: p, t: DefaultTrigger})
+		}
+	}
+}
+
+// Pipeline adds one pipeline with its trigger and options (such as
+// schedule.Origin("sql", dir) or schedule.DependsOn).
+func Pipeline(p engine.Pipeline, t schedule.Trigger, opts ...schedule.PipelineOption) Option {
+	return func(c *serverConfig) { c.pipelines = append(c.pipelines, pipelineSpec{p, t, opts}) }
+}
+
+// Checkpoints sets the checkpoint location (required).
+func Checkpoints(url string) Option { return func(c *serverConfig) { c.checkpoints = url } }
+
+// Address sets the listen address; the default is config.DefaultAddress
+// (127.0.0.1:8081).
+func Address(addr string) Option { return func(c *serverConfig) { c.address = addr } }
+
+// Token sets the bearer token (config's server.auth_token). The default is
+// $STREAM_TOKEN; empty means no token.
+func Token(t string) Option { return func(c *serverConfig) { c.token = t } }
+
+// Opener makes every storage access of the server use open (such as an
+// s3.Opener built from stream.yaml): describing the pipelines, the engine
+// runs, the update history, the table pages and the metric samples. It is
+// carried in the contexts, as storage.WithOpener does. Without it, storage
+// URLs open with storage.Open's default (environment credentials).
+func Opener(open storage.Opener) Option { return func(c *serverConfig) { c.opener = open } }
+
+// AllowUnauthenticated lets a server on a non-loopback address without a
+// token accept control actions (config's server.allow_unauthenticated).
+// Without it such a server is read-only.
+func AllowUnauthenticated() Option { return func(c *serverConfig) { c.allowAnon = true } }
+
+// Dashboard serves the web dashboard at /.
+func Dashboard() Option { return func(c *serverConfig) { c.dashboard = true } }
+
+// Metrics serves Prometheus metrics at /metrics.
+func Metrics() Option { return func(c *serverConfig) { c.metrics = true } }
+
+// Name sets the service name shown by the dashboard.
+func Name(n string) Option { return func(c *serverConfig) { c.name = n } }
+
+// Version sets the version shown by the dashboard; the default is the
+// module version from the build info.
+func Version(v string) Option { return func(c *serverConfig) { c.version = v } }
+
+// Logger sets the logger.
+func Logger(l *slog.Logger) Option { return func(c *serverConfig) { c.log = l } }
+
+// MaxUpdates sets how many updates per pipeline are kept (config's
+// history.max_updates; default 1000).
+func MaxUpdates(n int) Option { return func(c *serverConfig) { c.history = n } }
+
+// Retention drops updates that ended longer than d ago (config's
+// history.retention; default 30 days). 0 keeps them until MaxUpdates.
+func Retention(d time.Duration) Option { return func(c *serverConfig) { c.retention = d } }
+
+// SampleEvery sets how often the dashboard's metric series are sampled
+// (default 5s) and how many samples are kept (default 720: one hour).
+func SampleEvery(d time.Duration, keep int) Option {
+	return func(c *serverConfig) { c.interval, c.keep = d, keep }
+}
+
+// ServiceOptions passes options to the scheduler (ShutdownGrace,
+// MaxConcurrentUpdates, ContinuousIdle ...).
+func ServiceOptions(opts ...schedule.Option) Option {
+	return func(c *serverConfig) { c.svcOpts = append(c.svcOpts, opts...) }
+}
+
+// EngineOptions passes options to the engine of every update.
+func EngineOptions(opts ...engine.Option) Option {
+	return func(c *serverConfig) { c.engOpts = append(c.engOpts, opts...) }
+}
+
+// Listener makes Run serve on ln, which the caller opened (so a taken port
+// fails before anything starts). Address is then ignored: the loopback and
+// read-only rules use ln's address.
+func Listener(ln net.Listener) Option { return func(c *serverConfig) { c.listener = ln } }
+
+// OnListen calls f with the address Run listens on, once it listens.
+func OnListen(f func(addr string)) Option { return func(c *serverConfig) { c.onListen = f } }
+
+// NoSignals makes Run ignore SIGINT and SIGTERM (stop it with its context).
+func NoSignals() Option { return func(c *serverConfig) { c.signals = false } }
+
+// New returns a server. Errors in the pipelines are reported by Run.
+func New(opts ...Option) *Server {
+	cfg := serverConfig{name: "stream", address: config.DefaultAddress, token: os.Getenv(config.AuthTokenEnv), signals: true,
+		log: slog.Default(), history: config.DefaultMaxUpdates, retention: config.DefaultRetention, interval: 5 * time.Second, keep: 720}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	if cfg.version == "" {
+		cfg.version = "devel"
+		if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" {
+			cfg.version = bi.Main.Version
+		}
+	}
+	s := &Server{cfg: cfg, tables: map[string]tableSample{}}
+	s.met = observe.NewMetrics()
+	s.rec = observe.NewRecorder(observe.WithMetrics(s.met), observe.Persist(cfg.checkpoints),
+		observe.HistoryLimit(cfg.history), observe.Retention(cfg.retention), observe.WithLogger(cfg.log),
+		observe.Opener(cfg.opener))
+	s.sampler = observe.NewSampler(s.met, cfg.interval, cfg.keep)
+	engOpts := cfg.engOpts
+	if cfg.opener != nil {
+		engOpts = append([]engine.Option{engine.WithOpener(cfg.opener)}, engOpts...)
+	}
+	svcOpts := append([]schedule.Option{schedule.Checkpoints(cfg.checkpoints), schedule.Logger(cfg.log),
+		schedule.EngineOptions(engOpts...)}, cfg.svcOpts...)
+	s.svc = schedule.New(s.rec, s.met, svcOpts...)
+	ctx := s.withOpener(context.Background())
+	for _, ps := range cfg.pipelines {
+		if err := s.svc.Add(ctx, ps.p, ps.t, ps.opts...); err != nil {
+			s.addErrs = append(s.addErrs, err)
+		}
+	}
+	s.mux = s.routes()
+	s.handler = s.mux
+	if cfg.opener != nil {
+		s.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s.mux.ServeHTTP(w, r.WithContext(s.withOpener(r.Context())))
+		})
+	}
+	return s
+}
+
+// withOpener returns ctx carrying the Opener option, if one was given.
+func (s *Server) withOpener(ctx context.Context) context.Context {
+	if s.cfg.opener == nil {
+		return ctx
+	}
+	return storage.WithOpener(ctx, s.cfg.opener)
+}
+
+// Service returns the scheduler.
+func (s *Server) Service() *schedule.Service { return s.svc }
+
+// Recorder returns the run model recorder.
+func (s *Server) Recorder() *observe.Recorder { return s.rec }
+
+// Addr returns the address Run listens on, once it listens.
+func (s *Server) Addr() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.addr
+}
+
+// Handler returns the HTTP handler (API, metrics, health and dashboard).
+// Run serves it; tests may serve it with httptest. The service must be
+// running (Run or RunService) for the API to show live data.
+func (s *Server) Handler() http.Handler { return s.handler }
+
+// Run starts the service and the HTTP server, and returns when ctx is
+// canceled or the process gets SIGINT or SIGTERM (unless NoSignals), after
+// a clean shutdown.
+func (s *Server) Run(ctx context.Context) error {
+	if len(s.addErrs) > 0 {
+		return errors.Join(s.addErrs...)
+	}
+	if s.cfg.checkpoints == "" {
+		return errors.New("server: no checkpoint location: use server.Checkpoints(url)")
+	}
+	ctx = s.withOpener(ctx)
+	if s.cfg.signals {
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer stop()
+	}
+	ln := s.cfg.listener
+	if ln == nil {
+		var err error
+		if ln, err = net.Listen("tcp", s.cfg.address); err != nil {
+			return fmt.Errorf("server: %w", err)
+		}
+	}
+	s.mu.Lock()
+	s.addr = ln.Addr().String()
+	s.mu.Unlock()
+	if s.cfg.onListen != nil {
+		s.cfg.onListen(s.addr)
+	}
+	hs := &http.Server{Handler: s.handler, ReadHeaderTimeout: 10 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return ctx }}
+	s.cfg.log.Info("server: listening", "address", "http://"+s.addr, "dashboard", s.cfg.dashboard, "metrics", s.cfg.metrics,
+		"auth", s.cfg.token != "")
+
+	httpErr := make(chan error, 1)
+	go func() { httpErr <- hs.Serve(ln) }()
+	// The service stops with ctx, or when the HTTP server fails.
+	svcCtx, stopSvc := context.WithCancel(ctx)
+	defer stopSvc()
+	svcErr := make(chan error, 1)
+	go func() { svcErr <- s.RunService(svcCtx) }()
+
+	var errs []error
+	select {
+	case err := <-httpErr:
+		errs = append(errs, fmt.Errorf("server: %w", err))
+		hs.Close() // connections that are still open
+		stopSvc()
+		if err := <-svcErr; err != nil && !errors.Is(err, context.Canceled) {
+			errs = append(errs, err)
+		}
+	case err := <-svcErr:
+		if err != nil {
+			errs = append(errs, err)
+		}
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		// SSE streams end with the base context; give the rest 10s.
+		if err := hs.Shutdown(sctx); err != nil {
+			hs.Close()
+		}
+		cancel()
+	}
+	s.cfg.log.Info("server: stopped")
+	return errors.Join(errs...)
+}
+
+// RunService runs the scheduler and the metrics sampler without the HTTP
+// server (for programs that serve Handler themselves).
+func (s *Server) RunService(ctx context.Context) error {
+	if len(s.addErrs) > 0 {
+		return errors.Join(s.addErrs...)
+	}
+	ctx = s.withOpener(ctx)
+	s.mu.Lock()
+	s.started = time.Now()
+	s.mu.Unlock()
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var wg sync.WaitGroup
+	wg.Go(func() { s.sample(sctx) })
+	err := s.svc.Run(ctx)
+	cancel()
+	wg.Wait()
+	return err
+}
+
+// sample takes the dashboard's metric samples every interval.
+func (s *Server) sample(ctx context.Context) {
+	t := time.NewTicker(s.cfg.interval)
+	defer t.Stop()
+	s.sampleOnce(ctx)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			s.sampleOnce(ctx)
+		}
+	}
+}
+
+func (s *Server) sampleOnce(ctx context.Context) {
+	now := time.Now()
+	running, rows := s.svc.RunningUpdates()
+	s.sampler.SampleRuntime(now, running, rows)
+	for _, p := range s.svc.Pipelines() {
+		s.sampler.SampleState(now, p.Name, "", "", p.StateBytes)
+		for _, n := range s.svc.NodeState(p.Name) {
+			s.sampler.SampleState(now, p.Name, n.Node, n.Table, n.Bytes)
+		}
+		for _, src := range s.svc.Sources(p.Name) {
+			s.sampler.SampleSource(now, p.Name, src)
+		}
+		info, ok := s.svc.Info(p.Name)
+		if !ok {
+			continue
+		}
+		for _, t := range info.Tables {
+			if t.Location == "" || ctx.Err() != nil {
+				continue
+			}
+			st, ok := s.tableStats(ctx, t.Location)
+			if !ok {
+				continue
+			}
+			s.sampler.SampleTable(now, p.Name, t.Name, st)
+			s.met.TableBytes.With(p.Name, t.Name).Set(float64(st.Bytes))
+			s.met.TableFiles.With(p.Name, t.Name).Set(float64(st.Files))
+			if st.Rows != nil {
+				s.met.TableRows.With(p.Name, t.Name).Set(float64(*st.Rows))
+			}
+			s.met.TableVersions.With(p.Name, t.Name).Set(float64(st.Versions))
+			if st.LastCommit != nil {
+				s.met.TableLastCommit.With(p.Name, t.Name).Set(float64(st.LastCommit.UnixMilli()) / 1000)
+			}
+		}
+	}
+}
+
+// tableStats returns a table's size, reading its log only when its
+// version changed.
+func (s *Server) tableStats(ctx context.Context, location string) (observe.TableStats, bool) {
+	v, err := table.LatestVersion(ctx, location)
+	if err != nil {
+		return observe.TableStats{}, false
+	}
+	s.mu.Lock()
+	prev, ok := s.tables[location]
+	s.mu.Unlock()
+	if ok && prev.version == v {
+		return prev.stats, true
+	}
+	st, _, err := observe.TableSize(ctx, location)
+	if err != nil {
+		return observe.TableStats{}, false
+	}
+	s.mu.Lock()
+	s.tables[location] = tableSample{v, st}
+	s.mu.Unlock()
+	return st, true
+}
+
+// info returns GET /api/info.
+func (s *Server) info(r *http.Request) observe.ServerInfo {
+	s.mu.Lock()
+	addr, started := s.addr, s.started
+	s.mu.Unlock()
+	if addr == "" {
+		addr = s.cfg.address
+	}
+	ready, why := s.svc.Ready()
+	return observe.ServerInfo{Name: s.cfg.name, Version: s.cfg.version, Now: time.Now().UTC(), StartedAt: started.UTC(),
+		Address: addr, ReadOnly: s.readOnly(r), Auth: s.cfg.token != "", Checkpoints: s.cfg.checkpoints,
+		GoVersion: runtime.Version(), Pipelines: len(s.svc.Names()), Ready: ready, NotReady: why}
+}
+
+// loopback reports whether the server only listens on loopback: the
+// Listener's address if there is one, else the configured address.
+func (s *Server) loopback() bool {
+	addr := s.cfg.address
+	if s.cfg.listener != nil {
+		addr = s.cfg.listener.Addr().String()
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// readOnly reports whether control actions are refused for r: the server
+// listens beyond loopback and has no token.
+func (s *Server) readOnly(*http.Request) bool {
+	return s.cfg.token == "" && !s.cfg.allowAnon && !s.loopback()
+}
+
+// loopbackHost reports whether a Host header names a loopback host.
+func loopbackHost(host string) bool {
+	h := host
+	if hh, _, err := net.SplitHostPort(host); err == nil {
+		h = hh
+	}
+	h = strings.Trim(h, "[]")
+	if strings.EqualFold(h, "localhost") || strings.HasSuffix(strings.ToLower(h), ".localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}

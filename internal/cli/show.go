@@ -1,0 +1,328 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/table"
+)
+
+func init() {
+	Register(&Command{
+		Name:    "show",
+		Summary: "print a table's rows, schema, or schema and version history",
+		Usage:   "stream show TABLE [--dir DIR | --storage URL] [--limit 20] [--schema] [--history] [--json]",
+		Help: `TABLE is a table name, looked up under the storage, or a table location
+(a path or URL). The storage is --storage, else DIR/_lake with --dir, else
+./_lake: the defaults of 'stream run'.`,
+		Flags: func(fs *flag.FlagSet) func(context.Context, *Env, []string) error {
+			o := &showOptions{}
+			fs.StringVar(&o.dir, "dir", "", "the pipeline folder; the storage is DIR/_lake")
+			fs.StringVar(&o.storage, "storage", "", "table storage `URL` (default ./_lake)")
+			fs.IntVar(&o.limit, "limit", 20, "print at most `n` rows (0: all)")
+			fs.BoolVar(&o.schema, "schema", false, "print the schema instead of the rows")
+			fs.BoolVar(&o.history, "history", false, "print the schema versions and the table versions")
+			fs.BoolVar(&o.json, "json", false, "print JSON")
+			return func(ctx context.Context, env *Env, args []string) error {
+				if len(args) != 1 {
+					return usageError("want one table, got %d arguments", len(args))
+				}
+				if o.dir != "" && o.storage != "" {
+					return usageError("use --dir or --storage, not both")
+				}
+				if o.limit < 0 {
+					return usageError("--limit must not be negative")
+				}
+				return show(ctx, env, args[0], o)
+			}
+		},
+	})
+}
+
+type showOptions struct {
+	dir, storage          string
+	limit                 int
+	schema, history, json bool
+}
+
+// tableLocationOf resolves the TABLE argument of show.
+func (o *showOptions) location(name string) (string, error) {
+	if strings.Contains(name, "://") || strings.ContainsRune(name, filepath.Separator) || strings.Contains(name, "/") {
+		return absURL(name)
+	}
+	base := o.storage
+	switch {
+	case base != "":
+	case o.dir != "":
+		base = filepath.Join(o.dir, lakeDir)
+	default:
+		base = lakeDir
+	}
+	base, err := absURL(base)
+	if err != nil {
+		return "", err
+	}
+	return joinURL(base, name), nil
+}
+
+func show(ctx context.Context, env *Env, name string, o *showOptions) error {
+	loc, err := o.location(name)
+	if err != nil {
+		return err
+	}
+	version, err := table.LatestVersion(ctx, loc)
+	if err != nil {
+		return err
+	}
+	if version == 0 {
+		msg := fmt.Sprintf("no table at %s (it has no commits yet, or the name is wrong)", loc)
+		if names := tablesNear(loc); len(names) > 0 {
+			msg += "; tables there: " + strings.Join(names, ", ")
+		}
+		return &ExitError{Code: 1, Err: fmt.Errorf("%s", msg)}
+	}
+	switch {
+	case o.history:
+		return showHistory(ctx, env, name, loc, o.json)
+	case o.schema:
+		return showSchema(ctx, env, name, loc, version, o.json)
+	}
+	return showRows(ctx, env, name, loc, version, o)
+}
+
+// tablesNear lists the tables in the local folder that holds loc.
+func tablesNear(loc string) []string {
+	if strings.Contains(loc, "://") {
+		return nil
+	}
+	entries, err := os.ReadDir(filepath.Dir(loc))
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), "_") || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(loc), e.Name(), "_log")); err == nil {
+			out = append(out, e.Name())
+		}
+	}
+	return out
+}
+
+func showRows(ctx context.Context, env *Env, name, loc string, version int64, o *showOptions) error {
+	schema, rows, err := table.RowSnapshot(ctx, loc)
+	if err != nil {
+		return err
+	}
+	var total int64
+	for _, c := range rows {
+		total += c.Weight
+	}
+	limit := int64(o.limit)
+	if limit == 0 {
+		limit = total
+	}
+	// Each row is printed as many times as its weight.
+	each := func(fn func(r row.Row)) {
+		n := int64(0)
+		for _, c := range rows {
+			for range c.Weight {
+				if n >= limit {
+					return
+				}
+				fn(c.Row)
+				n++
+			}
+		}
+	}
+	cols := schema.Columns()
+	if o.json {
+		out := struct {
+			Table    string            `json:"table"`
+			Location string            `json:"location"`
+			Version  int64             `json:"version"`
+			Schema   []columnReport    `json:"schema"`
+			Total    int64             `json:"total_rows"`
+			Rows     []json.RawMessage `json:"rows"`
+		}{Table: name, Location: loc, Version: version, Schema: columnsOf(schema), Total: total, Rows: []json.RawMessage{}}
+		each(func(r row.Row) {
+			var b []byte
+			b = append(b, '{')
+			for i, c := range cols {
+				if i > 0 {
+					b = append(b, ',')
+				}
+				k, _ := json.Marshal(c.Name)
+				b = append(b, k...)
+				b = append(b, ':')
+				b = r.Get(i).AppendJSON(b)
+			}
+			out.Rows = append(out.Rows, append(b, '}'))
+		})
+		return writeJSON(env.Stdout, out)
+	}
+	g := &grid{header: make([]string, len(cols)), right: make([]bool, len(cols))}
+	for i, c := range cols {
+		g.header[i] = c.Name
+		g.right[i] = c.Kind == row.KindInt || c.Kind == row.KindFloat
+	}
+	each(func(r row.Row) {
+		cells := make([]string, len(cols))
+		for i := range cols {
+			v := r.Get(i)
+			if v.IsNull() {
+				cells[i] = "NULL"
+			} else {
+				cells[i] = v.String()
+			}
+		}
+		g.add(cells...)
+	})
+	fmt.Fprintf(env.Stdout, "%s  %s\n\n", env.style(ansiBold, name), env.style(ansiDim, fmt.Sprintf("version %d  %s", version, loc)))
+	if len(cols) == 0 {
+		fmt.Fprintln(env.Stdout, "(no columns)")
+		return nil
+	}
+	g.write(env.Stdout, env, "")
+	shown := min(total, limit)
+	fmt.Fprintf(env.Stdout, "\n%s", plural(total, "row", "rows"))
+	if shown < total {
+		fmt.Fprintf(env.Stdout, " (showing %d; --limit 0 for all)", shown)
+	}
+	fmt.Fprintln(env.Stdout)
+	return nil
+}
+
+func columnsOf(s *row.Schema) []columnReport {
+	out := []columnReport{}
+	for _, c := range s.Columns() {
+		out = append(out, columnReport{Name: c.Name, Type: c.Kind.String()})
+	}
+	return out
+}
+
+func showSchema(ctx context.Context, env *Env, name, loc string, version int64, asJSON bool) error {
+	hist, err := table.SchemaHistory(ctx, loc)
+	if err != nil {
+		return err
+	}
+	var cur *row.Schema
+	var sv int64
+	if n := len(hist); n > 0 {
+		cur, sv = hist[n-1].Schema, hist[n-1].SchemaVersion
+	}
+	if asJSON {
+		return writeJSON(env.Stdout, struct {
+			Table         string         `json:"table"`
+			Location      string         `json:"location"`
+			Version       int64          `json:"version"`
+			SchemaVersion int64          `json:"schema_version"`
+			Schema        []columnReport `json:"schema"`
+		}{name, loc, version, sv, columnsOf(cur)})
+	}
+	fmt.Fprintf(env.Stdout, "%s  %s\n\n", env.style(ansiBold, name), env.style(ansiDim, fmt.Sprintf("schema version %d, table version %d", sv, version)))
+	g := &grid{header: []string{"#", "column", "type"}, right: []bool{true}}
+	for i, c := range cur.Columns() {
+		g.add(fmt.Sprint(i+1), c.Name, c.Kind.String())
+	}
+	g.write(env.Stdout, env, "")
+	return nil
+}
+
+func showHistory(ctx context.Context, env *Env, name, loc string, asJSON bool) error {
+	hist, err := table.SchemaHistory(ctx, loc)
+	if err != nil {
+		return err
+	}
+	commits, err := table.Log(ctx, loc)
+	if err != nil {
+		return err
+	}
+	type schemaVersion struct {
+		SchemaVersion int64          `json:"schema_version"`
+		Version       int64          `json:"version"`
+		Time          time.Time      `json:"time"`
+		Changes       []string       `json:"changes"`
+		Schema        []columnReport `json:"schema"`
+	}
+	type tableVersion struct {
+		Version       int64     `json:"version"`
+		Time          time.Time `json:"time"`
+		Operation     string    `json:"operation"`
+		Writer        string    `json:"writer,omitempty"`
+		Epoch         uint64    `json:"epoch,omitempty"`
+		Files         int       `json:"files"`
+		Changes       int64     `json:"changes"`
+		SchemaVersion int64     `json:"schema_version"`
+	}
+	var svs []schemaVersion
+	for _, h := range hist {
+		sv := schemaVersion{SchemaVersion: h.SchemaVersion, Version: h.Version, Time: h.Timestamp, Schema: columnsOf(h.Schema), Changes: []string{}}
+		for _, c := range h.Changes {
+			sv.Changes = append(sv.Changes, humanize(c.String()))
+		}
+		svs = append(svs, sv)
+	}
+	var tvs []tableVersion
+	for _, c := range commits {
+		tv := tableVersion{Version: c.Version, Time: c.Timestamp, Epoch: c.Epoch, Files: len(c.Adds), SchemaVersion: c.SchemaVersion}
+		for _, a := range c.Adds {
+			tv.Changes += a.Rows
+		}
+		if c.Writer != nil {
+			tv.Writer = c.Writer.String()
+		}
+		switch {
+		case c.Checkpoint && c.Writer == nil:
+			tv.Operation = "compact"
+		case !c.DataChange:
+			tv.Operation = "no change"
+		default:
+			tv.Operation = "write"
+		}
+		tvs = append(tvs, tv)
+	}
+	if asJSON {
+		return writeJSON(env.Stdout, struct {
+			Table    string          `json:"table"`
+			Location string          `json:"location"`
+			Schemas  []schemaVersion `json:"schemas"`
+			Versions []tableVersion  `json:"versions"`
+		}{name, loc, svs, tvs})
+	}
+	w := env.Stdout
+	fmt.Fprintf(w, "%s  %s\n\n%s\n", env.style(ansiBold, name), env.style(ansiDim, loc), env.style(ansiBold, "schema versions"))
+	g := &grid{header: []string{"schema", "since version", "time", "changes"}, right: []bool{true, true}}
+	for _, sv := range svs {
+		changes := strings.Join(sv.Changes, ", ")
+		if sv.SchemaVersion == 1 {
+			var cs []string
+			for _, c := range sv.Schema {
+				cs = append(cs, c.Name+" "+c.Type)
+			}
+			changes = "created: " + strings.Join(cs, ", ")
+		}
+		g.add(fmt.Sprint(sv.SchemaVersion), fmt.Sprint(sv.Version), sv.Time.Local().Format(time.DateTime), changes)
+	}
+	g.write(w, env, "  ")
+	fmt.Fprintf(w, "\n%s\n", env.style(ansiBold, "table versions"))
+	g = &grid{header: []string{"version", "time", "operation", "epoch", "changes", "schema"}, right: []bool{true, false, false, true, true, true}}
+	for _, tv := range tvs {
+		epoch := ""
+		if tv.Epoch > 0 {
+			epoch = fmt.Sprint(tv.Epoch)
+		}
+		g.add(fmt.Sprint(tv.Version), tv.Time.Local().Format(time.DateTime), tv.Operation, epoch, fmt.Sprint(tv.Changes), fmt.Sprint(tv.SchemaVersion))
+	}
+	g.write(w, env, "  ")
+	return nil
+}

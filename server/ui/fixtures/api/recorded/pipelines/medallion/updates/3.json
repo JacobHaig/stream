@@ -1,0 +1,1477 @@
+{
+ "pipeline": "medallion",
+ "id": "3",
+ "cause": "new_data",
+ "reason": "new input in page_views_raw_files, users_cdc_files",
+ "trigger": "every 50ms",
+ "state": "completed",
+ "queued": "2026-12-08T02:47:17.293952Z",
+ "started": "2026-12-08T02:47:17.294094Z",
+ "ended": "2026-12-08T02:47:17.471223Z",
+ "duration_ms": 177,
+ "epochs": [
+  2
+ ],
+ "first_epoch": 2,
+ "last_epoch": 2,
+ "rows": 18,
+ "rows_added": 14,
+ "rows_removed": 4,
+ "rows_read": 4,
+ "bytes_written": 3300,
+ "retries": 0,
+ "expectations": {
+  "passed": 6,
+  "failed": 0
+ },
+ "recomputed": [],
+ "schema_changes": [
+  "page_views_raw",
+  "page_views"
+ ],
+ "flows_done": 6,
+ "flows_total": 6,
+ "progress": 1,
+ "flows": [
+  {
+   "table": "page_views_raw",
+   "kind": "streaming_table",
+   "layer": "bronze",
+   "state": "completed",
+   "decision": {
+    "kind": "schema_grew",
+    "reason": "column seq added upstream"
+   },
+   "start_ms": 0,
+   "duration_ms": 151,
+   "progress": 1,
+   "stages": [
+    {
+     "name": "plan",
+     "start_ms": 0,
+     "duration_ms": 10,
+     "duration_us": 10149
+    },
+    {
+     "name": "read",
+     "start_ms": 10,
+     "duration_ms": 0,
+     "duration_us": 36
+    },
+    {
+     "name": "compute",
+     "start_ms": 10,
+     "duration_ms": 0,
+     "duration_us": 68
+    },
+    {
+     "name": "write",
+     "start_ms": 10,
+     "duration_ms": 94,
+     "duration_us": 94000
+    },
+    {
+     "name": "checkpoint",
+     "start_ms": 113,
+     "duration_ms": 47,
+     "duration_us": 47915
+    }
+   ],
+   "rows": 3,
+   "rows_added": 3,
+   "rows_removed": 0,
+   "rows_read": 3,
+   "bytes": 737,
+   "versions": [
+    2
+   ],
+   "expectations": [],
+   "schema_changes": [
+    {
+     "epoch": 2,
+     "changes": [
+      "append: add column \"seq\" int at 3"
+     ],
+     "schema": "user_id int, page string, day string, seq int"
+    }
+   ],
+   "operators": [
+    {
+     "id": 1,
+     "kind": "table",
+     "label": "table",
+     "expr": "streaming_table page_views_raw",
+     "schema": "user_id BIGINT, page STRING, day STRING",
+     "inputs": [
+      2
+     ],
+     "node": 1,
+     "rows_in": 3,
+     "rows_out": 3,
+     "time_ms": 0,
+     "time_us": 2,
+     "time_ns": 2458,
+     "state_bytes": 0
+    },
+    {
+     "id": 2,
+     "kind": "scan",
+     "label": "scan",
+     "expr": "source page_views_raw_files",
+     "schema": "user_id BIGINT, page STRING, day STRING",
+     "inputs": [],
+     "node": 0,
+     "rows_in": 3,
+     "rows_out": 3,
+     "time_ms": 0,
+     "time_us": 0,
+     "time_ns": 583,
+     "state_bytes": 0
+    }
+   ],
+   "plan": "table  [streaming_table page_views_raw]\n└─ scan  [source page_views_raw_files]",
+   "sql": "streaming_table page_views_raw\nAS STREAM(page_views_raw_files)\n",
+   "inputs": [
+    "source:page_views_raw_files"
+   ]
+  },
+  {
+   "table": "page_views",
+   "kind": "streaming_table",
+   "layer": "silver",
+   "state": "completed",
+   "decision": {
+    "kind": "schema_grew",
+    "reason": "column seq added upstream"
+   },
+   "start_ms": 0,
+   "duration_ms": 155,
+   "progress": 1,
+   "stages": [
+    {
+     "name": "plan",
+     "start_ms": 0,
+     "duration_ms": 10,
+     "duration_us": 10149
+    },
+    {
+     "name": "read",
+     "start_ms": 10,
+     "duration_ms": 0,
+     "duration_us": 36
+    },
+    {
+     "name": "compute",
+     "start_ms": 10,
+     "duration_ms": 0,
+     "duration_us": 68
+    },
+    {
+     "name": "write",
+     "start_ms": 10,
+     "duration_ms": 98,
+     "duration_us": 98000
+    },
+    {
+     "name": "checkpoint",
+     "start_ms": 113,
+     "duration_ms": 47,
+     "duration_us": 47915
+    }
+   ],
+   "rows": 3,
+   "rows_added": 3,
+   "rows_removed": 0,
+   "rows_read": 3,
+   "bytes": 734,
+   "versions": [
+    2
+   ],
+   "expectations": [
+    {
+     "name": "has_user",
+     "policy": "drop",
+     "rule": "user_id IS NOT NULL",
+     "passed": 3,
+     "failed": 0
+    }
+   ],
+   "schema_changes": [
+    {
+     "epoch": 2,
+     "changes": [
+      "append: add column \"seq\" int at 3"
+     ],
+     "schema": "user_id int, page string, day string, seq int"
+    }
+   ],
+   "operators": [
+    {
+     "id": 1,
+     "kind": "table",
+     "label": "table",
+     "expr": "streaming_table page_views EXPECT has_user: (user_id IS NOT NULL) ON VIOLATION drop",
+     "schema": "user_id BIGINT, page STRING, day STRING",
+     "inputs": [
+      2
+     ],
+     "node": 2,
+     "rows_in": 3,
+     "rows_out": 3,
+     "time_ms": 0,
+     "time_us": 3,
+     "time_ns": 3417,
+     "state_bytes": 0
+    },
+    {
+     "id": 2,
+     "kind": "scan",
+     "label": "scan",
+     "expr": "table page_views_raw",
+     "schema": "user_id BIGINT, page STRING, day STRING",
+     "inputs": [],
+     "node": 1,
+     "rows_in": 3,
+     "rows_out": 3,
+     "time_ms": 0,
+     "time_us": 2,
+     "time_ns": 2458,
+     "state_bytes": 0
+    }
+   ],
+   "plan": "table  [streaming_table page_views EXPECT has_user: (user_id IS NOT NULL) ON VIOLATION drop]\n└─ scan  [table page_views_raw]",
+   "sql": "streaming_table page_views\nAS page_views_raw\nEXPECT has_user: (user_id IS NOT NULL) ON VIOLATION drop\n",
+   "inputs": [
+    "page_views_raw"
+   ]
+  },
+  {
+   "table": "views_per_day",
+   "kind": "materialized_view",
+   "layer": "gold",
+   "state": "completed",
+   "decision": {
+    "kind": "unchanged",
+    "reason": "same definition and schema"
+   },
+   "start_ms": 0,
+   "duration_ms": 159,
+   "progress": 1,
+   "stages": [
+    {
+     "name": "plan",
+     "start_ms": 0,
+     "duration_ms": 10,
+     "duration_us": 10149
+    },
+    {
+     "name": "read",
+     "start_ms": 10,
+     "duration_ms": 0,
+     "duration_us": 36
+    },
+    {
+     "name": "compute",
+     "start_ms": 10,
+     "duration_ms": 0,
+     "duration_us": 68
+    },
+    {
+     "name": "write",
+     "start_ms": 10,
+     "duration_ms": 102,
+     "duration_us": 102000
+    },
+    {
+     "name": "checkpoint",
+     "start_ms": 113,
+     "duration_ms": 47,
+     "duration_us": 47915
+    }
+   ],
+   "rows": 1,
+   "rows_added": 1,
+   "rows_removed": 0,
+   "rows_read": 3,
+   "bytes": 397,
+   "versions": [
+    2
+   ],
+   "expectations": [],
+   "schema_changes": [],
+   "operators": [
+    {
+     "id": 1,
+     "kind": "table",
+     "label": "table",
+     "expr": "materialized_view views_per_day",
+     "schema": "day STRING, views BIGINT",
+     "inputs": [
+      2
+     ],
+     "node": 4,
+     "rows_in": 1,
+     "rows_out": 1,
+     "time_ms": 0,
+     "time_us": 1,
+     "time_ns": 1792,
+     "state_bytes": 0
+    },
+    {
+     "id": 2,
+     "kind": "aggregate",
+     "label": "aggregate",
+     "expr": "day, count(*) AS views GROUP BY day",
+     "schema": "day STRING, views BIGINT",
+     "inputs": [
+      3
+     ],
+     "node": 3,
+     "state": true,
+     "rows_in": 3,
+     "rows_out": 1,
+     "time_ms": 0,
+     "time_us": 4,
+     "time_ns": 4500,
+     "state_bytes": 1123
+    },
+    {
+     "id": 3,
+     "kind": "scan",
+     "label": "scan",
+     "expr": "table page_views",
+     "schema": "user_id BIGINT, page STRING, day STRING",
+     "inputs": [],
+     "node": 2,
+     "rows_in": 3,
+     "rows_out": 3,
+     "time_ms": 0,
+     "time_us": 3,
+     "time_ns": 3417,
+     "state_bytes": 0
+    }
+   ],
+   "plan": "table  [materialized_view views_per_day]\n└─ aggregate  [day, count(*) AS views GROUP BY day]\n   └─ scan  [table page_views]",
+   "sql": "materialized_view views_per_day\nAS (SELECT day, count(*) AS views FROM page_views GROUP BY day)\n",
+   "inputs": [
+    "page_views"
+   ]
+  },
+  {
+   "table": "users",
+   "kind": "auto_cdc",
+   "layer": "bronze",
+   "state": "completed",
+   "decision": {
+    "kind": "unchanged",
+    "reason": "same definition and schema"
+   },
+   "start_ms": 0,
+   "duration_ms": 131,
+   "progress": 1,
+   "stages": [
+    {
+     "name": "plan",
+     "start_ms": 0,
+     "duration_ms": 10,
+     "duration_us": 10149
+    },
+    {
+     "name": "read",
+     "start_ms": 10,
+     "duration_ms": 0,
+     "duration_us": 36
+    },
+    {
+     "name": "compute",
+     "start_ms": 10,
+     "duration_ms": 0,
+     "duration_us": 68
+    },
+    {
+     "name": "write",
+     "start_ms": 10,
+     "duration_ms": 74,
+     "duration_us": 74000
+    },
+    {
+     "name": "checkpoint",
+     "start_ms": 113,
+     "duration_ms": 47,
+     "duration_us": 47915
+    }
+   ],
+   "rows": 2,
+   "rows_added": 1,
+   "rows_removed": 1,
+   "rows_read": 1,
+   "bytes": 431,
+   "versions": [
+    2
+   ],
+   "expectations": [],
+   "schema_changes": [],
+   "operators": [
+    {
+     "id": 1,
+     "kind": "table",
+     "label": "table",
+     "expr": "auto_cdc users KEYS (id) SEQUENCE BY seq APPLY AS DELETE WHEN (op = 'delete') COLUMNS * EXCEPT (op, seq)",
+     "schema": "id BIGINT, name STRING, country STRING",
+     "inputs": [
+      2
+     ],
+     "node": 7,
+     "rows_in": 1,
+     "rows_out": 2,
+     "time_ms": 0,
+     "time_us": 8,
+     "time_ns": 8833,
+     "state_bytes": 192
+    },
+    {
+     "id": 2,
+     "kind": "filter",
+     "label": "filter",
+     "expr": "(seq IS NOT NULL)",
+     "schema": "id BIGINT, name STRING, country STRING, op STRING, seq BIGINT",
+     "inputs": [
+      3
+     ],
+     "node": 6,
+     "rows_in": 1,
+     "rows_out": 1,
+     "time_ms": 0,
+     "time_us": 8,
+     "time_ns": 8541,
+     "state_bytes": 0
+    },
+    {
+     "id": 3,
+     "kind": "scan",
+     "label": "scan",
+     "expr": "source users_cdc_files",
+     "schema": "id BIGINT, name STRING, country STRING, op STRING, seq BIGINT",
+     "inputs": [],
+     "node": 5,
+     "rows_in": 1,
+     "rows_out": 1,
+     "time_ms": 0,
+     "time_us": 1,
+     "time_ns": 1541,
+     "state_bytes": 0
+    }
+   ],
+   "plan": "table  [auto_cdc users KEYS (id) SEQUENCE BY seq APPLY AS DELETE WHEN (op = 'delete') COLUMNS * EXCEPT (op, seq)]\n└─ filter  [(seq IS NOT NULL)]\n   └─ scan  [source users_cdc_files]",
+   "sql": "auto_cdc users\nAS STREAM(users_cdc_files)\nKEYS (id) SEQUENCE BY seq APPLY AS DELETE WHEN (op = 'delete') COLUMNS * EXCEPT (op, seq)\n",
+   "inputs": [
+    "source:users_cdc_files"
+   ]
+  },
+  {
+   "table": "views_per_country",
+   "kind": "materialized_view",
+   "layer": "gold",
+   "state": "completed",
+   "decision": {
+    "kind": "unchanged",
+    "reason": "same definition and schema"
+   },
+   "start_ms": 0,
+   "duration_ms": 147,
+   "progress": 1,
+   "stages": [
+    {
+     "name": "plan",
+     "start_ms": 0,
+     "duration_ms": 10,
+     "duration_us": 10149
+    },
+    {
+     "name": "read",
+     "start_ms": 10,
+     "duration_ms": 0,
+     "duration_us": 36
+    },
+    {
+     "name": "compute",
+     "start_ms": 10,
+     "duration_ms": 0,
+     "duration_us": 68
+    },
+    {
+     "name": "write",
+     "start_ms": 10,
+     "duration_ms": 90,
+     "duration_us": 90000
+    },
+    {
+     "name": "checkpoint",
+     "start_ms": 113,
+     "duration_ms": 47,
+     "duration_us": 47915
+    }
+   ],
+   "rows": 6,
+   "rows_added": 3,
+   "rows_removed": 3,
+   "rows_read": 5,
+   "bytes": 518,
+   "versions": [
+    2
+   ],
+   "expectations": [],
+   "schema_changes": [],
+   "operators": [
+    {
+     "id": 1,
+     "kind": "table",
+     "label": "table",
+     "expr": "materialized_view views_per_country",
+     "schema": "country STRING, views BIGINT",
+     "inputs": [
+      2
+     ],
+     "node": 12,
+     "rows_in": 6,
+     "rows_out": 6,
+     "time_ms": 0,
+     "time_us": 1,
+     "time_ns": 1125,
+     "state_bytes": 0
+    },
+    {
+     "id": 2,
+     "kind": "aggregate",
+     "label": "aggregate",
+     "expr": "country, count(*) AS views GROUP BY country",
+     "schema": "country STRING, views BIGINT",
+     "inputs": [
+      3
+     ],
+     "node": 11,
+     "state": true,
+     "rows_in": 5,
+     "rows_out": 6,
+     "time_ms": 0,
+     "time_us": 3,
+     "time_ns": 3875,
+     "state_bytes": 1224
+    },
+    {
+     "id": 3,
+     "kind": "join",
+     "label": "join",
+     "expr": "INNER JOIN ON (user_id = id)",
+     "schema": "user_id BIGINT, page STRING, day STRING, id BIGINT, name STRING, country STRING",
+     "inputs": [
+      4,
+      6
+     ],
+     "node": 10,
+     "state": true,
+     "rows_in": 5,
+     "rows_out": 5,
+     "time_ms": 0,
+     "time_us": 5,
+     "time_ns": 5042,
+     "state_bytes": 157
+    },
+    {
+     "id": 4,
+     "kind": "narrow",
+     "label": "narrow",
+     "expr": "keep user_id",
+     "schema": "user_id BIGINT, page STRING, day STRING",
+     "inputs": [
+      5
+     ],
+     "node": 8,
+     "rows_in": 3,
+     "rows_out": 3,
+     "time_ms": 0,
+     "time_us": 1,
+     "time_ns": 1709,
+     "state_bytes": 0
+    },
+    {
+     "id": 5,
+     "kind": "scan",
+     "label": "scan",
+     "expr": "table page_views",
+     "schema": "user_id BIGINT, page STRING, day STRING",
+     "inputs": [],
+     "node": 2,
+     "rows_in": 3,
+     "rows_out": 3,
+     "time_ms": 0,
+     "time_us": 3,
+     "time_ns": 3417,
+     "state_bytes": 0
+    },
+    {
+     "id": 6,
+     "kind": "narrow",
+     "label": "narrow",
+     "expr": "keep id, country",
+     "schema": "id BIGINT, name STRING, country STRING",
+     "inputs": [
+      7
+     ],
+     "node": 9,
+     "rows_in": 2,
+     "rows_out": 2,
+     "time_ms": 0,
+     "time_us": 3,
+     "time_ns": 3500,
+     "state_bytes": 0
+    },
+    {
+     "id": 7,
+     "kind": "scan",
+     "label": "scan",
+     "expr": "table users",
+     "schema": "id BIGINT, name STRING, country STRING",
+     "inputs": [],
+     "node": 7,
+     "rows_in": 1,
+     "rows_out": 2,
+     "time_ms": 0,
+     "time_us": 8,
+     "time_ns": 8833,
+     "state_bytes": 192
+    }
+   ],
+   "plan": "table  [materialized_view views_per_country]\n└─ aggregate  [country, count(*) AS views GROUP BY country]\n   └─ join  [INNER JOIN ON (user_id = id)]\n      ├─ narrow  [keep user_id]\n      │  └─ scan  [table page_views]\n      └─ narrow  [keep id, country]\n         └─ scan  [table users]",
+   "sql": "materialized_view views_per_country\nAS (SELECT country, count(*) AS views FROM (page_views INNER JOIN users ON (user_id = id)) GROUP BY country)\n",
+   "inputs": [
+    "page_views",
+    "users"
+   ]
+  },
+  {
+   "table": "page_views_slim",
+   "kind": "streaming_table",
+   "layer": "silver",
+   "state": "completed",
+   "decision": {
+    "kind": "unchanged",
+    "reason": "same definition and schema"
+   },
+   "start_ms": 0,
+   "duration_ms": 155,
+   "progress": 1,
+   "stages": [
+    {
+     "name": "plan",
+     "start_ms": 0,
+     "duration_ms": 10,
+     "duration_us": 10149
+    },
+    {
+     "name": "read",
+     "start_ms": 10,
+     "duration_ms": 0,
+     "duration_us": 36
+    },
+    {
+     "name": "compute",
+     "start_ms": 10,
+     "duration_ms": 0,
+     "duration_us": 68
+    },
+    {
+     "name": "write",
+     "start_ms": 10,
+     "duration_ms": 98,
+     "duration_us": 98000
+    },
+    {
+     "name": "checkpoint",
+     "start_ms": 113,
+     "duration_ms": 47,
+     "duration_us": 47915
+    }
+   ],
+   "rows": 3,
+   "rows_added": 3,
+   "rows_removed": 0,
+   "rows_read": 3,
+   "bytes": 483,
+   "versions": [
+    2
+   ],
+   "expectations": [
+    {
+     "name": "has_user",
+     "policy": "drop",
+     "rule": "user_id IS NOT NULL",
+     "passed": 3,
+     "failed": 0
+    }
+   ],
+   "schema_changes": [],
+   "operators": [
+    {
+     "id": 1,
+     "kind": "table",
+     "label": "table",
+     "expr": "streaming_table page_views_slim EXPECT has_user: (user_id IS NOT NULL) ON VIOLATION drop",
+     "schema": "user_id BIGINT, page STRING, day STRING",
+     "inputs": [
+      2
+     ],
+     "node": 14,
+     "rows_in": 3,
+     "rows_out": 3,
+     "time_ms": 0,
+     "time_us": 5,
+     "time_ns": 5333,
+     "state_bytes": 0
+    },
+    {
+     "id": 2,
+     "kind": "project",
+     "label": "project",
+     "expr": "user_id, page, day",
+     "schema": "user_id BIGINT, page STRING, day STRING",
+     "inputs": [
+      3
+     ],
+     "node": 13,
+     "rows_in": 3,
+     "rows_out": 3,
+     "time_ms": 0,
+     "time_us": 5,
+     "time_ns": 5084,
+     "state_bytes": 0
+    },
+    {
+     "id": 3,
+     "kind": "scan",
+     "label": "scan",
+     "expr": "table page_views_raw",
+     "schema": "user_id BIGINT, page STRING, day STRING",
+     "inputs": [],
+     "node": 1,
+     "rows_in": 3,
+     "rows_out": 3,
+     "time_ms": 0,
+     "time_us": 2,
+     "time_ns": 2458,
+     "state_bytes": 0
+    }
+   ],
+   "plan": "table  [streaming_table page_views_slim EXPECT has_user: (user_id IS NOT NULL) ON VIOLATION drop]\n└─ project  [user_id, page, day]\n   └─ scan  [table page_views_raw]",
+   "sql": "streaming_table page_views_slim\nAS (SELECT user_id, page, day FROM page_views_raw)\nEXPECT has_user: (user_id IS NOT NULL) ON VIOLATION drop\n",
+   "inputs": [
+    "page_views_raw"
+   ]
+  }
+ ],
+ "spans": [
+  {
+   "id": 0,
+   "parent": -1,
+   "kind": "update",
+   "name": "update 3",
+   "start_ms": 0,
+   "duration_ms": 177,
+   "state": "completed"
+  },
+  {
+   "id": 1,
+   "parent": 0,
+   "kind": "epoch",
+   "name": "epoch 2",
+   "epoch": 2,
+   "start_ms": 0,
+   "duration_ms": 161,
+   "state": "completed"
+  },
+  {
+   "id": 2,
+   "parent": 1,
+   "kind": "stage",
+   "name": "plan",
+   "epoch": 2,
+   "start_ms": 0,
+   "duration_ms": 10,
+   "duration_us": 10149
+  },
+  {
+   "id": 3,
+   "parent": 1,
+   "kind": "stage",
+   "name": "read",
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 0,
+   "duration_us": 36
+  },
+  {
+   "id": 4,
+   "parent": 1,
+   "kind": "stage",
+   "name": "compute",
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 0,
+   "duration_us": 68
+  },
+  {
+   "id": 5,
+   "parent": 1,
+   "kind": "stage",
+   "name": "write",
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 102,
+   "duration_us": 102832
+  },
+  {
+   "id": 6,
+   "parent": 1,
+   "kind": "stage",
+   "name": "checkpoint",
+   "epoch": 2,
+   "start_ms": 113,
+   "duration_ms": 47,
+   "duration_us": 47915
+  },
+  {
+   "id": 7,
+   "parent": 1,
+   "kind": "flow",
+   "name": "page_views_raw",
+   "table": "page_views_raw",
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 94,
+   "duration_us": 94104,
+   "state": "completed",
+   "attrs": {
+    "wrote": "true"
+   }
+  },
+  {
+   "id": 8,
+   "parent": 7,
+   "kind": "operator",
+   "name": "table",
+   "table": "page_views_raw",
+   "node": 1,
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 0,
+   "duration_us": 2,
+   "duration_ns": 2458,
+   "attrs": {
+    "rows_in": "3",
+    "rows_out": "3"
+   }
+  },
+  {
+   "id": 9,
+   "parent": 7,
+   "kind": "operator",
+   "name": "scan",
+   "table": "page_views_raw",
+   "node": 0,
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 0,
+   "duration_ns": 583,
+   "attrs": {
+    "rows_in": "3",
+    "rows_out": "3"
+   }
+  },
+  {
+   "id": 10,
+   "parent": 1,
+   "kind": "flow",
+   "name": "page_views",
+   "table": "page_views",
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 98,
+   "duration_us": 98104,
+   "state": "completed",
+   "attrs": {
+    "wrote": "true"
+   }
+  },
+  {
+   "id": 11,
+   "parent": 10,
+   "kind": "operator",
+   "name": "table",
+   "table": "page_views",
+   "node": 2,
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 0,
+   "duration_us": 3,
+   "duration_ns": 3417,
+   "attrs": {
+    "rows_in": "3",
+    "rows_out": "3"
+   }
+  },
+  {
+   "id": 12,
+   "parent": 10,
+   "kind": "operator",
+   "name": "scan",
+   "table": "page_views",
+   "node": 1,
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 0,
+   "duration_us": 2,
+   "duration_ns": 2458,
+   "attrs": {
+    "rows_in": "3",
+    "rows_out": "3"
+   }
+  },
+  {
+   "id": 13,
+   "parent": 1,
+   "kind": "flow",
+   "name": "views_per_day",
+   "table": "views_per_day",
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 102,
+   "duration_us": 102104,
+   "state": "completed",
+   "attrs": {
+    "wrote": "true"
+   }
+  },
+  {
+   "id": 14,
+   "parent": 13,
+   "kind": "operator",
+   "name": "table",
+   "table": "views_per_day",
+   "node": 4,
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 0,
+   "duration_us": 1,
+   "duration_ns": 1792,
+   "attrs": {
+    "rows_in": "1",
+    "rows_out": "1"
+   }
+  },
+  {
+   "id": 15,
+   "parent": 13,
+   "kind": "operator",
+   "name": "aggregate",
+   "table": "views_per_day",
+   "node": 3,
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 0,
+   "duration_us": 4,
+   "duration_ns": 4500,
+   "attrs": {
+    "rows_in": "3",
+    "rows_out": "1",
+    "state_bytes": "1123"
+   }
+  },
+  {
+   "id": 16,
+   "parent": 13,
+   "kind": "operator",
+   "name": "scan",
+   "table": "views_per_day",
+   "node": 2,
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 0,
+   "duration_us": 3,
+   "duration_ns": 3417,
+   "attrs": {
+    "rows_in": "3",
+    "rows_out": "3"
+   }
+  },
+  {
+   "id": 17,
+   "parent": 1,
+   "kind": "flow",
+   "name": "users",
+   "table": "users",
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 74,
+   "duration_us": 74104,
+   "state": "completed",
+   "attrs": {
+    "wrote": "true"
+   }
+  },
+  {
+   "id": 18,
+   "parent": 17,
+   "kind": "operator",
+   "name": "table",
+   "table": "users",
+   "node": 7,
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 0,
+   "duration_us": 8,
+   "duration_ns": 8833,
+   "attrs": {
+    "rows_in": "1",
+    "rows_out": "2",
+    "state_bytes": "192"
+   }
+  },
+  {
+   "id": 19,
+   "parent": 17,
+   "kind": "operator",
+   "name": "filter",
+   "table": "users",
+   "node": 6,
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 0,
+   "duration_us": 8,
+   "duration_ns": 8541,
+   "attrs": {
+    "rows_in": "1",
+    "rows_out": "1"
+   }
+  },
+  {
+   "id": 20,
+   "parent": 17,
+   "kind": "operator",
+   "name": "scan",
+   "table": "users",
+   "node": 5,
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 0,
+   "duration_us": 1,
+   "duration_ns": 1541,
+   "attrs": {
+    "rows_in": "1",
+    "rows_out": "1"
+   }
+  },
+  {
+   "id": 21,
+   "parent": 1,
+   "kind": "flow",
+   "name": "views_per_country",
+   "table": "views_per_country",
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 90,
+   "duration_us": 90104,
+   "state": "completed",
+   "attrs": {
+    "wrote": "true"
+   }
+  },
+  {
+   "id": 22,
+   "parent": 21,
+   "kind": "operator",
+   "name": "table",
+   "table": "views_per_country",
+   "node": 12,
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 0,
+   "duration_us": 1,
+   "duration_ns": 1125,
+   "attrs": {
+    "rows_in": "6",
+    "rows_out": "6"
+   }
+  },
+  {
+   "id": 23,
+   "parent": 21,
+   "kind": "operator",
+   "name": "aggregate",
+   "table": "views_per_country",
+   "node": 11,
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 0,
+   "duration_us": 3,
+   "duration_ns": 3875,
+   "attrs": {
+    "rows_in": "5",
+    "rows_out": "6",
+    "state_bytes": "1224"
+   }
+  },
+  {
+   "id": 24,
+   "parent": 21,
+   "kind": "operator",
+   "name": "join",
+   "table": "views_per_country",
+   "node": 10,
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 0,
+   "duration_us": 5,
+   "duration_ns": 5042,
+   "attrs": {
+    "rows_in": "5",
+    "rows_out": "5",
+    "state_bytes": "157"
+   }
+  },
+  {
+   "id": 25,
+   "parent": 21,
+   "kind": "operator",
+   "name": "narrow",
+   "table": "views_per_country",
+   "node": 8,
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 0,
+   "duration_us": 1,
+   "duration_ns": 1709,
+   "attrs": {
+    "rows_in": "3",
+    "rows_out": "3"
+   }
+  },
+  {
+   "id": 26,
+   "parent": 21,
+   "kind": "operator",
+   "name": "scan",
+   "table": "views_per_country",
+   "node": 2,
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 0,
+   "duration_us": 3,
+   "duration_ns": 3417,
+   "attrs": {
+    "rows_in": "3",
+    "rows_out": "3"
+   }
+  },
+  {
+   "id": 27,
+   "parent": 21,
+   "kind": "operator",
+   "name": "narrow",
+   "table": "views_per_country",
+   "node": 9,
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 0,
+   "duration_us": 3,
+   "duration_ns": 3500,
+   "attrs": {
+    "rows_in": "2",
+    "rows_out": "2"
+   }
+  },
+  {
+   "id": 28,
+   "parent": 21,
+   "kind": "operator",
+   "name": "scan",
+   "table": "views_per_country",
+   "node": 7,
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 0,
+   "duration_us": 8,
+   "duration_ns": 8833,
+   "attrs": {
+    "rows_in": "1",
+    "rows_out": "2",
+    "state_bytes": "192"
+   }
+  },
+  {
+   "id": 29,
+   "parent": 1,
+   "kind": "flow",
+   "name": "page_views_slim",
+   "table": "page_views_slim",
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 98,
+   "duration_us": 98104,
+   "state": "completed",
+   "attrs": {
+    "wrote": "true"
+   }
+  },
+  {
+   "id": 30,
+   "parent": 29,
+   "kind": "operator",
+   "name": "table",
+   "table": "page_views_slim",
+   "node": 14,
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 0,
+   "duration_us": 5,
+   "duration_ns": 5333,
+   "attrs": {
+    "rows_in": "3",
+    "rows_out": "3"
+   }
+  },
+  {
+   "id": 31,
+   "parent": 29,
+   "kind": "operator",
+   "name": "project",
+   "table": "page_views_slim",
+   "node": 13,
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 0,
+   "duration_us": 5,
+   "duration_ns": 5084,
+   "attrs": {
+    "rows_in": "3",
+    "rows_out": "3"
+   }
+  },
+  {
+   "id": 32,
+   "parent": 29,
+   "kind": "operator",
+   "name": "scan",
+   "table": "page_views_slim",
+   "node": 1,
+   "epoch": 2,
+   "start_ms": 10,
+   "duration_ms": 0,
+   "duration_us": 2,
+   "duration_ns": 2458,
+   "attrs": {
+    "rows_in": "3",
+    "rows_out": "3"
+   }
+  }
+ ],
+ "events": [
+  {
+   "seq": 100,
+   "time": "2026-12-08T02:47:17.294094Z",
+   "pipeline": "medallion",
+   "update_id": "3",
+   "type": "run_started",
+   "level": "info",
+   "cause": "new_data",
+   "message": "update"
+  },
+  {
+   "seq": 102,
+   "time": "2026-12-08T02:47:17.294104Z",
+   "pipeline": "medallion",
+   "update_id": "3",
+   "type": "table_decision",
+   "level": "info",
+   "epoch": 1,
+   "table": "page_views_raw",
+   "decision": "unchanged",
+   "message": "same definition and schema"
+  },
+  {
+   "seq": 104,
+   "time": "2026-12-08T02:47:17.294109Z",
+   "pipeline": "medallion",
+   "update_id": "3",
+   "type": "table_decision",
+   "level": "info",
+   "epoch": 1,
+   "table": "page_views",
+   "decision": "unchanged",
+   "message": "same definition and schema"
+  },
+  {
+   "seq": 106,
+   "time": "2026-12-08T02:47:17.294114Z",
+   "pipeline": "medallion",
+   "update_id": "3",
+   "type": "table_decision",
+   "level": "info",
+   "epoch": 1,
+   "table": "views_per_day",
+   "decision": "unchanged",
+   "message": "same definition and schema"
+  },
+  {
+   "seq": 108,
+   "time": "2026-12-08T02:47:17.294116Z",
+   "pipeline": "medallion",
+   "update_id": "3",
+   "type": "table_decision",
+   "level": "info",
+   "epoch": 1,
+   "table": "users",
+   "decision": "unchanged",
+   "message": "same definition and schema"
+  },
+  {
+   "seq": 110,
+   "time": "2026-12-08T02:47:17.294122Z",
+   "pipeline": "medallion",
+   "update_id": "3",
+   "type": "table_decision",
+   "level": "info",
+   "epoch": 1,
+   "table": "views_per_country",
+   "decision": "unchanged",
+   "message": "same definition and schema"
+  },
+  {
+   "seq": 112,
+   "time": "2026-12-08T02:47:17.294124Z",
+   "pipeline": "medallion",
+   "update_id": "3",
+   "type": "table_decision",
+   "level": "info",
+   "epoch": 1,
+   "table": "page_views_slim",
+   "decision": "unchanged",
+   "message": "same definition and schema"
+  },
+  {
+   "seq": 114,
+   "time": "2026-12-08T02:47:17.294223Z",
+   "pipeline": "medallion",
+   "update_id": "3",
+   "type": "schema_changed",
+   "level": "info",
+   "epoch": 2,
+   "source": "page_views_raw_files",
+   "changes": [
+    "append: add column \"seq\" int at 3"
+   ],
+   "message": "append: add column \"seq\" int at 3"
+  },
+  {
+   "seq": 116,
+   "time": "2026-12-08T02:47:17.304261Z",
+   "pipeline": "medallion",
+   "update_id": "3",
+   "type": "epoch_planned",
+   "level": "debug",
+   "epoch": 2
+  },
+  {
+   "seq": 118,
+   "time": "2026-12-08T02:47:17.304277Z",
+   "pipeline": "medallion",
+   "update_id": "3",
+   "type": "epoch_started",
+   "level": "debug",
+   "epoch": 2,
+   "attempt": 1
+  },
+  {
+   "seq": 120,
+   "time": "2026-12-08T02:47:17.455138Z",
+   "pipeline": "medallion",
+   "update_id": "3",
+   "type": "schema_changed",
+   "level": "info",
+   "epoch": 2,
+   "table": "page_views_raw",
+   "changes": [
+    "append: add column \"seq\" int at 3"
+   ],
+   "message": "append: add column \"seq\" int at 3"
+  },
+  {
+   "seq": 122,
+   "time": "2026-12-08T02:47:17.455159Z",
+   "pipeline": "medallion",
+   "update_id": "3",
+   "type": "schema_changed",
+   "level": "info",
+   "epoch": 2,
+   "table": "page_views",
+   "changes": [
+    "append: add column \"seq\" int at 3"
+   ],
+   "message": "append: add column \"seq\" int at 3"
+  },
+  {
+   "seq": 124,
+   "time": "2026-12-08T02:47:17.455165Z",
+   "pipeline": "medallion",
+   "update_id": "3",
+   "type": "table_decision",
+   "level": "info",
+   "epoch": 2,
+   "table": "page_views_raw",
+   "decision": "schema_grew",
+   "message": "column seq added upstream"
+  },
+  {
+   "seq": 126,
+   "time": "2026-12-08T02:47:17.455169Z",
+   "pipeline": "medallion",
+   "update_id": "3",
+   "type": "table_decision",
+   "level": "info",
+   "epoch": 2,
+   "table": "page_views",
+   "decision": "schema_grew",
+   "message": "column seq added upstream"
+  },
+  {
+   "seq": 128,
+   "time": "2026-12-08T02:47:17.455179Z",
+   "pipeline": "medallion",
+   "update_id": "3",
+   "type": "epoch_committed",
+   "level": "info",
+   "epoch": 2,
+   "attempt": 1,
+   "duration_ms": 150,
+   "rows": 18
+  },
+  {
+   "seq": 133,
+   "time": "2026-12-08T02:47:17.463178Z",
+   "pipeline": "medallion",
+   "update_id": "3",
+   "type": "epoch_skipped",
+   "level": "debug",
+   "epoch": 3,
+   "message": "no new data"
+  },
+  {
+   "seq": 135,
+   "time": "2026-12-08T02:47:17.471207Z",
+   "pipeline": "medallion",
+   "update_id": "3",
+   "type": "run_completed",
+   "level": "info",
+   "duration_ms": 177
+  }
+ ]
+}

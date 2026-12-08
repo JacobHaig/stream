@@ -1,0 +1,26 @@
+# Architecture decisions — 2026
+
+The year's decision log. One row per ADR, newest last. Detail lives in the monthly
+file; this table exists so you can scan a year without opening any of them.
+
+Master index and the rules: [../DECISIONS.md](../DECISIONS.md).
+Template: [../TEMPLATE.md](../TEMPLATE.md).
+
+| ADR | Date | Decision | Domain | Status | Confidence | Record |
+|-----|------|----------|--------|--------|------------|--------|
+| ADR-0001 | 2026-12-07 | Use one Z-set change model (DBSP) for all table kinds | Runtime model | Accepted | High | [2026-12.md](2026-12.md) |
+| ADR-0002 | 2026-12-07 | Use the Go standard library only; no third-party modules | Dependencies | Accepted | Medium | [2026-12.md](2026-12.md) |
+| ADR-0003 | 2026-12-07 | Get exactly-once output from micro-batch epochs with an offset log and a commit log | Runtime model | Accepted | High | [2026-12.md](2026-12.md) |
+| ADR-0004 | 2026-12-07 | Store tables in our own format: a commit log of Z-set delta files | Storage and table format | Accepted | Medium | [2026-12.md](2026-12.md) |
+| ADR-0005 | 2026-12-07 | Use generic methods where Go allows, package functions for type-wrapping operators, and an erased runtime graph | API design | Accepted | High | [2026-12.md](2026-12.md) |
+| ADR-0006 | 2026-12-07 | Keep operator state in memory with a full snapshot per checkpoint (v1) | Runtime model | Superseded by ADR-0009 | Medium | [2026-12.md](2026-12.md) |
+| ADR-0007 | 2026-12-07 | Make struct-free dynamic rows the primary data model, with Go and SQL binding into one logical plan | API design | Accepted | High | [2026-12.md](2026-12.md) |
+| ADR-0008 | 2026-12-07 | Handle a changed definition or schema by recomputing and committing only the difference | Runtime model | Accepted | High | [2026-12.md](2026-12.md) |
+| ADR-0009 | 2026-12-07 | Save operator state per node as a full snapshot plus deltas, listed in a manifest per epoch | Runtime model | Accepted | High | [2026-12.md](2026-12.md) |
+| ADR-0010 | 2026-12-07 | Run pipelines as one long-lived process with an embedded dashboard, API and metrics | Operations | Accepted | Medium | [2026-12.md](2026-12.md) |
+| ADR-0011 | 2026-12-08 | Make an epoch durable with one full device flush, with ordering barriers for the writes before it | Storage and table format | Accepted | High | [2026-12.md](2026-12.md) |
+| ADR-0012 | 2026-12-08 | Split large batches into parallel parts whose output does not depend on the number of cores; user functions must be pure | Runtime model | Accepted | High | [2026-12.md](2026-12.md) |
+
+## Months
+
+- [2026-12](2026-12.md) — ADR-0001 to ADR-0012

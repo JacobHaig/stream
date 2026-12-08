@@ -1,0 +1,1 @@
+token.yaml:2:15: server.auth_token is "<redacted>", which is a placeholder, not a token (a printed config shows secrets that way); write the token, or better, write auth_token: ${STREAM_TOKEN} and set STREAM_TOKEN in the environment

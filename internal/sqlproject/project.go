@@ -1,0 +1,366 @@
+// Package sqlproject builds the pipelines of a SQL project: a set of
+// pipelines, each a list of .sql files, whose tables may read each other's
+// tables by name. It is shared by server.FromConfig and `stream serve`.
+//
+// The logic is the same as the CLI's folder loader (internal/cli, load.go
+// and feed.go), generalised to an explicit list of pipelines; the CLI is to
+// switch to this package once its review is done, so that the logic lives
+// in one place.
+package sqlproject
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	stream "github.com/uhstray-io/stream"
+	"github.com/uhstray-io/stream/config"
+	"github.com/uhstray-io/stream/plan"
+	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/sql/ast"
+	"github.com/uhstray-io/stream/sql/parser"
+	"github.com/uhstray-io/stream/storage"
+	"github.com/uhstray-io/stream/table"
+)
+
+// Options say where tables live and how pipelines are built.
+type Options struct {
+	// Root is the project folder. File names in errors are relative to it.
+	Root string
+	// Storage is where tables are stored: <Storage>/<table>.
+	Storage string
+	// Checkpoints is where checkpoints are kept. The loader does not use
+	// it; it is kept on the Project for the callers that run it.
+	Checkpoints string
+	// Parallelism is the default of Spec.Parallelism.
+	Parallelism int
+	// Opener, when set, opens every pipeline's storage (tables, files and
+	// the feeds of other pipelines' tables), as stream.Opener does; build it
+	// with s3.Opener. Nil means the context's opener or the default.
+	Opener storage.Opener
+	// Configure, when set, is called on each pipeline before its SQL files
+	// are added, so Go code can add tables, functions and sources.
+	Configure func(*stream.Pipeline)
+}
+
+// Spec is one pipeline to load.
+type Spec struct {
+	Name        string
+	Files       []string // absolute paths, in order
+	Parallelism int      // 0: Options.Parallelism, else the engine's default
+	Defaults    Defaults
+}
+
+// Defaults are pipeline-wide defaults for the tables that do not set their
+// own. The zero value changes nothing.
+type Defaults struct {
+	// RefreshPolicy is the refresh_policy property ("recompute" or
+	// "new_data_only") of tables that have none.
+	RefreshPolicy string
+	// OnViolation is the action ("warn", "drop" or "fail") of the
+	// expectations of SQL tables that have no ON VIOLATION clause.
+	OnViolation string
+	// SchemaEvolution is the schemaEvolutionMode ("addNewColumns",
+	// "rescue", "failOnNewColumns" or "none") of file sources that set
+	// none (stream.DefaultReadOptions).
+	SchemaEvolution string
+}
+
+// Project is a loaded SQL project.
+type Project struct {
+	Root        string
+	Storage     string
+	Checkpoints string
+	Pipelines   []*Pipeline
+	// Locations maps a table to its own location, when it has one (set
+	// with LOCATION); other tables are at <Storage>/<table>.
+	Locations map[string]string
+	opener    storage.Opener
+}
+
+// Opener returns the storage opener of the project's pipelines, or nil.
+// Callers that read the project's storage themselves (table previews,
+// checkpoints) put it in their context with storage.WithOpener.
+func (pr *Project) Opener() storage.Opener { return pr.opener }
+
+// Pipeline is one loaded pipeline. It is an engine pipeline: Name and Plan
+// are the ones of P, with Defaults applied to the plan, so give the
+// Pipeline (not P) to the engine, the scheduler or the server.
+type Pipeline struct {
+	Files    []string          // absolute, in order
+	Src      []string          // the text of each file
+	Tables   []string          // tables it defines, in order
+	At       map[string]string // SQL table -> "file.sql:line"
+	P        *stream.Pipeline
+	Defaults Defaults
+	name     string
+}
+
+// FromConfig loads the pipelines of a resolved config (see
+// config.Config.Resolve).
+func FromConfig(c *config.Config, open storage.Opener, configure func(*stream.Pipeline)) (*Project, error) {
+	if c.Dir == "" {
+		return nil, errors.New("sqlproject: the config is not resolved: use config.Load or config.Discover")
+	}
+	specs := make([]Spec, len(c.Pipelines))
+	for i, p := range c.Pipelines {
+		specs[i] = Spec{Name: p.Name, Files: p.Files, Parallelism: p.Parallelism,
+			Defaults: Defaults{RefreshPolicy: p.RefreshPolicy, OnViolation: p.Expectations.OnViolation,
+				SchemaEvolution: p.SchemaEvolution}}
+	}
+	return Load(Options{Root: c.Dir, Storage: c.Storage, Checkpoints: c.Checkpoints, Opener: open, Configure: configure}, specs)
+}
+
+// Load parses every file and builds one stream.Pipeline per spec. A table
+// may read a table of another pipeline by its name: the name becomes that
+// table's change feed (append-only for a streaming table that is not an
+// AUTO CDC target, so that STREAM(t) works), and the scheduler runs the
+// pipelines in dependency order.
+//
+// Relative paths in the SQL, such as read_files('landing/'), are relative
+// to the working folder when the pipelines run; callers that want them
+// relative to Root change to it (as `stream serve` does).
+//
+// Syntax errors in every file, and tables defined twice, are reported
+// together. Binding errors are reported when the pipelines are planned.
+func Load(o Options, specs []Spec) (*Project, error) {
+	pr := &Project{Root: o.Root, Storage: o.Storage, Checkpoints: o.Checkpoints, Locations: map[string]string{}}
+	var errs []error
+	byName := map[string]bool{}
+	owner := map[string]*Pipeline{} // table -> pipeline that defines it
+	changing := map[string]bool{}   // tables whose rows can be updated or deleted
+	for _, s := range specs {
+		sp := &Pipeline{name: s.Name, Files: s.Files, At: map[string]string{}, Defaults: s.Defaults}
+		if byName[s.Name] {
+			errs = append(errs, fmt.Errorf("two pipelines are named %s", s.Name))
+			continue
+		}
+		byName[s.Name] = true
+		for _, path := range sp.Files {
+			src, err := os.ReadFile(path)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			sp.Src = append(sp.Src, string(src))
+			f, err := parser.ParseFile(pr.rel(path), string(src))
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			for _, st := range f.Statements {
+				if fl, ok := st.(*ast.CreateFlow); ok {
+					if cdc, ok := fl.Body.(*ast.AutoCDC); ok && len(cdc.Target) > 0 {
+						changing[cdc.Target.Last()] = true
+					}
+				}
+				ct, ok := st.(*ast.CreateTable)
+				if !ok || len(ct.Name) == 0 {
+					continue
+				}
+				if ct.Kind != ast.StreamingTable {
+					changing[ct.Name.Last()] = true
+				}
+				name := ct.Name.Last()
+				if other, ok := owner[name]; ok && other != sp {
+					errs = append(errs, fmt.Errorf("table %s is defined in pipeline %s and in pipeline %s; table names must be unique across pipelines", name, other.name, sp.name))
+					continue
+				}
+				owner[name] = sp
+				sp.Tables = append(sp.Tables, name)
+				sp.At[name] = fmt.Sprintf("%s:%d", pr.rel(path), ct.Create.Line)
+			}
+		}
+		pr.Pipelines = append(pr.Pipelines, sp)
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+
+	parallelism := map[string]int{}
+	for _, s := range specs {
+		parallelism[s.Name] = s.Parallelism
+	}
+	evolution := map[string]row.Evolution{}
+	for _, s := range specs {
+		if s.Defaults.SchemaEvolution == "" {
+			continue
+		}
+		m, err := row.ParseEvolution(s.Defaults.SchemaEvolution)
+		if err != nil {
+			return nil, fmt.Errorf("pipeline %s: schema evolution: %w", s.Name, err)
+		}
+		evolution[s.Name] = m
+	}
+	pr.opener = o.Opener
+	opts := func(sp *Pipeline) []stream.PipelineOption {
+		out := []stream.PipelineOption{stream.Storage(pr.Storage)}
+		if o.Opener != nil {
+			out = append(out, stream.Opener(o.Opener))
+		}
+		if m, ok := evolution[sp.name]; ok {
+			out = append(out, stream.DefaultReadOptions(stream.Evolve(m)))
+		}
+		n := parallelism[sp.name]
+		if n == 0 {
+			n = o.Parallelism
+		}
+		if n > 0 {
+			out = append(out, stream.Parallelism(n))
+		}
+		return out
+	}
+	// Pass 1: plan each pipeline once, reading the other pipelines' tables
+	// at their default locations, to learn every table's own location and
+	// kind (and the tables that Go code adds). The plans of this pass are
+	// thrown away; errors show up when the pipelines of pass 2 are planned.
+	for _, sp := range pr.Pipelines {
+		pl, err := pr.build(sp, opts(sp), o.Configure, changing).Plan()
+		if err != nil {
+			continue
+		}
+		for _, t := range pl.Tables {
+			if other, ok := owner[t.Name]; ok && other != sp {
+				continue
+			}
+			if !slices.Contains(sp.Tables, t.Name) {
+				owner[t.Name] = sp
+				sp.Tables = append(sp.Tables, t.Name)
+			}
+			if t.Location != "" {
+				pr.Locations[t.Name] = t.Location
+			}
+			if t.Kind != plan.StreamingTable {
+				changing[t.Name] = true
+			}
+		}
+	}
+	// Pass 2: the pipelines that run, reading each other's tables where
+	// they really are.
+	for _, sp := range pr.Pipelines {
+		sp.P = pr.build(sp, opts(sp), o.Configure, changing)
+	}
+	return pr, nil
+}
+
+// Name returns the pipeline's name.
+func (sp *Pipeline) Name() string { return sp.name }
+
+// Opener returns the storage opener the pipeline runs with (P's), or nil.
+func (sp *Pipeline) Opener() storage.Opener { return sp.P.Opener() }
+
+// Plan returns the logical plan of P with the defaults applied: tables
+// with no refresh_policy property get Defaults.RefreshPolicy, and the
+// expectations of SQL tables with no ON VIOLATION clause (plan.Warn, as
+// SQL cannot say WARN) get Defaults.OnViolation.
+func (sp *Pipeline) Plan() (*plan.Pipeline, error) {
+	pl, err := sp.P.Plan()
+	if err != nil || pl == nil {
+		return pl, err
+	}
+	d := sp.Defaults
+	violation, hasViolation := map[string]plan.Policy{"drop": plan.Drop, "fail": plan.Fail}[d.OnViolation]
+	for i, t := range pl.Tables {
+		_, fromSQL := sp.At[t.Name]
+		setPolicy := d.RefreshPolicy != "" && t.Properties[RefreshPolicy] == ""
+		setViolation := hasViolation && fromSQL && slices.ContainsFunc(t.Expectations, func(e plan.Expectation) bool { return e.Policy == plan.Warn })
+		if !setPolicy && !setViolation {
+			continue
+		}
+		// Plan's tables may share their maps and slices with the
+		// definitions: change copies.
+		c := *t
+		if setPolicy {
+			c.Properties = maps.Clone(t.Properties)
+			if c.Properties == nil {
+				c.Properties = map[string]string{}
+			}
+			c.Properties[RefreshPolicy] = d.RefreshPolicy
+		}
+		if setViolation {
+			c.Expectations = slices.Clone(t.Expectations)
+			for j := range c.Expectations {
+				if c.Expectations[j].Policy == plan.Warn {
+					c.Expectations[j].Policy = violation
+				}
+			}
+		}
+		pl.Tables[i] = &c
+	}
+	return pl, nil
+}
+
+// RefreshPolicy is the table property that Defaults.RefreshPolicy sets
+// (engine.RefreshPolicy).
+const RefreshPolicy = "refresh_policy"
+
+// build returns the stream.Pipeline of one spec. Tables of the other
+// pipelines, read by name, are their change feeds.
+func (pr *Project) build(sp *Pipeline, opts []stream.PipelineOption, configure func(*stream.Pipeline), changing map[string]bool) *stream.Pipeline {
+	p := stream.NewPipeline(sp.name, opts...)
+	for _, other := range pr.Pipelines {
+		if other == sp {
+			continue
+		}
+		for _, t := range other.Tables {
+			if slices.Contains(sp.Tables, t) {
+				continue
+			}
+			loc := pr.TableLocation(t)
+			var topts []table.SourceOption
+			if pr.opener != nil {
+				topts = append(topts, table.WithOpener(pr.opener))
+			}
+			var src plan.Source = table.Rows(stream.FeedName(loc), loc, topts...)
+			if !changing[t] {
+				src = &appendOnlyFeed{RowsSource: table.Rows(stream.FeedName(loc), loc, topts...), table: t, pipeline: other.name,
+					location: loc, reader: sp.name, opener: pr.opener}
+			}
+			p.View(t, p.FromSource(src))
+		}
+	}
+	if configure != nil {
+		configure(p)
+	}
+	for i, f := range sp.Files {
+		p.SQLFile(pr.rel(f), sp.Src[i])
+	}
+	return p
+}
+
+// TableLocation returns where a table is stored: its own location if it
+// has one, else <storage>/<name>.
+func (pr *Project) TableLocation(name string) string {
+	if loc := pr.Locations[name]; loc != "" {
+		return loc
+	}
+	if strings.Contains(pr.Storage, "://") {
+		return stream.TableLocation(pr.Storage, name)
+	}
+	return filepath.Join(pr.Storage, name)
+}
+
+// PipelineOf returns the pipeline that defines a table, or nil.
+func (pr *Project) PipelineOf(table string) *Pipeline {
+	for _, sp := range pr.Pipelines {
+		if slices.Contains(sp.Tables, table) {
+			return sp
+		}
+	}
+	return nil
+}
+
+// rel returns path relative to the root when it is below it.
+func (pr *Project) rel(path string) string {
+	if pr.Root == "" {
+		return path
+	}
+	if r, err := filepath.Rel(pr.Root, path); err == nil && !strings.HasPrefix(r, "..") {
+		return r
+	}
+	return path
+}

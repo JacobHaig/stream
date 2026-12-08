@@ -1,0 +1,58 @@
+package engine
+
+import (
+	"context"
+	"iter"
+
+	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/zset"
+)
+
+// tableWriter writes one table's deltas, one commit per epoch. It is the
+// part of *table.Writer that the engine uses.
+type tableWriter interface {
+	// Commit stores the changes of an epoch. It is idempotent: if this
+	// writer already committed epoch (or a later one), it does nothing and
+	// returns committed == false.
+	Commit(ctx context.Context, epoch uint64, changes iter.Seq2[any, int64]) (version int64, committed bool, err error)
+	// LastEpoch returns the last epoch this writer committed.
+	LastEpoch(ctx context.Context) (epoch uint64, ok bool, err error)
+	// CommitRows is Commit for a dynamic table, with the rows' schema.
+	CommitRows(ctx context.Context, epoch uint64, schema *row.Schema, changes zset.Batch[row.Row]) (version int64, committed bool, err error)
+}
+
+// bytesWriter is implemented by table writers that report what their last
+// commit wrote (data files and log), in bytes.
+type bytesWriter interface {
+	LastCommitBytes() int64
+}
+
+// tableStore opens table writers and drops tables. The default uses package
+// table; tests can replace it.
+type tableStore struct {
+	open func(ctx context.Context, location, pipeline, table string) (tableWriter, error)
+	drop func(ctx context.Context, location string) error
+	// snapshot reads a dynamic table's current contents, consolidated.
+	snapshot func(ctx context.Context, location string) (*row.Schema, zset.Batch[row.Row], error)
+	// chunks reads a dynamic table's current contents in chunks of about n
+	// rows, not necessarily consolidated. Nil means read the snapshot.
+	chunks func(ctx context.Context, location string, n int) (*row.Schema, iter.Seq2[zset.Batch[row.Row], error], error)
+}
+
+// tableLocationer is implemented by sources that read a stored table, such
+// as the change feed of package table. The engine uses it to find
+// dependencies between pipelines.
+type tableLocationer interface {
+	TableLocation() string
+}
+
+// sourceTableLocation returns the table location that src reads, if src
+// reads a stored table.
+func sourceTableLocation(origin any) (string, bool) {
+	if t, ok := origin.(tableLocationer); ok {
+		if loc := t.TableLocation(); loc != "" {
+			return loc, true
+		}
+	}
+	return "", false
+}

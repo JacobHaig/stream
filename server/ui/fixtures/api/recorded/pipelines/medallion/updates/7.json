@@ -1,0 +1,732 @@
+{
+ "pipeline": "medallion",
+ "id": "7",
+ "cause": "new_data",
+ "reason": "cannot read page_views_raw_files",
+ "trigger": "every 50ms",
+ "state": "failed",
+ "queued": "2026-12-08T02:47:21.644673Z",
+ "started": "2026-12-08T02:47:21.646158Z",
+ "ended": "2026-12-08T02:47:25.150955Z",
+ "duration_ms": 3504,
+ "rows": 0,
+ "rows_added": 0,
+ "rows_removed": 0,
+ "rows_read": 0,
+ "bytes_written": 0,
+ "retries": 3,
+ "expectations": {
+  "passed": 0,
+  "failed": 0
+ },
+ "recomputed": [],
+ "schema_changes": [],
+ "flows_done": 0,
+ "flows_total": 6,
+ "progress": 1,
+ "error": "source page_views_raw_files: latest: files source page_views_raw_files (landing/page_views/): files: day5.jsonl: jsonl: line 2: jsontext: invalid character 'o' in literal null (expecting 'u') after offset 1",
+ "flows": [
+  {
+   "table": "page_views_raw",
+   "kind": "streaming_table",
+   "layer": "bronze",
+   "state": "skipped",
+   "decision": {
+    "kind": "unchanged",
+    "reason": "same definition and schema"
+   },
+   "start_ms": 0,
+   "duration_ms": 0,
+   "progress": 0,
+   "stages": [],
+   "rows": 0,
+   "rows_added": 0,
+   "rows_removed": 0,
+   "rows_read": 0,
+   "bytes": 0,
+   "expectations": [],
+   "schema_changes": [],
+   "operators": [
+    {
+     "id": 1,
+     "kind": "table",
+     "label": "table",
+     "expr": "streaming_table page_views_raw",
+     "schema": "user_id BIGINT, page STRING, day STRING, seq BIGINT",
+     "inputs": [
+      2
+     ],
+     "node": 1,
+     "rows_in": 0,
+     "rows_out": 0,
+     "time_ms": 0,
+     "time_us": 0,
+     "time_ns": 0,
+     "state_bytes": 0
+    },
+    {
+     "id": 2,
+     "kind": "scan",
+     "label": "scan",
+     "expr": "source page_views_raw_files",
+     "schema": "user_id BIGINT, page STRING, day STRING, seq BIGINT",
+     "inputs": [],
+     "node": 0,
+     "rows_in": 0,
+     "rows_out": 0,
+     "time_ms": 0,
+     "time_us": 0,
+     "time_ns": 0,
+     "state_bytes": 0
+    }
+   ],
+   "plan": "table  [streaming_table page_views_raw]\n└─ scan  [source page_views_raw_files]",
+   "sql": "streaming_table page_views_raw\nAS STREAM(page_views_raw_files)\n",
+   "inputs": [
+    "source:page_views_raw_files"
+   ]
+  },
+  {
+   "table": "page_views",
+   "kind": "streaming_table",
+   "layer": "silver",
+   "state": "skipped",
+   "decision": {
+    "kind": "unchanged",
+    "reason": "same definition and schema"
+   },
+   "start_ms": 0,
+   "duration_ms": 0,
+   "progress": 0,
+   "stages": [],
+   "rows": 0,
+   "rows_added": 0,
+   "rows_removed": 0,
+   "rows_read": 0,
+   "bytes": 0,
+   "expectations": [
+    {
+     "name": "has_user",
+     "policy": "drop",
+     "rule": "user_id IS NOT NULL",
+     "passed": 0,
+     "failed": 0
+    }
+   ],
+   "schema_changes": [],
+   "operators": [
+    {
+     "id": 1,
+     "kind": "table",
+     "label": "table",
+     "expr": "streaming_table page_views EXPECT has_user: (user_id IS NOT NULL) ON VIOLATION drop",
+     "schema": "user_id BIGINT, page STRING, day STRING, seq BIGINT",
+     "inputs": [
+      2
+     ],
+     "node": 3,
+     "rows_in": 0,
+     "rows_out": 0,
+     "time_ms": 0,
+     "time_us": 0,
+     "time_ns": 0,
+     "state_bytes": 0
+    },
+    {
+     "id": 2,
+     "kind": "filter",
+     "label": "filter",
+     "expr": "(page \u003c\u003e '/health')",
+     "schema": "user_id BIGINT, page STRING, day STRING, seq BIGINT",
+     "inputs": [
+      3
+     ],
+     "node": 2,
+     "rows_in": 0,
+     "rows_out": 0,
+     "time_ms": 0,
+     "time_us": 0,
+     "time_ns": 0,
+     "state_bytes": 0
+    },
+    {
+     "id": 3,
+     "kind": "scan",
+     "label": "scan",
+     "expr": "table page_views_raw",
+     "schema": "user_id BIGINT, page STRING, day STRING, seq BIGINT",
+     "inputs": [],
+     "node": 1,
+     "rows_in": 0,
+     "rows_out": 0,
+     "time_ms": 0,
+     "time_us": 0,
+     "time_ns": 0,
+     "state_bytes": 0
+    }
+   ],
+   "plan": "table  [streaming_table page_views EXPECT has_user: (user_id IS NOT NULL) ON VIOLATION drop]\n└─ filter  [(page \u003c\u003e '/health')]\n   └─ scan  [table page_views_raw]",
+   "sql": "streaming_table page_views\nAS (SELECT * FROM page_views_raw WHERE (page \u003c\u003e '/health'))\nEXPECT has_user: (user_id IS NOT NULL) ON VIOLATION drop\n",
+   "inputs": [
+    "page_views_raw"
+   ]
+  },
+  {
+   "table": "views_per_day",
+   "kind": "materialized_view",
+   "layer": "gold",
+   "state": "skipped",
+   "decision": {
+    "kind": "unchanged",
+    "reason": "same definition and schema"
+   },
+   "start_ms": 0,
+   "duration_ms": 0,
+   "progress": 0,
+   "stages": [],
+   "rows": 0,
+   "rows_added": 0,
+   "rows_removed": 0,
+   "rows_read": 0,
+   "bytes": 0,
+   "expectations": [],
+   "schema_changes": [],
+   "operators": [
+    {
+     "id": 1,
+     "kind": "table",
+     "label": "table",
+     "expr": "materialized_view views_per_day",
+     "schema": "day STRING, views BIGINT",
+     "inputs": [
+      2
+     ],
+     "node": 5,
+     "rows_in": 0,
+     "rows_out": 0,
+     "time_ms": 0,
+     "time_us": 0,
+     "time_ns": 0,
+     "state_bytes": 0
+    },
+    {
+     "id": 2,
+     "kind": "aggregate",
+     "label": "aggregate",
+     "expr": "day, count(*) AS views GROUP BY day",
+     "schema": "day STRING, views BIGINT",
+     "inputs": [
+      3
+     ],
+     "node": 4,
+     "state": true,
+     "rows_in": 0,
+     "rows_out": 0,
+     "time_ms": 0,
+     "time_us": 0,
+     "time_ns": 0,
+     "state_bytes": 0
+    },
+    {
+     "id": 3,
+     "kind": "scan",
+     "label": "scan",
+     "expr": "table page_views",
+     "schema": "user_id BIGINT, page STRING, day STRING, seq BIGINT",
+     "inputs": [],
+     "node": 3,
+     "rows_in": 0,
+     "rows_out": 0,
+     "time_ms": 0,
+     "time_us": 0,
+     "time_ns": 0,
+     "state_bytes": 0
+    }
+   ],
+   "plan": "table  [materialized_view views_per_day]\n└─ aggregate  [day, count(*) AS views GROUP BY day]\n   └─ scan  [table page_views]",
+   "sql": "materialized_view views_per_day\nAS (SELECT day, count(*) AS views FROM page_views GROUP BY day)\n",
+   "inputs": [
+    "page_views"
+   ]
+  },
+  {
+   "table": "users",
+   "kind": "auto_cdc",
+   "layer": "bronze",
+   "state": "skipped",
+   "decision": {
+    "kind": "unchanged",
+    "reason": "same definition and schema"
+   },
+   "start_ms": 0,
+   "duration_ms": 0,
+   "progress": 0,
+   "stages": [],
+   "rows": 0,
+   "rows_added": 0,
+   "rows_removed": 0,
+   "rows_read": 0,
+   "bytes": 0,
+   "expectations": [],
+   "schema_changes": [],
+   "operators": [
+    {
+     "id": 1,
+     "kind": "table",
+     "label": "table",
+     "expr": "auto_cdc users KEYS (id) SEQUENCE BY seq APPLY AS DELETE WHEN (op = 'delete') COLUMNS * EXCEPT (op, seq)",
+     "schema": "id BIGINT, name STRING, country STRING",
+     "inputs": [
+      2
+     ],
+     "node": 8,
+     "rows_in": 0,
+     "rows_out": 0,
+     "time_ms": 0,
+     "time_us": 0,
+     "time_ns": 0,
+     "state_bytes": 0
+    },
+    {
+     "id": 2,
+     "kind": "filter",
+     "label": "filter",
+     "expr": "(seq IS NOT NULL)",
+     "schema": "id BIGINT, name STRING, country STRING, op STRING, seq BIGINT",
+     "inputs": [
+      3
+     ],
+     "node": 7,
+     "rows_in": 0,
+     "rows_out": 0,
+     "time_ms": 0,
+     "time_us": 0,
+     "time_ns": 0,
+     "state_bytes": 0
+    },
+    {
+     "id": 3,
+     "kind": "scan",
+     "label": "scan",
+     "expr": "source users_cdc_files",
+     "schema": "id BIGINT, name STRING, country STRING, op STRING, seq BIGINT",
+     "inputs": [],
+     "node": 6,
+     "rows_in": 0,
+     "rows_out": 0,
+     "time_ms": 0,
+     "time_us": 0,
+     "time_ns": 0,
+     "state_bytes": 0
+    }
+   ],
+   "plan": "table  [auto_cdc users KEYS (id) SEQUENCE BY seq APPLY AS DELETE WHEN (op = 'delete') COLUMNS * EXCEPT (op, seq)]\n└─ filter  [(seq IS NOT NULL)]\n   └─ scan  [source users_cdc_files]",
+   "sql": "auto_cdc users\nAS STREAM(users_cdc_files)\nKEYS (id) SEQUENCE BY seq APPLY AS DELETE WHEN (op = 'delete') COLUMNS * EXCEPT (op, seq)\n",
+   "inputs": [
+    "source:users_cdc_files"
+   ]
+  },
+  {
+   "table": "views_per_country",
+   "kind": "materialized_view",
+   "layer": "gold",
+   "state": "skipped",
+   "decision": {
+    "kind": "unchanged",
+    "reason": "same definition and schema"
+   },
+   "start_ms": 0,
+   "duration_ms": 0,
+   "progress": 0,
+   "stages": [],
+   "rows": 0,
+   "rows_added": 0,
+   "rows_removed": 0,
+   "rows_read": 0,
+   "bytes": 0,
+   "expectations": [],
+   "schema_changes": [],
+   "operators": [
+    {
+     "id": 1,
+     "kind": "table",
+     "label": "table",
+     "expr": "materialized_view views_per_country",
+     "schema": "country STRING, views BIGINT",
+     "inputs": [
+      2
+     ],
+     "node": 13,
+     "rows_in": 0,
+     "rows_out": 0,
+     "time_ms": 0,
+     "time_us": 0,
+     "time_ns": 0,
+     "state_bytes": 0
+    },
+    {
+     "id": 2,
+     "kind": "aggregate",
+     "label": "aggregate",
+     "expr": "country, count(*) AS views GROUP BY country",
+     "schema": "country STRING, views BIGINT",
+     "inputs": [
+      3
+     ],
+     "node": 12,
+     "state": true,
+     "rows_in": 0,
+     "rows_out": 0,
+     "time_ms": 0,
+     "time_us": 0,
+     "time_ns": 0,
+     "state_bytes": 0
+    },
+    {
+     "id": 3,
+     "kind": "join",
+     "label": "join",
+     "expr": "INNER JOIN ON (user_id = id)",
+     "schema": "user_id BIGINT, page STRING, day STRING, seq BIGINT, id BIGINT, name STRING, country STRING",
+     "inputs": [
+      4,
+      6
+     ],
+     "node": 11,
+     "state": true,
+     "rows_in": 0,
+     "rows_out": 0,
+     "time_ms": 0,
+     "time_us": 0,
+     "time_ns": 0,
+     "state_bytes": 0
+    },
+    {
+     "id": 4,
+     "kind": "narrow",
+     "label": "narrow",
+     "expr": "keep user_id",
+     "schema": "user_id BIGINT, page STRING, day STRING, seq BIGINT",
+     "inputs": [
+      5
+     ],
+     "node": 9,
+     "rows_in": 0,
+     "rows_out": 0,
+     "time_ms": 0,
+     "time_us": 0,
+     "time_ns": 0,
+     "state_bytes": 0
+    },
+    {
+     "id": 5,
+     "kind": "scan",
+     "label": "scan",
+     "expr": "table page_views",
+     "schema": "user_id BIGINT, page STRING, day STRING, seq BIGINT",
+     "inputs": [],
+     "node": 3,
+     "rows_in": 0,
+     "rows_out": 0,
+     "time_ms": 0,
+     "time_us": 0,
+     "time_ns": 0,
+     "state_bytes": 0
+    },
+    {
+     "id": 6,
+     "kind": "narrow",
+     "label": "narrow",
+     "expr": "keep id, country",
+     "schema": "id BIGINT, name STRING, country STRING",
+     "inputs": [
+      7
+     ],
+     "node": 10,
+     "rows_in": 0,
+     "rows_out": 0,
+     "time_ms": 0,
+     "time_us": 0,
+     "time_ns": 0,
+     "state_bytes": 0
+    },
+    {
+     "id": 7,
+     "kind": "scan",
+     "label": "scan",
+     "expr": "table users",
+     "schema": "id BIGINT, name STRING, country STRING",
+     "inputs": [],
+     "node": 8,
+     "rows_in": 0,
+     "rows_out": 0,
+     "time_ms": 0,
+     "time_us": 0,
+     "time_ns": 0,
+     "state_bytes": 0
+    }
+   ],
+   "plan": "table  [materialized_view views_per_country]\n└─ aggregate  [country, count(*) AS views GROUP BY country]\n   └─ join  [INNER JOIN ON (user_id = id)]\n      ├─ narrow  [keep user_id]\n      │  └─ scan  [table page_views]\n      └─ narrow  [keep id, country]\n         └─ scan  [table users]",
+   "sql": "materialized_view views_per_country\nAS (SELECT country, count(*) AS views FROM (page_views INNER JOIN users ON (user_id = id)) GROUP BY country)\n",
+   "inputs": [
+    "page_views",
+    "users"
+   ]
+  },
+  {
+   "table": "page_views_slim",
+   "kind": "streaming_table",
+   "layer": "silver",
+   "state": "skipped",
+   "decision": {
+    "kind": "unchanged",
+    "reason": "same definition and schema"
+   },
+   "start_ms": 0,
+   "duration_ms": 0,
+   "progress": 0,
+   "stages": [],
+   "rows": 0,
+   "rows_added": 0,
+   "rows_removed": 0,
+   "rows_read": 0,
+   "bytes": 0,
+   "expectations": [
+    {
+     "name": "has_user",
+     "policy": "drop",
+     "rule": "user_id IS NOT NULL",
+     "passed": 0,
+     "failed": 0
+    }
+   ],
+   "schema_changes": [],
+   "operators": [
+    {
+     "id": 1,
+     "kind": "table",
+     "label": "table",
+     "expr": "streaming_table page_views_slim EXPECT has_user: (user_id IS NOT NULL) ON VIOLATION drop",
+     "schema": "user_id BIGINT, page STRING, day STRING",
+     "inputs": [
+      2
+     ],
+     "node": 15,
+     "rows_in": 0,
+     "rows_out": 0,
+     "time_ms": 0,
+     "time_us": 0,
+     "time_ns": 0,
+     "state_bytes": 0
+    },
+    {
+     "id": 2,
+     "kind": "project",
+     "label": "project",
+     "expr": "user_id, page, day",
+     "schema": "user_id BIGINT, page STRING, day STRING",
+     "inputs": [
+      3
+     ],
+     "node": 14,
+     "rows_in": 0,
+     "rows_out": 0,
+     "time_ms": 0,
+     "time_us": 0,
+     "time_ns": 0,
+     "state_bytes": 0
+    },
+    {
+     "id": 3,
+     "kind": "scan",
+     "label": "scan",
+     "expr": "table page_views_raw",
+     "schema": "user_id BIGINT, page STRING, day STRING, seq BIGINT",
+     "inputs": [],
+     "node": 1,
+     "rows_in": 0,
+     "rows_out": 0,
+     "time_ms": 0,
+     "time_us": 0,
+     "time_ns": 0,
+     "state_bytes": 0
+    }
+   ],
+   "plan": "table  [streaming_table page_views_slim EXPECT has_user: (user_id IS NOT NULL) ON VIOLATION drop]\n└─ project  [user_id, page, day]\n   └─ scan  [table page_views_raw]",
+   "sql": "streaming_table page_views_slim\nAS (SELECT user_id, page, day FROM page_views_raw)\nEXPECT has_user: (user_id IS NOT NULL) ON VIOLATION drop\n",
+   "inputs": [
+    "page_views_raw"
+   ]
+  }
+ ],
+ "spans": [
+  {
+   "id": 0,
+   "parent": -1,
+   "kind": "update",
+   "name": "update 7",
+   "start_ms": 0,
+   "duration_ms": 3504,
+   "state": "failed"
+  },
+  {
+   "id": 1,
+   "parent": 0,
+   "kind": "epoch",
+   "name": "epoch 6",
+   "epoch": 6,
+   "start_ms": 3504,
+   "duration_ms": 0,
+   "state": "failed"
+  },
+  {
+   "id": 2,
+   "parent": 1,
+   "kind": "stage",
+   "name": "plan",
+   "epoch": 6,
+   "start_ms": 3504,
+   "duration_ms": 0
+  }
+ ],
+ "events": [
+  {
+   "seq": 186,
+   "time": "2026-12-08T02:47:21.646158Z",
+   "pipeline": "medallion",
+   "update_id": "7",
+   "type": "run_started",
+   "level": "info",
+   "cause": "new_data",
+   "message": "update"
+  },
+  {
+   "seq": 188,
+   "time": "2026-12-08T02:47:21.646199Z",
+   "pipeline": "medallion",
+   "update_id": "7",
+   "type": "table_decision",
+   "level": "info",
+   "epoch": 5,
+   "table": "page_views_raw",
+   "decision": "unchanged",
+   "message": "same definition and schema"
+  },
+  {
+   "seq": 190,
+   "time": "2026-12-08T02:47:21.646224Z",
+   "pipeline": "medallion",
+   "update_id": "7",
+   "type": "table_decision",
+   "level": "info",
+   "epoch": 5,
+   "table": "page_views",
+   "decision": "unchanged",
+   "message": "same definition and schema"
+  },
+  {
+   "seq": 192,
+   "time": "2026-12-08T02:47:21.646248Z",
+   "pipeline": "medallion",
+   "update_id": "7",
+   "type": "table_decision",
+   "level": "info",
+   "epoch": 5,
+   "table": "views_per_day",
+   "decision": "unchanged",
+   "message": "same definition and schema"
+  },
+  {
+   "seq": 194,
+   "time": "2026-12-08T02:47:21.646267Z",
+   "pipeline": "medallion",
+   "update_id": "7",
+   "type": "table_decision",
+   "level": "info",
+   "epoch": 5,
+   "table": "users",
+   "decision": "unchanged",
+   "message": "same definition and schema"
+  },
+  {
+   "seq": 196,
+   "time": "2026-12-08T02:47:21.646284Z",
+   "pipeline": "medallion",
+   "update_id": "7",
+   "type": "table_decision",
+   "level": "info",
+   "epoch": 5,
+   "table": "views_per_country",
+   "decision": "unchanged",
+   "message": "same definition and schema"
+  },
+  {
+   "seq": 198,
+   "time": "2026-12-08T02:47:21.6463Z",
+   "pipeline": "medallion",
+   "update_id": "7",
+   "type": "table_decision",
+   "level": "info",
+   "epoch": 5,
+   "table": "page_views_slim",
+   "decision": "unchanged",
+   "message": "same definition and schema"
+  },
+  {
+   "seq": 200,
+   "time": "2026-12-08T02:47:21.646628Z",
+   "pipeline": "medallion",
+   "update_id": "7",
+   "type": "epoch_retry",
+   "level": "warn",
+   "epoch": 6,
+   "attempt": 1,
+   "message": "retrying in 500ms",
+   "error": "source page_views_raw_files: latest: files source page_views_raw_files (landing/page_views/): files: day5.jsonl: jsonl: line 2: jsontext: invalid character 'o' in literal null (expecting 'u') after offset 1"
+  },
+  {
+   "seq": 202,
+   "time": "2026-12-08T02:47:22.147902Z",
+   "pipeline": "medallion",
+   "update_id": "7",
+   "type": "epoch_retry",
+   "level": "warn",
+   "epoch": 6,
+   "attempt": 2,
+   "message": "retrying in 1s",
+   "error": "source page_views_raw_files: latest: files source page_views_raw_files (landing/page_views/): files: day5.jsonl: jsonl: line 2: jsontext: invalid character 'o' in literal null (expecting 'u') after offset 1"
+  },
+  {
+   "seq": 204,
+   "time": "2026-12-08T02:47:23.1491Z",
+   "pipeline": "medallion",
+   "update_id": "7",
+   "type": "epoch_retry",
+   "level": "warn",
+   "epoch": 6,
+   "attempt": 3,
+   "message": "retrying in 2s",
+   "error": "source page_views_raw_files: latest: files source page_views_raw_files (landing/page_views/): files: day5.jsonl: jsonl: line 2: jsontext: invalid character 'o' in literal null (expecting 'u') after offset 1"
+  },
+  {
+   "seq": 206,
+   "time": "2026-12-08T02:47:25.150856Z",
+   "pipeline": "medallion",
+   "update_id": "7",
+   "type": "epoch_failed",
+   "level": "error",
+   "epoch": 6,
+   "error": "source page_views_raw_files: latest: files source page_views_raw_files (landing/page_views/): files: day5.jsonl: jsonl: line 2: jsontext: invalid character 'o' in literal null (expecting 'u') after offset 1"
+  },
+  {
+   "seq": 208,
+   "time": "2026-12-08T02:47:25.150938Z",
+   "pipeline": "medallion",
+   "update_id": "7",
+   "type": "run_failed",
+   "level": "error",
+   "duration_ms": 3504,
+   "error": "source page_views_raw_files: latest: files source page_views_raw_files (landing/page_views/): files: day5.jsonl: jsonl: line 2: jsontext: invalid character 'o' in literal null (expecting 'u') after offset 1"
+  }
+ ]
+}

@@ -1,0 +1,3 @@
+s3.yaml:3:13: s3.endpoint "localhost:9000/minio" must be http://host[:port] or https://host[:port], with no path
+s3.yaml:4:18: s3.access_key_id is set but s3.secret_access_key is not; give both, or neither to use AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY
+s3.yaml:5:22: s3.secret_access_key is written in the file; write it as ${VAR} and set VAR in the environment

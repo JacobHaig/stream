@@ -1,0 +1,281 @@
+{
+ "pipeline": "medallion",
+ "name": "page_views",
+ "kind": "streaming_table",
+ "layer": "silver",
+ "location": "/srv/shop/_lake/page_views",
+ "schema": [
+  {
+   "name": "user_id",
+   "type": "int",
+   "nullable": true
+  },
+  {
+   "name": "page",
+   "type": "string",
+   "nullable": true
+  },
+  {
+   "name": "day",
+   "type": "string",
+   "nullable": true
+  },
+  {
+   "name": "seq",
+   "type": "int",
+   "nullable": true
+  }
+ ],
+ "schema_history": [
+  {
+   "version": 1,
+   "table_version": 1,
+   "time": "2026-12-08T02:47:20.701461Z",
+   "update_id": "6",
+   "changes": [
+    "initial schema: user_id, page, day, seq"
+   ],
+   "columns": [
+    {
+     "name": "user_id",
+     "type": "int",
+     "nullable": true
+    },
+    {
+     "name": "page",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "day",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "seq",
+     "type": "int",
+     "nullable": true
+    }
+   ]
+  }
+ ],
+ "versions": [
+  {
+   "version": 1,
+   "time": "2026-12-08T02:47:20.701461Z",
+   "operation": "WRITE",
+   "writer": "medallion/page_views",
+   "epoch": 5,
+   "update_id": "6",
+   "rows": 5,
+   "rows_added": 5,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 190,
+   "data_change": true
+  }
+ ],
+ "stats": {
+  "rows": 5,
+  "bytes": 190,
+  "files": 1,
+  "versions": 1,
+  "last_commit": "2026-12-08T02:47:20.701461Z"
+ },
+ "sql": "streaming_table page_views\nAS (SELECT * FROM page_views_raw WHERE (page \u003c\u003e '/health'))\nEXPECT has_user: (user_id IS NOT NULL) ON VIOLATION drop\n",
+ "plan": "table  [streaming_table page_views EXPECT has_user: (user_id IS NOT NULL) ON VIOLATION drop]\n└─ filter  [(page \u003c\u003e '/health')]\n   └─ scan  [table page_views_raw]",
+ "operators": [
+  {
+   "id": 1,
+   "kind": "table",
+   "label": "table",
+   "expr": "streaming_table page_views EXPECT has_user: (user_id IS NOT NULL) ON VIOLATION drop",
+   "schema": "user_id BIGINT, page STRING, day STRING, seq BIGINT",
+   "inputs": [
+    2
+   ],
+   "node": 3,
+   "rows_in": 6,
+   "rows_out": 5,
+   "time_ms": 0,
+   "time_us": 1,
+   "time_ns": 1792,
+   "state_bytes": 0
+  },
+  {
+   "id": 2,
+   "kind": "filter",
+   "label": "filter",
+   "expr": "(page \u003c\u003e '/health')",
+   "schema": "user_id BIGINT, page STRING, day STRING, seq BIGINT",
+   "inputs": [
+    3
+   ],
+   "node": 2,
+   "rows_in": 9,
+   "rows_out": 6,
+   "time_ms": 0,
+   "time_us": 10,
+   "time_ns": 10542,
+   "state_bytes": 0
+  },
+  {
+   "id": 3,
+   "kind": "scan",
+   "label": "scan",
+   "expr": "table page_views_raw",
+   "schema": "user_id BIGINT, page STRING, day STRING, seq BIGINT",
+   "inputs": [],
+   "node": 1,
+   "rows_in": 9,
+   "rows_out": 9,
+   "time_ms": 0,
+   "time_us": 9,
+   "time_ns": 9042,
+   "state_bytes": 0
+  }
+ ],
+ "operators_update": "6",
+ "fingerprint": "2026317cbb1c89e0b2bea5e5ab5a0c17d17fc406b8dc6fd9b15b9376121a1765",
+ "upstream": [
+  "page_views_raw"
+ ],
+ "decisions": [
+  {
+   "kind": "unchanged",
+   "reason": "same definition and schema",
+   "update_id": "7",
+   "time": "2026-12-08T02:47:21.646158Z"
+  },
+  {
+   "kind": "full_refresh",
+   "reason": "full refresh requested",
+   "update_id": "6",
+   "time": "2026-12-08T02:47:20.616867Z"
+  },
+  {
+   "kind": "unchanged",
+   "reason": "same definition and schema",
+   "update_id": "5",
+   "time": "2026-12-08T02:47:19.041854Z"
+  },
+  {
+   "kind": "recompute",
+   "reason": "definition changed",
+   "update_id": "4",
+   "time": "2026-12-08T02:47:18.207458Z"
+  },
+  {
+   "kind": "schema_grew",
+   "reason": "column seq added upstream",
+   "update_id": "3",
+   "time": "2026-12-08T02:47:17.294094Z"
+  },
+  {
+   "kind": "new",
+   "reason": "first run",
+   "update_id": "2",
+   "time": "2026-12-08T02:47:16.371507Z"
+  }
+ ],
+ "history": [
+  {
+   "update_id": "2",
+   "time": "2026-12-08T02:47:16.566935Z",
+   "state": "completed",
+   "rows": 3,
+   "rows_added": 3,
+   "rows_removed": 0,
+   "duration_ms": 166,
+   "decision": "new",
+   "expectations": [
+    {
+     "name": "has_user",
+     "policy": "drop",
+     "rule": "user_id IS NOT NULL",
+     "passed": 3,
+     "failed": 1
+    }
+   ]
+  },
+  {
+   "update_id": "3",
+   "time": "2026-12-08T02:47:17.471223Z",
+   "state": "completed",
+   "rows": 3,
+   "rows_added": 3,
+   "rows_removed": 0,
+   "duration_ms": 155,
+   "decision": "schema_grew",
+   "expectations": [
+    {
+     "name": "has_user",
+     "policy": "drop",
+     "rule": "user_id IS NOT NULL",
+     "passed": 3,
+     "failed": 0
+    }
+   ]
+  },
+  {
+   "update_id": "4",
+   "time": "2026-12-08T02:47:18.358805Z",
+   "state": "completed",
+   "rows": 2,
+   "rows_added": 0,
+   "rows_removed": 2,
+   "duration_ms": 123,
+   "decision": "recompute",
+   "recomputed": true,
+   "expectations": [
+    {
+     "name": "has_user",
+     "policy": "drop",
+     "rule": "user_id IS NOT NULL",
+     "passed": 4,
+     "failed": 1
+    }
+   ]
+  },
+  {
+   "update_id": "5",
+   "time": "2026-12-08T02:47:19.240166Z",
+   "state": "completed",
+   "rows": 1,
+   "rows_added": 1,
+   "rows_removed": 0,
+   "duration_ms": 173,
+   "decision": "unchanged",
+   "expectations": [
+    {
+     "name": "has_user",
+     "policy": "drop",
+     "rule": "user_id IS NOT NULL",
+     "passed": 1,
+     "failed": 0
+    }
+   ]
+  },
+  {
+   "update_id": "6",
+   "time": "2026-12-08T02:47:20.861481Z",
+   "state": "completed",
+   "rows": 5,
+   "rows_added": 5,
+   "rows_removed": 0,
+   "duration_ms": 185,
+   "decision": "full_refresh",
+   "recomputed": true,
+   "expectations": [
+    {
+     "name": "has_user",
+     "policy": "drop",
+     "rule": "user_id IS NOT NULL",
+     "passed": 5,
+     "failed": 1
+    }
+   ]
+  }
+ ]
+}

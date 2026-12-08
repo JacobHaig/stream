@@ -1,0 +1,340 @@
+// Package config reads stream.yaml, the file that configures `stream serve`,
+// `stream run` and `stream validate`, and finds the pipelines of a project
+// folder.
+//
+// # The file
+//
+// stream.yaml uses a strict subset of YAML that this package parses itself
+// (the module has no third-party dependencies). A JSON file (stream.json)
+// is accepted too. Every key is optional. A full example with the default
+// values:
+//
+//	name: shop                         # default: the name of the folder
+//	storage: ./_lake                   # tables; a local path or s3://bucket/prefix
+//	checkpoints: ./_lake/_checkpoints  # default: <storage>/_checkpoints
+//
+//	s3:                                # for s3:// storage and checkpoints
+//	  endpoint: http://localhost:9000  # default: AWS_ENDPOINT_URL_S3, AWS_ENDPOINT_URL, AWS
+//	  region: us-east-1                # default: AWS_REGION, AWS_DEFAULT_REGION, us-east-1
+//	  path_style: false                # <endpoint>/<bucket>/<key>; most self-hosted stores need it
+//	  access_key_id: ${S3_KEY_ID}      # default (both unset): AWS_ACCESS_KEY_ID,
+//	  secret_access_key: ${S3_SECRET}  # AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN
+//	  session_token: ${S3_TOKEN:-}
+//
+//	# Write credentials as ${VAR}, never as text in the file. URL options
+//	# (s3://bucket/prefix?region=...&endpoint=...&path_style=true) override
+//	# region, endpoint and path_style for that URL.
+//
+//	server:
+//	  address: 127.0.0.1:8081          # loopback only by default
+//	  dashboard: true
+//	  metrics: true                    # Prometheus text format at /metrics
+//	  auth_token: ${STREAM_TOKEN:-}    # default: STREAM_TOKEN
+//	  allow_unauthenticated: false     # needed to listen on a non-loopback
+//	                                   # address without an auth_token
+//
+//	history:
+//	  max_updates: 1000                # updates per pipeline kept in memory
+//	  retention: 30d                   # how long the event log keeps updates
+//
+//	log:
+//	  level: info                      # debug, info, warn or error
+//	  format: text                     # text or json
+//
+//	defaults:                          # settings every pipeline inherits
+//	  trigger: { every: 10s }          # or continuous, manual, { cron: "0 * * * *" },
+//	                                   # { cron: "@daily" } (quoted: @ cannot start a plain value)
+//	  parallelism: 0                   # 0: the engine's default
+//	  refresh_policy: recompute        # or new_data_only
+//	  schema_evolution: addNewColumns  # or rescue, failOnNewColumns, none
+//	  expectations:
+//	    on_violation: warn             # for expectations with no ON VIOLATION: warn, drop or fail
+//
+//	pipelines:                         # default: one per folder of .sql files
+//	  - name: ingest                   # default: the name of the first sql entry
+//	    sql: pipelines/ingest          # a folder, a .sql file, a glob, or a list of them
+//	    trigger: { every: 30s }        # and any other key of defaults
+//
+// Paths are relative to the folder of the config file. Scalars may use
+// ${VAR} and ${VAR:-default}: an unset VAR with no default is an error, and
+// $${ writes a literal ${. Durations are written like 500ms, 10s, 5m, 2h,
+// 7d or 1h30m. Unknown keys are errors.
+//
+// Without a config file, Discover uses the folder layout alone: the folder
+// and each folder below it that holds .sql files is one pipeline named after
+// the folder, and folders whose names start with "_" or "." are skipped.
+package config
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+// Default values.
+const (
+	DefaultAddress     = "127.0.0.1:8081"
+	DefaultStorage     = "_lake"        // relative to the project folder
+	CheckpointsDir     = "_checkpoints" // default checkpoints: <storage>/_checkpoints
+	DefaultMaxUpdates  = 1000
+	DefaultRetention   = 30 * 24 * time.Hour
+	DefaultEvery       = 10 * time.Second
+	DefaultLogLevel    = "info"
+	DefaultLogFormat   = "text"
+	AuthTokenEnv       = "STREAM_TOKEN"
+	DefaultRefresh     = RefreshRecompute
+	DefaultEvolution   = EvolutionAddNewColumns
+	DefaultOnViolation = ViolationWarn
+)
+
+// Config is a parsed and validated stream.yaml.
+type Config struct {
+	// Name names the service. Load and Discover default it to the name of
+	// the project folder.
+	Name string
+
+	// Dir is the project folder: relative paths are relative to it. It is
+	// set by Load, Discover and Resolve, and empty after Parse.
+	Dir string
+
+	// Storage is where tables live: a local path or a URL such as
+	// s3://bucket/prefix. Default: <Dir>/_lake.
+	Storage string
+
+	// Checkpoints is where checkpoints and event logs live. Default:
+	// <Storage>/_checkpoints.
+	Checkpoints string
+
+	S3       S3
+	Server   Server
+	History  History
+	Log      Log
+	Defaults Settings
+
+	// Pipelines are the pipelines to run, in the file's order. If the
+	// pipelines key is missing, Resolve finds them from the folder layout.
+	Pipelines []*Pipeline
+
+	discover bool // no pipelines key: find them from the folder layout
+}
+
+// S3 configures access to s3:// URLs: server.FromConfig and `stream serve`
+// build an s3.Opener from it, so each config has its own settings. Empty
+// fields fall back as in storage/s3: the region and endpoint to AWS_REGION
+// and AWS_ENDPOINT_URL_S3 (and so on), and empty credentials to the AWS_*
+// environment variables.
+type S3 struct {
+	Endpoint        string // `endpoint`, such as http://localhost:9000
+	Region          string // `region`
+	PathStyle       bool   // `path_style`: <endpoint>/<bucket>/<key> addressing
+	AccessKeyID     string // `access_key_id`
+	SecretAccessKey Secret // `secret_access_key`
+	SessionToken    Secret // `session_token`
+}
+
+// IsZero reports whether no S3 setting is set.
+func (s S3) IsZero() bool { return s == S3{} }
+
+// Server configures the HTTP server: API, dashboard and metrics.
+type Server struct {
+	// Address is the listen address. Default 127.0.0.1:8081.
+	Address string
+	// Dashboard serves the web dashboard. Default true.
+	Dashboard bool
+	// Metrics serves Prometheus metrics at /metrics. Default true.
+	Metrics bool
+	// AuthToken, when set, is the bearer token the API and dashboard
+	// require. Default: the STREAM_TOKEN environment variable.
+	AuthToken Secret
+	// AllowUnauthenticated allows a non-loopback Address with no
+	// AuthToken, and lets anyone who can reach it control the pipelines.
+	// Default false: such a config is an error.
+	AllowUnauthenticated bool
+}
+
+// History bounds what the service remembers about past updates.
+type History struct {
+	// MaxUpdates is how many updates per pipeline the in-memory index
+	// keeps for the dashboard. Default 1000.
+	MaxUpdates int
+	// Retention is how long the event log keeps updates. Default 30 days.
+	Retention time.Duration
+}
+
+// Log configures the service's log.
+type Log struct {
+	Level  string // debug, info, warn or error. Default info.
+	Format string // text or json. Default text.
+}
+
+// Settings are the settings a pipeline has, which it can also inherit from
+// the defaults key.
+type Settings struct {
+	// Trigger says when the pipeline runs. Default: every 10s.
+	Trigger Trigger
+	// Parallelism is how many workers run the pipeline's operators. 0 means
+	// the engine's default.
+	Parallelism int
+	// RefreshPolicy is what happens to a table whose definition changes:
+	// RefreshRecompute (the default) or RefreshNewDataOnly. It is the
+	// default for the table property refresh_policy.
+	RefreshPolicy string
+	// SchemaEvolution is the default schema evolution mode of file sources:
+	// addNewColumns (the default), rescue, failOnNewColumns or none, as in
+	// row.ParseEvolution. It applies to every read_files call of the
+	// pipeline that does not set schemaEvolutionMode itself.
+	SchemaEvolution string
+	// Expectations are the defaults for expectations.
+	Expectations Expectations
+}
+
+// Values of Settings.RefreshPolicy; the same as the engine's.
+const (
+	RefreshRecompute   = "recompute"
+	RefreshNewDataOnly = "new_data_only"
+)
+
+// Values of Settings.SchemaEvolution; the same as row.Evolution's names.
+const (
+	EvolutionAddNewColumns    = "addNewColumns"
+	EvolutionRescue           = "rescue"
+	EvolutionFailOnNewColumns = "failOnNewColumns"
+	EvolutionNone             = "none"
+)
+
+// Expectations are defaults for a pipeline's expectations.
+type Expectations struct {
+	// OnViolation is what an expectation with no ON VIOLATION clause does
+	// with a failing row: ViolationWarn (keep it and count it, the
+	// default), ViolationDrop or ViolationFail.
+	OnViolation string
+}
+
+// Values of Expectations.OnViolation.
+const (
+	ViolationWarn = "warn"
+	ViolationDrop = "drop"
+	ViolationFail = "fail"
+)
+
+// TriggerKind is what starts a pipeline's updates.
+type TriggerKind string
+
+// The trigger kinds. TriggerOnce is not written in the file: `stream run
+// --once` uses it.
+const (
+	TriggerEvery      TriggerKind = "every"      // poll sources at an interval
+	TriggerContinuous TriggerKind = "continuous" // run updates back to back
+	TriggerCron       TriggerKind = "cron"       // run on a cron schedule
+	TriggerManual     TriggerKind = "manual"     // run only from the API or dashboard
+	TriggerOnce       TriggerKind = "once"       // process what is there, then stop
+)
+
+// CronMacros are the cron macros a trigger may use instead of 5 fields,
+// with the 5-field expressions they stand for. Matching ignores case.
+var CronMacros = map[string]string{
+	"@hourly":   "0 * * * *",
+	"@daily":    "0 0 * * *",
+	"@midnight": "0 0 * * *",
+	"@weekly":   "0 0 * * 0",
+	"@monthly":  "0 0 1 * *",
+	"@yearly":   "0 0 1 1 *",
+	"@annually": "0 0 1 1 *",
+}
+
+// Trigger says when a pipeline runs.
+type Trigger struct {
+	Kind TriggerKind
+	// Every is the polling interval of TriggerEvery.
+	Every time.Duration
+	// Cron is the cron expression of TriggerCron, as written: 5 fields
+	// (minute, hour, day of month, month, day of week) or one of
+	// CronMacros.
+	Cron string
+	// Timezone is the IANA time zone of Cron. Empty means the local time
+	// zone.
+	Timezone string
+}
+
+func (t Trigger) String() string {
+	switch t.Kind {
+	case TriggerEvery:
+		return "every " + formatDuration(t.Every)
+	case TriggerCron:
+		if t.Timezone != "" {
+			return fmt.Sprintf("cron %q in %s", t.Cron, t.Timezone)
+		}
+		return fmt.Sprintf("cron %q", t.Cron)
+	}
+	return string(t.Kind)
+}
+
+// Pipeline is one pipeline: a set of SQL files.
+type Pipeline struct {
+	// Name names the pipeline. It must be unique. Default: the name of the
+	// first entry of SQL, without .sql.
+	Name string
+	// SQL are the entries of the sql key as written: folders (every .sql
+	// file in the folder, not its subfolders), .sql files and globs.
+	SQL []string
+	// Files are the .sql files that SQL names, as absolute paths in order.
+	// Resolve sets them.
+	Files []string
+	// Line is the line of the pipeline in the config file, or 0.
+	Line int
+
+	Settings
+}
+
+// Secret is a string that is not printed: String and MarshalText return
+// "<redacted>" unless it is empty. Use string(s) for the value.
+type Secret string
+
+func (s Secret) String() string {
+	if s == "" {
+		return ""
+	}
+	return "<redacted>"
+}
+
+// GoString hides the value from %#v.
+func (s Secret) GoString() string { return fmt.Sprintf("%q", s.String()) }
+
+// MarshalText hides the value from encoders such as encoding/json.
+func (s Secret) MarshalText() ([]byte, error) { return []byte(s.String()), nil }
+
+// defaults returns a Config with every default that does not depend on the
+// project folder.
+func defaults() *Config {
+	return &Config{
+		Server: Server{Address: DefaultAddress, Dashboard: true, Metrics: true},
+		History: History{
+			MaxUpdates: DefaultMaxUpdates,
+			Retention:  DefaultRetention,
+		},
+		Log:      Log{Level: DefaultLogLevel, Format: DefaultLogFormat},
+		Defaults: defaultSettings(),
+	}
+}
+
+func defaultSettings() Settings {
+	return Settings{
+		Trigger:         Trigger{Kind: TriggerEvery, Every: DefaultEvery},
+		RefreshPolicy:   DefaultRefresh,
+		SchemaEvolution: DefaultEvolution,
+		Expectations:    Expectations{OnViolation: DefaultOnViolation},
+	}
+}
+
+// Pipeline returns the pipeline named name, or nil.
+func (c *Config) Pipeline(name string) *Pipeline {
+	for _, p := range c.Pipelines {
+		if p.Name == name {
+			return p
+		}
+	}
+	return nil
+}
+
+// isURL reports whether s is a URL rather than a local path.
+func isURL(s string) bool { return strings.Contains(s, "://") }

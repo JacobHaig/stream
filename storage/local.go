@@ -1,0 +1,612 @@
+package storage
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"iter"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+)
+
+// tmpDirName is the directory, directly under a Local root, that holds files
+// being written. A key segment with this name is reserved, and List skips
+// directories with this name at any depth.
+const tmpDirName = ".storage-tmp"
+
+// maxDirRaces bounds the retries when a concurrent Delete removes a parent
+// directory while Put is creating it or moving a file into it.
+const maxDirRaces = 64
+
+// Local is a Bucket stored in a directory of the local file system. Key
+// "a/b/c" is the file <root>/a/b/c.
+//
+// Put writes a temporary file, syncs it, and renames it into place, so
+// readers never see partial content. PutIfAbsent hard-links the synced
+// temporary file to the key, which fails if the key exists, so exactly one of
+// several concurrent writers wins. On a file system without hard links it
+// falls back to an exclusive create (O_EXCL), which is still race-free
+// between writers, but a concurrent reader can then see a partly written
+// object. New directories are synced into their parents, so a successful
+// write survives a crash.
+//
+// Differences from S3:
+//
+//   - Name folding. On a case-insensitive file system (the default on macOS
+//     and Windows), keys that differ only in letter case name the same file,
+//     and on a Unicode-normalizing one (macOS APFS) so do the NFC and NFD
+//     forms of a key. Put of "DIR/X" then replaces "dir/x", and Open("DIR/X")
+//     reads it. List is exact: it builds keys from the names stored on disk,
+//     so it only returns keys as they were written, and List("DIR/") does
+//     not match "dir/x". CaseInsensitive and NormalizesUnicode report what
+//     NewLocal detected. Pipelines that need case-distinct keys must use a
+//     case-sensitive file system, mem or S3.
+//   - Length. File systems limit a segment to 255 bytes and a whole path to
+//     PATH_MAX (1024 bytes on macOS, including the root). Keys that the file
+//     system rejects as too long fail with ErrInvalidKey.
+//   - A key cannot be both an object and a prefix followed by '/' of another
+//     object ("a" and "a/b"), because "a" cannot be both a file and a
+//     directory.
+//   - The segment ".storage-tmp" is reserved.
+//   - List skips files whose names are not valid keys, and does not descend
+//     into symbolic links to directories (symbolic links to files are
+//     listed).
+//   - Delete removes directories that become empty.
+type Local struct {
+	root              string
+	caseInsensitive   bool
+	normalizesUnicode bool
+	dev               *device // for sync groups; nil: writes are always durable
+}
+
+// NewLocal returns a Bucket rooted at dir, creating the directory if it does
+// not exist. It probes the file system for name folding (see Local) with a
+// temporary file under the root; if the root is read-only the probe cannot
+// run and both CaseInsensitive and NormalizesUnicode report false.
+func NewLocal(dir string) (*Local, error) {
+	if dir == "" {
+		return nil, errors.New("storage: local bucket needs a directory")
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, fmt.Errorf("storage: local bucket %q: %w", dir, err)
+	}
+	l := &Local{root: abs}
+	if err := l.ensureRoot(modeDurable); err != nil {
+		return nil, fmt.Errorf("storage: local bucket %q: %w", dir, err)
+	}
+	l.caseInsensitive, l.normalizesUnicode = probeFolding(filepath.Join(abs, tmpDirName))
+	l.dev = localDevice(abs)
+	return l, nil
+}
+
+// Root returns the absolute directory that holds the bucket's objects.
+func (l *Local) Root() string { return l.root }
+
+// CaseInsensitive reports whether the file system under the root treats
+// names that differ only in letter case as the same name.
+func (l *Local) CaseInsensitive() bool { return l.caseInsensitive }
+
+// NormalizesUnicode reports whether the file system under the root treats
+// the NFC and NFD forms of a name as the same name.
+func (l *Local) NormalizesUnicode() bool { return l.normalizesUnicode }
+
+// probeFolding creates a file in dir and checks whether its upper-case and
+// NFD spellings resolve to it.
+func probeFolding(dir string) (caseInsensitive, normalizes bool) {
+	if os.MkdirAll(dir, 0o755) != nil {
+		return false, false
+	}
+	const nfc, nfd = "\xc3\xa9", "e\xcc\x81" // "é" composed and decomposed
+	f, err := os.CreateTemp(dir, "fold-probe-*-a"+nfc)
+	if err != nil {
+		return false, false
+	}
+	name := f.Name()
+	f.Close()
+	defer os.Remove(name)
+	stem := strings.TrimSuffix(name, "a"+nfc)
+	same := func(alias string) bool {
+		a, err1 := os.Stat(name)
+		b, err2 := os.Stat(alias)
+		return err1 == nil && err2 == nil && os.SameFile(a, b)
+	}
+	return same(stem + "A" + nfc), same(stem + "a" + nfd)
+}
+
+func (l *Local) path(key string) (string, error) {
+	if err := ValidateKey(key); err != nil {
+		return "", err
+	}
+	for seg := range strings.SplitSeq(key, "/") {
+		if seg == tmpDirName {
+			return "", fmt.Errorf("%w %q: segment %q is reserved by the local backend", ErrInvalidKey, key, tmpDirName)
+		}
+	}
+	return filepath.Join(l.root, filepath.FromSlash(key)), nil
+}
+
+func isNotExist(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+}
+
+func localETag(fi fs.FileInfo) string {
+	return strconv.FormatInt(fi.ModTime().UnixNano(), 16) + "-" + strconv.FormatInt(fi.Size(), 16)
+}
+
+// wrapErr turns a file system error for key into the package's errors:
+// missing files become ErrNotExist, names that are too long ErrInvalidKey.
+func (l *Local) wrapErr(op, key string, err error) error {
+	switch {
+	case errors.Is(err, syscall.ENAMETOOLONG):
+		return fmt.Errorf("%w %q: too long for the local file system "+
+			"(limits: 255 bytes per segment, PATH_MAX for the whole path including the root %q): %v",
+			ErrInvalidKey, key, l.root, err)
+	case isNotExist(err):
+		return fmt.Errorf("storage: local %q: %w", key, ErrNotExist)
+	}
+	return fmt.Errorf("storage: local %s %q: %w", op, key, err)
+}
+
+// Open implements Bucket.
+func (l *Local) Open(ctx context.Context, key string) (io.ReadCloser, error) {
+	p, err := l.path(key)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, l.wrapErr("open", key, err)
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, l.wrapErr("open", key, err)
+	}
+	if !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, l.wrapErr("open", key, fs.ErrNotExist)
+	}
+	return f, nil
+}
+
+// Stat implements Bucket.
+func (l *Local) Stat(ctx context.Context, key string) (ObjectInfo, error) {
+	p, err := l.path(key)
+	if err != nil {
+		return ObjectInfo{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return ObjectInfo{}, err
+	}
+	fi, err := os.Stat(p)
+	if err != nil {
+		return ObjectInfo{}, l.wrapErr("stat", key, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return ObjectInfo{}, l.wrapErr("stat", key, fs.ErrNotExist)
+	}
+	return ObjectInfo{Key: key, Size: fi.Size(), ModTime: fi.ModTime(), ETag: localETag(fi)}, nil
+}
+
+// writeTemp copies r into a new, synced file in the bucket's temporary
+// directory and returns its path.
+func (l *Local) writeTemp(ctx context.Context, r io.Reader, mode writeMode) (string, error) {
+	dir := filepath.Join(l.root, tmpDirName)
+	if err := l.ensureRoot(mode); err != nil {
+		return "", err
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+		return "", err
+	}
+	f, err := os.CreateTemp(dir, "put-*")
+	if err != nil {
+		return "", err
+	}
+	_, err = copyCtx(ctx, f, r)
+	if err == nil {
+		err = syncFile(f, mode)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+// ensureRoot creates the root directory if needed, syncing it into its
+// parent. The root is never pruned, so this does not race with Delete.
+func (l *Local) ensureRoot(mode writeMode) error {
+	if fi, err := os.Stat(l.root); err == nil {
+		if !fi.IsDir() {
+			return fmt.Errorf("%s is not a directory", l.root)
+		}
+		return nil
+	}
+	if err := os.MkdirAll(l.root, 0o755); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(l.root), mode)
+}
+
+// ensureDir creates dir, which is under the root, one level at a time, and
+// syncs each directory it creates into its parent. A level that already
+// exists is accepted; if a concurrent Delete prunes it before the next
+// level is made, the next Mkdir fails with ENOENT and the caller retries.
+func (l *Local) ensureDir(dir string, mode writeMode) error {
+	if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
+		return nil
+	}
+	if err := l.ensureRoot(mode); err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(l.root, dir)
+	if err != nil || rel == "." {
+		return err
+	}
+	p := l.root
+	for part := range strings.SplitSeq(rel, string(filepath.Separator)) {
+		parent := p
+		p = filepath.Join(p, part)
+		err := os.Mkdir(p, 0o755)
+		switch {
+		case err == nil:
+			if err := syncDir(parent, mode); err != nil {
+				return err
+			}
+		case errors.Is(err, fs.ErrExist):
+			// Made by someone else, or a file (then the next step fails
+			// with ENOTDIR, which is not retried).
+		default:
+			return err
+		}
+	}
+	return nil
+}
+
+// errLinkUnsupported marks a link failure that means the file system
+// cannot hard-link, so PutIfAbsent may fall back to an exclusive create.
+var errLinkUnsupported = errors.New("hard links unsupported")
+
+// errPrefixConflict reports a key that is the directory of other keys.
+var errPrefixConflict = errors.New("key is a prefix of other keys, so the local backend cannot store it")
+
+// place moves the finished temporary file tmp to dst: by rename (Put), or
+// by hard link (PutIfAbsent), which returns ErrExists only if dst is an
+// existing non-directory. It retries the races with a concurrent Delete
+// pruning dst's parent directories.
+func (l *Local) place(tmp, dst string, link bool, mode writeMode) error {
+	dir := filepath.Dir(dst)
+	for attempt := 0; ; attempt++ {
+		retry := attempt < maxDirRaces
+		if err := l.ensureDir(dir, mode); err != nil {
+			// ENOENT: an ancestor was pruned between two Mkdir calls.
+			// EINVAL: macOS reports Mkdir in a directory being removed so.
+			if retry && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.EINVAL)) {
+				continue
+			}
+			return err
+		}
+		var err error
+		if link {
+			err = os.Link(tmp, dst)
+		} else {
+			err = os.Rename(tmp, dst)
+		}
+		if err == nil {
+			return syncDir(dir, mode)
+		}
+		if errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENAMETOOLONG) {
+			return err
+		}
+		if retry && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.EINVAL)) {
+			continue // the parent was pruned after ensureDir (EINVAL on macOS)
+		}
+		fi, serr := os.Lstat(dst)
+		if serr == nil && fi.IsDir() {
+			// An empty directory left by a pruning race can be replaced.
+			if retry && os.Remove(dst) == nil {
+				continue
+			}
+			return errPrefixConflict
+		}
+		if link && errors.Is(err, fs.ErrExist) {
+			if serr == nil {
+				return ErrExists
+			}
+			if retry {
+				continue // deleted again in the meantime
+			}
+		}
+		if link && linkUnsupported(err) {
+			return fmt.Errorf("%w: %w", errLinkUnsupported, err)
+		}
+		return err
+	}
+}
+
+func linkUnsupported(err error) bool {
+	for _, e := range []syscall.Errno{syscall.EPERM, syscall.ENOTSUP, syscall.EOPNOTSUPP, syscall.EXDEV, syscall.EMLINK} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return false
+}
+
+// syncDir makes a rename, link or new entry in dir durable (for a write in
+// a sync group: as durable as the group's mode makes it). Directories
+// cannot be synced on Windows, where the change is durable on its own.
+func syncDir(dir string, mode writeMode) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	err = syncFile(d, mode)
+	if cerr := d.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// syncMode returns the sync group and write mode of a write made with ctx.
+// A bucket whose device is unknown writes durably.
+func (l *Local) syncMode(ctx context.Context) (*SyncGroup, writeMode) {
+	g, mode := syncFrom(ctx)
+	if g == nil || (deviceSyncs && l.dev == nil) {
+		return nil, modeDurable
+	}
+	return g, mode
+}
+
+// beforePlace orders the finished temporary file of an ordered write, and
+// every write of its group that finished earlier, before the name that
+// place is about to give it: a barrier on the bucket's device, after a
+// full flush of the other devices the group wrote to (a barrier orders one
+// device only). Concurrent callers share the barrier.
+func (l *Local) beforePlace(g *SyncGroup, mode writeMode) error {
+	if mode != modeOrdered || !deviceSyncs {
+		return nil
+	}
+	if err := g.flushOthers(l.dev); err != nil {
+		return err
+	}
+	return l.dev.sync(false, l.root)
+}
+
+// placed records a finished write of a sync group.
+func (l *Local) placed(g *SyncGroup) {
+	stats.writes.Add(1)
+	if g != nil {
+		g.wrote(l.dev, l.root)
+	}
+}
+
+// Put implements Bucket.
+func (l *Local) Put(ctx context.Context, key string, r io.Reader) error {
+	p, err := l.path(key)
+	if err != nil {
+		return err
+	}
+	g, mode := l.syncMode(ctx)
+	tmp, err := l.writeTemp(ctx, r, mode)
+	if err == nil {
+		err = l.beforePlace(g, mode)
+	}
+	if err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("storage: local put %q: %w", key, err)
+	}
+	if err := l.place(tmp, p, false, mode); err != nil {
+		os.Remove(tmp)
+		return l.wrapPlaceErr(key, err)
+	}
+	l.placed(g)
+	return nil
+}
+
+func (l *Local) wrapPlaceErr(key string, err error) error {
+	switch {
+	case errors.Is(err, ErrExists):
+		return fmt.Errorf("storage: local %q: %w", key, ErrExists)
+	case errors.Is(err, syscall.ENAMETOOLONG):
+		return l.wrapErr("put", key, err)
+	}
+	return fmt.Errorf("storage: local put %q: %w", key, err)
+}
+
+// PutIfAbsent implements Bucket.
+func (l *Local) PutIfAbsent(ctx context.Context, key string, r io.Reader) error {
+	p, err := l.path(key)
+	if err != nil {
+		return err
+	}
+	g, mode := l.syncMode(ctx)
+	tmp, err := l.writeTemp(ctx, r, mode)
+	if err != nil {
+		return fmt.Errorf("storage: local put %q: %w", key, err)
+	}
+	defer os.Remove(tmp)
+	if err := l.beforePlace(g, mode); err != nil {
+		return fmt.Errorf("storage: local put %q: %w", key, err)
+	}
+
+	err = l.place(tmp, p, true, mode)
+	if errors.Is(err, errLinkUnsupported) {
+		err = l.copyExclusive(tmp, p, mode)
+	}
+	if err != nil {
+		return l.wrapPlaceErr(key, err)
+	}
+	l.placed(g)
+	return nil
+}
+
+// copyExclusive is the PutIfAbsent fallback for file systems without hard
+// links. Its directory is already made by the failed link attempt.
+func (l *Local) copyExclusive(src, dst string, mode writeMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			if fi, serr := os.Lstat(dst); serr == nil && !fi.IsDir() {
+				return ErrExists
+			}
+			return errPrefixConflict
+		}
+		return err
+	}
+	_, err = io.Copy(out, in)
+	if err == nil {
+		err = syncFile(out, mode)
+	}
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(dst)
+		return err
+	}
+	return syncDir(filepath.Dir(dst), mode)
+}
+
+// Delete implements Bucket. It also removes parent directories that become
+// empty, up to the bucket root.
+func (l *Local) Delete(ctx context.Context, key string) error {
+	p, err := l.path(key)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	fi, err := os.Lstat(p)
+	if err != nil {
+		if isNotExist(err) {
+			return nil
+		}
+		return l.wrapErr("delete", key, err)
+	}
+	if fi.IsDir() {
+		return nil // a prefix, not an object
+	}
+	if err := os.Remove(p); err != nil && !isNotExist(err) {
+		return l.wrapErr("delete", key, err)
+	}
+	for dir := filepath.Dir(p); dir != l.root && strings.HasPrefix(dir, l.root); dir = filepath.Dir(dir) {
+		if os.Remove(dir) != nil {
+			break // not empty, or already gone
+		}
+	}
+	return nil
+}
+
+// List implements Bucket. It walks the tree from the root in key order, so
+// it streams without loading the whole listing into memory. Keys are built
+// from the names read from disk and matched against prefix byte for byte,
+// so a file system that folds case or Unicode form cannot make List return
+// a spelling that was never written.
+func (l *Local) List(ctx context.Context, prefix string) iter.Seq2[ObjectInfo, error] {
+	return func(yield func(ObjectInfo, error) bool) {
+		l.walk(ctx, l.root, "", prefix, yield)
+	}
+}
+
+type walkEntry struct {
+	name    string
+	sortKey string // name, plus '/' for directories, so the walk is in key order
+	isDir   bool
+	path    string
+}
+
+// walk yields the objects below dir, whose key prefix is keyPrefix, that
+// start with keyPrefix+rest. It returns false when iteration must stop.
+func (l *Local) walk(ctx context.Context, dir, keyPrefix, rest string, yield func(ObjectInfo, error) bool) bool {
+	if err := ctx.Err(); err != nil {
+		yield(ObjectInfo{}, err)
+		return false
+	}
+	des, err := os.ReadDir(dir)
+	if err != nil {
+		if isNotExist(err) {
+			return true // missing, or removed concurrently
+		}
+		yield(ObjectInfo{}, fmt.Errorf("storage: local list: %w", err))
+		return false
+	}
+	entries := make([]walkEntry, 0, len(des))
+	for _, de := range des {
+		name := de.Name()
+		if name == tmpDirName {
+			continue
+		}
+		e := walkEntry{name: name, sortKey: name, path: filepath.Join(dir, name), isDir: de.IsDir()}
+		if de.Type()&fs.ModeSymlink != 0 {
+			fi, err := os.Stat(e.path)
+			if err != nil || fi.IsDir() {
+				continue // dangling, or a link to a directory: not followed
+			}
+		}
+		if e.isDir {
+			e.sortKey += "/"
+		}
+		// Keep entries that can hold keys starting with rest: either the
+		// entry's key is under rest, or rest continues inside the entry.
+		if !strings.HasPrefix(e.sortKey, rest) && !(e.isDir && strings.HasPrefix(rest, e.sortKey)) {
+			continue
+		}
+		entries = append(entries, e)
+	}
+	slices.SortFunc(entries, func(a, b walkEntry) int { return strings.Compare(a.sortKey, b.sortKey) })
+	for _, e := range entries {
+		key := keyPrefix + e.name
+		if e.isDir {
+			sub := ""
+			if strings.HasPrefix(rest, e.sortKey) {
+				sub = rest[len(e.sortKey):]
+			}
+			if !l.walk(ctx, e.path, key+"/", sub, yield) {
+				return false
+			}
+			continue
+		}
+		if keyProblem(key) != "" {
+			continue
+		}
+		fi, err := os.Stat(e.path)
+		if err != nil {
+			if isNotExist(err) {
+				continue // deleted concurrently
+			}
+			yield(ObjectInfo{}, fmt.Errorf("storage: local list: %w", err))
+			return false
+		}
+		if !fi.Mode().IsRegular() {
+			continue
+		}
+		if !yield(ObjectInfo{Key: key, Size: fi.Size(), ModTime: fi.ModTime(), ETag: localETag(fi)}, nil) {
+			return false
+		}
+	}
+	return true
+}

@@ -1,0 +1,1158 @@
+// Package parser parses SQL pipeline definitions into the syntax tree of
+// package ast.
+//
+// It is a hand-written recursive-descent parser. Expressions are parsed by
+// precedence climbing; the levels are listed in ast.BinaryOp.Precedence.
+// The grammar is the Databricks pipeline subset described in package ast and
+// in plans/development/2026-12-07-dynamic-rows-and-sql.md §4.5.
+//
+// Entry points:
+//
+//	ParseFile(name, src)       a .sql file: statements separated by ";"
+//	ParseQuery(name, src)      one query (for p.SQL(name, query))
+//	ParseExpr(name, src)       one expression (for SQL fragments in Go: Where("..."))
+//	ParseSelectItem(name, src) one select-list item ("lower(page) AS page", "* EXCEPT (x)")
+//
+// Every error is a *token.Error with the file name, line and column, the
+// source line with a caret, and, when a word looks like a misspelled keyword,
+// a suggestion.
+package parser
+
+import (
+	"strconv"
+	"strings"
+
+	"github.com/uhstray-io/stream/sql/ast"
+	"github.com/uhstray-io/stream/sql/lexer"
+	"github.com/uhstray-io/stream/sql/token"
+)
+
+// maxDepth bounds the nesting of expressions, queries and FROM items, so
+// that hostile input cannot exhaust the stack.
+const maxDepth = 400
+
+// ParseFile parses a file of statements separated by semicolons. Empty
+// statements are allowed. name is used in error messages.
+func ParseFile(name, src string) (f *ast.File, err error) {
+	p, err := newParser(name, src)
+	if err != nil {
+		return nil, err
+	}
+	defer p.recover(&err)
+	f = &ast.File{Name: name, Src: src}
+	for {
+		for p.acceptPunct(";") {
+		}
+		if p.tok().Kind == token.EOF {
+			break
+		}
+		f.Statements = append(f.Statements, p.parseStatement())
+		if p.acceptPunct(";") {
+			continue
+		}
+		if p.tok().Kind != token.EOF {
+			p.errExpected(`";" or end of input`, statementEndWords...)
+		}
+	}
+	return f, nil
+}
+
+// ParseQuery parses a single query, such as "SELECT a FROM t WHERE b > 1".
+// A trailing semicolon is allowed.
+func ParseQuery(name, src string) (q *ast.Query, err error) {
+	p, err := newParser(name, src)
+	if err != nil {
+		return nil, err
+	}
+	defer p.recover(&err)
+	q = p.parseQuery()
+	p.acceptPunct(";")
+	p.expectEOF()
+	return q, nil
+}
+
+// ParseExpr parses a single scalar expression, such as "user_id IS NOT NULL".
+func ParseExpr(name, src string) (e ast.Expr, err error) {
+	p, err := newParser(name, src)
+	if err != nil {
+		return nil, err
+	}
+	defer p.recover(&err)
+	e = p.parseExpr()
+	p.expectEOF()
+	return e, nil
+}
+
+// ParseSelectItem parses one item of a select list: an expression with an
+// optional alias ("lower(page) AS page"), "*", "t.*" or "* EXCEPT (a, b)".
+func ParseSelectItem(name, src string) (it *ast.SelectItem, err error) {
+	p, err := newParser(name, src)
+	if err != nil {
+		return nil, err
+	}
+	defer p.recover(&err)
+	it = p.parseSelectItem()
+	p.expectEOF()
+	return it, nil
+}
+
+// Words that may follow a complete statement or clause. A word that is a
+// close misspelling of one of them is reported as that keyword.
+var statementEndWords = []string{
+	"FROM", "WHERE", "GROUP", "HAVING", "ORDER", "LIMIT", "UNION", "JOIN",
+	"INNER", "LEFT", "RIGHT", "FULL", "CROSS", "ON", "USING", "AS", "SELECT",
+	"CREATE", "COMMENT", "TBLPROPERTIES", "PARTITIONED", "CLUSTER", "KEYS",
+	"SEQUENCE", "COLUMNS", "STORED", "APPLY", "IGNORE", "TRACK", "AND", "OR",
+	"NOT", "IS", "IN", "BETWEEN", "LIKE", "THEN", "ELSE", "END", "WHEN",
+}
+
+type parser struct {
+	file  string
+	src   string
+	toks  []token.Token
+	i     int
+	depth int
+	// noAlias holds words, in upper case, that may not be read as an
+	// implicit alias in the current context (the AUTO CDC clause words after
+	// the FROM source).
+	noAlias map[string]bool
+}
+
+// bailout carries a parse error up the stack in a panic.
+type bailout struct{ err *token.Error }
+
+func newParser(name, src string) (*parser, error) {
+	toks, err := lexer.Tokenize(name, src)
+	if err != nil {
+		return nil, err
+	}
+	return &parser{file: name, src: src, toks: toks}, nil
+}
+
+func (p *parser) recover(err *error) {
+	if r := recover(); r != nil {
+		b, ok := r.(bailout)
+		if !ok {
+			panic(r)
+		}
+		*err = b.err
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Token helpers
+
+func (p *parser) tok() token.Token { return p.toks[p.i] }
+
+func (p *parser) peek(n int) token.Token {
+	if p.i+n < len(p.toks) {
+		return p.toks[p.i+n]
+	}
+	return p.toks[len(p.toks)-1]
+}
+
+func (p *parser) next() token.Token {
+	t := p.toks[p.i]
+	if p.i < len(p.toks)-1 {
+		p.i++
+	}
+	return t
+}
+
+func (p *parser) isKw(kw string) bool { return p.tok().Is(kw) }
+
+func (p *parser) acceptKw(kw string) bool {
+	if p.isKw(kw) {
+		p.next()
+		return true
+	}
+	return false
+}
+
+// expectKw consumes the keywords kws in order, or fails.
+func (p *parser) expectKw(kws ...string) token.Token {
+	var first token.Token
+	for i, kw := range kws {
+		if !p.isKw(kw) {
+			p.errExpected(kw, kw)
+		}
+		t := p.next()
+		if i == 0 {
+			first = t
+		}
+	}
+	return first
+}
+
+func (p *parser) isPunct(s string) bool { return p.tok().IsPunct(s) }
+
+func (p *parser) acceptPunct(s string) bool {
+	if p.isPunct(s) {
+		p.next()
+		return true
+	}
+	return false
+}
+
+func (p *parser) expectPunct(s string) token.Token {
+	if !p.isPunct(s) {
+		p.errExpected(`"` + s + `"`)
+	}
+	return p.next()
+}
+
+func (p *parser) expectEOF() {
+	if p.tok().Kind != token.EOF {
+		p.errExpected("end of input", statementEndWords...)
+	}
+}
+
+func (p *parser) enter() {
+	p.depth++
+	if p.depth > maxDepth {
+		p.failAt(p.tok(), "query is nested too deeply", "")
+	}
+}
+
+func (p *parser) leave() { p.depth-- }
+
+// ---------------------------------------------------------------------------
+// Errors
+
+func (p *parser) failAt(t token.Token, msg, hint string) {
+	panic(bailout{token.NewError(p.file, p.src, t.Pos, msg, hint)})
+}
+
+func (p *parser) failPos(pos token.Pos, msg, hint string) {
+	panic(bailout{token.NewError(p.file, p.src, pos, msg, hint)})
+}
+
+// errExpected reports that the current token is not what was expected. If
+// the token is a word close to one of candidates, the message names that
+// keyword and the hint asks whether it was meant.
+func (p *parser) errExpected(what string, candidates ...string) {
+	t := p.tok()
+	hint := ""
+	if t.Kind == token.Word {
+		if s := token.Suggest(t.Text, candidates...); s != "" {
+			what, hint = s, "did you mean "+s+"?"
+		} else if token.IsReserved(t.Text) && strings.Contains(what, "name") {
+			hint = strings.ToUpper(t.Text) + " is a reserved word; to use it as a name, quote it: `" + t.Text + "`"
+		}
+	}
+	p.failAt(t, "expected "+what+", found "+describe(t), hint)
+}
+
+// describe returns a token as it appears in error messages.
+func describe(t token.Token) string {
+	switch t.Kind {
+	case token.EOF:
+		return "end of input"
+	case token.String:
+		s := t.Text
+		if len(s) > 30 {
+			s = s[:27] + "..."
+		}
+		return "string " + ast.QuoteString(s)
+	case token.QuotedIdent:
+		return "`" + t.Text + "`"
+	case token.Number:
+		return "number " + t.Text
+	}
+	return strconv.Quote(t.Text)
+}
+
+// ---------------------------------------------------------------------------
+// Names
+
+// isName reports whether t can be a bare name: a non-reserved word or a
+// quoted identifier.
+func isName(t token.Token) bool {
+	return t.Kind == token.QuotedIdent || t.Kind == token.Word && !token.IsReserved(t.Text)
+}
+
+// parseIdent parses a name. what describes it in errors ("column name").
+func (p *parser) parseIdent(what string) *ast.Ident {
+	t := p.tok()
+	if !isName(t) {
+		p.errExpected(what)
+	}
+	p.next()
+	return &ast.Ident{NamePos: t.Pos, Name: t.Text}
+}
+
+func (p *parser) parseObjectName(what string) ast.ObjectName {
+	name := ast.ObjectName{p.parseIdent(what)}
+	for p.isPunct(".") {
+		p.next()
+		name = append(name, p.parseNamePart(what))
+	}
+	return name
+}
+
+// parseNamePart parses a name after a dot, where reserved words are allowed
+// because they cannot be mistaken for a clause.
+func (p *parser) parseNamePart(what string) *ast.Ident {
+	t := p.tok()
+	if t.Kind != token.Word && t.Kind != token.QuotedIdent {
+		p.errExpected(what)
+	}
+	p.next()
+	return &ast.Ident{NamePos: t.Pos, Name: t.Text}
+}
+
+// parseIdentList parses "(a, b, c)".
+func (p *parser) parseIdentList(what string) []*ast.Ident {
+	p.expectPunct("(")
+	var ids []*ast.Ident
+	for {
+		ids = append(ids, p.parseIdent(what))
+		if !p.acceptPunct(",") {
+			break
+		}
+	}
+	p.expectPunct(")")
+	return ids
+}
+
+func (p *parser) parseStringLit(what string) *ast.Literal {
+	t := p.tok()
+	if t.Kind != token.String {
+		p.errExpected(what)
+	}
+	p.next()
+	return &ast.Literal{ValuePos: t.Pos, Kind: ast.LitString, Value: t.Text}
+}
+
+// implicitAlias reports whether the current token can be read as an alias
+// written without AS. It refuses reserved words, words with a meaning in
+// the current context, and words that look like a misspelled keyword
+// followed by something an alias cannot be followed by; in that last case it
+// reports the misspelling, which gives a far better message than the error
+// that would come later.
+func (p *parser) implicitAlias(candidates []string) bool {
+	t := p.tok()
+	if t.Kind == token.QuotedIdent {
+		return true
+	}
+	if t.Kind != token.Word || token.IsReserved(t.Text) {
+		return false
+	}
+	up := strings.ToUpper(t.Text)
+	if p.noAlias[up] || up == "DIV" {
+		return false
+	}
+	nx := p.peek(1)
+	if (up == "SEMI" || up == "ANTI") && nx.Is("JOIN") {
+		return false
+	}
+	if up == "OVER" || up == "FILTER" && nx.IsPunct("(") {
+		return false
+	}
+	// What may follow an alias: a comma, a closing parenthesis, a
+	// semicolon, the end, a word that starts a clause or a join, or a
+	// context word.
+	legal := nx.Kind == token.EOF || nx.IsPunct(",") || nx.IsPunct(")") || nx.IsPunct(";") ||
+		nx.Kind == token.Word && (aliasFollowers[strings.ToUpper(nx.Text)] || p.noAlias[strings.ToUpper(nx.Text)])
+	if !legal {
+		if s := token.Suggest(t.Text, candidates...); s != "" {
+			p.failAt(t, "expected "+s+", found "+describe(t), "did you mean "+s+"?")
+		}
+	}
+	return true
+}
+
+// aliasFollowers are the words that may come right after an alias.
+var aliasFollowers = map[string]bool{
+	"FROM": true, "WHERE": true, "GROUP": true, "HAVING": true, "ORDER": true,
+	"LIMIT": true, "UNION": true, "INTERSECT": true, "EXCEPT": true,
+	"JOIN": true, "INNER": true, "LEFT": true, "RIGHT": true, "FULL": true,
+	"CROSS": true, "NATURAL": true, "SEMI": true, "ANTI": true, "ON": true,
+	"USING": true, "WINDOW": true, "QUALIFY": true, "LATERAL": true,
+}
+
+func (p *parser) parseAlias(candidates []string) *ast.Ident {
+	if p.acceptKw("AS") {
+		return p.parseIdent("alias name")
+	}
+	if p.implicitAlias(candidates) {
+		return p.parseIdent("alias name")
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Statements
+
+func (p *parser) parseStatement() ast.Statement {
+	t := p.tok()
+	if !t.Is("CREATE") {
+		hint := ""
+		if t.Is("SELECT") || t.Is("WITH") {
+			hint = "a pipeline file holds CREATE statements; to define a dataset from this query, write CREATE MATERIALIZED VIEW name AS SELECT ..."
+		}
+		if s := token.Suggest(t.Text, "CREATE"); t.Kind == token.Word && s != "" {
+			hint = "did you mean CREATE?"
+		}
+		p.failAt(t, "expected CREATE, found "+describe(t), hint)
+	}
+	create := p.next()
+	orRefresh := false
+	if p.acceptKw("OR") {
+		p.expectKw("REFRESH")
+		orRefresh = true
+	}
+	private := p.acceptKw("PRIVATE")
+	switch {
+	case p.isKw("STREAMING"):
+		p.next()
+		p.acceptKw("LIVE") // CREATE STREAMING LIVE TABLE, the older spelling
+		p.expectKw("TABLE")
+		return p.parseCreateTable(create, ast.StreamingTable, orRefresh, private)
+	case p.isKw("MATERIALIZED"):
+		p.next()
+		p.expectKw("VIEW")
+		return p.parseCreateTable(create, ast.MaterializedView, orRefresh, private)
+	case p.isKw("LIVE"):
+		p.next()
+		p.expectKw("TABLE") // CREATE LIVE TABLE, the older spelling of a materialized view
+		return p.parseCreateTable(create, ast.MaterializedView, orRefresh, private)
+	case p.isKw("FLOW"):
+		if orRefresh || private {
+			p.failAt(p.tok(), "CREATE FLOW does not take OR REFRESH or PRIVATE", "write CREATE FLOW name AS ...")
+		}
+		p.next()
+		return p.parseCreateFlow(create)
+	case p.isKw("TABLE") || p.isKw("VIEW") || p.isKw("TEMPORARY") || p.isKw("TEMP"):
+		p.failAt(p.tok(), "CREATE "+strings.ToUpper(p.tok().Text)+" is not supported in a pipeline",
+			"use CREATE STREAMING TABLE or CREATE MATERIALIZED VIEW")
+	}
+	p.errExpected("STREAMING TABLE, MATERIALIZED VIEW or FLOW", "STREAMING", "MATERIALIZED", "FLOW", "PRIVATE", "OR")
+	return nil
+}
+
+func (p *parser) parseCreateTable(create token.Token, kind ast.TableKind, orRefresh, private bool) *ast.CreateTable {
+	ct := &ast.CreateTable{Create: create.Pos, OrRefresh: orRefresh, Private: private, Kind: kind}
+	ct.Name = p.parseObjectName("table name")
+	if p.isPunct("(") {
+		p.parseTableElements(ct)
+	}
+	seen := map[string]bool{}
+	once := func(clause string) {
+		if seen[clause] {
+			p.failAt(p.tok(), "duplicate "+clause+" clause", "")
+		}
+		seen[clause] = true
+	}
+	for {
+		switch {
+		case p.isKw("COMMENT"):
+			once("COMMENT")
+			p.next()
+			ct.Comment = p.parseStringLit("comment string")
+		case p.isKw("PARTITIONED"):
+			once("PARTITIONED BY")
+			p.next()
+			p.expectKw("BY")
+			ct.PartitionBy = p.parseIdentList("column name")
+		case p.isKw("CLUSTER"):
+			once("CLUSTER BY")
+			p.next()
+			p.expectKw("BY")
+			ct.ClusterBy = p.parseIdentList("column name")
+		case p.isKw("TBLPROPERTIES"):
+			once("TBLPROPERTIES")
+			p.next()
+			ct.Properties = p.parseProperties()
+		case p.isKw("AS"):
+			p.next()
+			ct.Query = p.parseQuery()
+			return ct
+		default:
+			if kind == ast.MaterializedView {
+				p.errExpected("AS", "AS", "COMMENT", "TBLPROPERTIES", "PARTITIONED", "CLUSTER")
+			}
+			t := p.tok()
+			if t.Kind != token.EOF && !t.IsPunct(";") {
+				p.errExpected(`AS, ";" or end of input`, "AS", "COMMENT", "TBLPROPERTIES", "PARTITIONED", "CLUSTER")
+			}
+			return ct
+		}
+	}
+}
+
+// parseTableElements parses "(column definitions and constraints)".
+func (p *parser) parseTableElements(ct *ast.CreateTable) {
+	p.expectPunct("(")
+	for {
+		if p.isKw("CONSTRAINT") && p.peek(2).Is("EXPECT") {
+			ct.Constraints = append(ct.Constraints, p.parseConstraint())
+		} else if p.isKw("CONSTRAINT") && isName(p.peek(1)) && (p.peek(2).Is("CHECK") || p.peek(2).Is("PRIMARY") || p.peek(2).Is("FOREIGN")) {
+			p.failAt(p.peek(2), strings.ToUpper(p.peek(2).Text)+" constraints are not supported", "use CONSTRAINT name EXPECT (condition)")
+		} else {
+			ct.Columns = append(ct.Columns, p.parseColumnDef())
+		}
+		if !p.acceptPunct(",") {
+			break
+		}
+	}
+	p.expectPunct(")")
+}
+
+func (p *parser) parseColumnDef() *ast.ColumnDef {
+	c := &ast.ColumnDef{Name: p.parseIdent("column name or CONSTRAINT")}
+	c.Type = p.parseType()
+	for {
+		switch {
+		case p.isKw("NOT"):
+			p.next()
+			p.expectKw("NULL")
+			c.NotNull = true
+		case p.isKw("COMMENT"):
+			p.next()
+			c.Comment = p.parseStringLit("comment string")
+		default:
+			return c
+		}
+	}
+}
+
+func (p *parser) parseConstraint() *ast.Constraint {
+	t := p.expectKw("CONSTRAINT")
+	c := &ast.Constraint{Constraint: t.Pos, Name: p.parseIdent("constraint name")}
+	p.expectKw("EXPECT")
+	p.expectPunct("(")
+	c.Expect = p.parseExpr()
+	p.expectPunct(")")
+	if p.acceptKw("ON") {
+		p.expectKw("VIOLATION")
+		switch {
+		case p.isKw("DROP"):
+			p.next()
+			p.expectKw("ROW")
+			c.OnViolation = ast.ViolationDropRow
+		case p.isKw("FAIL"):
+			p.next()
+			p.expectKw("UPDATE")
+			c.OnViolation = ast.ViolationFailUpdate
+		default:
+			p.errExpected("DROP ROW or FAIL UPDATE", "DROP", "FAIL")
+		}
+	}
+	return c
+}
+
+// parseProperties parses "(key = value, ...)" after TBLPROPERTIES.
+func (p *parser) parseProperties() []*ast.Property {
+	p.expectPunct("(")
+	var props []*ast.Property
+	for {
+		t := p.tok()
+		pr := &ast.Property{KeyPos: t.Pos}
+		switch t.Kind {
+		case token.String:
+			p.next()
+			pr.Key = t.Text
+		case token.Word, token.QuotedIdent:
+			parts := []string{p.next().Text}
+			for p.acceptPunct(".") {
+				parts = append(parts, p.parseNamePart("property key").Name)
+			}
+			pr.Key = strings.Join(parts, ".")
+		default:
+			p.errExpected("property key")
+		}
+		p.acceptPunct("=")
+		pr.Value = p.parsePropertyValue()
+		props = append(props, pr)
+		if !p.acceptPunct(",") {
+			break
+		}
+	}
+	p.expectPunct(")")
+	return props
+}
+
+func (p *parser) parsePropertyValue() *ast.Literal {
+	t := p.tok()
+	switch {
+	case t.Kind == token.String:
+		p.next()
+		return &ast.Literal{ValuePos: t.Pos, Kind: ast.LitString, Value: t.Text}
+	case t.Kind == token.Number:
+		return p.parseNumber()
+	case t.IsPunct("-") && p.peek(1).Kind == token.Number:
+		p.next()
+		l := p.parseNumber()
+		l.ValuePos = t.Pos
+		l.Value = "-" + l.Value
+		return l
+	case t.Is("TRUE") || t.Is("FALSE"):
+		p.next()
+		return &ast.Literal{ValuePos: t.Pos, Kind: ast.LitBool, Value: strings.ToUpper(t.Text)}
+	}
+	p.errExpected("a string, number or boolean property value")
+	return nil
+}
+
+func (p *parser) parseCreateFlow(create token.Token) *ast.CreateFlow {
+	f := &ast.CreateFlow{Create: create.Pos, Name: p.parseObjectName("flow name")}
+	if p.acceptKw("COMMENT") {
+		f.Comment = p.parseStringLit("comment string")
+	}
+	p.expectKw("AS")
+	switch {
+	case p.isKw("AUTO"):
+		t := p.next()
+		p.expectKw("CDC")
+		f.Body = p.parseAutoCDC(t)
+	case p.isKw("APPLY"):
+		t := p.next()
+		p.expectKw("CHANGES")
+		f.Body = p.parseAutoCDC(t)
+	case p.isKw("INSERT"):
+		f.Body = p.parseInsertInto()
+	default:
+		p.errExpected("AUTO CDC or INSERT INTO", "AUTO", "INSERT", "APPLY")
+	}
+	return f
+}
+
+var cdcClauseWords = map[string]bool{
+	"KEYS": true, "IGNORE": true, "APPLY": true, "SEQUENCE": true,
+	"COLUMNS": true, "STORED": true, "TRACK": true,
+}
+
+var cdcCandidates = []string{"KEYS", "IGNORE", "APPLY", "SEQUENCE", "COLUMNS", "STORED", "TRACK"}
+
+func (p *parser) parseAutoCDC(start token.Token) *ast.AutoCDC {
+	c := &ast.AutoCDC{Auto: start.Pos, SCDType: 1}
+	p.expectKw("INTO")
+	c.Target = p.parseObjectName("target table name")
+	p.expectKw("FROM")
+	saved := p.noAlias
+	p.noAlias = cdcClauseWords
+	c.Source = p.parseTableFactor(cdcCandidates)
+	p.noAlias = saved
+
+	seen := map[string]bool{}
+	once := func(t token.Token, clause string) {
+		if seen[clause] {
+			p.failAt(t, "duplicate "+clause+" clause", "")
+		}
+		seen[clause] = true
+	}
+	for {
+		t := p.tok()
+		switch {
+		case t.Is("KEYS"):
+			once(t, "KEYS")
+			p.next()
+			c.Keys = p.parseIdentList("key column name")
+		case t.Is("IGNORE"):
+			once(t, "IGNORE NULL UPDATES")
+			p.next()
+			p.expectKw("NULL", "UPDATES")
+			c.IgnoreNullUpdates = true
+		case t.Is("APPLY"):
+			p.next()
+			p.expectKw("AS")
+			switch {
+			case p.isKw("DELETE"):
+				once(t, "APPLY AS DELETE WHEN")
+				p.next()
+				p.expectKw("WHEN")
+				c.DeleteWhen = p.parseExpr()
+			case p.isKw("TRUNCATE"):
+				once(t, "APPLY AS TRUNCATE WHEN")
+				p.next()
+				p.expectKw("WHEN")
+				c.TruncateWhen = p.parseExpr()
+			default:
+				p.errExpected("DELETE or TRUNCATE", "DELETE", "TRUNCATE")
+			}
+		case t.Is("SEQUENCE"):
+			once(t, "SEQUENCE BY")
+			p.next()
+			p.expectKw("BY")
+			c.SequenceBy = p.parseExpr()
+		case t.Is("COLUMNS"):
+			once(t, "COLUMNS")
+			p.next()
+			c.Columns = p.parseColumnSelection()
+			if c.Columns.Star && len(c.Columns.Except) == 0 {
+				c.Columns = nil // COLUMNS * means all columns, the default
+			}
+		case t.Is("STORED"):
+			once(t, "STORED AS")
+			p.next()
+			p.expectKw("AS", "SCD", "TYPE")
+			n := p.tok()
+			if n.Kind != token.Number || (n.Text != "1" && n.Text != "2") {
+				p.errExpected("1 or 2")
+			}
+			p.next()
+			c.SCDType = int(n.Text[0] - '0')
+		case t.Is("TRACK"):
+			once(t, "TRACK HISTORY ON")
+			p.next()
+			p.expectKw("HISTORY", "ON")
+			c.TrackHistory = p.parseColumnSelection()
+		default:
+			if c.Keys == nil {
+				p.errExpected("KEYS", cdcCandidates...)
+			}
+			if c.SequenceBy == nil {
+				p.errExpected("SEQUENCE BY", cdcCandidates...)
+			}
+			if t.Kind != token.EOF && !t.IsPunct(";") {
+				p.errExpected(`";" or end of input`, cdcCandidates...)
+			}
+			if c.TrackHistory != nil && c.SCDType != 2 {
+				p.failPos(c.TrackHistory.SelPos, "TRACK HISTORY ON needs STORED AS SCD TYPE 2", "")
+			}
+			return c
+		}
+	}
+}
+
+// parseColumnSelection parses "(a, b)", "*" or "* EXCEPT (a, b)".
+func (p *parser) parseColumnSelection() *ast.ColumnSelection {
+	t := p.tok()
+	s := &ast.ColumnSelection{SelPos: t.Pos}
+	if p.acceptPunct("*") {
+		s.Star = true
+		if p.acceptKw("EXCEPT") {
+			s.Except = p.parseIdentList("column name")
+		}
+		return s
+	}
+	if !t.IsPunct("(") {
+		p.errExpected(`"(" or "*"`)
+	}
+	s.Columns = p.parseIdentList("column name")
+	return s
+}
+
+func (p *parser) parseInsertInto() *ast.InsertInto {
+	t := p.expectKw("INSERT")
+	p.expectKw("INTO")
+	ins := &ast.InsertInto{Insert: t.Pos}
+	if p.isKw("ONCE") && (isName(p.peek(1))) {
+		p.next()
+		ins.Once = true
+	}
+	ins.Target = p.parseObjectName("target table name")
+	if !p.isKw("BY") {
+		p.failAt(p.tok(), "expected BY NAME, found "+describe(p.tok()),
+			"an append flow matches columns by name: INSERT INTO target BY NAME SELECT ...")
+	}
+	p.next()
+	p.expectKw("NAME")
+	ins.Query = p.parseQuery()
+	return ins
+}
+
+// ---------------------------------------------------------------------------
+// Queries
+
+func (p *parser) parseQuery() *ast.Query {
+	p.enter()
+	defer p.leave()
+	q := &ast.Query{}
+	if p.acceptKw("WITH") {
+		for {
+			cte := &ast.CTE{Name: p.parseIdent("CTE name")}
+			if p.isPunct("(") {
+				cte.Columns = p.parseIdentList("column name")
+			}
+			p.expectKw("AS")
+			p.expectPunct("(")
+			cte.Query = p.parseQuery()
+			p.expectPunct(")")
+			q.With = append(q.With, cte)
+			if !p.acceptPunct(",") {
+				break
+			}
+		}
+	}
+	q.Body = p.parseSetExpr()
+	if p.isKw("ORDER") {
+		t := p.next()
+		p.expectKw("BY")
+		ob := &ast.OrderBy{Order: t.Pos}
+		for {
+			ob.Items = append(ob.Items, p.parseOrderItem())
+			if !p.acceptPunct(",") {
+				break
+			}
+		}
+		q.OrderBy = ob
+	}
+	if p.isKw("LIMIT") {
+		t := p.next()
+		q.Limit = &ast.Limit{Limit: t.Pos, Count: p.parseExpr()}
+	}
+	return q
+}
+
+func (p *parser) parseOrderItem() *ast.OrderItem {
+	it := &ast.OrderItem{Expr: p.parseExpr()}
+	if p.acceptKw("DESC") {
+		it.Desc = true
+	} else {
+		p.acceptKw("ASC")
+	}
+	if p.acceptKw("NULLS") {
+		switch {
+		case p.acceptKw("FIRST"):
+			it.Nulls = ast.NullsFirst
+		case p.acceptKw("LAST"):
+			it.Nulls = ast.NullsLast
+		default:
+			p.errExpected("FIRST or LAST", "FIRST", "LAST")
+		}
+		// An explicit default is stored as the default.
+		if it.Nulls == ast.NullsFirst && !it.Desc || it.Nulls == ast.NullsLast && it.Desc {
+			it.Nulls = ast.NullsDefault
+		}
+	}
+	return it
+}
+
+func (p *parser) parseSetExpr() ast.SetExpr {
+	left := p.parseSetPrimary()
+	for {
+		t := p.tok()
+		switch {
+		case t.Is("UNION"):
+			p.next()
+			op := &ast.SetOp{OpPos: t.Pos, Op: ast.Union, Left: left}
+			if p.acceptKw("ALL") {
+				op.All = true
+			} else {
+				p.acceptKw("DISTINCT")
+			}
+			op.Right = p.parseSetPrimary()
+			left = op
+		case t.Is("INTERSECT") || t.Is("EXCEPT") || t.Is("MINUS"):
+			p.failAt(t, strings.ToUpper(t.Text)+" is not supported", "UNION ALL is the supported set operation")
+		default:
+			return left
+		}
+	}
+}
+
+func (p *parser) parseSetPrimary() ast.SetExpr {
+	t := p.tok()
+	switch {
+	case t.Is("SELECT"):
+		return p.parseSelect()
+	case t.IsPunct("("):
+		p.next()
+		q := p.parseQuery()
+		p.expectPunct(")")
+		if len(q.With) == 0 && q.OrderBy == nil && q.Limit == nil {
+			return q.Body
+		}
+		return q
+	case t.Is("VALUES"):
+		p.failAt(t, "VALUES is not supported", "")
+	}
+	p.errExpected("SELECT", "SELECT", "WITH")
+	return nil
+}
+
+var selectListEnd = []string{"FROM", "WHERE", "GROUP", "HAVING", "ORDER", "LIMIT", "UNION"}
+
+var afterTableWords = []string{
+	"WHERE", "GROUP", "HAVING", "ORDER", "LIMIT", "UNION", "JOIN", "INNER",
+	"LEFT", "RIGHT", "FULL", "CROSS", "ON", "USING",
+}
+
+func (p *parser) parseSelect() *ast.Select {
+	t := p.expectKw("SELECT")
+	s := &ast.Select{Select: t.Pos}
+	if p.acceptKw("DISTINCT") {
+		s.Distinct = true
+	} else {
+		p.acceptKw("ALL")
+	}
+	for {
+		s.Items = append(s.Items, p.parseSelectItem())
+		if !p.acceptPunct(",") {
+			break
+		}
+	}
+	if p.acceptKw("FROM") {
+		s.From = p.parseFrom()
+	}
+	if p.acceptKw("WHERE") {
+		s.Where = p.parseExpr()
+	}
+	if p.acceptKw("GROUP") {
+		p.expectKw("BY")
+		if p.isKw("ALL") {
+			p.next()
+			s.GroupByAll = true
+		} else {
+			for {
+				s.GroupBy = append(s.GroupBy, p.parseExpr())
+				if !p.acceptPunct(",") {
+					break
+				}
+			}
+		}
+	}
+	if p.acceptKw("HAVING") {
+		s.Having = p.parseExpr()
+	}
+	for _, kw := range []string{"WINDOW", "QUALIFY", "LATERAL"} {
+		if p.isKw(kw) {
+			p.failAt(p.tok(), kw+" is not supported", "")
+		}
+	}
+	return s
+}
+
+func (p *parser) parseSelectItem() *ast.SelectItem {
+	t := p.tok()
+	if t.IsPunct("*") {
+		p.next()
+		return &ast.SelectItem{Expr: p.parseStarRest(t.Pos, nil)}
+	}
+	// A qualified star: name(.name)*.*
+	if isName(t) {
+		n := 1
+		for p.peek(n).IsPunct(".") && (p.peek(n+1).Kind == token.Word || p.peek(n+1).Kind == token.QuotedIdent) {
+			n += 2
+		}
+		if p.peek(n).IsPunct(".") && p.peek(n+1).IsPunct("*") {
+			qual := []*ast.Ident{p.parseIdent("table name")}
+			for len(qual) < (n+1)/2 {
+				p.expectPunct(".")
+				qual = append(qual, p.parseNamePart("table name"))
+			}
+			p.expectPunct(".")
+			p.expectPunct("*")
+			return &ast.SelectItem{Expr: p.parseStarRest(t.Pos, qual)}
+		}
+	}
+	it := &ast.SelectItem{Expr: p.parseExpr()}
+	it.Alias = p.parseAlias(selectListEnd)
+	return it
+}
+
+// parseStarRest parses the optional EXCEPT list after * or t.*.
+func (p *parser) parseStarRest(pos token.Pos, qual []*ast.Ident) *ast.Star {
+	st := &ast.Star{StarPos: pos, Qualifier: qual}
+	if p.acceptKw("EXCEPT") {
+		p.expectPunct("(")
+		for {
+			cr := &ast.ColumnRef{Parts: []*ast.Ident{p.parseIdent("column name")}}
+			for p.acceptPunct(".") {
+				cr.Parts = append(cr.Parts, p.parseNamePart("column name"))
+			}
+			st.Except = append(st.Except, cr)
+			if !p.acceptPunct(",") {
+				break
+			}
+		}
+		p.expectPunct(")")
+	}
+	if p.isKw("AS") {
+		p.failAt(p.tok(), "* cannot have an alias", "")
+	}
+	return st
+}
+
+// parseFrom parses a FROM list: join chains separated by commas, which are
+// cross joins.
+func (p *parser) parseFrom() ast.TableRef {
+	left := p.parseJoinChain()
+	for p.acceptPunct(",") {
+		right := p.parseJoinChain()
+		left = &ast.Join{Type: ast.CrossJoin, Left: left, Right: right}
+	}
+	return left
+}
+
+func (p *parser) parseJoinChain() ast.TableRef {
+	left := p.parseTableFactor(afterTableWords)
+	for {
+		jt, ok := p.parseJoinType()
+		if !ok {
+			return left
+		}
+		j := &ast.Join{Type: jt, Left: left, Right: p.parseTableFactor(afterTableWords)}
+		switch {
+		case jt == ast.CrossJoin:
+			if p.isKw("ON") || p.isKw("USING") {
+				p.failAt(p.tok(), "CROSS JOIN cannot have "+strings.ToUpper(p.tok().Text), "use INNER JOIN ... ON")
+			}
+		case p.acceptKw("ON"):
+			j.On = p.parseExpr()
+		case p.acceptKw("USING"):
+			j.Using = p.parseIdentList("column name")
+		default:
+			p.errExpected("ON or USING", "ON", "USING")
+		}
+		left = j
+	}
+}
+
+// parseJoinType consumes a join operator, if there is one.
+func (p *parser) parseJoinType() (ast.JoinType, bool) {
+	t := p.tok()
+	switch {
+	case t.Is("JOIN"):
+		p.next()
+		return ast.InnerJoin, true
+	case t.Is("INNER"):
+		p.next()
+		p.expectKw("JOIN")
+		return ast.InnerJoin, true
+	case t.Is("CROSS"):
+		p.next()
+		p.expectKw("JOIN")
+		return ast.CrossJoin, true
+	case t.Is("LEFT"):
+		p.next()
+		jt := ast.LeftJoin
+		switch {
+		case p.acceptKw("SEMI"):
+			jt = ast.LeftSemiJoin
+		case p.acceptKw("ANTI"):
+			jt = ast.LeftAntiJoin
+		default:
+			p.acceptKw("OUTER")
+		}
+		p.expectKw("JOIN")
+		return jt, true
+	case t.Is("SEMI") && p.peek(1).Is("JOIN"):
+		p.next()
+		p.next()
+		return ast.LeftSemiJoin, true
+	case t.Is("ANTI") && p.peek(1).Is("JOIN"):
+		p.next()
+		p.next()
+		return ast.LeftAntiJoin, true
+	case t.Is("RIGHT"):
+		p.next()
+		p.acceptKw("OUTER")
+		p.expectKw("JOIN")
+		return ast.RightJoin, true
+	case t.Is("FULL"):
+		p.next()
+		p.acceptKw("OUTER")
+		p.expectKw("JOIN")
+		return ast.FullJoin, true
+	case t.Is("NATURAL"):
+		p.failAt(t, "NATURAL JOIN is not supported", "name the join columns with JOIN ... USING (columns) or ON")
+	}
+	return 0, false
+}
+
+// parseTableFactor parses one FROM item without joins. candidates are the
+// keywords that may follow it, used to spot a misspelled keyword where an
+// alias would go.
+func (p *parser) parseTableFactor(candidates []string) ast.TableRef {
+	p.enter()
+	defer p.leave()
+	t := p.tok()
+	if t.Is("STREAM") && (p.peek(1).IsPunct("(") || isName(p.peek(1)) && !p.noAlias[strings.ToUpper(p.peek(1).Text)]) {
+		p.next()
+		var inner ast.TableRef
+		if p.acceptPunct("(") {
+			inner = p.parseTableNameOrFunc()
+			p.expectPunct(")")
+		} else {
+			inner = p.parseTableNameOrFunc()
+		}
+		switch in := inner.(type) {
+		case *ast.TableName:
+			in.Stream, in.StartPos = true, t.Pos
+			in.Alias = p.parseAlias(candidates)
+		case *ast.TableFunc:
+			in.Stream, in.StartPos = true, t.Pos
+			in.Alias = p.parseAlias(candidates)
+		}
+		return inner
+	}
+	if t.IsPunct("(") {
+		if p.startsSubquery() {
+			p.next()
+			sq := &ast.Subquery{Lparen: t.Pos, Query: p.parseQuery()}
+			p.expectPunct(")")
+			sq.Alias = p.parseAlias(candidates)
+			return sq
+		}
+		p.next()
+		inner := p.parseFrom()
+		p.expectPunct(")")
+		return inner
+	}
+	ref := p.parseTableNameOrFunc()
+	switch r := ref.(type) {
+	case *ast.TableName:
+		r.Alias = p.parseAlias(candidates)
+	case *ast.TableFunc:
+		r.Alias = p.parseAlias(candidates)
+	}
+	return ref
+}
+
+// startsSubquery reports whether the "(" at the current token opens a query
+// rather than a parenthesized join.
+func (p *parser) startsSubquery() bool {
+	n := 0
+	for p.peek(n).IsPunct("(") {
+		n++
+	}
+	t := p.peek(n)
+	return t.Is("SELECT") || t.Is("WITH")
+}
+
+func (p *parser) parseTableNameOrFunc() ast.TableRef {
+	t := p.tok()
+	name := p.parseObjectName("table name")
+	if p.isPunct("(") {
+		if len(name) > 1 {
+			p.failAt(t, "a table function name cannot be qualified", "")
+		}
+		args := p.parseCallArgs()
+		return &ast.TableFunc{StartPos: t.Pos, Name: strings.ToLower(name[0].Name), Args: args}
+	}
+	return &ast.TableName{StartPos: t.Pos, Name: name}
+}
+
+// parseCallArgs parses "(arg, name => arg, ...)" for a table function.
+func (p *parser) parseCallArgs() []ast.Expr {
+	p.expectPunct("(")
+	var args []ast.Expr
+	if p.acceptPunct(")") {
+		return args
+	}
+	for {
+		args = append(args, p.parseArg())
+		if !p.acceptPunct(",") {
+			break
+		}
+	}
+	if !p.isPunct(")") {
+		p.errExpected(`"," or ")"`)
+	}
+	p.next()
+	return args
+}
+
+// parseArg parses one function argument, which may be named: name => value.
+func (p *parser) parseArg() ast.Expr {
+	t := p.tok()
+	if (t.Kind == token.Word || t.Kind == token.QuotedIdent) && p.peek(1).IsPunct("=>") {
+		p.next()
+		p.next()
+		return &ast.NamedArg{Name: &ast.Ident{NamePos: t.Pos, Name: t.Text}, Value: p.parseExpr()}
+	}
+	return p.parseExpr()
+}

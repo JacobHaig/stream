@@ -1,0 +1,5 @@
+server:
+  - address
+history: 5
+pipelines: { name: x }
+name: [a]

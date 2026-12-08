@@ -1,0 +1,356 @@
+package bind
+
+import (
+	"errors"
+
+	"github.com/uhstray-io/stream/plan"
+	"github.com/uhstray-io/stream/sql/ast"
+)
+
+// def is one table being assembled from a CREATE and the flows into it.
+type def struct {
+	file   *ast.File
+	create *ast.CreateTable
+	table  *plan.Table
+	cdc    *ast.CreateFlow // the AUTO CDC flow, if any
+	cdcIn  *ast.File       // its file
+	flows  []plan.Node     // INSERT INTO flows, in order
+	fnames []string        // the flow names, for errors
+	first  ast.Pos         // position of the definition, for duplicate errors
+}
+
+// Files binds the statements of a pipeline's files into table definitions,
+// in the order the tables are created. Tables may read each other across
+// files by name, in any order. All errors are reported together.
+func Files(cfg *Config, files ...*ast.File) ([]*plan.Table, error) {
+	if cfg == nil {
+		cfg = &Config{}
+	}
+	c := *cfg
+	c.CheckTables = true
+	known := append([]string{}, cfg.Tables...)
+	for _, f := range files {
+		for _, st := range f.Statements {
+			if ct, ok := st.(*ast.CreateTable); ok && len(ct.Name) > 0 {
+				known = append(known, ct.Name.Last())
+			}
+		}
+	}
+	c.Tables = known
+
+	var errs []error
+	defs := map[string]*def{}
+	var order []*def
+	type flow struct {
+		file *ast.File
+		st   *ast.CreateFlow
+	}
+	var flows []flow
+	for _, f := range files {
+		b := newBinder(&c, f)
+		for _, st := range f.Statements {
+			switch st := st.(type) {
+			case *ast.CreateTable:
+				name := st.Name.Last()
+				if len(st.Name) != 1 {
+					b.fail(st.Name.Pos(), "qualified table names such as "+st.Name.String()+" are not supported", "use the table name")
+					continue
+				}
+				if d, dup := defs[name]; dup {
+					b.fail(st.Name.Pos(), "table "+name+" is defined twice", "the first definition is at "+where(d.file, d.first))
+					continue
+				}
+				d := &def{file: f, create: st, first: st.Name.Pos(), table: b.createTable(st)}
+				if cfg.Defined != nil {
+					cfg.Defined(name, where(f, st.Pos()))
+				}
+				defs[name] = d
+				order = append(order, d)
+			case *ast.CreateFlow:
+				flows = append(flows, flow{f, st})
+			default:
+				b.fail(st.Pos(), "unsupported statement", "")
+			}
+		}
+		if err := b.err(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	for _, fl := range flows {
+		b := newBinder(&c, fl.file)
+		b.flow(fl.st, defs)
+		if err := b.err(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	var out []*plan.Table
+	for _, d := range order {
+		b := newBinder(&c, d.file)
+		if t := b.finish(d); t != nil {
+			out = append(out, t)
+		}
+		if err := b.err(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	return out, nil
+}
+
+func where(f *ast.File, pos ast.Pos) string {
+	if f.Name == "" {
+		return pos.String()
+	}
+	return f.Name + ":" + pos.String()
+}
+
+// createTable binds CREATE STREAMING TABLE / MATERIALIZED VIEW.
+func (b *binder) createTable(st *ast.CreateTable) *plan.Table {
+	t := &plan.Table{Name: st.Name.Last(), Kind: plan.StreamingTable}
+	if st.Kind == ast.MaterializedView {
+		t.Kind = plan.MaterializedView
+		if st.Query == nil {
+			b.fail(st.Pos(), "materialized view "+t.Name+" needs AS query", "")
+		}
+	}
+	if st.Comment != nil {
+		t.Comment = st.Comment.Value
+	}
+	for _, p := range st.Properties {
+		if t.Properties == nil {
+			t.Properties = map[string]string{}
+		}
+		t.Properties[p.Key] = p.Value.Value
+	}
+	c := &exprCtx{b: b, clause: "an expectation"}
+	for _, con := range st.Constraints {
+		t.Expectations = append(t.Expectations, plan.Expectation{
+			Name: con.Name.Name, Cond: c.expr(con.Expect), Policy: policy(con.OnViolation),
+		})
+	}
+	if st.Query != nil {
+		b.srcCtx = t.Name
+		t.Query = b.query(st.Query, nil)
+	}
+	return t
+}
+
+func policy(v ast.Violation) plan.Policy {
+	switch v {
+	case ast.ViolationDropRow:
+		return plan.Drop
+	case ast.ViolationFailUpdate:
+		return plan.Fail
+	}
+	return plan.Warn
+}
+
+// castColumns applies a declared schema: the output is the declared
+// columns, each cast to its declared type.
+func (b *binder) castColumns(n plan.Node, cols []*ast.ColumnDef) plan.Node {
+	p := plan.Project{Input: n}
+	for _, c := range cols {
+		k, ok := b.kind(c.Type)
+		if !ok {
+			continue
+		}
+		p.Items = append(p.Items, plan.Item{Expr: plan.Cast{X: plan.Col{Name: c.Name.Name}, To: k}, Name: c.Name.Name})
+	}
+	return p
+}
+
+// flow binds CREATE FLOW into its target.
+func (b *binder) flow(st *ast.CreateFlow, defs map[string]*def) {
+	b.srcCtx = st.Name.Last()
+	switch body := st.Body.(type) {
+	case *ast.AutoCDC:
+		d := b.target(body.Target, defs)
+		if d == nil {
+			return
+		}
+		if d.create.Query != nil || len(d.flows) > 0 {
+			b.fail(body.Target.Pos(), "the target of AUTO CDC must be a streaming table with no query and no other flows", "declare it as: CREATE OR REFRESH STREAMING TABLE "+d.table.Name+";")
+			return
+		}
+		if d.cdc != nil {
+			b.fail(body.Target.Pos(), "table "+d.table.Name+" already has an AUTO CDC flow ("+d.cdc.Name.String()+")", "")
+			return
+		}
+		d.cdc, d.cdcIn = st, b.file
+		b.autoCDC(body, d.table)
+	case *ast.InsertInto:
+		d := b.target(body.Target, defs)
+		if d == nil {
+			return
+		}
+		if body.Once {
+			b.fail(body.Pos(), "INSERT INTO ONCE is not supported", "")
+			return
+		}
+		if d.cdc != nil {
+			b.fail(body.Target.Pos(), "table "+d.table.Name+" has an AUTO CDC flow; it cannot also have append flows", "")
+			return
+		}
+		d.flows = append(d.flows, b.query(body.Query, nil))
+		d.fnames = append(d.fnames, "flow "+st.Name.String())
+	default:
+		b.fail(st.Pos(), "unsupported flow", "")
+	}
+}
+
+func (b *binder) target(name ast.ObjectName, defs map[string]*def) *def {
+	d, ok := defs[name.Last()]
+	if !ok || len(name) != 1 {
+		b.fail(name.Pos(), "unknown target table "+name.String(), DidYouMean(name.Last(), sortedKeys(defs)))
+		return nil
+	}
+	if d.table.Kind != plan.StreamingTable {
+		b.fail(name.Pos(), "a flow can write only into a streaming table; "+d.table.Name+" is a materialized view", "")
+		return nil
+	}
+	return d
+}
+
+// autoCDC fills t from an AUTO CDC flow.
+func (b *binder) autoCDC(a *ast.AutoCDC, t *plan.Table) {
+	if a.TruncateWhen != nil {
+		b.fail(a.TruncateWhen.Pos(), "APPLY AS TRUNCATE WHEN is not supported", "")
+	}
+	if a.IgnoreNullUpdates {
+		b.fail(a.Pos(), "IGNORE NULL UPDATES is not supported", "")
+	}
+	if a.TrackHistory != nil {
+		b.fail(a.TrackHistory.Pos(), "TRACK HISTORY ON is not supported; SCD type 2 tracks every column", "")
+	}
+	t.Query = b.from(a.Source, nil)
+	c := &exprCtx{b: b, clause: "AUTO CDC"}
+	cdc := &plan.CDC{Sequence: c.expr(a.SequenceBy)}
+	for _, k := range a.Keys {
+		cdc.Keys = append(cdc.Keys, k.Name)
+	}
+	if a.DeleteWhen != nil {
+		cdc.DeleteWhen = c.expr(a.DeleteWhen)
+	}
+	if s := a.Columns; s != nil {
+		if s.Star {
+			for _, e := range s.Except {
+				cdc.Except = append(cdc.Except, e.Name)
+			}
+		} else {
+			for _, e := range s.Columns {
+				cdc.Columns = append(cdc.Columns, e.Name)
+			}
+		}
+	}
+	t.CDC = cdc
+	t.Kind = plan.AutoCDC
+	if a.SCDType == 2 {
+		t.Kind = plan.AutoCDCHistory
+	}
+}
+
+// finish completes a table once all flows are known.
+func (b *binder) finish(d *def) *plan.Table {
+	t := d.table
+	if d.cdc != nil {
+		if len(d.create.Columns) > 0 {
+			b.fail(d.create.Columns[0].Pos(), "column definitions on an AUTO CDC target are not supported", "select the columns in the flow with COLUMNS (...)")
+		}
+		return t
+	}
+	inputs := d.flows
+	if t.Query != nil {
+		inputs = append([]plan.Node{t.Query}, inputs...)
+	}
+	if len(inputs) == 0 {
+		b.fail(d.create.Pos(), "streaming table "+t.Name+" has no query and no flow writes to it", "add AS SELECT ..., or a CREATE FLOW ... INTO "+t.Name)
+		return nil
+	}
+	cols := d.create.Columns
+	if len(d.flows) == 0 {
+		t.Query = inputs[0]
+	} else {
+		// INSERT INTO ... BY NAME: flows match the table's columns by name.
+		u := plan.Union{Inputs: inputs, ByName: true}
+		for _, c := range cols {
+			u.Columns = append(u.Columns, c.Name.Name)
+		}
+		t.Query = u
+		if b.cfg.Inputs != nil {
+			var names []string
+			if len(inputs) > len(d.flows) {
+				names = append(names, "the table's query")
+			}
+			b.cfg.Inputs(t.Name, append(names, d.fnames...))
+		}
+	}
+	if len(cols) > 0 {
+		t.Query = b.castColumns(t.Query, cols)
+	}
+	return t
+}
+
+// Query binds one query, as for p.SQL in the Go API. name is used in error
+// messages and to name read_files sources (<name>_files).
+func Query(cfg *Config, name string, src string) (plan.Node, error) {
+	q, err := parseQuery(name, src)
+	if err != nil {
+		return nil, err
+	}
+	b := newBinder(cfg, fragment(name, src))
+	b.srcCtx = name
+	n := b.query(q, nil)
+	return n, b.err()
+}
+
+// Expr binds one expression given as SQL text, such as "user_id IS NOT
+// NULL". name is used in error messages. Aggregates are not allowed.
+func Expr(cfg *Config, name, src string) (plan.Expr, error) {
+	e, err := parseExpr(name, src)
+	if err != nil {
+		return nil, err
+	}
+	b := newBinder(cfg, fragment(name, src))
+	c := &exprCtx{b: b, clause: name}
+	out := c.expr(e)
+	return out, b.err()
+}
+
+// SelectList binds select items given as SQL text, such as "lower(page) AS
+// page" or "count(*) AS n", over the input n. Items with aggregates make a
+// global aggregate (no GROUP BY).
+func SelectList(cfg *Config, name string, n plan.Node, srcs []string) (plan.Node, error) {
+	var items []*ast.SelectItem
+	var errs []error
+	var text []string
+	for _, s := range srcs {
+		it, err := parseSelectItem(name, s)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		items = append(items, it)
+		text = append(text, s)
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	b := newBinder(cfg, fragment(name, text[0]))
+	for _, t := range text {
+		b.itemFiles = append(b.itemFiles, fragment(name, t))
+	}
+	sel := &ast.Select{Items: items}
+	var out plan.Node
+	agg := false
+	for _, it := range items {
+		agg = agg || containsAgg(it.Expr)
+	}
+	if agg {
+		out = b.aggregate(sel, n)
+	} else {
+		out = b.project(n, items, name)
+	}
+	return out, b.err()
+}

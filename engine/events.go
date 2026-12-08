@@ -1,0 +1,370 @@
+package engine
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/storage"
+)
+
+// EventType names an event in the event log.
+type EventType string
+
+// The event types.
+const (
+	// EventRunStarted: the pipeline started (after waiting for upstreams).
+	EventRunStarted EventType = "run_started"
+	// EventFullRefresh: extra sinks were reset, tables dropped and
+	// checkpoints deleted. Cause says why.
+	EventFullRefresh EventType = "full_refresh"
+	// EventRecovered: the pipeline loaded its last committed epoch.
+	// Message says whether an unfinished epoch will be replayed.
+	EventRecovered EventType = "recovered"
+	// EventEpochPlanned: the offset log entry of an epoch was written.
+	EventEpochPlanned EventType = "epoch_planned"
+	// EventEpochStarted: an attempt to execute an epoch started.
+	EventEpochStarted EventType = "epoch_started"
+	// EventEpochCommitted: the epoch is done (its commit record exists).
+	EventEpochCommitted EventType = "epoch_committed"
+	// EventEpochRetry: an attempt failed with a retryable error; the epoch
+	// will be tried again after a backoff.
+	EventEpochRetry EventType = "epoch_retry"
+	// EventEpochFailed: the epoch failed for good; the pipeline fails.
+	EventEpochFailed EventType = "epoch_failed"
+	// EventEpochSkipped: no source had new data.
+	EventEpochSkipped EventType = "epoch_skipped"
+	// EventRunCompleted: a Triggered run processed all available data.
+	EventRunCompleted EventType = "run_completed"
+	// EventRunStopped: the run stopped because its context was canceled.
+	EventRunStopped EventType = "run_stopped"
+	// EventRunFailed: the run failed.
+	EventRunFailed EventType = "run_failed"
+	// EventTableDecision: when a dynamic pipeline starts, what the engine
+	// does with each table after comparing its definition and schema with
+	// the stored ones (Decision, with the reason in Message).
+	EventTableDecision EventType = "table_decision"
+	// EventSchemaChanged: the schema of a source (Source) or a table
+	// (Table) changed in an epoch. The first epoch reports the initial
+	// schema (Message "initial schema"); later ones list Changes.
+	EventSchemaChanged EventType = "schema_changed"
+	// EventWaiting: a dynamic pipeline cannot compile yet because its input
+	// has no data or lacks a column (Message has the reason, with a
+	// suggestion for a column name that looks mistyped), or it compiled
+	// after waiting ("input is ready").
+	EventWaiting EventType = "waiting"
+)
+
+// CauseRecompute is the Cause of the events of a recompute by difference.
+const CauseRecompute = "recompute"
+
+// Event is one entry of a pipeline's event log. Fields that do not apply to
+// an event type are empty.
+type Event struct {
+	Time     time.Time `json:"time"`
+	Pipeline string    `json:"pipeline"`
+	Type     EventType `json:"type"`
+	// Epoch is the epoch the event is about.
+	Epoch uint64 `json:"epoch,omitempty"`
+	// Attempt counts attempts of the epoch, from 1.
+	Attempt int `json:"attempt,omitempty"`
+	// DurationMS is how long the epoch (or run) took, in milliseconds.
+	DurationMS int64 `json:"duration_ms,omitempty"`
+	// Sources lists the planned offset range of each source.
+	Sources []SourceEvent `json:"sources,omitempty"`
+	// Nodes lists what each node did in the epoch.
+	Nodes []NodeEvent `json:"nodes,omitempty"`
+	// Stages lists how long each step of a committed epoch took, in
+	// order: plan, read, compute, write, checkpoint (see StageEvent).
+	Stages []StageEvent `json:"stages,omitempty"`
+	// Tables lists what each table committed, with expectation counts.
+	Tables []TableEvent `json:"tables,omitempty"`
+	// Cause says why a full refresh happened: "requested" (FullRefresh)
+	// or "upstream <pipeline>" (the cascade from a refreshed upstream). On
+	// epoch events it is "recompute" for a recompute by difference.
+	Cause string `json:"cause,omitempty"`
+	// Table and Source name what a table_decision or schema_changed event
+	// is about.
+	Table  string `json:"table,omitempty"`
+	Source string `json:"source,omitempty"`
+	// Decision is the decision of a table_decision event.
+	Decision Decision `json:"decision,omitempty"`
+	// Schema is the schema after a schema_changed event, as text.
+	Schema string `json:"schema,omitempty"`
+	// Changes lists the schema changes of a schema_changed event.
+	Changes []string `json:"changes,omitempty"`
+	Message string   `json:"message,omitempty"`
+	Error   string   `json:"error,omitempty"`
+}
+
+// SourceEvent is the planned range (From, To] of one source.
+type SourceEvent struct {
+	Name string `json:"name"`
+	From []byte `json:"from"`
+	To   []byte `json:"to"`
+}
+
+// NodeEvent is what one node did in one epoch.
+type NodeEvent struct {
+	ID    int    `json:"id"`
+	Label string `json:"label"`
+	// Rows is the number of changes in the node's output, and RowsIn the
+	// number in its inputs (for a source: what it read).
+	Rows   int `json:"rows"`
+	RowsIn int `json:"rows_in"`
+	// DurationMS, DurationUS and DurationNS are the time the node spent in
+	// the epoch, in milliseconds, microseconds and nanoseconds (most nodes
+	// take less than a millisecond; a node with no input, less than a
+	// microsecond).
+	DurationMS int64 `json:"duration_ms"`
+	DurationUS int64 `json:"duration_us"`
+	DurationNS int64 `json:"duration_ns"`
+	// StateBytes is the size of a stateful node's saved state after the
+	// epoch: its full snapshot plus the deltas written since. 0 for a
+	// stateless node.
+	StateBytes int64 `json:"state_bytes,omitempty"`
+	// Origin says where the node's output came from, when the node did
+	// not compute it: in a recompute by difference, the nodes of the
+	// tables that are kept are not run from the beginning (see
+	// NodeOrigin). Empty for a node that ran.
+	Origin NodeOrigin `json:"origin,omitempty"`
+}
+
+// NodeOrigin says where a node's output came from in an epoch in which the
+// node did not run.
+type NodeOrigin string
+
+const (
+	// NodeStoredRows: the node is a kept table read by a recomputed one;
+	// its output is the table's stored rows (Rows counts them), read from
+	// the table, not from its sources.
+	NodeStoredRows NodeOrigin = "stored_table_rows"
+	// NodeSkipped: the node belongs to a kept table and did not run at
+	// all in the epoch (no source had new data for the kept tables). A
+	// kept table's node that ran over the epoch's new data, even with no
+	// rows, reports that run with an empty Origin.
+	NodeSkipped NodeOrigin = "skipped"
+)
+
+// StageEvent is the time one step of an epoch took. The steps are:
+//
+//   - plan: find the new data of each source and write the offset log.
+//   - read: read the sources' new data.
+//   - compute: run the graph.
+//   - write: commit the tables and their extra sinks.
+//   - checkpoint: save the operator state and write the commit record.
+//
+// For a retried epoch they are the times of the attempt that committed
+// (plan is the time of the planning, done once).
+type StageEvent struct {
+	Name       string `json:"name"`
+	DurationMS int64  `json:"duration_ms"`
+	DurationUS int64  `json:"duration_us"`
+}
+
+// TableEvent is what one table committed in one epoch.
+type TableEvent struct {
+	Name string `json:"name"`
+	// Rows is the number of changes in the table's delta.
+	Rows int `json:"rows"`
+	// Added and Removed sum the positive and the negative weights of the
+	// delta (Removed is positive): an update counts once in each.
+	Added   int64 `json:"added"`
+	Removed int64 `json:"removed"`
+	// Version is the table version written, when Committed.
+	Version int64 `json:"version,omitempty"`
+	// Committed is false when the delta was empty or when the table already
+	// had this epoch (a replay).
+	Committed    bool               `json:"committed"`
+	Expectations []ExpectationEvent `json:"expectations,omitempty"`
+	// Recomputed is set for a table that a recompute by difference
+	// recomputed: RowsComputed is the size of the table's recomputed
+	// contents, and Rows the size of the difference written. The other
+	// tables of a recompute epoch (unchanged, new_data_only) leave it
+	// false.
+	Recomputed   bool `json:"recomputed,omitempty"`
+	RowsComputed int  `json:"rows_computed,omitempty"`
+	// DurationMS is how long the table's commit took (the table and its
+	// extra sinks). BytesWritten is what the commit wrote to the table's
+	// location: data files and log. It is 0 when nothing was committed.
+	DurationMS   int64 `json:"duration_ms"`
+	BytesWritten int64 `json:"bytes_written"`
+
+	schema *row.Schema // a dynamic table's schema after the epoch
+}
+
+// ExpectationEvent counts the rows that passed and failed one expectation in
+// one epoch.
+type ExpectationEvent struct {
+	Name   string `json:"name"`
+	Policy string `json:"policy"`
+	Passed int64  `json:"passed"`
+	Failed int64  `json:"failed"`
+}
+
+// eventLog sends events to slog and buffers them for the JSON Lines files
+// under <checkpoints>/<pipeline>/events/. Each flush writes one new file
+// (object stores cannot append), named <run>-<seq>.jsonl.
+type eventLog struct {
+	pipeline string
+	log      *slog.Logger
+	run      string // run id: start time of Engine.Run
+	on       func(Event)
+
+	mu     sync.Mutex
+	bucket storage.Bucket // the pipeline's checkpoint directory
+	seq    int
+	buf    []Event
+}
+
+// emit records an event.
+func (l *eventLog) emit(ev Event) {
+	ev.Pipeline = l.pipeline
+	if ev.Time.IsZero() {
+		ev.Time = time.Now().UTC()
+	}
+	l.slog(ev)
+	if l.on != nil {
+		l.on(ev)
+	}
+	l.mu.Lock()
+	l.buf = append(l.buf, ev)
+	l.mu.Unlock()
+}
+
+// slog writes one event to the logger.
+func (l *eventLog) slog(ev Event) {
+	level := slog.LevelInfo
+	switch ev.Type {
+	case EventEpochFailed, EventRunFailed:
+		level = slog.LevelError
+	case EventEpochRetry:
+		level = slog.LevelWarn
+	case EventEpochSkipped, EventEpochStarted, EventEpochPlanned:
+		level = slog.LevelDebug
+	}
+	ctx := context.Background()
+	if !l.log.Enabled(ctx, level) {
+		return
+	}
+	attrs := []slog.Attr{slog.String("pipeline", ev.Pipeline)}
+	if ev.Epoch != 0 {
+		attrs = append(attrs, slog.Uint64("epoch", ev.Epoch))
+	}
+	if ev.Attempt != 0 {
+		attrs = append(attrs, slog.Int("attempt", ev.Attempt))
+	}
+	if ev.DurationMS != 0 {
+		attrs = append(attrs, slog.Int64("duration_ms", ev.DurationMS))
+	}
+	for _, t := range ev.Tables {
+		ta := []any{slog.Int("rows", t.Rows), slog.Bool("committed", t.Committed)}
+		for _, x := range t.Expectations {
+			ta = append(ta, slog.Group("expect_"+x.Name, "passed", x.Passed, "failed", x.Failed))
+		}
+		attrs = append(attrs, slog.Group("table_"+t.Name, ta...))
+	}
+	if len(ev.Nodes) > 0 && l.log.Enabled(ctx, slog.LevelDebug) {
+		na := make([]any, 0, len(ev.Nodes))
+		for _, n := range ev.Nodes {
+			na = append(na, slog.Int(fmt.Sprintf("%d %s", n.ID, n.Label), n.Rows))
+		}
+		attrs = append(attrs, slog.Group("nodes", na...))
+	}
+	if ev.Table != "" {
+		attrs = append(attrs, slog.String("table", ev.Table))
+	}
+	if ev.Source != "" {
+		attrs = append(attrs, slog.String("source", ev.Source))
+	}
+	if ev.Decision != "" {
+		attrs = append(attrs, slog.String("decision", string(ev.Decision)))
+	}
+	if len(ev.Changes) > 0 {
+		attrs = append(attrs, slog.Any("changes", ev.Changes))
+	}
+	if ev.Cause != "" {
+		attrs = append(attrs, slog.String("cause", ev.Cause))
+	}
+	if ev.Message != "" {
+		attrs = append(attrs, slog.String("message", ev.Message))
+	}
+	if ev.Error != "" {
+		attrs = append(attrs, slog.String("error", ev.Error))
+	}
+	l.log.LogAttrs(ctx, level, "engine: "+string(ev.Type), attrs...)
+}
+
+// flush writes the buffered events to a new file. A write error is logged
+// and the events are dropped: the event log must never stop a pipeline.
+func (l *eventLog) flush(ctx context.Context) {
+	l.mu.Lock()
+	b, evs := l.bucket, l.buf
+	if b == nil || len(evs) == 0 {
+		l.mu.Unlock()
+		return
+	}
+	l.buf = nil
+	l.seq++
+	key := fmt.Sprintf("%s%s-%08d.jsonl", eventsDir, l.run, l.seq)
+	l.mu.Unlock()
+
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	for _, ev := range evs {
+		if err := enc.Encode(ev); err != nil {
+			l.log.Warn("engine: encode event", "pipeline", l.pipeline, "error", err)
+			return
+		}
+	}
+	if err := b.Put(ctx, key, &buf); err != nil {
+		l.log.Warn("engine: write event log", "pipeline", l.pipeline, "key", key, "error", err)
+	}
+}
+
+// ReadEvents reads the event log of a pipeline from the checkpoint location
+// given to Checkpoints, oldest first. It opens the location with the opener
+// of ctx: for an engine with WithOpener, pass storage.WithOpener(ctx, o).
+func ReadEvents(ctx context.Context, checkpointsURL, pipeline string) ([]Event, error) {
+	root, err := storage.Open(ctx, checkpointsURL)
+	if err != nil {
+		return nil, fmt.Errorf("engine: %w", err)
+	}
+	b, err := storage.Sub(root, pipeline)
+	if err != nil {
+		return nil, fmt.Errorf("engine: %w", err)
+	}
+	var keys []string
+	for info, err := range b.List(ctx, eventsDir) {
+		if err != nil {
+			return nil, fmt.Errorf("engine: list events: %w", err)
+		}
+		keys = append(keys, info.Key)
+	}
+	var evs []Event
+	for _, k := range keys {
+		data, err := checkpoints{b}.read(ctx, k)
+		if err != nil {
+			return nil, fmt.Errorf("engine: %w", err)
+		}
+		sc := bufio.NewScanner(bytes.NewReader(data))
+		sc.Buffer(nil, 64<<20)
+		for sc.Scan() {
+			var ev Event
+			if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
+				return nil, fmt.Errorf("engine: event file %s: %w", k, err)
+			}
+			evs = append(evs, ev)
+		}
+		if err := sc.Err(); err != nil {
+			return nil, fmt.Errorf("engine: event file %s: %w", k, err)
+		}
+	}
+	return evs, nil
+}
