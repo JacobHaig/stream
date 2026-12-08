@@ -32,10 +32,10 @@ func (m orderedModel) decode(_ context.Context, i, from int) unitResult[int, str
 	return unitResult[int, string]{out: fmt.Sprintf("%d@%d", i, from), end: end}
 }
 
-func (m orderedModel) run(t *testing.T, workers, window int, budget int64) ([]string, int, error) {
+func (m orderedModel) run(t *testing.T, workers, window int, budget int64, alone bool) ([]string, int, error) {
 	t.Helper()
 	var got []string
-	cfg := orderedConfig{workers: workers, window: window, budget: budget, cost: func(int) int64 { return 10 }}
+	cfg := orderedConfig{workers: workers, window: window, budget: budget, cost: func(int) int64 { return 10 }, firstAlone: alone}
 	end, err := decodeOrdered(t.Context(), len(m.bump), cfg, 0, func(a, b int) bool { return a == b }, m.decode,
 		func(i int, out string) error {
 			if want := fmt.Sprintf("%d@", i); out[:len(want)] != want {
@@ -65,12 +65,13 @@ func TestDecodeOrderedMatchesSequential(t *testing.T) {
 			}
 			m.delay[i] = time.Duration(rng.IntN(200)) * time.Microsecond
 		}
-		want, wantEnd, wantErr := m.run(t, 1, 1, 0)
+		want, wantEnd, wantErr := m.run(t, 1, 1, 0, false)
 		for _, cfg := range []struct {
 			workers, window int
 			budget          int64
-		}{{2, 2, 0}, {4, 16, 0}, {8, 32, 0}, {8, 3, 25}, {16, 64, 10}} {
-			got, end, err := m.run(t, cfg.workers, cfg.window, cfg.budget)
+			alone           bool
+		}{{2, 2, 0, false}, {4, 16, 0, true}, {8, 32, 0, false}, {8, 3, 25, true}, {16, 64, 10, false}} {
+			got, end, err := m.run(t, cfg.workers, cfg.window, cfg.budget, cfg.alone)
 			if fmt.Sprint(err) != fmt.Sprint(wantErr) {
 				t.Fatalf("trial %d %+v: error %v, sequential %v", trial, cfg, err, wantErr)
 			}

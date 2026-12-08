@@ -38,6 +38,10 @@ type orderedConfig struct {
 	window  int               // units started and not yet accepted, at most
 	cost    func(i int) int64 // the bytes of unit i (nil: 0)
 	budget  int64             // the bytes of units started and not yet accepted, at most (<= 0: no limit)
+	// firstAlone starts unit 0 alone, and the others once it is accepted:
+	// for a start state that the first unit surely changes (inferring a
+	// schema from nothing), where starting the others from it is waste.
+	firstAlone bool
 }
 
 // decodeWorkers is the number of files decoded at once for n files.
@@ -129,6 +133,9 @@ func decodeOrdered[S, R any](ctx context.Context, n int, cfg orderedConfig, star
 			if queued[i] && !running[i] {
 				return i, true
 			}
+		}
+		if cfg.firstAlone && accepted == 0 && next > 0 {
+			return 0, false
 		}
 		if next < n && next-accepted < window && (next == accepted || cfg.budget <= 0 || bytes+cost(next) <= cfg.budget) {
 			return next, true

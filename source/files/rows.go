@@ -371,7 +371,7 @@ func (s *RowsSource) decodeFiles(ctx context.Context, b storage.Bucket, start *r
 	}
 	workers := decodeWorkers(len(files))
 	cfg := orderedConfig{workers: workers, window: 4 * workers, budget: s.cfg.maxBytes,
-		cost: func(i int) int64 { return files[i].Size }}
+		cost: func(i int) int64 { return files[i].Size }, firstAlone: start.Len() == 0}
 	return decodeOrdered(ctx, len(files), cfg, start, sameSchema,
 		func(ctx context.Context, i int, from *row.Schema) unitResult[*row.Schema, fileRows] {
 			var out fileRows

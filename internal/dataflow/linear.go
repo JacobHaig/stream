@@ -40,12 +40,22 @@ func (n *FilterNode[T]) Step(_ context.Context, inputs []any) (any, error) {
 type MapNode[T, U any] struct {
 	nodeBase
 	stateless
-	f func(T) U
+	f     func(T) U
+	forks *forks[func(T) U] // nil: f runs on one goroutine
 }
 
 // NewMap returns a map node over input.
 func NewMap[T, U any](input NodeID, f func(T) U) *MapNode[T, U] {
 	return &MapNode[T, U]{nodeBase: newBase("map", input), f: f}
+}
+
+// Parallel lets the node split a large batch into parts that run at the
+// same time. fork returns a new copy of the node's function: each part
+// calls its own copy, so the function may keep scratch state, but copies
+// must give the same results. The output is the same as without Parallel.
+func (n *MapNode[T, U]) Parallel(fork func() func(T) U) *MapNode[T, U] {
+	n.forks = &forks[func(T) U]{fork: fork}
+	return n
 }
 
 // Step implements Node.
@@ -58,9 +68,20 @@ func (n *MapNode[T, U]) Step(_ context.Context, inputs []any) (any, error) {
 		return zset.Batch[U](nil), nil
 	}
 	out := make(zset.Batch[U], len(in))
-	for i, c := range in {
-		out[i] = zset.Change[U]{Row: n.f(c.Row), Weight: c.Weight}
+	parts := 1
+	if n.forks != nil {
+		parts = chunks(len(in))
 	}
+	fs := []func(T) U{n.f}
+	if parts > 1 {
+		fs = n.forks.get(n.f, parts)
+	}
+	forChunks(len(in), parts, func(part, lo, hi int) {
+		f := fs[part]
+		for i, c := range in[lo:hi] {
+			out[lo+i] = zset.Change[U]{Row: f(c.Row), Weight: c.Weight}
+		}
+	})
 	return out, nil
 }
 

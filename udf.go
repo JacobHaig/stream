@@ -67,7 +67,9 @@ func (u *UDF) Call(args ...any) Expr {
 // parameter and result types must be Scalar types; a pointer parameter
 // receives nil for NULL, and a nil pointer result is NULL. With plain
 // parameters a NULL argument gives NULL without a call. The function may
-// also return (R, error): an error makes the result NULL.
+// also return (R, error): an error makes the result NULL. The function
+// must be safe to call from several goroutines at once: operators split
+// large batches into parts that run at the same time.
 //
 //	isVIP := stream.Func("is_vip", func(country string, views int64) bool { return views > 100 })
 //
