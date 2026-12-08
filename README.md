@@ -131,10 +131,24 @@ differ (day 3), AUTO CDC with updates and deletes, and incremental days.
 
 ## Status
 
-Early development. The first milestone is a single-process engine that is
-correct, exactly-once and well tested. The API above is the target shape; the
-packages are being written now. See the plan:
-[plans/development/2026-12-07-stream-engine-foundation.md](plans/development/2026-12-07-stream-engine-foundation.md).
+A working single-process engine. Pipelines are written in Go or SQL with
+no structs. The engine supports schema evolution, recompute by difference,
+exactly-once output, local and S3 storage, and a service with a dashboard.
+Everything above runs today and is covered by tests (`make check`).
+
+Speed at 1M rows (median of 5 runs on a laptop):
+
+| Step | Time |
+|---|---:|
+| Add 1 row to a running pipeline | 12 ms |
+| Add 10k rows to a running pipeline | 28 ms |
+| Initial load, bronze, silver and gold | 0.64 s |
+| Recompute after a query edit | 0.65 s |
+
+Not yet built: event-time windows, Parquet, state larger than memory,
+Kafka and database CDC connectors, distributed execution. See
+[the handoff](plans/development/2026-12-08-project-state-and-handoff.md)
+for the full state and the open work.
 
 Requires Go 1.27. No third-party modules.
 
@@ -143,4 +157,6 @@ Requires Go 1.27. No third-party modules.
 - **[AGENTS.md](AGENTS.md)** — canonical operating instructions for AI agents.
 - **[KICKSTART.md](KICKSTART.md)** — set up, run, and develop here.
 - **[ARCHITECTURE.md](ARCHITECTURE.md)** — current-state architecture.
+- **[Project state and handoff](plans/development/2026-12-08-project-state-and-handoff.md)**
+  — what is built, the artifacts, the open work. Start here to continue.
 - **[plans/](plans/)** — development plans and architecture decision records.

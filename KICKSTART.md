@@ -51,13 +51,26 @@ checks its sources every 10 seconds. To see a new update, add a file to
 `demo/landing/page_views/`: write it elsewhere first and then move it
 there, so that the pipeline never reads half a file. If port 8081 is
 taken, `serve` fails; pick another port with `--addr 127.0.0.1:8090`.
+Do not use port 8080 on the owner's machine.
 
 Optional: S3 integration tests run against MinIO or LocalStack when
 `STREAM_S3_TEST_ENDPOINT` is set. Without it they are skipped, and the S3 client
 is tested against an in-process fake server.
 
+## Measure speed
+
+```sh
+go run ./bench/cmd/report -size small   # quick run
+go run ./bench/cmd/report               # 1M rows in 100 files, as in the plans
+```
+
+To compare two commits, build `./bench/cmd/report` at each and run
+`python3 -I bench/ab.py BASE_BIN HEAD_BIN 5`.
+
 ## Develop here
 
+- Read the **[handoff](plans/development/2026-12-08-project-state-and-handoff.md)**
+  for the state of the project and the open work.
 - Read **AGENTS.md** first (ground rules: stdlib only, the generic-method rule,
   reference-evaluator tests, `-race`), then **ARCHITECTURE.md**.
 - Plans live in `plans/development/`; work status lives in the work tracker

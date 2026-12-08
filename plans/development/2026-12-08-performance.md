@@ -1,7 +1,7 @@
 # Make the engine much faster
 
 Date: 2026-12-08
-Status: P1 to P4 merged; open items in §5.3
+Status: Done (P1 to P4 merged to `main` on 2026-12-08); open items in §5.3
 Follows: [2026-12-07-dynamic-rows-and-sql.md](2026-12-07-dynamic-rows-and-sql.md) §4.7, "Still open"
 
 ## 1. Goal
@@ -193,3 +193,6 @@ is not part of exactly-once.
 Decision: user-defined functions now run on several goroutines at once. They
 already had to be pure, because an update takes back a row by calling the
 function again. The `udf.go` contract now says so; no opt-out was added.
+
+To repeat a measurement, use `bench/ab.py` (alternating runs, medians,
+ranges and a verdict per step).

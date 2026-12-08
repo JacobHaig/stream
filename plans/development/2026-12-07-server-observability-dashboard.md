@@ -1,7 +1,7 @@
 # Server mode, observability and dashboard
 
 - **Date:** 2026-12-07
-- **Status:** Built (wave D). The live dashboard review in §6 is still open.
+- **Status:** Done (merged to `main` on 2026-12-08). All §6 criteria met.
 - **Branch:** `feat/engine-foundation`
 - **Builds on:** `2026-12-07-stream-engine-foundation.md` and
   `2026-12-07-dynamic-rows-and-sql.md`

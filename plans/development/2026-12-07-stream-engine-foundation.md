@@ -1,7 +1,7 @@
 # Stream engine foundation
 
 - **Date:** 2026-12-07
-- **Status:** Milestone built; awaiting review and commit
+- **Status:** Done (merged to `main` on 2026-12-08)
 - **Branch:** `feat/engine-foundation`
 - **Module:** `github.com/uhstray-io/stream` (Go 1.27, **standard library only**)
 

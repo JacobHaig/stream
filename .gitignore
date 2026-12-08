@@ -19,6 +19,10 @@ go.work.sum
 # Local scratch data from examples and tests
 /_scratch/
 
+# Agent worktrees and local agent state
+/.claude/worktrees/
+/.claude/settings.local.json
+
 # Editors and OS
 .idea/
 .vscode/

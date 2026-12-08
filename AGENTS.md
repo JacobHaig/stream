@@ -12,6 +12,14 @@ SCD2), expectations, joins and aggregates, and an engine that runs many
 pipelines at once. Every dataset is a stream of Z-set changes (rows with integer
 weights), and the engine runs in micro-batch epochs with exactly-once output.
 
+## Start here
+
+To continue this project, read
+[plans/development/2026-12-08-project-state-and-handoff.md](plans/development/2026-12-08-project-state-and-handoff.md)
+first. It holds the status, every artifact and where it lives, the
+invariants a change must keep, the open work in order, and how the owner
+works. Then read ARCHITECTURE.md and `plans/architecture/DECISIONS.md`.
+
 ## Stack & layout
 
 - Stack: Go 1.27, standard library only. Module `github.com/uhstray-io/stream`.
@@ -35,6 +43,8 @@ weights), and the engine runs in micro-batch epochs with exactly-once output.
   - `cmd/stream/`: the `stream` binary, a thin `main` over `internal/cli`.
 - Tests: `_test.go` files next to the code. Docs: `plans/`.
 - Build and check: `make check` (gofmt check, `go vet`, `go test -race ./...`).
+- Benchmarks: `go run ./bench/cmd/report` (1M rows; `-size small` for a quick
+  run). Compare two commits with `bench/ab.py` (see the handoff, §6).
 
 ## Ground rules
 
@@ -72,6 +82,19 @@ These come from the foundation plan (§2) and apply to every change.
    it owns (plan §8). It runs `go test` only on its own packages, because other
    packages may be half-written. `go.mod` is owned by the orchestrator.
 8. **No commits by worker agents.** The orchestrator commits.
+9. **Exactly-once and durability come first.** Every new write is ordered
+   or deferred in the epoch's sync group (ADR-0011); crash tests must pass.
+   A speedup that weakens either is not accepted.
+10. **Output must not depend on the number of cores.** Parallel parts take
+    results in input order (ADR-0012). User functions (`stream.Func`) must be
+    pure and safe to call from several goroutines.
+11. **Old checkpoints and tables must still load.** Version state and table
+    formats; never change an existing encoding in place.
+12. **Measure before you claim.** A performance claim needs alternating runs
+    (5 or more per side), medians with ranges, and the limiting cost named.
+    `bench/ab.py` does this.
+13. **Port 8080 belongs to the owner.** Never bind it. Use 8081 or another
+    free port, and check first.
 
 ## Development lifecycle
 
@@ -84,13 +107,18 @@ parent, declare it, parents merge first) → human-authorized merge.
 Plans are dated Markdown files in `plans/development/`. There is no Plane
 project for this repo yet.
 
+The repo is on GitHub at `github.com/JacobHaig/stream` (private, under the
+owner's personal account since 2026-12-08). The Go module path is still
+`github.com/uhstray-io/stream`; do not change it without asking the owner
+(handoff §8).
+
 ## Review pipeline
 
 - Non-trivial change → branch → PR. CodeRabbit reviews are wired up
   (`.coderabbit.yaml`); CI runs gofmt, `go vet` and `go test -race ./...`.
 - Cross-review by a different-vendor agent before requesting human review.
-- Required reviews on `main` (branch protection to be added once the GitHub
-  remote exists).
+- Required reviews on `main`: branch protection is not set up yet on the
+  GitHub repo.
 
 ## Repo Memory
 
@@ -98,8 +126,7 @@ This block is self-contained on purpose: it has to work in this repo without
 reaching for a file that lives in some other repo.
 
 - **Structure store** (codebase-memory-mcp) — what the code **is**. Indexed,
-  with a committed artifact at `.codebase-memory/graph.db.zst` (first index
-  pending: the code was still being written at kickstart). Ask it what calls
+  with a committed artifact at `.codebase-memory/graph.db.zst`. Ask it what calls
   what, what breaks if this changes, where something is defined. Never ask it
   *why*.
 - **Experience store** (Hindsight) — **why**, what was rejected and why it

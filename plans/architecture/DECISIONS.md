@@ -59,7 +59,10 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 |-----|----------|--------|--------|
 | [ADR-0001](2026/2026-12.md#adr-0001--use-one-z-set-change-model-dbsp-for-all-table-kinds) | One Z-set change model (DBSP) runs streaming tables, MVs and CDC | Accepted | 2026-12 |
 | [ADR-0003](2026/2026-12.md#adr-0003--get-exactly-once-output-from-micro-batch-epochs-with-an-offset-log-and-a-commit-log) | Micro-batch epochs with an offset log and a commit log for exactly-once | Accepted | 2026-12 |
-| [ADR-0006](2026/2026-12.md#adr-0006--keep-operator-state-in-memory-with-a-full-snapshot-per-checkpoint-v1) | State store v1: in-memory state, full snapshot per checkpoint | Accepted | 2026-12 |
+| [ADR-0006](2026/2026-12.md#adr-0006--keep-operator-state-in-memory-with-a-full-snapshot-per-checkpoint-v1) | State store v1: in-memory state, full snapshot per checkpoint | Superseded by ADR-0009 | 2026-12 |
+| [ADR-0008](2026/2026-12.md#adr-0008--handle-a-changed-definition-or-schema-by-recomputing-and-committing-only-the-difference) | A changed definition or schema is recomputed; only the difference is committed | Accepted | 2026-12 |
+| [ADR-0009](2026/2026-12.md#adr-0009--save-operator-state-per-node-as-a-full-snapshot-plus-deltas-listed-in-a-manifest-per-epoch) | Operator state saved per node: full snapshot plus deltas, with a manifest per epoch | Accepted | 2026-12 |
+| [ADR-0012](2026/2026-12.md#adr-0012--split-large-batches-into-parallel-parts-whose-output-does-not-depend-on-the-number-of-cores-user-functions-must-be-pure) | Parallel parts inside operators, output independent of core count; UDFs must be pure | Accepted | 2026-12 |
 
 ### Dependencies
 
@@ -72,15 +75,23 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | ADR | Decision | Status | Record |
 |-----|----------|--------|--------|
 | [ADR-0004](2026/2026-12.md#adr-0004--store-tables-in-our-own-format-a-commit-log-of-z-set-delta-files) | Our own table format: commit log of Z-set delta files, JSON Lines data | Accepted | 2026-12 |
+| [ADR-0011](2026/2026-12.md#adr-0011--make-an-epoch-durable-with-one-full-device-flush-with-ordering-barriers-for-the-writes-before-it) | One full device flush per epoch; ordering barriers before it | Accepted | 2026-12 |
 
 ### API design
 
 | ADR | Decision | Status | Record |
 |-----|----------|--------|--------|
 | [ADR-0005](2026/2026-12.md#adr-0005--use-generic-methods-where-go-allows-package-functions-for-type-wrapping-operators-and-an-erased-runtime-graph) | Generic methods where allowed; package functions for type-wrapping operators; typed API over an erased graph | Accepted | 2026-12 |
+| [ADR-0007](2026/2026-12.md#adr-0007--make-struct-free-dynamic-rows-the-primary-data-model-with-go-and-sql-binding-into-one-logical-plan) | Dynamic rows are primary; Go and SQL bind into one logical plan | Accepted | 2026-12 |
+
+### Operations
+
+| ADR | Decision | Status | Record |
+|-----|----------|--------|--------|
+| [ADR-0010](2026/2026-12.md#adr-0010--run-pipelines-as-one-long-lived-process-with-an-embedded-dashboard-api-and-metrics) | One long-lived process: scheduler, dashboard, API and metrics | Accepted | 2026-12 |
 
 ## Years
 
 | Year | Decisions | Index |
 |------|-----------|-------|
-| 2026 | 6 | [2026/INDEX.md](2026/INDEX.md) |
+| 2026 | 12 | [2026/INDEX.md](2026/INDEX.md) |

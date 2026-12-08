@@ -1,7 +1,7 @@
 # Dynamic rows, schema evolution and SQL pipelines
 
 - **Date:** 2026-12-07
-- **Status:** In progress
+- **Status:** Done (merged to `main` on 2026-12-08)
 - **Branch:** `feat/engine-foundation`
 - **Builds on:** `2026-12-07-stream-engine-foundation.md` (the engine, table
   format, storage and exactly-once protocol stay; this plan adds a dynamic layer)
@@ -347,16 +347,27 @@ Every target above is met end to end.
 
 ## 6. Done criteria
 
-- [ ] The user's scenario passes end to end with no Go structs, **written once in the Go API and once in SQL, with identical results**. Bronze ingests
+- [x] The user's scenario passes end to end with no Go structs, **written once in the Go API and once in SQL, with identical results**. Bronze ingests
       JSON. A new `seq` field appears on day 2. Bronze gains the column.
       `SELECT *` silver gains it with no rewrite of old rows. Explicit-column
       silver writes nothing extra. Editing silver's query recomputes it and
       commits only the difference. Gold updates incrementally.
-- [ ] Every SQL construct in §4.5 is tested against a from-scratch reference
+- [x] Every SQL construct in §4.5 is tested against a from-scratch reference
       evaluation.
-- [ ] Every evolution mode in §4.3 is tested, including `_rescued_data` and
+- [x] Every evolution mode in §4.3 is tested, including `_rescued_data` and
       widening.
-- [ ] Exactly-once still holds: the existing crash tests are repeated for
+- [x] Exactly-once still holds: the existing crash tests are repeated for
       dynamic pipelines and for recompute by difference.
-- [ ] The §4.7 benchmarks exist and their results are recorded in this plan.
-- [ ] `stream run ./examples/medallion` works locally and against fake S3.
+- [x] The §4.7 benchmarks exist and their results are recorded in this plan.
+- [x] `stream run ./examples/medallion` works locally and against fake S3.
+
+Evidence (checked 2026-12-08, `make check` green): `e2e/medallion_test.go`
+(`TestMedallionDays` on a local folder and fake S3,
+`TestMedallionGoAndSQLAgree`, `TestMedallionRecomputeWritesOnlyTheDifference`,
+`TestMedallionRestart`); `equivalence_test.go`; `plan/ref_test.go`
+(`TestOperatorsMatchReference`) with `sql/bind/bind_test.go` for the SQL to
+plan mapping; `row/schema_test.go`, `format/rows_test.go`,
+`source/files/rows_test.go` and `engine/dynamic_test.go` for evolution
+modes, `_rescued_data` and widening; `engine/dynamic_test.go`
+(`TestDynamicRecomputeCrash`) and `engine/durability_test.go` for crashes;
+§4.7 "Measured results" and `bench/`.

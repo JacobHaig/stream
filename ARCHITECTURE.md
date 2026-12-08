@@ -4,30 +4,37 @@ Current-state architecture. Decisions and their trade-offs live in
 **[plans/architecture/](plans/architecture/)** (start at
 [DECISIONS.md](plans/architecture/DECISIONS.md)).
 
-> **State:** this describes the target architecture of the first milestone
-> ([plan](plans/development/2026-12-07-stream-engine-foundation.md)). The
-> packages are being written now. Update this file when the code and this
-> description differ.
+> **State (2026-12-08):** this describes the code as built. Four plans are
+> complete: the foundation, dynamic rows and SQL, the service and
+> dashboard, and the performance work. Update this file when the code and
+> this description differ. For project status and the next steps, read
+> [the handoff](plans/development/2026-12-08-project-state-and-handoff.md).
 
 ## Overview
 
-A user describes a pipeline with a typed Go API: sources, streaming tables,
-materialized views, AUTO CDC tables, and the operators between them. The
-pipeline compiles to a graph of nodes. An engine runs many pipelines at the
+A user describes a pipeline in one of three ways: the struct-free Go API
+(package `stream`, primary), SQL files in the Databricks pipeline syntax, or
+the optional typed struct API (package `typed`). A pipeline has sources,
+streaming tables, materialized views, AUTO CDC tables, and the operators
+between them. The Go API and SQL bind into one logical plan (`plan`), which
+compiles to a graph of nodes; the typed API builds nodes directly. An engine runs many pipelines at the
 same time. Each pipeline runs as a loop of **epochs** (micro-batches): read the
 new input, push the changes through the graph, store each table's changes, then
 save a checkpoint.
 
 ```mermaid
 flowchart LR
-    subgraph user["User API (typed)"]
-        P["Pipeline + Stream[T]"]
+    subgraph user["Front ends"]
+        GO["Go API (stream)"] --> P["Logical plan (plan)"]
+        SQL["SQL files (sql/...)"] --> P
+        TY["Typed API (typed)"]
     end
     subgraph runtime["Runtime (erased)"]
         G["dataflow graph of Nodes"]
     end
     SRC["Sources: files, table change feed, memory"] --> G
-    P -- "Build()" --> G
+    P -- "compile" --> G
+    TY -- "Build()" --> G
     G --> T["Tables (our table format)"]
     G --> X["Extra sinks (ExportTo)"]
     E["Engine: epochs, scheduling, checkpoints"] -- "steps" --> G
@@ -90,6 +97,30 @@ behind HTTP; `internal/cli` uses `server`; `cmd/stream` is `internal/cli`.
 The engine does not import any of them. No package imports a third-party
 module (ADR-0002).
 
+## Dynamic rows and the logical plan
+
+Most pipelines use dynamic rows (ADR-0007). A `row.Row` is a comparable,
+position-encoded value, so it can be a Z-set element and a map key with no
+reflection. Each batch carries its `row.Schema`. Columns are only ever
+appended, so a row written under an old schema is the same row under a newer
+one. Sources infer the schema from the data and evolve it by mode
+(`AddNewColumns` by default, `Rescue` into `_rescued_data`,
+`FailOnNewColumns`, `None`); `int` widens to `float`.
+
+Both front ends bind into package `plan`: scans, filters, projections (with
+a live `*` that follows new columns), joins (inner, outer, semi, anti,
+lookup), aggregates, distinct, union (also by name), AUTO CDC, expectations
+and sinks. Names and types are checked when the pipeline is built, so a typo
+fails before any data is read, with a position and a suggestion. Expressions
+compile to closures over column positions. Each compiled table has an `Explain` tree, which `stream validate` prints.
+
+Each table stores a definition fingerprint and its schema. At each start the
+engine compares them with the code (ADR-0008) and gives each table a
+decision: `new`, `unchanged`, `schema_grew` (no work), `recompute` (evaluate
+the table again, compare with what is stored, and commit only the
+difference), `new_data_only`, `breaking` (needs `--full-refresh`) or
+`full_refresh`. A recompute runs in bounded chunks so its memory stays small.
+
 ## Typed at the edges, erased inside
 
 Users work with `Stream[T]`. Go interfaces cannot have generic methods, so the
@@ -127,7 +158,7 @@ sequenceDiagram
     E->>S: 2. Read(from, to)
     E->>G: step the graph (independent nodes in parallel)
     E->>T: 3. Commit(epoch, delta), idempotent by epoch
-    E->>C: 4. write state/<epoch>.gob (operator state)
+    E->>C: 4. write changed node state, then state/<epoch>.json (manifest)
     E->>C: write commits/<epoch>.json — the epoch is now done
 ```
 
@@ -148,7 +179,8 @@ sequenceDiagram
    dynamic table's data file is encoded in parts of 4096 changes at the
    same time and written in order, so its bytes do not depend on the
    number of cores.
-4. **Checkpoint.** Write the operator state snapshot, then the commit-log entry
+4. **Checkpoint.** Write the state of the nodes that changed and the state
+   manifest (see State store), then the commit-log entry
    `commits/<epoch>.json`. The commit-log entry is the single point that marks
    the epoch done.
 
@@ -173,9 +205,16 @@ and sinks are idempotent. The result is exactly-once output.
 
 ## State store
 
-Version 1 keeps operator state in memory and writes a full snapshot at each
-checkpoint (ADR-0006). It is correct and simple but limited by RAM. Incremental
-snapshots and a disk-backed store are phase 3.
+Operator state lives in memory (ADR-0009, which supersedes ADR-0006). After
+each epoch only the nodes whose state changed are written, most of them as a
+delta (the rows a join integrated, the groups an aggregate touched). After
+32 deltas, or when the deltas add up to the full size, a node is written in
+full again. A manifest, `state/<epoch>.json`, lists each node's full file and
+deltas; node files are `state/nodes/<epoch>-<node>.bin`. So a checkpoint
+costs about the size of the change, not of the state. State over dynamic rows
+uses our own length-prefixed binary format (version 2); typed state uses
+`encoding/gob`. Older checkpoints are still read. Restore runs per node in
+parallel. State is still limited by RAM; a disk-backed store is phase 3.
 
 ## Table format
 
@@ -183,8 +222,14 @@ Our own format, built on Z-sets (ADR-0004):
 
 ```
 <table>/_log/00000000000000000001.json   one commit per version, written with PutIfAbsent
+<table>/_log/_last                       hint: the latest version
 <table>/data/<version>-<random>.jsonl    rows as {"w": <weight>, "r": <row>}
 ```
+
+A dynamic table stores rows by position, and each commit records the schema
+version its rows use; a commit that changes the schema records the schema
+itself, so `SchemaHistory` lists the versions. Each commit also records the
+number of live rows after it, which the dashboard shows.
 
 - A commit records its version, time, writer (pipeline, table, epoch), added
   and removed data files, and whether it changes data (compaction does not).
@@ -228,13 +273,23 @@ since then.
 | ADR-0003 | Micro-batch epochs with an offset log and a commit log for exactly-once |
 | ADR-0004 | Our own table format: commit log of Z-set delta files, JSON Lines data |
 | ADR-0005 | Generic methods where allowed; package functions for type-wrapping operators; typed API over an erased graph |
-| ADR-0006 | State store v1: in-memory state with full snapshots per checkpoint |
+| ADR-0006 | State store v1: in-memory state with full snapshots per checkpoint (superseded by ADR-0009) |
+| ADR-0007 | Dynamic rows are primary; Go and SQL bind into one logical plan; the struct API is optional |
+| ADR-0008 | A changed definition or schema is recomputed, and only the difference is committed |
+| ADR-0009 | Operator state saved per node as a full snapshot plus deltas, with a manifest per epoch |
+| ADR-0010 | One long-lived process (`stream serve`) with a scheduler, dashboard, API and metrics |
+| ADR-0011 | One full device flush per epoch, with ordering barriers for the writes before it |
+| ADR-0012 | Parallel parts inside operators with output independent of core count; UDFs must be pure |
 
 Full records: [plans/architecture/2026/2026-12.md](plans/architecture/2026/2026-12.md).
 
 ## Later phases
 
-Event-time windows and Parquet (phase 2); incremental state and a disk-backed
-store (phase 3); Kafka, Postgres and MySQL CDC connectors (phase 4);
-key-partitioned and distributed execution (phase 5); SQL front end and
-Iceberg/Delta export (phase 6).
+Done ahead of plan: the SQL front end (was phase 6), schema evolution for
+the table format (phase 2), and incremental state snapshots (phase 3).
+
+Still to come: event-time windows with watermarks and our own Parquet
+(phase 2); a disk-backed state store, file-source offset compaction, table
+vacuum and time travel (phase 3); Kafka, Postgres and MySQL CDC connectors
+(phase 4); key-partitioned and distributed execution (phase 5); Iceberg and
+Delta export (phase 6).
