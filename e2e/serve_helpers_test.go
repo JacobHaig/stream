@@ -12,11 +12,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -78,6 +78,9 @@ func streamBinary(t *testing.T) string {
 			return
 		}
 		binPath = filepath.Join(binDir, "stream")
+		if runtime.GOOS == "windows" {
+			binPath += ".exe"
+		}
 		args := []string{"build", "-o", binPath}
 		if raceEnabled() {
 			args = append(args, "-race")
@@ -221,6 +224,7 @@ func startServe(t *testing.T, p project, token string, env ...string) *serveProc
 	bin := streamBinary(t)
 	cmd := exec.Command(bin, "serve", p.dir, "--addr", "127.0.0.1:0")
 	cmd.Dir = p.dir
+	newGroup(cmd)
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "STREAM_TOKEN=") {
 			cmd.Env = append(cmd.Env, kv)
@@ -273,7 +277,7 @@ func (s *serveProc) exited() bool {
 // returns the exit status.
 func (s *serveProc) stop(t *testing.T, within time.Duration) int {
 	t.Helper()
-	must(t, s.cmd.Process.Signal(syscall.SIGTERM))
+	must(t, terminate(s.cmd.Process))
 	return s.wait(t, within)
 }
 
