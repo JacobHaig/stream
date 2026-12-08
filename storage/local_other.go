@@ -24,3 +24,6 @@ func linkUnsupportedOS(error) bool { return false }
 
 // racePause does nothing: here the retry that follows a race wins at once.
 func racePause(int) {}
+
+// openDir opens dir so that syncFile can sync it.
+func openDir(dir string) (*os.File, error) { return os.Open(dir) }

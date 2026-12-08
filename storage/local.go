@@ -9,7 +9,6 @@ import (
 	"iter"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -405,15 +404,11 @@ func linkUnsupported(err error) bool {
 }
 
 // syncDir makes a rename, link or new entry in dir durable (for a write in
-// a sync group: as durable as the group's mode makes it). Directories
-// cannot be synced on Windows, where the change is durable on its own.
+// a sync group: as durable as the group's mode makes it).
 func syncDir(dir string, mode writeMode) error {
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
+	d, err := openDir(dir)
+	if err != nil || d == nil {
+		return err // d == nil: this file system cannot sync a directory
 	}
 	err = syncFile(d, mode)
 	if cerr := d.Close(); err == nil {

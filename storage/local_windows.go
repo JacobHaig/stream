@@ -164,3 +164,19 @@ func linkUnsupportedOS(err error) bool {
 func racePause(attempt int) {
 	time.Sleep(time.Duration(attempt+1) * 50 * time.Microsecond)
 }
+
+// openDir opens dir so that syncFile can flush it. os.Open gives a handle
+// that FlushFileBuffers refuses; a handle with write access flushes the
+// directory, which makes a rename or a new entry in it durable. Where the
+// file system refuses that access, openDir returns nil and no error, and
+// the change is as durable as the file system makes it on its own.
+func openDir(dir string) (*os.File, error) {
+	h, err := createFile(dir, syscall.GENERIC_READ|syscall.GENERIC_WRITE)
+	if errors.Is(err, errorAccessDenied) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: dir, Err: err}
+	}
+	return os.NewFile(uintptr(h), dir), nil
+}

@@ -104,12 +104,7 @@ func TestSyncGroupCalls(t *testing.T) {
 		return storage.LocalSyncStats().Sub(before)
 	}
 	darwin := runtime.GOOS == "darwin"
-	// A durable put syncs the file and its directory, but a directory
-	// cannot be synced on Windows.
-	perPut := int64(2)
-	if runtime.GOOS == "windows" {
-		perPut = 1
-	}
+	const perPut = 2 // a durable put syncs the file and its directory
 
 	// Outside a group: the file and its directory are synced in full.
 	if got := put(ctx, "d/durable"); got.Writes != 1 || got.FullSyncs != perPut || got.Barriers != 0 {
