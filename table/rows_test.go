@@ -22,7 +22,7 @@ func col(name string, k row.Kind) row.Column { return row.Column{Name: name, Kin
 
 func commitRows(t *testing.T, w *table.Writer, epoch uint64, s *row.Schema, b zset.Batch[row.Row]) int64 {
 	t.Helper()
-	v, _, err := w.CommitRows(t.Context(), epoch, s, b.Rows())
+	v, _, err := w.CommitRows(t.Context(), epoch, s, b)
 	if err != nil {
 		t.Fatalf("commit rows epoch %d: %v", epoch, err)
 	}
@@ -197,14 +197,14 @@ func TestSchemaWidenAndBreaking(t *testing.T) {
 
 		// A rename is breaking.
 		renamed := row.MustSchema(col("total", row.KindFloat), col("note", row.KindString))
-		if _, _, err := w.CommitRows(ctx, 3, renamed, zset.Insert(row.Make(row.Float(1))).Rows()); err == nil || !strings.Contains(err.Error(), "full refresh") {
+		if _, _, err := w.CommitRows(ctx, 3, renamed, zset.Insert(row.Make(row.Float(1)))); err == nil || !strings.Contains(err.Error(), "full refresh") {
 			t.Fatalf("rename: err = %v, want a breaking change error", err)
 		}
 		// A row that does not fit its schema is refused.
-		if _, _, err := w.CommitRows(ctx, 3, floats, zset.Insert(row.Make(row.Bool(true))).Rows()); err == nil {
+		if _, _, err := w.CommitRows(ctx, 3, floats, zset.Insert(row.Make(row.Bool(true)))); err == nil {
 			t.Fatal("bool in a float column: want error")
 		}
-		if _, _, err := w.CommitRows(ctx, 3, floats, zset.Insert(row.Make(row.Null(), row.Null(), row.Int(1))).Rows()); err == nil {
+		if _, _, err := w.CommitRows(ctx, 3, floats, zset.Insert(row.Make(row.Null(), row.Null(), row.Int(1)))); err == nil {
 			t.Fatal("row wider than the schema: want error")
 		}
 	})
@@ -394,7 +394,7 @@ func TestLastCommitBytes(t *testing.T) {
 		t.Fatalf("LastCommitBytes after the first commit = %d, stored %d", first, stored())
 	}
 	// Replaying a committed epoch stores nothing.
-	if _, committed, err := w.CommitRows(ctx, 1, s, zset.Insert(row.Make(row.Int(3))).Rows()); err != nil || committed {
+	if _, committed, err := w.CommitRows(ctx, 1, s, zset.Insert(row.Make(row.Int(3)))); err != nil || committed {
 		t.Fatalf("replay committed=%v err=%v", committed, err)
 	}
 	if n := w.LastCommitBytes(); n != 0 {
