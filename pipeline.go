@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/sql/ast"
@@ -39,6 +41,9 @@ type Pipeline struct {
 	funcs  map[string]*plan.Func
 	views  map[string]plan.Node
 	errs   []error
+	// mu guards at and inputs: Plan sets them, and the engine and the
+	// service may plan the same pipeline from several goroutines at once.
+	mu     sync.Mutex
 	at     map[string]string   // table -> where it is defined, for errors
 	inputs map[string][]string // table -> its by-name union inputs, for errors
 }
@@ -411,8 +416,12 @@ func (p *Pipeline) define(name string, kind plan.TableKind, df *DataFrame, opts 
 		errs = append(errs, fmt.Errorf("%s is an AutoCDC option; this is a %s", strings.Join(c.cdcSet, ", "), kindName(kind)))
 	}
 	def := &tableDef{t: t}
-	if _, file, line, ok := runtime.Caller(2); ok && p.at[name] == "" {
-		p.at[name] = filepath.Base(file) + ":" + strconv.Itoa(line)
+	if _, file, line, ok := runtime.Caller(2); ok {
+		p.mu.Lock()
+		if p.at[name] == "" {
+			p.at[name] = filepath.Base(file) + ":" + strconv.Itoa(line)
+		}
+		p.mu.Unlock()
 	}
 	if err := errors.Join(errs...); err != nil {
 		def.err = fmt.Errorf("table %s: %w", name, err)
@@ -569,10 +578,22 @@ func (p *Pipeline) Plan() (*plan.Pipeline, error) {
 		t := *d.t
 		out.Tables = append(out.Tables, &t)
 	}
+	// Plan may run on several goroutines at once, so it collects where SQL
+	// tables are defined and the union inputs here, and publishes them
+	// under p.mu at the end. inputs is built anew each time, so planning
+	// again does not add an AppendFlow twice.
+	at := map[string]string{}
+	inputs := map[string][]string{}
+	defer func() {
+		p.mu.Lock()
+		maps.Copy(p.at, at)
+		p.inputs = inputs
+		p.mu.Unlock()
+	}()
 	if len(p.sql) > 0 {
 		cfg := p.bindConfig()
-		cfg.Defined = func(table, at string) { p.at[table] = at }
-		cfg.Inputs = func(table string, in []string) { p.inputs[table] = in }
+		cfg.Defined = func(table, where string) { at[table] = where }
+		cfg.Inputs = func(table string, in []string) { inputs[table] = in }
 		for _, d := range p.tables {
 			cfg.Tables = append(cfg.Tables, d.t.Name)
 		}
@@ -601,10 +622,10 @@ func (p *Pipeline) Plan() (*plan.Pipeline, error) {
 		case f.df.err != nil:
 			errs = append(errs, fmt.Errorf("AppendFlow(%s): %w", f.target, f.df.err))
 		default:
-			if p.inputs[f.target] == nil {
-				p.inputs[f.target] = []string{"the table's query"}
+			if inputs[f.target] == nil {
+				inputs[f.target] = []string{"the table's query"}
 			}
-			p.inputs[f.target] = append(p.inputs[f.target], "AppendFlow at "+f.at)
+			inputs[f.target] = append(inputs[f.target], "AppendFlow at "+f.at)
 			target.Query = appendByName(target.Query, f.df.node)
 		}
 	}
@@ -664,10 +685,13 @@ func (p *Pipeline) locate(err error) error {
 	if !errors.As(err, &be) {
 		return err
 	}
+	p.mu.Lock()
+	in := p.inputs[be.Table]
 	le := &locatedError{err: err, at: p.at[be.Table]}
+	p.mu.Unlock()
 	if m := unionInput.FindStringSubmatch(be.Msg); m != nil {
-		if i, _ := strconv.Atoi(m[1]); i >= 1 && i <= len(p.inputs[be.Table]) {
-			le.input = "input " + m[1] + " is " + p.inputs[be.Table][i-1]
+		if i, _ := strconv.Atoi(m[1]); i >= 1 && i <= len(in) {
+			le.input = "input " + m[1] + " is " + in[i-1]
 		}
 	}
 	if le.at == "" && le.input == "" {
