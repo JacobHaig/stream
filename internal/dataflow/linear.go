@@ -27,13 +27,22 @@ func (n *FilterNode[T]) Step(_ context.Context, inputs []any) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out zset.Batch[T]
-	for _, c := range in {
+	// Batches are not changed once made, so while every row passes, the
+	// output is the input itself and no copy is made.
+	for i, c := range in {
 		if n.keep(c.Row) {
-			out = append(out, c)
+			continue
 		}
+		out := make(zset.Batch[T], i, len(in)-1)
+		copy(out, in[:i])
+		for _, c := range in[i+1:] {
+			if n.keep(c.Row) {
+				out = append(out, c)
+			}
+		}
+		return out, nil
 	}
-	return out, nil
+	return in, nil
 }
 
 // MapNode applies a function to every row.
