@@ -9,7 +9,17 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows has its own file semantics (renames over open files,
+        # names it does not allow, ENOTDIR for a missing path) that the
+        # local storage backend handles; Linux alone does not test them.
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v5
 
