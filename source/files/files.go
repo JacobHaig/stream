@@ -348,28 +348,52 @@ func (s *source[T]) Read(ctx context.Context, from, to typed.Offset) (zset.Batch
 	if err != nil {
 		return nil, err
 	}
+	// The files are independent: decode them in parallel, and keep their
+	// rows, errors and skipped records in key order (see decodeOrdered).
+	type fileRows struct {
+		rows    []T
+		skipped []*BadRecordError
+	}
 	var out zset.Batch[T]
-	for _, f := range files {
-		rows, err := s.readFile(ctx, b, f)
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range rows {
-			out = append(out, zset.Change[T]{Row: r, Weight: 1})
-		}
+	workers := decodeWorkers(len(files))
+	cfg := orderedConfig{workers: workers, window: 4 * workers, budget: s.cfg.maxBytes,
+		cost: func(i int) int64 { return files[i].Size }}
+	_, err = decodeOrdered(ctx, len(files), cfg, struct{}{}, func(struct{}, struct{}) bool { return true },
+		func(ctx context.Context, i int, _ struct{}) unitResult[struct{}, fileRows] {
+			var fr fileRows
+			rows, err := s.readFile(ctx, b, files[i], func(bad *BadRecordError) { fr.skipped = append(fr.skipped, bad) })
+			fr.rows = rows
+			return unitResult[struct{}, fileRows]{out: fr, err: err}
+		},
+		func(_ int, fr fileRows) error {
+			if s.cfg.onSkip != nil {
+				for _, bad := range fr.skipped {
+					s.cfg.onSkip(bad)
+				}
+			}
+			for _, r := range fr.rows {
+				out = append(out, zset.Change[T]{Row: r, Weight: 1})
+			}
+			return nil
+		})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }
 
-// readFile decodes every row of one file, applying the bad-record policy. It
-// fails if the file no longer matches the size and version in the offset.
-func (s *source[T]) readFile(ctx context.Context, b storage.Bucket, f fileEntry) ([]T, error) {
-	data, err := fetch(ctx, b, f, s.errorf)
+// readFile decodes every row of one file, applying the bad-record policy;
+// skipped records go to skipped. It fails if the file no longer matches the
+// size and version in the offset.
+func (s *source[T]) readFile(ctx context.Context, b storage.Bucket, f fileEntry, skipped func(*BadRecordError)) ([]T, error) {
+	data, err := fetch(ctx, b, f, s.errorf, nil)
 	if err != nil {
 		return nil, err
 	}
+	cfg := s.cfg
+	cfg.onSkip = skipped
 	var rows []T
-	err = decodeSkipping(f.Key, data, s.codec.Name() == "csv", s.cfg, func(data []byte) error {
+	err = decodeSkipping(f.Key, data, s.codec.Name() == "csv", cfg, func(data []byte) error {
 		var err error
 		rows, err = decodeAll(s.codec, data)
 		return err
@@ -378,8 +402,9 @@ func (s *source[T]) readFile(ctx context.Context, b storage.Bucket, f fileEntry)
 }
 
 // fetch reads a whole file after checking that it still matches its offset
-// entry (size and ETag or modification time).
-func fetch(ctx context.Context, b storage.Bucket, f fileEntry, errorf func(string, ...any) error) ([]byte, error) {
+// entry (size and ETag or modification time). The file is read into
+// buf[:size] when buf is large enough, else into a new buffer.
+func fetch(ctx context.Context, b storage.Bucket, f fileEntry, errorf func(string, ...any) error, buf []byte) ([]byte, error) {
 	info, err := b.Stat(ctx, f.Key)
 	if err != nil {
 		return nil, errorf("%w", err)
@@ -394,7 +419,12 @@ func fetch(ctx context.Context, b storage.Bucket, f fileEntry, errorf func(strin
 	defer rc.Close()
 	// Read exactly the recorded size into one buffer of that size, then
 	// make sure the file does not go on.
-	data := make([]byte, f.Size)
+	var data []byte
+	if int64(cap(buf)) >= f.Size {
+		data = buf[:f.Size]
+	} else {
+		data = make([]byte, f.Size)
+	}
 	n, err := io.ReadFull(rc, data)
 	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) && f.Size > 0 {
 		now := f

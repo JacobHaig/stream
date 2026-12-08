@@ -22,16 +22,23 @@ type Format struct {
 	// Name is "json" or "csv". A "csv" file's first line is its header.
 	Name string
 	// Open returns a reader of rows that starts from the schema given with
-	// format.WithSchema and evolves it per format.WithEvolution.
+	// format.WithSchema and evolves it per format.WithEvolution. It may be
+	// called from several goroutines at once: the files of an epoch are
+	// decoded in parallel.
 	Open func(r io.Reader, opts ...format.RowsOption) *format.RowReader
+
+	// ownsNoBytes is set for the formats of this package, whose rows do
+	// not refer to the bytes they were read from: the file buffer can be
+	// used again for the next file.
+	ownsNoBytes bool
 }
 
 // The dynamic row formats.
 var (
 	// JSON is JSON Lines, read with format.JSONRows.
-	JSON = Format{Name: "json", Open: format.JSONRows}
+	JSON = Format{Name: "json", Open: format.JSONRows, ownsNoBytes: true}
 	// CSV is CSV with a header line, read with format.CSVRows.
-	CSV = Format{Name: "csv", Open: format.CSVRows}
+	CSV = Format{Name: "csv", Open: format.CSVRows, ownsNoBytes: true}
 )
 
 // Evolve sets the schema evolution mode of Rows (default
@@ -221,11 +228,9 @@ func (s *RowsSource) initialSchema(ctx context.Context) (*row.Schema, error) {
 	if err != nil {
 		return nil, err
 	}
-	schema := row.MustSchema()
-	for _, f := range files {
-		if _, schema, err = s.decodeFile(ctx, b, f, schema, row.AddNewColumns); err != nil {
-			return nil, err
-		}
+	schema, err := s.decodeFiles(ctx, b, row.MustSchema(), row.AddNewColumns, files, func([]row.Row) {})
+	if err != nil {
+		return nil, err
 	}
 	s.mu.Lock()
 	if s.initial == nil {
@@ -336,14 +341,17 @@ func (s *RowsSource) Read(ctx context.Context, from, to []byte) (dataflow.RowBat
 // returns their rows (every value converted to its column's final kind) and
 // the final schema.
 func (s *RowsSource) decodeEpoch(ctx context.Context, b storage.Bucket, base *row.Schema, files []fileEntry) (zset.Batch[row.Row], *row.Schema, error) {
-	schema := base
-	var out zset.Batch[row.Row]
-	for _, f := range files {
-		rows, next, err := s.decodeFile(ctx, b, f, schema, s.cfg.mode)
-		if err != nil {
-			return nil, nil, err
-		}
-		schema = next
+	var parts [][]row.Row
+	total := 0
+	schema, err := s.decodeFiles(ctx, b, base, s.cfg.mode, files, func(rows []row.Row) {
+		parts = append(parts, rows)
+		total += len(rows)
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	out := make(zset.Batch[row.Row], 0, total)
+	for _, rows := range parts {
 		for _, r := range rows {
 			out = append(out, zset.Change[row.Row]{Row: r, Weight: 1})
 		}
@@ -351,20 +359,77 @@ func (s *RowsSource) decodeEpoch(ctx context.Context, b storage.Bucket, base *ro
 	return normalize(out, schema), schema, nil
 }
 
+// decodeFiles decodes files in key order from schema start in the given
+// mode, passes the rows of each file to keep, in order, and returns the
+// final schema. The files are decoded in parallel (see decodeOrdered); the
+// rows, the schema, the errors and the calls of the onSkip callback are
+// those of decoding the files one after another.
+func (s *RowsSource) decodeFiles(ctx context.Context, b storage.Bucket, start *row.Schema, mode row.Evolution, files []fileEntry, keep func([]row.Row)) (*row.Schema, error) {
+	type fileRows struct {
+		rows    []row.Row
+		skipped []*BadRecordError
+	}
+	workers := decodeWorkers(len(files))
+	cfg := orderedConfig{workers: workers, window: 4 * workers, budget: s.cfg.maxBytes,
+		cost: func(i int) int64 { return files[i].Size }}
+	return decodeOrdered(ctx, len(files), cfg, start, sameSchema,
+		func(ctx context.Context, i int, from *row.Schema) unitResult[*row.Schema, fileRows] {
+			var out fileRows
+			rows, end, err := s.decodeFile(ctx, b, files[i], from, mode, func(bad *BadRecordError) {
+				out.skipped = append(out.skipped, bad)
+			})
+			out.rows = rows
+			return unitResult[*row.Schema, fileRows]{out: out, end: end, err: err}
+		},
+		func(_ int, out fileRows) error {
+			if s.cfg.onSkip != nil {
+				for _, bad := range out.skipped {
+					s.cfg.onSkip(bad)
+				}
+			}
+			keep(out.rows)
+			return nil
+		})
+}
+
+// sameSchema reports whether a and b are the same schema for a reader:
+// the same columns and the same next column ID.
+func sameSchema(a, b *row.Schema) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.Fingerprint() == b.Fingerprint() && a.NextID() == b.NextID()
+}
+
 // decodeFile reads one file from schema in the given mode and returns its
-// rows and the evolved schema, applying the bad-record policy.
-func (s *RowsSource) decodeFile(ctx context.Context, b storage.Bucket, f fileEntry, schema *row.Schema, mode row.Evolution) ([]row.Row, *row.Schema, error) {
-	data, err := fetch(ctx, b, f, s.errorf)
+// rows and the evolved schema, applying the bad-record policy. Skipped
+// records are passed to skipped (and not to the onSkip option).
+func (s *RowsSource) decodeFile(ctx context.Context, b storage.Bucket, f fileEntry, schema *row.Schema, mode row.Evolution, skipped func(*BadRecordError)) ([]row.Row, *row.Schema, error) {
+	var buf *[]byte
+	if s.format.ownsNoBytes {
+		buf = fileBuffers.get(f.Size)
+		defer fileBuffers.put(buf)
+	}
+	data, err := fetch(ctx, b, f, s.errorf, derefBuf(buf))
 	if err != nil {
 		return nil, nil, err
 	}
+	cfg := s.cfg
+	cfg.onSkip = skipped
 	opts := append([]format.RowsOption{format.WithSchema(schema), format.WithEvolution(mode)}, s.cfg.readerOpts...)
 	if s.cfg.fold {
 		opts = append(opts, format.WithCaseInsensitiveNames())
 	}
 	var rows []row.Row
 	var end *row.Schema
-	err = decodeSkipping(f.Key, data, s.format.Name == "csv", s.cfg, func(data []byte) error {
+	err = decodeSkipping(f.Key, data, s.format.Name == "csv", cfg, func(data []byte) error {
+		if rows == nil {
+			// At most one row per line: no growing, and no garbage.
+			rows = make([]row.Row, 0, bytes.Count(data, []byte{'\n'})+1)
+		}
 		rows = rows[:0]
 		rr := s.format.Open(bytes.NewReader(data), opts...)
 		for r, err := range rr.All() {
