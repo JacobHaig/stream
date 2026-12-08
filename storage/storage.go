@@ -173,3 +173,29 @@ func (c ctxReader) Read(p []byte) (int, error) {
 func readAll(ctx context.Context, r io.Reader) ([]byte, error) {
 	return io.ReadAll(ctxReader{ctx: ctx, r: r})
 }
+
+// copyCtx copies r to w, stopping early if ctx is cancelled. A reader that
+// writes itself out (io.WriterTo, such as bytes.Reader) does so, with
+// writes of its own size, not in 32 KiB pieces.
+func copyCtx(ctx context.Context, w io.Writer, r io.Reader) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if wt, ok := r.(io.WriterTo); ok {
+		return wt.WriteTo(ctxWriter{ctx: ctx, w: w})
+	}
+	return io.Copy(w, ctxReader{ctx: ctx, r: r})
+}
+
+// ctxWriter fails writes once its context is done.
+type ctxWriter struct {
+	ctx context.Context
+	w   io.Writer
+}
+
+func (c ctxWriter) Write(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.w.Write(p)
+}
