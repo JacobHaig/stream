@@ -193,6 +193,16 @@ open, stat, put (atomic replace), put-if-absent, delete. Backends: local disk
 our own S3 client (SigV4; `If-None-Match: *` for put-if-absent). URLs pick the
 backend: a path or `file://`, `mem://`, `s3://`.
 
+A local write is durable when it returns. On macOS that costs two
+`F_FULLFSYNC` calls (file and directory), about 4 ms each, so the engine puts
+the writes of an epoch in one `storage.SyncGroup`: each write gets a plain
+`fsync`; the offset log, table log entries, commit record and event log are
+*ordered* writes, which issue one shared `F_BARRIERFSYNC` before their rename;
+data files and state files are *deferred*, as only a later ordered write
+names them; one `F_FULLFSYNC` after the commit record makes the epoch
+durable. On other systems `fsync` is the durability point and every write is
+synced as before.
+
 ## Key decisions
 
 | ADR | Decision |

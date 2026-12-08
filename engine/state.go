@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/storage"
@@ -124,12 +125,15 @@ func (c checkpoints) readManifest(ctx context.Context, epoch uint64) (*stateMani
 	return &m, true, nil
 }
 
+// writeManifest writes the manifest of an epoch. In a sync group it is a
+// deferred write: only the epoch's commit record, an ordered write that
+// comes later, makes anything read it.
 func (c checkpoints) writeManifest(ctx context.Context, m *stateManifest) error {
 	data, err := json.Marshal(m)
 	if err != nil {
 		return permanent(fmt.Errorf("encode state manifest: %w", err))
 	}
-	if err := c.b.Put(ctx, epochKey(stateDir, m.Epoch, ".json"), bytes.NewReader(data)); err != nil {
+	if err := c.b.Put(storage.Defer(ctx), epochKey(stateDir, m.Epoch, ".json"), bytes.NewReader(data)); err != nil {
 		return fmt.Errorf("write state of epoch %d: %w", m.Epoch, err)
 	}
 	return nil
@@ -146,6 +150,12 @@ func (r *runner) saveState(ctx context.Context, epoch uint64) (*stateManifest, e
 	}
 	m := &stateManifest{Version: manifestVersion, Epoch: epoch, Graph: r.g.Name()}
 	var written []dataflow.NodeID
+	// Node files are independent, so each is written as soon as it is
+	// encoded, while the next node is encoded. Their syncs then overlap.
+	var wg sync.WaitGroup
+	var writeErrs []error
+	var errMu sync.Mutex
+	defer wg.Wait()
 	own := owners(r.g)
 	seq := map[string]int{}
 	for _, n := range r.g.Nodes() {
@@ -185,11 +195,20 @@ func (r *runner) saveState(ctx context.Context, epoch uint64) (*stateManifest, e
 			}
 			files = []nodeRef{{Epoch: epoch, Size: buf.Len()}}
 		}
-		if err := r.ckpt.b.Put(ctx, nodeKey(epoch, int(id)), bytes.NewReader(buf.Bytes())); err != nil {
-			return nil, fmt.Errorf("write state of epoch %d: %w", epoch, err)
-		}
+		// Deferred in a sync group, as the manifest is (see writeManifest).
+		wg.Go(func() {
+			if err := r.ckpt.b.Put(storage.Defer(ctx), nodeKey(epoch, int(id)), bytes.NewReader(buf.Bytes())); err != nil {
+				errMu.Lock()
+				writeErrs = append(writeErrs, fmt.Errorf("write state of epoch %d: %w", epoch, err))
+				errMu.Unlock()
+			}
+		})
 		m.Nodes = append(m.Nodes, nodeManifest{ID: int(id), Label: n.Label(), Table: table, Seq: s, Files: files})
 		written = append(written, id)
+	}
+	wg.Wait()
+	if err := errors.Join(writeErrs...); err != nil {
+		return nil, err
 	}
 	if err := r.hook(hookAfterNodes, epoch); err != nil {
 		return nil, err

@@ -74,6 +74,7 @@ const (
 	hookAfterTables  hookPoint = "after_tables"  // tables and sinks committed
 	hookAfterNodes   hookPoint = "after_nodes"   // node state files written, no manifest yet
 	hookAfterState   hookPoint = "after_state"   // the state snapshot is written
+	hookAfterCommit  hookPoint = "after_commit"  // the commit record is written, not yet flushed
 
 	hookBeforeTurn        hookPoint = "before_turn"         // RunPipeline: checks done, the turn not yet taken
 	hookRefreshAfterSinks hookPoint = "refresh_after_sinks" // full refresh: sinks reset
@@ -135,6 +136,7 @@ type runner struct {
 	keptRes      *dataflow.Result          // a partial recompute: the kept tables' run over the epoch's new data
 	updateFirst  uint64                    // the first epoch the current update committed
 	skipped      bool                      // the last plan found no new data
+	sg           *storage.SyncGroup        // the writes of the epoch being written, settled at its commit; see group
 }
 
 // newRunner returns a runner whose checkpoints and event log live in b,
@@ -199,7 +201,7 @@ func (r *runner) finish(ctx context.Context, start time.Time, err error) State {
 	}
 	r.ev.emit(ev)
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	r.ev.flush(fctx)
+	r.ev.flush(r.eventContext(fctx))
 	cancel()
 	r.e.setStatus(r.def, func(s *Status) {
 		s.State = state
@@ -669,7 +671,7 @@ func (r *runner) drain(ctx context.Context) error {
 			if !r.skipped {
 				r.skipped = true
 				r.ev.emit(Event{Type: EventEpochSkipped, Epoch: next, Message: "no new data"})
-				r.ev.flush(ctx)
+				r.ev.flush(r.eventContext(ctx))
 			}
 			return nil
 		}
@@ -762,7 +764,7 @@ func (r *runner) plan(ctx context.Context) (*offsetRecord, error) {
 			maps.Copy(rec.Recompute.Reasons, widen)
 			r.widened(widen)
 		}
-		stored, err := r.ckpt.writeOffsets(ctx, rec)
+		stored, err := r.ckpt.writeOffsets(r.group().Ordered(ctx), rec)
 		if err != nil {
 			return nil, err
 		}
@@ -782,6 +784,16 @@ func (r *runner) plan(ctx context.Context) (*offsetRecord, error) {
 		return nil, err
 	}
 	return r.pending, nil
+}
+
+// group returns the sync group of the epoch being written. Its writes to
+// local buckets are not durable one by one; the epoch's commit settles
+// them together (see storage.SyncGroup and commitEpoch).
+func (r *runner) group() *storage.SyncGroup {
+	if r.sg == nil {
+		r.sg = storage.NewSyncGroup()
+	}
+	return r.sg
 }
 
 func (r *runner) hook(p hookPoint, epoch uint64) error {
@@ -805,6 +817,9 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 	r.ev.emit(ev)
 	r.clock = newStageClock(r.planTime)
 	r.keptRes = nil
+	// Every write of the epoch goes through its sync group: offsets (in
+	// plan), table data and log entries, sinks, state, the commit record.
+	ctx = r.group().Ordered(ctx)
 
 	var res *dataflow.Result
 	var tables []TableEvent
@@ -869,7 +884,7 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 		commit.Tables[t.Name] = tableCommit{Rows: t.Rows, Version: t.Version, Committed: t.Committed, tableMeta: meta[t.Name]}
 		rows += int64(t.Rows)
 	}
-	if err := r.ckpt.writeCommit(ctx, commit); err != nil {
+	if err := r.commitEpoch(ctx, commit); err != nil {
 		return err
 	}
 	r.clock.lap("checkpoint")
@@ -919,7 +934,56 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 			r.log.Warn("engine: delete old checkpoints", "pipeline", r.def.name, "error", err)
 		}
 	}
-	r.ev.flush(ctx)
+	r.ev.flush(r.eventContext(ctx))
+	return nil
+}
+
+// eventContext returns the context to write the event log with. The event
+// log is best effort, so it need not be durable at once: its files are
+// ordered writes of the sync group of the next epoch, which flushes them
+// with its own writes. Being ordered, an event file is never torn by a
+// crash.
+func (r *runner) eventContext(ctx context.Context) context.Context {
+	return r.group().Ordered(ctx)
+}
+
+// commitEpoch writes the commit record of an epoch and makes the epoch
+// durable. Every other write of the epoch is in the epoch's sync group:
+//
+//   - The offset log and the table log entries are ordered writes: each is
+//     complete before its name appears, and it lands after the group's
+//     writes that finished before it. So the offset log lands before any
+//     table commit, and a table's data files (deferred writes, finished
+//     before its log entry) land before the entry that names them.
+//   - Node state files and the state manifest are deferred: nothing reads
+//     them unless the commit record names the epoch.
+//   - The commit record is an ordered write, so it lands after all of the
+//     above. If the checkpoint bucket does not take part in sync groups
+//     (S3, mem), its write is not ordered after them: the group is flushed
+//     first.
+//   - Then one flush of the group makes the epoch durable, before the
+//     caller reports it committed or prunes older checkpoints (which are
+//     only safe to delete once this epoch cannot be lost).
+//
+// So after a crash at any point, the last commit record that survives
+// names an epoch whose files all survive, as without groups.
+func (r *runner) commitEpoch(ctx context.Context, commit commitRecord) error {
+	g := r.group()
+	if !storage.JoinsSyncGroups(r.ckpt.b) {
+		if err := g.Flush(ctx); err != nil {
+			return fmt.Errorf("flush epoch %d: %w", commit.Epoch, err)
+		}
+	}
+	if err := r.ckpt.writeCommit(g.Ordered(ctx), commit); err != nil {
+		return err
+	}
+	if err := r.hook(hookAfterCommit, commit.Epoch); err != nil {
+		return err
+	}
+	if err := g.Flush(ctx); err != nil {
+		return fmt.Errorf("flush epoch %d: %w", commit.Epoch, err)
+	}
+	r.sg = nil
 	return nil
 }
 
