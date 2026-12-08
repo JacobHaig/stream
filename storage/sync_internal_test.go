@@ -3,9 +3,49 @@ package storage
 import (
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+// TestFlushOthersConcurrent checks that concurrent ordered writes on one
+// device all wait for the flush of another device that one of them
+// started: none may go on to its barrier while that flush runs.
+func TestFlushOthersConcurrent(t *testing.T) {
+	if !deviceSyncs {
+		t.Skip("no device syncs on this system")
+	}
+	a, b := newDevice(), newDevice()
+	release := make(chan struct{})
+	var calls atomic.Int32
+	a.call = func(string, bool) error {
+		calls.Add(1)
+		<-release
+		return nil
+	}
+	g := NewSyncGroup()
+	g.wrote(a, "/a")
+	var returned atomic.Int32
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			if err := g.flushOthers(b); err != nil {
+				t.Error(err)
+			}
+			returned.Add(1)
+		})
+	}
+	waitFor(t, func() bool { return calls.Load() == 1 })
+	time.Sleep(10 * time.Millisecond)
+	if n := returned.Load(); n != 0 {
+		t.Fatalf("%d callers went on while the flush of a was running", n)
+	}
+	close(release)
+	wg.Wait()
+	if n := calls.Load(); n != 1 {
+		t.Errorf("%d flushes of a, want 1 shared", n)
+	}
+}
 
 // TestDeviceSyncCoalesces checks the group commit of barriers and flushes:
 // every caller gets a call that started after it asked, callers that wait

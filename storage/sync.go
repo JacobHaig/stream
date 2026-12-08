@@ -61,11 +61,19 @@ const (
 // documentation of sync groups above (in sync.go).
 type SyncGroup struct {
 	mu    sync.Mutex
-	dirty map[*device]string // devices written since their last flush, with a directory on each
+	dirty map[*device]dirtyMark // devices written since their last flush
+}
+
+// dirtyMark records the last write of a group to a device: a directory on
+// the device, and the device's round count when the write finished. A
+// flush that starts later, so numbered above it, covers the write.
+type dirtyMark struct {
+	path  string
+	after uint64
 }
 
 // NewSyncGroup returns an empty group.
-func NewSyncGroup() *SyncGroup { return &SyncGroup{dirty: map[*device]string{}} }
+func NewSyncGroup() *SyncGroup { return &SyncGroup{dirty: map[*device]dirtyMark{}} }
 
 type syncKey struct{}
 
@@ -108,8 +116,11 @@ func (g *SyncGroup) wrote(dev *device, path string) {
 	if g == nil || dev == nil || !deviceSyncs {
 		return
 	}
+	after := dev.rounds()
 	g.mu.Lock()
-	g.dirty[dev] = path
+	if m, ok := g.dirty[dev]; !ok || m.after < after {
+		g.dirty[dev] = dirtyMark{path, after}
+	}
 	g.mu.Unlock()
 }
 
@@ -119,30 +130,35 @@ func (g *SyncGroup) flushOthers(dev *device) error {
 	return g.flush(func(d *device) bool { return d != dev })
 }
 
-// flush flushes the devices the group wrote to that pick accepts.
+// flush flushes the devices the group wrote to that pick accepts. It
+// waits for a full flush of each that started after the group's last
+// write to it, so concurrent callers share one, and a caller never goes on
+// while another caller's flush of its writes is still running.
 func (g *SyncGroup) flush(pick func(*device) bool) error {
 	type target struct {
-		d    *device
-		path string
+		d *device
+		m dirtyMark
 	}
-	// A device leaves the dirty set before its flush starts: every write
-	// marked so far has finished (writes are marked when they return), so
-	// the flush covers it. A write marked later stays in the set.
 	g.mu.Lock()
 	var ts []target
-	for d, path := range g.dirty {
+	for d, m := range g.dirty {
 		if pick(d) {
-			ts = append(ts, target{d, path})
-			delete(g.dirty, d)
+			ts = append(ts, target{d, m})
 		}
 	}
 	g.mu.Unlock()
 	var errs []error
 	for _, t := range ts {
-		if err := t.d.sync(true, t.path); err != nil {
-			g.wrote(t.d, t.path) // still not durable
+		if err := t.d.syncAfter(true, t.m.after, t.m.path); err != nil {
 			errs = append(errs, err)
+			continue
 		}
+		// A write marked since has a later mark, and stays.
+		g.mu.Lock()
+		if g.dirty[t.d] == t.m {
+			delete(g.dirty, t.d)
+		}
+		g.mu.Unlock()
 	}
 	return errors.Join(errs...)
 }
@@ -171,19 +187,21 @@ func (s *subBucket) joinsSyncGroups() bool { return JoinsSyncGroups(s.parent) }
 
 // device is one file system device, as the target of barriers and flushes.
 // Concurrent requests share one call (group commit): a caller needs a
-// barrier or flush that starts after its request, and the next one to
-// start serves every caller waiting at that moment.
+// barrier or flush that starts after its writes finished, and the next one
+// to start serves every caller waiting at that moment. Calls are numbered
+// rounds, one at a time.
 type device struct {
 	call func(path string, full bool) error // deviceCall; tests replace it
 
-	mu       sync.Mutex
-	cond     *sync.Cond
-	running  bool
-	started  uint64 // rounds started
-	done     uint64 // rounds finished
-	fullDone uint64 // the last finished round that was a full flush
-	wantFull bool   // a waiter needs a full flush in the next round
-	errs     map[uint64]error
+	mu          sync.Mutex
+	cond        *sync.Cond
+	running     bool
+	runningFull bool   // the running round is a full flush
+	started     uint64 // rounds started; the running round is number started
+	done        uint64 // rounds finished
+	fullDone    uint64 // the last finished round that was a full flush
+	wantFull    bool   // a waiter needs a full flush in the next round
+	errs        map[uint64]error
 }
 
 func newDevice() *device {
@@ -192,16 +210,29 @@ func newDevice() *device {
 	return d
 }
 
+// rounds returns the number of rounds started so far. A round numbered
+// above it starts after the call.
+func (d *device) rounds() uint64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.started
+}
+
 // sync waits for a barrier (full: a full flush) that starts after the
 // call, issuing it if no other caller does. path is a directory on the
 // device that the caller knows exists, to issue the call on.
 func (d *device) sync(full bool, path string) error {
+	return d.syncAfter(full, d.rounds(), path)
+}
+
+// syncAfter waits for a barrier (full: a full flush) numbered above after,
+// issuing it if no other caller does.
+func (d *device) syncAfter(full bool, after uint64, path string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	// The first round that starts after now. A round running now started
-	// before the call, so it does not count.
-	want := d.started + 1
-	if full {
+	want := after + 1
+	// Ask for a full flush unless one numbered want or later is running.
+	if full && !(d.running && d.runningFull && d.started >= want) {
 		d.wantFull = true
 	}
 	for {
@@ -222,11 +253,11 @@ func (d *device) sync(full bool, path string) error {
 		d.running = true
 		d.started++
 		round, isFull := d.started, d.wantFull
-		d.wantFull = false
+		d.runningFull, d.wantFull = isFull, false
 		d.mu.Unlock()
 		err := d.call(path, isFull)
 		d.mu.Lock()
-		d.running = false
+		d.running, d.runningFull = false, false
 		d.done = round
 		if isFull {
 			d.fullDone = round
