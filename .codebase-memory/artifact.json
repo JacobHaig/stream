@@ -1,11 +1,11 @@
 {
     "schema_version": 2,
-    "commit": "af6ec63c7725691fabbfe269a8c58d7e09c9e5e2",
-    "indexed_at": "2026-12-07T21:38:43Z",
+    "commit": "39511dc2ff1e2f8ddb39808e70f21d1c4c3347cd",
+    "indexed_at": "2026-12-08T14:53:05Z",
     "project": "Users-jacobhaig-Documents-GitHub-stream",
-    "nodes": 2151,
-    "edges": 10838,
-    "original_size": 11927552,
-    "compressed_size": 2175085,
+    "nodes": 7999,
+    "edges": 50013,
+    "original_size": 38797312,
+    "compressed_size": 6820863,
     "compression_level": 3
 }
