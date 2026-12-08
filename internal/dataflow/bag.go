@@ -1,21 +1,36 @@
 package dataflow
 
-import "github.com/uhstray-io/stream/zset"
+import (
+	"runtime"
+	"sync"
+	"unsafe"
+
+	"github.com/uhstray-io/stream/zset"
+)
 
 // smallBag is the size up to which a bag finds rows by linear search instead
 // of keeping a map. Most keys hold few rows.
-const smallBag = 8
+const smallBag = 32
 
 // bag is an ordered multiset of rows: the integrated rows for one key of an
 // index. Iteration order is deterministic (it depends only on the sequence of
 // add calls), so outputs built from a bag are deterministic too.
 type bag[T comparable] struct {
-	rows  []zset.Change[T]
-	pos   map[T]int // nil while len(rows) <= smallBag
-	total int64     // sum of all weights
+	rows []zset.Change[T]
+	// pos finds a row of a bag of more than smallBag rows. It is built by
+	// the first search that needs it, so a bag restored from a snapshot
+	// and never changed costs no map.
+	pos   map[T]int
+	total int64 // sum of all weights
 }
 
 func (b *bag[T]) find(r T) int {
+	if b.pos == nil && len(b.rows) > smallBag {
+		b.pos = make(map[T]int, len(b.rows))
+		for j, c := range b.rows {
+			b.pos[c.Row] = j
+		}
+	}
 	if b.pos != nil {
 		if i, ok := b.pos[r]; ok {
 			return i
@@ -41,11 +56,6 @@ func (b *bag[T]) add(r T, w int64) {
 		b.rows = append(b.rows, zset.Change[T]{Row: r, Weight: w})
 		if b.pos != nil {
 			b.pos[r] = len(b.rows) - 1
-		} else if len(b.rows) > smallBag {
-			b.pos = make(map[T]int, len(b.rows))
-			for j, c := range b.rows {
-				b.pos[c.Row] = j
-			}
 		}
 		return
 	}
@@ -160,4 +170,64 @@ func (o *keyOrder[K]) add(k K) bool {
 	o.seen[k] = struct{}{}
 	o.keys = append(o.keys, k)
 	return true
+}
+
+// replayParallel is the number of changes from which replayIndex works on
+// several cores.
+const replayParallel = 8192
+
+// replayIndex applies changes to ix in order: cs[i] has key keys[i]. The
+// result is the same as calling ix.add for each change in order (the same
+// rows in the same order in every bag), but a long list is applied on
+// several cores: first the bag of every change is found, reading the map
+// in parallel and then creating the missing bags; then each worker applies
+// the changes of its share of the bags, in order; last, the bags that
+// ended empty are removed. Bags are independent, so only the order of the
+// changes within one bag matters, and each bag has one worker.
+func replayIndex[K, T comparable](ix index[K, T], keys []K, cs []zset.Change[T]) {
+	workers := min(runtime.GOMAXPROCS(0), 8)
+	if len(cs) < replayParallel || workers < 2 {
+		for i, c := range cs {
+			ix.add(keys[i], c.Row, c.Weight)
+		}
+		return
+	}
+	bags := make([]*bag[T], len(cs))
+	var wg sync.WaitGroup
+	step := (len(cs) + workers - 1) / workers
+	for lo := 0; lo < len(cs); lo += step {
+		hi := min(lo+step, len(cs))
+		wg.Go(func() {
+			for i := lo; i < hi; i++ {
+				bags[i] = ix[keys[i]]
+			}
+		})
+	}
+	wg.Wait()
+	for i := range cs {
+		if bags[i] != nil || cs[i].Weight == 0 {
+			continue
+		}
+		b := ix[keys[i]]
+		if b == nil {
+			b = &bag[T]{}
+			ix[keys[i]] = b
+		}
+		bags[i] = b
+	}
+	for w := range workers {
+		wg.Go(func() {
+			for i, b := range bags {
+				if b != nil && int(uintptr(unsafe.Pointer(b))>>4%uintptr(workers)) == w {
+					b.add(cs[i].Row, cs[i].Weight)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	for i, b := range bags {
+		if b != nil && len(b.rows) == 0 && ix[keys[i]] == b {
+			delete(ix, keys[i])
+		}
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"sync"
 
 	"github.com/uhstray-io/stream/zset"
 )
@@ -38,16 +39,45 @@ type JoinNode[L, R, K, O comparable] struct {
 	rightOnly func(R) O
 	left      index[K, L]
 	right     index[K, R]
-	match     func(L, R) bool // residual predicate; nil means none
-	log       joinLog[L, R]   // changes integrated since the last snapshot
+	match     func(L, R) bool  // residual predicate; nil means none
+	log       joinLog[K, L, R] // changes integrated since the last snapshot
 }
 
 // joinLog records the batches a join integrated since its state was last
 // saved: replaying them over that state rebuilds the current one, bags in
-// the same order.
-type joinLog[L, R any] struct {
+// the same order. lkeys and rkeys hold the key of every change of left and
+// right, in order, so that a delta can be saved with its keys.
+type joinLog[K, L, R comparable] struct {
 	left  []zset.Batch[L]
 	right []zset.Batch[R]
+	lkeys []K
+	rkeys []K
+}
+
+// addLeft integrates a left delta into ix and records it.
+func (lg *joinLog[K, L, R]) addLeft(ix index[K, L], key func(L) K, d zset.Batch[L]) {
+	if len(d) == 0 {
+		return
+	}
+	for _, c := range d {
+		k := key(c.Row)
+		ix.add(k, c.Row, c.Weight)
+		lg.lkeys = append(lg.lkeys, k)
+	}
+	lg.left = append(lg.left, d)
+}
+
+// addRight integrates a right delta into ix and records it.
+func (lg *joinLog[K, L, R]) addRight(ix index[K, R], key func(R) K, d zset.Batch[R]) {
+	if len(d) == 0 {
+		return
+	}
+	for _, c := range d {
+		k := key(c.Row)
+		ix.add(k, c.Row, c.Weight)
+		lg.rkeys = append(lg.rkeys, k)
+	}
+	lg.right = append(lg.right, d)
 }
 
 // WithMatch sets a residual predicate: a left and a right row with equal
@@ -142,12 +172,7 @@ func (n *JoinNode[L, R, K, O]) Step(_ context.Context, inputs []any) (any, error
 			}
 		}
 	}
-	for _, c := range dl {
-		n.left.add(n.lk(c.Row), c.Row, c.Weight)
-	}
-	if len(dl) > 0 {
-		n.log.left = append(n.log.left, dl)
-	}
+	n.log.addLeft(n.left, n.lk, dl)
 	for _, c := range dr {
 		k := n.rk(c.Row)
 		for _, l := range n.left.rows(k) {
@@ -159,12 +184,7 @@ func (n *JoinNode[L, R, K, O]) Step(_ context.Context, inputs []any) (any, error
 			}
 		}
 	}
-	for _, c := range dr {
-		n.right.add(n.rk(c.Row), c.Row, c.Weight)
-	}
-	if len(dr) > 0 {
-		n.log.right = append(n.log.right, dr)
-	}
+	n.log.addRight(n.right, n.rk, dr)
 
 	if outer {
 		// Emit rows that lost their last match, using the new state.
@@ -213,12 +233,7 @@ func (n *JoinNode[L, R, K, O]) stepResidual(dl zset.Batch[L], dr zset.Batch[R]) 
 			}
 		}
 	}
-	for _, c := range dl {
-		n.left.add(n.lk(c.Row), c.Row, c.Weight)
-	}
-	if len(dl) > 0 {
-		n.log.left = append(n.log.left, dl)
-	}
+	n.log.addLeft(n.left, n.lk, dl)
 	for _, c := range dr {
 		for _, l := range n.left.rows(n.rk(c.Row)) {
 			if n.match(l.Row, c.Row) {
@@ -226,12 +241,7 @@ func (n *JoinNode[L, R, K, O]) stepResidual(dl zset.Batch[L], dr zset.Batch[R]) 
 			}
 		}
 	}
-	for _, c := range dr {
-		n.right.add(n.rk(c.Row), c.Row, c.Weight)
-	}
-	if len(dr) > 0 {
-		n.log.right = append(n.log.right, dr)
-	}
+	n.log.addRight(n.right, n.rk, dr)
 	if outer {
 		for _, k := range keys.keys {
 			n.unmatched(k, 1, emit)
@@ -307,10 +317,10 @@ func (n *JoinNode[L, R, K, O]) Snapshot(w io.Writer) error {
 	lc, ok2 := codecOf[L]()
 	rc, ok3 := codecOf[R]()
 	if ok1 && ok2 && ok3 {
-		sw := newStateWriter()
+		sw := newStateWriter(w)
 		putIndex(sw, n.left, kc, lc)
 		putIndex(sw, n.right, kc, rc)
-		return sw.flush(w)
+		return sw.close()
 	}
 	return encodeState(w, joinState[K, L, R]{Left: n.left.entries(), Right: n.right.entries()})
 }
@@ -321,7 +331,7 @@ func (n *JoinNode[L, R, K, O]) Restore(r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	n.log = joinLog[L, R]{}
+	n.log = joinLog[K, L, R]{}
 	if isBinaryState(b) {
 		kc, ok1 := codecOf[K]()
 		lc, ok2 := codecOf[L]()
@@ -349,14 +359,18 @@ func (n *JoinNode[L, R, K, O]) Restore(r io.Reader) error {
 	return nil
 }
 
-// joinDelta is the gob form of a join's change log.
-type joinDelta[L, R any] struct {
+// joinDelta is the gob form of a join's change log. lkeys and rkeys (not
+// in the gob form) hold the key of each change of a binary delta of
+// version 2 or later; they are nil for older deltas.
+type joinDelta[K, L, R comparable] struct {
 	Left  []zset.Change[L]
 	Right []zset.Change[R]
+	lkeys []K
+	rkeys []K
 }
 
-func (lg joinLog[L, R]) flat() joinDelta[L, R] {
-	var d joinDelta[L, R]
+func (lg joinLog[K, L, R]) flat() joinDelta[K, L, R] {
+	var d joinDelta[K, L, R]
 	for _, b := range lg.left {
 		d.Left = append(d.Left, b...)
 	}
@@ -366,22 +380,25 @@ func (lg joinLog[L, R]) flat() joinDelta[L, R] {
 	return d
 }
 
-// writeJoinDelta writes the changes integrated into the two sides.
-func writeJoinDelta[L, R any](w io.Writer, lg joinLog[L, R]) error {
+// writeJoinDelta writes the changes integrated into the two sides, each
+// with its key.
+func writeJoinDelta[K, L, R comparable](w io.Writer, lg joinLog[K, L, R]) error {
+	kc, ok0 := codecOf[K]()
 	lc, ok1 := codecOf[L]()
 	rc, ok2 := codecOf[R]()
-	if !ok1 || !ok2 {
+	if !ok0 || !ok1 || !ok2 {
 		return encodeState(w, lg.flat())
 	}
-	sw := newStateWriter()
-	putBatches(sw, lg.left, lc)
-	putBatches(sw, lg.right, rc)
-	return sw.flush(w)
+	sw := newStateWriter(w)
+	putKeyedBatches(sw, lg.left, lg.lkeys, kc, lc)
+	putKeyedBatches(sw, lg.right, lg.rkeys, kc, rc)
+	return sw.close()
 }
 
-// readJoinDelta reads what writeJoinDelta wrote.
-func readJoinDelta[L, R any](r io.Reader) (joinDelta[L, R], error) {
-	var d joinDelta[L, R]
+// readJoinDelta reads what writeJoinDelta wrote, or a delta of version 1
+// (without keys).
+func readJoinDelta[K, L, R comparable](r io.Reader) (joinDelta[K, L, R], error) {
+	var d joinDelta[K, L, R]
 	b, err := readState(r)
 	if err != nil {
 		return d, err
@@ -390,37 +407,80 @@ func readJoinDelta[L, R any](r io.Reader) (joinDelta[L, R], error) {
 		err := decodeState(bytes.NewReader(b), &d)
 		return d, err
 	}
+	kc, ok0 := codecOf[K]()
 	lc, ok1 := codecOf[L]()
 	rc, ok2 := codecOf[R]()
-	if !ok1 || !ok2 {
+	if !ok0 || !ok1 || !ok2 {
 		return d, fmt.Errorf("%w: binary delta for a join of %T", errState, *new(L))
 	}
 	sr, err := newStateReader(b)
 	if err != nil {
 		return d, err
 	}
-	d.Left = getChanges(sr, lc)
-	d.Right = getChanges(sr, rc)
+	if sr.version < 2 {
+		d.Left = getChanges(sr, lc)
+		d.Right = getChanges(sr, rc)
+	} else {
+		d.lkeys, d.Left = getKeyedChanges(sr, kc, lc)
+		d.rkeys, d.Right = getKeyedChanges(sr, kc, rc)
+	}
 	return d, sr.done()
+}
+
+// readKeyedJoinDelta reads a delta written by writeJoinDelta, with a key
+// for every change: the saved key, or for a delta saved without keys, the
+// key computed by lk or rk.
+func readKeyedJoinDelta[K, L, R comparable](b []byte, lk func(L) K, rk func(R) K) (joinDelta[K, L, R], error) {
+	d, err := readJoinDelta[K, L, R](&ownedBytes{b: b})
+	if err != nil {
+		return d, err
+	}
+	if d.lkeys == nil && len(d.Left) > 0 {
+		d.lkeys = make([]K, len(d.Left))
+		for i, c := range d.Left {
+			d.lkeys[i] = lk(c.Row)
+		}
+	}
+	if d.rkeys == nil && len(d.Right) > 0 {
+		d.rkeys = make([]K, len(d.Right))
+		for i, c := range d.Right {
+			d.rkeys[i] = rk(c.Row)
+		}
+	}
+	return d, nil
 }
 
 func (n *JoinNode[L, R, K, O]) snapshotDelta(w io.Writer) error { return writeJoinDelta(w, n.log) }
 
 func (n *JoinNode[L, R, K, O]) restoreDelta(r io.Reader) error {
-	d, err := readJoinDelta[L, R](r)
+	b, err := readState(r)
 	if err != nil {
 		return err
 	}
-	for _, c := range d.Left {
-		n.left.add(n.lk(c.Row), c.Row, c.Weight)
-	}
-	for _, c := range d.Right {
-		n.right.add(n.rk(c.Row), c.Row, c.Weight)
+	return n.restoreDeltas([][]byte{b})
+}
+
+// restoreDeltas applies deltas in order. The two sides are independent,
+// so they are applied at the same time.
+func (n *JoinNode[L, R, K, O]) restoreDeltas(bs [][]byte) error {
+	for i, b := range bs {
+		d, err := readKeyedJoinDelta(b, n.lk, n.rk)
+		if err != nil {
+			return fmt.Errorf("delta %d: %w", i+1, err)
+		}
+		var wg sync.WaitGroup
+		if len(d.Left) > 0 && len(d.Right) > 0 {
+			wg.Go(func() { replayIndex(n.left, d.lkeys, d.Left) })
+		} else {
+			replayIndex(n.left, d.lkeys, d.Left)
+		}
+		replayIndex(n.right, d.rkeys, d.Right)
+		wg.Wait()
 	}
 	return nil
 }
 
-func (n *JoinNode[L, R, K, O]) clearDelta() { n.log = joinLog[L, R]{} }
+func (n *JoinNode[L, R, K, O]) clearDelta() { n.log = joinLog[K, L, R]{} }
 
 // LookupJoinNode is a stream-static join. Each left change is joined with the
 // right side's integrated state at that epoch (including the right side's
@@ -432,7 +492,7 @@ type LookupJoinNode[L, R, K, O comparable] struct {
 	rk    func(R) K
 	pair  func(L, R) O
 	right index[K, R]
-	log   joinLog[L, R] // right-side changes since the last snapshot
+	log   joinLog[K, L, R] // right-side changes since the last snapshot
 }
 
 // NewLookupJoin returns a stream-static join node.
@@ -460,12 +520,7 @@ func (n *LookupJoinNode[L, R, K, O]) Step(_ context.Context, inputs []any) (any,
 	if err != nil {
 		return nil, err
 	}
-	for _, c := range dr {
-		n.right.add(n.rk(c.Row), c.Row, c.Weight)
-	}
-	if len(dr) > 0 {
-		n.log.right = append(n.log.right, dr)
-	}
+	n.log.addRight(n.right, n.rk, dr)
 	var out zset.Batch[O]
 	for _, c := range dl {
 		for _, r := range n.right.rows(n.lk(c.Row)) {
@@ -482,9 +537,9 @@ func (n *LookupJoinNode[L, R, K, O]) Snapshot(w io.Writer) error {
 	kc, ok1 := codecOf[K]()
 	rc, ok2 := codecOf[R]()
 	if ok1 && ok2 {
-		sw := newStateWriter()
+		sw := newStateWriter(w)
 		putIndex(sw, n.right, kc, rc)
-		return sw.flush(w)
+		return sw.close()
 	}
 	return encodeState(w, n.right.entries())
 }
@@ -495,7 +550,7 @@ func (n *LookupJoinNode[L, R, K, O]) Restore(r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	n.log = joinLog[L, R]{}
+	n.log = joinLog[K, L, R]{}
 	if isBinaryState(b) {
 		kc, ok1 := codecOf[K]()
 		rc, ok2 := codecOf[R]()
@@ -526,14 +581,23 @@ func (n *LookupJoinNode[L, R, K, O]) snapshotDelta(w io.Writer) error {
 }
 
 func (n *LookupJoinNode[L, R, K, O]) restoreDelta(r io.Reader) error {
-	d, err := readJoinDelta[L, R](r)
+	b, err := readState(r)
 	if err != nil {
 		return err
 	}
-	for _, c := range d.Right {
-		n.right.add(n.rk(c.Row), c.Row, c.Weight)
+	return n.restoreDeltas([][]byte{b})
+}
+
+// restoreDeltas applies deltas in order.
+func (n *LookupJoinNode[L, R, K, O]) restoreDeltas(bs [][]byte) error {
+	for i, b := range bs {
+		d, err := readKeyedJoinDelta(b, n.lk, n.rk)
+		if err != nil {
+			return fmt.Errorf("delta %d: %w", i+1, err)
+		}
+		replayIndex(n.right, d.rkeys, d.Right)
 	}
 	return nil
 }
 
-func (n *LookupJoinNode[L, R, K, O]) clearDelta() { n.log = joinLog[L, R]{} }
+func (n *LookupJoinNode[L, R, K, O]) clearDelta() { n.log = joinLog[K, L, R]{} }

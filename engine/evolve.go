@@ -605,6 +605,7 @@ func (r *runner) recomputePart(ctx context.Context, rec offsetRecord, prog *prog
 	}
 
 	// Restore the kept tables' state, found by table and place.
+	var jobs []restoreJob
 	seq := map[string]int{}
 	for _, n := range g.Nodes() {
 		if !n.Stateful() {
@@ -622,13 +623,14 @@ func (r *runner) recomputePart(ctx context.Context, rec offsetRecord, prog *prog
 		if i < 0 {
 			return nil, nil, false, nil
 		}
-		if err := r.restoreNode(ctx, g, n.ID(), base.Epoch, base.Nodes[i]); err != nil {
-			var rf *restoreFailed
-			if errors.As(err, &rf) {
-				return nil, nil, false, nil
-			}
-			return nil, nil, false, err
+		jobs = append(jobs, restoreJob{id: n.ID(), nm: base.Nodes[i]})
+	}
+	if err := r.restoreNodes(ctx, g, base.Epoch, jobs); err != nil {
+		var rf *restoreFailed
+		if errors.As(err, &rf) {
+			return nil, nil, false, nil
 		}
+		return nil, nil, false, err
 	}
 
 	// readFor reads every source that a node of the selected tables reads.
