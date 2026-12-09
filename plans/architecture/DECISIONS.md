@@ -68,7 +68,8 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 
 | ADR | Decision | Status | Record |
 |-----|----------|--------|--------|
-| [ADR-0002](2026/2026-12.md#adr-0002--use-the-go-standard-library-only-no-third-party-modules) | Zero external dependencies: standard library only | Accepted | 2026-12 |
+| [ADR-0002](2026/2026-12.md#adr-0002--use-the-go-standard-library-only-no-third-party-modules) | Zero external dependencies: standard library only | Superseded by ADR-0014 | 2026-12 |
+| [ADR-0014](2026/2026-12.md#adr-0014--allow-a-third-party-module-only-with-an-explicit-reason-and-a-small-dependency-tree) | A third-party module only with an explicit reason, a small dependency tree, and never in the core | Accepted | 2026-12 |
 
 ### Storage and table format
 

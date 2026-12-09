@@ -101,7 +101,7 @@ uses all of them. The service is layered on top: `config` stands alone;
 `observe`; `server` puts `schedule`, `observe` and `internal/sqlproject`
 behind HTTP; `internal/cli` uses `server`; `cmd/stream` is `internal/cli`.
 The engine does not import any of them. No package imports a third-party
-module (ADR-0002).
+module so far; the core never may (ADR-0014).
 
 ## Dynamic rows and the logical plan
 
@@ -284,7 +284,7 @@ since then.
 | ADR | Decision |
 |---|---|
 | ADR-0001 | One Z-set change model (DBSP) runs streaming tables, MVs and CDC |
-| ADR-0002 | Zero external dependencies: standard library only |
+| ADR-0002 | Zero external dependencies: standard library only (superseded by ADR-0014) |
 | ADR-0003 | Micro-batch epochs with an offset log and a commit log for exactly-once |
 | ADR-0004 | Our own table format: commit log of Z-set delta files, JSON Lines data |
 | ADR-0005 | Generic methods where allowed; package functions for type-wrapping operators; typed API over an erased graph |
@@ -295,6 +295,7 @@ since then.
 | ADR-0010 | One long-lived process (`stream serve`) with a scheduler, dashboard, API and metrics |
 | ADR-0011 | One full device flush per epoch, with ordering barriers for the writes before it |
 | ADR-0012 | Parallel parts inside operators with output independent of core count; UDFs must be pure |
+| ADR-0014 | A third-party module only with an explicit reason, a small dependency tree, and never in the core |
 
 Full records: [plans/architecture/2026/2026-12.md](plans/architecture/2026/2026-12.md).
 

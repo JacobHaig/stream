@@ -4,7 +4,7 @@ A Go framework for declarative streaming data pipelines: streaming tables,
 materialized views, AUTO CDC (SCD type 1 and 2), expectations, joins and
 aggregates, and an engine that runs many pipelines at the same time. It is in
 the style of Databricks Lakeflow / Spark Declarative Pipelines, written in Go
-with the standard library only.
+with no third-party modules so far.
 
 Every dataset is a stream of changes (a Z-set: rows with +1/-1 weights), so
 streaming tables, materialized views and CDC tables all run on one incremental
@@ -150,7 +150,8 @@ Kafka and database CDC connectors, distributed execution. See
 [the handoff](plans/development/2026-12-08-project-state-and-handoff.md)
 for the full state and the open work.
 
-Requires Go 1.27. No third-party modules.
+Requires Go 1.27. No third-party modules so far; one is added only with an
+explicit reason and a small dependency tree (ADR-0014).
 
 ## Conventions
 

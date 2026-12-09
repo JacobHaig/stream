@@ -22,7 +22,7 @@ works. Then read ARCHITECTURE.md and `plans/architecture/DECISIONS.md`.
 
 ## Stack & layout
 
-- Stack: Go 1.27, standard library only. Module `github.com/uhstray-io/stream`.
+- Stack: Go 1.27, standard library only so far (see rule 1). Module `github.com/uhstray-io/stream`.
 - Packages (see [ARCHITECTURE.md](ARCHITECTURE.md)): the root package `stream`
   (primary struct-free API), `row/`, `plan/`, `internal/sql/...`, `zset/`, `typed/`,
   `typed/typedtest/`, `internal/dataflow/`, `storage/`, `storage/s3/`,
@@ -50,11 +50,17 @@ works. Then read ARCHITECTURE.md and `plans/architecture/DECISIONS.md`.
 
 These come from the foundation plan (§2) and apply to every change.
 
-1. **No third-party modules.** `go.mod` has no `require` block. We write the S3
-   client, the formats, the state store and the table format ourselves. Test
-   helpers are stdlib too: `testing`, `net/http/httptest`, `testing/synctest`,
-   `math/rand/v2`. If you think a dependency is needed, stop and raise it; do
-   not add it. (ADR-0002.)
+1. **No third-party module without an explicit reason.** The standard
+   library is the default, and today `go.mod` has no `require` block. A
+   module may be added only when it is fundamental to a feature (a format, a
+   wire protocol, a cloud client, a state store), its whole tree adds at most
+   about five modules (`go mod graph`), it is pure Go, it is used at the edge
+   and never by the core (`zset`, `row`, `plan`, the dataflow, the engine),
+   and the owner approves it. No frameworks with tens or hundreds of
+   modules. Record each one below with its reason and its module count.
+   Raise it before adding it. (ADR-0014, which replaced ADR-0002.)
+
+   Dependencies: none yet.
 2. **Use Go 1.27 features where they help.** Generic methods for the fluent
    API, `iter.Seq` / `iter.Seq2` for row iteration, `encoding/json` (v2-backed),
    `hash/maphash`.

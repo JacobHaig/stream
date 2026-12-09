@@ -6,7 +6,7 @@ Onboarding for humans and agents.
 
 1. Install Go 1.27 or later (`go version` should print `go1.27` or higher).
    There is nothing else to install: the module has no third-party
-   dependencies.
+   dependencies so far.
 2. Clone the repo and turn on its git hooks (once per clone):
 
    ```sh
@@ -88,7 +88,7 @@ To compare two commits, build `./bench/cmd/report` at each and run
 
 - Read the **[handoff](plans/development/2026-12-08-project-state-and-handoff.md)**
   for the state of the project and the open work.
-- Read **AGENTS.md** first (ground rules: stdlib only, the generic-method rule,
+- Read **AGENTS.md** first (ground rules: stdlib by default, the generic-method rule,
   reference-evaluator tests, `-race`), then **ARCHITECTURE.md**.
 - Plans live in `plans/development/`; work status lives in the work tracker
   and the PRs, not in a file.
