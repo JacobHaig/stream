@@ -15,12 +15,18 @@ Onboarding for humans and agents.
 
 ## Run
 
+`make help` lists every target. The ones used most:
+
 ```sh
-make check   # gofmt check + go vet + go test -race ./...
-make test    # go test -race ./...
-make fmt     # format all Go files
-make cover   # tests with a coverage report (coverage.out)
+make check      # what CI runs: gofmt check, go vet, go test -race ./...
+make test-fast  # the tests without the race detector (it needs a C compiler)
+make demo       # build the demo project, then serve it at http://127.0.0.1:8081/
+make build      # bin/stream; make release builds it for every platform into dist/
+make bench-save # run the benchmarks 5 times and save a record in bench/results
 ```
+
+On Windows, install GNU make (`scoop install make`) or use the
+`mingw32-make` that comes with Strawberry Perl, and run it from Git Bash.
 
 Run the examples (see [examples/README.md](examples/README.md)):
 
@@ -40,9 +46,20 @@ runs: its `.sql` files, `landing/` with four days of input files, and
 `_lake/` with the tables.
 
 ```sh
-go run ./examples/medallion-sql -dir ./demo   # ./demo must be new or empty
-go run ./cmd/stream serve ./demo              # or: go install ./cmd/stream, then stream serve ./demo
+make demo
 ```
+
+That runs the example into `_scratch/medallion` and serves it. By hand:
+
+```sh
+go run ./examples/medallion-sql -dir ./medallion   # must be new or empty
+go run ./cmd/stream serve ./medallion
+```
+
+The folder must be named `medallion`. `stream serve` names a pipeline after
+its folder, and the checkpoints the example wrote belong to the pipeline
+`medallion`. Under another name, the pipeline starts over and adds its rows
+to the tables a second time.
 
 `stream serve` prints the dashboard URL (default `http://127.0.0.1:8081/`)
 and runs until Ctrl-C. Open the URL in a browser. The folder has no

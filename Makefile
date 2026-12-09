@@ -1,27 +1,160 @@
-.PHONY: all fmt fmt-check vet test cover check
+# Run 'make help' for the list of targets.
+#
+# Variables you can set on the command line:
+#   DIR=path        project folder for validate, run, serve and show (default: the demo)
+#   ADDR=host:port  address for serve (default 127.0.0.1:8081; never 8080)
+#   TABLE=name      table for show
+#   SIZE=small|full benchmark size (default full)
+#   RUNS=n          benchmark repetitions (default 5)
+#   LABEL=word      name added to a saved benchmark record
+#   FUZZTIME=30s    time per fuzz target
+#
+# On Windows, install GNU make (scoop install make) and run it from Git Bash,
+# or use the mingw32-make that comes with Strawberry Perl.
 
-GO ?= go
+GO       ?= go
+EXE      := $(shell $(GO) env GOEXE)
+BIN      := bin/stream$(EXE)
+DEMO     := _scratch/medallion
+DIR      ?= $(DEMO)
+ADDR     ?= 127.0.0.1:8081
+SIZE     ?= full
+RUNS     ?= 5
+LABEL    ?=
+FUZZTIME ?= 30s
+
+# Release builds: one binary per system, with no C code so it runs anywhere.
+PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64
+
+.DEFAULT_GOAL := help
+.PHONY: help all check fmt fmt-check vet test test-fast e2e cover cover-html fuzz \
+	build install release clean \
+	demo demo-data validate run run-continuous serve show \
+	examples example-medallion example-medallion-sql example-local example-typed \
+	bench bench-small bench-save bench-compare bench-history
+
+help: ## Show this list
+	@awk 'BEGIN {FS = ":.*## "} /^## / {printf "\n%s\n", substr($$0, 4)} /^[a-z0-9-]+:.*## / {printf "  %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@echo
+
+## Develop
 
 all: check
 
-# Format all Go files in place.
-fmt:
+check: fmt-check vet test ## Everything CI checks: formatting, vet, all tests with the race detector
+
+fmt: ## Format every Go file in place
 	gofmt -w .
 
-# Fail if any Go file is not gofmt-formatted.
-fmt-check:
+fmt-check: ## Fail if a Go file is not formatted
 	@out="$$(gofmt -l .)"; if [ -n "$$out" ]; then echo "gofmt needed on:"; echo "$$out"; exit 1; fi
 
-vet:
+vet: ## Run go vet
 	$(GO) vet ./...
 
-# Every test runs with the race detector.
-test:
+test: ## Run every test with the race detector (needs a C compiler)
 	$(GO) test -race ./...
 
-# Tests with a coverage profile in coverage.out, then the total.
-cover:
+test-fast: ## Run every test without the race detector
+	$(GO) test ./...
+
+e2e: ## Run the end-to-end tests: whole pipelines on a folder and on fake S3, and the server
+	$(GO) test -race -count=1 ./e2e/...
+
+cover: ## Run the tests with coverage; print the total
 	$(GO) test -race -covermode=atomic -coverprofile=coverage.out ./...
 	$(GO) tool cover -func=coverage.out | tail -n 1
 
-check: fmt-check vet test
+cover-html: cover ## Open the coverage report in a browser
+	$(GO) tool cover -html=coverage.out
+
+fuzz: ## Fuzz each parser and decoder for FUZZTIME
+	$(GO) test -run '^$$' -fuzz '^FuzzParse$$' -fuzztime $(FUZZTIME) ./internal/sql/parser
+	$(GO) test -run '^$$' -fuzz '^FuzzParseYAML$$' -fuzztime $(FUZZTIME) ./config
+	$(GO) test -run '^$$' -fuzz '^FuzzCSVDecode$$' -fuzztime $(FUZZTIME) ./format
+	$(GO) test -run '^$$' -fuzz '^FuzzJSONLinesDecode$$' -fuzztime $(FUZZTIME) ./format
+	$(GO) test -run '^$$' -fuzz '^FuzzJSONRows$$' -fuzztime $(FUZZTIME) ./format
+	$(GO) test -run '^$$' -fuzz '^FuzzFromEncoding$$' -fuzztime $(FUZZTIME) ./row
+
+## Build and ship
+
+build: ## Build the stream command into bin/
+	$(GO) build -trimpath -o $(BIN) ./cmd/stream
+	@echo "built $(BIN)"
+
+install: ## Install the stream command into your Go bin folder
+	$(GO) install -trimpath ./cmd/stream
+
+release: ## Build stream for every platform into dist/
+	@rm -rf dist && mkdir -p dist
+	@for p in $(PLATFORMS); do \
+		os=$${p%/*}; arch=$${p#*/}; ext=; [ $$os = windows ] && ext=.exe; \
+		out=dist/stream-$$os-$$arch$$ext; \
+		echo "building $$out"; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -o $$out ./cmd/stream || exit 1; \
+	done
+
+clean: ## Remove built binaries, coverage output and the demo
+	rm -rf bin dist coverage.out $(DEMO)
+
+## Run the engine
+
+demo: demo-data ## Build the demo project, then serve it with the dashboard at ADDR
+	$(MAKE) serve DIR=$(DEMO)
+
+demo-data: ## Create the demo project (the medallion SQL pipeline, four days of data) in _scratch/medallion
+	rm -rf $(DEMO)
+	$(GO) run ./examples/medallion-sql -dir $(DEMO)
+	@echo "demo project ready in $(DEMO)"
+
+validate: build ## Parse and check the SQL in DIR; print each table's schema and plan
+	$(BIN) validate $(DIR)
+
+run: build ## Run the pipelines in DIR once
+	$(BIN) run $(DIR) --once
+
+run-continuous: build ## Run the pipelines in DIR until Ctrl-C, checking for new files every 10s
+	$(BIN) run $(DIR) --continuous
+
+serve: build ## Serve DIR: dashboard at http://ADDR/, API at /api/, metrics at /metrics
+	@echo "dashboard: http://$(ADDR)/  (Ctrl-C to stop)"
+	$(BIN) serve $(DIR) --addr $(ADDR)
+
+show: build ## Print the rows of TABLE in DIR
+	@if [ -z "$(TABLE)" ]; then echo "usage: make show TABLE=name [DIR=path]"; exit 2; fi
+	$(BIN) show $(TABLE) --dir $(DIR)
+
+## Examples
+
+examples: example-medallion example-medallion-sql example-local example-typed ## Run every example that needs no cloud account
+
+example-medallion: ## Bronze, silver and gold over four days, in Go
+	$(GO) run ./examples/medallion
+
+example-medallion-sql: ## The same pipeline from .sql files
+	$(GO) run ./examples/medallion-sql
+
+example-local: ## Three pipelines in one engine
+	$(GO) run ./examples/local
+
+example-typed: ## The optional API with Go structs
+	$(GO) run ./examples/typed
+
+## Benchmarks
+
+bench: ## Run the benchmark suite once and print the report
+	$(GO) run ./bench/cmd/report -size $(SIZE)
+
+bench-small: ## A quick benchmark run on the small data set
+	$(GO) run ./bench/cmd/report -size small
+
+bench-save: ## Run the suite RUNS times and save a record in bench/results
+	$(GO) run ./bench/cmd/report -size $(SIZE) -repeat $(RUNS) -save bench/results $(if $(LABEL),-label $(LABEL))
+
+bench-compare: ## Compare the two newest saved records
+	@set -- $$(ls bench/results/*.json | tail -n 2); \
+	if [ $$# -lt 2 ]; then echo "need two records in bench/results; run make bench-save"; exit 2; fi; \
+	$(GO) run ./bench/cmd/compare "$$1" "$$2"
+
+bench-history: ## Show the medians of every saved record
+	$(GO) run ./bench/cmd/compare bench/results
