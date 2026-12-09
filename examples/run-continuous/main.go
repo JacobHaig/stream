@@ -15,7 +15,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/uhstray-io/stream"
@@ -37,7 +39,7 @@ var batches = []string{
 
 func main() {
 	dir := flag.String("dir", "", "folder for the input files, tables and checkpoints (default: a new temporary folder)")
-	runFor := flag.Duration("for", 3*time.Second, "how long the pipeline runs before it stops")
+	runFor := flag.Duration("for", 30*time.Second, "the longest the pipeline runs; it stops as soon as every file is in")
 	flag.Parse()
 	slog.SetLogLoggerLevel(slog.LevelWarn) // show only the engine's warnings and errors
 	if err := run(context.Background(), os.Stdout, *dir, *runFor); err != nil {
@@ -46,7 +48,7 @@ func main() {
 	}
 }
 
-// run is the whole example. The test calls it with a short runFor.
+// run is the whole example. The test calls it.
 func run(ctx context.Context, out io.Writer, dir string, runFor time.Duration) error {
 	// 1. Choose the folder that holds everything. The program prints from
 	//    two goroutines (the file writer and the engine), so the output is
@@ -70,7 +72,16 @@ func run(ctx context.Context, out io.Writer, dir string, runFor time.Duration) e
 	p.MaterializedView("spend_per_customer", spend)
 
 	// 3. Make the engine. OnEvent prints each epoch as it is committed:
-	//    which tables changed, and by how many rows.
+	//    which tables changed, and by how many rows. It also counts the
+	//    orders, so the run ends as soon as every file is in; runFor is
+	//    only the longest it waits.
+	ctx, stop := context.WithTimeout(ctx, runFor)
+	defer stop()
+	var want int64
+	for _, b := range batches {
+		want += int64(strings.Count(b, "\n"))
+	}
+	var orderRows atomic.Int64
 	printEpoch := func(ev engine.Event) {
 		if ev.Type != engine.EventEpochCommitted {
 			return
@@ -78,6 +89,9 @@ func run(ctx context.Context, out io.Writer, dir string, runFor time.Duration) e
 		for _, t := range ev.Tables {
 			if t.Committed {
 				fmt.Fprintf(out, "  epoch %d: %s +%d -%d\n", ev.Epoch, t.Name, t.Added, t.Removed)
+			}
+			if t.Name == "orders" && orderRows.Add(t.Added) >= want {
+				stop() // every order is in: end the run
 			}
 		}
 	}
@@ -95,10 +109,8 @@ func run(ctx context.Context, out io.Writer, dir string, runFor time.Duration) e
 	// 5. Write the files while the pipeline runs: one batch at a time, a
 	//    little apart. Each file is written under a temporary name, then
 	//    renamed, so the engine never reads half a file.
-	ctx, stop := context.WithTimeout(ctx, runFor)
-	defer stop()
 	go func() {
-		pause := runFor / time.Duration(2*len(batches))
+		const pause = 300 * time.Millisecond
 		for i, batch := range batches {
 			time.Sleep(pause)
 			name := fmt.Sprintf("batch-%d.jsonl", i+1)
@@ -110,9 +122,10 @@ func run(ctx context.Context, out io.Writer, dir string, runFor time.Duration) e
 		}
 	}()
 
-	// 6. Run until the time is up. Canceling the context is the normal way
-	//    to stop a continuous pipeline, so it is not an error.
-	fmt.Fprintf(out, "\nRunning for %s; new files are processed as they arrive:\n", runFor)
+	// 6. Run until every order is in, or the time is up. Canceling the
+	//    context is the normal way to stop a continuous pipeline, so it is
+	//    not an error.
+	fmt.Fprintf(out, "\nRunning (at most %s); new files are processed as they arrive:\n", runFor)
 	if err := e.Run(ctx); err != nil {
 		return err
 	}

@@ -7,11 +7,11 @@ import (
 	"time"
 )
 
-// TestRun runs the pipeline for a short time and checks that every file
-// that arrived while it ran was processed.
+// TestRun runs the pipeline until every file is in (the minute is only a
+// limit) and checks that each file was processed.
 func TestRun(t *testing.T) {
 	var out bytes.Buffer
-	if err := run(t.Context(), &out, t.TempDir(), 1500*time.Millisecond); err != nil {
+	if err := run(t.Context(), &out, t.TempDir(), time.Minute); err != nil {
 		t.Fatalf("run: %v\n%s", err, out.String())
 	}
 	want := `

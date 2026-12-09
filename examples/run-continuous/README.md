@@ -2,12 +2,13 @@
 
 A pipeline that keeps running while new files arrive. The program writes
 three files, a little apart, while the engine runs. Each file is processed
-in its own epoch, as it arrives. The run stops by itself after `-for`.
+in its own epoch, as it arrives. The run stops by itself once every file
+is in; `-for` is the longest it waits.
 
 ```sh
-go run ./examples/run-continuous              # from the repo root; runs for 3s
+go run ./examples/run-continuous              # from the repo root; stops when every file is in
 go run .                                      # from this folder
-go run ./examples/run-continuous -for 10s     # run longer
+go run ./examples/run-continuous -for 10s     # wait at most 10s
 go run ./examples/run-continuous -dir ./demo  # choose the folder (new or empty)
 ```
 

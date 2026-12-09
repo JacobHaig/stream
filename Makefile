@@ -15,7 +15,7 @@
 GO       ?= go
 EXE      := $(shell $(GO) env GOEXE)
 BIN      := bin/stream$(EXE)
-DEMO     := _scratch/medallion
+DEMO     := _scratch/shop
 DIR      ?= $(DEMO)
 ADDR     ?= 127.0.0.1:8081
 SIZE     ?= full
@@ -102,9 +102,9 @@ clean: ## Remove built binaries, coverage output and the demo
 demo: demo-data ## Build the demo project, then serve it with the dashboard at ADDR
 	$(MAKE) serve DIR=$(DEMO)
 
-demo-data: ## Create the demo project (the medallion SQL pipeline, four days of data) in _scratch/medallion
+demo-data: ## Create the demo project (the sql-medallion example, pipeline "shop") in _scratch/shop
 	rm -rf $(DEMO)
-	$(GO) run ./examples/medallion-sql -dir $(DEMO)
+	$(GO) run ./examples/sql-medallion -dir $(DEMO)
 	@echo "demo project ready in $(DEMO)"
 
 validate: build ## Parse and check the SQL in DIR; print each table's schema and plan
@@ -126,19 +126,8 @@ show: build ## Print the rows of TABLE in DIR
 
 ## Examples
 
-examples: example-medallion example-medallion-sql example-local example-typed ## Run every example that needs no cloud account
-
-example-medallion: ## Bronze, silver and gold over four days, in Go
-	$(GO) run ./examples/medallion
-
-example-medallion-sql: ## The same pipeline from .sql files
-	$(GO) run ./examples/medallion-sql
-
-example-local: ## Three pipelines in one engine
-	$(GO) run ./examples/local
-
-example-typed: ## The optional API with Go structs
-	$(GO) run ./examples/typed
+examples: ## Run every example but storage-s3 (go run ./examples/NAME runs one; examples/README.md lists them)
+	@for d in examples/*/; do 		n=$$(basename $$d); [ $$n = storage-s3 ] && continue; 		args=; [ $$n = run-serve ] && args="-addr 127.0.0.1:0"; 		echo "=== $$n"; $(GO) run ./$$d $$args || exit 1; 	done
 
 ## Benchmarks
 

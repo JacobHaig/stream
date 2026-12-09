@@ -293,7 +293,7 @@ func TestReadTableByAbsolutePath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := bind.FormatPipeline(pl); !strings.Contains(got, "scan source ") {
+	if got := plan.FormatPipeline(pl); !strings.Contains(got, "scan source ") {
 		t.Fatalf("got\n%s", got)
 	}
 }
