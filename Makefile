@@ -31,7 +31,7 @@ PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 win
 	build install release clean \
 	demo demo-data validate run run-continuous serve show \
 	examples example-medallion example-medallion-sql example-local example-typed \
-	bench bench-small bench-save bench-compare bench-history
+	bench bench-small bench-save bench-compare bench-history 	replay replay-medium replay-large
 
 help: ## Show this list
 	@awk 'BEGIN {FS = ":.*## "} /^## / {printf "\n%s\n", substr($$0, 4)} /^[a-z0-9-]+:.*## / {printf "  %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -158,3 +158,12 @@ bench-compare: ## Compare the two newest saved records
 
 bench-history: ## Show the medians of every saved record
 	$(GO) run ./bench/cmd/compare bench/results
+
+replay: ## Replay late, swapped and repeated batches through the engine and check every update (small, seconds)
+	$(GO) run ./bench/cmd/replay -size small
+
+replay-medium: ## The replay suite at medium size (about 60 MiB of input)
+	$(GO) run ./bench/cmd/replay -size medium
+
+replay-large: ## The replay suite with about 1 GiB of input (needs 5 GB free disk)
+	$(GO) run ./bench/cmd/replay -size 1g
