@@ -16,18 +16,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/uhstray-io/stream/examples/pageviews"
+	"github.com/uhstray-io/stream/internal/scenario/pageviews"
 	"github.com/uhstray-io/stream/observe"
 	"github.com/uhstray-io/stream/storage/s3/s3test"
 )
 
 // These tests run the real `stream serve` binary on a project folder made
-// from examples/medallion-sql, drop input files into its landing folder,
-// and check what the HTTP API reports (plan
+// from internal/scenario/pageviews/sql, drop input files into its landing
+// folder, and check what the HTTP API reports (plan
 // 2026-12-07-server-observability-dashboard.md, §5 D5 and §6).
 
-// TestServeMedallionDays runs the four days of examples/pageviews through
-// one long-lived `stream serve`, on a local folder and on a fake S3 server:
+// TestServeMedallionDays runs the four days of internal/scenario/pageviews
+// through one long-lived `stream serve`, on a local folder and on a fake S3
+// server:
 //
 //   - day 1: the first files; an update with a flow for every table;
 //   - day 2: the JSON gains "seq": a schema change on bronze, schema_grew

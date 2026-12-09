@@ -2,7 +2,6 @@ package sales
 
 import (
 	"github.com/uhstray-io/stream"
-	"github.com/uhstray-io/stream/examples/internal/tables"
 )
 
 // Locations says where the example keeps its data. Each field is a local
@@ -22,21 +21,21 @@ type Locations struct {
 // LocationsUnder puts all three locations under one root folder or URL.
 func LocationsUnder(root string) Locations {
 	return Locations{
-		Landing:     tables.Under(root, "landing"),
-		Lake:        tables.Under(root, "lake"),
-		Checkpoints: tables.Under(root, "checkpoints"),
+		Landing:     stream.TableLocation(root, "landing"),
+		Lake:        stream.TableLocation(root, "lake"),
+		Checkpoints: stream.TableLocation(root, "checkpoints"),
 	}
 }
 
 // OrderFiles is the folder of the order files.
-func (l Locations) OrderFiles() string { return tables.Under(l.Landing, "orders") }
+func (l Locations) OrderFiles() string { return stream.TableLocation(l.Landing, "orders") }
 
 // CustomerFiles is the folder of the customer change files.
-func (l Locations) CustomerFiles() string { return tables.Under(l.Landing, "customers") }
+func (l Locations) CustomerFiles() string { return stream.TableLocation(l.Landing, "customers") }
 
 // PipelineStorage is the folder that holds the tables of one pipeline.
 func (l Locations) PipelineStorage(pipeline string) string {
-	return tables.Under(l.Lake, pipeline)
+	return stream.TableLocation(l.Lake, pipeline)
 }
 
 // Table is the location of one table. stream.TableLocation is the rule a

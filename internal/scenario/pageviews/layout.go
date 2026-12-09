@@ -2,7 +2,6 @@ package pageviews
 
 import (
 	"github.com/uhstray-io/stream"
-	"github.com/uhstray-io/stream/examples/internal/tables"
 )
 
 // Layout says where the example keeps its data. Everything is under one
@@ -20,20 +19,20 @@ type Layout struct {
 }
 
 // Landing is the folder where new input files arrive.
-func (l Layout) Landing() string { return tables.Under(l.Root, "landing") }
+func (l Layout) Landing() string { return stream.TableLocation(l.Root, "landing") }
 
 // PageViewFiles is the folder of the page view files.
-func (l Layout) PageViewFiles() string { return tables.Under(l.Landing(), "page_views") }
+func (l Layout) PageViewFiles() string { return stream.TableLocation(l.Landing(), "page_views") }
 
 // UserFiles is the folder of the user change files.
-func (l Layout) UserFiles() string { return tables.Under(l.Landing(), "users") }
+func (l Layout) UserFiles() string { return stream.TableLocation(l.Landing(), "users") }
 
 // Lake is the folder that holds the tables.
-func (l Layout) Lake() string { return tables.Under(l.Root, "_lake") }
+func (l Layout) Lake() string { return stream.TableLocation(l.Root, "_lake") }
 
 // Table is the location of one table: where a pipeline with
 // stream.Storage(l.Lake()) stores it.
 func (l Layout) Table(name string) string { return stream.TableLocation(l.Lake(), name) }
 
 // Checkpoints is the folder where the engine remembers its progress.
-func (l Layout) Checkpoints() string { return tables.Under(l.Lake(), "_checkpoints") }
+func (l Layout) Checkpoints() string { return stream.TableLocation(l.Lake(), "_checkpoints") }

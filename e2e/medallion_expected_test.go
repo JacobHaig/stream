@@ -1,8 +1,9 @@
 package e2e
 
-// The expected contents of the six tables of the medallion example
-// (examples/pageviews) after each day, worked out by hand from the files in
-// examples/pageviews/days.go. Each string is one row, as tableRows prints it.
+// The expected contents of the six tables of the medallion scenario
+// (internal/scenario/pageviews) after each day, worked out by hand from the
+// files in internal/scenario/pageviews/days.go. Each string is one row, as
+// tableRows prints it.
 
 // medallionTables is the expected contents of every table, by name.
 type medallionTables map[string][]string

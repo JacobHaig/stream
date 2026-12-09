@@ -12,7 +12,7 @@ import (
 var sqlFiles = []string{"bronze.sql", "silver.sql", "users.sql", "gold.sql"}
 
 // SQLPipeline defines the pipeline from the .sql files in files (the folder
-// examples/medallion-sql). skipHealthChecks is the day 3 edit: it uses
+// sql/ of this package). skipHealthChecks is the day 3 edit: it uses
 // _edits/silver.sql instead of silver.sql.
 //
 // The .sql files name the landing folders with relative paths, such as

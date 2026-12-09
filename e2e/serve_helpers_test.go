@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/uhstray-io/stream/examples/pageviews"
+	"github.com/uhstray-io/stream/internal/scenario/pageviews"
 	"github.com/uhstray-io/stream/observe"
 )
 
@@ -100,17 +100,18 @@ func streamBinary(t *testing.T) string {
 
 // ---- the project folder ----
 
-// project is a copy of examples/medallion-sql's project layout: the .sql
-// files, a stream.yaml and landing/ for the input files. Tables go to
-// _lake/ (or to the storage the yaml names).
+// project is a project folder for the SQL version of the medallion
+// scenario: the .sql files of internal/scenario/pageviews/sql, a stream.yaml
+// and landing/ for the input files. Tables go to _lake/ (or to the storage
+// the yaml names).
 type project struct {
 	dir string
 }
 
 // newProject makes a project folder with the four .sql files of
-// examples/medallion-sql and a stream.yaml with one pipeline, "medallion",
-// that checks its sources every 200ms. extra is added to the top of the
-// yaml (storage, s3, ...).
+// internal/scenario/pageviews/sql and a stream.yaml with one pipeline,
+// "medallion", that checks its sources every 200ms. extra is added to the
+// top of the yaml (storage, s3, ...).
 func newProject(t *testing.T, extra string) project {
 	t.Helper()
 	dir := t.TempDir()
@@ -119,7 +120,7 @@ func newProject(t *testing.T, extra string) project {
 	if real, err := filepath.EvalSymlinks(dir); err == nil {
 		dir = real
 	}
-	src := filepath.Join("..", "examples", "medallion-sql")
+	src := filepath.Join("..", "internal", "scenario", "pageviews", "sql")
 	for _, name := range []string{"bronze.sql", "users.sql", "silver.sql", "gold.sql"} {
 		copyFile(t, filepath.Join(src, name), filepath.Join(dir, name))
 	}
@@ -146,7 +147,7 @@ func (p project) drop(t *testing.T, name, content string) {
 	must(t, os.Rename(tmp, filepath.Join(p.dir, "landing", filepath.FromSlash(name))))
 }
 
-// dropDay drops the input files of one day of examples/pageviews.
+// dropDay drops the input files of one day of internal/scenario/pageviews.
 func (p project) dropDay(t *testing.T, day pageviews.Day) {
 	t.Helper()
 	// The users first: a page view is then never processed before its
@@ -160,10 +161,11 @@ func (p project) dropDay(t *testing.T, day pageviews.Day) {
 	}
 }
 
-// editSilver replaces silver.sql with examples/medallion-sql/_edits/silver.sql.
+// editSilver replaces silver.sql with the day 3 edit,
+// internal/scenario/pageviews/sql/_edits/silver.sql.
 func (p project) editSilver(t *testing.T) {
 	t.Helper()
-	copyFile(t, filepath.Join("..", "examples", "medallion-sql", "_edits", "silver.sql"), filepath.Join(p.dir, "silver.sql"))
+	copyFile(t, filepath.Join("..", "internal", "scenario", "pageviews", "sql", "_edits", "silver.sql"), filepath.Join(p.dir, "silver.sql"))
 }
 
 // lake is where a local project keeps its tables.

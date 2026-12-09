@@ -6,12 +6,12 @@ import (
 	"testing"
 
 	"github.com/uhstray-io/stream/engine"
-	"github.com/uhstray-io/stream/examples/sales"
+	"github.com/uhstray-io/stream/internal/scenario/sales"
 	"github.com/uhstray-io/stream/table"
 )
 
-// These tests run the three pipelines of examples/sales (ingest, analytics,
-// audit) on a local folder and on a fake S3 server.
+// These tests run the three pipelines of internal/scenario/sales (ingest,
+// analytics, audit) on a local folder and on a fake S3 server.
 
 // TestSalesTwoBatches writes the first batch of files and runs the
 // pipelines, then writes the second batch and runs them again. After each

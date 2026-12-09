@@ -1,8 +1,9 @@
 package e2e
 
-// The expected contents of the nine tables of examples/sales, worked out by
-// hand from the sample files in examples/sales/data.go. They do not come from
-// the engine, so they check it. Each string is one row, as tableRows prints it.
+// The expected contents of the nine tables of internal/scenario/sales,
+// worked out by hand from the sample files in internal/scenario/sales/data.go.
+// They do not come from the engine, so they check it. Each string is one
+// row, as tableRows prints it.
 
 // salesTables is the expected contents of every table, keyed by
 // "pipeline.table".

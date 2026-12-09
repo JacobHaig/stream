@@ -10,7 +10,6 @@ import (
 
 	"github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/engine"
-	"github.com/uhstray-io/stream/examples/internal/tables"
 	"github.com/uhstray-io/stream/storage"
 	_ "github.com/uhstray-io/stream/storage/s3" // lets storage.Open open s3:// URLs
 )
@@ -30,7 +29,7 @@ func (GoVersion) Pipeline(layout Layout, day Day) (*stream.Pipeline, error) {
 }
 
 // SQLVersion is the pipeline written in SQL. Files holds the .sql files
-// (the folder examples/medallion-sql). See SQLPipeline for the working
+// (the folder sql/ of this package). See SQLPipeline for the working
 // folder it needs.
 type SQLVersion struct {
 	Files fs.FS
@@ -39,17 +38,6 @@ type SQLVersion struct {
 // Pipeline implements Version.
 func (v SQLVersion) Pipeline(layout Layout, day Day) (*stream.Pipeline, error) {
 	return SQLPipeline(layout, v.Files, day.SilverSkipsHealthChecks)
-}
-
-// Walk runs the four days one after the other, and prints what changed after
-// each one.
-func Walk(ctx context.Context, out io.Writer, layout Layout, version Version, logger *slog.Logger) error {
-	for _, day := range Days {
-		if _, err := RunDay(ctx, out, layout, version, day, logger); err != nil {
-			return fmt.Errorf("day %d: %w", day.Number, err)
-		}
-	}
-	return nil
 }
 
 // RunDay runs one day: drop the day's files, run the pipeline once, and
@@ -106,10 +94,10 @@ func RunDay(ctx context.Context, out io.Writer, layout Layout, version Version, 
 }
 
 // ReadTables reads every table of the pipeline, by name.
-func ReadTables(ctx context.Context, layout Layout) (map[string]tables.Snapshot, error) {
-	snapshots := map[string]tables.Snapshot{}
+func ReadTables(ctx context.Context, layout Layout) (map[string]stream.Snapshot, error) {
+	snapshots := map[string]stream.Snapshot{}
 	for _, name := range Tables {
-		s, err := tables.Read(ctx, layout.Table(name))
+		s, err := stream.ReadSnapshot(ctx, layout.Table(name))
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", name, err)
 		}

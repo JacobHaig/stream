@@ -17,7 +17,7 @@ import (
 	"time"
 
 	stream "github.com/uhstray-io/stream"
-	"github.com/uhstray-io/stream/examples/pageviews"
+	"github.com/uhstray-io/stream/internal/scenario/pageviews"
 	"github.com/uhstray-io/stream/observe"
 	"github.com/uhstray-io/stream/schedule"
 	"github.com/uhstray-io/stream/server"
@@ -27,9 +27,9 @@ import (
 // the fixtures do not change from one recording to the next.
 const recordRoot = "/srv/shop"
 
-// TestRecordFixtures runs the examples/medallion-sql pipeline ("medallion")
-// through server.New over the four days of examples/pageviews, with a small
-// Go pipeline ("reports") that reads the silver table page_views_slim:
+// TestRecordFixtures runs the SQL medallion pipeline ("medallion", the .sql
+// files of internal/scenario/pageviews/sql) through server.New over the four
+// days of internal/scenario/pageviews, with a small Go pipeline ("reports") that reads the silver table page_views_slim:
 //
 //   - day 1: the first files;
 //   - day 2: the page view files gain a "seq" field (a schema change);
@@ -54,7 +54,7 @@ func TestRecordFixtures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sqlDir, err := filepath.Abs(filepath.Join("..", "examples", "medallion-sql"))
+	sqlDir, err := filepath.Abs(filepath.Join("..", "internal", "scenario", "pageviews", "sql"))
 	if err != nil {
 		t.Fatal(err)
 	}

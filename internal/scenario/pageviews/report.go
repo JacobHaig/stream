@@ -7,8 +7,8 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/engine"
-	"github.com/uhstray-io/stream/examples/internal/tables"
 )
 
 // printNewFiles prints the names of the day's files.
@@ -97,11 +97,11 @@ func printRules(out io.Writer, status engine.Status) {
 // printRowChanges prints, for each table, the rows that were added (+) and
 // removed (-). For a recomputed table it also says how many rows the
 // recompute produced: only the difference with the stored rows was written.
-func printRowChanges(out io.Writer, before, after map[string]tables.Snapshot, status engine.Status, events []engine.Event) {
+func printRowChanges(out io.Writer, before, after map[string]stream.Snapshot, status engine.Status, events []engine.Event) {
 	fmt.Fprintln(out, "\nRows:")
 	computed := rowsComputed(events)
 	for _, name := range Tables {
-		added, removed := tables.Changes(before[name], after[name])
+		added, removed := after[name].Changes(before[name])
 		note := ""
 		if tableStatus(status, name).Decision == engine.DecisionRecompute {
 			note = fmt.Sprintf(" (recomputed: %d rows, only the difference was written)", computed[name])

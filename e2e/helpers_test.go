@@ -54,7 +54,7 @@ func testLogger(t *testing.T) *slog.Logger {
 
 // tableRows reads a table and returns its rows as sorted text, one line per
 // copy of a row, such as "id=1 name=Ada region=eu". It is written here, apart
-// from the examples' own printing, so that the tests check it.
+// from stream.Snapshot, so that the tests check it.
 func tableRows(t *testing.T, location string) []string {
 	t.Helper()
 	schema, batch, err := table.RowSnapshot(t.Context(), location)

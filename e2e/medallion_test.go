@@ -9,11 +9,12 @@ import (
 	"testing"
 
 	"github.com/uhstray-io/stream/engine"
-	"github.com/uhstray-io/stream/examples/pageviews"
+	"github.com/uhstray-io/stream/internal/scenario/pageviews"
 	"github.com/uhstray-io/stream/table"
 )
 
-// These tests run the medallion example of examples/pageviews day by day.
+// These tests run the medallion scenario of internal/scenario/pageviews day
+// by day.
 
 // TestMedallionDays runs the Go version on a local folder and on a fake S3
 // server. After each day every table must equal the expected rows, and each
@@ -69,8 +70,8 @@ func TestMedallionGoAndSQLAgree(t *testing.T) {
 	goLayout := pageviews.Layout{Root: t.TempDir()}
 	sqlLayout := pageviews.Layout{Root: t.TempDir()}
 
-	// The .sql files of the SQL version, in examples/medallion-sql.
-	sqlDir, err := filepath.Abs("../examples/medallion-sql")
+	// The .sql files of the SQL version, in internal/scenario/pageviews/sql.
+	sqlDir, err := filepath.Abs("../internal/scenario/pageviews/sql")
 	must(t, err)
 	sqlVersion := pageviews.SQLVersion{Files: os.DirFS(sqlDir)}
 

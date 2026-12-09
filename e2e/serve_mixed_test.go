@@ -10,7 +10,7 @@ import (
 	"time"
 
 	stream "github.com/uhstray-io/stream"
-	"github.com/uhstray-io/stream/examples/pageviews"
+	"github.com/uhstray-io/stream/internal/scenario/pageviews"
 	"github.com/uhstray-io/stream/observe"
 	"github.com/uhstray-io/stream/schedule"
 	"github.com/uhstray-io/stream/server"
