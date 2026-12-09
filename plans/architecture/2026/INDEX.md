@@ -21,8 +21,9 @@ Template: [../TEMPLATE.md](../TEMPLATE.md).
 | ADR-0011 | 2026-12-08 | Make an epoch durable with one full device flush, with ordering barriers for the writes before it | Storage and table format | Accepted | High | [2026-12.md](2026-12.md) |
 | ADR-0012 | 2026-12-08 | Split large batches into parallel parts whose output does not depend on the number of cores; user functions must be pure | Runtime model | Accepted | High | [2026-12.md](2026-12.md) |
 | ADR-0013 | 2026-12-08 | Keep a package public only when users need it; put the rest under internal/ | API design | Accepted | Medium | [2026-12.md](2026-12.md) |
-| ADR-0014 | 2026-12-09 | Allow a third-party module only with an explicit reason and a small dependency tree | Dependencies | Accepted | Medium | [2026-12.md](2026-12.md) |
+| ADR-0014 | 2026-12-09 | Allow a third-party module only with an explicit reason and a small dependency tree | Dependencies | Superseded by ADR-0015 | Medium | [2026-12.md](2026-12.md) |
+| ADR-0015 | 2026-12-09 | Approve each third-party module with its full dependency list; never allow C code | Dependencies | Accepted | Medium | [2026-12.md](2026-12.md) |
 
 ## Months
 
-- [2026-12](2026-12.md) — ADR-0001 to ADR-0014
+- [2026-12](2026-12.md) — ADR-0001 to ADR-0015

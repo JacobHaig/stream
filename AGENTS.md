@@ -53,12 +53,14 @@ These come from the foundation plan (§2) and apply to every change.
 1. **No third-party module without an explicit reason.** The standard
    library is the default, and today `go.mod` has no `require` block. A
    module may be added only when it is fundamental to a feature (a format, a
-   wire protocol, a cloud client, a state store), its whole tree adds at most
-   about five modules (`go mod graph`), it is pure Go, it is used at the edge
-   and never by the core (`zset`, `row`, `plan`, the dataflow, the engine),
-   and the owner approves it. No frameworks with tens or hundreds of
-   modules. Record each one below with its reason and its module count.
-   Raise it before adding it. (ADR-0014, which replaced ADR-0002.)
+   wire protocol, a cloud client, a state store), it is used at the edge and
+   never by the core (`zset`, `row`, `plan`, the dataflow, the engine), and
+   the owner signs off after seeing every module it brings in (`go mod
+   graph`). There is no fixed limit, but large frameworks are not wanted.
+   **No C, ever:** nothing in the tree may need cgo or a C compiler;
+   `CGO_ENABLED=0 go build ./...` must keep working. Record each module
+   below with its reason and its full dependency list. Raise it before
+   adding it. (ADR-0015, which replaced ADR-0014 and ADR-0002.)
 
    Dependencies: none yet.
 2. **Use Go 1.27 features where they help.** Generic methods for the fluent

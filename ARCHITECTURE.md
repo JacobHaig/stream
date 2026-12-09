@@ -101,7 +101,7 @@ uses all of them. The service is layered on top: `config` stands alone;
 `observe`; `server` puts `schedule`, `observe` and `internal/sqlproject`
 behind HTTP; `internal/cli` uses `server`; `cmd/stream` is `internal/cli`.
 The engine does not import any of them. No package imports a third-party
-module so far; the core never may (ADR-0014).
+module so far; the core never may (ADR-0015).
 
 ## Dynamic rows and the logical plan
 
@@ -295,7 +295,8 @@ since then.
 | ADR-0010 | One long-lived process (`stream serve`) with a scheduler, dashboard, API and metrics |
 | ADR-0011 | One full device flush per epoch, with ordering barriers for the writes before it |
 | ADR-0012 | Parallel parts inside operators with output independent of core count; UDFs must be pure |
-| ADR-0014 | A third-party module only with an explicit reason, a small dependency tree, and never in the core |
+| ADR-0014 | A third-party module only with an explicit reason and a small tree (superseded by ADR-0015) |
+| ADR-0015 | Each third-party module signed off with its full dependency list; never in the core; no C code |
 
 Full records: [plans/architecture/2026/2026-12.md](plans/architecture/2026/2026-12.md).
 

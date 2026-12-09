@@ -151,7 +151,8 @@ Kafka and database CDC connectors, distributed execution. See
 for the full state and the open work.
 
 Requires Go 1.27. No third-party modules so far; one is added only with an
-explicit reason and a small dependency tree (ADR-0014).
+explicit reason, the owner's sign-off on its full dependency list, and
+no C code (ADR-0015).
 
 ## Conventions
 
