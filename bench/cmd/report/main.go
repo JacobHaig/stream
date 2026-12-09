@@ -5,7 +5,10 @@
 //	go run ./bench/cmd/report -size small     # a quick run
 //	go run ./bench/cmd/report -repeat 3            # median of three runs, on a busy machine
 //	go run ./bench/cmd/report -profile load -cpuprofile cpu.out -memprofile mem.out
+//	go run ./bench/cmd/report -repeat 5 -save bench/results   # keep the run, to compare later
 //
+// -save writes every sample of every step, with the commit and machine,
+// as JSON (see bench.Record); go run ./bench/cmd/compare reads them.
 // Progress goes to standard error; the report goes to standard output.
 package main
 
@@ -32,6 +35,8 @@ func main() {
 	profile := flag.String("profile", "", "step to profile: "+strings.Join(bench.Steps, ", "))
 	cpu := flag.String("cpuprofile", "", "write a CPU profile of the -profile step")
 	mem := flag.String("memprofile", "", "write an allocation profile of the -profile step (and FILE.base, for pprof -diff_base)")
+	save := flag.String("save", "", "write the run as a JSON record into this folder (for example bench/results)")
+	label := flag.String("label", "", "a word added to the saved record's name, such as the change being measured")
 	flag.Parse()
 
 	size := bench.Full
@@ -75,6 +80,17 @@ func main() {
 	rep := bench.Median(reps)
 	if rep != nil {
 		rep.Markdown(os.Stdout)
+	}
+	if *save != "" && err == nil {
+		rec, rerr := bench.NewRecord(reps, *label)
+		var path string
+		if rerr == nil {
+			path, rerr = rec.Save(*save)
+		}
+		if rerr != nil {
+			fail(fmt.Errorf("save: %w", rerr))
+		}
+		fmt.Fprintln(os.Stderr, "saved", path)
 	}
 	if err != nil {
 		fail(err)

@@ -274,5 +274,11 @@ func CPUModel() string {
 			}
 		}
 	}
+	// Windows keeps the name in the registry.
+	if out, err := exec.Command("reg", "query", `HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0`, "/v", "ProcessorNameString").Output(); err == nil {
+		if _, v, ok := strings.Cut(string(out), "REG_SZ"); ok {
+			return strings.TrimSpace(v)
+		}
+	}
 	return ""
 }

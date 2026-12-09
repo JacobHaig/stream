@@ -125,6 +125,16 @@ overlap and the medians differ by at least 10%: an A/A run of the same binary
 with 2 runs once showed "faster" at 1.0×. Name what limits the step. Check
 that every run's result checks passed.
 
+**Keeping results over time.** `go run ./bench/cmd/report -repeat 5 -save
+bench/results` stores the run as JSON: the commit, the machine, and every
+sample of every step. `go run ./bench/cmd/compare OLD.json NEW.json` compares
+two records with the rule above, and `go run ./bench/cmd/compare
+bench/results` prints the history of every step. A record says which machine
+it ran on; compare warns when two records come from different machines, and
+gives no verdict with fewer than 5 runs a side. A stored record tracks the
+trend. A speed claim for a change still needs the alternating runs of
+`ab.py`. See `bench/results/README.md`.
+
 ## 7. Invariants a change must keep
 
 1. **Exactly-once.** Offset log, then execute, then idempotent table commits,
