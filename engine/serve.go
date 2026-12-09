@@ -262,7 +262,7 @@ func (e *Engine) prepareLive(ctx context.Context) (*live, error) {
 		return nil, fmt.Errorf("engine: open checkpoints: %w", err)
 	}
 	l := &live{upstreams: upstreams, buckets: map[string]storage.Bucket{}, runners: map[string]*liveRunner{},
-		runID: time.Now().UTC().Format("20060102T150405.000000000Z")}
+		runID: newRunID()}
 	l.stop, l.stopCancel = context.WithCancelCause(context.Background())
 	l.hard, l.hardCancel = context.WithCancel(context.Background())
 	if e.cfg.maxConcurrent > 0 {

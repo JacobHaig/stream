@@ -1140,3 +1140,16 @@ func fileURL(p string) string {
 	}
 	return (&url.URL{Scheme: "file", Path: p}).String()
 }
+
+// TestRunIDsIncrease: run ids name the event files, so runs that start
+// within one clock tick must still get distinct ids, in start order.
+func TestRunIDsIncrease(t *testing.T) {
+	prev := newRunID()
+	for range 1000 {
+		id := newRunID()
+		if id <= prev {
+			t.Fatalf("run id %s after %s", id, prev)
+		}
+		prev = id
+	}
+}

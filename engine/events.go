@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/uhstray-io/stream/row"
@@ -221,6 +222,24 @@ type eventLog struct {
 	bucket storage.Bucket // the pipeline's checkpoint directory
 	seq    int
 	buf    []Event
+}
+
+// lastRun is the time, in Unix nanoseconds, of the newest run id.
+var lastRun atomic.Int64
+
+// newRunID returns the id of a new run: its start time, made later than
+// every earlier run id of this process. Event files are named after the
+// run, so two runs with the same id would overwrite each other's events.
+// That happens when they start within one tick of the clock, which on
+// Windows is about half a millisecond.
+func newRunID() string {
+	for {
+		last := lastRun.Load()
+		now := max(time.Now().UnixNano(), last+1)
+		if lastRun.CompareAndSwap(last, now) {
+			return time.Unix(0, now).UTC().Format("20060102T150405.000000000Z")
+		}
+	}
 }
 
 // emit records an event.

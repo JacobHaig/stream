@@ -310,7 +310,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	if e.cfg.maxConcurrent > 0 {
 		sem = make(chan struct{}, e.cfg.maxConcurrent)
 	}
-	runID := time.Now().UTC().Format("20060102T150405.000000000Z")
+	runID := newRunID()
 	buckets := make(map[string]storage.Bucket, len(defs))
 	for _, d := range defs {
 		b, err := storage.Sub(root, d.name)
