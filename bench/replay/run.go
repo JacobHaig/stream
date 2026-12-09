@@ -1,0 +1,501 @@
+package replay
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/uhstray-io/stream"
+	"github.com/uhstray-io/stream/engine"
+	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/table"
+)
+
+// Config configures Run.
+type Config struct {
+	Size Size
+	Seed uint64
+	// Dir is the run's folder. It must be empty or not exist.
+	Dir string
+	// Batches, if above 0, runs only the first Batches batches.
+	Batches int
+	// Log, if set, is told about each batch, after its checks.
+	Log func(BatchStat)
+}
+
+// BatchStat is what one batch did.
+type BatchStat struct {
+	Batch              int
+	Files              int
+	Bytes              int64
+	ViewRows, UserRows int64 // records delivered
+	Epochs             int
+	RowsOut            int64 // changes committed to the tables
+	// Work is the bound on any node's input rows (see the package
+	// documentation), and MaxRowsIn the largest input of a node, MaxNode.
+	Work      int64
+	MaxRowsIn int64
+	MaxNode   string
+	Wall      time.Duration // the update, not the writing of files
+	Restarted bool          // the engine was reopened before this batch
+	Checked   bool          // every table was compared after this batch
+}
+
+// Ratio is MaxRowsIn / Work, or 0 for an empty batch.
+func (s BatchStat) Ratio() float64 {
+	if s.Work == 0 {
+		return 0
+	}
+	return float64(s.MaxRowsIn) / float64(s.Work)
+}
+
+// Result is the outcome of Run.
+type Result struct {
+	Batches  []BatchStat
+	Wall     time.Duration // the whole run, with writing files and checks
+	Update   time.Duration // the updates only
+	PeakLake int64         // largest size of the tables and checkpoints
+	Summary  Summary
+	// Failures lists the failed checks, at most maxFailures.
+	Failures []string
+}
+
+const maxFailures = 30
+
+// Worst returns the batch with the largest efficiency ratio.
+func (r *Result) Worst() BatchStat {
+	var w BatchStat
+	for _, s := range r.Batches {
+		if s.Ratio() > w.Ratio() {
+			w = s
+		}
+	}
+	return w
+}
+
+// Summary is the golden record of a run: the final numbers, which depend
+// only on the size and the seed.
+type Summary struct {
+	Size       string              `json:"size"`
+	Seed       uint64              `json:"seed"`
+	Batches    int                 `json:"batches"`
+	Files      int                 `json:"files"`
+	InputBytes int64               `json:"input_bytes"`
+	InputRows  int64               `json:"input_rows"`
+	Views      int64               `json:"views"`         // sum of views_per_hour.views
+	Latency    int64               `json:"latency_total"` // sum of views_per_hour.latency_total
+	Joined     int64               `json:"joined_views"`  // sum of views_per_country.views
+	Tables     map[string]TableSum `json:"tables"`
+}
+
+// TableSum is a table's row count and checksum.
+type TableSum struct {
+	Rows     int64  `json:"rows"`
+	Checksum string `json:"checksum"`
+}
+
+func tableSum(s Sum) TableSum { return TableSum{s.Rows, fmt.Sprintf("%016x", s.Hash)} }
+
+// GoldenPath is the golden file of a size, in the folder of this package
+// at dir.
+func GoldenPath(dir, size string) string {
+	return filepath.Join(dir, "testdata", size+".golden.json")
+}
+
+// ReadGolden reads a golden file; ok is false when it does not exist.
+func ReadGolden(path string) (s Summary, ok bool, err error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return s, false, nil
+	}
+	if err != nil {
+		return s, false, err
+	}
+	return s, true, json.Unmarshal(b, &s)
+}
+
+// WriteGolden writes s to path.
+func WriteGolden(path string, s Summary) error {
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(b, '\n'), 0o644)
+}
+
+// DiffGolden describes how got differs from want, or returns "".
+func DiffGolden(got, want Summary) string {
+	g, _ := json.MarshalIndent(got, "", "  ")
+	w, _ := json.MarshalIndent(want, "", "  ")
+	if string(g) == string(w) {
+		return ""
+	}
+	gl, wl := strings.Split(string(g), "\n"), strings.Split(string(w), "\n")
+	var out []string
+	for i := range max(len(gl), len(wl)) {
+		a, b := "", ""
+		if i < len(gl) {
+			a = gl[i]
+		}
+		if i < len(wl) {
+			b = wl[i]
+		}
+		if a != b {
+			out = append(out, fmt.Sprintf("  got  %s\n  want %s", strings.TrimSpace(a), strings.TrimSpace(b)))
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+var quiet = slog.New(slog.DiscardHandler)
+
+type runner struct {
+	cfg    Config
+	g      *Gen
+	o      *Oracle
+	sql    string
+	tables string // table storage
+	ckpt   string // checkpoints
+	e      *engine.Engine
+	read   map[string]Sum // the tables as last read by compare
+	res    *Result
+	mu     sync.Mutex
+	evs    []engine.Event
+}
+
+// Run delivers the schedule of cfg batch by batch, runs one update after
+// each, and checks the engine's work against the oracle. Failed checks are
+// in Result.Failures; the error is for a run that could not go on.
+func Run(ctx context.Context, cfg Config) (*Result, error) {
+	if ents, err := os.ReadDir(cfg.Dir); err == nil && len(ents) > 0 {
+		return nil, fmt.Errorf("replay: folder %s is not empty", cfg.Dir)
+	}
+	g := NewGen(cfg.Size, cfg.Seed)
+	r := &runner{
+		cfg: cfg, g: g, o: NewOracle(g), sql: SQL(cfg.Dir),
+		tables: filepath.Join(cfg.Dir, "lake", "tables"), ckpt: filepath.Join(cfg.Dir, "lake", "checkpoints"),
+		res: &Result{},
+	}
+	if err := os.MkdirAll(filepath.Join(cfg.Dir, "pipeline"), 0o755); err != nil {
+		return nil, err
+	}
+	// The SQL is written into the run folder too, so that a kept run can
+	// be opened with 'stream serve' or 'stream show'.
+	if err := os.WriteFile(filepath.Join(cfg.Dir, "pipeline", "pipeline.sql"), []byte(r.sql), 0o644); err != nil {
+		return nil, err
+	}
+	start := time.Now()
+	err := r.run(ctx)
+	r.res.Wall = time.Since(start)
+	if r.e != nil {
+		r.e.Stop(context.WithoutCancel(ctx))
+	}
+	return r.res, err
+}
+
+// open makes a new engine, which continues from the checkpoints.
+func (r *runner) open() error {
+	p := stream.NewPipeline(PipelineName, stream.Storage(r.tables))
+	p.SQLFile("pipeline.sql", r.sql)
+	r.e = engine.New(engine.Checkpoints(r.ckpt), engine.Logger(quiet), engine.Retries(0), engine.OnEvent(r.collect))
+	return r.e.Add(p, engine.Triggered())
+}
+
+func (r *runner) collect(ev engine.Event) {
+	r.mu.Lock()
+	r.evs = append(r.evs, ev)
+	r.mu.Unlock()
+}
+
+func (r *runner) failf(format string, args ...any) {
+	if len(r.res.Failures) < maxFailures {
+		r.res.Failures = append(r.res.Failures, fmt.Sprintf(format, args...))
+	}
+}
+
+func (r *runner) run(ctx context.Context) error {
+	if err := r.open(); err != nil {
+		return err
+	}
+	sched := r.g.Schedule()
+	if r.cfg.Batches > 0 {
+		sched = sched[:min(r.cfg.Batches, len(sched))]
+	}
+	sum := Summary{Size: r.cfg.Size.Name, Seed: r.cfg.Seed, Batches: len(sched)}
+	for b, batch := range sched {
+		st := BatchStat{Batch: b, Files: len(batch)}
+		if b > 0 && b%r.cfg.Size.RestartEvery == 0 {
+			if err := r.e.Stop(ctx); err != nil {
+				return err
+			}
+			if err := r.open(); err != nil {
+				return err
+			}
+			st.Restarted = true
+		}
+		for _, d := range batch {
+			n, _, err := r.g.Write(r.cfg.Dir, d)
+			if err != nil {
+				return err
+			}
+			st.Bytes += n
+		}
+		eff := r.o.Apply(batch)
+		st.ViewRows, st.UserRows = eff.ViewRows, eff.UserRows
+		sum.Files += len(batch)
+		sum.InputBytes += st.Bytes
+		sum.InputRows += eff.ViewRows + eff.UserRows
+
+		r.evs = nil
+		t0 := time.Now()
+		_, err := r.e.RunPipeline(ctx, PipelineName, engine.RunOptions{Cause: "replay"})
+		st.Wall = time.Since(t0)
+		r.res.Update += st.Wall
+		if err != nil {
+			return fmt.Errorf("batch %d: update: %w", b, err)
+		}
+		r.mu.Lock()
+		evs := r.evs
+		r.mu.Unlock()
+		r.checkBatch(b, batch, eff, evs, &st)
+
+		if (b+1)%r.cfg.Size.CheckEvery == 0 || b == len(sched)-1 {
+			st.Checked = true
+			if err := r.compare(ctx, b); err != nil {
+				return err
+			}
+			r.res.PeakLake = max(r.res.PeakLake, dirBytes(filepath.Join(r.cfg.Dir, "lake")))
+		}
+		r.res.Batches = append(r.res.Batches, st)
+		if r.cfg.Log != nil {
+			r.cfg.Log(st)
+		}
+	}
+	// The last batch was compared, so read holds the final tables.
+	for name, s := range r.read {
+		if sum.Tables == nil {
+			sum.Tables = map[string]TableSum{}
+		}
+		sum.Tables[name] = tableSum(s)
+	}
+	for k := range r.o.hour.m {
+		sum.Views += r.o.hour.m[k].n
+		sum.Latency += r.o.hour.m[k].sum
+	}
+	for _, n := range r.o.country.m {
+		sum.Joined += n
+	}
+	r.res.Summary = sum
+	return nil
+}
+
+// checkBatch checks the events of one update against the oracle's effect
+// of its batch.
+func (r *runner) checkBatch(b int, batch Batch, eff Effect, evs []engine.Event, st *BatchStat) {
+	var epochs []engine.Event
+	for _, ev := range evs {
+		switch ev.Type {
+		case engine.EventEpochCommitted:
+			epochs = append(epochs, ev)
+		case engine.EventFullRefresh:
+			r.failf("batch %d: full refresh (%s)", b, ev.Cause)
+		case engine.EventEpochFailed, engine.EventRunFailed, engine.EventEpochRetry:
+			r.failf("batch %d: %s: %s", b, ev.Type, ev.Error)
+		case engine.EventTableDecision:
+			switch ev.Decision {
+			case engine.DecisionFullRefresh, engine.DecisionRecompute, engine.DecisionBreaking:
+				r.failf("batch %d: table %s: decision %s (%s)", b, ev.Table, ev.Decision, ev.Message)
+			}
+		}
+	}
+	st.Epochs = len(epochs)
+
+	// One update of a non-empty batch is one epoch; an empty batch
+	// commits nothing.
+	if len(batch) > 0 && len(epochs) != 1 {
+		r.failf("batch %d: %d files took %d epochs, want 1", b, len(batch), len(epochs))
+	}
+
+	srcRows := map[string]int64{}
+	got := map[string]Delta{}
+	for _, ep := range epochs {
+		if ep.Cause == engine.CauseRecompute {
+			r.failf("batch %d: epoch %d is a recompute", b, ep.Epoch)
+		}
+		for _, n := range ep.Nodes {
+			if r.isSource(n.Label) {
+				srcRows[n.Label] += int64(n.Rows)
+			}
+		}
+		for _, t := range ep.Tables {
+			d := got[t.Name]
+			got[t.Name] = Delta{d.Added + t.Added, d.Removed + t.Removed}
+			st.RowsOut += int64(t.Rows)
+			if len(batch) == 0 && t.Committed {
+				r.failf("batch %d: empty batch committed table %s (+%d -%d)", b, t.Name, t.Added, t.Removed)
+			}
+		}
+	}
+
+	// Each source read exactly the rows of the files delivered to it.
+	for label, n := range srcRows {
+		want := eff.UserRows
+		if strings.Contains(label, TRaw) {
+			want = eff.ViewRows
+		}
+		if n != want {
+			r.failf("batch %d: source %q read %d rows, the batch delivered %d", b, label, n, want)
+		}
+	}
+
+	// Each table committed exactly the oracle's difference.
+	for _, name := range Tables {
+		if got[name] != eff.Tables[name] {
+			r.failf("batch %d: table %s committed +%d -%d, the oracle's difference is +%d -%d",
+				b, name, got[name].Added, got[name].Removed, eff.Tables[name].Added, eff.Tables[name].Removed)
+		}
+	}
+
+	// No node reads more rows than the batch's work.
+	st.Work = eff.ViewRows + 2*eff.UserRows + eff.Fanout
+	for _, d := range eff.Tables {
+		st.Work += d.Added + d.Removed
+	}
+	for _, ep := range epochs {
+		for _, n := range ep.Nodes {
+			if int64(n.RowsIn) > st.MaxRowsIn {
+				st.MaxRowsIn, st.MaxNode = int64(n.RowsIn), n.Label
+			}
+		}
+	}
+	if st.MaxRowsIn > st.Work {
+		r.failf("batch %d: node %q read %d rows, more than the batch's work %d", b, st.MaxNode, st.MaxRowsIn, st.Work)
+	}
+}
+
+// isSource reports whether a node label is that of a file source.
+func (r *runner) isSource(label string) bool {
+	return strings.HasPrefix(label, "source ")
+}
+
+// compare reads every table and compares it with the oracle.
+func (r *runner) compare(ctx context.Context, b int) error {
+	gold := r.o.Gold()
+	if d := diffRows(gold, r.o.GoldFromScratch()); d != "" {
+		r.failf("batch %d: the oracle's gold tables differ from a recomputation: %s", b, d)
+	}
+	sums := r.o.Sums()
+	r.read = map[string]Sum{}
+	for _, name := range Tables {
+		want, isGold := gold[name]
+		var rows map[string]int64
+		if isGold {
+			rows = map[string]int64{}
+		}
+		s, err := readTable(ctx, filepath.Join(r.tables, name), rows)
+		if err != nil {
+			return fmt.Errorf("batch %d: %w", b, err)
+		}
+		if isGold {
+			if d := diffRows(map[string]map[string]int64{name: rows}, map[string]map[string]int64{name: want}); d != "" {
+				r.failf("batch %d: %s", b, d)
+			}
+		}
+		r.read[name] = s
+		if s != sums[name] {
+			r.failf("batch %d: table %s has %d rows (checksum %016x), the oracle has %d (checksum %016x)",
+				b, name, s.Rows, s.Hash, sums[name].Rows, sums[name].Hash)
+		}
+	}
+	return nil
+}
+
+// readTable reads the table at loc, returning its size and checksum; with
+// rows set, it also fills rows with its rows as text.
+func readTable(ctx context.Context, loc string, rows map[string]int64) (Sum, error) {
+	sch, batch, err := table.RowSnapshot(ctx, loc)
+	if err != nil {
+		return Sum{}, fmt.Errorf("read %s: %w", loc, err)
+	}
+	var s Sum
+	var text Row
+	for _, c := range batch {
+		text = text[:0]
+		for i := range sch.Len() {
+			name, v := sch.Column(i).Name, c.Row.Get(i)
+			switch v.Kind() {
+			case row.KindNull:
+				text = text.Null(name)
+			case row.KindInt:
+				text = text.Int(name, v.Int())
+			case row.KindString:
+				text = text.Str(name, v.Str())
+			case row.KindTimestamp:
+				text = text.Int(name, v.Micros())
+			default:
+				return Sum{}, fmt.Errorf("read %s: column %s has unexpected kind %s", loc, name, v.Kind())
+			}
+		}
+		s.add(text, c.Weight)
+		if rows != nil {
+			rows[string(text)] += c.Weight
+		}
+	}
+	return s, nil
+}
+
+// diffRows names the first rows that differ between got and want, table
+// by table, or returns "".
+func diffRows(got, want map[string]map[string]int64) string {
+	var out []string
+	for _, name := range slices.Sorted(maps.Keys(want)) {
+		g, w := got[name], want[name]
+		if maps.Equal(g, w) {
+			continue
+		}
+		var lines []string
+		for k, n := range w {
+			if g[k] != n {
+				lines = append(lines, fmt.Sprintf("    %s: got x%d, want x%d", k, g[k], n))
+			}
+		}
+		for k, n := range g {
+			if _, ok := w[k]; !ok {
+				lines = append(lines, fmt.Sprintf("    %s: got x%d, want none", k, n))
+			}
+		}
+		slices.Sort(lines)
+		if len(lines) > 5 {
+			lines = append(lines[:5], fmt.Sprintf("    ... %d more", len(lines)-5))
+		}
+		out = append(out, fmt.Sprintf("table %s: %d rows, want %d; first differences:\n%s", name, len(g), len(w), strings.Join(lines, "\n")))
+	}
+	return strings.Join(out, "\n")
+}
+
+// dirBytes is the size of the files under dir.
+func dirBytes(dir string) int64 {
+	var n int64
+	filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			if info, err := d.Info(); err == nil {
+				n += info.Size()
+			}
+		}
+		return nil
+	})
+	return n
+}

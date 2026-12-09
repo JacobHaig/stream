@@ -1,0 +1,82 @@
+package replay
+
+import (
+	"fmt"
+	"path/filepath"
+
+	"github.com/uhstray-io/stream/internal/sql/ast"
+)
+
+// PipelineName is the name of the replay pipeline.
+const PipelineName = "replay"
+
+// SQL returns the pipeline, reading the landing folders under root.
+//
+// Bronze keeps every delivered view record. AUTO CDC on event_id, ordered
+// by version, turns it into one row per view: a file sent twice changes
+// nothing, and a correction (version 2) wins over the original whatever
+// order they arrive in. The has_user expectation drops views without a
+// user. Users get AUTO CDC on id, ordered by seq, as the current row (SCD
+// type 1, where a delete leaves a tombstone) and as history (SCD type 2).
+// The gold views aggregate per hour, per page and device, and per country
+// of the current user.
+func SQL(root string) string {
+	q := ast.QuoteString
+	views := q(filepath.Join(root, "landing", "views"))
+	users := q(filepath.Join(root, "landing", "users"))
+	return fmt.Sprintf(`-- Bronze: every view record, as delivered.
+CREATE OR REFRESH STREAMING TABLE events_raw AS
+SELECT * FROM STREAM read_files(%[1]s, format => 'json');
+
+-- Silver: the latest version of each view that has a user.
+CREATE OR REFRESH STREAMING TABLE events (
+  CONSTRAINT has_user EXPECT (user_id IS NOT NULL) ON VIOLATION DROP ROW
+);
+
+CREATE FLOW events_cdc AS AUTO CDC INTO events
+FROM STREAM(events_raw)
+KEYS (event_id)
+SEQUENCE BY version
+STORED AS SCD TYPE 1;
+
+-- Silver: the current row of each user.
+CREATE OR REFRESH STREAMING TABLE users;
+
+CREATE FLOW users_cdc AS AUTO CDC INTO users
+FROM STREAM read_files(%[2]s, format => 'csv')
+KEYS (id)
+APPLY AS DELETE WHEN op = 'delete'
+SEQUENCE BY seq
+COLUMNS * EXCEPT (op, seq)
+STORED AS SCD TYPE 1;
+
+-- Silver: every version of each user.
+CREATE OR REFRESH STREAMING TABLE users_history;
+
+CREATE FLOW users_history_cdc AS AUTO CDC INTO users_history
+FROM STREAM read_files(%[2]s, format => 'csv')
+KEYS (id)
+APPLY AS DELETE WHEN op = 'delete'
+SEQUENCE BY seq
+COLUMNS * EXCEPT (op, seq)
+STORED AS SCD TYPE 2;
+
+-- Gold: views and latency per hour of event time.
+CREATE OR REFRESH MATERIALIZED VIEW views_per_hour AS
+SELECT date_trunc('HOUR', ts) AS hour, count(*) AS views, sum(latency_ms) AS latency_total
+FROM events
+GROUP BY date_trunc('HOUR', ts);
+
+-- Gold: views and latency per page and device.
+CREATE OR REFRESH MATERIALIZED VIEW views_per_page AS
+SELECT page, device, count(*) AS views, sum(latency_ms) AS latency_total
+FROM events
+GROUP BY page, device;
+
+-- Gold: views per country of the current user.
+CREATE OR REFRESH MATERIALIZED VIEW views_per_country AS
+SELECT country, count(*) AS views
+FROM events JOIN users ON user_id = id
+GROUP BY country;
+`, views, users)
+}

@@ -1,0 +1,69 @@
+package replay
+
+import (
+	"context"
+	"flag"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+var update = flag.Bool("update", false, "rewrite the golden file of the small size")
+
+// TestSmall runs the small replay: every check after every batch, and the
+// final numbers against the golden file.
+func TestSmall(t *testing.T) {
+	res, err := Run(context.Background(), Config{Size: Small, Seed: 1, Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range res.Failures {
+		t.Error(f)
+	}
+	path := GoldenPath(".", Small.Name)
+	if *update {
+		if err := WriteGolden(path, res.Summary); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	want, ok, err := ReadGolden(path)
+	if err != nil || !ok {
+		t.Fatalf("read %s: %v (exists %v); run with -update to write it", path, err, ok)
+	}
+	if d := DiffGolden(res.Summary, want); d != "" {
+		t.Errorf("summary differs from %s (GOMAXPROCS=%d):\n%s", path, runtime.GOMAXPROCS(0), d)
+	}
+	w := res.Worst()
+	t.Logf("%d batches in %s, worst ratio %.3f at batch %d (%s)", len(res.Batches), res.Wall, w.Ratio(), w.Batch, w.MaxNode)
+}
+
+// TestChecksCatchUnknownFile slips a file into the landing folder that the
+// oracle does not know about, and expects the checks to say so.
+func TestChecksCatchUnknownFile(t *testing.T) {
+	dir := t.TempDir()
+	g := NewGen(Small, 1)
+	res, err := Run(context.Background(), Config{Size: Small, Seed: 1, Dir: dir, Batches: 3, Log: func(s BatchStat) {
+		if s.Batch != 0 {
+			return
+		}
+		// Slot 5's views, under a name the schedule never uses.
+		if _, _, err := g.Write(dir, Delivery{Views, 5, 9}); err != nil {
+			t.Error(err)
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(res.Failures, "\n")
+	for _, want := range []string{
+		"batch 1: source \"source events_raw_files\" read 2050 rows, the batch delivered 50",
+		"batch 1: table events_raw committed +2050 -0, the oracle's difference is +50 -0",
+		"batch 1: table views_per_page:",
+		"batch 1: table events has",
+	} {
+		if !strings.Contains(all, want) {
+			t.Errorf("failures do not contain %q:\n%s", want, all)
+		}
+	}
+}
