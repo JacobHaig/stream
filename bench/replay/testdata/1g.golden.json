@@ -1,0 +1,41 @@
+{
+  "size": "1g",
+  "seed": 1,
+  "batches": 206,
+  "files": 612,
+  "input_bytes": 1163325043,
+  "input_rows": 9221387,
+  "views": 7902720,
+  "latency_total": 1457825995,
+  "joined_views": 6951881,
+  "tables": {
+    "events": {
+      "rows": 7902720,
+      "checksum": "70e197cfb87c2783"
+    },
+    "events_raw": {
+      "rows": 8782200,
+      "checksum": "1a400cc5c6153981"
+    },
+    "users": {
+      "rows": 78509,
+      "checksum": "a205e7eeee90123f"
+    },
+    "users_history": {
+      "rows": 366245,
+      "checksum": "774b53ec47c54a36"
+    },
+    "views_per_country": {
+      "rows": 12,
+      "checksum": "d72735bfd0072161"
+    },
+    "views_per_hour": {
+      "rows": 48,
+      "checksum": "471360e74287ca3d"
+    },
+    "views_per_page": {
+      "rows": 48,
+      "checksum": "225dcc794388aa10"
+    }
+  }
+}
