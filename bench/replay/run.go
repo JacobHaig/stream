@@ -58,8 +58,17 @@ type BatchStat struct {
 	StateBytes int64
 	StateNode  string
 	Wall       time.Duration // the update, not the writing of files
-	Restarted  bool          // the engine was reopened before this batch
-	Checked    bool          // every table was compared after this batch
+	// Stages is the time of each step of the update's epochs, in the
+	// order of StageNames; the rest of Wall is outside epochs (compiling,
+	// restoring state after a restart).
+	Stages [len(StageNames)]time.Duration
+	// CPU is the CPU time of the process during the update, GCCPU the
+	// part the garbage collector used, and PeakHeap the largest heap
+	// (live and not yet collected objects) seen during it.
+	CPU, GCCPU time.Duration
+	PeakHeap   uint64
+	Restarted  bool // the engine was reopened before this batch
+	Checked    bool // every table was compared after this batch
 }
 
 // Ratio is MaxRowsIn / Work, or 0 for an empty batch.
@@ -299,9 +308,11 @@ func (r *runner) run(ctx context.Context) error {
 		sum.InputRows += eff.ViewRows + eff.UserRows
 
 		r.evs = nil
+		smp := startSample()
 		t0 := time.Now()
 		_, err := r.e.RunPipeline(ctx, PipelineName, engine.RunOptions{Cause: "replay"})
 		st.Wall = time.Since(t0)
+		smp.end(&st)
 		r.res.Update += st.Wall
 		if err != nil {
 			return fmt.Errorf("batch %d: update: %w", b, err)
@@ -364,6 +375,13 @@ func (r *runner) checkBatch(b int, batch Batch, eff Effect, evs []engine.Event, 
 		}
 	}
 	st.Epochs = len(epochs)
+	for _, ep := range epochs {
+		for _, sg := range ep.Stages {
+			if i := slices.Index(StageNames[:], sg.Name); i >= 0 {
+				st.Stages[i] += time.Duration(sg.DurationUS) * time.Microsecond
+			}
+		}
+	}
 
 	// One update of a non-empty batch is one epoch; an empty batch
 	// commits nothing.

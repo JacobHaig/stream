@@ -282,3 +282,6 @@ func CPUModel() string {
 	}
 	return ""
 }
+
+// CPUTime is the user and system CPU time this process has used so far.
+func CPUTime() time.Duration { return cpuTime() }

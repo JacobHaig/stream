@@ -196,6 +196,74 @@ func report(res *replay.Result) {
 	}
 	slices.Sort(names)
 	fmt.Printf("tables      %s\n", strings.Join(names, ", "))
+	costs(res)
+}
+
+// costs prints where the update time went, the CPU use and the heap: for
+// the whole run, then for each quarter of the batches, so that growth
+// over the run shows. The stage columns are shares of the update time;
+// other is the time outside epochs (compiling, restoring after a
+// restart). cpu/wall is the average number of busy cores.
+func costs(res *replay.Result) {
+	var all []replay.BatchStat
+	var peak uint64
+	for _, s := range res.Batches {
+		if s.Files > 0 {
+			all = append(all, s)
+			peak = max(peak, s.PeakHeap)
+		}
+	}
+	if len(all) == 0 {
+		return
+	}
+	fmt.Printf("heap        peak %s during an update\n", mib(int64(peak)))
+	fmt.Println()
+	fmt.Print("batches      n  median ms  ms/1k rows")
+	for _, name := range replay.StageNames {
+		fmt.Printf(" %10s", name)
+	}
+	fmt.Println("      other  cpu/wall  gc cpu  peak heap")
+	row := func(name string, ss []replay.BatchStat) {
+		var walls, per []float64
+		var stages [len(replay.StageNames)]time.Duration
+		var wall, cpu, gc time.Duration
+		var heap uint64
+		for _, s := range ss {
+			walls = append(walls, ms(s.Wall))
+			if rows := s.ViewRows + s.UserRows; rows > 0 {
+				per = append(per, ms(s.Wall)*1000/float64(rows))
+			}
+			for i, d := range s.Stages {
+				stages[i] += d
+			}
+			wall, cpu, gc = wall+s.Wall, cpu+s.CPU, gc+s.GCCPU
+			heap = max(heap, s.PeakHeap)
+		}
+		fmt.Printf("%-10s %3d  %9.1f  %10.2f", name, len(ss), median(walls), median(per))
+		other := wall
+		for _, d := range stages {
+			fmt.Printf(" %9.1f%%", 100*d.Seconds()/wall.Seconds())
+			other -= d
+		}
+		fmt.Printf(" %9.1f%%  %7.1fx  %5.1f%%  %9s\n", 100*other.Seconds()/wall.Seconds(),
+			cpu.Seconds()/wall.Seconds(), 100*gc.Seconds()/max(cpu.Seconds(), 1e-9), mib(int64(heap)))
+	}
+	row("all", all)
+	for q := range 4 {
+		lo, hi := q*len(all)/4, (q+1)*len(all)/4
+		if hi > lo {
+			row(fmt.Sprintf("%d-%d", all[lo].Batch, all[hi-1].Batch), all[lo:hi])
+		}
+	}
+}
+
+func median(v []float64) float64 {
+	if len(v) == 0 {
+		return 0
+	}
+	v = slices.Clone(v)
+	slices.Sort(v)
+	return v[len(v)/2]
 }
 
 func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
