@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/pprof"
+	"runtime/trace"
 	"slices"
 	"strings"
 	"time"
@@ -26,8 +27,9 @@ type Config struct {
 	Dir  string // working folder; it is filled with data and runs
 	// Profile names the step to profile (see Steps); CPUProfile and
 	// MemProfile are the output files. MemProfile+".base" is the
-	// allocation profile before the step, for pprof -diff_base.
-	Profile, CPUProfile, MemProfile string
+	// allocation profile before the step, for pprof -diff_base. Trace is
+	// an execution trace of the step (go tool trace).
+	Profile, CPUProfile, MemProfile, Trace string
 	// Log, if set, is told about progress.
 	Log func(format string, args ...any)
 }
@@ -123,7 +125,20 @@ func (s *suite) measure(key string, f func() error) (Measure, error) {
 			return Measure{}, err
 		}
 	}
+	if s.cfg.Trace != "" {
+		fh, err := os.Create(s.cfg.Trace)
+		if err != nil {
+			return Measure{}, err
+		}
+		defer fh.Close()
+		if err := trace.Start(fh); err != nil {
+			return Measure{}, err
+		}
+	}
 	m, err := Run(f)
+	if s.cfg.Trace != "" {
+		trace.Stop()
+	}
 	if s.cfg.CPUProfile != "" {
 		pprof.StopCPUProfile()
 	}

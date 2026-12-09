@@ -25,6 +25,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/pprof"
 	"runtime/trace"
 	"slices"
@@ -46,6 +47,7 @@ func run() int {
 	seed := flag.Uint64("seed", 1, "random seed; the golden files are for seed 1")
 	verbose := flag.Bool("v", false, "print every batch (default: at most 40 lines)")
 	cpuProfile := flag.String("cpuprofile", "", "write a CPU profile of the whole run to this file")
+	memProfile := flag.String("memprofile", "", "write a heap profile to this file after each fully checked batch (the last one is kept)")
 	traceFile := flag.String("trace", "", "write an execution trace of the whole run to this file (go tool trace)")
 	continuous := flag.Bool("continuous", false, "write the batches back to back while an engine with a continuous trigger picks them up; check the final tables only")
 	flag.Parse()
@@ -109,6 +111,11 @@ func run() int {
 		}
 		return nil
 	}, Log: func(s replay.BatchStat) {
+		if s.Checked && *memProfile != "" {
+			if err := writeHeap(*memProfile); err != nil {
+				fmt.Fprintln(os.Stderr, "replay: heap profile:", err)
+			}
+		}
 		if s.Batch%every == 0 || s.Restarted || s.Ratio() > 0.75 {
 			printBatch(s)
 		}
@@ -179,6 +186,17 @@ func startProfile(path string, start func(io.Writer) error, stop func()) (func()
 		return nil, err
 	}
 	return func() { stop(); fh.Close() }, nil
+}
+
+// writeHeap writes a heap profile of the live objects to path.
+func writeHeap(path string) error {
+	runtime.GC()
+	fh, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer fh.Close()
+	return pprof.Lookup("heap").WriteTo(fh, 0)
 }
 
 func printBatch(s replay.BatchStat) {

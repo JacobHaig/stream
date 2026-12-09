@@ -1,0 +1,615 @@
+{
+  "schema": 1,
+  "time": "2026-12-09T21:33:26.6605927Z",
+  "commit": "ebd1574",
+  "label": "pass1-base-go1.27.5",
+  "machine": {
+    "os": "windows",
+    "arch": "amd64",
+    "cpu": "Intel(R) Core(TM) Ultra 9 285K",
+    "cores": 24,
+    "gomaxprocs": 24,
+    "go": "go1.27.5"
+  },
+  "size": {
+    "Name": "full",
+    "Rows": 1000000,
+    "Files": 100,
+    "Users": 100000,
+    "UpdateRows": 10000,
+    "Updates": 5,
+    "CDCUsers": 1000000
+  },
+  "steps": [
+    {
+      "key": "bronze",
+      "name": "initial load, bronze only (JSON → table)",
+      "rows": 1000000,
+      "samples": [
+        {
+          "wall_ns": 276130500,
+          "cpu_ns": 1765625000,
+          "alloc_bytes": 408157968,
+          "alloc_objects": 1111877,
+          "peak_heap_bytes": 319071800,
+          "gcs": 5
+        },
+        {
+          "wall_ns": 711543200,
+          "cpu_ns": 1750000000,
+          "alloc_bytes": 412810336,
+          "alloc_objects": 1114744,
+          "peak_heap_bytes": 340965032,
+          "gcs": 5
+        },
+        {
+          "wall_ns": 297580700,
+          "cpu_ns": 1750000000,
+          "alloc_bytes": 390260504,
+          "alloc_objects": 1111804,
+          "peak_heap_bytes": 300542768,
+          "gcs": 5
+        },
+        {
+          "wall_ns": 277301700,
+          "cpu_ns": 1500000000,
+          "alloc_bytes": 395657680,
+          "alloc_objects": 1111364,
+          "peak_heap_bytes": 309153368,
+          "gcs": 5
+        },
+        {
+          "wall_ns": 270979600,
+          "cpu_ns": 1453125000,
+          "alloc_bytes": 413536736,
+          "alloc_objects": 1111976,
+          "peak_heap_bytes": 320621928,
+          "gcs": 5
+        }
+      ]
+    },
+    {
+      "key": "silver",
+      "name": "initial load, bronze + silver",
+      "rows": 1000000,
+      "samples": [
+        {
+          "wall_ns": 284715900,
+          "cpu_ns": 2234375000,
+          "alloc_bytes": 612576688,
+          "alloc_objects": 2831784,
+          "peak_heap_bytes": 548121592,
+          "gcs": 3
+        },
+        {
+          "wall_ns": 301983500,
+          "cpu_ns": 2750000000,
+          "alloc_bytes": 664508952,
+          "alloc_objects": 2824869,
+          "peak_heap_bytes": 508544688,
+          "gcs": 5
+        },
+        {
+          "wall_ns": 275914600,
+          "cpu_ns": 2187500000,
+          "alloc_bytes": 605997352,
+          "alloc_objects": 2822294,
+          "peak_heap_bytes": 505040560,
+          "gcs": 3
+        },
+        {
+          "wall_ns": 280648400,
+          "cpu_ns": 2296875000,
+          "alloc_bytes": 599225528,
+          "alloc_objects": 2823404,
+          "peak_heap_bytes": 489470592,
+          "gcs": 3
+        },
+        {
+          "wall_ns": 280167000,
+          "cpu_ns": 2125000000,
+          "alloc_bytes": 597068736,
+          "alloc_objects": 2822192,
+          "peak_heap_bytes": 505075720,
+          "gcs": 3
+        }
+      ]
+    },
+    {
+      "key": "gold",
+      "name": "initial load, bronze + silver + gold GROUP BY",
+      "rows": 1000000,
+      "samples": [
+        {
+          "wall_ns": 331307600,
+          "cpu_ns": 2125000000,
+          "alloc_bytes": 707374824,
+          "alloc_objects": 3676947,
+          "peak_heap_bytes": 509329688,
+          "gcs": 4
+        },
+        {
+          "wall_ns": 495573400,
+          "cpu_ns": 2750000000,
+          "alloc_bytes": 696093128,
+          "alloc_objects": 3675498,
+          "peak_heap_bytes": 500621024,
+          "gcs": 4
+        },
+        {
+          "wall_ns": 356471500,
+          "cpu_ns": 2000000000,
+          "alloc_bytes": 687146448,
+          "alloc_objects": 3675452,
+          "peak_heap_bytes": 494030728,
+          "gcs": 4
+        },
+        {
+          "wall_ns": 342629300,
+          "cpu_ns": 2171875000,
+          "alloc_bytes": 696868256,
+          "alloc_objects": 3679990,
+          "peak_heap_bytes": 491913760,
+          "gcs": 4
+        },
+        {
+          "wall_ns": 338237400,
+          "cpu_ns": 2593750000,
+          "alloc_bytes": 690696768,
+          "alloc_objects": 3675097,
+          "peak_heap_bytes": 508718608,
+          "gcs": 4
+        }
+      ]
+    },
+    {
+      "key": "load",
+      "name": "initial load, full medallion (Go API)",
+      "rows": 1000000,
+      "samples": [
+        {
+          "wall_ns": 568911000,
+          "cpu_ns": 3359375000,
+          "alloc_bytes": 1209024328,
+          "alloc_objects": 8704808,
+          "peak_heap_bytes": 749457552,
+          "gcs": 5
+        },
+        {
+          "wall_ns": 573395400,
+          "cpu_ns": 2843750000,
+          "alloc_bytes": 1219865296,
+          "alloc_objects": 8699609,
+          "peak_heap_bytes": 791536584,
+          "gcs": 5
+        },
+        {
+          "wall_ns": 3357958600,
+          "cpu_ns": 3203125000,
+          "alloc_bytes": 1200412608,
+          "alloc_objects": 8698945,
+          "peak_heap_bytes": 790466016,
+          "gcs": 5
+        },
+        {
+          "wall_ns": 521454900,
+          "cpu_ns": 2750000000,
+          "alloc_bytes": 1210039800,
+          "alloc_objects": 8700325,
+          "peak_heap_bytes": 792906832,
+          "gcs": 5
+        },
+        {
+          "wall_ns": 522243500,
+          "cpu_ns": 2468750000,
+          "alloc_bytes": 1200871080,
+          "alloc_objects": 8699736,
+          "peak_heap_bytes": 791521784,
+          "gcs": 5
+        }
+      ]
+    },
+    {
+      "key": "sql",
+      "name": "initial load, full medallion (SQL)",
+      "rows": 1000000,
+      "samples": [
+        {
+          "wall_ns": 534009900,
+          "cpu_ns": 3687500000,
+          "alloc_bytes": 1191877256,
+          "alloc_objects": 8703598,
+          "peak_heap_bytes": 787218792,
+          "gcs": 8
+        },
+        {
+          "wall_ns": 951272000,
+          "cpu_ns": 2625000000,
+          "alloc_bytes": 1208993904,
+          "alloc_objects": 8702603,
+          "peak_heap_bytes": 755950488,
+          "gcs": 8
+        },
+        {
+          "wall_ns": 569093500,
+          "cpu_ns": 3046875000,
+          "alloc_bytes": 1212952240,
+          "alloc_objects": 8702055,
+          "peak_heap_bytes": 768198552,
+          "gcs": 9
+        },
+        {
+          "wall_ns": 518573200,
+          "cpu_ns": 2390625000,
+          "alloc_bytes": 1230536960,
+          "alloc_objects": 8701992,
+          "peak_heap_bytes": 794922952,
+          "gcs": 9
+        },
+        {
+          "wall_ns": 648172500,
+          "cpu_ns": 2484375000,
+          "alloc_bytes": 1200019448,
+          "alloc_objects": 8703239,
+          "peak_heap_bytes": 792806112,
+          "gcs": 8
+        }
+      ]
+    },
+    {
+      "key": "cold",
+      "name": "+10000 rows in 1 file, new engine per update",
+      "rows": 10000,
+      "samples": [
+        {
+          "wall_ns": 162630300,
+          "cpu_ns": 578125000,
+          "alloc_bytes": 128560950,
+          "alloc_objects": 201096,
+          "peak_heap_bytes": 146343056,
+          "gcs": 3
+        },
+        {
+          "wall_ns": 304843000,
+          "cpu_ns": 187500000,
+          "alloc_bytes": 128573713,
+          "alloc_objects": 201442,
+          "peak_heap_bytes": 146318176,
+          "gcs": 3
+        },
+        {
+          "wall_ns": 233396700,
+          "cpu_ns": 484375000,
+          "alloc_bytes": 128442376,
+          "alloc_objects": 200967,
+          "peak_heap_bytes": 146614152,
+          "gcs": 3
+        },
+        {
+          "wall_ns": 162726800,
+          "cpu_ns": 484375000,
+          "alloc_bytes": 128681208,
+          "alloc_objects": 201664,
+          "peak_heap_bytes": 147177832,
+          "gcs": 2
+        },
+        {
+          "wall_ns": 149461200,
+          "cpu_ns": 234375000,
+          "alloc_bytes": 128722208,
+          "alloc_objects": 202146,
+          "peak_heap_bytes": 147115904,
+          "gcs": 3
+        }
+      ]
+    },
+    {
+      "key": "warm",
+      "name": "+10000 rows in 1 file, running engine (5 ms poll)",
+      "rows": 10000,
+      "samples": [
+        {
+          "wall_ns": 54599800,
+          "cpu_ns": 15625000,
+          "alloc_bytes": 12713868,
+          "alloc_objects": 66688,
+          "peak_heap_bytes": 132139560,
+          "gcs": 0
+        },
+        {
+          "wall_ns": 52925800,
+          "cpu_ns": 46875000,
+          "alloc_bytes": 12489875,
+          "alloc_objects": 66427,
+          "peak_heap_bytes": 133448056,
+          "gcs": 0
+        },
+        {
+          "wall_ns": 56805100,
+          "cpu_ns": 78125000,
+          "alloc_bytes": 11830430,
+          "alloc_objects": 66730,
+          "peak_heap_bytes": 131299224,
+          "gcs": 0
+        },
+        {
+          "wall_ns": 53825500,
+          "cpu_ns": 46875000,
+          "alloc_bytes": 12682484,
+          "alloc_objects": 66343,
+          "peak_heap_bytes": 135106112,
+          "gcs": 0
+        },
+        {
+          "wall_ns": 51493000,
+          "cpu_ns": 15625000,
+          "alloc_bytes": 12120459,
+          "alloc_objects": 66926,
+          "peak_heap_bytes": 132340024,
+          "gcs": 0
+        }
+      ]
+    },
+    {
+      "key": "warm1",
+      "name": "+1 row in 1 file, running engine (1 ms poll)",
+      "rows": 1,
+      "samples": [
+        {
+          "wall_ns": 40961300,
+          "cpu_ns": 15625000,
+          "alloc_bytes": 471871,
+          "alloc_objects": 1966,
+          "peak_heap_bytes": 115610128,
+          "gcs": 0
+        },
+        {
+          "wall_ns": 34527200,
+          "cpu_ns": 46875000,
+          "alloc_bytes": 498939,
+          "alloc_objects": 2122,
+          "peak_heap_bytes": 115602464,
+          "gcs": 0
+        },
+        {
+          "wall_ns": 38109600,
+          "cpu_ns": 31250000,
+          "alloc_bytes": 563962,
+          "alloc_objects": 2785,
+          "peak_heap_bytes": 116116168,
+          "gcs": 0
+        },
+        {
+          "wall_ns": 36858200,
+          "cpu_ns": 31250000,
+          "alloc_bytes": 476954,
+          "alloc_objects": 2177,
+          "peak_heap_bytes": 115703096,
+          "gcs": 0
+        },
+        {
+          "wall_ns": 37248200,
+          "cpu_ns": 15625000,
+          "alloc_bytes": 492793,
+          "alloc_objects": 2445,
+          "peak_heap_bytes": 115869432,
+          "gcs": 0
+        }
+      ]
+    },
+    {
+      "key": "schema",
+      "name": "+10000 rows with a new field `campaign`",
+      "rows": 10000,
+      "samples": [
+        {
+          "wall_ns": 253969600,
+          "cpu_ns": 343750000,
+          "alloc_bytes": 141127032,
+          "alloc_objects": 238675,
+          "peak_heap_bytes": 137256968,
+          "gcs": 3
+        },
+        {
+          "wall_ns": 189745000,
+          "cpu_ns": 359375000,
+          "alloc_bytes": 141084136,
+          "alloc_objects": 239329,
+          "peak_heap_bytes": 135444192,
+          "gcs": 3
+        },
+        {
+          "wall_ns": 171356800,
+          "cpu_ns": 187500000,
+          "alloc_bytes": 141056744,
+          "alloc_objects": 237311,
+          "peak_heap_bytes": 137332960,
+          "gcs": 3
+        },
+        {
+          "wall_ns": 175367500,
+          "cpu_ns": 437500000,
+          "alloc_bytes": 141013864,
+          "alloc_objects": 238757,
+          "peak_heap_bytes": 154426168,
+          "gcs": 3
+        },
+        {
+          "wall_ns": 168208300,
+          "cpu_ns": 187500000,
+          "alloc_bytes": 141117472,
+          "alloc_objects": 238025,
+          "peak_heap_bytes": 135565120,
+          "gcs": 3
+        }
+      ]
+    },
+    {
+      "key": "recompute",
+      "name": "silver filter edited: recompute by difference",
+      "rows": 1110010,
+      "samples": [
+        {
+          "wall_ns": 621788300,
+          "cpu_ns": 3031250000,
+          "alloc_bytes": 1417616488,
+          "alloc_objects": 8908733,
+          "peak_heap_bytes": 513989512,
+          "gcs": 10
+        },
+        {
+          "wall_ns": 596419500,
+          "cpu_ns": 2203125000,
+          "alloc_bytes": 1417417672,
+          "alloc_objects": 8910704,
+          "peak_heap_bytes": 573697944,
+          "gcs": 10
+        },
+        {
+          "wall_ns": 569212900,
+          "cpu_ns": 3078125000,
+          "alloc_bytes": 1417678952,
+          "alloc_objects": 8907841,
+          "peak_heap_bytes": 512177968,
+          "gcs": 10
+        },
+        {
+          "wall_ns": 531908600,
+          "cpu_ns": 2312500000,
+          "alloc_bytes": 1417777432,
+          "alloc_objects": 8909617,
+          "peak_heap_bytes": 518188672,
+          "gcs": 10
+        },
+        {
+          "wall_ns": 518842300,
+          "cpu_ns": 2390625000,
+          "alloc_bytes": 1417555792,
+          "alloc_objects": 8907647,
+          "peak_heap_bytes": 519233864,
+          "gcs": 10
+        }
+      ]
+    },
+    {
+      "key": "scratch",
+      "name": "same edited pipeline, from scratch (comparison)",
+      "rows": 1110010,
+      "samples": [
+        {
+          "wall_ns": 612286300,
+          "cpu_ns": 4000000000,
+          "alloc_bytes": 1250563488,
+          "alloc_objects": 8742779,
+          "peak_heap_bytes": 780522656,
+          "gcs": 7
+        },
+        {
+          "wall_ns": 551231100,
+          "cpu_ns": 3515625000,
+          "alloc_bytes": 1265474016,
+          "alloc_objects": 8734771,
+          "peak_heap_bytes": 841098016,
+          "gcs": 8
+        },
+        {
+          "wall_ns": 558428600,
+          "cpu_ns": 3156250000,
+          "alloc_bytes": 1257633224,
+          "alloc_objects": 8736839,
+          "peak_heap_bytes": 835175800,
+          "gcs": 7
+        },
+        {
+          "wall_ns": 568455400,
+          "cpu_ns": 2250000000,
+          "alloc_bytes": 1262773376,
+          "alloc_objects": 8737417,
+          "peak_heap_bytes": 804220312,
+          "gcs": 6
+        },
+        {
+          "wall_ns": 512958500,
+          "cpu_ns": 3171875000,
+          "alloc_bytes": 1254272120,
+          "alloc_objects": 8735996,
+          "peak_heap_bytes": 840098616,
+          "gcs": 6
+        }
+      ]
+    },
+    {
+      "key": "cdc",
+      "name": "AUTO CDC only: 1000000 users, 1520000 events",
+      "rows": 1520000,
+      "samples": [
+        {
+          "wall_ns": 1324050200,
+          "cpu_ns": 3093750000,
+          "alloc_bytes": 1336099952,
+          "alloc_objects": 9852401,
+          "peak_heap_bytes": 814192112,
+          "gcs": 5
+        },
+        {
+          "wall_ns": 1259770300,
+          "cpu_ns": 2796875000,
+          "alloc_bytes": 1349974944,
+          "alloc_objects": 9851987,
+          "peak_heap_bytes": 732108760,
+          "gcs": 5
+        },
+        {
+          "wall_ns": 1200339000,
+          "cpu_ns": 2453125000,
+          "alloc_bytes": 1344156368,
+          "alloc_objects": 9851450,
+          "peak_heap_bytes": 708383192,
+          "gcs": 5
+        },
+        {
+          "wall_ns": 1161443800,
+          "cpu_ns": 1921875000,
+          "alloc_bytes": 1349893512,
+          "alloc_objects": 9852989,
+          "peak_heap_bytes": 733418824,
+          "gcs": 5
+        },
+        {
+          "wall_ns": 1131288500,
+          "cpu_ns": 2546875000,
+          "alloc_bytes": 1355111096,
+          "alloc_objects": 9851742,
+          "peak_heap_bytes": 732297712,
+          "gcs": 5
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "name": "gold tables and users equal values computed from the generator (initial load)"
+    },
+    {
+      "name": "Go and SQL build the same plan"
+    },
+    {
+      "name": "Go and SQL give the same tables"
+    },
+    {
+      "name": "gold tables equal the generator after the updates"
+    },
+    {
+      "name": "schema change: bronze gains campaign, nothing is rewritten"
+    },
+    {
+      "name": "recompute by difference equals a from-scratch run"
+    },
+    {
+      "name": "gold tables equal the generator after the edit"
+    },
+    {
+      "name": "CDC users table equals the latest event per id"
+    }
+  ]
+}
