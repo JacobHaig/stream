@@ -2,6 +2,7 @@ package stream_test
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -279,6 +280,20 @@ func TestReadTableByLocationCompiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := plan.FormatPipeline(pl); !strings.Contains(got, "scan source bronze\n") {
+		t.Fatalf("got\n%s", got)
+	}
+}
+
+// TestReadTableByAbsolutePath reads a table by the absolute path the OS
+// gives (C:\... on Windows): it is a location, not a table name.
+func TestReadTableByAbsolutePath(t *testing.T) {
+	down := stream.NewPipeline("down")
+	down.MaterializedView("copy", down.ReadTable(filepath.Join(t.TempDir(), "bronze")))
+	pl, err := down.Plan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := bind.FormatPipeline(pl); !strings.Contains(got, "scan source ") {
 		t.Fatalf("got\n%s", got)
 	}
 }
