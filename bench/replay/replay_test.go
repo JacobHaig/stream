@@ -67,3 +67,15 @@ func TestChecksCatchUnknownFile(t *testing.T) {
 		}
 	}
 }
+
+// TestContinuous writes the first batches back to back while a continuous
+// engine reads them, then checks the final tables.
+func TestContinuous(t *testing.T) {
+	res, err := Run(context.Background(), Config{Size: Small, Seed: 1, Dir: t.TempDir(), Batches: 12, Continuous: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range res.Failures {
+		t.Error(f)
+	}
+}

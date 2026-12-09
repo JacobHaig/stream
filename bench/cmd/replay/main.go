@@ -6,6 +6,11 @@
 //	go run ./bench/cmd/replay -size medium
 //	go run ./bench/cmd/replay -size 1g             # about 1 GiB of input
 //	go run ./bench/cmd/replay -size medium -update # rewrite the golden file
+//	go run ./bench/cmd/replay -size medium -continuous
+//
+// With -continuous, one engine runs with a continuous trigger, as 'stream
+// serve' does, while the batches are written back to back; only the final
+// tables and the totals are checked.
 //
 // The run's folder is removed at the end unless -keep is given. A kept
 // folder has a stream.yaml, so 'stream serve DIR' and 'stream show TABLE
@@ -37,6 +42,7 @@ func run() int {
 	update := flag.Bool("update", false, "rewrite the golden file of the size")
 	seed := flag.Uint64("seed", 1, "random seed; the golden files are for seed 1")
 	verbose := flag.Bool("v", false, "print every batch (default: at most 40 lines)")
+	continuous := flag.Bool("continuous", false, "write the batches back to back while an engine with a continuous trigger picks them up; check the final tables only")
 	flag.Parse()
 
 	size, ok := replay.Sizes[*sizeName]
@@ -58,7 +64,7 @@ func run() int {
 	if !*keep {
 		defer os.RemoveAll(work)
 	}
-	need := replay.EstimateBytes(size) * 3
+	need := replay.EstimateBytes(size) * 4
 	if free, ok := freeBytes(filepath.Dir(work)); ok && free < need+1<<30 {
 		fmt.Fprintf(os.Stderr, "replay: %s has %s free; size %s needs about %s plus 1 GiB to spare\n",
 			filepath.Dir(work), gib(free), size.Name, gib(need))
@@ -73,7 +79,15 @@ func run() int {
 	if !*verbose {
 		every = max(1, size.Slots/40)
 	}
-	res, err := replay.Run(ctx, replay.Config{Size: size, Seed: *seed, Dir: work, Log: func(s replay.BatchStat) {
+	if *continuous {
+		fmt.Println("continuous: update ms is the time to write the batch; the engine runs on its own")
+	}
+	res, err := replay.Run(ctx, replay.Config{Size: size, Seed: *seed, Dir: work, Continuous: *continuous, Guard: func() error {
+		if free, ok := freeBytes(work); ok && free < 1<<30 {
+			return fmt.Errorf("stopped: only %s free on the disk of %s", gib(free), work)
+		}
+		return nil
+	}, Log: func(s replay.BatchStat) {
 		if s.Batch%every == 0 || s.Restarted || s.Ratio() > 0.75 {
 			printBatch(s)
 		}
@@ -153,8 +167,9 @@ func report(res *replay.Result) {
 	if len(walls) > 0 {
 		fmt.Printf("per batch   median %.1f ms, fastest %.1f ms, slowest %.1f ms\n", ms(walls[len(walls)/2]), ms(walls[0]), ms(walls[len(walls)-1]))
 	}
-	w := res.Worst()
-	fmt.Printf("efficiency  worst ratio %.3f at batch %d: node %s read %d rows, work %d\n", w.Ratio(), w.Batch, w.MaxNode, w.MaxRowsIn, w.Work)
+	if w := res.Worst(); w.Work > 0 {
+		fmt.Printf("efficiency  worst ratio %.3f at batch %d: node %s read %d rows, work %d\n", w.Ratio(), w.Batch, w.MaxNode, w.MaxRowsIn, w.Work)
+	}
 	var state []int64
 	var stateTotal, work int64
 	for _, s := range res.Batches {

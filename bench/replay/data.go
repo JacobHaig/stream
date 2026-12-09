@@ -33,7 +33,7 @@ type Size struct {
 var (
 	Small  = Size{Name: "small", Slots: 24, Events: 2_000, Users: 500, NewUsers: 20, Changes: 60, RestartEvery: 5, CheckEvery: 1}
 	Medium = Size{Name: "medium", Slots: 96, Events: 5_000, Users: 5_000, NewUsers: 50, Changes: 300, RestartEvery: 10, CheckEvery: 8}
-	Large  = Size{Name: "1g", Slots: 192, Events: 40_000, Users: 50_000, NewUsers: 200, Changes: 1_500, RestartEvery: 20, CheckEvery: 24, KeepCheckpoints: 3}
+	Large  = Size{Name: "1g", Slots: 192, Events: 42_000, Users: 50_000, NewUsers: 200, Changes: 1_500, RestartEvery: 20, CheckEvery: 24, KeepCheckpoints: 3}
 )
 
 // Sizes lists the sizes by name.

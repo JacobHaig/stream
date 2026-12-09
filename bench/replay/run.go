@@ -31,6 +31,13 @@ type Config struct {
 	Batches int
 	// Log, if set, is told about each batch, after its checks.
 	Log func(BatchStat)
+	// Continuous writes the batches back to back while an engine with a
+	// continuous trigger picks them up, then checks the final tables
+	// only. See RunContinuous.
+	Continuous bool
+	// Guard, if set, is called before each batch is written; an error
+	// stops the run (the command stops when the disk is nearly full).
+	Guard func() error
 }
 
 // BatchStat is what one batch did.
@@ -215,20 +222,35 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 
 // open makes a new engine, which continues from the checkpoints.
 func (r *runner) open() error {
+	r.e = r.newEngine()
+	return r.e.Add(r.pipeline(), engine.Triggered())
+}
+
+func (r *runner) pipeline() *stream.Pipeline {
 	p := stream.NewPipeline(PipelineName, stream.Storage(r.tables))
 	p.SQLFile("pipeline.sql", r.sql)
+	return p
+}
+
+func (r *runner) newEngine() *engine.Engine {
 	opts := []engine.Option{engine.Checkpoints(r.ckpt), engine.Logger(quiet), engine.Retries(0), engine.OnEvent(r.collect)}
 	if k := r.cfg.Size.KeepCheckpoints; k > 0 {
 		opts = append(opts, engine.KeepCheckpoints(k))
 	}
-	r.e = engine.New(opts...)
-	return r.e.Add(p, engine.Triggered())
+	return engine.New(opts...)
 }
 
 func (r *runner) collect(ev engine.Event) {
 	r.mu.Lock()
 	r.evs = append(r.evs, ev)
 	r.mu.Unlock()
+}
+
+func (r *runner) guard() error {
+	if r.cfg.Guard == nil {
+		return nil
+	}
+	return r.cfg.Guard()
 }
 
 func (r *runner) failf(format string, args ...any) {
@@ -238,6 +260,9 @@ func (r *runner) failf(format string, args ...any) {
 }
 
 func (r *runner) run(ctx context.Context) error {
+	if r.cfg.Continuous {
+		return r.runContinuous(ctx)
+	}
 	if err := r.open(); err != nil {
 		return err
 	}
@@ -248,6 +273,9 @@ func (r *runner) run(ctx context.Context) error {
 	sum := Summary{Size: r.cfg.Size.Name, Seed: r.cfg.Seed, Batches: len(sched)}
 	for b, batch := range sched {
 		st := BatchStat{Batch: b, Files: len(batch)}
+		if err := r.guard(); err != nil {
+			return fmt.Errorf("batch %d: %w", b, err)
+		}
 		if b > 0 && b%r.cfg.Size.RestartEvery == 0 {
 			if err := r.e.Stop(ctx); err != nil {
 				return err
@@ -288,29 +316,32 @@ func (r *runner) run(ctx context.Context) error {
 			if err := r.compare(ctx, b); err != nil {
 				return err
 			}
-			r.res.PeakLake = max(r.res.PeakLake, dirBytes(filepath.Join(r.cfg.Dir, "lake")))
 		}
+		r.res.PeakLake = max(r.res.PeakLake, dirBytes(filepath.Join(r.cfg.Dir, "lake")))
 		r.res.Batches = append(r.res.Batches, st)
 		if r.cfg.Log != nil {
 			r.cfg.Log(st)
 		}
 	}
-	// The last batch was compared, so read holds the final tables.
+	r.summarize(sum)
+	return nil
+}
+
+// summarize completes sum with the tables as compare last read them, and
+// the oracle's totals, and stores it in the result.
+func (r *runner) summarize(sum Summary) {
+	sum.Tables = map[string]TableSum{}
 	for name, s := range r.read {
-		if sum.Tables == nil {
-			sum.Tables = map[string]TableSum{}
-		}
 		sum.Tables[name] = tableSum(s)
 	}
-	for k := range r.o.hour.m {
-		sum.Views += r.o.hour.m[k].n
-		sum.Latency += r.o.hour.m[k].sum
+	for _, a := range r.o.hour.m {
+		sum.Views += a.n
+		sum.Latency += a.sum
 	}
 	for _, n := range r.o.country.m {
 		sum.Joined += n
 	}
 	r.res.Summary = sum
-	return nil
 }
 
 // checkBatch checks the events of one update against the oracle's effect
@@ -347,7 +378,7 @@ func (r *runner) checkBatch(b int, batch Batch, eff Effect, evs []engine.Event, 
 			r.failf("batch %d: epoch %d is a recompute", b, ep.Epoch)
 		}
 		for _, n := range ep.Nodes {
-			if r.isSource(n.Label) {
+			if isSource(n.Label) {
 				srcRows[n.Label] += int64(n.Rows)
 			}
 		}
@@ -438,7 +469,7 @@ func (r *runner) stateWritten(epoch uint64, st *BatchStat) {
 }
 
 // isSource reports whether a node label is that of a file source.
-func (r *runner) isSource(label string) bool {
+func isSource(label string) bool {
 	return strings.HasPrefix(label, "source ")
 }
 
