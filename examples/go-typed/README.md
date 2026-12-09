@@ -1,0 +1,27 @@
+# go-typed
+
+The optional typed API (package `typed`): rows are Go structs, and the
+compiler checks the row types. The main API (package `stream`) needs no
+structs at all. Use this one only when you want that check.
+
+```sh
+go run ./examples/go-typed              # from the repo root
+go run .                                # from this folder
+go run ./examples/go-typed -dir ./demo  # choose the folder (new or empty)
+```
+
+## What it shows
+
+- `type Order struct { ... }` with `json` tags is the row type of the input.
+  `files.Source(name, folder, format.JSONLines[Order]())` reads the files as
+  `Order` values.
+- `typed.NewPipeline` and `p.Read(source)` give a stream of `Order`. Rules,
+  keys and sums are Go functions on `Order`, such as
+  `func amountIsPositive(o Order) bool`.
+- `valid.GroupBy(orderCustomer).Sum(orderAmount)` gives a stream of
+  `typed.KV[int64, int64]`: a customer and the sum of their orders.
+- The engine runs a typed pipeline as it runs the others.
+- `table.Snapshot[Order]` reads a stored table back as a slice of `Order`.
+
+The input has four orders. The order with a negative amount is dropped by
+the rule `amount_is_positive`.

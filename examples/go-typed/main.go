@@ -1,0 +1,146 @@
+// Command go-typed shows the optional typed API (package typed): a
+// pipeline whose rows are Go structs, so the compiler checks the row types.
+// The main API (package stream) needs no structs at all; use this one only
+// when you want that check.
+//
+//	go run ./examples/go-typed              # uses a new temporary folder
+//	go run ./examples/go-typed -dir ./demo  # uses ./demo (must be new or empty)
+package main
+
+import (
+	"cmp"
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+
+	"github.com/uhstray-io/stream/engine"
+	"github.com/uhstray-io/stream/format"
+	"github.com/uhstray-io/stream/source/files"
+	"github.com/uhstray-io/stream/table"
+	"github.com/uhstray-io/stream/typed"
+)
+
+// Order is one line of an orders file. The `json` tags name the fields.
+type Order struct {
+	OrderID    int64 `json:"order_id"`
+	CustomerID int64 `json:"customer_id"`
+	Amount     int64 `json:"amount"`
+}
+
+// Spend is one row of the spend_per_customer table: a customer (Key) and
+// the sum of their orders (Value).
+type Spend = typed.KV[int64, int64]
+
+// The small functions the pipeline uses. They take and return Go types,
+// so a mistake (such as a wrong field type) does not compile.
+func amountIsPositive(o Order) bool { return o.Amount > 0 }
+func orderCustomer(o Order) int64   { return o.CustomerID }
+func orderAmount(o Order) int64     { return o.Amount }
+
+// orders is the input: four orders, one with a negative amount.
+const orders = `{"order_id":101,"customer_id":1,"amount":120}
+{"order_id":102,"customer_id":2,"amount":80}
+{"order_id":103,"customer_id":1,"amount":30}
+{"order_id":104,"customer_id":1,"amount":-5}
+`
+
+func main() {
+	dir := flag.String("dir", "", "folder for the input files, tables and checkpoints (default: a new temporary folder)")
+	flag.Parse()
+	slog.SetLogLoggerLevel(slog.LevelWarn) // show only the engine's warnings and errors
+	if err := run(context.Background(), os.Stdout, *dir); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+// run is the whole example. The test calls it.
+func run(ctx context.Context, out io.Writer, dir string) error {
+	// 1. Choose the folder that holds everything.
+	dir, err := newFolder(dir)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Data folder: %s\n", dir)
+
+	// 2. Write the input file into landing/orders/.
+	landing := filepath.Join(dir, "landing", "orders")
+	if err := writeFile(filepath.Join(landing, "1.jsonl"), orders); err != nil {
+		return err
+	}
+
+	// 3. A source of Order values: the files in landing/orders/, read as
+	//    JSON Lines into the Order struct.
+	orderFiles := files.Source("order_files", landing, format.JSONLines[Order]())
+
+	// 4. Define the pipeline. Its streams are typed: p.Read gives a stream
+	//    of Order, and the rule is a Go function on an Order.
+	lake := filepath.Join(dir, "lake")
+	p := typed.NewPipeline("typed_shop", typed.Storage(lake))
+	valid := p.StreamingTable("orders", p.Read(orderFiles),
+		typed.Expect("amount_is_positive", amountIsPositive, typed.Drop))
+
+	// 5. Spend per customer: group by a Go function, and sum another. The
+	//    result is a stream of Spend, kept in a materialized view.
+	spend := valid.GroupBy(orderCustomer).Sum(orderAmount)
+	p.MaterializedView("spend_per_customer", spend)
+
+	// 6. Run it once. The engine runs typed pipelines just as it runs the
+	//    others.
+	e := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
+	if err := e.Add(p, engine.Triggered()); err != nil {
+		return err
+	}
+	if err := e.Run(ctx); err != nil {
+		return err
+	}
+
+	// 7. Read the tables back as Go values: table.Snapshot returns a slice
+	//    of the row type.
+	stored, err := table.Snapshot[Order](ctx, filepath.Join(lake, "orders"))
+	if err != nil {
+		return err
+	}
+	slices.SortFunc(stored, func(a, b Order) int { return cmp.Compare(a.OrderID, b.OrderID) })
+	fmt.Fprintln(out, "\norders:")
+	for _, o := range stored {
+		fmt.Fprintf(out, "  order %d: customer %d, amount %d\n", o.OrderID, o.CustomerID, o.Amount)
+	}
+
+	rows, err := table.Snapshot[Spend](ctx, filepath.Join(lake, "spend_per_customer"))
+	if err != nil {
+		return err
+	}
+	slices.SortFunc(rows, func(a, b Spend) int { return cmp.Compare(a.Key, b.Key) })
+	fmt.Fprintln(out, "\nspend_per_customer:")
+	for _, r := range rows {
+		fmt.Fprintf(out, "  customer %d spent %d\n", r.Key, r.Value)
+	}
+	return nil
+}
+
+// newFolder returns dir, or a new temporary folder when dir is empty. dir
+// must be new or empty: the files of an earlier run were read already, and
+// the example would have nothing to do.
+func newFolder(dir string) (string, error) {
+	if dir == "" {
+		return os.MkdirTemp("", "stream-example-")
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) > 0 {
+		return "", fmt.Errorf("folder %s is not empty: choose a new or empty folder", dir)
+	}
+	return filepath.Abs(dir)
+}
+
+// writeFile writes one input file, and the folders above it.
+func writeFile(path, content string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(content), 0o644)
+}
