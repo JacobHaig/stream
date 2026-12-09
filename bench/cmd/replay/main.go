@@ -93,6 +93,13 @@ func run() int {
 		}
 	}})
 	if err != nil {
+		// Say what the batches that ran found before the run stopped.
+		if res != nil {
+			fmt.Printf("stopped after %d batches; %d checks failed before\n", len(res.Batches), len(res.Failures))
+			for _, f := range res.Failures {
+				fmt.Println("FAIL:", f)
+			}
+		}
 		fmt.Fprintln(os.Stderr, "replay:", err)
 		return 1
 	}
