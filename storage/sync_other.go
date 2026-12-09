@@ -11,8 +11,12 @@ const deviceSyncs = false
 
 func deviceCall(string, bool) error { return nil }
 
-// syncFile syncs a written file or directory. Every mode is durable here.
-func syncFile(f *os.File, _ writeMode) error {
+// syncFile syncs a written file or directory. Every mode but best effort
+// is durable here.
+func syncFile(f *os.File, mode writeMode) error {
+	if mode == modeBestEffort {
+		return nil
+	}
 	stats.full.Add(1)
 	return f.Sync()
 }

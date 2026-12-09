@@ -240,10 +240,10 @@ func (s *store) hint(ctx context.Context) (int64, error) {
 }
 
 // writeHint records v as the latest version. It is best effort: readers
-// verify the hint, so a failed, stale or torn write does no harm, and in a
-// sync group it is a deferred write.
+// verify the hint, so a failed, stale or torn write does no harm, and it
+// is never synced.
 func (s *store) writeHint(ctx context.Context, v int64) {
-	_ = s.b.Put(storage.Defer(ctx), hintKey, strings.NewReader(strconv.FormatInt(v, 10)))
+	_ = s.b.Put(storage.BestEffort(ctx), hintKey, strings.NewReader(strconv.FormatInt(v, 10)))
 }
 
 // listLatest lists _log/ and returns the highest version.

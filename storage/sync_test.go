@@ -154,6 +154,32 @@ func TestSyncGroupCalls(t *testing.T) {
 	if err := g.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
+
+	// A best-effort write is never synced, in a group or not, and Defer
+	// leaves it best effort.
+	for name, ctx := range map[string]context.Context{
+		"no group": storage.BestEffort(ctx), "ordered": storage.BestEffort(g.Ordered(ctx)),
+		"deferred": storage.Defer(storage.BestEffort(g.Ordered(ctx))),
+	} {
+		got := put(ctx, "d/hint")
+		if got.Writes != 1 || got.FullSyncs != 0 || got.Barriers != 0 || got.PlainSyncs != 0 {
+			t.Errorf("best-effort put (%s): %+v, want 1 write and no sync", name, got)
+		}
+	}
+	// A directory it creates is still synced, so that durable writes
+	// into the directory later do not depend on the best-effort one.
+	if got := put(storage.BestEffort(ctx), "new/hint"); got.FullSyncs+got.PlainSyncs == 0 {
+		t.Errorf("best-effort put into a new directory: %+v, want the directory synced", got)
+	}
+	rc, err := b.Open(ctx, "d/hint")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(rc)
+	rc.Close()
+	if err != nil || string(data) != "data" {
+		t.Errorf("best-effort put: read %q, %v", data, err)
+	}
 }
 
 // TestSyncGroupSharedBarrier checks that concurrent ordered writes share

@@ -251,6 +251,7 @@ func (l *Local) writeTemp(ctx context.Context, r io.Reader, mode writeMode) (str
 // ensureRoot creates the root directory if needed, syncing it into its
 // parent. The root is never pruned, so this does not race with Delete.
 func (l *Local) ensureRoot(mode writeMode) error {
+	mode = dirMode(mode)
 	if fi, err := os.Stat(l.root); err == nil {
 		if !fi.IsDir() {
 			return fmt.Errorf("%s is not a directory", l.root)
@@ -268,6 +269,7 @@ func (l *Local) ensureRoot(mode writeMode) error {
 // exists is accepted; if a concurrent Delete prunes it before the next
 // level is made, the next Mkdir fails with ENOENT and the caller retries.
 func (l *Local) ensureDir(dir string, mode writeMode) error {
+	mode = dirMode(mode)
 	if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
 		return nil
 	}
@@ -403,9 +405,22 @@ func linkUnsupported(err error) bool {
 	return false
 }
 
+// dirMode is the mode in which a write in mode creates folders: a
+// best-effort write creates them durably, as later writes into a folder
+// do not sync its entry in its parent again.
+func dirMode(mode writeMode) writeMode {
+	if mode == modeBestEffort {
+		return modeDurable
+	}
+	return mode
+}
+
 // syncDir makes a rename, link or new entry in dir durable (for a write in
 // a sync group: as durable as the group's mode makes it).
 func syncDir(dir string, mode writeMode) error {
+	if mode == modeBestEffort {
+		return nil
+	}
 	d, err := openDir(dir)
 	if err != nil || d == nil {
 		return err // d == nil: this file system cannot sync a directory
@@ -421,6 +436,9 @@ func syncDir(dir string, mode writeMode) error {
 // A bucket whose device is unknown writes durably.
 func (l *Local) syncMode(ctx context.Context) (*SyncGroup, writeMode) {
 	g, mode := syncFrom(ctx)
+	if mode == modeBestEffort {
+		return g, mode
+	}
 	if g == nil || (deviceSyncs && l.dev == nil) {
 		return nil, modeDurable
 	}

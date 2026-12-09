@@ -95,6 +95,9 @@ func deviceCall(path string, full bool) error {
 // mode: in full for a durable write, with a plain fsync otherwise (the
 // group's barrier or flush does the rest).
 func syncFile(f *os.File, mode writeMode) error {
+	if mode == modeBestEffort {
+		return nil
+	}
 	if mode == modeDurable {
 		stats.full.Add(1)
 		return f.Sync()

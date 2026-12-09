@@ -51,9 +51,10 @@ import (
 type writeMode int
 
 const (
-	modeDurable  writeMode = iota // durable on return (no group)
-	modeOrdered                   // ordered within its group, durable at Flush
-	modeDeferred                  // unordered until the group's next ordered write or Flush
+	modeDurable    writeMode = iota // durable on return (no group)
+	modeOrdered                     // ordered within its group, durable at Flush
+	modeDeferred                    // unordered until the group's next ordered write or Flush
+	modeBestEffort                  // never synced: may be lost or torn by a crash
 )
 
 // SyncGroup collects writes to local buckets whose durability is settled
@@ -95,17 +96,29 @@ func (g *SyncGroup) Deferred(ctx context.Context) context.Context {
 }
 
 // Defer returns ctx with its writes made deferred, if ctx carries a sync
-// group; otherwise it returns ctx unchanged (writes stay durable).
+// group; otherwise it returns ctx unchanged (writes stay durable, or best
+// effort).
 func Defer(ctx context.Context) context.Context {
-	if s, ok := ctx.Value(syncKey{}).(syncCtx); ok && s.mode != modeDeferred {
+	if s, ok := ctx.Value(syncKey{}).(syncCtx); ok && s.g != nil && s.mode == modeOrdered {
 		return s.g.Deferred(ctx)
 	}
 	return ctx
 }
 
+// BestEffort returns a context whose local writes are never synced, in a
+// sync group or not. Such a write is still complete before its name
+// appears while the system runs, but a crash can lose it or leave it torn.
+// Use it only for objects whose readers check them and can do without
+// them, such as a hint. A folder it creates is synced as usual, so that
+// later durable writes into the folder do not depend on it.
+func BestEffort(ctx context.Context) context.Context {
+	g, _ := syncFrom(ctx)
+	return context.WithValue(ctx, syncKey{}, syncCtx{g, modeBestEffort})
+}
+
 // syncFrom returns the group and mode of a write made with ctx.
 func syncFrom(ctx context.Context) (*SyncGroup, writeMode) {
-	if s, ok := ctx.Value(syncKey{}).(syncCtx); ok && s.g != nil {
+	if s, ok := ctx.Value(syncKey{}).(syncCtx); ok && (s.g != nil || s.mode == modeBestEffort) {
 		return s.g, s.mode
 	}
 	return nil, modeDurable
