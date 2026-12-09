@@ -399,3 +399,36 @@ func TestRecomputeAtRunTimeCommitFails(t *testing.T) {
 	l.mustRun(def(l))
 	sameAs(t, l, def, "a_t", "a_cnt", "b_t", "b_v", "b_sum")
 }
+
+// TestStateCDCIsIncremental: an AUTO CDC table writes its state as deltas
+// after the first epoch, like every other stateful node, and a new engine
+// rebuilt from the full file and the deltas gives the same table.
+func TestStateCDCIsIncremental(t *testing.T) {
+	l := newLake(t)
+	def := func(l *lake) *dyn.Pipeline {
+		p := dyn.NewPipeline("cdc", dyn.Storage(l.storage))
+		p.AutoCDC("users", p.ReadFiles("user_files", l.landing, dyn.JSON),
+			dyn.Keys("id"), dyn.SequenceBy("seq"))
+		return p
+	}
+	var rows []string
+	for i := range 40 {
+		rows = append(rows, fmt.Sprintf(`{"id":%d,"name":"u%d","seq":1}`, i, i))
+	}
+	l.drop(rows...)
+	l.mustRun(def(l))
+	for i := range 4 {
+		l.drop(fmt.Sprintf(`{"id":%d,"name":"new%d","seq":2}`, i, i))
+		l.mustRun(def(l))
+	}
+	m := latestManifest(t, l.ckpt, "cdc")
+	tables := nodeByLabel(m, "table")
+	if len(tables) != 1 {
+		t.Fatalf("table nodes %+v", m.Nodes)
+	}
+	f := tables[0].Files
+	if len(f) != 5 || f[0].Delta || !f[4].Delta {
+		t.Errorf("cdc table files %+v, want a full snapshot then 4 deltas", f)
+	}
+	sameAs(t, l, def, "users")
+}

@@ -39,8 +39,11 @@ type multiDeltaNode interface {
 
 // deltaOf returns n as a deltaNode, looking through wrappers.
 func deltaOf(n Node) (deltaNode, bool) {
-	if rn, ok := n.(*RowNode); ok {
-		n = rn.inner
+	switch w := n.(type) {
+	case *RowTable:
+		n = w.inner
+	case *RowNode:
+		n = w.inner
 	}
 	d, ok := n.(deltaNode)
 	if c, can := n.(interface{ canDelta() bool }); ok && can && !c.canDelta() {
