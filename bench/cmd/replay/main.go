@@ -21,9 +21,12 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/pprof"
+	"runtime/trace"
 	"slices"
 	"strings"
 	"time"
@@ -42,6 +45,8 @@ func run() int {
 	update := flag.Bool("update", false, "rewrite the golden file of the size")
 	seed := flag.Uint64("seed", 1, "random seed; the golden files are for seed 1")
 	verbose := flag.Bool("v", false, "print every batch (default: at most 40 lines)")
+	cpuProfile := flag.String("cpuprofile", "", "write a CPU profile of the whole run to this file")
+	traceFile := flag.String("trace", "", "write an execution trace of the whole run to this file (go tool trace)")
 	continuous := flag.Bool("continuous", false, "write the batches back to back while an engine with a continuous trigger picks them up; check the final tables only")
 	flag.Parse()
 
@@ -71,6 +76,22 @@ func run() int {
 		return 1
 	}
 
+	if *cpuProfile != "" {
+		stopProfile, err := startProfile(*cpuProfile, pprof.StartCPUProfile, pprof.StopCPUProfile)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "replay:", err)
+			return 1
+		}
+		defer stopProfile()
+	}
+	if *traceFile != "" {
+		stopTrace, err := startProfile(*traceFile, trace.Start, trace.Stop)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "replay:", err)
+			return 1
+		}
+		defer stopTrace()
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	fmt.Printf("replay %s, seed %d, in %s\n", size.Name, *seed, work)
@@ -144,6 +165,20 @@ func run() int {
 	}
 	fmt.Println("PASS")
 	return 0
+}
+
+// startProfile creates path and starts a profile or trace into it; the
+// returned function stops it and closes the file.
+func startProfile(path string, start func(io.Writer) error, stop func()) (func(), error) {
+	fh, err := os.Create(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := start(fh); err != nil {
+		fh.Close()
+		return nil, err
+	}
+	return func() { stop(); fh.Close() }, nil
 }
 
 func printBatch(s replay.BatchStat) {
