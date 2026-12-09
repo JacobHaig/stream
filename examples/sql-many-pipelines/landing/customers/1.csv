@@ -1,0 +1,4 @@
+id,name,region,seq,op
+1,Ada,eu,1,upsert
+2,Bo,us,1,upsert
+3,Cy,apac,1,upsert
