@@ -69,3 +69,11 @@ deltas. With `deltaOf` also unwrapping `*RowTable` (`n = rt.inner`), the
 medium run passes with the same golden file and the checkpoints hold 69
 MiB of state instead of 320 MiB. The report prints the state written so
 the fix can be seen.
+
+The 1g run shows what this costs at scale. On 2026-12-09 it was stopped
+by the disk guard at batch 137 of 205 (about 0.65 GiB delivered), because
+other work had filled the disk. By then an update of 45,000 rows took
+1.2 to 1.9 s, up from 0.2 s at the start, and wrote 374 MiB of state; an
+update of 3,000 rows still took about 1 s. The rows the nodes read stayed
+within the bound (worst ratio 0.28): the time goes into writing state,
+not into reading rows. No 1g golden file is committed yet.
