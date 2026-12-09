@@ -15,9 +15,16 @@ func TestRun(t *testing.T) {
 	if err := run(t.Context(), &out, o); err != nil {
 		t.Fatalf("run: %v\n%s", err, out.String())
 	}
+	// reports runs after ingest's update (cause upstream), unless its own
+	// 500 ms check sees the new table version first (cause new_data):
+	// which comes first is a matter of timing. The tests of schedule check
+	// the wake-up itself.
+	if !strings.Contains(out.String(), "  reports: update 2, cause upstream, completed\n") &&
+		!strings.Contains(out.String(), "  reports: update 2, cause new_data, completed\n") {
+		t.Errorf("output has no completed second update of reports:\n%s", out.String())
+	}
 	for _, want := range []string{
 		"  ingest: update 2, cause new_data, completed\n",
-		"  reports: update 2, cause upstream, completed\n",
 		"  customer_id=1 spent=150\n  customer_id=2 spent=80\n",
 		"Stopped.\n",
 	} {
