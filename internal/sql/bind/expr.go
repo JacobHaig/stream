@@ -249,6 +249,10 @@ func (c *exprCtx) call(e *ast.FuncCall) plan.Expr {
 			}
 			return plan.UDF{Fn: u, Args: c.exprs(e.Args)}
 		}
+		if hint, ok := funcs.Unsupported(e.Name); ok {
+			b.fail(e.Pos(), "function "+e.Name+" is not supported", hint)
+			return null
+		}
 		b.fail(e.Pos(), "unknown function "+e.Name, DidYouMean(e.Name, b.funcNames()))
 		return null
 	}

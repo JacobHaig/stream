@@ -101,7 +101,7 @@ func TestErrors(t *testing.T) {
 		{"SELECT f(a", `1:11: expected "," or ")", found end of input`, ""},
 		{"SELECT row_number() OVER (ORDER BY a)", "1:21: window functions (OVER ...) are not supported", ""},
 		{"SELECT count(*) FILTER (WHERE a)", "1:17: aggregate FILTER (WHERE ...) is not supported", "use count_if or CASE WHEN inside the aggregate"},
-		{"SELECT a[0]", "1:9: subscripts ([...]) are not supported", "use element_at(array, index) or get_json_object"},
+		{"SELECT a[0]", "1:9: subscripts ([...]) are not supported", "arrays and maps are not supported yet; to read a field of JSON text, use get_json_object(column, '$.path')"},
 		{"SELECT raw:a.b", "1:11: the : JSON path operator is not supported", "use get_json_object(column, '$.path')"},
 		{"SELECT INTERVAL 1 DAY", "1:8: INTERVAL literals are not supported", ""},
 		{"SELECT 1 + t.*", "1:14: t.* is only allowed in a select list", ""},

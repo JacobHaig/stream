@@ -282,6 +282,13 @@ func Lookup(name string) (*Func, bool) {
 	return f, ok
 }
 
+// Unsupported reports whether name (any case) is a Databricks function the
+// engine does not run, with a hint for what to write instead.
+func Unsupported(name string) (hint string, ok bool) {
+	hint, ok = unsupported[strings.ToLower(name)]
+	return hint, ok
+}
+
 // All returns every function, sorted by name. The slice is a copy; the
 // functions are shared and must not be changed.
 func All() []*Func { return slices.Clone(catalog) }

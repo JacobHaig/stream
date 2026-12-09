@@ -214,3 +214,30 @@ var catalog = []*Func{
 		Doc: "year(d): the year.",
 	},
 }
+
+// unsupported lists Databricks functions the engine does not run, each with
+// a hint. The binder reports them as unsupported rather than suggesting a
+// built-in whose name happens to look alike (window is not now).
+var unsupported = func() map[string]string {
+	m := map[string]string{}
+	add := func(hint string, names ...string) {
+		for _, n := range names {
+			m[n] = hint
+		}
+	}
+	add("event-time windows and watermarks are planned but not built",
+		"window", "session_window", "window_time")
+	add("window functions (OVER ...) are not supported yet",
+		"row_number", "rank", "dense_rank", "percent_rank", "cume_dist", "ntile",
+		"lag", "lead", "first_value", "last_value", "nth_value")
+	add("arrays, maps and structs are not supported yet",
+		"array", "map", "struct", "named_struct", "element_at", "size", "array_contains",
+		"collect_list", "collect_set", "array_agg", "split", "sequence", "map_keys", "map_values")
+	add("generator functions are not supported yet",
+		"explode", "explode_outer", "posexplode", "posexplode_outer", "inline", "stack")
+	add("use count(DISTINCT x) for an exact count",
+		"approx_count_distinct")
+	add("use get_json_object(column, '$.path') to read one field of JSON text",
+		"from_json", "to_json", "schema_of_json", "json_tuple")
+	return m
+}()

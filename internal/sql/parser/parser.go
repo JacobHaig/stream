@@ -232,6 +232,7 @@ func (p *parser) failPos(pos token.Pos, msg, hint string) {
 // keyword and the hint asks whether it was meant.
 func (p *parser) errExpected(what string, candidates ...string) {
 	t := p.tok()
+	p.failUnsupported()
 	hint := ""
 	if t.Kind == token.Word {
 		if s := token.Suggest(t.Text, candidates...); s != "" {
@@ -355,11 +356,44 @@ func (p *parser) implicitAlias(candidates []string) bool {
 	legal := nx.Kind == token.EOF || nx.IsPunct(",") || nx.IsPunct(")") || nx.IsPunct(";") ||
 		nx.Kind == token.Word && (aliasFollowers[strings.ToUpper(nx.Text)] || p.noAlias[strings.ToUpper(nx.Text)])
 	if !legal {
+		p.failUnsupported()
 		if s := token.Suggest(t.Text, candidates...); s != "" {
 			p.failAt(t, "expected "+s+", found "+describe(t), "did you mean "+s+"?")
 		}
 	}
 	return true
+}
+
+// unsupported lists Databricks clauses the parser knows but the engine does
+// not run, so that each gets its own message rather than a generic "expected
+// ...". The words are not reserved: they are looked up only where the parser
+// is about to report an error, or where an alias could go but the word is
+// followed by something an alias cannot be followed by.
+var unsupported = map[string]struct{ msg, hint string }{
+	"QUALIFY":     {"QUALIFY is not supported", "QUALIFY filters on window functions, which are not supported yet"},
+	"WINDOW":      {"WINDOW clauses are not supported", "window functions (OVER ...) are not supported yet"},
+	"LATERAL":     {"LATERAL VIEW is not supported", "generator functions such as explode are not supported yet"},
+	"PIVOT":       {"PIVOT is not supported", "write one aggregate per value: sum(CASE WHEN k = 'a' THEN v END) AS a"},
+	"UNPIVOT":     {"UNPIVOT is not supported", "UNION ALL one SELECT per column"},
+	"TABLESAMPLE": {"TABLESAMPLE is not supported", "a pipeline table keeps every row; filter with WHERE"},
+	"WATERMARK":   {"WATERMARK is not supported yet", "event-time windows and watermarks are planned but not built"},
+	"DISTRIBUTE":  {"DISTRIBUTE BY is not supported", "a table is an unordered set of rows; remove it"},
+	"SORT":        {"SORT BY is not supported", "a table is an unordered set of rows; remove it"},
+	"ROLLUP":      {"GROUP BY ROLLUP is not supported", "write one GROUP BY per grouping and UNION ALL the results"},
+	"CUBE":        {"GROUP BY CUBE is not supported", "write one GROUP BY per grouping and UNION ALL the results"},
+	"GROUPING":    {"GROUPING SETS is not supported", "write one GROUP BY per grouping and UNION ALL the results"},
+}
+
+// failUnsupported reports the current token if it starts a clause listed
+// in unsupported, and returns otherwise.
+func (p *parser) failUnsupported() {
+	t := p.tok()
+	if t.Kind != token.Word {
+		return
+	}
+	if u, ok := unsupported[strings.ToUpper(t.Text)]; ok {
+		p.failAt(t, u.msg, u.hint)
+	}
 }
 
 // aliasFollowers are the words that may come right after an alias.
@@ -897,6 +931,9 @@ func (p *parser) parseSelect() *ast.Select {
 			s.GroupByAll = true
 		} else {
 			for {
+				if (p.isKw("ROLLUP") || p.isKw("CUBE")) && p.peek(1).IsPunct("(") || p.isKw("GROUPING") && p.peek(1).Is("SETS") {
+					p.failUnsupported()
+				}
 				s.GroupBy = append(s.GroupBy, p.parseExpr())
 				if !p.acceptPunct(",") {
 					break
@@ -906,11 +943,6 @@ func (p *parser) parseSelect() *ast.Select {
 	}
 	if p.acceptKw("HAVING") {
 		s.Having = p.parseExpr()
-	}
-	for _, kw := range []string{"WINDOW", "QUALIFY", "LATERAL"} {
-		if p.isKw(kw) {
-			p.failAt(p.tok(), kw+" is not supported", "")
-		}
 	}
 	return s
 }
