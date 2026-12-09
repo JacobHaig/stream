@@ -1,0 +1,27 @@
+package main
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+)
+
+func TestRun(t *testing.T) {
+	var out bytes.Buffer
+	if err := run(t.Context(), &out, t.TempDir()); err != nil {
+		t.Fatalf("run: %v\n%s", err, out.String())
+	}
+	_, day2, ok := strings.Cut(out.String(), "== Day 2")
+	if !ok {
+		t.Fatalf("output has no day 2:\n%s", out.String())
+	}
+	for _, want := range []string{
+		"page_views (user_id int, page string, day string, seq int)\n  user_id=1 page=/home day=2026-12-01 seq=NULL\n",
+		"page_views_slim (user_id int, page string, day string)\n",
+		`append: add column "seq" int at 3`,
+	} {
+		if !strings.Contains(day2, want) {
+			t.Errorf("day 2 output has no %q:\n%s", want, day2)
+		}
+	}
+}
