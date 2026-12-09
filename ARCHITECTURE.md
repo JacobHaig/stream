@@ -85,7 +85,8 @@ there is one runtime, not one per table kind (ADR-0001).
 | `internal/sqlproject/` | Builds the pipelines of a SQL project (folders of `.sql` files and their defaults), shared by the CLI and `server.FromConfig` |
 | `internal/cli/` | The `stream` commands: `run`, `validate`, `show`, `serve` |
 | `cmd/stream/` | The `stream` binary: a thin `main` over `internal/cli` |
-| `examples/` | Runnable programs (local and S3) |
+| `internal/scenario/` | Test scenarios (a medallion over four days, three shop pipelines) for the e2e and server tests |
+| `examples/` | Standalone runnable examples, one way to use stream per folder |
 
 **What is public.** A package outside `internal/` is a promise to users
 that it does not break. A package stays public only when a user needs it:

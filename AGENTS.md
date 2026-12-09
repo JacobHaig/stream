@@ -26,7 +26,8 @@ works. Then read ARCHITECTURE.md and `plans/architecture/DECISIONS.md`.
 - Packages (see [ARCHITECTURE.md](ARCHITECTURE.md)): the root package `stream`
   (primary struct-free API), `row/`, `plan/`, `internal/sql/...`, `zset/`, `typed/`,
   `typed/typedtest/`, `internal/dataflow/`, `storage/`, `storage/s3/`,
-  `format/`, `source/files/`, `table/`, `engine/`, `examples/`. The service
+  `format/`, `source/files/`, `table/`, `engine/`, `examples/` (standalone
+  programs, one per folder), `internal/scenario/` (test scenarios). The service
   (`stream serve`) is built from:
   - `observe/`: the run model the dashboard shows, recorded from engine
     events, with update history (`internal/metrics/`: our own metrics library

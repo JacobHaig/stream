@@ -31,41 +31,41 @@ On Windows, install GNU make (`scoop install make`) or use the
 Run the examples (see [examples/README.md](examples/README.md)):
 
 ```sh
-go run ./examples/medallion       # bronze/silver/gold over four days, written in Go
-go run ./examples/medallion-sql   # the same pipeline as .sql files
-go run ./examples/local           # three pipelines in one engine, on the local disk
-go run ./examples/s3 -bucket demo -endpoint http://localhost:9000 -path-style   # on MinIO
-go run ./examples/typed           # the optional struct API
-go test -race ./examples/... ./e2e/...   # smoke tests and end-to-end tests (local folder and fake S3)
+go run ./examples/sql-one-file    # one .sql file, one table
+go run ./examples/go-medallion    # bronze/silver/gold in Go
+go run ./examples/storage-s3 -bucket demo -endpoint http://localhost:9000 -path-style   # on MinIO
+go test -race ./examples/... ./e2e/...   # every example, and the end-to-end tests (local folder and fake S3)
 ```
 
 ## Serve an example and open the dashboard
 
-`examples/medallion-sql` can make a project folder that `stream serve`
-runs: its `.sql` files, `landing/` with four days of input files, and
-`_lake/` with the tables.
+`go run ./examples/run-serve -wait` serves a small project with the
+dashboard on `http://127.0.0.1:8081/` until Ctrl-C. The SQL examples also
+leave a project folder that `stream serve` runs: its `.sql` files,
+`landing/` with the input files, and `_lake/` with the tables.
 
 ```sh
 make demo
 ```
 
-That runs the example into `_scratch/medallion` and serves it. By hand:
+That runs `examples/sql-medallion` into `_scratch/shop` and serves it. By
+hand:
 
 ```sh
-go run ./examples/medallion-sql -dir ./medallion   # must be new or empty
-go run ./cmd/stream serve ./medallion
+go run ./examples/sql-medallion -dir ./shop   # must be new or empty
+go run ./cmd/stream serve ./shop
 ```
 
-The folder must be named `medallion`. `stream serve` names a pipeline after
-its folder, and the checkpoints the example wrote belong to the pipeline
-`medallion`. Under another name, the pipeline starts over and adds its rows
+The folder must be named `shop`. `stream serve` names a pipeline after its
+folder, and the checkpoints the example wrote belong to the pipeline
+`shop`. Under another name, the pipeline starts over and adds its rows
 to the tables a second time.
 
 `stream serve` prints the dashboard URL (default `http://127.0.0.1:8081/`)
 and runs until Ctrl-C. Open the URL in a browser. The folder has no
-`stream.yaml`, so `demo` is one pipeline, named after the folder, that
+`stream.yaml`, so `shop` is one pipeline, named after the folder, that
 checks its sources every 10 seconds. To see a new update, add a file to
-`demo/landing/page_views/`: write it elsewhere first and then move it
+`shop/landing/orders/`: write it elsewhere first and then move it
 there, so that the pipeline never reads half a file. If port 8081 is
 taken, `serve` fails; pick another port with `--addr 127.0.0.1:8090`.
 Do not use port 8080 on the owner's machine.

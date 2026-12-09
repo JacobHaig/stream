@@ -5,9 +5,9 @@ are in [`observe/model.go`](../observe/model.go); this file lists every
 endpoint with an example. Examples are under [`ui/fixtures/api/`](ui/fixtures/api/), one file per
 path (the URL tree is mirrored, the query string dropped). Responses from a
 real run are under `ui/fixtures/api/recorded/` (`/api/x` is `recorded/x.json`,
-plus `events.sse`): the `examples/medallion-sql` pipeline ("medallion") over
-the four days of `examples/pageviews`, with a Go pipeline "reports" that
-reads `page_views_slim`. Both first wait for input (no files yet); day 2 adds
+plus `events.sse`): the SQL medallion pipeline ("medallion") of the test
+scenario `internal/scenario/pageviews` over its four days, with a Go
+pipeline "reports" that reads `page_views_slim`. Both first wait for input (no files yet); day 2 adds
 `seq`; day 3 restarts the service with the edited silver.sql (recompute by
 difference); day 4 deletes bob; then a manual run of reports, a full refresh
 of medallion, and a file that is not JSON, so medallion's last update failed. The

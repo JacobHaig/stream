@@ -114,20 +114,19 @@ or `server.FromConfig` (a loaded `stream.yaml`).
 
 ## Examples
 
-Runnable examples are in [examples/](examples/README.md), with a
-step-by-step walkthrough:
+[examples/](examples/README.md) has one standalone program per folder, each
+showing one way to use stream: SQL and Go pipelines, AUTO CDC, rules,
+schema evolution, incremental runs, edited definitions, full refresh,
+checkpoints, continuous runs, the dashboard and S3. A few to start with:
 
 ```sh
-go run ./examples/medallion       # bronze, silver and gold over four days, in Go
-go run ./examples/medallion-sql   # the same pipeline as .sql files; same output
-go run ./examples/local           # three pipelines in one engine, on the local disk
-go run ./examples/s3 -bucket demo -endpoint http://localhost:9000 -path-style   # the same on MinIO
-go run ./examples/typed           # the optional API with Go structs
+go run ./examples/sql-one-file            # one .sql file, one table
+go run ./examples/go-one-table            # the same in Go
+go run ./examples/sql-medallion           # bronze, silver and gold in SQL
+go run ./examples/go-medallion            # the same pipeline in Go; same tables
+go run ./examples/run-definition-change   # edit a query: only the rows that differ are written
+go run ./examples/run-serve -wait         # a project with the dashboard on 127.0.0.1:8081
 ```
-
-The medallion example shows schema evolution (a new field appears on day 2),
-an edited table definition that is recomputed and writes only the rows that
-differ (day 3), AUTO CDC with updates and deletes, and incremental days.
 
 ## Status
 
