@@ -153,11 +153,20 @@ Requires Go 1.27. No third-party modules so far; one is added only with an
 explicit reason, the owner's sign-off on its full dependency list, and
 no C code (ADR-0015).
 
+## Where the code starts
+
+The `.go` files at the root are the package users import,
+`github.com/uhstray-io/stream`; Go puts a module's main package there.
+Start with `doc.go` (the overview), then `pipeline.go` (`NewPipeline`, the
+table kinds) and `frame.go` (the DataFrame API). Every other folder is a
+package of its own; [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#package-map)
+maps them, and [examples/](examples/) has one runnable program per feature.
+
 ## Conventions
 
 - **[AGENTS.md](AGENTS.md)** — canonical operating instructions for AI agents.
-- **[KICKSTART.md](KICKSTART.md)** — set up, run, and develop here.
-- **[ARCHITECTURE.md](ARCHITECTURE.md)** — current-state architecture.
+- **[docs/KICKSTART.md](docs/KICKSTART.md)** — set up, run, and develop here.
+- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — current-state architecture.
 - **[Project state and handoff](plans/development/2026-12-08-project-state-and-handoff.md)**
   — what is built, the artifacts, the open work. Start here to continue.
 - **[plans/](plans/)** — development plans and architecture decision records.

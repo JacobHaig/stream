@@ -1,14 +1,14 @@
 # ARCHITECTURE.md
 
 Current-state architecture. Decisions and their trade-offs live in
-**[plans/architecture/](plans/architecture/)** (start at
-[DECISIONS.md](plans/architecture/DECISIONS.md)).
+**[plans/architecture/](../plans/architecture/)** (start at
+[DECISIONS.md](../plans/architecture/DECISIONS.md)).
 
 > **State (2026-12-08):** this describes the code as built. Four plans are
 > complete: the foundation, dynamic rows and SQL, the service and
 > dashboard, and the performance work. Update this file when the code and
 > this description differ. For project status and the next steps, read
-> [the handoff](plans/development/2026-12-08-project-state-and-handoff.md).
+> [the handoff](../plans/development/2026-12-08-project-state-and-handoff.md).
 
 ## Overview
 
@@ -299,7 +299,7 @@ since then.
 | ADR-0014 | A third-party module only with an explicit reason and a small tree (superseded by ADR-0015) |
 | ADR-0015 | Each third-party module signed off with its full dependency list; never in the core; no C code |
 
-Full records: [plans/architecture/2026/2026-12.md](plans/architecture/2026/2026-12.md).
+Full records: [plans/architecture/2026/2026-12.md](../plans/architecture/2026/2026-12.md).
 
 ## Later phases
 

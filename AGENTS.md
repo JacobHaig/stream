@@ -18,12 +18,12 @@ To continue this project, read
 [plans/development/2026-12-08-project-state-and-handoff.md](plans/development/2026-12-08-project-state-and-handoff.md)
 first. It holds the status, every artifact and where it lives, the
 invariants a change must keep, the open work in order, and how the owner
-works. Then read ARCHITECTURE.md and `plans/architecture/DECISIONS.md`.
+works. Then read docs/ARCHITECTURE.md and `plans/architecture/DECISIONS.md`.
 
 ## Stack & layout
 
 - Stack: Go 1.27, standard library only so far (see rule 1). Module `github.com/uhstray-io/stream`.
-- Packages (see [ARCHITECTURE.md](ARCHITECTURE.md)): the root package `stream`
+- Packages (see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)): the root package `stream`
   (primary struct-free API), `row/`, `plan/`, `internal/sql/...`, `zset/`, `typed/`,
   `typed/typedtest/`, `internal/dataflow/`, `storage/`, `storage/s3/`,
   `format/`, `source/files/`, `table/`, `engine/`, `examples/` (standalone

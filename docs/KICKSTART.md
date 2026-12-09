@@ -28,7 +28,7 @@ make bench-save # run the benchmarks 5 times and save a record in bench/results
 On Windows, install GNU make (`scoop install make`) or use the
 `mingw32-make` that comes with Strawberry Perl, and run it from Git Bash.
 
-Run the examples (see [examples/README.md](examples/README.md)):
+Run the examples (see [examples/README.md](../examples/README.md)):
 
 ```sh
 go run ./examples/sql-one-file    # one .sql file, one table
@@ -86,10 +86,10 @@ To compare two commits, build `./bench/cmd/report` at each and run
 
 ## Develop here
 
-- Read the **[handoff](plans/development/2026-12-08-project-state-and-handoff.md)**
+- Read the **[handoff](../plans/development/2026-12-08-project-state-and-handoff.md)**
   for the state of the project and the open work.
 - Read **AGENTS.md** first (ground rules: stdlib by default, the generic-method rule,
-  reference-evaluator tests, `-race`), then **ARCHITECTURE.md**.
+  reference-evaluator tests, `-race`), then **[ARCHITECTURE.md](ARCHITECTURE.md)**.
 - Plans live in `plans/development/`; work status lives in the work tracker
   and the PRs, not in a file.
 - Decisions live in `plans/architecture/` (start at `DECISIONS.md`).

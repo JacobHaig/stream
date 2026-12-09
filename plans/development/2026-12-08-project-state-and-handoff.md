@@ -5,7 +5,7 @@
 - **For:** the next agent or person who works on this repo with the owner.
 
 Read this file first, then [AGENTS.md](../../AGENTS.md) (the rules),
-[ARCHITECTURE.md](../../ARCHITECTURE.md) (how the code works) and
+[ARCHITECTURE.md](../../docs/ARCHITECTURE.md) (how the code works) and
 [DECISIONS.md](../architecture/DECISIONS.md) (why).
 
 ## 1. What this repository is
@@ -54,7 +54,7 @@ numbers from a Windows machine are not comparable with them.
 ## 3. Repository map
 
 The package table with each package's role is in
-[ARCHITECTURE.md](../../ARCHITECTURE.md#package-map). In short:
+[ARCHITECTURE.md](../../docs/ARCHITECTURE.md#package-map). In short:
 
 | Area | Packages |
 |---|---|
