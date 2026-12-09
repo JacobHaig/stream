@@ -24,7 +24,11 @@ import (
 	"github.com/uhstray-io/stream/bench"
 )
 
-func main() {
+func main() { os.Exit(run()) }
+
+// run runs the report and returns the exit code. It returns instead of
+// exiting, so that its deferred cleanup always removes the working folder.
+func run() int {
 	sizeName := flag.String("size", "full", "small or full")
 	rows := flag.Int("rows", 0, "override: page views in the initial load")
 	files := flag.Int("files", 0, "override: files in the initial load")
@@ -51,11 +55,11 @@ func main() {
 			*o.dst = o.v
 		}
 	}
-	work := *dir
-	if work == "" {
+	work, temp := *dir, *dir == ""
+	if temp {
 		d, err := os.MkdirTemp("", "stream-bench-")
 		if err != nil {
-			fail(err)
+			return fail(err)
 		}
 		defer os.RemoveAll(d)
 		work = d
@@ -66,10 +70,14 @@ func main() {
 	var err error
 	for i := range max(*repeat, 1) {
 		var rep *bench.Report
+		runDir := filepath.Join(work, fmt.Sprintf("run%d", i+1))
 		rep, err = bench.Suite(ctx, bench.Config{
-			Size: size, Dir: filepath.Join(work, fmt.Sprintf("run%d", i+1)), Profile: *profile, CPUProfile: *cpu, MemProfile: *mem,
+			Size: size, Dir: runDir, Profile: *profile, CPUProfile: *cpu, MemProfile: *mem,
 			Log: func(format string, args ...any) { fmt.Fprintf(os.Stderr, format+"\n", args...) },
 		})
+		if temp {
+			os.RemoveAll(runDir) // keep one run's data on disk at a time
+		}
 		if rep != nil {
 			reps = append(reps, rep)
 		}
@@ -88,20 +96,21 @@ func main() {
 			path, rerr = rec.Save(*save)
 		}
 		if rerr != nil {
-			fail(fmt.Errorf("save: %w", rerr))
+			return fail(fmt.Errorf("save: %w", rerr))
 		}
 		fmt.Fprintln(os.Stderr, "saved", path)
 	}
 	if err != nil {
-		fail(err)
+		return fail(err)
 	}
 	if err := rep.Failed(); err != nil {
 		fmt.Fprintln(os.Stderr, "some checks failed")
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
-func fail(err error) {
+func fail(err error) int {
 	fmt.Fprintln(os.Stderr, "report:", err)
-	os.Exit(1)
+	return 1
 }
