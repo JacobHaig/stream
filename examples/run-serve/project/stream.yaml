@@ -1,0 +1,11 @@
+# The service: two pipelines, each a folder of .sql files. Tables are
+# stored under _lake/ (the default). The server listens on 127.0.0.1:8081
+# (the default), reachable from this machine only.
+name: shop
+pipelines:
+  - name: ingest
+    sql: pipelines/ingest
+    trigger: { every: 500ms }   # check landing/orders/ for new files
+  - name: reports
+    sql: pipelines/reports
+    trigger: { every: 500ms }   # it also runs after each update of ingest

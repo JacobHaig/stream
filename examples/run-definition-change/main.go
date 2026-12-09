@@ -1,0 +1,234 @@
+// Command run-definition-change edits a table's query between two runs. The
+// engine sees that the definition changed, computes the table again from
+// its inputs, and writes only the rows that differ from what is stored
+// ("recompute by difference"). A second table with the same edit and the
+// refresh policy new_data_only keeps its stored rows, and applies the new
+// query to new data only.
+//
+//	go run ./examples/run-definition-change              # uses a new temporary folder
+//	go run ./examples/run-definition-change -dir ./demo  # uses ./demo (must be new or empty)
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"text/tabwriter"
+
+	"github.com/uhstray-io/stream"
+	"github.com/uhstray-io/stream/engine"
+)
+
+// The input arrives in two files, one before the edit and one after.
+const (
+	firstFile = `{"order_id":101,"customer_id":1,"amount":120}
+{"order_id":102,"customer_id":2,"amount":80}
+{"order_id":103,"customer_id":1,"amount":30}
+{"order_id":104,"customer_id":3,"amount":60}
+`
+	secondFile = `{"order_id":105,"customer_id":2,"amount":70}
+{"order_id":106,"customer_id":3,"amount":150}
+`
+)
+
+// tables are the tables of the pipeline, in the order they are printed.
+var tables = []string{"orders", "big_orders", "big_orders_kept", "big_order_count"}
+
+func main() {
+	dir := flag.String("dir", "", "folder for the input files, tables and checkpoints (default: a new temporary folder)")
+	flag.Parse()
+	slog.SetLogLoggerLevel(slog.LevelWarn) // show only the engine's warnings and errors
+	if err := run(context.Background(), os.Stdout, *dir); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+// run is the whole example. The test calls it.
+func run(ctx context.Context, out io.Writer, dir string) error {
+	// 1. Choose the folder that holds everything.
+	dir, err := newFolder(dir)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Data folder: %s\n", dir)
+	landing := filepath.Join(dir, "landing", "orders")
+	lake := filepath.Join(dir, "lake")
+
+	// 2. Run 1: write the first file, and run the pipeline with a big
+	//    order being 50 or more.
+	if err := writeFile(filepath.Join(landing, "1.jsonl"), firstFile); err != nil {
+		return err
+	}
+	fmt.Fprintln(out, "\n== Run 1: a big order is 50 or more ==")
+	if err := runOnce(ctx, out, lake, pipeline(lake, landing, 50)); err != nil {
+		return err
+	}
+
+	// 3. Run 2: edit the query, so that a big order is 100 or more. No new
+	//    file arrives.
+	//
+	//    - big_orders has the default refresh policy, recompute: the engine
+	//      computes it again from orders, compares the result with what is
+	//      stored, and writes only the difference. The orders of 80 and 60
+	//      are removed; the order of 120 is not written again.
+	//    - big_orders_kept has the refresh policy new_data_only: its stored
+	//      rows stay. The new query applies to new orders only.
+	//    - big_order_count reads big_orders, so it is computed again too.
+	//    - orders did not change, and there is no new file: it writes
+	//      nothing.
+	fmt.Fprintln(out, "\n== Run 2: the query is edited, a big order is 100 or more ==")
+	if err := runOnce(ctx, out, lake, pipeline(lake, landing, 100)); err != nil {
+		return err
+	}
+
+	// 4. Run 3: a new file arrives, with orders of 70 and 150. Both big
+	//    order tables now use the new query: only the order of 150 goes in.
+	//    The definitions are the same as in run 2, so nothing is computed
+	//    again.
+	if err := writeFile(filepath.Join(landing, "2.jsonl"), secondFile); err != nil {
+		return err
+	}
+	fmt.Fprintln(out, "\n== Run 3: a new file, with the edited query ==")
+	return runOnce(ctx, out, lake, pipeline(lake, landing, 100))
+}
+
+// pipeline defines the tables. minAmount is the part of the query that the
+// example edits: the smallest amount of a big order.
+func pipeline(lake, landing string, minAmount int) *stream.Pipeline {
+	p := stream.NewPipeline("shop", stream.Storage(lake))
+
+	// Every order, as it arrived.
+	orders := p.StreamingTable("orders", p.ReadFiles("order_files", landing, stream.JSON))
+
+	// The big orders, twice: with the default refresh policy (recompute),
+	// and with new_data_only.
+	isBig := fmt.Sprintf("amount >= %d", minAmount)
+	big := p.StreamingTable("big_orders", orders.Where(isBig))
+	p.StreamingTable("big_orders_kept", orders.Where(isBig), stream.RefreshPolicy("new_data_only"))
+
+	// The number of big orders.
+	p.MaterializedView("big_order_count", big.GroupBy().Agg(stream.Count().As("orders")))
+	return p
+}
+
+// runOnce runs the pipeline with a new engine until it has processed the
+// files that are there. It prints the engine's decision for each table,
+// how many rows each table wrote, and the rows that changed.
+func runOnce(ctx context.Context, out io.Writer, lake string, p *stream.Pipeline) error {
+	// 1. Read every table now, to compare with after the run.
+	before, err := readTables(ctx, lake)
+	if err != nil {
+		return err
+	}
+
+	// 2. Run the pipeline. OnEvent collects what each epoch committed.
+	var committed []engine.Event
+	e := engine.New(
+		engine.Checkpoints(filepath.Join(lake, "_checkpoints")),
+		engine.OnEvent(func(ev engine.Event) {
+			if ev.Type == engine.EventEpochCommitted {
+				committed = append(committed, ev)
+			}
+		}),
+	)
+	if err := e.Add(p, engine.Triggered()); err != nil {
+		return err
+	}
+	if err := e.Run(ctx); err != nil {
+		return err
+	}
+
+	// 3. Print what the engine decided for each table when the pipeline
+	//    started, and why.
+	fmt.Fprintln(out, "\nDecisions:")
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	for _, t := range e.Status()[0].Tables {
+		fmt.Fprintf(tw, "  %s\t%s\t%s\n", t.Name, t.Decision, t.Reason)
+	}
+	tw.Flush()
+
+	// 4. Print how many rows each table wrote. For a recomputed table, also
+	//    print how many rows the recompute produced: only the difference
+	//    with the stored rows was written.
+	fmt.Fprintln(out, "\nRows written:")
+	written, computed := map[string]int{}, map[string]int{}
+	for _, ev := range committed {
+		for _, t := range ev.Tables {
+			written[t.Name] += t.Rows
+			if t.Recomputed {
+				computed[t.Name] = t.RowsComputed
+			}
+		}
+	}
+	for _, name := range tables {
+		note := ""
+		if n, ok := computed[name]; ok {
+			unit := "rows"
+			if n == 1 {
+				unit = "row"
+			}
+			note = fmt.Sprintf(" (recomputed to %d %s; only the difference was written)", n, unit)
+		}
+		fmt.Fprintf(out, "  %s: %d%s\n", name, written[name], note)
+	}
+
+	// 5. Print the rows that changed.
+	after, err := readTables(ctx, lake)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(out, "\nRows (+ added, - removed):")
+	for _, name := range tables {
+		added, removed := after[name].Changes(before[name])
+		fmt.Fprintf(out, "  %s:\n", name)
+		if len(added) == 0 && len(removed) == 0 {
+			fmt.Fprintln(out, "    (no change)")
+		}
+		for _, line := range removed {
+			fmt.Fprintf(out, "    - %s\n", line)
+		}
+		for _, line := range added {
+			fmt.Fprintf(out, "    + %s\n", line)
+		}
+	}
+	return nil
+}
+
+// readTables reads every table, by name.
+func readTables(ctx context.Context, lake string) (map[string]stream.Snapshot, error) {
+	snapshots := map[string]stream.Snapshot{}
+	for _, name := range tables {
+		s, err := stream.ReadSnapshot(ctx, stream.TableLocation(lake, name))
+		if err != nil {
+			return nil, err
+		}
+		snapshots[name] = s
+	}
+	return snapshots, nil
+}
+
+// newFolder returns dir, or a new temporary folder when dir is empty. dir
+// must be new or empty: the files of an earlier run were read already, and
+// the example would have nothing to do.
+func newFolder(dir string) (string, error) {
+	if dir == "" {
+		return os.MkdirTemp("", "stream-example-")
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) > 0 {
+		return "", fmt.Errorf("folder %s is not empty: choose a new or empty folder", dir)
+	}
+	return filepath.Abs(dir)
+}
+
+// writeFile writes one input file, and the folders above it.
+func writeFile(path, content string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(content), 0o644)
+}

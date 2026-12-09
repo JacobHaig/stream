@@ -1,0 +1,154 @@
+// Command run-full-refresh shows a full refresh. An edit renames a column
+// of a stored table. The engine cannot apply that change to the stored
+// rows, so the run stops and asks for a full refresh. A run with
+// engine.FullRefresh then drops the tables and the checkpoints, and builds
+// everything again from the beginning of the input files.
+//
+//	go run ./examples/run-full-refresh              # uses a new temporary folder
+//	go run ./examples/run-full-refresh -dir ./demo  # uses ./demo (must be new or empty)
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"text/tabwriter"
+
+	"github.com/uhstray-io/stream"
+	"github.com/uhstray-io/stream/engine"
+)
+
+// orders is the input: four orders of three customers.
+const orders = `{"order_id":101,"customer_id":1,"amount":120}
+{"order_id":102,"customer_id":2,"amount":80}
+{"order_id":103,"customer_id":1,"amount":30}
+{"order_id":104,"customer_id":3,"amount":60}
+`
+
+func main() {
+	dir := flag.String("dir", "", "folder for the input files, tables and checkpoints (default: a new temporary folder)")
+	flag.Parse()
+	if err := run(context.Background(), os.Stdout, *dir); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+// run is the whole example. The test calls it.
+func run(ctx context.Context, out io.Writer, dir string) error {
+	// 1. Choose the folder that holds everything, and write the input.
+	dir, err := newFolder(dir)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Data folder: %s\n", dir)
+	landing := filepath.Join(dir, "landing", "orders")
+	lake := filepath.Join(dir, "lake")
+	if err := writeFile(filepath.Join(landing, "1.jsonl"), orders); err != nil {
+		return err
+	}
+
+	// 2. Run 1: the spend of each customer is in a column named "spent".
+	fmt.Fprintln(out, "\n== Run 1: the column is named spent ==")
+	p := pipeline(lake, landing, "spent")
+	if _, err := runOnce(ctx, out, lake, p); err != nil {
+		return err
+	}
+	if err := printTable(ctx, out, p); err != nil {
+		return err
+	}
+
+	// 3. Run 2: the column is renamed to "total". The stored rows have a
+	//    column "spent", and the engine does not rename stored data: a
+	//    dropped, renamed or narrower column is a breaking change. The run
+	//    writes nothing and fails with "full refresh needed".
+	fmt.Fprintln(out, "\n== Run 2: the column is renamed to total ==")
+	p = pipeline(lake, landing, "total")
+	if _, err := runOnce(ctx, out, lake, p); err != nil {
+		fmt.Fprintf(out, "\nThe run stopped, as expected:\n  %v\n", err)
+	} else {
+		return fmt.Errorf("run 2 should have asked for a full refresh")
+	}
+
+	// 4. Run 3: the same pipeline, with engine.FullRefresh. The engine
+	//    drops the tables and the checkpoints, then reads every input file
+	//    again from the beginning. The table now has the column "total".
+	fmt.Fprintln(out, "\n== Run 3: a full refresh ==")
+	if _, err := runOnce(ctx, out, lake, p, engine.FullRefresh()); err != nil {
+		return err
+	}
+	return printTable(ctx, out, p)
+}
+
+// pipeline defines the tables: every order, and the spend of each customer
+// in a column named spendColumn. The example edits that name.
+func pipeline(lake, landing, spendColumn string) *stream.Pipeline {
+	p := stream.NewPipeline("shop", stream.Storage(lake))
+	orders := p.StreamingTable("orders", p.ReadFiles("order_files", landing, stream.JSON))
+	spend := orders.GroupBy("customer_id").Agg(stream.Sum("amount").As(spendColumn))
+	p.MaterializedView("spend_per_customer", spend)
+	return p
+}
+
+// runOnce runs the pipeline with a new engine until it has processed the
+// files that are there, and prints the engine's decision for each table.
+// opts are engine.FullRefresh, or nothing.
+func runOnce(ctx context.Context, out io.Writer, lake string, p *stream.Pipeline, opts ...engine.PipelineOption) (engine.Status, error) {
+	// The engine's log is turned off: run 2 fails on purpose, and this
+	// program prints the outcome of every run itself.
+	e := engine.New(
+		engine.Checkpoints(filepath.Join(lake, "_checkpoints")),
+		engine.Logger(slog.New(slog.DiscardHandler)),
+	)
+	if err := e.Add(p, engine.Triggered(), opts...); err != nil {
+		return engine.Status{}, err
+	}
+	runErr := e.Run(ctx)
+	status := e.Status()[0]
+	fmt.Fprintln(out, "Decisions:")
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	for _, t := range status.Tables {
+		fmt.Fprintf(tw, "  %s\t%s\t%s\n", t.Name, t.Decision, t.Reason)
+	}
+	tw.Flush()
+	fmt.Fprintf(out, "Changes written: %d\n", status.Rows)
+	return status, runErr
+}
+
+// printTable prints the rows of spend_per_customer.
+func printTable(ctx context.Context, out io.Writer, p *stream.Pipeline) error {
+	spend, err := stream.ReadSnapshot(ctx, p.TableLocation("spend_per_customer"))
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(out, "\nspend_per_customer:")
+	for _, line := range spend.Lines() {
+		fmt.Fprintf(out, "  %s\n", line)
+	}
+	return nil
+}
+
+// newFolder returns dir, or a new temporary folder when dir is empty. dir
+// must be new or empty: the files of an earlier run were read already, and
+// the example would have nothing to do.
+func newFolder(dir string) (string, error) {
+	if dir == "" {
+		return os.MkdirTemp("", "stream-example-")
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) > 0 {
+		return "", fmt.Errorf("folder %s is not empty: choose a new or empty folder", dir)
+	}
+	return filepath.Abs(dir)
+}
+
+// writeFile writes one input file, and the folders above it.
+func writeFile(path, content string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(content), 0o644)
+}
