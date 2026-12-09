@@ -46,9 +46,13 @@ type BatchStat struct {
 	Work      int64
 	MaxRowsIn int64
 	MaxNode   string
-	Wall      time.Duration // the update, not the writing of files
-	Restarted bool          // the engine was reopened before this batch
-	Checked   bool          // every table was compared after this batch
+	// StateBytes is the operator state the update wrote to the
+	// checkpoints, and StateNode the node that wrote the most of it.
+	StateBytes int64
+	StateNode  string
+	Wall       time.Duration // the update, not the writing of files
+	Restarted  bool          // the engine was reopened before this batch
+	Checked    bool          // every table was compared after this batch
 }
 
 // Ratio is MaxRowsIn / Work, or 0 for an empty batch.
@@ -197,6 +201,9 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	if err := os.WriteFile(filepath.Join(cfg.Dir, "pipeline", "pipeline.sql"), []byte(r.sql), 0o644); err != nil {
 		return nil, err
 	}
+	if err := os.WriteFile(filepath.Join(cfg.Dir, "stream.yaml"), []byte(ProjectYAML), 0o644); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	err := r.run(ctx)
 	r.res.Wall = time.Since(start)
@@ -210,7 +217,11 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 func (r *runner) open() error {
 	p := stream.NewPipeline(PipelineName, stream.Storage(r.tables))
 	p.SQLFile("pipeline.sql", r.sql)
-	r.e = engine.New(engine.Checkpoints(r.ckpt), engine.Logger(quiet), engine.Retries(0), engine.OnEvent(r.collect))
+	opts := []engine.Option{engine.Checkpoints(r.ckpt), engine.Logger(quiet), engine.Retries(0), engine.OnEvent(r.collect)}
+	if k := r.cfg.Size.KeepCheckpoints; k > 0 {
+		opts = append(opts, engine.KeepCheckpoints(k))
+	}
+	r.e = engine.New(opts...)
 	return r.e.Add(p, engine.Triggered())
 }
 
@@ -383,6 +394,46 @@ func (r *runner) checkBatch(b int, batch Batch, eff Effect, evs []engine.Event, 
 	}
 	if st.MaxRowsIn > st.Work {
 		r.failf("batch %d: node %q read %d rows, more than the batch's work %d", b, st.MaxNode, st.MaxRowsIn, st.Work)
+	}
+	for _, ep := range epochs {
+		r.stateWritten(ep.Epoch, st)
+	}
+}
+
+// stateWritten adds the state files that epoch wrote to st. It reads the
+// epoch's state manifest, state/<epoch>.json in the checkpoints, which
+// lists each stateful node's files with the epoch that wrote them. A
+// missing or unreadable manifest counts nothing: this is a measure, not a
+// check.
+func (r *runner) stateWritten(epoch uint64, st *BatchStat) {
+	b, err := os.ReadFile(filepath.Join(r.ckpt, PipelineName, "state", fmt.Sprintf("%020d.json", epoch)))
+	if err != nil {
+		return
+	}
+	var m struct {
+		Nodes []struct {
+			Label string
+			Files []struct {
+				Epoch uint64
+				Size  int64
+			}
+		}
+	}
+	if json.Unmarshal(b, &m) != nil {
+		return
+	}
+	var most int64
+	for _, n := range m.Nodes {
+		var size int64
+		for _, f := range n.Files {
+			if f.Epoch == epoch {
+				size += f.Size
+			}
+		}
+		st.StateBytes += size
+		if size > most {
+			most, st.StateNode = size, n.Label
+		}
 	}
 }
 

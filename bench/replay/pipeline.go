@@ -80,3 +80,21 @@ FROM events JOIN users ON user_id = id
 GROUP BY country;
 `, views, users)
 }
+
+// ProjectYAML is the stream.yaml written into the run folder: it points
+// 'stream serve', 'stream run' and 'stream show' at the run's tables and
+// checkpoints, and names the pipeline as Run does, so they continue from
+// where Run stopped.
+const ProjectYAML = `storage: ./lake/tables
+checkpoints: ./lake/checkpoints
+defaults:
+  trigger: continuous
+pipelines:
+  - name: replay
+    sql: pipeline
+`
+
+// EstimateBytes is about how many bytes of input size delivers.
+func EstimateBytes(size Size) int64 {
+	return int64(size.Slots) * int64(size.Events) * 135
+}
