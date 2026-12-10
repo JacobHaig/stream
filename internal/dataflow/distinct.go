@@ -133,13 +133,18 @@ func (n *DistinctNode[T, K]) write(w io.Writer, keys, del []K, delta bool) error
 	}
 	sw := newStateWriter(w)
 	sw.count(len(keys))
+	// One cell for every representative row: see the comment in scd1's
+	// snapshot. The keys are written from the slice, which is on the
+	// heap already.
+	var rep T
 	for i := range keys {
 		g := n.state[keys[i]]
 		kc.put(sw, &keys[i])
 		putChanges(sw, g.rows.rows, tc)
 		sw.bool(g.hasRep)
 		if g.hasRep {
-			tc.put(sw, &g.rep)
+			rep = g.rep
+			tc.put(sw, &rep)
 		}
 	}
 	sw.count(len(del))

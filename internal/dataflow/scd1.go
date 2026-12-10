@@ -311,17 +311,26 @@ func (s *scd1[T, K]) snapshot(w io.Writer) error {
 	}
 	sw := newStateWriter(w)
 	sw.count(s.len())
+	// key and ent are written once per key and reused: a codec's put
+	// takes a pointer through a function value, so whatever it points at
+	// escapes to the heap. Two cells for the whole snapshot cost two
+	// allocations; the key and the entry of the loop would cost two per
+	// key, and this state has millions of keys (see putReusesItsCells).
+	var key K
+	var ent scd1Entry[T]
 	for _, m := range s.state {
 		for k, e := range m {
-			putSCD1(sw, k, e, kc, tc)
+			key, ent = k, e
+			putSCD1(sw, &key, &ent, kc, tc)
 		}
 	}
 	return sw.close()
 }
 
-// putSCD1 writes one key of an SCD type 1 state.
-func putSCD1[T, K any](sw *stateWriter, k K, e scd1Entry[T], kc codec[K], tc codec[T]) {
-	kc.put(sw, &k)
+// putSCD1 writes one key of an SCD type 1 state. It takes pointers so
+// that the caller can reuse the cells they point at.
+func putSCD1[T, K any](sw *stateWriter, k *K, e *scd1Entry[T], kc codec[K], tc codec[T]) {
+	kc.put(sw, k)
 	sw.varint(e.Seq)
 	sw.bool(e.Deleted)
 	tc.put(sw, &e.Row)
@@ -462,8 +471,12 @@ func (s *scd1[T, K]) snapshotDelta(w io.Writer) error {
 	keys := s.dirty.unique()
 	sw := newStateWriter(w)
 	sw.count(len(keys))
-	for _, k := range keys {
-		putSCD1(sw, k, s.get(k), kc, tc)
+	// One cell for every entry, as in snapshot. The keys are written
+	// from the slice, which is on the heap already.
+	var ent scd1Entry[T]
+	for i := range keys {
+		ent = s.get(keys[i])
+		putSCD1(sw, &keys[i], &ent, kc, tc)
 	}
 	return sw.close()
 }

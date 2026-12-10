@@ -211,15 +211,19 @@ func (s *scd2[T, K, O]) snapshot(w io.Writer) error {
 	}
 	sw := newStateWriter(w)
 	sw.count(len(s.state))
+	// One cell for every key: see the comment in scd1's snapshot.
+	var key K
 	for k, evs := range s.state {
-		putSCD2(sw, k, evs, kc, tc)
+		key = k
+		putSCD2(sw, &key, evs, kc, tc)
 	}
 	return sw.close()
 }
 
-// putSCD2 writes one key of an SCD type 2 state: its events in order.
-func putSCD2[T, K any](sw *stateWriter, k K, evs []scd2Event[T], kc codec[K], tc codec[T]) {
-	kc.put(sw, &k)
+// putSCD2 writes one key of an SCD type 2 state: its events in order. It
+// takes the key by pointer so that the caller can reuse the cell.
+func putSCD2[T, K any](sw *stateWriter, k *K, evs []scd2Event[T], kc codec[K], tc codec[T]) {
+	kc.put(sw, k)
 	sw.count(len(evs))
 	for i := range evs {
 		sw.varint(evs[i].Seq)
@@ -303,8 +307,8 @@ func (s *scd2[T, K, O]) snapshotDelta(w io.Writer) error {
 	keys := s.dirty.unique()
 	sw := newStateWriter(w)
 	sw.count(len(keys))
-	for _, k := range keys {
-		putSCD2(sw, k, s.state[k], kc, tc)
+	for i := range keys {
+		putSCD2(sw, &keys[i], s.state[keys[i]], kc, tc)
 	}
 	return sw.close()
 }

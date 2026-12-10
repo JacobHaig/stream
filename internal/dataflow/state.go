@@ -248,8 +248,11 @@ func codecOf[X any]() (codec[X], bool) {
 // putIndex writes an index: its keys, each with its bag in order.
 func putIndex[K, T comparable](w *stateWriter, ix index[K, T], kc codec[K], tc codec[T]) {
 	w.count(len(ix))
+	// One cell for every key: see the comment in scd1's snapshot.
+	var key K
 	for k, b := range ix {
-		kc.put(w, &k)
+		key = k
+		kc.put(w, &key)
 		putChanges(w, b.rows, tc)
 	}
 }
