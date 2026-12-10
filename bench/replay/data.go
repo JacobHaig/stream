@@ -1,13 +1,14 @@
 package replay
 
 import (
-	"bufio"
+	"bytes"
+	"context"
 	"fmt"
 	"math/rand/v2"
-	"os"
-	"path/filepath"
 	"strconv"
 	"time"
+
+	"github.com/uhstray-io/stream/storage"
 )
 
 // Size is the size of a replay run.
@@ -109,6 +110,18 @@ func (d Delivery) Name() string {
 	}
 	return fmt.Sprintf("%s-s%06d-c%d%s", d.Kind, d.Slot, d.Copy, ext)
 }
+
+// Folder is the landing folder of d: "views" for page views and their
+// corrections, "users" for user changes.
+func (d Delivery) Folder() string {
+	if d.Kind == Users {
+		return "users"
+	}
+	return "views"
+}
+
+// Key is the object key of d under the landing bucket.
+func (d Delivery) Key() string { return d.Folder() + "/" + d.Name() }
 
 // A Batch is the files that arrive before one update. It may be empty.
 type Batch []Delivery
@@ -359,61 +372,28 @@ func AppendUser(b []byte, u UserEvent) []byte {
 	return append(b, '\n')
 }
 
-// Write writes the file of d into its landing folder under root,
-// atomically: it is written in root/.staging, then renamed into place. It
-// returns the file's size and number of records.
-func (g *Gen) Write(root string, d Delivery) (bytes int64, rows int, err error) {
-	dir := filepath.Join(root, "landing", "views")
+// WriteTo encodes the file of d into buf, which it reuses and grows, and
+// writes it to b under d.Key(). It returns the buffer, to pass to the
+// next call, and the file's size.
+func (g *Gen) WriteTo(ctx context.Context, b storage.Bucket, d Delivery, buf []byte) ([]byte, int64, error) {
+	buf, _ = g.Encode(buf, d)
+	if err := b.Put(ctx, d.Key(), bytes.NewReader(buf)); err != nil {
+		return buf, 0, fmt.Errorf("write %s: %w", d.Key(), err)
+	}
+	return buf, int64(len(buf)), nil
+}
+
+// Encode writes the file of d into buf, which it reuses and grows, and
+// returns it with the number of records. One buffer serves a whole run:
+// the largest file of the 1g size is about 6 MiB, so the generator costs
+// the collector one allocation, not one per file.
+func (g *Gen) Encode(buf []byte, d Delivery) ([]byte, int) {
+	buf, rows := buf[:0], 0
 	if d.Kind == Users {
-		dir = filepath.Join(root, "landing", "users")
-	}
-	staging := filepath.Join(root, ".staging")
-	for _, p := range []string{dir, staging} {
-		if err := os.MkdirAll(p, 0o755); err != nil {
-			return 0, 0, err
-		}
-	}
-	tmp, err := os.CreateTemp(staging, "tmp-*")
-	if err != nil {
-		return 0, 0, err
-	}
-	defer os.Remove(tmp.Name())
-	cw := &countWriter{w: bufio.NewWriterSize(tmp, 256<<10)}
-	var line []byte
-	if d.Kind == Users {
-		cw.Write([]byte("id,name,country,tier,op,seq\n"))
+		buf = append(buf, "id,name,country,tier,op,seq\n"...)
 	}
 	g.Records(d,
-		func(v View) { line = AppendView(line[:0], v); cw.Write(line); rows++ },
-		func(u UserEvent) { line = AppendUser(line[:0], u); cw.Write(line); rows++ })
-	if err := cw.flush(); err != nil {
-		tmp.Close()
-		return 0, 0, err
-	}
-	if err := tmp.Close(); err != nil {
-		return 0, 0, err
-	}
-	return cw.n, rows, os.Rename(tmp.Name(), filepath.Join(dir, d.Name()))
-}
-
-// countWriter counts bytes and keeps the first error.
-type countWriter struct {
-	w   *bufio.Writer
-	n   int64
-	err error
-}
-
-func (c *countWriter) Write(b []byte) {
-	if c.err != nil {
-		return
-	}
-	_, c.err = c.w.Write(b)
-	c.n += int64(len(b))
-}
-
-func (c *countWriter) flush() error {
-	if c.err != nil {
-		return c.err
-	}
-	return c.w.Flush()
+		func(v View) { buf = AppendView(buf, v); rows++ },
+		func(u UserEvent) { buf = AppendUser(buf, u); rows++ })
+	return buf, rows
 }

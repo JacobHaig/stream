@@ -7,14 +7,40 @@
 //	go run ./bench/cmd/replay -size 1g             # about 1 GiB of input
 //	go run ./bench/cmd/replay -size medium -update # rewrite the golden file
 //	go run ./bench/cmd/replay -size medium -continuous
+//	go run ./bench/cmd/replay -size 1g -full       # the whole input in one load
+//	go run ./bench/cmd/replay -size 1g -measure    # what each step and layer allocates
 //
 // With -continuous, one engine runs with a continuous trigger, as 'stream
 // serve' does, while the batches are written back to back; only the final
 // tables and the totals are checked.
 //
-// The run's folder is removed at the end unless -keep is given. A kept
-// folder has a stream.yaml, so 'stream serve DIR' and 'stream show TABLE
-// --dir DIR' open it.
+// With -full, every file is delivered before the first update, so the
+// engine loads the whole input at once. It must end in the same tables as
+// a batched run of the same seed, which is checked against the same
+// golden file; what it costs in memory is what differs, and the report
+// says so.
+//
+// # Data
+//
+// Nothing is stored that the run does not need. Each file is generated
+// just before the engine needs it and deleted once the update that read
+// it has committed, so the input never piles up: at 1 GiB the input on
+// disk is the few files in flight, not a gigabyte. By default the input
+// does not touch the file system at all (-input mem); -input disk puts it
+// in the run folder, which is what to use when comparing against a
+// production-like read path. The run's folder is removed at the end,
+// including after a failure and on Ctrl-C, unless -keep is given. A kept
+// folder keeps its input files and has a stream.yaml, so 'stream serve
+// DIR' and 'stream show TABLE --dir DIR' open it.
+//
+// # Memory
+//
+// Every run reports what it allocated, how many objects, per input row,
+// and how the peak and live heap moved over the run. With -measure it
+// also reports the allocations of each step of an epoch and of each layer
+// of the pipeline. -measure runs the operators one at a time, which is
+// what makes an operator's share its own, so a run with it measures
+// memory and not speed.
 package main
 
 import (
@@ -50,11 +76,23 @@ func run() int {
 	memProfile := flag.String("memprofile", "", "write a heap profile to this file after each fully checked batch (the last one is kept)")
 	traceFile := flag.String("trace", "", "write an execution trace of the whole run to this file (go tool trace)")
 	continuous := flag.Bool("continuous", false, "write the batches back to back while an engine with a continuous trigger picks them up; check the final tables only")
+	full := flag.Bool("full", false, "deliver every file before the first update, so the engine loads the whole input at once")
+	input := flag.String("input", "mem", "where the input files go: mem (out of the file system), disk, or a storage URL")
+	keepInput := flag.Bool("keep-input", false, "keep each input file after the engine has read it (the default deletes it, so the input never piles up)")
+	measure := flag.Bool("measure", false, "count what each step and operator allocates; this runs the operators one at a time, so it measures memory, not speed")
 	flag.Parse()
 
 	size, ok := replay.Sizes[*sizeName]
 	if !ok {
 		fmt.Fprintf(os.Stderr, "replay: unknown size %q (small, medium or 1g)\n", *sizeName)
+		return 2
+	}
+	if *update && (*full || *continuous) {
+		fmt.Fprintln(os.Stderr, "replay: -update needs a batched run: the golden file records how many batches it took")
+		return 2
+	}
+	if *full && *continuous {
+		fmt.Fprintln(os.Stderr, "replay: -full and -continuous are two different ways to deliver; pick one")
 		return 2
 	}
 	work := *dir
@@ -71,7 +109,20 @@ func run() int {
 	if !*keep {
 		defer os.RemoveAll(work)
 	}
-	need := replay.EstimateBytes(size) * 4
+	// A kept folder is one the stream command can open, so its input
+	// must be real files that stay.
+	landing, err := landingURL(*input, work, *keep)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "replay:", err)
+		return 2
+	}
+	keepFiles := *keepInput || *keep
+	// The lake is on disk whatever the input does, and the deliveries
+	// that are still in flight add to it.
+	need := replay.EstimateBytes(size) * 3
+	if landing == "" || keepFiles {
+		need += replay.EstimateBytes(size)
+	}
 	if free, ok := freeBytes(filepath.Dir(work)); ok && free < need+1<<30 {
 		fmt.Fprintf(os.Stderr, "replay: %s has %s free; size %s needs about %s plus 1 GiB to spare\n",
 			filepath.Dir(work), gib(free), size.Name, gib(need))
@@ -105,21 +156,23 @@ func run() int {
 	if *continuous {
 		fmt.Println("continuous: update ms is the time to write the batch; the engine runs on its own")
 	}
-	res, err := replay.Run(ctx, replay.Config{Size: size, Seed: *seed, Dir: work, Continuous: *continuous, Guard: func() error {
-		if free, ok := freeBytes(work); ok && free < 1<<30 {
-			return fmt.Errorf("stopped: only %s free on the disk of %s", gib(free), work)
-		}
-		return nil
-	}, Log: func(s replay.BatchStat) {
-		if s.Checked && *memProfile != "" {
-			if err := writeHeap(*memProfile); err != nil {
-				fmt.Fprintln(os.Stderr, "replay: heap profile:", err)
+	res, err := replay.Run(ctx, replay.Config{Size: size, Seed: *seed, Dir: work,
+		Landing: landing, KeepInput: keepFiles, Full: *full, Measure: *measure,
+		Continuous: *continuous, Guard: func() error {
+			if free, ok := freeBytes(work); ok && free < 1<<30 {
+				return fmt.Errorf("stopped: only %s free on the disk of %s", gib(free), work)
 			}
-		}
-		if s.Batch%every == 0 || s.Restarted || s.Ratio() > 0.75 {
-			printBatch(s)
-		}
-	}})
+			return nil
+		}, Log: func(s replay.BatchStat) {
+			if s.Checked && *memProfile != "" {
+				if err := writeHeap(*memProfile); err != nil {
+					fmt.Fprintln(os.Stderr, "replay: heap profile:", err)
+				}
+			}
+			if s.Batch%every == 0 || s.Restarted || s.Ratio() > 0.75 {
+				printBatch(s)
+			}
+		}})
 	if err != nil {
 		// Say what the batches that ran found before the run stopped.
 		if res != nil {
@@ -156,7 +209,15 @@ func run() int {
 	case want.Seed != *seed:
 		fmt.Printf("golden: skipped, %s is for seed %d\n", path, want.Seed)
 	default:
-		if d := replay.DiffGolden(res.Summary, want); d != "" {
+		got := res.Summary
+		if *full {
+			// A full load delivers the same files in one update, so
+			// every number but the count of updates must match.
+			fmt.Printf("golden: a full load took %d update(s) instead of %d batches; every other number must match\n",
+				got.Batches, want.Batches)
+			got.Batches = want.Batches
+		}
+		if d := replay.DiffGolden(got, want); d != "" {
 			fmt.Printf("FAIL: summary differs from %s:\n%s\n", path, d)
 			failed = true
 		} else {
@@ -172,6 +233,25 @@ func run() int {
 	}
 	fmt.Println("PASS")
 	return 0
+}
+
+// landingURL turns the -input flag into the landing location: "" for the
+// run folder, or a storage URL. "mem" keeps the input out of the file
+// system, which a kept run cannot use, because the stream command that
+// opens the kept folder is another process.
+func landingURL(input, work string, keep bool) (string, error) {
+	switch input {
+	case "disk":
+		return "", nil
+	case "mem":
+		if keep {
+			return "", nil
+		}
+		return "mem://" + filepath.Base(work) + "/landing", nil
+	case "":
+		return "", fmt.Errorf("-input needs a value: mem, disk or a storage URL")
+	}
+	return input, nil
 }
 
 // startProfile creates path and starts a profile or trace into it; the
@@ -242,7 +322,13 @@ func report(res *replay.Result) {
 		fmt.Printf("state       %s written to checkpoints, %.0f bytes per row of work; per batch median %s, largest %s\n",
 			gib(stateTotal), float64(stateTotal)/float64(work), mib(state[len(state)/2]), mib(state[len(state)-1]))
 	}
+	where := "the run folder"
+	if res.InputOn != "" && strings.Contains(res.InputOn, "://") {
+		where = res.InputOn
+	}
 	fmt.Printf("lake        peak %s\n", gib(res.PeakLake))
+	fmt.Printf("disk        peak %s in the run folder, %s in it when the run ended (removed unless -keep)\n", gib(res.PeakDisk), gib(res.DiskAfter))
+	fmt.Printf("input       peak %s held at once in %s, of %s delivered\n", gib(res.PeakInput), where, gib(sum.InputBytes))
 	var names []string
 	for name, t := range sum.Tables {
 		names = append(names, fmt.Sprintf("%s %d", name, t.Rows))
@@ -308,6 +394,110 @@ func costs(res *replay.Result) {
 			row(fmt.Sprintf("%d-%d", all[lo].Batch, all[hi-1].Batch), all[lo:hi])
 		}
 	}
+	memory(all)
+}
+
+// memory prints what the run allocated: the whole run, then per step of
+// an epoch and per layer of the pipeline, with the figure that answers
+// whether the engine thrashes — bytes and objects allocated per input
+// row, and whether it stays flat as the tables grow.
+//
+// The per-step and per-layer lines need -measure; without it only the
+// totals are known, which cost nothing to read.
+func memory(all []replay.BatchStat) {
+	var rows, allocBytes, allocObjects, stageBytes uint64
+	var cycles uint64
+	var live uint64
+	for _, s := range all {
+		rows += uint64(s.ViewRows + s.UserRows)
+		allocBytes += s.AllocBytes
+		allocObjects += s.AllocObjects
+		cycles += s.GCCycles
+		live = s.LiveHeap
+		for _, b := range s.StageBytes {
+			stageBytes += b
+		}
+	}
+	if rows == 0 {
+		return
+	}
+	fmt.Println()
+	fmt.Printf("allocated   %s in %s objects over the run: %.0f bytes and %.2f objects per input row\n",
+		gib(int64(allocBytes)), count(allocObjects), float64(allocBytes)/float64(rows), float64(allocObjects)/float64(rows))
+	fmt.Printf("collector   %d cycles during the updates; live heap %s after the last one\n", cycles, mib(int64(live)))
+	if stageBytes == 0 {
+		fmt.Println("            (per step and per layer need -measure)")
+		return
+	}
+
+	fmt.Println()
+	fmt.Println("-measure ran the operators one at a time, so the times above are not this run's speed.")
+	fmt.Println("A step or operator that allocated less than a span can report 0: the counters move a span at a time.")
+	fmt.Println("step            alloc MiB   alloc objects   B/row   obj/row   share")
+	for i, name := range replay.StageNames {
+		var b, o uint64
+		for _, s := range all {
+			b, o = b+s.StageBytes[i], o+s.StageObjects[i]
+		}
+		fmt.Printf("%-12s %12.1f %15s %7.0f %9.2f %6.1f%%\n", name, float64(b)/(1<<20), count(o),
+			float64(b)/float64(rows), float64(o)/float64(rows), 100*float64(b)/float64(allocBytes))
+	}
+	other := allocBytes - stageBytes
+	fmt.Printf("%-12s %12.1f %15s %7s %9s %6.1f%%\n", "outside", float64(other)/(1<<20), "-", "-", "-",
+		100*float64(other)/float64(allocBytes))
+
+	fmt.Println()
+	fmt.Println("layer           alloc MiB   alloc objects    rows in   B/row in  obj/row in")
+	for l := range replay.NumLayers {
+		var b, o uint64
+		var in int64
+		for _, s := range all {
+			b, o, in = b+s.LayerBytes[l], o+s.LayerObjects[l], in+s.LayerRowsIn[l]
+		}
+		if b == 0 && in == 0 {
+			continue
+		}
+		perB, perO := 0.0, 0.0
+		if in > 0 {
+			perB, perO = float64(b)/float64(in), float64(o)/float64(in)
+		}
+		fmt.Printf("%-14s %10.1f %15s %10d %10.0f %11.2f\n",
+			replay.Layer(l), float64(b)/(1<<20), count(o), in, perB, perO)
+	}
+
+	fmt.Println()
+	fmt.Println("quarter          rows   B/row   obj/row   peak heap   live heap")
+	for q := range 4 {
+		lo, hi := q*len(all)/4, (q+1)*len(all)/4
+		if hi <= lo {
+			continue
+		}
+		var qr, qb, qo, peak uint64
+		for _, s := range all[lo:hi] {
+			qr += uint64(s.ViewRows + s.UserRows)
+			qb, qo = qb+s.AllocBytes, qo+s.AllocObjects
+			peak = max(peak, s.PeakHeap)
+		}
+		if qr == 0 {
+			continue
+		}
+		fmt.Printf("%-10s %10d %7.0f %9.2f %11s %11s\n",
+			fmt.Sprintf("%d-%d", all[lo].Batch, all[hi-1].Batch), qr,
+			float64(qb)/float64(qr), float64(qo)/float64(qr), mib(int64(peak)), mib(int64(all[hi-1].LiveHeap)))
+	}
+}
+
+// count writes a number of objects short: 1234567 as "1.23M".
+func count(n uint64) string {
+	switch {
+	case n >= 1e9:
+		return fmt.Sprintf("%.2fG", float64(n)/1e9)
+	case n >= 1e6:
+		return fmt.Sprintf("%.2fM", float64(n)/1e6)
+	case n >= 1e3:
+		return fmt.Sprintf("%.2fk", float64(n)/1e3)
+	}
+	return fmt.Sprintf("%d", n)
 }
 
 func median(v []float64) float64 {

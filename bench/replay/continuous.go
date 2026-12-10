@@ -46,7 +46,7 @@ func (r *runner) runContinuous(ctx context.Context) error {
 		}
 		t0 := time.Now()
 		for _, d := range batch {
-			n, _, err := r.g.Write(r.cfg.Dir, d)
+			n, err := r.put(ctx, d)
 			if err != nil {
 				return err
 			}

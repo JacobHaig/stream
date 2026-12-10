@@ -3,12 +3,31 @@ package replay
 import (
 	"context"
 	"flag"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/uhstray-io/stream/engine"
+	"github.com/uhstray-io/stream/storage"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden file of the small size")
+
+// runSmall runs a small replay in a temporary folder and fails the test if
+// it could not finish. onEvent, if not nil, sees every engine event.
+func runSmall(t *testing.T, cfg Config, onEvent func(engine.Event)) *Result {
+	t.Helper()
+	if cfg.Dir == "" {
+		cfg.Dir = t.TempDir()
+	}
+	cfg.OnEvent = onEvent
+	res, err := Run(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
 
 // TestSmall runs the small replay: every check after every batch, and the
 // final numbers against the golden file.
@@ -48,7 +67,12 @@ func TestChecksCatchUnknownFile(t *testing.T) {
 			return
 		}
 		// Slot 5's views, under a name the schedule never uses.
-		if _, _, err := g.Write(dir, Delivery{Views, 5, 9}); err != nil {
+		land, err := storage.Open(t.Context(), filepath.Join(dir, "landing"))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if _, _, err := g.WriteTo(t.Context(), land, Delivery{Views, 5, 9}, nil); err != nil {
 			t.Error(err)
 		}
 	}})

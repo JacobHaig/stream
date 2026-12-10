@@ -2,7 +2,7 @@ package replay
 
 import (
 	"fmt"
-	"path/filepath"
+	"strings"
 
 	"github.com/uhstray-io/stream/internal/sql/ast"
 )
@@ -10,7 +10,9 @@ import (
 // PipelineName is the name of the replay pipeline.
 const PipelineName = "replay"
 
-// SQL returns the pipeline, reading the landing folders under root.
+// SQL returns the pipeline, reading the two folders under landing, which
+// is a path or any storage URL (a mem:// URL keeps the input out of the
+// file system).
 //
 // Bronze keeps every delivered view record. AUTO CDC on event_id, ordered
 // by version, turns it into one row per view: a file sent twice changes
@@ -20,10 +22,11 @@ const PipelineName = "replay"
 // type 1, where a delete leaves a tombstone) and as history (SCD type 2).
 // The gold views aggregate per hour, per page and device, and per country
 // of the current user.
-func SQL(root string) string {
+func SQL(landing string) string {
 	q := ast.QuoteString
-	views := q(filepath.Join(root, "landing", "views"))
-	users := q(filepath.Join(root, "landing", "users"))
+	landing = strings.TrimSuffix(strings.ReplaceAll(landing, `\`, "/"), "/")
+	views := q(landing + "/views")
+	users := q(landing + "/users")
 	return fmt.Sprintf(`-- Bronze: every view record, as delivered.
 CREATE OR REFRESH STREAMING TABLE events_raw AS
 SELECT * FROM STREAM read_files(%[1]s, format => 'json');

@@ -1,11 +1,11 @@
 package replay
 
 import (
-	"runtime/metrics"
 	"sync"
 	"time"
 
 	"github.com/uhstray-io/stream/bench"
+	"github.com/uhstray-io/stream/internal/memstat"
 )
 
 // StageNames are the steps of an epoch, in the order of BatchStat.Stages
@@ -13,7 +13,8 @@ import (
 var StageNames = [...]string{"plan", "read", "compute", "write", "checkpoint"}
 
 // sampler measures the cost of one update: CPU time of the process, CPU
-// time of the garbage collector, and the peak heap, read every 2 ms.
+// time of the garbage collector, what the update allocated, how many
+// collections ran, and the peak heap, read every 2 ms.
 type sampler struct {
 	mu     sync.Mutex
 	peak   uint64
@@ -21,22 +22,19 @@ type sampler struct {
 	done   sync.WaitGroup
 	cpu0   time.Duration
 	gccpu0 float64
-}
-
-var heapMetric = "/memory/classes/heap/objects:bytes"
-var gcCPUMetric = "/cpu/classes/gc/total:cpu-seconds"
-
-func readMetric(name string) metrics.Value {
-	s := []metrics.Sample{{Name: name}}
-	metrics.Read(s)
-	return s[0].Value
+	cycles uint64
+	alloc  memstat.Counter
+	gauge  memstat.Gauge
 }
 
 // startSample starts measuring an update.
 func startSample() *sampler {
-	s := &sampler{stop: make(chan struct{}), peak: readMetric(heapMetric).Uint64()}
-	s.cpu0, s.gccpu0 = bench.CPUTime(), readMetric(gcCPUMetric).Float64()
+	s := &sampler{stop: make(chan struct{})}
+	_, s.peak, s.cycles, s.gccpu0 = s.gauge.All()
+	s.cpu0 = bench.CPUTime()
+	s.alloc.Start()
 	s.done.Go(func() {
+		var g memstat.Gauge
 		t := time.NewTicker(2 * time.Millisecond)
 		defer t.Stop()
 		for {
@@ -44,7 +42,7 @@ func startSample() *sampler {
 			case <-s.stop:
 				return
 			case <-t.C:
-				h := readMetric(heapMetric).Uint64()
+				h := g.Heap()
 				s.mu.Lock()
 				s.peak = max(s.peak, h)
 				s.mu.Unlock()
@@ -57,11 +55,15 @@ func startSample() *sampler {
 // end stops the sampler and records what the update cost in st.
 func (s *sampler) end(st *BatchStat) {
 	st.CPU = bench.CPUTime() - s.cpu0
+	st.AllocBytes, st.AllocObjects = s.alloc.Since()
+	live, heap, cycles, gccpu := s.gauge.All()
 	// The GC's CPU time is an estimate the runtime updates at each cycle.
-	st.GCCPU = time.Duration((readMetric(gcCPUMetric).Float64() - s.gccpu0) * float64(time.Second))
+	st.GCCPU = time.Duration((gccpu - s.gccpu0) * float64(time.Second))
+	st.GCCycles = cycles - s.cycles
+	st.LiveHeap = live
 	close(s.stop)
 	s.done.Wait()
 	s.mu.Lock()
-	st.PeakHeap = max(s.peak, readMetric(heapMetric).Uint64())
+	st.PeakHeap = max(s.peak, heap)
 	s.mu.Unlock()
 }

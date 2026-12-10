@@ -18,6 +18,7 @@ import (
 	"github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/engine"
 	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/table"
 )
 
@@ -25,8 +26,27 @@ import (
 type Config struct {
 	Size Size
 	Seed uint64
-	// Dir is the run's folder. It must be empty or not exist.
+	// Dir is the run's folder: the lake (tables and checkpoints) and, by
+	// default, the input. It must be empty or not exist.
 	Dir string
+	// Landing is where the input files go. Empty means Dir/landing. A
+	// mem:// URL keeps the input out of the file system.
+	Landing string
+	// KeepInput keeps each input file after the engine has read it. By
+	// default a file is deleted once the update that read it has
+	// committed, so the input in flight is a few batches and not the
+	// whole input.
+	KeepInput bool
+	// Full delivers every file of the schedule before the first update,
+	// so the engine loads the whole input at once instead of batch by
+	// batch. The per-batch checks do not apply then (the epochs do not
+	// line up with the batches); the final tables are compared, and they
+	// must equal those of a batched run of the same seed.
+	Full bool
+	// Measure turns on the engine's per-step and per-operator
+	// allocation counts, which costs a little time and runs the
+	// operators one at a time (see engine.MeasureAllocations).
+	Measure bool
 	// Batches, if above 0, runs only the first Batches batches.
 	Batches int
 	// Log, if set, is told about each batch, after its checks.
@@ -38,6 +58,8 @@ type Config struct {
 	// Guard, if set, is called before each batch is written; an error
 	// stops the run (the command stops when the disk is nearly full).
 	Guard func() error
+	// OnEvent, if set, is called with every engine event.
+	OnEvent func(engine.Event)
 }
 
 // BatchStat is what one batch did.
@@ -67,8 +89,26 @@ type BatchStat struct {
 	// (live and not yet collected objects) seen during it.
 	CPU, GCCPU time.Duration
 	PeakHeap   uint64
-	Restarted  bool // the engine was reopened before this batch
-	Checked    bool // every table was compared after this batch
+	// AllocBytes and AllocObjects are what the whole update allocated,
+	// LiveHeap the live heap just after it, and GCCycles the number of
+	// collections during it.
+	AllocBytes, AllocObjects uint64
+	LiveHeap                 uint64
+	GCCycles                 uint64
+	// StageBytes and StageObjects are the part of the update's
+	// allocations each step of its epochs made, in the order of
+	// StageNames. They are 0 without Config.Measure. What is left over
+	// is outside epochs: compiling, and restoring state after a restart.
+	StageBytes   [len(StageNames)]uint64
+	StageObjects [len(StageNames)]uint64
+	// LayerBytes, LayerObjects and LayerRowsIn are the same for each
+	// layer of the pipeline, summed over the operators of that layer
+	// (see Layer). They are 0 without Config.Measure.
+	LayerBytes   [NumLayers]uint64
+	LayerObjects [NumLayers]uint64
+	LayerRowsIn  [NumLayers]int64
+	Restarted    bool // the engine was reopened before this batch
+	Checked      bool // every table was compared after this batch
 }
 
 // Ratio is MaxRowsIn / Work, or 0 for an empty batch.
@@ -85,7 +125,13 @@ type Result struct {
 	Wall     time.Duration // the whole run, with writing files and checks
 	Update   time.Duration // the updates only
 	PeakLake int64         // largest size of the tables and checkpoints
-	Summary  Summary
+	// PeakDisk is the largest the run's folder grew to, and PeakInput
+	// the largest the input not yet deleted grew to, wherever it was
+	// held. DiskAfter is what the folder holds when Run returns.
+	PeakDisk, PeakInput, DiskAfter int64
+	// InputOn says where the input went: "disk" or the storage URL.
+	InputOn string
+	Summary Summary
 	// Failures lists the failed checks, at most maxFailures.
 	Failures []string
 }
@@ -183,17 +229,22 @@ func DiffGolden(got, want Summary) string {
 var quiet = slog.New(slog.DiscardHandler)
 
 type runner struct {
-	cfg    Config
-	g      *Gen
-	o      *Oracle
-	sql    string
-	tables string // table storage
-	ckpt   string // checkpoints
-	e      *engine.Engine
-	read   map[string]Sum // the tables as last read by compare
-	res    *Result
-	mu     sync.Mutex
-	evs    []engine.Event
+	cfg     Config
+	g       *Gen
+	o       *Oracle
+	sql     string
+	tables  string // table storage
+	ckpt    string // checkpoints
+	landURL string // the landing location, a path or a storage URL
+	land    storage.Bucket
+	buf     []byte           // the file being written, reused for every file
+	sizes   map[string]int64 // bytes of each delivered file not yet deleted
+	held    int64            // their total
+	e       *engine.Engine
+	read    map[string]Sum // the tables as last read by compare
+	res     *Result
+	mu      sync.Mutex
+	evs     []engine.Event
 }
 
 // Run delivers the schedule of cfg batch by batch, runs one update after
@@ -204,10 +255,19 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		return nil, fmt.Errorf("replay: folder %s is not empty", cfg.Dir)
 	}
 	g := NewGen(cfg.Size, cfg.Seed)
+	landing := cfg.Landing
+	if landing == "" {
+		landing = filepath.Join(cfg.Dir, "landing")
+	}
+	land, err := storage.Open(ctx, landing)
+	if err != nil {
+		return nil, fmt.Errorf("replay: landing %s: %w", landing, err)
+	}
 	r := &runner{
-		cfg: cfg, g: g, o: NewOracle(g), sql: SQL(cfg.Dir),
+		cfg: cfg, g: g, o: NewOracle(g), sql: SQL(landing),
 		tables: filepath.Join(cfg.Dir, "lake", "tables"), ckpt: filepath.Join(cfg.Dir, "lake", "checkpoints"),
-		res: &Result{},
+		landURL: landing, land: land, sizes: map[string]int64{},
+		res: &Result{InputOn: landing},
 	}
 	if err := os.MkdirAll(filepath.Join(cfg.Dir, "pipeline"), 0o755); err != nil {
 		return nil, err
@@ -221,11 +281,12 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		return nil, err
 	}
 	start := time.Now()
-	err := r.run(ctx)
+	err = r.run(ctx)
 	r.res.Wall = time.Since(start)
 	if r.e != nil {
 		r.e.Stop(context.WithoutCancel(ctx))
 	}
+	r.res.DiskAfter = dirBytes(cfg.Dir)
 	return r.res, err
 }
 
@@ -246,13 +307,66 @@ func (r *runner) newEngine() *engine.Engine {
 	if k := r.cfg.Size.KeepCheckpoints; k > 0 {
 		opts = append(opts, engine.KeepCheckpoints(k))
 	}
+	if r.cfg.Measure {
+		opts = append(opts, engine.MeasureAllocations())
+	}
 	return engine.New(opts...)
+}
+
+// put writes the file of d to the landing bucket and returns its size.
+// The bytes go through one buffer that the whole run reuses.
+func (r *runner) put(ctx context.Context, d Delivery) (int64, error) {
+	buf, n, err := r.g.WriteTo(ctx, r.land, d, r.buf)
+	r.buf = buf
+	if err != nil {
+		return 0, err
+	}
+	r.sizes[d.Key()] = n
+	r.held += n
+	r.res.PeakInput = max(r.res.PeakInput, r.held)
+	return n, nil
+}
+
+// drop deletes the input files of batches the engine has read and
+// committed, so the input never piles up: at the 1g size that is about
+// 1 GiB of files that are written, read once and removed.
+//
+// It is safe because the engine reads each file exactly once: its offset
+// names every file it has processed, and the files it still needs are the
+// ones it has not read. The two things that would read an old file again
+// — replaying an epoch that did not commit, and recomputing a table from
+// the start of history — cannot happen here: an update returns only after
+// its epoch commits, and the run's checks fail on any recompute or full
+// refresh. So a deletion that was wrong shows up as a failed run, not as
+// a wrong result.
+func (r *runner) drop(ctx context.Context, batch Batch) error {
+	if r.cfg.KeepInput {
+		return nil
+	}
+	for _, d := range batch {
+		key := d.Key()
+		if err := r.land.Delete(ctx, key); err != nil {
+			return fmt.Errorf("delete %s: %w", key, err)
+		}
+		r.held -= r.sizes[key]
+		delete(r.sizes, key)
+	}
+	return nil
+}
+
+// note records the peak sizes after a batch.
+func (r *runner) note() {
+	r.res.PeakLake = max(r.res.PeakLake, dirBytes(filepath.Join(r.cfg.Dir, "lake")))
+	r.res.PeakDisk = max(r.res.PeakDisk, dirBytes(r.cfg.Dir))
 }
 
 func (r *runner) collect(ev engine.Event) {
 	r.mu.Lock()
 	r.evs = append(r.evs, ev)
 	r.mu.Unlock()
+	if r.cfg.OnEvent != nil {
+		r.cfg.OnEvent(ev)
+	}
 }
 
 func (r *runner) guard() error {
@@ -269,8 +383,11 @@ func (r *runner) failf(format string, args ...any) {
 }
 
 func (r *runner) run(ctx context.Context) error {
-	if r.cfg.Continuous {
+	switch {
+	case r.cfg.Continuous:
 		return r.runContinuous(ctx)
+	case r.cfg.Full:
+		return r.runFull(ctx)
 	}
 	if err := r.open(); err != nil {
 		return err
@@ -295,12 +412,13 @@ func (r *runner) run(ctx context.Context) error {
 			st.Restarted = true
 		}
 		for _, d := range batch {
-			n, _, err := r.g.Write(r.cfg.Dir, d)
+			n, err := r.put(ctx, d)
 			if err != nil {
 				return err
 			}
 			st.Bytes += n
 		}
+		r.note()
 		eff := r.o.Apply(batch)
 		st.ViewRows, st.UserRows = eff.ViewRows, eff.UserRows
 		sum.Files += len(batch)
@@ -322,13 +440,16 @@ func (r *runner) run(ctx context.Context) error {
 		r.mu.Unlock()
 		r.checkBatch(b, batch, eff, evs, &st)
 
+		if err := r.drop(ctx, batch); err != nil {
+			return fmt.Errorf("batch %d: %w", b, err)
+		}
 		if (b+1)%r.cfg.Size.CheckEvery == 0 || b == len(sched)-1 {
 			st.Checked = true
 			if err := r.compare(ctx, b); err != nil {
 				return err
 			}
 		}
-		r.res.PeakLake = max(r.res.PeakLake, dirBytes(filepath.Join(r.cfg.Dir, "lake")))
+		r.note()
 		r.res.Batches = append(r.res.Batches, st)
 		if r.cfg.Log != nil {
 			r.cfg.Log(st)
@@ -376,11 +497,7 @@ func (r *runner) checkBatch(b int, batch Batch, eff Effect, evs []engine.Event, 
 	}
 	st.Epochs = len(epochs)
 	for _, ep := range epochs {
-		for _, sg := range ep.Stages {
-			if i := slices.Index(StageNames[:], sg.Name); i >= 0 {
-				st.Stages[i] += time.Duration(sg.DurationUS) * time.Microsecond
-			}
-		}
+		r.addEpoch(ep, st)
 	}
 
 	// One update of a non-empty batch is one epoch; an empty batch
