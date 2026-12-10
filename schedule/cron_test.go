@@ -47,8 +47,11 @@ func TestCronNext(t *testing.T) {
 			t.Errorf("%q.Next(%s) = %s, want %s", tt.expr, tt.from, got.Format("2006-01-02 15:04 Mon"), tt.want)
 		}
 	}
-	if !MustCron("0 0 30 2 *").Next(at("2026-01-01 00:00")).IsZero() {
-		t.Error("February 30 matched")
+	// A date that never happens, such as February 30, no longer gets as far
+	// as Next: ParseCron refuses it, because a trigger built on one would
+	// never fire and never say so. See TestDeadCronIsRefused.
+	if _, err := ParseCron("0 0 30 2 *"); err == nil {
+		t.Error("February 30 parsed")
 	}
 }
 

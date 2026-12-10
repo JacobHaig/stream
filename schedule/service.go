@@ -225,6 +225,12 @@ func (s *Service) Add(ctx context.Context, p engine.Pipeline, t Trigger, opts ..
 	if t.kind == "every" && t.interval <= 0 {
 		return fmt.Errorf("schedule: pipeline %s: every needs a positive interval", p.Name())
 	}
+	// A cron that matches no time gives the pipeline no next check and no
+	// error: it would sit idle for the life of the service. ParseCron
+	// refuses those, so this catches a Cron built another way.
+	if t.kind == "cron" && (t.cron == nil || t.cron.Next(time.Now()).IsZero()) {
+		return fmt.Errorf("schedule: pipeline %s: the cron trigger matches no time in the next five years, so it would never run", p.Name())
+	}
 	info, err := observe.Describe(ctx, p)
 	if err != nil {
 		return fmt.Errorf("schedule: pipeline %s: %w", p.Name(), err)

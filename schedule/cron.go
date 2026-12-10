@@ -65,6 +65,13 @@ func ParseCron(expr string) (*Cron, error) {
 	}
 	c.domStar = strings.HasPrefix(fields[2], "*")
 	c.dowStar = strings.HasPrefix(fields[4], "*")
+	// Every field can be legal and the date still impossible, such as
+	// "0 0 30 2 *" (30 February). A trigger built on one of those never
+	// fires and says nothing, so refuse it here rather than let a pipeline
+	// sit silent forever.
+	if c.Next(time.Now()).IsZero() {
+		return nil, fmt.Errorf("cron %q: matches no date in the next five years, so it would never run", expr)
+	}
 	return c, nil
 }
 
