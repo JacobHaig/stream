@@ -606,6 +606,9 @@ func (r *runner) openWriters(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("open table %s: %w", t.Name(), err)
 		}
+		if err := r.checkOwner(ctx, w, t.Name(), t.Location()); err != nil {
+			return err
+		}
 		last, ok, err := w.LastEpoch(ctx)
 		if err != nil {
 			return fmt.Errorf("table %s: %w", t.Name(), err)
@@ -616,6 +619,34 @@ func (r *runner) openWriters(ctx context.Context) error {
 		r.writers[t.Name()] = w
 	}
 	return nil
+}
+
+// checkOwner fails if the table's latest commit came from another
+// pipeline. A pipeline's checkpoints are keyed by its name, so a renamed
+// pipeline starts with no offsets and reads its sources from the
+// beginning; writing the old pipeline's table then stores every row a
+// second time, and nothing else would notice.
+//
+// It fails open: a table with no commits, a commit that names no writer
+// (compaction), a writer that does not report one, and an empty pipeline
+// name (a table written before writers recorded one) are all allowed.
+// Only a name that is there and differs is refused.
+func (r *runner) checkOwner(ctx context.Context, w tableWriter, name, location string) error {
+	if r.def.adoptTables {
+		return nil
+	}
+	ow, ok := w.(ownedWriter)
+	if !ok {
+		return nil
+	}
+	owner, known, err := ow.LastWriter(ctx)
+	if err != nil {
+		return fmt.Errorf("table %s: %w", name, err)
+	}
+	if !known || owner.Pipeline == "" || owner.Pipeline == r.def.name {
+		return nil
+	}
+	return permanent(&ForeignTableError{Pipeline: r.def.name, Owner: owner.Pipeline, Table: name, Location: location})
 }
 
 // reset rebuilds the graph and restores the state of the last committed

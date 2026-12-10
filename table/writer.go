@@ -37,6 +37,12 @@ type Writer struct {
 	last    WriterEpoch // the writer's last commit, valid if has
 	has     bool
 
+	// The writer of the latest commit that names one (compaction commits
+	// do not), valid if hasOwner. It is who the table belongs to; see
+	// LastWriter.
+	owner    WriterID
+	hasOwner bool
+
 	lastBytes int64 // what the last Commit or CommitRows wrote; see LastCommitBytes
 
 	// The live row count (sum of weights) as of version known, if
@@ -191,6 +197,7 @@ func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, w
 		if err == nil {
 			w.tableID = tableID
 			w.observe(c)
+			w.sawOwner(c)
 			w.record(c.Version, epoch)
 			w.s.writeHint(ctx, c.Version)
 			w.lastBytes = dataBytes + logBytes
@@ -308,6 +315,31 @@ func (w *Writer) LastEpoch(ctx context.Context) (epoch uint64, ok bool, err erro
 	return w.last.Epoch, w.has, nil
 }
 
+// LastWriter returns the writer of the table's latest commit that names
+// one, whoever wrote it: the pipeline and table that own the data now. ok
+// is false for a table with no commits, and for one whose log holds only
+// commits that name no writer (compaction).
+//
+// It reads no commit that LastEpoch does not read: both bring the
+// writer's view of the log up to date, and the answer comes from the
+// commits that view already holds.
+func (w *Writer) LastWriter(ctx context.Context) (id WriterID, ok bool, err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, err := w.refresh(ctx, ""); err != nil {
+		return WriterID{}, false, err
+	}
+	return w.owner, w.hasOwner, nil
+}
+
+// sawOwner records the writer of commit c, which is later than every commit
+// seen so far.
+func (w *Writer) sawOwner(c Commit) {
+	if c.Writer != nil {
+		w.owner, w.hasOwner = *c.Writer, true
+	}
+}
+
 func (w *Writer) record(version int64, epoch uint64) {
 	w.known = max(w.known, version)
 	if !w.has || epoch >= w.last.Epoch {
@@ -360,6 +392,7 @@ func (w *Writer) refresh(ctx context.Context, txn string) (mine int64, err error
 			}
 			w.known = c.Version
 			w.observe(c)
+			w.sawOwner(c)
 			if c.Writer != nil && *c.Writer == w.id {
 				w.record(c.Version, c.Epoch)
 				if txn != "" && c.Txn == txn {
@@ -377,6 +410,7 @@ func (w *Writer) refresh(ctx context.Context, txn string) (mine int64, err error
 // reset forgets everything the writer knew about the log.
 func (w *Writer) reset() {
 	w.loaded, w.tableID, w.known, w.last, w.has = false, "", 0, WriterEpoch{}, false
+	w.owner, w.hasOwner = WriterID{}, false
 	w.schema, w.schemaVersion = nil, 0
 	w.rows, w.rowsKnown = 0, false
 }
@@ -409,6 +443,9 @@ func (w *Writer) load(ctx context.Context, txn string) (mine int64, err error) {
 		if needSchema && c.Schema != nil {
 			w.schema, needSchema = c.Schema, false
 		}
+		if !w.hasOwner {
+			w.sawOwner(c) // walking back, so the first one found is the latest
+		}
 		if needOwn && c.Writer != nil && *c.Writer == w.id {
 			w.record(c.Version, c.Epoch)
 			if txn != "" && c.Txn == txn {
@@ -421,6 +458,16 @@ func (w *Writer) load(ctx context.Context, txn string) (mine int64, err error) {
 				for _, we := range c.Writers {
 					if we.WriterID == w.id {
 						w.record(we.Version, we.Epoch)
+					}
+				}
+			}
+			// A checkpoint records every writer's last commit, so the
+			// highest version among them wrote the table last.
+			if !w.hasOwner {
+				best := int64(0)
+				for _, we := range c.Writers {
+					if we.Version > best {
+						best, w.owner, w.hasOwner = we.Version, we.WriterID, true
 					}
 				}
 			}

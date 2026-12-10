@@ -182,6 +182,39 @@ type PipelineOption func(*pipelineDef)
 // See the package documentation.
 func FullRefresh() PipelineOption { return func(d *pipelineDef) { d.fullRefresh = true } }
 
+// AdoptTables lets the pipeline write tables that another pipeline wrote
+// last. Without it such a run fails with a *ForeignTableError, because the
+// usual cause is a renamed pipeline: the new name has no checkpoints, so it
+// would read its sources from the beginning and write every row into the
+// table a second time.
+//
+// Pass it for the one run that takes the tables over, when that is what you
+// mean: the pipeline was renamed and its data is to be kept. The run writes
+// as itself, so from its first commit the tables are its own and later runs
+// need the option no more. It does not reset anything; use FullRefresh to
+// rebuild the data instead.
+func AdoptTables() PipelineOption { return func(d *pipelineDef) { d.adoptTables = true } }
+
+// ForeignTableError reports that a table's latest commit came from another
+// pipeline, so writing it now would most likely store the same rows twice.
+type ForeignTableError struct {
+	// Pipeline is the pipeline that is about to write the table.
+	Pipeline string
+	// Owner is the pipeline whose commit is the table's latest.
+	Owner string
+	// Table is the table's name in Pipeline, and Location is where it is
+	// stored.
+	Table, Location string
+}
+
+func (e *ForeignTableError) Error() string {
+	return fmt.Sprintf("table %s at %s was last written by pipeline %q, but this pipeline is %q: "+
+		"writing it now would store its rows a second time. Rename the pipeline back to %q, "+
+		"or pass engine.AdoptTables() to take the table over as %q, "+
+		"or engine.FullRefresh() to rebuild it from the start of the sources.",
+		e.Table, e.Location, e.Owner, e.Pipeline, e.Owner, e.Pipeline)
+}
+
 // DependsOn declares that the pipeline depends on the named pipelines, in
 // addition to the dependencies the engine finds itself (a source that reads
 // another pipeline's table). See the package documentation for what a
@@ -196,6 +229,7 @@ type pipelineDef struct {
 	p           Pipeline
 	trigger     Trigger
 	fullRefresh bool
+	adoptTables bool
 	dependsOn   []string
 	refreshed   bool // the full refresh was done; only the running Run touches it
 

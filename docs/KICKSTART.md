@@ -37,6 +37,15 @@ go run ./examples/storage-s3 -bucket demo -endpoint http://localhost:9000 -path-
 go test -race ./examples/... ./e2e/...   # every example, and the end-to-end tests (local folder and fake S3)
 ```
 
+## Renaming a pipeline
+
+A pipeline's checkpoints are keyed by its name, so a renamed pipeline has
+no offsets and reads its sources from the beginning. Writing the old
+name's tables would store every row a second time, so the run stops with
+a `*engine.ForeignTableError` instead. Rename it back, or keep the data
+and take the tables over for one run with `engine.AdoptTables()`
+(`stream run --adopt-tables`), or rebuild them with `engine.FullRefresh()`.
+
 ## Serve an example and open the dashboard
 
 `go run ./examples/run-serve -wait` serves a small project with the

@@ -5,6 +5,7 @@ import (
 	"iter"
 
 	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/table"
 	"github.com/uhstray-io/stream/zset"
 )
 
@@ -25,6 +26,14 @@ type tableWriter interface {
 // commit wrote (data files and log), in bytes.
 type bytesWriter interface {
 	LastCommitBytes() int64
+}
+
+// ownedWriter is implemented by table writers that report who wrote the
+// table last. The engine uses it to refuse to write a table that belongs to
+// another pipeline; see ForeignTableError. A writer that does not implement
+// it is not checked.
+type ownedWriter interface {
+	LastWriter(ctx context.Context) (table.WriterID, bool, error)
 }
 
 // tableStore opens table writers and drops tables. The default uses package

@@ -56,6 +56,7 @@ Exit status: 0 on success (and after a clean stop), 1 when a pipeline failed.`,
 			fs.StringVar(&o.storage, "storage", "", "table storage `URL` (default DIR/_lake)")
 			fs.StringVar(&o.checkpoints, "checkpoints", "", "checkpoint `URL` (default DIR/_lake/_checkpoints, or <storage>/_checkpoints)")
 			fs.Var((*listFlag)(&o.refresh), "full-refresh", "rebuild `TABLE` (its pipeline and every pipeline downstream) from the beginning of the sources; \"all\" for every pipeline; may repeat")
+			fs.BoolVar(&o.adopt, "adopt-tables", false, "let these pipelines write tables that another pipeline wrote last, for a rename that is meant to keep its data")
 			fs.IntVar(&o.parallelism, "parallelism", 0, "operators run at once per pipeline (default: number of CPUs)")
 			fs.BoolVar(&o.verbose, "v", false, "verbose: print initial schemas, skipped checks and the engine log")
 			return func(ctx context.Context, env *Env, args []string) error {
@@ -78,6 +79,7 @@ type runOptions struct {
 	storage       string
 	checkpoints   string
 	refresh       []string
+	adopt         bool
 	parallelism   int
 	verbose       bool
 }
@@ -160,6 +162,9 @@ func run(ctx context.Context, env *Env, dir string, o *runOptions) error {
 		var opts []engine.PipelineOption
 		if refresh[sp.name] {
 			opts = append(opts, engine.FullRefresh())
+		}
+		if o.adopt {
+			opts = append(opts, engine.AdoptTables())
 		}
 		if err := e.Add(sp.p, trigger, opts...); err != nil {
 			_, carets := pr.describeErrors(err)
