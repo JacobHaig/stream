@@ -351,7 +351,10 @@ func (r *runner) restoreNodes(ctx context.Context, g *dataflow.Graph, epoch uint
 }
 
 // readNodeFile reads a node file whose size the manifest recorded, into a
-// buffer of that size. A file of another size is still read whole.
+// buffer of that size. A longer file is still read whole: the size is what
+// it had when it was written, and a newer format may hold more. A shorter
+// one was cut off, and restoring a node from half its state would lose
+// whatever the rest stood for without a word, so it is an error.
 func (r *runner) readNodeFile(ctx context.Context, key string, size int) ([]byte, error) {
 	rc, err := r.ckpt.b.Open(ctx, key)
 	if err != nil {
@@ -362,7 +365,7 @@ func (r *runner) readNodeFile(ctx context.Context, key string, size int) ([]byte
 	n, err := io.ReadFull(rc, data)
 	switch {
 	case errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF):
-		return data[:n], nil
+		return nil, fmt.Errorf("read %s: %d bytes, but the manifest records %d: the file is incomplete or was replaced", key, n, size)
 	case err != nil:
 		return nil, fmt.Errorf("read %s: %w", key, err)
 	}
