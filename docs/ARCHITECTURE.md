@@ -83,6 +83,7 @@ there is one runtime, not one per table kind (ADR-0001).
 | `server/ui/` | The embedded dashboard: plain HTML, CSS and JavaScript with no build step |
 | `config/` | Reads `stream.yaml` with our own strict YAML-subset parser: defaults, validation with line numbers, `${VAR}` expansion |
 | `internal/sqlproject/` | Builds the pipelines of a SQL project (folders of `.sql` files and their defaults), shared by the CLI and `server.FromConfig` |
+| `sqlproject/` | One function, `LoadDir`: the pipelines of a project folder, wired to read each other's tables by name, for a program that runs them itself |
 | `internal/cli/` | The `stream` commands: `run`, `validate`, `show`, `serve` |
 | `cmd/stream/` | The `stream` binary: a thin `main` over `internal/cli` |
 | `internal/scenario/` | Test scenarios (a medallion over four days, three shop pipelines) for the e2e and server tests |

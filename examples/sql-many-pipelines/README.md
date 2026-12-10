@@ -19,8 +19,9 @@ go run ./examples/sql-many-pipelines -dir ./demo  # choose the folder (new or em
 | `audit` | [`pipelines/audit/audit.sql`](pipelines/audit/audit.sql) | `large_orders`, `large_orders_per_customer`: from the order files, on its own |
 
 The input is in [`landing/`](landing/). [`main.go`](main.go) copies
-everything into a new project folder, loads each pipeline, runs the engine
-once, and prints what it did and every table.
+everything into a new project folder, loads the pipelines with
+`sqlproject.LoadDir`, runs the engine once, and prints what it did and
+every table.
 
 ## What it shows
 
@@ -40,29 +41,28 @@ once, and prints what it did and every table.
 
 ## Reading another pipeline's table by name
 
-In `reports.sql`, `FROM orders` names a table of another pipeline. Before
-loading the SQL, `main.go` names that table in the `reports` pipeline:
+In `reports.sql`, `FROM orders` names a table of another pipeline. One call
+loads all three pipelines and wires that up:
 
 ```go
-reports := stream.NewPipeline("reports", stream.Storage(lake))
-reports.View("orders", reports.ReadTable(stream.TableLocation(lake, "orders")))
+ps, err := sqlproject.LoadDir(filepath.Join(dir, "pipelines"), lake)
 ```
 
-`ReadTable` with a location reads the table's changes, so each run reads
-only what is new. Read it in a materialized view, as `reports.sql` does:
-the changes may include updates and deletes, which a materialized view
-applies.
+[`sqlproject.LoadDir`](../../sqlproject) treats every folder of `.sql`
+files as one pipeline, named after the folder, and gives each pipeline a
+view over the other pipelines' tables. A view reads the table's changes, so
+each run reads only what is new. Read it in a materialized view, as
+`reports.sql` does: the changes may include updates and deletes, which a
+materialized view applies.
 
-The `stream` command does this wiring by itself: it treats every folder
-with `.sql` files as a pipeline, named after the folder, and lets any
-pipeline read any other's tables by name. The project folder runs with it
-as it is:
+The `stream` command loads a project the same way, so the project folder
+also runs with it as it is, and a folder this program has already run
+continues from its checkpoints without recomputing anything:
 
 ```sh
 go run ./cmd/stream run --once <project folder>
 ```
 
-The command reads the other pipelines' tables in a slightly different way.
-So if you run it on a folder that this program has already run, the
-`reports` tables are recomputed once ("definition changed"). Only the rows
-that differ are written, and the result is the same.
+For one pipeline, `stream.NewPipeline` with `LoadSQLDir` is enough; for a
+project with triggers and an HTTP API, use `stream serve` or
+`server.FromConfig`.

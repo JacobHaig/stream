@@ -1,0 +1,105 @@
+package sqlproject_test
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	stream "github.com/uhstray-io/stream"
+	"github.com/uhstray-io/stream/engine"
+	"github.com/uhstray-io/stream/sqlproject"
+	"github.com/uhstray-io/stream/table"
+)
+
+func write(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// project writes two pipelines, "up" and "down", where down reads up's
+// table by name, and the order files they read.
+func project(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "up", "orders.sql"),
+		"CREATE OR REFRESH STREAMING TABLE orders AS\n"+
+			"SELECT * FROM STREAM read_files('landing/', format => 'json');\n")
+	write(t, filepath.Join(dir, "down", "totals.sql"),
+		"CREATE OR REFRESH MATERIALIZED VIEW totals AS\n"+
+			"SELECT customer_id, sum(amount) AS spent FROM orders GROUP BY customer_id;\n")
+	write(t, filepath.Join(dir, "landing", "a.json"),
+		`{"order_id": 1, "customer_id": 7, "amount": 30}`+"\n"+
+			`{"order_id": 2, "customer_id": 7, "amount": 12}`+"\n")
+	return dir
+}
+
+// TestLoadDirRunsCrossPipelineTables is the whole contract: one pipeline
+// per folder, a query that names another pipeline's table reads it, and
+// the engine finds the order by itself.
+func TestLoadDirRunsCrossPipelineTables(t *testing.T) {
+	dir := project(t)
+	lake := filepath.Join(dir, "lake")
+	t.Chdir(dir) // read_files('landing/') is relative to the working folder
+
+	ps, err := sqlproject.LoadDir(dir, lake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, len(ps))
+	for i, p := range ps {
+		names[i] = p.Name()
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"down", "up"}) {
+		t.Fatalf("pipelines %v, want down and up", names)
+	}
+
+	e := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
+	// Added downstream first: the engine still runs "up" before "down".
+	for _, p := range ps {
+		if err := e.Add(p, engine.Triggered()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.Run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	_, rows, err := table.RowSnapshot(t.Context(), filepath.Join(lake, "totals"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Row.Get(0).Int() != 7 || rows[0].Row.Get(1).Float() != 42 {
+		t.Fatalf("totals = %v, want one row customer_id=7 spent=42", rows)
+	}
+}
+
+// An empty storage means the project's own lake, dir/_lake, as for
+// `stream run`.
+func TestLoadDirDefaultStorage(t *testing.T) {
+	dir := project(t)
+	t.Chdir(dir)
+	ps, err := sqlproject.LoadDir(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range ps {
+		if p.Name() != "up" {
+			continue
+		}
+		if got, want := p.TableLocation("orders"), stream.TableLocation(filepath.Join(dir, "_lake"), "orders"); got != want {
+			t.Errorf("orders is at %s, want %s", got, want)
+		}
+	}
+}
+
+func TestLoadDirNoSQL(t *testing.T) {
+	if _, err := sqlproject.LoadDir(t.TempDir(), ""); err == nil {
+		t.Fatal("a folder with no .sql files loaded without an error")
+	}
+}

@@ -21,6 +21,7 @@ import (
 
 	"github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/engine"
+	"github.com/uhstray-io/stream/sqlproject"
 )
 
 // project is this folder's pipelines (pipelines/*/*.sql) and their input
@@ -60,36 +61,23 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	//    so a table name is unique across the pipelines.
 	lake := filepath.Join(dir, "_lake")
 
-	// 3. Pipeline "ingest": the .sql files of pipelines/ingest.
-	ingest := stream.NewPipeline("ingest", stream.Storage(lake))
-	if err := ingest.LoadSQLDir(filepath.Join("pipelines", "ingest")); err != nil {
+	// 3. Load the three pipelines: one per folder of .sql files under
+	//    pipelines/, named after the folder. "reports" reads the tables
+	//    orders and customers of "ingest" by name, and LoadDir does that
+	//    wiring, so the SQL needs no locations. This is what the stream
+	//    command does, which is why the folder also runs as it is with
+	//    `stream run --once`.
+	ps, err := sqlproject.LoadDir(filepath.Join(dir, "pipelines"), lake)
+	if err != nil {
 		return err
 	}
 
-	// 4. Pipeline "reports" reads the tables orders and customers of
-	//    "ingest" by name. Name them in this pipeline first: a view named
-	//    "orders" reads the table stored at _lake/orders. (The stream
-	//    command does this by itself for every table of another pipeline.)
-	reports := stream.NewPipeline("reports", stream.Storage(lake))
-	for _, name := range []string{"orders", "customers"} {
-		reports.View(name, reports.ReadTable(stream.TableLocation(lake, name)))
-	}
-	if err := reports.LoadSQLDir(filepath.Join("pipelines", "reports")); err != nil {
-		return err
-	}
-
-	// 5. Pipeline "audit" reads the order files itself, so it needs no
-	//    other pipeline.
-	audit := stream.NewPipeline("audit", stream.Storage(lake))
-	if err := audit.LoadSQLDir(filepath.Join("pipelines", "audit")); err != nil {
-		return err
-	}
-
-	// 6. Add the three pipelines to one engine, in any order. The engine
-	//    sees that "reports" reads tables that "ingest" writes, and runs it
-	//    after "ingest". "audit" runs at the same time as "ingest".
+	// 4. Add the pipelines to one engine, in any order. The engine sees
+	//    that "reports" reads tables that "ingest" writes, and runs it
+	//    after "ingest". "audit" reads the order files itself, so it runs
+	//    at the same time as "ingest".
 	e := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
-	for _, p := range []*stream.Pipeline{reports, audit, ingest} {
+	for _, p := range ps {
 		if err := e.Add(p, engine.Triggered()); err != nil {
 			return err
 		}
@@ -98,7 +86,7 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 		return err
 	}
 
-	// 7. Print what the engine did with each pipeline.
+	// 5. Print what the engine did with each pipeline.
 	fmt.Fprintln(out)
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "  pipeline\tstate\twaited for")
@@ -111,8 +99,8 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	}
 	tw.Flush()
 
-	// 8. Read every table back and print it.
-	for _, p := range []*stream.Pipeline{ingest, reports, audit} {
+	// 6. Read every table back and print it.
+	for _, p := range ps {
 		pl, err := p.Plan()
 		if err != nil {
 			return err
