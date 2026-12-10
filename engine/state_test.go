@@ -121,6 +121,20 @@ func TestStateIsIncremental(t *testing.T) {
 	if deltas/6 >= full {
 		t.Errorf("join deltas %d bytes each on average, full %d: deltas should be small", deltas/6, full)
 	}
+	// The manifest records the size of every file; the choice between a
+	// delta and a full snapshot depends on it.
+	b := ckptBucket(t, l.ckpt, "joined")
+	for _, n := range m.Nodes {
+		for _, f := range n.Files {
+			info, err := b.Stat(t.Context(), nodeKey(f.Epoch, n.ID))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Size != int64(f.Size) || f.Size == 0 {
+				t.Errorf("node %d (%s): file of epoch %d has %d bytes, manifest says %d", n.ID, n.Label, f.Epoch, info.Size, f.Size)
+			}
+		}
+	}
 	// The per-country group reads only users, which did not change.
 	var untouched int
 	for _, n := range nodeByLabel(m, "group") {
