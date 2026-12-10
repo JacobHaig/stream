@@ -598,6 +598,19 @@ func (l *Local) Delete(ctx context.Context, key string) error {
 // a spelling that was never written.
 func (l *Local) List(ctx context.Context, prefix string) iter.Seq2[ObjectInfo, error] {
 	return func(yield func(ObjectInfo, error) bool) {
+		// Opening the bucket creates the root and nothing prunes it, so a
+		// root that is missing now was removed from under us. The walk
+		// below treats a directory it cannot read as empty, which is
+		// right for a subdirectory removed concurrently and wrong for the
+		// root: "the bucket is empty" is not a truth a caller can act on.
+		fi, err := os.Stat(l.root)
+		if err == nil && !fi.IsDir() {
+			err = fmt.Errorf("%s is not a directory", l.root)
+		}
+		if err != nil {
+			yield(ObjectInfo{}, fmt.Errorf("storage: local list: %w", err))
+			return
+		}
 		l.walk(ctx, l.root, "", prefix, yield)
 	}
 }
