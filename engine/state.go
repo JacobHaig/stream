@@ -41,6 +41,13 @@ const (
 	manifestVersion  = 2
 	maxDeltas        = 32 // deltas in a chain before a node is written in full again
 	minFullForDeltas = 64 << 10
+
+	// A delta of at most maxInlineDelta bytes rides in the manifest, while
+	// the node's inline bytes stay under maxInlineChain. The manifest is
+	// written whole in every commit record, so the chain is the figure to
+	// bound, not the single delta.
+	maxInlineDelta = 4 << 10
+	maxInlineChain = 16 << 10
 )
 
 // stateManifest is state/<epoch>.json.
@@ -64,11 +71,16 @@ type nodeManifest struct {
 	Files []nodeRef `json:"files"`
 }
 
-// nodeRef is one file of a node.
+// nodeRef is one piece of a node's state: a file, or, for a small delta,
+// the bytes themselves.
 type nodeRef struct {
 	Epoch uint64 `json:"epoch"` // the epoch that wrote it
 	Size  int    `json:"size"`
 	Delta bool   `json:"delta,omitempty"`
+	// Data holds a small delta instead of a file. The manifest rides in
+	// the commit record, so such a delta costs no object of its own, and
+	// on a local disk no fsync of a file and one of its directory.
+	Data []byte `json:"data,omitempty"`
 }
 
 func nodeKey(epoch uint64, id int) string {
@@ -82,6 +94,15 @@ func parseNodeKey(key string) (epoch uint64, ok bool) {
 	}
 	e, err := strconv.ParseUint(name[:20], 10, 64)
 	return e, err == nil
+}
+
+// inlineBytes is how many of a chain's bytes ride in the manifest.
+func inlineBytes(chain []nodeRef) int {
+	n := 0
+	for _, f := range chain {
+		n += len(f.Data)
+	}
+	return n
 }
 
 // size is the number of bytes of the node's files.
@@ -108,8 +129,13 @@ func (m *stateManifest) node(id int, label string) *nodeManifest {
 	return nil
 }
 
-// readManifest reads state/<epoch>.json; ok is false when it does not exist.
+// readManifest reads the state manifest of an epoch: from its commit
+// record, or, for a checkpoint written before the manifest moved there,
+// from state/<epoch>.json. ok is false when there is neither.
 func (c checkpoints) readManifest(ctx context.Context, epoch uint64) (*stateManifest, bool, error) {
+	if rec, err := c.readCommit(ctx, epoch); err == nil && rec.State != nil {
+		return checkManifest(epoch, rec.State)
+	}
 	data, err := c.read(ctx, epochKey(stateDir, epoch, ".json"))
 	if errors.Is(err, storage.ErrNotExist) {
 		return nil, false, nil
@@ -121,24 +147,14 @@ func (c checkpoints) readManifest(ctx context.Context, epoch uint64) (*stateMani
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, false, permanent(fmt.Errorf("state manifest of epoch %d: %w", epoch, err))
 	}
+	return checkManifest(epoch, &m)
+}
+
+func checkManifest(epoch uint64, m *stateManifest) (*stateManifest, bool, error) {
 	if m.Version != manifestVersion {
 		return nil, false, permanent(fmt.Errorf("state manifest of epoch %d has version %d; this engine reads version %d", epoch, m.Version, manifestVersion))
 	}
-	return &m, true, nil
-}
-
-// writeManifest writes the manifest of an epoch. In a sync group it is a
-// deferred write: only the epoch's commit record, an ordered write that
-// comes later, makes anything read it.
-func (c checkpoints) writeManifest(ctx context.Context, m *stateManifest) error {
-	data, err := json.Marshal(m)
-	if err != nil {
-		return permanent(fmt.Errorf("encode state manifest: %w", err))
-	}
-	if err := c.b.Put(storage.Defer(ctx), epochKey(stateDir, m.Epoch, ".json"), bytes.NewReader(data)); err != nil {
-		return fmt.Errorf("write state of epoch %d: %w", m.Epoch, err)
-	}
-	return nil
+	return m, true, nil
 }
 
 // saveState writes the state of r.g after epoch: the changed nodes (as
@@ -201,9 +217,6 @@ func (r *runner) saveState(ctx context.Context, epoch uint64) (*stateManifest, e
 	if err := r.hook(hookAfterNodes, epoch); err != nil {
 		return nil, err
 	}
-	if err := r.ckpt.writeManifest(ctx, m); err != nil {
-		return nil, err
-	}
 	for _, id := range written {
 		r.g.Snapshotted(id)
 	}
@@ -231,10 +244,13 @@ func (r *runner) saveNode(ctx context.Context, epoch uint64, id dataflow.NodeID,
 		// floor), so restoring reads at most about twice the state.
 		full, deltas := nodeManifest{Files: chain}.size()
 		if size := buf.Len(); deltas+size <= max(full, minFullForDeltas) {
-			if err := r.ckpt.b.Put(ctx, key, bytes.NewReader(buf.Bytes())); err != nil {
+			ref := nodeRef{Epoch: epoch, Size: size, Delta: true}
+			if size <= maxInlineDelta && inlineBytes(chain)+size <= maxInlineChain {
+				ref.Data = bytes.Clone(buf.Bytes())
+			} else if err := r.ckpt.b.Put(ctx, key, bytes.NewReader(buf.Bytes())); err != nil {
 				return nil, fmt.Errorf("write state of epoch %d: %w", epoch, err)
 			}
-			return append(slices.Clone(chain), nodeRef{Epoch: epoch, Size: size, Delta: true}), nil
+			return append(slices.Clone(chain), ref), nil
 		}
 	}
 	pr, pw := io.Pipe()
@@ -381,6 +397,10 @@ func (r *runner) readNodeFile(ctx context.Context, key string, size int) ([]byte
 func (r *runner) restoreNode(ctx context.Context, g *dataflow.Graph, id dataflow.NodeID, epoch uint64, nm nodeManifest) error {
 	var files [][]byte
 	for _, f := range nm.Files {
+		if f.Data != nil {
+			files = append(files, f.Data)
+			continue
+		}
 		data, err := r.readNodeFile(ctx, nodeKey(f.Epoch, nm.ID), f.Size)
 		if errors.Is(err, storage.ErrNotExist) {
 			return permanent(fmt.Errorf("state of epoch %d: node %d (%s): file of epoch %d is missing", epoch, nm.ID, nm.Label, f.Epoch))
@@ -436,14 +456,27 @@ type restoreFailed struct{ err error }
 func (e *restoreFailed) Error() string { return e.err.Error() }
 func (e *restoreFailed) Unwrap() error { return e.err }
 
-// pruneState deletes the manifests and gob files of the epochs before
-// keepFrom, then every node file of an epoch up to upTo that no remaining
+// pruneState deletes the state files of the epochs before keepFrom (old
+// checkpoints keep their manifest in state/<epoch>.json, newer ones in the
+// commit record), then every node file of an epoch up to upTo that no kept
 // manifest points to: superseded full snapshots and their deltas, and files
-// of attempts that crashed before their manifest.
+// of attempts that crashed before their commit record.
+//
+// prune runs first and has deleted the commit records before keepFrom, so
+// the epochs whose manifests are still live are exactly those that still
+// have one.
 func (r *runner) pruneState(ctx context.Context, keepFrom, upTo uint64) error {
 	c := r.ckpt
 	var kept []uint64
 	var old, files []string
+	for info, err := range c.b.List(ctx, commitsDir) {
+		if err != nil {
+			return err
+		}
+		if e, ok := parseEpochKey(info.Key, commitsDir, ".json"); ok && e >= keepFrom {
+			kept = append(kept, e)
+		}
+	}
 	for info, err := range c.b.List(ctx, stateDir) {
 		if err != nil {
 			return err
@@ -452,12 +485,8 @@ func (r *runner) pruneState(ctx context.Context, keepFrom, upTo uint64) error {
 		case strings.HasPrefix(k, nodesDir):
 			files = append(files, k)
 		default:
-			if e, ok := parseEpochKey(k, stateDir, ".json"); ok {
-				if e < keepFrom {
-					old = append(old, k)
-				} else {
-					kept = append(kept, e)
-				}
+			if e, ok := parseEpochKey(k, stateDir, ".json"); ok && e < keepFrom {
+				old = append(old, k)
 			} else if e, ok := parseEpochKey(k, stateDir, ".gob"); ok && e < keepFrom {
 				old = append(old, k)
 			}
@@ -482,7 +511,9 @@ func (r *runner) pruneState(ctx context.Context, keepFrom, upTo uint64) error {
 		}
 		for _, n := range m.Nodes {
 			for _, f := range n.Files {
-				live[nodeKey(f.Epoch, n.ID)] = true
+				if f.Data == nil {
+					live[nodeKey(f.Epoch, n.ID)] = true
+				}
 			}
 		}
 	}

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"encoding/json"
 	"context"
 	"fmt"
 	"maps"
@@ -121,11 +122,18 @@ func TestStateIsIncremental(t *testing.T) {
 	if deltas/6 >= full {
 		t.Errorf("join deltas %d bytes each on average, full %d: deltas should be small", deltas/6, full)
 	}
-	// The manifest records the size of every file; the choice between a
-	// delta and a full snapshot depends on it.
+	// The manifest records the size of every piece; the choice between a
+	// delta and a full snapshot depends on it. A small delta rides in the
+	// manifest instead of a file of its own.
 	b := ckptBucket(t, l.ckpt, "joined")
 	for _, n := range m.Nodes {
 		for _, f := range n.Files {
+			if f.Data != nil {
+				if len(f.Data) != f.Size || !f.Delta {
+					t.Errorf("node %d (%s): inline piece of epoch %d has %d bytes, manifest says %d (delta %v)", n.ID, n.Label, f.Epoch, len(f.Data), f.Size, f.Delta)
+				}
+				continue
+			}
 			info, err := b.Stat(t.Context(), nodeKey(f.Epoch, n.ID))
 			if err != nil {
 				t.Fatal(err)
@@ -169,8 +177,8 @@ func TestStatePrune(t *testing.T) {
 	b := ckptBucket(t, l.ckpt, "joined")
 	live := map[string]bool{}
 	manifests := 0
-	for _, k := range listKeys(t, b, stateDir) {
-		e, ok := parseEpochKey(k, stateDir, ".json")
+	for _, k := range listKeys(t, b, commitsDir) {
+		e, ok := parseEpochKey(k, commitsDir, ".json")
 		if !ok {
 			continue
 		}
@@ -181,7 +189,9 @@ func TestStatePrune(t *testing.T) {
 		}
 		for _, n := range m.Nodes {
 			for _, f := range n.Files {
-				live[nodeKey(f.Epoch, n.ID)] = true
+				if f.Data == nil {
+					live[nodeKey(f.Epoch, n.ID)] = true
+				}
 			}
 		}
 	}
@@ -241,15 +251,41 @@ func TestStateReadsGobCheckpoints(t *testing.T) {
 	if err := b.Put(ctx, epochKey(stateDir, 2, ".gob"), bytes.NewReader(old.Bytes())); err != nil {
 		t.Fatal(err)
 	}
+	// The old layout kept no manifest in the commit record either.
+	for _, e := range []uint64{1, 2} {
+		rec, err := (checkpoints{b}).readCommit(ctx, e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec.State = nil
+		data, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Put(ctx, epochKey(commitsDir, e, ".json"), bytes.NewReader(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	l.drop(`{"oid":3,"user_id":1}`)
 	l.mustRun(def(l))
 	sameAs(t, l, def, "per_name", "per_country")
-	if _, ok, err := (checkpoints{b}).readManifest(ctx, 2); !ok || err != nil {
-		t.Errorf("epoch 2 was not converted to a manifest: %v %v", ok, err)
-	}
-	if m := latestManifest(t, l.ckpt, "joined"); m.Epoch != 3 {
+	// The conversion wrote epoch 2's state per node; epoch 3's manifest
+	// builds on those files, so the old gob is not read again.
+	m := latestManifest(t, l.ckpt, "joined")
+	if m.Epoch != 3 {
 		t.Errorf("latest manifest %d", m.Epoch)
+	}
+	converted := false
+	for _, n := range m.Nodes {
+		for _, f := range n.Files {
+			if f.Epoch == 2 {
+				converted = true
+			}
+		}
+	}
+	if !converted {
+		t.Errorf("epoch 2 was not converted to node files: %+v", m.Nodes)
 	}
 	got, _ := l.rows("per_name")
 	if want := map[string]int64{"name=ann:string n=3:int": 1}; !maps.Equal(got, want) {

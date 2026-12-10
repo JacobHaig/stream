@@ -19,8 +19,8 @@ type epochCost struct {
 }
 
 const (
-	maxEpochObjects = 20
-	maxEpochSyncs   = 42
+	maxEpochObjects = 17
+	maxEpochSyncs   = 26
 )
 
 // measureEpochs runs n epochs of the medallion pipeline on local disk and

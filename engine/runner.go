@@ -963,7 +963,7 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 		}
 	}
 	commit := commitRecord{Epoch: epoch, Time: time.Now().UTC(), DurationMS: time.Since(start).Milliseconds(),
-		Tables: map[string]tableCommit{}}
+		Tables: map[string]tableCommit{}, State: manifest}
 	if rec.Recompute != nil {
 		commit.Cause = CauseRecompute
 	}

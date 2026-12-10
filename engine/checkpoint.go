@@ -72,6 +72,12 @@ type commitRecord struct {
 	DurationMS int64                  `json:"duration_ms"`
 	Cause      string                 `json:"cause,omitempty"` // "recompute" or empty
 	Tables     map[string]tableCommit `json:"tables,omitempty"`
+	// State is the epoch's state manifest. It rides in the commit record,
+	// so an epoch writes one object fewer: on a local disk each object
+	// costs an fsync of the file and one of its directory. Checkpoints
+	// written before this have the manifest in state/<epoch>.json instead,
+	// and are still read (see checkpoints.readManifest).
+	State *stateManifest `json:"state,omitempty"`
 }
 
 // tableCommit is what one table committed in an epoch, and, for a dynamic

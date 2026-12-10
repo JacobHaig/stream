@@ -1080,7 +1080,9 @@ func TestKeepCheckpoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, dir := range []string{commitsDir, stateDir, offsetsDir} {
+	// The state of a kept epoch rides in its commit record, so state/
+	// holds only the node files of the kept epochs.
+	for _, dir := range []string{commitsDir, offsetsDir} {
 		var keys []string
 		for info, err := range b.List(t.Context(), dir) {
 			if err != nil {
@@ -1090,6 +1092,19 @@ func TestKeepCheckpoints(t *testing.T) {
 		}
 		if len(keys) != 2 || !strings.HasPrefix(keys[0], "00000000000000000004") || !strings.HasPrefix(keys[1], "00000000000000000005") {
 			t.Errorf("%s: %v, want epochs 4 and 5", dir, keys)
+		}
+	}
+	for _, e := range []uint64{4, 5} {
+		if m, ok, err := (checkpoints{b}).readManifest(t.Context(), e); !ok || err != nil || m.Epoch != e {
+			t.Errorf("manifest of epoch %d: %v %v", e, ok, err)
+		}
+	}
+	for info, err := range b.List(t.Context(), nodesDir) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e, ok := parseNodeKey(info.Key); ok && e < 4 {
+			t.Errorf("node file %s is older than the kept epochs", info.Key)
 		}
 	}
 	// A restart still works from the kept checkpoints.

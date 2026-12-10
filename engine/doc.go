@@ -48,9 +48,12 @@
 // Under the Checkpoints URL, each pipeline has its own directory:
 //
 //	<checkpoints>/<pipeline>/offsets/<epoch>.json  the plan of each epoch
-//	<checkpoints>/<pipeline>/state/<epoch>.json    operator state after it: a manifest
+//	<checkpoints>/<pipeline>/commits/<epoch>.json  the "done" marker, with
+//	                                               the epoch's state manifest
 //	<checkpoints>/<pipeline>/state/nodes/<epoch>-<node>.bin  state of one node
-//	<checkpoints>/<pipeline>/commits/<epoch>.json  the "done" marker
+//	<checkpoints>/<pipeline>/state/<epoch>.json    the manifest of a checkpoint
+//	                                               written before it moved
+//	                                               into the commit record
 //	<checkpoints>/<pipeline>/events/<run>-<seq>.jsonl  the event log
 //	<checkpoints>/<pipeline>/epoch_base.json       see Full refresh
 //	<checkpoints>/<pipeline>/refresh_in_progress.json  see Full refresh
@@ -65,16 +68,19 @@
 // is written as a delta (what changed since it was last written: the rows a
 // join integrated, the groups an aggregate touched) until its deltas add up
 // to its full snapshot, or 32 of them; then in full again. The manifest
-// state/E.json lists, per stateful node, its full snapshot and deltas, so a
-// snapshot costs about the size of the epoch, not of the state. Node files
-// are written before the manifest and the manifest before the commit
-// record; a crash in between replays the epoch from the previous manifest,
-// and files that no kept manifest points to are deleted with old
-// checkpoints. State over dynamic rows uses a length-prefixed binary
-// encoding; typed state uses encoding/gob. Checkpoints written as one gob
-// file per epoch (state/E.gob) are still read, and converted to a
-// manifest at the next start. StateSize reports the size of a pipeline's
-// state.
+// lists, per stateful node, its full snapshot and deltas, so a snapshot
+// costs about the size of the epoch, not of the state. The manifest rides
+// in the commit record, and a delta of a few kilobytes rides in the
+// manifest instead of a file of its own, because on a local disk every
+// object costs a sync of the file and one of its directory. Node files are
+// written before the commit record; a crash in between replays the epoch
+// from the previous manifest, and files that no kept manifest points to
+// are deleted with old checkpoints. State over dynamic rows uses a
+// length-prefixed binary encoding; typed state uses encoding/gob.
+// Checkpoints with the manifest in state/E.json, and those written as one
+// gob file per epoch (state/E.gob), are still read; the gob is converted
+// to per-node files at the next start. StateSize reports the size of a
+// pipeline's state.
 //
 // # Pipeline DAG
 //
