@@ -5,10 +5,10 @@
  "reason": "new input in page_views_raw_files, users_cdc_files",
  "trigger": "every 50ms",
  "state": "completed",
- "queued": "2026-12-08T02:47:16.371392Z",
- "started": "2026-12-08T02:47:16.371507Z",
- "ended": "2026-12-08T02:47:16.566935Z",
- "duration_ms": 195,
+ "queued": "2026-12-10T06:16:07.6772172Z",
+ "started": "2026-12-10T06:16:07.6772172Z",
+ "ended": "2026-12-10T06:16:07.7437509Z",
+ "duration_ms": 66,
  "epochs": [
   1
  ],
@@ -18,11 +18,44 @@
  "rows_added": 17,
  "rows_removed": 0,
  "rows_read": 7,
- "bytes_written": 3846,
+ "bytes_read": 278,
+ "bytes_written": 3852,
  "retries": 0,
+ "failures": 0,
  "expectations": {
   "passed": 6,
-  "failed": 2
+  "failed": 2,
+  "dropped": 2
+ },
+ "sources": [
+  {
+   "name": "page_views_raw_files",
+   "rows": 4,
+   "bytes": 197,
+   "read_ns": 28600,
+   "rows_per_sec": 139860.13986013987,
+   "offset": "1 file"
+  },
+  {
+   "name": "users_cdc_files",
+   "rows": 3,
+   "bytes": 81,
+   "read_ns": 14500,
+   "rows_per_sec": 206896.55172413794,
+   "offset": "1 file"
+  }
+ ],
+ "process": {
+  "heap_bytes": 2195928,
+  "peak_heap_bytes": 2195928,
+  "mapped_bytes": 13936888,
+  "alloc_bytes": 786864,
+  "alloc_objects": 1112,
+  "gc_cycles": 0,
+  "gc_pause_ns": 0,
+  "cpu_seconds": 0,
+  "goroutines": 21,
+  "rows_per_sec": 257.57575757575756
  },
  "recomputed": [],
  "schema_changes": [],
@@ -39,49 +72,54 @@
     "kind": "new",
     "reason": "first run"
    },
-   "start_ms": 1,
-   "duration_ms": 150,
+   "start_ms": 7,
+   "duration_ms": 43,
    "progress": 1,
    "stages": [
     {
      "name": "plan",
-     "start_ms": 1,
-     "duration_ms": 14,
-     "duration_us": 14082
+     "start_ms": 7,
+     "duration_ms": 4,
+     "duration_us": 4141
     },
     {
      "name": "read",
-     "start_ms": 15,
+     "start_ms": 11,
      "duration_ms": 0,
-     "duration_us": 67
+     "duration_us": 56
     },
     {
      "name": "compute",
-     "start_ms": 15,
+     "start_ms": 11,
      "duration_ms": 0,
-     "duration_us": 115
+     "duration_us": 116
     },
     {
      "name": "write",
-     "start_ms": 15,
-     "duration_ms": 80,
-     "duration_us": 80000
+     "start_ms": 11,
+     "duration_ms": 15,
+     "duration_us": 15000
     },
     {
      "name": "checkpoint",
-     "start_ms": 123,
-     "duration_ms": 56,
-     "duration_us": 56367
+     "start_ms": 37,
+     "duration_ms": 24,
+     "duration_us": 24000
     }
    ],
    "rows": 4,
    "rows_added": 4,
    "rows_removed": 0,
    "rows_read": 4,
-   "bytes": 722,
+   "bytes": 723,
    "versions": [
     1
    ],
+   "bytes_data": 153,
+   "bytes_log": 570,
+   "files_added": 1,
+   "files_removed": 0,
+   "rows_total": 4,
    "expectations": [],
    "schema_changes": [
     {
@@ -104,9 +142,12 @@
      "rows_in": 4,
      "rows_out": 4,
      "time_ms": 0,
-     "time_us": 12,
-     "time_ns": 12750,
-     "state_bytes": 0
+     "time_us": 3,
+     "time_ns": 3000,
+     "state_bytes": 0,
+     "state_rows": 0,
+     "state_rows_updated": 0,
+     "state_rows_removed": 0
     },
     {
      "id": 2,
@@ -119,9 +160,12 @@
      "rows_in": 4,
      "rows_out": 4,
      "time_ms": 0,
-     "time_us": 4,
-     "time_ns": 4500,
-     "state_bytes": 0
+     "time_us": 1,
+     "time_ns": 1800,
+     "state_bytes": 0,
+     "state_rows": 0,
+     "state_rows_updated": 0,
+     "state_rows_removed": 0
     }
    ],
    "plan": "table  [streaming_table page_views_raw]\n└─ scan  [source page_views_raw_files]",
@@ -139,56 +183,62 @@
     "kind": "new",
     "reason": "first run"
    },
-   "start_ms": 1,
-   "duration_ms": 166,
+   "start_ms": 7,
+   "duration_ms": 37,
    "progress": 1,
    "stages": [
     {
      "name": "plan",
-     "start_ms": 1,
-     "duration_ms": 14,
-     "duration_us": 14082
+     "start_ms": 7,
+     "duration_ms": 4,
+     "duration_us": 4141
     },
     {
      "name": "read",
-     "start_ms": 15,
+     "start_ms": 11,
      "duration_ms": 0,
-     "duration_us": 67
+     "duration_us": 56
     },
     {
      "name": "compute",
-     "start_ms": 15,
+     "start_ms": 11,
      "duration_ms": 0,
-     "duration_us": 115
+     "duration_us": 116
     },
     {
      "name": "write",
-     "start_ms": 15,
-     "duration_ms": 96,
-     "duration_us": 96000
+     "start_ms": 11,
+     "duration_ms": 9,
+     "duration_us": 9000
     },
     {
      "name": "checkpoint",
-     "start_ms": 123,
-     "duration_ms": 56,
-     "duration_us": 56367
+     "start_ms": 37,
+     "duration_ms": 24,
+     "duration_us": 24000
     }
    ],
    "rows": 3,
    "rows_added": 3,
    "rows_removed": 0,
    "rows_read": 4,
-   "bytes": 678,
+   "bytes": 679,
    "versions": [
     1
    ],
+   "bytes_data": 113,
+   "bytes_log": 566,
+   "files_added": 1,
+   "files_removed": 0,
+   "rows_total": 3,
    "expectations": [
     {
      "name": "has_user",
      "policy": "drop",
      "rule": "user_id IS NOT NULL",
      "passed": 3,
-     "failed": 1
+     "failed": 1,
+     "dropped": 1
     }
    ],
    "schema_changes": [
@@ -212,9 +262,12 @@
      "rows_in": 4,
      "rows_out": 3,
      "time_ms": 0,
-     "time_us": 27,
-     "time_ns": 27709,
-     "state_bytes": 0
+     "time_us": 2,
+     "time_ns": 2100,
+     "state_bytes": 0,
+     "state_rows": 0,
+     "state_rows_updated": 0,
+     "state_rows_removed": 0
     },
     {
      "id": 2,
@@ -227,9 +280,12 @@
      "rows_in": 4,
      "rows_out": 4,
      "time_ms": 0,
-     "time_us": 12,
-     "time_ns": 12750,
-     "state_bytes": 0
+     "time_us": 3,
+     "time_ns": 3000,
+     "state_bytes": 0,
+     "state_rows": 0,
+     "state_rows_updated": 0,
+     "state_rows_removed": 0
     }
    ],
    "plan": "table  [streaming_table page_views EXPECT has_user: (user_id IS NOT NULL) ON VIOLATION drop]\n└─ scan  [table page_views_raw]",
@@ -247,49 +303,54 @@
     "kind": "new",
     "reason": "first run"
    },
-   "start_ms": 1,
-   "duration_ms": 170,
+   "start_ms": 7,
+   "duration_ms": 43,
    "progress": 1,
    "stages": [
     {
      "name": "plan",
-     "start_ms": 1,
-     "duration_ms": 14,
-     "duration_us": 14082
+     "start_ms": 7,
+     "duration_ms": 4,
+     "duration_us": 4141
     },
     {
      "name": "read",
-     "start_ms": 15,
+     "start_ms": 11,
      "duration_ms": 0,
-     "duration_us": 67
+     "duration_us": 56
     },
     {
      "name": "compute",
-     "start_ms": 15,
+     "start_ms": 11,
      "duration_ms": 0,
-     "duration_us": 115
+     "duration_us": 116
     },
     {
      "name": "write",
-     "start_ms": 15,
-     "duration_ms": 100,
-     "duration_us": 100000
+     "start_ms": 11,
+     "duration_ms": 15,
+     "duration_us": 15000
     },
     {
      "name": "checkpoint",
-     "start_ms": 123,
-     "duration_ms": 56,
-     "duration_us": 56367
+     "start_ms": 37,
+     "duration_ms": 24,
+     "duration_us": 24000
     }
    ],
    "rows": 1,
    "rows_added": 1,
    "rows_removed": 0,
    "rows_read": 3,
-   "bytes": 539,
+   "bytes": 540,
    "versions": [
     1
    ],
+   "bytes_data": 29,
+   "bytes_log": 511,
+   "files_added": 1,
+   "files_removed": 0,
+   "rows_total": 1,
    "expectations": [],
    "schema_changes": [
     {
@@ -312,9 +373,12 @@
      "rows_in": 1,
      "rows_out": 1,
      "time_ms": 0,
-     "time_us": 0,
-     "time_ns": 833,
-     "state_bytes": 0
+     "time_us": 1,
+     "time_ns": 1000,
+     "state_bytes": 0,
+     "state_rows": 0,
+     "state_rows_updated": 0,
+     "state_rows_removed": 0
     },
     {
      "id": 2,
@@ -330,9 +394,12 @@
      "rows_in": 3,
      "rows_out": 1,
      "time_ms": 0,
-     "time_us": 3,
-     "time_ns": 3416,
-     "state_bytes": 468
+     "time_us": 6,
+     "time_ns": 6900,
+     "state_bytes": 468,
+     "state_rows": 1,
+     "state_rows_updated": 1,
+     "state_rows_removed": 0
     },
     {
      "id": 3,
@@ -345,9 +412,12 @@
      "rows_in": 4,
      "rows_out": 3,
      "time_ms": 0,
-     "time_us": 27,
-     "time_ns": 27709,
-     "state_bytes": 0
+     "time_us": 2,
+     "time_ns": 2100,
+     "state_bytes": 0,
+     "state_rows": 0,
+     "state_rows_updated": 0,
+     "state_rows_removed": 0
     }
    ],
    "plan": "table  [materialized_view views_per_day]\n└─ aggregate  [day, count(*) AS views GROUP BY day]\n   └─ scan  [table page_views]",
@@ -365,49 +435,54 @@
     "kind": "new",
     "reason": "first run"
    },
-   "start_ms": 1,
-   "duration_ms": 166,
+   "start_ms": 7,
+   "duration_ms": 46,
    "progress": 1,
    "stages": [
     {
      "name": "plan",
-     "start_ms": 1,
-     "duration_ms": 14,
-     "duration_us": 14082
+     "start_ms": 7,
+     "duration_ms": 4,
+     "duration_us": 4141
     },
     {
      "name": "read",
-     "start_ms": 15,
+     "start_ms": 11,
      "duration_ms": 0,
-     "duration_us": 67
+     "duration_us": 56
     },
     {
      "name": "compute",
-     "start_ms": 15,
+     "start_ms": 11,
      "duration_ms": 0,
-     "duration_us": 115
+     "duration_us": 116
     },
     {
      "name": "write",
-     "start_ms": 15,
-     "duration_ms": 96,
-     "duration_us": 96000
+     "start_ms": 11,
+     "duration_ms": 18,
+     "duration_us": 18000
     },
     {
      "name": "checkpoint",
-     "start_ms": 123,
-     "duration_ms": 56,
-     "duration_us": 56367
+     "start_ms": 37,
+     "duration_ms": 24,
+     "duration_us": 24000
     }
    ],
    "rows": 3,
    "rows_added": 3,
    "rows_removed": 0,
    "rows_read": 3,
-   "bytes": 643,
+   "bytes": 644,
    "versions": [
     1
    ],
+   "bytes_data": 85,
+   "bytes_log": 559,
+   "files_added": 1,
+   "files_removed": 0,
+   "rows_total": 3,
    "expectations": [],
    "schema_changes": [
     {
@@ -430,9 +505,12 @@
      "rows_in": 3,
      "rows_out": 3,
      "time_ms": 0,
-     "time_us": 7,
-     "time_ns": 7708,
-     "state_bytes": 192
+     "time_us": 35,
+     "time_ns": 35900,
+     "state_bytes": 109,
+     "state_rows": 3,
+     "state_rows_updated": 3,
+     "state_rows_removed": 0
     },
     {
      "id": 2,
@@ -447,9 +525,12 @@
      "rows_in": 3,
      "rows_out": 3,
      "time_ms": 0,
-     "time_us": 48,
-     "time_ns": 48750,
-     "state_bytes": 0
+     "time_us": 3,
+     "time_ns": 3000,
+     "state_bytes": 0,
+     "state_rows": 0,
+     "state_rows_updated": 0,
+     "state_rows_removed": 0
     },
     {
      "id": 3,
@@ -462,9 +543,12 @@
      "rows_in": 3,
      "rows_out": 3,
      "time_ms": 0,
-     "time_us": 8,
-     "time_ns": 8584,
-     "state_bytes": 0
+     "time_us": 1,
+     "time_ns": 1700,
+     "state_bytes": 0,
+     "state_rows": 0,
+     "state_rows_updated": 0,
+     "state_rows_removed": 0
     }
    ],
    "plan": "table  [auto_cdc users KEYS (id) SEQUENCE BY seq APPLY AS DELETE WHEN (op = 'delete') COLUMNS * EXCEPT (op, seq)]\n└─ filter  [(seq IS NOT NULL)]\n   └─ scan  [source users_cdc_files]",
@@ -482,49 +566,54 @@
     "kind": "new",
     "reason": "first run"
    },
-   "start_ms": 1,
-   "duration_ms": 165,
+   "start_ms": 7,
+   "duration_ms": 38,
    "progress": 1,
    "stages": [
     {
      "name": "plan",
-     "start_ms": 1,
-     "duration_ms": 14,
-     "duration_us": 14082
+     "start_ms": 7,
+     "duration_ms": 4,
+     "duration_us": 4141
     },
     {
      "name": "read",
-     "start_ms": 15,
+     "start_ms": 11,
      "duration_ms": 0,
-     "duration_us": 67
+     "duration_us": 56
     },
     {
      "name": "compute",
-     "start_ms": 15,
+     "start_ms": 11,
      "duration_ms": 0,
-     "duration_us": 115
+     "duration_us": 116
     },
     {
      "name": "write",
-     "start_ms": 15,
-     "duration_ms": 95,
-     "duration_us": 95000
+     "start_ms": 11,
+     "duration_ms": 10,
+     "duration_us": 10000
     },
     {
      "name": "checkpoint",
-     "start_ms": 123,
-     "duration_ms": 56,
-     "duration_us": 56367
+     "start_ms": 37,
+     "duration_ms": 24,
+     "duration_us": 24000
     }
    ],
    "rows": 3,
    "rows_added": 3,
    "rows_removed": 0,
    "rows_read": 6,
-   "bytes": 581,
+   "bytes": 582,
    "versions": [
     1
    ],
+   "bytes_data": 63,
+   "bytes_log": 519,
+   "files_added": 1,
+   "files_removed": 0,
+   "rows_total": 3,
    "expectations": [],
    "schema_changes": [
     {
@@ -547,9 +636,12 @@
      "rows_in": 3,
      "rows_out": 3,
      "time_ms": 0,
-     "time_us": 1,
-     "time_ns": 1125,
-     "state_bytes": 0
+     "time_us": 0,
+     "time_ns": 700,
+     "state_bytes": 0,
+     "state_rows": 0,
+     "state_rows_updated": 0,
+     "state_rows_removed": 0
     },
     {
      "id": 2,
@@ -565,9 +657,12 @@
      "rows_in": 3,
      "rows_out": 3,
      "time_ms": 0,
-     "time_us": 2,
-     "time_ns": 2667,
-     "state_bytes": 514
+     "time_us": 3,
+     "time_ns": 3000,
+     "state_bytes": 514,
+     "state_rows": 3,
+     "state_rows_updated": 3,
+     "state_rows_removed": 0
     },
     {
      "id": 3,
@@ -584,9 +679,12 @@
      "rows_in": 6,
      "rows_out": 3,
      "time_ms": 0,
-     "time_us": 12,
-     "time_ns": 12000,
-     "state_bytes": 106
+     "time_us": 11,
+     "time_ns": 11200,
+     "state_bytes": 106,
+     "state_rows": 6,
+     "state_rows_updated": 6,
+     "state_rows_removed": 0
     },
     {
      "id": 4,
@@ -602,8 +700,11 @@
      "rows_out": 3,
      "time_ms": 0,
      "time_us": 2,
-     "time_ns": 2084,
-     "state_bytes": 0
+     "time_ns": 2200,
+     "state_bytes": 0,
+     "state_rows": 0,
+     "state_rows_updated": 0,
+     "state_rows_removed": 0
     },
     {
      "id": 5,
@@ -616,9 +717,12 @@
      "rows_in": 4,
      "rows_out": 3,
      "time_ms": 0,
-     "time_us": 27,
-     "time_ns": 27709,
-     "state_bytes": 0
+     "time_us": 2,
+     "time_ns": 2100,
+     "state_bytes": 0,
+     "state_rows": 0,
+     "state_rows_updated": 0,
+     "state_rows_removed": 0
     },
     {
      "id": 6,
@@ -633,9 +737,12 @@
      "rows_in": 3,
      "rows_out": 3,
      "time_ms": 0,
-     "time_us": 2,
-     "time_ns": 2125,
-     "state_bytes": 0
+     "time_us": 1,
+     "time_ns": 1000,
+     "state_bytes": 0,
+     "state_rows": 0,
+     "state_rows_updated": 0,
+     "state_rows_removed": 0
     },
     {
      "id": 7,
@@ -648,9 +755,12 @@
      "rows_in": 3,
      "rows_out": 3,
      "time_ms": 0,
-     "time_us": 7,
-     "time_ns": 7708,
-     "state_bytes": 192
+     "time_us": 35,
+     "time_ns": 35900,
+     "state_bytes": 109,
+     "state_rows": 3,
+     "state_rows_updated": 3,
+     "state_rows_removed": 0
     }
    ],
    "plan": "table  [materialized_view views_per_country]\n└─ aggregate  [country, count(*) AS views GROUP BY country]\n   └─ join  [INNER JOIN ON (user_id = id)]\n      ├─ narrow  [keep user_id]\n      │  └─ scan  [table page_views]\n      └─ narrow  [keep id, country]\n         └─ scan  [table users]",
@@ -669,56 +779,62 @@
     "kind": "new",
     "reason": "first run"
    },
-   "start_ms": 1,
-   "duration_ms": 177,
+   "start_ms": 7,
+   "duration_ms": 45,
    "progress": 1,
    "stages": [
     {
      "name": "plan",
-     "start_ms": 1,
-     "duration_ms": 14,
-     "duration_us": 14082
+     "start_ms": 7,
+     "duration_ms": 4,
+     "duration_us": 4141
     },
     {
      "name": "read",
-     "start_ms": 15,
+     "start_ms": 11,
      "duration_ms": 0,
-     "duration_us": 67
+     "duration_us": 56
     },
     {
      "name": "compute",
-     "start_ms": 15,
+     "start_ms": 11,
      "duration_ms": 0,
-     "duration_us": 115
+     "duration_us": 116
     },
     {
      "name": "write",
-     "start_ms": 15,
-     "duration_ms": 107,
-     "duration_us": 107000
+     "start_ms": 11,
+     "duration_ms": 17,
+     "duration_us": 17000
     },
     {
      "name": "checkpoint",
-     "start_ms": 123,
-     "duration_ms": 56,
-     "duration_us": 56367
+     "start_ms": 37,
+     "duration_ms": 24,
+     "duration_us": 24000
     }
    ],
    "rows": 3,
    "rows_added": 3,
    "rows_removed": 0,
    "rows_read": 4,
-   "bytes": 683,
+   "bytes": 684,
    "versions": [
     1
    ],
+   "bytes_data": 113,
+   "bytes_log": 571,
+   "files_added": 1,
+   "files_removed": 0,
+   "rows_total": 3,
    "expectations": [
     {
      "name": "has_user",
      "policy": "drop",
      "rule": "user_id IS NOT NULL",
      "passed": 3,
-     "failed": 1
+     "failed": 1,
+     "dropped": 1
     }
    ],
    "schema_changes": [
@@ -743,8 +859,11 @@
      "rows_out": 3,
      "time_ms": 0,
      "time_us": 1,
-     "time_ns": 1959,
-     "state_bytes": 0
+     "time_ns": 1700,
+     "state_bytes": 0,
+     "state_rows": 0,
+     "state_rows_updated": 0,
+     "state_rows_removed": 0
     },
     {
      "id": 2,
@@ -759,9 +878,12 @@
      "rows_in": 4,
      "rows_out": 4,
      "time_ms": 0,
-     "time_us": 19,
-     "time_ns": 19166,
-     "state_bytes": 0
+     "time_us": 5,
+     "time_ns": 5100,
+     "state_bytes": 0,
+     "state_rows": 0,
+     "state_rows_updated": 0,
+     "state_rows_removed": 0
     },
     {
      "id": 3,
@@ -774,9 +896,12 @@
      "rows_in": 4,
      "rows_out": 4,
      "time_ms": 0,
-     "time_us": 12,
-     "time_ns": 12750,
-     "state_bytes": 0
+     "time_us": 3,
+     "time_ns": 3000,
+     "state_bytes": 0,
+     "state_rows": 0,
+     "state_rows_updated": 0,
+     "state_rows_removed": 0
     }
    ],
    "plan": "table  [streaming_table page_views_slim EXPECT has_user: (user_id IS NOT NULL) ON VIOLATION drop]\n└─ project  [user_id, page, day]\n   └─ scan  [table page_views_raw]",
@@ -793,7 +918,7 @@
    "kind": "update",
    "name": "update 2",
    "start_ms": 0,
-   "duration_ms": 195,
+   "duration_ms": 66,
    "state": "completed"
   },
   {
@@ -803,7 +928,7 @@
    "name": "epoch 1",
    "epoch": 1,
    "start_ms": 0,
-   "duration_ms": 179,
+   "duration_ms": 61,
    "state": "completed"
   },
   {
@@ -812,9 +937,9 @@
    "kind": "stage",
    "name": "plan",
    "epoch": 1,
-   "start_ms": 1,
-   "duration_ms": 14,
-   "duration_us": 14082
+   "start_ms": 7,
+   "duration_ms": 4,
+   "duration_us": 4141
   },
   {
    "id": 3,
@@ -822,9 +947,9 @@
    "kind": "stage",
    "name": "read",
    "epoch": 1,
-   "start_ms": 15,
+   "start_ms": 11,
    "duration_ms": 0,
-   "duration_us": 67
+   "duration_us": 56
   },
   {
    "id": 4,
@@ -832,9 +957,9 @@
    "kind": "stage",
    "name": "compute",
    "epoch": 1,
-   "start_ms": 15,
+   "start_ms": 11,
    "duration_ms": 0,
-   "duration_us": 115
+   "duration_us": 116
   },
   {
    "id": 5,
@@ -842,9 +967,9 @@
    "kind": "stage",
    "name": "write",
    "epoch": 1,
-   "start_ms": 15,
-   "duration_ms": 107,
-   "duration_us": 107321
+   "start_ms": 11,
+   "duration_ms": 25,
+   "duration_us": 25772
   },
   {
    "id": 6,
@@ -852,9 +977,9 @@
    "kind": "stage",
    "name": "checkpoint",
    "epoch": 1,
-   "start_ms": 123,
-   "duration_ms": 56,
-   "duration_us": 56367
+   "start_ms": 37,
+   "duration_ms": 24,
+   "duration_us": 24000
   },
   {
    "id": 7,
@@ -863,9 +988,9 @@
    "name": "page_views_raw",
    "table": "page_views_raw",
    "epoch": 1,
-   "start_ms": 15,
-   "duration_ms": 80,
-   "duration_us": 80182,
+   "start_ms": 11,
+   "duration_ms": 15,
+   "duration_us": 15172,
    "state": "completed",
    "attrs": {
     "wrote": "true"
@@ -879,10 +1004,10 @@
    "table": "page_views_raw",
    "node": 1,
    "epoch": 1,
-   "start_ms": 15,
+   "start_ms": 11,
    "duration_ms": 0,
-   "duration_us": 12,
-   "duration_ns": 12750,
+   "duration_us": 3,
+   "duration_ns": 3000,
    "attrs": {
     "rows_in": "4",
     "rows_out": "4"
@@ -896,10 +1021,10 @@
    "table": "page_views_raw",
    "node": 0,
    "epoch": 1,
-   "start_ms": 15,
+   "start_ms": 11,
    "duration_ms": 0,
-   "duration_us": 4,
-   "duration_ns": 4500,
+   "duration_us": 1,
+   "duration_ns": 1800,
    "attrs": {
     "rows_in": "4",
     "rows_out": "4"
@@ -912,9 +1037,9 @@
    "name": "page_views",
    "table": "page_views",
    "epoch": 1,
-   "start_ms": 15,
-   "duration_ms": 96,
-   "duration_us": 96182,
+   "start_ms": 11,
+   "duration_ms": 9,
+   "duration_us": 9172,
    "state": "completed",
    "attrs": {
     "wrote": "true"
@@ -928,10 +1053,10 @@
    "table": "page_views",
    "node": 2,
    "epoch": 1,
-   "start_ms": 15,
+   "start_ms": 11,
    "duration_ms": 0,
-   "duration_us": 27,
-   "duration_ns": 27709,
+   "duration_us": 2,
+   "duration_ns": 2100,
    "attrs": {
     "rows_in": "4",
     "rows_out": "3"
@@ -945,10 +1070,10 @@
    "table": "page_views",
    "node": 1,
    "epoch": 1,
-   "start_ms": 15,
+   "start_ms": 11,
    "duration_ms": 0,
-   "duration_us": 12,
-   "duration_ns": 12750,
+   "duration_us": 3,
+   "duration_ns": 3000,
    "attrs": {
     "rows_in": "4",
     "rows_out": "4"
@@ -961,9 +1086,9 @@
    "name": "views_per_day",
    "table": "views_per_day",
    "epoch": 1,
-   "start_ms": 15,
-   "duration_ms": 100,
-   "duration_us": 100182,
+   "start_ms": 11,
+   "duration_ms": 15,
+   "duration_us": 15172,
    "state": "completed",
    "attrs": {
     "wrote": "true"
@@ -977,9 +1102,10 @@
    "table": "views_per_day",
    "node": 4,
    "epoch": 1,
-   "start_ms": 15,
+   "start_ms": 11,
    "duration_ms": 0,
-   "duration_ns": 833,
+   "duration_us": 1,
+   "duration_ns": 1000,
    "attrs": {
     "rows_in": "1",
     "rows_out": "1"
@@ -993,14 +1119,17 @@
    "table": "views_per_day",
    "node": 3,
    "epoch": 1,
-   "start_ms": 15,
+   "start_ms": 11,
    "duration_ms": 0,
-   "duration_us": 3,
-   "duration_ns": 3416,
+   "duration_us": 6,
+   "duration_ns": 6900,
    "attrs": {
     "rows_in": "3",
     "rows_out": "1",
-    "state_bytes": "468"
+    "state_bytes": "468",
+    "state_rows": "1",
+    "state_rows_removed": "0",
+    "state_rows_updated": "1"
    }
   },
   {
@@ -1011,10 +1140,10 @@
    "table": "views_per_day",
    "node": 2,
    "epoch": 1,
-   "start_ms": 15,
+   "start_ms": 11,
    "duration_ms": 0,
-   "duration_us": 27,
-   "duration_ns": 27709,
+   "duration_us": 2,
+   "duration_ns": 2100,
    "attrs": {
     "rows_in": "4",
     "rows_out": "3"
@@ -1027,9 +1156,9 @@
    "name": "users",
    "table": "users",
    "epoch": 1,
-   "start_ms": 15,
-   "duration_ms": 96,
-   "duration_us": 96182,
+   "start_ms": 11,
+   "duration_ms": 18,
+   "duration_us": 18172,
    "state": "completed",
    "attrs": {
     "wrote": "true"
@@ -1043,14 +1172,17 @@
    "table": "users",
    "node": 7,
    "epoch": 1,
-   "start_ms": 15,
+   "start_ms": 11,
    "duration_ms": 0,
-   "duration_us": 7,
-   "duration_ns": 7708,
+   "duration_us": 35,
+   "duration_ns": 35900,
    "attrs": {
     "rows_in": "3",
     "rows_out": "3",
-    "state_bytes": "192"
+    "state_bytes": "109",
+    "state_rows": "3",
+    "state_rows_removed": "0",
+    "state_rows_updated": "3"
    }
   },
   {
@@ -1061,10 +1193,10 @@
    "table": "users",
    "node": 6,
    "epoch": 1,
-   "start_ms": 15,
+   "start_ms": 11,
    "duration_ms": 0,
-   "duration_us": 48,
-   "duration_ns": 48750,
+   "duration_us": 3,
+   "duration_ns": 3000,
    "attrs": {
     "rows_in": "3",
     "rows_out": "3"
@@ -1078,10 +1210,10 @@
    "table": "users",
    "node": 5,
    "epoch": 1,
-   "start_ms": 15,
+   "start_ms": 11,
    "duration_ms": 0,
-   "duration_us": 8,
-   "duration_ns": 8584,
+   "duration_us": 1,
+   "duration_ns": 1700,
    "attrs": {
     "rows_in": "3",
     "rows_out": "3"
@@ -1094,9 +1226,9 @@
    "name": "views_per_country",
    "table": "views_per_country",
    "epoch": 1,
-   "start_ms": 15,
-   "duration_ms": 95,
-   "duration_us": 95182,
+   "start_ms": 11,
+   "duration_ms": 10,
+   "duration_us": 10172,
    "state": "completed",
    "attrs": {
     "wrote": "true"
@@ -1110,10 +1242,9 @@
    "table": "views_per_country",
    "node": 12,
    "epoch": 1,
-   "start_ms": 15,
+   "start_ms": 11,
    "duration_ms": 0,
-   "duration_us": 1,
-   "duration_ns": 1125,
+   "duration_ns": 700,
    "attrs": {
     "rows_in": "3",
     "rows_out": "3"
@@ -1127,14 +1258,17 @@
    "table": "views_per_country",
    "node": 11,
    "epoch": 1,
-   "start_ms": 15,
+   "start_ms": 11,
    "duration_ms": 0,
-   "duration_us": 2,
-   "duration_ns": 2667,
+   "duration_us": 3,
+   "duration_ns": 3000,
    "attrs": {
     "rows_in": "3",
     "rows_out": "3",
-    "state_bytes": "514"
+    "state_bytes": "514",
+    "state_rows": "3",
+    "state_rows_removed": "0",
+    "state_rows_updated": "3"
    }
   },
   {
@@ -1145,14 +1279,17 @@
    "table": "views_per_country",
    "node": 10,
    "epoch": 1,
-   "start_ms": 15,
+   "start_ms": 11,
    "duration_ms": 0,
-   "duration_us": 12,
-   "duration_ns": 12000,
+   "duration_us": 11,
+   "duration_ns": 11200,
    "attrs": {
     "rows_in": "6",
     "rows_out": "3",
-    "state_bytes": "106"
+    "state_bytes": "106",
+    "state_rows": "6",
+    "state_rows_removed": "0",
+    "state_rows_updated": "6"
    }
   },
   {
@@ -1163,10 +1300,10 @@
    "table": "views_per_country",
    "node": 8,
    "epoch": 1,
-   "start_ms": 15,
+   "start_ms": 11,
    "duration_ms": 0,
    "duration_us": 2,
-   "duration_ns": 2084,
+   "duration_ns": 2200,
    "attrs": {
     "rows_in": "3",
     "rows_out": "3"
@@ -1180,10 +1317,10 @@
    "table": "views_per_country",
    "node": 2,
    "epoch": 1,
-   "start_ms": 15,
+   "start_ms": 11,
    "duration_ms": 0,
-   "duration_us": 27,
-   "duration_ns": 27709,
+   "duration_us": 2,
+   "duration_ns": 2100,
    "attrs": {
     "rows_in": "4",
     "rows_out": "3"
@@ -1197,10 +1334,10 @@
    "table": "views_per_country",
    "node": 9,
    "epoch": 1,
-   "start_ms": 15,
+   "start_ms": 11,
    "duration_ms": 0,
-   "duration_us": 2,
-   "duration_ns": 2125,
+   "duration_us": 1,
+   "duration_ns": 1000,
    "attrs": {
     "rows_in": "3",
     "rows_out": "3"
@@ -1214,14 +1351,17 @@
    "table": "views_per_country",
    "node": 7,
    "epoch": 1,
-   "start_ms": 15,
+   "start_ms": 11,
    "duration_ms": 0,
-   "duration_us": 7,
-   "duration_ns": 7708,
+   "duration_us": 35,
+   "duration_ns": 35900,
    "attrs": {
     "rows_in": "3",
     "rows_out": "3",
-    "state_bytes": "192"
+    "state_bytes": "109",
+    "state_rows": "3",
+    "state_rows_removed": "0",
+    "state_rows_updated": "3"
    }
   },
   {
@@ -1231,9 +1371,9 @@
    "name": "page_views_slim",
    "table": "page_views_slim",
    "epoch": 1,
-   "start_ms": 15,
-   "duration_ms": 107,
-   "duration_us": 107182,
+   "start_ms": 11,
+   "duration_ms": 17,
+   "duration_us": 17172,
    "state": "completed",
    "attrs": {
     "wrote": "true"
@@ -1247,10 +1387,10 @@
    "table": "page_views_slim",
    "node": 14,
    "epoch": 1,
-   "start_ms": 15,
+   "start_ms": 11,
    "duration_ms": 0,
    "duration_us": 1,
-   "duration_ns": 1959,
+   "duration_ns": 1700,
    "attrs": {
     "rows_in": "4",
     "rows_out": "3"
@@ -1264,10 +1404,10 @@
    "table": "page_views_slim",
    "node": 13,
    "epoch": 1,
-   "start_ms": 15,
+   "start_ms": 11,
    "duration_ms": 0,
-   "duration_us": 19,
-   "duration_ns": 19166,
+   "duration_us": 5,
+   "duration_ns": 5100,
    "attrs": {
     "rows_in": "4",
     "rows_out": "4"
@@ -1281,10 +1421,10 @@
    "table": "page_views_slim",
    "node": 1,
    "epoch": 1,
-   "start_ms": 15,
+   "start_ms": 11,
    "duration_ms": 0,
-   "duration_us": 12,
-   "duration_ns": 12750,
+   "duration_us": 3,
+   "duration_ns": 3000,
    "attrs": {
     "rows_in": "4",
     "rows_out": "4"
@@ -1294,7 +1434,7 @@
  "events": [
   {
    "seq": 28,
-   "time": "2026-12-08T02:47:16.371507Z",
+   "time": "2026-12-10T06:16:07.6772172Z",
    "pipeline": "medallion",
    "update_id": "2",
    "type": "run_started",
@@ -1304,7 +1444,7 @@
   },
   {
    "seq": 30,
-   "time": "2026-12-08T02:47:16.371911Z",
+   "time": "2026-12-10T06:16:07.6787645Z",
    "pipeline": "medallion",
    "update_id": "2",
    "type": "table_decision",
@@ -1315,7 +1455,7 @@
   },
   {
    "seq": 32,
-   "time": "2026-12-08T02:47:16.372096Z",
+   "time": "2026-12-10T06:16:07.6787645Z",
    "pipeline": "medallion",
    "update_id": "2",
    "type": "table_decision",
@@ -1326,7 +1466,7 @@
   },
   {
    "seq": 34,
-   "time": "2026-12-08T02:47:16.372138Z",
+   "time": "2026-12-10T06:16:07.6787645Z",
    "pipeline": "medallion",
    "update_id": "2",
    "type": "table_decision",
@@ -1337,7 +1477,7 @@
   },
   {
    "seq": 36,
-   "time": "2026-12-08T02:47:16.372161Z",
+   "time": "2026-12-10T06:16:07.6787645Z",
    "pipeline": "medallion",
    "update_id": "2",
    "type": "table_decision",
@@ -1348,7 +1488,7 @@
   },
   {
    "seq": 38,
-   "time": "2026-12-08T02:47:16.372289Z",
+   "time": "2026-12-10T06:16:07.6787645Z",
    "pipeline": "medallion",
    "update_id": "2",
    "type": "table_decision",
@@ -1359,7 +1499,7 @@
   },
   {
    "seq": 40,
-   "time": "2026-12-08T02:47:16.372298Z",
+   "time": "2026-12-10T06:16:07.6787645Z",
    "pipeline": "medallion",
    "update_id": "2",
    "type": "table_decision",
@@ -1370,7 +1510,7 @@
   },
   {
    "seq": 42,
-   "time": "2026-12-08T02:47:16.372956Z",
+   "time": "2026-12-10T06:16:07.6841152Z",
    "pipeline": "medallion",
    "update_id": "2",
    "type": "waiting",
@@ -1379,7 +1519,7 @@
   },
   {
    "seq": 44,
-   "time": "2026-12-08T02:47:16.373076Z",
+   "time": "2026-12-10T06:16:07.6841152Z",
    "pipeline": "medallion",
    "update_id": "2",
    "type": "schema_changed",
@@ -1390,7 +1530,7 @@
   },
   {
    "seq": 46,
-   "time": "2026-12-08T02:47:16.373093Z",
+   "time": "2026-12-10T06:16:07.6841152Z",
    "pipeline": "medallion",
    "update_id": "2",
    "type": "schema_changed",
@@ -1401,7 +1541,7 @@
   },
   {
    "seq": 48,
-   "time": "2026-12-08T02:47:16.387033Z",
+   "time": "2026-12-10T06:16:07.6882418Z",
    "pipeline": "medallion",
    "update_id": "2",
    "type": "epoch_planned",
@@ -1410,7 +1550,7 @@
   },
   {
    "seq": 50,
-   "time": "2026-12-08T02:47:16.387044Z",
+   "time": "2026-12-10T06:16:07.6882418Z",
    "pipeline": "medallion",
    "update_id": "2",
    "type": "epoch_started",
@@ -1420,7 +1560,7 @@
   },
   {
    "seq": 52,
-   "time": "2026-12-08T02:47:16.55092Z",
+   "time": "2026-12-10T06:16:07.7378324Z",
    "pipeline": "medallion",
    "update_id": "2",
    "type": "schema_changed",
@@ -1431,7 +1571,7 @@
   },
   {
    "seq": 54,
-   "time": "2026-12-08T02:47:16.550936Z",
+   "time": "2026-12-10T06:16:07.7378324Z",
    "pipeline": "medallion",
    "update_id": "2",
    "type": "schema_changed",
@@ -1442,7 +1582,7 @@
   },
   {
    "seq": 56,
-   "time": "2026-12-08T02:47:16.55094Z",
+   "time": "2026-12-10T06:16:07.7378324Z",
    "pipeline": "medallion",
    "update_id": "2",
    "type": "schema_changed",
@@ -1453,7 +1593,7 @@
   },
   {
    "seq": 58,
-   "time": "2026-12-08T02:47:16.550943Z",
+   "time": "2026-12-10T06:16:07.7378324Z",
    "pipeline": "medallion",
    "update_id": "2",
    "type": "schema_changed",
@@ -1464,7 +1604,7 @@
   },
   {
    "seq": 60,
-   "time": "2026-12-08T02:47:16.550945Z",
+   "time": "2026-12-10T06:16:07.7378324Z",
    "pipeline": "medallion",
    "update_id": "2",
    "type": "schema_changed",
@@ -1475,7 +1615,7 @@
   },
   {
    "seq": 62,
-   "time": "2026-12-08T02:47:16.550947Z",
+   "time": "2026-12-10T06:16:07.7378324Z",
    "pipeline": "medallion",
    "update_id": "2",
    "type": "schema_changed",
@@ -1486,19 +1626,19 @@
   },
   {
    "seq": 64,
-   "time": "2026-12-08T02:47:16.550957Z",
+   "time": "2026-12-10T06:16:07.7383524Z",
    "pipeline": "medallion",
    "update_id": "2",
    "type": "epoch_committed",
    "level": "info",
    "epoch": 1,
    "attempt": 1,
-   "duration_ms": 163,
+   "duration_ms": 54,
    "rows": 17
   },
   {
    "seq": 69,
-   "time": "2026-12-08T02:47:16.558977Z",
+   "time": "2026-12-10T06:16:07.7415897Z",
    "pipeline": "medallion",
    "update_id": "2",
    "type": "epoch_skipped",
@@ -1508,12 +1648,12 @@
   },
   {
    "seq": 71,
-   "time": "2026-12-08T02:47:16.566931Z",
+   "time": "2026-12-10T06:16:07.7437509Z",
    "pipeline": "medallion",
    "update_id": "2",
    "type": "run_completed",
    "level": "info",
-   "duration_ms": 195
+   "duration_ms": 66
   }
  ]
 }

@@ -8,10 +8,10 @@
    "trigger": "every 1h0m0s",
    "state": "completed",
    "full_refresh": true,
-   "queued": "2026-12-08T02:47:20.878552Z",
-   "started": "2026-12-08T02:47:20.878831Z",
-   "ended": "2026-12-08T02:47:20.989252Z",
-   "duration_ms": 110,
+   "queued": "2026-12-10T06:16:11.3330534Z",
+   "started": "2026-12-10T06:16:11.3425257Z",
+   "ended": "2026-12-10T06:16:11.3991788Z",
+   "duration_ms": 56,
    "epochs": [
     4
    ],
@@ -21,11 +21,36 @@
    "rows_added": 4,
    "rows_removed": 0,
    "rows_read": 8,
-   "bytes_written": 607,
+   "bytes_read": 301,
+   "bytes_written": 608,
    "retries": 0,
+   "failures": 0,
    "expectations": {
     "passed": 0,
-    "failed": 0
+    "failed": 0,
+    "dropped": 0
+   },
+   "sources": [
+    {
+     "name": "page_views_slim_feed",
+     "rows": 8,
+     "bytes": 301,
+     "read_ns": 6273500,
+     "rows_per_sec": 1275.2052283414362,
+     "offset": "version 1"
+    }
+   ],
+   "process": {
+    "heap_bytes": 1621032,
+    "peak_heap_bytes": 1621032,
+    "mapped_bytes": 18663672,
+    "alloc_bytes": 590464,
+    "alloc_objects": 3343,
+    "gc_cycles": 1,
+    "gc_pause_ns": 589856,
+    "cpu_seconds": 0.07776480000000241,
+    "goroutines": 21,
+    "rows_per_sec": 71.42857142857143
    },
    "recomputed": [
     "views_per_page"
@@ -42,20 +67,24 @@
    "reason": "run now",
    "trigger": "every 1h0m0s",
    "state": "completed",
-   "queued": "2026-12-08T02:47:19.970006Z",
-   "started": "2026-12-08T02:47:19.970383Z",
-   "ended": "2026-12-08T02:47:19.970512Z",
+   "queued": "2026-12-10T06:16:10.563914Z",
+   "started": "2026-12-10T06:16:10.5644348Z",
+   "ended": "2026-12-10T06:16:10.5644348Z",
    "duration_ms": 0,
    "rows": 0,
    "rows_added": 0,
    "rows_removed": 0,
    "rows_read": 0,
+   "bytes_read": 0,
    "bytes_written": 0,
    "retries": 0,
+   "failures": 0,
    "expectations": {
     "passed": 0,
-    "failed": 0
+    "failed": 0,
+    "dropped": 0
    },
+   "sources": [],
    "recomputed": [],
    "schema_changes": [],
    "flows_done": 0,
@@ -69,10 +98,10 @@
    "reason": "woken by medallion (page_views_slim)",
    "trigger": "every 1h0m0s",
    "state": "completed",
-   "queued": "2026-12-08T02:47:19.222579Z",
-   "started": "2026-12-08T02:47:19.257136Z",
-   "ended": "2026-12-08T02:47:19.347139Z",
-   "duration_ms": 90,
+   "queued": "2026-12-10T06:16:09.9494449Z",
+   "started": "2026-12-10T06:16:09.9655731Z",
+   "ended": "2026-12-10T06:16:10.0030417Z",
+   "duration_ms": 37,
    "epochs": [
     3
    ],
@@ -82,11 +111,36 @@
    "rows_added": 2,
    "rows_removed": 2,
    "rows_read": 2,
-   "bytes_written": 486,
+   "bytes_read": 76,
+   "bytes_written": 487,
    "retries": 0,
+   "failures": 0,
    "expectations": {
     "passed": 0,
-    "failed": 0
+    "failed": 0,
+    "dropped": 0
+   },
+   "sources": [
+    {
+     "name": "page_views_slim_feed",
+     "rows": 2,
+     "bytes": 76,
+     "read_ns": 1082000,
+     "rows_per_sec": 1848.4288354898335,
+     "offset": "version 3"
+    }
+   ],
+   "process": {
+    "heap_bytes": 1526568,
+    "peak_heap_bytes": 1526568,
+    "mapped_bytes": 18401528,
+    "alloc_bytes": 67776,
+    "alloc_objects": 8,
+    "gc_cycles": 0,
+    "gc_pause_ns": 0,
+    "cpu_seconds": 0,
+    "goroutines": 21,
+    "rows_per_sec": 108.10810810810811
    },
    "recomputed": [],
    "schema_changes": [],
@@ -101,20 +155,24 @@
    "reason": "the service started",
    "trigger": "every 1h0m0s",
    "state": "completed",
-   "queued": "2026-12-08T02:47:18.377182Z",
-   "started": "2026-12-08T02:47:18.377481Z",
-   "ended": "2026-12-08T02:47:18.387468Z",
-   "duration_ms": 9,
+   "queued": "2026-12-10T06:16:09.2516341Z",
+   "started": "2026-12-10T06:16:09.2521579Z",
+   "ended": "2026-12-10T06:16:09.2660618Z",
+   "duration_ms": 13,
    "rows": 0,
    "rows_added": 0,
    "rows_removed": 0,
    "rows_read": 0,
+   "bytes_read": 0,
    "bytes_written": 0,
    "retries": 0,
+   "failures": 0,
    "expectations": {
     "passed": 0,
-    "failed": 0
+    "failed": 0,
+    "dropped": 0
    },
+   "sources": [],
    "recomputed": [],
    "schema_changes": [],
    "flows_done": 0,
@@ -128,10 +186,10 @@
    "reason": "woken by medallion (page_views_slim)",
    "trigger": "every 1h0m0s",
    "state": "completed",
-   "queued": "2026-12-08T02:47:17.455231Z",
-   "started": "2026-12-08T02:47:17.502276Z",
-   "ended": "2026-12-08T02:47:17.57802Z",
-   "duration_ms": 75,
+   "queued": "2026-12-10T06:16:08.4583233Z",
+   "started": "2026-12-10T06:16:08.4731812Z",
+   "ended": "2026-12-10T06:16:08.4955915Z",
+   "duration_ms": 22,
    "epochs": [
     2
    ],
@@ -141,11 +199,36 @@
    "rows_added": 3,
    "rows_removed": 2,
    "rows_read": 3,
-   "bytes_written": 508,
+   "bytes_read": 112,
+   "bytes_written": 510,
    "retries": 0,
+   "failures": 0,
    "expectations": {
     "passed": 0,
-    "failed": 0
+    "failed": 0,
+    "dropped": 0
+   },
+   "sources": [
+    {
+     "name": "page_views_slim_feed",
+     "rows": 3,
+     "bytes": 112,
+     "read_ns": 791700,
+     "rows_per_sec": 3789.3141341417204,
+     "offset": "version 2"
+    }
+   ],
+   "process": {
+    "heap_bytes": 1352584,
+    "peak_heap_bytes": 1352584,
+    "mapped_bytes": 14207224,
+    "alloc_bytes": 1164952,
+    "alloc_objects": 3270,
+    "gc_cycles": 1,
+    "gc_pause_ns": 63,
+    "cpu_seconds": 0.051858500000000696,
+    "goroutines": 21,
+    "rows_per_sec": 227.27272727272728
    },
    "recomputed": [],
    "schema_changes": [],
@@ -160,10 +243,10 @@
    "reason": "woken by medallion (page_views_slim)",
    "trigger": "every 1h0m0s",
    "state": "completed",
-   "queued": "2026-12-08T02:47:16.551113Z",
-   "started": "2026-12-08T02:47:16.582997Z",
-   "ended": "2026-12-08T02:47:16.676971Z",
-   "duration_ms": 93,
+   "queued": "2026-12-10T06:16:07.7388734Z",
+   "started": "2026-12-10T06:16:07.750617Z",
+   "ended": "2026-12-10T06:16:07.7823917Z",
+   "duration_ms": 31,
    "epochs": [
     1
    ],
@@ -173,11 +256,36 @@
    "rows_added": 3,
    "rows_removed": 0,
    "rows_read": 3,
-   "bytes_written": 584,
+   "bytes_read": 113,
+   "bytes_written": 585,
    "retries": 0,
+   "failures": 0,
    "expectations": {
     "passed": 0,
-    "failed": 0
+    "failed": 0,
+    "dropped": 0
+   },
+   "sources": [
+    {
+     "name": "page_views_slim_feed",
+     "rows": 3,
+     "bytes": 113,
+     "read_ns": 5167700,
+     "rows_per_sec": 580.5290554792267,
+     "offset": "version 1"
+    }
+   ],
+   "process": {
+    "heap_bytes": 1360704,
+    "peak_heap_bytes": 1360704,
+    "mapped_bytes": 13945080,
+    "alloc_bytes": 119104,
+    "alloc_objects": 140,
+    "gc_cycles": 0,
+    "gc_pause_ns": 0,
+    "cpu_seconds": 0,
+    "goroutines": 21,
+    "rows_per_sec": 96.7741935483871
    },
    "recomputed": [],
    "schema_changes": [],
@@ -192,20 +300,24 @@
    "reason": "the service started",
    "trigger": "every 1h0m0s",
    "state": "waiting",
-   "queued": "2026-12-08T02:47:15.712314Z",
-   "started": "2026-12-08T02:47:15.71234Z",
-   "ended": "2026-12-08T02:47:15.712409Z",
+   "queued": "2026-12-10T06:16:07.0184293Z",
+   "started": "2026-12-10T06:16:07.0189455Z",
+   "ended": "2026-12-10T06:16:07.0194665Z",
    "duration_ms": 0,
    "rows": 0,
    "rows_added": 0,
    "rows_removed": 0,
    "rows_read": 0,
+   "bytes_read": 0,
    "bytes_written": 0,
    "retries": 0,
+   "failures": 0,
    "expectations": {
     "passed": 0,
-    "failed": 0
+    "failed": 0,
+    "dropped": 0
    },
+   "sources": [],
    "recomputed": [],
    "schema_changes": [],
    "flows_done": 0,

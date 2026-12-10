@@ -121,6 +121,14 @@ type updateRec struct {
 	mark   time.Time // end of the previous step, start of the next plan
 	nodes  map[int]*nodeTotals
 	drop   bool // a no-op update: not kept in the history
+	// sources totals what the update read from each source, and order
+	// keeps them in the order they first appeared.
+	sources map[string]*SourceRead
+	order   []string
+	// proc adds up the process metrics of the update's epochs; seen is set
+	// once an epoch reported any (an older event log reports none).
+	proc ProcessStats
+	seen bool
 }
 
 type epochRec struct {
@@ -217,7 +225,10 @@ func (e *epochRec) flowMS(table string) int64 {
 // nodeTotals adds up a dataflow node's NodeEvents over an update.
 type nodeTotals struct {
 	rowsIn, rowsOut, ns, stateBytes int64
-	origin                          string
+	// stateRows is the state after the last epoch; stateUpdated and
+	// stateRemoved add up over the update's epochs.
+	stateRows, stateUpdated, stateRemoved int64
+	origin                                string
 }
 
 // stageLayout places the epoch's stages back to back, ending when the
@@ -294,8 +305,9 @@ func (r *Recorder) Begin(pipeline, cause, reason string, fullRefresh bool) int64
 func (r *Recorder) open(p *pipeRec, cause string) *updateRec {
 	now := r.now().UTC()
 	ur := &updateRec{flows: map[string]int{}, nodes: map[int]*nodeTotals{}, mark: now,
+		sources: map[string]*SourceRead{},
 		u: Update{Pipeline: p.name, ID: p.nextID, Cause: cause, Trigger: p.trigger, State: UpdateQueued,
-			Queued: now, Recomputed: []string{}, SchemaChanges: []string{}}}
+			Queued: now, Recomputed: []string{}, SchemaChanges: []string{}, Sources: []SourceRead{}}}
 	p.nextID++
 	if p.info != nil {
 		for _, t := range p.info.Tables {
@@ -421,13 +433,21 @@ func (r *Recorder) Handle(ev engine.Event) {
 		u.Retries++
 		if m != nil {
 			m.EpochRetries.With(p.name).Inc()
+			m.Failures.With(p.name, failureKind(ev.ErrorKind)).Inc()
 		}
 	case engine.EventEpochCommitted:
 		r.committed(p, ur, ev, now)
 	case engine.EventEpochFailed:
 		er := ur.epochRec(ev.Epoch, now)
 		er.failed, er.committed = true, now
-		u.Error = ev.Error
+		if len(ev.Stages) > 0 {
+			er.stages = ev.Stages
+		}
+		u.Error, u.ErrorKind = ev.Error, ev.ErrorKind
+		u.Failures++
+		if m != nil {
+			m.Failures.With(p.name, failureKind(ev.ErrorKind)).Inc()
+		}
 		for i := range u.Flows {
 			if u.Flows[i].State == FlowRunning {
 				u.Flows[i].State, u.Flows[i].Stage, u.Flows[i].Error = FlowFailed, "", ev.Error
@@ -446,6 +466,9 @@ func (r *Recorder) Handle(ev engine.Event) {
 		return
 	case engine.EventRunFailed:
 		u.Error = ev.Error
+		if ev.ErrorKind != "" {
+			u.ErrorKind = ev.ErrorKind
+		}
 		r.finish(p, UpdateFailed)
 		return
 	}
@@ -489,6 +512,8 @@ func (r *Recorder) committed(p *pipeRec, ur *updateRec, ev engine.Event, now tim
 			m.StageDuration.With(p.name, st.Name).Observe(float64(st.DurationUS) / 1e6)
 		}
 	}
+	ur.readSources(p, ev, m)
+	ur.addProcess(p, ev, m)
 	for _, n := range ev.Nodes {
 		t := ur.nodes[n.ID]
 		if t == nil {
@@ -499,9 +524,18 @@ func (r *Recorder) committed(p *pipeRec, ur *updateRec, ev engine.Event, now tim
 		t.rowsOut += int64(n.Rows)
 		t.ns += nodeNS(n)
 		t.stateBytes = n.StateBytes
+		t.stateRows = n.StateRows
+		t.stateUpdated += n.StateRowsUpdated
+		t.stateRemoved += n.StateRowsRemoved
 		t.origin = string(n.Origin)
 		if strings.HasPrefix(n.Label, "source ") {
 			u.RowsRead += int64(n.Rows)
+		}
+		if m != nil && n.StateRows > 0 {
+			node := fmt.Sprintf("%d %s", n.ID, n.Label)
+			m.StateRows.With(p.name, node).Set(float64(n.StateRows))
+			m.StateRowsUpdated.With(p.name, node).Add(float64(n.StateRowsUpdated))
+			m.StateRowsRemoved.With(p.name, node).Add(float64(n.StateRowsRemoved))
 		}
 	}
 	for _, te := range ev.Tables {
@@ -511,9 +545,20 @@ func (r *Recorder) committed(p *pipeRec, ur *updateRec, ev engine.Event, now tim
 		f.RowsRemoved += te.Removed
 		f.Bytes += te.BytesWritten
 		u.BytesWritten += te.BytesWritten
+		f.BytesData += te.BytesData
+		f.BytesLog += te.BytesLog
+		f.FilesAdded += te.FilesAdded
+		f.FilesRemoved += te.FilesRemoved
+		if te.RowsTotal > 0 {
+			f.RowsTotal = te.RowsTotal
+		}
 		er.tableUS[te.Name] = te.DurationMS * 1000
 		if m != nil && te.BytesWritten > 0 {
 			m.BytesWritten.With(p.name, te.Name).Add(float64(te.BytesWritten))
+		}
+		if m != nil && (te.FilesAdded > 0 || te.FilesRemoved > 0) {
+			m.TableFilesAdded.With(p.name, te.Name).Add(float64(te.FilesAdded))
+			m.TableFilesRemoved.With(p.name, te.Name).Add(float64(te.FilesRemoved))
 		}
 		if te.Committed && te.Version > 0 {
 			f.Versions = append(f.Versions, te.Version)
@@ -531,11 +576,14 @@ func (r *Recorder) committed(p *pipeRec, ur *updateRec, ev engine.Event, now tim
 			}
 			f.Expectations[j].Passed += x.Passed
 			f.Expectations[j].Failed += x.Failed
+			f.Expectations[j].Dropped += x.Dropped
 			u.Expectations.Passed += x.Passed
 			u.Expectations.Failed += x.Failed
+			u.Expectations.Dropped += x.Dropped
 			if m != nil {
 				m.ExpectationPassed.With(p.name, te.Name, x.Name).Add(float64(x.Passed))
 				m.ExpectationFailed.With(p.name, te.Name, x.Name).Add(float64(x.Failed))
+				m.ExpectationDropped.With(p.name, te.Name, x.Name).Add(float64(x.Dropped))
 			}
 		}
 		u.Rows += int64(te.Rows)
@@ -564,6 +612,7 @@ func (r *Recorder) committed(p *pipeRec, ur *updateRec, ev engine.Event, now tim
 			}
 			if t := ur.nodes[*op.Node]; t != nil {
 				op.RowsIn, op.RowsOut, op.StateBytes = t.rowsIn, t.rowsOut, t.stateBytes
+				op.StateRows, op.StateRowsUpdated, op.StateRowsRemoved = t.stateRows, t.stateUpdated, t.stateRemoved
 				op.TimeNS, op.TimeUS, op.TimeMS, op.Origin = t.ns, t.ns/1000, t.ns/1_000_000, t.origin
 				if op.Kind == "scan" {
 					read += op.RowsOut
@@ -576,6 +625,76 @@ func (r *Recorder) committed(p *pipeRec, ur *updateRec, ev engine.Event, now tim
 		f.RowsRead = read
 	}
 	u.FlowsDone = len(u.Flows)
+}
+
+// readSources folds the per-source reads of a committed epoch into the
+// update's totals.
+func (ur *updateRec) readSources(p *pipeRec, ev engine.Event, m *Metrics) {
+	for _, se := range ev.Sources {
+		sr, ok := ur.sources[se.Name]
+		if !ok {
+			sr = &SourceRead{Name: se.Name}
+			ur.sources[se.Name] = sr
+			ur.order = append(ur.order, se.Name)
+		}
+		sr.Rows += se.Rows
+		sr.Bytes += se.Bytes
+		sr.ReadNS += se.ReadNS
+		if off := DescribeOffset(se.To); off != "" {
+			sr.Offset = off
+		}
+		ur.u.BytesRead += se.Bytes
+		if m != nil {
+			if se.Rows > 0 {
+				m.SourceRowsRead.With(p.name, se.Name).Add(float64(se.Rows))
+			}
+			if se.Bytes > 0 {
+				m.SourceBytesRead.With(p.name, se.Name).Add(float64(se.Bytes))
+			}
+			if se.ReadNS > 0 {
+				m.SourceRead.With(p.name, se.Name).Observe(float64(se.ReadNS) / 1e9)
+			}
+		}
+	}
+}
+
+// addProcess folds the process metrics of a committed epoch into the
+// update's totals. An event log written before process metrics existed
+// carries none, and then Update.Process stays null.
+func (ur *updateRec) addProcess(p *pipeRec, ev engine.Event, m *Metrics) {
+	em := ev.Metrics
+	if em == nil {
+		return
+	}
+	ur.seen = true
+	s := &ur.proc
+	s.HeapBytes, s.MappedBytes, s.Goroutines = em.HeapBytes, em.MappedBytes, em.Goroutines
+	s.PeakHeapBytes = max(s.PeakHeapBytes, em.HeapBytes)
+	s.AllocBytes += em.AllocBytes
+	s.AllocObjects += em.AllocObjects
+	s.GCCycles += em.GCCycles
+	s.GCPauseNS += em.GCPauseNS
+	s.CPUSeconds += em.CPUSeconds
+	if m != nil {
+		m.EpochAllocBytes.With(p.name).Add(float64(em.AllocBytes))
+		m.EpochGCPause.With(p.name).Add(float64(em.GCPauseNS) / 1e9)
+		m.EpochCPU.With(p.name).Add(em.CPUSeconds)
+		m.EpochHeapBytes.With(p.name).Set(float64(em.HeapBytes))
+	}
+}
+
+// sourceReads returns the update's per-source totals, in the order the
+// sources first reported a read.
+func (ur *updateRec) sourceReads() []SourceRead {
+	out := make([]SourceRead, 0, len(ur.order))
+	for _, name := range ur.order {
+		sr := *ur.sources[name]
+		if sr.ReadNS > 0 {
+			sr.RowsPerSec = float64(sr.Rows) / (float64(sr.ReadNS) / 1e9)
+		}
+		out = append(out, sr)
+	}
+	return out
 }
 
 // finish ends the open update of p.
@@ -609,6 +728,14 @@ func (r *Recorder) finish(p *pipeRec, state UpdateState) {
 		}
 	}
 	u.Progress = 1
+	u.Sources = ur.sourceReads()
+	if ur.seen {
+		proc := ur.proc
+		if secs := float64(u.DurationMS) / 1000; secs > 0 {
+			proc.RowsPerSec = float64(u.Rows) / secs
+		}
+		u.Process = &proc
+	}
 	ur.decide()
 	ur.timeline()
 	u.Spans = ur.spans()
@@ -838,6 +965,11 @@ func (ur *updateRec) stageSpans(e *epochRec, starts []time.Time, ep int, state s
 			if n.StateBytes > 0 {
 				attrs["state_bytes"] = fmt.Sprint(n.StateBytes)
 			}
+			if n.StateRows > 0 {
+				attrs["state_rows"] = fmt.Sprint(n.StateRows)
+				attrs["state_rows_updated"] = fmt.Sprint(n.StateRowsUpdated)
+				attrs["state_rows_removed"] = fmt.Sprint(n.StateRowsRemoved)
+			}
 			if n.Origin != "" {
 				attrs["origin"] = string(n.Origin)
 			}
@@ -863,7 +995,8 @@ func nodeNS(n engine.NodeEvent) int64 {
 func (r *Recorder) event(p *pipeRec, ur *updateRec, ev engine.Event) {
 	oe := Event{Time: ev.Time.UTC(), Pipeline: ev.Pipeline, UpdateID: ur.u.ID, Type: string(ev.Type), Level: levelOf(ev.Type),
 		Epoch: ev.Epoch, Attempt: ev.Attempt, DurationMS: ev.DurationMS, Table: ev.Table, Source: ev.Source,
-		Decision: string(ev.Decision), Cause: ev.Cause, Changes: ev.Changes, Message: ev.Message, Error: ev.Error}
+		Decision: string(ev.Decision), Cause: ev.Cause, Changes: ev.Changes, Message: ev.Message,
+		Error: ev.Error, ErrorKind: ev.ErrorKind}
 	for _, t := range ev.Tables {
 		oe.Rows += int64(t.Rows)
 	}
@@ -884,6 +1017,15 @@ func (r *Recorder) ServiceEvent(pipeline, typ, level, msg string) {
 		oe.UpdateID = p.cur.u.ID
 	}
 	r.publish("event", func(seq int64) any { oe.Seq = seq; return oe })
+}
+
+// failureKind is the label for a failure counter: the kind the engine
+// gave, or "other" when an older engine gave none.
+func failureKind(kind string) string {
+	if kind == "" {
+		return engine.ErrorKindOther
+	}
+	return kind
 }
 
 func levelOf(t engine.EventType) string {
@@ -911,6 +1053,11 @@ func (r *Recorder) view(ur *updateRec) Update {
 		f.Versions = slices.Clone(f.Versions)
 	}
 	u.Events = slices.Clone(u.Events)
+	u.Sources = ur.sourceReads()
+	if ur.seen {
+		proc := ur.proc
+		u.Process = &proc
+	}
 	if !u.State.Done() {
 		start := u.Queued
 		if u.Started != nil {
@@ -949,6 +1096,11 @@ func (r *Recorder) summary(ur *updateRec) Update {
 	u.Epochs = slices.Clone(u.Epochs)
 	u.Recomputed = slices.Clone(u.Recomputed)
 	u.SchemaChanges = slices.Clone(u.SchemaChanges)
+	u.Sources = ur.sourceReads()
+	if ur.seen {
+		proc := ur.proc
+		u.Process = &proc
+	}
 	if !u.State.Done() {
 		start := u.Queued
 		if u.Started != nil {
@@ -1166,6 +1318,11 @@ func (r *Recorder) Load(ctx context.Context, pipelines ...string) error {
 			if err := json.Unmarshal(data, &u); err != nil {
 				r.log.Warn("observe: skip unreadable update", "pipeline", name, "key", k, "error", err)
 				continue
+			}
+			if u.Sources == nil {
+				// Written before updates recorded their sources: an
+				// empty list, never null, so readers need no special case.
+				u.Sources = []SourceRead{}
 			}
 			p.nextID = max(p.nextID, u.ID+1)
 			if r.expired(&u, r.now()) {

@@ -3,7 +3,7 @@
  "name": "views_per_country",
  "kind": "materialized_view",
  "layer": "gold",
- "location": "/srv/shop/_lake/views_per_country",
+ "location": "C:/Users/jacob/AppData/Local/Temp/TestRecordFixtures2663547355/001/_lake/views_per_country",
  "schema": [
   {
    "name": "country",
@@ -20,7 +20,7 @@
   {
    "version": 1,
    "table_version": 1,
-   "time": "2026-12-08T02:47:20.7054Z",
+   "time": "2026-12-10T06:16:11.2636328Z",
    "update_id": "6",
    "changes": [
     "initial schema: country, views"
@@ -42,7 +42,7 @@
  "versions": [
   {
    "version": 1,
-   "time": "2026-12-08T02:47:20.7054Z",
+   "time": "2026-12-10T06:16:11.2636328Z",
    "operation": "WRITE",
    "writer": "medallion/views_per_country",
    "epoch": 5,
@@ -61,7 +61,7 @@
   "bytes": 21,
   "files": 1,
   "versions": 1,
-  "last_commit": "2026-12-08T02:47:20.7054Z"
+  "last_commit": "2026-12-10T06:16:11.2636328Z"
  },
  "sql": "materialized_view views_per_country\nAS (SELECT country, count(*) AS views FROM (page_views INNER JOIN users ON (user_id = id)) GROUP BY country)\n",
  "plan": "table  [materialized_view views_per_country]\n└─ aggregate  [country, count(*) AS views GROUP BY country]\n   └─ join  [INNER JOIN ON (user_id = id)]\n      ├─ narrow  [keep user_id]\n      │  └─ scan  [table page_views]\n      └─ narrow  [keep id, country]\n         └─ scan  [table users]",
@@ -79,9 +79,12 @@
    "rows_in": 1,
    "rows_out": 1,
    "time_ms": 0,
-   "time_us": 2,
-   "time_ns": 2375,
-   "state_bytes": 0
+   "time_us": 0,
+   "time_ns": 600,
+   "state_bytes": 0,
+   "state_rows": 0,
+   "state_rows_updated": 0,
+   "state_rows_removed": 0
   },
   {
    "id": 2,
@@ -97,9 +100,12 @@
    "rows_in": 1,
    "rows_out": 1,
    "time_ms": 0,
-   "time_us": 4,
-   "time_ns": 4666,
-   "state_bytes": 452
+   "time_us": 2,
+   "time_ns": 2300,
+   "state_bytes": 452,
+   "state_rows": 1,
+   "state_rows_updated": 1,
+   "state_rows_removed": 0
   },
   {
    "id": 3,
@@ -116,9 +122,12 @@
    "rows_in": 7,
    "rows_out": 1,
    "time_ms": 0,
-   "time_us": 12,
-   "time_ns": 12959,
-   "state_bytes": 72
+   "time_us": 8,
+   "time_ns": 8600,
+   "state_bytes": 72,
+   "state_rows": 4,
+   "state_rows_updated": 4,
+   "state_rows_removed": 0
   },
   {
    "id": 4,
@@ -133,9 +142,12 @@
    "rows_in": 5,
    "rows_out": 5,
    "time_ms": 0,
-   "time_us": 11,
-   "time_ns": 11834,
-   "state_bytes": 0
+   "time_us": 3,
+   "time_ns": 3100,
+   "state_bytes": 0,
+   "state_rows": 0,
+   "state_rows_updated": 0,
+   "state_rows_removed": 0
   },
   {
    "id": 5,
@@ -148,9 +160,12 @@
    "rows_in": 6,
    "rows_out": 5,
    "time_ms": 0,
-   "time_us": 1,
-   "time_ns": 1792,
-   "state_bytes": 0
+   "time_us": 2,
+   "time_ns": 2200,
+   "state_bytes": 0,
+   "state_rows": 0,
+   "state_rows_updated": 0,
+   "state_rows_removed": 0
   },
   {
    "id": 6,
@@ -165,9 +180,12 @@
    "rows_in": 2,
    "rows_out": 2,
    "time_ms": 0,
-   "time_us": 5,
-   "time_ns": 5000,
-   "state_bytes": 0
+   "time_us": 2,
+   "time_ns": 2700,
+   "state_bytes": 0,
+   "state_rows": 0,
+   "state_rows_updated": 0,
+   "state_rows_removed": 0
   },
   {
    "id": 7,
@@ -180,13 +198,16 @@
    "rows_in": 5,
    "rows_out": 2,
    "time_ms": 0,
-   "time_us": 22,
-   "time_ns": 22333,
-   "state_bytes": 194
+   "time_us": 26,
+   "time_ns": 26100,
+   "state_bytes": 109,
+   "state_rows": 3,
+   "state_rows_updated": 3,
+   "state_rows_removed": 0
   }
  ],
  "operators_update": "6",
- "fingerprint": "f0afce3ff29427c8bb4f63ef5cf72cfaab131cbbc5a3c96c559d522e8a4670a3",
+ "fingerprint": "8d60d632a68c4d12bf593be746468e152d2bede510632a1c2d962f59231b54f6",
  "upstream": [
   "page_views",
   "users"
@@ -196,89 +217,89 @@
    "kind": "unchanged",
    "reason": "same definition and schema",
    "update_id": "7",
-   "time": "2026-12-08T02:47:21.646158Z"
+   "time": "2026-12-10T06:16:12.0612126Z"
   },
   {
    "kind": "full_refresh",
    "reason": "full refresh requested",
    "update_id": "6",
-   "time": "2026-12-08T02:47:20.616867Z"
+   "time": "2026-12-10T06:16:11.1966595Z"
   },
   {
    "kind": "unchanged",
    "reason": "same definition and schema",
    "update_id": "5",
-   "time": "2026-12-08T02:47:19.041854Z"
+   "time": "2026-12-10T06:16:09.9115508Z"
   },
   {
    "kind": "recompute",
    "reason": "an input changed (page_views)",
    "update_id": "4",
-   "time": "2026-12-08T02:47:18.207458Z"
+   "time": "2026-12-10T06:16:09.1670088Z"
   },
   {
    "kind": "unchanged",
    "reason": "same definition and schema",
    "update_id": "3",
-   "time": "2026-12-08T02:47:17.294094Z"
+   "time": "2026-12-10T06:16:08.4269691Z"
   },
   {
    "kind": "new",
    "reason": "first run",
    "update_id": "2",
-   "time": "2026-12-08T02:47:16.371507Z"
+   "time": "2026-12-10T06:16:07.6772172Z"
   }
  ],
  "history": [
   {
    "update_id": "2",
-   "time": "2026-12-08T02:47:16.566935Z",
+   "time": "2026-12-10T06:16:07.7437509Z",
    "state": "completed",
    "rows": 3,
    "rows_added": 3,
    "rows_removed": 0,
-   "duration_ms": 165,
+   "duration_ms": 38,
    "decision": "new"
   },
   {
    "update_id": "3",
-   "time": "2026-12-08T02:47:17.471223Z",
+   "time": "2026-12-10T06:16:08.4636867Z",
    "state": "completed",
    "rows": 6,
    "rows_added": 3,
    "rows_removed": 3,
-   "duration_ms": 147,
+   "duration_ms": 17,
    "decision": "unchanged"
   },
   {
    "update_id": "4",
-   "time": "2026-12-08T02:47:18.358805Z",
+   "time": "2026-12-10T06:16:09.2279698Z",
    "state": "completed",
    "rows": 1,
    "rows_added": 0,
    "rows_removed": 1,
-   "duration_ms": 119,
+   "duration_ms": 39,
    "decision": "recompute",
    "recomputed": true
   },
   {
    "update_id": "5",
-   "time": "2026-12-08T02:47:19.240166Z",
+   "time": "2026-12-10T06:16:09.9563501Z",
    "state": "completed",
    "rows": 3,
    "rows_added": 1,
    "rows_removed": 2,
-   "duration_ms": 177,
+   "duration_ms": 24,
    "decision": "unchanged"
   },
   {
    "update_id": "6",
-   "time": "2026-12-08T02:47:20.861481Z",
+   "time": "2026-12-10T06:16:11.3281803Z",
    "state": "completed",
    "rows": 1,
    "rows_added": 1,
    "rows_removed": 0,
-   "duration_ms": 185,
+   "duration_ms": 67,
    "decision": "full_refresh",
    "recomputed": true
   }

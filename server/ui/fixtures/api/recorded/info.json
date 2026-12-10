@@ -1,13 +1,13 @@
 {
  "name": "shop",
  "version": "(devel)",
- "now": "2026-12-08T02:47:26.268628Z",
- "started_at": "2026-12-08T02:47:18.202663Z",
+ "now": "2026-12-10T06:16:16.6821266Z",
+ "started_at": "2026-12-10T06:16:09.1231247Z",
  "address": "127.0.0.1:8081",
  "read_only": false,
  "auth": false,
- "checkpoints": "/srv/shop/_lake/_checkpoints",
- "go_version": "go1.27.4",
+ "checkpoints": "C:/Users/jacob/AppData/Local/Temp/TestRecordFixtures2663547355/001/_lake/_checkpoints",
+ "go_version": "go1.27.5",
  "pipelines": 2,
  "ready": true
 }

@@ -44,6 +44,45 @@ const (
 type Expectations struct {
 	Passed int64 `json:"passed"`
 	Failed int64 `json:"failed"`
+	// Dropped counts the failed rows that were kept out of their table
+	// (the rules whose policy is drop).
+	Dropped int64 `json:"dropped"`
+}
+
+// SourceRead is what one update read from one source.
+type SourceRead struct {
+	Name string `json:"name"`
+	// Rows is the changes read, Bytes their size (0 when the source
+	// cannot say) and ReadNS the time spent reading. The time is in
+	// nanoseconds because a read from a warm local source takes less than
+	// a microsecond, and milliseconds would report it as nothing.
+	Rows   int64 `json:"rows"`
+	Bytes  int64 `json:"bytes"`
+	ReadNS int64 `json:"read_ns"`
+	// RowsPerSec is Rows over the time spent reading them.
+	RowsPerSec float64 `json:"rows_per_sec"`
+	// Offset describes the offset the update read up to, such as
+	// "12 files" or "version 7".
+	Offset string `json:"offset,omitempty"`
+}
+
+// ProcessStats is what the process did while an update ran. The numbers
+// are process-wide, so when several pipelines run at once they overlap;
+// they say what the machine was doing, not what this update alone did.
+// The counters add up the update's epochs; HeapBytes, MappedBytes and
+// Goroutines are the reading at the end of its last epoch.
+type ProcessStats struct {
+	HeapBytes     int64   `json:"heap_bytes"`
+	PeakHeapBytes int64   `json:"peak_heap_bytes"` // the largest heap seen at the end of an epoch
+	MappedBytes   int64   `json:"mapped_bytes"`    // memory the Go runtime mapped
+	AllocBytes    int64   `json:"alloc_bytes"`     // heap bytes allocated during the update
+	AllocObjects  int64   `json:"alloc_objects"`
+	GCCycles      int64   `json:"gc_cycles"`
+	GCPauseNS     int64   `json:"gc_pause_ns"`
+	CPUSeconds    float64 `json:"cpu_seconds"`
+	Goroutines    int64   `json:"goroutines"`
+	// RowsPerSec is the changes written over the update's duration.
+	RowsPerSec float64 `json:"rows_per_sec"`
 }
 
 // Update is one run of a pipeline (one Engine.RunPipeline: one or more epochs, a
@@ -72,17 +111,28 @@ type Update struct {
 	// Epochs are the epochs the update committed: the first 50 and the
 	// last 50 when there are more (EpochsElided counts the ones left
 	// out). FirstEpoch and LastEpoch are the first and last committed.
-	Epochs       []uint64     `json:"epochs,omitempty"`
-	EpochsElided int          `json:"epochs_elided,omitempty"`
-	FirstEpoch   uint64       `json:"first_epoch,omitempty"`
-	LastEpoch    uint64       `json:"last_epoch,omitempty"`
-	Rows         int64        `json:"rows"`         // changes written to all tables
-	RowsAdded    int64        `json:"rows_added"`   // sum of positive weights
-	RowsRemoved  int64        `json:"rows_removed"` // sum of negative weights, positive
-	RowsRead     int64        `json:"rows_read"`    // changes read from sources
-	BytesWritten int64        `json:"bytes_written"`
-	Retries      int          `json:"retries"`
+	Epochs       []uint64 `json:"epochs,omitempty"`
+	EpochsElided int      `json:"epochs_elided,omitempty"`
+	FirstEpoch   uint64   `json:"first_epoch,omitempty"`
+	LastEpoch    uint64   `json:"last_epoch,omitempty"`
+	Rows         int64    `json:"rows"`         // changes written to all tables
+	RowsAdded    int64    `json:"rows_added"`   // sum of positive weights
+	RowsRemoved  int64    `json:"rows_removed"` // sum of negative weights, positive
+	RowsRead     int64    `json:"rows_read"`    // changes read from sources
+	BytesRead    int64    `json:"bytes_read"`   // their size, where the sources can say
+	BytesWritten int64    `json:"bytes_written"`
+	Retries      int      `json:"retries"`
+	// Failures counts the epochs of the update that failed (a retried
+	// attempt counts in Retries, not here); ErrorKind says where the last
+	// failure came from (engine.ErrorKind*).
+	Failures     int          `json:"failures"`
+	ErrorKind    string       `json:"error_kind,omitempty"`
 	Expectations Expectations `json:"expectations"`
+	// Sources is what the update read from each of its sources.
+	Sources []SourceRead `json:"sources"`
+	// Process is what the process did while the update ran; null when the
+	// engine reported no process metrics (an older event log).
+	Process *ProcessStats `json:"process,omitempty"`
 	// Recomputed and SchemaChanges name the tables that were recomputed
 	// (by difference) and whose schema changed in the update.
 	Recomputed    []string `json:"recomputed"`
@@ -162,6 +212,15 @@ type Flow struct {
 	RowsComputed int64   `json:"rows_computed,omitempty"` // recompute: size of the full new contents
 	Bytes        int64   `json:"bytes"`                   // bytes written: data files plus log
 	Versions     []int64 `json:"versions,omitempty"`      // table versions written
+	// BytesData and BytesLog split Bytes into the data files and the log
+	// entries. FilesAdded and FilesRemoved count the data files the
+	// update's commits added and removed. RowsTotal is the table's live
+	// rows after its last commit in the update (0 when it did not write).
+	BytesData    int64 `json:"bytes_data"`
+	BytesLog     int64 `json:"bytes_log"`
+	FilesAdded   int   `json:"files_added"`
+	FilesRemoved int   `json:"files_removed"`
+	RowsTotal    int64 `json:"rows_total"`
 
 	Expectations  []Expectation  `json:"expectations"`
 	SchemaChanges []SchemaChange `json:"schema_changes"`
@@ -205,6 +264,9 @@ type Expectation struct {
 	Rule   string `json:"rule,omitempty"`
 	Passed int64  `json:"passed"`
 	Failed int64  `json:"failed"`
+	// Dropped counts the failed rows that were kept out of the table: every
+	// failed row when Policy is drop, none otherwise.
+	Dropped int64 `json:"dropped"`
 }
 
 // SchemaChange is one schema_changed event of a table or a source.
@@ -239,6 +301,13 @@ type Operator struct {
 	TimeUS     int64 `json:"time_us"`
 	TimeNS     int64 `json:"time_ns"`
 	StateBytes int64 `json:"state_bytes"`
+	// StateRows is how many entries the operator's state holds after the
+	// update's last epoch, StateRowsUpdated how many the update added or
+	// changed and StateRowsRemoved how many it dropped. All 0 for an
+	// operator that keeps no state.
+	StateRows        int64 `json:"state_rows"`
+	StateRowsUpdated int64 `json:"state_rows_updated"`
+	StateRowsRemoved int64 `json:"state_rows_removed"`
 	// Origin is where the node's output came from in the last epoch it
 	// took part in: "stored_table_rows" (a kept table that a recomputed
 	// table reads: its stored rows were fed in, read from the table, not
@@ -287,6 +356,10 @@ type Event struct {
 	Changes    []string  `json:"changes,omitempty"`
 	Message    string    `json:"message,omitempty"`
 	Error      string    `json:"error,omitempty"`
+	// ErrorKind says where a failure came from, so a reader need not match
+	// on the text of Error: source, compute, table, sink, state,
+	// checkpoint, expectation, schema, upstream, waiting, canceled, other.
+	ErrorKind string `json:"error_kind,omitempty"`
 }
 
 // PipelineState is the state of a pipeline in the service.
