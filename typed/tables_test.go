@@ -81,6 +81,33 @@ func TestExpectationFailRollsBack(t *testing.T) {
 	assertMultiset(t, "totals", typedtest.Contents(h, totals), before)
 }
 
+// TestExpectationErrorNamesTableOnce checks the message a user reads. The
+// graph prefixes a node error with the node's label ("table orders"), so the
+// error itself must not repeat it.
+func TestExpectationErrorNamesTableOnce(t *testing.T) {
+	src := typedtest.NewSource[item]("items")
+	p := typed.NewPipeline("expect")
+	p.StreamingTable("orders", p.Read(src), typed.Expect("positive", positive, typed.Fail))
+	h := typedtest.MustNew(t, p)
+	src.Insert(item{ID: 3, Val: -1})
+
+	err := h.Step(context.Background())
+	if err == nil {
+		t.Fatal("Step succeeded, want an ExpectationError")
+	}
+	msg := err.Error()
+	if n := strings.Count(msg, "table orders"); n != 1 {
+		t.Errorf("message names the table %d times, want 1: %s", n, msg)
+	}
+	if !strings.HasPrefix(msg, "table orders: expectation positive failed") {
+		t.Errorf("message = %q", msg)
+	}
+	var ee *typed.ExpectationError
+	if !errors.As(err, &ee) || ee.Table != "orders" {
+		t.Errorf("errors.As lost the table name: %+v", ee)
+	}
+}
+
 func TestStreamingTableRejectsRetractionsAtRunTime(t *testing.T) {
 	src := typedtest.NewSource[item]("items") // claims to be append-only
 	p := typed.NewPipeline("append")

@@ -63,9 +63,12 @@ type ExpectationError struct {
 	Row         any    // the first failing row
 }
 
-// Error implements error.
+// Error implements error. It does not name the table: the graph already
+// prefixes every node error with the node's label, which for a table node
+// is "table <name>". Table stays on the struct for callers that use
+// errors.As.
 func (e *ExpectationError) Error() string {
-	return fmt.Sprintf("table %s: expectation %s failed for %d row(s), first: %+v", e.Table, e.Expectation, e.Failed, e.Row)
+	return fmt.Sprintf("expectation %s failed for %d row(s), first: %+v", e.Expectation, e.Failed, e.Row)
 }
 
 // ErrNotAppendOnly is returned (wrapped) by Step when a table whose input

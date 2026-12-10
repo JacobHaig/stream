@@ -33,7 +33,7 @@ the dashboard and the event log show them too.
 The second batch has an order with no id, so the run fails with:
 
 ```
-pipeline shop: table orders: ... expectation has_order_id failed for 1 row(s), first: (NULL, 3, 60)
+pipeline shop: table orders: expectation has_order_id failed for 1 row(s), first: (NULL, 3, 60)
 ```
 
 The engine also logs the failure on stderr (the `ERROR engine:` lines).
