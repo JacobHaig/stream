@@ -1,0 +1,50 @@
+package s3_test
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/uhstray-io/stream/storage/s3"
+)
+
+// oddServer answers every request with the given status and body, whatever
+// was asked: it stands for a proxy, a wrong endpoint or a store that is not
+// S3 at all, which is what a misconfigured deployment reaches.
+func oddServer(t *testing.T, status int, body string) *s3.Bucket {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		if r.Method != http.MethodHead && body != "" {
+			w.Write([]byte(body))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c, err := s3.New(s3.Config{
+		Region: "us-east-1", Endpoint: srv.URL, PathStyle: true,
+		Credentials:    s3.Credentials{AccessKeyID: "AK", SecretAccessKey: "sk"},
+		RetryBaseDelay: time.Millisecond, RetryMaxDelay: 2 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.Bucket("bucket")
+}
+
+// TestListOfSomethingThatIsNotAListingFails: a 200 whose body is not a
+// ListBucketResult used to decode into an empty listing, so the folder
+// looked empty. A caller that acts on "empty" (a full refresh that drops
+// a table, a source that reports no backlog) would then act on a lie.
+func TestListOfSomethingThatIsNotAListingFails(t *testing.T) {
+	b := oddServer(t, http.StatusOK, `<?xml version="1.0"?><Error><Code>AccessDenied</Code></Error>`)
+	n := 0
+	var got error
+	for _, err := range b.List(t.Context(), "") {
+		n++
+		got = err
+	}
+	if got == nil {
+		t.Fatalf("List of a reply that is not a listing yielded %d objects and no error: an empty folder is not the truth", n)
+	}
+}

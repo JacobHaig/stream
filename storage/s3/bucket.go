@@ -161,6 +161,12 @@ func (b *Bucket) Delete(ctx context.Context, key string) error {
 }
 
 type listResult struct {
+	// XMLName makes the decoder reject a reply that is not a listing. A
+	// proxy, a wrong endpoint or a store that is not S3 can answer 200
+	// with some other XML, and without this that decoded into an empty
+	// listing: the folder looked empty, and a caller that acts on empty
+	// acts on a lie.
+	XMLName               xml.Name    `xml:"ListBucketResult"`
 	IsTruncated           bool        `xml:"IsTruncated"`
 	NextContinuationToken string      `xml:"NextContinuationToken"`
 	EncodingType          string      `xml:"EncodingType"`
