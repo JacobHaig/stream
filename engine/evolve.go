@@ -511,7 +511,10 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 			return nil, nil, err
 		}
 		for _, t := range g.Tables() {
-			b, _ := res.Output(t.ID()).(dataflow.RowBatch)
+			b, err := rowsOf(res, t)
+			if err != nil {
+				return nil, nil, err
+			}
 			contents[t.Name()] = dataflow.RowBatch{Schema: b.Schema, Rows: zset.Consolidate(b.Rows)}
 		}
 	} else {
@@ -524,8 +527,14 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 			return nil, nil, err
 		}
 		for _, t := range g.Tables() {
-			h, _ := hist.Output(t.ID()).(dataflow.RowBatch)
-			n, _ := res.Output(t.ID()).(dataflow.RowBatch)
+			h, err := rowsOf(hist, t)
+			if err != nil {
+				return nil, nil, err
+			}
+			n, err := rowsOf(res, t)
+			if err != nil {
+				return nil, nil, err
+			}
 			sch := n.Schema
 			if sch == nil {
 				sch = h.Schema
@@ -586,6 +595,20 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 // sources, with the stored contents of the kept tables they read as input.
 // It returns ok false, having done nothing, when it cannot tell which
 // state belongs to which table (the full recompute then runs).
+// rowsOf is the rows a table of a dynamic graph produced. A table with no
+// output at all produced nothing, which is the empty batch; a table whose
+// output is of another kind means this graph was built for another sort of
+// pipeline, and reading the empty batch out of it would write the table
+// empty without a word. No graph does that today.
+func rowsOf(res *dataflow.Result, t dataflow.Table) (dataflow.RowBatch, error) {
+	out := res.Output(t.ID())
+	b, ok := out.(dataflow.RowBatch)
+	if out != nil && !ok {
+		return b, permanent(fmt.Errorf("table %s: the graph produced %T, not rows", t.Name(), out))
+	}
+	return b, nil
+}
+
 func (r *runner) recomputePart(ctx context.Context, rec offsetRecord, prog *program, g *dataflow.Graph,
 	read func(src dataflow.Source, from, to []byte) (any, error)) (*dataflow.Result, []TableEvent, bool, error) {
 	base := r.kept
@@ -688,7 +711,10 @@ func (r *runner) recomputePart(ctx context.Context, rec offsetRecord, prog *prog
 		r.keptRes = res
 		for _, t := range g.Tables() {
 			if keep(t.Name()) {
-				b, _ := res.Output(t.ID()).(dataflow.RowBatch)
+				b, err := rowsOf(res, t)
+				if err != nil {
+					return nil, nil, true, err
+				}
 				kept[t.Name()] = b
 			}
 		}
@@ -769,7 +795,10 @@ func (r *runner) recomputePart(ctx context.Context, rec offsetRecord, prog *prog
 			if keep(t.Name()) {
 				continue
 			}
-			b, _ := run.Output(t.ID()).(dataflow.RowBatch)
+			b, err := rowsOf(run, t)
+			if err != nil {
+				return nil, nil, true, err
+			}
 			if len(b.Rows) > 0 {
 				outs[t.Name()] = append(outs[t.Name()], b.Rows)
 			}
@@ -972,9 +1001,12 @@ func (r *runner) readCheckpoint(ctx context.Context) (checkpointState, error) {
 		}
 	}
 	cs.epoch, cs.committed = epoch, found
-	// At most two planned epochs: a normal one, and the recompute that
-	// superseded it.
-	for e := epoch + 1; e <= epoch+2; e++ {
+	// Normally two planned epochs at most: a normal one, and the recompute
+	// that superseded it. Read on to the first epoch with no offsets all
+	// the same. A planned epoch left out of this list is one the next run
+	// plans again from scratch, over a range of its own choosing, and the
+	// rows the first plan claimed are then read twice or not at all.
+	for e := epoch + 1; ; e++ {
 		rec, ok, err := r.ckpt.readOffsets(ctx, e)
 		if err != nil {
 			return cs, err
