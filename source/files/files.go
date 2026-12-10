@@ -88,6 +88,7 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/format"
+	"github.com/uhstray-io/stream/internal/readsize"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 	_ "github.com/uhstray-io/stream/storage/s3" // so that s3:// URLs always work
@@ -228,6 +229,7 @@ type source[T comparable] struct {
 
 	idle  idleCache
 	skips skipTally
+	read  readsize.Last
 
 	mu sync.Mutex
 	b  storage.Bucket
@@ -486,6 +488,7 @@ func (s *source[T]) Read(ctx context.Context, from, to typed.Offset) (zset.Batch
 	if len(files) != len(upto)-len(done) {
 		return nil, s.errorf("read range: the from offset is not a subset of the to offset")
 	}
+	s.read.Record(from, to, sizeOf(files))
 	if len(files) == 0 {
 		return nil, nil
 	}

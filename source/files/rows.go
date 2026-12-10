@@ -13,6 +13,7 @@ import (
 
 	"github.com/uhstray-io/stream/format"
 	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/internal/readsize"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/zset"
@@ -130,6 +131,7 @@ type RowsSource struct {
 
 	idle  idleCache
 	skips skipTally
+	read  readsize.Last
 
 	mu      sync.Mutex
 	b       storage.Bucket
@@ -420,6 +422,7 @@ func (s *RowsSource) Read(ctx context.Context, from, to []byte) (dataflow.RowBat
 	if len(files) != len(e.Files)-len(f.Files) {
 		return dataflow.RowBatch{}, s.errorf("read range: the from offset is not a subset of the to offset")
 	}
+	s.read.Record(from, to, sizeOf(files))
 	if len(files) == 0 {
 		return dataflow.RowBatch{Schema: f.Schema}, nil
 	}

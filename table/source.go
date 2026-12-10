@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/uhstray-io/stream/internal/readsize"
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/typed"
 	"github.com/uhstray-io/stream/zset"
@@ -71,10 +72,18 @@ type feed struct {
 	name string
 	loc  string
 	cfg  sourceConfig
+	// read remembers the bytes the last read covered, for the engine's
+	// event log (see internal/readsize).
+	read readsize.Last
 
 	mu sync.Mutex
 	s  *store
 }
+
+// ReadBytes returns the bytes of the data files of the versions that the
+// source's last read of (from, to] covered. ok is false when the source
+// has not read that range.
+func (t *feed) ReadBytes(from, to []byte) (int64, bool) { return t.read.ReadBytes(from, to) }
 
 func (t *feed) Name() string { return t.name }
 
@@ -216,6 +225,7 @@ func (t *feed) each(ctx context.Context, from, to []byte, fn func(s *store, f, e
 	if f.Version > 0 && f.Table != e.Table {
 		return nil, offset{}, offset{}, s.errorf("source %s: read range spans two tables (ids %s and %s)", t.name, f.Table, e.Table)
 	}
+	var read int64
 	for v := f.Version + 1; v <= e.Version; v++ {
 		c, err := s.readCommit(ctx, v)
 		if errors.Is(err, storage.ErrNotExist) || (err == nil && c.TableID != e.Table) {
@@ -224,10 +234,14 @@ func (t *feed) each(ctx context.Context, from, to []byte, fn func(s *store, f, e
 		if err != nil {
 			return nil, offset{}, offset{}, err
 		}
+		for _, a := range c.Adds {
+			read += a.Bytes
+		}
 		if err := fn(s, f, e, c); err != nil {
 			return nil, offset{}, offset{}, err
 		}
 	}
+	t.read.Record(from, to, read)
 	return s, f, e, nil
 }
 

@@ -273,8 +273,26 @@ var (
 		Kind() string
 		Path() string
 		Backlog(context.Context, []byte) (int, int64, error)
+		ReadBytes(from, to []byte) (int64, bool)
 	} = (*fileSource)(nil)
 )
+
+// ReadBytes returns the bytes that the source's last read of (from, to]
+// covered, for the engine's event log. ok is false when the underlying
+// source does not count them, or has not read that range.
+func (s *fileSource) ReadBytes(from, to []byte) (int64, bool) {
+	src, err := s.open()
+	if err != nil {
+		return 0, false
+	}
+	b, ok := src.(interface {
+		ReadBytes(from, to []byte) (int64, bool)
+	})
+	if !ok {
+		return 0, false
+	}
+	return b.ReadBytes(from, to)
+}
 
 // Kind returns the kind of source, for dashboards.
 func (s *fileSource) Kind() string { return "files" }
