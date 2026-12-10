@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/internal/memstat"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 )
@@ -135,11 +136,13 @@ type runner struct {
 	refreshCause string                    // the cause of the full refresh this start did, until its decisions are out
 	pending      *offsetRecord             // plan of epoch+1, once written
 	planTime     time.Duration             // how long planning pending took
-	clock        *stageClock               // the steps of the current attempt
-	keptRes      *dataflow.Result          // a partial recompute: the kept tables' run over the epoch's new data
-	updateFirst  uint64                    // the first epoch the current update committed
-	skipped      bool                      // the last plan found no new data
-	sg           *storage.SyncGroup        // the writes of the epoch being written, settled at its commit; see group
+	planBytes    uint64                    // and what it allocated, with MeasureAllocations
+	planObjects  uint64
+	clock        *stageClock        // the steps of the current attempt
+	keptRes      *dataflow.Result   // a partial recompute: the kept tables' run over the epoch's new data
+	updateFirst  uint64             // the first epoch the current update committed
+	skipped      bool               // the last plan found no new data
+	sg           *storage.SyncGroup // the writes of the epoch being written, settled at its commit; see group
 }
 
 // newRunner returns a runner whose checkpoints and event log live in b,
@@ -477,7 +480,7 @@ func (r *runner) start(ctx context.Context, _ int) error {
 	// planned under an older definition cannot be replayed when the
 	// definition changed; the recompute supersedes it, under the next
 	// epoch number.
-	g, err := prog.build()
+	g, err := r.buildGraph(prog)
 	if err != nil {
 		return permanent(err)
 	}
@@ -691,7 +694,7 @@ func (r *runner) reset(ctx context.Context) error {
 	if r.manifest != nil && r.stateProg != nil {
 		prog = r.stateProg
 	}
-	g, err := prog.build()
+	g, err := r.buildGraph(prog)
 	if err != nil {
 		return permanent(err)
 	}
@@ -718,6 +721,8 @@ func (r *runner) drain(ctx context.Context) error {
 		}
 		next := r.epoch + 1
 		var rec *offsetRecord
+		var planAlloc memstat.Counter
+		planAlloc.Start()
 		planStart := time.Now()
 		err := r.retry(ctx, next, func(ctx context.Context, _ int) error {
 			var err error
@@ -725,6 +730,7 @@ func (r *runner) drain(ctx context.Context) error {
 			return err
 		})
 		r.planTime = time.Since(planStart)
+		r.planBytes, r.planObjects = planAlloc.Since()
 		if err != nil {
 			r.failed(ctx, next, err)
 			return err
@@ -906,7 +912,7 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 		ev.Cause = CauseRecompute
 	}
 	r.ev.emit(ev)
-	r.clock = newStageClock(r.planTime)
+	r.clock = newStageClock(r.planTime, r.planBytes, r.planObjects, r.e.cfg.measureAlloc)
 	r.keptRes = nil
 	// Every write of the epoch goes through its sync group: offsets (in
 	// plan), table data and log entries, sinks, state, the commit record.
@@ -1139,7 +1145,21 @@ func (r *runner) nodeEvent(res *dataflow.Result, n dataflow.Node, stateBytes int
 	st := from.Stats(n.ID())
 	ne.Rows, ne.RowsIn = from.Rows(n.ID()), st.RowsIn
 	ne.DurationMS, ne.DurationUS, ne.DurationNS = st.Duration.Milliseconds(), st.Duration.Microseconds(), st.Duration.Nanoseconds()
+	ne.AllocBytes, ne.AllocObjects = st.AllocBytes, st.AllocObjects
 	return ne
+}
+
+// buildGraph builds prog's graph, with allocation counting turned on when
+// the engine runs with MeasureAllocations.
+func (r *runner) buildGraph(prog *program) (*dataflow.Graph, error) {
+	g, err := prog.build()
+	if err != nil {
+		return nil, err
+	}
+	if r.e.cfg.measureAlloc {
+		g.MeasureAllocations()
+	}
+	return g, nil
 }
 
 // commitGrace is how long the commit of an epoch may go on after its

@@ -63,6 +63,59 @@ func TestEpochDetail(t *testing.T) {
 	}
 }
 
+// TestMeasureAllocations: without the option an epoch reports no
+// allocations, with it every step and the operators that ran report what
+// they allocated, and the steps together are no more than the epoch.
+//
+// The epoch is thousands of rows because the runtime's counters move a
+// span at a time: a two-row epoch can allocate and still report 0.
+func TestMeasureAllocations(t *testing.T) {
+	rows := make([]string, 20_000)
+	for i := range rows {
+		rows[i] = fmt.Sprintf(`{"id":%d,"user":"u%d","amount":%d}`, i+1, i%97, i%11)
+	}
+	off := newLake(t)
+	off.drop(rows...)
+	off.mustRun(medallion(off, ""))
+	for _, s := range lastCommit(t, off.ckpt, "shop").Stages {
+		if s.AllocBytes != 0 || s.AllocObjects != 0 {
+			t.Errorf("without the option, step %s reports %d bytes in %d objects", s.Name, s.AllocBytes, s.AllocObjects)
+		}
+	}
+
+	l := newLake(t)
+	l.drop(rows...)
+	l.mustRun(medallion(l, ""), MeasureAllocations())
+	ev := lastCommit(t, l.ckpt, "shop")
+	var stageBytes, stageObjects uint64
+	for _, s := range ev.Stages {
+		stageBytes += s.AllocBytes
+		stageObjects += s.AllocObjects
+	}
+	// 20,000 rows cannot pass through the engine in under a megabyte.
+	if stageBytes < 1<<20 || stageObjects < 1000 {
+		t.Errorf("the steps allocated %d bytes in %d objects for 20,000 rows: %+v", stageBytes, stageObjects, ev.Stages)
+	}
+	var nodeBytes, nodeObjects uint64
+	var measured int
+	for _, n := range ev.Nodes {
+		nodeBytes += n.AllocBytes
+		nodeObjects += n.AllocObjects
+		if n.AllocBytes > 0 {
+			measured++
+		}
+	}
+	if measured == 0 {
+		t.Errorf("no operator reports an allocation: %+v", ev.Nodes)
+	}
+	// The operators run inside the compute step, so they cannot have
+	// allocated more than the steps together.
+	if nodeBytes > stageBytes || nodeObjects > stageObjects {
+		t.Errorf("operators allocated %d bytes in %d objects, the steps %d bytes in %d objects",
+			nodeBytes, nodeObjects, stageBytes, stageObjects)
+	}
+}
+
 func equalStrings(a, b []string) bool {
 	if len(a) != len(b) {
 		return false

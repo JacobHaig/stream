@@ -10,6 +10,8 @@ import (
 	"runtime/debug"
 	"sync"
 	"time"
+
+	"github.com/uhstray-io/stream/internal/memstat"
 )
 
 // Graph is the erased form of one pipeline. Nodes are kept in insertion
@@ -20,6 +22,7 @@ import (
 type Graph struct {
 	name        string
 	parallelism int
+	measure     bool // count each node's allocations (see MeasureAllocations)
 	nodes       []Node
 	sources     []Source
 	tables      []Table
@@ -38,6 +41,14 @@ func (g *Graph) Name() string { return g.name }
 
 // Parallelism returns the largest number of nodes Exec runs at once.
 func (g *Graph) Parallelism() int { return g.parallelism }
+
+// MeasureAllocations makes Exec record the heap bytes and objects each
+// node allocates, in NodeStats. The counters it reads are the process's,
+// so a node's figure is only its own while no other node runs at the same
+// time: this sets Parallelism to 1. It costs two runtime/metrics reads per
+// node per epoch. It is for the memory harnesses (bench/replay,
+// bench/shapes), not for production.
+func (g *Graph) MeasureAllocations() { g.measure, g.parallelism = true, 1 }
 
 // Add appends n to the graph, gives it the next ID, and returns that ID. It
 // panics if n is not a node of this package, if it was already added, or if
@@ -110,6 +121,9 @@ type NodeStats struct {
 	RowsIn   int           // changes in the node's inputs (for a source: read)
 	RowsOut  int           // changes in its output
 	Duration time.Duration // time spent in Step
+	// AllocBytes and AllocObjects are the heap bytes and objects Step
+	// allocated. They are 0 unless MeasureAllocations was called.
+	AllocBytes, AllocObjects uint64
 }
 
 // Stats returns the statistics of node id for this epoch.
@@ -242,6 +256,10 @@ func (g *Graph) step(ctx context.Context, n Node, res *Result, sources map[NodeI
 			inputs[i] = outputs[in]
 		}
 	}
+	var alloc memstat.Counter
+	if g.measure {
+		alloc.Start()
+	}
 	sw := startStopwatch()
 	out, err = n.Step(ctx, inputs)
 	if err != nil {
@@ -249,6 +267,9 @@ func (g *Graph) step(ctx context.Context, n Node, res *Result, sources map[NodeI
 	}
 	g.stepped(n, inputs, out)
 	st := NodeStats{RowsOut: lenOf(out), Duration: sw.elapsed()}
+	if g.measure {
+		st.AllocBytes, st.AllocObjects = alloc.Since()
+	}
 	for _, in := range inputs {
 		st.RowsIn += lenOf(in)
 	}

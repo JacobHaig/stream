@@ -130,6 +130,11 @@ type NodeEvent struct {
 	// epoch: its full snapshot plus the deltas written since. 0 for a
 	// stateless node.
 	StateBytes int64 `json:"state_bytes,omitempty"`
+	// AllocBytes and AllocObjects are the heap bytes and objects the node
+	// allocated in the epoch. They are 0 unless the engine runs with
+	// MeasureAllocations.
+	AllocBytes   uint64 `json:"alloc_bytes,omitempty"`
+	AllocObjects uint64 `json:"alloc_objects,omitempty"`
 	// Origin says where the node's output came from, when the node did
 	// not compute it: in a recompute by difference, the nodes of the
 	// tables that are kept are not run from the beginning (see
@@ -167,6 +172,11 @@ type StageEvent struct {
 	Name       string `json:"name"`
 	DurationMS int64  `json:"duration_ms"`
 	DurationUS int64  `json:"duration_us"`
+	// AllocBytes and AllocObjects are the heap bytes and objects the step
+	// allocated. They are 0 unless the engine runs with
+	// MeasureAllocations.
+	AllocBytes   uint64 `json:"alloc_bytes,omitempty"`
+	AllocObjects uint64 `json:"alloc_objects,omitempty"`
 }
 
 // TableEvent is what one table committed in one epoch.

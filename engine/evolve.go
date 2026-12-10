@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/internal/memstat"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
@@ -455,18 +456,22 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 		}
 		return nil, nil, err
 	}
-	g, err := prog.build()
+	g, err := r.buildGraph(prog)
 	if err != nil {
 		return nil, nil, permanent(err)
 	}
 	read := func(src dataflow.Source, from, to []byte) (any, error) {
 		var b any
+		var alloc memstat.Counter
+		alloc.Start()
 		start := time.Now()
 		err := guard("source "+src.Name()+": read", func() (err error) {
 			b, err = src.Read(ctx, from, to)
 			return err
 		})
-		r.clock.add("read", time.Since(start))
+		took := time.Since(start)
+		bytes, objects := alloc.Since()
+		r.clock.add("read", took, bytes, objects)
 		if err != nil && from == nil && errors.Is(err, storage.ErrNotExist) {
 			return nil, permanent(fmt.Errorf("recompute (%s): source %s cannot replay its history: %w; "+
 				"set the table property %s = '%s' on the changed tables to apply their new definition to new data only, or run a full refresh",

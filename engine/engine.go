@@ -52,6 +52,7 @@ type config struct {
 	hook          hookFunc // test hook, nil in production
 	onEvent       func(Event)
 	opener        storage.Opener
+	measureAlloc  bool
 }
 
 // Option configures an Engine.
@@ -91,6 +92,20 @@ func KeepCheckpoints(n int) Option { return func(c *config) { c.keep = n } }
 // goroutine, so pipelines running at the same time call it concurrently;
 // it must be quick and must not call back into the engine's Run.
 func OnEvent(f func(Event)) Option { return func(c *config) { c.onEvent = f } }
+
+// MeasureAllocations makes every epoch report what it allocated: the heap
+// bytes and objects of each step in StageEvent, and of each operator in
+// NodeEvent. It is for the memory harnesses in bench/, not for production.
+//
+// Three things come with it. The counters are the whole process's, so the
+// figures are the epoch's only while one pipeline runs at a time. An
+// operator's share can only be told apart while operators do not run at
+// the same time, so this sets each pipeline's parallelism to 1: a run
+// that measures operators is not a run that measures throughput. And the
+// runtime moves these counters a span at a time, so a step that allocated
+// a few hundred bytes can report 0: the figures are for epochs of
+// thousands of rows, not for a handful.
+func MeasureAllocations() Option { return func(c *config) { c.measureAlloc = true } }
 
 // WithOpener makes the engine open storage with o instead of the process
 // default (storage.Open): the checkpoint location, and the storage of every
