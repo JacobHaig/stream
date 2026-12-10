@@ -152,12 +152,7 @@ func (r *runner) saveState(ctx context.Context, epoch uint64) (*stateManifest, e
 	}
 	m := &stateManifest{Version: manifestVersion, Epoch: epoch, Graph: r.g.Name()}
 	var written []dataflow.NodeID
-	// Node files are independent, so each is written as soon as it is
-	// encoded, while the next node is encoded. Their syncs then overlap.
-	var wg sync.WaitGroup
-	var writeErrs []error
-	var errMu sync.Mutex
-	defer wg.Wait()
+	var at []int // the place in m.Nodes of each node of written
 	own := owners(r.g)
 	seq := map[string]int{}
 	for _, n := range r.g.Nodes() {
@@ -175,42 +170,33 @@ func (r *runner) saveState(ctx context.Context, epoch uint64) (*stateManifest, e
 			m.Nodes = append(m.Nodes, kept)
 			continue
 		}
-		var buf bytes.Buffer
-		files, delta := []nodeRef(nil), false
-		if p != nil && r.g.CanDelta(id) && len(p.Files) <= maxDeltas {
-			if err := guard("snapshot", func() error { return r.g.SnapshotNode(id, &buf, true) }); err != nil {
-				return nil, permanent(err)
-			}
-			// Keep a chain no larger than its full snapshot (or a small
-			// floor), so restoring reads at most about twice the state.
-			full, deltas := p.size()
-			if deltas+buf.Len() <= max(full, minFullForDeltas) {
-				delta = true
-				files = append(slices.Clone(p.Files), nodeRef{Epoch: epoch, Size: buf.Len(), Delta: true})
-			} else {
-				buf.Reset()
-			}
+		nm := nodeManifest{ID: int(id), Label: n.Label(), Table: table, Seq: s}
+		if p != nil {
+			nm.Files = p.Files // the chain a delta continues; saveNode replaces it
 		}
-		if !delta {
-			if err := guard("snapshot", func() error { return r.g.SnapshotNode(id, &buf, false) }); err != nil {
-				return nil, permanent(err)
-			}
-			files = []nodeRef{{Epoch: epoch, Size: buf.Len()}}
-		}
-		// Deferred in a sync group, as the manifest is (see writeManifest).
-		wg.Go(func() {
-			if err := r.ckpt.b.Put(storage.Defer(ctx), nodeKey(epoch, int(id)), bytes.NewReader(buf.Bytes())); err != nil {
-				errMu.Lock()
-				writeErrs = append(writeErrs, fmt.Errorf("write state of epoch %d: %w", epoch, err))
-				errMu.Unlock()
-			}
-		})
-		m.Nodes = append(m.Nodes, nodeManifest{ID: int(id), Label: n.Label(), Table: table, Seq: s, Files: files})
+		at = append(at, len(m.Nodes))
+		m.Nodes = append(m.Nodes, nm)
 		written = append(written, id)
 	}
+	// The nodes' states are independent, so they are encoded and written
+	// at the same time. Each node's file does not depend on the others, so
+	// the files are the same in any order.
+	errs := make([]error, len(written))
+	sem := make(chan struct{}, max(runtime.GOMAXPROCS(0), 1))
+	var wg sync.WaitGroup
+	for i, id := range written {
+		nm := &m.Nodes[at[i]]
+		sem <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-sem }()
+			nm.Files, errs[i] = r.saveNode(ctx, epoch, id, nm.Files)
+		})
+	}
 	wg.Wait()
-	if err := errors.Join(writeErrs...); err != nil {
-		return nil, err
+	for _, err := range errs { // the first error in node order
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err := r.hook(hookAfterNodes, epoch); err != nil {
 		return nil, err
@@ -223,6 +209,64 @@ func (r *runner) saveState(ctx context.Context, epoch uint64) (*stateManifest, e
 	}
 	r.lineage = true
 	return m, nil
+}
+
+// saveNode writes the state of node id after epoch and returns the node's
+// files: chain (the files of its last state, if any) with a delta added,
+// or a new full snapshot. A full snapshot is encoded straight into its
+// file, so it is never held in memory as a whole.
+//
+// The files are deferred writes in a sync group, as the manifest is (see
+// writeManifest). An error encoding the state is permanent; an error
+// writing it is not.
+func (r *runner) saveNode(ctx context.Context, epoch uint64, id dataflow.NodeID, chain []nodeRef) ([]nodeRef, error) {
+	ctx = storage.Defer(ctx)
+	key := nodeKey(epoch, int(id))
+	if len(chain) > 0 && r.g.CanDelta(id) && len(chain) <= maxDeltas {
+		var buf bytes.Buffer
+		if err := guard("snapshot", func() error { return r.g.SnapshotNode(id, &buf, true) }); err != nil {
+			return nil, permanent(err)
+		}
+		// Keep a chain no larger than its full snapshot (or a small
+		// floor), so restoring reads at most about twice the state.
+		full, deltas := nodeManifest{Files: chain}.size()
+		if size := buf.Len(); deltas+size <= max(full, minFullForDeltas) {
+			if err := r.ckpt.b.Put(ctx, key, bytes.NewReader(buf.Bytes())); err != nil {
+				return nil, fmt.Errorf("write state of epoch %d: %w", epoch, err)
+			}
+			return append(slices.Clone(chain), nodeRef{Epoch: epoch, Size: size, Delta: true}), nil
+		}
+	}
+	pr, pw := io.Pipe()
+	put := make(chan error, 1)
+	go func() {
+		err := r.ckpt.b.Put(ctx, key, pr)
+		pr.CloseWithError(err) // a Put that stopped early fails the encoding too
+		put <- err
+	}()
+	cw := &countWriter{w: pw}
+	serr := guard("snapshot", func() error { return r.g.SnapshotNode(id, cw, false) })
+	pw.CloseWithError(serr)
+	werr := <-put
+	switch {
+	case serr != nil && (werr == nil || errors.Is(werr, serr)):
+		return nil, permanent(serr) // the encoding failed, and so the write
+	case werr != nil:
+		return nil, fmt.Errorf("write state of epoch %d: %w", epoch, werr)
+	}
+	return []nodeRef{{Epoch: epoch, Size: int(cw.n)}}, nil
+}
+
+// countWriter counts the bytes written through it.
+type countWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *countWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
 }
 
 // loadState restores g from the state of a committed epoch. It returns the
