@@ -171,9 +171,9 @@ func (s *RowsSource) Backlog(ctx context.Context, from []byte) (files int, bytes
 	if err != nil {
 		return 0, 0, s.errorf("%w", err)
 	}
-	files, bytes, err = backlog(ctx, b, s.cfg, o.Files, s.errorf)
+	files, bytes, held, err := backlog(ctx, b, s.cfg, o.Files, s.errorf)
 	if err == nil {
-		s.idle.listed(rev, from, files == 0)
+		s.idle.listed(rev, from, files == 0 && !held)
 	}
 	return files, bytes, err
 }
@@ -252,7 +252,7 @@ func (s *RowsSource) initialSchema(ctx context.Context) (*row.Schema, error) {
 	}
 	sampleCfg := s.cfg
 	sampleCfg.maxFiles, sampleCfg.maxBytes = s.cfg.sample, s.cfg.maxBytes
-	files, err := listNew(ctx, b, sampleCfg, nil, s.errorf)
+	files, _, err := listNew(ctx, b, sampleCfg, nil, s.errorf)
 	if err != nil {
 		return nil, err
 	}
@@ -261,10 +261,15 @@ func (s *RowsSource) initialSchema(ctx context.Context) (*row.Schema, error) {
 		return nil, err
 	}
 	s.mu.Lock()
-	if s.initial == nil {
+	// Nothing to sample yet (an empty folder, or one whose files are all
+	// still settling) pins nothing: the sample is what keeps the initial
+	// column order stable, and an empty one would throw that away.
+	if s.initial == nil && len(files) > 0 {
 		s.initial = schema
 	}
-	schema = s.initial
+	if s.initial != nil {
+		schema = s.initial
+	}
 	s.mu.Unlock()
 	return schema, nil
 }
@@ -290,11 +295,11 @@ func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 	if same {
 		return from, nil
 	}
-	added, more, err := listNewMore(ctx, b, s.cfg, f.Files, s.errorf)
+	added, more, held, err := listNewMore(ctx, b, s.cfg, f.Files, s.errorf)
 	if err != nil {
 		return nil, err
 	}
-	s.idle.listed(rev, from, len(added) == 0)
+	s.idle.listed(rev, from, len(added) == 0 && !held)
 	if len(added) == 0 {
 		return from, nil
 	}
@@ -341,7 +346,7 @@ func (s *RowsSource) prefetch(ctx context.Context, b storage.Bucket, to []byte, 
 	s.mu.Unlock()
 	go func() {
 		defer close(p.done)
-		files, err := listNew(ctx, b, s.cfg, read, s.errorf)
+		files, _, err := listNew(ctx, b, s.cfg, read, s.errorf)
 		if err != nil || len(files) == 0 {
 			p.err = errors.Join(err, errNoPrefetch)
 			return

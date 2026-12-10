@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/uhstray-io/stream/internal/sql/ast"
 	"github.com/uhstray-io/stream/internal/sql/bind"
@@ -163,6 +164,14 @@ func MaxFilesPerEpoch(n int) ReadOption {
 // maxBytesPerEpoch => '64m' (bytes, or a number with k, m, g or t).
 func MaxBytesPerEpoch(n int64) ReadOption {
 	return func(o map[string]string) { o["maxbytesperepoch"] = strconv.FormatInt(n, 10) }
+}
+
+// SettleFor leaves a file alone until it has not been modified for d, for a
+// writer that appends to a file under its final name instead of renaming a
+// finished file into place. The default, 0, reads a file as soon as it is
+// listed. In SQL: settleFor => '5s'.
+func SettleFor(d time.Duration) ReadOption {
+	return func(o map[string]string) { o["settlefor"] = d.String() }
 }
 
 // FileOption sets a read_files option by name, as in SQL: FileOption("sep", ";").

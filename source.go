@@ -54,6 +54,7 @@ type pipelineSources struct {
 var readFilesOptions = map[string]bool{
 	"format": true, "schemaevolutionmode": true, "pathglobfilter": true, "header": true,
 	"delimiter": true, "sep": true, "maxfilesperepoch": true, "maxbytesperepoch": true, "inferschema": true,
+	"settlefor": true,
 }
 
 // noOpReadOptions maps a read_files option to the value that is already the

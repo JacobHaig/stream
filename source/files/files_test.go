@@ -285,9 +285,12 @@ func TestChangedFileFailsRead(t *testing.T) {
 		if got, err := src.Read(t.Context(), nil, to); err == nil && !slices.Equal(got, first) {
 			t.Fatalf("replay = %v, want %v", got, first)
 		}
-		// A changed file is not read again by later epochs.
-		if again := latest(t, src, to); string(again) != string(to) {
-			t.Fatalf("Latest after a change = %s, want %s", again, to)
+		// A file that changed after it was processed is not skipped
+		// quietly: its new content would never be read, so every later
+		// listing fails.
+		put(t, b, "a.jsonl", `{"id":1}`+"\n"+`{"id":2}`)
+		if _, err := src.Latest(t.Context(), to); err == nil || !strings.Contains(err.Error(), "a.jsonl changed") {
+			t.Fatalf("Latest after a change = %v, want a changed-file error", err)
 		}
 	})
 }

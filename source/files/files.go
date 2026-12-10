@@ -18,12 +18,24 @@
 // processed (a replay reads it again). Write each file atomically (write
 // elsewhere, then rename; an S3 PUT is atomic). The offset records each
 // file's size and ETag (or modification time where the backend has no
-// ETag); if a file no longer matches when it is read, Read fails with an
-// error rather than return different rows on a replay. A file that changes
-// after it was processed is never read again: the source tracks keys, not
-// versions. Keys with a segment that starts with '.'
-// or '_' (for example "_SUCCESS" or ".part-0.tmp") are ignored. A file that
-// appears later is picked up even if its key sorts before files already read.
+// ETag).
+//
+// A file that no longer matches what the offset recorded for it is an
+// error, and stays an error: Read fails rather than return different rows
+// on a replay, and every later listing fails too. That second check is
+// what makes a broken writer loud. The source skips a processed file by
+// key, so bytes appended to it after it was read would otherwise never be
+// read and nothing would say so. The way out is to make the file match
+// again, or to rebuild the pipeline from the start of its sources
+// (engine.FullRefresh).
+//
+// SettleFor is for a writer that cannot rename and appends to the file
+// under its final name: the source then leaves a file alone until it has
+// stopped changing, so it is read once and whole instead of halfway.
+//
+// Keys with a segment that starts with '.' or '_' (for example "_SUCCESS"
+// or ".part-0.tmp") are ignored. A file that appears later is picked up
+// even if its key sorts before files already read.
 //
 // # Offsets
 //
@@ -78,6 +90,7 @@ type Option func(*config)
 type config struct {
 	maxFiles int
 	maxBytes int64
+	settle   time.Duration
 	glob     string
 	open     storage.Opener
 	skip     bool
@@ -108,6 +121,24 @@ func MaxBytesPerEpoch(n int64) Option { return func(c *config) { c.maxBytes = n 
 
 // DefaultMaxBytesPerEpoch is the MaxBytesPerEpoch default of Rows.
 const DefaultMaxBytesPerEpoch = 128 << 20
+
+// SettleFor leaves a file alone until it has not been modified for d, so
+// that a writer which appends to a file under its final name is read once,
+// whole, rather than caught halfway. d <= 0, the default, reads a file as
+// soon as it is listed, which is right for a writer that renames each
+// finished file into place.
+//
+// A file read halfway is never lost quietly: whatever the window, a file
+// that no longer matches what the offset recorded for it fails the next
+// listing (see the package documentation). The window is what turns that
+// failure into an ordinary read for a writer that cannot rename.
+//
+// d is compared with the backend's modification time for the file, so it
+// is only as good as that clock. Make it comfortably larger than the
+// backend's timestamp granularity and than the difference between the two
+// clocks: S3 reports whole seconds, so a file there can look up to a
+// second older than it is, which takes a second off the window.
+func SettleFor(d time.Duration) Option { return func(c *config) { c.settle = d } }
 
 // WithOpener makes the source open its URL with open (for example one built
 // by s3.Opener with explicit credentials) instead of storage.Open. It takes
@@ -213,9 +244,9 @@ func (s *source[T]) Backlog(ctx context.Context, from []byte) (files int, bytes 
 	if err != nil {
 		return 0, 0, s.errorf("%w", err)
 	}
-	files, bytes, err = backlog(ctx, b, s.cfg, done, s.errorf)
+	files, bytes, held, err := backlog(ctx, b, s.cfg, done, s.errorf)
 	if err == nil {
-		s.idle.listed(rev, from, files == 0)
+		s.idle.listed(rev, from, files == 0 && !held)
 	}
 	return files, bytes, err
 }
@@ -246,11 +277,11 @@ func (s *source[T]) Latest(ctx context.Context, from typed.Offset) (typed.Offset
 	if err != nil {
 		return nil, s.errorf("%w", err)
 	}
-	added, err := listNew(ctx, b, s.cfg, done, s.errorf)
+	added, held, err := listNew(ctx, b, s.cfg, done, s.errorf)
 	if err != nil {
 		return from, err
 	}
-	s.idle.listed(rev, from, len(added) == 0)
+	s.idle.listed(rev, from, len(added) == 0 && !held)
 	if len(added) == 0 {
 		return from, nil
 	}
@@ -260,59 +291,98 @@ func (s *source[T]) Latest(ctx context.Context, from typed.Offset) (typed.Offset
 // listNew lists the files under the prefix that match the options and are
 // not in done (sorted by key), in key order, up to MaxFilesPerEpoch and
 // MaxBytesPerEpoch.
-func listNew(ctx context.Context, b storage.Bucket, cfg config, done []fileEntry, errorf func(string, ...any) error) ([]fileEntry, error) {
-	added, _, err := listNewMore(ctx, b, cfg, done, errorf)
-	return added, err
+func listNew(ctx context.Context, b storage.Bucket, cfg config, done []fileEntry, errorf func(string, ...any) error) ([]fileEntry, bool, error) {
+	added, _, held, err := listNewMore(ctx, b, cfg, done, errorf)
+	return added, held, err
 }
 
 // listNewMore is listNew that also reports whether a limit left new files
 // out (more files wait for the next epoch).
-func listNewMore(ctx context.Context, b storage.Bucket, cfg config, done []fileEntry, errorf func(string, ...any) error) (added []fileEntry, more bool, err error) {
+func listNewMore(ctx context.Context, b storage.Bucket, cfg config, done []fileEntry, errorf func(string, ...any) error) (added []fileEntry, more, held bool, err error) {
 	if cfg.glob != "" {
 		if _, err := path.Match(cfg.glob, ""); err != nil {
-			return nil, false, errorf("glob %q: %w", cfg.glob, err)
+			return nil, false, false, errorf("glob %q: %w", cfg.glob, err)
 		}
 	}
 	var size int64
 	full := false
+	now := time.Now()
 	for info, err := range b.List(ctx, "") {
 		if err != nil {
-			return nil, false, errorf("list: %w", err)
+			return nil, false, false, errorf("list: %w", err)
 		}
-		key := info.Key
-		if ignored(key) || !cfg.matches(key) || contains(done, key) {
+		take, young, err := cfg.consider(done, info, now, errorf)
+		if err != nil {
+			return nil, false, false, err
+		}
+		held = held || young
+		if !take {
 			continue
 		}
 		if full || cfg.maxBytes > 0 && len(added) > 0 && size+info.Size > cfg.maxBytes {
-			return added, true, nil
+			return added, true, held, nil
 		}
 		added = append(added, entryOf(info))
 		size += info.Size
 		full = cfg.maxFiles > 0 && len(added) >= cfg.maxFiles
 	}
-	return added, false, nil
+	return added, false, held, nil
 }
 
 // backlog counts the files under the prefix that match the options and are
 // not in done, and their total size, from one listing without reading any
 // file. The per-epoch limits do not apply: this is everything waiting.
-func backlog(ctx context.Context, b storage.Bucket, cfg config, done []fileEntry, errorf func(string, ...any) error) (files int, bytes int64, err error) {
+func backlog(ctx context.Context, b storage.Bucket, cfg config, done []fileEntry, errorf func(string, ...any) error) (files int, bytes int64, held bool, err error) {
 	if cfg.glob != "" {
 		if _, err := path.Match(cfg.glob, ""); err != nil {
-			return 0, 0, errorf("glob %q: %w", cfg.glob, err)
+			return 0, 0, false, errorf("glob %q: %w", cfg.glob, err)
 		}
 	}
+	now := time.Now()
 	for info, err := range b.List(ctx, "") {
 		if err != nil {
-			return 0, 0, errorf("list: %w", err)
+			return 0, 0, false, errorf("list: %w", err)
 		}
-		if ignored(info.Key) || !cfg.matches(info.Key) || contains(done, info.Key) {
+		take, young, err := cfg.consider(done, info, now, errorf)
+		if err != nil {
+			return 0, 0, false, err
+		}
+		held = held || young
+		if !take {
 			continue
 		}
 		files++
 		bytes += info.Size
 	}
-	return files, bytes, nil
+	return files, bytes, held, nil
+}
+
+// consider classifies one listed object against the offset. take says it is
+// input this epoch may read; young says it is new but still inside its
+// settle window (SettleFor), so the folder must be listed again rather than
+// reported as fully consumed.
+//
+// A file the offset already records has been read, so its content must not
+// change. If it no longer matches, the listing fails: bytes appended to a
+// recorded file would never be read, because the source skips a file by
+// key, and content that replaced it would make a replay return different
+// rows. The per-read check in fetch covers only the window between planning
+// an epoch and reading it; this is the same check for the rest of the
+// file's life, and it is what keeps the loss from being silent.
+func (c config) consider(done []fileEntry, info storage.ObjectInfo, now time.Time, errorf func(string, ...any) error) (take, young bool, err error) {
+	if ignored(info.Key) || !c.matches(info.Key) {
+		return false, false, nil
+	}
+	if was, ok := recorded(done, info.Key); ok {
+		if cur := entryOf(info); cur != was {
+			return false, false, changed(errorf, was, cur)
+		}
+		return false, false, nil
+	}
+	if c.settle > 0 && now.Sub(info.ModTime) < c.settle {
+		return false, true, nil
+	}
+	return true, false, nil
 }
 
 // SourcePath returns url with the glob pattern, if any, joined to its path
@@ -586,8 +656,17 @@ func entryOf(info storage.ObjectInfo) fileEntry {
 
 // contains reports whether the sorted entries hold key.
 func contains(entries []fileEntry, key string) bool {
-	_, found := slices.BinarySearchFunc(entries, key, func(e fileEntry, k string) int { return strings.Compare(e.Key, k) })
+	_, found := recorded(entries, key)
 	return found
+}
+
+// recorded returns what the sorted entries hold for key.
+func recorded(entries []fileEntry, key string) (fileEntry, bool) {
+	i, found := slices.BinarySearchFunc(entries, key, func(e fileEntry, k string) int { return strings.Compare(e.Key, k) })
+	if !found {
+		return fileEntry{}, false
+	}
+	return entries[i], true
 }
 
 // TODO(phase 3): the offset lists every file ever processed, so it grows

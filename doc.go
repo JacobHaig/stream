@@ -66,6 +66,7 @@
 //	Glob(pattern)               pathGlobFilter          read only matching file names
 //	MaxFilesPerEpoch(n)         maxFilesPerEpoch        new files per epoch (default 1000; 0: no limit)
 //	MaxBytesPerEpoch(n)         maxBytesPerEpoch        bytes per epoch (default 128 MiB; 0: no limit; SQL also takes '64m')
+//	SettleFor(d)                settleFor               leave a file alone until it stops changing (default 0: read it at once)
 //	FileOption("sep", ";")      sep, delimiter          CSV field separator
 //	FileOption("inferSchema", "false")  inferSchema     read every CSV column as a string
 //
