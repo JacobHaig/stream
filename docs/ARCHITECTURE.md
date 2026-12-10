@@ -78,6 +78,7 @@ there is one runtime, not one per table kind (ADR-0001).
 | `engine/` | Runs many pipelines: epochs, DAG scheduling, offset log, commit log, checkpoints, triggers, event log, retries |
 | `observe/` | The run model the dashboard shows (pipelines, updates, flows, epochs, spans), recorded from engine events, with persisted update history and metric samples |
 | `internal/metrics/` | Our own metrics library: counters, gauges, histograms, and the Prometheus text format |
+| `internal/catalog/` | The three-level namespace over a lake (`catalog.schema.table`): its files under `<storage>/_catalog/`, the reader that joins them with the tables themselves, and the registration a running service does |
 | `schedule/` | The long-lived service: triggers (every, on_arrival, continuous, cron, manual, once), cheap source checks, upstream wake-ups, control (pause, resume, run now, full refresh, cancel) |
 | `server/` | `stream serve` as a library: HTTP API, SSE, `/metrics`, health checks, auth; `server.New` (Go pipelines) and `server.FromConfig` (`stream.yaml`) |
 | `server/ui/` | The embedded dashboard: plain HTML, CSS and JavaScript with no build step |
@@ -347,6 +348,51 @@ number of live rows after it, which the dashboard shows.
   and retries on conflict.
 - **Idempotency**: a commit for an epoch this writer already committed is a
   no-op.
+
+## Catalog
+
+The tables of a lake are named in three levels, as in Unity Catalog:
+
+```
+catalog . schema . table        main.ingest.orders
+```
+
+The catalog is one lake (the `storage` of a project, `main` by default).
+The schema is the pipeline that owns the table. Nothing moves on disk: a
+SQL project already stores its tables flat under the lake and already
+requires a table name to be unique across its pipelines, so the three-level
+name is a view over what is there.
+
+Two sources, joined on the table's location:
+
+- **Derived, on every read.** Which tables exist (a folder of the lake that
+  holds a `_log/`), their columns, schema history, versions, row counts and
+  size. All of it is read through package `table`, so the catalog does not
+  depend on the on-disk format of a table and cannot hold a stale copy of
+  it. A lake written before the catalog existed lists in full, in the
+  schema `default`.
+- **Registered, by the service.** The owner pipeline, the table type, the
+  format, the lineage and the comment. These are not in the table log at
+  all: only the pipeline definition knows them. The service writes one file
+  per table under `<storage>/_catalog/`, as indented JSON, and rewrites it
+  only when a fact changed. It is not a commit-time write: the catalog
+  stays out of the epoch's sync group (ADR-0011), and a table that has not
+  committed yet still appears.
+
+```
+<storage>/_catalog/_catalog.json          the catalog: name and comment
+<storage>/_catalog/<schema>/_schema.json  a schema: comment, owner pipeline
+<storage>/_catalog/<schema>/<table>.json  a table descriptor
+```
+
+`comment` belongs to the user: registration never overwrites one. The files
+are the whole catalog, so a workspace process that can read the lake can
+read the catalog without the engine, the SQL or a running service.
+
+The API is `GET /api/catalog...` (server/API.md), and the dashboard's
+Catalog Explorer is its tree, with a page per table. SQL resolves a
+qualified name through the same namespace: `main.ingest.orders` and
+`ingest.orders` name the same table as `orders`.
 
 ## Storage
 

@@ -99,6 +99,14 @@ Ctrl-C to stop.
 - **Dashboard:** open the printed URL. It shows every pipeline, its graph
   of tables, each update with its flows and timings, and each table's
   schema, versions and rows.
+- **Catalog:** the Catalog Explorer lists every table of the lake as
+  `catalog.schema.table`, in the style of Unity Catalog: the catalog is
+  the lake, the schema is the pipeline that owns the table. A table page
+  shows its columns, sample rows, version history, lineage and details.
+  The catalog is kept in the lake itself, as readable JSON under
+  `<storage>/_catalog/`, so another program can read it; tables already in
+  a lake appear without any action. SQL can name a table in full:
+  `SELECT * FROM main.ingest.orders`.
 - **Metrics:** Prometheus text format at `/metrics`. `/healthz` and
   `/readyz` are for health checks.
 - **Auth:** the default address, `127.0.0.1:8081`, is reachable from this
