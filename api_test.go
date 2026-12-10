@@ -2,7 +2,9 @@ package stream_test
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +12,8 @@ import (
 	"github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/storage"
+	"github.com/uhstray-io/stream/typed"
 	"github.com/uhstray-io/stream/zset"
 )
 
@@ -311,6 +315,9 @@ func TestTableLocation(t *testing.T) {
 		if got := plan.TableLocation(c.storage, "users"); got != stream.TableLocation(c.storage, "users") {
 			t.Errorf("differs from plan.TableLocation: %q", got)
 		}
+		if got := typed.TableLocation(c.storage, "users"); got != stream.TableLocation(c.storage, "users") {
+			t.Errorf("differs from typed.TableLocation: %q", got)
+		}
 	}
 	p := stream.NewPipeline("x", stream.Storage("mem://lake"))
 	p.StreamingTable("moved", p.ReadTable("t"), stream.Location("mem://elsewhere/m"))
@@ -319,6 +326,47 @@ func TestTableLocation(t *testing.T) {
 	}
 	if got := p.TableLocation("other"); got != "mem://lake/other" {
 		t.Errorf("default: %q", got)
+	}
+}
+
+// TestTableLocationUsesOneSeparator checks that a storage URL that is a bare
+// local path (what storage.Open reads as a directory) does not come back
+// with the OS separator and '/' mixed, as it did on Windows.
+func TestTableLocationUsesOneSeparator(t *testing.T) {
+	lake := filepath.Join(t.TempDir(), "lake")
+	loc := stream.TableLocation(lake, "orders")
+	if strings.ContainsAny(loc, `\`) {
+		t.Errorf("TableLocation(%q, \"orders\") = %q: backslash left in the path", lake, loc)
+	}
+	if want := filepath.ToSlash(lake) + "/orders"; loc != want {
+		t.Errorf("TableLocation(%q, \"orders\") = %q, want %q", lake, loc, want)
+	}
+
+	// The location still opens the directory the pipeline writes to, so the
+	// change is spelling only.
+	b, err := storage.Open(t.Context(), loc)
+	if err != nil {
+		t.Fatalf("storage.Open(%q): %v", loc, err)
+	}
+	if err := b.Put(t.Context(), "k", strings.NewReader("v")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(lake, "orders", "k")); err != nil {
+		t.Errorf("wrote somewhere else: %v", err)
+	}
+
+	// Windows spellings, checked on every OS through plan's rule: a trailing
+	// separator must not survive either.
+	if runtime.GOOS == "windows" {
+		for _, c := range []struct{ storage, want string }{
+			{`C:\lake`, "C:/lake/orders"},
+			{`C:\lake\`, "C:/lake/orders"},
+			{`C:/lake`, "C:/lake/orders"},
+		} {
+			if got := stream.TableLocation(c.storage, "orders"); got != c.want {
+				t.Errorf("TableLocation(%q) = %q, want %q", c.storage, got, c.want)
+			}
+		}
 	}
 }
 

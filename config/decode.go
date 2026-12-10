@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -619,7 +620,10 @@ func (d *decoder) checkLocation(n *node, what, loc string) {
 }
 
 // joinLocation joins a storage path or URL with a name. A URL's query
-// stays at the end, as in stream.TableLocation.
+// stays at the end, and a bare local path gets '/' separators throughout,
+// both as in stream.TableLocation. This package keeps its own copy of that
+// rule because it depends on nothing but the standard library; the two must
+// return the same location for the same input.
 func joinLocation(base, name string) string {
 	if isURL(base) {
 		path, query, hasQuery := strings.Cut(base, "?")
@@ -629,7 +633,7 @@ func joinLocation(base, name string) string {
 		}
 		return path
 	}
-	return strings.TrimRight(base, "/\\") + "/" + name
+	return strings.TrimRight(filepath.ToSlash(base), "/") + "/" + name
 }
 
 // expandEnv expands ${VAR} and ${VAR:-default} in s. "$${" writes a

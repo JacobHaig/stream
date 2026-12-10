@@ -417,18 +417,10 @@ func appendNew(list []string, s string) []string {
 	return append(list, s)
 }
 
-// joinLocation joins a storage URL with a table name, like stream.Storage.
-func joinLocation(storage, name string) string {
-	if storage == "" {
-		return ""
-	}
-	path, query, hasQuery := strings.Cut(storage, "?")
-	path = strings.TrimRight(path, "/") + "/" + name
-	if hasQuery {
-		path += "?" + query
-	}
-	return path
-}
+// joinLocation joins a storage URL with a table name. It is
+// plan.TableLocation, the rule the compiler and the engine use, so that the
+// location the dashboard shows is the one the pipeline writes to.
+func joinLocation(storage, name string) string { return plan.TableLocation(storage, name) }
 
 // NormalizeLocation is table.NormalizeLocation: the key that identifies a
 // table location across spellings.

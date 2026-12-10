@@ -176,6 +176,13 @@ func TestDefaults(t *testing.T) {
 	if c.Checkpoints != "s3://b/p/_checkpoints?region=eu-west-1&path_style=true" {
 		t.Errorf("checkpoints %q", c.Checkpoints)
 	}
+	// A local path keeps one separator form, as in stream.TableLocation. On
+	// Windows `lake\sub` must not come back as `lake\sub/_checkpoints`.
+	local := filepath.Join("lake", "sub")
+	c = mustParse(t, "storage: '"+local+"'\n", env())
+	if want := filepath.ToSlash(local) + "/_checkpoints"; c.Checkpoints != want {
+		t.Errorf("checkpoints %q, want %q", c.Checkpoints, want)
+	}
 }
 
 func TestInheritance(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"sort"
@@ -351,11 +352,21 @@ func checkName(name string) error {
 // name, with any query parameters kept at the end.
 // TableLocation("s3://b/lake?region=x", "orders") is
 // "s3://b/lake/orders?region=x". It returns "" when storageURL is "".
+//
+// A storage URL without a scheme is a local path (storage.OpenDefault reads
+// it that way). Its separators become '/', so that the result never mixes
+// the two forms on Windows: TableLocation(`C:\lake`, "orders") is
+// "C:/lake/orders", not `C:\lake/orders`. Both name the same directory, and
+// '/' is the form the rest of the system uses, including
+// table.NormalizeLocation.
 func TableLocation(storageURL, name string) string {
 	if storageURL == "" {
 		return ""
 	}
 	path, query, hasQuery := strings.Cut(storageURL, "?")
+	if !strings.Contains(path, "://") {
+		path = filepath.ToSlash(path)
+	}
 	path = strings.TrimRight(path, "/") + "/" + name
 	if hasQuery {
 		path += "?" + query
