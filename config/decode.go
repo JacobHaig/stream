@@ -412,8 +412,9 @@ func (d *decoder) setting(key string, v *node, what string, s *Settings) {
 	}
 }
 
-// trigger decodes `continuous`, `manual`, or a mapping with one of every,
-// cron, continuous: true or manual: true (and timezone with cron).
+// trigger decodes `continuous`, `manual`, `on_arrival`, or a mapping with
+// one of every, on_arrival, cron, continuous: true or manual: true (and
+// settle with on_arrival, timezone with cron).
 func (d *decoder) trigger(n *node, what string, t *Trigger) {
 	if n.null {
 		return
@@ -424,13 +425,13 @@ func (d *decoder) trigger(n *node, what string, t *Trigger) {
 			return
 		}
 		switch k := TriggerKind(strings.ToLower(v)); k {
-		case TriggerContinuous, TriggerManual:
+		case TriggerContinuous, TriggerManual, TriggerOnArrival:
 			*t = Trigger{Kind: k}
 		default:
 			if _, err := parseDuration(v); err == nil {
 				d.errorf(n, "%s %q: write { every: %s }", what, v, v)
 			} else {
-				d.errorf(n, "%s must be continuous, manual, { every: <duration> } or { cron: \"<expression>\" }, not %q", what, v)
+				d.errorf(n, "%s must be continuous, manual, on_arrival, { every: <duration> }, { on_arrival: <duration> } or { cron: \"<expression>\" }, not %q", what, v)
 			}
 		}
 		return
@@ -438,8 +439,8 @@ func (d *decoder) trigger(n *node, what string, t *Trigger) {
 	before := len(d.errs)
 	var out Trigger
 	var kinds []string
-	var tzNode *node
-	d.mapping(n, what, []string{"every", "cron", "timezone", "continuous", "manual"}, func(key string, v *node) {
+	var tzNode, settleNode *node
+	d.mapping(n, what, []string{"every", "on_arrival", "settle", "cron", "timezone", "continuous", "manual"}, func(key string, v *node) {
 		w := what + "." + key
 		switch key {
 		case "every":
@@ -447,6 +448,17 @@ func (d *decoder) trigger(n *node, what string, t *Trigger) {
 			out.Kind = TriggerEvery
 			if d.duration(v, w, &out.Every); out.Every < 0 || out.Every == 0 && !v.null && len(d.errs) == before {
 				d.errorf(v, "%s must be more than 0", w)
+			}
+		case "on_arrival":
+			kinds = append(kinds, key)
+			out.Kind = TriggerOnArrival
+			if d.duration(v, w, &out.Every); out.Every < 0 || out.Every == 0 && !v.null && len(d.errs) == before {
+				d.errorf(v, "%s must be more than 0", w)
+			}
+		case "settle":
+			settleNode = v
+			if d.duration(v, w, &out.Settle); out.Settle < 0 || out.Settle == 0 && !v.null && len(d.errs) == before {
+				d.errorf(v, "%s must be more than 0; for no settle window use { every: <duration> }", w)
 			}
 		case "cron":
 			kinds = append(kinds, key)
@@ -476,7 +488,7 @@ func (d *decoder) trigger(n *node, what string, t *Trigger) {
 	case len(d.errs) > before:
 		return
 	case len(kinds) == 0:
-		d.errorf(n, "%s needs one of every, cron, continuous: true or manual: true", what)
+		d.errorf(n, "%s needs one of every, on_arrival, cron, continuous: true or manual: true", what)
 		return
 	case len(kinds) > 1:
 		d.errorf(n, "%s has both %s and %s; give only one", what, kinds[0], kinds[1])
@@ -484,7 +496,11 @@ func (d *decoder) trigger(n *node, what string, t *Trigger) {
 	case tzNode != nil && out.Kind != TriggerCron:
 		d.errorf(tzNode, "%s.timezone is only used with cron", what)
 		return
-	case out.Kind == TriggerEvery && out.Every == 0, out.Kind == TriggerCron && out.Cron == "":
+	case settleNode != nil && out.Kind != TriggerOnArrival:
+		d.errorf(settleNode, "%s.settle is only used with on_arrival", what)
+		return
+	case out.Kind == TriggerEvery && out.Every == 0, out.Kind == TriggerOnArrival && out.Every == 0,
+		out.Kind == TriggerCron && out.Cron == "":
 		d.errorf(n, "%s.%s needs a value", what, kinds[0])
 		return
 	}

@@ -42,7 +42,9 @@
 //	  format: text                     # text or json
 //
 //	defaults:                          # settings every pipeline inherits
-//	  trigger: { every: 10s }          # or continuous, manual, { cron: "0 * * * *" },
+//	  trigger: { every: 10s }          # or on_arrival, continuous, manual,
+//	                                   # { on_arrival: 250ms, settle: 1s },
+//	                                   # { cron: "0 * * * *" },
 //	                                   # { cron: "@daily" } (quoted: @ cannot start a plain value)
 //	  parallelism: 0                   # 0: the engine's default
 //	  refresh_policy: recompute        # or new_data_only
@@ -224,6 +226,7 @@ type TriggerKind string
 // --once` uses it.
 const (
 	TriggerEvery      TriggerKind = "every"      // poll sources at an interval
+	TriggerOnArrival  TriggerKind = "on_arrival" // run soon after a file lands in a source folder
 	TriggerContinuous TriggerKind = "continuous" // run updates back to back
 	TriggerCron       TriggerKind = "cron"       // run on a cron schedule
 	TriggerManual     TriggerKind = "manual"     // run only from the API or dashboard
@@ -245,8 +248,12 @@ var CronMacros = map[string]string{
 // Trigger says when a pipeline runs.
 type Trigger struct {
 	Kind TriggerKind
-	// Every is the polling interval of TriggerEvery.
+	// Every is the polling interval of TriggerEvery, or how often
+	// TriggerOnArrival looks at the sources.
 	Every time.Duration
+	// Settle is how long TriggerOnArrival waits for new input to stop
+	// changing before it starts an epoch. 0 is the scheduler's default.
+	Settle time.Duration
 	// Cron is the cron expression of TriggerCron, as written: 5 fields
 	// (minute, hour, day of month, month, day of week) or one of
 	// CronMacros.
@@ -260,6 +267,12 @@ func (t Trigger) String() string {
 	switch t.Kind {
 	case TriggerEvery:
 		return "every " + formatDuration(t.Every)
+	case TriggerOnArrival:
+		out := "on_arrival " + formatDuration(t.Every)
+		if t.Settle > 0 {
+			out += " settle " + formatDuration(t.Settle)
+		}
+		return out
 	case TriggerCron:
 		if t.Timezone != "" {
 			return fmt.Sprintf("cron %q in %s", t.Cron, t.Timezone)

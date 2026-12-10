@@ -217,6 +217,9 @@ func TestTriggers(t *testing.T) {
 		{"{ every: 1m, manual: false }", Trigger{Kind: TriggerEvery, Every: time.Minute}},
 		{`{ cron: "0 3 * * *" }`, Trigger{Kind: TriggerCron, Cron: "0 3 * * *"}},
 		{`{ cron: "@daily", timezone: UTC }`, Trigger{Kind: TriggerCron, Cron: "@daily", Timezone: "UTC"}},
+		{"on_arrival", Trigger{Kind: TriggerOnArrival}},
+		{"{ on_arrival: 250ms }", Trigger{Kind: TriggerOnArrival, Every: 250 * time.Millisecond}},
+		{"{ on_arrival: 1s, settle: 5s }", Trigger{Kind: TriggerOnArrival, Every: time.Second, Settle: 5 * time.Second}},
 	}
 	for _, tt := range ok {
 		c := mustParse(t, "defaults:\n  trigger: "+tt.in+"\n", env())
@@ -226,8 +229,12 @@ func TestTriggers(t *testing.T) {
 	}
 	bad := []struct{ in, want string }{
 		{"30s", `stream.yaml:2:12: defaults.trigger "30s": write { every: 30s }`},
-		{"sometimes", `stream.yaml:2:12: defaults.trigger must be continuous, manual, { every: <duration> } or { cron: "<expression>" }, not "sometimes"`},
-		{"{}", `stream.yaml:2:12: defaults.trigger needs one of every, cron, continuous: true or manual: true`},
+		{"sometimes", `stream.yaml:2:12: defaults.trigger must be continuous, manual, on_arrival, { every: <duration> }, { on_arrival: <duration> } or { cron: "<expression>" }, not "sometimes"`},
+		{"{}", `stream.yaml:2:12: defaults.trigger needs one of every, on_arrival, cron, continuous: true or manual: true`},
+		{"{ on_arrival: 0 }", `stream.yaml:2:26: defaults.trigger.on_arrival must be more than 0`},
+		{"{ on_arrival: 1s, settle: 0 }", `stream.yaml:2:38: defaults.trigger.settle must be more than 0; for no settle window use { every: <duration> }`},
+		{"{ every: 1m, settle: 2s }", `stream.yaml:2:33: defaults.trigger.settle is only used with on_arrival`},
+		{"{ every: 1m, on_arrival: 1s }", `stream.yaml:2:12: defaults.trigger has both every and on_arrival; give only one`},
 		{"{ every: 1m, cron: '* * * * *' }", `stream.yaml:2:12: defaults.trigger has both every and cron; give only one`},
 		{"{ every: 0 }", `stream.yaml:2:21: defaults.trigger.every must be more than 0`},
 		{"{ every: }", `stream.yaml:2:12: defaults.trigger.every needs a value`},

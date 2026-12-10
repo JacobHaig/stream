@@ -28,6 +28,9 @@ func TestTrigger(t *testing.T) {
 		{config.Trigger{Kind: config.TriggerOnce}, "once", "once"},
 		{config.Trigger{Kind: config.TriggerCron, Cron: "0 3 * * *"}, "cron", "cron 0 3 * * *"},
 		{config.Trigger{Kind: config.TriggerCron, Cron: "@daily", Timezone: "UTC"}, "cron", "cron @daily in UTC"},
+		{config.Trigger{Kind: config.TriggerOnArrival}, "on_arrival", "on_arrival 250ms settle 1s"},
+		{config.Trigger{Kind: config.TriggerOnArrival, Every: 500 * time.Millisecond}, "on_arrival", "on_arrival 500ms settle 1s"},
+		{config.Trigger{Kind: config.TriggerOnArrival, Every: time.Second, Settle: 5 * time.Second}, "on_arrival", "on_arrival 1s settle 5s"},
 	}
 	for _, tt := range tests {
 		got, err := server.Trigger(tt.in)

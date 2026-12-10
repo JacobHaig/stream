@@ -71,6 +71,12 @@ func writeSettings(b *strings.Builder, indent int, s Settings) {
 	switch s.Trigger.Kind {
 	case TriggerEvery:
 		trig = "{ every: " + formatDuration(s.Trigger.Every) + " }"
+	case TriggerOnArrival:
+		trig = "{ on_arrival: " + formatDuration(s.Trigger.Every)
+		if s.Trigger.Settle > 0 {
+			trig += ", settle: " + formatDuration(s.Trigger.Settle)
+		}
+		trig += " }"
 	case TriggerCron:
 		trig = "{ cron: " + quote(s.Trigger.Cron)
 		if s.Trigger.Timezone != "" {

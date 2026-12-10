@@ -92,6 +92,8 @@ func Trigger(t config.Trigger) (schedule.Trigger, error) {
 	switch t.Kind {
 	case config.TriggerEvery:
 		return schedule.Every(t.Every), nil
+	case config.TriggerOnArrival:
+		return schedule.OnArrival(t.Every, t.Settle), nil
 	case config.TriggerContinuous:
 		return schedule.Continuous(), nil
 	case config.TriggerManual:

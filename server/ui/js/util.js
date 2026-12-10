@@ -173,6 +173,7 @@ export function triggerText(tr) {
   if (typeof tr === 'string') return tr;
   switch (tr.kind || tr.type) {
     case 'every': return `Every ${tr.every || tr.interval}`;
+    case 'on_arrival': return `On arrival (checks every ${tr.every}, settles ${tr.settle})`;
     case 'cron': return `Cron ${tr.cron || tr.expr}${tr.timezone ? ' (' + tr.timezone + ')' : ''}`;
     case 'continuous': return 'Continuous';
     case 'manual': return 'Manual';
