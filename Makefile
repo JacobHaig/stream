@@ -185,16 +185,20 @@ spine-bench-full: ## P1's correctness and throughput run: 50M changes against th
 
 # What P1's memory, latency and GC checks are about is state larger than the
 # memory the process may use, not a larger absolute size. This target shrinks
-# the budget instead of growing the data, so it proves the same thing on a
-# tenth of the disk: 2.04 GiB of state behind a 64 MiB write buffer, 32x,
-# with GOMEMLIMIT set as a worker would set it. The target it replaced asked
-# for a 20 GiB spine and about 50 GB of free disk, which bought a larger
-# number and the same ratio.
+# the budget instead of growing the data: 2.04 GiB of state behind a 64 MiB
+# write buffer, 32x, with GOMEMLIMIT set as a worker would set it. The
+# target it replaced asked for a 20 GiB spine and about 50 GB of free disk,
+# which bought a larger number and the same ratio.
 #
 # The arithmetic: one entry costs keysize + rowsize + 5 bytes on disk, so
 # 16 + 200 + 5 = 221 (222.1 measured, with the block index). 3.2M keys x 4
 # rows is 12.8M cells, and 32M changes over them leave 77% of the cells with
 # a weight that is not zero, so the spine holds about 9.87M entries, or
 # 2.04 GiB. 2.04 GiB / 64 MiB = 32.7.
-spine-bench-state-over-memory: ## P1's memory, latency and GC run: 2 GiB of state behind a 64 MiB write buffer, 32x, no oracle (minutes, ~9 GB of disk, removed at the end)
+#
+# The disk it needs is not the state: writing it costs 3.10x in write
+# amplification, and a compaction holds the old runs and the merged run at
+# once, so the measured peak is 20.87 GiB and 5.70 GiB is left at the end.
+# All of it is removed when the run ends.
+spine-bench-state-over-memory: ## P1's memory, latency and GC run: 2 GiB of state behind a 64 MiB write buffer, 32x, no oracle (3 min, 21 GB of disk at its peak, removed at the end)
 	$(GO) run ./internal/spine/cmd/spinebench -changes 32000000 -keys 3200000 -rows 4 		-keysize 16 -rowsize 200 -mem 64MiB -cache 32MiB -gomemlimit 128MiB 		-epoch 2000000 -lookups 100000 -verify=false 		-json spine-p1-state-over-memory.json -label "P1 state 32x the write-buffer budget"

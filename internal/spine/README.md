@@ -83,8 +83,39 @@ not what they test. What they test is a spine larger than the memory the
 process may use, and the same thing is proved by making the budget small:
 `make spine-bench-state-over-memory` puts 2.04 GiB of state behind a
 64 MiB write buffer, a ratio of 32, against the 4 the plan's check 0.1
-asks for. It needs about 9 GB of disk for a few minutes and leaves
-nothing, where the 20 GiB target needed about 50 GB and left it.
+asks for. It runs in about three minutes and leaves nothing, where the
+20 GiB target needed about 50 GB of disk and left it.
+
+It still wants disk while it runs. The state is 2.04 GiB, but writing it
+costs 3.10x in write amplification, and a compaction holds the old runs
+and the merged run at once, so the measured peak is 20.87 GiB with 5.70
+GiB left at the end, all of it removed when the run ends. Keep 25 GB
+free.
+
+## What the ratio run measured
+
+2026-12-10, go1.27.5, Windows, 24 cores, one run, with a replay benchmark
+of another agent sharing the machine:
+
+| | measured | the plan asks for |
+| --- | ---: | --- |
+| state against the write buffer | 32.6x | 4x or more |
+| state against buffer plus cache | 21.7x | — |
+| peak resident set | 135.4 MiB | within the budget |
+| against its ceiling | 1.29x | — |
+| GC CPU share | 0.14% | under 15% |
+| GC pause p99 | 0.655 ms | — |
+| cold lookup p50 / p99 | 27.3 us / 73.3 us | — |
+| load | 292,959 changes/s | — |
+
+The ceiling is the start RSS plus the write buffer, the block cache and a
+few block buffers: 105.26 MiB. The process stayed within 1.29x of it
+while holding 32 times that much state, and the collector cost 0.14% of
+CPU against a fail condition of about 15%. A cold lookup, with the block
+cache emptied first, is 27 us at the median.
+
+The limiting cost of the load is merging runs, 42% of it. That is the
+number to improve next, not the lookups.
 
 Growing the data was the wrong way to prove it for two reasons. The ratio
 of state to memory is what the write path, the block cache and the
