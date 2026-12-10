@@ -103,7 +103,18 @@ func (c *Client) readError(r *request, resp *http.Response) *Error {
 	if e.Code == "" {
 		switch resp.StatusCode {
 		case http.StatusNotFound:
-			e.Code = "NotFound"
+			// A HEAD reply never has a body, so its 404 cannot say
+			// whether the key or the bucket is missing, and Stat takes it
+			// for the key. For every other method a 404 with no S3 error
+			// body is not evidence that the key is absent: a wrong
+			// endpoint or a proxy answers that way, and reading it as
+			// absent turns a log that stops short, or a folder that is
+			// not there, into the truth. See the Error doc.
+			if r.method == http.MethodHead {
+				e.Code = "NotFound"
+			} else {
+				e.Code = "NotFoundWithoutBody"
+			}
 		case http.StatusPreconditionFailed:
 			e.Code = "PreconditionFailed"
 		case http.StatusForbidden:
