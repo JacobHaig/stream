@@ -103,9 +103,7 @@ func (n *SemiJoinNode[T, U, K]) Step(_ context.Context, inputs []any) (any, erro
 			out = append(out, c)
 		}
 	}
-	for _, c := range dl {
-		n.left.add(&n.counts, n.lk(c.Row), c.Row, c.Weight)
-	}
+	addBatch(n.left, &n.counts, dl, n.lk)
 	// A weight in right is never 0, so an old of 0 means the key was not
 	// there, and t != old means this Step wrote a new weight.
 	for _, k := range keys.keys {
@@ -152,12 +150,8 @@ func (n *SemiJoinNode[T, U, K]) stepResidual(dl zset.Batch[T], dr zset.Batch[U])
 	for _, k := range keys.keys {
 		emit(k, -1)
 	}
-	for _, c := range dl {
-		n.left.add(&n.counts, n.lk(c.Row), c.Row, c.Weight)
-	}
-	for _, c := range dr {
-		n.rightRows.add(&n.counts, n.rk(c.Row), c.Row, c.Weight)
-	}
+	addBatch(n.left, &n.counts, dl, n.lk)
+	addBatch(n.rightRows, &n.counts, dr, n.rk)
 	for _, k := range keys.keys {
 		emit(k, 1)
 	}

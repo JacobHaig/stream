@@ -137,11 +137,11 @@ func (lg *joinLog[K, L, R]) addLeft(ix index[K, L], cnt *stateCount, key func(L)
 	if len(d) == 0 {
 		return
 	}
+	n := len(lg.lkeys)
 	for _, c := range d {
-		k := key(c.Row)
-		ix.add(cnt, k, c.Row, c.Weight)
-		lg.lkeys = append(lg.lkeys, k)
+		lg.lkeys = append(lg.lkeys, key(c.Row))
 	}
+	replayIndex(ix, cnt, lg.lkeys[n:], d)
 	lg.left = append(lg.left, d)
 }
 
@@ -173,11 +173,11 @@ func (lg *joinLog[K, L, R]) addRight(ix index[K, R], cnt *stateCount, key func(R
 	if len(d) == 0 {
 		return
 	}
+	n := len(lg.rkeys)
 	for _, c := range d {
-		k := key(c.Row)
-		ix.add(cnt, k, c.Row, c.Weight)
-		lg.rkeys = append(lg.rkeys, k)
+		lg.rkeys = append(lg.rkeys, key(c.Row))
 	}
+	replayIndex(ix, cnt, lg.rkeys[n:], d)
 	lg.right = append(lg.right, d)
 }
 

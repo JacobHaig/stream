@@ -3,6 +3,7 @@ package dataflow
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"math/rand/v2"
 	"reflect"
 	"testing"
@@ -33,23 +34,90 @@ func randomRows(rng *rand.Rand, n, keys int, live *[]row.Row) zset.Batch[row.Row
 func firstCol(r row.Row) row.Row { return row.Make(r.Get(0)) }
 
 // TestReplayIndexParallel checks that replayIndex, which applies a long
-// list of changes on several cores, builds the same index as applying the
-// changes one by one: the same keys, and in every bag the same rows in the
-// same order with the same weights.
+// list of changes on several cores, builds the same index as applying them
+// one at a time: the same keys, and in every bag the same rows in the same
+// order with the same weights. It also checks that both report the same
+// state counts, which is the part a dashboard reads: a count that depended
+// on how many cores the machine had would be worse than no count at all.
 func TestReplayIndexParallel(t *testing.T) {
 	rng := rand.New(rand.NewPCG(7, 8))
 	var live []row.Row
 	seq, par := index[row.Row, row.Row]{}, index[row.Row, row.Row]{}
+	var cseq, cpar stateCount
 	for round := range 4 {
 		cs := randomRows(rng, 3*replayParallel, 500+round*2000, &live)
 		keys := make([]row.Row, len(cs))
 		for i, c := range cs {
 			keys[i] = firstCol(c.Row)
-			seq.add(nil, keys[i], c.Row, c.Weight)
 		}
-		replayIndex(par, nil, keys, cs)
+		cseq.begin()
+		cpar.begin()
+		replayIndexWith(seq, &cseq, keys, cs, 1)
+		replayIndexWith(par, &cpar, keys, cs, 4)
 		if path, ok := equalState(reflect.ValueOf(seq), reflect.ValueOf(par), "index"); !ok {
 			t.Fatalf("round %d: the parallel replay differs at %s", round, path)
+		}
+		su, sr := cseq.changes()
+		pu, pr := cpar.changes()
+		if su != pu || sr != pr {
+			t.Fatalf("round %d: one core counted %d updated and %d removed, four counted %d and %d",
+				round, su, sr, pu, pr)
+		}
+		if su == 0 && sr == 0 {
+			t.Fatalf("round %d: the replay counted no state changes, so the check proves nothing", round)
+		}
+	}
+}
+
+// TestIndexCountsNetChange checks the counts a Step reports for keys that
+// change more than once inside one batch. A key whose only row is replaced
+// never leaves the state, so it must not be reported as removed; a key the
+// batch both creates and empties was never in the state, so it counts in
+// neither. Both answers must hold however the changes are ordered and on
+// however many cores they run.
+func TestIndexCountsNetChange(t *testing.T) {
+	k := func(r row.Row) row.Row { return firstCol(r) }
+	mk := func(key, v int64) row.Row { return row.Make(row.Int(key), row.Int(v)) }
+	for _, workers := range []int{1, 4} {
+		for _, tc := range []struct {
+			name             string
+			start            zset.Batch[row.Row]
+			batch            zset.Batch[row.Row]
+			updated, removed int64
+		}{
+			{"replace the only row of a key", // the shape an SCD1 update makes
+				zset.Batch[row.Row]{{Row: mk(1, 10), Weight: 1}},
+				zset.Batch[row.Row]{{Row: mk(1, 10), Weight: -1}, {Row: mk(1, 11), Weight: 1}}, 1, 0},
+			{"replace it, retraction last",
+				zset.Batch[row.Row]{{Row: mk(1, 10), Weight: 1}},
+				zset.Batch[row.Row]{{Row: mk(1, 11), Weight: 1}, {Row: mk(1, 10), Weight: -1}}, 1, 0},
+			{"create a key and empty it again",
+				nil,
+				zset.Batch[row.Row]{{Row: mk(2, 20), Weight: 1}, {Row: mk(2, 20), Weight: -1}}, 0, 0},
+			{"empty a key that was there",
+				zset.Batch[row.Row]{{Row: mk(3, 30), Weight: 1}},
+				zset.Batch[row.Row]{{Row: mk(3, 30), Weight: -1}}, 0, 1},
+			{"add a key",
+				nil,
+				zset.Batch[row.Row]{{Row: mk(4, 40), Weight: 1}}, 1, 0},
+		} {
+			t.Run(fmt.Sprintf("%s/%d cores", tc.name, workers), func(t *testing.T) {
+				ix := index[row.Row, row.Row]{}
+				var c stateCount
+				if len(tc.start) > 0 {
+					c.begin()
+					addBatch(ix, &c, tc.start, k)
+				}
+				c.begin()
+				keys := make([]row.Row, len(tc.batch))
+				for i, ch := range tc.batch {
+					keys[i] = k(ch.Row)
+				}
+				replayIndexWith(ix, &c, keys, tc.batch, workers)
+				if u, r := c.changes(); u != tc.updated || r != tc.removed {
+					t.Errorf("counted %d updated and %d removed, want %d and %d", u, r, tc.updated, tc.removed)
+				}
+			})
 		}
 	}
 }
