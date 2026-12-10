@@ -126,6 +126,26 @@ type Resetter interface {
 	Reset(ctx context.Context) error
 }
 
+// EpochSink is an optional interface of an erased Sink: the last epoch the
+// sink committed. Every sink EraseSink and EraseRowSink return implements
+// it, and reports ok == false when the typed sink inside cannot say. A
+// sink commits idempotently per epoch, so one that is ahead of the
+// pipeline's checkpoints would drop every epoch it has already seen; the
+// engine asks before it writes anything.
+type EpochSink interface {
+	LastEpoch(ctx context.Context) (epoch uint64, ok bool, err error)
+}
+
+// sinkEpoch asks a typed sink for the last epoch it committed, reporting
+// ok == false when it does not keep one.
+func sinkEpoch(ctx context.Context, s any) (epoch uint64, ok bool, err error) {
+	es, is := s.(EpochSink)
+	if !is {
+		return 0, false, nil
+	}
+	return es.LastEpoch(ctx)
+}
+
 // EraseSink returns the erased form of a typed sink. The result implements
 // Resetter if and only if s does.
 func EraseSink[T any](s TypedSink[T]) Sink {
@@ -147,6 +167,11 @@ func (s resettableSink[T]) Reset(ctx context.Context) error { return s.r.Reset(c
 type erasedSink[T any] struct{ s TypedSink[T] }
 
 func (e erasedSink[T]) Name() string { return e.s.Name() }
+
+// LastEpoch implements EpochSink.
+func (e erasedSink[T]) LastEpoch(ctx context.Context) (uint64, bool, error) {
+	return sinkEpoch(ctx, e.s)
+}
 
 func (e erasedSink[T]) Commit(ctx context.Context, epoch uint64, delta any) error {
 	b, err := batchOf[T](delta)

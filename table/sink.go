@@ -49,6 +49,19 @@ func (t *tableSink[T]) Commit(ctx context.Context, epoch uint64, delta zset.Batc
 	return err
 }
 
+// LastEpoch reports the last epoch this sink committed to its table, and
+// whether it ever committed one. Commits are idempotent per epoch, so a
+// sink that is ahead of the pipeline's checkpoints would drop the epochs
+// it has already seen without a word; the engine asks this to catch that
+// before it writes anything.
+func (t *tableSink[T]) LastEpoch(ctx context.Context) (epoch uint64, ok bool, err error) {
+	w, err := t.writer(ctx)
+	if err != nil {
+		return 0, false, err
+	}
+	return w.LastEpoch(ctx)
+}
+
 func (t *tableSink[T]) writer(ctx context.Context) (*Writer, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()

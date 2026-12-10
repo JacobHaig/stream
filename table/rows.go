@@ -480,6 +480,23 @@ func (t *RowsSink) Commit(ctx context.Context, epoch uint64, delta dataflow.RowB
 	return err
 }
 
+// LastEpoch reports the last epoch this sink committed to its table, and
+// whether it ever committed one. See tableSink.LastEpoch.
+func (t *RowsSink) LastEpoch(ctx context.Context) (epoch uint64, ok bool, err error) {
+	t.mu.Lock()
+	if t.w == nil {
+		w, err := OpenWriter(ctx, t.loc, t.id)
+		if err != nil {
+			t.mu.Unlock()
+			return 0, false, err
+		}
+		t.w = w
+	}
+	w := t.w
+	t.mu.Unlock()
+	return w.LastEpoch(ctx)
+}
+
 // Reset drops the sink's table and forgets its Writer, so that the next
 // Commit starts a fresh table.
 func (t *RowsSink) Reset(ctx context.Context) error {

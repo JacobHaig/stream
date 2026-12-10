@@ -616,6 +616,23 @@ func (r *runner) openWriters(ctx context.Context) error {
 		if ok && last > limit {
 			return permanent(fmt.Errorf("table %s at %s has epoch %d committed, but the checkpoints end at epoch %d: use engine.FullRefresh", t.Name(), t.Location(), last, limit))
 		}
+		// An extra sink is the same kind of writer and needs the same
+		// check: its commits are idempotent per epoch, so one that is
+		// ahead would drop every epoch it has already seen, and whatever
+		// those epochs carry would never reach it.
+		for _, sink := range t.Sinks() {
+			es, ok := sink.(epochSink)
+			if !ok {
+				continue
+			}
+			last, ok, err := es.LastEpoch(ctx)
+			if err != nil {
+				return fmt.Errorf("table %s: sink %s: %w", t.Name(), sink.Name(), err)
+			}
+			if ok && last > limit {
+				return permanent(fmt.Errorf("sink %s of table %s has epoch %d committed, but the checkpoints end at epoch %d: use engine.FullRefresh", sink.Name(), t.Name(), last, limit))
+			}
+		}
 		r.writers[t.Name()] = w
 	}
 	return nil

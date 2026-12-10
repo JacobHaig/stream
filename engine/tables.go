@@ -36,6 +36,12 @@ type ownedWriter interface {
 	LastWriter(ctx context.Context) (table.WriterID, bool, error)
 }
 
+// epochSink is implemented by extra sinks (stream.ExportTo) that report
+// the last epoch they committed. A sink that does not is not checked.
+type epochSink interface {
+	LastEpoch(ctx context.Context) (epoch uint64, ok bool, err error)
+}
+
 // tableStore opens table writers and drops tables. The default uses package
 // table; tests can replace it.
 type tableStore struct {
