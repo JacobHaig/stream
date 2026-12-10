@@ -63,6 +63,11 @@ Conventions:
 | `GET /api/pipelines/{p}/updates/{id}` | `Update` with `flows`, `spans` and `events` |
 | `GET /api/tables/{p}/{t}` | `Table`: schema, schema history, versions, stats, plan, decisions, history |
 | `GET /api/tables/{p}/{t}/preview?limit=` | `Preview` (limit default 100, max 1000) |
+| `GET /api/catalog` | `catalog.Tree`: every catalog with its schemas and tables |
+| `GET /api/catalog/{c}` | `catalog.CatalogView`: one catalog with its schemas |
+| `GET /api/catalog/{c}/{s}` | `catalog.SchemaView`: one schema with its tables |
+| `GET /api/catalog/{c}/{s}/{t}` | `catalog.Details`: columns, schema history, versions, stats, lineage |
+| `GET /api/catalog/{c}/{s}/{t}/preview?limit=` | `catalog.Preview` (limit default 100, max 1000) |
 | `GET /api/workloads` | `Workloads`: running, queued, waiting, scheduled, recent |
 | `GET /api/metrics?since=` | `MetricSeries`: runtime, table, state and source series (`since` is RFC 3339 or unix ms) |
 | `GET /api/log?pipeline=&type=&level=&update=&limit=` | `Log`: event log, newest last (limit default 200, max 2000) |
@@ -376,6 +381,95 @@ table's decision in every recent update that ran it, newest first.
 ```
 
 A row with weight `n > 1` appears `n` times (capped by `limit`).
+
+## The catalog
+
+`catalog.schema.table`, as in Unity Catalog. The catalog is one lake (the
+`storage` of the project), the schema is the pipeline that owns the table,
+and the table is the table. The Go types are in
+[`internal/catalog`](../internal/catalog/catalog.go).
+
+What a table's own log holds — columns, schema history, versions, rows and
+size — is read from the table. What only the pipeline knows — the owner
+pipeline, the table type, the lineage and a comment — is written by the
+service into `<storage>/_catalog/` as readable JSON, so that a process that
+can read the lake can read the catalog without the engine:
+
+```
+<storage>/_catalog/_catalog.json          the catalog: name and comment
+<storage>/_catalog/<schema>/_schema.json  a schema: comment, owner pipeline
+<storage>/_catalog/<schema>/<table>.json  a table descriptor
+```
+
+A table found in the lake that no pipeline claims is listed in the schema
+`default`, so a lake written before the catalog existed needs no action to
+appear. `comment` is the user's field: edit the file, and the service keeps
+it. `format` is recorded per table (`stream` is this engine's own format)
+and never assumed, so the catalog survives a new table format.
+
+Table types: `streaming_table`, `materialized_view`, `auto_cdc`,
+`auto_cdc_history`, `view`, and `table` for a table whose pipeline is not
+loaded. `upstream` and `downstream` hold three-level names, or
+`source:<name>` for an input that is not a table.
+
+## GET /api/catalog
+
+```json
+{
+  "lake": "/srv/shop/_lake",
+  "catalogs": [{
+    "name": "main", "tables": 2,
+    "schemas": [{
+      "catalog": "main", "name": "ingest", "pipeline": "ingest",
+      "tables": [{
+        "catalog": "main", "schema": "ingest", "name": "page_views",
+        "type": "streaming_table", "format": "stream", "location": "/srv/shop/_lake/page_views",
+        "pipeline": "ingest", "comment": "", "upstream": ["source:view_files"],
+        "downstream": ["main.analytics.daily_views"],
+        "stats": {"rows": 3907, "bytes": 1233431, "files": 36, "versions": 7, "last_commit": "2026-12-07T10:00:01Z"}
+      }]
+    }]
+  }]
+}
+```
+
+`GET /api/catalog/{c}` returns one `catalogs` element, and
+`GET /api/catalog/{c}/{s}` one `schemas` element. A catalog, schema or
+table that is not there is a 404.
+
+## GET /api/catalog/{c}/{s}/{t}
+
+The entry above, plus the table itself:
+
+```json
+{
+  "catalog": "main", "schema": "ingest", "name": "page_views",
+  "type": "streaming_table", "format": "stream", "location": "/srv/shop/_lake/page_views",
+  "pipeline": "ingest", "upstream": ["source:view_files"], "downstream": ["main.analytics.daily_views"],
+  "columns": [{"name": "day", "type": "date", "nullable": true}],
+  "schema_history": [{"version": 1, "table_version": 1, "time": "2026-12-07T09:00:02Z",
+                      "changes": ["initial schema: day, page, views"], "columns": []}],
+  "versions": [{"version": 7, "time": "2026-12-07T10:00:01Z", "operation": "WRITE",
+                "writer": "ingest/page_views", "epoch": 3, "rows": 3907, "rows_added": 30,
+                "rows_removed": 16, "files": 1, "files_removed": 0, "bytes": 2210, "data_change": true}],
+  "stats": {"rows": 3907, "bytes": 1233431, "files": 36, "versions": 7, "last_commit": "2026-12-07T10:00:01Z"}
+}
+```
+
+`versions` is newest first, at most 100. `operation` is `WRITE`, `COMPACT`
+or `CHECKPOINT`. A table whose files cannot be read keeps its entry and
+carries `error`.
+
+## GET /api/catalog/{c}/{s}/{t}/preview?limit=
+
+```json
+{"catalog": "main", "schema": "ingest", "name": "page_views", "version": 7,
+ "columns": [{"name": "day", "type": "date", "nullable": true}, {"name": "views", "type": "int", "nullable": true}],
+ "rows": [["2026-12-06", 41], ["2026-12-07", 12]], "limit": 100, "total": 2, "truncated": false}
+```
+
+A row with weight `n > 1` appears `n` times (capped by `limit`). The limit
+is 1 to 1000; the same rows as `GET /api/tables/{p}/{t}/preview`.
 
 ## GET /api/workloads
 

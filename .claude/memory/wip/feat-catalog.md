@@ -1,1 +1,2 @@
 - 2026-12-10 · feat/catalog · docs(catalog): design for a three-level catalog over the lake (2 files)
+- 2026-12-10 · feat/catalog · feat(catalog): the catalog model, its files in the lake, and its reader (6 files)

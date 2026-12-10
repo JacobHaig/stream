@@ -186,7 +186,12 @@ type Stats struct {
 
 // Tree is every catalog with its schemas and tables.
 type Tree struct {
+	// Lake is where the catalog's files live.
+	Lake     string        `json:"lake,omitempty"`
 	Catalogs []CatalogView `json:"catalogs"`
+	// Error is set when part of the catalog could not be read; what could
+	// be read is still listed.
+	Error string `json:"error,omitempty"`
 }
 
 // CatalogView is one catalog with its schemas.

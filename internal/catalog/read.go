@@ -182,7 +182,7 @@ func (r *Reader) Entries(ctx context.Context) ([]Entry, error) {
 // cannot be read keeps its place, with its error.
 func (r *Reader) Tree(ctx context.Context) (Tree, error) {
 	st := r.load(ctx)
-	out := Tree{Catalogs: []CatalogView{}}
+	out := Tree{Lake: r.store.Lake(), Catalogs: []CatalogView{}}
 	for _, e := range st.tables {
 		cv := lastOrNew(&out.Catalogs, e.Catalog, func(c *CatalogView) string { return c.Name },
 			func() CatalogView {
