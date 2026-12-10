@@ -435,4 +435,44 @@ func TestDefaultReadOptions(t *testing.T) {
 	if err := bad.ReadFiles("f", "mem://in/", stream.JSON).Err(); err == nil || !strings.Contains(err.Error(), "unknown read_files option bogus") {
 		t.Fatalf("got %v", err)
 	}
+
+	// An option set to the value the source already uses describes nothing,
+	// so it is left out. A loader that fills the default in (reading a
+	// project through its stream.yaml does) must not change the source.
+	noOp := stream.NewPipeline("x", stream.DefaultReadOptions(stream.Evolve(stream.AddNewColumns)))
+	n, err := noOp.ReadFiles("f", "mem://in/", stream.JSON).Plan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "read_files('mem://in/', format => 'json')"; !strings.Contains(plan.Format(n), want) {
+		t.Errorf("got %s, want %s", plan.Format(n), want)
+	}
+}
+
+// TestFingerprintIgnoresNoOpReadOptions checks that a table's fingerprint
+// describes the pipeline and not the loader that built it: a read option
+// set to the value the source already uses leaves it alone, while a real
+// mode changes it.
+func TestFingerprintIgnoresNoOpReadOptions(t *testing.T) {
+	fingerprint := func(opts ...stream.PipelineOption) string {
+		t.Helper()
+		p := stream.NewPipeline("x", append([]stream.PipelineOption{stream.Storage("mem://lake")}, opts...)...)
+		p.StreamingTable("t", p.ReadFiles("f", "mem://in/", stream.JSON))
+		pl, err := p.Plan()
+		if err != nil {
+			t.Fatal(err)
+		}
+		prog, err := plan.Compile(t.Context(), pl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return prog.Tables()[0].Fingerprint
+	}
+	plain := fingerprint()
+	if got := fingerprint(stream.DefaultReadOptions(stream.Evolve(stream.AddNewColumns))); got != plain {
+		t.Errorf("the default evolution mode changed the fingerprint:\n%s\n%s", plain, got)
+	}
+	if got := fingerprint(stream.DefaultReadOptions(stream.Evolve(stream.Rescue))); got == plain {
+		t.Error("evolution mode rescue did not change the fingerprint")
+	}
 }

@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"bytes"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	stream "github.com/uhstray-io/stream"
@@ -24,6 +26,55 @@ func write(t *testing.T, path, text string) {
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestRunAfterGoAPIKeepsTheFingerprint runs a project through the Go API,
+// then runs the same definition through `stream run`. The definition did
+// not change, so the CLI must not recompute the table. It used to, because
+// a project with a stream.yaml was loaded with the config's own schema
+// evolution default filled in, which changed the fingerprint without
+// changing anything the pipeline does.
+func TestRunAfterGoAPIKeepsTheFingerprint(t *testing.T) {
+	for _, yaml := range []string{"", "pipelines:\n  - name: ingest\n    sql: pipelines/ingest\n"} {
+		name := "no stream.yaml"
+		if yaml != "" {
+			name = "with stream.yaml"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, filepath.Join(dir, "pipelines", "ingest", "bronze.sql"),
+				"CREATE OR REFRESH STREAMING TABLE views AS\n"+
+					"SELECT * FROM STREAM read_files('landing/', format => 'json');\n")
+			write(t, filepath.Join(dir, "landing", "a.json"), `{"user_id": 1, "page": "a"}`+"\n")
+			if yaml != "" {
+				write(t, filepath.Join(dir, "stream.yaml"), yaml)
+			}
+			lake := filepath.Join(dir, lakeDir)
+
+			// A user's own program, over the same .sql files.
+			t.Chdir(dir)
+			p, err := stream.LoadSQLDir(filepath.Join(dir, "pipelines", "ingest"), stream.Storage(lake))
+			if err != nil {
+				t.Fatal(err)
+			}
+			e := engine.New(engine.Checkpoints(filepath.Join(lake, checkpointsDir)),
+				engine.Logger(slog.New(slog.DiscardHandler)))
+			if err := e.Add(p, engine.Triggered()); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.Run(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+
+			var stdout, stderr bytes.Buffer
+			if c := Main(t.Context(), []string{"run", dir, "--once"}, &stdout, &stderr); c != 0 {
+				t.Fatalf("run: exit %d\n%s\n%s", c, stdout.String(), stderr.String())
+			}
+			if strings.Contains(stdout.String(), "recompute") {
+				t.Errorf("the CLI recomputed a table the Go API had just written:\n%s", stdout.String())
+			}
+		})
 	}
 }
 

@@ -56,6 +56,23 @@ var readFilesOptions = map[string]bool{
 	"delimiter": true, "sep": true, "maxfilesperepoch": true, "maxbytesperepoch": true, "inferschema": true,
 }
 
+// noOpReadOptions maps a read_files option to the value that is already the
+// file source's behaviour, so that setting it changes nothing. ReadFiles
+// removes these, because a source's description is its identity: it is what
+// a table's fingerprint hashes, and the fingerprint must describe the
+// pipeline, not the loader that built it. Loading a project through its
+// stream.yaml fills in the config's own schema_evolution default, and that
+// alone used to give a table a different fingerprint from the same
+// definition loaded any other way, so the first run after the switch
+// recomputed the table for nothing.
+//
+// Only an option with one fixed default belongs here. maxFilesPerEpoch and
+// maxBytesPerEpoch do not: their defaults belong to the file source and may
+// change, so a value written there stays part of the definition.
+var noOpReadOptions = map[string]string{
+	"schemaevolutionmode": row.AddNewColumns.String(),
+}
+
 func (ps pipelineSources) ReadFiles(name, url string, opts map[string]string) (plan.Source, error) {
 	merged := make(map[string]string, len(opts)+len(ps.defaults))
 	for k, v := range ps.defaults {
@@ -96,6 +113,12 @@ func (ps pipelineSources) ReadFiles(name, url string, opts map[string]string) (p
 	}
 	if _, _, err := fileOptions(opts); err != nil {
 		return nil, err
+	}
+	// After fileOptions, so that an unparseable value is still an error.
+	for k, noOp := range noOpReadOptions {
+		if v, ok := opts[k]; ok && strings.EqualFold(v, noOp) {
+			delete(opts, k)
+		}
 	}
 	return &fileSource{name: name, url: url, opts: opts, opener: ps.open}, nil
 }
