@@ -179,7 +179,7 @@ func TestCDCStateFormats(t *testing.T) {
 		var err error
 		switch st := g.Node(id).(*TableNode[row.Row, row.Row]).stage.(type) {
 		case *scd1[row.Row, row.Row]:
-			err = encodeState(&gb, st.state)
+			err = encodeState(&gb, st.all())
 		case *scd2[row.Row, row.Row, row.Row]:
 			err = encodeState(&gb, st.state)
 		}
