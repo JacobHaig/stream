@@ -81,7 +81,7 @@ s3:                                 # optional; else the AWS_* environment varia
 pipelines:
   - name: ingest
     sql: pipelines/ingest           # every .sql file in the folder
-    trigger: { every: 30s }
+    trigger: on_arrival             # run soon after a file lands
   - name: analytics
     sql: pipelines/analytics
     trigger: { cron: "@hourly" }
@@ -89,7 +89,7 @@ pipelines:
 
 ```sh
 $ stream serve my-lake
-stream serve shop: ingest (every 30s), analytics (cron "@hourly")
+stream serve shop: ingest (on_arrival 250ms settle 1s), analytics (cron "@hourly")
   dashboard    http://127.0.0.1:8081/
   metrics      http://127.0.0.1:8081/metrics
   ...
@@ -109,6 +109,39 @@ Ctrl-C to stop.
 - **Stop:** Ctrl-C or SIGTERM stops cleanly. Running updates resume from
   their checkpoints at the next start.
 
+### Triggers
+
+A trigger says when the service looks at a pipeline's sources. It runs an
+update when one of them has input the pipeline has not processed, or when
+an upstream pipeline commits a table it reads.
+
+| In `stream.yaml` | What it does |
+|---|---|
+| `{ every: 30s }` | Looks every 30 seconds. The default is `{ every: 10s }`. |
+| `on_arrival` | Looks four times a second and runs soon after a file lands. |
+| `{ on_arrival: 250ms, settle: 1s }` | The same, with how often it looks and how long new input must hold still. |
+| `continuous` | Runs updates back to back. |
+| `{ cron: "@hourly" }` | Looks at the times of a cron expression; add `timezone:` for a zone. |
+| `manual` | Runs only when asked, or when an upstream pipeline commits. |
+
+`on_arrival` is for a folder that files land in. Looking four times a
+second is cheap: a file source asks its folder for a change token instead
+of listing it, so a check of an unchanged folder of ten thousand files
+costs about 68 µs instead of about 455 ms.
+
+It waits for the new input to stop changing for the settle window before it
+starts an epoch. That gathers a burst of files into few epochs, and it
+keeps a file that is still being written out of one: a file's size is part
+of what names it, so a growing file holds the epoch back. Write each file
+under a temporary name and rename it into place, the way the file source
+asks for (names starting with `_` or `.` are skipped), and it is whole the
+moment the service sees it. The settle window is for a writer that cannot
+do that, and must be longer than the gaps it leaves.
+
+In Go the same triggers are `schedule.Every`, `schedule.OnArrival`,
+`schedule.Continuous`, `schedule.CronTrigger`, `schedule.Manual` and
+`schedule.Once`. See [examples/run-on-arrival](examples/run-on-arrival/).
+
 The same server runs inside a Go program with `server.New` (Go pipelines)
 or `server.FromConfig` (a loaded `stream.yaml`).
 
@@ -117,7 +150,7 @@ or `server.FromConfig` (a loaded `stream.yaml`).
 [examples/](examples/README.md) has one standalone program per folder, each
 showing one way to use stream: SQL and Go pipelines, AUTO CDC, rules,
 schema evolution, incremental runs, edited definitions, full refresh,
-checkpoints, continuous runs, the dashboard and S3. A few to start with:
+checkpoints, continuous runs, file-arrival triggers, the dashboard and S3. A few to start with:
 
 ```sh
 go run ./examples/sql-one-file            # one .sql file, one table
@@ -125,6 +158,7 @@ go run ./examples/go-one-table            # the same in Go
 go run ./examples/sql-medallion           # bronze, silver and gold in SQL
 go run ./examples/go-medallion            # the same pipeline in Go; same tables
 go run ./examples/run-definition-change   # edit a query: only the rows that differ are written
+go run ./examples/run-on-arrival          # an epoch soon after each file lands
 go run ./examples/run-serve -wait         # a project with the dashboard on 127.0.0.1:8081
 ```
 

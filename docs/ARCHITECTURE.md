@@ -78,7 +78,7 @@ there is one runtime, not one per table kind (ADR-0001).
 | `engine/` | Runs many pipelines: epochs, DAG scheduling, offset log, commit log, checkpoints, triggers, event log, retries |
 | `observe/` | The run model the dashboard shows (pipelines, updates, flows, epochs, spans), recorded from engine events, with persisted update history and metric samples |
 | `internal/metrics/` | Our own metrics library: counters, gauges, histograms, and the Prometheus text format |
-| `schedule/` | The long-lived service: triggers (every, continuous, cron, manual, once), cheap source checks, upstream wake-ups, control (pause, resume, run now, full refresh, cancel) |
+| `schedule/` | The long-lived service: triggers (every, on_arrival, continuous, cron, manual, once), cheap source checks, upstream wake-ups, control (pause, resume, run now, full refresh, cancel) |
 | `server/` | `stream serve` as a library: HTTP API, SSE, `/metrics`, health checks, auth; `server.New` (Go pipelines) and `server.FromConfig` (`stream.yaml`) |
 | `server/ui/` | The embedded dashboard: plain HTML, CSS and JavaScript with no build step |
 | `config/` | Reads `stream.yaml` with our own strict YAML-subset parser: defaults, validation with line numbers, `${VAR}` expansion |
@@ -209,6 +209,53 @@ and sinks are idempotent. The result is exactly-once output.
 - An event log (epoch planned/started/committed/failed, row counts,
   expectation results) goes to `slog` and to JSON Lines files under the
   checkpoint location.
+
+## Service and triggers
+
+`schedule.Service` is the long-lived side (`stream serve`). Each pipeline has
+a trigger that says when the service looks at its sources, and an update runs
+when a source has input past the committed offsets.
+
+| Trigger | When it runs |
+|---|---|
+| `Every(d)` | Looks every `d` (10s by default in `stream.yaml`) |
+| `OnArrival(check, settle)` | Looks every `check` (250ms), runs once the new input has held still for `settle` (1s) |
+| `Continuous()` | Runs back to back, waiting `ContinuousIdle` after a check that found nothing |
+| `CronTrigger(c)` | Looks at the times of a cron expression |
+| `Manual()` | Only on request, or when an upstream pipeline commits |
+| `Once()` | One update at start, then stops (this is `stream run --once`) |
+
+**Looking is cheap.** A check asks each source for its latest offset and its
+backlog. For a file source that used to mean listing the folder, which costs
+a stat per file: about 455 ms for a folder of 10,000 files, twice per check.
+A bucket can now answer a cheap change check instead
+(`storage.Revisioner`): for a local folder the token is the modification
+time of each directory, which a file system updates when an entry is added
+or removed, so one stat stands in for the whole listing. Once a listing has
+found no file outside the offset, the source keeps the token and reports
+"nothing new" without listing while it holds. The same check with 10,000
+files costs about 68 µs, which is what makes looking four times a second
+reasonable.
+
+The token is withheld while a directory's stamp is newer than two seconds,
+because a file system's clock may not separate that change from the next
+one, and a source lists anyway every 30 seconds, so a file system whose
+directory times lag can make a file late but not invisible. A backend with
+no cheap check, S3 among them, lists as before.
+
+**The settle window.** `OnArrival` does not start an epoch the moment it sees
+new input: it waits for the sources' latest offsets to stop changing for
+`settle`. A file's size is part of the offset entry that names it, so a file
+that is still being written keeps the offsets moving and the epoch waits.
+Without that, a check a few times a second reads the first part of such a
+file, records it as done, and the rest is never read. The window also
+gathers a burst of arrivals into few epochs. Input that never stops changing
+is not starved: after ten windows the pipeline runs with what is there.
+
+A writer that renames each finished file into place, which is what the file
+source asks for (`source/files`), needs no window at all: a renamed file is
+whole the moment it is visible. The window is for writers that cannot, and
+it has to be longer than the gaps such a writer leaves.
 
 ## State store
 
