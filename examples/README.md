@@ -65,6 +65,7 @@ data.
 | [`run-full-refresh`](run-full-refresh/) | A breaking edit stops the run; a full refresh rebuilds the tables | `go run ./examples/run-full-refresh` |
 | [`run-checkpoints`](run-checkpoints/) | Stop mid-way, start again: every row exactly once | `go run ./examples/run-checkpoints` |
 | [`run-continuous`](run-continuous/) | A continuous run that picks up files as they arrive, for a bounded time | `go run ./examples/run-continuous` |
+| [`run-on-arrival`](run-on-arrival/) | A pipeline that runs an epoch soon after a file lands, not at the next poll | `go run ./examples/run-on-arrival` |
 | [`run-serve`](run-serve/) | A `stream.yaml` project served with the dashboard on 127.0.0.1:8081 | `go run ./examples/run-serve -wait` |
 
 ## Storage
