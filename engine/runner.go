@@ -32,8 +32,10 @@ func permanent(err error) error {
 	return &permanentError{err}
 }
 
-// retryable reports whether trying again may succeed. Errors from user data
-// and plan mismatches are deterministic, so they are not retried.
+// retryable reports whether trying again may succeed. Errors from user
+// data and plan mismatches are deterministic, so they are not retried, and
+// neither is a failed device sync: a retry of that would report success
+// for data the kernel has already dropped (storage.ErrSyncFailed).
 func retryable(err error) bool {
 	var pe *permanentError
 	var ee *dataflow.ExpectationError
@@ -44,6 +46,7 @@ func retryable(err error) bool {
 		errors.As(err, &ee),
 		errors.Is(err, dataflow.ErrNotAppendOnly),
 		errors.Is(err, dataflow.ErrSnapshotMismatch),
+		errors.Is(err, storage.ErrSyncFailed),
 		errors.Is(err, context.Canceled),
 		errors.Is(err, context.DeadlineExceeded):
 		return false

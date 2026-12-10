@@ -102,16 +102,31 @@ func TestDeviceSyncCoalesces(t *testing.T) {
 	}
 }
 
+// TestDeviceSyncError: a failed round is sticky. A retry that succeeds
+// says nothing about the writes of the attempt that failed, because a
+// failed fsync drops the data it could not write and the next one has
+// nothing left to report. So every later sync of the device fails too, and
+// the error is permanent to its caller.
 func TestDeviceSyncError(t *testing.T) {
 	d := newDevice()
 	boom := errors.New("boom")
 	d.call = func(string, bool) error { return boom }
-	if err := d.sync(true, ""); !errors.Is(err, boom) {
-		t.Fatalf("sync = %v, want %v", err, boom)
+	if err := d.sync(true, ""); !errors.Is(err, boom) || !errors.Is(err, ErrSyncFailed) {
+		t.Fatalf("sync = %v, want %v wrapped in %v", err, boom, ErrSyncFailed)
 	}
-	d.call = func(string, bool) error { return nil }
-	if err := d.sync(true, ""); err != nil {
-		t.Fatalf("sync after a failed round = %v, want nil", err)
+	calls := 0
+	d.call = func(string, bool) error { calls++; return nil }
+	for range 3 {
+		if err := d.sync(true, ""); !errors.Is(err, ErrSyncFailed) {
+			t.Fatalf("sync after a failed round = %v, want %v", err, ErrSyncFailed)
+		}
+	}
+	if calls != 0 {
+		t.Errorf("%d syncs issued after the device failed, want none", calls)
+	}
+	// Even a caller waiting on a round older than the error gets it.
+	if err := d.syncAfter(false, 0, ""); !errors.Is(err, ErrSyncFailed) {
+		t.Errorf("syncAfter = %v, want %v", err, ErrSyncFailed)
 	}
 }
 

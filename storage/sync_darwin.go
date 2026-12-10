@@ -17,6 +17,15 @@ const fBarrierFsync = 85
 // fcntlSync issues F_FULLFSYNC (full) or F_BARRIERFSYNC on f. Where the file
 // system does not support the call, it falls back to the next stronger one
 // that works, as os.File.Sync does.
+//
+// The fallback from F_FULLFSYNC to plain fsync is a silent downgrade, and
+// it is the one that costs a guarantee: on SMB, NFS and FUSE the epoch's
+// flush then leaves the data in the drive's cache and still returns
+// success, so a power loss can lose a committed epoch. This is the
+// condition ADR-0011 assumes away. Nothing reports it today. See
+// plans/development/2026-12-10-acid.md §7.4: the fix is to probe once in
+// NewLocal and tell the caller which guarantee it is getting, which is an
+// API decision, not a local one.
 func fcntlSync(f *os.File, full bool) error {
 	cmd := uintptr(fBarrierFsync)
 	if full {

@@ -99,6 +99,18 @@ type Store struct {
 	objects map[string][]byte
 	ops     []Op
 	off     bool // recording is off while an image is being built
+	fail    func(key string) error
+}
+
+// FailWrites makes every write first call f with the key it is about to
+// write; a non-nil result is returned instead and nothing is stored. It is
+// how a test injects a write that fails the way a device sync does, which
+// no crash image can reach: a crash stops the process, while a failed sync
+// leaves it running with writes it believes it made.
+func (s *Store) FailWrites(f func(key string) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fail = f
 }
 
 var registry struct {
@@ -365,6 +377,11 @@ func (b *bucket) store(ctx context.Context, key string, r io.Reader, ifAbsent bo
 	}
 	b.s.mu.Lock()
 	defer b.s.mu.Unlock()
+	if b.s.fail != nil {
+		if err := b.s.fail(k); err != nil {
+			return err
+		}
+	}
 	if ifAbsent {
 		if _, ok := b.s.objects[k]; ok {
 			return fmt.Errorf("crashfs %q: %w", key, storage.ErrExists)

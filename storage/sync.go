@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 )
@@ -239,6 +240,23 @@ func WriteMode(ctx context.Context) string {
 func (l *Local) joinsSyncGroups() bool     { return true }
 func (s *subBucket) joinsSyncGroups() bool { return JoinsSyncGroups(s.parent) }
 
+// ErrSyncFailed wraps the error of a barrier or flush that failed, and
+// every later one on the same device for the life of the process.
+//
+// It is sticky because a failed sync is not a transient error that a retry
+// can clear. On Linux and macOS a failed fsync drops the data it could not
+// write and marks the error once; the next fsync of the same device
+// reports success, having nothing left to write. So a retry that succeeds
+// says nothing about the data of the attempt that failed, and treating it
+// as durable is how an epoch comes to be reported committed when its
+// writes are gone.
+//
+// The only sound recovery is to stop writing and start again from what is
+// on disk: a new process re-reads its state from the last commit record
+// that is really there. Callers should not retry; engine/runner.go's
+// retryable treats this error as permanent.
+var ErrSyncFailed = errors.New("storage: a sync of this device failed; its writes may be lost, and later syncs cannot report them")
+
 // device is one file system device, as the target of barriers and flushes.
 // Concurrent requests share one call (group commit): a caller needs a
 // barrier or flush that starts after its writes finished, and the next one
@@ -256,6 +274,7 @@ type device struct {
 	fullDone    uint64 // the last finished round that was a full flush
 	wantFull    bool   // a waiter needs a full flush in the next round
 	errs        map[uint64]error
+	failed      error // a round failed: see ErrSyncFailed
 }
 
 func newDevice() *device {
@@ -284,12 +303,18 @@ func (d *device) sync(full bool, path string) error {
 func (d *device) syncAfter(full bool, after uint64, path string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.failed != nil {
+		return d.failed
+	}
 	want := after + 1
 	// Ask for a full flush unless one numbered want or later is running.
 	if full && !(d.running && d.runningFull && d.started >= want) {
 		d.wantFull = true
 	}
 	for {
+		if d.failed != nil {
+			return d.failed
+		}
 		if d.done >= want && (!full || d.fullDone >= want) {
 			// A round that started after the call has finished; its error,
 			// if any, is ours too.
@@ -318,6 +343,9 @@ func (d *device) syncAfter(full bool, after uint64, path string) error {
 		}
 		if err != nil {
 			d.errs[round] = err
+			if d.failed == nil {
+				d.failed = fmt.Errorf("%w: %w", ErrSyncFailed, err)
+			}
 		}
 		// Forget errors no waiter can ask for any more.
 		for r := range d.errs {
