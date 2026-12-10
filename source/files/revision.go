@@ -1,0 +1,67 @@
+package files
+
+import (
+	"bytes"
+	"context"
+	"sync"
+	"time"
+
+	"github.com/uhstray-io/stream/storage"
+)
+
+// A service checks its sources on every trigger tick, and most checks find
+// nothing: the folder has not changed since the last one. Listing a folder
+// of ten thousand files to learn that costs a stat per file, which is far
+// more than the check is worth and too much to do a few times a second.
+//
+// idleCache makes that check cheap. After a listing that found no file
+// outside the offset, it keeps the bucket's revision token (see
+// storage.Revisioner). While the token stays the same the folder holds the
+// same keys, so the next check needs no listing at all. For a local folder
+// the token is the modification time of each directory: one stat, whatever
+// the number of files.
+type idleCache struct {
+	mu   sync.Mutex
+	rev  string    // the revision when the last listing ran
+	from []byte    // the offset that listing found complete
+	at   time.Time // when it ran
+}
+
+// fullListEvery is how long the cache may answer before the source lists
+// the folder again anyway. The cheap check trusts the file system to
+// update a directory's modification time when an entry is added to it.
+// Every local file system we know of does; a network share may be slow to
+// show it. Listing now and then bounds how late a file can be noticed if
+// that trust is misplaced.
+const fullListEvery = 30 * time.Second
+
+// unchanged returns the revision to record with the listing that follows,
+// and whether the folder is already known to hold exactly the files in
+// from. When it reports true the caller can skip the listing and report
+// that there is nothing new.
+func (c *idleCache) unchanged(ctx context.Context, b storage.Bucket, from []byte) (rev string, same bool) {
+	c.mu.Lock()
+	prev, prevFrom, at := c.rev, c.from, c.at
+	c.mu.Unlock()
+	if prev != "" && time.Since(at) >= fullListEvery {
+		prev = "" // list again now and then, whatever the file system says
+	}
+	rev, err := storage.Revision(ctx, b, "", prev)
+	if err != nil || rev == "" {
+		return "", false
+	}
+	return rev, rev == prev && bytes.Equal(from, prevFrom)
+}
+
+// listed records what a listing found: empty says it found no file outside
+// from, so from is the whole folder as of rev. A listing that found files,
+// or one with no revision to go with it, drops the cache.
+func (c *idleCache) listed(rev string, from []byte, empty bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if rev == "" || !empty {
+		c.rev, c.from, c.at = "", nil, time.Time{}
+		return
+	}
+	c.rev, c.from, c.at = rev, bytes.Clone(from), time.Now()
+}

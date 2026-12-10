@@ -34,6 +34,20 @@
 // the same range returns the same batch. The offset grows with the number of
 // files; compacting it to a high-water mark is planned for phase 3.
 //
+// # Checking for new files
+//
+// Latest and Backlog are called on every trigger tick, and most of those
+// calls find nothing new. Listing the folder to learn that costs a stat per
+// file, so the source avoids it: once a listing has found no file outside
+// the offset, it keeps the backend's revision token (storage.Revisioner),
+// and while that token stays the same it reports "nothing new" without
+// listing. For a local folder the token is the modification time of each
+// directory, which a file system updates when an entry is added, so a check
+// costs one stat whatever the number of files. A backend without a cheap
+// check, S3 among them, lists as before. The source lists anyway every 30
+// seconds, which bounds how late a file is noticed on a file system whose
+// directory times lag.
+//
 // Every row is a change with weight +1: the source is append-only.
 package files
 
@@ -164,6 +178,8 @@ type source[T comparable] struct {
 	codec format.Codec[T]
 	cfg   config
 
+	idle idleCache
+
 	mu sync.Mutex
 	b  storage.Bucket
 }
@@ -185,15 +201,23 @@ func (s *source[T]) Path() string { return SourcePath(s.url, s.cfg.glob) }
 // Backlog returns how many matching files, and how many bytes, are not yet
 // read past the offset from. It lists the folder once and reads no file.
 func (s *source[T]) Backlog(ctx context.Context, from []byte) (files int, bytes int64, err error) {
-	done, err := decodeOffset(from)
-	if err != nil {
-		return 0, 0, s.errorf("%w", err)
-	}
 	b, err := s.bucket(ctx)
 	if err != nil {
 		return 0, 0, err
 	}
-	return backlog(ctx, b, s.cfg, done, s.errorf)
+	rev, same := s.idle.unchanged(ctx, b, from)
+	if same {
+		return 0, 0, nil
+	}
+	done, err := decodeOffset(from)
+	if err != nil {
+		return 0, 0, s.errorf("%w", err)
+	}
+	files, bytes, err = backlog(ctx, b, s.cfg, done, s.errorf)
+	if err == nil {
+		s.idle.listed(rev, from, files == 0)
+	}
+	return files, bytes, err
 }
 
 func (s *source[T]) bucket(ctx context.Context) (storage.Bucket, error) {
@@ -210,17 +234,25 @@ func (s *source[T]) bucket(ctx context.Context) (storage.Bucket, error) {
 }
 
 func (s *source[T]) Latest(ctx context.Context, from typed.Offset) (typed.Offset, error) {
-	done, err := decodeOffset(from)
-	if err != nil {
-		return nil, s.errorf("%w", err)
-	}
 	b, err := s.bucket(ctx)
 	if err != nil {
 		return nil, err
 	}
+	rev, same := s.idle.unchanged(ctx, b, from)
+	if same {
+		return from, nil
+	}
+	done, err := decodeOffset(from)
+	if err != nil {
+		return nil, s.errorf("%w", err)
+	}
 	added, err := listNew(ctx, b, s.cfg, done, s.errorf)
-	if err != nil || len(added) == 0 {
+	if err != nil {
 		return from, err
+	}
+	s.idle.listed(rev, from, len(added) == 0)
+	if len(added) == 0 {
+		return from, nil
 	}
 	return encodeOffset(union(done, added))
 }

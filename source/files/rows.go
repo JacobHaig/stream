@@ -128,6 +128,8 @@ type RowsSource struct {
 	format Format
 	cfg    config
 
+	idle idleCache
+
 	mu      sync.Mutex
 	b       storage.Bucket
 	initial *row.Schema // the inferred initial schema, once known
@@ -157,15 +159,23 @@ func (s *RowsSource) Path() string { return SourcePath(s.url, s.cfg.glob) }
 // Backlog returns how many matching files, and how many bytes, are not yet
 // read past the offset from. It lists the folder once and reads no file.
 func (s *RowsSource) Backlog(ctx context.Context, from []byte) (files int, bytes int64, err error) {
-	o, err := decodeRowsOffset(from)
-	if err != nil {
-		return 0, 0, s.errorf("%w", err)
-	}
 	b, err := s.bucket(ctx)
 	if err != nil {
 		return 0, 0, err
 	}
-	return backlog(ctx, b, s.cfg, o.Files, s.errorf)
+	rev, same := s.idle.unchanged(ctx, b, from)
+	if same {
+		return 0, 0, nil
+	}
+	o, err := decodeRowsOffset(from)
+	if err != nil {
+		return 0, 0, s.errorf("%w", err)
+	}
+	files, bytes, err = backlog(ctx, b, s.cfg, o.Files, s.errorf)
+	if err == nil {
+		s.idle.listed(rev, from, files == 0)
+	}
+	return files, bytes, err
 }
 
 func (s *RowsSource) errorf(format string, args ...any) error {
@@ -276,10 +286,15 @@ func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	rev, same := s.idle.unchanged(ctx, b, from)
+	if same {
+		return from, nil
+	}
 	added, more, err := listNewMore(ctx, b, s.cfg, f.Files, s.errorf)
 	if err != nil {
 		return nil, err
 	}
+	s.idle.listed(rev, from, len(added) == 0)
 	if len(added) == 0 {
 		return from, nil
 	}

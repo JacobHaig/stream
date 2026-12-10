@@ -4,14 +4,17 @@
 // trigger: it asks the source for its latest offset and for its backlog.
 // When no file has landed since the last check, both calls must report
 // "nothing new". This program fills a folder with files, reads them all
-// once, and then times those two calls on the unchanged folder.
+// once, lets the folder settle, and then times those two calls on the
+// unchanged folder.
 //
-//	go run ./bench/cmd/idlepoll                  # 10000 files, 20 polls
+//	go run ./bench/cmd/idlepoll                  # 10000 files
 //	go run ./bench/cmd/idlepoll -files 1000
 //	go run ./bench/cmd/idlepoll -dir ./scratch   # keep the folder
 //
-// The numbers are wall-clock medians over -polls calls, printed with the
-// slowest and fastest call, so a single run says how noisy it was.
+// A cheap check can be faster than the clock can measure, so the checks
+// are timed in a block that is doubled until it lasts long enough to time,
+// and the printed cost is the block divided by the number of checks. The
+// block count is printed with it.
 package main
 
 import (
@@ -20,12 +23,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"time"
 
 	"github.com/uhstray-io/stream/format"
 	"github.com/uhstray-io/stream/source/files"
 )
+
+// minBlock is how long a timed block must last to be worth dividing. The
+// clock behind time.Since is coarse on Windows (about a millisecond), so a
+// shorter block would mostly measure the clock.
+const minBlock = 200 * time.Millisecond
 
 type order struct {
 	ID     int    `json:"order_id"`
@@ -41,16 +48,16 @@ type backlogger interface {
 
 func main() {
 	n := flag.Int("files", 10000, "how many files to put in the folder")
-	polls := flag.Int("polls", 20, "how many idle checks to time")
+	settle := flag.Duration("settle", 3*time.Second, "how long to leave the folder alone before timing, so a check that watches the folder's modification time can trust it")
 	dir := flag.String("dir", "", "folder to use (default: a new temporary folder, removed at the end)")
 	flag.Parse()
-	if err := run(*n, *polls, *dir); err != nil {
+	if err := run(*n, *settle, *dir); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
 }
 
-func run(n, polls int, dir string) error {
+func run(n int, settle time.Duration, dir string) error {
 	if dir == "" {
 		d, err := os.MkdirTemp("", "idlepoll-")
 		if err != nil {
@@ -74,7 +81,7 @@ func run(n, polls int, dir string) error {
 	}
 
 	// Catch up once: after this the offset holds every file, which is the
-	// state the service is in while it waits for the next file.
+	// state the service is in while it waits for the next one.
 	caughtUp, err := src.Latest(ctx, nil)
 	if err != nil {
 		return err
@@ -82,33 +89,61 @@ func run(n, polls int, dir string) error {
 	if len(caughtUp) == 0 {
 		return fmt.Errorf("the source found no files in %s", dir)
 	}
+	time.Sleep(settle)
 
-	latest := make([]time.Duration, polls)
-	backlog := make([]time.Duration, polls)
-	for i := range polls {
-		t0 := time.Now()
+	latest := func() error {
 		got, err := src.Latest(ctx, caughtUp)
-		latest[i] = time.Since(t0)
 		if err != nil {
 			return err
 		}
 		if string(got) != string(caughtUp) {
-			return fmt.Errorf("poll %d found new input in a folder that did not change", i)
+			return fmt.Errorf("a folder that did not change reports new input")
 		}
-		t0 = time.Now()
+		return nil
+	}
+	backlog := func() error {
 		files, _, err := bl.Backlog(ctx, caughtUp)
-		backlog[i] = time.Since(t0)
 		if err != nil {
 			return err
 		}
 		if files != 0 {
-			return fmt.Errorf("poll %d reports a backlog of %d files in a folder that did not change", i, files)
+			return fmt.Errorf("a folder that did not change reports a backlog of %d files", files)
+		}
+		return nil
+	}
+	if err := report("Latest ", latest); err != nil {
+		return err
+	}
+	if err := report("Backlog", backlog); err != nil {
+		return err
+	}
+	return report("both   ", func() error {
+		if err := latest(); err != nil {
+			return err
+		}
+		return backlog()
+	})
+}
+
+// report times call in blocks, doubling the block until it lasts minBlock,
+// and prints what one call cost. The first call is not timed: a source
+// that remembers the folder has nothing to remember yet.
+func report(name string, call func() error) error {
+	if err := call(); err != nil {
+		return err
+	}
+	for checks := 1; ; checks *= 2 {
+		start := time.Now()
+		for range checks {
+			if err := call(); err != nil {
+				return err
+			}
+		}
+		if d := time.Since(start); d >= minBlock || checks >= 1<<22 {
+			fmt.Printf("%s per idle check: %v  (%d checks in %v)\n", name, d/time.Duration(checks), checks, d)
+			return nil
 		}
 	}
-	report("Latest ", latest)
-	report("Backlog", backlog)
-	report("both   ", sum(latest, backlog))
-	return nil
 }
 
 // fill writes n one-row JSON Lines files into dir.
@@ -121,19 +156,4 @@ func fill(dir string, n int) error {
 		}
 	}
 	return nil
-}
-
-func sum(a, b []time.Duration) []time.Duration {
-	out := make([]time.Duration, len(a))
-	for i := range a {
-		out[i] = a[i] + b[i]
-	}
-	return out
-}
-
-func report(name string, d []time.Duration) {
-	s := slices.Clone(d)
-	slices.Sort(s)
-	fmt.Printf("%s per idle check: median %v  (fastest %v, slowest %v, %d calls)\n",
-		name, s[len(s)/2], s[0], s[len(s)-1], len(s))
 }
