@@ -6,10 +6,10 @@
  "trigger": "every 1h0m0s",
  "state": "completed",
  "full_refresh": true,
- "queued": "2026-12-10T13:37:41.0492732Z",
- "started": "2026-12-10T13:37:41.0525456Z",
- "ended": "2026-12-10T13:37:41.0903413Z",
- "duration_ms": 37,
+ "queued": "2026-12-11T15:18:47.4728844Z",
+ "started": "2026-12-11T15:18:47.4758848Z",
+ "ended": "2026-12-11T15:18:47.514467Z",
+ "duration_ms": 38,
  "epochs": [
   4
  ],
@@ -33,22 +33,22 @@
    "name": "page_views_slim_feed",
    "rows": 8,
    "bytes": 301,
-   "read_ns": 3732500,
-   "rows_per_sec": 2143.335565974548,
+   "read_ns": 3320500,
+   "rows_per_sec": 2409.2757114892333,
    "offset": "version 1"
   }
  ],
  "process": {
-  "heap_bytes": 1818192,
-  "peak_heap_bytes": 1818192,
-  "mapped_bytes": 22857976,
-  "alloc_bytes": 127152,
-  "alloc_objects": 157,
-  "gc_cycles": 0,
-  "gc_pause_ns": 0,
-  "cpu_seconds": 0,
-  "goroutines": 21,
-  "rows_per_sec": 108.10810810810811
+  "heap_bytes": 1681520,
+  "peak_heap_bytes": 1681520,
+  "mapped_bytes": 23415032,
+  "alloc_bytes": 714328,
+  "alloc_objects": 4019,
+  "gc_cycles": 1,
+  "gc_pause_ns": 589856,
+  "cpu_seconds": 0.07416319999999388,
+  "goroutines": 26,
+  "rows_per_sec": 105.26315789473685
  },
  "recomputed": [
   "views_per_page"
@@ -68,39 +68,39 @@
     "reason": "full refresh of upstream medallion"
    },
    "recomputed": true,
-   "start_ms": 12,
-   "duration_ms": 19,
+   "start_ms": 13,
+   "duration_ms": 18,
    "progress": 1,
    "stages": [
     {
      "name": "plan",
-     "start_ms": 12,
+     "start_ms": 13,
      "duration_ms": 3,
-     "duration_us": 3806
+     "duration_us": 3729
     },
     {
      "name": "read",
-     "start_ms": 16,
+     "start_ms": 17,
      "duration_ms": 3,
-     "duration_us": 3739
+     "duration_us": 3328
     },
     {
      "name": "compute",
-     "start_ms": 19,
+     "start_ms": 20,
      "duration_ms": 0,
-     "duration_us": 53
+     "duration_us": 44
     },
     {
      "name": "write",
-     "start_ms": 19,
-     "duration_ms": 5,
-     "duration_us": 5000
+     "start_ms": 21,
+     "duration_ms": 6,
+     "duration_us": 6000
     },
     {
      "name": "checkpoint",
-     "start_ms": 26,
-     "duration_ms": 8,
-     "duration_us": 8357
+     "start_ms": 27,
+     "duration_ms": 6,
+     "duration_us": 6611
     }
    ],
    "rows": 4,
@@ -140,7 +140,7 @@
      "rows_out": 4,
      "time_ms": 0,
      "time_us": 2,
-     "time_ns": 2000,
+     "time_ns": 2400,
      "state_bytes": 0,
      "state_rows": 0,
      "state_rows_updated": 0,
@@ -160,8 +160,8 @@
      "rows_in": 8,
      "rows_out": 4,
      "time_ms": 0,
-     "time_us": 6,
-     "time_ns": 6700,
+     "time_us": 9,
+     "time_ns": 9200,
      "state_bytes": 572,
      "state_rows": 4,
      "state_rows_updated": 4,
@@ -178,8 +178,8 @@
      "rows_in": 8,
      "rows_out": 8,
      "time_ms": 0,
-     "time_us": 1,
-     "time_ns": 1300,
+     "time_us": 0,
+     "time_ns": 800,
      "state_bytes": 0,
      "state_rows": 0,
      "state_rows_updated": 0,
@@ -200,7 +200,7 @@
    "kind": "update",
    "name": "update 7",
    "start_ms": 0,
-   "duration_ms": 37,
+   "duration_ms": 38,
    "state": "completed"
   },
   {
@@ -219,9 +219,9 @@
    "kind": "stage",
    "name": "plan",
    "epoch": 4,
-   "start_ms": 12,
+   "start_ms": 13,
    "duration_ms": 3,
-   "duration_us": 3806
+   "duration_us": 3729
   },
   {
    "id": 3,
@@ -229,9 +229,9 @@
    "kind": "stage",
    "name": "read",
    "epoch": 4,
-   "start_ms": 16,
+   "start_ms": 17,
    "duration_ms": 3,
-   "duration_us": 3739
+   "duration_us": 3328
   },
   {
    "id": 4,
@@ -239,9 +239,9 @@
    "kind": "stage",
    "name": "compute",
    "epoch": 4,
-   "start_ms": 19,
+   "start_ms": 20,
    "duration_ms": 0,
-   "duration_us": 53
+   "duration_us": 44
   },
   {
    "id": 5,
@@ -249,9 +249,9 @@
    "kind": "stage",
    "name": "write",
    "epoch": 4,
-   "start_ms": 19,
+   "start_ms": 21,
    "duration_ms": 6,
-   "duration_us": 6246
+   "duration_us": 6696
   },
   {
    "id": 6,
@@ -259,9 +259,9 @@
    "kind": "stage",
    "name": "checkpoint",
    "epoch": 4,
-   "start_ms": 26,
-   "duration_ms": 8,
-   "duration_us": 8357
+   "start_ms": 27,
+   "duration_ms": 6,
+   "duration_us": 6611
   },
   {
    "id": 7,
@@ -270,9 +270,9 @@
    "name": "views_per_page",
    "table": "views_per_page",
    "epoch": 4,
-   "start_ms": 16,
-   "duration_ms": 8,
-   "duration_us": 8792,
+   "start_ms": 17,
+   "duration_ms": 9,
+   "duration_us": 9372,
    "state": "completed",
    "attrs": {
     "wrote": "true"
@@ -286,10 +286,10 @@
    "table": "views_per_page",
    "node": 2,
    "epoch": 4,
-   "start_ms": 19,
+   "start_ms": 20,
    "duration_ms": 0,
    "duration_us": 2,
-   "duration_ns": 2000,
+   "duration_ns": 2400,
    "attrs": {
     "rows_in": "4",
     "rows_out": "4"
@@ -303,10 +303,10 @@
    "table": "views_per_page",
    "node": 1,
    "epoch": 4,
-   "start_ms": 19,
+   "start_ms": 20,
    "duration_ms": 0,
-   "duration_us": 6,
-   "duration_ns": 6700,
+   "duration_us": 9,
+   "duration_ns": 9200,
    "attrs": {
     "rows_in": "8",
     "rows_out": "4",
@@ -324,10 +324,9 @@
    "table": "views_per_page",
    "node": 0,
    "epoch": 4,
-   "start_ms": 16,
+   "start_ms": 17,
    "duration_ms": 0,
-   "duration_us": 1,
-   "duration_ns": 1300,
+   "duration_ns": 800,
    "attrs": {
     "rows_in": "8",
     "rows_out": "8"
@@ -337,7 +336,7 @@
  "events": [
   {
    "seq": 160,
-   "time": "2026-12-10T13:37:41.0525456Z",
+   "time": "2026-12-11T15:18:47.4758848Z",
    "pipeline": "reports",
    "update_id": "7",
    "type": "run_started",
@@ -347,7 +346,7 @@
   },
   {
    "seq": 162,
-   "time": "2026-12-10T13:37:41.0582029Z",
+   "time": "2026-12-11T15:18:47.481432Z",
    "pipeline": "reports",
    "update_id": "7",
    "type": "full_refresh",
@@ -358,7 +357,7 @@
   },
   {
    "seq": 165,
-   "time": "2026-12-10T13:37:41.0645196Z",
+   "time": "2026-12-11T15:18:47.4893095Z",
    "pipeline": "reports",
    "update_id": "7",
    "type": "table_decision",
@@ -370,7 +369,7 @@
   },
   {
    "seq": 167,
-   "time": "2026-12-10T13:37:41.0655286Z",
+   "time": "2026-12-11T15:18:47.4893095Z",
    "pipeline": "reports",
    "update_id": "7",
    "type": "schema_changed",
@@ -381,7 +380,7 @@
   },
   {
    "seq": 169,
-   "time": "2026-12-10T13:37:41.0686906Z",
+   "time": "2026-12-11T15:18:47.4934041Z",
    "pipeline": "reports",
    "update_id": "7",
    "type": "epoch_planned",
@@ -390,7 +389,7 @@
   },
   {
    "seq": 171,
-   "time": "2026-12-10T13:37:41.0686906Z",
+   "time": "2026-12-11T15:18:47.4934041Z",
    "pipeline": "reports",
    "update_id": "7",
    "type": "epoch_started",
@@ -400,7 +399,7 @@
   },
   {
    "seq": 173,
-   "time": "2026-12-10T13:37:41.0870881Z",
+   "time": "2026-12-11T15:18:47.5102245Z",
    "pipeline": "reports",
    "update_id": "7",
    "type": "schema_changed",
@@ -411,19 +410,19 @@
   },
   {
    "seq": 175,
-   "time": "2026-12-10T13:37:41.0870881Z",
+   "time": "2026-12-11T15:18:47.5102245Z",
    "pipeline": "reports",
    "update_id": "7",
    "type": "epoch_committed",
    "level": "info",
    "epoch": 4,
    "attempt": 1,
-   "duration_ms": 22,
+   "duration_ms": 20,
    "rows": 4
   },
   {
    "seq": 177,
-   "time": "2026-12-10T13:37:41.0880879Z",
+   "time": "2026-12-11T15:18:47.5117889Z",
    "pipeline": "reports",
    "update_id": "7",
    "type": "epoch_skipped",
@@ -433,12 +432,12 @@
   },
   {
    "seq": 179,
-   "time": "2026-12-10T13:37:41.0903413Z",
+   "time": "2026-12-11T15:18:47.5139448Z",
    "pipeline": "reports",
    "update_id": "7",
    "type": "run_completed",
    "level": "info",
-   "duration_ms": 37
+   "duration_ms": 38
   }
  ]
 }

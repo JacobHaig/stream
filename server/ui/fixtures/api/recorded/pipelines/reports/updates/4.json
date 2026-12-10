@@ -5,10 +5,10 @@
  "reason": "the service started",
  "trigger": "every 1h0m0s",
  "state": "completed",
- "queued": "2026-12-10T13:37:39.0303486Z",
- "started": "2026-12-10T13:37:39.0303486Z",
- "ended": "2026-12-10T13:37:39.0460748Z",
- "duration_ms": 15,
+ "queued": "2026-12-11T15:18:45.4667723Z",
+ "started": "2026-12-11T15:18:45.4667723Z",
+ "ended": "2026-12-11T15:18:45.4737724Z",
+ "duration_ms": 7,
  "rows": 0,
  "rows_added": 0,
  "rows_removed": 0,
@@ -130,14 +130,14 @@
    "kind": "update",
    "name": "update 4",
    "start_ms": 0,
-   "duration_ms": 15,
+   "duration_ms": 7,
    "state": "completed"
   }
  ],
  "events": [
   {
    "seq": 38,
-   "time": "2026-12-10T13:37:39.0303486Z",
+   "time": "2026-12-11T15:18:45.4667723Z",
    "pipeline": "reports",
    "update_id": "4",
    "type": "run_started",
@@ -147,7 +147,7 @@
   },
   {
    "seq": 40,
-   "time": "2026-12-10T13:37:39.0314902Z",
+   "time": "2026-12-11T15:18:45.4677718Z",
    "pipeline": "reports",
    "update_id": "4",
    "type": "table_decision",
@@ -159,7 +159,7 @@
   },
   {
    "seq": 42,
-   "time": "2026-12-10T13:37:39.0420124Z",
+   "time": "2026-12-11T15:18:45.4713762Z",
    "pipeline": "reports",
    "update_id": "4",
    "type": "recovered",
@@ -169,7 +169,7 @@
   },
   {
    "seq": 44,
-   "time": "2026-12-10T13:37:39.0435231Z",
+   "time": "2026-12-11T15:18:45.4727465Z",
    "pipeline": "reports",
    "update_id": "4",
    "type": "epoch_skipped",
@@ -179,12 +179,12 @@
   },
   {
    "seq": 46,
-   "time": "2026-12-10T13:37:39.0460748Z",
+   "time": "2026-12-11T15:18:45.4737724Z",
    "pipeline": "reports",
    "update_id": "4",
    "type": "run_completed",
    "level": "info",
-   "duration_ms": 15
+   "duration_ms": 7
   }
  ]
 }

@@ -5,9 +5,9 @@
  "reason": "the service started",
  "trigger": "every 50ms",
  "state": "waiting",
- "queued": "2026-12-10T13:37:36.800827Z",
- "started": "2026-12-10T13:37:36.80243Z",
- "ended": "2026-12-10T13:37:36.8044356Z",
+ "queued": "2026-12-11T15:18:43.2923034Z",
+ "started": "2026-12-11T15:18:43.2933032Z",
+ "ended": "2026-12-11T15:18:43.2953033Z",
  "duration_ms": 2,
  "rows": 0,
  "rows_added": 0,
@@ -226,7 +226,7 @@
  "events": [
   {
    "seq": 7,
-   "time": "2026-12-10T13:37:36.80243Z",
+   "time": "2026-12-11T15:18:43.2933032Z",
    "pipeline": "medallion",
    "update_id": "1",
    "type": "run_started",
@@ -236,7 +236,7 @@
   },
   {
    "seq": 9,
-   "time": "2026-12-10T13:37:36.8044356Z",
+   "time": "2026-12-11T15:18:43.2953033Z",
    "pipeline": "medallion",
    "update_id": "1",
    "type": "waiting",
@@ -245,7 +245,7 @@
   },
   {
    "seq": 11,
-   "time": "2026-12-10T13:37:36.8044356Z",
+   "time": "2026-12-11T15:18:43.2953033Z",
    "pipeline": "medallion",
    "update_id": "1",
    "type": "run_completed",

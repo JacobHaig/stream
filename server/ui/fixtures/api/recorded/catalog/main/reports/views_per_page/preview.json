@@ -1,0 +1,39 @@
+{
+ "catalog": "main",
+ "schema": "reports",
+ "name": "views_per_page",
+ "version": 1,
+ "columns": [
+  {
+   "name": "page",
+   "type": "string",
+   "nullable": true
+  },
+  {
+   "name": "views",
+   "type": "int",
+   "nullable": true
+  }
+ ],
+ "rows": [
+  [
+   "/home",
+   3
+  ],
+  [
+   "/cart",
+   1
+  ],
+  [
+   "/health",
+   3
+  ],
+  [
+   "/pay",
+   1
+  ]
+ ],
+ "limit": 100,
+ "total": 4,
+ "truncated": false
+}

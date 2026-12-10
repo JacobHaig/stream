@@ -1,0 +1,27 @@
+{
+ "catalog": "main",
+ "schema": "medallion",
+ "name": "views_per_country",
+ "version": 1,
+ "columns": [
+  {
+   "name": "country",
+   "type": "string",
+   "nullable": true
+  },
+  {
+   "name": "views",
+   "type": "int",
+   "nullable": true
+  }
+ ],
+ "rows": [
+  [
+   "be",
+   3
+  ]
+ ],
+ "limit": 100,
+ "total": 1,
+ "truncated": false
+}

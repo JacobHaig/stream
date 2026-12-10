@@ -1,0 +1,94 @@
+{
+ "catalog": "main",
+ "schema": "medallion",
+ "name": "page_views",
+ "type": "streaming_table",
+ "format": "stream",
+ "location": "/srv/shop/_lake/page_views",
+ "pipeline": "medallion",
+ "upstream": [
+  "main.medallion.page_views_raw"
+ ],
+ "downstream": [
+  "main.medallion.views_per_day",
+  "main.medallion.views_per_country"
+ ],
+ "updated": "2026-12-11T15:18:45.3784955Z",
+ "columns": [
+  {
+   "name": "user_id",
+   "type": "int",
+   "nullable": true
+  },
+  {
+   "name": "page",
+   "type": "string",
+   "nullable": true
+  },
+  {
+   "name": "day",
+   "type": "string",
+   "nullable": true
+  },
+  {
+   "name": "seq",
+   "type": "int",
+   "nullable": true
+  }
+ ],
+ "schema_history": [
+  {
+   "version": 1,
+   "table_version": 1,
+   "time": "2026-12-11T15:18:47.4474215Z",
+   "changes": [
+    "initial schema: user_id, page, day, seq"
+   ],
+   "columns": [
+    {
+     "name": "user_id",
+     "type": "int",
+     "nullable": true
+    },
+    {
+     "name": "page",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "day",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "seq",
+     "type": "int",
+     "nullable": true
+    }
+   ]
+  }
+ ],
+ "versions": [
+  {
+   "version": 1,
+   "time": "2026-12-11T15:18:47.4474215Z",
+   "operation": "WRITE",
+   "writer": "medallion/page_views",
+   "epoch": 5,
+   "rows": 5,
+   "rows_added": 5,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 190,
+   "data_change": true
+  }
+ ],
+ "stats": {
+  "rows": 5,
+  "bytes": 190,
+  "files": 1,
+  "versions": 1,
+  "last_commit": "2026-12-11T15:18:47.4474215Z"
+ }
+}

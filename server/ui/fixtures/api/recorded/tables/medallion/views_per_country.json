@@ -3,7 +3,7 @@
  "name": "views_per_country",
  "kind": "materialized_view",
  "layer": "gold",
- "location": "C:/Users/jacob/AppData/Local/Temp/TestRecordFixtures73528311/001/_lake/views_per_country",
+ "location": "/srv/shop/_lake/views_per_country",
  "schema": [
   {
    "name": "country",
@@ -20,7 +20,7 @@
   {
    "version": 1,
    "table_version": 1,
-   "time": "2026-12-10T13:37:41.00556Z",
+   "time": "2026-12-11T15:18:47.4474215Z",
    "update_id": "6",
    "changes": [
     "initial schema: country, views"
@@ -42,7 +42,7 @@
  "versions": [
   {
    "version": 1,
-   "time": "2026-12-10T13:37:41.00556Z",
+   "time": "2026-12-11T15:18:47.4474215Z",
    "operation": "WRITE",
    "writer": "medallion/views_per_country",
    "epoch": 5,
@@ -61,7 +61,7 @@
   "bytes": 21,
   "files": 1,
   "versions": 1,
-  "last_commit": "2026-12-10T13:37:41.00556Z"
+  "last_commit": "2026-12-11T15:18:47.4474215Z"
  },
  "sql": "materialized_view views_per_country\nAS (SELECT country, count(*) AS views FROM (page_views INNER JOIN users ON (user_id = id)) GROUP BY country)\n",
  "plan": "table  [materialized_view views_per_country]\n└─ aggregate  [country, count(*) AS views GROUP BY country]\n   └─ join  [INNER JOIN ON (user_id = id)]\n      ├─ narrow  [keep user_id]\n      │  └─ scan  [table page_views]\n      └─ narrow  [keep id, country]\n         └─ scan  [table users]",
@@ -101,7 +101,7 @@
    "rows_out": 1,
    "time_ms": 0,
    "time_us": 1,
-   "time_ns": 1400,
+   "time_ns": 1800,
    "state_bytes": 452,
    "state_rows": 1,
    "state_rows_updated": 1,
@@ -122,8 +122,8 @@
    "rows_in": 7,
    "rows_out": 1,
    "time_ms": 0,
-   "time_us": 4,
-   "time_ns": 4700,
+   "time_us": 6,
+   "time_ns": 6200,
    "state_bytes": 72,
    "state_rows": 4,
    "state_rows_updated": 4,
@@ -142,8 +142,8 @@
    "rows_in": 5,
    "rows_out": 5,
    "time_ms": 0,
-   "time_us": 0,
-   "time_ns": 800,
+   "time_us": 3,
+   "time_ns": 3000,
    "state_bytes": 0,
    "state_rows": 0,
    "state_rows_updated": 0,
@@ -160,8 +160,8 @@
    "rows_in": 6,
    "rows_out": 5,
    "time_ms": 0,
-   "time_us": 0,
-   "time_ns": 800,
+   "time_us": 1,
+   "time_ns": 1100,
    "state_bytes": 0,
    "state_rows": 0,
    "state_rows_updated": 0,
@@ -181,7 +181,7 @@
    "rows_out": 2,
    "time_ms": 0,
    "time_us": 1,
-   "time_ns": 1000,
+   "time_ns": 1100,
    "state_bytes": 0,
    "state_rows": 0,
    "state_rows_updated": 0,
@@ -198,8 +198,8 @@
    "rows_in": 5,
    "rows_out": 2,
    "time_ms": 0,
-   "time_us": 15,
-   "time_ns": 15500,
+   "time_us": 20,
+   "time_ns": 20900,
    "state_bytes": 109,
    "state_rows": 3,
    "state_rows_updated": 3,
@@ -217,89 +217,89 @@
    "kind": "unchanged",
    "reason": "same definition and schema",
    "update_id": "7",
-   "time": "2026-12-10T13:37:41.7236515Z"
+   "time": "2026-12-11T15:18:48.1437244Z"
   },
   {
    "kind": "full_refresh",
    "reason": "full refresh requested",
    "update_id": "6",
-   "time": "2026-12-10T13:37:40.9600398Z"
+   "time": "2026-12-11T15:18:47.409921Z"
   },
   {
    "kind": "unchanged",
    "reason": "same definition and schema",
    "update_id": "5",
-   "time": "2026-12-10T13:37:39.6919581Z"
+   "time": "2026-12-11T15:18:46.1295389Z"
   },
   {
    "kind": "recompute",
    "reason": "an input changed (page_views)",
    "update_id": "4",
-   "time": "2026-12-10T13:37:38.9408194Z"
+   "time": "2026-12-11T15:18:45.4063728Z"
   },
   {
    "kind": "unchanged",
    "reason": "same definition and schema",
    "update_id": "3",
-   "time": "2026-12-10T13:37:38.2166216Z"
+   "time": "2026-12-11T15:18:44.7043532Z"
   },
   {
    "kind": "new",
    "reason": "first run",
    "update_id": "2",
-   "time": "2026-12-10T13:37:37.4704918Z"
+   "time": "2026-12-11T15:18:43.9696533Z"
   }
  ],
  "history": [
   {
    "update_id": "2",
-   "time": "2026-12-10T13:37:37.5379772Z",
+   "time": "2026-12-11T15:18:44.0261583Z",
    "state": "completed",
    "rows": 3,
    "rows_added": 3,
    "rows_removed": 0,
-   "duration_ms": 44,
+   "duration_ms": 45,
    "decision": "new"
   },
   {
    "update_id": "3",
-   "time": "2026-12-10T13:37:38.2645208Z",
+   "time": "2026-12-11T15:18:44.7276148Z",
    "state": "completed",
    "rows": 6,
    "rows_added": 3,
    "rows_removed": 3,
-   "duration_ms": 32,
+   "duration_ms": 15,
    "decision": "unchanged"
   },
   {
    "update_id": "4",
-   "time": "2026-12-10T13:37:39.0135182Z",
+   "time": "2026-12-11T15:18:45.4510412Z",
    "state": "completed",
    "rows": 1,
    "rows_added": 0,
    "rows_removed": 1,
-   "duration_ms": 59,
+   "duration_ms": 33,
    "decision": "recompute",
    "recomputed": true
   },
   {
    "update_id": "5",
-   "time": "2026-12-10T13:37:39.7264601Z",
+   "time": "2026-12-11T15:18:46.1530125Z",
    "state": "completed",
    "rows": 3,
    "rows_added": 1,
    "rows_removed": 2,
-   "duration_ms": 21,
+   "duration_ms": 16,
    "decision": "unchanged"
   },
   {
    "update_id": "6",
-   "time": "2026-12-10T13:37:41.0456583Z",
+   "time": "2026-12-11T15:18:47.4688146Z",
    "state": "completed",
    "rows": 1,
    "rows_added": 1,
    "rows_removed": 0,
-   "duration_ms": 44,
+   "duration_ms": 26,
    "decision": "full_refresh",
    "recomputed": true
   }

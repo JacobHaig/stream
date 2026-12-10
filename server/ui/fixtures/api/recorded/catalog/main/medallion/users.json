@@ -1,0 +1,83 @@
+{
+ "catalog": "main",
+ "schema": "medallion",
+ "name": "users",
+ "type": "auto_cdc",
+ "format": "stream",
+ "location": "/srv/shop/_lake/users",
+ "pipeline": "medallion",
+ "upstream": [
+  "source:users_cdc_files"
+ ],
+ "downstream": [
+  "main.medallion.views_per_country"
+ ],
+ "updated": "2026-12-11T15:18:45.3784955Z",
+ "columns": [
+  {
+   "name": "id",
+   "type": "int",
+   "nullable": true
+  },
+  {
+   "name": "name",
+   "type": "string",
+   "nullable": true
+  },
+  {
+   "name": "country",
+   "type": "string",
+   "nullable": true
+  }
+ ],
+ "schema_history": [
+  {
+   "version": 1,
+   "table_version": 1,
+   "time": "2026-12-11T15:18:47.4474215Z",
+   "changes": [
+    "initial schema: id, name, country"
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "int",
+     "nullable": true
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "country",
+     "type": "string",
+     "nullable": true
+    }
+   ]
+  }
+ ],
+ "versions": [
+  {
+   "version": 1,
+   "time": "2026-12-11T15:18:47.4474215Z",
+   "operation": "WRITE",
+   "writer": "medallion/users",
+   "epoch": 5,
+   "rows": 2,
+   "rows_added": 2,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 58,
+   "data_change": true
+  }
+ ],
+ "stats": {
+  "rows": 2,
+  "bytes": 58,
+  "files": 1,
+  "versions": 1,
+  "last_commit": "2026-12-11T15:18:47.4474215Z"
+ }
+}

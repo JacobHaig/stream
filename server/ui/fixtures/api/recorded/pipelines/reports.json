@@ -6,7 +6,7 @@
   "kind": "every",
   "every": "1h0m0s"
  },
- "next_check": "2026-12-10T14:37:41.1075807Z",
+ "next_check": "2026-12-11T16:18:47.5264922Z",
  "origin": "go",
  "path": "reports.go",
  "upstreams": [
@@ -23,10 +23,10 @@
   "trigger": "every 1h0m0s",
   "state": "completed",
   "full_refresh": true,
-  "queued": "2026-12-10T13:37:41.0492732Z",
-  "started": "2026-12-10T13:37:41.0525456Z",
-  "ended": "2026-12-10T13:37:41.0903413Z",
-  "duration_ms": 37,
+  "queued": "2026-12-11T15:18:47.4728844Z",
+  "started": "2026-12-11T15:18:47.4758848Z",
+  "ended": "2026-12-11T15:18:47.514467Z",
+  "duration_ms": 38,
   "epochs": [
    4
   ],
@@ -50,22 +50,22 @@
     "name": "page_views_slim_feed",
     "rows": 8,
     "bytes": 301,
-    "read_ns": 3732500,
-    "rows_per_sec": 2143.335565974548,
+    "read_ns": 3320500,
+    "rows_per_sec": 2409.2757114892333,
     "offset": "version 1"
    }
   ],
   "process": {
-   "heap_bytes": 1818192,
-   "peak_heap_bytes": 1818192,
-   "mapped_bytes": 22857976,
-   "alloc_bytes": 127152,
-   "alloc_objects": 157,
-   "gc_cycles": 0,
-   "gc_pause_ns": 0,
-   "cpu_seconds": 0,
-   "goroutines": 21,
-   "rows_per_sec": 108.10810810810811
+   "heap_bytes": 1681520,
+   "peak_heap_bytes": 1681520,
+   "mapped_bytes": 23415032,
+   "alloc_bytes": 714328,
+   "alloc_objects": 4019,
+   "gc_cycles": 1,
+   "gc_pause_ns": 589856,
+   "cpu_seconds": 0.07416319999999388,
+   "goroutines": 26,
+   "rows_per_sec": 105.26315789473685
   },
   "recomputed": [
    "views_per_page"
@@ -84,7 +84,7 @@
    "id": "1",
    "state": "waiting",
    "cause": "startup",
-   "started": "2026-12-10T13:37:36.8120177Z",
+   "started": "2026-12-11T15:18:43.3053135Z",
    "duration_ms": 1,
    "rows": 0
   },
@@ -92,7 +92,7 @@
    "id": "2",
    "state": "completed",
    "cause": "upstream",
-   "started": "2026-12-10T13:37:37.5412178Z",
+   "started": "2026-12-11T15:18:44.0302972Z",
    "duration_ms": 24,
    "rows": 3
   },
@@ -100,31 +100,31 @@
    "id": "3",
    "state": "completed",
    "cause": "upstream",
-   "started": "2026-12-10T13:37:38.2682333Z",
-   "duration_ms": 16,
+   "started": "2026-12-11T15:18:44.7318468Z",
+   "duration_ms": 20,
    "rows": 5
   },
   {
    "id": "4",
    "state": "completed",
    "cause": "startup",
-   "started": "2026-12-10T13:37:39.0303486Z",
-   "duration_ms": 15,
+   "started": "2026-12-11T15:18:45.4667723Z",
+   "duration_ms": 7,
    "rows": 0
   },
   {
    "id": "5",
    "state": "completed",
    "cause": "upstream",
-   "started": "2026-12-10T13:37:39.7301222Z",
-   "duration_ms": 21,
+   "started": "2026-12-11T15:18:46.1565398Z",
+   "duration_ms": 17,
    "rows": 4
   },
   {
    "id": "6",
    "state": "completed",
    "cause": "manual",
-   "started": "2026-12-10T13:37:40.3305197Z",
+   "started": "2026-12-11T15:18:46.7817402Z",
    "duration_ms": 0,
    "rows": 0
   },
@@ -132,21 +132,21 @@
    "id": "7",
    "state": "completed",
    "cause": "full_refresh",
-   "started": "2026-12-10T13:37:41.0525456Z",
-   "duration_ms": 37,
+   "started": "2026-12-11T15:18:47.4758848Z",
+   "duration_ms": 38,
    "rows": 4
   }
  ],
  "state_bytes": 572,
- "now": "2026-12-10T13:37:46.3478926Z",
+ "now": "2026-12-11T15:18:52.7779931Z",
  "sources": [
   {
    "name": "page_views_slim_feed",
    "kind": "table",
    "path": "medallion/page_views_slim",
-   "last_check": "2026-12-10T13:37:41.0870881Z",
+   "last_check": "2026-12-11T15:18:47.5102245Z",
    "poll_ms": 0,
-   "last_new_input": "2026-12-10T13:37:41.0870881Z",
+   "last_new_input": "2026-12-11T15:18:47.5102245Z",
    "backlog": 0,
    "backlog_unit": "versions",
    "offset": "version 1",
@@ -166,7 +166,7 @@
     "rows_added": 8,
     "rows_removed": 0,
     "rows_last": 8,
-    "duration_ms": 44,
+    "duration_ms": 26,
     "backlog": 0,
     "backlog_unit": "versions"
    },
@@ -181,7 +181,7 @@
     "rows_added": 4,
     "rows_removed": 0,
     "rows_last": 4,
-    "duration_ms": 19,
+    "duration_ms": 18,
     "decision": {
      "kind": "full_refresh",
      "reason": "full refresh of upstream medallion"
@@ -197,11 +197,11 @@
   ]
  },
  "config": {
-  "checkpoints": "C:/Users/jacob/AppData/Local/Temp/TestRecordFixtures73528311/001/_lake/_checkpoints/reports",
+  "checkpoints": "/srv/shop/_lake/_checkpoints/reports",
   "name": "reports",
   "origin": "go",
   "sql": "reports.go",
-  "storage": "C:/Users/jacob/AppData/Local/Temp/TestRecordFixtures73528311/001/_lake",
+  "storage": "/srv/shop/_lake",
   "trigger": {
    "kind": "every",
    "every": "1h0m0s"

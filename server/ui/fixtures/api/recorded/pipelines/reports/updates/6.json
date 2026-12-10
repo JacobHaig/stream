@@ -5,9 +5,9 @@
  "reason": "run now",
  "trigger": "every 1h0m0s",
  "state": "completed",
- "queued": "2026-12-10T13:37:40.3299298Z",
- "started": "2026-12-10T13:37:40.3305197Z",
- "ended": "2026-12-10T13:37:40.3305197Z",
+ "queued": "2026-12-11T15:18:46.7812026Z",
+ "started": "2026-12-11T15:18:46.7817402Z",
+ "ended": "2026-12-11T15:18:46.7822609Z",
  "duration_ms": 0,
  "rows": 0,
  "rows_added": 0,
@@ -137,7 +137,7 @@
  "events": [
   {
    "seq": 101,
-   "time": "2026-12-10T13:37:40.3305197Z",
+   "time": "2026-12-11T15:18:46.7817402Z",
    "pipeline": "reports",
    "update_id": "6",
    "type": "run_started",
@@ -147,7 +147,7 @@
   },
   {
    "seq": 103,
-   "time": "2026-12-10T13:37:40.3305197Z",
+   "time": "2026-12-11T15:18:46.7817402Z",
    "pipeline": "reports",
    "update_id": "6",
    "type": "table_decision",
@@ -159,7 +159,7 @@
   },
   {
    "seq": 105,
-   "time": "2026-12-10T13:37:40.3305197Z",
+   "time": "2026-12-11T15:18:46.7822609Z",
    "pipeline": "reports",
    "update_id": "6",
    "type": "run_completed",

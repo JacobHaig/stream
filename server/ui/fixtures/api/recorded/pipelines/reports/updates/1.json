@@ -5,9 +5,9 @@
  "reason": "the service started",
  "trigger": "every 1h0m0s",
  "state": "waiting",
- "queued": "2026-12-10T13:37:36.8120177Z",
- "started": "2026-12-10T13:37:36.8120177Z",
- "ended": "2026-12-10T13:37:36.8130206Z",
+ "queued": "2026-12-11T15:18:43.3053135Z",
+ "started": "2026-12-11T15:18:43.3053135Z",
+ "ended": "2026-12-11T15:18:43.3068155Z",
  "duration_ms": 1,
  "rows": 0,
  "rows_added": 0,
@@ -72,7 +72,7 @@
  "events": [
   {
    "seq": 17,
-   "time": "2026-12-10T13:37:36.8120177Z",
+   "time": "2026-12-11T15:18:43.3053135Z",
    "pipeline": "reports",
    "update_id": "1",
    "type": "run_started",
@@ -82,7 +82,7 @@
   },
   {
    "seq": 19,
-   "time": "2026-12-10T13:37:36.8130206Z",
+   "time": "2026-12-11T15:18:43.3063134Z",
    "pipeline": "reports",
    "update_id": "1",
    "type": "waiting",
@@ -91,7 +91,7 @@
   },
   {
    "seq": 21,
-   "time": "2026-12-10T13:37:36.8130206Z",
+   "time": "2026-12-11T15:18:43.3068155Z",
    "pipeline": "reports",
    "update_id": "1",
    "type": "run_completed",
