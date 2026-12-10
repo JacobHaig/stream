@@ -184,7 +184,6 @@ type pipe struct {
 	failures    int
 	lastFail    time.Time
 	sources     map[string]*observe.SourceStatus
-	seen        map[string][]byte // latest offsets when the last update started
 	stateBytes  int64
 	nodeState   []observe.NodeState // per node, at the last checkpoint read
 	done        bool                // a once pipeline that ran
@@ -728,9 +727,17 @@ func (s *Service) unqueue(p *pipe) {
 }
 
 // check polls the sources of a pipeline: newData is true when a source has
-// input after the committed offsets and after what the last update saw;
-// forced is true when the pipeline should run anyway (a pending epoch, an
-// unknown source, a retry after a failure).
+// input after the committed offsets; forced is true when the pipeline
+// should run anyway (a pending epoch, an unknown source, a retry after a
+// failure).
+//
+// The committed offsets are the only memory this answer uses. An update
+// that read the input moved them; an update that did not (it failed, it
+// waited for a column, it was canceled, the service stopped) left them
+// where they were, and the input is still unread, so the answer stays
+// "there is new input" until a pipeline actually reads it. Remembering
+// what an earlier update saw would let that memory silence a pipeline that
+// still has input nobody has read.
 func (p *pipe) check(ctx context.Context) (newData bool, reason string, forced bool) {
 	s := p.s
 	start := time.Now()
@@ -740,7 +747,7 @@ func (p *pipe) check(ctx context.Context) (newData bool, reason string, forced b
 	}
 	s.setStateBytes(p, cp)
 	s.mu.Lock()
-	seen, info := p.seen, p.info
+	info := p.info
 	failures := p.failures
 	failed := failures > 0 && time.Since(p.lastFail) >= backoff(s.cfg.failBackoff, failures)
 	s.mu.Unlock()
@@ -769,7 +776,7 @@ func (p *pipe) check(ctx context.Context) (newData bool, reason string, forced b
 					st.Backlog, st.BacklogUnit = &n, unit
 				}
 			}
-			if !bytes.Equal(latest, committed) && !bytes.Equal(latest, seen[src.Name]) {
+			if !bytes.Equal(latest, committed) {
 				news = append(news, src.Name)
 			}
 		}
@@ -901,27 +908,11 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 		}
 	}
 
-	// Record what the sources hold now, so that a failed update is not
-	// retried until new input arrives (or the failure backoff passes).
-	seen := map[string][]byte{}
-	for _, src := range info.Sources {
-		if src.Latest == nil {
-			continue
-		}
-		if cur, err := src.Latest(uctx, nil); err == nil {
-			seen[src.Name] = cur
-		}
-	}
-
 	s.mu.Lock()
 	p.queued = nil
-	p.seen = seen
+	p.planned = nil
 	s.runs++
 	s.setState(p, observe.PipelineRunning)
-	s.mu.Unlock()
-
-	s.mu.Lock()
-	p.planned = nil
 	eng := s.eng
 	s.mu.Unlock()
 	res, err := eng.RunPipeline(uctx, p.name, engine.RunOptions{FullRefresh: req.fullRefresh, Cause: req.cause})
@@ -962,9 +953,6 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 	s.mu.Unlock()
 	if (uctx.Err() != nil || res.State == engine.StateStopped) && err != nil {
 		err = nil // canceled or shut down: not a failure
-		s.mu.Lock()
-		p.seen = nil // run again at the next check
-		s.mu.Unlock()
 	}
 	s.endUpdate(p, req, err)
 	if hard.Err() == nil {
