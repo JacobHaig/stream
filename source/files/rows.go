@@ -128,7 +128,8 @@ type RowsSource struct {
 	format Format
 	cfg    config
 
-	idle idleCache
+	idle  idleCache
+	skips skipTally
 
 	mu      sync.Mutex
 	b       storage.Bucket
@@ -143,8 +144,15 @@ type epochCache struct {
 	rows     zset.Batch[row.Row]
 }
 
+var _ SkipReporter = (*RowsSource)(nil)
+
 // Name implements plan.Source.
 func (s *RowsSource) Name() string { return s.name }
+
+// Skipped implements SkipReporter: the records SkipBadRecords dropped. The
+// files read to infer the initial schema are not counted; their records are
+// counted when an epoch reads them.
+func (s *RowsSource) Skipped() SkipStats { return s.skips.stats() }
 
 // AppendOnly reports true: file rows are only added.
 func (s *RowsSource) AppendOnly() bool { return true }
@@ -303,7 +311,8 @@ func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 	if len(added) == 0 {
 		return from, nil
 	}
-	rows, end, err := s.nextEpoch(ctx, from, base, added)
+	skips := skipCounter{on: s.cfg.onSkip}
+	rows, end, err := s.nextEpoch(ctx, from, base, added, &skips)
 	if err != nil {
 		return nil, err
 	}
@@ -311,6 +320,10 @@ func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The epoch is named by the offset it ends at, so decoding it again
+	// (Read without the cache, or a replay after a crash) does not count
+	// its records twice.
+	s.skips.record(to, skips.n, skips.last)
 	s.mu.Lock()
 	s.cache = &epochCache{from: slices.Clone(from), to: to, rows: rows}
 	s.pinned = end
@@ -361,7 +374,8 @@ var errNoPrefetch = errors.New("nothing prefetched")
 // nextEpoch returns the rows and the final schema of the epoch that starts
 // at from with schema base and reads files: the prefetched result when it
 // is for exactly these files and this schema, else a decode of the files.
-func (s *RowsSource) nextEpoch(ctx context.Context, from []byte, base *row.Schema, files []fileEntry) (zset.Batch[row.Row], *row.Schema, error) {
+// The skipped records go to skips either way.
+func (s *RowsSource) nextEpoch(ctx context.Context, from []byte, base *row.Schema, files []fileEntry, skips *skipCounter) (zset.Batch[row.Row], *row.Schema, error) {
 	s.mu.Lock()
 	p := s.next
 	s.next = nil
@@ -370,10 +384,8 @@ func (s *RowsSource) nextEpoch(ctx context.Context, from []byte, base *row.Schem
 		select {
 		case <-p.done:
 			if p.err == nil && slices.Equal(p.files, files) && sameSchema(p.base, base) {
-				if s.cfg.onSkip != nil {
-					for _, bad := range p.skipped {
-						s.cfg.onSkip(bad)
-					}
+				for _, bad := range p.skipped {
+					skips.add(bad)
 				}
 				return p.rows, p.end, nil
 			}
@@ -385,7 +397,7 @@ func (s *RowsSource) nextEpoch(ctx context.Context, from []byte, base *row.Schem
 	if err != nil {
 		return nil, nil, err
 	}
-	return s.decodeEpoch(ctx, b, base, files, s.cfg.onSkip)
+	return s.decodeEpoch(ctx, b, base, files, skips.add)
 }
 
 // Read implements plan.Source: the rows of the files in to that are not in
@@ -431,13 +443,17 @@ func (s *RowsSource) Read(ctx context.Context, from, to []byte) (dataflow.RowBat
 			return dataflow.RowBatch{}, err
 		}
 		var end *row.Schema
-		rows, end, err = s.decodeEpoch(ctx, b, e.Base, files, s.cfg.onSkip)
+		skips := skipCounter{on: s.cfg.onSkip}
+		rows, end, err = s.decodeEpoch(ctx, b, e.Base, files, skips.add)
 		if err != nil {
 			return dataflow.RowBatch{}, err
 		}
 		if end.Fingerprint() != e.Schema.Fingerprint() {
 			return dataflow.RowBatch{}, s.errorf("replay of the epoch gave schema %v, but the offset pinned %v", end, e.Schema)
 		}
+		// Same epoch, same offset: this replaces the count Latest
+		// recorded for it instead of adding to it.
+		s.skips.record(to, skips.n, skips.last)
 	}
 	s.mu.Lock()
 	s.pinned = e.Schema

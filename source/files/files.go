@@ -162,9 +162,15 @@ func Glob(pattern string) Option { return func(c *config) { c.glob = pattern } }
 
 // SkipBadRecords makes the source skip records that cannot be decoded,
 // instead of failing the epoch (the default). onSkip, if not nil, is called
-// for each skipped record; use it to count or log them. It can be called
-// from several goroutines, and again for the same record when the engine
-// replays an epoch.
+// for each skipped record; use it to log them. It can be called from
+// several goroutines, and again for the same record when the engine replays
+// an epoch.
+//
+// A skipped record is lost data, so the source always counts it, callback
+// or not: the source implements SkipReporter, whose Skipped method reports
+// how many records the last epoch dropped, how many were dropped in all,
+// and the last of them. The count is what makes a dropped record impossible
+// to miss; the callback is for the detail of each one.
 //
 // A skipped record is the line where the decode error starts: the source
 // blanks that line and decodes the file again. This suits JSON Lines and CSV
@@ -209,15 +215,22 @@ type source[T comparable] struct {
 	codec format.Codec[T]
 	cfg   config
 
-	idle idleCache
+	idle  idleCache
+	skips skipTally
 
 	mu sync.Mutex
 	b  storage.Bucket
 }
 
-var _ typed.AppendOnlySource = (*source[int])(nil)
+var (
+	_ typed.AppendOnlySource = (*source[int])(nil)
+	_ SkipReporter           = (*source[int])(nil)
+)
 
 func (s *source[T]) Name() string { return s.name }
+
+// Skipped implements SkipReporter: the records SkipBadRecords dropped.
+func (s *source[T]) Skipped() SkipStats { return s.skips.stats() }
 
 // AppendOnly implements stream.AppendOnlySource: file rows are only added.
 func (s *source[T]) AppendOnly() bool { return true }
@@ -462,6 +475,7 @@ func (s *source[T]) Read(ctx context.Context, from, to typed.Offset) (zset.Batch
 		skipped []*BadRecordError
 	}
 	var out zset.Batch[T]
+	skips := skipCounter{on: s.cfg.onSkip}
 	workers := decodeWorkers(len(files))
 	cfg := orderedConfig{workers: workers, window: 4 * workers, budget: s.cfg.maxBytes,
 		cost: func(i int) int64 { return files[i].Size }}
@@ -473,10 +487,8 @@ func (s *source[T]) Read(ctx context.Context, from, to typed.Offset) (zset.Batch
 			return unitResult[struct{}, fileRows]{out: fr, err: err}
 		},
 		func(_ int, fr fileRows) error {
-			if s.cfg.onSkip != nil {
-				for _, bad := range fr.skipped {
-					s.cfg.onSkip(bad)
-				}
+			for _, bad := range fr.skipped {
+				skips.add(bad)
 			}
 			for _, r := range fr.rows {
 				out = append(out, zset.Change[T]{Row: r, Weight: 1})
@@ -486,6 +498,9 @@ func (s *source[T]) Read(ctx context.Context, from, to typed.Offset) (zset.Batch
 	if err != nil {
 		return nil, err
 	}
+	// The epoch is named by the offset it ends at, so reading it again
+	// (a replay after a crash) does not count its records twice.
+	s.skips.record(to, skips.n, skips.last)
 	return out, nil
 }
 
