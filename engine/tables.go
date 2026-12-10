@@ -28,6 +28,13 @@ type bytesWriter interface {
 	LastCommitBytes() int64
 }
 
+// statsWriter is implemented by table writers that report their last
+// commit in full: the data and log bytes apart, the data files added and
+// removed, and the table's live rows after it.
+type statsWriter interface {
+	LastCommit() table.CommitStats
+}
+
 // ownedWriter is implemented by table writers that report who wrote the
 // table last. The engine uses it to refuse to write a table that belongs to
 // another pipeline; see ForeignTableError. A writer that does not implement

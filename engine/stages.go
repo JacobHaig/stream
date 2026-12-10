@@ -3,6 +3,7 @@ package engine
 import (
 	"time"
 
+	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/internal/memstat"
 )
 
@@ -13,12 +14,16 @@ var stageNames = []string{"plan", "read", "compute", "write", "checkpoint"}
 // step and starts the next; time added with add (a read inside the compute
 // step) counts for its own step and not for the lap that contains it.
 //
+// It times with dataflow.Timer, not time.Since: a stage of a small epoch
+// often takes less than the resolution of the Go monotonic clock on
+// Windows, and a stage that reads 0 tells a reader nothing.
+//
 // With measure set it also counts what each step allocated, from the
 // process's counters (see package memstat): the figures are the step's
 // only while nothing else in the process allocates, which is why the
 // engine option that turns this on says so.
 type stageClock struct {
-	last     time.Time
+	t        dataflow.Timer
 	excluded time.Duration
 	d        map[string]time.Duration
 
@@ -31,7 +36,7 @@ type stageClock struct {
 }
 
 func newStageClock(plan time.Duration, planBytes, planObjects uint64, measure bool) *stageClock {
-	c := &stageClock{last: time.Now(), d: map[string]time.Duration{"plan": plan}, measure: measure}
+	c := &stageClock{t: dataflow.StartTimer(), d: map[string]time.Duration{"plan": plan}, measure: measure}
 	if measure {
 		c.ab = map[string]uint64{"plan": planBytes}
 		c.ao = map[string]uint64{"plan": planObjects}
@@ -61,9 +66,8 @@ func (c *stageClock) lap(name string) {
 	if c == nil {
 		return
 	}
-	now := time.Now()
-	c.d[name] += max(now.Sub(c.last)-c.excluded, 0)
-	c.last, c.excluded = now, 0
+	c.d[name] += max(c.t.Elapsed()-c.excluded, 0)
+	c.t, c.excluded = dataflow.StartTimer(), 0
 	if c.measure {
 		b, o := c.c.Since()
 		c.ab[name] += b - min(b, c.exclBytes)

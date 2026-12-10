@@ -102,13 +102,66 @@ type Event struct {
 	Changes []string `json:"changes,omitempty"`
 	Message string   `json:"message,omitempty"`
 	Error   string   `json:"error,omitempty"`
+	// ErrorKind says where a failure came from, so a reader does not have
+	// to match on the text of Error. See the ErrorKind constants.
+	ErrorKind string `json:"error_kind,omitempty"`
+	// Metrics holds what the process did during a committed epoch.
+	Metrics *EpochMetrics `json:"metrics,omitempty"`
 }
 
-// SourceEvent is the planned range (From, To] of one source.
+// SourceEvent is the planned range (From, To] of one source, and on a
+// committed epoch what reading that range cost.
 type SourceEvent struct {
 	Name string `json:"name"`
 	From []byte `json:"from"`
 	To   []byte `json:"to"`
+	// Rows is the changes the epoch read from the source and Bytes the
+	// size of the data it read; Bytes is 0 when the source cannot say.
+	// ReadNS is how long the read took, in nanoseconds: a small read from
+	// a fast source takes less than a microsecond, so coarser units would
+	// record it as nothing. They are set on epoch_committed; an
+	// epoch_planned event carries only the range.
+	Rows   int64 `json:"rows,omitempty"`
+	Bytes  int64 `json:"bytes,omitempty"`
+	ReadNS int64 `json:"read_ns,omitempty"`
+}
+
+// The kinds of ErrorKind: where the failure happened.
+const (
+	ErrorKindSource      = "source"      // reading a source, or asking it for its latest offset
+	ErrorKindCompute     = "compute"     // running the dataflow graph
+	ErrorKindTable       = "table"       // committing a table
+	ErrorKindSink        = "sink"        // committing an extra sink
+	ErrorKindState       = "state"       // saving or restoring the operator state
+	ErrorKindCheckpoint  = "checkpoint"  // writing the offset log or the commit record
+	ErrorKindExpectation = "expectation" // an expectation with the fail policy
+	ErrorKindSchema      = "schema"      // a schema change the pipeline cannot take
+	ErrorKindUpstream    = "upstream"    // an upstream pipeline failed
+	ErrorKindWaiting     = "waiting"     // the input is not there yet (not a failure)
+	ErrorKindCanceled    = "canceled"    // the run was stopped
+	ErrorKindOther       = "other"
+)
+
+// EpochMetrics is what the process did while one epoch ran. The numbers
+// are process-wide: when several pipelines run at once, each epoch reports
+// the whole process over its own window. Counters (AllocBytes,
+// AllocObjects, GCCycles, GCPauseNS, CPUSeconds) are the change over the
+// epoch; the rest are readings at the end of it.
+type EpochMetrics struct {
+	HeapBytes    int64   `json:"heap_bytes"`    // live and unswept heap objects
+	MappedBytes  int64   `json:"mapped_bytes"`  // all memory the Go runtime mapped
+	AllocBytes   int64   `json:"alloc_bytes"`   // heap bytes allocated during the epoch
+	AllocObjects int64   `json:"alloc_objects"` // heap objects allocated during the epoch
+	GCCycles     int64   `json:"gc_cycles"`     // GC cycles that finished during the epoch
+	GCPauseNS    int64   `json:"gc_pause_ns"`   // time the world was stopped for GC
+	CPUSeconds   float64 `json:"cpu_seconds"`   // CPU time the process used
+	Goroutines   int64   `json:"goroutines"`
+	// RowsPerSec is the changes the epoch wrote to its tables divided by
+	// how long the epoch took.
+	RowsPerSec float64 `json:"rows_per_sec"`
+	// Retries counts the attempts of this epoch that failed before the one
+	// that committed.
+	Retries int `json:"retries,omitempty"`
 }
 
 // NodeEvent is what one node did in one epoch.
@@ -130,6 +183,13 @@ type NodeEvent struct {
 	// epoch: its full snapshot plus the deltas written since. 0 for a
 	// stateless node.
 	StateBytes int64 `json:"state_bytes,omitempty"`
+	// StateRows is how many entries a stateful node holds after the epoch
+	// (keys, groups or rows, depending on the operator), StateRowsUpdated
+	// how many the epoch added or changed and StateRowsRemoved how many it
+	// dropped. All 0 for a stateless node.
+	StateRows        int64 `json:"state_rows,omitempty"`
+	StateRowsUpdated int64 `json:"state_rows_updated,omitempty"`
+	StateRowsRemoved int64 `json:"state_rows_removed,omitempty"`
 	// AllocBytes and AllocObjects are the heap bytes and objects the node
 	// allocated in the epoch. They are 0 unless the engine runs with
 	// MeasureAllocations.
@@ -206,6 +266,15 @@ type TableEvent struct {
 	// location: data files and log. It is 0 when nothing was committed.
 	DurationMS   int64 `json:"duration_ms"`
 	BytesWritten int64 `json:"bytes_written"`
+	// BytesData and BytesLog split BytesWritten into the data files and
+	// the log entry. FilesAdded and FilesRemoved count the data files the
+	// commit added and removed. RowsTotal is the table's live rows after
+	// the commit, -1 when the writer cannot tell.
+	BytesData    int64 `json:"bytes_data,omitempty"`
+	BytesLog     int64 `json:"bytes_log,omitempty"`
+	FilesAdded   int   `json:"files_added,omitempty"`
+	FilesRemoved int   `json:"files_removed,omitempty"`
+	RowsTotal    int64 `json:"rows_total,omitempty"`
 
 	schema *row.Schema // a dynamic table's schema after the epoch
 }
@@ -217,6 +286,10 @@ type ExpectationEvent struct {
 	Policy string `json:"policy"`
 	Passed int64  `json:"passed"`
 	Failed int64  `json:"failed"`
+	// Dropped counts the failed rows that were kept out of the table,
+	// which is every failed row when Policy is "drop" and none otherwise.
+	// A "fail" policy stops the epoch, so it writes no rows at all.
+	Dropped int64 `json:"dropped,omitempty"`
 }
 
 // eventLog sends events to slog and buffers them for the JSON Lines files
@@ -326,6 +399,9 @@ func (l *eventLog) slog(ev Event) {
 	}
 	if ev.Error != "" {
 		attrs = append(attrs, slog.String("error", ev.Error))
+	}
+	if ev.ErrorKind != "" {
+		attrs = append(attrs, slog.String("error_kind", ev.ErrorKind))
 	}
 	l.log.LogAttrs(ctx, level, "engine: "+string(ev.Type), attrs...)
 }

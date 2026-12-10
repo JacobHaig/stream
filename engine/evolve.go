@@ -9,7 +9,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/internal/memstat"
@@ -464,14 +463,17 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 		var b any
 		var alloc memstat.Counter
 		alloc.Start()
-		start := time.Now()
+		timer := dataflow.StartTimer()
 		err := guard("source "+src.Name()+": read", func() (err error) {
 			b, err = src.Read(ctx, from, to)
 			return err
 		})
-		took := time.Since(start)
+		took := timer.Elapsed()
 		bytes, objects := alloc.Since()
 		r.clock.add("read", took, bytes, objects)
+		if err == nil {
+			r.readStat(src, from, to, b, took)
+		}
 		if err != nil && from == nil && errors.Is(err, storage.ErrNotExist) {
 			return nil, permanent(fmt.Errorf("recompute (%s): source %s cannot replay its history: %w; "+
 				"set the table property %s = '%s' on the changed tables to apply their new definition to new data only, or run a full refresh",

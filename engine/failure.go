@@ -1,0 +1,87 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"github.com/uhstray-io/stream/internal/dataflow"
+)
+
+// Classifying failures. An event log is read by a dashboard in another
+// process, often long after the run. "table orders: commit epoch 7: ..."
+// is a sentence, not a value: counting failures by cause would mean
+// matching on its text. So every failure event carries an ErrorKind as
+// well, and this file is the one place that decides it.
+
+// kindError marks an error with the step it failed in. guard adds it, so
+// every call that runs user code or touches a source, a table or a sink is
+// classified where it happens, not guessed later from its message.
+type kindError struct {
+	kind string
+	err  error
+}
+
+func (k *kindError) Error() string { return k.err.Error() }
+func (k *kindError) Unwrap() error { return k.err }
+
+// withKind marks err with kind. It returns nil for nil, and leaves an
+// error that is already marked as it is: the innermost step wins.
+func withKind(kind string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var k *kindError
+	if errors.As(err, &k) {
+		return err
+	}
+	return &kindError{kind: kind, err: err}
+}
+
+// kindOf returns the ErrorKind of err: the step it was marked with, else
+// the kind its type or sentinel says. It returns "" for nil.
+func kindOf(err error) string {
+	if err == nil {
+		return ""
+	}
+	var ke *kindError
+	if errors.As(err, &ke) {
+		return ke.kind
+	}
+	var ee *dataflow.ExpectationError
+	var we *waitingError
+	var rf *restoreFailed
+	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return ErrorKindCanceled
+	case errors.As(err, &we):
+		return ErrorKindWaiting
+	case errors.As(err, &ee):
+		return ErrorKindExpectation
+	case errors.Is(err, ErrUpstreamFailed):
+		return ErrorKindUpstream
+	case errors.As(err, &rf), errors.Is(err, dataflow.ErrSnapshotMismatch):
+		return ErrorKindState
+	case errors.Is(err, dataflow.ErrSchemaChanged), errors.Is(err, dataflow.ErrNotAppendOnly):
+		return ErrorKindSchema
+	}
+	return ErrorKindOther
+}
+
+// stepKind turns the "what" of a guard call into an ErrorKind. The what of
+// every guard reads "<step> <name>: <action>" or just "<step>", so its
+// first word is the step: source, table, sink, snapshot or restore.
+func stepKind(what string) string {
+	step, _, _ := strings.Cut(what, " ")
+	switch step {
+	case "source":
+		return ErrorKindSource
+	case "table":
+		return ErrorKindTable
+	case "sink":
+		return ErrorKindSink
+	case "snapshot", "restore":
+		return ErrorKindState
+	}
+	return ErrorKindOther
+}
