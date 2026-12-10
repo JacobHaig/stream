@@ -369,11 +369,12 @@ func TestPropertyAgainstOracle(t *testing.T) {
 	}
 }
 
-// A checkpoint must leave behind only the runs it names, plus those of the
-// checkpoints it keeps.
+// A checkpoint must leave behind only the runs that the checkpoints it
+// keeps name: no file of a crashed attempt and no run a compaction
+// replaced two checkpoints ago.
 func TestPruneKeepsOnlyLiveRuns(t *testing.T) {
 	dir := t.TempDir()
-	opt := Options{MemBudget: 1 << 10, BlockSize: 128, Fanout: 2, Groups: 16, KeepManifests: 1}
+	opt := Options{MemBudget: 1 << 10, BlockSize: 128, Fanout: 2, Groups: 16}
 	s, err := Open(dir, opt)
 	if err != nil {
 		t.Fatal(err)
@@ -401,16 +402,42 @@ func TestPruneKeepsOnlyLiveRuns(t *testing.T) {
 		onDisk = append(onDisk, e.Name())
 	}
 	slices.Sort(onDisk)
-	named := s.Files()
-	if !slices.Equal(onDisk, named) {
-		t.Fatalf("run files on disk %v, manifest names %v", onDisk, named)
+
+	names, err := manifestNames(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) > opt.withDefaults().KeepManifests {
+		t.Fatalf("%d manifests were kept, want at most %d", len(names), opt.withDefaults().KeepManifests)
+	}
+	live := map[string]bool{}
+	for _, n := range names {
+		m, err := readManifest(dir, n)
+		if err != nil {
+			t.Fatalf("a kept manifest does not read: %v", err)
+		}
+		for _, l := range m.Levels {
+			for _, r := range l.Runs {
+				live[r.File] = true
+			}
+		}
+	}
+	for _, f := range onDisk {
+		if !live[f] {
+			t.Fatalf("run %s is on disk but no kept checkpoint names it", f)
+		}
+	}
+	for _, f := range s.Files() {
+		if !slices.Contains(onDisk, f) {
+			t.Fatalf("the spine holds run %s open but it is not on disk", f)
+		}
 	}
 }
 
 // A torn manifest must not be read; the checkpoint before it must be.
 func TestTornManifestFallsBack(t *testing.T) {
 	dir := t.TempDir()
-	opt := Options{MemBudget: 1 << 10, BlockSize: 128, Groups: 16, KeepManifests: 4}
+	opt := Options{MemBudget: 1 << 10, BlockSize: 128, Groups: 16} // the default keeps enough for the fallback
 	s, err := Open(dir, opt)
 	if err != nil {
 		t.Fatal(err)

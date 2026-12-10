@@ -29,8 +29,9 @@ type Options struct {
 	// Groups is the number of key groups, recorded in the manifest.
 	// Default 4096. It is fixed for the life of a spine.
 	Groups int
-	// KeepManifests is how many checkpoints are kept. Default 2: a run is
-	// deleted only once two newer checkpoints no longer name it.
+	// KeepManifests is how many checkpoints are kept. Default and
+	// minimum 2: Open falls back to the checkpoint before a torn one, so
+	// keeping only the newest would delete the runs that fallback needs.
 	KeepManifests int
 	// ScanBuffer is the read-ahead of a sequential scan. Default 1 MiB.
 	ScanBuffer int
@@ -54,7 +55,7 @@ func (o Options) withDefaults() Options {
 	if o.Groups <= 0 || o.Groups > 1<<16 {
 		o.Groups = 4096
 	}
-	if o.KeepManifests < 1 {
+	if o.KeepManifests < 2 {
 		o.KeepManifests = 2
 	}
 	if o.ScanBuffer <= 0 {
