@@ -410,6 +410,13 @@ func (e *Engine) Run(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// isContextError reports whether err is the end of a context and nothing
+// more: the error a step returns because the run was stopped, rather than
+// one that says something about the data.
+func isContextError(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
 // State is the state of a pipeline.
 type State string
 

@@ -180,9 +180,12 @@ func (r *runner) finish(ctx context.Context, start time.Time, err error) State {
 		err = nil // a Triggered run whose input is not there yet
 	}
 	r.result = err
-	// Any error after ctx was canceled is a stop, not a failure: the
-	// pipeline was interrupted, and resumes from its checkpoints.
-	r.stopped = err != nil && ctx.Err() != nil
+	// An error after ctx was canceled is usually a stop, not a failure:
+	// the pipeline was interrupted, and resumes from its checkpoints. An
+	// error that is the pipeline's own verdict on its data is a failure
+	// whenever it arrived, or a run that was already failing would look
+	// like a clean shutdown.
+	r.stopped = err != nil && ctx.Err() != nil && (retryable(err) || isContextError(err))
 	r.markRefreshDone(false)
 	r.markCaughtUp(err == nil)
 
@@ -379,7 +382,15 @@ func (r *runner) retry(ctx context.Context, epoch uint64, f func(ctx context.Con
 			return nil
 		}
 		if ctx.Err() != nil {
-			return context.Cause(ctx)
+			// The run was stopped. A retryable error would have been
+			// tried again, and an error that is the context's own is the
+			// stop showing up as a failure: both are the stop. An error
+			// that is neither is this pipeline's verdict on its data, and
+			// it must not disappear because the stop arrived first.
+			if retryable(err) || isContextError(err) {
+				return context.Cause(ctx)
+			}
+			return err
 		}
 		if !retryable(err) || attempt > r.e.cfg.retries {
 			return err
