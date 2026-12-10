@@ -1112,16 +1112,21 @@ func (r *Recorder) save(u *Update, expired []int64) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	b, err := r.bucket(ctx, u.Pipeline)
-	if err == nil {
-		err = b.Put(r.sync.Ordered(ctx), fmt.Sprintf("%020d.json", u.ID), bytes.NewReader(mustJSON(u)))
-	}
-	for _, id := range expired {
-		if err == nil {
-			err = b.Delete(ctx, fmt.Sprintf("%020d.json", id))
-		}
-	}
 	if err != nil {
 		r.log.Warn("observe: save update", "pipeline", u.Pipeline, "update_id", u.ID, "error", err)
+		return
+	}
+	if err := b.Put(r.sync.Ordered(ctx), fmt.Sprintf("%020d.json", u.ID), bytes.NewReader(mustJSON(u))); err != nil {
+		r.log.Warn("observe: save update", "pipeline", u.Pipeline, "update_id", u.ID, "error", err)
+	}
+	// The expired updates are already out of the history, so nothing
+	// comes back to them: a delete skipped here leaves its file behind
+	// for good, and the stored history grows without end. Neither a
+	// failed write nor one failed delete takes the others with it.
+	for _, id := range expired {
+		if err := b.Delete(ctx, fmt.Sprintf("%020d.json", id)); err != nil {
+			r.log.Warn("observe: delete expired update", "pipeline", u.Pipeline, "update_id", id, "error", err)
+		}
 	}
 }
 
