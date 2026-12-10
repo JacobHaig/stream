@@ -83,6 +83,14 @@ func (n *RowNode) StateSize() int {
 	return 0
 }
 
+// StateChanges implements StateChanger when the inner node does.
+func (n *RowNode) StateChanges() (updated, removed int64) {
+	if s, ok := n.inner.(StateChanger); ok {
+		return s.StateChanges()
+	}
+	return 0, 0
+}
+
 // Step implements Node.
 func (n *RowNode) Step(ctx context.Context, inputs []any) (any, error) {
 	ins := make([]any, len(inputs))
@@ -310,4 +318,18 @@ func (s resettableRowSink) Reset(ctx context.Context) error { return s.r.Reset(c
 // they hold: the number of keys (groups, join keys, CDC keys) in memory.
 type StateSizer interface {
 	StateSize() int
+}
+
+// StateChanger is implemented by stateful nodes that can report what their
+// most recent Step did to the state that StateSize counts: the entries it
+// added or wrote a new value into, and the entries it dropped. An entry
+// written several times in one Step counts once in updated. The counts are
+// of that Step alone; each Step starts them afresh. Restoring a snapshot
+// changes no count: only a Step does.
+//
+// A node whose state never loses an entry (an AUTO CDC table keeps a
+// tombstone for a deleted key) always reports removed as 0; its godoc says
+// so.
+type StateChanger interface {
+	StateChanges() (updated, removed int64)
 }

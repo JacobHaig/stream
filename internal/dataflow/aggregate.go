@@ -25,11 +25,12 @@ type Agg[T, A, R any] struct {
 // only the retraction. When the value did not change it emits nothing.
 type GroupNode[T any, K comparable, A any, R, O comparable] struct {
 	nodeBase
-	key   func(T) K
-	agg   Agg[T, A, R]
-	out   func(K, R) O
-	state map[K]*groupState[A, O]
-	dirty map[K]struct{} // groups changed since the last snapshot
+	key    func(T) K
+	agg    Agg[T, A, R]
+	out    func(K, R) O
+	state  map[K]*groupState[A, O]
+	dirty  map[K]struct{} // groups changed since the last snapshot
+	counts stateCount     // what the last Step did to the groups
 }
 
 type groupState[A any, O comparable] struct {
@@ -57,8 +58,16 @@ func (n *GroupNode[T, K, A, R, O]) Stateful() bool { return true }
 // StateSize implements StateSizer: the number of groups.
 func (n *GroupNode[T, K, A, R, O]) StateSize() int { return len(n.state) }
 
+// StateChanges implements StateChanger: the groups the last Step added or
+// gave a new value, and the groups it emptied and dropped. A group the
+// Step both created and emptied counts in neither.
+func (n *GroupNode[T, K, A, R, O]) StateChanges() (updated, removed int64) {
+	return n.counts.changes()
+}
+
 // Step implements Node.
 func (n *GroupNode[T, K, A, R, O]) Step(_ context.Context, inputs []any) (any, error) {
+	n.counts.begin()
 	in, err := batchOf[T](inputs[0])
 	if err != nil {
 		return nil, err
@@ -85,15 +94,19 @@ func (n *GroupNode[T, K, A, R, O]) Step(_ context.Context, inputs []any) (any, e
 		n.dirty[k] = struct{}{}
 	}
 	var out zset.Batch[O]
+	// Every group left from an earlier epoch has a value, so hasOut tells
+	// a group this Step emptied from one it also created.
 	for _, k := range touched.keys {
 		st := n.state[k]
 		if st.count <= 0 {
 			if st.hasOut {
 				out = append(out, zset.Change[O]{Row: st.out, Weight: -1})
+				n.counts.dropped()
 			}
 			delete(n.state, k)
 			continue
 		}
+		n.counts.changed()
 		o := n.out(k, n.agg.Result(st.acc, st.count))
 		if st.hasOut {
 			if o == st.out {

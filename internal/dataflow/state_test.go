@@ -45,9 +45,9 @@ func TestReplayIndexParallel(t *testing.T) {
 		keys := make([]row.Row, len(cs))
 		for i, c := range cs {
 			keys[i] = firstCol(c.Row)
-			seq.add(keys[i], c.Row, c.Weight)
+			seq.add(nil, keys[i], c.Row, c.Weight)
 		}
-		replayIndex(par, keys, cs)
+		replayIndex(par, nil, keys, cs)
 		if path, ok := equalState(reflect.ValueOf(seq), reflect.ValueOf(par), "index"); !ok {
 			t.Fatalf("round %d: the parallel replay differs at %s", round, path)
 		}

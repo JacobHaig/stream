@@ -10,7 +10,10 @@ func (n rowCount) Len() int { return int(n) }
 
 // SumResults returns one Result for several runs of the same graph over
 // consecutive parts of one input (ExecGiven called once per part, as a
-// recompute does to bound its memory). Statistics and row counts add up.
+// recompute does to bound its memory). Statistics and row counts add up,
+// the state counts included: an entry that several parts changed counts
+// once per part. The number of entries held is the last run's, the state
+// the runs ended with.
 // The outputs and given values are replaced by placeholders that only
 // report their length (a Len method), so the result does not keep the
 // runs' batches; take what is needed from each run first. A given value
@@ -32,6 +35,9 @@ func SumResults(runs ...*Result) *Result {
 			sum.stats[i].RowsIn += r.stats[i].RowsIn
 			sum.stats[i].RowsOut += r.stats[i].RowsOut
 			sum.stats[i].Duration += r.stats[i].Duration
+			sum.stats[i].State.Updated += r.stats[i].State.Updated
+			sum.stats[i].State.Removed += r.stats[i].State.Removed
+			sum.stats[i].State.Rows = r.stats[i].State.Rows
 		}
 	}
 	for i := range n {

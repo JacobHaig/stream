@@ -116,9 +116,11 @@ type scd2[T, K, O comparable] struct {
 	version  func(T, int64, int64, bool) O
 	state    map[K][]scd2Event[T] // per key, sorted by Seq, unique Seq
 	dirty    dirtyKeys[K]         // keys changed since the last snapshot
+	counts   stateCount           // what the last step did to the keys
 }
 
 func (s *scd2[T, K, O]) step(in zset.Batch[T]) (zset.Batch[O], error) {
+	s.counts.begin()
 	keys, events := groupEvents(in, s.key)
 	var out zset.Batch[O]
 	for _, k := range keys {
@@ -134,6 +136,7 @@ func (s *scd2[T, K, O]) step(in zset.Batch[T]) (zset.Batch[O], error) {
 		out = s.versions(out, old[start:], -1)
 		merged := mergeEvents(old, fresh)
 		s.state[k] = merged
+		s.counts.changed()
 		s.dirty.add(k, len(s.state))
 		out = s.versions(out, merged[start:], 1)
 	}
@@ -202,6 +205,11 @@ func (s *scd2[T, K, O]) versions(out zset.Batch[O], evs []scd2Event[T], w int64)
 
 func (s *scd2[T, K, O]) stateful() bool { return true }
 func (s *scd2[T, K, O]) stateSize() int { return len(s.state) }
+
+// stateChanges returns the keys whose history the last step added events
+// to, new keys included. A key's history is never taken out of the state,
+// a delete only closes the current version, so removed is always 0.
+func (s *scd2[T, K, O]) stateChanges() (updated, removed int64) { return s.counts.changes() }
 
 func (s *scd2[T, K, O]) snapshot(w io.Writer) error {
 	kc, ok1 := codecOf[K]()

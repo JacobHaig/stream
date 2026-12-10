@@ -21,7 +21,8 @@ type bag[T comparable] struct {
 	// the first search that needs it, so a bag restored from a snapshot
 	// and never changed costs no map.
 	pos   map[T]int
-	total int64 // sum of all weights
+	total int64  // sum of all weights
+	seen  uint64 // the Step that last wrote this bag; see stateCount
 }
 
 func (b *bag[T]) find(r T) int {
@@ -85,12 +86,68 @@ func (b *bag[T]) weight(r T) int64 {
 	return 0
 }
 
+// stateCount counts what one Step did to a node's keyed state: the entries
+// it added or wrote a new value into, and the entries it dropped. A
+// stateful node keeps one and reports it through StateChanges. The counts
+// and the stamps below live only in memory: no snapshot holds them.
+//
+// A node that visits each entry once per Step counts with changed and
+// dropped. A node that writes one entry many times in one Step (the bags
+// of an index) counts with wrote and erased, which read and set the
+// entry's own stamp: the number of the Step that last wrote it. The stamp
+// makes an entry count once without a set of keys per Step.
+type stateCount struct {
+	step    uint64 // the Step now running, counted from 1
+	updated int64
+	removed int64
+}
+
+// begin starts a Step: it takes the next stamp and clears the counts. A
+// node calls it at the top of Step.
+func (c *stateCount) begin() {
+	c.step++
+	c.updated, c.removed = 0, 0
+}
+
+// changes returns what the Step that ran last did to the state.
+func (c *stateCount) changes() (updated, removed int64) { return c.updated, c.removed }
+
+// changed counts one entry the Step added or wrote a new value into.
+func (c *stateCount) changed() { c.updated++ }
+
+// dropped counts one entry the Step deleted.
+func (c *stateCount) dropped() { c.removed++ }
+
+// wrote counts a stamped entry the Step added or wrote a new value into.
+// Writing it again in the same Step does not count again. A nil counter
+// counts nothing, which is what a restore wants.
+func (c *stateCount) wrote(stamp *uint64) {
+	if c == nil || *stamp == c.step {
+		return
+	}
+	*stamp = c.step
+	c.updated++
+}
+
+// erased counts a stamped entry the Step deleted. An entry this Step had
+// counted as written leaves that count again: it is gone, not changed.
+func (c *stateCount) erased(stamp *uint64) {
+	if c == nil {
+		return
+	}
+	if *stamp == c.step {
+		c.updated--
+	}
+	c.removed++
+}
+
 // index maps a key to the bag of rows with that key. It is the integrated,
 // key-indexed state of one side of a join.
 type index[K, T comparable] map[K]*bag[T]
 
-// add changes the weight of row r with key k by w.
-func (ix index[K, T]) add(k K, r T, w int64) {
+// add changes the weight of row r with key k by w, and counts in c what
+// that did to the key's entry. c may be nil, which counts nothing.
+func (ix index[K, T]) add(c *stateCount, k K, r T, w int64) {
 	b := ix[k]
 	if b == nil {
 		if w == 0 {
@@ -102,7 +159,10 @@ func (ix index[K, T]) add(k K, r T, w int64) {
 	b.add(r, w)
 	if len(b.rows) == 0 {
 		delete(ix, k)
+		c.erased(&b.seen)
+		return
 	}
+	c.wrote(&b.seen)
 }
 
 // total returns the sum of the weights of the rows with key k.
@@ -184,11 +244,14 @@ const replayParallel = 8192
 // the changes of its share of the bags, in order; last, the bags that
 // ended empty are removed. Bags are independent, so only the order of the
 // changes within one bag matters, and each bag has one worker.
-func replayIndex[K, T comparable](ix index[K, T], keys []K, cs []zset.Change[T]) {
+//
+// What the changes did to the index is counted in c (nil counts nothing),
+// always on this goroutine: the workers touch no counter.
+func replayIndex[K, T comparable](ix index[K, T], c *stateCount, keys []K, cs []zset.Change[T]) {
 	workers := min(runtime.GOMAXPROCS(0), 8)
 	if len(cs) < replayParallel || workers < 2 {
-		for i, c := range cs {
-			ix.add(keys[i], c.Row, c.Weight)
+		for i, ch := range cs {
+			ix.add(c, keys[i], ch.Row, ch.Weight)
 		}
 		return
 	}
@@ -226,8 +289,16 @@ func replayIndex[K, T comparable](ix index[K, T], keys []K, cs []zset.Change[T])
 	}
 	wg.Wait()
 	for i, b := range bags {
-		if b != nil && len(b.rows) == 0 && ix[keys[i]] == b {
-			delete(ix, keys[i])
+		if b == nil {
+			continue
 		}
+		if len(b.rows) == 0 {
+			if ix[keys[i]] == b {
+				delete(ix, keys[i])
+				c.erased(&b.seen)
+			}
+			continue
+		}
+		c.wrote(&b.seen)
 	}
 }

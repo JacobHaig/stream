@@ -116,11 +116,20 @@ type Result struct {
 	given   map[NodeID]any // outputs given to ExecGiven, not computed
 }
 
+// StateStats is a node's keyed state after one Step. All zero for a
+// stateless node.
+type StateStats struct {
+	Rows    int64 // entries the node holds now
+	Updated int64 // entries the Step added or changed
+	Removed int64 // entries the Step dropped
+}
+
 // NodeStats measures one node during one Exec.
 type NodeStats struct {
 	RowsIn   int           // changes in the node's inputs (for a source: read)
 	RowsOut  int           // changes in its output
 	Duration time.Duration // time spent in Step
+	State    StateStats    // the node's state after the Step
 	// AllocBytes and AllocObjects are the heap bytes and objects Step
 	// allocated. They are 0 unless MeasureAllocations was called.
 	AllocBytes, AllocObjects uint64
@@ -272,6 +281,14 @@ func (g *Graph) step(ctx context.Context, n Node, res *Result, sources map[NodeI
 	}
 	for _, in := range inputs {
 		st.RowsIn += lenOf(in)
+	}
+	// Both interfaces are optional, and each is asked once per node per
+	// epoch.
+	if s, ok := n.(StateSizer); ok {
+		st.State.Rows = int64(s.StateSize())
+	}
+	if s, ok := n.(StateChanger); ok {
+		st.State.Updated, st.State.Removed = s.StateChanges()
 	}
 	res.stats[n.ID()] = st
 	return out, nil

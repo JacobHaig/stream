@@ -93,6 +93,7 @@ type Stage[I, O any] interface {
 	snapshot(io.Writer) error
 	restore(io.Reader) error
 	stateSize() int
+	stateChanges() (updated, removed int64)
 }
 
 // TableNode is the node of a stored table. It applies the expectations to its
@@ -169,6 +170,10 @@ func (n *TableNode[I, O]) Stateful() bool { return n.stage.stateful() }
 
 // StateSize implements StateSizer: the keys held by an AUTO CDC table.
 func (n *TableNode[I, O]) StateSize() int { return n.stage.stateSize() }
+
+// StateChanges implements StateChanger: what the last Step did to the keys
+// of an AUTO CDC table. A table with no state reports 0 and 0.
+func (n *TableNode[I, O]) StateChanges() (updated, removed int64) { return n.stage.stateChanges() }
 
 // Snapshot implements Node.
 func (n *TableNode[I, O]) Snapshot(w io.Writer) error { return n.stage.snapshot(w) }
@@ -307,10 +312,11 @@ func (s projectStage[I, M, O]) step(b zset.Batch[I]) (zset.Batch[O], error) {
 	}
 	return zset.Consolidate(out), nil
 }
-func (s projectStage[I, M, O]) stateful() bool             { return s.inner.stateful() }
-func (s projectStage[I, M, O]) snapshot(w io.Writer) error { return s.inner.snapshot(w) }
-func (s projectStage[I, M, O]) restore(r io.Reader) error  { return s.inner.restore(r) }
-func (s projectStage[I, M, O]) stateSize() int             { return s.inner.stateSize() }
+func (s projectStage[I, M, O]) stateful() bool               { return s.inner.stateful() }
+func (s projectStage[I, M, O]) snapshot(w io.Writer) error   { return s.inner.snapshot(w) }
+func (s projectStage[I, M, O]) restore(r io.Reader) error    { return s.inner.restore(r) }
+func (s projectStage[I, M, O]) stateSize() int               { return s.inner.stateSize() }
+func (s projectStage[I, M, O]) stateChanges() (int64, int64) { return s.inner.stateChanges() }
 func (s projectStage[I, M, O]) deltas() deltaNode {
 	if d, ok := s.inner.(deltaStage); ok {
 		return d.deltas()
@@ -327,7 +333,8 @@ func (s identity[T]) step(b zset.Batch[T]) (zset.Batch[T], error) {
 	}
 	return b, nil
 }
-func (identity[T]) stateful() bool           { return false }
-func (identity[T]) snapshot(io.Writer) error { return nil }
-func (identity[T]) restore(io.Reader) error  { return nil }
-func (identity[T]) stateSize() int           { return 0 }
+func (identity[T]) stateful() bool               { return false }
+func (identity[T]) snapshot(io.Writer) error     { return nil }
+func (identity[T]) restore(io.Reader) error      { return nil }
+func (identity[T]) stateSize() int               { return 0 }
+func (identity[T]) stateChanges() (int64, int64) { return 0, 0 }

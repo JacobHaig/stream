@@ -49,6 +49,7 @@ type scd1[T, K comparable] struct {
 	hash     func(K) uint64 // for the shard of a key
 	state    [scd1Shards]map[K]scd1Entry[T]
 	dirty    dirtyKeys[K] // keys changed since the last snapshot
+	counts   stateCount   // what the last step did to the keys
 }
 
 func newSCD1[T, K comparable](key func(T) K, seq func(T) int64, isDelete func(T) bool) *scd1[T, K] {
@@ -141,6 +142,7 @@ type scd1Shard[T, K any] struct {
 // changes are put together in the order of each key's first event, the
 // order a single map gives.
 func (s *scd1[T, K]) step(in zset.Batch[T]) (zset.Batch[T], error) {
+	s.counts.begin()
 	evs := make([]scd1Event[K], 0, len(in))
 	for i, c := range in {
 		if c.Weight <= 0 {
@@ -193,6 +195,7 @@ func (s *scd1[T, K]) step(in zset.Batch[T]) (zset.Batch[T], error) {
 		k := nk[i]
 		nk[i]++
 		if sh.moved[k] {
+			s.counts.changed()
 			s.dirty.add(sh.dirty[nd[i]], total)
 			nd[i]++
 		}
@@ -291,6 +294,12 @@ func (s *scd1[T, K]) writeShard(sh int, r *scd1Shard[T, K], out zset.Batch[T]) {
 
 func (s *scd1[T, K]) stateful() bool { return true }
 func (s *scd1[T, K]) stateSize() int { return s.len() }
+
+// stateChanges returns the keys the last step gave a new row, a new
+// sequence or a new delete flag, new keys included. A delete event leaves
+// a tombstone and no key is ever taken out of the state, so removed is
+// always 0.
+func (s *scd1[T, K]) stateChanges() (updated, removed int64) { return s.counts.changes() }
 
 // all returns the state as one map (for the gob format).
 func (s *scd1[T, K]) all() map[K]scd1Entry[T] {

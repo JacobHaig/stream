@@ -15,9 +15,10 @@ import (
 // no row is left for a key, the node retracts its row.
 type DistinctNode[T, K comparable] struct {
 	nodeBase
-	key   func(T) K
-	state map[K]*distinctGroup[T]
-	dirty map[K]struct{} // keys changed since the last snapshot
+	key    func(T) K
+	state  map[K]*distinctGroup[T]
+	dirty  map[K]struct{} // keys changed since the last snapshot
+	counts stateCount     // what the last Step did to the keys
 }
 
 type distinctGroup[T comparable] struct {
@@ -37,8 +38,14 @@ func (n *DistinctNode[T, K]) Stateful() bool { return true }
 // StateSize implements StateSizer: the number of keys.
 func (n *DistinctNode[T, K]) StateSize() int { return len(n.state) }
 
+// StateChanges implements StateChanger: the keys the last Step added or
+// changed, and the keys it dropped because no row was left for them. A key
+// the Step both created and dropped counts in neither.
+func (n *DistinctNode[T, K]) StateChanges() (updated, removed int64) { return n.counts.changes() }
+
 // Step implements Node.
 func (n *DistinctNode[T, K]) Step(_ context.Context, inputs []any) (any, error) {
+	n.counts.begin()
 	in, err := batchOf[T](inputs[0])
 	if err != nil {
 		return nil, err
@@ -61,15 +68,19 @@ func (n *DistinctNode[T, K]) Step(_ context.Context, inputs []any) (any, error) 
 		n.dirty[k] = struct{}{}
 	}
 	var out zset.Batch[T]
+	// Every key left from an earlier epoch has a row, so hasRep tells a
+	// key this Step emptied from one it also created.
 	for _, k := range touched.keys {
 		g := n.state[k]
 		if g.rows.total <= 0 {
 			if g.hasRep {
 				out = append(out, zset.Change[T]{Row: g.rep, Weight: -1})
+				n.counts.dropped()
 			}
 			delete(n.state, k)
 			continue
 		}
+		n.counts.changed()
 		if g.hasRep && g.rows.weight(g.rep) > 0 {
 			continue
 		}

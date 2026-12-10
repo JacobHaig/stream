@@ -21,6 +21,7 @@ type SemiJoinNode[T, U, K comparable] struct {
 
 	match     func(T, U) bool // residual predicate; nil means none
 	rightRows index[K, U]     // the right rows, kept only with a residual
+	counts    stateCount      // what the last Step did to the three maps
 }
 
 // WithMatch sets a residual predicate: a left row matches a right row with
@@ -53,8 +54,14 @@ func (n *SemiJoinNode[T, U, K]) Stateful() bool { return true }
 // StateSize implements StateSizer: the keys held on both sides.
 func (n *SemiJoinNode[T, U, K]) StateSize() int { return len(n.left) + len(n.right) + len(n.rightRows) }
 
+// StateChanges implements StateChanger: the keys of the three maps that the
+// last Step added or changed, and the keys it dropped. A key written
+// several times in one Step counts once.
+func (n *SemiJoinNode[T, U, K]) StateChanges() (updated, removed int64) { return n.counts.changes() }
+
 // Step implements Node.
 func (n *SemiJoinNode[T, U, K]) Step(_ context.Context, inputs []any) (any, error) {
+	n.counts.begin()
 	dl, err := batchOf[T](inputs[0])
 	if err != nil {
 		return nil, err
@@ -97,13 +104,21 @@ func (n *SemiJoinNode[T, U, K]) Step(_ context.Context, inputs []any) (any, erro
 		}
 	}
 	for _, c := range dl {
-		n.left.add(n.lk(c.Row), c.Row, c.Weight)
+		n.left.add(&n.counts, n.lk(c.Row), c.Row, c.Weight)
 	}
+	// A weight in right is never 0, so an old of 0 means the key was not
+	// there, and t != old means this Step wrote a new weight.
 	for _, k := range keys.keys {
-		if t := n.right[k] + dR[k]; t != 0 {
+		old := n.right[k]
+		switch t := old + dR[k]; {
+		case t != 0:
 			n.right[k] = t
-		} else {
+			if t != old {
+				n.counts.changed()
+			}
+		case old != 0:
 			delete(n.right, k)
+			n.counts.dropped()
 		}
 	}
 	return out, nil
@@ -138,10 +153,10 @@ func (n *SemiJoinNode[T, U, K]) stepResidual(dl zset.Batch[T], dr zset.Batch[U])
 		emit(k, -1)
 	}
 	for _, c := range dl {
-		n.left.add(n.lk(c.Row), c.Row, c.Weight)
+		n.left.add(&n.counts, n.lk(c.Row), c.Row, c.Weight)
 	}
 	for _, c := range dr {
-		n.rightRows.add(n.rk(c.Row), c.Row, c.Weight)
+		n.rightRows.add(&n.counts, n.rk(c.Row), c.Row, c.Weight)
 	}
 	for _, k := range keys.keys {
 		emit(k, 1)

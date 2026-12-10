@@ -42,6 +42,7 @@ type JoinNode[L, R, K, O comparable] struct {
 	match     func(L, R) bool               // residual predicate; nil means none
 	log       joinLog[K, L, R]              // changes integrated since the last snapshot
 	forks     *forks[JoinFuncs[L, R, K, O]] // nil: probes run on one goroutine
+	counts    stateCount                    // what the last Step did to the two indexes
 }
 
 // JoinFuncs are the row functions of a join: the keys, and the output rows
@@ -130,14 +131,15 @@ type joinLog[K, L, R comparable] struct {
 	rkeys []K
 }
 
-// addLeft integrates a left delta into ix and records it.
-func (lg *joinLog[K, L, R]) addLeft(ix index[K, L], key func(L) K, d zset.Batch[L]) {
+// addLeft integrates a left delta into ix and records it. What it did to
+// ix is counted in cnt.
+func (lg *joinLog[K, L, R]) addLeft(ix index[K, L], cnt *stateCount, key func(L) K, d zset.Batch[L]) {
 	if len(d) == 0 {
 		return
 	}
 	for _, c := range d {
 		k := key(c.Row)
-		ix.add(k, c.Row, c.Weight)
+		ix.add(cnt, k, c.Row, c.Weight)
 		lg.lkeys = append(lg.lkeys, k)
 	}
 	lg.left = append(lg.left, d)
@@ -145,34 +147,35 @@ func (lg *joinLog[K, L, R]) addLeft(ix index[K, L], key func(L) K, d zset.Batch[
 
 // addLeftKeyed is addLeft with the keys of d's rows already computed. A
 // long batch is applied on several cores, with the same result.
-func (lg *joinLog[K, L, R]) addLeftKeyed(ix index[K, L], keys []K, d zset.Batch[L]) {
+func (lg *joinLog[K, L, R]) addLeftKeyed(ix index[K, L], cnt *stateCount, keys []K, d zset.Batch[L]) {
 	if len(d) == 0 {
 		return
 	}
-	replayIndex(ix, keys, d)
+	replayIndex(ix, cnt, keys, d)
 	lg.lkeys = append(lg.lkeys, keys...)
 	lg.left = append(lg.left, d)
 }
 
 // addRightKeyed is addRight with the keys of d's rows already computed. A
 // long batch is applied on several cores, with the same result.
-func (lg *joinLog[K, L, R]) addRightKeyed(ix index[K, R], keys []K, d zset.Batch[R]) {
+func (lg *joinLog[K, L, R]) addRightKeyed(ix index[K, R], cnt *stateCount, keys []K, d zset.Batch[R]) {
 	if len(d) == 0 {
 		return
 	}
-	replayIndex(ix, keys, d)
+	replayIndex(ix, cnt, keys, d)
 	lg.rkeys = append(lg.rkeys, keys...)
 	lg.right = append(lg.right, d)
 }
 
-// addRight integrates a right delta into ix and records it.
-func (lg *joinLog[K, L, R]) addRight(ix index[K, R], key func(R) K, d zset.Batch[R]) {
+// addRight integrates a right delta into ix and records it. What it did to
+// ix is counted in cnt.
+func (lg *joinLog[K, L, R]) addRight(ix index[K, R], cnt *stateCount, key func(R) K, d zset.Batch[R]) {
 	if len(d) == 0 {
 		return
 	}
 	for _, c := range d {
 		k := key(c.Row)
-		ix.add(k, c.Row, c.Weight)
+		ix.add(cnt, k, c.Row, c.Weight)
 		lg.rkeys = append(lg.rkeys, k)
 	}
 	lg.right = append(lg.right, d)
@@ -212,12 +215,18 @@ func (n *JoinNode[L, R, K, O]) Stateful() bool { return true }
 // StateSize implements StateSizer: the keys held on both sides.
 func (n *JoinNode[L, R, K, O]) StateSize() int { return len(n.left) + len(n.right) }
 
+// StateChanges implements StateChanger: the keys of either side whose rows
+// the last Step changed, and the keys it dropped. A key written several
+// times in one Step counts once.
+func (n *JoinNode[L, R, K, O]) StateChanges() (updated, removed int64) { return n.counts.changes() }
+
 // matchFlip records, for one key, whether each side had rows before the
 // epoch and has rows after it.
 type matchFlip struct{ lOld, lNew, rOld, rNew bool }
 
 // Step implements Node.
 func (n *JoinNode[L, R, K, O]) Step(_ context.Context, inputs []any) (any, error) {
+	n.counts.begin()
 	dl, err := batchOf[L](inputs[0])
 	if err != nil {
 		return nil, err
@@ -276,7 +285,7 @@ func (n *JoinNode[L, R, K, O]) Step(_ context.Context, inputs []any) (any, error
 			}
 		}
 	})
-	n.log.addLeftKeyed(n.left, lkeys, dl)
+	n.log.addLeftKeyed(n.left, &n.counts, lkeys, dl)
 	rkeys := make([]K, len(dr))
 	out = n.probe(len(dr), out, func(f JoinFuncs[L, R, K, O], lo, hi int, emit func(O, int64)) {
 		for i, c := range dr[lo:hi] {
@@ -292,7 +301,7 @@ func (n *JoinNode[L, R, K, O]) Step(_ context.Context, inputs []any) (any, error
 			}
 		}
 	})
-	n.log.addRightKeyed(n.right, rkeys, dr)
+	n.log.addRightKeyed(n.right, &n.counts, rkeys, dr)
 
 	if outer {
 		// Emit rows that lost their last match, using the new state.
@@ -341,7 +350,7 @@ func (n *JoinNode[L, R, K, O]) stepResidual(dl zset.Batch[L], dr zset.Batch[R]) 
 			}
 		}
 	}
-	n.log.addLeft(n.left, n.lk, dl)
+	n.log.addLeft(n.left, &n.counts, n.lk, dl)
 	for _, c := range dr {
 		for _, l := range n.left.rows(n.rk(c.Row)) {
 			if n.match(l.Row, c.Row) {
@@ -349,7 +358,7 @@ func (n *JoinNode[L, R, K, O]) stepResidual(dl zset.Batch[L], dr zset.Batch[R]) 
 			}
 		}
 	}
-	n.log.addRight(n.right, n.rk, dr)
+	n.log.addRight(n.right, &n.counts, n.rk, dr)
 	if outer {
 		for _, k := range keys.keys {
 			n.unmatched(k, 1, emit)
@@ -578,11 +587,11 @@ func (n *JoinNode[L, R, K, O]) restoreDeltas(bs [][]byte) error {
 		}
 		var wg sync.WaitGroup
 		if len(d.Left) > 0 && len(d.Right) > 0 {
-			wg.Go(func() { replayIndex(n.left, d.lkeys, d.Left) })
+			wg.Go(func() { replayIndex(n.left, nil, d.lkeys, d.Left) })
 		} else {
-			replayIndex(n.left, d.lkeys, d.Left)
+			replayIndex(n.left, nil, d.lkeys, d.Left)
 		}
-		replayIndex(n.right, d.rkeys, d.Right)
+		replayIndex(n.right, nil, d.rkeys, d.Right)
 		wg.Wait()
 	}
 	return nil
@@ -596,11 +605,12 @@ func (n *JoinNode[L, R, K, O]) clearDelta() { n.log = joinLog[K, L, R]{} }
 // output, so the output is append-only when the left input is.
 type LookupJoinNode[L, R, K, O comparable] struct {
 	nodeBase
-	lk    func(L) K
-	rk    func(R) K
-	pair  func(L, R) O
-	right index[K, R]
-	log   joinLog[K, L, R] // right-side changes since the last snapshot
+	lk     func(L) K
+	rk     func(R) K
+	pair   func(L, R) O
+	right  index[K, R]
+	log    joinLog[K, L, R] // right-side changes since the last snapshot
+	counts stateCount       // what the last Step did to the right side
 }
 
 // NewLookupJoin returns a stream-static join node.
@@ -618,8 +628,16 @@ func (n *LookupJoinNode[L, R, K, O]) Stateful() bool { return true }
 // StateSize implements StateSizer: the keys held on the right side.
 func (n *LookupJoinNode[L, R, K, O]) StateSize() int { return len(n.right) }
 
+// StateChanges implements StateChanger: the right-side keys whose rows the
+// last Step changed, and the keys it dropped. The left side is not kept,
+// so it adds nothing. A key written several times in one Step counts once.
+func (n *LookupJoinNode[L, R, K, O]) StateChanges() (updated, removed int64) {
+	return n.counts.changes()
+}
+
 // Step implements Node.
 func (n *LookupJoinNode[L, R, K, O]) Step(_ context.Context, inputs []any) (any, error) {
+	n.counts.begin()
 	dl, err := batchOf[L](inputs[0])
 	if err != nil {
 		return nil, err
@@ -628,7 +646,7 @@ func (n *LookupJoinNode[L, R, K, O]) Step(_ context.Context, inputs []any) (any,
 	if err != nil {
 		return nil, err
 	}
-	n.log.addRight(n.right, n.rk, dr)
+	n.log.addRight(n.right, &n.counts, n.rk, dr)
 	var out zset.Batch[O]
 	for _, c := range dl {
 		for _, r := range n.right.rows(n.lk(c.Row)) {
@@ -703,7 +721,7 @@ func (n *LookupJoinNode[L, R, K, O]) restoreDeltas(bs [][]byte) error {
 		if err != nil {
 			return fmt.Errorf("delta %d: %w", i+1, err)
 		}
-		replayIndex(n.right, d.rkeys, d.Right)
+		replayIndex(n.right, nil, d.rkeys, d.Right)
 	}
 	return nil
 }
