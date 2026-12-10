@@ -31,7 +31,7 @@ PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 win
 	build install release clean \
 	demo demo-data validate run run-continuous serve show \
 	examples example-medallion example-medallion-sql example-local example-typed \
-	bench bench-small bench-save bench-compare bench-history 	replay replay-medium replay-large
+	bench bench-small bench-save bench-compare bench-history 	replay replay-medium replay-large 	spine-test spine-bench spine-bench-full spine-bench-20g
 
 help: ## Show this list
 	@awk 'BEGIN {FS = ":.*## "} /^## / {printf "\n%s\n", substr($$0, 4)} /^[a-z0-9-]+:.*## / {printf "  %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -156,3 +156,17 @@ replay-medium: ## The replay suite at medium size (about 60 MiB of input)
 
 replay-large: ## The replay suite with about 1 GiB of input (needs 5 GB free disk)
 	$(GO) run ./bench/cmd/replay -size 1g
+
+## Spine prototype (phase 0 of the distributed compute plan)
+
+spine-test: ## Run the spine prototype's tests, including the twenty-kill crash test
+	$(GO) test -race -count=1 ./internal/spine/...
+
+spine-bench: ## A small spine measurement, seconds (correctness, throughput, lookups, GC)
+	$(GO) run ./internal/spine/cmd/spinebench -changes 2000000 -keys 200000 -rows 4 		-mem 32MiB -cache 16MiB -epoch 250000 -lookups 20000 -label "small"
+
+spine-bench-full: ## P1's correctness and throughput run: 50M changes against the oracle (minutes, ~5 GB of disk)
+	$(GO) run ./internal/spine/cmd/spinebench -changes 50000000 -keys 5000000 -rows 4 		-mem 200MiB -cache 64MiB -epoch 1000000 -lookups 100000 		-json spine-p1-correctness.json -label "P1 correctness and throughput"
+
+spine-bench-20g: ## P1's memory, latency and GC run: a 20 GiB spine, no oracle (needs ~50 GB of free disk and a quiet machine)
+	$(GO) run ./internal/spine/cmd/spinebench -changes 150000000 -keys 25000000 -rows 4 		-rowsize 200 -mem 200MiB -cache 64MiB -epoch 2000000 -lookups 100000 		-verify=false -json spine-p1-20g.json -label "P1 20 GiB"

@@ -1,0 +1,39 @@
+spine prototype P1 — measurement
+label           CPU-limited, background load, indicative only
+when            2026-12-10T00:11:27-05:00   go1.27.5 windows/amd64   GOMAXPROCS=4   clock: QueryPerformanceCounter
+input           2000000 changes, 200000 keys x 4 rows, 16-byte keys, 64-byte rows, 4096 key groups
+budgets         write buffer 32.00 MiB, block cache 16.00 MiB, block 64.00 KiB, fanout 4, checkpoint every 250000 changes
+
+write path
+  load            2.20s for 2000000 changes = 908291 changes/s
+  logical in      171.66 MiB at 78.0 MB/s
+  written to disk 170.13 MiB at 77.3 MB/s, write amplification 0.99x
+  time split      generate 0.20s, sort 1.53s, encode+write+fsync 0.26s, merge 0.16s
+  flushes         7, compactions 1, runs written 8
+  limiting cost   sorting the write buffer, 70% of the load
+
+checkpoint
+  size            49.83 MiB over 614659 entries, 85.0 bytes/entry
+  runs per level  [1]
+  full compaction 0.20s, 253.8 MB/s out, 3130347 entries/s
+
+correctness
+  full scan vs map oracle: PASS — 614659 entries scanned, 614659 in the oracle, 0 mismatches (0.1s)
+
+point lookups   20000 random keys
+  cold cache      p50 24.0 us, p99 67.4 us
+  warm cache      p50 23.9 us, p99 70.4 us, hit rate 31.5%
+  note            cold means an empty block cache; the operating system's page cache is still warm
+
+range read
+  one key group   0.000s for 112 entries
+  whole spine     0.046s for 614659 entries
+  shares          0.0028 of the time for 0.0002 of the entries (equal shares means the read is bounded by the group, not by the spine)
+
+garbage collector and memory
+  GC CPU share    0.09%   (the plan's fail condition is about 15% on a 20 GiB spine)
+  GC cycles       46
+  GC pauses       p50 0.000 ms, p99 0.033 ms, max 0.655 ms
+  heap live       57.59 MiB, mapped by the runtime 124.11 MiB
+  resident set    6.14 MiB at the start, 125.06 MiB at the peak
+  against ceiling 55.52 MiB (start + write buffer + cache + a few block buffers) = 2.25x

@@ -1,0 +1,100 @@
+# The spine prototype
+
+This is prototype **P1** of
+[the distributed compute plan](../../plans/development/2026-12-09-distributed-compute-plan.md),
+§5. It answers one question: does the phase 0 design hold — sorted
+immutable runs of `(key group, key, row, weight)`, merged as Z-set
+addition, with the runs serving as the checkpoint?
+
+It is standalone. Nothing in `engine` or `internal/dataflow` imports it,
+and it imports nothing of theirs. Wiring it into an operator is prototype
+P4, not this.
+
+Standard library only, no compression module (ADR-0015 is not signed off
+for one), no C.
+
+## What it does
+
+- `Add` buffers a change. The write buffer is a byte arena plus a slice of
+  `(offset, weight)` records, so a buffer of millions of changes costs the
+  collector two slice headers.
+- Passing the memory budget sorts the buffer, adds the weights of equal
+  triples, drops the zeros, and writes one sorted immutable run.
+- A level holding `Fanout` runs is merged into one run of the next level.
+  Merging is Z-set addition, so a compaction never changes what the spine
+  holds.
+- `Get` sums a key's rows over the buffer and every run. `Scan(lo, hi)`
+  merges them over a range of key groups.
+- `Checkpoint(epoch)` syncs the runs, then writes the manifest naming
+  them. The runs **are** the checkpoint; nothing is copied.
+- `Open` reads the newest manifest that is intact and whose runs are all
+  present, so a crash leaves the last completed epoch.
+
+Run and manifest formats are documented at the top of `run.go` and
+`manifest.go`.
+
+## Three things worth knowing before building phase 0
+
+1. **A point lookup cannot stop early.** In an LSM the newest run that
+   holds a key wins. In a Z-set every run's weight counts, so `Get` reads
+   every run that can hold the key. Reading "each level newest first", as
+   the plan's read path puts it, is not wrong but the order buys nothing;
+   what would buy something is a per-run filter that says a key is absent.
+2. **Sorting the write buffer is the write path's largest cost** in the
+   measurements so far, larger than encoding, writing and fsyncing a run.
+   The comparator decodes two varint-prefixed triples per comparison.
+3. **A range read must bound its read-ahead.** A scan of one key group out
+   of a large run that allocates and fills a megabyte of read-ahead is no
+   longer proportional to the group. `openScan` sizes the buffer from the
+   block index.
+
+## Running it
+
+Tests, including a crash test that kills twenty real processes at random
+points and reopens each spine:
+
+    make spine-test
+    go test -race -count=1 ./internal/spine/...
+
+Measurements, all from one command:
+
+    make spine-bench          # small, seconds
+    make spine-bench-full     # P1 correctness and throughput, 50M changes
+    make spine-bench-20g      # P1 memory, latency and GC, a 20 GiB spine
+
+`go run ./internal/spine/cmd/spinebench -h` lists every flag. The two full
+runs are separate because the correctness run holds an in-process oracle,
+which would be counted in the resident set the memory check is about;
+`-verify=false` leaves it out.
+
+Set `GOMEMLIMIT` (or `-gomemlimit`) for the memory run, as a worker would.
+`GODEBUG=gctrace=1` prints the collector's own trace next to the
+harness's figures.
+
+## What the small run says so far
+
+`results/` holds the output of two small runs. They were taken while a
+performance benchmark had the machine, at a size far below the plan's, so
+they are **indicative only** and say nothing about a 20 GiB spine. Two
+things in them are about shape rather than size, so they are worth
+reading now:
+
+- Sorting the write buffer took about 70% of the load, against 11% for
+  encoding, writing and fsyncing the runs. The write path is bounded by
+  the comparator, not by the disk.
+- Peak resident memory was 2.25x the write buffer plus the block cache,
+  and setting `GOMEMLIMIT` brought it to 1.53x. The budget bounds what
+  the spine holds; the collector's own headroom is what overshoots it, so
+  phase 0 needs `GOMEMLIMIT` to meet check 0.1 and not only a budget.
+
+## Memory model
+
+Resident bytes are about
+
+    write buffer budget + block cache budget + (fanout + 2) blocks + the process baseline
+
+The run format holds no Go pointer: a cached block is one `[]byte`, and
+keys and rows handed out share it instead of being copied, as
+`internal/dataflow/state.go` already does for node state. That is what the
+plan's GC risk turns on, and the harness measures the collector's CPU
+share directly from `runtime/metrics`.

@@ -1,0 +1,40 @@
+spine prototype P1 — measurement
+label           CPU-limited, background load, indicative only; GOMEMLIMIT 80MiB
+when            2026-12-10T00:11:40-05:00   go1.27.5 windows/amd64   GOMAXPROCS=4   clock: QueryPerformanceCounter
+input           2000000 changes, 200000 keys x 4 rows, 16-byte keys, 64-byte rows, 4096 key groups
+budgets         write buffer 32.00 MiB, block cache 16.00 MiB, block 64.00 KiB, fanout 4, checkpoint every 250000 changes
+                GOMEMLIMIT 80.00 MiB
+
+write path
+  load            2.22s for 2000000 changes = 901564 changes/s
+  logical in      171.66 MiB at 77.4 MB/s
+  written to disk 170.13 MiB at 76.7 MB/s, write amplification 0.99x
+  time split      generate 0.20s, sort 1.54s, encode+write+fsync 0.26s, merge 0.16s
+  flushes         7, compactions 1, runs written 8
+  limiting cost   sorting the write buffer, 70% of the load
+
+checkpoint
+  size            49.83 MiB over 614659 entries, 85.0 bytes/entry
+  runs per level  [1]
+  full compaction 0.19s, 261.1 MB/s out, 3221043 entries/s
+
+correctness
+  full scan vs map oracle: PASS — 614659 entries scanned, 614659 in the oracle, 0 mismatches (0.1s)
+
+point lookups   20000 random keys
+  cold cache      p50 24.6 us, p99 89.9 us
+  warm cache      p50 25.0 us, p99 90.3 us, hit rate 31.5%
+  note            cold means an empty block cache; the operating system's page cache is still warm
+
+range read
+  one key group   0.000s for 112 entries
+  whole spine     0.050s for 614659 entries
+  shares          0.0023 of the time for 0.0002 of the entries (equal shares means the read is bounded by the group, not by the spine)
+
+garbage collector and memory
+  GC CPU share    0.43%   (the plan's fail condition is about 15% on a 20 GiB spine)
+  GC cycles       148
+  GC pauses       p50 0.000 ms, p99 0.459 ms, max 1.835 ms
+  heap live       57.46 MiB, mapped by the runtime 107.74 MiB
+  resident set    6.20 MiB at the start, 84.89 MiB at the peak
+  against ceiling 55.57 MiB (start + write buffer + cache + a few block buffers) = 1.53x
