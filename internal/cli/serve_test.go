@@ -257,3 +257,51 @@ pipelines:
 		t.Errorf("bad config: exit %d\n%s", c, stderr.String())
 	}
 }
+
+// TestShowReadsConfig checks that `stream show` finds a table where
+// `stream run` put it: under the stream.yaml's storage, not under DIR/_lake.
+func TestShowReadsConfig(t *testing.T) {
+	t.Chdir(t.TempDir())
+	dir := serveProject(t, `storage: ./data
+pipelines:
+  - name: raw
+    sql: pipelines/ingest
+`)
+	write(t, filepath.Join(dir, "landing", "a.json"), `{"user_id": 1, "page": "a"}`+"\n")
+	var stdout, stderr bytes.Buffer
+	if c := Main(t.Context(), []string{"run", filepath.Join(dir, "stream.yaml"), "--once"}, &stdout, &stderr); c != 0 {
+		t.Fatalf("run: exit %d\n%s\n%s", c, stdout.String(), stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "_lake")); err == nil {
+		t.Fatal("the run wrote DIR/_lake: the test cannot tell the two storages apart")
+	}
+
+	want := filepath.Join(dir, "data", "views")
+	// The project folder, the stream.yaml itself, and the working folder.
+	t.Chdir(dir)
+	for _, args := range [][]string{
+		{"show", "views", "--dir", dir},
+		{"show", "views", "--dir", filepath.Join(dir, "stream.yaml")},
+		{"show", "views"},
+	} {
+		stdout.Reset()
+		stderr.Reset()
+		if c := Main(t.Context(), args, &stdout, &stderr); c != 0 {
+			t.Fatalf("%v: exit %d\n%s\n%s", args, c, stdout.String(), stderr.String())
+		}
+		if got := stdout.String(); !strings.Contains(got, want) || !strings.Contains(got, "1 row") {
+			t.Errorf("%v printed\n%s\nwant the location %s and one row", args, got, want)
+		}
+	}
+
+	// --storage still overrides the config, and no longer conflicts with
+	// --dir, as it does not for `stream run`.
+	stdout.Reset()
+	stderr.Reset()
+	if c := Main(t.Context(), []string{"show", "views", "--dir", dir, "--storage", filepath.Join(dir, "data")}, &stdout, &stderr); c != 0 {
+		t.Fatalf("show --dir --storage: exit %d\n%s\n%s", c, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stdout.String(), want) {
+		t.Errorf("show --storage printed\n%s", stdout.String())
+	}
+}

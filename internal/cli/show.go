@@ -10,7 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/uhstray-io/stream/config"
 	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/server"
+	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/table"
 )
 
@@ -20,12 +23,15 @@ func init() {
 		Summary: "print a table's rows, schema, or schema and version history",
 		Usage:   "stream show TABLE [--dir DIR | --storage URL] [--limit 20] [--schema] [--history] [--json]",
 		Help: `TABLE is a table name, looked up under the storage, or a table location
-(a path or URL). The storage is --storage, else DIR/_lake with --dir, else
-./_lake: the defaults of 'stream run'.`,
+(a path or URL). The table is resolved as 'stream run' resolves it: the
+storage is --storage, else the storage of the project's stream.yaml, else
+DIR/_lake. The project folder is --dir, else the working folder, and --dir
+may name the stream.yaml itself. The config's s3 settings are used to read
+the table, so a lake on S3 needs no extra flags.`,
 		Flags: func(fs *flag.FlagSet) func(context.Context, *Env, []string) error {
 			o := &showOptions{}
-			fs.StringVar(&o.dir, "dir", "", "the pipeline folder; the storage is DIR/_lake")
-			fs.StringVar(&o.storage, "storage", "", "table storage `URL` (default ./_lake)")
+			fs.StringVar(&o.dir, "dir", "", "the pipeline folder or its stream.yaml (default: the working folder)")
+			fs.StringVar(&o.storage, "storage", "", "table storage `URL`, overriding the project's (default ./_lake)")
 			fs.IntVar(&o.limit, "limit", 20, "print at most `n` rows (0: all)")
 			fs.BoolVar(&o.schema, "schema", false, "print the schema instead of the rows")
 			fs.BoolVar(&o.history, "history", false, "print the schema versions and the table versions")
@@ -33,9 +39,6 @@ func init() {
 			return func(ctx context.Context, env *Env, args []string) error {
 				if len(args) != 1 {
 					return usageError("want one table, got %d arguments", len(args))
-				}
-				if o.dir != "" && o.storage != "" {
-					return usageError("use --dir or --storage, not both")
 				}
 				if o.limit < 0 {
 					return usageError("--limit must not be negative")
@@ -52,30 +55,60 @@ type showOptions struct {
 	schema, history, json bool
 }
 
-// tableLocationOf resolves the TABLE argument of show.
-func (o *showOptions) location(name string) (string, error) {
+// resolve returns the location of the TABLE argument and the opener that
+// reads it, resolving the table the way `stream run` does.
+//
+// An argument that is a path or a URL is used as given. A bare name is
+// looked up under the storage: --storage when set, else the storage of the
+// project's config file (stream.yaml), else DIR/_lake. The config's s3
+// settings open the location either way, so that show reaches the lake a
+// configured run wrote to. The project is --dir, else the working folder;
+// --dir may name the config file itself, as the argument of `stream run`
+// may.
+func (o *showOptions) resolve(name string) (string, storage.Opener, error) {
+	dir := o.dir
+	if dir == "" {
+		dir = "."
+	}
+	file, err := configFile(dir)
+	if err != nil {
+		return "", nil, err
+	}
+	var cfg *config.Config
+	var opener storage.Opener
+	if file != "" {
+		if cfg, err = config.Load(file); err != nil {
+			return "", nil, err
+		}
+		opener = server.S3Opener(cfg)
+	}
 	if strings.Contains(name, "://") || strings.ContainsRune(name, filepath.Separator) || strings.Contains(name, "/") {
-		return absURL(name)
+		loc, err := absURL(name)
+		return loc, opener, err
 	}
 	base := o.storage
 	switch {
 	case base != "":
+	case cfg != nil:
+		base = cfg.Storage // already absolute, and relative to the config's folder
 	case o.dir != "":
 		base = filepath.Join(o.dir, lakeDir)
 	default:
 		base = lakeDir
 	}
-	base, err := absURL(base)
-	if err != nil {
-		return "", err
+	if base, err = absURL(base); err != nil {
+		return "", nil, err
 	}
-	return joinURL(base, name), nil
+	return joinURL(base, name), opener, nil
 }
 
 func show(ctx context.Context, env *Env, name string, o *showOptions) error {
-	loc, err := o.location(name)
+	loc, opener, err := o.resolve(name)
 	if err != nil {
 		return err
+	}
+	if opener != nil {
+		ctx = storage.WithOpener(ctx, opener)
 	}
 	version, err := table.LatestVersion(ctx, loc)
 	if err != nil {
