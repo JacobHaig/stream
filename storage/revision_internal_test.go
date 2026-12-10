@@ -106,7 +106,12 @@ func TestRevisionMovesWhenKeysDo(t *testing.T) {
 // moment ago could take another change under the same stamp, so there is no
 // token to stand behind until the stamp has aged.
 func TestRevisionIsEmptyWhileTooFresh(t *testing.T) {
-	shortGuard(t)
+	// A whole second, so that a slow machine cannot make "just now" old
+	// enough between the write and the call.
+	was := revisionGuard
+	revisionGuard = time.Second
+	t.Cleanup(func() { revisionGuard = was })
+
 	b, err := NewLocal(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -115,7 +120,7 @@ func TestRevisionIsEmptyWhileTooFresh(t *testing.T) {
 	if got := revisionOf(t, b, ""); got != "" {
 		t.Errorf("token %q for a folder that changed just now, want none", got)
 	}
-	settle()
+	time.Sleep(revisionGuard + 200*time.Millisecond)
 	if got := revisionOf(t, b, ""); got == "" {
 		t.Error("still no token once the folder has settled")
 	}
