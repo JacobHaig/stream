@@ -2,6 +2,7 @@ package bind
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/uhstray-io/stream/internal/sql/ast"
@@ -356,11 +357,10 @@ func (b *binder) from(r ast.TableRef, sc *scope) plan.Node {
 func (b *binder) alias(n plan.Node, id *ast.Ident) plan.Node { return Alias(n, id.Name) }
 
 func (b *binder) tableName(r *ast.TableName, sc *scope) plan.Node {
-	if len(r.Name) != 1 {
-		b.fail(r.Name.Pos(), "qualified table names such as "+r.Name.String()+" are not supported", "use the table name")
+	name, ok := b.resolve(r.Name)
+	if !ok {
 		return plan.Union{}
 	}
-	name := r.Name.Last()
 	var n plan.Node
 	if cte, ok := sc.lookup(name); ok {
 		n = Alias(cte, name)
@@ -380,6 +380,76 @@ func (b *binder) tableName(r *ast.TableName, sc *scope) plan.Node {
 		n = b.alias(n, r.Alias)
 	}
 	return n
+}
+
+// resolve returns the name to bind for a table named in FROM. An
+// unqualified name is itself. A qualified name (schema.table or
+// catalog.schema.table) is resolved in two steps:
+//
+//  1. the whole dotted name, when a view or table carries it: that is how
+//     a SQL project offers the tables of its other pipelines;
+//  2. with this pipeline's catalog and schema stripped from the front,
+//     which is how a query names a table of its own pipeline in full.
+//
+// It reports the error itself and returns false when neither works.
+func (b *binder) resolve(n ast.ObjectName) (string, bool) {
+	parts := make([]string, len(n))
+	for i, id := range n {
+		parts[i] = id.Name
+	}
+	if len(parts) == 1 {
+		return parts[0], true
+	}
+	full := strings.Join(parts, ".")
+	if b.known(full) {
+		return full, true
+	}
+	rest := parts
+	if len(rest) == 3 && b.cfg.Catalog != "" && rest[0] == b.cfg.Catalog {
+		rest = rest[1:]
+	}
+	if len(rest) == 2 && b.cfg.Schema != "" && rest[0] == b.cfg.Schema {
+		rest = rest[1:]
+	}
+	if len(rest) == 1 {
+		return rest[0], true
+	}
+	hint := "use the table name"
+	if b.cfg.Schema != "" {
+		hint = "this pipeline is " + b.cfg.Catalog + "." + b.cfg.Schema
+		if c := DidYouMean(full, b.qualified()); c != "" {
+			hint = c + " (" + hint + ")"
+		}
+	}
+	b.fail(n.Pos(), "unknown table "+full, hint)
+	return "", false
+}
+
+// known reports whether a name is a table or a view the binder can bind.
+func (b *binder) known(name string) bool {
+	if b.tables[name] {
+		return true
+	}
+	_, ok := b.cfg.Views[name]
+	return ok
+}
+
+// qualified lists the three-level names a query may use here: the views
+// registered under one, and this pipeline's own tables.
+func (b *binder) qualified() []string {
+	var out []string
+	for name := range b.cfg.Views {
+		if strings.Contains(name, ".") {
+			out = append(out, name)
+		}
+	}
+	if b.cfg.Schema != "" {
+		for name := range b.tables {
+			out = append(out, b.cfg.Catalog+"."+b.cfg.Schema+"."+name)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // isLocation reports whether a table name is a location (a URL or a path)

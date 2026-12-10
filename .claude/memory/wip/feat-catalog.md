@@ -1,3 +1,5 @@
 - 2026-12-10 · feat/catalog · docs(catalog): design for a three-level catalog over the lake (2 files)
 - 2026-12-10 · feat/catalog · feat(catalog): the catalog model, its files in the lake, and its reader (6 files)
 - 2026-12-10 · feat/catalog · feat(server): serve the catalog and register tables in the lake (9 files)
+- 2026-12-10 · feat/catalog · test(server): record the catalog in the dashboard fixtures (51 files)
+- 2026-12-10 · feat/catalog · feat(sql): read tables by catalog.schema.table and schema.table (18 files)

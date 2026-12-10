@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/uhstray-io/stream/internal/catalog"
 	"github.com/uhstray-io/stream/internal/sql/ast"
 	"github.com/uhstray-io/stream/internal/sql/bind"
 	"github.com/uhstray-io/stream/internal/sql/parser"
@@ -560,7 +561,10 @@ func LoadSQLDir(dir string, opts ...PipelineOption) (*Pipeline, error) {
 }
 
 func (p *Pipeline) bindConfig() *bind.Config {
-	return &bind.Config{Sources: p.sources(), Funcs: p.funcs, Views: p.views}
+	// The pipeline is one schema of the lake's catalog, so its SQL may
+	// name its own tables in full: main.<pipeline>.<table>.
+	return &bind.Config{Sources: p.sources(), Funcs: p.funcs, Views: p.views,
+		Catalog: catalog.DefaultCatalog, Schema: p.name}
 }
 
 // condition converts a condition argument: an Expr, or SQL text.

@@ -33,6 +33,12 @@ type Config struct {
 	// Views are named queries that SQL can read like tables; they are
 	// inlined where they are used.
 	Views map[string]plan.Node
+	// Catalog and Schema name this pipeline in the three-level catalog
+	// namespace (catalog.schema.table): the catalog of the lake it writes
+	// to, and the pipeline's own name. They let a query name a table in
+	// full. Both empty: a qualified name is an error.
+	Catalog string
+	Schema  string
 	// Tables are the names of pipeline tables defined elsewhere (for
 	// example, in Go). When CheckTables is set, a table name that is not
 	// among them, nor defined by the bound files, nor a view or CTE, is an
