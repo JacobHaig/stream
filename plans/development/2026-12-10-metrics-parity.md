@@ -53,7 +53,7 @@ to this engine, with the reason).
 | phase durations **of a failed epoch** | nothing: `Stages` was only ever set on `epoch_committed` | — | — | — | **added** — `epoch_failed` and `epoch_retry` now carry the stages reached |
 | `numInputRows` | source nodes' `NodeEvent.Rows` (`engine/runner.go:1078`), summed into `Update.RowsRead` (`observe/recorder.go:503-505`) | event log, API | yes | yes | have |
 | `sources[].numInputRows` (per source) | had to be inferred from a node label prefix `"source "` | — | — | — | **added** — `SourceEvent.Rows` |
-| `sources[].inputRowsPerSecond` | only a process-wide `RowsPerSec` in the sampler (`observe/metrics.go:276`) — in memory, lost on restart | sampler | **no** | **no** | **added** — `SourceEvent.Rows` + `SourceEvent.ReadUS` per epoch, in the event log |
+| `sources[].inputRowsPerSecond` | only a process-wide `RowsPerSec` in the sampler (`observe/metrics.go:276`) — in memory, lost on restart | sampler | **no** | **no** | **added** — `SourceEvent.Rows` + `SourceEvent.ReadNS` per epoch, in the event log |
 | `processedRowsPerSecond` | derivable from `Event.DurationMS` and table rows, never stated | — | — | — | **added** — `EpochMetrics.RowsPerSec` |
 | `sources[].startOffset` / `endOffset` | `SourceEvent.From` / `To` on `epoch_planned` (`engine/events.go:108-112`, `engine/runner.go:768-777`) | event log, API | yes | yes | have |
 | `sources[].latestOffset` | the `To` of the plan *is* the latest offset at plan time (`engine/runner.go:798`) | event log | yes | yes | have |
@@ -132,12 +132,18 @@ Rows marked n/a are n/a because of that, not because they were forgotten.
 
 ## Score
 
+Rows of the tables above, by verdict:
+
 | Verdict | Count |
 | --- | --- |
-| have (including adapted) | 30 |
-| added by this change | 19 |
-| n/a, with the reason given above | 12 |
+| have (including adapted) | 29 |
+| added by this change | 18 |
+| n/a, with the reason given above | 10 |
 | still missing | 3 |
+
+Two of the 29 "have" rows also gained detail (the bytes split into data and
+log, and the live rows after a commit), so the change touches 20 rows in
+all.
 
 Still missing, and why:
 
@@ -157,10 +163,18 @@ Every field below is new and optional. Nothing is renamed and nothing is
 removed, so an event log written before this change still loads
 (`TestReadOldEventLog`).
 
-**`engine.SourceEvent`** — `Rows`, `Bytes`, `ReadMS`, `ReadUS`. Bytes come
-from the offsets themselves, with no extra I/O: a files offset already
-carries each file's size (`source/files/files.go:570`). A source that
-cannot tell reports 0.
+**`engine.SourceEvent`** — `Rows`, `Bytes`, `ReadNS`. The source counts the bytes while it reads, where it can, and the engine
+asks for them afterwards through an optional `ReadBytes(from, to)` method
+(`internal/readsize`). The files source already has the file list with its
+sizes at that point, and the table feed already has the commits; both get
+the number for free. Working it out from the outside, by subtracting two
+offsets, was measured at **330 µs** for an offset of a thousand files
+against **1.3 µs** for the ask, so the engine does not do that.
+
+Reads are timed with a performance counter, not `time.Since`
+(`internal/dataflow.Timer`, already used for node steps): on Windows the Go
+monotonic clock moves only at each timer interrupt, so a short read read 0.
+The same change makes the epoch's stage durations trustworthy on Windows.
 
 **`engine.NodeEvent`** — `StateRows`, `StateRowsUpdated`, `StateRowsRemoved`.
 
@@ -180,8 +194,39 @@ and the counters reach `/metrics`.
 
 ## Cost
 
-Measured, single run, on a loaded machine (see the commit that adds the
-numbers). The per-epoch work added is: one `runtime/metrics.Read` of a
-fixed sample set, one `StateSize()` (a `len` on a map) per stateful node,
-two int64 reads per stateful node, and an offset decode per source that
-reports bytes.
+An epoch does three things it did not do before, and nothing else:
+
+| Work | Per epoch | Measured |
+| --- | --- | --- |
+| `runtime/metrics.Read` of 9 samples | twice, at each end of the epoch | **327 ns** a call, **654 ns** an epoch |
+| ask a source what its last read covered | once per source | **1.26 µs** (offset of 1,000 files) |
+| read a node's state entries and what the epoch changed | once per stateful node | **2 ns** |
+
+So a pipeline with 3 sources and 10 stateful nodes pays about **4.5 µs per
+epoch**. Against the engine's own per-epoch floor, which includes at least
+one full flush of the drive for the commit, that is not measurable.
+
+**These are single-run timings**, not an A/B of two builds, taken with
+`GOMAXPROCS=4` on a machine that was running other work at the time. Each
+number is a block of calls doubled until it lasted 200 ms, divided by the
+number of calls, because one call is faster than the clock. Rerun them:
+
+	go run ./bench/cmd/metricscost
+
+What limits each number: the runtime read is dominated by copying the GC
+pause histogram (about 70 buckets), which is why the sample slice is
+reused rather than rebuilt; the source ask is two `bytes.Equal` over the
+offsets, so it grows with the offset, which is why the bytes are counted
+during the read and not computed from the offsets; the state read is two
+type assertions and a `len` on a map.
+
+Three things this does **not** claim. It does not claim the end-to-end
+epoch time is unchanged — that needs `bench/ab.py` with 5+ alternating
+runs per side (AGENTS.md rule 12), which was out of scope here because
+benchmarks were running on the machine. It does not claim the event log is
+no larger: it is, by about 200 bytes an epoch for the process block plus a
+few tens per node, table and source — counted from the field names and
+typical values, not measured — and the log still has no retention (see the
+gaps above). And the stamp the state counters need grows a join's per-key
+`bag` from 40 to 48 bytes, which was read off the struct layout, not
+measured.

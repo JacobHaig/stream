@@ -199,6 +199,13 @@ The `Update` fields, plus `flows`, `spans` and `events`:
   "pipeline": "analytics", "id": "3", "cause": "upstream", "state": "completed",
   "started": "2026-12-07T10:00:00.410Z", "ended": "2026-12-07T10:00:01.910Z", "duration_ms": 1500,
   "recomputed": ["daily_views"], "schema_changes": ["daily_views"],
+  "rows_read": 1550, "bytes_read": 245295, "retries": 0, "failures": 0,
+  "expectations": {"passed": 181, "failed": 0, "dropped": 0},
+  "sources": [{"name": "page_view_files", "rows": 1550, "bytes": 245295, "read_ns": 610400000,
+               "rows_per_sec": 2539.32, "offset": "12 files"}],
+  "process": {"heap_bytes": 117289210, "peak_heap_bytes": 131072000, "mapped_bytes": 210069355,
+              "alloc_bytes": 48234496, "alloc_objects": 310244, "gc_cycles": 3, "gc_pause_ns": 595059,
+              "cpu_seconds": 2.41, "goroutines": 66, "rows_per_sec": 30.6},
   "flows": [
     {
       "table": "daily_views", "kind": "materialized_view", "layer": "silver", "state": "completed",
@@ -210,13 +217,15 @@ The `Update` fields, plus `flows`, `spans` and `events`:
                  {"name": "write", "start_ms": 1445, "duration_ms": 31, "duration_us": 31000},
                  {"name": "checkpoint", "start_ms": 1490, "duration_ms": 9, "duration_us": 9300}],
       "rows": 46, "rows_added": 30, "rows_removed": 16, "rows_read": 1550, "rows_computed": 181, "bytes": 18432,
+      "bytes_data": 16384, "bytes_log": 2048, "files_added": 1, "files_removed": 0, "rows_total": 3907,
       "versions": [7],
-      "expectations": [{"name": "valid_day", "policy": "drop", "rule": "day IS NOT NULL", "passed": 181, "failed": 0}],
+      "expectations": [{"name": "valid_day", "policy": "drop", "rule": "day IS NOT NULL", "passed": 181, "failed": 0, "dropped": 0}],
       "schema_changes": [{"epoch": 3, "changes": ["compatible: add column \"seq\" int at 4"], "schema": "day date, page string, views int, users int, seq int"}],
       "operators": [
         {"id": 1, "kind": "table", "label": "daily_views", "inputs": [2], "node": 5, "rows_in": 46, "rows_out": 46, "time_ms": 0, "time_us": 410, "state_bytes": 0},
         {"id": 2, "kind": "aggregate", "label": "aggregate", "expr": "day, page: count(*) AS views", "schema": "day date, page string, views int",
-         "inputs": [3], "node": 4, "state": true, "rows_in": 1550, "rows_out": 46, "time_ms": 812, "time_us": 812300, "state_bytes": 20480},
+         "inputs": [3], "node": 4, "state": true, "rows_in": 1550, "rows_out": 46, "time_ms": 812, "time_us": 812300,
+         "state_bytes": 20480, "state_rows": 412, "state_rows_updated": 46, "state_rows_removed": 0},
         {"id": 3, "kind": "scan", "label": "scan", "expr": "page_views", "inputs": [], "node": 0, "rows_in": 0, "rows_out": 1550, "time_ms": 601, "time_us": 601200, "state_bytes": 0}
       ],
       "plan": "table daily_views\n└─ aggregate  [day, page: count(*) AS views]\n   └─ scan  [page_views]",
@@ -282,6 +291,39 @@ rows; for a kept table's node that ran, the rows and time are those of its
 run over the epoch's new data. Epochs from before
 the engine reported stages have `plan` and `run` stages instead. `bytes` and
 `bytes_written` are the data files plus the log entries written.
+
+Inputs: `sources` is what the update read from each source, with `bytes` 0
+for a source that does not count what it reads (file sources and table
+feeds do) and `rows_per_sec` over the time spent reading. `bytes_read` on
+the update is their sum. `read_ns` is in nanoseconds, not the milliseconds
+the other durations use: a read from a warm local source takes less than a
+microsecond, which milliseconds would report as nothing.
+
+State: an operator that keeps state reports `state_rows` (the entries it
+holds after the update's last epoch), `state_rows_updated` and
+`state_rows_removed` (what the update's epochs added, changed and dropped),
+alongside `state_bytes` (the size of its checkpoint on disk). The same
+three are in operator spans' `attrs`.
+
+Process: `process` is what the whole process did while the update ran, read
+from `runtime/metrics` at the start and end of each epoch. The counters
+(`alloc_bytes`, `alloc_objects`, `gc_cycles`, `gc_pause_ns`, `cpu_seconds`)
+add up the epochs; `heap_bytes`, `mapped_bytes` and `goroutines` are the
+reading at the end of the last epoch, and `peak_heap_bytes` the largest
+heap seen at the end of any of them. **These numbers are process-wide**:
+when pipelines run at once their windows overlap, so they say what the
+machine was doing, not what this update alone did. `process` is absent for
+updates recorded before the engine reported it.
+
+Failures: `failures` counts the epochs of the update that failed for good
+(a failed attempt that was retried counts in `retries` instead), and
+`error_kind` says where the last failure came from, without matching on the
+text of `error`: `source`, `compute`, `table`, `sink`, `state`,
+`checkpoint`, `expectation`, `schema`, `upstream`, `waiting`, `canceled`,
+`other`. The same `error_kind` is on `epoch_retry`, `epoch_failed` and
+`run_failed` events, and both carry the stages the failed attempt reached,
+so a pipeline that dies in `write` is told apart from one that dies in
+`read`.
 
 ## GET /api/tables/{p}/{t}
 
@@ -368,7 +410,10 @@ has mapped from the OS (`/memory/classes/total:bytes`).
 
 ```json
 {"events": [{"seq": 812, "time": "2026-12-07T15:41:44.412Z", "pipeline": "analytics", "update_id": "18",
-             "type": "epoch_committed", "level": "info", "epoch": 18, "duration_ms": 1852, "rows": 5344}]}
+             "type": "epoch_committed", "level": "info", "epoch": 18, "duration_ms": 1852, "rows": 5344},
+            {"seq": 813, "time": "2026-12-07T15:41:46.100Z", "pipeline": "analytics", "update_id": "18",
+             "type": "epoch_failed", "level": "error", "epoch": 19,
+             "error": "source raw: read: ...", "error_kind": "source"}]}
 ```
 
 Event `type` is the engine's event type (`run_started`, `epoch_planned`,
@@ -447,6 +492,18 @@ update continues from the last checkpoint.
 | `stream_epoch_stage_seconds` | histogram | pipeline, stage (`plan`, `read`, `compute`, `write`, `checkpoint`) |
 | `stream_expectation_passed_total` | counter | pipeline, table, expectation |
 | `stream_expectation_failed_total` | counter | pipeline, table, expectation |
+| `stream_expectation_dropped_total` | counter | pipeline, table, expectation |
+| `stream_source_rows_read_total` | counter | pipeline, source |
+| `stream_source_bytes_read_total` | counter | pipeline, source |
+| `stream_source_read_seconds` | histogram | pipeline, source |
+| `stream_state_rows` | gauge | pipeline, node |
+| `stream_state_rows_updated_total`, `stream_state_rows_removed_total` | counter | pipeline, node |
+| `stream_table_files_added_total`, `stream_table_files_removed_total` | counter | pipeline, table |
+| `stream_failures_total` | counter | pipeline, kind (`source`, `compute`, `table`, `sink`, `state`, `checkpoint`, `expectation`, `schema`, `upstream`, `waiting`, `canceled`, `other`) |
+| `stream_epoch_alloc_bytes_total` | counter | pipeline |
+| `stream_epoch_gc_pause_seconds_total` | counter | pipeline |
+| `stream_epoch_cpu_seconds_total` | counter | pipeline |
+| `stream_epoch_heap_bytes` | gauge | pipeline |
 | `stream_table_decisions_total` | counter | pipeline, table, decision |
 | `stream_schema_changes_total` | counter | pipeline, table |
 | `stream_source_backlog` | gauge | pipeline, source |
@@ -460,3 +517,12 @@ update continues from the last checkpoint.
 | `go_goroutines` | gauge | |
 | `go_gc_cycles_total` | counter | |
 | `go_gc_pause_seconds_total` | counter | |
+
+The counters restart at 0 when the process does, and the registry lives in
+one process. The durable record of the same numbers is the engine's event
+log, under `<checkpoints>/<pipeline>/events/`: every number above except
+the `go_*` and `process_*` families is in it, per epoch, so another process
+can read a finished run long after it ended. See
+[plans/development/2026-12-10-metrics-parity.md](../plans/development/2026-12-10-metrics-parity.md)
+for the full map against what a Spark cluster reports, including what does
+not apply here and why.

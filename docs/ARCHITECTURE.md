@@ -211,6 +211,58 @@ and sinks are idempotent. The result is exactly-once output.
   expectation results) goes to `slog` and to JSON Lines files under the
   checkpoint location.
 
+### Metrics, and why they live in the event log
+
+`stream` will split into a control plane (workspace and dashboard) and
+separate compute nodes. A metric that exists only as a Go value in the
+process that computed it does not survive that split, and a counter in a
+Prometheus registry does not survive a restart either. So the engine writes
+every number it measures into its event log, the JSON Lines files under
+`<checkpoints>/<pipeline>/events/`, and `engine.ReadEvents` reads them back
+from storage, in any process, long after the run ended. `observe` and the
+HTTP API are then one reader of that log among several, not the only place
+the numbers exist.
+
+Each committed epoch records:
+
+- **Phases.** `plan`, `read`, `compute`, `write`, `checkpoint`, timed with a
+  performance counter rather than `time.Since`, because on Windows the Go
+  monotonic clock moves only at each timer interrupt and a short stage would
+  read 0 (`internal/dataflow.Timer`). A failed or retried epoch reports the
+  phases it reached, so a pipeline that dies in `write` is told apart from
+  one that dies in `read`.
+- **Sources.** Per source, the offset range, the changes read, the bytes
+  they took and how long the read was. The source counts the bytes while it
+  reads, where it can, and the engine asks for them afterwards through an
+  optional `ReadBytes(from, to)` method (`internal/readsize`). Counting
+  them from the outside instead would mean decoding both offsets a second
+  time, about 330 µs for an offset of a thousand files against 1.3 µs for
+  the ask. A source that does not count them reports 0.
+- **Operators.** Per node, rows in and out, time, the size of its state on
+  disk, and the state in entries: how many it holds, how many the epoch
+  added or changed, and how many it dropped.
+- **Tables.** Per table, the changes written, added and removed, the live
+  rows after the commit, the data files added and removed, and the bytes
+  split into data and log. Per expectation, the rows that passed, failed
+  and were dropped.
+- **The process.** Heap, mapped memory, bytes and objects allocated, GC
+  cycles and pause, CPU seconds and goroutines, read from `runtime/metrics`
+  at each end of the epoch. These are process-wide: when pipelines run at
+  once their windows overlap, so they say what the machine was doing, not
+  what one epoch alone did. That is still the evidence that a slow epoch
+  was slow because the process was busy.
+- **Failures.** Every failure event carries an `ErrorKind` (`source`,
+  `compute`, `table`, `sink`, `state`, `checkpoint`, `expectation`,
+  `schema`, `upstream`, `waiting`, `canceled`, `other`) decided where the
+  failure happened, so failures can be counted by cause without matching on
+  the text of an error message.
+
+The format only grows: fields are added and never renamed or removed, so an
+event log written by an older build still loads and its missing fields read
+as zero. `plans/development/2026-12-10-metrics-parity.md` maps all of this
+against what a Spark cluster reports, including what does not apply here
+and why.
+
 ## Service and triggers
 
 `schedule.Service` is the long-lived side (`stream serve`). Each pipeline has
