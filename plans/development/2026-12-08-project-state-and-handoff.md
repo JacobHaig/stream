@@ -227,6 +227,13 @@ needs its own A/B. `row.newEncoder` allocates more than anything else
 `row.Row` is an immutable string that operators hand on and state keeps, so
 its lifetime is not bounded by the epoch that made it.
 
+**Peak disk, measured both ways.** Keeping the input, which is what the 1g
+run did before this pass, peaks at 2.96 GiB in the run folder and leaves
+all of it. Deleting each file once the epoch that read it has committed
+peaks at 2.03 GiB and holds 15.9 MiB of input at once, of 1.08 GiB
+delivered. The run folder is removed at the end either way, including on
+an error and on Ctrl-C.
+
 **Input no longer touches disk by default.** `-input mem` (the default)
 delivers the batches through a `mem://` bucket, and `-input disk` writes
 them to the run folder; either way a file is deleted once the epoch that
