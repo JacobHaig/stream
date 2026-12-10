@@ -118,6 +118,41 @@ A served one-row update in the dashboard went from 96–144 ms to 13–21 ms.
 Full tables, ranges and the limiter of each step:
 [performance plan §5.3](2026-12-08-performance.md).
 
+### Performance pass 1 (2026-12-09, Windows, go1.27.5)
+
+These figures are from Windows on 24 cores, 5 alternating runs a side, with
+medians and [ranges]. Two other agents' tests ran at the same time (about 8
+cores), so treat a gap under 10% as noise. "Before" is the go1.27.5 baseline
+at ebd1574. "Now" is the head side of the last A/B (394ba6d). The fsync floor
+on +1 row is kept on purpose.
+
+| Step | Before | Now | Target | Now / target | What limits it now |
+|---|---:|---:|---:|---:|---|
+| Recompute by difference | 569 ms | 617 [601–649] ms | ≤ 0.5 s | 1.2× | compute (join, aggregates, reading 1.1M stored rows), GC about 22% of CPU, checkpoint about 90 ms |
+| +10k rows, running engine | 54 ms | 53 [52–58] ms | ≤ 25 ms | 2.1× | file flushes: 17–19 objects and 35–38 full syncs per epoch |
+| Full load (Go API) | 569 ms | 563 [553–675] ms | ≤ 0.6 s | 0.94× | parse and decode, then state checkpoint |
+| AUTO CDC peak heap | 698 MiB | 827 [781–890] MiB | ≤ 500 MiB | 1.65× | Go maps of SCD1 state (about 105 B a key) plus the parallel step's per-event arrays |
+| AUTO CDC time | 1.2 s | 766 [746–773] ms | — | — | checkpoint of 53 MB of state, then the shard maps |
+| +1 row, running engine | 37 ms | 34 [33–36] ms | (floor kept) | — | file flushes |
+
+On the 1g replay, sharding SCD1 cut update time from 51.8 to 37.5 s. Time per
+normal batch stays flat as the tables grow. The growth comes from two things:
+restoring state after a reopen (16% of update time at the start, 47% at the
+end) and occasional full join snapshots of up to 446 MiB. A store that does
+not read all state back on reopen would fix the first. Compacting in the
+background would smooth the second.
+
+Changes in this pass, each with its own A/B in the commit message:
+- 208b984: run ids now always increase. This fixed a flaky test.
+- e3464ed: the table's `_last` hint is no longer synced.
+- c8f4735: full state snapshots stream to disk, and nodes are saved at the
+  same time.
+- 394ba6d: SCD1 state is split into shards, and large batches are applied
+  in parallel.
+
+Results do not depend on core count: the small and medium replays match
+their golden files at GOMAXPROCS=1 and at 24.
+
 **How to claim a speedup here.** Build the report binary at the base commit
 and at your commit, run `python3 -I bench/ab.py BASE HEAD 5`, and report the
 medians with their ranges. A difference counts only when the ranges do not

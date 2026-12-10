@@ -76,4 +76,12 @@ other work had filled the disk. By then an update of 45,000 rows took
 1.2 to 1.9 s, up from 0.2 s at the start, and wrote 374 MiB of state; an
 update of 3,000 rows still took about 1 s. The rows the nodes read stayed
 within the bound (worst ratio 0.28): the time goes into writing state,
-not into reading rows. No 1g golden file is committed yet.
+not into reading rows.
+
+A later run on 2026-12-09 (go1.27.5, Windows, 24 cores) took the 1g run to
+the end. Its golden file is now committed. Updates took 48.6 s (190k rows/s).
+The median batch was 141 ms and the slowest 3.08 s. State reached 2.26 GiB
+and peak heap 4.1 GiB. Normal batches stay flat as the tables grow. The slow
+batches are reopens, where restoring state rises from 16% to 47% of update
+time over the run, and full join snapshots of up to 446 MiB. After SCD1 state
+was split into shards (394ba6d), updates took 37.5 s over 5 runs.
