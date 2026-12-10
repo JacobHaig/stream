@@ -554,7 +554,11 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 		c := contents[t.Name()]
 		computed[t.Name()] = len(c.Rows)
 		if slices.Contains(rec.Recompute.NewDataOnly, t.Name()) {
-			deltas[t.Name()] = fresh[t.Name()]
+			d, err := r.newDataOnlyDelta(ctx, t, fresh[t.Name()])
+			if err != nil {
+				return nil, nil, err
+			}
+			deltas[t.Name()] = d
 			continue
 		}
 		var stored zset.Batch[row.Row]
@@ -585,6 +589,50 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 		}
 	}
 	return res, tables, nil
+}
+
+// newDataOnlyDelta is what a table with refresh_policy = new_data_only
+// commits in a recompute: the epoch's new data, which it keeps on top of
+// its stored rows.
+//
+// A crash can leave the table ahead of the pipeline: it committed an epoch
+// that was planned and never finished, and that this recompute supersedes
+// under a later number. Those rows are the same new data, written under the
+// old definition, and the policy keeps them. So the delta is what the table
+// must change to hold its rows as of the pipeline's last committed epoch
+// plus the new data: fresh + at - now, where at is what it held then and
+// now is what it holds. With no crash the two are equal and the delta is
+// fresh, as it was before.
+func (r *runner) newDataOnlyDelta(ctx context.Context, t dataflow.Table, fresh dataflow.RowBatch) (dataflow.RowBatch, error) {
+	ahead, err := r.tableAhead(ctx, t.Name())
+	if err != nil || !ahead {
+		return fresh, err
+	}
+	_, at, err := r.e.cfg.tables.snapshotAt(ctx, t.Location(), r.def.name, t.Name(), r.epoch)
+	if err != nil {
+		return fresh, fmt.Errorf("recompute: read table %s at epoch %d: %w", t.Name(), r.epoch, err)
+	}
+	_, now, err := r.e.cfg.tables.snapshot(ctx, t.Location())
+	if err != nil {
+		return fresh, fmt.Errorf("recompute: read table %s: %w", t.Name(), err)
+	}
+	rows := zset.Consolidate(zset.Concat(fresh.Rows, at, zset.Negate(now)))
+	return dataflow.RowBatch{Schema: fresh.Schema, Rows: rows}, nil
+}
+
+// tableAhead reports whether the table committed an epoch past the
+// pipeline's last committed one, which a crash between a table commit and
+// the commit record leaves behind.
+func (r *runner) tableAhead(ctx context.Context, name string) (bool, error) {
+	w, ok := r.writers[name]
+	if !ok {
+		return false, nil
+	}
+	last, has, err := w.LastEpoch(ctx)
+	if err != nil {
+		return false, fmt.Errorf("table %s: %w", name, err)
+	}
+	return has && last > r.epoch, nil
 }
 
 // recomputePart is a recompute that leaves alone the tables it does not

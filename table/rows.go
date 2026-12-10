@@ -95,6 +95,45 @@ func RowSnapshot(ctx context.Context, location string) (*row.Schema, zset.Batch[
 	return st.schema, out, nil
 }
 
+// RowSnapshotAtEpoch returns the contents of the dynamic table at location
+// as writer id left it at the end of epoch: the table at the version of
+// id's last commit with an epoch at or before epoch. A writer that had not
+// committed by then reads as the empty table.
+//
+// It is how a pipeline sees what one of its tables held at one of its own
+// epochs when a later epoch of the same pipeline has already committed to
+// it: after a crash, a table can be ahead of the pipeline's checkpoints.
+func RowSnapshotAtEpoch(ctx context.Context, location string, id WriterID, epoch uint64) (*row.Schema, zset.Batch[row.Row], error) {
+	s, err := openStore(ctx, location)
+	if err != nil {
+		return nil, nil, err
+	}
+	latest, err := s.latest(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	at := int64(0)
+	for v := latest; v >= 1; v-- {
+		c, err := s.mustReadCommit(ctx, v)
+		if err != nil {
+			return nil, nil, err
+		}
+		if c.Writer != nil && *c.Writer == id && c.Epoch <= epoch {
+			at = v
+			break
+		}
+	}
+	st, err := s.stateAt(ctx, at)
+	if err != nil {
+		return nil, nil, err
+	}
+	rows, err := readRowFiles(ctx, s, st.live, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	return st.schema, zset.Consolidate(rows), nil
+}
+
 // RowPreview returns up to limit rows of the dynamic table at location
 // (fewer if it has fewer), with the schema and version they were read at,
 // and total, the table's live row count at that version (the sum of the
