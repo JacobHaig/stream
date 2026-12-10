@@ -129,7 +129,7 @@ func RowPreview(ctx context.Context, location string, limit int) (schema *row.Sc
 			if len(got) >= limit {
 				break
 			}
-			if got, err = readRowFileUpTo(ctx, s, f.Path, got, limit); err != nil {
+			if got, err = readRowFileUpTo(ctx, s, f, got, limit); err != nil {
 				return nil, 0, nil, 0, err
 			}
 		}
@@ -169,37 +169,47 @@ func takeRows(b zset.Batch[row.Row], limit int) zset.Batch[row.Row] {
 
 // readRowFile appends the changes of one dynamic data file to into, with
 // the hand-written decoder of rowdecode.go.
-func readRowFile(ctx context.Context, s *store, path string, into zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
-	return readRowFileUpTo(ctx, s, path, into, -1)
+func readRowFile(ctx context.Context, s *store, f AddFile, into zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
+	return readRowFileUpTo(ctx, s, f, into, -1)
 }
 
 // readRowFileUpTo is readRowFile that stops once into holds limit changes
-// (limit < 0: no limit).
-func readRowFileUpTo(ctx context.Context, s *store, path string, into zset.Batch[row.Row], limit int) (zset.Batch[row.Row], error) {
-	rc, err := s.b.Open(ctx, path)
+// (limit < 0: no limit). A read that runs to the end of the file checks
+// that the file held what f records (see checkAdd); one that stops at the
+// limit has not seen the whole file, so it cannot.
+func readRowFileUpTo(ctx context.Context, s *store, f AddFile, into zset.Batch[row.Row], limit int) (zset.Batch[row.Row], error) {
+	rc, err := s.b.Open(ctx, f.Path)
 	if err != nil {
-		return nil, s.errorf("data file %s: %w", path, err)
+		return nil, s.errorf("data file %s: %w", f.Path, err)
 	}
 	defer rc.Close()
+	cr := &countingReader{r: rc}
 	if limit < 0 {
-		err := eachRowBlock(ctx, rc, func(b zset.Batch[row.Row]) error {
+		var changes int64
+		err := eachRowBlock(ctx, cr, func(b zset.Batch[row.Row]) error {
+			changes += int64(len(b))
 			into = append(into, b...)
 			return nil
 		})
 		if err != nil {
-			return nil, s.errorf("data file %s: %w", path, err)
+			return nil, s.errorf("data file %s: %w", f.Path, err)
+		}
+		if err := s.checkAdd(f, changes, cr.n); err != nil {
+			return nil, err
 		}
 		return into, nil
 	}
-	d := newRowDecoder(rc)
+	d := newRowDecoder(cr)
+	var changes int64
 	for {
 		r, w, err := d.next()
 		if errors.Is(err, io.EOF) {
-			return into, nil
+			return into, s.checkAdd(f, changes, cr.n)
 		}
 		if err != nil {
-			return nil, s.errorf("data file %s: %w", path, err)
+			return nil, s.errorf("data file %s: %w", f.Path, err)
 		}
+		changes++
 		if w != 0 {
 			into = append(into, zset.Change[row.Row]{Row: r, Weight: w})
 			if limit >= 0 && len(into) >= limit {
@@ -219,7 +229,7 @@ func readRowFiles(ctx context.Context, s *store, files []AddFile, into zset.Batc
 	into = slices.Grow(into, int(n))
 	var err error
 	for _, f := range files {
-		if into, err = readRowFile(ctx, s, f.Path, into); err != nil {
+		if into, err = readRowFile(ctx, s, f, into); err != nil {
 			return nil, err
 		}
 	}

@@ -2,6 +2,7 @@ package table
 
 import (
 	"context"
+	"io"
 	"sync"
 )
 
@@ -21,14 +22,45 @@ func (n *counts) add(weight int64) {
 }
 
 // fileWeights returns the counts of a data file, reading only the weights.
-func (s *store) fileWeights(ctx context.Context, path string) (counts, error) {
+func (s *store) fileWeights(ctx context.Context, f AddFile) (counts, error) {
 	var n counts
-	err := eachLine(ctx, s, path, func(l struct {
+	err := eachLine(ctx, s, f, func(l struct {
 		W int64 `json:"w"`
 	}) error {
 		n.add(l.W)
 		return nil
 	})
+	return n, err
+}
+
+// checkAdd fails if a data file does not hold what its commit recorded for
+// it. Every commit records how many changes and how many bytes its data
+// file holds, and both are exact. Without this check a file cut short on a
+// line boundary, which is what an interrupted or truncated write leaves
+// behind, decodes cleanly as fewer changes: the rows would go missing with
+// no error anywhere. A commit written before the counts existed carries 0,
+// and 0 is not checked, so old tables still read.
+func (s *store) checkAdd(f AddFile, changes, bytes int64) error {
+	if f.Rows > 0 && changes != f.Rows {
+		return s.errorf("data file %s holds %d changes, but its commit records %d: the file is incomplete or was replaced", f.Path, changes, f.Rows)
+	}
+	if f.Bytes > 0 && bytes != f.Bytes {
+		return s.errorf("data file %s is %d bytes, but its commit records %d: the file is incomplete or was replaced", f.Path, bytes, f.Bytes)
+	}
+	return nil
+}
+
+// countingReader counts the bytes read through it, so that a reader which
+// consumes a whole data file can check its size without a second request
+// to the backend.
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
 	return n, err
 }
 
@@ -45,7 +77,7 @@ func (s *store) liveRows(ctx context.Context, v int64) (int64, error) {
 	}
 	var rows int64
 	for _, f := range st.live {
-		n, err := s.fileWeights(ctx, f.Path)
+		n, err := s.fileWeights(ctx, f)
 		if err != nil {
 			return 0, err
 		}
@@ -90,7 +122,7 @@ func (s *store) fillCounts(ctx context.Context, log []Commit) error {
 		} else {
 			var n counts
 			for _, a := range c.Adds {
-				fn, err := s.fileWeights(ctx, a.Path)
+				fn, err := s.fileWeights(ctx, a)
 				if err != nil {
 					return err
 				}

@@ -30,7 +30,7 @@ func SnapshotBatch[T comparable](ctx context.Context, location string) (zset.Bat
 	}
 	var all zset.Batch[T]
 	for _, f := range st.live {
-		if all, err = readFile(ctx, s, f.Path, all); err != nil {
+		if all, err = readFile(ctx, s, f, all); err != nil {
 			return nil, err
 		}
 	}
@@ -121,7 +121,7 @@ func Changes[T comparable](ctx context.Context, location string, fromVersion int
 func readDelta[T comparable](ctx context.Context, s *store, c Commit, into zset.Batch[T]) (zset.Batch[T], error) {
 	var err error
 	for _, f := range c.Adds {
-		if into, err = readFile(ctx, s, f.Path, into); err != nil {
+		if into, err = readFile(ctx, s, f, into); err != nil {
 			return nil, err
 		}
 	}
@@ -129,8 +129,8 @@ func readDelta[T comparable](ctx context.Context, s *store, c Commit, into zset.
 }
 
 // readFile appends the changes of one data file to into.
-func readFile[T comparable](ctx context.Context, s *store, path string, into zset.Batch[T]) (zset.Batch[T], error) {
-	err := eachLine(ctx, s, path, func(l typedLine[T]) error {
+func readFile[T comparable](ctx context.Context, s *store, f AddFile, into zset.Batch[T]) (zset.Batch[T], error) {
+	err := eachLine(ctx, s, f, func(l typedLine[T]) error {
 		if l.W != 0 {
 			into = append(into, zset.Change[T]{Row: l.R, Weight: l.W})
 		}

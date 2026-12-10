@@ -367,19 +367,23 @@ type typedLine[T any] struct {
 }
 
 // eachLine decodes the lines of a data file into L (line or typedLine[T]).
-func eachLine[L any](ctx context.Context, s *store, path string, fn func(L) error) error {
-	rc, err := s.b.Open(ctx, path)
+// It reads the whole file, so it ends by checking that the file held what
+// f records (see checkAdd); pass AddFile{Path: path} to read a file no
+// commit describes.
+func eachLine[L any](ctx context.Context, s *store, f AddFile, fn func(L) error) error {
+	rc, err := s.b.Open(ctx, f.Path)
 	if err != nil {
-		return s.errorf("data file %s: %w", path, err)
+		return s.errorf("data file %s: %w", f.Path, err)
 	}
 	defer rc.Close()
-	dec := json.NewDecoder(rc)
-	for n := 1; ; n++ {
+	cr := &countingReader{r: rc}
+	dec := json.NewDecoder(cr)
+	for n := int64(1); ; n++ {
 		var l L
 		if err := dec.Decode(&l); err == io.EOF {
-			return nil
+			return s.checkAdd(f, n-1, cr.n)
 		} else if err != nil {
-			return s.errorf("data file %s: change %d: %w", path, n, err)
+			return s.errorf("data file %s: change %d: %w", f.Path, n, err)
 		}
 		if err := fn(l); err != nil {
 			return err

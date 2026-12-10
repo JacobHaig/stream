@@ -125,7 +125,7 @@ func compactTyped(ctx context.Context, s *store, st state, buf *bufio.Writer) (c
 	var order []string
 	weights := map[string]int64{}
 	for _, f := range st.live {
-		err := eachLine(ctx, s, f.Path, func(l line) error {
+		err := eachLine(ctx, s, f, func(l line) error {
 			key := string(l.R)
 			if _, ok := weights[key]; !ok {
 				order = append(order, key)
