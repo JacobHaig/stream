@@ -83,6 +83,10 @@ func TestParseTrigger(t *testing.T) {
 	for in, want := range map[string]string{
 		"every 30s": "every 30s", "30s": "every 30s", "continuous": "continuous", "manual": "manual",
 		"once": "once", "cron */5 * * * *": "cron */5 * * * *", "every 1m": "every 1m0s",
+		"on_arrival":                    "on_arrival 250ms settle 1s",
+		"on_arrival 500ms":              "on_arrival 500ms settle 1s",
+		"on_arrival 100ms settle 2s":    "on_arrival 100ms settle 2s",
+		"ON_ARRIVAL 100ms SETTLE 1m30s": "on_arrival 100ms settle 1m30s",
 	} {
 		tr, err := ParseTrigger(in)
 		if err != nil {
@@ -93,7 +97,8 @@ func TestParseTrigger(t *testing.T) {
 			t.Errorf("ParseTrigger(%q) = %q, want %q", in, tr.String(), want)
 		}
 	}
-	for _, in := range []string{"every", "every -1s", "cron", "cron * *", "sometimes", "once now"} {
+	for _, in := range []string{"every", "every -1s", "cron", "cron * *", "sometimes", "once now",
+		"on_arrival 0s", "on_arrival soon", "on_arrival 1s settle", "on_arrival 1s wait 2s", "on_arrival 1s settle -2s"} {
 		if _, err := ParseTrigger(in); err == nil {
 			t.Errorf("ParseTrigger(%q): no error", in)
 		}

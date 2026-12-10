@@ -304,12 +304,18 @@ const (
 	PipelineStopped   PipelineState = "stopped"   // the service is shutting down
 )
 
-// Trigger describes when a pipeline runs. Kind is every, continuous, cron,
-// manual or once; Every is set for every ("30s"), Cron for cron.
+// Trigger describes when a pipeline runs. Kind is every, on_arrival,
+// continuous, cron, manual or once; Every is set for every ("30s"), Every
+// and Settle for on_arrival, Cron for cron.
 type Trigger struct {
-	Kind  string `json:"kind"`
+	Kind string `json:"kind"`
+	// Every is how often the trigger looks at the sources: the interval
+	// of every, or the check interval of on_arrival.
 	Every string `json:"every,omitempty"`
-	Cron  string `json:"cron,omitempty"`
+	// Settle is how long on_arrival waits for the input to stop changing
+	// before it starts an epoch.
+	Settle string `json:"settle,omitempty"`
+	Cron   string `json:"cron,omitempty"`
 	// Timezone is the IANA zone of Cron; empty is the server's local zone.
 	Timezone string `json:"timezone,omitempty"`
 }
@@ -319,6 +325,8 @@ func (t Trigger) String() string {
 	switch t.Kind {
 	case "every":
 		return "every " + t.Every
+	case "on_arrival":
+		return "on_arrival " + t.Every + " settle " + t.Settle
 	case "cron":
 		if t.Timezone != "" {
 			return "cron " + t.Cron + " in " + t.Timezone

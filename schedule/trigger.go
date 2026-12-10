@@ -10,14 +10,59 @@ import (
 
 // Trigger says when the service runs a pipeline's updates.
 type Trigger struct {
-	kind     string // every, continuous, cron, manual, once
+	kind     string // every, on_arrival, continuous, cron, manual, once
 	interval time.Duration
+	settle   time.Duration
 	cron     *Cron
 }
 
 // Every checks the sources every interval and runs an update when one of
 // them has new input (or an upstream pipeline committed a table it reads).
 func Every(interval time.Duration) Trigger { return Trigger{kind: "every", interval: interval} }
+
+// Defaults of OnArrival.
+const (
+	// DefaultArrivalCheck is how often OnArrival looks at the sources.
+	DefaultArrivalCheck = 250 * time.Millisecond
+	// DefaultArrivalSettle is how long OnArrival waits for the input to
+	// stop changing before it starts an epoch.
+	DefaultArrivalSettle = time.Second
+)
+
+// maxSettleWait is how many settle windows a pipeline waits at most. Input
+// that never stops changing would otherwise hold an update off forever, so
+// after this many windows the pipeline runs with what is there.
+const maxSettleWait = 10
+
+// OnArrival runs an update soon after a file lands in a source folder. It
+// looks at the sources every check, and starts an epoch once their input
+// has stopped changing for settle. Either at 0 takes DefaultArrivalCheck
+// or DefaultArrivalSettle; for no settle window at all, use Every.
+//
+// The check is cheap: a file source asks its folder for a change token
+// rather than listing it (see package source/files), so looking a few
+// times a second costs about as much as one stat.
+//
+// The settle window is what keeps a file that is still being written out
+// of an epoch. A file's size is part of the offset that names it, so a
+// file that is still growing keeps the sources' offsets moving, and the
+// pipeline waits. It also gathers a burst of files into few epochs. Input
+// that never stops changing is not held off forever: after maxSettleWait
+// windows the pipeline runs with what is there.
+//
+// A writer that renames each finished file into place (the way the file
+// source asks for, see source/files) is safe with any settle window. The
+// window is what protects a writer that cannot, such as one that appends
+// to the file under its final name.
+func OnArrival(check, settle time.Duration) Trigger {
+	if check <= 0 {
+		check = DefaultArrivalCheck
+	}
+	if settle <= 0 {
+		settle = DefaultArrivalSettle
+	}
+	return Trigger{kind: "on_arrival", interval: check, settle: settle}
+}
 
 // Continuous runs updates back to back: when a check finds nothing new, it
 // waits the service's ContinuousIdle (default 1s) and checks again.
@@ -36,7 +81,8 @@ func Manual() Trigger { return Trigger{kind: "manual"} }
 // Once returns from Run when they are done: this is `stream run --once`.
 func Once() Trigger { return Trigger{kind: "once"} }
 
-// ParseTrigger parses a trigger as text: "every 30s", "continuous",
+// ParseTrigger parses a trigger as text: "every 30s", "on_arrival"
+// (optionally "on_arrival 250ms settle 2s"), "continuous",
 // "cron */5 * * * *" (optionally "cron 0 6 * * * in Europe/Paris"),
 // "manual" or "once". A bare duration ("30s") means every.
 func ParseTrigger(s string) (Trigger, error) {
@@ -49,6 +95,8 @@ func ParseTrigger(s string) (Trigger, error) {
 			return Trigger{}, fmt.Errorf("trigger %q: %s takes no argument", s, kind)
 		}
 		return Trigger{kind: strings.ToLower(kind)}, nil
+	case "on_arrival":
+		return parseOnArrival(s, rest)
 	case "every":
 		d, err := time.ParseDuration(rest)
 		if err != nil || d <= 0 {
@@ -72,10 +120,39 @@ func ParseTrigger(s string) (Trigger, error) {
 	if d, err := time.ParseDuration(s); err == nil && d > 0 {
 		return Every(d), nil
 	}
-	return Trigger{}, fmt.Errorf("trigger %q: want every <duration>, continuous, cron <expr>, manual or once", s)
+	return Trigger{}, fmt.Errorf("trigger %q: want every <duration>, on_arrival, continuous, cron <expr>, manual or once", s)
 }
 
-// Kind returns every, continuous, cron, manual or once.
+// parseOnArrival reads "on_arrival", "on_arrival 250ms" or
+// "on_arrival 250ms settle 2s"; rest is everything after the kind.
+func parseOnArrival(s, rest string) (Trigger, error) {
+	bad := func() (Trigger, error) {
+		return Trigger{}, fmt.Errorf("trigger %q: want on_arrival, on_arrival <interval>, or on_arrival <interval> settle <duration>", s)
+	}
+	if rest == "" {
+		return OnArrival(0, 0), nil
+	}
+	first, more, _ := strings.Cut(rest, " ")
+	check, err := time.ParseDuration(first)
+	if err != nil || check <= 0 {
+		return bad()
+	}
+	more = strings.TrimSpace(more)
+	if more == "" {
+		return OnArrival(check, 0), nil
+	}
+	word, value, ok := strings.Cut(more, " ")
+	if !ok || strings.ToLower(word) != "settle" {
+		return bad()
+	}
+	settle, err := time.ParseDuration(strings.TrimSpace(value))
+	if err != nil || settle <= 0 {
+		return bad()
+	}
+	return OnArrival(check, settle), nil
+}
+
+// Kind returns every, on_arrival, continuous, cron, manual or once.
 func (t Trigger) Kind() string {
 	if t.kind == "" {
 		return "manual"
@@ -92,6 +169,8 @@ func (t Trigger) API() observe.Trigger {
 	switch t.kind {
 	case "every":
 		out.Every = t.interval.String()
+	case "on_arrival":
+		out.Every, out.Settle = t.interval.String(), t.settle.String()
 	case "cron":
 		out.Cron = t.cron.String()
 		if loc := t.cron.Location(); loc != nil && loc != time.Local {
@@ -104,7 +183,7 @@ func (t Trigger) API() observe.Trigger {
 // next returns when the trigger checks next after the check at last.
 func (t Trigger) next(last time.Time, idle time.Duration) (time.Time, bool) {
 	switch t.kind {
-	case "every":
+	case "every", "on_arrival":
 		return last.Add(t.interval), true
 	case "continuous":
 		return last.Add(idle), true

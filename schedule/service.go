@@ -1,8 +1,13 @@
 // Package schedule runs pipelines as a long-lived service: each pipeline
-// has a trigger (every, continuous, cron, manual, once), the service checks
-// its sources cheaply and runs an update when there is new input, wakes
-// pipelines when an upstream pipeline commits a table they read, and can
-// pause, resume, run now, full refresh and cancel.
+// has a trigger (every, on_arrival, continuous, cron, manual, once), the
+// service checks its sources cheaply and runs an update when there is new
+// input, wakes pipelines when an upstream pipeline commits a table they
+// read, and can pause, resume, run now, full refresh and cancel.
+//
+// OnArrival is the trigger for a folder that files land in: it looks a few
+// times a second, which costs about one stat while nothing arrives, and
+// starts an epoch once the new input has stopped changing. Every is the
+// trigger for a slower, fixed beat.
 //
 // The service drives package engine through its public API: one
 // long-lived engine holds every pipeline (as Triggered), and each update is
@@ -26,6 +31,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -156,6 +162,12 @@ type pipe struct {
 	info      *observe.PipelineInfo
 	wake      chan struct{}
 	firstDone chan struct{} // closed after the first update (any outcome)
+
+	// The settle window of an on_arrival trigger, touched only by the
+	// pipeline's own loop (see settled).
+	arrival      map[string][]byte // the latest offsets the last check read
+	arrivalAt    time.Time         // when those offsets were first seen
+	arrivalSince time.Time         // when the input first differed from the committed offsets
 
 	// Guarded by Service.mu.
 	state       observe.PipelineState
@@ -735,6 +747,7 @@ func (p *pipe) check(ctx context.Context) (newData bool, reason string, forced b
 		return true, "an unfinished full refresh is pending", false
 	}
 	var news, bad []string
+	offsets := map[string][]byte{}
 	for _, src := range info.Sources {
 		t0 := time.Now()
 		st := observe.SourceStatus{Name: src.Name, Kind: src.Kind, Path: src.Path}
@@ -746,6 +759,7 @@ func (p *pipe) check(ctx context.Context) (newData bool, reason string, forced b
 			st.Error = err.Error()
 			bad = append(bad, src.Name)
 		} else {
+			offsets[src.Name] = latest
 			if src.Backlog == nil {
 				if n, unit, ok := observe.Backlog(committed, latest); ok {
 					st.Backlog, st.BacklogUnit = &n, unit
@@ -776,8 +790,12 @@ func (p *pipe) check(ctx context.Context) (newData bool, reason string, forced b
 		s.met.SourcePoll.With(p.name).Observe(time.Since(start).Seconds())
 	}
 	if len(news) > 0 {
+		if !p.settled(offsets, time.Now()) {
+			return false, "", forced // the input is still changing
+		}
 		return true, "new input in " + strings.Join(news, ", "), false
 	}
+	p.forgetArrival()
 	// A source that cannot be read: run an update, so that the error is
 	// recorded as a failed update (and retried with the failure backoff).
 	if len(bad) > 0 && (failures == 0 || failed) {
@@ -787,6 +805,38 @@ func (p *pipe) check(ctx context.Context) (newData bool, reason string, forced b
 		return false, "retry after a failure", true
 	}
 	return false, "", forced
+}
+
+// settled reports whether a trigger with a settle window may start an
+// epoch now. offsets are the latest offsets this check read.
+//
+// A file that is still being written keeps its source's latest offset
+// moving, because the offset records each file's size. So "the offsets
+// stopped changing" is how the service knows the writers are done, and
+// waiting for it also gathers a burst of files into few epochs. Input that
+// never stops changing would hold an update off forever, so a pipeline
+// waits at most maxSettleWait windows.
+//
+// A trigger with no settle window (every, continuous, cron) is always
+// settled, so nothing is delayed for it.
+func (p *pipe) settled(offsets map[string][]byte, now time.Time) bool {
+	window := p.trig.settle
+	if window <= 0 {
+		return true
+	}
+	if !maps.EqualFunc(p.arrival, offsets, bytes.Equal) {
+		p.arrival, p.arrivalAt = offsets, now
+		if p.arrivalSince.IsZero() {
+			p.arrivalSince = now
+		}
+	}
+	return now.Sub(p.arrivalAt) >= window || now.Sub(p.arrivalSince) >= maxSettleWait*window
+}
+
+// forgetArrival drops what settled remembers, so that the next arrival
+// gets a full settle window.
+func (p *pipe) forgetArrival() {
+	p.arrival, p.arrivalAt, p.arrivalSince = nil, time.Time{}, time.Time{}
 }
 
 // runUpdate runs one update of the pending request.
