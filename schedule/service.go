@@ -1073,8 +1073,11 @@ func (s *Service) handleEvent(ev engine.Event) {
 		var tables []string
 		var rows int64
 		for _, t := range ev.Tables {
-			rows += int64(t.Rows)
+			// Only a table that committed wrote anything. One that did
+			// not already held this epoch, and counting its rows would
+			// count a replay's rows a second time.
 			if t.Committed {
+				rows += int64(t.Rows)
 				tables = append(tables, t.Name)
 			}
 		}
