@@ -207,8 +207,8 @@ func (r *runner) readStat(src dataflow.Source, from, to []byte, batch any, took 
 	st.took += took
 }
 
-// sourceEvents returns what the epoch read from each source, in the order
-// of the planned ranges.
+// sourceEvents returns what the epoch read from each source, by source
+// name, so that two runs of the same epoch list them the same way.
 func (r *runner) sourceEvents(rec offsetRecord) []SourceEvent {
 	if len(rec.Sources) == 0 {
 		return nil
@@ -787,6 +787,10 @@ func (r *runner) drain(ctx context.Context) error {
 		}
 		next := r.epoch + 1
 		var rec *offsetRecord
+		// Nothing of this epoch has run yet. Drop the last epoch's stages
+		// and reads, so that a retry while planning reports what this
+		// epoch did (nothing so far) and not what the one before did.
+		r.clock, r.reads = nil, nil
 		var planAlloc memstat.Counter
 		planAlloc.Start()
 		planTimer := dataflow.StartTimer()
@@ -910,7 +914,7 @@ func (r *runner) plan(ctx context.Context) (*offsetRecord, error) {
 		}
 		stored, err := r.ckpt.writeOffsets(r.group().Ordered(ctx), rec)
 		if err != nil {
-			return nil, err
+			return nil, orKind(ErrorKindCheckpoint, err)
 		}
 		r.pending, r.recompute = &stored, nil
 		srcs := make([]SourceEvent, 0, len(stored.Sources))
@@ -1164,17 +1168,17 @@ func (r *runner) commitEpoch(ctx context.Context, commit commitRecord) error {
 	g := r.group()
 	if !storage.JoinsSyncGroups(r.ckpt.b) {
 		if err := g.Flush(ctx); err != nil {
-			return fmt.Errorf("flush epoch %d: %w", commit.Epoch, err)
+			return orKind(ErrorKindCheckpoint, fmt.Errorf("flush epoch %d: %w", commit.Epoch, err))
 		}
 	}
 	if err := r.ckpt.writeCommit(g.Ordered(ctx), commit); err != nil {
-		return err
+		return orKind(ErrorKindCheckpoint, err)
 	}
 	if err := r.hook(hookAfterCommit, commit.Epoch); err != nil {
 		return err
 	}
 	if err := g.Flush(ctx); err != nil {
-		return fmt.Errorf("flush epoch %d: %w", commit.Epoch, err)
+		return orKind(ErrorKindCheckpoint, fmt.Errorf("flush epoch %d: %w", commit.Epoch, err))
 	}
 	r.sg = nil
 	return nil
@@ -1203,7 +1207,7 @@ func (r *runner) executeNormal(ctx context.Context, rec offsetRecord) (*dataflow
 	r.clock.lap("read")
 	res, err := r.g.Exec(ctx, batches)
 	if err != nil {
-		return nil, err
+		return nil, orKind(ErrorKindCompute, err)
 	}
 	if err := r.hook(hookAfterExec, rec.Epoch); err != nil {
 		return nil, err
@@ -1352,6 +1356,7 @@ func (r *runner) commitTableTimed(ctx context.Context, epoch uint64, t dataflow.
 		}
 		te.Expectations = append(te.Expectations, xe)
 	}
+	te.Dropped = t.DroppedRows()
 	w := r.writers[t.Name()]
 	var v int64
 	var committed bool

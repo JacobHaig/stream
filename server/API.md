@@ -218,7 +218,7 @@ The `Update` fields, plus `flows`, `spans` and `events`:
                  {"name": "checkpoint", "start_ms": 1490, "duration_ms": 9, "duration_us": 9300}],
       "rows": 46, "rows_added": 30, "rows_removed": 16, "rows_read": 1550, "rows_computed": 181, "bytes": 18432,
       "bytes_data": 16384, "bytes_log": 2048, "files_added": 1, "files_removed": 0, "rows_total": 3907,
-      "versions": [7],
+      "versions": [7], "dropped": 0,
       "expectations": [{"name": "valid_day", "policy": "drop", "rule": "day IS NOT NULL", "passed": 181, "failed": 0, "dropped": 0}],
       "schema_changes": [{"epoch": 3, "changes": ["compatible: add column \"seq\" int at 4"], "schema": "day date, page string, views int, users int, seq int"}],
       "operators": [
@@ -291,6 +291,12 @@ rows; for a kept table's node that ran, the rows and time are those of its
 run over the epoch's new data. Epochs from before
 the engine reported stages have `plan` and `run` stages instead. `bytes` and
 `bytes_written` are the data files plus the log entries written.
+
+Expectations: a flow's `dropped` is the rows its drop rules kept out of the
+table, counted once per row, and the update's `expectations.dropped` is the
+sum of those. Each rule's own `dropped` counts every row that rule
+rejected, so a row that breaks two rules counts against both of them and
+the rules can add up to more than the table's `dropped`.
 
 Inputs: `sources` is what the update read from each source, with `bytes` 0
 for a source that does not count what it reads (file sources and table

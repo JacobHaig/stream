@@ -5,9 +5,9 @@
  "reason": "cannot read page_views_raw_files",
  "trigger": "every 50ms",
  "state": "failed",
- "queued": "2026-12-10T06:16:12.0594951Z",
- "started": "2026-12-10T06:16:12.0612126Z",
- "ended": "2026-12-10T06:16:15.5636008Z",
+ "queued": "2026-12-10T13:37:41.7231424Z",
+ "started": "2026-12-10T13:37:41.7236515Z",
+ "ended": "2026-12-10T13:37:45.2261362Z",
  "duration_ms": 3502,
  "rows": 0,
  "rows_added": 0,
@@ -54,6 +54,7 @@
    "files_added": 0,
    "files_removed": 0,
    "rows_total": 0,
+   "dropped": 0,
    "expectations": [],
    "schema_changes": [],
    "operators": [
@@ -125,6 +126,7 @@
    "files_added": 0,
    "files_removed": 0,
    "rows_total": 0,
+   "dropped": 0,
    "expectations": [
     {
      "name": "has_user",
@@ -225,6 +227,7 @@
    "files_added": 0,
    "files_removed": 0,
    "rows_total": 0,
+   "dropped": 0,
    "expectations": [],
    "schema_changes": [],
    "operators": [
@@ -317,6 +320,7 @@
    "files_added": 0,
    "files_removed": 0,
    "rows_total": 0,
+   "dropped": 0,
    "expectations": [],
    "schema_changes": [],
    "operators": [
@@ -408,6 +412,7 @@
    "files_added": 0,
    "files_removed": 0,
    "rows_total": 0,
+   "dropped": 0,
    "expectations": [],
    "schema_changes": [],
    "operators": [
@@ -581,6 +586,7 @@
    "files_added": 0,
    "files_removed": 0,
    "rows_total": 0,
+   "dropped": 0,
    "expectations": [
     {
      "name": "has_user",
@@ -675,7 +681,7 @@
    "kind": "epoch",
    "name": "epoch 6",
    "epoch": 6,
-   "start_ms": 3501,
+   "start_ms": 3502,
    "duration_ms": 0,
    "state": "failed"
   },
@@ -687,7 +693,7 @@
    "epoch": 6,
    "start_ms": 0,
    "duration_ms": 3502,
-   "duration_us": 3502099
+   "duration_us": 3502093
   },
   {
    "id": 3,
@@ -777,7 +783,7 @@
  "events": [
   {
    "seq": 186,
-   "time": "2026-12-10T06:16:12.0612126Z",
+   "time": "2026-12-10T13:37:41.7236515Z",
    "pipeline": "medallion",
    "update_id": "7",
    "type": "run_started",
@@ -787,7 +793,7 @@
   },
   {
    "seq": 188,
-   "time": "2026-12-10T06:16:12.0612126Z",
+   "time": "2026-12-10T13:37:41.7236515Z",
    "pipeline": "medallion",
    "update_id": "7",
    "type": "table_decision",
@@ -799,7 +805,7 @@
   },
   {
    "seq": 190,
-   "time": "2026-12-10T06:16:12.0612126Z",
+   "time": "2026-12-10T13:37:41.7236515Z",
    "pipeline": "medallion",
    "update_id": "7",
    "type": "table_decision",
@@ -811,7 +817,7 @@
   },
   {
    "seq": 192,
-   "time": "2026-12-10T06:16:12.0612126Z",
+   "time": "2026-12-10T13:37:41.7236515Z",
    "pipeline": "medallion",
    "update_id": "7",
    "type": "table_decision",
@@ -823,7 +829,7 @@
   },
   {
    "seq": 194,
-   "time": "2026-12-10T06:16:12.0612126Z",
+   "time": "2026-12-10T13:37:41.7236515Z",
    "pipeline": "medallion",
    "update_id": "7",
    "type": "table_decision",
@@ -835,7 +841,7 @@
   },
   {
    "seq": 196,
-   "time": "2026-12-10T06:16:12.0612126Z",
+   "time": "2026-12-10T13:37:41.7236515Z",
    "pipeline": "medallion",
    "update_id": "7",
    "type": "table_decision",
@@ -847,7 +853,7 @@
   },
   {
    "seq": 198,
-   "time": "2026-12-10T06:16:12.0612126Z",
+   "time": "2026-12-10T13:37:41.7236515Z",
    "pipeline": "medallion",
    "update_id": "7",
    "type": "table_decision",
@@ -859,7 +865,7 @@
   },
   {
    "seq": 200,
-   "time": "2026-12-10T06:16:12.0618049Z",
+   "time": "2026-12-10T13:37:41.7246922Z",
    "pipeline": "medallion",
    "update_id": "7",
    "type": "epoch_retry",
@@ -872,7 +878,7 @@
   },
   {
    "seq": 202,
-   "time": "2026-12-10T06:16:12.5621396Z",
+   "time": "2026-12-10T13:37:42.2248082Z",
    "pipeline": "medallion",
    "update_id": "7",
    "type": "epoch_retry",
@@ -885,7 +891,7 @@
   },
   {
    "seq": 204,
-   "time": "2026-12-10T06:16:13.5622938Z",
+   "time": "2026-12-10T13:37:43.2249065Z",
    "pipeline": "medallion",
    "update_id": "7",
    "type": "epoch_retry",
@@ -898,7 +904,7 @@
   },
   {
    "seq": 206,
-   "time": "2026-12-10T06:16:15.5630866Z",
+   "time": "2026-12-10T13:37:45.2261362Z",
    "pipeline": "medallion",
    "update_id": "7",
    "type": "epoch_failed",
@@ -909,12 +915,12 @@
   },
   {
    "seq": 208,
-   "time": "2026-12-10T06:16:15.5630866Z",
+   "time": "2026-12-10T13:37:45.2261362Z",
    "pipeline": "medallion",
    "update_id": "7",
    "type": "run_failed",
    "level": "error",
-   "duration_ms": 3501,
+   "duration_ms": 3502,
    "error": "source page_views_raw_files: latest: files source page_views_raw_files (landing/page_views/): files: day5.jsonl: jsonl: line 2: jsontext: invalid character 'o' in literal null (expecting 'u') after offset 1",
    "error_kind": "source"
   }

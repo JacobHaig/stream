@@ -107,6 +107,7 @@ type TableNode[I, O comparable] struct {
 	appendOnly bool
 	stage      Stage[I, O]
 	last       []ExpectationResult
+	dropped    int64 // rows the last epoch's expectations kept out
 }
 
 func newTable[I, O comparable](kind TableKind, cfg TableConfig, input NodeID, expects []Expectation[I], st Stage[I, O]) *TableNode[I, O] {
@@ -149,6 +150,12 @@ func (n *TableNode[I, O]) Sinks() []Sink { return n.cfg.Sinks }
 
 // Expectations implements Table.
 func (n *TableNode[I, O]) Expectations() []ExpectationResult { return n.last }
+
+// DroppedRows is the added rows the last epoch's Drop expectations kept
+// out of the table, counted once per row however many rules rejected it.
+// Summing the rules' own Failed counts instead would count a row that
+// broke two rules twice.
+func (n *TableNode[I, O]) DroppedRows() int64 { return n.dropped }
 
 // Changes implements Table. It panics if delta is not a zset.Batch[O].
 func (n *TableNode[I, O]) Changes(delta any) iter.Seq2[any, int64] {
@@ -234,6 +241,7 @@ func (n *TableNode[I, O]) expect(in zset.Batch[I]) (zset.Batch[I], error) {
 		res[j] = ExpectationResult{Name: e.Name, Policy: e.Policy}
 	}
 	n.last = res
+	n.dropped = 0
 	var out zset.Batch[I]
 	dropped := false
 	failed := -1 // index of the first Fail expectation that failed
@@ -260,6 +268,9 @@ func (n *TableNode[I, O]) expect(in zset.Batch[I]) (zset.Batch[I], error) {
 					failed, failedRow = j, c.Row
 				}
 			}
+		}
+		if !keep && c.Weight > 0 {
+			n.dropped += c.Weight // once per row, however many rules rejected it
 		}
 		switch {
 		case !keep && !dropped:

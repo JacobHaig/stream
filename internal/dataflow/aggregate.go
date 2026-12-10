@@ -58,9 +58,11 @@ func (n *GroupNode[T, K, A, R, O]) Stateful() bool { return true }
 // StateSize implements StateSizer: the number of groups.
 func (n *GroupNode[T, K, A, R, O]) StateSize() int { return len(n.state) }
 
-// StateChanges implements StateChanger: the groups the last Step added or
-// gave a new value, and the groups it emptied and dropped. A group the
-// Step both created and emptied counts in neither.
+// StateChanges implements StateChanger: the groups whose accumulator the
+// last Step wrote, and the groups it emptied and dropped. A group the Step
+// both created and emptied counts in neither. A group counts as written
+// when a change landed in it, even where the value it emits is unchanged:
+// the state moved, which is what these numbers are about.
 func (n *GroupNode[T, K, A, R, O]) StateChanges() (updated, removed int64) {
 	return n.counts.changes()
 }

@@ -148,14 +148,18 @@ const (
 // AllocObjects, GCCycles, GCPauseNS, CPUSeconds) are the change over the
 // epoch; the rest are readings at the end of it.
 type EpochMetrics struct {
-	HeapBytes    int64   `json:"heap_bytes"`    // live and unswept heap objects
-	MappedBytes  int64   `json:"mapped_bytes"`  // all memory the Go runtime mapped
-	AllocBytes   int64   `json:"alloc_bytes"`   // heap bytes allocated during the epoch
-	AllocObjects int64   `json:"alloc_objects"` // heap objects allocated during the epoch
-	GCCycles     int64   `json:"gc_cycles"`     // GC cycles that finished during the epoch
-	GCPauseNS    int64   `json:"gc_pause_ns"`   // time the world was stopped for GC
-	CPUSeconds   float64 `json:"cpu_seconds"`   // CPU time the process used
-	Goroutines   int64   `json:"goroutines"`
+	HeapBytes    int64 `json:"heap_bytes"`    // live and unswept heap objects
+	MappedBytes  int64 `json:"mapped_bytes"`  // all memory the Go runtime mapped
+	AllocBytes   int64 `json:"alloc_bytes"`   // heap bytes allocated during the epoch
+	AllocObjects int64 `json:"alloc_objects"` // heap objects allocated during the epoch
+	GCCycles     int64 `json:"gc_cycles"`     // GC cycles that finished during the epoch
+	// GCPauseNS is the time the world was stopped for GC. The runtime
+	// keeps pauses as a histogram, so this is the sum of its buckets
+	// weighted by their middles: the right order of magnitude for an
+	// epoch, not an exact total.
+	GCPauseNS  int64   `json:"gc_pause_ns"`
+	CPUSeconds float64 `json:"cpu_seconds"` // CPU time the process used
+	Goroutines int64   `json:"goroutines"`
 	// RowsPerSec is the changes the epoch wrote to its tables divided by
 	// how long the epoch took.
 	RowsPerSec float64 `json:"rows_per_sec"`
@@ -254,6 +258,11 @@ type TableEvent struct {
 	// had this epoch (a replay).
 	Committed    bool               `json:"committed"`
 	Expectations []ExpectationEvent `json:"expectations,omitempty"`
+	// Dropped is the added rows the table's Drop expectations kept out of
+	// it, counted once per row. It is not the sum of the rules' own
+	// Dropped counts: a row that breaks two rules is one row kept out, but
+	// counts against each rule it broke.
+	Dropped int64 `json:"dropped,omitempty"`
 	// Recomputed is set for a table that a recompute by difference
 	// recomputed: RowsComputed is the size of the table's recomputed
 	// contents, and Rows the size of the difference written. The other

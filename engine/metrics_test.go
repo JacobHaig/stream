@@ -15,8 +15,11 @@ import (
 // an aggregate (so a node has state).
 func metered(l *lake) *dyn.Pipeline {
 	p := dyn.NewPipeline("metered", dyn.Storage(l.storage))
+	// Two drop rules that both reject row 4: the table must report one
+	// row kept out, while each rule reports the row it rejected.
 	p.StreamingTable("bronze", p.ReadFiles("raw", l.landing, dyn.JSON),
-		dyn.Expect("has_user", "user IS NOT NULL", dyn.Drop))
+		dyn.Expect("has_user", "user IS NOT NULL", dyn.Drop),
+		dyn.Expect("small_amount", "amount < 50", dyn.Drop))
 	p.MaterializedView("gold", p.ReadTable("bronze").GroupBy("user").Agg(dyn.Sum("amount").As("total")))
 	return p
 }
@@ -62,12 +65,20 @@ func TestEventLogCarriesEpochMetrics(t *testing.T) {
 
 	// Per expectation: the dropped row is counted as dropped, not only as
 	// failed.
-	if len(bronze.Expectations) != 1 {
-		t.Fatalf("bronze has %d expectations, want 1", len(bronze.Expectations))
+	if len(bronze.Expectations) != 2 {
+		t.Fatalf("bronze has %d expectations, want 2", len(bronze.Expectations))
 	}
 	x := bronze.Expectations[0]
 	if x.Name != "has_user" || x.Policy != "drop" || x.Passed != 3 || x.Failed != 1 || x.Dropped != 1 {
 		t.Errorf("expectation = %+v, want has_user drop 3 passed, 1 failed, 1 dropped", x)
+	}
+	// Row 4 breaks both rules, so each rule counts it, but it is one row
+	// kept out of the table, not two.
+	if y := bronze.Expectations[1]; y.Name != "small_amount" || y.Failed != 1 || y.Dropped != 1 {
+		t.Errorf("expectation = %+v, want small_amount drop 1 failed, 1 dropped", y)
+	}
+	if bronze.Dropped != 1 {
+		t.Errorf("bronze kept %d rows out, want 1: two rules rejected the same row", bronze.Dropped)
 	}
 
 	// Per operator: the aggregate's state in rows, not only in bytes.

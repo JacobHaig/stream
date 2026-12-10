@@ -6,9 +6,9 @@
   "kind": "every",
   "every": "50ms"
  },
- "next_check": "2026-12-10T06:16:45.5711293Z",
+ "next_check": "2026-12-10T13:38:15.2334907Z",
  "origin": "sql",
- "path": "C:\\Users\\jacob\\AppData\\Local\\Temp\\TestRecordFixtures2663547355\\001",
+ "path": "C:\\Users\\jacob\\AppData\\Local\\Temp\\TestRecordFixtures73528311\\001",
  "upstreams": [],
  "downstreams": [
   "reports"
@@ -22,9 +22,9 @@
   "reason": "cannot read page_views_raw_files",
   "trigger": "every 50ms",
   "state": "failed",
-  "queued": "2026-12-10T06:16:12.0594951Z",
-  "started": "2026-12-10T06:16:12.0612126Z",
-  "ended": "2026-12-10T06:16:15.5636008Z",
+  "queued": "2026-12-10T13:37:41.7231424Z",
+  "started": "2026-12-10T13:37:41.7236515Z",
+  "ended": "2026-12-10T13:37:45.2261362Z",
   "duration_ms": 3502,
   "rows": 0,
   "rows_added": 0,
@@ -57,7 +57,7 @@
    "id": "1",
    "state": "waiting",
    "cause": "startup",
-   "started": "2026-12-10T06:16:07.0040625Z",
+   "started": "2026-12-10T13:37:36.80243Z",
    "duration_ms": 2,
    "rows": 0
   },
@@ -65,61 +65,61 @@
    "id": "2",
    "state": "completed",
    "cause": "new_data",
-   "started": "2026-12-10T06:16:07.6772172Z",
-   "duration_ms": 66,
+   "started": "2026-12-10T13:37:37.4704918Z",
+   "duration_ms": 67,
    "rows": 17
   },
   {
    "id": "3",
    "state": "completed",
    "cause": "new_data",
-   "started": "2026-12-10T06:16:08.4269691Z",
-   "duration_ms": 36,
+   "started": "2026-12-10T13:37:38.2166216Z",
+   "duration_ms": 47,
    "rows": 18
   },
   {
    "id": "4",
    "state": "completed",
    "cause": "startup",
-   "started": "2026-12-10T06:16:09.1670088Z",
-   "duration_ms": 60,
+   "started": "2026-12-10T13:37:38.9408194Z",
+   "duration_ms": 72,
    "rows": 7
   },
   {
    "id": "5",
    "state": "completed",
    "cause": "new_data",
-   "started": "2026-12-10T06:16:09.9115508Z",
-   "duration_ms": 44,
+   "started": "2026-12-10T13:37:39.6919581Z",
+   "duration_ms": 34,
    "rows": 10
   },
   {
    "id": "6",
    "state": "completed",
    "cause": "full_refresh",
-   "started": "2026-12-10T06:16:11.1966595Z",
-   "duration_ms": 131,
+   "started": "2026-12-10T13:37:40.9600398Z",
+   "duration_ms": 85,
    "rows": 28
   },
   {
    "id": "7",
    "state": "failed",
    "cause": "new_data",
-   "started": "2026-12-10T06:16:12.0612126Z",
+   "started": "2026-12-10T13:37:41.7236515Z",
    "duration_ms": 3502,
    "rows": 0
   }
  ],
  "state_bytes": 1196,
- "now": "2026-12-10T06:16:16.6875855Z",
+ "now": "2026-12-10T13:37:46.3400312Z",
  "sources": [
   {
    "name": "page_views_raw_files",
    "kind": "files",
    "path": "landing/page_views/",
-   "last_check": "2026-12-10T06:16:12.0594951Z",
-   "poll_ms": 5,
-   "last_new_input": "2026-12-10T06:16:11.3235202Z",
+   "last_check": "2026-12-10T13:37:41.7231424Z",
+   "poll_ms": 6,
+   "last_new_input": "2026-12-10T13:37:41.0417902Z",
    "backlog": 1,
    "backlog_unit": "files",
    "offset": "3 files",
@@ -130,9 +130,9 @@
    "name": "users_cdc_files",
    "kind": "files",
    "path": "landing/users/",
-   "last_check": "2026-12-10T06:16:12.0594951Z",
+   "last_check": "2026-12-10T13:37:41.7231424Z",
    "poll_ms": 0,
-   "last_new_input": "2026-12-10T06:16:11.3235202Z",
+   "last_new_input": "2026-12-10T13:37:41.0417902Z",
    "backlog": 0,
    "backlog_unit": "files",
    "offset": "3 files",
@@ -183,7 +183,7 @@
     "rows_added": 9,
     "rows_removed": 0,
     "rows_last": 9,
-    "duration_ms": 71,
+    "duration_ms": 43,
     "decision": {
      "kind": "full_refresh",
      "reason": "full refresh requested"
@@ -200,7 +200,7 @@
     "rows_added": 5,
     "rows_removed": 0,
     "rows_last": 5,
-    "duration_ms": 67,
+    "duration_ms": 48,
     "decision": {
      "kind": "full_refresh",
      "reason": "full refresh requested"
@@ -217,7 +217,7 @@
     "rows_added": 3,
     "rows_removed": 0,
     "rows_last": 3,
-    "duration_ms": 73,
+    "duration_ms": 48,
     "decision": {
      "kind": "full_refresh",
      "reason": "full refresh requested"
@@ -234,7 +234,7 @@
     "rows_added": 2,
     "rows_removed": 0,
     "rows_last": 2,
-    "duration_ms": 73,
+    "duration_ms": 44,
     "decision": {
      "kind": "full_refresh",
      "reason": "full refresh requested"
@@ -251,7 +251,7 @@
     "rows_added": 1,
     "rows_removed": 0,
     "rows_last": 1,
-    "duration_ms": 67,
+    "duration_ms": 44,
     "decision": {
      "kind": "full_refresh",
      "reason": "full refresh requested"
@@ -268,7 +268,7 @@
     "rows_added": 8,
     "rows_removed": 0,
     "rows_last": 8,
-    "duration_ms": 73,
+    "duration_ms": 44,
     "decision": {
      "kind": "full_refresh",
      "reason": "full refresh requested"
@@ -314,11 +314,11 @@
   ]
  },
  "config": {
-  "checkpoints": "C:/Users/jacob/AppData/Local/Temp/TestRecordFixtures2663547355/001/_lake/_checkpoints/medallion",
+  "checkpoints": "C:/Users/jacob/AppData/Local/Temp/TestRecordFixtures73528311/001/_lake/_checkpoints/medallion",
   "name": "medallion",
   "origin": "sql",
-  "sql": "C:\\Users\\jacob\\AppData\\Local\\Temp\\TestRecordFixtures2663547355\\001",
-  "storage": "C:/Users/jacob/AppData/Local/Temp/TestRecordFixtures2663547355/001/_lake",
+  "sql": "C:\\Users\\jacob\\AppData\\Local\\Temp\\TestRecordFixtures73528311\\001",
+  "storage": "C:/Users/jacob/AppData/Local/Temp/TestRecordFixtures73528311/001/_lake",
   "trigger": {
    "kind": "every",
    "every": "50ms"

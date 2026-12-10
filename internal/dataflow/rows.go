@@ -262,6 +262,10 @@ func (t *RowTable) Sinks() []Sink { return t.table.Sinks() }
 // Expectations implements Table.
 func (t *RowTable) Expectations() []ExpectationResult { return t.table.Expectations() }
 
+// DroppedRows forwards the wrapped table's count of the rows its Drop
+// expectations kept out, so the engine sees it through the wrapper.
+func (t *RowTable) DroppedRows() int64 { return t.table.DroppedRows() }
+
 // RowSchema returns the table's schema at compile time. Each delta carries
 // the current schema, which may be wider (live star).
 func (t *RowTable) RowSchema() *row.Schema { return t.bound }

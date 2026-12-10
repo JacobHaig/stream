@@ -236,8 +236,9 @@ Each committed epoch records:
   reads, where it can, and the engine asks for them afterwards through an
   optional `ReadBytes(from, to)` method (`internal/readsize`). Counting
   them from the outside instead would mean decoding both offsets a second
-  time, about 330 µs for an offset of a thousand files against 1.3 µs for
-  the ask. A source that does not count them reports 0.
+  time: about 330 µs for an offset of a thousand files against 0.8 µs for
+  the ask, on one run of `bench/cmd/metricscost`. A source that does not
+  count them reports 0.
 - **Operators.** Per node, rows in and out, time, the size of its state on
   disk, and the state in entries: how many it holds, how many the epoch
   added or changed, and how many it dropped.

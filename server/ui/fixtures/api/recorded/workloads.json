@@ -1,5 +1,5 @@
 {
- "now": "2026-12-10T06:16:16.6838555Z",
+ "now": "2026-12-10T13:37:46.3337531Z",
  "running": [],
  "queued": [],
  "waiting": [],
@@ -10,7 +10,7 @@
     "kind": "every",
     "every": "50ms"
    },
-   "next_check": "2026-12-10T06:16:45.5711293Z"
+   "next_check": "2026-12-10T13:38:15.2334907Z"
   },
   {
    "pipeline": "reports",
@@ -18,7 +18,7 @@
     "kind": "every",
     "every": "1h0m0s"
    },
-   "next_check": "2026-12-10T07:16:11.4216201Z"
+   "next_check": "2026-12-10T14:37:41.1075807Z"
   }
  ],
  "recent": [
@@ -29,9 +29,9 @@
    "reason": "cannot read page_views_raw_files",
    "trigger": "every 50ms",
    "state": "failed",
-   "queued": "2026-12-10T06:16:12.0594951Z",
-   "started": "2026-12-10T06:16:12.0612126Z",
-   "ended": "2026-12-10T06:16:15.5636008Z",
+   "queued": "2026-12-10T13:37:41.7231424Z",
+   "started": "2026-12-10T13:37:41.7236515Z",
+   "ended": "2026-12-10T13:37:45.2261362Z",
    "duration_ms": 3502,
    "rows": 0,
    "rows_added": 0,
@@ -63,10 +63,10 @@
    "trigger": "every 1h0m0s",
    "state": "completed",
    "full_refresh": true,
-   "queued": "2026-12-10T06:16:11.3330534Z",
-   "started": "2026-12-10T06:16:11.3425257Z",
-   "ended": "2026-12-10T06:16:11.3991788Z",
-   "duration_ms": 56,
+   "queued": "2026-12-10T13:37:41.0492732Z",
+   "started": "2026-12-10T13:37:41.0525456Z",
+   "ended": "2026-12-10T13:37:41.0903413Z",
+   "duration_ms": 37,
    "epochs": [
     4
    ],
@@ -90,22 +90,22 @@
      "name": "page_views_slim_feed",
      "rows": 8,
      "bytes": 301,
-     "read_ns": 6273500,
-     "rows_per_sec": 1275.2052283414362,
+     "read_ns": 3732500,
+     "rows_per_sec": 2143.335565974548,
      "offset": "version 1"
     }
    ],
    "process": {
-    "heap_bytes": 1621032,
-    "peak_heap_bytes": 1621032,
-    "mapped_bytes": 18663672,
-    "alloc_bytes": 590464,
-    "alloc_objects": 3343,
-    "gc_cycles": 1,
-    "gc_pause_ns": 589856,
-    "cpu_seconds": 0.07776480000000241,
+    "heap_bytes": 1818192,
+    "peak_heap_bytes": 1818192,
+    "mapped_bytes": 22857976,
+    "alloc_bytes": 127152,
+    "alloc_objects": 157,
+    "gc_cycles": 0,
+    "gc_pause_ns": 0,
+    "cpu_seconds": 0,
     "goroutines": 21,
-    "rows_per_sec": 71.42857142857143
+    "rows_per_sec": 108.10810810810811
    },
    "recomputed": [
     "views_per_page"
@@ -123,10 +123,10 @@
    "trigger": "every 50ms",
    "state": "completed",
    "full_refresh": true,
-   "queued": "2026-12-10T06:16:11.1870472Z",
-   "started": "2026-12-10T06:16:11.1966595Z",
-   "ended": "2026-12-10T06:16:11.3281803Z",
-   "duration_ms": 131,
+   "queued": "2026-12-10T13:37:40.9508863Z",
+   "started": "2026-12-10T13:37:40.9600398Z",
+   "ended": "2026-12-10T13:37:41.0456583Z",
+   "duration_ms": 85,
    "epochs": [
     5
    ],
@@ -137,7 +137,7 @@
    "rows_removed": 0,
    "rows_read": 14,
    "bytes_read": 643,
-   "bytes_written": 4405,
+   "bytes_written": 4403,
    "retries": 0,
    "failures": 0,
    "expectations": {
@@ -150,30 +150,30 @@
      "name": "page_views_raw_files",
      "rows": 9,
      "bytes": 480,
-     "read_ns": 32600,
-     "rows_per_sec": 276073.61963190185,
+     "read_ns": 15900,
+     "rows_per_sec": 566037.7358490566,
      "offset": "3 files"
     },
     {
      "name": "users_cdc_files",
      "rows": 5,
      "bytes": 163,
-     "read_ns": 10700,
-     "rows_per_sec": 467289.71962616825,
+     "read_ns": 8900,
+     "rows_per_sec": 561797.7528089888,
      "offset": "3 files"
     }
    ],
    "process": {
-    "heap_bytes": 1343616,
-    "peak_heap_bytes": 1343616,
-    "mapped_bytes": 18663672,
-    "alloc_bytes": 634216,
-    "alloc_objects": 2593,
+    "heap_bytes": 1426712,
+    "peak_heap_bytes": 1426712,
+    "mapped_bytes": 22857976,
+    "alloc_bytes": 819896,
+    "alloc_objects": 4719,
     "gc_cycles": 1,
-    "gc_pause_ns": 63,
-    "cpu_seconds": 0.11163420000000102,
+    "gc_pause_ns": 64,
+    "cpu_seconds": 0.11402099999999926,
     "goroutines": 21,
-    "rows_per_sec": 213.74045801526717
+    "rows_per_sec": 329.4117647058823
    },
    "recomputed": [
     "page_views_raw",
@@ -195,9 +195,9 @@
    "reason": "run now",
    "trigger": "every 1h0m0s",
    "state": "completed",
-   "queued": "2026-12-10T06:16:10.563914Z",
-   "started": "2026-12-10T06:16:10.5644348Z",
-   "ended": "2026-12-10T06:16:10.5644348Z",
+   "queued": "2026-12-10T13:37:40.3299298Z",
+   "started": "2026-12-10T13:37:40.3305197Z",
+   "ended": "2026-12-10T13:37:40.3305197Z",
    "duration_ms": 0,
    "rows": 0,
    "rows_added": 0,
@@ -226,10 +226,10 @@
    "reason": "woken by medallion (page_views_slim)",
    "trigger": "every 1h0m0s",
    "state": "completed",
-   "queued": "2026-12-10T06:16:09.9494449Z",
-   "started": "2026-12-10T06:16:09.9655731Z",
-   "ended": "2026-12-10T06:16:10.0030417Z",
-   "duration_ms": 37,
+   "queued": "2026-12-10T13:37:39.7222361Z",
+   "started": "2026-12-10T13:37:39.7301222Z",
+   "ended": "2026-12-10T13:37:39.7513859Z",
+   "duration_ms": 21,
    "epochs": [
     3
    ],
@@ -253,22 +253,22 @@
      "name": "page_views_slim_feed",
      "rows": 2,
      "bytes": 76,
-     "read_ns": 1082000,
-     "rows_per_sec": 1848.4288354898335,
+     "read_ns": 2807000,
+     "rows_per_sec": 712.5044531528322,
      "offset": "version 3"
     }
    ],
    "process": {
-    "heap_bytes": 1526568,
-    "peak_heap_bytes": 1526568,
-    "mapped_bytes": 18401528,
-    "alloc_bytes": 67776,
-    "alloc_objects": 8,
+    "heap_bytes": 1523408,
+    "peak_heap_bytes": 1523408,
+    "mapped_bytes": 22857976,
+    "alloc_bytes": 69568,
+    "alloc_objects": 11,
     "gc_cycles": 0,
     "gc_pause_ns": 0,
     "cpu_seconds": 0,
     "goroutines": 21,
-    "rows_per_sec": 108.10810810810811
+    "rows_per_sec": 190.47619047619045
    },
    "recomputed": [],
    "schema_changes": [],
@@ -283,10 +283,10 @@
    "reason": "new input in page_views_raw_files, users_cdc_files",
    "trigger": "every 50ms",
    "state": "completed",
-   "queued": "2026-12-10T06:16:09.9102996Z",
-   "started": "2026-12-10T06:16:09.9115508Z",
-   "ended": "2026-12-10T06:16:09.9563501Z",
-   "duration_ms": 44,
+   "queued": "2026-12-10T13:37:39.6909289Z",
+   "started": "2026-12-10T13:37:39.6919581Z",
+   "ended": "2026-12-10T13:37:39.7264601Z",
+   "duration_ms": 34,
    "epochs": [
     4
    ],
@@ -297,7 +297,7 @@
    "rows_removed": 3,
    "rows_read": 3,
    "bytes_read": 155,
-   "bytes_written": 2545,
+   "bytes_written": 2543,
    "retries": 0,
    "failures": 0,
    "expectations": {
@@ -310,30 +310,30 @@
      "name": "page_views_raw_files",
      "rows": 2,
      "bytes": 114,
-     "read_ns": 39700,
-     "rows_per_sec": 50377.83375314861,
+     "read_ns": 19600,
+     "rows_per_sec": 102040.81632653062,
      "offset": "3 files"
     },
     {
      "name": "users_cdc_files",
      "rows": 1,
      "bytes": 41,
-     "read_ns": 19500,
-     "rows_per_sec": 51282.05128205128,
+     "read_ns": 21500,
+     "rows_per_sec": 46511.62790697674,
      "offset": "3 files"
     }
    ],
    "process": {
-    "heap_bytes": 1792864,
-    "peak_heap_bytes": 1792864,
-    "mapped_bytes": 18401528,
-    "alloc_bytes": 1301000,
-    "alloc_objects": 2841,
+    "heap_bytes": 1542800,
+    "peak_heap_bytes": 1542800,
+    "mapped_bytes": 22857976,
+    "alloc_bytes": 1503256,
+    "alloc_objects": 3891,
     "gc_cycles": 1,
     "gc_pause_ns": 64,
-    "cpu_seconds": 0.0672619000000001,
-    "goroutines": 21,
-    "rows_per_sec": 227.27272727272728
+    "cpu_seconds": 0.08659839999999974,
+    "goroutines": 22,
+    "rows_per_sec": 294.11764705882354
    },
    "recomputed": [],
    "schema_changes": [],
@@ -348,10 +348,10 @@
    "reason": "the service started",
    "trigger": "every 1h0m0s",
    "state": "completed",
-   "queued": "2026-12-10T06:16:09.2516341Z",
-   "started": "2026-12-10T06:16:09.2521579Z",
-   "ended": "2026-12-10T06:16:09.2660618Z",
-   "duration_ms": 13,
+   "queued": "2026-12-10T13:37:39.0303486Z",
+   "started": "2026-12-10T13:37:39.0303486Z",
+   "ended": "2026-12-10T13:37:39.0460748Z",
+   "duration_ms": 15,
    "rows": 0,
    "rows_added": 0,
    "rows_removed": 0,
@@ -379,10 +379,10 @@
    "reason": "the service started",
    "trigger": "every 50ms",
    "state": "completed",
-   "queued": "2026-12-10T06:16:09.1654549Z",
-   "started": "2026-12-10T06:16:09.1670088Z",
-   "ended": "2026-12-10T06:16:09.2279698Z",
-   "duration_ms": 60,
+   "queued": "2026-12-10T13:37:38.9397195Z",
+   "started": "2026-12-10T13:37:38.9408194Z",
+   "ended": "2026-12-10T13:37:39.0135182Z",
+   "duration_ms": 72,
    "epochs": [
     3
    ],
@@ -420,16 +420,16 @@
     }
    ],
    "process": {
-    "heap_bytes": 5593152,
-    "peak_heap_bytes": 5593152,
-    "mapped_bytes": 18401528,
-    "alloc_bytes": 5449800,
-    "alloc_objects": 4576,
+    "heap_bytes": 5708736,
+    "peak_heap_bytes": 5708736,
+    "mapped_bytes": 18663672,
+    "alloc_bytes": 5561352,
+    "alloc_objects": 4522,
     "gc_cycles": 1,
     "gc_pause_ns": 64,
-    "cpu_seconds": 0.03179480000000012,
-    "goroutines": 21,
-    "rows_per_sec": 116.66666666666667
+    "cpu_seconds": 0.0289716999999996,
+    "goroutines": 22,
+    "rows_per_sec": 97.22222222222223
    },
    "recomputed": [
     "page_views",
@@ -449,10 +449,10 @@
    "reason": "woken by medallion (page_views_slim)",
    "trigger": "every 1h0m0s",
    "state": "completed",
-   "queued": "2026-12-10T06:16:08.4583233Z",
-   "started": "2026-12-10T06:16:08.4731812Z",
-   "ended": "2026-12-10T06:16:08.4955915Z",
-   "duration_ms": 22,
+   "queued": "2026-12-10T13:37:38.2607515Z",
+   "started": "2026-12-10T13:37:38.2682333Z",
+   "ended": "2026-12-10T13:37:38.2851623Z",
+   "duration_ms": 16,
    "epochs": [
     2
    ],
@@ -476,22 +476,22 @@
      "name": "page_views_slim_feed",
      "rows": 3,
      "bytes": 112,
-     "read_ns": 791700,
-     "rows_per_sec": 3789.3141341417204,
+     "read_ns": 587600,
+     "rows_per_sec": 5105.5139550714775,
      "offset": "version 2"
     }
    ],
    "process": {
-    "heap_bytes": 1352584,
-    "peak_heap_bytes": 1352584,
-    "mapped_bytes": 14207224,
-    "alloc_bytes": 1164952,
-    "alloc_objects": 3270,
+    "heap_bytes": 1451576,
+    "peak_heap_bytes": 1451576,
+    "mapped_bytes": 18401528,
+    "alloc_bytes": 706832,
+    "alloc_objects": 3175,
     "gc_cycles": 1,
-    "gc_pause_ns": 63,
-    "cpu_seconds": 0.051858500000000696,
+    "gc_pause_ns": 64,
+    "cpu_seconds": 0.02700160000000018,
     "goroutines": 21,
-    "rows_per_sec": 227.27272727272728
+    "rows_per_sec": 312.5
    },
    "recomputed": [],
    "schema_changes": [],
@@ -506,10 +506,10 @@
    "reason": "new input in page_views_raw_files, users_cdc_files",
    "trigger": "every 50ms",
    "state": "completed",
-   "queued": "2026-12-10T06:16:08.426446Z",
-   "started": "2026-12-10T06:16:08.4269691Z",
-   "ended": "2026-12-10T06:16:08.4636867Z",
-   "duration_ms": 36,
+   "queued": "2026-12-10T13:37:38.2166216Z",
+   "started": "2026-12-10T13:37:38.2166216Z",
+   "ended": "2026-12-10T13:37:38.2645208Z",
+   "duration_ms": 47,
    "epochs": [
     2
    ],
@@ -533,30 +533,30 @@
      "name": "page_views_raw_files",
      "rows": 3,
      "bytes": 169,
-     "read_ns": 30000,
-     "rows_per_sec": 100000,
+     "read_ns": 17200,
+     "rows_per_sec": 174418.60465116278,
      "offset": "2 files"
     },
     {
      "name": "users_cdc_files",
      "rows": 1,
      "bytes": 41,
-     "read_ns": 20700,
-     "rows_per_sec": 48309.178743961354,
+     "read_ns": 14500,
+     "rows_per_sec": 68965.5172413793,
      "offset": "2 files"
     }
    ],
    "process": {
-    "heap_bytes": 1210136,
-    "peak_heap_bytes": 1210136,
-    "mapped_bytes": 14207224,
-    "alloc_bytes": 642552,
-    "alloc_objects": 3314,
+    "heap_bytes": 1821672,
+    "peak_heap_bytes": 1821672,
+    "mapped_bytes": 18401528,
+    "alloc_bytes": 1777720,
+    "alloc_objects": 4038,
     "gc_cycles": 1,
     "gc_pause_ns": 64,
-    "cpu_seconds": 0.06165809999999983,
+    "cpu_seconds": 0.07344200000000001,
     "goroutines": 21,
-    "rows_per_sec": 500.00000000000006
+    "rows_per_sec": 382.97872340425533
    },
    "recomputed": [],
    "schema_changes": [
@@ -574,10 +574,10 @@
    "reason": "woken by medallion (page_views_slim)",
    "trigger": "every 1h0m0s",
    "state": "completed",
-   "queued": "2026-12-10T06:16:07.7388734Z",
-   "started": "2026-12-10T06:16:07.750617Z",
-   "ended": "2026-12-10T06:16:07.7823917Z",
-   "duration_ms": 31,
+   "queued": "2026-12-10T13:37:37.5342851Z",
+   "started": "2026-12-10T13:37:37.5412178Z",
+   "ended": "2026-12-10T13:37:37.5653935Z",
+   "duration_ms": 24,
    "epochs": [
     1
    ],
@@ -601,22 +601,22 @@
      "name": "page_views_slim_feed",
      "rows": 3,
      "bytes": 113,
-     "read_ns": 5167700,
-     "rows_per_sec": 580.5290554792267,
+     "read_ns": 638800,
+     "rows_per_sec": 4696.30557294928,
      "offset": "version 1"
     }
    ],
    "process": {
-    "heap_bytes": 1360704,
-    "peak_heap_bytes": 1360704,
+    "heap_bytes": 1643384,
+    "peak_heap_bytes": 1643384,
     "mapped_bytes": 13945080,
-    "alloc_bytes": 119104,
-    "alloc_objects": 140,
+    "alloc_bytes": 386608,
+    "alloc_objects": 113,
     "gc_cycles": 0,
     "gc_pause_ns": 0,
     "cpu_seconds": 0,
     "goroutines": 21,
-    "rows_per_sec": 96.7741935483871
+    "rows_per_sec": 125
    },
    "recomputed": [],
    "schema_changes": [],
@@ -631,10 +631,10 @@
    "reason": "new input in page_views_raw_files, users_cdc_files",
    "trigger": "every 50ms",
    "state": "completed",
-   "queued": "2026-12-10T06:16:07.6772172Z",
-   "started": "2026-12-10T06:16:07.6772172Z",
-   "ended": "2026-12-10T06:16:07.7437509Z",
-   "duration_ms": 66,
+   "queued": "2026-12-10T13:37:37.469935Z",
+   "started": "2026-12-10T13:37:37.4704918Z",
+   "ended": "2026-12-10T13:37:37.5379772Z",
+   "duration_ms": 67,
    "epochs": [
     1
    ],
@@ -658,30 +658,30 @@
      "name": "page_views_raw_files",
      "rows": 4,
      "bytes": 197,
-     "read_ns": 28600,
-     "rows_per_sec": 139860.13986013987,
+     "read_ns": 12100,
+     "rows_per_sec": 330578.5123966942,
      "offset": "1 file"
     },
     {
      "name": "users_cdc_files",
      "rows": 3,
      "bytes": 81,
-     "read_ns": 14500,
-     "rows_per_sec": 206896.55172413794,
+     "read_ns": 8200,
+     "rows_per_sec": 365853.6585365854,
      "offset": "1 file"
     }
    ],
    "process": {
-    "heap_bytes": 2195928,
-    "peak_heap_bytes": 2195928,
+    "heap_bytes": 2122600,
+    "peak_heap_bytes": 2122600,
     "mapped_bytes": 13936888,
-    "alloc_bytes": 786864,
-    "alloc_objects": 1112,
+    "alloc_bytes": 804672,
+    "alloc_objects": 1242,
     "gc_cycles": 0,
     "gc_pause_ns": 0,
     "cpu_seconds": 0,
     "goroutines": 21,
-    "rows_per_sec": 257.57575757575756
+    "rows_per_sec": 253.73134328358208
    },
    "recomputed": [],
    "schema_changes": [],
@@ -696,10 +696,10 @@
    "reason": "the service started",
    "trigger": "every 1h0m0s",
    "state": "waiting",
-   "queued": "2026-12-10T06:16:07.0184293Z",
-   "started": "2026-12-10T06:16:07.0189455Z",
-   "ended": "2026-12-10T06:16:07.0194665Z",
-   "duration_ms": 0,
+   "queued": "2026-12-10T13:37:36.8120177Z",
+   "started": "2026-12-10T13:37:36.8120177Z",
+   "ended": "2026-12-10T13:37:36.8130206Z",
+   "duration_ms": 1,
    "rows": 0,
    "rows_added": 0,
    "rows_removed": 0,
@@ -728,9 +728,9 @@
    "reason": "the service started",
    "trigger": "every 50ms",
    "state": "waiting",
-   "queued": "2026-12-10T06:16:07.00302Z",
-   "started": "2026-12-10T06:16:07.0040625Z",
-   "ended": "2026-12-10T06:16:07.0066544Z",
+   "queued": "2026-12-10T13:37:36.800827Z",
+   "started": "2026-12-10T13:37:36.80243Z",
+   "ended": "2026-12-10T13:37:36.8044356Z",
    "duration_ms": 2,
    "rows": 0,
    "rows_added": 0,

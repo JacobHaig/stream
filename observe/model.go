@@ -44,8 +44,9 @@ const (
 type Expectations struct {
 	Passed int64 `json:"passed"`
 	Failed int64 `json:"failed"`
-	// Dropped counts the failed rows that were kept out of their table
-	// (the rules whose policy is drop).
+	// Dropped counts the rows that a drop rule kept out of their table,
+	// once per row: a row that broke two rules is one row kept out, and
+	// counts once here while counting against each rule it broke.
 	Dropped int64 `json:"dropped"`
 }
 
@@ -72,15 +73,17 @@ type SourceRead struct {
 // The counters add up the update's epochs; HeapBytes, MappedBytes and
 // Goroutines are the reading at the end of its last epoch.
 type ProcessStats struct {
-	HeapBytes     int64   `json:"heap_bytes"`
-	PeakHeapBytes int64   `json:"peak_heap_bytes"` // the largest heap seen at the end of an epoch
-	MappedBytes   int64   `json:"mapped_bytes"`    // memory the Go runtime mapped
-	AllocBytes    int64   `json:"alloc_bytes"`     // heap bytes allocated during the update
-	AllocObjects  int64   `json:"alloc_objects"`
-	GCCycles      int64   `json:"gc_cycles"`
-	GCPauseNS     int64   `json:"gc_pause_ns"`
-	CPUSeconds    float64 `json:"cpu_seconds"`
-	Goroutines    int64   `json:"goroutines"`
+	HeapBytes     int64 `json:"heap_bytes"`
+	PeakHeapBytes int64 `json:"peak_heap_bytes"` // the largest heap seen at the end of an epoch
+	MappedBytes   int64 `json:"mapped_bytes"`    // memory the Go runtime mapped
+	AllocBytes    int64 `json:"alloc_bytes"`     // heap bytes allocated during the update
+	AllocObjects  int64 `json:"alloc_objects"`
+	GCCycles      int64 `json:"gc_cycles"`
+	// GCPauseNS is read from the runtime's pause histogram, so it is an
+	// estimate of the order of magnitude, not an exact total.
+	GCPauseNS  int64   `json:"gc_pause_ns"`
+	CPUSeconds float64 `json:"cpu_seconds"`
+	Goroutines int64   `json:"goroutines"`
 	// RowsPerSec is the changes written over the update's duration.
 	RowsPerSec float64 `json:"rows_per_sec"`
 }
@@ -221,6 +224,10 @@ type Flow struct {
 	FilesAdded   int   `json:"files_added"`
 	FilesRemoved int   `json:"files_removed"`
 	RowsTotal    int64 `json:"rows_total"`
+	// Dropped is the rows the table's Drop expectations kept out of it,
+	// counted once per row. The rules below each count every row they
+	// rejected, so their counts can add up to more than this.
+	Dropped int64 `json:"dropped"`
 
 	Expectations  []Expectation  `json:"expectations"`
 	SchemaChanges []SchemaChange `json:"schema_changes"`

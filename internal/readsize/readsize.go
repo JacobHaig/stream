@@ -6,8 +6,8 @@
 // while it reads: it has already decoded its offsets and has the list of
 // files or commits the range covers, so the sum is one pass over a slice
 // that is in hand. Working it out from the outside instead would mean
-// decoding both offsets again, which costs about 330 µs for an offset of a
-// thousand files (bench/cmd/metricscost) — far more than the number is
+// decoding both offsets again, which cost about 330 µs for an offset of a
+// thousand files against 0.8 µs for the ask (bench/cmd/metricscost) — far more than the number is
 // worth.
 //
 // So a source records it, and the engine asks for it afterwards through an

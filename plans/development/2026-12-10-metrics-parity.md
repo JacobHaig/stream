@@ -100,7 +100,7 @@ Rows marked n/a are n/a because of that, not because they were forgotten.
 | GC count / GC time | `go_gc_cycles_total`, `go_gc_pause_seconds_total` (`observe/metrics.go:77-78`) | `/metrics`, sampler | no | no | **added** — per epoch in the event log |
 | process RSS | `RuntimePoint.RSSBytes` — but the value is `/memory/classes/total:bytes`, memory the Go runtime mapped, not OS RSS (`observe/metrics.go:271`) | sampler | no | no | **added** — `EpochMetrics.MappedBytes`, named for what it is. The old field keeps its name and meaning |
 | active tasks | `RuntimePoint.UpdatesRunning` and `Goroutines` (`observe/model.go:656-659`) | sampler, `/metrics` | no | no | have (adapted) |
-| failed tasks | `epoch_failed` / `run_failed` events and `Status.Retries` (`engine/runner.go:718`, `:389`); no count and no cause class anywhere durable | event log (as text), API | partly | partly | **added** — `Event.ErrorKind` and `EpochMetrics.Retries`/`Failures` |
+| failed tasks | `epoch_failed` / `run_failed` events and `Status.Retries` (`engine/runner.go:718`, `:389`); no count and no cause class anywhere durable | event log (as text), API | partly | partly | **added** — `Event.ErrorKind`, `EpochMetrics.Retries` and `Update.Failures` |
 | uptime | `ServerInfo.StartedAt` (`observe/model.go:739`) | API | n/a | yes | have |
 
 ## 4. Delta and Lakeflow table metrics
@@ -139,7 +139,7 @@ Rows of the tables above, by verdict:
 | have (including adapted) | 29 |
 | added by this change | 18 |
 | n/a, with the reason given above | 10 |
-| still missing | 3 |
+| still missing | 4 |
 
 Two of the 29 "have" rows also gained detail (the bytes split into data and
 log, and the live rows after a commit), so the change touches 20 rows in
@@ -153,7 +153,13 @@ Still missing, and why:
    callback. That is the control-plane half of the split and deserves its
    own change.
 2. **Event-log retention.** Event files are never pruned or compacted.
-3. **User-defined `observe()` metrics.** Spark lets a query declare an
+3. **Reads during a run-time recompile.** When a source changes a compiled
+   column mid-epoch the engine re-reads the epoch to get the new schemas
+   (`runner.readSchemas`). Those reads are not added to the `read` stage or
+   to the source counts, so a recompile looks cheaper than it was. Narrow,
+   and only on dynamic pipelines whose source schema changed during an
+   epoch.
+4. **User-defined `observe()` metrics.** Spark lets a query declare an
    arbitrary aggregate over a dataset and reports it per batch. Expectations
    cover the data-quality case; the general case needs a new operator.
 
@@ -169,7 +175,7 @@ asks for them afterwards through an optional `ReadBytes(from, to)` method
 sizes at that point, and the table feed already has the commits; both get
 the number for free. Working it out from the outside, by subtracting two
 offsets, was measured at **330 µs** for an offset of a thousand files
-against **1.3 µs** for the ask, so the engine does not do that.
+against **0.8 µs** for the ask, so the engine does not do that.
 
 Reads are timed with a performance counter, not `time.Since`
 (`internal/dataflow.Timer`, already used for node steps): on Windows the Go
@@ -199,7 +205,7 @@ An epoch does three things it did not do before, and nothing else:
 | Work | Per epoch | Measured |
 | --- | --- | --- |
 | `runtime/metrics.Read` of 9 samples | twice, at each end of the epoch | **327 ns** a call, **654 ns** an epoch |
-| ask a source what its last read covered | once per source | **1.26 µs** (offset of 1,000 files) |
+| ask a source what its last read covered | once per source | **814 ns** (offset of 1,000 files) |
 | read a node's state entries and what the epoch changed | once per stateful node | **2 ns** |
 
 So a pipeline with 3 sources and 10 stateful nodes pays about **4.5 µs per

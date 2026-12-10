@@ -92,12 +92,9 @@ type CommitStats struct {
 	// and removed. A commit of an empty delta adds no file.
 	FilesAdded   int
 	FilesRemoved int
-	// Rows is the table's live rows after the commit (the sum of the
-	// weights of every row it holds), and RowsAdded and RowsRemoved the
-	// positive and negative weights this commit wrote.
-	Rows        int64
-	RowsAdded   int64
-	RowsRemoved int64
+	// Rows is the table's live rows after the commit: the sum of the
+	// weights of every row it holds.
+	Rows int64
 	// OK is false when the last call committed nothing: the epoch was
 	// already committed, or the call failed.
 	OK bool
@@ -266,7 +263,7 @@ func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, w
 // statsOf describes what commit c stored.
 func statsOf(c Commit, dataBytes, logBytes int64) CommitStats {
 	st := CommitStats{DataBytes: dataBytes, LogBytes: logBytes, FilesAdded: len(c.Adds),
-		FilesRemoved: len(c.Removes), RowsAdded: c.RowsAdded, RowsRemoved: c.RowsRemoved, OK: true}
+		FilesRemoved: len(c.Removes), OK: true}
 	if c.Rows != nil {
 		st.Rows = *c.Rows
 	}

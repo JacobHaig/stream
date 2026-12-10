@@ -31,7 +31,13 @@ func TestRecorderCarriesEpochMetrics(t *testing.T) {
 				StateRows: 120, StateRowsUpdated: 7, StateRowsRemoved: 2}},
 		Tables: []engine.TableEvent{{Name: "bronze", Rows: 400, Added: 400, Committed: true, Version: 1,
 			BytesWritten: 5120, BytesData: 4096, BytesLog: 1024, FilesAdded: 1, FilesRemoved: 0, RowsTotal: 400,
-			Expectations: []engine.ExpectationEvent{{Name: "has_user", Policy: "drop", Passed: 395, Failed: 5, Dropped: 5}}}},
+			// Two drop rules rejected overlapping rows: 5 + 4 rejections,
+			// but the table kept 6 rows out, and that is what the update
+			// must report.
+			Dropped: 6,
+			Expectations: []engine.ExpectationEvent{
+				{Name: "has_user", Policy: "drop", Passed: 395, Failed: 5, Dropped: 5},
+				{Name: "has_page", Policy: "drop", Passed: 396, Failed: 4, Dropped: 4}}}},
 		Stages: []engine.StageEvent{{Name: "read", DurationMS: 20, DurationUS: 20000}},
 		Metrics: &engine.EpochMetrics{HeapBytes: 1 << 20, MappedBytes: 8 << 20, AllocBytes: 4096,
 			AllocObjects: 64, GCCycles: 1, GCPauseNS: 1500, CPUSeconds: 0.25, Goroutines: 12, RowsPerSec: 10000}})
@@ -54,14 +60,22 @@ func TestRecorderCarriesEpochMetrics(t *testing.T) {
 	if u.BytesRead != 8192 {
 		t.Errorf("update bytes_read = %d, want 8192", u.BytesRead)
 	}
-	if u.Expectations.Dropped != 5 {
-		t.Errorf("update dropped = %d, want 5", u.Expectations.Dropped)
+	// The rules rejected 9 rows between them, but only 6 rows were kept
+	// out: a row that breaks two rules is still one row.
+	if u.Expectations.Dropped != 6 {
+		t.Errorf("update dropped = %d, want 6 (rows kept out, not 9 rule rejections)", u.Expectations.Dropped)
+	}
+	if got := u.Flows[0].Dropped; got != 6 {
+		t.Errorf("flow dropped = %d, want 6", got)
+	}
+	if d := u.Flows[0].Expectations[0].Dropped + u.Flows[0].Expectations[1].Dropped; d != 9 {
+		t.Errorf("the rules' own dropped counts = %d, want 9", d)
 	}
 	f := u.Flows[0]
 	if f.FilesAdded != 1 || f.BytesData != 4096 || f.BytesLog != 1024 || f.RowsTotal != 400 {
 		t.Errorf("flow = %+v", f)
 	}
-	if len(f.Expectations) != 1 || f.Expectations[0].Dropped != 5 {
+	if len(f.Expectations) != 2 || f.Expectations[0].Dropped != 5 || f.Expectations[1].Dropped != 4 {
 		t.Errorf("flow expectations = %+v", f.Expectations)
 	}
 	if u.Process == nil {

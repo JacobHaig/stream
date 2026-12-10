@@ -531,7 +531,11 @@ func (r *Recorder) committed(p *pipeRec, ur *updateRec, ev engine.Event, now tim
 		if strings.HasPrefix(n.Label, "source ") {
 			u.RowsRead += int64(n.Rows)
 		}
-		if m != nil && n.StateRows > 0 {
+		// Report whenever the node holds state or just changed some, not
+		// only when it holds rows now: the epoch that empties an operator
+		// is the one worth seeing, and it must take the gauge down to 0
+		// rather than leave it at the last value it ever held.
+		if m != nil && (n.StateRows > 0 || n.StateBytes > 0 || n.StateRowsUpdated > 0 || n.StateRowsRemoved > 0) {
 			node := fmt.Sprintf("%d %s", n.ID, n.Label)
 			m.StateRows.With(p.name, node).Set(float64(n.StateRows))
 			m.StateRowsUpdated.With(p.name, node).Add(float64(n.StateRowsUpdated))
@@ -579,13 +583,17 @@ func (r *Recorder) committed(p *pipeRec, ur *updateRec, ev engine.Event, now tim
 			f.Expectations[j].Dropped += x.Dropped
 			u.Expectations.Passed += x.Passed
 			u.Expectations.Failed += x.Failed
-			u.Expectations.Dropped += x.Dropped
 			if m != nil {
 				m.ExpectationPassed.With(p.name, te.Name, x.Name).Add(float64(x.Passed))
 				m.ExpectationFailed.With(p.name, te.Name, x.Name).Add(float64(x.Failed))
 				m.ExpectationDropped.With(p.name, te.Name, x.Name).Add(float64(x.Dropped))
 			}
 		}
+		// The table counts the rows it kept out once each; the rules each
+		// count every row they rejected, so adding those up would make a
+		// row that broke two rules look like two rows kept out.
+		f.Dropped += te.Dropped
+		u.Expectations.Dropped += te.Dropped
 		u.Rows += int64(te.Rows)
 		u.RowsAdded += te.Added
 		u.RowsRemoved += te.Removed

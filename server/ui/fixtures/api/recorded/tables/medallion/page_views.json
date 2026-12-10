@@ -3,7 +3,7 @@
  "name": "page_views",
  "kind": "streaming_table",
  "layer": "silver",
- "location": "C:/Users/jacob/AppData/Local/Temp/TestRecordFixtures2663547355/001/_lake/page_views",
+ "location": "C:/Users/jacob/AppData/Local/Temp/TestRecordFixtures73528311/001/_lake/page_views",
  "schema": [
   {
    "name": "user_id",
@@ -30,7 +30,7 @@
   {
    "version": 1,
    "table_version": 1,
-   "time": "2026-12-10T06:16:11.2631123Z",
+   "time": "2026-12-10T13:37:40.996158Z",
    "update_id": "6",
    "changes": [
     "initial schema: user_id, page, day, seq"
@@ -62,7 +62,7 @@
  "versions": [
   {
    "version": 1,
-   "time": "2026-12-10T06:16:11.2631123Z",
+   "time": "2026-12-10T13:37:40.996158Z",
    "operation": "WRITE",
    "writer": "medallion/page_views",
    "epoch": 5,
@@ -81,7 +81,7 @@
   "bytes": 190,
   "files": 1,
   "versions": 1,
-  "last_commit": "2026-12-10T06:16:11.2631123Z"
+  "last_commit": "2026-12-10T13:37:40.996158Z"
  },
  "sql": "streaming_table page_views\nAS (SELECT * FROM page_views_raw WHERE (page \u003c\u003e '/health'))\nEXPECT has_user: (user_id IS NOT NULL) ON VIOLATION drop\n",
  "plan": "table  [streaming_table page_views EXPECT has_user: (user_id IS NOT NULL) ON VIOLATION drop]\n└─ filter  [(page \u003c\u003e '/health')]\n   └─ scan  [table page_views_raw]",
@@ -99,8 +99,8 @@
    "rows_in": 6,
    "rows_out": 5,
    "time_ms": 0,
-   "time_us": 2,
-   "time_ns": 2200,
+   "time_us": 0,
+   "time_ns": 800,
    "state_bytes": 0,
    "state_rows": 0,
    "state_rows_updated": 0,
@@ -119,8 +119,8 @@
    "rows_in": 9,
    "rows_out": 6,
    "time_ms": 0,
-   "time_us": 4,
-   "time_ns": 4400,
+   "time_us": 1,
+   "time_ns": 1200,
    "state_bytes": 0,
    "state_rows": 0,
    "state_rows_updated": 0,
@@ -137,8 +137,8 @@
    "rows_in": 9,
    "rows_out": 9,
    "time_ms": 0,
-   "time_us": 2,
-   "time_ns": 2400,
+   "time_us": 1,
+   "time_ns": 1200,
    "state_bytes": 0,
    "state_rows": 0,
    "state_rows_updated": 0,
@@ -155,48 +155,48 @@
    "kind": "unchanged",
    "reason": "same definition and schema",
    "update_id": "7",
-   "time": "2026-12-10T06:16:12.0612126Z"
+   "time": "2026-12-10T13:37:41.7236515Z"
   },
   {
    "kind": "full_refresh",
    "reason": "full refresh requested",
    "update_id": "6",
-   "time": "2026-12-10T06:16:11.1966595Z"
+   "time": "2026-12-10T13:37:40.9600398Z"
   },
   {
    "kind": "unchanged",
    "reason": "same definition and schema",
    "update_id": "5",
-   "time": "2026-12-10T06:16:09.9115508Z"
+   "time": "2026-12-10T13:37:39.6919581Z"
   },
   {
    "kind": "recompute",
    "reason": "definition changed",
    "update_id": "4",
-   "time": "2026-12-10T06:16:09.1670088Z"
+   "time": "2026-12-10T13:37:38.9408194Z"
   },
   {
    "kind": "schema_grew",
    "reason": "column seq added upstream",
    "update_id": "3",
-   "time": "2026-12-10T06:16:08.4269691Z"
+   "time": "2026-12-10T13:37:38.2166216Z"
   },
   {
    "kind": "new",
    "reason": "first run",
    "update_id": "2",
-   "time": "2026-12-10T06:16:07.6772172Z"
+   "time": "2026-12-10T13:37:37.4704918Z"
   }
  ],
  "history": [
   {
    "update_id": "2",
-   "time": "2026-12-10T06:16:07.7437509Z",
+   "time": "2026-12-10T13:37:37.5379772Z",
    "state": "completed",
    "rows": 3,
    "rows_added": 3,
    "rows_removed": 0,
-   "duration_ms": 37,
+   "duration_ms": 43,
    "decision": "new",
    "expectations": [
     {
@@ -211,12 +211,12 @@
   },
   {
    "update_id": "3",
-   "time": "2026-12-10T06:16:08.4636867Z",
+   "time": "2026-12-10T13:37:38.2645208Z",
    "state": "completed",
    "rows": 3,
    "rows_added": 3,
    "rows_removed": 0,
-   "duration_ms": 17,
+   "duration_ms": 37,
    "decision": "schema_grew",
    "expectations": [
     {
@@ -231,12 +231,12 @@
   },
   {
    "update_id": "4",
-   "time": "2026-12-10T06:16:09.2279698Z",
+   "time": "2026-12-10T13:37:39.0135182Z",
    "state": "completed",
    "rows": 2,
    "rows_added": 0,
    "rows_removed": 2,
-   "duration_ms": 38,
+   "duration_ms": 61,
    "decision": "recompute",
    "recomputed": true,
    "expectations": [
@@ -252,12 +252,12 @@
   },
   {
    "update_id": "5",
-   "time": "2026-12-10T06:16:09.9563501Z",
+   "time": "2026-12-10T13:37:39.7264601Z",
    "state": "completed",
    "rows": 1,
    "rows_added": 1,
    "rows_removed": 0,
-   "duration_ms": 24,
+   "duration_ms": 16,
    "decision": "unchanged",
    "expectations": [
     {
@@ -272,12 +272,12 @@
   },
   {
    "update_id": "6",
-   "time": "2026-12-10T06:16:11.3281803Z",
+   "time": "2026-12-10T13:37:41.0456583Z",
    "state": "completed",
    "rows": 5,
    "rows_added": 5,
    "rows_removed": 0,
-   "duration_ms": 67,
+   "duration_ms": 48,
    "decision": "full_refresh",
    "recomputed": true,
    "expectations": [

@@ -38,6 +38,18 @@ func withKind(kind string, err error) error {
 	return &kindError{kind: kind, err: err}
 }
 
+// orKind marks err with kind only if nothing else already says what it
+// is. It is for a step that runs other people's work and cannot tell what
+// went wrong inside it: computing an epoch is the compute step, but an
+// expectation or a schema change that surfaces from the same call is not a
+// compute failure and keeps the kind it already has.
+func orKind(kind string, err error) error {
+	if err == nil || kindOf(err) != ErrorKindOther {
+		return err
+	}
+	return &kindError{kind: kind, err: err}
+}
+
 // kindOf returns the ErrorKind of err: the step it was marked with, else
 // the kind its type or sentinel says. It returns "" for nil.
 func kindOf(err error) string {

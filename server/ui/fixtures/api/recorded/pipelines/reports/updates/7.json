@@ -6,10 +6,10 @@
  "trigger": "every 1h0m0s",
  "state": "completed",
  "full_refresh": true,
- "queued": "2026-12-10T06:16:11.3330534Z",
- "started": "2026-12-10T06:16:11.3425257Z",
- "ended": "2026-12-10T06:16:11.3991788Z",
- "duration_ms": 56,
+ "queued": "2026-12-10T13:37:41.0492732Z",
+ "started": "2026-12-10T13:37:41.0525456Z",
+ "ended": "2026-12-10T13:37:41.0903413Z",
+ "duration_ms": 37,
  "epochs": [
   4
  ],
@@ -33,22 +33,22 @@
    "name": "page_views_slim_feed",
    "rows": 8,
    "bytes": 301,
-   "read_ns": 6273500,
-   "rows_per_sec": 1275.2052283414362,
+   "read_ns": 3732500,
+   "rows_per_sec": 2143.335565974548,
    "offset": "version 1"
   }
  ],
  "process": {
-  "heap_bytes": 1621032,
-  "peak_heap_bytes": 1621032,
-  "mapped_bytes": 18663672,
-  "alloc_bytes": 590464,
-  "alloc_objects": 3343,
-  "gc_cycles": 1,
-  "gc_pause_ns": 589856,
-  "cpu_seconds": 0.07776480000000241,
+  "heap_bytes": 1818192,
+  "peak_heap_bytes": 1818192,
+  "mapped_bytes": 22857976,
+  "alloc_bytes": 127152,
+  "alloc_objects": 157,
+  "gc_cycles": 0,
+  "gc_pause_ns": 0,
+  "cpu_seconds": 0,
   "goroutines": 21,
-  "rows_per_sec": 71.42857142857143
+  "rows_per_sec": 108.10810810810811
  },
  "recomputed": [
   "views_per_page"
@@ -68,39 +68,39 @@
     "reason": "full refresh of upstream medallion"
    },
    "recomputed": true,
-   "start_ms": 16,
-   "duration_ms": 33,
+   "start_ms": 12,
+   "duration_ms": 19,
    "progress": 1,
    "stages": [
     {
      "name": "plan",
-     "start_ms": 16,
-     "duration_ms": 4,
-     "duration_us": 4661
+     "start_ms": 12,
+     "duration_ms": 3,
+     "duration_us": 3806
     },
     {
      "name": "read",
-     "start_ms": 20,
-     "duration_ms": 6,
-     "duration_us": 6286
+     "start_ms": 16,
+     "duration_ms": 3,
+     "duration_us": 3739
     },
     {
      "name": "compute",
-     "start_ms": 27,
+     "start_ms": 19,
      "duration_ms": 0,
-     "duration_us": 89
+     "duration_us": 53
     },
     {
      "name": "write",
-     "start_ms": 27,
-     "duration_ms": 11,
-     "duration_us": 11000
+     "start_ms": 19,
+     "duration_ms": 5,
+     "duration_us": 5000
     },
     {
      "name": "checkpoint",
-     "start_ms": 38,
-     "duration_ms": 12,
-     "duration_us": 12464
+     "start_ms": 26,
+     "duration_ms": 8,
+     "duration_us": 8357
     }
    ],
    "rows": 4,
@@ -116,6 +116,7 @@
    "files_added": 1,
    "files_removed": 0,
    "rows_total": 4,
+   "dropped": 0,
    "expectations": [],
    "schema_changes": [
     {
@@ -138,8 +139,8 @@
      "rows_in": 4,
      "rows_out": 4,
      "time_ms": 0,
-     "time_us": 3,
-     "time_ns": 3800,
+     "time_us": 2,
+     "time_ns": 2000,
      "state_bytes": 0,
      "state_rows": 0,
      "state_rows_updated": 0,
@@ -159,8 +160,8 @@
      "rows_in": 8,
      "rows_out": 4,
      "time_ms": 0,
-     "time_us": 20,
-     "time_ns": 20600,
+     "time_us": 6,
+     "time_ns": 6700,
      "state_bytes": 572,
      "state_rows": 4,
      "state_rows_updated": 4,
@@ -177,8 +178,8 @@
      "rows_in": 8,
      "rows_out": 8,
      "time_ms": 0,
-     "time_us": 2,
-     "time_ns": 2200,
+     "time_us": 1,
+     "time_ns": 1300,
      "state_bytes": 0,
      "state_rows": 0,
      "state_rows_updated": 0,
@@ -199,7 +200,7 @@
    "kind": "update",
    "name": "update 7",
    "start_ms": 0,
-   "duration_ms": 56,
+   "duration_ms": 37,
    "state": "completed"
   },
   {
@@ -208,8 +209,8 @@
    "kind": "epoch",
    "name": "epoch 4",
    "epoch": 4,
-   "start_ms": 8,
-   "duration_ms": 42,
+   "start_ms": 5,
+   "duration_ms": 28,
    "state": "completed"
   },
   {
@@ -218,9 +219,9 @@
    "kind": "stage",
    "name": "plan",
    "epoch": 4,
-   "start_ms": 16,
-   "duration_ms": 4,
-   "duration_us": 4661
+   "start_ms": 12,
+   "duration_ms": 3,
+   "duration_us": 3806
   },
   {
    "id": 3,
@@ -228,9 +229,9 @@
    "kind": "stage",
    "name": "read",
    "epoch": 4,
-   "start_ms": 20,
-   "duration_ms": 6,
-   "duration_us": 6286
+   "start_ms": 16,
+   "duration_ms": 3,
+   "duration_us": 3739
   },
   {
    "id": 4,
@@ -238,9 +239,9 @@
    "kind": "stage",
    "name": "compute",
    "epoch": 4,
-   "start_ms": 27,
+   "start_ms": 19,
    "duration_ms": 0,
-   "duration_us": 89
+   "duration_us": 53
   },
   {
    "id": 5,
@@ -248,9 +249,9 @@
    "kind": "stage",
    "name": "write",
    "epoch": 4,
-   "start_ms": 27,
-   "duration_ms": 11,
-   "duration_us": 11365
+   "start_ms": 19,
+   "duration_ms": 6,
+   "duration_us": 6246
   },
   {
    "id": 6,
@@ -258,9 +259,9 @@
    "kind": "stage",
    "name": "checkpoint",
    "epoch": 4,
-   "start_ms": 38,
-   "duration_ms": 12,
-   "duration_us": 12464
+   "start_ms": 26,
+   "duration_ms": 8,
+   "duration_us": 8357
   },
   {
    "id": 7,
@@ -269,9 +270,9 @@
    "name": "views_per_page",
    "table": "views_per_page",
    "epoch": 4,
-   "start_ms": 20,
-   "duration_ms": 17,
-   "duration_us": 17375,
+   "start_ms": 16,
+   "duration_ms": 8,
+   "duration_us": 8792,
    "state": "completed",
    "attrs": {
     "wrote": "true"
@@ -285,10 +286,10 @@
    "table": "views_per_page",
    "node": 2,
    "epoch": 4,
-   "start_ms": 27,
+   "start_ms": 19,
    "duration_ms": 0,
-   "duration_us": 3,
-   "duration_ns": 3800,
+   "duration_us": 2,
+   "duration_ns": 2000,
    "attrs": {
     "rows_in": "4",
     "rows_out": "4"
@@ -302,10 +303,10 @@
    "table": "views_per_page",
    "node": 1,
    "epoch": 4,
-   "start_ms": 27,
+   "start_ms": 19,
    "duration_ms": 0,
-   "duration_us": 20,
-   "duration_ns": 20600,
+   "duration_us": 6,
+   "duration_ns": 6700,
    "attrs": {
     "rows_in": "8",
     "rows_out": "4",
@@ -323,10 +324,10 @@
    "table": "views_per_page",
    "node": 0,
    "epoch": 4,
-   "start_ms": 20,
+   "start_ms": 16,
    "duration_ms": 0,
-   "duration_us": 2,
-   "duration_ns": 2200,
+   "duration_us": 1,
+   "duration_ns": 1300,
    "attrs": {
     "rows_in": "8",
     "rows_out": "8"
@@ -336,7 +337,7 @@
  "events": [
   {
    "seq": 160,
-   "time": "2026-12-10T06:16:11.3425257Z",
+   "time": "2026-12-10T13:37:41.0525456Z",
    "pipeline": "reports",
    "update_id": "7",
    "type": "run_started",
@@ -345,8 +346,8 @@
    "message": "update with full refresh"
   },
   {
-   "seq": 163,
-   "time": "2026-12-10T06:16:11.3511017Z",
+   "seq": 162,
+   "time": "2026-12-10T13:37:41.0582029Z",
    "pipeline": "reports",
    "update_id": "7",
    "type": "full_refresh",
@@ -357,7 +358,7 @@
   },
   {
    "seq": 165,
-   "time": "2026-12-10T06:16:11.3573077Z",
+   "time": "2026-12-10T13:37:41.0645196Z",
    "pipeline": "reports",
    "update_id": "7",
    "type": "table_decision",
@@ -369,7 +370,7 @@
   },
   {
    "seq": 167,
-   "time": "2026-12-10T06:16:11.3593712Z",
+   "time": "2026-12-10T13:37:41.0655286Z",
    "pipeline": "reports",
    "update_id": "7",
    "type": "schema_changed",
@@ -380,7 +381,7 @@
   },
   {
    "seq": 169,
-   "time": "2026-12-10T06:16:11.3631432Z",
+   "time": "2026-12-10T13:37:41.0686906Z",
    "pipeline": "reports",
    "update_id": "7",
    "type": "epoch_planned",
@@ -389,7 +390,7 @@
   },
   {
    "seq": 171,
-   "time": "2026-12-10T06:16:11.3631432Z",
+   "time": "2026-12-10T13:37:41.0686906Z",
    "pipeline": "reports",
    "update_id": "7",
    "type": "epoch_started",
@@ -399,7 +400,7 @@
   },
   {
    "seq": 173,
-   "time": "2026-12-10T06:16:11.3934507Z",
+   "time": "2026-12-10T13:37:41.0870881Z",
    "pipeline": "reports",
    "update_id": "7",
    "type": "schema_changed",
@@ -410,19 +411,19 @@
   },
   {
    "seq": 175,
-   "time": "2026-12-10T06:16:11.3934507Z",
+   "time": "2026-12-10T13:37:41.0870881Z",
    "pipeline": "reports",
    "update_id": "7",
    "type": "epoch_committed",
    "level": "info",
    "epoch": 4,
    "attempt": 1,
-   "duration_ms": 34,
+   "duration_ms": 22,
    "rows": 4
   },
   {
    "seq": 177,
-   "time": "2026-12-10T06:16:11.3966002Z",
+   "time": "2026-12-10T13:37:41.0880879Z",
    "pipeline": "reports",
    "update_id": "7",
    "type": "epoch_skipped",
@@ -432,12 +433,12 @@
   },
   {
    "seq": 179,
-   "time": "2026-12-10T06:16:11.3991788Z",
+   "time": "2026-12-10T13:37:41.0903413Z",
    "pipeline": "reports",
    "update_id": "7",
    "type": "run_completed",
    "level": "info",
-   "duration_ms": 56
+   "duration_ms": 37
   }
  ]
 }

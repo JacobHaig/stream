@@ -5,10 +5,10 @@
  "reason": "woken by medallion (page_views_slim)",
  "trigger": "every 1h0m0s",
  "state": "completed",
- "queued": "2026-12-10T06:16:08.4583233Z",
- "started": "2026-12-10T06:16:08.4731812Z",
- "ended": "2026-12-10T06:16:08.4955915Z",
- "duration_ms": 22,
+ "queued": "2026-12-10T13:37:38.2607515Z",
+ "started": "2026-12-10T13:37:38.2682333Z",
+ "ended": "2026-12-10T13:37:38.2851623Z",
+ "duration_ms": 16,
  "epochs": [
   2
  ],
@@ -32,22 +32,22 @@
    "name": "page_views_slim_feed",
    "rows": 3,
    "bytes": 112,
-   "read_ns": 791700,
-   "rows_per_sec": 3789.3141341417204,
+   "read_ns": 587600,
+   "rows_per_sec": 5105.5139550714775,
    "offset": "version 2"
   }
  ],
  "process": {
-  "heap_bytes": 1352584,
-  "peak_heap_bytes": 1352584,
-  "mapped_bytes": 14207224,
-  "alloc_bytes": 1164952,
-  "alloc_objects": 3270,
+  "heap_bytes": 1451576,
+  "peak_heap_bytes": 1451576,
+  "mapped_bytes": 18401528,
+  "alloc_bytes": 706832,
+  "alloc_objects": 3175,
   "gc_cycles": 1,
-  "gc_pause_ns": 63,
-  "cpu_seconds": 0.051858500000000696,
+  "gc_pause_ns": 64,
+  "cpu_seconds": 0.02700160000000018,
   "goroutines": 21,
-  "rows_per_sec": 227.27272727272728
+  "rows_per_sec": 312.5
  },
  "recomputed": [],
  "schema_changes": [],
@@ -65,38 +65,38 @@
     "reason": "same definition and schema"
    },
    "start_ms": 0,
-   "duration_ms": 15,
+   "duration_ms": 11,
    "progress": 1,
    "stages": [
     {
      "name": "plan",
      "start_ms": 0,
-     "duration_ms": 5,
-     "duration_us": 5916
+     "duration_ms": 2,
+     "duration_us": 2481
     },
     {
      "name": "read",
-     "start_ms": 5,
+     "start_ms": 2,
      "duration_ms": 0,
-     "duration_us": 806
+     "duration_us": 593
     },
     {
      "name": "compute",
-     "start_ms": 6,
+     "start_ms": 2,
      "duration_ms": 0,
-     "duration_us": 50
+     "duration_us": 21
     },
     {
      "name": "write",
-     "start_ms": 6,
+     "start_ms": 2,
      "duration_ms": 4,
      "duration_us": 4000
     },
     {
      "name": "checkpoint",
-     "start_ms": 11,
-     "duration_ms": 6,
-     "duration_us": 6314
+     "start_ms": 7,
+     "duration_ms": 5,
+     "duration_us": 5541
     }
    ],
    "rows": 5,
@@ -112,6 +112,7 @@
    "files_added": 1,
    "files_removed": 0,
    "rows_total": 4,
+   "dropped": 0,
    "expectations": [],
    "schema_changes": [],
    "operators": [
@@ -128,8 +129,8 @@
      "rows_in": 5,
      "rows_out": 5,
      "time_ms": 0,
-     "time_us": 2,
-     "time_ns": 2400,
+     "time_us": 1,
+     "time_ns": 1900,
      "state_bytes": 0,
      "state_rows": 0,
      "state_rows_updated": 0,
@@ -149,8 +150,8 @@
      "rows_in": 3,
      "rows_out": 5,
      "time_ms": 0,
-     "time_us": 9,
-     "time_ns": 9200,
+     "time_us": 4,
+     "time_ns": 4900,
      "state_bytes": 1257,
      "state_rows": 4,
      "state_rows_updated": 3,
@@ -167,8 +168,8 @@
      "rows_in": 3,
      "rows_out": 3,
      "time_ms": 0,
-     "time_us": 1,
-     "time_ns": 1600,
+     "time_us": 0,
+     "time_ns": 600,
      "state_bytes": 0,
      "state_rows": 0,
      "state_rows_updated": 0,
@@ -189,7 +190,7 @@
    "kind": "update",
    "name": "update 3",
    "start_ms": 0,
-   "duration_ms": 22,
+   "duration_ms": 16,
    "state": "completed"
   },
   {
@@ -199,7 +200,7 @@
    "name": "epoch 2",
    "epoch": 2,
    "start_ms": 0,
-   "duration_ms": 18,
+   "duration_ms": 13,
    "state": "completed"
   },
   {
@@ -209,8 +210,8 @@
    "name": "plan",
    "epoch": 2,
    "start_ms": 0,
-   "duration_ms": 5,
-   "duration_us": 5916
+   "duration_ms": 2,
+   "duration_us": 2481
   },
   {
    "id": 3,
@@ -218,9 +219,9 @@
    "kind": "stage",
    "name": "read",
    "epoch": 2,
-   "start_ms": 5,
+   "start_ms": 2,
    "duration_ms": 0,
-   "duration_us": 806
+   "duration_us": 593
   },
   {
    "id": 4,
@@ -228,9 +229,9 @@
    "kind": "stage",
    "name": "compute",
    "epoch": 2,
-   "start_ms": 6,
+   "start_ms": 2,
    "duration_ms": 0,
-   "duration_us": 50
+   "duration_us": 21
   },
   {
    "id": 5,
@@ -238,9 +239,9 @@
    "kind": "stage",
    "name": "write",
    "epoch": 2,
-   "start_ms": 6,
-   "duration_ms": 5,
-   "duration_us": 5127
+   "start_ms": 2,
+   "duration_ms": 4,
+   "duration_us": 4939
   },
   {
    "id": 6,
@@ -248,9 +249,9 @@
    "kind": "stage",
    "name": "checkpoint",
    "epoch": 2,
-   "start_ms": 11,
-   "duration_ms": 6,
-   "duration_us": 6314
+   "start_ms": 7,
+   "duration_ms": 5,
+   "duration_us": 5541
   },
   {
    "id": 7,
@@ -259,9 +260,9 @@
    "name": "views_per_page",
    "table": "views_per_page",
    "epoch": 2,
-   "start_ms": 5,
+   "start_ms": 2,
    "duration_ms": 4,
-   "duration_us": 4856,
+   "duration_us": 4614,
    "state": "completed",
    "attrs": {
     "wrote": "true"
@@ -275,10 +276,10 @@
    "table": "views_per_page",
    "node": 2,
    "epoch": 2,
-   "start_ms": 6,
+   "start_ms": 2,
    "duration_ms": 0,
-   "duration_us": 2,
-   "duration_ns": 2400,
+   "duration_us": 1,
+   "duration_ns": 1900,
    "attrs": {
     "rows_in": "5",
     "rows_out": "5"
@@ -292,10 +293,10 @@
    "table": "views_per_page",
    "node": 1,
    "epoch": 2,
-   "start_ms": 6,
+   "start_ms": 2,
    "duration_ms": 0,
-   "duration_us": 9,
-   "duration_ns": 9200,
+   "duration_us": 4,
+   "duration_ns": 4900,
    "attrs": {
     "rows_in": "3",
     "rows_out": "5",
@@ -313,10 +314,9 @@
    "table": "views_per_page",
    "node": 0,
    "epoch": 2,
-   "start_ms": 5,
+   "start_ms": 2,
    "duration_ms": 0,
-   "duration_us": 1,
-   "duration_ns": 1600,
+   "duration_ns": 600,
    "attrs": {
     "rows_in": "3",
     "rows_out": "3"
@@ -326,7 +326,7 @@
  "events": [
   {
    "seq": 138,
-   "time": "2026-12-10T06:16:08.4731812Z",
+   "time": "2026-12-10T13:37:38.2682333Z",
    "pipeline": "reports",
    "update_id": "3",
    "type": "run_started",
@@ -336,7 +336,7 @@
   },
   {
    "seq": 140,
-   "time": "2026-12-10T06:16:08.4731812Z",
+   "time": "2026-12-10T13:37:38.2682333Z",
    "pipeline": "reports",
    "update_id": "3",
    "type": "table_decision",
@@ -348,7 +348,7 @@
   },
   {
    "seq": 142,
-   "time": "2026-12-10T06:16:08.4790734Z",
+   "time": "2026-12-10T13:37:38.2704255Z",
    "pipeline": "reports",
    "update_id": "3",
    "type": "epoch_planned",
@@ -357,7 +357,7 @@
   },
   {
    "seq": 144,
-   "time": "2026-12-10T06:16:08.4790734Z",
+   "time": "2026-12-10T13:37:38.2704255Z",
    "pipeline": "reports",
    "update_id": "3",
    "type": "epoch_started",
@@ -367,19 +367,19 @@
   },
   {
    "seq": 147,
-   "time": "2026-12-10T06:16:08.4914427Z",
+   "time": "2026-12-10T13:37:38.2815998Z",
    "pipeline": "reports",
    "update_id": "3",
    "type": "epoch_committed",
    "level": "info",
    "epoch": 2,
    "attempt": 1,
-   "duration_ms": 18,
+   "duration_ms": 13,
    "rows": 5
   },
   {
    "seq": 149,
-   "time": "2026-12-10T06:16:08.4935014Z",
+   "time": "2026-12-10T13:37:38.2831202Z",
    "pipeline": "reports",
    "update_id": "3",
    "type": "epoch_skipped",
@@ -389,12 +389,12 @@
   },
   {
    "seq": 151,
-   "time": "2026-12-10T06:16:08.4955915Z",
+   "time": "2026-12-10T13:37:38.2851623Z",
    "pipeline": "reports",
    "update_id": "3",
    "type": "run_completed",
    "level": "info",
-   "duration_ms": 22
+   "duration_ms": 16
   }
  ]
 }

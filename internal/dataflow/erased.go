@@ -98,6 +98,11 @@ type Table interface {
 	// expectation, in the order they were declared. Empty when the table has
 	// no expectations.
 	Expectations() []ExpectationResult
+	// DroppedRows is how many rows the most recent Step's Drop
+	// expectations kept out of the table, counted once per row. The
+	// entries above count every row each rule rejected, so a row that
+	// breaks two rules counts against both of them but once here.
+	DroppedRows() int64
 }
 
 // Sink is the erased form of a stream.Sink[T].
