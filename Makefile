@@ -31,7 +31,7 @@ PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 win
 	build install release clean \
 	demo demo-data validate run run-continuous serve show \
 	examples example-medallion example-medallion-sql example-local example-typed \
-	bench bench-small bench-save bench-compare bench-history 	replay replay-medium replay-large 	spine-test spine-bench spine-bench-full spine-bench-20g
+	bench bench-small bench-save bench-compare bench-history 	replay replay-medium replay-large replay-memory shapes 	spine-test spine-bench spine-bench-full spine-bench-state-over-memory
 
 help: ## Show this list
 	@awk 'BEGIN {FS = ":.*## "} /^## / {printf "\n%s\n", substr($$0, 4)} /^[a-z0-9-]+:.*## / {printf "  %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -166,6 +166,12 @@ replay-medium: ## The replay suite at medium size (about 60 MiB of input)
 replay-large: ## The replay suite with about 1 GiB of input (needs 5 GB free disk)
 	$(GO) run ./bench/cmd/replay -size 1g
 
+replay-memory: ## What a 1 GiB run allocates, by step and by layer (needs 5 GB free disk)
+	$(GO) run ./bench/cmd/replay -size 1g -measure
+
+shapes: ## Ingest the same rows as 1 file, 100 files, 100k files and 1 row an epoch, and say what each costs (nothing on disk)
+	$(GO) run ./bench/cmd/shapes
+
 ## Spine prototype (phase 0 of the distributed compute plan)
 
 spine-test: ## Run the spine prototype's tests, including the twenty-kill crash test
@@ -177,5 +183,18 @@ spine-bench: ## A small spine measurement, seconds (correctness, throughput, loo
 spine-bench-full: ## P1's correctness and throughput run: 50M changes against the oracle (minutes, ~5 GB of disk)
 	$(GO) run ./internal/spine/cmd/spinebench -changes 50000000 -keys 5000000 -rows 4 		-mem 200MiB -cache 64MiB -epoch 1000000 -lookups 100000 		-json spine-p1-correctness.json -label "P1 correctness and throughput"
 
-spine-bench-20g: ## P1's memory, latency and GC run: a 20 GiB spine, no oracle (needs ~50 GB of free disk and a quiet machine)
-	$(GO) run ./internal/spine/cmd/spinebench -changes 150000000 -keys 25000000 -rows 4 		-rowsize 200 -mem 200MiB -cache 64MiB -epoch 2000000 -lookups 100000 		-verify=false -json spine-p1-20g.json -label "P1 20 GiB"
+# What P1's memory, latency and GC checks are about is state larger than the
+# memory the process may use, not a larger absolute size. This target shrinks
+# the budget instead of growing the data, so it proves the same thing on a
+# tenth of the disk: 2.04 GiB of state behind a 64 MiB write buffer, 32x,
+# with GOMEMLIMIT set as a worker would set it. The target it replaced asked
+# for a 20 GiB spine and about 50 GB of free disk, which bought a larger
+# number and the same ratio.
+#
+# The arithmetic: one entry costs keysize + rowsize + 5 bytes on disk, so
+# 16 + 200 + 5 = 221 (222.1 measured, with the block index). 3.2M keys x 4
+# rows is 12.8M cells, and 32M changes over them leave 77% of the cells with
+# a weight that is not zero, so the spine holds about 9.87M entries, or
+# 2.04 GiB. 2.04 GiB / 64 MiB = 32.7.
+spine-bench-state-over-memory: ## P1's memory, latency and GC run: 2 GiB of state behind a 64 MiB write buffer, 32x, no oracle (minutes, ~9 GB of disk, removed at the end)
+	$(GO) run ./internal/spine/cmd/spinebench -changes 32000000 -keys 3200000 -rows 4 		-keysize 16 -rowsize 200 -mem 64MiB -cache 32MiB -gomemlimit 128MiB 		-epoch 2000000 -lookups 100000 -verify=false 		-json spine-p1-state-over-memory.json -label "P1 state 32x the write-buffer budget"
