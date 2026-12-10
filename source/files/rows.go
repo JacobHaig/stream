@@ -677,6 +677,8 @@ func (s *RowsSource) decodeData(key string, data []byte, schema *row.Schema, mod
 	}
 	var rows []row.Row
 	var end *row.Schema
+	t, at := measuring()
+	defer func() { t.addDecode(at, int64(len(data))) }()
 	err := decodeSkipping(key, data, s.format.Name == "csv", cfg, func(data []byte) error {
 		if rows == nil {
 			// At most one row per line: no growing, and no garbage.
@@ -746,13 +748,20 @@ type rowsOffset struct {
 	Schema *row.Schema `json:"schema,omitempty"`
 }
 
-func encodeRowsOffset(o rowsOffset) ([]byte, error) { return json.Marshal(o) }
+func encodeRowsOffset(o rowsOffset) ([]byte, error) {
+	t, at := measuring()
+	data, err := json.Marshal(o)
+	t.addOffset(at, int64(len(data)))
+	return data, err
+}
 
 func decodeRowsOffset(o []byte) (rowsOffset, error) {
 	var out rowsOffset
 	if len(o) == 0 {
 		return out, nil
 	}
+	t, at := measuring()
+	defer func() { t.addOffset(at, int64(len(o))) }()
 	if err := json.Unmarshal(o, &out); err != nil {
 		return rowsOffset{}, fmt.Errorf("invalid offset: %w", err)
 	}

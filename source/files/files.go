@@ -60,6 +60,17 @@
 // seconds, which bounds how late a file is noticed on a file system whose
 // directory times lag.
 //
+// # Measuring where the time goes
+//
+// The engine times an epoch in five steps, and none of them is "listing"
+// or "decoding": a Rows source does most of its work in Latest, which the
+// engine counts as planning. MeasureInto makes the source add up, by
+// itself, the time it spends listing the folder, fetching file bytes,
+// decoding them, and encoding and decoding its offset. It is off by
+// default and costs nothing when off (one atomic load per operation, no
+// clock readings), and it is for the harnesses in bench/, not for
+// production. See Timings.
+//
 // Every row is a change with weight +1: the source is append-only.
 package files
 
@@ -317,15 +328,19 @@ func listNewMore(ctx context.Context, b storage.Bucket, cfg config, done []fileE
 			return nil, false, false, errorf("glob %q: %w", cfg.glob, err)
 		}
 	}
-	var size int64
+	t, at := measuring()
+	var size, seen int64
 	full := false
 	now := time.Now()
 	for info, err := range b.List(ctx, "") {
 		if err != nil {
+			t.addList(at, seen)
 			return nil, false, false, errorf("list: %w", err)
 		}
+		seen++
 		take, young, err := cfg.consider(done, info, now, errorf)
 		if err != nil {
+			t.addList(at, seen)
 			return nil, false, false, err
 		}
 		held = held || young
@@ -333,12 +348,14 @@ func listNewMore(ctx context.Context, b storage.Bucket, cfg config, done []fileE
 			continue
 		}
 		if full || cfg.maxBytes > 0 && len(added) > 0 && size+info.Size > cfg.maxBytes {
+			t.addList(at, seen)
 			return added, true, held, nil
 		}
 		added = append(added, entryOf(info))
 		size += info.Size
 		full = cfg.maxFiles > 0 && len(added) >= cfg.maxFiles
 	}
+	t.addList(at, seen)
 	return added, false, held, nil
 }
 
@@ -351,13 +368,18 @@ func backlog(ctx context.Context, b storage.Bucket, cfg config, done []fileEntry
 			return 0, 0, false, errorf("glob %q: %w", cfg.glob, err)
 		}
 	}
+	t, at := measuring()
+	var seen int64
 	now := time.Now()
 	for info, err := range b.List(ctx, "") {
 		if err != nil {
+			t.addList(at, seen)
 			return 0, 0, false, errorf("list: %w", err)
 		}
+		seen++
 		take, young, err := cfg.consider(done, info, now, errorf)
 		if err != nil {
+			t.addList(at, seen)
 			return 0, 0, false, err
 		}
 		held = held || young
@@ -367,6 +389,7 @@ func backlog(ctx context.Context, b storage.Bucket, cfg config, done []fileEntry
 		files++
 		bytes += info.Size
 	}
+	t.addList(at, seen)
 	return files, bytes, held, nil
 }
 
@@ -416,8 +439,10 @@ func SourcePath(url, glob string) string {
 
 // union returns the entries of done and added, sorted by key.
 func union(done, added []fileEntry) []fileEntry {
+	t, at := measuring()
 	all := append(slices.Clone(done), added...)
 	slices.SortFunc(all, func(a, b fileEntry) int { return strings.Compare(a.Key, b.Key) })
+	t.addOffset(at, 0) // no JSON here: the bytes are counted where it is encoded
 	return all
 }
 
@@ -515,18 +540,28 @@ func (s *source[T]) readFile(ctx context.Context, b storage.Bucket, f fileEntry,
 	cfg := s.cfg
 	cfg.onSkip = skipped
 	var rows []T
+	t, at := measuring()
 	err = decodeSkipping(f.Key, data, s.codec.Name() == "csv", cfg, func(data []byte) error {
 		var err error
 		rows, err = decodeAll(s.codec, data)
 		return err
 	})
+	t.addDecode(at, int64(len(data)))
 	return rows, err
 }
 
-// fetch reads a whole file after checking that it still matches its offset
-// entry (size and ETag or modification time). The file is read into
-// buf[:size] when buf is large enough, else into a new buffer.
+// fetch is fetchBytes, timed when a harness asked for it (MeasureInto).
 func fetch(ctx context.Context, b storage.Bucket, f fileEntry, errorf func(string, ...any) error, buf []byte) ([]byte, error) {
+	t, at := measuring()
+	data, err := fetchBytes(ctx, b, f, errorf, buf)
+	t.addFetch(at, int64(len(data)))
+	return data, err
+}
+
+// fetchBytes reads a whole file after checking that it still matches its
+// offset entry (size and ETag or modification time). The file is read
+// into buf[:size] when buf is large enough, else into a new buffer.
+func fetchBytes(ctx context.Context, b storage.Bucket, f fileEntry, errorf func(string, ...any) error, buf []byte) ([]byte, error) {
 	info, err := b.Stat(ctx, f.Key)
 	if err != nil {
 		return nil, errorf("%w", err)
@@ -693,7 +728,9 @@ type offsetDoc struct {
 }
 
 func encodeOffset(files []fileEntry) (typed.Offset, error) {
+	t, at := measuring()
 	data, err := json.Marshal(offsetDoc{Files: files})
+	t.addOffset(at, int64(len(data)))
 	if err != nil {
 		return nil, err
 	}
@@ -706,6 +743,8 @@ func decodeOffset(o typed.Offset) ([]fileEntry, error) {
 	if len(o) == 0 {
 		return nil, nil
 	}
+	t, at := measuring()
+	defer func() { t.addOffset(at, int64(len(o))) }()
 	var doc offsetDoc
 	if err := json.Unmarshal(o, &doc); err != nil {
 		return nil, fmt.Errorf("invalid offset: %w", err)
