@@ -185,14 +185,55 @@ func (g *SyncGroup) Flush(ctx context.Context) error {
 	return g.flush(func(*device) bool { return true })
 }
 
+// A SyncGroupJoiner is a Bucket that takes part in sync groups. A wrapper
+// around a local bucket implements it (returning JoinsSyncGroups of what it
+// wraps) so that callers keep treating the wrapped bucket's writes as
+// ordered.
+type SyncGroupJoiner interface {
+	Bucket
+	JoinsSyncGroups() bool
+}
+
 // JoinsSyncGroups reports whether b's writes take part in sync groups (b
-// is a local bucket, or a Sub of one). The writes of a bucket that does not
-// are settled when they return, so they are not ordered after a group's
-// earlier writes: flush the group before such a write when it must come
-// after them.
+// is a local bucket, a Sub of one, or a wrapper that says so). The writes
+// of a bucket that does not are settled when they return, so they are not
+// ordered after a group's earlier writes: flush the group before such a
+// write when it must come after them.
 func JoinsSyncGroups(b Bucket) bool {
-	j, ok := b.(interface{ joinsSyncGroups() bool })
-	return ok && j.joinsSyncGroups()
+	switch j := b.(type) {
+	case interface{ joinsSyncGroups() bool }:
+		return j.joinsSyncGroups()
+	case SyncGroupJoiner:
+		return j.JoinsSyncGroups()
+	}
+	return false
+}
+
+// Write modes, as WriteMode names them.
+const (
+	WriteDurable    = "durable"     // on stable storage when the write returns
+	WriteOrdered    = "ordered"     // whole or absent, and after the group's earlier writes
+	WriteDeferred   = "deferred"    // may be absent or torn until the group's next ordered write
+	WriteBestEffort = "best-effort" // never synced
+)
+
+// WriteMode names how durable a local write made with ctx is: WriteDurable,
+// WriteOrdered, WriteDeferred or WriteBestEffort. It describes the contract
+// the write is made under, not what a given file system does; on a system
+// where fsync is the durability point an ordered or deferred write is in
+// fact durable when it returns. It is meant for tests and tools that model
+// what a crash can lose.
+func WriteMode(ctx context.Context) string {
+	_, mode := syncFrom(ctx)
+	switch mode {
+	case modeOrdered:
+		return WriteOrdered
+	case modeDeferred:
+		return WriteDeferred
+	case modeBestEffort:
+		return WriteBestEffort
+	}
+	return WriteDurable
 }
 
 func (l *Local) joinsSyncGroups() bool     { return true }
