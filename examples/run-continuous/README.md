@@ -9,6 +9,7 @@ is in; `-for` is the longest it waits.
 go run ./examples/run-continuous              # from the repo root; stops when every file is in
 go run .                                      # from this folder
 go run ./examples/run-continuous -for 10s     # wait at most 10s
+go run ./examples/run-continuous -keep        # keep the temporary folder and say where it is
 go run ./examples/run-continuous -dir ./demo  # choose the folder (new or empty)
 ```
 

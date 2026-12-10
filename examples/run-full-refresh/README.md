@@ -7,6 +7,7 @@ because of a breaking edit: a renamed column.
 ```sh
 go run ./examples/run-full-refresh              # from the repo root
 go run .                                        # from this folder
+go run ./examples/run-full-refresh -keep        # keep that folder and say where it is
 go run ./examples/run-full-refresh -dir ./demo  # choose the folder (new or empty)
 ```
 

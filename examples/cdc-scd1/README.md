@@ -8,6 +8,7 @@ what the second changed.
 ```sh
 go run ./examples/cdc-scd1              # from the repo root
 go run .                                # from this folder
+go run ./examples/cdc-scd1 -keep        # keep that folder and say where it is
 go run ./examples/cdc-scd1 -dir ./demo  # choose the folder (new or empty)
 ```
 

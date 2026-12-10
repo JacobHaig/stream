@@ -7,6 +7,7 @@ program writes the input, runs the pipeline once, and prints every table.
 ```sh
 go run ./examples/go-many-tables              # from the repo root
 go run .                                      # from this folder
+go run ./examples/go-many-tables -keep        # keep that folder and say where it is
 go run ./examples/go-many-tables -dir ./demo  # choose the folder (new or empty)
 ```
 

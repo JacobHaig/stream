@@ -6,6 +6,7 @@ runs it once and prints every table.
 ```sh
 go run ./examples/sql-medallion              # from the repo root
 go run .                                     # from this folder
+go run ./examples/sql-medallion -keep        # keep that folder and say where it is
 go run ./examples/sql-medallion -dir ./demo  # choose the folder (new or empty)
 ```
 

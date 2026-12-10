@@ -7,6 +7,7 @@ prints the history after each one.
 ```sh
 go run ./examples/cdc-scd2              # from the repo root
 go run .                                # from this folder
+go run ./examples/cdc-scd2 -keep        # keep that folder and say where it is
 go run ./examples/cdc-scd2 -dir ./demo  # choose the folder (new or empty)
 ```
 

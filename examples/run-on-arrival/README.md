@@ -10,6 +10,7 @@ go run ./examples/run-on-arrival              # from the repo root; stops when e
 go run .                                      # from this folder
 go run ./examples/run-on-arrival -for 10s     # wait at most 10s
 go run ./examples/run-on-arrival -settle 2s   # a longer settle window
+go run ./examples/run-on-arrival -keep        # keep the temporary folder and say where it is
 go run ./examples/run-on-arrival -dir ./demo  # choose the folder (new or empty)
 ```
 

@@ -7,6 +7,7 @@ orders, runs again, and prints only what changed.
 ```sh
 go run ./examples/table-materialized-views              # from the repo root
 go run .                                                # from this folder
+go run ./examples/table-materialized-views -keep        # keep that folder and say where it is
 go run ./examples/table-materialized-views -dir ./demo  # choose the folder (new or empty)
 ```
 

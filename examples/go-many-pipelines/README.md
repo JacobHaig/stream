@@ -8,6 +8,7 @@ table.
 ```sh
 go run ./examples/go-many-pipelines              # from the repo root
 go run .                                         # from this folder
+go run ./examples/go-many-pipelines -keep        # keep that folder and say where it is
 go run ./examples/go-many-pipelines -dir ./demo  # choose the folder (new or empty)
 ```
 

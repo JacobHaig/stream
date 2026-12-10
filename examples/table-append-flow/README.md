@@ -7,6 +7,7 @@ one file of each, runs once, and prints the table.
 ```sh
 go run ./examples/table-append-flow              # from the repo root
 go run .                                         # from this folder
+go run ./examples/table-append-flow -keep        # keep that folder and say where it is
 go run ./examples/table-append-flow -dir ./demo  # choose the folder (new or empty)
 ```
 

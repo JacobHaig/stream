@@ -12,9 +12,11 @@ folder:
 go run ./examples/go-one-table
 ```
 
-Each program writes its input and its tables to a new temporary folder and
-prints where it is. Most take `-dir ./demo` to choose the folder (it must
-be new or empty). None declares a Go struct or a column type, except
+Each program writes its input and its tables to a new temporary folder,
+prints where it is, and removes that folder when it ends. Pass `-keep` to
+keep it and look inside, or `-dir ./demo` to choose the folder yourself (it
+must be new or empty); a folder you choose is yours and is never removed.
+None declares a Go struct or a column type, except
 `go-typed`: columns are named by strings, and every schema comes from the
 data.
 

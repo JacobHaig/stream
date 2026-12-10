@@ -7,6 +7,7 @@ rows of each table after each day, then the schema history.
 ```sh
 go run ./examples/table-schema-evolution              # from the repo root
 go run .                                              # from this folder
+go run ./examples/table-schema-evolution -keep        # keep that folder and say where it is
 go run ./examples/table-schema-evolution -dir ./demo  # choose the folder (new or empty)
 ```
 

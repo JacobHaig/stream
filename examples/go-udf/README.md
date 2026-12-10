@@ -7,6 +7,7 @@ writes the input, runs the pipeline once, and prints every table.
 ```sh
 go run ./examples/go-udf              # from the repo root
 go run .                              # from this folder
+go run ./examples/go-udf -keep        # keep that folder and say where it is
 go run ./examples/go-udf -dir ./demo  # choose the folder (new or empty)
 ```
 

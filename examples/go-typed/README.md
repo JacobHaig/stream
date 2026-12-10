@@ -7,6 +7,7 @@ structs at all. Use this one only when you want that check.
 ```sh
 go run ./examples/go-typed              # from the repo root
 go run .                                # from this folder
+go run ./examples/go-typed -keep        # keep that folder and say where it is
 go run ./examples/go-typed -dir ./demo  # choose the folder (new or empty)
 ```
 

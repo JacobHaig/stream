@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -36,5 +37,25 @@ spend_per_customer:
 		if !strings.Contains(out.String(), line) {
 			t.Errorf("the file written in pieces lost %s:\n%s", line, out.String())
 		}
+	}
+}
+
+// TestStartRemovesItsFolder checks that a run without -dir leaves nothing
+// behind: the temporary folder the example made is gone when it returns.
+func TestStartRemovesItsFolder(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp) // os.MkdirTemp("", ...) reads these
+	t.Setenv("TMP", tmp)
+	t.Setenv("TEMP", tmp)
+	var out bytes.Buffer
+	if code := start(&out, "", false, 30*time.Second, 50*time.Millisecond, 200*time.Millisecond); code != 0 {
+		t.Fatalf("exit code %d\n%s", code, out.String())
+	}
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) > 0 {
+		t.Errorf("%d entry left in the temporary folder: %v", len(entries), entries[0].Name())
 	}
 }

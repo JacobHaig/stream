@@ -7,6 +7,7 @@ and prints every table.
 ```sh
 go run ./examples/sql-many-files              # from the repo root
 go run .                                      # from this folder
+go run ./examples/sql-many-files -keep        # keep that folder and say where it is
 go run ./examples/sql-many-files -dir ./demo  # choose the folder (new or empty)
 ```
 

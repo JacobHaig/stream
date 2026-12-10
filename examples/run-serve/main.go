@@ -4,7 +4,11 @@
 //
 //	go run ./examples/run-serve              # stops by itself after a few seconds
 //	go run ./examples/run-serve -wait        # stays up until Ctrl-C: open the dashboard
+//	go run ./examples/run-serve -keep        # keep the temporary folder and say where it is
 //	go run ./examples/run-serve -dir ./demo  # uses ./demo (must be new or empty)
+//
+// The temporary folder is removed when the program ends, unless -keep is
+// given.
 package main
 
 import (
@@ -19,6 +23,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"time"
@@ -42,7 +47,8 @@ const orders = `{"order_id":101,"customer_id":1,"amount":120}
 // options are what the command-line flags set.
 type options struct {
 	dir     string        // the project folder; empty means a new temporary folder
-	addr    string        // the listen address
+	keep    bool          // keep the temporary folder
+	addr   string        // the listen address
 	runFor  time.Duration // how long the service stays up after the demo
 	wait    bool          // stay up until Ctrl-C instead
 	verbose bool          // print the service's log
@@ -50,16 +56,46 @@ type options struct {
 
 func main() {
 	var opts options
-	flag.StringVar(&opts.dir, "dir", "", "project folder (default: a new temporary folder)")
+	flag.StringVar(&opts.dir, "dir", "", "project folder (default: a new temporary folder, removed at the end)")
+	flag.BoolVar(&opts.keep, "keep", false, "keep the temporary folder instead of removing it")
 	flag.StringVar(&opts.addr, "addr", "127.0.0.1:8081", "listen address of the dashboard and API")
 	flag.DurationVar(&opts.runFor, "for", 5*time.Second, "how long the service stays up after the demo")
 	flag.BoolVar(&opts.wait, "wait", false, "stay up until Ctrl-C, to look at the dashboard")
 	flag.BoolVar(&opts.verbose, "v", false, "print the service's log (every engine event) to stderr")
 	flag.Parse()
-	if err := run(context.Background(), os.Stdout, opts); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(1)
+	os.Exit(start(os.Stdout, opts))
+}
+
+// start runs the example in opts.dir, or in a project folder under a new
+// temporary folder that it removes at the end, unless -keep is given. It
+// returns the exit code instead of exiting, so that the removal also runs
+// after an error and after Ctrl-C.
+func start(out io.Writer, opts options) int {
+	if opts.dir == "" {
+		tmp, err := os.MkdirTemp("", "stream-example-")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			return 1
+		}
+		opts.dir = filepath.Join(tmp, "shop")
+		if opts.keep {
+			defer fmt.Fprintln(out, "kept:", opts.dir)
+		} else {
+			defer os.RemoveAll(tmp)
+		}
+		// run works inside the project folder, and Windows does not
+		// remove the folder a program is in.
+		if workingDir, err := os.Getwd(); err == nil {
+			defer os.Chdir(workingDir)
+		}
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if err := run(ctx, out, opts); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return 1
+	}
+	return 0
 }
 
 // run is the whole example. The test calls it with the address
@@ -68,7 +104,7 @@ func run(ctx context.Context, out io.Writer, opts options) error {
 	// 1. Make the project folder from this example's project/ folder. The
 	//    SQL names the input folder with a relative path, so work inside
 	//    the project folder, as `stream serve` does.
-	dir, err := newFolder(opts.dir, "shop")
+	dir, err := newFolder(opts.dir)
 	if err != nil {
 		return err
 	}
@@ -168,7 +204,11 @@ func run(ctx context.Context, out io.Writer, opts options) error {
 	//    cleanly: canceling the context stops the service.
 	if opts.wait {
 		fmt.Fprintf(out, "\nOpen %s/ to see the pipelines. Ctrl-C to stop.\n", api)
-		return <-done
+		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+			return err
+		}
+		fmt.Fprintln(out, "Stopped.")
+		return nil
 	}
 	fmt.Fprintf(out, "\nThe service stops in %s (use -wait to keep it up).\n", opts.runFor)
 	select {
@@ -240,17 +280,10 @@ func getJSON(url string, result any) error {
 	return json.NewDecoder(resp.Body).Decode(result)
 }
 
-// newFolder returns dir, or a new temporary folder named name when dir is
-// empty. dir must be new or empty: the files of an earlier run were read
-// already, and the example would have nothing to do.
-func newFolder(dir, name string) (string, error) {
-	if dir == "" {
-		tmp, err := os.MkdirTemp("", "stream-example-")
-		if err != nil {
-			return "", err
-		}
-		dir = filepath.Join(tmp, name)
-	}
+// newFolder returns the absolute path of dir. dir must be new or empty:
+// the files of an earlier run were read already, and the example would
+// have nothing to do.
+func newFolder(dir string) (string, error) {
 	if entries, _ := os.ReadDir(dir); len(entries) > 0 {
 		return "", fmt.Errorf("folder %s is not empty: choose a new or empty folder", dir)
 	}

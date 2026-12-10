@@ -7,6 +7,7 @@ is stored: "recompute by difference".
 ```sh
 go run ./examples/run-definition-change              # from the repo root
 go run .                                             # from this folder
+go run ./examples/run-definition-change -keep        # keep that folder and say where it is
 go run ./examples/run-definition-change -dir ./demo  # choose the folder (new or empty)
 ```
 

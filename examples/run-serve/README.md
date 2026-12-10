@@ -8,6 +8,7 @@ program drops an input file and asks the API for the updates it causes.
 go run ./examples/run-serve              # from the repo root; stops after 5s
 go run .                                 # from this folder
 go run ./examples/run-serve -wait        # stays up until Ctrl-C: open the dashboard
+go run ./examples/run-serve -keep        # keep the temporary folder and say where it is
 go run ./examples/run-serve -addr 127.0.0.1:8090   # if 8081 is taken
 go run ./examples/run-serve -v           # also print the service's log
 ```

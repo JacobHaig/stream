@@ -8,6 +8,7 @@ nothing.
 ```sh
 go run ./examples/table-expectations              # from the repo root
 go run .                                          # from this folder
+go run ./examples/table-expectations -keep        # keep that folder and say where it is
 go run ./examples/table-expectations -dir ./demo  # choose the folder (new or empty)
 ```
 

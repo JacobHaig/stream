@@ -6,6 +6,7 @@ row exactly once. The checkpoints make this work.
 ```sh
 go run ./examples/run-checkpoints              # from the repo root
 go run .                                       # from this folder
+go run ./examples/run-checkpoints -keep        # keep that folder and say where it is
 go run ./examples/run-checkpoints -dir ./demo  # choose the folder (new or empty)
 ```
 

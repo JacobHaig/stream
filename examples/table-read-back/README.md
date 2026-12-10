@@ -8,6 +8,7 @@ to read.
 ```sh
 go run ./examples/table-read-back              # from the repo root
 go run .                                       # from this folder
+go run ./examples/table-read-back -keep        # keep that folder and say where it is
 go run ./examples/table-read-back -dir ./demo  # choose the folder (new or empty)
 ```
 

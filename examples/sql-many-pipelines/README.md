@@ -7,6 +7,7 @@ the order by itself.
 ```sh
 go run ./examples/sql-many-pipelines              # from the repo root
 go run .                                          # from this folder
+go run ./examples/sql-many-pipelines -keep        # keep that folder and say where it is
 go run ./examples/sql-many-pipelines -dir ./demo  # choose the folder (new or empty)
 ```
 

@@ -3,7 +3,8 @@
 // files and prints the history after each one. A late change in the second
 // batch is put in its place in the history.
 //
-//	go run ./examples/cdc-scd2              # uses a new temporary folder
+//	go run ./examples/cdc-scd2              # a new temporary folder, removed at the end
+//	go run ./examples/cdc-scd2 -keep        # keep that folder and say where it is
 //	go run ./examples/cdc-scd2 -dir ./demo  # uses ./demo (must be new or empty)
 package main
 
@@ -14,6 +15,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/signal"
 	"path/filepath"
 
 	"github.com/uhstray-io/stream"
@@ -45,13 +47,38 @@ const secondBatch = `id,name,region,seq,op
 `
 
 func main() {
-	dir := flag.String("dir", "", "folder for the input files, tables and checkpoints (default: a new temporary folder)")
+	dir := flag.String("dir", "", "folder for the input files, tables and checkpoints (default: a new temporary folder, removed at the end)")
+	keep := flag.Bool("keep", false, "keep the temporary folder instead of removing it")
 	flag.Parse()
 	slog.SetLogLoggerLevel(slog.LevelWarn) // show only the engine's warnings and errors
-	if err := run(context.Background(), os.Stdout, *dir); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(1)
+	os.Exit(start(os.Stdout, *dir, *keep))
+}
+
+// start runs the example in dir, or in a new temporary folder that it
+// removes at the end, unless keep is given. It returns the exit code
+// instead of exiting, so that the removal also runs after an error and
+// after Ctrl-C.
+func start(out io.Writer, dir string, keep bool) int {
+	if dir == "" {
+		tmp, err := os.MkdirTemp("", "stream-example-")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			return 1
+		}
+		dir = tmp
+		if keep {
+			defer fmt.Fprintln(out, "kept:", tmp)
+		} else {
+			defer os.RemoveAll(tmp)
+		}
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if err := run(ctx, out, dir); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return 1
+	}
+	return 0
 }
 
 // run is the whole example. The test calls it.
@@ -126,13 +153,10 @@ func runOnce(ctx context.Context, pipeline *stream.Pipeline, lake string) error 
 	return pipelineEngine.Run(ctx)
 }
 
-// newFolder returns dir, or a new temporary folder when dir is empty. dir
-// must be new or empty: the files of an earlier run were read already, and
-// the example would have nothing to do.
+// newFolder returns the absolute path of dir. dir must be new or empty:
+// the files of an earlier run were read already, and the example would
+// have nothing to do.
 func newFolder(dir string) (string, error) {
-	if dir == "" {
-		return os.MkdirTemp("", "stream-example-")
-	}
 	if entries, _ := os.ReadDir(dir); len(entries) > 0 {
 		return "", fmt.Errorf("folder %s is not empty: choose a new or empty folder", dir)
 	}

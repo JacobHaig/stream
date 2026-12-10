@@ -11,6 +11,7 @@ is the same, and the two programs print the same tables.
 ```sh
 go run ./examples/go-medallion              # from the repo root
 go run .                                    # from this folder
+go run ./examples/go-medallion -keep        # keep that folder and say where it is
 go run ./examples/go-medallion -dir ./demo  # choose the folder (new or empty)
 ```
 

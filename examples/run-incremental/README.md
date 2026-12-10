@@ -6,6 +6,7 @@ rows that change.
 ```sh
 go run ./examples/run-incremental              # from the repo root
 go run .                                       # from this folder
+go run ./examples/run-incremental -keep        # keep that folder and say where it is
 go run ./examples/run-incremental -dir ./demo  # choose the folder (new or empty)
 ```
 

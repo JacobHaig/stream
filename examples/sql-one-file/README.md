@@ -6,6 +6,7 @@ over JSON files. The program runs it once and prints the table.
 ```sh
 go run ./examples/sql-one-file              # from the repo root
 go run .                                    # from this folder
+go run ./examples/sql-one-file -keep        # keep that folder and say where it is
 go run ./examples/sql-one-file -dir ./demo  # choose the folder (new or empty)
 ```
 

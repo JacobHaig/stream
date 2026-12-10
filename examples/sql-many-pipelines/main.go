@@ -3,7 +3,8 @@
 // tables of "ingest", so the engine runs it after "ingest"; "audit" depends
 // on nothing, so it runs at the same time as "ingest".
 //
-//	go run ./examples/sql-many-pipelines              # uses a new temporary folder
+//	go run ./examples/sql-many-pipelines              # a new temporary folder, removed at the end
+//	go run ./examples/sql-many-pipelines -keep        # keep that folder and say where it is
 //	go run ./examples/sql-many-pipelines -dir ./demo  # uses ./demo (must be new or empty)
 package main
 
@@ -15,6 +16,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"text/tabwriter"
@@ -31,13 +33,43 @@ import (
 var project embed.FS
 
 func main() {
-	dir := flag.String("dir", "", "project folder (default: a new temporary folder)")
+	dir := flag.String("dir", "", "project folder (default: a new temporary folder, removed at the end)")
+	keep := flag.Bool("keep", false, "keep the temporary folder instead of removing it")
 	flag.Parse()
 	slog.SetLogLoggerLevel(slog.LevelWarn) // show only the engine's warnings and errors
-	if err := run(context.Background(), os.Stdout, *dir); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(1)
+	os.Exit(start(os.Stdout, *dir, *keep))
+}
+
+// start runs the example in dir, or in a project folder under a new
+// temporary folder that it removes at the end, unless keep is given. It
+// returns the exit code instead of exiting, so that the removal also runs
+// after an error and after Ctrl-C.
+func start(out io.Writer, dir string, keep bool) int {
+	if dir == "" {
+		tmp, err := os.MkdirTemp("", "stream-example-")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			return 1
+		}
+		dir = filepath.Join(tmp, "shop")
+		if keep {
+			defer fmt.Fprintln(out, "kept:", dir)
+		} else {
+			defer os.RemoveAll(tmp)
+		}
+		// run works inside the project folder, and Windows does not
+		// remove the folder a program is in.
+		if wd, err := os.Getwd(); err == nil {
+			defer os.Chdir(wd)
+		}
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if err := run(ctx, out, dir); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return 1
+	}
+	return 0
 }
 
 // run is the whole example. The test calls it.
@@ -45,7 +77,7 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	// 1. Make the project folder: pipelines/ and landing/, copied from this
 	//    example. The SQL names the input folders with relative paths, so
 	//    work inside the project folder.
-	dir, err := newFolder(dir, "shop")
+	dir, err := newFolder(dir)
 	if err != nil {
 		return err
 	}
@@ -119,17 +151,10 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	return nil
 }
 
-// newFolder returns dir, or a new temporary folder named name when dir is
-// empty. dir must be new or empty: the files of an earlier run were read
-// already, and the example would have nothing to do.
-func newFolder(dir, name string) (string, error) {
-	if dir == "" {
-		tmp, err := os.MkdirTemp("", "stream-example-")
-		if err != nil {
-			return "", err
-		}
-		dir = filepath.Join(tmp, name)
-	}
+// newFolder returns the absolute path of dir. dir must be new or empty:
+// the files of an earlier run were read already, and the example would
+// have nothing to do.
+func newFolder(dir string) (string, error) {
 	if entries, _ := os.ReadDir(dir); len(entries) > 0 {
 		return "", fmt.Errorf("folder %s is not empty: choose a new or empty folder", dir)
 	}

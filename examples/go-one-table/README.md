@@ -6,6 +6,7 @@ writes the input, runs the pipeline once, and prints the table.
 ```sh
 go run ./examples/go-one-table              # from the repo root
 go run .                                    # from this folder
+go run ./examples/go-one-table -keep        # keep that folder and say where it is
 go run ./examples/go-one-table -dir ./demo  # choose the folder (new or empty)
 ```
 
