@@ -4,7 +4,9 @@ A check that reports every one- or two-character name the Go code in this
 repo declares.
 
 ```sh
-go run ./internal/tools/shortnames ./...
+make names           # list every violation
+make names-check     # the gate; runs inside make check
+make names-baseline  # record progress; a count may only go down
 ```
 
 Each line reads:
@@ -105,6 +107,27 @@ When the type cannot be resolved the check **allows** the name. A type-check
 hiccup can therefore only report less, never report something wrong. The cost
 is that a range over a map whose type comes from another package may slip
 through.
+
+## The gate and the ratchet
+
+The repo did not start clean, so the check is a ratchet rather than a wall.
+
+`baseline.txt` holds one line per package: its import path and how many short
+names it still declares. `make names-check` fails when a package goes above
+its line, and when a package with no line declares any at all. New code
+therefore holds the rule from day one, while old code stays as it is until
+someone gets to it.
+
+`make names-baseline` rewrites the file from the current counts. It refuses
+when any count went up, so the baseline can only ever record progress; the
+one exception is the first write, which has nothing to compare against and
+seeds what it finds. A package that reaches zero loses its line and can never
+get one back.
+
+`examples/` is never in the baseline, at any count. Examples are the first
+code a new reader opens, so they are the house style or they are nothing. To
+put another folder under the same rule, add it to `zeroTolerance` in
+`baseline.go`.
 
 ## Tests
 

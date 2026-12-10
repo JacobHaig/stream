@@ -19,6 +19,15 @@ type Module struct {
 	Path string // the module line of go.mod, e.g. github.com/uhstray-io/stream
 }
 
+// relativeDir turns an import path back into the folder a user would type.
+func relativeDir(module Module, importPath string) string {
+	relative := strings.TrimPrefix(strings.TrimPrefix(importPath, module.Path), "/")
+	if relative == "" {
+		return "."
+	}
+	return relative
+}
+
 // ImportPathOf turns a folder into the import path of the package in it.
 func (module Module) ImportPathOf(dir string) string {
 	relative, err := filepath.Rel(module.Root, dir)

@@ -1,0 +1,53 @@
+# Short names allowed per package, for internal/tools/shortnames.
+#
+# Each line is an import path and how many one- or two-character names that
+# package still declares. The check fails when a package goes above its line,
+# and when a package with no line declares any at all. This is a ratchet: it
+# lets old code stay as it is while new code holds the rule.
+#
+# Run "make names" to see the names behind these counts, and
+# "make names-baseline" to record progress. A count may only go down.
+# Packages under examples/ may never appear here.
+github.com/uhstray-io/stream 494
+github.com/uhstray-io/stream/bench 255
+github.com/uhstray-io/stream/bench/cmd/compare 41
+github.com/uhstray-io/stream/bench/cmd/idlepoll 7
+github.com/uhstray-io/stream/bench/cmd/replay 30
+github.com/uhstray-io/stream/bench/cmd/report 3
+github.com/uhstray-io/stream/bench/gen 39
+github.com/uhstray-io/stream/bench/replay 272
+github.com/uhstray-io/stream/cmd/stream 22
+github.com/uhstray-io/stream/config 368
+github.com/uhstray-io/stream/e2e 175
+github.com/uhstray-io/stream/engine 1165
+github.com/uhstray-io/stream/format 307
+github.com/uhstray-io/stream/internal/cli 297
+github.com/uhstray-io/stream/internal/dataflow 1289
+github.com/uhstray-io/stream/internal/metrics 98
+github.com/uhstray-io/stream/internal/scenario/pageviews 25
+github.com/uhstray-io/stream/internal/scenario/sales 10
+github.com/uhstray-io/stream/internal/spine 361
+github.com/uhstray-io/stream/internal/spine/cmd/spinebench 92
+github.com/uhstray-io/stream/internal/sql/ast 207
+github.com/uhstray-io/stream/internal/sql/bind 275
+github.com/uhstray-io/stream/internal/sql/funcs 58
+github.com/uhstray-io/stream/internal/sql/lexer 56
+github.com/uhstray-io/stream/internal/sql/parser 251
+github.com/uhstray-io/stream/internal/sql/token 28
+github.com/uhstray-io/stream/internal/sqlproject 77
+github.com/uhstray-io/stream/observe 444
+github.com/uhstray-io/stream/plan 1252
+github.com/uhstray-io/stream/row 347
+github.com/uhstray-io/stream/schedule 427
+github.com/uhstray-io/stream/server 393
+github.com/uhstray-io/stream/source/files 319
+github.com/uhstray-io/stream/sqlproject 9
+github.com/uhstray-io/stream/storage 266
+github.com/uhstray-io/stream/storage/s3 129
+github.com/uhstray-io/stream/storage/s3/s3test 92
+github.com/uhstray-io/stream/storage/storagetest 92
+github.com/uhstray-io/stream/table 727
+github.com/uhstray-io/stream/typed 395
+github.com/uhstray-io/stream/typed/typedtest 77
+github.com/uhstray-io/stream/typed/typedtest/ref 97
+github.com/uhstray-io/stream/zset 86

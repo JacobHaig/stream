@@ -43,7 +43,8 @@ works. Then read docs/ARCHITECTURE.md and `plans/architecture/DECISIONS.md`.
     `serve`);
   - `cmd/stream/`: the `stream` binary, a thin `main` over `internal/cli`.
 - Tests: `_test.go` files next to the code. Docs: `plans/`.
-- Build and check: `make check` (gofmt check, `go vet`, `go test -race ./...`).
+- Build and check: `make check` (gofmt check, `go vet`, the short-name check,
+  `go test -race ./...`).
 - Benchmarks: `go run ./bench/cmd/report` (1M rows; `-size small` for a quick
   run). Compare two commits with `bench/ab.py` (see the handoff, §6).
 
@@ -104,6 +105,30 @@ These come from the foundation plan (§2) and apply to every change.
     `bench/ab.py` does this.
 13. **Port 8080 belongs to the owner.** Never bind it. Use 8081 or another
     free port, and check first.
+14. **A name says what the thing is.** No name of one or two characters:
+    not a `:=` or `var` local, not a parameter or a named result, not a
+    method receiver, not a range key or value, not a package-level var or
+    const, not a struct field. Why: a short name sends the reader back up
+    the file to find out what it holds, and it gets worse the further the
+    name travels. `for _, t := range tables` costs a look-up on every line
+    that then uses `t`; `for _, table := range tables` costs none. Three
+    characters is enough for a real word (`row`, `key`, `ctx`, `sum`), so
+    two is where the line is.
+
+    The only short names allowed are `_`, the counter of a three-clause
+    `for` loop, the key of a `range` when it really is an index (a map key
+    is data, so it needs a name), `ok` in the comma-ok idiom, and
+    `t *testing.T` / `b *testing.B` / `f *testing.F` in test files. A range
+    *value* is never one of them. Type parameters are not names for values
+    and are left alone.
+
+    `make names-check` enforces this and runs in `make check`. It is a
+    ratchet: `internal/tools/shortnames/baseline.txt` records what each
+    package still owes, a package may never go above its line, and a
+    package with no line must be at zero. `examples/` is at zero and stays
+    there. `make names` lists the names behind the counts;
+    `make names-baseline` records progress and refuses to record a rise.
+    See `internal/tools/shortnames/README.md`.
 
 ## Development lifecycle
 

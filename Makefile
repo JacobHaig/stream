@@ -27,7 +27,7 @@ FUZZTIME ?= 30s
 PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64
 
 .DEFAULT_GOAL := help
-.PHONY: help all check fmt fmt-check vet test test-fast e2e cover cover-html fuzz \
+.PHONY: help all check fmt fmt-check vet names names-check names-baseline test test-fast e2e cover cover-html fuzz \
 	build install release clean \
 	demo demo-data validate run run-continuous serve show \
 	examples example-medallion example-medallion-sql example-local example-typed \
@@ -41,7 +41,7 @@ help: ## Show this list
 
 all: check
 
-check: fmt-check vet test ## Everything CI checks: formatting, vet, all tests with the race detector
+check: fmt-check vet names-check test ## Everything CI checks: formatting, vet, short names, all tests with the race detector
 
 fmt: ## Format every Go file in place
 	gofmt -w .
@@ -51,6 +51,15 @@ fmt-check: ## Fail if a Go file is not formatted
 
 vet: ## Run go vet
 	$(GO) vet ./...
+
+names: ## List every one- or two-character name the code declares
+	$(GO) run ./internal/tools/shortnames ./...
+
+names-check: ## Fail if a package declares more short names than the baseline allows
+	$(GO) run ./internal/tools/shortnames -gate ./...
+
+names-baseline: ## Rewrite the short-name baseline; a count may only go down
+	$(GO) run ./internal/tools/shortnames -write-baseline ./...
 
 test: ## Run every test with the race detector (needs a C compiler)
 	$(GO) test -race ./...

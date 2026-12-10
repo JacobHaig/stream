@@ -9,7 +9,9 @@
 //
 // Usage:
 //
-//	go run ./internal/tools/shortnames ./...
+//	go run ./internal/tools/shortnames ./...                  list every violation
+//	go run ./internal/tools/shortnames -gate ./...            fail above the baseline
+//	go run ./internal/tools/shortnames -write-baseline ./...  lower the baseline
 //
 // The exit code is 1 when the run has something to report and 2 when the tool
 // itself fails. README.md in this folder has the rule in full.
@@ -22,6 +24,11 @@ import (
 	"os"
 	"sort"
 )
+
+// maxShownPerPackage caps what the gate prints for one package. A package
+// that rises by one name should not bury the reason under a thousand lines
+// of debt that was already there.
+const maxShownPerPackage = 20
 
 const usage = `shortnames reports one- and two-character names that Go code declares.
 
@@ -39,11 +46,18 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) int {
 	commandFlags := flag.NewFlagSet("shortnames", flag.ContinueOnError)
 	commandFlags.SetOutput(stderr)
+	gateMode := commandFlags.Bool("gate", false, "fail only when a package has more violations than the baseline allows")
+	writeMode := commandFlags.Bool("write-baseline", false, "rewrite the baseline file; a count may only go down")
+	baselineFlag := commandFlags.String("baseline", "", "baseline file (default: "+defaultBaselineRelPath+" inside the module)")
 	commandFlags.Usage = func() {
 		fmt.Fprint(stderr, usage)
 		commandFlags.PrintDefaults()
 	}
 	if err := commandFlags.Parse(args); err != nil {
+		return 2
+	}
+	if *gateMode && *writeMode {
+		fmt.Fprintln(stderr, "shortnames: -gate and -write-baseline do not go together")
 		return 2
 	}
 
@@ -72,7 +86,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "shortnames:", err)
 		return 2
 	}
-	return listCommand(module, packages, stdout)
+
+	baselinePath := *baselineFlag
+	if baselinePath == "" {
+		baselinePath = module.defaultBaselinePath()
+	}
+
+	switch {
+	case *writeMode:
+		return writeBaselineCommand(module, packages, baselinePath, stdout, stderr)
+	case *gateMode:
+		return gateCommand(module, packages, baselinePath, stdout, stderr)
+	default:
+		return listCommand(module, packages, stdout)
+	}
 }
 
 // listCommand prints every violation, then a count per package, then the
@@ -95,6 +122,71 @@ func listCommand(module Module, packages []Package, stdout io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "\n%d name(s) in %d package(s)\n", total, countNonEmpty(packages))
 	return 1
+}
+
+// gateCommand is the ratchet. It fails only for a package that has more
+// violations than the baseline allows, so existing debt does not block work
+// while new debt does.
+func gateCommand(module Module, packages []Package, baselinePath string, stdout, stderr io.Writer) int {
+	baseline, _, err := readBaseline(baselinePath)
+	if err != nil {
+		fmt.Fprintln(stderr, "shortnames:", err)
+		return 2
+	}
+	risen := baseline.Risen(module, packages)
+	if len(risen) == 0 {
+		fmt.Fprintf(stdout, "shortnames: ok (%d name(s) within the baseline)\n", totalFindings(packages))
+		return 0
+	}
+	for _, rise := range risen {
+		fmt.Fprintf(stdout, "%s: %d short name(s), %d allowed\n", rise.ImportPath, rise.Count, rise.Allowed)
+		if rise.Allowed == 0 && rise.MustBeZero {
+			fmt.Fprintf(stdout, "  (%s, so it must stay at zero)\n", zeroToleranceReason)
+		}
+		shown := rise.Findings
+		if len(shown) > maxShownPerPackage {
+			shown = shown[:maxShownPerPackage]
+		}
+		for _, finding := range shown {
+			fmt.Fprintln(stdout, "  "+finding.Report(module.Root))
+		}
+		if len(shown) < len(rise.Findings) {
+			fmt.Fprintf(stdout, "  ... and %d more; run `go run ./internal/tools/shortnames ./%s` for the rest\n",
+				len(rise.Findings)-len(shown), relativeDir(module, rise.ImportPath))
+		}
+	}
+	fmt.Fprintf(stdout, "\nFix the names above, or run `make names-baseline` if a count went down elsewhere.\n")
+	return 1
+}
+
+// writeBaselineCommand rewrites the baseline from the current counts. Once a
+// baseline exists it refuses when a count went up, so the file can only ever
+// record progress. The first write has nothing to compare against and seeds
+// whatever is there, except in the folders that must stay at zero.
+func writeBaselineCommand(module Module, packages []Package, baselinePath string, stdout, stderr io.Writer) int {
+	baseline, exists, err := readBaseline(baselinePath)
+	if err != nil {
+		fmt.Fprintln(stderr, "shortnames:", err)
+		return 2
+	}
+	risen := baseline.Risen(module, packages)
+	if !exists {
+		risen = onlyZeroFolders(risen)
+	}
+	if len(risen) > 0 {
+		fmt.Fprintln(stdout, "shortnames: refusing to write the baseline; these counts went up:")
+		for _, rise := range risen {
+			fmt.Fprintf(stdout, "  %s: %d now, %d allowed\n", rise.ImportPath, rise.Count, rise.Allowed)
+		}
+		return 1
+	}
+	next := baselineFrom(module, packages)
+	if err := writeBaseline(baselinePath, next); err != nil {
+		fmt.Fprintln(stderr, "shortnames:", err)
+		return 2
+	}
+	fmt.Fprintf(stdout, "shortnames: wrote %s (%d package(s), %d name(s))\n", baselinePath, len(next), totalFindings(packages))
+	return 0
 }
 
 func sortedFindings(packages []Package) []Finding {

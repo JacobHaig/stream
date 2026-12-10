@@ -90,6 +90,16 @@ To compare two commits, build `./bench/cmd/report` at each and run
   for the state of the project and the open work.
 - Read **AGENTS.md** first (ground rules: stdlib by default, the generic-method rule,
   reference-evaluator tests, `-race`), then **[ARCHITECTURE.md](ARCHITECTURE.md)**.
+- **Names say what the thing is.** No name of one or two characters, anywhere
+  a value is declared: locals, parameters, named results, method receivers,
+  range keys and values, package-level vars and consts, struct fields. A
+  short name sends the reader back up the file to find out what it holds, and
+  it gets worse the further the name travels. Write `for _, table := range
+  tables`, not `for _, t := range tables`. The only exceptions are `_`, a
+  three-clause `for` counter, a range key that really is an index, `ok` in
+  the comma-ok idiom, and `t`/`b`/`f` for the testing types in test files.
+  `make names` lists violations, `make names-check` is the gate inside `make
+  check`, and `internal/tools/shortnames/README.md` has the rule in full.
 - Plans live in `plans/development/`; work status lives in the work tracker
   and the PRs, not in a file.
 - Decisions live in `plans/architecture/` (start at `DECISIONS.md`).
