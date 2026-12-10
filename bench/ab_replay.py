@@ -9,11 +9,15 @@ Build the binaries as for ab.py, with ./bench/cmd/replay. For example:
 
 Runs BASE, HEAD, BASE, HEAD ... RUNS times each and prints, per side, the
 median and range of: the time in updates, rows per second, the median
-batch, the peak heap, and the state written and peak lake size (which
-should not change unless the change is about them). It also counts the runs
-that passed and matched their golden file. The time in updates counts
-faster or slower only when the ranges do not overlap and the medians
-differ by at least 10%, as in ab.py.
+batch, the peak heap, what the run allocated (in bytes and objects, in
+total and per input row), the peak input held at once, and the state
+written and peak lake size (which should not change unless the change is
+about them). It also counts the runs that passed and matched their golden
+file. The time in updates counts faster or slower only when the ranges do
+not overlap and the medians differ by at least 10%, as in ab.py.
+
+A memory change is claimed the same way, on "alloc MiB", "alloc obj/row"
+and "peak heap MiB": the ranges must not overlap.
 """
 import re
 import statistics
@@ -25,8 +29,12 @@ PATTERNS = {
     "rows/s": (r"in updates \((\d+) rows/s\)", None),
     "batch median ms": (r"per batch\s+median ([\d.]+) ms", None),
     "peak heap MiB": (r"heap\s+peak ([\d.]+) MiB", None),
+    "alloc MiB": (r"allocated\s+([\d.]+) (MiB|GiB) in", None),
+    "alloc B/row": (r"run: (\d+) bytes and", None),
+    "alloc obj/row": (r"bytes and ([\d.]+) objects per input row", None),
     "state MiB": (r"state\s+([\d.]+) (MiB|GiB) written", None),
     "lake MiB": (r"lake\s+peak ([\d.]+) (MiB|GiB)", None),
+    "input peak MiB": (r"input\s+peak ([\d.]+) (MiB|GiB) held", None),
 }
 
 
@@ -85,11 +93,12 @@ def main():
             continue
         ratio = statistics.median(b) / statistics.median(h) if statistics.median(h) else float("nan")
         verdict = ""
-        if name == "updates s":
+        if name in ("updates s", "alloc MiB", "alloc B/row", "alloc obj/row", "peak heap MiB"):
+            less, more = ("faster", "slower") if name == "updates s" else ("less", "more")
             if max(h) < min(b) and ratio >= 1.1:
-                verdict = "faster"
+                verdict = less
             elif min(h) > max(b) and ratio <= 1 / 1.1:
-                verdict = "slower"
+                verdict = more
             else:
                 verdict = "no measurable difference (ranges overlap)"
         print(f"{name:18} {fmt(b):>28} {fmt(h):>28}  {ratio:5.2f}x {verdict}")

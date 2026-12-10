@@ -105,6 +105,7 @@ func (r *runner) fullChecks(evs []engine.Event, st *BatchStat) {
 			}
 			st.Epochs++
 			r.addEpoch(ev, st)
+			r.stateWritten(ev.Epoch, st)
 			for _, n := range ev.Nodes {
 				if isSource(n.Label) {
 					read[n.Label] += int64(n.Rows)

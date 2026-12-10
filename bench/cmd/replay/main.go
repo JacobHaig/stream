@@ -117,10 +117,11 @@ func run() int {
 		return 2
 	}
 	keepFiles := *keepInput || *keep
-	// The lake is on disk whatever the input does, and the deliveries
-	// that are still in flight add to it.
+	// The lake is on disk whatever the input does. Input files are
+	// deleted as they are read, so they need room only when they are
+	// kept, or when a full load delivers them all before the update.
 	need := replay.EstimateBytes(size) * 3
-	if landing == "" || keepFiles {
+	if landing == "" && (keepFiles || *full) {
 		need += replay.EstimateBytes(size)
 	}
 	if free, ok := freeBytes(filepath.Dir(work)); ok && free < need+1<<30 {
@@ -425,8 +426,32 @@ func memory(all []replay.BatchStat) {
 	fmt.Printf("allocated   %s in %s objects over the run: %.0f bytes and %.2f objects per input row\n",
 		gib(int64(allocBytes)), count(allocObjects), float64(allocBytes)/float64(rows), float64(allocObjects)/float64(rows))
 	fmt.Printf("collector   %d cycles during the updates; live heap %s after the last one\n", cycles, mib(int64(live)))
+	// Whether the cost per row stays flat as the tables grow is the
+	// question a run answers without -measure.
+	fmt.Println()
+	fmt.Println("quarter          rows   B/row   obj/row   peak heap   live heap")
+	for q := range 4 {
+		lo, hi := q*len(all)/4, (q+1)*len(all)/4
+		if hi <= lo {
+			continue
+		}
+		var qr, qb, qo, peak uint64
+		for _, s := range all[lo:hi] {
+			qr += uint64(s.ViewRows + s.UserRows)
+			qb, qo = qb+s.AllocBytes, qo+s.AllocObjects
+			peak = max(peak, s.PeakHeap)
+		}
+		if qr == 0 {
+			continue
+		}
+		fmt.Printf("%-10s %10d %7.0f %9.2f %11s %11s\n",
+			fmt.Sprintf("%d-%d", all[lo].Batch, all[hi-1].Batch), qr,
+			float64(qb)/float64(qr), float64(qo)/float64(qr), mib(int64(peak)), mib(int64(all[hi-1].LiveHeap)))
+	}
+
 	if stageBytes == 0 {
-		fmt.Println("            (per step and per layer need -measure)")
+		fmt.Println()
+		fmt.Println("(allocations per step and per layer need -measure)")
 		return
 	}
 
@@ -463,27 +488,6 @@ func memory(all []replay.BatchStat) {
 		}
 		fmt.Printf("%-14s %10.1f %15s %10d %10.0f %11.2f\n",
 			replay.Layer(l), float64(b)/(1<<20), count(o), in, perB, perO)
-	}
-
-	fmt.Println()
-	fmt.Println("quarter          rows   B/row   obj/row   peak heap   live heap")
-	for q := range 4 {
-		lo, hi := q*len(all)/4, (q+1)*len(all)/4
-		if hi <= lo {
-			continue
-		}
-		var qr, qb, qo, peak uint64
-		for _, s := range all[lo:hi] {
-			qr += uint64(s.ViewRows + s.UserRows)
-			qb, qo = qb+s.AllocBytes, qo+s.AllocObjects
-			peak = max(peak, s.PeakHeap)
-		}
-		if qr == 0 {
-			continue
-		}
-		fmt.Printf("%-10s %10d %7.0f %9.2f %11s %11s\n",
-			fmt.Sprintf("%d-%d", all[lo].Batch, all[hi-1].Batch), qr,
-			float64(qb)/float64(qr), float64(qo)/float64(qr), mib(int64(peak)), mib(int64(all[hi-1].LiveHeap)))
 	}
 }
 

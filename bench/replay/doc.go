@@ -18,6 +18,49 @@
 // under new names, holds user changes up, and adds empty batches. The
 // disorder is data in the schedule; the runner treats every batch alike.
 //
+// # The data
+//
+// No file of the input is stored for longer than it is needed. Each one
+// is generated from the seed just before the engine needs it and deleted
+// once the update that read it has committed, so a gigabyte of input
+// costs the few files in flight, not a gigabyte. By default the files do
+// not touch the file system at all: Config.Landing takes a mem:// URL,
+// and the command's -input flag chooses. Config.KeepInput keeps them,
+// which a kept run needs so that the stream command can open it.
+//
+// Deleting a file that has been read is safe because the engine reads
+// each file exactly once, and its offset names every file it has
+// processed. The two things that would read an old file again, replaying
+// an epoch that did not commit and recomputing a table from the start of
+// history, cannot happen here: an update returns only after its epoch
+// commits, and the checks below fail the run on any recompute or full
+// refresh. A wrong deletion shows up as a failed run, not a wrong
+// result.
+//
+// # Two ways to deliver
+//
+// The default delivers the schedule batch by batch, one update each.
+// Config.Full delivers every file before the first update, so the engine
+// loads the whole input at once, in as many epochs as the file source's
+// per-epoch byte budget needs. The two must end in the same tables, with
+// the same checksums and totals, and that is checked against the same
+// golden file; what they cost in memory is what differs. Config.
+// Continuous is a third way: one engine with a continuous trigger while
+// the batches are written back to back (see RunContinuous). Continuous
+// runs keep their input, because nothing tells the runner when a file has
+// been read.
+//
+// # What a run measures
+//
+// Besides time and rows, every run reports what it allocated, in bytes
+// and objects, per input row, and how the peak and live heap move over
+// the run. Config.Measure adds the allocations of each step of an epoch
+// (plan, read, compute, write, checkpoint) and of each layer of the
+// pipeline (see Layer), which is what makes a change to one layer
+// visible. It runs the operators one at a time, because that is what
+// makes an operator's share its own, so a run with it measures memory
+// and not speed.
+//
 // The pipeline (see SQL) is a medallion: bronze events_raw keeps every
 // record; events applies AUTO CDC on event_id ordered by version (so a
 // resent file changes nothing and a correction wins in any order) and drops
