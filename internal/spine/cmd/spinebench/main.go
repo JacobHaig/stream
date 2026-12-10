@@ -12,20 +12,30 @@
 //
 // Every number it prints names what limits it, because a throughput on its
 // own cannot be acted on (AGENTS.md rule 12).
+//
+// The changes are generated in this process from the seed, so the command
+// reads no input file. The spine directory is removed when the command
+// ends, on success, on an error and on Ctrl-C, unless -keep is given. The
+// report says what the run held on disk at its peak and what is left.
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io/fs"
 	"math/rand/v2"
 	"os"
+	"os/signal"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -57,7 +67,13 @@ type config struct {
 	batchSize int
 }
 
-func main() {
+func main() { os.Exit(run()) }
+
+// run parses the flags, measures, and returns the exit code. It returns
+// instead of exiting, so that its deferred cleanup always removes the
+// spine directory. A measurement that leaves gigabytes behind is one
+// nobody runs twice.
+func run() int {
 	var (
 		memStr   = flag.String("mem", "64MiB", "write-buffer budget before a flush")
 		cacheStr = flag.String("cache", "32MiB", "block-cache budget (0 disables the cache)")
@@ -65,7 +81,7 @@ func main() {
 		limitStr = flag.String("gomemlimit", "", "set GOMEMLIMIT for the run (empty: leave it alone)")
 		cfg      config
 	)
-	flag.StringVar(&cfg.dir, "dir", "", "where to put the spine (default: a new folder under the temp directory)")
+	flag.StringVar(&cfg.dir, "dir", "", "where to put the spine, empty or new (default: a new folder under the temp directory)")
 	flag.IntVar(&cfg.changes, "changes", 2_000_000, "number of changes to feed in")
 	flag.IntVar(&cfg.keys, "keys", 200_000, "number of distinct keys")
 	flag.IntVar(&cfg.rowsPer, "rows", 4, "distinct rows per key")
@@ -78,7 +94,7 @@ func main() {
 	flag.Uint64Var(&cfg.seed, "seed", 1, "generator seed")
 	flag.StringVar(&cfg.label, "label", "", "a note recorded with the results")
 	flag.StringVar(&cfg.jsonPath, "json", "", "also write the report as JSON to this file")
-	flag.BoolVar(&cfg.keep, "keep", false, "keep the spine directory afterwards")
+	flag.BoolVar(&cfg.keep, "keep", false, "keep the spine directory afterwards (default: remove it, however the run ends)")
 	flag.BoolVar(&cfg.verify, "verify", true, "check the whole spine against the oracle")
 	flag.BoolVar(&cfg.fullScan, "fullscan", true, "time a full scan, to compare with one key group")
 	flag.BoolVar(&cfg.compact, "compact", true, "merge everything into one run and time it")
@@ -87,24 +103,24 @@ func main() {
 
 	var err error
 	if cfg.mem, err = parseSize(*memStr); err != nil {
-		fail("-mem: %v", err)
+		return fail("-mem: %v", err)
 	}
 	if cfg.cache, err = parseSize(*cacheStr); err != nil {
-		fail("-cache: %v", err)
+		return fail("-cache: %v", err)
 	}
 	var block int64
 	if block, err = parseSize(*blockStr); err != nil {
-		fail("-block: %v", err)
+		return fail("-block: %v", err)
 	}
 	cfg.block = int(block)
 	if *limitStr != "" {
 		if cfg.memLimit, err = parseSize(*limitStr); err != nil {
-			fail("-gomemlimit: %v", err)
+			return fail("-gomemlimit: %v", err)
 		}
 		debug.SetMemoryLimit(cfg.memLimit)
 	}
 	if cfg.rowsPer < 1 || cfg.rowsPer > 9999 {
-		fail("-rows must be between 1 and 9999")
+		return fail("-rows must be between 1 and 9999")
 	}
 	if cfg.keySize < 10 {
 		cfg.keySize = 10
@@ -113,32 +129,139 @@ func main() {
 		cfg.rowSize = 5
 	}
 	if cfg.dir == "" {
-		cfg.dir, err = os.MkdirTemp("", "spinebench-")
-		if err != nil {
-			fail("make a scratch directory: %v", err)
+		if cfg.dir, err = os.MkdirTemp("", "spinebench-"); err != nil {
+			return fail("make a scratch directory: %v", err)
 		}
+	} else if abs, err := filepath.Abs(cfg.dir); err == nil {
+		cfg.dir = abs
 	}
-	rep, err := run(cfg)
+	defer cleanup(cfg)
+
+	// Ctrl-C cancels the measurement instead of killing the process, so
+	// the cleanup above still runs. The measurement notices at the next
+	// batch or phase boundary.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	watch := watchDisk(cfg.dir, 500*time.Millisecond)
+	rep, err := measure(ctx, cfg)
+	peak := watch.stop()
 	if err != nil {
-		fail("%v", err)
+		return fail("%v", err)
 	}
+	rep.Dir, rep.PeakDiskBytes = cfg.dir, peak
+	rep.FinalDiskBytes, _ = dirBytes(cfg.dir)
 	fmt.Print(rep.text())
 	if cfg.jsonPath != "" {
 		data, _ := json.MarshalIndent(rep, "", "  ")
 		if err := os.WriteFile(cfg.jsonPath, append(data, '\n'), 0o666); err != nil {
-			fail("write %s: %v", cfg.jsonPath, err)
+			return fail("write %s: %v", cfg.jsonPath, err)
 		}
 	}
-	if !cfg.keep {
-		os.RemoveAll(cfg.dir)
-	} else {
-		fmt.Printf("\nspine kept in %s\n", cfg.dir)
+	return 0
+}
+
+// fail reports the error and returns the exit code, so that the caller's
+// deferred cleanup still runs.
+func fail(format string, args ...any) int {
+	fmt.Fprintf(os.Stderr, "spinebench: "+format+"\n", args...)
+	return 1
+}
+
+// cleanup removes the spine directory unless -keep was given, then says
+// what is left, so the reader does not have to take the removal on trust.
+func cleanup(cfg config) {
+	if cfg.keep {
+		n, _ := dirBytes(cfg.dir)
+		fmt.Printf("\nspine kept in %s, %s on disk\n", cfg.dir, size(n))
+		return
+	}
+	if err := os.RemoveAll(cfg.dir); err != nil {
+		fmt.Fprintf(os.Stderr, "spinebench: remove %s: %v\n", cfg.dir, err)
+		return
+	}
+	n, _ := dirBytes(cfg.dir)
+	fmt.Printf("\nremoved %s, %s left on disk\n", cfg.dir, size(n))
+}
+
+// dirBytes is the bytes the files under dir take. A missing directory is
+// zero bytes, and so is a file that a compaction deleted mid-walk.
+func dirBytes(dir string) (int64, error) {
+	var total int64
+	err := filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		switch {
+		case os.IsNotExist(err):
+			return nil
+		case err != nil:
+			return err
+		case d.IsDir():
+			return nil
+		}
+		info, err := d.Info()
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		total += info.Size()
+		return nil
+	})
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
+	return total, err
+}
+
+// diskWatch samples the bytes the spine holds, so the report can say what
+// the run cost on disk at its peak and not only what it left. The peak is
+// reached inside a compaction, where the old runs and the merged run are
+// both on disk, which no sample at an epoch boundary would see.
+type diskWatch struct {
+	dir  string
+	peak atomic.Int64
+	done chan struct{}
+	gone chan struct{}
+}
+
+func watchDisk(dir string, every time.Duration) *diskWatch {
+	w := &diskWatch{dir: dir, done: make(chan struct{}), gone: make(chan struct{})}
+	go func() {
+		defer close(w.gone)
+		t := time.NewTicker(every)
+		defer t.Stop()
+		for {
+			w.sample()
+			select {
+			case <-w.done:
+				return
+			case <-t.C:
+			}
+		}
+	}()
+	return w
+}
+
+func (w *diskWatch) sample() {
+	if n, err := dirBytes(w.dir); err == nil && n > w.peak.Load() {
+		w.peak.Store(n)
 	}
 }
 
-func fail(format string, args ...any) {
-	fmt.Fprintf(os.Stderr, "spinebench: "+format+"\n", args...)
-	os.Exit(1)
+// stop ends the sampling, takes one last sample, and returns the peak.
+func (w *diskWatch) stop() int64 {
+	close(w.done)
+	<-w.gone
+	w.sample()
+	return w.peak.Load()
+}
+
+// stopped turns a cancelled context into an error the reader can act on.
+func stopped(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("stopped before the measurement finished: %w", err)
+	}
+	return nil
 }
 
 // Report is everything one run measured.
@@ -198,6 +321,7 @@ type Report struct {
 	Lookups       int     `json:"lookups"`
 	ColdP50Micros float64 `json:"cold_lookup_p50_us"`
 	ColdP99Micros float64 `json:"cold_lookup_p99_us"`
+	ColdHitRate   float64 `json:"cold_cache_hit_rate"`
 	WarmP50Micros float64 `json:"warm_lookup_p50_us"`
 	WarmP99Micros float64 `json:"warm_lookup_p99_us"`
 	CacheHitRate  float64 `json:"warm_cache_hit_rate"`
@@ -220,9 +344,14 @@ type Report struct {
 	PeakRSSBytes  int64   `json:"peak_rss_bytes"`
 	RSSCeiling    int64   `json:"rss_ceiling_bytes"`
 	RSSOverBudget float64 `json:"peak_rss_over_ceiling"`
+
+	Dir            string  `json:"dir"`
+	PeakDiskBytes  int64   `json:"peak_disk_bytes"`
+	FinalDiskBytes int64   `json:"final_disk_bytes"`
+	StateOverMem   float64 `json:"state_over_mem_budget"`
 }
 
-func run(cfg config) (*Report, error) {
+func measure(ctx context.Context, cfg config) (*Report, error) {
 	rep := &Report{
 		Label: cfg.label, When: time.Now().Format(time.RFC3339), Go: runtime.Version(),
 		OSArch: runtime.GOOS + "/" + runtime.GOARCH, GOMAXPROCS: runtime.GOMAXPROCS(0),
@@ -241,6 +370,10 @@ func run(cfg config) (*Report, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Close whatever spine the variable holds, on every path. On Windows
+	// a run file that is still open cannot be deleted, so the cleanup
+	// needs this even when the measurement fails.
+	defer func() { s.Close() }()
 
 	// The oracle is one int64 per (key, row) cell, so it costs 8 bytes a
 	// cell rather than a Go map entry, and it is exact. It is not built
@@ -257,6 +390,9 @@ func run(cfg config) (*Report, error) {
 	var genNanos int64
 	loadStart := time.Now()
 	for done := 0; done < cfg.changes; {
+		if err := stopped(ctx); err != nil {
+			return nil, err
+		}
 		n := min(cfg.batchSize, cfg.changes-done)
 		t0 := time.Now()
 		batch = g.fill(batch[:0], done, n, oracle)
@@ -300,6 +436,9 @@ func run(cfg config) (*Report, error) {
 		rep.BytesPerEntry = float64(rep.CheckpointBytes) / float64(rep.CheckpointEntries)
 	}
 
+	if err := stopped(ctx); err != nil {
+		return nil, err
+	}
 	if cfg.compact {
 		t0 := time.Now()
 		if err := s.Compact(); err != nil {
@@ -317,7 +456,15 @@ func run(cfg config) (*Report, error) {
 		rep.CheckpointBytes, rep.CheckpointEntries = after.Bytes(), after.Entries()
 		rep.RunsPerLevel = s.Runs()
 	}
+	// The ratio the run is about: the state the spine holds, against the
+	// write-buffer budget it holds it behind.
+	if cfg.mem > 0 {
+		rep.StateOverMem = float64(rep.CheckpointBytes) / float64(cfg.mem)
+	}
 
+	if err := stopped(ctx); err != nil {
+		return nil, err
+	}
 	if cfg.verify {
 		t0 := time.Now()
 		scanned, mismatches, err := verify(s, g, oracle, cfg)
@@ -337,9 +484,15 @@ func run(cfg config) (*Report, error) {
 		}
 	}
 
-	// Cold: reopen so the block cache is empty. The operating system's
-	// own page cache is still warm, so this is a cold block cache, not a
-	// cold disk; a cold disk needs the cache dropped from outside.
+	if err := stopped(ctx); err != nil {
+		return nil, err
+	}
+	// Cold: reopen so the block cache is empty, and empty it again before
+	// every lookup, so no probe is served by a block an earlier probe
+	// left behind. The reported cold hit rate is the evidence, and it is
+	// zero. The operating system's own page cache is still warm, so this
+	// is a cold block cache and not a cold disk; a cold disk needs the
+	// page cache dropped from outside the process.
 	s.Close()
 	s, err = spine.Open(cfg.dir, opt)
 	if err != nil {
@@ -347,12 +500,25 @@ func run(cfg config) (*Report, error) {
 	}
 	probes := g.probes(cfg.lookups)
 	rep.Lookups = len(probes)
-	rep.ColdP50Micros, rep.ColdP99Micros, err = timeLookups(s, probes)
+	hits0, misses0 := s.Stats().CacheHits, s.Stats().CacheMisses
+	rep.ColdP50Micros, rep.ColdP99Micros, err = timeLookups(s, probes, true)
 	if err != nil {
 		return nil, err
 	}
-	hits0, misses0 := s.Stats().CacheHits, s.Stats().CacheMisses
-	rep.WarmP50Micros, rep.WarmP99Micros, err = timeLookups(s, probes)
+	st = s.Stats()
+	if h, mi := st.CacheHits-hits0, st.CacheMisses-misses0; h+mi > 0 {
+		rep.ColdHitRate = float64(h) / float64(h+mi)
+	}
+
+	// Warm: one pass to fill the cache, then the same probes timed. The
+	// first pass is needed because the cold pass above left the cache
+	// empty on purpose.
+	if _, _, err = timeLookups(s, probes, false); err != nil {
+		return nil, err
+	}
+	st = s.Stats()
+	hits0, misses0 = st.CacheHits, st.CacheMisses
+	rep.WarmP50Micros, rep.WarmP99Micros, err = timeLookups(s, probes, false)
 	if err != nil {
 		return nil, err
 	}
@@ -361,6 +527,9 @@ func run(cfg config) (*Report, error) {
 		rep.CacheHitRate = float64(h) / float64(h+mi)
 	}
 
+	if err := stopped(ctx); err != nil {
+		return nil, err
+	}
 	// A key group's share of the time should track its share of the
 	// entries, not the size of the spine.
 	group := uint16(rand.New(rand.NewPCG(cfg.seed, 99)).IntN(cfg.groups))
@@ -471,9 +640,15 @@ func verify(s *spine.Spine, g *generator, oracle []int64, cfg config) (scanned, 
 }
 
 // timeLookups returns the p50 and p99 of a point lookup, in microseconds.
-func timeLookups(s *spine.Spine, probes []probe) (p50, p99 float64, err error) {
+// With cold set, the block cache is emptied before each lookup, so the
+// measurement is of a lookup that the cache cannot serve. Emptying it is
+// outside the stopwatch.
+func timeLookups(s *spine.Spine, probes []probe, cold bool) (p50, p99 float64, err error) {
 	d := make([]time.Duration, len(probes))
 	for i, p := range probes {
+		if cold {
+			s.DropCache()
+		}
 		sw := startStopwatch()
 		if _, err := s.Get(p.group, p.key); err != nil {
 			return 0, 0, err
@@ -751,6 +926,10 @@ func (r *Report) text() string {
 	line("checkpoint")
 	line("  size            %s over %d entries, %.1f bytes/entry",
 		size(r.CheckpointBytes), r.CheckpointEntries, r.BytesPerEntry)
+	if r.MemBudget > 0 {
+		line("  state vs memory %.1fx the write-buffer budget, %.1fx the write buffer plus the block cache",
+			r.StateOverMem, float64(r.CheckpointBytes)/float64(r.MemBudget+r.Cache))
+	}
 	line("  runs per level  %v", r.RunsPerLevel)
 	if r.CompactSeconds > 0 {
 		line("  full compaction %.2fs, %.1f MB/s out, %.0f entries/s", r.CompactSeconds, r.CompactMBPerSec, r.CompactEntriesPS)
@@ -769,9 +948,11 @@ func (r *Report) text() string {
 	}
 	line("")
 	line("point lookups   %d random keys", r.Lookups)
-	line("  cold cache      p50 %.1f us, p99 %.1f us", r.ColdP50Micros, r.ColdP99Micros)
-	line("  warm cache      p50 %.1f us, p99 %.1f us, hit rate %.1f%%", r.WarmP50Micros, r.WarmP99Micros, 100*r.CacheHitRate)
-	line("  note            cold means an empty block cache; the operating system's page cache is still warm")
+	line("  cold cache      p50 %.1f us, p99 %.1f us, hit rate %.1f%% (the block cache is emptied before every lookup)",
+		r.ColdP50Micros, r.ColdP99Micros, 100*r.ColdHitRate)
+	line("  warm cache      p50 %.1f us, p99 %.1f us, hit rate %.1f%% (one pass first, to fill the cache)",
+		r.WarmP50Micros, r.WarmP99Micros, 100*r.CacheHitRate)
+	line("  note            cold means an empty block cache. The operating system's page cache is still warm")
 	line("")
 	line("range read")
 	line("  one key group   %.3fs for %d entries", r.GroupScanSeconds, r.GroupScanEntries)
@@ -782,7 +963,7 @@ func (r *Report) text() string {
 	}
 	line("")
 	line("garbage collector and memory")
-	line("  GC CPU share    %.2f%%   (the plan's fail condition is about 15%% on a 20 GiB spine)", 100*r.GCCPUShare)
+	line("  GC CPU share    %.2f%%   (the plan's fail condition is about 15%% on a spine far larger than memory)", 100*r.GCCPUShare)
 	line("  GC cycles       %d", r.GCCycles)
 	line("  GC pauses       p50 %.3f ms, p99 %.3f ms, max %.3f ms", r.GCPauseP50Ms, r.GCPauseP99Ms, r.GCPauseMaxMs)
 	line("  heap live       %s, mapped by the runtime %s", size(int64(r.HeapLiveBytes)), size(int64(r.RuntimeBytes)))
@@ -792,6 +973,12 @@ func (r *Report) text() string {
 			size(r.RSSCeiling), r.RSSOverBudget)
 	} else {
 		line("  peak RSS        not available on this system; use the runtime figure above")
+	}
+	if r.PeakDiskBytes > 0 {
+		line("")
+		line("disk")
+		line("  peak            %s under %s, sampled twice a second", size(r.PeakDiskBytes), r.Dir)
+		line("  at the end      %s", size(r.FinalDiskBytes))
 	}
 	return b.String()
 }

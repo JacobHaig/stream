@@ -58,9 +58,9 @@ points and reopens each spine:
 
 Measurements, all from one command:
 
-    make spine-bench          # small, seconds
-    make spine-bench-full     # P1 correctness and throughput, 50M changes
-    make spine-bench-20g      # P1 memory, latency and GC, a 20 GiB spine
+    make spine-bench                     # small, seconds
+    make spine-bench-full                # P1 correctness and throughput, 50M changes
+    make spine-bench-state-over-memory   # P1 memory, latency and GC, state 32x the budget
 
 `go run ./internal/spine/cmd/spinebench -h` lists every flag. The two full
 runs are separate because the correctness run holds an in-process oracle,
@@ -70,6 +70,33 @@ which would be counted in the resident set the memory check is about;
 Set `GOMEMLIMIT` (or `-gomemlimit`) for the memory run, as a worker would.
 `GODEBUG=gctrace=1` prints the collector's own trace next to the
 harness's figures.
+
+The harness generates its changes in this process from `-seed`, so it
+reads no input file, and it removes the spine directory when it ends, on
+success, on an error and on Ctrl-C. Pass `-keep` to keep it. The report
+says what the run held on disk at its peak and what is left after it.
+
+## Why the memory run shrinks the budget instead of growing the data
+
+The plan's memory, latency and GC checks name a 20 GiB spine. The size is
+not what they test. What they test is a spine larger than the memory the
+process may use, and the same thing is proved by making the budget small:
+`make spine-bench-state-over-memory` puts 2.04 GiB of state behind a
+64 MiB write buffer, a ratio of 32, against the 4 the plan's check 0.1
+asks for. It needs about 9 GB of disk for a few minutes and leaves
+nothing, where the 20 GiB target needed about 50 GB and left it.
+
+Growing the data was the wrong way to prove it for two reasons. The ratio
+of state to memory is what the write path, the block cache and the
+collector all respond to, and that ratio does not need a large spine. A
+20 GiB target also costs more than the answer is worth: the machine the
+prototype runs on has 56 GB free, so the run could not be repeated, and
+rule 12 asks for five runs or more.
+
+The sizing arithmetic is in the Makefile above the target. One entry
+costs `keysize + rowsize + 5` bytes on disk, 221 for a 16-byte key and a
+200-byte row, and 32M changes over 12.8M cells leave 77% of the cells
+with a weight that is not zero.
 
 ## What the small run says so far
 
