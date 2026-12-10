@@ -514,10 +514,6 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 	s.mu.Unlock()
 
-	allOnce := true
-	for _, p := range pipes {
-		allOnce = allOnce && p.trig.Kind() == "once"
-	}
 	loopCtx := ctx
 	var wg sync.WaitGroup
 	for _, p := range pipes {
@@ -530,12 +526,14 @@ func (s *Service) Run(ctx context.Context) error {
 			s.setState(p, observe.PipelineStopped)
 		}
 	}
+	// A once pipeline gets one update, so that update's failure is the
+	// pipeline's result and nothing later can clear it. Report it whatever
+	// else the service runs: a service that also has a trigger-driven
+	// pipeline would otherwise return nil and call a failed job a success.
 	var errs []error
-	if allOnce {
-		for _, p := range pipes {
-			if p.lastErr != "" {
-				errs = append(errs, fmt.Errorf("pipeline %s: %s", p.name, p.lastErr))
-			}
+	for _, p := range pipes {
+		if p.trig.Kind() == "once" && p.lastErr != "" {
+			errs = append(errs, fmt.Errorf("pipeline %s: %s", p.name, p.lastErr))
 		}
 	}
 	s.mu.Unlock()
