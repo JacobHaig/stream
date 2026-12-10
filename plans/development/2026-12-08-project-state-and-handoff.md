@@ -150,6 +150,91 @@ Changes in this pass, each with its own A/B in the commit message:
 - 394ba6d: SCD1 state is split into shards, and large batches are applied
   in parallel.
 
+### Performance pass 2: memory (2026-12-10, Windows, go1.27.5)
+
+This pass asked what a gigabyte costs in memory, per stage, and whether a
+full load and the same rows as incremental batches behave alike. The
+measurement is permanent, not a script: `engine.MeasureAllocations()` makes
+every stage and every operator report the heap it allocated, and
+`go run ./bench/cmd/replay -size 1g -measure` prints the split. The counters
+come from `internal/memstat`, which reads `runtime/metrics` without
+allocating. Three caveats are in its doc: the counters are process-wide (so
+one pipeline at a time), measuring operators forces parallelism 1, and the
+runtime moves them a span at a time, so a small piece of work can report 0.
+
+**A full load is not the same as incremental batches.** On the same 1 GiB
+and the same golden output, one full load took 10.4 s against 29.5 s, and
+allocated 13.0 GiB against 24.1 GiB (1516 against 2808 bytes a row). The
+full load's cost is concentrated: compute is 73.8% of its allocations and
+the collector takes 20.1% of CPU. The incremental run spends 34.8% of its
+allocations outside the epochs, restoring state at each reopen, and its
+peak heap is 4.26 GiB against 3.02 GiB. The incremental run also holds only
+15.9 MiB of input at once, where the full load holds the whole 1.08 GiB.
+The claim that they behave alike is false, and the gap is the per-epoch
+state work, not the rows.
+
+**Allocations per row are not flat.** Over the quarters of the 1g
+incremental run they go 1944, 2831, 2392, 3899 bytes a row, and peak heap
+goes 961 MiB to 3037 MiB. The operators are flat per changed row; the run
+is not flat per input row, because restore and checkpoint scale with the
+tables.
+
+**Where it goes, and what changed.** The largest engine cost is reopening:
+`readNodeFile`, `scd1.reset` and `scd1.read` together allocate 7.4 GiB over
+a 1g run, because a restore reads all state back into maps. That is the
+spine's problem, not a pooling one. The costs worth fixing in place were
+two escapes, both now fixed; see `bench/replay/README.md` for the full
+tables, and for why a heap profile of a replay run is mostly harness.
+
+**What changed, and what was tried and dropped.** One change landed
+(ebb8bd0): a state snapshot hands each key to a codec's `put`, which takes
+a pointer through a function value, so escape analysis could not see that
+the callee only reads it and the key and entry of every loop iteration
+went to the heap. One reused cell per loop took the SCD1 snapshot from
+2.008 allocations a key to 0.009, and halved the objects a 1 GiB run
+allocates per input row, 14.7 to 7.5, with the goldens matching 5 runs out
+of 5 on both sides. The time did not move: these are small objects and the
+collector was keeping up.
+
+Pooling the delta buffer in `saveNode` was tried and reverted. The profile
+charges 2.32 GiB of a 1g run to that buffer doubling as it grows, but
+reusing the buffers saved 2.6% of the bytes, saved no time, and moved the
+peak heap median up 10% because the pool holds the buffers live. Most
+deltas are small and the large states stream already. The numbers are in
+`bench/replay/README.md`; the lesson is that pooling pays here only when
+the allocation is large, short-lived and uniform in size.
+
+**The shape of the input matters more than any of this.** `make shapes`
+ingests the same 100k rows arranged seven ways. A hundred files beat one
+big file by 1.9x, because the source decodes files in parallel and one
+file cannot be split. An epoch has a fixed cost of 1589 us, which is 269
+files or 5975 rows. Both slow shapes end at the same place: a `Rows`
+source rewrites a JSON offset holding every file it has seen, every epoch,
+so one row per epoch spends 92.5% of the source's time there, writes 4.75
+GiB of offset to ingest 100k rows, and gets slower with every epoch. Until
+an offset is a watermark plus a small set, many small epochs over a
+long-lived folder will slow down over the pipeline's life. See
+`bench/shapes/README.md`.
+
+**What is worth doing next, with the evidence.** `scd1.stepShard` allocates
+3.10 GiB over a 1g run, 13% of what the engine allocates: the `keys`,
+`olds`, `n`, `moved`, `at` and `dirty` slices are made fresh for every
+shard of every batch. They are scratch — `dirtyKeys.add` copies each key
+out, so nothing keeps their backing arrays — so the node can hold one set
+per shard and reset them to `[:0]`. That is the next pooling change, and it
+needs its own A/B. `row.newEncoder` allocates more than anything else
+(6.64 GiB), one object per row built, but that one should not be pooled: a
+`row.Row` is an immutable string that operators hand on and state keeps, so
+its lifetime is not bounded by the epoch that made it.
+
+**Input no longer touches disk by default.** `-input mem` (the default)
+delivers the batches through a `mem://` bucket, and `-input disk` writes
+them to the run folder; either way a file is deleted once the epoch that
+read it has committed, so the landing never holds more than 15.9 MiB of
+the 1.08 GiB. The two modes allocate the same and run the same (30.9 s
+against 29.5 s, one run each): reading files is 0.1% of a 1g run, so where
+the input lives does not matter at this shape.
+
 Results do not depend on core count: the small and medium replays match
 their golden files at GOMAXPROCS=1 and at 24.
 

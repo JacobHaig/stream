@@ -19,6 +19,7 @@ scenario, the pipeline, each check and the efficiency bound.
 make replay            # small: 28 batches, 6.5 MiB, a few seconds
 make replay-medium     # 104 batches, 66 MiB, about 30 s
 make replay-large      # about 1 GiB of input
+make replay-memory     # the same, with what each step and layer allocates
 
 go run ./bench/cmd/replay -size medium -keep -dir /tmp/replay   # keep the folder
 go run ./bench/cmd/replay -size medium -continuous              # one continuous engine
@@ -166,3 +167,126 @@ and peak heap 4.1 GiB. Normal batches stay flat as the tables grow. The slow
 batches are reopens, where restoring state rises from 16% to 47% of update
 time over the run, and full join snapshots of up to 446 MiB. After SCD1 state
 was split into shards (394ba6d), updates took 37.5 s over 5 runs.
+
+### Where the allocations go
+
+`-measure` splits the heap a run allocates by step and by layer. On
+2026-12-10 (go1.27.5, Windows, 24 cores, `-size 1g -input disk`, about
+four cores busy with other work) the incremental run allocated 23.71 GiB
+over 8.58 M input rows, in this shape. Attributing allocations to
+operators forces the graph to run one node at a time, so a `-measure` run
+is slower than the same run without it (11.9 s against 10.4 s for the
+full load) and its totals are a few percent apart; the shares are what to
+read here, not the wall time.
+
+| step | allocated | objects | share |
+| --- | ---: | ---: | ---: |
+| plan | 2575.2 MiB | 11.51 M | 10.6% |
+| read | 34.0 MiB | 293.85 k | 0.1% |
+| compute | 8341.4 MiB | 54.50 M | 34.4% |
+| write | 396.2 MiB | 146.02 k | 1.6% |
+| checkpoint | 4478.1 MiB | 66.87 M | 18.4% |
+| outside an epoch | 8456.7 MiB | — | 34.8% |
+
+"Outside an epoch" is almost all reopening: the run restores every node's
+state from the checkpoints each time the pipeline is opened, and by the
+end of the 1g run that state is gigabytes. The engine's own profile puts
+`readNodeFile`, `scd1.reset` and `scd1.read` together at 7.4 GiB, which
+is that line. It is the largest single cost in the run, and it is
+architectural: a restore reads the whole state back into maps. The spine
+is the path away from it.
+
+By layer, the same run:
+
+| layer | allocated | objects | rows in | per row |
+| --- | ---: | ---: | ---: | ---: |
+| bronze | 2.3 MiB | 9.54 k | 8.78 M | 0 B |
+| cdc scd1 events | 5208.6 MiB | 4.55 M | 17.5 M | 311 B |
+| cdc scd1 users | 204.8 MiB | 886.32 k | 1.1 M | 196 B |
+| cdc scd2 history | 492.4 MiB | 6.62 M | 878 k | 588 B |
+| gold | 2432.8 MiB | 42.42 M | 41.9 M | 61 B |
+
+Bronze streaming ingest is free: it hands its rows through. The AUTO CDC
+tables cost the most per row, and the gold views cost the most in
+objects, about one per row they see.
+
+### Is it one big allocation, or thrashing?
+
+Both, in different places, and the answer is per step.
+
+A full snapshot is one big allocation: `readNodeFile` reads a node's
+state file into a single buffer of its exact size, and the rows handed
+out point into it. A 446 MiB join snapshot is one 446 MiB allocation, not
+millions of small ones.
+
+The checkpoint step was the thrashing one. Writing a state snapshot
+walked its keys through `codec.put`, which takes a pointer through a
+function value; escape analysis cannot see through that, so the key and
+the entry of every loop iteration went to the heap. That is two objects
+per key, and this state holds millions of keys: 58.4 M objects, 14.4% of
+every object the process allocated. Reusing one cell per loop (see
+`TestSnapshotAllocationsDoNotGrowWithKeys`) took the SCD1 snapshot from
+2.008 allocations per key to 0.009, and halved the objects a 1 GiB run
+allocates per input row, from 14.7 to 7.5.
+
+The compute step allocates one `row.Row` per row it produces, by design:
+a row is an immutable byte string, so building one allocates it. At 5.91
+objects per input row across the whole graph, that is the rows the
+operators make, not waste.
+
+### Pooling the delta buffer does not pay
+
+A delta has to be measured before the epoch can decide to keep it, so
+unlike a full snapshot it cannot stream into its file: `saveNode` encodes
+it into a `bytes.Buffer`, and the profile charges 2.32 GiB of a 1g run to
+that buffer doubling as it grows. Reusing the buffers through a
+`sync.Pool` looks like the obvious fix, and it was measured:
+
+| metric | fresh buffer | pooled |
+| --- | ---: | ---: |
+| allocated | 23162.9 [23081.0–23214.1] MiB | 22558.7 [22456.3–22620.2] MiB |
+| bytes per input row | 2633 [2625–2640] | 2565 [2553–2572] |
+| peak heap | 4192.7 [3415.3–4598.8] MiB | 4615.9 [3444.3–5075.2] MiB |
+| updates | 26.4 [24.2–31.4] s | 24.4 [24.2–30.4] s |
+
+It saves 2.6% of the bytes, which is under the 10% this repo needs before
+it calls a difference, it saves no time, and the peak heap median moves
+the wrong way by 10%: the pool holds its buffers live between epochs, and
+a run whose peak heap is already 4 GiB does not want several multi-MiB
+buffers kept against a 600 MiB saving. The change was reverted. The
+profile was right that the bytes are allocated there; it was wrong that
+they are worth pooling, because most deltas are small (median 4.2 MiB a
+batch) and the large states take the streaming path already.
+
+The general lesson for this engine: pool where the allocation is large,
+short-lived and *uniform in size*. These buffers are none of the three.
+
+### Allocations per row do not stay flat
+
+The report prints bytes and objects per input row by quarter of the run.
+Over the 1g incremental run they rise:
+
+| quarter | B/row | objects/row | peak heap | live heap |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 1944 | 12.30 | 961 MiB | 559 MiB |
+| 2 | 2831 | 15.90 | 1679 MiB | 887 MiB |
+| 3 | 2392 | 14.63 | 2075 MiB | 1108 MiB |
+| 4 | 3899 | 16.07 | 3037 MiB | 1761 MiB |
+
+A row costs twice as much to ingest at the end of the run as at the
+start, and the growth is not in the operators: it is the state each
+reopen restores and each checkpoint writes, both of which scale with the
+tables rather than with the batch. Per changed row the operators are
+flat; per input row the run is not.
+
+### Reading a heap profile of this harness
+
+`-memprofile` covers the whole process, and the harness allocates more
+than the engine it measures: the oracle, the generator and `compare`
+together account for about 40 GiB of the 63 GiB a 1g run allocates.
+`table.readBlock` and `table.decodeLines` at the top of the profile are
+`compare` reading the tables back, and their stacks start at a goroutine,
+so `-ignore=bench/replay` does not drop them. The per-step counters the
+report prints do not have this problem: they measure the engine between
+one stage boundary and the next. Use them for how much, and the profile
+for where.
