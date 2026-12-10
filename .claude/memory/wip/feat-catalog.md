@@ -1,0 +1,1 @@
+- 2026-12-10 · feat/catalog · docs(catalog): design for a three-level catalog over the lake (2 files)
