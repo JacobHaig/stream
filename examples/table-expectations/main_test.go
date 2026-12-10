@@ -37,19 +37,19 @@ func TestRun(t *testing.T) {
 	// reads the failed batch again, and keeps its good order.
 	landing := filepath.Join(dir, "landing", "orders")
 	lake := filepath.Join(dir, "lake")
-	p := stream.NewPipeline("shop", stream.Storage(lake))
-	p.StreamingTable("orders", p.ReadFiles("order_files", landing, stream.JSON),
+	pipeline := stream.NewPipeline("shop", stream.Storage(lake))
+	pipeline.StreamingTable("orders", pipeline.ReadFiles("order_files", landing, stream.JSON),
 		stream.Expect("amount_is_usual", "amount < 1000", stream.Warn),
 		stream.Expect("amount_is_positive", stream.Col("amount").Gt(0), stream.Drop),
 		stream.Expect("has_order_id", "order_id IS NOT NULL", stream.Drop))
-	e := newEngine(lake)
-	if err := e.Add(p, engine.Triggered()); err != nil {
+	pipelineEngine := newEngine(lake)
+	if err := pipelineEngine.Add(pipeline, engine.Triggered()); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.Run(t.Context()); err != nil {
+	if err := pipelineEngine.Run(t.Context()); err != nil {
 		t.Fatalf("run after the fix: %v", err)
 	}
-	s, err := stream.ReadSnapshot(t.Context(), p.TableLocation("orders"))
+	orders, err := stream.ReadSnapshot(t.Context(), pipeline.TableLocation("orders"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestRun(t *testing.T) {
 		"order_id=102 customer_id=2 amount=5000",
 		"order_id=104 customer_id=3 amount=40",
 	}
-	if !slices.Equal(s.Lines(), want) {
-		t.Errorf("after the fix, orders = %q, want %q", s.Lines(), want)
+	if !slices.Equal(orders.Lines(), want) {
+		t.Errorf("after the fix, orders = %q, want %q", orders.Lines(), want)
 	}
 }

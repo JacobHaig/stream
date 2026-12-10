@@ -79,7 +79,7 @@ func run(ctx context.Context, out io.Writer, dir string, runFor, check, settle t
 	if err != nil {
 		return err
 	}
-	out = &lockedWriter{w: out}
+	out = &lockedWriter{out: out}
 	fmt.Fprintf(out, "Data folder: %s\n", dir)
 
 	// 2. Define the pipeline: every order, and the spend of each customer.
@@ -88,10 +88,10 @@ func run(ctx context.Context, out io.Writer, dir string, runFor, check, settle t
 		return err
 	}
 	lake := filepath.Join(dir, "lake")
-	p := stream.NewPipeline("shop", stream.Storage(lake))
-	orders := p.StreamingTable("orders", p.ReadFiles("order_files", landing, stream.JSON))
+	pipeline := stream.NewPipeline("shop", stream.Storage(lake))
+	orders := pipeline.StreamingTable("orders", pipeline.ReadFiles("order_files", landing, stream.JSON))
 	spend := orders.GroupBy("customer_id").Agg(stream.Sum("amount").As("spent"))
-	p.MaterializedView("spend_per_customer", spend)
+	pipeline.MaterializedView("spend_per_customer", spend)
 
 	// 3. Build the service and add the pipeline on the arrival trigger.
 	//    OnArrival(check, settle) looks at the folder every check and
@@ -101,7 +101,7 @@ func run(ctx context.Context, out io.Writer, dir string, runFor, check, settle t
 	defer stop()
 	rec := observe.NewRecorder()
 	svc := schedule.New(rec, nil, schedule.Checkpoints(filepath.Join(lake, "_checkpoints")))
-	if err := svc.Add(ctx, p, schedule.OnArrival(check, settle)); err != nil {
+	if err := svc.Add(ctx, pipeline, schedule.OnArrival(check, settle)); err != nil {
 		return err
 	}
 
@@ -109,16 +109,16 @@ func run(ctx context.Context, out io.Writer, dir string, runFor, check, settle t
 	//    order is in. runFor is only the longest it waits.
 	start := time.Now()
 	seen := updatesSeen{}
-	var wg sync.WaitGroup
-	wg.Add(2)
+	var waitGroup sync.WaitGroup
+	waitGroup.Add(2)
 	go func() {
-		defer wg.Done()
+		defer waitGroup.Done()
 		watch(ctx, out, rec, start, stop, seen)
 	}()
 
 	// 5. Write the files while the pipeline runs.
 	go func() {
-		defer wg.Done()
+		defer waitGroup.Done()
 		write(ctx, out, landing, start, settle)
 	}()
 
@@ -127,7 +127,7 @@ func run(ctx context.Context, out io.Writer, dir string, runFor, check, settle t
 	//    error.
 	fmt.Fprintf(out, "\nTrigger: %s. Files are processed as they land:\n", schedule.OnArrival(check, settle))
 	err = svc.Run(ctx)
-	wg.Wait()
+	waitGroup.Wait()
 	seen.print(out, rec, start) // the update that ended the run finishes last
 	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 		return err
@@ -136,7 +136,7 @@ func run(ctx context.Context, out io.Writer, dir string, runFor, check, settle t
 	// 7. Print the tables as they are at the end.
 	ctx = context.WithoutCancel(ctx)
 	for _, name := range []string{"orders", "spend_per_customer"} {
-		table, err := stream.ReadSnapshot(ctx, p.TableLocation(name))
+		table, err := stream.ReadSnapshot(ctx, pipeline.TableLocation(name))
 		if err != nil {
 			return err
 		}
@@ -155,16 +155,16 @@ type updatesSeen map[int64]bool
 // print writes a line for every update of the pipeline that has finished
 // since the last call.
 func (seen updatesSeen) print(out io.Writer, rec *observe.Recorder, start time.Time) {
-	for _, u := range rec.History("shop") {
-		if seen[u.ID] || u.State == observe.UpdateRunning {
+	for _, update := range rec.History("shop") {
+		if seen[update.ID] || update.State == observe.UpdateRunning {
 			continue
 		}
-		seen[u.ID] = true
-		if u.Cause == observe.CauseStartup && u.Rows == 0 {
+		seen[update.ID] = true
+		if update.Cause == observe.CauseStartup && update.Rows == 0 {
 			continue // nothing was there when the service started
 		}
 		fmt.Fprintf(out, "  t+%4dms  update %d (%s): %d rows\n",
-			time.Since(start).Milliseconds(), u.ID, u.Cause, u.Rows)
+			time.Since(start).Milliseconds(), update.ID, update.Cause, update.Rows)
 	}
 }
 
@@ -189,11 +189,11 @@ func watch(ctx context.Context, out io.Writer, rec *observe.Recorder, start time
 // The last file is written in pieces, leaving gaps shorter than the settle
 // window, so the epoch waits for the writer to finish.
 func write(ctx context.Context, out io.Writer, landing string, start time.Time, settle time.Duration) {
-	pause := func(d time.Duration) bool {
+	pause := func(delay time.Duration) bool {
 		select {
 		case <-ctx.Done():
 			return false
-		case <-time.After(d):
+		case <-time.After(delay):
 			return true
 		}
 	}
@@ -215,14 +215,14 @@ func write(ctx context.Context, out io.Writer, landing string, start time.Time, 
 		return
 	}
 	name := "batch-slow.jsonl"
-	f, err := os.Create(filepath.Join(landing, name))
+	file, err := os.Create(filepath.Join(landing, name))
 	if err != nil {
 		fmt.Fprintf(out, "create %s: %v\n", name, err)
 		return
 	}
-	defer f.Close()
+	defer file.Close()
 	for i, line := range appended {
-		if _, err := io.WriteString(f, line); err != nil {
+		if _, err := io.WriteString(file, line); err != nil {
 			fmt.Fprintf(out, "write %s: %v\n", name, err)
 			return
 		}
@@ -259,21 +259,21 @@ func newFolder(dir string) (string, error) {
 }
 
 func countRows(batches []string) int64 {
-	var n int64
-	for _, b := range batches {
-		n += int64(strings.Count(b, "\n"))
+	var rows int64
+	for _, batch := range batches {
+		rows += int64(strings.Count(batch, "\n"))
 	}
-	return n
+	return rows
 }
 
 // lockedWriter lets several goroutines print without mixing their lines.
 type lockedWriter struct {
-	mu sync.Mutex
-	w  io.Writer
+	lock sync.Mutex
+	out  io.Writer
 }
 
-func (l *lockedWriter) Write(b []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.w.Write(b)
+func (writer *lockedWriter) Write(data []byte) (int, error) {
+	writer.lock.Lock()
+	defer writer.lock.Unlock()
+	return writer.out.Write(data)
 }

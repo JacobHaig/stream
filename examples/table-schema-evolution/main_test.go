@@ -11,8 +11,8 @@ func TestRun(t *testing.T) {
 	if err := run(t.Context(), &out, t.TempDir()); err != nil {
 		t.Fatalf("run: %v\n%s", err, out.String())
 	}
-	_, day2, ok := strings.Cut(out.String(), "== Day 2")
-	if !ok {
+	_, day2, found := strings.Cut(out.String(), "== Day 2")
+	if !found {
 		t.Fatalf("output has no day 2:\n%s", out.String())
 	}
 	for _, want := range []string{

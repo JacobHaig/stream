@@ -15,9 +15,9 @@ go run ./examples/go-typed -dir ./demo  # choose the folder (new or empty)
 - `type Order struct { ... }` with `json` tags is the row type of the input.
   `files.Source(name, folder, format.JSONLines[Order]())` reads the files as
   `Order` values.
-- `typed.NewPipeline` and `p.Read(source)` give a stream of `Order`. Rules,
-  keys and sums are Go functions on `Order`, such as
-  `func amountIsPositive(o Order) bool`.
+- `typed.NewPipeline` and `pipeline.Read(source)` give a stream of
+  `Order`. Rules, keys and sums are Go functions on `Order`, such as
+  `func amountIsPositive(order Order) bool`.
 - `valid.GroupBy(orderCustomer).Sum(orderAmount)` gives a stream of
   `typed.KV[int64, int64]`: a customer and the sum of their orders.
 - The engine runs a typed pipeline as it runs the others.

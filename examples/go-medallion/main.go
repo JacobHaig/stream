@@ -91,15 +91,15 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	//    come from the data: JSON for orders, CSV (with a header) for the
 	//    customer changes.
 	lake := filepath.Join(dir, "lake")
-	p := stream.NewPipeline("medallion", stream.Storage(lake))
-	ordersRaw := p.StreamingTable("orders_raw", p.ReadFiles("order_files", orderFolder, stream.JSON))
-	changes := p.StreamingTable("customer_changes", p.ReadFiles("customer_files", customerFolder, stream.CSV))
+	pipeline := stream.NewPipeline("medallion", stream.Storage(lake))
+	ordersRaw := pipeline.StreamingTable("orders_raw", pipeline.ReadFiles("order_files", orderFolder, stream.JSON))
+	changes := pipeline.StreamingTable("customer_changes", pipeline.ReadFiles("customer_files", customerFolder, stream.CSV))
 
 	// 4. Silver, orders: three named columns and two rules (expectations).
 	//    amount_is_positive drops the orders whose amount is not above
 	//    zero (Drop). has_customer only counts the orders without a
 	//    customer, and keeps them (Warn).
-	orders := p.StreamingTable("orders", ordersRaw.Select("order_id", "customer_id", "amount"),
+	orders := pipeline.StreamingTable("orders", ordersRaw.Select("order_id", "customer_id", "amount"),
 		stream.Expect("amount_is_positive", "amount > 0", stream.Drop),
 		stream.Expect("has_customer", "customer_id IS NOT NULL", stream.Warn))
 
@@ -107,7 +107,7 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	//    (AUTO CDC, SCD type 1). Keys says which changes are about the same
 	//    customer, SequenceBy which change is newer, and DeleteWhen which
 	//    changes delete it. Except leaves op and seq out of the table.
-	customers := p.AutoCDC("customers", changes,
+	customers := pipeline.AutoCDC("customers", changes,
 		stream.Keys("id"),
 		stream.SequenceBy("seq"),
 		stream.DeleteWhen("op = 'delete'"),
@@ -118,33 +118,33 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	perCustomer := orders.GroupBy("customer_id").Agg(
 		stream.Sum("amount").As("spent"),
 		stream.Count().As("orders"))
-	p.MaterializedView("spend_per_customer", perCustomer)
+	pipeline.MaterializedView("spend_per_customer", perCustomer)
 
 	// 7. Gold, a join: join each order with its customer, then add up the
 	//    revenue of each region. An order without a known customer has no
 	//    match, so it is not counted.
 	withCustomer := orders.Join(customers, "customer_id = id")
 	perRegion := withCustomer.GroupBy("region").Agg(stream.Sum("amount").As("revenue"))
-	p.MaterializedView("revenue_per_region", perRegion)
+	pipeline.MaterializedView("revenue_per_region", perRegion)
 
 	// 8. Run it once.
-	e := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
-	if err := e.Add(p, engine.Triggered()); err != nil {
+	pipelineEngine := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
+	if err := pipelineEngine.Add(pipeline, engine.Triggered()); err != nil {
 		return err
 	}
-	if err := e.Run(ctx); err != nil {
+	if err := pipelineEngine.Run(ctx); err != nil {
 		return err
 	}
 
 	// 9. Print how many rows passed and failed each rule, then every table.
 	fmt.Fprintln(out, "\nRules:")
-	for _, t := range e.Status()[0].Tables {
-		for _, r := range t.Expectations {
-			fmt.Fprintf(out, "  %s on %s: %d passed, %d failed\n", r.Name, t.Name, r.Passed, r.Failed)
+	for _, table := range pipelineEngine.Status()[0].Tables {
+		for _, rule := range table.Expectations {
+			fmt.Fprintf(out, "  %s on %s: %d passed, %d failed\n", rule.Name, table.Name, rule.Passed, rule.Failed)
 		}
 	}
 	for _, name := range tables {
-		table, err := stream.ReadSnapshot(ctx, p.TableLocation(name))
+		table, err := stream.ReadSnapshot(ctx, pipeline.TableLocation(name))
 		if err != nil {
 			return err
 		}

@@ -105,26 +105,27 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	return printChanges(ctx, out, lake, before)
 }
 
-// pipeline defines the tables: every order, and the spend of each customer.
-func pipeline(lake, landing string) *stream.Pipeline {
-	p := stream.NewPipeline("shop", stream.Storage(lake))
-	orders := p.StreamingTable("orders", p.ReadFiles("order_files", landing, stream.JSON))
+// newPipeline defines the tables: every order, and the spend of each
+// customer.
+func newPipeline(lake, landing string) *stream.Pipeline {
+	pipeline := stream.NewPipeline("shop", stream.Storage(lake))
+	orders := pipeline.StreamingTable("orders", pipeline.ReadFiles("order_files", landing, stream.JSON))
 	spend := orders.GroupBy("customer_id").Agg(stream.Sum("amount").As("spent"))
-	p.MaterializedView("spend_per_customer", spend)
-	return p
+	pipeline.MaterializedView("spend_per_customer", spend)
+	return pipeline
 }
 
 // runOnce runs the pipeline with a new engine until it has processed the
 // files that are there, and prints how many changes it wrote to each table.
 func runOnce(ctx context.Context, out io.Writer, lake, landing string) error {
-	e := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
-	if err := e.Add(pipeline(lake, landing), engine.Triggered()); err != nil {
+	pipelineEngine := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
+	if err := pipelineEngine.Add(newPipeline(lake, landing), engine.Triggered()); err != nil {
 		return err
 	}
-	if err := e.Run(ctx); err != nil {
+	if err := pipelineEngine.Run(ctx); err != nil {
 		return err
 	}
-	status := e.Status()[0]
+	status := pipelineEngine.Status()[0]
 	fmt.Fprintf(out, "epochs: %d, changes written: %d\n", status.Epochs, status.Rows)
 	return nil
 }
@@ -133,11 +134,11 @@ func runOnce(ctx context.Context, out io.Writer, lake, landing string) error {
 func readTables(ctx context.Context, lake string) (map[string]stream.Snapshot, error) {
 	snapshots := map[string]stream.Snapshot{}
 	for _, name := range tables {
-		s, err := stream.ReadSnapshot(ctx, stream.TableLocation(lake, name))
+		snapshot, err := stream.ReadSnapshot(ctx, stream.TableLocation(lake, name))
 		if err != nil {
 			return nil, err
 		}
-		snapshots[name] = s
+		snapshots[name] = snapshot
 	}
 	return snapshots, nil
 }

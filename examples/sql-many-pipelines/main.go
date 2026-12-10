@@ -67,7 +67,7 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	//    wiring, so the SQL needs no locations. This is what the stream
 	//    command does, which is why the folder also runs as it is with
 	//    `stream run --once`.
-	ps, err := sqlproject.LoadDir(filepath.Join(dir, "pipelines"), lake)
+	pipelines, err := sqlproject.LoadDir(filepath.Join(dir, "pipelines"), lake)
 	if err != nil {
 		return err
 	}
@@ -76,42 +76,42 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	//    that "reports" reads tables that "ingest" writes, and runs it
 	//    after "ingest". "audit" reads the order files itself, so it runs
 	//    at the same time as "ingest".
-	e := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
-	for _, p := range ps {
-		if err := e.Add(p, engine.Triggered()); err != nil {
+	pipelineEngine := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
+	for _, pipeline := range pipelines {
+		if err := pipelineEngine.Add(pipeline, engine.Triggered()); err != nil {
 			return err
 		}
 	}
-	if err := e.Run(ctx); err != nil {
+	if err := pipelineEngine.Run(ctx); err != nil {
 		return err
 	}
 
 	// 5. Print what the engine did with each pipeline.
 	fmt.Fprintln(out)
-	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "  pipeline\tstate\twaited for")
-	for _, s := range e.Status() {
-		waited := strings.Join(s.Upstreams, ", ")
+	writer := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(writer, "  pipeline\tstate\twaited for")
+	for _, status := range pipelineEngine.Status() {
+		waited := strings.Join(status.Upstreams, ", ")
 		if waited == "" {
 			waited = "-"
 		}
-		fmt.Fprintf(tw, "  %s\t%s\t%s\n", s.Pipeline, s.State, waited)
+		fmt.Fprintf(writer, "  %s\t%s\t%s\n", status.Pipeline, status.State, waited)
 	}
-	tw.Flush()
+	writer.Flush()
 
 	// 6. Read every table back and print it.
-	for _, p := range ps {
-		pl, err := p.Plan()
+	for _, pipeline := range pipelines {
+		pipelinePlan, err := pipeline.Plan()
 		if err != nil {
 			return err
 		}
-		for _, t := range pl.Tables {
-			table, err := stream.ReadSnapshot(ctx, p.TableLocation(t.Name))
+		for _, table := range pipelinePlan.Tables {
+			snapshot, err := stream.ReadSnapshot(ctx, pipeline.TableLocation(table.Name))
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(out, "\n%s.%s:\n", p.Name(), t.Name)
-			for _, line := range table.Lines() {
+			fmt.Fprintf(out, "\n%s.%s:\n", pipeline.Name(), table.Name)
+			for _, line := range snapshot.Lines() {
 				fmt.Fprintf(out, "  %s\n", line)
 			}
 		}

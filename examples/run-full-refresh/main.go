@@ -54,11 +54,11 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 
 	// 2. Run 1: the spend of each customer is in a column named "spent".
 	fmt.Fprintln(out, "\n== Run 1: the column is named spent ==")
-	p := pipeline(lake, landing, "spent")
-	if _, err := runOnce(ctx, out, lake, p); err != nil {
+	pipeline := newPipeline(lake, landing, "spent")
+	if _, err := runOnce(ctx, out, lake, pipeline); err != nil {
 		return err
 	}
-	if err := printTable(ctx, out, p); err != nil {
+	if err := printTable(ctx, out, pipeline); err != nil {
 		return err
 	}
 
@@ -67,8 +67,8 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	//    dropped, renamed or narrower column is a breaking change. The run
 	//    writes nothing and fails with "full refresh needed".
 	fmt.Fprintln(out, "\n== Run 2: the column is renamed to total ==")
-	p = pipeline(lake, landing, "total")
-	if _, err := runOnce(ctx, out, lake, p); err != nil {
+	pipeline = newPipeline(lake, landing, "total")
+	if _, err := runOnce(ctx, out, lake, pipeline); err != nil {
 		fmt.Fprintf(out, "\nThe run stopped, as expected:\n  %v\n", err)
 	} else {
 		return fmt.Errorf("run 2 should have asked for a full refresh")
@@ -78,50 +78,50 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	//    drops the tables and the checkpoints, then reads every input file
 	//    again from the beginning. The table now has the column "total".
 	fmt.Fprintln(out, "\n== Run 3: a full refresh ==")
-	if _, err := runOnce(ctx, out, lake, p, engine.FullRefresh()); err != nil {
+	if _, err := runOnce(ctx, out, lake, pipeline, engine.FullRefresh()); err != nil {
 		return err
 	}
-	return printTable(ctx, out, p)
+	return printTable(ctx, out, pipeline)
 }
 
-// pipeline defines the tables: every order, and the spend of each customer
-// in a column named spendColumn. The example edits that name.
-func pipeline(lake, landing, spendColumn string) *stream.Pipeline {
-	p := stream.NewPipeline("shop", stream.Storage(lake))
-	orders := p.StreamingTable("orders", p.ReadFiles("order_files", landing, stream.JSON))
+// newPipeline defines the tables: every order, and the spend of each
+// customer in a column named spendColumn. The example edits that name.
+func newPipeline(lake, landing, spendColumn string) *stream.Pipeline {
+	pipeline := stream.NewPipeline("shop", stream.Storage(lake))
+	orders := pipeline.StreamingTable("orders", pipeline.ReadFiles("order_files", landing, stream.JSON))
 	spend := orders.GroupBy("customer_id").Agg(stream.Sum("amount").As(spendColumn))
-	p.MaterializedView("spend_per_customer", spend)
-	return p
+	pipeline.MaterializedView("spend_per_customer", spend)
+	return pipeline
 }
 
 // runOnce runs the pipeline with a new engine until it has processed the
 // files that are there, and prints the engine's decision for each table.
 // opts are engine.FullRefresh, or nothing.
-func runOnce(ctx context.Context, out io.Writer, lake string, p *stream.Pipeline, opts ...engine.PipelineOption) (engine.Status, error) {
+func runOnce(ctx context.Context, out io.Writer, lake string, pipeline *stream.Pipeline, opts ...engine.PipelineOption) (engine.Status, error) {
 	// The engine's log is turned off: run 2 fails on purpose, and this
 	// program prints the outcome of every run itself.
-	e := engine.New(
+	pipelineEngine := engine.New(
 		engine.Checkpoints(filepath.Join(lake, "_checkpoints")),
 		engine.Logger(slog.New(slog.DiscardHandler)),
 	)
-	if err := e.Add(p, engine.Triggered(), opts...); err != nil {
+	if err := pipelineEngine.Add(pipeline, engine.Triggered(), opts...); err != nil {
 		return engine.Status{}, err
 	}
-	runErr := e.Run(ctx)
-	status := e.Status()[0]
+	runErr := pipelineEngine.Run(ctx)
+	status := pipelineEngine.Status()[0]
 	fmt.Fprintln(out, "Decisions:")
-	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	for _, t := range status.Tables {
-		fmt.Fprintf(tw, "  %s\t%s\t%s\n", t.Name, t.Decision, t.Reason)
+	writer := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	for _, table := range status.Tables {
+		fmt.Fprintf(writer, "  %s\t%s\t%s\n", table.Name, table.Decision, table.Reason)
 	}
-	tw.Flush()
+	writer.Flush()
 	fmt.Fprintf(out, "Changes written: %d\n", status.Rows)
 	return status, runErr
 }
 
 // printTable prints the rows of spend_per_customer.
-func printTable(ctx context.Context, out io.Writer, p *stream.Pipeline) error {
-	spend, err := stream.ReadSnapshot(ctx, p.TableLocation("spend_per_customer"))
+func printTable(ctx context.Context, out io.Writer, pipeline *stream.Pipeline) error {
+	spend, err := stream.ReadSnapshot(ctx, pipeline.TableLocation("spend_per_customer"))
 	if err != nil {
 		return err
 	}

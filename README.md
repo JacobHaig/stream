@@ -23,23 +23,23 @@ import (
 )
 
 // 1. A pipeline. Its tables are stored under the lake folder.
-p := stream.NewPipeline("shop", stream.Storage("s3://lake/shop"))
+pipeline := stream.NewPipeline("shop", stream.Storage("s3://lake/shop"))
 
 // 2. Bronze: read JSON files; the schema comes from the data.
-viewFiles := p.ReadFiles("page_view_files", "s3://landing/page_views/", stream.JSON)
-raw := p.StreamingTable("page_views_raw", viewFiles)
+viewFiles := pipeline.ReadFiles("page_view_files", "s3://landing/page_views/", stream.JSON)
+raw := pipeline.StreamingTable("page_views_raw", viewFiles)
 
 // 3. Silver: every column ("*" follows new columns), only rows with a user.
 hasUser := stream.Expect("has_user", "user_id IS NOT NULL", stream.Drop)
-views := p.StreamingTable("page_views", raw.Select("*"), hasUser)
+views := pipeline.StreamingTable("page_views", raw.Select("*"), hasUser)
 
 // 4. Gold: views per day, kept up to date incrementally.
-p.MaterializedView("views_per_day", views.GroupBy("day").Agg(stream.Count().As("views")))
+pipeline.MaterializedView("views_per_day", views.GroupBy("day").Agg(stream.Count().As("views")))
 
 // 5. Run it: process what is there, then stop.
-e := engine.New(engine.Checkpoints("s3://lake/_checkpoints"))
-e.Add(p, engine.Triggered())
-err := e.Run(ctx)
+pipelineEngine := engine.New(engine.Checkpoints("s3://lake/_checkpoints"))
+pipelineEngine.Add(pipeline, engine.Triggered())
+err := pipelineEngine.Run(ctx)
 ```
 
 The same pipeline can be written in SQL, in `.sql` files that

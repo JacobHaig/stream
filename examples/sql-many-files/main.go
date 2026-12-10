@@ -58,37 +58,37 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	//    orders_raw by name, and gold.sql reads orders by name. The
 	//    pipeline works out the order of the tables from these names.
 	lake := filepath.Join(dir, "_lake")
-	p := stream.NewPipeline("shop", stream.Storage(lake))
-	if err := p.LoadSQLDir(dir); err != nil {
+	pipeline := stream.NewPipeline("shop", stream.Storage(lake))
+	if err := pipeline.LoadSQLDir(dir); err != nil {
 		return err
 	}
 
 	// 3. Run it once: read the files that are there, write the three
 	//    tables, and stop.
-	e := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
-	if err := e.Add(p, engine.Triggered()); err != nil {
+	pipelineEngine := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
+	if err := pipelineEngine.Add(pipeline, engine.Triggered()); err != nil {
 		return err
 	}
-	if err := e.Run(ctx); err != nil {
+	if err := pipelineEngine.Run(ctx); err != nil {
 		return err
 	}
 
 	// 4. Print how many rows the rule of silver.sql passed and dropped.
 	fmt.Fprintln(out, "\nRules:")
-	for _, t := range e.Status()[0].Tables {
-		for _, rule := range t.Expectations {
-			fmt.Fprintf(out, "  %s on %s: %d passed, %d dropped\n", rule.Name, t.Name, rule.Passed, rule.Failed)
+	for _, table := range pipelineEngine.Status()[0].Tables {
+		for _, rule := range table.Expectations {
+			fmt.Fprintf(out, "  %s on %s: %d passed, %d dropped\n", rule.Name, table.Name, rule.Passed, rule.Failed)
 		}
 	}
 
 	// 5. Read every table back and print it, from raw to refined.
 	for _, name := range []string{"orders_raw", "orders", "spend_per_customer"} {
-		table, err := stream.ReadSnapshot(ctx, p.TableLocation(name))
+		snapshot, err := stream.ReadSnapshot(ctx, pipeline.TableLocation(name))
 		if err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "\n%s:\n", name)
-		for _, line := range table.Lines() {
+		for _, line := range snapshot.Lines() {
 			fmt.Fprintf(out, "  %s\n", line)
 		}
 	}

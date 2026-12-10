@@ -104,11 +104,11 @@ func run(ctx context.Context, out io.Writer, cfg config) error {
 	fmt.Fprintln(out, "\nWrote landing/orders/1.jsonl")
 
 	// 3. Run the pipeline once, then print the spend of each customer.
-	p := pipeline(landing, lake)
-	if err := runOnce(ctx, p, checkpoints); err != nil {
+	pipeline := newPipeline(landing, lake)
+	if err := runOnce(ctx, pipeline, checkpoints); err != nil {
 		return err
 	}
-	location := p.TableLocation("spend_per_customer")
+	location := pipeline.TableLocation("spend_per_customer")
 	before, err := stream.ReadSnapshot(ctx, location)
 	if err != nil {
 		return err
@@ -125,7 +125,7 @@ func run(ctx context.Context, out io.Writer, cfg config) error {
 		return err
 	}
 	fmt.Fprintln(out, "\nWrote landing/orders/2.jsonl")
-	if err := runOnce(ctx, pipeline(landing, lake), checkpoints); err != nil {
+	if err := runOnce(ctx, newPipeline(landing, lake), checkpoints); err != nil {
 		return err
 	}
 
@@ -145,35 +145,35 @@ func run(ctx context.Context, out io.Writer, cfg config) error {
 	return nil
 }
 
-// pipeline defines the pipeline: every order, and the spend of each
+// newPipeline defines the pipeline: every order, and the spend of each
 // customer. The URLs are s3:// URLs, but the pipeline is the same as on a
 // local disk.
-func pipeline(landing, lake string) *stream.Pipeline {
-	p := stream.NewPipeline("shop", stream.Storage(lake))
-	orderFiles := p.ReadFiles("order_files", stream.TableLocation(landing, "orders"), stream.JSON)
-	orders := p.StreamingTable("orders", orderFiles)
+func newPipeline(landing, lake string) *stream.Pipeline {
+	pipeline := stream.NewPipeline("shop", stream.Storage(lake))
+	orderFiles := pipeline.ReadFiles("order_files", stream.TableLocation(landing, "orders"), stream.JSON)
+	orders := pipeline.StreamingTable("orders", orderFiles)
 	spend := orders.GroupBy("customer_id").Agg(stream.Sum("amount").As("spent"))
-	p.MaterializedView("spend_per_customer", spend)
-	return p
+	pipeline.MaterializedView("spend_per_customer", spend)
+	return pipeline
 }
 
 // runOnce runs the pipeline with a new engine until it has read the files
 // that are there.
-func runOnce(ctx context.Context, p *stream.Pipeline, checkpoints string) error {
-	e := engine.New(engine.Checkpoints(checkpoints))
-	if err := e.Add(p, engine.Triggered()); err != nil {
+func runOnce(ctx context.Context, pipeline *stream.Pipeline, checkpoints string) error {
+	pipelineEngine := engine.New(engine.Checkpoints(checkpoints))
+	if err := pipelineEngine.Add(pipeline, engine.Triggered()); err != nil {
 		return err
 	}
-	return e.Run(ctx)
+	return pipelineEngine.Run(ctx)
 }
 
 // put writes one file into the folder (or URL) dir, in one step.
 func put(ctx context.Context, dir, name, content string) error {
-	b, err := storage.Open(ctx, dir)
+	bucket, err := storage.Open(ctx, dir)
 	if err != nil {
 		return err
 	}
-	return b.Put(ctx, name, strings.NewReader(content))
+	return bucket.Put(ctx, name, strings.NewReader(content))
 }
 
 // rootURL builds a URL such as

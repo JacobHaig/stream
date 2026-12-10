@@ -67,38 +67,38 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	//    customers.sql customers, by AUTO CDC from customer_changes
 	//    gold.sql     spend_per_customer and revenue_per_region
 	lake := filepath.Join(dir, "_lake")
-	p := stream.NewPipeline("shop", stream.Storage(lake))
-	if err := p.LoadSQLDir(dir); err != nil {
+	pipeline := stream.NewPipeline("shop", stream.Storage(lake))
+	if err := pipeline.LoadSQLDir(dir); err != nil {
 		return err
 	}
 
 	// 3. Run it once: read the files that are there, write every table,
 	//    and stop.
-	e := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
-	if err := e.Add(p, engine.Triggered()); err != nil {
+	pipelineEngine := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
+	if err := pipelineEngine.Add(pipeline, engine.Triggered()); err != nil {
 		return err
 	}
-	if err := e.Run(ctx); err != nil {
+	if err := pipelineEngine.Run(ctx); err != nil {
 		return err
 	}
 
 	// 4. Print what the rules of silver.sql counted. A DROP rule removes
 	//    the row; a rule with no ON VIOLATION clause only counts it.
 	fmt.Fprintln(out, "\nRules:")
-	for _, t := range e.Status()[0].Tables {
-		for _, rule := range t.Expectations {
-			fmt.Fprintf(out, "  %s on %s: %d passed, %d failed\n", rule.Name, t.Name, rule.Passed, rule.Failed)
+	for _, table := range pipelineEngine.Status()[0].Tables {
+		for _, rule := range table.Expectations {
+			fmt.Fprintf(out, "  %s on %s: %d passed, %d failed\n", rule.Name, table.Name, rule.Passed, rule.Failed)
 		}
 	}
 
 	// 5. Read every table back and print it.
 	for _, name := range tables {
-		table, err := stream.ReadSnapshot(ctx, p.TableLocation(name))
+		snapshot, err := stream.ReadSnapshot(ctx, pipeline.TableLocation(name))
 		if err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "\n%s:\n", name)
-		for _, line := range table.Lines() {
+		for _, line := range snapshot.Lines() {
 			fmt.Fprintf(out, "  %s\n", line)
 		}
 	}

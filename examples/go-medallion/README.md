@@ -31,8 +31,8 @@ go run ./examples/go-medallion -dir ./demo  # choose the folder (new or empty)
   table. `stream.Drop` counts the rows that fail and drops them
   (`amount_is_positive` drops order 105). `stream.Warn` counts them and
   keeps them (`has_customer` keeps order 104). The counts are in the
-  engine's status (`e.Status()`).
-- **AUTO CDC.** `p.AutoCDC` applies change rows to one row per key:
+  engine's status (`pipelineEngine.Status()`).
+- **AUTO CDC.** `pipeline.AutoCDC` applies change rows to one row per key:
   `stream.Keys("id")`, `stream.SequenceBy("seq")` (which change is newer),
   `stream.DeleteWhen("op = 'delete'")` and `stream.Except("op", "seq")`.
   Bo moved from `us` to `apac`, so only his newest row is kept. Cy was

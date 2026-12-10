@@ -24,20 +24,20 @@ func TestExamplesStandAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := 0
-	for _, e := range entries {
-		if !e.IsDir() {
+	exampleCount := 0
+	for _, exampleDir := range entries {
+		if !exampleDir.IsDir() {
 			continue
 		}
-		n++
-		name := e.Name()
+		exampleCount++
+		name := exampleDir.Name()
 		for _, want := range []string{"main.go", "main_test.go", "README.md"} {
 			if _, err := os.Stat(filepath.Join(name, want)); err != nil {
 				t.Errorf("%s has no %s", name, want)
 			}
 		}
-		err := filepath.WalkDir(name, func(path string, d os.DirEntry, err error) error {
-			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") {
+		err := filepath.WalkDir(name, func(path string, entry os.DirEntry, err error) error {
+			if err != nil || entry.IsDir() || !strings.HasSuffix(path, ".go") {
 				return err
 			}
 			checkFile(t, path)
@@ -47,7 +47,7 @@ func TestExamplesStandAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if n == 0 {
+	if exampleCount == 0 {
 		t.Fatal("no example folders found")
 	}
 }
@@ -59,17 +59,17 @@ func checkFile(t *testing.T, path string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, err := parser.ParseFile(token.NewFileSet(), path, src, parser.ImportsOnly)
+	parsed, err := parser.ParseFile(token.NewFileSet(), path, src, parser.ImportsOnly)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, imp := range f.Imports {
-		p, _ := strconv.Unquote(imp.Path.Value)
+	for _, imp := range parsed.Imports {
+		importPath, _ := strconv.Unquote(imp.Path.Value)
 		switch {
-		case p == module+"/examples" || strings.HasPrefix(p, module+"/examples/"):
-			t.Errorf("%s imports %s: an example must not import another example", path, p)
-		case strings.HasPrefix(p, module+"/") && strings.Contains(p+"/", "/internal/"):
-			t.Errorf("%s imports %s: an example uses only public packages", path, p)
+		case importPath == module+"/examples" || strings.HasPrefix(importPath, module+"/examples/"):
+			t.Errorf("%s imports %s: an example must not import another example", path, importPath)
+		case strings.HasPrefix(importPath, module+"/") && strings.Contains(importPath+"/", "/internal/"):
+			t.Errorf("%s imports %s: an example uses only public packages", path, importPath)
 		}
 	}
 	if strings.Contains(string(src), `"../`) || strings.Contains(string(src), `"..", `) {

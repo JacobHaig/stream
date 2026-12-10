@@ -57,7 +57,7 @@ func run(ctx context.Context, out io.Writer, dir string, runFor time.Duration) e
 	if err != nil {
 		return err
 	}
-	out = &lockedWriter{w: out}
+	out = &lockedWriter{out: out}
 	fmt.Fprintf(out, "Data folder: %s\n", dir)
 
 	// 2. Define the pipeline: every order, and the spend of each customer.
@@ -66,10 +66,10 @@ func run(ctx context.Context, out io.Writer, dir string, runFor time.Duration) e
 		return err
 	}
 	lake := filepath.Join(dir, "lake")
-	p := stream.NewPipeline("shop", stream.Storage(lake))
-	orders := p.StreamingTable("orders", p.ReadFiles("order_files", landing, stream.JSON))
+	pipeline := stream.NewPipeline("shop", stream.Storage(lake))
+	orders := pipeline.StreamingTable("orders", pipeline.ReadFiles("order_files", landing, stream.JSON))
 	spend := orders.GroupBy("customer_id").Agg(stream.Sum("amount").As("spent"))
-	p.MaterializedView("spend_per_customer", spend)
+	pipeline.MaterializedView("spend_per_customer", spend)
 
 	// 3. Make the engine. OnEvent prints each epoch as it is committed:
 	//    which tables changed, and by how many rows. It also counts the
@@ -78,31 +78,31 @@ func run(ctx context.Context, out io.Writer, dir string, runFor time.Duration) e
 	ctx, stop := context.WithTimeout(ctx, runFor)
 	defer stop()
 	var want int64
-	for _, b := range batches {
-		want += int64(strings.Count(b, "\n"))
+	for _, batch := range batches {
+		want += int64(strings.Count(batch, "\n"))
 	}
 	var orderRows atomic.Int64
-	printEpoch := func(ev engine.Event) {
-		if ev.Type != engine.EventEpochCommitted {
+	printEpoch := func(event engine.Event) {
+		if event.Type != engine.EventEpochCommitted {
 			return
 		}
-		for _, t := range ev.Tables {
-			if t.Committed {
-				fmt.Fprintf(out, "  epoch %d: %s +%d -%d\n", ev.Epoch, t.Name, t.Added, t.Removed)
+		for _, table := range event.Tables {
+			if table.Committed {
+				fmt.Fprintf(out, "  epoch %d: %s +%d -%d\n", event.Epoch, table.Name, table.Added, table.Removed)
 			}
-			if t.Name == "orders" && orderRows.Add(t.Added) >= want {
+			if table.Name == "orders" && orderRows.Add(table.Added) >= want {
 				stop() // every order is in: end the run
 			}
 		}
 	}
-	e := engine.New(
+	pipelineEngine := engine.New(
 		engine.Checkpoints(filepath.Join(lake, "_checkpoints")),
 		engine.OnEvent(printEpoch),
 	)
 
 	// 4. Add the pipeline as Continuous: it processes what is there, waits
 	//    200ms, and checks again, until the context ends.
-	if err := e.Add(p, engine.Continuous(200*time.Millisecond)); err != nil {
+	if err := pipelineEngine.Add(pipeline, engine.Continuous(200*time.Millisecond)); err != nil {
 		return err
 	}
 
@@ -126,14 +126,14 @@ func run(ctx context.Context, out io.Writer, dir string, runFor time.Duration) e
 	//    context is the normal way to stop a continuous pipeline, so it is
 	//    not an error.
 	fmt.Fprintf(out, "\nRunning (at most %s); new files are processed as they arrive:\n", runFor)
-	if err := e.Run(ctx); err != nil {
+	if err := pipelineEngine.Run(ctx); err != nil {
 		return err
 	}
 
 	// 7. Print the tables as they are at the end.
 	ctx = context.WithoutCancel(ctx)
 	for _, name := range []string{"orders", "spend_per_customer"} {
-		table, err := stream.ReadSnapshot(ctx, p.TableLocation(name))
+		table, err := stream.ReadSnapshot(ctx, pipeline.TableLocation(name))
 		if err != nil {
 			return err
 		}
@@ -170,12 +170,12 @@ func writeFileAtomic(path, content string) error {
 
 // lockedWriter lets two goroutines print without mixing their lines.
 type lockedWriter struct {
-	mu sync.Mutex
-	w  io.Writer
+	lock sync.Mutex
+	out  io.Writer
 }
 
-func (l *lockedWriter) Write(b []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.w.Write(b)
+func (writer *lockedWriter) Write(data []byte) (int, error) {
+	writer.lock.Lock()
+	defer writer.lock.Unlock()
+	return writer.out.Write(data)
 }

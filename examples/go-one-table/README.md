@@ -13,10 +13,11 @@ go run ./examples/go-one-table -dir ./demo  # choose the folder (new or empty)
 
 - `stream.NewPipeline("shop", stream.Storage(lake))` makes a pipeline whose
   tables are stored under `lake`.
-- `p.ReadFiles(name, folder, stream.JSON)` reads every file in the folder.
+- `pipeline.ReadFiles(name, folder, stream.JSON)` reads every file in the
+  folder.
   There is no Go struct and no declared column: the schema comes from the
   data. `name` keys the source's progress in the checkpoints.
-- `p.StreamingTable("orders", ...)` appends each new row once.
+- `pipeline.StreamingTable("orders", ...)` appends each new row once.
 - `engine.New` with `engine.Triggered()` runs the pipeline over the files
   that are there, then stops.
 - `stream.ReadSnapshot` reads the table back, and `Lines` prints its rows.

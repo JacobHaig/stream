@@ -34,7 +34,7 @@ data.
 | [`go-one-table`](go-one-table/) | One streaming table over JSON files, run once | `go run ./examples/go-one-table` |
 | [`go-many-tables`](go-many-tables/) | Bronze, silver and gold chained, with the expression API (`Col`, `When`) | `go run ./examples/go-many-tables` |
 | [`go-medallion`](go-medallion/) | The `sql-medallion` pipeline in the DataFrame API; the same tables | `go run ./examples/go-medallion` |
-| [`go-with-sql`](go-with-sql/) | `p.SQL(...)` and SQL fragments in `Where`, `SelectExpr` and `WithColumn` | `go run ./examples/go-with-sql` |
+| [`go-with-sql`](go-with-sql/) | `pipeline.SQL(...)` and SQL fragments in `Where`, `SelectExpr` and `WithColumn` | `go run ./examples/go-with-sql` |
 | [`go-many-pipelines`](go-many-pipelines/) | Three pipelines in one engine: one waits for another, one runs at the same time | `go run ./examples/go-many-pipelines` |
 | [`go-typed`](go-typed/) | The optional struct API (package `typed`) | `go run ./examples/go-typed` |
 | [`go-udf`](go-udf/) | Go functions called from Go and, once registered, from SQL text | `go run ./examples/go-udf` |

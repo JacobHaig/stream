@@ -70,9 +70,9 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	//    more columns. __START_AT is the seq where the version starts, and
 	//    __END_AT the seq where the next version starts. The current version
 	//    has __END_AT NULL. A deleted customer has no current version.
-	p := stream.NewPipeline("crm", stream.Storage(lake))
-	changes := p.ReadFiles("customer_files", landing, stream.CSV)
-	p.AutoCDC("customer_history", changes,
+	pipeline := stream.NewPipeline("crm", stream.Storage(lake))
+	changes := pipeline.ReadFiles("customer_files", landing, stream.CSV)
+	pipeline.AutoCDC("customer_history", changes,
 		stream.Keys("id"),
 		stream.SequenceBy("seq"),
 		stream.DeleteWhen("op = 'delete'"),
@@ -84,10 +84,10 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	if err := writeFile(filepath.Join(landing, "1.csv"), firstBatch); err != nil {
 		return err
 	}
-	if err := runOnce(ctx, p, lake); err != nil {
+	if err := runOnce(ctx, pipeline, lake); err != nil {
 		return err
 	}
-	if err := printTable(ctx, out, "customer_history after the first batch:", p.TableLocation("customer_history")); err != nil {
+	if err := printTable(ctx, out, "customer_history after the first batch:", pipeline.TableLocation("customer_history")); err != nil {
 		return err
 	}
 
@@ -97,10 +97,10 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	if err := writeFile(filepath.Join(landing, "2.csv"), secondBatch); err != nil {
 		return err
 	}
-	if err := runOnce(ctx, p, lake); err != nil {
+	if err := runOnce(ctx, pipeline, lake); err != nil {
 		return err
 	}
-	return printTable(ctx, out, "customer_history after the second batch:", p.TableLocation("customer_history"))
+	return printTable(ctx, out, "customer_history after the second batch:", pipeline.TableLocation("customer_history"))
 }
 
 // printTable prints the rows of the table at location under a title.
@@ -118,12 +118,12 @@ func printTable(ctx context.Context, out io.Writer, title, location string) erro
 
 // runOnce runs the pipeline with a new engine until it has read the files
 // that are there, as a daily job would.
-func runOnce(ctx context.Context, p *stream.Pipeline, lake string) error {
-	e := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
-	if err := e.Add(p, engine.Triggered()); err != nil {
+func runOnce(ctx context.Context, pipeline *stream.Pipeline, lake string) error {
+	pipelineEngine := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
+	if err := pipelineEngine.Add(pipeline, engine.Triggered()); err != nil {
 		return err
 	}
-	return e.Run(ctx)
+	return pipelineEngine.Run(ctx)
 }
 
 // newFolder returns dir, or a new temporary folder when dir is empty. dir

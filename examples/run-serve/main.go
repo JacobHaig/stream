@@ -49,14 +49,14 @@ type options struct {
 }
 
 func main() {
-	var o options
-	flag.StringVar(&o.dir, "dir", "", "project folder (default: a new temporary folder)")
-	flag.StringVar(&o.addr, "addr", "127.0.0.1:8081", "listen address of the dashboard and API")
-	flag.DurationVar(&o.runFor, "for", 5*time.Second, "how long the service stays up after the demo")
-	flag.BoolVar(&o.wait, "wait", false, "stay up until Ctrl-C, to look at the dashboard")
-	flag.BoolVar(&o.verbose, "v", false, "print the service's log (every engine event) to stderr")
+	var opts options
+	flag.StringVar(&opts.dir, "dir", "", "project folder (default: a new temporary folder)")
+	flag.StringVar(&opts.addr, "addr", "127.0.0.1:8081", "listen address of the dashboard and API")
+	flag.DurationVar(&opts.runFor, "for", 5*time.Second, "how long the service stays up after the demo")
+	flag.BoolVar(&opts.wait, "wait", false, "stay up until Ctrl-C, to look at the dashboard")
+	flag.BoolVar(&opts.verbose, "v", false, "print the service's log (every engine event) to stderr")
 	flag.Parse()
-	if err := run(context.Background(), os.Stdout, o); err != nil {
+	if err := run(context.Background(), os.Stdout, opts); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
@@ -64,11 +64,11 @@ func main() {
 
 // run is the whole example. The test calls it with the address
 // 127.0.0.1:0 (any free port) and no time to stay up.
-func run(ctx context.Context, out io.Writer, o options) error {
+func run(ctx context.Context, out io.Writer, opts options) error {
 	// 1. Make the project folder from this example's project/ folder. The
 	//    SQL names the input folder with a relative path, so work inside
 	//    the project folder, as `stream serve` does.
-	dir, err := newFolder(o.dir, "shop")
+	dir, err := newFolder(opts.dir, "shop")
 	if err != nil {
 		return err
 	}
@@ -96,12 +96,12 @@ func run(ctx context.Context, out io.Writer, o options) error {
 		return err
 	}
 	level := slog.LevelWarn
-	if o.verbose {
+	if opts.verbose {
 		level = slog.LevelInfo
 	}
 	listening := make(chan string, 1)
 	srv, err := server.FromConfig(cfg,
-		server.Address(o.addr),
+		server.Address(opts.addr),
 		server.Logger(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))),
 		server.OnListen(func(addr string) { listening <- addr }))
 	if err != nil {
@@ -145,34 +145,34 @@ func run(ctx context.Context, out io.Writer, o options) error {
 	//    reports runs, because it reads a table of ingest. Ask the API for
 	//    both updates, and for the rows of reports.spend_per_customer.
 	for _, pipeline := range []string{"ingest", "reports"} {
-		u, err := waitForUpdate(ctx, api, pipeline, 2)
+		finishedUpdate, err := waitForUpdate(ctx, api, pipeline, 2)
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "  %s: update %s, cause %s, %s\n", pipeline, u.ID, u.Cause, u.State)
+		fmt.Fprintf(out, "  %s: update %s, cause %s, %s\n", pipeline, finishedUpdate.UpdateID, finishedUpdate.Cause, finishedUpdate.State)
 	}
-	var p preview
-	if err := getJSON(api+"/api/tables/reports/spend_per_customer/preview", &p); err != nil {
+	var tablePreview preview
+	if err := getJSON(api+"/api/tables/reports/spend_per_customer/preview", &tablePreview); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "\nGET /api/tables/reports/spend_per_customer/preview (version %d):\n", p.Version)
-	for _, r := range p.Rows {
+	fmt.Fprintf(out, "\nGET /api/tables/reports/spend_per_customer/preview (version %d):\n", tablePreview.Version)
+	for _, row := range tablePreview.Rows {
 		var parts []string
-		for i, c := range p.Columns {
-			parts = append(parts, fmt.Sprintf("%s=%v", c.Name, r[i]))
+		for i, column := range tablePreview.Columns {
+			parts = append(parts, fmt.Sprintf("%s=%v", column.Name, row[i]))
 		}
 		fmt.Fprintf(out, "  %s\n", strings.Join(parts, " "))
 	}
 
 	// 7. Stay up for a while (or until Ctrl-C with -wait), then stop
 	//    cleanly: canceling the context stops the service.
-	if o.wait {
+	if opts.wait {
 		fmt.Fprintf(out, "\nOpen %s/ to see the pipelines. Ctrl-C to stop.\n", api)
 		return <-done
 	}
-	fmt.Fprintf(out, "\nThe service stops in %s (use -wait to keep it up).\n", o.runFor)
+	fmt.Fprintf(out, "\nThe service stops in %s (use -wait to keep it up).\n", opts.runFor)
 	select {
-	case <-time.After(o.runFor):
+	case <-time.After(opts.runFor):
 	case err := <-done:
 		return err
 	}
@@ -186,9 +186,9 @@ func run(ctx context.Context, out io.Writer, o options) error {
 
 // update is the part of an update summary that the example prints.
 type update struct {
-	ID    string `json:"id"`
-	Cause string `json:"cause"`
-	State string `json:"state"`
+	UpdateID string `json:"id"`
+	Cause    string `json:"cause"`
+	State    string `json:"state"`
 }
 
 // preview is the part of a table preview that the example prints.
@@ -201,22 +201,23 @@ type preview struct {
 }
 
 // waitForUpdate asks the API every 100ms for the updates of pipeline, until
-// update number n has finished, and returns it. It gives up after 30s.
-func waitForUpdate(ctx context.Context, api, pipeline string, n int) (update, error) {
+// the update with that number has finished, and returns it. It gives up
+// after 30s.
+func waitForUpdate(ctx context.Context, api, pipeline string, updateNumber int) (update, error) {
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		var list struct{ Updates []update }
 		if err := getJSON(api+"/api/pipelines/"+pipeline+"/updates", &list); err == nil {
 			// Updates come newest first.
-			if len(list.Updates) >= n {
-				u := list.Updates[len(list.Updates)-n]
-				if u.State == "completed" || u.State == "failed" || u.State == "waiting" {
-					return u, nil
+			if len(list.Updates) >= updateNumber {
+				wanted := list.Updates[len(list.Updates)-updateNumber]
+				if wanted.State == "completed" || wanted.State == "failed" || wanted.State == "waiting" {
+					return wanted, nil
 				}
 			}
 		}
 		if time.Now().After(deadline) {
-			return update{}, fmt.Errorf("pipeline %s has no update %d after 30s", pipeline, n)
+			return update{}, fmt.Errorf("pipeline %s has no update %d after 30s", pipeline, updateNumber)
 		}
 		select {
 		case <-ctx.Done():
@@ -226,8 +227,8 @@ func waitForUpdate(ctx context.Context, api, pipeline string, n int) (update, er
 	}
 }
 
-// getJSON reads the JSON at url into v.
-func getJSON(url string, v any) error {
+// getJSON reads the JSON at url into result.
+func getJSON(url string, result any) error {
 	resp, err := http.Get(url)
 	if err != nil {
 		return err
@@ -236,7 +237,7 @@ func getJSON(url string, v any) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("GET %s: %s", url, resp.Status)
 	}
-	return json.NewDecoder(resp.Body).Decode(v)
+	return json.NewDecoder(resp.Body).Decode(result)
 }
 
 // newFolder returns dir, or a new temporary folder named name when dir is

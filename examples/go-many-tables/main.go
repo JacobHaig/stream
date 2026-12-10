@@ -58,8 +58,8 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 
 	// 3. Bronze: every order, as it arrived.
 	lake := filepath.Join(dir, "lake")
-	p := stream.NewPipeline("shop", stream.Storage(lake))
-	raw := p.StreamingTable("orders_raw", p.ReadFiles("order_files", landing, stream.JSON))
+	pipeline := stream.NewPipeline("shop", stream.Storage(lake))
+	raw := pipeline.StreamingTable("orders_raw", pipeline.ReadFiles("order_files", landing, stream.JSON))
 
 	// 4. Silver: read bronze, keep the orders with a positive amount, and
 	//    add a column "size". The conditions are built with the expression
@@ -68,29 +68,29 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	amount := stream.Col("amount")
 	size := stream.When(amount.Ge(100), "large").Else("small").As("size")
 	clean := raw.Where(amount.Gt(0)).Select("order_id", "customer_id", "amount", size)
-	silver := p.StreamingTable("orders", clean)
+	silver := pipeline.StreamingTable("orders", clean)
 
 	// 5. Gold: read silver, and keep two totals up to date. A materialized
 	//    view always equals the result of its query.
 	perCustomer := silver.GroupBy("customer_id").Agg(
 		stream.Sum("amount").As("revenue"),
 		stream.Count().As("orders"))
-	p.MaterializedView("revenue_per_customer", perCustomer)
-	p.MaterializedView("orders_per_size", silver.GroupBy("size").Count())
+	pipeline.MaterializedView("revenue_per_customer", perCustomer)
+	pipeline.MaterializedView("orders_per_size", silver.GroupBy("size").Count())
 
 	// 6. Run it once. The engine runs the tables in order: bronze, then
 	//    silver, then gold.
-	e := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
-	if err := e.Add(p, engine.Triggered()); err != nil {
+	pipelineEngine := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
+	if err := pipelineEngine.Add(pipeline, engine.Triggered()); err != nil {
 		return err
 	}
-	if err := e.Run(ctx); err != nil {
+	if err := pipelineEngine.Run(ctx); err != nil {
 		return err
 	}
 
 	// 7. Print every table.
 	for _, name := range tables {
-		table, err := stream.ReadSnapshot(ctx, p.TableLocation(name))
+		table, err := stream.ReadSnapshot(ctx, pipeline.TableLocation(name))
 		if err != nil {
 			return err
 		}

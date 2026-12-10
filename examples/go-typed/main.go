@@ -38,9 +38,9 @@ type Spend = typed.KV[int64, int64]
 
 // The small functions the pipeline uses. They take and return Go types,
 // so a mistake (such as a wrong field type) does not compile.
-func amountIsPositive(o Order) bool { return o.Amount > 0 }
-func orderCustomer(o Order) int64   { return o.CustomerID }
-func orderAmount(o Order) int64     { return o.Amount }
+func amountIsPositive(order Order) bool { return order.Amount > 0 }
+func orderCustomer(order Order) int64   { return order.CustomerID }
+func orderAmount(order Order) int64     { return order.Amount }
 
 // orders is the input: four orders, one with a negative amount.
 const orders = `{"order_id":101,"customer_id":1,"amount":120}
@@ -78,25 +78,25 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	//    JSON Lines into the Order struct.
 	orderFiles := files.Source("order_files", landing, format.JSONLines[Order]())
 
-	// 4. Define the pipeline. Its streams are typed: p.Read gives a stream
-	//    of Order, and the rule is a Go function on an Order.
+	// 4. Define the pipeline. Its streams are typed: pipeline.Read gives
+	//    a stream of Order, and the rule is a Go function on an Order.
 	lake := filepath.Join(dir, "lake")
-	p := typed.NewPipeline("typed_shop", typed.Storage(lake))
-	valid := p.StreamingTable("orders", p.Read(orderFiles),
+	pipeline := typed.NewPipeline("typed_shop", typed.Storage(lake))
+	valid := pipeline.StreamingTable("orders", pipeline.Read(orderFiles),
 		typed.Expect("amount_is_positive", amountIsPositive, typed.Drop))
 
 	// 5. Spend per customer: group by a Go function, and sum another. The
 	//    result is a stream of Spend, kept in a materialized view.
 	spend := valid.GroupBy(orderCustomer).Sum(orderAmount)
-	p.MaterializedView("spend_per_customer", spend)
+	pipeline.MaterializedView("spend_per_customer", spend)
 
 	// 6. Run it once. The engine runs typed pipelines just as it runs the
 	//    others.
-	e := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
-	if err := e.Add(p, engine.Triggered()); err != nil {
+	pipelineEngine := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
+	if err := pipelineEngine.Add(pipeline, engine.Triggered()); err != nil {
 		return err
 	}
-	if err := e.Run(ctx); err != nil {
+	if err := pipelineEngine.Run(ctx); err != nil {
 		return err
 	}
 
@@ -106,20 +106,20 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	if err != nil {
 		return err
 	}
-	slices.SortFunc(stored, func(a, b Order) int { return cmp.Compare(a.OrderID, b.OrderID) })
+	slices.SortFunc(stored, func(left, right Order) int { return cmp.Compare(left.OrderID, right.OrderID) })
 	fmt.Fprintln(out, "\norders:")
-	for _, o := range stored {
-		fmt.Fprintf(out, "  order %d: customer %d, amount %d\n", o.OrderID, o.CustomerID, o.Amount)
+	for _, order := range stored {
+		fmt.Fprintf(out, "  order %d: customer %d, amount %d\n", order.OrderID, order.CustomerID, order.Amount)
 	}
 
 	rows, err := table.Snapshot[Spend](ctx, filepath.Join(lake, "spend_per_customer"))
 	if err != nil {
 		return err
 	}
-	slices.SortFunc(rows, func(a, b Spend) int { return cmp.Compare(a.Key, b.Key) })
+	slices.SortFunc(rows, func(left, right Spend) int { return cmp.Compare(left.Key, right.Key) })
 	fmt.Fprintln(out, "\nspend_per_customer:")
-	for _, r := range rows {
-		fmt.Fprintf(out, "  customer %d spent %d\n", r.Key, r.Value)
+	for _, row := range rows {
+		fmt.Fprintf(out, "  customer %d spent %d\n", row.Key, row.Value)
 	}
 	return nil
 }

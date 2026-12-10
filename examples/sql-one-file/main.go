@@ -55,23 +55,23 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	// 2. Load the .sql files of the folder as one pipeline named "shop".
 	//    Its tables are stored under _lake/, as the stream command does.
 	lake := filepath.Join(dir, "_lake")
-	p := stream.NewPipeline("shop", stream.Storage(lake))
-	if err := p.LoadSQLDir(dir); err != nil {
+	pipeline := stream.NewPipeline("shop", stream.Storage(lake))
+	if err := pipeline.LoadSQLDir(dir); err != nil {
 		return err
 	}
 
 	// 3. Run it once: read the files that are there, write the table, and
 	//    stop. The checkpoints remember which files were read.
-	e := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
-	if err := e.Add(p, engine.Triggered()); err != nil {
+	pipelineEngine := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
+	if err := pipelineEngine.Add(pipeline, engine.Triggered()); err != nil {
 		return err
 	}
-	if err := e.Run(ctx); err != nil {
+	if err := pipelineEngine.Run(ctx); err != nil {
 		return err
 	}
 
 	// 4. Read the table back and print it.
-	orders, err := stream.ReadSnapshot(ctx, p.TableLocation("orders"))
+	orders, err := stream.ReadSnapshot(ctx, pipeline.TableLocation("orders"))
 	if err != nil {
 		return err
 	}

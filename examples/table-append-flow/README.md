@@ -13,11 +13,11 @@ go run ./examples/table-append-flow -dir ./demo  # choose the folder (new or emp
 ## What it shows
 
 ```go
-web := p.ReadFiles("web_order_files", webFolder, stream.JSON).WithColumn("channel", "'web'")
-p.StreamingTable("orders", web)       // the first flow defines the table
+web := pipeline.ReadFiles("web_order_files", webFolder, stream.JSON).WithColumn("channel", "'web'")
+pipeline.StreamingTable("orders", web)       // the first flow defines the table
 
-shop := p.ReadFiles("shop_order_files", shopFolder, stream.CSV).WithColumn("channel", "'shop'")
-p.AppendFlow("orders", shop)          // the second flow appends to it
+shop := pipeline.ReadFiles("shop_order_files", shopFolder, stream.CSV).WithColumn("channel", "'shop'")
+pipeline.AppendFlow("orders", shop)          // the second flow appends to it
 ```
 
 - Each flow reads its own files and keeps its own progress, so a new file

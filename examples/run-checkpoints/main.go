@@ -65,26 +65,26 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	//    crash or a Ctrl-C would.
 	fmt.Fprintf(out, "\n== Run 1: stopped while epoch %d runs ==\n", stopAfter+1)
 	runCtx, stop := context.WithCancel(ctx)
-	e := engine.New(
+	pipelineEngine := engine.New(
 		engine.Checkpoints(checkpoints),
-		engine.OnEvent(func(ev engine.Event) {
-			printEvent(out, ev)
-			if ev.Type == engine.EventEpochPlanned && ev.Epoch == stopAfter+1 {
+		engine.OnEvent(func(event engine.Event) {
+			printEvent(out, event)
+			if event.Type == engine.EventEpochPlanned && event.Epoch == stopAfter+1 {
 				stop()
 			}
 		}),
 	)
-	p := pipeline(lake, landing)
-	if err := e.Add(p, engine.Triggered()); err != nil {
+	pipeline := newPipeline(lake, landing)
+	if err := pipelineEngine.Add(pipeline, engine.Triggered()); err != nil {
 		return err
 	}
-	err = e.Run(runCtx)
+	err = pipelineEngine.Run(runCtx)
 	stop()
 	if !errors.Is(err, context.Canceled) {
 		return fmt.Errorf("run 1 should have been stopped, got %v", err)
 	}
 	fmt.Fprintln(out, "The run was stopped.")
-	if err := printState(ctx, out, checkpoints, p); err != nil {
+	if err := printState(ctx, out, checkpoints, pipeline); err != nil {
 		return err
 	}
 
@@ -94,23 +94,23 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	//    not commit is run again first, with the same files: nothing is
 	//    lost and nothing is written twice.
 	fmt.Fprintln(out, "\n== Run 2: start again and finish ==")
-	e = engine.New(
+	pipelineEngine = engine.New(
 		engine.Checkpoints(checkpoints),
-		engine.OnEvent(func(ev engine.Event) { printEvent(out, ev) }),
+		engine.OnEvent(func(event engine.Event) { printEvent(out, event) }),
 	)
-	p = pipeline(lake, landing)
-	if err := e.Add(p, engine.Triggered()); err != nil {
+	pipeline = newPipeline(lake, landing)
+	if err := pipelineEngine.Add(pipeline, engine.Triggered()); err != nil {
 		return err
 	}
-	if err := e.Run(ctx); err != nil {
+	if err := pipelineEngine.Run(ctx); err != nil {
 		return err
 	}
-	if err := printState(ctx, out, checkpoints, p); err != nil {
+	if err := printState(ctx, out, checkpoints, pipeline); err != nil {
 		return err
 	}
 
 	// 4. Check that every order is in the table exactly once.
-	table, err := stream.ReadSnapshot(ctx, p.TableLocation("orders"))
+	table, err := stream.ReadSnapshot(ctx, pipeline.TableLocation("orders"))
 	if err != nil {
 		return err
 	}
@@ -122,41 +122,41 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	return nil
 }
 
-// pipeline defines one streaming table that reads one file per epoch.
-func pipeline(lake, landing string) *stream.Pipeline {
-	p := stream.NewPipeline("shop", stream.Storage(lake))
-	orderFiles := p.ReadFiles("order_files", landing, stream.JSON, stream.MaxFilesPerEpoch(1))
-	p.StreamingTable("orders", orderFiles)
-	return p
+// newPipeline defines one streaming table that reads one file per epoch.
+func newPipeline(lake, landing string) *stream.Pipeline {
+	pipeline := stream.NewPipeline("shop", stream.Storage(lake))
+	orderFiles := pipeline.ReadFiles("order_files", landing, stream.JSON, stream.MaxFilesPerEpoch(1))
+	pipeline.StreamingTable("orders", orderFiles)
+	return pipeline
 }
 
 // printEvent prints the events that show the epochs: planned, committed,
 // and what a new run recovered.
-func printEvent(out io.Writer, ev engine.Event) {
-	switch ev.Type {
+func printEvent(out io.Writer, event engine.Event) {
+	switch event.Type {
 	case engine.EventRecovered:
-		fmt.Fprintf(out, "  recovered: %s\n", ev.Message)
+		fmt.Fprintf(out, "  recovered: %s\n", event.Message)
 	case engine.EventEpochPlanned:
-		fmt.Fprintf(out, "  epoch %d planned\n", ev.Epoch)
+		fmt.Fprintf(out, "  epoch %d planned\n", event.Epoch)
 	case engine.EventEpochCommitted:
-		for _, t := range ev.Tables {
-			fmt.Fprintf(out, "  epoch %d committed: %s +%d\n", ev.Epoch, t.Name, t.Added)
+		for _, table := range event.Tables {
+			fmt.Fprintf(out, "  epoch %d committed: %s +%d\n", event.Epoch, table.Name, table.Added)
 		}
 	}
 }
 
 // printState prints the pipeline's checkpoint (the last committed epoch,
 // and an epoch planned but not committed) and the rows of the table.
-func printState(ctx context.Context, out io.Writer, checkpoints string, p *stream.Pipeline) error {
-	cp, err := engine.ReadCheckpoint(ctx, checkpoints, p.Name())
+func printState(ctx context.Context, out io.Writer, checkpoints string, pipeline *stream.Pipeline) error {
+	checkpoint, err := engine.ReadCheckpoint(ctx, checkpoints, pipeline.Name())
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Checkpoint: last committed epoch %d\n", cp.Epoch)
-	if cp.Pending {
-		fmt.Fprintf(out, "            epoch %d was planned but not committed: the next run runs it again\n", cp.PendingEpoch)
+	fmt.Fprintf(out, "Checkpoint: last committed epoch %d\n", checkpoint.Epoch)
+	if checkpoint.Pending {
+		fmt.Fprintf(out, "            epoch %d was planned but not committed: the next run runs it again\n", checkpoint.PendingEpoch)
 	}
-	table, err := stream.ReadSnapshot(ctx, p.TableLocation("orders"))
+	table, err := stream.ReadSnapshot(ctx, pipeline.TableLocation("orders"))
 	if err != nil {
 		return err
 	}

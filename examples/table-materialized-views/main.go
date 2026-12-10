@@ -72,11 +72,11 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	lake := filepath.Join(dir, "lake")
 
 	// 2. Two streaming tables: the orders (JSON) and the customers (CSV).
-	p := stream.NewPipeline("shop", stream.Storage(lake))
-	orders := p.StreamingTable("orders",
-		p.ReadFiles("order_files", filepath.Join(landing, "orders"), stream.JSON))
-	customers := p.StreamingTable("customers",
-		p.ReadFiles("customer_files", filepath.Join(landing, "customers"), stream.CSV))
+	pipeline := stream.NewPipeline("shop", stream.Storage(lake))
+	orders := pipeline.StreamingTable("orders",
+		pipeline.ReadFiles("order_files", filepath.Join(landing, "orders"), stream.JSON))
+	customers := pipeline.StreamingTable("customers",
+		pipeline.ReadFiles("customer_files", filepath.Join(landing, "customers"), stream.CSV))
 
 	// 3. Aggregates over all orders. GroupBy with no column makes one
 	//    group: the view has one row.
@@ -87,30 +87,30 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 		stream.Avg("amount").As("average"),
 		stream.Min("amount").As("smallest"),
 		stream.Max("amount").As("largest"))
-	p.MaterializedView("order_stats", stats)
+	pipeline.MaterializedView("order_stats", stats)
 
 	// 4. Aggregates per group: the orders and the spend of each customer.
 	spend := orders.GroupBy("customer_id").Agg(
 		stream.Count().As("orders"),
 		stream.Sum("amount").As("spent"))
-	p.MaterializedView("spend_per_customer", spend)
+	pipeline.MaterializedView("spend_per_customer", spend)
 
 	// 5. An inner join: each order with its customer, then the revenue of
 	//    each region. Order 104 has no customer, so it is not counted.
 	withCustomer := orders.Join(customers, "customer_id = id")
 	revenue := withCustomer.GroupBy("region").Agg(stream.Sum("amount").As("revenue"))
-	p.MaterializedView("revenue_per_region", revenue)
+	pipeline.MaterializedView("revenue_per_region", revenue)
 
 	// 6. A left join keeps every order, also order 104. Its region is
 	//    NULL, which coalesce turns into "unknown".
 	allOrders := orders.Join(customers, "customer_id = id", stream.Left).
 		WithColumn("region", "coalesce(region, 'unknown')")
 	perRegion := allOrders.GroupBy("region").Agg(stream.Count().As("orders"))
-	p.MaterializedView("orders_per_region", perRegion)
+	pipeline.MaterializedView("orders_per_region", perRegion)
 
 	// 7. An anti join keeps the customers that match no order.
 	withoutOrders := customers.Join(orders, "id = customer_id", stream.Anti)
-	p.MaterializedView("customers_without_orders", withoutOrders)
+	pipeline.MaterializedView("customers_without_orders", withoutOrders)
 
 	// 8. Write the first batch, run once, and print every view.
 	if err := writeFile(filepath.Join(landing, "orders", "1.jsonl"), firstOrders); err != nil {
@@ -119,19 +119,19 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	if err := writeFile(filepath.Join(landing, "customers", "1.csv"), firstCustomers); err != nil {
 		return err
 	}
-	if err := runOnce(ctx, p, lake); err != nil {
+	if err := runOnce(ctx, pipeline, lake); err != nil {
 		return err
 	}
 	before := map[string]stream.Snapshot{}
 	fmt.Fprintln(out, "\nThe views after the first run:")
 	for _, name := range views {
-		s, err := stream.ReadSnapshot(ctx, p.TableLocation(name))
+		snapshot, err := stream.ReadSnapshot(ctx, pipeline.TableLocation(name))
 		if err != nil {
 			return err
 		}
-		before[name] = s
+		before[name] = snapshot
 		fmt.Fprintf(out, "\n%s\n", name)
-		for _, line := range s.Lines() {
+		for _, line := range snapshot.Lines() {
 			fmt.Fprintf(out, "  %s\n", line)
 		}
 	}
@@ -142,12 +142,12 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	if err := writeFile(filepath.Join(landing, "orders", "2.jsonl"), secondOrders); err != nil {
 		return err
 	}
-	if err := runOnce(ctx, p, lake); err != nil {
+	if err := runOnce(ctx, pipeline, lake); err != nil {
 		return err
 	}
 	fmt.Fprintln(out, "\nWhat the second run changed (- removed, + added):")
 	for _, name := range views {
-		after, err := stream.ReadSnapshot(ctx, p.TableLocation(name))
+		after, err := stream.ReadSnapshot(ctx, pipeline.TableLocation(name))
 		if err != nil {
 			return err
 		}
@@ -168,12 +168,12 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 
 // runOnce runs the pipeline with a new engine until it has read the files
 // that are there, as a daily job would.
-func runOnce(ctx context.Context, p *stream.Pipeline, lake string) error {
-	e := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
-	if err := e.Add(p, engine.Triggered()); err != nil {
+func runOnce(ctx context.Context, pipeline *stream.Pipeline, lake string) error {
+	pipelineEngine := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
+	if err := pipelineEngine.Add(pipeline, engine.Triggered()); err != nil {
 		return err
 	}
-	return e.Run(ctx)
+	return pipelineEngine.Run(ctx)
 }
 
 // newFolder returns dir, or a new temporary folder when dir is empty. dir

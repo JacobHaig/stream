@@ -59,25 +59,25 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	//    from the data. With AddNewColumns (the default, written out
 	//    here), a new field in the files becomes a new column. The other
 	//    modes are Rescue, FailOnNewColumns and NoEvolution.
-	p := stream.NewPipeline("web", stream.Storage(lake))
-	files := p.ReadFiles("page_view_files", landing, stream.JSON,
+	pipeline := stream.NewPipeline("web", stream.Storage(lake))
+	files := pipeline.ReadFiles("page_view_files", landing, stream.JSON,
 		stream.Evolve(stream.AddNewColumns))
-	raw := p.StreamingTable("page_views_raw", files)
+	raw := pipeline.StreamingTable("page_views_raw", files)
 
 	// 3. Two silver tables. "*" follows the columns of bronze, so a new
 	//    column appears here too. Named columns stay as they are.
-	p.StreamingTable("page_views", raw.Select("*"))
-	p.StreamingTable("page_views_slim", raw.Select("user_id", "page", "day"))
+	pipeline.StreamingTable("page_views", raw.Select("*"))
+	pipeline.StreamingTable("page_views_slim", raw.Select("user_id", "page", "day"))
 
 	// 4. Day 1: write the first file, run once, and print each table.
 	if err := writeFile(filepath.Join(landing, "day1.jsonl"), day1); err != nil {
 		return err
 	}
-	if err := runOnce(ctx, p, lake); err != nil {
+	if err := runOnce(ctx, pipeline, lake); err != nil {
 		return err
 	}
 	fmt.Fprintln(out, "\n== Day 1: three fields ==")
-	if err := printTables(ctx, out, p); err != nil {
+	if err := printTables(ctx, out, pipeline); err != nil {
 		return err
 	}
 
@@ -87,26 +87,26 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	if err := writeFile(filepath.Join(landing, "day2.jsonl"), day2); err != nil {
 		return err
 	}
-	if err := runOnce(ctx, p, lake); err != nil {
+	if err := runOnce(ctx, pipeline, lake); err != nil {
 		return err
 	}
 	fmt.Fprintln(out, "\n== Day 2: a new field, seq ==")
-	if err := printTables(ctx, out, p); err != nil {
+	if err := printTables(ctx, out, pipeline); err != nil {
 		return err
 	}
 
 	// 6. Every table keeps the history of its schema: the table version
 	//    where each schema started, and how it changed.
 	fmt.Fprintln(out, "\n== Schema history of page_views ==")
-	history, err := table.SchemaHistory(ctx, p.TableLocation("page_views"))
+	history, err := table.SchemaHistory(ctx, pipeline.TableLocation("page_views"))
 	if err != nil {
 		return err
 	}
-	for _, h := range history {
-		fmt.Fprintf(out, "  schema %d, from table version %d: %s\n", h.SchemaVersion, h.Version, h.Schema)
-		if h.SchemaVersion > 1 {
-			for _, c := range h.Changes {
-				fmt.Fprintf(out, "    %s\n", c)
+	for _, schemaEntry := range history {
+		fmt.Fprintf(out, "  schema %d, from table version %d: %s\n", schemaEntry.SchemaVersion, schemaEntry.Version, schemaEntry.Schema)
+		if schemaEntry.SchemaVersion > 1 {
+			for _, change := range schemaEntry.Changes {
+				fmt.Fprintf(out, "    %s\n", change)
 			}
 		}
 	}
@@ -114,14 +114,14 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 }
 
 // printTables prints the schema and the rows of each table.
-func printTables(ctx context.Context, out io.Writer, p *stream.Pipeline) error {
+func printTables(ctx context.Context, out io.Writer, pipeline *stream.Pipeline) error {
 	for _, name := range tables {
-		s, err := stream.ReadSnapshot(ctx, p.TableLocation(name))
+		snapshot, err := stream.ReadSnapshot(ctx, pipeline.TableLocation(name))
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "\n%s (%s)\n", name, s.Schema)
-		for _, line := range s.Lines() {
+		fmt.Fprintf(out, "\n%s (%s)\n", name, snapshot.Schema)
+		for _, line := range snapshot.Lines() {
 			fmt.Fprintf(out, "  %s\n", line)
 		}
 	}
@@ -130,12 +130,12 @@ func printTables(ctx context.Context, out io.Writer, p *stream.Pipeline) error {
 
 // runOnce runs the pipeline with a new engine until it has read the files
 // that are there, as a daily job would.
-func runOnce(ctx context.Context, p *stream.Pipeline, lake string) error {
-	e := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
-	if err := e.Add(p, engine.Triggered()); err != nil {
+func runOnce(ctx context.Context, pipeline *stream.Pipeline, lake string) error {
+	pipelineEngine := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
+	if err := pipelineEngine.Add(pipeline, engine.Triggered()); err != nil {
 		return err
 	}
-	return e.Run(ctx)
+	return pipelineEngine.Run(ctx)
 }
 
 // newFolder returns dir, or a new temporary folder when dir is empty. dir

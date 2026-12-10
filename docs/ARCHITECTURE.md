@@ -62,10 +62,10 @@ there is one runtime, not one per table kind (ADR-0001).
 
 | Package | Role |
 |---|---|
-| `.` (package `stream`) | **Primary user API**: the struct-free DataFrame API (`NewPipeline`, `ReadFiles`, `Select`, `Where`, `Join`, `GroupBy().Agg()`, `Func`), `p.SQL` and `LoadSQLDir` |
+| `.` (package `stream`) | **Primary user API**: the struct-free DataFrame API (`NewPipeline`, `ReadFiles`, `Select`, `Where`, `Join`, `GroupBy().Agg()`, `Func`), `pipeline.SQL` and `LoadSQLDir` |
 | `row/` | Dynamic values, comparable positional rows, schemas and schema evolution |
 | `plan/` | Logical plan shared by both front ends: binding, schema propagation, optimizer, compiler to the dataflow, fingerprints, `Explain`, and `Format`, the canonical text of a plan |
-| `internal/sql/` (`token`, `lexer`, `ast`, `parser`, `funcs`, `bind`) | SQL front end: Databricks pipeline syntax parsed and bound into `plan`. Users reach it through `p.SQL` and `LoadSQLDir` |
+| `internal/sql/` (`token`, `lexer`, `ast`, `parser`, `funcs`, `bind`) | SQL front end: Databricks pipeline syntax parsed and bound into `plan`. Users reach it through `pipeline.SQL` and `LoadSQLDir` |
 | `zset/` | `Change`, `Batch`, consolidation and integration helpers |
 | `typed/` | Optional typed API over Go structs: `Pipeline`, `Stream[T]`, operators, and the typed `Source[T]` / `Sink[T]` contracts |
 | `typed/typedtest/` | Test harness for typed pipelines, plus the reference (from-scratch) evaluator |
@@ -200,7 +200,7 @@ and sinks are idempotent. The result is exactly-once output.
 ## Engine
 
 - `engine.New(...)` with checkpoint location, logger and a limit on concurrent
-  pipelines. `e.Add(pipeline, trigger)` with `Triggered()` (process everything
+  pipelines. `pipelineEngine.Add(pipeline, trigger)` with `Triggered()` (process everything
   available, then stop) or `Continuous(interval)`.
 - Each pipeline runs in its own goroutine. One failing pipeline does not stop
   the others. A failed epoch is retried with backoff, then the pipeline is

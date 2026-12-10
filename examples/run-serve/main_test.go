@@ -11,8 +11,8 @@ import (
 func TestRun(t *testing.T) {
 	t.Chdir(t.TempDir()) // run changes the working folder; this restores it
 	var out bytes.Buffer
-	o := options{dir: t.TempDir(), addr: "127.0.0.1:0"}
-	if err := run(t.Context(), &out, o); err != nil {
+	opts := options{dir: t.TempDir(), addr: "127.0.0.1:0"}
+	if err := run(t.Context(), &out, opts); err != nil {
 		t.Fatalf("run: %v\n%s", err, out.String())
 	}
 	// reports runs after ingest's update (cause upstream), unless its own

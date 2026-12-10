@@ -12,8 +12,9 @@ go run ./examples/go-many-tables -dir ./demo  # choose the folder (new or empty)
 
 ## What it shows
 
-- `p.StreamingTable` returns a DataFrame, so the next table can read it:
-  `silver := p.StreamingTable("orders", raw.Where(...))`.
+- `pipeline.StreamingTable` returns a DataFrame, so the next table can
+  read it:
+  `silver := pipeline.StreamingTable("orders", raw.Where(...))`.
 - The expression API builds conditions and columns in Go:
   - `stream.Col("amount").Gt(0)` is `amount > 0`;
   - `stream.When(amount.Ge(100), "large").Else("small").As("size")` is

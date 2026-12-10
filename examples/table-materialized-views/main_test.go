@@ -11,8 +11,8 @@ func TestRun(t *testing.T) {
 	if err := run(t.Context(), &out, t.TempDir()); err != nil {
 		t.Fatalf("run: %v\n%s", err, out.String())
 	}
-	_, second, ok := strings.Cut(out.String(), "What the second run changed")
-	if !ok {
+	_, second, found := strings.Cut(out.String(), "What the second run changed")
+	if !found {
 		t.Fatalf("output has no second run:\n%s", out.String())
 	}
 	for _, want := range []string{

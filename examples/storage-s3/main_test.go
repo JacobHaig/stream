@@ -52,10 +52,10 @@ func TestRootURL(t *testing.T) {
 			"s3://b/p/q?endpoint=http%3A%2F%2Flocalhost%3A9000&path_style=true",
 		},
 	}
-	for _, tt := range tests {
-		got, err := rootURL(tt.cfg)
-		if err != nil || got != tt.want {
-			t.Errorf("rootURL(%+v) = %q, %v; want %q", tt.cfg, got, err, tt.want)
+	for _, testCase := range tests {
+		got, err := rootURL(testCase.cfg)
+		if err != nil || got != testCase.want {
+			t.Errorf("rootURL(%+v) = %q, %v; want %q", testCase.cfg, got, err, testCase.want)
 		}
 	}
 	if _, err := rootURL(config{}); err == nil {

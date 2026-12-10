@@ -83,35 +83,35 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	// 4. Call a function from Go: Call gives an expression, like
 	//    stream.Col. Here it replaces the country column with the clean one.
 	lake := filepath.Join(dir, "lake")
-	p := stream.NewPipeline("shop", stream.Storage(lake))
-	raw := p.ReadFiles("order_files", landing, stream.JSON)
+	pipeline := stream.NewPipeline("shop", stream.Storage(lake))
+	raw := pipeline.ReadFiles("order_files", landing, stream.JSON)
 	clean := raw.WithColumn("country", normalize.Call(stream.Col("country")))
-	p.StreamingTable("orders", clean)
+	pipeline.StreamingTable("orders", clean)
 
 	// 5. Spend per customer and country.
-	spend := p.SQL("spend", `
+	spend := pipeline.SQL("spend", `
 		SELECT customer_id, country, sum(amount) AS spent
 		FROM orders
 		GROUP BY customer_id, country`)
-	p.MaterializedView("spend_per_customer", spend)
+	pipeline.MaterializedView("spend_per_customer", spend)
 
 	// 6. Call a function from SQL text: register it on the pipeline first.
-	//    Then p.SQL, Where("...") and .sql files can call it by name.
-	p.Register(vip)
-	p.MaterializedView("vips", spend.Where("is_vip(country, spent)"))
+	//    Then pipeline.SQL, Where("...") and .sql files can call it by name.
+	pipeline.Register(vip)
+	pipeline.MaterializedView("vips", spend.Where("is_vip(country, spent)"))
 
 	// 7. Run it once.
-	e := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
-	if err := e.Add(p, engine.Triggered()); err != nil {
+	pipelineEngine := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
+	if err := pipelineEngine.Add(pipeline, engine.Triggered()); err != nil {
 		return err
 	}
-	if err := e.Run(ctx); err != nil {
+	if err := pipelineEngine.Run(ctx); err != nil {
 		return err
 	}
 
 	// 8. Print every table.
 	for _, name := range tables {
-		table, err := stream.ReadSnapshot(ctx, p.TableLocation(name))
+		table, err := stream.ReadSnapshot(ctx, pipeline.TableLocation(name))
 		if err != nil {
 			return err
 		}

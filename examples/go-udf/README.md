@@ -19,9 +19,10 @@ go run ./examples/go-udf -dir ./demo  # choose the folder (new or empty)
   when the pipeline is built.
 - **Call it from Go.** `normalize.Call(stream.Col("country"))` is an
   expression, used here in `WithColumn` to replace the country column.
-- **Call it from SQL.** `p.Register(vip)` makes `is_vip` callable by name
-  in SQL text: `spend.Where("is_vip(country, spent)")`. The same works in
-  `p.SQL` queries and in `.sql` files loaded into the pipeline.
+- **Call it from SQL.** `pipeline.Register(vip)` makes `is_vip` callable
+  by name in SQL text: `spend.Where("is_vip(country, spent)")`. The same
+  works in `pipeline.SQL` queries and in `.sql` files loaded into the
+  pipeline.
 - **Rules for user functions.** A function must be pure: the same arguments
   always give the same result, because an update takes back an old row by
   calling the function on it again. It must also be safe to call from

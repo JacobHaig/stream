@@ -61,31 +61,31 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	// 2. The first flow defines the table: the web orders, with a channel
 	//    column that says where they came from.
 	lake := filepath.Join(dir, "lake")
-	p := stream.NewPipeline("shop", stream.Storage(lake))
-	web := p.ReadFiles("web_order_files", webFolder, stream.JSON).
+	pipeline := stream.NewPipeline("shop", stream.Storage(lake))
+	web := pipeline.ReadFiles("web_order_files", webFolder, stream.JSON).
 		WithColumn("channel", "'web'")
-	p.StreamingTable("orders", web)
+	pipeline.StreamingTable("orders", web)
 
 	// 3. The second flow appends the shop orders to the same table. Its
 	//    columns are matched to the table's by name. Each flow reads its
 	//    own files and keeps its own progress, so a new file in either
 	//    folder is read once. In SQL this is
 	//    CREATE FLOW ... AS INSERT INTO orders BY NAME SELECT ...
-	shop := p.ReadFiles("shop_order_files", shopFolder, stream.CSV).
+	shop := pipeline.ReadFiles("shop_order_files", shopFolder, stream.CSV).
 		WithColumn("channel", "'shop'")
-	p.AppendFlow("orders", shop)
+	pipeline.AppendFlow("orders", shop)
 
 	// 4. Run it once.
-	e := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
-	if err := e.Add(p, engine.Triggered()); err != nil {
+	pipelineEngine := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
+	if err := pipelineEngine.Add(pipeline, engine.Triggered()); err != nil {
 		return err
 	}
-	if err := e.Run(ctx); err != nil {
+	if err := pipelineEngine.Run(ctx); err != nil {
 		return err
 	}
 
 	// 5. Read the table back and print it: the orders of both flows.
-	table, err := stream.ReadSnapshot(ctx, p.TableLocation("orders"))
+	table, err := stream.ReadSnapshot(ctx, pipeline.TableLocation("orders"))
 	if err != nil {
 		return err
 	}

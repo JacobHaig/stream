@@ -14,7 +14,7 @@ go run ./examples/table-expectations -dir ./demo  # choose the folder (new or em
 ## What it shows
 
 ```go
-p.StreamingTable("orders", orders,
+pipeline.StreamingTable("orders", orders,
 	stream.Expect("amount_is_usual", "amount < 1000", stream.Warn),
 	stream.Expect("amount_is_positive", stream.Col("amount").Gt(0), stream.Drop),
 	stream.Expect("has_order_id", "order_id IS NOT NULL", stream.Fail))

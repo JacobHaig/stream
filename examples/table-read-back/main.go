@@ -54,15 +54,15 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	fmt.Fprintf(out, "Data folder: %s\n", dir)
 	landing := filepath.Join(dir, "landing", "customers")
 	lake := filepath.Join(dir, "lake")
-	p := stream.NewPipeline("crm", stream.Storage(lake))
-	p.AutoCDC("customers", p.ReadFiles("customer_files", landing, stream.CSV),
+	pipeline := stream.NewPipeline("crm", stream.Storage(lake))
+	pipeline.AutoCDC("customers", pipeline.ReadFiles("customer_files", landing, stream.CSV),
 		stream.Keys("id"), stream.SequenceBy("seq"), stream.Except("seq"))
 
 	// 2. A table is a folder (or an s3:// URL). Its location is
 	//    <storage>/<table name>; Pipeline.TableLocation returns it. Every
 	//    function below takes only the location, so any program can read
 	//    the table, not only the pipeline that writes it.
-	location := p.TableLocation("customers")
+	location := pipeline.TableLocation("customers")
 	fmt.Fprintf(out, "\nTable location: %s\n", location)
 
 	// 3. Build the table from the first batch. Then open its change feed
@@ -71,7 +71,7 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	if err := writeFile(filepath.Join(landing, "1.csv"), firstBatch); err != nil {
 		return err
 	}
-	if err := runOnce(ctx, p, lake); err != nil {
+	if err := runOnce(ctx, pipeline, lake); err != nil {
 		return err
 	}
 	feed := table.Rows("customers_feed", location)
@@ -84,7 +84,7 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	if err := writeFile(filepath.Join(landing, "2.csv"), secondBatch); err != nil {
 		return err
 	}
-	if err := runOnce(ctx, p, lake); err != nil {
+	if err := runOnce(ctx, pipeline, lake); err != nil {
 		return err
 	}
 
@@ -106,8 +106,8 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 		return err
 	}
 	fmt.Fprintf(out, "\nPreview (table.RowPreview, 2 rows of %d, version %d):\n", total, version)
-	for _, c := range rows {
-		fmt.Fprintf(out, "  %s\n", stream.Record{Row: c.Row, Schema: schema})
+	for _, row := range rows {
+		fmt.Fprintf(out, "  %s\n", stream.Record{Row: row.Row, Schema: schema})
 	}
 
 	// 7. The version history: one commit per run that changed the table.
@@ -117,13 +117,13 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 		return err
 	}
 	fmt.Fprintln(out, "\nVersions (table.Log):")
-	for _, c := range commits {
+	for _, commit := range commits {
 		writer := "compaction"
-		if c.Writer != nil {
-			writer = fmt.Sprintf("pipeline %s, epoch %d", c.Writer.Pipeline, c.Epoch)
+		if commit.Writer != nil {
+			writer = fmt.Sprintf("pipeline %s, epoch %d", commit.Writer.Pipeline, commit.Epoch)
 		}
 		fmt.Fprintf(out, "  version %d: +%d -%d rows, %d rows in all (%s)\n",
-			c.Version, c.RowsAdded, c.RowsRemoved, *c.Rows, writer)
+			commit.Version, commit.RowsAdded, commit.RowsRemoved, *commit.Rows, writer)
 	}
 
 	// 8. The schema history: each schema, and the version it started at.
@@ -132,13 +132,13 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 		return err
 	}
 	fmt.Fprintln(out, "\nSchemas (table.SchemaHistory):")
-	for _, h := range history {
-		fmt.Fprintf(out, "  from version %d: %s\n", h.Version, h.Schema)
+	for _, schemaEntry := range history {
+		fmt.Fprintf(out, "  from version %d: %s\n", schemaEntry.Version, schemaEntry.Schema)
 	}
 
 	// 9. The change feed since the offset of step 3: the rows the second
 	//    batch added (+) and removed (-). An update is one of each. This is
-	//    what another pipeline reads with p.ReadTable(location), keeping
+	//    what another pipeline reads with pipeline.ReadTable(location), keeping
 	//    its offset in its checkpoints.
 	latest, err := feed.Latest(ctx, mark)
 	if err != nil {
@@ -161,12 +161,12 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 
 // runOnce runs the pipeline with a new engine until it has read the files
 // that are there, as a daily job would.
-func runOnce(ctx context.Context, p *stream.Pipeline, lake string) error {
-	e := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
-	if err := e.Add(p, engine.Triggered()); err != nil {
+func runOnce(ctx context.Context, pipeline *stream.Pipeline, lake string) error {
+	pipelineEngine := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
+	if err := pipelineEngine.Add(pipeline, engine.Triggered()); err != nil {
 		return err
 	}
-	return e.Run(ctx)
+	return pipelineEngine.Run(ctx)
 }
 
 // newFolder returns dir, or a new temporary folder when dir is empty. dir

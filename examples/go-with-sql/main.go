@@ -1,7 +1,7 @@
 // Command go-with-sql mixes Go and SQL in one pipeline: SQL fragments in
-// Where, SelectExpr and WithColumn, and whole queries with p.SQL that read
-// the pipeline's tables by name. It runs the pipeline once and prints every
-// table.
+// Where, SelectExpr and WithColumn, and whole queries with pipeline.SQL
+// that read the pipeline's tables by name. It runs the pipeline once and
+// prints every table.
 //
 //	go run ./examples/go-with-sql              # uses a new temporary folder
 //	go run ./examples/go-with-sql -dir ./demo  # uses ./demo (must be new or empty)
@@ -59,8 +59,8 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 
 	// 3. Read the files in Go, as usual.
 	lake := filepath.Join(dir, "lake")
-	p := stream.NewPipeline("shop", stream.Storage(lake))
-	raw := p.ReadFiles("order_files", landing, stream.JSON)
+	pipeline := stream.NewPipeline("shop", stream.Storage(lake))
+	raw := pipeline.ReadFiles("order_files", landing, stream.JSON)
 
 	// 4. SQL fragments in Go methods. Where a whole condition or
 	//    expression is expected, a string is SQL text:
@@ -71,34 +71,34 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 		Where("customer_id IS NOT NULL AND amount > 0").
 		SelectExpr("order_id", "customer_id", "lower(country) AS country", "amount").
 		WithColumn("large", "amount >= 100")
-	p.StreamingTable("orders", clean)
+	pipeline.StreamingTable("orders", clean)
 
-	// 5. A whole query in SQL. p.SQL reads the pipeline's tables by name,
-	//    here the "orders" table of step 4, and returns a DataFrame like any
-	//    other.
-	perCountry := p.SQL("revenue_per_country", `
+	// 5. A whole query in SQL. pipeline.SQL reads the pipeline's tables
+	//    by name, here the "orders" table of step 4, and returns a
+	//    DataFrame like any other.
+	perCountry := pipeline.SQL("revenue_per_country", `
 		SELECT country, sum(amount) AS revenue, count(*) AS orders
 		FROM orders
 		GROUP BY country`)
-	p.MaterializedView("revenue_per_country", perCountry)
+	pipeline.MaterializedView("revenue_per_country", perCountry)
 
 	// 6. Go and SQL mix both ways: a Go method on the result of a SQL
 	//    query.
 	big := perCountry.Where(stream.Col("revenue").Gt(200))
-	p.MaterializedView("big_countries", big)
+	pipeline.MaterializedView("big_countries", big)
 
 	// 7. Run it once.
-	e := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
-	if err := e.Add(p, engine.Triggered()); err != nil {
+	pipelineEngine := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
+	if err := pipelineEngine.Add(pipeline, engine.Triggered()); err != nil {
 		return err
 	}
-	if err := e.Run(ctx); err != nil {
+	if err := pipelineEngine.Run(ctx); err != nil {
 		return err
 	}
 
 	// 8. Print every table.
 	for _, name := range tables {
-		table, err := stream.ReadSnapshot(ctx, p.TableLocation(name))
+		table, err := stream.ReadSnapshot(ctx, pipeline.TableLocation(name))
 		if err != nil {
 			return err
 		}

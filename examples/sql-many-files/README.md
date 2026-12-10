@@ -24,7 +24,7 @@ go run ./examples/sql-many-files -dir ./demo  # choose the folder (new or empty)
 
 ## What it shows
 
-- `p.LoadSQLDir(dir)` adds every `.sql` file of a folder to one pipeline.
+- `pipeline.LoadSQLDir(dir)` adds every `.sql` file of a folder to one pipeline.
   The files may come in any order: a table reads another by name, and the
   pipeline works out the order from the names.
 - `STREAM(orders_raw)` reads a streaming table of the same pipeline as a

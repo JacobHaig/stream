@@ -60,9 +60,9 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	//    - stream.Warn keeps the row and counts it as failed.
 	//    - stream.Drop leaves the row out and counts it.
 	//    - stream.Fail stops the update: nothing of it is written.
-	p := stream.NewPipeline("shop", stream.Storage(lake))
-	orders := p.ReadFiles("order_files", landing, stream.JSON)
-	p.StreamingTable("orders", orders,
+	pipeline := stream.NewPipeline("shop", stream.Storage(lake))
+	orders := pipeline.ReadFiles("order_files", landing, stream.JSON)
+	pipeline.StreamingTable("orders", orders,
 		stream.Expect("amount_is_usual", "amount < 1000", stream.Warn),
 		stream.Expect("amount_is_positive", stream.Col("amount").Gt(0), stream.Drop),
 		stream.Expect("has_order_id", "order_id IS NOT NULL", stream.Fail))
@@ -72,20 +72,20 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	if err := writeFile(filepath.Join(landing, "1.jsonl"), firstBatch); err != nil {
 		return err
 	}
-	e := newEngine(lake)
-	if err := e.Add(p, engine.Triggered()); err != nil {
+	pipelineEngine := newEngine(lake)
+	if err := pipelineEngine.Add(pipeline, engine.Triggered()); err != nil {
 		return err
 	}
-	if err := e.Run(ctx); err != nil {
+	if err := pipelineEngine.Run(ctx); err != nil {
 		return err
 	}
 	fmt.Fprintln(out, "\nRules after the first batch:")
-	for _, t := range e.Status()[0].Tables {
-		for _, r := range t.Expectations {
-			fmt.Fprintf(out, "  %-18s %-4s  %d passed, %d failed\n", r.Name, r.Policy, r.Passed, r.Failed)
+	for _, table := range pipelineEngine.Status()[0].Tables {
+		for _, rule := range table.Expectations {
+			fmt.Fprintf(out, "  %-18s %-4s  %d passed, %d failed\n", rule.Name, rule.Policy, rule.Passed, rule.Failed)
 		}
 	}
-	before, err := stream.ReadSnapshot(ctx, p.TableLocation("orders"))
+	before, err := stream.ReadSnapshot(ctx, pipeline.TableLocation("orders"))
 	if err != nil {
 		return err
 	}
@@ -97,11 +97,11 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	if err := writeFile(filepath.Join(landing, "2.jsonl"), secondBatch); err != nil {
 		return err
 	}
-	e = newEngine(lake)
-	if err := e.Add(p, engine.Triggered()); err != nil {
+	pipelineEngine = newEngine(lake)
+	if err := pipelineEngine.Add(pipeline, engine.Triggered()); err != nil {
 		return err
 	}
-	runErr := e.Run(ctx)
+	runErr := pipelineEngine.Run(ctx)
 	if runErr == nil {
 		return fmt.Errorf("the second run should have failed")
 	}
@@ -111,7 +111,7 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	//    not in the table either. The checkpoints still point before the
 	//    batch: change the rule (to Drop, say) and run again, and the same
 	//    files are read again. Input files must not change once written.
-	after, err := stream.ReadSnapshot(ctx, p.TableLocation("orders"))
+	after, err := stream.ReadSnapshot(ctx, pipeline.TableLocation("orders"))
 	if err != nil {
 		return err
 	}
