@@ -320,8 +320,18 @@ func (l *eventLog) slog(ev Event) {
 	l.log.LogAttrs(ctx, level, "engine: "+string(ev.Type), attrs...)
 }
 
-// flush writes the buffered events to a new file. A write error is logged
-// and the events are dropped: the event log must never stop a pipeline.
+// maxPendingEvents caps what flush keeps when a write fails. Events are
+// kept so that one unlucky write does not erase the record of a run, but
+// a backend that stays broken must not grow the buffer without end: past
+// the cap the oldest go, and the log says how many.
+const maxPendingEvents = 10000
+
+// flush writes the buffered events to a new file. The event log must never
+// stop a pipeline, so trouble is logged rather than returned: an event
+// that cannot be encoded is skipped on its own, and a write that fails
+// leaves its events buffered for the next flush to write again, under a
+// new key. A failed write that nonetheless left something behind can so
+// be read twice; a duplicated event is plain to see, a lost one is not.
 func (l *eventLog) flush(ctx context.Context) {
 	l.mu.Lock()
 	b, evs := l.bucket, l.buf
@@ -336,14 +346,37 @@ func (l *eventLog) flush(ctx context.Context) {
 
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
+	n := 0
 	for _, ev := range evs {
+		// Encode writes nothing when it fails, so an event that cannot be
+		// encoded costs only itself: the rest of the batch is still a
+		// true record of the run. No Event field can fail to encode
+		// today; this is here so that a field added later cannot quietly
+		// empty the log.
 		if err := enc.Encode(ev); err != nil {
-			l.log.Warn("engine: encode event", "pipeline", l.pipeline, "error", err)
-			return
+			l.log.Warn("engine: encode event", "pipeline", l.pipeline, "type", ev.Type, "error", err)
+			continue
 		}
+		n++
+	}
+	if n == 0 {
+		return
 	}
 	if err := b.Put(ctx, key, &buf); err != nil {
 		l.log.Warn("engine: write event log", "pipeline", l.pipeline, "key", key, "error", err)
+		l.keep(evs)
+	}
+}
+
+// keep puts events back in front of the buffer, for the next flush to
+// write, and drops the oldest past maxPendingEvents.
+func (l *eventLog) keep(evs []Event) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.buf = append(evs, l.buf...)
+	if over := len(l.buf) - maxPendingEvents; over > 0 {
+		l.buf = l.buf[over:]
+		l.log.Warn("engine: event log is backed up", "pipeline", l.pipeline, "dropped", over)
 	}
 }
 
