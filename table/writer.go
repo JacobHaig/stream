@@ -484,6 +484,12 @@ func (w *Writer) load(ctx context.Context, txn string) (mine int64, err error) {
 // first, so that an interrupted Drop leaves a shorter but valid log) and its
 // data files. Other objects under the location are left alone. Dropping a
 // table that does not exist is not an error.
+//
+// Drop returns an error unless the table really is gone. What to delete
+// comes from a listing, so a backend whose listing finds nothing would
+// make Drop delete nothing and report success, and a caller that acts on
+// "the table is gone" (a full refresh) would write every row again on top
+// of the rows that are still there.
 func Drop(ctx context.Context, location string) error {
 	s, err := openStore(ctx, location)
 	if err != nil {
@@ -505,6 +511,16 @@ func Drop(ctx context.Context, location string) error {
 				return s.errorf("drop: %w", err)
 			}
 		}
+	}
+	// latest asks for version numbers one by one, so it finds a log the
+	// listing above did not show, and it also catches a writer that
+	// committed while the delete ran.
+	v, err := s.latest(ctx)
+	if err != nil {
+		return s.errorf("drop: check that the table is gone: %w", err)
+	}
+	if v != 0 {
+		return s.errorf("drop: the table is still at version %d after the delete: its log was not listed, or a writer committed while it ran", v)
 	}
 	return nil
 }
