@@ -612,6 +612,7 @@ update continues from the last checkpoint.
 | `stream_pipeline_state` | gauge (1 for the current state) | pipeline, state |
 | `stream_table_bytes`, `stream_table_files`, `stream_table_rows`, `stream_table_versions` | gauge | pipeline, table |
 | `stream_table_last_commit_timestamp_seconds` | gauge | pipeline, table |
+| `stream_event_log_dropped_lines_total` | counter | pipeline |
 | `process_cpu_seconds_total` | counter | |
 | `go_memstats_heap_alloc_bytes`, `go_memory_total_bytes` | gauge | |
 | `go_goroutines` | gauge | |
@@ -626,3 +627,11 @@ can read a finished run long after it ended. See
 [plans/development/2026-12-10-metrics-parity.md](../plans/development/2026-12-10-metrics-parity.md)
 for the full map against what a Spark cluster reports, including what does
 not apply here and why.
+
+The run model the API returns is built from that log and not from the
+engine's memory, so a server restarted on the same lake answers these
+endpoints with what it answered before. `stream_event_log_dropped_lines_total`
+counts the lines of the log that could not be read, such as the half
+written line a crash leaves: while it is 0, the model holds everything
+the engine wrote. What is not in the log, and so starts empty after a
+restart, is listed in the package comment of `observe`.
