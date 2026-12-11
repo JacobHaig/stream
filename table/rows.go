@@ -11,6 +11,7 @@ import (
 
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/zset"
 )
 
@@ -112,16 +113,9 @@ func RowSnapshotAtEpoch(ctx context.Context, location string, id WriterID, epoch
 	if err != nil {
 		return nil, nil, err
 	}
-	at := int64(0)
-	for v := latest; v >= 1; v-- {
-		c, err := s.mustReadCommit(ctx, v)
-		if err != nil {
-			return nil, nil, err
-		}
-		if c.Writer != nil && *c.Writer == id && c.Epoch <= epoch {
-			at = v
-			break
-		}
+	at, err := s.versionAtEpoch(ctx, latest, id, epoch)
+	if err != nil {
+		return nil, nil, err
 	}
 	st, err := s.stateAt(ctx, at)
 	if err != nil {
@@ -132,6 +126,40 @@ func RowSnapshotAtEpoch(ctx context.Context, location string, id WriterID, epoch
 		return nil, nil, err
 	}
 	return st.schema, zset.Consolidate(rows), nil
+}
+
+// versionAtEpoch returns the version of the latest commit of writer id
+// with an epoch at or before epoch, or 0 if id had not committed by then.
+// It walks the log back from latest; a checkpoint records every writer's
+// last epoch, so a walk that reaches one can stop there unless the
+// checkpoint's epoch for id is later than the one asked for.
+//
+// It fails rather than report 0 when the walk runs off the start of the
+// log, because a cleaned-up log cannot say whether id had committed.
+func (store *store) versionAtEpoch(ctx context.Context, latest int64, wanted WriterID, epoch uint64) (int64, error) {
+	for version := latest; version >= 1; version-- {
+		commit, err := store.readCommit(ctx, version)
+		if errors.Is(err, storage.ErrNotExist) {
+			return 0, store.errorf("the epoch of writer %s is older than the retention period: the log starts after version %d", wanted, version)
+		}
+		if err != nil {
+			return 0, err
+		}
+		if commit.Writer != nil && *commit.Writer == wanted && commit.Epoch <= epoch {
+			return version, nil
+		}
+		if commit.Checkpoint {
+			for _, writer := range commit.Writers {
+				if writer.WriterID == wanted && writer.Epoch <= epoch {
+					return writer.Version, nil
+				}
+			}
+			if !slices.ContainsFunc(commit.Writers, func(writer WriterEpoch) bool { return writer.WriterID == wanted }) {
+				return 0, nil // the writer had not committed by the checkpoint
+			}
+		}
+	}
+	return 0, nil
 }
 
 // RowPreview returns up to limit rows of the dynamic table at location

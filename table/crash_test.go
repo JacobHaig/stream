@@ -35,7 +35,41 @@ func maintenanceOps() []maintenanceOp {
 			_, err := table.Vacuum(t.Context(), loc, table.Retention(0), table.AllowShortRetention())
 			return err
 		},
+	}, {
+		name: "checkpoint",
+		run: func(t *testing.T, loc string) error {
+			_, err := table.Checkpoint(t.Context(), loc)
+			return err
+		},
+		keepsChangeFeed: true,
+	}, {
+		name: "clean_log",
+		run: func(t *testing.T, loc string) error {
+			_, err := table.CleanLog(t.Context(), loc, table.Retention(0), table.AllowShortRetention())
+			return err
+		},
 	}}
+}
+
+// prepare brings the table at loc into the state the operation needs
+// before its writes are recorded.
+func (operation maintenanceOp) prepare(t *testing.T, loc string) {
+	t.Helper()
+	switch operation.name {
+	case "vacuum":
+		// Give vacuum something to collect, and make every file old
+		// enough for a zero retention to reach it.
+		if _, err := table.Optimize(t.Context(), loc, table.TargetFileSize(300)); err != nil {
+			t.Fatal(err)
+		}
+		settle()
+	case "clean_log":
+		// There is nothing safe to delete below the newest checkpoint.
+		if _, err := table.Checkpoint(t.Context(), loc); err != nil {
+			t.Fatal(err)
+		}
+		settle()
+	}
 }
 
 // crashTable builds a table of several small commits in store, with one
@@ -61,15 +95,8 @@ func TestMaintenanceCrashMatrix(t *testing.T) {
 			t.Parallel()
 			recorder := crashfs.New()
 			loc, want := crashTable(t, recorder)
-			if operation.name == "vacuum" {
-				// Give optimize something to leave behind, and make every
-				// file old enough for a zero retention to reach it.
-				if _, err := table.Optimize(t.Context(), loc, table.TargetFileSize(300)); err != nil {
-					t.Fatal(err)
-				}
-				want = snapshotMap(t, loc)
-				settle()
-			}
+			operation.prepare(t, loc)
+			want = snapshotMap(t, loc)
 			mark := recorder.Mark()
 			if err := operation.run(t, loc); err != nil {
 				t.Fatalf("%s: %v", operation.name, err)

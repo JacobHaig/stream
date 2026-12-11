@@ -176,7 +176,7 @@ func (s *store) readCommit(ctx context.Context, v int64) (Commit, error) {
 func (s *store) mustReadCommit(ctx context.Context, v int64) (Commit, error) {
 	c, err := s.readCommit(ctx, v)
 	if errors.Is(err, storage.ErrNotExist) {
-		return Commit{}, s.errorf("log version %d is missing (the table was dropped, or is corrupt): %w", v, err)
+		return Commit{}, s.errorf("log version %d is missing: it is older than the retention period and CleanLog deleted it, or the table was dropped or is corrupt: %w", v, err)
 	}
 	return c, err
 }
@@ -407,12 +407,17 @@ func eachLine[L any](ctx context.Context, s *store, f AddFile, fn func(L) error)
 	}
 }
 
-// Log returns every commit of the table at location, oldest first. It is
-// meant for tools and dashboards; it reads the whole log, and no data
-// files. Every returned commit has RowsAdded, RowsRemoved and Rows set:
-// for commits written before the log recorded counts, Log computes them
-// from the data files of those commits, once per process (a writer's next
-// commit records the count, so later versions need no data reads).
+// Log returns every commit still in the log of the table at location,
+// oldest first. It is meant for tools and dashboards; it reads the whole
+// log, and no data files. Every returned commit has RowsAdded, RowsRemoved
+// and Rows set: for commits written before the log recorded counts, Log
+// computes them from the data files of those commits, once per process (a
+// writer's next commit records the count, so later versions need no data
+// reads).
+//
+// CleanLog deletes entries past the retention period, so the first commit
+// returned is not always version 1. It is always a checkpoint when it is
+// not, so the live files and the row count it carries are complete.
 func Log(ctx context.Context, location string) ([]Commit, error) {
 	s, err := openStore(ctx, location)
 	if err != nil {
@@ -422,8 +427,13 @@ func Log(ctx context.Context, location string) ([]Commit, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Commit, 0, v)
-	for u := int64(1); u <= v; u++ {
+	first, err := s.logStart(ctx)
+	if err != nil {
+		return nil, err
+	}
+	first = max(first, 1)
+	out := make([]Commit, 0, max(v-first+1, 0))
+	for u := first; u <= v; u++ {
 		c, err := s.mustReadCommit(ctx, u)
 		if err != nil {
 			return nil, err
