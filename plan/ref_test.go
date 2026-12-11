@@ -565,6 +565,22 @@ func refQueries() map[string]Node {
 		"where_right":     Filter{Input: Join{Left: aa, Right: bb, Kind: RightJoin, On: on}, Cond: And(Gt(C("y.w"), V(0)), Gt(C("x.v"), V(0)))},
 		"narrow": Project{Input: Join{Left: aa, Right: bb, Kind: InnerJoin, On: on},
 			Items: []Item{{Expr: C("x.v")}, {Expr: C("y.w")}}},
+		// A projection of plain columns straight over a join is folded
+		// into the join, which then writes these rows itself. Every
+		// join kind it folds into needs a case here, because an outer
+		// join's unmatched rows take a path of their own, and so does
+		// a side whose columns all come out NULL.
+		"narrow_left": Project{Input: Join{Left: aa, Right: bb, Kind: LeftJoin, On: on},
+			Items: []Item{{Expr: C("y.w")}, {Expr: C("x.v")}, {Expr: C("y.s")}}},
+		"narrow_right": Project{Input: Join{Left: aa, Right: bb, Kind: RightJoin, On: on},
+			Items: []Item{{Expr: C("x.s")}, {Expr: C("y.w")}}},
+		"narrow_full": Project{Input: Join{Left: aa, Right: bb, Kind: FullJoin, On: on},
+			Items: []Item{{Expr: C("y.w")}, {Expr: C("x.v")}}},
+		// The same column twice, and the right side only: the folded
+		// row is built from a position list, not from the input's
+		// order, and a row of nothing but NULLs must still vanish.
+		"narrow_repeat": Project{Input: Join{Left: aa, Right: bb, Kind: FullJoin, On: on},
+			Items: []Item{{Expr: C("y.w"), Name: "w1"}, {Expr: C("y.w"), Name: "w2"}}},
 		"agg_join": Aggregate{Input: Join{Left: aa, Right: bb, Kind: FullJoin, On: on},
 			Keys: []Item{{Expr: C("y.s")}}, Aggs: []Agg{{Func: AggSum, Args: []Expr{C("x.v")}}, {Func: AggCount}}},
 		"lookup_free_three": Join{Left: Join{Left: aa, Right: bb, Kind: InnerJoin, On: on},

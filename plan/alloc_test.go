@@ -2,6 +2,7 @@ package plan
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
@@ -21,7 +22,9 @@ import (
 // allocationsPerRow returns the extra allocations each extra input row of
 // a batch costs the compiled query. The rows are built before the count
 // starts, because building a row allocates and would swamp the query.
-func allocationsPerRow(t *testing.T, query Node, groups int, small, large int) float64 {
+// fill, when it is given, loads the graph's other sources before the
+// count starts.
+func allocationsPerRow(t *testing.T, query Node, groups int, small, large int, fill func(*dataflow.Graph, map[string]dataflow.NodeID)) float64 {
 	t.Helper()
 	count := func(rows int) float64 {
 		program, err := Compile(context.Background(), &Pipeline{Name: "alloc", Parallelism: 1, Tables: []*Table{mv("t", query)}})
@@ -29,14 +32,18 @@ func allocationsPerRow(t *testing.T, query Node, groups int, small, large int) f
 			t.Fatal(err)
 		}
 		graph := program.NewGraph()
-		var source dataflow.NodeID = -1
+		sources := map[string]dataflow.NodeID{}
 		for _, node := range graph.Nodes() {
-			if named, ok := node.(dataflow.Source); ok && named.Name() == "events" {
-				source = node.ID()
+			if named, ok := node.(dataflow.Source); ok {
+				sources[named.Name()] = node.ID()
 			}
 		}
-		if source < 0 {
+		source, ok := sources["events"]
+		if !ok {
 			t.Fatal("the compiled graph has no events source")
+		}
+		if fill != nil {
+			fill(graph, sources)
 		}
 		kinds := []string{"click", "view", "buy", "refund"}
 		batch := Batch{Schema: benchSrc.schema, Rows: make(zset.Batch[row.Row], rows)}
@@ -83,7 +90,7 @@ func TestAggregateAllocationsPerRow(t *testing.T) {
 		t.Run(shape.name, func(t *testing.T) {
 			query := Aggregate{Input: Scan{Source: benchSrc}, Keys: []Item{{Expr: C("user_id")}},
 				Aggs: []Agg{{Func: AggCount}, {Func: AggSum, Args: []Expr{C("amount")}}}}
-			perRow := allocationsPerRow(t, query, shape.groups, 2_000, 8_000)
+			perRow := allocationsPerRow(t, query, shape.groups, 2_000, 8_000, nil)
 			if perRow > shape.ceiling {
 				t.Errorf("a row costs the aggregate %.3f allocations with %s, ceiling %.2f", perRow, shape.name, shape.ceiling)
 			}
@@ -95,12 +102,35 @@ func TestAggregateAllocationsPerRow(t *testing.T) {
 // to the aggregate: a projection builds one row a row, and an equi-join
 // builds a key and a joined row on top of it.
 func TestJoinAndProjectAllocationsPerRow(t *testing.T) {
+	// The shape of BenchmarkEquiJoin: a plain-column SELECT straight over
+	// an equi-join. The join writes those rows itself, so the wide joined
+	// row that the projection used to throw away is never built. Per
+	// input row: 4.001 before the fold, 3.001 after.
+	t.Run("equi-join and project", func(t *testing.T) {
+		query := Project{
+			Input: Join{Left: Scan{Source: benchSrc, Alias: "e"}, Right: Scan{Source: benchDim, Alias: "u"},
+				Kind: InnerJoin, On: Eq(C("e.user_id"), C("u.id"))},
+			Items: []Item{{Expr: C("e.id")}, {Expr: C("e.amount")}, {Expr: C("u.country")}},
+		}
+		fill := func(graph *dataflow.Graph, sources map[string]dataflow.NodeID) {
+			dim := Batch{Schema: benchDim.schema}
+			for index := range 10_000 {
+				dim.Rows = append(dim.Rows, zset.Change[row.Row]{Row: R(index, fmt.Sprint("user", index), "NL"), Weight: 1})
+			}
+			if _, err := graph.Exec(context.Background(), map[dataflow.NodeID]any{sources["users"]: dim}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if perRow := allocationsPerRow(t, query, 10_000, 2_000, 8_000, fill); perRow > 3.30 {
+			t.Errorf("a row costs the equi-join %.3f allocations, ceiling 3.30", perRow)
+		}
+	})
 	t.Run("filter and project", func(t *testing.T) {
 		query := Project{
 			Input: Filter{Input: Scan{Source: benchSrc}, Cond: And(Gt(C("amount"), V(10)), Ne(C("kind"), V("refund")))},
 			Items: []Item{{Expr: C("id")}, {Expr: C("user_id")}, {Expr: Mul(C("amount"), V(1.21)), Name: "gross"}},
 		}
-		if perRow := allocationsPerRow(t, query, 10_000, 2_000, 8_000); perRow > 1.20 {
+		if perRow := allocationsPerRow(t, query, 10_000, 2_000, 8_000, nil); perRow > 1.20 {
 			t.Errorf("a row costs the projection %.3f allocations, ceiling 1.20", perRow)
 		}
 	})
