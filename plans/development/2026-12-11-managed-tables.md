@@ -171,7 +171,50 @@ get: recover, re-run, compare the tables against the reference run.
 
 ## What it is worth
 
-See the measurement section below.
+`bench/cmd/managedtable`, 5 runs, each a fresh local table written with 1000
+commits of 5 rows, measured before maintenance and after. Median first, then
+the range across the 5 runs. The shared benchmark lock was held for the series.
+
+| | before | after | change |
+|---|---|---|---|
+| bytes on disk | 631537 B [631517..631546] | 284482 B [284481..284482] | 2.2x |
+| data files | 1000 | 1 | 1000x |
+| live files | 1000 | 1 | 1000x |
+| log entries | 1000 | 1 | 1000x |
+| snapshot read | 249555 us [108825..1263209] | 4693 us [3596..6805] | 53x |
+| table open | 146540 us [59484..373132] | 1039 us [510..2599] | 141x |
+
+"Table open" is a writer that has not committed yet, so its walk reads the log
+backwards to the latest checkpoint. A writer whose own commit is the latest
+version finds it in one read however long the log is, so it is not what this
+measures and not what checkpoints fix.
+
+Reading the numbers:
+
+- **The counts are what the times are made of.** Before, a snapshot opens 1000
+  log entries and 1000 data files; after, it opens 1 and 1. The measured
+  speedups (53x and 141x) are below the 1000x drop in opens because both sides
+  pay a fixed cost that does not scale — decoding 5000 rows in the snapshot
+  case, and about half a millisecond of bucket and file setup in the open case.
+  The counts have no run-to-run variance at all; they are the solid part of
+  this table.
+- **The before-side times are noisy, by a factor of twelve.** One run's
+  snapshot took 1.26 s against a median of 0.25 s. The work is 2000 file opens
+  on a Windows filesystem with a virus scanner in the path, and that per-open
+  cost is what varies, not anything in our code. The after side, doing 2 opens,
+  varies by a factor of two. Treat the medians as the honest figures and the
+  ratios as lower bounds for a quiet machine.
+- **2.2x on bytes is smaller than it looks, and it is the right number.** This
+  workload inserts 5000 distinct rows and retracts nothing, so every row byte
+  is live and irreducible: roughly 250 KB of the 284 KB left afterwards is the
+  rows themselves. What the 347 KB saving removes is almost entirely per-commit
+  log metadata — 1000 JSON commit records down to one checkpoint. A workload
+  where rows cancel frees data bytes too, because optimize consolidates weights
+  within a group; `TestOptimizeDropsCancelledRows` covers that case, and it is
+  not what this benchmark is shaped to show.
+- **Disk use is now bounded, which is the point.** Before this work the only
+  bound was the number of epochs ever run. After it, a managed table's size is
+  its live rows plus the retention window.
 
 ## ADR proposals
 
