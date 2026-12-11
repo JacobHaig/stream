@@ -75,10 +75,21 @@
 // short. Compaction does not delete the removed files, because the change
 // feed of older versions still reads them.
 //
+// # Maintenance
+//
+// Optimize, Checkpoint, CleanLog and Vacuum keep a table small and quick to
+// read without changing what it holds; see maintain.go. Optimize packs small
+// live files into larger ones, Checkpoint records the live file set in the
+// log, and CleanLog and Vacuum delete what no retained version needs, after a
+// retention period. Policy and Maintain decide from the table's measured
+// size which of them to run; the engine runs them in the background for the
+// tables it manages.
+//
 // # Limits of version 1
 //
-//   - Files are never deleted except by Drop (no vacuum yet).
 //   - A Writer, Source or Sink opened before Drop must not be used after it.
 //   - The schema of the rows is the user's Go type; there is no schema
 //     evolution yet.
+//   - Reading a version older than the retention window fails once Vacuum or
+//     CleanLog has run: its files or its log entries are gone.
 package table

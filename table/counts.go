@@ -118,7 +118,20 @@ func (s *store) fillCounts(ctx context.Context, log []Commit) error {
 			continue
 		}
 		if c.Checkpoint {
-			// The contents do not change; rows carries forward.
+			// A checkpoint lists every live file, so its row count comes
+			// from them. Carrying the count forward would give the same
+			// answer, but only when the log still holds every commit
+			// before it, and CleanLog deletes the oldest ones.
+			var live counts
+			for _, file := range c.Adds {
+				weights, err := s.fileWeights(ctx, file)
+				if err != nil {
+					return err
+				}
+				live.added += weights.added
+				live.removed += weights.removed
+			}
+			rows = live.added - live.removed
 		} else {
 			var n counts
 			for _, a := range c.Adds {
