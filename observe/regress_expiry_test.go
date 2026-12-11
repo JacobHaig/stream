@@ -14,7 +14,7 @@ import (
 // refusingPut is a bucket that will not write, but deletes as usual.
 type refusingPut struct{ storage.Bucket }
 
-func (b refusingPut) Put(context.Context, string, io.Reader) error {
+func (bucket refusingPut) Put(context.Context, string, io.Reader) error {
 	return errors.New("the disk is full")
 }
 
@@ -27,34 +27,34 @@ func (b refusingPut) Put(context.Context, string, io.Reader) error {
 // without end.
 func TestExpiredUpdatesAreDeletedWhenTheWriteFails(t *testing.T) {
 	url := fmt.Sprintf("mem://expiry-%d", time.Now().UnixNano())
-	open := func(ctx context.Context, u string) (storage.Bucket, error) {
-		b, err := storage.Open(ctx, u)
+	open := func(ctx context.Context, address string) (storage.Bucket, error) {
+		bucket, err := storage.Open(ctx, address)
 		if err != nil {
 			return nil, err
 		}
-		return refusingPut{b}, nil
+		return refusingPut{bucket}, nil
 	}
 	// The first recorder writes three updates and keeps two, so the
 	// first one expires.
-	r := NewRecorder(Persist(url), HistoryLimit(2))
-	r.Register(info(), "manual")
+	recorder := NewRecorder(Persist(url), HistoryLimit(2))
+	recorder.Register(info(), "manual")
 	for i := range 3 {
-		r.Begin("shop", CauseManual, "", false)
-		run(r, uint64(i+1), 2)
+		recorder.Begin("shop", CauseManual, "", false)
+		run(recorder, uint64(i+1), 2)
 	}
 	// It wrote three files; now writing stops working and update 4
 	// expires update 2.
-	r.root = nil
-	r.opener = open
-	r.Begin("shop", CauseManual, "", false)
-	run(r, 4, 2)
+	recorder.root = nil
+	recorder.opener = open
+	recorder.Begin("shop", CauseManual, "", false)
+	run(recorder, 4, 2)
 
-	b, err := storage.Open(t.Context(), url+"/shop/updates")
+	bucket, err := storage.Open(t.Context(), url+"/shop/updates")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var keys []string
-	for info, err := range b.List(t.Context(), "") {
+	for info, err := range bucket.List(t.Context(), "") {
 		if err != nil {
 			t.Fatal(err)
 		}

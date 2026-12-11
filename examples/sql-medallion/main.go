@@ -63,8 +63,8 @@ func start(out io.Writer, dir string, keep bool) int {
 		}
 		// run works inside the project folder, and Windows does not
 		// remove the folder a program is in.
-		if wd, err := os.Getwd(); err == nil {
-			defer os.Chdir(wd)
+		if workDir, err := os.Getwd(); err == nil {
+			defer os.Chdir(workDir)
 		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
