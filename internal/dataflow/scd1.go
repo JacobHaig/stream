@@ -96,7 +96,7 @@ func (s *scd1[T, K]) len() int {
 	return n
 }
 
-// scd1Event is one event of a batch (a change with a positive weight): its
+// scd1Event is one event of a chunk (a change with a positive weight): its
 // key, sequence and delete flag, the place of its row in the batch, and
 // its shard. first is set on the first event of each key.
 type scd1Event[K any] struct {
@@ -117,17 +117,23 @@ type scd1Touched[K any] struct {
 }
 
 // scd1Shard is what step found in one shard: the keys the batch touched,
-// in the order of their first event, how many changes each emits (n),
-// whether its state changed (moved; then the key is next in dirty), and
-// where its changes go in the output (at, set by the merge).
+// in the order of their first event, the entry each had before (olds),
+// how many changes each emits (n), whether its state changed (moved),
+// and where its changes go in the output (at, set by the merge).
 type scd1Shard[T, K any] struct {
 	keys  []scd1Touched[K]
 	olds  []scd1Entry[T]
 	n     []uint8
 	moved []bool
 	at    []int32
-	dirty []K
 }
+
+// scd1Chunk is how many of a batch's changes are staged at once. The
+// arrays with one entry per event are this long whatever the batch is,
+// so the memory a batch costs grows only with the keys it touches, not
+// with its events. At 1M keys that was the difference between 540 and
+// 359 MiB of peak heap; see the performance plan, §5.4.
+const scd1Chunk = 1 << 15
 
 // step applies the events of in in arrival order. For each key it keeps
 // the event with the greatest sequence (the first to arrive among equal
@@ -135,139 +141,173 @@ type scd1Shard[T, K any] struct {
 // sorting a key's events by sequence (stable) and taking each one with a
 // greater sequence gives.
 //
-// The user's functions (key, sequence, delete) run first, on this
-// goroutine, as they may keep scratch state. Then each shard applies its
-// events; for a large batch the shards run at the same time. Last, the
+// The batch is staged a chunk at a time. For each chunk the user's
+// functions (key, sequence, delete) run first, on this goroutine, as they
+// may keep scratch state; then each shard applies its own events, and for
+// a large batch the shards run at the same time. Chunk boundaries cannot
+// change the result: an event only reads and writes the entry of its own
+// key, and a key's place in the output is fixed by its first event, which
+// firstShard records in arrival order across the whole batch. Last, the
 // changes are put together in the order of each key's first event, the
 // order a single map gives.
 func (s *scd1[T, K]) step(in zset.Batch[T]) (zset.Batch[T], error) {
-	evs := make([]scd1Event[K], 0, len(in))
-	for i, c := range in {
-		if c.Weight <= 0 {
-			continue
-		}
-		evs = append(evs, scd1Event[K]{k: s.key(c.Row), q: s.seq(c.Row), i: int32(i), del: s.isDelete != nil && s.isDelete(c.Row)})
-	}
-	if len(evs) == 0 {
-		return nil, nil
-	}
+	return s.apply(in, scd1Chunk)
+}
+
+// apply is step with the chunk size given, so that a test can vary it.
+func (s *scd1[T, K]) apply(in zset.Batch[T], chunk int) (zset.Batch[T], error) {
+	// The changes of in are an upper bound on its events, which is what
+	// decides whether splitting the work pays: a batch large enough to
+	// be worth splitting is nearly all events.
 	parts := 1
-	if len(evs) >= minParallelSCD1 {
+	if len(in) >= minParallelSCD1 {
 		parts = min(runtime.GOMAXPROCS(0), scd1Shards)
 	}
-	forChunks(len(evs), parts, func(_, lo, hi int) {
-		for j := lo; j < hi; j++ {
-			evs[j].shard = uint8(s.shardOf(evs[j].k))
-		}
-	})
-	// The events of each shard, in arrival order.
-	var start [scd1Shards + 1]int32
-	for _, e := range evs {
-		start[e.shard+1]++
-	}
-	for i := 1; i <= scd1Shards; i++ {
-		start[i] += start[i-1]
-	}
-	order := make([]int32, len(evs))
-	next := start
-	for j, e := range evs {
-		order[next[e.shard]] = int32(j)
-		next[e.shard]++
-	}
+	span := min(len(in), chunk)
+	evs := make([]scd1Event[K], 0, span)
+	order := make([]int32, span)
 	var shards [scd1Shards]scd1Shard[T, K]
+	var firstShard []uint8 // the shard of each touched key, by first event
+	for from := 0; from < len(in); from += span {
+		until := min(from+span, len(in))
+		evs = evs[:0]
+		for i := from; i < until; i++ {
+			change := in[i]
+			if change.Weight <= 0 {
+				continue
+			}
+			evs = append(evs, scd1Event[K]{k: s.key(change.Row), q: s.seq(change.Row), i: int32(i),
+				del: s.isDelete != nil && s.isDelete(change.Row)})
+		}
+		if len(evs) == 0 {
+			continue
+		}
+		forChunks(len(evs), parts, func(_, lo, hi int) {
+			for j := lo; j < hi; j++ {
+				evs[j].shard = uint8(s.shardOf(evs[j].k))
+			}
+		})
+		// The events of each shard, in arrival order.
+		var start [scd1Shards + 1]int32
+		for _, event := range evs {
+			start[event.shard+1]++
+		}
+		for i := 1; i <= scd1Shards; i++ {
+			start[i] += start[i-1]
+		}
+		next := start
+		for j, event := range evs {
+			order[next[event.shard]] = int32(j)
+			next[event.shard]++
+		}
+		forChunks(scd1Shards, parts, func(_, lo, hi int) {
+			for shard := lo; shard < hi; shard++ {
+				s.applyShard(shard, evs, in, order[start[shard]:start[shard+1]], &shards[shard])
+			}
+		})
+		for _, event := range evs {
+			if event.first {
+				firstShard = append(firstShard, event.shard)
+			}
+		}
+	}
+	if len(firstShard) == 0 {
+		return nil, nil
+	}
 	forChunks(scd1Shards, parts, func(_, lo, hi int) {
-		for sh := lo; sh < hi; sh++ {
-			shards[sh] = s.stepShard(sh, evs, in, order[start[sh]:start[sh+1]])
+		for shard := lo; shard < hi; shard++ {
+			s.finishShard(shard, &shards[shard])
 		}
 	})
 	// Place each key's changes in the order of its first event, then let
 	// the shards write them.
 	total := s.len()
-	var nk, nd [scd1Shards]int
+	var nextKey [scd1Shards]int
 	size := 0
-	for _, e := range evs {
-		if !e.first {
-			continue
+	for _, index := range firstShard {
+		shard := &shards[index]
+		key := nextKey[index]
+		nextKey[index]++
+		if shard.moved[key] {
+			s.dirty.add(shard.keys[key].k, total)
 		}
-		i, sh := e.shard, &shards[e.shard]
-		k := nk[i]
-		nk[i]++
-		if sh.moved[k] {
-			s.dirty.add(sh.dirty[nd[i]], total)
-			nd[i]++
-		}
-		sh.at[k] = int32(size)
-		size += int(sh.n[k])
+		shard.at[key] = int32(size)
+		size += int(shard.n[key])
 	}
 	if size == 0 {
 		return nil, nil
 	}
 	out := make(zset.Batch[T], size)
 	forChunks(scd1Shards, parts, func(_, lo, hi int) {
-		for sh := lo; sh < hi; sh++ {
-			s.writeShard(sh, &shards[sh], out)
+		for shard := lo; shard < hi; shard++ {
+			s.writeShard(shard, &shards[shard], out)
 		}
 	})
 	return out, nil
 }
 
-// stepShard applies the events idx (places in evs, in arrival order) of
-// shard sh. Keys are visited in the order of their first event; only the
-// keys that had an entry before keep a copy of it.
-func (s *scd1[T, K]) stepShard(sh int, evs []scd1Event[K], in zset.Batch[T], idx []int32) scd1Shard[T, K] {
+// applyShard applies the events idx (places in evs, in arrival order) of
+// shard sh. Keys are added to found in the order of their first event;
+// only the keys that had an entry before keep a copy of it.
+func (s *scd1[T, K]) applyShard(sh int, evs []scd1Event[K], in zset.Batch[T], idx []int32, found *scd1Shard[T, K]) {
 	m := s.state[sh]
-	var keys []scd1Touched[K]
-	var olds []scd1Entry[T]
 	for _, j := range idx {
-		e := &evs[j]
-		cur, has := m[e.k]
+		event := &evs[j]
+		cur, has := m[event.k]
 		mark := cur.mark
 		first := mark == 0
 		if first {
-			e.first = true
-			t := scd1Touched[K]{k: e.k, old: -1}
+			event.first = true
+			touched := scd1Touched[K]{k: event.k, old: -1}
 			if has {
-				t.old = int32(len(olds))
-				olds = append(olds, cur)
+				touched.old = int32(len(found.olds))
+				found.olds = append(found.olds, cur)
 			}
-			keys = append(keys, t)
-			mark = int32(len(keys))
+			found.keys = append(found.keys, touched)
+			mark = int32(len(found.keys))
 		}
-		if has && e.q <= cur.Seq {
+		if has && event.q <= cur.Seq {
 			if first {
 				cur.mark = mark
-				m[e.k] = cur
+				m[event.k] = cur
 			}
 			continue
 		}
-		m[e.k] = scd1Entry[T]{Seq: e.q, Row: in[e.i].Row, Deleted: e.del, mark: mark}
+		m[event.k] = scd1Entry[T]{Seq: event.q, Row: in[event.i].Row, Deleted: event.del, mark: mark}
 	}
-	res := scd1Shard[T, K]{keys: keys, olds: olds, n: make([]uint8, len(keys)), moved: make([]bool, len(keys)), at: make([]int32, len(keys))}
-	for i, t := range keys {
-		cur := m[t.k]
+}
+
+// finishShard clears the marks of shard sh, once the whole batch has
+// been applied, and works out for each key it touched whether its state
+// changed and how many changes it emits.
+func (s *scd1[T, K]) finishShard(sh int, found *scd1Shard[T, K]) {
+	m := s.state[sh]
+	found.n = make([]uint8, len(found.keys))
+	found.moved = make([]bool, len(found.keys))
+	found.at = make([]int32, len(found.keys))
+	for i, touched := range found.keys {
+		cur := m[touched.k]
 		cur.mark = 0
-		m[t.k] = cur
-		had := t.old >= 0
+		m[touched.k] = cur
+		had := touched.old >= 0
 		var old scd1Entry[T]
 		if had {
-			old = olds[t.old]
+			old = found.olds[touched.old]
 		}
 		if !had || changedEntry(cur, old) {
-			res.moved[i] = true
-			res.dirty = append(res.dirty, t.k)
+			found.moved[i] = true
 		}
 		oldVisible, newVisible := had && !old.Deleted, !cur.Deleted
 		if oldVisible && newVisible && old.Row == cur.Row {
 			continue
 		}
 		if oldVisible {
-			res.n[i]++
+			found.n[i]++
 		}
 		if newVisible {
-			res.n[i]++
+			found.n[i]++
 		}
 	}
-	return res
 }
 
 // writeShard writes the changes of the keys of shard sh at their places
