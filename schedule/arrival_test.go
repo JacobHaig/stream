@@ -190,7 +190,13 @@ func TestOnArrivalCoalescesABurst(t *testing.T) {
 
 // TestOnArrivalRunsUnderASteadyStream: input that never stops changing must
 // not hold an update off forever. After maxSettleWait windows the pipeline
-// runs with what is there.
+// runs with what is there, and its rows reach the table.
+//
+// What it waits for is rows in the table, not an update that finished. An
+// update runs epochs back to back until its input is consumed, so while
+// files keep arriving faster than the epochs drain them, the one update
+// that maxSettleWait let through stays running and commits epoch after
+// epoch. Waiting for it to finish would be waiting for the stream to stop.
 func TestOnArrivalRunsUnderASteadyStream(t *testing.T) {
 	l := newLake(t)
 	h := start(t, l, func(ctx context.Context, s *schedule.Service) {
@@ -213,9 +219,16 @@ func TestOnArrivalRunsUnderASteadyStream(t *testing.T) {
 	}()
 	defer func() { close(stop); <-done }()
 
-	h.waitUpdate("ingest", func(u *observe.Update) bool {
-		return u.Cause == observe.CauseNewData && u.State == observe.UpdateCompleted
-	}, "an update while files keep arriving")
+	waitFor(t, "rows in the table while files keep arriving", func() bool { return len(snapshotRows(t, l)) > 0 })
+
+	pipeline, _ := h.svc.Snapshot("ingest")
+	update := pipeline.CurrentUpdate
+	if update == nil {
+		update = pipeline.LastUpdate
+	}
+	if update == nil || update.Cause != observe.CauseNewData {
+		t.Errorf("the rows came from %v, want an update caused by new data", update)
+	}
 }
 
 // TestOnArrivalIsExactlyOnceAcrossARestart stops the service while files
