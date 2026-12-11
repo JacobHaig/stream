@@ -32,7 +32,7 @@ func (r *runner) runContinuous(ctx context.Context) error {
 	done := make(chan error, 1)
 	go func() { done <- e.Run(runCtx) }()
 
-	sched := r.g.Schedule()
+	sched := r.gen.Schedule()
 	if r.cfg.Batches > 0 {
 		sched = sched[:min(r.cfg.Batches, len(sched))]
 	}
@@ -46,14 +46,14 @@ func (r *runner) runContinuous(ctx context.Context) error {
 		}
 		t0 := time.Now()
 		for _, d := range batch {
-			n, err := r.put(ctx, d)
+			fileSize, err := r.put(ctx, d)
 			if err != nil {
 				return err
 			}
-			st.Bytes += n
+			st.Bytes += fileSize
 		}
 		st.Wall = time.Since(t0)
-		eff := r.o.Apply(batch)
+		eff := r.oracle.Apply(batch)
 		st.ViewRows, st.UserRows = eff.ViewRows, eff.UserRows
 		views += eff.ViewRows
 		users += eff.UserRows
@@ -118,9 +118,9 @@ func (r *runner) runContinuous(ctx context.Context) error {
 // report set, it also records failures for recomputes, refreshes and
 // failed epochs.
 func (r *runner) continuousChecks(report bool) map[string]int64 {
-	r.mu.Lock()
+	r.mutex.Lock()
 	evs := r.evs
-	r.mu.Unlock()
+	r.mutex.Unlock()
 	read := map[string]int64{}
 	for _, ev := range evs {
 		switch ev.Type {

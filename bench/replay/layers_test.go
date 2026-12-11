@@ -13,9 +13,9 @@ import (
 // log lists the operators so a reader can see the placement.
 func TestLayersCoverEveryOperator(t *testing.T) {
 	var last engine.Event
-	res := runSmall(t, Config{Size: Small, Seed: 1, Batches: 6, Measure: true}, func(ev engine.Event) {
-		if ev.Type == engine.EventEpochCommitted && len(ev.Nodes) > 0 {
-			last = ev
+	res := runSmall(t, Config{Size: Small, Seed: 1, Batches: 6, Measure: true}, func(event engine.Event) {
+		if event.Type == engine.EventEpochCommitted && len(event.Nodes) > 0 {
+			last = event
 		}
 	})
 	if len(res.Failures) > 0 {
@@ -26,11 +26,11 @@ func TestLayersCoverEveryOperator(t *testing.T) {
 	}
 	layers := epochLayers(last.Nodes)
 	seen := map[Layer]int{}
-	for i, n := range last.Nodes {
-		t.Logf("node %2d  %-24s  %s", n.ID, n.Label, layers[i])
+	for i, node := range last.Nodes {
+		t.Logf("node %2d  %-24s  %s", node.ID, node.Label, layers[i])
 		seen[layers[i]]++
 		if layers[i] == LOther {
-			t.Errorf("operator %q (node %d) is in no layer", n.Label, n.ID)
+			t.Errorf("operator %q (node %d) is in no layer", node.Label, node.ID)
 		}
 	}
 	for _, want := range []Layer{LSource, LBronze, LEvents, LUsers, LHistory, LGold} {
