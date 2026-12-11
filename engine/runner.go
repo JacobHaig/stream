@@ -442,7 +442,10 @@ func (r *runner) start(ctx context.Context, _ int) error {
 	probe := &inputProbe{}
 	prog, err := compile(ctx, r.def.p, r.inputSchemas(at, probe), cs.meta)
 	if err != nil {
-		return r.compileError(err, probe)
+		prog, err = r.compileWaiting(ctx, at, cs.meta, r.compileError(err, probe))
+		if err != nil {
+			return err
+		}
 	}
 	r.e.publish(prog.tables)
 	r.compileAt = nil

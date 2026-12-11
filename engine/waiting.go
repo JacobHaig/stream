@@ -94,6 +94,59 @@ func (r *runner) inputSchemas(offsets map[string][]byte, probe *inputProbe) sour
 	}
 }
 
+// latestSchemas is the schema function of the second try of a compile
+// that has to wait. It binds every source that can grow against the data
+// there is now, the schema at its latest offset, and leaves the rest to
+// inputSchemas.
+//
+// The first try binds against the committed schema, so that the compiled
+// tables describe the data the stored tables hold. A pipeline that cannot
+// compile holds nothing it has to describe, and its committed offsets
+// stay where they are for as long as it waits, so that schema is a moment
+// of the past that never moves: binding against it is what made a
+// pipeline wait forever for a column that had already arrived.
+func (r *runner) latestSchemas(offsets map[string][]byte) sourceSchemaFunc {
+	base := r.inputSchemas(offsets, nil)
+	return func(ctx context.Context, src plan.Source) (*row.Schema, error) {
+		grows, ok := src.(schemaSource)
+		if !ok {
+			return base(ctx, src)
+		}
+		// From the committed offset, so that this lists only the input
+		// nobody has read. A service checks its sources this way at every
+		// trigger anyway.
+		latest, err := src.Latest(ctx, offsets[src.Name()])
+		if err != nil {
+			return nil, err
+		}
+		if latest != nil {
+			now, err := grows.SchemaAt(ctx, latest)
+			if err != nil {
+				return nil, err
+			}
+			if !noColumns(now) {
+				return now, nil
+			}
+		}
+		return base(ctx, src)
+	}
+}
+
+// compileWaiting is that second try. waitErr is the verdict of the first
+// one: compileWaiting returns the program when the data there is now does
+// compile, and leaves the verdict standing when it does not.
+func (r *runner) compileWaiting(ctx context.Context, offsets map[string][]byte, meta map[string]tableMeta, waitErr error) (*program, error) {
+	var waits *waitingError
+	if !errors.As(waitErr, &waits) {
+		return nil, waitErr
+	}
+	prog, err := compile(ctx, r.def.p, r.latestSchemas(offsets), meta)
+	if err != nil {
+		return nil, waitErr
+	}
+	return prog, nil
+}
+
 // compileError classifies an error of compile. A pipeline whose only
 // problems are columns of inputs that have no columns yet waits for data
 // (plan.ErrNoColumnsYet). A Continuous pipeline whose problems are all
