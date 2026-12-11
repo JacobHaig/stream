@@ -37,6 +37,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/uhstray-io/stream/storage"
 )
@@ -96,7 +97,7 @@ type Store struct {
 	id string
 
 	mu      sync.Mutex
-	objects map[string][]byte
+	objects map[string]object
 	ops     []Op
 	off     bool // recording is off while an image is being built
 	fail    func(key string) error
@@ -140,7 +141,7 @@ func New() *Store {
 		registry.m = map[string]*Store{}
 	}
 	registry.next++
-	s := &Store{id: "s" + strconv.Itoa(registry.next), objects: map[string][]byte{}}
+	s := &Store{id: "s" + strconv.Itoa(registry.next), objects: map[string]object{}}
 	registry.m[s.id] = s
 	return s
 }
@@ -184,15 +185,35 @@ func (s *Store) Trace(from, to int) string {
 	return b.String()
 }
 
+// object is one stored object: its bytes and when they were written.
+type object struct {
+	data    []byte
+	modTime time.Time
+}
+
 // Objects returns a copy of what the store holds.
 func (s *Store) Objects() map[string][]byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make(map[string][]byte, len(s.objects))
-	for k, v := range s.objects {
-		out[k] = v
+	for key, stored := range s.objects {
+		out[key] = stored.data
 	}
 	return out
+}
+
+// Age moves the write time of every object whose key starts with prefix
+// back by the given time, so that a test can reach code that only acts on
+// objects older than a retention period.
+func (s *Store) Age(prefix string, by time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for key, stored := range s.objects {
+		if strings.HasPrefix(key, prefix) {
+			stored.modTime = stored.modTime.Add(-by)
+			s.objects[key] = stored
+		}
+	}
 }
 
 // kept reports, for a journal of n ops, which of them a crash under m
@@ -302,16 +323,20 @@ func (b *bucket) List(ctx context.Context, prefix string) iter.Seq2[storage.Obje
 				keys = append(keys, k)
 			}
 		}
-		sizes := make(map[string]int64, len(keys))
-		for _, k := range keys {
-			sizes[k] = int64(len(b.s.objects[k]))
+		infos := make(map[string]storage.ObjectInfo, len(keys))
+		for _, key := range keys {
+			stored := b.s.objects[key]
+			infos[key] = storage.ObjectInfo{Size: int64(len(stored.data)), ModTime: stored.modTime,
+				ETag: strconv.FormatInt(int64(len(stored.data)), 16)}
 		}
 		b.s.mu.Unlock()
 		sortStrings(keys)
 		for _, k := range keys {
 			rel := strings.TrimPrefix(k, b.prefix)
 			rel = strings.TrimPrefix(rel, "/")
-			if !yield(storage.ObjectInfo{Key: rel, Size: sizes[k], ETag: strconv.FormatInt(sizes[k], 16)}, nil) {
+			info := infos[k]
+			info.Key = rel
+			if !yield(info, nil) {
 				return
 			}
 		}
@@ -335,12 +360,12 @@ func (b *bucket) get(ctx context.Context, key string) ([]byte, error) {
 		return nil, err
 	}
 	b.s.mu.Lock()
-	data, ok := b.s.objects[k]
+	stored, ok := b.s.objects[k]
 	b.s.mu.Unlock()
 	if !ok {
 		return nil, fmt.Errorf("crashfs %q: %w", key, storage.ErrNotExist)
 	}
-	return data, nil
+	return stored.data, nil
 }
 
 func (b *bucket) Open(ctx context.Context, key string) (io.ReadCloser, error) {
@@ -352,11 +377,21 @@ func (b *bucket) Open(ctx context.Context, key string) (io.ReadCloser, error) {
 }
 
 func (b *bucket) Stat(ctx context.Context, key string) (storage.ObjectInfo, error) {
-	data, err := b.get(ctx, key)
+	k, err := b.key(key)
 	if err != nil {
 		return storage.ObjectInfo{}, err
 	}
-	return storage.ObjectInfo{Key: key, Size: int64(len(data)), ETag: strconv.FormatInt(int64(len(data)), 16)}, nil
+	if err := ctx.Err(); err != nil {
+		return storage.ObjectInfo{}, err
+	}
+	b.s.mu.Lock()
+	stored, ok := b.s.objects[k]
+	b.s.mu.Unlock()
+	if !ok {
+		return storage.ObjectInfo{}, fmt.Errorf("crashfs %q: %w", key, storage.ErrNotExist)
+	}
+	return storage.ObjectInfo{Key: key, Size: int64(len(stored.data)), ModTime: stored.modTime,
+		ETag: strconv.FormatInt(int64(len(stored.data)), 16)}, nil
 }
 
 func (b *bucket) store(ctx context.Context, key string, r io.Reader, ifAbsent bool) error {
@@ -387,7 +422,7 @@ func (b *bucket) store(ctx context.Context, key string, r io.Reader, ifAbsent bo
 			return fmt.Errorf("crashfs %q: %w", key, storage.ErrExists)
 		}
 	}
-	b.s.objects[k] = data
+	b.s.objects[k] = object{data: data, modTime: time.Now()}
 	if !b.s.off {
 		b.s.ops = append(b.s.ops, Op{Seq: len(b.s.ops) + 1, Kind: kind, Key: k,
 			Mode: storage.WriteMode(ctx), Data: data})
