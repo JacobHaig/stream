@@ -51,6 +51,7 @@ type config struct {
 	tables        tableStore
 	hook          hookFunc // test hook, nil in production
 	onEvent       func(Event)
+	onFlush       func(pipeline string)
 	opener        storage.Opener
 	measureAlloc  bool
 }
@@ -92,6 +93,14 @@ func KeepCheckpoints(n int) Option { return func(c *config) { c.keep = n } }
 // goroutine, so pipelines running at the same time call it concurrently;
 // it must be quick and must not call back into the engine's Run.
 func OnEvent(f func(Event)) Option { return func(c *config) { c.onEvent = f } }
+
+// OnEventsFlushed calls f with a pipeline's name after its buffered
+// events have been written to the event log, so that a reader of the log
+// can pick them up without waiting for its next poll. It runs on the
+// pipeline's goroutine, so pipelines running at the same time call it
+// concurrently; it must be quick, must not block and must not call back
+// into the engine.
+func OnEventsFlushed(f func(pipeline string)) Option { return func(c *config) { c.onFlush = f } }
 
 // MeasureAllocations makes every epoch report what it allocated: the heap
 // bytes and objects of each step in StageEvent, and of each operator in

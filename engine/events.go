@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -88,8 +87,21 @@ type Event struct {
 	Tables []TableEvent `json:"tables,omitempty"`
 	// Cause says why a full refresh happened: "requested" (FullRefresh)
 	// or "upstream <pipeline>" (the cascade from a refreshed upstream). On
-	// epoch events it is "recompute" for a recompute by difference.
+	// epoch events it is "recompute" for a recompute by difference. On a
+	// run_started event it is why the update runs, from
+	// RunOptions.Cause.
 	Cause string `json:"cause,omitempty"`
+	// Reason is the longer reason a run_started event's update runs, from
+	// RunOptions.Reason: the words whoever asked for it used. It is on
+	// the event so that a reader of the log alone can tell why an update
+	// ran, without being in the process that asked for it.
+	Reason string `json:"reason,omitempty"`
+	// FullRefresh is set on a run_started event of an update that was
+	// asked to rebuild the pipeline from the start of its sources
+	// (RunOptions.FullRefresh). The full_refresh event reports the
+	// refresh that actually ran; this field reports what was asked, which
+	// a refresh that ends up waiting never reaches.
+	FullRefresh bool `json:"full_refresh,omitempty"`
 	// Table and Source name what a table_decision or schema_changed event
 	// is about.
 	Table  string `json:"table,omitempty"`
@@ -309,6 +321,7 @@ type eventLog struct {
 	log      *slog.Logger
 	run      string // run id: start time of Engine.Run
 	on       func(Event)
+	flushed  func(pipeline string) // called after a flush lands, if set
 
 	mu     sync.Mutex
 	bucket storage.Bucket // the pipeline's checkpoint directory
@@ -496,6 +509,10 @@ func (l *eventLog) flush(ctx context.Context) {
 	if err := b.Put(ctx, key, &buf); err != nil {
 		l.log.Warn("engine: write event log", "pipeline", l.pipeline, "key", key, "error", err)
 		l.keep(evs)
+		return
+	}
+	if l.flushed != nil {
+		l.flushed(l.pipeline)
 	}
 }
 
@@ -509,45 +526,4 @@ func (eventLog *eventLog) keep(evs []Event) {
 		eventLog.buf = eventLog.buf[over:]
 		eventLog.log.Warn("engine: event log is backed up", "pipeline", eventLog.pipeline, "dropped", over)
 	}
-}
-
-// ReadEvents reads the event log of a pipeline from the checkpoint location
-// given to Checkpoints, oldest first. It opens the location with the opener
-// of ctx: for an engine with WithOpener, pass storage.WithOpener(ctx, o).
-func ReadEvents(ctx context.Context, checkpointsURL, pipeline string) ([]Event, error) {
-	root, err := storage.Open(ctx, checkpointsURL)
-	if err != nil {
-		return nil, fmt.Errorf("engine: %w", err)
-	}
-	b, err := storage.Sub(root, pipeline)
-	if err != nil {
-		return nil, fmt.Errorf("engine: %w", err)
-	}
-	var keys []string
-	for info, err := range b.List(ctx, eventsDir) {
-		if err != nil {
-			return nil, fmt.Errorf("engine: list events: %w", err)
-		}
-		keys = append(keys, info.Key)
-	}
-	var evs []Event
-	for _, k := range keys {
-		data, err := checkpoints{b}.read(ctx, k)
-		if err != nil {
-			return nil, fmt.Errorf("engine: %w", err)
-		}
-		sc := bufio.NewScanner(bytes.NewReader(data))
-		sc.Buffer(nil, 64<<20)
-		for sc.Scan() {
-			var ev Event
-			if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
-				return nil, fmt.Errorf("engine: event file %s: %w", k, err)
-			}
-			evs = append(evs, ev)
-		}
-		if err := sc.Err(); err != nil {
-			return nil, fmt.Errorf("engine: event file %s: %w", k, err)
-		}
-	}
-	return evs, nil
 }
