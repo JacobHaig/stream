@@ -28,16 +28,17 @@ func BenchmarkListKnownFolder(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
-	var done []fileEntry
+	var done readState
 	for info, err := range bucket.List(ctx, "") {
 		if err != nil {
 			b.Fatal(err)
 		}
-		done = append(done, entryOf(info))
+		done.Recent = append(done.Recent, entryOf(info))
 	}
-	if len(done) != fileCount {
-		b.Fatalf("listed %d files, want %d", len(done), fileCount)
+	if len(done.Recent) != fileCount {
+		b.Fatalf("listed %d files, want %d", len(done.Recent), fileCount)
 	}
+	done.Read = int64(len(done.Recent))
 	errorf := func(format string, args ...any) error { return fmt.Errorf(format, args...) }
 	b.ResetTimer()
 	for b.Loop() {
