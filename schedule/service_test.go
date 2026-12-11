@@ -380,6 +380,12 @@ func TestSourceErrorFails(t *testing.T) {
 	if !strings.Contains(u.Error, "part-bad.json") {
 		t.Errorf("error = %q, want the bad file named", u.Error)
 	}
+	// The update is in the history a moment before the pipeline's own
+	// state follows it, so wait for the state rather than look once.
+	waitFor(t, "the pipeline to show the failure", func() bool {
+		p, _ := h.svc.Snapshot("ingest")
+		return p.State == observe.PipelineFailed
+	})
 	time.Sleep(200 * time.Millisecond)
 	failed := 0
 	for _, u := range h.updates("ingest") {
