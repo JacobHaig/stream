@@ -232,6 +232,7 @@ type eventLog struct {
 	bucket storage.Bucket // the pipeline's checkpoint directory
 	seq    int
 	buf    []Event
+	held   *Event // kept back by hold, nil if none
 }
 
 // lastRun is the time, in Unix nanoseconds, of the newest run id.
@@ -252,19 +253,54 @@ func newRunID() string {
 	}
 }
 
-// emit records an event.
-func (l *eventLog) emit(ev Event) {
-	ev.Pipeline = l.pipeline
-	if ev.Time.IsZero() {
-		ev.Time = time.Now().UTC()
+// emit records an event, after the one hold kept back, if any.
+func (events *eventLog) emit(event Event) {
+	if held := events.take(); held != nil {
+		events.record(*held)
 	}
-	l.slog(ev)
-	if l.on != nil {
-		l.on(ev)
+	events.record(event)
+}
+
+// hold keeps an event back: the next emit writes it first, and drop
+// discards it. It is how a run that may turn out to write nothing at all
+// keeps its opening event in place when it does write something. A run
+// resolves its held event before it flushes, so the hold never reorders
+// what a file holds.
+func (events *eventLog) hold(event Event) {
+	event.Pipeline = events.pipeline
+	if event.Time.IsZero() {
+		event.Time = time.Now().UTC()
 	}
-	l.mu.Lock()
-	l.buf = append(l.buf, ev)
-	l.mu.Unlock()
+	events.mu.Lock()
+	defer events.mu.Unlock()
+	events.held = &event
+}
+
+// drop discards the held event, if there is one.
+func (events *eventLog) drop() { events.take() }
+
+// take removes the held event and returns it, nil if there is none.
+func (events *eventLog) take() *Event {
+	events.mu.Lock()
+	defer events.mu.Unlock()
+	held := events.held
+	events.held = nil
+	return held
+}
+
+// record is emit without the held event.
+func (events *eventLog) record(event Event) {
+	event.Pipeline = events.pipeline
+	if event.Time.IsZero() {
+		event.Time = time.Now().UTC()
+	}
+	events.slog(event)
+	if events.on != nil {
+		events.on(event)
+	}
+	events.mu.Lock()
+	events.buf = append(events.buf, event)
+	events.mu.Unlock()
 }
 
 // slog writes one event to the logger.

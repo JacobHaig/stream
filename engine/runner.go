@@ -122,6 +122,7 @@ type runner struct {
 	superseded   uint64                 // a planned epoch that a recompute replaces
 	decisions    []tableDecision        // the decisions of the last start
 	waiting      string                 // why the pipeline waits for input
+	waitLog      waitLog                // how often the same wait is written to the event log
 	compileAt    map[string][]byte      // offsets to bind sources at, over the committed ones
 	seen         map[string]*row.Schema // schemas read from sources without SchemaAt
 	g            *dataflow.Graph
@@ -208,10 +209,19 @@ func (r *runner) finish(ctx context.Context, start time.Time, err error) State {
 		ev.Type, state = EventRunFailed, StateFailed
 		ev.Error = err.Error()
 	}
-	r.ev.emit(ev)
-	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	r.ev.flush(r.eventContext(fctx))
-	cancel()
+	if !waiting {
+		r.waitLog.ended()
+	}
+	if waiting && r.waitLog.repeat(we.reason) {
+		// The same wait as the run before: this run writes nothing, not
+		// even the start event it held back (see waitLog).
+		r.ev.drop()
+	} else {
+		r.ev.emit(ev)
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		r.ev.flush(r.eventContext(fctx))
+		cancel()
+	}
 	r.e.setStatus(r.def, func(s *Status) {
 		s.State = state
 		if state == StateFailed {

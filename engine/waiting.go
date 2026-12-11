@@ -245,6 +245,47 @@ func (r *runner) setWaiting(reason string) {
 	})
 }
 
+// waitLog spaces out what a pipeline that keeps waiting writes to its
+// event log. A waiting pipeline is asked again at every trigger, which is
+// how it notices its input promptly, and each of those runs wrote its
+// start and its end to the log, so a pipeline that waited a day left a
+// day of identical runs behind it, one event file each.
+//
+// A run that waits is written when the wait starts, when its reason
+// changes, and then at the 2nd, 4th, 8th, 16th … run of the same reason.
+// A wait of n runs so costs log2(n) runs in the log, and the log still
+// shows that the pipeline is alive and what it waits for. The runs in
+// between write nothing at all: the status, which no log holds, is what
+// says a pipeline waits right now.
+type waitLog struct {
+	reason string
+	runs   uint64 // runs that ended in this wait, the current one included
+	next   uint64 // the run of this wait to write
+}
+
+// quiet reports whether the run that is about to end waiting for reason
+// writes nothing. repeat answers the same for the run that just did.
+func (waits *waitLog) quiet(reason string) bool {
+	return reason != "" && reason == waits.reason && waits.runs+1 < waits.next
+}
+
+// repeat counts a run that ended waiting for reason and reports whether
+// it writes nothing.
+func (waits *waitLog) repeat(reason string) bool {
+	if reason != waits.reason {
+		*waits = waitLog{reason: reason, next: 1}
+	}
+	waits.runs++
+	if waits.runs < waits.next {
+		return true
+	}
+	waits.next = 2 * waits.runs
+	return false
+}
+
+// ended forgets the wait, so that the next one is written at once.
+func (waits *waitLog) ended() { *waits = waitLog{} }
+
 // hint returns the schema another pipeline of this engine compiled for
 // the table at location, nil if none.
 func (e *Engine) hint(location string) *row.Schema {

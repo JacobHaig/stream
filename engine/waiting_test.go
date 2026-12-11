@@ -81,3 +81,51 @@ func waitForRegion(t *testing.T, data *lake, committed uint64) {
 		t.Errorf("bronze = %v, want a row with region=north", rows)
 	}
 }
+
+// runEvents counts the run_started and run_completed events of a pipeline.
+func runEvents(t *testing.T, ckpt, pipeline string) int {
+	t.Helper()
+	return countEvents(t, ckpt, pipeline, func(event Event) bool {
+		return event.Type == EventRunStarted || event.Type == EventRunCompleted
+	})
+}
+
+// TestWaitingBacksOffTheEventLog: a pipeline that keeps waiting is checked
+// at every trigger, but the runs that find the same wait as before write
+// nothing. The log grows with the logarithm of the checks, not with the
+// checks, and the run that ends the wait is written in full.
+func TestWaitingBacksOffTheEventLog(t *testing.T) {
+	data := newLake(t) // nothing in the landing folder yet
+	engine := serving(t, data.ckpt, []Pipeline{tiers(data, "")})
+
+	const updates = 32
+	for update := 1; update <= updates; update++ {
+		if res := mustUpdate(t, engine, "tiers", RunOptions{Cause: "schedule"}); res.State != StateWaiting {
+			t.Fatalf("update %d: state %s, want waiting", update, res.State)
+		}
+	}
+	// Written for the runs numbered 1, 2, 4, 8, 16 and 32: two events each.
+	if got := runEvents(t, data.ckpt, "tiers"); got != 12 {
+		t.Errorf("%d run events for %d waiting updates, want 12", got, updates)
+	}
+	if got := countEvents(t, data.ckpt, "tiers", func(event Event) bool {
+		return event.Type == EventWaiting
+	}); got != 1 {
+		t.Errorf("%d waiting events, want 1 (the reason never changed)", got)
+	}
+
+	// The wait ends promptly: the next update after the data arrives runs.
+	data.drop(`{"id":1,"amount":10}`)
+	res := mustUpdate(t, engine, "tiers", RunOptions{Cause: "schedule"})
+	if res.State != StateCompleted || res.Epochs != 1 {
+		t.Fatalf("update after the data arrived: %+v, want one epoch", res)
+	}
+	if got := runEvents(t, data.ckpt, "tiers"); got != 14 {
+		t.Errorf("%d run events after the wait ended, want 14", got)
+	}
+	if got := countEvents(t, data.ckpt, "tiers", func(event Event) bool {
+		return event.Type == EventWaiting && event.Message == "input is ready: compiled"
+	}); got != 1 {
+		t.Errorf("%d ready events, want 1", got)
+	}
+}
