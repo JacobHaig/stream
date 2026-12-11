@@ -12,12 +12,12 @@ import (
 // given views.
 func bindIn(t *testing.T, catalog, schema, src string, views map[string]plan.Node) (string, error) {
 	t.Helper()
-	c := &bind.Config{Sources: fakeSources{}, Catalog: catalog, Schema: schema, Views: views}
-	n, err := bind.Query(c, "q", src)
+	config := &bind.Config{Sources: fakeSources{}, Catalog: catalog, Schema: schema, Views: views}
+	node, err := bind.Query(config, "q", src)
 	if err != nil {
 		return "", err
 	}
-	return plan.Format(n), nil
+	return plan.Format(node), nil
 }
 
 // A query may name a table of its own pipeline in full, and a table of
@@ -39,14 +39,14 @@ func TestQualifiedTableNames(t *testing.T) {
 		{"SELECT * FROM ingest.orders", "scan source orders_feed = table(orders) AS ingest.orders"},
 		{"SELECT * FROM main.ingest.orders", "scan source orders_feed = table(orders) AS main.ingest.orders"},
 	}
-	for _, c := range cases {
-		got, err := bindIn(t, "main", "shop", c.sql, views)
+	for _, testCase := range cases {
+		got, err := bindIn(t, "main", "shop", testCase.sql, views)
 		if err != nil {
-			t.Errorf("%s: %v", c.sql, err)
+			t.Errorf("%s: %v", testCase.sql, err)
 			continue
 		}
-		if strings.TrimSpace(got) != c.want {
-			t.Errorf("%s:\n got %q\nwant %q", c.sql, strings.TrimSpace(got), c.want)
+		if strings.TrimSpace(got) != testCase.want {
+			t.Errorf("%s:\n got %q\nwant %q", testCase.sql, strings.TrimSpace(got), testCase.want)
 		}
 	}
 }
@@ -59,17 +59,17 @@ func TestQualifiedTableNameErrors(t *testing.T) {
 		{"SELECT * FROM other.catalog.t", "unknown table other.catalog.t"},
 		{"SELECT * FROM main.other.t", "unknown table main.other.t"},
 	}
-	for _, c := range cases {
-		_, err := bindIn(t, "main", "shop", c.sql, nil)
+	for _, testCase := range cases {
+		_, err := bindIn(t, "main", "shop", testCase.sql, nil)
 		if err == nil {
-			t.Errorf("%s: no error", c.sql)
+			t.Errorf("%s: no error", testCase.sql)
 			continue
 		}
-		if !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%s: error %q, want it to hold %q", c.sql, err.Error(), c.want)
+		if !strings.Contains(err.Error(), testCase.want) {
+			t.Errorf("%s: error %q, want it to hold %q", testCase.sql, err.Error(), testCase.want)
 		}
 		if !strings.Contains(err.Error(), "this pipeline is main.shop") {
-			t.Errorf("%s: error %q, want the hint to name the pipeline", c.sql, err.Error())
+			t.Errorf("%s: error %q, want the hint to name the pipeline", testCase.sql, err.Error())
 		}
 	}
 	// A binder that was given no catalog refuses a qualified name, as

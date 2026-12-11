@@ -63,8 +63,8 @@ func (n *GroupNode[T, K, A, R, O]) StateSize() int { return len(n.state) }
 // both created and emptied counts in neither. A group counts as written
 // when a change landed in it, even where the value it emits is unchanged:
 // the state moved, which is what these numbers are about.
-func (n *GroupNode[T, K, A, R, O]) StateChanges() (updated, removed int64) {
-	return n.counts.changes()
+func (group *GroupNode[T, K, A, R, O]) StateChanges() (updated, removed int64) {
+	return group.counts.changes()
 }
 
 // Step implements Node.

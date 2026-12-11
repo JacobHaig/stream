@@ -357,8 +357,8 @@ func (b *binder) from(r ast.TableRef, sc *scope) plan.Node {
 func (b *binder) alias(n plan.Node, id *ast.Ident) plan.Node { return Alias(n, id.Name) }
 
 func (b *binder) tableName(r *ast.TableName, sc *scope) plan.Node {
-	name, ok := b.resolve(r.Name)
-	if !ok {
+	name, resolved := b.resolve(r.Name)
+	if !resolved {
 		return plan.Union{}
 	}
 	var n plan.Node
@@ -392,60 +392,60 @@ func (b *binder) tableName(r *ast.TableName, sc *scope) plan.Node {
 //     which is how a query names a table of its own pipeline in full.
 //
 // It reports the error itself and returns false when neither works.
-func (b *binder) resolve(n ast.ObjectName) (string, bool) {
-	parts := make([]string, len(n))
-	for i, id := range n {
-		parts[i] = id.Name
+func (queryBinder *binder) resolve(objectName ast.ObjectName) (string, bool) {
+	parts := make([]string, len(objectName))
+	for i, ident := range objectName {
+		parts[i] = ident.Name
 	}
 	if len(parts) == 1 {
 		return parts[0], true
 	}
 	full := strings.Join(parts, ".")
-	if b.known(full) {
+	if queryBinder.known(full) {
 		return full, true
 	}
 	rest := parts
-	if len(rest) == 3 && b.cfg.Catalog != "" && rest[0] == b.cfg.Catalog {
+	if len(rest) == 3 && queryBinder.cfg.Catalog != "" && rest[0] == queryBinder.cfg.Catalog {
 		rest = rest[1:]
 	}
-	if len(rest) == 2 && b.cfg.Schema != "" && rest[0] == b.cfg.Schema {
+	if len(rest) == 2 && queryBinder.cfg.Schema != "" && rest[0] == queryBinder.cfg.Schema {
 		rest = rest[1:]
 	}
 	if len(rest) == 1 {
 		return rest[0], true
 	}
 	hint := "use the table name"
-	if b.cfg.Schema != "" {
-		hint = "this pipeline is " + b.cfg.Catalog + "." + b.cfg.Schema
-		if c := DidYouMean(full, b.qualified()); c != "" {
-			hint = c + " (" + hint + ")"
+	if queryBinder.cfg.Schema != "" {
+		hint = "this pipeline is " + queryBinder.cfg.Catalog + "." + queryBinder.cfg.Schema
+		if suggestion := DidYouMean(full, queryBinder.qualified()); suggestion != "" {
+			hint = suggestion + " (" + hint + ")"
 		}
 	}
-	b.fail(n.Pos(), "unknown table "+full, hint)
+	queryBinder.fail(objectName.Pos(), "unknown table "+full, hint)
 	return "", false
 }
 
 // known reports whether a name is a table or a view the binder can bind.
-func (b *binder) known(name string) bool {
-	if b.tables[name] {
+func (queryBinder *binder) known(name string) bool {
+	if queryBinder.tables[name] {
 		return true
 	}
-	_, ok := b.cfg.Views[name]
+	_, ok := queryBinder.cfg.Views[name]
 	return ok
 }
 
 // qualified lists the three-level names a query may use here: the views
 // registered under one, and this pipeline's own tables.
-func (b *binder) qualified() []string {
+func (queryBinder *binder) qualified() []string {
 	var out []string
-	for name := range b.cfg.Views {
+	for name := range queryBinder.cfg.Views {
 		if strings.Contains(name, ".") {
 			out = append(out, name)
 		}
 	}
-	if b.cfg.Schema != "" {
-		for name := range b.tables {
-			out = append(out, b.cfg.Catalog+"."+b.cfg.Schema+"."+name)
+	if queryBinder.cfg.Schema != "" {
+		for name := range queryBinder.tables {
+			out = append(out, queryBinder.cfg.Catalog+"."+queryBinder.cfg.Schema+"."+name)
 		}
 	}
 	slices.Sort(out)

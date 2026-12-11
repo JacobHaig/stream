@@ -95,17 +95,17 @@ type CommitStats struct {
 	// Rows is the table's live rows after the commit: the sum of the
 	// weights of every row it holds.
 	Rows int64
-	// OK is false when the last call committed nothing: the epoch was
-	// already committed, or the call failed.
-	OK bool
+	// Committed is false when the last call committed nothing: the epoch
+	// was already committed, or the call failed.
+	Committed bool
 }
 
 // LastCommit returns what the writer's last Commit or CommitRows stored.
 // Its DataBytes plus LogBytes is LastCommitBytes.
-func (w *Writer) LastCommit() CommitStats {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.lastCommit
+func (writer *Writer) LastCommit() CommitStats {
+	writer.mu.Lock()
+	defer writer.mu.Unlock()
+	return writer.lastCommit
 }
 
 // Location returns the table location.
@@ -260,14 +260,14 @@ func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, w
 	}
 }
 
-// statsOf describes what commit c stored.
-func statsOf(c Commit, dataBytes, logBytes int64) CommitStats {
-	st := CommitStats{DataBytes: dataBytes, LogBytes: logBytes, FilesAdded: len(c.Adds),
-		FilesRemoved: len(c.Removes), OK: true}
-	if c.Rows != nil {
-		st.Rows = *c.Rows
+// statsOf describes what a commit stored.
+func statsOf(commit Commit, dataBytes, logBytes int64) CommitStats {
+	stats := CommitStats{DataBytes: dataBytes, LogBytes: logBytes, FilesAdded: len(commit.Adds),
+		FilesRemoved: len(commit.Removes), Committed: true}
+	if commit.Rows != nil {
+		stats.Rows = *commit.Rows
 	}
-	return st
+	return stats
 }
 
 // schemaFor decides the schema fields of a commit, given the schema of the

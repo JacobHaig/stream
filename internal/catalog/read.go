@@ -37,7 +37,7 @@ type Reader struct {
 	store *Store
 	opt   Options
 
-	mu      sync.Mutex
+	mutex   sync.Mutex
 	found   []Found
 	foundAt time.Time
 }
@@ -45,31 +45,31 @@ type Reader struct {
 // NewReader returns a reader for the lake at location. An empty location
 // is allowed: the catalog is then whatever Options.Live reports, which is
 // what a server that was given pipelines but no lake can show.
-func NewReader(lake string, o Options) *Reader {
-	if o.ScanTTL == 0 {
-		o.ScanTTL = 10 * time.Second
+func NewReader(lake string, options Options) *Reader {
+	if options.ScanTTL == 0 {
+		options.ScanTTL = 10 * time.Second
 	}
-	return &Reader{store: Open(lake), opt: o}
+	return &Reader{store: Open(lake), opt: options}
 }
 
 // Store returns the reader's store.
-func (r *Reader) Store() *Store { return r.store }
+func (reader *Reader) Store() *Store { return reader.store }
 
 // scan lists the lake at most once per ScanTTL.
-func (r *Reader) scan(ctx context.Context) []Found {
-	if r.store.Lake() == "" {
+func (reader *Reader) scan(ctx context.Context) []Found {
+	if reader.store.Lake() == "" {
 		return nil
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.found != nil && time.Since(r.foundAt) < r.opt.ScanTTL {
-		return r.found
+	reader.mutex.Lock()
+	defer reader.mutex.Unlock()
+	if reader.found != nil && time.Since(reader.foundAt) < reader.opt.ScanTTL {
+		return reader.found
 	}
-	found, err := r.store.Scan(ctx)
+	found, err := reader.store.Scan(ctx)
 	if err != nil && found == nil {
-		return r.found // keep what the last listing found
+		return reader.found // keep what the last listing found
 	}
-	r.found, r.foundAt = found, time.Now()
+	reader.found, reader.foundAt = found, time.Now()
 	return found
 }
 
@@ -82,64 +82,64 @@ type state struct {
 }
 
 // load merges the stored descriptors, the live pipelines and the lake.
-func (r *Reader) load(ctx context.Context) state {
-	st := state{info: Info{Name: DefaultCatalog}, schemas: map[string]SchemaInfo{}}
+func (reader *Reader) load(ctx context.Context) state {
+	merged := state{info: Info{Name: DefaultCatalog}, schemas: map[string]SchemaInfo{}}
 	var stored []Entry
-	if r.store.Lake() != "" {
-		info, _, err := r.store.Info(ctx)
+	if reader.store.Lake() != "" {
+		info, _, err := reader.store.Info(ctx)
 		if err != nil {
-			st.err = err
+			merged.err = err
 		} else {
-			st.info = info
+			merged.info = info
 		}
-		schemas, entries, err := r.store.Read(ctx)
-		st.err = errors.Join(st.err, err)
-		for _, s := range schemas {
-			st.schemas[s.Name] = s
+		schemas, entries, err := reader.store.Read(ctx)
+		merged.err = errors.Join(merged.err, err)
+		for _, schemaInfo := range schemas {
+			merged.schemas[schemaInfo.Name] = schemaInfo
 		}
 		stored = entries
 	}
 	byRef := map[Ref]int{}
 	byLoc := map[string]int{}
-	add := func(e Entry) {
-		e.Catalog = cmp.Or(e.Catalog, st.info.Name)
-		e.Schema = cmp.Or(e.Schema, DefaultSchema)
-		e.Type = cmp.Or(e.Type, TypeTable)
-		e.Format = cmp.Or(e.Format, FormatStream)
-		at, ok := byRef[e.Ref()]
-		if !ok && e.Location != "" {
-			at, ok = byLoc[LocationKey(e.Location)]
+	add := func(entry Entry) {
+		entry.Catalog = cmp.Or(entry.Catalog, merged.info.Name)
+		entry.Schema = cmp.Or(entry.Schema, DefaultSchema)
+		entry.Type = cmp.Or(entry.Type, TypeTable)
+		entry.Format = cmp.Or(entry.Format, FormatStream)
+		index, ok := byRef[entry.Ref()]
+		if !ok && entry.Location != "" {
+			index, ok = byLoc[LocationKey(entry.Location)]
 		}
 		if ok {
-			st.tables[at] = merge(st.tables[at], e)
+			merged.tables[index] = merge(merged.tables[index], entry)
 		} else {
-			st.tables = append(st.tables, e)
-			at = len(st.tables) - 1
+			merged.tables = append(merged.tables, entry)
+			index = len(merged.tables) - 1
 		}
-		byRef[st.tables[at].Ref()] = at
-		if loc := st.tables[at].Location; loc != "" {
-			byLoc[LocationKey(loc)] = at
-		}
-	}
-	for _, e := range stored {
-		add(e)
-	}
-	if r.opt.Live != nil {
-		for _, e := range r.opt.Live() {
-			add(e)
+		byRef[merged.tables[index].Ref()] = index
+		if loc := merged.tables[index].Location; loc != "" {
+			byLoc[LocationKey(loc)] = index
 		}
 	}
-	for _, f := range r.scan(ctx) {
-		if _, ok := byLoc[LocationKey(f.Location)]; ok {
+	for _, entry := range stored {
+		add(entry)
+	}
+	if reader.opt.Live != nil {
+		for _, entry := range reader.opt.Live() {
+			add(entry)
+		}
+	}
+	for _, found := range reader.scan(ctx) {
+		if _, ok := byLoc[LocationKey(found.Location)]; ok {
 			continue
 		}
-		add(Entry{Catalog: st.info.Name, Schema: DefaultSchema, Name: f.Name,
-			Type: TypeTable, Format: FormatStream, Location: f.Location})
+		add(Entry{Catalog: merged.info.Name, Schema: DefaultSchema, Name: found.Name,
+			Type: TypeTable, Format: FormatStream, Location: found.Location})
 	}
-	slices.SortFunc(st.tables, func(a, b Entry) int {
-		return cmp.Or(cmp.Compare(a.Catalog, b.Catalog), cmp.Compare(a.Schema, b.Schema), cmp.Compare(a.Name, b.Name))
+	slices.SortFunc(merged.tables, func(left, right Entry) int {
+		return cmp.Or(cmp.Compare(left.Catalog, right.Catalog), cmp.Compare(left.Schema, right.Schema), cmp.Compare(left.Name, right.Name))
 	})
-	return st
+	return merged
 }
 
 // merge returns the entry of a table known from the files (old) and from
@@ -173,84 +173,84 @@ func merge(old, cur Entry) Entry {
 
 // Entries returns every table of the catalog, merged from the files, the
 // running service and the lake.
-func (r *Reader) Entries(ctx context.Context) ([]Entry, error) {
-	st := r.load(ctx)
-	return st.tables, st.err
+func (reader *Reader) Entries(ctx context.Context) ([]Entry, error) {
+	merged := reader.load(ctx)
+	return merged.tables, merged.err
 }
 
 // Tree returns every catalog with its schemas and tables. A table that
 // cannot be read keeps its place, with its error.
-func (r *Reader) Tree(ctx context.Context) (Tree, error) {
-	st := r.load(ctx)
-	out := Tree{Lake: r.store.Lake(), Catalogs: []CatalogView{}}
-	for _, e := range st.tables {
-		cv := lastOrNew(&out.Catalogs, e.Catalog, func(c *CatalogView) string { return c.Name },
+func (reader *Reader) Tree(ctx context.Context) (Tree, error) {
+	merged := reader.load(ctx)
+	out := Tree{Lake: reader.store.Lake(), Catalogs: []CatalogView{}}
+	for _, entry := range merged.tables {
+		catalogView := lastOrNew(&out.Catalogs, entry.Catalog, func(view *CatalogView) string { return view.Name },
 			func() CatalogView {
-				name, comment := e.Catalog, ""
-				if name == st.info.Name {
-					comment = st.info.Comment
+				name, comment := entry.Catalog, ""
+				if name == merged.info.Name {
+					comment = merged.info.Comment
 				}
 				return CatalogView{Name: name, Comment: comment, Schemas: []SchemaView{}}
 			})
-		sv := lastOrNew(&cv.Schemas, e.Schema, func(s *SchemaView) string { return s.Name }, func() SchemaView {
-			si := st.schemas[e.Schema]
-			return SchemaView{Catalog: e.Catalog, Name: e.Schema, Comment: si.Comment,
-				Pipeline: cmp.Or(si.Pipeline, e.Pipeline), Tables: []TableView{}}
+		schemaView := lastOrNew(&catalogView.Schemas, entry.Schema, func(view *SchemaView) string { return view.Name }, func() SchemaView {
+			schemaInfo := merged.schemas[entry.Schema]
+			return SchemaView{Catalog: entry.Catalog, Name: entry.Schema, Comment: schemaInfo.Comment,
+				Pipeline: cmp.Or(schemaInfo.Pipeline, entry.Pipeline), Tables: []TableView{}}
 		})
-		tv := TableView{Entry: e}
-		if s, err := r.stats(ctx, e.Location); err != nil {
-			tv.Error = err.Error()
+		tableView := TableView{Entry: entry}
+		if tableStats, err := reader.stats(ctx, entry.Location); err != nil {
+			tableView.Error = err.Error()
 		} else {
-			tv.Stats = s
+			tableView.Stats = tableStats
 		}
-		sv.Tables = append(sv.Tables, tv)
-		cv.Tables++
+		schemaView.Tables = append(schemaView.Tables, tableView)
+		catalogView.Tables++
 	}
-	return out, st.err
+	return out, merged.err
 }
 
 // lastOrNew returns the last element of list when its key is name, else
-// appends one made by mk. It works on the slice in place, so the caller
-// can change the returned element.
-func lastOrNew[T any](list *[]T, name string, key func(*T) string, mk func() T) *T {
-	if n := len(*list); n > 0 && key(&(*list)[n-1]) == name {
-		return &(*list)[n-1]
+// appends one made by create. It works on the slice in place, so the
+// caller can change the returned element.
+func lastOrNew[T any](list *[]T, name string, key func(*T) string, create func() T) *T {
+	if count := len(*list); count > 0 && key(&(*list)[count-1]) == name {
+		return &(*list)[count-1]
 	}
-	*list = append(*list, mk())
+	*list = append(*list, create())
 	return &(*list)[len(*list)-1]
 }
 
 // Catalog returns one catalog with its schemas.
-func (r *Reader) Catalog(ctx context.Context, name string) (CatalogView, error) {
-	tree, err := r.Tree(ctx)
-	for _, c := range tree.Catalogs {
-		if c.Name == name {
-			return c, err
+func (reader *Reader) Catalog(ctx context.Context, name string) (CatalogView, error) {
+	tree, err := reader.Tree(ctx)
+	for _, catalogView := range tree.Catalogs {
+		if catalogView.Name == name {
+			return catalogView, err
 		}
 	}
 	return CatalogView{}, fmt.Errorf("catalog %s: %w", name, ErrNotFound)
 }
 
 // Schema returns one schema with its tables.
-func (r *Reader) Schema(ctx context.Context, catalog, schema string) (SchemaView, error) {
-	c, err := r.Catalog(ctx, catalog)
+func (reader *Reader) Schema(ctx context.Context, catalog, schema string) (SchemaView, error) {
+	catalogView, err := reader.Catalog(ctx, catalog)
 	if err != nil {
 		return SchemaView{}, err
 	}
-	for _, s := range c.Schemas {
-		if s.Name == schema {
-			return s, err
+	for _, schemaView := range catalogView.Schemas {
+		if schemaView.Name == schema {
+			return schemaView, err
 		}
 	}
 	return SchemaView{}, fmt.Errorf("schema %s.%s: %w", catalog, schema, ErrNotFound)
 }
 
 // Entry returns one table's entry.
-func (r *Reader) Entry(ctx context.Context, ref Ref) (Entry, error) {
-	st := r.load(ctx)
-	for _, e := range st.tables {
-		if e.Ref() == ref {
-			return e, nil
+func (reader *Reader) Entry(ctx context.Context, ref Ref) (Entry, error) {
+	merged := reader.load(ctx)
+	for _, entry := range merged.tables {
+		if entry.Ref() == ref {
+			return entry, nil
 		}
 	}
 	return Entry{}, fmt.Errorf("table %s: %w", ref, ErrNotFound)
@@ -259,74 +259,74 @@ func (r *Reader) Entry(ctx context.Context, ref Ref) (Entry, error) {
 // Table returns one table in full: its entry, columns, schema history,
 // versions and size. A table whose log cannot be read is returned with
 // Error set, so the page can still show what the catalog knows.
-func (r *Reader) Table(ctx context.Context, ref Ref) (Details, error) {
-	e, err := r.Entry(ctx, ref)
+func (reader *Reader) Table(ctx context.Context, ref Ref) (Details, error) {
+	entry, err := reader.Entry(ctx, ref)
 	if err != nil {
 		return Details{}, err
 	}
-	d := Details{Entry: e, Columns: e.Columns, SchemaHistory: []SchemaVersion{}, Versions: []Version{}}
-	if d.Columns == nil {
-		d.Columns = []Column{}
+	details := Details{Entry: entry, Columns: entry.Columns, SchemaHistory: []SchemaVersion{}, Versions: []Version{}}
+	if details.Columns == nil {
+		details.Columns = []Column{}
 	}
-	if e.Location == "" {
-		return d, nil
+	if entry.Location == "" {
+		return details, nil
 	}
-	stats, commits, err := TableStats(ctx, e.Location)
+	stats, commits, err := TableStats(ctx, entry.Location)
 	if err != nil {
-		d.Error = err.Error()
-		return d, nil
+		details.Error = err.Error()
+		return details, nil
 	}
-	d.Stats = stats
-	for i := len(commits) - 1; i >= 0 && len(d.Versions) < maxVersions; i-- {
-		d.Versions = append(d.Versions, version(commits[i]))
+	details.Stats = stats
+	for i := len(commits) - 1; i >= 0 && len(details.Versions) < maxVersions; i-- {
+		details.Versions = append(details.Versions, version(commits[i]))
 	}
-	hist, err := table.SchemaHistory(ctx, e.Location)
+	hist, err := table.SchemaHistory(ctx, entry.Location)
 	if err != nil {
-		d.Error = err.Error()
-		return d, nil
+		details.Error = err.Error()
+		return details, nil
 	}
-	for _, h := range hist {
-		sv := SchemaVersion{Version: h.SchemaVersion, TableVersion: h.Version, Time: h.Timestamp,
-			Columns: Columns(h.Schema), Changes: []string{}}
-		for _, c := range h.Changes {
-			sv.Changes = append(sv.Changes, c.String())
+	for _, record := range hist {
+		schemaVersion := SchemaVersion{Version: record.SchemaVersion, TableVersion: record.Version, Time: record.Timestamp,
+			Columns: Columns(record.Schema), Changes: []string{}}
+		for _, change := range record.Changes {
+			schemaVersion.Changes = append(schemaVersion.Changes, change.String())
 		}
-		if h.SchemaVersion == 1 {
-			sv.Changes = []string{"initial schema: " + strings.Join(names(sv.Columns), ", ")}
+		if record.SchemaVersion == 1 {
+			schemaVersion.Changes = []string{"initial schema: " + strings.Join(names(schemaVersion.Columns), ", ")}
 		}
-		d.SchemaHistory = append(d.SchemaHistory, sv)
+		details.SchemaHistory = append(details.SchemaHistory, schemaVersion)
 	}
-	if n := len(hist); n > 0 {
-		d.Columns = Columns(hist[n-1].Schema)
+	if count := len(hist); count > 0 {
+		details.Columns = Columns(hist[count-1].Schema)
 	}
-	return d, nil
+	return details, nil
 }
 
 // maxVersions is how many of a table's latest versions Table returns.
 const maxVersions = 100
 
 // Preview returns up to limit rows of a table's current contents.
-func (r *Reader) Preview(ctx context.Context, ref Ref, limit int) (Preview, error) {
-	e, err := r.Entry(ctx, ref)
+func (reader *Reader) Preview(ctx context.Context, ref Ref, limit int) (Preview, error) {
+	entry, err := reader.Entry(ctx, ref)
 	if err != nil {
 		return Preview{}, err
 	}
 	out := Preview{Ref: ref, Columns: []Column{}, Rows: [][]any{}, Limit: limit}
-	if e.Location == "" {
+	if entry.Location == "" {
 		return out, nil
 	}
-	schema, version, batch, total, err := table.RowPreview(ctx, e.Location, limit)
+	schema, version, batch, total, err := table.RowPreview(ctx, entry.Location, limit)
 	if err != nil {
 		return Preview{}, fmt.Errorf("cannot preview %s: %w", ref, err)
 	}
 	out.Version, out.Columns, out.Total = version, Columns(schema), total
 	width := schema.Len()
 	var buf []byte
-	for rw, weight := range batch.Rows() {
+	for rowValue, weight := range batch.Rows() {
 		for n := int64(0); n < weight && len(out.Rows) < limit; n++ {
 			cells := make([]any, width)
 			for i := range width {
-				buf = rw.Get(i).AppendJSON(buf[:0])
+				buf = rowValue.Get(i).AppendJSON(buf[:0])
 				cells[i] = json.RawMessage(slices.Clone(buf))
 			}
 			out.Rows = append(out.Rows, cells)
@@ -338,19 +338,19 @@ func (r *Reader) Preview(ctx context.Context, ref Ref, limit int) (Preview, erro
 
 // stats returns a table's size through the caller's cache when it gave
 // one.
-func (r *Reader) stats(ctx context.Context, location string) (Stats, error) {
+func (reader *Reader) stats(ctx context.Context, location string) (Stats, error) {
 	if location == "" {
 		return Stats{}, nil
 	}
-	if r.opt.Stats != nil {
-		s, ok := r.opt.Stats(ctx, location)
-		if !ok {
+	if reader.opt.Stats != nil {
+		cached, found := reader.opt.Stats(ctx, location)
+		if !found {
 			return Stats{}, fmt.Errorf("cannot read the table at %s", location)
 		}
-		return s, nil
+		return cached, nil
 	}
-	s, _, err := TableStats(ctx, location)
-	return s, err
+	tableStats, _, err := TableStats(ctx, location)
+	return tableStats, err
 }
 
 // TableStats returns the size of the table at location and its commits.
@@ -360,57 +360,57 @@ func TableStats(ctx context.Context, location string) (Stats, []table.Commit, er
 		return Stats{}, nil, err
 	}
 	live := map[string]int64{}
-	var st Stats
-	for _, c := range commits {
-		for _, p := range c.Removes {
-			delete(live, p)
+	var stats Stats
+	for _, commit := range commits {
+		for _, path := range commit.Removes {
+			delete(live, path)
 		}
-		for _, a := range c.Adds {
-			live[a.Path] = a.Bytes
+		for _, added := range commit.Adds {
+			live[added.Path] = added.Bytes
 		}
-		t := c.Timestamp
-		st.LastCommit, st.Versions, st.Rows = &t, c.Version, c.Rows
+		commitTime := commit.Timestamp
+		stats.LastCommit, stats.Versions, stats.Rows = &commitTime, commit.Version, commit.Rows
 	}
-	for _, b := range live {
-		st.Files++
-		st.Bytes += b
+	for _, fileBytes := range live {
+		stats.Files++
+		stats.Bytes += fileBytes
 	}
-	return st, commits, nil
+	return stats, commits, nil
 }
 
 // version converts one commit.
-func version(c table.Commit) Version {
-	v := Version{Version: c.Version, Time: c.Timestamp, Operation: "WRITE", Epoch: c.Epoch,
-		Files: len(c.Adds), FilesRemoved: len(c.Removes), DataChange: c.DataChange,
-		Rows: c.Rows, RowsAdded: c.RowsAdded, RowsRemoved: c.RowsRemoved}
+func version(commit table.Commit) Version {
+	out := Version{Version: commit.Version, Time: commit.Timestamp, Operation: "WRITE", Epoch: commit.Epoch,
+		Files: len(commit.Adds), FilesRemoved: len(commit.Removes), DataChange: commit.DataChange,
+		Rows: commit.Rows, RowsAdded: commit.RowsAdded, RowsRemoved: commit.RowsRemoved}
 	switch {
-	case c.Writer == nil:
-		v.Operation = "COMPACT"
-	case c.Checkpoint:
-		v.Operation = "CHECKPOINT"
+	case commit.Writer == nil:
+		out.Operation = "COMPACT"
+	case commit.Checkpoint:
+		out.Operation = "CHECKPOINT"
 	}
-	if c.Writer != nil {
-		v.Writer = c.Writer.String()
+	if commit.Writer != nil {
+		out.Writer = commit.Writer.String()
 	}
-	for _, a := range c.Adds {
-		v.Bytes += a.Bytes
+	for _, added := range commit.Adds {
+		out.Bytes += added.Bytes
 	}
-	return v
+	return out
 }
 
 // Columns describes a schema's columns.
-func Columns(s *row.Schema) []Column {
+func Columns(schema *row.Schema) []Column {
 	out := []Column{}
-	for _, c := range s.Columns() {
-		out = append(out, Column{Name: c.Name, Type: c.Kind.String(), Nullable: c.Nullable})
+	for _, column := range schema.Columns() {
+		out = append(out, Column{Name: column.Name, Type: column.Kind.String(), Nullable: column.Nullable})
 	}
 	return out
 }
 
 func names(cols []Column) []string {
 	out := make([]string, len(cols))
-	for i, c := range cols {
-		out[i] = c.Name
+	for i, column := range cols {
+		out[i] = column.Name
 	}
 	return out
 }

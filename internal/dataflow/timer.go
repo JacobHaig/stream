@@ -10,10 +10,10 @@ import "time"
 // in clock_windows.go and clock_other.go); the engine needs the same thing
 // to time source reads and the stages of an epoch, which are often that
 // short, and a metric that reads 0 is worse than no metric.
-type Timer struct{ sw stopwatch }
+type Timer struct{ watch stopwatch }
 
 // StartTimer starts a timer.
 func StartTimer() Timer { return Timer{startStopwatch()} }
 
 // Elapsed returns the time since the timer started.
-func (t Timer) Elapsed() time.Duration { return t.sw.elapsed() }
+func (timer Timer) Elapsed() time.Duration { return timer.watch.elapsed() }

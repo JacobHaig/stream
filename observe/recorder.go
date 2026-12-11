@@ -637,30 +637,30 @@ func (r *Recorder) committed(p *pipeRec, ur *updateRec, ev engine.Event, now tim
 
 // readSources folds the per-source reads of a committed epoch into the
 // update's totals.
-func (ur *updateRec) readSources(p *pipeRec, ev engine.Event, m *Metrics) {
-	for _, se := range ev.Sources {
-		sr, ok := ur.sources[se.Name]
+func (update *updateRec) readSources(pipe *pipeRec, epochEvent engine.Event, metrics *Metrics) {
+	for _, sourceEvent := range epochEvent.Sources {
+		sourceRead, ok := update.sources[sourceEvent.Name]
 		if !ok {
-			sr = &SourceRead{Name: se.Name}
-			ur.sources[se.Name] = sr
-			ur.order = append(ur.order, se.Name)
+			sourceRead = &SourceRead{Name: sourceEvent.Name}
+			update.sources[sourceEvent.Name] = sourceRead
+			update.order = append(update.order, sourceEvent.Name)
 		}
-		sr.Rows += se.Rows
-		sr.Bytes += se.Bytes
-		sr.ReadNS += se.ReadNS
-		if off := DescribeOffset(se.To); off != "" {
-			sr.Offset = off
+		sourceRead.Rows += sourceEvent.Rows
+		sourceRead.Bytes += sourceEvent.Bytes
+		sourceRead.ReadNS += sourceEvent.ReadNS
+		if off := DescribeOffset(sourceEvent.To); off != "" {
+			sourceRead.Offset = off
 		}
-		ur.u.BytesRead += se.Bytes
-		if m != nil {
-			if se.Rows > 0 {
-				m.SourceRowsRead.With(p.name, se.Name).Add(float64(se.Rows))
+		update.u.BytesRead += sourceEvent.Bytes
+		if metrics != nil {
+			if sourceEvent.Rows > 0 {
+				metrics.SourceRowsRead.With(pipe.name, sourceEvent.Name).Add(float64(sourceEvent.Rows))
 			}
-			if se.Bytes > 0 {
-				m.SourceBytesRead.With(p.name, se.Name).Add(float64(se.Bytes))
+			if sourceEvent.Bytes > 0 {
+				metrics.SourceBytesRead.With(pipe.name, sourceEvent.Name).Add(float64(sourceEvent.Bytes))
 			}
-			if se.ReadNS > 0 {
-				m.SourceRead.With(p.name, se.Name).Observe(float64(se.ReadNS) / 1e9)
+			if sourceEvent.ReadNS > 0 {
+				metrics.SourceRead.With(pipe.name, sourceEvent.Name).Observe(float64(sourceEvent.ReadNS) / 1e9)
 			}
 		}
 	}
@@ -669,38 +669,38 @@ func (ur *updateRec) readSources(p *pipeRec, ev engine.Event, m *Metrics) {
 // addProcess folds the process metrics of a committed epoch into the
 // update's totals. An event log written before process metrics existed
 // carries none, and then Update.Process stays null.
-func (ur *updateRec) addProcess(p *pipeRec, ev engine.Event, m *Metrics) {
-	em := ev.Metrics
-	if em == nil {
+func (update *updateRec) addProcess(pipe *pipeRec, epochEvent engine.Event, metrics *Metrics) {
+	epochMetrics := epochEvent.Metrics
+	if epochMetrics == nil {
 		return
 	}
-	ur.seen = true
-	s := &ur.proc
-	s.HeapBytes, s.MappedBytes, s.Goroutines = em.HeapBytes, em.MappedBytes, em.Goroutines
-	s.PeakHeapBytes = max(s.PeakHeapBytes, em.HeapBytes)
-	s.AllocBytes += em.AllocBytes
-	s.AllocObjects += em.AllocObjects
-	s.GCCycles += em.GCCycles
-	s.GCPauseNS += em.GCPauseNS
-	s.CPUSeconds += em.CPUSeconds
-	if m != nil {
-		m.EpochAllocBytes.With(p.name).Add(float64(em.AllocBytes))
-		m.EpochGCPause.With(p.name).Add(float64(em.GCPauseNS) / 1e9)
-		m.EpochCPU.With(p.name).Add(em.CPUSeconds)
-		m.EpochHeapBytes.With(p.name).Set(float64(em.HeapBytes))
+	update.seen = true
+	stats := &update.proc
+	stats.HeapBytes, stats.MappedBytes, stats.Goroutines = epochMetrics.HeapBytes, epochMetrics.MappedBytes, epochMetrics.Goroutines
+	stats.PeakHeapBytes = max(stats.PeakHeapBytes, epochMetrics.HeapBytes)
+	stats.AllocBytes += epochMetrics.AllocBytes
+	stats.AllocObjects += epochMetrics.AllocObjects
+	stats.GCCycles += epochMetrics.GCCycles
+	stats.GCPauseNS += epochMetrics.GCPauseNS
+	stats.CPUSeconds += epochMetrics.CPUSeconds
+	if metrics != nil {
+		metrics.EpochAllocBytes.With(pipe.name).Add(float64(epochMetrics.AllocBytes))
+		metrics.EpochGCPause.With(pipe.name).Add(float64(epochMetrics.GCPauseNS) / 1e9)
+		metrics.EpochCPU.With(pipe.name).Add(epochMetrics.CPUSeconds)
+		metrics.EpochHeapBytes.With(pipe.name).Set(float64(epochMetrics.HeapBytes))
 	}
 }
 
 // sourceReads returns the update's per-source totals, in the order the
 // sources first reported a read.
-func (ur *updateRec) sourceReads() []SourceRead {
-	out := make([]SourceRead, 0, len(ur.order))
-	for _, name := range ur.order {
-		sr := *ur.sources[name]
-		if sr.ReadNS > 0 {
-			sr.RowsPerSec = float64(sr.Rows) / (float64(sr.ReadNS) / 1e9)
+func (update *updateRec) sourceReads() []SourceRead {
+	out := make([]SourceRead, 0, len(update.order))
+	for _, name := range update.order {
+		sourceRead := *update.sources[name]
+		if sourceRead.ReadNS > 0 {
+			sourceRead.RowsPerSec = float64(sourceRead.Rows) / (float64(sourceRead.ReadNS) / 1e9)
 		}
-		out = append(out, sr)
+		out = append(out, sourceRead)
 	}
 	return out
 }

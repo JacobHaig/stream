@@ -284,11 +284,11 @@ func (g *Graph) step(ctx context.Context, n Node, res *Result, sources map[NodeI
 	}
 	// Both interfaces are optional, and each is asked once per node per
 	// epoch.
-	if s, ok := n.(StateSizer); ok {
-		st.State.Rows = int64(s.StateSize())
+	if sizer, ok := n.(StateSizer); ok {
+		st.State.Rows = int64(sizer.StateSize())
 	}
-	if s, ok := n.(StateChanger); ok {
-		st.State.Updated, st.State.Removed = s.StateChanges()
+	if changer, ok := n.(StateChanger); ok {
+		st.State.Updated, st.State.Removed = changer.StateChanges()
 	}
 	res.stats[n.ID()] = st
 	return out, nil

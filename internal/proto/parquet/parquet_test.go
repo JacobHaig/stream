@@ -31,10 +31,10 @@ func sampleColumns() []Column {
 	}
 }
 
-func sampleRows(n int) []row.Row {
+func sampleRows(count int) []row.Row {
 	base := time.Date(2026, 12, 10, 9, 30, 0, 0, time.UTC)
-	rows := make([]row.Row, 0, n+3)
-	for i := range n {
+	rows := make([]row.Row, 0, count+3)
+	for i := range count {
 		rows = append(rows, row.Make(
 			row.Int(int64(i)),
 			row.String(fmt.Sprintf("name-%d", i)),
@@ -56,15 +56,15 @@ func sampleRows(n int) []row.Row {
 	return rows
 }
 
-func writeSample(t testing.TB, codec Codec, n int) []byte {
-	t.Helper()
+func writeSample(test testing.TB, codec Codec, count int) []byte {
+	test.Helper()
 	var buf bytes.Buffer
-	written, err := Write(&buf, sampleColumns(), sampleRows(n), codec)
+	written, err := Write(&buf, sampleColumns(), sampleRows(count), codec)
 	if err != nil {
-		t.Fatalf("Write: %v", err)
+		test.Fatalf("Write: %v", err)
 	}
 	if written != int64(buf.Len()) {
-		t.Fatalf("Write reported %d bytes, wrote %d", written, buf.Len())
+		test.Fatalf("Write reported %d bytes, wrote %d", written, buf.Len())
 	}
 	return buf.Bytes()
 }
@@ -78,11 +78,11 @@ func TestFileFrame(t *testing.T) {
 		if !bytes.HasSuffix(data, []byte("PAR1")) {
 			t.Error("the file does not end with PAR1")
 		}
-		n := binary.LittleEndian.Uint32(data[len(data)-8 : len(data)-4])
+		footerLen := binary.LittleEndian.Uint32(data[len(data)-8 : len(data)-4])
 		// The footer length must land exactly on the end of the pages, or
 		// a reader looks for the metadata in the wrong place.
-		if start := len(data) - 8 - int(n); start < 4 || start > len(data)-8 {
-			t.Fatalf("footer length %d does not fit a file of %d bytes", n, len(data))
+		if start := len(data) - 8 - int(footerLen); start < 4 || start > len(data)-8 {
+			t.Fatalf("footer length %d does not fit a file of %d bytes", footerLen, len(data))
 		}
 	}
 }
@@ -95,8 +95,8 @@ func TestMetadataDescribesTheFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := buf.Bytes()
-	n := binary.LittleEndian.Uint32(data[len(data)-8 : len(data)-4])
-	meta := parseThrift(t, data[len(data)-8-int(n):len(data)-8])
+	footerLen := binary.LittleEndian.Uint32(data[len(data)-8 : len(data)-4])
+	meta := parseThrift(t, data[len(data)-8-int(footerLen):len(data)-8])
 
 	if got := meta.i64[3]; got != int64(len(rows)) {
 		t.Errorf("num_rows is %d, want %d", got, len(rows))
@@ -125,9 +125,9 @@ func TestSameBytesAtAnyGOMAXPROCS(t *testing.T) {
 }
 
 func TestWriteIsDeterministic(t *testing.T) {
-	a := writeSample(t, None, 100)
-	b := writeSample(t, None, 100)
-	if !bytes.Equal(a, b) {
+	first := writeSample(t, None, 100)
+	second := writeSample(t, None, 100)
+	if !bytes.Equal(first, second) {
 		t.Error("two writes of the same rows gave different bytes")
 	}
 }
@@ -170,135 +170,135 @@ type parsed struct {
 // parseThrift walks one compact-protocol struct, recording the integer
 // fields and the lengths of the lists, and skipping everything else. It is
 // a test-only reader: the package writes and never reads.
-func parseThrift(t *testing.T, b []byte) parsed {
+func parseThrift(t *testing.T, data []byte) parsed {
 	t.Helper()
-	p := parsed{i64: map[int]int64{}, listLen: map[int]int{}}
-	d := &decoder{b: b, t: t}
+	fields := parsed{i64: map[int]int64{}, listLen: map[int]int{}}
+	reader := &decoder{buf: data, test: t}
 	last := 0
 	for {
-		h, ok := d.byteAt()
-		if !ok || h == 0 {
-			return p
+		header, hasByte := reader.byteAt()
+		if !hasByte || header == 0 {
+			return fields
 		}
-		typ := h & 0x0f
-		id := last + int(h>>4)
-		if h>>4 == 0 {
-			id = int(unzigzag(d.uvarint()))
+		typ := header & 0x0f
+		fieldID := last + int(header>>4)
+		if header>>4 == 0 {
+			fieldID = int(unzigzag(reader.uvarint()))
 		}
-		last = id
+		last = fieldID
 		switch typ {
 		case tI32, tI64:
-			p.i64[id] = unzigzag(d.uvarint())
+			fields.i64[fieldID] = unzigzag(reader.uvarint())
 		case tBinary:
-			d.skip(int(d.uvarint()))
+			reader.skip(int(reader.uvarint()))
 		case tList:
-			lh, _ := d.byteAt()
-			n := int(lh >> 4)
-			if n == 15 {
-				n = int(d.uvarint())
+			listHeader, _ := reader.byteAt()
+			size := int(listHeader >> 4)
+			if size == 15 {
+				size = int(reader.uvarint())
 			}
-			p.listLen[id] = n
-			for range n {
-				d.skipValue(lh & 0x0f)
+			fields.listLen[fieldID] = size
+			for range size {
+				reader.skipValue(listHeader & 0x0f)
 			}
 		case tBoolTrue, tBoolFalse:
 		default:
-			d.skipValue(typ)
+			reader.skipValue(typ)
 		}
 	}
 }
 
 type decoder struct {
-	b []byte
-	t *testing.T
+	buf  []byte
+	test *testing.T
 }
 
-func (d *decoder) byteAt() (byte, bool) {
-	if len(d.b) == 0 {
+func (reader *decoder) byteAt() (byte, bool) {
+	if len(reader.buf) == 0 {
 		return 0, false
 	}
-	c := d.b[0]
-	d.b = d.b[1:]
-	return c, true
+	next := reader.buf[0]
+	reader.buf = reader.buf[1:]
+	return next, true
 }
 
-func (d *decoder) skip(n int) {
-	if n > len(d.b) {
-		d.t.Fatalf("thrift: want %d bytes, have %d", n, len(d.b))
+func (reader *decoder) skip(count int) {
+	if count > len(reader.buf) {
+		reader.test.Fatalf("thrift: want %d bytes, have %d", count, len(reader.buf))
 	}
-	d.b = d.b[n:]
+	reader.buf = reader.buf[count:]
 }
 
-func (d *decoder) uvarint() uint64 {
-	var x uint64
+func (reader *decoder) uvarint() uint64 {
+	var value uint64
 	var shift uint
 	for {
-		c, ok := d.byteAt()
-		if !ok {
-			d.t.Fatal("thrift: truncated varint")
+		next, hasByte := reader.byteAt()
+		if !hasByte {
+			reader.test.Fatal("thrift: truncated varint")
 		}
-		x |= uint64(c&0x7f) << shift
-		if c < 0x80 {
-			return x
+		value |= uint64(next&0x7f) << shift
+		if next < 0x80 {
+			return value
 		}
 		shift += 7
 	}
 }
 
 // skipValue skips one value of the given compact type.
-func (d *decoder) skipValue(typ byte) {
+func (reader *decoder) skipValue(typ byte) {
 	switch typ {
 	case tI32, tI64:
-		d.uvarint()
+		reader.uvarint()
 	case tBinary:
-		d.skip(int(d.uvarint()))
+		reader.skip(int(reader.uvarint()))
 	case tBoolTrue, tBoolFalse:
 	case tList:
-		lh, _ := d.byteAt()
-		n := int(lh >> 4)
-		if n == 15 {
-			n = int(d.uvarint())
+		listHeader, _ := reader.byteAt()
+		size := int(listHeader >> 4)
+		if size == 15 {
+			size = int(reader.uvarint())
 		}
-		for range n {
-			d.skipValue(lh & 0x0f)
+		for range size {
+			reader.skipValue(listHeader & 0x0f)
 		}
 	case tStruct:
 		last := 0
 		for {
-			h, ok := d.byteAt()
-			if !ok || h == 0 {
+			header, hasByte := reader.byteAt()
+			if !hasByte || header == 0 {
 				return
 			}
-			if h>>4 == 0 {
-				last = int(unzigzag(d.uvarint()))
+			if header>>4 == 0 {
+				last = int(unzigzag(reader.uvarint()))
 			} else {
-				last += int(h >> 4)
+				last += int(header >> 4)
 			}
 			_ = last
-			d.skipValue(h & 0x0f)
+			reader.skipValue(header & 0x0f)
 		}
 	default:
-		d.t.Fatalf("thrift: unknown type %d", typ)
+		reader.test.Fatalf("thrift: unknown type %d", typ)
 	}
 }
 
-func unzigzag(u uint64) int64 { return int64(u>>1) ^ -int64(u&1) }
+func unzigzag(encoded uint64) int64 { return int64(encoded>>1) ^ -int64(encoded&1) }
 
 func BenchmarkWrite(b *testing.B) {
-	for _, n := range []int{10_000, 100_000} {
-		rows := sampleRows(n)
+	for _, rowCount := range []int{10_000, 100_000} {
+		rows := sampleRows(rowCount)
 		cols := sampleColumns()
-		for _, c := range []struct {
+		for _, variant := range []struct {
 			name  string
 			codec Codec
 		}{{"none", None}, {"gzip", GZIP}} {
-			b.Run(fmt.Sprintf("rows=%d/%s", n, c.name), func(b *testing.B) {
+			b.Run(fmt.Sprintf("rows=%d/%s", rowCount, variant.name), func(b *testing.B) {
 				var size int64
 				b.ReportAllocs()
 				for b.Loop() {
 					var buf bytes.Buffer
 					var err error
-					if size, err = Write(&buf, cols, rows, c.codec); err != nil {
+					if size, err = Write(&buf, cols, rows, variant.codec); err != nil {
 						b.Fatal(err)
 					}
 				}

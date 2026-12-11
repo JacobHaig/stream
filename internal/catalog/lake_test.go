@@ -22,69 +22,69 @@ func TestLake(t *testing.T) {
 	if lake == "" {
 		t.Skip("set STREAM_LAKE to the lake to check")
 	}
-	s := catalog.Open(lake)
-	found, err := s.Scan(t.Context())
+	store := catalog.Open(lake)
+	found, err := store.Scan(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(found) == 0 {
 		t.Fatalf("no table in %s: is it a lake?", lake)
 	}
-	r := catalog.NewReader(lake, catalog.Options{})
-	tree, err := r.Tree(t.Context())
+	reader := catalog.NewReader(lake, catalog.Options{})
+	tree, err := reader.Tree(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	listed := map[string]catalog.TableView{}
-	for _, c := range tree.Catalogs {
-		for _, sc := range c.Schemas {
-			for _, tb := range sc.Tables {
-				listed[tb.Name] = tb
+	for _, catalogView := range tree.Catalogs {
+		for _, schemaView := range catalogView.Schemas {
+			for _, tableView := range schemaView.Tables {
+				listed[tableView.Name] = tableView
 				t.Logf("%s.%s.%s  %-18s %-7s rows=%v bytes=%d versions=%d",
-					tb.Catalog, tb.Schema, tb.Name, tb.Type, tb.Format,
-					rowsOf(tb.Stats), tb.Stats.Bytes, tb.Stats.Versions)
+					tableView.Catalog, tableView.Schema, tableView.Name, tableView.Type, tableView.Format,
+					rowsOf(tableView.Stats), tableView.Stats.Bytes, tableView.Stats.Versions)
 			}
 		}
 	}
-	for _, f := range found {
-		tb, ok := listed[f.Name]
+	for _, foundTable := range found {
+		tableView, ok := listed[foundTable.Name]
 		if !ok {
-			t.Errorf("the lake holds %s, the catalog does not list it", f.Name)
+			t.Errorf("the lake holds %s, the catalog does not list it", foundTable.Name)
 			continue
 		}
-		if tb.Error != "" {
-			t.Errorf("%s: %s", f.Name, tb.Error)
+		if tableView.Error != "" {
+			t.Errorf("%s: %s", foundTable.Name, tableView.Error)
 			continue
 		}
-		if tb.Stats.Versions == 0 {
-			t.Errorf("%s: no version", f.Name)
+		if tableView.Stats.Versions == 0 {
+			t.Errorf("%s: no version", foundTable.Name)
 		}
-		d, err := r.Table(t.Context(), tb.Ref())
+		details, err := reader.Table(t.Context(), tableView.Ref())
 		if err != nil {
-			t.Errorf("%s: %v", f.Name, err)
+			t.Errorf("%s: %v", foundTable.Name, err)
 			continue
 		}
-		if len(d.Columns) == 0 {
-			t.Errorf("%s: no columns", f.Name)
+		if len(details.Columns) == 0 {
+			t.Errorf("%s: no columns", foundTable.Name)
 		}
-		if len(d.Versions) == 0 {
-			t.Errorf("%s: no version history", f.Name)
+		if len(details.Versions) == 0 {
+			t.Errorf("%s: no version history", foundTable.Name)
 		}
-		t.Logf("  %s: %s", f.Name, strings.Join(colTypes(d.Columns), ", "))
+		t.Logf("  %s: %s", foundTable.Name, strings.Join(colTypes(details.Columns), ", "))
 	}
 }
 
-func rowsOf(s catalog.Stats) string {
-	if s.Rows == nil {
+func rowsOf(stats catalog.Stats) string {
+	if stats.Rows == nil {
 		return "?"
 	}
-	return strconv.FormatInt(*s.Rows, 10)
+	return strconv.FormatInt(*stats.Rows, 10)
 }
 
 func colTypes(cols []catalog.Column) []string {
 	out := make([]string, len(cols))
-	for i, c := range cols {
-		out[i] = c.Name + " " + c.Type
+	for i, column := range cols {
+		out[i] = column.Name + " " + column.Type
 	}
 	return out
 }

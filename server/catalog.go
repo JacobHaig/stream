@@ -19,81 +19,81 @@ const catalogSyncEvery = 30 * time.Second
 
 // reader returns the catalog reader: the lake's files, the tables of the
 // running pipelines, and the server's own size cache.
-func (s *Server) catalogReader() *catalog.Reader {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.cat == nil {
-		s.cat = catalog.NewReader(s.cfg.storage, catalog.Options{
-			Live: s.catalogEntries,
+func (server *Server) catalogReader() *catalog.Reader {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	if server.cat == nil {
+		server.cat = catalog.NewReader(server.cfg.storage, catalog.Options{
+			Live: server.catalogEntries,
 			Stats: func(ctx context.Context, location string) (catalog.Stats, bool) {
-				st, ok := s.tableStats(ctx, location)
-				return catalog.Stats{Rows: st.Rows, Bytes: st.Bytes, Files: st.Files,
-					Versions: st.Versions, LastCommit: st.LastCommit}, ok
+				stats, found := server.tableStats(ctx, location)
+				return catalog.Stats{Rows: stats.Rows, Bytes: stats.Bytes, Files: stats.Files,
+					Versions: stats.Versions, LastCommit: stats.LastCommit}, found
 			},
 		})
 	}
-	return s.cat
+	return server.cat
 }
 
 // catalogName is the name of this server's catalog.
-func (s *Server) catalogName() string { return catalog.DefaultCatalog }
+func (server *Server) catalogName() string { return catalog.DefaultCatalog }
 
 // catalogEntries describes every table of the running pipelines in the
 // catalog's terms: the schema is the pipeline, and the lineage is the
 // pipeline graph, with the tables of other pipelines named in full.
-func (s *Server) catalogEntries() []catalog.Entry {
-	name := s.catalogName()
+func (server *Server) catalogEntries() []catalog.Entry {
+	name := server.catalogName()
 	infos := map[string]*observe.PipelineInfo{}
-	for _, p := range s.svc.Names() {
-		if info, ok := s.svc.Info(p); ok {
-			infos[p] = info
+	for _, pipeline := range server.svc.Names() {
+		if info, found := server.svc.Info(pipeline); found {
+			infos[pipeline] = info
 		}
 	}
 	// Every table by its location, so that a source that reads another
 	// pipeline's table resolves to that table's name.
 	owner := map[string]catalog.Ref{}
-	for p, info := range infos {
-		for _, t := range info.Tables {
-			if t.Location != "" {
-				owner[catalog.LocationKey(t.Location)] = catalog.Ref{Catalog: name, Schema: p, Name: t.Name}
+	for pipeline, info := range infos {
+		for _, table := range info.Tables {
+			if table.Location != "" {
+				owner[catalog.LocationKey(table.Location)] = catalog.Ref{Catalog: name, Schema: pipeline, Name: table.Name}
 			}
 		}
 	}
 	entries := map[catalog.Ref]*catalog.Entry{}
 	var order []catalog.Ref
-	for p, info := range infos {
-		for _, t := range info.Tables {
-			ref := catalog.Ref{Catalog: name, Schema: p, Name: t.Name}
-			e := &catalog.Entry{Catalog: name, Schema: p, Name: t.Name, Type: tableType(t.Kind),
-				Format: catalog.FormatStream, Location: t.Location, Pipeline: p, Properties: t.Properties}
-			if t.Schema != nil {
-				e.Columns = catalog.Columns(t.Schema)
+	for pipeline, info := range infos {
+		for _, table := range info.Tables {
+			ref := catalog.Ref{Catalog: name, Schema: pipeline, Name: table.Name}
+			entry := &catalog.Entry{Catalog: name, Schema: pipeline, Name: table.Name, Type: tableType(table.Kind),
+				Format: catalog.FormatStream, Location: table.Location, Pipeline: pipeline, Properties: table.Properties}
+			if table.Schema != nil {
+				entry.Columns = catalog.Columns(table.Schema)
 			}
-			entries[ref] = e
+			entries[ref] = entry
 			order = append(order, ref)
 		}
 	}
 	// Lineage: each input is a table of this pipeline, a table of another
 	// pipeline read through a source, or a plain source.
-	for p, info := range infos {
-		for _, t := range info.Tables {
-			ref := catalog.Ref{Catalog: name, Schema: p, Name: t.Name}
-			e := entries[ref]
-			for _, in := range t.Inputs {
-				up := catalog.SourceRef(strings.TrimPrefix(in, "source:"))
-				if src := strings.TrimPrefix(in, "source:"); src != in {
-					if si := info.Source(src); si != nil && si.TableLocation != "" {
-						if o, ok := owner[catalog.LocationKey(si.TableLocation)]; ok && o != ref {
-							up = o.String()
+	for pipeline, info := range infos {
+		for _, table := range info.Tables {
+			ref := catalog.Ref{Catalog: name, Schema: pipeline, Name: table.Name}
+			entry := entries[ref]
+			for _, input := range table.Inputs {
+				upstream := catalog.SourceRef(strings.TrimPrefix(input, "source:"))
+				if src := strings.TrimPrefix(input, "source:"); src != input {
+					if sourceInfo := info.Source(src); sourceInfo != nil && sourceInfo.TableLocation != "" {
+						if ownerRef, ok := owner[catalog.LocationKey(sourceInfo.TableLocation)]; ok && ownerRef != ref {
+							upstream = ownerRef.String()
 						}
 					}
-				} else if _, ok := entries[catalog.Ref{Catalog: name, Schema: p, Name: in}]; ok {
-					up = catalog.Ref{Catalog: name, Schema: p, Name: in}.String()
+				} else if _, ok := entries[catalog.Ref{Catalog: name, Schema: pipeline, Name: input}]; ok {
+					upstream = catalog.Ref{Catalog: name, Schema: pipeline, Name: input}.String()
 				}
-				e.Upstream = appendNew(e.Upstream, up)
-				if from := refOf(up, name); from != nil {
-					if u := entries[*from]; u != nil {
-						u.Downstream = appendNew(u.Downstream, ref.String())
+				entry.Upstream = appendNew(entry.Upstream, upstream)
+				if from := refOf(upstream, name); from != nil {
+					if upstreamEntry := entries[*from]; upstreamEntry != nil {
+						upstreamEntry.Downstream = appendNew(upstreamEntry.Downstream, ref.String())
 					}
 				}
 			}
@@ -108,19 +108,19 @@ func (s *Server) catalogEntries() []catalog.Entry {
 
 // refOf parses "catalog.schema.table" back into a reference, or returns
 // nil for a source or a name that is not of this catalog.
-func refOf(s, catalogName string) *catalog.Ref {
-	parts := strings.Split(s, ".")
+func refOf(fullName, catalogName string) *catalog.Ref {
+	parts := strings.Split(fullName, ".")
 	if len(parts) != 3 || parts[0] != catalogName {
 		return nil
 	}
 	return &catalog.Ref{Catalog: parts[0], Schema: parts[1], Name: parts[2]}
 }
 
-func appendNew(list []string, s string) []string {
-	if slices.Contains(list, s) {
+func appendNew(list []string, value string) []string {
+	if slices.Contains(list, value) {
 		return list
 	}
-	return append(list, s)
+	return append(list, value)
 }
 
 // tableType maps a pipeline's table kind to a catalog table type.
@@ -143,126 +143,126 @@ func tableType(kind string) string {
 // syncCatalog writes what the service knows about its tables into the
 // lake, at start and every catalogSyncEvery. Nothing in an update waits
 // for it, and a failure is logged and retried at the next tick.
-func (s *Server) syncCatalog(ctx context.Context) {
-	if s.cfg.storage == "" {
+func (server *Server) syncCatalog(ctx context.Context) {
+	if server.cfg.storage == "" {
 		return
 	}
-	t := time.NewTicker(catalogSyncEvery)
-	defer t.Stop()
+	ticker := time.NewTicker(catalogSyncEvery)
+	defer ticker.Stop()
 	for {
-		s.syncCatalogOnce(ctx)
+		server.syncCatalogOnce(ctx)
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-ticker.C:
 		}
 	}
 }
 
-func (s *Server) syncCatalogOnce(ctx context.Context) {
-	entries := s.catalogEntries()
+func (server *Server) syncCatalogOnce(ctx context.Context) {
+	entries := server.catalogEntries()
 	if len(entries) == 0 {
 		return
 	}
-	snap := catalog.Snapshot{Catalog: s.catalogName(), Tables: entries}
+	snap := catalog.Snapshot{Catalog: server.catalogName(), Tables: entries}
 	seen := map[string]bool{}
-	for _, e := range entries {
-		if e.Schema != "" && !seen[e.Schema] {
-			seen[e.Schema] = true
-			snap.Schemas = append(snap.Schemas, catalog.SchemaInfo{Name: e.Schema, Pipeline: e.Pipeline})
+	for _, entry := range entries {
+		if entry.Schema != "" && !seen[entry.Schema] {
+			seen[entry.Schema] = true
+			snap.Schemas = append(snap.Schemas, catalog.SchemaInfo{Name: entry.Schema, Pipeline: entry.Pipeline})
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	n, err := catalog.Sync(ctx, s.catalogReader().Store(), snap)
+	written, err := catalog.Sync(ctx, server.catalogReader().Store(), snap)
 	switch {
 	case err != nil && ctx.Err() == nil:
-		s.cfg.log.Warn("catalog: cannot write the catalog", "lake", s.cfg.storage, "error", err)
-	case n > 0:
-		s.cfg.log.Info("catalog: registered tables", "files", n, "lake", s.cfg.storage)
+		server.cfg.log.Warn("catalog: cannot write the catalog", "lake", server.cfg.storage, "error", err)
+	case written > 0:
+		server.cfg.log.Info("catalog: registered tables", "files", written, "lake", server.cfg.storage)
 	}
 }
 
 // ---- handlers ----
 
 // catalogRef returns the three-level name in the request path.
-func catalogRef(r *http.Request) catalog.Ref {
-	return catalog.Ref{Catalog: r.PathValue("cat"), Schema: r.PathValue("sch"), Name: r.PathValue("tbl")}
+func catalogRef(request *http.Request) catalog.Ref {
+	return catalog.Ref{Catalog: request.PathValue("cat"), Schema: request.PathValue("sch"), Name: request.PathValue("tbl")}
 }
 
 // writeCatalogError answers 404 for a name the catalog does not hold and
 // 500 for a lake that cannot be read.
-func writeCatalogError(w http.ResponseWriter, err error) {
+func writeCatalogError(writer http.ResponseWriter, err error) {
 	if errors.Is(err, catalog.ErrNotFound) {
-		writeError(w, http.StatusNotFound, err.Error())
+		writeError(writer, http.StatusNotFound, err.Error())
 		return
 	}
-	writeError(w, http.StatusInternalServerError, err.Error())
+	writeError(writer, http.StatusInternalServerError, err.Error())
 }
 
-func (s *Server) handleCatalogTree(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := background(r)
+func (server *Server) handleCatalogTree(writer http.ResponseWriter, request *http.Request) {
+	ctx, cancel := background(request)
 	defer cancel()
-	tree, err := s.catalogReader().Tree(ctx)
+	tree, err := server.catalogReader().Tree(ctx)
 	if err != nil && len(tree.Catalogs) == 0 {
-		writeCatalogError(w, err)
+		writeCatalogError(writer, err)
 		return
 	}
 	if err != nil {
 		tree.Error = err.Error()
 	}
-	writeJSON(w, http.StatusOK, tree)
+	writeJSON(writer, http.StatusOK, tree)
 }
 
-func (s *Server) handleCatalogOne(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := background(r)
+func (server *Server) handleCatalogOne(writer http.ResponseWriter, request *http.Request) {
+	ctx, cancel := background(request)
 	defer cancel()
-	c, err := s.catalogReader().Catalog(ctx, r.PathValue("cat"))
+	catalogView, err := server.catalogReader().Catalog(ctx, request.PathValue("cat"))
 	if err != nil {
-		writeCatalogError(w, err)
+		writeCatalogError(writer, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, c)
+	writeJSON(writer, http.StatusOK, catalogView)
 }
 
-func (s *Server) handleCatalogSchema(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := background(r)
+func (server *Server) handleCatalogSchema(writer http.ResponseWriter, request *http.Request) {
+	ctx, cancel := background(request)
 	defer cancel()
-	sv, err := s.catalogReader().Schema(ctx, r.PathValue("cat"), r.PathValue("sch"))
+	schemaView, err := server.catalogReader().Schema(ctx, request.PathValue("cat"), request.PathValue("sch"))
 	if err != nil {
-		writeCatalogError(w, err)
+		writeCatalogError(writer, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, sv)
+	writeJSON(writer, http.StatusOK, schemaView)
 }
 
-func (s *Server) handleCatalogTable(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := background(r)
+func (server *Server) handleCatalogTable(writer http.ResponseWriter, request *http.Request) {
+	ctx, cancel := background(request)
 	defer cancel()
-	d, err := s.catalogReader().Table(ctx, catalogRef(r))
+	tableView, err := server.catalogReader().Table(ctx, catalogRef(request))
 	if err != nil {
-		writeCatalogError(w, err)
+		writeCatalogError(writer, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, d)
+	writeJSON(writer, http.StatusOK, tableView)
 }
 
-func (s *Server) handleCatalogPreview(w http.ResponseWriter, r *http.Request) {
-	limit, err := intParam(r, "limit", 100, 1000)
+func (server *Server) handleCatalogPreview(writer http.ResponseWriter, request *http.Request) {
+	limit, err := intParam(request, "limit", 100, 1000)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeError(writer, http.StatusBadRequest, err.Error())
 		return
 	}
-	ctx, cancel := background(r)
+	ctx, cancel := background(request)
 	defer cancel()
-	p, err := s.catalogReader().Preview(ctx, catalogRef(r), limit)
+	preview, err := server.catalogReader().Preview(ctx, catalogRef(request), limit)
 	switch {
 	case errors.Is(err, catalog.ErrNotFound):
-		writeError(w, http.StatusNotFound, err.Error())
+		writeError(writer, http.StatusNotFound, err.Error())
 		return
 	case err != nil:
-		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		writeError(writer, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, p)
+	writeJSON(writer, http.StatusOK, preview)
 }

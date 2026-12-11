@@ -93,12 +93,12 @@ func Mirror(ctx context.Context, tableLoc, mirrorLoc string, mode Mode, codec pa
 	if err != nil {
 		return Stats{}, fmt.Errorf("deltamirror: read %s: %w", tableLoc, err)
 	}
-	b, err := storage.Open(ctx, mirrorLoc)
+	bucket, err := storage.Open(ctx, mirrorLoc)
 	if err != nil {
 		return Stats{}, fmt.Errorf("deltamirror: open %s: %w", mirrorLoc, err)
 	}
 
-	prev, err := latestCommit(ctx, b)
+	prev, err := latestCommit(ctx, bucket)
 	if err != nil {
 		return Stats{}, err
 	}
@@ -112,7 +112,7 @@ func Mirror(ctx context.Context, tableLoc, mirrorLoc string, mode Mode, codec pa
 	if _, err := parquet.Write(&buf, cols, rows, codec); err != nil {
 		return Stats{}, fmt.Errorf("deltamirror: %w", err)
 	}
-	if err := b.Put(ctx, name, bytes.NewReader(buf.Bytes())); err != nil {
+	if err := bucket.Put(ctx, name, bytes.NewReader(buf.Bytes())); err != nil {
 		return Stats{}, fmt.Errorf("deltamirror: write %s: %w", name, err)
 	}
 
@@ -130,7 +130,7 @@ func Mirror(ctx context.Context, tableLoc, mirrorLoc string, mode Mode, codec pa
 		rows:         int64(len(rows)),
 		removes:      prev.adds,
 	})
-	err = b.PutIfAbsent(ctx, logKey(next), bytes.NewReader(entry))
+	err = bucket.PutIfAbsent(ctx, logKey(next), bytes.NewReader(entry))
 	if errors.Is(err, storage.ErrExists) {
 		return Stats{}, fmt.Errorf("deltamirror: another writer took Delta version %d; run again", next)
 	}
@@ -155,17 +155,17 @@ func project(schema *row.Schema, batch zset.Batch[row.Row], mode Mode) ([]parque
 	if mode == Weights {
 		cols = append(cols, parquet.Column{Name: WeightColumn, Kind: row.KindInt})
 		rows = make([]row.Row, 0, len(batch))
-		for _, c := range batch {
-			rows = append(rows, row.Concat(c.Row, width, row.Make(row.Int(c.Weight))))
-			weight += c.Weight
+		for _, change := range batch {
+			rows = append(rows, row.Concat(change.Row, width, row.Make(row.Int(change.Weight))))
+			weight += change.Weight
 		}
 		return cols, rows, weight
 	}
-	for _, c := range batch {
-		for range c.Weight {
-			rows = append(rows, c.Row)
+	for _, change := range batch {
+		for range change.Weight {
+			rows = append(rows, change.Row)
 		}
-		weight += c.Weight
+		weight += change.Weight
 	}
 	return cols, rows, weight
 }
@@ -181,32 +181,32 @@ type state struct {
 // latestCommit reads the mirror's highest Delta version. Every commit this
 // package writes removes the files of the one before it, so the adds of the
 // latest entry are the live files.
-func latestCommit(ctx context.Context, b storage.Bucket) (state, error) {
-	var st state
-	for info, err := range b.List(ctx, logPrefix) {
+func latestCommit(ctx context.Context, bucket storage.Bucket) (state, error) {
+	var latest state
+	for info, err := range bucket.List(ctx, logPrefix) {
 		if err != nil {
 			return state{}, fmt.Errorf("deltamirror: list log: %w", err)
 		}
-		v, ok := parseLogKey(info.Key)
-		if ok && (!st.found || v > st.version) {
-			st.found, st.version = true, v
+		version, parsed := parseLogKey(info.Key)
+		if parsed && (!latest.found || version > latest.version) {
+			latest.found, latest.version = true, version
 		}
 	}
-	if !st.found {
-		return st, nil
+	if !latest.found {
+		return latest, nil
 	}
-	rc, err := b.Open(ctx, logKey(st.version))
+	reader, err := bucket.Open(ctx, logKey(latest.version))
 	if err != nil {
-		return state{}, fmt.Errorf("deltamirror: read %s: %w", logKey(st.version), err)
+		return state{}, fmt.Errorf("deltamirror: read %s: %w", logKey(latest.version), err)
 	}
-	defer rc.Close()
-	data, err := io.ReadAll(rc)
+	defer reader.Close()
+	data, err := io.ReadAll(reader)
 	if err != nil {
-		return state{}, fmt.Errorf("deltamirror: read %s: %w", logKey(st.version), err)
+		return state{}, fmt.Errorf("deltamirror: read %s: %w", logKey(latest.version), err)
 	}
-	st.txnVersion = -1
+	latest.txnVersion = -1
 	for line := range strings.Lines(string(data)) {
-		var a struct {
+		var action struct {
 			Add *struct {
 				Path string `json:"path"`
 			} `json:"add"`
@@ -217,35 +217,35 @@ func latestCommit(ctx context.Context, b storage.Bucket) (state, error) {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		if err := json.Unmarshal([]byte(line), &a); err != nil {
-			return state{}, fmt.Errorf("deltamirror: %s: %w", logKey(st.version), err)
+		if err := json.Unmarshal([]byte(line), &action); err != nil {
+			return state{}, fmt.Errorf("deltamirror: %s: %w", logKey(latest.version), err)
 		}
-		if a.Add != nil {
-			st.adds = append(st.adds, a.Add.Path)
+		if action.Add != nil {
+			latest.adds = append(latest.adds, action.Add.Path)
 		}
-		if a.Txn != nil {
-			st.txnVersion = a.Txn.Version
+		if action.Txn != nil {
+			latest.txnVersion = action.Txn.Version
 		}
 	}
-	return st, nil
+	return latest, nil
 }
 
-func logKey(v int64) string { return fmt.Sprintf("%s%020d.json", logPrefix, v) }
+func logKey(version int64) string { return fmt.Sprintf("%s%020d.json", logPrefix, version) }
 
 func parseLogKey(key string) (int64, bool) {
-	name, ok := strings.CutPrefix(key, logPrefix)
-	if !ok {
+	name, hasPrefix := strings.CutPrefix(key, logPrefix)
+	if !hasPrefix {
 		return 0, false
 	}
-	digits, ok := strings.CutSuffix(name, ".json")
-	if !ok || len(digits) != 20 {
+	digits, hasSuffix := strings.CutSuffix(name, ".json")
+	if !hasSuffix || len(digits) != 20 {
 		return 0, false
 	}
-	v, err := strconv.ParseInt(digits, 10, 64)
-	if err != nil || v < 0 {
+	version, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil || version < 0 {
 		return 0, false
 	}
-	return v, true
+	return version, true
 }
 
 type commitInput struct {
@@ -261,15 +261,15 @@ type commitInput struct {
 
 // commitEntry builds one Delta log entry: the actions, one JSON object per
 // line. protocol and metaData come first, as the protocol requires.
-func commitEntry(in commitInput) []byte {
+func commitEntry(input commitInput) []byte {
 	now := time.Now().UnixMilli()
 	var out []byte
-	add := func(v any) {
-		b, err := json.Marshal(v)
+	add := func(action any) {
+		encoded, err := json.Marshal(action)
 		if err != nil {
 			panic(err) // only plain structs reach this
 		}
-		out = append(append(out, b...), '\n')
+		out = append(append(out, encoded...), '\n')
 	}
 
 	add(map[string]any{"protocol": map[string]any{
@@ -277,9 +277,9 @@ func commitEntry(in commitInput) []byte {
 		"minWriterVersion": 2, // the version that defines the txn action
 	}})
 	add(map[string]any{"metaData": map[string]any{
-		"id":               mirrorID(in.tableLoc),
+		"id":               mirrorID(input.tableLoc),
 		"format":           map[string]any{"provider": "parquet", "options": map[string]any{}},
-		"schemaString":     schemaString(in.cols),
+		"schemaString":     schemaString(input.cols),
 		"partitionColumns": []string{},
 		"configuration":    map[string]any{},
 		"createdTime":      now,
@@ -288,11 +288,11 @@ func commitEntry(in commitInput) []byte {
 	// takes the highest version per appId, so replaying a mirror run that
 	// already landed changes nothing.
 	add(map[string]any{"txn": map[string]any{
-		"appId":       "stream-mirror:" + in.tableLoc,
-		"version":     in.tableVersion,
+		"appId":       "stream-mirror:" + input.tableLoc,
+		"version":     input.tableVersion,
 		"lastUpdated": now,
 	}})
-	for _, path := range in.removes {
+	for _, path := range input.removes {
 		add(map[string]any{"remove": map[string]any{
 			"path":              path,
 			"deletionTimestamp": now,
@@ -301,19 +301,19 @@ func commitEntry(in commitInput) []byte {
 		}})
 	}
 	add(map[string]any{"add": map[string]any{
-		"path":             in.file,
+		"path":             input.file,
 		"partitionValues":  map[string]any{},
-		"size":             in.size,
+		"size":             input.size,
 		"modificationTime": now,
 		"dataChange":       true,
-		"stats":            fmt.Sprintf(`{"numRecords":%d}`, in.rows),
+		"stats":            fmt.Sprintf(`{"numRecords":%d}`, input.rows),
 	}})
 	add(map[string]any{"commitInfo": map[string]any{
 		"timestamp": now,
 		"operation": "STREAM MIRROR",
 		"operationParameters": map[string]any{
-			"sourceTable":   in.tableLoc,
-			"sourceVersion": in.tableVersion,
+			"sourceTable":   input.tableLoc,
+			"sourceVersion": input.tableVersion,
 		},
 		"engineInfo": "stream table-format prototype",
 	}})
@@ -322,11 +322,11 @@ func commitEntry(in commitInput) []byte {
 
 // mirrorID is a stable id for the mirror of a table.
 func mirrorID(tableLoc string) string {
-	h := uint64(1469598103934665603)
+	hash := uint64(1469598103934665603)
 	for i := range len(tableLoc) {
-		h = (h ^ uint64(tableLoc[i])) * 1099511628211
+		hash = (hash ^ uint64(tableLoc[i])) * 1099511628211
 	}
-	return fmt.Sprintf("%016x-0000-0000-0000-000000000000", h)
+	return fmt.Sprintf("%016x-0000-0000-0000-000000000000", hash)
 }
 
 // schemaString is the Delta schema: a JSON struct type, as a string.
@@ -338,20 +338,20 @@ func schemaString(cols []parquet.Column) string {
 		Metadata map[string]any `json:"metadata"`
 	}
 	fields := make([]field, len(cols))
-	for i, c := range cols {
-		fields[i] = field{Name: c.Name, Type: deltaType(c.Kind), Nullable: true, Metadata: map[string]any{}}
+	for i, column := range cols {
+		fields[i] = field{Name: column.Name, Type: deltaType(column.Kind), Nullable: true, Metadata: map[string]any{}}
 	}
-	b, err := json.Marshal(map[string]any{"type": "struct", "fields": fields})
+	encoded, err := json.Marshal(map[string]any{"type": "struct", "fields": fields})
 	if err != nil {
 		panic(err)
 	}
-	return string(b)
+	return string(encoded)
 }
 
 // deltaType names a row kind in Delta's type system. A KindNull column has
 // only ever held NULLs, so any nullable type reads it back the same.
-func deltaType(k row.Kind) string {
-	switch k {
+func deltaType(kind row.Kind) string {
+	switch kind {
 	case row.KindBool:
 		return "boolean"
 	case row.KindInt:

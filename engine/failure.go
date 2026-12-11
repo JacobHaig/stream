@@ -22,8 +22,8 @@ type kindError struct {
 	err  error
 }
 
-func (k *kindError) Error() string { return k.err.Error() }
-func (k *kindError) Unwrap() error { return k.err }
+func (marked *kindError) Error() string { return marked.err.Error() }
+func (marked *kindError) Unwrap() error { return marked.err }
 
 // withKind marks err with kind. It returns nil for nil, and leaves an
 // error that is already marked as it is: the innermost step wins.
@@ -31,8 +31,8 @@ func withKind(kind string, err error) error {
 	if err == nil {
 		return nil
 	}
-	var k *kindError
-	if errors.As(err, &k) {
+	var existing *kindError
+	if errors.As(err, &existing) {
 		return err
 	}
 	return &kindError{kind: kind, err: err}
@@ -56,23 +56,23 @@ func kindOf(err error) string {
 	if err == nil {
 		return ""
 	}
-	var ke *kindError
-	if errors.As(err, &ke) {
-		return ke.kind
+	var marked *kindError
+	if errors.As(err, &marked) {
+		return marked.kind
 	}
-	var ee *dataflow.ExpectationError
-	var we *waitingError
-	var rf *restoreFailed
+	var expectationErr *dataflow.ExpectationError
+	var waitingErr *waitingError
+	var restoreErr *restoreFailed
 	switch {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return ErrorKindCanceled
-	case errors.As(err, &we):
+	case errors.As(err, &waitingErr):
 		return ErrorKindWaiting
-	case errors.As(err, &ee):
+	case errors.As(err, &expectationErr):
 		return ErrorKindExpectation
 	case errors.Is(err, ErrUpstreamFailed):
 		return ErrorKindUpstream
-	case errors.As(err, &rf), errors.Is(err, dataflow.ErrSnapshotMismatch):
+	case errors.As(err, &restoreErr), errors.Is(err, dataflow.ErrSnapshotMismatch):
 		return ErrorKindState
 	case errors.Is(err, dataflow.ErrSchemaChanged), errors.Is(err, dataflow.ErrNotAppendOnly):
 		return ErrorKindSchema

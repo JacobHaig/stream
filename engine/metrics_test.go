@@ -13,33 +13,33 @@ import (
 // metered is a pipeline with everything the event log must report on: a
 // files source (so a read has bytes), an expectation that drops rows, and
 // an aggregate (so a node has state).
-func metered(l *lake) *dyn.Pipeline {
-	p := dyn.NewPipeline("metered", dyn.Storage(l.storage))
+func metered(testLake *lake) *dyn.Pipeline {
+	pipeline := dyn.NewPipeline("metered", dyn.Storage(testLake.storage))
 	// Two drop rules that both reject row 4: the table must report one
 	// row kept out, while each rule reports the row it rejected.
-	p.StreamingTable("bronze", p.ReadFiles("raw", l.landing, dyn.JSON),
+	pipeline.StreamingTable("bronze", pipeline.ReadFiles("raw", testLake.landing, dyn.JSON),
 		dyn.Expect("has_user", "user IS NOT NULL", dyn.Drop),
 		dyn.Expect("small_amount", "amount < 50", dyn.Drop))
-	p.MaterializedView("gold", p.ReadTable("bronze").GroupBy("user").Agg(dyn.Sum("amount").As("total")))
-	return p
+	pipeline.MaterializedView("gold", pipeline.ReadTable("bronze").GroupBy("user").Agg(dyn.Sum("amount").As("total")))
+	return pipeline
 }
 
 // TestEventLogCarriesEpochMetrics runs a pipeline and reads its event log
 // back from storage, the way a dashboard in another process would. Every
 // metric the engine measures has to be in there.
 func TestEventLogCarriesEpochMetrics(t *testing.T) {
-	l := newLake(t)
-	l.drop(`{"id":1,"user":"a","amount":10}`, `{"id":2,"user":"b","amount":3}`,
+	testLake := newLake(t)
+	testLake.drop(`{"id":1,"user":"a","amount":10}`, `{"id":2,"user":"b","amount":3}`,
 		`{"id":3,"user":"a","amount":4}`, `{"id":4,"amount":99}`)
-	l.mustRun(metered(l))
+	testLake.mustRun(metered(testLake))
 
-	ev := lastCommit(t, l.ckpt, "metered")
+	committed := lastCommit(t, testLake.ckpt, "metered")
 
 	// Per source: rows, bytes and the time the read took.
-	if len(ev.Sources) != 1 {
-		t.Fatalf("committed epoch has %d sources, want 1", len(ev.Sources))
+	if len(committed.Sources) != 1 {
+		t.Fatalf("committed epoch has %d sources, want 1", len(committed.Sources))
 	}
-	src := ev.Sources[0]
+	src := committed.Sources[0]
 	if src.Name != "raw" || src.Rows != 4 || src.Bytes <= 0 {
 		t.Errorf("source read = %+v, want raw with 4 rows and some bytes", src)
 	}
@@ -49,8 +49,8 @@ func TestEventLogCarriesEpochMetrics(t *testing.T) {
 
 	// Per table: rows, the data and log bytes apart, files and live rows.
 	tables := map[string]TableEvent{}
-	for _, te := range ev.Tables {
-		tables[te.Name] = te
+	for _, tableEvent := range committed.Tables {
+		tables[tableEvent.Name] = tableEvent
 	}
 	bronze := tables["bronze"]
 	if bronze.FilesAdded != 1 || bronze.FilesRemoved != 0 {
@@ -68,14 +68,14 @@ func TestEventLogCarriesEpochMetrics(t *testing.T) {
 	if len(bronze.Expectations) != 2 {
 		t.Fatalf("bronze has %d expectations, want 2", len(bronze.Expectations))
 	}
-	x := bronze.Expectations[0]
-	if x.Name != "has_user" || x.Policy != "drop" || x.Passed != 3 || x.Failed != 1 || x.Dropped != 1 {
-		t.Errorf("expectation = %+v, want has_user drop 3 passed, 1 failed, 1 dropped", x)
+	hasUser := bronze.Expectations[0]
+	if hasUser.Name != "has_user" || hasUser.Policy != "drop" || hasUser.Passed != 3 || hasUser.Failed != 1 || hasUser.Dropped != 1 {
+		t.Errorf("expectation = %+v, want has_user drop 3 passed, 1 failed, 1 dropped", hasUser)
 	}
 	// Row 4 breaks both rules, so each rule counts it, but it is one row
 	// kept out of the table, not two.
-	if y := bronze.Expectations[1]; y.Name != "small_amount" || y.Failed != 1 || y.Dropped != 1 {
-		t.Errorf("expectation = %+v, want small_amount drop 1 failed, 1 dropped", y)
+	if smallAmount := bronze.Expectations[1]; smallAmount.Name != "small_amount" || smallAmount.Failed != 1 || smallAmount.Dropped != 1 {
+		t.Errorf("expectation = %+v, want small_amount drop 1 failed, 1 dropped", smallAmount)
 	}
 	if bronze.Dropped != 1 {
 		t.Errorf("bronze kept %d rows out, want 1: two rules rejected the same row", bronze.Dropped)
@@ -83,13 +83,13 @@ func TestEventLogCarriesEpochMetrics(t *testing.T) {
 
 	// Per operator: the aggregate's state in rows, not only in bytes.
 	var agg NodeEvent
-	for _, n := range ev.Nodes {
-		if strings.HasPrefix(n.Label, "group") || strings.HasPrefix(n.Label, "aggregate") {
-			agg = n
+	for _, node := range committed.Nodes {
+		if strings.HasPrefix(node.Label, "group") || strings.HasPrefix(node.Label, "aggregate") {
+			agg = node
 		}
 	}
 	if agg.Label == "" {
-		t.Fatalf("no aggregate node in %v", labels(ev.Nodes))
+		t.Fatalf("no aggregate node in %v", labels(committed.Nodes))
 	}
 	if agg.StateRows != 2 || agg.StateRowsUpdated != 2 {
 		t.Errorf("aggregate state = %d rows, %d updated, %d removed; want 2 rows and 2 updated",
@@ -97,20 +97,20 @@ func TestEventLogCarriesEpochMetrics(t *testing.T) {
 	}
 
 	// The process, per epoch.
-	if ev.Metrics == nil {
+	if committed.Metrics == nil {
 		t.Fatal("committed epoch has no process metrics")
 	}
-	if ev.Metrics.HeapBytes <= 0 || ev.Metrics.MappedBytes <= 0 || ev.Metrics.Goroutines <= 0 {
-		t.Errorf("process metrics = %+v, want a live heap, mapped memory and goroutines", ev.Metrics)
+	if committed.Metrics.HeapBytes <= 0 || committed.Metrics.MappedBytes <= 0 || committed.Metrics.Goroutines <= 0 {
+		t.Errorf("process metrics = %+v, want a live heap, mapped memory and goroutines", committed.Metrics)
 	}
-	if ev.Metrics.AllocBytes <= 0 {
-		t.Errorf("process allocated %d bytes during the epoch, want more than 0", ev.Metrics.AllocBytes)
+	if committed.Metrics.AllocBytes <= 0 {
+		t.Errorf("process allocated %d bytes during the epoch, want more than 0", committed.Metrics.AllocBytes)
 	}
 
 	// Every stage of the epoch is timed.
 	stages := map[string]bool{}
-	for _, st := range ev.Stages {
-		stages[st.Name] = true
+	for _, stage := range committed.Stages {
+		stages[stage.Name] = true
 	}
 	for _, want := range stageNames {
 		if !stages[want] {
@@ -121,8 +121,8 @@ func TestEventLogCarriesEpochMetrics(t *testing.T) {
 
 func labels(nodes []NodeEvent) []string {
 	out := make([]string, len(nodes))
-	for i, n := range nodes {
-		out[i] = n.Label
+	for i, node := range nodes {
+		out[i] = node.Label
 	}
 	return out
 }
@@ -130,30 +130,30 @@ func labels(nodes []NodeEvent) []string {
 // TestEventLogFailureCarriesCause checks that a failed epoch says where it
 // failed and how far it got, instead of only leaving a sentence behind.
 func TestEventLogFailureCarriesCause(t *testing.T) {
-	l := newLake(t)
-	l.drop(`{"id":1,"user":"a","amount":10}`)
-	l.mustRun(metered(l))
+	testLake := newLake(t)
+	testLake.drop(`{"id":1,"user":"a","amount":10}`)
+	testLake.mustRun(metered(testLake))
 
 	// A file that is not JSON fails the read of the next epoch.
-	b, err := storage.Open(t.Context(), l.landing)
+	landingBucket, err := storage.Open(t.Context(), testLake.landing)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := b.Put(t.Context(), "day-999.json", strings.NewReader("not json\n")); err != nil {
+	if err := landingBucket.Put(t.Context(), "day-999.json", strings.NewReader("not json\n")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.run(metered(l), Retries(0)); err == nil {
+	if _, err := testLake.run(metered(testLake), Retries(0)); err == nil {
 		t.Fatal("the run with a broken file succeeded, want a failure")
 	}
 
-	evs, err := ReadEvents(t.Context(), l.ckpt, "metered")
+	evs, err := ReadEvents(t.Context(), testLake.ckpt, "metered")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var failed Event
-	for _, ev := range evs {
-		if ev.Type == EventEpochFailed {
-			failed = ev
+	for _, event := range evs {
+		if event.Type == EventEpochFailed {
+			failed = event
 		}
 	}
 	if failed.Type == "" {
@@ -177,25 +177,25 @@ func TestEventLogFailureCarriesCause(t *testing.T) {
 // TestEventLogFailureInReadCarriesSources checks that an epoch that fails
 // after it was planned says what it had read.
 func TestEventLogFailureInReadCarriesSources(t *testing.T) {
-	l := newLake(t)
-	l.drop(`{"id":1,"user":"a","amount":10}`)
-	fail := withHook(func(_ string, p hookPoint, _ uint64) error {
-		if p == hookAfterExec {
+	testLake := newLake(t)
+	testLake.drop(`{"id":1,"user":"a","amount":10}`)
+	fail := withHook(func(_ string, point hookPoint, _ uint64) error {
+		if point == hookAfterExec {
 			return permanent(errors.New("metrics test: stop after the graph ran"))
 		}
 		return nil
 	})
-	if _, err := l.run(metered(l), Retries(0), fail); err == nil {
+	if _, err := testLake.run(metered(testLake), Retries(0), fail); err == nil {
 		t.Fatal("the run with a failing hook succeeded, want a failure")
 	}
-	evs, err := ReadEvents(t.Context(), l.ckpt, "metered")
+	evs, err := ReadEvents(t.Context(), testLake.ckpt, "metered")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var failed Event
-	for _, ev := range evs {
-		if ev.Type == EventEpochFailed {
-			failed = ev
+	for _, event := range evs {
+		if event.Type == EventEpochFailed {
+			failed = event
 		}
 	}
 	if failed.Type == "" {
@@ -205,8 +205,8 @@ func TestEventLogFailureInReadCarriesSources(t *testing.T) {
 		t.Errorf("failed epoch sources = %+v, want the one source with the row it read", failed.Sources)
 	}
 	names := map[string]bool{}
-	for _, st := range failed.Stages {
-		names[st.Name] = true
+	for _, stage := range failed.Stages {
+		names[stage.Name] = true
 	}
 	if !names["plan"] || !names["read"] {
 		t.Errorf("failed epoch stages = %v, want at least plan and read", names)
@@ -221,7 +221,7 @@ func TestReadOldEventLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := storage.Sub(root, "shop")
+	pipelineBucket, err := storage.Sub(root, "shop")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +240,7 @@ func TestReadOldEventLog(t *testing.T) {
 			`"duration_ms":4,"bytes_written":512}]}`,
 		`{"time":"2026-12-07T10:00:01.2Z","pipeline":"shop","type":"run_completed","duration_ms":1200}`,
 	}, "\n") + "\n"
-	if err := b.Put(t.Context(), eventsDir+"20261207T100000.000000000Z-00000001.jsonl", strings.NewReader(old)); err != nil {
+	if err := pipelineBucket.Put(t.Context(), eventsDir+"20261207T100000.000000000Z-00000001.jsonl", strings.NewReader(old)); err != nil {
 		t.Fatal(err)
 	}
 

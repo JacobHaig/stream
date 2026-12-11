@@ -81,9 +81,11 @@ type feed struct {
 }
 
 // ReadBytes returns the bytes of the data files of the versions that the
-// source's last read of (from, to] covered. ok is false when the source
-// has not read that range.
-func (t *feed) ReadBytes(from, to []byte) (int64, bool) { return t.read.ReadBytes(from, to) }
+// source's last read of (fromOffset, toOffset] covered. ok is false when
+// the source has not read that range.
+func (tableFeed *feed) ReadBytes(fromOffset, toOffset []byte) (int64, bool) {
+	return tableFeed.read.ReadBytes(fromOffset, toOffset)
+}
 
 func (t *feed) Name() string { return t.name }
 
@@ -234,8 +236,8 @@ func (t *feed) each(ctx context.Context, from, to []byte, fn func(s *store, f, e
 		if err != nil {
 			return nil, offset{}, offset{}, err
 		}
-		for _, a := range c.Adds {
-			read += a.Bytes
+		for _, added := range c.Adds {
+			read += added.Bytes
 		}
 		if err := fn(s, f, e, c); err != nil {
 			return nil, offset{}, offset{}, err

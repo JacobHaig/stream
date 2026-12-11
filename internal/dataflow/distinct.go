@@ -41,7 +41,7 @@ func (n *DistinctNode[T, K]) StateSize() int { return len(n.state) }
 // StateChanges implements StateChanger: the keys the last Step added or
 // changed, and the keys it dropped because no row was left for them. A key
 // the Step both created and dropped counts in neither.
-func (n *DistinctNode[T, K]) StateChanges() (updated, removed int64) { return n.counts.changes() }
+func (node *DistinctNode[T, K]) StateChanges() (updated, removed int64) { return node.counts.changes() }
 
 // Step implements Node.
 func (n *DistinctNode[T, K]) Step(_ context.Context, inputs []any) (any, error) {

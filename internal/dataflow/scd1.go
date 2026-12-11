@@ -299,7 +299,7 @@ func (s *scd1[T, K]) stateSize() int { return s.len() }
 // sequence or a new delete flag, new keys included. A delete event leaves
 // a tombstone and no key is ever taken out of the state, so removed is
 // always 0.
-func (s *scd1[T, K]) stateChanges() (updated, removed int64) { return s.counts.changes() }
+func (scd *scd1[T, K]) stateChanges() (updated, removed int64) { return scd.counts.changes() }
 
 // all returns the state as one map (for the gob format).
 func (s *scd1[T, K]) all() map[K]scd1Entry[T] {

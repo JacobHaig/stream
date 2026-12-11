@@ -130,7 +130,7 @@ func Checkpoints(url string) Option { return func(c *serverConfig) { c.checkpoin
 // live (config's storage key). The catalog is kept under it, in
 // <storage>/_catalog, and the service registers its tables there. Without
 // it the catalog shows only the tables of the running pipelines.
-func Storage(url string) Option { return func(c *serverConfig) { c.storage = url } }
+func Storage(url string) Option { return func(settings *serverConfig) { settings.storage = url } }
 
 // Address sets the listen address; the default is config.DefaultAddress
 // (127.0.0.1:8081).

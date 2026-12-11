@@ -23,19 +23,19 @@ var schema = row.MustSchema(
 	row.Column{Name: "name", Kind: row.KindString},
 )
 
-func mkRow(id int64, name string) row.Row {
-	return row.Make(row.Int(id), row.String(name))
+func mkRow(rowID int64, name string) row.Row {
+	return row.Make(row.Int(rowID), row.String(name))
 }
 
 // newTable writes one epoch and returns the table location.
 func newTable(t *testing.T, changes zset.Batch[row.Row]) string {
 	t.Helper()
 	loc := filepath.Join(t.TempDir(), "tbl")
-	w, err := table.OpenWriter(t.Context(), loc, table.WriterID{Pipeline: "p", Table: "t"})
+	writer, err := table.OpenWriter(t.Context(), loc, table.WriterID{Pipeline: "p", Table: "t"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := w.CommitRows(t.Context(), 1, schema, changes); err != nil {
+	if _, _, err := writer.CommitRows(t.Context(), 1, schema, changes); err != nil {
 		t.Fatal(err)
 	}
 	return loc
@@ -43,11 +43,11 @@ func newTable(t *testing.T, changes zset.Batch[row.Row]) string {
 
 func commit(t *testing.T, loc string, epoch uint64, changes zset.Batch[row.Row]) {
 	t.Helper()
-	w, err := table.OpenWriter(t.Context(), loc, table.WriterID{Pipeline: "p", Table: "t"})
+	writer, err := table.OpenWriter(t.Context(), loc, table.WriterID{Pipeline: "p", Table: "t"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := w.CommitRows(t.Context(), epoch, schema, changes); err != nil {
+	if _, _, err := writer.CommitRows(t.Context(), epoch, schema, changes); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -58,15 +58,15 @@ func TestWeightsModeKeepsOneRowPerDistinctRow(t *testing.T) {
 		{Row: mkRow(2, "b"), Weight: 3},
 	})
 	dir := filepath.Join(t.TempDir(), "mirror")
-	st, err := Mirror(t.Context(), loc, dir, Weights, parquet.None)
+	stats, err := Mirror(t.Context(), loc, dir, Weights, parquet.None)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Rows != 2 {
-		t.Errorf("wrote %d rows, want one per distinct row (2)", st.Rows)
+	if stats.Rows != 2 {
+		t.Errorf("wrote %d rows, want one per distinct row (2)", stats.Rows)
 	}
-	if st.Weight != 4 {
-		t.Errorf("total weight is %d, want 4", st.Weight)
+	if stats.Weight != 4 {
+		t.Errorf("total weight is %d, want 4", stats.Weight)
 	}
 }
 
@@ -76,12 +76,12 @@ func TestExplodeModeRepeatsARowItsWeightTimes(t *testing.T) {
 		{Row: mkRow(2, "b"), Weight: 3},
 	})
 	dir := filepath.Join(t.TempDir(), "mirror")
-	st, err := Mirror(t.Context(), loc, dir, Explode, parquet.None)
+	stats, err := Mirror(t.Context(), loc, dir, Explode, parquet.None)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Rows != 4 || st.Weight != 4 {
-		t.Errorf("wrote %d rows of total weight %d, want 4 and 4", st.Rows, st.Weight)
+	if stats.Rows != 4 || stats.Weight != 4 {
+		t.Errorf("wrote %d rows of total weight %d, want 4 and 4", stats.Rows, stats.Weight)
 	}
 }
 
@@ -93,12 +93,12 @@ func TestRetractedRowsAreGone(t *testing.T) {
 	commit(t, loc, 2, zset.Batch[row.Row]{{Row: mkRow(2, "goes"), Weight: -1}})
 
 	dir := filepath.Join(t.TempDir(), "mirror")
-	st, err := Mirror(t.Context(), loc, dir, Explode, parquet.None)
+	stats, err := Mirror(t.Context(), loc, dir, Explode, parquet.None)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Rows != 1 {
-		t.Errorf("wrote %d rows, want 1: the retracted row should be gone", st.Rows)
+	if stats.Rows != 1 {
+		t.Errorf("wrote %d rows, want 1: the retracted row should be gone", stats.Rows)
 	}
 }
 
@@ -119,8 +119,8 @@ func TestMirroringTheSameVersionTwiceDoesNothing(t *testing.T) {
 	if second.DeltaVersion != first.DeltaVersion {
 		t.Errorf("the second run moved to version %d from %d", second.DeltaVersion, first.DeltaVersion)
 	}
-	if n := len(logEntries(t, dir)); n != 1 {
-		t.Errorf("the log has %d entries, want 1", n)
+	if count := len(logEntries(t, dir)); count != 1 {
+		t.Errorf("the log has %d entries, want 1", count)
 	}
 }
 
@@ -131,25 +131,25 @@ func TestANewTableVersionAddsADeltaVersionThatReplacesTheFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	commit(t, loc, 2, zset.Batch[row.Row]{{Row: mkRow(2, "b"), Weight: 1}})
-	st, err := Mirror(t.Context(), loc, dir, Weights, parquet.None)
+	stats, err := Mirror(t.Context(), loc, dir, Weights, parquet.None)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.DeltaVersion != 1 || st.Rows != 2 {
-		t.Fatalf("delta version %d with %d rows, want version 1 with 2 rows", st.DeltaVersion, st.Rows)
+	if stats.DeltaVersion != 1 || stats.Rows != 2 {
+		t.Fatalf("delta version %d with %d rows, want version 1 with 2 rows", stats.DeltaVersion, stats.Rows)
 	}
 
 	// Version 1 must remove the file version 0 added, or a reader that
 	// replays the log sees both and double counts.
-	v0, v1 := parseActions(t, dir, 0), parseActions(t, dir, 1)
-	if len(v0.adds) != 1 || len(v1.adds) != 1 {
-		t.Fatalf("adds: %v and %v", v0.adds, v1.adds)
+	version0, version1 := parseActions(t, dir, 0), parseActions(t, dir, 1)
+	if len(version0.adds) != 1 || len(version1.adds) != 1 {
+		t.Fatalf("adds: %v and %v", version0.adds, version1.adds)
 	}
-	if len(v1.removes) != 1 || v1.removes[0] != v0.adds[0] {
-		t.Errorf("version 1 removes %v, want the file version 0 added (%v)", v1.removes, v0.adds)
+	if len(version1.removes) != 1 || version1.removes[0] != version0.adds[0] {
+		t.Errorf("version 1 removes %v, want the file version 0 added (%v)", version1.removes, version0.adds)
 	}
-	if v1.txn != 2 {
-		t.Errorf("the txn action names table version %d, want 2", v1.txn)
+	if version1.txn != 2 {
+		t.Errorf("the txn action names table version %d, want 2", version1.txn)
 	}
 }
 
@@ -202,7 +202,7 @@ type actions struct {
 
 func parseActions(t *testing.T, dir string, version int64) actions {
 	t.Helper()
-	var a actions
+	var found actions
 	for line := range strings.Lines(readLog(t, dir, version)) {
 		if strings.TrimSpace(line) == "" {
 			continue
@@ -217,12 +217,12 @@ func parseActions(t *testing.T, dir string, version int64) actions {
 		}
 		switch {
 		case one.Add != nil:
-			a.adds = append(a.adds, one.Add.Path)
+			found.adds = append(found.adds, one.Add.Path)
 		case one.Remove != nil:
-			a.removes = append(a.removes, one.Remove.Path)
+			found.removes = append(found.removes, one.Remove.Path)
 		case one.Txn != nil:
-			a.txn = one.Txn.Version
+			found.txn = one.Txn.Version
 		}
 	}
-	return a
+	return found
 }

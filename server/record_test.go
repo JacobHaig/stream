@@ -186,14 +186,14 @@ func TestRecordFixtures(t *testing.T) {
 	// The catalog: the tree, each catalog and schema, and every table.
 	save("/api/catalog")
 	save("/api/catalog/main")
-	for _, sc := range [][2]string{
+	for _, schemaTable := range [][2]string{
 		{"medallion", "page_views_raw"}, {"medallion", "page_views"}, {"medallion", "page_views_slim"},
 		{"medallion", "users"}, {"medallion", "views_per_day"}, {"medallion", "views_per_country"},
 		{"reports", "views_per_page"},
 	} {
-		save("/api/catalog/main/" + sc[0])
-		save("/api/catalog/main/" + sc[0] + "/" + sc[1])
-		save("/api/catalog/main/" + sc[0] + "/" + sc[1] + "/preview")
+		save("/api/catalog/main/" + schemaTable[0])
+		save("/api/catalog/main/" + schemaTable[0] + "/" + schemaTable[1])
+		save("/api/catalog/main/" + schemaTable[0] + "/" + schemaTable[1] + "/preview")
 	}
 
 	// The SSE stream as the browser gets it on reconnect. It holds the

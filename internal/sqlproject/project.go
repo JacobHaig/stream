@@ -325,10 +325,10 @@ func (pr *Project) build(sp *Pipeline, opts []stream.PipelineOption, configure f
 			// name in the catalog, so that a query may say orders,
 			// ingest.orders or main.ingest.orders. One source, read once:
 			// the compiler keys sources by name.
-			df := p.FromSource(src)
-			p.View(t, df)
-			p.View(other.name+"."+t, df)
-			p.View(catalog.DefaultCatalog+"."+other.name+"."+t, df)
+			feed := p.FromSource(src)
+			p.View(t, feed)
+			p.View(other.name+"."+t, feed)
+			p.View(catalog.DefaultCatalog+"."+other.name+"."+t, feed)
 		}
 	}
 	if configure != nil {

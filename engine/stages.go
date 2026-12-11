@@ -23,7 +23,7 @@ var stageNames = []string{"plan", "read", "compute", "write", "checkpoint"}
 // only while nothing else in the process allocates, which is why the
 // engine option that turns this on says so.
 type stageClock struct {
-	t        dataflow.Timer
+	timer    dataflow.Timer
 	excluded time.Duration
 	d        map[string]time.Duration
 
@@ -36,7 +36,7 @@ type stageClock struct {
 }
 
 func newStageClock(plan time.Duration, planBytes, planObjects uint64, measure bool) *stageClock {
-	c := &stageClock{t: dataflow.StartTimer(), d: map[string]time.Duration{"plan": plan}, measure: measure}
+	c := &stageClock{timer: dataflow.StartTimer(), d: map[string]time.Duration{"plan": plan}, measure: measure}
 	if measure {
 		c.ab = map[string]uint64{"plan": planBytes}
 		c.ao = map[string]uint64{"plan": planObjects}
@@ -66,8 +66,8 @@ func (c *stageClock) lap(name string) {
 	if c == nil {
 		return
 	}
-	c.d[name] += max(c.t.Elapsed()-c.excluded, 0)
-	c.t, c.excluded = dataflow.StartTimer(), 0
+	c.d[name] += max(c.timer.Elapsed()-c.excluded, 0)
+	c.timer, c.excluded = dataflow.StartTimer(), 0
 	if c.measure {
 		b, o := c.c.Since()
 		c.ab[name] += b - min(b, c.exclBytes)

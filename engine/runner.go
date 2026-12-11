@@ -182,46 +182,46 @@ func newRunner(e *Engine, d *pipelineDef, b storage.Bucket, sem chan struct{}, r
 // offsets for every epoch (see internal/readsize). A source that does not
 // count them reports 0 bytes.
 type readSizer interface {
-	ReadBytes(from, to []byte) (int64, bool)
+	ReadBytes(fromOffset, toOffset []byte) (int64, bool)
 }
 
 // readStat records what one read of one source cost. Reads of an epoch are
 // sequential, so no lock is needed.
-func (r *runner) readStat(src dataflow.Source, from, to []byte, batch any, took time.Duration) {
-	if r.reads == nil {
-		r.reads = map[string]*sourceRead{}
+func (run *runner) readStat(src dataflow.Source, fromOffset, toOffset []byte, batch any, took time.Duration) {
+	if run.reads == nil {
+		run.reads = map[string]*sourceRead{}
 	}
-	st := r.reads[src.Name()]
-	if st == nil {
-		st = &sourceRead{}
-		r.reads[src.Name()] = st
+	stat := run.reads[src.Name()]
+	if stat == nil {
+		stat = &sourceRead{}
+		run.reads[src.Name()] = stat
 	}
-	if l, ok := batch.(interface{ Len() int }); ok {
-		st.rows += int64(l.Len())
+	if counter, ok := batch.(interface{ Len() int }); ok {
+		stat.rows += int64(counter.Len())
 	}
-	if rs, ok := src.Origin().(readSizer); ok {
-		if n, ok := rs.ReadBytes(from, to); ok {
-			st.bytes += n
+	if sizer, ok := src.Origin().(readSizer); ok {
+		if byteCount, counted := sizer.ReadBytes(fromOffset, toOffset); counted {
+			stat.bytes += byteCount
 		}
 	}
-	st.took += took
+	stat.took += took
 }
 
 // sourceEvents returns what the epoch read from each source, by source
 // name, so that two runs of the same epoch list them the same way.
-func (r *runner) sourceEvents(rec offsetRecord) []SourceEvent {
+func (run *runner) sourceEvents(rec offsetRecord) []SourceEvent {
 	if len(rec.Sources) == 0 {
 		return nil
 	}
 	out := make([]SourceEvent, 0, len(rec.Sources))
 	for _, name := range slices.Sorted(maps.Keys(rec.Sources)) {
 		rng := rec.Sources[name]
-		ev := SourceEvent{Name: name, From: rng.From, To: rng.To}
-		if st := r.reads[name]; st != nil {
-			ev.Rows, ev.Bytes = st.rows, st.bytes
-			ev.ReadNS = st.took.Nanoseconds()
+		event := SourceEvent{Name: name, From: rng.From, To: rng.To}
+		if stat := run.reads[name]; stat != nil {
+			event.Rows, event.Bytes = stat.rows, stat.bytes
+			event.ReadNS = stat.took.Nanoseconds()
 		}
-		out = append(out, ev)
+		out = append(out, event)
 	}
 	return out
 }
@@ -863,11 +863,11 @@ func (r *runner) failed(ctx context.Context, epoch uint64, err error) {
 
 // reached returns what the attempt that just failed had read from each
 // source, when the epoch's plan is still at hand.
-func (r *runner) reached(epoch uint64) []SourceEvent {
-	if r.pending == nil || r.pending.Epoch != epoch {
+func (run *runner) reached(epoch uint64) []SourceEvent {
+	if run.pending == nil || run.pending.Epoch != epoch {
 		return nil
 	}
-	return r.sourceEvents(*r.pending)
+	return run.sourceEvents(*run.pending)
 }
 
 // plan returns the plan of the next epoch: the pending one if there is one,
@@ -1126,13 +1126,13 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 // epochMetrics returns what the process did while the epoch ran: the
 // change in the runtime's counters since execute sampled them, plus the
 // rate at which the epoch wrote rows.
-func (r *runner) epochMetrics(rows int64, took time.Duration, attempt int) *EpochMetrics {
-	m := r.proc.read().since(r.procStart)
+func (run *runner) epochMetrics(rows int64, took time.Duration, attempt int) *EpochMetrics {
+	measured := run.proc.read().since(run.procStart)
 	if secs := took.Seconds(); secs > 0 {
-		m.RowsPerSec = float64(rows) / secs
+		measured.RowsPerSec = float64(rows) / secs
 	}
-	m.Retries = attempt - 1
-	return m
+	measured.Retries = attempt - 1
+	return measured
 }
 
 // eventContext returns the context to write the event log with. The event
@@ -1350,11 +1350,11 @@ func (r *runner) commitTableTimed(ctx context.Context, epoch uint64, t dataflow.
 		}
 	}
 	for _, x := range t.Expectations() {
-		xe := ExpectationEvent{Name: x.Name, Policy: x.Policy.String(), Passed: x.Passed, Failed: x.Failed}
+		expectation := ExpectationEvent{Name: x.Name, Policy: x.Policy.String(), Passed: x.Passed, Failed: x.Failed}
 		if x.Policy == dataflow.Drop {
-			xe.Dropped = x.Failed
+			expectation.Dropped = x.Failed
 		}
-		te.Expectations = append(te.Expectations, xe)
+		te.Expectations = append(te.Expectations, expectation)
 	}
 	te.Dropped = t.DroppedRows()
 	w := r.writers[t.Name()]
@@ -1382,11 +1382,11 @@ func (r *runner) commitTableTimed(ctx context.Context, epoch uint64, t dataflow.
 	if bw, ok := w.(bytesWriter); ok && committed {
 		te.BytesWritten = bw.LastCommitBytes()
 	}
-	if sw, ok := w.(statsWriter); ok && committed {
-		if st := sw.LastCommit(); st.OK {
-			te.BytesData, te.BytesLog = st.DataBytes, st.LogBytes
-			te.FilesAdded, te.FilesRemoved = st.FilesAdded, st.FilesRemoved
-			te.RowsTotal = st.Rows
+	if stats, ok := w.(statsWriter); ok && committed {
+		if lastCommit := stats.LastCommit(); lastCommit.Committed {
+			te.BytesData, te.BytesLog = lastCommit.DataBytes, lastCommit.LogBytes
+			te.FilesAdded, te.FilesRemoved = lastCommit.FilesAdded, lastCommit.FilesRemoved
+			te.RowsTotal = lastCommit.Rows
 		}
 	}
 	for _, s := range t.Sinks() {

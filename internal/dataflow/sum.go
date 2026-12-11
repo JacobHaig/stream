@@ -40,8 +40,8 @@ func SumResults(runs ...*Result) *Result {
 			// Rows is a level, not a total: the last run to hold the node
 			// has the live number. Runs that did not hold it report 0, so
 			// take the last non-zero one and keep 0 only if none ran.
-			if v := r.stats[i].State.Rows; v != 0 {
-				sum.stats[i].State.Rows = v
+			if rows := r.stats[i].State.Rows; rows != 0 {
+				sum.stats[i].State.Rows = rows
 			}
 		}
 	}

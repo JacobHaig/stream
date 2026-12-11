@@ -34,11 +34,11 @@ func main() {
 	flag.Parse()
 
 	if *dir == "" {
-		d, err := os.MkdirTemp("", "mirrordemo")
+		tempDir, err := os.MkdirTemp("", "mirrordemo")
 		if err != nil {
 			log.Fatal(err)
 		}
-		*dir = d
+		*dir = tempDir
 	}
 	if err := run(*dir, *rows, *gzipPages); err != nil {
 		log.Fatal(err)
@@ -63,19 +63,19 @@ func run(dir string, extra int, useGzip bool) error {
 		row.Column{Name: "payload", Kind: row.KindBytes, Nullable: true},
 	)
 
-	w, err := table.OpenWriter(ctx, tableLoc, table.WriterID{Pipeline: "demo", Table: "orders"})
+	writer, err := table.OpenWriter(ctx, tableLoc, table.WriterID{Pipeline: "demo", Table: "orders"})
 	if err != nil {
 		return err
 	}
 
 	base := time.Date(2026, 12, 10, 9, 30, 0, 0, time.UTC)
-	mk := func(id int64, name string, amount float64, shipped bool, days int64, payload string) row.Row {
+	makeRow := func(orderID int64, name string, amount float64, shipped bool, days int64, payload string) row.Row {
 		return row.Make(
-			row.Int(id),
+			row.Int(orderID),
 			row.String(name),
 			row.Float(amount),
 			row.Bool(shipped),
-			row.Timestamp(base.Add(time.Duration(id)*time.Hour)),
+			row.Timestamp(base.Add(time.Duration(orderID)*time.Hour)),
 			row.Date(20433+days),
 			row.Bytes([]byte(payload)),
 		)
@@ -84,37 +84,37 @@ func run(dir string, extra int, useGzip bool) error {
 	// Epoch 1: four rows. Row 3 arrives with weight 2, which is the case a
 	// row-level format has no way to say.
 	first := zset.Batch[row.Row]{
-		{Row: mk(1, "widget", 19.99, true, 0, "\x00\x01\x02"), Weight: 1},
-		{Row: mk(2, "gadget", 5.5, false, 1, "ok"), Weight: 1},
-		{Row: mk(3, "doodad", 0.25, false, 2, ""), Weight: 2},
-		{Row: mk(4, "retracted", 100, true, 3, "gone"), Weight: 1},
+		{Row: makeRow(1, "widget", 19.99, true, 0, "\x00\x01\x02"), Weight: 1},
+		{Row: makeRow(2, "gadget", 5.5, false, 1, "ok"), Weight: 1},
+		{Row: makeRow(3, "doodad", 0.25, false, 2, ""), Weight: 2},
+		{Row: makeRow(4, "retracted", 100, true, 3, "gone"), Weight: 1},
 	}
 	// A row with NULLs after the second column, which is how the engine
 	// stores a row written under a shorter schema.
 	first = append(first, zset.Change[row.Row]{Row: row.Make(row.Int(5), row.String("partial")), Weight: 1})
 	// Awkward values an outside reader has to survive.
 	first = append(first,
-		zset.Change[row.Row]{Row: mk(6, "unicode ☃ \" \\", math.Inf(1), true, 4, "\xff\xfe"), Weight: 1},
-		zset.Change[row.Row]{Row: mk(7, "", math.NaN(), false, 5, ""), Weight: 1},
+		zset.Change[row.Row]{Row: makeRow(6, "unicode ☃ \" \\", math.Inf(1), true, 4, "\xff\xfe"), Weight: 1},
+		zset.Change[row.Row]{Row: makeRow(7, "", math.NaN(), false, 5, ""), Weight: 1},
 	)
 	for i := range extra {
 		first = append(first, zset.Change[row.Row]{
-			Row:    mk(int64(100+i), fmt.Sprintf("row-%d", i), float64(i)/8, i%2 == 0, int64(i%365), "x"),
+			Row:    makeRow(int64(100+i), fmt.Sprintf("row-%d", i), float64(i)/8, i%2 == 0, int64(i%365), "x"),
 			Weight: 1,
 		})
 	}
-	if _, _, err := w.CommitRows(ctx, 1, schema, first); err != nil {
+	if _, _, err := writer.CommitRows(ctx, 1, schema, first); err != nil {
 		return err
 	}
 
 	// Epoch 2: retract row 4 and change row 2's amount, which is one
 	// retraction and one addition, the Z-set way to say an update.
 	second := zset.Batch[row.Row]{
-		{Row: mk(4, "retracted", 100, true, 3, "gone"), Weight: -1},
-		{Row: mk(2, "gadget", 5.5, false, 1, "ok"), Weight: -1},
-		{Row: mk(2, "gadget", 6.75, true, 1, "ok"), Weight: 1},
+		{Row: makeRow(4, "retracted", 100, true, 3, "gone"), Weight: -1},
+		{Row: makeRow(2, "gadget", 5.5, false, 1, "ok"), Weight: -1},
+		{Row: makeRow(2, "gadget", 6.75, true, 1, "ok"), Weight: 1},
 	}
-	if _, _, err := w.CommitRows(ctx, 2, schema, second); err != nil {
+	if _, _, err := writer.CommitRows(ctx, 2, schema, second); err != nil {
 		return err
 	}
 
@@ -128,25 +128,25 @@ func run(dir string, extra int, useGzip bool) error {
 		name string
 		mode deltamirror.Mode
 	}{{"weights", deltamirror.Weights}, {"explode", deltamirror.Explode}}
-	for _, m := range modes {
-		loc := filepath.Join(dir, "mirror-"+m.name)
+	for _, weightMode := range modes {
+		loc := filepath.Join(dir, "mirror-"+weightMode.name)
 		start := time.Now()
-		st, err := deltamirror.Mirror(ctx, tableLoc, loc, m.mode, codec)
+		stats, err := deltamirror.Mirror(ctx, tableLoc, loc, weightMode.mode, codec)
 		if err != nil {
 			return err
 		}
 		fmt.Printf("mirror     %s\n", loc)
 		fmt.Printf("  mode %-8s delta version %d of table version %d, %d parquet rows, total weight %d, %d bytes, %v\n",
-			m.name, st.DeltaVersion, st.TableVersion, st.Rows, st.Weight, st.Bytes, time.Since(start).Round(time.Microsecond))
+			weightMode.name, stats.DeltaVersion, stats.TableVersion, stats.Rows, stats.Weight, stats.Bytes, time.Since(start).Round(time.Microsecond))
 
 		// Running it again must do nothing: the Delta txn action already
 		// names this table version.
-		again, err := deltamirror.Mirror(ctx, tableLoc, loc, m.mode, codec)
+		again, err := deltamirror.Mirror(ctx, tableLoc, loc, weightMode.mode, codec)
 		if err != nil {
 			return err
 		}
 		if !again.Skipped {
-			return fmt.Errorf("mirror %s was not idempotent: it wrote delta version %d again", m.name, again.DeltaVersion)
+			return fmt.Errorf("mirror %s was not idempotent: it wrote delta version %d again", weightMode.name, again.DeltaVersion)
 		}
 		fmt.Printf("  rerun    skipped, already at table version %d\n", again.TableVersion)
 	}
@@ -159,9 +159,9 @@ func run(dir string, extra int, useGzip bool) error {
 		return err
 	}
 	third := zset.Batch[row.Row]{
-		{Row: row.Concat(mk(8, "late", 3.5, false, 6, "new"), schema.Len(), row.Make(row.String("emea"))), Weight: 1},
+		{Row: row.Concat(makeRow(8, "late", 3.5, false, 6, "new"), schema.Len(), row.Make(row.String("emea"))), Weight: 1},
 	}
-	if _, _, err := w.CommitRows(ctx, 3, wider, third); err != nil {
+	if _, _, err := writer.CommitRows(ctx, 3, wider, third); err != nil {
 		return err
 	}
 	version, err = table.LatestVersion(ctx, tableLoc)
@@ -170,14 +170,14 @@ func run(dir string, extra int, useGzip bool) error {
 	}
 	fmt.Printf("table      grew a column and committed; now version %d\n", version)
 
-	for _, m := range modes {
-		loc := filepath.Join(dir, "mirror-"+m.name)
-		st, err := deltamirror.Mirror(ctx, tableLoc, loc, m.mode, codec)
+	for _, weightMode := range modes {
+		loc := filepath.Join(dir, "mirror-"+weightMode.name)
+		stats, err := deltamirror.Mirror(ctx, tableLoc, loc, weightMode.mode, codec)
 		if err != nil {
 			return err
 		}
 		fmt.Printf("  mode %-8s delta version %d of table version %d, %d parquet rows, total weight %d, %d bytes\n",
-			m.name, st.DeltaVersion, st.TableVersion, st.Rows, st.Weight, st.Bytes)
+			weightMode.name, stats.DeltaVersion, stats.TableVersion, stats.Rows, stats.Weight, stats.Bytes)
 	}
 	return nil
 }

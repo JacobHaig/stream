@@ -24,7 +24,7 @@ type Store struct {
 func Open(lake string) *Store { return &Store{lake: lake} }
 
 // Lake returns the lake location.
-func (s *Store) Lake() string { return s.lake }
+func (store *Store) Lake() string { return store.lake }
 
 // Keys inside the lake.
 const (
@@ -35,52 +35,52 @@ const (
 func entryKey(schema, name string) string { return Dir + "/" + schema + "/" + name + ".json" }
 func schemaKey(schema string) string      { return Dir + "/" + schema + "/" + schemaDoc }
 
-func (s *Store) bucket(ctx context.Context) (storage.Bucket, error) {
-	b, err := storage.Open(ctx, s.lake)
+func (store *Store) bucket(ctx context.Context) (storage.Bucket, error) {
+	lakeBucket, err := storage.Open(ctx, store.lake)
 	if err != nil {
-		return nil, fmt.Errorf("catalog %s: %w", s.lake, err)
+		return nil, fmt.Errorf("catalog %s: %w", store.lake, err)
 	}
-	return b, nil
+	return lakeBucket, nil
 }
 
-// readJSON decodes the object at key into v. It returns false when there
-// is no such object.
-func readJSON(ctx context.Context, b storage.Bucket, key string, v any) (bool, error) {
-	rc, err := b.Open(ctx, key)
+// readJSON decodes the object at key into value. It returns false when
+// there is no such object.
+func readJSON(ctx context.Context, bucket storage.Bucket, key string, value any) (bool, error) {
+	objectReader, err := bucket.Open(ctx, key)
 	if errors.Is(err, storage.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	defer rc.Close()
-	data, err := io.ReadAll(rc)
+	defer objectReader.Close()
+	data, err := io.ReadAll(objectReader)
 	if err != nil {
 		return false, fmt.Errorf("catalog: read %s: %w", key, err)
 	}
-	if err := json.Unmarshal(data, v); err != nil {
+	if err := json.Unmarshal(data, value); err != nil {
 		return false, fmt.Errorf("catalog: %s: %w", key, err)
 	}
 	return true, nil
 }
 
-// writeJSON stores v at key as indented JSON, so a person can read and
+// writeJSON stores value at key as indented JSON, so a person can read and
 // edit the file. It reports whether it wrote: an object whose bytes are
 // already there is left alone.
-func writeJSON(ctx context.Context, b storage.Bucket, key string, v any) (bool, error) {
-	data, err := json.MarshalIndent(v, "", "  ")
+func writeJSON(ctx context.Context, bucket storage.Bucket, key string, value any) (bool, error) {
+	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return false, fmt.Errorf("catalog: encode %s: %w", key, err)
 	}
 	data = append(data, '\n')
-	if old, err := b.Open(ctx, key); err == nil {
+	if old, err := bucket.Open(ctx, key); err == nil {
 		cur, readErr := io.ReadAll(old)
 		old.Close()
 		if readErr == nil && bytes.Equal(cur, data) {
 			return false, nil
 		}
 	}
-	if err := b.Put(ctx, key, bytes.NewReader(data)); err != nil {
+	if err := bucket.Put(ctx, key, bytes.NewReader(data)); err != nil {
 		return false, fmt.Errorf("catalog: write %s: %w", key, err)
 	}
 	return true, nil
@@ -88,13 +88,13 @@ func writeJSON(ctx context.Context, b storage.Bucket, key string, v any) (bool, 
 
 // Info returns the catalog's own description, and whether the lake holds
 // a _catalog.json. A lake with none has a catalog named DefaultCatalog.
-func (s *Store) Info(ctx context.Context) (Info, bool, error) {
-	b, err := s.bucket(ctx)
+func (store *Store) Info(ctx context.Context) (Info, bool, error) {
+	bucket, err := store.bucket(ctx)
 	if err != nil {
 		return Info{}, false, err
 	}
 	var info Info
-	found, err := readJSON(ctx, b, infoKey, &info)
+	found, err := readJSON(ctx, bucket, infoKey, &info)
 	if err != nil {
 		return Info{}, false, err
 	}
@@ -107,18 +107,18 @@ func (s *Store) Info(ctx context.Context) (Info, bool, error) {
 // Read returns every schema and table descriptor of the catalog. Files
 // that do not parse are skipped and reported as an error next to the
 // entries that did parse.
-func (s *Store) Read(ctx context.Context) (schemas []SchemaInfo, entries []Entry, err error) {
-	b, err := s.bucket(ctx)
+func (store *Store) Read(ctx context.Context) (schemas []SchemaInfo, entries []Entry, err error) {
+	bucket, err := store.bucket(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	var bad []error
-	for info, err := range b.List(ctx, Dir+"/") {
+	for info, err := range bucket.List(ctx, Dir+"/") {
 		if err != nil {
-			return schemas, entries, fmt.Errorf("catalog %s: list: %w", s.lake, err)
+			return schemas, entries, fmt.Errorf("catalog %s: list: %w", store.lake, err)
 		}
-		rest, ok := strings.CutPrefix(info.Key, Dir+"/")
-		if !ok || !strings.HasSuffix(rest, ".json") {
+		rest, inDir := strings.CutPrefix(info.Key, Dir+"/")
+		if !inDir || !strings.HasSuffix(rest, ".json") {
 			continue
 		}
 		schema, file, nested := strings.Cut(rest, "/")
@@ -126,63 +126,63 @@ func (s *Store) Read(ctx context.Context) (schemas []SchemaInfo, entries []Entry
 			continue // _catalog.json, or a file deeper than the layout
 		}
 		if file == schemaDoc {
-			var si SchemaInfo
-			if _, err := readJSON(ctx, b, info.Key, &si); err != nil {
+			var schemaInfo SchemaInfo
+			if _, err := readJSON(ctx, bucket, info.Key, &schemaInfo); err != nil {
 				bad = append(bad, err)
 				continue
 			}
-			si.Name, si.Catalog = schema, cmp.Or(si.Catalog, DefaultCatalog)
-			schemas = append(schemas, si)
+			schemaInfo.Name, schemaInfo.Catalog = schema, cmp.Or(schemaInfo.Catalog, DefaultCatalog)
+			schemas = append(schemas, schemaInfo)
 			continue
 		}
-		var e Entry
-		if _, err := readJSON(ctx, b, info.Key, &e); err != nil {
+		var entry Entry
+		if _, err := readJSON(ctx, bucket, info.Key, &entry); err != nil {
 			bad = append(bad, err)
 			continue
 		}
 		// The file's place in the tree wins over what it says, so a file
 		// that was moved or copied still names the right table.
-		e.Schema = schema
-		e.Name = cmp.Or(e.Name, strings.TrimSuffix(file, ".json"))
-		e.Catalog = cmp.Or(e.Catalog, DefaultCatalog)
-		e.Format = cmp.Or(e.Format, FormatStream)
-		e.Type = cmp.Or(e.Type, TypeTable)
-		entries = append(entries, e)
+		entry.Schema = schema
+		entry.Name = cmp.Or(entry.Name, strings.TrimSuffix(file, ".json"))
+		entry.Catalog = cmp.Or(entry.Catalog, DefaultCatalog)
+		entry.Format = cmp.Or(entry.Format, FormatStream)
+		entry.Type = cmp.Or(entry.Type, TypeTable)
+		entries = append(entries, entry)
 	}
 	return schemas, entries, errors.Join(bad...)
 }
 
 // WriteInfo stores the catalog's description, unless it is already there.
-func (s *Store) WriteInfo(ctx context.Context, info Info) (bool, error) {
-	b, err := s.bucket(ctx)
+func (store *Store) WriteInfo(ctx context.Context, info Info) (bool, error) {
+	bucket, err := store.bucket(ctx)
 	if err != nil {
 		return false, err
 	}
-	return writeJSON(ctx, b, infoKey, info)
+	return writeJSON(ctx, bucket, infoKey, info)
 }
 
 // WriteSchema stores a schema's description, unless it is already there.
-func (s *Store) WriteSchema(ctx context.Context, si SchemaInfo) (bool, error) {
-	if !ValidName(si.Name) {
-		return false, fmt.Errorf("catalog: %q cannot name a schema", si.Name)
+func (store *Store) WriteSchema(ctx context.Context, schemaInfo SchemaInfo) (bool, error) {
+	if !ValidName(schemaInfo.Name) {
+		return false, fmt.Errorf("catalog: %q cannot name a schema", schemaInfo.Name)
 	}
-	b, err := s.bucket(ctx)
+	bucket, err := store.bucket(ctx)
 	if err != nil {
 		return false, err
 	}
-	return writeJSON(ctx, b, schemaKey(si.Name), si)
+	return writeJSON(ctx, bucket, schemaKey(schemaInfo.Name), schemaInfo)
 }
 
 // WriteEntry stores a table descriptor, unless it is already there.
-func (s *Store) WriteEntry(ctx context.Context, e Entry) (bool, error) {
-	if !ValidName(e.Schema) || !ValidName(e.Name) {
-		return false, fmt.Errorf("catalog: %q cannot name a table", e.Ref())
+func (store *Store) WriteEntry(ctx context.Context, entry Entry) (bool, error) {
+	if !ValidName(entry.Schema) || !ValidName(entry.Name) {
+		return false, fmt.Errorf("catalog: %q cannot name a table", entry.Ref())
 	}
-	b, err := s.bucket(ctx)
+	bucket, err := store.bucket(ctx)
 	if err != nil {
 		return false, err
 	}
-	return writeJSON(ctx, b, entryKey(e.Schema, e.Name), e)
+	return writeJSON(ctx, bucket, entryKey(entry.Schema, entry.Name), entry)
 }
 
 // Found is a table folder found in the lake.
@@ -198,19 +198,19 @@ type Found struct {
 //
 // It lists the lake, which can be large. Callers cache the result (see
 // Reader); a table that has a descriptor needs no scan to be found.
-func (s *Store) Scan(ctx context.Context) ([]Found, error) {
-	b, err := s.bucket(ctx)
+func (store *Store) Scan(ctx context.Context) ([]Found, error) {
+	bucket, err := store.bucket(ctx)
 	if err != nil {
 		return nil, err
 	}
 	seen := map[string]bool{}
 	var out []Found
-	for info, err := range b.List(ctx, "") {
+	for info, err := range bucket.List(ctx, "") {
 		if err != nil {
-			return out, fmt.Errorf("catalog %s: list: %w", s.lake, err)
+			return out, fmt.Errorf("catalog %s: list: %w", store.lake, err)
 		}
-		name, rest, ok := strings.Cut(info.Key, "/")
-		if !ok || seen[name] || name == "" || name[0] == '_' || name[0] == '.' {
+		name, rest, nested := strings.Cut(info.Key, "/")
+		if !nested || seen[name] || name == "" || name[0] == '_' || name[0] == '.' {
 			continue
 		}
 		// A table folder holds its log under _log/, which sorts before
@@ -219,7 +219,7 @@ func (s *Store) Scan(ctx context.Context) ([]Found, error) {
 			continue
 		}
 		seen[name] = true
-		out = append(out, Found{Name: name, Location: joinLocation(s.lake, name)})
+		out = append(out, Found{Name: name, Location: joinLocation(store.lake, name)})
 	}
 	return out, nil
 }

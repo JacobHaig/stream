@@ -32,7 +32,7 @@ var processNames = []string{
 
 // processSample is one reading of the process.
 type processSample struct {
-	at           time.Time
+	takenAt      time.Time
 	heap         int64
 	mapped       int64
 	allocBytes   uint64  // counter since the process started
@@ -54,78 +54,77 @@ type processReader struct {
 // newProcessReader returns a reader for the names this build knows.
 func newProcessReader() *processReader {
 	known := map[string]bool{}
-	for _, d := range metrics.All() {
-		known[d.Name] = true
+	for _, description := range metrics.All() {
+		known[description.Name] = true
 	}
-	r := &processReader{}
-	for _, n := range processNames {
-		if known[n] {
-			r.samples = append(r.samples, metrics.Sample{Name: n})
+	reader := &processReader{}
+	for _, name := range processNames {
+		if known[name] {
+			reader.samples = append(reader.samples, metrics.Sample{Name: name})
 		}
 	}
-	return r
+	return reader
 }
 
 // read takes a sample.
-func (r *processReader) read() processSample {
-	if r == nil || len(r.samples) == 0 {
-		return processSample{at: time.Now()}
+func (reader *processReader) read() processSample {
+	if reader == nil || len(reader.samples) == 0 {
+		return processSample{takenAt: time.Now()}
 	}
-	metrics.Read(r.samples)
-	s := processSample{at: time.Now()}
+	metrics.Read(reader.samples)
+	sample := processSample{takenAt: time.Now()}
 	var cpuTotal, cpuIdle float64
-	for i := range r.samples {
-		v := r.samples[i].Value
-		switch r.samples[i].Name {
+	for i := range reader.samples {
+		value := reader.samples[i].Value
+		switch reader.samples[i].Name {
 		case "/memory/classes/heap/objects:bytes":
-			s.heap = int64(uintValue(v))
+			sample.heap = int64(uintValue(value))
 		case "/memory/classes/total:bytes":
-			s.mapped = int64(uintValue(v))
+			sample.mapped = int64(uintValue(value))
 		case "/gc/heap/allocs:bytes":
-			s.allocBytes = uintValue(v)
+			sample.allocBytes = uintValue(value)
 		case "/gc/heap/allocs:objects":
-			s.allocObjects = uintValue(v)
+			sample.allocObjects = uintValue(value)
 		case "/gc/cycles/total:gc-cycles":
-			s.gcCycles = uintValue(v)
+			sample.gcCycles = uintValue(value)
 		case "/sched/pauses/total/gc:seconds":
-			s.gcPause = histogramTotal(v)
+			sample.gcPause = histogramTotal(value)
 		case "/cpu/classes/total:cpu-seconds":
-			cpuTotal = floatValue(v)
+			cpuTotal = floatValue(value)
 		case "/cpu/classes/idle:cpu-seconds":
-			cpuIdle = floatValue(v)
+			cpuIdle = floatValue(value)
 		case "/sched/goroutines:goroutines":
-			s.goroutines = int64(uintValue(v))
+			sample.goroutines = int64(uintValue(value))
 		}
 	}
-	s.cpuSeconds = max(cpuTotal-cpuIdle, 0)
-	return s
+	sample.cpuSeconds = max(cpuTotal-cpuIdle, 0)
+	return sample
 }
 
 // since returns the metrics of the window from start to this sample.
-func (s processSample) since(start processSample) *EpochMetrics {
-	m := &EpochMetrics{
-		HeapBytes:    s.heap,
-		MappedBytes:  s.mapped,
-		AllocBytes:   int64(s.allocBytes - start.allocBytes),
-		AllocObjects: int64(s.allocObjects - start.allocObjects),
-		GCCycles:     int64(s.gcCycles - start.gcCycles),
-		GCPauseNS:    int64((s.gcPause - start.gcPause) * 1e9),
-		CPUSeconds:   max(s.cpuSeconds-start.cpuSeconds, 0),
-		Goroutines:   s.goroutines,
+func (sample processSample) since(start processSample) *EpochMetrics {
+	return &EpochMetrics{
+		HeapBytes:    sample.heap,
+		MappedBytes:  sample.mapped,
+		AllocBytes:   int64(sample.allocBytes - start.allocBytes),
+		AllocObjects: int64(sample.allocObjects - start.allocObjects),
+		GCCycles:     int64(sample.gcCycles - start.gcCycles),
+		GCPauseNS:    int64((sample.gcPause - start.gcPause) * 1e9),
+		CPUSeconds:   max(sample.cpuSeconds-start.cpuSeconds, 0),
+		Goroutines:   sample.goroutines,
 	}
-	return m
 }
 
-func uintValue(v metrics.Value) uint64 {
-	if v.Kind() == metrics.KindUint64 {
-		return v.Uint64()
+func uintValue(value metrics.Value) uint64 {
+	if value.Kind() == metrics.KindUint64 {
+		return value.Uint64()
 	}
 	return 0
 }
 
-func floatValue(v metrics.Value) float64 {
-	if v.Kind() == metrics.KindFloat64 {
-		return v.Float64()
+func floatValue(value metrics.Value) float64 {
+	if value.Kind() == metrics.KindFloat64 {
+		return value.Float64()
 	}
 	return 0
 }
@@ -133,25 +132,25 @@ func floatValue(v metrics.Value) float64 {
 // histogramTotal estimates the sum of a float64 histogram: each bucket's
 // count times the middle of the bucket. The first and last buckets are
 // open-ended, so they use their finite end.
-func histogramTotal(v metrics.Value) float64 {
-	if v.Kind() != metrics.KindFloat64Histogram {
+func histogramTotal(value metrics.Value) float64 {
+	if value.Kind() != metrics.KindFloat64Histogram {
 		return 0
 	}
-	h := v.Float64Histogram()
+	histogram := value.Float64Histogram()
 	var total float64
-	for i, c := range h.Counts {
-		if c == 0 {
+	for i, count := range histogram.Counts {
+		if count == 0 {
 			continue
 		}
-		lo, hi := h.Buckets[i], h.Buckets[i+1]
-		mid := (lo + hi) / 2
+		low, high := histogram.Buckets[i], histogram.Buckets[i+1]
+		mid := (low + high) / 2
 		switch {
-		case lo < -1e300 || lo != lo:
-			mid = hi
-		case hi > 1e300:
-			mid = lo
+		case low < -1e300 || low != low:
+			mid = high
+		case high > 1e300:
+			mid = low
 		}
-		total += float64(c) * mid
+		total += float64(count) * mid
 	}
 	return total
 }

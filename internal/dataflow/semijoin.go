@@ -57,7 +57,9 @@ func (n *SemiJoinNode[T, U, K]) StateSize() int { return len(n.left) + len(n.rig
 // StateChanges implements StateChanger: the keys of the three maps that the
 // last Step added or changed, and the keys it dropped. A key written
 // several times in one Step counts once.
-func (n *SemiJoinNode[T, U, K]) StateChanges() (updated, removed int64) { return n.counts.changes() }
+func (semiJoin *SemiJoinNode[T, U, K]) StateChanges() (updated, removed int64) {
+	return semiJoin.counts.changes()
+}
 
 // Step implements Node.
 func (n *SemiJoinNode[T, U, K]) Step(_ context.Context, inputs []any) (any, error) {

@@ -137,11 +137,11 @@ func (lg *joinLog[K, L, R]) addLeft(ix index[K, L], cnt *stateCount, key func(L)
 	if len(d) == 0 {
 		return
 	}
-	n := len(lg.lkeys)
+	start := len(lg.lkeys)
 	for _, c := range d {
 		lg.lkeys = append(lg.lkeys, key(c.Row))
 	}
-	replayIndex(ix, cnt, lg.lkeys[n:], d)
+	replayIndex(ix, cnt, lg.lkeys[start:], d)
 	lg.left = append(lg.left, d)
 }
 
@@ -173,11 +173,11 @@ func (lg *joinLog[K, L, R]) addRight(ix index[K, R], cnt *stateCount, key func(R
 	if len(d) == 0 {
 		return
 	}
-	n := len(lg.rkeys)
+	start := len(lg.rkeys)
 	for _, c := range d {
 		lg.rkeys = append(lg.rkeys, key(c.Row))
 	}
-	replayIndex(ix, cnt, lg.rkeys[n:], d)
+	replayIndex(ix, cnt, lg.rkeys[start:], d)
 	lg.right = append(lg.right, d)
 }
 
@@ -218,7 +218,9 @@ func (n *JoinNode[L, R, K, O]) StateSize() int { return len(n.left) + len(n.righ
 // StateChanges implements StateChanger: the keys of either side whose rows
 // the last Step changed, and the keys it dropped. A key written several
 // times in one Step counts once.
-func (n *JoinNode[L, R, K, O]) StateChanges() (updated, removed int64) { return n.counts.changes() }
+func (join *JoinNode[L, R, K, O]) StateChanges() (updated, removed int64) {
+	return join.counts.changes()
+}
 
 // matchFlip records, for one key, whether each side had rows before the
 // epoch and has rows after it.
@@ -631,8 +633,8 @@ func (n *LookupJoinNode[L, R, K, O]) StateSize() int { return len(n.right) }
 // StateChanges implements StateChanger: the right-side keys whose rows the
 // last Step changed, and the keys it dropped. The left side is not kept,
 // so it adds nothing. A key written several times in one Step counts once.
-func (n *LookupJoinNode[L, R, K, O]) StateChanges() (updated, removed int64) {
-	return n.counts.changes()
+func (lookup *LookupJoinNode[L, R, K, O]) StateChanges() (updated, removed int64) {
+	return lookup.counts.changes()
 }
 
 // Step implements Node.

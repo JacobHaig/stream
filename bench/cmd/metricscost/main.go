@@ -71,12 +71,12 @@ func run(nfiles, nkeys int) error {
 	// 1. The process read, twice per epoch.
 	samples := make([]metrics.Sample, 0, len(processNames))
 	known := map[string]bool{}
-	for _, d := range metrics.All() {
-		known[d.Name] = true
+	for _, description := range metrics.All() {
+		known[description.Name] = true
 	}
-	for _, n := range processNames {
-		if known[n] {
-			samples = append(samples, metrics.Sample{Name: n})
+	for _, name := range processNames {
+		if known[name] {
+			samples = append(samples, metrics.Sample{Name: name})
 		}
 	}
 	metrics.Read(samples) // the first read allocates the histogram buckets
@@ -88,13 +88,13 @@ func run(nfiles, nkeys int) error {
 	// 2. Asking a source what its last read covered, once per source per
 	// epoch. The source counted the bytes while it read, so all this does
 	// is check that the range is the one it read.
-	from, to := offsets(nfiles)
+	fromOffset, toOffset := offsets(nfiles)
 	var last readsize.Last
-	last.Record(from, to, 1<<20)
-	if _, ok := last.ReadBytes(from, to); !ok {
+	last.Record(fromOffset, toOffset, 1<<20)
+	if _, found := last.ReadBytes(fromOffset, toOffset); !found {
 		return fmt.Errorf("the recorded read was not found")
 	}
-	per, calls = timeBlock(func() { last.ReadBytes(from, to) })
+	per, calls = timeBlock(func() { last.ReadBytes(fromOffset, toOffset) })
 	fmt.Printf("source read bytes      %8s per call  (%d files in the offset, %d calls)\n", round(per), nfiles, calls)
 	fmt.Printf("  per epoch: %s per source\n\n", round(per))
 
@@ -107,40 +107,41 @@ func run(nfiles, nkeys int) error {
 	}
 	var sink int64
 	per, calls = timeBlock(func() {
-		u, r := changer.StateChanges()
-		sink += int64(sizer.StateSize()) + u + r
+		updated, removed := changer.StateChanges()
+		sink += int64(sizer.StateSize()) + updated + removed
 	})
 	fmt.Printf("node state read        %8s per call  (%d keys held, %d calls, sum %d)\n", round(per), nkeys, calls, sink)
 	fmt.Printf("  per epoch: %s per stateful node\n", round(per))
 	return nil
 }
 
-// timeBlock returns the time one call to f takes and how many calls were
-// timed, doubling the block until it lasts at least minBlock.
-func timeBlock(f func()) (time.Duration, int) {
+// timeBlock returns the time one call takes and how many calls were timed,
+// doubling the block until it lasts at least minBlock.
+func timeBlock(call func()) (time.Duration, int) {
 	for n := 1024; ; n *= 2 {
 		start := time.Now()
 		for range n {
-			f()
+			call()
 		}
-		if d := time.Since(start); d >= minBlock {
-			return d / time.Duration(n), n
+		if elapsed := time.Since(start); elapsed >= minBlock {
+			return elapsed / time.Duration(n), n
 		}
 	}
 }
 
-func round(d time.Duration) string {
+func round(duration time.Duration) string {
 	switch {
-	case d >= time.Millisecond:
-		return d.Round(time.Microsecond).String()
-	case d >= time.Microsecond:
-		return d.Round(10 * time.Nanosecond).String()
+	case duration >= time.Millisecond:
+		return duration.Round(time.Microsecond).String()
+	case duration >= time.Microsecond:
+		return duration.Round(10 * time.Nanosecond).String()
 	}
-	return d.String()
+	return duration.String()
 }
 
-// offsets returns the offsets of an epoch that read one new file out of n.
-func offsets(n int) (from, to []byte) {
+// offsets returns the offsets of an epoch that read one new file out of
+// that many files.
+func offsets(files int) (fromOffset, toOffset []byte) {
 	type entry struct {
 		Key  string `json:"key"`
 		Size int64  `json:"size"`
@@ -148,38 +149,38 @@ func offsets(n int) (from, to []byte) {
 	type doc struct {
 		Files []entry `json:"files"`
 	}
-	var d doc
-	for i := range n {
-		d.Files = append(d.Files, entry{Key: fmt.Sprintf("day-%08d.json", i), Size: int64(4096 + i)})
+	var listing doc
+	for i := range files {
+		listing.Files = append(listing.Files, entry{Key: fmt.Sprintf("day-%08d.json", i), Size: int64(4096 + i)})
 	}
-	to, _ = json.Marshal(d)
-	d.Files = d.Files[:n-1]
-	from, _ = json.Marshal(d)
-	return from, to
+	toOffset, _ = json.Marshal(listing)
+	listing.Files = listing.Files[:files-1]
+	fromOffset, _ = json.Marshal(listing)
+	return fromOffset, toOffset
 }
 
-// loadedGroup returns an aggregate node holding n keys, as a long-running
-// pipeline's state would be.
-func loadedGroup(n int) dataflow.Node {
-	g := dataflow.NewGraph("metricscost", 1)
+// loadedGroup returns an aggregate node holding that many keys, as a
+// long-running pipeline's state would be.
+func loadedGroup(keys int) dataflow.Node {
+	graph := dataflow.NewGraph("metricscost", 1)
 	src := dataflow.NewSource("rows",
 		func(context.Context, []byte) ([]byte, error) { return nil, nil },
 		func(context.Context, []byte, []byte) (zset.Batch[int64], error) { return nil, nil })
-	in := g.Add(src)
-	node := dataflow.NewGroup(in,
-		func(v int64) int64 { return v },
+	sourceID := graph.Add(src)
+	node := dataflow.NewGroup(sourceID,
+		func(row int64) int64 { return row },
 		dataflow.Agg[int64, int64, int64]{
-			Add:    func(acc, row int64, w int64) int64 { return acc + row*w },
+			Add:    func(acc, row int64, weight int64) int64 { return acc + row*weight },
 			Result: func(acc, count int64) int64 { return acc },
 		},
-		func(k, v int64) int64 { return k })
-	g.Add(node)
+		func(key, value int64) int64 { return key })
+	graph.Add(node)
 
-	batch := make(zset.Batch[int64], n)
-	for i := range n {
+	batch := make(zset.Batch[int64], keys)
+	for i := range keys {
 		batch[i] = zset.Change[int64]{Row: int64(i), Weight: 1}
 	}
-	if _, err := g.Exec(context.Background(), map[dataflow.NodeID]any{in: batch}); err != nil {
+	if _, err := graph.Exec(context.Background(), map[dataflow.NodeID]any{sourceID: batch}); err != nil {
 		panic(err)
 	}
 	return node

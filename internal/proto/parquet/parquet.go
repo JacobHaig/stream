@@ -66,11 +66,11 @@ type Column struct {
 }
 
 // ColumnsOf returns the columns of a schema, in position order.
-func ColumnsOf(s *row.Schema) []Column {
-	cols := make([]Column, s.Len())
+func ColumnsOf(schema *row.Schema) []Column {
+	cols := make([]Column, schema.Len())
 	for i := range cols {
-		c := s.Column(i)
-		cols[i] = Column{Name: c.Name, Kind: c.Kind}
+		column := schema.Column(i)
+		cols[i] = Column{Name: column.Name, Kind: column.Kind}
 	}
 	return cols
 }
@@ -82,28 +82,28 @@ func ColumnsOf(s *row.Schema) []Column {
 //
 // The whole file is built in memory, because one row group is the point of
 // the prototype.
-func Write(w io.Writer, cols []Column, rows []row.Row, codec Codec) (int64, error) {
+func Write(writer io.Writer, cols []Column, rows []row.Row, codec Codec) (int64, error) {
 	if len(cols) == 0 {
 		return 0, fmt.Errorf("parquet: no columns")
 	}
-	out := &countWriter{w: w}
+	out := &countWriter{writer: writer}
 	if _, err := out.Write([]byte("PAR1")); err != nil {
-		return out.n, err
+		return out.written, err
 	}
 
 	chunks := make([]chunk, len(cols))
-	for i, c := range cols {
-		page, err := encodeColumn(c, rows, i)
+	for i, column := range cols {
+		page, err := encodeColumn(column, rows, i)
 		if err != nil {
-			return out.n, err
+			return out.written, err
 		}
 		body, err := compress(page.body, codec)
 		if err != nil {
-			return out.n, err
+			return out.written, err
 		}
 		chunks[i] = chunk{
-			col:        c,
-			offset:     out.n,
+			col:        column,
+			offset:     out.written,
 			values:     int64(len(rows)),
 			rawBytes:   int64(len(page.body)),
 			storedSize: int64(len(body)),
@@ -112,22 +112,22 @@ func Write(w io.Writer, cols []Column, rows []row.Row, codec Codec) (int64, erro
 		chunks[i].storedSize += int64(len(header))
 		chunks[i].rawBytes += int64(len(header))
 		if _, err := out.Write(header); err != nil {
-			return out.n, err
+			return out.written, err
 		}
 		if _, err := out.Write(body); err != nil {
-			return out.n, err
+			return out.written, err
 		}
 	}
 
 	meta := fileMetadata(cols, chunks, int64(len(rows)), codec)
 	if _, err := out.Write(meta); err != nil {
-		return out.n, err
+		return out.written, err
 	}
 	var tail [8]byte
 	binary.LittleEndian.PutUint32(tail[:4], uint32(len(meta)))
 	copy(tail[4:], "PAR1")
 	_, err := out.Write(tail[:])
-	return out.n, err
+	return out.written, err
 }
 
 // chunk is what the footer has to say about one written column chunk.
@@ -140,14 +140,14 @@ type chunk struct {
 }
 
 type countWriter struct {
-	w io.Writer
-	n int64
+	writer  io.Writer
+	written int64
 }
 
-func (c *countWriter) Write(p []byte) (int, error) {
-	n, err := c.w.Write(p)
-	c.n += int64(n)
-	return n, err
+func (counter *countWriter) Write(data []byte) (int, error) {
+	count, err := counter.writer.Write(data)
+	counter.written += int64(count)
+	return count, err
 }
 
 // page is one encoded data page before compression.
@@ -155,19 +155,19 @@ type page struct{ body []byte }
 
 // encodeColumn builds the page body of column at position pos: the
 // definition levels, then the PLAIN values of the rows that are not NULL.
-func encodeColumn(c Column, rows []row.Row, pos int) (page, error) {
+func encodeColumn(column Column, rows []row.Row, pos int) (page, error) {
 	defs := make([]byte, len(rows))
 	present := make([]row.Value, 0, len(rows))
-	for i, r := range rows {
-		var v row.Value
-		if pos < r.Len() {
-			v = r.Get(pos)
+	for i, inputRow := range rows {
+		var value row.Value
+		if pos < inputRow.Len() {
+			value = inputRow.Get(pos)
 		}
-		if v.IsNull() {
+		if value.IsNull() {
 			continue
 		}
 		defs[i] = 1
-		present = append(present, v)
+		present = append(present, value)
 	}
 
 	var body []byte
@@ -175,9 +175,9 @@ func encodeColumn(c Column, rows []row.Row, pos int) (page, error) {
 	body = binary.LittleEndian.AppendUint32(body, uint32(len(levels)))
 	body = append(body, levels...)
 
-	values, err := plain(c.Kind, present)
+	values, err := plain(column.Kind, present)
 	if err != nil {
-		return page{}, fmt.Errorf("parquet: column %q: %w", c.Name, err)
+		return page{}, fmt.Errorf("parquet: column %q: %w", column.Name, err)
 	}
 	return page{body: append(body, values...)}, nil
 }
@@ -188,62 +188,62 @@ func encodeColumn(c Column, rows []row.Row, pos int) (page, error) {
 func rleLevels(defs []byte) []byte {
 	var out []byte
 	for i := 0; i < len(defs); {
-		j := i
-		for j < len(defs) && defs[j] == defs[i] {
-			j++
+		runEnd := i
+		for runEnd < len(defs) && defs[runEnd] == defs[i] {
+			runEnd++
 		}
-		out = binary.AppendUvarint(out, uint64(j-i)<<1)
+		out = binary.AppendUvarint(out, uint64(runEnd-i)<<1)
 		out = append(out, defs[i])
-		i = j
+		i = runEnd
 	}
 	return out
 }
 
 // plain writes the values in Parquet's PLAIN encoding. NULLs are already
 // gone: the definition levels carry them.
-func plain(k row.Kind, vals []row.Value) ([]byte, error) {
+func plain(kind row.Kind, vals []row.Value) ([]byte, error) {
 	out := make([]byte, 0, 8*len(vals))
-	switch k {
+	switch kind {
 	case row.KindNull:
 		return out, nil
 	case row.KindBool:
 		// Bit-packed, least significant bit first.
 		out = make([]byte, (len(vals)+7)/8)
-		for i, v := range vals {
-			if v.Bool() {
+		for i, value := range vals {
+			if value.Bool() {
 				out[i/8] |= 1 << (i % 8)
 			}
 		}
 		return out, nil
 	case row.KindInt:
-		for _, v := range vals {
-			out = binary.LittleEndian.AppendUint64(out, uint64(v.Int()))
+		for _, value := range vals {
+			out = binary.LittleEndian.AppendUint64(out, uint64(value.Int()))
 		}
 		return out, nil
 	case row.KindTimestamp:
-		for _, v := range vals {
-			out = binary.LittleEndian.AppendUint64(out, uint64(v.Micros()))
+		for _, value := range vals {
+			out = binary.LittleEndian.AppendUint64(out, uint64(value.Micros()))
 		}
 		return out, nil
 	case row.KindDate:
-		for _, v := range vals {
-			out = binary.LittleEndian.AppendUint32(out, uint32(int32(v.Days())))
+		for _, value := range vals {
+			out = binary.LittleEndian.AppendUint32(out, uint32(int32(value.Days())))
 		}
 		return out, nil
 	case row.KindFloat:
-		for _, v := range vals {
-			out = binary.LittleEndian.AppendUint64(out, math.Float64bits(v.Float()))
+		for _, value := range vals {
+			out = binary.LittleEndian.AppendUint64(out, math.Float64bits(value.Float()))
 		}
 		return out, nil
 	case row.KindString, row.KindBytes:
-		for _, v := range vals {
-			s := v.Str()
-			out = binary.LittleEndian.AppendUint32(out, uint32(len(s)))
-			out = append(out, s...)
+		for _, value := range vals {
+			data := value.Str()
+			out = binary.LittleEndian.AppendUint32(out, uint32(len(data)))
+			out = append(out, data...)
 		}
 		return out, nil
 	}
-	return nil, fmt.Errorf("cannot write kind %v", k)
+	return nil, fmt.Errorf("cannot write kind %v", kind)
 }
 
 func compress(body []byte, codec Codec) ([]byte, error) {
@@ -251,11 +251,11 @@ func compress(body []byte, codec Codec) ([]byte, error) {
 		return body, nil
 	}
 	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf)
-	if _, err := zw.Write(body); err != nil {
+	gzipWriter := gzip.NewWriter(&buf)
+	if _, err := gzipWriter.Write(body); err != nil {
 		return nil, err
 	}
-	if err := zw.Close(); err != nil {
+	if err := gzipWriter.Close(); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
@@ -263,25 +263,25 @@ func compress(body []byte, codec Codec) ([]byte, error) {
 
 // pageHeader is the PageHeader struct that precedes a data page.
 func pageHeader(values, raw, stored int) []byte {
-	var t thrift
-	t.i32(1, pageDataV1)
-	t.i32(2, int32(raw))
-	t.i32(3, int32(stored))
-	t.structField(5) // data_page_header
-	t.i32(1, int32(values))
-	t.i32(2, encPlain) // values
-	t.i32(3, encRLE)   // definition levels
-	t.i32(4, encRLE)   // repetition levels (none, but the field is required)
-	t.end()
-	t.buf = append(t.buf, 0) // end of PageHeader
-	return t.buf
+	var encoder thrift
+	encoder.i32(1, pageDataV1)
+	encoder.i32(2, int32(raw))
+	encoder.i32(3, int32(stored))
+	encoder.structField(5) // data_page_header
+	encoder.i32(1, int32(values))
+	encoder.i32(2, encPlain) // values
+	encoder.i32(3, encRLE)   // definition levels
+	encoder.i32(4, encRLE)   // repetition levels (none, but the field is required)
+	encoder.end()
+	encoder.buf = append(encoder.buf, 0) // end of PageHeader
+	return encoder.buf
 }
 
 // physical maps a row kind to its Parquet physical type, and to the
 // converted type that tells a reader what the bits mean. A column of
 // KindNull has only ever held NULLs, so its physical type is arbitrary.
-func physical(k row.Kind) (typ, conv int32, hasConv bool) {
-	switch k {
+func physical(kind row.Kind) (typ, conv int32, hasConv bool) {
+	switch kind {
 	case row.KindBool:
 		return pBoolean, 0, false
 	case row.KindInt:
@@ -303,88 +303,88 @@ func physical(k row.Kind) (typ, conv int32, hasConv bool) {
 // fileMetadata is the FileMetaData footer: the schema as a flat
 // depth-first list, then one row group.
 func fileMetadata(cols []Column, chunks []chunk, rows int64, codec Codec) []byte {
-	var t thrift
-	t.i32(1, 1) // format version
+	var encoder thrift
+	encoder.i32(1, 1) // format version
 
-	t.list(2, tStruct, len(cols)+1)
-	t.begin() // root schema element
-	t.str(4, "stream")
-	t.i32(5, int32(len(cols)))
-	t.end()
-	for _, c := range cols {
-		typ, conv, hasConv := physical(c.Kind)
-		t.begin()
-		t.i32(1, typ)
-		t.i32(3, optional)
-		t.str(4, c.Name)
+	encoder.list(2, tStruct, len(cols)+1)
+	encoder.begin() // root schema element
+	encoder.str(4, "stream")
+	encoder.i32(5, int32(len(cols)))
+	encoder.end()
+	for _, column := range cols {
+		typ, conv, hasConv := physical(column.Kind)
+		encoder.begin()
+		encoder.i32(1, typ)
+		encoder.i32(3, optional)
+		encoder.str(4, column.Name)
 		if hasConv {
-			t.i32(6, conv)
+			encoder.i32(6, conv)
 		}
-		logicalType(&t, c.Kind)
-		t.end()
+		logicalType(&encoder, column.Kind)
+		encoder.end()
 	}
 
-	t.i64(3, rows)
+	encoder.i64(3, rows)
 
-	t.list(4, tStruct, 1) // row_groups
-	t.begin()
-	t.list(1, tStruct, len(chunks)) // columns
+	encoder.list(4, tStruct, 1) // row_groups
+	encoder.begin()
+	encoder.list(1, tStruct, len(chunks)) // columns
 	var total, stored int64
-	for _, ch := range chunks {
-		total += ch.rawBytes
-		stored += ch.storedSize
-		t.begin() // ColumnChunk
-		t.i64(2, ch.offset)
-		t.structField(3) // meta_data
-		typ, _, _ := physical(ch.col.Kind)
-		t.i32(1, typ)
-		t.list(2, tI32, 2) // encodings
-		t.elemI32(encRLE)
-		t.elemI32(encPlain)
-		t.list(3, tBinary, 1) // path_in_schema
-		t.elemStr(ch.col.Name)
-		t.i32(4, int32(codec))
-		t.i64(5, ch.values)
-		t.i64(6, ch.rawBytes)
-		t.i64(7, ch.storedSize)
-		t.i64(9, ch.offset) // data_page_offset
-		t.end()             // ColumnMetaData
-		t.end()             // ColumnChunk
+	for _, columnChunk := range chunks {
+		total += columnChunk.rawBytes
+		stored += columnChunk.storedSize
+		encoder.begin() // ColumnChunk
+		encoder.i64(2, columnChunk.offset)
+		encoder.structField(3) // meta_data
+		typ, _, _ := physical(columnChunk.col.Kind)
+		encoder.i32(1, typ)
+		encoder.list(2, tI32, 2) // encodings
+		encoder.elemI32(encRLE)
+		encoder.elemI32(encPlain)
+		encoder.list(3, tBinary, 1) // path_in_schema
+		encoder.elemStr(columnChunk.col.Name)
+		encoder.i32(4, int32(codec))
+		encoder.i64(5, columnChunk.values)
+		encoder.i64(6, columnChunk.rawBytes)
+		encoder.i64(7, columnChunk.storedSize)
+		encoder.i64(9, columnChunk.offset) // data_page_offset
+		encoder.end()                      // ColumnMetaData
+		encoder.end()                      // ColumnChunk
 	}
-	t.i64(2, total)
-	t.i64(3, rows)
-	t.i64(5, chunks[0].offset) // file_offset
-	t.i64(6, stored)
-	t.end() // RowGroup
+	encoder.i64(2, total)
+	encoder.i64(3, rows)
+	encoder.i64(5, chunks[0].offset) // file_offset
+	encoder.i64(6, stored)
+	encoder.end() // RowGroup
 
-	t.str(6, "stream table-format prototype")
-	t.buf = append(t.buf, 0) // end of FileMetaData
-	return t.buf
+	encoder.str(6, "stream table-format prototype")
+	encoder.buf = append(encoder.buf, 0) // end of FileMetaData
+	return encoder.buf
 }
 
 // logicalType writes the LogicalType union for the kinds that need one.
 // It is the modern form of the converted type, and newer readers prefer it.
-func logicalType(t *thrift, k row.Kind) {
-	switch k {
+func logicalType(encoder *thrift, kind row.Kind) {
+	switch kind {
 	case row.KindString:
-		t.structField(10)
-		t.structField(1) // StringType
-		t.end()
-		t.end()
+		encoder.structField(10)
+		encoder.structField(1) // StringType
+		encoder.end()
+		encoder.end()
 	case row.KindDate:
-		t.structField(10)
-		t.structField(6) // DateType
-		t.end()
-		t.end()
+		encoder.structField(10)
+		encoder.structField(6) // DateType
+		encoder.end()
+		encoder.end()
 	case row.KindTimestamp:
-		t.structField(10)
-		t.structField(8)   // TimestampType
-		t.boolean(1, true) // isAdjustedToUTC
-		t.structField(2)   // TimeUnit
-		t.structField(2)   // MICROS
-		t.end()
-		t.end()
-		t.end()
-		t.end()
+		encoder.structField(10)
+		encoder.structField(8)   // TimestampType
+		encoder.boolean(1, true) // isAdjustedToUTC
+		encoder.structField(2)   // TimeUnit
+		encoder.structField(2)   // MICROS
+		encoder.end()
+		encoder.end()
+		encoder.end()
+		encoder.end()
 	}
 }

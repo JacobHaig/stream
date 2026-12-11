@@ -14,15 +14,15 @@ import (
 // TestRecorderCarriesEpochMetrics checks that everything the engine now
 // reports per epoch reaches the run model the API returns.
 func TestRecorderCarriesEpochMetrics(t *testing.T) {
-	r := NewRecorder(WithMetrics(NewMetrics()))
-	r.Register(info(), "manual")
-	r.Begin("shop", CauseManual, "", false)
-	h := r.Handle
-	h(engine.Event{Time: at(0), Pipeline: "shop", Type: engine.EventRunStarted})
-	h(engine.Event{Time: at(10), Pipeline: "shop", Type: engine.EventEpochPlanned, Epoch: 1,
+	recorder := NewRecorder(WithMetrics(NewMetrics()))
+	recorder.Register(info(), "manual")
+	recorder.Begin("shop", CauseManual, "", false)
+	handle := recorder.Handle
+	handle(engine.Event{Time: at(0), Pipeline: "shop", Type: engine.EventRunStarted})
+	handle(engine.Event{Time: at(10), Pipeline: "shop", Type: engine.EventEpochPlanned, Epoch: 1,
 		Sources: []engine.SourceEvent{{Name: "raw", To: []byte(`{"files":[{"key":"a"},{"key":"b"}]}`)}}})
-	h(engine.Event{Time: at(12), Pipeline: "shop", Type: engine.EventEpochStarted, Epoch: 1, Attempt: 1})
-	h(engine.Event{Time: at(50), Pipeline: "shop", Type: engine.EventEpochCommitted, Epoch: 1, DurationMS: 38,
+	handle(engine.Event{Time: at(12), Pipeline: "shop", Type: engine.EventEpochStarted, Epoch: 1, Attempt: 1})
+	handle(engine.Event{Time: at(50), Pipeline: "shop", Type: engine.EventEpochCommitted, Epoch: 1, DurationMS: 38,
 		Sources: []engine.SourceEvent{{Name: "raw", To: []byte(`{"files":[{"key":"a"},{"key":"b"}]}`),
 			Rows: 400, Bytes: 8192, ReadNS: 20_000_000}},
 		Nodes: []engine.NodeEvent{
@@ -41,49 +41,49 @@ func TestRecorderCarriesEpochMetrics(t *testing.T) {
 		Stages: []engine.StageEvent{{Name: "read", DurationMS: 20, DurationUS: 20000}},
 		Metrics: &engine.EpochMetrics{HeapBytes: 1 << 20, MappedBytes: 8 << 20, AllocBytes: 4096,
 			AllocObjects: 64, GCCycles: 1, GCPauseNS: 1500, CPUSeconds: 0.25, Goroutines: 12, RowsPerSec: 10000}})
-	h(engine.Event{Time: at(60), Pipeline: "shop", Type: engine.EventRunCompleted, DurationMS: 60})
+	handle(engine.Event{Time: at(60), Pipeline: "shop", Type: engine.EventRunCompleted, DurationMS: 60})
 
-	u, ok := r.Last("shop")
-	if !ok {
+	update, found := recorder.Last("shop")
+	if !found {
 		t.Fatal("no finished update")
 	}
-	if len(u.Sources) != 1 {
-		t.Fatalf("update sources = %+v, want one", u.Sources)
+	if len(update.Sources) != 1 {
+		t.Fatalf("update sources = %+v, want one", update.Sources)
 	}
-	src := u.Sources[0]
+	src := update.Sources[0]
 	if src.Name != "raw" || src.Rows != 400 || src.Bytes != 8192 || src.Offset != "2 files" {
 		t.Errorf("source read = %+v", src)
 	}
 	if src.RowsPerSec != 20000 {
 		t.Errorf("source rate = %v rows/s, want 20000 (400 rows in 20 ms)", src.RowsPerSec)
 	}
-	if u.BytesRead != 8192 {
-		t.Errorf("update bytes_read = %d, want 8192", u.BytesRead)
+	if update.BytesRead != 8192 {
+		t.Errorf("update bytes_read = %d, want 8192", update.BytesRead)
 	}
 	// The rules rejected 9 rows between them, but only 6 rows were kept
 	// out: a row that breaks two rules is still one row.
-	if u.Expectations.Dropped != 6 {
-		t.Errorf("update dropped = %d, want 6 (rows kept out, not 9 rule rejections)", u.Expectations.Dropped)
+	if update.Expectations.Dropped != 6 {
+		t.Errorf("update dropped = %d, want 6 (rows kept out, not 9 rule rejections)", update.Expectations.Dropped)
 	}
-	if got := u.Flows[0].Dropped; got != 6 {
+	if got := update.Flows[0].Dropped; got != 6 {
 		t.Errorf("flow dropped = %d, want 6", got)
 	}
-	if d := u.Flows[0].Expectations[0].Dropped + u.Flows[0].Expectations[1].Dropped; d != 9 {
-		t.Errorf("the rules' own dropped counts = %d, want 9", d)
+	if ruleDropped := update.Flows[0].Expectations[0].Dropped + update.Flows[0].Expectations[1].Dropped; ruleDropped != 9 {
+		t.Errorf("the rules' own dropped counts = %d, want 9", ruleDropped)
 	}
-	f := u.Flows[0]
-	if f.FilesAdded != 1 || f.BytesData != 4096 || f.BytesLog != 1024 || f.RowsTotal != 400 {
-		t.Errorf("flow = %+v", f)
+	flow := update.Flows[0]
+	if flow.FilesAdded != 1 || flow.BytesData != 4096 || flow.BytesLog != 1024 || flow.RowsTotal != 400 {
+		t.Errorf("flow = %+v", flow)
 	}
-	if len(f.Expectations) != 2 || f.Expectations[0].Dropped != 5 || f.Expectations[1].Dropped != 4 {
-		t.Errorf("flow expectations = %+v", f.Expectations)
+	if len(flow.Expectations) != 2 || flow.Expectations[0].Dropped != 5 || flow.Expectations[1].Dropped != 4 {
+		t.Errorf("flow expectations = %+v", flow.Expectations)
 	}
-	if u.Process == nil {
+	if update.Process == nil {
 		t.Fatal("update has no process metrics")
 	}
-	if u.Process.HeapBytes != 1<<20 || u.Process.PeakHeapBytes != 1<<20 || u.Process.AllocBytes != 4096 ||
-		u.Process.GCPauseNS != 1500 || u.Process.CPUSeconds != 0.25 || u.Process.Goroutines != 12 {
-		t.Errorf("process = %+v", u.Process)
+	if update.Process.HeapBytes != 1<<20 || update.Process.PeakHeapBytes != 1<<20 || update.Process.AllocBytes != 4096 ||
+		update.Process.GCPauseNS != 1500 || update.Process.CPUSeconds != 0.25 || update.Process.Goroutines != 12 {
+		t.Errorf("process = %+v", update.Process)
 	}
 
 	// The operators of a real plan carry the same state numbers: that path
@@ -95,34 +95,34 @@ func TestRecorderCarriesEpochMetrics(t *testing.T) {
 // TestRecorderFailureCountsAndKinds checks that a failed epoch is counted
 // and classified in the run model.
 func TestRecorderFailureCountsAndKinds(t *testing.T) {
-	r := NewRecorder(WithMetrics(NewMetrics()))
-	r.Register(info(), "manual")
-	r.Begin("shop", CauseManual, "", false)
-	h := r.Handle
-	h(engine.Event{Time: at(0), Pipeline: "shop", Type: engine.EventRunStarted})
-	h(engine.Event{Time: at(5), Pipeline: "shop", Type: engine.EventEpochStarted, Epoch: 1, Attempt: 1})
-	h(engine.Event{Time: at(6), Pipeline: "shop", Type: engine.EventEpochRetry, Epoch: 1, Attempt: 1,
+	recorder := NewRecorder(WithMetrics(NewMetrics()))
+	recorder.Register(info(), "manual")
+	recorder.Begin("shop", CauseManual, "", false)
+	handle := recorder.Handle
+	handle(engine.Event{Time: at(0), Pipeline: "shop", Type: engine.EventRunStarted})
+	handle(engine.Event{Time: at(5), Pipeline: "shop", Type: engine.EventEpochStarted, Epoch: 1, Attempt: 1})
+	handle(engine.Event{Time: at(6), Pipeline: "shop", Type: engine.EventEpochRetry, Epoch: 1, Attempt: 1,
 		Error: "source raw: read: boom", ErrorKind: engine.ErrorKindSource})
-	h(engine.Event{Time: at(9), Pipeline: "shop", Type: engine.EventEpochFailed, Epoch: 1,
+	handle(engine.Event{Time: at(9), Pipeline: "shop", Type: engine.EventEpochFailed, Epoch: 1,
 		Error: "source raw: read: boom", ErrorKind: engine.ErrorKindSource,
 		Stages: []engine.StageEvent{{Name: "plan", DurationUS: 400}, {Name: "read", DurationUS: 900}}})
-	h(engine.Event{Time: at(10), Pipeline: "shop", Type: engine.EventRunFailed,
+	handle(engine.Event{Time: at(10), Pipeline: "shop", Type: engine.EventRunFailed,
 		Error: "source raw: read: boom", ErrorKind: engine.ErrorKindSource})
 
-	u, ok := r.Last("shop")
-	if !ok {
+	update, found := recorder.Last("shop")
+	if !found {
 		t.Fatal("no finished update")
 	}
-	if u.State != UpdateFailed || u.Failures != 1 || u.Retries != 1 {
-		t.Errorf("update = state %s, failures %d, retries %d; want failed, 1, 1", u.State, u.Failures, u.Retries)
+	if update.State != UpdateFailed || update.Failures != 1 || update.Retries != 1 {
+		t.Errorf("update = state %s, failures %d, retries %d; want failed, 1, 1", update.State, update.Failures, update.Retries)
 	}
-	if u.ErrorKind != engine.ErrorKindSource {
-		t.Errorf("update error_kind = %q, want %q", u.ErrorKind, engine.ErrorKindSource)
+	if update.ErrorKind != engine.ErrorKindSource {
+		t.Errorf("update error_kind = %q, want %q", update.ErrorKind, engine.ErrorKindSource)
 	}
 	var kinds []string
-	for _, ev := range u.Events {
-		if ev.ErrorKind != "" {
-			kinds = append(kinds, ev.Type+":"+ev.ErrorKind)
+	for _, event := range update.Events {
+		if event.ErrorKind != "" {
+			kinds = append(kinds, event.Type+":"+event.ErrorKind)
 		}
 	}
 	if len(kinds) != 3 {
@@ -138,7 +138,7 @@ func TestLoadOldUpdateHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := storage.Sub(root, "shop/updates")
+	bucket, err := storage.Sub(root, "shop/updates")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,26 +147,26 @@ func TestLoadOldUpdateHistory(t *testing.T) {
 		`"duration_ms":1000,"rows":3,"rows_added":3,"rows_removed":0,"rows_read":3,"bytes_written":512,` +
 		`"retries":0,"expectations":{"passed":3,"failed":0},"recomputed":[],"schema_changes":[],` +
 		`"flows_done":1,"flows_total":1,"progress":1}`
-	if err := b.Put(t.Context(), fmt.Sprintf("%020d.json", 7), strings.NewReader(old)); err != nil {
+	if err := bucket.Put(t.Context(), fmt.Sprintf("%020d.json", 7), strings.NewReader(old)); err != nil {
 		t.Fatal(err)
 	}
-	r := NewRecorder(Persist(url))
-	if err := r.Load(t.Context(), "shop"); err != nil {
+	recorder := NewRecorder(Persist(url))
+	if err := recorder.Load(t.Context(), "shop"); err != nil {
 		t.Fatalf("an update written before the new fields no longer loads: %v", err)
 	}
-	h := r.History("shop")
-	if len(h) != 1 || h[0].ID != 7 || h[0].Rows != 3 {
-		t.Fatalf("loaded history = %+v", h)
+	history := recorder.History("shop")
+	if len(history) != 1 || history[0].ID != 7 || history[0].Rows != 3 {
+		t.Fatalf("loaded history = %+v", history)
 	}
-	u := h[0]
-	if u.Sources == nil {
+	update := history[0]
+	if update.Sources == nil {
 		t.Error("an old update has a null sources list; want an empty one")
 	}
-	if u.Process != nil || u.BytesRead != 0 || u.Failures != 0 || u.ErrorKind != "" {
-		t.Errorf("new fields are not zero on an old update: %+v", u.Summary())
+	if update.Process != nil || update.BytesRead != 0 || update.Failures != 0 || update.ErrorKind != "" {
+		t.Errorf("new fields are not zero on an old update: %+v", update.Summary())
 	}
 	// It still serializes without a null where the dashboard reads a list.
-	data, err := json.Marshal(u)
+	data, err := json.Marshal(update)
 	if err != nil {
 		t.Fatal(err)
 	}

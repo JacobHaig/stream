@@ -57,13 +57,13 @@ func TestReplayIndexParallel(t *testing.T) {
 		if path, ok := equalState(reflect.ValueOf(seq), reflect.ValueOf(par), "index"); !ok {
 			t.Fatalf("round %d: the parallel replay differs at %s", round, path)
 		}
-		su, sr := cseq.changes()
-		pu, pr := cpar.changes()
-		if su != pu || sr != pr {
+		seqUpdated, seqRemoved := cseq.changes()
+		parUpdated, parRemoved := cpar.changes()
+		if seqUpdated != parUpdated || seqRemoved != parRemoved {
 			t.Fatalf("round %d: one core counted %d updated and %d removed, four counted %d and %d",
-				round, su, sr, pu, pr)
+				round, seqUpdated, seqRemoved, parUpdated, parRemoved)
 		}
-		if su == 0 && sr == 0 {
+		if seqUpdated == 0 && seqRemoved == 0 {
 			t.Fatalf("round %d: the replay counted no state changes, so the check proves nothing", round)
 		}
 	}
@@ -76,46 +76,46 @@ func TestReplayIndexParallel(t *testing.T) {
 // neither. Both answers must hold however the changes are ordered and on
 // however many cores they run.
 func TestIndexCountsNetChange(t *testing.T) {
-	k := func(r row.Row) row.Row { return firstCol(r) }
-	mk := func(key, v int64) row.Row { return row.Make(row.Int(key), row.Int(v)) }
+	keyOf := func(rowValue row.Row) row.Row { return firstCol(rowValue) }
+	makeRow := func(key, value int64) row.Row { return row.Make(row.Int(key), row.Int(value)) }
 	for _, workers := range []int{1, 4} {
-		for _, tc := range []struct {
+		for _, testCase := range []struct {
 			name             string
 			start            zset.Batch[row.Row]
 			batch            zset.Batch[row.Row]
 			updated, removed int64
 		}{
 			{"replace the only row of a key", // the shape an SCD1 update makes
-				zset.Batch[row.Row]{{Row: mk(1, 10), Weight: 1}},
-				zset.Batch[row.Row]{{Row: mk(1, 10), Weight: -1}, {Row: mk(1, 11), Weight: 1}}, 1, 0},
+				zset.Batch[row.Row]{{Row: makeRow(1, 10), Weight: 1}},
+				zset.Batch[row.Row]{{Row: makeRow(1, 10), Weight: -1}, {Row: makeRow(1, 11), Weight: 1}}, 1, 0},
 			{"replace it, retraction last",
-				zset.Batch[row.Row]{{Row: mk(1, 10), Weight: 1}},
-				zset.Batch[row.Row]{{Row: mk(1, 11), Weight: 1}, {Row: mk(1, 10), Weight: -1}}, 1, 0},
+				zset.Batch[row.Row]{{Row: makeRow(1, 10), Weight: 1}},
+				zset.Batch[row.Row]{{Row: makeRow(1, 11), Weight: 1}, {Row: makeRow(1, 10), Weight: -1}}, 1, 0},
 			{"create a key and empty it again",
 				nil,
-				zset.Batch[row.Row]{{Row: mk(2, 20), Weight: 1}, {Row: mk(2, 20), Weight: -1}}, 0, 0},
+				zset.Batch[row.Row]{{Row: makeRow(2, 20), Weight: 1}, {Row: makeRow(2, 20), Weight: -1}}, 0, 0},
 			{"empty a key that was there",
-				zset.Batch[row.Row]{{Row: mk(3, 30), Weight: 1}},
-				zset.Batch[row.Row]{{Row: mk(3, 30), Weight: -1}}, 0, 1},
+				zset.Batch[row.Row]{{Row: makeRow(3, 30), Weight: 1}},
+				zset.Batch[row.Row]{{Row: makeRow(3, 30), Weight: -1}}, 0, 1},
 			{"add a key",
 				nil,
-				zset.Batch[row.Row]{{Row: mk(4, 40), Weight: 1}}, 1, 0},
+				zset.Batch[row.Row]{{Row: makeRow(4, 40), Weight: 1}}, 1, 0},
 		} {
-			t.Run(fmt.Sprintf("%s/%d cores", tc.name, workers), func(t *testing.T) {
-				ix := index[row.Row, row.Row]{}
-				var c stateCount
-				if len(tc.start) > 0 {
-					c.begin()
-					addBatch(ix, &c, tc.start, k)
+			t.Run(fmt.Sprintf("%s/%d cores", testCase.name, workers), func(t *testing.T) {
+				rowIndex := index[row.Row, row.Row]{}
+				var counts stateCount
+				if len(testCase.start) > 0 {
+					counts.begin()
+					addBatch(rowIndex, &counts, testCase.start, keyOf)
 				}
-				c.begin()
-				keys := make([]row.Row, len(tc.batch))
-				for i, ch := range tc.batch {
-					keys[i] = k(ch.Row)
+				counts.begin()
+				keys := make([]row.Row, len(testCase.batch))
+				for i, change := range testCase.batch {
+					keys[i] = keyOf(change.Row)
 				}
-				replayIndexWith(ix, &c, keys, tc.batch, workers)
-				if u, r := c.changes(); u != tc.updated || r != tc.removed {
-					t.Errorf("counted %d updated and %d removed, want %d and %d", u, r, tc.updated, tc.removed)
+				replayIndexWith(rowIndex, &counts, keys, testCase.batch, workers)
+				if updated, removed := counts.changes(); updated != testCase.updated || removed != testCase.removed {
+					t.Errorf("counted %d updated and %d removed, want %d and %d", updated, removed, testCase.updated, testCase.removed)
 				}
 			})
 		}

@@ -209,7 +209,7 @@ func (s *scd2[T, K, O]) stateSize() int { return len(s.state) }
 // stateChanges returns the keys whose history the last step added events
 // to, new keys included. A key's history is never taken out of the state,
 // a delete only closes the current version, so removed is always 0.
-func (s *scd2[T, K, O]) stateChanges() (updated, removed int64) { return s.counts.changes() }
+func (scd *scd2[T, K, O]) stateChanges() (updated, removed int64) { return scd.counts.changes() }
 
 func (s *scd2[T, K, O]) snapshot(w io.Writer) error {
 	kc, ok1 := codecOf[K]()

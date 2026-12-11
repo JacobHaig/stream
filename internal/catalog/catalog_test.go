@@ -14,16 +14,18 @@ import (
 	"github.com/uhstray-io/stream/zset"
 )
 
-func col(name string, k row.Kind) row.Column { return row.Column{Name: name, Kind: k, Nullable: true} }
+func col(name string, kind row.Kind) row.Column {
+	return row.Column{Name: name, Kind: kind, Nullable: true}
+}
 
-// writeTable commits rows into <lake>/<name> as pipeline p.
-func writeTable(t *testing.T, lake, p, name string, epoch uint64, schema *row.Schema, rows ...row.Row) {
+// writeTable commits rows into <lake>/<name> as the given pipeline.
+func writeTable(t *testing.T, lake, pipeline, name string, epoch uint64, schema *row.Schema, rows ...row.Row) {
 	t.Helper()
-	w, err := table.OpenWriter(t.Context(), filepath.Join(lake, name), table.WriterID{Pipeline: p, Table: name})
+	writer, err := table.OpenWriter(t.Context(), filepath.Join(lake, name), table.WriterID{Pipeline: pipeline, Table: name})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := w.CommitRows(t.Context(), epoch, schema, zset.Insert(rows...)); err != nil {
+	if _, _, err := writer.CommitRows(t.Context(), epoch, schema, zset.Insert(rows...)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -39,19 +41,19 @@ func TestDerivedFromLake(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	r := catalog.NewReader(lake, catalog.Options{})
-	tree, err := r.Tree(t.Context())
+	reader := catalog.NewReader(lake, catalog.Options{})
+	tree, err := reader.Tree(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(tree.Catalogs) != 1 || tree.Catalogs[0].Name != catalog.DefaultCatalog {
 		t.Fatalf("catalogs = %+v, want one named %s", tree.Catalogs, catalog.DefaultCatalog)
 	}
-	c := tree.Catalogs[0]
-	if len(c.Schemas) != 1 || c.Schemas[0].Name != catalog.DefaultSchema {
-		t.Fatalf("schemas = %+v, want one named %s", c.Schemas, catalog.DefaultSchema)
+	catalogView := tree.Catalogs[0]
+	if len(catalogView.Schemas) != 1 || catalogView.Schemas[0].Name != catalog.DefaultSchema {
+		t.Fatalf("schemas = %+v, want one named %s", catalogView.Schemas, catalog.DefaultSchema)
 	}
-	tables := c.Schemas[0].Tables
+	tables := catalogView.Schemas[0].Tables
 	if len(tables) != 1 || tables[0].Name != "orders" {
 		t.Fatalf("tables = %+v, want orders", tables)
 	}
@@ -63,25 +65,25 @@ func TestDerivedFromLake(t *testing.T) {
 	}
 
 	ref := catalog.Ref{Catalog: catalog.DefaultCatalog, Schema: catalog.DefaultSchema, Name: "orders"}
-	d, err := r.Table(t.Context(), ref)
+	details, err := reader.Table(t.Context(), ref)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := colNames(d.Columns); !slices.Equal(got, []string{"id", "name"}) {
+	if got := colNames(details.Columns); !slices.Equal(got, []string{"id", "name"}) {
 		t.Fatalf("columns = %v, want id, name", got)
 	}
-	if len(d.Versions) != 1 || d.Versions[0].Operation != "WRITE" || d.Versions[0].RowsAdded != 2 {
-		t.Fatalf("versions = %+v", d.Versions)
+	if len(details.Versions) != 1 || details.Versions[0].Operation != "WRITE" || details.Versions[0].RowsAdded != 2 {
+		t.Fatalf("versions = %+v", details.Versions)
 	}
-	if len(d.SchemaHistory) != 1 || d.SchemaHistory[0].Version != 1 {
-		t.Fatalf("schema history = %+v", d.SchemaHistory)
+	if len(details.SchemaHistory) != 1 || details.SchemaHistory[0].Version != 1 {
+		t.Fatalf("schema history = %+v", details.SchemaHistory)
 	}
-	p, err := r.Preview(t.Context(), ref, 10)
+	preview, err := reader.Preview(t.Context(), ref, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Rows) != 2 || p.Total != 2 || p.Truncated {
-		t.Fatalf("preview = %+v", p)
+	if len(preview.Rows) != 2 || preview.Total != 2 || preview.Truncated {
+		t.Fatalf("preview = %+v", preview)
 	}
 }
 
@@ -92,7 +94,7 @@ func TestSyncAndRead(t *testing.T) {
 	schema := row.MustSchema(col("id", row.KindInt))
 	writeTable(t, lake, "shop", "orders", 1, schema, row.Make(row.Int(1)))
 
-	s := catalog.Open(lake)
+	store := catalog.Open(lake)
 	snap := catalog.Snapshot{
 		Catalog: catalog.DefaultCatalog,
 		Schemas: []catalog.SchemaInfo{{Name: "shop", Pipeline: "shop"}},
@@ -102,16 +104,16 @@ func TestSyncAndRead(t *testing.T) {
 			Downstream: []string{"main.shop.daily"},
 		}},
 	}
-	n, err := catalog.Sync(t.Context(), s, snap)
+	written, err := catalog.Sync(t.Context(), store, snap)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n != 3 {
-		t.Fatalf("wrote %d files, want 3 (catalog, schema, table)", n)
+	if written != 3 {
+		t.Fatalf("wrote %d files, want 3 (catalog, schema, table)", written)
 	}
 	// Running it again writes nothing: the files are already right.
-	if n, err := catalog.Sync(t.Context(), s, snap); err != nil || n != 0 {
-		t.Fatalf("second sync wrote %d files (err %v), want 0", n, err)
+	if written, err := catalog.Sync(t.Context(), store, snap); err != nil || written != 0 {
+		t.Fatalf("second sync wrote %d files (err %v), want 0", written, err)
 	}
 
 	data, err := os.ReadFile(filepath.Join(lake, "_catalog", "shop", "orders.json"))
@@ -122,22 +124,22 @@ func TestSyncAndRead(t *testing.T) {
 		t.Fatalf("the descriptor is not indented JSON:\n%s", data)
 	}
 
-	r := catalog.NewReader(lake, catalog.Options{})
-	tree, err := r.Tree(t.Context())
+	reader := catalog.NewReader(lake, catalog.Options{})
+	tree, err := reader.Tree(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(tree.Catalogs) != 1 || len(tree.Catalogs[0].Schemas) != 1 {
 		t.Fatalf("tree = %+v, want one catalog with one schema", tree)
 	}
-	sv := tree.Catalogs[0].Schemas[0]
-	if sv.Name != "shop" || sv.Pipeline != "shop" {
-		t.Fatalf("schema = %+v, want shop", sv)
+	schemaView := tree.Catalogs[0].Schemas[0]
+	if schemaView.Name != "shop" || schemaView.Pipeline != "shop" {
+		t.Fatalf("schema = %+v, want shop", schemaView)
 	}
-	if len(sv.Tables) != 1 {
-		t.Fatalf("tables = %+v, want one (the lake scan must not list it twice)", sv.Tables)
+	if len(schemaView.Tables) != 1 {
+		t.Fatalf("tables = %+v, want one (the lake scan must not list it twice)", schemaView.Tables)
 	}
-	got := sv.Tables[0]
+	got := schemaView.Tables[0]
 	if got.Type != catalog.TypeStreamingTable || got.Pipeline != "shop" ||
 		!slices.Equal(got.Upstream, []string{"source:files"}) || !slices.Equal(got.Downstream, []string{"main.shop.daily"}) {
 		t.Fatalf("entry = %+v", got.Entry)
@@ -150,10 +152,10 @@ func TestSyncAndRead(t *testing.T) {
 // A comment somebody wrote into a descriptor survives the next sync.
 func TestSyncKeepsTheUsersComment(t *testing.T) {
 	lake := t.TempDir()
-	s := catalog.Open(lake)
-	e := catalog.Entry{Schema: "shop", Name: "orders", Type: catalog.TypeStreamingTable,
+	store := catalog.Open(lake)
+	entry := catalog.Entry{Schema: "shop", Name: "orders", Type: catalog.TypeStreamingTable,
 		Format: catalog.FormatStream, Location: filepath.Join(lake, "orders")}
-	if _, err := catalog.Sync(t.Context(), s, catalog.Snapshot{Tables: []catalog.Entry{e}}); err != nil {
+	if _, err := catalog.Sync(t.Context(), store, catalog.Snapshot{Tables: []catalog.Entry{entry}}); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(lake, "_catalog", "shop", "orders.json")
@@ -164,8 +166,8 @@ func TestSyncKeepsTheUsersComment(t *testing.T) {
 
 	// The service now reports a changed type: the fact is updated, the
 	// comment is not touched.
-	e.Type = catalog.TypeMaterializedView
-	if _, err := catalog.Sync(t.Context(), s, catalog.Snapshot{Tables: []catalog.Entry{e}}); err != nil {
+	entry.Type = catalog.TypeMaterializedView
+	if _, err := catalog.Sync(t.Context(), store, catalog.Snapshot{Tables: []catalog.Entry{entry}}); err != nil {
 		t.Fatal(err)
 	}
 	readJSON(t, path, &stored)
@@ -184,22 +186,22 @@ func TestLiveTablesWithoutALake(t *testing.T) {
 		Catalog: "main", Schema: "shop", Name: "orders", Type: catalog.TypeStreamingTable,
 		Columns: []catalog.Column{{Name: "id", Type: "int", Nullable: true}},
 	}}
-	r := catalog.NewReader("", catalog.Options{Live: func() []catalog.Entry { return live }})
-	tree, err := r.Tree(t.Context())
+	reader := catalog.NewReader("", catalog.Options{Live: func() []catalog.Entry { return live }})
+	tree, err := reader.Tree(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(tree.Catalogs) != 1 || len(tree.Catalogs[0].Schemas[0].Tables) != 1 {
 		t.Fatalf("tree = %+v", tree)
 	}
-	d, err := r.Table(t.Context(), catalog.Ref{Catalog: "main", Schema: "shop", Name: "orders"})
+	details, err := reader.Table(t.Context(), catalog.Ref{Catalog: "main", Schema: "shop", Name: "orders"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := colNames(d.Columns); !slices.Equal(got, []string{"id"}) {
+	if got := colNames(details.Columns); !slices.Equal(got, []string{"id"}) {
 		t.Fatalf("columns = %v, want id", got)
 	}
-	if _, err := r.Table(t.Context(), catalog.Ref{Catalog: "main", Schema: "shop", Name: "nope"}); err == nil {
+	if _, err := reader.Table(t.Context(), catalog.Ref{Catalog: "main", Schema: "shop", Name: "nope"}); err == nil {
 		t.Fatal("an unknown table must be an error")
 	}
 }
@@ -208,62 +210,62 @@ func TestLiveTablesWithoutALake(t *testing.T) {
 // survives, so the dashboard never shows a stale type.
 func TestLiveWinsOverTheFile(t *testing.T) {
 	lake := t.TempDir()
-	s := catalog.Open(lake)
+	store := catalog.Open(lake)
 	stored := catalog.Entry{Schema: "shop", Name: "orders", Type: catalog.TypeStreamingTable,
 		Comment: "written by hand", Location: filepath.Join(lake, "orders")}
-	if _, err := catalog.Sync(t.Context(), s, catalog.Snapshot{Tables: []catalog.Entry{stored}}); err != nil {
+	if _, err := catalog.Sync(t.Context(), store, catalog.Snapshot{Tables: []catalog.Entry{stored}}); err != nil {
 		t.Fatal(err)
 	}
 	live := catalog.Entry{Catalog: "main", Schema: "shop", Name: "orders", Type: catalog.TypeMaterializedView,
 		Location: filepath.Join(lake, "orders"), Pipeline: "shop"}
-	r := catalog.NewReader(lake, catalog.Options{Live: func() []catalog.Entry { return []catalog.Entry{live} }})
-	e, err := r.Entry(t.Context(), catalog.Ref{Catalog: "main", Schema: "shop", Name: "orders"})
+	reader := catalog.NewReader(lake, catalog.Options{Live: func() []catalog.Entry { return []catalog.Entry{live} }})
+	entry, err := reader.Entry(t.Context(), catalog.Ref{Catalog: "main", Schema: "shop", Name: "orders"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e.Type != catalog.TypeMaterializedView {
-		t.Fatalf("type = %q, want the live one", e.Type)
+	if entry.Type != catalog.TypeMaterializedView {
+		t.Fatalf("type = %q, want the live one", entry.Type)
 	}
-	if e.Comment != "written by hand" {
-		t.Fatalf("comment = %q, want the stored one", e.Comment)
+	if entry.Comment != "written by hand" {
+		t.Fatalf("comment = %q, want the stored one", entry.Comment)
 	}
 }
 
 func TestValidName(t *testing.T) {
-	for _, s := range []string{"main", "shop", "a.b", "a-b_c+d", "T1"} {
-		if !catalog.ValidName(s) {
-			t.Errorf("ValidName(%q) = false, want true", s)
+	for _, name := range []string{"main", "shop", "a.b", "a-b_c+d", "T1"} {
+		if !catalog.ValidName(name) {
+			t.Errorf("ValidName(%q) = false, want true", name)
 		}
 	}
-	for _, s := range []string{"", "_log", ".hidden", "a/b", "a\\b", "a b", strings.Repeat("x", 129)} {
-		if catalog.ValidName(s) {
-			t.Errorf("ValidName(%q) = true, want false", s)
+	for _, name := range []string{"", "_log", ".hidden", "a/b", "a\\b", "a b", strings.Repeat("x", 129)} {
+		if catalog.ValidName(name) {
+			t.Errorf("ValidName(%q) = true, want false", name)
 		}
 	}
 }
 
 func colNames(cols []catalog.Column) []string {
 	out := make([]string, len(cols))
-	for i, c := range cols {
-		out[i] = c.Name
+	for i, column := range cols {
+		out[i] = column.Name
 	}
 	return out
 }
 
-func readJSON(t *testing.T, path string, v any) {
+func readJSON(t *testing.T, path string, value any) {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(data, v); err != nil {
+	if err := json.Unmarshal(data, value); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func writeJSON(t *testing.T, path string, v any) {
+func writeJSON(t *testing.T, path string, value any) {
 	t.Helper()
-	data, err := json.MarshalIndent(v, "", "  ")
+	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}

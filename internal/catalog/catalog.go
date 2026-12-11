@@ -59,24 +59,26 @@ type Ref struct {
 }
 
 // String returns "catalog.schema.table".
-func (r Ref) String() string { return r.Catalog + "." + r.Schema + "." + r.Name }
+func (ref Ref) String() string { return ref.Catalog + "." + ref.Schema + "." + ref.Name }
 
 // Valid reports whether every part is a valid name.
-func (r Ref) Valid() bool { return ValidName(r.Catalog) && ValidName(r.Schema) && ValidName(r.Name) }
+func (ref Ref) Valid() bool {
+	return ValidName(ref.Catalog) && ValidName(ref.Schema) && ValidName(ref.Name)
+}
 
-// ValidName reports whether s can name a catalog, a schema or a table. A
-// name holds letters, digits and _ . + - ; it does not start with '_' or
+// ValidName reports whether name can name a catalog, a schema or a table.
+// A name holds letters, digits and _ . + - ; it does not start with '_' or
 // '.', because those are the catalog's own files, and it is at most 128
 // bytes, so that it is always a usable file name.
-func ValidName(s string) bool {
-	if s == "" || len(s) > 128 || s[0] == '_' || s[0] == '.' {
+func ValidName(name string) bool {
+	if name == "" || len(name) > 128 || name[0] == '_' || name[0] == '.' {
 		return false
 	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
+	for i := 0; i < len(name); i++ {
+		char := name[i]
 		switch {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
-		case c == '_' || c == '.' || c == '+' || c == '-':
+		case char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z', char >= '0' && char <= '9':
+		case char == '_' || char == '.' || char == '+' || char == '-':
 		default:
 			return false
 		}
@@ -136,7 +138,7 @@ type Entry struct {
 }
 
 // Ref returns the table's three-level name.
-func (e Entry) Ref() Ref { return Ref{e.Catalog, e.Schema, e.Name} }
+func (entry Entry) Ref() Ref { return Ref{entry.Catalog, entry.Schema, entry.Name} }
 
 // Column is one column of a schema.
 type Column struct {
@@ -245,9 +247,9 @@ func SourceRef(name string) string { return "source:" + name }
 // TrimSource returns the source name of an upstream entry, or "" when the
 // entry names a table.
 func TrimSource(upstream string) string {
-	s, ok := strings.CutPrefix(upstream, "source:")
-	if !ok {
+	source, isSource := strings.CutPrefix(upstream, "source:")
+	if !isSource {
 		return ""
 	}
-	return s
+	return source
 }
