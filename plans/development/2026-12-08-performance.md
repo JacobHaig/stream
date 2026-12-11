@@ -318,3 +318,175 @@ five give the same row count and the same digest at every epoch, so a
 checkpoint written by either binary is read by the other. The output is
 the same batch, change for change, at 1, 2, 3 and 24 cores and at every
 chunk size from 1 up (`TestSCD1LargeBatches`, `TestSCD1ChunkBoundaries`).
+## 6. Micro-tuning, December 11 (`perf/micro-tuning`, roadmap track J)
+
+Base `c40e733`. The goal was continuous micro-tuning with performance
+tests on real loads, so every change here is guarded by an allocation
+ceiling that fails `go test` if it comes back. Allocation counts are
+exact and need no quiet machine; the timings took the shared benchmark
+lock.
+
+Each ceiling is a slope: the work is measured at two batch sizes and the
+figure is (large − small) / (large rows − small rows), so compiling the
+pipeline and setting up the graph cancel out and what is left is the
+cost of one more row.
+
+### 6.1 Where the 1 GiB replay spends
+
+CPU and allocation profiles of `replay -size 1g -input mem`, 339.6M
+objects and 255 s of CPU samples:
+
+| Share of objects | Site | |
+|---:|---|---|
+| 29.1% | `table.(*rowDecoder).fast` → `row.Builder.Row` | 98.7M |
+| 26.6% | `bench/replay.appendSep` | 90.4M, the input generator |
+| 7.8% | `bench/replay.TSText` → `time.Time.Format` | 26.4M, generator |
+| 6.2% | `row.Key` → `row.Project`, join and group keys | 21.1M |
+| 5.6% | `math/rand/v2.NewPCG` | 18.9M, generator |
+| 5.4% | `bench/replay.Row.Str` → `strconv.AppendQuote` | 18.4M, generator |
+| 2.7% | `format.(*jsonRows).parse` → `row.Builder.Row` | 9.0M |
+| 2.4% | `plan.narrowOp` → `row.Project` | 8.1M |
+| 2.3% | the join's pair row → `row.Concat` | 7.9M |
+| 0.8% | `plan.cdcOp` → `row.Project` and `row.Concat` | 2.7M |
+| 0.3% | `format.(*csvRows).build` → `row.Builder.Row` | 1.1M |
+
+About 136M of the 339.6M is `-input mem` building the GiB of JSON, so
+the product's own share is near 185M. On CPU, 46% is `runtime.cgocall`,
+which on Windows is the syscall path, reached through
+`table.(*Writer).commit` (17%), `table.writeRowsFile` (6.5%),
+`table.decodeLines` (6.2%) and `table.RowSnapshot` (5.8%). The whole
+`format` package is 1.4% of CPU.
+
+A row is an immutable byte string, so every row an operator produces
+costs one allocation and that is the floor. Most of the list above is
+already there. The work below is the places that were not.
+
+### 6.2 The changes
+
+| Change | Allocations before | After |
+|---|---:|---:|
+| CSV type inference no longer allocates an error per cell | 8.007 per sampled record | 2.007 |
+| A late AUTO CDC event no longer costs the whole history | 653/1254/2453/4854/9655 for histories 50/100/200/400/800 | 57 for every one |
+| Each join key is built once, not twice | left 6.038, full 6.038, semi 4.519, anti 4.519 per input row | 3.040, 3.040, 3.020, 3.020 |
+| A JSON field resolves through the last line's order first | 1.000 per row, 5,833,763 ns/op | 1.000 per row, 5,080,042 ns/op |
+| An aggregate builds its output row once, not three times | 7.010 per input row, a group per row | 2.010 |
+| A plain-column SELECT over a join folds into the join | 4.001 per input row | 3.001 |
+
+The CSV many-small-files shape went 123,202 → 51,200 allocations and
+5.78 → 3.77 MB per 200 files. `BenchmarkGroupByCountSum` went 70,646 →
+20,646 allocations and 5,725,154 → 4,925,156 B/op per 10,000-row batch.
+`BenchmarkEquiJoin` went 41,115 → 31,106 allocations and 4,095,015 →
+3,369,783 B/op.
+
+### 6.3 What was tried and left alone
+
+- **Replacing `encoding/csv`.** `reader.go:441` converts each record to
+  one string, so a CSV record costs one allocation on top of its row.
+  Removing it means hand-written RFC 4180 parsing — quotes, embedded
+  newlines, CRLF, field counts, error positions — for 0.75% of the
+  1 GiB run's objects. Not worth the risk.
+- **Keys that do not allocate.** A key is retained as a map key and
+  written into checkpoints by `codecOf[row.Row]`, and a row's encoding
+  is canonical with a header of its own, so a one-column key is never a
+  substring of the row it came from. Keying on the column's payload
+  bytes, or on an `int64`, would make keys free but would change what
+  checkpoints store, with nothing in the file to tell a reader which
+  encoding a node used. That is a format change and an ADR, not a
+  micro-tune.
+- **`narrowOp`'s row.** It costs exactly one allocation per input row,
+  measured by deleting it: `BenchmarkEquiJoin` 41,115 → 31,102. It buys
+  a permanently smaller join index, which is the trade it exists for.
+- **Fusing `narrowOp` into a projection.** `narrowOp` is only inserted
+  on a join's inputs. Over the whole suite, including the replay
+  pipeline and the SQL front end, it lands on a scan 911 times and on a
+  filter 15 times and on a projection never, and neither a scan nor a
+  filter builds a row. There is nothing to fold.
+- **Scratch buffers in `newEvents`/`mergeEvents`, and flattening
+  `groupEvents`'s per-key slices.** About 0.5 and 0.75 allocations per
+  SCD2 event, which is near 0.1% of the 1 GiB run.
+- **Pooling the delta buffer** stays rejected: it made peak memory 10%
+  worse (section 5).
+
+### 6.4 Timings
+
+Five alternating A/B pairs under the shared benchmark lock, base
+`3e157f3` against head `ff867d9`. The same benchmark sources are
+compiled into both binaries, so only the product code differs. Medians
+with the full range of the five runs, in ns/op.
+
+| Benchmark | Base | Head | Change |
+|---|---:|---:|---:|
+| `SCD2LateEvents` | 21,441,630 [20,823,754–22,382,066] | 1,567,006 [1,421,380–1,725,454] | −92.7% |
+| `CSVManySmallFiles` | 4,585,696 [4,567,718–4,813,158] | 2,512,017 [2,364,842–2,885,746] | −45.2% |
+| `SemiJoin` | 5,413,742 [5,261,498–5,799,736] | 3,621,308 [3,544,550–3,785,250] | −33.1% |
+| `LeftJoin` | 8,286,502 [7,982,982–8,851,136] | 5,827,388 [5,388,958–6,334,478] | −29.7% |
+| `GroupByCountSum` | 3,233,908 [3,148,222–3,362,653] | 2,636,268 [2,517,236–2,773,485] | −18.5% |
+| `EquiJoin` | 3,024,321 [2,920,600–3,076,980] | 2,484,497 [2,423,978–2,523,982] | −17.8% |
+| `JSONRows` | 5,871,964 [5,780,631–6,199,546] | 5,310,591 [5,257,310–5,371,180] | −9.6% |
+| `FilterProject` | 775,502 [757,697–788,867] | 781,280 [764,410–813,576] | +0.7% |
+| `CSVRows` | 3,997,997 [3,875,020–4,806,828] | 4,500,587 [3,805,844–4,947,599] | +12.6% |
+
+`FilterProject` is the control: code none of this touches. It came back
+flat, which is the evidence that the harness is not tilted.
+
+`CSVRows` moved the wrong way by 12.6%, and that is stated rather than
+buried. Both sides spread 24% and 30%, far wider than the gap, and the
+ranges overlap almost completely, so the difference is smaller than
+either side's own noise. There is a mechanism that could cost a little:
+`isDecimalFloat` walks a numeric cell before `strconv.ParseFloat` walks
+it again, so a cell that parses pays an extra pass to buy the
+no-allocation path for one that does not. A second walk of a short
+numeric cell cannot plausibly be 12.6% of a whole decode, so this is
+recorded as open, not as a finding either way.
+
+**On the 1 GiB replay**, over the same five pairs:
+
+| | Base | Head | Change |
+|---|---:|---:|---:|
+| Seconds in updates | 25.111 [24.412–28.839] | 25.465 [23.747–30.751] | +1.4% |
+| Objects per input row | 7.48 [7.47–7.50] | 7.43 [7.42–7.45] | −0.67% |
+| Bytes per input row | 2,632 [2,627–2,637] | 2,623 [2,615–2,629] | −0.34% |
+
+So the honest headline: these changes cut what the operators allocate by
+18% to 93% where the operator is the load, and they move the 1 GiB
+replay by two thirds of one percent in allocations and not at all in
+time. The allocation ranges do not overlap, so that small gain is real;
+the time difference is noise.
+
+That is what section 6.1 predicted. The 1 GiB replay spends 29% of its
+objects in `table.(*rowDecoder).fast` and about 40% in the harness that
+generates the input, and only a few percent in the operators this track
+owns. A micro-tune of a 3% slice cannot move the whole, and the place to
+look next is the table decode.
+
+On machine load: 417 processes were running when the series started.
+The lock was held for the whole series, but it only governs timing runs,
+so other agents' builds and tests could still have been running and I
+cannot rule them out. That is the reason for five alternating pairs and
+for quoting ranges next to every median: the `FilterProject` control and
+the non-overlapping allocation ranges are what carry the conclusions,
+not any single run. The lock was contended all afternoon and the wait
+for it was 104 minutes.
+
+To repeat any of this, `prof/ab.sh` and `prof/summarize_ab.py` in the
+run's scratch directory hold the alternating-run driver and the median
+and range reducer. One warning they now carry: run the replay from the
+repository root. The first attempt ran the built binaries from outside
+it, and the golden check silently reported "golden: none" and passed.
+
+### 6.5 Checks
+
+On the rebased tree at `ff867d9`, over `3e157f3`:
+
+- `go vet ./...`, `gofmt -l .` and `CGO_ENABLED=0 go build ./...` clean.
+- `go run ./internal/tools/shortnames -gate ./...` ok, 11355 names within
+  the baseline. The baseline dropped under this branch when
+  `chore/gate-green` landed, and the branch fits the lower one. The
+  packages it touches each went down: `format` 307 → 296,
+  `plan` 1252 → 1250.
+- `go test -race ./...` green.
+- Replay goldens: small and medium match under GOMAXPROCS 1, 2, 4, 8 and
+  24; the 1 GiB golden matches, run from the worktree at 14:01.
+- The reference evaluator in `plan/ref_test.go` compares every operator
+  against a textbook evaluation over random data, 20 seeds by 12 steps
+  at parallelism 1, 2 and 3. The join fold added five shapes to it.
