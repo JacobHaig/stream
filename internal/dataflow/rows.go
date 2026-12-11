@@ -287,8 +287,8 @@ type rowSink struct{ s TypedRowSink }
 func (s rowSink) Name() string { return s.s.Name() }
 
 // LastEpoch implements EpochSink.
-func (s rowSink) LastEpoch(ctx context.Context) (uint64, bool, error) {
-	return sinkEpoch(ctx, s.s)
+func (sink rowSink) LastEpoch(ctx context.Context) (uint64, bool, error) {
+	return sinkEpoch(ctx, sink.s)
 }
 
 func (s rowSink) Commit(ctx context.Context, epoch uint64, delta any) error {

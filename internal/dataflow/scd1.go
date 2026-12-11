@@ -329,11 +329,11 @@ func (s *scd1[T, K]) snapshot(w io.Writer) error {
 
 // putSCD1 writes one key of an SCD type 1 state. It takes pointers so
 // that the caller can reuse the cells they point at.
-func putSCD1[T, K any](sw *stateWriter, k *K, e *scd1Entry[T], kc codec[K], tc codec[T]) {
-	kc.put(sw, k)
-	sw.varint(e.Seq)
-	sw.bool(e.Deleted)
-	tc.put(sw, &e.Row)
+func putSCD1[T, K any](writer *stateWriter, key *K, entry *scd1Entry[T], keyCodec codec[K], rowCodec codec[T]) {
+	keyCodec.put(writer, key)
+	writer.varint(entry.Seq)
+	writer.bool(entry.Deleted)
+	rowCodec.put(writer, &entry.Row)
 }
 
 func (s *scd1[T, K]) restore(r io.Reader) error {

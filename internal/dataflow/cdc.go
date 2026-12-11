@@ -222,13 +222,13 @@ func (s *scd2[T, K, O]) snapshot(w io.Writer) error {
 
 // putSCD2 writes one key of an SCD type 2 state: its events in order. It
 // takes the key by pointer so that the caller can reuse the cell.
-func putSCD2[T, K any](sw *stateWriter, k *K, evs []scd2Event[T], kc codec[K], tc codec[T]) {
-	kc.put(sw, k)
-	sw.count(len(evs))
+func putSCD2[T, K any](writer *stateWriter, key *K, evs []scd2Event[T], keyCodec codec[K], rowCodec codec[T]) {
+	keyCodec.put(writer, key)
+	writer.count(len(evs))
 	for i := range evs {
-		sw.varint(evs[i].Seq)
-		sw.bool(evs[i].Delete)
-		tc.put(sw, &evs[i].Row)
+		writer.varint(evs[i].Seq)
+		writer.bool(evs[i].Delete)
+		rowCodec.put(writer, &evs[i].Row)
 	}
 }
 

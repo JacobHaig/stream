@@ -17,23 +17,23 @@ import (
 // four times the allocations.
 func TestSnapshotAllocationsDoNotGrowWithKeys(t *testing.T) {
 	perKey := func(keys int) float64 {
-		s := newSCD1(func(r row.Row) row.Row { return r }, func(row.Row) int64 { return 1 }, func(row.Row) bool { return false })
-		s.reset(keys)
-		var b row.Builder
+		operator := newSCD1(func(incoming row.Row) row.Row { return incoming }, func(row.Row) int64 { return 1 }, func(row.Row) bool { return false })
+		operator.reset(keys)
+		var builder row.Builder
 		for i := range keys {
-			b.Reset()
-			b.SetInt(0, int64(i))
-			b.SetString(1, "a name long enough not to be free")
-			r := b.Row()
-			s.state[s.shardOf(r)][r] = scd1Entry[row.Row]{Row: r, Seq: int64(i)}
+			builder.Reset()
+			builder.SetInt(0, int64(i))
+			builder.SetString(1, "a name long enough not to be free")
+			built := builder.Row()
+			operator.state[operator.shardOf(built)][built] = scd1Entry[row.Row]{Row: built, Seq: int64(i)}
 		}
-		n := testing.AllocsPerRun(3, func() {
-			if err := s.snapshot(io.Discard); err != nil {
+		allocs := testing.AllocsPerRun(3, func() {
+			if err := operator.snapshot(io.Discard); err != nil {
 				t.Fatal(err)
 			}
 		})
-		t.Logf("%6d keys: %.0f allocations, %.4f per key", keys, n, n/float64(keys))
-		return n
+		t.Logf("%6d keys: %.0f allocations, %.4f per key", keys, allocs, allocs/float64(keys))
+		return allocs
 	}
 	small, large := perKey(2_000), perKey(8_000)
 	// Six thousand more keys may cost a few hundred more allocations

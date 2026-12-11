@@ -15,23 +15,23 @@ import (
 // no backlog) would act on a lie.
 func TestListFailsWhenTheRootIsGone(t *testing.T) {
 	dir := t.TempDir() + "/bucket"
-	b, err := storage.Open(t.Context(), dir)
+	bucket, err := storage.Open(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := b.Put(t.Context(), "k", strings.NewReader("v")); err != nil {
+	if err := bucket.Put(t.Context(), "k", strings.NewReader("v")); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatal(err)
 	}
-	n := 0
+	objects := 0
 	var got error
-	for _, err := range b.List(t.Context(), "") {
-		n++
+	for _, err := range bucket.List(t.Context(), "") {
+		objects++
 		got = err
 	}
 	if got == nil {
-		t.Fatalf("List of a bucket whose root is gone yielded %d objects and no error", n)
+		t.Fatalf("List of a bucket whose root is gone yielded %d objects and no error", objects)
 	}
 }

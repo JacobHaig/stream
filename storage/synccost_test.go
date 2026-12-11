@@ -17,60 +17,60 @@ import (
 // change that writes fewer objects is worth making. Run it with -v.
 func TestSyncCost(t *testing.T) {
 	dir := t.TempDir()
-	const n = 50
-	timeIt := func(name string, f func(i int)) time.Duration {
+	const runs = 50
+	timeIt := func(name string, work func(index int)) time.Duration {
 		start := time.Now()
-		for i := range n {
-			f(i)
+		for i := range runs {
+			work(i)
 		}
-		d := time.Since(start) / n
-		t.Logf("%-40s %v", name, d)
-		return d
+		average := time.Since(start) / runs
+		t.Logf("%-40s %v", name, average)
+		return average
 	}
 
-	timeIt("write a small file, no sync", func(i int) {
-		p := filepath.Join(dir, fmt.Sprintf("a-%d", i))
-		os.WriteFile(p, []byte("x"), 0o644)
+	timeIt("write a small file, no sync", func(index int) {
+		path := filepath.Join(dir, fmt.Sprintf("a-%d", index))
+		os.WriteFile(path, []byte("x"), 0o644)
 	})
-	timeIt("write a small file + fsync the file", func(i int) {
-		p := filepath.Join(dir, fmt.Sprintf("b-%d", i))
-		f, _ := os.Create(p)
-		f.WriteString("x")
-		f.Sync()
-		f.Close()
+	timeIt("write a small file + fsync the file", func(index int) {
+		path := filepath.Join(dir, fmt.Sprintf("b-%d", index))
+		file, _ := os.Create(path)
+		file.WriteString("x")
+		file.Sync()
+		file.Close()
 	})
 	timeIt("fsync the directory alone", func(int) {
-		d, err := openDir(dir)
-		if err != nil || d == nil {
+		directory, err := openDir(dir)
+		if err != nil || directory == nil {
 			t.Fatalf("openDir: %v", err)
 		}
-		d.Sync()
-		d.Close()
+		directory.Sync()
+		directory.Close()
 	})
-	timeIt("rename within the directory", func(i int) {
-		p := filepath.Join(dir, fmt.Sprintf("c-%d", i))
-		os.WriteFile(p, []byte("x"), 0o644)
-		rename(p, filepath.Join(dir, fmt.Sprintf("d-%d", i)))
+	timeIt("rename within the directory", func(index int) {
+		path := filepath.Join(dir, fmt.Sprintf("c-%d", index))
+		os.WriteFile(path, []byte("x"), 0o644)
+		rename(path, filepath.Join(dir, fmt.Sprintf("d-%d", index)))
 	})
 
 	// A full Local write, as the engine makes it.
-	b, err := NewLocal(filepath.Join(dir, "bucket"))
+	local, err := NewLocal(filepath.Join(dir, "bucket"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	timeIt("Local.Put, durable", func(i int) {
-		if err := b.Put(ctx, fmt.Sprintf("k/%d", i), bytes.NewReader([]byte("hello"))); err != nil {
+	timeIt("Local.Put, durable", func(index int) {
+		if err := local.Put(ctx, fmt.Sprintf("k/%d", index), bytes.NewReader([]byte("hello"))); err != nil {
 			t.Fatal(err)
 		}
 	})
-	timeIt("Local.Put, best effort", func(i int) {
-		if err := b.Put(BestEffort(ctx), fmt.Sprintf("m/%d", i), bytes.NewReader([]byte("hello"))); err != nil {
+	timeIt("Local.Put, best effort", func(index int) {
+		if err := local.Put(BestEffort(ctx), fmt.Sprintf("m/%d", index), bytes.NewReader([]byte("hello"))); err != nil {
 			t.Fatal(err)
 		}
 	})
-	timeIt("Local.Put, 64 KiB, durable", func(i int) {
-		if err := b.Put(ctx, fmt.Sprintf("big/%d", i), bytes.NewReader(make([]byte, 64<<10))); err != nil {
+	timeIt("Local.Put, 64 KiB, durable", func(index int) {
+		if err := local.Put(ctx, fmt.Sprintf("big/%d", index), bytes.NewReader(make([]byte, 64<<10))); err != nil {
 			t.Fatal(err)
 		}
 	})
