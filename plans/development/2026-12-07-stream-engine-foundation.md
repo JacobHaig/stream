@@ -391,8 +391,9 @@ Operations:
 `files.Source[T](url, codec, opts...)` works like Auto Loader:
 
 - It lists the prefix and reads each new file once.
-- The offset is the sorted set of files processed so far. Phase 3 compacts it
-  to a high-water mark plus a recent set.
+- The offset is a read watermark over (modification time, key), a count and
+  a digest of the files at or below it, and the files read above it. Done:
+  it no longer grows with the number of files read.
 - Options: `MaxFilesPerEpoch(n)`, `Glob(pattern)`.
 
 ## 7. Testing strategy

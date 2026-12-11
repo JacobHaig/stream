@@ -37,6 +37,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/uhstray-io/stream/storage"
 )
@@ -96,7 +97,7 @@ type Store struct {
 	host string
 
 	mutex   sync.Mutex
-	objects map[string][]byte
+	objects map[string]object
 	ops     []Op
 	off     bool // recording is off while an image is being built
 	fail    func(key string) error
@@ -140,7 +141,7 @@ func New() *Store {
 		registry.stores = map[string]*Store{}
 	}
 	registry.next++
-	store := &Store{host: "s" + strconv.Itoa(registry.next), objects: map[string][]byte{}}
+	store := &Store{host: "s" + strconv.Itoa(registry.next), objects: map[string]object{}}
 	registry.stores[store.host] = store
 	return store
 }
@@ -184,15 +185,35 @@ func (store *Store) Trace(from, until int) string {
 	return trace.String()
 }
 
+// object is one stored object: its bytes and when they were written.
+type object struct {
+	data    []byte
+	modTime time.Time
+}
+
 // Objects returns a copy of what the store holds.
 func (store *Store) Objects() map[string][]byte {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
 	out := make(map[string][]byte, len(store.objects))
-	for objectKey, object := range store.objects {
-		out[objectKey] = object
+	for objectKey, stored := range store.objects {
+		out[objectKey] = stored.data
 	}
 	return out
+}
+
+// Age moves the write time of every object whose key starts with prefix
+// back by the given time, so that a test can reach code that only acts on
+// objects older than a retention period.
+func (store *Store) Age(prefix string, back time.Duration) {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	for objectKey, stored := range store.objects {
+		if strings.HasPrefix(objectKey, prefix) {
+			stored.modTime = stored.modTime.Add(-back)
+			store.objects[objectKey] = stored
+		}
+	}
 }
 
 // kept reports, for a journal of n ops, which of them a crash under m
@@ -302,16 +323,20 @@ func (view *bucket) List(ctx context.Context, prefix string) iter.Seq2[storage.O
 				keys = append(keys, objectKey)
 			}
 		}
-		sizes := make(map[string]int64, len(keys))
+		infos := make(map[string]storage.ObjectInfo, len(keys))
 		for _, key := range keys {
-			sizes[key] = int64(len(view.backingStore.objects[key]))
+			stored := view.backingStore.objects[key]
+			infos[key] = storage.ObjectInfo{Size: int64(len(stored.data)), ModTime: stored.modTime,
+				ETag: strconv.FormatInt(int64(len(stored.data)), 16)}
 		}
 		view.backingStore.mutex.Unlock()
 		sortStrings(keys)
 		for _, key := range keys {
 			rel := strings.TrimPrefix(key, view.prefix)
 			rel = strings.TrimPrefix(rel, "/")
-			if !yield(storage.ObjectInfo{Key: rel, Size: sizes[key], ETag: strconv.FormatInt(sizes[key], 16)}, nil) {
+			info := infos[key]
+			info.Key = rel
+			if !yield(info, nil) {
 				return
 			}
 		}
@@ -335,12 +360,12 @@ func (view *bucket) get(ctx context.Context, key string) ([]byte, error) {
 		return nil, err
 	}
 	view.backingStore.mutex.Lock()
-	data, ok := view.backingStore.objects[fullKey]
+	stored, ok := view.backingStore.objects[fullKey]
 	view.backingStore.mutex.Unlock()
 	if !ok {
 		return nil, fmt.Errorf("crashfs %q: %w", key, storage.ErrNotExist)
 	}
-	return data, nil
+	return stored.data, nil
 }
 
 func (view *bucket) Open(ctx context.Context, key string) (io.ReadCloser, error) {
@@ -352,11 +377,21 @@ func (view *bucket) Open(ctx context.Context, key string) (io.ReadCloser, error)
 }
 
 func (view *bucket) Stat(ctx context.Context, key string) (storage.ObjectInfo, error) {
-	data, err := view.get(ctx, key)
+	fullKey, err := view.key(key)
 	if err != nil {
 		return storage.ObjectInfo{}, err
 	}
-	return storage.ObjectInfo{Key: key, Size: int64(len(data)), ETag: strconv.FormatInt(int64(len(data)), 16)}, nil
+	if err := ctx.Err(); err != nil {
+		return storage.ObjectInfo{}, err
+	}
+	view.backingStore.mutex.Lock()
+	stored, ok := view.backingStore.objects[fullKey]
+	view.backingStore.mutex.Unlock()
+	if !ok {
+		return storage.ObjectInfo{}, fmt.Errorf("crashfs %q: %w", key, storage.ErrNotExist)
+	}
+	return storage.ObjectInfo{Key: key, Size: int64(len(stored.data)), ModTime: stored.modTime,
+		ETag: strconv.FormatInt(int64(len(stored.data)), 16)}, nil
 }
 
 func (view *bucket) store(ctx context.Context, key string, reader io.Reader, ifAbsent bool) error {
@@ -387,7 +422,7 @@ func (view *bucket) store(ctx context.Context, key string, reader io.Reader, ifA
 			return fmt.Errorf("crashfs %q: %w", key, storage.ErrExists)
 		}
 	}
-	view.backingStore.objects[fullKey] = data
+	view.backingStore.objects[fullKey] = object{data: data, modTime: time.Now()}
 	if !view.backingStore.off {
 		view.backingStore.ops = append(view.backingStore.ops, Op{Seq: len(view.backingStore.ops) + 1, Kind: kind, Key: fullKey,
 			Mode: storage.WriteMode(ctx), Data: data})

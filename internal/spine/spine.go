@@ -33,8 +33,34 @@ type Options struct {
 	// minimum 2: Open falls back to the checkpoint before a torn one, so
 	// keeping only the newest would delete the runs that fallback needs.
 	KeepManifests int
-	// ScanBuffer is the read-ahead of a sequential scan. Default 1 MiB.
+	// ScanBuffer is the read-ahead of one scan or merge *in total*, not
+	// per run: it is split across the runs that scan or merge reads, so a
+	// compaction of twelve runs reads ahead as far as a scan of one and
+	// Footprint stays true however many runs a level holds. Default 1 MiB.
 	ScanBuffer int
+}
+
+// Footprint is the bytes of memory the spine may hold at once:
+//
+//	write buffer + block cache + the read-ahead of one scan or merge
+//	+ a block buffer for each source of that merge and for the run it
+//	  writes + the run writer's output buffer
+//	+ the block buffers the cache keeps to hand back to the next read
+//
+// A merge reads Fanout runs plus the write buffer and writes one run, so
+// Fanout+2 block buffers are in hand at the worst moment. Everything else
+// the spine holds is a slice header or an index record, which is why the
+// write buffer and the block cache are nearly the whole of it.
+//
+// This is the number a worker derives its runtime memory limit from. The
+// collector decides the resident set otherwise: at the default GOGC it
+// lets the heap reach twice the live data, so a spine told to hold 96 MiB
+// sits at about 250 MiB resident. A limit is what turns a budget into a
+// resident set.
+func (opt Options) Footprint() int64 {
+	opt = opt.withDefaults()
+	return opt.MemBudget + opt.CacheBudget + int64(opt.ScanBuffer) +
+		int64(opt.Fanout+2+cacheFreeSlots)*int64(opt.BlockSize) + runWriteAhead
 }
 
 func (o Options) withDefaults() Options {
@@ -291,7 +317,8 @@ func (s *Spine) Weight(g uint16, key, row string) (int64, error) {
 // Scan yields the spine's entries of key groups lo..hi in
 // (group, key, row) order, with equal triples added and zero weights
 // dropped. An entry shares the spine's memory and is valid only until the
-// next call to Add, Checkpoint or Compact.
+// next step of the scan: the runs are read through reused block buffers.
+// Copy a key or a row that has to outlive the step it came from.
 //
 // Reading one key group costs what that group holds plus one block per run,
 // not what the spine holds, because a run is ordered by key group before
@@ -302,22 +329,27 @@ func (s *Spine) Scan(lo, hi uint16) iter.Seq2[Entry, error] {
 			return
 		}
 		s.buf.prepare()
-		srcs := []source{newBufSource(&s.buf, lo, hi)}
+		var inRange []*runReader
 		for _, lvl := range s.levels {
 			for _, r := range lvl {
 				if hi < r.hdr.Lo || lo > r.hdr.Hi {
 					continue
 				}
-				sc, err := r.openScan(lo, hi, s.opt.ScanBuffer)
-				if err != nil {
-					for _, o := range srcs {
-						o.close()
-					}
-					yield(Entry{}, err)
-					return
-				}
-				srcs = append(srcs, sc)
+				inRange = append(inRange, r)
 			}
+		}
+		ahead := s.readAhead(len(inRange))
+		srcs := []source{newBufSource(&s.buf, lo, hi)}
+		for _, reader := range inRange {
+			sc, err := reader.openScan(lo, hi, ahead)
+			if err != nil {
+				for _, o := range srcs {
+					o.close()
+				}
+				yield(Entry{}, err)
+				return
+			}
+			srcs = append(srcs, sc)
 		}
 		m := newMerger(srcs)
 		defer m.close()
@@ -436,12 +468,25 @@ func (s *Spine) retire(old []*runReader) {
 	}
 }
 
+// readAhead splits the scan budget across the runs a scan or a merge
+// reads, so the read-ahead of a compaction over twelve runs is the read-
+// ahead of a scan over one and not twelve times it. Each source keeps a
+// floor of one block, because a block is read whole to check its
+// checksum, and that floor is what Footprint counts per source.
+func (store *Spine) readAhead(sources int) int {
+	if sources < 1 {
+		sources = 1
+	}
+	return max(store.opt.BlockSize, store.opt.ScanBuffer/sources)
+}
+
 // mergeRuns writes the Z-set sum of runs as one new run.
 func (s *Spine) mergeRuns(runs []*runReader) (*runReader, error) {
 	start := time.Now()
 	srcs := make([]source, 0, len(runs))
+	ahead := s.readAhead(len(runs))
 	for _, r := range runs {
-		sc, err := r.openScan(0, ^uint16(0), s.opt.ScanBuffer)
+		sc, err := r.openScan(0, ^uint16(0), ahead)
 		if err != nil {
 			for _, o := range srcs {
 				o.close()

@@ -1,7 +1,7 @@
 # Make the engine much faster
 
 Date: 2026-12-08
-Status: Done (P1 to P4 merged to `main` on 2026-12-08); open items in §5.3
+Status: Done (P1 to P4 merged to `main` on 2026-12-08); open items in §5.3; AUTO CDC memory in §5.4
 Follows: [2026-12-07-dynamic-rows-and-sql.md](2026-12-07-dynamic-rows-and-sql.md) §4.7, "Still open"
 
 ## 1. Goal
@@ -196,3 +196,324 @@ function again. The `udf.go` contract now says so; no opt-out was added.
 
 To repeat a measurement, use `bench/ab.py` (alternating runs, medians,
 ranges and a verdict per step).
+
+### 5.4 AUTO CDC memory: one design, not two modes (D1, D2)
+
+Date: 2026-12-11. Windows, 24 cores, go1.27.5, with other agents loading
+the machine (load average 8.9 to 15.3 across the runs below).
+
+Sharding the SCD1 state made the CDC step faster and raised its peak heap
+by about 100 MiB. Roadmap item D1 asked for two modes, a low-memory one
+and the fast sharded one, chosen from a memory budget. Measuring first
+showed that no budget is needed: the extra memory never came from the
+shards, and one design now gives both.
+
+**Where the extra memory came from.** The node's own batch was measured
+away from the source, the table write and the checkpoint, with
+`go test ./internal/dataflow -run x -bench SCD1 -benchtime 1x -count 5`.
+One batch of 1.5M events over 1M users allocated 599.8 MiB with the
+sharded step and 461.5 MiB with a single-goroutine step that stages
+nothing. An allocation profile of the same batch splits the difference:
+
+| What | Cost | Why it was there |
+| --- | ---: | --- |
+| One array entry per event: the event array at 32 B and the shard order at 4 B | 46 MB | the events have to be grouped by shard before the shards can run at the same time |
+| One list of changed keys per shard | 69 MB | the merge walked it to record the dirty keys |
+
+None of it is the shards. A benchmark that fills 1M entries into 1, 4, 16
+and 64 maps reports 183.4, 182.2, 181.2 and 181.7 MiB: a Go map rounds
+its capacity up to a power of two, and a power-of-two number of shards
+splits the keys evenly, so the total is the same whatever the shard
+count. Goroutine stacks are not it either — at most 16 run at a time, at
+8 KiB each. Shard count is therefore not a memory knob, and a budget that
+picked one would have had nothing to pick.
+
+**Three candidates**, built together and measured in one process, run
+next to run, so the collector's history is the same for all three:
+
+1. **Whole-batch staging**, what was there: one array entry per event for
+   the whole batch.
+2. **Chunked staging**: the same algorithm, staging 32768 changes at a
+   time. The arrays with one entry per event are a chunk long whatever
+   the batch is; only the arrays with one entry per *touched key* grow
+   with it. Where the chunk boundaries fall cannot change the result,
+   because an event only reads and writes its own key's entry, and a
+   key's place in the output is fixed by its first event, which a
+   one-byte-per-key array records across the whole batch. The per-shard
+   list of changed keys goes away: the merge reads the key out of the
+   shard's own key list, which holds the same keys in the same order.
+3. **One goroutine, no staging**: the memory floor, and what the
+   low-memory mode would have been.
+
+1.5M events over 1M users, 5 alternating runs each, medians [ranges].
+Allocated bytes hardly move from run to run; peak heap depends on when
+the collector last ran, so compare it only down a column.
+
+| Candidate | Cores | Time ms | Allocated MiB | Peak heap MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Whole-batch staging | 24 | 382 [370–413] | 599.8 | 545 [519–548] |
+| Chunked staging | 24 | 407 [383–416] | 469.7 | **358** [353–359] |
+| One goroutine | 24 | 886 [836–899] | 461.5 | 406 [367–407] |
+| Whole-batch staging | 4 | 561 [539–567] | 599.4 | 571 [546–585] |
+| Chunked staging | 4 | 528 [506–546] | 469.7 | **365** [359–375] |
+| One goroutine | 4 | 909 [876–929] | 461.8 | 407 [406–407] |
+| Whole-batch staging | 1 | 1351 [1113–1419] | 599.3 | 585 [576–591] |
+| Chunked staging | 1 | 1206 [1159–1434] | 469.7 | 426 [421–441] |
+| One goroutine | 1 | 1168 [1069–1345] | 462.0 | 410 [403–414] |
+
+A second series of 15 runs each, all at 24 cores, gives the same answer:
+462, 466 and 1150 ms; 599.5, 469.8 and 461.9 MiB allocated; 552, 370 and
+404 MiB of peak heap.
+
+100k events into a state of 1M users, 24 cores:
+
+| Candidate | Time ms | Allocated MiB | Peak heap MiB |
+| --- | ---: | ---: | ---: |
+| Whole-batch staging | 26.5 [25.7–28.0] | 42.1 | 303.5 |
+| Chunked staging | 28.1 [26.8–28.4] | 35.5 | 296.7 |
+| One goroutine | 69.8 [64.5–82.4] | 45.3 | 306.7 |
+
+**The decision: chunked staging, and no modes.** It takes 94% of the gap
+between the sharded step and the floor — 130 MiB of 138 MiB allocated —
+and it keeps the parallel apply: 2.2× the throughput of the single
+goroutine on a large batch at 24 cores, 1.7× at 4. Against whole-batch
+staging its time is the same: the sets of runs disagree on the sign and
+every range overlaps, so by the 10% rule there is no difference. It never
+costs more memory, at any core count. A second mode would buy at most the
+last 8 MiB of 599, at the price of two algorithms, two test matrices and
+a public option; it does not earn its place, so the memory budget option
+is not added.
+
+The chunk size is the one free parameter. Sweeping 8192 to 4194304 on the
+same batch: allocated 469.2, 469.6, 473.0, 486.4 and 519.7 MiB, and time
+449, 394, 393, 402 and 418 ms. Memory is flat to 131072 and rises after
+it; time is flat from 32768 up. 32768 it is.
+
+Roadmap item D2, pooling the per-shard buffers, is dropped for the same
+reason. The buffers worth pooling are now 1.2 MiB of a batch that
+allocates 470 MiB. The ones that still scale with the batch hold one
+entry per touched key, and keeping those alive between batches is what
+made the peak heap worse when `saveNode`'s delta buffer was pooled.
+
+**End to end.** `bench/cmd/report` at 1M CDC users (the other steps shrunk
+with `-rows 50000 -files 10 -users 5000 -updates 1` so that one run is
+quick), two A/Bs of 5 alternating runs a side, `bench/ab.py`:
+
+| | Base | Head |
+| --- | ---: | ---: |
+| AUTO CDC peak heap, A/B 1 | 725.7 [710.0–762.5] MiB | 641.9 [601.7–669.0] MiB |
+| AUTO CDC peak heap, A/B 2 | 751.3 [713.8–780.7] MiB | 652.4 [650.6–656.3] MiB |
+| AUTO CDC wall, A/B 1 | 598 [586–615] ms | 599 [583–623] ms |
+| AUTO CDC wall, A/B 2 | 702 [666–1220] ms | 650 [618–713] ms |
+
+The peak-heap ranges do not overlap in either A/B; the wall ranges overlap
+in both. Every other step is unchanged, and every bench check passed on
+both sides of both A/Bs, 5 runs out of 5.
+
+**What did not change.** The state, the snapshot format and the delta
+format are untouched. A small pipeline with only an AUTO CDC table was run
+over three epochs with the old and the new binary in five orderings
+(old-old-old, new-new-new, old-new-new, new-old-new, old-new-old): all
+five give the same row count and the same digest at every epoch, so a
+checkpoint written by either binary is read by the other. The output is
+the same batch, change for change, at 1, 2, 3 and 24 cores and at every
+chunk size from 1 up (`TestSCD1LargeBatches`, `TestSCD1ChunkBoundaries`).
+
+## 6. Storage encoding (roadmap unit I5, branch `perf/storage-encoding`)
+
+Goal: the tables, checkpoints and state snapshots a run writes should
+take less disk and be faster to write and read, without weakening
+exactly-once, crash safety, or the rule that output never depends on the
+core count. Old tables and checkpoints must still load.
+
+### 6.1 Where the bytes go (measured 2026-12-11)
+
+The lever is `go run ./bench/cmd/storagebytes`. It runs a real pipeline
+for three row shapes over an in-memory bucket, then weighs what the
+pipeline stored, by kind. Nothing touches the file system, so the
+figures are exact byte counts and need no quiet machine and no benchmark
+lock. The last column is what `compress/flate` at level 6 would still
+squeeze out of each part; nothing stores that, it only says where the
+next win is.
+
+The shapes: `narrow` is four integer columns, `wide` is a ten-column
+page view of mostly short strings, and `cdc` is user change events
+through AUTO CDC. Each run is 20,000 input rows in 5 epochs.
+
+Before, bytes per input row:
+
+| | narrow | wide | cdc |
+|---|---:|---:|---:|
+| table data files | 52.20 | 168.59 | 106.26 |
+| table commit log | 0.22 | 0.24 | 0.23 |
+| checkpoint epoch records | 0.77 | 1.30 | 1.03 |
+| state snapshot files | 10.45 | 1.57 | 17.76 |
+| engine event log | 1.01 | 1.43 | 1.21 |
+| **total** | **64.64** | **173.13** | **126.50** |
+
+So **data files are 81% to 97% of everything a run stores**, and the
+commit log and the checkpoint records together are under 2%. Inside a
+version 1 data file the bytes go to the JSON that wraps every value:
+`{"w":1,"r":[` and `]}` is 14 bytes a change before any data, each
+integer is stored as decimal digits rather than as bits, each string
+carries its quotes, and a timestamp written as text costs 24 bytes.
+For the narrow shape that leaves about 15 bytes of framing and 26 bytes
+of digits for four integers whose values need 6 bytes.
+
+### 6.2 The candidates
+
+`go test ./table -run TestFormatSizes -v` (sizes, exact) and
+`go test ./table -run XXX -bench BenchmarkFormat -benchmem` (times).
+100,000 changes a shape, median of 5 runs with the range in brackets,
+taken under the shared benchmark lock on 2026-12-11 between 12:21 and
+13:32 local time.
+
+Candidates: `rowwise` is a zigzag varint weight and the row's own
+canonical encoding, length first. `blocks` is the columnar block format
+(varint and delta integers, NULL bitmaps, per-column string
+dictionaries), now `table/rowblock`. The `flate` rows wrap a whole file
+in `compress/flate` at that level.
+
+| narrow | bytes/change | encode ns/change | decode ns/change |
+|---|---:|---:|---:|
+| v1-jsonlines | 41.53 | 50.3 [49.4-53.0] | 86.4 [86.2-87.6] |
+| rowwise | 24.24 | 3.5 [3.4-3.8] | 30.3 [30.2-30.3] |
+| **blocks** | **5.59** | **43.7 [43.3-44.3]** | **67.9 [67.6-68.6]** |
+| v1+flate1 | 9.87 | 160.8 [156.6-163.0] | 170.7 [168.8-171.5] |
+| v1+flate6 | 9.88 | 240.0 [238.1-242.6] | 171.3 [169.1-171.7] |
+| blocks+flate1 | 3.02 | 59.6 [58.4-61.3] | 88.3 [87.6-92.7] |
+| blocks+flate6 | 3.02 | 59.7 [58.9-61.5] | 88.2 [88.0-89.4] |
+
+| wide | bytes/change | encode ns/change | decode ns/change |
+|---|---:|---:|---:|
+| v1-jsonlines | 167.30 | 204.3 [203.4-206.6] | 251.1 [250.4-254.4] |
+| rowwise | 141.20 | 19.8 [19.1-21.4] | 61.0 [59.2-61.4] |
+| **blocks** | **93.29** | **217.3 [213.7-223.1]** | **177.5 [176.6-180.3]** |
+| v1+flate1 | 43.70 | 643.8 [640.3-655.5] | 629.5 [621.7-637.1] |
+| v1+flate6 | 37.50 | 1003.0 [989.2-1016.0] | 596.4 [586.8-602.7] |
+| blocks+flate1 | 34.73 | 487.6 [485.1-492.8] | 463.5 [436.9-490.2] |
+| blocks+flate6 | 31.73 | 678.2 [673.1-681.4] | 453.9 [434.6-467.1] |
+
+| cdc | bytes/change | encode ns/change | decode ns/change |
+|---|---:|---:|---:|
+| v1-jsonlines | 63.99 | 71.4 [70.7-72.3] | 85.3 [84.4-94.9] |
+| rowwise | 49.57 | 5.2 [4.9-5.4] | 25.1 [24.9-26.1] |
+| **blocks** | **9.62** | **81.0 [79.6-83.5]** | **76.4 [74.9-83.0]** |
+| v1+flate1 | 8.24 | 156.3 [153.1-158.1] | 163.4 [158.4-176.4] |
+| v1+flate6 | 6.75 | 230.3 [226.3-234.1] | 147.1 [145.5-153.0] |
+| blocks+flate1 | 1.88 | 98.6 [96.8-101.8] | 88.3 [86.6-90.7] |
+| blocks+flate6 | 1.81 | 115.0 [114.3-116.1] | 87.7 [85.3-92.6] |
+
+Every candidate decodes at 1.00 allocations a change, which is the
+floor: the row itself.
+
+### 6.3 Decision: `blocks`, as data-file format version 2
+
+`blocks` is the only candidate that is better than version 1 on size
+**and** on read speed with no cost worth naming on write speed. It is
+7.4×, 1.8× and 6.7× smaller, and 1.3×, 1.4× and 1.1× faster to decode.
+Encoding is 13% faster on narrow, 6% slower on wide and 13% slower on
+cdc, and the whole commit still gets faster because the write moves a
+fifth of the bytes.
+
+`rowwise` was rejected: it encodes an order of magnitude faster, but it
+is 4.3× larger than `blocks` on narrow and 5.2× on cdc, and the owner
+asked for the space over time to be optimised.
+
+Compression was rejected **for now**: it is where the remaining size is
+(another 1.9× to 5.1×), but it costs 1.4× to 2.2× on encode and up to
+2.6× on decode, and the wide shape — the one whose bytes actually hurt —
+is the one it slows most. It needs no provision in the format: a
+compressed file is a later version byte in the same header, and the
+reader already dispatches on that byte.
+
+### 6.4 What it does on the real artifact
+
+The same `storagebytes` run after the change, bytes per input row:
+
+| | narrow | wide | cdc |
+|---|---:|---:|---:|
+| table data files | 52.20 → **7.94** | 168.59 → **92.71** | 106.26 → **15.42** |
+| everything else | 12.44 → 13.02 | 4.54 → 5.53 | 20.24 → 21.01 |
+| **total** | 64.64 → **20.96** | 173.13 → **98.24** | 126.50 → **36.43** |
+
+A pipeline run stores 3.1×, 1.8× and 3.5× less.
+
+"Everything else" grew a little, and not from this work: the engine
+event log went from 1.0–1.4 to 1.6–2.4 bytes an input row while this
+branch was out, because an unrelated change writes more events. The
+data file figures are the same in both measurements.
+
+End-to-end in `table`, 200,000 rows of a ten-column page view, 5 runs,
+median with the range, under the lock:
+
+| | base `3e157f3` | this branch | |
+|---|---:|---:|---:|
+| `BenchmarkRowSnapshot` | 17.3 ms [15.9-18.5] | 14.8 ms [13.1-15.8] | 1.17× faster |
+| `BenchmarkCommitRows` | 34.9 ms [30.8-59.5] | 21.8 ms [21.2-22.4] | 1.60× faster |
+
+### 6.5 The write path
+
+`TestWritePathWriteCalls` records it: a commit of 200,000 changes makes
+**49 write calls in both versions**, one per part of 4096 changes
+(`storage.Local` copies a data file into an `os.File` with `io.Copy`,
+and `rowsBody` implements `io.WriterTo`, so one of those is one write
+syscall). What changes is what each call carries: 329 KB → 63 KB, and
+16.1 MB → 3.08 MB for the commit. Commit and sync ordering are
+untouched; they belong to the ACID work.
+
+Encoding allocation: pooling the per-part encoders (`partEncoders`)
+took `BenchmarkCommitRows` from 75.5 MB and 4143 allocations an
+operation to 4.9 MB and 577. Before pooling, every worker goroutine
+allocated a buffer per column of every block on every commit.
+
+What remains on the encode side is the string dictionary's map.
+Abandoning the dictionary from a sample of the column was measured and
+rejected: it cost the cdc shape 50% more bytes (9.62 → 14.44 a change),
+because a key column's values repeat across a block without repeating
+near its start.
+
+### 6.6 Compatibility
+
+- A data file's format is read from its first bytes, not from its name:
+  version 2 starts with a NUL, and version 1 JSON Lines starts with `{`.
+  A table may hold files of both, and nothing has to be rewritten.
+- `TestOldFilesStillRead` writes three epochs in version 1 and three in
+  version 2 into one table, checks the table really holds three files of
+  each, and reads it back through every reader: the snapshot, the change
+  feed commit by commit, and the preview.
+- `TestDataFileBytesDoNotDependOnCores` writes the same epoch at
+  GOMAXPROCS 1, 2, 4 and 8, checks the stored bytes are identical, and
+  reads each back at all four values.
+- `rowFileVersion` in `table/rowsfile.go` says which version new files
+  are written in. It is version 2; setting it to 1 puts the write side
+  back without a revert, and is what the tests use to make old files.
+- `table.Compact` still writes version 1, because it belongs to the
+  managed-tables work. It costs nothing: compacted files read as before.
+- `FuzzDecode` in `table/rowblock` ran 30 million executions clean. It
+  found two real holes, now closed: a block claiming a change of weight
+  0, which a table never writes, and a file with a header and no blocks,
+  which is a write that stopped.
+
+### 6.7 Still open
+
+- **State snapshots are now the biggest part for keyed shapes**, at
+  10.45 and 17.76 bytes an input row against data files' 7.94 and 15.42.
+  `flate` at level 6 would take them to 3.32 and 3.73, so about 3.2× is
+  still there. They are a varint format already (`internal/dataflow`
+  state version 2); what costs is one `row.Encoding()` per state row,
+  stored whole. Giving them the same columnar treatment is the next
+  unit, and it needs a state version 3.
+- **The snapshot read decodes about 9× the rows it returns** on
+  incrementally maintained tables. The `users` table of the cdc run
+  stores 8,820 changes for 980 live rows, and `per_user` stores 8,823
+  for 1,001: `RowSnapshot` decodes every change of every live file and
+  then consolidates, so about 89% of the decoded rows cancel out. The
+  fix is compaction, which belongs to unit I1.
+- The engine event log is 1.6 to 2.4 bytes an input row and is still
+  JSON Lines. It is small, but it has 4× of headroom, and it grew
+  while this branch was out.
+- `Compact` reads either format and writes version 1, so a compacted
+  dynamic table loses the saving until it writes version 2 as well.
+  That file belongs to the managed-tables work, so this branch leaves
+  it alone.

@@ -17,8 +17,25 @@
 //	_log/_last                       hint: the latest version, as decimal text
 //	data/<version>-<random>.jsonl    a delta file
 //
-// Each line of a data file is one change: {"w": <weight>, "r": <row>}, where
-// the row is the JSON encoding of the user's row type. A weight is never 0.
+// A data file of a typed table is JSON Lines: each line is one change,
+// {"w": <weight>, "r": <row>}, where the row is the JSON encoding of the
+// user's row type. A weight is never 0.
+//
+// A data file of a dynamic table is one of two formats, and the reader
+// tells them apart by the file's first byte:
+//
+//   - version 1, JSON Lines as above, with the row encoded by position
+//     (see rowcodec.go). Tables written before December 2026 hold these,
+//     and Compact still writes them;
+//   - version 2, the columnar block format of table/rowblock, which
+//     starts with a NUL. New commits write this. It stores the same
+//     changes in a fraction of the bytes: about 5 bytes a change for
+//     narrow integer rows against 41, and about 10 against 64 for the
+//     rows an AUTO CDC table commits.
+//
+// Both are always read, so no table has to be rewritten, and a table may
+// hold files of both. The file name does not say which format a file is
+// in; its first bytes do.
 //
 // A commit is a JSON object (see Commit): its version, a timestamp, the
 // writer (pipeline and table) and the writer's epoch, the files it adds and
@@ -75,10 +92,21 @@
 // short. Compaction does not delete the removed files, because the change
 // feed of older versions still reads them.
 //
+// # Maintenance
+//
+// Optimize, Checkpoint, CleanLog and Vacuum keep a table small and quick to
+// read without changing what it holds; see maintain.go. Optimize packs small
+// live files into larger ones, Checkpoint records the live file set in the
+// log, and CleanLog and Vacuum delete what no retained version needs, after a
+// retention period. Policy and Maintain decide from the table's measured
+// size which of them to run; the engine runs them in the background for the
+// tables it manages.
+//
 // # Limits of version 1
 //
-//   - Files are never deleted except by Drop (no vacuum yet).
 //   - A Writer, Source or Sink opened before Drop must not be used after it.
 //   - The schema of the rows is the user's Go type; there is no schema
 //     evolution yet.
+//   - Reading a version older than the retention window fails once Vacuum or
+//     CleanLog has run: its files or its log entries are gone.
 package table
