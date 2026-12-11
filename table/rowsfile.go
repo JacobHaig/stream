@@ -11,12 +11,22 @@ import (
 	"sync/atomic"
 
 	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/table/rowblock"
 	"github.com/uhstray-io/stream/zset"
 )
 
 // partRows is the number of changes in one part of a dynamic data file.
-// The parts of a file are encoded at the same time.
-const partRows = 4096
+// The parts of a file are encoded at the same time. It is one block of
+// the version 2 format, so a part is one block and the bytes of a file
+// never depend on how its parts were scheduled.
+const partRows = rowblock.BlockChanges
+
+// rowFileVersion is the format version new dynamic data files are
+// written in: rowblock.Version, the columnar block format, or 1 for the
+// JSON Lines of before. Files of both versions are always read, whatever
+// this says; it exists so that a test can write an old file, and so that
+// a write can be put back to version 1 without a revert.
+var rowFileVersion = rowblock.Version
 
 // writeRowsFile writes the changes of rows, read against schema, to a new
 // data file at path. Changes with weight 0 are skipped; if none is left,
@@ -49,7 +59,7 @@ func (s *store) writeRowsFile(ctx context.Context, path string, schema *row.Sche
 // rowsBody is the content of a dynamic data file as an io.Reader. Its
 // parts are encoded by up to GOMAXPROCS goroutines, at most two per
 // goroutine ahead of the reader, and read in order. WriteTo writes each
-// part with one call.
+// part with one call. Part 0 carries the file header.
 type rowsBody struct {
 	schema *row.Schema
 	rows   zset.Batch[row.Row]
@@ -63,6 +73,8 @@ type rowsBody struct {
 	started atomic.Int64
 	quit    chan struct{}
 	wg      sync.WaitGroup
+
+	serial *partEncoder // the encoder of a body with no workers
 
 	next int         // the next part to read
 	cur  encodedPart // the part being read
@@ -100,8 +112,12 @@ func newRowsBody(schema *row.Schema, rows zset.Batch[row.Row]) *rowsBody {
 	return b
 }
 
-// work encodes the next part to start until none is left or stop.
+// work encodes the next part to start until none is left or stop. The
+// encoder is this goroutine's own, so its buffers are reused from one
+// part to the next and nothing is shared.
 func (b *rowsBody) work() {
+	encoder := partEncoders.Get().(*partEncoder)
+	defer partEncoders.Put(encoder)
 	for {
 		select {
 		case b.tokens <- struct{}{}:
@@ -112,13 +128,25 @@ func (b *rowsBody) work() {
 		if i >= b.parts {
 			return
 		}
-		b.done[i] <- b.encode(i)
+		b.done[i] <- b.encode(encoder, i)
 	}
 }
 
-// encode encodes part i. A panic becomes the part's error, so that Put
+// partEncoder is what encoding one part needs beyond its output buffer:
+// the block encoder and the changes of the part that are kept. Both
+// hold a buffer for every column of a block, which is most of what
+// encoding allocates, so they are pooled and live past one file.
+type partEncoder struct {
+	blocks rowblock.Encoder
+	keep   zset.Batch[row.Row]
+}
+
+var partEncoders = sync.Pool{New: func() any { return new(partEncoder) }}
+
+// encode encodes part i, which is one block of the file, and the file
+// header when i is 0. A panic becomes the part's error, so that Put
 // fails and stores nothing.
-func (b *rowsBody) encode(i int) (p encodedPart) {
+func (b *rowsBody) encode(encoder *partEncoder, i int) (p encodedPart) {
 	buf := partBuffers.Get().(*[]byte)
 	defer func() {
 		if r := recover(); r != nil {
@@ -129,8 +157,28 @@ func (b *rowsBody) encode(i int) (p encodedPart) {
 	part := b.rows[i*partRows : min((i+1)*partRows, len(b.rows))]
 	data := (*buf)[:0]
 	if cap(data) == 0 {
-		data = make([]byte, 0, 256*len(part)) // a guess; longer lines grow it
+		data = make([]byte, 0, 32*len(part)) // a guess; wider rows grow it
 	}
+	if rowFileVersion != rowblock.Version {
+		for _, c := range part {
+			if c.Weight == 0 {
+				continue
+			}
+			if err := checkFits(b.schema, c.Row); err != nil {
+				partBuffers.Put(buf)
+				return encodedPart{err: err}
+			}
+			data = appendRowLine(data, c.Weight, c.Row)
+			p.n.add(c.Weight)
+		}
+		*buf = data
+		p.buf = buf
+		return p
+	}
+	if i == 0 {
+		data = rowblock.AppendHeader(data)
+	}
+	encoder.keep = encoder.keep[:0]
 	for _, c := range part {
 		if c.Weight == 0 {
 			continue
@@ -139,8 +187,15 @@ func (b *rowsBody) encode(i int) (p encodedPart) {
 			partBuffers.Put(buf)
 			return encodedPart{err: err}
 		}
-		data = appendRowLine(data, c.Weight, c.Row)
+		encoder.keep = append(encoder.keep, c)
 		p.n.add(c.Weight)
+	}
+	if len(encoder.keep) > 0 {
+		var err error
+		if data, err = rowblock.AppendBlocks(data, &encoder.blocks, encoder.keep); err != nil {
+			partBuffers.Put(buf)
+			return encodedPart{err: err}
+		}
 	}
 	*buf = data
 	p.buf = buf
@@ -163,7 +218,10 @@ func (b *rowsBody) advance() error {
 	}
 	var p encodedPart
 	if b.done == nil {
-		p = b.encode(b.next)
+		if b.serial == nil {
+			b.serial = partEncoders.Get().(*partEncoder)
+		}
+		p = b.encode(b.serial, b.next)
 	} else {
 		p = <-b.done[b.next]
 		<-b.tokens
@@ -219,6 +277,10 @@ func (b *rowsBody) stop() {
 	if b.quit != nil {
 		close(b.quit)
 		b.wg.Wait()
+	}
+	if b.serial != nil {
+		partEncoders.Put(b.serial)
+		b.serial = nil
 	}
 	if b.cur.buf != nil {
 		partBuffers.Put(b.cur.buf)
