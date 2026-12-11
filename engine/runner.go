@@ -143,6 +143,7 @@ type runner struct {
 	updateFirst  uint64             // the first epoch the current update committed
 	skipped      bool               // the last plan found no new data
 	sg           *storage.SyncGroup // the writes of the epoch being written, settled at its commit; see group
+	maint        *maintainer        // table maintenance, off the commit path; nil when no table is managed
 }
 
 // newRunner returns a runner whose checkpoints and event log live in b,
@@ -208,6 +209,12 @@ func (r *runner) finish(ctx context.Context, start time.Time, err error) State {
 		ev.Type, state = EventRunFailed, StateFailed
 		ev.Error = err.Error()
 	}
+	// Table maintenance runs off the commit path, so the run waits for
+	// what it started before it says it is done and writes its events.
+	if r.maint != nil {
+		r.maint.wait()
+		r.maint.close()
+	}
 	r.ev.emit(ev)
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	r.ev.flush(r.eventContext(fctx))
@@ -224,6 +231,9 @@ func (r *runner) finish(ctx context.Context, start time.Time, err error) State {
 // loop is the body of run.
 func (r *runner) loop(ctx context.Context) error {
 	r.setState(StateWaiting)
+	if r.managesAnyTable() {
+		r.maint = newMaintainer(ctx, r)
+	}
 	if r.refresh != nil {
 		if err := r.waitRefreshes(ctx); err != nil {
 			return err
@@ -1030,6 +1040,9 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 		if err != nil {
 			r.log.Warn("engine: delete old checkpoints", "pipeline", r.def.name, "error", err)
 		}
+	}
+	if r.maint != nil {
+		r.maint.after(r.g.Tables())
 	}
 	r.ev.flush(r.eventContext(ctx))
 	return nil

@@ -13,6 +13,7 @@ import (
 
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
+	"github.com/uhstray-io/stream/table"
 )
 
 // EventType names an event in the event log.
@@ -55,6 +56,10 @@ const (
 	// (Table) changed in an epoch. The first epoch reports the initial
 	// schema (Message "initial schema"); later ones list Changes.
 	EventSchemaChanged EventType = "schema_changed"
+	// EventTableMaintenance: the engine optimized, checkpointed, cleaned
+	// the log of or vacuumed a managed table. Measured says what it
+	// decided from, Maintenance what each action did.
+	EventTableMaintenance EventType = "table_maintenance"
 	// EventWaiting: a dynamic pipeline cannot compile yet because its input
 	// has no data or lacks a column (Message has the reason, with a
 	// suggestion for a column name that looks mistyped), or it compiled
@@ -102,6 +107,25 @@ type Event struct {
 	Changes []string `json:"changes,omitempty"`
 	Message string   `json:"message,omitempty"`
 	Error   string   `json:"error,omitempty"`
+	// Measured and Maintenance describe a table_maintenance event: the
+	// size the engine measured, and what each action it chose did.
+	Measured    *table.Stats       `json:"measured,omitempty"`
+	Maintenance []MaintenanceEvent `json:"maintenance,omitempty"`
+}
+
+// MaintenanceEvent is what one maintenance action did.
+type MaintenanceEvent struct {
+	// Action is a table.Action: optimize, checkpoint, clean_log or vacuum.
+	Action string `json:"action"`
+	// Version is the version the action wrote, 0 when it wrote none.
+	Version int64 `json:"version,omitempty"`
+	// Files is how many files the action wrote, recorded or deleted, and
+	// Bytes how many bytes it wrote or freed. Entries is how many log
+	// entries a clean_log deleted.
+	Files      int   `json:"files,omitempty"`
+	Bytes      int64 `json:"bytes,omitempty"`
+	Entries    int   `json:"entries,omitempty"`
+	DurationMS int64 `json:"duration_ms"`
 }
 
 // SourceEvent is the planned range (From, To] of one source.
@@ -228,6 +252,12 @@ type eventLog struct {
 	run      string // run id: start time of Engine.Run
 	on       func(Event)
 
+	// onMu serialises the calls to on. Most events come from the
+	// pipeline's own goroutine, but a managed table's maintenance runs on
+	// its own (see maintainer), and a watcher of one pipeline should not
+	// have to expect two of its events at once.
+	onMu sync.Mutex
+
 	mu     sync.Mutex
 	bucket storage.Bucket // the pipeline's checkpoint directory
 	seq    int
@@ -260,7 +290,9 @@ func (l *eventLog) emit(ev Event) {
 	}
 	l.slog(ev)
 	if l.on != nil {
+		l.onMu.Lock()
 		l.on(ev)
+		l.onMu.Unlock()
 	}
 	l.mu.Lock()
 	l.buf = append(l.buf, ev)
@@ -277,6 +309,9 @@ func (l *eventLog) slog(ev Event) {
 		level = slog.LevelWarn
 	case EventEpochSkipped, EventEpochStarted, EventEpochPlanned:
 		level = slog.LevelDebug
+	}
+	if ev.Type == EventTableMaintenance && ev.Error != "" {
+		level = slog.LevelWarn
 	}
 	ctx := context.Background()
 	if !l.log.Enabled(ctx, level) {
