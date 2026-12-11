@@ -44,7 +44,10 @@
 //
 // A Spine is not safe for concurrent use; one goroutine owns it, as one
 // goroutine owns an operator's state today. The Entry values yielded by
-// Scan share memory with the spine and are valid only until the next call
-// to Add, Checkpoint or Compact. Get copies what it returns, so a bag is
-// safe to keep.
+// Scan share memory with the spine and are valid only until the next step
+// of that scan: a scan reads each run through one reused block buffer, so
+// that reading a whole spine does not hand the collector the whole spine
+// as garbage. Copy a key or a row that has to outlive the step it came
+// from, as the tests do with strings.Clone. Get copies what it returns, so
+// a bag is safe to keep.
 package spine
