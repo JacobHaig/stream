@@ -152,8 +152,9 @@ export function plural(n, word, pl) { return `${fmtInt(n)} ${n === 1 ? word : pl
 export const KIND_LABEL = {
   source: 'Source', streaming_table: 'Streaming table', materialized_view: 'Materialized view',
   view: 'View', sink: 'Sink', external: 'External table', table: 'Table', auto_cdc: 'AUTO CDC table',
+  auto_cdc_history: 'AUTO CDC history',
 };
-export const KIND_SHORT = { source: 'SRC', streaming_table: 'ST', materialized_view: 'MV', view: 'VIEW', sink: 'SINK', external: 'EXT', table: 'TBL', auto_cdc: 'CDC' };
+export const KIND_SHORT = { source: 'SRC', streaming_table: 'ST', materialized_view: 'MV', view: 'VIEW', sink: 'SINK', external: 'EXT', table: 'TBL', auto_cdc: 'CDC', auto_cdc_history: 'SCD2' };
 
 export const DECISION_LABEL = {
   new: 'New', new_data: 'New data', unchanged: 'No-op', none: 'No-op', schema_grew: 'Schema grew', grow: 'Schema grew',

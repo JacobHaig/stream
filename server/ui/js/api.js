@@ -281,6 +281,65 @@ export async function preview(p, t, limit = 100) {
   return get(`/api/tables/${enc(p)}/${enc(t)}/preview?limit=${limit}`);
 }
 
+// ---- catalog ---------------------------------------------------------------
+// catalog.schema.table over the lake. Every field is optional on the wire, so
+// each normalizer fills a shape the pages can read without guarding.
+
+const normCatStats = (st) => ({ rows: null, bytes: 0, files: 0, versions: 0, last_commit: null, ...(st || {}) });
+
+function normCatTable(t) {
+  t = t || {};
+  return {
+    ...t,
+    catalog: t.catalog || '', schema: t.schema || '', name: t.name || '',
+    type: t.type || 'table', format: t.format || '', location: t.location || '',
+    pipeline: t.pipeline || '', comment: t.comment || '',
+    columns: arr(t.columns), properties: t.properties || {},
+    upstream: arr(t.upstream), downstream: arr(t.downstream),
+    stats: normCatStats(t.stats),
+  };
+}
+
+function normCatSchema(s) {
+  s = s || {};
+  return { ...s, catalog: s.catalog || '', name: s.name || '', comment: s.comment || '', pipeline: s.pipeline || '', tables: arr(s.tables).map(normCatTable) };
+}
+
+function normCatalogView(c) {
+  c = c || {};
+  const schemas = arr(c.schemas).map(normCatSchema);
+  return { ...c, name: c.name || '', comment: c.comment || '', schemas, tables: c.tables ?? schemas.reduce((n, s) => n + s.tables.length, 0) };
+}
+
+// catalogTree is every catalog with its schemas and tables.
+export async function catalogTree() {
+  const d = await get('/api/catalog', { maxAge: 2000 });
+  return { lake: d.lake || '', error: d.error || '', catalogs: arr(d.catalogs).map(normCatalogView) };
+}
+
+export async function catalogSchema(c, s) {
+  return normCatSchema(await get(`/api/catalog/${enc(c)}/${enc(s)}`, { maxAge: 2000 }));
+}
+
+// catalogTable is one table in full: columns, schema history, versions, stats.
+// Both histories come back newest first.
+export async function catalogTable(c, s, t) {
+  const d = await get(`/api/catalog/${enc(c)}/${enc(s)}/${enc(t)}`, { maxAge: 1500 });
+  const byVersion = (a, b) => (b.version || 0) - (a.version || 0);
+  return {
+    ...normCatTable(d),
+    schema_history: arr(d.schema_history).map((x) => ({ ...x, changes: arr(x.changes), columns: arr(x.columns) })).sort(byVersion),
+    versions: arr(d.versions).slice().sort(byVersion),
+  };
+}
+
+// catalogPreview reads a sample of the rows. The server takes 1 to 1000.
+export async function catalogPreview(c, s, t, limit = 100) {
+  const n = Math.min(1000, Math.max(1, Math.round(Number(limit) || 100)));
+  const d = await get(`/api/catalog/${enc(c)}/${enc(s)}/${enc(t)}/preview?limit=${n}`);
+  return { ...d, columns: arr(d.columns), rows: arr(d.rows) };
+}
+
 // Workloads: the dedicated endpoint, or derived from the pipeline list when
 // the server does not offer one.
 export async function workloads() {

@@ -83,12 +83,28 @@ type Commit struct {
 	// number of live rows after the commit: the sum of the weights of the
 	// table's contents. A checkpoint repeats Rows. Commits written before
 	// these counts existed have no Rows in the log; Log fills it in.
+	//
+	// On a commit that rewrites files without changing the contents
+	// (Operation is OperationOptimize) RowsAdded and RowsRemoved describe
+	// the files the commit wrote, not a change to the table: Rows repeats
+	// the count of the version before it.
 	RowsAdded   int64  `json:"rowsAdded,omitempty"`
 	RowsRemoved int64  `json:"rowsRemoved,omitempty"`
 	Rows        *int64 `json:"rows,omitempty"`
+	// Operation says what made the commit: OperationWrite, OperationCompact,
+	// OperationOptimize or OperationCheckpoint. It is empty on commits
+	// written before the log recorded it.
+	Operation string `json:"operation,omitempty"`
 	// Checkpoint marks a commit after which the live files are exactly its
-	// Adds (compaction). Readers stop scanning the log backwards here.
+	// Adds (compaction, and Checkpoint). Readers stop scanning the log
+	// backwards here.
 	Checkpoint bool `json:"checkpoint,omitempty"`
+	// Retractions is set on a checkpoint whose live files hold a negative
+	// weight. Compact consolidates, so its checkpoints never set it; a
+	// checkpoint written by Checkpoint keeps the files as they are, so it
+	// does when they do. Readers use it to tell whether the live files can
+	// be read in order without consolidating them first.
+	Retractions bool `json:"retractions,omitempty"`
 	// Writers is set on checkpoints: the last epoch of every writer so far.
 	Writers []WriterEpoch `json:"writers,omitempty"`
 	// SchemaVersion is set on every commit of a dynamic table (one written
@@ -160,7 +176,7 @@ func (s *store) readCommit(ctx context.Context, v int64) (Commit, error) {
 func (s *store) mustReadCommit(ctx context.Context, v int64) (Commit, error) {
 	c, err := s.readCommit(ctx, v)
 	if errors.Is(err, storage.ErrNotExist) {
-		return Commit{}, s.errorf("log version %d is missing (the table was dropped, or is corrupt): %w", v, err)
+		return Commit{}, s.errorf("log version %d is missing: it is older than the retention period and CleanLog deleted it, or the table was dropped or is corrupt: %w", v, err)
 	}
 	return c, err
 }
@@ -328,7 +344,7 @@ func (s *store) stateAt(ctx context.Context, v int64) (state, error) {
 			st.rows, st.rowsKnown = 0, false
 		}
 		if c.Checkpoint {
-			st.noRemovals = true
+			st.noRemovals = !c.Retractions
 		} else if len(c.Adds) > 0 && (c.Rows == nil || c.RowsRemoved > 0) {
 			st.noRemovals = false
 		}
@@ -370,33 +386,38 @@ type typedLine[T any] struct {
 // It reads the whole file, so it ends by checking that the file held what
 // f records (see checkAdd); pass AddFile{Path: path} to read a file no
 // commit describes.
-func eachLine[L any](ctx context.Context, s *store, f AddFile, fn func(L) error) error {
-	rc, err := s.b.Open(ctx, f.Path)
+func eachLine[L any](ctx context.Context, tableStore *store, addFile AddFile, callback func(L) error) error {
+	file, err := tableStore.b.Open(ctx, addFile.Path)
 	if err != nil {
-		return s.errorf("data file %s: %w", f.Path, err)
+		return tableStore.errorf("data file %s: %w", addFile.Path, err)
 	}
-	defer rc.Close()
-	cr := &countingReader{r: rc}
-	dec := json.NewDecoder(cr)
+	defer file.Close()
+	counted := &countingReader{reader: file}
+	dec := json.NewDecoder(counted)
 	for n := int64(1); ; n++ {
 		var l L
 		if err := dec.Decode(&l); err == io.EOF {
-			return s.checkAdd(f, n-1, cr.n)
+			return tableStore.checkAdd(addFile, n-1, counted.bytesRead)
 		} else if err != nil {
-			return s.errorf("data file %s: change %d: %w", f.Path, n, err)
+			return tableStore.errorf("data file %s: change %d: %w", addFile.Path, n, err)
 		}
-		if err := fn(l); err != nil {
+		if err := callback(l); err != nil {
 			return err
 		}
 	}
 }
 
-// Log returns every commit of the table at location, oldest first. It is
-// meant for tools and dashboards; it reads the whole log, and no data
-// files. Every returned commit has RowsAdded, RowsRemoved and Rows set:
-// for commits written before the log recorded counts, Log computes them
-// from the data files of those commits, once per process (a writer's next
-// commit records the count, so later versions need no data reads).
+// Log returns every commit still in the log of the table at location,
+// oldest first. It is meant for tools and dashboards; it reads the whole
+// log, and no data files. Every returned commit has RowsAdded, RowsRemoved
+// and Rows set: for commits written before the log recorded counts, Log
+// computes them from the data files of those commits, once per process (a
+// writer's next commit records the count, so later versions need no data
+// reads).
+//
+// CleanLog deletes entries past the retention period, so the first commit
+// returned is not always version 1. It is always a checkpoint when it is
+// not, so the live files and the row count it carries are complete.
 func Log(ctx context.Context, location string) ([]Commit, error) {
 	s, err := openStore(ctx, location)
 	if err != nil {
@@ -406,8 +427,13 @@ func Log(ctx context.Context, location string) ([]Commit, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Commit, 0, v)
-	for u := int64(1); u <= v; u++ {
+	first, err := s.logStart(ctx)
+	if err != nil {
+		return nil, err
+	}
+	first = max(first, 1)
+	out := make([]Commit, 0, max(v-first+1, 0))
+	for u := first; u <= v; u++ {
 		c, err := s.mustReadCommit(ctx, u)
 		if err != nil {
 			return nil, err

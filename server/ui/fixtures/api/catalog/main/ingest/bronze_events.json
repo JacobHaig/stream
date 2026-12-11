@@ -1,0 +1,489 @@
+{
+ "catalog": "main",
+ "schema": "ingest",
+ "name": "bronze_events",
+ "type": "streaming_table",
+ "format": "stream",
+ "location": "/srv/demo/_lake/bronze_events",
+ "pipeline": "ingest",
+ "comment": "Every event as it arrived, nothing dropped.",
+ "columns": [
+  {
+   "name": "event_id",
+   "type": "STRING",
+   "nullable": false
+  },
+  {
+   "name": "user_id",
+   "type": "BIGINT",
+   "nullable": true
+  },
+  {
+   "name": "event_type",
+   "type": "STRING",
+   "nullable": true
+  },
+  {
+   "name": "page",
+   "type": "STRING",
+   "nullable": true
+  },
+  {
+   "name": "ts",
+   "type": "TIMESTAMP",
+   "nullable": false
+  },
+  {
+   "name": "seq",
+   "type": "BIGINT",
+   "nullable": true
+  },
+  {
+   "name": "src_file",
+   "type": "STRING",
+   "nullable": false
+  }
+ ],
+ "properties": {
+  "layer": "bronze"
+ },
+ "upstream": [
+  "source:raw_events"
+ ],
+ "downstream": [
+  "main.ingest.events_clean"
+ ],
+ "updated": "2026-12-07T15:42:00.000Z",
+ "schema_history": [
+  {
+   "version": 2,
+   "table_version": 14,
+   "time": "2026-12-07T15:36:43.005Z",
+   "changes": [
+    "column seq added (BIGINT)"
+   ],
+   "columns": [
+    {
+     "name": "event_id",
+     "type": "STRING",
+     "nullable": false
+    },
+    {
+     "name": "user_id",
+     "type": "BIGINT",
+     "nullable": true
+    },
+    {
+     "name": "event_type",
+     "type": "STRING",
+     "nullable": true
+    },
+    {
+     "name": "page",
+     "type": "STRING",
+     "nullable": true
+    },
+    {
+     "name": "ts",
+     "type": "TIMESTAMP",
+     "nullable": false
+    },
+    {
+     "name": "seq",
+     "type": "BIGINT",
+     "nullable": true
+    },
+    {
+     "name": "src_file",
+     "type": "STRING",
+     "nullable": false
+    }
+   ]
+  },
+  {
+   "version": 1,
+   "table_version": 1,
+   "time": "2026-12-07T15:30:11.009Z",
+   "changes": [
+    "initial schema: event_id, user_id, event_type, page, ts, src_file"
+   ],
+   "columns": [
+    {
+     "name": "event_id",
+     "type": "STRING",
+     "nullable": false
+    },
+    {
+     "name": "user_id",
+     "type": "BIGINT",
+     "nullable": true
+    },
+    {
+     "name": "event_type",
+     "type": "STRING",
+     "nullable": true
+    },
+    {
+     "name": "page",
+     "type": "STRING",
+     "nullable": true
+    },
+    {
+     "name": "ts",
+     "type": "TIMESTAMP",
+     "nullable": false
+    },
+    {
+     "name": "src_file",
+     "type": "STRING",
+     "nullable": false
+    }
+   ]
+  }
+ ],
+ "versions": [
+  {
+   "version": 24,
+   "time": "2026-12-07T15:41:41.200Z",
+   "operation": "WRITE",
+   "writer": "ingest/bronze_events",
+   "epoch": 24,
+   "rows": 122199,
+   "rows_added": 5514,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 507288,
+   "data_change": true
+  },
+  {
+   "version": 23,
+   "time": "2026-12-07T15:41:13.776Z",
+   "operation": "WRITE",
+   "writer": "ingest/bronze_events",
+   "epoch": 23,
+   "rows": 116685,
+   "rows_added": 11322,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 1109556,
+   "data_change": true
+  },
+  {
+   "version": 22,
+   "time": "2026-12-07T15:40:43.579Z",
+   "operation": "WRITE",
+   "writer": "ingest/bronze_events",
+   "epoch": 22,
+   "rows": 105363,
+   "rows_added": 10593,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 1038114,
+   "data_change": true
+  },
+  {
+   "version": 21,
+   "time": "2026-12-07T15:40:13.262Z",
+   "operation": "WRITE",
+   "writer": "ingest/bronze_events",
+   "epoch": 21,
+   "rows": 94770,
+   "rows_added": 2446,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 315534,
+   "data_change": true
+  },
+  {
+   "version": 20,
+   "time": "2026-12-07T15:39:44.232Z",
+   "operation": "WRITE",
+   "writer": "ingest/bronze_events",
+   "epoch": 20,
+   "rows": 92324,
+   "rows_added": 10504,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 1313000,
+   "data_change": true
+  },
+  {
+   "version": 19,
+   "time": "2026-12-07T15:39:11.527Z",
+   "operation": "WRITE",
+   "writer": "ingest/bronze_events",
+   "epoch": 19,
+   "rows": 81820,
+   "rows_added": 4361,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 693399,
+   "data_change": true
+  },
+  {
+   "version": 18,
+   "time": "2026-12-07T15:38:44.549Z",
+   "operation": "WRITE",
+   "writer": "ingest/bronze_events",
+   "epoch": 18,
+   "rows": 77459,
+   "rows_added": 7424,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 979968,
+   "data_change": true
+  },
+  {
+   "version": 17,
+   "time": "2026-12-07T15:38:12.295Z",
+   "operation": "WRITE",
+   "writer": "ingest/bronze_events",
+   "epoch": 17,
+   "rows": 70035,
+   "rows_added": 5437,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 570885,
+   "data_change": true
+  },
+  {
+   "version": 16,
+   "time": "2026-12-07T15:37:42.455Z",
+   "operation": "WRITE",
+   "writer": "ingest/bronze_events",
+   "epoch": 16,
+   "rows": 64598,
+   "rows_added": 4895,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 621665,
+   "data_change": true
+  },
+  {
+   "version": 15,
+   "time": "2026-12-07T15:37:11.193Z",
+   "operation": "WRITE",
+   "writer": "ingest/bronze_events",
+   "epoch": 15,
+   "rows": 59703,
+   "rows_added": 2543,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 394165,
+   "data_change": true
+  },
+  {
+   "version": 14,
+   "time": "2026-12-07T15:36:43.610Z",
+   "operation": "WRITE",
+   "writer": "ingest/bronze_events",
+   "epoch": 14,
+   "rows": 57160,
+   "rows_added": 6679,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 714653,
+   "data_change": true
+  },
+  {
+   "version": 13,
+   "time": "2026-12-07T15:36:12.899Z",
+   "operation": "WRITE",
+   "writer": "ingest/bronze_events",
+   "epoch": 13,
+   "rows": 50481,
+   "rows_added": 6726,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 934914,
+   "data_change": true
+  },
+  {
+   "version": 12,
+   "time": "2026-12-07T15:35:43.351Z",
+   "operation": "WRITE",
+   "writer": "ingest/bronze_events",
+   "epoch": 12,
+   "rows": 43755,
+   "rows_added": 7878,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 1142310,
+   "data_change": true
+  },
+  {
+   "version": 11,
+   "time": "2026-12-07T15:35:13.910Z",
+   "operation": "WRITE",
+   "writer": "ingest/bronze_events",
+   "epoch": 11,
+   "rows": 35877,
+   "rows_added": 6882,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 757020,
+   "data_change": true
+  },
+  {
+   "version": 10,
+   "time": "2026-12-07T15:34:41.535Z",
+   "operation": "WRITE",
+   "writer": "ingest/bronze_events",
+   "epoch": 10,
+   "rows": 28995,
+   "rows_added": 4875,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 570375,
+   "data_change": true
+  },
+  {
+   "version": 9,
+   "time": "2026-12-07T15:34:12.102Z",
+   "operation": "WRITE",
+   "writer": "ingest/bronze_events",
+   "epoch": 9,
+   "rows": 24120,
+   "rows_added": 5427,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 781488,
+   "data_change": true
+  },
+  {
+   "version": 8,
+   "time": "2026-12-07T15:33:41.496Z",
+   "operation": "WRITE",
+   "writer": "ingest/bronze_events",
+   "epoch": 8,
+   "rows": 18693,
+   "rows_added": 1605,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 232725,
+   "data_change": true
+  },
+  {
+   "version": 7,
+   "time": "2026-12-07T15:33:11.769Z",
+   "operation": "WRITE",
+   "writer": "ingest/bronze_events",
+   "epoch": 7,
+   "rows": 17088,
+   "rows_added": 6764,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 967252,
+   "data_change": true
+  },
+  {
+   "version": 6,
+   "time": "2026-12-07T15:32:42.520Z",
+   "operation": "WRITE",
+   "writer": "ingest/bronze_events",
+   "epoch": 6,
+   "rows": 10324,
+   "rows_added": 6137,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 668933,
+   "data_change": true
+  },
+  {
+   "version": 5,
+   "time": "2026-12-07T15:32:13.210Z",
+   "operation": "WRITE",
+   "writer": "ingest/bronze_events",
+   "epoch": 5,
+   "rows": 4187,
+   "rows_added": 4187,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 0,
+   "data_change": true
+  },
+  {
+   "version": 4,
+   "time": "2026-12-07T15:31:42.590Z",
+   "operation": "WRITE",
+   "writer": "ingest/bronze_events",
+   "epoch": 4,
+   "rows": 14802,
+   "rows_added": 5977,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 950343,
+   "data_change": true
+  },
+  {
+   "version": 3,
+   "time": "2026-12-07T15:31:14.007Z",
+   "operation": "WRITE",
+   "writer": "ingest/bronze_events",
+   "epoch": 3,
+   "rows": 8825,
+   "rows_added": 5203,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 624360,
+   "data_change": true
+  },
+  {
+   "version": 2,
+   "time": "2026-12-07T15:30:44.765Z",
+   "operation": "WRITE",
+   "writer": "ingest/bronze_events",
+   "epoch": 2,
+   "rows": 3622,
+   "rows_added": 1805,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 164255,
+   "data_change": true
+  },
+  {
+   "version": 1,
+   "time": "2026-12-07T15:30:11.482Z",
+   "operation": "WRITE",
+   "writer": "ingest/bronze_events",
+   "epoch": 1,
+   "rows": 1817,
+   "rows_added": 1817,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 245295,
+   "data_change": true
+  }
+ ],
+ "stats": {
+  "rows": 122199,
+  "bytes": 14857554,
+  "files": 20,
+  "versions": 24,
+  "last_commit": "2026-12-07T15:41:41.200Z"
+ }
+}

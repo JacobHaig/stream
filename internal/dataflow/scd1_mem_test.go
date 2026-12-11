@@ -77,11 +77,7 @@ func userDel(event row.Row) bool    { return event.Get(4).Int() == 0 }
 // state. This is what lets step hold one chunk of events instead of the
 // whole batch.
 func TestSCD1ChunkBoundaries(t *testing.T) {
-	batches := []zset.Batch[row.Row]{
-		userRows(5_000, 2_000, 0),
-		userRows(5_000, 300, 1<<40),
-		userRows(5_000, 40_000, 1<<41),
-	}
+	batches := cdcBatches()
 	run := func(chunk int) ([]zset.Batch[row.Row], *scd1[row.Row, row.Row]) {
 		state := newSCD1(userKey, userSeq, userDel)
 		var outs []zset.Batch[row.Row]
@@ -104,6 +100,43 @@ func TestSCD1ChunkBoundaries(t *testing.T) {
 		}
 		if path, same := equalState(reflect.ValueOf(wantState), reflect.ValueOf(gotState), "scd1"); !same {
 			t.Fatalf("chunk %d: state differs at %s", chunk, path)
+		}
+	}
+}
+
+// cdcBatches are the batches the chunk tests apply: a first load, a
+// small second batch, and one far larger than a chunk.
+func cdcBatches() []zset.Batch[row.Row] {
+	return []zset.Batch[row.Row]{
+		userRows(5_000, 2_000, 0),
+		userRows(5_000, 300, 1<<40),
+		userRows(5_000, 40_000, 1<<41),
+	}
+}
+
+// TestSCD1StateChanges checks the two numbers a batch reports about the
+// state: the keys it wrote and the keys it removed. The wanted number is
+// read from the state itself, before and against after, so it does not
+// repeat how step counts. A key the batch touched several times, in one
+// chunk or spread over several, still counts once.
+func TestSCD1StateChanges(t *testing.T) {
+	for _, chunk := range []int{1, 7, 1000, scd1Chunk, 1 << 30} {
+		state := newSCD1(userKey, userSeq, userDel)
+		for i, batch := range cdcBatches() {
+			before := state.all()
+			if _, err := state.apply(batch, chunk); err != nil {
+				t.Fatal(err)
+			}
+			var want int64
+			for key, entry := range state.all() {
+				if old, had := before[key]; !had || changedEntry(entry, old) {
+					want++
+				}
+			}
+			updated, removed := state.stateChanges()
+			if updated != want || removed != 0 {
+				t.Fatalf("chunk %d, batch %d: state changes = (%d, %d), want (%d, 0)", chunk, i, updated, removed, want)
+			}
 		}
 	}
 }

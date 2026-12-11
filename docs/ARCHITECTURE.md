@@ -78,6 +78,7 @@ there is one runtime, not one per table kind (ADR-0001).
 | `engine/` | Runs many pipelines: epochs, DAG scheduling, offset log, commit log, checkpoints, triggers, event log, retries |
 | `observe/` | The run model the dashboard shows (pipelines, updates, flows, epochs, spans), recorded from engine events, with persisted update history and metric samples |
 | `internal/metrics/` | Our own metrics library: counters, gauges, histograms, and the Prometheus text format |
+| `internal/catalog/` | The three-level namespace over a lake (`catalog.schema.table`): its files under `<storage>/_catalog/`, the reader that joins them with the tables themselves, and the registration a running service does |
 | `schedule/` | The long-lived service: triggers (every, on_arrival, continuous, cron, manual, once), cheap source checks, upstream wake-ups, control (pause, resume, run now, full refresh, cancel) |
 | `server/` | `stream serve` as a library: HTTP API, SSE, `/metrics`, health checks, auth; `server.New` (Go pipelines) and `server.FromConfig` (`stream.yaml`) |
 | `server/ui/` | The embedded dashboard: plain HTML, CSS and JavaScript with no build step |
@@ -211,6 +212,59 @@ and sinks are idempotent. The result is exactly-once output.
   expectation results) goes to `slog` and to JSON Lines files under the
   checkpoint location.
 
+### Metrics, and why they live in the event log
+
+`stream` will split into a control plane (workspace and dashboard) and
+separate compute nodes. A metric that exists only as a Go value in the
+process that computed it does not survive that split, and a counter in a
+Prometheus registry does not survive a restart either. So the engine writes
+every number it measures into its event log, the JSON Lines files under
+`<checkpoints>/<pipeline>/events/`, and `engine.ReadEvents` reads them back
+from storage, in any process, long after the run ended. `observe` and the
+HTTP API are then one reader of that log among several, not the only place
+the numbers exist.
+
+Each committed epoch records:
+
+- **Phases.** `plan`, `read`, `compute`, `write`, `checkpoint`, timed with a
+  performance counter rather than `time.Since`, because on Windows the Go
+  monotonic clock moves only at each timer interrupt and a short stage would
+  read 0 (`internal/dataflow.Timer`). A failed or retried epoch reports the
+  phases it reached, so a pipeline that dies in `write` is told apart from
+  one that dies in `read`.
+- **Sources.** Per source, the offset range, the changes read, the bytes
+  they took and how long the read was. The source counts the bytes while it
+  reads, where it can, and the engine asks for them afterwards through an
+  optional `ReadBytes(from, to)` method (`internal/readsize`). Counting
+  them from the outside instead would mean decoding both offsets a second
+  time: about 330 µs for an offset of a thousand files against 0.8 µs for
+  the ask, on one run of `bench/cmd/metricscost`. A source that does not
+  count them reports 0.
+- **Operators.** Per node, rows in and out, time, the size of its state on
+  disk, and the state in entries: how many it holds, how many the epoch
+  added or changed, and how many it dropped.
+- **Tables.** Per table, the changes written, added and removed, the live
+  rows after the commit, the data files added and removed, and the bytes
+  split into data and log. Per expectation, the rows that passed, failed
+  and were dropped.
+- **The process.** Heap, mapped memory, bytes and objects allocated, GC
+  cycles and pause, CPU seconds and goroutines, read from `runtime/metrics`
+  at each end of the epoch. These are process-wide: when pipelines run at
+  once their windows overlap, so they say what the machine was doing, not
+  what one epoch alone did. That is still the evidence that a slow epoch
+  was slow because the process was busy.
+- **Failures.** Every failure event carries an `ErrorKind` (`source`,
+  `compute`, `table`, `sink`, `state`, `checkpoint`, `expectation`,
+  `schema`, `upstream`, `waiting`, `canceled`, `other`) decided where the
+  failure happened, so failures can be counted by cause without matching on
+  the text of an error message.
+
+The format only grows: fields are added and never renamed or removed, so an
+event log written by an older build still loads and its missing fields read
+as zero. `plans/development/2026-12-10-metrics-parity.md` maps all of this
+against what a Spark cluster reports, including what does not apply here
+and why.
+
 ## Service and triggers
 
 `schedule.Service` is the long-lived side (`stream serve`). Each pipeline has
@@ -294,6 +348,51 @@ number of live rows after it, which the dashboard shows.
   and retries on conflict.
 - **Idempotency**: a commit for an epoch this writer already committed is a
   no-op.
+
+## Catalog
+
+The tables of a lake are named in three levels, as in Unity Catalog:
+
+```
+catalog . schema . table        main.ingest.orders
+```
+
+The catalog is one lake (the `storage` of a project, `main` by default).
+The schema is the pipeline that owns the table. Nothing moves on disk: a
+SQL project already stores its tables flat under the lake and already
+requires a table name to be unique across its pipelines, so the three-level
+name is a view over what is there.
+
+Two sources, joined on the table's location:
+
+- **Derived, on every read.** Which tables exist (a folder of the lake that
+  holds a `_log/`), their columns, schema history, versions, row counts and
+  size. All of it is read through package `table`, so the catalog does not
+  depend on the on-disk format of a table and cannot hold a stale copy of
+  it. A lake written before the catalog existed lists in full, in the
+  schema `default`.
+- **Registered, by the service.** The owner pipeline, the table type, the
+  format, the lineage and the comment. These are not in the table log at
+  all: only the pipeline definition knows them. The service writes one file
+  per table under `<storage>/_catalog/`, as indented JSON, and rewrites it
+  only when a fact changed. It is not a commit-time write: the catalog
+  stays out of the epoch's sync group (ADR-0011), and a table that has not
+  committed yet still appears.
+
+```
+<storage>/_catalog/_catalog.json          the catalog: name and comment
+<storage>/_catalog/<schema>/_schema.json  a schema: comment, owner pipeline
+<storage>/_catalog/<schema>/<table>.json  a table descriptor
+```
+
+`comment` belongs to the user: registration never overwrites one. The files
+are the whole catalog, so a workspace process that can read the lake can
+read the catalog without the engine, the SQL or a running service.
+
+The API is `GET /api/catalog...` (server/API.md), and the dashboard's
+Catalog Explorer is its tree, with a page per table. SQL resolves a
+qualified name through the same namespace: `main.ingest.orders` and
+`ingest.orders` name the same table as `orders`.
 
 ## Storage
 

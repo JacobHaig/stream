@@ -20,19 +20,19 @@ var errCorrupt = errors.New("the table is corrupt")
 // nothing at all for a continuous pipeline, and the operator was told the
 // shutdown was clean.
 func TestFailureDuringShutdownIsReported(t *testing.T) {
-	for _, tc := range []struct {
+	for _, testCase := range []struct {
 		name    string
 		trigger Trigger
 	}{
 		{"triggered", Triggered()},
 		{"continuous", Continuous(time.Millisecond)},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(testCase.name, func(t *testing.T) {
 			ckpt := memURL("ckpt")
 			src := typedtest.NewSource[Item]("in")
 			src.Insert(Item{SKU: "a", Qty: 1})
-			p := typed.NewPipeline("p", typed.Storage(memURL("p")))
-			p.StreamingTable("t", p.Read[Item](src))
+			pipeline := typed.NewPipeline("p", typed.Storage(memURL("p")))
+			pipeline.StreamingTable("t", pipeline.Read[Item](src))
 
 			ctx, cancel := context.WithCancel(t.Context())
 			// The epoch fails for a reason of its own, and the engine is
@@ -44,9 +44,9 @@ func TestFailureDuringShutdownIsReported(t *testing.T) {
 				cancel()
 				return permanent(errCorrupt)
 			})
-			e := New(append(testOpts(ckpt), fail)...)
-			e.Add(p, tc.trigger)
-			err := e.Run(ctx)
+			engine := New(append(testOpts(ckpt), fail)...)
+			engine.Add(pipeline, testCase.trigger)
+			err := engine.Run(ctx)
 			if !errors.Is(err, errCorrupt) {
 				t.Fatalf("Run = %v, want the pipeline's own error (%v) and not a clean stop", err, errCorrupt)
 			}
@@ -63,8 +63,8 @@ func TestCleanStopStaysClean(t *testing.T) {
 	ckpt := memURL("ckpt")
 	src := typedtest.NewSource[Item]("in")
 	src.Insert(Item{SKU: "a", Qty: 1})
-	p := typed.NewPipeline("p", typed.Storage(memURL("p")))
-	p.StreamingTable("t", p.Read[Item](src))
+	pipeline := typed.NewPipeline("p", typed.Storage(memURL("p")))
+	pipeline.StreamingTable("t", pipeline.Read[Item](src))
 
 	ctx, cancel := context.WithCancel(t.Context())
 	stop := withHook(func(_ string, point hookPoint, _ uint64) error {
@@ -73,9 +73,9 @@ func TestCleanStopStaysClean(t *testing.T) {
 		}
 		return nil
 	})
-	e := New(append(testOpts(ckpt), stop)...)
-	e.Add(p, Continuous(time.Millisecond))
-	if err := e.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+	engine := New(append(testOpts(ckpt), stop)...)
+	engine.Add(pipeline, Continuous(time.Millisecond))
+	if err := engine.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatalf("Run after a clean stop = %v, want nil or the context's error", err)
 	}
 }

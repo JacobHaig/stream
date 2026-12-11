@@ -14,17 +14,17 @@ import (
 // short, or a folder that is not there, as the truth. The Error doc has
 // said so all along; the code did not.
 func TestBodilessNotFoundIsOnlyMissingForHead(t *testing.T) {
-	b := oddServer(t, http.StatusNotFound, "")
-	if _, err := b.Stat(t.Context(), "k"); !errors.Is(err, storage.ErrNotExist) {
+	bucket := oddServer(t, http.StatusNotFound, "")
+	if _, err := bucket.Stat(t.Context(), "k"); !errors.Is(err, storage.ErrNotExist) {
 		t.Errorf("Stat: %v, want ErrNotExist (a HEAD 404 has no body to tell more)", err)
 	}
-	if _, err := b.Open(t.Context(), "k"); errors.Is(err, storage.ErrNotExist) {
+	if _, err := bucket.Open(t.Context(), "k"); errors.Is(err, storage.ErrNotExist) {
 		t.Errorf("Open: %v matched ErrNotExist, but a bodiless 404 to a GET is not evidence the key is absent", err)
 	}
-	if err := b.Delete(t.Context(), "k"); errors.Is(err, storage.ErrNotExist) {
+	if err := bucket.Delete(t.Context(), "k"); errors.Is(err, storage.ErrNotExist) {
 		t.Errorf("Delete: %v matched ErrNotExist", err)
 	}
-	for _, err := range b.List(t.Context(), "") {
+	for _, err := range bucket.List(t.Context(), "") {
 		if errors.Is(err, storage.ErrNotExist) {
 			t.Errorf("List: %v matched ErrNotExist", err)
 		}

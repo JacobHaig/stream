@@ -29,7 +29,7 @@ const (
 // LayerNames names each layer for the report.
 var LayerNames = [...]string{"source", "bronze", "cdc scd1 events", "cdc scd1 users", "cdc scd2 history", "gold", "other"}
 
-func (l Layer) String() string { return LayerNames[l] }
+func (layer Layer) String() string { return LayerNames[layer] }
 
 // layerOf says which layer an operator belongs to. The replay pipeline is
 // fixed, so this is a fixed reading of the labels the SQL front end gives
@@ -83,21 +83,21 @@ func epochLayers(nodes []engine.NodeEvent) []Layer {
 
 // addEpoch adds one committed epoch's steps, allocations and per-layer
 // operator costs to st.
-func (r *runner) addEpoch(ev engine.Event, st *BatchStat) {
-	for _, sg := range ev.Stages {
-		i := slices.Index(StageNames[:], sg.Name)
-		if i < 0 {
+func (runner *runner) addEpoch(event engine.Event, batchStat *BatchStat) {
+	for _, stage := range event.Stages {
+		stageIndex := slices.Index(StageNames[:], stage.Name)
+		if stageIndex < 0 {
 			continue
 		}
-		st.Stages[i] += time.Duration(sg.DurationUS) * time.Microsecond
-		st.StageBytes[i] += sg.AllocBytes
-		st.StageObjects[i] += sg.AllocObjects
+		batchStat.Stages[stageIndex] += time.Duration(stage.DurationUS) * time.Microsecond
+		batchStat.StageBytes[stageIndex] += stage.AllocBytes
+		batchStat.StageObjects[stageIndex] += stage.AllocObjects
 	}
-	layers := epochLayers(ev.Nodes)
-	for i, n := range ev.Nodes {
-		l := layers[i]
-		st.LayerBytes[l] += n.AllocBytes
-		st.LayerObjects[l] += n.AllocObjects
-		st.LayerRowsIn[l] += int64(n.RowsIn)
+	layers := epochLayers(event.Nodes)
+	for i, node := range event.Nodes {
+		layer := layers[i]
+		batchStat.LayerBytes[layer] += node.AllocBytes
+		batchStat.LayerObjects[layer] += node.AllocObjects
+		batchStat.LayerRowsIn[layer] += int64(node.RowsIn)
 	}
 }

@@ -1,0 +1,110 @@
+{
+ "catalog": "main",
+ "schema": "customer_360",
+ "name": "customer_profile",
+ "type": "materialized_view",
+ "format": "stream",
+ "location": "/srv/demo/_lake/customer_profile",
+ "pipeline": "customer_360",
+ "comment": "The customer 360 table: activity and revenue in one row.",
+ "columns": [
+  {
+   "name": "user_id",
+   "type": "BIGINT",
+   "nullable": false
+  },
+  {
+   "name": "country",
+   "type": "STRING",
+   "nullable": true
+  },
+  {
+   "name": "views",
+   "type": "BIGINT",
+   "nullable": false
+  },
+  {
+   "name": "revenue",
+   "type": "DECIMAL(22,2)",
+   "nullable": true
+  }
+ ],
+ "properties": {
+  "layer": "gold"
+ },
+ "upstream": [
+  "main.analytics.top_users",
+  "main.billing.revenue_daily"
+ ],
+ "downstream": [],
+ "updated": "2026-12-07T15:42:00.000Z",
+ "schema_history": [
+  {
+   "version": 1,
+   "table_version": 1,
+   "time": "2026-12-07T15:11:43.990Z",
+   "changes": [
+    "initial schema: user_id, country, views, revenue"
+   ],
+   "columns": [
+    {
+     "name": "user_id",
+     "type": "BIGINT",
+     "nullable": false
+    },
+    {
+     "name": "country",
+     "type": "STRING",
+     "nullable": true
+    },
+    {
+     "name": "views",
+     "type": "BIGINT",
+     "nullable": false
+    },
+    {
+     "name": "revenue",
+     "type": "DECIMAL(22,2)",
+     "nullable": true
+    }
+   ]
+  }
+ ],
+ "versions": [
+  {
+   "version": 2,
+   "time": "2026-12-07T15:26:43.742Z",
+   "operation": "WRITE",
+   "writer": "customer_360/customer_profile",
+   "epoch": 2,
+   "rows": 487,
+   "rows_added": 605,
+   "rows_removed": 363,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 57475,
+   "data_change": true
+  },
+  {
+   "version": 1,
+   "time": "2026-12-07T15:11:44.809Z",
+   "operation": "WRITE",
+   "writer": "customer_360/customer_profile",
+   "epoch": 1,
+   "rows": 245,
+   "rows_added": 612,
+   "rows_removed": 367,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 83844,
+   "data_change": true
+  }
+ ],
+ "stats": {
+  "rows": 487,
+  "bytes": 141319,
+  "files": 4,
+  "versions": 2,
+  "last_commit": "2026-12-07T15:26:43.742Z"
+ }
+}

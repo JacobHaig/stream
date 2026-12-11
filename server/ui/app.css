@@ -661,3 +661,29 @@ tr.flash td { animation: flash 1.6s ease-out; }
 .trace-row.elided .g-name { font-style: italic; color: var(--muted); }
 .trace-row.elided .elided-note { background: var(--panel); padding: 0 6px; z-index: 1; }
 .g-elided { position: absolute; left: 0; right: 0; top: 50%; border-top: 2px dashed var(--border-strong, var(--border)); }
+
+/* catalog explorer: the tree on the left, the chosen schema on the right */
+.ct-panel { position: sticky; top: 64px; align-self: start; }
+.ct-filter-row { padding: 10px; border-bottom: 1px solid var(--border); }
+input.search.ct-filter { width: 100%; }
+.ct-tree { padding: 8px; max-height: min(70vh, 760px); overflow: auto; }
+.ct-list { list-style: none; margin: 0; padding-left: 14px; }
+.ct-row {
+  display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0;
+  padding: 4px 7px; border: 0; border-radius: var(--radius-sm); background: none;
+  color: var(--text-2); text-align: left; cursor: pointer; font-size: 12.5px;
+}
+.ct-row:hover { background: var(--panel-hover); color: var(--text); text-decoration: none; }
+.ct-row.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; box-shadow: inset 2px 0 0 var(--accent); }
+.ct-row.ct-cat { font-weight: 650; color: var(--text); }
+.ct-row.ct-empty { color: var(--faint); font-style: italic; cursor: default; }
+.ct-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ct-count { margin-left: auto; font-size: 11px; font-weight: 500; color: var(--muted); background: var(--panel-2); border: 1px solid var(--border); border-radius: 9px; padding: 0 6px; }
+.ct-caret { color: var(--muted); flex: none; display: inline-flex; transition: transform .15s; }
+.ct-caret svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.ct-row.open > .ct-caret { transform: rotate(90deg); }
+.ct-dot { width: 7px; height: 7px; border-radius: 2px; flex: none; margin: 0 3px 0 2px; background: var(--kc, var(--k-view)); }
+.ct-pane-head { margin-bottom: 14px; }
+.ct-pane-head h2 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -.015em; }
+.ct-pane-head .sub { margin-top: 3px; display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
+.ct-comment { margin: 6px 0 0; color: var(--text-2); }

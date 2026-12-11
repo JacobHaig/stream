@@ -21,21 +21,21 @@ var shopRows = []Item{{SKU: "a", Qty: 1}, {SKU: "b", Qty: 2}, {SKU: "c", Qty: 3}
 func runShop(t *testing.T, storage, ckpt, name string, opts ...PipelineOption) error {
 	t.Helper()
 	src := typedtest.NewSource[Item]("items")
-	for _, it := range shopRows {
-		src.Insert(it)
+	for _, shopRow := range shopRows {
+		src.Insert(shopRow)
 	}
-	p := typed.NewPipeline(name, typed.Storage(storage))
-	p.StreamingTable("t", p.Read[Item](src))
-	e := New(testOpts(ckpt)...)
-	e.Add(p, Triggered(), opts...)
-	return e.Run(t.Context())
+	pipeline := typed.NewPipeline(name, typed.Storage(storage))
+	pipeline.StreamingTable("t", pipeline.Read[Item](src))
+	engine := New(testOpts(ckpt)...)
+	engine.Add(pipeline, Triggered(), opts...)
+	return engine.Run(t.Context())
 }
 
 func wantShopRows(t *testing.T, storage, what string, copies int64) {
 	t.Helper()
 	want := map[Item]int64{}
-	for _, it := range shopRows {
-		want[it] = copies
+	for _, shopRow := range shopRows {
+		want[shopRow] = copies
 	}
 	equalMaps(t, what, contents[Item](t, loc(storage, "t")), want)
 }
@@ -51,16 +51,16 @@ func TestRenamedPipelineIsRefused(t *testing.T) {
 	wantShopRows(t, storage, "after shop", 1)
 
 	err := runShop(t, storage, ckpt, "shop_renamed")
-	var fe *ForeignTableError
-	if !errors.As(err, &fe) {
+	var foreignTableError *ForeignTableError
+	if !errors.As(err, &foreignTableError) {
 		t.Fatalf("renamed run = %v, want a *ForeignTableError", err)
 	}
-	if fe.Pipeline != "shop_renamed" || fe.Owner != "shop" || fe.Table != "t" || fe.Location != loc(storage, "t") {
-		t.Errorf("error fields = %+v", fe)
+	if foreignTableError.Pipeline != "shop_renamed" || foreignTableError.Owner != "shop" || foreignTableError.Table != "t" || foreignTableError.Location != loc(storage, "t") {
+		t.Errorf("error fields = %+v", foreignTableError)
 	}
 	for _, want := range []string{"shop_renamed", "shop", "AdoptTables", "FullRefresh"} {
-		if !strings.Contains(fe.Error(), want) {
-			t.Errorf("message does not name %q: %s", want, fe.Error())
+		if !strings.Contains(foreignTableError.Error(), want) {
+			t.Errorf("message does not name %q: %s", want, foreignTableError.Error())
 		}
 	}
 	wantShopRows(t, storage, "after the refused run", 1)
@@ -83,11 +83,11 @@ func TestAdoptTablesTakesOver(t *testing.T) {
 	// With no new data, a plain run under the new name now works, and adds
 	// nothing: the table is the renamed pipeline's own.
 	src := typedtest.NewSource[Item]("items")
-	p := typed.NewPipeline("shop_renamed", typed.Storage(storage))
-	p.StreamingTable("t", p.Read[Item](src))
-	e := New(testOpts(ckpt)...)
-	e.Add(p, Triggered())
-	if err := e.Run(t.Context()); err != nil {
+	pipeline := typed.NewPipeline("shop_renamed", typed.Storage(storage))
+	pipeline.StreamingTable("t", pipeline.Read[Item](src))
+	engine := New(testOpts(ckpt)...)
+	engine.Add(pipeline, Triggered())
+	if err := engine.Run(t.Context()); err != nil {
 		t.Fatalf("run after adopting: %v", err)
 	}
 	wantShopRows(t, storage, "after adopting", 2)
@@ -111,55 +111,55 @@ func TestFullRefreshAfterRename(t *testing.T) {
 // recorded a pipeline name still loads, and is written without complaint.
 // The check only refuses a name that is there and differs.
 func TestTableWithoutPipelineIsAdopted(t *testing.T) {
-	st, ckpt := memURL("s"), memURL("ckpt")
-	if err := runShop(t, st, ckpt, "shop"); err != nil {
+	storageURL, ckpt := memURL("s"), memURL("ckpt")
+	if err := runShop(t, storageURL, ckpt, "shop"); err != nil {
 		t.Fatalf("first run: %v", err)
 	}
-	dropPipelineField(t, loc(st, "t"))
-	if err := runShop(t, st, ckpt, "shop_renamed"); err != nil {
+	dropPipelineField(t, loc(storageURL, "t"))
+	if err := runShop(t, storageURL, ckpt, "shop_renamed"); err != nil {
 		t.Fatalf("run over a table with no pipeline name: %v", err)
 	}
-	wantShopRows(t, st, "after the run", 2)
+	wantShopRows(t, storageURL, "after the run", 2)
 }
 
 // dropPipelineField rewrites a table's commit log the way a table written
 // by an older version looks: the writer id has no "pipeline".
 func dropPipelineField(t *testing.T, location string) {
 	t.Helper()
-	b, err := storage.Open(t.Context(), location)
+	bucket, err := storage.Open(t.Context(), location)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for info, err := range b.List(t.Context(), "_log/") {
+	for info, err := range bucket.List(t.Context(), "_log/") {
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !strings.HasSuffix(info.Key, ".json") {
 			continue
 		}
-		rc, err := b.Open(t.Context(), info.Key)
+		readCloser, err := bucket.Open(t.Context(), info.Key)
 		if err != nil {
 			t.Fatal(err)
 		}
-		data, err := io.ReadAll(rc)
-		rc.Close()
+		data, err := io.ReadAll(readCloser)
+		readCloser.Close()
 		if err != nil {
 			t.Fatal(err)
 		}
-		var c map[string]any
-		if err := json.Unmarshal(data, &c); err != nil {
+		var commit map[string]any
+		if err := json.Unmarshal(data, &commit); err != nil {
 			t.Fatal(err)
 		}
-		w, ok := c["writer"].(map[string]any)
+		writerID, ok := commit["writer"].(map[string]any)
 		if !ok {
 			continue
 		}
-		delete(w, "pipeline")
-		out, err := json.Marshal(c)
+		delete(writerID, "pipeline")
+		out, err := json.Marshal(commit)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := b.Put(t.Context(), info.Key, strings.NewReader(string(out))); err != nil {
+		if err := bucket.Put(t.Context(), info.Key, strings.NewReader(string(out))); err != nil {
 			t.Fatal(err)
 		}
 	}

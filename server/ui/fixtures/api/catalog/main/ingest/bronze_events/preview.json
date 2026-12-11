@@ -1,0 +1,273 @@
+{
+ "catalog": "main",
+ "schema": "ingest",
+ "name": "bronze_events",
+ "version": 24,
+ "columns": [
+  {
+   "name": "event_id",
+   "type": "STRING",
+   "nullable": true
+  },
+  {
+   "name": "user_id",
+   "type": "BIGINT",
+   "nullable": true
+  },
+  {
+   "name": "event_type",
+   "type": "STRING",
+   "nullable": true
+  },
+  {
+   "name": "page",
+   "type": "STRING",
+   "nullable": true
+  },
+  {
+   "name": "ts",
+   "type": "TIMESTAMP",
+   "nullable": true
+  },
+  {
+   "name": "seq",
+   "type": "BIGINT",
+   "nullable": true
+  },
+  {
+   "name": "src_file",
+   "type": "STRING",
+   "nullable": true
+  }
+ ],
+ "rows": [
+  [
+   "eve-6741",
+   92692,
+   "purchase",
+   "/cart",
+   "2026-12-06T00:58:31.788Z",
+   1000,
+   "src-9105"
+  ],
+  [
+   "eve-5053",
+   99901,
+   "page_view",
+   "/product/42",
+   "2026-12-06T04:54:41.562Z",
+   1001,
+   "src-7758"
+  ],
+  [
+   "eve-9755",
+   21755,
+   "purchase",
+   "/home",
+   "2026-12-05T18:13:15.429Z",
+   1002,
+   "src-2551"
+  ],
+  [
+   "eve-2641",
+   46973,
+   "purchase",
+   "/checkout",
+   "2026-12-06T16:55:49.978Z",
+   1003,
+   "src-6093"
+  ],
+  [
+   "eve-8359",
+   83008,
+   "page_view",
+   "/product/42",
+   "2026-12-04T23:34:27.524Z",
+   1004,
+   "src-7418"
+  ],
+  [
+   "eve-8429",
+   99482,
+   "click",
+   "/cart",
+   "2026-12-06T05:16:51.037Z",
+   1005,
+   "src-2440"
+  ],
+  [
+   "eve-3607",
+   11554,
+   "click",
+   "/search",
+   "2026-12-07T07:35:23.033Z",
+   1006,
+   "src-7276"
+  ],
+  [
+   "eve-5652",
+   33357,
+   "click",
+   "/cart",
+   "2026-12-06T10:32:54.779Z",
+   1007,
+   "src-2852"
+  ],
+  [
+   "eve-1700",
+   50543,
+   "purchase",
+   "/checkout",
+   "2026-12-06T07:39:56.500Z",
+   1008,
+   "src-2931"
+  ],
+  [
+   "eve-2251",
+   97734,
+   "purchase",
+   "/home",
+   "2026-12-07T14:37:48.666Z",
+   1009,
+   "src-6877"
+  ],
+  [
+   "eve-6853",
+   87769,
+   "click",
+   "/product/42",
+   "2026-12-05T18:51:28.819Z",
+   1010,
+   "src-5761"
+  ],
+  [
+   "eve-7514",
+   81092,
+   "purchase",
+   "/product/42",
+   "2026-12-07T00:23:07.772Z",
+   1011,
+   "src-2774"
+  ],
+  [
+   "eve-2195",
+   11887,
+   "purchase",
+   "/search",
+   "2026-12-04T18:54:13.360Z",
+   1012,
+   "src-5955"
+  ],
+  [
+   "eve-2003",
+   58727,
+   "purchase",
+   "/checkout",
+   "2026-12-07T08:18:49.358Z",
+   1013,
+   "src-5075"
+  ],
+  [
+   "eve-8545",
+   67945,
+   "purchase",
+   "/cart",
+   "2026-12-05T06:34:51.478Z",
+   1014,
+   "src-1586"
+  ],
+  [
+   "eve-9768",
+   63772,
+   "page_view",
+   "/product/42",
+   "2026-12-05T08:22:41.814Z",
+   null,
+   "src-1026"
+  ],
+  [
+   "eve-7178",
+   16934,
+   "purchase",
+   "/home",
+   "2026-12-06T06:31:47.398Z",
+   null,
+   "src-5686"
+  ],
+  [
+   "eve-6069",
+   48929,
+   "click",
+   "/product/42",
+   "2026-12-05T11:06:17.982Z",
+   null,
+   "src-7706"
+  ],
+  [
+   "eve-9937",
+   29006,
+   "purchase",
+   "/cart",
+   "2026-12-04T23:39:32.470Z",
+   null,
+   "src-4738"
+  ],
+  [
+   "eve-8096",
+   31119,
+   "page_view",
+   "/cart",
+   "2026-12-06T08:04:42.849Z",
+   null,
+   "src-2875"
+  ],
+  [
+   "eve-4309",
+   65097,
+   "purchase",
+   "/cart",
+   "2026-12-06T08:15:48.806Z",
+   null,
+   "src-6266"
+  ],
+  [
+   "eve-5423",
+   36228,
+   "purchase",
+   "/checkout",
+   "2026-12-06T09:57:45.619Z",
+   null,
+   "src-7855"
+  ],
+  [
+   "eve-7311",
+   26594,
+   "click",
+   "/cart",
+   "2026-12-05T18:58:42.280Z",
+   null,
+   "src-9445"
+  ],
+  [
+   "eve-1171",
+   86134,
+   "page_view",
+   "/product/42",
+   "2026-12-05T00:10:06.157Z",
+   null,
+   "src-8967"
+  ],
+  [
+   "eve-5308",
+   77769,
+   "purchase",
+   "/search",
+   "2026-12-05T08:41:34.922Z",
+   null,
+   "src-4892"
+  ]
+ ],
+ "limit": 100,
+ "total": 25,
+ "truncated": false
+}

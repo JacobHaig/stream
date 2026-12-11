@@ -41,6 +41,7 @@ import (
 
 	"github.com/uhstray-io/stream/config"
 	"github.com/uhstray-io/stream/engine"
+	"github.com/uhstray-io/stream/internal/catalog"
 	"github.com/uhstray-io/stream/observe"
 	"github.com/uhstray-io/stream/schedule"
 	"github.com/uhstray-io/stream/storage"
@@ -65,6 +66,7 @@ type Server struct {
 	mu      sync.Mutex
 	addr    string // the address Run listens on
 	tables  map[string]tableSample
+	cat     *catalog.Reader
 	started time.Time
 }
 
@@ -77,6 +79,7 @@ type serverConfig struct {
 	name        string
 	version     string
 	checkpoints string
+	storage     string
 	opener      storage.Opener
 	address     string
 	token       string
@@ -122,6 +125,12 @@ func Pipeline(p engine.Pipeline, t schedule.Trigger, opts ...schedule.PipelineOp
 
 // Checkpoints sets the checkpoint location (required).
 func Checkpoints(url string) Option { return func(c *serverConfig) { c.checkpoints = url } }
+
+// Storage sets the lake: the folder or bucket where this server's tables
+// live (config's storage key). The catalog is kept under it, in
+// <storage>/_catalog, and the service registers its tables there. Without
+// it the catalog shows only the tables of the running pipelines.
+func Storage(url string) Option { return func(settings *serverConfig) { settings.storage = url } }
 
 // Address sets the listen address; the default is config.DefaultAddress
 // (127.0.0.1:8081).
@@ -343,6 +352,7 @@ func (s *Server) RunService(ctx context.Context) error {
 	defer cancel()
 	var wg sync.WaitGroup
 	wg.Go(func() { s.sample(sctx) })
+	wg.Go(func() { s.syncCatalog(sctx) })
 	err := s.svc.Run(ctx)
 	cancel()
 	wg.Wait()

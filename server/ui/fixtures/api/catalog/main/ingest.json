@@ -1,0 +1,190 @@
+{
+ "catalog": "main",
+ "name": "ingest",
+ "comment": "Raw arrivals, cleaned once and shared with everyone downstream.",
+ "pipeline": "ingest",
+ "tables": [
+  {
+   "catalog": "main",
+   "schema": "ingest",
+   "name": "bronze_events",
+   "type": "streaming_table",
+   "format": "stream",
+   "location": "/srv/demo/_lake/bronze_events",
+   "pipeline": "ingest",
+   "comment": "Every event as it arrived, nothing dropped.",
+   "columns": [
+    {
+     "name": "event_id",
+     "type": "STRING",
+     "nullable": false
+    },
+    {
+     "name": "user_id",
+     "type": "BIGINT",
+     "nullable": true
+    },
+    {
+     "name": "event_type",
+     "type": "STRING",
+     "nullable": true
+    },
+    {
+     "name": "page",
+     "type": "STRING",
+     "nullable": true
+    },
+    {
+     "name": "ts",
+     "type": "TIMESTAMP",
+     "nullable": false
+    },
+    {
+     "name": "seq",
+     "type": "BIGINT",
+     "nullable": true
+    },
+    {
+     "name": "src_file",
+     "type": "STRING",
+     "nullable": false
+    }
+   ],
+   "properties": {
+    "layer": "bronze"
+   },
+   "upstream": [
+    "source:raw_events"
+   ],
+   "downstream": [
+    "main.ingest.events_clean"
+   ],
+   "updated": "2026-12-07T15:42:00.000Z",
+   "stats": {
+    "rows": 122199,
+    "bytes": 14857554,
+    "files": 20,
+    "versions": 24,
+    "last_commit": "2026-12-07T15:41:41.200Z"
+   }
+  },
+  {
+   "catalog": "main",
+   "schema": "ingest",
+   "name": "events_clean",
+   "type": "streaming_table",
+   "format": "stream",
+   "location": "/srv/demo/_lake/events_clean",
+   "pipeline": "ingest",
+   "comment": "Bronze events with bad rows quarantined and the schema pinned.",
+   "columns": [
+    {
+     "name": "event_id",
+     "type": "STRING",
+     "nullable": false
+    },
+    {
+     "name": "user_id",
+     "type": "BIGINT",
+     "nullable": false
+    },
+    {
+     "name": "event_type",
+     "type": "STRING",
+     "nullable": false
+    },
+    {
+     "name": "page",
+     "type": "STRING",
+     "nullable": true
+    },
+    {
+     "name": "ts",
+     "type": "TIMESTAMP",
+     "nullable": false
+    },
+    {
+     "name": "seq",
+     "type": "BIGINT",
+     "nullable": true
+    }
+   ],
+   "properties": {
+    "layer": "silver"
+   },
+   "upstream": [
+    "main.ingest.bronze_events"
+   ],
+   "downstream": [
+    "main.analytics.page_views"
+   ],
+   "updated": "2026-12-07T15:42:00.000Z",
+   "stats": {
+    "rows": 92071,
+    "bytes": 11410202,
+    "files": 18,
+    "versions": 22,
+    "last_commit": "2026-12-07T15:41:14.361Z"
+   }
+  },
+  {
+   "catalog": "main",
+   "schema": "ingest",
+   "name": "users",
+   "type": "streaming_table",
+   "format": "stream",
+   "location": "/srv/demo/_lake/users",
+   "pipeline": "ingest",
+   "comment": "Current user record, AUTO CDC from the users feed.",
+   "columns": [
+    {
+     "name": "user_id",
+     "type": "BIGINT",
+     "nullable": false
+    },
+    {
+     "name": "name",
+     "type": "STRING",
+     "nullable": true
+    },
+    {
+     "name": "country",
+     "type": "STRING",
+     "nullable": true
+    },
+    {
+     "name": "updated_at",
+     "type": "TIMESTAMP",
+     "nullable": false
+    },
+    {
+     "name": "__start_at",
+     "type": "TIMESTAMP",
+     "nullable": false
+    },
+    {
+     "name": "__end_at",
+     "type": "TIMESTAMP",
+     "nullable": true
+    }
+   ],
+   "properties": {
+    "layer": "bronze"
+   },
+   "upstream": [
+    "source:raw_users"
+   ],
+   "downstream": [
+    "main.analytics.page_views"
+   ],
+   "updated": "2026-12-07T15:42:00.000Z",
+   "stats": {
+    "rows": 88781,
+    "bytes": 13937926,
+    "files": 20,
+    "versions": 24,
+    "last_commit": "2026-12-07T15:41:40.666Z"
+   }
+  }
+ ]
+}

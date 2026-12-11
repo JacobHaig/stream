@@ -93,6 +93,7 @@ type Stage[I, O any] interface {
 	snapshot(io.Writer) error
 	restore(io.Reader) error
 	stateSize() int
+	stateChanges() (updated, removed int64)
 }
 
 // TableNode is the node of a stored table. It applies the expectations to its
@@ -106,6 +107,7 @@ type TableNode[I, O comparable] struct {
 	appendOnly bool
 	stage      Stage[I, O]
 	last       []ExpectationResult
+	dropped    int64 // rows the last epoch's expectations kept out
 }
 
 func newTable[I, O comparable](kind TableKind, cfg TableConfig, input NodeID, expects []Expectation[I], st Stage[I, O]) *TableNode[I, O] {
@@ -149,6 +151,12 @@ func (n *TableNode[I, O]) Sinks() []Sink { return n.cfg.Sinks }
 // Expectations implements Table.
 func (n *TableNode[I, O]) Expectations() []ExpectationResult { return n.last }
 
+// DroppedRows is the added rows the last epoch's Drop expectations kept
+// out of the table, counted once per row however many rules rejected it.
+// Summing the rules' own Failed counts instead would count a row that
+// broke two rules twice.
+func (tableNode *TableNode[I, O]) DroppedRows() int64 { return tableNode.dropped }
+
 // Changes implements Table. It panics if delta is not a zset.Batch[O].
 func (n *TableNode[I, O]) Changes(delta any) iter.Seq2[any, int64] {
 	b, err := batchOf[O](delta)
@@ -169,6 +177,12 @@ func (n *TableNode[I, O]) Stateful() bool { return n.stage.stateful() }
 
 // StateSize implements StateSizer: the keys held by an AUTO CDC table.
 func (n *TableNode[I, O]) StateSize() int { return n.stage.stateSize() }
+
+// StateChanges implements StateChanger: what the last Step did to the keys
+// of an AUTO CDC table. A table with no state reports 0 and 0.
+func (tableNode *TableNode[I, O]) StateChanges() (updated, removed int64) {
+	return tableNode.stage.stateChanges()
+}
 
 // Snapshot implements Node.
 func (n *TableNode[I, O]) Snapshot(w io.Writer) error { return n.stage.snapshot(w) }
@@ -229,6 +243,7 @@ func (n *TableNode[I, O]) expect(in zset.Batch[I]) (zset.Batch[I], error) {
 		res[j] = ExpectationResult{Name: e.Name, Policy: e.Policy}
 	}
 	n.last = res
+	n.dropped = 0
 	var out zset.Batch[I]
 	dropped := false
 	failed := -1 // index of the first Fail expectation that failed
@@ -255,6 +270,9 @@ func (n *TableNode[I, O]) expect(in zset.Batch[I]) (zset.Batch[I], error) {
 					failed, failedRow = j, c.Row
 				}
 			}
+		}
+		if !keep && c.Weight > 0 {
+			n.dropped += c.Weight // once per row, however many rules rejected it
 		}
 		switch {
 		case !keep && !dropped:
@@ -307,10 +325,11 @@ func (s projectStage[I, M, O]) step(b zset.Batch[I]) (zset.Batch[O], error) {
 	}
 	return zset.Consolidate(out), nil
 }
-func (s projectStage[I, M, O]) stateful() bool             { return s.inner.stateful() }
-func (s projectStage[I, M, O]) snapshot(w io.Writer) error { return s.inner.snapshot(w) }
-func (s projectStage[I, M, O]) restore(r io.Reader) error  { return s.inner.restore(r) }
-func (s projectStage[I, M, O]) stateSize() int             { return s.inner.stateSize() }
+func (s projectStage[I, M, O]) stateful() bool                   { return s.inner.stateful() }
+func (s projectStage[I, M, O]) snapshot(w io.Writer) error       { return s.inner.snapshot(w) }
+func (s projectStage[I, M, O]) restore(r io.Reader) error        { return s.inner.restore(r) }
+func (s projectStage[I, M, O]) stateSize() int                   { return s.inner.stateSize() }
+func (stage projectStage[I, M, O]) stateChanges() (int64, int64) { return stage.inner.stateChanges() }
 func (s projectStage[I, M, O]) deltas() deltaNode {
 	if d, ok := s.inner.(deltaStage); ok {
 		return d.deltas()
@@ -327,7 +346,8 @@ func (s identity[T]) step(b zset.Batch[T]) (zset.Batch[T], error) {
 	}
 	return b, nil
 }
-func (identity[T]) stateful() bool           { return false }
-func (identity[T]) snapshot(io.Writer) error { return nil }
-func (identity[T]) restore(io.Reader) error  { return nil }
-func (identity[T]) stateSize() int           { return 0 }
+func (identity[T]) stateful() bool               { return false }
+func (identity[T]) snapshot(io.Writer) error     { return nil }
+func (identity[T]) restore(io.Reader) error      { return nil }
+func (identity[T]) stateSize() int               { return 0 }
+func (identity[T]) stateChanges() (int64, int64) { return 0, 0 }

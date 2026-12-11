@@ -37,6 +37,12 @@
 //		for _, s := range t.Sinks() { s.Commit(ctx, epoch, delta) }
 //	}
 //
+// Result.Stats(id) measures that node over the epoch: the changes in and
+// out, the time in Step, and State, the keyed state the node holds with
+// what the Step added, changed and dropped (see StateSizer and
+// StateChanger). A node whose output was given to ExecGiven did not run,
+// so all of its numbers are zero, State included.
+//
 // # Rules for nodes
 //
 //   - Step must not modify its input batches: one batch can feed many nodes.

@@ -1,0 +1,446 @@
+{
+ "catalog": "main",
+ "schema": "ingest",
+ "name": "events_clean",
+ "type": "streaming_table",
+ "format": "stream",
+ "location": "/srv/demo/_lake/events_clean",
+ "pipeline": "ingest",
+ "comment": "Bronze events with bad rows quarantined and the schema pinned.",
+ "columns": [
+  {
+   "name": "event_id",
+   "type": "STRING",
+   "nullable": false
+  },
+  {
+   "name": "user_id",
+   "type": "BIGINT",
+   "nullable": false
+  },
+  {
+   "name": "event_type",
+   "type": "STRING",
+   "nullable": false
+  },
+  {
+   "name": "page",
+   "type": "STRING",
+   "nullable": true
+  },
+  {
+   "name": "ts",
+   "type": "TIMESTAMP",
+   "nullable": false
+  },
+  {
+   "name": "seq",
+   "type": "BIGINT",
+   "nullable": true
+  }
+ ],
+ "properties": {
+  "layer": "silver"
+ },
+ "upstream": [
+  "main.ingest.bronze_events"
+ ],
+ "downstream": [
+  "main.analytics.page_views"
+ ],
+ "updated": "2026-12-07T15:42:00.000Z",
+ "schema_history": [
+  {
+   "version": 2,
+   "table_version": 13,
+   "time": "2026-12-07T15:36:43.005Z",
+   "changes": [
+    "column seq added (BIGINT)"
+   ],
+   "columns": [
+    {
+     "name": "event_id",
+     "type": "STRING",
+     "nullable": false
+    },
+    {
+     "name": "user_id",
+     "type": "BIGINT",
+     "nullable": false
+    },
+    {
+     "name": "event_type",
+     "type": "STRING",
+     "nullable": false
+    },
+    {
+     "name": "page",
+     "type": "STRING",
+     "nullable": true
+    },
+    {
+     "name": "ts",
+     "type": "TIMESTAMP",
+     "nullable": false
+    },
+    {
+     "name": "seq",
+     "type": "BIGINT",
+     "nullable": true
+    }
+   ]
+  },
+  {
+   "version": 1,
+   "table_version": 1,
+   "time": "2026-12-07T15:30:11.009Z",
+   "changes": [
+    "initial schema: event_id, user_id, event_type, page, ts"
+   ],
+   "columns": [
+    {
+     "name": "event_id",
+     "type": "STRING",
+     "nullable": false
+    },
+    {
+     "name": "user_id",
+     "type": "BIGINT",
+     "nullable": false
+    },
+    {
+     "name": "event_type",
+     "type": "STRING",
+     "nullable": false
+    },
+    {
+     "name": "page",
+     "type": "STRING",
+     "nullable": true
+    },
+    {
+     "name": "ts",
+     "type": "TIMESTAMP",
+     "nullable": false
+    }
+   ]
+  }
+ ],
+ "versions": [
+  {
+   "version": 22,
+   "time": "2026-12-07T15:41:14.361Z",
+   "operation": "WRITE",
+   "writer": "ingest/events_clean",
+   "epoch": 22,
+   "rows": 92071,
+   "rows_added": 2298,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 358488,
+   "data_change": true
+  },
+  {
+   "version": 21,
+   "time": "2026-12-07T15:40:44.476Z",
+   "operation": "WRITE",
+   "writer": "ingest/events_clean",
+   "epoch": 21,
+   "rows": 89773,
+   "rows_added": 7266,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 871920,
+   "data_change": true
+  },
+  {
+   "version": 20,
+   "time": "2026-12-07T15:40:13.925Z",
+   "operation": "WRITE",
+   "writer": "ingest/events_clean",
+   "epoch": 20,
+   "rows": 82507,
+   "rows_added": 8082,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 1204218,
+   "data_change": true
+  },
+  {
+   "version": 19,
+   "time": "2026-12-07T15:39:44.635Z",
+   "operation": "WRITE",
+   "writer": "ingest/events_clean",
+   "epoch": 19,
+   "rows": 74425,
+   "rows_added": 3286,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 469898,
+   "data_change": true
+  },
+  {
+   "version": 18,
+   "time": "2026-12-07T15:39:11.966Z",
+   "operation": "WRITE",
+   "writer": "ingest/events_clean",
+   "epoch": 18,
+   "rows": 71139,
+   "rows_added": 10091,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 1321921,
+   "data_change": true
+  },
+  {
+   "version": 17,
+   "time": "2026-12-07T15:38:45.119Z",
+   "operation": "WRITE",
+   "writer": "ingest/events_clean",
+   "epoch": 17,
+   "rows": 61048,
+   "rows_added": 4714,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 471400,
+   "data_change": true
+  },
+  {
+   "version": 16,
+   "time": "2026-12-07T15:38:12.958Z",
+   "operation": "WRITE",
+   "writer": "ingest/events_clean",
+   "epoch": 16,
+   "rows": 56334,
+   "rows_added": 6737,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 781492,
+   "data_change": true
+  },
+  {
+   "version": 15,
+   "time": "2026-12-07T15:37:43.465Z",
+   "operation": "WRITE",
+   "writer": "ingest/events_clean",
+   "epoch": 15,
+   "rows": 49597,
+   "rows_added": 6469,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 815094,
+   "data_change": true
+  },
+  {
+   "version": 14,
+   "time": "2026-12-07T15:37:11.942Z",
+   "operation": "WRITE",
+   "writer": "ingest/events_clean",
+   "epoch": 14,
+   "rows": 43128,
+   "rows_added": 3103,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 394081,
+   "data_change": true
+  },
+  {
+   "version": 13,
+   "time": "2026-12-07T15:36:44.392Z",
+   "operation": "WRITE",
+   "writer": "ingest/events_clean",
+   "epoch": 13,
+   "rows": 40025,
+   "rows_added": 8042,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 1198258,
+   "data_change": true
+  },
+  {
+   "version": 12,
+   "time": "2026-12-07T15:36:13.442Z",
+   "operation": "WRITE",
+   "writer": "ingest/events_clean",
+   "epoch": 12,
+   "rows": 31983,
+   "rows_added": 4030,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 475540,
+   "data_change": true
+  },
+  {
+   "version": 11,
+   "time": "2026-12-07T15:35:43.849Z",
+   "operation": "WRITE",
+   "writer": "ingest/events_clean",
+   "epoch": 11,
+   "rows": 27953,
+   "rows_added": 7708,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 739968,
+   "data_change": true
+  },
+  {
+   "version": 10,
+   "time": "2026-12-07T15:35:14.632Z",
+   "operation": "WRITE",
+   "writer": "ingest/events_clean",
+   "epoch": 10,
+   "rows": 20245,
+   "rows_added": 1796,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 204744,
+   "data_change": true
+  },
+  {
+   "version": 9,
+   "time": "2026-12-07T15:34:42.207Z",
+   "operation": "WRITE",
+   "writer": "ingest/events_clean",
+   "epoch": 9,
+   "rows": 18449,
+   "rows_added": 6281,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 653224,
+   "data_change": true
+  },
+  {
+   "version": 8,
+   "time": "2026-12-07T15:33:42.041Z",
+   "operation": "WRITE",
+   "writer": "ingest/events_clean",
+   "epoch": 8,
+   "rows": 12168,
+   "rows_added": 2474,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 395840,
+   "data_change": true
+  },
+  {
+   "version": 7,
+   "time": "2026-12-07T15:33:12.755Z",
+   "operation": "WRITE",
+   "writer": "ingest/events_clean",
+   "epoch": 7,
+   "rows": 9694,
+   "rows_added": 2674,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 294140,
+   "data_change": true
+  },
+  {
+   "version": 6,
+   "time": "2026-12-07T15:32:43.433Z",
+   "operation": "WRITE",
+   "writer": "ingest/events_clean",
+   "epoch": 6,
+   "rows": 7020,
+   "rows_added": 2519,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 246862,
+   "data_change": true
+  },
+  {
+   "version": 5,
+   "time": "2026-12-07T15:32:13.916Z",
+   "operation": "WRITE",
+   "writer": "ingest/events_clean",
+   "epoch": 5,
+   "rows": 4501,
+   "rows_added": 4501,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 0,
+   "data_change": true
+  },
+  {
+   "version": 4,
+   "time": "2026-12-07T15:31:43.236Z",
+   "operation": "WRITE",
+   "writer": "ingest/events_clean",
+   "epoch": 4,
+   "rows": 14920,
+   "rows_added": 2654,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 421986,
+   "data_change": true
+  },
+  {
+   "version": 3,
+   "time": "2026-12-07T15:31:14.430Z",
+   "operation": "WRITE",
+   "writer": "ingest/events_clean",
+   "epoch": 3,
+   "rows": 12266,
+   "rows_added": 2558,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 296728,
+   "data_change": true
+  },
+  {
+   "version": 2,
+   "time": "2026-12-07T15:30:45.458Z",
+   "operation": "WRITE",
+   "writer": "ingest/events_clean",
+   "epoch": 2,
+   "rows": 9708,
+   "rows_added": 5255,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 730445,
+   "data_change": true
+  },
+  {
+   "version": 1,
+   "time": "2026-12-07T15:30:12.111Z",
+   "operation": "WRITE",
+   "writer": "ingest/events_clean",
+   "epoch": 1,
+   "rows": 4453,
+   "rows_added": 4453,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 627873,
+   "data_change": true
+  }
+ ],
+ "stats": {
+  "rows": 92071,
+  "bytes": 11410202,
+  "files": 18,
+  "versions": 22,
+  "last_commit": "2026-12-07T15:41:14.361Z"
+ }
+}

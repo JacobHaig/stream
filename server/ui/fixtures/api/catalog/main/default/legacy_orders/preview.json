@@ -1,0 +1,11 @@
+{
+ "catalog": "main",
+ "schema": "default",
+ "name": "legacy_orders",
+ "version": 0,
+ "columns": [],
+ "rows": [],
+ "limit": 100,
+ "total": 0,
+ "truncated": false
+}

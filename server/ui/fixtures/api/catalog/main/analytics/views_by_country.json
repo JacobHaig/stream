@@ -1,0 +1,59 @@
+{
+ "catalog": "main",
+ "schema": "analytics",
+ "name": "views_by_country",
+ "type": "view",
+ "format": "stream",
+ "location": "/srv/demo/_lake/views_by_country",
+ "pipeline": "analytics",
+ "columns": [
+  {
+   "name": "country",
+   "type": "STRING",
+   "nullable": true
+  },
+  {
+   "name": "views",
+   "type": "BIGINT",
+   "nullable": false
+  }
+ ],
+ "properties": {
+  "layer": "gold"
+ },
+ "upstream": [
+  "main.analytics.page_views"
+ ],
+ "downstream": [],
+ "updated": "2026-12-07T15:42:00.000Z",
+ "schema_history": [
+  {
+   "version": 1,
+   "table_version": 0,
+   "time": "2026-12-07T15:24:42.890Z",
+   "changes": [
+    "initial schema: country, views"
+   ],
+   "columns": [
+    {
+     "name": "country",
+     "type": "STRING",
+     "nullable": true
+    },
+    {
+     "name": "views",
+     "type": "BIGINT",
+     "nullable": false
+    }
+   ]
+  }
+ ],
+ "versions": [],
+ "stats": {
+  "rows": 0,
+  "bytes": 0,
+  "files": 0,
+  "versions": 0,
+  "last_commit": null
+ }
+}

@@ -94,6 +94,59 @@ func (r *runner) inputSchemas(offsets map[string][]byte, probe *inputProbe) sour
 	}
 }
 
+// latestSchemas is the schema function of the second try of a compile
+// that has to wait. It binds every source that can grow against the data
+// there is now, the schema at its latest offset, and leaves the rest to
+// inputSchemas.
+//
+// The first try binds against the committed schema, so that the compiled
+// tables describe the data the stored tables hold. A pipeline that cannot
+// compile holds nothing it has to describe, and its committed offsets
+// stay where they are for as long as it waits, so that schema is a moment
+// of the past that never moves: binding against it is what made a
+// pipeline wait forever for a column that had already arrived.
+func (r *runner) latestSchemas(offsets map[string][]byte) sourceSchemaFunc {
+	base := r.inputSchemas(offsets, nil)
+	return func(ctx context.Context, src plan.Source) (*row.Schema, error) {
+		grows, ok := src.(schemaSource)
+		if !ok {
+			return base(ctx, src)
+		}
+		// From the committed offset, so that this lists only the input
+		// nobody has read. A service checks its sources this way at every
+		// trigger anyway.
+		latest, err := src.Latest(ctx, offsets[src.Name()])
+		if err != nil {
+			return nil, err
+		}
+		if latest != nil {
+			now, err := grows.SchemaAt(ctx, latest)
+			if err != nil {
+				return nil, err
+			}
+			if !noColumns(now) {
+				return now, nil
+			}
+		}
+		return base(ctx, src)
+	}
+}
+
+// compileWaiting is that second try. waitErr is the verdict of the first
+// one: compileWaiting returns the program when the data there is now does
+// compile, and leaves the verdict standing when it does not.
+func (r *runner) compileWaiting(ctx context.Context, offsets map[string][]byte, meta map[string]tableMeta, waitErr error) (*program, error) {
+	var waits *waitingError
+	if !errors.As(waitErr, &waits) {
+		return nil, waitErr
+	}
+	prog, err := compile(ctx, r.def.p, r.latestSchemas(offsets), meta)
+	if err != nil {
+		return nil, waitErr
+	}
+	return prog, nil
+}
+
 // compileError classifies an error of compile. A pipeline whose only
 // problems are columns of inputs that have no columns yet waits for data
 // (plan.ErrNoColumnsYet). A Continuous pipeline whose problems are all
@@ -191,6 +244,47 @@ func (r *runner) setWaiting(reason string) {
 		}
 	})
 }
+
+// waitLog spaces out what a pipeline that keeps waiting writes to its
+// event log. A waiting pipeline is asked again at every trigger, which is
+// how it notices its input promptly, and each of those runs wrote its
+// start and its end to the log, so a pipeline that waited a day left a
+// day of identical runs behind it, one event file each.
+//
+// A run that waits is written when the wait starts, when its reason
+// changes, and then at the 2nd, 4th, 8th, 16th … run of the same reason.
+// A wait of n runs so costs log2(n) runs in the log, and the log still
+// shows that the pipeline is alive and what it waits for. The runs in
+// between write nothing at all: the status, which no log holds, is what
+// says a pipeline waits right now.
+type waitLog struct {
+	reason string
+	runs   uint64 // runs that ended in this wait, the current one included
+	next   uint64 // the run of this wait to write
+}
+
+// quiet reports whether the run that is about to end waiting for reason
+// writes nothing. repeat answers the same for the run that just did.
+func (waits *waitLog) quiet(reason string) bool {
+	return reason != "" && reason == waits.reason && waits.runs+1 < waits.next
+}
+
+// repeat counts a run that ended waiting for reason and reports whether
+// it writes nothing.
+func (waits *waitLog) repeat(reason string) bool {
+	if reason != waits.reason {
+		*waits = waitLog{reason: reason, next: 1}
+	}
+	waits.runs++
+	if waits.runs < waits.next {
+		return true
+	}
+	waits.next = 2 * waits.runs
+	return false
+}
+
+// ended forgets the wait, so that the next one is written at once.
+func (waits *waitLog) ended() { *waits = waitLog{} }
 
 // hint returns the schema another pipeline of this engine compiled for
 // the table at location, nil if none.

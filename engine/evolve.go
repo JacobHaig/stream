@@ -9,7 +9,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/internal/memstat"
@@ -456,7 +455,7 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 		}
 		return nil, nil, err
 	}
-	g, err := r.buildGraph(prog)
+	graph, err := r.buildGraph(prog)
 	if err != nil {
 		return nil, nil, permanent(err)
 	}
@@ -464,14 +463,17 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 		var b any
 		var alloc memstat.Counter
 		alloc.Start()
-		start := time.Now()
+		timer := dataflow.StartTimer()
 		err := guard("source "+src.Name()+": read", func() (err error) {
 			b, err = src.Read(ctx, from, to)
 			return err
 		})
-		took := time.Since(start)
+		took := timer.Elapsed()
 		bytes, objects := alloc.Since()
 		r.clock.add("read", took, bytes, objects)
+		if err == nil {
+			r.readStat(src, from, to, b, took)
+		}
 		if err != nil && from == nil && errors.Is(err, storage.ErrNotExist) {
 			return nil, permanent(fmt.Errorf("recompute (%s): source %s cannot replay its history: %w; "+
 				"set the table property %s = '%s' on the changed tables to apply their new definition to new data only, or run a full refresh",
@@ -481,7 +483,7 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 	}
 	exec := func(rangeOf func(sourceRange) (from, to []byte)) (*dataflow.Result, error) {
 		batches := map[dataflow.NodeID]any{}
-		for _, src := range g.Sources() {
+		for _, src := range graph.Sources() {
 			rng, ok := rec.Sources[src.Name()]
 			if !ok {
 				continue
@@ -496,11 +498,11 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 			}
 			batches[src.ID()] = b
 		}
-		return g.Exec(ctx, batches)
+		return graph.Exec(ctx, batches)
 	}
 
 	if len(rec.Recompute.NewDataOnly) == 0 {
-		if res, tables, ok, err := r.recomputePart(ctx, rec, prog, g, read); ok || err != nil {
+		if res, tables, ok, err := r.recomputePart(ctx, rec, prog, graph, read); ok || err != nil {
 			return res, tables, err
 		}
 	}
@@ -515,12 +517,12 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 		if err != nil {
 			return nil, nil, err
 		}
-		for _, t := range g.Tables() {
-			b, err := rowsOf(res, t)
+		for _, t := range graph.Tables() {
+			output, err := rowsOf(res, t)
 			if err != nil {
 				return nil, nil, err
 			}
-			contents[t.Name()] = dataflow.RowBatch{Schema: b.Schema, Rows: zset.Consolidate(b.Rows)}
+			contents[t.Name()] = dataflow.RowBatch{Schema: output.Schema, Rows: zset.Consolidate(output.Rows)}
 		}
 	} else {
 		hist, err := exec(func(s sourceRange) ([]byte, []byte) { return nil, s.From })
@@ -531,21 +533,21 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 		if err != nil {
 			return nil, nil, err
 		}
-		for _, t := range g.Tables() {
-			h, err := rowsOf(hist, t)
+		for _, t := range graph.Tables() {
+			historyRows, err := rowsOf(hist, t)
 			if err != nil {
 				return nil, nil, err
 			}
-			n, err := rowsOf(res, t)
+			newRows, err := rowsOf(res, t)
 			if err != nil {
 				return nil, nil, err
 			}
-			sch := n.Schema
+			sch := newRows.Schema
 			if sch == nil {
-				sch = h.Schema
+				sch = historyRows.Schema
 			}
-			contents[t.Name()] = dataflow.RowBatch{Schema: sch, Rows: zset.Consolidate(zset.Concat(h.Rows, n.Rows))}
-			fresh[t.Name()] = dataflow.RowBatch{Schema: sch, Rows: zset.Consolidate(n.Rows)}
+			contents[t.Name()] = dataflow.RowBatch{Schema: sch, Rows: zset.Consolidate(zset.Concat(historyRows.Rows, newRows.Rows))}
+			fresh[t.Name()] = dataflow.RowBatch{Schema: sch, Rows: zset.Consolidate(newRows.Rows)}
 		}
 	}
 	if err := r.hook(hookAfterExec, epoch); err != nil {
@@ -555,15 +557,15 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 	// Diff each table with what is stored, and commit the difference.
 	deltas := map[string]dataflow.RowBatch{}
 	computed := map[string]int{}
-	for _, t := range g.Tables() {
+	for _, t := range graph.Tables() {
 		c := contents[t.Name()]
 		computed[t.Name()] = len(c.Rows)
 		if slices.Contains(rec.Recompute.NewDataOnly, t.Name()) {
-			d, err := r.newDataOnlyDelta(ctx, t, fresh[t.Name()])
+			delta, err := r.newDataOnlyDelta(ctx, t, fresh[t.Name()])
 			if err != nil {
 				return nil, nil, err
 			}
-			deltas[t.Name()] = d
+			deltas[t.Name()] = delta
 			continue
 		}
 		var stored zset.Batch[row.Row]
@@ -576,7 +578,7 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 		diff := zset.Consolidate(zset.Concat(c.Rows, zset.Negate(stored)))
 		deltas[t.Name()] = dataflow.RowBatch{Schema: c.Schema, Rows: diff}
 	}
-	r.g, r.prog, r.lineage = g, prog, false
+	r.g, r.prog, r.lineage = graph, prog, false
 	out := func(t dataflow.Table) any { return deltas[t.Name()] }
 	tables, err := r.commitTables(ctx, epoch, out)
 	if err != nil {
@@ -586,7 +588,7 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 	// recomputes (and their downstream) count as recomputed. The others
 	// gave their stored rows again, and a new_data_only table wrote only
 	// the epoch's new data.
-	redo := recomputedTables(g, owners(g), rec.Recompute)
+	redo := recomputedTables(graph, owners(graph), rec.Recompute)
 	for i := range tables {
 		if redo[tables[i].Name] && !slices.Contains(rec.Recompute.NewDataOnly, tables[i].Name) {
 			tables[i].Recomputed = true
@@ -608,36 +610,36 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 // plus the new data: fresh + at - now, where at is what it held then and
 // now is what it holds. With no crash the two are equal and the delta is
 // fresh, as it was before.
-func (r *runner) newDataOnlyDelta(ctx context.Context, t dataflow.Table, fresh dataflow.RowBatch) (dataflow.RowBatch, error) {
-	ahead, err := r.tableAhead(ctx, t.Name())
+func (runner *runner) newDataOnlyDelta(ctx context.Context, table dataflow.Table, fresh dataflow.RowBatch) (dataflow.RowBatch, error) {
+	ahead, err := runner.tableAhead(ctx, table.Name())
 	if err != nil || !ahead {
 		return fresh, err
 	}
-	_, at, err := r.e.cfg.tables.snapshotAt(ctx, t.Location(), r.def.name, t.Name(), r.epoch)
+	_, heldThen, err := runner.e.cfg.tables.snapshotAt(ctx, table.Location(), runner.def.name, table.Name(), runner.epoch)
 	if err != nil {
-		return fresh, fmt.Errorf("recompute: read table %s at epoch %d: %w", t.Name(), r.epoch, err)
+		return fresh, fmt.Errorf("recompute: read table %s at epoch %d: %w", table.Name(), runner.epoch, err)
 	}
-	_, now, err := r.e.cfg.tables.snapshot(ctx, t.Location())
+	_, now, err := runner.e.cfg.tables.snapshot(ctx, table.Location())
 	if err != nil {
-		return fresh, fmt.Errorf("recompute: read table %s: %w", t.Name(), err)
+		return fresh, fmt.Errorf("recompute: read table %s: %w", table.Name(), err)
 	}
-	rows := zset.Consolidate(zset.Concat(fresh.Rows, at, zset.Negate(now)))
+	rows := zset.Consolidate(zset.Concat(fresh.Rows, heldThen, zset.Negate(now)))
 	return dataflow.RowBatch{Schema: fresh.Schema, Rows: rows}, nil
 }
 
 // tableAhead reports whether the table committed an epoch past the
 // pipeline's last committed one, which a crash between a table commit and
 // the commit record leaves behind.
-func (r *runner) tableAhead(ctx context.Context, name string) (bool, error) {
-	w, ok := r.writers[name]
+func (runner *runner) tableAhead(ctx context.Context, name string) (bool, error) {
+	writer, ok := runner.writers[name]
 	if !ok {
 		return false, nil
 	}
-	last, has, err := w.LastEpoch(ctx)
+	last, has, err := writer.LastEpoch(ctx)
 	if err != nil {
 		return false, fmt.Errorf("table %s: %w", name, err)
 	}
-	return has && last > r.epoch, nil
+	return has && last > runner.epoch, nil
 }
 
 // recomputePart is a recompute that leaves alone the tables it does not
@@ -653,13 +655,13 @@ func (r *runner) tableAhead(ctx context.Context, name string) (bool, error) {
 // output is of another kind means this graph was built for another sort of
 // pipeline, and reading the empty batch out of it would write the table
 // empty without a word. No graph does that today.
-func rowsOf(res *dataflow.Result, t dataflow.Table) (dataflow.RowBatch, error) {
-	out := res.Output(t.ID())
-	b, ok := out.(dataflow.RowBatch)
+func rowsOf(res *dataflow.Result, table dataflow.Table) (dataflow.RowBatch, error) {
+	out := res.Output(table.ID())
+	batch, ok := out.(dataflow.RowBatch)
 	if out != nil && !ok {
-		return b, permanent(fmt.Errorf("table %s: the graph produced %T, not rows", t.Name(), out))
+		return batch, permanent(fmt.Errorf("table %s: the graph produced %T, not rows", table.Name(), out))
 	}
-	return b, nil
+	return batch, nil
 }
 
 func (r *runner) recomputePart(ctx context.Context, rec offsetRecord, prog *program, g *dataflow.Graph,
@@ -764,11 +766,11 @@ func (r *runner) recomputePart(ctx context.Context, rec offsetRecord, prog *prog
 		r.keptRes = res
 		for _, t := range g.Tables() {
 			if keep(t.Name()) {
-				b, err := rowsOf(res, t)
+				output, err := rowsOf(res, t)
 				if err != nil {
 					return nil, nil, true, err
 				}
-				kept[t.Name()] = b
+				kept[t.Name()] = output
 			}
 		}
 	}
@@ -848,15 +850,15 @@ func (r *runner) recomputePart(ctx context.Context, rec offsetRecord, prog *prog
 			if keep(t.Name()) {
 				continue
 			}
-			b, err := rowsOf(run, t)
+			output, err := rowsOf(run, t)
 			if err != nil {
 				return nil, nil, true, err
 			}
-			if len(b.Rows) > 0 {
-				outs[t.Name()] = append(outs[t.Name()], b.Rows)
+			if len(output.Rows) > 0 {
+				outs[t.Name()] = append(outs[t.Name()], output.Rows)
 			}
-			if b.Schema != nil {
-				schemas[t.Name()] = b.Schema
+			if output.Schema != nil {
+				schemas[t.Name()] = output.Schema
 			}
 		}
 		res = dataflow.SumResults(res, run)

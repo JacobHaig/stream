@@ -83,6 +83,14 @@ func (n *RowNode) StateSize() int {
 	return 0
 }
 
+// StateChanges implements StateChanger when the inner node does.
+func (node *RowNode) StateChanges() (updated, removed int64) {
+	if changer, ok := node.inner.(StateChanger); ok {
+		return changer.StateChanges()
+	}
+	return 0, 0
+}
+
 // Step implements Node.
 func (n *RowNode) Step(ctx context.Context, inputs []any) (any, error) {
 	ins := make([]any, len(inputs))
@@ -254,6 +262,10 @@ func (t *RowTable) Sinks() []Sink { return t.table.Sinks() }
 // Expectations implements Table.
 func (t *RowTable) Expectations() []ExpectationResult { return t.table.Expectations() }
 
+// DroppedRows forwards the wrapped table's count of the rows its Drop
+// expectations kept out, so the engine sees it through the wrapper.
+func (rowTable *RowTable) DroppedRows() int64 { return rowTable.table.DroppedRows() }
+
 // RowSchema returns the table's schema at compile time. Each delta carries
 // the current schema, which may be wider (live star).
 func (t *RowTable) RowSchema() *row.Schema { return t.bound }
@@ -287,8 +299,8 @@ type rowSink struct{ s TypedRowSink }
 func (s rowSink) Name() string { return s.s.Name() }
 
 // LastEpoch implements EpochSink.
-func (s rowSink) LastEpoch(ctx context.Context) (uint64, bool, error) {
-	return sinkEpoch(ctx, s.s)
+func (sink rowSink) LastEpoch(ctx context.Context) (uint64, bool, error) {
+	return sinkEpoch(ctx, sink.s)
 }
 
 func (s rowSink) Commit(ctx context.Context, epoch uint64, delta any) error {
@@ -310,4 +322,18 @@ func (s resettableRowSink) Reset(ctx context.Context) error { return s.r.Reset(c
 // they hold: the number of keys (groups, join keys, CDC keys) in memory.
 type StateSizer interface {
 	StateSize() int
+}
+
+// StateChanger is implemented by stateful nodes that can report what their
+// most recent Step did to the state that StateSize counts: the entries it
+// added or wrote a new value into, and the entries it dropped. An entry
+// written several times in one Step counts once in updated. The counts are
+// of that Step alone; each Step starts them afresh. Restoring a snapshot
+// changes no count: only a Step does.
+//
+// A node whose state never loses an entry (an AUTO CDC table keeps a
+// tombstone for a deleted key) always reports removed as 0; its godoc says
+// so.
+type StateChanger interface {
+	StateChanges() (updated, removed int64)
 }

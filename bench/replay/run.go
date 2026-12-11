@@ -229,22 +229,22 @@ func DiffGolden(got, want Summary) string {
 var quiet = slog.New(slog.DiscardHandler)
 
 type runner struct {
-	cfg     Config
-	g       *Gen
-	o       *Oracle
-	sql     string
-	tables  string // table storage
-	ckpt    string // checkpoints
-	landURL string // the landing location, a path or a storage URL
-	land    storage.Bucket
-	buf     []byte           // the file being written, reused for every file
-	sizes   map[string]int64 // bytes of each delivered file not yet deleted
-	held    int64            // their total
-	e       *engine.Engine
-	read    map[string]Sum // the tables as last read by compare
-	res     *Result
-	mu      sync.Mutex
-	evs     []engine.Event
+	cfg          Config
+	gen          *Gen
+	oracle       *Oracle
+	sql          string
+	tables       string // table storage
+	ckpt         string // checkpoints
+	landURL      string // the landing location, a path or a storage URL
+	land         storage.Bucket
+	buf          []byte           // the file being written, reused for every file
+	sizes        map[string]int64 // bytes of each delivered file not yet deleted
+	held         int64            // their total
+	streamEngine *engine.Engine
+	read         map[string]Sum // the tables as last read by compare
+	res          *Result
+	mutex        sync.Mutex
+	evs          []engine.Event
 }
 
 // Run delivers the schedule of cfg batch by batch, runs one update after
@@ -264,7 +264,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		return nil, fmt.Errorf("replay: landing %s: %w", landing, err)
 	}
 	r := &runner{
-		cfg: cfg, g: g, o: NewOracle(g), sql: SQL(landing),
+		cfg: cfg, gen: g, oracle: NewOracle(g), sql: SQL(landing),
 		tables: filepath.Join(cfg.Dir, "lake", "tables"), ckpt: filepath.Join(cfg.Dir, "lake", "checkpoints"),
 		landURL: landing, land: land, sizes: map[string]int64{},
 		res: &Result{InputOn: landing},
@@ -283,8 +283,8 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	start := time.Now()
 	err = r.run(ctx)
 	r.res.Wall = time.Since(start)
-	if r.e != nil {
-		r.e.Stop(context.WithoutCancel(ctx))
+	if r.streamEngine != nil {
+		r.streamEngine.Stop(context.WithoutCancel(ctx))
 	}
 	r.res.DiskAfter = dirBytes(cfg.Dir)
 	return r.res, err
@@ -292,8 +292,8 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 
 // open makes a new engine, which continues from the checkpoints.
 func (r *runner) open() error {
-	r.e = r.newEngine()
-	return r.e.Add(r.pipeline(), engine.Triggered())
+	r.streamEngine = r.newEngine()
+	return r.streamEngine.Add(r.pipeline(), engine.Triggered())
 }
 
 func (r *runner) pipeline() *stream.Pipeline {
@@ -315,16 +315,16 @@ func (r *runner) newEngine() *engine.Engine {
 
 // put writes the file of d to the landing bucket and returns its size.
 // The bytes go through one buffer that the whole run reuses.
-func (r *runner) put(ctx context.Context, d Delivery) (int64, error) {
-	buf, n, err := r.g.WriteTo(ctx, r.land, d, r.buf)
-	r.buf = buf
+func (runner *runner) put(ctx context.Context, delivery Delivery) (int64, error) {
+	buf, fileSize, err := runner.gen.WriteTo(ctx, runner.land, delivery, runner.buf)
+	runner.buf = buf
 	if err != nil {
 		return 0, err
 	}
-	r.sizes[d.Key()] = n
-	r.held += n
-	r.res.PeakInput = max(r.res.PeakInput, r.held)
-	return n, nil
+	runner.sizes[delivery.Key()] = fileSize
+	runner.held += fileSize
+	runner.res.PeakInput = max(runner.res.PeakInput, runner.held)
+	return fileSize, nil
 }
 
 // drop deletes the input files of batches the engine has read and
@@ -339,31 +339,31 @@ func (r *runner) put(ctx context.Context, d Delivery) (int64, error) {
 // its epoch commits, and the run's checks fail on any recompute or full
 // refresh. So a deletion that was wrong shows up as a failed run, not as
 // a wrong result.
-func (r *runner) drop(ctx context.Context, batch Batch) error {
-	if r.cfg.KeepInput {
+func (runner *runner) drop(ctx context.Context, batch Batch) error {
+	if runner.cfg.KeepInput {
 		return nil
 	}
-	for _, d := range batch {
-		key := d.Key()
-		if err := r.land.Delete(ctx, key); err != nil {
+	for _, delivery := range batch {
+		key := delivery.Key()
+		if err := runner.land.Delete(ctx, key); err != nil {
 			return fmt.Errorf("delete %s: %w", key, err)
 		}
-		r.held -= r.sizes[key]
-		delete(r.sizes, key)
+		runner.held -= runner.sizes[key]
+		delete(runner.sizes, key)
 	}
 	return nil
 }
 
 // note records the peak sizes after a batch.
-func (r *runner) note() {
-	r.res.PeakLake = max(r.res.PeakLake, dirBytes(filepath.Join(r.cfg.Dir, "lake")))
-	r.res.PeakDisk = max(r.res.PeakDisk, dirBytes(r.cfg.Dir))
+func (runner *runner) note() {
+	runner.res.PeakLake = max(runner.res.PeakLake, dirBytes(filepath.Join(runner.cfg.Dir, "lake")))
+	runner.res.PeakDisk = max(runner.res.PeakDisk, dirBytes(runner.cfg.Dir))
 }
 
 func (r *runner) collect(ev engine.Event) {
-	r.mu.Lock()
+	r.mutex.Lock()
 	r.evs = append(r.evs, ev)
-	r.mu.Unlock()
+	r.mutex.Unlock()
 	if r.cfg.OnEvent != nil {
 		r.cfg.OnEvent(ev)
 	}
@@ -392,7 +392,7 @@ func (r *runner) run(ctx context.Context) error {
 	if err := r.open(); err != nil {
 		return err
 	}
-	sched := r.g.Schedule()
+	sched := r.gen.Schedule()
 	if r.cfg.Batches > 0 {
 		sched = sched[:min(r.cfg.Batches, len(sched))]
 	}
@@ -403,7 +403,7 @@ func (r *runner) run(ctx context.Context) error {
 			return fmt.Errorf("batch %d: %w", b, err)
 		}
 		if b > 0 && b%r.cfg.Size.RestartEvery == 0 {
-			if err := r.e.Stop(ctx); err != nil {
+			if err := r.streamEngine.Stop(ctx); err != nil {
 				return err
 			}
 			if err := r.open(); err != nil {
@@ -412,14 +412,14 @@ func (r *runner) run(ctx context.Context) error {
 			st.Restarted = true
 		}
 		for _, d := range batch {
-			n, err := r.put(ctx, d)
+			fileSize, err := r.put(ctx, d)
 			if err != nil {
 				return err
 			}
-			st.Bytes += n
+			st.Bytes += fileSize
 		}
 		r.note()
-		eff := r.o.Apply(batch)
+		eff := r.oracle.Apply(batch)
 		st.ViewRows, st.UserRows = eff.ViewRows, eff.UserRows
 		sum.Files += len(batch)
 		sum.InputBytes += st.Bytes
@@ -428,16 +428,16 @@ func (r *runner) run(ctx context.Context) error {
 		r.evs = nil
 		smp := startSample()
 		t0 := time.Now()
-		_, err := r.e.RunPipeline(ctx, PipelineName, engine.RunOptions{Cause: "replay"})
+		_, err := r.streamEngine.RunPipeline(ctx, PipelineName, engine.RunOptions{Cause: "replay"})
 		st.Wall = time.Since(t0)
 		smp.end(&st)
 		r.res.Update += st.Wall
 		if err != nil {
 			return fmt.Errorf("batch %d: update: %w", b, err)
 		}
-		r.mu.Lock()
+		r.mutex.Lock()
 		evs := r.evs
-		r.mu.Unlock()
+		r.mutex.Unlock()
 		r.checkBatch(b, batch, eff, evs, &st)
 
 		if err := r.drop(ctx, batch); err != nil {
@@ -466,11 +466,11 @@ func (r *runner) summarize(sum Summary) {
 	for name, s := range r.read {
 		sum.Tables[name] = tableSum(s)
 	}
-	for _, a := range r.o.hour.m {
+	for _, a := range r.oracle.hour.m {
 		sum.Views += a.n
 		sum.Latency += a.sum
 	}
-	for _, n := range r.o.country.m {
+	for _, n := range r.oracle.country.m {
 		sum.Joined += n
 	}
 	r.res.Summary = sum
@@ -610,11 +610,11 @@ func isSource(label string) bool {
 
 // compare reads every table and compares it with the oracle.
 func (r *runner) compare(ctx context.Context, b int) error {
-	gold := r.o.Gold()
-	if d := diffRows(gold, r.o.GoldFromScratch()); d != "" {
+	gold := r.oracle.Gold()
+	if d := diffRows(gold, r.oracle.GoldFromScratch()); d != "" {
 		r.failf("batch %d: the oracle's gold tables differ from a recomputation: %s", b, d)
 	}
-	sums := r.o.Sums()
+	sums := r.oracle.Sums()
 	r.read = map[string]Sum{}
 	for _, name := range Tables {
 		want, isGold := gold[name]

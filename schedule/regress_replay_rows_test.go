@@ -13,12 +13,12 @@ import (
 // record. The same rows were then counted twice, and the number the
 // service reports as written drifted above what it wrote.
 func TestReplayedRowsAreCountedOnce(t *testing.T) {
-	s := New(nil, nil)
-	p := &pipe{name: "shop", s: s}
-	s.byName["shop"] = p
+	service := New(nil, nil)
+	pipeline := &pipe{name: "shop", s: service}
+	service.byName["shop"] = pipeline
 
 	commit := func(committed bool) {
-		s.handleEvent(engine.Event{
+		service.handleEvent(engine.Event{
 			Pipeline: "shop",
 			Type:     engine.EventEpochCommitted,
 			Epoch:    7,
@@ -28,7 +28,7 @@ func TestReplayedRowsAreCountedOnce(t *testing.T) {
 	commit(true)  // the epoch is written
 	commit(false) // the same epoch again: nothing is written
 
-	if _, rows := s.RunningUpdates(); rows != 5 {
+	if _, rows := service.RunningUpdates(); rows != 5 {
 		t.Fatalf("rows written = %d, want 5: the replay wrote nothing", rows)
 	}
 }

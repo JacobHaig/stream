@@ -21,7 +21,8 @@ type bag[T comparable] struct {
 	// the first search that needs it, so a bag restored from a snapshot
 	// and never changed costs no map.
 	pos   map[T]int
-	total int64 // sum of all weights
+	total int64  // sum of all weights
+	seen  uint64 // the Step that last wrote this bag; see stateCount
 }
 
 func (b *bag[T]) find(r T) int {
@@ -85,23 +86,147 @@ func (b *bag[T]) weight(r T) int64 {
 	return 0
 }
 
+// stateCount counts what one Step did to a node's keyed state: the entries
+// it added or wrote a new value into, and the entries it dropped. A
+// stateful node keeps one and reports it through StateChanges. The counts
+// and the stamps below live only in memory: no snapshot holds them.
+//
+// A node that visits each entry once per Step counts with changed and
+// dropped. A node that writes one entry many times in one Step (the bags
+// of an index) counts with wrote and vanished, which read and set the
+// entry's own stamp. The stamp makes an entry count once without a set of
+// keys per Step: it holds the Step that last wrote the entry, and in its
+// lowest bit whether that Step was the one that created it.
+//
+// What the counts mean is the same either way, and is decided by where the
+// entry stood when the Step began and where it stands now, never by the
+// order of the changes inside the Step: an entry the Step leaves in the
+// state counts as updated, one it found and left absent counts as removed,
+// and one it both created and emptied counts in neither. An index gets
+// that by resolving each key's bag once and deciding after every change
+// has been applied (see applyIndex), so a bag that empties and refills
+// inside one Step never looks like a removal.
+type stateCount struct {
+	step    uint64 // the Step now running, counted from 1
+	updated int64
+	removed int64
+}
+
+// begin starts a Step: it takes the next stamp and clears the counts. A
+// node calls it at the top of Step.
+func (counts *stateCount) begin() {
+	counts.step++
+	counts.updated, counts.removed = 0, 0
+}
+
+// changes returns what the Step that ran last did to the state.
+func (counts *stateCount) changes() (updated, removed int64) { return counts.updated, counts.removed }
+
+// changed counts one entry the Step added or wrote a new value into.
+func (counts *stateCount) changed() { counts.updated++ }
+
+// dropped counts one entry the Step deleted.
+func (counts *stateCount) dropped() { counts.removed++ }
+
+// A stamp holds the Step that last touched an entry, shifted up two, and
+// two flags for that Step: bit 0 that the Step created the entry, and bit
+// 1 that the entry is already counted. Both flags belong to the Step in
+// the stamp, so a stamp left by an earlier Step needs no clearing. A nil
+// counter leaves stamps alone and counts nothing, which is what a restore
+// wants.
+const (
+	stampNew   = 1 // this Step created the entry
+	stampCount = 2 // this Step has counted the entry
+)
+
+// made stamps an entry the Step has just created, so that emptying it
+// again in the same Step counts as nothing rather than as a removal.
+func (counts *stateCount) made(stamp *uint64) {
+	if counts != nil {
+		*stamp = counts.step<<2 | stampNew
+	}
+}
+
+// wrote counts a stamped entry the Step leaves in the state. Visiting it
+// again in the same Step does not count again.
+func (counts *stateCount) wrote(stamp *uint64) {
+	if counts == nil {
+		return
+	}
+	var flags uint64
+	if *stamp>>2 == counts.step {
+		if *stamp&stampCount != 0 {
+			return
+		}
+		flags = *stamp & stampNew
+	}
+	*stamp = counts.step<<2 | flags | stampCount
+	counts.updated++
+}
+
+// vanished counts a stamped entry the Step leaves absent. An entry this
+// Step created counts in neither: it was never in the state to lose.
+func (counts *stateCount) vanished(stamp *uint64) {
+	if counts == nil || (*stamp>>2 == counts.step && *stamp&stampNew != 0) {
+		return
+	}
+	counts.removed++
+}
+
 // index maps a key to the bag of rows with that key. It is the integrated,
 // key-indexed state of one side of a join.
 type index[K, T comparable] map[K]*bag[T]
 
-// add changes the weight of row r with key k by w.
-func (ix index[K, T]) add(k K, r T, w int64) {
-	b := ix[k]
-	if b == nil {
-		if w == 0 {
-			return
-		}
-		b = &bag[T]{}
-		ix[k] = b
+// addBatch applies every change of batch to ix under the key key gives it,
+// and counts in counts what the batch did to the index. It is replayIndex
+// for a caller that has not already computed the keys.
+func addBatch[K, T comparable](ix index[K, T], counts *stateCount, batch zset.Batch[T], key func(T) K) {
+	if len(batch) == 0 {
+		return
 	}
-	b.add(r, w)
-	if len(b.rows) == 0 {
-		delete(ix, k)
+	keys := make([]K, len(batch))
+	for i, change := range batch {
+		keys[i] = key(change.Row)
+	}
+	replayIndex(ix, counts, keys, batch)
+}
+
+// resolve returns the bag for key, making one if the key is new and the
+// change is not a no-op. A bag it makes is stamped as new, so that a key
+// this Step both creates and empties counts as no change at all. It
+// returns nil when there is nothing to do.
+func (ix index[K, T]) resolve(counts *stateCount, key K, weight int64) *bag[T] {
+	if existing := ix[key]; existing != nil {
+		return existing
+	}
+	if weight == 0 {
+		return nil
+	}
+	newBag := &bag[T]{}
+	counts.made(&newBag.seen)
+	ix[key] = newBag
+	return newBag
+}
+
+// settle decides, once per key, what the Step did to the keys in bags, and
+// drops the keys it left empty. Every change must already be applied: a
+// bag is read here only for whether it ended up with rows, so the counts
+// do not depend on the order the changes arrived in. bags[i] is the bag of
+// keys[i], or nil where there was nothing to do; a key may repeat, and
+// counts once.
+func (ix index[K, T]) settle(counts *stateCount, keys []K, bags []*bag[T]) {
+	for i, keyBag := range bags {
+		if keyBag == nil {
+			continue
+		}
+		if len(keyBag.rows) > 0 {
+			counts.wrote(&keyBag.seen)
+			continue
+		}
+		if ix[keys[i]] == keyBag { // the first visit of this key drops it
+			delete(ix, keys[i])
+			counts.vanished(&keyBag.seen)
+		}
 	}
 }
 
@@ -176,23 +301,43 @@ func (o *keyOrder[K]) add(k K) bool {
 // several cores.
 const replayParallel = 8192
 
-// replayIndex applies changes to ix in order: cs[i] has key keys[i]. The
-// result is the same as calling ix.add for each change in order (the same
-// rows in the same order in every bag), but a long list is applied on
-// several cores: first the bag of every change is found, reading the map
-// in parallel and then creating the missing bags; then each worker applies
-// the changes of its share of the bags, in order; last, the bags that
-// ended empty are removed. Bags are independent, so only the order of the
-// changes within one bag matters, and each bag has one worker.
-func replayIndex[K, T comparable](ix index[K, T], keys []K, cs []zset.Change[T]) {
+// replayIndex applies changes to ix in order: cs[i] has key keys[i]. Every
+// change's bag is found or made first, then the changes are applied in
+// order, then settle drops the keys left empty and counts what the batch
+// did. Resolving every bag up front is what makes the counts honest: a key
+// whose rows go and come back within the batch is one bag throughout, so
+// it is never mistaken for a key that left the state.
+//
+// A long list is applied on several cores: the map is read in parallel,
+// the missing bags are made on this goroutine, and then each worker
+// applies the changes of its share of the bags, in order. Bags are
+// independent, so only the order of the changes within one bag matters,
+// and each bag has one worker. The result is the same either way.
+//
+// What the changes did to the index is counted in counts (nil counts
+// nothing), always on this goroutine: the workers touch no counter.
+func replayIndex[K, T comparable](ix index[K, T], counts *stateCount, keys []K, cs []zset.Change[T]) {
 	workers := min(runtime.GOMAXPROCS(0), 8)
-	if len(cs) < replayParallel || workers < 2 {
-		for i, c := range cs {
-			ix.add(keys[i], c.Row, c.Weight)
+	if len(cs) < replayParallel {
+		workers = 1
+	}
+	replayIndexWith(ix, counts, keys, cs, workers)
+}
+
+// replayIndexWith is replayIndex with the number of cores to use given, so
+// that a test can run the same changes both ways and compare.
+func replayIndexWith[K, T comparable](ix index[K, T], counts *stateCount, keys []K, cs []zset.Change[T], workers int) {
+	bags := make([]*bag[T], len(cs))
+	if workers < 2 {
+		for i, change := range cs {
+			if keyBag := ix.resolve(counts, keys[i], change.Weight); keyBag != nil {
+				bags[i] = keyBag
+				keyBag.add(change.Row, change.Weight)
+			}
 		}
+		ix.settle(counts, keys, bags)
 		return
 	}
-	bags := make([]*bag[T], len(cs))
 	var wg sync.WaitGroup
 	step := (len(cs) + workers - 1) / workers
 	for lo := 0; lo < len(cs); lo += step {
@@ -208,12 +353,7 @@ func replayIndex[K, T comparable](ix index[K, T], keys []K, cs []zset.Change[T])
 		if bags[i] != nil || cs[i].Weight == 0 {
 			continue
 		}
-		b := ix[keys[i]]
-		if b == nil {
-			b = &bag[T]{}
-			ix[keys[i]] = b
-		}
-		bags[i] = b
+		bags[i] = ix.resolve(counts, keys[i], cs[i].Weight)
 	}
 	for w := range workers {
 		wg.Go(func() {
@@ -225,9 +365,5 @@ func replayIndex[K, T comparable](ix index[K, T], keys []K, cs []zset.Change[T])
 		})
 	}
 	wg.Wait()
-	for i, b := range bags {
-		if b != nil && len(b.rows) == 0 && ix[keys[i]] == b {
-			delete(ix, keys[i])
-		}
-	}
+	ix.settle(counts, keys, bags)
 }

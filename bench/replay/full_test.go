@@ -13,19 +13,19 @@ import (
 func TestFullLoadMatchesBatched(t *testing.T) {
 	batched := runSmall(t, Config{Size: Small, Seed: 1}, nil)
 	full := runSmall(t, Config{Size: Small, Seed: 1, Full: true}, nil)
-	for _, f := range full.Failures {
-		t.Error("full load:", f)
+	for _, failure := range full.Failures {
+		t.Error("full load:", failure)
 	}
-	b, f := batched.Summary, full.Summary
-	if b.Batches == f.Batches {
-		t.Errorf("both runs report %d batches; the full load should take one update", b.Batches)
+	batchedSummary, fullSummary := batched.Summary, full.Summary
+	if batchedSummary.Batches == fullSummary.Batches {
+		t.Errorf("both runs report %d batches; the full load should take one update", batchedSummary.Batches)
 	}
-	b.Batches, f.Batches = 0, 0
-	if d := DiffGolden(f, b); d != "" {
-		t.Errorf("a full load and a batched run of the same seed differ:\n%s", d)
+	batchedSummary.Batches, fullSummary.Batches = 0, 0
+	if diff := DiffGolden(fullSummary, batchedSummary); diff != "" {
+		t.Errorf("a full load and a batched run of the same seed differ:\n%s", diff)
 	}
-	if n := full.Batches[0].Epochs; n < 1 {
-		t.Errorf("the full load committed %d epochs", n)
+	if epochs := full.Batches[0].Epochs; epochs < 1 {
+		t.Errorf("the full load committed %d epochs", epochs)
 	}
 }
 
@@ -37,8 +37,8 @@ func TestFullLoadMatchesBatched(t *testing.T) {
 func TestInputIsRemovedAsItIsRead(t *testing.T) {
 	dir := t.TempDir()
 	res := runSmall(t, Config{Size: Small, Seed: 1, Dir: dir}, nil)
-	for _, f := range res.Failures {
-		t.Error(f)
+	for _, failure := range res.Failures {
+		t.Error(failure)
 	}
 	if res.PeakInput >= res.Summary.InputBytes/4 {
 		t.Errorf("the input held at once peaked at %d bytes of %d delivered; it should be a few batches",
@@ -71,8 +71,8 @@ func TestKeepInputKeepsTheFiles(t *testing.T) {
 func TestInputInMemory(t *testing.T) {
 	dir := t.TempDir()
 	res := runSmall(t, Config{Size: Small, Seed: 1, Dir: dir, Landing: "mem://replay-test-input/landing"}, nil)
-	for _, f := range res.Failures {
-		t.Error(f)
+	for _, failure := range res.Failures {
+		t.Error(failure)
 	}
 	if left := dirBytes(filepath.Join(dir, "landing")); left != 0 {
 		t.Errorf("the run folder holds %d bytes of landing files; the input was meant to stay in memory", left)

@@ -1,0 +1,70 @@
+{
+ "catalog": "main",
+ "schema": "reports",
+ "name": "views_per_page",
+ "type": "materialized_view",
+ "format": "stream",
+ "location": "/srv/shop/_lake/views_per_page",
+ "pipeline": "reports",
+ "upstream": [
+  "main.medallion.page_views_slim"
+ ],
+ "updated": "2026-12-11T15:18:45.3784955Z",
+ "columns": [
+  {
+   "name": "page",
+   "type": "string",
+   "nullable": true
+  },
+  {
+   "name": "views",
+   "type": "int",
+   "nullable": true
+  }
+ ],
+ "schema_history": [
+  {
+   "version": 1,
+   "table_version": 1,
+   "time": "2026-12-11T15:18:47.4998705Z",
+   "changes": [
+    "initial schema: page, views"
+   ],
+   "columns": [
+    {
+     "name": "page",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "views",
+     "type": "int",
+     "nullable": true
+    }
+   ]
+  }
+ ],
+ "versions": [
+  {
+   "version": 1,
+   "time": "2026-12-11T15:18:47.4998705Z",
+   "operation": "WRITE",
+   "writer": "reports/views_per_page",
+   "epoch": 4,
+   "rows": 4,
+   "rows_added": 4,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 97,
+   "data_change": true
+  }
+ ],
+ "stats": {
+  "rows": 4,
+  "bytes": 97,
+  "files": 1,
+  "versions": 1,
+  "last_commit": "2026-12-11T15:18:47.4998705Z"
+ }
+}

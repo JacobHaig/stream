@@ -1,0 +1,289 @@
+{
+ "name": "main",
+ "schemas": [
+  {
+   "catalog": "main",
+   "name": "medallion",
+   "pipeline": "medallion",
+   "tables": [
+    {
+     "catalog": "main",
+     "schema": "medallion",
+     "name": "page_views",
+     "type": "streaming_table",
+     "format": "stream",
+     "location": "/srv/shop/_lake/page_views",
+     "pipeline": "medallion",
+     "columns": [
+      {
+       "name": "user_id",
+       "type": "int",
+       "nullable": true
+      },
+      {
+       "name": "page",
+       "type": "string",
+       "nullable": true
+      },
+      {
+       "name": "day",
+       "type": "string",
+       "nullable": true
+      },
+      {
+       "name": "seq",
+       "type": "int",
+       "nullable": true
+      }
+     ],
+     "upstream": [
+      "main.medallion.page_views_raw"
+     ],
+     "downstream": [
+      "main.medallion.views_per_day",
+      "main.medallion.views_per_country"
+     ],
+     "updated": "2026-12-11T15:18:45.3784955Z",
+     "stats": {
+      "rows": 5,
+      "bytes": 190,
+      "files": 1,
+      "versions": 1,
+      "last_commit": "2026-12-11T15:18:47.4474215Z"
+     }
+    },
+    {
+     "catalog": "main",
+     "schema": "medallion",
+     "name": "page_views_raw",
+     "type": "streaming_table",
+     "format": "stream",
+     "location": "/srv/shop/_lake/page_views_raw",
+     "pipeline": "medallion",
+     "columns": [
+      {
+       "name": "user_id",
+       "type": "int",
+       "nullable": true
+      },
+      {
+       "name": "page",
+       "type": "string",
+       "nullable": true
+      },
+      {
+       "name": "day",
+       "type": "string",
+       "nullable": true
+      },
+      {
+       "name": "seq",
+       "type": "int",
+       "nullable": true
+      }
+     ],
+     "upstream": [
+      "source:page_views_raw_files"
+     ],
+     "downstream": [
+      "main.medallion.page_views",
+      "main.medallion.page_views_slim"
+     ],
+     "updated": "2026-12-11T15:18:45.3784955Z",
+     "stats": {
+      "rows": 9,
+      "bytes": 351,
+      "files": 1,
+      "versions": 1,
+      "last_commit": "2026-12-11T15:18:47.4468873Z"
+     }
+    },
+    {
+     "catalog": "main",
+     "schema": "medallion",
+     "name": "page_views_slim",
+     "type": "streaming_table",
+     "format": "stream",
+     "location": "/srv/shop/_lake/page_views_slim",
+     "pipeline": "medallion",
+     "columns": [
+      {
+       "name": "user_id",
+       "type": "int",
+       "nullable": true
+      },
+      {
+       "name": "page",
+       "type": "string",
+       "nullable": true
+      },
+      {
+       "name": "day",
+       "type": "string",
+       "nullable": true
+      }
+     ],
+     "upstream": [
+      "main.medallion.page_views_raw"
+     ],
+     "downstream": [
+      "main.reports.views_per_page"
+     ],
+     "updated": "2026-12-11T15:18:45.3784955Z",
+     "stats": {
+      "rows": 8,
+      "bytes": 301,
+      "files": 1,
+      "versions": 1,
+      "last_commit": "2026-12-11T15:18:47.4463511Z"
+     }
+    },
+    {
+     "catalog": "main",
+     "schema": "medallion",
+     "name": "users",
+     "type": "auto_cdc",
+     "format": "stream",
+     "location": "/srv/shop/_lake/users",
+     "pipeline": "medallion",
+     "columns": [
+      {
+       "name": "id",
+       "type": "int",
+       "nullable": true
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "nullable": true
+      },
+      {
+       "name": "country",
+       "type": "string",
+       "nullable": true
+      }
+     ],
+     "upstream": [
+      "source:users_cdc_files"
+     ],
+     "downstream": [
+      "main.medallion.views_per_country"
+     ],
+     "updated": "2026-12-11T15:18:45.3784955Z",
+     "stats": {
+      "rows": 2,
+      "bytes": 58,
+      "files": 1,
+      "versions": 1,
+      "last_commit": "2026-12-11T15:18:47.4474215Z"
+     }
+    },
+    {
+     "catalog": "main",
+     "schema": "medallion",
+     "name": "views_per_country",
+     "type": "materialized_view",
+     "format": "stream",
+     "location": "/srv/shop/_lake/views_per_country",
+     "pipeline": "medallion",
+     "columns": [
+      {
+       "name": "country",
+       "type": "string",
+       "nullable": true
+      },
+      {
+       "name": "views",
+       "type": "int",
+       "nullable": true
+      }
+     ],
+     "upstream": [
+      "main.medallion.page_views",
+      "main.medallion.users"
+     ],
+     "updated": "2026-12-11T15:18:45.3784955Z",
+     "stats": {
+      "rows": 1,
+      "bytes": 21,
+      "files": 1,
+      "versions": 1,
+      "last_commit": "2026-12-11T15:18:47.4474215Z"
+     }
+    },
+    {
+     "catalog": "main",
+     "schema": "medallion",
+     "name": "views_per_day",
+     "type": "materialized_view",
+     "format": "stream",
+     "location": "/srv/shop/_lake/views_per_day",
+     "pipeline": "medallion",
+     "columns": [
+      {
+       "name": "day",
+       "type": "string",
+       "nullable": true
+      },
+      {
+       "name": "views",
+       "type": "int",
+       "nullable": true
+      }
+     ],
+     "upstream": [
+      "main.medallion.page_views"
+     ],
+     "updated": "2026-12-11T15:18:45.3784955Z",
+     "stats": {
+      "rows": 3,
+      "bytes": 87,
+      "files": 1,
+      "versions": 1,
+      "last_commit": "2026-12-11T15:18:47.4458127Z"
+     }
+    }
+   ]
+  },
+  {
+   "catalog": "main",
+   "name": "reports",
+   "pipeline": "reports",
+   "tables": [
+    {
+     "catalog": "main",
+     "schema": "reports",
+     "name": "views_per_page",
+     "type": "materialized_view",
+     "format": "stream",
+     "location": "/srv/shop/_lake/views_per_page",
+     "pipeline": "reports",
+     "columns": [
+      {
+       "name": "page",
+       "type": "string",
+       "nullable": true
+      },
+      {
+       "name": "views",
+       "type": "int",
+       "nullable": true
+      }
+     ],
+     "upstream": [
+      "main.medallion.page_views_slim"
+     ],
+     "updated": "2026-12-11T15:18:45.3784955Z",
+     "stats": {
+      "rows": 4,
+      "bytes": 97,
+      "files": 1,
+      "versions": 1,
+      "last_commit": "2026-12-11T15:18:47.4998705Z"
+     }
+    }
+   ]
+  }
+ ],
+ "tables": 7
+}

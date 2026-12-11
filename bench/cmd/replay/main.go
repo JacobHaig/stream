@@ -160,18 +160,18 @@ func run() int {
 	res, err := replay.Run(ctx, replay.Config{Size: size, Seed: *seed, Dir: work,
 		Landing: landing, KeepInput: keepFiles, Full: *full, Measure: *measure,
 		Continuous: *continuous, Guard: func() error {
-			if free, ok := freeBytes(work); ok && free < 1<<30 {
+			if free, found := freeBytes(work); found && free < 1<<30 {
 				return fmt.Errorf("stopped: only %s free on the disk of %s", gib(free), work)
 			}
 			return nil
-		}, Log: func(s replay.BatchStat) {
-			if s.Checked && *memProfile != "" {
+		}, Log: func(batchStat replay.BatchStat) {
+			if batchStat.Checked && *memProfile != "" {
 				if err := writeHeap(*memProfile); err != nil {
 					fmt.Fprintln(os.Stderr, "replay: heap profile:", err)
 				}
 			}
-			if s.Batch%every == 0 || s.Restarted || s.Ratio() > 0.75 {
-				printBatch(s)
+			if batchStat.Batch%every == 0 || batchStat.Restarted || batchStat.Ratio() > 0.75 {
+				printBatch(batchStat)
 			}
 		}})
 	if err != nil {
@@ -218,8 +218,8 @@ func run() int {
 				got.Batches, want.Batches)
 			got.Batches = want.Batches
 		}
-		if d := replay.DiffGolden(got, want); d != "" {
-			fmt.Printf("FAIL: summary differs from %s:\n%s\n", path, d)
+		if diff := replay.DiffGolden(got, want); diff != "" {
+			fmt.Printf("FAIL: summary differs from %s:\n%s\n", path, diff)
 			failed = true
 		} else {
 			fmt.Println("golden: matches", path)
@@ -409,14 +409,14 @@ func memory(all []replay.BatchStat) {
 	var rows, allocBytes, allocObjects, stageBytes uint64
 	var cycles uint64
 	var live uint64
-	for _, s := range all {
-		rows += uint64(s.ViewRows + s.UserRows)
-		allocBytes += s.AllocBytes
-		allocObjects += s.AllocObjects
-		cycles += s.GCCycles
-		live = s.LiveHeap
-		for _, b := range s.StageBytes {
-			stageBytes += b
+	for _, batchStat := range all {
+		rows += uint64(batchStat.ViewRows + batchStat.UserRows)
+		allocBytes += batchStat.AllocBytes
+		allocObjects += batchStat.AllocObjects
+		cycles += batchStat.GCCycles
+		live = batchStat.LiveHeap
+		for _, stageAlloc := range batchStat.StageBytes {
+			stageBytes += stageAlloc
 		}
 	}
 	if rows == 0 {
@@ -431,22 +431,22 @@ func memory(all []replay.BatchStat) {
 	fmt.Println()
 	fmt.Println("quarter          rows   B/row   obj/row   peak heap   live heap")
 	for q := range 4 {
-		lo, hi := q*len(all)/4, (q+1)*len(all)/4
-		if hi <= lo {
+		quarterStart, quarterEnd := q*len(all)/4, (q+1)*len(all)/4
+		if quarterEnd <= quarterStart {
 			continue
 		}
-		var qr, qb, qo, peak uint64
-		for _, s := range all[lo:hi] {
-			qr += uint64(s.ViewRows + s.UserRows)
-			qb, qo = qb+s.AllocBytes, qo+s.AllocObjects
-			peak = max(peak, s.PeakHeap)
+		var quarterRows, quarterBytes, quarterObjects, peak uint64
+		for _, batchStat := range all[quarterStart:quarterEnd] {
+			quarterRows += uint64(batchStat.ViewRows + batchStat.UserRows)
+			quarterBytes, quarterObjects = quarterBytes+batchStat.AllocBytes, quarterObjects+batchStat.AllocObjects
+			peak = max(peak, batchStat.PeakHeap)
 		}
-		if qr == 0 {
+		if quarterRows == 0 {
 			continue
 		}
 		fmt.Printf("%-10s %10d %7.0f %9.2f %11s %11s\n",
-			fmt.Sprintf("%d-%d", all[lo].Batch, all[hi-1].Batch), qr,
-			float64(qb)/float64(qr), float64(qo)/float64(qr), mib(int64(peak)), mib(int64(all[hi-1].LiveHeap)))
+			fmt.Sprintf("%d-%d", all[quarterStart].Batch, all[quarterEnd-1].Batch), quarterRows,
+			float64(quarterBytes)/float64(quarterRows), float64(quarterObjects)/float64(quarterRows), mib(int64(peak)), mib(int64(all[quarterEnd-1].LiveHeap)))
 	}
 
 	if stageBytes == 0 {
@@ -460,12 +460,12 @@ func memory(all []replay.BatchStat) {
 	fmt.Println("A step or operator that allocated less than a span can report 0: the counters move a span at a time.")
 	fmt.Println("step            alloc MiB   alloc objects   B/row   obj/row   share")
 	for i, name := range replay.StageNames {
-		var b, o uint64
-		for _, s := range all {
-			b, o = b+s.StageBytes[i], o+s.StageObjects[i]
+		var stepBytes, stepObjects uint64
+		for _, batchStat := range all {
+			stepBytes, stepObjects = stepBytes+batchStat.StageBytes[i], stepObjects+batchStat.StageObjects[i]
 		}
-		fmt.Printf("%-12s %12.1f %15s %7.0f %9.2f %6.1f%%\n", name, float64(b)/(1<<20), count(o),
-			float64(b)/float64(rows), float64(o)/float64(rows), 100*float64(b)/float64(allocBytes))
+		fmt.Printf("%-12s %12.1f %15s %7.0f %9.2f %6.1f%%\n", name, float64(stepBytes)/(1<<20), count(stepObjects),
+			float64(stepBytes)/float64(rows), float64(stepObjects)/float64(rows), 100*float64(stepBytes)/float64(allocBytes))
 	}
 	other := allocBytes - stageBytes
 	fmt.Printf("%-12s %12.1f %15s %7s %9s %6.1f%%\n", "outside", float64(other)/(1<<20), "-", "-", "-",
@@ -474,34 +474,34 @@ func memory(all []replay.BatchStat) {
 	fmt.Println()
 	fmt.Println("layer           alloc MiB   alloc objects    rows in   B/row in  obj/row in")
 	for l := range replay.NumLayers {
-		var b, o uint64
-		var in int64
-		for _, s := range all {
-			b, o, in = b+s.LayerBytes[l], o+s.LayerObjects[l], in+s.LayerRowsIn[l]
+		var layerBytes, layerObjects uint64
+		var layerRowsIn int64
+		for _, batchStat := range all {
+			layerBytes, layerObjects, layerRowsIn = layerBytes+batchStat.LayerBytes[l], layerObjects+batchStat.LayerObjects[l], layerRowsIn+batchStat.LayerRowsIn[l]
 		}
-		if b == 0 && in == 0 {
+		if layerBytes == 0 && layerRowsIn == 0 {
 			continue
 		}
 		perB, perO := 0.0, 0.0
-		if in > 0 {
-			perB, perO = float64(b)/float64(in), float64(o)/float64(in)
+		if layerRowsIn > 0 {
+			perB, perO = float64(layerBytes)/float64(layerRowsIn), float64(layerObjects)/float64(layerRowsIn)
 		}
 		fmt.Printf("%-14s %10.1f %15s %10d %10.0f %11.2f\n",
-			replay.Layer(l), float64(b)/(1<<20), count(o), in, perB, perO)
+			replay.Layer(l), float64(layerBytes)/(1<<20), count(layerObjects), layerRowsIn, perB, perO)
 	}
 }
 
 // count writes a number of objects short: 1234567 as "1.23M".
-func count(n uint64) string {
+func count(objects uint64) string {
 	switch {
-	case n >= 1e9:
-		return fmt.Sprintf("%.2fG", float64(n)/1e9)
-	case n >= 1e6:
-		return fmt.Sprintf("%.2fM", float64(n)/1e6)
-	case n >= 1e3:
-		return fmt.Sprintf("%.2fk", float64(n)/1e3)
+	case objects >= 1e9:
+		return fmt.Sprintf("%.2fG", float64(objects)/1e9)
+	case objects >= 1e6:
+		return fmt.Sprintf("%.2fM", float64(objects)/1e6)
+	case objects >= 1e3:
+		return fmt.Sprintf("%.2fk", float64(objects)/1e3)
 	}
-	return fmt.Sprintf("%d", n)
+	return fmt.Sprintf("%d", objects)
 }
 
 func median(v []float64) float64 {

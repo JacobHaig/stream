@@ -13,16 +13,16 @@ import (
 // view downstream of silver that does not. Changing silver's filter makes
 // the next epoch a recompute: silver writes only the epoch's new data,
 // gold is recomputed by difference.
-func policyTiers(l *lake, where string) *dyn.Pipeline {
-	p := dyn.NewPipeline("tiers", dyn.Storage(l.storage))
-	p.StreamingTable("bronze", p.ReadFiles("raw", l.landing, dyn.JSON))
-	silver := p.ReadTable("bronze").Select("id", "amount")
+func policyTiers(lake *lake, where string) *dyn.Pipeline {
+	pipeline := dyn.NewPipeline("tiers", dyn.Storage(lake.storage))
+	pipeline.StreamingTable("bronze", pipeline.ReadFiles("raw", lake.landing, dyn.JSON))
+	silver := pipeline.ReadTable("bronze").Select("id", "amount")
 	if where != "" {
 		silver = silver.Where(where)
 	}
-	p.StreamingTable("silver", silver, dyn.Property(RefreshPolicy, PolicyNewDataOnly))
-	p.MaterializedView("gold", p.ReadTable("silver").GroupBy("amount").Agg(dyn.Count().As("n")))
-	return p
+	pipeline.StreamingTable("silver", silver, dyn.Property(RefreshPolicy, PolicyNewDataOnly))
+	pipeline.MaterializedView("gold", pipeline.ReadTable("silver").GroupBy("amount").Agg(dyn.Count().As("n")))
+	return pipeline
 }
 
 // TestSupersededEpochKeepsNewDataOnlyExactlyOnce. An epoch is planned and
@@ -49,25 +49,25 @@ func TestSupersededEpochKeepsNewDataOnlyExactlyOnce(t *testing.T) {
 
 	// The recorded run: the same two days, with epoch 2's writes marked.
 	rec := crashfs.New()
-	l := crashLake(t, rec, 0)
-	l.drop(day1...)
-	l.mustRun(policyTiers(l, ""))
-	l.drop(day2...)
+	lake := crashLake(t, rec, 0)
+	lake.drop(day1...)
+	lake.mustRun(policyTiers(lake, ""))
+	lake.drop(day2...)
 	mark := rec.Mark()
-	l.mustRun(policyTiers(l, ""))
+	lake.mustRun(policyTiers(lake, ""))
 	end := rec.Len()
 	t.Logf("epoch 2 wrote %d objects:\n%s", end-mark, rec.Trace(mark, end))
 
 	for at := mark; at <= end; at++ {
-		for _, m := range []crashfs.Model{crashfs.Kill, crashfs.PowerLoss} {
-			t.Run(nameAt(at-mark, m), func(t *testing.T) {
-				img := rec.Image(at, m, false)
-				cl := crashLake(t, img, 2)
+		for _, model := range []crashfs.Model{crashfs.Kill, crashfs.PowerLoss} {
+			t.Run(nameAt(at-mark, model), func(t *testing.T) {
+				img := rec.Image(at, model, false)
+				crashedLake := crashLake(t, img, 2)
 				// The next process starts with the changed definition.
-				if _, err := cl.run(policyTiers(cl, "amount > 5")); err != nil {
+				if _, err := crashedLake.run(policyTiers(crashedLake, "amount > 5")); err != nil {
 					t.Fatalf("run after the crash: %v", err)
 				}
-				got := snap(t, cl, tables)
+				got := snap(t, crashedLake, tables)
 				for _, name := range tables {
 					if !maps.Equal(got[name], want[name]) {
 						t.Errorf("%s after the crash = %v,\n want (no crash)        %v",
@@ -79,18 +79,18 @@ func TestSupersededEpochKeepsNewDataOnlyExactlyOnce(t *testing.T) {
 	}
 }
 
-func nameAt(i int, m crashfs.Model) string {
-	return "at_" + itoa(i) + "_" + m.String()
+func nameAt(offset int, model crashfs.Model) string {
+	return "at_" + itoa(offset) + "_" + model.String()
 }
 
-func itoa(i int) string {
-	if i == 0 {
+func itoa(number int) string {
+	if number == 0 {
 		return "0"
 	}
-	var b []byte
-	for i > 0 {
-		b = append([]byte{byte('0' + i%10)}, b...)
-		i /= 10
+	var digits []byte
+	for number > 0 {
+		digits = append([]byte{byte('0' + number%10)}, digits...)
+		number /= 10
 	}
-	return string(b)
+	return string(digits)
 }

@@ -98,11 +98,11 @@ func parseNodeKey(key string) (epoch uint64, ok bool) {
 
 // inlineBytes is how many of a chain's bytes ride in the manifest.
 func inlineBytes(chain []nodeRef) int {
-	n := 0
-	for _, f := range chain {
-		n += len(f.Data)
+	inlined := 0
+	for _, ref := range chain {
+		inlined += len(ref.Data)
 	}
-	return n
+	return inlined
 }
 
 // size is the number of bytes of the node's files.
@@ -150,11 +150,11 @@ func (c checkpoints) readManifest(ctx context.Context, epoch uint64) (*stateMani
 	return checkManifest(epoch, &m)
 }
 
-func checkManifest(epoch uint64, m *stateManifest) (*stateManifest, bool, error) {
-	if m.Version != manifestVersion {
-		return nil, false, permanent(fmt.Errorf("state manifest of epoch %d has version %d; this engine reads version %d", epoch, m.Version, manifestVersion))
+func checkManifest(epoch uint64, manifest *stateManifest) (*stateManifest, bool, error) {
+	if manifest.Version != manifestVersion {
+		return nil, false, permanent(fmt.Errorf("state manifest of epoch %d has version %d; this engine reads version %d", epoch, manifest.Version, manifestVersion))
 	}
-	return m, true, nil
+	return manifest, true, nil
 }
 
 // saveState writes the state of r.g after epoch: the changed nodes (as
@@ -473,8 +473,8 @@ func (r *runner) pruneState(ctx context.Context, keepFrom, upTo uint64) error {
 		if err != nil {
 			return err
 		}
-		if e, ok := parseEpochKey(info.Key, commitsDir, ".json"); ok && e >= keepFrom {
-			kept = append(kept, e)
+		if epoch, parsed := parseEpochKey(info.Key, commitsDir, ".json"); parsed && epoch >= keepFrom {
+			kept = append(kept, epoch)
 		}
 	}
 	for info, err := range c.b.List(ctx, stateDir) {
@@ -485,7 +485,7 @@ func (r *runner) pruneState(ctx context.Context, keepFrom, upTo uint64) error {
 		case strings.HasPrefix(k, nodesDir):
 			files = append(files, k)
 		default:
-			if e, ok := parseEpochKey(k, stateDir, ".json"); ok && e < keepFrom {
+			if epoch, parsed := parseEpochKey(k, stateDir, ".json"); parsed && epoch < keepFrom {
 				old = append(old, k)
 			} else if e, ok := parseEpochKey(k, stateDir, ".gob"); ok && e < keepFrom {
 				old = append(old, k)

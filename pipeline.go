@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/uhstray-io/stream/internal/catalog"
 	"github.com/uhstray-io/stream/internal/sql/ast"
 	"github.com/uhstray-io/stream/internal/sql/bind"
 	"github.com/uhstray-io/stream/internal/sql/parser"
@@ -170,8 +171,8 @@ func MaxBytesPerEpoch(n int64) ReadOption {
 // writer that appends to a file under its final name instead of renaming a
 // finished file into place. The default, 0, reads a file as soon as it is
 // listed. In SQL: settleFor => '5s'.
-func SettleFor(d time.Duration) ReadOption {
-	return func(o map[string]string) { o["settlefor"] = d.String() }
+func SettleFor(duration time.Duration) ReadOption {
+	return func(options map[string]string) { options["settlefor"] = duration.String() }
 }
 
 // FileOption sets a read_files option by name, as in SQL: FileOption("sep", ";").
@@ -560,7 +561,10 @@ func LoadSQLDir(dir string, opts ...PipelineOption) (*Pipeline, error) {
 }
 
 func (p *Pipeline) bindConfig() *bind.Config {
-	return &bind.Config{Sources: p.sources(), Funcs: p.funcs, Views: p.views}
+	// The pipeline is one schema of the lake's catalog, so its SQL may
+	// name its own tables in full: main.<pipeline>.<table>.
+	return &bind.Config{Sources: p.sources(), Funcs: p.funcs, Views: p.views,
+		Catalog: catalog.DefaultCatalog, Schema: p.name}
 }
 
 // condition converts a condition argument: an Expr, or SQL text.

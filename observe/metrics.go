@@ -18,27 +18,41 @@ import (
 type Metrics struct {
 	Registry *m.Registry
 
-	Updates           *m.CounterVec   // pipeline, cause, state
-	UpdateDuration    *m.HistogramVec // pipeline, cause
-	Epochs            *m.CounterVec   // pipeline
-	EpochRetries      *m.CounterVec   // pipeline
-	RowsWritten       *m.CounterVec   // pipeline, table, sign
-	RowsRead          *m.CounterVec   // pipeline, table
-	BytesWritten      *m.CounterVec   // pipeline, table
-	StageDuration     *m.HistogramVec // pipeline, stage
-	ExpectationPassed *m.CounterVec   // pipeline, table, expectation
-	ExpectationFailed *m.CounterVec   // pipeline, table, expectation
-	TableDecisions    *m.CounterVec   // pipeline, table, decision
-	SchemaChanges     *m.CounterVec   // pipeline, table
-	SourceBacklog     *m.GaugeVec     // pipeline, source
-	SourcePoll        *m.HistogramVec // pipeline
-	StateBytes        *m.GaugeVec     // pipeline, node
-	PipelineState     *m.GaugeVec     // pipeline, state
-	TableBytes        *m.GaugeVec     // pipeline, table
-	TableFiles        *m.GaugeVec     // pipeline, table
-	TableRows         *m.GaugeVec     // pipeline, table
-	TableVersions     *m.GaugeVec     // pipeline, table
-	TableLastCommit   *m.GaugeVec     // pipeline, table
+	Updates            *m.CounterVec   // pipeline, cause, state
+	UpdateDuration     *m.HistogramVec // pipeline, cause
+	Epochs             *m.CounterVec   // pipeline
+	EpochRetries       *m.CounterVec   // pipeline
+	RowsWritten        *m.CounterVec   // pipeline, table, sign
+	RowsRead           *m.CounterVec   // pipeline, table
+	BytesWritten       *m.CounterVec   // pipeline, table
+	StageDuration      *m.HistogramVec // pipeline, stage
+	ExpectationPassed  *m.CounterVec   // pipeline, table, expectation
+	ExpectationFailed  *m.CounterVec   // pipeline, table, expectation
+	ExpectationDropped *m.CounterVec   // pipeline, table, expectation
+	SourceRowsRead     *m.CounterVec   // pipeline, source
+	SourceBytesRead    *m.CounterVec   // pipeline, source
+	SourceRead         *m.HistogramVec // pipeline, source
+	StateRows          *m.GaugeVec     // pipeline, node
+	StateRowsUpdated   *m.CounterVec   // pipeline, node
+	StateRowsRemoved   *m.CounterVec   // pipeline, node
+	TableFilesAdded    *m.CounterVec   // pipeline, table
+	TableFilesRemoved  *m.CounterVec   // pipeline, table
+	Failures           *m.CounterVec   // pipeline, kind
+	EpochAllocBytes    *m.CounterVec   // pipeline
+	EpochGCPause       *m.CounterVec   // pipeline
+	EpochCPU           *m.CounterVec   // pipeline
+	EpochHeapBytes     *m.GaugeVec     // pipeline
+	TableDecisions     *m.CounterVec   // pipeline, table, decision
+	SchemaChanges      *m.CounterVec   // pipeline, table
+	SourceBacklog      *m.GaugeVec     // pipeline, source
+	SourcePoll         *m.HistogramVec // pipeline
+	StateBytes         *m.GaugeVec     // pipeline, node
+	PipelineState      *m.GaugeVec     // pipeline, state
+	TableBytes         *m.GaugeVec     // pipeline, table
+	TableFiles         *m.GaugeVec     // pipeline, table
+	TableRows          *m.GaugeVec     // pipeline, table
+	TableVersions      *m.GaugeVec     // pipeline, table
+	TableLastCommit    *m.GaugeVec     // pipeline, table
 
 	rt *runtimeReader
 }
@@ -58,6 +72,20 @@ func NewMetrics() *Metrics {
 	x.StageDuration = reg.Histogram("stream_epoch_stage_seconds", "How long each stage of a committed epoch took: plan, read, compute, write, checkpoint.", m.DefBuckets, "pipeline", "stage")
 	x.ExpectationPassed = reg.Counter("stream_expectation_passed_total", "Rows that passed an expectation.", "pipeline", "table", "expectation")
 	x.ExpectationFailed = reg.Counter("stream_expectation_failed_total", "Rows that failed an expectation.", "pipeline", "table", "expectation")
+	x.ExpectationDropped = reg.Counter("stream_expectation_dropped_total", "Rows kept out of a table by an expectation whose policy is drop.", "pipeline", "table", "expectation")
+	x.SourceRowsRead = reg.Counter("stream_source_rows_read_total", "Changes read from a source.", "pipeline", "source")
+	x.SourceBytesRead = reg.Counter("stream_source_bytes_read_total", "Bytes read from a source, where it can say.", "pipeline", "source")
+	x.SourceRead = reg.Histogram("stream_source_read_seconds", "How long reading one epoch's data from a source took.", m.DefBuckets, "pipeline", "source")
+	x.StateRows = reg.Gauge("stream_state_rows", "Entries an operator's state holds after the last epoch.", "pipeline", "node")
+	x.StateRowsUpdated = reg.Counter("stream_state_rows_updated_total", "State entries added or changed.", "pipeline", "node")
+	x.StateRowsRemoved = reg.Counter("stream_state_rows_removed_total", "State entries dropped.", "pipeline", "node")
+	x.TableFilesAdded = reg.Counter("stream_table_files_added_total", "Data files added to a table.", "pipeline", "table")
+	x.TableFilesRemoved = reg.Counter("stream_table_files_removed_total", "Data files removed from a table.", "pipeline", "table")
+	x.Failures = reg.Counter("stream_failures_total", "Epoch attempts that failed, by where the failure came from.", "pipeline", "kind")
+	x.EpochAllocBytes = reg.Counter("stream_epoch_alloc_bytes_total", "Heap bytes the process allocated while epochs of this pipeline ran.", "pipeline")
+	x.EpochGCPause = reg.Counter("stream_epoch_gc_pause_seconds_total", "Time the world was stopped for GC while epochs of this pipeline ran.", "pipeline")
+	x.EpochCPU = reg.Counter("stream_epoch_cpu_seconds_total", "CPU time the process used while epochs of this pipeline ran.", "pipeline")
+	x.EpochHeapBytes = reg.Gauge("stream_epoch_heap_bytes", "Live heap at the end of this pipeline's last epoch.", "pipeline")
 	x.TableDecisions = reg.Counter("stream_table_decisions_total", "Decisions for tables when their pipeline started: new, unchanged, schema_grew, recompute, new_data_only, breaking.", "pipeline", "table", "decision")
 	x.SchemaChanges = reg.Counter("stream_schema_changes_total", "Schema changes of tables, after the initial schema.", "pipeline", "table")
 	x.SourceBacklog = reg.Gauge("stream_source_backlog", "Files or table versions waiting in a source.", "pipeline", "source")

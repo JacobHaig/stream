@@ -5,20 +5,24 @@
  "reason": "run now",
  "trigger": "every 1h0m0s",
  "state": "completed",
- "queued": "2026-12-08T02:47:19.970006Z",
- "started": "2026-12-08T02:47:19.970383Z",
- "ended": "2026-12-08T02:47:19.970512Z",
+ "queued": "2026-12-11T15:18:46.7812026Z",
+ "started": "2026-12-11T15:18:46.7817402Z",
+ "ended": "2026-12-11T15:18:46.7822609Z",
  "duration_ms": 0,
  "rows": 0,
  "rows_added": 0,
  "rows_removed": 0,
  "rows_read": 0,
+ "bytes_read": 0,
  "bytes_written": 0,
  "retries": 0,
+ "failures": 0,
  "expectations": {
   "passed": 0,
-  "failed": 0
+  "failed": 0,
+  "dropped": 0
  },
+ "sources": [],
  "recomputed": [],
  "schema_changes": [],
  "flows_done": 0,
@@ -43,6 +47,12 @@
    "rows_removed": 0,
    "rows_read": 0,
    "bytes": 0,
+   "bytes_data": 0,
+   "bytes_log": 0,
+   "files_added": 0,
+   "files_removed": 0,
+   "rows_total": 0,
+   "dropped": 0,
    "expectations": [],
    "schema_changes": [],
    "operators": [
@@ -61,7 +71,10 @@
      "time_ms": 0,
      "time_us": 0,
      "time_ns": 0,
-     "state_bytes": 0
+     "state_bytes": 0,
+     "state_rows": 0,
+     "state_rows_updated": 0,
+     "state_rows_removed": 0
     },
     {
      "id": 2,
@@ -79,7 +92,10 @@
      "time_ms": 0,
      "time_us": 0,
      "time_ns": 0,
-     "state_bytes": 0
+     "state_bytes": 0,
+     "state_rows": 0,
+     "state_rows_updated": 0,
+     "state_rows_removed": 0
     },
     {
      "id": 3,
@@ -94,7 +110,10 @@
      "time_ms": 0,
      "time_us": 0,
      "time_ns": 0,
-     "state_bytes": 0
+     "state_bytes": 0,
+     "state_rows": 0,
+     "state_rows_updated": 0,
+     "state_rows_removed": 0
     }
    ],
    "plan": "table  [materialized_view views_per_page]\n└─ aggregate  [page, count(*) AS views GROUP BY page]\n   └─ scan  [source page_views_slim_feed]",
@@ -118,7 +137,7 @@
  "events": [
   {
    "seq": 101,
-   "time": "2026-12-08T02:47:19.970383Z",
+   "time": "2026-12-11T15:18:46.7817402Z",
    "pipeline": "reports",
    "update_id": "6",
    "type": "run_started",
@@ -128,7 +147,7 @@
   },
   {
    "seq": 103,
-   "time": "2026-12-08T02:47:19.970402Z",
+   "time": "2026-12-11T15:18:46.7817402Z",
    "pipeline": "reports",
    "update_id": "6",
    "type": "table_decision",
@@ -140,7 +159,7 @@
   },
   {
    "seq": 105,
-   "time": "2026-12-08T02:47:19.970508Z",
+   "time": "2026-12-11T15:18:46.7822609Z",
    "pipeline": "reports",
    "update_id": "6",
    "type": "run_completed",

@@ -38,7 +38,7 @@ type SkipReporter interface {
 // replaces its count instead of adding a second one, so a replay after a
 // crash, or Read after Latest, does not inflate the total.
 type skipTally struct {
-	mu    sync.Mutex
+	mutex sync.Mutex
 	epoch string          // the offset the counted epoch ends at
 	count int64           // the records that epoch dropped
 	total int64           // the records dropped since the source was made
@@ -47,37 +47,37 @@ type skipTally struct {
 
 // record states that the epoch ending at offset to dropped n records, the
 // last of them last (nil for none).
-func (t *skipTally) record(to []byte, n int64, last *BadRecordError) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if key := string(to); key != t.epoch {
-		t.epoch, t.count = key, 0
+func (tally *skipTally) record(offset []byte, dropped int64, last *BadRecordError) {
+	tally.mutex.Lock()
+	defer tally.mutex.Unlock()
+	if key := string(offset); key != tally.epoch {
+		tally.epoch, tally.count = key, 0
 	}
-	t.total += n - t.count
-	t.count = n
+	tally.total += dropped - tally.count
+	tally.count = dropped
 	if last != nil {
-		t.last = last
+		tally.last = last
 	}
 }
 
-func (t *skipTally) stats() SkipStats {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return SkipStats{Epoch: t.count, Total: t.total, Last: t.last}
+func (tally *skipTally) stats() SkipStats {
+	tally.mutex.Lock()
+	defer tally.mutex.Unlock()
+	return SkipStats{Epoch: tally.count, Total: tally.total, Last: tally.last}
 }
 
 // skipCounter counts the records of one epoch on their way to the
 // SkipBadRecords callback. The records of an epoch are handed over in file
 // order from one goroutine (see decodeOrdered), so this needs no lock.
 type skipCounter struct {
-	on   func(*BadRecordError) // the SkipBadRecords callback, may be nil
-	n    int64
-	last *BadRecordError
+	onSkip  func(*BadRecordError) // the SkipBadRecords callback, may be nil
+	dropped int64
+	last    *BadRecordError
 }
 
-func (c *skipCounter) add(bad *BadRecordError) {
-	c.n, c.last = c.n+1, bad
-	if c.on != nil {
-		c.on(bad)
+func (counter *skipCounter) add(bad *BadRecordError) {
+	counter.dropped, counter.last = counter.dropped+1, bad
+	if counter.onSkip != nil {
+		counter.onSkip(bad)
 	}
 }

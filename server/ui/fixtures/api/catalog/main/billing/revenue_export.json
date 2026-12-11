@@ -1,0 +1,210 @@
+{
+ "catalog": "main",
+ "schema": "billing",
+ "name": "revenue_export",
+ "type": "sink",
+ "format": "stream",
+ "location": "/srv/demo/_lake/revenue_export",
+ "pipeline": "billing",
+ "columns": [
+  {
+   "name": "day",
+   "type": "TIMESTAMP",
+   "nullable": false
+  },
+  {
+   "name": "revenue",
+   "type": "DECIMAL(22,2)",
+   "nullable": true
+  },
+  {
+   "name": "invoices",
+   "type": "BIGINT",
+   "nullable": false
+  }
+ ],
+ "properties": {
+  "layer": "gold"
+ },
+ "upstream": [
+  "main.billing.revenue_daily"
+ ],
+ "downstream": [],
+ "updated": "2026-12-07T15:42:00.000Z",
+ "schema_history": [
+  {
+   "version": 1,
+   "table_version": 1,
+   "time": "2026-12-07T14:46:40.828Z",
+   "changes": [
+    "initial schema: day, revenue, invoices"
+   ],
+   "columns": [
+    {
+     "name": "day",
+     "type": "TIMESTAMP",
+     "nullable": false
+    },
+    {
+     "name": "revenue",
+     "type": "DECIMAL(22,2)",
+     "nullable": true
+    },
+    {
+     "name": "invoices",
+     "type": "BIGINT",
+     "nullable": false
+    }
+   ]
+  }
+ ],
+ "versions": [
+  {
+   "version": 10,
+   "time": "2026-12-07T15:36:43.271Z",
+   "operation": "WRITE",
+   "writer": "billing/revenue_export",
+   "epoch": 10,
+   "rows": 15869,
+   "rows_added": 806,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 78182,
+   "data_change": true
+  },
+  {
+   "version": 9,
+   "time": "2026-12-07T15:31:43.191Z",
+   "operation": "WRITE",
+   "writer": "billing/revenue_export",
+   "epoch": 9,
+   "rows": 15063,
+   "rows_added": 2162,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 298356,
+   "data_change": true
+  },
+  {
+   "version": 8,
+   "time": "2026-12-07T15:26:43.151Z",
+   "operation": "WRITE",
+   "writer": "billing/revenue_export",
+   "epoch": 8,
+   "rows": 12901,
+   "rows_added": 2360,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 226560,
+   "data_change": true
+  },
+  {
+   "version": 7,
+   "time": "2026-12-07T15:21:46.233Z",
+   "operation": "WRITE",
+   "writer": "billing/revenue_export",
+   "epoch": 7,
+   "rows": 10541,
+   "rows_added": 1368,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 138168,
+   "data_change": true
+  },
+  {
+   "version": 6,
+   "time": "2026-12-07T15:11:45.624Z",
+   "operation": "WRITE",
+   "writer": "billing/revenue_export",
+   "epoch": 6,
+   "rows": 9173,
+   "rows_added": 2429,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 301196,
+   "data_change": true
+  },
+  {
+   "version": 5,
+   "time": "2026-12-07T15:06:46.317Z",
+   "operation": "WRITE",
+   "writer": "billing/revenue_export",
+   "epoch": 5,
+   "rows": 6744,
+   "rows_added": 1966,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 277206,
+   "data_change": true
+  },
+  {
+   "version": 4,
+   "time": "2026-12-07T15:01:43.515Z",
+   "operation": "WRITE",
+   "writer": "billing/revenue_export",
+   "epoch": 4,
+   "rows": 4778,
+   "rows_added": 2077,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 211854,
+   "data_change": true
+  },
+  {
+   "version": 3,
+   "time": "2026-12-07T14:56:43.077Z",
+   "operation": "WRITE",
+   "writer": "billing/revenue_export",
+   "epoch": 3,
+   "rows": 2701,
+   "rows_added": 583,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 88616,
+   "data_change": true
+  },
+  {
+   "version": 2,
+   "time": "2026-12-07T14:51:44.838Z",
+   "operation": "WRITE",
+   "writer": "billing/revenue_export",
+   "epoch": 2,
+   "rows": 2118,
+   "rows_added": 1221,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 173382,
+   "data_change": true
+  },
+  {
+   "version": 1,
+   "time": "2026-12-07T14:46:43.582Z",
+   "operation": "WRITE",
+   "writer": "billing/revenue_export",
+   "epoch": 1,
+   "rows": 897,
+   "rows_added": 897,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 101361,
+   "data_change": true
+  }
+ ],
+ "stats": {
+  "rows": 15869,
+  "bytes": 1894881,
+  "files": 10,
+  "versions": 10,
+  "last_commit": "2026-12-07T15:36:43.271Z"
+ }
+}
