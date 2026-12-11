@@ -83,6 +83,18 @@ func jsonShape(shape string) func(rows int) []byte {
 				out.WriteString("}\n")
 			case "long strings":
 				fmt.Fprintf(&out, `{"id":%d,"blob":%q}`+"\n", index, longText(2048))
+			case "shuffled fields":
+				// Every row names the same ten fields in a different
+				// order, which is what defeats the reader's memory of
+				// where the field at each position went last time.
+				out.WriteByte('{')
+				for column := range 10 {
+					if column > 0 {
+						out.WriteByte(',')
+					}
+					fmt.Fprintf(&out, `"col_%d":%d`, (column*7+index)%10, index+column)
+				}
+				out.WriteString("}\n")
 			}
 		}
 		return out.Bytes()
@@ -138,6 +150,7 @@ func TestJSONRowsAllocationsPerRow(t *testing.T) {
 		{"narrow", 1.10},
 		{"wide", 1.10},
 		{"long strings", 2.10}, // the value does not fit the builder's first slab
+		{"shuffled fields", 1.10},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
 			perRow := allocationsPerRow(t, 2000, 8000, jsonShape(shape.name), readEveryJSONRow)
@@ -202,4 +215,37 @@ func TestReaderStartAllocationsDoNotGrowWithTheSample(t *testing.T) {
 	if perRow > 2.20 {
 		t.Errorf("each sampled record costs %.3f allocations, ceiling 2.20", perRow)
 	}
+}
+
+// BenchmarkCSVManySmallFiles decodes a folder's worth of small CSV files,
+// which is the shape that pays the cost of opening a file over and over:
+// the header, the type sample and the name cache, once per file. Its
+// columns are a date, a version and a range, all of which start with a
+// digit and are not numbers.
+func BenchmarkCSVManySmallFiles(b *testing.B) {
+	const (
+		files       = 200
+		rowsPerFile = 60
+	)
+	var out bytes.Buffer
+	out.WriteString("day,version,range\n")
+	for index := range rowsPerFile {
+		fmt.Fprintf(&out, "2026-12-%02d,1.2.3,%d-%d\n", index%28+1, index, index+1)
+	}
+	file := out.Bytes()
+	b.SetBytes(int64(len(file)) * files)
+	b.ReportAllocs()
+	rows := 0
+	for b.Loop() {
+		for range files {
+			reader := CSVRows(bytes.NewReader(file))
+			for {
+				if _, err := reader.Next(); err != nil {
+					break
+				}
+				rows++
+			}
+		}
+	}
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*files*rowsPerFile), "ns/row")
 }
