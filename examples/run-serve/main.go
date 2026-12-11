@@ -48,7 +48,7 @@ const orders = `{"order_id":101,"customer_id":1,"amount":120}
 type options struct {
 	dir     string        // the project folder; empty means a new temporary folder
 	keep    bool          // keep the temporary folder
-	addr   string        // the listen address
+	addr    string        // the listen address
 	runFor  time.Duration // how long the service stays up after the demo
 	wait    bool          // stay up until Ctrl-C instead
 	verbose bool          // print the service's log
