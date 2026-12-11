@@ -1,0 +1,20 @@
+{
+ "catalog": "main",
+ "schema": "default",
+ "name": "legacy_orders",
+ "type": "table",
+ "format": "parquet",
+ "location": "/srv/demo/_lake/legacy_orders",
+ "comment": "Left by the old loader; no pipeline writes it.",
+ "stats": {
+  "rows": null,
+  "bytes": 4194304,
+  "files": 3,
+  "versions": 0,
+  "last_commit": null
+ },
+ "error": "read failed: unsupported table format \"parquet\"",
+ "columns": [],
+ "schema_history": [],
+ "versions": []
+}

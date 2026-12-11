@@ -1,0 +1,183 @@
+{
+ "catalog": "main",
+ "schema": "billing",
+ "name": "invoices_bronze",
+ "version": 12,
+ "columns": [
+  {
+   "name": "invoice_id",
+   "type": "STRING",
+   "nullable": true
+  },
+  {
+   "name": "customer_id",
+   "type": "STRING",
+   "nullable": true
+  },
+  {
+   "name": "amount",
+   "type": "STRING",
+   "nullable": true
+  },
+  {
+   "name": "issued_at",
+   "type": "STRING",
+   "nullable": true
+  }
+ ],
+ "rows": [
+  [
+   "inv-9903",
+   "cus-9704",
+   "amo-8786",
+   "iss-9403"
+  ],
+  [
+   "inv-9697",
+   "cus-1929",
+   "amo-1856",
+   "iss-8816"
+  ],
+  [
+   "inv-8453",
+   "cus-5952",
+   "amo-2235",
+   "iss-7212"
+  ],
+  [
+   "inv-4794",
+   "cus-9456",
+   "amo-8585",
+   "iss-2057"
+  ],
+  [
+   "inv-6572",
+   "cus-4418",
+   "amo-2514",
+   "iss-9949"
+  ],
+  [
+   "inv-7840",
+   "cus-8103",
+   "amo-2992",
+   "iss-3039"
+  ],
+  [
+   "inv-3451",
+   "cus-1697",
+   "amo-8544",
+   "iss-2212"
+  ],
+  [
+   "inv-3177",
+   "cus-2160",
+   "amo-1757",
+   "iss-3742"
+  ],
+  [
+   "inv-9481",
+   "cus-8110",
+   "amo-3857",
+   "iss-3385"
+  ],
+  [
+   "inv-6333",
+   "cus-3849",
+   "amo-7371",
+   "iss-6083"
+  ],
+  [
+   "inv-8727",
+   "cus-9818",
+   "amo-4145",
+   "iss-1772"
+  ],
+  [
+   "inv-8763",
+   "cus-8097",
+   "amo-4224",
+   "iss-6959"
+  ],
+  [
+   "inv-7461",
+   "cus-5753",
+   "amo-6372",
+   "iss-4047"
+  ],
+  [
+   "inv-8672",
+   "cus-6125",
+   "amo-9239",
+   "iss-8600"
+  ],
+  [
+   "inv-6755",
+   "cus-2368",
+   "amo-1445",
+   "iss-2007"
+  ],
+  [
+   "inv-1884",
+   "cus-1848",
+   "amo-6087",
+   "iss-9236"
+  ],
+  [
+   "inv-7143",
+   "cus-2189",
+   "amo-5454",
+   "iss-9652"
+  ],
+  [
+   "inv-4789",
+   "cus-4088",
+   "amo-5944",
+   "iss-1075"
+  ],
+  [
+   "inv-9337",
+   "cus-4184",
+   "amo-1467",
+   "iss-8564"
+  ],
+  [
+   "inv-1340",
+   "cus-3600",
+   "amo-9831",
+   "iss-2593"
+  ],
+  [
+   "inv-2017",
+   "cus-6947",
+   "amo-7896",
+   "iss-8609"
+  ],
+  [
+   "inv-3119",
+   "cus-6908",
+   "amo-7499",
+   "iss-8140"
+  ],
+  [
+   "inv-8669",
+   "cus-5690",
+   "amo-3417",
+   "iss-7941"
+  ],
+  [
+   "inv-6465",
+   "cus-9958",
+   "amo-3888",
+   "iss-7851"
+  ],
+  [
+   "inv-4498",
+   "cus-1052",
+   "amo-5456",
+   "iss-5331"
+  ]
+ ],
+ "limit": 100,
+ "total": 25,
+ "truncated": false
+}

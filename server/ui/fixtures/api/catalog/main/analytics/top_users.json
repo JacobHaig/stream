@@ -1,0 +1,325 @@
+{
+ "catalog": "main",
+ "schema": "analytics",
+ "name": "top_users",
+ "type": "materialized_view",
+ "format": "stream",
+ "location": "/srv/demo/_lake/top_users",
+ "pipeline": "analytics",
+ "comment": "The most active users over the trailing window.",
+ "columns": [
+  {
+   "name": "user_id",
+   "type": "BIGINT",
+   "nullable": false
+  },
+  {
+   "name": "country",
+   "type": "STRING",
+   "nullable": true
+  },
+  {
+   "name": "views",
+   "type": "BIGINT",
+   "nullable": false
+  }
+ ],
+ "properties": {
+  "layer": "gold"
+ },
+ "upstream": [
+  "main.analytics.page_views"
+ ],
+ "downstream": [
+  "main.customer_360.customer_profile"
+ ],
+ "updated": "2026-12-07T15:42:00.000Z",
+ "schema_history": [
+  {
+   "version": 1,
+   "table_version": 1,
+   "time": "2026-12-07T15:24:42.890Z",
+   "changes": [
+    "initial schema: user_id, country, views"
+   ],
+   "columns": [
+    {
+     "name": "user_id",
+     "type": "BIGINT",
+     "nullable": false
+    },
+    {
+     "name": "country",
+     "type": "STRING",
+     "nullable": true
+    },
+    {
+     "name": "views",
+     "type": "BIGINT",
+     "nullable": false
+    }
+   ]
+  }
+ ],
+ "versions": [
+  {
+   "version": 18,
+   "time": "2026-12-07T15:41:44.227Z",
+   "operation": "WRITE",
+   "writer": "analytics/top_users",
+   "epoch": 18,
+   "rows": 4463,
+   "rows_added": 272,
+   "rows_removed": 163,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 36720,
+   "data_change": true
+  },
+  {
+   "version": 17,
+   "time": "2026-12-07T15:40:43.789Z",
+   "operation": "WRITE",
+   "writer": "analytics/top_users",
+   "epoch": 17,
+   "rows": 4354,
+   "rows_added": 944,
+   "rows_removed": 566,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 93456,
+   "data_change": true
+  },
+  {
+   "version": 16,
+   "time": "2026-12-07T15:39:42.913Z",
+   "operation": "WRITE",
+   "writer": "analytics/top_users",
+   "epoch": 16,
+   "rows": 3976,
+   "rows_added": 414,
+   "rows_removed": 248,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 65412,
+   "data_change": true
+  },
+  {
+   "version": 15,
+   "time": "2026-12-07T15:38:41.263Z",
+   "operation": "WRITE",
+   "writer": "analytics/top_users",
+   "epoch": 15,
+   "rows": 3810,
+   "rows_added": 811,
+   "rows_removed": 487,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 102186,
+   "data_change": true
+  },
+  {
+   "version": 14,
+   "time": "2026-12-07T15:37:44.524Z",
+   "operation": "WRITE",
+   "writer": "analytics/top_users",
+   "epoch": 14,
+   "rows": 3486,
+   "rows_added": 500,
+   "rows_removed": 300,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 72000,
+   "data_change": true
+  },
+  {
+   "version": 13,
+   "time": "2026-12-07T15:36:44.382Z",
+   "operation": "WRITE",
+   "writer": "analytics/top_users",
+   "epoch": 13,
+   "rows": 3286,
+   "rows_added": 1188,
+   "rows_removed": 713,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 146124,
+   "data_change": true
+  },
+  {
+   "version": 12,
+   "time": "2026-12-07T15:35:42.709Z",
+   "operation": "WRITE",
+   "writer": "analytics/top_users",
+   "epoch": 12,
+   "rows": 2811,
+   "rows_added": 1076,
+   "rows_removed": 646,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 122664,
+   "data_change": true
+  },
+  {
+   "version": 11,
+   "time": "2026-12-07T15:34:46.672Z",
+   "operation": "WRITE",
+   "writer": "analytics/top_users",
+   "epoch": 11,
+   "rows": 2381,
+   "rows_added": 806,
+   "rows_removed": 484,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 124930,
+   "data_change": true
+  },
+  {
+   "version": 10,
+   "time": "2026-12-07T15:33:42.572Z",
+   "operation": "WRITE",
+   "writer": "analytics/top_users",
+   "epoch": 10,
+   "rows": 2059,
+   "rows_added": 318,
+   "rows_removed": 191,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 34344,
+   "data_change": true
+  },
+  {
+   "version": 9,
+   "time": "2026-12-07T15:32:44.259Z",
+   "operation": "WRITE",
+   "writer": "analytics/top_users",
+   "epoch": 9,
+   "rows": 1932,
+   "rows_added": 492,
+   "rows_removed": 295,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 44280,
+   "data_change": true
+  },
+  {
+   "version": 8,
+   "time": "2026-12-07T15:31:41.625Z",
+   "operation": "WRITE",
+   "writer": "analytics/top_users",
+   "epoch": 8,
+   "rows": 1735,
+   "rows_added": 953,
+   "rows_removed": 572,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 151527,
+   "data_change": true
+  },
+  {
+   "version": 7,
+   "time": "2026-12-07T15:30:41.692Z",
+   "operation": "WRITE",
+   "writer": "analytics/top_users",
+   "epoch": 7,
+   "rows": 1354,
+   "rows_added": 578,
+   "rows_removed": 347,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 91902,
+   "data_change": true
+  },
+  {
+   "version": 6,
+   "time": "2026-12-07T15:29:42.756Z",
+   "operation": "WRITE",
+   "writer": "analytics/top_users",
+   "epoch": 6,
+   "rows": 1123,
+   "rows_added": 321,
+   "rows_removed": 193,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 29211,
+   "data_change": true
+  },
+  {
+   "version": 5,
+   "time": "2026-12-07T15:28:43.567Z",
+   "operation": "WRITE",
+   "writer": "analytics/top_users",
+   "epoch": 5,
+   "rows": 995,
+   "rows_added": 804,
+   "rows_removed": 482,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 83616,
+   "data_change": true
+  },
+  {
+   "version": 4,
+   "time": "2026-12-07T15:27:42.062Z",
+   "operation": "WRITE",
+   "writer": "analytics/top_users",
+   "epoch": 4,
+   "rows": 673,
+   "rows_added": 449,
+   "rows_removed": 269,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 61513,
+   "data_change": true
+  },
+  {
+   "version": 3,
+   "time": "2026-12-07T15:26:44.226Z",
+   "operation": "WRITE",
+   "writer": "analytics/top_users",
+   "epoch": 3,
+   "rows": 493,
+   "rows_added": 406,
+   "rows_removed": 244,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 53186,
+   "data_change": true
+  },
+  {
+   "version": 2,
+   "time": "2026-12-07T15:25:44.725Z",
+   "operation": "WRITE",
+   "writer": "analytics/top_users",
+   "epoch": 2,
+   "rows": 331,
+   "rows_added": 632,
+   "rows_removed": 379,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 60672,
+   "data_change": true
+  },
+  {
+   "version": 1,
+   "time": "2026-12-07T15:24:44.344Z",
+   "operation": "WRITE",
+   "writer": "analytics/top_users",
+   "epoch": 1,
+   "rows": 78,
+   "rows_added": 194,
+   "rows_removed": 116,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 17654,
+   "data_change": true
+  }
+ ],
+ "stats": {
+  "rows": 4463,
+  "bytes": 1391397,
+  "files": 36,
+  "versions": 18,
+  "last_commit": "2026-12-07T15:41:44.227Z"
+ }
+}

@@ -1,0 +1,195 @@
+// #/catalog — the Catalog Explorer: catalog > schema > table on the left,
+// the chosen schema's tables on the right.
+//
+// The page is a function of three things: the tree it loaded, the filter
+// text, and what is selected (?c= and ?s= in the hash). Selecting repaints
+// the two panes in place, so the filter box keeps its focus and its text.
+
+import { h, s, fill, fmtNum, fmtBytes, fmtAgo, fmtTime, plural, sum } from '../util.js';
+import * as api from '../api.js';
+import { kpi, card, table, kindChip, pipelineLink } from '../components.js';
+import { liveReloader } from './live.js';
+
+const CARET = 'M6 4l4 4-4 4';
+
+const caret = () => h('span', { class: 'ct-caret' }, s('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true', width: 12, height: 12 }, s('path', { d: CARET })));
+
+const tableHref = (t) => `#/catalog/${encodeURIComponent(t.catalog)}/${encodeURIComponent(t.schema)}/${encodeURIComponent(t.name)}`;
+const schemaHref = (c, sc) => `#/catalog?c=${encodeURIComponent(c)}&s=${encodeURIComponent(sc)}`;
+
+export async function mount(ctx) {
+  ctx.setCrumbs([{ label: 'Catalog' }]);
+  const el = h('div');
+  let tree = { lake: '', error: '', catalogs: [] };
+  let filter = '';
+  let sel = { catalog: ctx.query.get('c') || '', schema: ctx.query.get('s') || '', table: ctx.query.get('t') || '' };
+  const open = new Set(); // "catalog" and "catalog\u0000schema" of the expanded nodes
+
+  const key = (c, sc) => (sc ? c + '\u0000' + sc : c);
+  const isOpen = (k) => !!filter || open.has(k);
+
+  const search = h('input', {
+    class: 'search ct-filter', type: 'search', placeholder: 'Filter catalogs, schemas, tables',
+    'aria-label': 'Filter the catalog', oninput: (e) => { filter = e.target.value.trim().toLowerCase(); paintTree(); },
+  });
+  const treeHost = h('div', { class: 'ct-tree' });
+  const mainHost = h('div');
+
+  function select(c, sc) {
+    sel = { catalog: c, schema: sc, table: '' };
+    if (c) open.add(key(c));
+    if (c && sc) open.add(key(c, sc));
+    const q = new URLSearchParams(ctx.query);
+    if (c) q.set('c', c); else q.delete('c');
+    if (sc) q.set('s', sc); else q.delete('s');
+    q.delete('t');
+    ctx.query = q;
+    ctx.setQuery(q);
+    paintTree();
+    paintMain();
+  }
+
+  // ---- the tree ------------------------------------------------------------
+
+  const hit = (text) => String(text || '').toLowerCase().includes(filter);
+
+  // visible applies the filter at every level: a catalog or schema that
+  // matches keeps all of its children, and a table that matches keeps its
+  // schema and catalog visible.
+  function visible() {
+    if (!filter) return tree.catalogs.map((c) => ({ c, schemas: c.schemas.map((sc) => ({ sc, tables: sc.tables })) }));
+    return tree.catalogs.map((c) => {
+      const cHit = hit(c.name) || hit(c.comment);
+      const schemas = c.schemas.map((sc) => {
+        const sHit = cHit || hit(sc.name) || hit(sc.pipeline) || hit(sc.comment);
+        return { sc, hit: sHit, tables: sHit ? sc.tables : sc.tables.filter((t) => hit(t.name) || hit(t.comment) || hit(t.type)) };
+      }).filter((x) => x.hit || x.tables.length);
+      return { c, hit: cHit, schemas };
+    }).filter((x) => x.hit || x.schemas.length);
+  }
+
+  function paintTree() {
+    const groups = visible();
+    if (!groups.length) { fill(treeHost, h('div', { class: 'empty-state small' }, 'Nothing matches that filter.')); return; }
+    fill(treeHost, groups.map((g) => {
+      const k = key(g.c.name);
+      const openNow = isOpen(k);
+      return h('div', { class: 'ct-group' },
+        h('button', { class: ['ct-row', 'ct-cat', openNow && 'open'], 'aria-expanded': String(openNow), onclick: () => { if (open.has(k)) open.delete(k); else open.add(k); paintTree(); } },
+          caret(), h('span', { class: 'ct-name' }, g.c.name), h('span', { class: 'ct-count' }, g.c.tables)),
+        openNow ? h('ul', { class: 'ct-list' }, g.schemas.map((x) => schemaNode(g.c, x))) : null);
+    }));
+  }
+
+  function schemaNode(c, x) {
+    const k = key(c.name, x.sc.name);
+    const openNow = isOpen(k);
+    const on = sel.catalog === c.name && sel.schema === x.sc.name;
+    const row = h('a', {
+      class: ['ct-row', 'ct-sch', openNow && 'open', on && !sel.table && 'on'],
+      href: schemaHref(c.name, x.sc.name), 'aria-expanded': String(openNow), 'aria-current': on && !sel.table ? 'true' : null,
+      onclick: (e) => {
+        e.preventDefault();
+        if (on && open.has(k)) { open.delete(k); paintTree(); return; } // a second click folds it away
+        select(c.name, x.sc.name);
+      },
+    }, caret(), h('span', { class: 'ct-name' }, x.sc.name), h('span', { class: 'ct-count' }, x.sc.tables.length));
+    return h('li', null, row, openNow ? h('ul', { class: 'ct-list' }, x.tables.length
+      ? x.tables.map((t) => h('li', null, h('a', { class: ['ct-row', 'ct-tbl', sel.table === t.name && sel.schema === t.schema && 'on'], href: tableHref(t), title: `${t.catalog}.${t.schema}.${t.name}` },
+        h('span', { class: ['ct-dot', 'kind-' + t.type] }), h('span', { class: 'ct-name' }, t.name))))
+      : h('li', null, h('div', { class: 'ct-row ct-empty' }, 'no tables'))) : null);
+  }
+
+  // ---- the right-hand pane -------------------------------------------------
+
+  function paintMain() {
+    const cat = tree.catalogs.find((c) => c.name === sel.catalog);
+    const sch = cat && cat.schemas.find((x) => x.name === sel.schema);
+    fill(mainHost, sch ? schemaPane(cat, sch) : summaryPane());
+  }
+
+  function schemaPane(cat, sch) {
+    const rows = sch.tables;
+    const last = rows.map((t) => t.stats.last_commit).filter(Boolean).sort().pop();
+    return h('div', null,
+      h('div', { class: 'ct-pane-head' },
+        h('h2', null, h('span', { class: 'muted' }, cat.name + '.'), sch.name),
+        h('div', { class: 'sub muted' },
+          sch.pipeline ? h('span', null, 'Pipeline ', pipelineLink(sch.pipeline)) : h('span', null, 'No owning pipeline'),
+          h('span', null, ' · ', plural(rows.length, 'table')),
+          last ? h('span', null, ' · last commit ', h('span', { title: fmtTime(last, true) }, fmtAgo(last))) : null),
+        sch.comment ? h('p', { class: 'ct-comment' }, sch.comment) : null),
+      card(null, table([
+        { label: 'Table', render: (t) => h('span', { class: 'name' }, h('a', { href: tableHref(t) }, t.name)) },
+        { label: 'Type', render: (t) => kindChip(t.type) },
+        { label: 'Rows', num: true, render: (t) => fmtNum(t.stats.rows) },
+        { label: 'Size', num: true, render: (t) => fmtBytes(t.stats.bytes) },
+        { label: 'Files', num: true, render: (t) => fmtNum(t.stats.files) },
+        { label: 'Last commit', render: (t) => (t.stats.last_commit ? h('span', { class: 'nowrap', title: fmtTime(t.stats.last_commit, true) }, fmtAgo(t.stats.last_commit)) : h('span', { class: 'muted' }, 'never')) },
+        { label: 'Comment', render: (t) => (t.error ? h('span', { style: { color: 'var(--failed)' } }, t.error) : h('span', { class: 'muted' }, t.comment || '')) },
+      ], rows, { compact: true, empty: 'This schema has no tables yet.' }), { flush: true }));
+    }
+
+  function summaryPane() {
+    const cats = tree.catalogs;
+    const schemas = cats.flatMap((c) => c.schemas);
+    const tables = schemas.flatMap((x) => x.tables);
+    const rows = tables.some((t) => t.stats.rows != null) ? sum(tables, (t) => t.stats.rows || 0) : null;
+    return h('div', null,
+      h('div', { class: 'kpis' },
+        kpi('Catalogs', String(cats.length), { d: cats.map((c) => c.name).join(', ') }),
+        kpi('Schemas', String(schemas.length), { d: 'one per pipeline' }),
+        kpi('Tables', String(tables.length), { d: plural(tables.filter((t) => t.type === 'materialized_view').length, 'materialized view') }),
+        kpi('Rows', fmtNum(rows), { d: 'across every table' }),
+        kpi('Size on disk', fmtBytes(sum(tables, (t) => t.stats.bytes || 0)), { d: plural(sum(tables, (t) => t.stats.files || 0), 'file') })),
+      card('Schemas', table([
+        { label: 'Schema', render: (x) => h('span', { class: 'name' }, h('a', { href: schemaHref(x.catalog || cats[0]?.name || '', x.name), onclick: (e) => { e.preventDefault(); select(x.catalog || cats[0]?.name || '', x.name); } }, x.name)) },
+        { label: 'Pipeline', render: (x) => (x.pipeline ? pipelineLink(x.pipeline) : h('span', { class: 'muted' }, '—')) },
+        { label: 'Tables', num: true, render: (x) => String(x.tables.length) },
+        { label: 'Rows', num: true, render: (x) => fmtNum(x.tables.some((t) => t.stats.rows != null) ? sum(x.tables, (t) => t.stats.rows || 0) : null) },
+        { label: 'Size', num: true, render: (x) => fmtBytes(sum(x.tables, (t) => t.stats.bytes || 0)) },
+        { label: 'Comment', render: (x) => h('span', { class: 'muted' }, x.comment || '') },
+      ], schemas, { compact: true, empty: 'This lake holds no tables yet.' }), { flush: true, hint: 'pick one to see its tables' }));
+  }
+
+  // ---- load and paint ------------------------------------------------------
+
+  // The shell is built once: a repaint never detaches the filter box, so it
+  // keeps its text and the caret while a live reload refreshes the tree.
+  const headHost = h('div');
+  el.append(headHost, h('div', { class: 'grid g-side-l' },
+    card(null, h('div', null, h('div', { class: 'ct-filter-row' }, search), treeHost), { flush: true, class: 'ct-panel' }),
+    mainHost));
+
+  function paint() {
+    const cats = tree.catalogs;
+    const schemas = cats.flatMap((c) => c.schemas);
+    const tables = schemas.flatMap((x) => x.tables);
+    fill(headHost,
+      h('div', { class: 'page-head' },
+        h('div', null,
+          h('h1', null, 'Catalog'),
+          h('div', { class: 'sub' },
+            h('span', null, plural(cats.length, 'catalog')),
+            h('span', null, plural(schemas.length, 'schema', 'schemas')),
+            h('span', null, plural(tables.length, 'table')),
+            tree.lake ? h('span', { title: 'the lake this catalog describes' }, tree.lake) : null))),
+      tree.error ? h('div', { class: 'warn-box', style: { marginBottom: '16px' } }, h('b', null, 'Part of the catalog could not be read. '), tree.error) : null);
+    paintTree();
+    paintMain();
+  }
+
+  async function load() {
+    tree = await api.catalogTree();
+    // with nothing chosen, open the first catalog so the tree is never a
+    // single closed row
+    if (tree.catalogs.length && !open.size) open.add(key(tree.catalogs[0].name));
+    if (!sel.catalog && tree.catalogs.length === 1) sel.catalog = tree.catalogs[0].name;
+    if (sel.catalog && sel.schema) { open.add(key(sel.catalog)); open.add(key(sel.catalog, sel.schema)); }
+    paint();
+  }
+
+  await load();
+  const live = liveReloader(load, { tick: 30000 });
+  return { el, onLive: live.onLive, destroy: live.destroy };
+}

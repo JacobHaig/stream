@@ -1,0 +1,250 @@
+{
+ "catalog": "main",
+ "schema": "billing",
+ "name": "invoices_bronze",
+ "type": "streaming_table",
+ "format": "stream",
+ "location": "/srv/demo/_lake/invoices_bronze",
+ "pipeline": "billing",
+ "columns": [
+  {
+   "name": "invoice_id",
+   "type": "STRING",
+   "nullable": true
+  },
+  {
+   "name": "customer_id",
+   "type": "STRING",
+   "nullable": true
+  },
+  {
+   "name": "amount",
+   "type": "STRING",
+   "nullable": true
+  },
+  {
+   "name": "issued_at",
+   "type": "STRING",
+   "nullable": true
+  }
+ ],
+ "properties": {
+  "layer": "bronze"
+ },
+ "upstream": [
+  "source:raw_invoices"
+ ],
+ "downstream": [
+  "main.billing.invoices"
+ ],
+ "updated": "2026-12-07T15:42:00.000Z",
+ "schema_history": [
+  {
+   "version": 1,
+   "table_version": 1,
+   "time": "2026-12-07T14:46:40.828Z",
+   "changes": [
+    "initial schema: invoice_id, customer_id, amount, issued_at"
+   ],
+   "columns": [
+    {
+     "name": "invoice_id",
+     "type": "STRING",
+     "nullable": true
+    },
+    {
+     "name": "customer_id",
+     "type": "STRING",
+     "nullable": true
+    },
+    {
+     "name": "amount",
+     "type": "STRING",
+     "nullable": true
+    },
+    {
+     "name": "issued_at",
+     "type": "STRING",
+     "nullable": true
+    }
+   ]
+  }
+ ],
+ "versions": [
+  {
+   "version": 12,
+   "time": "2026-12-07T15:41:41.957Z",
+   "operation": "WRITE",
+   "writer": "billing/invoices_bronze",
+   "epoch": 12,
+   "rows": 58734,
+   "rows_added": 8393,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 1183413,
+   "data_change": true
+  },
+  {
+   "version": 11,
+   "time": "2026-12-07T15:36:41.576Z",
+   "operation": "WRITE",
+   "writer": "billing/invoices_bronze",
+   "epoch": 11,
+   "rows": 50341,
+   "rows_added": 5568,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 645888,
+   "data_change": true
+  },
+  {
+   "version": 10,
+   "time": "2026-12-07T15:31:41.148Z",
+   "operation": "WRITE",
+   "writer": "billing/invoices_bronze",
+   "epoch": 10,
+   "rows": 44773,
+   "rows_added": 7942,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 849794,
+   "data_change": true
+  },
+  {
+   "version": 9,
+   "time": "2026-12-07T15:26:41.670Z",
+   "operation": "WRITE",
+   "writer": "billing/invoices_bronze",
+   "epoch": 9,
+   "rows": 36831,
+   "rows_added": 5806,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 824452,
+   "data_change": true
+  },
+  {
+   "version": 8,
+   "time": "2026-12-07T15:21:44.122Z",
+   "operation": "WRITE",
+   "writer": "billing/invoices_bronze",
+   "epoch": 8,
+   "rows": 31025,
+   "rows_added": 2518,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 375182,
+   "data_change": true
+  },
+  {
+   "version": 7,
+   "time": "2026-12-07T15:16:44.461Z",
+   "operation": "WRITE",
+   "writer": "billing/invoices_bronze",
+   "epoch": 7,
+   "rows": 28507,
+   "rows_added": 4186,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 556738,
+   "data_change": true
+  },
+  {
+   "version": 6,
+   "time": "2026-12-07T15:11:43.217Z",
+   "operation": "WRITE",
+   "writer": "billing/invoices_bronze",
+   "epoch": 6,
+   "rows": 24321,
+   "rows_added": 5622,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 843300,
+   "data_change": true
+  },
+  {
+   "version": 5,
+   "time": "2026-12-07T15:06:44.853Z",
+   "operation": "WRITE",
+   "writer": "billing/invoices_bronze",
+   "epoch": 5,
+   "rows": 18699,
+   "rows_added": 3414,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 443820,
+   "data_change": true
+  },
+  {
+   "version": 4,
+   "time": "2026-12-07T15:01:40.975Z",
+   "operation": "WRITE",
+   "writer": "billing/invoices_bronze",
+   "epoch": 4,
+   "rows": 15285,
+   "rows_added": 5447,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 719004,
+   "data_change": true
+  },
+  {
+   "version": 3,
+   "time": "2026-12-07T14:56:41.025Z",
+   "operation": "WRITE",
+   "writer": "billing/invoices_bronze",
+   "epoch": 3,
+   "rows": 9838,
+   "rows_added": 1494,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 149400,
+   "data_change": true
+  },
+  {
+   "version": 2,
+   "time": "2026-12-07T14:51:42.708Z",
+   "operation": "WRITE",
+   "writer": "billing/invoices_bronze",
+   "epoch": 2,
+   "rows": 8344,
+   "rows_added": 5428,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 624220,
+   "data_change": true
+  },
+  {
+   "version": 1,
+   "time": "2026-12-07T14:46:41.648Z",
+   "operation": "WRITE",
+   "writer": "billing/invoices_bronze",
+   "epoch": 1,
+   "rows": 2916,
+   "rows_added": 2916,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 437400,
+   "data_change": true
+  }
+ ],
+ "stats": {
+  "rows": 58734,
+  "bytes": 7652611,
+  "files": 12,
+  "versions": 12,
+  "last_commit": "2026-12-07T15:41:41.957Z"
+ }
+}

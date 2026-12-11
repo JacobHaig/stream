@@ -1,0 +1,393 @@
+{
+ "catalog": "main",
+ "schema": "analytics",
+ "name": "page_views",
+ "type": "materialized_view",
+ "format": "stream",
+ "location": "/srv/demo/_lake/page_views",
+ "pipeline": "analytics",
+ "comment": "One row per page view, joined with the user who made it.",
+ "columns": [
+  {
+   "name": "event_id",
+   "type": "STRING",
+   "nullable": false
+  },
+  {
+   "name": "user_id",
+   "type": "BIGINT",
+   "nullable": false
+  },
+  {
+   "name": "country",
+   "type": "STRING",
+   "nullable": true
+  },
+  {
+   "name": "page",
+   "type": "STRING",
+   "nullable": true
+  },
+  {
+   "name": "ts",
+   "type": "TIMESTAMP",
+   "nullable": false
+  },
+  {
+   "name": "seq",
+   "type": "BIGINT",
+   "nullable": true
+  }
+ ],
+ "properties": {
+  "layer": "silver"
+ },
+ "upstream": [
+  "main.ingest.events_clean",
+  "main.ingest.users"
+ ],
+ "downstream": [
+  "main.analytics.views_per_day",
+  "main.analytics.top_users",
+  "main.analytics.views_by_country"
+ ],
+ "updated": "2026-12-07T15:42:00.000Z",
+ "schema_history": [
+  {
+   "version": 2,
+   "table_version": 11,
+   "time": "2026-12-07T15:34:42.545Z",
+   "changes": [
+    "column seq added (BIGINT)"
+   ],
+   "columns": [
+    {
+     "name": "event_id",
+     "type": "STRING",
+     "nullable": false
+    },
+    {
+     "name": "user_id",
+     "type": "BIGINT",
+     "nullable": false
+    },
+    {
+     "name": "country",
+     "type": "STRING",
+     "nullable": true
+    },
+    {
+     "name": "page",
+     "type": "STRING",
+     "nullable": true
+    },
+    {
+     "name": "ts",
+     "type": "TIMESTAMP",
+     "nullable": false
+    },
+    {
+     "name": "seq",
+     "type": "BIGINT",
+     "nullable": true
+    }
+   ]
+  },
+  {
+   "version": 1,
+   "table_version": 1,
+   "time": "2026-12-07T15:24:42.890Z",
+   "changes": [
+    "initial schema: event_id, user_id, country, page, ts"
+   ],
+   "columns": [
+    {
+     "name": "event_id",
+     "type": "STRING",
+     "nullable": false
+    },
+    {
+     "name": "user_id",
+     "type": "BIGINT",
+     "nullable": false
+    },
+    {
+     "name": "country",
+     "type": "STRING",
+     "nullable": true
+    },
+    {
+     "name": "page",
+     "type": "STRING",
+     "nullable": true
+    },
+    {
+     "name": "ts",
+     "type": "TIMESTAMP",
+     "nullable": false
+    }
+   ]
+  }
+ ],
+ "versions": [
+  {
+   "version": 18,
+   "time": "2026-12-07T15:41:43.434Z",
+   "operation": "WRITE",
+   "writer": "analytics/page_views",
+   "epoch": 18,
+   "rows": 9591,
+   "rows_added": 1710,
+   "rows_removed": 1026,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 217170,
+   "data_change": true
+  },
+  {
+   "version": 17,
+   "time": "2026-12-07T15:40:43.057Z",
+   "operation": "WRITE",
+   "writer": "analytics/page_views",
+   "epoch": 17,
+   "rows": 8907,
+   "rows_added": 2661,
+   "rows_removed": 1597,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 329964,
+   "data_change": true
+  },
+  {
+   "version": 16,
+   "time": "2026-12-07T15:39:42.184Z",
+   "operation": "WRITE",
+   "writer": "analytics/page_views",
+   "epoch": 16,
+   "rows": 7843,
+   "rows_added": 3228,
+   "rows_removed": 1937,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 313116,
+   "data_change": true
+  },
+  {
+   "version": 15,
+   "time": "2026-12-07T15:38:40.836Z",
+   "operation": "WRITE",
+   "writer": "analytics/page_views",
+   "epoch": 15,
+   "rows": 6552,
+   "rows_added": 1533,
+   "rows_removed": 920,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 231483,
+   "data_change": true
+  },
+  {
+   "version": 14,
+   "time": "2026-12-07T15:37:43.600Z",
+   "operation": "WRITE",
+   "writer": "analytics/page_views",
+   "epoch": 14,
+   "rows": 5939,
+   "rows_added": 2183,
+   "rows_removed": 1310,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 216117,
+   "data_change": true
+  },
+  {
+   "version": 13,
+   "time": "2026-12-07T15:36:43.803Z",
+   "operation": "WRITE",
+   "writer": "analytics/page_views",
+   "epoch": 13,
+   "rows": 5066,
+   "rows_added": 2732,
+   "rows_removed": 1639,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 344232,
+   "data_change": true
+  },
+  {
+   "version": 12,
+   "time": "2026-12-07T15:35:42.107Z",
+   "operation": "WRITE",
+   "writer": "analytics/page_views",
+   "epoch": 12,
+   "rows": 3973,
+   "rows_added": 903,
+   "rows_removed": 542,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 93009,
+   "data_change": true
+  },
+  {
+   "version": 11,
+   "time": "2026-12-07T15:34:45.821Z",
+   "operation": "WRITE",
+   "writer": "analytics/page_views",
+   "epoch": 11,
+   "rows": 3612,
+   "rows_added": 41234,
+   "rows_removed": 41010,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 6391270,
+   "data_change": true
+  },
+  {
+   "version": 10,
+   "time": "2026-12-07T15:33:41.646Z",
+   "operation": "WRITE",
+   "writer": "analytics/page_views",
+   "epoch": 10,
+   "rows": 3388,
+   "rows_added": 869,
+   "rows_removed": 521,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 87769,
+   "data_change": true
+  },
+  {
+   "version": 9,
+   "time": "2026-12-07T15:32:43.644Z",
+   "operation": "WRITE",
+   "writer": "analytics/page_views",
+   "epoch": 9,
+   "rows": 3040,
+   "rows_added": 784,
+   "rows_removed": 470,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 81536,
+   "data_change": true
+  },
+  {
+   "version": 8,
+   "time": "2026-12-07T15:31:41.147Z",
+   "operation": "WRITE",
+   "writer": "analytics/page_views",
+   "epoch": 8,
+   "rows": 2726,
+   "rows_added": 1359,
+   "rows_removed": 815,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 190260,
+   "data_change": true
+  },
+  {
+   "version": 7,
+   "time": "2026-12-07T15:30:41.208Z",
+   "operation": "WRITE",
+   "writer": "analytics/page_views",
+   "epoch": 7,
+   "rows": 2182,
+   "rows_added": 897,
+   "rows_removed": 538,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 137241,
+   "data_change": true
+  },
+  {
+   "version": 6,
+   "time": "2026-12-07T15:29:41.820Z",
+   "operation": "WRITE",
+   "writer": "analytics/page_views",
+   "epoch": 6,
+   "rows": 1823,
+   "rows_added": 408,
+   "rows_removed": 245,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 60384,
+   "data_change": true
+  },
+  {
+   "version": 5,
+   "time": "2026-12-07T15:28:43.019Z",
+   "operation": "WRITE",
+   "writer": "analytics/page_views",
+   "epoch": 5,
+   "rows": 1660,
+   "rows_added": 589,
+   "rows_removed": 353,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 57133,
+   "data_change": true
+  },
+  {
+   "version": 4,
+   "time": "2026-12-07T15:27:41.594Z",
+   "operation": "WRITE",
+   "writer": "analytics/page_views",
+   "epoch": 4,
+   "rows": 1424,
+   "rows_added": 390,
+   "rows_removed": 234,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 45630,
+   "data_change": true
+  },
+  {
+   "version": 3,
+   "time": "2026-12-07T15:26:43.632Z",
+   "operation": "WRITE",
+   "writer": "analytics/page_views",
+   "epoch": 3,
+   "rows": 1268,
+   "rows_added": 1204,
+   "rows_removed": 722,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 119196,
+   "data_change": true
+  },
+  {
+   "version": 2,
+   "time": "2026-12-07T15:25:44.395Z",
+   "operation": "WRITE",
+   "writer": "analytics/page_views",
+   "epoch": 2,
+   "rows": 786,
+   "rows_added": 1509,
+   "rows_removed": 905,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 140337,
+   "data_change": true
+  },
+  {
+   "version": 1,
+   "time": "2026-12-07T15:24:43.512Z",
+   "operation": "WRITE",
+   "writer": "analytics/page_views",
+   "epoch": 1,
+   "rows": 182,
+   "rows_added": 454,
+   "rows_removed": 272,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 48578,
+   "data_change": true
+  }
+ ],
+ "stats": {
+  "rows": 9591,
+  "bytes": 9104425,
+  "files": 36,
+  "versions": 18,
+  "last_commit": "2026-12-07T15:41:43.434Z"
+ }
+}

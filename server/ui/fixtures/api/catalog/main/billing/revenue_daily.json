@@ -1,0 +1,214 @@
+{
+ "catalog": "main",
+ "schema": "billing",
+ "name": "revenue_daily",
+ "type": "materialized_view",
+ "format": "stream",
+ "location": "/srv/demo/_lake/revenue_daily",
+ "pipeline": "billing",
+ "comment": "Revenue per day, in cents, after refunds.",
+ "columns": [
+  {
+   "name": "day",
+   "type": "TIMESTAMP",
+   "nullable": false
+  },
+  {
+   "name": "revenue",
+   "type": "DECIMAL(22,2)",
+   "nullable": true
+  },
+  {
+   "name": "invoices",
+   "type": "BIGINT",
+   "nullable": false
+  }
+ ],
+ "properties": {
+  "layer": "gold"
+ },
+ "upstream": [
+  "main.billing.invoices"
+ ],
+ "downstream": [
+  "main.billing.revenue_export",
+  "main.customer_360.customer_profile"
+ ],
+ "updated": "2026-12-07T15:42:00.000Z",
+ "schema_history": [
+  {
+   "version": 1,
+   "table_version": 1,
+   "time": "2026-12-07T14:46:40.828Z",
+   "changes": [
+    "initial schema: day, revenue, invoices"
+   ],
+   "columns": [
+    {
+     "name": "day",
+     "type": "TIMESTAMP",
+     "nullable": false
+    },
+    {
+     "name": "revenue",
+     "type": "DECIMAL(22,2)",
+     "nullable": true
+    },
+    {
+     "name": "invoices",
+     "type": "BIGINT",
+     "nullable": false
+    }
+   ]
+  }
+ ],
+ "versions": [
+  {
+   "version": 10,
+   "time": "2026-12-07T15:36:42.686Z",
+   "operation": "WRITE",
+   "writer": "billing/revenue_daily",
+   "epoch": 10,
+   "rows": 2006,
+   "rows_added": 658,
+   "rows_removed": 395,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 102648,
+   "data_change": true
+  },
+  {
+   "version": 9,
+   "time": "2026-12-07T15:31:42.456Z",
+   "operation": "WRITE",
+   "writer": "billing/revenue_daily",
+   "epoch": 9,
+   "rows": 1743,
+   "rows_added": 214,
+   "rows_removed": 128,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 28676,
+   "data_change": true
+  },
+  {
+   "version": 8,
+   "time": "2026-12-07T15:26:42.326Z",
+   "operation": "WRITE",
+   "writer": "billing/revenue_daily",
+   "epoch": 8,
+   "rows": 1657,
+   "rows_added": 807,
+   "rows_removed": 484,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 107331,
+   "data_change": true
+  },
+  {
+   "version": 7,
+   "time": "2026-12-07T15:21:45.245Z",
+   "operation": "WRITE",
+   "writer": "billing/revenue_daily",
+   "epoch": 7,
+   "rows": 1334,
+   "rows_added": 301,
+   "rows_removed": 181,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 44849,
+   "data_change": true
+  },
+  {
+   "version": 6,
+   "time": "2026-12-07T15:11:44.853Z",
+   "operation": "WRITE",
+   "writer": "billing/revenue_daily",
+   "epoch": 6,
+   "rows": 1214,
+   "rows_added": 859,
+   "rows_removed": 515,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 87618,
+   "data_change": true
+  },
+  {
+   "version": 5,
+   "time": "2026-12-07T15:06:45.975Z",
+   "operation": "WRITE",
+   "writer": "billing/revenue_daily",
+   "epoch": 5,
+   "rows": 870,
+   "rows_added": 336,
+   "rows_removed": 202,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 43680,
+   "data_change": true
+  },
+  {
+   "version": 4,
+   "time": "2026-12-07T15:01:42.604Z",
+   "operation": "WRITE",
+   "writer": "billing/revenue_daily",
+   "epoch": 4,
+   "rows": 736,
+   "rows_added": 737,
+   "rows_removed": 442,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 86229,
+   "data_change": true
+  },
+  {
+   "version": 3,
+   "time": "2026-12-07T14:56:42.215Z",
+   "operation": "WRITE",
+   "writer": "billing/revenue_daily",
+   "epoch": 3,
+   "rows": 441,
+   "rows_added": 191,
+   "rows_removed": 115,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 28459,
+   "data_change": true
+  },
+  {
+   "version": 2,
+   "time": "2026-12-07T14:51:43.954Z",
+   "operation": "WRITE",
+   "writer": "billing/revenue_daily",
+   "epoch": 2,
+   "rows": 365,
+   "rows_added": 297,
+   "rows_removed": 178,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 29106,
+   "data_change": true
+  },
+  {
+   "version": 1,
+   "time": "2026-12-07T14:46:42.858Z",
+   "operation": "WRITE",
+   "writer": "billing/revenue_daily",
+   "epoch": 1,
+   "rows": 246,
+   "rows_added": 616,
+   "rows_removed": 370,
+   "files": 2,
+   "files_removed": 0,
+   "bytes": 88088,
+   "data_change": true
+  }
+ ],
+ "stats": {
+  "rows": 2006,
+  "bytes": 646684,
+  "files": 20,
+  "versions": 10,
+  "last_commit": "2026-12-07T15:36:42.686Z"
+ }
+}
