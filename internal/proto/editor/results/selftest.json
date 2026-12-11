@@ -1,0 +1,155 @@
+[
+  {
+    "prototype": "svg",
+    "selftest": [
+      {
+        "name": "place a node from the palette",
+        "passed": true,
+        "detail": "25 nodes, last is filter"
+      },
+      {
+        "name": "drag the node",
+        "passed": true,
+        "detail": "moved to 626,508 from 426,388"
+      },
+      {
+        "name": "connect a port to a port",
+        "passed": true,
+        "detail": "31 edges, new edge n1:rows->n25:rows"
+      },
+      {
+        "name": "configure a field from the panel",
+        "passed": true,
+        "detail": "condition is \"amount > 500\""
+      },
+      {
+        "name": "a connected, configured node has no errors",
+        "passed": true,
+        "detail": "[]"
+      },
+      {
+        "name": "clearing a required field makes an error",
+        "passed": true,
+        "detail": "Keep rows where is required"
+      },
+      {
+        "name": "the error shows on the field",
+        "passed": true,
+        "detail": "Keep rows where is required"
+      },
+      {
+        "name": "the error shows on the node",
+        "passed": true,
+        "detail": "                        \u00e2\u2013\u00b2 Keep rows where is required"
+      },
+      {
+        "name": "ctrl+z undoes the connection",
+        "passed": true,
+        "detail": "31 edges before, 30 after"
+      }
+    ],
+    "passed": true
+  },
+  {
+    "prototype": "dom",
+    "selftest": [
+      {
+        "name": "place a node from the palette",
+        "passed": true,
+        "detail": "25 nodes, last is filter"
+      },
+      {
+        "name": "drag the node",
+        "passed": true,
+        "detail": "moved to 626,508 from 426,388"
+      },
+      {
+        "name": "connect a port to a port",
+        "passed": true,
+        "detail": "31 edges, new edge n1:rows->n25:rows"
+      },
+      {
+        "name": "configure a field from the panel",
+        "passed": true,
+        "detail": "condition is \"amount > 500\""
+      },
+      {
+        "name": "a connected, configured node has no errors",
+        "passed": true,
+        "detail": "[]"
+      },
+      {
+        "name": "clearing a required field makes an error",
+        "passed": true,
+        "detail": "Keep rows where is required"
+      },
+      {
+        "name": "the error shows on the field",
+        "passed": true,
+        "detail": "Keep rows where is required"
+      },
+      {
+        "name": "the error shows on the node",
+        "passed": true,
+        "detail": "                        \u00e2\u2013\u00b2 Keep rows where is required"
+      },
+      {
+        "name": "ctrl+z undoes the connection",
+        "passed": true,
+        "detail": "31 edges before, 30 after"
+      }
+    ],
+    "passed": true
+  },
+  {
+    "prototype": "canvas",
+    "selftest": [
+      {
+        "name": "place a node from the palette",
+        "passed": true,
+        "detail": "25 nodes, last is filter"
+      },
+      {
+        "name": "drag the node",
+        "passed": true,
+        "detail": "moved to 626,508 from 426,388"
+      },
+      {
+        "name": "connect a port to a port",
+        "passed": true,
+        "detail": "31 edges, new edge n1:rows->n25:rows"
+      },
+      {
+        "name": "configure a field from the panel",
+        "passed": true,
+        "detail": "condition is \"amount > 500\""
+      },
+      {
+        "name": "a connected, configured node has no errors",
+        "passed": true,
+        "detail": "[]"
+      },
+      {
+        "name": "clearing a required field makes an error",
+        "passed": true,
+        "detail": "Keep rows where is required"
+      },
+      {
+        "name": "the error shows on the field",
+        "passed": true,
+        "detail": "Keep rows where is required"
+      },
+      {
+        "name": "the error shows on the node",
+        "passed": true,
+        "detail": "canvas pixels over the node changed: 1817907668 -> 1339847864"
+      },
+      {
+        "name": "ctrl+z undoes the connection",
+        "passed": true,
+        "detail": "31 edges before, 30 after"
+      }
+    ],
+    "passed": true
+  }
+]
