@@ -108,9 +108,11 @@ func newRows(before, after []string) (added []string, kept bool) {
 }
 
 // filesReadInLastEpoch returns the files that the named source of a pipeline
-// read in the pipeline's last planned epoch. A files source offset lists the
-// files read so far ({"files": [{"key": ...}, ...]}), so the files of one
-// epoch are the ones in its "to" offset and not in its "from" offset.
+// read in the pipeline's last planned epoch. A files source offset names the
+// files read above its watermark ({"recent": [{"key": ...}, ...]}), and the
+// watermark only moves over files an earlier offset already covered, so the
+// files of one epoch are the ones in its "to" offset and not in its "from"
+// offset.
 func filesReadInLastEpoch(t *testing.T, checkpoints, pipeline, source string) []string {
 	t.Helper()
 	events, err := engine.ReadEvents(t.Context(), checkpoints, pipeline)
@@ -150,15 +152,15 @@ func fileKeys(t *testing.T, offset []byte) []string {
 		return nil
 	}
 	var o struct {
-		Files []struct {
+		Recent []struct {
 			Key string `json:"key"`
-		} `json:"files"`
+		} `json:"recent"`
 	}
 	if err := json.Unmarshal(offset, &o); err != nil {
 		t.Fatalf("decode files offset %q: %v", offset, err)
 	}
-	keys := make([]string, len(o.Files))
-	for i, f := range o.Files {
+	keys := make([]string, len(o.Recent))
+	for i, f := range o.Recent {
 		keys[i] = f.Key
 	}
 	return keys
