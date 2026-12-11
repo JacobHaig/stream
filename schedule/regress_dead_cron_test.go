@@ -15,8 +15,8 @@ import (
 // written.
 func TestDeadCronIsRefused(t *testing.T) {
 	for _, expr := range []string{"0 0 30 2 *", "0 0 31 2 *", "0 0 31 4 *"} {
-		if c, err := schedule.ParseCron(expr); err == nil {
-			t.Errorf("ParseCron(%q) = %v, want an error: it never runs", expr, c)
+		if cron, err := schedule.ParseCron(expr); err == nil {
+			t.Errorf("ParseCron(%q) = %v, want an error: it never runs", expr, cron)
 		} else if !strings.Contains(err.Error(), "never run") {
 			t.Errorf("ParseCron(%q) error = %v, want it to say the cron never runs", expr, err)
 		}
@@ -36,12 +36,12 @@ func TestDeadCronIsRefused(t *testing.T) {
 // TestAddRefusesACronThatNeverRuns: the service is the boundary a trigger
 // has to be good at, whatever built it.
 func TestAddRefusesACronThatNeverRuns(t *testing.T) {
-	l := newLake(t)
-	svc := schedule.New(nil, nil, schedule.Checkpoints(l.checkpoints), schedule.Logger(quiet()))
-	for _, c := range []*schedule.Cron{nil, {}} {
-		err := svc.Add(t.Context(), l.ingest(), schedule.CronTrigger(c))
+	lake := newLake(t)
+	svc := schedule.New(nil, nil, schedule.Checkpoints(lake.checkpoints), schedule.Logger(quiet()))
+	for _, cron := range []*schedule.Cron{nil, {}} {
+		err := svc.Add(t.Context(), lake.ingest(), schedule.CronTrigger(cron))
 		if err == nil {
-			t.Fatalf("Add accepted a cron trigger (%v) that never runs", c)
+			t.Fatalf("Add accepted a cron trigger (%v) that never runs", cron)
 		}
 		if !strings.Contains(err.Error(), "never run") {
 			t.Errorf("Add error = %v, want it to say the trigger never runs", err)

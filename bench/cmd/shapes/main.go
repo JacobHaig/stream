@@ -50,12 +50,12 @@ func run() int {
 	jsonOut := flag.String("json", "", "also write the report as JSON to this file ('-' for standard output)")
 	flag.Parse()
 
-	f, err := parseFormat(*format)
+	chosenFormat, err := parseFormat(*format)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "shapes:", err)
 		return 2
 	}
-	st, err := parseStore(*store)
+	chosenStore, err := parseStore(*store)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "shapes:", err)
 		return 2
@@ -71,12 +71,12 @@ func run() int {
 
 	work := *dir
 	if work == "" {
-		d, err := os.MkdirTemp("", "stream-shapes-")
+		tempDir, err := os.MkdirTemp("", "stream-shapes-")
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "shapes:", err)
 			return 1
 		}
-		work = d
+		work = tempDir
 	} else if abs, err := filepath.Abs(work); err == nil {
 		work = abs
 	}
@@ -90,8 +90,8 @@ func run() int {
 
 	// Only a disk store or a written source needs room; a memory run
 	// still gets the check, because it writes the report there.
-	if need := diskNeeded(*rows, *width, st, src); need > 0 {
-		if free, ok := freeBytes(filepath.Dir(work)); ok && free < need+1<<30 {
+	if need := diskNeeded(*rows, *width, chosenStore, src); need > 0 {
+		if free, found := freeBytes(filepath.Dir(work)); found && free < need+1<<30 {
 			fmt.Fprintf(os.Stderr, "shapes: %s has %s free; this run needs about %s plus 1 GiB to spare\n",
 				filepath.Dir(work), mib(free), mib(need))
 			return 1
@@ -103,22 +103,22 @@ func run() int {
 		fmt.Fprintln(os.Stderr, "shapes:", err)
 		return 2
 	}
-	rep := &shapes.Report{Rows: *rows, Width: *width, Format: f, Store: st, Source: src, Seed: 1,
+	rep := &shapes.Report{Rows: *rows, Width: *width, Format: chosenFormat, Store: chosenStore, Source: src, Seed: 1,
 		Procs: runtime.GOMAXPROCS(0), ClockTick: shapes.ClockTick().String(), Runs: *runs}
 
 	fmt.Printf("shapes: %d shapes, %d rows each, %d run(s) a shape, in %s\n", len(matrix), *rows, *runs, work)
-	for _, s := range matrix {
+	for _, shape := range matrix {
 		var got []shapes.Result
 		for i := range *runs {
-			opts := shapes.Options{Shape: s, Seed: 1, Width: *width, Format: f, Store: st, Source: src,
-				Dir: filepath.Join(work, fmt.Sprintf("%s-%d", safeName(s.Name), i)), MaxEpochs: *maxEpochs}
+			opts := shapes.Options{Shape: shape, Seed: 1, Width: *width, Format: chosenFormat, Store: chosenStore, Source: src,
+				Dir: filepath.Join(work, fmt.Sprintf("%s-%d", safeName(shape.Name), i)), MaxEpochs: *maxEpochs}
 			res, err := shapes.Run(ctx, opts)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "shapes: %s: %v\n", s.Name, err)
+				fmt.Fprintf(os.Stderr, "shapes: %s: %v\n", shape.Name, err)
 				return 1
 			}
-			if res.Rows != int64(s.TotalRows()) && !res.Extrapolated {
-				fmt.Fprintf(os.Stderr, "shapes: %s took in %d rows, want %d\n", s.Name, res.Rows, s.TotalRows())
+			if res.Rows != int64(shape.TotalRows()) && !res.Extrapolated {
+				fmt.Fprintf(os.Stderr, "shapes: %s took in %d rows, want %d\n", shape.Name, res.Rows, shape.TotalRows())
 				return 1
 			}
 			got = append(got, res)
@@ -127,24 +127,24 @@ func run() int {
 			}
 		}
 		med := shapes.Median(got)
-		lo, hi := shapes.Spread(got)
+		fastest, slowest := shapes.Spread(got)
 		if *alloc {
-			opts := shapes.Options{Shape: s, Seed: 1, Width: *width, Format: f, Store: st, Source: src,
-				Dir: filepath.Join(work, safeName(s.Name)+"-alloc"), MaxEpochs: *maxEpochs, Alloc: true}
-			a, err := shapes.Run(ctx, opts)
+			opts := shapes.Options{Shape: shape, Seed: 1, Width: *width, Format: chosenFormat, Store: chosenStore, Source: src,
+				Dir: filepath.Join(work, safeName(shape.Name)+"-alloc"), MaxEpochs: *maxEpochs, Alloc: true}
+			allocRun, err := shapes.Run(ctx, opts)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "shapes: %s (allocations): %v\n", s.Name, err)
+				fmt.Fprintf(os.Stderr, "shapes: %s (allocations): %v\n", shape.Name, err)
 				return 1
 			}
 			// Only the allocation figures come from that run: it sets the
 			// graph's parallelism to 1, so its time is not the time.
-			med.AllocBytes, med.AllocObjects = a.AllocBytes, a.AllocObjects
+			med.AllocBytes, med.AllocObjects = allocRun.AllocBytes, allocRun.AllocObjects
 			if !*keep {
 				os.RemoveAll(opts.Dir)
 			}
 		}
 		rep.Results = append(rep.Results, med)
-		fmt.Printf("  %-30s %8.1f ms  (%d run(s): %.1f to %.1f ms)\n", s.Name, msOf(med.Wall), len(got), msOf(lo), msOf(hi))
+		fmt.Printf("  %-30s %8.1f ms  (%d run(s): %.1f to %.1f ms)\n", shape.Name, msOf(med.Wall), len(got), msOf(fastest), msOf(slowest))
 		if ctx.Err() != nil {
 			fmt.Fprintln(os.Stderr, "shapes: stopped")
 			return 1
@@ -152,9 +152,9 @@ func run() int {
 	}
 	rep.Fit = shapes.FitCosts(rep.Results)
 	var finished []shapes.Result
-	for _, s := range rep.Results {
-		if !s.Extrapolated {
-			finished = append(finished, s)
+	for _, result := range rep.Results {
+		if !result.Extrapolated {
+			finished = append(finished, result)
 		}
 	}
 	rep.FitMeasured = shapes.FitCosts(finished)
@@ -166,17 +166,17 @@ func run() int {
 	fmt.Print(rep.Limiters())
 
 	if *jsonOut != "" {
-		w := os.Stdout
+		output := os.Stdout
 		if *jsonOut != "-" {
-			fh, err := os.Create(*jsonOut)
+			file, err := os.Create(*jsonOut)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "shapes:", err)
 				return 1
 			}
-			defer fh.Close()
-			w = fh
+			defer file.Close()
+			output = file
 		}
-		if err := rep.WriteJSON(w); err != nil {
+		if err := rep.WriteJSON(output); err != nil {
 			fmt.Fprintln(os.Stderr, "shapes:", err)
 			return 1
 		}
@@ -205,16 +205,16 @@ func chooseShapes(rows, files, perFile, epochs int, only string) ([]shapes.Shape
 		return nil, fmt.Errorf("no shape divides %d rows; try a round number", rows)
 	}
 	var words []string
-	for _, w := range strings.Split(only, ",") {
-		if w = strings.TrimSpace(w); w != "" {
-			words = append(words, w)
+	for _, word := range strings.Split(only, ",") {
+		if word = strings.TrimSpace(word); word != "" {
+			words = append(words, word)
 		}
 	}
 	return shapes.Select(all, words)
 }
 
 // notes are the things a reader has to know to believe the table.
-func notes(r *shapes.Report, alloc bool) []string {
+func notes(report *shapes.Report, alloc bool) []string {
 	out := []string{
 		"the engine counts a file source's fetching and decoding under \"plan\", " +
 			"because that is where its Latest runs; the four source columns are the real split",
@@ -226,70 +226,70 @@ func notes(r *shapes.Report, alloc bool) []string {
 	} else {
 		out = append(out, "allocations were not measured (-alloc=false)")
 	}
-	if r.Store == "mem" {
+	if report.Store == "mem" {
 		out = append(out, "the tables and the checkpoints were in memory: peak disk is what the run really wrote, and it is 0")
 	}
 	return out
 }
 
-func parseFormat(s string) (shapes.Format, error) {
-	switch strings.ToLower(s) {
+func parseFormat(name string) (shapes.Format, error) {
+	switch strings.ToLower(name) {
 	case "json", "jsonl", "jsonlines":
 		return shapes.JSONLines, nil
 	case "csv":
 		return shapes.CSV, nil
 	}
-	return "", fmt.Errorf("unknown format %q (json or csv)", s)
+	return "", fmt.Errorf("unknown format %q (json or csv)", name)
 }
 
-func parseStore(s string) (shapes.Store, error) {
-	switch shapes.Store(strings.ToLower(s)) {
+func parseStore(name string) (shapes.Store, error) {
+	switch shapes.Store(strings.ToLower(name)) {
 	case shapes.Memory:
 		return shapes.Memory, nil
 	case shapes.Disk:
 		return shapes.Disk, nil
 	}
-	return "", fmt.Errorf("unknown store %q (mem or disk)", s)
+	return "", fmt.Errorf("unknown store %q (mem or disk)", name)
 }
 
-func parseSource(s string) (shapes.Source, error) {
-	switch shapes.Source(strings.ToLower(s)) {
+func parseSource(name string) (shapes.Source, error) {
+	switch shapes.Source(strings.ToLower(name)) {
 	case shapes.Generated:
 		return shapes.Generated, nil
 	case shapes.Written:
 		return shapes.Written, nil
 	}
-	return "", fmt.Errorf("unknown source %q (mem or disk)", s)
+	return "", fmt.Errorf("unknown source %q (mem or disk)", name)
 }
 
 // diskNeeded is about how many bytes one run puts on disk.
-func diskNeeded(rows, width int, st shapes.Store, src shapes.Source) int64 {
-	var n int64
+func diskNeeded(rows, width int, store shapes.Store, src shapes.Source) int64 {
+	var bytes int64
 	if src == shapes.Written {
-		n += int64(rows) * int64(width)
+		bytes += int64(rows) * int64(width)
 	}
-	if st == shapes.Disk {
-		n += 4 * int64(rows) * int64(width) // tables, checkpoints and their history
+	if store == shapes.Disk {
+		bytes += 4 * int64(rows) * int64(width) // tables, checkpoints and their history
 	}
-	return n
+	return bytes
 }
 
 // safeName turns a shape name into a folder name.
-func safeName(s string) string {
-	keep := func(r rune) rune {
-		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
-			return r
+func safeName(name string) string {
+	keep := func(letter rune) rune {
+		if letter >= 'a' && letter <= 'z' || letter >= 'A' && letter <= 'Z' || letter >= '0' && letter <= '9' {
+			return letter
 		}
 		return '-'
 	}
-	return strings.Map(keep, s)
+	return strings.Map(keep, name)
 }
 
-func msOf(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
+func msOf(duration time.Duration) float64 { return float64(duration.Microseconds()) / 1000 }
 
-func mib(b int64) string {
-	if b >= 1<<30 {
-		return fmt.Sprintf("%.2f GiB", float64(b)/(1<<30))
+func mib(bytes int64) string {
+	if bytes >= 1<<30 {
+		return fmt.Sprintf("%.2f GiB", float64(bytes)/(1<<30))
 	}
-	return fmt.Sprintf("%.1f MiB", float64(b)/(1<<20))
+	return fmt.Sprintf("%.1f MiB", float64(bytes)/(1<<20))
 }
