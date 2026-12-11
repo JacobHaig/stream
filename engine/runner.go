@@ -151,6 +151,7 @@ type runner struct {
 	reads        map[string]*sourceRead // what the current epoch read from each source
 	proc         *processReader         // runtime/metrics, read once at each end of an epoch
 	procStart    processSample          // the reading at the start of the current epoch
+	maint        *maintainer            // table maintenance, off the commit path; nil when no table is managed
 }
 
 // sourceRead is what one epoch read from one source.
@@ -274,6 +275,12 @@ func (r *runner) finish(ctx context.Context, start time.Time, err error) State {
 		ev.Type, state = EventRunFailed, StateFailed
 		ev.Error, ev.ErrorKind = err.Error(), kindOf(err)
 	}
+	// Table maintenance runs off the commit path, so the run waits for
+	// what it started before it says it is done and writes its events.
+	if r.maint != nil {
+		r.maint.wait()
+		r.maint.close()
+	}
 	if !waiting {
 		r.waitLog.ended()
 	}
@@ -299,6 +306,9 @@ func (r *runner) finish(ctx context.Context, start time.Time, err error) State {
 // loop is the body of run.
 func (r *runner) loop(ctx context.Context) error {
 	r.setState(StateWaiting)
+	if r.managesAnyTable() {
+		r.maint = newMaintainer(ctx, r)
+	}
 	if r.refresh != nil {
 		if err := r.waitRefreshes(ctx); err != nil {
 			return err
@@ -1131,6 +1141,9 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 		if err != nil {
 			r.log.Warn("engine: delete old checkpoints", "pipeline", r.def.name, "error", err)
 		}
+	}
+	if r.maint != nil {
+		r.maint.after(r.g.Tables())
 	}
 	r.ev.flush(r.eventContext(ctx))
 	return nil

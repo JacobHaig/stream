@@ -12,6 +12,7 @@ import (
 
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
+	"github.com/uhstray-io/stream/table"
 
 	// Register the s3:// scheme for checkpoint and table URLs.
 	_ "github.com/uhstray-io/stream/storage/s3"
@@ -53,6 +54,7 @@ type config struct {
 	onEvent       func(Event)
 	opener        storage.Opener
 	measureAlloc  bool
+	tablePolicy   table.Policy
 }
 
 // Option configures an Engine.
@@ -88,9 +90,11 @@ func Backoff(initial, max time.Duration) Option {
 func KeepCheckpoints(n int) Option { return func(c *config) { c.keep = n } }
 
 // OnEvent calls f with every event as it is emitted, after the logger and
-// before it is written to the event log files. f runs on the pipeline's
-// goroutine, so pipelines running at the same time call it concurrently;
-// it must be quick and must not call back into the engine's Run.
+// before it is written to the event log files. f runs on the goroutine
+// that made the event: the pipeline's own, or the one that maintains its
+// managed tables. Two events of one pipeline never reach f at the same
+// time, but pipelines running at the same time call it concurrently. It
+// must be quick and must not call back into the engine's Run.
 func OnEvent(f func(Event)) Option { return func(c *config) { c.onEvent = f } }
 
 // MeasureAllocations makes every epoch report what it allocated: the heap
@@ -106,6 +110,21 @@ func OnEvent(f func(Event)) Option { return func(c *config) { c.onEvent = f } }
 // a few hundred bytes can report 0: the figures are for epochs of
 // thousands of rows, not for a handful.
 func MeasureAllocations() Option { return func(cfg *config) { cfg.measureAlloc = true } }
+
+// ManagedTables makes the engine keep every table it writes small and
+// quick to read, with policy. It is off by default (the zero
+// table.Policy): maintenance deletes data past the retention period, and
+// it changes the order of the live files, which is the order a snapshot
+// returns rows in. table.DefaultPolicy returns settings that suit a table
+// a pipeline appends to often.
+//
+// The work runs on its own goroutine, after an epoch commits, and never
+// blocks or reorders a pipeline commit. What it does shows in the event
+// log as table_maintenance events. ManageTable sets the policy of one
+// table over this default.
+func ManagedTables(policy table.Policy) Option {
+	return func(cfg *config) { cfg.tablePolicy = policy }
+}
 
 // WithOpener makes the engine open storage with o instead of the process
 // default (storage.Open): the checkpoint location, and the storage of every
@@ -210,6 +229,18 @@ func FullRefresh() PipelineOption { return func(d *pipelineDef) { d.fullRefresh 
 // rebuild the data instead.
 func AdoptTables() PipelineOption { return func(def *pipelineDef) { def.adoptTables = true } }
 
+// ManageTable sets the maintenance policy of one of the pipeline's tables,
+// over the engine's ManagedTables default. Pass the zero table.Policy to
+// leave one table alone while the rest are managed.
+func ManageTable(name string, policy table.Policy) PipelineOption {
+	return func(def *pipelineDef) {
+		if def.tablePolicies == nil {
+			def.tablePolicies = map[string]table.Policy{}
+		}
+		def.tablePolicies[name] = policy
+	}
+}
+
 // ForeignTableError reports that a table's latest commit came from another
 // pipeline, so writing it now would most likely store the same rows twice.
 type ForeignTableError struct {
@@ -247,6 +278,9 @@ type pipelineDef struct {
 	adoptTables bool
 	dependsOn   []string
 	refreshed   bool // the full refresh was done; only the running Run touches it
+	// tablePolicies are the per-table maintenance policies set with
+	// ManageTable, over the engine's ManagedTables default.
+	tablePolicies map[string]table.Policy
 
 	status Status // guarded by Engine.mu
 

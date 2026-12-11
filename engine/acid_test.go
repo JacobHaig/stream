@@ -33,6 +33,7 @@ type acidCase struct {
 	name   string
 	def    func(lake *lake, run int) *dyn.Pipeline
 	popts  func(run int) []PipelineOption
+	eopts  []Option // extra engine options, such as a managed-table policy
 	tables []string
 	days   [][]string // the lines dropped before runs 0, 1 and 3
 }
@@ -40,7 +41,7 @@ type acidCase struct {
 // run runs one pass of the case's run-th definition with a fresh engine,
 // as a new process would.
 func (testCase acidCase) run(lake *lake, run int) error {
-	engine := New(testOpts(lake.ckpt)...)
+	engine := New(testOpts(lake.ckpt, testCase.eopts...)...)
 	var opts []PipelineOption
 	if testCase.popts != nil {
 		opts = testCase.popts(run)
@@ -92,6 +93,16 @@ func acidCases() []acidCase {
 			{`{"id":2,"name":"bo2","city":"oslo","seq":2}`, `{"id":4,"name":"di","city":"rome","seq":1}`},
 		},
 	}, {
+		// Every table is managed, so the recorded epoch also holds the
+		// writes of an optimize, a log checkpoint, a log cleanup and a
+		// vacuum. Maintenance must leave the contents and the recovery
+		// exactly as they are without it, whatever a crash leaves behind.
+		name:   "medallion_managed",
+		def:    plain,
+		eopts:  []Option{ManagedTables(acidPolicy())},
+		tables: medallionTables,
+		days:   medallionDays,
+	}, {
 		// The recorded run changes silver_cols, so its epoch is a recompute
 		// by difference: a fresh graph, the kept tables' state restored,
 		// and only the difference committed.
@@ -123,6 +134,24 @@ func acidCases() []acidCase {
 }
 
 const plainRefreshCase = "medallion_full_refresh"
+
+// acidPolicy maintains after every epoch, with thresholds that a table of
+// a few rows crosses at once and a retention that reaches the files the
+// epoch before it left behind. It is what makes the crash matrix cover
+// every write maintenance makes.
+func acidPolicy() table.Policy {
+	return table.Policy{
+		Enabled:                   true,
+		TargetFileSize:            1 << 20,
+		MinSmallFiles:             2,
+		MinSmallFileRatio:         0.5,
+		MaxEntriesSinceCheckpoint: 1,
+		MaxLogEntries:             2,
+		MinDeadByteRatio:          0.1,
+		Retention:                 0,
+		ShortRetentionAllowed:     true,
+	}
+}
 
 // crashLake returns a lake whose landing, tables and checkpoints all live
 // in s, so that every write of a run is recorded in one journal.

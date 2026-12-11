@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/uhstray-io/stream/observe"
 	"github.com/uhstray-io/stream/table"
@@ -138,6 +139,8 @@ func (s *Server) handleTable(w http.ResponseWriter, r *http.Request) {
 		tv := observe.TableVersion{Version: c.Version, Time: c.Timestamp, Operation: "WRITE", Epoch: c.Epoch,
 			Files: len(c.Adds), FilesRemoved: len(c.Removes), DataChange: c.DataChange}
 		switch {
+		case c.Operation != "":
+			tv.Operation = strings.ToUpper(c.Operation)
 		case c.Writer == nil:
 			tv.Operation = "COMPACT"
 		case c.Checkpoint:

@@ -1,0 +1,232 @@
+package table
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/uhstray-io/stream/storage"
+)
+
+// CheckpointResult says what one Checkpoint run did.
+type CheckpointResult struct {
+	// Version is the version the run wrote, or 0 when the latest version
+	// was already a checkpoint.
+	Version int64
+	// Files is the number of live files the checkpoint records.
+	Files int
+	// EntriesSkipped is how many log entries a reader of the new version
+	// no longer has to read: the versions between the previous checkpoint
+	// (or the start of the log) and this one.
+	EntriesSkipped int64
+}
+
+// Checkpoint writes the live file set of the table at location into the
+// log, with no change to the files themselves.
+//
+// Opening a table reads the log backwards from the latest version to the
+// latest checkpoint, because a checkpoint says the live files are exactly
+// the ones it lists. Compact writes such a commit, but it rewrites the
+// whole table to do it. Checkpoint writes the same marker on its own, so
+// the work of bounding a table's open cost is separate from the work of
+// packing its files, and a table that is optimized file by file still
+// opens in a bounded number of reads.
+//
+// The commit it writes changes no data, so the contents and the change
+// feed do not change. It is safe beside writers and readers, and does
+// nothing when the latest version is already a checkpoint.
+func Checkpoint(ctx context.Context, location string) (CheckpointResult, error) {
+	store, err := openStore(ctx, location)
+	if err != nil {
+		return CheckpointResult{}, err
+	}
+	var result CheckpointResult
+	err = store.retryMaintenance(ctx, OperationCheckpoint, func(ctx context.Context, current state) (bool, error) {
+		result = CheckpointResult{}
+		if current.version == 0 {
+			return false, nil
+		}
+		latestCommit, err := store.mustReadCommit(ctx, current.version)
+		if err != nil {
+			return false, err
+		}
+		if latestCommit.Checkpoint {
+			return false, nil
+		}
+		since, err := store.sinceCheckpoint(ctx, current.version)
+		if err != nil {
+			return false, err
+		}
+		commit, err := store.maintenanceCommit(ctx, current, OperationCheckpoint)
+		if err != nil {
+			return false, err
+		}
+		commit.Adds = slices.Clone(current.live)
+		commit.Checkpoint = true
+		commit.Retractions = !current.noRemovals
+		commit.Writers = slices.SortedFunc(maps.Values(current.writers), func(left, right WriterEpoch) int {
+			return cmp.Or(cmp.Compare(left.Pipeline, right.Pipeline), cmp.Compare(left.Table, right.Table))
+		})
+		// A dynamic table's checkpoint repeats its schema, so that a reader
+		// that stops at the checkpoint still finds one.
+		commit.Schema = current.schema
+		again, err := store.claimMaintenance(ctx, commit)
+		if err != nil || again {
+			return again, err
+		}
+		result = CheckpointResult{Version: commit.Version, Files: len(commit.Adds), EntriesSkipped: since}
+		return false, nil
+	})
+	if err != nil {
+		return CheckpointResult{}, err
+	}
+	return result, nil
+}
+
+// sinceCheckpoint returns how many versions at or below version come after
+// the latest checkpoint below it (every surviving version, when there is
+// none).
+func (store *store) sinceCheckpoint(ctx context.Context, version int64) (int64, error) {
+	var since int64
+	for walk := version; walk >= 1; walk-- {
+		commit, err := store.readCommit(ctx, walk)
+		if errors.Is(err, storage.ErrNotExist) {
+			break
+		}
+		if err != nil {
+			return 0, err
+		}
+		if commit.Checkpoint {
+			break
+		}
+		since++
+	}
+	return since, nil
+}
+
+// CleanLogResult says what one CleanLog run did.
+type CleanLogResult struct {
+	// EntriesDeleted is the number of log entries the run deleted.
+	EntriesDeleted int
+	// OldestVersion is the oldest version left in the log. It is always a
+	// checkpoint when the run deleted anything, so the table still opens.
+	OldestVersion int64
+	// Cutoff is the time the run measured against: a log entry is deleted
+	// only when every version at or after it is outside the window.
+	Cutoff time.Time
+	// DryRun reports whether the entries were counted but not deleted.
+	DryRun bool
+}
+
+// CleanLog deletes the log entries of the table at location that no
+// retained version needs.
+//
+// It keeps every version whose commit is no older than the retention
+// period, and it keeps enough history below them that the table still
+// opens: the log always starts at a checkpoint, because a reader rebuilds
+// the live file set by reading backwards to one. So it deletes the entries
+// below the newest checkpoint that is at or below the oldest version
+// inside the window, and nothing else.
+//
+// After it, reading a version older than the surviving log fails: its
+// entry is gone. A source whose offset is that old has to be run again
+// from the beginning, which is what the retention period is there to
+// prevent — set it longer than the longest gap between runs of a pipeline
+// that reads the table's change feed.
+//
+// Safety. CleanLog deletes oldest first, so what survives is always a
+// stretch of versions ending at the latest one: a crash part way through
+// leaves a shorter log, never one with a hole in it. It writes nothing, so
+// it never competes with a writer for a version.
+func CleanLog(ctx context.Context, location string, opts ...VacuumOption) (CleanLogResult, error) {
+	var cfg vacuumConfig
+	if err := cfg.apply(opts); err != nil {
+		return CleanLogResult{}, err
+	}
+	store, err := openStore(ctx, location)
+	if err != nil {
+		return CleanLogResult{}, err
+	}
+	result := CleanLogResult{Cutoff: time.Now().UTC().Add(-cfg.retention), DryRun: cfg.dryRun}
+	latest, err := store.latest(ctx)
+	if err != nil {
+		return CleanLogResult{}, err
+	}
+	if latest == 0 {
+		return result, nil
+	}
+	oldest, err := store.logStart(ctx)
+	if err != nil {
+		return CleanLogResult{}, err
+	}
+	result.OldestVersion = oldest
+	keepFrom, err := store.oldestKeptVersion(ctx, latest, result.Cutoff)
+	if err != nil {
+		return CleanLogResult{}, err
+	}
+	for version := keepFrom; version > oldest; version-- {
+		commit, err := store.readCommit(ctx, version)
+		if errors.Is(err, storage.ErrNotExist) {
+			return result, nil // a hole: leave the log alone
+		}
+		if err != nil {
+			return CleanLogResult{}, err
+		}
+		if !commit.Checkpoint {
+			continue
+		}
+		// Delete oldest first, so that what is left is always the newest
+		// stretch of versions.
+		for gone := oldest; gone < version; gone++ {
+			if !cfg.dryRun {
+				if err := store.b.Delete(ctx, logKey(gone)); err != nil {
+					return CleanLogResult{}, store.errorf("clean log: delete version %d: %w", gone, err)
+				}
+			}
+			result.EntriesDeleted++
+		}
+		result.OldestVersion = version
+		return result, nil
+	}
+	return result, nil
+}
+
+// oldestKeptVersion returns the oldest version whose commit is no older
+// than cutoff, or latest when every commit is older. It walks the log back
+// from latest.
+func (store *store) oldestKeptVersion(ctx context.Context, latest int64, cutoff time.Time) (int64, error) {
+	keepFrom := latest
+	for version := latest - 1; version >= 1; version-- {
+		commit, err := store.readCommit(ctx, version)
+		if errors.Is(err, storage.ErrNotExist) {
+			break
+		}
+		if err != nil {
+			return 0, err
+		}
+		if commit.Timestamp.Before(cutoff) {
+			break
+		}
+		keepFrom = version
+	}
+	return keepFrom, nil
+}
+
+// logStart returns the oldest version still in the log, or 0 for a table
+// with no commits. CleanLog deletes oldest first, so the log is always a
+// stretch of versions from here to the latest one.
+func (store *store) logStart(ctx context.Context) (int64, error) {
+	var oldest int64
+	for info, err := range store.b.List(ctx, logPrefix) {
+		if err != nil {
+			return 0, store.errorf("list log: %w", err)
+		}
+		if version, isEntry := parseLogKey(info.Key); isEntry && (oldest == 0 || version < oldest) {
+			oldest = version
+		}
+	}
+	return oldest, nil
+}
