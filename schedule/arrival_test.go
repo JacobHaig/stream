@@ -98,14 +98,23 @@ func TestOnArrivalRunsNothingWhileNothingArrives(t *testing.T) {
 	}
 }
 
+// writerSettle is the window the half-written-file test runs with. It is
+// longer than testSettle because the writer has to hold still inside it:
+// a sleep on a busy machine overshoots, and an overshoot past the window
+// is a writer that looks finished, not a bug.
+const writerSettle = 400 * time.Millisecond
+
 // TestOnArrivalWaitsForAHalfWrittenFile covers a writer that cannot rename
 // a finished file into place and appends to it under its final name
-// instead. The settle window holds the epoch back until the file stops
-// growing, so the epoch reads the whole file and not the first half.
+// instead. The source's settle window (SettleFor) leaves such a file alone
+// until it stops growing, so the epoch reads the whole file and not the
+// first half. The trigger's window is not what covers this: it decides
+// when an update starts, and an update goes on to run epochs that ask the
+// source for its files directly.
 func TestOnArrivalWaitsForAHalfWrittenFile(t *testing.T) {
 	l := newLake(t)
 	h := start(t, l, func(ctx context.Context, s *schedule.Service) {
-		mustAdd(t, ctx, s, l.ingest(), schedule.OnArrival(testCheck, testSettle))
+		mustAdd(t, ctx, s, l.ingest(stream.SettleFor(writerSettle)), schedule.OnArrival(testCheck, writerSettle))
 	})
 	h.waitUpdate("ingest", func(u *observe.Update) bool { return u.Cause == observe.CauseStartup }, "the startup update")
 
@@ -123,7 +132,7 @@ func TestOnArrivalWaitsForAHalfWrittenFile(t *testing.T) {
 		if err := f.Sync(); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(testSettle / 2)
+		time.Sleep(writerSettle / 4)
 	}
 	if err := f.Close(); err != nil {
 		t.Fatal(err)

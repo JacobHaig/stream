@@ -54,10 +54,12 @@ func (l *lake) drop(t testing.TB, rows int) {
 	}
 }
 
-// ingest reads the landing folder into a streaming table "views".
-func (l *lake) ingest() *stream.Pipeline {
+// ingest reads the landing folder into a streaming table "views". The
+// options go to the folder it reads, such as SettleFor for a writer that
+// appends to a file under its final name.
+func (l *lake) ingest(opts ...stream.ReadOption) *stream.Pipeline {
 	p := stream.NewPipeline("ingest", stream.Storage(l.storage))
-	raw := p.ReadFiles("view_files", l.landing+"/", stream.JSON)
+	raw := p.ReadFiles("view_files", l.landing+"/", stream.JSON, opts...)
 	p.StreamingTable("views", raw)
 	return p
 }
