@@ -54,6 +54,16 @@ const (
 	headerSize       = 32
 	footerSize       = 24
 	defaultBlockSize = 64 << 10
+	// runWriteAhead is the run writer's output buffer, counted by
+	// Options.Footprint.
+	runWriteAhead = 1 << 20
+	// blockTrailer is the checksum after a block's payload. A block is
+	// read as payload plus trailer in one allocation, so the writer keeps
+	// the payload this far below the block size: the Go heap rounds an
+	// allocation up to a whole number of 8 KiB pages, and a payload of
+	// exactly 64 KiB would take nine pages to hold its 64 KiB and four
+	// bytes, wasting an eighth of every block the cache holds.
+	blockTrailer = 4
 )
 
 var castagnoli = crc32.MakeTable(crc32.Castagnoli)
@@ -90,7 +100,13 @@ func newRunWriter(path string, blockSize int) (*runWriter, error) {
 	if err != nil {
 		return nil, err
 	}
-	w := &runWriter{f: f, bw: bufio.NewWriterSize(f, 1<<20), path: path, blockSize: blockSize, off: headerSize}
+	// The block is reserved whole, so that append's doubling never leaves
+	// the writer holding twice the block size and Footprint stays true.
+	w := &runWriter{
+		f: f, bw: bufio.NewWriterSize(f, runWriteAhead), path: path,
+		blockSize: blockSize, off: headerSize,
+		block: make([]byte, 0, blockSize),
+	}
 	if _, err := w.bw.Write(make([]byte, headerSize)); err != nil {
 		f.Close()
 		return nil, err
@@ -106,9 +122,19 @@ func (w *runWriter) fail(err error) error {
 }
 
 // add appends one entry. The caller keeps the order and drops zero weights.
+//
+// The block is closed *before* the entry that would take it past its size,
+// not after, so a payload and its checksum together never exceed the block
+// size. A reader allocates the two as one slice, and that slice costs a
+// whole number of heap pages.
 func (w *runWriter) add(e Entry) error {
 	if w.err != nil {
 		return w.err
+	}
+	if len(w.block) > 0 && len(w.block)+tripleBytes(e)+binary.MaxVarintLen64 > w.blockSize-blockTrailer {
+		if err := w.flushBlock(); err != nil {
+			return err
+		}
 	}
 	if len(w.block) == 0 {
 		w.firstG, w.firstK = e.Group, strings.Clone(e.Key)
@@ -124,9 +150,6 @@ func (w *runWriter) add(e Entry) error {
 		w.hi = e.Group
 	}
 	w.any = true
-	if len(w.block) >= w.blockSize {
-		return w.flushBlock()
-	}
 	return nil
 }
 
@@ -368,12 +391,13 @@ func (r *runReader) firstBlockFor(g uint16, key string) int {
 	return 0
 }
 
-// readBlock reads block i and checks its checksum. Each block is read into
-// its own slice, so entries decoded from one block stay valid while other
-// blocks are read.
-func (r *runReader) readBlock(i int) ([]byte, error) {
+// readBlock reads block i and checks its checksum, into a buffer the cache
+// has evicted where there is one. The buffer holds the payload and its
+// checksum together, and the writer keeps a payload short enough that the
+// two fit a whole number of heap pages.
+func (r *runReader) readBlock(c *blockCache, i int) ([]byte, error) {
 	_, _, off, length, _ := r.blockInfo(i)
-	buf := make([]byte, length+4)
+	buf := c.take(length + blockTrailer)
 	if _, err := r.f.ReadAt(buf, off); err != nil {
 		return nil, fmt.Errorf("read %s block %d: %w", r.path, i, err)
 	}
@@ -390,7 +414,7 @@ func (r *runReader) block(c *blockCache, i int) ([]byte, error) {
 	if b, ok := c.get(k); ok {
 		return b, nil
 	}
-	b, err := r.readBlock(i)
+	b, err := r.readBlock(c, i)
 	if err != nil {
 		return nil, err
 	}
@@ -401,6 +425,11 @@ func (r *runReader) block(c *blockCache, i int) ([]byte, error) {
 // lookup appends the rows this run holds for one key to dst. Weights are
 // not resolved here: the caller adds them to what the other runs hold,
 // because in a Z-set every run's weight counts.
+//
+// A row is copied out of the block rather than shared with it. That is
+// what bounds the memory of a lookup: the cache may evict and reuse a
+// block while this call is still reading later blocks of the same key, and
+// a lookup that misses must not leave the collector a block per miss.
 func (r *runReader) lookup(c *blockCache, g uint16, key string, dst []Change) ([]Change, error) {
 	for i := r.firstBlockFor(g, key); i < r.hdr.Blocks; i++ {
 		bg, bk := r.blockFirst(i)
@@ -423,7 +452,7 @@ func (r *runReader) lookup(c *blockCache, g uint16, key string, dst []Change) ([
 			case 1:
 				return dst, nil
 			}
-			dst = append(dst, Change{Row: e.Row, Weight: e.Weight})
+			dst = append(dst, Change{Row: strings.Clone(e.Row), Weight: e.Weight})
 		}
 	}
 	return dst, nil
@@ -444,12 +473,22 @@ func (r *runReader) endBlockFor(hi uint16) int {
 // It streams through its own file handle and its own buffer, so it does not
 // disturb the block cache: a compaction reads a run once and must not evict
 // the blocks that point lookups are using.
+//
+// One block buffer is reused for the whole scan. A scan reads its run once
+// and nothing caches what it reads, so a fresh allocation per block would
+// hand the collector the whole run as garbage: merging the 2 GiB spine the
+// memory measurement builds reads about 20 GiB of blocks, and freed spans
+// stay resident until the scavenger returns them, which is what put peak
+// memory above the budget. The entry cur returns is therefore valid only
+// until the next call to next; merger copies the triple it is about to
+// yield for that reason.
 type runScan struct {
 	r      *runReader
 	f      *os.File
 	br     *bufio.Reader
 	blk    int
 	lo, hi uint16
+	block  []byte
 	p      []byte
 	at     int
 	e      Entry
@@ -511,7 +550,13 @@ func (s *runScan) next() bool {
 			s.done = true
 			return false
 		}
-		buf := make([]byte, length+4)
+		need := length + blockTrailer
+		if cap(s.block) < need {
+			// Settle on the run's block size at once, so a run whose
+			// blocks vary by a few bytes does not reallocate per block.
+			s.block = make([]byte, max(need, s.r.hdr.BlockSize))
+		}
+		buf := s.block[:need]
 		if _, err := io.ReadFull(s.br, buf); err != nil {
 			s.fail(fmt.Errorf("read %s block %d: %w", s.r.path, s.blk, err))
 			return false
