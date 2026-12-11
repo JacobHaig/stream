@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/zset"
 )
@@ -65,10 +66,7 @@ func compactOnce(ctx context.Context, s *store) (done bool, err error) {
 	txn := strings.ToLower(rand.Text())
 	path := fmt.Sprintf("%s%020d-%s.jsonl", dataPrefix, v+1, txn)
 	f, n, err := s.writeDataFile(ctx, path, func(buf *bufio.Writer) (counts, error) {
-		if st.schema != nil {
-			return compactRows(ctx, s, st, buf)
-		}
-		return compactTyped(ctx, s, st, buf)
+		return mergeFiles(ctx, s, st.version, st.schema, st.live, false, buf)
 	})
 	if err != nil {
 		return false, err
@@ -95,6 +93,7 @@ func compactOnce(ctx context.Context, s *store) (done bool, err error) {
 		// Compaction does not change the contents: the live count is the
 		// sum of the consolidated weights.
 		Rows:       &n.added,
+		Operation:  OperationCompact,
 		Checkpoint: true,
 		Writers:    writers,
 		// A dynamic table's checkpoint repeats its schema, so that readers
@@ -118,13 +117,29 @@ func compactOnce(ctx context.Context, s *store) (done bool, err error) {
 	return false, s.errorf("compact: %w", err)
 }
 
-// compactTyped writes the consolidated contents of a typed table to buf.
-// Rows are consolidated by their JSON encoding, in order of first
-// appearance, so it works without the row type.
-func compactTyped(ctx context.Context, s *store, st state, buf *bufio.Writer) (counts, error) {
+// mergeFiles writes the consolidated changes of files to buf: each distinct
+// row once, with its total weight, in the order the rows first appear.
+// schema is the table's schema (nil for a typed table).
+//
+// keepNegative says what to do with a row whose total weight across files
+// is negative. Compact passes false, because files are then every live file
+// of the table and a negative total means the table is corrupt. Optimize
+// passes true, because files are only some of them and the rest of the
+// table holds what balances the row.
+func mergeFiles(ctx context.Context, s *store, version int64, schema *row.Schema, files []AddFile, keepNegative bool, buf *bufio.Writer) (counts, error) {
+	if schema != nil {
+		return mergeRowFiles(ctx, s, version, files, keepNegative, buf)
+	}
+	return mergeTypedFiles(ctx, s, version, files, keepNegative, buf)
+}
+
+// mergeTypedFiles merges the files of a typed table. Rows are consolidated
+// by their JSON encoding, in order of first appearance, so it works without
+// the row type.
+func mergeTypedFiles(ctx context.Context, s *store, version int64, files []AddFile, keepNegative bool, buf *bufio.Writer) (counts, error) {
 	var order []string
 	weights := map[string]int64{}
-	for _, f := range st.live {
+	for _, f := range files {
 		err := eachLine(ctx, s, f, func(l line) error {
 			key := string(l.R)
 			if _, ok := weights[key]; !ok {
@@ -143,8 +158,8 @@ func compactTyped(ctx context.Context, s *store, st state, buf *bufio.Writer) (c
 	for _, key := range order {
 		w := weights[key]
 		switch {
-		case w < 0:
-			return counts{}, s.errorf("compact version %d: row %s has negative total weight %d (corrupt table)", st.version, key, w)
+		case w < 0 && !keepNegative:
+			return counts{}, s.errorf("compact version %d: row %s has negative total weight %d (corrupt table)", version, key, w)
 		case w == 0:
 			continue
 		}
@@ -156,19 +171,19 @@ func compactTyped(ctx context.Context, s *store, st state, buf *bufio.Writer) (c
 	return n, nil
 }
 
-// compactRows writes the consolidated contents of a dynamic table to buf.
-// Rows are decoded and consolidated by identity, so rows written under
-// different schema versions (with fewer trailing columns) merge correctly.
-func compactRows(ctx context.Context, s *store, st state, buf *bufio.Writer) (counts, error) {
-	all, err := readRowFiles(ctx, s, st.live, nil)
+// mergeRowFiles merges the files of a dynamic table. Rows are decoded and
+// consolidated by identity, so rows written under different schema versions
+// (with fewer trailing columns) merge correctly.
+func mergeRowFiles(ctx context.Context, s *store, version int64, files []AddFile, keepNegative bool, buf *bufio.Writer) (counts, error) {
+	all, err := readRowFiles(ctx, s, files, nil)
 	if err != nil {
 		return counts{}, err
 	}
 	var line []byte
 	var n counts
 	for _, c := range zset.Consolidate(all) {
-		if c.Weight < 0 {
-			return counts{}, s.errorf("compact version %d: row %v has negative total weight %d (corrupt table)", st.version, c.Row, c.Weight)
+		if c.Weight < 0 && !keepNegative {
+			return counts{}, s.errorf("compact version %d: row %v has negative total weight %d (corrupt table)", version, c.Row, c.Weight)
 		}
 		line = appendRowLine(line[:0], c.Weight, c.Row)
 		buf.Write(line)

@@ -83,12 +83,28 @@ type Commit struct {
 	// number of live rows after the commit: the sum of the weights of the
 	// table's contents. A checkpoint repeats Rows. Commits written before
 	// these counts existed have no Rows in the log; Log fills it in.
+	//
+	// On a commit that rewrites files without changing the contents
+	// (Operation is OperationOptimize) RowsAdded and RowsRemoved describe
+	// the files the commit wrote, not a change to the table: Rows repeats
+	// the count of the version before it.
 	RowsAdded   int64  `json:"rowsAdded,omitempty"`
 	RowsRemoved int64  `json:"rowsRemoved,omitempty"`
 	Rows        *int64 `json:"rows,omitempty"`
+	// Operation says what made the commit: OperationWrite, OperationCompact,
+	// OperationOptimize or OperationCheckpoint. It is empty on commits
+	// written before the log recorded it.
+	Operation string `json:"operation,omitempty"`
 	// Checkpoint marks a commit after which the live files are exactly its
-	// Adds (compaction). Readers stop scanning the log backwards here.
+	// Adds (compaction, and Checkpoint). Readers stop scanning the log
+	// backwards here.
 	Checkpoint bool `json:"checkpoint,omitempty"`
+	// Retractions is set on a checkpoint whose live files hold a negative
+	// weight. Compact consolidates, so its checkpoints never set it; a
+	// checkpoint written by Checkpoint keeps the files as they are, so it
+	// does when they do. Readers use it to tell whether the live files can
+	// be read in order without consolidating them first.
+	Retractions bool `json:"retractions,omitempty"`
 	// Writers is set on checkpoints: the last epoch of every writer so far.
 	Writers []WriterEpoch `json:"writers,omitempty"`
 	// SchemaVersion is set on every commit of a dynamic table (one written
@@ -328,7 +344,7 @@ func (s *store) stateAt(ctx context.Context, v int64) (state, error) {
 			st.rows, st.rowsKnown = 0, false
 		}
 		if c.Checkpoint {
-			st.noRemovals = true
+			st.noRemovals = !c.Retractions
 		} else if len(c.Adds) > 0 && (c.Rows == nil || c.RowsRemoved > 0) {
 			st.noRemovals = false
 		}

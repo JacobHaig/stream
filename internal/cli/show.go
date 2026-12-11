@@ -315,6 +315,8 @@ func showHistory(ctx context.Context, env *Env, name, loc string, asJSON bool) e
 			tv.Writer = c.Writer.String()
 		}
 		switch {
+		case c.Operation != "":
+			tv.Operation = c.Operation
 		case c.Checkpoint && c.Writer == nil:
 			tv.Operation = "compact"
 		case !c.DataChange:
