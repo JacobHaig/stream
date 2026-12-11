@@ -23,36 +23,36 @@ type stageClock struct {
 	d        map[string]time.Duration
 
 	measure bool
-	c       memstat.Counter
+	counter memstat.Counter
 	// bytes and objects allocated per step, and the amounts excluded
 	// from the current lap by add.
-	ab, ao             map[string]uint64
-	exclBytes, exclObj uint64
+	allocBytes, allocObjects map[string]uint64
+	exclBytes, exclObj       uint64
 }
 
 func newStageClock(plan time.Duration, planBytes, planObjects uint64, measure bool) *stageClock {
-	c := &stageClock{last: time.Now(), d: map[string]time.Duration{"plan": plan}, measure: measure}
+	clock := &stageClock{last: time.Now(), d: map[string]time.Duration{"plan": plan}, measure: measure}
 	if measure {
-		c.ab = map[string]uint64{"plan": planBytes}
-		c.ao = map[string]uint64{"plan": planObjects}
-		c.c.Start()
+		clock.allocBytes = map[string]uint64{"plan": planBytes}
+		clock.allocObjects = map[string]uint64{"plan": planObjects}
+		clock.counter.Start()
 	}
-	return c
+	return clock
 }
 
 // add counts d, spent inside the current lap, for step name. With
 // measure set, bytes and objects are what that span allocated.
-func (c *stageClock) add(name string, d time.Duration, bytes, objects uint64) {
-	if c == nil {
+func (clock *stageClock) add(name string, duration time.Duration, bytes, objects uint64) {
+	if clock == nil {
 		return
 	}
-	c.d[name] += d
-	c.excluded += d
-	if c.measure {
-		c.ab[name] += bytes
-		c.ao[name] += objects
-		c.exclBytes += bytes
-		c.exclObj += objects
+	clock.d[name] += duration
+	clock.excluded += duration
+	if clock.measure {
+		clock.allocBytes[name] += bytes
+		clock.allocObjects[name] += objects
+		clock.exclBytes += bytes
+		clock.exclObj += objects
 	}
 }
 
@@ -65,11 +65,11 @@ func (c *stageClock) lap(name string) {
 	c.d[name] += max(now.Sub(c.last)-c.excluded, 0)
 	c.last, c.excluded = now, 0
 	if c.measure {
-		b, o := c.c.Since()
-		c.ab[name] += b - min(b, c.exclBytes)
-		c.ao[name] += o - min(o, c.exclObj)
+		lapBytes, lapObjects := c.counter.Since()
+		c.allocBytes[name] += lapBytes - min(lapBytes, c.exclBytes)
+		c.allocObjects[name] += lapObjects - min(lapObjects, c.exclObj)
 		c.exclBytes, c.exclObj = 0, 0
-		c.c.Start()
+		c.counter.Start()
 	}
 }
 
@@ -81,7 +81,7 @@ func (c *stageClock) events() []StageEvent {
 	for _, name := range stageNames {
 		if d, ok := c.d[name]; ok {
 			out = append(out, StageEvent{Name: name, DurationMS: d.Milliseconds(), DurationUS: d.Microseconds(),
-				AllocBytes: c.ab[name], AllocObjects: c.ao[name]})
+				AllocBytes: c.allocBytes[name], AllocObjects: c.allocObjects[name]})
 		}
 	}
 	return out

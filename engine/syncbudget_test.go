@@ -26,17 +26,17 @@ const (
 // measureEpochs runs n epochs of the medallion pipeline on local disk and
 // returns what each one wrote. The counts are process-wide, so this test
 // does not run in parallel with others.
-func measureEpochs(t *testing.T, n int) []epochCost {
+func measureEpochs(t *testing.T, epochs int) []epochCost {
 	t.Helper()
 	dir := t.TempDir()
-	l := &lake{t: t, landing: filepath.Join(dir, "landing"), storage: filepath.Join(dir, "lake"), ckpt: filepath.Join(dir, "ckpt")}
-	l.drop(`{"id":0,"user":"a","amount":10}`)
-	l.mustRun(medallion(l, "")) // creates the tables and the folders
-	out := make([]epochCost, 0, n)
-	for i := range n {
-		l.drop(`{"id":` + string(rune('1'+i)) + `,"user":"b","amount":4}`)
+	list := &lake{t: t, landing: filepath.Join(dir, "landing"), storage: filepath.Join(dir, "lake"), ckpt: filepath.Join(dir, "ckpt")}
+	list.drop(`{"id":0,"user":"a","amount":10}`)
+	list.mustRun(medallion(list, "")) // creates the tables and the folders
+	out := make([]epochCost, 0, epochs)
+	for i := range epochs {
+		list.drop(`{"id":` + string(rune('1'+i)) + `,"user":"b","amount":4}`)
 		before := storage.LocalSyncStats()
-		l.mustRun(medallion(l, ""))
+		list.mustRun(medallion(list, ""))
 		got := storage.LocalSyncStats().Sub(before)
 		out = append(out, epochCost{objects: got.Writes, syncs: got.FullSyncs + got.Barriers + got.PlainSyncs})
 		t.Logf("epoch %d: %+v", i+2, got)
@@ -45,12 +45,12 @@ func measureEpochs(t *testing.T, n int) []epochCost {
 }
 
 func TestEpochSyncBudget(t *testing.T) {
-	for i, c := range measureEpochs(t, 4) {
-		if c.objects > maxEpochObjects {
-			t.Errorf("epoch %d wrote %d objects, budget %d", i+2, c.objects, maxEpochObjects)
+	for i, cost := range measureEpochs(t, 4) {
+		if cost.objects > maxEpochObjects {
+			t.Errorf("epoch %d wrote %d objects, budget %d", i+2, cost.objects, maxEpochObjects)
 		}
-		if c.syncs > maxEpochSyncs {
-			t.Errorf("epoch %d made %d sync calls, budget %d", i+2, c.syncs, maxEpochSyncs)
+		if cost.syncs > maxEpochSyncs {
+			t.Errorf("epoch %d made %d sync calls, budget %d", i+2, cost.syncs, maxEpochSyncs)
 		}
 	}
 	if runtime.GOOS == "darwin" {

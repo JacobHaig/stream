@@ -356,7 +356,7 @@ func (l *eventLog) flush(ctx context.Context) {
 
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
-	n := 0
+	encoded := 0
 	for _, ev := range evs {
 		// Encode writes nothing when it fails, so an event that cannot be
 		// encoded costs only itself: the rest of the batch is still a
@@ -367,9 +367,9 @@ func (l *eventLog) flush(ctx context.Context) {
 			l.log.Warn("engine: encode event", "pipeline", l.pipeline, "type", ev.Type, "error", err)
 			continue
 		}
-		n++
+		encoded++
 	}
-	if n == 0 {
+	if encoded == 0 {
 		return
 	}
 	if err := b.Put(ctx, key, &buf); err != nil {
@@ -380,13 +380,13 @@ func (l *eventLog) flush(ctx context.Context) {
 
 // keep puts events back in front of the buffer, for the next flush to
 // write, and drops the oldest past maxPendingEvents.
-func (l *eventLog) keep(evs []Event) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.buf = append(evs, l.buf...)
-	if over := len(l.buf) - maxPendingEvents; over > 0 {
-		l.buf = l.buf[over:]
-		l.log.Warn("engine: event log is backed up", "pipeline", l.pipeline, "dropped", over)
+func (eventLog *eventLog) keep(evs []Event) {
+	eventLog.mu.Lock()
+	defer eventLog.mu.Unlock()
+	eventLog.buf = append(evs, eventLog.buf...)
+	if over := len(eventLog.buf) - maxPendingEvents; over > 0 {
+		eventLog.buf = eventLog.buf[over:]
+		eventLog.log.Warn("engine: event log is backed up", "pipeline", eventLog.pipeline, "dropped", over)
 	}
 }
 

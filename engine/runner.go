@@ -142,7 +142,7 @@ type runner struct {
 	keptRes      *dataflow.Result   // a partial recompute: the kept tables' run over the epoch's new data
 	updateFirst  uint64             // the first epoch the current update committed
 	skipped      bool               // the last plan found no new data
-	sg           *storage.SyncGroup // the writes of the epoch being written, settled at its commit; see group
+	syncGroup    *storage.SyncGroup // the writes of the epoch being written, settled at its commit; see group
 }
 
 // newRunner returns a runner whose checkpoints and event log live in b,
@@ -480,7 +480,7 @@ func (r *runner) start(ctx context.Context, _ int) error {
 	// planned under an older definition cannot be replayed when the
 	// definition changed; the recompute supersedes it, under the next
 	// epoch number.
-	g, err := r.buildGraph(prog)
+	graph, err := r.buildGraph(prog)
 	if err != nil {
 		return permanent(err)
 	}
@@ -492,7 +492,7 @@ func (r *runner) start(ctx context.Context, _ int) error {
 			// The decisions changed since the recompute was planned (for
 			// example a refresh_policy was set because it failed). It can
 			// be planned again if no table has committed it yet.
-			if replan, err = r.untouched(ctx, g, last.Epoch); err != nil {
+			if replan, err = r.untouched(ctx, graph, last.Epoch); err != nil {
 				return err
 			}
 		}
@@ -527,7 +527,7 @@ func (r *runner) start(ctx context.Context, _ int) error {
 		}
 	}
 	if cs.committed && !recomputing {
-		m, err := r.loadState(ctx, g, cs.epoch)
+		m, err := r.loadState(ctx, graph, cs.epoch)
 		var rf *restoreFailed
 		if errors.As(err, &rf) {
 			return permanent(restoreError(cs.epoch, decisions, rf.err))
@@ -538,7 +538,7 @@ func (r *runner) start(ctx context.Context, _ int) error {
 		r.manifest, r.lineage = m, true
 		r.remember(m)
 	}
-	r.g = g
+	r.g = graph
 	if cs.committed || len(cs.pending) > 0 {
 		r.ev.emit(Event{Type: EventRecovered, Epoch: cs.epoch, Message: msg})
 	}
@@ -638,15 +638,15 @@ func (r *runner) openWriters(ctx context.Context) error {
 		// ahead would drop every epoch it has already seen, and whatever
 		// those epochs carry would never reach it.
 		for _, sink := range t.Sinks() {
-			es, ok := sink.(epochSink)
-			if !ok {
+			epochedSink, found := sink.(epochSink)
+			if !found {
 				continue
 			}
-			last, ok, err := es.LastEpoch(ctx)
+			last, found, err := epochedSink.LastEpoch(ctx)
 			if err != nil {
 				return fmt.Errorf("table %s: sink %s: %w", t.Name(), sink.Name(), err)
 			}
-			if ok && last > limit {
+			if found && last > limit {
 				return permanent(fmt.Errorf("sink %s of table %s has epoch %d committed, but the checkpoints end at epoch %d: use engine.FullRefresh", sink.Name(), t.Name(), last, limit))
 			}
 		}
@@ -665,22 +665,22 @@ func (r *runner) openWriters(ctx context.Context) error {
 // (compaction), a writer that does not report one, and an empty pipeline
 // name (a table written before writers recorded one) are all allowed.
 // Only a name that is there and differs is refused.
-func (r *runner) checkOwner(ctx context.Context, w tableWriter, name, location string) error {
-	if r.def.adoptTables {
+func (runner *runner) checkOwner(ctx context.Context, writer tableWriter, name, location string) error {
+	if runner.def.adoptTables {
 		return nil
 	}
-	ow, ok := w.(ownedWriter)
+	owned, ok := writer.(ownedWriter)
 	if !ok {
 		return nil
 	}
-	owner, known, err := ow.LastWriter(ctx)
+	owner, known, err := owned.LastWriter(ctx)
 	if err != nil {
 		return fmt.Errorf("table %s: %w", name, err)
 	}
-	if !known || owner.Pipeline == "" || owner.Pipeline == r.def.name {
+	if !known || owner.Pipeline == "" || owner.Pipeline == runner.def.name {
 		return nil
 	}
-	return permanent(&ForeignTableError{Pipeline: r.def.name, Owner: owner.Pipeline, Table: name, Location: location})
+	return permanent(&ForeignTableError{Pipeline: runner.def.name, Owner: owner.Pipeline, Table: name, Location: location})
 }
 
 // reset rebuilds the graph and restores the state of the last committed
@@ -694,12 +694,12 @@ func (r *runner) reset(ctx context.Context) error {
 	if r.manifest != nil && r.stateProg != nil {
 		prog = r.stateProg
 	}
-	g, err := r.buildGraph(prog)
+	graph, err := r.buildGraph(prog)
 	if err != nil {
 		return permanent(err)
 	}
 	if r.manifest != nil {
-		_, err := r.loadState(ctx, g, r.manifest.Epoch)
+		_, err := r.loadState(ctx, graph, r.manifest.Epoch)
 		var rf *restoreFailed
 		if errors.As(err, &rf) {
 			return permanent(fmt.Errorf("restore state of epoch %d: %w", r.manifest.Epoch, rf.err))
@@ -708,7 +708,7 @@ func (r *runner) reset(ctx context.Context) error {
 			return err
 		}
 	}
-	r.g, r.prog, r.lineage = g, prog, r.manifest != nil
+	r.g, r.prog, r.lineage = graph, prog, r.manifest != nil
 	return nil
 }
 
@@ -854,10 +854,10 @@ func (r *runner) plan(ctx context.Context) (*offsetRecord, error) {
 // local buckets are not durable one by one; the epoch's commit settles
 // them together (see storage.SyncGroup and commitEpoch).
 func (r *runner) group() *storage.SyncGroup {
-	if r.sg == nil {
-		r.sg = storage.NewSyncGroup()
+	if r.syncGroup == nil {
+		r.syncGroup = storage.NewSyncGroup()
 	}
-	return r.sg
+	return r.syncGroup
 }
 
 // latest asks every source for its latest offset, in parallel (sources
@@ -1080,7 +1080,7 @@ func (r *runner) commitEpoch(ctx context.Context, commit commitRecord) error {
 	if err := g.Flush(ctx); err != nil {
 		return fmt.Errorf("flush epoch %d: %w", commit.Epoch, err)
 	}
-	r.sg = nil
+	r.syncGroup = nil
 	return nil
 }
 
@@ -1151,15 +1151,15 @@ func (r *runner) nodeEvent(res *dataflow.Result, n dataflow.Node, stateBytes int
 
 // buildGraph builds prog's graph, with allocation counting turned on when
 // the engine runs with MeasureAllocations.
-func (r *runner) buildGraph(prog *program) (*dataflow.Graph, error) {
-	g, err := prog.build()
+func (runner *runner) buildGraph(prog *program) (*dataflow.Graph, error) {
+	graph, err := prog.build()
 	if err != nil {
 		return nil, err
 	}
-	if r.e.cfg.measureAlloc {
-		g.MeasureAllocations()
+	if runner.e.cfg.measureAlloc {
+		graph.MeasureAllocations()
 	}
-	return g, nil
+	return graph, nil
 }
 
 // commitGrace is how long the commit of an epoch may go on after its

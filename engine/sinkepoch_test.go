@@ -20,15 +20,15 @@ func TestSinkAheadOfCheckpoints(t *testing.T) {
 	ckpt, store, exp := memURL("ckpt"), memURL("p"), memURL("export")
 	src := typedtest.NewSource[Item]("in")
 	build := func() *typed.Pipeline {
-		p := typed.NewPipeline("p", typed.Storage(store))
-		p.StreamingTable("t", p.Read[Item](src),
+		pipeline := typed.NewPipeline("p", typed.Storage(store))
+		pipeline.StreamingTable("t", pipeline.Read[Item](src),
 			typed.ExportTo[Item](table.Sink[Item](exp, table.WriterID{Pipeline: "p", Table: "export"})))
-		return p
+		return pipeline
 	}
 	run := func() error {
-		e := New(testOpts(ckpt)...)
-		e.Add(build(), Triggered())
-		return e.Run(t.Context())
+		engine := New(testOpts(ckpt)...)
+		engine.Add(build(), Triggered())
+		return engine.Run(t.Context())
 	}
 	for i := range int64(3) {
 		src.Insert(Item{SKU: "a", Qty: i})
@@ -46,11 +46,11 @@ func TestSinkAheadOfCheckpoints(t *testing.T) {
 	if err := table.Drop(t.Context(), loc(store, "t")); err != nil {
 		t.Fatal(err)
 	}
-	b, err := storage.Open(t.Context(), ckpt+"/p")
+	bucket, err := storage.Open(t.Context(), ckpt+"/p")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := (checkpoints{b}).clear(t.Context()); err != nil {
+	if err := (checkpoints{bucket}).clear(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 

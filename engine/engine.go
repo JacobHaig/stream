@@ -105,7 +105,7 @@ func OnEvent(f func(Event)) Option { return func(c *config) { c.onEvent = f } }
 // runtime moves these counters a span at a time, so a step that allocated
 // a few hundred bytes can report 0: the figures are for epochs of
 // thousands of rows, not for a handful.
-func MeasureAllocations() Option { return func(c *config) { c.measureAlloc = true } }
+func MeasureAllocations() Option { return func(cfg *config) { cfg.measureAlloc = true } }
 
 // WithOpener makes the engine open storage with o instead of the process
 // default (storage.Open): the checkpoint location, and the storage of every
@@ -208,7 +208,7 @@ func FullRefresh() PipelineOption { return func(d *pipelineDef) { d.fullRefresh 
 // as itself, so from its first commit the tables are its own and later runs
 // need the option no more. It does not reset anything; use FullRefresh to
 // rebuild the data instead.
-func AdoptTables() PipelineOption { return func(d *pipelineDef) { d.adoptTables = true } }
+func AdoptTables() PipelineOption { return func(def *pipelineDef) { def.adoptTables = true } }
 
 // ForeignTableError reports that a table's latest commit came from another
 // pipeline, so writing it now would most likely store the same rows twice.
@@ -222,12 +222,12 @@ type ForeignTableError struct {
 	Table, Location string
 }
 
-func (e *ForeignTableError) Error() string {
+func (foreignTableError *ForeignTableError) Error() string {
 	return fmt.Sprintf("table %s at %s was last written by pipeline %q, but this pipeline is %q: "+
 		"writing it now would store its rows a second time. Rename the pipeline back to %q, "+
 		"or pass engine.AdoptTables() to take the table over as %q, "+
 		"or engine.FullRefresh() to rebuild it from the start of the sources.",
-		e.Table, e.Location, e.Owner, e.Pipeline, e.Owner, e.Pipeline)
+		foreignTableError.Table, foreignTableError.Location, foreignTableError.Owner, foreignTableError.Pipeline, foreignTableError.Owner, foreignTableError.Pipeline)
 }
 
 // DependsOn declares that the pipeline depends on the named pipelines, in
