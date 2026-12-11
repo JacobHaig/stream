@@ -91,7 +91,10 @@ These come from the foundation plan (§2) and apply to every change.
 7. **Package ownership.** During parallel work an agent edits only the packages
    it owns (plan §8). It runs `go test` only on its own packages, because other
    packages may be half-written. `go.mod` is owned by the orchestrator.
-8. **No commits by worker agents.** The orchestrator commits.
+8. **Workers commit only on their own short-lived branch**, cut from the
+   current `origin/main`. The orchestrator checks each branch (`make check`),
+   rebases it onto `main`, fast-forwards `main`, and deletes the branch.
+   `main` stays green; no force-push to it; no branch is left dangling.
 9. **Exactly-once and durability come first.** Every new write is ordered
    or deferred in the epoch's sync group (ADR-0011); crash tests must pass.
    A speedup that weakens either is not accepted.
