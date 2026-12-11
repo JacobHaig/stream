@@ -391,12 +391,13 @@ func (r *runReader) firstBlockFor(g uint16, key string) int {
 	return 0
 }
 
-// readBlock reads block i and checks its checksum. Each block is read into
-// its own slice, so entries decoded from one block stay valid while other
-// blocks are read.
-func (r *runReader) readBlock(i int) ([]byte, error) {
+// readBlock reads block i and checks its checksum, into a buffer the cache
+// has evicted where there is one. The buffer holds the payload and its
+// checksum together, and the writer keeps a payload short enough that the
+// two fit a whole number of heap pages.
+func (r *runReader) readBlock(c *blockCache, i int) ([]byte, error) {
 	_, _, off, length, _ := r.blockInfo(i)
-	buf := make([]byte, length+4)
+	buf := c.take(length + blockTrailer)
 	if _, err := r.f.ReadAt(buf, off); err != nil {
 		return nil, fmt.Errorf("read %s block %d: %w", r.path, i, err)
 	}
@@ -413,7 +414,7 @@ func (r *runReader) block(c *blockCache, i int) ([]byte, error) {
 	if b, ok := c.get(k); ok {
 		return b, nil
 	}
-	b, err := r.readBlock(i)
+	b, err := r.readBlock(c, i)
 	if err != nil {
 		return nil, err
 	}
@@ -424,6 +425,11 @@ func (r *runReader) block(c *blockCache, i int) ([]byte, error) {
 // lookup appends the rows this run holds for one key to dst. Weights are
 // not resolved here: the caller adds them to what the other runs hold,
 // because in a Z-set every run's weight counts.
+//
+// A row is copied out of the block rather than shared with it. That is
+// what bounds the memory of a lookup: the cache may evict and reuse a
+// block while this call is still reading later blocks of the same key, and
+// a lookup that misses must not leave the collector a block per miss.
 func (r *runReader) lookup(c *blockCache, g uint16, key string, dst []Change) ([]Change, error) {
 	for i := r.firstBlockFor(g, key); i < r.hdr.Blocks; i++ {
 		bg, bk := r.blockFirst(i)
@@ -446,7 +452,7 @@ func (r *runReader) lookup(c *blockCache, g uint16, key string, dst []Change) ([
 			case 1:
 				return dst, nil
 			}
-			dst = append(dst, Change{Row: e.Row, Weight: e.Weight})
+			dst = append(dst, Change{Row: strings.Clone(e.Row), Weight: e.Weight})
 		}
 	}
 	return dst, nil

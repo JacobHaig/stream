@@ -45,6 +45,7 @@ type Options struct {
 //	write buffer + block cache + the read-ahead of one scan or merge
 //	+ a block buffer for each source of that merge and for the run it
 //	  writes + the run writer's output buffer
+//	+ the block buffers the cache keeps to hand back to the next read
 //
 // A merge reads Fanout runs plus the write buffer and writes one run, so
 // Fanout+2 block buffers are in hand at the worst moment. Everything else
@@ -59,7 +60,7 @@ type Options struct {
 func (opt Options) Footprint() int64 {
 	opt = opt.withDefaults()
 	return opt.MemBudget + opt.CacheBudget + int64(opt.ScanBuffer) +
-		int64(opt.Fanout+2)*int64(opt.BlockSize) + runWriteAhead
+		int64(opt.Fanout+2+cacheFreeSlots)*int64(opt.BlockSize) + runWriteAhead
 }
 
 func (o Options) withDefaults() Options {

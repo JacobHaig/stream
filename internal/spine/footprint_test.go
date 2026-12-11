@@ -12,7 +12,7 @@ import (
 // the same arithmetic however the options were filled in.
 func TestFootprintCountsEveryBuffer(t *testing.T) {
 	opt := Options{MemBudget: 64 << 20, CacheBudget: 32 << 20, BlockSize: 64 << 10, Fanout: 4, ScanBuffer: 1 << 20}
-	want := int64(64<<20) + int64(32<<20) + int64(1<<20) + 6*int64(64<<10) + runWriteAhead
+	want := int64(64<<20) + int64(32<<20) + int64(1<<20) + int64(6+cacheFreeSlots)*int64(64<<10) + runWriteAhead
 	if got := opt.Footprint(); got != want {
 		t.Fatalf("footprint is %d, want %d", got, want)
 	}
@@ -163,5 +163,61 @@ func paddedEntry(key, row int, weight int64, groups int) Entry {
 		Key:    name,
 		Row:    fmt.Sprintf("row%04d%s", row, strings.Repeat("x", 12)),
 		Weight: weight,
+	}
+}
+
+// The block cache hands an evicted buffer back to the next read, so a
+// lookup that walks several blocks of one key can be handed a buffer it
+// filled a moment ago. Nothing it kept may live in that buffer. The cache
+// here holds about two blocks and a key's rows fill many, so a buffer is
+// recycled in the middle of almost every lookup.
+func TestLookupSurvivesARecycledBlock(t *testing.T) {
+	dir := t.TempDir()
+	const (
+		keys = 12
+		rows = 60
+	)
+	opt := Options{MemBudget: 1 << 12, BlockSize: 128, CacheBudget: 300, Fanout: 2, Groups: 8}
+	store, err := Open(dir, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	for key := range keys {
+		for row := range rows {
+			if err := store.Add(paddedEntry(key, row, int64(row+1), opt.Groups)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := store.Checkpoint(1); err != nil {
+		t.Fatal(err)
+	}
+	// Twice: once filling the cache, once over a cache that is already
+	// recycling, and with the cache dropped between the passes.
+	for pass := range 2 {
+		if pass == 1 {
+			store.DropCache()
+		}
+		for key := range keys {
+			want := paddedEntry(key, 0, 0, opt.Groups)
+			got, err := store.Get(want.Group, want.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != rows {
+				t.Fatalf("pass %d: %s has %d rows, want %d", pass, want.Key, len(got), rows)
+			}
+			for row := range rows {
+				expected := paddedEntry(key, row, int64(row+1), opt.Groups)
+				if got[row].Row != expected.Row || got[row].Weight != expected.Weight {
+					t.Fatalf("pass %d: %s row %d is %q/%+d, want %q/%+d",
+						pass, want.Key, row, got[row].Row, got[row].Weight, expected.Row, expected.Weight)
+				}
+			}
+		}
+	}
+	if hits, misses := store.Stats().CacheHits, store.Stats().CacheMisses; hits+misses == 0 {
+		t.Fatal("the lookups never went through the block cache")
 	}
 }

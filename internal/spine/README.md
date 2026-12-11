@@ -98,28 +98,55 @@ free.
 
 ## What the ratio run measured
 
-2026-12-10, go1.27.5, Windows, 24 cores, one run, with a replay benchmark
-of another agent sharing the machine:
+2026-12-11, go1.27.5, Windows, 24 cores, five runs on a machine held for
+the series, medians with the range across the five:
 
-| | measured | the plan asks for |
-| --- | ---: | --- |
-| state against the write buffer | 32.6x | 4x or more |
-| state against buffer plus cache | 21.7x | — |
-| peak resident set | 135.4 MiB | within the budget |
-| against its ceiling | 1.29x | — |
-| GC CPU share | 0.14% | under 15% |
-| GC pause p99 | 0.655 ms | — |
-| cold lookup p50 / p99 | 27.3 us / 73.3 us | — |
-| load | 292,959 changes/s | — |
+| | median | range | the plan asks for |
+| --- | ---: | ---: | --- |
+| state against the write buffer | 32.6x | — | 4x or more |
+| state against buffer plus cache | 21.7x | — | — |
+| peak resident set | 129.59 MiB | 106.45 .. 131.24 | within the budget |
+| against its ceiling | **1.20x** | 0.98 .. 1.21 | under 1.25x, 5 of 5 |
+| GC CPU share | 0.28% | 0.21 .. 0.52 | under 15% |
+| GC cycles | 199 | 192 .. 209 | — |
+| GC pause p99 | 0.655 ms | 0.524 .. 0.655 | — |
+| cold lookup p50 / p99 | 20.8 / 69.7 us | — | — |
+| load | 281,886 changes/s | 254,009 .. 297,622 | — |
 
-The ceiling is the start RSS plus the write buffer, the block cache and a
-few block buffers: 105.26 MiB. The process stayed within 1.29x of it
-while holding 32 times that much state, and the collector cost 0.14% of
-CPU against a fail condition of about 15%. A cold lookup, with the block
-cache emptied first, is 27 us at the median.
+The ceiling is 108.36 MiB: the resident set the process already held
+(6.66 MiB), everything the spine may hold (`Options.Footprint`, 98.88
+MiB), and the one batch of changes the harness holds beside it (2.83
+MiB). `GOMEMLIMIT` is derived from the same `Footprint` call, so the
+limit the run sets and the ceiling it is judged against cannot drift
+apart.
 
-The limiting cost of the load is merging runs, 42% of it. That is the
+Two of the numbers above replace numbers that were wrong rather than
+merely older.
+
+The **GC share** was 0.14%, divided by `/cpu/classes/total`, which is the
+CPU the process could have used: 24 cores for the whole wall clock,
+idle cores included. The spine's write path is one goroutine, so that
+divisor was mostly idle and scaled the answer down by about the core
+count, and it would have moved with the size of the machine, against
+rule 10. Against the CPU the process actually spent the same shape of run
+reads 0.28%. Still a thirtieth of the fail condition, so the conclusion
+holds; the number did not.
+
+The **ceiling** was 105.26 MiB and left out the read-ahead of a scan or a
+merge entirely, so it understated what the spine was allowed to hold
+while the code was free to hold one scan buffer per run. The ceiling
+above counts it, and the code is bounded to match.
+
+The limiting cost of the load is merging runs, 44% of it. That is the
 number to improve next, not the lookups.
+
+Where the peak falls is worth reading with the figure. Two of the five
+runs peaked while loading, at 0.98x and 0.99x. The three that went over
+1.20x peaked in a bursty phase — emptying the block cache before each of
+a hundred thousand lookups, or a full compaction — where the resident set
+the operating system reports runs above what the runtime has mapped. The
+harness prints the phase and the runtime's own accounting at the peak for
+that reason.
 
 Growing the data was the wrong way to prove it for two reasons. The ratio
 of state to memory is what the write path, the block cache and the
