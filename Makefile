@@ -186,7 +186,8 @@ spine-bench-full: ## P1's correctness and throughput run: 50M changes against th
 # What P1's memory, latency and GC checks are about is state larger than the
 # memory the process may use, not a larger absolute size. This target shrinks
 # the budget instead of growing the data: 2.04 GiB of state behind a 64 MiB
-# write buffer, 32x, with GOMEMLIMIT set as a worker would set it. The
+# write buffer, 32x, with GOMEMLIMIT derived from that budget as a worker
+# would derive it (-gomemlimit auto, spine.Options.Footprint). The
 # target it replaced asked for a 20 GiB spine and about 50 GB of free disk,
 # which bought a larger number and the same ratio.
 #
@@ -201,4 +202,4 @@ spine-bench-full: ## P1's correctness and throughput run: 50M changes against th
 # once, so the measured peak is 20.87 GiB and 5.70 GiB is left at the end.
 # All of it is removed when the run ends.
 spine-bench-state-over-memory: ## P1's memory, latency and GC run: 2 GiB of state behind a 64 MiB write buffer, 32x, no oracle (3 min, 21 GB of disk at its peak, removed at the end)
-	$(GO) run ./internal/spine/cmd/spinebench -changes 32000000 -keys 3200000 -rows 4 		-keysize 16 -rowsize 200 -mem 64MiB -cache 32MiB -gomemlimit 128MiB 		-epoch 2000000 -lookups 100000 -verify=false 		-json spine-p1-state-over-memory.json -label "P1 state 32x the write-buffer budget"
+	$(GO) run ./internal/spine/cmd/spinebench -changes 32000000 -keys 3200000 -rows 4 		-keysize 16 -rowsize 200 -mem 64MiB -cache 32MiB -gomemlimit auto 		-epoch 2000000 -lookups 100000 -verify=false 		-json spine-p1-state-over-memory.json -label "P1 state 32x the write-buffer budget"
