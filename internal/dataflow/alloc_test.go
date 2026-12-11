@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -318,5 +319,87 @@ func TestCDCDuplicatesChangeNothing(t *testing.T) {
 	twice := run(cdcDuplicated(4_000, 500))
 	if once != twice {
 		t.Error("delivering every AUTO CDC event twice does not leave the table that delivering each once leaves")
+	}
+}
+
+// TestLateCDCEventCostDoesNotGrowWithHistory: an event that arrives late
+// changes the version before it and adds its own, and that is all. What it
+// costs must therefore not depend on how many versions the key already
+// has. Rebuilding the key's whole history and letting the consolidation
+// cancel what did not change cost 12 allocations for every version in it,
+// so one late event against a history of 800 cost 9,655 allocations.
+func TestLateCDCEventCostDoesNotGrowWithHistory(t *testing.T) {
+	costOfOneLateEvent := func(history int) float64 {
+		graph, source, _, _ := cdcGraph()
+		built := make(zset.Batch[row.Row], history)
+		for index := range built {
+			built[index] = zset.Change[row.Row]{
+				Row:    row.Make(row.Int(1), row.Int(int64(index+1)*10), row.Int(3)),
+				Weight: 1,
+			}
+		}
+		if _, err := graph.Exec(context.Background(), map[NodeID]any{source: built}); err != nil {
+			t.Fatal(err)
+		}
+		// Sequence 15 lands between the first and the second event, so
+		// every version after it keeps the row it already had.
+		late := zset.Batch[row.Row]{{Row: row.Make(row.Int(1), row.Int(15), row.Int(4)), Weight: 1}}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		if _, err := graph.Exec(context.Background(), map[NodeID]any{source: late}); err != nil {
+			t.Fatal(err)
+		}
+		runtime.ReadMemStats(&after)
+		return float64(after.Mallocs - before.Mallocs)
+	}
+	short, long := costOfOneLateEvent(50), costOfOneLateEvent(800)
+	t.Logf("one late event: %.0f allocations behind 50 versions, %.0f behind 800", short, long)
+	if long > short+100 {
+		t.Errorf("one late event costs %.0f allocations behind 50 versions and %.0f behind 800: the cost grows with the history", short, long)
+	}
+}
+
+// TestLateCDCEventsGiveTheSameHistory: the versions a key ends with must
+// not depend on the order its events arrive in. Every prefix order of the
+// same events must leave the same table.
+func TestLateCDCEventsGiveTheSameHistory(t *testing.T) {
+	events := make([]row.Row, 24)
+	for index := range events {
+		events[index] = row.Make(row.Int(int64(index%3)), row.Int(int64(index+1)*10), row.Int(int64(index%5)))
+	}
+	integrate := func(batches [][]row.Row) map[string]int64 {
+		graph, source, _, scd2ID := cdcGraph()
+		table := map[string]int64{}
+		for _, batch := range batches {
+			delta := make(zset.Batch[row.Row], len(batch))
+			for index, event := range batch {
+				delta[index] = zset.Change[row.Row]{Row: event, Weight: 1}
+			}
+			result, err := graph.Exec(context.Background(), map[NodeID]any{source: delta})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, _ := result.Output(scd2ID).(zset.Batch[row.Row])
+			for _, change := range out {
+				table[change.Row.Encoding()] += change.Weight
+				if table[change.Row.Encoding()] == 0 {
+					delete(table, change.Row.Encoding())
+				}
+			}
+		}
+		return table
+	}
+	inOrder := integrate([][]row.Row{events})
+	for _, split := range []int{1, 5, 12, 23} {
+		reversed := append(append([]row.Row(nil), events[split:]...), events[:split]...)
+		late := integrate([][]row.Row{reversed[:split], reversed[split:]})
+		if len(late) != len(inOrder) {
+			t.Fatalf("split %d: %d versions, want %d", split, len(late), len(inOrder))
+		}
+		for version, weight := range inOrder {
+			if late[version] != weight {
+				t.Fatalf("split %d: version %q has weight %d, want %d", split, version, late[version], weight)
+			}
+		}
 	}
 }
