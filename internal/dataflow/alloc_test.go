@@ -403,3 +403,72 @@ func TestLateCDCEventsGiveTheSameHistory(t *testing.T) {
 		}
 	}
 }
+
+// TestKeyedJoinsBuildEachKeyOnce: a key function over rows builds a row,
+// so it allocates, and every keyed operator calls it once per input row.
+// Calling it twice for the same row is therefore an allocation a row
+// thrown away, and these are the joins that used to do it: an outer join
+// worked out which keys gain or lose a match before it probed, and a semi
+// or anti join tested a left row's key and then indexed the row under it.
+// Allocations an input row, before and after keeping the keys:
+//
+//	left join   6.038 -> 3.040      semi join   4.519 -> 3.020
+//	full join   6.038 -> 3.040      anti join   4.519 -> 3.020
+func TestKeyedJoinsBuildEachKeyOnce(t *testing.T) {
+	for _, operator := range []struct {
+		name    string
+		build   func() (*Graph, NodeID, NodeID)
+		ceiling float64
+	}{
+		{"left join", func() (*Graph, NodeID, NodeID) {
+			graph := NewGraph("lj", 1)
+			leftID := graph.Add(NewSource[row.Row]("l", nil, nil))
+			rightID := graph.Add(NewSource[row.Row]("r", nil, nil))
+			graph.Add(NewJoin(LeftJoin, leftID, rightID, firstCol, firstCol,
+				func(left, right row.Row) row.Row { return left },
+				func(left row.Row) row.Row { return left }, nil))
+			return graph, leftID, rightID
+		}, 3.40},
+		{"full join", func() (*Graph, NodeID, NodeID) {
+			graph := NewGraph("fj", 1)
+			leftID := graph.Add(NewSource[row.Row]("l", nil, nil))
+			rightID := graph.Add(NewSource[row.Row]("r", nil, nil))
+			graph.Add(NewJoin(FullJoin, leftID, rightID, firstCol, firstCol,
+				func(left, right row.Row) row.Row { return left },
+				func(left row.Row) row.Row { return left },
+				func(right row.Row) row.Row { return right }))
+			return graph, leftID, rightID
+		}, 3.40},
+		{"semi join", func() (*Graph, NodeID, NodeID) {
+			graph := NewGraph("sj", 1)
+			leftID := graph.Add(NewSource[row.Row]("l", nil, nil))
+			rightID := graph.Add(NewSource[row.Row]("r", nil, nil))
+			graph.Add(NewSemiJoin(false, leftID, rightID, firstCol, firstCol))
+			return graph, leftID, rightID
+		}, 3.40},
+		{"anti join", func() (*Graph, NodeID, NodeID) {
+			graph := NewGraph("aj", 1)
+			leftID := graph.Add(NewSource[row.Row]("l", nil, nil))
+			rightID := graph.Add(NewSource[row.Row]("r", nil, nil))
+			graph.Add(NewSemiJoin(true, leftID, rightID, firstCol, firstCol))
+			return graph, leftID, rightID
+		}, 3.40},
+	} {
+		t.Run(operator.name, func(t *testing.T) {
+			perRow := allocationsPerRow(t, 4_000, 16_000, func(rows int) func() {
+				keys := max(rows/100, 1)
+				left := shapedRows(6, rows/2, keys, 4, 8)
+				right := shapedRows(7, rows/2, keys, 4, 8)
+				return func() {
+					graph, leftID, rightID := operator.build()
+					if _, err := graph.Exec(context.Background(), map[NodeID]any{leftID: left, rightID: right}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			if perRow > operator.ceiling {
+				t.Errorf("a row costs the %s %.3f allocations, ceiling %.2f", operator.name, perRow, operator.ceiling)
+			}
+		})
+	}
+}
