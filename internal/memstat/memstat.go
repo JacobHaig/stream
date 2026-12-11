@@ -30,51 +30,51 @@ const (
 //
 // The zero Counter is ready to use. It is not safe for concurrent use.
 type Counter struct {
-	s              [2]metrics.Sample
+	samples        [2]metrics.Sample
 	bytes, objects uint64
 }
 
-func (c *Counter) read() (bytes, objects uint64) {
-	c.s[0].Name, c.s[1].Name = allocsBytes, allocsObjects
-	metrics.Read(c.s[:])
-	return c.s[0].Value.Uint64(), c.s[1].Value.Uint64()
+func (counter *Counter) read() (bytes, objects uint64) {
+	counter.samples[0].Name, counter.samples[1].Name = allocsBytes, allocsObjects
+	metrics.Read(counter.samples[:])
+	return counter.samples[0].Value.Uint64(), counter.samples[1].Value.Uint64()
 }
 
 // Start begins a span.
-func (c *Counter) Start() { c.bytes, c.objects = c.read() }
+func (counter *Counter) Start() { counter.bytes, counter.objects = counter.read() }
 
 // Since ends the span Start began and returns the heap bytes and objects
 // allocated in it.
-func (c *Counter) Since() (bytes, objects uint64) {
-	b, o := c.read()
-	return b - c.bytes, o - c.objects
+func (counter *Counter) Since() (bytes, objects uint64) {
+	nowBytes, nowObjects := counter.read()
+	return nowBytes - counter.bytes, nowObjects - counter.objects
 }
 
 // Allocs returns the heap bytes and objects the process has allocated
 // since it started. Both only grow.
-func (c *Counter) Allocs() (bytes, objects uint64) { return c.read() }
+func (counter *Counter) Allocs() (bytes, objects uint64) { return counter.read() }
 
 // A Gauge reads the memory and collector figures of the moment. Like
 // Counter it allocates nothing, and is not safe for concurrent use.
 //
 // The zero Gauge is ready to use.
 type Gauge struct {
-	s [4]metrics.Sample
+	samples [4]metrics.Sample
 }
 
 // Heap returns the bytes of heap objects now, live and not yet collected.
 // It is the figure a peak-heap sampler watches.
-func (g *Gauge) Heap() uint64 {
-	g.s[0].Name = heapObjects
-	metrics.Read(g.s[:1])
-	return g.s[0].Value.Uint64()
+func (gauge *Gauge) Heap() uint64 {
+	gauge.samples[0].Name = heapObjects
+	metrics.Read(gauge.samples[:1])
+	return gauge.samples[0].Value.Uint64()
 }
 
 // All returns the bytes of live heap objects at the last collection, the
 // bytes of heap objects now (live and not yet collected), the number of
 // completed collection cycles, and the CPU seconds the collector has used.
-func (g *Gauge) All() (live, heap, cycles uint64, gcSecs float64) {
-	g.s[0].Name, g.s[1].Name, g.s[2].Name, g.s[3].Name = liveBytes, heapObjects, gcCycles, gcSeconds
-	metrics.Read(g.s[:])
-	return g.s[0].Value.Uint64(), g.s[1].Value.Uint64(), g.s[2].Value.Uint64(), g.s[3].Value.Float64()
+func (gauge *Gauge) All() (live, heap, cycles uint64, gcSecs float64) {
+	gauge.samples[0].Name, gauge.samples[1].Name, gauge.samples[2].Name, gauge.samples[3].Name = liveBytes, heapObjects, gcCycles, gcSeconds
+	metrics.Read(gauge.samples[:])
+	return gauge.samples[0].Value.Uint64(), gauge.samples[1].Value.Uint64(), gauge.samples[2].Value.Uint64(), gauge.samples[3].Value.Float64()
 }
