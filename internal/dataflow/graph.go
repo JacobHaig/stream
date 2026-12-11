@@ -48,7 +48,7 @@ func (g *Graph) Parallelism() int { return g.parallelism }
 // time: this sets Parallelism to 1. It costs two runtime/metrics reads per
 // node per epoch. It is for the memory harnesses (bench/replay,
 // bench/shapes), not for production.
-func (g *Graph) MeasureAllocations() { g.measure, g.parallelism = true, 1 }
+func (graph *Graph) MeasureAllocations() { graph.measure, graph.parallelism = true, 1 }
 
 // Add appends n to the graph, gives it the next ID, and returns that ID. It
 // panics if n is not a node of this package, if it was already added, or if

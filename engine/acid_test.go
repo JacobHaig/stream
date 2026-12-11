@@ -31,7 +31,7 @@ import (
 // after the crash, run 3 one more epoch of new data.
 type acidCase struct {
 	name   string
-	def    func(l *lake, run int) *dyn.Pipeline
+	def    func(lake *lake, run int) *dyn.Pipeline
 	popts  func(run int) []PipelineOption
 	tables []string
 	days   [][]string // the lines dropped before runs 0, 1 and 3
@@ -39,32 +39,32 @@ type acidCase struct {
 
 // run runs one pass of the case's run-th definition with a fresh engine,
 // as a new process would.
-func (c acidCase) run(l *lake, run int) error {
-	e := New(testOpts(l.ckpt)...)
+func (testCase acidCase) run(lake *lake, run int) error {
+	engine := New(testOpts(lake.ckpt)...)
 	var opts []PipelineOption
-	if c.popts != nil {
-		opts = c.popts(run)
+	if testCase.popts != nil {
+		opts = testCase.popts(run)
 	}
-	if err := e.Add(c.def(l, run), Triggered(), opts...); err != nil {
-		l.t.Fatal(err)
+	if err := engine.Add(testCase.def(lake, run), Triggered(), opts...); err != nil {
+		lake.t.Fatal(err)
 	}
-	return e.Run(l.t.Context())
+	return engine.Run(lake.t.Context())
 }
 
-func (c acidCase) mustRun(t *testing.T, l *lake, run int) {
+func (testCase acidCase) mustRun(t *testing.T, lake *lake, run int) {
 	t.Helper()
-	if err := c.run(l, run); err != nil {
+	if err := testCase.run(lake, run); err != nil {
 		t.Fatalf("run %d: %v", run, err)
 	}
 }
 
 // cdcPipeline is an AUTO CDC (SCD1) table with a view over it.
-func cdcPipeline(l *lake) *dyn.Pipeline {
-	p := dyn.NewPipeline("cdc", dyn.Storage(l.storage))
-	p.AutoCDC("users", p.ReadFiles("user_files", l.landing, dyn.JSON),
+func cdcPipeline(lake *lake) *dyn.Pipeline {
+	pipeline := dyn.NewPipeline("cdc", dyn.Storage(lake.storage))
+	pipeline.AutoCDC("users", pipeline.ReadFiles("user_files", lake.landing, dyn.JSON),
 		dyn.Keys("id"), dyn.SequenceBy("seq"))
-	p.MaterializedView("per_city", p.ReadTable("users").GroupBy("city").Agg(dyn.Count().As("n")))
-	return p
+	pipeline.MaterializedView("per_city", pipeline.ReadTable("users").GroupBy("city").Agg(dyn.Count().As("n")))
+	return pipeline
 }
 
 var medallionDays = [][]string{
@@ -76,7 +76,7 @@ var medallionDays = [][]string{
 var medallionTables = []string{"bronze", "silver_all", "silver_cols", "gold"}
 
 func acidCases() []acidCase {
-	plain := func(l *lake, _ int) *dyn.Pipeline { return medallion(l, "") }
+	plain := func(lake *lake, _ int) *dyn.Pipeline { return medallion(lake, "") }
 	return []acidCase{{
 		name:   "medallion",
 		def:    plain,
@@ -84,7 +84,7 @@ func acidCases() []acidCase {
 		days:   medallionDays,
 	}, {
 		name:   "auto_cdc",
-		def:    func(l *lake, _ int) *dyn.Pipeline { return cdcPipeline(l) },
+		def:    func(lake *lake, _ int) *dyn.Pipeline { return cdcPipeline(lake) },
 		tables: []string{"users", "per_city"},
 		days: [][]string{
 			{`{"id":1,"name":"ann","city":"oslo","seq":1}`, `{"id":2,"name":"bo","city":"rome","seq":1}`},
@@ -96,11 +96,11 @@ func acidCases() []acidCase {
 		// by difference: a fresh graph, the kept tables' state restored,
 		// and only the difference committed.
 		name: "medallion_recompute",
-		def: func(l *lake, run int) *dyn.Pipeline {
+		def: func(lake *lake, run int) *dyn.Pipeline {
 			if run == 0 {
-				return medallion(l, "")
+				return medallion(lake, "")
 			}
-			return medallion(l, "amount > 3")
+			return medallion(lake, "amount > 3")
 		},
 		tables: medallionTables,
 		days:   medallionDays,
@@ -126,51 +126,51 @@ const plainRefreshCase = "medallion_full_refresh"
 
 // crashLake returns a lake whose landing, tables and checkpoints all live
 // in s, so that every write of a run is recorded in one journal.
-func crashLake(t *testing.T, s *crashfs.Store, files int) *lake {
-	return &lake{t: t, landing: s.URL("landing"), storage: s.URL("lake"), ckpt: s.URL("ckpt"), files: files}
+func crashLake(t *testing.T, store *crashfs.Store, files int) *lake {
+	return &lake{t: t, landing: store.URL("landing"), storage: store.URL("lake"), ckpt: store.URL("ckpt"), files: files}
 }
 
 // snap reads the named tables of l. A table with no commits reads empty.
-func snap(t *testing.T, l *lake, names []string) map[string]map[string]int64 {
+func snap(t *testing.T, lake *lake, names []string) map[string]map[string]int64 {
 	t.Helper()
 	out := map[string]map[string]int64{}
 	for _, name := range names {
-		loc := plan.TableLocation(l.storage, name)
-		sch, b, err := table.RowSnapshot(t.Context(), loc)
+		loc := plan.TableLocation(lake.storage, name)
+		sch, changes, err := table.RowSnapshot(t.Context(), loc)
 		if err != nil {
 			t.Fatalf("snapshot %s: %v", name, err)
 		}
-		m := map[string]int64{}
-		for _, c := range b {
-			m[render(sch, c.Row)] += c.Weight
+		weights := map[string]int64{}
+		for _, change := range changes {
+			weights[render(sch, change.Row)] += change.Weight
 		}
-		for k, v := range m {
-			if v == 0 {
-				delete(m, k)
+		for row, weight := range weights {
+			if weight == 0 {
+				delete(weights, row)
 			}
 		}
-		out[name] = m
+		out[name] = weights
 	}
 	return out
 }
 
 // lastEpochs returns the last epoch each table committed, for tables that
 // have a commit of this pipeline.
-func lastEpochs(t *testing.T, l *lake, pipeline string, names []string) map[string]uint64 {
+func lastEpochs(t *testing.T, lake *lake, pipeline string, names []string) map[string]uint64 {
 	t.Helper()
 	out := map[string]uint64{}
 	for _, name := range names {
-		loc := plan.TableLocation(l.storage, name)
-		w, err := table.OpenWriter(t.Context(), loc, table.WriterID{Pipeline: pipeline, Table: name})
+		loc := plan.TableLocation(lake.storage, name)
+		writer, err := table.OpenWriter(t.Context(), loc, table.WriterID{Pipeline: pipeline, Table: name})
 		if err != nil {
 			t.Fatalf("open writer %s: %v", name, err)
 		}
-		e, ok, err := w.LastEpoch(t.Context())
+		epoch, committed, err := writer.LastEpoch(t.Context())
 		if err != nil {
 			t.Fatalf("last epoch of %s: %v", name, err)
 		}
-		if ok {
-			out[name] = e
+		if committed {
+			out[name] = epoch
 		}
 	}
 	return out
@@ -180,26 +180,26 @@ func sameTables(got, want map[string]map[string]int64) bool {
 	if len(got) != len(want) {
 		return false
 	}
-	for k, v := range want {
-		if !maps.Equal(got[k], v) {
+	for name, rows := range want {
+		if !maps.Equal(got[name], rows) {
 			return false
 		}
 	}
 	return true
 }
 
-func showTables(m map[string]map[string]int64) string {
-	var b strings.Builder
-	for _, name := range sortedKeys(m) {
-		fmt.Fprintf(&b, "\n  %s: %v", name, sorted(m[name]))
+func showTables(tables map[string]map[string]int64) string {
+	var builder strings.Builder
+	for _, name := range sortedKeys(tables) {
+		fmt.Fprintf(&builder, "\n  %s: %v", name, sorted(tables[name]))
 	}
-	return b.String()
+	return builder.String()
 }
 
-func sortedKeys[V any](m map[string]V) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
+func sortedKeys[V any](mapping map[string]V) []string {
+	out := make([]string, 0, len(mapping))
+	for key := range mapping {
+		out = append(out, key)
 	}
 	for i := 1; i < len(out); i++ {
 		for j := i; j > 0 && out[j] < out[j-1]; j-- {
@@ -210,46 +210,46 @@ func sortedKeys[V any](m map[string]V) []string {
 }
 
 func TestACIDCrashMatrix(t *testing.T) {
-	for _, c := range acidCases() {
-		t.Run(c.name, func(t *testing.T) {
+	for _, testCase := range acidCases() {
+		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
-			runCrashMatrix(t, c)
+			runCrashMatrix(t, testCase)
 		})
 	}
 }
 
-func runCrashMatrix(t *testing.T, c acidCase) {
+func runCrashMatrix(t *testing.T, testCase acidCase) {
 	// The recording run: the first epoch, then the one under test, with
 	// its writes marked.
 	rec := crashfs.New()
-	l := crashLake(t, rec, 0)
-	l.drop(c.days[0]...)
-	c.mustRun(t, l, 0)
-	before := snap(t, l, c.tables)
-	pipeline := c.def(l, 1).Name()
+	lake := crashLake(t, rec, 0)
+	lake.drop(testCase.days[0]...)
+	testCase.mustRun(t, lake, 0)
+	before := snap(t, lake, testCase.tables)
+	pipeline := testCase.def(lake, 1).Name()
 
-	l.drop(c.days[1]...)
+	lake.drop(testCase.days[1]...)
 	mark := rec.Mark()
-	c.mustRun(t, l, 1)
+	testCase.mustRun(t, lake, 1)
 	end := rec.Len()
-	after := snap(t, l, c.tables)
+	after := snap(t, lake, testCase.tables)
 	if sameTables(before, after) {
 		t.Fatalf("the recorded run changed nothing; the matrix would prove nothing")
 	}
-	t.Logf("the recorded epoch of %s wrote %d objects:\n%s", c.name, end-mark, rec.Trace(mark, end))
+	t.Logf("the recorded epoch of %s wrote %d objects:\n%s", testCase.name, end-mark, rec.Trace(mark, end))
 
 	// The reference: the final definition over the same days, from scratch.
 	refStore := crashfs.New()
 	ref := crashLake(t, refStore, 0)
-	ref.drop(c.days[0]...)
-	ref.drop(c.days[1]...)
-	c.mustRun(t, ref, 2)
-	if got := snap(t, ref, c.tables); !sameTables(got, after) {
+	ref.drop(testCase.days[0]...)
+	ref.drop(testCase.days[1]...)
+	testCase.mustRun(t, ref, 2)
+	if got := snap(t, ref, testCase.tables); !sameTables(got, after) {
 		t.Fatalf("the recorded run does not equal a clean run:%s\nwant:%s", showTables(got), showTables(after))
 	}
-	ref.drop(c.days[2]...)
-	c.mustRun(t, ref, 3)
-	third := snap(t, ref, c.tables)
+	ref.drop(testCase.days[2]...)
+	testCase.mustRun(t, ref, 3)
+	third := snap(t, ref, testCase.tables)
 
 	type variant struct {
 		model crashfs.Model
@@ -257,14 +257,14 @@ func runCrashMatrix(t *testing.T, c acidCase) {
 	}
 	variants := []variant{{crashfs.Kill, false}, {crashfs.PowerLoss, false}, {crashfs.PowerLoss, true}}
 	for at := mark; at <= end; at++ {
-		for _, v := range variants {
-			name := fmt.Sprintf("at_%d_%s", at-mark, v.model)
-			if v.tear {
+		for _, crashVariant := range variants {
+			name := fmt.Sprintf("at_%d_%s", at-mark, crashVariant.model)
+			if crashVariant.tear {
 				name += "_torn"
 			}
 			t.Run(name, func(t *testing.T) {
-				img := rec.Image(at, v.model, v.tear)
-				checkCrashImage(t, c, img, pipeline, before, after, third)
+				img := rec.Image(at, crashVariant.model, crashVariant.tear)
+				checkCrashImage(t, testCase, img, pipeline, before, after, third)
 			})
 		}
 	}
@@ -273,23 +273,23 @@ func runCrashMatrix(t *testing.T, c acidCase) {
 // checkCrashImage checks one store a crash could have left: what the next
 // process finds, that a rerun converges on the clean result, and that the
 // pipeline keeps working for one more epoch.
-func checkCrashImage(t *testing.T, c acidCase, img *crashfs.Store, pipeline string,
+func checkCrashImage(t *testing.T, testCase acidCase, img *crashfs.Store, pipeline string,
 	before, after, third map[string]map[string]int64,
 ) {
 	t.Helper()
-	cl := crashLake(t, img, 2)
-	cp, err := ReadCheckpoint(t.Context(), cl.ckpt, pipeline)
+	crashedLake := crashLake(t, img, 2)
+	checkpoint, err := ReadCheckpoint(t.Context(), crashedLake.ckpt, pipeline)
 	if err != nil {
 		t.Fatalf("read the checkpoints after the crash: %v", err)
 	}
-	got := snap(t, cl, c.tables)
+	got := snap(t, crashedLake, testCase.tables)
 
 	// 1. What the next process finds, before it runs anything. Every table
 	// holds the old epoch or the new one, never a mix of the two. A full
 	// refresh is the exception: it drops the tables on purpose, so while
 	// its marker is there, or while the checkpoints hold no commit at all,
 	// a table may also be empty.
-	dropOK := cp.RefreshPending || cp.Epoch == 0
+	dropOK := checkpoint.RefreshPending || checkpoint.Epoch == 0
 	for name, rows := range got {
 		switch {
 		case maps.Equal(rows, before[name]), maps.Equal(rows, after[name]):
@@ -302,39 +302,39 @@ func checkCrashImage(t *testing.T, c acidCase, img *crashfs.Store, pipeline stri
 
 	// 2. The commit record is the point of truth: if the new epoch is
 	// committed, its tables, its state and its offsets must be there too.
-	if cp.Epoch >= 2 && !cp.RefreshPending {
+	if checkpoint.Epoch >= 2 && !checkpoint.RefreshPending {
 		if !sameTables(got, after) {
 			t.Fatalf("epoch %d is committed, but the tables are not at it:%s\nwant:%s",
-				cp.Epoch, showTables(got), showTables(after))
+				checkpoint.Epoch, showTables(got), showTables(after))
 		}
-		if cp.StateBytes == 0 {
-			t.Fatalf("epoch %d is committed with no operator state", cp.Epoch)
+		if checkpoint.StateBytes == 0 {
+			t.Fatalf("epoch %d is committed with no operator state", checkpoint.Epoch)
 		}
-		if len(cp.Ends) == 0 {
-			t.Fatalf("epoch %d is committed with no offsets", cp.Epoch)
+		if len(checkpoint.Ends) == 0 {
+			t.Fatalf("epoch %d is committed with no offsets", checkpoint.Epoch)
 		}
-		for name, e := range lastEpochs(t, cl, pipeline, c.tables) {
-			if e > cp.Epoch {
-				t.Fatalf("table %s committed epoch %d, past the checkpoints' epoch %d", name, e, cp.Epoch)
+		for name, lastEpoch := range lastEpochs(t, crashedLake, pipeline, testCase.tables) {
+			if lastEpoch > checkpoint.Epoch {
+				t.Fatalf("table %s committed epoch %d, past the checkpoints' epoch %d", name, lastEpoch, checkpoint.Epoch)
 			}
 		}
 	}
 
 	// 3. Recovery: the next run converges on the clean result.
-	if err := c.run(cl, 2); err != nil {
+	if err := testCase.run(crashedLake, 2); err != nil {
 		t.Fatalf("the run after the crash failed: %v", err)
 	}
-	if got := snap(t, cl, c.tables); !sameTables(got, after) {
+	if got := snap(t, crashedLake, testCase.tables); !sameTables(got, after) {
 		t.Fatalf("after recovery the tables do not equal a clean run:%s\nwant:%s",
 			showTables(got), showTables(after))
 	}
 
 	// 4. The pipeline still works: one more epoch of new data.
-	cl.drop(c.days[2]...)
-	if err := c.run(cl, 3); err != nil {
+	crashedLake.drop(testCase.days[2]...)
+	if err := testCase.run(crashedLake, 3); err != nil {
 		t.Fatalf("the epoch after recovery failed: %v", err)
 	}
-	if got := snap(t, cl, c.tables); !sameTables(got, third) {
+	if got := snap(t, crashedLake, testCase.tables); !sameTables(got, third) {
 		t.Fatalf("the epoch after recovery does not equal a clean run:%s\nwant:%s",
 			showTables(got), showTables(third))
 	}

@@ -16,32 +16,32 @@ import (
 // cutDataFile shortens the table's one data file to its first n lines,
 // keeping whole lines, which is what a write that stopped part way leaves
 // behind. It returns the key it cut.
-func cutDataFile(t *testing.T, loc string, n int) string {
+func cutDataFile(t *testing.T, loc string, keepLines int) string {
 	t.Helper()
 	ctx := context.Background()
-	b, err := storage.Open(ctx, loc)
+	bucket, err := storage.Open(ctx, loc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for info, err := range b.List(ctx, "data/") {
+	for info, err := range bucket.List(ctx, "data/") {
 		if err != nil {
 			t.Fatal(err)
 		}
-		rc, err := b.Open(ctx, info.Key)
+		file, err := bucket.Open(ctx, info.Key)
 		if err != nil {
 			t.Fatal(err)
 		}
-		data, err := io.ReadAll(rc)
-		rc.Close()
+		data, err := io.ReadAll(file)
+		file.Close()
 		if err != nil {
 			t.Fatal(err)
 		}
 		lines := bytes.SplitAfter(data, []byte("\n"))
-		if len(lines) <= n {
+		if len(lines) <= keepLines {
 			continue // not the file with the rows
 		}
-		cut := bytes.Join(lines[:n], nil)
-		if err := b.Put(ctx, info.Key, bytes.NewReader(cut)); err != nil {
+		cut := bytes.Join(lines[:keepLines], nil)
+		if err := bucket.Put(ctx, info.Key, bytes.NewReader(cut)); err != nil {
 			t.Fatal(err)
 		}
 		return info.Key
@@ -56,8 +56,8 @@ func cutDataFile(t *testing.T, loc string, n int) string {
 // rows go missing with no error at all.
 func TestTruncatedDataFileIsLoud(t *testing.T) {
 	eachLocation(t, func(t *testing.T, loc string) {
-		w := mustOpen(t, loc, writerA)
-		mustCommit(t, w, 1, zset.Insert(rec{1, "a"}, rec{2, "b"}, rec{3, "c"}))
+		writer := mustOpen(t, loc, writerA)
+		mustCommit(t, writer, 1, zset.Insert(rec{1, "a"}, rec{2, "b"}, rec{3, "c"}))
 		if got := snapshotMap(t, loc); len(got) != 3 {
 			t.Fatalf("snapshot before the cut = %v, want 3 rows", got)
 		}
@@ -78,14 +78,14 @@ func TestTruncatedDataFileIsLoud(t *testing.T) {
 func TestTruncatedRowDataFileIsLoud(t *testing.T) {
 	eachLocation(t, func(t *testing.T, loc string) {
 		ctx := t.Context()
-		w := mustOpen(t, loc, writerA)
+		writer := mustOpen(t, loc, writerA)
 		schema := row.MustSchema(row.Column{ID: 1, Name: "id", Kind: row.KindInt}, row.Column{ID: 2, Name: "name", Kind: row.KindString})
 		rows := zset.Batch[row.Row]{
 			{Row: row.Make(row.Int(1), row.String("a")), Weight: 1},
 			{Row: row.Make(row.Int(2), row.String("b")), Weight: 1},
 			{Row: row.Make(row.Int(3), row.String("c")), Weight: 1},
 		}
-		if _, _, err := w.CommitRows(ctx, 1, schema, rows); err != nil {
+		if _, _, err := writer.CommitRows(ctx, 1, schema, rows); err != nil {
 			t.Fatal(err)
 		}
 		if _, got, err := table.RowSnapshot(ctx, loc); err != nil || len(got) != 3 {

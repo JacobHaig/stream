@@ -129,10 +129,10 @@ func readDelta[T comparable](ctx context.Context, s *store, c Commit, into zset.
 }
 
 // readFile appends the changes of one data file to into.
-func readFile[T comparable](ctx context.Context, s *store, f AddFile, into zset.Batch[T]) (zset.Batch[T], error) {
-	err := eachLine(ctx, s, f, func(l typedLine[T]) error {
-		if l.W != 0 {
-			into = append(into, zset.Change[T]{Row: l.R, Weight: l.W})
+func readFile[T comparable](ctx context.Context, tableStore *store, addFile AddFile, into zset.Batch[T]) (zset.Batch[T], error) {
+	err := eachLine(ctx, tableStore, addFile, func(change typedLine[T]) error {
+		if change.W != 0 {
+			into = append(into, zset.Change[T]{Row: change.R, Weight: change.W})
 		}
 		return nil
 	})

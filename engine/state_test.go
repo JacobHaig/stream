@@ -177,13 +177,13 @@ func TestStatePrune(t *testing.T) {
 	b := ckptBucket(t, l.ckpt, "joined")
 	live := map[string]bool{}
 	manifests := 0
-	for _, k := range listKeys(t, b, commitsDir) {
-		e, ok := parseEpochKey(k, commitsDir, ".json")
-		if !ok {
+	for _, key := range listKeys(t, b, commitsDir) {
+		epoch, found := parseEpochKey(key, commitsDir, ".json")
+		if !found {
 			continue
 		}
 		manifests++
-		m, _, err := checkpoints{b}.readManifest(t.Context(), e)
+		m, _, err := checkpoints{b}.readManifest(t.Context(), epoch)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -252,8 +252,8 @@ func TestStateReadsGobCheckpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The old layout kept no manifest in the commit record either.
-	for _, e := range []uint64{1, 2} {
-		rec, err := (checkpoints{b}).readCommit(ctx, e)
+	for _, epoch := range []uint64{1, 2} {
+		rec, err := (checkpoints{b}).readCommit(ctx, epoch)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -262,7 +262,7 @@ func TestStateReadsGobCheckpoints(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := b.Put(ctx, epochKey(commitsDir, e, ".json"), bytes.NewReader(data)); err != nil {
+		if err := b.Put(ctx, epochKey(commitsDir, epoch, ".json"), bytes.NewReader(data)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -272,20 +272,20 @@ func TestStateReadsGobCheckpoints(t *testing.T) {
 	sameAs(t, l, def, "per_name", "per_country")
 	// The conversion wrote epoch 2's state per node; epoch 3's manifest
 	// builds on those files, so the old gob is not read again.
-	m := latestManifest(t, l.ckpt, "joined")
-	if m.Epoch != 3 {
-		t.Errorf("latest manifest %d", m.Epoch)
+	manifest := latestManifest(t, l.ckpt, "joined")
+	if manifest.Epoch != 3 {
+		t.Errorf("latest manifest %d", manifest.Epoch)
 	}
 	converted := false
-	for _, n := range m.Nodes {
-		for _, f := range n.Files {
-			if f.Epoch == 2 {
+	for _, node := range manifest.Nodes {
+		for _, file := range node.Files {
+			if file.Epoch == 2 {
 				converted = true
 			}
 		}
 	}
 	if !converted {
-		t.Errorf("epoch 2 was not converted to node files: %+v", m.Nodes)
+		t.Errorf("epoch 2 was not converted to node files: %+v", manifest.Nodes)
 	}
 	got, _ := l.rows("per_name")
 	if want := map[string]int64{"name=ann:string n=3:int": 1}; !maps.Equal(got, want) {

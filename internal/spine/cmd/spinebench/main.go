@@ -172,32 +172,32 @@ func fail(format string, args ...any) int {
 // what is left, so the reader does not have to take the removal on trust.
 func cleanup(cfg config) {
 	if cfg.keep {
-		n, _ := dirBytes(cfg.dir)
-		fmt.Printf("\nspine kept in %s, %s on disk\n", cfg.dir, size(n))
+		keptBytes, _ := dirBytes(cfg.dir)
+		fmt.Printf("\nspine kept in %s, %s on disk\n", cfg.dir, size(keptBytes))
 		return
 	}
 	if err := os.RemoveAll(cfg.dir); err != nil {
 		fmt.Fprintf(os.Stderr, "spinebench: remove %s: %v\n", cfg.dir, err)
 		return
 	}
-	n, _ := dirBytes(cfg.dir)
-	fmt.Printf("\nremoved %s, %s left on disk\n", cfg.dir, size(n))
+	leftBytes, _ := dirBytes(cfg.dir)
+	fmt.Printf("\nremoved %s, %s left on disk\n", cfg.dir, size(leftBytes))
 }
 
 // dirBytes is the bytes the files under dir take. A missing directory is
 // zero bytes, and so is a file that a compaction deleted mid-walk.
 func dirBytes(dir string) (int64, error) {
 	var total int64
-	err := filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(dir, func(_ string, dirEntry fs.DirEntry, err error) error {
 		switch {
 		case os.IsNotExist(err):
 			return nil
 		case err != nil:
 			return err
-		case d.IsDir():
+		case dirEntry.IsDir():
 			return nil
 		}
-		info, err := d.Info()
+		info, err := dirEntry.Info()
 		if os.IsNotExist(err) {
 			return nil
 		}
@@ -225,35 +225,35 @@ type diskWatch struct {
 }
 
 func watchDisk(dir string, every time.Duration) *diskWatch {
-	w := &diskWatch{dir: dir, done: make(chan struct{}), gone: make(chan struct{})}
+	watch := &diskWatch{dir: dir, done: make(chan struct{}), gone: make(chan struct{})}
 	go func() {
-		defer close(w.gone)
-		t := time.NewTicker(every)
-		defer t.Stop()
+		defer close(watch.gone)
+		ticker := time.NewTicker(every)
+		defer ticker.Stop()
 		for {
-			w.sample()
+			watch.sample()
 			select {
-			case <-w.done:
+			case <-watch.done:
 				return
-			case <-t.C:
+			case <-ticker.C:
 			}
 		}
 	}()
-	return w
+	return watch
 }
 
-func (w *diskWatch) sample() {
-	if n, err := dirBytes(w.dir); err == nil && n > w.peak.Load() {
-		w.peak.Store(n)
+func (watch *diskWatch) sample() {
+	if diskBytes, err := dirBytes(watch.dir); err == nil && diskBytes > watch.peak.Load() {
+		watch.peak.Store(diskBytes)
 	}
 }
 
 // stop ends the sampling, takes one last sample, and returns the peak.
-func (w *diskWatch) stop() int64 {
-	close(w.done)
-	<-w.gone
-	w.sample()
-	return w.peak.Load()
+func (watch *diskWatch) stop() int64 {
+	close(watch.done)
+	<-watch.gone
+	watch.sample()
+	return watch.peak.Load()
 }
 
 // stopped turns a cancelled context into an error the reader can act on.
@@ -506,8 +506,8 @@ func measure(ctx context.Context, cfg config) (*Report, error) {
 		return nil, err
 	}
 	st = s.Stats()
-	if h, mi := st.CacheHits-hits0, st.CacheMisses-misses0; h+mi > 0 {
-		rep.ColdHitRate = float64(h) / float64(h+mi)
+	if coldHits, coldMisses := st.CacheHits-hits0, st.CacheMisses-misses0; coldHits+coldMisses > 0 {
+		rep.ColdHitRate = float64(coldHits) / float64(coldHits+coldMisses)
 	}
 
 	// Warm: one pass to fill the cache, then the same probes timed. The
@@ -643,14 +643,14 @@ func verify(s *spine.Spine, g *generator, oracle []int64, cfg config) (scanned, 
 // With cold set, the block cache is emptied before each lookup, so the
 // measurement is of a lookup that the cache cannot serve. Emptying it is
 // outside the stopwatch.
-func timeLookups(s *spine.Spine, probes []probe, cold bool) (p50, p99 float64, err error) {
+func timeLookups(store *spine.Spine, probes []probe, cold bool) (p50, p99 float64, err error) {
 	d := make([]time.Duration, len(probes))
 	for i, p := range probes {
 		if cold {
-			s.DropCache()
+			store.DropCache()
 		}
 		sw := startStopwatch()
-		if _, err := s.Get(p.group, p.key); err != nil {
+		if _, err := store.Get(p.group, p.key); err != nil {
 			return 0, 0, err
 		}
 		d[i] = sw.elapsed()

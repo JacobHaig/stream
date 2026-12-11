@@ -17,20 +17,20 @@ import (
 // columns out of it into "silver". While the folder holds no row with
 // those columns the pipeline cannot bind them, so its update ends in
 // "waiting": no error, and nothing committed.
-func waitingPipeline(l *lake) *stream.Pipeline {
-	p := stream.NewPipeline("tiers", stream.Storage(l.storage))
-	p.StreamingTable("bronze", p.ReadFiles("raw", l.landing+"/", stream.JSON))
-	p.StreamingTable("silver", p.ReadTable("bronze").Select("id", "amount"))
-	return p
+func waitingPipeline(lake *lake) *stream.Pipeline {
+	pipeline := stream.NewPipeline("tiers", stream.Storage(lake.storage))
+	pipeline.StreamingTable("bronze", pipeline.ReadFiles("raw", lake.landing+"/", stream.JSON))
+	pipeline.StreamingTable("silver", pipeline.ReadTable("bronze").Select("id", "amount"))
+	return pipeline
 }
 
 // writeColumnless puts a file of rows with no columns in the landing
 // folder. It is real input: the source lists it and nothing has read it.
 // It just carries no schema the pipeline can bind.
-func writeColumnless(t testing.TB, l *lake, name string) {
-	t.Helper()
-	if err := os.WriteFile(filepath.Join(l.landing, name), []byte("{}\n{}\n"), 0o644); err != nil {
-		t.Fatal(err)
+func writeColumnless(test testing.TB, lake *lake, name string) {
+	test.Helper()
+	if err := os.WriteFile(filepath.Join(lake.landing, name), []byte("{}\n{}\n"), 0o644); err != nil {
+		test.Fatal(err)
 	}
 }
 
@@ -38,19 +38,19 @@ func writeColumnless(t testing.TB, l *lake, name string) {
 // engine's own event log. The recorder folds repeated waiting updates into
 // one history entry, so the history cannot tell a pipeline that keeps
 // trying from one that gave up; the event log can.
-func runsStarted(t testing.TB, l *lake, pipeline string) int {
-	t.Helper()
-	evs, err := engine.ReadEvents(context.Background(), l.checkpoints, pipeline)
+func runsStarted(test testing.TB, lake *lake, pipeline string) int {
+	test.Helper()
+	evs, err := engine.ReadEvents(context.Background(), lake.checkpoints, pipeline)
 	if err != nil {
-		t.Fatal(err)
+		test.Fatal(err)
 	}
-	n := 0
-	for _, ev := range evs {
-		if ev.Type == engine.EventRunStarted {
-			n++
+	started := 0
+	for _, event := range evs {
+		if event.Type == engine.EventRunStarted {
+			started++
 		}
 	}
-	return n
+	return started
 }
 
 // TestWaitingPipelineKeepsReadingPendingInput: a pipeline must never go
@@ -65,31 +65,31 @@ func runsStarted(t testing.TB, l *lake, pipeline string) int {
 // "waiting". The committed offsets are the only honest memory here, and
 // they say the file is unread.
 func TestWaitingPipelineKeepsReadingPendingInput(t *testing.T) {
-	l := newLake(t)
-	writeColumnless(t, l, "part-000.json")
-	h := start(t, l, func(ctx context.Context, s *schedule.Service) {
-		mustAdd(t, ctx, s, waitingPipeline(l), schedule.Every(20*time.Millisecond))
+	lake := newLake(t)
+	writeColumnless(t, lake, "part-000.json")
+	harness := start(t, lake, func(ctx context.Context, service *schedule.Service) {
+		mustAdd(t, ctx, service, waitingPipeline(lake), schedule.Every(20*time.Millisecond))
 	})
 
 	// The pipeline waits, with the file listed and unread.
-	h.waitUpdate("tiers", func(u *observe.Update) bool { return u.State == observe.UpdateWaiting }, "the first waiting update")
+	harness.waitUpdate("tiers", func(update *observe.Update) bool { return update.State == observe.UpdateWaiting }, "the first waiting update")
 	waitFor(t, "the unread file to show as backlog", func() bool {
-		snap, _ := h.svc.Snapshot("tiers")
+		snap, _ := harness.svc.Snapshot("tiers")
 		return snap.Waiting != nil && snap.Error == nil && snap.Backlog == 1
 	})
 
 	// The input is still unread, so the trigger must keep bringing the
 	// pipeline back to it.
 	waitFor(t, "the scheduler to try the unread file again", func() bool {
-		return runsStarted(t, l, "tiers") >= 3
+		return runsStarted(t, lake, "tiers") >= 3
 	})
 
 	// And once a file with the columns lands, the rows are read.
-	if err := os.WriteFile(filepath.Join(l.landing, "part-900.json"),
+	if err := os.WriteFile(filepath.Join(lake.landing, "part-900.json"),
 		[]byte(`{"id": 1, "amount": 10}`+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	h.waitUpdate("tiers", func(u *observe.Update) bool {
-		return u.State == observe.UpdateCompleted && u.Rows > 0
+	harness.waitUpdate("tiers", func(update *observe.Update) bool {
+		return update.State == observe.UpdateCompleted && update.Rows > 0
 	}, "the update that reads the rows")
 }

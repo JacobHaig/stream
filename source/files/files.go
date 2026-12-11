@@ -150,7 +150,7 @@ const DefaultMaxBytesPerEpoch = 128 << 20
 // backend's timestamp granularity and than the difference between the two
 // clocks: S3 reports whole seconds, so a file there can look up to a
 // second older than it is, which takes a second off the window.
-func SettleFor(d time.Duration) Option { return func(c *config) { c.settle = d } }
+func SettleFor(window time.Duration) Option { return func(cfg *config) { cfg.settle = window } }
 
 // WithOpener makes the source open its URL with open (for example one built
 // by s3.Opener with explicit credentials) instead of storage.Open. It takes
@@ -243,7 +243,7 @@ var (
 func (s *source[T]) Name() string { return s.name }
 
 // Skipped implements SkipReporter: the records SkipBadRecords dropped.
-func (s *source[T]) Skipped() SkipStats { return s.skips.stats() }
+func (src *source[T]) Skipped() SkipStats { return src.skips.stats() }
 
 // AppendOnly implements stream.AppendOnlySource: file rows are only added.
 func (s *source[T]) AppendOnly() bool { return true }
@@ -317,32 +317,32 @@ func (s *source[T]) Latest(ctx context.Context, from typed.Offset) (typed.Offset
 // listNew lists the files under the prefix that match the options and are
 // not in done (sorted by key), in key order, up to MaxFilesPerEpoch and
 // MaxBytesPerEpoch.
-func listNew(ctx context.Context, b storage.Bucket, cfg config, done []fileEntry, errorf func(string, ...any) error) ([]fileEntry, bool, error) {
-	added, _, held, err := listNewMore(ctx, b, cfg, done, errorf)
+func listNew(ctx context.Context, bucket storage.Bucket, cfg config, done []fileEntry, errorf func(string, ...any) error) ([]fileEntry, bool, error) {
+	added, _, held, err := listNewMore(ctx, bucket, cfg, done, errorf)
 	return added, held, err
 }
 
 // listNewMore is listNew that also reports whether a limit left new files
 // out (more files wait for the next epoch).
-func listNewMore(ctx context.Context, b storage.Bucket, cfg config, done []fileEntry, errorf func(string, ...any) error) (added []fileEntry, more, held bool, err error) {
+func listNewMore(ctx context.Context, bucket storage.Bucket, cfg config, done []fileEntry, errorf func(string, ...any) error) (added []fileEntry, more, held bool, err error) {
 	if cfg.glob != "" {
 		if _, err := path.Match(cfg.glob, ""); err != nil {
 			return nil, false, false, errorf("glob %q: %w", cfg.glob, err)
 		}
 	}
-	t, at := measuring()
+	timings, started := measuring()
 	var size, seen int64
 	full := false
 	now := time.Now()
-	for info, err := range b.List(ctx, "") {
+	for info, err := range bucket.List(ctx, "") {
 		if err != nil {
-			t.addList(at, seen)
+			timings.addList(started, seen)
 			return nil, false, false, errorf("list: %w", err)
 		}
 		seen++
 		take, young, err := cfg.consider(done, info, now, errorf)
 		if err != nil {
-			t.addList(at, seen)
+			timings.addList(started, seen)
 			return nil, false, false, err
 		}
 		held = held || young
@@ -350,38 +350,38 @@ func listNewMore(ctx context.Context, b storage.Bucket, cfg config, done []fileE
 			continue
 		}
 		if full || cfg.maxBytes > 0 && len(added) > 0 && size+info.Size > cfg.maxBytes {
-			t.addList(at, seen)
+			timings.addList(started, seen)
 			return added, true, held, nil
 		}
 		added = append(added, entryOf(info))
 		size += info.Size
 		full = cfg.maxFiles > 0 && len(added) >= cfg.maxFiles
 	}
-	t.addList(at, seen)
+	timings.addList(started, seen)
 	return added, false, held, nil
 }
 
 // backlog counts the files under the prefix that match the options and are
 // not in done, and their total size, from one listing without reading any
 // file. The per-epoch limits do not apply: this is everything waiting.
-func backlog(ctx context.Context, b storage.Bucket, cfg config, done []fileEntry, errorf func(string, ...any) error) (files int, bytes int64, held bool, err error) {
+func backlog(ctx context.Context, bucket storage.Bucket, cfg config, done []fileEntry, errorf func(string, ...any) error) (files int, bytes int64, held bool, err error) {
 	if cfg.glob != "" {
 		if _, err := path.Match(cfg.glob, ""); err != nil {
 			return 0, 0, false, errorf("glob %q: %w", cfg.glob, err)
 		}
 	}
-	t, at := measuring()
+	timings, started := measuring()
 	var seen int64
 	now := time.Now()
-	for info, err := range b.List(ctx, "") {
+	for info, err := range bucket.List(ctx, "") {
 		if err != nil {
-			t.addList(at, seen)
+			timings.addList(started, seen)
 			return 0, 0, false, errorf("list: %w", err)
 		}
 		seen++
 		take, young, err := cfg.consider(done, info, now, errorf)
 		if err != nil {
-			t.addList(at, seen)
+			timings.addList(started, seen)
 			return 0, 0, false, err
 		}
 		held = held || young
@@ -391,7 +391,7 @@ func backlog(ctx context.Context, b storage.Bucket, cfg config, done []fileEntry
 		files++
 		bytes += info.Size
 	}
-	t.addList(at, seen)
+	timings.addList(started, seen)
 	return files, bytes, held, nil
 }
 
@@ -407,17 +407,17 @@ func backlog(ctx context.Context, b storage.Bucket, cfg config, done []fileEntry
 // rows. The per-read check in fetch covers only the window between planning
 // an epoch and reading it; this is the same check for the rest of the
 // file's life, and it is what keeps the loss from being silent.
-func (c config) consider(done []fileEntry, info storage.ObjectInfo, now time.Time, errorf func(string, ...any) error) (take, young bool, err error) {
-	if ignored(info.Key) || !c.matches(info.Key) {
+func (cfg config) consider(done []fileEntry, info storage.ObjectInfo, now time.Time, errorf func(string, ...any) error) (take, young bool, err error) {
+	if ignored(info.Key) || !cfg.matches(info.Key) {
 		return false, false, nil
 	}
-	if was, ok := recorded(done, info.Key); ok {
+	if was, found := recorded(done, info.Key); found {
 		if cur := entryOf(info); cur != was {
 			return false, false, changed(errorf, was, cur)
 		}
 		return false, false, nil
 	}
-	if c.settle > 0 && now.Sub(info.ModTime) < c.settle {
+	if cfg.settle > 0 && now.Sub(info.ModTime) < cfg.settle {
 		return false, true, nil
 	}
 	return true, false, nil
@@ -441,10 +441,10 @@ func SourcePath(url, glob string) string {
 
 // union returns the entries of done and added, sorted by key.
 func union(done, added []fileEntry) []fileEntry {
-	t, at := measuring()
+	timings, started := measuring()
 	all := append(slices.Clone(done), added...)
 	slices.SortFunc(all, func(a, b fileEntry) int { return strings.Compare(a.Key, b.Key) })
-	t.addOffset(at, 0) // no JSON here: the bytes are counted where it is encoded
+	timings.addOffset(started, 0) // no JSON here: the bytes are counted where it is encoded
 	return all
 }
 
@@ -503,7 +503,7 @@ func (s *source[T]) Read(ctx context.Context, from, to typed.Offset) (zset.Batch
 		skipped []*BadRecordError
 	}
 	var out zset.Batch[T]
-	skips := skipCounter{on: s.cfg.onSkip}
+	skips := skipCounter{onSkip: s.cfg.onSkip}
 	workers := decodeWorkers(len(files))
 	cfg := orderedConfig{workers: workers, window: 4 * workers, budget: s.cfg.maxBytes,
 		cost: func(i int) int64 { return files[i].Size }}
@@ -528,7 +528,7 @@ func (s *source[T]) Read(ctx context.Context, from, to typed.Offset) (zset.Batch
 	}
 	// The epoch is named by the offset it ends at, so reading it again
 	// (a replay after a crash) does not count its records twice.
-	s.skips.record(to, skips.n, skips.last)
+	s.skips.record(to, skips.dropped, skips.last)
 	return out, nil
 }
 
@@ -543,36 +543,36 @@ func (s *source[T]) readFile(ctx context.Context, b storage.Bucket, f fileEntry,
 	cfg := s.cfg
 	cfg.onSkip = skipped
 	var rows []T
-	t, at := measuring()
+	timings, started := measuring()
 	err = decodeSkipping(f.Key, data, s.codec.Name() == "csv", cfg, func(data []byte) error {
 		var err error
 		rows, err = decodeAll(s.codec, data)
 		return err
 	})
-	t.addDecode(at, int64(len(data)))
+	timings.addDecode(started, int64(len(data)))
 	return rows, err
 }
 
 // fetch is fetchBytes, timed when a harness asked for it (MeasureInto).
 func fetch(ctx context.Context, b storage.Bucket, f fileEntry, errorf func(string, ...any) error, buf []byte) ([]byte, error) {
-	t, at := measuring()
+	timings, started := measuring()
 	data, err := fetchBytes(ctx, b, f, errorf, buf)
-	t.addFetch(at, int64(len(data)))
+	timings.addFetch(started, int64(len(data)))
 	return data, err
 }
 
 // fetchBytes reads a whole file after checking that it still matches its
 // offset entry (size and ETag or modification time). The file is read
 // into buf[:size] when buf is large enough, else into a new buffer.
-func fetchBytes(ctx context.Context, b storage.Bucket, f fileEntry, errorf func(string, ...any) error, buf []byte) ([]byte, error) {
-	info, err := b.Stat(ctx, f.Key)
+func fetchBytes(ctx context.Context, bucket storage.Bucket, file fileEntry, errorf func(string, ...any) error, buf []byte) ([]byte, error) {
+	info, err := bucket.Stat(ctx, file.Key)
 	if err != nil {
 		return nil, errorf("%w", err)
 	}
-	if now := entryOf(info); now != f {
-		return nil, changed(errorf, f, now)
+	if now := entryOf(info); now != file {
+		return nil, changed(errorf, file, now)
 	}
-	rc, err := b.Open(ctx, f.Key)
+	rc, err := bucket.Open(ctx, file.Key)
 	if err != nil {
 		return nil, errorf("%w", err)
 	}
@@ -580,25 +580,25 @@ func fetchBytes(ctx context.Context, b storage.Bucket, f fileEntry, errorf func(
 	// Read exactly the recorded size into one buffer of that size, then
 	// make sure the file does not go on.
 	var data []byte
-	if int64(cap(buf)) >= f.Size {
-		data = buf[:f.Size]
+	if int64(cap(buf)) >= file.Size {
+		data = buf[:file.Size]
 	} else {
-		data = make([]byte, f.Size)
+		data = make([]byte, file.Size)
 	}
 	n, err := io.ReadFull(rc, data)
-	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) && f.Size > 0 {
-		now := f
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) && file.Size > 0 {
+		now := file
 		now.Size = int64(n)
-		return nil, changed(errorf, f, now)
+		return nil, changed(errorf, file, now)
 	}
 	if err != nil {
-		return nil, errorf("read %s: %w", f.Key, err)
+		return nil, errorf("read %s: %w", file.Key, err)
 	}
 	var more [1]byte
 	if m, _ := io.ReadFull(rc, more[:]); m > 0 {
-		now := f
-		now.Size = f.Size + 1 // at least
-		return nil, changed(errorf, f, now)
+		now := file
+		now.Size = file.Size + 1 // at least
+		return nil, changed(errorf, file, now)
 	}
 	return data, nil
 }
@@ -715,11 +715,11 @@ func contains(entries []fileEntry, key string) bool {
 
 // recorded returns what the sorted entries hold for key.
 func recorded(entries []fileEntry, key string) (fileEntry, bool) {
-	i, found := slices.BinarySearchFunc(entries, key, func(e fileEntry, k string) int { return strings.Compare(e.Key, k) })
+	index, found := slices.BinarySearchFunc(entries, key, func(entry fileEntry, target string) int { return strings.Compare(entry.Key, target) })
 	if !found {
 		return fileEntry{}, false
 	}
-	return entries[i], true
+	return entries[index], true
 }
 
 // TODO(phase 3): the offset lists every file ever processed, so it grows
@@ -731,9 +731,9 @@ type offsetDoc struct {
 }
 
 func encodeOffset(files []fileEntry) (typed.Offset, error) {
-	t, at := measuring()
+	timings, started := measuring()
 	data, err := json.Marshal(offsetDoc{Files: files})
-	t.addOffset(at, int64(len(data)))
+	timings.addOffset(started, int64(len(data)))
 	if err != nil {
 		return nil, err
 	}
@@ -746,8 +746,8 @@ func decodeOffset(o typed.Offset) ([]fileEntry, error) {
 	if len(o) == 0 {
 		return nil, nil
 	}
-	t, at := measuring()
-	defer func() { t.addOffset(at, int64(len(o))) }()
+	timings, started := measuring()
+	defer func() { timings.addOffset(started, int64(len(o))) }()
 	var doc offsetDoc
 	if err := json.Unmarshal(o, &doc); err != nil {
 		return nil, fmt.Errorf("invalid offset: %w", err)

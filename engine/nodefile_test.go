@@ -14,16 +14,16 @@ import (
 // half stood for are gone with no word anywhere.
 func TestShortNodeFileIsLoud(t *testing.T) {
 	ctx := t.Context()
-	b, err := storage.Open(ctx, memURL("ckpt"))
+	bucket, err := storage.Open(ctx, memURL("ckpt"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := b.Put(ctx, "state/n", strings.NewReader("abc")); err != nil {
+	if err := bucket.Put(ctx, "state/n", strings.NewReader("abc")); err != nil {
 		t.Fatal(err)
 	}
-	r := &runner{ckpt: checkpoints{b}}
+	runner := &runner{ckpt: checkpoints{bucket}}
 
-	if _, err := r.readNodeFile(ctx, "state/n", 10); err == nil {
+	if _, err := runner.readNodeFile(ctx, "state/n", 10); err == nil {
 		t.Fatal("a node file cut from 10 bytes to 3 was read as state, not as damage")
 	} else if !strings.Contains(err.Error(), "10") || !strings.Contains(err.Error(), "3") {
 		t.Errorf("error does not give both sizes: %v", err)
@@ -33,7 +33,7 @@ func TestShortNodeFileIsLoud(t *testing.T) {
 	// and a reader of a newer format may find more: that is still read
 	// whole.
 	for _, size := range []int{0, 1, 3} {
-		got, err := r.readNodeFile(ctx, "state/n", size)
+		got, err := runner.readNodeFile(ctx, "state/n", size)
 		if err != nil {
 			t.Fatalf("size %d: %v", size, err)
 		}

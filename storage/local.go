@@ -603,8 +603,8 @@ func (l *Local) List(ctx context.Context, prefix string) iter.Seq2[ObjectInfo, e
 		// below treats a directory it cannot read as empty, which is
 		// right for a subdirectory removed concurrently and wrong for the
 		// root: "the bucket is empty" is not a truth a caller can act on.
-		fi, err := os.Stat(l.root)
-		if err == nil && !fi.IsDir() {
+		info, err := os.Stat(l.root)
+		if err == nil && !info.IsDir() {
 			err = fmt.Errorf("%s is not a directory", l.root)
 		}
 		if err != nil {

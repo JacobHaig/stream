@@ -147,11 +147,11 @@ type Result struct {
 }
 
 // RowsPerSec is the rows the run took in per second of update time.
-func (r Result) RowsPerSec() float64 {
-	if r.Wall <= 0 {
+func (result Result) RowsPerSec() float64 {
+	if result.Wall <= 0 {
 		return 0
 	}
-	return float64(r.Rows) / r.Wall.Seconds()
+	return float64(result.Rows) / result.Wall.Seconds()
 }
 
 var quiet = slog.New(slog.DiscardHandler)
@@ -184,18 +184,18 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		res.Extrapolated, res.SampleEpochs = true, run
 	}
 
-	r := &shapeRun{opts: opts, gen: gen}
-	if err := r.openStorage(); err != nil {
+	harness := &shapeRun{opts: opts, gen: gen}
+	if err := harness.openStorage(); err != nil {
 		return res, err
 	}
-	e := engine.New(r.engineOptions()...)
-	defer e.Stop(context.WithoutCancel(ctx))
-	if err := e.Add(r.pipeline(), engine.Triggered()); err != nil {
+	runner := engine.New(harness.engineOptions()...)
+	defer runner.Stop(context.WithoutCancel(ctx))
+	if err := runner.Add(harness.pipeline(), engine.Triggered()); err != nil {
 		return res, err
 	}
 
-	var tm files.Timings
-	files.MeasureInto(&tm)
+	var timings files.Timings
+	files.MeasureInto(&timings)
 	defer files.MeasureInto(nil)
 
 	smp := startSample()
@@ -211,14 +211,14 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		if upto <= gen.Visible() {
 			upto = min(gen.Visible()+1, opts.Files)
 		}
-		if err := r.reveal(ctx, upto); err != nil {
+		if err := harness.reveal(ctx, upto); err != nil {
 			return res, err
 		}
-		t0 := time.Now()
-		if _, err := e.RunPipeline(ctx, pipelineName, engine.RunOptions{Cause: "shapes"}); err != nil {
+		started := time.Now()
+		if _, err := runner.RunPipeline(ctx, pipelineName, engine.RunOptions{Cause: "shapes"}); err != nil {
 			return res, fmt.Errorf("epoch %d of %d: %w", b+1, run, err)
 		}
-		walls = append(walls, time.Since(t0))
+		walls = append(walls, time.Since(started))
 		res.Wall += walls[b]
 		// Measuring what is stored costs a walk of the folder or a
 		// listing of the bucket, so it happens about fifty times in a
@@ -226,29 +226,29 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		// seldom enough not to show up in the CPU time.
 		if b%max(run/50, 1) == 0 || b == run-1 {
 			res.PeakDisk = max(res.PeakDisk, dirBytes(opts.Dir))
-			res.PeakLake = max(res.PeakLake, r.lakeBytes(ctx))
+			res.PeakLake = max(res.PeakLake, harness.lakeBytes(ctx))
 		}
 	}
 	res.CPU = bench.CPUTime() - cpu0
 	res.PeakHeap = smp.stop()
 	files.MeasureInto(nil)
 
-	r.mu.Lock()
-	evs := r.events
-	r.mu.Unlock()
-	for _, ev := range evs {
+	harness.mutex.Lock()
+	evs := harness.events
+	harness.mutex.Unlock()
+	for _, event := range evs {
 		res.Epochs++
-		for _, s := range ev.Stages {
-			res.Stages[s.Name] += time.Duration(s.DurationUS) * time.Microsecond
-			res.AllocBytes += s.AllocBytes
-			res.AllocObjects += s.AllocObjects
+		for _, stage := range event.Stages {
+			res.Stages[stage.Name] += time.Duration(stage.DurationUS) * time.Microsecond
+			res.AllocBytes += stage.AllocBytes
+			res.AllocObjects += stage.AllocObjects
 		}
-		for _, t := range ev.Tables {
-			res.Rows += int64(t.Rows)
+		for _, tableEvent := range event.Tables {
+			res.Rows += int64(tableEvent.Rows)
 		}
 	}
-	res.Inside = inside(&tm)
-	if res.Checksum, err = r.checksum(ctx); err != nil {
+	res.Inside = inside(&timings)
+	if res.Checksum, err = harness.checksum(ctx); err != nil {
 		return res, err
 	}
 	if res.Extrapolated {
@@ -266,77 +266,77 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 // up over all n epochs, so a cost that rises with every epoch is
 // followed instead of ignored. A sample whose cost does not rise gives
 // the same answer as scaling it up flat.
-func growth(walls []time.Duration, n int) time.Duration {
-	k := len(walls)
-	if k < 2 {
+func growth(walls []time.Duration, epochs int) time.Duration {
+	sampleCount := len(walls)
+	if sampleCount < 2 {
 		return 0
 	}
 	// Least squares for d(i) = p + q*i over i = 0..k-1.
-	var si, sd, sii, sid float64
-	for i, d := range walls {
-		x, y := float64(i), d.Seconds()
-		si, sd, sii, sid = si+x, sd+y, sii+x*x, sid+x*y
+	var sumIndex, sumDuration, sii, sid float64
+	for i, wall := range walls {
+		index, seconds := float64(i), wall.Seconds()
+		sumIndex, sumDuration, sii, sid = sumIndex+index, sumDuration+seconds, sii+index*index, sid+index*seconds
 	}
-	fk := float64(k)
-	den := fk*sii - si*si
+	sampleCountFloat := float64(sampleCount)
+	den := sampleCountFloat*sii - sumIndex*sumIndex
 	if den == 0 {
 		return 0
 	}
-	q := (fk*sid - si*sd) / den
-	p := (sd - q*si) / fk
+	slope := (sampleCountFloat*sid - sumIndex*sumDuration) / den
+	intercept := (sumDuration - slope*sumIndex) / sampleCountFloat
 	// Sum of p + q*i over i = 0..n-1. A fit that slopes down must not
 	// make a later epoch cost less than nothing.
 	total := 0.0
-	for i := range n {
-		total += max(p+q*float64(i), 0)
+	for i := range epochs {
+		total += max(intercept+slope*float64(i), 0)
 	}
 	return time.Duration(total * float64(time.Second))
 }
 
 // inside reads the file source's own split out of a Timings.
-func inside(tm *files.Timings) Inside {
-	var in Inside
-	in.List, _, in.Listed = tm.List()
-	in.Fetch, in.Fetched, in.Bytes = tm.Fetch()
-	in.Decode, _, _ = tm.Decode()
-	in.Offset, _, in.Offsets = tm.Offset()
-	return in
+func inside(timings *files.Timings) Inside {
+	var split Inside
+	split.List, _, split.Listed = timings.List()
+	split.Fetch, split.Fetched, split.Bytes = timings.Fetch()
+	split.Decode, _, _ = timings.Decode()
+	split.Offset, _, split.Offsets = timings.Offset()
+	return split
 }
 
 // scale multiplies the totals of a sampled run up to the whole shape.
 // The peaks are not scaled: they were really seen.
-func scale(r *Result, by float64) {
-	d := func(v time.Duration) time.Duration { return time.Duration(float64(v) * by) }
-	n := func(v int64) int64 { return int64(float64(v) * by) }
+func scale(result *Result, factor float64) {
+	scaleDuration := func(duration time.Duration) time.Duration { return time.Duration(float64(duration) * factor) }
+	scaleCount := func(total int64) int64 { return int64(float64(total) * factor) }
 	// GenWall is one pass over the input and stays as it is: it is not a
 	// per-epoch cost.
-	r.Wall, r.CPU = d(r.Wall), d(r.CPU)
-	for k, v := range r.Stages {
-		r.Stages[k] = d(v)
+	result.Wall, result.CPU = scaleDuration(result.Wall), scaleDuration(result.CPU)
+	for name, duration := range result.Stages {
+		result.Stages[name] = scaleDuration(duration)
 	}
-	r.Inside.List, r.Inside.Fetch = d(r.Inside.List), d(r.Inside.Fetch)
-	r.Inside.Decode, r.Inside.Offset = d(r.Inside.Decode), d(r.Inside.Offset)
-	r.Inside.Listed, r.Inside.Fetched = n(r.Inside.Listed), n(r.Inside.Fetched)
-	r.Inside.Bytes, r.Inside.Offsets = n(r.Inside.Bytes), n(r.Inside.Offsets)
-	r.Rows = n(r.Rows)
-	r.AllocBytes, r.AllocObjects = uint64(float64(r.AllocBytes)*by), uint64(float64(r.AllocObjects)*by)
+	result.Inside.List, result.Inside.Fetch = scaleDuration(result.Inside.List), scaleDuration(result.Inside.Fetch)
+	result.Inside.Decode, result.Inside.Offset = scaleDuration(result.Inside.Decode), scaleDuration(result.Inside.Offset)
+	result.Inside.Listed, result.Inside.Fetched = scaleCount(result.Inside.Listed), scaleCount(result.Inside.Fetched)
+	result.Inside.Bytes, result.Inside.Offsets = scaleCount(result.Inside.Bytes), scaleCount(result.Inside.Offsets)
+	result.Rows = scaleCount(result.Rows)
+	result.AllocBytes, result.AllocObjects = uint64(float64(result.AllocBytes)*factor), uint64(float64(result.AllocObjects)*factor)
 }
 
 // thirds returns the mean epoch time over the first and the last third of
 // a sample. A rising cost makes the extrapolation a lower bound.
 func thirds(walls []time.Duration) (early, late time.Duration) {
-	n := len(walls) / 3
-	if n == 0 {
+	perThird := len(walls) / 3
+	if perThird == 0 {
 		return 0, 0
 	}
-	mean := func(v []time.Duration) time.Duration {
+	mean := func(durations []time.Duration) time.Duration {
 		var sum time.Duration
-		for _, d := range v {
-			sum += d
+		for _, duration := range durations {
+			sum += duration
 		}
-		return sum / time.Duration(len(v))
+		return sum / time.Duration(len(durations))
 	}
-	return mean(walls[:n]), mean(walls[len(walls)-n:])
+	return mean(walls[:perThird]), mean(walls[len(walls)-perThird:])
 }
 
 const pipelineName = "shapes"
@@ -352,61 +352,61 @@ type shapeRun struct {
 	tableURL string
 	ckptURL  string
 
-	mu     sync.Mutex
+	mutex  sync.Mutex
 	events []engine.Event
 }
 
 // openStorage decides the URLs of the run and opens what they need.
-func (r *shapeRun) openStorage() error {
-	r.srcURL = genScheme + "://input"
-	if r.opts.Source == Written {
-		dir := filepath.Join(r.opts.Dir, "landing")
+func (harness *shapeRun) openStorage() error {
+	harness.srcURL = genScheme + "://input"
+	if harness.opts.Source == Written {
+		dir := filepath.Join(harness.opts.Dir, "landing")
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
-		b, err := storage.NewLocal(dir)
+		landing, err := storage.NewLocal(dir)
 		if err != nil {
 			return err
 		}
-		r.landing, r.srcURL = b, dir
+		harness.landing, harness.srcURL = landing, dir
 	}
-	if r.opts.Store == Disk {
-		r.tableURL = filepath.Join(r.opts.Dir, "lake", "tables")
-		r.ckptURL = filepath.Join(r.opts.Dir, "lake", "checkpoints")
-		return os.MkdirAll(filepath.Join(r.opts.Dir, "lake"), 0o755)
+	if harness.opts.Store == Disk {
+		harness.tableURL = filepath.Join(harness.opts.Dir, "lake", "tables")
+		harness.ckptURL = filepath.Join(harness.opts.Dir, "lake", "checkpoints")
+		return os.MkdirAll(filepath.Join(harness.opts.Dir, "lake"), 0o755)
 	}
-	r.lake = storage.NewMem()
-	r.tableURL = lakeScheme + "://lake/tables"
-	r.ckptURL = lakeScheme + "://lake/checkpoints"
+	harness.lake = storage.NewMem()
+	harness.tableURL = lakeScheme + "://lake/tables"
+	harness.ckptURL = lakeScheme + "://lake/checkpoints"
 	return nil
 }
 
 // opener maps this run's two schemes to its buckets and leaves every
 // other URL to storage.Open, so no scheme is registered process-wide.
-func (r *shapeRun) opener() storage.Opener {
+func (harness *shapeRun) opener() storage.Opener {
 	return func(ctx context.Context, raw string) (storage.Bucket, error) {
-		if u, err := url.Parse(raw); err == nil {
-			switch u.Scheme {
+		if parsed, err := url.Parse(raw); err == nil {
+			switch parsed.Scheme {
 			case genScheme:
-				return r.gen, nil
+				return harness.gen, nil
 			case lakeScheme:
-				return storage.Sub(r.lake, strings.Trim(u.Host+u.Path, "/"))
+				return storage.Sub(harness.lake, strings.Trim(parsed.Host+parsed.Path, "/"))
 			}
 		}
 		return storage.Open(ctx, raw)
 	}
 }
 
-func (r *shapeRun) engineOptions() []engine.Option {
+func (harness *shapeRun) engineOptions() []engine.Option {
 	opts := []engine.Option{
-		engine.Checkpoints(r.ckptURL),
+		engine.Checkpoints(harness.ckptURL),
 		engine.Logger(quiet),
 		engine.Retries(0),
 		engine.KeepCheckpoints(2),
-		engine.WithOpener(r.opener()),
-		engine.OnEvent(r.collect),
+		engine.WithOpener(harness.opener()),
+		engine.OnEvent(harness.collect),
 	}
-	if r.opts.Alloc {
+	if harness.opts.Alloc {
 		opts = append(opts, engine.MeasureAllocations())
 	}
 	return opts
@@ -415,84 +415,84 @@ func (r *shapeRun) engineOptions() []engine.Option {
 // pipeline is the smallest pipeline that ingests the files: one streaming
 // table over read_files, with no per-epoch limits, so one batch of files
 // is one epoch.
-func (r *shapeRun) pipeline() *stream.Pipeline {
-	p := stream.NewPipeline(pipelineName, stream.Storage(r.tableURL))
-	src := p.ReadFiles("landing", r.srcURL, stream.Format(r.opts.Format),
+func (harness *shapeRun) pipeline() *stream.Pipeline {
+	pipeline := stream.NewPipeline(pipelineName, stream.Storage(harness.tableURL))
+	src := pipeline.ReadFiles("landing", harness.srcURL, stream.Format(harness.opts.Format),
 		stream.MaxFilesPerEpoch(0), stream.MaxBytesPerEpoch(0))
-	p.StreamingTable("ingest", src)
-	return p
+	pipeline.StreamingTable("ingest", src)
+	return pipeline
 }
 
-func (r *shapeRun) collect(ev engine.Event) {
-	if ev.Type != engine.EventEpochCommitted {
+func (harness *shapeRun) collect(event engine.Event) {
+	if event.Type != engine.EventEpochCommitted {
 		return
 	}
-	r.mu.Lock()
-	r.events = append(r.events, ev)
-	r.mu.Unlock()
+	harness.mutex.Lock()
+	harness.events = append(harness.events, event)
+	harness.mutex.Unlock()
 }
 
 // reveal makes the first n files readable. With a Written source that
 // means writing the new ones into the landing folder first.
-func (r *shapeRun) reveal(ctx context.Context, n int) error {
-	if r.landing != nil {
-		for i := r.gen.Visible(); i < n; i++ {
-			r.gen.Reveal(i + 1) // Open refuses a file that is not revealed
-			rc, err := r.gen.Open(ctx, r.gen.Key(i))
+func (harness *shapeRun) reveal(ctx context.Context, upto int) error {
+	if harness.landing != nil {
+		for i := harness.gen.Visible(); i < upto; i++ {
+			harness.gen.Reveal(i + 1) // Open refuses a file that is not revealed
+			reader, err := harness.gen.Open(ctx, harness.gen.Key(i))
 			if err != nil {
 				return err
 			}
-			err = r.landing.Put(ctx, r.gen.Key(i), rc)
-			rc.Close()
+			err = harness.landing.Put(ctx, harness.gen.Key(i), reader)
+			reader.Close()
 			if err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-	r.gen.Reveal(n)
+	harness.gen.Reveal(upto)
 	return nil
 }
 
 // checksum reads back the table the run built and sums it. The sum is
 // over rows, so it does not depend on the order they were read in: it is
 // the same whatever GOMAXPROCS was.
-func (r *shapeRun) checksum(ctx context.Context) (uint64, error) {
-	ctx = storage.WithOpener(ctx, r.opener())
-	schema, batch, err := table.RowSnapshot(ctx, stream.TableLocation(r.tableURL, "ingest"))
+func (harness *shapeRun) checksum(ctx context.Context) (uint64, error) {
+	ctx = storage.WithOpener(ctx, harness.opener())
+	schema, batch, err := table.RowSnapshot(ctx, stream.TableLocation(harness.tableURL, "ingest"))
 	if err != nil {
 		return 0, fmt.Errorf("read back the table: %w", err)
 	}
 	var sum uint64
 	var text []byte
-	for _, c := range batch {
+	for _, change := range batch {
 		text = text[:0]
 		for i := range schema.Len() {
 			text = append(text, schema.Column(i).Name...)
 			text = append(text, '=')
-			text = append(text, c.Row.Get(i).String()...)
+			text = append(text, change.Row.Get(i).String()...)
 			text = append(text, ';')
 		}
-		h := fnv.New64a()
-		h.Write(text)
-		sum += h.Sum64() * uint64(c.Weight)
+		hasher := fnv.New64a()
+		hasher.Write(text)
+		sum += hasher.Sum64() * uint64(change.Weight)
 	}
 	return sum, nil
 }
 
 // lakeBytes is the size of the tables and the checkpoints.
-func (r *shapeRun) lakeBytes(ctx context.Context) int64 {
-	if r.lake == nil {
-		return dirBytes(filepath.Join(r.opts.Dir, "lake"))
+func (harness *shapeRun) lakeBytes(ctx context.Context) int64 {
+	if harness.lake == nil {
+		return dirBytes(filepath.Join(harness.opts.Dir, "lake"))
 	}
-	var n int64
-	for info, err := range r.lake.List(ctx, "") {
+	var total int64
+	for info, err := range harness.lake.List(ctx, "") {
 		if err != nil {
-			return n
+			return total
 		}
-		n += info.Size
+		total += info.Size
 	}
-	return n
+	return total
 }
 
 // drainAll lists the bucket once and reads every file, throwing the
@@ -502,32 +502,32 @@ func (r *shapeRun) lakeBytes(ctx context.Context) int64 {
 //
 // It is a floor, not the whole harness cost: a shape that lists many
 // times over many epochs pays the listing again each time.
-func drainAll(ctx context.Context, g *Gen) (time.Duration, error) {
+func drainAll(ctx context.Context, gen *Gen) (time.Duration, error) {
 	buf := make([]byte, 64<<10)
-	t0 := time.Now()
-	for _, err := range g.List(ctx, "") {
+	started := time.Now()
+	for _, err := range gen.List(ctx, "") {
 		if err != nil {
 			return 0, err
 		}
 	}
-	for i := range g.Files() {
-		rc, err := g.Open(ctx, g.Key(i))
+	for i := range gen.Files() {
+		reader, err := gen.Open(ctx, gen.Key(i))
 		if err != nil {
 			return 0, err
 		}
 		for {
-			_, err := rc.Read(buf)
+			_, err := reader.Read(buf)
 			if err == io.EOF {
 				break
 			}
 			if err != nil {
-				rc.Close()
+				reader.Close()
 				return 0, err
 			}
 		}
-		rc.Close()
+		reader.Close()
 	}
-	return time.Since(t0), nil
+	return time.Since(started), nil
 }
 
 // ClockTick is the smallest gap this machine's clock can show between two
@@ -541,10 +541,10 @@ func ClockTick() time.Duration {
 	for time.Now().Before(deadline) {
 		// Spin until the clock moves: a fixed number of turns can finish
 		// inside one tick and find nothing.
-		a := time.Now()
+		start := time.Now()
 		for {
-			if d := time.Since(a); d > 0 {
-				smallest = min(smallest, d)
+			if elapsed := time.Since(start); elapsed > 0 {
+				smallest = min(smallest, elapsed)
 				break
 			}
 		}
@@ -557,58 +557,58 @@ func dirBytes(dir string) int64 {
 	if dir == "" {
 		return 0
 	}
-	var n int64
-	filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() {
-			if info, err := d.Info(); err == nil {
-				n += info.Size()
+	var total int64
+	filepath.WalkDir(dir, func(_ string, dirEntry fs.DirEntry, err error) error {
+		if err == nil && !dirEntry.IsDir() {
+			if info, err := dirEntry.Info(); err == nil {
+				total += info.Size()
 			}
 		}
 		return nil
 	})
-	return n
+	return total
 }
 
 // sampler watches the heap while a run goes on.
 type sampler struct {
-	mu   sync.Mutex
-	peak uint64
-	done chan struct{}
-	wg   sync.WaitGroup
+	mutex     sync.Mutex
+	peak      uint64
+	done      chan struct{}
+	waitGroup sync.WaitGroup
 }
 
 var heapMetric = "/memory/classes/heap/objects:bytes"
 
 func heapBytes() uint64 {
-	s := []metrics.Sample{{Name: heapMetric}}
-	metrics.Read(s)
-	return s[0].Value.Uint64()
+	samples := []metrics.Sample{{Name: heapMetric}}
+	metrics.Read(samples)
+	return samples[0].Value.Uint64()
 }
 
 func startSample() *sampler {
-	s := &sampler{done: make(chan struct{}), peak: heapBytes()}
-	s.wg.Go(func() {
-		t := time.NewTicker(2 * time.Millisecond)
-		defer t.Stop()
+	watcher := &sampler{done: make(chan struct{}), peak: heapBytes()}
+	watcher.waitGroup.Go(func() {
+		ticker := time.NewTicker(2 * time.Millisecond)
+		defer ticker.Stop()
 		for {
 			select {
-			case <-s.done:
+			case <-watcher.done:
 				return
-			case <-t.C:
-				h := heapBytes()
-				s.mu.Lock()
-				s.peak = max(s.peak, h)
-				s.mu.Unlock()
+			case <-ticker.C:
+				heap := heapBytes()
+				watcher.mutex.Lock()
+				watcher.peak = max(watcher.peak, heap)
+				watcher.mutex.Unlock()
 			}
 		}
 	})
-	return s
+	return watcher
 }
 
-func (s *sampler) stop() uint64 {
-	close(s.done)
-	s.wg.Wait()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return max(s.peak, heapBytes())
+func (watcher *sampler) stop() uint64 {
+	close(watcher.done)
+	watcher.waitGroup.Wait()
+	watcher.mutex.Lock()
+	defer watcher.mutex.Unlock()
+	return max(watcher.peak, heapBytes())
 }

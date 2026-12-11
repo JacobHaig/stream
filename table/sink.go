@@ -54,12 +54,12 @@ func (t *tableSink[T]) Commit(ctx context.Context, epoch uint64, delta zset.Batc
 // sink that is ahead of the pipeline's checkpoints would drop the epochs
 // it has already seen without a word; the engine asks this to catch that
 // before it writes anything.
-func (t *tableSink[T]) LastEpoch(ctx context.Context) (epoch uint64, ok bool, err error) {
-	w, err := t.writer(ctx)
+func (sink *tableSink[T]) LastEpoch(ctx context.Context) (epoch uint64, committed bool, err error) {
+	writer, err := sink.writer(ctx)
 	if err != nil {
 		return 0, false, err
 	}
-	return w.LastEpoch(ctx)
+	return writer.LastEpoch(ctx)
 }
 
 func (t *tableSink[T]) writer(ctx context.Context) (*Writer, error) {

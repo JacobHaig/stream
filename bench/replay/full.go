@@ -28,113 +28,113 @@ import (
 // per-batch table difference. What still holds is checked: every source
 // reads each delivered row exactly once, no epoch is a recompute, no
 // table is refreshed, and the tables equal the oracle's at the end.
-func (r *runner) runFull(ctx context.Context) error {
-	if err := r.open(); err != nil {
+func (runner *runner) runFull(ctx context.Context) error {
+	if err := runner.open(); err != nil {
 		return err
 	}
-	sched := r.g.Schedule()
-	if r.cfg.Batches > 0 {
-		sched = sched[:min(r.cfg.Batches, len(sched))]
+	sched := runner.gen.Schedule()
+	if runner.cfg.Batches > 0 {
+		sched = sched[:min(runner.cfg.Batches, len(sched))]
 	}
-	sum := Summary{Size: r.cfg.Size.Name, Seed: r.cfg.Seed, Batches: 1}
+	sum := Summary{Size: runner.cfg.Size.Name, Seed: runner.cfg.Seed, Batches: 1}
 
 	// Deliver everything, in the schedule's order.
 	var all Batch
-	st := BatchStat{Batch: 0}
+	batchStat := BatchStat{Batch: 0}
 	for b, batch := range sched {
-		if err := r.guard(); err != nil {
+		if err := runner.guard(); err != nil {
 			return fmt.Errorf("batch %d: %w", b, err)
 		}
-		for _, d := range batch {
-			n, err := r.put(ctx, d)
+		for _, delivery := range batch {
+			fileSize, err := runner.put(ctx, delivery)
 			if err != nil {
 				return err
 			}
-			st.Bytes += n
+			batchStat.Bytes += fileSize
 		}
-		eff := r.o.Apply(batch)
-		st.ViewRows, st.UserRows = st.ViewRows+eff.ViewRows, st.UserRows+eff.UserRows
+		eff := runner.oracle.Apply(batch)
+		batchStat.ViewRows, batchStat.UserRows = batchStat.ViewRows+eff.ViewRows, batchStat.UserRows+eff.UserRows
 		all = append(all, batch...)
 	}
-	st.Files = len(all)
-	sum.Files, sum.InputBytes, sum.InputRows = st.Files, st.Bytes, st.ViewRows+st.UserRows
-	r.note()
+	batchStat.Files = len(all)
+	sum.Files, sum.InputBytes, sum.InputRows = batchStat.Files, batchStat.Bytes, batchStat.ViewRows+batchStat.UserRows
+	runner.note()
 
 	// One update, which runs as many epochs as the source's per-epoch
 	// byte budget needs.
-	r.evs = nil
+	runner.evs = nil
 	smp := startSample()
-	t0 := time.Now()
-	_, err := r.e.RunPipeline(ctx, PipelineName, engine.RunOptions{Cause: "replay"})
-	st.Wall = time.Since(t0)
-	smp.end(&st)
-	r.res.Update = st.Wall
+	started := time.Now()
+	_, err := runner.streamEngine.RunPipeline(ctx, PipelineName, engine.RunOptions{Cause: "replay"})
+	batchStat.Wall = time.Since(started)
+	smp.end(&batchStat)
+	runner.res.Update = batchStat.Wall
 	if err != nil {
 		return fmt.Errorf("full load: update: %w", err)
 	}
 
-	r.mu.Lock()
-	evs := r.evs
-	r.mu.Unlock()
-	r.fullChecks(evs, &st)
-	st.Checked = true
-	if err := r.drop(ctx, all); err != nil {
+	runner.mutex.Lock()
+	evs := runner.evs
+	runner.mutex.Unlock()
+	runner.fullChecks(evs, &batchStat)
+	batchStat.Checked = true
+	if err := runner.drop(ctx, all); err != nil {
 		return err
 	}
-	if err := r.compare(ctx, 0); err != nil {
+	if err := runner.compare(ctx, 0); err != nil {
 		return err
 	}
-	r.note()
-	r.res.Batches = append(r.res.Batches, st)
-	if r.cfg.Log != nil {
-		r.cfg.Log(st)
+	runner.note()
+	runner.res.Batches = append(runner.res.Batches, batchStat)
+	if runner.cfg.Log != nil {
+		runner.cfg.Log(batchStat)
 	}
-	r.summarize(sum)
+	runner.summarize(sum)
 	return nil
 }
 
 // fullChecks checks the events of a full load and fills in the epoch
 // counts, stage times and allocations.
-func (r *runner) fullChecks(evs []engine.Event, st *BatchStat) {
+func (runner *runner) fullChecks(evs []engine.Event, batchStat *BatchStat) {
 	read := map[string]int64{}
-	for _, ev := range evs {
-		switch ev.Type {
+	for _, event := range evs {
+		switch event.Type {
 		case engine.EventEpochCommitted:
-			if ev.Cause == engine.CauseRecompute {
-				r.failf("epoch %d is a recompute", ev.Epoch)
+			if event.Cause == engine.CauseRecompute {
+				runner.failf("epoch %d is a recompute", event.Epoch)
 			}
-			st.Epochs++
-			r.addEpoch(ev, st)
-			r.stateWritten(ev.Epoch, st)
-			for _, n := range ev.Nodes {
-				if isSource(n.Label) {
-					read[n.Label] += int64(n.Rows)
+			batchStat.Epochs++
+			runner.addEpoch(event, batchStat)
+			runner.stateWritten(event.Epoch, batchStat)
+			for _, node := range event.Nodes {
+				if isSource(node.Label) {
+					read[node.Label] += int64(node.Rows)
 				}
 			}
-			for _, t := range ev.Tables {
-				st.RowsOut += int64(t.Rows)
+			for _, tableEvent := range event.Tables {
+				batchStat.RowsOut += int64(tableEvent.Rows)
 			}
 		case engine.EventFullRefresh:
-			r.failf("full refresh (%s)", ev.Cause)
+			runner.failf("full refresh (%s)", event.Cause)
 		case engine.EventEpochFailed, engine.EventRunFailed, engine.EventEpochRetry:
-			r.failf("%s: %s", ev.Type, ev.Error)
+			runner.failf("%s: %s", event.Type, event.Error)
 		case engine.EventTableDecision:
-			switch ev.Decision {
+			switch event.Decision {
 			case engine.DecisionFullRefresh, engine.DecisionRecompute, engine.DecisionBreaking:
-				r.failf("table %s: decision %s (%s)", ev.Table, ev.Decision, ev.Message)
+				runner.failf("table %s: decision %s (%s)", event.Table, event.Decision, event.Message)
 			}
 		}
 	}
 	if len(read) != 3 {
-		r.failf("%d sources read rows, want 3: %v", len(read), read)
+		runner.failf("%d sources read rows, want 3: %v", len(read), read)
 	}
-	for label, n := range read {
-		want := st.UserRows
+	for label, rowsRead := range read {
+		want := batchStat.UserRows
 		if strings.Contains(label, TRaw) {
-			want = st.ViewRows
+			want = batchStat.ViewRows
 		}
-		if n != want {
-			r.failf("source %q read %d rows, %d were delivered", label, n, want)
+		if rowsRead != want {
+			runner.failf("source %q read %d rows, %d were delivered", label, rowsRead, want)
 		}
 	}
 }

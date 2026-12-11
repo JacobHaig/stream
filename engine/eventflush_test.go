@@ -18,12 +18,12 @@ type flakyPut struct {
 	left int
 }
 
-func (b *flakyPut) Put(ctx context.Context, key string, r io.Reader) error {
-	if b.left > 0 {
-		b.left--
+func (flaky *flakyPut) Put(ctx context.Context, key string, body io.Reader) error {
+	if flaky.left > 0 {
+		flaky.left--
 		return errors.New("storage is having a moment")
 	}
-	return b.Bucket.Put(ctx, key, r)
+	return flaky.Bucket.Put(ctx, key, body)
 }
 
 // TestEventFlushKeepsWhatAWriteLost: the event log is the record of what
@@ -32,29 +32,29 @@ func (b *flakyPut) Put(ctx context.Context, key string, r io.Reader) error {
 // log for good, with nothing to say they had ever happened.
 func TestEventFlushKeepsWhatAWriteLost(t *testing.T) {
 	ctx := t.Context()
-	b, err := storage.Open(ctx, memURL("ev"))
+	bucket, err := storage.Open(ctx, memURL("ev"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	fb := &flakyPut{Bucket: b, left: 1}
-	l := &eventLog{pipeline: "p", log: slog.New(slog.DiscardHandler), run: "run", bucket: fb}
+	flaky := &flakyPut{Bucket: bucket, left: 1}
+	eventLog := &eventLog{pipeline: "p", log: slog.New(slog.DiscardHandler), run: "run", bucket: flaky}
 
-	l.emit(Event{Type: EventRunStarted, Message: "first"})
-	l.flush(ctx) // the write fails
-	l.emit(Event{Type: EventRunCompleted, Message: "second"})
-	l.flush(ctx) // the write works
+	eventLog.emit(Event{Type: EventRunStarted, Message: "first"})
+	eventLog.flush(ctx) // the write fails
+	eventLog.emit(Event{Type: EventRunCompleted, Message: "second"})
+	eventLog.flush(ctx) // the write works
 
 	var got []string
-	for info, err := range fb.List(ctx, eventsDir) {
+	for info, err := range flaky.List(ctx, eventsDir) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		rc, err := fb.Open(ctx, info.Key)
+		readCloser, err := flaky.Open(ctx, info.Key)
 		if err != nil {
 			t.Fatal(err)
 		}
-		data, err := io.ReadAll(rc)
-		rc.Close()
+		data, err := io.ReadAll(readCloser)
+		readCloser.Close()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -62,11 +62,11 @@ func TestEventFlushKeepsWhatAWriteLost(t *testing.T) {
 			if strings.TrimSpace(line) == "" {
 				continue
 			}
-			var ev Event
-			if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			var event Event
+			if err := json.Unmarshal([]byte(line), &event); err != nil {
 				t.Fatalf("event log line %q: %v", line, err)
 			}
-			got = append(got, ev.Message)
+			got = append(got, event.Message)
 		}
 	}
 	want := []string{"first", "second"}
@@ -84,23 +84,23 @@ func TestEventFlushKeepsWhatAWriteLost(t *testing.T) {
 // the buffer without end.
 func TestEventFlushStopsGrowing(t *testing.T) {
 	ctx := t.Context()
-	b, err := storage.Open(ctx, memURL("ev"))
+	bucket, err := storage.Open(ctx, memURL("ev"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	fb := &flakyPut{Bucket: b, left: 1 << 30}
-	l := &eventLog{pipeline: "p", log: slog.New(slog.DiscardHandler), run: "run", bucket: fb}
+	flaky := &flakyPut{Bucket: bucket, left: 1 << 30}
+	eventLog := &eventLog{pipeline: "p", log: slog.New(slog.DiscardHandler), run: "run", bucket: flaky}
 	for i := range maxPendingEvents + 100 {
-		l.emit(Event{Type: EventEpochCommitted, Epoch: uint64(i)})
+		eventLog.emit(Event{Type: EventEpochCommitted, Epoch: uint64(i)})
 	}
 	for range 3 {
-		l.flush(ctx) // every write fails
-		if len(l.buf) > maxPendingEvents {
-			t.Fatalf("buffered events = %d, want at most %d", len(l.buf), maxPendingEvents)
+		eventLog.flush(ctx) // every write fails
+		if len(eventLog.buf) > maxPendingEvents {
+			t.Fatalf("buffered events = %d, want at most %d", len(eventLog.buf), maxPendingEvents)
 		}
 	}
 	// What it keeps is the newest, not the oldest.
-	if l.buf[len(l.buf)-1].Epoch != maxPendingEvents+99 {
-		t.Fatalf("last buffered epoch = %d, want %d", l.buf[len(l.buf)-1].Epoch, maxPendingEvents+99)
+	if eventLog.buf[len(eventLog.buf)-1].Epoch != maxPendingEvents+99 {
+		t.Fatalf("last buffered epoch = %d, want %d", eventLog.buf[len(eventLog.buf)-1].Epoch, maxPendingEvents+99)
 	}
 }

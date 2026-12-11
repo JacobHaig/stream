@@ -52,11 +52,11 @@ func fileOptions(opts map[string]string) (files.Format, []files.Option, error) {
 			}
 			out = append(out, files.MaxBytesPerEpoch(n))
 		case "settlefor":
-			d, err := time.ParseDuration(v)
-			if err != nil || d < 0 {
+			duration, err := time.ParseDuration(v)
+			if err != nil || duration < 0 {
 				return f, nil, fmt.Errorf("settleFor must be a duration such as '5s', not %q", v)
 			}
-			out = append(out, files.SettleFor(d))
+			out = append(out, files.SettleFor(duration))
 		case "header":
 			if !strings.EqualFold(v, "true") {
 				return f, nil, fmt.Errorf("header => %s is not supported: CSV files need a header line", v)
