@@ -15,27 +15,27 @@ const measureRows = 20 // rows per file in the measure tests
 func twoEpochs(t *testing.T, name string) int64 {
 	t.Helper()
 	url := "mem://" + name
-	b, err := storage.Open(t.Context(), url)
+	store, err := storage.Open(t.Context(), url)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var bytes int64
 	write := func(key string, from int) {
-		s := ""
+		content := ""
 		for i := range measureRows {
-			s += fmt.Sprintf("{\"id\":%d,\"page\":\"p%d\"}\n", from+i, i)
+			content += fmt.Sprintf("{\"id\":%d,\"page\":\"p%d\"}\n", from+i, i)
 		}
-		put(t, b, key, s)
-		bytes += int64(len(s))
+		put(t, store, key, content)
+		bytes += int64(len(content))
 	}
 	write("a.jsonl", 0)
 	write("b.jsonl", 100)
 	src := files.Rows(name, url, files.JSON)
-	o1, b1 := epoch(t, src, nil)
+	firstOffset, firstBatch := epoch(t, src, nil)
 	write("c.jsonl", 200)
 	write("d.jsonl", 300)
-	_, b2 := epoch(t, src, o1)
-	if got := len(b1.Rows) + len(b2.Rows); got != 4*measureRows {
+	_, secondBatch := epoch(t, src, firstOffset)
+	if got := len(firstBatch.Rows) + len(secondBatch.Rows); got != 4*measureRows {
 		t.Fatalf("read %d rows, want %d", got, 4*measureRows)
 	}
 	return bytes
@@ -44,12 +44,12 @@ func twoEpochs(t *testing.T, name string) int64 {
 // Measuring is off until MeasureInto turns it on: a Timings nobody
 // handed to the package stays at zero while files are read.
 func TestTimingsOffByDefault(t *testing.T) {
-	var tm files.Timings
+	var timings files.Timings
 	twoEpochs(t, "measure-off")
-	listD, listN, _ := tm.List()
-	fetchD, fetchN, _ := tm.Fetch()
-	decD, decN, _ := tm.Decode()
-	offD, offN, _ := tm.Offset()
+	listD, listN, _ := timings.List()
+	fetchD, fetchN, _ := timings.Fetch()
+	decD, decN, _ := timings.Decode()
+	offD, offN, _ := timings.Offset()
 	if listD|fetchD|decD|offD != 0 || listN|fetchN|decN|offN != 0 {
 		t.Errorf("with measuring off: list %v/%d, fetch %v/%d, decode %v/%d, offset %v/%d; want all zero",
 			listD, listN, fetchD, fetchN, decD, decN, offD, offN)
@@ -60,8 +60,8 @@ func TestTimingsOffByDefault(t *testing.T) {
 // every file was fetched once and decoded at least once, the fetched bytes
 // are the bytes of the files, and the offset was encoded and decoded.
 func TestTimingsSplit(t *testing.T) {
-	var tm files.Timings
-	files.MeasureInto(&tm)
+	var timings files.Timings
+	files.MeasureInto(&timings)
 	defer files.MeasureInto(nil)
 
 	bytes := twoEpochs(t, "measure-on")
@@ -71,26 +71,26 @@ func TestTimingsSplit(t *testing.T) {
 	// Only the counts and the bytes are checked. Four small files are read
 	// in far less than one tick of the clock, so every duration here may
 	// honestly be zero (see Timings).
-	_, listCalls, listEntries := tm.List()
+	_, listCalls, listEntries := timings.List()
 	if listCalls < 2 || listEntries < 2+4 {
 		t.Errorf("list: %d calls, %d entries; want at least 2 calls over at least 6 entries", listCalls, listEntries)
 	}
-	_, fetchCalls, fetchBytes := tm.Fetch()
+	_, fetchCalls, fetchBytes := timings.Fetch()
 	if fetchCalls < 4 || fetchBytes < bytes {
 		t.Errorf("fetch: %d calls, %d bytes; want at least 4 calls and %d bytes", fetchCalls, fetchBytes, bytes)
 	}
-	_, decCalls, decBytes := tm.Decode()
+	_, decCalls, decBytes := timings.Decode()
 	if decCalls < 4 || decBytes < bytes {
 		t.Errorf("decode: %d calls, %d bytes; want at least 4 calls and %d bytes", decCalls, decBytes, bytes)
 	}
-	_, offCalls, offBytes := tm.Offset()
+	_, offCalls, offBytes := timings.Offset()
 	if offCalls < 2 || offBytes <= 0 {
 		t.Errorf("offset: %d calls over %d bytes; want at least 2 calls over some bytes", offCalls, offBytes)
 	}
 	// Reset clears the totals, so a harness can measure one shape at a
 	// time with one Timings.
-	tm.Reset()
-	if _, n, _ := tm.Fetch(); n != 0 {
-		t.Errorf("after Reset, fetch still counts %d calls", n)
+	timings.Reset()
+	if _, callsAfterReset, _ := timings.Fetch(); callsAfterReset != 0 {
+		t.Errorf("after Reset, fetch still counts %d calls", callsAfterReset)
 	}
 }

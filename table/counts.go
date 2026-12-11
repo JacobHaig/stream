@@ -22,12 +22,12 @@ func (n *counts) add(weight int64) {
 }
 
 // fileWeights returns the counts of a data file, reading only the weights.
-func (s *store) fileWeights(ctx context.Context, f AddFile) (counts, error) {
+func (tableStore *store) fileWeights(ctx context.Context, addFile AddFile) (counts, error) {
 	var n counts
-	err := eachLine(ctx, s, f, func(l struct {
+	err := eachLine(ctx, tableStore, addFile, func(change struct {
 		W int64 `json:"w"`
 	}) error {
-		n.add(l.W)
+		n.add(change.W)
 		return nil
 	})
 	return n, err
@@ -40,12 +40,12 @@ func (s *store) fileWeights(ctx context.Context, f AddFile) (counts, error) {
 // behind, decodes cleanly as fewer changes: the rows would go missing with
 // no error anywhere. A commit written before the counts existed carries 0,
 // and 0 is not checked, so old tables still read.
-func (s *store) checkAdd(f AddFile, changes, bytes int64) error {
-	if f.Rows > 0 && changes != f.Rows {
-		return s.errorf("data file %s holds %d changes, but its commit records %d: the file is incomplete or was replaced", f.Path, changes, f.Rows)
+func (tableStore *store) checkAdd(addFile AddFile, changes, bytes int64) error {
+	if addFile.Rows > 0 && changes != addFile.Rows {
+		return tableStore.errorf("data file %s holds %d changes, but its commit records %d: the file is incomplete or was replaced", addFile.Path, changes, addFile.Rows)
 	}
-	if f.Bytes > 0 && bytes != f.Bytes {
-		return s.errorf("data file %s is %d bytes, but its commit records %d: the file is incomplete or was replaced", f.Path, bytes, f.Bytes)
+	if addFile.Bytes > 0 && bytes != addFile.Bytes {
+		return tableStore.errorf("data file %s is %d bytes, but its commit records %d: the file is incomplete or was replaced", addFile.Path, bytes, addFile.Bytes)
 	}
 	return nil
 }
@@ -54,14 +54,14 @@ func (s *store) checkAdd(f AddFile, changes, bytes int64) error {
 // consumes a whole data file can check its size without a second request
 // to the backend.
 type countingReader struct {
-	r io.Reader
-	n int64
+	reader    io.Reader
+	bytesRead int64
 }
 
-func (c *countingReader) Read(p []byte) (int, error) {
-	n, err := c.r.Read(p)
-	c.n += int64(n)
-	return n, err
+func (counter *countingReader) Read(buf []byte) (int, error) {
+	readCount, err := counter.reader.Read(buf)
+	counter.bytesRead += int64(readCount)
+	return readCount, err
 }
 
 // liveRows returns the live row count of version v (0 for version 0) by
@@ -77,11 +77,11 @@ func (s *store) liveRows(ctx context.Context, v int64) (int64, error) {
 	}
 	var rows int64
 	for _, f := range st.live {
-		n, err := s.fileWeights(ctx, f)
+		fileCounts, err := s.fileWeights(ctx, f)
 		if err != nil {
 			return 0, err
 		}
-		rows += n.added - n.removed
+		rows += fileCounts.added - fileCounts.removed
 	}
 	return rows, nil
 }
@@ -122,12 +122,12 @@ func (s *store) fillCounts(ctx context.Context, log []Commit) error {
 		} else {
 			var n counts
 			for _, a := range c.Adds {
-				fn, err := s.fileWeights(ctx, a)
+				fileCounts, err := s.fileWeights(ctx, a)
 				if err != nil {
 					return err
 				}
-				n.added += fn.added
-				n.removed += fn.removed
+				n.added += fileCounts.added
+				n.removed += fileCounts.removed
 			}
 			c.RowsAdded, c.RowsRemoved = n.added, n.removed
 			rows += n.added - n.removed

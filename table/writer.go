@@ -323,20 +323,20 @@ func (w *Writer) LastEpoch(ctx context.Context) (epoch uint64, ok bool, err erro
 // It reads no commit that LastEpoch does not read: both bring the
 // writer's view of the log up to date, and the answer comes from the
 // commits that view already holds.
-func (w *Writer) LastWriter(ctx context.Context) (id WriterID, ok bool, err error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if _, err := w.refresh(ctx, ""); err != nil {
+func (writer *Writer) LastWriter(ctx context.Context) (writerID WriterID, hasOwner bool, err error) {
+	writer.mu.Lock()
+	defer writer.mu.Unlock()
+	if _, err := writer.refresh(ctx, ""); err != nil {
 		return WriterID{}, false, err
 	}
-	return w.owner, w.hasOwner, nil
+	return writer.owner, writer.hasOwner, nil
 }
 
 // sawOwner records the writer of commit c, which is later than every commit
 // seen so far.
-func (w *Writer) sawOwner(c Commit) {
-	if c.Writer != nil {
-		w.owner, w.hasOwner = *c.Writer, true
+func (writer *Writer) sawOwner(commit Commit) {
+	if commit.Writer != nil {
+		writer.owner, writer.hasOwner = *commit.Writer, true
 	}
 }
 
@@ -465,9 +465,9 @@ func (w *Writer) load(ctx context.Context, txn string) (mine int64, err error) {
 			// highest version among them wrote the table last.
 			if !w.hasOwner {
 				best := int64(0)
-				for _, we := range c.Writers {
-					if we.Version > best {
-						best, w.owner, w.hasOwner = we.Version, we.WriterID, true
+				for _, writerEpoch := range c.Writers {
+					if writerEpoch.Version > best {
+						best, w.owner, w.hasOwner = writerEpoch.Version, writerEpoch.WriterID, true
 					}
 				}
 			}
@@ -515,12 +515,12 @@ func Drop(ctx context.Context, location string) error {
 	// latest asks for version numbers one by one, so it finds a log the
 	// listing above did not show, and it also catches a writer that
 	// committed while the delete ran.
-	v, err := s.latest(ctx)
+	version, err := s.latest(ctx)
 	if err != nil {
 		return s.errorf("drop: check that the table is gone: %w", err)
 	}
-	if v != 0 {
-		return s.errorf("drop: the table is still at version %d after the delete: its log was not listed, or a writer committed while it ran", v)
+	if version != 0 {
+		return s.errorf("drop: the table is still at version %d after the delete: its log was not listed, or a writer committed while it ran", version)
 	}
 	return nil
 }

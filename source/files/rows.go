@@ -152,7 +152,7 @@ func (s *RowsSource) Name() string { return s.name }
 // Skipped implements SkipReporter: the records SkipBadRecords dropped. The
 // files read to infer the initial schema are not counted; their records are
 // counted when an epoch reads them.
-func (s *RowsSource) Skipped() SkipStats { return s.skips.stats() }
+func (src *RowsSource) Skipped() SkipStats { return src.skips.stats() }
 
 // AppendOnly reports true: file rows are only added.
 func (s *RowsSource) AppendOnly() bool { return true }
@@ -311,7 +311,7 @@ func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 	if len(added) == 0 {
 		return from, nil
 	}
-	skips := skipCounter{on: s.cfg.onSkip}
+	skips := skipCounter{onSkip: s.cfg.onSkip}
 	rows, end, err := s.nextEpoch(ctx, from, base, added, &skips)
 	if err != nil {
 		return nil, err
@@ -323,7 +323,7 @@ func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 	// The epoch is named by the offset it ends at, so decoding it again
 	// (Read without the cache, or a replay after a crash) does not count
 	// its records twice.
-	s.skips.record(to, skips.n, skips.last)
+	s.skips.record(to, skips.dropped, skips.last)
 	s.mu.Lock()
 	s.cache = &epochCache{from: slices.Clone(from), to: to, rows: rows}
 	s.pinned = end
@@ -375,11 +375,11 @@ var errNoPrefetch = errors.New("nothing prefetched")
 // at from with schema base and reads files: the prefetched result when it
 // is for exactly these files and this schema, else a decode of the files.
 // The skipped records go to skips either way.
-func (s *RowsSource) nextEpoch(ctx context.Context, from []byte, base *row.Schema, files []fileEntry, skips *skipCounter) (zset.Batch[row.Row], *row.Schema, error) {
-	s.mu.Lock()
-	p := s.next
-	s.next = nil
-	s.mu.Unlock()
+func (src *RowsSource) nextEpoch(ctx context.Context, from []byte, base *row.Schema, files []fileEntry, skips *skipCounter) (zset.Batch[row.Row], *row.Schema, error) {
+	src.mu.Lock()
+	p := src.next
+	src.next = nil
+	src.mu.Unlock()
 	if p != nil && bytes.Equal(p.from, from) {
 		select {
 		case <-p.done:
@@ -393,11 +393,11 @@ func (s *RowsSource) nextEpoch(ctx context.Context, from []byte, base *row.Schem
 			return nil, nil, context.Cause(ctx)
 		}
 	}
-	b, err := s.bucket(ctx)
+	b, err := src.bucket(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	return s.decodeEpoch(ctx, b, base, files, skips.add)
+	return src.decodeEpoch(ctx, b, base, files, skips.add)
 }
 
 // Read implements plan.Source: the rows of the files in to that are not in
@@ -443,7 +443,7 @@ func (s *RowsSource) Read(ctx context.Context, from, to []byte) (dataflow.RowBat
 			return dataflow.RowBatch{}, err
 		}
 		var end *row.Schema
-		skips := skipCounter{on: s.cfg.onSkip}
+		skips := skipCounter{onSkip: s.cfg.onSkip}
 		rows, end, err = s.decodeEpoch(ctx, b, e.Base, files, skips.add)
 		if err != nil {
 			return dataflow.RowBatch{}, err
@@ -453,7 +453,7 @@ func (s *RowsSource) Read(ctx context.Context, from, to []byte) (dataflow.RowBat
 		}
 		// Same epoch, same offset: this replaces the count Latest
 		// recorded for it instead of adding to it.
-		s.skips.record(to, skips.n, skips.last)
+		s.skips.record(to, skips.dropped, skips.last)
 	}
 	s.mu.Lock()
 	s.pinned = e.Schema
@@ -677,8 +677,8 @@ func (s *RowsSource) decodeData(key string, data []byte, schema *row.Schema, mod
 	}
 	var rows []row.Row
 	var end *row.Schema
-	t, at := measuring()
-	defer func() { t.addDecode(at, int64(len(data))) }()
+	timings, started := measuring()
+	defer func() { timings.addDecode(started, int64(len(data))) }()
 	err := decodeSkipping(key, data, s.format.Name == "csv", cfg, func(data []byte) error {
 		if rows == nil {
 			// At most one row per line: no growing, and no garbage.
@@ -748,10 +748,10 @@ type rowsOffset struct {
 	Schema *row.Schema `json:"schema,omitempty"`
 }
 
-func encodeRowsOffset(o rowsOffset) ([]byte, error) {
-	t, at := measuring()
-	data, err := json.Marshal(o)
-	t.addOffset(at, int64(len(data)))
+func encodeRowsOffset(offset rowsOffset) ([]byte, error) {
+	timings, started := measuring()
+	data, err := json.Marshal(offset)
+	timings.addOffset(started, int64(len(data)))
 	return data, err
 }
 
@@ -760,8 +760,8 @@ func decodeRowsOffset(o []byte) (rowsOffset, error) {
 	if len(o) == 0 {
 		return out, nil
 	}
-	t, at := measuring()
-	defer func() { t.addOffset(at, int64(len(o))) }()
+	timings, started := measuring()
+	defer func() { timings.addOffset(started, int64(len(o))) }()
 	if err := json.Unmarshal(o, &out); err != nil {
 		return rowsOffset{}, fmt.Errorf("invalid offset: %w", err)
 	}

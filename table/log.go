@@ -370,22 +370,22 @@ type typedLine[T any] struct {
 // It reads the whole file, so it ends by checking that the file held what
 // f records (see checkAdd); pass AddFile{Path: path} to read a file no
 // commit describes.
-func eachLine[L any](ctx context.Context, s *store, f AddFile, fn func(L) error) error {
-	rc, err := s.b.Open(ctx, f.Path)
+func eachLine[L any](ctx context.Context, tableStore *store, addFile AddFile, callback func(L) error) error {
+	file, err := tableStore.b.Open(ctx, addFile.Path)
 	if err != nil {
-		return s.errorf("data file %s: %w", f.Path, err)
+		return tableStore.errorf("data file %s: %w", addFile.Path, err)
 	}
-	defer rc.Close()
-	cr := &countingReader{r: rc}
-	dec := json.NewDecoder(cr)
+	defer file.Close()
+	counted := &countingReader{reader: file}
+	dec := json.NewDecoder(counted)
 	for n := int64(1); ; n++ {
 		var l L
 		if err := dec.Decode(&l); err == io.EOF {
-			return s.checkAdd(f, n-1, cr.n)
+			return tableStore.checkAdd(addFile, n-1, counted.bytesRead)
 		} else if err != nil {
-			return s.errorf("data file %s: change %d: %w", f.Path, n, err)
+			return tableStore.errorf("data file %s: change %d: %w", addFile.Path, n, err)
 		}
-		if err := fn(l); err != nil {
+		if err := callback(l); err != nil {
 			return err
 		}
 	}
