@@ -1,0 +1,39 @@
+{
+ "catalog": "main",
+ "name": "reports",
+ "pipeline": "reports",
+ "tables": [
+  {
+   "catalog": "main",
+   "schema": "reports",
+   "name": "views_per_page",
+   "type": "materialized_view",
+   "format": "stream",
+   "location": "/srv/shop/_lake/views_per_page",
+   "pipeline": "reports",
+   "columns": [
+    {
+     "name": "page",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "views",
+     "type": "int",
+     "nullable": true
+    }
+   ],
+   "upstream": [
+    "main.medallion.page_views_slim"
+   ],
+   "updated": "2026-12-11T15:18:45.3784955Z",
+   "stats": {
+    "rows": 4,
+    "bytes": 97,
+    "files": 1,
+    "versions": 1,
+    "last_commit": "2026-12-11T15:18:47.4998705Z"
+   }
+  }
+ ]
+}

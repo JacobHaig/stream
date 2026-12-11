@@ -9,6 +9,8 @@ import * as pipelinesPage from './pages/pipelines.js';
 import * as pipelinePage from './pages/pipeline.js';
 import * as updatePage from './pages/update.js';
 import * as tablePage from './pages/table.js';
+import * as catalogPage from './pages/catalog.js';
+import * as catalogTablePage from './pages/catalogtable.js';
 import * as workloadsPage from './pages/workloads.js';
 import * as metricsPage from './pages/metrics.js';
 import * as eventsPage from './pages/events.js';
@@ -18,6 +20,7 @@ const crumbsEl = document.getElementById('crumbs');
 
 const NAV = [
   ['pipelines', 'Pipelines', 'M2 4h12M2 8h12M2 12h7'],
+  ['catalog', 'Catalog', 'M3 4c0-1.1 2.2-2 5-2s5 .9 5 2-2.2 2-5 2-5-.9-5-2zM3 8c0 1.1 2.2 2 5 2s5-.9 5-2M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4'],
   ['workloads', 'Workloads', 'M2 13V8m4 5V4m4 9V6m4 7V2'],
   ['metrics', 'Metrics', 'M2 12l3-4 3 2 3-5 3 3'],
   ['events', 'Event log', 'M3 3h10v10H3zM5.5 6h5M5.5 8.5h5M5.5 11h3'],
@@ -31,6 +34,8 @@ const ROUTES = [
   [/^\/update\/([^/]+)$/, (m) => ({ page: updatePage, nav: 'pipelines', args: { id: m[1] } })],
   [/^\/table\/([^/]+)\/([^/]+)$/, (m) => ({ page: tablePage, nav: 'pipelines', args: { pipeline: m[1], table: m[2] } })],
   [/^\/table\/([^/]+)$/, (m) => ({ page: tablePage, nav: 'pipelines', args: { table: m[1] } })],
+  [/^\/catalog$/, () => ({ page: catalogPage, nav: 'catalog' })],
+  [/^\/catalog\/([^/]+)\/([^/]+)\/([^/]+)$/, (m) => ({ page: catalogTablePage, nav: 'catalog', args: { catalog: m[1], schema: m[2], table: m[3] } })],
   [/^\/workloads$/, () => ({ page: workloadsPage, nav: 'workloads' })],
   [/^\/metrics$/, () => ({ page: metricsPage, nav: 'metrics' })],
   [/^\/events$/, () => ({ page: eventsPage, nav: 'events' })],

@@ -21,24 +21,24 @@ import (
 // permanent to the engine, so the run stops with the error, and the next
 // process recovers from what is really on disk.
 func TestFailedSyncStopsTheEpoch(t *testing.T) {
-	c := acidCases()[0] // medallion
-	s := crashfs.New()
-	l := crashLake(t, s, 0)
-	l.drop(c.days[0]...)
-	c.mustRun(t, l, 0)
+	testCase := acidCases()[0] // medallion
+	store := crashfs.New()
+	lake := crashLake(t, store, 0)
+	lake.drop(testCase.days[0]...)
+	testCase.mustRun(t, lake, 0)
 
 	// The reference: the same days with nothing failing.
 	refStore := crashfs.New()
 	ref := crashLake(t, refStore, 0)
-	ref.drop(c.days[0]...)
-	ref.drop(c.days[1]...)
-	c.mustRun(t, ref, 1)
-	want := snap(t, ref, c.tables)
+	ref.drop(testCase.days[0]...)
+	ref.drop(testCase.days[1]...)
+	testCase.mustRun(t, ref, 1)
+	want := snap(t, ref, testCase.tables)
 
 	// The epoch's commit record fails as a lost sync would.
-	l.drop(c.days[1]...)
+	lake.drop(testCase.days[1]...)
 	failed := false
-	s.FailWrites(func(key string) error {
+	store.FailWrites(func(key string) error {
 		if !failed && isCommitKey(key) {
 			failed = true
 			return storage.ErrSyncFailed
@@ -46,27 +46,27 @@ func TestFailedSyncStopsTheEpoch(t *testing.T) {
 		return nil
 	})
 
-	e := New(testOpts(l.ckpt)...)
-	if err := e.Add(c.def(l, 1), Triggered()); err != nil {
+	engine := New(testOpts(lake.ckpt)...)
+	if err := engine.Add(testCase.def(lake, 1), Triggered()); err != nil {
 		t.Fatal(err)
 	}
-	err := e.Run(t.Context())
+	err := engine.Run(t.Context())
 	if !errors.Is(err, storage.ErrSyncFailed) {
 		t.Fatalf("run = %v, want %v", err, storage.ErrSyncFailed)
 	}
 	if !failed {
 		t.Fatal("the commit record was never written, so nothing was tested")
 	}
-	if st := statusOf(t, e, c.def(l, 1).Name()); st.Retries != 0 {
-		t.Errorf("%d retries, want none: a failed sync must not be retried", st.Retries)
+	if status := statusOf(t, engine, testCase.def(lake, 1).Name()); status.Retries != 0 {
+		t.Errorf("%d retries, want none: a failed sync must not be retried", status.Retries)
 	}
 
 	// A new process recovers from what is on disk.
-	s.FailWrites(nil)
-	if err := c.run(l, 1); err != nil {
+	store.FailWrites(nil)
+	if err := testCase.run(lake, 1); err != nil {
 		t.Fatalf("the run after the failed sync: %v", err)
 	}
-	if got := snap(t, l, c.tables); !sameTables(got, want) {
+	if got := snap(t, lake, testCase.tables); !sameTables(got, want) {
 		t.Errorf("after recovery the tables do not equal a clean run:%s\nwant:%s",
 			showTables(got), showTables(want))
 	}

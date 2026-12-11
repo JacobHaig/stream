@@ -391,7 +391,14 @@ func (e *Engine) update(ctx context.Context, l *live, lr *liveRunner, opts RunOp
 		if opts.FullRefresh {
 			msg = "update with full refresh"
 		}
-		r.ev.emit(Event{Type: EventRunStarted, Cause: opts.Cause, Message: msg})
+		started := Event{Type: EventRunStarted, Cause: opts.Cause, Message: msg}
+		if r.waitLog.quiet(r.waiting) {
+			// An update of a pipeline that waits may write nothing at
+			// all. Hold the event until the update has something to say.
+			r.ev.hold(started)
+		} else {
+			r.ev.emit(started)
+		}
 		if !lr.ready {
 			res.Started = true
 			err := r.retry(ctx, 0, r.start)

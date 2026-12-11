@@ -1,0 +1,439 @@
+{
+ "catalog": "main",
+ "schema": "ingest",
+ "name": "users",
+ "type": "streaming_table",
+ "format": "stream",
+ "location": "/srv/demo/_lake/users",
+ "pipeline": "ingest",
+ "comment": "Current user record, AUTO CDC from the users feed.",
+ "columns": [
+  {
+   "name": "user_id",
+   "type": "BIGINT",
+   "nullable": false
+  },
+  {
+   "name": "name",
+   "type": "STRING",
+   "nullable": true
+  },
+  {
+   "name": "country",
+   "type": "STRING",
+   "nullable": true
+  },
+  {
+   "name": "updated_at",
+   "type": "TIMESTAMP",
+   "nullable": false
+  },
+  {
+   "name": "__start_at",
+   "type": "TIMESTAMP",
+   "nullable": false
+  },
+  {
+   "name": "__end_at",
+   "type": "TIMESTAMP",
+   "nullable": true
+  }
+ ],
+ "properties": {
+  "layer": "bronze"
+ },
+ "upstream": [
+  "source:raw_users"
+ ],
+ "downstream": [
+  "main.analytics.page_views"
+ ],
+ "updated": "2026-12-07T15:42:00.000Z",
+ "schema_history": [
+  {
+   "version": 1,
+   "table_version": 1,
+   "time": "2026-12-07T15:30:11.009Z",
+   "changes": [
+    "initial schema: user_id, name, country, updated_at, __start_at, __end_at"
+   ],
+   "columns": [
+    {
+     "name": "user_id",
+     "type": "BIGINT",
+     "nullable": false
+    },
+    {
+     "name": "name",
+     "type": "STRING",
+     "nullable": true
+    },
+    {
+     "name": "country",
+     "type": "STRING",
+     "nullable": true
+    },
+    {
+     "name": "updated_at",
+     "type": "TIMESTAMP",
+     "nullable": false
+    },
+    {
+     "name": "__start_at",
+     "type": "TIMESTAMP",
+     "nullable": false
+    },
+    {
+     "name": "__end_at",
+     "type": "TIMESTAMP",
+     "nullable": true
+    }
+   ]
+  }
+ ],
+ "versions": [
+  {
+   "version": 24,
+   "time": "2026-12-07T15:41:40.666Z",
+   "operation": "WRITE",
+   "writer": "ingest/users",
+   "epoch": 24,
+   "rows": 88781,
+   "rows_added": 2962,
+   "rows_removed": 592,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 340630,
+   "data_change": true
+  },
+  {
+   "version": 23,
+   "time": "2026-12-07T15:41:13.438Z",
+   "operation": "WRITE",
+   "writer": "ingest/users",
+   "epoch": 23,
+   "rows": 86411,
+   "rows_added": 8667,
+   "rows_removed": 1733,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 1031373,
+   "data_change": true
+  },
+  {
+   "version": 22,
+   "time": "2026-12-07T15:40:43.871Z",
+   "operation": "WRITE",
+   "writer": "ingest/users",
+   "epoch": 22,
+   "rows": 79477,
+   "rows_added": 5204,
+   "rows_removed": 1041,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 598460,
+   "data_change": true
+  },
+  {
+   "version": 21,
+   "time": "2026-12-07T15:40:13.197Z",
+   "operation": "WRITE",
+   "writer": "ingest/users",
+   "epoch": 21,
+   "rows": 75314,
+   "rows_added": 7648,
+   "rows_removed": 1530,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 1147200,
+   "data_change": true
+  },
+  {
+   "version": 20,
+   "time": "2026-12-07T15:39:43.837Z",
+   "operation": "WRITE",
+   "writer": "ingest/users",
+   "epoch": 20,
+   "rows": 69196,
+   "rows_added": 12043,
+   "rows_removed": 2409,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 1818493,
+   "data_change": true
+  },
+  {
+   "version": 19,
+   "time": "2026-12-07T15:39:11.577Z",
+   "operation": "WRITE",
+   "writer": "ingest/users",
+   "epoch": 19,
+   "rows": 59562,
+   "rows_added": 3104,
+   "rows_removed": 621,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 493536,
+   "data_change": true
+  },
+  {
+   "version": 18,
+   "time": "2026-12-07T15:38:44.783Z",
+   "operation": "WRITE",
+   "writer": "ingest/users",
+   "epoch": 18,
+   "rows": 57079,
+   "rows_added": 6329,
+   "rows_removed": 1266,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 569610,
+   "data_change": true
+  },
+  {
+   "version": 17,
+   "time": "2026-12-07T15:38:12.488Z",
+   "operation": "WRITE",
+   "writer": "ingest/users",
+   "epoch": 17,
+   "rows": 52016,
+   "rows_added": 10592,
+   "rows_removed": 2118,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 1652352,
+   "data_change": true
+  },
+  {
+   "version": 16,
+   "time": "2026-12-07T15:37:42.245Z",
+   "operation": "WRITE",
+   "writer": "ingest/users",
+   "epoch": 16,
+   "rows": 43542,
+   "rows_added": 3348,
+   "rows_removed": 670,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 344844,
+   "data_change": true
+  },
+  {
+   "version": 15,
+   "time": "2026-12-07T15:37:11.250Z",
+   "operation": "WRITE",
+   "writer": "ingest/users",
+   "epoch": 15,
+   "rows": 40864,
+   "rows_added": 4652,
+   "rows_removed": 930,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 469852,
+   "data_change": true
+  },
+  {
+   "version": 14,
+   "time": "2026-12-07T15:36:43.529Z",
+   "operation": "WRITE",
+   "writer": "ingest/users",
+   "epoch": 14,
+   "rows": 37142,
+   "rows_added": 3681,
+   "rows_removed": 736,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 364419,
+   "data_change": true
+  },
+  {
+   "version": 13,
+   "time": "2026-12-07T15:36:12.742Z",
+   "operation": "WRITE",
+   "writer": "ingest/users",
+   "epoch": 13,
+   "rows": 34197,
+   "rows_added": 4494,
+   "rows_removed": 899,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 516810,
+   "data_change": true
+  },
+  {
+   "version": 12,
+   "time": "2026-12-07T15:35:43.100Z",
+   "operation": "WRITE",
+   "writer": "ingest/users",
+   "epoch": 12,
+   "rows": 30602,
+   "rows_added": 2863,
+   "rows_removed": 573,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 400820,
+   "data_change": true
+  },
+  {
+   "version": 11,
+   "time": "2026-12-07T15:35:13.758Z",
+   "operation": "WRITE",
+   "writer": "ingest/users",
+   "epoch": 11,
+   "rows": 28312,
+   "rows_added": 3086,
+   "rows_removed": 617,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 357976,
+   "data_change": true
+  },
+  {
+   "version": 10,
+   "time": "2026-12-07T15:34:41.396Z",
+   "operation": "WRITE",
+   "writer": "ingest/users",
+   "epoch": 10,
+   "rows": 25843,
+   "rows_added": 5701,
+   "rows_removed": 1140,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 912160,
+   "data_change": true
+  },
+  {
+   "version": 9,
+   "time": "2026-12-07T15:34:11.981Z",
+   "operation": "WRITE",
+   "writer": "ingest/users",
+   "epoch": 9,
+   "rows": 21282,
+   "rows_added": 1963,
+   "rows_removed": 393,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 196300,
+   "data_change": true
+  },
+  {
+   "version": 8,
+   "time": "2026-12-07T15:33:41.565Z",
+   "operation": "WRITE",
+   "writer": "ingest/users",
+   "epoch": 8,
+   "rows": 19712,
+   "rows_added": 7245,
+   "rows_removed": 1449,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 681030,
+   "data_change": true
+  },
+  {
+   "version": 7,
+   "time": "2026-12-07T15:33:11.638Z",
+   "operation": "WRITE",
+   "writer": "ingest/users",
+   "epoch": 7,
+   "rows": 13916,
+   "rows_added": 6191,
+   "rows_removed": 1238,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 854358,
+   "data_change": true
+  },
+  {
+   "version": 6,
+   "time": "2026-12-07T15:32:42.478Z",
+   "operation": "WRITE",
+   "writer": "ingest/users",
+   "epoch": 6,
+   "rows": 8963,
+   "rows_added": 6941,
+   "rows_removed": 1388,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 645513,
+   "data_change": true
+  },
+  {
+   "version": 5,
+   "time": "2026-12-07T15:32:12.808Z",
+   "operation": "WRITE",
+   "writer": "ingest/users",
+   "epoch": 5,
+   "rows": 3410,
+   "rows_added": 3410,
+   "rows_removed": 682,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 0,
+   "data_change": true
+  },
+  {
+   "version": 4,
+   "time": "2026-12-07T15:31:42.470Z",
+   "operation": "WRITE",
+   "writer": "ingest/users",
+   "epoch": 4,
+   "rows": 10165,
+   "rows_added": 5414,
+   "rows_removed": 1083,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 498088,
+   "data_change": true
+  },
+  {
+   "version": 3,
+   "time": "2026-12-07T15:31:14.508Z",
+   "operation": "WRITE",
+   "writer": "ingest/users",
+   "epoch": 3,
+   "rows": 5834,
+   "rows_added": 1352,
+   "rows_removed": 270,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 208208,
+   "data_change": true
+  },
+  {
+   "version": 2,
+   "time": "2026-12-07T15:30:44.738Z",
+   "operation": "WRITE",
+   "writer": "ingest/users",
+   "epoch": 2,
+   "rows": 4752,
+   "rows_added": 2478,
+   "rows_removed": 496,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 394002,
+   "data_change": true
+  },
+  {
+   "version": 1,
+   "time": "2026-12-07T15:30:11.995Z",
+   "operation": "WRITE",
+   "writer": "ingest/users",
+   "epoch": 1,
+   "rows": 2770,
+   "rows_added": 3462,
+   "rows_removed": 692,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 373896,
+   "data_change": true
+  }
+ ],
+ "stats": {
+  "rows": 88781,
+  "bytes": 13937926,
+  "files": 20,
+  "versions": 24,
+  "last_commit": "2026-12-07T15:41:40.666Z"
+ }
+}

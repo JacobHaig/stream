@@ -19,6 +19,7 @@ import (
 
 	stream "github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/config"
+	"github.com/uhstray-io/stream/internal/catalog"
 	"github.com/uhstray-io/stream/internal/sql/ast"
 	"github.com/uhstray-io/stream/internal/sql/parser"
 	"github.com/uhstray-io/stream/plan"
@@ -320,7 +321,14 @@ func (pr *Project) build(sp *Pipeline, opts []stream.PipelineOption, configure f
 				src = &appendOnlyFeed{RowsSource: table.Rows(stream.FeedName(loc), loc, topts...), table: t, pipeline: other.name,
 					location: loc, reader: sp.name, opener: pr.opener}
 			}
-			p.View(t, p.FromSource(src))
+			// The same feed under the table's plain name and under its
+			// name in the catalog, so that a query may say orders,
+			// ingest.orders or main.ingest.orders. One source, read once:
+			// the compiler keys sources by name.
+			feed := p.FromSource(src)
+			p.View(t, feed)
+			p.View(other.name+"."+t, feed)
+			p.View(catalog.DefaultCatalog+"."+other.name+"."+t, feed)
 		}
 	}
 	if configure != nil {

@@ -28,6 +28,13 @@ type bytesWriter interface {
 	LastCommitBytes() int64
 }
 
+// statsWriter is implemented by table writers that report their last
+// commit in full: the data and log bytes apart, the data files added and
+// removed, and the table's live rows after it.
+type statsWriter interface {
+	LastCommit() table.CommitStats
+}
+
 // ownedWriter is implemented by table writers that report who wrote the
 // table last. The engine uses it to refuse to write a table that belongs to
 // another pipeline; see ForeignTableError. A writer that does not implement
@@ -39,7 +46,7 @@ type ownedWriter interface {
 // epochSink is implemented by extra sinks (stream.ExportTo) that report
 // the last epoch they committed. A sink that does not is not checked.
 type epochSink interface {
-	LastEpoch(ctx context.Context) (epoch uint64, ok bool, err error)
+	LastEpoch(ctx context.Context) (epoch uint64, committed bool, err error)
 }
 
 // tableStore opens table writers and drops tables. The default uses package

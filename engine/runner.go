@@ -60,13 +60,17 @@ func retryable(err error) bool {
 // panics in operators itself; guard covers the other places where user code
 // runs: sources, sinks, the row encoding in table commits, and state
 // snapshots. A panic fails its pipeline, never the process.
+//
+// It also marks whatever f returns with the step it failed in (see
+// stepKind), so the event log can count failures by cause.
 func guard(what string, f func() error) (err error) {
+	kind := stepKind(what)
 	defer func() {
 		if p := recover(); p != nil {
-			err = permanent(fmt.Errorf("%s: panic: %v\n%s", what, p, debug.Stack()))
+			err = withKind(kind, permanent(fmt.Errorf("%s: panic: %v\n%s", what, p, debug.Stack())))
 		}
 	}()
-	return f()
+	return withKind(kind, f())
 }
 
 // hookPoint names a point of the epoch protocol where tests inject crashes.
@@ -122,6 +126,7 @@ type runner struct {
 	superseded   uint64                 // a planned epoch that a recompute replaces
 	decisions    []tableDecision        // the decisions of the last start
 	waiting      string                 // why the pipeline waits for input
+	waitLog      waitLog                // how often the same wait is written to the event log
 	compileAt    map[string][]byte      // offsets to bind sources at, over the committed ones
 	seen         map[string]*row.Schema // schemas read from sources without SchemaAt
 	g            *dataflow.Graph
@@ -138,12 +143,22 @@ type runner struct {
 	planTime     time.Duration             // how long planning pending took
 	planBytes    uint64                    // and what it allocated, with MeasureAllocations
 	planObjects  uint64
-	clock        *stageClock        // the steps of the current attempt
-	keptRes      *dataflow.Result   // a partial recompute: the kept tables' run over the epoch's new data
-	updateFirst  uint64             // the first epoch the current update committed
-	skipped      bool               // the last plan found no new data
-	sg           *storage.SyncGroup // the writes of the epoch being written, settled at its commit; see group
-	maint        *maintainer        // table maintenance, off the commit path; nil when no table is managed
+	clock        *stageClock            // the steps of the current attempt
+	keptRes      *dataflow.Result       // a partial recompute: the kept tables' run over the epoch's new data
+	updateFirst  uint64                 // the first epoch the current update committed
+	skipped      bool                   // the last plan found no new data
+	syncGroup    *storage.SyncGroup     // the writes of the epoch being written, settled at its commit; see group
+	reads        map[string]*sourceRead // what the current epoch read from each source
+	proc         *processReader         // runtime/metrics, read once at each end of an epoch
+	procStart    processSample          // the reading at the start of the current epoch
+	maint        *maintainer            // table maintenance, off the commit path; nil when no table is managed
+}
+
+// sourceRead is what one epoch read from one source.
+type sourceRead struct {
+	rows  int64
+	bytes int64
+	took  time.Duration
 }
 
 // newRunner returns a runner whose checkpoints and event log live in b,
@@ -159,7 +174,58 @@ func newRunner(e *Engine, d *pipelineDef, b storage.Bucket, sem chan struct{}, r
 		log:         log,
 		caughtUp:    make(chan struct{}),
 		refreshDone: make(chan struct{}),
+		proc:        newProcessReader(),
 	}
+}
+
+// readSizer is implemented by a source that counts the bytes its reads
+// cover. The source knows them while it reads, having already decoded its
+// offsets; working them out here instead would cost another decode of both
+// offsets for every epoch (see internal/readsize). A source that does not
+// count them reports 0 bytes.
+type readSizer interface {
+	ReadBytes(fromOffset, toOffset []byte) (int64, bool)
+}
+
+// readStat records what one read of one source cost. Reads of an epoch are
+// sequential, so no lock is needed.
+func (run *runner) readStat(src dataflow.Source, fromOffset, toOffset []byte, batch any, took time.Duration) {
+	if run.reads == nil {
+		run.reads = map[string]*sourceRead{}
+	}
+	stat := run.reads[src.Name()]
+	if stat == nil {
+		stat = &sourceRead{}
+		run.reads[src.Name()] = stat
+	}
+	if counter, ok := batch.(interface{ Len() int }); ok {
+		stat.rows += int64(counter.Len())
+	}
+	if sizer, ok := src.Origin().(readSizer); ok {
+		if byteCount, counted := sizer.ReadBytes(fromOffset, toOffset); counted {
+			stat.bytes += byteCount
+		}
+	}
+	stat.took += took
+}
+
+// sourceEvents returns what the epoch read from each source, by source
+// name, so that two runs of the same epoch list them the same way.
+func (run *runner) sourceEvents(rec offsetRecord) []SourceEvent {
+	if len(rec.Sources) == 0 {
+		return nil
+	}
+	out := make([]SourceEvent, 0, len(rec.Sources))
+	for _, name := range slices.Sorted(maps.Keys(rec.Sources)) {
+		rng := rec.Sources[name]
+		event := SourceEvent{Name: name, From: rng.From, To: rng.To}
+		if stat := run.reads[name]; stat != nil {
+			event.Rows, event.Bytes = stat.rows, stat.bytes
+			event.ReadNS = stat.took.Nanoseconds()
+		}
+		out = append(out, event)
+	}
+	return out
 }
 
 // markCaughtUp releases the pipelines that wait for this one.
@@ -207,7 +273,7 @@ func (r *runner) finish(ctx context.Context, start time.Time, err error) State {
 		ev.Type, state = EventRunStopped, StateStopped
 	default:
 		ev.Type, state = EventRunFailed, StateFailed
-		ev.Error = err.Error()
+		ev.Error, ev.ErrorKind = err.Error(), kindOf(err)
 	}
 	// Table maintenance runs off the commit path, so the run waits for
 	// what it started before it says it is done and writes its events.
@@ -215,10 +281,19 @@ func (r *runner) finish(ctx context.Context, start time.Time, err error) State {
 		r.maint.wait()
 		r.maint.close()
 	}
-	r.ev.emit(ev)
-	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	r.ev.flush(r.eventContext(fctx))
-	cancel()
+	if !waiting {
+		r.waitLog.ended()
+	}
+	if waiting && r.waitLog.repeat(we.reason) {
+		// The same wait as the run before: this run writes nothing, not
+		// even the start event it held back (see waitLog).
+		r.ev.drop()
+	} else {
+		r.ev.emit(ev)
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		r.ev.flush(r.eventContext(fctx))
+		cancel()
+	}
 	r.e.setStatus(r.def, func(s *Status) {
 		s.State = state
 		if state == StateFailed {
@@ -412,6 +487,7 @@ func (r *runner) retry(ctx context.Context, epoch uint64, f func(ctx context.Con
 			return err
 		}
 		r.ev.emit(Event{Type: EventEpochRetry, Epoch: epoch, Attempt: attempt, Error: err.Error(),
+			ErrorKind: kindOf(err), Stages: r.clock.events(), Sources: r.reached(epoch),
 			Message: fmt.Sprintf("retrying in %s", delay)})
 		r.e.setStatus(r.def, func(s *Status) {
 			s.Retries++
@@ -452,7 +528,10 @@ func (r *runner) start(ctx context.Context, _ int) error {
 	probe := &inputProbe{}
 	prog, err := compile(ctx, r.def.p, r.inputSchemas(at, probe), cs.meta)
 	if err != nil {
-		return r.compileError(err, probe)
+		prog, err = r.compileWaiting(ctx, at, cs.meta, r.compileError(err, probe))
+		if err != nil {
+			return err
+		}
 	}
 	r.e.publish(prog.tables)
 	r.compileAt = nil
@@ -490,7 +569,7 @@ func (r *runner) start(ctx context.Context, _ int) error {
 	// planned under an older definition cannot be replayed when the
 	// definition changed; the recompute supersedes it, under the next
 	// epoch number.
-	g, err := r.buildGraph(prog)
+	graph, err := r.buildGraph(prog)
 	if err != nil {
 		return permanent(err)
 	}
@@ -502,7 +581,7 @@ func (r *runner) start(ctx context.Context, _ int) error {
 			// The decisions changed since the recompute was planned (for
 			// example a refresh_policy was set because it failed). It can
 			// be planned again if no table has committed it yet.
-			if replan, err = r.untouched(ctx, g, last.Epoch); err != nil {
+			if replan, err = r.untouched(ctx, graph, last.Epoch); err != nil {
 				return err
 			}
 		}
@@ -537,7 +616,7 @@ func (r *runner) start(ctx context.Context, _ int) error {
 		}
 	}
 	if cs.committed && !recomputing {
-		m, err := r.loadState(ctx, g, cs.epoch)
+		m, err := r.loadState(ctx, graph, cs.epoch)
 		var rf *restoreFailed
 		if errors.As(err, &rf) {
 			return permanent(restoreError(cs.epoch, decisions, rf.err))
@@ -548,7 +627,7 @@ func (r *runner) start(ctx context.Context, _ int) error {
 		r.manifest, r.lineage = m, true
 		r.remember(m)
 	}
-	r.g = g
+	r.g = graph
 	if cs.committed || len(cs.pending) > 0 {
 		r.ev.emit(Event{Type: EventRecovered, Epoch: cs.epoch, Message: msg})
 	}
@@ -648,15 +727,15 @@ func (r *runner) openWriters(ctx context.Context) error {
 		// ahead would drop every epoch it has already seen, and whatever
 		// those epochs carry would never reach it.
 		for _, sink := range t.Sinks() {
-			es, ok := sink.(epochSink)
-			if !ok {
+			epochedSink, found := sink.(epochSink)
+			if !found {
 				continue
 			}
-			last, ok, err := es.LastEpoch(ctx)
+			last, found, err := epochedSink.LastEpoch(ctx)
 			if err != nil {
 				return fmt.Errorf("table %s: sink %s: %w", t.Name(), sink.Name(), err)
 			}
-			if ok && last > limit {
+			if found && last > limit {
 				return permanent(fmt.Errorf("sink %s of table %s has epoch %d committed, but the checkpoints end at epoch %d: use engine.FullRefresh", sink.Name(), t.Name(), last, limit))
 			}
 		}
@@ -675,22 +754,22 @@ func (r *runner) openWriters(ctx context.Context) error {
 // (compaction), a writer that does not report one, and an empty pipeline
 // name (a table written before writers recorded one) are all allowed.
 // Only a name that is there and differs is refused.
-func (r *runner) checkOwner(ctx context.Context, w tableWriter, name, location string) error {
-	if r.def.adoptTables {
+func (runner *runner) checkOwner(ctx context.Context, writer tableWriter, name, location string) error {
+	if runner.def.adoptTables {
 		return nil
 	}
-	ow, ok := w.(ownedWriter)
+	owned, ok := writer.(ownedWriter)
 	if !ok {
 		return nil
 	}
-	owner, known, err := ow.LastWriter(ctx)
+	owner, known, err := owned.LastWriter(ctx)
 	if err != nil {
 		return fmt.Errorf("table %s: %w", name, err)
 	}
-	if !known || owner.Pipeline == "" || owner.Pipeline == r.def.name {
+	if !known || owner.Pipeline == "" || owner.Pipeline == runner.def.name {
 		return nil
 	}
-	return permanent(&ForeignTableError{Pipeline: r.def.name, Owner: owner.Pipeline, Table: name, Location: location})
+	return permanent(&ForeignTableError{Pipeline: runner.def.name, Owner: owner.Pipeline, Table: name, Location: location})
 }
 
 // reset rebuilds the graph and restores the state of the last committed
@@ -704,12 +783,12 @@ func (r *runner) reset(ctx context.Context) error {
 	if r.manifest != nil && r.stateProg != nil {
 		prog = r.stateProg
 	}
-	g, err := r.buildGraph(prog)
+	graph, err := r.buildGraph(prog)
 	if err != nil {
 		return permanent(err)
 	}
 	if r.manifest != nil {
-		_, err := r.loadState(ctx, g, r.manifest.Epoch)
+		_, err := r.loadState(ctx, graph, r.manifest.Epoch)
 		var rf *restoreFailed
 		if errors.As(err, &rf) {
 			return permanent(fmt.Errorf("restore state of epoch %d: %w", r.manifest.Epoch, rf.err))
@@ -718,7 +797,7 @@ func (r *runner) reset(ctx context.Context) error {
 			return err
 		}
 	}
-	r.g, r.prog, r.lineage = g, prog, r.manifest != nil
+	r.g, r.prog, r.lineage = graph, prog, r.manifest != nil
 	return nil
 }
 
@@ -731,17 +810,24 @@ func (r *runner) drain(ctx context.Context) error {
 		}
 		next := r.epoch + 1
 		var rec *offsetRecord
+		// Nothing of this epoch has run yet. Drop the last epoch's stages
+		// and reads, so that a retry while planning reports what this
+		// epoch did (nothing so far) and not what the one before did.
+		r.clock, r.reads = nil, nil
 		var planAlloc memstat.Counter
 		planAlloc.Start()
-		planStart := time.Now()
+		planTimer := dataflow.StartTimer()
 		err := r.retry(ctx, next, func(ctx context.Context, _ int) error {
 			var err error
 			rec, err = r.plan(ctx)
 			return err
 		})
-		r.planTime = time.Since(planStart)
+		r.planTime = planTimer.Elapsed()
 		r.planBytes, r.planObjects = planAlloc.Since()
 		if err != nil {
+			// Planning is all that ran, so it is the only stage the
+			// failed event can report.
+			r.clock, r.reads = newStageClock(r.planTime, r.planBytes, r.planObjects, r.e.cfg.measureAlloc), nil
 			r.failed(ctx, next, err)
 			return err
 		}
@@ -788,12 +874,23 @@ func (r *runner) drain(ctx context.Context) error {
 	}
 }
 
-// failed records the failure of an epoch.
+// failed records the failure of an epoch, with how far the last attempt
+// got: the stages it finished and what it had read.
 func (r *runner) failed(ctx context.Context, epoch uint64, err error) {
 	if ctx.Err() != nil {
 		return // stopped, not failed
 	}
-	r.ev.emit(Event{Type: EventEpochFailed, Epoch: epoch, Error: err.Error()})
+	r.ev.emit(Event{Type: EventEpochFailed, Epoch: epoch, Error: err.Error(), ErrorKind: kindOf(err),
+		Stages: r.clock.events(), Sources: r.reached(epoch)})
+}
+
+// reached returns what the attempt that just failed had read from each
+// source, when the epoch's plan is still at hand.
+func (run *runner) reached(epoch uint64) []SourceEvent {
+	if run.pending == nil || run.pending.Epoch != epoch {
+		return nil
+	}
+	return run.sourceEvents(*run.pending)
 }
 
 // plan returns the plan of the next epoch: the pending one if there is one,
@@ -840,7 +937,7 @@ func (r *runner) plan(ctx context.Context) (*offsetRecord, error) {
 		}
 		stored, err := r.ckpt.writeOffsets(r.group().Ordered(ctx), rec)
 		if err != nil {
-			return nil, err
+			return nil, orKind(ErrorKindCheckpoint, err)
 		}
 		r.pending, r.recompute = &stored, nil
 		srcs := make([]SourceEvent, 0, len(stored.Sources))
@@ -864,10 +961,10 @@ func (r *runner) plan(ctx context.Context) (*offsetRecord, error) {
 // local buckets are not durable one by one; the epoch's commit settles
 // them together (see storage.SyncGroup and commitEpoch).
 func (r *runner) group() *storage.SyncGroup {
-	if r.sg == nil {
-		r.sg = storage.NewSyncGroup()
+	if r.syncGroup == nil {
+		r.syncGroup = storage.NewSyncGroup()
 	}
-	return r.sg
+	return r.syncGroup
 }
 
 // latest asks every source for its latest offset, in parallel (sources
@@ -924,6 +1021,8 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 	r.ev.emit(ev)
 	r.clock = newStageClock(r.planTime, r.planBytes, r.planObjects, r.e.cfg.measureAlloc)
 	r.keptRes = nil
+	r.reads = nil
+	r.procStart = r.proc.read()
 	// Every write of the epoch goes through its sync group: offsets (in
 	// plan), table data and log entries, sinks, state, the commit record.
 	ctx = r.group().Ordered(ctx)
@@ -1017,8 +1116,10 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 	for _, n := range r.g.Nodes() {
 		nodes = append(nodes, r.nodeEvent(res, n, state[int(n.ID())]))
 	}
+	took := time.Since(start)
 	done := Event{Type: EventEpochCommitted, Epoch: epoch, Attempt: attempt,
-		DurationMS: time.Since(start).Milliseconds(), Nodes: nodes, Tables: tables, Stages: r.clock.events()}
+		DurationMS: took.Milliseconds(), Nodes: nodes, Tables: tables, Stages: r.clock.events(),
+		Sources: r.sourceEvents(rec), Metrics: r.epochMetrics(rows, took, attempt)}
 	if rec.Recompute != nil {
 		done.Cause, done.Message = CauseRecompute, rec.Recompute.String()
 	}
@@ -1046,6 +1147,18 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 	}
 	r.ev.flush(r.eventContext(ctx))
 	return nil
+}
+
+// epochMetrics returns what the process did while the epoch ran: the
+// change in the runtime's counters since execute sampled them, plus the
+// rate at which the epoch wrote rows.
+func (run *runner) epochMetrics(rows int64, took time.Duration, attempt int) *EpochMetrics {
+	measured := run.proc.read().since(run.procStart)
+	if secs := took.Seconds(); secs > 0 {
+		measured.RowsPerSec = float64(rows) / secs
+	}
+	measured.Retries = attempt - 1
+	return measured
 }
 
 // eventContext returns the context to write the event log with. The event
@@ -1081,19 +1194,19 @@ func (r *runner) commitEpoch(ctx context.Context, commit commitRecord) error {
 	g := r.group()
 	if !storage.JoinsSyncGroups(r.ckpt.b) {
 		if err := g.Flush(ctx); err != nil {
-			return fmt.Errorf("flush epoch %d: %w", commit.Epoch, err)
+			return orKind(ErrorKindCheckpoint, fmt.Errorf("flush epoch %d: %w", commit.Epoch, err))
 		}
 	}
 	if err := r.ckpt.writeCommit(g.Ordered(ctx), commit); err != nil {
-		return err
+		return orKind(ErrorKindCheckpoint, err)
 	}
 	if err := r.hook(hookAfterCommit, commit.Epoch); err != nil {
 		return err
 	}
 	if err := g.Flush(ctx); err != nil {
-		return fmt.Errorf("flush epoch %d: %w", commit.Epoch, err)
+		return orKind(ErrorKindCheckpoint, fmt.Errorf("flush epoch %d: %w", commit.Epoch, err))
 	}
-	r.sg = nil
+	r.syncGroup = nil
 	return nil
 }
 
@@ -1106,6 +1219,7 @@ func (r *runner) executeNormal(ctx context.Context, rec offsetRecord) (*dataflow
 			continue // no new data; a missing entry is an empty batch
 		}
 		var b any
+		timer := dataflow.StartTimer()
 		err := guard("source "+src.Name()+": read", func() (err error) {
 			b, err = src.Read(ctx, rng.From, rng.To)
 			return err
@@ -1113,12 +1227,13 @@ func (r *runner) executeNormal(ctx context.Context, rec offsetRecord) (*dataflow
 		if err != nil {
 			return nil, err
 		}
+		r.readStat(src, rng.From, rng.To, b, timer.Elapsed())
 		batches[src.ID()] = b
 	}
 	r.clock.lap("read")
 	res, err := r.g.Exec(ctx, batches)
 	if err != nil {
-		return nil, err
+		return nil, orKind(ErrorKindCompute, err)
 	}
 	if err := r.hook(hookAfterExec, rec.Epoch); err != nil {
 		return nil, err
@@ -1158,21 +1273,22 @@ func (r *runner) nodeEvent(res *dataflow.Result, n dataflow.Node, stateBytes int
 	st := from.Stats(n.ID())
 	ne.Rows, ne.RowsIn = from.Rows(n.ID()), st.RowsIn
 	ne.DurationMS, ne.DurationUS, ne.DurationNS = st.Duration.Milliseconds(), st.Duration.Microseconds(), st.Duration.Nanoseconds()
+	ne.StateRows, ne.StateRowsUpdated, ne.StateRowsRemoved = st.State.Rows, st.State.Updated, st.State.Removed
 	ne.AllocBytes, ne.AllocObjects = st.AllocBytes, st.AllocObjects
 	return ne
 }
 
 // buildGraph builds prog's graph, with allocation counting turned on when
 // the engine runs with MeasureAllocations.
-func (r *runner) buildGraph(prog *program) (*dataflow.Graph, error) {
-	g, err := prog.build()
+func (runner *runner) buildGraph(prog *program) (*dataflow.Graph, error) {
+	graph, err := prog.build()
 	if err != nil {
 		return nil, err
 	}
-	if r.e.cfg.measureAlloc {
-		g.MeasureAllocations()
+	if runner.e.cfg.measureAlloc {
+		graph.MeasureAllocations()
 	}
-	return g, nil
+	return graph, nil
 }
 
 // commitGrace is how long the commit of an epoch may go on after its
@@ -1260,8 +1376,13 @@ func (r *runner) commitTableTimed(ctx context.Context, epoch uint64, t dataflow.
 		}
 	}
 	for _, x := range t.Expectations() {
-		te.Expectations = append(te.Expectations, ExpectationEvent{Name: x.Name, Policy: x.Policy.String(), Passed: x.Passed, Failed: x.Failed})
+		expectation := ExpectationEvent{Name: x.Name, Policy: x.Policy.String(), Passed: x.Passed, Failed: x.Failed}
+		if x.Policy == dataflow.Drop {
+			expectation.Dropped = x.Failed
+		}
+		te.Expectations = append(te.Expectations, expectation)
 	}
+	te.Dropped = t.DroppedRows()
 	w := r.writers[t.Name()]
 	var v int64
 	var committed bool
@@ -1286,6 +1407,13 @@ func (r *runner) commitTableTimed(ctx context.Context, epoch uint64, t dataflow.
 	te.Version, te.Committed = v, committed
 	if bw, ok := w.(bytesWriter); ok && committed {
 		te.BytesWritten = bw.LastCommitBytes()
+	}
+	if stats, ok := w.(statsWriter); ok && committed {
+		if lastCommit := stats.LastCommit(); lastCommit.Committed {
+			te.BytesData, te.BytesLog = lastCommit.DataBytes, lastCommit.LogBytes
+			te.FilesAdded, te.FilesRemoved = lastCommit.FilesAdded, lastCommit.FilesRemoved
+			te.RowsTotal = lastCommit.Rows
+		}
 	}
 	for _, s := range t.Sinks() {
 		if err := guard("sink "+s.Name()+": commit", func() error { return s.Commit(ctx, epoch, delta) }); err != nil {

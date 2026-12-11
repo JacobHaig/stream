@@ -43,7 +43,8 @@ type Writer struct {
 	owner    WriterID
 	hasOwner bool
 
-	lastBytes int64 // what the last Commit or CommitRows wrote; see LastCommitBytes
+	lastBytes  int64 // what the last Commit or CommitRows wrote; see LastCommitBytes
+	lastCommit CommitStats
 
 	// The live row count (sum of weights) as of version known, if
 	// rowsKnown. Version 0 (no table) has 0 rows.
@@ -79,6 +80,32 @@ func (w *Writer) LastCommitBytes() int64 {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.lastBytes
+}
+
+// CommitStats is what one commit stored, as LastCommit reports it.
+type CommitStats struct {
+	// DataBytes is the size of the data file the commit wrote, LogBytes
+	// the size of its log entry. Their sum is LastCommitBytes.
+	DataBytes int64
+	LogBytes  int64
+	// FilesAdded and FilesRemoved count the data files the commit added
+	// and removed. A commit of an empty delta adds no file.
+	FilesAdded   int
+	FilesRemoved int
+	// Rows is the table's live rows after the commit: the sum of the
+	// weights of every row it holds.
+	Rows int64
+	// Committed is false when the last call committed nothing: the epoch
+	// was already committed, or the call failed.
+	Committed bool
+}
+
+// LastCommit returns what the writer's last Commit or CommitRows stored.
+// Its DataBytes plus LogBytes is LastCommitBytes.
+func (writer *Writer) LastCommit() CommitStats {
+	writer.mu.Lock()
+	defer writer.mu.Unlock()
+	return writer.lastCommit
 }
 
 // Location returns the table location.
@@ -140,7 +167,7 @@ func (w *Writer) Commit(ctx context.Context, epoch uint64, changes iter.Seq2[any
 func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, write func(ctx context.Context, path string) (AddFile, counts, error)) (version int64, committed bool, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.lastBytes = 0
+	w.lastBytes, w.lastCommit = 0, CommitStats{}
 	if _, err := w.refresh(ctx, ""); err != nil {
 		return 0, false, err
 	}
@@ -201,6 +228,7 @@ func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, w
 			w.record(c.Version, epoch)
 			w.s.writeHint(ctx, c.Version)
 			w.lastBytes = dataBytes + logBytes
+			w.lastCommit = statsOf(c, dataBytes, logBytes)
 			return c.Version, true, nil
 		}
 		// Another writer took the version, or the outcome is unknown. Read
@@ -213,6 +241,7 @@ func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, w
 			// The claim did land (its outcome was unknown).
 			w.s.writeHint(ctx, mine)
 			w.lastBytes = dataBytes + logBytes
+			w.lastCommit = statsOf(c, dataBytes, logBytes)
 			return mine, true, nil
 		}
 		if w.has && w.last.Epoch >= epoch {
@@ -229,6 +258,16 @@ func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, w
 			return 0, false, err
 		}
 	}
+}
+
+// statsOf describes what a commit stored.
+func statsOf(commit Commit, dataBytes, logBytes int64) CommitStats {
+	stats := CommitStats{DataBytes: dataBytes, LogBytes: logBytes, FilesAdded: len(commit.Adds),
+		FilesRemoved: len(commit.Removes), Committed: true}
+	if commit.Rows != nil {
+		stats.Rows = *commit.Rows
+	}
+	return stats
 }
 
 // schemaFor decides the schema fields of a commit, given the schema of the
@@ -323,20 +362,20 @@ func (w *Writer) LastEpoch(ctx context.Context) (epoch uint64, ok bool, err erro
 // It reads no commit that LastEpoch does not read: both bring the
 // writer's view of the log up to date, and the answer comes from the
 // commits that view already holds.
-func (w *Writer) LastWriter(ctx context.Context) (id WriterID, ok bool, err error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if _, err := w.refresh(ctx, ""); err != nil {
+func (writer *Writer) LastWriter(ctx context.Context) (writerID WriterID, hasOwner bool, err error) {
+	writer.mu.Lock()
+	defer writer.mu.Unlock()
+	if _, err := writer.refresh(ctx, ""); err != nil {
 		return WriterID{}, false, err
 	}
-	return w.owner, w.hasOwner, nil
+	return writer.owner, writer.hasOwner, nil
 }
 
 // sawOwner records the writer of commit c, which is later than every commit
 // seen so far.
-func (w *Writer) sawOwner(c Commit) {
-	if c.Writer != nil {
-		w.owner, w.hasOwner = *c.Writer, true
+func (writer *Writer) sawOwner(commit Commit) {
+	if commit.Writer != nil {
+		writer.owner, writer.hasOwner = *commit.Writer, true
 	}
 }
 
@@ -465,9 +504,9 @@ func (w *Writer) load(ctx context.Context, txn string) (mine int64, err error) {
 			// highest version among them wrote the table last.
 			if !w.hasOwner {
 				best := int64(0)
-				for _, we := range c.Writers {
-					if we.Version > best {
-						best, w.owner, w.hasOwner = we.Version, we.WriterID, true
+				for _, writerEpoch := range c.Writers {
+					if writerEpoch.Version > best {
+						best, w.owner, w.hasOwner = writerEpoch.Version, writerEpoch.WriterID, true
 					}
 				}
 			}
@@ -515,12 +554,12 @@ func Drop(ctx context.Context, location string) error {
 	// latest asks for version numbers one by one, so it finds a log the
 	// listing above did not show, and it also catches a writer that
 	// committed while the delete ran.
-	v, err := s.latest(ctx)
+	version, err := s.latest(ctx)
 	if err != nil {
 		return s.errorf("drop: check that the table is gone: %w", err)
 	}
-	if v != 0 {
-		return s.errorf("drop: the table is still at version %d after the delete: its log was not listed, or a writer committed while it ran", v)
+	if version != 0 {
+		return s.errorf("drop: the table is still at version %d after the delete: its log was not listed, or a writer committed while it ran", version)
 	}
 	return nil
 }

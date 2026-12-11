@@ -113,15 +113,15 @@ func (d Delivery) Name() string {
 
 // Folder is the landing folder of d: "views" for page views and their
 // corrections, "users" for user changes.
-func (d Delivery) Folder() string {
-	if d.Kind == Users {
+func (delivery Delivery) Folder() string {
+	if delivery.Kind == Users {
 		return "users"
 	}
 	return "views"
 }
 
 // Key is the object key of d under the landing bucket.
-func (d Delivery) Key() string { return d.Folder() + "/" + d.Name() }
+func (delivery Delivery) Key() string { return delivery.Folder() + "/" + delivery.Name() }
 
 // A Batch is the files that arrive before one update. It may be empty.
 type Batch []Delivery
@@ -375,10 +375,10 @@ func AppendUser(b []byte, u UserEvent) []byte {
 // WriteTo encodes the file of d into buf, which it reuses and grows, and
 // writes it to b under d.Key(). It returns the buffer, to pass to the
 // next call, and the file's size.
-func (g *Gen) WriteTo(ctx context.Context, b storage.Bucket, d Delivery, buf []byte) ([]byte, int64, error) {
-	buf, _ = g.Encode(buf, d)
-	if err := b.Put(ctx, d.Key(), bytes.NewReader(buf)); err != nil {
-		return buf, 0, fmt.Errorf("write %s: %w", d.Key(), err)
+func (gen *Gen) WriteTo(ctx context.Context, bucket storage.Bucket, delivery Delivery, buf []byte) ([]byte, int64, error) {
+	buf, _ = gen.Encode(buf, delivery)
+	if err := bucket.Put(ctx, delivery.Key(), bytes.NewReader(buf)); err != nil {
+		return buf, 0, fmt.Errorf("write %s: %w", delivery.Key(), err)
 	}
 	return buf, int64(len(buf)), nil
 }
@@ -387,13 +387,13 @@ func (g *Gen) WriteTo(ctx context.Context, b storage.Bucket, d Delivery, buf []b
 // returns it with the number of records. One buffer serves a whole run:
 // the largest file of the 1g size is about 6 MiB, so the generator costs
 // the collector one allocation, not one per file.
-func (g *Gen) Encode(buf []byte, d Delivery) ([]byte, int) {
+func (gen *Gen) Encode(buf []byte, delivery Delivery) ([]byte, int) {
 	buf, rows := buf[:0], 0
-	if d.Kind == Users {
+	if delivery.Kind == Users {
 		buf = append(buf, "id,name,country,tier,op,seq\n"...)
 	}
-	g.Records(d,
-		func(v View) { buf = AppendView(buf, v); rows++ },
-		func(u UserEvent) { buf = AppendUser(buf, u); rows++ })
+	gen.Records(delivery,
+		func(view View) { buf = AppendView(buf, view); rows++ },
+		func(userEvent UserEvent) { buf = AppendUser(buf, userEvent); rows++ })
 	return buf, rows
 }

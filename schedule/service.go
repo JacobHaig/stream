@@ -530,9 +530,9 @@ func (s *Service) Run(ctx context.Context) error {
 	// else the service runs: a service that also has a trigger-driven
 	// pipeline would otherwise return nil and call a failed job a success.
 	var errs []error
-	for _, p := range pipes {
-		if p.trig.Kind() == "once" && p.lastErr != "" {
-			errs = append(errs, fmt.Errorf("pipeline %s: %s", p.name, p.lastErr))
+	for _, pipeline := range pipes {
+		if pipeline.trig.Kind() == "once" && pipeline.lastErr != "" {
+			errs = append(errs, fmt.Errorf("pipeline %s: %s", pipeline.name, pipeline.lastErr))
 		}
 	}
 	s.mu.Unlock()

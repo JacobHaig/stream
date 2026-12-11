@@ -1,5 +1,5 @@
 {
- "now": "2026-12-08T02:47:26.271186Z",
+ "now": "2026-12-11T15:18:52.7622607Z",
  "running": [],
  "queued": [],
  "waiting": [],
@@ -10,7 +10,7 @@
     "kind": "every",
     "every": "50ms"
    },
-   "next_check": "2026-12-08T02:47:55.173504Z"
+   "next_check": "2026-12-11T15:19:21.6520534Z"
   },
   {
    "pipeline": "reports",
@@ -18,7 +18,7 @@
     "kind": "every",
     "every": "1h0m0s"
    },
-   "next_check": "2026-12-08T03:47:21.007139Z"
+   "next_check": "2026-12-11T16:18:47.5264922Z"
   }
  ],
  "recent": [
@@ -29,20 +29,25 @@
    "reason": "cannot read page_views_raw_files",
    "trigger": "every 50ms",
    "state": "failed",
-   "queued": "2026-12-08T02:47:21.644673Z",
-   "started": "2026-12-08T02:47:21.646158Z",
-   "ended": "2026-12-08T02:47:25.150955Z",
-   "duration_ms": 3504,
+   "queued": "2026-12-11T15:18:48.1431847Z",
+   "started": "2026-12-11T15:18:48.1437244Z",
+   "ended": "2026-12-11T15:18:51.6452854Z",
+   "duration_ms": 3501,
    "rows": 0,
    "rows_added": 0,
    "rows_removed": 0,
    "rows_read": 0,
+   "bytes_read": 0,
    "bytes_written": 0,
    "retries": 3,
+   "failures": 1,
+   "error_kind": "source",
    "expectations": {
     "passed": 0,
-    "failed": 0
+    "failed": 0,
+    "dropped": 0
    },
+   "sources": [],
    "recomputed": [],
    "schema_changes": [],
    "flows_done": 0,
@@ -58,10 +63,10 @@
    "trigger": "every 1h0m0s",
    "state": "completed",
    "full_refresh": true,
-   "queued": "2026-12-08T02:47:20.878552Z",
-   "started": "2026-12-08T02:47:20.878831Z",
-   "ended": "2026-12-08T02:47:20.989252Z",
-   "duration_ms": 110,
+   "queued": "2026-12-11T15:18:47.4728844Z",
+   "started": "2026-12-11T15:18:47.4758848Z",
+   "ended": "2026-12-11T15:18:47.514467Z",
+   "duration_ms": 38,
    "epochs": [
     4
    ],
@@ -71,11 +76,36 @@
    "rows_added": 4,
    "rows_removed": 0,
    "rows_read": 8,
-   "bytes_written": 607,
+   "bytes_read": 301,
+   "bytes_written": 608,
    "retries": 0,
+   "failures": 0,
    "expectations": {
     "passed": 0,
-    "failed": 0
+    "failed": 0,
+    "dropped": 0
+   },
+   "sources": [
+    {
+     "name": "page_views_slim_feed",
+     "rows": 8,
+     "bytes": 301,
+     "read_ns": 3320500,
+     "rows_per_sec": 2409.2757114892333,
+     "offset": "version 1"
+    }
+   ],
+   "process": {
+    "heap_bytes": 1681520,
+    "peak_heap_bytes": 1681520,
+    "mapped_bytes": 23415032,
+    "alloc_bytes": 714328,
+    "alloc_objects": 4019,
+    "gc_cycles": 1,
+    "gc_pause_ns": 589856,
+    "cpu_seconds": 0.07416319999999388,
+    "goroutines": 26,
+    "rows_per_sec": 105.26315789473685
    },
    "recomputed": [
     "views_per_page"
@@ -93,10 +123,10 @@
    "trigger": "every 50ms",
    "state": "completed",
    "full_refresh": true,
-   "queued": "2026-12-08T02:47:20.595354Z",
-   "started": "2026-12-08T02:47:20.616867Z",
-   "ended": "2026-12-08T02:47:20.861481Z",
-   "duration_ms": 244,
+   "queued": "2026-12-11T15:18:47.4036443Z",
+   "started": "2026-12-11T15:18:47.409921Z",
+   "ended": "2026-12-11T15:18:47.4688146Z",
+   "duration_ms": 58,
    "epochs": [
     5
    ],
@@ -106,11 +136,44 @@
    "rows_added": 28,
    "rows_removed": 0,
    "rows_read": 14,
-   "bytes_written": 4398,
+   "bytes_read": 643,
+   "bytes_written": 4406,
    "retries": 0,
+   "failures": 0,
    "expectations": {
     "passed": 13,
-    "failed": 2
+    "failed": 2,
+    "dropped": 2
+   },
+   "sources": [
+    {
+     "name": "page_views_raw_files",
+     "rows": 9,
+     "bytes": 480,
+     "read_ns": 17900,
+     "rows_per_sec": 502793.29608938546,
+     "offset": "3 files"
+    },
+    {
+     "name": "users_cdc_files",
+     "rows": 5,
+     "bytes": 163,
+     "read_ns": 9500,
+     "rows_per_sec": 526315.7894736842,
+     "offset": "3 files"
+    }
+   ],
+   "process": {
+    "heap_bytes": 1534992,
+    "peak_heap_bytes": 1534992,
+    "mapped_bytes": 23415032,
+    "alloc_bytes": 436792,
+    "alloc_objects": 1887,
+    "gc_cycles": 1,
+    "gc_pause_ns": 64,
+    "cpu_seconds": 0.08657549999999503,
+    "goroutines": 26,
+    "rows_per_sec": 482.7586206896552
    },
    "recomputed": [
     "page_views_raw",
@@ -132,20 +195,24 @@
    "reason": "run now",
    "trigger": "every 1h0m0s",
    "state": "completed",
-   "queued": "2026-12-08T02:47:19.970006Z",
-   "started": "2026-12-08T02:47:19.970383Z",
-   "ended": "2026-12-08T02:47:19.970512Z",
+   "queued": "2026-12-11T15:18:46.7812026Z",
+   "started": "2026-12-11T15:18:46.7817402Z",
+   "ended": "2026-12-11T15:18:46.7822609Z",
    "duration_ms": 0,
    "rows": 0,
    "rows_added": 0,
    "rows_removed": 0,
    "rows_read": 0,
+   "bytes_read": 0,
    "bytes_written": 0,
    "retries": 0,
+   "failures": 0,
    "expectations": {
     "passed": 0,
-    "failed": 0
+    "failed": 0,
+    "dropped": 0
    },
+   "sources": [],
    "recomputed": [],
    "schema_changes": [],
    "flows_done": 0,
@@ -159,10 +226,10 @@
    "reason": "woken by medallion (page_views_slim)",
    "trigger": "every 1h0m0s",
    "state": "completed",
-   "queued": "2026-12-08T02:47:19.222579Z",
-   "started": "2026-12-08T02:47:19.257136Z",
-   "ended": "2026-12-08T02:47:19.347139Z",
-   "duration_ms": 90,
+   "queued": "2026-12-11T15:18:46.1494857Z",
+   "started": "2026-12-11T15:18:46.1565398Z",
+   "ended": "2026-12-11T15:18:46.174103Z",
+   "duration_ms": 17,
    "epochs": [
     3
    ],
@@ -172,11 +239,36 @@
    "rows_added": 2,
    "rows_removed": 2,
    "rows_read": 2,
-   "bytes_written": 486,
+   "bytes_read": 76,
+   "bytes_written": 487,
    "retries": 0,
+   "failures": 0,
    "expectations": {
     "passed": 0,
-    "failed": 0
+    "failed": 0,
+    "dropped": 0
+   },
+   "sources": [
+    {
+     "name": "page_views_slim_feed",
+     "rows": 2,
+     "bytes": 76,
+     "read_ns": 2698200,
+     "rows_per_sec": 741.2348973389667,
+     "offset": "version 3"
+    }
+   ],
+   "process": {
+    "heap_bytes": 1603736,
+    "peak_heap_bytes": 1603736,
+    "mapped_bytes": 23415032,
+    "alloc_bytes": 88480,
+    "alloc_objects": 87,
+    "gc_cycles": 0,
+    "gc_pause_ns": 0,
+    "cpu_seconds": 0,
+    "goroutines": 26,
+    "rows_per_sec": 235.2941176470588
    },
    "recomputed": [],
    "schema_changes": [],
@@ -191,10 +283,10 @@
    "reason": "new input in page_views_raw_files, users_cdc_files",
    "trigger": "every 50ms",
    "state": "completed",
-   "queued": "2026-12-08T02:47:19.041232Z",
-   "started": "2026-12-08T02:47:19.041854Z",
-   "ended": "2026-12-08T02:47:19.240166Z",
-   "duration_ms": 198,
+   "queued": "2026-12-11T15:18:46.1295389Z",
+   "started": "2026-12-11T15:18:46.1295389Z",
+   "ended": "2026-12-11T15:18:46.1530125Z",
+   "duration_ms": 23,
    "epochs": [
     4
    ],
@@ -204,11 +296,44 @@
    "rows_added": 7,
    "rows_removed": 3,
    "rows_read": 3,
-   "bytes_written": 2539,
+   "bytes_read": 155,
+   "bytes_written": 2543,
    "retries": 0,
+   "failures": 0,
    "expectations": {
     "passed": 3,
-    "failed": 0
+    "failed": 0,
+    "dropped": 0
+   },
+   "sources": [
+    {
+     "name": "page_views_raw_files",
+     "rows": 2,
+     "bytes": 114,
+     "read_ns": 28400,
+     "rows_per_sec": 70422.5352112676,
+     "offset": "3 files"
+    },
+    {
+     "name": "users_cdc_files",
+     "rows": 1,
+     "bytes": 41,
+     "read_ns": 15000,
+     "rows_per_sec": 66666.66666666667,
+     "offset": "3 files"
+    }
+   ],
+   "process": {
+    "heap_bytes": 1475312,
+    "peak_heap_bytes": 1475312,
+    "mapped_bytes": 23415032,
+    "alloc_bytes": 12320,
+    "alloc_objects": 34,
+    "gc_cycles": 0,
+    "gc_pause_ns": 0,
+    "cpu_seconds": 0,
+    "goroutines": 27,
+    "rows_per_sec": 434.7826086956522
    },
    "recomputed": [],
    "schema_changes": [],
@@ -223,20 +348,24 @@
    "reason": "the service started",
    "trigger": "every 1h0m0s",
    "state": "completed",
-   "queued": "2026-12-08T02:47:18.377182Z",
-   "started": "2026-12-08T02:47:18.377481Z",
-   "ended": "2026-12-08T02:47:18.387468Z",
-   "duration_ms": 9,
+   "queued": "2026-12-11T15:18:45.4667723Z",
+   "started": "2026-12-11T15:18:45.4667723Z",
+   "ended": "2026-12-11T15:18:45.4737724Z",
+   "duration_ms": 7,
    "rows": 0,
    "rows_added": 0,
    "rows_removed": 0,
    "rows_read": 0,
+   "bytes_read": 0,
    "bytes_written": 0,
    "retries": 0,
+   "failures": 0,
    "expectations": {
     "passed": 0,
-    "failed": 0
+    "failed": 0,
+    "dropped": 0
    },
+   "sources": [],
    "recomputed": [],
    "schema_changes": [],
    "flows_done": 0,
@@ -250,10 +379,10 @@
    "reason": "the service started",
    "trigger": "every 50ms",
    "state": "completed",
-   "queued": "2026-12-08T02:47:18.206505Z",
-   "started": "2026-12-08T02:47:18.207458Z",
-   "ended": "2026-12-08T02:47:18.358805Z",
-   "duration_ms": 151,
+   "queued": "2026-12-11T15:18:45.4063728Z",
+   "started": "2026-12-11T15:18:45.4063728Z",
+   "ended": "2026-12-11T15:18:45.4510412Z",
+   "duration_ms": 44,
    "epochs": [
     3
    ],
@@ -263,11 +392,44 @@
    "rows_added": 2,
    "rows_removed": 5,
    "rows_read": 0,
-   "bytes_written": 1347,
+   "bytes_read": 0,
+   "bytes_written": 1350,
    "retries": 0,
+   "failures": 0,
    "expectations": {
     "passed": 4,
-    "failed": 1
+    "failed": 1,
+    "dropped": 1
+   },
+   "sources": [
+    {
+     "name": "page_views_raw_files",
+     "rows": 0,
+     "bytes": 0,
+     "read_ns": 0,
+     "rows_per_sec": 0,
+     "offset": "2 files"
+    },
+    {
+     "name": "users_cdc_files",
+     "rows": 0,
+     "bytes": 0,
+     "read_ns": 0,
+     "rows_per_sec": 0,
+     "offset": "2 files"
+    }
+   ],
+   "process": {
+    "heap_bytes": 5638144,
+    "peak_heap_bytes": 5638144,
+    "mapped_bytes": 23415032,
+    "alloc_bytes": 4936000,
+    "alloc_objects": 4341,
+    "gc_cycles": 1,
+    "gc_pause_ns": 63,
+    "cpu_seconds": 0.033593000000003315,
+    "goroutines": 27,
+    "rows_per_sec": 159.0909090909091
    },
    "recomputed": [
     "page_views",
@@ -287,10 +449,10 @@
    "reason": "woken by medallion (page_views_slim)",
    "trigger": "every 1h0m0s",
    "state": "completed",
-   "queued": "2026-12-08T02:47:17.455231Z",
-   "started": "2026-12-08T02:47:17.502276Z",
-   "ended": "2026-12-08T02:47:17.57802Z",
-   "duration_ms": 75,
+   "queued": "2026-12-11T15:18:44.7234705Z",
+   "started": "2026-12-11T15:18:44.7318468Z",
+   "ended": "2026-12-11T15:18:44.7526971Z",
+   "duration_ms": 20,
    "epochs": [
     2
    ],
@@ -300,11 +462,36 @@
    "rows_added": 3,
    "rows_removed": 2,
    "rows_read": 3,
-   "bytes_written": 508,
+   "bytes_read": 112,
+   "bytes_written": 510,
    "retries": 0,
+   "failures": 0,
    "expectations": {
     "passed": 0,
-    "failed": 0
+    "failed": 0,
+    "dropped": 0
+   },
+   "sources": [
+    {
+     "name": "page_views_slim_feed",
+     "rows": 3,
+     "bytes": 112,
+     "read_ns": 3481300,
+     "rows_per_sec": 861.7470485163589,
+     "offset": "version 2"
+    }
+   ],
+   "process": {
+    "heap_bytes": 1558336,
+    "peak_heap_bytes": 1558336,
+    "mapped_bytes": 19220728,
+    "alloc_bytes": 1364296,
+    "alloc_objects": 3686,
+    "gc_cycles": 1,
+    "gc_pause_ns": 64,
+    "cpu_seconds": 0.03731389999999912,
+    "goroutines": 26,
+    "rows_per_sec": 250
    },
    "recomputed": [],
    "schema_changes": [],
@@ -319,10 +506,10 @@
    "reason": "new input in page_views_raw_files, users_cdc_files",
    "trigger": "every 50ms",
    "state": "completed",
-   "queued": "2026-12-08T02:47:17.293952Z",
-   "started": "2026-12-08T02:47:17.294094Z",
-   "ended": "2026-12-08T02:47:17.471223Z",
-   "duration_ms": 177,
+   "queued": "2026-12-11T15:18:44.70383Z",
+   "started": "2026-12-11T15:18:44.7043532Z",
+   "ended": "2026-12-11T15:18:44.7276148Z",
+   "duration_ms": 23,
    "epochs": [
     2
    ],
@@ -332,11 +519,44 @@
    "rows_added": 14,
    "rows_removed": 4,
    "rows_read": 4,
-   "bytes_written": 3300,
+   "bytes_read": 210,
+   "bytes_written": 3307,
    "retries": 0,
+   "failures": 0,
    "expectations": {
     "passed": 6,
-    "failed": 0
+    "failed": 0,
+    "dropped": 0
+   },
+   "sources": [
+    {
+     "name": "page_views_raw_files",
+     "rows": 3,
+     "bytes": 169,
+     "read_ns": 17800,
+     "rows_per_sec": 168539.32584269665,
+     "offset": "2 files"
+    },
+    {
+     "name": "users_cdc_files",
+     "rows": 1,
+     "bytes": 41,
+     "read_ns": 14200,
+     "rows_per_sec": 70422.5352112676,
+     "offset": "2 files"
+    }
+   ],
+   "process": {
+    "heap_bytes": 1339976,
+    "peak_heap_bytes": 1339976,
+    "mapped_bytes": 19220728,
+    "alloc_bytes": 379312,
+    "alloc_objects": 3130,
+    "gc_cycles": 1,
+    "gc_pause_ns": 64,
+    "cpu_seconds": 0.028953500000000076,
+    "goroutines": 27,
+    "rows_per_sec": 782.6086956521739
    },
    "recomputed": [],
    "schema_changes": [
@@ -354,10 +574,10 @@
    "reason": "woken by medallion (page_views_slim)",
    "trigger": "every 1h0m0s",
    "state": "completed",
-   "queued": "2026-12-08T02:47:16.551113Z",
-   "started": "2026-12-08T02:47:16.582997Z",
-   "ended": "2026-12-08T02:47:16.676971Z",
-   "duration_ms": 93,
+   "queued": "2026-12-11T15:18:44.0251104Z",
+   "started": "2026-12-11T15:18:44.0302972Z",
+   "ended": "2026-12-11T15:18:44.0544026Z",
+   "duration_ms": 24,
    "epochs": [
     1
    ],
@@ -367,11 +587,36 @@
    "rows_added": 3,
    "rows_removed": 0,
    "rows_read": 3,
+   "bytes_read": 113,
    "bytes_written": 584,
    "retries": 0,
+   "failures": 0,
    "expectations": {
     "passed": 0,
-    "failed": 0
+    "failed": 0,
+    "dropped": 0
+   },
+   "sources": [
+    {
+     "name": "page_views_slim_feed",
+     "rows": 3,
+     "bytes": 113,
+     "read_ns": 3898300,
+     "rows_per_sec": 769.566221173332,
+     "offset": "version 1"
+    }
+   ],
+   "process": {
+    "heap_bytes": 1567392,
+    "peak_heap_bytes": 1567392,
+    "mapped_bytes": 18696440,
+    "alloc_bytes": 267152,
+    "alloc_objects": 443,
+    "gc_cycles": 0,
+    "gc_pause_ns": 0,
+    "cpu_seconds": 0,
+    "goroutines": 26,
+    "rows_per_sec": 125
    },
    "recomputed": [],
    "schema_changes": [],
@@ -386,10 +631,10 @@
    "reason": "new input in page_views_raw_files, users_cdc_files",
    "trigger": "every 50ms",
    "state": "completed",
-   "queued": "2026-12-08T02:47:16.371392Z",
-   "started": "2026-12-08T02:47:16.371507Z",
-   "ended": "2026-12-08T02:47:16.566935Z",
-   "duration_ms": 195,
+   "queued": "2026-12-11T15:18:43.9696533Z",
+   "started": "2026-12-11T15:18:43.9696533Z",
+   "ended": "2026-12-11T15:18:44.0261583Z",
+   "duration_ms": 56,
    "epochs": [
     1
    ],
@@ -399,11 +644,44 @@
    "rows_added": 17,
    "rows_removed": 0,
    "rows_read": 7,
-   "bytes_written": 3846,
+   "bytes_read": 278,
+   "bytes_written": 3852,
    "retries": 0,
+   "failures": 0,
    "expectations": {
     "passed": 6,
-    "failed": 2
+    "failed": 2,
+    "dropped": 2
+   },
+   "sources": [
+    {
+     "name": "page_views_raw_files",
+     "rows": 4,
+     "bytes": 197,
+     "read_ns": 17900,
+     "rows_per_sec": 223463.68715083797,
+     "offset": "1 file"
+    },
+    {
+     "name": "users_cdc_files",
+     "rows": 3,
+     "bytes": 81,
+     "read_ns": 8900,
+     "rows_per_sec": 337078.6516853933,
+     "offset": "1 file"
+    }
+   ],
+   "process": {
+    "heap_bytes": 1801512,
+    "peak_heap_bytes": 1801512,
+    "mapped_bytes": 18696440,
+    "alloc_bytes": 1081400,
+    "alloc_objects": 2957,
+    "gc_cycles": 1,
+    "gc_pause_ns": 63,
+    "cpu_seconds": 0.10509579999999996,
+    "goroutines": 26,
+    "rows_per_sec": 303.57142857142856
    },
    "recomputed": [],
    "schema_changes": [],
@@ -418,20 +696,24 @@
    "reason": "the service started",
    "trigger": "every 1h0m0s",
    "state": "waiting",
-   "queued": "2026-12-08T02:47:15.712314Z",
-   "started": "2026-12-08T02:47:15.71234Z",
-   "ended": "2026-12-08T02:47:15.712409Z",
-   "duration_ms": 0,
+   "queued": "2026-12-11T15:18:43.3053135Z",
+   "started": "2026-12-11T15:18:43.3053135Z",
+   "ended": "2026-12-11T15:18:43.3068155Z",
+   "duration_ms": 1,
    "rows": 0,
    "rows_added": 0,
    "rows_removed": 0,
    "rows_read": 0,
+   "bytes_read": 0,
    "bytes_written": 0,
    "retries": 0,
+   "failures": 0,
    "expectations": {
     "passed": 0,
-    "failed": 0
+    "failed": 0,
+    "dropped": 0
    },
+   "sources": [],
    "recomputed": [],
    "schema_changes": [],
    "flows_done": 0,
@@ -446,20 +728,24 @@
    "reason": "the service started",
    "trigger": "every 50ms",
    "state": "waiting",
-   "queued": "2026-12-08T02:47:15.668061Z",
-   "started": "2026-12-08T02:47:15.668311Z",
-   "ended": "2026-12-08T02:47:15.672201Z",
-   "duration_ms": 3,
+   "queued": "2026-12-11T15:18:43.2923034Z",
+   "started": "2026-12-11T15:18:43.2933032Z",
+   "ended": "2026-12-11T15:18:43.2953033Z",
+   "duration_ms": 2,
    "rows": 0,
    "rows_added": 0,
    "rows_removed": 0,
    "rows_read": 0,
+   "bytes_read": 0,
    "bytes_written": 0,
    "retries": 0,
+   "failures": 0,
    "expectations": {
     "passed": 0,
-    "failed": 0
+    "failed": 0,
+    "dropped": 0
    },
+   "sources": [],
    "recomputed": [],
    "schema_changes": [],
    "flows_done": 0,

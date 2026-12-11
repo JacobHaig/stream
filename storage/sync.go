@@ -201,11 +201,11 @@ type SyncGroupJoiner interface {
 // ordered after a group's earlier writes: flush the group before such a
 // write when it must come after them.
 func JoinsSyncGroups(b Bucket) bool {
-	switch j := b.(type) {
+	switch joiner := b.(type) {
 	case interface{ joinsSyncGroups() bool }:
-		return j.joinsSyncGroups()
+		return joiner.joinsSyncGroups()
 	case SyncGroupJoiner:
-		return j.JoinsSyncGroups()
+		return joiner.JoinsSyncGroups()
 	}
 	return false
 }

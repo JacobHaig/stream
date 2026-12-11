@@ -16,13 +16,13 @@ import (
 // among them. It is the path that checks a recorded file against what the
 // offset holds for it, so it is where that check could cost something.
 func BenchmarkListKnownFolder(b *testing.B) {
-	const n = 10000
+	const fileCount = 10000
 	ctx := context.Background()
 	bucket, err := storage.Open(ctx, b.TempDir())
 	if err != nil {
 		b.Fatal(err)
 	}
-	for i := range n {
+	for i := range fileCount {
 		key := fmt.Sprintf("part-%06d.jsonl", i)
 		if err := bucket.Put(ctx, key, strings.NewReader(`{"id":1}`+"\n")); err != nil {
 			b.Fatal(err)
@@ -35,10 +35,10 @@ func BenchmarkListKnownFolder(b *testing.B) {
 		}
 		done = append(done, entryOf(info))
 	}
-	if len(done) != n {
-		b.Fatalf("listed %d files, want %d", len(done), n)
+	if len(done) != fileCount {
+		b.Fatalf("listed %d files, want %d", len(done), fileCount)
 	}
-	errorf := func(f string, a ...any) error { return fmt.Errorf(f, a...) }
+	errorf := func(format string, args ...any) error { return fmt.Errorf(format, args...) }
 	b.ResetTimer()
 	for b.Loop() {
 		added, _, err := listNew(ctx, bucket, config{}, done, errorf)

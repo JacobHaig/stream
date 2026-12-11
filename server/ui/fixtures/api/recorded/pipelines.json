@@ -1,5 +1,5 @@
 {
- "now": "2026-12-08T02:47:26.27002Z",
+ "now": "2026-12-11T15:18:52.7617407Z",
  "pipelines": [
   {
    "name": "medallion",
@@ -9,9 +9,9 @@
     "kind": "every",
     "every": "50ms"
    },
-   "next_check": "2026-12-08T02:47:55.173504Z",
+   "next_check": "2026-12-11T15:19:21.6520534Z",
    "origin": "sql",
-   "path": "/srv/shop",
+   "path": "C:\\Users\\jacob\\AppData\\Local\\Temp\\TestRecordFixtures2467201124\\001",
    "upstreams": [],
    "downstreams": [
     "reports"
@@ -26,20 +26,25 @@
     "reason": "cannot read page_views_raw_files",
     "trigger": "every 50ms",
     "state": "failed",
-    "queued": "2026-12-08T02:47:21.644673Z",
-    "started": "2026-12-08T02:47:21.646158Z",
-    "ended": "2026-12-08T02:47:25.150955Z",
-    "duration_ms": 3504,
+    "queued": "2026-12-11T15:18:48.1431847Z",
+    "started": "2026-12-11T15:18:48.1437244Z",
+    "ended": "2026-12-11T15:18:51.6452854Z",
+    "duration_ms": 3501,
     "rows": 0,
     "rows_added": 0,
     "rows_removed": 0,
     "rows_read": 0,
+    "bytes_read": 0,
     "bytes_written": 0,
     "retries": 3,
+    "failures": 1,
+    "error_kind": "source",
     "expectations": {
      "passed": 0,
-     "failed": 0
+     "failed": 0,
+     "dropped": 0
     },
+    "sources": [],
     "recomputed": [],
     "schema_changes": [],
     "flows_done": 0,
@@ -56,60 +61,60 @@
      "id": "1",
      "state": "waiting",
      "cause": "startup",
-     "started": "2026-12-08T02:47:15.668311Z",
-     "duration_ms": 3,
+     "started": "2026-12-11T15:18:43.2933032Z",
+     "duration_ms": 2,
      "rows": 0
     },
     {
      "id": "2",
      "state": "completed",
      "cause": "new_data",
-     "started": "2026-12-08T02:47:16.371507Z",
-     "duration_ms": 195,
+     "started": "2026-12-11T15:18:43.9696533Z",
+     "duration_ms": 56,
      "rows": 17
     },
     {
      "id": "3",
      "state": "completed",
      "cause": "new_data",
-     "started": "2026-12-08T02:47:17.294094Z",
-     "duration_ms": 177,
+     "started": "2026-12-11T15:18:44.7043532Z",
+     "duration_ms": 23,
      "rows": 18
     },
     {
      "id": "4",
      "state": "completed",
      "cause": "startup",
-     "started": "2026-12-08T02:47:18.207458Z",
-     "duration_ms": 151,
+     "started": "2026-12-11T15:18:45.4063728Z",
+     "duration_ms": 44,
      "rows": 7
     },
     {
      "id": "5",
      "state": "completed",
      "cause": "new_data",
-     "started": "2026-12-08T02:47:19.041854Z",
-     "duration_ms": 198,
+     "started": "2026-12-11T15:18:46.1295389Z",
+     "duration_ms": 23,
      "rows": 10
     },
     {
      "id": "6",
      "state": "completed",
      "cause": "full_refresh",
-     "started": "2026-12-08T02:47:20.616867Z",
-     "duration_ms": 244,
+     "started": "2026-12-11T15:18:47.409921Z",
+     "duration_ms": 58,
      "rows": 28
     },
     {
      "id": "7",
      "state": "failed",
      "cause": "new_data",
-     "started": "2026-12-08T02:47:21.646158Z",
-     "duration_ms": 3504,
+     "started": "2026-12-11T15:18:48.1437244Z",
+     "duration_ms": 3501,
      "rows": 0
     }
    ],
-   "state_bytes": 1281
+   "state_bytes": 1196
   },
   {
    "name": "reports",
@@ -119,7 +124,7 @@
     "kind": "every",
     "every": "1h0m0s"
    },
-   "next_check": "2026-12-08T03:47:21.007139Z",
+   "next_check": "2026-12-11T16:18:47.5264922Z",
    "origin": "go",
    "path": "reports.go",
    "upstreams": [
@@ -137,10 +142,10 @@
     "trigger": "every 1h0m0s",
     "state": "completed",
     "full_refresh": true,
-    "queued": "2026-12-08T02:47:20.878552Z",
-    "started": "2026-12-08T02:47:20.878831Z",
-    "ended": "2026-12-08T02:47:20.989252Z",
-    "duration_ms": 110,
+    "queued": "2026-12-11T15:18:47.4728844Z",
+    "started": "2026-12-11T15:18:47.4758848Z",
+    "ended": "2026-12-11T15:18:47.514467Z",
+    "duration_ms": 38,
     "epochs": [
      4
     ],
@@ -150,11 +155,36 @@
     "rows_added": 4,
     "rows_removed": 0,
     "rows_read": 8,
-    "bytes_written": 607,
+    "bytes_read": 301,
+    "bytes_written": 608,
     "retries": 0,
+    "failures": 0,
     "expectations": {
      "passed": 0,
-     "failed": 0
+     "failed": 0,
+     "dropped": 0
+    },
+    "sources": [
+     {
+      "name": "page_views_slim_feed",
+      "rows": 8,
+      "bytes": 301,
+      "read_ns": 3320500,
+      "rows_per_sec": 2409.2757114892333,
+      "offset": "version 1"
+     }
+    ],
+    "process": {
+     "heap_bytes": 1681520,
+     "peak_heap_bytes": 1681520,
+     "mapped_bytes": 23415032,
+     "alloc_bytes": 714328,
+     "alloc_objects": 4019,
+     "gc_cycles": 1,
+     "gc_pause_ns": 589856,
+     "cpu_seconds": 0.07416319999999388,
+     "goroutines": 26,
+     "rows_per_sec": 105.26315789473685
     },
     "recomputed": [
      "views_per_page"
@@ -173,47 +203,47 @@
      "id": "1",
      "state": "waiting",
      "cause": "startup",
-     "started": "2026-12-08T02:47:15.71234Z",
-     "duration_ms": 0,
+     "started": "2026-12-11T15:18:43.3053135Z",
+     "duration_ms": 1,
      "rows": 0
     },
     {
      "id": "2",
      "state": "completed",
      "cause": "upstream",
-     "started": "2026-12-08T02:47:16.582997Z",
-     "duration_ms": 93,
+     "started": "2026-12-11T15:18:44.0302972Z",
+     "duration_ms": 24,
      "rows": 3
     },
     {
      "id": "3",
      "state": "completed",
      "cause": "upstream",
-     "started": "2026-12-08T02:47:17.502276Z",
-     "duration_ms": 75,
+     "started": "2026-12-11T15:18:44.7318468Z",
+     "duration_ms": 20,
      "rows": 5
     },
     {
      "id": "4",
      "state": "completed",
      "cause": "startup",
-     "started": "2026-12-08T02:47:18.377481Z",
-     "duration_ms": 9,
+     "started": "2026-12-11T15:18:45.4667723Z",
+     "duration_ms": 7,
      "rows": 0
     },
     {
      "id": "5",
      "state": "completed",
      "cause": "upstream",
-     "started": "2026-12-08T02:47:19.257136Z",
-     "duration_ms": 90,
+     "started": "2026-12-11T15:18:46.1565398Z",
+     "duration_ms": 17,
      "rows": 4
     },
     {
      "id": "6",
      "state": "completed",
      "cause": "manual",
-     "started": "2026-12-08T02:47:19.970383Z",
+     "started": "2026-12-11T15:18:46.7817402Z",
      "duration_ms": 0,
      "rows": 0
     },
@@ -221,8 +251,8 @@
      "id": "7",
      "state": "completed",
      "cause": "full_refresh",
-     "started": "2026-12-08T02:47:20.878831Z",
-     "duration_ms": 110,
+     "started": "2026-12-11T15:18:47.4758848Z",
+     "duration_ms": 38,
      "rows": 4
     }
    ],

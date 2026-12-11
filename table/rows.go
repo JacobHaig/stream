@@ -104,28 +104,28 @@ func RowSnapshot(ctx context.Context, location string) (*row.Schema, zset.Batch[
 // It is how a pipeline sees what one of its tables held at one of its own
 // epochs when a later epoch of the same pipeline has already committed to
 // it: after a crash, a table can be ahead of the pipeline's checkpoints.
-func RowSnapshotAtEpoch(ctx context.Context, location string, id WriterID, epoch uint64) (*row.Schema, zset.Batch[row.Row], error) {
-	s, err := openStore(ctx, location)
+func RowSnapshotAtEpoch(ctx context.Context, location string, writerID WriterID, epoch uint64) (*row.Schema, zset.Batch[row.Row], error) {
+	tableStore, err := openStore(ctx, location)
 	if err != nil {
 		return nil, nil, err
 	}
-	latest, err := s.latest(ctx)
+	latest, err := tableStore.latest(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	at, err := s.versionAtEpoch(ctx, latest, id, epoch)
+	atVersion, err := tableStore.versionAtEpoch(ctx, latest, writerID, epoch)
 	if err != nil {
 		return nil, nil, err
 	}
-	st, err := s.stateAt(ctx, at)
+	tableState, err := tableStore.stateAt(ctx, atVersion)
 	if err != nil {
 		return nil, nil, err
 	}
-	rows, err := readRowFiles(ctx, s, st.live, nil)
+	rows, err := readRowFiles(ctx, tableStore, tableState.live, nil)
 	if err != nil {
 		return nil, nil, err
 	}
-	return st.schema, zset.Consolidate(rows), nil
+	return tableState.schema, zset.Consolidate(rows), nil
 }
 
 // versionAtEpoch returns the version of the latest commit of writer id
@@ -236,45 +236,45 @@ func takeRows(b zset.Batch[row.Row], limit int) zset.Batch[row.Row] {
 
 // readRowFile appends the changes of one dynamic data file to into, with
 // the hand-written decoder of rowdecode.go.
-func readRowFile(ctx context.Context, s *store, f AddFile, into zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
-	return readRowFileUpTo(ctx, s, f, into, -1)
+func readRowFile(ctx context.Context, tableStore *store, addFile AddFile, into zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
+	return readRowFileUpTo(ctx, tableStore, addFile, into, -1)
 }
 
 // readRowFileUpTo is readRowFile that stops once into holds limit changes
 // (limit < 0: no limit). A read that runs to the end of the file checks
 // that the file held what f records (see checkAdd); one that stops at the
 // limit has not seen the whole file, so it cannot.
-func readRowFileUpTo(ctx context.Context, s *store, f AddFile, into zset.Batch[row.Row], limit int) (zset.Batch[row.Row], error) {
-	rc, err := s.b.Open(ctx, f.Path)
+func readRowFileUpTo(ctx context.Context, tableStore *store, addFile AddFile, into zset.Batch[row.Row], limit int) (zset.Batch[row.Row], error) {
+	file, err := tableStore.b.Open(ctx, addFile.Path)
 	if err != nil {
-		return nil, s.errorf("data file %s: %w", f.Path, err)
+		return nil, tableStore.errorf("data file %s: %w", addFile.Path, err)
 	}
-	defer rc.Close()
-	cr := &countingReader{r: rc}
+	defer file.Close()
+	counted := &countingReader{reader: file}
 	if limit < 0 {
 		var changes int64
-		err := eachRowBlock(ctx, cr, func(b zset.Batch[row.Row]) error {
-			changes += int64(len(b))
-			into = append(into, b...)
+		err := eachRowBlock(ctx, counted, func(batch zset.Batch[row.Row]) error {
+			changes += int64(len(batch))
+			into = append(into, batch...)
 			return nil
 		})
 		if err != nil {
-			return nil, s.errorf("data file %s: %w", f.Path, err)
+			return nil, tableStore.errorf("data file %s: %w", addFile.Path, err)
 		}
-		if err := s.checkAdd(f, changes, cr.n); err != nil {
+		if err := tableStore.checkAdd(addFile, changes, counted.bytesRead); err != nil {
 			return nil, err
 		}
 		return into, nil
 	}
-	d := newRowDecoder(cr)
+	rowDecoder := newRowDecoder(counted)
 	var changes int64
 	for {
-		r, w, err := d.next()
+		r, w, err := rowDecoder.next()
 		if errors.Is(err, io.EOF) {
-			return into, s.checkAdd(f, changes, cr.n)
+			return into, tableStore.checkAdd(addFile, changes, counted.bytesRead)
 		}
 		if err != nil {
-			return nil, s.errorf("data file %s: %w", f.Path, err)
+			return nil, tableStore.errorf("data file %s: %w", addFile.Path, err)
 		}
 		changes++
 		if w != 0 {
@@ -549,19 +549,19 @@ func (t *RowsSink) Commit(ctx context.Context, epoch uint64, delta dataflow.RowB
 
 // LastEpoch reports the last epoch this sink committed to its table, and
 // whether it ever committed one. See tableSink.LastEpoch.
-func (t *RowsSink) LastEpoch(ctx context.Context) (epoch uint64, ok bool, err error) {
-	t.mu.Lock()
-	if t.w == nil {
-		w, err := OpenWriter(ctx, t.loc, t.id)
+func (sink *RowsSink) LastEpoch(ctx context.Context) (epoch uint64, committed bool, err error) {
+	sink.mu.Lock()
+	if sink.w == nil {
+		opened, err := OpenWriter(ctx, sink.loc, sink.id)
 		if err != nil {
-			t.mu.Unlock()
+			sink.mu.Unlock()
 			return 0, false, err
 		}
-		t.w = w
+		sink.w = opened
 	}
-	w := t.w
-	t.mu.Unlock()
-	return w.LastEpoch(ctx)
+	writer := sink.w
+	sink.mu.Unlock()
+	return writer.LastEpoch(ctx)
 }
 
 // Reset drops the sink's table and forgets its Writer, so that the next

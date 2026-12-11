@@ -98,6 +98,11 @@ type Table interface {
 	// expectation, in the order they were declared. Empty when the table has
 	// no expectations.
 	Expectations() []ExpectationResult
+	// DroppedRows is how many rows the most recent Step's Drop
+	// expectations kept out of the table, counted once per row. The
+	// entries above count every row each rule rejected, so a row that
+	// breaks two rules counts against both of them but once here.
+	DroppedRows() int64
 }
 
 // Sink is the erased form of a stream.Sink[T].
@@ -128,22 +133,22 @@ type Resetter interface {
 
 // EpochSink is an optional interface of an erased Sink: the last epoch the
 // sink committed. Every sink EraseSink and EraseRowSink return implements
-// it, and reports ok == false when the typed sink inside cannot say. A
+// it, and reports found == false when the typed sink inside cannot say. A
 // sink commits idempotently per epoch, so one that is ahead of the
 // pipeline's checkpoints would drop every epoch it has already seen; the
 // engine asks before it writes anything.
 type EpochSink interface {
-	LastEpoch(ctx context.Context) (epoch uint64, ok bool, err error)
+	LastEpoch(ctx context.Context) (epoch uint64, found bool, err error)
 }
 
 // sinkEpoch asks a typed sink for the last epoch it committed, reporting
-// ok == false when it does not keep one.
-func sinkEpoch(ctx context.Context, s any) (epoch uint64, ok bool, err error) {
-	es, is := s.(EpochSink)
-	if !is {
+// found == false when it does not keep one.
+func sinkEpoch(ctx context.Context, sink any) (epoch uint64, found bool, err error) {
+	epochSink, isEpochSink := sink.(EpochSink)
+	if !isEpochSink {
 		return 0, false, nil
 	}
-	return es.LastEpoch(ctx)
+	return epochSink.LastEpoch(ctx)
 }
 
 // EraseSink returns the erased form of a typed sink. The result implements
@@ -169,8 +174,8 @@ type erasedSink[T any] struct{ s TypedSink[T] }
 func (e erasedSink[T]) Name() string { return e.s.Name() }
 
 // LastEpoch implements EpochSink.
-func (e erasedSink[T]) LastEpoch(ctx context.Context) (uint64, bool, error) {
-	return sinkEpoch(ctx, e.s)
+func (erased erasedSink[T]) LastEpoch(ctx context.Context) (uint64, bool, error) {
+	return sinkEpoch(ctx, erased.s)
 }
 
 func (e erasedSink[T]) Commit(ctx context.Context, epoch uint64, delta any) error {

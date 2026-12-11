@@ -1,0 +1,190 @@
+{
+ "catalog": "main",
+ "name": "billing",
+ "comment": "Invoices and the revenue roll-ups finance reads.",
+ "pipeline": "billing",
+ "tables": [
+  {
+   "catalog": "main",
+   "schema": "billing",
+   "name": "invoices",
+   "type": "streaming_table",
+   "format": "stream",
+   "location": "/srv/demo/_lake/invoices",
+   "pipeline": "billing",
+   "columns": [
+    {
+     "name": "invoice_id",
+     "type": "STRING",
+     "nullable": false
+    },
+    {
+     "name": "customer_id",
+     "type": "BIGINT",
+     "nullable": false
+    },
+    {
+     "name": "amount",
+     "type": "DECIMAL(12,2)",
+     "nullable": false
+    },
+    {
+     "name": "issued_at",
+     "type": "TIMESTAMP",
+     "nullable": false
+    }
+   ],
+   "properties": {
+    "layer": "silver"
+   },
+   "upstream": [
+    "main.billing.invoices_bronze"
+   ],
+   "downstream": [
+    "main.billing.revenue_daily"
+   ],
+   "updated": "2026-12-07T15:42:00.000Z",
+   "stats": {
+    "rows": 41641,
+    "bytes": 5059704,
+    "files": 10,
+    "versions": 10,
+    "last_commit": "2026-12-07T15:36:42.277Z"
+   }
+  },
+  {
+   "catalog": "main",
+   "schema": "billing",
+   "name": "invoices_bronze",
+   "type": "streaming_table",
+   "format": "stream",
+   "location": "/srv/demo/_lake/invoices_bronze",
+   "pipeline": "billing",
+   "columns": [
+    {
+     "name": "invoice_id",
+     "type": "STRING",
+     "nullable": true
+    },
+    {
+     "name": "customer_id",
+     "type": "STRING",
+     "nullable": true
+    },
+    {
+     "name": "amount",
+     "type": "STRING",
+     "nullable": true
+    },
+    {
+     "name": "issued_at",
+     "type": "STRING",
+     "nullable": true
+    }
+   ],
+   "properties": {
+    "layer": "bronze"
+   },
+   "upstream": [
+    "source:raw_invoices"
+   ],
+   "downstream": [
+    "main.billing.invoices"
+   ],
+   "updated": "2026-12-07T15:42:00.000Z",
+   "stats": {
+    "rows": 58734,
+    "bytes": 7652611,
+    "files": 12,
+    "versions": 12,
+    "last_commit": "2026-12-07T15:41:41.957Z"
+   }
+  },
+  {
+   "catalog": "main",
+   "schema": "billing",
+   "name": "revenue_daily",
+   "type": "materialized_view",
+   "format": "stream",
+   "location": "/srv/demo/_lake/revenue_daily",
+   "pipeline": "billing",
+   "comment": "Revenue per day, in cents, after refunds.",
+   "columns": [
+    {
+     "name": "day",
+     "type": "TIMESTAMP",
+     "nullable": false
+    },
+    {
+     "name": "revenue",
+     "type": "DECIMAL(22,2)",
+     "nullable": true
+    },
+    {
+     "name": "invoices",
+     "type": "BIGINT",
+     "nullable": false
+    }
+   ],
+   "properties": {
+    "layer": "gold"
+   },
+   "upstream": [
+    "main.billing.invoices"
+   ],
+   "downstream": [
+    "main.billing.revenue_export",
+    "main.customer_360.customer_profile"
+   ],
+   "updated": "2026-12-07T15:42:00.000Z",
+   "stats": {
+    "rows": 2006,
+    "bytes": 646684,
+    "files": 20,
+    "versions": 10,
+    "last_commit": "2026-12-07T15:36:42.686Z"
+   }
+  },
+  {
+   "catalog": "main",
+   "schema": "billing",
+   "name": "revenue_export",
+   "type": "sink",
+   "format": "stream",
+   "location": "/srv/demo/_lake/revenue_export",
+   "pipeline": "billing",
+   "columns": [
+    {
+     "name": "day",
+     "type": "TIMESTAMP",
+     "nullable": false
+    },
+    {
+     "name": "revenue",
+     "type": "DECIMAL(22,2)",
+     "nullable": true
+    },
+    {
+     "name": "invoices",
+     "type": "BIGINT",
+     "nullable": false
+    }
+   ],
+   "properties": {
+    "layer": "gold"
+   },
+   "upstream": [
+    "main.billing.revenue_daily"
+   ],
+   "downstream": [],
+   "updated": "2026-12-07T15:42:00.000Z",
+   "stats": {
+    "rows": 15869,
+    "bytes": 1894881,
+    "files": 10,
+    "versions": 10,
+    "last_commit": "2026-12-07T15:36:43.271Z"
+   }
+  }
+ ]
+}

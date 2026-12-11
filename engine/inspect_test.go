@@ -77,36 +77,36 @@ func TestMeasureAllocations(t *testing.T) {
 	off := newLake(t)
 	off.drop(rows...)
 	off.mustRun(medallion(off, ""))
-	for _, s := range lastCommit(t, off.ckpt, "shop").Stages {
-		if s.AllocBytes != 0 || s.AllocObjects != 0 {
-			t.Errorf("without the option, step %s reports %d bytes in %d objects", s.Name, s.AllocBytes, s.AllocObjects)
+	for _, stage := range lastCommit(t, off.ckpt, "shop").Stages {
+		if stage.AllocBytes != 0 || stage.AllocObjects != 0 {
+			t.Errorf("without the option, step %s reports %d bytes in %d objects", stage.Name, stage.AllocBytes, stage.AllocObjects)
 		}
 	}
 
-	l := newLake(t)
-	l.drop(rows...)
-	l.mustRun(medallion(l, ""), MeasureAllocations())
-	ev := lastCommit(t, l.ckpt, "shop")
+	lake := newLake(t)
+	lake.drop(rows...)
+	lake.mustRun(medallion(lake, ""), MeasureAllocations())
+	commit := lastCommit(t, lake.ckpt, "shop")
 	var stageBytes, stageObjects uint64
-	for _, s := range ev.Stages {
-		stageBytes += s.AllocBytes
-		stageObjects += s.AllocObjects
+	for _, stage := range commit.Stages {
+		stageBytes += stage.AllocBytes
+		stageObjects += stage.AllocObjects
 	}
 	// 20,000 rows cannot pass through the engine in under a megabyte.
 	if stageBytes < 1<<20 || stageObjects < 1000 {
-		t.Errorf("the steps allocated %d bytes in %d objects for 20,000 rows: %+v", stageBytes, stageObjects, ev.Stages)
+		t.Errorf("the steps allocated %d bytes in %d objects for 20,000 rows: %+v", stageBytes, stageObjects, commit.Stages)
 	}
 	var nodeBytes, nodeObjects uint64
 	var measured int
-	for _, n := range ev.Nodes {
-		nodeBytes += n.AllocBytes
-		nodeObjects += n.AllocObjects
-		if n.AllocBytes > 0 {
+	for _, node := range commit.Nodes {
+		nodeBytes += node.AllocBytes
+		nodeObjects += node.AllocObjects
+		if node.AllocBytes > 0 {
 			measured++
 		}
 	}
 	if measured == 0 {
-		t.Errorf("no operator reports an allocation: %+v", ev.Nodes)
+		t.Errorf("no operator reports an allocation: %+v", commit.Nodes)
 	}
 	// The operators run inside the compute step, so they cannot have
 	// allocated more than the steps together.

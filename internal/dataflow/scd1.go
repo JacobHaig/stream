@@ -49,6 +49,7 @@ type scd1[T, K comparable] struct {
 	hash     func(K) uint64 // for the shard of a key
 	state    [scd1Shards]map[K]scd1Entry[T]
 	dirty    dirtyKeys[K] // keys changed since the last snapshot
+	counts   stateCount   // what the last step did to the keys
 }
 
 func newSCD1[T, K comparable](key func(T) K, seq func(T) int64, isDelete func(T) bool) *scd1[T, K] {
@@ -141,6 +142,7 @@ type scd1Shard[T, K any] struct {
 // changes are put together in the order of each key's first event, the
 // order a single map gives.
 func (s *scd1[T, K]) step(in zset.Batch[T]) (zset.Batch[T], error) {
+	s.counts.begin()
 	evs := make([]scd1Event[K], 0, len(in))
 	for i, c := range in {
 		if c.Weight <= 0 {
@@ -193,6 +195,7 @@ func (s *scd1[T, K]) step(in zset.Batch[T]) (zset.Batch[T], error) {
 		k := nk[i]
 		nk[i]++
 		if sh.moved[k] {
+			s.counts.changed()
 			s.dirty.add(sh.dirty[nd[i]], total)
 			nd[i]++
 		}
@@ -292,6 +295,12 @@ func (s *scd1[T, K]) writeShard(sh int, r *scd1Shard[T, K], out zset.Batch[T]) {
 func (s *scd1[T, K]) stateful() bool { return true }
 func (s *scd1[T, K]) stateSize() int { return s.len() }
 
+// stateChanges returns the keys the last step gave a new row, a new
+// sequence or a new delete flag, new keys included. A delete event leaves
+// a tombstone and no key is ever taken out of the state, so removed is
+// always 0.
+func (scd *scd1[T, K]) stateChanges() (updated, removed int64) { return scd.counts.changes() }
+
 // all returns the state as one map (for the gob format).
 func (s *scd1[T, K]) all() map[K]scd1Entry[T] {
 	st := make(map[K]scd1Entry[T], s.len())
@@ -329,11 +338,11 @@ func (s *scd1[T, K]) snapshot(w io.Writer) error {
 
 // putSCD1 writes one key of an SCD type 1 state. It takes pointers so
 // that the caller can reuse the cells they point at.
-func putSCD1[T, K any](sw *stateWriter, k *K, e *scd1Entry[T], kc codec[K], tc codec[T]) {
-	kc.put(sw, k)
-	sw.varint(e.Seq)
-	sw.bool(e.Deleted)
-	tc.put(sw, &e.Row)
+func putSCD1[T, K any](writer *stateWriter, key *K, entry *scd1Entry[T], keyCodec codec[K], rowCodec codec[T]) {
+	keyCodec.put(writer, key)
+	writer.varint(entry.Seq)
+	writer.bool(entry.Deleted)
+	rowCodec.put(writer, &entry.Row)
 }
 
 func (s *scd1[T, K]) restore(r io.Reader) error {

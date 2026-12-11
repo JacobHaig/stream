@@ -32,28 +32,28 @@ type Report struct {
 }
 
 // WriteJSON writes the report so that two commits can be compared.
-func (r *Report) WriteJSON(w io.Writer) error {
-	e := json.NewEncoder(w)
-	e.SetIndent("", "  ")
-	return e.Encode(r)
+func (report *Report) WriteJSON(writer io.Writer) error {
+	encoder := json.NewEncoder(writer)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(report)
 }
 
 // Median returns the result with the median wall time of a shape's runs.
 // Every other figure of that run comes with it, so the row of the table
 // is one real run and not a mix of several.
 func Median(runs []Result) Result {
-	s := slices.Clone(runs)
-	slices.SortFunc(s, func(a, b Result) int { return int(a.Wall - b.Wall) })
-	return s[len(s)/2]
+	sorted := slices.Clone(runs)
+	slices.SortFunc(sorted, func(first, second Result) int { return int(first.Wall - second.Wall) })
+	return sorted[len(sorted)/2]
 }
 
 // Spread returns the fastest and the slowest wall time of a shape's runs.
-func Spread(runs []Result) (lo, hi time.Duration) {
-	lo, hi = runs[0].Wall, runs[0].Wall
-	for _, r := range runs[1:] {
-		lo, hi = min(lo, r.Wall), max(hi, r.Wall)
+func Spread(runs []Result) (fastest, slowest time.Duration) {
+	fastest, slowest = runs[0].Wall, runs[0].Wall
+	for _, run := range runs[1:] {
+		fastest, slowest = min(fastest, run.Wall), max(slowest, run.Wall)
 	}
-	return lo, hi
+	return fastest, slowest
 }
 
 // stageOrder is the engine's own split, in the order it happens.
@@ -62,113 +62,113 @@ var stageOrder = [...]string{"plan", "read", "compute", "write", "checkpoint"}
 // WriteTable prints the matrix for a person to read: one block for the
 // headline figures, one for where the time went inside the file source,
 // and one for memory.
-func (r *Report) WriteTable(w io.Writer) {
-	fmt.Fprintf(w, "shape matrix: %d rows, %d bytes a row, %s, store %s, source %s, seed %d, GOMAXPROCS %d\n",
-		r.Rows, r.Width, r.Format, r.Store, r.Source, r.Seed, r.Procs)
-	fmt.Fprintf(w, "%d run(s) a shape; the clock ticks every %s, so a figure that rests on few samples is coarse\n\n",
-		r.Runs, r.ClockTick)
+func (report *Report) WriteTable(writer io.Writer) {
+	fmt.Fprintf(writer, "shape matrix: %d rows, %d bytes a row, %s, store %s, source %s, seed %d, GOMAXPROCS %d\n",
+		report.Rows, report.Width, report.Format, report.Store, report.Source, report.Seed, report.Procs)
+	fmt.Fprintf(writer, "%d run(s) a shape; the clock ticks every %s, so a figure that rests on few samples is coarse\n\n",
+		report.Runs, report.ClockTick)
 
-	fmt.Fprintf(w, "%-30s %8s %7s %8s %10s %10s %9s %8s\n",
+	fmt.Fprintf(writer, "%-30s %8s %7s %8s %10s %10s %9s %8s\n",
 		"shape", "files", "epochs", "rows", "wall ms", "rows/s", "cpu/wall", "gen ms")
-	for _, s := range r.Results {
-		fmt.Fprintf(w, "%-30s %8d %7d %8d %10.1f %10.0f %9s %8.1f%s\n",
-			s.Name, s.Files, s.Shape.Epochs, s.Rows, ms(s.Wall), s.RowsPerSec(),
-			cpuRatio(s), ms(s.GenWall), mark(s))
+	for _, result := range report.Results {
+		fmt.Fprintf(writer, "%-30s %8d %7d %8d %10.1f %10.0f %9s %8.1f%s\n",
+			result.Name, result.Files, result.Shape.Epochs, result.Rows, ms(result.Wall), result.RowsPerSec(),
+			cpuRatio(result), ms(result.GenWall), mark(result))
 	}
-	for _, s := range r.Results {
-		if s.Extrapolated {
-			fmt.Fprintf(w, "  %s: %d of its %d epochs really ran. Over them the first third took %.2f ms an\n"+
+	for _, result := range report.Results {
+		if result.Extrapolated {
+			fmt.Fprintf(writer, "  %s: %d of its %d epochs really ran. Over them the first third took %.2f ms an\n"+
 				"  epoch and the last third %.2f ms, so the cost rises with every epoch. The wall time above\n"+
 				"  follows that rise; scaling the sample up flat would say %.0f ms, which is a lower bound.\n"+
 				"  Every other figure on this row is scaled flat, so every other figure is a lower bound.\n",
-				s.Name, s.SampleEpochs, s.Shape.Epochs, ms(s.EarlyPerEpoch), ms(s.LatePerEpoch), ms(s.FlatWall))
+				result.Name, result.SampleEpochs, result.Shape.Epochs, ms(result.EarlyPerEpoch), ms(result.LatePerEpoch), ms(result.FlatWall))
 		}
 	}
 
-	fmt.Fprintf(w, "\nwhere the time goes\n")
-	fmt.Fprintf(w, "the five engine steps are shares of the shape's wall time; a file source does most\n")
-	fmt.Fprintf(w, "of its work in \"plan\", because that is where its Latest runs\n")
-	fmt.Fprintf(w, "the four source columns are shares of the time the source itself accounted for,\n")
-	fmt.Fprintf(w, "and \"of wall\" is that time over the wall time: above 1 means the work overlapped\n\n")
-	fmt.Fprintf(w, "%-30s", "shape")
+	fmt.Fprintf(writer, "\nwhere the time goes\n")
+	fmt.Fprintf(writer, "the five engine steps are shares of the shape's wall time; a file source does most\n")
+	fmt.Fprintf(writer, "of its work in \"plan\", because that is where its Latest runs\n")
+	fmt.Fprintf(writer, "the four source columns are shares of the time the source itself accounted for,\n")
+	fmt.Fprintf(writer, "and \"of wall\" is that time over the wall time: above 1 means the work overlapped\n\n")
+	fmt.Fprintf(writer, "%-30s", "shape")
 	for _, name := range stageOrder {
-		fmt.Fprintf(w, " %9s", name)
+		fmt.Fprintf(writer, " %9s", name)
 	}
-	fmt.Fprintf(w, " | %7s %7s %7s %7s %7s\n", "list", "fetch", "decode", "offset", "of wall")
-	for _, s := range r.Results {
-		fmt.Fprintf(w, "%-30s", s.Name)
-		whole := denom(s)
+	fmt.Fprintf(writer, " | %7s %7s %7s %7s %7s\n", "list", "fetch", "decode", "offset", "of wall")
+	for _, result := range report.Results {
+		fmt.Fprintf(writer, "%-30s", result.Name)
+		whole := denom(result)
 		for _, name := range stageOrder {
-			fmt.Fprintf(w, " %8.1f%%", 100*share(s.Stages[name], whole))
+			fmt.Fprintf(writer, " %8.1f%%", 100*share(result.Stages[name], whole))
 		}
-		in := s.Inside
-		sum := in.List + in.Fetch + in.Decode + in.Offset
-		fmt.Fprintf(w, " | %6.1f%% %6.1f%% %6.1f%% %6.1f%% %7.2f\n",
-			100*share(in.List, sum), 100*share(in.Fetch, sum),
-			100*share(in.Decode, sum), 100*share(in.Offset, sum), ratio(sum, whole))
+		split := result.Inside
+		sum := split.List + split.Fetch + split.Decode + split.Offset
+		fmt.Fprintf(writer, " | %6.1f%% %6.1f%% %6.1f%% %6.1f%% %7.2f\n",
+			100*share(split.List, sum), 100*share(split.Fetch, sum),
+			100*share(split.Decode, sum), 100*share(split.Offset, sum), ratio(sum, whole))
 	}
 
-	fmt.Fprintf(w, "\nwork done and memory\n\n")
-	fmt.Fprintf(w, "%-30s %12s %11s %9s %9s %10s %9s %10s %10s\n",
+	fmt.Fprintf(writer, "\nwork done and memory\n\n")
+	fmt.Fprintf(writer, "%-30s %12s %11s %9s %9s %10s %9s %10s %10s\n",
 		"shape", "listed", "offset MiB", "B/row", "obj/row", "B/file", "obj/file", "peak heap", "peak disk")
-	for _, s := range r.Results {
-		fmt.Fprintf(w, "%-30s %12d %11.1f %9s %9s %10s %9s %10s %10s\n",
-			s.Name, s.Inside.Listed, float64(s.Inside.Offsets)/(1<<20),
-			per(s.AllocBytes, s.Rows), per(s.AllocObjects, s.Rows),
-			per(s.AllocBytes, int64(s.Files)), per(s.AllocObjects, int64(s.Files)),
-			mib(int64(s.PeakHeap)), mib(s.PeakDisk))
+	for _, result := range report.Results {
+		fmt.Fprintf(writer, "%-30s %12d %11.1f %9s %9s %10s %9s %10s %10s\n",
+			result.Name, result.Inside.Listed, float64(result.Inside.Offsets)/(1<<20),
+			per(result.AllocBytes, result.Rows), per(result.AllocObjects, result.Rows),
+			per(result.AllocBytes, int64(result.Files)), per(result.AllocObjects, int64(result.Files)),
+			mib(int64(result.PeakHeap)), mib(result.PeakDisk))
 	}
-	fmt.Fprintf(w, "\nchecksums of the table each shape built; they must not change with GOMAXPROCS\n")
-	for _, s := range r.Results {
-		fmt.Fprintf(w, "%-30s %016x\n", s.Name, s.Checksum)
+	fmt.Fprintf(writer, "\nchecksums of the table each shape built; they must not change with GOMAXPROCS\n")
+	for _, result := range report.Results {
+		fmt.Fprintf(writer, "%-30s %016x\n", result.Name, result.Checksum)
 	}
 
-	if r.Fit.OK {
-		fmt.Fprintf(w, "\nfitted cost  time = a*files + b*rows + c*epochs, over %d shapes\n", r.Fit.N)
-		fmt.Fprintf(w, "  a  %10.2f us a file\n  b  %10.3f us a row\n  c  %10.2f us an epoch\n",
-			r.Fit.PerFile, r.Fit.PerRow, r.Fit.PerEpoch)
-		fmt.Fprintf(w, "  how well it holds: the middle shape is %.0f%% off, the worst (%s) is %.0f%% off; R2 %.3f\n",
-			100*r.Fit.MedianOff, r.Fit.Worst, 100*r.Fit.WorstBy, r.Fit.R2)
-		fmt.Fprintf(w, "\n%-30s %10s %10s %9s\n", "  shape", "measured", "fitted", "off by")
-		for _, s := range r.Results {
-			p := r.Fit.Predict(s)
-			fmt.Fprintf(w, "  %-28s %10.1f %10.1f %8.0f%%\n", s.Name, ms(s.Wall), ms(p), 100*off(p, s.Wall))
+	if report.Fit.Solved {
+		fmt.Fprintf(writer, "\nfitted cost  time = a*files + b*rows + c*epochs, over %d shapes\n", report.Fit.ShapeCount)
+		fmt.Fprintf(writer, "  a  %10.2f us a file\n  b  %10.3f us a row\n  c  %10.2f us an epoch\n",
+			report.Fit.PerFile, report.Fit.PerRow, report.Fit.PerEpoch)
+		fmt.Fprintf(writer, "  how well it holds: the middle shape is %.0f%% off, the worst (%s) is %.0f%% off; R2 %.3f\n",
+			100*report.Fit.MedianOff, report.Fit.Worst, 100*report.Fit.WorstBy, report.Fit.RSquared)
+		fmt.Fprintf(writer, "\n%-30s %10s %10s %9s\n", "  shape", "measured", "fitted", "off by")
+		for _, result := range report.Results {
+			predicted := report.Fit.Predict(result)
+			fmt.Fprintf(writer, "  %-28s %10.1f %10.1f %8.0f%%\n", result.Name, ms(result.Wall), ms(predicted), 100*off(predicted, result.Wall))
 		}
-		if r.FitMeasured.OK && r.FitMeasured.N < r.Fit.N {
-			f := r.FitMeasured
-			fmt.Fprintf(w, "\n  over the %d shapes that really finished, leaving out the extrapolated ones:\n", f.N)
-			fmt.Fprintf(w, "  a %10.2f us a file, b %10.3f us a row, c %10.2f us an epoch\n",
-				f.PerFile, f.PerRow, f.PerEpoch)
-			fmt.Fprintf(w, "  the middle shape is %.0f%% off, the worst (%s) is %.0f%% off\n",
-				100*f.MedianOff, f.Worst, 100*f.WorstBy)
+		if report.FitMeasured.Solved && report.FitMeasured.ShapeCount < report.Fit.ShapeCount {
+			fitMeasured := report.FitMeasured
+			fmt.Fprintf(writer, "\n  over the %d shapes that really finished, leaving out the extrapolated ones:\n", fitMeasured.ShapeCount)
+			fmt.Fprintf(writer, "  a %10.2f us a file, b %10.3f us a row, c %10.2f us an epoch\n",
+				fitMeasured.PerFile, fitMeasured.PerRow, fitMeasured.PerEpoch)
+			fmt.Fprintf(writer, "  the middle shape is %.0f%% off, the worst (%s) is %.0f%% off\n",
+				100*fitMeasured.MedianOff, fitMeasured.Worst, 100*fitMeasured.WorstBy)
 		}
 	} else {
-		fmt.Fprintf(w, "\nfitted cost  not computed: %d shapes do not tell the three costs apart\n", r.Fit.N)
+		fmt.Fprintf(writer, "\nfitted cost  not computed: %d shapes do not tell the three costs apart\n", report.Fit.ShapeCount)
 	}
-	for _, n := range r.Notes {
-		fmt.Fprintf(w, "note  %s\n", n)
+	for _, note := range report.Notes {
+		fmt.Fprintf(writer, "note  %s\n", note)
 	}
 }
 
 // mark flags a row whose figures were not all measured.
-func mark(s Result) string {
-	if !s.Extrapolated {
+func mark(result Result) string {
+	if !result.Extrapolated {
 		return ""
 	}
-	return fmt.Sprintf("  extrapolated from %d epochs", s.SampleEpochs)
+	return fmt.Sprintf("  extrapolated from %d epochs", result.SampleEpochs)
 }
 
-func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
+func ms(duration time.Duration) float64 { return float64(duration.Microseconds()) / 1000 }
 
 // denom is the wall time a share of a shape is taken against. Every
 // total of an extrapolated shape but its wall time is scaled flat, so
 // its shares are taken against the flat wall time, not the one that
 // follows the per-epoch growth.
-func denom(s Result) time.Duration {
-	if s.Extrapolated {
-		return s.FlatWall
+func denom(result Result) time.Duration {
+	if result.Extrapolated {
+		return result.FlatWall
 	}
-	return s.Wall
+	return result.Wall
 }
 
 func share(part, whole time.Duration) float64 {
@@ -178,11 +178,11 @@ func share(part, whole time.Duration) float64 {
 	return part.Seconds() / whole.Seconds()
 }
 
-func ratio(a, b time.Duration) float64 {
-	if b <= 0 {
+func ratio(numerator, denominator time.Duration) float64 {
+	if denominator <= 0 {
 		return 0
 	}
-	return a.Seconds() / b.Seconds()
+	return numerator.Seconds() / denominator.Seconds()
 }
 
 // off is how far a fitted time is from the measured one, as a fraction of
@@ -201,68 +201,68 @@ const cpuFloor = 200 * time.Millisecond
 
 // cpuRatio is the average number of busy cores, or "-" for a run too
 // short for the CPU clock to resolve.
-func cpuRatio(s Result) string {
-	if s.Wall < cpuFloor || s.Extrapolated {
+func cpuRatio(result Result) string {
+	if result.Wall < cpuFloor || result.Extrapolated {
 		// An extrapolated shape has a CPU time scaled flat and a wall
 		// time that follows the growth: their ratio means nothing.
 		return "-"
 	}
-	return fmt.Sprintf("%.2f", ratio(s.CPU, s.Wall))
+	return fmt.Sprintf("%.2f", ratio(result.CPU, result.Wall))
 }
 
-func per(total uint64, n int64) string {
-	if n <= 0 || total == 0 {
+func per(total uint64, units int64) string {
+	if units <= 0 || total == 0 {
 		return "-"
 	}
-	return fmt.Sprintf("%.0f", float64(total)/float64(n))
+	return fmt.Sprintf("%.0f", float64(total)/float64(units))
 }
 
-func mib(b int64) string {
-	if b == 0 {
+func mib(size int64) string {
+	if size == 0 {
 		return "0"
 	}
-	return fmt.Sprintf("%.1f MiB", float64(b)/(1<<20))
+	return fmt.Sprintf("%.1f MiB", float64(size)/(1<<20))
 }
 
 // part is one of the four things the file source does, with its time.
 type part struct {
-	name string
-	d    time.Duration
+	name  string
+	spent time.Duration
 }
 
 // Limiter names, for one shape, the part of the run that took the most
 // time, and says what it is. It is a first read, not a verdict: a shape
 // whose wall time is close to its control is measuring the harness.
-func (s Result) Limiter() string {
+func (result Result) Limiter() string {
 	harness := ""
-	if g := share(s.GenWall, s.Wall); g >= 0.25 && !s.Extrapolated {
+	if controlShare := share(result.GenWall, result.Wall); controlShare >= 0.25 && !result.Extrapolated {
 		harness = fmt.Sprintf("; but one pass over the input with no engine is %.0f%% of this, "+
-			"so much of it is this package making the rows", 100*g)
+			"so much of it is this package making the rows", 100*controlShare)
 	}
 	parts := []part{
-		{"listing the folder", s.Inside.List},
-		{"fetching file bytes", s.Inside.Fetch},
-		{"decoding rows", s.Inside.Decode},
-		{"encoding and decoding the offset", s.Inside.Offset},
+		{"listing the folder", result.Inside.List},
+		{"fetching file bytes", result.Inside.Fetch},
+		{"decoding rows", result.Inside.Decode},
+		{"encoding and decoding the offset", result.Inside.Offset},
 	}
-	slices.SortFunc(parts, func(a, b part) int { return int(b.d - a.d) })
+	slices.SortFunc(parts, func(first, second part) int { return int(second.spent - first.spent) })
 	var engine string
 	var most time.Duration
 	for _, name := range stageOrder {
-		if s.Stages[name] > most {
-			engine, most = name, s.Stages[name]
+		if result.Stages[name] > most {
+			engine, most = name, result.Stages[name]
 		}
 	}
-	whole := denom(s)
+	whole := denom(result)
 	return fmt.Sprintf("%s (%.0f%% of wall); the engine's biggest step is %s (%.0f%%)%s",
-		parts[0].name, 100*share(parts[0].d, whole), engine, 100*share(most, whole), harness)
+		parts[0].name, 100*share(parts[0].spent, whole), engine, 100*share(most, whole), harness)
 }
 
 // Limiters returns one line a shape naming where its time went.
-func (r *Report) Limiters() string {
-	var b strings.Builder
-	for _, s := range r.Results {
-		fmt.Fprintf(&b, "%-30s %s\n", s.Name, s.Limiter())
+func (report *Report) Limiters() string {
+	var builder strings.Builder
+	for _, result := range report.Results {
+		fmt.Fprintf(&builder, "%-30s %s\n", result.Name, result.Limiter())
 	}
-	return b.String()
+	return builder.String()
 }

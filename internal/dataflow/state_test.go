@@ -3,6 +3,7 @@ package dataflow
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"math/rand/v2"
 	"reflect"
 	"testing"
@@ -33,23 +34,90 @@ func randomRows(rng *rand.Rand, n, keys int, live *[]row.Row) zset.Batch[row.Row
 func firstCol(r row.Row) row.Row { return row.Make(r.Get(0)) }
 
 // TestReplayIndexParallel checks that replayIndex, which applies a long
-// list of changes on several cores, builds the same index as applying the
-// changes one by one: the same keys, and in every bag the same rows in the
-// same order with the same weights.
+// list of changes on several cores, builds the same index as applying them
+// one at a time: the same keys, and in every bag the same rows in the same
+// order with the same weights. It also checks that both report the same
+// state counts, which is the part a dashboard reads: a count that depended
+// on how many cores the machine had would be worse than no count at all.
 func TestReplayIndexParallel(t *testing.T) {
 	rng := rand.New(rand.NewPCG(7, 8))
 	var live []row.Row
 	seq, par := index[row.Row, row.Row]{}, index[row.Row, row.Row]{}
+	var cseq, cpar stateCount
 	for round := range 4 {
 		cs := randomRows(rng, 3*replayParallel, 500+round*2000, &live)
 		keys := make([]row.Row, len(cs))
 		for i, c := range cs {
 			keys[i] = firstCol(c.Row)
-			seq.add(keys[i], c.Row, c.Weight)
 		}
-		replayIndex(par, keys, cs)
+		cseq.begin()
+		cpar.begin()
+		replayIndexWith(seq, &cseq, keys, cs, 1)
+		replayIndexWith(par, &cpar, keys, cs, 4)
 		if path, ok := equalState(reflect.ValueOf(seq), reflect.ValueOf(par), "index"); !ok {
 			t.Fatalf("round %d: the parallel replay differs at %s", round, path)
+		}
+		seqUpdated, seqRemoved := cseq.changes()
+		parUpdated, parRemoved := cpar.changes()
+		if seqUpdated != parUpdated || seqRemoved != parRemoved {
+			t.Fatalf("round %d: one core counted %d updated and %d removed, four counted %d and %d",
+				round, seqUpdated, seqRemoved, parUpdated, parRemoved)
+		}
+		if seqUpdated == 0 && seqRemoved == 0 {
+			t.Fatalf("round %d: the replay counted no state changes, so the check proves nothing", round)
+		}
+	}
+}
+
+// TestIndexCountsNetChange checks the counts a Step reports for keys that
+// change more than once inside one batch. A key whose only row is replaced
+// never leaves the state, so it must not be reported as removed; a key the
+// batch both creates and empties was never in the state, so it counts in
+// neither. Both answers must hold however the changes are ordered and on
+// however many cores they run.
+func TestIndexCountsNetChange(t *testing.T) {
+	keyOf := func(rowValue row.Row) row.Row { return firstCol(rowValue) }
+	makeRow := func(key, value int64) row.Row { return row.Make(row.Int(key), row.Int(value)) }
+	for _, workers := range []int{1, 4} {
+		for _, testCase := range []struct {
+			name             string
+			start            zset.Batch[row.Row]
+			batch            zset.Batch[row.Row]
+			updated, removed int64
+		}{
+			{"replace the only row of a key", // the shape an SCD1 update makes
+				zset.Batch[row.Row]{{Row: makeRow(1, 10), Weight: 1}},
+				zset.Batch[row.Row]{{Row: makeRow(1, 10), Weight: -1}, {Row: makeRow(1, 11), Weight: 1}}, 1, 0},
+			{"replace it, retraction last",
+				zset.Batch[row.Row]{{Row: makeRow(1, 10), Weight: 1}},
+				zset.Batch[row.Row]{{Row: makeRow(1, 11), Weight: 1}, {Row: makeRow(1, 10), Weight: -1}}, 1, 0},
+			{"create a key and empty it again",
+				nil,
+				zset.Batch[row.Row]{{Row: makeRow(2, 20), Weight: 1}, {Row: makeRow(2, 20), Weight: -1}}, 0, 0},
+			{"empty a key that was there",
+				zset.Batch[row.Row]{{Row: makeRow(3, 30), Weight: 1}},
+				zset.Batch[row.Row]{{Row: makeRow(3, 30), Weight: -1}}, 0, 1},
+			{"add a key",
+				nil,
+				zset.Batch[row.Row]{{Row: makeRow(4, 40), Weight: 1}}, 1, 0},
+		} {
+			t.Run(fmt.Sprintf("%s/%d cores", testCase.name, workers), func(t *testing.T) {
+				rowIndex := index[row.Row, row.Row]{}
+				var counts stateCount
+				if len(testCase.start) > 0 {
+					counts.begin()
+					addBatch(rowIndex, &counts, testCase.start, keyOf)
+				}
+				counts.begin()
+				keys := make([]row.Row, len(testCase.batch))
+				for i, change := range testCase.batch {
+					keys[i] = keyOf(change.Row)
+				}
+				replayIndexWith(rowIndex, &counts, keys, testCase.batch, workers)
+				if updated, removed := counts.changes(); updated != testCase.updated || removed != testCase.removed {
+					t.Errorf("counted %d updated and %d removed, want %d and %d", updated, removed, testCase.updated, testCase.removed)
+				}
+			})
 		}
 	}
 }

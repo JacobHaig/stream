@@ -63,6 +63,11 @@ Conventions:
 | `GET /api/pipelines/{p}/updates/{id}` | `Update` with `flows`, `spans` and `events` |
 | `GET /api/tables/{p}/{t}` | `Table`: schema, schema history, versions, stats, plan, decisions, history |
 | `GET /api/tables/{p}/{t}/preview?limit=` | `Preview` (limit default 100, max 1000) |
+| `GET /api/catalog` | `catalog.Tree`: every catalog with its schemas and tables |
+| `GET /api/catalog/{c}` | `catalog.CatalogView`: one catalog with its schemas |
+| `GET /api/catalog/{c}/{s}` | `catalog.SchemaView`: one schema with its tables |
+| `GET /api/catalog/{c}/{s}/{t}` | `catalog.Details`: columns, schema history, versions, stats, lineage |
+| `GET /api/catalog/{c}/{s}/{t}/preview?limit=` | `catalog.Preview` (limit default 100, max 1000) |
 | `GET /api/workloads` | `Workloads`: running, queued, waiting, scheduled, recent |
 | `GET /api/metrics?since=` | `MetricSeries`: runtime, table, state and source series (`since` is RFC 3339 or unix ms) |
 | `GET /api/log?pipeline=&type=&level=&update=&limit=` | `Log`: event log, newest last (limit default 200, max 2000) |
@@ -199,6 +204,13 @@ The `Update` fields, plus `flows`, `spans` and `events`:
   "pipeline": "analytics", "id": "3", "cause": "upstream", "state": "completed",
   "started": "2026-12-07T10:00:00.410Z", "ended": "2026-12-07T10:00:01.910Z", "duration_ms": 1500,
   "recomputed": ["daily_views"], "schema_changes": ["daily_views"],
+  "rows_read": 1550, "bytes_read": 245295, "retries": 0, "failures": 0,
+  "expectations": {"passed": 181, "failed": 0, "dropped": 0},
+  "sources": [{"name": "page_view_files", "rows": 1550, "bytes": 245295, "read_ns": 610400000,
+               "rows_per_sec": 2539.32, "offset": "12 files"}],
+  "process": {"heap_bytes": 117289210, "peak_heap_bytes": 131072000, "mapped_bytes": 210069355,
+              "alloc_bytes": 48234496, "alloc_objects": 310244, "gc_cycles": 3, "gc_pause_ns": 595059,
+              "cpu_seconds": 2.41, "goroutines": 66, "rows_per_sec": 30.6},
   "flows": [
     {
       "table": "daily_views", "kind": "materialized_view", "layer": "silver", "state": "completed",
@@ -210,13 +222,15 @@ The `Update` fields, plus `flows`, `spans` and `events`:
                  {"name": "write", "start_ms": 1445, "duration_ms": 31, "duration_us": 31000},
                  {"name": "checkpoint", "start_ms": 1490, "duration_ms": 9, "duration_us": 9300}],
       "rows": 46, "rows_added": 30, "rows_removed": 16, "rows_read": 1550, "rows_computed": 181, "bytes": 18432,
-      "versions": [7],
-      "expectations": [{"name": "valid_day", "policy": "drop", "rule": "day IS NOT NULL", "passed": 181, "failed": 0}],
+      "bytes_data": 16384, "bytes_log": 2048, "files_added": 1, "files_removed": 0, "rows_total": 3907,
+      "versions": [7], "dropped": 0,
+      "expectations": [{"name": "valid_day", "policy": "drop", "rule": "day IS NOT NULL", "passed": 181, "failed": 0, "dropped": 0}],
       "schema_changes": [{"epoch": 3, "changes": ["compatible: add column \"seq\" int at 4"], "schema": "day date, page string, views int, users int, seq int"}],
       "operators": [
         {"id": 1, "kind": "table", "label": "daily_views", "inputs": [2], "node": 5, "rows_in": 46, "rows_out": 46, "time_ms": 0, "time_us": 410, "state_bytes": 0},
         {"id": 2, "kind": "aggregate", "label": "aggregate", "expr": "day, page: count(*) AS views", "schema": "day date, page string, views int",
-         "inputs": [3], "node": 4, "state": true, "rows_in": 1550, "rows_out": 46, "time_ms": 812, "time_us": 812300, "state_bytes": 20480},
+         "inputs": [3], "node": 4, "state": true, "rows_in": 1550, "rows_out": 46, "time_ms": 812, "time_us": 812300,
+         "state_bytes": 20480, "state_rows": 412, "state_rows_updated": 46, "state_rows_removed": 0},
         {"id": 3, "kind": "scan", "label": "scan", "expr": "page_views", "inputs": [], "node": 0, "rows_in": 0, "rows_out": 1550, "time_ms": 601, "time_us": 601200, "state_bytes": 0}
       ],
       "plan": "table daily_views\n└─ aggregate  [day, page: count(*) AS views]\n   └─ scan  [page_views]",
@@ -283,6 +297,45 @@ run over the epoch's new data. Epochs from before
 the engine reported stages have `plan` and `run` stages instead. `bytes` and
 `bytes_written` are the data files plus the log entries written.
 
+Expectations: a flow's `dropped` is the rows its drop rules kept out of the
+table, counted once per row, and the update's `expectations.dropped` is the
+sum of those. Each rule's own `dropped` counts every row that rule
+rejected, so a row that breaks two rules counts against both of them and
+the rules can add up to more than the table's `dropped`.
+
+Inputs: `sources` is what the update read from each source, with `bytes` 0
+for a source that does not count what it reads (file sources and table
+feeds do) and `rows_per_sec` over the time spent reading. `bytes_read` on
+the update is their sum. `read_ns` is in nanoseconds, not the milliseconds
+the other durations use: a read from a warm local source takes less than a
+microsecond, which milliseconds would report as nothing.
+
+State: an operator that keeps state reports `state_rows` (the entries it
+holds after the update's last epoch), `state_rows_updated` and
+`state_rows_removed` (what the update's epochs added, changed and dropped),
+alongside `state_bytes` (the size of its checkpoint on disk). The same
+three are in operator spans' `attrs`.
+
+Process: `process` is what the whole process did while the update ran, read
+from `runtime/metrics` at the start and end of each epoch. The counters
+(`alloc_bytes`, `alloc_objects`, `gc_cycles`, `gc_pause_ns`, `cpu_seconds`)
+add up the epochs; `heap_bytes`, `mapped_bytes` and `goroutines` are the
+reading at the end of the last epoch, and `peak_heap_bytes` the largest
+heap seen at the end of any of them. **These numbers are process-wide**:
+when pipelines run at once their windows overlap, so they say what the
+machine was doing, not what this update alone did. `process` is absent for
+updates recorded before the engine reported it.
+
+Failures: `failures` counts the epochs of the update that failed for good
+(a failed attempt that was retried counts in `retries` instead), and
+`error_kind` says where the last failure came from, without matching on the
+text of `error`: `source`, `compute`, `table`, `sink`, `state`,
+`checkpoint`, `expectation`, `schema`, `upstream`, `waiting`, `canceled`,
+`other`. The same `error_kind` is on `epoch_retry`, `epoch_failed` and
+`run_failed` events, and both carry the stages the failed attempt reached,
+so a pipeline that dies in `write` is told apart from one that dies in
+`read`.
+
 ## GET /api/tables/{p}/{t}
 
 ```json
@@ -329,6 +382,95 @@ table's decision in every recent update that ran it, newest first.
 
 A row with weight `n > 1` appears `n` times (capped by `limit`).
 
+## The catalog
+
+`catalog.schema.table`, as in Unity Catalog. The catalog is one lake (the
+`storage` of the project), the schema is the pipeline that owns the table,
+and the table is the table. The Go types are in
+[`internal/catalog`](../internal/catalog/catalog.go).
+
+What a table's own log holds — columns, schema history, versions, rows and
+size — is read from the table. What only the pipeline knows — the owner
+pipeline, the table type, the lineage and a comment — is written by the
+service into `<storage>/_catalog/` as readable JSON, so that a process that
+can read the lake can read the catalog without the engine:
+
+```
+<storage>/_catalog/_catalog.json          the catalog: name and comment
+<storage>/_catalog/<schema>/_schema.json  a schema: comment, owner pipeline
+<storage>/_catalog/<schema>/<table>.json  a table descriptor
+```
+
+A table found in the lake that no pipeline claims is listed in the schema
+`default`, so a lake written before the catalog existed needs no action to
+appear. `comment` is the user's field: edit the file, and the service keeps
+it. `format` is recorded per table (`stream` is this engine's own format)
+and never assumed, so the catalog survives a new table format.
+
+Table types: `streaming_table`, `materialized_view`, `auto_cdc`,
+`auto_cdc_history`, `view`, and `table` for a table whose pipeline is not
+loaded. `upstream` and `downstream` hold three-level names, or
+`source:<name>` for an input that is not a table.
+
+## GET /api/catalog
+
+```json
+{
+  "lake": "/srv/shop/_lake",
+  "catalogs": [{
+    "name": "main", "tables": 2,
+    "schemas": [{
+      "catalog": "main", "name": "ingest", "pipeline": "ingest",
+      "tables": [{
+        "catalog": "main", "schema": "ingest", "name": "page_views",
+        "type": "streaming_table", "format": "stream", "location": "/srv/shop/_lake/page_views",
+        "pipeline": "ingest", "comment": "", "upstream": ["source:view_files"],
+        "downstream": ["main.analytics.daily_views"],
+        "stats": {"rows": 3907, "bytes": 1233431, "files": 36, "versions": 7, "last_commit": "2026-12-07T10:00:01Z"}
+      }]
+    }]
+  }]
+}
+```
+
+`GET /api/catalog/{c}` returns one `catalogs` element, and
+`GET /api/catalog/{c}/{s}` one `schemas` element. A catalog, schema or
+table that is not there is a 404.
+
+## GET /api/catalog/{c}/{s}/{t}
+
+The entry above, plus the table itself:
+
+```json
+{
+  "catalog": "main", "schema": "ingest", "name": "page_views",
+  "type": "streaming_table", "format": "stream", "location": "/srv/shop/_lake/page_views",
+  "pipeline": "ingest", "upstream": ["source:view_files"], "downstream": ["main.analytics.daily_views"],
+  "columns": [{"name": "day", "type": "date", "nullable": true}],
+  "schema_history": [{"version": 1, "table_version": 1, "time": "2026-12-07T09:00:02Z",
+                      "changes": ["initial schema: day, page, views"], "columns": []}],
+  "versions": [{"version": 7, "time": "2026-12-07T10:00:01Z", "operation": "WRITE",
+                "writer": "ingest/page_views", "epoch": 3, "rows": 3907, "rows_added": 30,
+                "rows_removed": 16, "files": 1, "files_removed": 0, "bytes": 2210, "data_change": true}],
+  "stats": {"rows": 3907, "bytes": 1233431, "files": 36, "versions": 7, "last_commit": "2026-12-07T10:00:01Z"}
+}
+```
+
+`versions` is newest first, at most 100. `operation` is `WRITE`, `COMPACT`
+or `CHECKPOINT`. A table whose files cannot be read keeps its entry and
+carries `error`.
+
+## GET /api/catalog/{c}/{s}/{t}/preview?limit=
+
+```json
+{"catalog": "main", "schema": "ingest", "name": "page_views", "version": 7,
+ "columns": [{"name": "day", "type": "date", "nullable": true}, {"name": "views", "type": "int", "nullable": true}],
+ "rows": [["2026-12-06", 41], ["2026-12-07", 12]], "limit": 100, "total": 2, "truncated": false}
+```
+
+A row with weight `n > 1` appears `n` times (capped by `limit`). The limit
+is 1 to 1000; the same rows as `GET /api/tables/{p}/{t}/preview`.
+
 ## GET /api/workloads
 
 ```json
@@ -368,7 +510,10 @@ has mapped from the OS (`/memory/classes/total:bytes`).
 
 ```json
 {"events": [{"seq": 812, "time": "2026-12-07T15:41:44.412Z", "pipeline": "analytics", "update_id": "18",
-             "type": "epoch_committed", "level": "info", "epoch": 18, "duration_ms": 1852, "rows": 5344}]}
+             "type": "epoch_committed", "level": "info", "epoch": 18, "duration_ms": 1852, "rows": 5344},
+            {"seq": 813, "time": "2026-12-07T15:41:46.100Z", "pipeline": "analytics", "update_id": "18",
+             "type": "epoch_failed", "level": "error", "epoch": 19,
+             "error": "source raw: read: ...", "error_kind": "source"}]}
 ```
 
 Event `type` is the engine's event type (`run_started`, `epoch_planned`,
@@ -447,6 +592,18 @@ update continues from the last checkpoint.
 | `stream_epoch_stage_seconds` | histogram | pipeline, stage (`plan`, `read`, `compute`, `write`, `checkpoint`) |
 | `stream_expectation_passed_total` | counter | pipeline, table, expectation |
 | `stream_expectation_failed_total` | counter | pipeline, table, expectation |
+| `stream_expectation_dropped_total` | counter | pipeline, table, expectation |
+| `stream_source_rows_read_total` | counter | pipeline, source |
+| `stream_source_bytes_read_total` | counter | pipeline, source |
+| `stream_source_read_seconds` | histogram | pipeline, source |
+| `stream_state_rows` | gauge | pipeline, node |
+| `stream_state_rows_updated_total`, `stream_state_rows_removed_total` | counter | pipeline, node |
+| `stream_table_files_added_total`, `stream_table_files_removed_total` | counter | pipeline, table |
+| `stream_failures_total` | counter | pipeline, kind (`source`, `compute`, `table`, `sink`, `state`, `checkpoint`, `expectation`, `schema`, `upstream`, `waiting`, `canceled`, `other`) |
+| `stream_epoch_alloc_bytes_total` | counter | pipeline |
+| `stream_epoch_gc_pause_seconds_total` | counter | pipeline |
+| `stream_epoch_cpu_seconds_total` | counter | pipeline |
+| `stream_epoch_heap_bytes` | gauge | pipeline |
 | `stream_table_decisions_total` | counter | pipeline, table, decision |
 | `stream_schema_changes_total` | counter | pipeline, table |
 | `stream_source_backlog` | gauge | pipeline, source |
@@ -460,3 +617,12 @@ update continues from the last checkpoint.
 | `go_goroutines` | gauge | |
 | `go_gc_cycles_total` | counter | |
 | `go_gc_pause_seconds_total` | counter | |
+
+The counters restart at 0 when the process does, and the registry lives in
+one process. The durable record of the same numbers is the engine's event
+log, under `<checkpoints>/<pipeline>/events/`: every number above except
+the `go_*` and `process_*` families is in it, per epoch, so another process
+can read a finished run long after it ended. See
+[plans/development/2026-12-10-metrics-parity.md](../plans/development/2026-12-10-metrics-parity.md)
+for the full map against what a Spark cluster reports, including what does
+not apply here and why.

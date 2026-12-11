@@ -188,6 +188,13 @@ func testRestoreProperty[T comparable](t *testing.T, seed uint64, build func() a
 			if !reflect.DeepEqual(ra.Output(n.ID()), rb.Output(n.ID())) {
 				t.Fatalf("epoch %d: node %s: output %v, restored copy gives %v", epoch, n.Label(), ra.Output(n.ID()), rb.Output(n.ID()))
 			}
+			// The state statistics say what the epoch did, so a node
+			// that was restored a moment ago must report the same
+			// numbers as one that has been running all along.
+			if ra.Stats(n.ID()).State != rb.Stats(n.ID()).State {
+				t.Fatalf("epoch %d: node %s: state %+v, restored copy gives %+v",
+					epoch, n.Label(), ra.Stats(n.ID()).State, rb.Stats(n.ID()).State)
+			}
 		}
 
 		for _, n := range a.g.Nodes() {
@@ -233,9 +240,10 @@ func testRestoreProperty[T comparable](t *testing.T, seed uint64, build func() a
 
 // sameState checks that every stateful node of b holds the same state as
 // in a. It compares the nodes field by field, skipping functions and the
-// bookkeeping of changes since the last snapshot (log, dirty, last) and a
-// bag's lookup map (pos, a cache of the row order rebuilt on demand); maps
-// compare as sets, and nil equals empty.
+// fields no snapshot holds: the bookkeeping of changes since the last
+// snapshot (log, dirty, last), a bag's lookup map (pos, a cache of the row
+// order rebuilt on demand), and the state metrics of the last Step (counts
+// and the stamps named seen). Maps compare as sets, and nil equals empty.
 func sameState(t *testing.T, epoch int, a, b *Graph) {
 	t.Helper()
 	for _, n := range a.Nodes() {
@@ -248,7 +256,12 @@ func sameState(t *testing.T, epoch int, a, b *Graph) {
 	}
 }
 
-var skipFields = map[string]bool{"log": true, "dirty": true, "last": true, "pos": true}
+// skipFields are the fields no snapshot holds: they are built again as the
+// node runs, so a restored node is free to differ there. counts (the state
+// metrics of the last Step) and seen (the stamp that counts a bag once per
+// Step) are such fields; the metrics say what a Step did, not what the
+// state is.
+var skipFields = map[string]bool{"log": true, "dirty": true, "last": true, "pos": true, "counts": true, "seen": true}
 
 func equalState(x, y reflect.Value, path string) (string, bool) {
 	if x.Kind() != y.Kind() {

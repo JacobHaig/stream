@@ -65,10 +65,13 @@ func TestRecordFixtures(t *testing.T) {
 	// The .sql files name the landing folders with relative paths.
 	t.Chdir(root)
 	layout := pageviews.Layout{Root: root}
-	clean := strings.NewReplacer(root, recordRoot)
+	// Table locations are normalised with forward slashes, so on Windows
+	// the folder appears in two spellings; both become recordRoot.
+	paths := []string{root, recordRoot, filepath.ToSlash(root), recordRoot}
 	if real, err := filepath.EvalSymlinks(root); err == nil && real != root {
-		clean = strings.NewReplacer(real, recordRoot, root, recordRoot)
+		paths = append(paths, real, recordRoot, filepath.ToSlash(real), recordRoot)
 	}
+	clean := strings.NewReplacer(paths...)
 
 	var svc *recordService
 	day := func(d pageviews.Day) {
@@ -180,6 +183,19 @@ func TestRecordFixtures(t *testing.T) {
 		save("/api/tables/" + tb[0] + "/" + tb[1] + "/preview")
 	}
 
+	// The catalog: the tree, each catalog and schema, and every table.
+	save("/api/catalog")
+	save("/api/catalog/main")
+	for _, schemaTable := range [][2]string{
+		{"medallion", "page_views_raw"}, {"medallion", "page_views"}, {"medallion", "page_views_slim"},
+		{"medallion", "users"}, {"medallion", "views_per_day"}, {"medallion", "views_per_country"},
+		{"reports", "views_per_page"},
+	} {
+		save("/api/catalog/main/" + schemaTable[0])
+		save("/api/catalog/main/" + schemaTable[0] + "/" + schemaTable[1])
+		save("/api/catalog/main/" + schemaTable[0] + "/" + schemaTable[1] + "/preview")
+	}
+
 	// The SSE stream as the browser gets it on reconnect. It holds the
 	// events since the restart of day 3.
 	sctx, scancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
@@ -224,7 +240,8 @@ func startRecord(t *testing.T, layout pageviews.Layout, files fs.FS, skipHealthC
 	srv := server.New(
 		server.Pipeline(medallion, schedule.Every(50*time.Millisecond), schedule.Origin("sql", layout.Root)),
 		server.Pipeline(reports, schedule.Every(time.Hour), schedule.Origin("go", "reports.go")),
-		server.Checkpoints(layout.Checkpoints()), server.Name("shop"), server.Dashboard(), server.Metrics(),
+		server.Checkpoints(layout.Checkpoints()), server.Storage(layout.Lake()), server.Name("shop"),
+		server.Dashboard(), server.Metrics(),
 		server.NoSignals(), server.Logger(quiet()), server.Token(""), server.SampleEvery(100*time.Millisecond, 600),
 	)
 	s := &recordService{t: t, ts: httptest.NewServer(srv.Handler()), done: make(chan error, 1)}

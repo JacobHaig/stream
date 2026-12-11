@@ -139,13 +139,13 @@ func mergeFiles(ctx context.Context, s *store, version int64, schema *row.Schema
 func mergeTypedFiles(ctx context.Context, s *store, version int64, files []AddFile, keepNegative bool, buf *bufio.Writer) (counts, error) {
 	var order []string
 	weights := map[string]int64{}
-	for _, f := range files {
-		err := eachLine(ctx, s, f, func(l line) error {
-			key := string(l.R)
+	for _, file := range files {
+		err := eachLine(ctx, s, file, func(change line) error {
+			key := string(change.R)
 			if _, ok := weights[key]; !ok {
 				order = append(order, key)
 			}
-			weights[key] += l.W
+			weights[key] += change.W
 			return nil
 		})
 		if err != nil {

@@ -1,0 +1,63 @@
+{
+ "catalog": "main",
+ "schema": "medallion",
+ "name": "page_views",
+ "version": 1,
+ "columns": [
+  {
+   "name": "user_id",
+   "type": "int",
+   "nullable": true
+  },
+  {
+   "name": "page",
+   "type": "string",
+   "nullable": true
+  },
+  {
+   "name": "day",
+   "type": "string",
+   "nullable": true
+  },
+  {
+   "name": "seq",
+   "type": "int",
+   "nullable": true
+  }
+ ],
+ "rows": [
+  [
+   1,
+   "/home",
+   "2026-12-01",
+   null
+  ],
+  [
+   2,
+   "/cart",
+   "2026-12-01",
+   null
+  ],
+  [
+   1,
+   "/pay",
+   "2026-12-02",
+   1
+  ],
+  [
+   2,
+   "/home",
+   "2026-12-02",
+   2
+  ],
+  [
+   1,
+   "/home",
+   "2026-12-04",
+   4
+  ]
+ ],
+ "limit": 100,
+ "total": 5,
+ "truncated": false
+}

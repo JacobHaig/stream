@@ -116,9 +116,11 @@ type scd2[T, K, O comparable] struct {
 	version  func(T, int64, int64, bool) O
 	state    map[K][]scd2Event[T] // per key, sorted by Seq, unique Seq
 	dirty    dirtyKeys[K]         // keys changed since the last snapshot
+	counts   stateCount           // what the last step did to the keys
 }
 
 func (s *scd2[T, K, O]) step(in zset.Batch[T]) (zset.Batch[O], error) {
+	s.counts.begin()
 	keys, events := groupEvents(in, s.key)
 	var out zset.Batch[O]
 	for _, k := range keys {
@@ -134,6 +136,7 @@ func (s *scd2[T, K, O]) step(in zset.Batch[T]) (zset.Batch[O], error) {
 		out = s.versions(out, old[start:], -1)
 		merged := mergeEvents(old, fresh)
 		s.state[k] = merged
+		s.counts.changed()
 		s.dirty.add(k, len(s.state))
 		out = s.versions(out, merged[start:], 1)
 	}
@@ -203,6 +206,11 @@ func (s *scd2[T, K, O]) versions(out zset.Batch[O], evs []scd2Event[T], w int64)
 func (s *scd2[T, K, O]) stateful() bool { return true }
 func (s *scd2[T, K, O]) stateSize() int { return len(s.state) }
 
+// stateChanges returns the keys whose history the last step added events
+// to, new keys included. A key's history is never taken out of the state,
+// a delete only closes the current version, so removed is always 0.
+func (scd *scd2[T, K, O]) stateChanges() (updated, removed int64) { return scd.counts.changes() }
+
 func (s *scd2[T, K, O]) snapshot(w io.Writer) error {
 	kc, ok1 := codecOf[K]()
 	tc, ok2 := codecOf[T]()
@@ -222,13 +230,13 @@ func (s *scd2[T, K, O]) snapshot(w io.Writer) error {
 
 // putSCD2 writes one key of an SCD type 2 state: its events in order. It
 // takes the key by pointer so that the caller can reuse the cell.
-func putSCD2[T, K any](sw *stateWriter, k *K, evs []scd2Event[T], kc codec[K], tc codec[T]) {
-	kc.put(sw, k)
-	sw.count(len(evs))
+func putSCD2[T, K any](writer *stateWriter, key *K, evs []scd2Event[T], keyCodec codec[K], rowCodec codec[T]) {
+	keyCodec.put(writer, key)
+	writer.count(len(evs))
 	for i := range evs {
-		sw.varint(evs[i].Seq)
-		sw.bool(evs[i].Delete)
-		tc.put(sw, &evs[i].Row)
+		writer.varint(evs[i].Seq)
+		writer.bool(evs[i].Delete)
+		rowCodec.put(writer, &evs[i].Row)
 	}
 }
 

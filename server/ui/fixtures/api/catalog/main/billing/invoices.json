@@ -1,0 +1,222 @@
+{
+ "catalog": "main",
+ "schema": "billing",
+ "name": "invoices",
+ "type": "streaming_table",
+ "format": "stream",
+ "location": "/srv/demo/_lake/invoices",
+ "pipeline": "billing",
+ "columns": [
+  {
+   "name": "invoice_id",
+   "type": "STRING",
+   "nullable": false
+  },
+  {
+   "name": "customer_id",
+   "type": "BIGINT",
+   "nullable": false
+  },
+  {
+   "name": "amount",
+   "type": "DECIMAL(12,2)",
+   "nullable": false
+  },
+  {
+   "name": "issued_at",
+   "type": "TIMESTAMP",
+   "nullable": false
+  }
+ ],
+ "properties": {
+  "layer": "silver"
+ },
+ "upstream": [
+  "main.billing.invoices_bronze"
+ ],
+ "downstream": [
+  "main.billing.revenue_daily"
+ ],
+ "updated": "2026-12-07T15:42:00.000Z",
+ "schema_history": [
+  {
+   "version": 1,
+   "table_version": 1,
+   "time": "2026-12-07T14:46:40.828Z",
+   "changes": [
+    "initial schema: invoice_id, customer_id, amount, issued_at"
+   ],
+   "columns": [
+    {
+     "name": "invoice_id",
+     "type": "STRING",
+     "nullable": false
+    },
+    {
+     "name": "customer_id",
+     "type": "BIGINT",
+     "nullable": false
+    },
+    {
+     "name": "amount",
+     "type": "DECIMAL(12,2)",
+     "nullable": false
+    },
+    {
+     "name": "issued_at",
+     "type": "TIMESTAMP",
+     "nullable": false
+    }
+   ]
+  }
+ ],
+ "versions": [
+  {
+   "version": 10,
+   "time": "2026-12-07T15:36:42.277Z",
+   "operation": "WRITE",
+   "writer": "billing/invoices",
+   "epoch": 10,
+   "rows": 41641,
+   "rows_added": 3624,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 489240,
+   "data_change": true
+  },
+  {
+   "version": 9,
+   "time": "2026-12-07T15:31:41.875Z",
+   "operation": "WRITE",
+   "writer": "billing/invoices",
+   "epoch": 9,
+   "rows": 38017,
+   "rows_added": 5862,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 803094,
+   "data_change": true
+  },
+  {
+   "version": 8,
+   "time": "2026-12-07T15:26:42.039Z",
+   "operation": "WRITE",
+   "writer": "billing/invoices",
+   "epoch": 8,
+   "rows": 32155,
+   "rows_added": 3924,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 412020,
+   "data_change": true
+  },
+  {
+   "version": 7,
+   "time": "2026-12-07T15:21:44.529Z",
+   "operation": "WRITE",
+   "writer": "billing/invoices",
+   "epoch": 7,
+   "rows": 28231,
+   "rows_added": 6979,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 977060,
+   "data_change": true
+  },
+  {
+   "version": 6,
+   "time": "2026-12-07T15:11:43.944Z",
+   "operation": "WRITE",
+   "writer": "billing/invoices",
+   "epoch": 6,
+   "rows": 21252,
+   "rows_added": 3347,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 471927,
+   "data_change": true
+  },
+  {
+   "version": 5,
+   "time": "2026-12-07T15:06:45.408Z",
+   "operation": "WRITE",
+   "writer": "billing/invoices",
+   "epoch": 5,
+   "rows": 17905,
+   "rows_added": 3188,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 398500,
+   "data_change": true
+  },
+  {
+   "version": 4,
+   "time": "2026-12-07T15:01:41.678Z",
+   "operation": "WRITE",
+   "writer": "billing/invoices",
+   "epoch": 4,
+   "rows": 14717,
+   "rows_added": 1984,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 230144,
+   "data_change": true
+  },
+  {
+   "version": 3,
+   "time": "2026-12-07T14:56:41.573Z",
+   "operation": "WRITE",
+   "writer": "billing/invoices",
+   "epoch": 3,
+   "rows": 12733,
+   "rows_added": 5293,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 497542,
+   "data_change": true
+  },
+  {
+   "version": 2,
+   "time": "2026-12-07T14:51:43.016Z",
+   "operation": "WRITE",
+   "writer": "billing/invoices",
+   "epoch": 2,
+   "rows": 7440,
+   "rows_added": 2847,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 353028,
+   "data_change": true
+  },
+  {
+   "version": 1,
+   "time": "2026-12-07T14:46:42.205Z",
+   "operation": "WRITE",
+   "writer": "billing/invoices",
+   "epoch": 1,
+   "rows": 4593,
+   "rows_added": 4593,
+   "rows_removed": 0,
+   "files": 1,
+   "files_removed": 0,
+   "bytes": 427149,
+   "data_change": true
+  }
+ ],
+ "stats": {
+  "rows": 41641,
+  "bytes": 5059704,
+  "files": 10,
+  "versions": 10,
+  "last_commit": "2026-12-07T15:36:42.277Z"
+ }
+}

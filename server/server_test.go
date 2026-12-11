@@ -224,6 +224,22 @@ func TestEndToEnd(t *testing.T) {
 	if len(f.Expectations) != 1 || f.Expectations[0].Passed != 3 || len(f.Operators) == 0 || f.Plan == "" || len(u.Spans) < 3 || len(u.Events) == 0 {
 		t.Errorf("flow detail = %+v, spans %d, events %d", f, len(u.Spans), len(u.Events))
 	}
+	// Everything the engine measures per epoch reaches the API: what each
+	// source read, what the table wrote in files and bytes, and what the
+	// process was doing while it ran.
+	if len(u.Sources) != 1 || u.Sources[0].Rows != 3 || u.Sources[0].Bytes <= 0 || u.Sources[0].RowsPerSec <= 0 {
+		t.Errorf("update sources = %+v, want one source with 3 rows, some bytes and a rate", u.Sources)
+	}
+	if u.BytesRead != u.Sources[0].Bytes {
+		t.Errorf("update bytes_read = %d, want the source's %d", u.BytesRead, u.Sources[0].Bytes)
+	}
+	if f.FilesAdded != 1 || f.BytesData <= 0 || f.BytesLog <= 0 || f.BytesData+f.BytesLog != f.Bytes || f.RowsTotal != 3 {
+		t.Errorf("flow files/bytes = %d files, %d data, %d log, %d total, %d live rows",
+			f.FilesAdded, f.BytesData, f.BytesLog, f.Bytes, f.RowsTotal)
+	}
+	if u.Process == nil || u.Process.HeapBytes <= 0 || u.Process.MappedBytes <= 0 || u.Process.Goroutines <= 0 {
+		t.Errorf("update process = %+v, want a live heap, mapped memory and goroutines", u.Process)
+	}
 	events.waitFor(t, "a completed ingest update", func(ev, data string) bool {
 		return ev == "update" && strings.Contains(data, `"pipeline":"ingest"`) && strings.Contains(data, `"state":"completed"`)
 	})
@@ -310,7 +326,13 @@ func TestEndToEnd(t *testing.T) {
 	_, body := c.do("GET", "/metrics", nil)
 	for _, name := range []string{"stream_update_duration_seconds_bucket", "stream_flow_rows_written_total{pipeline=\"ingest\",table=\"views\",sign=\"added\"} 5",
 		"stream_expectation_failed_total", "stream_source_backlog", "stream_state_bytes", "stream_pipeline_state",
-		"stream_table_rows", "process_cpu_seconds_total", "go_goroutines"} {
+		"stream_table_rows", "process_cpu_seconds_total", "go_goroutines",
+		"stream_source_rows_read_total{pipeline=\"ingest\",source=\"view_files\"} 5",
+		"stream_source_bytes_read_total", "stream_source_read_seconds_bucket",
+		"stream_state_rows", "stream_state_rows_updated_total",
+		"stream_table_files_added_total{pipeline=\"ingest\",table=\"views\"} 2",
+		"stream_expectation_dropped_total", "stream_epoch_alloc_bytes_total",
+		"stream_epoch_cpu_seconds_total", "stream_epoch_heap_bytes"} {
 		if !strings.Contains(string(body), name) {
 			t.Errorf("/metrics lacks %s", name)
 		}

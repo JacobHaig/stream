@@ -20,11 +20,11 @@ type Shape struct {
 }
 
 // TotalRows is the rows the shape delivers.
-func (s Shape) TotalRows() int { return s.Files * s.RowsPerFile }
+func (shape Shape) TotalRows() int { return shape.Files * shape.RowsPerFile }
 
 // FilesPerEpoch is about how many files arrive in one epoch.
-func (s Shape) FilesPerEpoch() float64 {
-	return float64(s.Files) / float64(max(s.Epochs, 1))
+func (shape Shape) FilesPerEpoch() float64 {
+	return float64(shape.Files) / float64(max(shape.Epochs, 1))
 }
 
 // Matrix returns the shapes of a matrix over rows rows: the same rows
@@ -36,16 +36,16 @@ func (s Shape) FilesPerEpoch() float64 {
 // one full load and as a hundred small epochs.
 func Matrix(rows int) []Shape {
 	var out []Shape
-	add := func(s Shape) {
-		if s.Files <= 0 || s.RowsPerFile <= 0 || s.TotalRows() != rows {
+	add := func(shape Shape) {
+		if shape.Files <= 0 || shape.RowsPerFile <= 0 || shape.TotalRows() != rows {
 			return
 		}
 		for _, had := range out {
-			if had.Files == s.Files && had.Epochs == s.Epochs {
+			if had.Files == shape.Files && had.Epochs == shape.Epochs {
 				return
 			}
 		}
-		out = append(out, s)
+		out = append(out, shape)
 	}
 	for _, files := range []int{1, 100, 10_000, rows} {
 		if files > 0 && rows%files == 0 {
@@ -72,41 +72,41 @@ func Select(all []Shape, words []string) ([]Shape, error) {
 		return all, nil
 	}
 	take := make([]bool, len(all))
-	for _, w := range words {
-		w = strings.TrimSpace(w)
-		if w == "" {
+	for _, word := range words {
+		word = strings.TrimSpace(word)
+		if word == "" {
 			continue
 		}
 		found := false
-		for i, s := range all {
-			if strings.Contains(s.Name, w) {
+		for i, shape := range all {
+			if strings.Contains(shape.Name, word) {
 				take[i], found = true, true
 			}
 		}
 		if !found {
-			return nil, fmt.Errorf("shapes: no shape matches %q", w)
+			return nil, fmt.Errorf("shapes: no shape matches %q", word)
 		}
 	}
 	var out []Shape
-	for i, s := range all {
+	for i, shape := range all {
 		if take[i] {
-			out = append(out, s)
+			out = append(out, shape)
 		}
 	}
 	return out, nil
 }
 
 // count writes "1 file" or "100 files", with k and M for round numbers.
-func count(n int, unit string) string {
-	s := fmt.Sprint(n)
+func count(number int, unit string) string {
+	formatted := fmt.Sprint(number)
 	switch {
-	case n >= 1_000_000 && n%1_000_000 == 0:
-		s = fmt.Sprintf("%dM", n/1_000_000)
-	case n >= 1000 && n%1000 == 0:
-		s = fmt.Sprintf("%dk", n/1000)
+	case number >= 1_000_000 && number%1_000_000 == 0:
+		formatted = fmt.Sprintf("%dM", number/1_000_000)
+	case number >= 1000 && number%1000 == 0:
+		formatted = fmt.Sprintf("%dk", number/1000)
 	}
-	if n == 1 {
-		return s + " " + unit
+	if number == 1 {
+		return formatted + " " + unit
 	}
-	return s + " " + unit + "s"
+	return formatted + " " + unit + "s"
 }

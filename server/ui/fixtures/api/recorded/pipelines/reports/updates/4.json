@@ -5,20 +5,24 @@
  "reason": "the service started",
  "trigger": "every 1h0m0s",
  "state": "completed",
- "queued": "2026-12-08T02:47:18.377182Z",
- "started": "2026-12-08T02:47:18.377481Z",
- "ended": "2026-12-08T02:47:18.387468Z",
- "duration_ms": 9,
+ "queued": "2026-12-11T15:18:45.4667723Z",
+ "started": "2026-12-11T15:18:45.4667723Z",
+ "ended": "2026-12-11T15:18:45.4737724Z",
+ "duration_ms": 7,
  "rows": 0,
  "rows_added": 0,
  "rows_removed": 0,
  "rows_read": 0,
+ "bytes_read": 0,
  "bytes_written": 0,
  "retries": 0,
+ "failures": 0,
  "expectations": {
   "passed": 0,
-  "failed": 0
+  "failed": 0,
+  "dropped": 0
  },
+ "sources": [],
  "recomputed": [],
  "schema_changes": [],
  "flows_done": 0,
@@ -43,6 +47,12 @@
    "rows_removed": 0,
    "rows_read": 0,
    "bytes": 0,
+   "bytes_data": 0,
+   "bytes_log": 0,
+   "files_added": 0,
+   "files_removed": 0,
+   "rows_total": 0,
+   "dropped": 0,
    "expectations": [],
    "schema_changes": [],
    "operators": [
@@ -61,7 +71,10 @@
      "time_ms": 0,
      "time_us": 0,
      "time_ns": 0,
-     "state_bytes": 0
+     "state_bytes": 0,
+     "state_rows": 0,
+     "state_rows_updated": 0,
+     "state_rows_removed": 0
     },
     {
      "id": 2,
@@ -79,7 +92,10 @@
      "time_ms": 0,
      "time_us": 0,
      "time_ns": 0,
-     "state_bytes": 0
+     "state_bytes": 0,
+     "state_rows": 0,
+     "state_rows_updated": 0,
+     "state_rows_removed": 0
     },
     {
      "id": 3,
@@ -94,7 +110,10 @@
      "time_ms": 0,
      "time_us": 0,
      "time_ns": 0,
-     "state_bytes": 0
+     "state_bytes": 0,
+     "state_rows": 0,
+     "state_rows_updated": 0,
+     "state_rows_removed": 0
     }
    ],
    "plan": "table  [materialized_view views_per_page]\n└─ aggregate  [page, count(*) AS views GROUP BY page]\n   └─ scan  [source page_views_slim_feed]",
@@ -111,14 +130,14 @@
    "kind": "update",
    "name": "update 4",
    "start_ms": 0,
-   "duration_ms": 9,
+   "duration_ms": 7,
    "state": "completed"
   }
  ],
  "events": [
   {
    "seq": 38,
-   "time": "2026-12-08T02:47:18.377481Z",
+   "time": "2026-12-11T15:18:45.4667723Z",
    "pipeline": "reports",
    "update_id": "4",
    "type": "run_started",
@@ -128,7 +147,7 @@
   },
   {
    "seq": 40,
-   "time": "2026-12-08T02:47:18.378447Z",
+   "time": "2026-12-11T15:18:45.4677718Z",
    "pipeline": "reports",
    "update_id": "4",
    "type": "table_decision",
@@ -140,7 +159,7 @@
   },
   {
    "seq": 42,
-   "time": "2026-12-08T02:47:18.37875Z",
+   "time": "2026-12-11T15:18:45.4713762Z",
    "pipeline": "reports",
    "update_id": "4",
    "type": "recovered",
@@ -150,7 +169,7 @@
   },
   {
    "seq": 44,
-   "time": "2026-12-08T02:47:18.37931Z",
+   "time": "2026-12-11T15:18:45.4727465Z",
    "pipeline": "reports",
    "update_id": "4",
    "type": "epoch_skipped",
@@ -160,12 +179,12 @@
   },
   {
    "seq": 46,
-   "time": "2026-12-08T02:47:18.387403Z",
+   "time": "2026-12-11T15:18:45.4737724Z",
    "pipeline": "reports",
    "update_id": "4",
    "type": "run_completed",
    "level": "info",
-   "duration_ms": 9
+   "duration_ms": 7
   }
  ]
 }

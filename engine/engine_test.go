@@ -1094,16 +1094,16 @@ func TestKeepCheckpoints(t *testing.T) {
 			t.Errorf("%s: %v, want epochs 4 and 5", dir, keys)
 		}
 	}
-	for _, e := range []uint64{4, 5} {
-		if m, ok, err := (checkpoints{b}).readManifest(t.Context(), e); !ok || err != nil || m.Epoch != e {
-			t.Errorf("manifest of epoch %d: %v %v", e, ok, err)
+	for _, epoch := range []uint64{4, 5} {
+		if manifest, found, err := (checkpoints{b}).readManifest(t.Context(), epoch); !found || err != nil || manifest.Epoch != epoch {
+			t.Errorf("manifest of epoch %d: %v %v", epoch, found, err)
 		}
 	}
 	for info, err := range b.List(t.Context(), nodesDir) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if e, ok := parseNodeKey(info.Key); ok && e < 4 {
+		if epoch, found := parseNodeKey(info.Key); found && epoch < 4 {
 			t.Errorf("node file %s is older than the kept epochs", info.Key)
 		}
 	}

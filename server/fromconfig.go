@@ -66,6 +66,7 @@ func configOptions(cfg *config.Config, open storage.Opener) ([]Option, error) {
 	o := []Option{
 		Name(cfg.Name),
 		Checkpoints(cfg.Checkpoints),
+		Storage(cfg.Storage),
 		Address(cfg.Server.Address),
 		Token(string(cfg.Server.AuthToken)),
 		MaxUpdates(cfg.History.MaxUpdates),
