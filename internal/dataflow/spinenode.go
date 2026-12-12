@@ -51,7 +51,7 @@ type spineNode interface {
 func (graph *Graph) UseSpine(dir string, budget int64) error {
 	wanted := 0
 	for _, node := range graph.nodes {
-		if backed, ok := node.(spineNode); ok {
+		if backed, ok := innerOf(node).(spineNode); ok {
 			wanted += backed.spines()
 		}
 	}
@@ -66,7 +66,7 @@ func (graph *Graph) UseSpine(dir string, budget int64) error {
 			budget, share, wanted, graph.name, floor)
 	}
 	for _, node := range graph.nodes {
-		backed, ok := node.(spineNode)
+		backed, ok := innerOf(node).(spineNode)
 		if !ok {
 			continue
 		}
@@ -95,7 +95,7 @@ func (graph *Graph) Spined() bool { return graph.spined }
 func (graph *Graph) Close() error {
 	var first error
 	for _, node := range graph.nodes {
-		backed, ok := node.(spineNode)
+		backed, ok := innerOf(node).(spineNode)
 		if !ok {
 			continue
 		}

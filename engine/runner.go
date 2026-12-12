@@ -242,6 +242,10 @@ func (r *runner) markCaughtUp(ok bool) {
 func (r *runner) run(ctx context.Context) {
 	start := time.Now()
 	r.finish(ctx, start, r.loop(ctx))
+	// The graph may hold operator state open on disk. Nothing reads it
+	// after the run, and on Windows an open file cannot be deleted, so the
+	// next run of the same pipeline could not clean its scratch.
+	r.replaceGraph(nil)
 }
 
 // finish records the outcome of a run (or of an update, see

@@ -37,14 +37,22 @@ type multiDeltaNode interface {
 	restoreDeltas(bs [][]byte) error
 }
 
+// innerOf returns the node that holds the operator state: a dynamic node
+// is wrapped to carry schemas on its edges, and the wrapper keeps no state
+// of its own.
+func innerOf(node Node) Node {
+	switch wrapper := node.(type) {
+	case *RowTable:
+		return wrapper.inner
+	case *RowNode:
+		return wrapper.inner
+	}
+	return node
+}
+
 // deltaOf returns n as a deltaNode, looking through wrappers.
 func deltaOf(n Node) (deltaNode, bool) {
-	switch w := n.(type) {
-	case *RowTable:
-		n = w.inner
-	case *RowNode:
-		n = w.inner
-	}
+	n = innerOf(n)
 	d, ok := n.(deltaNode)
 	if c, can := n.(interface{ canDelta() bool }); ok && can && !c.canDelta() {
 		return nil, false
@@ -57,12 +65,6 @@ func deltaOf(n Node) (deltaNode, bool) {
 // stepped over empty inputs and produced nothing is not.
 func (g *Graph) Changed(id NodeID) bool { return g.changed[id] }
 
-// deltaCapable is implemented by a deltaNode that cannot always write a
-// delta. A spine-backed operator is the case it exists for: its runs
-// already are the change since the last checkpoint, so its snapshot is a
-// small manifest and a delta on top of it would mean nothing.
-type deltaCapable interface{ canDelta() bool }
-
 // checkpointNode is implemented by nodes whose state is a set of files
 // named by the epoch that wrote them. SnapshotNode makes those files
 // durable before it writes the state that names them, so that a manifest
@@ -72,11 +74,7 @@ type checkpointNode interface{ checkpointSpine(epoch uint64) error }
 // CanDelta reports whether node id can write deltas (SnapshotNode with
 // delta set).
 func (g *Graph) CanDelta(id NodeID) bool {
-	node := g.nodes[id]
-	if capable, ok := node.(deltaCapable); ok && !capable.canDelta() {
-		return false
-	}
-	_, ok := deltaOf(node)
+	_, ok := deltaOf(g.nodes[id])
 	return ok
 }
 
@@ -93,7 +91,7 @@ func (g *Graph) SaveAt(epoch uint64) { g.saveEpoch = epoch }
 func (g *Graph) SnapshotNode(id NodeID, w io.Writer, delta bool) error {
 	n := g.nodes[id]
 	if !delta {
-		if backed, ok := n.(checkpointNode); ok {
+		if backed, ok := innerOf(n).(checkpointNode); ok {
 			if err := backed.checkpointSpine(g.saveEpoch); err != nil {
 				return fmt.Errorf("dataflow: checkpoint %s: %w", n.Label(), err)
 			}

@@ -1,8 +1,12 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -36,12 +40,19 @@ type acidCase struct {
 	eopts  []Option // extra engine options, such as a managed-table policy
 	tables []string
 	days   [][]string // the lines dropped before runs 0, 1 and 3
+	// spine keeps the pipeline's keyed operator state on local disk,
+	// under the lake's scratch directory, instead of in Go maps.
+	spine bool
 }
 
 // run runs one pass of the case's run-th definition with a fresh engine,
 // as a new process would.
 func (testCase acidCase) run(lake *lake, run int) error {
-	engine := New(testOpts(lake.ckpt, testCase.eopts...)...)
+	eopts := testCase.eopts
+	if testCase.spine {
+		eopts = append(append([]Option{}, eopts...), StateBudget(acidStateBudget, lake.scratch))
+	}
+	engine := New(testOpts(lake.ckpt, eopts...)...)
 	var opts []PipelineOption
 	if testCase.popts != nil {
 		opts = testCase.popts(run)
@@ -130,6 +141,25 @@ func acidCases() []acidCase {
 		},
 		tables: medallionTables,
 		days:   medallionDays,
+	}, {
+		// A join whose state lives in a spine on local disk. Its snapshot
+		// is the run manifest, which rides in the commit record like every
+		// other node's state, so the matrix covers the one rule the spine
+		// adds: a manifest that is committed never names a run the disk
+		// does not hold.
+		name:   "join_spine",
+		def:    func(lake *lake, _ int) *dyn.Pipeline { return joinPipeline(lake) },
+		spine:  true,
+		tables: joinTables,
+		days:   joinDays,
+	}, {
+		// The same join without a budget, so that the two backends are
+		// held to the same crash matrix and a failure can be told apart
+		// from one the join itself has.
+		name:   "join_memory",
+		def:    func(lake *lake, _ int) *dyn.Pipeline { return joinPipeline(lake) },
+		tables: joinTables,
+		days:   joinDays,
 	}}
 }
 
@@ -153,11 +183,47 @@ func acidPolicy() table.Policy {
 	}
 }
 
+// acidStateBudget is the memory a spine-backed case gives the whole
+// pipeline. It is small so that the write buffer fills and runs are
+// written and merged inside a few epochs of a few rows, which is what
+// makes the crash matrix cover the spine's own writes at all.
+const acidStateBudget = 4 << 20
+
 // crashLake returns a lake whose landing, tables and checkpoints all live
-// in s, so that every write of a run is recorded in one journal.
+// in s, so that every write of a run is recorded in one journal. A
+// spine-backed case also needs a local directory for its operator state;
+// that disk is not part of the journal, because it is the machine's own
+// and a crash of the process does not take it away.
 func crashLake(t *testing.T, store *crashfs.Store, files int) *lake {
-	return &lake{t: t, landing: store.URL("landing"), storage: store.URL("lake"), ckpt: store.URL("ckpt"), files: files}
+	return &lake{
+		t: t, landing: store.URL("landing"), storage: store.URL("lake"), ckpt: store.URL("ckpt"),
+		files: files, scratch: t.TempDir(),
+	}
 }
+
+// joinPipeline joins two streaming tables built from the same landing
+// files. Its join is the operator phase 0 moves onto the spine, so this is
+// the pipeline whose state a spine-backed crash case exercises.
+func joinPipeline(lake *lake) *dyn.Pipeline {
+	pipeline := dyn.NewPipeline("orders", dyn.Storage(lake.storage))
+	pipeline.StreamingTable("events", pipeline.ReadFiles("raw", lake.landing, dyn.JSON))
+	pipeline.StreamingTable("sales", pipeline.ReadTable("events").Where("kind = 'sale'").Select("id", "user", "amount"))
+	pipeline.StreamingTable("people", pipeline.ReadTable("events").Where("kind = 'person'").SelectExpr("id", "user AS person", "city"))
+	joined := pipeline.ReadTable("sales").Join(pipeline.ReadTable("people"), "user = person")
+	pipeline.MaterializedView("by_city", joined.GroupBy("city").Agg(dyn.Sum("amount").As("total")))
+	return pipeline
+}
+
+var joinDays = [][]string{
+	{`{"kind":"person","id":1,"user":"ann","city":"oslo"}`, `{"kind":"person","id":2,"user":"bo","city":"rome"}`,
+		`{"kind":"sale","id":10,"user":"ann","amount":4}`},
+	{`{"kind":"sale","id":11,"user":"bo","amount":7}`, `{"kind":"sale","id":12,"user":"ann","amount":2}`,
+		`{"kind":"person","id":3,"user":"cy","city":"oslo"}`},
+	{`{"kind":"sale","id":13,"user":"cy","amount":5}`, `{"kind":"person","id":4,"user":"di","city":"rome"}`,
+		`{"kind":"sale","id":14,"user":"di","amount":9}`},
+}
+
+var joinTables = []string{"events", "sales", "people", "by_city"}
 
 // snap reads the named tables of l. A table with no commits reads empty.
 func snap(t *testing.T, lake *lake, names []string) map[string]map[string]int64 {
@@ -266,6 +332,13 @@ func runCrashMatrix(t *testing.T, testCase acidCase) {
 		t.Fatalf("the recorded run changed nothing; the matrix would prove nothing")
 	}
 	t.Logf("the recorded epoch of %s wrote %d objects:\n%s", testCase.name, end-mark, rec.Trace(mark, end))
+	if testCase.spine {
+		// Without this the case would pass while the spine was never
+		// turned on, and the matrix would prove nothing about it.
+		if runs := countRunFiles(t, lake.scratch); runs == 0 {
+			t.Fatalf("the spine-backed case left no run file under %s", lake.scratch)
+		}
+	}
 
 	// The reference: the final definition over the same days, from scratch.
 	refStore := crashfs.New()
@@ -293,7 +366,7 @@ func runCrashMatrix(t *testing.T, testCase acidCase) {
 			}
 			t.Run(name, func(t *testing.T) {
 				img := rec.Image(at, crashVariant.model, crashVariant.tear)
-				checkCrashImage(t, testCase, img, pipeline, before, after, third)
+				checkCrashImage(t, testCase, img, pipeline, before, after, third, lake.scratch)
 			})
 		}
 	}
@@ -303,10 +376,17 @@ func runCrashMatrix(t *testing.T, testCase acidCase) {
 // process finds, that a rerun converges on the clean result, and that the
 // pipeline keeps working for one more epoch.
 func checkCrashImage(t *testing.T, testCase acidCase, img *crashfs.Store, pipeline string,
-	before, after, third map[string]map[string]int64,
+	before, after, third map[string]map[string]int64, spineSource string,
 ) {
 	t.Helper()
 	crashedLake := crashLake(t, img, 2)
+	if testCase.spine {
+		// The scratch disk is the machine's and survives the crash, so the
+		// image starts from the state the recorded run left on it. Runs
+		// written for an epoch that never committed are there too, which is
+		// exactly what a crash leaves and what prune has to collect.
+		copyTree(t, spineSource, crashedLake.scratch)
+	}
 	checkpoint, err := ReadCheckpoint(t.Context(), crashedLake.ckpt, pipeline)
 	if err != nil {
 		t.Fatalf("read the checkpoints after the crash: %v", err)
@@ -367,4 +447,53 @@ func checkCrashImage(t *testing.T, testCase acidCase, img *crashfs.Store, pipeli
 		t.Fatalf("the epoch after recovery does not equal a clean run:%s\nwant:%s",
 			showTables(got), showTables(third))
 	}
+}
+
+// copyTree copies a directory tree, for a crash image that starts from the
+// local disk the recorded run left behind.
+func copyTree(t *testing.T, from, to string) {
+	t.Helper()
+	if _, err := os.Stat(from); errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	err := filepath.WalkDir(from, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(from, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(to, rel)
+		if entry.IsDir() {
+			return os.MkdirAll(target, 0o777)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o666)
+	})
+	if err != nil {
+		t.Fatalf("copy the operator state of the recorded run: %v", err)
+	}
+}
+
+// countRunFiles counts the run files a spine left under dir.
+func countRunFiles(t *testing.T, dir string) int {
+	t.Helper()
+	runs := 0
+	err := filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".run") {
+			runs++
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", dir, err)
+	}
+	return runs
 }
