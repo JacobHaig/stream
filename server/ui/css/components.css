@@ -579,3 +579,50 @@ pre.code .p-br { color: var(--text-muted); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ---- the data panel (inspect.js) ------------------------------------------------- */
+/* Rows at one node. The weight column and the struck-through retraction are
+   not decoration: the engine sends changes, not rows, and a panel that drew
+   them alike would lie the first time a row was taken away. */
+
+.inspector { border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-panel); overflow: hidden; }
+.insp-bar { display: flex; flex-wrap: wrap; gap: var(--space-5); align-items: center; justify-content: space-between;
+  padding: var(--space-4) var(--space-5); border-bottom: 1px solid var(--border-subtle); background: var(--surface-raised); }
+.insp-left, .insp-right { display: flex; gap: var(--space-4); align-items: center; flex-wrap: wrap; }
+.insp-bar .tabs { border: 0; margin: 0; overflow: visible; }
+.insp-node { height: var(--control-height-sm); max-width: 280px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  background: var(--surface-panel); color: var(--text-primary); font-size: var(--text-sm); padding: 0 var(--space-3); }
+.insp-head { display: flex; gap: var(--space-4); align-items: center; flex-wrap: wrap;
+  padding: var(--space-3) var(--space-5); border-bottom: 1px solid var(--border-subtle); font-size: var(--text-sm); color: var(--text-muted); }
+.insp-src { text-transform: uppercase; letter-spacing: var(--tracking-wide); font-size: var(--text-2xs); font-weight: var(--weight-semibold);
+  padding: 1px var(--space-3); border-radius: var(--radius-pill); border: 1px solid var(--border-strong); color: var(--text-secondary); }
+.insp-src.src-tap { color: var(--status-ok-fg); border-color: var(--status-ok-fg); }
+.insp-src.src-preview { color: var(--accent); border-color: var(--accent-border); }
+.insp-warn { color: var(--status-warning-fg); font-weight: var(--weight-semibold); }
+.insp-note { padding: var(--space-4) var(--space-5); color: var(--text-muted); font-size: var(--text-sm); }
+.insp-body { max-height: 520px; overflow: auto; }
+.insp-pip { width: 8px; height: 8px; border-radius: 50%; background: var(--border-strong); }
+.insp-pip.on { background: var(--status-ok-solid); animation: insp-beat 1.6s var(--ease) infinite; }
+@keyframes insp-beat { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+
+.insp-tbl th { white-space: nowrap; }
+.insp-type { font-size: var(--text-2xs); color: var(--text-faint); font-weight: var(--weight-regular); text-transform: none; }
+.insp-tbl td, .insp-tbl th { vertical-align: top; }
+.insp-w { width: 40px; text-align: right; font-variant-numeric: tabular-nums; font-weight: var(--weight-semibold); }
+.insp-at { width: 56px; color: var(--text-faint); }
+td.w-add { color: var(--diff-added-fg); }
+td.w-del { color: var(--diff-removed-fg); }
+.insp-tbl tr.retracted td { background: var(--status-error-soft); }
+.insp-tbl tr.retracted td:not(.insp-w):not(.insp-at) { text-decoration: line-through; text-decoration-color: var(--diff-removed-fg); }
+.v-null { color: var(--text-faint); font-style: italic; }
+.v-num { font-variant-numeric: tabular-nums; }
+.insp-nulls { color: var(--status-warning-fg); }
+.insp-why { color: var(--text-secondary); max-width: 320px; }
+.insp-top .chip { margin-right: var(--space-2); }
+
+.insp-counts { padding: var(--space-4) var(--space-5); font-size: var(--text-sm); border-bottom: 1px solid var(--border-subtle); }
+.insp-drop-count { color: var(--status-warning-fg); font-weight: var(--weight-semibold); }
+.insp-sides { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-5); padding: var(--space-5); }
+@media (max-width: 900px) { .insp-sides { grid-template-columns: 1fr; } }
+.insp-side-head { font-size: var(--text-xs); text-transform: uppercase; letter-spacing: var(--tracking-wide);
+  color: var(--text-muted); margin-bottom: var(--space-3); }

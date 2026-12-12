@@ -2,3 +2,5 @@
   A draft pipeline can now be run over a bounded prefix of its real sources
 - 2026-12-11 · feat/data-inspector · feat(engine): live per-node data taps, off unless someone is watching (5 files)
   A watcher can now see a bounded, deterministic sample of the rows going
+- 2026-12-12 · feat/data-inspector · feat(inspect): one rows response, four sources, served per node (13 files)
+  A developer can now ask what any node of a pipeline did to the rows, and

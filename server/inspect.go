@@ -381,6 +381,9 @@ func previewComparison(report *inspect.Report, step *inspect.Step, ask rowsAsk) 
 		Columns: step.ColumnDiff}
 	operator := step.Node
 	comparison.Operator = &operator
+	// The header counts the rows the panel is showing, which are the ones
+	// coming out.
+	comparison.Provenance = comparison.Output.Provenance
 	if comparison.Columns == nil {
 		comparison.Columns = []inspect.ColumnDiff{}
 	}
@@ -770,15 +773,24 @@ func (srv *Server) frame(ask rowsAsk) (engine.Tap, bool) {
 	if len(history) == 0 {
 		return engine.Tap{}, false
 	}
-	if ask.anyEpoch {
-		return history[len(history)-1], true
+	if !ask.anyEpoch {
+		for index := len(history) - 1; index >= 0; index-- {
+			if history[index].Epoch == ask.epoch {
+				return history[index], true
+			}
+		}
+		return engine.Tap{}, false
 	}
+	// A pipeline on a short trigger runs epochs that change nothing, and
+	// the newest epoch is usually one of them. Asked for no epoch in
+	// particular, answer with the newest one that moved a row through this
+	// node; the response names the epoch, so nothing is hidden.
 	for index := len(history) - 1; index >= 0; index-- {
-		if history[index].Epoch == ask.epoch {
+		if node, found := frameNode(history[index], ask.node); found && node.RowsIn+node.RowsOut > 0 {
 			return history[index], true
 		}
 	}
-	return engine.Tap{}, false
+	return history[len(history)-1], true
 }
 
 // frameNode returns one node of a frame.

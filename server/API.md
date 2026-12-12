@@ -36,8 +36,8 @@ Conventions:
 - Auth: when a token is set (`server.Token`, config `server.auth_token`, or
   `STREAM_TOKEN`), every endpoint
   except `/healthz` and `/readyz` needs `Authorization: Bearer <token>`. The
-  SSE endpoint also accepts `?token=` because `EventSource` cannot send
-  headers. Without a token, a server that listens on a non-loopback address
+  SSE endpoints (`/api/events` and `/api/inspect/{p}/tap`) also accept
+  `?token=` because `EventSource` cannot send headers. Without a token, a server that listens on a non-loopback address
   is read-only: control POSTs return 403, unless `server.AllowUnauthenticated()`
   (config `server.allow_unauthenticated`) is set.
 - Engine decisions (`decision.kind`) are the engine's words: `new`,
@@ -72,6 +72,12 @@ Conventions:
 | `GET /api/metrics?since=` | `MetricSeries`: runtime, table, state and source series (`since` is RFC 3339 or unix ms) |
 | `GET /api/log?pipeline=&type=&level=&update=&limit=` | `Log`: event log, newest last (limit default 200, max 2000) |
 | `GET /api/events` | Server-Sent Events, see below |
+| `GET /api/inspect/{p}/nodes` | the nodes of a pipeline's graph, and the epochs it remembers |
+| `GET /api/inspect/{p}/nodes/{node}/rows?source=&epoch=&side=&limit=` | `inspect.Rows`: the rows at one node |
+| `GET /api/inspect/{p}/nodes/{node}/compare?source=&epoch=&limit=` | `inspect.Comparison`: rows in beside rows out |
+| `GET /api/inspect/{p}/nodes/{node}/profile?source=&epoch=` | `inspect.ProfileSet`: one profile per output column |
+| `GET /api/inspect/{p}/tap?nodes=&rows=&profiles=` | Server-Sent Events, one frame per epoch, see below |
+| `POST /api/inspect/{p}/preview` | `inspect.Report`: every step of a bounded run that writes nothing |
 | `POST /api/pipelines/{p}/run` | `ControlResult`: queue an update now (cause `manual`) |
 | `POST /api/pipelines/{p}/full-refresh` | `ControlResult`: queue a full refresh (and of its downstreams) |
 | `POST /api/pipelines/{p}/pause` | `ControlResult`: no new updates; a running one finishes |
@@ -556,6 +562,154 @@ that, or from an earlier process (the server restarted), the server sends
 `event: reset` (data `{}`): reload from the API. `?after=<id>` does the
 same as `Last-Event-ID`; a bare number is a sequence of this process, and a
 value that is not an id is a 400.
+
+## The data inspector
+
+The rows themselves, at any node of a pipeline. Four sources fill **one**
+response shape (`inspect.Rows`), so a panel that shows rows is one panel and
+not four:
+
+| `source` | what it is | when |
+|---|---|---|
+| `preview` | a run over a bounded prefix of the real sources, computed and thrown away | asked for; nothing is written |
+| `tap` | an epoch of a pipeline that is running now | a run is in flight |
+| `recorded` | an epoch a watched pipeline remembers | a past epoch |
+| `committed` | the stored rows of a table | a table node |
+
+**Taps cost nothing when nobody is watching.** A pipeline with no open tap
+stream pays one atomic load per epoch, remembers no epochs, and samples no
+rows; the rows and profile endpoints then answer with an empty response and
+a `note` saying so. Opening `GET /api/inspect/{p}/tap` turns the taps on for
+that pipeline and closing it turns them off again and drops what was
+remembered (at most 32 epochs). Nothing a tap does changes what a pipeline
+computes or writes: it reads the batches an epoch has already made, after
+the epoch committed.
+
+### GET /api/inspect/{p}/nodes
+
+The compiled graph, without running anything, and the epochs still in hand.
+`node` ids are operator ids of the current definition.
+
+```json
+{"pipeline":"ingest","watching":true,
+ "nodes":[{"node":0,"label":"source orders_files","kind":"source","op":"scan","inputs":[],"source":"orders_files"},
+          {"node":1,"label":"table orders","kind":"table","op":"table","table":"orders","inputs":[0]}],
+ "epochs":[{"epoch":3,"run":"4","time":"2026-12-11T10:04:11Z","nodes":2}]}
+```
+
+A pipeline the inspector cannot compile (one built in Go code, or one whose
+sources are unreadable) answers 200 with `error` set and no nodes, because
+its remembered epochs are still worth showing.
+
+### GET /api/inspect/{p}/nodes/{node}/rows
+
+`source` is `tap`, `recorded` (the default), `preview` or `committed`;
+`side` is `out` (the default), `in` (the rows the node read) or `dropped`;
+`epoch` names one remembered epoch, and without it the answer is the newest
+epoch that moved a row through this node, which on a short trigger is not
+the newest epoch; `limit` is 1 to 500, default 10.
+
+```json
+{"node":"2","operator":2,"label":"filter","kind":"operator","side":"out","source":"tap",
+ "provenance":{"run":"18","epoch":14,"sampled":200,"of":1480,"truncated":true,
+               "files_read":3,"bytes_read":245295,"wrote_anything":false,
+               "computed_at":"2026-12-11T10:04:11Z"},
+ "schema":[{"name":"id","type":"int","nullable":true}],
+ "rows":[[1],[2]],
+ "weights":[1,-1],
+ "at":[0,7],
+ "dropped":[{"row":[4],"weight":1,"at":3,"by":"valid_amount","why":"amount > 0"}]}
+```
+
+Three parts of it are not optional:
+
+- **`weights`** is the Z-set weight of each row: `+1` adds a row, `-1` takes
+  one away. A node's epoch output is a set of *changes*, not a snapshot, so
+  a reader that draws them as plain rows lies the first time a row is
+  retracted.
+- **`provenance.wrote_anything`** says whether getting these rows wrote to a
+  table, a checkpoint or a sink. Looking never writes, so it is `false`.
+- **`provenance.truncated` with `of`** says the rows are a sample of a
+  larger batch. An aggregate over a sample is a sample aggregate.
+
+`rows[i]`, `weights[i]` and `at[i]` describe the same change; `at` is its
+place in the whole batch. `origins`, when present, says which file and line
+each row came from.
+
+### GET /api/inspect/{p}/nodes/{node}/compare
+
+The rows that went into one node beside the rows that came out, with the
+alignment worked out from the batches themselves (`row`: one out for each
+in; `keep`: the output is the input minus the dropped rows; `none`: a join,
+an aggregate or an AUTO CDC table, which rebuilds its rows).
+
+```json
+{"node":"2","label":"filter","source":"tap","align":"keep",
+ "rows_in":1480,"rows_out":46,"dropped":1434,
+ "in":{"...":"an inspect.Rows"},"out":{"...":"an inspect.Rows"},
+ "columns":[{"name":"net","change":"added","to":"int","at":3}],
+ "pairs":[{"at":0,"weight":1,"in":[1],"out":[1],"out_at":0}]}
+```
+
+`pairs` is filled for `source=preview`, which has the plan's conditions in
+hand and can say which one each dropped row failed.
+
+### GET /api/inspect/{p}/nodes/{node}/profile
+
+One profile per output column over the rows that were sampled: type, nulls,
+distinct, min, max, the most common values, and a histogram for a number, a
+date or a timestamp column. `provenance.sampled` and `of` say how much of
+the epoch the profile saw.
+
+### POST /api/inspect/{p}/preview
+
+Runs the pipeline over a bounded prefix of its real sources and reports what
+every step did to the rows. Nothing is committed: no table is written and no
+checkpoint is saved. The body is optional:
+
+```json
+{"node": 2, "rows": 2000, "bytes": 8388608, "sample": 10, "focus": 50, "timeout_ms": 15000}
+```
+
+`node` is the step described in full (its rows paired with its input's, and
+its dropped rows with the reason each was dropped); `rows` and `bytes` bound
+what each source reads. The answer is an `inspect.Report`: the sources it
+read, every step in topological order with its counts, columns, sample and
+profiles, and `warnings` such as "this pipeline aggregates: counts and sums
+below are over the sample, not over all the data".
+
+### GET /api/inspect/{p}/tap (SSE)
+
+One `tap` event per epoch, for as long as the stream is read, and nothing
+before or after. `nodes` is a comma-separated list of operator ids (default:
+every node); `rows` is how many rows each sampled node shows, 1 to 500
+(default 10); `profiles=1` adds a profile of each sampled node.
+
+```
+retry: 3000
+
+id: 14
+event: tap
+data: {"pipeline":"ingest","epoch":14,"time":"2026-12-11T10:04:11Z","run":"18","live":true,"source":"tap",
+       "nodes":[{"id":2,"label":"filter","kind":"operator","inputs":[1],"rows_in":1480,"rows_out":46,
+                 "added":46,"removed":0,"duration_us":312,"align":"keep","dropped_in":1434,
+                 "sample":{"columns":[{"name":"id","type":"int","nullable":true}],
+                           "rows":[{"at":0,"weight":1,"values":[1]}],"total":46,"shown":10},
+                 "dropped_rows":[{"at":3,"weight":1,"in":[4],"out_at":-1,
+                                  "drop":{"reason":"filter","text":"amount > 0"}}]}]}
+```
+
+It is its own stream, not an event on `/api/events`, for two reasons: a
+watcher's options belong to one client, and a frame arrives once per epoch,
+which on a 500 ms trigger is twice a second. **A tap is a patch to one
+panel**: a client must apply it to the rows it is showing and must not use
+it to invalidate caches or reload a page's data.
+
+The stream replays the epochs the pipeline remembers when it opens, each
+with its epoch number as the SSE `id`. A watcher that does not keep up
+misses epochs rather than holding the pipeline up, and the next frame it
+takes says how many in `missed`. `live` is false for a replayed epoch of a
+pipeline that is no longer running.
 
 ## Control
 

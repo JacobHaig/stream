@@ -187,6 +187,12 @@ func TestInspectShowsRowsAtEveryNode(t *testing.T) {
 	if len(compare.Output.Dropped) == 0 {
 		t.Fatal("a filter that dropped rows listed none of them")
 	}
+	// The header counts the rows the panel shows, which are the ones
+	// coming out; a comparison that counted nothing would read "0 rows"
+	// above a table full of them.
+	if compare.Provenance.Sampled != len(compare.Output.Rows) {
+		t.Errorf("compare header says %d rows over a table of %d", compare.Provenance.Sampled, len(compare.Output.Rows))
+	}
 
 	// The dropped side on its own, for the panel's third tab.
 	var dropped inspect.Rows
@@ -277,6 +283,25 @@ func TestInspectPreviewWritesNothing(t *testing.T) {
 	}
 	if rows.Provenance.FilesRead == 0 {
 		t.Error("a preview that read a file reported no files read")
+	}
+
+	var compare inspect.Comparison
+	api.get(fmt.Sprintf("/api/inspect/ingest/nodes/%d/compare?source=preview&limit=20", node), &compare)
+	if compare.RowsIn != 8 || compare.RowsOut != 4 || compare.Align != inspect.AlignKeep {
+		t.Errorf("preview compare = %d in, %d out, align %q; want 8/4/keep", compare.RowsIn, compare.RowsOut, compare.Align)
+	}
+	if compare.Provenance.Sampled != len(compare.Output.Rows) {
+		t.Errorf("compare header says %d rows over a table of %d", compare.Provenance.Sampled, len(compare.Output.Rows))
+	}
+	// A preview knows the condition each dropped row failed, because it
+	// compiled the pipeline and has the plan's checks in hand.
+	if len(compare.Output.Dropped) == 0 {
+		t.Fatal("the preview dropped 4 rows and explained none")
+	}
+	for _, dropped := range compare.Output.Dropped {
+		if !strings.Contains(dropped.Why, "page") {
+			t.Errorf("dropped row %+v, want the page condition as the reason", dropped)
+		}
 	}
 }
 

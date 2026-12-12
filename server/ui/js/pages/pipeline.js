@@ -6,12 +6,16 @@ import { barChart } from '../charts.js';
 import { renderDAG, nodeTipHTML } from '../dag.js';
 import { kpi, card, table, stateBadge, causeText, controls, errorBox, pipelineLink, dot, whenCell } from '../components.js';
 import { liveReloader } from './live.js';
+import { inspector } from '../inspect.js';
 
 export async function mount(ctx) {
   const name = ctx.args.pipeline;
   ctx.setCrumbs([{ label: 'Pipelines', href: '#/pipelines' }, { label: name }]);
   const el = h('div');
   let lastSig = '', dagBox = null;
+  // The data panel keeps its own live stream and its own state, so it is
+  // built once and moved, never rebuilt by a repaint.
+  const panel = inspector({ pipeline: name });
 
   async function load() {
     const [p, ups, all] = await Promise.all([api.pipeline(name), api.updates(name, { limit: 50 }), api.pipelines().catch(() => ({ links: [] }))]);
@@ -119,6 +123,9 @@ export async function mount(ctx) {
       // the graph gets the full width; the updates rail sits beside the charts
       card('Pipeline graph', dagBox, { hint: lu ? `colored by update #${lu.id} · badges show each table's last recompute` : '', tools: lu ? h('a', { class: 'btn sm', href: `#/update/${encodeURIComponent(name)}/${encodeURIComponent(lu.id)}` }, 'Open update #' + lu.id) : null }),
       h('div', { style: { height: '16px' } }),
+      card('Data at a node', panel.el, { flush: true,
+        hint: 'the rows going through one step, live while the pipeline runs · looking never writes anything' }),
+      h('div', { style: { height: '16px' } }),
       h('div', { class: 'grid g-side-l' },
         card('Updates', rail, { flush: true, hint: `${ups.length} shown` }),
         h('div', { class: 'stack' }, card('Update duration', durChart), card('Rows added and removed', rowsChart))),
@@ -129,7 +136,7 @@ export async function mount(ctx) {
 
   await load();
   const live = liveReloader(load, { tick: 5000, filter: (ev) => !ev.data || !ev.data.pipeline || ev.data.pipeline === name || ev.type === 'reconnected' });
-  return { el, onLive: live.onLive, destroy: live.destroy };
+  return { el, onLive: live.onLive, destroy: () => { panel.destroy(); live.destroy(); } };
 }
 
 // reconcile makes the header, the KPIs and the updates rail agree. The
