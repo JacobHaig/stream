@@ -151,7 +151,7 @@ button { font: inherit; color: inherit; }
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3);
   height: var(--control-height); padding: 0 var(--space-5);
-  border-radius: var(--radius-sm); border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm); border: 1px solid var(--border-control);
   background: var(--surface-panel); color: var(--text-primary);
   font-weight: var(--weight-medium); font-size: var(--text-sm);
   cursor: pointer; white-space: nowrap; text-decoration: none;
@@ -179,7 +179,7 @@ button { font: inherit; color: inherit; }
 .icon-btn:hover { background: var(--surface-hover); color: var(--text-primary); }
 .icon-btn svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.7; }
 
-.seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); overflow: hidden; background: var(--surface-panel); }
+.seg { display: inline-flex; border: 1px solid var(--border-control); border-radius: var(--radius-sm); overflow: hidden; background: var(--surface-panel); }
 .seg button { border: 0; background: none; padding: 0 var(--space-5); height: var(--control-height-sm); font-size: var(--text-sm); cursor: pointer; color: var(--text-secondary); }
 .seg button + button { border-left: 1px solid var(--border); }
 .seg button:hover { background: var(--surface-hover); color: var(--text-primary); }
@@ -194,13 +194,13 @@ button { font: inherit; color: inherit; }
 
 .input, input.search, select.sel, .select, textarea.input {
   height: var(--control-height); min-width: 0;
-  border-radius: var(--radius-sm); border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm); border: 1px solid var(--border-control);
   background: var(--surface-panel); color: var(--text-primary);
   padding: 0 var(--space-4); font: inherit; font-size: var(--text-sm);
 }
 textarea.input { height: auto; padding: var(--space-4); line-height: var(--leading-normal); resize: vertical; }
 .input::placeholder, input.search::placeholder, textarea.input::placeholder { color: var(--text-faint); }
-.input:hover, input.search:hover, select.sel:hover { border-color: var(--text-faint); }
+.input:hover, input.search:hover, select.sel:hover { border-color: var(--text-muted); }
 .input[aria-invalid="true"], .input.invalid { border-color: var(--status-error-solid); }
 .input[disabled] { opacity: .5; cursor: not-allowed; }
 input.search { width: 240px; }
@@ -210,7 +210,7 @@ select.sel, .select { padding-right: var(--space-5); cursor: pointer; }
    what was typed parses. */
 .expr {
   display: flex; align-items: stretch; gap: 0; min-width: 0;
-  border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  border: 1px solid var(--border-control); border-radius: var(--radius-sm);
   background: var(--surface-code); overflow: hidden;
 }
 .expr:focus-within { border-color: var(--focus-ring-color); box-shadow: 0 0 0 1px var(--focus-ring-color); }
@@ -260,7 +260,7 @@ select.sel, .select { padding-right: var(--space-5); cursor: pointer; }
 }
 .badge.lg { height: 24px; font-size: var(--text-sm); padding: 0 var(--space-5); }
 .badge .dot { width: 6px; height: 6px; background: currentColor; box-shadow: none; }
-.badge.outline { background: none; border-color: var(--border-strong); color: var(--text-secondary); font-weight: var(--weight-medium); }
+.badge.outline { background: none; border-color: var(--border-control); color: var(--text-secondary); font-weight: var(--weight-medium); }
 
 .badge.st-ok, .badge.sem-ok { --badge-fg: var(--status-ok-fg); --badge-soft: var(--status-ok-soft); --badge-border: var(--status-ok-border); }
 .badge.st-running, .badge.sem-running { --badge-fg: var(--status-running-fg); --badge-soft: var(--status-running-soft); --badge-border: var(--status-running-border); }

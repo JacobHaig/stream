@@ -114,6 +114,10 @@
   --border-subtle: light-dark(#edf0f4, #1a222c);
   --border: light-dark(#dde2e9, #26313d);
   --border-strong: light-dark(#c3ccd7, #3a4858);
+  /* A line that carries meaning rather than decorating: the only edge a
+     button or an input has, and a chart's zero axis. WCAG 1.4.11 asks 3:1
+     of it, which a hairline between two table rows does not owe. */
+  --border-control: light-dark(#818a9b, #5e6b7d);
 
   /* ---- text ------------------------------------------------------------- */
 
@@ -123,7 +127,10 @@
   --text-muted: light-dark(#596577, #8d9cb0);
   --text-faint: light-dark(#67727f, #7e8da1);
   --text-inverse: light-dark(#ffffff, #0b0e13);
-  --text-on-accent: #ffffff;
+  /* A filled button is bright in dark and deep in light, so its label flips
+     with it: white on the light theme's blue, near-black on the dark
+     theme's. White on a bright dark-theme fill measures 3.6:1. */
+  --text-on-accent: light-dark(#ffffff, #0b1220);
 
   /* ---- accent ----------------------------------------------------------- */
 
@@ -210,7 +217,7 @@
   --type-time: light-dark(#6936c9, #b492f9);
   --type-binary: light-dark(#7a5230, #cc9a6b);
   --type-complex: light-dark(#a8277a, #f07ec0);
-  --type-null: light-dark(#78828f, #76838f);
+  --type-null: light-dark(#6b7682, #76838f);
 
   /* ---- diff ------------------------------------------------------------- */
 
@@ -260,7 +267,7 @@
   /* ---- chart furniture -------------------------------------------------- */
 
   --chart-grid: light-dark(#e7ebf1, #1e2733);
-  --chart-axis: light-dark(#c3ccd7, #3a4858);
+  --chart-axis: var(--border-control);
   --chart-label: light-dark(#6a7584, #7e8da1);
   --chart-area-opacity: .14;
 }
