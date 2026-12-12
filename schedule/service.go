@@ -954,6 +954,14 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 	if errors.Is(err, engine.ErrStopped) {
 		err = nil // the service is shutting down
 	}
+	// Whether this update was stopped rather than finished, decided once
+	// and before anything slow runs: the history below and the error
+	// endUpdate keeps must say the same thing. Reading uctx twice let a
+	// cancel that arrives in between make an update the history records
+	// as failed into no error at all, and a once pipeline's job then
+	// ended 0 after it failed. The log read below takes long enough on
+	// its own for such a cancel to land.
+	interrupted := uctx.Err() != nil || res.State == engine.StateStopped
 	// The engine writes its last events before RunPipeline returns, so
 	// reading the log now puts the model in step with the update that
 	// just ended. Without it the next update of this pipeline could open
@@ -968,7 +976,7 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 			// Not a failure: the upstream's refresh commits, which wakes
 			// this pipeline again.
 			s.rec.Cancel(p.name, observe.UpdateWaiting, "waiting for the full refresh of an upstream pipeline")
-		case uctx.Err() != nil || res.State == engine.StateStopped:
+		case interrupted:
 			s.rec.Cancel(p.name, observe.UpdateCanceled, "canceled")
 		case err != nil:
 			s.rec.Cancel(p.name, observe.UpdateFailed, err.Error())
@@ -990,7 +998,7 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 		p.waiting = ""
 	}
 	s.mu.Unlock()
-	if (uctx.Err() != nil || res.State == engine.StateStopped) && err != nil {
+	if interrupted && err != nil {
 		err = nil // canceled or shut down: not a failure
 	}
 	s.endUpdate(p, req, err)

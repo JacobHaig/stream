@@ -12,8 +12,16 @@
 // The program writes four files while the pipeline runs. The first three
 // are renamed into place, the way the file source asks for. The fourth is
 // written in pieces under its final name, which a writer that cannot
-// rename does; the settle window holds the epoch back until it stops
-// growing, so the whole file is read and no row is lost.
+// rename does; the source's settle window (stream.SettleFor) leaves that
+// file alone until it stops growing, so the whole file is read and no row
+// is lost.
+//
+// The two settle windows are not the same thing. The trigger's window
+// (schedule.OnArrival) decides when an update starts, and gathers a burst
+// of files into few epochs. An update then runs epochs back to back until
+// its input is consumed, and those later epochs ask the source for the
+// files directly, so only the source's own window keeps a file that is
+// still being written out of them.
 package main
 
 import (
@@ -110,13 +118,17 @@ func run(ctx context.Context, out io.Writer, dir string, runFor, check, settle t
 	fmt.Fprintf(out, "Data folder: %s\n", dir)
 
 	// 2. Define the pipeline: every order, and the spend of each customer.
+	//    SettleFor leaves a file alone until it has not been modified for
+	//    settle, which is what the file written in pieces needs: every
+	//    epoch asks the source for its files, so this is the only window
+	//    that holds for all of them.
 	landing := filepath.Join(dir, "landing", "orders")
 	if err := os.MkdirAll(landing, 0o755); err != nil {
 		return err
 	}
 	lake := filepath.Join(dir, "lake")
 	pipeline := stream.NewPipeline("shop", stream.Storage(lake))
-	orders := pipeline.StreamingTable("orders", pipeline.ReadFiles("order_files", landing, stream.JSON))
+	orders := pipeline.StreamingTable("orders", pipeline.ReadFiles("order_files", landing, stream.JSON, stream.SettleFor(settle)))
 	spend := orders.GroupBy("customer_id").Agg(stream.Sum("amount").As("spent"))
 	pipeline.MaterializedView("spend_per_customer", spend)
 
@@ -213,8 +225,8 @@ func watch(ctx context.Context, out io.Writer, rec *observe.Recorder, start time
 }
 
 // write drops the files into the landing folder while the pipeline runs.
-// The last file is written in pieces, leaving gaps shorter than the settle
-// window, so the epoch waits for the writer to finish.
+// The last file is written in pieces, leaving gaps well inside the settle
+// window, so the source leaves it alone until the writer is done.
 func write(ctx context.Context, out io.Writer, landing string, start time.Time, settle time.Duration) {
 	pause := func(delay time.Duration) bool {
 		select {
@@ -254,7 +266,7 @@ func write(ctx context.Context, out io.Writer, landing string, start time.Time, 
 			return
 		}
 		fmt.Fprintf(out, "  t+%4dms  wrote line %d of %s (still open)\n", time.Since(start).Milliseconds(), i+1, name)
-		if !pause(settle / 2) {
+		if !pause(settle / 4) { // well inside the window, so the file is held
 			return
 		}
 	}

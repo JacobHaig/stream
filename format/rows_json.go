@@ -38,12 +38,12 @@ import (
 // error.
 func JSONRows(r io.Reader, opts ...RowsOption) *RowReader {
 	c := newRowsConfig(opts)
-	j := &jsonRows{
+	reader := &jsonRows{
 		br: bufio.NewReaderSize(r, 64<<10),
 		ev: newEvolver(c),
 	}
-	j.dec = jsontext.NewDecoder(&j.in, jsontext.AllowDuplicateNames(true))
-	return &RowReader{next: j.next, ev: j.ev}
+	reader.dec = jsontext.NewDecoder(&reader.in, jsontext.AllowDuplicateNames(true))
+	return &RowReader{next: reader.next, ev: reader.ev}
 }
 
 type jsonRows struct {
@@ -59,6 +59,29 @@ type jsonRows struct {
 	scratch []byte    // unquoted string values and compacted nested values
 	pend    []pending // fields that need the slow path
 	arena   []byte    // names and raw values of pending fields
+
+	// The position each field of the last line resolved to, in the order
+	// the fields came, with their names back to back in seenNames. JSON
+	// Lines repeat the same fields in the same order line after line, so
+	// the field at a position is almost always the one that was there
+	// last time, and comparing the name's bytes is cheaper than hashing
+	// them and probing the evolver's map. Over a file of ten-field rows
+	// those lookups were a quarter of the decoding time.
+	//
+	// A remembered position stays right for the same reason the map's
+	// does: a schema only gains columns at the end, so a column that has
+	// a position keeps it. A name the schema does not know yet is not
+	// remembered, so it goes on reaching the map until the schema has it.
+	// The names are spans of one buffer, so a line whose fields come in
+	// another order rewrites them without allocating.
+	seen      []seenField
+	seenNames []byte
+}
+
+// seenField is where one field of the last line went.
+type seenField struct {
+	from, until int // the field's name, a span of seenNames
+	pos         int
 }
 
 type pending struct {
@@ -66,37 +89,37 @@ type pending struct {
 	kind      row.Kind
 }
 
-func (j *jsonRows) readLine() ([]byte, error) {
-	line, err := j.br.ReadSlice('\n')
+func (reader *jsonRows) readLine() ([]byte, error) {
+	line, err := reader.br.ReadSlice('\n')
 	if !errors.Is(err, bufio.ErrBufferFull) {
 		return line, err
 	}
-	j.long = append(j.long[:0], line...)
+	reader.long = append(reader.long[:0], line...)
 	for errors.Is(err, bufio.ErrBufferFull) {
-		line, err = j.br.ReadSlice('\n')
-		j.long = append(j.long, line...)
+		line, err = reader.br.ReadSlice('\n')
+		reader.long = append(reader.long, line...)
 	}
-	return j.long, err
+	return reader.long, err
 }
 
-func (j *jsonRows) fail(err error) error {
-	return &DecodeError{Format: "jsonl", Line: j.line, Err: err}
+func (reader *jsonRows) fail(err error) error {
+	return &DecodeError{Format: "jsonl", Line: reader.line, Err: err}
 }
 
-func (j *jsonRows) next() (row.Row, error) {
+func (reader *jsonRows) next() (row.Row, error) {
 	for {
-		line, readErr := j.readLine()
+		line, readErr := reader.readLine()
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
-			return row.Row{}, j.fail(readErr)
+			return row.Row{}, reader.fail(readErr)
 		}
 		if len(line) > 0 {
-			j.line++
+			reader.line++
 		}
 		if len(bytes.TrimSpace(line)) > 0 {
-			rw, err := j.parse(line)
+			rw, err := reader.parse(line)
 			if err != nil {
-				j.b.Reset()
-				return row.Row{}, j.fail(err)
+				reader.b.Reset()
+				return row.Row{}, reader.fail(err)
 			}
 			return rw, nil
 		}
@@ -106,30 +129,32 @@ func (j *jsonRows) next() (row.Row, error) {
 	}
 }
 
-func (j *jsonRows) parse(line []byte) (row.Row, error) {
-	j.in.Reset(line)
-	j.dec.Reset(&j.in, jsontext.AllowDuplicateNames(true))
-	j.pend = j.pend[:0]
-	j.arena = j.arena[:0]
-	ev := j.ev
-	tok, err := j.dec.ReadToken()
+func (reader *jsonRows) parse(line []byte) (row.Row, error) {
+	reader.in.Reset(line)
+	reader.dec.Reset(&reader.in, jsontext.AllowDuplicateNames(true))
+	reader.pend = reader.pend[:0]
+	reader.arena = reader.arena[:0]
+	ev := reader.ev
+	tok, err := reader.dec.ReadToken()
 	if err != nil {
 		return row.Row{}, err
 	}
 	if tok.Kind() != '{' {
 		return row.Row{}, fmt.Errorf("want a JSON object, got %v", tok.Kind())
 	}
-	for j.dec.PeekKind() != '}' {
-		rawName, err := j.dec.ReadValue()
+	field := 0
+	for reader.dec.PeekKind() != '}' {
+		rawName, err := reader.dec.ReadValue()
 		if err != nil {
 			return row.Row{}, err
 		}
-		name, err := j.unquoteName(rawName)
+		name, err := reader.unquoteName(rawName)
 		if err != nil {
 			return row.Row{}, err
 		}
-		pos, known := ev.lookup(name)
-		raw, err := j.dec.ReadValue()
+		pos, known := reader.lookupField(field, name)
+		field++
+		raw, err := reader.dec.ReadValue()
 		if err != nil {
 			return row.Row{}, err
 		}
@@ -138,10 +163,10 @@ func (j *jsonRows) parse(line []byte) (row.Row, error) {
 			case posIgnore:
 				continue
 			case posRescue:
-				ev.rescue(name, j.compact(raw))
+				ev.rescue(name, reader.compact(raw))
 				continue
 			}
-			ok, err := j.set(pos, raw)
+			ok, err := reader.set(pos, raw)
 			if err != nil {
 				return row.Row{}, err
 			}
@@ -150,64 +175,86 @@ func (j *jsonRows) parse(line []byte) (row.Row, error) {
 			}
 			// A conflict that cannot widen needs no evolve in Rescue mode.
 			if ev.mode == row.Rescue && !row.CanWiden(ev.schema.Column(pos).Kind, jsonKind(raw)) {
-				ev.rescue(name, j.compact(raw))
+				ev.rescue(name, reader.compact(raw))
 				continue
 			}
 		}
-		j.addPending(name, raw)
+		reader.addPending(name, raw)
 	}
-	if _, err := j.dec.ReadToken(); err != nil { // '}'
+	if _, err := reader.dec.ReadToken(); err != nil { // '}'
 		return row.Row{}, err
 	}
-	if _, err := j.dec.ReadToken(); !errors.Is(err, io.EOF) {
+	if _, err := reader.dec.ReadToken(); !errors.Is(err, io.EOF) {
 		if err == nil {
 			err = errors.New("more than one JSON value on the line")
 		}
 		return row.Row{}, err
 	}
-	if len(j.pend) > 0 {
-		if err := j.slowPath(); err != nil {
+	if len(reader.pend) > 0 {
+		if err := reader.slowPath(); err != nil {
 			return row.Row{}, err
 		}
 	}
-	ev.flushRescued(&j.b)
-	return j.b.Row(), nil
+	ev.flushRescued(&reader.b)
+	return reader.b.Row(), nil
+}
+
+// lookupField resolves the name of the field at position index of a line,
+// through what the last line's field at that position resolved to before
+// the evolver's map. See the seen field of jsonRows.
+func (reader *jsonRows) lookupField(index int, name []byte) (int, bool) {
+	if index < len(reader.seen) {
+		if field := reader.seen[index]; bytes.Equal(reader.seenNames[field.from:field.until], name) {
+			return field.pos, true
+		}
+		// The fields came in another order: drop this answer and every
+		// answer after it, and keep the names of the ones before it.
+		reader.seenNames = reader.seenNames[:reader.seen[index].from]
+		reader.seen = reader.seen[:index]
+	}
+	pos, known := reader.ev.lookup(name)
+	if known && index == len(reader.seen) {
+		from := len(reader.seenNames)
+		reader.seenNames = append(reader.seenNames, name...)
+		reader.seen = append(reader.seen, seenField{from: from, until: len(reader.seenNames), pos: pos})
+	}
+	return pos, known
 }
 
 // unquoteName returns the text of a raw field name, in a buffer of its own
 // that stays valid while the value is read and unquoted.
-func (j *jsonRows) unquoteName(raw []byte) ([]byte, error) {
+func (reader *jsonRows) unquoteName(raw []byte) ([]byte, error) {
 	// Copy even without escapes: raw is only valid until the next read.
 	inner := raw[1 : len(raw)-1]
 	if bytes.IndexByte(inner, '\\') < 0 {
-		j.nameBuf = append(j.nameBuf[:0], inner...)
-		return j.nameBuf, nil
+		reader.nameBuf = append(reader.nameBuf[:0], inner...)
+		return reader.nameBuf, nil
 	}
 	var err error
-	j.nameBuf, err = jsontext.AppendUnquote(j.nameBuf[:0], raw)
-	return j.nameBuf, err
+	reader.nameBuf, err = jsontext.AppendUnquote(reader.nameBuf[:0], raw)
+	return reader.nameBuf, err
 }
 
 // unquote returns the text of a raw JSON string. The result may alias raw or
-// j.scratch, so it is valid only until the next call.
-func (j *jsonRows) unquote(raw []byte) ([]byte, error) {
+// reader.scratch, so it is valid only until the next call.
+func (reader *jsonRows) unquote(raw []byte) ([]byte, error) {
 	inner := raw[1 : len(raw)-1]
 	if bytes.IndexByte(inner, '\\') < 0 {
 		return inner, nil
 	}
 	var err error
-	j.scratch, err = jsontext.AppendUnquote(j.scratch[:0], raw)
-	return j.scratch, err
+	reader.scratch, err = jsontext.AppendUnquote(reader.scratch[:0], raw)
+	return reader.scratch, err
 }
 
 // compact returns a nested value without whitespace; other values as is.
-func (j *jsonRows) compact(raw []byte) []byte {
+func (reader *jsonRows) compact(raw []byte) []byte {
 	if raw[0] != '{' && raw[0] != '[' {
 		return raw
 	}
-	v := jsontext.Value(append(j.scratch[:0], raw...))
+	v := jsontext.Value(append(reader.scratch[:0], raw...))
 	_ = v.Compact() // raw is valid JSON: the decoder checked it
-	j.scratch = v
+	reader.scratch = v
 	return v
 }
 
@@ -229,9 +276,9 @@ func jsonKind(raw []byte) row.Kind {
 
 // set stores raw at pos if it fits the column. It returns false if the
 // value does not fit (a new kind, or a string that does not parse).
-func (j *jsonRows) set(pos int, raw []byte) (bool, error) {
-	b := &j.b
-	col := j.ev.schema.Column(pos).Kind
+func (reader *jsonRows) set(pos int, raw []byte) (bool, error) {
+	b := &reader.b
+	col := reader.ev.schema.Column(pos).Kind
 	switch raw[0] {
 	case 'n':
 		b.SetNull(pos)
@@ -246,10 +293,10 @@ func (j *jsonRows) set(pos int, raw []byte) (bool, error) {
 		if col != row.KindString {
 			return false, nil
 		}
-		b.SetStringBytes(pos, j.compact(raw))
+		b.SetStringBytes(pos, reader.compact(raw))
 		return true, nil
 	case '"':
-		s, err := j.unquote(raw)
+		s, err := reader.unquote(raw)
 		if err != nil {
 			return false, err
 		}
@@ -303,26 +350,26 @@ func (j *jsonRows) set(pos int, raw []byte) (bool, error) {
 	return true, nil
 }
 
-func (j *jsonRows) addPending(name, raw []byte) {
+func (reader *jsonRows) addPending(name, raw []byte) {
 	var p pending
-	p.name[0] = len(j.arena)
-	j.arena = append(j.arena, name...)
-	p.name[1] = len(j.arena)
-	p.raw[0] = len(j.arena)
-	j.arena = append(j.arena, j.compact(raw)...)
-	p.raw[1] = len(j.arena)
+	p.name[0] = len(reader.arena)
+	reader.arena = append(reader.arena, name...)
+	p.name[1] = len(reader.arena)
+	p.raw[0] = len(reader.arena)
+	reader.arena = append(reader.arena, reader.compact(raw)...)
+	p.raw[1] = len(reader.arena)
 	p.kind = jsonKind(raw)
-	j.pend = append(j.pend, p)
+	reader.pend = append(reader.pend, p)
 }
 
 // slowPath evolves the schema for the pending fields, then stores them,
 // rescues them or drops them.
-func (j *jsonRows) slowPath() error {
-	ev := j.ev
-	observed := make([]row.Column, 0, len(j.pend))
-	seen := make(map[string]int, len(j.pend))
-	for _, p := range j.pend {
-		name := string(j.arena[p.name[0]:p.name[1]])
+func (reader *jsonRows) slowPath() error {
+	ev := reader.ev
+	observed := make([]row.Column, 0, len(reader.pend))
+	seen := make(map[string]int, len(reader.pend))
+	for _, p := range reader.pend {
+		name := string(reader.arena[p.name[0]:p.name[1]])
 		if i, dup := seen[name]; dup {
 			observed[i].Kind = p.kind // the last duplicate wins
 			continue
@@ -333,9 +380,9 @@ func (j *jsonRows) slowPath() error {
 	if err := ev.evolve(observed); err != nil {
 		return err
 	}
-	for _, p := range j.pend {
-		name := j.arena[p.name[0]:p.name[1]]
-		raw := j.arena[p.raw[0]:p.raw[1]]
+	for _, p := range reader.pend {
+		name := reader.arena[p.name[0]:p.name[1]]
+		raw := reader.arena[p.raw[0]:p.raw[1]]
 		pos, ok := ev.lookup(name)
 		if !ok {
 			pos = ev.unknown(string(name))
@@ -347,7 +394,7 @@ func (j *jsonRows) slowPath() error {
 			ev.rescue(name, raw)
 			continue
 		}
-		ok, err := j.set(pos, raw)
+		ok, err := reader.set(pos, raw)
 		if err != nil {
 			return err
 		}

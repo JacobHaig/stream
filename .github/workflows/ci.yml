@@ -44,6 +44,12 @@ jobs:
       - name: go test -race
         run: go test -race ./...
 
+      # The fourth check of `make check`. It runs after the tests, not in
+      # the Makefile's order, so that a package that still owes the
+      # ratchet does not hide the test results of both systems.
+      - name: Short names (make names-check)
+        run: go run ./internal/tools/shortnames -gate ./...
+
       - name: No third-party modules
         run: |
           if grep -q '^require' go.mod; then
