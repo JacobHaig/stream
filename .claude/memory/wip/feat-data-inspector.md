@@ -1,0 +1,2 @@
+- 2026-12-11 · feat/data-inspector · feat(inspect): preview what every step does to a bounded sample (12 files)
+  A draft pipeline can now be run over a bounded prefix of its real sources

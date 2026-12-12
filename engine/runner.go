@@ -1124,6 +1124,12 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 		done.Cause, done.Message = CauseRecompute, rec.Recompute.String()
 	}
 	r.ev.emit(done)
+	// Taps run after the epoch is committed and read only the batches it
+	// already made, so a watcher can neither slow a write down nor change a
+	// result.
+	if r.e.cfg.taps.Watching(r.def.name) {
+		r.e.cfg.taps.publish(r.def.name, epoch, r.g, res)
+	}
 	r.e.setStatus(r.def, func(s *Status) {
 		s.LastEpoch = epoch
 		s.LastCommit = time.Now()
