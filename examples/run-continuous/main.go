@@ -135,11 +135,17 @@ func run(ctx context.Context, out io.Writer, dir string, runFor time.Duration) e
 
 	// 5. Write the files while the pipeline runs: one batch at a time, a
 	//    little apart. Each file is written under a temporary name, then
-	//    renamed, so the engine never reads half a file.
-	go func() {
+	//    renamed, so the engine never reads half a file. The run waits for
+	//    this goroutine (step 6), so nothing prints after it returns.
+	var writer sync.WaitGroup
+	writer.Go(func() {
 		const pause = 300 * time.Millisecond
 		for i, batch := range batches {
-			time.Sleep(pause)
+			select {
+			case <-ctx.Done(): // the run ended: stop writing and printing
+				return
+			case <-time.After(pause):
+			}
 			name := fmt.Sprintf("batch-%d.jsonl", i+1)
 			if err := writeFileAtomic(filepath.Join(landing, name), batch); err != nil {
 				fmt.Fprintf(out, "write %s: %v\n", name, err)
@@ -147,7 +153,7 @@ func run(ctx context.Context, out io.Writer, dir string, runFor time.Duration) e
 			}
 			fmt.Fprintf(out, "wrote %s\n", name)
 		}
-	}()
+	})
 
 	// 6. Run until every order is in, or the time is up. Canceling the
 	//    context is the normal way to stop a continuous pipeline, so it is
@@ -156,6 +162,7 @@ func run(ctx context.Context, out io.Writer, dir string, runFor time.Duration) e
 	if err := pipelineEngine.Run(ctx); err != nil {
 		return err
 	}
+	writer.Wait() // the writer prints too, so let it finish before the tables
 
 	// 7. Print the tables as they are at the end.
 	ctx = context.WithoutCancel(ctx)

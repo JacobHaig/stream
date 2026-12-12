@@ -1,14 +1,10 @@
 package table
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/json/jsontext"
-	"errors"
-	"fmt"
-	"io"
 	"math"
 	"strconv"
 	"unsafe"
@@ -16,71 +12,15 @@ import (
 	"github.com/uhstray-io/stream/row"
 )
 
-// rowDecoder reads the change lines of one dynamic data file (see
-// rowcodec.go) straight into row.Row values. It parses the exact form
-// appendRowLine writes without reflection: about one allocation per row (the
-// row itself). A line in any other valid JSON form (for example with
-// whitespace) falls back to encoding/json, so the decoder accepts every
-// well-formed line.
+// rowDecoder reads the change lines of a version 1 dynamic data file
+// (see rowcodec.go) straight into row.Row values. It parses the exact
+// form appendRowLine writes without reflection: about one allocation per
+// row (the row itself). A line in any other valid JSON form (for example
+// with whitespace) falls back to encoding/json, so the decoder accepts
+// every well-formed line. decodeLines, in rowblocks.go, is the way in.
 type rowDecoder struct {
-	br      *bufio.Reader
 	b       row.Builder
-	long    []byte // a line longer than the bufio buffer
 	scratch []byte // unquoted strings and base64-decoded bytes
-	line    int
-}
-
-const rowDecoderBuffer = 256 << 10
-
-func newRowDecoder(r io.Reader) *rowDecoder {
-	return &rowDecoder{br: bufio.NewReaderSize(r, rowDecoderBuffer)}
-}
-
-// next returns the next change. At the end of the file it returns io.EOF.
-// Blank lines are skipped.
-func (d *rowDecoder) next() (row.Row, int64, error) {
-	for {
-		p, err := d.readLine()
-		if err != nil {
-			return row.Row{}, 0, err
-		}
-		d.line++
-		p = bytes.TrimSpace(p)
-		if len(p) == 0 {
-			continue
-		}
-		r, w, ok := d.fast(p)
-		if !ok {
-			if r, w, err = d.slow(p); err != nil {
-				return row.Row{}, 0, fmt.Errorf("change %d: %w", d.line, err)
-			}
-		}
-		return r, w, nil
-	}
-}
-
-// readLine returns the next line without its newline. The slice is valid
-// until the next call.
-func (d *rowDecoder) readLine() ([]byte, error) {
-	p, err := d.br.ReadSlice('\n')
-	if err == nil {
-		return p[:len(p)-1], nil
-	}
-	if errors.Is(err, bufio.ErrBufferFull) {
-		d.long = append(d.long[:0], p...)
-		for errors.Is(err, bufio.ErrBufferFull) {
-			p, err = d.br.ReadSlice('\n')
-			d.long = append(d.long, p...)
-		}
-		if err == nil {
-			return d.long[:len(d.long)-1], nil
-		}
-		p = d.long
-	}
-	if errors.Is(err, io.EOF) && len(p) > 0 {
-		return p, nil // last line without a newline
-	}
-	return nil, err
 }
 
 // slow decodes a line with encoding/json.

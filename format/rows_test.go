@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -400,4 +401,69 @@ func BenchmarkCSVRows(b *testing.B) {
 		}
 	}
 	b.ReportMetric(float64(rows)/b.Elapsed().Seconds(), "rows/s")
+}
+
+// parseNumberBeforeTheSyntaxCheck is parseNumber as it was before the
+// syntax check was added: it asked strconv.ParseFloat whether the text is a
+// number, and paid an allocated error for every cell that is not. It is
+// kept here as the reference the fast path must agree with exactly.
+func parseNumberBeforeTheSyntaxCheck(text string) (float64, bool) {
+	if text == "" {
+		return 0, false
+	}
+	lead := text[0]
+	if lead == '-' || lead == '+' {
+		if len(text) == 1 {
+			return 0, false
+		}
+		lead = text[1]
+	}
+	if (lead < '0' || lead > '9') && lead != '.' {
+		return 0, false
+	}
+	if strings.ContainsAny(text, "xXpP_") {
+		return 0, false
+	}
+	value, err := strconv.ParseFloat(text, 64)
+	if err != nil && !errors.Is(err, strconv.ErrRange) {
+		return 0, false
+	}
+	return value, true
+}
+
+func TestParseNumberMatchesTheReference(t *testing.T) {
+	cases := []string{
+		"", " ", "0", "-0", "+0", "1", "12345", "-12", "+12", ".", ".5", "-.5", "5.", "5.0",
+		"1.5e3", "1.5E-3", "1e", "1e+", "1e5", "0e0", "1_000", "0x1p4", "inf", "+Inf", "NaN",
+		"nan", "1.2.3", "2026-12-01", "1-2", "12abc", "abc", "１２３", "1e400", "-1e400",
+		"1e-400", "00123", "0.0000000000000000000001", "9223372036854775808",
+		"18446744073709551616", ".e3", "+.e3", "1.e3", "-", "+", "--1", "1,000", " 1", "1 ",
+		"\t1", "1\n", "1.5f", "E3", ".5E3", "0.", "000.000", "+1.5e+3", "1e+5", "1E5",
+	}
+	for digits := range 64 {
+		cases = append(cases, strconv.Itoa(digits)+"."+strconv.Itoa(digits*7))
+	}
+	for _, text := range cases {
+		gotValue, gotOK := parseNumber(text)
+		wantValue, wantOK := parseNumberBeforeTheSyntaxCheck(text)
+		if gotOK != wantOK || (gotOK && gotValue != wantValue && !(gotValue != gotValue && wantValue != wantValue)) {
+			t.Errorf("parseNumber(%q) = %v, %v; reference = %v, %v", text, gotValue, gotOK, wantValue, wantOK)
+		}
+	}
+}
+
+func FuzzParseNumber(f *testing.F) {
+	for _, seed := range []string{"1.5", "2026-12-01", "1e400", ".5", "0x1p4", "1_0", "+", "1e"} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, text string) {
+		gotValue, gotOK := parseNumber(text)
+		wantValue, wantOK := parseNumberBeforeTheSyntaxCheck(text)
+		if gotOK != wantOK {
+			t.Fatalf("parseNumber(%q) ok = %v, reference ok = %v", text, gotOK, wantOK)
+		}
+		if gotOK && gotValue != wantValue && !(gotValue != gotValue && wantValue != wantValue) {
+			t.Fatalf("parseNumber(%q) = %v, reference = %v", text, gotValue, wantValue)
+		}
+	})
 }

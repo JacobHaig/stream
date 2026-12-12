@@ -67,9 +67,13 @@ runs are separate because the correctness run holds an in-process oracle,
 which would be counted in the resident set the memory check is about;
 `-verify=false` leaves it out.
 
-Set `GOMEMLIMIT` (or `-gomemlimit`) for the memory run, as a worker would.
-`GODEBUG=gctrace=1` prints the collector's own trace next to the
-harness's figures.
+`-gomemlimit auto` derives the runtime memory limit from the spine's own
+budget, as a worker would: `spine.Options.Footprint` plus the resident set
+the process already held plus the collector's room above both. The memory
+run uses it, and the ceiling it is judged against comes from the same
+`Footprint` call, so the limit and the ceiling cannot drift apart. Pass a
+size instead to set the limit by hand. `GODEBUG=gctrace=1` prints the
+collector's own trace next to the harness's figures.
 
 The harness generates its changes in this process from `-seed`, so it
 reads no input file, and it removes the spine directory when it ends, on
@@ -94,28 +98,55 @@ free.
 
 ## What the ratio run measured
 
-2026-12-10, go1.27.5, Windows, 24 cores, one run, with a replay benchmark
-of another agent sharing the machine:
+2026-12-11, go1.27.5, Windows, 24 cores, five runs on a machine held for
+the series, medians with the range across the five:
 
-| | measured | the plan asks for |
-| --- | ---: | --- |
-| state against the write buffer | 32.6x | 4x or more |
-| state against buffer plus cache | 21.7x | — |
-| peak resident set | 135.4 MiB | within the budget |
-| against its ceiling | 1.29x | — |
-| GC CPU share | 0.14% | under 15% |
-| GC pause p99 | 0.655 ms | — |
-| cold lookup p50 / p99 | 27.3 us / 73.3 us | — |
-| load | 292,959 changes/s | — |
+| | median | range | the plan asks for |
+| --- | ---: | ---: | --- |
+| state against the write buffer | 32.6x | — | 4x or more |
+| state against buffer plus cache | 21.7x | — | — |
+| peak resident set | 129.59 MiB | 106.45 .. 131.24 | within the budget |
+| against its ceiling | **1.20x** | 0.98 .. 1.21 | under 1.25x, 5 of 5 |
+| GC CPU share | 0.28% | 0.21 .. 0.52 | under 15% |
+| GC cycles | 199 | 192 .. 209 | — |
+| GC pause p99 | 0.655 ms | 0.524 .. 0.655 | — |
+| cold lookup p50 / p99 | 20.8 / 69.7 us | — | — |
+| load | 281,886 changes/s | 254,009 .. 297,622 | — |
 
-The ceiling is the start RSS plus the write buffer, the block cache and a
-few block buffers: 105.26 MiB. The process stayed within 1.29x of it
-while holding 32 times that much state, and the collector cost 0.14% of
-CPU against a fail condition of about 15%. A cold lookup, with the block
-cache emptied first, is 27 us at the median.
+The ceiling is 108.36 MiB: the resident set the process already held
+(6.66 MiB), everything the spine may hold (`Options.Footprint`, 98.88
+MiB), and the one batch of changes the harness holds beside it (2.83
+MiB). `GOMEMLIMIT` is derived from the same `Footprint` call, so the
+limit the run sets and the ceiling it is judged against cannot drift
+apart.
 
-The limiting cost of the load is merging runs, 42% of it. That is the
+Two of the numbers above replace numbers that were wrong rather than
+merely older.
+
+The **GC share** was 0.14%, divided by `/cpu/classes/total`, which is the
+CPU the process could have used: 24 cores for the whole wall clock,
+idle cores included. The spine's write path is one goroutine, so that
+divisor was mostly idle and scaled the answer down by about the core
+count, and it would have moved with the size of the machine, against
+rule 10. Against the CPU the process actually spent the same shape of run
+reads 0.28%. Still a thirtieth of the fail condition, so the conclusion
+holds; the number did not.
+
+The **ceiling** was 105.26 MiB and left out the read-ahead of a scan or a
+merge entirely, so it understated what the spine was allowed to hold
+while the code was free to hold one scan buffer per run. The ceiling
+above counts it, and the code is bounded to match.
+
+The limiting cost of the load is merging runs, 44% of it. That is the
 number to improve next, not the lookups.
+
+Where the peak falls is worth reading with the figure. Two of the five
+runs peaked while loading, at 0.98x and 0.99x. The three that went over
+1.20x peaked in a bursty phase — emptying the block cache before each of
+a hundred thousand lookups, or a full compaction — where the resident set
+the operating system reports runs above what the runtime has mapped. The
+harness prints the phase and the runtime's own accounting at the peak for
+that reason.
 
 Growing the data was the wrong way to prove it for two reasons. The ratio
 of state to memory is what the write path, the block cache and the
@@ -144,15 +175,39 @@ reading now:
   and setting `GOMEMLIMIT` brought it to 1.53x. The budget bounds what
   the spine holds; the collector's own headroom is what overshoots it, so
   phase 0 needs `GOMEMLIMIT` to meet check 0.1 and not only a budget.
+  Both runs predate `-gomemlimit auto` and the bounded merge buffers, so
+  their memory figures are the shape of the problem, not of the fix. The
+  ratio run's table above has the figures that stand.
 
 ## Memory model
 
-Resident bytes are about
+What the spine may hold at once is `spine.Options.Footprint`:
 
-    write buffer budget + block cache budget + (fanout + 2) blocks + the process baseline
+    write buffer + block cache + the read-ahead of one scan or merge
+    + (fanout + 2) blocks + the run writer's output buffer
+
+The read-ahead is the read-ahead of *one* scan or merge however many runs
+it reads: `ScanBuffer` is split across its sources, so a compaction over
+twelve runs reads ahead as far as a scan over one. Without that split the
+footprint above is a guess and the resident set grows with the number of
+runs a level happens to hold.
 
 The run format holds no Go pointer: a cached block is one `[]byte`, and
 keys and rows handed out share it instead of being copied, as
-`internal/dataflow/state.go` already does for node state. That is what the
-plan's GC risk turns on, and the harness measures the collector's CPU
-share directly from `runtime/metrics`.
+`internal/dataflow/state.go` already does for node state. A scan reads each
+run through one reused block buffer for the same reason: reading the 2 GiB
+spine the memory run builds would otherwise hand the collector 20 GiB of
+freed blocks, and a freed span stays resident until the scavenger returns
+it. The entry a scan yields is therefore valid only until its next step;
+`merger` copies the triple it is about to yield into its own arena, which
+is what makes adding the weights of equal triples safe across a block
+boundary.
+
+**A budget alone does not bound the resident set.** The budget bounds what
+the spine holds; the collector decides what the process holds. At the
+default GOGC it lets the heap reach twice the live data, so a spine told
+to hold 96 MiB sat at 252 MiB resident, 2.40x its ceiling. A runtime
+memory limit is what turns the budget into a resident set, and the limit
+has to be derived from the budget: set below the live heap it cannot be
+met, the collector runs without stopping, and the resident set settles
+above the limit anyway.

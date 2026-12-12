@@ -272,21 +272,17 @@ func setCell(b *row.Builder, pos int, col row.Kind, cell string) bool {
 
 // parseNumber parses a decimal number. Unlike strconv.ParseFloat alone, it
 // rejects "inf", "nan" and hex floats, which are text in CSV.
+//
+// The syntax is checked before strconv.ParseFloat is called, because
+// ParseFloat reports a syntax error by allocating a *strconv.NumError with
+// a copy of the text in it: two objects for every cell that merely looks
+// like a number. Type inference reads a sample of up to CSVSampleRows
+// records of every file, and text that starts with a digit and is not a
+// number is ordinary (a date, a version, an identifier), so those two
+// objects a cell would be a fixed cost of opening a file. After this check
+// ParseFloat can only fail out of range, which the caller keeps.
 func parseNumber(s string) (float64, bool) {
-	if s == "" {
-		return 0, false
-	}
-	c := s[0]
-	if c == '-' || c == '+' {
-		if len(s) == 1 {
-			return 0, false
-		}
-		c = s[1]
-	}
-	if (c < '0' || c > '9') && c != '.' {
-		return 0, false
-	}
-	if strings.ContainsAny(s, "xXpP_") {
+	if !isDecimalFloat(s) {
 		return 0, false
 	}
 	f, err := strconv.ParseFloat(s, 64)
@@ -294,6 +290,48 @@ func parseNumber(s string) (float64, bool) {
 		return 0, false
 	}
 	return f, true
+}
+
+// isDecimalFloat reports whether text is a decimal floating-point literal:
+// an optional sign, digits with an optional point, and an optional decimal
+// exponent, with at least one digit in the mantissa. That is the grammar
+// strconv.ParseFloat accepts, less the forms a CSV cell must not take:
+// "inf", "nan", a hexadecimal float, and digits split by underscores.
+func isDecimalFloat(text string) bool {
+	at := 0
+	if at < len(text) && (text[at] == '+' || text[at] == '-') {
+		at++
+	}
+	mantissaDigits := 0
+	for at < len(text) && text[at] >= '0' && text[at] <= '9' {
+		at++
+		mantissaDigits++
+	}
+	if at < len(text) && text[at] == '.' {
+		at++
+		for at < len(text) && text[at] >= '0' && text[at] <= '9' {
+			at++
+			mantissaDigits++
+		}
+	}
+	if mantissaDigits == 0 {
+		return false
+	}
+	if at < len(text) && (text[at] == 'e' || text[at] == 'E') {
+		at++
+		if at < len(text) && (text[at] == '+' || text[at] == '-') {
+			at++
+		}
+		exponentDigits := 0
+		for at < len(text) && text[at] >= '0' && text[at] <= '9' {
+			at++
+			exponentDigits++
+		}
+		if exponentDigits == 0 {
+			return false
+		}
+	}
+	return at == len(text)
 }
 
 // cellKind infers the kind of one CSV cell.

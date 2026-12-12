@@ -35,6 +35,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unsafe"
@@ -64,7 +65,26 @@ type config struct {
 	fullScan  bool
 	compact   bool
 	memLimit  int64
+	autoLimit bool
 	batchSize int
+}
+
+// collectorHeadroomShare is how much room above the spine's own budget the
+// runtime memory limit leaves the collector, as a fraction of that budget.
+//
+// A limit below the live heap cannot be met, so the collector runs without
+// stopping and the resident set settles above the limit anyway: measured
+// on this benchmark, limits of 112 MiB and 96 MiB over a 103 MiB live heap
+// both landed at about 125 MiB resident and cost eighteen times the
+// collection cycles of a limit that fit. The limit has to clear the live
+// heap, and what it clears it by is the room the collector works in.
+const collectorHeadroomShare = 8
+
+// deriveMemoryLimit is the runtime memory limit that belongs with a spine
+// budget: what the spine may hold, what the process already held before it
+// opened one, and the collector's room above both.
+func deriveMemoryLimit(footprint, baseRSS, harness int64) int64 {
+	return baseRSS + harness + footprint + footprint/collectorHeadroomShare
 }
 
 func main() { os.Exit(run()) }
@@ -78,7 +98,7 @@ func run() int {
 		memStr   = flag.String("mem", "64MiB", "write-buffer budget before a flush")
 		cacheStr = flag.String("cache", "32MiB", "block-cache budget (0 disables the cache)")
 		blockStr = flag.String("block", "64KiB", "target block size inside a run")
-		limitStr = flag.String("gomemlimit", "", "set GOMEMLIMIT for the run (empty: leave it alone)")
+		limitStr = flag.String("gomemlimit", "", `set GOMEMLIMIT for the run: a size, "auto" to derive it from the spine's budget, or empty to leave it alone`)
 		cfg      config
 	)
 	flag.StringVar(&cfg.dir, "dir", "", "where to put the spine, empty or new (default: a new folder under the temp directory)")
@@ -113,7 +133,8 @@ func run() int {
 		return fail("-block: %v", err)
 	}
 	cfg.block = int(block)
-	if *limitStr != "" {
+	cfg.autoLimit = *limitStr == "auto"
+	if *limitStr != "" && !cfg.autoLimit {
 		if cfg.memLimit, err = parseSize(*limitStr); err != nil {
 			return fail("-gomemlimit: %v", err)
 		}
@@ -344,6 +365,12 @@ type Report struct {
 	PeakRSSBytes  int64   `json:"peak_rss_bytes"`
 	RSSCeiling    int64   `json:"rss_ceiling_bytes"`
 	RSSOverBudget float64 `json:"peak_rss_over_ceiling"`
+	SpineBudget   int64   `json:"spine_footprint_bytes"`
+	HarnessBytes  int64   `json:"harness_bytes"`
+
+	SampledPeakRSS   int64         `json:"sampled_peak_rss_bytes"`
+	SampledPeakPhase string        `json:"sampled_peak_phase"`
+	PeakClasses      memoryClasses `json:"peak_memory_classes"`
 
 	Dir            string  `json:"dir"`
 	PeakDiskBytes  int64   `json:"peak_disk_bytes"`
@@ -364,8 +391,22 @@ func measure(ctx context.Context, cfg config) (*Report, error) {
 		MemBudget: cfg.mem, CacheBudget: cfg.cache, BlockSize: cfg.block,
 		Fanout: cfg.fanout, Groups: cfg.groups,
 	}
+	// What the spine may hold, and what the harness holds beside it: one
+	// batch of generated changes and the key index of every probe. The
+	// harness's share is named separately because the memory check is
+	// about the spine.
+	rep.SpineBudget = opt.Footprint()
+	rep.HarnessBytes = int64(cfg.batchSize)*int64(cfg.keySize+cfg.rowSize+48) + int64(cfg.lookups)*8
 	before := readGC()
 	baseRSS, _ := residentBytes()
+	if cfg.autoLimit {
+		cfg.memLimit = deriveMemoryLimit(rep.SpineBudget, baseRSS, rep.HarnessBytes)
+		debug.SetMemoryLimit(cfg.memLimit)
+	}
+	rep.MemLimit = cfg.memLimit
+	watch := watchMemory(50 * time.Millisecond)
+	defer watch.stop()
+	watch.enter("opening the spine")
 	s, err := spine.Open(cfg.dir, opt)
 	if err != nil {
 		return nil, err
@@ -388,6 +429,7 @@ func measure(ctx context.Context, cfg config) (*Report, error) {
 	batch := make([]spine.Entry, 0, cfg.batchSize)
 	epoch := uint64(0)
 	var genNanos int64
+	watch.enter("loading changes")
 	loadStart := time.Now()
 	for done := 0; done < cfg.changes; {
 		if err := stopped(ctx); err != nil {
@@ -440,6 +482,7 @@ func measure(ctx context.Context, cfg config) (*Report, error) {
 		return nil, err
 	}
 	if cfg.compact {
+		watch.enter("full compaction")
 		t0 := time.Now()
 		if err := s.Compact(); err != nil {
 			return nil, err
@@ -466,6 +509,7 @@ func measure(ctx context.Context, cfg config) (*Report, error) {
 		return nil, err
 	}
 	if cfg.verify {
+		watch.enter("verifying against the oracle")
 		t0 := time.Now()
 		scanned, mismatches, err := verify(s, g, oracle, cfg)
 		if err != nil {
@@ -498,10 +542,11 @@ func measure(ctx context.Context, cfg config) (*Report, error) {
 	if err != nil {
 		return nil, err
 	}
+	watch.enter("cold point lookups")
 	probes := g.probes(cfg.lookups)
 	rep.Lookups = len(probes)
 	hits0, misses0 := s.Stats().CacheHits, s.Stats().CacheMisses
-	rep.ColdP50Micros, rep.ColdP99Micros, err = timeLookups(s, probes, true)
+	rep.ColdP50Micros, rep.ColdP99Micros, err = timeLookups(s, g, probes, true)
 	if err != nil {
 		return nil, err
 	}
@@ -510,15 +555,16 @@ func measure(ctx context.Context, cfg config) (*Report, error) {
 		rep.ColdHitRate = float64(coldHits) / float64(coldHits+coldMisses)
 	}
 
+	watch.enter("warm point lookups")
 	// Warm: one pass to fill the cache, then the same probes timed. The
 	// first pass is needed because the cold pass above left the cache
 	// empty on purpose.
-	if _, _, err = timeLookups(s, probes, false); err != nil {
+	if _, _, err = timeLookups(s, g, probes, false); err != nil {
 		return nil, err
 	}
 	st = s.Stats()
 	hits0, misses0 = st.CacheHits, st.CacheMisses
-	rep.WarmP50Micros, rep.WarmP99Micros, err = timeLookups(s, probes, false)
+	rep.WarmP50Micros, rep.WarmP99Micros, err = timeLookups(s, g, probes, false)
 	if err != nil {
 		return nil, err
 	}
@@ -532,6 +578,7 @@ func measure(ctx context.Context, cfg config) (*Report, error) {
 	}
 	// A key group's share of the time should track its share of the
 	// entries, not the size of the spine.
+	watch.enter("range reads")
 	group := uint16(rand.New(rand.NewPCG(cfg.seed, 99)).IntN(cfg.groups))
 	sw := startStopwatch()
 	var groupEntries int64
@@ -570,13 +617,17 @@ func measure(ctx context.Context, cfg config) (*Report, error) {
 	_, peak := residentBytes()
 	rep.BaseRSSBytes = baseRSS
 	rep.PeakRSSBytes = peak
-	// What the spine should cost on top of whatever the process already
-	// held: the write buffer, the block cache, and the few block-sized
-	// buffers a flush or a merge has in hand at once.
-	rep.RSSCeiling = baseRSS + cfg.mem + cfg.cache + int64((cfg.fanout+2)*cfg.block) + int64(cfg.batchSize)*int64(cfg.keySize+cfg.rowSize+48)
+	// What the run should cost on top of whatever the process already
+	// held: everything the spine may hold, by its own arithmetic, plus the
+	// one batch of changes the harness holds beside it. The arithmetic
+	// lives in spine.Options.Footprint so that the limit the run sets and
+	// the ceiling it is judged against cannot drift apart.
+	rep.RSSCeiling = baseRSS + rep.SpineBudget + rep.HarnessBytes
 	if peak > 0 && rep.RSSCeiling > 0 {
 		rep.RSSOverBudget = float64(peak) / float64(rep.RSSCeiling)
 	}
+	watch.stop()
+	rep.SampledPeakRSS, rep.SampledPeakPhase, rep.PeakClasses = watch.peak, watch.peakPhase, watch.classes
 	runtime.KeepAlive(oracle)
 	return rep, nil
 }
@@ -643,20 +694,29 @@ func verify(s *spine.Spine, g *generator, oracle []int64, cfg config) (scanned, 
 // With cold set, the block cache is emptied before each lookup, so the
 // measurement is of a lookup that the cache cannot serve. Emptying it is
 // outside the stopwatch.
-func timeLookups(store *spine.Spine, probes []probe, cold bool) (p50, p99 float64, err error) {
-	d := make([]time.Duration, len(probes))
-	for i, p := range probes {
+//
+// A probe holds the index of its key, not the key, and the key is written
+// into one reused buffer before the stopwatch starts. A hundred thousand
+// probes would otherwise be a hundred thousand strings the collector walks
+// while the resident set is being measured, and that memory is the
+// harness's, not the spine's.
+func timeLookups(store *spine.Spine, gen *generator, probes []probe, cold bool) (p50, p99 float64, err error) {
+	taken := make([]time.Duration, len(probes))
+	var scratch []byte
+	for i, lookup := range probes {
+		scratch = gen.appendKey(scratch[:0], int(lookup.key))
+		key := unsafe.String(&scratch[0], len(scratch))
 		if cold {
 			store.DropCache()
 		}
 		sw := startStopwatch()
-		if _, err := store.Get(p.group, p.key); err != nil {
+		if _, err := store.Get(lookup.group, key); err != nil {
 			return 0, 0, err
 		}
-		d[i] = sw.elapsed()
+		taken[i] = sw.elapsed()
 	}
-	slices.Sort(d)
-	return micros(d, 0.50), micros(d, 0.99), nil
+	slices.Sort(taken)
+	return micros(taken, 0.50), micros(taken, 0.99), nil
 }
 
 func micros(d []time.Duration, q float64) float64 {
@@ -669,9 +729,11 @@ func micros(d []time.Duration, q float64) float64 {
 
 // ---- the generator -------------------------------------------------
 
+// probe is one key to look up, as the index the generator builds it from
+// rather than as the key itself. See timeLookups.
 type probe struct {
 	group uint16
-	key   string
+	key   int32
 }
 
 // generator builds the changes. Keys and rows are written into a buffer
@@ -788,15 +850,18 @@ func (g *generator) parse(key, row string) (ki, ri int, ok bool) {
 	return ki, ri, true
 }
 
-// probes returns n random keys to look up.
-func (g *generator) probes(n int) []probe {
-	r := rand.New(rand.NewPCG(g.cfg.seed, 0x10c0))
-	out := make([]probe, n)
+// probes returns that many random keys to look up, as key indexes with
+// the key group each one hashes to. The key itself is rebuilt at lookup
+// time.
+func (g *generator) probes(count int) []probe {
+	pick := rand.New(rand.NewPCG(g.cfg.seed, 0x10c0))
+	out := make([]probe, count)
+	var scratch []byte
 	for i := range out {
-		var b []byte
-		b = g.appendKey(b, r.IntN(g.cfg.keys))
-		key := string(b)
-		out[i] = probe{group: spine.GroupOf(key, uint16(g.cfg.groups)), key: key}
+		index := pick.IntN(g.cfg.keys)
+		scratch = g.appendKey(scratch[:0], index)
+		key := unsafe.String(&scratch[0], len(scratch))
+		out[i] = probe{group: spine.GroupOf(key, uint16(g.cfg.groups)), key: int32(index)}
 	}
 	return out
 }
@@ -806,6 +871,7 @@ func (g *generator) probes(n int) []probe {
 type gcSample struct {
 	gcCPU    float64
 	totalCPU float64
+	idleCPU  float64
 	cycles   uint64
 	heapLive uint64
 	total    uint64
@@ -816,6 +882,7 @@ func readGC() gcSample {
 	names := []string{
 		"/cpu/classes/gc/total:cpu-seconds",
 		"/cpu/classes/total:cpu-seconds",
+		"/cpu/classes/idle:cpu-seconds",
 		"/gc/cycles/total:gc-cycles",
 		"/gc/heap/live:bytes",
 		"/memory/classes/total:bytes",
@@ -826,36 +893,162 @@ func readGC() gcSample {
 		samples[i].Name = n
 	}
 	metrics.Read(samples)
-	s := gcSample{
+	taken := gcSample{
 		gcCPU:    samples[0].Value.Float64(),
 		totalCPU: samples[1].Value.Float64(),
-		cycles:   samples[2].Value.Uint64(),
-		heapLive: samples[3].Value.Uint64(),
-		total:    samples[4].Value.Uint64(),
+		idleCPU:  samples[2].Value.Float64(),
+		cycles:   samples[3].Value.Uint64(),
+		heapLive: samples[4].Value.Uint64(),
+		total:    samples[5].Value.Uint64(),
 	}
-	if h := samples[5].Value.Float64Histogram(); h != nil {
-		s.pauses = cloneHistogram(h)
+	if hist := samples[6].Value.Float64Histogram(); hist != nil {
+		taken.pauses = cloneHistogram(hist)
 	}
-	return s
+	return taken
 }
 
-func cloneHistogram(h *metrics.Float64Histogram) *metrics.Float64Histogram {
+func cloneHistogram(hist *metrics.Float64Histogram) *metrics.Float64Histogram {
 	return &metrics.Float64Histogram{
-		Counts:  slices.Clone(h.Counts),
-		Buckets: slices.Clone(h.Buckets),
+		Counts:  slices.Clone(hist.Counts),
+		Buckets: slices.Clone(hist.Buckets),
 	}
 }
 
-// cpuShare is the fraction of CPU time spent collecting between two
-// samples. It is the number the plan's fail condition is about: above
-// about 15% on a large spine, writing our own store stops being the right
-// call and bbolt becomes the serious alternative.
-func (a gcSample) cpuShare(b gcSample) float64 {
-	total := a.totalCPU - b.totalCPU
-	if total <= 0 {
+// memoryClasses is how the runtime accounts for every byte it has mapped.
+// The report prints it at the peak, because peak resident memory is not
+// the live heap and the difference is what a memory fix has to act on:
+// objects are the live data, unused is the padding inside the spans that
+// hold them, free is spans the collector has given up but the scavenger
+// has not yet handed back to the operating system, and released is what it
+// has handed back and is no longer resident.
+type memoryClasses struct {
+	Total    uint64 `json:"total"`
+	Objects  uint64 `json:"heap_objects"`
+	Unused   uint64 `json:"heap_unused"`
+	Free     uint64 `json:"heap_free"`
+	Released uint64 `json:"heap_released"`
+	Stacks   uint64 `json:"stacks"`
+	Metadata uint64 `json:"metadata"`
+	Other    uint64 `json:"other"`
+}
+
+func readMemoryClasses() memoryClasses {
+	names := []string{
+		"/memory/classes/total:bytes",
+		"/memory/classes/heap/objects:bytes",
+		"/memory/classes/heap/unused:bytes",
+		"/memory/classes/heap/free:bytes",
+		"/memory/classes/heap/released:bytes",
+		"/memory/classes/heap/stacks:bytes",
+		"/memory/classes/os-stacks:bytes",
+		"/memory/classes/metadata/mspan/inuse:bytes",
+		"/memory/classes/metadata/mcache/inuse:bytes",
+		"/memory/classes/metadata/other:bytes",
+		"/memory/classes/other:bytes",
+	}
+	samples := make([]metrics.Sample, len(names))
+	for i, name := range names {
+		samples[i].Name = name
+	}
+	metrics.Read(samples)
+	value := func(index int) uint64 { return samples[index].Value.Uint64() }
+	return memoryClasses{
+		Total:    value(0),
+		Objects:  value(1),
+		Unused:   value(2),
+		Free:     value(3),
+		Released: value(4),
+		Stacks:   value(5) + value(6),
+		Metadata: value(7) + value(8) + value(9),
+		Other:    value(10),
+	}
+}
+
+// memWatch samples the resident set often enough to say which phase of the
+// measurement reached the peak and how the runtime accounted for its
+// memory at that moment. The operating system's own peak is the
+// authoritative number; this says what was behind it.
+type memWatch struct {
+	phase     atomic.Pointer[string]
+	peak      int64
+	classes   memoryClasses
+	peakPhase string
+	done      chan struct{}
+	gone      chan struct{}
+	stopOnce  sync.Once
+}
+
+func watchMemory(every time.Duration) *memWatch {
+	watch := &memWatch{done: make(chan struct{}), gone: make(chan struct{})}
+	watch.enter("starting")
+	go func() {
+		defer close(watch.gone)
+		ticker := time.NewTicker(every)
+		defer ticker.Stop()
+		for {
+			watch.sample()
+			select {
+			case <-watch.done:
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	return watch
+}
+
+// enter names the phase the measurement is in, for the peak sample. It is
+// called from the measuring goroutine and read by the sampler.
+func (watch *memWatch) enter(name string) { watch.phase.Store(&name) }
+
+// sample runs only on the sampler goroutine, so peak, classes and
+// peakPhase need no lock of their own; stop reads them after the sampler
+// has finished.
+func (watch *memWatch) sample() {
+	now, _ := residentBytes()
+	if now <= watch.peak {
+		return
+	}
+	watch.peak, watch.classes = now, readMemoryClasses()
+	if name := watch.phase.Load(); name != nil {
+		watch.peakPhase = *name
+	}
+}
+
+// stop ends the sampling and takes one last sample. It is safe to call
+// twice, so the measurement can stop it where it reads the result and
+// still defer it for the paths that fail first.
+func (watch *memWatch) stop() {
+	watch.stopOnce.Do(func() {
+		close(watch.done)
+		<-watch.gone
+		watch.sample()
+	})
+}
+
+// cpuShare is the share of the CPU the process actually used that went
+// into collecting, between two samples. It is the number the plan's fail
+// condition is about: above about 15% on a large spine, writing our own
+// store stops being the right call and bbolt becomes the serious
+// alternative.
+//
+// The idle class has to come out of the denominator.
+// /cpu/classes/total:cpu-seconds is the CPU the process *could* have used:
+// GOMAXPROCS cores for the whole of the wall clock, the cores that sat
+// idle included. The spine's write path is one goroutine, so on a 24-core
+// machine most of that total is idle and dividing by it scales the answer
+// down by about the core count: a collector costing 3% of the CPU the
+// process used reports as 0.13%. The answer would then also move when the
+// machine changed size, against AGENTS.md rule 10. /cpu/classes/total
+// minus /cpu/classes/idle is the CPU the process really spent, which is
+// what a share of CPU means.
+func (after gcSample) cpuShare(before gcSample) float64 {
+	busy := (after.totalCPU - before.totalCPU) - (after.idleCPU - before.idleCPU)
+	collecting := after.gcCPU - before.gcCPU
+	if busy <= 0 || collecting <= 0 {
 		return 0
 	}
-	return (a.gcCPU - b.gcCPU) / total
+	return collecting / busy
 }
 
 func pausePercentiles(before, after *metrics.Float64Histogram) (p50, p99, maxMs float64) {
@@ -910,7 +1103,7 @@ func (r *Report) text() string {
 	line("budgets         write buffer %s, block cache %s, block %s, fanout %d, checkpoint every %d changes",
 		size(r.MemBudget), size(r.Cache), size(int64(r.BlockSize)), r.Fanout, r.PerEpoch)
 	if r.MemLimit > 0 {
-		line("                GOMEMLIMIT %s", size(r.MemLimit))
+		line("                GOMEMLIMIT %s, against a spine footprint of %s", size(r.MemLimit), size(r.SpineBudget))
 	}
 	line("")
 	line("write path")
@@ -969,8 +1162,16 @@ func (r *Report) text() string {
 	line("  heap live       %s, mapped by the runtime %s", size(int64(r.HeapLiveBytes)), size(int64(r.RuntimeBytes)))
 	if r.PeakRSSBytes > 0 {
 		line("  resident set    %s at the start, %s at the peak", size(r.BaseRSSBytes), size(r.PeakRSSBytes))
-		line("  against ceiling %s (start + write buffer + cache + a few block buffers) = %.2fx",
-			size(r.RSSCeiling), r.RSSOverBudget)
+		line("  against ceiling %s = start %s + spine budget %s + harness %s = %.2fx",
+			size(r.RSSCeiling), size(r.BaseRSSBytes), size(r.SpineBudget), size(r.HarnessBytes), r.RSSOverBudget)
+		if r.SampledPeakRSS > 0 {
+			line("  peak reached in %s (sampled %s, twenty times a second)", r.SampledPeakPhase, size(r.SampledPeakRSS))
+			classes := r.PeakClasses
+			line("  mapped there    %s = live objects %s + span padding %s + freed, not yet returned %s",
+				size(int64(classes.Total)), size(int64(classes.Objects)), size(int64(classes.Unused)), size(int64(classes.Free)))
+			line("                  + returned to the OS %s + stacks %s + runtime metadata %s + other %s",
+				size(int64(classes.Released)), size(int64(classes.Stacks)), size(int64(classes.Metadata)), size(int64(classes.Other)))
+		}
 	} else {
 		line("  peak RSS        not available on this system; use the runtime figure above")
 	}
