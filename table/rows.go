@@ -43,7 +43,7 @@ func (w *Writer) CommitRows(ctx context.Context, epoch uint64, schema *row.Schem
 	if schema == nil {
 		schema = row.MustSchema()
 	}
-	return w.commit(ctx, epoch, schema, func(ctx context.Context, path string) (AddFile, counts, error) {
+	return w.commit(ctx, epoch, schema, rowFileVersion, func(ctx context.Context, path string) (AddFile, counts, error) {
 		return w.s.writeRowsFile(ctx, path, schema, changes)
 	})
 }

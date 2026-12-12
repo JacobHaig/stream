@@ -190,6 +190,36 @@ func projectOp(p Project, in *op) (*op, error) {
 		}
 		return f
 	}
+	// A projection of plain columns over an op that can fold one in (a
+	// join) becomes that op's own output: the op writes these rows
+	// straight from its inputs, and the row it would have built for this
+	// projection to throw away is never built. The explain tree keeps
+	// both operators, pointing at the one node that now runs them.
+	if simple && !live && in.fuse != nil && in.fuse(pos) {
+		fused := *in
+		fused.rel, fused.schema, fused.explain, fused.fuse = o.rel, o.schema, o.explain, nil
+		in.schema = o.schema
+		below := in.needIn
+		fused.needIn = func(need []bool) [][]bool {
+			want := needOf(wIn, pos)
+			if need != nil {
+				want = make([]bool, wIn)
+				for i, p := range pos {
+					if need[i] {
+						want[p] = true
+					}
+				}
+			}
+			return below(want)
+		}
+		add := in.add
+		fused.add = func(graph *gctx, ids []dataflow.NodeID) dataflow.NodeID {
+			node := add(graph, ids)
+			o.explain.NodeID = in.explain.NodeID
+			return node
+		}
+		return &fused, nil
+	}
 	o.add = func(g *gctx, ids []dataflow.NodeID) dataflow.NodeID {
 		m := dataflow.NewMap(ids[0], project())
 		if !volatile {

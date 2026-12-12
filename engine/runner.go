@@ -628,6 +628,9 @@ func (r *runner) start(ctx context.Context, _ int) error {
 		r.remember(m)
 	}
 	r.g = graph
+	if err := r.attachSourceAreas(); err != nil {
+		return err
+	}
 	if cs.committed || len(cs.pending) > 0 {
 		r.ev.emit(Event{Type: EventRecovered, Epoch: cs.epoch, Message: msg})
 	}
@@ -967,10 +970,42 @@ func (r *runner) group() *storage.SyncGroup {
 	return r.syncGroup
 }
 
+// checkpointArea is implemented by a source that keeps state of its own
+// beside the pipeline's checkpoints. A file source keeps its read set
+// there: the keys it has read below its watermark, which its offset is
+// too small to name (see source/files).
+type checkpointArea interface {
+	UseCheckpointArea(storage.Bucket)
+}
+
+// attachSourceAreas gives each such source a directory of its own under
+// the pipeline's checkpoints. It runs at every start, before anything asks
+// a source for an offset.
+func (run *runner) attachSourceAreas() error {
+	for _, src := range run.g.Sources() {
+		area, ok := src.Origin().(checkpointArea)
+		if !ok {
+			continue
+		}
+		bucket, err := storage.Sub(run.ckpt.b, sourceDir(src.Name()))
+		if err != nil {
+			return permanent(fmt.Errorf("source %s: checkpoint area: %w", src.Name(), err))
+		}
+		area.UseCheckpointArea(bucket)
+	}
+	return nil
+}
+
 // latest asks every source for its latest offset, in parallel (sources
 // are independent), and returns the offsets in source order. The error is
 // that of the first source, in source order, that failed.
+//
+// A source that writes while it plans (a file source appends to its read
+// set) writes with the epoch's sync group, as an ordered write: the offset
+// log is written after it and is ordered too, so an offset that survives a
+// crash never names state that did not.
 func (r *runner) latest(ctx context.Context) ([][]byte, error) {
+	ctx = r.group().Ordered(ctx)
 	srcs := r.g.Sources()
 	ends := make([][]byte, len(srcs))
 	errs := make([]error, len(srcs))

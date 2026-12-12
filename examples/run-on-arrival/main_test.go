@@ -13,7 +13,7 @@ import (
 // written in pieces included.
 func TestRun(t *testing.T) {
 	var out bytes.Buffer
-	err := run(t.Context(), &out, t.TempDir(), 30*time.Second, 50*time.Millisecond, 200*time.Millisecond)
+	err := run(t.Context(), &out, t.TempDir(), 30*time.Second, 50*time.Millisecond, 400*time.Millisecond)
 	if err != nil {
 		t.Fatalf("run: %v\n%s", err, out.String())
 	}
@@ -48,7 +48,7 @@ func TestStartRemovesItsFolder(t *testing.T) {
 	t.Setenv("TMP", tmp)
 	t.Setenv("TEMP", tmp)
 	var out bytes.Buffer
-	if code := start(&out, "", false, 30*time.Second, 50*time.Millisecond, 200*time.Millisecond); code != 0 {
+	if code := start(&out, "", false, 30*time.Second, 50*time.Millisecond, 400*time.Millisecond); code != 0 {
 		t.Fatalf("exit code %d\n%s", code, out.String())
 	}
 	entries, err := os.ReadDir(tmp)

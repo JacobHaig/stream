@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -24,9 +25,35 @@ spend_per_customer:
 	if !strings.HasSuffix(out.String(), want) {
 		t.Errorf("output:\n%s\nwant it to end with:%s", out.String(), want)
 	}
-	if !strings.Contains(out.String(), "wrote batch-3.jsonl") || !strings.Contains(out.String(), "epoch 1: orders +2 -0") {
-		t.Errorf("output has no file or epoch lines:\n%s", out.String())
+	for _, name := range []string{"batch-1.jsonl", "batch-2.jsonl", "batch-3.jsonl"} {
+		if !strings.Contains(out.String(), "wrote "+name) {
+			t.Errorf("output has no %q line:\n%s", "wrote "+name, out.String())
+		}
 	}
+	// Every order reaches the table through a committed epoch, printed as
+	// it lands. Which epoch carries which file is not fixed: a slow start
+	// lets two batches land in the first one.
+	if added := addedOrders(out.String()); added != 5 {
+		t.Errorf("the epoch lines add up to %d orders, want 5:\n%s", added, out.String())
+	}
+}
+
+// addedOrders sums the rows the printed epochs added to the orders table.
+func addedOrders(output string) int {
+	total := 0
+	for _, line := range strings.Split(output, "\n") {
+		_, rows, found := strings.Cut(line, ": orders +")
+		if !found {
+			continue
+		}
+		added, _, _ := strings.Cut(rows, " ")
+		count, err := strconv.Atoi(added)
+		if err != nil {
+			continue
+		}
+		total += count
+	}
+	return total
 }
 
 // TestStartRemovesItsFolder checks that a run without -dir leaves nothing

@@ -101,7 +101,7 @@ func compactOnce(ctx context.Context, s *store) (done bool, err error) {
 		SchemaVersion: st.schemaVersion,
 		Schema:        st.schema,
 	}
-	_, err = s.claim(ctx, c)
+	_, _, err = s.claim(ctx, c, st.versions, jsonLinesFormat)
 	if err == nil {
 		s.writeHint(ctx, c.Version)
 		return true, nil

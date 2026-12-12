@@ -73,7 +73,7 @@ func Checkpoint(ctx context.Context, location string) (CheckpointResult, error) 
 		// A dynamic table's checkpoint repeats its schema, so that a reader
 		// that stops at the checkpoint still finds one.
 		commit.Schema = current.schema
-		again, err := store.claimMaintenance(ctx, commit)
+		again, err := store.claimMaintenance(ctx, commit, current.versions)
 		if err != nil || again {
 			return again, err
 		}

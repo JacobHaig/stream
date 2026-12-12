@@ -75,10 +75,10 @@ func (timings *Timings) Decode() (time.Duration, int64, int64) {
 }
 
 // Offset returns the time spent encoding and decoding the source's
-// offset and keeping it sorted, the number of those operations, and the
-// bytes of offset JSON they went through. The offset lists every file
-// processed so far, so for a source that reads many files over many
-// epochs these figures grow with the square of the file count.
+// offset, keeping it sorted, and reading and writing the segments of its
+// read set; the number of those operations; and the bytes they went
+// through. The offset is the size of an epoch or two whatever the
+// history, so these figures do not grow with the number of files read.
 func (timings *Timings) Offset() (time.Duration, int64, int64) {
 	return time.Duration(timings.offsetNS.Load()), timings.offsetCalls.Load(), timings.offsetSize.Load()
 }

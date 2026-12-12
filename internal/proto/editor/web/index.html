@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workspace editor canvas prototypes</title>
+<link rel="stylesheet" href="proto.css">
+</head>
+<body>
+<div class="index">
+<h1>Workspace editor: three throwaway canvases</h1>
+<p>Each page mounts a different renderer against the same pipeline document,
+the same pointer and keyboard handling, the same configuration form and the
+same validation. Only the drawing differs.</p>
+<ul>
+  <li><a href="svg.html">A. SVG</a> — one <code>&lt;g&gt;</code> per node, one <code>&lt;path&gt;</code> per edge. What <code>server/ui/js/dag.js</code> already does.</li>
+  <li><a href="dom.html">B. DOM and CSS transforms</a> — nodes are <code>&lt;div&gt;</code>s moved with <code>translate3d</code>; edges are one SVG layer below them.</li>
+  <li><a href="canvas.html">C. Canvas2D</a> — one canvas, edges on an offscreen layer, nodes redrawn per frame, culled to the view.</li>
+</ul>
+<h2>Try it</h2>
+<p>Click a kind in the palette, then click the canvas to place it. Drag a node
+to move it. Drag from a port to another node's port to connect. Click a node
+to configure it; clear a required field and the node shows its error.
+Ctrl+Z undoes, Delete removes the selected node, the wheel zooms, dragging
+empty space pans.</p>
+<h2>Measure it</h2>
+<p>Append <code>?bench=1</code> to any of the three, or press
+<strong>Run benchmark</strong>. It builds a 300-node graph and runs five
+scenarios five times each, then posts the medians back to this server.</p>
+<pre>go run ./internal/proto/editor/cmd/canvas
+http://127.0.0.1:8093/svg.html?bench=1&amp;benchNodes=300</pre>
+</div>
+</body>
+</html>

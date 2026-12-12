@@ -98,14 +98,23 @@ func TestOnArrivalRunsNothingWhileNothingArrives(t *testing.T) {
 	}
 }
 
+// writerSettle is the window the half-written-file test runs with. It is
+// longer than testSettle because the writer has to hold still inside it:
+// a sleep on a busy machine overshoots, and an overshoot past the window
+// is a writer that looks finished, not a bug.
+const writerSettle = 400 * time.Millisecond
+
 // TestOnArrivalWaitsForAHalfWrittenFile covers a writer that cannot rename
 // a finished file into place and appends to it under its final name
-// instead. The settle window holds the epoch back until the file stops
-// growing, so the epoch reads the whole file and not the first half.
+// instead. The source's settle window (SettleFor) leaves such a file alone
+// until it stops growing, so the epoch reads the whole file and not the
+// first half. The trigger's window is not what covers this: it decides
+// when an update starts, and an update goes on to run epochs that ask the
+// source for its files directly.
 func TestOnArrivalWaitsForAHalfWrittenFile(t *testing.T) {
 	l := newLake(t)
 	h := start(t, l, func(ctx context.Context, s *schedule.Service) {
-		mustAdd(t, ctx, s, l.ingest(), schedule.OnArrival(testCheck, testSettle))
+		mustAdd(t, ctx, s, l.ingest(stream.SettleFor(writerSettle)), schedule.OnArrival(testCheck, writerSettle))
 	})
 	h.waitUpdate("ingest", func(u *observe.Update) bool { return u.Cause == observe.CauseStartup }, "the startup update")
 
@@ -123,7 +132,7 @@ func TestOnArrivalWaitsForAHalfWrittenFile(t *testing.T) {
 		if err := f.Sync(); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(testSettle / 2)
+		time.Sleep(writerSettle / 4)
 	}
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
@@ -190,7 +199,13 @@ func TestOnArrivalCoalescesABurst(t *testing.T) {
 
 // TestOnArrivalRunsUnderASteadyStream: input that never stops changing must
 // not hold an update off forever. After maxSettleWait windows the pipeline
-// runs with what is there.
+// runs with what is there, and its rows reach the table.
+//
+// What it waits for is rows in the table, not an update that finished. An
+// update runs epochs back to back until its input is consumed, so while
+// files keep arriving faster than the epochs drain them, the one update
+// that maxSettleWait let through stays running and commits epoch after
+// epoch. Waiting for it to finish would be waiting for the stream to stop.
 func TestOnArrivalRunsUnderASteadyStream(t *testing.T) {
 	l := newLake(t)
 	h := start(t, l, func(ctx context.Context, s *schedule.Service) {
@@ -213,9 +228,16 @@ func TestOnArrivalRunsUnderASteadyStream(t *testing.T) {
 	}()
 	defer func() { close(stop); <-done }()
 
-	h.waitUpdate("ingest", func(u *observe.Update) bool {
-		return u.Cause == observe.CauseNewData && u.State == observe.UpdateCompleted
-	}, "an update while files keep arriving")
+	waitFor(t, "rows in the table while files keep arriving", func() bool { return len(snapshotRows(t, l)) > 0 })
+
+	pipeline, _ := h.svc.Snapshot("ingest")
+	update := pipeline.CurrentUpdate
+	if update == nil {
+		update = pipeline.LastUpdate
+	}
+	if update == nil || update.Cause != observe.CauseNewData {
+		t.Errorf("the rows came from %v, want an update caused by new data", update)
+	}
 }
 
 // TestOnArrivalIsExactlyOnceAcrossARestart stops the service while files
