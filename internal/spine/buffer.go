@@ -7,11 +7,18 @@ import (
 )
 
 // bufEntry is one buffered change: the offset of its triple in the arena,
+// the record after it on its hash chain as that record's place plus one,
 // and its weight. It holds no pointer, so a buffer of millions of changes
 // costs the collector two slice headers.
+//
+// The chain link is free. A uint32 beside an int64 is padded to sixteen
+// bytes whatever goes between them, so the link sits in padding the record
+// was already paying for and the buffer holds as many records as it did
+// before the chains existed.
 type bufEntry struct {
-	off uint32
-	w   int64
+	off  uint32
+	next uint32
+	w    int64
 }
 
 // buffer is the in-memory part of a spine: an append-only byte arena of
@@ -24,17 +31,16 @@ type bufEntry struct {
 // buffer all through an epoch, so sorting on every read would sort the
 // buffer once a row and cost the square of its size; the buffer that a
 // bulk load sorts once is the same buffer an operator reads thousands of
-// times. Lookups go through a hash chain over (key group, key) instead,
-// kept in two integer slices so that it holds no pointer either: buckets
-// holds the first record of each chain and next the one after it, both as
-// the record's place plus one, with zero for none.
+// times. Lookups go through a hash chain over (key group, key) instead.
+// buckets holds the first record of each chain as its place plus one, with
+// zero for none, and each record holds the next; the table is a plain
+// integer slice, so the buffer still holds no pointer.
 type buffer struct {
 	arena  []byte
 	ents   []bufEntry
 	sorted bool
 
 	buckets []uint32 // by hash of (group, key): first record plus one
-	next    []uint32 // by record: the next of the same chain, plus one
 
 	// arenaCap and entsCap are the reservations: both slices are
 	// allocated once at these sizes and never grow, so the buffer costs
@@ -46,32 +52,31 @@ type buffer struct {
 }
 
 // recordBytes is what one record costs outside the arena, at worst: the
-// record itself, its link to the next of its chain, and its share of the
-// bucket table. Two buckets a record keeps the chains near one long, and
-// the next power of two above twice a number is below four times it, so
-// four buckets a record is the worst the table reaches.
-const recordBytes = 16 + 4 + 4*4
+// record, whose chain link is free, and its share of the bucket table. One
+// bucket a record keeps chains near one and a half long, and the next
+// power of two above a number is below twice it, so two buckets a record
+// is the worst the table reaches.
+const recordBytes = 16 + 2*4
 
-// reserve allocates the buffer at a byte budget, once. Three quarters go
-// to the triples and a quarter to the records and their chains, which
-// suits entries of about a hundred bytes or more; smaller entries flush on
-// the record count instead, and still inside the budget. Everything the
-// buffer may hold is allocated here, so Options.Footprint is the whole of
-// it and a budget means the budget.
+// reserve allocates the buffer at a byte budget, once. Two thirds go to
+// the triples and a third to the records and their buckets, which is the
+// split that fills both at the same moment for entries of about forty-
+// eight bytes, the size the spine is sized around. Smaller entries flush
+// on the record count and larger ones on the arena, both inside the
+// budget. Everything the buffer may hold is allocated here, so
+// Options.Footprint is the whole of it and a budget means the budget.
 func (b *buffer) reserve(budget int64) {
-	b.arenaCap = max(1<<12, int(budget*3/4))
-	b.entsCap = max(64, int(budget/4)/recordBytes)
+	b.arenaCap = max(1<<12, int(budget*2/3))
+	b.entsCap = max(64, int(budget/3)/recordBytes)
 	b.arena = make([]byte, 0, b.arenaCap)
 	b.ents = make([]bufEntry, 0, b.entsCap)
-	b.buckets = make([]uint32, 1<<bits.Len(uint(2*b.entsCap)))
-	b.next = make([]uint32, 0, b.entsCap)
+	b.buckets = make([]uint32, 1<<bits.Len(uint(b.entsCap)))
 	b.sorted = true
 }
 
-// indexBytes is the memory the hash chains hold.
-func (buf *buffer) indexBytes() int64 {
-	return int64(len(buf.buckets))*4 + int64(cap(buf.next))*4
-}
+// indexBytes is the memory the bucket table holds. The chain links cost
+// nothing beyond the records themselves.
+func (buf *buffer) indexBytes() int64 { return int64(len(buf.buckets)) * 4 }
 
 // bucketOf is the chain a key belongs to.
 func (buf *buffer) bucketOf(group uint16, key string) uint32 {
@@ -87,10 +92,7 @@ func (buf *buffer) link(at int, group uint16, key string) {
 		return
 	}
 	bucket := buf.bucketOf(group, key)
-	for len(buf.next) <= at {
-		buf.next = append(buf.next, 0)
-	}
-	buf.next[at] = buf.buckets[bucket]
+	buf.ents[at].next = buf.buckets[bucket]
 	buf.buckets[bucket] = uint32(at) + 1
 }
 
@@ -98,7 +100,6 @@ func (buf *buffer) link(at int, group uint16, key string) {
 // reordered and consolidated them.
 func (buf *buffer) reindex() {
 	clear(buf.buckets)
-	buf.next = buf.next[:0]
 	for at := range buf.ents {
 		group, key, _, _, err := decodeTriple(buf.arena, int(buf.ents[at].off))
 		if err != nil {
@@ -210,7 +211,7 @@ func (b *buffer) lookup(g uint16, key string, dst []Change) []Change {
 	if len(b.buckets) == 0 {
 		return dst
 	}
-	for slot := b.buckets[b.bucketOf(g, key)]; slot != 0; slot = b.next[slot-1] {
+	for slot := b.buckets[b.bucketOf(g, key)]; slot != 0; slot = b.ents[slot-1].next {
 		e := b.at(int(slot) - 1)
 		if compareGK(e.Group, e.Key, g, key) != 0 {
 			continue
@@ -227,7 +228,6 @@ func (b *buffer) lookup(g uint16, key string, dst []Change) []Change {
 func (b *buffer) reset() {
 	b.arena = b.arena[:0]
 	b.ents = b.ents[:0]
-	b.next = b.next[:0]
 	clear(b.buckets)
 	b.sorted = true
 }

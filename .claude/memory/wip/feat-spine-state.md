@@ -13,3 +13,5 @@
   The buffer was sorted and consolidated by every point lookup. That suits a
 - 2026-12-11 · feat/spine-state · perf(spine): look a key up in the write buffer without sorting it (11 files)
   The buffer was sorted and consolidated by every point lookup. That suits a
+- 2026-12-12 · feat/spine-state · perf(spine): keep the write buffer's hash chains inside its budget (3 files)
+  The chains the previous commit added were allocated on top of MemBudget,
