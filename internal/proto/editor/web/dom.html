@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prototype B - DOM and CSS transforms</title>
+<link rel="stylesheet" href="proto.css">
+</head>
+<body data-renderer="dom">
+<header class="bar">
+  <strong>Prototype B - DOM and CSS transforms</strong>
+  <nav class="links"><a href="/">all</a> <a href="svg.html">SVG</a> <a href="dom.html">DOM</a> <a href="canvas.html">Canvas2D</a></nav>
+  <span id="status" class="status"></span>
+  <button id="selftest-btn" class="chip">Self-test</button>
+  <button id="bench-btn" class="chip chip-go">Run benchmark</button>
+</header>
+<div class="palette" id="palette"></div>
+<div class="body">
+  <div class="canvas-host" id="canvas-host"></div>
+  <aside class="side">
+    <div id="panel" class="panel"></div>
+    <pre id="bench-output" class="bench-output"></pre>
+  </aside>
+</div>
+<script type="module" src="proto.js"></script>
+</body>
+</html>

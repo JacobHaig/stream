@@ -191,6 +191,17 @@ func addBatch[K, T comparable](ix index[K, T], counts *stateCount, batch zset.Ba
 	replayIndex(ix, counts, keys, batch)
 }
 
+// addBatchKeyed is addBatch with the keys of the batch's rows already
+// computed. A key function over rows builds a row, so working a key out
+// twice costs an allocation a row, and a caller that has probed the index
+// already holds them.
+func addBatchKeyed[K, T comparable](ix index[K, T], counts *stateCount, keys []K, batch zset.Batch[T]) {
+	if len(batch) == 0 {
+		return
+	}
+	replayIndex(ix, counts, keys, batch)
+}
+
 // resolve returns the bag for key, making one if the key is new and the
 // change is not a no-op. A bag it makes is stamped as new, so that a key
 // this Step both creates and empties counts as no change at all. It

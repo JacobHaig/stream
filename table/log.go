@@ -61,6 +61,15 @@ type Commit struct {
 	// dropped and created again gets a new id, so readers and writers can
 	// tell that a version number now names different content.
 	TableID string `json:"tableId"`
+	// MinReaderVersion and MinWriterVersion are the table's protocol at
+	// this version: the lowest reader version that reads the table
+	// correctly here, and the lowest writer version that may append to
+	// it. Every commit records the protocol the table has with it, so the
+	// latest commit alone gives it, and a checkpoint speaks for every
+	// version it stands for. Both are absent on commits written before
+	// the protocol existed, which means version 1. See protocol.go.
+	MinReaderVersion int `json:"minReaderVersion,omitempty"`
+	MinWriterVersion int `json:"minWriterVersion,omitempty"`
 	// Timestamp is when the writer created the commit.
 	Timestamp time.Time `json:"timestamp"`
 	// Writer and Epoch identify the writer's epoch. Writer is nil for
@@ -156,7 +165,12 @@ func parseLogKey(key string) (int64, bool) {
 }
 
 // readCommit reads the commit of version v. The error wraps
-// storage.ErrNotExist if there is none.
+// storage.ErrNotExist if there is none, and ErrUnsupportedProtocol if the
+// commit needs a newer reader than this build.
+//
+// Every read of a commit comes through here, readers and writers alike,
+// so this one guard is what stops an older binary from misreading a table
+// a newer one wrote.
 func (s *store) readCommit(ctx context.Context, v int64) (Commit, error) {
 	data, err := s.get(ctx, logKey(v))
 	if err != nil {
@@ -168,6 +182,9 @@ func (s *store) readCommit(ctx context.Context, v int64) (Commit, error) {
 	}
 	if c.Version != v {
 		return Commit{}, s.errorf("log entry %s holds version %d", logKey(v), c.Version)
+	}
+	if err := s.checkReadable(protocolOf(c), v); err != nil {
+		return Commit{}, err
 	}
 	return c, nil
 }
@@ -276,11 +293,29 @@ func (s *store) listLatest(ctx context.Context) (int64, error) {
 	return latest, nil
 }
 
-// claim writes the log entry of c with PutIfAbsent and returns its size.
-// The error wraps storage.ErrExists if another commit has the version
-// already. In a sync group, the entry is an ordered write: it lands after
-// the data files it names, which were written before it.
-func (s *store) claim(ctx context.Context, c Commit) (int64, error) {
+// claim writes the log entry of c with PutIfAbsent and returns the commit
+// it wrote and the entry's size. The error wraps storage.ErrExists if
+// another commit has the version already. In a sync group, the entry is an
+// ordered write: it lands after the data files it names, which were
+// written before it.
+//
+// was is the table's protocol at the version before c, and fileFormat the
+// format version of the data files c adds (jsonLinesFormat when it adds
+// none). claim records on c the protocol the table has with it, which is
+// was raised by every registered feature c uses, and refuses to write at
+// all when this build is too old to be that writer. Every commit is
+// written here, so neither the raise nor the refusal can be skipped by a
+// new way of building one.
+//
+// A caller writes its data file before it claims, so a refusal leaves
+// that file an orphan, which Vacuum collects. In practice the reader
+// guard in readCommit has already refused: every path to a commit reads
+// the log first.
+func (s *store) claim(ctx context.Context, c Commit, was protocolVersions, fileFormat int) (Commit, int64, error) {
+	c = withProtocol(c, was, fileFormat)
+	if err := s.checkWritable(protocolOf(c), c.Version); err != nil {
+		return c, 0, err
+	}
 	if c.Adds == nil {
 		c.Adds = []AddFile{}
 	}
@@ -289,9 +324,9 @@ func (s *store) claim(ctx context.Context, c Commit) (int64, error) {
 	}
 	data, err := json.Marshal(c)
 	if err != nil {
-		return 0, s.errorf("encode commit: %w", err)
+		return c, 0, s.errorf("encode commit: %w", err)
 	}
-	return int64(len(data)), s.b.PutIfAbsent(ctx, logKey(c.Version), bytes.NewReader(data))
+	return c, int64(len(data)), s.b.PutIfAbsent(ctx, logKey(c.Version), bytes.NewReader(data))
 }
 
 // state is the table at one version: its live files and the last epoch of
@@ -311,13 +346,18 @@ type state struct {
 	rows       int64
 	rowsKnown  bool
 	noRemovals bool
+
+	// versions is the table's protocol at the version: the highest any
+	// commit read to rebuild the state records. A writer carries it
+	// forward onto the commit it writes next.
+	versions protocolVersions
 }
 
 // stateAt rebuilds the table state at version v. It reads the log backwards
 // from v to the latest checkpoint (or version 1), then applies the commits
 // forwards.
 func (s *store) stateAt(ctx context.Context, v int64) (state, error) {
-	st := state{version: v, writers: map[WriterID]WriterEpoch{}, noRemovals: true, rowsKnown: v == 0}
+	st := state{version: v, writers: map[WriterID]WriterEpoch{}, noRemovals: true, rowsKnown: v == 0, versions: protocolV1}
 	var commits []Commit
 	for u := v; u >= 1; u-- {
 		c, err := s.mustReadCommit(ctx, u)
@@ -335,6 +375,7 @@ func (s *store) stateAt(ctx context.Context, v int64) (state, error) {
 			return state{}, s.errorf("the table was dropped and recreated while it was read (version %d); try again", c.Version)
 		}
 		st.tableID = c.TableID
+		st.versions = st.versions.highest(protocolOf(c))
 		if c.Schema != nil {
 			st.schema, st.schemaVersion = c.Schema, c.SchemaVersion
 		}

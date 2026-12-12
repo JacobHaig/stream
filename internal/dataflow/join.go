@@ -249,10 +249,16 @@ func (n *JoinNode[L, R, K, O]) Step(_ context.Context, inputs []any) (any, error
 	outer := n.mode != InnerJoin
 	full := n.mode == FullJoin
 
+	// The keys of both sides, computed once: the probes keep them for the
+	// index updates, and an outer join needs them before the probes, to
+	// work out which keys gain or lose a match. A key function over rows
+	// builds a row, so computing a key twice costs an allocation a row.
+	lkeys := make([]K, len(dl))
+	rkeys := make([]K, len(dr))
 	var keys keyOrder[K]
 	var flips map[K]matchFlip
 	if outer {
-		flips = n.flips(dl, dr, &keys)
+		flips = n.flips(dl, dr, lkeys, rkeys, &keys)
 		// Retract unmatched rows that gain a match, using the old state.
 		for _, k := range keys.keys {
 			f := flips[k]
@@ -272,11 +278,13 @@ func (n *JoinNode[L, R, K, O]) Step(_ context.Context, inputs []any) (any, error
 	// ΔA⋈B, then integrate ΔA, then (A+ΔA)⋈ΔB = A⋈ΔB + ΔA⋈ΔB. The probes
 	// only read the indexes; they may run in parts (see Parallel). The
 	// keys they compute are kept for the index updates.
-	lkeys := make([]K, len(dl))
 	out = n.probe(len(dl), out, func(f JoinFuncs[L, R, K, O], lo, hi int, emit func(O, int64)) {
 		for i, c := range dl[lo:hi] {
-			k := f.LeftKey(c.Row)
-			lkeys[lo+i] = k
+			k := lkeys[lo+i]
+			if !outer {
+				k = f.LeftKey(c.Row)
+				lkeys[lo+i] = k
+			}
 			for _, r := range n.right.rows(k) {
 				emit(f.Pair(c.Row, r.Row), c.Weight*r.Weight)
 			}
@@ -288,11 +296,13 @@ func (n *JoinNode[L, R, K, O]) Step(_ context.Context, inputs []any) (any, error
 		}
 	})
 	n.log.addLeftKeyed(n.left, &n.counts, lkeys, dl)
-	rkeys := make([]K, len(dr))
 	out = n.probe(len(dr), out, func(f JoinFuncs[L, R, K, O], lo, hi int, emit func(O, int64)) {
 		for i, c := range dr[lo:hi] {
-			k := f.RightKey(c.Row)
-			rkeys[lo+i] = k
+			k := rkeys[lo+i]
+			if !outer {
+				k = f.RightKey(c.Row)
+				rkeys[lo+i] = k
+			}
 			for _, l := range n.left.rows(k) {
 				emit(f.Pair(l.Row, c.Row), l.Weight*c.Weight)
 			}
@@ -404,16 +414,20 @@ func (n *JoinNode[L, R, K, O]) unmatched(k K, sign int64, emit func(O, int64)) {
 
 // flips computes the match status of every key touched by dl or dr, before
 // either delta is integrated.
-func (n *JoinNode[L, R, K, O]) flips(dl zset.Batch[L], dr zset.Batch[R], keys *keyOrder[K]) map[K]matchFlip {
+// It fills lkeys and rkeys with the key of every change of each side, so
+// that the probes do not compute them a second time.
+func (n *JoinNode[L, R, K, O]) flips(dl zset.Batch[L], dr zset.Batch[R], lkeys, rkeys []K, keys *keyOrder[K]) map[K]matchFlip {
 	dL := map[K]int64{}
 	dR := map[K]int64{}
-	for _, c := range dl {
+	for i, c := range dl {
 		k := n.lk(c.Row)
+		lkeys[i] = k
 		dL[k] += c.Weight
 		keys.add(k)
 	}
-	for _, c := range dr {
+	for i, c := range dr {
 		k := n.rk(c.Row)
+		rkeys[i] = k
 		dR[k] += c.Weight
 		keys.add(k)
 	}

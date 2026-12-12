@@ -127,16 +127,7 @@ func addToAcc(specs []aggSpec, acc *aggAcc, r row.Row, w int64) *aggAcc {
 	return acc
 }
 
-// resultOf returns the aggregate values of acc as a row.
-func resultOf(specs []aggSpec, acc *aggAcc) row.Row {
-	var b row.Builder
-	for i := range specs {
-		sp, s := &specs[i], &acc.Slots[i]
-		b.Set(i, slotValue(sp, s))
-	}
-	return b.Row()
-}
-
+// slotValue returns the value one aggregate of one group has reached.
 func slotValue(sp *aggSpec, s *aggSlot) row.Value {
 	switch sp.fn {
 	case AggCount:

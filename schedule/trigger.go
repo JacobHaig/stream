@@ -43,17 +43,22 @@ const maxSettleWait = 10
 // rather than listing it (see package source/files), so looking a few
 // times a second costs about as much as one stat.
 //
-// The settle window is what keeps a file that is still being written out
-// of an epoch. A file's size is part of the offset that names it, so a
-// file that is still growing keeps the sources' offsets moving, and the
-// pipeline waits. It also gathers a burst of files into few epochs. Input
-// that never stops changing is not held off forever: after maxSettleWait
-// windows the pipeline runs with what is there.
+// The settle window decides when an update starts. A file's size is part
+// of the offset that names it, so a file that is still growing keeps the
+// sources' offsets moving and the update waits, which gathers a burst of
+// files into few epochs. Input that never stops changing is not held off
+// forever: after maxSettleWait windows the pipeline runs with what is
+// there.
 //
-// A writer that renames each finished file into place (the way the file
-// source asks for, see source/files) is safe with any settle window. The
-// window is what protects a writer that cannot, such as one that appends
-// to the file under its final name.
+// The window holds for the start of an update, not for every epoch in it.
+// An update runs epochs back to back until its input is consumed, and
+// those epochs ask the sources for their files directly, with no window
+// in between. A writer that renames each finished file into place (the
+// way the file source asks for, see source/files) is safe either way,
+// because such a file is complete the moment it is visible. A writer that
+// cannot rename, and appends to a file under its final name, needs the
+// source's own window instead: stream.SettleFor (files.SettleFor) leaves
+// a file alone until it has stopped changing, and every epoch honors it.
 func OnArrival(check, settle time.Duration) Trigger {
 	if check <= 0 {
 		check = DefaultArrivalCheck
