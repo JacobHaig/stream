@@ -66,7 +66,7 @@ func (reader *EventReader) Position() EventPosition { return reader.position }
 
 // Seek puts the reader at a position an earlier run reported, so that the
 // next Read goes on from there. A zero position reads the whole log again.
-func (reader *EventReader) Seek(to EventPosition) { reader.position = to }
+func (reader *EventReader) Seek(start EventPosition) { reader.position = start }
 
 // SeekToEnd puts the reader past everything the log holds now, so that the
 // next Read returns only what is written after this call.
@@ -102,16 +102,17 @@ func (reader *EventReader) Read(ctx context.Context, visit func(Event, EventPosi
 	if err != nil {
 		return err
 	}
+	from := reader.position // readFile moves the reader, so hold where it started
 	for _, key := range keys {
 		skip := 0
 		switch {
-		case key < reader.position.Key:
+		case key < from.Key:
 			continue
-		case key == reader.position.Key:
-			if reader.position.Line == 0 {
+		case key == from.Key:
+			if from.Line == 0 {
 				continue // the whole file is read
 			}
-			skip = reader.position.Line
+			skip = from.Line
 		}
 		if err := reader.readFile(ctx, key, skip, visit); err != nil {
 			return err

@@ -25,30 +25,30 @@ func info() *PipelineInfo {
 }
 
 // run feeds the events of one engine run with one epoch, timed from t0.
-func run(r *Recorder, epoch uint64, rows int) { runFrom(r, t0, epoch, rows) }
+func run(recorder *Recorder, epoch uint64, rows int) { runFrom(recorder, t0, epoch, rows) }
 
 // runFrom feeds the events of one engine run with one epoch, timed from
 // base. An update ends when its last event says it did, so a test that
 // moves the clock between runs must move their events with it.
 func runFrom(recorder *Recorder, base time.Time, epoch uint64, rows int) {
 	after := func(millis int) time.Time { return base.Add(time.Duration(millis) * time.Millisecond) }
-	h := recorder.Handle
-	h(engine.Event{Time: after(0), Pipeline: "shop", Type: engine.EventRunStarted, Message: "triggered"})
-	h(engine.Event{Time: after(1), Pipeline: "shop", Type: engine.EventTableDecision, Table: "gold", Decision: engine.DecisionRecompute, Message: "definition changed"})
-	h(engine.Event{Time: after(10), Pipeline: "shop", Type: engine.EventEpochPlanned, Epoch: epoch,
+	handle := recorder.Handle
+	handle(engine.Event{Time: after(0), Pipeline: "shop", Type: engine.EventRunStarted, Message: "triggered"})
+	handle(engine.Event{Time: after(1), Pipeline: "shop", Type: engine.EventTableDecision, Table: "gold", Decision: engine.DecisionRecompute, Message: "definition changed"})
+	handle(engine.Event{Time: after(10), Pipeline: "shop", Type: engine.EventEpochPlanned, Epoch: epoch,
 		Sources: []engine.SourceEvent{{Name: "raw", To: []byte(`{"files":[{"key":"a"}]}`)}}})
-	h(engine.Event{Time: after(12), Pipeline: "shop", Type: engine.EventEpochStarted, Epoch: epoch, Attempt: 1})
-	h(engine.Event{Time: after(13), Pipeline: "shop", Type: engine.EventEpochRetry, Epoch: epoch, Attempt: 1, Error: "flaky"})
-	h(engine.Event{Time: after(40), Pipeline: "shop", Type: engine.EventSchemaChanged, Epoch: epoch, Table: "bronze",
+	handle(engine.Event{Time: after(12), Pipeline: "shop", Type: engine.EventEpochStarted, Epoch: epoch, Attempt: 1})
+	handle(engine.Event{Time: after(13), Pipeline: "shop", Type: engine.EventEpochRetry, Epoch: epoch, Attempt: 1, Error: "flaky"})
+	handle(engine.Event{Time: after(40), Pipeline: "shop", Type: engine.EventSchemaChanged, Epoch: epoch, Table: "bronze",
 		Changes: []string{`compatible: add column "seq" int at 2`}, Schema: "a int, seq int"})
-	h(engine.Event{Time: after(50), Pipeline: "shop", Type: engine.EventEpochCommitted, Epoch: epoch, DurationMS: 38,
+	handle(engine.Event{Time: after(50), Pipeline: "shop", Type: engine.EventEpochCommitted, Epoch: epoch, DurationMS: 38,
 		Nodes: []engine.NodeEvent{{ID: 0, Label: "source raw", Rows: rows}, {ID: 1, Label: "table bronze", Rows: rows}},
 		Tables: []engine.TableEvent{
 			{Name: "bronze", Rows: rows, Added: int64(rows), Version: 3, Committed: true,
 				Expectations: []engine.ExpectationEvent{{Name: "has_a", Policy: "drop", Passed: int64(rows) - 1, Failed: 1}}},
 			{Name: "gold", Rows: 2, Added: 1, Removed: 1, Version: 7, Committed: true, Recomputed: true, RowsComputed: 9},
 		}})
-	h(engine.Event{Time: after(60), Pipeline: "shop", Type: engine.EventRunCompleted, DurationMS: 60})
+	handle(engine.Event{Time: after(60), Pipeline: "shop", Type: engine.EventRunCompleted, DurationMS: 60})
 }
 
 func TestRecorderUpdate(t *testing.T) {
@@ -92,14 +92,14 @@ func TestRecorderUpdate(t *testing.T) {
 	if len(u.Events) != 8 || u.Events[0].UpdateID != 1 || u.Events[4].Level != "warn" {
 		t.Errorf("events = %+v", u.Events)
 	}
-	if v := m.RowsWritten.With("shop", "gold", "removed").Value(); v != 1 {
-		t.Errorf("removed rows metric = %v", v)
+	if value := m.RowsWritten.With("shop", "gold", "removed").Value(); value != 1 {
+		t.Errorf("removed rows metric = %v", value)
 	}
-	if v := m.ExpectationFailed.With("shop", "bronze", "has_a").Value(); v != 1 {
-		t.Errorf("expectation metric = %v", v)
+	if value := m.ExpectationFailed.With("shop", "bronze", "has_a").Value(); value != 1 {
+		t.Errorf("expectation metric = %v", value)
 	}
-	if v := m.Updates.With("shop", CauseNewData, "completed").Value(); v != 1 {
-		t.Errorf("updates metric = %v", v)
+	if value := m.Updates.With("shop", CauseNewData, "completed").Value(); value != 1 {
+		t.Errorf("updates metric = %v", value)
 	}
 }
 
