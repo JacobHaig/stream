@@ -240,8 +240,8 @@ func TestEditorValidatePlacesAMistake(t *testing.T) {
 	if state := result.Nodes["n_sink"].State; state != "blocked" {
 		t.Errorf("the step after the mistake is %s, want blocked", state)
 	}
-	if by := result.Nodes["n_sink"].BlockedBy; by != "n_filt" {
-		t.Errorf("the blocked step blames %q, want n_filt", by)
+	if blamed := result.Nodes["n_sink"].BlockedBy; blamed != "n_filt" {
+		t.Errorf("the blocked step blames %q, want n_filt", blamed)
 	}
 }
 

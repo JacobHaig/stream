@@ -452,3 +452,14 @@ input.search.ct-filter { width: 100%; }
 
 /* A problem the planner could not place on one step, said in the bar. */
 .ed-trouble { color: var(--status-error-fg); font-size: var(--text-sm); }
+
+/* ---- the editor's front door ---- */
+.ed-index { display: flex; flex-direction: column; gap: var(--space-6); padding: var(--space-6); max-width: 760px; }
+.ed-new { display: flex; gap: var(--space-5); align-items: flex-end; }
+.ed-new .field { flex: 1; }
+.ed-index-list { display: flex; flex-direction: column; gap: var(--space-2); }
+.ed-index-item { display: flex; justify-content: space-between; align-items: baseline;
+  gap: var(--space-4); padding: var(--space-4); border-radius: var(--radius-sm);
+  text-decoration: none; color: var(--text-primary); }
+.ed-index-item:hover { background: var(--surface-hover); }
+.ed-index-item span { font-size: var(--text-xs); color: var(--text-muted); }

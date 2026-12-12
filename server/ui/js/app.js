@@ -15,6 +15,7 @@ import * as workloadsPage from './pages/workloads.js';
 import * as metricsPage from './pages/metrics.js';
 import * as eventsPage from './pages/events.js';
 import * as editorPage from './pages/editor.js';
+import * as editorIndexPage from './pages/editorindex.js';
 import * as styleguidePage from './pages/styleguide.js';
 
 const content = document.getElementById('content');
@@ -42,7 +43,7 @@ const ROUTES = [
   [/^\/workloads$/, () => ({ page: workloadsPage, nav: 'workloads' })],
   [/^\/metrics$/, () => ({ page: metricsPage, nav: 'metrics' })],
   [/^\/events$/, () => ({ page: eventsPage, nav: 'events' })],
-  [/^\/editor$/, () => ({ page: editorPage, nav: 'editor' })],
+  [/^\/editor$/, () => ({ page: editorIndexPage, nav: 'editor' })],
   [/^\/editor\/([^/]+)$/, (m) => ({ page: editorPage, nav: 'editor', args: { pipeline: m[1] } })],
   [/^\/styleguide$/, () => ({ page: styleguidePage, nav: 'styleguide' })],
 ];

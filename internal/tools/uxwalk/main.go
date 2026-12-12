@@ -160,19 +160,33 @@ const canvasSelector = "#ed-canvas"
 func (walker *walk) steps(projectDir string) error {
 	landing := filepath.ToSlash(filepath.Join(projectDir, "landing", "orders"))
 
-	if err := walker.browser.Navigate(walker.base + "/#/editor/shop"); err != nil {
+	if err := walker.browser.Navigate(walker.base + "/#/editor"); err != nil {
+		return err
+	}
+	if err := walker.browser.WaitFor("document.querySelector('#ed-new-name')", 30*time.Second); err != nil {
+		return err
+	}
+	walker.capture("01-front-door", "The Editor opens on the project: what is already there, and a box to name something new. Nothing yet, so the list says so.")
+
+	if err := walker.browser.ClickOn("#ed-new-name"); err != nil {
+		return err
+	}
+	if err := walker.browser.Type("shop"); err != nil {
+		return err
+	}
+	if err := walker.browser.ClickOn("#ed-new-btn"); err != nil {
 		return err
 	}
 	if err := walker.waitReady(); err != nil {
 		return err
 	}
-	walker.capture("01-empty-canvas", "Opens the Editor on a new pipeline called shop. The palette on the left is every step the engine can run; the canvas is empty.")
+	walker.capture("02-empty-canvas", "Opens the Editor on a new pipeline called shop. The palette on the left is every step the engine can run; the canvas is empty.")
 
 	// ---- a source --------------------------------------------------
 	if err := walker.dragTool("read_files", 0.28, 0.30); err != nil {
 		return err
 	}
-	walker.capture("02-dropped-read-files", "Drags \"Read files\" out of the palette and drops it on the canvas. The step is picked, and the panel on the right asks for the one thing it needs.")
+	walker.capture("03-dropped-read-files", "Drags \"Read files\" out of the palette and drops it on the canvas. The step is picked, and the panel on the right asks for the one thing it needs.")
 
 	if err := walker.setField("folder", landing); err != nil {
 		return err
@@ -180,7 +194,7 @@ func (walker *walk) steps(projectDir string) error {
 	if err := walker.waitValidated(); err != nil {
 		return err
 	}
-	walker.capture("03-source-columns", "Types the landing folder. Within a few milliseconds the planner has read the files and the panel lists the columns that come out, with their types. The step shows \"5 columns\".")
+	walker.capture("04-source-columns", "Types the landing folder. Within a few milliseconds the planner has read the files and the panel lists the columns that come out, with their types. The step shows \"5 columns\".")
 
 	if err := walker.browser.ClickOn("#ed-preview-btn"); err != nil {
 		return err
@@ -188,13 +202,13 @@ func (walker *walk) steps(projectDir string) error {
 	if err := walker.browser.WaitFor("document.querySelector('#ed-rows table')", 20*time.Second); err != nil {
 		return err
 	}
-	walker.capture("04-preview-source", "\"Show rows\" reads a bounded sample through the real engine and shows the rows. Nothing is written anywhere.")
+	walker.capture("05-preview-source", "\"Show rows\" reads a bounded sample through the real engine and shows the rows. Nothing is written anywhere.")
 
 	// ---- a filter, with autocomplete -------------------------------
 	if err := walker.dragTool("filter", 0.50, 0.30); err != nil {
 		return err
 	}
-	walker.capture("05-filter-auto-connected", "Drops a Filter. It wires itself to the step that was picked, so connecting up is not a second gesture. It is marked unfinished because its condition is empty.")
+	walker.capture("06-filter-auto-connected", "Drops a Filter. It wires itself to the step that was picked, so connecting up is not a second gesture. It is marked unfinished because its condition is empty.")
 
 	if err := walker.focusField("condition"); err != nil {
 		return err
@@ -205,7 +219,7 @@ func (walker *walk) steps(projectDir string) error {
 	if err := walker.browser.WaitFor("document.querySelector('.ed-complete-item')", 5*time.Second); err != nil {
 		return err
 	}
-	walker.capture("06-autocomplete", "Typing \"amo\" in the condition offers the columns that actually reach this step, with their types, and the planner's own scalar functions.")
+	walker.capture("07-autocomplete", "Typing \"amo\" in the condition offers the columns that actually reach this step, with their types, and the planner's own scalar functions.")
 
 	if err := walker.browser.Key("Enter", 0); err != nil {
 		return err
@@ -216,7 +230,7 @@ func (walker *walk) steps(projectDir string) error {
 	if err := walker.waitValidated(); err != nil {
 		return err
 	}
-	walker.capture("07-condition-typed", "Enter accepts \"amount\"; the rest is typed. The field says the condition works out to a boolean, and the step turns green.")
+	walker.capture("08-condition-typed", "Enter accepts \"amount\"; the rest is typed. The field says the condition works out to a boolean, and the step turns green.")
 
 	// ---- a computed column, with a deliberate mistake ---------------
 	if err := walker.dragTool("with_column", 0.72, 0.30); err != nil {
@@ -231,7 +245,7 @@ func (walker *walk) steps(projectDir string) error {
 	if err := walker.waitProblem(); err != nil {
 		return err
 	}
-	walker.capture("08-wrong-column", "A column name is typed wrong on purpose. The planner's own message comes back pointed at the exact characters, with the name it meant and a button that puts it there.")
+	walker.capture("09-wrong-column", "A column name is typed wrong on purpose. The planner's own message comes back pointed at the exact characters, with the name it meant and a button that puts it there.")
 
 	if err := walker.browser.ClickOn(".ed-fix"); err != nil {
 		return err
@@ -239,7 +253,7 @@ func (walker *walk) steps(projectDir string) error {
 	if err := walker.waitValidated(); err != nil {
 		return err
 	}
-	walker.capture("09-fixed", "One click on \"Use rate\" fixes it. The field now says the expression is a float.")
+	walker.capture("10-fixed", "One click on \"Use rate\" fixes it. The field now says the expression is a float.")
 
 	// ---- an aggregate ----------------------------------------------
 	if err := walker.dragTool("aggregate", 0.40, 0.62); err != nil {
@@ -254,7 +268,7 @@ func (walker *walk) steps(projectDir string) error {
 	if err := walker.waitValidated(); err != nil {
 		return err
 	}
-	walker.capture("10-aggregate", "Groups by country and totals the converted amount. The columns out are the group key and the totals, typed.")
+	walker.capture("11-aggregate", "Groups by country and totals the converted amount. The columns out are the group key and the totals, typed.")
 
 	if err := walker.browser.ClickOn("#ed-preview-btn"); err != nil {
 		return err
@@ -262,7 +276,7 @@ func (walker *walk) steps(projectDir string) error {
 	if err := walker.browser.WaitFor("document.querySelector('#ed-rows table')", 20*time.Second); err != nil {
 		return err
 	}
-	walker.capture("11-preview-aggregate", "The same \"Show rows\" at the aggregate, over the same bounded sample. The panel says what the sample was, so a total over a sample is never read as the whole answer.")
+	walker.capture("12-preview-aggregate", "The same \"Show rows\" at the aggregate, over the same bounded sample. The panel says what the sample was, so a total over a sample is never read as the whole answer.")
 
 	// ---- an output table -------------------------------------------
 	if err := walker.dragTool("materialized_view", 0.66, 0.62); err != nil {
@@ -274,12 +288,20 @@ func (walker *walk) steps(projectDir string) error {
 	if err := walker.waitValidated(); err != nil {
 		return err
 	}
-	walker.capture("12-complete", "A materialized view finishes the pipeline. Every step checks out.")
+	walker.capture("13-complete", "A materialized view finishes the pipeline. Every step checks out.")
+
+	if err := walker.browser.ClickOn("#ed-tidy-btn"); err != nil {
+		return err
+	}
+	if err := walker.waitValidated(); err != nil {
+		return err
+	}
+	walker.capture("14-tidied", "A pipeline built by dragging lands wherever the hand went. Tidy lays it out in the order rows flow through it, and Ctrl+Z puts it back.")
 
 	if err := walker.browser.ClickOn("#ed-tab-sql"); err != nil {
 		return err
 	}
-	walker.capture("13-the-sql", "The SQL tab shows what the picture means, live. This is the text that will be written to disk.")
+	walker.capture("15-the-sql", "The SQL tab shows what the picture means, live. This is the text that will be written to disk.")
 
 	// ---- the keyboard ----------------------------------------------
 	if err := walker.browser.ClickOn(canvasSelector); err != nil {
@@ -294,18 +316,18 @@ func (walker *walk) steps(projectDir string) error {
 	if err := walker.browser.Key("Enter", 0); err != nil {
 		return err
 	}
-	walker.capture("14-keyboard", "Tab walks the pipeline in the order rows flow through it and Enter opens the panel with the first field focused, so the whole editor works without a pointer.")
+	walker.capture("16-keyboard", "Tab walks the pipeline in the order rows flow through it and Enter opens the panel with the first field focused, so the whole editor works without a pointer.")
 
 	// ---- one mistake, not a cascade --------------------------------
 	if err := walker.breakFilter(); err != nil {
 		return err
 	}
-	walker.capture("15-one-root-cause", "A column is misspelled in the filter. Only the filter is marked wrong; every step after it says it is waiting for an earlier step rather than turning red too.")
+	walker.capture("17-one-root-cause", "A column is misspelled in the filter. Only the filter is marked wrong; every step after it says it is waiting for an earlier step rather than turning red too.")
 
 	if err := walker.undoBreak(); err != nil {
 		return err
 	}
-	walker.capture("16-undone", "Ctrl+Z puts the condition back and everything checks out again.")
+	walker.capture("18-undone", "Ctrl+Z puts the condition back and everything checks out again.")
 
 	// ---- saving ----------------------------------------------------
 	if err := walker.browser.ClickOn("#ed-save-btn"); err != nil {
@@ -314,7 +336,7 @@ func (walker *walk) steps(projectDir string) error {
 	if err := walker.browser.WaitFor("/Saved to/.test(document.querySelector('#ed-status').textContent)", 20*time.Second); err != nil {
 		return err
 	}
-	walker.capture("17-saved", "Save writes the pipeline as SQL into the project folder, in the layout `stream run` and sqlproject.LoadDir expect.")
+	walker.capture("19-saved", "Save writes the pipeline as SQL into the project folder, in the layout `stream run` and sqlproject.LoadDir expect.")
 
 	// ---- loading it back -------------------------------------------
 	// A reload, not a navigation: the address has not changed, so only a
@@ -328,7 +350,15 @@ func (walker *walk) steps(projectDir string) error {
 	if err := walker.waitValidated(); err != nil {
 		return err
 	}
-	walker.capture("18-loaded-from-sql", "A fresh load reads the saved SQL back into the canvas: the same five steps, in the same places, all checking out.")
+	walker.capture("20-loaded-from-sql", "A fresh load reads the saved SQL back into the canvas: the same five steps, in the same places, all checking out.")
+
+	if err := walker.browser.Navigate(walker.base + "/#/editor"); err != nil {
+		return err
+	}
+	if err := walker.browser.WaitFor("document.querySelector('.ed-index-item')", 20*time.Second); err != nil {
+		return err
+	}
+	walker.capture("21-in-the-project", "Back at the front door, the pipeline is in the project's list, because it is a folder of SQL on disk like any other.")
 	return nil
 }
 

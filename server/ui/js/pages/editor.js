@@ -35,6 +35,7 @@ export async function mount(ctx) {
     h('span', { class: 'spacer' }),
     h('button', { class: 'btn', id: 'ed-undo-btn', title: 'Ctrl+Z' }, 'Undo'),
     h('button', { class: 'btn', id: 'ed-redo-btn', title: 'Ctrl+Shift+Z' }, 'Redo'),
+    h('button', { class: 'btn', id: 'ed-tidy-btn', title: 'Lay the steps out in the order rows flow' }, 'Tidy'),
     h('button', { class: 'btn', id: 'ed-fit-btn' }, 'Fit'),
     saveButton);
 
@@ -130,6 +131,7 @@ export async function mount(ctx) {
 
   bar.querySelector('#ed-undo-btn').addEventListener('click', () => canvas.undo());
   bar.querySelector('#ed-redo-btn').addEventListener('click', () => canvas.redo());
+  bar.querySelector('#ed-tidy-btn').addEventListener('click', () => canvas.tidy());
   bar.querySelector('#ed-fit-btn').addEventListener('click', () => canvas.fit());
   saveButton.addEventListener('click', save);
   saveButton.disabled = !editable();

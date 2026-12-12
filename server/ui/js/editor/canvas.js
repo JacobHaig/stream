@@ -275,6 +275,39 @@ export function createCanvas(host, doc, handlers) {
   // clearOf slides a dropped step down until it is not on top of one
   // that is already there. Dropping a step onto another hides both, and
   // the person who did it cannot see what they have made.
+  // tidy lays the steps out in columns, one column per distance from a
+  // source, in the order rows flow. A pipeline built by dragging ends up
+  // wherever the hand went; one button puts it back in reading order,
+  // and Ctrl+Z puts it back the way it was.
+  function tidy() {
+    if (!state.doc.nodes.length) return;
+    pushUndo({ kind: 'layout', places: state.doc.nodes.map((node) =>
+      ({ id: node.id, x: node.position.x, y: node.position.y })) });
+    const inputs = new Map(state.doc.nodes.map((node) => [node.id, []]));
+    for (const edge of state.doc.edges) {
+      if (inputs.has(edge.to)) inputs.get(edge.to).push(edge.from);
+    }
+    const depth = new Map();
+    for (const id of order(state.doc)) {
+      const feeding = inputs.get(id) || [];
+      depth.set(id, feeding.length
+        ? Math.max(...feeding.map((from) => (depth.get(from) ?? 0) + 1))
+        : 0);
+    }
+    const taken = new Map();
+    for (const id of order(state.doc)) {
+      const column = depth.get(id) || 0;
+      const row = taken.get(column) || 0;
+      taken.set(column, row + 1);
+      const node = nodeById(state.doc, id);
+      node.position.x = 60 + column * (NODE_WIDTH + 72);
+      node.position.y = 60 + row * (NODE_HEIGHT + 56);
+    }
+    drawAll();
+    fitView(); // the point of tidying is to see the whole thing
+    handlers.onChange('tidied the canvas');
+  }
+
   // homeView puts the start of the pipeline at the top left, at full
   // size. It is what a canvas opens on: fitting a long pipeline into the
   // canvas shrinks the text past reading, and a person opening a
@@ -420,6 +453,16 @@ export function createCanvas(host, doc, handlers) {
         drawAll();
         break;
       }
+      case 'layout': {
+        stack.push({ kind: 'layout', places: state.doc.nodes.map((node) =>
+          ({ id: node.id, x: node.position.x, y: node.position.y })) });
+        for (const place of entry.places) {
+          const node = nodeById(state.doc, place.id);
+          if (node) { node.position.x = place.x; node.position.y = place.y; }
+        }
+        drawAll();
+        break;
+      }
       case 'field': {
         const node = nodeById(state.doc, entry.id);
         if (!node) return;
@@ -502,6 +545,7 @@ export function createCanvas(host, doc, handlers) {
     recordField(id, field, previousValue) { pushUndo({ kind: 'field', id, field, value: previousValue }); },
     fit: fitView,
     home: homeView,
+    tidy,
   };
 }
 
