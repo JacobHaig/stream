@@ -132,6 +132,7 @@ type RowsSource struct {
 	idle  idleCache
 	skips skipTally
 	read  readsize.Last
+	set   readSet
 
 	mu      sync.Mutex
 	b       storage.Bucket
@@ -150,6 +151,12 @@ var _ SkipReporter = (*RowsSource)(nil)
 
 // Name implements plan.Source.
 func (s *RowsSource) Name() string { return s.name }
+
+// UseCheckpointArea implements the engine's optional interface for a
+// source that keeps state of its own: the source puts its read set in
+// bucket, a directory of its own under the pipeline's checkpoints. A
+// source without one keeps no read set (see readset.go).
+func (src *RowsSource) UseCheckpointArea(bucket storage.Bucket) { src.set.use(bucket) }
 
 // Skipped implements SkipReporter: the records SkipBadRecords dropped. The
 // files read to infer the initial schema are not counted; their records are
@@ -181,7 +188,7 @@ func (s *RowsSource) Backlog(ctx context.Context, from []byte) (files int, bytes
 	if err != nil {
 		return 0, 0, s.errorf("%w", err)
 	}
-	files, bytes, held, err := backlog(ctx, b, s.cfg, start.readState, s.errorf)
+	files, bytes, held, err := backlog(ctx, b, s.cfg, start.readState, &s.set, s.errorf)
 	if err == nil {
 		s.idle.listed(rev, from, files == 0 && !held)
 	}
@@ -262,7 +269,7 @@ func (s *RowsSource) initialSchema(ctx context.Context) (*row.Schema, error) {
 	}
 	sampleCfg := s.cfg
 	sampleCfg.maxFiles, sampleCfg.maxBytes = s.cfg.sample, s.cfg.maxBytes
-	files, _, err := listNew(ctx, b, sampleCfg, readState{}, s.errorf)
+	files, _, err := listNew(ctx, b, sampleCfg, readState{}, &s.set, s.errorf)
 	if err != nil {
 		return nil, err
 	}
@@ -305,7 +312,7 @@ func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 	if same {
 		return from, nil
 	}
-	added, more, scan, err := listNewMore(ctx, b, s.cfg, start.readState, s.errorf)
+	added, more, scan, err := listNewMore(ctx, b, s.cfg, start.readState, &s.set, s.errorf)
 	if err != nil {
 		return nil, err
 	}
@@ -318,7 +325,10 @@ func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	after := scan.next(added)
+	after, passed := scan.next(added)
+	if after.Segments, err = s.set.extend(ctx, after.Segments, passed); err != nil {
+		return nil, s.errorf("%w", err)
+	}
 	to, err := encodeRowsOffset(rowsOffset{readState: after, Base: base, Schema: end})
 	if err != nil {
 		return nil, err
@@ -362,7 +372,7 @@ func (s *RowsSource) prefetch(ctx context.Context, b storage.Bucket, to []byte, 
 	s.mu.Unlock()
 	go func() {
 		defer close(p.done)
-		files, _, err := listNew(ctx, b, s.cfg, read, s.errorf)
+		files, _, err := listNew(ctx, b, s.cfg, read, &s.set, s.errorf)
 		if err != nil || len(files) == 0 {
 			p.err = errors.Join(err, errNoPrefetch)
 			return
@@ -423,7 +433,7 @@ func (s *RowsSource) Read(ctx context.Context, from, to []byte) (dataflow.RowBat
 		if err != nil {
 			return dataflow.RowBatch{}, err
 		}
-		if files, err = replayFiles(ctx, bucket, s.cfg, start.readState, end.readState, s.errorf); err != nil {
+		if files, err = replayFiles(ctx, bucket, s.cfg, &s.set, start.readState, end.readState, s.errorf); err != nil {
 			return dataflow.RowBatch{}, err
 		}
 	}

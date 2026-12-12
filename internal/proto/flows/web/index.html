@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workspace user flows &middot; wireframes</title>
+<link rel="stylesheet" href="workspace.css">
+</head>
+<body>
+<div class="launch">
+  <h1>Workspace user flows</h1>
+  <p>
+    Twelve screens that walk the eight journeys in
+    <code>plans/development/2026-12-11-workspace-user-flows.md</code>. They are
+    wireframes: clickable enough to walk a journey, holding no real data. Every
+    screen is one scenario in <code>web/scenarios.js</code> rendered by the one
+    renderer in <code>web/workspace.js</code>. Arrow keys move between screens.
+  </p>
+  <ol>
+    <li><a href="workspace.html?screen=a-pick"><span class="j">A</span><span><span class="t">Pick a landing folder, and see its rows before the node exists</span><span class="d">Is this the right folder, and did it read my file properly?</span></span></a></li>
+    <li><a href="workspace.html?screen=a-preview"><span class="j">A</span><span><span class="t">Preview the table before it exists</span><span class="d">What will actually be in my table?</span></span></a></li>
+    <li><a href="workspace.html?screen=a-deploy"><span class="j">A</span><span><span class="t">Deploy, with the engine&rsquo;s own decision per table</span><span class="d">What is about to happen to my data?</span></span></a></li>
+    <li><a href="workspace.html?screen=b-compare"><span class="j">B</span><span><span class="t">One expression: rows in beside rows out, and what it dropped</span><span class="d">Does my condition do what I meant, and did I introduce nulls?</span></span></a></li>
+    <li><a href="workspace.html?screen=c-profile"><span class="j">C</span><span><span class="t">Column profiles, against the previous run</span><span class="d">Is this column what I think it is, and has it moved?</span></span></a></li>
+    <li><a href="workspace.html?screen=c-expect"><span class="j">C</span><span><span class="t">Expectations, and the rows that broke them</span><span class="d">Which rows actually broke the rule?</span></span></a></li>
+    <li><a href="workspace.html?screen=d-live"><span class="j">D</span><span><span class="t">A running pipeline, with rows at a node while it runs</span><span class="d">What is actually flowing, and where is the work happening?</span></span></a></li>
+    <li><a href="workspace.html?screen=e-lineage"><span class="j">E</span><span><span class="t">A bad row, back to the input file and line</span><span class="d">What did the machine actually read?</span></span></a></li>
+    <li><a href="workspace.html?screen=f-deploy"><span class="j">F</span><span><span class="t">Changing a running pipeline: diff, decisions, live swap</span><span class="d">Is this change safe, and what will it cost?</span></span></a></li>
+    <li><a href="workspace.html?screen=g-failure"><span class="j">G</span><span><span class="t">A failed run, from the alert to the rows it died on</span><span class="d">What broke, what is blocked, and what do I rerun?</span></span></a></li>
+    <li><a href="workspace.html?screen=h-sql"><span class="j">H</span><span><span class="t">Canvas to SQL, with the same node still selected</span><span class="d">Is the text really the same thing as the picture?</span></span></a></li>
+    <li><a href="workspace.html?screen=h-runs"><span class="j">H</span><span><span class="t">Run history as a dimension, not another page</span><span class="d">What did this look like last Tuesday, and can I send it to a colleague?</span></span></a></li>
+  </ol>
+  <p class="note">
+    Ports: 8080 is the owner&rsquo;s, 8081 the dashboard&rsquo;s, 8093 the editor-canvas
+    prototypes&rsquo;, 8095 these wireframes&rsquo;.
+  </p>
+</div>
+</body>
+</html>

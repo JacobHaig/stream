@@ -276,11 +276,13 @@ func TestRunPipelineStop(t *testing.T) {
 	l := newLake(t)
 	l.drop(`{"id":1,"amount":10}`)
 	inCommit := make(chan struct{})
+	var commitDone atomic.Bool
 	var e *Engine
 	slow := withHook(func(_ string, p hookPoint, _ uint64) error {
 		if p == hookAfterTables {
 			close(inCommit)
 			time.Sleep(50 * time.Millisecond)
+			commitDone.Store(true)
 		}
 		return nil
 	})
@@ -288,7 +290,7 @@ func TestRunPipelineStop(t *testing.T) {
 	if err := e.Add(tiers(l, ""), Triggered()); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error)
+	done := make(chan error, 1)
 	go func() {
 		_, err := e.RunPipeline(context.Background(), "tiers", RunOptions{})
 		done <- err
@@ -297,13 +299,20 @@ func TestRunPipelineStop(t *testing.T) {
 	if err := e.Stop(t.Context()); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
+	// Stop waits for the epoch being committed, so the hook that commit
+	// runs has finished. Whether the goroutine around RunPipeline has been
+	// scheduled since is up to the machine, so wait for it rather than
+	// look once.
+	if !commitDone.Load() {
+		t.Error("Stop returned while the epoch was still being committed")
+	}
 	select {
 	case err := <-done:
 		if !errors.Is(err, ErrStopped) {
 			t.Errorf("stopped update: %v, want ErrStopped", err)
 		}
-	default:
-		t.Fatal("Stop returned before the update")
+	case <-time.After(30 * time.Second):
+		t.Fatal("the update did not return after Stop")
 	}
 	if cp, _ := ReadCheckpoint(t.Context(), l.ckpt, "tiers"); cp.Epoch != 1 || cp.Pending {
 		t.Errorf("after Stop: %+v, want epoch 1 committed", cp)

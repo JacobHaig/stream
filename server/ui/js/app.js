@@ -15,6 +15,7 @@ import * as workloadsPage from './pages/workloads.js';
 import * as metricsPage from './pages/metrics.js';
 import * as eventsPage from './pages/events.js';
 import * as editorPage from './pages/editor.js';
+import * as styleguidePage from './pages/styleguide.js';
 
 const content = document.getElementById('content');
 const crumbsEl = document.getElementById('crumbs');
@@ -43,6 +44,7 @@ const ROUTES = [
   [/^\/events$/, () => ({ page: eventsPage, nav: 'events' })],
   [/^\/editor$/, () => ({ page: editorPage, nav: 'editor' })],
   [/^\/editor\/([^/]+)$/, (m) => ({ page: editorPage, nav: 'editor', args: { pipeline: m[1] } })],
+  [/^\/styleguide$/, () => ({ page: styleguidePage, nav: 'styleguide' })],
 ];
 
 let current = null; // {page, inst, route}

@@ -111,6 +111,16 @@ export async function mount(ctx) {
   function schemaPane(cat, sch) {
     const rows = sch.tables;
     const last = rows.map((t) => t.stats.last_commit).filter(Boolean).sort().pop();
+    const totalRows = sum(rows, (t) => t.stats.rows || 0);
+    const totalBytes = sum(rows, (t) => t.stats.bytes || 0);
+    // the share bar turns a column of numbers into a shape: which table in
+    // this schema holds the data
+    const share = (t) => {
+      const part = totalBytes ? (t.stats.bytes || 0) / totalBytes : 0;
+      return h('div', { class: 'meter', title: `${(part * 100).toFixed(1)}% of the schema on disk` },
+        h('span', { style: { width: (part * 100).toFixed(2) + '%', background: 'var(--series-1)' } }),
+        h('span', { style: { flex: 1, background: 'transparent' } }));
+    };
     return h('div', null,
       h('div', { class: 'ct-pane-head' },
         h('h2', null, h('span', { class: 'muted' }, cat.name + '.'), sch.name),
@@ -119,15 +129,21 @@ export async function mount(ctx) {
           h('span', null, ' · ', plural(rows.length, 'table')),
           last ? h('span', null, ' · last commit ', h('span', { title: fmtTime(last, true) }, fmtAgo(last))) : null),
         sch.comment ? h('p', { class: 'ct-comment' }, sch.comment) : null),
+      h('div', { class: 'kpis' },
+        kpi('Tables', String(rows.length), { d: plural(rows.filter((t) => t.type === 'materialized_view').length, 'materialized view') }),
+        kpi('Rows', fmtNum(totalRows), { d: 'across this schema' }),
+        kpi('Size on disk', fmtBytes(totalBytes), { d: plural(sum(rows, (t) => t.stats.files || 0), 'file') }),
+        kpi('Last commit', last ? fmtAgo(last) : '—', { d: last ? fmtTime(last, true) : 'nothing committed yet' })),
       card(null, table([
         { label: 'Table', render: (t) => h('span', { class: 'name' }, h('a', { href: tableHref(t) }, t.name)) },
-        { label: 'Type', render: (t) => kindChip(t.type) },
+        { label: 'Type', width: '150px', render: (t) => kindChip(t.type) },
         { label: 'Rows', num: true, render: (t) => fmtNum(t.stats.rows) },
         { label: 'Size', num: true, render: (t) => fmtBytes(t.stats.bytes) },
+        { label: 'Share', width: '90px', render: share },
         { label: 'Files', num: true, render: (t) => fmtNum(t.stats.files) },
         { label: 'Last commit', render: (t) => (t.stats.last_commit ? h('span', { class: 'nowrap', title: fmtTime(t.stats.last_commit, true) }, fmtAgo(t.stats.last_commit)) : h('span', { class: 'muted' }, 'never')) },
-        { label: 'Comment', render: (t) => (t.error ? h('span', { style: { color: 'var(--status-error-fg)' } }, t.error) : h('span', { class: 'muted' }, t.comment || '')) },
-      ], rows, { compact: true, empty: 'This schema has no tables yet.' }), { flush: true }));
+        { label: 'Comment', wide: true, render: (t) => (t.error ? h('span', { class: 'text-error' }, t.error) : h('span', { class: 'muted truncate' }, t.comment || '')) },
+      ], rows, { compact: true, zebra: true, empty: 'This schema has no tables yet.' }), { flush: true }));
     }
 
   function summaryPane() {
@@ -148,8 +164,8 @@ export async function mount(ctx) {
         { label: 'Tables', num: true, render: (x) => String(x.tables.length) },
         { label: 'Rows', num: true, render: (x) => fmtNum(x.tables.some((t) => t.stats.rows != null) ? sum(x.tables, (t) => t.stats.rows || 0) : null) },
         { label: 'Size', num: true, render: (x) => fmtBytes(sum(x.tables, (t) => t.stats.bytes || 0)) },
-        { label: 'Comment', render: (x) => h('span', { class: 'muted' }, x.comment || '') },
-      ], schemas, { compact: true, empty: 'This lake holds no tables yet.' }), { flush: true, hint: 'pick one to see its tables' }));
+        { label: 'Comment', wide: true, render: (x) => h('span', { class: 'muted truncate' }, x.comment || '') },
+      ], schemas, { compact: true, zebra: true, empty: 'This lake holds no tables yet.' }), { flush: true, hint: 'pick one to see its tables' }));
   }
 
   // ---- load and paint ------------------------------------------------------
@@ -179,11 +195,20 @@ export async function mount(ctx) {
     paintMain();
   }
 
+  // A tree small enough to read at a glance opens itself: a catalog explorer
+  // whose first screen is five closed rows beside an empty column tells the
+  // reader nothing about what is in the lake.
+  const SMALL_TREE = 40;
+
   async function load() {
     tree = await api.catalogTree();
-    // with nothing chosen, open the first catalog so the tree is never a
-    // single closed row
-    if (tree.catalogs.length && !open.size) open.add(key(tree.catalogs[0].name));
+    if (tree.catalogs.length && !open.size) {
+      const tables = sum(tree.catalogs.flatMap((c) => c.schemas), (sc) => sc.tables.length);
+      for (const cat of tree.catalogs) {
+        open.add(key(cat.name));
+        if (tables <= SMALL_TREE) for (const sch of cat.schemas) open.add(key(cat.name, sch.name));
+      }
+    }
     if (!sel.catalog && tree.catalogs.length === 1) sel.catalog = tree.catalogs[0].name;
     if (sel.catalog && sel.schema) { open.add(key(sel.catalog)); open.add(key(sel.catalog, sel.schema)); }
     paint();

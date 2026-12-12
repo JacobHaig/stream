@@ -1,0 +1,668 @@
+[
+  {
+    "prototype": "svg",
+    "runs": 5,
+    "frames": 120,
+    "sizes": [
+      300,
+      1000,
+      3000
+    ],
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0",
+    "devicePixelRatio": 1,
+    "hardwareConcurrency": 24,
+    "bySize": {
+      "300": {
+        "edges": 406,
+        "scenarios": {
+          "load": {
+            "medianMs": 9.7,
+            "minRunMs": 8.4,
+            "maxRunMs": 15.4,
+            "p95Ms": 9.7,
+            "extra": {
+              "toFirstPaintMs": 56.4,
+              "nodes": 300
+            }
+          },
+          "dragOne": {
+            "medianMs": 0.2,
+            "minRunMs": 0.2,
+            "maxRunMs": 0.3,
+            "p95Ms": 0.3,
+            "frameMedianMs": 6.1,
+            "frameFloorMs": 6,
+            "frameP95Ms": 6.2,
+            "lateFramePercent": 0,
+            "extra": {
+              "movingNodes": 1
+            }
+          },
+          "dragMany": {
+            "medianMs": 0.8,
+            "minRunMs": 0.6,
+            "maxRunMs": 0.8,
+            "p95Ms": 1.1,
+            "frameMedianMs": 6.1,
+            "frameFloorMs": 6,
+            "frameP95Ms": 6.2,
+            "lateFramePercent": 0,
+            "extra": {
+              "movingNodes": 25
+            }
+          },
+          "pan": {
+            "medianMs": 0.1,
+            "minRunMs": 0,
+            "maxRunMs": 0.1,
+            "p95Ms": 0.2,
+            "frameMedianMs": 6.1,
+            "frameFloorMs": 6,
+            "frameP95Ms": 6.2,
+            "lateFramePercent": 0
+          },
+          "edit": {
+            "medianMs": 0.02,
+            "minRunMs": 0.017,
+            "maxRunMs": 0.02,
+            "p95Ms": 0.023,
+            "extra": {
+              "editableNodes": 40
+            }
+          },
+          "hitTest": {
+            "medianMs": 0.008,
+            "minRunMs": 0.008,
+            "maxRunMs": 0.009,
+            "p95Ms": 0.008,
+            "extra": {
+              "hits": 1154
+            }
+          }
+        }
+      },
+      "1000": {
+        "edges": 1360,
+        "scenarios": {
+          "load": {
+            "medianMs": 45,
+            "minRunMs": 40.3,
+            "maxRunMs": 45.4,
+            "p95Ms": 45,
+            "extra": {
+              "toFirstPaintMs": 71,
+              "nodes": 1000
+            }
+          },
+          "dragOne": {
+            "medianMs": 0.4,
+            "minRunMs": 0.3,
+            "maxRunMs": 0.6,
+            "p95Ms": 0.6,
+            "frameMedianMs": 6.1,
+            "frameFloorMs": 6,
+            "frameP95Ms": 6.2,
+            "lateFramePercent": 1.681,
+            "extra": {
+              "movingNodes": 1
+            }
+          },
+          "dragMany": {
+            "medianMs": 1,
+            "minRunMs": 0.9,
+            "maxRunMs": 1.3,
+            "p95Ms": 1.3,
+            "frameMedianMs": 6.1,
+            "frameFloorMs": 6,
+            "frameP95Ms": 6.2,
+            "lateFramePercent": 1.681,
+            "extra": {
+              "movingNodes": 25
+            }
+          },
+          "pan": {
+            "medianMs": 0.1,
+            "minRunMs": 0.1,
+            "maxRunMs": 0.1,
+            "p95Ms": 0.1,
+            "frameMedianMs": 6.1,
+            "frameFloorMs": 6,
+            "frameP95Ms": 6.2,
+            "lateFramePercent": 0
+          },
+          "edit": {
+            "medianMs": 0.017,
+            "minRunMs": 0.015,
+            "maxRunMs": 0.023,
+            "p95Ms": 0.025,
+            "extra": {
+              "editableNodes": 140
+            }
+          },
+          "hitTest": {
+            "medianMs": 0.026,
+            "minRunMs": 0.025,
+            "maxRunMs": 0.027,
+            "p95Ms": 0.026,
+            "extra": {
+              "hits": 1890
+            }
+          }
+        }
+      },
+      "3000": {
+        "edges": 4143,
+        "scenarios": {
+          "load": {
+            "medianMs": 142,
+            "minRunMs": 129.5,
+            "maxRunMs": 155.3,
+            "p95Ms": 142,
+            "extra": {
+              "toFirstPaintMs": 217.4,
+              "nodes": 3000
+            }
+          },
+          "dragOne": {
+            "medianMs": 1.2,
+            "minRunMs": 1,
+            "maxRunMs": 1.3,
+            "p95Ms": 1.8,
+            "frameMedianMs": 18.2,
+            "frameFloorMs": 12.1,
+            "frameP95Ms": 24.3,
+            "lateFramePercent": 10.924,
+            "extra": {
+              "movingNodes": 1
+            }
+          },
+          "dragMany": {
+            "medianMs": 2.3,
+            "minRunMs": 2.2,
+            "maxRunMs": 2.4,
+            "p95Ms": 3.1,
+            "frameMedianMs": 18.2,
+            "frameFloorMs": 12.1,
+            "frameP95Ms": 24.3,
+            "lateFramePercent": 17.647,
+            "extra": {
+              "movingNodes": 25
+            }
+          },
+          "pan": {
+            "medianMs": 0.1,
+            "minRunMs": 0.1,
+            "maxRunMs": 0.1,
+            "p95Ms": 0.2,
+            "frameMedianMs": 6.1,
+            "frameFloorMs": 6,
+            "frameP95Ms": 12.2,
+            "lateFramePercent": 34.454
+          },
+          "edit": {
+            "medianMs": 0.04,
+            "minRunMs": 0.038,
+            "maxRunMs": 0.055,
+            "p95Ms": 0.05,
+            "extra": {
+              "editableNodes": 423
+            }
+          },
+          "hitTest": {
+            "medianMs": 0.081,
+            "minRunMs": 0.08,
+            "maxRunMs": 0.082,
+            "p95Ms": 0.081,
+            "extra": {
+              "hits": 1890
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "prototype": "dom",
+    "runs": 5,
+    "frames": 120,
+    "sizes": [
+      300,
+      1000,
+      3000
+    ],
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0",
+    "devicePixelRatio": 1,
+    "hardwareConcurrency": 24,
+    "bySize": {
+      "300": {
+        "edges": 406,
+        "scenarios": {
+          "load": {
+            "medianMs": 8,
+            "minRunMs": 7.1,
+            "maxRunMs": 20.5,
+            "p95Ms": 8,
+            "extra": {
+              "toFirstPaintMs": 162.2,
+              "nodes": 300
+            }
+          },
+          "dragOne": {
+            "medianMs": 0.2,
+            "minRunMs": 0.2,
+            "maxRunMs": 0.3,
+            "p95Ms": 0.3,
+            "frameMedianMs": 6.1,
+            "frameFloorMs": 6,
+            "frameP95Ms": 6.2,
+            "lateFramePercent": 0,
+            "extra": {
+              "movingNodes": 1
+            }
+          },
+          "dragMany": {
+            "medianMs": 0.8,
+            "minRunMs": 0.7,
+            "maxRunMs": 0.9,
+            "p95Ms": 1,
+            "frameMedianMs": 6.1,
+            "frameFloorMs": 6,
+            "frameP95Ms": 6.2,
+            "lateFramePercent": 0,
+            "extra": {
+              "movingNodes": 25
+            }
+          },
+          "pan": {
+            "medianMs": 0.1,
+            "minRunMs": 0.1,
+            "maxRunMs": 0.1,
+            "p95Ms": 0.2,
+            "frameMedianMs": 6.1,
+            "frameFloorMs": 6,
+            "frameP95Ms": 6.2,
+            "lateFramePercent": 0.84
+          },
+          "edit": {
+            "medianMs": 0.015,
+            "minRunMs": 0.013,
+            "maxRunMs": 0.015,
+            "p95Ms": 0.015,
+            "extra": {
+              "editableNodes": 40
+            }
+          },
+          "hitTest": {
+            "medianMs": 0.008,
+            "minRunMs": 0.008,
+            "maxRunMs": 0.009,
+            "p95Ms": 0.008,
+            "extra": {
+              "hits": 1154
+            }
+          }
+        }
+      },
+      "1000": {
+        "edges": 1360,
+        "scenarios": {
+          "load": {
+            "medianMs": 28.8,
+            "minRunMs": 24.5,
+            "maxRunMs": 33,
+            "p95Ms": 28.8,
+            "extra": {
+              "toFirstPaintMs": 60.1,
+              "nodes": 1000
+            }
+          },
+          "dragOne": {
+            "medianMs": 0.5,
+            "minRunMs": 0.4,
+            "maxRunMs": 0.5,
+            "p95Ms": 0.6,
+            "frameMedianMs": 6.1,
+            "frameFloorMs": 6,
+            "frameP95Ms": 12.2,
+            "lateFramePercent": 16.807,
+            "extra": {
+              "movingNodes": 1
+            }
+          },
+          "dragMany": {
+            "medianMs": 1.1,
+            "minRunMs": 1.1,
+            "maxRunMs": 1.2,
+            "p95Ms": 1.6,
+            "frameMedianMs": 6.1,
+            "frameFloorMs": 6,
+            "frameP95Ms": 12.2,
+            "lateFramePercent": 36.134,
+            "extra": {
+              "movingNodes": 25
+            }
+          },
+          "pan": {
+            "medianMs": 0.1,
+            "minRunMs": 0.1,
+            "maxRunMs": 0.1,
+            "p95Ms": 0.2,
+            "frameMedianMs": 12,
+            "frameFloorMs": 6,
+            "frameP95Ms": 18.2,
+            "lateFramePercent": 51.261
+          },
+          "edit": {
+            "medianMs": 0.02,
+            "minRunMs": 0.02,
+            "maxRunMs": 0.025,
+            "p95Ms": 0.025,
+            "extra": {
+              "editableNodes": 140
+            }
+          },
+          "hitTest": {
+            "medianMs": 0.027,
+            "minRunMs": 0.027,
+            "maxRunMs": 0.028,
+            "p95Ms": 0.027,
+            "extra": {
+              "hits": 1890
+            }
+          }
+        }
+      },
+      "3000": {
+        "edges": 4143,
+        "scenarios": {
+          "load": {
+            "medianMs": 107.2,
+            "minRunMs": 86.3,
+            "maxRunMs": 128.8,
+            "p95Ms": 107.2,
+            "extra": {
+              "toFirstPaintMs": 156.3,
+              "nodes": 3000
+            }
+          },
+          "dragOne": {
+            "medianMs": 1,
+            "minRunMs": 0.9,
+            "maxRunMs": 1,
+            "p95Ms": 1.3,
+            "frameMedianMs": 18.2,
+            "frameFloorMs": 12.1,
+            "frameP95Ms": 24.2,
+            "lateFramePercent": 5.042,
+            "extra": {
+              "movingNodes": 1
+            }
+          },
+          "dragMany": {
+            "medianMs": 1.8,
+            "minRunMs": 1.7,
+            "maxRunMs": 1.9,
+            "p95Ms": 2.2,
+            "frameMedianMs": 18.2,
+            "frameFloorMs": 12.1,
+            "frameP95Ms": 24.2,
+            "lateFramePercent": 5.882,
+            "extra": {
+              "movingNodes": 25
+            }
+          },
+          "pan": {
+            "medianMs": 0.1,
+            "minRunMs": 0.1,
+            "maxRunMs": 0.1,
+            "p95Ms": 0.2,
+            "frameMedianMs": 18.2,
+            "frameFloorMs": 12,
+            "frameP95Ms": 30.4,
+            "lateFramePercent": 19.328
+          },
+          "edit": {
+            "medianMs": 0.035,
+            "minRunMs": 0.03,
+            "maxRunMs": 0.04,
+            "p95Ms": 0.042,
+            "extra": {
+              "editableNodes": 423
+            }
+          },
+          "hitTest": {
+            "medianMs": 0.081,
+            "minRunMs": 0.081,
+            "maxRunMs": 0.083,
+            "p95Ms": 0.081,
+            "extra": {
+              "hits": 1890
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "prototype": "canvas",
+    "runs": 5,
+    "frames": 120,
+    "sizes": [
+      300,
+      1000,
+      3000
+    ],
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0",
+    "devicePixelRatio": 1,
+    "hardwareConcurrency": 24,
+    "bySize": {
+      "300": {
+        "edges": 406,
+        "scenarios": {
+          "load": {
+            "medianMs": 1.5,
+            "minRunMs": 1,
+            "maxRunMs": 1.6,
+            "p95Ms": 1.5,
+            "extra": {
+              "toFirstPaintMs": 5.6,
+              "nodes": 300
+            }
+          },
+          "dragOne": {
+            "medianMs": 0.4,
+            "minRunMs": 0.3,
+            "maxRunMs": 0.4,
+            "p95Ms": 0.4,
+            "frameMedianMs": 6.1,
+            "frameFloorMs": 6,
+            "frameP95Ms": 6.2,
+            "lateFramePercent": 0,
+            "extra": {
+              "movingNodes": 1
+            }
+          },
+          "dragMany": {
+            "medianMs": 0.4,
+            "minRunMs": 0.4,
+            "maxRunMs": 0.4,
+            "p95Ms": 0.5,
+            "frameMedianMs": 6.1,
+            "frameFloorMs": 6,
+            "frameP95Ms": 6.2,
+            "lateFramePercent": 0,
+            "extra": {
+              "movingNodes": 25
+            }
+          },
+          "pan": {
+            "medianMs": 0.3,
+            "minRunMs": 0.3,
+            "maxRunMs": 0.3,
+            "p95Ms": 0.4,
+            "frameMedianMs": 6.1,
+            "frameFloorMs": 6,
+            "frameP95Ms": 6.2,
+            "lateFramePercent": 0
+          },
+          "edit": {
+            "medianMs": 0.11,
+            "minRunMs": 0.11,
+            "maxRunMs": 0.113,
+            "p95Ms": 0.115,
+            "extra": {
+              "editableNodes": 40
+            }
+          },
+          "hitTest": {
+            "medianMs": 0.008,
+            "minRunMs": 0.008,
+            "maxRunMs": 0.009,
+            "p95Ms": 0.008,
+            "extra": {
+              "hits": 1154
+            }
+          }
+        }
+      },
+      "1000": {
+        "edges": 1360,
+        "scenarios": {
+          "load": {
+            "medianMs": 4.4,
+            "minRunMs": 4.2,
+            "maxRunMs": 5.2,
+            "p95Ms": 4.4,
+            "extra": {
+              "toFirstPaintMs": 11.2,
+              "nodes": 1000
+            }
+          },
+          "dragOne": {
+            "medianMs": 2.6,
+            "minRunMs": 2.5,
+            "maxRunMs": 2.6,
+            "p95Ms": 2.7,
+            "frameMedianMs": 6.1,
+            "frameFloorMs": 6,
+            "frameP95Ms": 6.2,
+            "lateFramePercent": 0,
+            "extra": {
+              "movingNodes": 1
+            }
+          },
+          "dragMany": {
+            "medianMs": 2.5,
+            "minRunMs": 2.5,
+            "maxRunMs": 2.6,
+            "p95Ms": 2.7,
+            "frameMedianMs": 6.1,
+            "frameFloorMs": 6,
+            "frameP95Ms": 6.2,
+            "lateFramePercent": 0,
+            "extra": {
+              "movingNodes": 25
+            }
+          },
+          "pan": {
+            "medianMs": 2.5,
+            "minRunMs": 2.5,
+            "maxRunMs": 2.5,
+            "p95Ms": 2.7,
+            "frameMedianMs": 6.1,
+            "frameFloorMs": 6,
+            "frameP95Ms": 6.2,
+            "lateFramePercent": 0
+          },
+          "edit": {
+            "medianMs": 0.205,
+            "minRunMs": 0.192,
+            "maxRunMs": 0.217,
+            "p95Ms": 0.217,
+            "extra": {
+              "editableNodes": 140
+            }
+          },
+          "hitTest": {
+            "medianMs": 0.027,
+            "minRunMs": 0.026,
+            "maxRunMs": 0.028,
+            "p95Ms": 0.027,
+            "extra": {
+              "hits": 1890
+            }
+          }
+        }
+      },
+      "3000": {
+        "edges": 4143,
+        "scenarios": {
+          "load": {
+            "medianMs": 39.9,
+            "minRunMs": 17.6,
+            "maxRunMs": 40.9,
+            "p95Ms": 39.9,
+            "extra": {
+              "toFirstPaintMs": 21.3,
+              "nodes": 3000
+            }
+          },
+          "dragOne": {
+            "medianMs": 33.2,
+            "minRunMs": 33,
+            "maxRunMs": 33.3,
+            "p95Ms": 34.2,
+            "frameMedianMs": 30.4,
+            "frameFloorMs": 30.2,
+            "frameP95Ms": 36.4,
+            "lateFramePercent": 0,
+            "extra": {
+              "movingNodes": 1
+            }
+          },
+          "dragMany": {
+            "medianMs": 32.9,
+            "minRunMs": 32.7,
+            "maxRunMs": 33.2,
+            "p95Ms": 33.9,
+            "frameMedianMs": 30.4,
+            "frameFloorMs": 30.2,
+            "frameP95Ms": 36.4,
+            "lateFramePercent": 0,
+            "extra": {
+              "movingNodes": 25
+            }
+          },
+          "pan": {
+            "medianMs": 32.8,
+            "minRunMs": 32.3,
+            "maxRunMs": 32.9,
+            "p95Ms": 33.7,
+            "frameMedianMs": 30.4,
+            "frameFloorMs": 30.2,
+            "frameP95Ms": 36.4,
+            "lateFramePercent": 0
+          },
+          "edit": {
+            "medianMs": 0.263,
+            "minRunMs": 0.258,
+            "maxRunMs": 0.267,
+            "p95Ms": 0.277,
+            "extra": {
+              "editableNodes": 423
+            }
+          },
+          "hitTest": {
+            "medianMs": 0.081,
+            "minRunMs": 0.079,
+            "maxRunMs": 0.082,
+            "p95Ms": 0.081,
+            "extra": {
+              "hits": 1890
+            }
+          }
+        }
+      }
+    }
+  }
+]

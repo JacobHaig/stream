@@ -8,19 +8,8 @@
 // to; and it underlines the exact characters an error is about.
 
 import { h, clear } from '../util.js';
+import { field as fieldRowOf, exprInput, emptyState, typeTag } from '../components.js';
 import { kindOf, functions } from './model.js';
-
-// typeClass maps a column type to the design system's data-type colour.
-function typeClass(type) {
-  switch (type) {
-    case 'int': case 'float': return 't-number';
-    case 'string': return 't-string';
-    case 'bool': return 't-bool';
-    case 'timestamp': case 'date': return 't-time';
-    case 'bytes': return 't-binary';
-    default: return 't-null';
-  }
-}
 
 export function createPanel(host, handlers) {
   let node = null;
@@ -31,9 +20,8 @@ export function createPanel(host, handlers) {
     const typing = whereTheCaretIs();
     clear(host);
     if (!node) {
-      host.append(h('div', { class: 'empty-state small' },
-        h('h3', null, 'No step picked'),
-        h('p', null, 'Drag a step in from the palette on the left, or click one on the canvas.')));
+      host.append(emptyState('No step picked',
+        'Drag a step in from the palette on the left, or click one on the canvas.'));
       return;
     }
     const kind = kindOf(node.kind);
@@ -45,7 +33,7 @@ export function createPanel(host, handlers) {
     host.append(columnsIn(found));
 
     const form = h('div', { class: 'ed-form' });
-    for (const field of kind.fields) form.append(fieldRow(kind, field, found));
+    for (const spec of kind.fields) form.append(fieldRow(spec, found));
     host.append(form);
 
     const general = problems.filter((problem) => problem.node === node.id && !problem.field);
@@ -92,10 +80,14 @@ export function createPanel(host, handlers) {
       'input[data-field="' + typing.field + '"], select[data-field="' + typing.field + '"]');
     if (!input) return;
     if (typing.text !== undefined && input.value !== typing.text) input.value = typing.text;
-    input.focus(); // which reopens the completion list, where it was
+    // The caret goes back before the focus, not after: focusing reopens
+    // the completion list, and the list offers what is in front of the
+    // caret. Focus first and it would read a caret at position zero and
+    // offer nothing.
     if (input.setSelectionRange && typing.start !== null && typing.start !== undefined) {
       input.setSelectionRange(typing.start, typing.end);
     }
+    input.focus();
   }
 
   function columnsIn(found) {
@@ -117,82 +109,90 @@ export function createPanel(host, handlers) {
   function columnList(columns) {
     return h('div', { class: 'ed-chips' },
       columns.map((column) => h('span', { class: 'chip', title: column.name + ' is ' + column.type },
-        h('b', null, column.name), h('span', { class: 'type-tag ' + typeClass(column.type) }, column.type))));
+        h('b', null, column.name), typeTag(column.type))));
   }
 
-  function fieldRow(kind, field, found) {
-    const problem = problems.find((entry) => entry.node === node.id && entry.field === field.name);
-    const row = h('div', { class: 'field' + (problem ? ' ed-field-bad' : ''), 'data-field': field.name });
-    const inputId = 'ed-f-' + field.name;
-    row.append(h('label', { for: inputId }, field.label, field.required ? h('i', { class: 'ed-req' }, '*') : null));
+  // fieldRow builds one control from the registry's description of it.
+  // Everything visual comes from the design system: field() for a plain
+  // control, exprInput() for a monospace expression with a sigil and a
+  // note that says what it works out to, or what is wrong with it.
+  function fieldRow(spec, found) {
+    const problem = problems.find((entry) => entry.node === node.id && entry.field === spec.name);
+    const resultType = found && found.field_types && found.field_types[spec.name];
+    const note = resultType ? '\u2192 ' + resultType : (spec.help || '');
+    const label = spec.label + (spec.required ? ' *' : '');
 
+    let row;
     let input;
-    let control;
-    if (field.type === 'choice') {
-      input = h('select', { class: 'select', id: inputId },
-        field.choices.map((choice) => h('option', { value: choice }, choice)));
-      input.value = node.fields[field.name] || field.default || field.choices[0];
-      control = input;
-    } else if (isCode(field)) {
-      input = h('input', { type: 'text', id: inputId, placeholder: field.placeholder || '',
-        autocomplete: 'off', spellcheck: 'false', 'data-field': field.name });
-      input.value = node.fields[field.name] || '';
-      control = h('div', { class: 'expr' + (problem ? ' invalid' : ''), 'data-field': field.name },
-        h('span', { class: 'expr-sigil' }, sigil(field)), input);
+    if (isCode(spec)) {
+      const built = exprInput({
+        label, sigil: sigil(spec), value: node.fields[spec.name] || '',
+        placeholder: spec.placeholder || '', help: note,
+        error: problem ? problem.message : null,
+      });
+      row = built.el;
+      input = built.input;
+    } else if (spec.type === 'choice') {
+      input = h('select', { class: 'select' },
+        spec.choices.map((choice) => h('option', { value: choice }, choice)));
+      input.value = node.fields[spec.name] || spec.default || spec.choices[0];
+      row = fieldRowOf(label, input, { help: spec.help, error: problem && problem.message });
     } else {
-      input = h('input', { class: 'input', id: inputId,
-        type: field.type === 'number' ? 'number' : 'text',
-        placeholder: field.placeholder || '', autocomplete: 'off', spellcheck: 'false',
-        'aria-invalid': problem ? 'true' : null, 'data-field': field.name });
-      input.value = node.fields[field.name] || '';
-      control = input;
+      input = h('input', {
+        class: 'input', type: spec.type === 'number' ? 'number' : 'text',
+        placeholder: spec.placeholder || '', autocomplete: 'off', spellcheck: 'false',
+        'aria-invalid': problem ? 'true' : null,
+      });
+      input.value = node.fields[spec.name] || '';
+      row = fieldRowOf(label, input, { help: spec.help, error: problem && problem.message });
     }
-    input.addEventListener('input', () => handlers.onField(node.id, field.name, input.value));
-    input.addEventListener('change', () => handlers.onField(node.id, field.name, input.value));
+    // The caret is put back after a redraw by looking the field up by
+    // name, and the walkthrough drives the panel the same way.
+    row.setAttribute('data-field', spec.name);
+    input.setAttribute('data-field', spec.name);
+
+    input.addEventListener('input', () => handlers.onField(node.id, spec.name, input.value));
+    input.addEventListener('change', () => handlers.onField(node.id, spec.name, input.value));
     input.addEventListener('keydown', (event) => {
       if (event.key === 'Escape' && row.querySelector('.ed-complete[hidden]') !== null) handlers.onEscape();
     });
-    row.append(control);
 
-    if (isCode(field)) attachCompletion(row, input, field, found);
-
-    if (field.help) row.append(h('p', { class: 'help' }, field.help));
-
-    const resultType = found && found.field_types && found.field_types[field.name];
-    if (resultType && !problem) row.append(h('p', { class: 'ed-type' }, '\u2192 ' + resultType));
-
-    if (problem) row.append(problemBox(problem, input, field));
+    if (isCode(spec)) attachCompletion(row, input, spec, found);
+    if (problem) row.append(problemBox(problem, input, spec));
     return row;
   }
 
   // sigil marks what kind of text a field holds, so an expression box
   // never looks like a plain name box.
-  function sigil(field) {
-    if (field.type === 'expression') return 'fx';
-    if (field.type === 'aggregates') return '\u03a3';
+  function sigil(spec) {
+    if (spec.type === 'expression') return 'fx';
+    if (spec.type === 'aggregates') return '\u03a3';
     return 'col';
   }
 
-  // problemBox shows the message under the field, with the exact
-  // characters it is about underlined beneath the text the user typed.
-  // An input cannot underline part of itself, so the panel echoes the
-  // text in a monospace line and marks the span there.
-  function problemBox(problem, input, field) {
-    const text = node.fields[field.name] || '';
-    const box = h('div', { class: 'ed-problem ed-' + problem.severity, 'data-field': field.name });
-    if (problem.span && problem.span.length === 2 && problem.span[1] > problem.span[0] && problem.span[1] <= text.length) {
+  // problemBox points at the exact characters the complaint is about.
+  // The complaint itself is already under the field, written there by
+  // the design system's field and exprInput; an input cannot underline
+  // part of itself, so the panel echoes the text in a monospace line and
+  // marks the span there, with the planner's own fix beside it.
+  function problemBox(problem, input, spec) {
+    const text = node.fields[spec.name] || '';
+    const marked = problem.span && problem.span.length === 2 &&
+      problem.span[1] > problem.span[0] && problem.span[1] <= text.length;
+    if (!marked && !problem.suggestion) return h('span', { hidden: true });
+    const box = h('div', { class: 'ed-problem ed-' + problem.severity, 'data-field': spec.name });
+    if (marked) {
       box.append(h('div', { class: 'ed-span' },
         h('span', null, text.slice(0, problem.span[0])),
         h('u', null, text.slice(problem.span[0], problem.span[1])),
         h('span', null, text.slice(problem.span[1]))));
     }
-    box.append(h('div', { class: 'ed-problem-text' }, problem.message));
     if (problem.suggestion) {
       box.append(h('button', { class: 'ed-fix', type: 'button', onclick: () => {
-        const span = problem.span && problem.span.length === 2 ? problem.span : [0, text.length];
+        const span = marked ? problem.span : [0, text.length];
         const fixed = text.slice(0, span[0]) + problem.suggestion + text.slice(span[1]);
         input.value = fixed;
-        handlers.onField(node.id, field.name, fixed);
+        handlers.onField(node.id, spec.name, fixed);
       } }, 'Use ' + problem.suggestion));
     }
     return box;
@@ -200,14 +200,14 @@ export function createPanel(host, handlers) {
 
   // ---- completion ----------------------------------------------------
 
-  function attachCompletion(row, input, field, found) {
+  function attachCompletion(row, input, spec, found) {
     const list = h('div', { class: 'ed-complete', hidden: true });
     row.append(list);
     let items = [];
     let active = 0;
 
     const columns = () => ((found && found.input_columns) || []);
-    const wantAggregates = field.type === 'aggregates';
+    const wantAggregates = spec.type === 'aggregates';
 
     function candidates(prefix) {
       const lowered = prefix.toLowerCase();
@@ -235,6 +235,11 @@ export function createPanel(host, handlers) {
     function render() {
       clear(list);
       if (!items.length) { list.hidden = true; return; }
+      // Under the box being typed in, not under everything below it: a
+      // field can carry a note and a complaint, and a list that hangs
+      // beneath those is nowhere near the caret it belongs to.
+      const box = input.closest('.expr') || input;
+      list.style.top = (box.offsetTop + box.offsetHeight + 2) + 'px';
       items.forEach((item, index) => {
         list.append(h('div', {
           class: 'ed-complete-item' + (index === active ? ' ed-active' : ''),
@@ -259,7 +264,7 @@ export function createPanel(host, handlers) {
       input.setSelectionRange(at, at);
       items = [];
       list.hidden = true;
-      handlers.onField(node.id, field.name, next);
+      handlers.onField(node.id, spec.name, next);
       input.focus();
     }
 
@@ -300,6 +305,6 @@ export function createPanel(host, handlers) {
   };
 }
 
-function isCode(field) {
-  return field.type === 'expression' || field.type === 'columns' || field.type === 'aggregates';
+function isCode(spec) {
+  return spec.type === 'expression' || spec.type === 'columns' || spec.type === 'aggregates';
 }
