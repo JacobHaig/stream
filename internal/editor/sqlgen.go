@@ -1,0 +1,323 @@
+package editor
+
+import (
+	"regexp"
+	"strings"
+)
+
+// Mode says which shape of SQL to generate.
+type Mode int
+
+const (
+	// Expanded gives every node its own table, named after the node. It is
+	// what validation compiles: the planner then reports one schema and
+	// one set of errors per node, keyed by the node's own nodeID, with no tree
+	// walking and no guessing about which operator came from which step.
+	Expanded Mode = iota
+	// Compact gives one statement per sink, with the steps that feed it
+	// folded in. It is what the editor saves, because it is what a person
+	// reads.
+	Compact
+)
+
+// A relation is one SELECT. Keeping it as a structure rather than a string
+// is what lets a step fold into the step before it — a filter over a plain
+// source is a WHERE, not another layer of brackets — and it is what keeps
+// the text a person typed separate from the text the generator wrote.
+type relation struct {
+	from    text
+	items   text // nil means *
+	where   text
+	groupBy text
+}
+
+// text is a run of SQL made of pieces.
+type text []piece
+
+// piece is either text the generator wrote, text the user typed (which
+// carries the node and field it came from, so an error can be pointed at
+// the exact characters), or a nested relation.
+type piece struct {
+	text  string
+	node  string
+	field string
+	sub   *relation
+}
+
+func plain(parts ...string) text { return text{{text: strings.Join(parts, "")}} }
+
+// typed is text the user typed, as they typed it.
+func typed(node *Node, field string) text {
+	return text{{text: node.Field(field), node: node.NodeID, field: field}}
+}
+
+// quoted is a field written as a SQL string. The span covers what is
+// inside the quotes, so an error on it underlines what the user typed.
+func quoted(node *Node, field string) text {
+	value := node.Field(field)
+	return text{{text: "'"}, {text: strings.ReplaceAll(value, "'", "''"), node: node.NodeID, field: field}, {text: "'"}}
+}
+
+func nested(rel relation) text { return text{{sub: &rel}} }
+
+func joinText(parts ...text) text {
+	var out text
+	for _, part := range parts {
+		out = append(out, part...)
+	}
+	return out
+}
+
+// plainSource reports whether a relation is only a FROM, so that the next
+// step can add its own clauses to it instead of nesting it.
+func (rel relation) plainSource() bool {
+	return rel.items == nil && rel.where == nil && rel.groupBy == nil
+}
+
+// open returns a relation the next step can add clauses to: the relation
+// itself when it has none that would be in the way, else a nested query.
+func (rel relation) open(allowWhere bool) relation {
+	if rel.items == nil && rel.groupBy == nil && (allowWhere || rel.where == nil) {
+		return rel
+	}
+	return relation{from: nested(rel)}
+}
+
+// File is one generated SQL file.
+type File struct {
+	Name string `json:"name"`
+	Text string `json:"text"`
+}
+
+// Span is where one field's text ended up in a generated file.
+type Span struct {
+	File   string
+	Node   string
+	Field  string
+	Line   int // 1-based
+	Column int // 1-based, where the field's text starts
+	Length int // of the field's text
+}
+
+// SQL is generated SQL together with the map back to what the user typed.
+type SQL struct {
+	Files []File
+	// Tables maps a node nodeID to the table its statement creates.
+	Tables map[string]string
+	spans  []Span
+}
+
+// Text returns every file joined, for the single-file cases.
+func (sql *SQL) Text() string {
+	parts := make([]string, len(sql.Files))
+	for index, file := range sql.Files {
+		parts[index] = file.Text
+	}
+	return strings.Join(parts, "\n")
+}
+
+// Locate maps a position in a generated file back to the field the user
+// typed and the offset inside it. ok is false when the position is in text
+// the generator wrote itself; the caller then reports the problem against
+// the whole node rather than underlining the wrong characters.
+func (sql *SQL) Locate(file string, line, column int) (node, field string, offset int, found bool) {
+	best := -1
+	for index, span := range sql.spans {
+		if span.File != file || span.Line != line {
+			continue
+		}
+		if column < span.Column || column > span.Column+span.Length {
+			continue
+		}
+		if best < 0 || span.Length < sql.spans[best].Length {
+			best = index
+		}
+	}
+	if best < 0 {
+		return "", "", 0, false
+	}
+	span := sql.spans[best]
+	return span.Node, span.Field, column - span.Column, true
+}
+
+// emitter writes one SQL file and remembers where each field's text went.
+type emitter struct {
+	file   string
+	buf    strings.Builder
+	line   int
+	column int
+	spans  *[]Span
+}
+
+func newEmitter(file string, spans *[]Span) *emitter {
+	return &emitter{file: file, line: 1, column: 1, spans: spans}
+}
+
+func (emit *emitter) write(text string) {
+	emit.buf.WriteString(text)
+	if newline := strings.LastIndexByte(text, '\n'); newline >= 0 {
+		emit.line += strings.Count(text, "\n")
+		emit.column = len(text) - newline
+		return
+	}
+	emit.column += len(text)
+}
+
+// pieces writes a run of text, recording where each typed piece landed.
+func (emit *emitter) pieces(parts text, indent string) {
+	for _, part := range parts {
+		if part.sub != nil {
+			emit.write("(\n" + indent + "  ")
+			emit.relation(*part.sub, indent+"  ")
+			emit.write("\n" + indent + ")")
+			continue
+		}
+		if part.field != "" {
+			*emit.spans = append(*emit.spans, Span{File: emit.file, Node: part.node, Field: part.field,
+				Line: emit.line, Column: emit.column, Length: len(part.text)})
+		}
+		emit.write(part.text)
+	}
+}
+
+// relation writes one SELECT, one clause per line.
+func (emit *emitter) relation(rel relation, indent string) {
+	emit.write("SELECT ")
+	if rel.items == nil {
+		emit.write("*")
+	} else {
+		emit.pieces(rel.items, indent)
+	}
+	emit.write("\n" + indent + "FROM ")
+	emit.pieces(rel.from, indent)
+	if rel.where != nil {
+		emit.write("\n" + indent + "WHERE ")
+		emit.pieces(rel.where, indent)
+	}
+	if rel.groupBy != nil {
+		emit.write("\n" + indent + "GROUP BY ")
+		emit.pieces(rel.groupBy, indent)
+	}
+}
+
+var plainIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// quoteIdentifier back-quotes a name that is not a plain identifier, so a
+// column called "order date" still works.
+func quoteIdentifier(name string) string {
+	if plainIdentifier.MatchString(name) {
+		return name
+	}
+	return "`" + strings.ReplaceAll(name, "`", "``") + "`"
+}
+
+// DocumentError is a problem with the document itself, named at the node
+// it belongs to.
+type DocumentError struct {
+	Node    string
+	Field   string
+	Message string
+}
+
+func (err *DocumentError) Error() string { return err.Message }
+
+// Generate writes the document as SQL. only, when not nil, is the set of
+// node ids to write: validation leaves out the nodes it already knows are
+// unfinished, so that an empty field reads as "this field is required"
+// rather than as a syntax error from the parser.
+func (document *Document) Generate(mode Mode, only map[string]bool) (*SQL, error) {
+	order, err := document.Order()
+	if err != nil {
+		return nil, err
+	}
+	included := func(nodeID string) bool { return only == nil || only[nodeID] }
+	wired := document.inputsOf()
+	sql := &SQL{Tables: map[string]string{}}
+
+	if mode == Expanded {
+		retracts := document.retracting(order)
+		for _, nodeID := range order {
+			node := document.Lookup(nodeID)
+			kind, known := Kinds[node.Kind]
+			if !known || !included(nodeID) {
+				continue
+			}
+			inputs := make([]relation, len(wired[nodeID]))
+			ready := true
+			for index, upstream := range wired[nodeID] {
+				if upstream == "" || !included(upstream) || sql.Tables[upstream] == "" {
+					ready = false
+					break
+				}
+				inputs[index] = relation{from: plain(sql.Tables[upstream])}
+			}
+			if !ready {
+				continue
+			}
+			tableKind := "STREAMING TABLE"
+			if retracts[nodeID] {
+				tableKind = "MATERIALIZED VIEW"
+			}
+			if kind.Group == GroupSink && kind.TableKind != "" {
+				tableKind = kind.TableKind
+			}
+			emit := newEmitter(nodeID+".sql", &sql.spans)
+			emit.write("CREATE " + tableKind + " " + nodeID + " AS\n")
+			emit.relation(kind.Build(node, inputs), "")
+			emit.write(";\n")
+			sql.Files = append(sql.Files, File{Name: nodeID + ".sql", Text: emit.buf.String()})
+			sql.Tables[nodeID] = nodeID
+		}
+		return sql, nil
+	}
+
+	emit := newEmitter(document.Pipeline+".sql", &sql.spans)
+	emit.write("-- " + document.Pipeline + "\n-- Written by the stream workspace editor.\n")
+	for _, nodeID := range document.Sinks() {
+		if !included(nodeID) {
+			continue
+		}
+		node := document.Lookup(nodeID)
+		kind := Kinds[node.Kind]
+		name := node.Field("name")
+		if name == "" {
+			continue
+		}
+		body, err := document.fold(nodeID, wired, included)
+		if err != nil {
+			return nil, err
+		}
+		emit.write("\nCREATE " + kind.TableKind + " " + quoteIdentifier(name))
+		if comment := node.Field("comment"); comment != "" {
+			emit.write("\nCOMMENT '" + strings.ReplaceAll(comment, "'", "''") + "'")
+		}
+		emit.write(" AS\n")
+		emit.relation(body, "")
+		emit.write(";\n")
+		sql.Tables[nodeID] = name
+	}
+	sql.Files = []File{{Name: document.Pipeline + ".sql", Text: emit.buf.String()}}
+	return sql, nil
+}
+
+// fold returns the relation a node produces with the steps feeding it
+// folded in, so that a chain of steps reads as one query.
+func (document *Document) fold(nodeID string, wired map[string][]string, included func(string) bool) (relation, error) {
+	node := document.Lookup(nodeID)
+	kind, known := Kinds[node.Kind]
+	if !known {
+		return relation{}, &DocumentError{Node: nodeID, Message: "unknown step kind " + node.Kind}
+	}
+	inputs := make([]relation, len(wired[nodeID]))
+	for index, upstream := range wired[nodeID] {
+		if upstream == "" || !included(upstream) {
+			return relation{}, &DocumentError{Node: nodeID, Message: "nothing is connected to this step"}
+		}
+		folded, err := document.fold(upstream, wired, included)
+		if err != nil {
+			return relation{}, err
+		}
+		inputs[index] = folded
+	}
+	return kind.Build(node, inputs), nil
+}

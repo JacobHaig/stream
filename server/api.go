@@ -47,6 +47,7 @@ func (s *Server) routes() *http.ServeMux {
 	api("GET /api/log", s.handleLog)
 	api("GET /api/events", s.handleEvents)
 	s.inspectRoutes(mux, api)
+	s.editorRoutes(mux, api)
 	mux.Handle("POST /api/pipelines/{p}/{action}", s.guard(http.HandlerFunc(s.handleControl), true))
 	api("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no such endpoint: "+r.Method+" "+r.URL.Path)

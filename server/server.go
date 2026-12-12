@@ -64,6 +64,8 @@ type Server struct {
 	handler http.Handler // mux, with the Opener option in each request
 	addErrs []error
 
+	editor editorHub
+
 	mu      sync.Mutex
 	addr    string // the address Run listens on
 	tables  map[string]tableSample
@@ -81,6 +83,7 @@ type serverConfig struct {
 	version     string
 	checkpoints string
 	storage     string
+	project     string
 	opener      storage.Opener
 	address     string
 	token       string
@@ -132,6 +135,12 @@ func Checkpoints(url string) Option { return func(c *serverConfig) { c.checkpoin
 // <storage>/_catalog, and the service registers its tables there. Without
 // it the catalog shows only the tables of the running pipelines.
 func Storage(url string) Option { return func(settings *serverConfig) { settings.storage = url } }
+
+// Project is the folder of SQL pipelines the workspace editor reads and
+// writes. Without it the Editor page still draws and still validates, but
+// it has nowhere to save: a server that only runs pipelines does not get
+// an editor that can change them.
+func Project(dir string) Option { return func(settings *serverConfig) { settings.project = dir } }
 
 // Address sets the listen address; the default is config.DefaultAddress
 // (127.0.0.1:8081).

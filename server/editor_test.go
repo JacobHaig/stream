@@ -1,0 +1,352 @@
+package server_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/uhstray-io/stream/server"
+)
+
+// editorServer serves the editor endpoints over a project folder that
+// holds a landing folder of orders and nothing else, which is where a
+// person starts.
+func editorServer(t *testing.T) (*httptest.Server, string) {
+	t.Helper()
+	project := t.TempDir()
+	orders := filepath.Join(project, "landing", "orders")
+	if err := os.MkdirAll(orders, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rows := `{"id":1,"country":"Norway","amount":900,"rate":0.11}
+{"id":2,"country":"Sweden","amount":100,"rate":0.09}
+{"id":3,"country":"Norway","amount":700,"rate":0.11}
+`
+	if err := os.WriteFile(filepath.Join(orders, "day.json"), []byte(rows), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srv := server.New(
+		server.Checkpoints(filepath.Join(project, "_lake", "_checkpoints")),
+		server.Storage(filepath.Join(project, "_lake")),
+		server.Project(project),
+		server.Dashboard(), server.NoSignals(), server.Logger(quiet()),
+	)
+	testServer := httptest.NewServer(srv.Handler())
+	t.Cleanup(testServer.Close)
+	return testServer, project
+}
+
+// editorDocument is the walkthrough's pipeline, as the browser sends it.
+func editorDocument(folder string) map[string]any {
+	return map[string]any{
+		"schema_version": 1,
+		"pipeline":       "shop",
+		"nodes": []map[string]any{
+			{"id": "n_read", "kind": "read_files", "position": map[string]any{"x": 40, "y": 40},
+				"fields": map[string]string{"folder": filepath.ToSlash(folder), "format": "json"}},
+			{"id": "n_filt", "kind": "filter", "position": map[string]any{"x": 300, "y": 40},
+				"fields": map[string]string{"condition": "amount > 500"}},
+			{"id": "n_sink", "kind": "materialized_view", "position": map[string]any{"x": 560, "y": 40},
+				"fields": map[string]string{"name": "big_orders"}},
+		},
+		"edges": []map[string]any{
+			{"from": "n_read", "from_port": "rows", "to": "n_filt", "to_port": "rows"},
+			{"from": "n_filt", "from_port": "rows", "to": "n_sink", "to_port": "rows"},
+		},
+	}
+}
+
+func postEditor(t *testing.T, base, path string, body any) *http.Response {
+	t.Helper()
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequest(http.MethodPost, base+path, bytes.NewReader(encoded))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { response.Body.Close() })
+	return response
+}
+
+func decodeEditor[T any](t *testing.T, response *http.Response) T {
+	t.Helper()
+	var out T
+	if err := json.NewDecoder(response.Body).Decode(&out); err != nil {
+		t.Fatalf("decoding %s: %v", response.Request.URL.Path, err)
+	}
+	return out
+}
+
+// The catalog is what the browser builds every form from, so a list it
+// serves as null instead of empty is a page that throws on load.
+func TestEditorCatalogHasNoNullLists(t *testing.T) {
+	testServer, _ := editorServer(t)
+	response, err := http.Get(testServer.URL + "/api/editor/catalog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/editor/catalog = %s", response.Status)
+	}
+	body, err := decodeBody(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(body, ":null") {
+		t.Errorf("the catalog serves a null list, which the browser cannot read:\n%s", body)
+	}
+	var catalog struct {
+		Kinds []struct {
+			Name    string `json:"name"`
+			Inputs  []any  `json:"inputs"`
+			Outputs []any  `json:"outputs"`
+			Fields  []struct {
+				Name string `json:"name"`
+			} `json:"fields"`
+		} `json:"kinds"`
+		Functions []struct {
+			Name string `json:"name"`
+		} `json:"functions"`
+		Editable bool `json:"editable"`
+	}
+	if err := json.Unmarshal([]byte(body), &catalog); err != nil {
+		t.Fatal(err)
+	}
+	if !catalog.Editable {
+		t.Error("a server with a project folder should serve an editor that can save")
+	}
+	if len(catalog.Functions) == 0 {
+		t.Error("the catalog offers no functions, so no expression field can complete one")
+	}
+	for _, kind := range catalog.Kinds {
+		if kind.Inputs == nil || kind.Outputs == nil || kind.Fields == nil {
+			t.Errorf("kind %s has a nil list: inputs=%v outputs=%v fields=%v",
+				kind.Name, kind.Inputs, kind.Outputs, kind.Fields)
+		}
+	}
+}
+
+func decodeBody(response *http.Response) (string, error) {
+	raw, err := io.ReadAll(response.Body)
+	return string(raw), err
+}
+
+// Validating is the editor's whole loop: the document the browser holds
+// goes out, and every step's columns and every problem come back.
+func TestEditorValidateAnswersWithColumnsAndSQL(t *testing.T) {
+	testServer, project := editorServer(t)
+	document := editorDocument(filepath.Join(project, "landing", "orders"))
+
+	response := postEditor(t, testServer.URL, "/api/editor/validate", map[string]any{"document": document})
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/editor/validate = %s", response.Status)
+	}
+	type nodeResult struct {
+		State   string `json:"state"`
+		Columns []struct {
+			Name string `json:"name"`
+			Type string `json:"type"`
+		} `json:"columns"`
+		InputColumns []struct {
+			Name string `json:"name"`
+		} `json:"input_columns"`
+	}
+	result := decodeEditor[struct {
+		Nodes    map[string]nodeResult `json:"nodes"`
+		Problems []struct {
+			Node    string `json:"node"`
+			Message string `json:"message"`
+		} `json:"problems"`
+		SQL        string  `json:"sql"`
+		Generation int     `json:"generation"`
+		TookMs     float64 `json:"took_ms"`
+	}](t, response)
+
+	if len(result.Problems) != 0 {
+		t.Fatalf("a pipeline that compiles reported problems: %+v", result.Problems)
+	}
+	for _, nodeID := range []string{"n_read", "n_filt", "n_sink"} {
+		found, known := result.Nodes[nodeID]
+		if !known {
+			t.Fatalf("no result for %s", nodeID)
+		}
+		if found.State != "ok" {
+			t.Errorf("%s is %s, want ok", nodeID, found.State)
+		}
+		if len(found.Columns) != 4 {
+			t.Errorf("%s has %d columns, want 4", nodeID, len(found.Columns))
+		}
+	}
+	if len(result.Nodes["n_filt"].InputColumns) != 4 {
+		t.Error("the filter should be told the columns that reach it")
+	}
+	if !strings.Contains(result.SQL, "CREATE MATERIALIZED VIEW big_orders") {
+		t.Errorf("the SQL does not declare the output table:\n%s", result.SQL)
+	}
+	if result.Generation == 0 {
+		t.Error("every answer should carry a generation, so a late one can be dropped")
+	}
+}
+
+// A mistake comes back at the node, the field and the characters it is
+// about, and the steps after it are blocked rather than wrong.
+func TestEditorValidatePlacesAMistake(t *testing.T) {
+	testServer, project := editorServer(t)
+	document := editorDocument(filepath.Join(project, "landing", "orders"))
+	document["nodes"].([]map[string]any)[1]["fields"] = map[string]string{"condition": "amuont > 500"}
+
+	response := postEditor(t, testServer.URL, "/api/editor/validate", map[string]any{"document": document})
+	result := decodeEditor[struct {
+		Nodes map[string]struct {
+			State     string `json:"state"`
+			BlockedBy string `json:"blocked_by"`
+		} `json:"nodes"`
+		Problems []struct {
+			Node       string `json:"node"`
+			Field      string `json:"field"`
+			Span       []int  `json:"span"`
+			Message    string `json:"message"`
+			Suggestion string `json:"suggestion"`
+		} `json:"problems"`
+	}](t, response)
+
+	if len(result.Problems) != 1 {
+		t.Fatalf("want one problem, got %+v", result.Problems)
+	}
+	problem := result.Problems[0]
+	if problem.Node != "n_filt" || problem.Field != "condition" {
+		t.Errorf("the problem is at %s.%s, want n_filt.condition", problem.Node, problem.Field)
+	}
+	if len(problem.Span) != 2 || problem.Span[0] != 0 || problem.Span[1] != 6 {
+		t.Errorf("the span is %v, want the six characters of amuont", problem.Span)
+	}
+	if problem.Suggestion != "amount" {
+		t.Errorf("the suggestion is %q, want amount", problem.Suggestion)
+	}
+	if state := result.Nodes["n_sink"].State; state != "blocked" {
+		t.Errorf("the step after the mistake is %s, want blocked", state)
+	}
+	if blamed := result.Nodes["n_sink"].BlockedBy; blamed != "n_filt" {
+		t.Errorf("the blocked step blames %q, want n_filt", blamed)
+	}
+}
+
+// Preview reads rows through the real engine and writes nothing.
+func TestEditorPreviewReadsRowsAndWritesNothing(t *testing.T) {
+	testServer, project := editorServer(t)
+	document := editorDocument(filepath.Join(project, "landing", "orders"))
+
+	response := postEditor(t, testServer.URL, "/api/editor/preview",
+		map[string]any{"document": document, "node": "n_filt"})
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/editor/preview = %s", response.Status)
+	}
+	preview := decodeEditor[struct {
+		Node    string     `json:"node"`
+		Rows    [][]string `json:"rows"`
+		Columns []struct {
+			Name string `json:"name"`
+		} `json:"columns"`
+	}](t, response)
+	if preview.Node != "n_filt" {
+		t.Errorf("the preview is of %q, want n_filt", preview.Node)
+	}
+	if len(preview.Rows) != 2 {
+		t.Errorf("the filter keeps 2 of 3 rows, got %d: %v", len(preview.Rows), preview.Rows)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(project, "_lake")); len(entries) != 0 {
+		t.Errorf("a preview wrote into the lake: %v", entries)
+	}
+}
+
+// Saving writes the SQL where sqlproject.LoadDir looks for it, and
+// refuses a document that does not compile.
+func TestEditorSaveWritesSQLAndRefusesABrokenOne(t *testing.T) {
+	testServer, project := editorServer(t)
+	document := editorDocument(filepath.Join(project, "landing", "orders"))
+
+	response := postEditor(t, testServer.URL, "/api/editor/save", map[string]any{"document": document})
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/editor/save = %s", response.Status)
+	}
+	saved := decodeEditor[struct {
+		Path string `json:"path"`
+		SQL  string `json:"sql"`
+	}](t, response)
+	written, err := os.ReadFile(filepath.Join(project, "shop", "shop.sql"))
+	if err != nil {
+		t.Fatalf("the editor saved to %s but nothing is there: %v", saved.Path, err)
+	}
+	if !strings.Contains(string(written), "CREATE MATERIALIZED VIEW big_orders") {
+		t.Errorf("the saved SQL does not declare the table:\n%s", written)
+	}
+
+	// The same document, now loadable back onto a canvas.
+	back, err := http.Get(testServer.URL + "/api/editor/document/shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer back.Body.Close()
+	loaded := decodeEditor[struct {
+		Nodes []struct {
+			Kind     string `json:"kind"`
+			Position struct {
+				Left float64 `json:"x"`
+			} `json:"position"`
+		} `json:"nodes"`
+	}](t, back)
+	if len(loaded.Nodes) != 3 {
+		t.Fatalf("the saved SQL came back as %d steps, want 3", len(loaded.Nodes))
+	}
+
+	// A document that does not compile is refused, with the problems.
+	document["nodes"].([]map[string]any)[1]["fields"] = map[string]string{"condition": "amuont > 500"}
+	refused := postEditor(t, testServer.URL, "/api/editor/save", map[string]any{"document": document})
+	if refused.StatusCode != http.StatusConflict {
+		t.Fatalf("saving a broken pipeline = %s, want 409", refused.Status)
+	}
+	unchanged, err := os.ReadFile(filepath.Join(project, "shop", "shop.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(written, unchanged) {
+		t.Error("a refused save changed the file on disk")
+	}
+}
+
+// A server with no project folder still draws and still checks, but it
+// says it cannot save, so the page can grey the button out.
+func TestEditorWithoutAProjectCannotSave(t *testing.T) {
+	srv := server.New(
+		server.Checkpoints(t.TempDir()),
+		server.Dashboard(), server.NoSignals(), server.Logger(quiet()),
+	)
+	testServer := httptest.NewServer(srv.Handler())
+	defer testServer.Close()
+
+	response, err := http.Get(testServer.URL + "/api/editor/catalog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	catalog := decodeEditor[struct {
+		Editable bool `json:"editable"`
+	}](t, response)
+	if catalog.Editable {
+		t.Error("a server with no project folder should not claim it can save")
+	}
+}

@@ -1,0 +1,269 @@
+// The Editor page: a palette, a canvas, a configuration panel, and the
+// SQL the picture means.
+//
+// Every edit is checked by the real planner. The page sends the whole
+// document to POST /api/editor/validate after a short pause in typing and
+// draws what comes back on the step it belongs to: the columns that step
+// produces, and any problem at the field and the characters it is about.
+
+import { h, clear, debounce } from '../util.js';
+import * as api from '../api.js';
+import { toast } from '../components.js';
+import { setCatalog, kinds, emptyDocument, nodeById, kindOf, editable } from '../editor/model.js';
+import { createCanvas } from '../editor/canvas.js';
+import { createPanel } from '../editor/panel.js';
+
+export async function mount(ctx) {
+  const pipeline = ctx.args.pipeline || ctx.query.get('pipeline') || 'untitled';
+  ctx.setCrumbs([{ label: 'Editor', href: '#/editor' }, { label: pipeline }]);
+
+  const catalog = setCatalog(await api.get('/api/editor/catalog'));
+  let document = emptyDocument(pipeline);
+  try {
+    const loaded = await api.get('/api/editor/document/' + encodeURIComponent(pipeline));
+    if (loaded && loaded.nodes) document = loaded;
+  } catch { /* a pipeline that is not there yet is an empty canvas */ }
+
+  const el = h('div', { class: 'ed-page' });
+  const status = h('span', { class: 'ed-status', id: 'ed-status' }, 'Ready.');
+  const health = h('span', { class: 'badge', id: 'ed-health' }, '');
+  const trouble = h('span', { class: 'ed-trouble', id: 'ed-trouble' }, '');
+  const saveButton = h('button', { class: 'btn primary', id: 'ed-save-btn' }, 'Save as SQL');
+  const bar = h('div', { class: 'toolbar' },
+    h('strong', null, pipeline),
+    health, trouble, status,
+    h('span', { class: 'spacer' }),
+    h('button', { class: 'btn', id: 'ed-undo-btn', title: 'Ctrl+Z' }, 'Undo'),
+    h('button', { class: 'btn', id: 'ed-redo-btn', title: 'Ctrl+Shift+Z' }, 'Redo'),
+    h('button', { class: 'btn', id: 'ed-tidy-btn', title: 'Lay the steps out in the order rows flow' }, 'Tidy'),
+    h('button', { class: 'btn', id: 'ed-fit-btn' }, 'Fit'),
+    saveButton);
+
+  const palette = h('div', { class: 'ed-palette', id: 'ed-palette' });
+  const stage = h('div', { class: 'ed-canvas', id: 'ed-canvas' });
+  const panelHost = h('div', { class: 'ed-panel', id: 'ed-panel' });
+  const bottom = h('div', { class: 'ed-bottom', id: 'ed-bottom', hidden: true });
+  el.append(bar, h('div', { class: 'ed-body' }, palette, h('div', { class: 'ed-middle' }, stage, bottom), panelHost));
+
+  // ---- palette -------------------------------------------------------
+
+  const groups = [['source', 'Sources'], ['transform', 'Steps'], ['sink', 'Where it goes']];
+  for (const [group, label] of groups) {
+    const list = kinds().filter((kind) => kind.group === group);
+    if (!list.length) continue;
+    palette.append(h('div', { class: 'ed-palette-head' }, label));
+    for (const kind of list) {
+      const chip = h('button', {
+        class: 'ed-tool', 'data-kind': kind.name, type: 'button',
+        title: kind.help,
+      }, h('b', null, kind.label), h('i', null, kind.help));
+      chip.addEventListener('pointerdown', (event) => startPaletteDrag(event, kind.name));
+      chip.addEventListener('click', () => {
+        canvas.arm(kind.name);
+        say('Click the canvas to place a ' + kind.label + '.');
+      });
+      palette.append(chip);
+    }
+  }
+
+  // A step is dragged out of the palette and dropped where it belongs.
+  // Clicking the tool and then the canvas does the same thing, for anyone
+  // who would rather not drag.
+  let ghost = null;
+  function startPaletteDrag(event, kindName) {
+    event.preventDefault();
+    ghost = h('div', { class: 'ed-ghost' }, kindOf(kindName).label);
+    window.document.body.append(ghost);
+    moveGhost(event);
+    const move = (moveEvent) => moveGhost(moveEvent);
+    const drop = (upEvent) => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', drop);
+      if (ghost) { ghost.remove(); ghost = null; }
+      const box = stage.getBoundingClientRect();
+      if (upEvent.clientX >= box.left && upEvent.clientX <= box.right &&
+          upEvent.clientY >= box.top && upEvent.clientY <= box.bottom) {
+        const view = canvas.state.view;
+        canvas.place(kindName,
+          (upEvent.clientX - box.left - view.panX) / view.zoom - 104,
+          (upEvent.clientY - box.top - view.panY) / view.zoom - 34);
+      }
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', drop);
+  }
+  function moveGhost(event) {
+    if (!ghost) return;
+    ghost.style.left = event.clientX + 12 + 'px';
+    ghost.style.top = event.clientY + 12 + 'px';
+  }
+
+  // ---- canvas and panel ----------------------------------------------
+
+  const canvas = createCanvas(stage, document, {
+    onChange(what) { say(what); schedule(); },
+    onSelect(id) { panel.show(id ? nodeById(canvas.state.doc, id) : null, lastResult); },
+    onOpenPanel() { panel.focusFirstField(); },
+  });
+
+  const panel = createPanel(panelHost, {
+    onField(id, field, value) {
+      const node = nodeById(canvas.state.doc, id);
+      if (!node) return;
+      if (!typingNode || typingNode !== id + '.' + field) {
+        canvas.recordField(id, field, node.fields[field] || '');
+        typingNode = id + '.' + field;
+        setTimeout(() => { typingNode = null; }, 600);
+      }
+      node.fields[field] = value;
+      canvas.drawNode(node);
+      schedule();
+    },
+    onPreview(id) { preview(id); },
+    onDelete(id) { canvas.select(id); canvas.deleteSelected(); },
+    onEscape() { canvas.focus(); },
+  });
+  let typingNode = null;
+
+  canvas.draw();
+  canvas.home();
+  panel.show(null, null);
+
+  bar.querySelector('#ed-undo-btn').addEventListener('click', () => canvas.undo());
+  bar.querySelector('#ed-redo-btn').addEventListener('click', () => canvas.redo());
+  bar.querySelector('#ed-tidy-btn').addEventListener('click', () => canvas.tidy());
+  bar.querySelector('#ed-fit-btn').addEventListener('click', () => canvas.fit());
+  saveButton.addEventListener('click', save);
+  saveButton.disabled = !editable();
+  if (!editable()) saveButton.title = 'This server has no project folder to save into.';
+
+  // ---- validation ----------------------------------------------------
+
+  let lastResult = null;
+  let inFlight = false;
+  let again = false;
+
+  async function validate() {
+    if (inFlight) { again = true; return; }
+    inFlight = true;
+    try {
+      const result = await api.post('/api/editor/validate', { document: canvas.state.doc });
+      lastResult = result;
+      canvas.setValidation(result);
+      panel.show(canvas.state.selected ? nodeById(canvas.state.doc, canvas.state.selected) : null, result);
+      showHealth(result);
+      showSQL(result.sql);
+    } catch (error) {
+      say('Could not check the pipeline: ' + error.message);
+    } finally {
+      inFlight = false;
+      if (again) { again = false; validate(); }
+    }
+  }
+  const schedule = debounce(validate, 180);
+
+  function showHealth(result) {
+    const wrong = result.problems.filter((problem) => problem.severity === 'error');
+    clear(health);
+    health.className = 'badge ' + (wrong.length ? 'sem-error' : 'sem-ok');
+    health.append(wrong.length
+      ? `${wrong.length} problem${wrong.length === 1 ? '' : 's'}`
+      : `${canvas.state.doc.nodes.length} steps check out`);
+    health.title = wrong.length
+      ? wrong.map((problem) => problem.message).join('\n')
+      : `checked in ${result.took_ms.toFixed(2)} ms`;
+
+    // A problem the planner could not place on a step would otherwise be
+    // a count with nowhere to click. Say it in words next to the count,
+    // and let the count itself jump to the first step that is wrong.
+    clear(trouble);
+    const loose = wrong.filter((problem) => !problem.node);
+    if (loose.length) {
+      trouble.append(loose[0].message + (loose.length > 1 ? ` (and ${loose.length - 1} more)` : ''));
+    }
+    const placed = wrong.find((problem) => problem.node);
+    health.onclick = placed ? () => canvas.focus(placed.node) : null;
+    health.style.cursor = placed ? 'pointer' : '';
+  }
+
+  // ---- the SQL, and the rows -----------------------------------------
+
+  const sqlBox = h('pre', { class: 'ed-sql', id: 'ed-sql' });
+  const rowsBox = h('div', { class: 'ed-rows', id: 'ed-rows' });
+  let tab = 'sql';
+  function drawBottom() {
+    clear(bottom);
+    bottom.hidden = false;
+    bottom.append(h('div', { class: 'tabs' },
+      h('button', { class: tab === 'sql' ? 'on' : '', id: 'ed-tab-sql',
+        onclick: () => { tab = 'sql'; drawBottom(); } }, 'SQL'),
+      h('button', { class: tab === 'rows' ? 'on' : '', id: 'ed-tab-rows',
+        onclick: () => { tab = 'rows'; drawBottom(); } }, 'Rows')));
+    bottom.append(tab === 'sql' ? sqlBox : rowsBox);
+  }
+  function showSQL(text) {
+    sqlBox.textContent = text || '-- nothing to save yet';
+    if (bottom.hidden) drawBottom();
+  }
+
+  async function preview(id) {
+    tab = 'rows';
+    drawBottom();
+    clear(rowsBox).append(h('p', { class: 'ed-over' }, 'Reading a sample…'));
+    try {
+      const shown = await api.post('/api/editor/preview', { document: canvas.state.doc, node: id });
+      clear(rowsBox);
+      rowsBox.append(h('p', { class: 'ed-over' }, `${shown.rows.length} rows, over ${shown.over}.`));
+      const table = h('table', { class: 'tbl data ed-table' },
+        h('thead', null, h('tr', null, shown.columns.map((column) =>
+          h('th', null, column.name, h('span', { class: 'type-tag' }, column.type))))),
+        h('tbody', null, shown.rows.map((row) => h('tr', null, row.map((value) => h('td', null, value))))));
+      rowsBox.append(table);
+      // The Data panel, when the dashboard has one, opens on the same
+      // step. This is the only thing the editor knows about it.
+      if (window.streamDataPanel) {
+        rowsBox.append(h('button', { class: 'btn', onclick: () => window.streamDataPanel.open({
+          pipeline, node: id, document: canvas.state.doc }) }, 'Open the data panel'));
+      }
+    } catch (error) {
+      clear(rowsBox).append(h('p', { class: 'ed-problem ed-error' }, error.message));
+    }
+  }
+
+  // ---- saving --------------------------------------------------------
+
+  async function save() {
+    try {
+      const saved = await api.post('/api/editor/save', { document: canvas.state.doc });
+      say('Saved to ' + saved.path);
+      toast('Saved ' + saved.path);
+      showSQL(saved.sql);
+    } catch (error) {
+      if (error.status === 409) {
+        say('Not saved: the pipeline does not compile yet.');
+        toast('Not saved: fix the problems first', true);
+        return;
+      }
+      toast('Could not save: ' + error.message, true);
+    }
+  }
+
+  function say(text) { status.textContent = text; }
+
+  // ---- live ----------------------------------------------------------
+
+  const events = editable() ? new EventSource('/api/editor/events') : null;
+  if (events) {
+    events.addEventListener('saved', (event) => {
+      const data = JSON.parse(event.data);
+      if (data.pipeline === pipeline) say('Saved to ' + data.path);
+    });
+  }
+
+  validate();
+
+  return {
+    el,
+    destroy() { if (events) events.close(); },
+  };
+}

@@ -6,3 +6,5 @@
   A developer can now ask what any node of a pipeline did to the rows, and
 - 2026-12-12 · feat/data-inspector · feat(inspect): say on the wire that a preview wrote nothing (1 files)
   A preview report now carries wrote_anything, always false, the same
+- 2026-12-12 · feat/data-inspector · feat(inspect): say on the wire that a preview wrote nothing (3 files)
+  A preview report now carries wrote_anything, always false, the same
