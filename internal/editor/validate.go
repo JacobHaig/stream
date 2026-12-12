@@ -123,7 +123,9 @@ type Options struct {
 // operator came from which step.
 func Validate(ctx context.Context, document *Document, options Options) *Result {
 	started := time.Now()
-	result := &Result{Nodes: map[string]*NodeResult{}}
+	// Every list is empty rather than nil: a front end that reads this
+	// JSON should never have to tell "no problems" from "null".
+	result := &Result{Nodes: map[string]*NodeResult{}, Problems: []Problem{}}
 	for _, node := range document.Nodes {
 		result.Nodes[node.NodeID] = &NodeResult{State: StateOK, Columns: []Column{}, InputColumns: []Column{}}
 	}

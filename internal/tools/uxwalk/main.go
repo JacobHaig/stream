@@ -76,7 +76,10 @@ func run(out, project, address string, devtools int, profile string, headful boo
 	}
 	lake := filepath.Join(projectDir, "_lake")
 
-	// The dashboard, against the real project folder.
+	// The dashboard, against the real project folder. The HTTP server is
+	// this program's own, because Server.Run returns as soon as its
+	// scheduler has nothing to schedule, and a project with no pipelines
+	// written yet is exactly that case.
 	dashboard := server.New(
 		server.Address(address),
 		server.Storage(lake),
@@ -84,11 +87,21 @@ func run(out, project, address string, devtools int, profile string, headful boo
 		server.Project(projectDir),
 		server.Dashboard(),
 	)
-	serving := make(chan error, 1)
-	serveCtx, stopServing := context.WithCancel(ctx)
-	defer stopServing()
-	go func() { serving <- dashboard.Run(serveCtx) }()
-	if err := waitForServer(ctx, "http://"+address+"/healthz"); err != nil {
+	serviceCtx, stopService := context.WithCancel(ctx)
+	defer stopService()
+	go func() {
+		if err := dashboard.RunService(serviceCtx); err != nil && serviceCtx.Err() == nil {
+			fmt.Printf("the dashboard's service stopped: %v\n", err)
+		}
+	}()
+	listening := &http.Server{Addr: address, Handler: dashboard.Handler()}
+	go func() {
+		if err := listening.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			fmt.Printf("the dashboard stopped: %v\n", err)
+		}
+	}()
+	defer listening.Close()
+	if err := waitForServer(ctx, "http://"+address+"/api/editor/catalog"); err != nil {
 		return err
 	}
 	fmt.Printf("dashboard on http://%s/ against %s\n", address, projectDir)
