@@ -76,7 +76,7 @@ func read[T any](t *testing.T, src typed.Source[T], from, to typed.Offset) zset.
 func offsetFiles(t *testing.T, o typed.Offset) []string {
 	t.Helper()
 	var doc struct {
-		Files []struct {
+		Recent []struct {
 			Key  string
 			Size int64
 			ETag string
@@ -86,7 +86,7 @@ func offsetFiles(t *testing.T, o typed.Offset) []string {
 		t.Fatalf("offset %q: %v", o, err)
 	}
 	var keys []string
-	for _, f := range doc.Files {
+	for _, f := range doc.Recent {
 		if f.Size <= 0 || f.ETag == "" {
 			t.Fatalf("offset entry %+v lacks size or etag", f)
 		}

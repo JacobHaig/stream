@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"io"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
+	"github.com/uhstray-io/stream/table/rowblock"
 	"github.com/uhstray-io/stream/zset"
 )
 
@@ -26,18 +28,58 @@ func partsBatch() (*row.Schema, zset.Batch[row.Row]) {
 	return s, b
 }
 
-// The data file is the change lines of the batch in order, whatever the
-// number of cores, read with Read or with WriteTo.
-func TestRowsBodyIsTheSequentialEncoding(t *testing.T) {
-	s, b := partsBatch()
+// sequentialRowsFile is the data file one goroutine would write: the
+// header, then one block per part, or, for version 1, the change lines
+// of the batch in order.
+func sequentialRowsFile(b zset.Batch[row.Row], version int) ([]byte, counts) {
 	var want []byte
 	var wantN counts
-	for _, c := range b {
-		if c.Weight != 0 {
-			want = appendRowLine(want, c.Weight, c.Row)
-			wantN.add(c.Weight)
+	if version != rowblock.Version {
+		for _, c := range b {
+			if c.Weight != 0 {
+				want = appendRowLine(want, c.Weight, c.Row)
+				wantN.add(c.Weight)
+			}
+		}
+		return want, wantN
+	}
+	want = rowblock.AppendHeader(want)
+	var encoder rowblock.Encoder
+	var keep zset.Batch[row.Row]
+	for start := 0; start < len(b); start += partRows {
+		keep = keep[:0]
+		for _, c := range b[start:min(start+partRows, len(b))] {
+			if c.Weight != 0 {
+				keep = append(keep, c)
+				wantN.add(c.Weight)
+			}
+		}
+		if len(keep) > 0 {
+			var err error
+			if want, err = rowblock.AppendBlocks(want, &encoder, keep); err != nil {
+				panic(err)
+			}
 		}
 	}
+	return want, wantN
+}
+
+// The data file is the same bytes whatever the number of cores, read
+// with Read or with WriteTo, in either format version.
+func TestRowsBodyIsTheSequentialEncoding(t *testing.T) {
+	for _, version := range []int{1, rowblock.Version} {
+		t.Run("version"+strconv.Itoa(version), func(t *testing.T) {
+			was := rowFileVersion
+			rowFileVersion = version
+			defer func() { rowFileVersion = was }()
+			rowsBodyIsTheSequentialEncoding(t, version)
+		})
+	}
+}
+
+func rowsBodyIsTheSequentialEncoding(t *testing.T, version int) {
+	s, b := partsBatch()
+	want, wantN := sequentialRowsFile(b, version)
 	for _, procs := range []int{1, 3, 8} {
 		old := runtime.GOMAXPROCS(procs)
 		read := newRowsBody(s, b)

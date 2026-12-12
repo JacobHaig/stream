@@ -27,7 +27,9 @@
 // key, so bytes appended to it after it was read would otherwise never be
 // read and nothing would say so. The way out is to make the file match
 // again, or to rebuild the pipeline from the start of its sources
-// (engine.FullRefresh).
+// (engine.FullRefresh). Below the read watermark the check is a count and
+// a digest rather than a file-by-file comparison, so it says that a file
+// changed without saying which (see Offsets).
 //
 // SettleFor is for a writer that cannot rename and appends to the file
 // under its final name: the source then leaves a file alone until it has
@@ -39,12 +41,34 @@
 //
 // # Offsets
 //
-// The offset is the set of files processed so far, sorted by key, as JSON:
-// {"files": [{"key": ..., "size": ..., "etag": ...}, ...]}. Each epoch
-// (Latest) adds up to MaxFilesPerEpoch new keys, in key order. Read(from, to)
-// reads the files in to that are not in from, in key order, so a replay of
-// the same range returns the same batch. The offset grows with the number of
-// files; compacting it to a high-water mark is planned for phase 3.
+// The offset is a read watermark, a summary of what lies at or below it,
+// and the files read above it, as JSON: {"through": {"mtime": ..., "key":
+// ...}, "below": {"count": ..., "digest": ...}, "read": ..., "recent":
+// [{"key": ..., "size": ..., "etag": ..., "mtime": ...}, ...]}. Files are
+// ordered by modification time, then key, and every matching file at or
+// below the watermark has been read. A file written now sorts above the
+// watermark whatever its key, so a file that appears later is picked up
+// even if its key sorts before files already read.
+//
+// The watermark lags one epoch behind: the files an epoch read are always
+// in "recent", so Read(from, to) can name them. The offset is therefore the
+// size of an epoch or two, not of the whole history, and an update costs
+// the same whether a thousand files or a million have been read.
+//
+// Each epoch (Latest) adds up to MaxFilesPerEpoch new keys, in key order.
+// Read(from, to) reads the files in to that are not in from, in key order,
+// so a replay of the same range returns the same batch.
+//
+// An offset written before the watermark ({"files": [...]}, every file ever
+// read) still loads: its files become the recent set, and the first epoch
+// after that moves the watermark over them.
+//
+// A writer that gives a new file a modification time older than files
+// already read puts it below the watermark, where no bounded offset can
+// place it by key. That is not silent: the offset counts the files at or
+// below the watermark and sums their identities, so the next listing sees
+// that the count rose and fails. Write files with a current modification
+// time (a plain write or an S3 PUT does; cp -p, rsync -t and tar do not).
 //
 // # Checking for new files
 //
@@ -77,12 +101,10 @@ package files
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"path"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -303,68 +325,72 @@ func (s *source[T]) Latest(ctx context.Context, from typed.Offset) (typed.Offset
 	if err != nil {
 		return nil, s.errorf("%w", err)
 	}
-	added, held, err := listNew(ctx, b, s.cfg, done, s.errorf)
+	added, scan, err := listNew(ctx, b, s.cfg, done, s.errorf)
 	if err != nil {
 		return from, err
 	}
-	s.idle.listed(rev, from, len(added) == 0 && !held)
+	s.idle.listed(rev, from, len(added) == 0 && !scan.held)
 	if len(added) == 0 {
 		return from, nil
 	}
-	return encodeOffset(union(done, added))
+	return encodeOffset(scan.next(added))
 }
 
 // listNew lists the files under the prefix that match the options and are
-// not in done (sorted by key), in key order, up to MaxFilesPerEpoch and
-// MaxBytesPerEpoch.
-func listNew(ctx context.Context, bucket storage.Bucket, cfg config, done []fileEntry, errorf func(string, ...any) error) ([]fileEntry, bool, error) {
-	added, _, held, err := listNewMore(ctx, bucket, cfg, done, errorf)
-	return added, held, err
+// not yet read, in key order, up to MaxFilesPerEpoch and MaxBytesPerEpoch.
+// It returns the walk as well, which holds what the offset after this epoch
+// needs.
+func listNew(ctx context.Context, bucket storage.Bucket, cfg config, state readState, errorf func(string, ...any) error) ([]fileEntry, *walk, error) {
+	added, _, scan, err := listNewMore(ctx, bucket, cfg, state, errorf)
+	return added, scan, err
 }
 
 // listNewMore is listNew that also reports whether a limit left new files
 // out (more files wait for the next epoch).
-func listNewMore(ctx context.Context, bucket storage.Bucket, cfg config, done []fileEntry, errorf func(string, ...any) error) (added []fileEntry, more, held bool, err error) {
+func listNewMore(ctx context.Context, bucket storage.Bucket, cfg config, state readState, errorf func(string, ...any) error) (added []fileEntry, more bool, scan *walk, err error) {
+	scan = newWalk(cfg, state, errorf, time.Now())
 	if cfg.glob != "" {
 		if _, err := path.Match(cfg.glob, ""); err != nil {
-			return nil, false, false, errorf("glob %q: %w", cfg.glob, err)
+			return nil, false, scan, errorf("glob %q: %w", cfg.glob, err)
 		}
 	}
 	timings, started := measuring()
 	var size, seen int64
 	full := false
-	now := time.Now()
 	for info, err := range bucket.List(ctx, "") {
 		if err != nil {
 			timings.addList(started, seen)
-			return nil, false, false, errorf("list: %w", err)
+			return nil, false, scan, errorf("list: %w", err)
 		}
 		seen++
-		take, young, err := cfg.consider(done, info, now, errorf)
+		take, err := scan.consider(info)
 		if err != nil {
 			timings.addList(started, seen)
-			return nil, false, false, err
+			return nil, false, scan, err
 		}
-		held = held || young
 		if !take {
 			continue
 		}
 		if full || cfg.maxBytes > 0 && len(added) > 0 && size+info.Size > cfg.maxBytes {
+			// A limit stops the listing here. The walk has not seen the
+			// rest of the folder, so it leaves the watermark where it is.
 			timings.addList(started, seen)
-			return added, true, held, nil
+			return added, true, scan, nil
 		}
 		added = append(added, entryOf(info))
 		size += info.Size
 		full = cfg.maxFiles > 0 && len(added) >= cfg.maxFiles
 	}
+	scan.complete = true
 	timings.addList(started, seen)
-	return added, false, held, nil
+	return added, false, scan, scan.checkBelow()
 }
 
 // backlog counts the files under the prefix that match the options and are
-// not in done, and their total size, from one listing without reading any
+// not yet read, and their total size, from one listing without reading any
 // file. The per-epoch limits do not apply: this is everything waiting.
-func backlog(ctx context.Context, bucket storage.Bucket, cfg config, done []fileEntry, errorf func(string, ...any) error) (files int, bytes int64, held bool, err error) {
+func backlog(ctx context.Context, bucket storage.Bucket, cfg config, state readState, errorf func(string, ...any) error) (files int, bytes int64, held bool, err error) {
+	scan := newWalk(cfg, state, errorf, time.Now())
 	if cfg.glob != "" {
 		if _, err := path.Match(cfg.glob, ""); err != nil {
 			return 0, 0, false, errorf("glob %q: %w", cfg.glob, err)
@@ -372,55 +398,26 @@ func backlog(ctx context.Context, bucket storage.Bucket, cfg config, done []file
 	}
 	timings, started := measuring()
 	var seen int64
-	now := time.Now()
 	for info, err := range bucket.List(ctx, "") {
 		if err != nil {
 			timings.addList(started, seen)
 			return 0, 0, false, errorf("list: %w", err)
 		}
 		seen++
-		take, young, err := cfg.consider(done, info, now, errorf)
+		take, err := scan.consider(info)
 		if err != nil {
 			timings.addList(started, seen)
 			return 0, 0, false, err
 		}
-		held = held || young
 		if !take {
 			continue
 		}
 		files++
 		bytes += info.Size
 	}
+	scan.complete = true
 	timings.addList(started, seen)
-	return files, bytes, held, nil
-}
-
-// consider classifies one listed object against the offset. take says it is
-// input this epoch may read; young says it is new but still inside its
-// settle window (SettleFor), so the folder must be listed again rather than
-// reported as fully consumed.
-//
-// A file the offset already records has been read, so its content must not
-// change. If it no longer matches, the listing fails: bytes appended to a
-// recorded file would never be read, because the source skips a file by
-// key, and content that replaced it would make a replay return different
-// rows. The per-read check in fetch covers only the window between planning
-// an epoch and reading it; this is the same check for the rest of the
-// file's life, and it is what keeps the loss from being silent.
-func (cfg config) consider(done []fileEntry, info storage.ObjectInfo, now time.Time, errorf func(string, ...any) error) (take, young bool, err error) {
-	if ignored(info.Key) || !cfg.matches(info.Key) {
-		return false, false, nil
-	}
-	if was, found := recorded(done, info.Key); found {
-		if cur := entryOf(info); cur != was {
-			return false, false, changed(errorf, was, cur)
-		}
-		return false, false, nil
-	}
-	if cfg.settle > 0 && now.Sub(info.ModTime) < cfg.settle {
-		return false, true, nil
-	}
-	return true, false, nil
+	return files, bytes, scan.held, scan.checkBelow()
 }
 
 // SourcePath returns url with the glob pattern, if any, joined to its path
@@ -437,15 +434,6 @@ func SourcePath(url, glob string) string {
 		out += "?" + query
 	}
 	return out
-}
-
-// union returns the entries of done and added, sorted by key.
-func union(done, added []fileEntry) []fileEntry {
-	timings, started := measuring()
-	all := append(slices.Clone(done), added...)
-	slices.SortFunc(all, func(a, b fileEntry) int { return strings.Compare(a.Key, b.Key) })
-	timings.addOffset(started, 0) // no JSON here: the bytes are counted where it is encoded
-	return all
 }
 
 func (s *source[T]) errorf(format string, args ...any) error {
@@ -479,22 +467,22 @@ func (s *source[T]) Read(ctx context.Context, from, to typed.Offset) (zset.Batch
 	if err != nil {
 		return nil, s.errorf("%w", err)
 	}
-	var files []fileEntry
-	for _, f := range upto {
-		if !contains(done, f.Key) {
-			files = append(files, f)
-		}
-	}
-	if len(files) != len(upto)-len(done) {
-		return nil, s.errorf("read range: the from offset is not a subset of the to offset")
-	}
-	s.read.Record(from, to, sizeOf(files))
-	if len(files) == 0 {
-		return nil, nil
+	files, named, err := epochFiles(done, upto, s.errorf)
+	if err != nil {
+		return nil, err
 	}
 	b, err := s.bucket(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if !named {
+		if files, err = replayFiles(ctx, b, s.cfg, done, upto, s.errorf); err != nil {
+			return nil, err
+		}
+	}
+	s.read.Record(from, to, sizeOf(files))
+	if len(files) == 0 {
+		return nil, nil
 	}
 	// The files are independent: decode them in parallel, and keep their
 	// rows, errors and skipped records in key order (see decodeOrdered).
@@ -569,7 +557,7 @@ func fetchBytes(ctx context.Context, bucket storage.Bucket, file fileEntry, erro
 	if err != nil {
 		return nil, errorf("%w", err)
 	}
-	if now := entryOf(info); now != file {
+	if now := entryOf(info); !sameFile(file, now) {
 		return nil, changed(errorf, file, now)
 	}
 	rc, err := bucket.Open(ctx, file.Key)
@@ -686,76 +674,4 @@ func blankLine(data []byte, n int) ([]byte, bool) {
 	out := make([]byte, 0, len(data)-(end-start))
 	out = append(out, data[:start]...)
 	return append(out, data[end:]...), true
-}
-
-// fileEntry is one processed file in an offset: its key and the size and
-// version it had when it was planned.
-type fileEntry struct {
-	Key  string `json:"key"`
-	Size int64  `json:"size"`
-	// ETag is the backend's version tag. ModTime is recorded only when
-	// there is no ETag.
-	ETag    string    `json:"etag,omitempty"`
-	ModTime time.Time `json:"mtime,omitzero"`
-}
-
-func entryOf(info storage.ObjectInfo) fileEntry {
-	e := fileEntry{Key: info.Key, Size: info.Size, ETag: info.ETag}
-	if e.ETag == "" {
-		e.ModTime = info.ModTime.UTC()
-	}
-	return e
-}
-
-// contains reports whether the sorted entries hold key.
-func contains(entries []fileEntry, key string) bool {
-	_, found := recorded(entries, key)
-	return found
-}
-
-// recorded returns what the sorted entries hold for key.
-func recorded(entries []fileEntry, key string) (fileEntry, bool) {
-	index, found := slices.BinarySearchFunc(entries, key, func(entry fileEntry, target string) int { return strings.Compare(entry.Key, target) })
-	if !found {
-		return fileEntry{}, false
-	}
-	return entries[index], true
-}
-
-// TODO(phase 3): the offset lists every file ever processed, so it grows
-// without bound. Compact it to a high-water mark plus a recent set, as
-// planned in plans/development/2026-12-07-stream-engine-foundation.md
-// (section 6.6 and section 9, phase 3).
-type offsetDoc struct {
-	Files []fileEntry `json:"files"`
-}
-
-func encodeOffset(files []fileEntry) (typed.Offset, error) {
-	timings, started := measuring()
-	data, err := json.Marshal(offsetDoc{Files: files})
-	timings.addOffset(started, int64(len(data)))
-	if err != nil {
-		return nil, err
-	}
-	return typed.Offset(data), nil
-}
-
-// decodeOffset returns the entries of an offset, sorted by key; nil for the
-// beginning.
-func decodeOffset(o typed.Offset) ([]fileEntry, error) {
-	if len(o) == 0 {
-		return nil, nil
-	}
-	timings, started := measuring()
-	defer func() { timings.addOffset(started, int64(len(o))) }()
-	var doc offsetDoc
-	if err := json.Unmarshal(o, &doc); err != nil {
-		return nil, fmt.Errorf("invalid offset: %w", err)
-	}
-	for i := 1; i < len(doc.Files); i++ {
-		if doc.Files[i-1].Key >= doc.Files[i].Key {
-			return nil, errors.New("invalid offset: files are not sorted by key, or repeat")
-		}
-	}
-	return doc.Files, nil
 }

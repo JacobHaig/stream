@@ -2,8 +2,11 @@ package table
 
 import (
 	"context"
+	"errors"
 	"io"
 	"sync"
+
+	"github.com/uhstray-io/stream/table/rowblock"
 )
 
 // counts are the changes that an encoder wrote to a data file.
@@ -21,16 +24,54 @@ func (n *counts) add(weight int64) {
 	}
 }
 
-// fileWeights returns the counts of a data file, reading only the weights.
+// fileWeights returns the counts of a data file.
+//
+// Only commits written before the log recorded counts need this, and
+// those are all version 1 files, which it reads a weight at a time
+// without decoding the rows. A version 2 file is read in full, which
+// costs more but cannot be wrong.
 func (tableStore *store) fileWeights(ctx context.Context, addFile AddFile) (counts, error) {
+	version, err := tableStore.fileVersion(ctx, addFile)
+	if err != nil {
+		return counts{}, err
+	}
 	var n counts
-	err := eachLine(ctx, tableStore, addFile, func(change struct {
+	if version == rowblock.Version {
+		rows, err := readRowFile(ctx, tableStore, addFile, nil)
+		if err != nil {
+			return counts{}, err
+		}
+		for _, change := range rows {
+			n.add(change.Weight)
+		}
+		return n, nil
+	}
+	err = eachLine(ctx, tableStore, addFile, func(change struct {
 		W int64 `json:"w"`
 	}) error {
 		n.add(change.W)
 		return nil
 	})
 	return n, err
+}
+
+// fileVersion is the format version of a data file, read from its first
+// bytes.
+func (tableStore *store) fileVersion(ctx context.Context, addFile AddFile) (int, error) {
+	reader, err := tableStore.b.Open(ctx, addFile.Path)
+	if err != nil {
+		return 0, tableStore.errorf("data file %s: %w", addFile.Path, err)
+	}
+	defer reader.Close()
+	head := make([]byte, rowblock.HeaderLen)
+	read, err := io.ReadFull(reader, head)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return 0, tableStore.errorf("data file %s: %w", addFile.Path, err)
+	}
+	if rowblock.IsBlockFile(head[:read]) {
+		return rowblock.Version, nil
+	}
+	return 1, nil
 }
 
 // checkAdd fails if a data file does not hold what its commit recorded for

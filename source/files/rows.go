@@ -177,11 +177,11 @@ func (s *RowsSource) Backlog(ctx context.Context, from []byte) (files int, bytes
 	if same {
 		return 0, 0, nil
 	}
-	o, err := decodeRowsOffset(from)
+	start, err := decodeRowsOffset(from)
 	if err != nil {
 		return 0, 0, s.errorf("%w", err)
 	}
-	files, bytes, held, err := backlog(ctx, b, s.cfg, o.Files, s.errorf)
+	files, bytes, held, err := backlog(ctx, b, s.cfg, start.readState, s.errorf)
 	if err == nil {
 		s.idle.listed(rev, from, files == 0 && !held)
 	}
@@ -223,26 +223,26 @@ func (s *RowsSource) SchemaAt(ctx context.Context, at []byte) (*row.Schema, erro
 	if len(at) == 0 {
 		return s.initialSchema(ctx)
 	}
-	o, err := decodeRowsOffset(at)
+	pinned, err := decodeRowsOffset(at)
 	if err != nil {
 		return nil, s.errorf("%w", err)
 	}
-	return o.Schema, nil
+	return pinned.Schema, nil
 }
 
 // SchemaChanges returns the schema changes of the epoch (from, to]:
 // row.Diff of the schema at from (none at the beginning) and the schema at
 // to. It reads only the offsets. table.RowsSource has the same method.
 func (s *RowsSource) SchemaChanges(_ context.Context, from, to []byte) ([]row.Change, error) {
-	f, err := decodeRowsOffset(from)
+	start, err := decodeRowsOffset(from)
 	if err != nil {
 		return nil, s.errorf("%w", err)
 	}
-	e, err := decodeRowsOffset(to)
+	end, err := decodeRowsOffset(to)
 	if err != nil {
 		return nil, s.errorf("%w", err)
 	}
-	return row.Diff(f.Schema, e.Schema), nil
+	return row.Diff(start.Schema, end.Schema), nil
 }
 
 // initialSchema infers the schema the first epoch starts from, once.
@@ -262,7 +262,7 @@ func (s *RowsSource) initialSchema(ctx context.Context) (*row.Schema, error) {
 	}
 	sampleCfg := s.cfg
 	sampleCfg.maxFiles, sampleCfg.maxBytes = s.cfg.sample, s.cfg.maxBytes
-	files, _, err := listNew(ctx, b, sampleCfg, nil, s.errorf)
+	files, _, err := listNew(ctx, b, sampleCfg, readState{}, s.errorf)
 	if err != nil {
 		return nil, err
 	}
@@ -287,11 +287,11 @@ func (s *RowsSource) initialSchema(ctx context.Context) (*row.Schema, error) {
 // Latest implements plan.Source. It decodes the new files to compute the
 // schema at the new offset.
 func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
-	f, err := decodeRowsOffset(from)
+	start, err := decodeRowsOffset(from)
 	if err != nil {
 		return nil, s.errorf("%w", err)
 	}
-	base := f.Schema
+	base := start.Schema
 	if len(from) == 0 {
 		if base, err = s.initialSchema(ctx); err != nil {
 			return nil, err
@@ -305,11 +305,11 @@ func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 	if same {
 		return from, nil
 	}
-	added, more, held, err := listNewMore(ctx, b, s.cfg, f.Files, s.errorf)
+	added, more, scan, err := listNewMore(ctx, b, s.cfg, start.readState, s.errorf)
 	if err != nil {
 		return nil, err
 	}
-	s.idle.listed(rev, from, len(added) == 0 && !held)
+	s.idle.listed(rev, from, len(added) == 0 && !scan.held)
 	if len(added) == 0 {
 		return from, nil
 	}
@@ -318,7 +318,8 @@ func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	to, err := encodeRowsOffset(rowsOffset{Files: union(f.Files, added), Base: base, Schema: end})
+	after := scan.next(added)
+	to, err := encodeRowsOffset(rowsOffset{readState: after, Base: base, Schema: end})
 	if err != nil {
 		return nil, err
 	}
@@ -331,7 +332,7 @@ func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 	s.pinned = end
 	s.mu.Unlock()
 	if more {
-		s.prefetch(ctx, b, to, union(f.Files, added), end)
+		s.prefetch(ctx, b, to, after, end)
 	}
 	return to, nil
 }
@@ -354,7 +355,7 @@ type prefetched struct {
 
 // prefetch starts decoding the epoch after the offset to, whose files are
 // read, with schema base. It runs until done or until ctx ends.
-func (s *RowsSource) prefetch(ctx context.Context, b storage.Bucket, to []byte, read []fileEntry, base *row.Schema) {
+func (s *RowsSource) prefetch(ctx context.Context, b storage.Bucket, to []byte, read readState, base *row.Schema) {
 	p := &prefetched{from: to, base: base, done: make(chan struct{})}
 	s.mu.Lock()
 	s.next = p
@@ -405,28 +406,32 @@ func (src *RowsSource) nextEpoch(ctx context.Context, from []byte, base *row.Sch
 // Read implements plan.Source: the rows of the files in to that are not in
 // from, read from the schema pinned in to, with the schema at to.
 func (s *RowsSource) Read(ctx context.Context, from, to []byte) (dataflow.RowBatch, error) {
-	f, err := decodeRowsOffset(from)
+	start, err := decodeRowsOffset(from)
 	if err != nil {
 		return dataflow.RowBatch{}, s.errorf("%w", err)
 	}
-	e, err := decodeRowsOffset(to)
+	end, err := decodeRowsOffset(to)
 	if err != nil {
 		return dataflow.RowBatch{}, s.errorf("%w", err)
 	}
-	var files []fileEntry
-	for _, fe := range e.Files {
-		if !contains(f.Files, fe.Key) {
-			files = append(files, fe)
+	files, named, err := epochFiles(start.readState, end.readState, s.errorf)
+	if err != nil {
+		return dataflow.RowBatch{}, err
+	}
+	if !named {
+		bucket, err := s.bucket(ctx)
+		if err != nil {
+			return dataflow.RowBatch{}, err
 		}
-	}
-	if len(files) != len(e.Files)-len(f.Files) {
-		return dataflow.RowBatch{}, s.errorf("read range: the from offset is not a subset of the to offset")
+		if files, err = replayFiles(ctx, bucket, s.cfg, start.readState, end.readState, s.errorf); err != nil {
+			return dataflow.RowBatch{}, err
+		}
 	}
 	s.read.Record(from, to, sizeOf(files))
 	if len(files) == 0 {
-		return dataflow.RowBatch{Schema: f.Schema}, nil
+		return dataflow.RowBatch{Schema: start.Schema}, nil
 	}
-	if len(from) > 0 && f.Schema.Fingerprint() != e.Base.Fingerprint() {
+	if len(from) > 0 && start.Schema.Fingerprint() != end.Base.Fingerprint() {
 		return dataflow.RowBatch{}, s.errorf("read range: the schema at the from offset is not the base schema of the to offset")
 	}
 	s.mu.Lock()
@@ -445,23 +450,23 @@ func (s *RowsSource) Read(ctx context.Context, from, to []byte) (dataflow.RowBat
 		if err != nil {
 			return dataflow.RowBatch{}, err
 		}
-		var end *row.Schema
+		var evolved *row.Schema
 		skips := skipCounter{onSkip: s.cfg.onSkip}
-		rows, end, err = s.decodeEpoch(ctx, b, e.Base, files, skips.add)
+		rows, evolved, err = s.decodeEpoch(ctx, b, end.Base, files, skips.add)
 		if err != nil {
 			return dataflow.RowBatch{}, err
 		}
-		if end.Fingerprint() != e.Schema.Fingerprint() {
-			return dataflow.RowBatch{}, s.errorf("replay of the epoch gave schema %v, but the offset pinned %v", end, e.Schema)
+		if evolved.Fingerprint() != end.Schema.Fingerprint() {
+			return dataflow.RowBatch{}, s.errorf("replay of the epoch gave schema %v, but the offset pinned %v", evolved, end.Schema)
 		}
 		// Same epoch, same offset: this replaces the count Latest
 		// recorded for it instead of adding to it.
 		s.skips.record(to, skips.dropped, skips.last)
 	}
 	s.mu.Lock()
-	s.pinned = e.Schema
+	s.pinned = end.Schema
 	s.mu.Unlock()
-	return dataflow.RowBatch{Schema: e.Schema, Rows: rows}, nil
+	return dataflow.RowBatch{Schema: end.Schema, Rows: rows}, nil
 }
 
 // decodeEpoch reads files in order, evolving the schema from base, and
@@ -742,36 +747,45 @@ func normalize(b zset.Batch[row.Row], schema *row.Schema) zset.Batch[row.Row] {
 	return b
 }
 
-// rowsOffset is the offset of a Rows source.
+// rowsOffset is the offset of a Rows source: where the source has read to
+// (see offset.go), with the schema pinned to it.
 type rowsOffset struct {
-	Files []fileEntry `json:"files"`
+	readState
 	// Base is the schema in force when the epoch that ended at this offset
 	// started; Schema is the schema after it.
+	Base   *row.Schema
+	Schema *row.Schema
+}
+
+// rowsDoc is the JSON of a Rows offset: the files part, which is the same
+// as a Source offset and loads the format before the watermark too, with
+// the two schemas.
+type rowsDoc struct {
+	offsetDoc
 	Base   *row.Schema `json:"base,omitempty"`
 	Schema *row.Schema `json:"schema,omitempty"`
 }
 
 func encodeRowsOffset(offset rowsOffset) ([]byte, error) {
 	timings, started := measuring()
-	data, err := json.Marshal(offset)
+	data, err := json.Marshal(rowsDoc{offsetDoc: docOf(offset.readState), Base: offset.Base, Schema: offset.Schema})
 	timings.addOffset(started, int64(len(data)))
 	return data, err
 }
 
-func decodeRowsOffset(o []byte) (rowsOffset, error) {
-	var out rowsOffset
-	if len(o) == 0 {
-		return out, nil
+func decodeRowsOffset(encoded []byte) (rowsOffset, error) {
+	if len(encoded) == 0 {
+		return rowsOffset{}, nil
 	}
 	timings, started := measuring()
-	defer func() { timings.addOffset(started, int64(len(o))) }()
-	if err := json.Unmarshal(o, &out); err != nil {
+	defer func() { timings.addOffset(started, int64(len(encoded))) }()
+	var doc rowsDoc
+	if err := json.Unmarshal(encoded, &doc); err != nil {
 		return rowsOffset{}, fmt.Errorf("invalid offset: %w", err)
 	}
-	for i := 1; i < len(out.Files); i++ {
-		if out.Files[i-1].Key >= out.Files[i].Key {
-			return rowsOffset{}, errors.New("invalid offset: files are not sorted by key, or repeat")
-		}
+	state, err := doc.state()
+	if err != nil {
+		return rowsOffset{}, err
 	}
-	return out, nil
+	return rowsOffset{readState: state, Base: doc.Base, Schema: doc.Schema}, nil
 }

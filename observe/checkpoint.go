@@ -22,20 +22,24 @@ func readAll(ctx context.Context, b storage.Bucket, key string) ([]byte, error) 
 }
 
 // OffsetInfo describes an opaque source offset: the files source's
-// {"files": [...]} and the table feed's {"version": n}. Unknown offsets
-// give ok == false.
+// {"read": n, "recent": [...]} and the table feed's {"version": n}.
+// Unknown offsets give ok == false.
 type OffsetInfo struct {
 	Files   int64 // files processed (files sources)
 	Version int64 // table version (table sources)
 	Unit    string
 }
 
-// ParseOffset reads the known offset encodings.
+// ParseOffset reads the known offset encodings. A files offset written
+// before the read watermark lists every file it read ({"files": [...]});
+// one written since counts them ({"read": n}).
 func ParseOffset(off []byte) (OffsetInfo, bool) {
 	if len(off) == 0 {
 		return OffsetInfo{}, true
 	}
 	var o struct {
+		Read    *int64             `json:"read"`
+		Recent  *[]json.RawMessage `json:"recent"`
 		Files   *[]json.RawMessage `json:"files"`
 		Version *int64             `json:"version"`
 	}
@@ -43,6 +47,10 @@ func ParseOffset(off []byte) (OffsetInfo, bool) {
 		return OffsetInfo{}, false
 	}
 	switch {
+	case o.Read != nil:
+		return OffsetInfo{Files: *o.Read, Unit: "files"}, true
+	case o.Recent != nil:
+		return OffsetInfo{Files: int64(len(*o.Recent)), Unit: "files"}, true
 	case o.Files != nil:
 		return OffsetInfo{Files: int64(len(*o.Files)), Unit: "files"}, true
 	case o.Version != nil:

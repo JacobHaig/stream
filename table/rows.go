@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"sync"
 	"time"
@@ -234,16 +233,17 @@ func takeRows(b zset.Batch[row.Row], limit int) zset.Batch[row.Row] {
 	return b
 }
 
-// readRowFile appends the changes of one dynamic data file to into, with
-// the hand-written decoder of rowdecode.go.
+// readRowFile appends the changes of one dynamic data file to into. The
+// file's format version is taken from its first bytes, so a file of
+// either version reads the same way (see eachRowBlock).
 func readRowFile(ctx context.Context, tableStore *store, addFile AddFile, into zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
 	return readRowFileUpTo(ctx, tableStore, addFile, into, -1)
 }
 
 // readRowFileUpTo is readRowFile that stops once into holds limit changes
 // (limit < 0: no limit). A read that runs to the end of the file checks
-// that the file held what f records (see checkAdd); one that stops at the
-// limit has not seen the whole file, so it cannot.
+// that the file held what addFile records (see checkAdd); one that stops
+// at the limit has not seen the whole file, so it cannot.
 func readRowFileUpTo(ctx context.Context, tableStore *store, addFile AddFile, into zset.Batch[row.Row], limit int) (zset.Batch[row.Row], error) {
 	file, err := tableStore.b.Open(ctx, addFile.Path)
 	if err != nil {
@@ -251,39 +251,25 @@ func readRowFileUpTo(ctx context.Context, tableStore *store, addFile AddFile, in
 	}
 	defer file.Close()
 	counted := &countingReader{reader: file}
-	if limit < 0 {
-		var changes int64
-		err := eachRowBlock(ctx, counted, func(batch zset.Batch[row.Row]) error {
-			changes += int64(len(batch))
-			into = append(into, batch...)
-			return nil
-		})
-		if err != nil {
-			return nil, tableStore.errorf("data file %s: %w", addFile.Path, err)
-		}
-		if err := tableStore.checkAdd(addFile, changes, counted.bytesRead); err != nil {
-			return nil, err
-		}
-		return into, nil
-	}
-	rowDecoder := newRowDecoder(counted)
 	var changes int64
-	for {
-		r, w, err := rowDecoder.next()
-		if errors.Is(err, io.EOF) {
-			return into, tableStore.checkAdd(addFile, changes, counted.bytesRead)
+	err = eachRowBlock(ctx, counted, func(batch zset.Batch[row.Row]) error {
+		changes += int64(len(batch))
+		into = append(into, batch...)
+		if limit >= 0 && len(into) >= limit {
+			return errStopEarly
 		}
-		if err != nil {
-			return nil, tableStore.errorf("data file %s: %w", addFile.Path, err)
-		}
-		changes++
-		if w != 0 {
-			into = append(into, zset.Change[row.Row]{Row: r, Weight: w})
-			if limit >= 0 && len(into) >= limit {
-				return into, nil
-			}
-		}
+		return nil
+	})
+	if errors.Is(err, errStopEarly) {
+		return into, nil // the whole file was not read, so it cannot be checked
 	}
+	if err != nil {
+		return nil, tableStore.errorf("data file %s: %w", addFile.Path, err)
+	}
+	if err := tableStore.checkAdd(addFile, changes, counted.bytesRead); err != nil {
+		return nil, err
+	}
+	return into, nil
 }
 
 // readRowFiles reads several data files into one batch, sized up front from

@@ -1,0 +1,153 @@
+/* One stylesheet for all three prototypes, so a node looks the same
+   whichever way it is drawn and the comparison is about cost, not looks. */
+
+:root {
+  color-scheme: dark;
+  --bg: #11151f;
+  --panel: #171c28;
+  --line: #39415a;
+  --text: #e6ebf5;
+  --muted: #9aa6bf;
+  --accent: #5b9cff;
+  --bad: #d1495b;
+  --node: #1b2130;
+  --node-bad: #2a1a1d;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.45 system-ui, sans-serif;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.links a { color: var(--muted); margin-right: 10px; text-decoration: none; }
+.links a:hover { color: var(--accent); }
+.status { margin-left: auto; color: var(--muted); }
+
+.chip {
+  background: #222a3b;
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font: inherit;
+  cursor: pointer;
+}
+.chip:hover { border-color: var(--accent); }
+.chip-go { background: var(--accent); color: #0b1020; border-color: var(--accent); font-weight: 600; }
+
+.palette {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--line);
+  background: #141a26;
+}
+
+.body { flex: 1; display: flex; min-height: 0; }
+
+.canvas-host {
+  flex: 1;
+  position: relative;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 1px 1px, #232b3d 1px, transparent 0) 0 0 / 28px 28px;
+  touch-action: none;
+  cursor: grab;
+}
+
+.side {
+  width: 320px;
+  border-left: 1px solid var(--line);
+  background: var(--panel);
+  overflow: auto;
+  padding: 12px;
+}
+
+.panel h2 { font-size: 14px; margin: 0 0 4px; }
+.hint { color: var(--muted); margin: 2px 0 10px; }
+.field { display: block; margin-bottom: 10px; }
+.field span { display: block; color: var(--muted); margin-bottom: 3px; }
+.field input, .field select {
+  width: 100%;
+  background: #0e121b;
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 5px 7px;
+  font: inherit;
+}
+.field-error, .node-error { color: var(--bad); display: block; margin-top: 3px; }
+.bench-output { white-space: pre-wrap; color: var(--muted); font-size: 11px; margin-top: 14px; }
+
+/* ----------------------------------------------------------------- shared */
+
+.stage { position: absolute; inset: 0; width: 100%; height: 100%; }
+.edge { fill: none; stroke: #4a5570; stroke-width: 1.6; }
+.edge-pending { stroke: var(--accent); stroke-width: 2; stroke-dasharray: 4 4; }
+
+/* -------------------------------------------------------------------- SVG */
+
+.node-box { fill: var(--node); stroke: var(--line); }
+.node-title { fill: var(--text); font: 600 13px system-ui, sans-serif; }
+.node-detail { fill: var(--muted); font: 11px system-ui, sans-serif; }
+.node-badge { fill: #ff8f9b; font: 11px system-ui, sans-serif; }
+.node-error .node-box { fill: var(--node-bad); stroke: var(--bad); }
+.node-selected .node-box { stroke: var(--accent); stroke-width: 2; }
+.port { fill: #7f8aa6; }
+
+/* -------------------------------------------------------------------- DOM */
+
+.dworld { position: absolute; inset: 0; transform-origin: 0 0; }
+.dedges { position: absolute; left: 0; top: 0; width: 6000px; height: 4000px; overflow: visible; }
+.dnodes { position: absolute; left: 0; top: 0; }
+.dnode {
+  position: absolute;
+  left: 0;
+  top: 0;
+  background: var(--node);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 5px 11px;
+  overflow: hidden;
+  contain: strict;
+}
+.dnode-failing { background: var(--node-bad); border-color: var(--bad); }
+.dnode-selected { border-color: var(--accent); border-width: 2px; }
+.dnode-title { font-weight: 600; white-space: nowrap; }
+.dnode-detail { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dnode-badge { color: #ff8f9b; font-size: 11px; white-space: nowrap; overflow: hidden; }
+.dport {
+  position: absolute;
+  width: 11px;
+  height: 11px;
+  margin-top: -6px;
+  border-radius: 50%;
+  background: #7f8aa6;
+}
+.dport-in { left: -6px; }
+.dport-out { right: -6px; }
+
+/* ------------------------------------------------------------------ index */
+
+.index { padding: 24px 28px; max-width: 760px; }
+.index h1 { font-size: 20px; }
+.index li { margin-bottom: 8px; }
+.index code { background: #0e121b; padding: 1px 5px; border-radius: 4px; }
