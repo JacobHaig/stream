@@ -249,6 +249,15 @@ type listEntry struct {
 // as the caller iterates. Keys are requested URL-encoded so that keys with
 // characters XML 1.0 cannot carry survive the round trip.
 func (b *Bucket) List(ctx context.Context, prefix string) iter.Seq2[storage.ObjectInfo, error] {
+	return b.ListFrom(ctx, prefix, "")
+}
+
+// ListFrom implements storage.RangeLister with the ListObjectsV2 start-after
+// parameter, so the skipped keys are never sent at all. S3 honours
+// start-after on the first request of a listing only: once a continuation
+// token is in play the token itself says where the page begins, and sending
+// both is an error.
+func (bucket *Bucket) ListFrom(ctx context.Context, prefix, after string) iter.Seq2[storage.ObjectInfo, error] {
 	return func(yield func(storage.ObjectInfo, error) bool) {
 		token := ""
 		for {
@@ -256,10 +265,13 @@ func (b *Bucket) List(ctx context.Context, prefix string) iter.Seq2[storage.Obje
 			if prefix != "" {
 				q.Set("prefix", prefix)
 			}
-			if token != "" {
+			switch {
+			case token != "":
 				q.Set("continuation-token", token)
+			case after != "":
+				q.Set("start-after", after)
 			}
-			page, err := b.listPage(ctx, q)
+			page, err := bucket.listPage(ctx, q)
 			if err != nil {
 				yield(storage.ObjectInfo{}, err)
 				return
@@ -267,7 +279,7 @@ func (b *Bucket) List(ctx context.Context, prefix string) iter.Seq2[storage.Obje
 			for _, e := range page.Contents {
 				info, err := e.info(page.EncodingType)
 				if err != nil {
-					yield(storage.ObjectInfo{}, fmt.Errorf("s3: ListObjectsV2 %s: %w", b.name, err))
+					yield(storage.ObjectInfo{}, fmt.Errorf("s3: ListObjectsV2 %s: %w", bucket.name, err))
 					return
 				}
 				if !yield(info, nil) {
@@ -278,7 +290,7 @@ func (b *Bucket) List(ctx context.Context, prefix string) iter.Seq2[storage.Obje
 				return
 			}
 			if page.NextContinuationToken == "" {
-				yield(storage.ObjectInfo{}, fmt.Errorf("s3: ListObjectsV2 %s: truncated page without a continuation token", b.name))
+				yield(storage.ObjectInfo{}, fmt.Errorf("s3: ListObjectsV2 %s: truncated page without a continuation token", bucket.name))
 				return
 			}
 			token = page.NextContinuationToken
