@@ -50,7 +50,15 @@ import (
 // The set is loaded only when a complete listing's count and digest of the
 // files below the watermark differ from what the offset recorded, which is
 // to say only when something below the watermark was added, changed or
-// removed. The common path never reads a segment.
+// removed. The common path never reads a segment. The one pass that is
+// not bounded by the epoch is the first for an offset written before the
+// set existed: it holds the keys below the watermark while it writes
+// them, once, where the offset it replaces held them always.
+//
+// Nothing here is silent. A segment that cannot be read, or does not
+// decode, fails the listing as a changed file does; and what a lost
+// segment can cost is a file read twice, never one that is never read,
+// because a key the set does not hold is a key this epoch reads.
 
 // readSetFanout is how many segments one level holds before they are
 // merged into one segment of the next level. internal/spine uses the same
@@ -253,7 +261,7 @@ func (set *readSet) read(ctx context.Context, bucket storage.Bucket, ref segment
 	timings, started := measuring()
 	reader, err := bucket.Open(ctx, ref.ID)
 	if err != nil {
-		return nil, fmt.Errorf("read set: open segment %s: %w", ref.ID, err)
+		return nil, fmt.Errorf("read set: open segment %s, which the offset names: %w. Rebuild the pipeline from the start of its sources (engine.FullRefresh) to read the folder again", ref.ID, err)
 	}
 	defer reader.Close()
 	data, err := io.ReadAll(reader)
