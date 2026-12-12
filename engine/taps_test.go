@@ -8,6 +8,7 @@ import (
 	"time"
 
 	dyn "github.com/uhstray-io/stream"
+	"github.com/uhstray-io/stream/inspect"
 	"github.com/uhstray-io/stream/internal/dataflow"
 )
 
@@ -151,7 +152,9 @@ func TestTapsDoNotChangeTheOutput(t *testing.T) {
 }
 
 // TestTapsAreOffWithoutAWatcher checks the fast path: a tap set with no
-// watcher remembers nothing and says it is not watching.
+// watcher samples nothing, remembers nothing, and says it is not watching.
+// The whole per-epoch cost of an unwatched pipeline is the Watching call,
+// so this also measures that the call allocates nothing.
 func TestTapsAreOffWithoutAWatcher(t *testing.T) {
 	lake := newLake(t)
 	lake.dropOrders(1, 4)
@@ -160,13 +163,119 @@ func TestTapsAreOffWithoutAWatcher(t *testing.T) {
 		t.Fatal("an empty tap set says it is watching")
 	}
 	lake.mustRun(tapped(lake), WithTaps(taps))
+	if sampled := taps.published.Load(); sampled != 0 {
+		t.Errorf("an unwatched run sampled %d epochs, want 0", sampled)
+	}
 	if len(taps.History("shop", 0)) != 0 {
 		t.Error("a tap set with no watcher remembered epochs")
+	}
+	if allocs := testing.AllocsPerRun(1000, func() { taps.Watching("shop") }); allocs != 0 {
+		t.Errorf("asking whether anyone watches allocated %v objects per call, want 0", allocs)
 	}
 	// A nil tap set is the production default and must be free to ask.
 	var none *Taps
 	if none.Watching("shop") {
 		t.Error("a nil tap set says it is watching")
+	}
+	if allocs := testing.AllocsPerRun(1000, func() { none.Watching("shop") }); allocs != 0 {
+		t.Errorf("asking a nil tap set allocated %v objects per call, want 0", allocs)
+	}
+}
+
+// TestTapsPairEachStepWithItsInput checks what the Compare panel rests on:
+// a watched node reports the node that feeds it, how its output lines up
+// with that input, and which input changes did not get through.
+func TestTapsPairEachStepWithItsInput(t *testing.T) {
+	lake := newLake(t)
+	lake.dropOrders(1, 8) // ids 4 and 8 have a negative amount
+	taps := NewTaps()
+	watch := taps.Watch(WatchOptions{Pipeline: "shop", Rows: MaxTapRows})
+	var frames []Tap
+	done := make(chan struct{})
+	collect(watch, &frames, done)
+	lake.mustRun(tapped(lake), WithTaps(taps))
+	watch.Close()
+	<-done
+
+	if len(frames) != 1 {
+		t.Fatalf("got %d frames, want 1", len(frames))
+	}
+	byLabel := map[string]NodeTap{}
+	for _, node := range frames[0].Nodes {
+		byLabel[node.Label] = node
+	}
+	filter := byLabel["filter"]
+	if len(filter.Inputs) != 1 {
+		t.Fatalf("filter inputs = %v, want one", filter.Inputs)
+	}
+	if filter.Align != inspect.AlignKeep {
+		t.Errorf("filter align = %q, want keep", filter.Align)
+	}
+	if filter.DroppedIn != 2 || len(filter.DroppedRows) != 2 {
+		t.Fatalf("filter dropped %d rows and listed %d, want 2 and 2", filter.DroppedIn, len(filter.DroppedRows))
+	}
+	for _, dropped := range filter.DroppedRows {
+		if dropped.Drop == nil || dropped.Drop.Reason == "" {
+			t.Errorf("dropped row %+v has no reason", dropped)
+		}
+	}
+	// The rows going into the filter are the rows the node before it
+	// produced, so the panel can show both sides from one frame.
+	var input NodeTap
+	found := false
+	for _, node := range frames[0].Nodes {
+		if node.Node == filter.Inputs[0] {
+			input, found = node, true
+		}
+	}
+	if !found || input.Sample == nil {
+		t.Fatalf("the filter's input node %d was not sampled", filter.Inputs[0])
+	}
+	if input.RowsOut != filter.RowsIn {
+		t.Errorf("the input produced %d changes but the filter read %d", input.RowsOut, filter.RowsIn)
+	}
+}
+
+// TestTapsNameTheExpectationThatDroppedARow checks that a live watcher
+// learns which rule kept a row out, not only how many rows went: a count is
+// not an answer to "which rows broke the rule?".
+func TestTapsNameTheExpectationThatDroppedARow(t *testing.T) {
+	lake := newLake(t)
+	lake.dropOrders(1, 8)
+	pipeline := dyn.NewPipeline("shop", dyn.Storage(lake.storage))
+	pipeline.StreamingTable("bronze", pipeline.ReadFiles("raw", lake.landing, dyn.JSON),
+		dyn.Expect("positive_amount", "amount > 0", dyn.Drop))
+	taps := NewTaps()
+	watch := taps.Watch(WatchOptions{Pipeline: "shop", Rows: MaxTapRows})
+	var frames []Tap
+	done := make(chan struct{})
+	collect(watch, &frames, done)
+	lake.mustRun(pipeline, WithTaps(taps))
+	watch.Close()
+	<-done
+
+	if len(frames) == 0 {
+		t.Fatal("no frames")
+	}
+	var table NodeTap
+	for _, node := range frames[0].Nodes {
+		if node.Label == "table bronze" {
+			table = node
+		}
+	}
+	if table.Dropped != 2 {
+		t.Fatalf("the table dropped %d rows, want 2", table.Dropped)
+	}
+	if len(table.DroppedRows) != 2 {
+		t.Fatalf("it listed %d dropped rows, want 2", len(table.DroppedRows))
+	}
+	for _, dropped := range table.DroppedRows {
+		if dropped.Drop == nil || dropped.Drop.Expectation != "positive_amount" {
+			t.Errorf("dropped row %+v, want the positive_amount rule named", dropped.Drop)
+		}
+		if dropped.Drop.Policy != "drop" {
+			t.Errorf("policy = %q, want drop", dropped.Drop.Policy)
+		}
 	}
 }
 

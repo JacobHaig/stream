@@ -275,7 +275,7 @@ func spanLocator(name string, spans []plan.Span) Locator {
 // computes it, which comes first in topological order.
 type nodeDetail struct {
 	operator, detail, table string
-	checks                  []plan.Check
+	rules                   []Rule
 }
 
 func explainByNode(program *plan.Program) map[int]nodeDetail {
@@ -286,7 +286,7 @@ func explainByNode(program *plan.Program) map[int]nodeDetail {
 			return
 		}
 		if _, seen := out[explain.NodeID]; !seen && explain.NodeID >= 0 {
-			out[explain.NodeID] = nodeDetail{operator: explain.Op, detail: explain.Detail, table: table, checks: explain.Checks()}
+			out[explain.NodeID] = nodeDetail{operator: explain.Op, detail: explain.Detail, table: table, rules: Rules(explain.Checks())}
 		}
 		for _, child := range explain.Children {
 			walk(child, table)
@@ -375,9 +375,9 @@ func describe(node dataflow.Node, detail nodeDetail, result *dataflow.Result, lo
 
 	if focused && len(node.Inputs()) == 1 {
 		inLocator := locators[node.Inputs()[0]]
-		pairing := Pair(inSchema, outSchema, inRows, outRows, budget.Focus, detail.checks, inLocator)
+		pairing := Pair(inSchema, outSchema, inRows, outRows, budget.Focus, detail.rules, inLocator)
 		step.Pairing = &pairing
-		step.DroppedRows = Dropped(inSchema, inRows, outRows, budget.Focus, detail.checks, inLocator)
+		step.DroppedRows = Dropped(inSchema, inRows, outRows, budget.Focus, detail.rules, inLocator)
 	}
 	return step
 }

@@ -46,6 +46,7 @@ func (s *Server) routes() *http.ServeMux {
 	api("GET /api/metrics", s.handleMetrics)
 	api("GET /api/log", s.handleLog)
 	api("GET /api/events", s.handleEvents)
+	s.inspectRoutes(mux, api)
 	mux.Handle("POST /api/pipelines/{p}/{action}", s.guard(http.HandlerFunc(s.handleControl), true))
 	api("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no such endpoint: "+r.Method+" "+r.URL.Path)
@@ -160,10 +161,16 @@ func uiETags(fsys fs.FS) map[string]string {
 
 func (s *Server) authorized(r *http.Request) bool {
 	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok && r.URL.Path == "/api/events" {
+	if !ok && eventStream(r.URL.Path) {
 		tok, ok = r.URL.Query().Get("token"), true
 	}
 	return ok && subtle.ConstantTimeCompare([]byte(strings.TrimSpace(tok)), []byte(s.cfg.token)) == 1
+}
+
+// eventStream reports whether a path is read with EventSource, which
+// cannot set an Authorization header and so sends the token in the query.
+func eventStream(path string) bool {
+	return path == "/api/events" || strings.HasPrefix(path, "/api/inspect/") && strings.HasSuffix(path, "/tap")
 }
 
 // dashboardHandler serves the embedded UI, with index.html for client

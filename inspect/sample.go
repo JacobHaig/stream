@@ -34,6 +34,10 @@ type Column struct {
 	// Type is the column kind: null, bool, int, float, string, bytes,
 	// timestamp or date.
 	Type string `json:"type"`
+	// Nullable says the column may hold NULL. Inferred columns always may,
+	// so it says little on its own; the profile's null count is the honest
+	// answer.
+	Nullable bool `json:"nullable"`
 }
 
 // Columns describes a schema. A nil schema has no columns.
@@ -44,7 +48,7 @@ func Columns(schema *row.Schema) []Column {
 	out := make([]Column, schema.Len())
 	for position := range schema.Len() {
 		column := schema.Column(position)
-		out[position] = Column{Name: column.Name, Type: column.Kind.String()}
+		out[position] = Column{Name: column.Name, Type: column.Kind.String(), Nullable: column.Nullable}
 	}
 	return out
 }

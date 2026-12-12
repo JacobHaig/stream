@@ -79,18 +79,53 @@ type Drop struct {
 	Policy string `json:"policy,omitempty"`
 }
 
-// Why returns the first of checks that the row fails, as a Drop. Checks are
-// in the order the user wrote them, so the first failure is the one to show.
-// A row that passes every check gives the "other" reason, which happens for
-// an operator that drops rows for a reason no condition describes.
-func Why(checks []plan.Check, value row.Row) *Drop {
+// Rule is one condition a row must meet to get through a step: a part of a
+// WHERE condition, or a table's expectation. It is what the panel tests a
+// dropped row against to say why it went.
+//
+// A rule comes either from the compiled plan, which knows the condition as
+// the user wrote it (Rules), or from a running graph, which knows the
+// expectation's name and the function but not its text.
+type Rule struct {
+	// Expectation names the rule, empty for a part of a WHERE condition.
+	Expectation string
+	// Policy is warn, drop or fail, for an expectation.
+	Policy string
+	// Text is the condition as the user wrote it, empty when only the
+	// running graph knows the rule.
+	Text string
+	// Holds reports whether a row meets the condition.
+	Holds func(row.Row) bool
+}
+
+// Rules turns the checks of a compiled operator into rules.
+func Rules(checks []plan.Check) []Rule {
+	if len(checks) == 0 {
+		return nil
+	}
+	out := make([]Rule, 0, len(checks))
 	for _, check := range checks {
-		if check.Holds(value) {
+		rule := Rule{Expectation: check.Expectation, Text: check.Text, Holds: check.Holds}
+		if check.Expectation != "" {
+			rule.Policy = check.Policy.String()
+		}
+		out = append(out, rule)
+	}
+	return out
+}
+
+// Why returns the first of the rules that the row fails, as a Drop. Rules
+// are in the order the user wrote them, so the first failure is the one to
+// show. A row that passes every rule gives the "other" reason, which happens
+// for an operator that drops rows for a reason no condition describes.
+func Why(rules []Rule, value row.Row) *Drop {
+	for _, rule := range rules {
+		if rule.Holds == nil || rule.Holds(value) {
 			continue
 		}
-		drop := &Drop{Reason: "filter", Text: check.Text}
-		if check.Expectation != "" {
-			drop.Reason, drop.Expectation, drop.Policy = "expectation", check.Expectation, check.Policy.String()
+		drop := &Drop{Reason: "filter", Text: rule.Text}
+		if rule.Expectation != "" {
+			drop.Reason, drop.Expectation, drop.Policy = "expectation", rule.Expectation, rule.Policy
 		}
 		return drop
 	}
@@ -244,14 +279,14 @@ func pairOutput(align Align, inLen int, dropped []int) []int {
 }
 
 // Pair builds the side-by-side sample of one step. limit bounds how many
-// input changes it shows; checks, when the step has them, explain a dropped
+// input changes it shows; rules, when the step has them, explain a dropped
 // row; locate, when it is not nil, says where an input change came from.
 //
 // For AlignNone there is no row-level correspondence, so the result holds
 // the input sample with no output beside it; use the step's output sample
 // instead.
 func Pair(inSchema, outSchema *row.Schema, input, output zset.Batch[row.Row],
-	limit int, checks []plan.Check, locate Locator) Pairing {
+	limit int, rules []Rule, locate Locator) Pairing {
 	align, dropped := Alignment(input, output)
 	pairing := Pairing{Align: align, InColumns: Columns(inSchema), OutColumns: Columns(outSchema), Total: len(input)}
 	mapping := pairOutput(align, len(input), dropped)
@@ -272,7 +307,7 @@ func Pair(inSchema, outSchema *row.Schema, input, output zset.Batch[row.Row],
 			pair.Out = Values(outSchema, outRow)
 			pair.Changed = changedAt(inSchema, outSchema, change.Row, outRow)
 		} else if align == AlignKeep {
-			pair.Drop = Why(checks, change.Row)
+			pair.Drop = Why(rules, change.Row)
 		}
 		pairing.Rows = append(pairing.Rows, pair)
 	}
@@ -286,21 +321,30 @@ func Pair(inSchema, outSchema *row.Schema, input, output zset.Batch[row.Row],
 // Dropped returns a bounded sample of only the input changes a step kept
 // out, each with the condition it failed. It is empty unless the step
 // aligns as AlignKeep.
-func Dropped(inSchema *row.Schema, input, output zset.Batch[row.Row], limit int, checks []plan.Check, locate Locator) []PairRow {
+func Dropped(inSchema *row.Schema, input, output zset.Batch[row.Row], limit int, rules []Rule, locate Locator) []PairRow {
+	_, _, rows := DroppedSide(inSchema, input, output, limit, rules, locate)
+	return rows
+}
+
+// DroppedSide is Dropped with the two numbers the panel's header needs: how
+// the sides line up and how many input changes did not reach the output. It
+// walks the batches once, so a caller that wants both does not pay twice.
+func DroppedSide(inSchema *row.Schema, input, output zset.Batch[row.Row], limit int, rules []Rule,
+	locate Locator) (align Align, count int, sample []PairRow) {
 	align, dropped := Alignment(input, output)
 	if align != AlignKeep || len(dropped) == 0 {
-		return []PairRow{}
+		return align, 0, []PairRow{}
 	}
 	rows := make([]PairRow, 0, min(limit, len(dropped)))
 	for _, index := range Pick(len(dropped), limit) {
 		position := dropped[index]
 		change := input[position]
 		pair := PairRow{Position: position, Weight: change.Weight, Input: Values(inSchema, change.Row),
-			OutAt: -1, Drop: Why(checks, change.Row)}
+			OutAt: -1, Drop: Why(rules, change.Row)}
 		if locate != nil {
 			pair.Origin = locate(position)
 		}
 		rows = append(rows, pair)
 	}
-	return rows
+	return align, len(dropped), rows
 }

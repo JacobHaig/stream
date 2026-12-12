@@ -47,6 +47,10 @@ type NodeTap struct {
 	Node  int    `json:"id"`
 	Label string `json:"label"`
 	Kind  string `json:"kind"`
+	// Inputs are the nodes whose output this one reads. The first of them
+	// holds the rows going in, which is what the panel shows beside the
+	// rows coming out.
+	Inputs []int `json:"inputs"`
 	// RowsIn is the changes the node read and RowsOut the changes it
 	// wrote. Dropped is the rows a table's expectations kept out of it; it
 	// is 0 for every other node, where the panel reads the difference
@@ -54,6 +58,17 @@ type NodeTap struct {
 	RowsIn  int   `json:"rows_in"`
 	RowsOut int   `json:"rows_out"`
 	Dropped int64 `json:"dropped,omitempty"`
+	// Align says how the output lines up with the first input: row for
+	// row, a kept subset, or not at all. It is worked out from the batches
+	// themselves, so it is true of the rows shown and not a guess from the
+	// kind of step. It is set for a sampled node with one input.
+	Align inspect.Align `json:"align,omitempty"`
+	// DroppedIn is how many input changes did not reach the output, and
+	// DroppedRows a bounded sample of them, each with the rule it failed
+	// where the node knows one. Both are set for a sampled node whose
+	// output is a subset of its input.
+	DroppedIn   int               `json:"dropped_in,omitempty"`
+	DroppedRows []inspect.PairRow `json:"dropped_rows,omitempty"`
 	// Added and Removed sum the positive and the negative weights of the
 	// output (Removed is positive).
 	Added      int64 `json:"added"`
@@ -163,6 +178,10 @@ type Taps struct {
 	// watching counts the pipelines that have at least one watcher, so
 	// that the common case (none) is one load.
 	watching atomic.Int64
+	// published counts the epochs this set has sampled. A pipeline nobody
+	// watches never adds to it, which is what "taps cost nothing when
+	// nobody is watching" means and what the tests check.
+	published atomic.Int64
 	// Remember is how many epochs each watched pipeline keeps, for a panel
 	// opened mid-run. 0 means DefaultTapHistory.
 	Remember int
@@ -237,10 +256,14 @@ func (taps *Taps) remove(watch *Watch) {
 	taps.watchers[watch.opts.Pipeline] = list
 }
 
-// publish samples the epoch for every watcher of the pipeline and remembers
-// it. It runs after the epoch has committed, so a slow watcher can never
-// hold a write back, and it only reads batches, which are never changed
-// once made.
+// publish samples the epoch once, hands the frame to every watcher of the
+// pipeline, and remembers it. It runs after the epoch has committed, so a
+// slow watcher can never hold a write back, and it only reads batches,
+// which are never changed once made.
+//
+// One frame serves every watcher, sampled with what they together asked
+// for, so two panels on one pipeline cost one pass and the remembered
+// history is exactly what they saw. A frame is read-only once published.
 func (taps *Taps) publish(pipeline string, epoch uint64, graph *dataflow.Graph, result *dataflow.Result) {
 	taps.mutex.Lock()
 	watchers := append([]*Watch(nil), taps.watchers[pipeline]...)
@@ -252,22 +275,20 @@ func (taps *Taps) publish(pipeline string, epoch uint64, graph *dataflow.Graph, 
 	if keep <= 0 {
 		keep = DefaultTapHistory
 	}
-	now := time.Now().UTC()
-	var remembered *Tap
+	taps.published.Add(1)
+	frame := Tap{Pipeline: pipeline, Epoch: epoch, Time: time.Now().UTC(),
+		Nodes: sampleNodes(graph, result, union(pipeline, watchers))}
 	for _, watch := range watchers {
-		frame := Tap{Pipeline: pipeline, Epoch: epoch, Time: now,
-			Nodes: sampleNodes(graph, result, watch.opts), Missed: watch.missed.Swap(0)}
-		if remembered == nil {
-			remembered = &frame
-		}
+		theirs := frame
+		theirs.Missed = watch.missed.Swap(0)
 		select {
-		case watch.frames <- frame:
+		case watch.frames <- theirs:
 		default:
-			watch.missed.Add(1 + frame.Missed)
+			watch.missed.Add(1 + theirs.Missed)
 		}
 	}
 	taps.mutex.Lock()
-	past := append(taps.past[pipeline], *remembered)
+	past := append(taps.past[pipeline], frame)
 	if len(past) > keep {
 		past = past[len(past)-keep:]
 	}
@@ -275,16 +296,44 @@ func (taps *Taps) publish(pipeline string, epoch uint64, graph *dataflow.Graph, 
 	taps.mutex.Unlock()
 }
 
+// union is what a pipeline's watchers together asked to see: the widest row
+// budget, every node any of them named (all of them when one asked for all)
+// and profiles when any of them wants them.
+func union(pipeline string, watchers []*Watch) WatchOptions {
+	out := WatchOptions{Pipeline: pipeline}
+	everyNode := false
+	var nodes []int
+	for _, watch := range watchers {
+		if rows := watch.opts.rows(); rows > out.Rows {
+			out.Rows = rows
+		}
+		out.Profiles = out.Profiles || watch.opts.Profiles
+		if len(watch.opts.Nodes) == 0 {
+			everyNode = true
+			continue
+		}
+		nodes = append(nodes, watch.opts.Nodes...)
+	}
+	if !everyNode {
+		out.Nodes = nodes
+	}
+	return out
+}
+
 // sampleNodes builds one epoch's taps for one watcher.
 func sampleNodes(graph *dataflow.Graph, result *dataflow.Result, opts WatchOptions) []NodeTap {
 	limit := opts.rows()
-	nodes := make([]NodeTap, 0, graph.Len())
-	for _, node := range graph.Nodes() {
+	graphNodes := graph.Nodes()
+	sampling := sampledNodes(graphNodes, opts)
+	nodes := make([]NodeTap, 0, len(graphNodes))
+	for _, node := range graphNodes {
 		stats := result.Stats(node.ID())
-		boxed := result.Output(node.ID())
-		schema, rows := inspect.RowsOf(boxed)
-		tap := NodeTap{Node: int(node.ID()), Label: node.Label(), Kind: node.Kind().String(),
+		schema, rows := inspect.RowsOf(result.Output(node.ID()))
+		tap := NodeTap{Node: int(node.ID()), Label: node.Label(), Kind: node.Kind().String(), Inputs: []int{},
 			RowsIn: stats.RowsIn, RowsOut: len(rows), DurationUS: stats.Duration.Microseconds()}
+		for _, input := range node.Inputs() {
+			tap.Inputs = append(tap.Inputs, int(input))
+		}
 		if given, wasGiven := result.Given(node.ID()); wasGiven {
 			tap.Origin = NodeSkipped
 			if given != nil {
@@ -298,24 +347,69 @@ func sampleNodes(graph *dataflow.Graph, result *dataflow.Result, opts WatchOptio
 				tap.Removed -= change.Weight
 			}
 		}
+		var rules []inspect.Rule
 		if table, ok := node.(dataflow.Table); ok {
 			tap.Dropped = table.DroppedRows()
 			for _, expectation := range table.Expectations() {
 				tap.Expectations = append(tap.Expectations, ExpectationTap{Name: expectation.Name,
 					Policy: expectation.Policy.String(), Passed: expectation.Passed, Failed: expectation.Failed})
 			}
+			rules = tableRules(node)
 		}
-		if opts.wants(int(node.ID())) && schema != nil {
+		if sampling[node.ID()] && schema != nil {
 			sample := inspect.SampleRows(schema, rows, limit, nil)
 			tap.Columns, tap.Sample = sample.Columns, &sample
 			if opts.Profiles {
 				tap.Profiles = inspect.Profiles(schema, sampled(rows, limit), 0)
 				tap.ProfileRows = sample.Shown
 			}
+			if len(node.Inputs()) == 1 {
+				inSchema, inRows := inspect.RowsOf(result.Output(node.Inputs()[0]))
+				tap.Align, tap.DroppedIn, tap.DroppedRows =
+					inspect.DroppedSide(inSchema, inRows, rows, limit, rules, nil)
+			}
 		}
 		nodes = append(nodes, tap)
 	}
 	return nodes
+}
+
+// sampledNodes returns the nodes whose rows this watcher sees: the ones it
+// asked for, and the inputs of those, because a panel showing what a step
+// did needs the rows that went into it as well as the rows that came out.
+func sampledNodes(nodes []dataflow.Node, opts WatchOptions) map[dataflow.NodeID]bool {
+	out := make(map[dataflow.NodeID]bool, len(nodes))
+	for _, node := range nodes {
+		if !opts.wants(int(node.ID())) {
+			continue
+		}
+		out[node.ID()] = true
+		for _, input := range node.Inputs() {
+			out[input] = true
+		}
+	}
+	return out
+}
+
+// tableRules returns a table's expectations as rules, so that a dropped row
+// can name the rule it failed. A table of a typed pipeline, whose rows are
+// not row.Row, has none.
+func tableRules(node dataflow.Node) []inspect.Rule {
+	checked, ok := node.(interface {
+		RowChecks() []dataflow.Expectation[row.Row]
+	})
+	if !ok {
+		return nil
+	}
+	checks := checked.RowChecks()
+	if len(checks) == 0 {
+		return nil
+	}
+	rules := make([]inspect.Rule, 0, len(checks))
+	for _, check := range checks {
+		rules = append(rules, inspect.Rule{Expectation: check.Name, Policy: check.Policy.String(), Holds: check.Check})
+	}
+	return rules
 }
 
 // sampled returns the changes a sample of limit rows covers, so that a
