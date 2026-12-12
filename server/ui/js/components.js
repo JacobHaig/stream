@@ -81,6 +81,44 @@ export const typeTag = (sqlType) => (sqlType ? h('span', { class: 'type-tag t-' 
 // A toolbar above a panel's body: filters on the left, actions on the right.
 export const toolbar = (...parts) => h('div', { class: 'toolbar' }, parts);
 
+// A labelled form control.
+export function field(labelText, control, o = {}) {
+  const id = control.id || ('field-' + Math.random().toString(36).slice(2, 9));
+  control.id = id;
+  return h('div', { class: 'field' },
+    h('label', { for: id }, labelText), control,
+    o.help ? h('div', { class: 'help' }, o.help) : null,
+    o.error ? h('div', { class: 'error' }, o.error) : null);
+}
+
+// An expression input: monospace, with a sigil that says what language it is
+// and a state the caller sets from whatever parsed it. onInput receives the
+// text and returns null when it is good, or the complaint when it is not.
+export function exprInput(o = {}) {
+  const input = h('input', { class: 'expr-field', type: 'text', value: o.value || '', placeholder: o.placeholder || '', spellcheck: 'false', autocomplete: 'off' });
+  const box = h('div', { class: 'expr' }, h('span', { class: 'expr-sigil' }, o.sigil || 'ƒx'), input);
+  const note = h('div', { class: 'expr-note' }, o.help || '');
+  const setState = (complaint) => {
+    box.classList.toggle('invalid', !!complaint);
+    box.classList.toggle('ok', !complaint && !!input.value);
+    note.classList.toggle('invalid', !!complaint);
+    note.textContent = complaint || o.help || '';
+    input.setAttribute('aria-invalid', complaint ? 'true' : 'false');
+  };
+  if (o.onInput) input.addEventListener('input', () => setState(o.onInput(input.value)));
+  setState(o.error || null);
+  return { el: h('div', { class: 'field' }, o.label ? h('label', null, o.label) : null, box, note), input, setState };
+}
+
+// Two panes with a divider: a list or a tree beside what it opens. The aside
+// sticks and scrolls on its own, so a long list never pushes the detail away.
+export function splitPane(aside, main, o = {}) {
+  return h('div', { class: ['split', o.right && 'split-right'], style: o.asideWidth ? { '--split-aside': o.asideWidth } : null },
+    o.right ? h('div', { class: 'split-pane' }, main) : h('div', { class: ['split-pane', o.sticky !== false && 'sticky'] }, aside),
+    h('div', { class: 'split-divider' }),
+    o.right ? h('div', { class: ['split-pane', o.sticky !== false && 'sticky'] }, aside) : h('div', { class: 'split-pane' }, main));
+}
+
 // A placeholder at the size of the content on its way.
 export function skeleton(kind = 'text', count = 1) {
   const widths = ['w-80', 'w-60', 'w-40', 'w-25'];

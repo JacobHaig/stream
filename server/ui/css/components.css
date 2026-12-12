@@ -219,12 +219,13 @@ select.sel, .select { padding-right: var(--space-5); cursor: pointer; }
   background: var(--surface-raised); border-right: 1px solid var(--border);
   color: var(--text-faint); font-family: var(--font-mono); font-size: var(--text-xs);
 }
-.expr input, .expr textarea {
+.expr input, .expr textarea, .expr .expr-field {
   flex: 1; min-width: 0; border: 0; background: none; color: var(--text-primary);
   font-family: var(--font-mono); font-size: var(--text-sm); padding: var(--space-3) var(--space-4);
   line-height: var(--leading-snug); resize: vertical;
 }
 .expr input:focus, .expr textarea:focus { outline: none; }
+.split-pane > .panel, .split-pane > .card { border: 0; border-radius: 0; background: none; }
 .expr.ok { border-color: var(--status-ok-border); }
 .expr.invalid { border-color: var(--status-error-solid); }
 .expr-note { font-size: var(--text-xs); color: var(--text-muted); font-family: var(--font-mono); }
