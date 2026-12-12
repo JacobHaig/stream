@@ -54,6 +54,11 @@ type Explain struct {
 	Schema   string     // output columns, such as "a int, b string"
 	NodeID   int        // dataflow node that runs it (-1 when fused into its parent)
 	Children []*Explain // inputs
+
+	// checks are the conditions this operator applies to each row; see
+	// Checks. They are not part of the JSON an API serves: they are
+	// closures, for a preview that runs them.
+	checks []Check
 }
 
 // Name returns the pipeline name.
@@ -578,7 +583,7 @@ func (c *compiler) table(ts *tableState) error {
 	if t.Kind == StreamingTable && q.rel.retracts != "" {
 		return bindErr("a streaming table needs an append-only input, but %s; use a materialized view, or a lookup join for a stream-static join", q.rel.retracts)
 	}
-	expects, texts, err := bindExpectations(t.Expectations, q.rel)
+	expects, texts, checks, err := bindExpectations(t.Expectations, q.rel)
 	if err != nil {
 		return err
 	}
@@ -601,6 +606,7 @@ func (c *compiler) table(ts *tableState) error {
 	if len(texts) > 0 {
 		root.explain.Detail += " EXPECT " + strings.Join(texts, ", ")
 	}
+	root.explain.checks = checks
 	root.narrow(nil)
 	ts.root = root
 	ts.out = root.rel
@@ -642,30 +648,34 @@ func (c *compiler) query(t *Table) (*op, error) {
 	return unionByNameOp(ins, nil, stored)
 }
 
-// bindExpectations compiles the expectations of a table.
-func bindExpectations(es []Expectation, r rel) ([]dataflow.Expectation[row.Row], []string, error) {
+// bindExpectations compiles the expectations of a table. It also returns one
+// Check per rule, so that a preview can say which rule kept a row out.
+func bindExpectations(es []Expectation, r rel) ([]dataflow.Expectation[row.Row], []string, []Check, error) {
 	var out []dataflow.Expectation[row.Row]
 	var texts []string
+	var checks []Check
 	seen := map[string]bool{}
 	for _, e := range es {
 		if e.Name == "" {
-			return nil, nil, bindErr("expectation %s has no name", str(e.Cond))
+			return nil, nil, nil, bindErr("expectation %s has no name", str(e.Cond))
 		}
 		if seen[e.Name] {
-			return nil, nil, bindErr("expectation %s is defined twice", e.Name)
+			return nil, nil, nil, bindErr("expectation %s is defined twice", e.Name)
 		}
 		seen[e.Name] = true
 		b, err := bindExpr(e.Cond, r)
 		if err != nil {
-			return nil, nil, prefixed("expectation "+e.Name, err)
+			return nil, nil, nil, prefixed("expectation "+e.Name, err)
 		}
 		if b.kind != row.KindBool && b.kind != row.KindNull {
-			return nil, nil, bindErr("expectation %s: %s is %s, want boolean", e.Name, e.Cond, sqlType(b.kind))
+			return nil, nil, nil, bindErr("expectation %s: %s is %s, want boolean", e.Name, e.Cond, sqlType(b.kind))
 		}
-		out = append(out, dataflow.Expectation[row.Row]{Name: e.Name, Check: b.pred(), Policy: e.Policy})
+		pred := b.pred()
+		out = append(out, dataflow.Expectation[row.Row]{Name: e.Name, Check: pred, Policy: e.Policy})
 		texts = append(texts, fmt.Sprintf("%s: %s ON VIOLATION %s", e.Name, str(e.Cond), e.Policy))
+		checks = append(checks, Check{Text: str(e.Cond), Expectation: e.Name, Policy: e.Policy, holds: pred})
 	}
-	return out, texts, nil
+	return out, texts, checks, nil
 }
 
 // plainTableOp is the node of a streaming table or materialized view.
