@@ -318,7 +318,207 @@ five give the same row count and the same digest at every epoch, so a
 checkpoint written by either binary is read by the other. The output is
 the same batch, change for change, at 1, 2, 3 and 24 cores and at every
 chunk size from 1 up (`TestSCD1LargeBatches`, `TestSCD1ChunkBoundaries`).
-## 6. Micro-tuning, December 11 (`perf/micro-tuning`, roadmap track J)
+
+## 6. Storage encoding (roadmap unit I5, branch `perf/storage-encoding`)
+
+Goal: the tables, checkpoints and state snapshots a run writes should
+take less disk and be faster to write and read, without weakening
+exactly-once, crash safety, or the rule that output never depends on the
+core count. Old tables and checkpoints must still load.
+
+### 6.1 Where the bytes go (measured 2026-12-11)
+
+The lever is `go run ./bench/cmd/storagebytes`. It runs a real pipeline
+for three row shapes over an in-memory bucket, then weighs what the
+pipeline stored, by kind. Nothing touches the file system, so the
+figures are exact byte counts and need no quiet machine and no benchmark
+lock. The last column is what `compress/flate` at level 6 would still
+squeeze out of each part; nothing stores that, it only says where the
+next win is.
+
+The shapes: `narrow` is four integer columns, `wide` is a ten-column
+page view of mostly short strings, and `cdc` is user change events
+through AUTO CDC. Each run is 20,000 input rows in 5 epochs.
+
+Before, bytes per input row:
+
+| | narrow | wide | cdc |
+|---|---:|---:|---:|
+| table data files | 52.20 | 168.59 | 106.26 |
+| table commit log | 0.22 | 0.24 | 0.23 |
+| checkpoint epoch records | 0.77 | 1.30 | 1.03 |
+| state snapshot files | 10.45 | 1.57 | 17.76 |
+| engine event log | 1.01 | 1.43 | 1.21 |
+| **total** | **64.64** | **173.13** | **126.50** |
+
+So **data files are 81% to 97% of everything a run stores**, and the
+commit log and the checkpoint records together are under 2%. Inside a
+version 1 data file the bytes go to the JSON that wraps every value:
+`{"w":1,"r":[` and `]}` is 14 bytes a change before any data, each
+integer is stored as decimal digits rather than as bits, each string
+carries its quotes, and a timestamp written as text costs 24 bytes.
+For the narrow shape that leaves about 15 bytes of framing and 26 bytes
+of digits for four integers whose values need 6 bytes.
+
+### 6.2 The candidates
+
+`go test ./table -run TestFormatSizes -v` (sizes, exact) and
+`go test ./table -run XXX -bench BenchmarkFormat -benchmem` (times).
+100,000 changes a shape, median of 5 runs with the range in brackets,
+taken under the shared benchmark lock on 2026-12-11 between 12:21 and
+13:32 local time.
+
+Candidates: `rowwise` is a zigzag varint weight and the row's own
+canonical encoding, length first. `blocks` is the columnar block format
+(varint and delta integers, NULL bitmaps, per-column string
+dictionaries), now `table/rowblock`. The `flate` rows wrap a whole file
+in `compress/flate` at that level.
+
+| narrow | bytes/change | encode ns/change | decode ns/change |
+|---|---:|---:|---:|
+| v1-jsonlines | 41.53 | 50.3 [49.4-53.0] | 86.4 [86.2-87.6] |
+| rowwise | 24.24 | 3.5 [3.4-3.8] | 30.3 [30.2-30.3] |
+| **blocks** | **5.59** | **43.7 [43.3-44.3]** | **67.9 [67.6-68.6]** |
+| v1+flate1 | 9.87 | 160.8 [156.6-163.0] | 170.7 [168.8-171.5] |
+| v1+flate6 | 9.88 | 240.0 [238.1-242.6] | 171.3 [169.1-171.7] |
+| blocks+flate1 | 3.02 | 59.6 [58.4-61.3] | 88.3 [87.6-92.7] |
+| blocks+flate6 | 3.02 | 59.7 [58.9-61.5] | 88.2 [88.0-89.4] |
+
+| wide | bytes/change | encode ns/change | decode ns/change |
+|---|---:|---:|---:|
+| v1-jsonlines | 167.30 | 204.3 [203.4-206.6] | 251.1 [250.4-254.4] |
+| rowwise | 141.20 | 19.8 [19.1-21.4] | 61.0 [59.2-61.4] |
+| **blocks** | **93.29** | **217.3 [213.7-223.1]** | **177.5 [176.6-180.3]** |
+| v1+flate1 | 43.70 | 643.8 [640.3-655.5] | 629.5 [621.7-637.1] |
+| v1+flate6 | 37.50 | 1003.0 [989.2-1016.0] | 596.4 [586.8-602.7] |
+| blocks+flate1 | 34.73 | 487.6 [485.1-492.8] | 463.5 [436.9-490.2] |
+| blocks+flate6 | 31.73 | 678.2 [673.1-681.4] | 453.9 [434.6-467.1] |
+
+| cdc | bytes/change | encode ns/change | decode ns/change |
+|---|---:|---:|---:|
+| v1-jsonlines | 63.99 | 71.4 [70.7-72.3] | 85.3 [84.4-94.9] |
+| rowwise | 49.57 | 5.2 [4.9-5.4] | 25.1 [24.9-26.1] |
+| **blocks** | **9.62** | **81.0 [79.6-83.5]** | **76.4 [74.9-83.0]** |
+| v1+flate1 | 8.24 | 156.3 [153.1-158.1] | 163.4 [158.4-176.4] |
+| v1+flate6 | 6.75 | 230.3 [226.3-234.1] | 147.1 [145.5-153.0] |
+| blocks+flate1 | 1.88 | 98.6 [96.8-101.8] | 88.3 [86.6-90.7] |
+| blocks+flate6 | 1.81 | 115.0 [114.3-116.1] | 87.7 [85.3-92.6] |
+
+Every candidate decodes at 1.00 allocations a change, which is the
+floor: the row itself.
+
+### 6.3 Decision: `blocks`, as data-file format version 2
+
+`blocks` is the only candidate that is better than version 1 on size
+**and** on read speed with no cost worth naming on write speed. It is
+7.4×, 1.8× and 6.7× smaller, and 1.3×, 1.4× and 1.1× faster to decode.
+Encoding is 13% faster on narrow, 6% slower on wide and 13% slower on
+cdc, and the whole commit still gets faster because the write moves a
+fifth of the bytes.
+
+`rowwise` was rejected: it encodes an order of magnitude faster, but it
+is 4.3× larger than `blocks` on narrow and 5.2× on cdc, and the owner
+asked for the space over time to be optimised.
+
+Compression was rejected **for now**: it is where the remaining size is
+(another 1.9× to 5.1×), but it costs 1.4× to 2.2× on encode and up to
+2.6× on decode, and the wide shape — the one whose bytes actually hurt —
+is the one it slows most. It needs no provision in the format: a
+compressed file is a later version byte in the same header, and the
+reader already dispatches on that byte.
+
+### 6.4 What it does on the real artifact
+
+The same `storagebytes` run after the change, bytes per input row:
+
+| | narrow | wide | cdc |
+|---|---:|---:|---:|
+| table data files | 52.20 → **7.94** | 168.59 → **92.71** | 106.26 → **15.42** |
+| everything else | 12.44 → 13.02 | 4.54 → 5.53 | 20.24 → 21.01 |
+| **total** | 64.64 → **20.96** | 173.13 → **98.24** | 126.50 → **36.43** |
+
+A pipeline run stores 3.1×, 1.8× and 3.5× less.
+
+"Everything else" grew a little, and not from this work: the engine
+event log went from 1.0–1.4 to 1.6–2.4 bytes an input row while this
+branch was out, because an unrelated change writes more events. The
+data file figures are the same in both measurements.
+
+End-to-end in `table`, 200,000 rows of a ten-column page view, 5 runs,
+median with the range, under the lock:
+
+| | base `3e157f3` | this branch | |
+|---|---:|---:|---:|
+| `BenchmarkRowSnapshot` | 17.3 ms [15.9-18.5] | 14.8 ms [13.1-15.8] | 1.17× faster |
+| `BenchmarkCommitRows` | 34.9 ms [30.8-59.5] | 21.8 ms [21.2-22.4] | 1.60× faster |
+
+### 6.5 The write path
+
+`TestWritePathWriteCalls` records it: a commit of 200,000 changes makes
+**49 write calls in both versions**, one per part of 4096 changes
+(`storage.Local` copies a data file into an `os.File` with `io.Copy`,
+and `rowsBody` implements `io.WriterTo`, so one of those is one write
+syscall). What changes is what each call carries: 329 KB → 63 KB, and
+16.1 MB → 3.08 MB for the commit. Commit and sync ordering are
+untouched; they belong to the ACID work.
+
+Encoding allocation: pooling the per-part encoders (`partEncoders`)
+took `BenchmarkCommitRows` from 75.5 MB and 4143 allocations an
+operation to 4.9 MB and 577. Before pooling, every worker goroutine
+allocated a buffer per column of every block on every commit.
+
+What remains on the encode side is the string dictionary's map.
+Abandoning the dictionary from a sample of the column was measured and
+rejected: it cost the cdc shape 50% more bytes (9.62 → 14.44 a change),
+because a key column's values repeat across a block without repeating
+near its start.
+
+### 6.6 Compatibility
+
+- A data file's format is read from its first bytes, not from its name:
+  version 2 starts with a NUL, and version 1 JSON Lines starts with `{`.
+  A table may hold files of both, and nothing has to be rewritten.
+- `TestOldFilesStillRead` writes three epochs in version 1 and three in
+  version 2 into one table, checks the table really holds three files of
+  each, and reads it back through every reader: the snapshot, the change
+  feed commit by commit, and the preview.
+- `TestDataFileBytesDoNotDependOnCores` writes the same epoch at
+  GOMAXPROCS 1, 2, 4 and 8, checks the stored bytes are identical, and
+  reads each back at all four values.
+- `rowFileVersion` in `table/rowsfile.go` says which version new files
+  are written in. It is version 2; setting it to 1 puts the write side
+  back without a revert, and is what the tests use to make old files.
+- `table.Compact` still writes version 1, because it belongs to the
+  managed-tables work. It costs nothing: compacted files read as before.
+- `FuzzDecode` in `table/rowblock` ran 30 million executions clean. It
+  found two real holes, now closed: a block claiming a change of weight
+  0, which a table never writes, and a file with a header and no blocks,
+  which is a write that stopped.
+
+### 6.7 Still open
+
+- **State snapshots are now the biggest part for keyed shapes**, at
+  10.45 and 17.76 bytes an input row against data files' 7.94 and 15.42.
+  `flate` at level 6 would take them to 3.32 and 3.73, so about 3.2× is
+  still there. They are a varint format already (`internal/dataflow`
+  state version 2); what costs is one `row.Encoding()` per state row,
+  stored whole. Giving them the same columnar treatment is the next
+  unit, and it needs a state version 3.
+- **The snapshot read decodes about 9× the rows it returns** on
+  incrementally maintained tables. The `users` table of the cdc run
+  stores 8,820 changes for 980 live rows, and `per_user` stores 8,823
+  for 1,001: `RowSnapshot` decodes every change of every live file and
+  then consolidates, so about 89% of the decoded rows cancel out. The
+  fix is compaction, which belongs to unit I1.
+- The engine event log is 1.6 to 2.4 bytes an input row and is still
+  JSON Lines. It is small, but it has 4× of headroom, and it grew
+  while this branch was out.
+- `Compact` reads either format and writes version 1, so a compacted
+  dynamic table loses the saving until it writes version 2 as well.
+  That file belongs to the managed-tables work, so this branch leaves
+  it alone.
+
+## 7. Micro-tuning, December 11 (`perf/micro-tuning`, roadmap track J)
 
 Base `c40e733`. The goal was continuous micro-tuning with performance
 tests on real loads, so every change here is guarded by an allocation
@@ -331,7 +531,7 @@ figure is (large − small) / (large rows − small rows), so compiling the
 pipeline and setting up the graph cancel out and what is left is the
 cost of one more row.
 
-### 6.1 Where the 1 GiB replay spends
+### 7.1 Where the 1 GiB replay spends
 
 CPU and allocation profiles of `replay -size 1g -input mem`, 339.6M
 objects and 255 s of CPU samples:
@@ -361,7 +561,7 @@ A row is an immutable byte string, so every row an operator produces
 costs one allocation and that is the floor. Most of the list above is
 already there. The work below is the places that were not.
 
-### 6.2 The changes
+### 7.2 The changes
 
 | Change | Allocations before | After |
 |---|---:|---:|
@@ -378,7 +578,7 @@ The CSV many-small-files shape went 123,202 → 51,200 allocations and
 `BenchmarkEquiJoin` went 41,115 → 31,106 allocations and 4,095,015 →
 3,369,783 B/op.
 
-### 6.3 What was tried and left alone
+### 7.3 What was tried and left alone
 
 - **Replacing `encoding/csv`.** `reader.go:441` converts each record to
   one string, so a CSV record costs one allocation on top of its row.
@@ -407,7 +607,7 @@ The CSV many-small-files shape went 123,202 → 51,200 allocations and
 - **Pooling the delta buffer** stays rejected: it made peak memory 10%
   worse (section 5).
 
-### 6.4 Timings
+### 7.4 Timings
 
 Five alternating A/B pairs under the shared benchmark lock, base
 `3e157f3` against head `ff867d9`. The same benchmark sources are
@@ -474,7 +674,7 @@ and range reducer. One warning they now carry: run the replay from the
 repository root. The first attempt ran the built binaries from outside
 it, and the golden check silently reported "golden: none" and passed.
 
-### 6.5 Checks
+### 7.5 Checks
 
 On the rebased tree at `ff867d9`, over `3e157f3`:
 

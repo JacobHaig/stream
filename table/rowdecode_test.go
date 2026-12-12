@@ -2,14 +2,13 @@ package table
 
 import (
 	"bytes"
-	"errors"
-	"io"
 	"math"
 	mrand "math/rand/v2"
 	"strings"
 	"testing"
 
 	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/zset"
 )
 
 func randomValue(rng *mrand.Rand) row.Value {
@@ -44,21 +43,24 @@ func randomValue(rng *mrand.Rand) row.Value {
 	return row.String(strings.Repeat("x", rng.IntN(50)))
 }
 
+// decodeAllLines reads a version 1 data file through the reader the
+// table really uses, in pieces, so that a line longer than a piece goes
+// through the buffer growth too. Changes of weight 0 are not returned:
+// the reader drops them.
 func decodeAllLines(t *testing.T, data []byte) ([]row.Row, []int64) {
 	t.Helper()
-	d := newRowDecoder(bytes.NewReader(data))
 	var rows []row.Row
 	var ws []int64
-	for {
-		r, w, err := d.next()
-		if errors.Is(err, io.EOF) {
-			return rows, ws
+	err := eachRowBlock(t.Context(), bytes.NewReader(data), func(batch zset.Batch[row.Row]) error {
+		for _, change := range batch {
+			rows, ws = append(rows, change.Row), append(ws, change.Weight)
 		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		rows, ws = append(rows, r), append(ws, w)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
+	return rows, ws
 }
 
 // Every row written by appendRowLine decodes to the identical row.
@@ -74,8 +76,11 @@ func TestRowDecoderRoundTrip(t *testing.T) {
 		}
 		r := b.Row()
 		w := rng.Int64N(7) - 3
-		want, weights = append(want, r), append(weights, w)
 		data = appendRowLine(data, w, r)
+		if w == 0 {
+			continue // the reader drops these; see decodeAllLines
+		}
+		want, weights = append(want, r), append(weights, w)
 	}
 	got, ws := decodeAllLines(t, data)
 	if len(got) != len(want) {
@@ -97,7 +102,9 @@ func TestRowDecoderRoundTrip(t *testing.T) {
 // Lines in other JSON forms, long lines, blank lines, CRLF and a missing
 // final newline all decode.
 func TestRowDecoderOtherForms(t *testing.T) {
-	long := strings.Repeat("y", 3*rowDecoderBuffer)
+	// A line several times longer than a read piece, so the reader has
+	// to grow its buffer around it.
+	long := strings.Repeat("y", 3*rowBlockSize)
 	input := "\n" +
 		`{ "w" : 2, "r" : [ 1, "a", {"t": 5} ] }` + "\r\n" +
 		`{"r":[true],"w":-1}` + "\n" +
@@ -124,8 +131,8 @@ func TestRowDecoderOtherForms(t *testing.T) {
 		t.Errorf("weights = %v", ws)
 	}
 	for _, bad := range []string{`{"w":1,"r":[1,]}`, `{"w":1,"r":[01x]}`, `{"w":1,"r":[{"q":1}]}`, `not json`, `{"w":99999999999999999999,"r":[]}`} {
-		d := newRowDecoder(strings.NewReader(bad))
-		if _, _, err := d.next(); err == nil || errors.Is(err, io.EOF) {
+		d := &rowDecoder{}
+		if _, err := d.decodeLines([]byte(bad), 0, nil); err == nil {
 			t.Errorf("%s: err = %v, want a decode error", bad, err)
 		}
 	}
