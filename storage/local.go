@@ -596,22 +596,28 @@ func (l *Local) Delete(ctx context.Context, key string) error {
 // from the names read from disk and matched against prefix byte for byte,
 // so a file system that folds case or Unicode form cannot make List return
 // a spelling that was never written.
-func (l *Local) List(ctx context.Context, prefix string) iter.Seq2[ObjectInfo, error] {
+func (local *Local) List(ctx context.Context, prefix string) iter.Seq2[ObjectInfo, error] {
+	return local.listing(ctx, prefix, "")
+}
+
+// listing is List and ListFrom: the walk below the root, cut off at `after`
+// (see RangeLister). An empty `after` cuts nothing.
+func (local *Local) listing(ctx context.Context, prefix, after string) iter.Seq2[ObjectInfo, error] {
 	return func(yield func(ObjectInfo, error) bool) {
 		// Opening the bucket creates the root and nothing prunes it, so a
 		// root that is missing now was removed from under us. The walk
 		// below treats a directory it cannot read as empty, which is
 		// right for a subdirectory removed concurrently and wrong for the
 		// root: "the bucket is empty" is not a truth a caller can act on.
-		info, err := os.Stat(l.root)
+		info, err := os.Stat(local.root)
 		if err == nil && !info.IsDir() {
-			err = fmt.Errorf("%s is not a directory", l.root)
+			err = fmt.Errorf("%s is not a directory", local.root)
 		}
 		if err != nil {
 			yield(ObjectInfo{}, fmt.Errorf("storage: local list: %w", err))
 			return
 		}
-		l.walk(ctx, l.root, "", prefix, yield)
+		local.walk(ctx, local.root, "", prefix, after, yield)
 	}
 }
 
@@ -623,8 +629,9 @@ type walkEntry struct {
 }
 
 // walk yields the objects below dir, whose key prefix is keyPrefix, that
-// start with keyPrefix+rest. It returns false when iteration must stop.
-func (l *Local) walk(ctx context.Context, dir, keyPrefix, rest string, yield func(ObjectInfo, error) bool) bool {
+// start with keyPrefix+rest and sort after `after` (empty: all of them). It
+// returns false when iteration must stop.
+func (l *Local) walk(ctx context.Context, dir, keyPrefix, rest, after string, yield func(ObjectInfo, error) bool) bool {
 	if err := ctx.Err(); err != nil {
 		yield(ObjectInfo{}, err)
 		return false
@@ -664,16 +671,24 @@ func (l *Local) walk(ctx context.Context, dir, keyPrefix, rest string, yield fun
 	for _, e := range entries {
 		key := keyPrefix + e.name
 		if e.isDir {
+			if after != "" && prunedDir(key+"/", after) {
+				continue
+			}
 			sub := ""
 			if strings.HasPrefix(rest, e.sortKey) {
 				sub = rest[len(e.sortKey):]
 			}
-			if !l.walk(ctx, e.path, key+"/", sub, yield) {
+			if !l.walk(ctx, e.path, key+"/", sub, after, yield) {
 				return false
 			}
 			continue
 		}
 		if keyProblem(key) != "" {
+			continue
+		}
+		// Before the stat: a skipped file must cost nothing, which is the
+		// whole point of listing from a boundary.
+		if key <= after {
 			continue
 		}
 		fi, err := os.Stat(e.path)

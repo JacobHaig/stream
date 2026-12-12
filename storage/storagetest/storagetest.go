@@ -63,6 +63,9 @@ func Run(t *testing.T, newBucket func(t *testing.T) storage.Bucket, opts ...Opti
 		{"ListOrder", testListOrder},
 		{"ListPrefix", testListPrefix},
 		{"ListEarlyStop", testListEarlyStop},
+		{"ListFrom", testListFrom},
+		{"ListFromFallback", func(test *testing.T, bucket storage.Bucket) { testListFrom(test, plainBucket{bucket}) }},
+		{"ListFromEarlyStop", testListFromEarlyStop},
 		{"ListInfo", testListInfo},
 		{"SpecialKeys", func(t *testing.T, b storage.Bucket) { testSpecialKeys(t, b, o.rejects) }},
 		{"InvalidKeys", testInvalidKeys},
@@ -400,6 +403,93 @@ func testListPrefix(t *testing.T, b storage.Bucket) {
 		if got := list(t, b, c.prefix); !slices.Equal(got, c.want) {
 			t.Errorf("List(%q):\n got %q\nwant %q", c.prefix, got, c.want)
 		}
+	}
+}
+
+// plainBucket hides every optional capability of a bucket, so the same
+// expectations run against storage.ListFrom's fallback (a full listing,
+// filtered) as against a backend's own ranged listing. The two must not be
+// told apart by their answers.
+type plainBucket struct{ storage.Bucket }
+
+// listFrom collects the keys storage.ListFrom yields.
+func listFrom(test *testing.T, bucket storage.Bucket, prefix, after string) []string {
+	test.Helper()
+	var keys []string
+	for info, err := range storage.ListFrom(test.Context(), bucket, prefix, after) {
+		if err != nil {
+			test.Fatalf("ListFrom(%q, %q): %v", prefix, after, err)
+		}
+		keys = append(keys, info.Key)
+	}
+	return keys
+}
+
+func testListFrom(test *testing.T, bucket storage.Bucket) {
+	// "a/b" and "ab" sit either side of the '/' boundary, which is what a
+	// walk that prunes directories has to get right: '/' is below every
+	// letter, so "a/z" sorts below "ab" however long it is.
+	keys := []string{"a/b", "a/c", "ab", "b", "logs/2024/01.json", "logs/2024/02.json", "logs/2025/01.json", "logsX"}
+	for _, key := range keys {
+		put(test, bucket, key, "x")
+	}
+	all := list(test, bucket, "")
+	cases := []struct {
+		prefix string
+		after  string
+		want   []string
+	}{
+		{"", "", all},
+		{"", "\x00", all}, // below every key
+		{"", "zzz", nil},  // above every key
+		{"", "a", after(all, "a")},
+		{"", "a/b", after(all, "a/b")},
+		{"", "a/", after(all, "a/")}, // not a key: cuts the folder's start
+		{"", "a/\xff", after(all, "a/\xff")},
+		{"", "ab", after(all, "ab")},
+		{"", "aa", after(all, "aa")}, // between "a/c" and "ab", names nothing
+		{"logs/", "", []string{"logs/2024/01.json", "logs/2024/02.json", "logs/2025/01.json"}},
+		{"logs/", "logs/2024/01.json", []string{"logs/2024/02.json", "logs/2025/01.json"}},
+		{"logs/", "logs/2024/\xff", []string{"logs/2025/01.json"}},
+		{"logs/", "logs/9", nil},
+		{"logs", "logs/2025/01.json", []string{"logsX"}},
+	}
+	for _, testCase := range cases {
+		got := listFrom(test, bucket, testCase.prefix, testCase.after)
+		if !slices.Equal(got, testCase.want) {
+			test.Errorf("ListFrom(%q, %q):\n got %q\nwant %q", testCase.prefix, testCase.after, got, testCase.want)
+		}
+	}
+}
+
+// after is the keys that sort strictly above boundary: what ListFrom must
+// yield, worked out from a plain listing.
+func after(keys []string, boundary string) []string {
+	var out []string
+	for _, key := range keys {
+		if key > boundary {
+			out = append(out, key)
+		}
+	}
+	return out
+}
+
+func testListFromEarlyStop(test *testing.T, bucket storage.Bucket) {
+	for i := range 5 {
+		put(test, bucket, fmt.Sprintf("k/%d", i), "x")
+	}
+	var got []string
+	for info, err := range storage.ListFrom(test.Context(), bucket, "", "k/1") {
+		if err != nil {
+			test.Fatalf("ListFrom: %v", err)
+		}
+		got = append(got, info.Key)
+		if len(got) == 2 {
+			break
+		}
+	}
+	if want := []string{"k/2", "k/3"}; !slices.Equal(got, want) {
+		test.Errorf("ListFrom stopped early: got %q, want %q", got, want)
 	}
 }
 

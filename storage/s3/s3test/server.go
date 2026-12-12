@@ -109,7 +109,16 @@ func WithPageSize(n int) Option { return func(s *Server) { s.pageSize = n } }
 // NewServer starts a server and registers its shutdown with t.Cleanup.
 func NewServer(t testing.TB, opts ...Option) *Server {
 	t.Helper()
-	s := &Server{
+	server := Start(opts...)
+	t.Cleanup(server.Close)
+	return server
+}
+
+// Start starts a server that the caller stops with Close. It is NewServer
+// for code that has no testing.TB, such as a benchmark harness under
+// bench/; a test uses NewServer.
+func Start(opts ...Option) *Server {
+	server := &Server{
 		Region: "us-east-1",
 		Credentials: s3.Credentials{
 			AccessKeyID:     "AKIDS3TEST",
@@ -118,14 +127,16 @@ func NewServer(t testing.TB, opts ...Option) *Server {
 		pageSize: 1000,
 		buckets:  make(map[string]map[string]*object),
 	}
-	for _, o := range opts {
-		o(s)
+	for _, opt := range opts {
+		opt(server)
 	}
-	s.srv = httptest.NewServer(s)
-	s.Endpoint = s.srv.URL
-	t.Cleanup(s.srv.Close)
-	return s
+	server.srv = httptest.NewServer(server)
+	server.Endpoint = server.srv.URL
+	return server
 }
+
+// Close stops a server started by Start. NewServer closes its own.
+func (server *Server) Close() { server.srv.Close() }
 
 // CreateBucket creates an empty bucket if it does not exist.
 func (s *Server) CreateBucket(name string) {
