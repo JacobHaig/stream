@@ -481,8 +481,12 @@ pre.code .p-br { color: var(--text-muted); }
 .skeleton-text.w-60 { width: 60%; } .skeleton-text.w-80 { width: 80%; }
 .skeleton-kpi { height: 72px; border-radius: var(--radius-md); }
 .skeleton-block { height: 180px; border-radius: var(--radius-md); }
-.skeleton-rows { display: flex; flex-direction: column; gap: 1px; }
-.skeleton-rows .skeleton { height: var(--row-height); border-radius: 0; }
+.skeleton-rows { display: flex; flex-direction: column; gap: var(--space-3); }
+/* Rows, not a slab: a 1px gap between bars the same colour as the bars reads
+   as one block, which says nothing about what is coming. */
+.skeleton-rows .skeleton { height: calc(var(--row-height) - var(--space-3)); border-radius: var(--radius-xs); }
+.skeleton-rows .skeleton:nth-child(3n) { width: 92%; }
+.skeleton-rows .skeleton:nth-child(3n + 2) { width: 97%; }
 @keyframes shimmer { to { background-position: -400% 0; } }
 
 /* ---- toasts ------------------------------------------------------------------ */
@@ -584,9 +588,14 @@ pre.code .p-br { color: var(--text-muted); }
 .diff-added { color: var(--diff-added-fg); }
 .diff-removed { color: var(--diff-removed-fg); }
 .diff-changed { color: var(--diff-changed-fg); }
-.tbl tr.diff-row-added td { background: var(--diff-added-soft); box-shadow: inset 2px 0 0 var(--diff-added-fg); }
-.tbl tr.diff-row-removed td { background: var(--diff-removed-soft); box-shadow: inset 2px 0 0 var(--diff-removed-fg); }
-.tbl tr.diff-row-changed td { background: var(--diff-changed-soft); box-shadow: inset 2px 0 0 var(--diff-changed-fg); }
+/* The tint marks the whole row; the stripe marks where it starts, so it goes
+   on the first cell only. On every cell it draws a rule down each column. */
+.tbl tr.diff-row-added td { background: var(--diff-added-soft); }
+.tbl tr.diff-row-removed td { background: var(--diff-removed-soft); }
+.tbl tr.diff-row-changed td { background: var(--diff-changed-soft); }
+.tbl tr.diff-row-added td:first-child { box-shadow: inset 2px 0 0 var(--diff-added-fg); }
+.tbl tr.diff-row-removed td:first-child { box-shadow: inset 2px 0 0 var(--diff-removed-fg); }
+.tbl tr.diff-row-changed td:first-child { box-shadow: inset 2px 0 0 var(--diff-changed-fg); }
 .tbl td.diff-cell-changed { background: var(--diff-changed-soft); }
 /* A sign makes the difference readable without colour alone. */
 .diff-added::before { content: "+"; margin-right: .15em; font-weight: var(--weight-bold); }

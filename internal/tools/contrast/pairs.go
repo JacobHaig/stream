@@ -118,11 +118,19 @@ var Pairs = []Pair{
 	{"layer-gold", "surface-panel", LevelText, "the Gold chip"},
 
 	// ---- update stages, on the Gantt track ---------------------------------
-	{"stage-plan", "surface-panel", LevelMark, "the plan segment"},
-	{"stage-read", "surface-panel", LevelMark, "the read segment"},
-	{"stage-compute", "surface-panel", LevelMark, "the compute segment"},
-	{"stage-write", "surface-panel", LevelMark, "the write segment"},
-	{"stage-checkpoint", "surface-panel", LevelMark, "the checkpoint segment"},
+	// A segment is drawn inside the track, not on the panel, so the track is
+	// what it has to be told apart from. --stage-wait is that track: it is a
+	// ground, and measuring it against the panel would say nothing.
+	{"stage-plan", "stage-wait", LevelMark, "the plan segment in the track"},
+	{"stage-read", "stage-wait", LevelMark, "the read segment in the track"},
+	{"stage-compute", "stage-wait", LevelMark, "the compute segment in the track"},
+	{"stage-write", "stage-wait", LevelMark, "the write segment in the track"},
+	{"stage-checkpoint", "stage-wait", LevelMark, "the checkpoint segment in the track"},
+	{"stage-plan", "surface-panel", LevelMark, "the plan segment, and its legend swatch"},
+	{"stage-read", "surface-panel", LevelMark, "the read segment, and its legend swatch"},
+	{"stage-compute", "surface-panel", LevelMark, "the compute segment, and its legend swatch"},
+	{"stage-write", "surface-panel", LevelMark, "the write segment, and its legend swatch"},
+	{"stage-checkpoint", "surface-panel", LevelMark, "the checkpoint segment, and its legend swatch"},
 
 	// ---- charts ------------------------------------------------------------
 	{"series-1", "surface-panel", LevelMark, "the first chart series"},

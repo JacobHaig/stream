@@ -246,11 +246,11 @@
 
   /* ---- update stages (the Gantt and the trace) -------------------------- */
 
-  --stage-plan: light-dark(#7b8798, #6b7a90);
+  --stage-plan: light-dark(#6f7b8c, #7a8aa2);
   --stage-read: light-dark(#0e8d7e, #2fbfae);
   --stage-compute: light-dark(#2563eb, #5b9cff);
   --stage-write: light-dark(#7c4ddb, #9a72f5);
-  --stage-checkpoint: light-dark(#b9791a, #e0a93b);
+  --stage-checkpoint: light-dark(#a96d14, #e0a93b);
   --stage-wait: light-dark(#d7dde5, #2c3744);
 
   /* ---- categorical series (charts) -------------------------------------- */

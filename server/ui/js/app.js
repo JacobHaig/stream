@@ -14,6 +14,7 @@ import * as catalogTablePage from './pages/catalogtable.js';
 import * as workloadsPage from './pages/workloads.js';
 import * as metricsPage from './pages/metrics.js';
 import * as eventsPage from './pages/events.js';
+import * as styleguidePage from './pages/styleguide.js';
 
 const content = document.getElementById('content');
 const crumbsEl = document.getElementById('crumbs');
@@ -39,6 +40,7 @@ const ROUTES = [
   [/^\/workloads$/, () => ({ page: workloadsPage, nav: 'workloads' })],
   [/^\/metrics$/, () => ({ page: metricsPage, nav: 'metrics' })],
   [/^\/events$/, () => ({ page: eventsPage, nav: 'events' })],
+  [/^\/styleguide$/, () => ({ page: styleguidePage, nav: 'styleguide' })],
 ];
 
 let current = null; // {page, inst, route}
