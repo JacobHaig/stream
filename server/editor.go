@@ -1,0 +1,271 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/uhstray-io/stream/internal/editor"
+)
+
+// The editor endpoints serve the workspace editor: the node registry the
+// browser builds its forms from, validation against the real planner, a
+// preview over a bounded sample, and the SQL round trip.
+//
+// They are POST plus Server-Sent Events, never a socket: the standard
+// library has no WebSocket, and a validation request wants a reply, which
+// a POST gives with no correlation ids of our own (§12 of the design).
+
+// editorRoutes adds the editor endpoints to the mux.
+func (srv *Server) editorRoutes(mux *http.ServeMux, api func(string, func(http.ResponseWriter, *http.Request))) {
+	api("GET /api/editor/catalog", srv.handleEditorCatalog)
+	api("GET /api/editor/pipelines", srv.handleEditorPipelines)
+	api("GET /api/editor/document/{pipeline}", srv.handleEditorDocument)
+	api("POST /api/editor/validate", srv.handleEditorValidate)
+	api("POST /api/editor/preview", srv.handleEditorPreview)
+	api("GET /api/editor/events", srv.handleEditorEvents)
+	// Saving writes a file, so it takes the same guard as a control
+	// action: refused on a read-only server, and refused from another
+	// origin.
+	mux.Handle("POST /api/editor/save", srv.guard(http.HandlerFunc(srv.handleEditorSave), true))
+}
+
+// editorEnabled reports whether the server has a project folder to edit.
+func (srv *Server) editorEnabled() bool { return srv.cfg.project != "" }
+
+func (srv *Server) editorProject() editor.Project {
+	return editor.Project{Root: srv.cfg.project}
+}
+
+func (srv *Server) editorOptions() editor.Options {
+	return editor.Options{Storage: srv.cfg.storage}
+}
+
+// handleEditorCatalog serves the node registry and the function list. The
+// browser asks for it once and builds every form from it, so adding a
+// node kind is a Go change and a reload.
+func (srv *Server) handleEditorCatalog(writer http.ResponseWriter, request *http.Request) {
+	writeJSON(writer, http.StatusOK, map[string]any{
+		"kinds":     editor.Palette(),
+		"functions": editor.Functions(),
+		"editable":  srv.editorEnabled(),
+		"project":   srv.cfg.project,
+	})
+}
+
+func (srv *Server) handleEditorPipelines(writer http.ResponseWriter, request *http.Request) {
+	if !srv.editorEnabled() {
+		writeJSON(writer, http.StatusOK, map[string]any{"pipelines": []string{}})
+		return
+	}
+	names, err := srv.editorProject().Pipelines()
+	if err != nil {
+		writeError(writer, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if names == nil {
+		names = []string{}
+	}
+	writeJSON(writer, http.StatusOK, map[string]any{"pipelines": names})
+}
+
+// handleEditorDocument loads a pipeline's SQL into a document. A pipeline
+// that is not there yet is an empty canvas, not a 404: starting a new
+// pipeline is the first thing a person does.
+func (srv *Server) handleEditorDocument(writer http.ResponseWriter, request *http.Request) {
+	name := request.PathValue("pipeline")
+	empty := &editor.Document{SchemaVersion: editor.DocumentVersion, Pipeline: name,
+		Nodes: []*editor.Node{}, Edges: []editor.Edge{}}
+	if !srv.editorEnabled() {
+		writeJSON(writer, http.StatusOK, empty)
+		return
+	}
+	document, err := srv.editorProject().Load(name)
+	if err != nil {
+		writeJSON(writer, http.StatusOK, empty)
+		return
+	}
+	writeJSON(writer, http.StatusOK, document)
+}
+
+// editorRequest is the body of every editor POST: the document, and what
+// to do with it.
+type editorRequest struct {
+	Document *editor.Document `json:"document"`
+	Node     string           `json:"node,omitempty"`
+	Limit    int              `json:"limit,omitempty"`
+}
+
+func (srv *Server) readEditorRequest(writer http.ResponseWriter, request *http.Request) (*editorRequest, bool) {
+	var body editorRequest
+	if err := json.NewDecoder(http.MaxBytesReader(writer, request.Body, 4<<20)).Decode(&body); err != nil {
+		writeError(writer, http.StatusBadRequest, "the request body is not a document: "+err.Error())
+		return nil, false
+	}
+	if body.Document == nil {
+		writeError(writer, http.StatusBadRequest, "the request has no document")
+		return nil, false
+	}
+	return &body, true
+}
+
+func (srv *Server) handleEditorValidate(writer http.ResponseWriter, request *http.Request) {
+	body, valid := srv.readEditorRequest(writer, request)
+	if !valid {
+		return
+	}
+	result := editor.Validate(request.Context(), body.Document, srv.editorOptions())
+	result.Generation = srv.editorNextGeneration()
+	srv.editorPublish("validated", map[string]any{
+		"pipeline": body.Document.Pipeline, "generation": result.Generation,
+		"problems": len(result.Problems), "took_ms": result.TookMs})
+	writeJSON(writer, http.StatusOK, result)
+}
+
+func (srv *Server) handleEditorPreview(writer http.ResponseWriter, request *http.Request) {
+	body, valid := srv.readEditorRequest(writer, request)
+	if !valid {
+		return
+	}
+	budget := editor.DefaultPreviewBudget
+	if body.Limit > 0 && body.Limit <= budget.Rows {
+		budget.Rows = body.Limit
+	}
+	preview, err := editor.PreviewNode(request.Context(), body.Document, body.Node, srv.editorOptions(), budget)
+	if err != nil {
+		writeError(writer, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(writer, http.StatusOK, preview)
+}
+
+// handleEditorSave writes the pipeline as SQL. It refuses to write a
+// document that does not compile, because a file that cannot be loaded is
+// worse than no file.
+func (srv *Server) handleEditorSave(writer http.ResponseWriter, request *http.Request) {
+	if !srv.editorEnabled() {
+		writeError(writer, http.StatusForbidden, "this server has no project folder to save into")
+		return
+	}
+	if srv.readOnly(request) {
+		writeError(writer, http.StatusForbidden, "this server is read-only")
+		return
+	}
+	body, valid := srv.readEditorRequest(writer, request)
+	if !valid {
+		return
+	}
+	result := editor.Validate(request.Context(), body.Document, srv.editorOptions())
+	if len(result.Problems) > 0 {
+		writeJSON(writer, http.StatusConflict, map[string]any{
+			"error": "this pipeline does not compile yet, so it was not saved", "problems": result.Problems})
+		return
+	}
+	path, err := srv.editorProject().Save(body.Document)
+	if err != nil {
+		writeError(writer, http.StatusInternalServerError, err.Error())
+		return
+	}
+	srv.editorPublish("saved", map[string]any{"pipeline": body.Document.Pipeline, "path": path})
+	writeJSON(writer, http.StatusOK, map[string]any{"path": path, "sql": result.SQL})
+}
+
+// ---- the editor's event stream ----
+
+// editorHub broadcasts what one editor did to every other editor. It is
+// the same transport the dashboard already uses: Server-Sent Events with
+// a retry and a keepalive, and nothing of our own on the wire.
+type editorHub struct {
+	mutex       sync.Mutex
+	generation  int
+	subscribers map[chan editorMessage]struct{}
+}
+
+type editorMessage struct {
+	kind string
+	data []byte
+}
+
+func (hub *editorHub) subscribe() chan editorMessage {
+	hub.mutex.Lock()
+	defer hub.mutex.Unlock()
+	if hub.subscribers == nil {
+		hub.subscribers = map[chan editorMessage]struct{}{}
+	}
+	channel := make(chan editorMessage, 32)
+	hub.subscribers[channel] = struct{}{}
+	return channel
+}
+
+func (hub *editorHub) unsubscribe(channel chan editorMessage) {
+	hub.mutex.Lock()
+	defer hub.mutex.Unlock()
+	delete(hub.subscribers, channel)
+	close(channel)
+}
+
+func (hub *editorHub) publish(kind string, payload any) {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	hub.mutex.Lock()
+	defer hub.mutex.Unlock()
+	for channel := range hub.subscribers {
+		select {
+		case channel <- editorMessage{kind: kind, data: data}:
+		default: // a subscriber too slow to keep up reconnects and asks again
+		}
+	}
+}
+
+func (hub *editorHub) nextGeneration() int {
+	hub.mutex.Lock()
+	defer hub.mutex.Unlock()
+	hub.generation++
+	return hub.generation
+}
+
+func (srv *Server) editorPublish(kind string, payload any) { srv.editor.publish(kind, payload) }
+func (srv *Server) editorNextGeneration() int              { return srv.editor.nextGeneration() }
+
+func (srv *Server) handleEditorEvents(writer http.ResponseWriter, request *http.Request) {
+	controller := http.NewResponseController(writer)
+	writer.Header().Set("Content-Type", "text/event-stream")
+	writer.Header().Set("Cache-Control", "no-store")
+	writer.Header().Set("X-Accel-Buffering", "no")
+	_ = controller.SetWriteDeadline(time.Time{})
+	writer.WriteHeader(http.StatusOK)
+	if _, err := fmt.Fprint(writer, "retry: 3000\n\n"); err != nil {
+		return
+	}
+	if controller.Flush() != nil {
+		return
+	}
+	messages := srv.editor.subscribe()
+	defer srv.editor.unsubscribe(messages)
+	keepalive := time.NewTicker(15 * time.Second)
+	defer keepalive.Stop()
+	for {
+		select {
+		case <-request.Context().Done():
+			return
+		case <-keepalive.C:
+			if _, err := fmt.Fprint(writer, ": keepalive\n\n"); err != nil {
+				return
+			}
+		case message, open := <-messages:
+			if !open {
+				return
+			}
+			if _, err := fmt.Fprintf(writer, "event: %s\ndata: %s\n\n", message.kind, message.data); err != nil {
+				return
+			}
+		}
+		if controller.Flush() != nil {
+			return
+		}
+	}
+}

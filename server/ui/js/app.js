@@ -14,6 +14,7 @@ import * as catalogTablePage from './pages/catalogtable.js';
 import * as workloadsPage from './pages/workloads.js';
 import * as metricsPage from './pages/metrics.js';
 import * as eventsPage from './pages/events.js';
+import * as editorPage from './pages/editor.js';
 
 const content = document.getElementById('content');
 const crumbsEl = document.getElementById('crumbs');
@@ -24,6 +25,7 @@ const NAV = [
   ['workloads', 'Workloads', 'M2 13V8m4 5V4m4 9V6m4 7V2'],
   ['metrics', 'Metrics', 'M2 12l3-4 3 2 3-5 3 3'],
   ['events', 'Event log', 'M3 3h10v10H3zM5.5 6h5M5.5 8.5h5M5.5 11h3'],
+  ['editor', 'Editor', 'M2 4.5h4M10 4.5h4M2 11.5h4M10 11.5h4M8 2.5v4M8 9.5v4M6 4.5a2 2 0 1 0 4 0 2 2 0 1 0-4 0M6 11.5a2 2 0 1 0 4 0 2 2 0 1 0-4 0'],
 ];
 
 const ROUTES = [
@@ -39,6 +41,8 @@ const ROUTES = [
   [/^\/workloads$/, () => ({ page: workloadsPage, nav: 'workloads' })],
   [/^\/metrics$/, () => ({ page: metricsPage, nav: 'metrics' })],
   [/^\/events$/, () => ({ page: eventsPage, nav: 'events' })],
+  [/^\/editor$/, () => ({ page: editorPage, nav: 'editor' })],
+  [/^\/editor\/([^/]+)$/, (m) => ({ page: editorPage, nav: 'editor', args: { pipeline: m[1] } })],
 ];
 
 let current = null; // {page, inst, route}

@@ -1,0 +1,318 @@
+package editor
+
+import (
+	"sort"
+	"strings"
+)
+
+// Group is where a kind sits in the palette.
+type Group string
+
+// The groups, in palette order.
+const (
+	GroupSource    Group = "source"
+	GroupTransform Group = "transform"
+	GroupSink      Group = "sink"
+)
+
+// FieldType says what control the browser draws for a field and how the
+// value is read. It is the only thing the browser knows about a field:
+// there is no per-kind JavaScript.
+type FieldType string
+
+// The field types.
+const (
+	// FieldText is a line of text.
+	FieldText FieldType = "text"
+	// FieldNumber is a whole number.
+	FieldNumber FieldType = "number"
+	// FieldChoice is one of Field.Choices.
+	FieldChoice FieldType = "choice"
+	// FieldExpression is a scalar expression over the columns that reach
+	// the node. The browser autocompletes columns and functions in it and
+	// shows its result type and its errors under the exact span.
+	FieldExpression FieldType = "expression"
+	// FieldColumns is a comma-separated list of column names.
+	FieldColumns FieldType = "columns"
+	// FieldAggregates is a comma-separated list of aggregate items, such
+	// as "count(*) AS n, sum(amount) AS total".
+	FieldAggregates FieldType = "aggregates"
+	// FieldFolder is a path or URL a source reads.
+	FieldFolder FieldType = "folder"
+	// FieldTableName names a table this pipeline writes.
+	FieldTableName FieldType = "table_name"
+)
+
+// Field is one entry of a node's form.
+type Field struct {
+	Name        string    `json:"name"`
+	Label       string    `json:"label"`
+	Type        FieldType `json:"type"`
+	Required    bool      `json:"required"`
+	Choices     []string  `json:"choices,omitempty"`
+	Default     string    `json:"default,omitempty"`
+	Placeholder string    `json:"placeholder,omitempty"`
+	Help        string    `json:"help,omitempty"`
+}
+
+// Port is one input or output of a node.
+type Port struct {
+	Name  string `json:"name"`
+	Label string `json:"label"`
+}
+
+// Kind is everything the editor knows about one node kind. It is the only
+// place a kind is described: the browser's form, the SQL both directions
+// of the round trip go through, and the palette all come from here.
+type Kind struct {
+	Name    string  `json:"name"`
+	Label   string  `json:"label"`
+	Group   Group   `json:"group"`
+	Help    string  `json:"help"`
+	Inputs  []Port  `json:"inputs"`
+	Outputs []Port  `json:"outputs"`
+	Fields  []Field `json:"fields"`
+	// Retracts says the rows this step produces can be taken back later,
+	// whatever its input does. An aggregate updates its groups; a filter
+	// does not.
+	Retracts bool `json:"retracts"`
+	// Summary is the one line drawn under the node's title on the canvas.
+	Summary func(node *Node) string `json:"-"`
+	// Build returns the query this step produces, over the queries its
+	// inputs produce. A step that can add a clause to its input does, so
+	// a chain of steps reads as one query rather than as a pile of
+	// brackets.
+	Build func(node *Node, inputs []relation) relation `json:"-"`
+	// TableKind is the SQL table kind a sink writes ("STREAMING TABLE" or
+	// "MATERIALIZED VIEW"); it is empty for a source or a transform.
+	TableKind string `json:"table_kind,omitempty"`
+}
+
+// Kinds is the registry, by kind name.
+var Kinds = map[string]*Kind{}
+
+// PaletteOrder is the order the palette draws the kinds in. It is spelled
+// out rather than sorted, because a palette reads best in the order a
+// pipeline is built.
+var PaletteOrder = []string{"read_files", "filter", "with_column", "select", "aggregate", "join", "streaming_table", "materialized_view"}
+
+// Palette returns the kinds in palette order, for the browser.
+func Palette() []*Kind {
+	out := make([]*Kind, 0, len(Kinds))
+	for _, name := range PaletteOrder {
+		if kind, known := Kinds[name]; known {
+			out = append(out, kind)
+		}
+	}
+	// A kind not in PaletteOrder still reaches the palette, so adding one
+	// and forgetting the order line loses nothing.
+	rest := make([]string, 0)
+	for name := range Kinds {
+		if !sortedHas(PaletteOrder, name) {
+			rest = append(rest, name)
+		}
+	}
+	sort.Strings(rest)
+	for _, name := range rest {
+		out = append(out, Kinds[name])
+	}
+	return out
+}
+
+func sortedHas(list []string, want string) bool {
+	for _, item := range list {
+		if item == want {
+			return true
+		}
+	}
+	return false
+}
+
+var rowsIn = []Port{{Name: "rows", Label: "Rows"}}
+var rowsOut = []Port{{Name: "rows", Label: "Rows"}}
+
+func register(kind *Kind) { Kinds[kind.Name] = kind }
+
+func init() {
+	register(&Kind{
+		Name: "read_files", Label: "Read files", Group: GroupSource,
+		Help:    "Read a folder of JSON or CSV files. Each run reads only the files that are new.",
+		Outputs: rowsOut,
+		Fields: []Field{
+			{Name: "folder", Label: "Folder", Type: FieldFolder, Required: true,
+				Placeholder: "landing/orders", Help: "The folder the files land in."},
+			{Name: "format", Label: "Format", Type: FieldChoice, Required: true,
+				Choices: []string{"json", "csv"}, Default: "json"},
+			{Name: "max_files", Label: "Files per run", Type: FieldNumber,
+				Help: "At most this many new files are read in one run. Empty means no limit."},
+		},
+		Summary: func(node *Node) string { return orPlaceholder(node.Field("folder"), "no folder yet") },
+		Build: func(node *Node, _ []relation) relation {
+			call := joinText(plain("read_files("), quoted(node, "folder"),
+				plain(", format => "), quoted(node, "format"))
+			if node.Field("max_files") != "" {
+				call = joinText(call, plain(", maxFilesPerEpoch => "), typed(node, "max_files"))
+			}
+			return relation{from: joinText(call, plain(")"))}
+		},
+	})
+
+	register(&Kind{
+		Name: "filter", Label: "Filter", Group: GroupTransform,
+		Help:   "Keep only the rows that satisfy a condition.",
+		Inputs: rowsIn, Outputs: rowsOut,
+		Fields: []Field{
+			{Name: "condition", Label: "Keep rows where", Type: FieldExpression, Required: true,
+				Placeholder: "amount > 500"},
+		},
+		Summary: func(node *Node) string { return orPlaceholder(node.Field("condition"), "no condition yet") },
+		Build: func(node *Node, inputs []relation) relation {
+			// A filter adds a WHERE to the step before it when that step
+			// has no select list and no grouping of its own.
+			out := inputs[0].open(true)
+			condition := typed(node, "condition")
+			if out.where != nil {
+				out.where = joinText(plain("("), out.where, plain(") AND ("), condition, plain(")"))
+			} else {
+				out.where = condition
+			}
+			return out
+		},
+	})
+
+	register(&Kind{
+		Name: "with_column", Label: "Add a column", Group: GroupTransform,
+		Help:   "Keep every column and add one more, computed from the others.",
+		Inputs: rowsIn, Outputs: rowsOut,
+		Fields: []Field{
+			{Name: "name", Label: "New column", Type: FieldText, Required: true, Placeholder: "amount_usd"},
+			{Name: "expression", Label: "Is", Type: FieldExpression, Required: true, Placeholder: "amount * rate"},
+		},
+		Summary: func(node *Node) string {
+			name, expression := node.Field("name"), node.Field("expression")
+			if name == "" && expression == "" {
+				return "(no column yet)"
+			}
+			return orPlaceholder(name, "?") + " = " + orPlaceholder(expression, "?")
+		},
+		Build: func(node *Node, inputs []relation) relation {
+			out := inputs[0].open(true)
+			out.items = joinText(plain("*, "), typed(node, "expression"), plain(" AS "),
+				identField(node, "name"))
+			return out
+		},
+	})
+
+	register(&Kind{
+		Name: "select", Label: "Pick columns", Group: GroupTransform,
+		Help:   "Keep only the columns you name, in that order.",
+		Inputs: rowsIn, Outputs: rowsOut,
+		Fields: []Field{
+			{Name: "columns", Label: "Columns", Type: FieldColumns, Required: true,
+				Placeholder: "nodeID, country, amount"},
+		},
+		Summary: func(node *Node) string { return orPlaceholder(node.Field("columns"), "no columns yet") },
+		Build: func(node *Node, inputs []relation) relation {
+			out := inputs[0].open(true)
+			out.items = typed(node, "columns")
+			return out
+		},
+	})
+
+	register(&Kind{
+		Name: "aggregate", Label: "Group and total", Group: GroupTransform,
+		Help:     "One row per group, with totals over the rows in it.",
+		Retracts: true,
+		Inputs:   rowsIn, Outputs: rowsOut,
+		Fields: []Field{
+			{Name: "keys", Label: "Group by", Type: FieldColumns, Required: true, Placeholder: "country"},
+			{Name: "aggregates", Label: "Totals", Type: FieldAggregates, Required: true,
+				Placeholder: "count(*) AS orders, sum(amount) AS total"},
+		},
+		Summary: func(node *Node) string { return "by " + orPlaceholder(node.Field("keys"), "?") },
+		Build: func(node *Node, inputs []relation) relation {
+			out := inputs[0].open(true)
+			out.items = joinText(typed(node, "keys"), plain(", "), typed(node, "aggregates"))
+			out.groupBy = typed(node, "keys")
+			return out
+		},
+	})
+
+	register(&Kind{
+		Name: "join", Label: "Join", Group: GroupTransform,
+		Help:     "Match rows of two inputs on a condition.",
+		Retracts: true,
+		Inputs:   []Port{{Name: "left", Label: "Left"}, {Name: "right", Label: "Right"}},
+		Outputs:  rowsOut,
+		Fields: []Field{
+			{Name: "kind", Label: "Kind", Type: FieldChoice, Required: true,
+				Choices: []string{"inner", "left", "right", "full"}, Default: "inner"},
+			{Name: "on", Label: "Matching rows where", Type: FieldExpression, Required: true,
+				Placeholder: "left_rows.nodeID = right_rows.customer_id"},
+		},
+		Summary: func(node *Node) string {
+			return orPlaceholder(node.Field("kind"), "inner") + " on " + orPlaceholder(node.Field("on"), "?")
+		},
+		Build: func(node *Node, inputs []relation) relation {
+			side := func(rel relation, alias string) text {
+				if rel.plainSource() {
+					return joinText(rel.from, plain(" AS ", alias))
+				}
+				return joinText(nested(rel), plain(" AS ", alias))
+			}
+			kindWord := strings.ToUpper(orPlaceholder(node.Field("kind"), "inner"))
+			return relation{from: joinText(side(inputs[0], "left_rows"),
+				plain(" ", kindWord, " JOIN "), side(inputs[1], "right_rows"),
+				plain(" ON "), typed(node, "on"))}
+		},
+	})
+
+	for _, sink := range []struct {
+		name, label, tableKind, help string
+	}{
+		{"streaming_table", "Streaming table", "STREAMING TABLE",
+			"Store the rows as they arrive. Each run appends only what is new."},
+		{"materialized_view", "Materialized view", "MATERIALIZED VIEW",
+			"Store the answer to the query and keep it up to date as the inputs change."},
+	} {
+		register(&Kind{
+			Name: sink.name, Label: sink.label, Group: GroupSink, Help: sink.help,
+			TableKind: sink.tableKind,
+			Inputs:    rowsIn,
+			Fields: []Field{
+				{Name: "name", Label: "Table name", Type: FieldTableName, Required: true, Placeholder: "gold_sales"},
+				{Name: "comment", Label: "Comment", Type: FieldText, Help: "Shown in the catalog."},
+			},
+			Summary: func(node *Node) string { return orPlaceholder(node.Field("name"), "no name yet") },
+			Build:   func(_ *Node, inputs []relation) relation { return inputs[0] },
+		})
+	}
+}
+
+func orPlaceholder(value, placeholder string) string {
+	if value == "" {
+		return "(" + placeholder + ")"
+	}
+	return value
+}
+
+// Summary returns the line drawn under a node's title, so the canvas and
+// the saved SQL agree about what a node says it does.
+func Summary(node *Node) string {
+	kind, known := Kinds[node.Kind]
+	if !known || kind.Summary == nil {
+		return node.Kind
+	}
+	return kind.Summary(node)
+}
+
+// identField is a field written as an identifier: the span still covers
+// what the user typed, not the quotes that may be added around it.
+func identField(node *Node, name string) text {
+	value := node.Field(name)
+	quoted := quoteIdentifier(value)
+	if quoted == value {
+		return typed(node, name)
+	}
+	return text{{text: "`"}, {text: strings.ReplaceAll(value, "`", "``"), node: node.NodeID, field: name}, {text: "`"}}
+}
