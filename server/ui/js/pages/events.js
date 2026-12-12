@@ -52,7 +52,7 @@ export async function mount(ctx) {
       h('td', { class: 'mono' }, e.type),
       h('td', null, e.update_id ? updateLink(e.pipeline, e.update_id) : e.epoch ? `epoch ${e.epoch}` : ''),
       h('td', null, e.table ? tableLink(e.pipeline, e.table) : e.source || ''),
-      h('td', null, h('div', { style: { color: levelOf(e) === 'error' ? 'var(--failed)' : null } }, e.message || e.error || ''),
+      h('td', null, h('div', { style: { color: levelOf(e) === 'error' ? 'var(--status-error-fg)' : null } }, e.message || e.error || ''),
         e.decision ? h('div', { class: 'sub' }, 'decision: ' + e.decision) : null,
         e.duration_ms ? h('div', { class: 'sub' }, fmtDur(e.duration_ms)) : null)));
     fill(body, shown.length ? h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl compact' },

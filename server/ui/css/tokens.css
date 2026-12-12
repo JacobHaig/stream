@@ -1,0 +1,270 @@
+/* stream design system — tokens.
+ *
+ * Every value a page may use lives here as a custom property. Light and dark
+ * sit side by side in one light-dark() pair per token, so a token is written
+ * once and never drifts between the two themes.
+ *
+ * The theme follows the operating system (prefers-color-scheme) because
+ * :root carries `color-scheme: light dark`. The toggle in the top bar sets
+ * data-theme="light" or "dark" on <html>, which pins color-scheme and so
+ * pins every light-dark() pair.
+ *
+ * Contrast: internal/tools/contrast parses this file, resolves the pairs and
+ * fails the build when a pair that carries text drops below WCAG AA. Change a
+ * colour here, run `go run ./internal/tools/contrast -gate`.
+ */
+
+:root {
+  color-scheme: light dark;
+
+  /* ---- type ------------------------------------------------------------ */
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+
+  /* A 1.18-ish scale from 11px. 13px is the body size: a data tool reads
+     denser than a document, and every size below is still legible. */
+  --text-2xs: 10px;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-base: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+  --text-2xl: 26px;
+  --text-3xl: 32px;
+
+  --leading-tight: 1.2;
+  --leading-snug: 1.35;
+  --leading-normal: 1.5;
+  --leading-relaxed: 1.65;
+
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+
+  --tracking-tight: -.015em;
+  --tracking-normal: 0;
+  --tracking-wide: .06em;
+
+  /* The widest a paragraph of prose is allowed to get. Data tables ignore it. */
+  --measure: 72ch;
+
+  /* ---- spacing (4px base) ---------------------------------------------- */
+
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 12px;
+  --space-6: 16px;
+  --space-7: 20px;
+  --space-8: 24px;
+  --space-9: 32px;
+  --space-10: 40px;
+  --space-11: 56px;
+
+  /* ---- radii ------------------------------------------------------------ */
+
+  --radius-xs: 3px;
+  --radius-sm: 5px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+
+  /* ---- layout ----------------------------------------------------------- */
+
+  --sidebar-width: 232px;
+  --topbar-height: 48px;
+  --content-max: 1760px;
+  --control-height: 30px;
+  --control-height-sm: 26px;
+  --row-height: 34px;
+  --row-height-dense: 28px;
+
+  /* ---- z layers --------------------------------------------------------- */
+
+  --z-sticky: 10;
+  --z-topbar: 20;
+  --z-overlay: 900;
+  --z-toast: 950;
+  --z-tooltip: 1000;
+
+  /* ---- motion ----------------------------------------------------------- */
+
+  --ease: cubic-bezier(.2, .6, .3, 1);
+  --duration-fast: 120ms;
+  --duration-base: 200ms;
+
+  /* ---- surfaces --------------------------------------------------------- */
+
+  --surface-page: light-dark(#f4f6f9, #0b0e13);
+  --surface-sunken: light-dark(#eceff4, #080b0f);
+  --surface-panel: light-dark(#ffffff, #121820);
+  --surface-raised: light-dark(#f7f9fb, #182029);
+  --surface-hover: light-dark(#eff2f7, #1b2531);
+  --surface-active: light-dark(#e6ebf2, #202b38);
+  --surface-code: light-dark(#f6f8fa, #0a0e13);
+  --surface-scrim: light-dark(rgba(16, 24, 38, .42), rgba(2, 4, 8, .62));
+
+  /* ---- borders ---------------------------------------------------------- */
+
+  --border-subtle: light-dark(#edf0f4, #1a222c);
+  --border: light-dark(#dde2e9, #26313d);
+  --border-strong: light-dark(#c3ccd7, #3a4858);
+
+  /* ---- text ------------------------------------------------------------- */
+
+  /* Every one of these clears 4.5:1 on --surface-page and --surface-panel. */
+  --text-primary: light-dark(#111823, #e8edf4);
+  --text-secondary: light-dark(#3a4653, #b6c2d1);
+  --text-muted: light-dark(#596577, #8d9cb0);
+  --text-faint: light-dark(#6a7584, #7e8da1);
+  --text-inverse: light-dark(#ffffff, #0b0e13);
+  --text-on-accent: #ffffff;
+
+  /* ---- accent ----------------------------------------------------------- */
+
+  --accent: light-dark(#1f58d0, #6aa8ff);
+  --accent-solid: light-dark(#2563eb, #3d85f5);
+  --accent-hover: light-dark(#1b4cb8, #85b8ff);
+  --accent-soft: light-dark(#e8effd, #16233a);
+  --accent-border: light-dark(#bcd0f6, #2d4874);
+
+  /* ---- focus ------------------------------------------------------------ */
+
+  --focus-ring-color: light-dark(#2563eb, #7ab3ff);
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
+
+  /* ---- elevation -------------------------------------------------------- */
+
+  /* light-dark() takes colours, not shadow lists, so the colour is the token
+     and the geometry is shared by both themes. */
+  --shadow-color: light-dark(rgba(16, 24, 40, .10), rgba(0, 0, 0, .50));
+  --shadow-color-strong: light-dark(rgba(16, 24, 40, .14), rgba(0, 0, 0, .60));
+  --shadow-sm: 0 1px 2px var(--shadow-color);
+  --shadow-md: 0 1px 2px var(--shadow-color), 0 6px 16px var(--shadow-color);
+  --shadow-lg: 0 2px 6px var(--shadow-color), 0 16px 40px var(--shadow-color-strong);
+
+  /* ---- status ----------------------------------------------------------- */
+
+  /* Six semantics carry every pipeline state. -fg is text on a panel, -solid
+     is a filled mark (dot, bar, stroke), -soft is a tinted background and
+     -border the hairline around it.
+
+         ok        a run finished, a table committed
+         running   a run is working right now
+         warning   held up on an input, retried, expectations failing
+         error     a run or a table failed
+         waiting   queued or scheduled, nothing wrong
+         blocked   paused, canceled, skipped, idle: not going to run
+
+     Pipeline states map onto them: completed→ok, running→running,
+     waiting→warning, failed→error, queued→waiting, and
+     paused/canceled/skipped/idle→blocked. */
+
+  --status-ok-fg: light-dark(#0e7a4a, #4ec38c);
+  --status-ok-solid: light-dark(#119160, #35b87c);
+  --status-ok-soft: light-dark(#e2f5ec, #10291f);
+  --status-ok-border: light-dark(#a9dec6, #1d4a36);
+
+  --status-running-fg: light-dark(#1b55cc, #6aa8ff);
+  --status-running-solid: light-dark(#2563eb, #3d85f5);
+  --status-running-soft: light-dark(#e6eefd, #11213a);
+  --status-running-border: light-dark(#b6cdf7, #1e3c66);
+
+  --status-warning-fg: light-dark(#8a5a06, #e3a93f);
+  --status-warning-solid: light-dark(#b9791a, #d99a2b);
+  --status-warning-soft: light-dark(#fbf0db, #2a2110);
+  --status-warning-border: light-dark(#ecd4a2, #4d3b16);
+
+  --status-error-fg: light-dark(#c01f30, #ff8189);
+  --status-error-solid: light-dark(#d6303f, #f0535f);
+  --status-error-soft: light-dark(#fdebec, #2c1217);
+  --status-error-border: light-dark(#f4bfc4, #58222a);
+
+  --status-waiting-fg: light-dark(#475a7d, #9fb2d2);
+  --status-waiting-solid: light-dark(#5b6f95, #7d93bb);
+  --status-waiting-soft: light-dark(#ebeef5, #161d2a);
+  --status-waiting-border: light-dark(#c6cfdf, #2d3a4f);
+
+  --status-blocked-fg: light-dark(#5a6472, #93a1b2);
+  --status-blocked-solid: light-dark(#76818f, #6d7a8a);
+  --status-blocked-soft: light-dark(#eef0f3, #161b22);
+  --status-blocked-border: light-dark(#d2d7de, #2b333d);
+
+  /* Recompute is a seventh hue: a run that is redoing work it already did. */
+  --status-recompute-fg: light-dark(#6936c9, #b492f9);
+  --status-recompute-solid: light-dark(#7c4ddb, #9a72f5);
+  --status-recompute-soft: light-dark(#f0eafd, #1d1633);
+  --status-recompute-border: light-dark(#d5c4f7, #3a2b63);
+
+  /* ---- data types ------------------------------------------------------- */
+
+  --type-string: light-dark(#0b7566, #3fc0ad);
+  --type-number: light-dark(#1b55cc, #6aa8ff);
+  --type-bool: light-dark(#9a5a09, #e9a94a);
+  --type-time: light-dark(#6936c9, #b492f9);
+  --type-binary: light-dark(#7a5230, #cc9a6b);
+  --type-complex: light-dark(#a8277a, #f07ec0);
+  --type-null: light-dark(#78828f, #76838f);
+
+  /* ---- diff ------------------------------------------------------------- */
+
+  --diff-added-fg: light-dark(#0e7a4a, #4ec38c);
+  --diff-added-soft: light-dark(#e2f5ec, #10291f);
+  --diff-added-border: light-dark(#a9dec6, #1d4a36);
+  --diff-removed-fg: light-dark(#c01f30, #ff8189);
+  --diff-removed-soft: light-dark(#fdebec, #2c1217);
+  --diff-removed-border: light-dark(#f4bfc4, #58222a);
+  --diff-changed-fg: light-dark(#8a5a06, #e3a93f);
+  --diff-changed-soft: light-dark(#fbf0db, #2a2110);
+  --diff-changed-border: light-dark(#ecd4a2, #4d3b16);
+
+  /* ---- table kinds and medallion layers --------------------------------- */
+
+  --kind-source: light-dark(#0b7566, #3fc0ad);
+  --kind-streaming-table: light-dark(#1b55cc, #6aa8ff);
+  --kind-materialized-view: light-dark(#6936c9, #b492f9);
+  --kind-view: light-dark(#53627a, #93a3bb);
+  --kind-sink: light-dark(#b05a12, #f0974a);
+  --kind-external: light-dark(#5a6472, #93a1b2);
+
+  --layer-bronze: light-dark(#97531f, #d08c53);
+  --layer-silver: light-dark(#5c6977, #a9b6c6);
+  --layer-gold: light-dark(#8a6508, #e0b740);
+
+  /* ---- update stages (the Gantt and the trace) -------------------------- */
+
+  --stage-plan: light-dark(#7b8798, #6b7a90);
+  --stage-read: light-dark(#0e8d7e, #2fbfae);
+  --stage-compute: light-dark(#2563eb, #5b9cff);
+  --stage-write: light-dark(#7c4ddb, #9a72f5);
+  --stage-checkpoint: light-dark(#b9791a, #e0a93b);
+  --stage-wait: light-dark(#d7dde5, #2c3744);
+
+  /* ---- categorical series (charts) -------------------------------------- */
+
+  --series-1: light-dark(#2563eb, #5b9cff);
+  --series-2: light-dark(#0e8d7e, #2fbfae);
+  --series-3: light-dark(#b9791a, #e3a93f);
+  --series-4: light-dark(#cc3366, #ef7196);
+  --series-5: light-dark(#7c4ddb, #a785f7);
+  --series-6: light-dark(#3f8f33, #78c96c);
+  --series-7: light-dark(#cf6a1c, #f0974a);
+  --series-8: light-dark(#1288b8, #5cc4ea);
+
+  /* ---- chart furniture -------------------------------------------------- */
+
+  --chart-grid: light-dark(#e7ebf1, #1e2733);
+  --chart-axis: light-dark(#c3ccd7, #3a4858);
+  --chart-label: light-dark(#6a7584, #7e8da1);
+  --chart-area-opacity: .14;
+}
+
+/* The toggle pins a theme; without it the system decides. */
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }

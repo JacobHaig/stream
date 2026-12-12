@@ -148,7 +148,7 @@ async function refreshSidebar() {
     const failed = pipelines.filter((p) => p.state === 'failed').length;
     const pc = document.getElementById('nav-count-pipelines');
     pc.hidden = false; pc.textContent = pipelines.length;
-    pc.style.color = failed ? 'var(--failed)' : '';
+    pc.style.color = failed ? 'var(--status-error-fg)' : '';
     pc.title = failed ? `${failed} failed` : '';
   } catch { /* the page shows the error */ }
 }
@@ -159,19 +159,31 @@ function highlightPipelineNav(name) {
 
 // ---- theme ------------------------------------------------------------------------
 
-const SUN = 'M8 3V1.5M8 14.5V13M3 8H1.5M14.5 8H13M4.5 4.5l-1-1M12.5 12.5l-1-1M4.5 11.5l-1 1M12.5 3.5l-1 1M8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z';
-const MOON = 'M13 9.5A5.5 5.5 0 0 1 6.5 3a5.5 5.5 0 1 0 6.5 6.5z';
+// Three themes in a ring: follow the system, then light, then dark. "system"
+// leaves data-theme off so tokens.css follows prefers-color-scheme.
+const THEMES = [
+  ['system', 'Theme follows the system', 'M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zm0 0V14.5', 'M8 1.5a6.5 6.5 0 0 1 0 13z'],
+  ['light', 'Light theme', 'M8 3V1.5M8 14.5V13M3 8H1.5M14.5 8H13M4.5 4.5l-1-1M12.5 12.5l-1-1M4.5 11.5l-1 1M12.5 3.5l-1 1M8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z', null],
+  ['dark', 'Dark theme', 'M13 9.5A5.5 5.5 0 0 1 6.5 3a5.5 5.5 0 1 0 6.5 6.5z', null],
+];
+
 function themeButton() {
   const btn = document.getElementById('theme-btn');
   const paint = () => {
-    const t = document.documentElement.dataset.theme;
-    clear(btn).append(s('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' }, s('path', { d: t === 'dark' ? SUN : MOON })));
-    btn.title = t === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';
+    const name = document.documentElement.dataset.theme || 'system';
+    const [, title, outline, fill] = THEMES.find((t) => t[0] === name) || THEMES[0];
+    const svg = s('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' }, s('path', { d: outline }));
+    if (fill) svg.append(s('path', { d: fill, style: { fill: 'currentColor', stroke: 'none' } }));
+    clear(btn).append(svg);
+    btn.title = `${title}. Click for the next one.`;
+    btn.setAttribute('aria-label', title);
   };
   btn.addEventListener('click', () => {
-    const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-    document.documentElement.dataset.theme = t;
-    try { localStorage.setItem('stream.theme', t); } catch { /* ignore */ }
+    const now = document.documentElement.dataset.theme || 'system';
+    const next = THEMES[(THEMES.findIndex((t) => t[0] === now) + 1) % THEMES.length][0];
+    if (next === 'system') delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = next;
+    try { localStorage.setItem('stream.theme', next); } catch { /* ignore */ }
     paint();
   });
   paint();

@@ -199,6 +199,19 @@ export function stateClass(st) {
   }
 }
 
+// The design system's mark colour for a state: what a bar, a stroke or a
+// sparkline drawn for that state is filled with. Text takes the -fg token
+// instead, through the .badge and .dot classes.
+const STATE_COLORS = {
+  ok: 'var(--status-ok-solid)',
+  running: 'var(--status-running-solid)',
+  recomputing: 'var(--status-recompute-solid)',
+  failed: 'var(--status-error-solid)',
+  queued: 'var(--status-waiting-solid)',
+  waiting: 'var(--status-warning-solid)',
+};
+export const stateColor = (st) => STATE_COLORS[stateClass(st)] || 'var(--status-blocked-solid)';
+
 export function debounce(fn, ms) {
   let t;
   return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };

@@ -53,10 +53,10 @@ export async function mount(ctx) {
 
     const chart = (title, c, hint) => card(title, c, { hint });
     const resource = h('div', { class: 'grid g2' },
-      chart('CPU', lineChart({ series: [ser('cpu_pct', 'CPU %', 'var(--c1)', { area: true })], yFormat: (v) => v.toFixed(0) + '%', xDomain, yMin: 0 }), 'percent of one core × cores'),
-      chart('Memory', lineChart({ series: [ser('rss_bytes', 'RSS', 'var(--c5)'), ser('heap_bytes', 'Heap', 'var(--c2)', { area: true })], yFormat: fmtBytes, xDomain, yMin: 0 })),
-      chart('Goroutines', lineChart({ series: [ser('goroutines', 'Goroutines', 'var(--c3)')], xDomain })),
-      chart('GC pause', lineChart({ series: [ser('gc_pause_ns', 'Pause', 'var(--c4)', { f: (v) => (v == null ? null : v / 1e6) })], yFormat: (v) => fmtDur(v, { precise: true }), xDomain, yMin: 0 })));
+      chart('CPU', lineChart({ series: [ser('cpu_pct', 'CPU %', 'var(--series-1)', { area: true })], yFormat: (v) => v.toFixed(0) + '%', xDomain, yMin: 0 }), 'percent of one core × cores'),
+      chart('Memory', lineChart({ series: [ser('rss_bytes', 'RSS', 'var(--series-5)'), ser('heap_bytes', 'Heap', 'var(--series-2)', { area: true })], yFormat: fmtBytes, xDomain, yMin: 0 })),
+      chart('Goroutines', lineChart({ series: [ser('goroutines', 'Goroutines', 'var(--series-3)')], xDomain })),
+      chart('GC pause', lineChart({ series: [ser('gc_pause_ns', 'Pause', 'var(--series-4)', { f: (v) => (v == null ? null : v / 1e6) })], yFormat: (v) => fmtDur(v, { precise: true }), xDomain, yMin: 0 })));
 
     // state size per pipeline (sum of nodes) and the top nodes
     const stateSeries = data.state || [];
@@ -102,7 +102,7 @@ export async function mount(ctx) {
         card('Largest state, by node', table([
           { label: 'Node', render: (n) => h('div', null, h('div', { class: 'name' }, n.node || 'whole pipeline'), h('div', { class: 'sub' }, n.table ? `${n.pipeline}.${n.table}` : n.pipeline)) },
           { label: 'Size', num: true, render: (n) => fmtBytes(n.last) },
-          { label: 'Change', num: true, render: (n) => { const d = n.last - n.first; return h('span', { style: { color: d > 0 ? 'var(--waiting)' : 'var(--ok)' } }, (d >= 0 ? '+' : '−') + fmtBytes(Math.abs(d))); } },
+          { label: 'Change', num: true, render: (n) => { const d = n.last - n.first; return h('span', { style: { color: d > 0 ? 'var(--status-warning-fg)' : 'var(--status-ok-fg)' } }, (d >= 0 ? '+' : '−') + fmtBytes(Math.abs(d))); } },
         ], topNodes, { compact: true, empty: 'No stateful operators.' }), { flush: true })),
       h('div', { class: 'section-title' }, 'Updates'),
       h('div', { class: 'grid g2' },
@@ -111,19 +111,19 @@ export async function mount(ctx) {
       h('div', { style: { height: '16px' } }),
       h('div', { class: 'grid g3' },
         card('Update outcomes', barChart({
-          bars: pipes.map((p) => { const us = upd.filter((u) => u.pipeline === p); const c = (st) => us.filter((u) => stateClass(u.state) === st).length; return { stack: [{ value: c('ok'), color: 'var(--ok)' }, { value: c('failed'), color: 'var(--failed)' }, { value: c('canceled'), color: 'var(--canceled)' }, { value: c('running'), color: 'var(--running)' }], tip: `<div class="tt-title">${esc(p)}</div><div class="tt-kv"><span>Completed</span><b>${c('ok')}</b></div><div class="tt-kv"><span>Failed</span><b>${c('failed')}</b></div><div class="tt-kv"><span>Canceled</span><b>${c('canceled')}</b></div>` }; }),
-          xLabel: (i) => pipes[i], height: 170, legend: [{ name: 'Completed', color: 'var(--ok)' }, { name: 'Failed', color: 'var(--failed)' }, { name: 'Canceled', color: 'var(--canceled)' }],
+          bars: pipes.map((p) => { const us = upd.filter((u) => u.pipeline === p); const c = (st) => us.filter((u) => stateClass(u.state) === st).length; return { stack: [{ value: c('ok'), color: 'var(--status-ok-solid)' }, { value: c('failed'), color: 'var(--status-error-solid)' }, { value: c('canceled'), color: 'var(--status-blocked-solid)' }, { value: c('running'), color: 'var(--status-running-solid)' }], tip: `<div class="tt-title">${esc(p)}</div><div class="tt-kv"><span>Completed</span><b>${c('ok')}</b></div><div class="tt-kv"><span>Failed</span><b>${c('failed')}</b></div><div class="tt-kv"><span>Canceled</span><b>${c('canceled')}</b></div>` }; }),
+          xLabel: (i) => pipes[i], height: 170, legend: [{ name: 'Completed', color: 'var(--status-ok-solid)' }, { name: 'Failed', color: 'var(--status-error-solid)' }, { name: 'Canceled', color: 'var(--status-blocked-solid)' }],
         }), { hint: 'in range' }),
         card('Recomputes and schema changes', table([
           { label: 'Update', render: (u) => h('a', { href: `#/update/${encodeURIComponent(u.pipeline)}/${encodeURIComponent(u.id)}` }, `${u.pipeline} #${u.id}`) },
-          { label: 'What', render: (u) => h('div', null, u.recomputed.length ? h('div', { style: { color: u.full_refresh ? 'var(--k-sink)' : 'var(--recomputing)' } }, (u.full_refresh ? 'full refresh of ' : 'recomputed ') + u.recomputed.join(', ')) : null, u.schema_changes.map((c) => h('div', { class: 'schema-change' }, c))) },
+          { label: 'What', render: (u) => h('div', null, u.recomputed.length ? h('div', { style: { color: u.full_refresh ? 'var(--kind-sink)' : 'var(--status-recompute-fg)' } }, (u.full_refresh ? 'full refresh of ' : 'recomputed ') + u.recomputed.join(', ')) : null, u.schema_changes.map((c) => h('div', { class: 'schema-change' }, c))) },
         ], upd.filter((u) => u.recomputed.length || u.schema_changes.length).reverse(), { compact: true, empty: 'None in this range.' }), { flush: true, hint: plural(recomputes.length, 'recompute') }),
         card('Expectations', h('div', { class: 'stack' },
           h('div', { class: 'stats-row' },
             h('div', { class: 'mini-stat' }, h('span', { class: 'k' }, 'Rows passed'), h('span', { class: 'v' }, fmtNum(expTot.p))),
-            h('div', { class: 'mini-stat' }, h('span', { class: 'k' }, 'Rows failed'), h('span', { class: 'v', style: { color: expTot.f ? 'var(--failed)' : null } }, fmtNum(expTot.f))),
+            h('div', { class: 'mini-stat' }, h('span', { class: 'k' }, 'Rows failed'), h('span', { class: 'v', style: { color: expTot.f ? 'var(--status-error-fg)' : null } }, fmtNum(expTot.f))),
             h('div', { class: 'mini-stat' }, h('span', { class: 'k' }, 'Fail rate'), h('span', { class: 'v' }, expTot.p + expTot.f ? ((expTot.f / (expTot.p + expTot.f)) * 100).toFixed(2) + '%' : '—'))),
-          barChart({ bars: upd.filter((u) => u.exp_passed + u.exp_failed).slice(-30).map((u) => ({ value: u.exp_failed, color: 'var(--failed)', tip: `<div class="tt-title">${esc(u.pipeline)} #${esc(u.id)}</div><div class="tt-kv"><span>Failed</span><b>${esc(fmtNum(u.exp_failed))}</b></div><div class="tt-kv"><span>Passed</span><b>${esc(fmtNum(u.exp_passed))}</b></div>` })), height: 110, empty: 'No expectations in range' })), { hint: 'failed rows per update' })),
+          barChart({ bars: upd.filter((u) => u.exp_passed + u.exp_failed).slice(-30).map((u) => ({ value: u.exp_failed, color: 'var(--status-error-solid)', tip: `<div class="tt-title">${esc(u.pipeline)} #${esc(u.id)}</div><div class="tt-kv"><span>Failed</span><b>${esc(fmtNum(u.exp_failed))}</b></div><div class="tt-kv"><span>Passed</span><b>${esc(fmtNum(u.exp_passed))}</b></div>` })), height: 110, empty: 'No expectations in range' })), { hint: 'failed rows per update' })),
       h('div', { class: 'section-title' }, 'Tables'),
       h('div', { class: 'grid g2' },
         chart('Table size over time', lineChart({ series: topTables.map((t, i) => ({ name: `${t.pipeline}.${t.table}`, color: color(i), points: t.points.map((p) => [toMs(p.t), p.bytes]) })), yFormat: fmtBytes, xDomain }), 'largest tables'),
@@ -133,14 +133,14 @@ export async function mount(ctx) {
           { label: 'Size', num: true, render: (t) => fmtBytes(t.bytes) },
           { label: 'Files', num: true, render: (t) => fmtNum(t.files) },
           { label: 'Versions', num: true, render: (t) => (t.versions == null ? h('span', { class: 'muted' }, '—') : fmtNum(t.versions)) },
-          { label: 'Growth', num: true, render: (t) => h('span', { style: { color: t.growth > 0 ? 'var(--ok)' : t.growth < 0 ? 'var(--failed)' : null } }, (t.growth >= 0 ? '+' : '') + fmtNum(t.growth)) },
+          { label: 'Growth', num: true, render: (t) => h('span', { style: { color: t.growth > 0 ? 'var(--status-ok-fg)' : t.growth < 0 ? 'var(--status-error-fg)' : null } }, (t.growth >= 0 ? '+' : '') + fmtNum(t.growth)) },
         ], tables, { compact: true, empty: 'No tables yet.' }), { flush: true, hint: 'growth over the selected range' })),
       h('div', { class: 'section-title' }, 'Sources'),
       h('div', { class: 'grid g2' },
         chart('Backlog', lineChart({ series: srcSeries, xDomain, yMin: 0 }), 'files or versions waiting to be read'),
         card('Source status', table([
           { label: 'Source', render: (s) => h('div', null, h('div', { class: 'name' }, s.source), h('div', { class: 'sub' }, s.pipeline)) },
-          { label: 'Backlog', num: true, render: (s) => (s.backlog == null || s.backlog < 0 ? h('span', { class: 'muted', title: 'unknown: the source could not be read' }, '—') : s.backlog ? h('b', { style: { color: 'var(--waiting)' } }, countUnit(s.backlog, s.unit)) : h('span', { class: 'muted' }, countUnit(0, s.unit))) },
+          { label: 'Backlog', num: true, render: (s) => (s.backlog == null || s.backlog < 0 ? h('span', { class: 'muted', title: 'unknown: the source could not be read' }, '—') : s.backlog ? h('b', { style: { color: 'var(--status-warning-fg)' } }, countUnit(s.backlog, s.unit)) : h('span', { class: 'muted' }, countUnit(0, s.unit))) },
           { label: 'Since new input', num: true, render: (s) => (s.since_new_ms == null || s.since_new_ms < 0 ? h('span', { class: 'muted' }, 'none yet') : fmtDur(s.since_new_ms)) },
           { label: 'Poll latency', num: true, render: (s) => fmtDur(s.poll_ms) },
         ], srcRows, { compact: true, empty: 'No sources.' }), { flush: true })));

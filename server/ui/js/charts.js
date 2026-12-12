@@ -125,8 +125,8 @@ export function lineChart(opts) {
     for (const m of opts.markers || []) {
       if (m.t < t0 || m.t > t1) continue;
       const g = s('g', { class: 'marker' });
-      g.append(s('line', { x1: x(m.t), x2: x(m.t), y1: mt, y2: mt + ih, style: { stroke: m.color || 'var(--muted)' } }));
-      if (m.label) g.append(s('text', { x: x(m.t) + 4, y: mt + 10, class: 'marker-label', style: { fill: m.color || 'var(--muted)' } }, m.label));
+      g.append(s('line', { x1: x(m.t), x2: x(m.t), y1: mt, y2: mt + ih, style: { stroke: m.color || 'var(--text-muted)' } }));
+      if (m.label) g.append(s('text', { x: x(m.t) + 4, y: mt + 10, class: 'marker-label', style: { fill: m.color || 'var(--text-muted)' } }, m.label));
       svg.append(g);
     }
     // draw back-to-front so the first series is on top
@@ -286,5 +286,5 @@ export function progress(frac, o = {}) {
 }
 
 // series palette, read from CSS variables so both themes work
-export const PALETTE = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--c6)', 'var(--c7)', 'var(--c8)'];
+export const PALETTE = ['var(--series-1)', 'var(--series-2)', 'var(--series-3)', 'var(--series-4)', 'var(--series-5)', 'var(--series-6)', 'var(--series-7)', 'var(--series-8)'];
 export const color = (i) => PALETTE[i % PALETTE.length];

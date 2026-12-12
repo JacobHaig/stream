@@ -12,7 +12,7 @@ import (
 	"io/fs"
 )
 
-//go:embed index.html app.css js fixtures
+//go:embed index.html app.css css js fixtures
 var files embed.FS
 
 // FS returns the dashboard files. The root holds index.html.
