@@ -1,4 +1,4 @@
-package main
+package memstat
 
 import (
 	"os"
@@ -6,16 +6,16 @@ import (
 	"strings"
 )
 
-// residentBytes returns the current and peak resident set of this process,
+// Resident returns the current and peak resident set of this process,
 // read from /proc/self/status (VmRSS and VmHWM, both in kibibytes).
-func residentBytes() (now, peak int64) {
+func Resident() (now, peak int64) {
 	data, err := os.ReadFile("/proc/self/status")
 	if err != nil {
 		return 0, 0
 	}
 	for line := range strings.Lines(string(data)) {
-		name, rest, ok := strings.Cut(line, ":")
-		if !ok {
+		name, rest, found := strings.Cut(line, ":")
+		if !found {
 			continue
 		}
 		var dst *int64

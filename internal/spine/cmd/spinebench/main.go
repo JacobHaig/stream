@@ -40,6 +40,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/uhstray-io/stream/internal/memstat"
 	"github.com/uhstray-io/stream/internal/spine"
 )
 
@@ -398,7 +399,7 @@ func measure(ctx context.Context, cfg config) (*Report, error) {
 	rep.SpineBudget = opt.Footprint()
 	rep.HarnessBytes = int64(cfg.batchSize)*int64(cfg.keySize+cfg.rowSize+48) + int64(cfg.lookups)*8
 	before := readGC()
-	baseRSS, _ := residentBytes()
+	baseRSS, _ := memstat.Resident()
 	if cfg.autoLimit {
 		cfg.memLimit = deriveMemoryLimit(rep.SpineBudget, baseRSS, rep.HarnessBytes)
 		debug.SetMemoryLimit(cfg.memLimit)
@@ -614,7 +615,7 @@ func measure(ctx context.Context, cfg config) (*Report, error) {
 	rep.GCCycles = after.cycles - before.cycles
 	rep.GCPauseP50Ms, rep.GCPauseP99Ms, rep.GCPauseMaxMs = pausePercentiles(before.pauses, after.pauses)
 	rep.HeapLiveBytes, rep.RuntimeBytes = after.heapLive, after.total
-	_, peak := residentBytes()
+	_, peak := memstat.Resident()
 	rep.BaseRSSBytes = baseRSS
 	rep.PeakRSSBytes = peak
 	// What the run should cost on top of whatever the process already
@@ -1005,7 +1006,7 @@ func (watch *memWatch) enter(name string) { watch.phase.Store(&name) }
 // peakPhase need no lock of their own; stop reads them after the sampler
 // has finished.
 func (watch *memWatch) sample() {
-	now, _ := residentBytes()
+	now, _ := memstat.Resident()
 	if now <= watch.peak {
 		return
 	}

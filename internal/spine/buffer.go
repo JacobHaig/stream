@@ -1,6 +1,7 @@
 package spine
 
 import (
+	"math/bits"
 	"slices"
 	"sort"
 )
@@ -15,13 +16,25 @@ type bufEntry struct {
 
 // buffer is the in-memory part of a spine: an append-only byte arena of
 // triples and a slice of (offset, weight) records. It is unsorted while
-// changes arrive and is sorted and consolidated once, by prepare, before it
-// is read or written. That is the shape the plan asks for: an epoch's
-// touched keys are sorted once per epoch, not kept in a tree.
+// changes arrive and is sorted and consolidated once, by prepare, before
+// it is written out or scanned. That is the shape the plan asks for: an
+// epoch's touched keys are sorted once per epoch, not kept in a tree.
+//
+// A point lookup does not sort it. An operator reads and writes the same
+// buffer all through an epoch, so sorting on every read would sort the
+// buffer once a row and cost the square of its size; the buffer that a
+// bulk load sorts once is the same buffer an operator reads thousands of
+// times. Lookups go through a hash chain over (key group, key) instead,
+// kept in two integer slices so that it holds no pointer either: buckets
+// holds the first record of each chain and next the one after it, both as
+// the record's place plus one, with zero for none.
 type buffer struct {
 	arena  []byte
 	ents   []bufEntry
 	sorted bool
+
+	buckets []uint32 // by hash of (group, key): first record plus one
+	next    []uint32 // by record: the next of the same chain, plus one
 
 	// arenaCap and entsCap are the reservations: both slices are
 	// allocated once at these sizes and never grow, so the buffer costs
@@ -41,7 +54,53 @@ func (b *buffer) reserve(budget int64) {
 	b.entsCap = max(64, int(budget/4)/16)
 	b.arena = make([]byte, 0, b.arenaCap)
 	b.ents = make([]bufEntry, 0, b.entsCap)
+	// Two buckets a record keeps the chains near one long, and both
+	// slices are allocated once, as the arena and the records are.
+	b.buckets = make([]uint32, 1<<bits.Len(uint(2*b.entsCap)))
+	b.next = make([]uint32, 0, b.entsCap)
 	b.sorted = true
+}
+
+// indexBytes is the memory the hash chains hold. Options.Footprint counts
+// it, so that the figure a worker derives its memory limit from stays the
+// whole of what the spine may hold.
+func (buf *buffer) indexBytes() int64 {
+	return int64(len(buf.buckets))*4 + int64(cap(buf.next))*4
+}
+
+// bucketOf is the chain a key belongs to.
+func (buf *buffer) bucketOf(group uint16, key string) uint32 {
+	if len(buf.buckets) == 0 {
+		return 0
+	}
+	return uint32(hashGroupKey(group, key)) & uint32(len(buf.buckets)-1)
+}
+
+// link puts record at onto its chain.
+func (buf *buffer) link(at int, group uint16, key string) {
+	if len(buf.buckets) == 0 {
+		return
+	}
+	bucket := buf.bucketOf(group, key)
+	for len(buf.next) <= at {
+		buf.next = append(buf.next, 0)
+	}
+	buf.next[at] = buf.buckets[bucket]
+	buf.buckets[bucket] = uint32(at) + 1
+}
+
+// reindex builds the chains again from the records, after prepare has
+// reordered and consolidated them.
+func (buf *buffer) reindex() {
+	clear(buf.buckets)
+	buf.next = buf.next[:0]
+	for at := range buf.ents {
+		group, key, _, _, err := decodeTriple(buf.arena, int(buf.ents[at].off))
+		if err != nil {
+			panic("spine: corrupt write buffer: " + err.Error())
+		}
+		buf.link(at, group, key)
+	}
 }
 
 // full reports whether adding an entry of n triple bytes would push either
@@ -58,11 +117,14 @@ func (b *buffer) add(e Entry) {
 	off := len(b.arena)
 	b.arena = appendTriple(b.arena, e.Group, e.Key, e.Row)
 	b.ents = append(b.ents, bufEntry{off: uint32(off), w: e.Weight})
+	b.link(len(b.ents)-1, e.Group, e.Key)
 	b.sorted = false
 }
 
 // bytes is the memory the buffer holds.
-func (b *buffer) bytes() int64 { return int64(len(b.arena)) + int64(len(b.ents))*16 }
+func (b *buffer) bytes() int64 {
+	return int64(len(b.arena)) + int64(len(b.ents))*16 + b.indexBytes()
+}
 
 // tripleBytes is how much of the arena an entry takes: the two lengths and
 // the key group cost at most three bytes each as varints.
@@ -122,6 +184,7 @@ func (b *buffer) prepare() {
 	}
 	b.ents = b.ents[:n]
 	b.sorted = true
+	b.reindex()
 }
 
 // search returns the index of the first record at or after (g, key).
@@ -133,13 +196,19 @@ func (b *buffer) search(g uint16, key string) int {
 	})
 }
 
-// lookup appends the rows of one key to dst.
+// lookup appends the rows of one key to dst, in no particular order: Get
+// consolidates what it collects, and adding weights does not depend on the
+// order. It walks the key's hash chain and never sorts, so an operator
+// that reads and writes the buffer all through an epoch pays the length of
+// one chain a read and not the size of the buffer.
 func (b *buffer) lookup(g uint16, key string, dst []Change) []Change {
-	b.prepare()
-	for i := b.search(g, key); i < len(b.ents); i++ {
-		e := b.at(i)
+	if len(b.buckets) == 0 {
+		return dst
+	}
+	for slot := b.buckets[b.bucketOf(g, key)]; slot != 0; slot = b.next[slot-1] {
+		e := b.at(int(slot) - 1)
 		if compareGK(e.Group, e.Key, g, key) != 0 {
-			break
+			continue
 		}
 		dst = append(dst, Change{Row: e.Row, Weight: e.Weight})
 	}
@@ -153,6 +222,8 @@ func (b *buffer) lookup(g uint16, key string, dst []Change) []Change {
 func (b *buffer) reset() {
 	b.arena = b.arena[:0]
 	b.ents = b.ents[:0]
+	b.next = b.next[:0]
+	clear(b.buckets)
 	b.sorted = true
 }
 
