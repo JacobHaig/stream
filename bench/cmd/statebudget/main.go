@@ -75,6 +75,7 @@ func run() int {
 	keep := flag.Bool("keep", false, "keep the run folder")
 	jsonOut := flag.String("json", "", "write the run's figures to this file as JSON")
 	seed := flag.Uint64("seed", 1, "random seed of the generated input")
+	showLog := flag.Bool("log", false, "print the engine's own log to standard error")
 	flag.Parse()
 
 	budget, err := parseSize(*budgetText)
@@ -127,13 +128,18 @@ func run() int {
 		countFiles(filepath.Join(landing, "customers"))+countFiles(filepath.Join(landing, "orders")))
 
 	start := time.Now()
-	if err := runPipeline(context.Background(), work, landing, budget); err != nil {
+	counters := &spineCounters{}
+	if *showLog {
+		counters.echo = slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug})
+	}
+	if err := runPipeline(context.Background(), work, landing, budget, counters); err != nil {
 		fmt.Fprintln(os.Stderr, "statebudget: run:", err)
 		return 1
 	}
 	wall := time.Since(start)
 
 	report, err := collect(work, *backend, budget, memLimit, inputRows, wall)
+	report.Spine = counters.found
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "statebudget:", err)
 		return 1
@@ -164,10 +170,10 @@ func pipeline(storage, landing string) *stream.Pipeline {
 
 // runPipeline runs the pipeline once over everything in the landing
 // folder, as `stream run --once` would.
-func runPipeline(ctx context.Context, work, landing string, budget int64) error {
+func runPipeline(ctx context.Context, work, landing string, budget int64, collector slog.Handler) error {
 	options := []engine.Option{
 		engine.Checkpoints(filepath.Join(work, "lake", "checkpoints")),
-		engine.Logger(slog.New(slog.DiscardHandler)),
+		engine.Logger(slog.New(collector)),
 		engine.Retries(0),
 	}
 	if budget > 0 {
@@ -246,19 +252,25 @@ func generateInto(dir string, count, perFile int, line func(out *strings.Builder
 
 // Report is what one run measured.
 type Report struct {
-	Backend      string           `json:"backend"`
-	Budget       int64            `json:"state_budget_bytes"`
-	MemoryLimit  int64            `json:"memory_limit_bytes"`
-	InputRows    int64            `json:"input_rows"`
-	WallMS       int64            `json:"wall_ms"`
-	RowsPerSec   float64          `json:"input_rows_per_second"`
-	PeakRSS      int64            `json:"peak_rss_bytes"`
-	RSSOverLimit float64          `json:"peak_rss_over_memory_limit"`
-	StateDisk    int64            `json:"state_disk_bytes"`
-	StateRuns    int              `json:"state_run_files"`
-	StateRatio   float64          `json:"state_over_budget"`
-	LakeDisk     int64            `json:"lake_disk_bytes"`
-	Tables       map[string]Check `json:"tables"`
+	Backend      string  `json:"backend"`
+	Budget       int64   `json:"state_budget_bytes"`
+	MemoryLimit  int64   `json:"memory_limit_bytes"`
+	InputRows    int64   `json:"input_rows"`
+	WallMS       int64   `json:"wall_ms"`
+	RowsPerSec   float64 `json:"input_rows_per_second"`
+	PeakRSS      int64   `json:"peak_rss_bytes"`
+	PeakPrivate  int64   `json:"peak_private_bytes"`
+	RSSOverLimit float64 `json:"peak_rss_over_memory_limit"`
+	// PrivateOverBudget is the figure a budget is answerable for: what
+	// the process committed for itself against what the operator state
+	// was allowed to hold.
+	PrivateOverBudget float64            `json:"peak_private_over_budget"`
+	StateDisk         int64              `json:"state_disk_bytes"`
+	StateRuns         int                `json:"state_run_files"`
+	StateRatio        float64            `json:"state_over_budget"`
+	LakeDisk          int64              `json:"lake_disk_bytes"`
+	Tables            map[string]Check   `json:"tables"`
+	Spine             map[string]float64 `json:"spine,omitempty"`
 }
 
 // Check is a table's row count and a checksum that does not depend on the
@@ -270,12 +282,14 @@ type Check struct {
 
 func collect(work, backend string, budget, memLimit, inputRows int64, wall time.Duration) (Report, error) {
 	_, peak := memstat.Resident()
+	_, peakPrivate := memstat.Private()
 	stateBytes, runs := treeBytes(filepath.Join(work, "lake", "state"))
 	lakeBytes, _ := treeBytes(filepath.Join(work, "lake"))
 	report := Report{
 		Backend: backend, Budget: budget, MemoryLimit: memLimit,
 		InputRows: inputRows, WallMS: wall.Milliseconds(), PeakRSS: peak,
-		StateDisk: stateBytes, StateRuns: runs, LakeDisk: lakeBytes,
+		PeakPrivate: peakPrivate,
+		StateDisk:   stateBytes, StateRuns: runs, LakeDisk: lakeBytes,
 		Tables: map[string]Check{},
 	}
 	if wall > 0 {
@@ -286,6 +300,7 @@ func collect(work, backend string, budget, memLimit, inputRows int64, wall time.
 	}
 	if budget > 0 {
 		report.StateRatio = float64(stateBytes) / float64(budget)
+		report.PrivateOverBudget = float64(peakPrivate) / float64(budget)
 	}
 	for _, name := range tables {
 		location := filepath.Join(work, "lake", "tables", name)
@@ -317,7 +332,7 @@ func hashString(text string) uint64 {
 
 func print(report Report) {
 	fmt.Printf("wall        %s, %.0f input rows a second\n", time.Duration(report.WallMS)*time.Millisecond, report.RowsPerSec)
-	fmt.Printf("peak RSS    %s", mib(report.PeakRSS))
+	fmt.Printf("peak RSS    %s working set, %s committed", mib(report.PeakRSS), mib(report.PeakPrivate))
 	if report.MemoryLimit > 0 {
 		fmt.Printf(", %.2fx the memory limit", report.RSSOverLimit)
 	}
@@ -327,6 +342,14 @@ func print(report Report) {
 			mib(report.StateDisk), report.StateRuns, report.StateRatio)
 	}
 	fmt.Printf("lake        %s on disk\n", mib(report.LakeDisk))
+	if lookups := report.Spine["lookups"]; lookups > 0 {
+		reads := report.Spine["cacheHits"] + report.Spine["cacheMisses"]
+		fmt.Printf("lookups     %.0f, %.1f block reads each, %.0f%% of them missed the cache\n",
+			lookups, reads/lookups, 100*report.Spine["cacheMisses"]/max(reads, 1))
+		fmt.Printf("spine work  %.0f runs written, %.0f compactions, %s written; %.1fs sorting, %.1fs flushing, %.1fs merging\n",
+			report.Spine["runsWritten"], report.Spine["compactions"], mib(int64(report.Spine["bytesWritten"])),
+			report.Spine["sortSeconds"], report.Spine["flushSeconds"], report.Spine["mergeSeconds"])
+	}
 	for _, name := range tables {
 		check := report.Tables[name]
 		fmt.Printf("table       %-16s %10d rows  %s\n", name, check.Rows, check.Checksum)
@@ -412,3 +435,37 @@ func mib(bytes int64) string {
 	}
 	return fmt.Sprintf("%.1f MiB", float64(bytes)/(1<<20))
 }
+
+// spineCounters picks the one record the engine logs about its disk-backed
+// operator state out of the log and throws the rest away. Reading it from
+// the log rather than from the engine keeps the figure in one place: what
+// the harness reports is what an operator would see in its own logs.
+type spineCounters struct {
+	found map[string]float64
+	echo  slog.Handler
+}
+
+func (counters *spineCounters) Enabled(context.Context, slog.Level) bool { return true }
+
+func (counters *spineCounters) Handle(ctx context.Context, record slog.Record) error {
+	if counters.echo != nil {
+		_ = counters.echo.Handle(ctx, record)
+	}
+	if record.Message != "disk-backed operator state" {
+		return nil
+	}
+	counters.found = map[string]float64{}
+	record.Attrs(func(attr slog.Attr) bool {
+		switch value := attr.Value.Any().(type) {
+		case int64:
+			counters.found[attr.Key] = float64(value)
+		case float64:
+			counters.found[attr.Key] = value
+		}
+		return true
+	})
+	return nil
+}
+
+func (counters *spineCounters) WithAttrs([]slog.Attr) slog.Handler { return counters }
+func (counters *spineCounters) WithGroup(string) slog.Handler      { return counters }

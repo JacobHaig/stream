@@ -39,6 +39,8 @@ type spineNode interface {
 	useSpine(dir string, share int64) error
 	// closeSpine releases the files the node's spines hold open.
 	closeSpine() error
+	// spineStats is what the node's spines have counted so far.
+	spineStats() spine.Stats
 }
 
 // UseSpine makes every operator of the graph that can keep its keyed state
@@ -92,6 +94,41 @@ func (graph *Graph) Spined() bool { return graph.spined }
 // closed, or its run files stay open and the directory cannot be cleaned.
 // A graph that was never given a spine holds nothing and Close does
 // nothing.
+// SpineStats adds up what every spine-backed operator of the graph has
+// counted. It is what a measurement needs to say why a run took the time
+// it did rather than only how long it took: a Z-set point lookup cannot
+// stop early, so it reads every run, and lookups against cache misses is
+// the figure that shows when the read path and not the write path is the
+// limit.
+func (graph *Graph) SpineStats() spine.Stats {
+	var total spine.Stats
+	for _, node := range graph.nodes {
+		backed, ok := innerOf(node).(spineNode)
+		if !ok {
+			continue
+		}
+		addStats(&total, backed.spineStats())
+	}
+	return total
+}
+
+// addStats adds every counter of one spine's stats into total.
+func addStats(total *spine.Stats, one spine.Stats) {
+	total.Adds += one.Adds
+	total.Flushes += one.Flushes
+	total.Compactions += one.Compactions
+	total.RunsWritten += one.RunsWritten
+	total.EntriesWritten += one.EntriesWritten
+	total.BytesWritten += one.BytesWritten
+	total.EntriesMerged += one.EntriesMerged
+	total.Lookups += one.Lookups
+	total.SortNanos += one.SortNanos
+	total.FlushNanos += one.FlushNanos
+	total.MergeNanos += one.MergeNanos
+	total.CacheHits += one.CacheHits
+	total.CacheMisses += one.CacheMisses
+}
+
 func (graph *Graph) Close() error {
 	var first error
 	for _, node := range graph.nodes {
@@ -182,6 +219,17 @@ func (join *JoinNode[L, R, K, O]) closeSpine() error {
 		return err
 	}
 	return leftErr
+}
+
+// spineStats implements spineNode.
+func (join *JoinNode[L, R, K, O]) spineStats() spine.Stats {
+	left, right, spined := join.spineIndexes()
+	if !spined {
+		return spine.Stats{}
+	}
+	total := left.store.Stats()
+	addStats(&total, right.store.Stats())
+	return total
 }
 
 // checkpointSpine implements checkpointNode.

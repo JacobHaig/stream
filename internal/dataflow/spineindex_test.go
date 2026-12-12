@@ -319,3 +319,20 @@ func TestSpineRunsAreTheCheckpoint(t *testing.T) {
 		}
 	}
 }
+
+// TestSpineStatsAreReported checks that what the spines counted reaches
+// the graph. A measurement that cannot say how many lookups a run made
+// cannot name what limited it, and a counter that silently reads zero
+// looks exactly like a fast run.
+func TestSpineStatsAreReported(t *testing.T) {
+	lefts, rights := spineBatches(10, 100, 200)
+	graph := spineGraph(t, t.TempDir())
+	runSpineGraph(t, graph, lefts, rights)
+	stats := graph.SpineStats()
+	if stats.Lookups == 0 {
+		t.Fatalf("the graph reports no lookups, but the join read its index for every row: %+v", stats)
+	}
+	if stats.Adds == 0 {
+		t.Fatalf("the graph reports no adds: %+v", stats)
+	}
+}

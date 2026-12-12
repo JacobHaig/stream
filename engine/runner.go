@@ -242,6 +242,7 @@ func (r *runner) markCaughtUp(ok bool) {
 func (r *runner) run(ctx context.Context) {
 	start := time.Now()
 	r.finish(ctx, start, r.loop(ctx))
+	r.logSpineStats()
 	// The graph may hold operator state open on disk. Nothing reads it
 	// after the run, and on Windows an open file cannot be deleted, so the
 	// next run of the same pipeline could not clean its scratch.
@@ -1314,6 +1315,29 @@ func (runner *runner) replaceGraph(graph *dataflow.Graph) {
 		}
 	}
 	runner.g = graph
+}
+
+// logSpineStats records what the run's disk-backed operator state did,
+// once, at the end of a run that had any. A throughput on its own cannot
+// be acted on: a Z-set point lookup cannot stop early, so it reads every
+// run of every level, and lookups against cache misses is what says
+// whether a slow run was limited by reading the state or by building it.
+func (runner *runner) logSpineStats() {
+	if runner.g == nil || !runner.g.Spined() {
+		return
+	}
+	stats := runner.g.SpineStats()
+	runner.log.Info("disk-backed operator state",
+		"pipeline", runner.def.p.Name(),
+		"lookups", stats.Lookups,
+		"cacheHits", stats.CacheHits,
+		"cacheMisses", stats.CacheMisses,
+		"runsWritten", stats.RunsWritten,
+		"compactions", stats.Compactions,
+		"bytesWritten", stats.BytesWritten,
+		"sortSeconds", float64(stats.SortNanos)/1e9,
+		"flushSeconds", float64(stats.FlushNanos)/1e9,
+		"mergeSeconds", float64(stats.MergeNanos)/1e9)
 }
 
 // sanitizePath makes a pipeline name usable as one path element.

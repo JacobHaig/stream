@@ -17,3 +17,5 @@
   The chains the previous commit added were allocated on top of MemBudget,
 - 2026-12-12 · feat/spine-state · perf(spine): make the write buffer's chain link free, and rebalance it (3 files)
   A uint32 beside an int64 is padded to sixteen bytes whatever goes between
+- 2026-12-12 · feat/spine-state · docs(spine): say that a point lookup must not sort the write buffer (2 files)
+  The README described the buffer as something sorted once and then read,
