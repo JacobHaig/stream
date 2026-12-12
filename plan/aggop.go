@@ -90,11 +90,26 @@ func aggregateOp(a Aggregate, in *op) (*op, error) {
 	wIn, nk := in.rel.width(), len(keys)
 	o.needIn = func([]bool) [][]bool { return [][]bool{needOf(wIn, reads)} }
 	o.add = func(g *gctx, ids []dataflow.NodeID) dataflow.NodeID {
-		agg := dataflow.Agg[row.Row, *aggAcc, row.Row]{
-			Add:    func(acc *aggAcc, r row.Row, w int64) *aggAcc { return addToAcc(specs, acc, r, w) },
-			Result: func(acc *aggAcc, _ int64) row.Row { return resultOf(specs, acc) },
+		agg := dataflow.Agg[row.Row, *aggAcc, *aggAcc]{
+			Add: func(acc *aggAcc, r row.Row, w int64) *aggAcc { return addToAcc(specs, acc, r, w) },
+			// The accumulator goes straight to out, which builds the
+			// group's row in one pass. Turning it into a row of its own
+			// first, and joining that to the key, built two rows and a
+			// builder for every group a batch touched.
+			Result: func(acc *aggAcc, _ int64) *aggAcc { return acc },
 		}
-		out := func(k, res row.Row) row.Row { return row.Concat(k, nk, res) }
+		// One builder for the node: a group node runs its output loop on
+		// one goroutine, as the key function next to it already assumes.
+		var builder row.Builder
+		out := func(key row.Row, acc *aggAcc) row.Row {
+			for i := range nk {
+				builder.Set(i, key.Get(i))
+			}
+			for i := range specs {
+				builder.Set(nk+i, slotValue(&specs[i], &acc.Slots[i]))
+			}
+			return builder.Row()
+		}
 		n := dataflow.NewGroup(ids[0], keyFunc(keys), agg, out)
 		return g.node(o.explain, rowNode(n, o.inputs, fixed(o.schema), detail))
 	}

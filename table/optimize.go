@@ -113,7 +113,7 @@ func Optimize(ctx context.Context, location string, opts ...OptimizeOption) (Opt
 			result.BytesWritten += written.Bytes
 		}
 		result.ChangesRemoved = changesBefore - totalRows(commit.Adds)
-		again, err := store.claimMaintenance(ctx, commit)
+		again, err := store.claimMaintenance(ctx, commit, current.versions)
 		if err != nil || again {
 			return again, err
 		}

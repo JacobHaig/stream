@@ -21,6 +21,12 @@ type op struct {
 	// columns each input must provide. nil means every input needs all.
 	needIn func(need []bool) [][]bool
 	add    func(g *gctx, in []dataflow.NodeID) dataflow.NodeID
+	// fuse, when it is not nil, folds a projection of plain output
+	// columns into the op's own rows: pick[i] is the op's column that
+	// becomes column i. The row the op would have built for the
+	// projection to throw away is then never built. It reports whether
+	// it took the projection; the caller keeps its own node when not.
+	fuse func(pick []int) bool
 }
 
 // gctx is the state of one graph build.

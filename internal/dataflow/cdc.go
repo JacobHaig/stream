@@ -43,18 +43,23 @@ func SCD2Stage[T, K, O comparable](key func(T) K, seq func(T) int64, isDelete fu
 // groupEvents splits a batch of events by key, keeping the order of keys and,
 // within a key, the arrival order. Changes with weight 0 are skipped; a
 // weight above 1 counts as one event.
+// The events map is also what says whether a key is new, so there is one
+// map here and not two: a keyOrder would hold the same keys a second time.
 func groupEvents[T any, K comparable](in zset.Batch[T], key func(T) K) ([]K, map[K][]T) {
-	var keys keyOrder[K]
+	var keys []K
 	events := map[K][]T{}
 	for _, c := range in {
 		if c.Weight <= 0 {
 			continue
 		}
 		k := key(c.Row)
-		keys.add(k)
-		events[k] = append(events[k], c.Row)
+		group, seen := events[k]
+		if !seen {
+			keys = append(keys, k)
+		}
+		events[k] = append(group, c.Row)
 	}
-	return keys.keys, events
+	return keys, events
 }
 
 // hasCodecs reports whether K and T both have a binary codec.
@@ -129,16 +134,11 @@ func (s *scd2[T, K, O]) step(in zset.Batch[T]) (zset.Batch[O], error) {
 		if len(fresh) == 0 {
 			continue
 		}
-		// Events before the first new one are unchanged, and so are their
-		// versions, except the one just before it: its ValidTo changes.
-		p, _ := slices.BinarySearchFunc(old, fresh[0].Seq, func(e scd2Event[T], q int64) int { return cmp.Compare(e.Seq, q) })
-		start := max(p-1, 0)
-		out = s.versions(out, old[start:], -1)
 		merged := mergeEvents(old, fresh)
+		out = s.versionDelta(out, old, merged, fresh)
 		s.state[k] = merged
 		s.counts.changed()
 		s.dirty.add(k, len(s.state))
-		out = s.versions(out, merged[start:], 1)
 	}
 	return zset.Consolidate(out), nil
 }
@@ -185,20 +185,73 @@ func mergeEvents[T any](old, fresh []scd2Event[T]) []scd2Event[T] {
 	return append(out, fresh[j:]...)
 }
 
-// versions appends to out the versions described by evs, each with weight w.
-// The last event of evs must be the last event of its key.
-func (s *scd2[T, K, O]) versions(out zset.Batch[O], evs []scd2Event[T], w int64) zset.Batch[O] {
-	for i, e := range evs {
-		if e.Delete {
+// versionAt builds the version of the event at index i of evs, whose last
+// event must be the last event of its key.
+func (s *scd2[T, K, O]) versionAt(evs []scd2Event[T], index int) O {
+	if index+1 < len(evs) {
+		return s.version(evs[index].Row, evs[index].Seq, evs[index+1].Seq, false)
+	}
+	return s.version(evs[index].Row, evs[index].Seq, 0, true)
+}
+
+// versionDelta appends to out the version changes that merging fresh into
+// old makes: first the versions that are no longer right, then the ones
+// that replace them and the versions of the new events.
+//
+// A version is its event's row, its sequence, the sequence of the event
+// after it, and whether it is the last. So a version changes only when its
+// event is new, or when a new event lands right after it. Every other
+// version of the key keeps exactly the row it had.
+//
+// Rebuilding the whole history instead, and letting the consolidation
+// cancel what did not change, cost 12 allocations for every version the
+// key already had: one late event against a history of 800 cost 9,655
+// allocations, where it now costs what the events around it cost.
+// TestLateCDCEventCostDoesNotGrowWithHistory holds that.
+//
+// The changes come out in the order consolidating the old two passes left
+// them, so the delta is the one the engine saw before, change for change.
+func (s *scd2[T, K, O]) versionDelta(out zset.Batch[O], old, merged, fresh []scd2Event[T]) zset.Batch[O] {
+	// The versions of old that a new event lands behind, retracted.
+	freshAt := 0
+	for i := range old {
+		for freshAt < len(fresh) && fresh[freshAt].Seq < old[i].Seq {
+			freshAt++
+		}
+		if freshAt == len(fresh) {
+			break
+		}
+		if i+1 < len(old) && fresh[freshAt].Seq >= old[i+1].Seq {
 			continue
 		}
-		var v O
-		if i+1 < len(evs) {
-			v = s.version(e.Row, e.Seq, evs[i+1].Seq, false)
-		} else {
-			v = s.version(e.Row, e.Seq, 0, true)
+		if old[i].Delete {
+			continue
 		}
-		out = append(out, zset.Change[O]{Row: v, Weight: w})
+		out = append(out, zset.Change[O]{Row: s.versionAt(old, i), Weight: -1})
+	}
+	// The versions of merged that are new: the new events themselves, and
+	// the events a new event landed behind, with their new successor.
+	oldAt := 0
+	for i := range merged {
+		fromOld := oldAt < len(old) && merged[i].Seq == old[oldAt].Seq
+		nextIsNew := false
+		if i+1 < len(merged) {
+			lookAhead := oldAt
+			if fromOld {
+				lookAhead++
+			}
+			nextIsNew = lookAhead >= len(old) || merged[i+1].Seq != old[lookAhead].Seq
+		}
+		if fromOld {
+			oldAt++
+			if !nextIsNew {
+				continue
+			}
+		}
+		if merged[i].Delete {
+			continue
+		}
+		out = append(out, zset.Change[O]{Row: s.versionAt(merged, i), Weight: 1})
 	}
 	return out
 }

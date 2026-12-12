@@ -54,6 +54,11 @@ type Writer struct {
 	// The table's schema as of version known (dynamic tables only).
 	schema        *row.Schema
 	schemaVersion int64
+
+	// versions is the table's protocol: the highest any commit the writer
+	// has read records. The next commit carries it forward, raised by
+	// whatever features that commit itself uses.
+	versions protocolVersions
 }
 
 // OpenWriter returns a Writer for the table at location. The table does not
@@ -69,7 +74,9 @@ func OpenWriter(ctx context.Context, location string, id WriterID) (*Writer, err
 	return newWriter(s, id), nil
 }
 
-func newWriter(s *store, id WriterID) *Writer { return &Writer{s: s, id: id} }
+func newWriter(s *store, id WriterID) *Writer {
+	return &Writer{s: s, id: id, versions: protocolV1}
+}
 
 // LastCommitBytes returns the bytes that the writer's last Commit or
 // CommitRows stored: its data file plus its log entry. A commit of an empty
@@ -135,7 +142,7 @@ func (w *Writer) ID() WriterID { return w.id }
 // created again) since, the Writer forgets what it knew and reads the log
 // again, so a Writer that outlives a Drop starts from the new log.
 func (w *Writer) Commit(ctx context.Context, epoch uint64, changes iter.Seq2[any, int64]) (version int64, committed bool, err error) {
-	return w.commit(ctx, epoch, nil, func(ctx context.Context, path string) (AddFile, counts, error) {
+	return w.commit(ctx, epoch, nil, jsonLinesFormat, func(ctx context.Context, path string) (AddFile, counts, error) {
 		return w.s.writeDataFile(ctx, path, func(buf *bufio.Writer) (counts, error) {
 			enc := json.NewEncoder(buf)
 			enc.SetEscapeHTML(false)
@@ -163,8 +170,9 @@ func (w *Writer) Commit(ctx context.Context, epoch uint64, changes iter.Seq2[any
 // commit is the commit path shared by Commit (schema == nil, typed rows) and
 // CommitRows (dynamic rows with their schema). write writes the data file
 // at path and returns it and its changes; with no changes it writes no file
-// and returns zero.
-func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, write func(ctx context.Context, path string) (AddFile, counts, error)) (version int64, committed bool, err error) {
+// and returns zero. fileFormat is the format version write stores the file
+// in, which decides whether this commit raises the table's protocol.
+func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, fileFormat int, write func(ctx context.Context, path string) (AddFile, counts, error)) (version int64, committed bool, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.lastBytes, w.lastCommit = 0, CommitStats{}
@@ -220,16 +228,16 @@ func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, w
 			SchemaVersion: sv,
 			Schema:        newSchema,
 		}
-		logBytes, err := w.s.claim(ctx, c)
+		claimed, logBytes, err := w.s.claim(ctx, c, w.versions, fileFormat)
 		if err == nil {
 			w.tableID = tableID
-			w.observe(c)
-			w.sawOwner(c)
-			w.record(c.Version, epoch)
-			w.s.writeHint(ctx, c.Version)
+			w.observe(claimed)
+			w.sawOwner(claimed)
+			w.record(claimed.Version, epoch)
+			w.s.writeHint(ctx, claimed.Version)
 			w.lastBytes = dataBytes + logBytes
-			w.lastCommit = statsOf(c, dataBytes, logBytes)
-			return c.Version, true, nil
+			w.lastCommit = statsOf(claimed, dataBytes, logBytes)
+			return claimed.Version, true, nil
 		}
 		// Another writer took the version, or the outcome is unknown. Read
 		// what the log holds now.
@@ -241,7 +249,7 @@ func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, w
 			// The claim did land (its outcome was unknown).
 			w.s.writeHint(ctx, mine)
 			w.lastBytes = dataBytes + logBytes
-			w.lastCommit = statsOf(c, dataBytes, logBytes)
+			w.lastCommit = statsOf(claimed, dataBytes, logBytes)
 			return mine, true, nil
 		}
 		if w.has && w.last.Epoch >= epoch {
@@ -309,8 +317,10 @@ func (w *Writer) schemaFor(given *row.Schema) (int64, *row.Schema, error) {
 	return 0, nil, w.s.errorf("breaking schema change %v -> %v (%v): the table needs a full refresh", cur, given, forward)
 }
 
-// observe updates the writer's view of the table schema with commit c.
+// observe updates the writer's view of the table schema and protocol with
+// commit c.
 func (w *Writer) observe(c Commit) {
+	w.versions = w.versions.highest(protocolOf(c))
 	w.schemaVersion = c.SchemaVersion
 	if c.Schema != nil {
 		w.schema = c.Schema
@@ -452,6 +462,7 @@ func (w *Writer) reset() {
 	w.owner, w.hasOwner = WriterID{}, false
 	w.schema, w.schemaVersion = nil, 0
 	w.rows, w.rowsKnown = 0, false
+	w.versions = protocolV1
 }
 
 // load reads the latest version, the writer's last epoch and the table's
@@ -471,6 +482,7 @@ func (w *Writer) load(ctx context.Context, txn string) (mine int64, err error) {
 		if err != nil {
 			return 0, err
 		}
+		w.versions = w.versions.highest(protocolOf(c))
 		if v == latest {
 			w.tableID = c.TableID
 			w.schemaVersion = c.SchemaVersion

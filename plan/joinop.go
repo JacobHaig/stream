@@ -55,6 +55,11 @@ type joinPlan struct {
 	resid        []Expr // bound against the combined relation
 	residB       *bexpr
 	comb         rel
+	// pick, when it is not nil, is a projection of plain columns folded
+	// into the join: pick[i] is the column of the joined row that
+	// becomes column i, the right side's columns counting from lw. The
+	// joined row is then never built.
+	pick []int
 }
 
 // joinOp compiles j. above holds the conjuncts of a WHERE directly over the
@@ -305,6 +310,18 @@ func (jp *joinPlan) op(out rel) *op {
 		return [][]bool{ln, rn}
 	}
 
+	// A plain-column projection directly over the join is folded into the
+	// join's own row functions, so the wide joined row it would have
+	// thrown away is never built. A semi or anti join emits its left row
+	// rather than a pair, and a residual predicate reads the joined row
+	// by position, so neither takes one.
+	o.fuse = func(pick []int) bool {
+		if semi || jp.residB != nil {
+			return false
+		}
+		jp.pick = pick
+		return true
+	}
 	o.add = func(g *gctx, ids []dataflow.NodeID) dataflow.NodeID {
 		n, after := jp.node(ids[0], ids[1])
 		if after == nil {
@@ -335,8 +352,11 @@ func (jp *joinPlan) node(li, ri dataflow.NodeID) (dataflow.Node, func(row.Row) b
 	if jp.residB != nil {
 		resid = jp.residB.pred()
 	}
-	pair := func(l, r row.Row) row.Row { return row.Concat(tl(l), lw, tr(r)) }
-	match := func(l, r row.Row) bool { return resid(pair(l, r)) }
+	// A residual predicate reads the joined row by position, so it always
+	// gets the whole row; a join with one never folds a projection in.
+	joined := func(l, r row.Row) row.Row { return row.Concat(tl(l), lw, tr(r)) }
+	match := func(l, r row.Row) bool { return resid(joined(l, r)) }
+	pair, leftOnly, rightOnly := joinRows(jp.pick, tl, tr, lw)
 
 	switch jp.kind {
 	case SemiJoin, AntiJoin:
@@ -356,7 +376,6 @@ func (jp *joinPlan) node(li, ri dataflow.NodeID) (dataflow.Node, func(row.Row) b
 	for _, k := range append(slices.Clone(jp.lkeys), jp.rkeys...) {
 		parallel = parallel && !k.volatile
 	}
-	rightOnly := func(r row.Row) row.Row { return row.Concat(row.Row{}, lw, tr(r)) }
 	switch jp.kind {
 	case RightJoin:
 		// A right join is a left join with the sides swapped.
@@ -367,22 +386,60 @@ func (jp *joinPlan) node(li, ri dataflow.NodeID) (dataflow.Node, func(row.Row) b
 		}
 		if parallel {
 			n.Parallel(func() dataflow.JoinFuncs[row.Row, row.Row, row.Row, row.Row] {
+				partPair, _, partRight := joinRows(jp.pick, tl, tr, lw)
+				swap := func(r, l row.Row) row.Row { return partPair(l, r) }
 				return dataflow.JoinFuncs[row.Row, row.Row, row.Row, row.Row]{
-					LeftKey: nullKeyFunc(jp.rkeys, 2), RightKey: nullKeyFunc(jp.lkeys, 1), Pair: swapped, LeftOnly: rightOnly}
+					LeftKey: nullKeyFunc(jp.rkeys, 2), RightKey: nullKeyFunc(jp.lkeys, 1), Pair: swap, LeftOnly: partRight}
 			})
 		}
 		return n, nil
 	}
 	mode := map[JoinKind]dataflow.JoinMode{InnerJoin: dataflow.InnerJoin, LeftJoin: dataflow.LeftJoin, FullJoin: dataflow.FullJoin}[jp.kind]
-	n := dataflow.NewJoin(mode, li, ri, lk, rk, pair, tl, rightOnly)
+	n := dataflow.NewJoin(mode, li, ri, lk, rk, pair, leftOnly, rightOnly)
 	if resid != nil {
 		n.WithMatch(match)
 	}
 	if parallel {
 		n.Parallel(func() dataflow.JoinFuncs[row.Row, row.Row, row.Row, row.Row] {
+			partPair, partLeft, partRight := joinRows(jp.pick, tl, tr, lw)
 			return dataflow.JoinFuncs[row.Row, row.Row, row.Row, row.Row]{
-				LeftKey: nullKeyFunc(jp.lkeys, 1), RightKey: nullKeyFunc(jp.rkeys, 2), Pair: pair, LeftOnly: tl, RightOnly: rightOnly}
+				LeftKey: nullKeyFunc(jp.lkeys, 1), RightKey: nullKeyFunc(jp.rkeys, 2), Pair: partPair, LeftOnly: partLeft, RightOnly: partRight}
 		})
 	}
 	return n, nil
+}
+
+// joinRows returns the three functions that build a join's output rows:
+// the row for a matched pair, the row for a left row with no match, and
+// the row for a right row with no match.
+//
+// With a projection folded in, pick[i] is the column of the joined row
+// that becomes column i, the right side's columns counting from
+// leftWidth, and the rows are written straight from the two input rows,
+// so the wide joined row is never built. A column past the end of a side
+// reads as NULL, which is what the joined row held there, so these are
+// the rows the separate projection gave.
+//
+// Each call gives a set of its own, because a folded set keeps a builder
+// and the parts of a parallel probe must not share one.
+func joinRows(pick []int, truncLeft, truncRight func(row.Row) row.Row, leftWidth int) (func(row.Row, row.Row) row.Row, func(row.Row) row.Row, func(row.Row) row.Row) {
+	if pick == nil {
+		return func(left, right row.Row) row.Row { return row.Concat(truncLeft(left), leftWidth, truncRight(right)) },
+			truncLeft,
+			func(right row.Row) row.Row { return row.Concat(row.Row{}, leftWidth, truncRight(right)) }
+	}
+	var builder row.Builder
+	build := func(left, right row.Row) row.Row {
+		for index, column := range pick {
+			if column < leftWidth {
+				builder.Set(index, left.Get(column))
+			} else {
+				builder.Set(index, right.Get(column-leftWidth))
+			}
+		}
+		return builder.Row()
+	}
+	return build,
+		func(left row.Row) row.Row { return build(left, row.Row{}) },
+		func(right row.Row) row.Row { return build(row.Row{}, right) }
 }
