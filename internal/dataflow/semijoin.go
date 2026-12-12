@@ -82,6 +82,13 @@ func (n *SemiJoinNode[T, U, K]) Step(_ context.Context, inputs []any) (any, erro
 		dR[k] += c.Weight
 		keys.add(k)
 	}
+	// The key of a left row is wanted twice, to test it and to index it.
+	// A key function over rows builds a row, so computing it twice costs
+	// an allocation per row for nothing.
+	leftKeys := make([]K, len(dl))
+	for i, c := range dl {
+		leftKeys[i] = n.lk(c.Row)
+	}
 	var out zset.Batch[T]
 	// Keys whose match status flips emit or retract all their old left rows.
 	for _, k := range keys.keys {
@@ -99,13 +106,13 @@ func (n *SemiJoinNode[T, U, K]) Step(_ context.Context, inputs []any) (any, erro
 	}
 	// New left rows pass when their key matches (semi) or does not (anti)
 	// in the new state.
-	for _, c := range dl {
-		k := n.lk(c.Row)
+	for i, c := range dl {
+		k := leftKeys[i]
 		if (n.right[k]+dR[k] > 0) != n.anti {
 			out = append(out, c)
 		}
 	}
-	addBatch(n.left, &n.counts, dl, n.lk)
+	addBatchKeyed(n.left, &n.counts, leftKeys, dl)
 	// A weight in right is never 0, so an old of 0 means the key was not
 	// there, and t != old means this Step wrote a new weight.
 	for _, k := range keys.keys {
@@ -126,12 +133,19 @@ func (n *SemiJoinNode[T, U, K]) Step(_ context.Context, inputs []any) (any, erro
 
 // stepResidual is Step with a residual predicate.
 func (n *SemiJoinNode[T, U, K]) stepResidual(dl zset.Batch[T], dr zset.Batch[U]) zset.Batch[T] {
+	// Each side's keys are wanted twice, to order them and to index the
+	// rows, and a key function over rows builds a row, so they are built
+	// once and kept.
+	leftKeys := make([]K, len(dl))
+	rightKeys := make([]K, len(dr))
 	var keys keyOrder[K]
-	for _, c := range dl {
-		keys.add(n.lk(c.Row))
+	for i, c := range dl {
+		leftKeys[i] = n.lk(c.Row)
+		keys.add(leftKeys[i])
 	}
-	for _, c := range dr {
-		keys.add(n.rk(c.Row))
+	for i, c := range dr {
+		rightKeys[i] = n.rk(c.Row)
+		keys.add(rightKeys[i])
 	}
 	var out zset.Batch[T]
 	emit := func(k K, sign int64) {
@@ -152,8 +166,8 @@ func (n *SemiJoinNode[T, U, K]) stepResidual(dl zset.Batch[T], dr zset.Batch[U])
 	for _, k := range keys.keys {
 		emit(k, -1)
 	}
-	addBatch(n.left, &n.counts, dl, n.lk)
-	addBatch(n.rightRows, &n.counts, dr, n.rk)
+	addBatchKeyed(n.left, &n.counts, leftKeys, dl)
+	addBatchKeyed(n.rightRows, &n.counts, rightKeys, dr)
 	for _, k := range keys.keys {
 		emit(k, 1)
 	}

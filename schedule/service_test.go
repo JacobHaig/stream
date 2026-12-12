@@ -54,10 +54,12 @@ func (l *lake) drop(t testing.TB, rows int) {
 	}
 }
 
-// ingest reads the landing folder into a streaming table "views".
-func (l *lake) ingest() *stream.Pipeline {
+// ingest reads the landing folder into a streaming table "views". The
+// options go to the folder it reads, such as SettleFor for a writer that
+// appends to a file under its final name.
+func (l *lake) ingest(opts ...stream.ReadOption) *stream.Pipeline {
 	p := stream.NewPipeline("ingest", stream.Storage(l.storage))
-	raw := p.ReadFiles("view_files", l.landing+"/", stream.JSON)
+	raw := p.ReadFiles("view_files", l.landing+"/", stream.JSON, opts...)
 	p.StreamingTable("views", raw)
 	return p
 }
@@ -378,6 +380,12 @@ func TestSourceErrorFails(t *testing.T) {
 	if !strings.Contains(u.Error, "part-bad.json") {
 		t.Errorf("error = %q, want the bad file named", u.Error)
 	}
+	// The update is in the history a moment before the pipeline's own
+	// state follows it, so wait for the state rather than look once.
+	waitFor(t, "the pipeline to show the failure", func() bool {
+		p, _ := h.svc.Snapshot("ingest")
+		return p.State == observe.PipelineFailed
+	})
 	time.Sleep(200 * time.Millisecond)
 	failed := 0
 	for _, u := range h.updates("ingest") {

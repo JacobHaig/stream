@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/zset"
@@ -148,7 +149,6 @@ func TestEachRowBlockStops(t *testing.T) {
 	for i := range 2000 {
 		data = appendRowLine(data, 1, row.Make(row.Int(int64(i))))
 	}
-	before := runtime.NumGoroutine()
 
 	boom := errors.New("boom")
 	err := eachRowBlock(context.Background(), &errAfter{r: bytes.NewReader(data), err: boom}, func(zset.Batch[row.Row]) error { return nil })
@@ -175,7 +175,42 @@ func TestEachRowBlockStops(t *testing.T) {
 		t.Fatalf("cancelled: got %v", err)
 	}
 
-	if after := runtime.NumGoroutine(); after > before {
-		t.Fatalf("%d goroutines before, %d after", before, after)
+	if left := waitForBlockGoroutines(); left > 0 {
+		t.Fatalf("%d goroutine of eachRowBlock is still running", left)
 	}
+}
+
+// blockGoroutines counts the goroutines that are inside eachRowBlock: its
+// reader and its decoders, which all run in closures of that function.
+// Counting them by name, rather than counting every goroutine of the
+// process, keeps the check about this code: a finalizer or a goroutine
+// another package starts does not change the number.
+func blockGoroutines() int {
+	stacks := make([]byte, 1<<16)
+	for {
+		// A dump that filled the buffer may have been cut short, and a
+		// goroutine cut off is one this would not count.
+		if size := runtime.Stack(stacks, true); size < len(stacks) {
+			stacks = stacks[:size]
+			break
+		}
+		stacks = make([]byte, 2*len(stacks))
+	}
+	return bytes.Count(stacks, []byte("table.eachRowBlock.func"))
+}
+
+// waitForBlockGoroutines returns how many goroutines of eachRowBlock are
+// left once they have had a moment to go. eachRowBlock waits for its own
+// goroutines before it returns, so the count is normally zero at once; a
+// goroutine that has returned can still be in the stacks for an instant,
+// and one that leaked stays there for the whole second.
+func waitForBlockGoroutines() int {
+	left := 0
+	for range 100 {
+		if left = blockGoroutines(); left == 0 {
+			return 0
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return left
 }
