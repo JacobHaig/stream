@@ -36,7 +36,7 @@ type Document struct {
 // Node is one step. Fields are text whatever the field's type is, because
 // that is what the user typed and what the error spans are measured in.
 type Node struct {
-	NodeID   string            `json:"nodeID"`
+	NodeID   string            `json:"id"`
 	Kind     string            `json:"kind"`
 	Position Position          `json:"position"`
 	Fields   map[string]string `json:"fields"`

@@ -255,7 +255,8 @@ export function createCanvas(host, doc, handlers) {
   // free, the new step is wired to it: connecting up is the next thing a
   // person wants, and asking for a second gesture to get it is a tax.
   function place(kindName, left, top) {
-    const node = makeNode(kindName, left, top);
+    const spot = clearOf(left, top);
+    const node = makeNode(kindName, spot.left, spot.top);
     state.doc.nodes.push(node);
     const previous = state.selected ? nodeById(state.doc, state.selected) : lastWithFreeOutput();
     let autoWired = null;
@@ -269,6 +270,66 @@ export function createCanvas(host, doc, handlers) {
     select(node.id);
     handlers.onChange('added a ' + (kindOf(kindName) || {}).label);
     return node;
+  }
+
+  // clearOf slides a dropped step down until it is not on top of one
+  // that is already there. Dropping a step onto another hides both, and
+  // the person who did it cannot see what they have made.
+  // homeView puts the start of the pipeline at the top left, at full
+  // size. It is what a canvas opens on: fitting a long pipeline into the
+  // canvas shrinks the text past reading, and a person opening a
+  // pipeline wants to read the first step, not survey the whole thing.
+  // The Fit button is there for surveying.
+  function homeView() {
+    if (!state.doc.nodes.length) return;
+    const box = root.getBoundingClientRect();
+    if (box.width < 1 || box.height < 1) {
+      requestAnimationFrame(homeView);
+      return;
+    }
+    const left = Math.min(...state.doc.nodes.map((node) => node.position.x));
+    const top = Math.min(...state.doc.nodes.map((node) => node.position.y));
+    view.zoom = 1;
+    view.panX = 40 - left;
+    view.panY = 40 - top;
+    applyView();
+  }
+
+  // fitView centres the whole pipeline in the canvas.
+  function fitView() {
+    if (!state.doc.nodes.length) return;
+    const box = root.getBoundingClientRect();
+    // A page fits its canvas while it is building it, before the router
+    // has put it on screen, so the canvas has no size yet. Wait a frame
+    // rather than centring on a box of nothing, which leaves every step
+    // above the top edge.
+    if (box.width < 1 || box.height < 1) {
+      requestAnimationFrame(fitView);
+      return;
+    }
+    const left = Math.min(...state.doc.nodes.map((node) => node.position.x));
+    const right = Math.max(...state.doc.nodes.map((node) => node.position.x + NODE_WIDTH));
+    const top = Math.min(...state.doc.nodes.map((node) => node.position.y));
+    const bottom = Math.max(...state.doc.nodes.map((node) => node.position.y + NODE_HEIGHT));
+    const zoom = Math.min(1.2,
+      (box.width - 80) / Math.max(1, right - left),
+      (box.height - 80) / Math.max(1, bottom - top));
+    view.zoom = Math.max(0.3, zoom);
+    view.panX = (box.width - (right - left) * view.zoom) / 2 - left * view.zoom;
+    view.panY = (box.height - (bottom - top) * view.zoom) / 2 - top * view.zoom;
+    applyView();
+  }
+
+  function clearOf(left, top) {
+    const margin = 16;
+    for (let tries = 0; tries < 40; tries++) {
+      const clash = state.doc.nodes.some((other) =>
+        Math.abs(other.position.x - left) < NODE_WIDTH + margin &&
+        Math.abs(other.position.y - top) < NODE_HEIGHT + margin);
+      if (!clash) break;
+      top += NODE_HEIGHT + margin;
+    }
+    return { left, top };
   }
 
   function lastWithFreeOutput() {
@@ -286,8 +347,34 @@ export function createCanvas(host, doc, handlers) {
     const previous = state.selected;
     state.selected = id;
     if (previous) { const node = nodeById(state.doc, previous); if (node) drawNode(node); }
-    if (id) { const node = nodeById(state.doc, id); if (node) drawNode(node); }
+    if (id) {
+      const node = nodeById(state.doc, id);
+      if (node) { drawNode(node); bringIntoView(node); }
+    }
     handlers.onSelect(id);
+  }
+
+  // bringIntoView pans until the picked step is on screen. The panel on
+  // the right edits whichever step is picked, and editing a step you
+  // cannot see is editing blind.
+  function bringIntoView(node) {
+    const box = root.getBoundingClientRect();
+    if (box.width < 1) return;
+    const margin = 24;
+    const left = node.position.x * view.zoom + view.panX;
+    const top = node.position.y * view.zoom + view.panY;
+    const right = left + NODE_WIDTH * view.zoom;
+    const bottom = top + NODE_HEIGHT * view.zoom;
+    let movedX = 0;
+    let movedY = 0;
+    if (left < margin) movedX = margin - left;
+    else if (right > box.width - margin) movedX = box.width - margin - right;
+    if (top < margin) movedY = margin - top;
+    else if (bottom > box.height - margin) movedY = box.height - margin - bottom;
+    if (!movedX && !movedY) return;
+    view.panX += movedX;
+    view.panY += movedY;
+    applyView();
   }
 
   function pushUndo(entry) {
@@ -413,19 +500,8 @@ export function createCanvas(host, doc, handlers) {
       drawAll();
     },
     recordField(id, field, previousValue) { pushUndo({ kind: 'field', id, field, value: previousValue }); },
-    fit() {
-      if (!state.doc.nodes.length) return;
-      const box = root.getBoundingClientRect();
-      const left = Math.min(...state.doc.nodes.map((node) => node.position.x));
-      const right = Math.max(...state.doc.nodes.map((node) => node.position.x + NODE_WIDTH));
-      const top = Math.min(...state.doc.nodes.map((node) => node.position.y));
-      const bottom = Math.max(...state.doc.nodes.map((node) => node.position.y + NODE_HEIGHT));
-      const zoom = Math.min(1.2, (box.width - 80) / Math.max(1, right - left), (box.height - 80) / Math.max(1, bottom - top));
-      view.zoom = Math.max(0.3, zoom);
-      view.panX = (box.width - (right - left) * view.zoom) / 2 - left * view.zoom;
-      view.panY = (box.height - (bottom - top) * view.zoom) / 2 - top * view.zoom;
-      applyView();
-    },
+    fit: fitView,
+    home: homeView,
   };
 }
 

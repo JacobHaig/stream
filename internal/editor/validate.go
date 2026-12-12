@@ -198,6 +198,35 @@ func Validate(ctx context.Context, document *Document, options Options) *Result 
 			result.Nodes[nodeID].BlockedBy = cause
 		}
 	}
+	// One mistake must not blank the steps that are fine. plan.Compile
+	// gives back no program at all when any table fails, so the columns
+	// of every healthy step would vanish the moment a column name is
+	// mistyped three steps along — and those are exactly the columns the
+	// person needs to fix it. Compile the healthy part again on its own.
+	if program == nil && len(wrong) > 0 {
+		healthy := map[string]bool{}
+		for nodeID := range checkable {
+			if result.Nodes[nodeID].State == StateOK {
+				healthy[nodeID] = true
+			}
+		}
+		if len(healthy) > 0 {
+			if only, err := document.Generate(Expanded, healthy); err == nil {
+				second := stream.NewPipeline(pipelineName(document), stream.Storage(options.Storage))
+				for _, file := range only.Files {
+					second.SQLFile(file.Name, file.Text)
+				}
+				if logicalAgain, err := second.Plan(); err == nil {
+					// Its errors are not reported: the first pass already
+					// said what is wrong, and this pass exists only to
+					// learn the columns of what is right.
+					if programAgain, err := plan.Compile(ctx, logicalAgain); err == nil {
+						program = programAgain
+					}
+				}
+			}
+		}
+	}
 	if program != nil {
 		for _, nodeID := range order {
 			if info := program.Table(nodeID); info != nil {

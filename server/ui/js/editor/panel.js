@@ -28,6 +28,7 @@ export function createPanel(host, handlers) {
   let problems = [];
 
   function draw() {
+    const typing = whereTheCaretIs();
     clear(host);
     if (!node) {
       host.append(h('div', { class: 'empty-state small' },
@@ -64,6 +65,36 @@ export function createPanel(host, handlers) {
       host.append(h('details', { class: 'ed-columns-out' },
         h('summary', null, `Columns out (${found.columns.length})`),
         columnList(found.columns)));
+    }
+    putTheCaretBack(typing);
+  }
+
+  // The panel is rebuilt every time the planner answers, which is while
+  // the person is still typing. Without these two, each answer would
+  // take the caret out of the field and shut the completion list, so the
+  // field would fight the person who is using it.
+  function whereTheCaretIs() {
+    const active = host.ownerDocument.activeElement;
+    if (!active || !host.contains(active)) return null;
+    const owner = active.closest('[data-field]');
+    if (!owner) return null;
+    return {
+      field: owner.getAttribute('data-field'),
+      start: active.selectionStart,
+      end: active.selectionEnd,
+      text: active.value,
+    };
+  }
+
+  function putTheCaretBack(typing) {
+    if (!typing) return;
+    const input = host.querySelector(
+      'input[data-field="' + typing.field + '"], select[data-field="' + typing.field + '"]');
+    if (!input) return;
+    if (typing.text !== undefined && input.value !== typing.text) input.value = typing.text;
+    input.focus(); // which reopens the completion list, where it was
+    if (input.setSelectionRange && typing.start !== null && typing.start !== undefined) {
+      input.setSelectionRange(typing.start, typing.end);
     }
   }
 

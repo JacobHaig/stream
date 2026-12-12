@@ -27,10 +27,11 @@ export async function mount(ctx) {
   const el = h('div', { class: 'ed-page' });
   const status = h('span', { class: 'ed-status', id: 'ed-status' }, 'Ready.');
   const health = h('span', { class: 'badge', id: 'ed-health' }, '');
+  const trouble = h('span', { class: 'ed-trouble', id: 'ed-trouble' }, '');
   const saveButton = h('button', { class: 'btn primary', id: 'ed-save-btn' }, 'Save as SQL');
   const bar = h('div', { class: 'toolbar' },
     h('strong', null, pipeline),
-    health, status,
+    health, trouble, status,
     h('span', { class: 'spacer' }),
     h('button', { class: 'btn', id: 'ed-undo-btn', title: 'Ctrl+Z' }, 'Undo'),
     h('button', { class: 'btn', id: 'ed-redo-btn', title: 'Ctrl+Shift+Z' }, 'Redo'),
@@ -124,7 +125,7 @@ export async function mount(ctx) {
   let typingNode = null;
 
   canvas.draw();
-  canvas.fit();
+  canvas.home();
   panel.show(null, null);
 
   bar.querySelector('#ed-undo-btn').addEventListener('click', () => canvas.undo());
@@ -160,13 +161,27 @@ export async function mount(ctx) {
   const schedule = debounce(validate, 180);
 
   function showHealth(result) {
-    const errors = result.problems.filter((problem) => problem.severity === 'error').length;
+    const wrong = result.problems.filter((problem) => problem.severity === 'error');
     clear(health);
-    health.className = 'badge ' + (errors ? 'sem-error' : 'sem-ok');
-    health.append(errors
-      ? `${errors} problem${errors === 1 ? '' : 's'}`
+    health.className = 'badge ' + (wrong.length ? 'sem-error' : 'sem-ok');
+    health.append(wrong.length
+      ? `${wrong.length} problem${wrong.length === 1 ? '' : 's'}`
       : `${canvas.state.doc.nodes.length} steps check out`);
-    health.title = `checked in ${result.took_ms.toFixed(2)} ms`;
+    health.title = wrong.length
+      ? wrong.map((problem) => problem.message).join('\n')
+      : `checked in ${result.took_ms.toFixed(2)} ms`;
+
+    // A problem the planner could not place on a step would otherwise be
+    // a count with nowhere to click. Say it in words next to the count,
+    // and let the count itself jump to the first step that is wrong.
+    clear(trouble);
+    const loose = wrong.filter((problem) => !problem.node);
+    if (loose.length) {
+      trouble.append(loose[0].message + (loose.length > 1 ? ` (and ${loose.length - 1} more)` : ''));
+    }
+    const placed = wrong.find((problem) => problem.node);
+    health.onclick = placed ? () => canvas.focus(placed.node) : null;
+    health.style.cursor = placed ? 'pointer' : '';
   }
 
   // ---- the SQL, and the rows -----------------------------------------

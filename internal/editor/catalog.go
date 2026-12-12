@@ -49,7 +49,7 @@ type Field struct {
 	Label       string    `json:"label"`
 	Type        FieldType `json:"type"`
 	Required    bool      `json:"required"`
-	Choices     []string  `json:"choices,omitempty"`
+	Choices     []string  `json:"choices"`
 	Default     string    `json:"default,omitempty"`
 	Placeholder string    `json:"placeholder,omitempty"`
 	Help        string    `json:"help,omitempty"`
@@ -116,7 +116,30 @@ func Palette() []*Kind {
 	for _, name := range rest {
 		out = append(out, Kinds[name])
 	}
+	for _, kind := range out {
+		kind.fillEmpties()
+	}
 	return out
+}
+
+// fillEmpties gives every list a value. A source has no inputs, and a nil
+// Go slice is `null` in JSON: a front end would have to guard every list
+// it reads. An empty list reads the same in both languages.
+func (kind *Kind) fillEmpties() {
+	if kind.Inputs == nil {
+		kind.Inputs = []Port{}
+	}
+	if kind.Outputs == nil {
+		kind.Outputs = []Port{}
+	}
+	if kind.Fields == nil {
+		kind.Fields = []Field{}
+	}
+	for index := range kind.Fields {
+		if kind.Fields[index].Choices == nil {
+			kind.Fields[index].Choices = []string{}
+		}
+	}
 }
 
 func sortedHas(list []string, want string) bool {

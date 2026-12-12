@@ -26,6 +26,10 @@ type Browser struct {
 	pending  map[int]chan json.RawMessage
 	failures chan error
 	closed   bool
+	// complaints are the page's own errors: anything the page threw and
+	// anything it logged at error level. A walkthrough that ignores
+	// these photographs a broken page and calls it a success.
+	complaints []string
 }
 
 // Options say how to start the browser.
@@ -91,7 +95,7 @@ func Start(ctx context.Context, options Options) (*Browser, error) {
 	}
 	browser.socket = socket
 	go browser.read()
-	for _, domain := range []string{"Page.enable", "Runtime.enable", "DOM.enable"} {
+	for _, domain := range []string{"Page.enable", "Runtime.enable", "DOM.enable", "Log.enable"} {
 		if _, err := browser.Call(domain, nil); err != nil {
 			browser.Close()
 			return nil, err
@@ -194,8 +198,12 @@ func (browser *Browser) read() {
 			return
 		}
 		var message reply
-		if json.Unmarshal(raw, &message) != nil || message.ReplyID == 0 {
-			continue // an event: this driver asks, it does not listen
+		if json.Unmarshal(raw, &message) != nil {
+			continue
+		}
+		if message.ReplyID == 0 {
+			browser.note(message.Method, raw)
+			continue
 		}
 		browser.mutex.Lock()
 		channel := browser.pending[message.ReplyID]
@@ -211,6 +219,66 @@ func (browser *Browser) read() {
 		}
 		close(channel)
 	}
+}
+
+// note records the page's own errors, and drops every other event.
+func (browser *Browser) note(method string, raw []byte) {
+	var complaint string
+	switch method {
+	case "Runtime.exceptionThrown":
+		var event struct {
+			Params struct {
+				Details struct {
+					Text      string `json:"text"`
+					Exception *struct {
+						Description string `json:"description"`
+					} `json:"exception"`
+				} `json:"exceptionDetails"`
+			} `json:"params"`
+		}
+		if json.Unmarshal(raw, &event) != nil {
+			return
+		}
+		complaint = event.Params.Details.Text
+		if event.Params.Details.Exception != nil && event.Params.Details.Exception.Description != "" {
+			complaint = event.Params.Details.Exception.Description
+		}
+	case "Log.entryAdded":
+		var event struct {
+			Params struct {
+				Entry struct {
+					Level string `json:"level"`
+					Text  string `json:"text"`
+					URL   string `json:"url"`
+				} `json:"entry"`
+			} `json:"params"`
+		}
+		if json.Unmarshal(raw, &event) != nil || event.Params.Entry.Level != "error" {
+			return
+		}
+		complaint = event.Params.Entry.Text
+		if event.Params.Entry.URL != "" {
+			complaint += " (" + event.Params.Entry.URL + ")"
+		}
+	default:
+		return
+	}
+	if complaint == "" {
+		return
+	}
+	browser.mutex.Lock()
+	browser.complaints = append(browser.complaints, firstLine(complaint))
+	browser.mutex.Unlock()
+}
+
+// Complaints returns what the page has thrown or logged as an error, and
+// forgets it.
+func (browser *Browser) Complaints() []string {
+	browser.mutex.Lock()
+	defer browser.mutex.Unlock()
+	taken := browser.complaints
+	browser.complaints = nil
+	return taken
 }
 
 func quote(text string) string {
@@ -282,6 +350,17 @@ func (browser *Browser) Close() {
 // Navigate opens a URL and waits for the document to be ready.
 func (browser *Browser) Navigate(address string) error {
 	if _, err := browser.Call("Page.navigate", map[string]any{"url": address}); err != nil {
+		return err
+	}
+	return browser.WaitFor("document.readyState === 'complete'", 30*time.Second)
+}
+
+// Reload loads the page again from scratch. Navigating to the address
+// the page is already on does nothing when only the fragment differs, so
+// a walkthrough that wants to prove a page reads its state back from the
+// server has to ask for this.
+func (browser *Browser) Reload() error {
+	if _, err := browser.Call("Page.reload", map[string]any{"ignoreCache": true}); err != nil {
 		return err
 	}
 	return browser.WaitFor("document.readyState === 'complete'", 30*time.Second)

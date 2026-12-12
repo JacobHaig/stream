@@ -304,3 +304,29 @@ func TestLoadKeepsThePositionsItSaved(t *testing.T) {
 		t.Errorf("the loaded document has no layout")
 	}
 }
+
+// A mistake in one step must not blank the columns of the steps that are
+// fine: those columns are what the person needs to fix the mistake.
+func TestValidateKeepsTheHealthyColumnsWhenOneStepIsWrong(t *testing.T) {
+	folder := landing(t)
+	document := demo(folder)
+	document.Lookup("n_filt").Fields["condition"] = "amuont > 500"
+
+	result := Validate(t.Context(), document, Options{Storage: t.TempDir()})
+
+	if state := result.Nodes["n_filt"].State; state != StateError {
+		t.Fatalf("the filter is %s, want %s", state, StateError)
+	}
+	source := result.Nodes["n_read"]
+	if source.State != StateOK {
+		t.Fatalf("the source is %s, want %s", source.State, StateOK)
+	}
+	if len(source.Columns) != 4 {
+		t.Fatalf("the source lost its columns: %v", source.Columns)
+	}
+	// The broken step still knows what reaches it, which is the list the
+	// panel offers while the person retypes the name.
+	if got := len(result.Nodes["n_filt"].InputColumns); got != 4 {
+		t.Fatalf("the filter sees %d columns coming in, want 4", got)
+	}
+}

@@ -118,6 +118,19 @@ func run(out, project, address string, devtools int, profile string, headful boo
 	walker := &walk{browser: browser, out: out, base: "http://" + address}
 	if err := walker.steps(projectDir); err != nil {
 		walker.capture("99-failed", "the walkthrough stopped here")
+		for _, complaint := range browser.Complaints() {
+			fmt.Printf("  the page complained: %s\n", complaint)
+		}
+		var state string
+		_ = browser.Eval(`JSON.stringify({
+		  nodes: document.querySelectorAll('.ed-node').length,
+		  fields: document.querySelectorAll('.ed-panel .field').length,
+		  panel: (document.querySelector('.ed-panel')||{}).className,
+		  health: (document.querySelector('#ed-health')||{}).textContent,
+		  why: (document.querySelector('#ed-health')||{}).title,
+		  status: (document.querySelector('#ed-status')||{}).textContent,
+		})`, &state)
+		fmt.Printf("  the page was: %s\n", state)
 		walker.writeIndex(projectDir, err)
 		return err
 	}
@@ -304,7 +317,9 @@ func (walker *walk) steps(projectDir string) error {
 	walker.capture("17-saved", "Save writes the pipeline as SQL into the project folder, in the layout `stream run` and sqlproject.LoadDir expect.")
 
 	// ---- loading it back -------------------------------------------
-	if err := walker.browser.Navigate(walker.base + "/#/editor/shop"); err != nil {
+	// A reload, not a navigation: the address has not changed, so only a
+	// reload proves the canvas was drawn from the saved SQL.
+	if err := walker.browser.Reload(); err != nil {
 		return err
 	}
 	if err := walker.waitReady(); err != nil {
@@ -422,12 +437,12 @@ func (walker *walk) selectKind(kind string) error {
 		Found                    bool
 	}
 	expression := `(() => {
-	  const node = document.querySelector('.ed-node[data-kind=` + quoteJS(kind) + `]');
-	  if (!node) return {found: false};
-	  const r = node.getBoundingClientRect();
-	  return {left: r.x, top: r.y, width: r.width, height: r.height, found: true};
+	  const step = document.querySelector('.ed-node[data-kind=` + quoteJS(kind) + `]');
+	  if (!step) return {found: false};
+	  const area = step.getBoundingClientRect();
+	  return {left: area.x, top: area.y, width: area.width, height: area.height, found: true};
 	})()`
-	if err := walker.browser.Eval(strings.ReplaceAll(expression, `"`, `'`), &box); err != nil {
+	if err := walker.browser.Eval(expression, &box); err != nil {
 		return err
 	}
 	if !box.Found {
@@ -444,6 +459,9 @@ func quoteJS(text string) string {
 // capture photographs the page and records what the person is doing.
 func (walker *walk) capture(name, what string) {
 	time.Sleep(260 * time.Millisecond) // let the last paint land
+	for _, complaint := range walker.browser.Complaints() {
+		fmt.Printf("  the page complained before %s: %s\n", name, complaint)
+	}
 	file := name + ".png"
 	if err := walker.browser.Screenshot(filepath.Join(walker.out, file)); err != nil {
 		fmt.Printf("  screenshot %s failed: %v\n", file, err)
