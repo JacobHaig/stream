@@ -212,6 +212,19 @@ const STATE_COLORS = {
 };
 export const stateColor = (st) => STATE_COLORS[stateClass(st)] || 'var(--status-blocked-solid)';
 
+// A SQL type name → the design system's data-type family, so the same kind of
+// value is the same colour everywhere a type or a cell is shown.
+export function typeFamily(sqlType) {
+  const name = String(sqlType || '').toUpperCase();
+  if (/BOOL/.test(name)) return 'bool';
+  if (/TIMESTAMP|DATE|TIME|INTERVAL/.test(name)) return 'time';
+  if (/INT|DECIMAL|NUMERIC|FLOAT|DOUBLE|REAL|LONG|SHORT|BYTE(?!S)/.test(name)) return 'number';
+  if (/BINARY|BYTES|BLOB/.test(name)) return 'binary';
+  if (/STRUCT|ARRAY|MAP|JSON|ROW|LIST/.test(name)) return 'complex';
+  if (/CHAR|STRING|TEXT|UUID/.test(name)) return 'string';
+  return 'null';
+}
+
 export function debounce(fn, ms) {
   let t;
   return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };

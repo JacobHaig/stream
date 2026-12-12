@@ -1,6 +1,6 @@
 // Shared UI pieces used by several pages.
 
-import { h, s, esc, fmtNum, fmtDur, fmtAgo, fmtTime, stateClass, label, DECISION_LABEL, CAUSE_LABEL, KIND_LABEL, ORIGIN_LABEL, plural } from './util.js';
+import { h, s, esc, fmtNum, fmtDur, fmtAgo, fmtTime, stateClass, typeFamily, label, DECISION_LABEL, CAUSE_LABEL, KIND_LABEL, ORIGIN_LABEL, plural } from './util.js';
 import { tip } from './charts.js';
 import * as api from './api.js';
 
@@ -48,17 +48,61 @@ export function segmented(list, current, onChange) {
   return h('div', { class: 'seg' }, list.map(([id, l]) => h('button', { class: id === current && 'on', onclick: () => onChange(id) }, l)));
 }
 
+// table builds the data table: a sticky header, numbers right-aligned in
+// tabular figures, and a cell that is too long for its column truncated with
+// the whole value kept in its title. Options: compact, zebra, data (a grid of
+// values, monospace), maxHeight, class, onRow, selected, rowClass, empty.
+const TRUNCATE_OVER = 24;
+
 export function table(cols, rows, o = {}) {
-  const t = h('table', { class: ['tbl', o.compact && 'compact'] },
-    h('thead', null, h('tr', null, cols.map((c) => h('th', { class: c.num && 'num', style: c.width ? { width: c.width } : null }, c.label)))),
+  const grid = h('table', { class: ['tbl', o.compact && 'compact', o.zebra && 'zebra', o.data && 'data'] },
+    h('thead', null, h('tr', null, cols.map((c) => h('th', { class: [c.num && 'num', c.pin && 'pin'], style: c.width ? { width: c.width } : null }, c.label)))),
     h('tbody', null, rows.map((r, i) => {
       const tr = h('tr', { class: [o.onRow && 'clickable', o.selected && o.selected(r) && 'sel', o.rowClass && o.rowClass(r)] },
-        cols.map((c) => h('td', { class: [c.num && 'num', c.mono && 'mono'] }, c.render ? c.render(r, i) : r[c.key])));
+        cols.map((c) => {
+          const td = h('td', { class: [c.num && 'num', c.mono && 'mono', c.wide && 'wide', c.pin && 'pin'] }, c.render ? c.render(r, i) : r[c.key]);
+          // a value the column cannot show in full keeps it in its title
+          if (!td.title && !td.querySelector('[title]') && td.textContent.length > TRUNCATE_OVER) td.title = td.textContent;
+          return td;
+        }));
       if (o.onRow) tr.addEventListener('click', (e) => { if (!e.target.closest('a,button')) o.onRow(r, e); });
       return tr;
     })));
-  if (!rows.length && o.empty) return h('div', null, t, h('div', { class: 'empty-state small' }, o.empty));
-  return h('div', { class: 'tbl-wrap' }, t);
+  if (!rows.length && o.empty) return h('div', { class: o.class }, grid, h('div', { class: 'empty-state small' }, o.empty));
+  return h('div', { class: ['tbl-wrap', o.class], style: o.maxHeight ? { '--tbl-max': o.maxHeight } : null }, grid);
+}
+
+// A cell that holds no value, shown as absent rather than as the word "null".
+export const nullCell = () => h('span', { class: 'cell-null', title: 'no value' }, 'null');
+
+// A column's declared type, coloured by its family.
+export const typeTag = (sqlType) => (sqlType ? h('span', { class: 'type-tag t-' + typeFamily(sqlType) }, sqlType) : h('span', { class: 'type-tag' }, '—'));
+
+// A toolbar above a panel's body: filters on the left, actions on the right.
+export const toolbar = (...parts) => h('div', { class: 'toolbar' }, parts);
+
+// A placeholder at the size of the content on its way.
+export function skeleton(kind = 'text', count = 1) {
+  const widths = ['w-80', 'w-60', 'w-40', 'w-25'];
+  if (kind === 'rows') return h('div', { class: 'skeleton-rows' }, Array.from({ length: count }, () => h('div', { class: 'skeleton' })));
+  return h('div', null, Array.from({ length: count }, (_, i) => h('div', { class: ['skeleton', 'skeleton-' + kind, kind === 'text' && widths[i % widths.length]] })));
+}
+
+// An empty state: what is missing, why, and what to do about it.
+export function emptyState(title, body, actions) {
+  return h('div', { class: 'empty-state' },
+    h('h3', null, title),
+    body ? h('p', null, body) : null,
+    actions ? h('div', { class: 'empty-actions' }, actions) : null);
+}
+
+// A mini histogram: the shape of a set of values, small enough for a cell.
+export function histogram(values, o = {}) {
+  const nums = (values || []).filter((v) => v != null && isFinite(v));
+  if (!nums.length) return h('div', { class: 'histogram empty', title: 'no values' });
+  const top = Math.max(...nums, 1);
+  return h('div', { class: 'histogram', style: o.color ? { '--histogram-color': o.color } : null, title: o.title || null },
+    nums.map((v, i) => h('i', { style: { height: Math.max(2, (v / top) * 100) + '%' }, title: o.label ? o.label(v, i) : String(v) })));
 }
 
 export function errorBox(title, msg) {
