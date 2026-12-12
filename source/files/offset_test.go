@@ -183,38 +183,11 @@ func TestLateFileWithALowerKeyIsRead(t *testing.T) {
 	}
 }
 
-// TestFileAddedBelowTheWatermarkIsLoud: a writer that gives a new file a
-// modification time older than files already read puts it where the
-// watermark cannot name it. The source must say so rather than skip it.
-func TestFileAddedBelowTheWatermarkIsLoud(t *testing.T) {
-	bucket := newTimedBucket()
-	src := sourceOver(bucket)
-	now := time.Now()
-
-	bucket.write(t, "b.jsonl", 1, now.Add(-time.Hour))
-	first := mustLatest(t, src, nil)
-	bucket.write(t, "c.jsonl", 2, now.Add(-30*time.Minute))
-	second := mustLatest(t, src, first)
-	if state := readOffset(t, second); state.Below.Count != 1 {
-		t.Fatalf("the watermark covers %d files, want 1", state.Below.Count)
-	}
-
-	bucket.write(t, "a.jsonl", 3, now.Add(-2*time.Hour)) // back-dated
-	_, err := src.Latest(t.Context(), second)
-	if err == nil || !strings.Contains(err.Error(), "at or below the read watermark") {
-		t.Fatalf("Latest after a back-dated file = %v, want an error naming the watermark", err)
-	}
-	if _, _, err := src.(interface {
-		Backlog(context.Context, []byte) (int, int64, error)
-	}).Backlog(t.Context(), second); err == nil {
-		t.Fatal("Backlog after a back-dated file = nil, want an error")
-	}
-}
-
 // TestFileChangedBelowTheWatermarkIsLoud: the changed-file rule holds for
-// the whole of a file's life, below the watermark too. There the offset
-// keeps a digest instead of each file, so it says that a file changed
-// without saying which.
+// the whole of a file's life, below the watermark too. A source with
+// nowhere to keep a read set has only the offset's digest there, so it
+// says that a file changed without saying which; see
+// TestFileChangedBelowTheWatermarkIsNamed for the source that can.
 func TestFileChangedBelowTheWatermarkIsLoud(t *testing.T) {
 	bucket := newTimedBucket()
 	src := sourceOver(bucket)

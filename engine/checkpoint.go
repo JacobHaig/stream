@@ -3,6 +3,8 @@ package engine
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +22,11 @@ const (
 	stateDir   = "state/"
 	commitsDir = "commits/"
 	eventsDir  = "events/"
+	// sourcesDir holds one directory per source, for the state a source
+	// keeps beside the offsets it was written with: the read set of a file
+	// source is the one there is (see runner.attachSourceAreas). A full
+	// refresh drops it with the rest, because the offsets go with it.
+	sourcesDir = "sources/"
 
 	// baseKey holds the epoch base: every epoch number used before the
 	// last full refresh is at most the base, and new epochs count up from
@@ -332,11 +339,29 @@ func (c checkpoints) deleteMarker(ctx context.Context) error {
 	return nil
 }
 
-// clear deletes every offset, state and commit file. The event log, the
-// epoch base and the refresh marker stay.
+// sourceDir is where the source named name keeps its own state. The name
+// is reduced to the characters that are plainly safe in a path, with a
+// hash of the whole of it, so that any two names give two directories.
+func sourceDir(name string) string {
+	var safe strings.Builder
+	for i := range len(name) {
+		switch char := name[i]; {
+		case char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z', char >= '0' && char <= '9', char == '-':
+			safe.WriteByte(char)
+		default:
+			safe.WriteByte('_')
+		}
+	}
+	sum := sha256.Sum256([]byte(name))
+	return sourcesDir + safe.String() + "-" + hex.EncodeToString(sum[:8])
+}
+
+// clear deletes every offset, state and commit file, and the state every
+// source keeps beside them. The event log, the epoch base and the refresh
+// marker stay.
 // Commit records go first, as in prune.
 func (c checkpoints) clear(ctx context.Context) error {
-	for _, dir := range []string{commitsDir, stateDir, offsetsDir} {
+	for _, dir := range []string{commitsDir, stateDir, offsetsDir, sourcesDir} {
 		var keys []string
 		for info, err := range c.b.List(ctx, dir) {
 			if err != nil {

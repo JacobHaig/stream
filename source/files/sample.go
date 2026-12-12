@@ -109,8 +109,8 @@ func oneFile(from, upto []byte, errorf func(string, ...any) error) (entry fileEn
 	if err != nil {
 		return entry, false
 	}
-	read, ok, err := epochFiles(start.readState, end.readState, errorf)
-	if err != nil || !ok || len(read) != 1 {
+	read, known, err := epochFiles(start.readState, end.readState, errorf)
+	if err != nil || !known || len(read) != 1 {
 		return entry, false
 	}
 	return read[0], true

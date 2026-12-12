@@ -2,7 +2,7 @@
 
 import { h, fill, fmtTime, fmtAgo, fmtDur, clear, debounce } from '../util.js';
 import * as api from '../api.js';
-import { card, pipelineLink, updateLink, tableLink } from '../components.js';
+import { card, toolbar, pipelineLink, updateLink, tableLink } from '../components.js';
 import { liveReloader } from './live.js';
 
 const LEVEL_OF = { epoch_failed: 'error', run_failed: 'error', epoch_retry: 'warn', waiting: 'warn', epoch_skipped: 'debug', epoch_started: 'debug', epoch_planned: 'debug' };
@@ -55,15 +55,17 @@ export async function mount(ctx) {
       h('td', null, h('div', { style: { color: levelOf(e) === 'error' ? 'var(--status-error-fg)' : null } }, e.message || e.error || ''),
         e.decision ? h('div', { class: 'sub' }, 'decision: ' + e.decision) : null,
         e.duration_ms ? h('div', { class: 'sub' }, fmtDur(e.duration_ms)) : null)));
-    fill(body, shown.length ? h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl compact' },
-      h('thead', null, h('tr', null, ['Time', 'Level', 'Pipeline', 'Type', 'Update', 'Table', 'Message'].map((x) => h('th', null, x)))),
+    // the log scrolls inside the panel: 500 events must not make a page
+    // twenty screens tall
+    fill(body, shown.length ? h('div', { class: 'tbl-wrap', style: { '--tbl-max': 'calc(100vh - 260px)' } }, h('table', { class: 'tbl compact' },
+      h('thead', null, h('tr', null, ['Time', 'Level', 'Pipeline', 'Type', 'Update', 'Table', 'Message'].map((x) => h('th', { class: x === 'Message' && 'wide' }, x)))),
       h('tbody', null, rows))) : h('div', { class: 'empty-state small' }, events.length ? 'No events match the filters.' : 'No events yet.'),
-    h('div', { class: 'muted', style: { padding: '8px 12px', fontSize: '11.5px' } }, `${shown.length} of ${events.length} events`));
+    h('div', { class: 'panel-foot' }, `${shown.length} of ${events.length} events`, h('span', { class: 'grow' }), h('span', null, 'newest first')));
   }
 
   el.append(
     h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'Event log'), h('div', { class: 'sub' }, h('span', null, 'Every engine event: updates, decisions, schema changes, expectations, retries and failures.')))),
-    card(null, h('div', null, h('div', { class: 'filters', style: { padding: '12px 14px', borderBottom: '1px solid var(--border)' } }, search, pipeSel, typeSel, lvlSel, h('span', { class: 'grow' }), pauseBtn), body), { flush: true }));
+    card(null, h('div', null, toolbar(search, pipeSel, typeSel, lvlSel, h('span', { class: 'grow' }), pauseBtn), body), { flush: true }));
   await load();
   const live = liveReloader(async () => { if (!paused) await load(); }, { minGap: 800 });
   return { el, onLive: live.onLive, destroy: live.destroy };

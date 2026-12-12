@@ -27,9 +27,7 @@
 // key, so bytes appended to it after it was read would otherwise never be
 // read and nothing would say so. The way out is to make the file match
 // again, or to rebuild the pipeline from the start of its sources
-// (engine.FullRefresh). Below the read watermark the check is a count and
-// a digest rather than a file-by-file comparison, so it says that a file
-// changed without saying which (see Offsets).
+// (engine.FullRefresh).
 //
 // SettleFor is for a writer that cannot rename and appends to the file
 // under its final name: the source then leaves a file alone until it has
@@ -63,12 +61,33 @@
 // read) still loads: its files become the recent set, and the first epoch
 // after that moves the watermark over them.
 //
-// A writer that gives a new file a modification time older than files
-// already read puts it below the watermark, where no bounded offset can
-// place it by key. That is not silent: the offset counts the files at or
-// below the watermark and sums their identities, so the next listing sees
-// that the count rose and fails. Write files with a current modification
-// time (a plain write or an S3 PUT does; cp -p, rsync -t and tar do not).
+// # Files that arrive with an old modification time
+//
+// cp -p, rsync -t, tar -x and a git checkout all keep a file's own
+// modification time, so a file can appear in the landing folder below the
+// watermark, where the offset is too small to say whether it was read.
+// The read set is what answers that: the exact keys read at or below the
+// watermark, kept beside the pipeline's checkpoints rather than in the
+// offset, so an update still writes one small file whatever the history.
+//
+// An epoch appends one segment, holding the keys the watermark passed in
+// it; segments are merged into one when a level holds four of them, so
+// their number stays near the logarithm of the files read; and the offset
+// names the segments and nothing else. The set is read only when a
+// listing's count and digest of the files below the watermark differ from
+// what the offset recorded, so the common path never touches it. A file
+// the set does not hold arrived late and is read in the next epoch, in
+// key order, before the files above the watermark. A file it holds with
+// another identity changed, and that is the error a changed file is
+// anywhere else, with the file's name in it.
+//
+// The engine gives each source a directory of its own under the
+// pipeline's checkpoints, and a full refresh drops it with the offsets. A
+// source used outside the engine has nowhere to put a read set, and then
+// a file below the watermark is an error that asks for a full refresh, as
+// it was before the set existed. An offset written before the set existed
+// says so by naming no segment, and the first listing that agrees with
+// its summary takes the files below the watermark as its first segment.
 //
 // # Checking for new files
 //
@@ -105,6 +124,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -252,10 +272,17 @@ type source[T comparable] struct {
 	idle  idleCache
 	skips skipTally
 	read  readsize.Last
+	set   readSet
 
 	mu sync.Mutex
 	b  storage.Bucket
 }
+
+// UseCheckpointArea implements the engine's optional interface for a
+// source that keeps state of its own: the source puts its read set in
+// bucket, a directory of its own under the pipeline's checkpoints. A
+// source without one keeps no read set (see readset.go).
+func (src *source[T]) UseCheckpointArea(bucket storage.Bucket) { src.set.use(bucket) }
 
 var (
 	_ typed.AppendOnlySource = (*source[int])(nil)
@@ -292,7 +319,7 @@ func (s *source[T]) Backlog(ctx context.Context, from []byte) (files int, bytes 
 	if err != nil {
 		return 0, 0, s.errorf("%w", err)
 	}
-	files, bytes, held, err := backlog(ctx, b, s.cfg, done, s.errorf)
+	files, bytes, held, err := backlog(ctx, b, s.cfg, done, &s.set, s.errorf)
 	if err == nil {
 		s.idle.listed(rev, from, files == 0 && !held)
 	}
@@ -325,7 +352,7 @@ func (s *source[T]) Latest(ctx context.Context, from typed.Offset) (typed.Offset
 	if err != nil {
 		return nil, s.errorf("%w", err)
 	}
-	added, scan, err := listNew(ctx, b, s.cfg, done, s.errorf)
+	added, scan, err := listNew(ctx, b, s.cfg, done, &s.set, s.errorf)
 	if err != nil {
 		return from, err
 	}
@@ -333,22 +360,26 @@ func (s *source[T]) Latest(ctx context.Context, from typed.Offset) (typed.Offset
 	if len(added) == 0 {
 		return from, nil
 	}
-	return encodeOffset(scan.next(added))
+	after, passed := scan.next(added)
+	if after.Segments, err = s.set.extend(ctx, after.Segments, passed); err != nil {
+		return from, s.errorf("%w", err)
+	}
+	return encodeOffset(after)
 }
 
 // listNew lists the files under the prefix that match the options and are
 // not yet read, in key order, up to MaxFilesPerEpoch and MaxBytesPerEpoch.
 // It returns the walk as well, which holds what the offset after this epoch
 // needs.
-func listNew(ctx context.Context, bucket storage.Bucket, cfg config, state readState, errorf func(string, ...any) error) ([]fileEntry, *walk, error) {
-	added, _, scan, err := listNewMore(ctx, bucket, cfg, state, errorf)
+func listNew(ctx context.Context, bucket storage.Bucket, cfg config, state readState, set *readSet, errorf func(string, ...any) error) ([]fileEntry, *walk, error) {
+	added, _, scan, err := listNewMore(ctx, bucket, cfg, state, set, errorf)
 	return added, scan, err
 }
 
 // listNewMore is listNew that also reports whether a limit left new files
 // out (more files wait for the next epoch).
-func listNewMore(ctx context.Context, bucket storage.Bucket, cfg config, state readState, errorf func(string, ...any) error) (added []fileEntry, more bool, scan *walk, err error) {
-	scan = newWalk(cfg, state, errorf, time.Now())
+func listNewMore(ctx context.Context, bucket storage.Bucket, cfg config, state readState, set *readSet, errorf func(string, ...any) error) (added []fileEntry, more bool, scan *walk, err error) {
+	scan = newWalk(cfg, state, set, errorf, time.Now())
 	if cfg.glob != "" {
 		if _, err := path.Match(cfg.glob, ""); err != nil {
 			return nil, false, scan, errorf("glob %q: %w", cfg.glob, err)
@@ -383,14 +414,47 @@ func listNewMore(ctx context.Context, bucket storage.Bucket, cfg config, state r
 	}
 	scan.complete = true
 	timings.addList(started, seen)
-	return added, false, scan, scan.checkBelow()
+	if err := scan.settle(ctx, bucket); err != nil {
+		return nil, false, scan, err
+	}
+	if len(scan.arrivals) == 0 {
+		return added, false, scan, nil
+	}
+	return withArrivals(scan, added)
+}
+
+// withArrivals puts the files that arrived below the watermark at the head
+// of the epoch, in key order, and applies the per-epoch limits to the whole
+// of it. They go first because they are the oldest files there are, so an
+// epoch that cannot take everything takes the input in the order it was
+// written.
+//
+// A limit that leaves an arrival out leaves the listing incomplete, so the
+// watermark stays where it is and the summary is not rewritten: the next
+// listing sees the rest of them again.
+func withArrivals(scan *walk, added []fileEntry) ([]fileEntry, bool, *walk, error) {
+	whole := append(slices.Clone(scan.arrivals), added...)
+	if scan.cfg.maxFiles <= 0 && scan.cfg.maxBytes <= 0 {
+		return whole, false, scan, nil
+	}
+	var size int64
+	for taken, file := range whole {
+		over := scan.cfg.maxFiles > 0 && taken >= scan.cfg.maxFiles ||
+			scan.cfg.maxBytes > 0 && taken > 0 && size+file.Size > scan.cfg.maxBytes
+		if over {
+			scan.complete = false
+			return whole[:taken], true, scan, nil
+		}
+		size += file.Size
+	}
+	return whole, false, scan, nil
 }
 
 // backlog counts the files under the prefix that match the options and are
 // not yet read, and their total size, from one listing without reading any
 // file. The per-epoch limits do not apply: this is everything waiting.
-func backlog(ctx context.Context, bucket storage.Bucket, cfg config, state readState, errorf func(string, ...any) error) (files int, bytes int64, held bool, err error) {
-	scan := newWalk(cfg, state, errorf, time.Now())
+func backlog(ctx context.Context, bucket storage.Bucket, cfg config, state readState, set *readSet, errorf func(string, ...any) error) (files int, bytes int64, held bool, err error) {
+	scan := newWalk(cfg, state, set, errorf, time.Now())
 	if cfg.glob != "" {
 		if _, err := path.Match(cfg.glob, ""); err != nil {
 			return 0, 0, false, errorf("glob %q: %w", cfg.glob, err)
@@ -417,7 +481,15 @@ func backlog(ctx context.Context, bucket storage.Bucket, cfg config, state readS
 	}
 	scan.complete = true
 	timings.addList(started, seen)
-	return files, bytes, scan.held, scan.checkBelow()
+	if err := scan.settle(ctx, bucket); err != nil {
+		return 0, 0, false, err
+	}
+	// A file that arrived below the watermark is waiting too.
+	for _, arrival := range scan.arrivals {
+		files++
+		bytes += arrival.Size
+	}
+	return files, bytes, scan.held, nil
 }
 
 // SourcePath returns url with the glob pattern, if any, joined to its path
@@ -476,7 +548,7 @@ func (s *source[T]) Read(ctx context.Context, from, to typed.Offset) (zset.Batch
 		return nil, err
 	}
 	if !named {
-		if files, err = replayFiles(ctx, b, s.cfg, done, upto, s.errorf); err != nil {
+		if files, err = replayFiles(ctx, b, s.cfg, &s.set, done, upto, s.errorf); err != nil {
 			return nil, err
 		}
 	}
