@@ -451,7 +451,7 @@ func checkCrashImage(t *testing.T, testCase acidCase, img *crashfs.Store, pipeli
 
 // copyTree copies a directory tree, for a crash image that starts from the
 // local disk the recorded run left behind.
-func copyTree(t *testing.T, from, to string) {
+func copyTree(t *testing.T, from, into string) {
 	t.Helper()
 	if _, err := os.Stat(from); errors.Is(err, fs.ErrNotExist) {
 		return
@@ -464,7 +464,7 @@ func copyTree(t *testing.T, from, to string) {
 		if err != nil {
 			return err
 		}
-		target := filepath.Join(to, rel)
+		target := filepath.Join(into, rel)
 		if entry.IsDir() {
 			return os.MkdirAll(target, 0o777)
 		}
