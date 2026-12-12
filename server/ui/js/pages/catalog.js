@@ -142,7 +142,7 @@ export async function mount(ctx) {
         { label: 'Share', width: '90px', render: share },
         { label: 'Files', num: true, render: (t) => fmtNum(t.stats.files) },
         { label: 'Last commit', render: (t) => (t.stats.last_commit ? h('span', { class: 'nowrap', title: fmtTime(t.stats.last_commit, true) }, fmtAgo(t.stats.last_commit)) : h('span', { class: 'muted' }, 'never')) },
-        { label: 'Comment', wide: true, render: (t) => (t.error ? h('span', { class: 'diff-removed bare' }, t.error) : h('span', { class: 'muted truncate' }, t.comment || '')) },
+        { label: 'Comment', wide: true, render: (t) => (t.error ? h('span', { class: 'text-error' }, t.error) : h('span', { class: 'muted truncate' }, t.comment || '')) },
       ], rows, { compact: true, zebra: true, empty: 'This schema has no tables yet.' }), { flush: true }));
     }
 

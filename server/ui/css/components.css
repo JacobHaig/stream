@@ -49,6 +49,10 @@ button { font: inherit; color: inherit; }
 .num { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
 .muted { color: var(--text-muted); }
 .faint { color: var(--text-faint); }
+.text-ok { color: var(--status-ok-fg); }
+.text-warning { color: var(--status-warning-fg); }
+.text-error { color: var(--status-error-fg); }
+.text-running { color: var(--status-running-fg); }
 .nowrap { white-space: nowrap; }
 .grow { flex: 1; }
 .row { display: flex; align-items: center; gap: var(--space-4); }
