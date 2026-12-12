@@ -59,7 +59,8 @@ func (graph *Graph) UseSpine(dir string, budget int64) error {
 		return nil
 	}
 	share := budget / int64(wanted)
-	floor := (spine.Options{}).Fixed() + minSpineBudget
+	options, bags := spineOptionsFor(share)
+	floor := options.Fixed() + bags + minSpineBudget
 	if share < floor {
 		return fmt.Errorf("dataflow: a state budget of %d bytes leaves %d bytes for each of the %d operator indexes of pipeline %q, under the %d bytes one needs",
 			budget, share, wanted, graph.name, floor)
@@ -81,7 +82,7 @@ func (graph *Graph) UseSpine(dir string, budget int64) error {
 // minSpineBudget is the least a spine's write buffer and block cache may
 // hold together. Below it the write buffer flushes a run every few rows and
 // the spine writes far more than it holds.
-const minSpineBudget = 4 << 20
+const minSpineBudget = 1 << 20
 
 // Spined reports whether the graph's operators keep their state in spines.
 func (graph *Graph) Spined() bool { return graph.spined }
@@ -112,13 +113,24 @@ func (graph *Graph) Close() error {
 // decides how much the spine writes: a buffer half the size writes twice
 // as many runs and merges them twice as often.
 func spineOptionsFor(share int64) (spine.Options, int64) {
-	options := spine.Options{Groups: spine.DefaultGroups}
+	// The buffers that are neither the write buffer nor the block cache
+	// scale with the share, so that a small spine does not spend most of
+	// its budget on one megabyte of read-ahead and one of write-ahead.
+	options := spine.Options{
+		Groups:     spine.DefaultGroups,
+		BlockSize:  int(clampBytes(share/256, 4<<10, 64<<10)),
+		ScanBuffer: int(clampBytes(share/16, 64<<10, 1<<20)),
+		WriteAhead: int(clampBytes(share/16, 64<<10, 1<<20)),
+	}
 	bags := share / 8
 	usable := max(share-options.Fixed()-bags, minSpineBudget)
 	options.MemBudget = usable * 2 / 3
 	options.CacheBudget = usable - options.MemBudget
 	return options, bags
 }
+
+// clampBytes keeps a size between a floor and a ceiling.
+func clampBytes(size, low, high int64) int64 { return min(max(size, low), high) }
 
 // openSpineIndex opens one spine-backed index under dir.
 func openSpineIndex[K, T comparable](dir string, share int64) (*spineIndex[K, T], error) {

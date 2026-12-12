@@ -324,8 +324,8 @@ func (backend *spineIndex[K, T]) checkpoint(epoch uint64) error {
 // already on disk and never change, so the manifest is the whole
 // checkpoint and nothing is copied.
 func putSpineIndex(dst *stateWriter, manifest *spine.Manifest, keys int64) {
-	dst.uvarint(uint64(manifest.Epoch))
-	dst.count(manifest.Groups)
+	dst.uvarint(manifest.Epoch)
+	dst.uvarint(uint64(manifest.Groups))
 	dst.varint(keys)
 	dst.count(len(manifest.Levels))
 	for _, level := range manifest.Levels {
@@ -333,8 +333,8 @@ func putSpineIndex(dst *stateWriter, manifest *spine.Manifest, keys int64) {
 		dst.count(len(level.Runs))
 		for _, run := range level.Runs {
 			dst.str(run.File)
-			dst.count(run.Lo)
-			dst.count(run.Hi)
+			dst.uvarint(uint64(run.Lo))
+			dst.uvarint(uint64(run.Hi))
 			dst.varint(run.Bytes)
 			dst.varint(run.Entries)
 		}
@@ -345,7 +345,7 @@ func putSpineIndex(dst *stateWriter, manifest *spine.Manifest, keys int64) {
 func getSpineIndex(src *stateReader) (*spine.Manifest, int64) {
 	manifest := &spine.Manifest{Version: 1}
 	manifest.Epoch = src.uvarint()
-	manifest.Groups = src.count()
+	manifest.Groups = int(src.uvarint())
 	keys := src.varint()
 	levels := src.count()
 	for range levels {
@@ -354,8 +354,8 @@ func getSpineIndex(src *stateReader) (*spine.Manifest, int64) {
 		for range runs {
 			level.Runs = append(level.Runs, spine.RunRef{
 				File:    src.str(),
-				Lo:      src.count(),
-				Hi:      src.count(),
+				Lo:      int(src.uvarint()),
+				Hi:      int(src.uvarint()),
 				Bytes:   src.varint(),
 				Entries: src.varint(),
 			})

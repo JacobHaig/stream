@@ -44,6 +44,11 @@ type Options struct {
 	// compaction of twelve runs reads ahead as far as a scan of one and
 	// Footprint stays true however many runs a level holds. Default 1 MiB.
 	ScanBuffer int
+	// WriteAhead is the run writer's output buffer. Default 1 MiB. A
+	// spine with a small budget sets it small: a megabyte of write-ahead
+	// in a four-megabyte spine is a quarter of the budget spent on one
+	// buffer.
+	WriteAhead int
 }
 
 // Footprint is the bytes of memory the spine may hold at once:
@@ -66,7 +71,7 @@ type Options struct {
 func (opt Options) Footprint() int64 {
 	opt = opt.withDefaults()
 	return opt.MemBudget + opt.CacheBudget + int64(opt.ScanBuffer) +
-		int64(opt.Fanout+2+cacheFreeSlots)*int64(opt.BlockSize) + runWriteAhead
+		int64(opt.Fanout+2+cacheFreeSlots)*int64(opt.BlockSize) + int64(opt.WriteAhead)
 }
 
 // Fixed is the part of Footprint that is neither the write buffer nor the
@@ -77,7 +82,7 @@ func (opt Options) Footprint() int64 {
 func (opt Options) Fixed() int64 {
 	opt = opt.withDefaults()
 	return int64(opt.ScanBuffer) +
-		int64(opt.Fanout+2+cacheFreeSlots)*int64(opt.BlockSize) + runWriteAhead
+		int64(opt.Fanout+2+cacheFreeSlots)*int64(opt.BlockSize) + int64(opt.WriteAhead)
 }
 
 func (o Options) withDefaults() Options {
@@ -103,6 +108,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.ScanBuffer <= 0 {
 		o.ScanBuffer = 1 << 20
+	}
+	if o.WriteAhead <= 0 {
+		o.WriteAhead = runWriteAhead
 	}
 	return o
 }
@@ -467,7 +475,7 @@ func (s *Spine) newRun() (*runWriter, string, error) {
 	name := runName(s.seq)
 	s.seq++
 	path := filepath.Join(s.dir, runsDir, name)
-	w, err := newRunWriter(path, s.opt.BlockSize)
+	w, err := newRunWriter(path, s.opt.BlockSize, s.opt.WriteAhead)
 	return w, path, err
 }
 
