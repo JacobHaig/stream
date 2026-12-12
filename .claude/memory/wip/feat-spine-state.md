@@ -19,3 +19,5 @@
   A uint32 beside an int64 is padded to sixteen bytes whatever goes between
 - 2026-12-12 · feat/spine-state · docs(spine): say that a point lookup must not sort the write buffer (2 files)
   The README described the buffer as something sorted once and then read,
+- 2026-12-12 · feat/spine-state · feat(bench): measure what disk-backed operator state costs, and why (8 files)
+  bench/cmd/statebudget runs one join over generated input with its keyed
