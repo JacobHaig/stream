@@ -191,6 +191,13 @@ type readSet struct {
 	// same offset twice reads the segments once.
 	loaded []segmentRef
 	cache  map[string]uint64
+	// retiring holds the segments this process has superseded but not yet
+	// deleted, and when each stopped being named. See retire.
+	retiring map[string]time.Time
+	// swept says the one full pass over the directory has run. It finds
+	// what retiring cannot know about: segments left by a process that
+	// crashed, and by epochs that were planned and never committed.
+	swept bool
 }
 
 // use gives the set the bucket it keeps its segments in. The engine calls
@@ -201,6 +208,7 @@ func (set *readSet) use(bucket storage.Bucket) {
 	defer set.mutex.Unlock()
 	if set.bucket != bucket {
 		set.bucket, set.loaded, set.cache = bucket, nil, nil
+		set.retiring, set.swept = nil, false
 	}
 }
 
@@ -294,6 +302,9 @@ func (set *readSet) extend(ctx context.Context, refs []segmentRef, added []readS
 		return refs, nil
 	}
 	sortEntries(added)
+	if err := set.sweepOnce(ctx, bucket, refs); err != nil {
+		return nil, err
+	}
 	ref, err := set.write(ctx, bucket, added, 0)
 	if err != nil {
 		return nil, err
@@ -304,11 +315,92 @@ func (set *readSet) extend(ctx context.Context, refs []segmentRef, added []readS
 		return nil, err
 	}
 	if len(compacted) != len(out) {
-		if err := set.sweep(ctx, bucket, refs, compacted); err != nil {
+		if err := set.retire(ctx, bucket, out, compacted); err != nil {
 			return nil, err
 		}
 	}
 	return compacted, nil
+}
+
+// retire deletes the segments a compaction left behind. It is given the
+// segments named before it ran and after, and deletes by name: the
+// alternative, listing the directory, costs what the directory holds, and
+// an epoch that takes a fraction of a second leaves every segment it
+// writes inside the guard below, so that directory is as long as the
+// pipeline's history. Listing it once a compaction would put the history
+// back into the cost of an update, which is the whole point of keeping
+// the read set out of the offset.
+//
+// A segment is not deleted the moment it stops being named. Another
+// caller -- the scheduler and the engine both ask a source for its latest
+// offset -- may be part way through reading the set the previous offset
+// named, so a segment waits sweepGuard after it falls out of use. Until
+// then it sits in retiring, which holds only segments this process
+// superseded, and is as long as one guard window of compactions.
+func (set *readSet) retire(ctx context.Context, bucket storage.Bucket, before, after []segmentRef) error {
+	named := make(map[string]bool, len(after))
+	for _, ref := range after {
+		named[ref.ID] = true
+	}
+	now := time.Now()
+	set.mutex.Lock()
+	if set.retiring == nil {
+		set.retiring = make(map[string]time.Time)
+	}
+	for _, ref := range before {
+		if !named[ref.ID] {
+			if _, waiting := set.retiring[ref.ID]; !waiting {
+				set.retiring[ref.ID] = now
+			}
+		}
+	}
+	var dead []string
+	for id, since := range set.retiring {
+		if named[id] {
+			// A content-addressed segment can come back: the same keys
+			// merged again give the same bytes and the same name.
+			delete(set.retiring, id)
+			continue
+		}
+		if now.Sub(since) >= sweepGuard {
+			dead = append(dead, id)
+		}
+	}
+	for _, id := range dead {
+		delete(set.retiring, id)
+	}
+	// The guard above is a length of time, and an epoch can be much
+	// shorter than it: a pipeline that takes a file a millisecond leaves
+	// every segment of the last minute undeleted, so the directory grows
+	// with the history, and every write into it costs what it holds.
+	// Keeping at most retiringMost of them bounds the directory by the
+	// work in flight rather than by the clock. The oldest go first, so
+	// what a reader beside this one is most likely to still want stays.
+	if extra := len(set.retiring) - retiringMost; extra > 0 {
+		waiting := make([]string, 0, len(set.retiring))
+		for id := range set.retiring {
+			waiting = append(waiting, id)
+		}
+		slices.SortFunc(waiting, func(left, right string) int {
+			if when := set.retiring[left].Compare(set.retiring[right]); when != 0 {
+				return when
+			}
+			return strings.Compare(left, right)
+		})
+		for _, id := range waiting[:extra] {
+			delete(set.retiring, id)
+			dead = append(dead, id)
+		}
+	}
+	set.mutex.Unlock()
+
+	slices.Sort(dead)
+	for _, id := range dead {
+		if err := bucket.Delete(ctx, id); err != nil && !errors.Is(err, storage.ErrNotExist) {
+			return fmt.Errorf("read set: delete segment %s: %w", id, err)
+		}
+	}
+	return nil
 }
 
 // sortEntries puts entries in key order and drops a repeated key.
@@ -402,10 +494,30 @@ func maxLevel(refs []segmentRef) int {
 // call running beside it is about to name.
 const sweepGuard = time.Minute
 
+// retiringMost is how many superseded segments may wait for the guard at
+// once. It is the count that bounds the directory when epochs are faster
+// than sweepGuard; a few compactions' worth, which is far more than the
+// one previous offset a reader beside the engine can hold.
+const retiringMost = 4 * readSetFanout
+
+// sweepOnce runs sweep the first time this process extends the set, and
+// not again: what a later compaction leaves behind, retire deletes by
+// name, without reading the directory.
+func (set *readSet) sweepOnce(ctx context.Context, bucket storage.Bucket, named []segmentRef) error {
+	set.mutex.Lock()
+	first := !set.swept
+	set.swept = true
+	set.mutex.Unlock()
+	if !first {
+		return nil
+	}
+	return set.sweep(ctx, bucket, named, nil)
+}
+
 // sweep deletes the segments of the source's directory that neither the
 // offset the epoch started at nor the offset it ends at names. Those are
-// the inputs of the compaction that just ran, and the segments of epochs
-// that were planned and never committed.
+// the segments of epochs that were planned and never committed, and what
+// a process that stopped before it could delete them left behind.
 func (set *readSet) sweep(ctx context.Context, bucket storage.Bucket, before, after []segmentRef) error {
 	live := make(map[string]bool, len(before)+len(after))
 	for _, ref := range before {

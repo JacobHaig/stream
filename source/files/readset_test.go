@@ -31,24 +31,6 @@ func attachReadSet(t *testing.T, src typed.Source[entry], area storage.Bucket) {
 	keeper.UseCheckpointArea(area)
 }
 
-// ageSegments puts every segment in the area an hour into the past, past
-// the guard that keeps a sweep off the ones just written.
-func ageSegments(t *testing.T, area *timedBucket) {
-	t.Helper()
-	var keys []string
-	for info, err := range area.List(t.Context(), "") {
-		if err != nil {
-			t.Fatal(err)
-		}
-		keys = append(keys, info.Key)
-	}
-	area.mutex.Lock()
-	defer area.mutex.Unlock()
-	for _, key := range keys {
-		area.times[key] = time.Now().Add(-time.Hour)
-	}
-}
-
 // segmentCount returns how many segments the area holds.
 func segmentCount(t *testing.T, area storage.Bucket) int {
 	t.Helper()
@@ -338,17 +320,24 @@ func TestReadSetCompacts(t *testing.T) {
 	// the engine cannot have one deleted under it. Once they are older,
 	// the next compaction takes them.
 	littered := segmentCount(t, area)
-	ageSegments(t, area)
+	retireSegments(t, src)
 	for i := epochs; i < epochs+readSetFanout; i++ {
 		bucket.write(t, fmt.Sprintf("part-%03d.jsonl", i), int64(i), start.Add(time.Duration(i)*time.Second))
 		offset = mustLatest(t, src, offset)
 	}
-	if live := segmentCount(t, area); live >= littered {
-		t.Fatalf("%d segments are on disk after a sweep, want fewer than the %d before it", live, littered)
-	} else if live > 4*readSetFanout {
-		t.Fatalf("%d segments are on disk, want the sweep to keep only the live ones", live)
-	}
 	state = readOffset(t, offset)
+	// What is left is what the offset names, plus the segments the last
+	// few compactions superseded, which are still inside the guard. The
+	// point is that neither grows with the 80 epochs of history: before
+	// the sweep the directory held one segment per epoch.
+	live := segmentCount(t, area)
+	if live >= littered {
+		t.Fatalf("%d segments are on disk after a sweep, want fewer than the %d before it", live, littered)
+	}
+	if ceiling := len(state.Segments) + 4*readSetFanout; live > ceiling {
+		t.Fatalf("%d segments are on disk, want at most the %d the offset names and one guard window more (%d)",
+			live, len(state.Segments), ceiling)
+	}
 	set := &readSet{}
 	set.use(area)
 	known, err := set.keys(t.Context(), state.Segments)
@@ -506,4 +495,24 @@ func around(offset string) string {
 		return offset
 	}
 	return offset[:200] + "..."
+}
+
+// retireSegments backdates the moment each segment waiting to be deleted
+// stopped being named, so that the next compaction takes it. It is what
+// waiting out sweepGuard would do, without the wait.
+func retireSegments(t *testing.T, src typed.Source[entry]) {
+	t.Helper()
+	owner, ok := src.(*source[entry])
+	if !ok {
+		t.Fatalf("%T is not a files source", src)
+	}
+	set := &owner.set
+	set.mutex.Lock()
+	defer set.mutex.Unlock()
+	if len(set.retiring) == 0 {
+		t.Fatal("no segment is waiting to be deleted, so the sweep has nothing to show")
+	}
+	for id := range set.retiring {
+		set.retiring[id] = time.Now().Add(-2 * sweepGuard)
+	}
 }

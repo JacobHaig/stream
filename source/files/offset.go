@@ -272,6 +272,15 @@ type walk struct {
 	now    time.Time
 
 	recent []tracked
+	// recentBelow says the recent set names a file at or below the
+	// watermark, which happens only between the epoch that reads an
+	// arrival and the listing that passes the watermark over it. While it
+	// is false -- almost always -- a file below the watermark cannot be
+	// in the recent set, and consider skips the lookup for every one of
+	// them. That lookup costs a binary search per listed file, which on a
+	// folder of any size is the difference between this listing and the
+	// one before the read set existed.
+	recentBelow bool
 
 	// arrivals are the files this listing found at or below the watermark
 	// that the read set does not hold: files that arrived with an old
@@ -300,6 +309,9 @@ func newWalk(cfg config, state readState, set *readSet, errorf func(string, ...a
 		recent: make([]tracked, len(state.Recent))}
 	for i, entry := range state.Recent {
 		scan.recent[i] = tracked{entry: entry, sortsAt: entry.position()}
+		if scan.recent[i].sortsAt.atOrBelow(state.Through) {
+			scan.recentBelow = true
+		}
 	}
 	return scan
 }
@@ -320,6 +332,22 @@ func newWalk(cfg config, state readState, set *readSet, errorf func(string, ...a
 // watermark is read into it and stays there until the next listing passes
 // the watermark over it: while it is there it is a recent file, not one of
 // the files the summary counts.
+// seeRecent marks a file the offset's recent set names as seen by this
+// listing, and fails when it has changed since it was read. found is
+// false when the recent set does not name it.
+func (scan *walk) seeRecent(info storage.ObjectInfo, sortsAt position) (found bool, err error) {
+	index, named := indexOf(scan.state.Recent, info.Key)
+	if !named {
+		return false, nil
+	}
+	was := scan.state.Recent[index]
+	if current := entryOf(info); !sameFile(was, current) {
+		return true, changed(scan.errorf, was, current)
+	}
+	scan.recent[index].seen, scan.recent[index].sortsAt = true, sortsAt
+	return true, nil
+}
+
 func (scan *walk) consider(info storage.ObjectInfo) (take bool, err error) {
 	if ignored(info.Key) || !scan.cfg.matches(info.Key) {
 		return false, nil
@@ -328,18 +356,22 @@ func (scan *walk) consider(info storage.ObjectInfo) (take bool, err error) {
 	if sortsAt.ModTime.After(scan.newest) {
 		scan.newest = sortsAt.ModTime
 	}
-	if index, found := indexOf(scan.state.Recent, info.Key); found {
-		was := scan.state.Recent[index]
-		if current := entryOf(info); !sameFile(was, current) {
-			return false, changed(scan.errorf, was, current)
-		}
-		scan.recent[index].seen, scan.recent[index].sortsAt = true, sortsAt
-		return false, nil
-	}
 	if sortsAt.atOrBelow(scan.state.Through) {
+		// A file the recent set names has been read, so it is none of the
+		// summary of what lies below the watermark. Only an arrival read
+		// in the last epoch can be both, so when none is the lookup is
+		// skipped for every file down here, which is most of the folder.
+		if scan.recentBelow {
+			if found, err := scan.seeRecent(info, sortsAt); found || err != nil {
+				return false, err
+			}
+		}
 		scan.belowCount++
 		scan.belowDigest += digestOf(entryOf(info))
 		return false, nil
+	}
+	if found, err := scan.seeRecent(info, sortsAt); found || err != nil {
+		return false, err
 	}
 	if scan.cfg.settle > 0 && scan.now.Sub(info.ModTime) < scan.cfg.settle {
 		scan.held = true
