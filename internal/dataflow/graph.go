@@ -27,6 +27,8 @@ type Graph struct {
 	sources     []Source
 	tables      []Table
 	changed     []bool // by node: state may differ from the last snapshot
+	spined      bool   // the operators keep their keyed state in spines
+	saveEpoch   uint64 // the epoch the next SnapshotNode writes for
 }
 
 // NewGraph returns an empty graph for the named pipeline. parallelism is the

@@ -12,6 +12,12 @@ import (
 	"time"
 )
 
+// DefaultGroups is the number of key groups a spine uses when Options does
+// not name one. It bounds the bookkeeping of a key group while allowing up
+// to this many workers in the later phases, and it is recorded in the
+// manifest because it cannot change without a full refresh.
+const DefaultGroups = 4096
+
 // Options configure a spine. The zero value is usable: every field has a
 // default.
 type Options struct {
@@ -27,7 +33,7 @@ type Options struct {
 	// into one run of the next level. Default 4.
 	Fanout int
 	// Groups is the number of key groups, recorded in the manifest.
-	// Default 4096. It is fixed for the life of a spine.
+	// Default DefaultGroups. It is fixed for the life of a spine.
 	Groups int
 	// KeepManifests is how many checkpoints are kept. Default and
 	// minimum 2: Open falls back to the checkpoint before a torn one, so
@@ -63,6 +69,17 @@ func (opt Options) Footprint() int64 {
 		int64(opt.Fanout+2+cacheFreeSlots)*int64(opt.BlockSize) + runWriteAhead
 }
 
+// Fixed is the part of Footprint that is neither the write buffer nor the
+// block cache: the read-ahead of one scan or merge, the block buffers in
+// hand at the worst moment, and the run writer's output buffer. A caller
+// that has a budget and wants options that fit in it sizes MemBudget and
+// CacheBudget from budget minus this.
+func (opt Options) Fixed() int64 {
+	opt = opt.withDefaults()
+	return int64(opt.ScanBuffer) +
+		int64(opt.Fanout+2+cacheFreeSlots)*int64(opt.BlockSize) + runWriteAhead
+}
+
 func (o Options) withDefaults() Options {
 	if o.MemBudget <= 0 {
 		o.MemBudget = 64 << 20
@@ -79,7 +96,7 @@ func (o Options) withDefaults() Options {
 		o.Fanout = 4
 	}
 	if o.Groups <= 0 || o.Groups > 1<<16 {
-		o.Groups = 4096
+		o.Groups = DefaultGroups
 	}
 	if o.KeepManifests < 2 {
 		o.KeepManifests = 2
@@ -127,23 +144,64 @@ type Spine struct {
 // Open opens or creates a spine in dir. It restores the newest checkpoint
 // that is whole; files that no checkpoint names are left for prune.
 func Open(dir string, opt Options) (*Spine, error) {
-	opt = opt.withDefaults()
-	if err := os.MkdirAll(filepath.Join(dir, runsDir), 0o777); err != nil {
-		return nil, err
-	}
-	s := &Spine{dir: dir, opt: opt, cache: newBlockCache(opt.CacheBudget)}
-	s.buf.reserve(opt.MemBudget)
-	next, err := nextSeq(dir)
+	s, err := openEmpty(dir, opt)
 	if err != nil {
 		return nil, err
 	}
-	s.seq = next
 	m, err := latestManifest(dir)
 	if err != nil {
 		return nil, err
 	}
 	if m == nil {
 		return s, nil
+	}
+	if err := s.adopt(m); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// OpenAt opens the spine in dir holding exactly the runs that manifest
+// names, whatever manifests the directory itself holds. It is for a caller
+// that keeps the manifest somewhere else, as the engine does: the engine's
+// own checkpoint names the runs of the epoch it restores, which is not
+// always the newest epoch the directory has a manifest for. A nil manifest
+// opens an empty spine.
+//
+// It is an error when a run the manifest names is missing: the caller asked
+// for a state that is no longer whole, and silently returning less of it
+// would lose rows without a word.
+func OpenAt(dir string, opt Options, manifest *Manifest) (*Spine, error) {
+	store, err := openEmpty(dir, opt)
+	if err != nil {
+		return nil, err
+	}
+	if err := store.adopt(manifest); err != nil {
+		return nil, err
+	}
+	return store, nil
+}
+
+// openEmpty prepares a spine over dir without reading any manifest.
+func openEmpty(dir string, opt Options) (*Spine, error) {
+	opt = opt.withDefaults()
+	if err := os.MkdirAll(filepath.Join(dir, runsDir), 0o777); err != nil {
+		return nil, err
+	}
+	store := &Spine{dir: dir, opt: opt, cache: newBlockCache(opt.CacheBudget)}
+	store.buf.reserve(opt.MemBudget)
+	next, err := nextSeq(dir)
+	if err != nil {
+		return nil, err
+	}
+	store.seq = next
+	return store, nil
+}
+
+// adopt opens the runs of a manifest and makes them the spine's levels.
+func (s *Spine) adopt(m *Manifest) error {
+	if m == nil {
+		return nil
 	}
 	s.epoch = m.Epoch
 	if m.Groups > 0 {
@@ -155,15 +213,15 @@ func Open(dir string, opt Options) (*Spine, error) {
 		}
 		for _, ref := range l.Runs {
 			id, _ := runSeq(ref.File)
-			r, err := openRun(filepath.Join(dir, runsDir, ref.File), id)
+			r, err := openRun(filepath.Join(s.dir, runsDir, ref.File), id)
 			if err != nil {
 				s.Close()
-				return nil, err
+				return err
 			}
 			s.levels[l.Level] = append(s.levels[l.Level], r)
 		}
 	}
-	return s, nil
+	return nil
 }
 
 // nextSeq returns a run sequence number above every run file in dir, so a
@@ -635,9 +693,11 @@ func (s *Spine) prune() error {
 		if _, ok := runSeq(e.Name()); !ok || live[e.Name()] {
 			continue
 		}
-		if err := os.Remove(filepath.Join(s.dir, runsDir, e.Name())); err != nil && !os.IsNotExist(err) {
-			return err
-		}
+		// A run no kept manifest names is garbage, and failing to collect
+		// garbage must not fail an epoch: on Windows a run another spine
+		// over this directory still holds open cannot be deleted, and the
+		// next prune gets it once that spine is closed.
+		_ = os.Remove(filepath.Join(s.dir, runsDir, e.Name()))
 	}
 	return nil
 }

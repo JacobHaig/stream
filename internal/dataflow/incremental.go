@@ -57,12 +57,34 @@ func deltaOf(n Node) (deltaNode, bool) {
 // stepped over empty inputs and produced nothing is not.
 func (g *Graph) Changed(id NodeID) bool { return g.changed[id] }
 
+// deltaCapable is implemented by a deltaNode that cannot always write a
+// delta. A spine-backed operator is the case it exists for: its runs
+// already are the change since the last checkpoint, so its snapshot is a
+// small manifest and a delta on top of it would mean nothing.
+type deltaCapable interface{ canDelta() bool }
+
+// checkpointNode is implemented by nodes whose state is a set of files
+// named by the epoch that wrote them. SnapshotNode makes those files
+// durable before it writes the state that names them, so that a manifest
+// in a commit record never names a file the disk does not hold.
+type checkpointNode interface{ checkpointSpine(epoch uint64) error }
+
 // CanDelta reports whether node id can write deltas (SnapshotNode with
 // delta set).
 func (g *Graph) CanDelta(id NodeID) bool {
-	_, ok := deltaOf(g.nodes[id])
+	node := g.nodes[id]
+	if capable, ok := node.(deltaCapable); ok && !capable.canDelta() {
+		return false
+	}
+	_, ok := deltaOf(node)
 	return ok
 }
+
+// SaveAt names the epoch the next full SnapshotNode writes for. A node
+// whose state is a set of files names them by it, so that a file written
+// for an epoch that never commits is told apart from the state the
+// previous epoch left. Nodes whose state is a byte blob ignore it.
+func (g *Graph) SaveAt(epoch uint64) { g.saveEpoch = epoch }
 
 // SnapshotNode writes the state of node id to w: all of it, or with delta
 // only its change since its last snapshot or restore (CanDelta must be
@@ -71,6 +93,11 @@ func (g *Graph) CanDelta(id NodeID) bool {
 func (g *Graph) SnapshotNode(id NodeID, w io.Writer, delta bool) error {
 	n := g.nodes[id]
 	if !delta {
+		if backed, ok := n.(checkpointNode); ok {
+			if err := backed.checkpointSpine(g.saveEpoch); err != nil {
+				return fmt.Errorf("dataflow: checkpoint %s: %w", n.Label(), err)
+			}
+		}
 		if err := n.Snapshot(w); err != nil {
 			return fmt.Errorf("dataflow: snapshot %s: %w", n.Label(), err)
 		}
