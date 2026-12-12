@@ -15,3 +15,5 @@
   The buffer was sorted and consolidated by every point lookup. That suits a
 - 2026-12-12 · feat/spine-state · perf(spine): keep the write buffer's hash chains inside its budget (3 files)
   The chains the previous commit added were allocated on top of MemBudget,
+- 2026-12-12 · feat/spine-state · perf(spine): make the write buffer's chain link free, and rebalance it (3 files)
+  A uint32 beside an int64 is padded to sixteen bytes whatever goes between
