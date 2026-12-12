@@ -3,6 +3,11 @@
 
 import { h, s, clear, fmtClock, fmtNum, fmtBytes, fmtTime, esc } from './util.js';
 
+// axisLabel keeps one unit down an axis. A formatter that picks its unit per
+// value reads "6.00 s" above "0 ms"; zero carries no unit, so it never
+// disagrees with the ticks above it.
+const axisLabel = (value, format) => (value === 0 ? '0' : format(value));
+
 // ---- shared tooltip -----------------------------------------------------------
 
 let tipEl;
@@ -116,7 +121,7 @@ export function lineChart(opts) {
     const grid = s('g', { class: 'grid' });
     for (const v of yt) {
       grid.append(s('line', { x1: ml, x2: W - mr, y1: y(v), y2: y(v) }));
-      grid.append(s('text', { x: ml - 6, y: y(v) + 3.5, 'text-anchor': 'end', class: 'axis-label' }, yFmt(v)));
+      grid.append(s('text', { x: ml - 6, y: y(v) + 3.5, 'text-anchor': 'end', class: 'axis-label' }, axisLabel(v, yFmt)));
     }
     const xt = timeTicks(t0, t1, Math.max(2, Math.floor(iw / 90)));
     for (const t of xt) grid.append(s('text', { x: x(t), y: H - 6, 'text-anchor': 'middle', class: 'axis-label' }, fmtClock(t, t1 - t0)));
@@ -202,7 +207,7 @@ export function barChart(opts) {
     const grid = s('g', { class: 'grid' });
     for (const v of yt) {
       grid.append(s('line', { x1: ml, x2: W - mr, y1: y(v), y2: y(v), class: v === 0 ? 'axis' : '' }));
-      grid.append(s('text', { x: ml - 6, y: y(v) + 3.5, 'text-anchor': 'end', class: 'axis-label' }, yFmt(v)));
+      grid.append(s('text', { x: ml - 6, y: y(v) + 3.5, 'text-anchor': 'end', class: 'axis-label' }, axisLabel(v, yFmt)));
     }
     svg.append(grid);
     const slot = iw / bars.length;
