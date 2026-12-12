@@ -139,7 +139,7 @@ export function confirmDialog(title, text, okLabel = 'Confirm', danger = false) 
   return new Promise((resolve) => {
     const close = (v) => { back.remove(); document.removeEventListener('keydown', onKey); resolve(v); };
     const onKey = (e) => { if (e.key === 'Escape') close(false); };
-    const ok = h('button', { class: ['btn', danger ? 'primary' : 'primary'], style: danger ? { background: 'var(--failed)', borderColor: 'var(--failed)' } : null, onclick: () => close(true) }, okLabel);
+    const ok = h('button', { class: ['btn', 'primary', danger && 'danger'], onclick: () => close(true) }, okLabel);
     const back = h('div', { class: 'modal-back', onclick: (e) => { if (e.target === back) close(false); } },
       h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true' }, h('h3', null, title), h('p', null, text),
         h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => close(false) }, 'Cancel'), ok)));

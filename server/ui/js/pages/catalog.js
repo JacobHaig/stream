@@ -126,7 +126,7 @@ export async function mount(ctx) {
         { label: 'Size', num: true, render: (t) => fmtBytes(t.stats.bytes) },
         { label: 'Files', num: true, render: (t) => fmtNum(t.stats.files) },
         { label: 'Last commit', render: (t) => (t.stats.last_commit ? h('span', { class: 'nowrap', title: fmtTime(t.stats.last_commit, true) }, fmtAgo(t.stats.last_commit)) : h('span', { class: 'muted' }, 'never')) },
-        { label: 'Comment', render: (t) => (t.error ? h('span', { style: { color: 'var(--failed)' } }, t.error) : h('span', { class: 'muted' }, t.comment || '')) },
+        { label: 'Comment', render: (t) => (t.error ? h('span', { style: { color: 'var(--status-error-fg)' } }, t.error) : h('span', { class: 'muted' }, t.comment || '')) },
       ], rows, { compact: true, empty: 'This schema has no tables yet.' }), { flush: true }));
     }
 

@@ -86,7 +86,7 @@ export async function mount(ctx) {
   const columnsPane = (d) => card('Columns', table([
     { label: '#', render: (_, i) => h('span', { class: 'muted' }, i + 1) },
     { label: 'Column', render: (c) => h('span', { class: 'name mono' }, c.name) },
-    { label: 'Type', render: (c) => h('span', { class: 'mono', style: { color: 'var(--k-mv)' } }, c.type || '')},
+    { label: 'Type', render: (c) => h('span', { class: 'mono', style: { color: 'var(--kind-materialized-view)' } }, c.type || '')},
     { label: 'Nullable', render: (c) => (c.nullable ? 'yes' : h('span', { class: 'muted' }, 'NOT NULL')) },
   ], d.columns, { compact: true, empty: 'No columns recorded yet.' }), { flush: true, hint: d.schema_history.length ? `schema version ${d.schema_history[0].version}` : null });
 
@@ -113,8 +113,8 @@ export async function mount(ctx) {
       { label: 'Writer', render: (v) => h('span', { class: 'muted mono' }, v.writer || '—') },
       { label: 'Epoch', num: true, render: (v) => (v.epoch != null ? String(v.epoch) : '—') },
       { label: 'Rows after', num: true, render: (v) => fmtNum(v.rows) },
-      { label: 'Added', num: true, render: (v) => h('span', { style: { color: 'var(--ok)' } }, '+' + fmtNum(v.rows_added || 0)) },
-      { label: 'Removed', num: true, render: (v) => h('span', { style: { color: v.rows_removed ? 'var(--failed)' : null } }, '−' + fmtNum(v.rows_removed || 0)) },
+      { label: 'Added', num: true, render: (v) => h('span', { style: { color: 'var(--status-ok-fg)' } }, '+' + fmtNum(v.rows_added || 0)) },
+      { label: 'Removed', num: true, render: (v) => h('span', { style: { color: v.rows_removed ? 'var(--status-error-fg)' : null } }, '−' + fmtNum(v.rows_removed || 0)) },
       { label: 'Files', num: true, render: (v) => fmtNum(v.files || 0) },
       { label: 'Bytes', num: true, render: (v) => fmtBytes(v.bytes || 0) },
     ], d.versions, { compact: true, empty: 'No versions committed yet.' }), { flush: true, hint: 'newest first' }),
