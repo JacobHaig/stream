@@ -99,7 +99,11 @@ var quiet = slog.New(slog.DiscardHandler)
 // engine compiles p, restores the last state from the checkpoints and
 // processes all new data.
 func RunOnce(ctx context.Context, p engine.Pipeline, t Target) error {
-	e := engine.New(engine.Checkpoints(t.Checkpoints), engine.Logger(quiet), engine.Retries(0))
+	opts := []engine.Option{engine.Checkpoints(t.Checkpoints), engine.Logger(quiet), engine.Retries(0)}
+	if t.StateBudget > 0 {
+		opts = append(opts, engine.StateBudget(t.StateBudget, t.State))
+	}
+	e := engine.New(opts...)
 	if err := e.Add(p, engine.Triggered()); err != nil {
 		return err
 	}

@@ -2,6 +2,7 @@ package bench
 
 import (
 	"bytes"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,6 +20,21 @@ import (
 // decoded in parts; the second adds a field, so its later parts are
 // decoded again. (Not parallel: it sets GOMAXPROCS.)
 func TestOutputIsTheSameAtAnyGOMAXPROCS(t *testing.T) {
+	t.Run("memory", func(t *testing.T) { determinismAtAnyGOMAXPROCS(t, 0) })
+	// The same check with the keyed state on local disk. A spine-backed
+	// bag is in row-encoding order, which is a function of the rows and
+	// not of how many cores read them, so the data files must be
+	// identical here too. They are not identical to the in-memory run's,
+	// and that is the one thing phase 0 changes; see the package
+	// documentation of internal/spine and engine.StateBudget.
+	t.Run("spine", func(t *testing.T) { determinismAtAnyGOMAXPROCS(t, spineStateBudget) })
+}
+
+// spineStateBudget is the memory the spine-backed runs of this package
+// give a whole pipeline.
+const spineStateBudget = 16 << 20
+
+func determinismAtAnyGOMAXPROCS(t *testing.T, budget int64) {
 	ctx := t.Context()
 	l, err := NewLake(t.TempDir(), Small)
 	if err != nil {
@@ -30,6 +46,7 @@ func TestOutputIsTheSameAtAnyGOMAXPROCS(t *testing.T) {
 		if targets[i], err = l.NewTarget("procs" + string(rune('a'+i))); err != nil {
 			t.Fatal(err)
 		}
+		targets[i].StateBudget = budget
 	}
 	runAll := func() {
 		t.Helper()
@@ -55,6 +72,21 @@ func TestOutputIsTheSameAtAnyGOMAXPROCS(t *testing.T) {
 		}
 	}
 	runAll()
+
+	if budget > 0 {
+		// Without this the spine subtest would pass while the state was
+		// in memory all along, and prove nothing it does not already.
+		runs := 0
+		err := filepath.WalkDir(targets[0].State, func(_ string, entry fs.DirEntry, err error) error {
+			if err == nil && !entry.IsDir() && strings.HasSuffix(entry.Name(), ".run") {
+				runs++
+			}
+			return err
+		})
+		if err != nil || runs == 0 {
+			t.Fatalf("the spine-backed run left %d run files under %s: %v", runs, targets[0].State, err)
+		}
+	}
 
 	for _, table := range StageJoin.Tables() {
 		want := tableData(t, targets[0].Location(table))

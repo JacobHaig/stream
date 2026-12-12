@@ -4,3 +4,6 @@
   The spine-backed join holds the same Z-set as the map-backed one over the
 - 2026-12-11 · feat/spine-state · test(engine): add a spine-backed join to the crash matrix (6 files)
   A join pipeline runs through the whole matrix twice, with its keyed state
+- 2026-12-11 · feat/spine-state · chore: keep the name gate and gofmt green (2 files)
+- 2026-12-11 · feat/spine-state · test(bench): run the replay golden and the core check on both backends (7 files)
+  The small replay golden passes with the pipeline's join state in memory and
