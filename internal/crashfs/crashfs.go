@@ -68,6 +68,12 @@ type Op struct {
 	Key  string // the key, with the bucket prefix the writer used
 	Mode string // storage.WriteMode of the context that made it
 	Data []byte // what Put or PutIfAbsent stored
+	// ModTime is when the object was written. A crash does not change
+	// the modification times of the objects that survive it, so an image
+	// gives each one back: a file source orders its input by them, so a
+	// store whose times were all reset would be a different input, not
+	// the same one after a crash.
+	ModTime time.Time
 }
 
 // String describes an op in one line, for a trace of an epoch.
@@ -204,7 +210,9 @@ func (store *Store) Objects() map[string][]byte {
 
 // Age moves the write time of every object whose key starts with prefix
 // back by the given time, so that a test can reach code that only acts on
-// objects older than a retention period.
+// objects older than a retention period, or place a file in the past for
+// a source that orders its input by modification time. The journal moves
+// with the store, so an image of it has the same times.
 func (store *Store) Age(prefix string, back time.Duration) {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
@@ -212,6 +220,11 @@ func (store *Store) Age(prefix string, back time.Duration) {
 		if strings.HasPrefix(objectKey, prefix) {
 			stored.modTime = stored.modTime.Add(-back)
 			store.objects[objectKey] = stored
+		}
+	}
+	for i, operation := range store.ops {
+		if strings.HasPrefix(operation.Key, prefix) {
+			store.ops[i].ModTime = operation.ModTime.Add(-back)
 		}
 	}
 }
@@ -259,13 +272,11 @@ func (store *Store) Image(writeCount int, model Model, tear bool) *Store {
 	keep, torn := kept(ops, writeCount, model, tear)
 	out := New()
 	out.off = true
-	imageBucket := &bucket{backingStore: out}
-	ctx := context.Background()
 	for i := range writeCount {
 		operation := ops[i]
 		if !keep[i] {
 			if operation.Kind == OpDelete {
-				_ = imageBucket.Delete(ctx, operation.Key) // a delete is not a write to lose
+				delete(out.objects, operation.Key) // a delete is not a write to lose
 			}
 			continue
 		}
@@ -275,11 +286,12 @@ func (store *Store) Image(writeCount int, model Model, tear bool) *Store {
 		}
 		switch operation.Kind {
 		case OpDelete:
-			_ = imageBucket.Delete(ctx, operation.Key)
+			delete(out.objects, operation.Key)
 		default:
 			// A kept write replaces what is there: PutIfAbsent only
-			// recorded ops that stored something.
-			_ = imageBucket.Put(ctx, operation.Key, bytes.NewReader(data))
+			// recorded ops that stored something. It keeps the time it
+			// was written at, as a crash leaves it.
+			out.objects[operation.Key] = object{data: data, modTime: operation.ModTime}
 		}
 	}
 	out.off = false
@@ -422,10 +434,11 @@ func (view *bucket) store(ctx context.Context, key string, reader io.Reader, ifA
 			return fmt.Errorf("crashfs %q: %w", key, storage.ErrExists)
 		}
 	}
-	view.backingStore.objects[fullKey] = object{data: data, modTime: time.Now()}
+	written := time.Now()
+	view.backingStore.objects[fullKey] = object{data: data, modTime: written}
 	if !view.backingStore.off {
 		view.backingStore.ops = append(view.backingStore.ops, Op{Seq: len(view.backingStore.ops) + 1, Kind: kind, Key: fullKey,
-			Mode: storage.WriteMode(ctx), Data: data})
+			Mode: storage.WriteMode(ctx), Data: data, ModTime: written})
 	}
 	return nil
 }
