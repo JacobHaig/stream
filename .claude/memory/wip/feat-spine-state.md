@@ -11,3 +11,5 @@
   The small replay golden passes with the pipeline's join state in memory and
 - 2026-12-11 · feat/spine-state · perf(spine): look a key up in the write buffer without sorting it (10 files)
   The buffer was sorted and consolidated by every point lookup. That suits a
+- 2026-12-11 · feat/spine-state · perf(spine): look a key up in the write buffer without sorting it (11 files)
+  The buffer was sorted and consolidated by every point lookup. That suits a

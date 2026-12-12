@@ -45,25 +45,30 @@ type buffer struct {
 	entsCap  int
 }
 
+// recordBytes is what one record costs outside the arena, at worst: the
+// record itself, its link to the next of its chain, and its share of the
+// bucket table. Two buckets a record keeps the chains near one long, and
+// the next power of two above twice a number is below four times it, so
+// four buckets a record is the worst the table reaches.
+const recordBytes = 16 + 4 + 4*4
+
 // reserve allocates the buffer at a byte budget, once. Three quarters go
-// to the triples and a quarter to the records, which suits entries of
-// about forty-eight bytes or more; smaller entries flush on the record
-// count instead, and still inside the budget.
+// to the triples and a quarter to the records and their chains, which
+// suits entries of about a hundred bytes or more; smaller entries flush on
+// the record count instead, and still inside the budget. Everything the
+// buffer may hold is allocated here, so Options.Footprint is the whole of
+// it and a budget means the budget.
 func (b *buffer) reserve(budget int64) {
 	b.arenaCap = max(1<<12, int(budget*3/4))
-	b.entsCap = max(64, int(budget/4)/16)
+	b.entsCap = max(64, int(budget/4)/recordBytes)
 	b.arena = make([]byte, 0, b.arenaCap)
 	b.ents = make([]bufEntry, 0, b.entsCap)
-	// Two buckets a record keeps the chains near one long, and both
-	// slices are allocated once, as the arena and the records are.
 	b.buckets = make([]uint32, 1<<bits.Len(uint(2*b.entsCap)))
 	b.next = make([]uint32, 0, b.entsCap)
 	b.sorted = true
 }
 
-// indexBytes is the memory the hash chains hold. Options.Footprint counts
-// it, so that the figure a worker derives its memory limit from stays the
-// whole of what the spine may hold.
+// indexBytes is the memory the hash chains hold.
 func (buf *buffer) indexBytes() int64 {
 	return int64(len(buf.buckets))*4 + int64(cap(buf.next))*4
 }

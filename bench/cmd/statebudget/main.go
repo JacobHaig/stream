@@ -56,6 +56,11 @@ func main() { os.Exit(run()) }
 // goes in.
 const pipelineName = "statebudget"
 
+// recordEnd ends a line of JSON input. It is a raw literal holding one
+// newline.
+const recordEnd = `
+`
+
 // tables are the tables the report checksums, in pipeline order.
 var tables = []string{"customers", "orders", "orders_by_city"}
 
@@ -118,7 +123,8 @@ func run() int {
 		fmt.Fprintln(os.Stderr, "statebudget: generate:", err)
 		return 1
 	}
-	fmt.Printf("input       %d rows, %s in %d files\n", inputRows, mib(inputBytes), countFiles(landing))
+	fmt.Printf("input       %d rows, %s in %d files\n", inputRows, mib(inputBytes),
+		countFiles(filepath.Join(landing, "customers"))+countFiles(filepath.Join(landing, "orders")))
 
 	start := time.Now()
 	if err := runPipeline(context.Background(), work, landing, budget); err != nil {
@@ -149,9 +155,8 @@ func run() int {
 // row per key, which would make the state the key count and not the rows.
 func pipeline(storage, landing string) *stream.Pipeline {
 	built := stream.NewPipeline(pipelineName, stream.Storage(storage))
-	raw := built.ReadFiles("input", landing, stream.JSON)
-	built.StreamingTable("customers", raw.Where("kind = 'customer'").SelectExpr("id AS customer_id", "city", "name"))
-	built.StreamingTable("orders", raw.Where("kind = 'order'").SelectExpr("id AS order_id", "customer", "amount", "note"))
+	built.StreamingTable("customers", built.ReadFiles("customer_files", filepath.Join(landing, "customers"), stream.JSON))
+	built.StreamingTable("orders", built.ReadFiles("order_files", filepath.Join(landing, "orders"), stream.JSON))
 	joined := built.ReadTable("orders").Join(built.ReadTable("customers"), "customer = customer_id")
 	built.StreamingTable("orders_by_city", joined.SelectExpr("order_id", "city", "amount", "note", "name"))
 	return built
@@ -184,53 +189,55 @@ func runPipeline(ctx context.Context, work, landing string, budget int64) error 
 	return nil
 }
 
-// generate writes the input files: the customers first, then the orders,
-// so that every order has a customer to match and the join's right side is
-// already full when the left arrives.
+// generate writes the input files: the customers, then the orders, each
+// kind in its own folder.
 func generate(landing string, customers, orders, perFile int, seed uint64) (rows int64, bytes int64, err error) {
-	if err := os.MkdirAll(landing, 0o777); err != nil {
-		return 0, 0, err
-	}
 	cities := []string{"oslo", "rome", "lisbon", "tallinn", "porto", "bergen", "valletta", "riga"}
 	notes := strings.Repeat("x", 48)
+	customerRows, customerBytes, err := generateInto(filepath.Join(landing, "customers"), customers, perFile,
+		func(out *strings.Builder, number int) {
+			fmt.Fprintf(out, `{"customer_id":%d,"city":%q,"name":"customer-%d"}`+recordEnd, number, cities[number%len(cities)], number)
+		})
+	if err != nil {
+		return customerRows, customerBytes, err
+	}
 	random := rand.New(rand.NewPCG(seed, seed+1))
+	orderRows, orderBytes, err := generateInto(filepath.Join(landing, "orders"), orders, perFile,
+		func(out *strings.Builder, number int) {
+			fmt.Fprintf(out, `{"order_id":%d,"customer":%d,"amount":%d,"note":%q}`+recordEnd,
+				number, random.IntN(customers), random.IntN(1000), notes)
+		})
+	return customerRows + orderRows, customerBytes + orderBytes, err
+}
+
+// generateInto writes count rows into dir, perFile to a file. Each kind of
+// row gets its own folder because a source infers its schema from the
+// first file it reads, so two shapes in one folder is one shape with the
+// other's columns missing.
+func generateInto(dir string, count, perFile int, line func(out *strings.Builder, number int)) (rows int64, bytes int64, err error) {
+	if err := os.MkdirAll(dir, 0o777); err != nil {
+		return 0, 0, err
+	}
+	var out strings.Builder
 	file := 0
-	write := func(lines *strings.Builder) error {
+	flush := func() error {
 		file++
-		name := filepath.Join(landing, fmt.Sprintf("part-%06d.json", file))
-		data := lines.String()
+		data := out.String()
 		bytes += int64(len(data))
-		lines.Reset()
-		return os.WriteFile(name, []byte(data), 0o666)
+		out.Reset()
+		return os.WriteFile(filepath.Join(dir, fmt.Sprintf("part-%06d.json", file)), []byte(data), 0o666)
 	}
-	var lines strings.Builder
-	for at := range customers {
-		fmt.Fprintf(&lines, `{"kind":"customer","id":%d,"city":%q,"name":"customer-%d-%s"}`+"\n",
-			at, cities[at%len(cities)], at, notes[:16])
+	for at := range count {
+		line(&out, at)
 		rows++
 		if (at+1)%perFile == 0 {
-			if err := write(&lines); err != nil {
+			if err := flush(); err != nil {
 				return rows, bytes, err
 			}
 		}
 	}
-	if lines.Len() > 0 {
-		if err := write(&lines); err != nil {
-			return rows, bytes, err
-		}
-	}
-	for at := range orders {
-		fmt.Fprintf(&lines, `{"kind":"order","id":%d,"customer":%d,"amount":%d,"note":%q}`+"\n",
-			at, random.IntN(customers), random.IntN(1000), notes)
-		rows++
-		if (at+1)%perFile == 0 {
-			if err := write(&lines); err != nil {
-				return rows, bytes, err
-			}
-		}
-	}
-	if lines.Len() > 0 {
-		if err := write(&lines); err != nil {
+	if out.Len() > 0 {
+		if err := flush(); err != nil {
 			return rows, bytes, err
 		}
 	}
