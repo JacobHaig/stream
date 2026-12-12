@@ -3,6 +3,8 @@ package files
 import (
 	"context"
 	"fmt"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -142,6 +144,47 @@ func TestBackDatedFilesArriveInKeyOrder(t *testing.T) {
 	}
 	if replay := mustRead(t, src, nil, after); len(replay) != arrivals+2 {
 		t.Fatalf("replay of the history read %d rows, want %d", len(replay), arrivals+2)
+	}
+}
+
+// TestBackDatedArrivalDoesNotDependOnCores: the files an epoch reads are
+// decoded in parallel, so the epoch that takes a batch of arrivals must
+// give the same offset and the same rows, in the same order, however many
+// cores run it. (Not parallel: it sets GOMAXPROCS.)
+func TestBackDatedArrivalDoesNotDependOnCores(t *testing.T) {
+	was := runtime.GOMAXPROCS(0)
+	t.Cleanup(func() { runtime.GOMAXPROCS(was) })
+
+	// One set of times for both runs: an offset records each file's
+	// modification time, so two of them can only be compared when the
+	// files behind them are the same files.
+	now := time.Now()
+	var offsets []string
+	var reads [][]int64
+	for _, procs := range []int{1, 8} {
+		runtime.GOMAXPROCS(procs)
+		bucket := newTimedBucket()
+		src := sourceOver(bucket)
+		withReadSet(t, src)
+
+		bucket.write(t, "z-first.jsonl", 0, now.Add(-time.Hour))
+		offset := mustLatest(t, src, nil)
+		mustRead(t, src, nil, offset)
+		bucket.write(t, "z-second.jsonl", 1, now.Add(-30*time.Minute))
+		offset = mustLatest(t, src, offset)
+		for i := range 50 {
+			bucket.write(t, fmt.Sprintf("old-%03d.jsonl", i), int64(100+i), now.Add(-2*time.Hour))
+		}
+		after := mustLatest(t, src, offset)
+		offsets = append(offsets, string(after))
+		reads = append(reads, mustRead(t, src, offset, after))
+	}
+	if offsets[0] != offsets[1] {
+		t.Fatalf("the offset differs by core count, from byte %d:\n 1: %s\n 8: %s",
+			firstDifference(offsets[0], offsets[1]), around(offsets[0]), around(offsets[1]))
+	}
+	if !slices.Equal(reads[0], reads[1]) {
+		t.Fatalf("the rows differ by core count:\n 1: %v\n 8: %v", reads[0], reads[1])
 	}
 }
 
@@ -440,4 +483,27 @@ func TestSweepKeepsRecentSegments(t *testing.T) {
 			t.Fatalf("segment %s kept = %v, want %v", want.ref.ID, err == nil, want.kept)
 		}
 	}
+}
+
+// firstDifference gives the index of the first byte two offsets differ
+// at, or -1 when they are the same.
+func firstDifference(left, right string) int {
+	for i := range min(len(left), len(right)) {
+		if left[i] != right[i] {
+			return i
+		}
+	}
+	if len(left) == len(right) {
+		return -1
+	}
+	return min(len(left), len(right))
+}
+
+// around shortens an offset for a failure message: an offset holds an
+// entry per recent file, which is pages of JSON.
+func around(offset string) string {
+	if len(offset) <= 200 {
+		return offset
+	}
+	return offset[:200] + "..."
 }
