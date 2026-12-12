@@ -675,7 +675,7 @@ checkpoint is saved. The body is optional:
 its dropped rows with the reason each was dropped); `rows` and `bytes` bound
 what each source reads. The answer is an `inspect.Report`: the sources it
 read, every step in topological order with its counts, columns, sample and
-profiles, and `warnings` such as "this pipeline aggregates: counts and sums
+profiles, `wrote_anything` (always false), and `warnings` such as "this pipeline aggregates: counts and sums
 below are over the sample, not over all the data".
 
 ### GET /api/inspect/{p}/tap (SSE)

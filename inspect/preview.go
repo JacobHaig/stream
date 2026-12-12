@@ -143,6 +143,10 @@ type Report struct {
 	Focus int `json:"focus"`
 	// Warnings are things a reader must know before trusting the numbers.
 	Warnings []string `json:"warnings,omitempty"`
+	// WroteAnything is always false, and is on the wire so that a reader
+	// does not have to take it on trust: a preview computes and throws the
+	// result away. It is the same promise the rows responses carry.
+	WroteAnything bool `json:"wrote_anything"`
 }
 
 // Step returns the step of a node, or nil.
@@ -184,7 +188,7 @@ func Preview(ctx context.Context, pipeline *plan.Pipeline, opts Options) (*Repor
 		return nil, err
 	}
 	graph := program.NewGraph()
-	report := &Report{Pipeline: pipeline.Name, Budget: budget, Sources: []SourceRead{}, Steps: []Step{}}
+	report := &Report{Pipeline: pipeline.Name, Budget: budget, Sources: []SourceRead{}, Steps: []Step{}, WroteAnything: false}
 
 	batches := map[dataflow.NodeID]any{}
 	locators := make([]Locator, graph.Len())
