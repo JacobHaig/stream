@@ -194,6 +194,9 @@ func (srv *Server) tapRows(frame engine.Tap, node engine.NodeTap, ask rowsAsk) i
 		rows.Dropped = inspect.DroppedRows(node.DroppedRows, droppedBy(node))
 	}
 	if ask.side == inspect.SideDropped {
+		// A dropped row is an input row, and it is read under the step's
+		// own columns: the steps that drop rows are a filter and a
+		// table's expectations, and neither changes the columns.
 		rows.Rows, rows.Weights, rows.Positions, rows.Origins = [][]json.RawMessage{}, []int64{}, nil, nil
 		rows.Provenance.Sampled, rows.Provenance.Total = len(rows.Dropped), node.DroppedIn
 		rows.Provenance.Truncated = len(rows.Dropped) < node.DroppedIn
@@ -243,6 +246,9 @@ func previewRows(report *inspect.Report, step *inspect.Step, ask rowsAsk) inspec
 	rows.Side = ask.side
 	rows.Dropped = inspect.DroppedRows(step.DroppedRows, step.Label)
 	if ask.side == inspect.SideDropped {
+		// A dropped row is an input row, and it is read under the step's
+		// own columns: the steps that drop rows are a filter and a
+		// table's expectations, and neither changes the columns.
 		rows.Rows, rows.Weights, rows.Positions, rows.Origins = [][]json.RawMessage{}, []int64{}, nil, nil
 		rows.Provenance.Sampled, rows.Provenance.Total = len(rows.Dropped), step.Dropped
 		rows.Provenance.Truncated = len(rows.Dropped) < step.Dropped
