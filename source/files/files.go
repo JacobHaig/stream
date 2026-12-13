@@ -307,23 +307,8 @@ func (s *source[T]) Path() string { return SourcePath(s.url, s.cfg.glob) }
 // Backlog returns how many matching files, and how many bytes, are not yet
 // read past the offset from. It lists the folder once and reads no file.
 func (s *source[T]) Backlog(ctx context.Context, from []byte) (files int, bytes int64, err error) {
-	b, err := s.bucket(ctx)
-	if err != nil {
-		return 0, 0, err
-	}
-	rev, same := s.idle.unchanged(ctx, b, from)
-	if same {
-		return 0, 0, nil
-	}
-	done, err := decodeOffset(from)
-	if err != nil {
-		return 0, 0, s.errorf("%w", err)
-	}
-	files, bytes, held, err := backlog(ctx, b, s.cfg, done, &s.set, s.errorf)
-	if err == nil {
-		s.idle.listed(rev, from, files == 0 && !held)
-	}
-	return files, bytes, err
+	found, err := s.waiting(ctx, from)
+	return found.files, found.bytes, err
 }
 
 func (s *source[T]) bucket(ctx context.Context) (storage.Bucket, error) {
@@ -451,13 +436,20 @@ func withArrivals(scan *walk, added []fileEntry) ([]fileEntry, bool, *walk, erro
 }
 
 // backlog counts the files under the prefix that match the options and are
-// not yet read, and their total size, from one listing without reading any
-// file. The per-epoch limits do not apply: this is everything waiting.
-func backlog(ctx context.Context, bucket storage.Bucket, cfg config, state readState, set *readSet, errorf func(string, ...any) error) (files int, bytes int64, held bool, err error) {
+// not yet read, their total size, and when the oldest of them was last
+// written, from one listing without reading any file. The per-epoch limits
+// do not apply: this is everything waiting. oldest is the zero time when
+// nothing waits.
+func backlog(ctx context.Context, bucket storage.Bucket, cfg config, state readState, set *readSet, errorf func(string, ...any) error) (files int, bytes int64, oldest time.Time, held bool, err error) {
 	scan := newWalk(cfg, state, set, errorf, time.Now())
 	if cfg.glob != "" {
 		if _, err := path.Match(cfg.glob, ""); err != nil {
-			return 0, 0, false, errorf("glob %q: %w", cfg.glob, err)
+			return 0, 0, time.Time{}, false, errorf("glob %q: %w", cfg.glob, err)
+		}
+	}
+	landed := func(when time.Time) {
+		if !when.IsZero() && (oldest.IsZero() || when.Before(oldest)) {
+			oldest = when
 		}
 	}
 	timings, started := measuring()
@@ -465,31 +457,75 @@ func backlog(ctx context.Context, bucket storage.Bucket, cfg config, state readS
 	for info, err := range bucket.List(ctx, "") {
 		if err != nil {
 			timings.addList(started, seen)
-			return 0, 0, false, errorf("list: %w", err)
+			return 0, 0, time.Time{}, false, errorf("list: %w", err)
 		}
 		seen++
 		take, err := scan.consider(info)
 		if err != nil {
 			timings.addList(started, seen)
-			return 0, 0, false, err
+			return 0, 0, time.Time{}, false, err
 		}
 		if !take {
 			continue
 		}
 		files++
 		bytes += info.Size
+		landed(info.ModTime)
 	}
 	scan.complete = true
 	timings.addList(started, seen)
 	if err := scan.settle(ctx, bucket); err != nil {
-		return 0, 0, false, err
+		return 0, 0, time.Time{}, false, err
 	}
 	// A file that arrived below the watermark is waiting too.
 	for _, arrival := range scan.arrivals {
 		files++
 		bytes += arrival.Size
+		landed(arrival.ModTime)
 	}
-	return files, bytes, scan.held, nil
+	return files, bytes, oldest, scan.held, nil
+}
+
+// waiting is what one listing found after the committed offset: the files
+// and bytes not yet read, and when the oldest of them was last written.
+type waiting struct {
+	files  int
+	bytes  int64
+	oldest time.Time
+}
+
+// OldestWaiting reports when the oldest file waiting after the offset from
+// was last written, which is the landing time a freshness backlog age
+// counts from. ok is false when nothing waits. It lists the folder once
+// and reads no file.
+func (reader *source[T]) OldestWaiting(ctx context.Context, from []byte) (time.Time, bool, error) {
+	found, err := reader.waiting(ctx, from)
+	if err != nil || found.files == 0 {
+		return time.Time{}, false, err
+	}
+	return found.oldest, !found.oldest.IsZero(), nil
+}
+
+// waiting lists the folder once and reports what is not yet read.
+func (reader *source[T]) waiting(ctx context.Context, from []byte) (waiting, error) {
+	bucket, err := reader.bucket(ctx)
+	if err != nil {
+		return waiting{}, err
+	}
+	revision, same := reader.idle.unchanged(ctx, bucket, from)
+	if same {
+		return waiting{}, nil
+	}
+	done, err := decodeOffset(from)
+	if err != nil {
+		return waiting{}, reader.errorf("%w", err)
+	}
+	files, bytes, oldest, held, err := backlog(ctx, bucket, reader.cfg, done, &reader.set, reader.errorf)
+	if err != nil {
+		return waiting{}, err
+	}
+	reader.idle.listed(revision, from, files == 0 && !held)
+	return waiting{files: files, bytes: bytes, oldest: oldest}, nil
 }
 
 // SourcePath returns url with the glob pattern, if any, joined to its path

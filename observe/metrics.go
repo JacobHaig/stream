@@ -54,6 +54,10 @@ type Metrics struct {
 	TableVersions      *m.GaugeVec     // pipeline, table
 	TableLastCommit    *m.GaugeVec     // pipeline, table
 	EventLogDropped    *m.CounterVec   // pipeline
+	// TableFreshness and TableFreshnessState carry a series only for a
+	// table that declared a freshness bound.
+	TableFreshness      *m.GaugeVec // pipeline, table
+	TableFreshnessState *m.GaugeVec // pipeline, table, state
 
 	rt *runtimeReader
 }
@@ -99,6 +103,9 @@ func NewMetrics() *Metrics {
 	x.TableVersions = reg.Gauge("stream_table_versions", "Latest version of a table.", "pipeline", "table")
 	x.TableLastCommit = reg.Gauge("stream_table_last_commit_timestamp_seconds", "Unix time of a table's last commit.", "pipeline", "table")
 	x.EventLogDropped = reg.Counter("stream_event_log_dropped_lines_total", "Lines of the event log that could not be read, such as a line a crash left half written. The run model is missing what they held.", "pipeline")
+
+	x.TableFreshness = reg.Gauge("stream_table_freshness_seconds", "Measured lag of a table that declared a freshness bound.", "pipeline", "table")
+	x.TableFreshnessState = reg.Gauge("stream_table_freshness_state", "1 for the table's current freshness level, 0 for the others: ok, warn or breach.", "pipeline", "table", "state")
 
 	reg.CounterFunc("process_cpu_seconds_total", "CPU time the process used (runtime/metrics estimate).", func() float64 { return x.rt.read().cpuSeconds })
 	reg.GaugeFunc("go_memstats_heap_alloc_bytes", "Bytes of live and unswept heap objects.", func() float64 { return float64(x.rt.read().heap) })

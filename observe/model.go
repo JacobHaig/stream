@@ -455,6 +455,33 @@ type Pipeline struct {
 	History []UpdatePoint `json:"history"`
 	// StateBytes is the size of the operator state at the last checkpoint.
 	StateBytes int64 `json:"state_bytes"`
+	// Freshness is the freshness of each table that declared a bound. It
+	// is absent for a pipeline that declared none.
+	Freshness []FreshnessStatus `json:"freshness,omitempty"`
+}
+
+// FreshnessStatus is one table's standing against its declared freshness
+// bound, as the API reports it.
+type FreshnessStatus struct {
+	Table string `json:"table"`
+	// Measure is the lag that is bounded: backlog_age or processing.
+	Measure string `json:"measure"`
+	// Level is ok, warn or breach.
+	Level string `json:"level"`
+	// AgeSeconds is the measured lag, and Since is when the table reached
+	// its current level.
+	AgeSeconds float64   `json:"age_seconds"`
+	Since      time.Time `json:"since"`
+	// WarnAfterSeconds and ErrorAfterSeconds are the declared bounds; the
+	// warning is 0 when the declaration has none.
+	WarnAfterSeconds  float64 `json:"warn_after_seconds"`
+	ErrorAfterSeconds float64 `json:"error_after_seconds"`
+	// Cause names the first upstream table or source whose input is late,
+	// failing or not arriving. It is empty while nothing is late.
+	Cause string `json:"cause,omitempty"`
+	// Mode is the freshness mode the engine triggers the table with:
+	// eager, deferred, or empty for the pipeline's own trigger.
+	Mode string `json:"mode,omitempty"`
 }
 
 // UpdatePoint is one update in a sparkline.
