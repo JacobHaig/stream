@@ -153,6 +153,10 @@ type runner struct {
 	proc         *processReader         // runtime/metrics, read once at each end of an epoch
 	procStart    processSample          // the reading at the start of the current epoch
 	maint        *maintainer            // table maintenance, off the commit path; nil when no table is managed
+	// contracts checks the declared data contracts before each epoch
+	// commits. It is nil when no table of the pipeline declares one, so a
+	// pipeline without contracts runs exactly as it did before.
+	contracts *contractAudit
 }
 
 // sourceRead is what one epoch read from one source.
@@ -542,6 +546,7 @@ func (r *runner) start(ctx context.Context, _ int) error {
 	r.e.publish(prog.tables)
 	r.compileAt = nil
 	r.prog, r.stateProg = prog, prog
+	r.contracts = newContractAudit(prog)
 	r.epoch, r.offsets, r.meta = cs.epoch, cs.offsets, cs.meta
 	r.pending, r.recompute, r.superseded = nil, nil, 0
 
@@ -1081,8 +1086,18 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 		if res, err = r.executeNormal(ctx, rec); err != nil {
 			return err
 		}
-		if tables, err = r.commitTables(ctx, epoch, func(t dataflow.Table) any { return res.Output(t.ID()) }); err != nil {
+		// The contracts are checked here: every table's delta is computed
+		// and nothing is written yet, so a violation stops the epoch with
+		// the offsets, the checkpoints and the table versions untouched.
+		deltas := func(t dataflow.Table) any { return res.Output(t.ID()) }
+		if deltas, err = r.auditContracts(ctx, deltas); err != nil {
 			return err
+		}
+		if tables, err = r.commitTables(ctx, epoch, deltas); err != nil {
+			return err
+		}
+		if err := r.contracts.committed(r.g.Tables(), tables, deltas); err != nil {
+			return orKind(ErrorKindContract, err)
 		}
 	}
 	if err := r.hook(hookAfterTables, epoch); err != nil {
@@ -1267,6 +1282,9 @@ func (r *runner) executeNormal(ctx context.Context, rec offsetRecord) (*dataflow
 			return err
 		})
 		if err != nil {
+			return nil, err
+		}
+		if err := r.contracts.checkIngest(src.Name(), b); err != nil {
 			return nil, err
 		}
 		r.readStat(src, rng.From, rng.To, b, timer.Elapsed())

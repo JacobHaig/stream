@@ -579,10 +579,20 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 		deltas[t.Name()] = dataflow.RowBatch{Schema: c.Schema, Rows: diff}
 	}
 	r.g, r.prog, r.lineage = graph, prog, false
+	// A recompute rewrites the tables, so its deltas go through the same
+	// contract audit a normal epoch's do, before anything is committed.
+	r.contracts = newContractAudit(prog)
 	out := func(t dataflow.Table) any { return deltas[t.Name()] }
+	out, err = r.auditContracts(ctx, out)
+	if err != nil {
+		return nil, nil, err
+	}
 	tables, err := r.commitTables(ctx, epoch, out)
 	if err != nil {
 		return nil, nil, err
+	}
+	if err := r.contracts.committed(graph.Tables(), tables, out); err != nil {
+		return nil, nil, orKind(ErrorKindContract, err)
 	}
 	// Every table ran from the beginning, but only those that the plan
 	// recomputes (and their downstream) count as recomputed. The others
@@ -888,9 +898,19 @@ func (r *runner) recomputePart(ctx context.Context, rec offsetRecord, prog *prog
 		deltas[t.Name()] = dataflow.RowBatch{Schema: schemas[t.Name()], Rows: difference(c, stored)}
 	}
 	r.g, r.prog, r.lineage = g, prog, false
-	tables, err := r.commitTables(ctx, rec.Epoch, func(t dataflow.Table) any { return deltas[t.Name()] })
+	// A partial recompute rewrites the tables it recomputes, so its
+	// deltas go through the contract audit before anything is committed.
+	r.contracts = newContractAudit(prog)
+	out, err := r.auditContracts(ctx, func(t dataflow.Table) any { return deltas[t.Name()] })
 	if err != nil {
 		return nil, nil, true, err
+	}
+	tables, err := r.commitTables(ctx, rec.Epoch, out)
+	if err != nil {
+		return nil, nil, true, err
+	}
+	if err := r.contracts.committed(g.Tables(), tables, out); err != nil {
+		return nil, nil, true, orKind(ErrorKindContract, err)
 	}
 	for i := range tables {
 		if redo[tables[i].Name] {

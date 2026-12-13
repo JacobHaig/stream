@@ -35,6 +35,9 @@ type Violation struct {
 
 func (violation Violation) Error() string { return violation.String() }
 
+// Is reports that every Violation is an ErrContract.
+func (violation Violation) Is(target error) bool { return target == ErrContract }
+
 func (violation Violation) String() string {
 	var text strings.Builder
 	text.WriteString("contract: ")
@@ -101,21 +104,23 @@ func (contract *Contract) CheckIngest(node string, schema *row.Schema) Violation
 				Want: declared.Kind, Got: got, Version: contract.Version})
 		}
 	}
+	if contract.AllowRescued {
+		// ALLOW RESCUED DATA opens the ingestion contract: a column the
+		// contract does not declare is exactly the data the table will
+		// rescue, so it is not a violation here.
+		return violations
+	}
 	for index := range schema.Len() {
 		name := schema.Column(index).Name
 		if _, ok := contract.Column(name); ok {
 			continue
 		}
+		problem := "the data has a column the contract does not declare"
 		if name == row.RescuedColumn {
-			if !contract.AllowRescued {
-				violations = append(violations, Violation{Node: node, Boundary: "ingestion", Change: -1,
-					Column: name, Problem: "the contract does not allow rescued data", Version: contract.Version})
-			}
-			continue
+			problem = "the data has rescued data and the contract does not allow it"
 		}
 		violations = append(violations, Violation{Node: node, Boundary: "ingestion", Change: -1,
-			Column: name, Problem: "the data has a column the contract does not declare",
-			Got: schema.Column(index).Kind, Version: contract.Version})
+			Column: name, Problem: problem, Got: schema.Column(index).Kind, Version: contract.Version})
 	}
 	return violations
 }

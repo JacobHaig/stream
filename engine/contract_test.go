@@ -1,0 +1,426 @@
+package engine
+
+import (
+	"errors"
+	"maps"
+	"strings"
+	"testing"
+
+	dyn "github.com/uhstray-io/stream"
+	"github.com/uhstray-io/stream/plan"
+	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/table"
+)
+
+// contracted builds the test pipeline: bronze reads the landing files
+// under a contract, and silver reads bronze. opts are added to bronze.
+func contracted(l *lake, opts ...dyn.TableOption) *dyn.Pipeline {
+	p := dyn.NewPipeline("shop", dyn.Storage(l.storage))
+	p.StreamingTable("bronze", p.ReadFiles("raw", l.landing, dyn.JSON), opts...)
+	p.StreamingTable("silver", p.ReadTable("bronze").Select("*"))
+	return p
+}
+
+// orderContract is the promise most of these tests use: an id that is
+// never NULL and an amount that may be.
+func orderContract() []dyn.TableOption {
+	return []dyn.TableOption{dyn.Contract(
+		dyn.Column("id", dyn.Int).NotNull(),
+		dyn.Column("amount", dyn.Int),
+	)}
+}
+
+// errorText fails the test when err is nil, and returns its text.
+func errorText(t *testing.T, err error, what string) string {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("%s: want an error, got none", what)
+	}
+	return err.Error()
+}
+
+// wants fails the test unless text contains every phrase.
+func wants(t *testing.T, text string, phrases ...string) {
+	t.Helper()
+	for _, phrase := range phrases {
+		if !strings.Contains(text, phrase) {
+			t.Errorf("%q does not contain %q", text, phrase)
+		}
+	}
+}
+
+// tableVersion returns a table's current version, or -1 when the table is
+// not there yet.
+func tableVersion(t *testing.T, loc string) int64 {
+	t.Helper()
+	commits, err := table.Log(t.Context(), loc)
+	if err != nil || len(commits) == 0 {
+		return -1
+	}
+	return commits[len(commits)-1].Version
+}
+
+// TestContractRuntimeViolationCommitsNothing is the success criterion "A
+// runtime violation never advances the commit log. Offsets, checkpoints
+// and table versions stay unchanged" (issue #3 §4).
+func TestContractRuntimeViolationCommitsNothing(t *testing.T) {
+	l := newLake(t)
+	l.drop(`{"id":1,"amount":10}`, `{"id":2,"amount":3}`)
+	l.mustRun(contracted(l, orderContract()...))
+
+	epochBefore := committedEpoch(t, l, "shop")
+	bronzeBefore := tableVersion(t, plan.TableLocation(l.storage, "bronze"))
+	silverBefore := tableVersion(t, plan.TableLocation(l.storage, "silver"))
+	rowsBefore, _ := l.rows("bronze")
+	if epochBefore == 0 || bronzeBefore < 0 {
+		t.Fatalf("the first run committed nothing: epoch %d, bronze version %d", epochBefore, bronzeBefore)
+	}
+
+	// A row with no id breaks the NOT NULL promise.
+	l.drop(`{"id":3,"amount":7}`, `{"amount":9}`)
+	_, err := l.run(contracted(l, orderContract()...))
+	text := errorText(t, err, "a row with a NULL id")
+	// Every failure names the boundary, the column and the contract.
+	wants(t, text, "contract:", "bronze", `column "id"`, "NULL", "NOT NULL")
+
+	if got := committedEpoch(t, l, "shop"); got != epochBefore {
+		t.Errorf("the commit log advanced to epoch %d, want it to stay at %d", got, epochBefore)
+	}
+	if got := tableVersion(t, plan.TableLocation(l.storage, "bronze")); got != bronzeBefore {
+		t.Errorf("bronze is at version %d, want it to stay at %d", got, bronzeBefore)
+	}
+	if got := tableVersion(t, plan.TableLocation(l.storage, "silver")); got != silverBefore {
+		t.Errorf("silver is at version %d, want it to stay at %d", got, silverBefore)
+	}
+	rowsAfter, _ := l.rows("bronze")
+	equalMaps(t, "bronze after the refused epoch", rowsAfter, rowsBefore)
+}
+
+// TestContractNotNullNamesTheColumn: the error names the column, so the
+// failure points at the boundary and not at wrong numbers downstream.
+func TestContractNotNullNamesTheColumn(t *testing.T) {
+	l := newLake(t)
+	l.drop(`{"id":1,"amount":10}`, `{"amount":9}`)
+	_, err := l.run(contracted(l,
+		dyn.Contract(dyn.Column("id", dyn.Int).NotNull(), dyn.Column("amount", dyn.Int)),
+		dyn.ContractVersion("2.1")))
+	text := errorText(t, err, "a NULL in a NOT NULL column")
+	wants(t, text, `column "id"`, "contract 2.1")
+}
+
+// TestContractDropMode: the violating rows are dropped and the valid ones
+// commit, as ON VIOLATION DROP ROW does for an expectation.
+func TestContractDropMode(t *testing.T) {
+	l := newLake(t)
+	l.drop(`{"id":1,"amount":10}`, `{"amount":9}`, `{"id":3,"amount":7}`)
+	l.mustRun(contracted(l,
+		dyn.Contract(dyn.Column("id", dyn.Int).NotNull(), dyn.Column("amount", dyn.Int)),
+		dyn.OnViolation(dyn.ContractDrop)))
+	rows, _ := l.rows("bronze")
+	want := map[string]int64{"id=1:int amount=10:int": 1, "id=3:int amount=7:int": 1}
+	equalMaps(t, "bronze keeps only the rows that meet the contract", rows, want)
+}
+
+// TestContractMissingRequiredColumn is the success criterion "A file
+// missing a required column fails in fail mode". A column the data never
+// has is caught at plan time, before anything runs; a later file that
+// leaves the field out gives a NULL, which the NOT NULL promise refuses.
+func TestContractMissingRequiredColumn(t *testing.T) {
+	t.Run("the data never has it", func(t *testing.T) {
+		l := newLake(t)
+		l.drop(`{"id":1}`)
+		_, err := l.run(contracted(l, dyn.Contract(
+			dyn.Column("id", dyn.Int).NotNull(),
+			dyn.Column("amount", dyn.Int).NotNull())))
+		text := errorText(t, err, "a contract column the data never has")
+		wants(t, text, "contract:", "bronze", `column "amount"`, "does not have it")
+		if got := committedEpoch(t, l, "shop"); got != 0 {
+			t.Errorf("the commit log advanced to epoch %d, want nothing committed", got)
+		}
+	})
+	t.Run("a later file leaves it out", func(t *testing.T) {
+		l := newLake(t)
+		l.drop(`{"id":1,"amount":10}`)
+		contract := []dyn.TableOption{dyn.Contract(
+			dyn.Column("id", dyn.Int).NotNull(),
+			dyn.Column("amount", dyn.Int).NotNull())}
+		l.mustRun(contracted(l, contract...))
+		l.drop(`{"id":2}`)
+		_, err := l.run(contracted(l, contract...))
+		text := errorText(t, err, "a later file without the required field")
+		wants(t, text, `column "amount"`, "NULL", "NOT NULL")
+	})
+}
+
+// TestContractIngestionCheck covers the ingestion boundary directly: the
+// contract is checked against the shape of the data a source hands over,
+// so a missing required column, a bad type or an undeclared column never
+// silently changes the table.
+func TestContractIngestionCheck(t *testing.T) {
+	contract := &plan.Contract{Version: plan.ContractVersion{Major: 1}, Columns: []plan.ContractColumn{
+		{Name: "id", Kind: row.KindInt}, {Name: "amount", Kind: row.KindInt, Nullable: true}}}
+	cases := []struct {
+		name   string
+		schema *row.Schema
+		want   []string
+	}{
+		{name: "exact", schema: row.MustSchema(
+			row.Column{ID: 1, Name: "id", Kind: row.KindInt},
+			row.Column{ID: 2, Name: "amount", Kind: row.KindInt, Nullable: true})},
+		{name: "a missing required column", want: []string{"ingestion", `column "amount"`, "does not have this required column"},
+			schema: row.MustSchema(row.Column{ID: 1, Name: "id", Kind: row.KindInt})},
+		{name: "a type that does not fit", want: []string{"ingestion", `column "id"`, "want int, got string"},
+			schema: row.MustSchema(
+				row.Column{ID: 1, Name: "id", Kind: row.KindString},
+				row.Column{ID: 2, Name: "amount", Kind: row.KindInt, Nullable: true})},
+		{name: "an undeclared column", want: []string{"ingestion", `column "surprise"`, "does not declare"},
+			schema: row.MustSchema(
+				row.Column{ID: 1, Name: "id", Kind: row.KindInt},
+				row.Column{ID: 2, Name: "amount", Kind: row.KindInt, Nullable: true},
+				row.Column{ID: 3, Name: "surprise", Kind: row.KindString, Nullable: true})},
+		{name: "rescued data", want: []string{"ingestion", "_rescued_data", "does not allow"},
+			schema: row.MustSchema(
+				row.Column{ID: 1, Name: "id", Kind: row.KindInt},
+				row.Column{ID: 2, Name: "amount", Kind: row.KindInt, Nullable: true},
+				row.Column{ID: 3, Name: row.RescuedColumn, Kind: row.KindString, Nullable: true})},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			violations := contract.CheckIngest("bronze <- raw", tc.schema)
+			if len(tc.want) == 0 {
+				if len(violations) > 0 {
+					t.Fatalf("want no violation, got %v", violations)
+				}
+				return
+			}
+			if len(violations) != 1 {
+				t.Fatalf("want one violation, got %v", violations)
+			}
+			wants(t, violations[0].Error(), tc.want...)
+		})
+	}
+	// ALLOW RESCUED DATA opens the contract to columns it does not
+	// declare: they are exactly what the table will rescue.
+	open := *contract
+	open.AllowRescued = true
+	wide := row.MustSchema(
+		row.Column{ID: 1, Name: "id", Kind: row.KindInt},
+		row.Column{ID: 2, Name: "amount", Kind: row.KindInt, Nullable: true},
+		row.Column{ID: 3, Name: "surprise", Kind: row.KindString, Nullable: true})
+	if violations := open.CheckIngest("bronze <- raw", wide); len(violations) > 0 {
+		t.Errorf("ALLOW RESCUED DATA still refused an undeclared column: %v", violations)
+	}
+}
+
+// TestContractIngestionUndeclaredColumn: the ingestion check is closed, so
+// a column the contract does not declare is a violation and schema
+// evolution does not add it silently.
+func TestContractIngestionUndeclaredColumn(t *testing.T) {
+	l := newLake(t)
+	l.drop(`{"id":1,"amount":10,"surprise":"x"}`)
+	_, err := l.run(contracted(l, dyn.Contract(
+		dyn.Column("id", dyn.Int).NotNull(),
+		dyn.Column("amount", dyn.Int))))
+	text := errorText(t, err, "an undeclared column in the data")
+	wants(t, text, `column "surprise"`, "does not declare")
+}
+
+// TestContractTypeMismatch: a bad type names the expected and actual type.
+func TestContractTypeMismatch(t *testing.T) {
+	l := newLake(t)
+	l.drop(`{"id":"one","amount":10}`)
+	_, err := l.run(contracted(l, dyn.Contract(
+		dyn.Column("id", dyn.Int).NotNull(),
+		dyn.Column("amount", dyn.Int))))
+	text := errorText(t, err, "a string where an int is declared")
+	wants(t, text, "contract:", "bronze", `column "id"`, "want int, got string")
+}
+
+// TestRescuedDataIsAViolation is the success criterion "Non-empty
+// _rescued_data under a contract that disallows it is a violation".
+func TestRescuedDataIsAViolation(t *testing.T) {
+	l := newLake(t)
+	l.drop(`{"id":1,"amount":10}`)
+	// Rescue mode never adds a data column: the surprise field goes to
+	// _rescued_data, which the contract does not allow.
+	read := func(lake *lake) *dyn.Pipeline {
+		p := dyn.NewPipeline("shop", dyn.Storage(lake.storage))
+		p.StreamingTable("bronze", p.ReadFiles("raw", lake.landing, dyn.JSON, dyn.Evolve(dyn.Rescue)),
+			dyn.Contract(dyn.Column("id", dyn.Int).NotNull(), dyn.Column("amount", dyn.Int)))
+		return p
+	}
+	l.mustRun(read(l))
+	l.drop(`{"id":2,"amount":3,"surprise":"x"}`)
+	_, err := l.run(read(l))
+	text := errorText(t, err, "rescued data under a contract that disallows it")
+	wants(t, text, "_rescued_data", "does not allow")
+
+	// The same pipeline with ALLOW RESCUED DATA takes it.
+	allowed := func(lake *lake) *dyn.Pipeline {
+		p := dyn.NewPipeline("shop2", dyn.Storage(lake.storage))
+		p.StreamingTable("bronze2", p.ReadFiles("raw", lake.landing, dyn.JSON, dyn.Evolve(dyn.Rescue)),
+			dyn.Contract(dyn.Column("id", dyn.Int).NotNull(), dyn.Column("amount", dyn.Int)),
+			dyn.AllowRescuedData())
+		return p
+	}
+	if _, err := l.run(allowed(l)); err != nil {
+		t.Fatalf("ALLOW RESCUED DATA: %v", err)
+	}
+}
+
+// TestDeclaredKeyWithDuplicatesFails is the success criterion "A declared
+// key with duplicates fails", including a duplicate that a later epoch
+// creates against rows that were already committed.
+func TestDeclaredKeyWithDuplicatesFails(t *testing.T) {
+	t.Run("within one epoch", func(t *testing.T) {
+		l := newLake(t)
+		l.drop(`{"id":1,"amount":10}`, `{"id":1,"amount":99}`)
+		_, err := l.run(contracted(l, append(orderContract(), dyn.ContractKeys("id"))...))
+		text := errorText(t, err, "two rows with the same key")
+		wants(t, text, "declared key", "holds 2 rows after this epoch, not one")
+	})
+	t.Run("against the committed rows", func(t *testing.T) {
+		l := newLake(t)
+		l.drop(`{"id":1,"amount":10}`)
+		l.mustRun(contracted(l, append(orderContract(), dyn.ContractKeys("id"))...))
+		before, _ := l.rows("bronze")
+		// A later file repeats the key. The duplicate only exists
+		// against what the table already holds.
+		l.drop(`{"id":1,"amount":99}`)
+		_, err := l.run(contracted(l, append(orderContract(), dyn.ContractKeys("id"))...))
+		text := errorText(t, err, "a key duplicated by a later epoch")
+		wants(t, text, "declared key", "not one")
+		after, _ := l.rows("bronze")
+		equalMaps(t, "bronze after the refused epoch", after, before)
+	})
+	t.Run("a unique key passes", func(t *testing.T) {
+		l := newLake(t)
+		l.drop(`{"id":1,"amount":10}`, `{"id":2,"amount":3}`)
+		l.mustRun(contracted(l, append(orderContract(), dyn.ContractKeys("id"))...))
+		l.drop(`{"id":3,"amount":7}`)
+		l.mustRun(contracted(l, append(orderContract(), dyn.ContractKeys("id"))...))
+		rows, _ := l.rows("bronze")
+		if len(rows) != 3 {
+			t.Errorf("bronze holds %d rows, want 3: %v", len(rows), rows)
+		}
+	})
+}
+
+// TestContractResultsIdenticalWhateverTheEpochSizes is the success
+// criterion "Results and errors are identical whatever the epoch sizes".
+func TestContractResultsIdenticalWhateverTheEpochSizes(t *testing.T) {
+	files := []string{
+		`{"id":1,"amount":10}`,
+		`{"id":2,"amount":3}`,
+		`{"id":3,"amount":7}`,
+		`{"id":4,"amount":1}`,
+	}
+	run := func(perEpoch int, lines []string, opts ...dyn.TableOption) (map[string]int64, error) {
+		lake := newLake(t)
+		for _, line := range lines {
+			lake.drop(line)
+		}
+		build := func() *dyn.Pipeline {
+			p := dyn.NewPipeline("shop", dyn.Storage(lake.storage))
+			read := p.ReadFiles("raw", lake.landing, dyn.JSON, dyn.MaxFilesPerEpoch(perEpoch))
+			p.StreamingTable("bronze", read, opts...)
+			return p
+		}
+		engine, err := lake.run(build())
+		_ = engine
+		if err != nil {
+			return nil, err
+		}
+		rows, _ := lake.rows("bronze")
+		return rows, nil
+	}
+
+	t.Run("results", func(t *testing.T) {
+		one, err := run(len(files), files, append(orderContract(), dyn.ContractKeys("id"))...)
+		if err != nil {
+			t.Fatalf("one epoch: %v", err)
+		}
+		for _, perEpoch := range []int{1, 2, 3} {
+			many, err := run(perEpoch, files, append(orderContract(), dyn.ContractKeys("id"))...)
+			if err != nil {
+				t.Fatalf("%d files per epoch: %v", perEpoch, err)
+			}
+			if !maps.Equal(one, many) {
+				t.Errorf("%d files per epoch gave %v, one epoch gave %v", perEpoch, sorted(many), sorted(one))
+			}
+		}
+	})
+
+	t.Run("errors", func(t *testing.T) {
+		bad := append(append([]string(nil), files...), `{"amount":5}`) // a NULL id, last
+		_, oneErr := run(len(bad), bad, orderContract()...)
+		if oneErr == nil {
+			t.Fatal("one epoch: want a contract error")
+		}
+		for _, perEpoch := range []int{1, 2, 3} {
+			_, manyErr := run(perEpoch, bad, orderContract()...)
+			if manyErr == nil {
+				t.Fatalf("%d files per epoch: want a contract error", perEpoch)
+			}
+			if manyErr.Error() != oneErr.Error() {
+				t.Errorf("%d files per epoch failed with\n %q\none epoch failed with\n %q", perEpoch, manyErr, oneErr)
+			}
+		}
+	})
+}
+
+// TestPipelineWithoutContractsIsUnchanged: the same pipeline with and
+// without a contract that nothing breaks gives the same tables, and the
+// one without a contract never builds an audit.
+func TestPipelineWithoutContractsIsUnchanged(t *testing.T) {
+	lines := []string{`{"id":1,"amount":10}`, `{"id":2,"amount":3}`}
+	plain := newLake(t)
+	for _, line := range lines {
+		plain.drop(line)
+	}
+	plain.mustRun(contracted(plain))
+	plainRows, plainSchema := plain.rows("bronze")
+
+	kept := newLake(t)
+	for _, line := range lines {
+		kept.drop(line)
+	}
+	kept.mustRun(contracted(kept, orderContract()...))
+	keptRows, keptSchema := kept.rows("bronze")
+
+	if !maps.Equal(plainRows, keptRows) {
+		t.Errorf("a contract that nothing breaks changed the rows:\n with %v\n without %v", sorted(keptRows), sorted(plainRows))
+	}
+	if plainSchema.String() != keptSchema.String() {
+		t.Errorf("a contract changed the schema: %q vs %q", keptSchema, plainSchema)
+	}
+}
+
+// TestNoContractBuildsNoAudit proves the claim directly: a pipeline whose
+// tables declare nothing gets no contract audit at all.
+func TestNoContractBuildsNoAudit(t *testing.T) {
+	bare := &program{dynamic: true, tables: []*plan.TableInfo{{Name: "bronze"}, {Name: "silver"}}}
+	if audit := newContractAudit(bare); audit != nil {
+		t.Errorf("a pipeline with no contract built an audit: %+v", audit)
+	}
+	withOne := &program{dynamic: true, tables: []*plan.TableInfo{
+		{Name: "bronze", Contract: &plan.Contract{Columns: []plan.ContractColumn{{Name: "id"}}}}}}
+	if audit := newContractAudit(withOne); audit == nil {
+		t.Error("a pipeline with a contract built no audit")
+	}
+}
+
+// TestContractFailureIsPermanent: replaying the same data gives the same
+// violation, so the engine must not retry it in a loop.
+func TestContractFailureIsPermanent(t *testing.T) {
+	l := newLake(t)
+	l.drop(`{"amount":9}`)
+	_, err := l.run(contracted(l, orderContract()...))
+	if err == nil {
+		t.Fatal("want a contract error")
+	}
+	var perm *permanentError
+	if !errors.As(err, &perm) {
+		t.Errorf("a contract violation is not permanent: %T %v", err, err)
+	}
+}

@@ -3,6 +3,7 @@ package plan
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -513,6 +514,11 @@ func Satisfies(consumer string, promise Promise, requirement Requirement) []erro
 	return errs
 }
 
+// ErrContract marks every contract failure, so a caller can tell one from
+// any other error. A contract failure is deterministic: the same data
+// breaks the same promise every time, so the engine never retries it.
+var ErrContract = errors.New("data contract")
+
 // ContractError is one unmet contract at one boundary. It names the
 // boundary, the column, the expected and actual type, and the contract
 // versions on both sides, so the failure points at the node that caused it
@@ -532,6 +538,9 @@ type ContractError struct {
 	ConsumerVersion ContractVersion
 	ProducerVersion ContractVersion
 }
+
+// Is reports that every ContractError is an ErrContract.
+func (err *ContractError) Is(target error) bool { return target == ErrContract }
 
 func (err *ContractError) Error() string {
 	var text strings.Builder
