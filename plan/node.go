@@ -36,6 +36,15 @@ type AppendOnlySource interface {
 	AppendOnly() bool
 }
 
+// EvolvingSource is an optional interface of a Source that says how it
+// takes a schema change in its data. A contract uses it to reject a
+// pairing that would hide data from the check: row.None drops a new field
+// before anything downstream can see it, so a contracted table may not
+// read such a source.
+type EvolvingSource interface {
+	Evolution() row.Evolution
+}
+
 // Sink receives a dynamic table's delta once per epoch. It may also
 // implement dataflow.Resetter (Reset(ctx) error) for full refreshes.
 type Sink interface {

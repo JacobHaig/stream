@@ -2,3 +2,5 @@
   A table can now declare what it promises on its output (columns, types,
 - 2026-12-13 · feat/contracts · feat(engine): check data contracts before each epoch commits (9 files)
   Each contracted table's delta is checked after compute and before any
+- 2026-12-13 · feat/contracts · feat(catalog,cli): record contract versions and print them in validate (11 files)
+  Each table's contract is recorded in the catalog beside the table, with

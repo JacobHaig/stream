@@ -618,7 +618,12 @@ func (p *parser) parseContract() *ast.Contract {
 			p.expectKw("RESCUED")
 			p.expectKw("DATA")
 			contract.AllowRescued = true
-		case p.isKw("REQUIRES") && isName(p.peek(1)):
+		// A requirement is REQUIRES name (name TYPE, ...), so it takes
+		// four tokens to tell it from a column called "requires": the
+		// type of such a column may itself be parenthesised, as in
+		// "requires DECIMAL(10, 2)", but what follows the bracket there
+		// is a number, not a column name.
+		case p.isKw("REQUIRES") && isName(p.peek(1)) && p.peek(2).IsPunct("(") && isName(p.peek(3)):
 			contract.Requires = append(contract.Requires, p.parseContractRequirement())
 		default:
 			contract.Columns = append(contract.Columns, p.parseColumnDef())

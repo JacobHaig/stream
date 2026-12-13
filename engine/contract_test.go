@@ -502,3 +502,98 @@ func TestNoContractWritesNoCatalogFile(t *testing.T) {
 		t.Error("a pipeline with no contract wrote a contract file")
 	}
 }
+
+// TestContractWinsOverNoEvolution is the rule for schemaEvolutionMode:
+// NoEvolution drops a new field silently, which would hide data a
+// contract was written to guard. The contract is checked on the data as
+// it is read, before evolution can drop anything, so the pairing fails
+// instead of quietly losing the field.
+func TestContractWinsOverNoEvolution(t *testing.T) {
+	read := func(lake *lake) *dyn.Pipeline {
+		p := dyn.NewPipeline("shop", dyn.Storage(lake.storage))
+		p.StreamingTable("bronze", p.ReadFiles("raw", lake.landing, dyn.JSON, dyn.Evolve(dyn.NoEvolution)),
+			dyn.Contract(dyn.Column("id", dyn.Int).NotNull(), dyn.Column("amount", dyn.Int)))
+		return p
+	}
+	l := newLake(t)
+	l.drop(`{"id":1,"amount":10}`)
+	_, err := l.run(read(l))
+	text := errorText(t, err, "a contract on a table that reads with NoEvolution")
+	wants(t, text, "bronze", "schema evolution mode", "would never see it")
+}
+
+// TestContractAndExpectationCompose is the rule for EXPECT: expectations
+// stay the row-level mechanism and run on the rows entering the table;
+// the contract checks the structure of what comes out. A row an
+// expectation drops never reaches the contract.
+func TestContractAndExpectationCompose(t *testing.T) {
+	l := newLake(t)
+	l.drop(`{"id":1,"amount":10}`, `{"id":2,"amount":-5}`, `{"id":3,"amount":7}`)
+	p := dyn.NewPipeline("shop", dyn.Storage(l.storage))
+	p.StreamingTable("bronze", p.ReadFiles("raw", l.landing, dyn.JSON),
+		dyn.Expect("positive", "amount > 0", dyn.Drop),
+		dyn.Contract(dyn.Column("id", dyn.Int).NotNull(), dyn.Column("amount", dyn.Int).NotNull()),
+		dyn.ContractKeys("id"))
+	if _, err := l.run(p); err != nil {
+		t.Fatalf("an expectation and a contract together: %v", err)
+	}
+	rows, _ := l.rows("bronze")
+	want := map[string]int64{"id=1:int amount=10:int": 1, "id=3:int amount=7:int": 1}
+	equalMaps(t, "the expectation dropped the negative row and the contract passed", rows, want)
+}
+
+// TestCompatibleWideningRecomputesByDifference is the success criterion
+// "A compatible widening passes, bumps the minor version and recomputes
+// by difference". The contract is part of the table's definition, so
+// changing it recomputes the table the way an edited query does.
+func TestCompatibleWideningRecomputesByDifference(t *testing.T) {
+	l := newLake(t)
+	l.drop(`{"id":1,"amount":10}`, `{"id":2,"amount":3}`)
+	narrow := dyn.Contract(dyn.Column("id", dyn.Int).NotNull(), dyn.Column("amount", dyn.Int))
+	l.mustRun(contracted(l, narrow))
+	before, _ := l.rows("bronze")
+
+	wide := dyn.Contract(dyn.Column("id", dyn.Int).NotNull(), dyn.Column("amount", dyn.Float))
+	engine := l.mustRun(contracted(l, wide))
+	if got := decisions(t, engine, "shop")["bronze"]; got != DecisionRecompute {
+		t.Errorf("widening the contract gave decision %s, want recompute", got)
+	}
+	after, _ := l.rows("bronze")
+	equalMaps(t, "the rows are unchanged by a widening the data already meets", after, before)
+
+	history := contractHistory(t, l, "shop", "bronze")
+	latest, _ := history.Latest()
+	if latest.Version.String() != "1.1" || latest.Compatibility != catalog.CompatibilityCompatible {
+		t.Errorf("the widened contract is %s (%s), want 1.1 (compatible)", latest.Version, latest.Compatibility)
+	}
+}
+
+// TestBreakingChangeSaysFullRefreshNeeded is the success criterion "A
+// drop, rename or narrowing fails with 'full refresh needed', plus the
+// contract name and version".
+func TestBreakingChangeSaysFullRefreshNeeded(t *testing.T) {
+	cases := []struct {
+		name string
+		next *plan.Contract
+	}{
+		{name: "drop", next: &plan.Contract{Columns: []plan.ContractColumn{{Name: "id", Kind: row.KindInt}}}},
+		{name: "rename", next: &plan.Contract{Columns: []plan.ContractColumn{
+			{Name: "id", Kind: row.KindInt}, {Name: "total", Kind: row.KindInt, Nullable: true}}}},
+		{name: "narrow", next: &plan.Contract{Columns: []plan.ContractColumn{
+			{Name: "id", Kind: row.KindInt}, {Name: "amount", Kind: row.KindString, Nullable: true}}}},
+	}
+	before := &plan.Contract{Version: plan.ContractVersion{Major: 1, Minor: 2}, Columns: []plan.ContractColumn{
+		{Name: "id", Kind: row.KindInt}, {Name: "amount", Kind: row.KindInt, Nullable: true}}}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			compat := plan.Compare(before, tc.next)
+			if !compat.Breaking() {
+				t.Fatalf("%s is not breaking: %v", tc.name, compat.Reasons())
+			}
+			wants(t, compat.Summary(), "full refresh needed")
+			if got := compat.Next(before.Version).String(); got != "2.0" {
+				t.Errorf("the version after a breaking change is %s, want 2.0", got)
+			}
+		})
+	}
+}

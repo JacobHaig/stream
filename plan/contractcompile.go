@@ -3,6 +3,8 @@ package plan
 import (
 	"fmt"
 	"slices"
+
+	"github.com/uhstray-io/stream/row"
 	"strings"
 )
 
@@ -37,6 +39,32 @@ func (c *compiler) checkContracts() []error {
 		}
 		errs = append(errs, contract.Meets(t.Name, ts.info.Schema)...)
 		errs = append(errs, c.checkRequirements(ts)...)
+		errs = append(errs, c.checkEvolution(ts)...)
+	}
+	return errs
+}
+
+// checkEvolution rejects a contracted table that reads a source in
+// row.None mode. None drops a field the schema does not have before
+// anything downstream sees it, so the contract's ingestion check would
+// never be told that the data had a column the contract does not declare.
+// A guarantee that silently stops applying is worse than none, so the
+// pairing is refused rather than warned about.
+func (c *compiler) checkEvolution(ts *tableState) []error {
+	var errs []error
+	for _, name := range ts.reads {
+		info := c.sources[name]
+		if info == nil {
+			continue // a pipeline table, which has no evolution mode
+		}
+		evolving, ok := info.src.(EvolvingSource)
+		if !ok || evolving.Evolution() != row.None {
+			continue
+		}
+		errs = append(errs, fmt.Errorf("plan: table %s: its contract cannot be checked against source %s, "+
+			"which reads with schema evolution mode %q: that mode drops a field the schema does not have, "+
+			"so the contract would never see it. Use %q, %q or %q",
+			ts.def.Name, name, row.None, row.AddNewColumns, row.Rescue, row.FailOnNewColumns))
 	}
 	return errs
 }
