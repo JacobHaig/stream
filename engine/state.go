@@ -166,6 +166,9 @@ func (r *runner) saveState(ctx context.Context, epoch uint64) (*stateManifest, e
 	if !r.lineage {
 		prev = nil // a new graph: every node is written in full
 	}
+	// A node whose state is a set of files on disk names them by the epoch
+	// that wrote them, exactly as this package names its node files.
+	r.g.SaveAt(epoch)
 	m := &stateManifest{Version: manifestVersion, Epoch: epoch, Graph: r.g.Name()}
 	var written []dataflow.NodeID
 	var at []int // the place in m.Nodes of each node of written

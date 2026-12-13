@@ -174,6 +174,37 @@ type fileSource struct {
 	once sync.Once
 	src  plan.Source
 	err  error
+
+	// area is where the engine told the source to keep state of its own,
+	// held until the source is opened because opening it is lazy.
+	areaMu sync.Mutex
+	area   storage.Bucket
+}
+
+// UseCheckpointArea gives the source a directory of its own under the
+// pipeline's checkpoints, where a file source keeps its read set. The
+// underlying source is opened lazily, so the bucket is held until it is.
+func (source *fileSource) UseCheckpointArea(bucket storage.Bucket) {
+	source.areaMu.Lock()
+	source.area = bucket
+	source.areaMu.Unlock()
+	if opened, err := source.open(); err == nil {
+		source.handArea(opened)
+	}
+}
+
+// handArea passes the checkpoint area, if the engine gave one, to the
+// source that was just opened.
+func (source *fileSource) handArea(opened plan.Source) {
+	source.areaMu.Lock()
+	bucket := source.area
+	source.areaMu.Unlock()
+	if bucket == nil {
+		return
+	}
+	if keeper, ok := opened.(interface{ UseCheckpointArea(storage.Bucket) }); ok {
+		keeper.UseCheckpointArea(bucket)
+	}
 }
 
 // Name implements plan.Source.
@@ -197,7 +228,11 @@ func (s *fileSource) String() string {
 }
 
 func (s *fileSource) open() (plan.Source, error) {
-	s.once.Do(func() { s.src, s.err = openFiles(s.name, s.url, s.opts, s.opener) })
+	s.once.Do(func() {
+		if s.src, s.err = openFiles(s.name, s.url, s.opts, s.opener); s.err == nil {
+			s.handArea(s.src)
+		}
+	})
 	return s.src, s.err
 }
 
@@ -274,6 +309,7 @@ var (
 		Path() string
 		Backlog(context.Context, []byte) (int, int64, error)
 		ReadBytes([]byte, []byte) (int64, bool)
+		UseCheckpointArea(storage.Bucket)
 	} = (*fileSource)(nil)
 )
 

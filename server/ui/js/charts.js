@@ -3,6 +3,11 @@
 
 import { h, s, clear, fmtClock, fmtNum, fmtBytes, fmtTime, esc } from './util.js';
 
+// axisLabel keeps one unit down an axis. A formatter that picks its unit per
+// value reads "6.00 s" above "0 ms"; zero carries no unit, so it never
+// disagrees with the ticks above it.
+const axisLabel = (value, format) => (value === 0 ? '0' : format(value));
+
 // ---- shared tooltip -----------------------------------------------------------
 
 let tipEl;
@@ -116,7 +121,7 @@ export function lineChart(opts) {
     const grid = s('g', { class: 'grid' });
     for (const v of yt) {
       grid.append(s('line', { x1: ml, x2: W - mr, y1: y(v), y2: y(v) }));
-      grid.append(s('text', { x: ml - 6, y: y(v) + 3.5, 'text-anchor': 'end', class: 'axis-label' }, yFmt(v)));
+      grid.append(s('text', { x: ml - 6, y: y(v) + 3.5, 'text-anchor': 'end', class: 'axis-label' }, axisLabel(v, yFmt)));
     }
     const xt = timeTicks(t0, t1, Math.max(2, Math.floor(iw / 90)));
     for (const t of xt) grid.append(s('text', { x: x(t), y: H - 6, 'text-anchor': 'middle', class: 'axis-label' }, fmtClock(t, t1 - t0)));
@@ -125,8 +130,8 @@ export function lineChart(opts) {
     for (const m of opts.markers || []) {
       if (m.t < t0 || m.t > t1) continue;
       const g = s('g', { class: 'marker' });
-      g.append(s('line', { x1: x(m.t), x2: x(m.t), y1: mt, y2: mt + ih, style: { stroke: m.color || 'var(--muted)' } }));
-      if (m.label) g.append(s('text', { x: x(m.t) + 4, y: mt + 10, class: 'marker-label', style: { fill: m.color || 'var(--muted)' } }, m.label));
+      g.append(s('line', { x1: x(m.t), x2: x(m.t), y1: mt, y2: mt + ih, style: { stroke: m.color || 'var(--text-muted)' } }));
+      if (m.label) g.append(s('text', { x: x(m.t) + 4, y: mt + 10, class: 'marker-label', style: { fill: m.color || 'var(--text-muted)' } }, m.label));
       svg.append(g);
     }
     // draw back-to-front so the first series is on top
@@ -202,7 +207,7 @@ export function barChart(opts) {
     const grid = s('g', { class: 'grid' });
     for (const v of yt) {
       grid.append(s('line', { x1: ml, x2: W - mr, y1: y(v), y2: y(v), class: v === 0 ? 'axis' : '' }));
-      grid.append(s('text', { x: ml - 6, y: y(v) + 3.5, 'text-anchor': 'end', class: 'axis-label' }, yFmt(v)));
+      grid.append(s('text', { x: ml - 6, y: y(v) + 3.5, 'text-anchor': 'end', class: 'axis-label' }, axisLabel(v, yFmt)));
     }
     svg.append(grid);
     const slot = iw / bars.length;
@@ -286,5 +291,5 @@ export function progress(frac, o = {}) {
 }
 
 // series palette, read from CSS variables so both themes work
-export const PALETTE = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--c6)', 'var(--c7)', 'var(--c8)'];
+export const PALETTE = ['var(--series-1)', 'var(--series-2)', 'var(--series-3)', 'var(--series-4)', 'var(--series-5)', 'var(--series-6)', 'var(--series-7)', 'var(--series-8)'];
 export const color = (i) => PALETTE[i % PALETTE.length];

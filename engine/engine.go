@@ -56,6 +56,8 @@ type config struct {
 	opener        storage.Opener
 	measureAlloc  bool
 	tablePolicy   table.Policy
+	stateBudget   int64
+	stateScratch  string
 }
 
 // Option configures an Engine.
@@ -133,6 +135,38 @@ func MeasureAllocations() Option { return func(cfg *config) { cfg.measureAlloc =
 // table over this default.
 func ManagedTables(policy table.Policy) Option {
 	return func(cfg *config) { cfg.tablePolicy = policy }
+}
+
+// StateBudget makes keyed operators keep their state on local disk instead
+// of in Go maps, within budget bytes of memory, under scratch. A pipeline
+// whose join index is many times the machine's memory then runs, at the
+// cost of reading a key from disk instead of from a map.
+//
+// It is off by default and every pipeline without it keeps the behaviour it
+// has always had. Turning it on changes two things that are worth knowing
+// before you do:
+//
+//   - The order of the rows within one key changes, from the order they
+//     arrived in to the order of their encodings. The Z-set is the same, so
+//     every table holds the same rows and every query over it gives the same
+//     answer; what can differ is the order of the changes inside one emitted
+//     delta, and so the byte layout of the data files that delta writes.
+//   - A checkpoint written without a budget is converted on the first
+//     restore: the whole state is read once and written into the store. A
+//     checkpoint written with one cannot be restored without one, because
+//     that state is as large as the disk it is on; the engine says so rather
+//     than trying and running out of memory.
+//
+// The scratch directory holds the state of the running pipeline. It is
+// local, it is not a checkpoint location, and a pipeline cannot be restored
+// from a checkpoint without it. Phase 1 of the distributed compute plan is
+// what makes it recoverable from elsewhere.
+//
+// A budget the pipeline's operators cannot be divided into is an error at
+// start, not a silent fallback: a budget too small to run is a question for
+// whoever set it.
+func StateBudget(budget int64, scratch string) Option {
+	return func(cfg *config) { cfg.stateBudget, cfg.stateScratch = budget, scratch }
 }
 
 // WithOpener makes the engine open storage with o instead of the process

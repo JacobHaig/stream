@@ -117,18 +117,18 @@ export async function mount(ctx) {
         card('Lineage', lineage(t), { hint: 'upstream sources and tables, and who reads this table' }),
         h('div', { style: { height: '16px' } }),
         h('div', { class: 'grid g2' },
-          card('Row count', lineChart({ series: [{ name: 'Rows', color: 'var(--c1)', area: true, points: chrono.map((v) => [toMs(v.time), v.rows]) }], height: 180, empty: 'No versions yet' }), { hint: 'per version' }),
-          card('Size on disk', lineChart({ series: [{ name: 'Bytes', color: 'var(--c5)', area: true, points: chrono.map((v) => [toMs(v.time), v.bytes]) }], yFormat: fmtBytes, height: 180, empty: 'No versions yet' }), { hint: plural(st.files || 0, 'file') })),
+          card('Row count', lineChart({ series: [{ name: 'Rows', color: 'var(--series-1)', area: true, points: chrono.map((v) => [toMs(v.time), v.rows]) }], height: 180, empty: 'No versions yet' }), { hint: 'per version' }),
+          card('Size on disk', lineChart({ series: [{ name: 'Bytes', color: 'var(--series-5)', area: true, points: chrono.map((v) => [toMs(v.time), v.bytes]) }], yFormat: fmtBytes, height: 180, empty: 'No versions yet' }), { hint: plural(st.files || 0, 'file') })),
         h('div', { style: { height: '16px' } }),
         h('div', { class: 'grid g2' },
-          card('Rows written per version', barChart({ bars: chrono.slice(-40).map((v) => ({ stack: [{ value: v.rows_added, color: 'var(--ok)' }, { neg: -(v.rows_removed || 0), color: 'var(--failed)' }], tip: `<div class="tt-title">v${esc(v.version)} · ${esc(v.operation || '')}</div><div class="tt-kv"><span>Added</span><b>+${esc(fmtNum(v.rows_added))}</b></div><div class="tt-kv"><span>Removed</span><b>−${esc(fmtNum(v.rows_removed))}</b></div>` })), height: 170, legend: [{ name: 'Added', color: 'var(--ok)' }, { name: 'Removed', color: 'var(--failed)' }], xLabel: (i) => 'v' + chrono.slice(-40)[i].version })),
+          card('Rows written per version', barChart({ bars: chrono.slice(-40).map((v) => ({ stack: [{ value: v.rows_added, color: 'var(--status-ok-solid)' }, { neg: -(v.rows_removed || 0), color: 'var(--status-error-solid)' }], tip: `<div class="tt-title">v${esc(v.version)} · ${esc(v.operation || '')}</div><div class="tt-kv"><span>Added</span><b>+${esc(fmtNum(v.rows_added))}</b></div><div class="tt-kv"><span>Removed</span><b>−${esc(fmtNum(v.rows_removed))}</b></div>` })), height: 170, legend: [{ name: 'Added', color: 'var(--status-ok-solid)' }, { name: 'Removed', color: 'var(--status-error-solid)' }], xLabel: (i) => 'v' + chrono.slice(-40)[i].version })),
           card('Schema history', schemaTimeline(t))));
     } else if (tab === 'schema') {
       body.append(h('div', { class: 'grid g-side' },
         card('Columns', table([
           { label: '#', render: (_, i) => h('span', { class: 'muted' }, i + 1) },
           { label: 'Column', render: (c) => h('span', { class: 'name mono' }, c.name) },
-          { label: 'Type', render: (c) => h('span', { class: 'mono', style: { color: 'var(--k-mv)' } }, c.type) },
+          { label: 'Type', render: (c) => h('span', { class: 'mono', style: { color: 'var(--kind-materialized-view)' } }, c.type) },
           { label: 'Nullable', render: (c) => (c.nullable ? 'yes' : h('span', { class: 'muted' }, 'NOT NULL')) },
           { label: 'Added', render: (c) => (c.added_in ? h('span', { class: 'schema-change' }, 'in update ', updateLink(pname, c.added_in)) : h('span', { class: 'muted' }, 'initial')) },
         ], t.schema || [], { compact: true }), { flush: true }),
@@ -138,9 +138,9 @@ export async function mount(ctx) {
         { label: 'Version', render: (v) => h('b', null, 'v' + v.version) },
         { label: 'Committed', render: (v) => h('span', { title: fmtTime(v.time, true) }, fmtTime(v.time, true)) },
         { label: 'Update', render: (v) => (v.update_id ? updateLink(pname, v.update_id) : '—') },
-        { label: 'Operation', render: (v) => h('span', { class: 'chip', style: v.operation === 'RECOMPUTE' ? { color: 'var(--recomputing)' } : v.operation === 'FULL REFRESH' ? { color: 'var(--k-sink)' } : null }, v.operation || '—') },
-        { label: 'Added', num: true, render: (v) => h('span', { style: { color: 'var(--ok)' } }, '+' + fmtNum(v.rows_added)) },
-        { label: 'Removed', num: true, render: (v) => h('span', { style: { color: v.rows_removed ? 'var(--failed)' : null } }, '−' + fmtNum(v.rows_removed)) },
+        { label: 'Operation', render: (v) => h('span', { class: 'chip', style: v.operation === 'RECOMPUTE' ? { color: 'var(--status-recompute-fg)' } : v.operation === 'FULL REFRESH' ? { color: 'var(--kind-sink)' } : null }, v.operation || '—') },
+        { label: 'Added', num: true, render: (v) => h('span', { style: { color: 'var(--status-ok-fg)' } }, '+' + fmtNum(v.rows_added)) },
+        { label: 'Removed', num: true, render: (v) => h('span', { style: { color: v.rows_removed ? 'var(--status-error-fg)' : null } }, '−' + fmtNum(v.rows_removed)) },
         { label: 'Rows after', num: true, render: (v) => fmtNum(v.rows) },
         { label: 'Size', num: true, render: (v) => fmtBytes(v.bytes) },
         { label: 'Files', num: true, render: (v) => fmtNum(v.files) },
@@ -155,12 +155,12 @@ export async function mount(ctx) {
           { label: 'Rule', render: (e) => { const r = e.expr || e.rule || e.constraint || e.condition || e.sql || ''; return r ? h('span', { class: 'mono' }, r) : h('span', { class: 'muted', title: 'the server did not send the rule text' }, 'not reported'); } },
           { label: 'On violation', render: (e) => h('span', { class: 'chip' }, e.policy) },
           { label: 'Passed', num: true, render: (e) => fmtNum(e.passed) },
-          { label: 'Failed', num: true, render: (e) => (e.failed ? h('b', { style: { color: 'var(--failed)' } }, fmtNum(e.failed)) : '0') },
+          { label: 'Failed', num: true, render: (e) => (e.failed ? h('b', { style: { color: 'var(--status-error-fg)' } }, fmtNum(e.failed)) : '0') },
           { label: 'Fail rate', num: true, render: (e) => (e.passed + e.failed ? ((e.failed / (e.passed + e.failed)) * 100).toFixed(2) + '%' : '—') },
-          { label: '', render: (e) => h('div', { style: { width: '120px' } }, meter([{ value: e.passed, color: 'var(--ok)', name: 'passed' }, { value: e.failed, color: 'var(--failed)', name: 'failed' }])) },
+          { label: '', render: (e) => h('div', { style: { width: '120px' } }, meter([{ value: e.passed, color: 'var(--status-ok-fg)', name: 'passed' }, { value: e.failed, color: 'var(--status-error-fg)', name: 'failed' }])) },
         ], totals, { compact: true }), { flush: true, hint: `over the last ${plural(expHist.length, 'update')}` }));
         body.append(h('div', { style: { height: '16px' } }), h('div', { class: 'grid g2' }, exps.map((e) => card(`${e.name}: failed rows per update`, barChart({
-          bars: expHist.map((u) => { const r = u.results.find((x) => x.name === e.name) || { passed: 0, failed: 0 }; return { value: r.failed, color: r.failed ? 'var(--failed)' : 'var(--ok)', tip: `<div class="tt-title">Update #${esc(u.update_id)}</div><div class="tt-kv"><span>Passed</span><b>${esc(fmtNum(r.passed))}</b></div><div class="tt-kv"><span>Failed</span><b>${esc(fmtNum(r.failed))}</b></div>`, onClick: () => { location.hash = `#/update/${encodeURIComponent(pname)}/${encodeURIComponent(u.update_id)}`; } }; }),
+          bars: expHist.map((u) => { const r = u.results.find((x) => x.name === e.name) || { passed: 0, failed: 0 }; return { value: r.failed, color: r.failed ? 'var(--status-error-solid)' : 'var(--status-ok-solid)', tip: `<div class="tt-title">Update #${esc(u.update_id)}</div><div class="tt-kv"><span>Passed</span><b>${esc(fmtNum(r.passed))}</b></div><div class="tt-kv"><span>Failed</span><b>${esc(fmtNum(r.failed))}</b></div>`, onClick: () => { location.hash = `#/update/${encodeURIComponent(pname)}/${encodeURIComponent(u.update_id)}`; } }; }),
           height: 150, xLabel: (i) => '#' + expHist[i].update_id,
         }), { hint: e.policy }))));
       }

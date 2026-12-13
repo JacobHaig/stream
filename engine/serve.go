@@ -484,14 +484,26 @@ func (e *Engine) Stop(ctx context.Context) error {
 	e.mu.Unlock()
 	l.stopCancel(ErrStopped)
 	if idle == nil {
+		l.closeGraphs()
 		return nil
 	}
 	select {
 	case <-idle:
+		l.closeGraphs()
 		return nil
 	case <-ctx.Done():
 		l.hardCancel()
 		<-idle
+		l.closeGraphs()
 		return context.Cause(ctx)
+	}
+}
+
+// closeGraphs releases what the runners' operators hold open, which for a
+// pipeline with a state budget is its run files. It runs once nothing is in
+// flight, so no runner is using its graph.
+func (group *live) closeGraphs() {
+	for _, runner := range group.runners {
+		runner.r.replaceGraph(nil)
 	}
 }

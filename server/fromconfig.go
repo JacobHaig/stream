@@ -44,6 +44,7 @@ func FromConfig(cfg *config.Config, opts ...Option) (*Server, error) {
 		}
 		o = append(o, Pipeline(sp, t, schedule.Origin("sql", originPath(cfg.Dir, cp))))
 	}
+	o = append(o, Project(cfg.Dir))
 	return New(append(o, opts...)...), nil
 }
 

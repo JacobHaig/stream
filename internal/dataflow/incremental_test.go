@@ -180,7 +180,7 @@ func TestBinaryStateIsUsedForRows(t *testing.T) {
 	// The gob form of a join, as written before the binary format.
 	j := a.g.Node(2).(*JoinNode[row.Row, row.Row, row.Row, row.Row])
 	var old bytes.Buffer
-	if err := gob.NewEncoder(&old).Encode(joinState[row.Row, row.Row, row.Row]{Left: j.left.entries(), Right: j.right.entries()}); err != nil {
+	if err := gob.NewEncoder(&old).Encode(joinState[row.Row, row.Row, row.Row]{Left: j.leftMap().entries(), Right: j.rightMap().entries()}); err != nil {
 		t.Fatal(err)
 	}
 	b := buildRows()
@@ -188,8 +188,8 @@ func TestBinaryStateIsUsedForRows(t *testing.T) {
 		t.Fatalf("restore a gob snapshot: %v", err)
 	}
 	jb := b.g.Node(2).(*JoinNode[row.Row, row.Row, row.Row, row.Row])
-	if len(jb.left) != 2 || len(jb.right) != 1 {
-		t.Errorf("restored join has %d left and %d right keys", len(jb.left), len(jb.right))
+	if jb.left.keyCount() != 2 || jb.right.keyCount() != 1 {
+		t.Errorf("restored join has %d left and %d right keys", jb.left.keyCount(), jb.right.keyCount())
 	}
 }
 

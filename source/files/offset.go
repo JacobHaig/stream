@@ -33,9 +33,17 @@ import (
 // numbers: how many matching files a listing finds at or below the
 // watermark, and the sum of their identity digests. A file added below the
 // watermark raises the count. A file changed below the watermark moves the
-// sum. Neither can be named -- naming them is the state the watermark
-// gives up -- but neither passes unnoticed: the listing fails, as it does
-// for a file changed anywhere else. See walk.checkBelow.
+// sum. So nothing below the watermark passes unnoticed, and the summary is
+// what says when to look closer.
+//
+// Looking closer is the read set (readset.go): the exact keys of the files
+// read at or below the watermark, kept beside the pipeline's checkpoints
+// in immutable segments, with only the segment names in the offset. It
+// turns "something below the watermark changed" into "these files arrived
+// late, and this one changed", so a file that arrives with an old
+// modification time is read in this epoch instead of failing the pipeline.
+// It is read only when the summary disagrees with the listing, so the
+// common path never touches it. See walk.settle.
 
 // position is where a file sorts for the watermark: the backend's
 // modification time, then the key. The zero position is below every real
@@ -79,19 +87,69 @@ type readState struct {
 	// Read is how many files the source has read in all. It only rises,
 	// so a dashboard can subtract two offsets to get a backlog.
 	Read int64 `json:"read,omitempty"`
-	// Recent holds the files read above the watermark, sorted by key. The
-	// files of the epoch that ended at this offset are always among them:
-	// the watermark only moves over files an earlier offset already
-	// covered, so Read(from, to) can still name the epoch's files.
+	// Recent holds the files read that the watermark has not passed,
+	// sorted by key. The files of the epoch that ended at this offset are
+	// always among them: the watermark only moves over files an earlier
+	// offset already covered, so Read(from, to) can still name the epoch's
+	// files. A file that arrived below the watermark is here too, until
+	// the next listing passes the watermark over it.
 	Recent []fileEntry `json:"recent,omitempty"`
+	// Segments names the read set: the files read at or below the
+	// watermark, which the watermark itself cannot name (see readset.go).
+	Segments []segmentRef `json:"segments,omitempty"`
 }
 
-// covers reports whether the state records the file as read.
+// covers reports whether the state records the file as read. Below the
+// watermark it takes the watermark's word, which is what the offset says
+// on its own; coverage asks the read set instead.
 func (state *readState) covers(entry fileEntry) bool {
 	if entry.position().atOrBelow(state.Through) {
 		return true
 	}
 	return contains(state.Recent, entry.Key)
+}
+
+// readSetCovers reports whether the state's segments name every file at or
+// below its watermark. They do while the watermark has not moved, and once
+// it has moved with a read set to write to. They do not for an offset
+// written before the read set existed, or by a source that had nowhere to
+// keep one; such an offset has to fall back on the summary alone.
+func (state *readState) readSetCovers() bool {
+	return state.Through.Key == "" || len(state.Segments) > 0
+}
+
+// coverage answers whether a state records a file as read, with the read
+// set for the files below the watermark. known is nil when the set could
+// not be read, and then the watermark's word is all there is.
+type coverage struct {
+	state readState
+	known map[string]uint64
+}
+
+func (cover coverage) covers(entry fileEntry) bool {
+	if contains(cover.state.Recent, entry.Key) {
+		return true
+	}
+	if !entry.position().atOrBelow(cover.state.Through) {
+		return false
+	}
+	if cover.known == nil {
+		return true
+	}
+	_, read := cover.known[entry.Key]
+	return read
+}
+
+// holds reports whether the state records the key as read, for a file
+// that is no longer there to say where it sorts. A key the state does not
+// hold may still be one it covers by its watermark, so holds is only an
+// answer for a state whose read set was loaded.
+func (cover coverage) holds(key string) bool {
+	if contains(cover.state.Recent, key) {
+		return true
+	}
+	_, read := cover.known[key]
+	return read
 }
 
 // watermarkGuard is how far below the newest modification time a file's own
@@ -209,10 +267,28 @@ type tracked struct {
 type walk struct {
 	cfg    config
 	state  readState
+	set    *readSet
 	errorf func(string, ...any) error
 	now    time.Time
 
 	recent []tracked
+	// recentBelow says the recent set names a file at or below the
+	// watermark, which happens only between the epoch that reads an
+	// arrival and the listing that passes the watermark over it. While it
+	// is false -- almost always -- a file below the watermark cannot be
+	// in the recent set, and consider skips the lookup for every one of
+	// them. That lookup costs a binary search per listed file, which on a
+	// folder of any size is the difference between this listing and the
+	// one before the read set existed.
+	recentBelow bool
+
+	// arrivals are the files this listing found at or below the watermark
+	// that the read set does not hold: files that arrived with an old
+	// modification time, which this epoch reads.
+	arrivals []fileEntry
+	// adopt are the files at or below the watermark of an offset that
+	// names no read set, which the next offset takes as its first segment.
+	adopt []fileEntry
 
 	belowCount  int64
 	belowDigest uint64
@@ -228,11 +304,14 @@ type walk struct {
 	complete bool
 }
 
-func newWalk(cfg config, state readState, errorf func(string, ...any) error, now time.Time) *walk {
-	scan := &walk{cfg: cfg, state: state, errorf: errorf, now: now,
+func newWalk(cfg config, state readState, set *readSet, errorf func(string, ...any) error, now time.Time) *walk {
+	scan := &walk{cfg: cfg, state: state, set: set, errorf: errorf, now: now,
 		recent: make([]tracked, len(state.Recent))}
 	for i, entry := range state.Recent {
 		scan.recent[i] = tracked{entry: entry, sortsAt: entry.position()}
+		if scan.recent[i].sortsAt.atOrBelow(state.Through) {
+			scan.recentBelow = true
+		}
 	}
 	return scan
 }
@@ -247,8 +326,28 @@ func newWalk(cfg config, state readState, errorf func(string, ...any) error, now
 // per-read check in fetch covers only the window between planning an epoch
 // and reading it; this is the same check for the rest of the file's life,
 // and it is what keeps the loss from being silent. Below the watermark the
-// same check is the summary's, which sees that a file changed but cannot
-// say which one.
+// summary says that something changed and the read set says what (settle).
+//
+// The recent set is looked up first, because a file that arrived below the
+// watermark is read into it and stays there until the next listing passes
+// the watermark over it: while it is there it is a recent file, not one of
+// the files the summary counts.
+// seeRecent marks a file the offset's recent set names as seen by this
+// listing, and fails when it has changed since it was read. found is
+// false when the recent set does not name it.
+func (scan *walk) seeRecent(info storage.ObjectInfo, sortsAt position) (found bool, err error) {
+	index, named := indexOf(scan.state.Recent, info.Key)
+	if !named {
+		return false, nil
+	}
+	was := scan.state.Recent[index]
+	if current := entryOf(info); !sameFile(was, current) {
+		return true, changed(scan.errorf, was, current)
+	}
+	scan.recent[index].seen, scan.recent[index].sortsAt = true, sortsAt
+	return true, nil
+}
+
 func (scan *walk) consider(info storage.ObjectInfo) (take bool, err error) {
 	if ignored(info.Key) || !scan.cfg.matches(info.Key) {
 		return false, nil
@@ -258,17 +357,21 @@ func (scan *walk) consider(info storage.ObjectInfo) (take bool, err error) {
 		scan.newest = sortsAt.ModTime
 	}
 	if sortsAt.atOrBelow(scan.state.Through) {
+		// A file the recent set names has been read, so it is none of the
+		// summary of what lies below the watermark. Only an arrival read
+		// in the last epoch can be both, so when none is the lookup is
+		// skipped for every file down here, which is most of the folder.
+		if scan.recentBelow {
+			if found, err := scan.seeRecent(info, sortsAt); found || err != nil {
+				return false, err
+			}
+		}
 		scan.belowCount++
 		scan.belowDigest += digestOf(entryOf(info))
 		return false, nil
 	}
-	if index, found := indexOf(scan.state.Recent, info.Key); found {
-		was := scan.state.Recent[index]
-		if current := entryOf(info); !sameFile(was, current) {
-			return false, changed(scan.errorf, was, current)
-		}
-		scan.recent[index].seen, scan.recent[index].sortsAt = true, sortsAt
-		return false, nil
+	if found, err := scan.seeRecent(info, sortsAt); found || err != nil {
+		return false, err
 	}
 	if scan.cfg.settle > 0 && scan.now.Sub(info.ModTime) < scan.cfg.settle {
 		scan.held = true
@@ -286,42 +389,136 @@ func (scan *walk) leftUnread(sortsAt position) {
 	}
 }
 
-// checkBelow compares what a complete listing found at or below the
-// watermark with what the offset recorded.
+// settle finishes a complete listing by comparing what it found at or
+// below the watermark with what the offset recorded, and, where the two
+// differ, reading the read set to say exactly which files those are.
 //
 // More files than the offset counted means one was added below the
-// watermark: a writer that back-dates a file's modification time, which no
-// bounded offset can place file by file. An equal count with a different
-// digest means a file below the watermark changed, which is the same error
-// as a file changed anywhere else. Fewer files means some were removed
-// after they were read, which is allowed and leaves nothing to check: the
-// offset takes the new count and digest.
-func (scan *walk) checkBelow() error {
+// watermark: a writer that keeps a file's old modification time, which is
+// what cp -p, rsync -t, tar -x and a git checkout into a landing folder
+// do. An equal count with a different digest means a file below the
+// watermark changed, or that one was added while another was removed.
+// Fewer files means some were removed after they were read, which is
+// allowed.
+//
+// The read set names every file read at or below the watermark, so one
+// more pass over the listing separates those cases: a key the set does not
+// hold arrived late, and this epoch reads it; a key it holds with another
+// digest changed, and that is the error a changed file is anywhere else,
+// now with the file's name in it.
+//
+// Without a read set -- an offset written before there was one, or a
+// source with nowhere to keep one -- the old error stands. When the
+// summary agrees with the listing, such an offset gets its read set here:
+// the files below the watermark are then exactly the files that were read.
+func (scan *walk) settle(ctx context.Context, bucket storage.Bucket) error {
 	if !scan.complete {
 		return nil
 	}
-	switch {
-	case scan.belowCount > scan.state.Below.Count:
-		return scan.errorf("%d files lie at or below the read watermark (%s, %s), but %d were read: a file was added below it, which happens when a writer gives a new file an old modification time. Files must appear with a current modification time; rebuild the pipeline from the start of its sources (engine.FullRefresh) to take this one in",
-			scan.belowCount, scan.state.Through.ModTime.Format(time.RFC3339Nano), scan.state.Through.Key, scan.state.Below.Count)
-	case scan.belowCount == scan.state.Below.Count && scan.belowDigest != scan.state.Below.Digest:
-		return scan.errorf("a file at or below the read watermark (%s, %s) changed after it was read: files must be immutable once visible. Rebuild the pipeline from the start of its sources (engine.FullRefresh) once the file is right",
-			scan.state.Through.ModTime.Format(time.RFC3339Nano), scan.state.Through.Key)
+	agrees := scan.belowCount == scan.state.Below.Count && scan.belowDigest == scan.state.Below.Digest
+	if agrees {
+		if scan.state.readSetCovers() || !scan.set.ready() || scan.belowCount == 0 {
+			return nil
+		}
+		return scan.belowWatermark(ctx, bucket, func(entry fileEntry) error {
+			scan.adopt = append(scan.adopt, entry)
+			return nil
+		})
 	}
+	if !scan.state.readSetCovers() || !scan.set.ready() {
+		return scan.belowError()
+	}
+	known, err := scan.set.keys(ctx, scan.state.Segments)
+	if err != nil {
+		if errors.Is(err, errNoReadSet) {
+			return scan.belowError()
+		}
+		return scan.errorf("%w", err)
+	}
+	err = scan.belowWatermark(ctx, bucket, func(entry fileEntry) error {
+		was, read := known[entry.Key]
+		switch {
+		case !read:
+			// A file that arrived is read, not covered by the watermark,
+			// so it comes out of the summary either way: one counted here
+			// but not read would make the next listing agree with the
+			// summary and never look again. That holds for a file a
+			// per-epoch limit leaves behind, and for one still inside its
+			// settle window, which waits as any other unsettled file does.
+			scan.belowCount--
+			scan.belowDigest -= digestOf(entry)
+			if scan.cfg.settle > 0 && scan.now.Sub(entry.ModTime) < scan.cfg.settle {
+				scan.held = true
+				return nil
+			}
+			scan.arrivals = append(scan.arrivals, entry)
+		case was != digestOf(entry):
+			return scan.errorf("file %s, at or below the read watermark, changed after it was read: files must be immutable once visible. Rebuild the pipeline from the start of its sources (engine.FullRefresh) once the file is right", entry.Key)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	slices.SortFunc(scan.arrivals, func(left, right fileEntry) int { return strings.Compare(left.Key, right.Key) })
 	return nil
 }
 
-// next returns the offset that follows this listing, with added read. The
-// watermark moves over the files the offset at the start of the epoch
+// belowWatermark lists the folder again and calls visit for every matching
+// file at or below the watermark that the offset's recent set does not
+// name. It is the second pass settle takes, and only settle takes it.
+func (scan *walk) belowWatermark(ctx context.Context, bucket storage.Bucket, visit func(fileEntry) error) error {
+	timings, started := measuring()
+	var seen int64
+	for info, err := range bucket.List(ctx, "") {
+		if err != nil {
+			timings.addList(started, seen)
+			return scan.errorf("list: %w", err)
+		}
+		seen++
+		if ignored(info.Key) || !scan.cfg.matches(info.Key) || contains(scan.state.Recent, info.Key) {
+			continue
+		}
+		entry := entryOf(info)
+		if !entry.position().atOrBelow(scan.state.Through) {
+			continue
+		}
+		if err := visit(entry); err != nil {
+			timings.addList(started, seen)
+			return err
+		}
+	}
+	timings.addList(started, seen)
+	return nil
+}
+
+// belowError is what a source with no read set can say about a file below
+// the watermark: that one was added or changed, but not which.
+func (scan *walk) belowError() error {
+	if scan.belowCount > scan.state.Below.Count {
+		return scan.errorf("%d files lie at or below the read watermark (%s, %s), but %d were read: a file was added below it, which happens when a writer gives a new file an old modification time. This source keeps no read set, so the file cannot be named; rebuild the pipeline from the start of its sources (engine.FullRefresh) to take it in",
+			scan.belowCount, scan.state.Through.ModTime.Format(time.RFC3339Nano), scan.state.Through.Key, scan.state.Below.Count)
+	}
+	return scan.errorf("a file at or below the read watermark (%s, %s) changed after it was read: files must be immutable once visible. This source keeps no read set, so the file cannot be named; rebuild the pipeline from the start of its sources (engine.FullRefresh) once the file is right",
+		scan.state.Through.ModTime.Format(time.RFC3339Nano), scan.state.Through.Key)
+}
+
+// next returns the offset that follows this listing, with added read, and
+// the files the read set has to take in: the ones the watermark passed in
+// this listing, plus the ones an offset with no read set is adopting.
+//
+// The watermark moves over the files the offset at the start of the epoch
 // already covered, never over added: Read(from, to) names an epoch's files
 // from to, so they have to stay named there until a later offset covers
-// them.
-func (scan *walk) next(added []fileEntry) readState {
-	after := readState{Through: scan.state.Through, Read: scan.state.Read + int64(len(added))}
+// them. It never moves down either, because a file that arrived below it
+// is in the recent set, and passing it is what puts it in the read set.
+func (scan *walk) next(added []fileEntry) (readState, []readSetEntry) {
+	after := readState{Through: scan.state.Through, Read: scan.state.Read + int64(len(added)),
+		Segments: scan.state.Segments}
 	if !scan.complete {
 		after.Below = scan.state.Below
 		after.Recent = merge(scan.state.Recent, added)
-		return after
+		return after, nil
 	}
 	after.Below = summary{Count: scan.belowCount, Digest: scan.belowDigest}
 	order := make([]int, len(scan.recent))
@@ -331,17 +528,21 @@ func (scan *walk) next(added []fileEntry) readState {
 	slices.SortFunc(order, func(left, right int) int {
 		return scan.recent[left].sortsAt.compare(scan.recent[right].sortsAt)
 	})
+	passed := make([]readSetEntry, 0, len(scan.recent)+len(scan.adopt))
 	swallowed := 0
 	for _, index := range order {
 		entry := scan.recent[index]
 		if !scan.canSwallow(entry.sortsAt) {
 			break
 		}
-		after.Through = entry.sortsAt
+		if entry.sortsAt.compare(after.Through) > 0 {
+			after.Through = entry.sortsAt
+		}
 		if entry.seen {
 			after.Below.Count++
 			after.Below.Digest += digestOf(entry.entry)
 		}
+		passed = append(passed, entryRead(entry.entry))
 		swallowed++
 	}
 	kept := make([]fileEntry, 0, len(scan.recent)-swallowed+len(added))
@@ -349,7 +550,10 @@ func (scan *walk) next(added []fileEntry) readState {
 		kept = append(kept, scan.recent[index].entry)
 	}
 	after.Recent = merge(kept, added)
-	return after
+	for _, entry := range scan.adopt {
+		passed = append(passed, entryRead(entry))
+	}
+	return after, passed
 }
 
 // canSwallow reports whether the watermark may move to sortsAt: the file
@@ -415,16 +619,31 @@ func epochFiles(from, upto readState, errorf func(string, ...any) error) (files 
 // A file missing there means the history cannot be replayed, which the
 // engine reports as such; a file added or changed there is the same error
 // as anywhere else.
-func replayFiles(ctx context.Context, bucket storage.Bucket, cfg config, from, upto readState, errorf func(string, ...any) error) ([]fileEntry, error) {
+func replayFiles(ctx context.Context, bucket storage.Bucket, cfg config, set *readSet, from, upto readState, errorf func(string, ...any) error) ([]fileEntry, error) {
 	if cfg.glob != "" {
 		if _, err := path.Match(cfg.glob, ""); err != nil {
 			return nil, errorf("glob %q: %w", cfg.glob, err)
+		}
+	}
+	fromCover, uptoCover := coverage{state: from}, coverage{state: upto}
+	if upto.readSetCovers() && set.ready() {
+		known, err := set.keys(ctx, upto.Segments)
+		if err != nil && !errors.Is(err, errNoReadSet) {
+			return nil, errorf("%w", err)
+		}
+		uptoCover.known = known
+		if from.readSetCovers() {
+			if known, err = set.keys(ctx, from.Segments); err != nil && !errors.Is(err, errNoReadSet) {
+				return nil, errorf("%w", err)
+			}
+			fromCover.known = known
 		}
 	}
 	timings, started := measuring()
 	var seen, count int64
 	var digest uint64
 	var out []fileEntry
+	found := make(map[string]bool, len(uptoCover.known))
 	for info, err := range bucket.List(ctx, "") {
 		if err != nil {
 			timings.addList(started, seen)
@@ -435,27 +654,59 @@ func replayFiles(ctx context.Context, bucket storage.Bucket, cfg config, from, u
 			continue
 		}
 		entry := entryOf(info)
-		if !entry.position().atOrBelow(upto.Through) {
-			continue // above the watermark: the offset names these itself
+		if !entry.position().atOrBelow(upto.Through) || contains(upto.Recent, entry.Key) {
+			// Above the watermark, or named by the offset itself: a file
+			// that arrived below the watermark is read into the recent set
+			// and stays there until a later listing passes the watermark
+			// over it. The loop over Recent below takes both.
+			continue
+		}
+		if was, read := uptoCover.known[entry.Key]; read {
+			found[entry.Key] = true
+			if was != digestOf(entry) {
+				timings.addList(started, seen)
+				return nil, errorf("file %s, at or below the read watermark, changed after it was read: files must be immutable once visible", entry.Key)
+			}
 		}
 		count++
 		digest += digestOf(entry)
-		if !from.covers(entry) {
+		if uptoCover.covers(entry) && !fromCover.covers(entry) {
 			out = append(out, entry)
 		}
 	}
 	timings.addList(started, seen)
-	switch {
-	case count < upto.Below.Count:
-		return nil, errorf("%d of the %d files at or below the read watermark are gone: %w",
-			upto.Below.Count-count, upto.Below.Count, storage.ErrNotExist)
-	case count > upto.Below.Count:
-		return nil, errorf("%d files lie at or below the read watermark, but the offset recorded %d: a file was added below it", count, upto.Below.Count)
-	case digest != upto.Below.Digest:
-		return nil, errorf("a file at or below the read watermark changed after it was read: files must be immutable once visible")
+	if uptoCover.known != nil {
+		// A file removed after it was read is allowed, and leaves nothing
+		// to replay. One the range still needs is another matter: the
+		// history cannot be replayed without it, which is what a recompute
+		// from the beginning of the source runs into.
+		gone, needed := 0, 0
+		for key := range uptoCover.known {
+			if fromCover.holds(key) {
+				continue
+			}
+			needed++
+			if !found[key] {
+				gone++
+			}
+		}
+		if gone > 0 {
+			return nil, errorf("%d of the %d files the read range needs at or below the read watermark are gone: %w",
+				gone, needed, storage.ErrNotExist)
+		}
+	} else {
+		switch {
+		case count < upto.Below.Count:
+			return nil, errorf("%d of the %d files at or below the read watermark are gone: %w",
+				upto.Below.Count-count, upto.Below.Count, storage.ErrNotExist)
+		case count > upto.Below.Count:
+			return nil, errorf("%d files lie at or below the read watermark, but the offset recorded %d: a file was added below it", count, upto.Below.Count)
+		case digest != upto.Below.Digest:
+			return nil, errorf("a file at or below the read watermark changed after it was read: files must be immutable once visible")
+		}
 	}
 	for _, entry := range upto.Recent {
-		if !from.covers(entry) {
+		if !fromCover.covers(entry) {
 			out = append(out, entry)
 		}
 	}
@@ -470,15 +721,17 @@ func replayFiles(ctx context.Context, bucket storage.Bucket, cfg config, from, u
 // before the watermark: every file ever read, sorted by key. It is read and
 // converted, never written (see offsetDoc.state).
 type offsetDoc struct {
-	Through position    `json:"through,omitzero"`
-	Below   summary     `json:"below,omitzero"`
-	Read    int64       `json:"read,omitempty"`
-	Recent  []fileEntry `json:"recent,omitempty"`
-	Files   []fileEntry `json:"files,omitempty"`
+	Through  position     `json:"through,omitzero"`
+	Below    summary      `json:"below,omitzero"`
+	Read     int64        `json:"read,omitempty"`
+	Recent   []fileEntry  `json:"recent,omitempty"`
+	Segments []segmentRef `json:"segments,omitempty"`
+	Files    []fileEntry  `json:"files,omitempty"`
 }
 
 func docOf(state readState) offsetDoc {
-	return offsetDoc{Through: state.Through, Below: state.Below, Read: state.Read, Recent: state.Recent}
+	return offsetDoc{Through: state.Through, Below: state.Below, Read: state.Read,
+		Recent: state.Recent, Segments: state.Segments}
 }
 
 // state returns what the document says was read. An offset in the old
@@ -495,7 +748,8 @@ func (doc offsetDoc) state() (readState, error) {
 	if err := sortedByKey(doc.Recent); err != nil {
 		return readState{}, err
 	}
-	return readState{Through: doc.Through, Below: doc.Below, Read: doc.Read, Recent: doc.Recent}, nil
+	return readState{Through: doc.Through, Below: doc.Below, Read: doc.Read,
+		Recent: doc.Recent, Segments: doc.Segments}, nil
 }
 
 func sortedByKey(entries []fileEntry) error {

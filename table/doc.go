@@ -40,7 +40,9 @@
 // A commit is a JSON object (see Commit): its version, a timestamp, the
 // writer (pipeline and table) and the writer's epoch, the files it adds and
 // removes, and dataChange. dataChange is false for commits that do not change
-// the table's contents: compaction, and commits of empty deltas.
+// the table's contents: compaction, and commits of empty deltas. It also
+// carries the protocol the table needs once it is part of it; see
+// "Protocol versions" below.
 //
 // # Writing
 //
@@ -68,6 +70,97 @@
 // Changes, and Source as a stream.Source, return the change feed: the delta
 // of every commit after a given version, skipping commits whose dataChange is
 // false. The offset of a Source is a version.
+//
+// # Protocol versions
+//
+// A table records the protocol it needs, so that an older build of stream
+// refuses it instead of misreading it. Every commit carries two numbers,
+// minReaderVersion and minWriterVersion: the lowest reader version that
+// reads the table correctly at that version, and the lowest writer version
+// that may append to it. SupportedReaderVersion and SupportedWriterVersion
+// are what this build speaks. Reading a commit that asks for more fails in
+// readCommit, and claiming one fails in claim; both errors wrap
+// ErrUnsupportedProtocol and name the two numbers.
+//
+// A commit records the protocol the table has with it, so the latest
+// commit alone gives the table's protocol, and a checkpoint speaks for
+// every version it stands for. The numbers only ever go up: a writer
+// carries forward what it read and raises it for the features its own
+// commit uses, and a reader or a writer takes the highest of the commits
+// it reads. Version 1 is left out of the JSON, so a table that uses no
+// registered feature has exactly the log entries it had before any of this
+// existed, and a table written before it reads unchanged: a protocol is
+// recorded going forward, never guessed from what a table already holds.
+//
+// Raising the protocol is not a separate step. It is part of the commit
+// that first uses the feature, claimed with PutIfAbsent like any other, so
+// a crash leaves the table either as it was or fully raised.
+//
+// Nothing lowers the protocol. A table that used a feature and then
+// stopped, because Compact consolidated every retraction away or rewrote
+// every block file as JSON Lines, keeps the version it reached. That is
+// the safe direction: it can only refuse a build that would in fact have
+// coped.
+//
+// # Registering a format feature
+//
+// protocolFeatures in protocol.go is the whole registry, and the only
+// place a feature is declared. A row names the feature, the reader and
+// writer versions a table needs once a commit uses it, and a predicate
+// that reports whether a commit about to be claimed uses it. The predicate
+// is given the commit and the format version of the data files it adds,
+// which is what the writer stored and the commit does not say.
+//
+// Add a row when a change would make a build released before it read a
+// table wrongly or damage one, and raise the version by one past the
+// highest already registered. Use a version of its own rather than sharing
+// the newest, whenever the change ships separately from the one that last
+// raised it: builds exist between the two, and they support the older
+// number and not the newer. Sharing a number tells those builds they can
+// read something they cannot.
+//
+// A new data file encoding is registered this way. The columnar block
+// format is the third row: it is used by a commit that adds a file whose
+// format version is rowblock.Version or higher, so the first commit that
+// stores one raises the table's reader version, and a commit that stores
+// JSON Lines does not. A later encoding needs a row of its own, with the
+// next reader version, and the format version threaded to claim the way
+// Writer.commit threads rowFileVersion. Nothing else has to change: the
+// carry-forward, the refusal and the crash safety come from the mechanism.
+//
+// # What older binaries still get wrong
+//
+// A build released before the protocol existed does not read these numbers
+// and cannot be made to refuse anything. What follows is exactly what such
+// a build gets wrong, and it is why a table it may still open should be
+// compacted rather than checkpointed.
+//
+// It reads retracted rows as live. This is the only case that is silently
+// wrong. On a table whose latest checkpoint was written by Checkpoint and
+// whose live files hold a negative weight, a build from before that
+// checkpoint recorded retractions takes any checkpoint to mean the files
+// are consolidated. RowPreview and RowChunks then hand back the live files
+// in order, retracted rows included, and RowPreview's total comes from the
+// log while its rows do not. No error is reported anywhere. Compact's
+// checkpoints are safe, because compaction really does consolidate.
+//
+// It fails confusingly on the two newer encodings. A build from before
+// dynamic tables decodes a row stored by position as the user's Go type,
+// and a build from before the block format decodes a block file as JSON
+// Lines. Both report a decode error against a line of a data file rather
+// than the real cause, so the table looks corrupt when it is only newer.
+//
+// It can damage a dynamic table. A build from before dynamic tables
+// appends a typed commit to one, which the schema check in this package
+// would refuse, and typed and dynamic commits may not mix in one table.
+//
+// One blind spot survives into the future. A build that predates the
+// protocol writes commits with no numbers on them. An ordinary commit of
+// that kind costs nothing, because a reader still reads back past it to
+// the commit that raised the protocol and refuses there. A checkpoint does
+// cost: it ends the backward scan, so the versions after it no longer
+// carry the requirement. Compact and Checkpoint from such a build are the
+// one way a raised protocol is lost.
 //
 // # Dynamic tables
 //
@@ -102,7 +195,7 @@
 // size which of them to run; the engine runs them in the background for the
 // tables it manages.
 //
-// # Limits of version 1
+// # Current limits
 //
 //   - A Writer, Source or Sink opened before Drop must not be used after it.
 //   - The schema of the rows is the user's Go type; there is no schema

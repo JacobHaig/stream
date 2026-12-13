@@ -379,7 +379,7 @@ export function nodeTipHTML(n) {
   if (n.kind === 'source') add('Backlog', n.backlog == null ? 'unknown' : `${countUnit(n.backlog, n.backlog_unit)}${n.backlog_bytes ? ' · ' + fmtBytes(n.backlog_bytes) : ''}`);
   if (n.expectations) add('Expectations', `${fmtNum(n.expectations.passed)} passed · ${fmtNum(n.expectations.failed)} failed`);
   let extra = '';
-  if (n.error) extra += `<div class="tt-note" style="color:var(--failed)">${esc(n.error)}</div>`;
+  if (n.error) extra += `<div class="tt-note" style="color:var(--status-error-fg)">${esc(n.error)}</div>`;
   if (n.decision) extra += `<div class="tt-note"><b>${esc(label(DECISION_LABEL, n.decision.kind))}</b>${n.decision.reason ? ' — ' + esc(n.decision.reason) : ''}</div>`;
   for (const c of n.schema_changes || []) extra += `<div class="tt-note schema">Schema: ${esc(c)}</div>`;
   return `<div class="tt-title">${esc(n.name)}</div>${rows.join('')}${extra}`;

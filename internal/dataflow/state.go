@@ -36,6 +36,34 @@ const (
 // isBinaryState reports whether b was written by a stateWriter.
 func isBinaryState(b []byte) bool { return len(b) > 0 && b[0] == stateMagic }
 
+// spineMagic starts the state of a spine-backed node: the run manifest of
+// each of its indexes, not the rows. Like stateMagic it never starts a gob
+// stream, so a reader tells all three formats apart by the first byte.
+const spineMagic = 0xB2
+
+// spineStateVersion is the version of the state a spine-backed node writes.
+const spineStateVersion = 1
+
+// isSpineState reports whether b is the state of a spine-backed node.
+func isSpineState(b []byte) bool { return len(b) > 0 && b[0] == spineMagic }
+
+// newSpineStateWriter returns a stateWriter whose stream is the state of a
+// spine-backed node.
+func newSpineStateWriter(dst io.Writer) *stateWriter {
+	return &stateWriter{b: append(make([]byte, 0, 1024), spineMagic, spineStateVersion), dst: dst}
+}
+
+// newSpineStateReader reads what newSpineStateWriter wrote.
+func newSpineStateReader(b []byte) (*stateReader, error) {
+	if len(b) < 2 || b[0] != spineMagic {
+		return nil, fmt.Errorf("%w: bad spine header", errState)
+	}
+	if b[1] != spineStateVersion {
+		return nil, fmt.Errorf("%w: spine state version %d, want %d", errState, b[1], spineStateVersion)
+	}
+	return &stateReader{s: unsafe.String(&b[0], len(b)), at: 2, version: b[1]}, nil
+}
+
 // stateWriter writes a binary state to an io.Writer in chunks of about
 // stateChunk bytes, so a large state is not held in memory a second time
 // while it is written. The first write error sticks; close returns it.
@@ -243,6 +271,75 @@ func codecOf[X any]() (codec[X], bool) {
 		}, true
 	}
 	return codec[X]{}, false
+}
+
+// bytesCodec turns values of one type into bytes and back. It is what a
+// store that keeps rows as sorted bytes needs, where codec writes into a
+// stream: the spine sorts and compares whole keys and rows, so it needs
+// each one on its own.
+//
+// The encoding is the value's identity: equal values encode equal, and
+// different values encode different. It is not required to sort in the
+// type's own order, because a spine-backed operator reads a key it names
+// and never walks keys in order.
+type bytesCodec[X any] struct {
+	encode func(X) string
+	decode func(string) (X, error)
+}
+
+// errDecode is the error (wrapped) of bytes that are not a valid encoding.
+var errDecode = errors.New("dataflow: invalid encoded value")
+
+// bytesCodecOf returns the byte codec of X, if it has one: the same three
+// types codecOf covers.
+func bytesCodecOf[X any]() (bytesCodec[X], bool) {
+	var zero X
+	switch any(zero).(type) {
+	case row.Row:
+		return bytesCodec[X]{
+			encode: func(value X) string {
+				return (*row.Row)(unsafe.Pointer(&value)).Encoding()
+			},
+			decode: func(encoded string) (X, error) {
+				var value X
+				parsed, err := row.FromEncoding(encoded)
+				if err != nil {
+					return value, err
+				}
+				*(*row.Row)(unsafe.Pointer(&value)) = parsed
+				return value, nil
+			},
+		}, true
+	case string:
+		return bytesCodec[X]{
+			encode: func(value X) string { return *(*string)(unsafe.Pointer(&value)) },
+			decode: func(encoded string) (X, error) {
+				var value X
+				*(*string)(unsafe.Pointer(&value)) = encoded
+				return value, nil
+			},
+		}, true
+	case int64:
+		return bytesCodec[X]{
+			encode: func(value X) string {
+				// Big-endian with the sign bit flipped, so that the byte
+				// order of the encoding is the numeric order. Fixed width
+				// keeps the encoding the value's identity.
+				var buf [8]byte
+				binary.BigEndian.PutUint64(buf[:], uint64(*(*int64)(unsafe.Pointer(&value)))^(1<<63))
+				return string(buf[:])
+			},
+			decode: func(encoded string) (X, error) {
+				var value X
+				if len(encoded) != 8 {
+					return value, fmt.Errorf("%w: int64 of %d bytes", errDecode, len(encoded))
+				}
+				*(*int64)(unsafe.Pointer(&value)) = int64(binary.BigEndian.Uint64([]byte(encoded)) ^ (1 << 63))
+				return value, nil
+			},
+		}, true
+	}
+	return bytesCodec[X]{}, false
 }
 
 // putIndex writes an index: its keys, each with its bag in order.

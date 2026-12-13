@@ -37,14 +37,22 @@ type multiDeltaNode interface {
 	restoreDeltas(bs [][]byte) error
 }
 
+// innerOf returns the node that holds the operator state: a dynamic node
+// is wrapped to carry schemas on its edges, and the wrapper keeps no state
+// of its own.
+func innerOf(node Node) Node {
+	switch wrapper := node.(type) {
+	case *RowTable:
+		return wrapper.inner
+	case *RowNode:
+		return wrapper.inner
+	}
+	return node
+}
+
 // deltaOf returns n as a deltaNode, looking through wrappers.
 func deltaOf(n Node) (deltaNode, bool) {
-	switch w := n.(type) {
-	case *RowTable:
-		n = w.inner
-	case *RowNode:
-		n = w.inner
-	}
+	n = innerOf(n)
 	d, ok := n.(deltaNode)
 	if c, can := n.(interface{ canDelta() bool }); ok && can && !c.canDelta() {
 		return nil, false
@@ -57,12 +65,24 @@ func deltaOf(n Node) (deltaNode, bool) {
 // stepped over empty inputs and produced nothing is not.
 func (g *Graph) Changed(id NodeID) bool { return g.changed[id] }
 
+// checkpointNode is implemented by nodes whose state is a set of files
+// named by the epoch that wrote them. SnapshotNode makes those files
+// durable before it writes the state that names them, so that a manifest
+// in a commit record never names a file the disk does not hold.
+type checkpointNode interface{ checkpointSpine(epoch uint64) error }
+
 // CanDelta reports whether node id can write deltas (SnapshotNode with
 // delta set).
 func (g *Graph) CanDelta(id NodeID) bool {
 	_, ok := deltaOf(g.nodes[id])
 	return ok
 }
+
+// SaveAt names the epoch the next full SnapshotNode writes for. A node
+// whose state is a set of files names them by it, so that a file written
+// for an epoch that never commits is told apart from the state the
+// previous epoch left. Nodes whose state is a byte blob ignore it.
+func (g *Graph) SaveAt(epoch uint64) { g.saveEpoch = epoch }
 
 // SnapshotNode writes the state of node id to w: all of it, or with delta
 // only its change since its last snapshot or restore (CanDelta must be
@@ -71,6 +91,11 @@ func (g *Graph) CanDelta(id NodeID) bool {
 func (g *Graph) SnapshotNode(id NodeID, w io.Writer, delta bool) error {
 	n := g.nodes[id]
 	if !delta {
+		if backed, ok := innerOf(n).(checkpointNode); ok {
+			if err := backed.checkpointSpine(g.saveEpoch); err != nil {
+				return fmt.Errorf("dataflow: checkpoint %s: %w", n.Label(), err)
+			}
+		}
 		if err := n.Snapshot(w); err != nil {
 			return fmt.Errorf("dataflow: snapshot %s: %w", n.Label(), err)
 		}

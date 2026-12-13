@@ -1,6 +1,6 @@
 // Shared UI pieces used by several pages.
 
-import { h, s, esc, fmtNum, fmtDur, fmtAgo, fmtTime, stateClass, label, DECISION_LABEL, CAUSE_LABEL, KIND_LABEL, ORIGIN_LABEL, plural } from './util.js';
+import { h, s, esc, fmtNum, fmtDur, fmtAgo, fmtTime, stateClass, typeFamily, label, DECISION_LABEL, CAUSE_LABEL, KIND_LABEL, ORIGIN_LABEL, plural } from './util.js';
 import { tip } from './charts.js';
 import * as api from './api.js';
 
@@ -48,17 +48,99 @@ export function segmented(list, current, onChange) {
   return h('div', { class: 'seg' }, list.map(([id, l]) => h('button', { class: id === current && 'on', onclick: () => onChange(id) }, l)));
 }
 
+// table builds the data table: a sticky header, numbers right-aligned in
+// tabular figures, and a cell that is too long for its column truncated with
+// the whole value kept in its title. Options: compact, zebra, data (a grid of
+// values, monospace), maxHeight, class, onRow, selected, rowClass, empty.
+const TRUNCATE_OVER = 24;
+
 export function table(cols, rows, o = {}) {
-  const t = h('table', { class: ['tbl', o.compact && 'compact'] },
-    h('thead', null, h('tr', null, cols.map((c) => h('th', { class: c.num && 'num', style: c.width ? { width: c.width } : null }, c.label)))),
+  const grid = h('table', { class: ['tbl', o.compact && 'compact', o.zebra && 'zebra', o.data && 'data'] },
+    h('thead', null, h('tr', null, cols.map((c) => h('th', { class: [c.num && 'num', c.pin && 'pin'], style: c.width ? { width: c.width } : null }, c.label)))),
     h('tbody', null, rows.map((r, i) => {
       const tr = h('tr', { class: [o.onRow && 'clickable', o.selected && o.selected(r) && 'sel', o.rowClass && o.rowClass(r)] },
-        cols.map((c) => h('td', { class: [c.num && 'num', c.mono && 'mono'] }, c.render ? c.render(r, i) : r[c.key])));
+        cols.map((c) => {
+          const td = h('td', { class: [c.num && 'num', c.mono && 'mono', c.wide && 'wide', c.pin && 'pin'] }, c.render ? c.render(r, i) : r[c.key]);
+          // a value the column cannot show in full keeps it in its title
+          if (!td.title && !td.querySelector('[title]') && td.textContent.length > TRUNCATE_OVER) td.title = td.textContent;
+          return td;
+        }));
       if (o.onRow) tr.addEventListener('click', (e) => { if (!e.target.closest('a,button')) o.onRow(r, e); });
       return tr;
     })));
-  if (!rows.length && o.empty) return h('div', null, t, h('div', { class: 'empty-state small' }, o.empty));
-  return h('div', { class: 'tbl-wrap' }, t);
+  if (!rows.length && o.empty) return h('div', { class: o.class }, grid, h('div', { class: 'empty-state small' }, o.empty));
+  return h('div', { class: ['tbl-wrap', o.class], style: o.maxHeight ? { '--tbl-max': o.maxHeight } : null }, grid);
+}
+
+// A cell that holds no value, shown as absent rather than as the word "null".
+export const nullCell = () => h('span', { class: 'cell-null', title: 'no value' }, 'null');
+
+// A column's declared type, coloured by its family.
+export const typeTag = (sqlType) => (sqlType ? h('span', { class: 'type-tag t-' + typeFamily(sqlType) }, sqlType) : h('span', { class: 'type-tag' }, '—'));
+
+// A toolbar above a panel's body: filters on the left, actions on the right.
+export const toolbar = (...parts) => h('div', { class: 'toolbar' }, parts);
+
+// A labelled form control.
+export function field(labelText, control, o = {}) {
+  const id = control.id || ('field-' + Math.random().toString(36).slice(2, 9));
+  control.id = id;
+  return h('div', { class: 'field' },
+    h('label', { for: id }, labelText), control,
+    o.help ? h('div', { class: 'help' }, o.help) : null,
+    o.error ? h('div', { class: 'error' }, o.error) : null);
+}
+
+// An expression input: monospace, with a sigil that says what language it is
+// and a state the caller sets from whatever parsed it. onInput receives the
+// text and returns null when it is good, or the complaint when it is not.
+export function exprInput(o = {}) {
+  const input = h('input', { class: 'expr-field', type: 'text', value: o.value || '', placeholder: o.placeholder || '', spellcheck: 'false', autocomplete: 'off' });
+  const box = h('div', { class: 'expr' }, h('span', { class: 'expr-sigil' }, o.sigil || 'ƒx'), input);
+  const note = h('div', { class: 'expr-note' }, o.help || '');
+  const setState = (complaint) => {
+    box.classList.toggle('invalid', !!complaint);
+    box.classList.toggle('ok', !complaint && !!input.value);
+    note.classList.toggle('invalid', !!complaint);
+    note.textContent = complaint || o.help || '';
+    input.setAttribute('aria-invalid', complaint ? 'true' : 'false');
+  };
+  if (o.onInput) input.addEventListener('input', () => setState(o.onInput(input.value)));
+  setState(o.error || null);
+  return { el: h('div', { class: 'field' }, o.label ? h('label', null, o.label) : null, box, note), input, setState };
+}
+
+// Two panes with a divider: a list or a tree beside what it opens. The aside
+// sticks and scrolls on its own, so a long list never pushes the detail away.
+export function splitPane(aside, main, o = {}) {
+  return h('div', { class: ['split', o.right && 'split-right'], style: o.asideWidth ? { '--split-aside': o.asideWidth } : null },
+    o.right ? h('div', { class: 'split-pane' }, main) : h('div', { class: ['split-pane', o.sticky !== false && 'sticky'] }, aside),
+    h('div', { class: 'split-divider' }),
+    o.right ? h('div', { class: ['split-pane', o.sticky !== false && 'sticky'] }, aside) : h('div', { class: 'split-pane' }, main));
+}
+
+// A placeholder at the size of the content on its way.
+export function skeleton(kind = 'text', count = 1) {
+  const widths = ['w-80', 'w-60', 'w-40', 'w-25'];
+  if (kind === 'rows') return h('div', { class: 'skeleton-rows' }, Array.from({ length: count }, () => h('div', { class: 'skeleton' })));
+  return h('div', null, Array.from({ length: count }, (_, i) => h('div', { class: ['skeleton', 'skeleton-' + kind, kind === 'text' && widths[i % widths.length]] })));
+}
+
+// An empty state: what is missing, why, and what to do about it.
+export function emptyState(title, body, actions) {
+  return h('div', { class: 'empty-state' },
+    h('h3', null, title),
+    body ? h('p', null, body) : null,
+    actions ? h('div', { class: 'empty-actions' }, actions) : null);
+}
+
+// A mini histogram: the shape of a set of values, small enough for a cell.
+export function histogram(values, o = {}) {
+  const nums = (values || []).filter((v) => v != null && isFinite(v));
+  if (!nums.length) return h('div', { class: 'histogram empty', title: 'no values' });
+  const top = Math.max(...nums, 1);
+  return h('div', { class: 'histogram', style: o.color ? { '--histogram-color': o.color } : null, title: o.title || null },
+    nums.map((v, i) => h('i', { style: { height: Math.max(2, (v / top) * 100) + '%' }, title: o.label ? o.label(v, i) : String(v) })));
 }
 
 export function errorBox(title, msg) {
@@ -139,7 +221,7 @@ export function confirmDialog(title, text, okLabel = 'Confirm', danger = false) 
   return new Promise((resolve) => {
     const close = (v) => { back.remove(); document.removeEventListener('keydown', onKey); resolve(v); };
     const onKey = (e) => { if (e.key === 'Escape') close(false); };
-    const ok = h('button', { class: ['btn', danger ? 'primary' : 'primary'], style: danger ? { background: 'var(--failed)', borderColor: 'var(--failed)' } : null, onclick: () => close(true) }, okLabel);
+    const ok = h('button', { class: ['btn', 'primary', danger && 'danger'], onclick: () => close(true) }, okLabel);
     const back = h('div', { class: 'modal-back', onclick: (e) => { if (e.target === back) close(false); } },
       h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true' }, h('h3', null, title), h('p', null, text),
         h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => close(false) }, 'Cancel'), ok)));
