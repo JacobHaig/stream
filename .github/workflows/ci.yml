@@ -1,25 +1,27 @@
-name: CI
+name: Build
+
+# The tests, formatting, vet and the other gates run on the developer's
+# machine before a push (scripts/check.sh, through `make check` and the
+# pre-push hook). GitHub Actions only confirms, once a day, that main still
+# builds, to keep this account's Actions minutes for what needs them
+# (issue #1). Run it by hand from the Actions tab when you want it sooner.
 
 on:
-  push:
-  pull_request:
+  schedule:
+    - cron: "17 6 * * *" # daily, 06:17 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        # Windows has its own file semantics (renames over open files,
-        # names it does not allow, ENOTDIR for a missing path) that the
-        # local storage backend handles; Linux alone does not test them.
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        shell: bash
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
 
@@ -29,30 +31,7 @@ jobs:
           # No third-party modules, so there is no go.sum to key a cache on.
           cache: false
 
-      - name: gofmt
-        run: |
-          out="$(gofmt -l .)"
-          if [ -n "$out" ]; then
-            echo "These files need gofmt:"
-            echo "$out"
-            exit 1
-          fi
-
-      - name: go vet
-        run: go vet ./...
-
-      - name: go test -race
-        run: go test -race ./...
-
-      # The fourth check of `make check`. It runs after the tests, not in
-      # the Makefile's order, so that a package that still owes the
-      # ratchet does not hide the test results of both systems.
-      - name: Short names (make names-check)
-        run: go run ./internal/tools/shortnames -gate ./...
-
-      - name: No third-party modules
-        run: |
-          if grep -q '^require' go.mod; then
-            echo "go.mod has a require block; this repo uses the standard library only (ADR-0002)."
-            exit 1
-          fi
+      - name: go build
+        env:
+          CGO_ENABLED: "0"
+        run: go build ./...

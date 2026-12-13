@@ -1,0 +1,43 @@
+#!/usr/bin/env sh
+# Runs scripts/check.sh on every commit about to be pushed (issue #1: the
+# tests run here, not on GitHub Actions).
+#
+# Activate once per clone: git config core.hooksPath .githooks
+# Skip it for one push with: git push --no-verify
+#
+# A commit is checked in place when it is the checked-out HEAD and the
+# working tree has no changes; otherwise it is checked out on its own, so
+# what is checked is what is pushed. scripts/land.sh has just run the same
+# checks on the commit it pushes and says so in STREAM_CHECKED.
+
+zero=0000000000000000000000000000000000000000
+root=$(git rev-parse --show-toplevel) || exit 1
+checked=""
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ "$local_sha" = "$zero" ] && continue          # deleting a branch
+  [ "$local_sha" = "${STREAM_CHECKED:-}" ] && continue
+  case " $checked " in *" $local_sha "*) continue ;; esac
+  checked="$checked $local_sha"
+
+  if [ "$local_sha" = "$(git rev-parse HEAD)" ] && git diff --quiet HEAD --; then
+    echo "pre-push: checking $local_ref"
+    bash "$root/scripts/check.sh" </dev/null || {
+      echo "pre-push: checks failed; nothing was pushed (git push --no-verify skips them)"
+      exit 1
+    }
+  else
+    work=$(mktemp -d)/pre-push-check
+    echo "pre-push: checking $local_ref at $local_sha in a separate checkout"
+    git worktree add -q --detach "$work" "$local_sha" </dev/null || exit 1
+    bash "$work/scripts/check.sh" </dev/null
+    status=$?
+    git worktree remove --force "$work"
+    if [ "$status" -ne 0 ]; then
+      echo "pre-push: checks failed; nothing was pushed (git push --no-verify skips them)"
+      exit 1
+    fi
+  fi
+done
+
+exit 0
