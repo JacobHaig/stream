@@ -568,6 +568,34 @@ dashboard shows, and this step is not done.
 **What users see.** Nothing, in the combined binary. A dashboard chart may
 lag by up to one epoch flush instead of being instant **[inferred]**.
 
+**Shipped** on `feat/observe-from-log`, 2026-12-11. What it turned out to
+need, over what this section guessed:
+
+- `engine.EventReader` reads a log incrementally and tolerates a torn
+  final line, which `ReadEvents` used to fail on. `observe.LogSource`
+  drives the recorder from it; `schedule` keeps `OnEvent` only for its own
+  state. The recorder is unchanged as a builder: one builder, two sources,
+  as §2.3 asks.
+- `run_started` carries `Cause`, `Reason` and `FullRefresh`, and the log
+  is flushed right after it, so the dashboard shows an update as running
+  before its first epoch commits. A new `OnEventsFlushed` hook wakes the
+  reader when events land, so the lag is a write and a read, not a poll.
+- An update is stamped with the times its events carried, not with the
+  clock, or a replay would date every update to the restart.
+- Replay had to be bounded: the engine flushes per committed epoch and an
+  object store cannot append, so a 10k-epoch run leaves 10k files and a
+  cold replay costs 10k object reads. The recorder writes
+  `updates/position.json` beside the stored history, and a restart reads
+  only the tail. A lake with no position keeps its stored history and
+  follows the log from where it stands, so old lakes neither lose history
+  nor record it twice.
+- An update a crash left open is now closed at the next start, where it
+  used to vanish.
+- What stays live only, and why, is written down in `observe/doc.go`
+  (pause, the sampler's series, the Prometheus counters, the SSE ring,
+  trigger state, the compiled descriptions, the engine's warm state).
+  Each names the later step that makes it durable, where one does.
+
 ---
 
 ### Step 2 — A detached read-only workspace

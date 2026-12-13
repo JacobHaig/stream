@@ -8,3 +8,5 @@
   A preview report now carries wrote_anything, always false, the same
 - 2026-12-12 · feat/data-inspector · feat(inspect): say on the wire that a preview wrote nothing (3 files)
   A preview report now carries wrote_anything, always false, the same
+- 2026-12-13 · feat/data-inspector · feat(editor): the draft's rows fill the inspector's panel (11 files)
+  The editor had a preview of its own: rows as strings, no weights, no

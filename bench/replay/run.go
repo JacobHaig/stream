@@ -60,6 +60,16 @@ type Config struct {
 	Guard func() error
 	// OnEvent, if set, is called with every engine event.
 	OnEvent func(engine.Event)
+	// StateBudget, above 0, keeps the keyed state of the pipeline's
+	// operators on local disk within that many bytes of memory
+	// (engine.StateBudget) instead of in Go maps. The golden file is a
+	// row count and a weighted checksum of each table, so it does not
+	// depend on the order rows are written in and a run with a budget
+	// must match the same golden as one without.
+	StateBudget int64
+	// StateScratch is the directory that state lives in. Empty means
+	// Dir/state.
+	StateScratch string
 }
 
 // BatchStat is what one batch did.
@@ -247,6 +257,16 @@ type runner struct {
 	evs          []engine.Event
 }
 
+// stateScratch is the directory a spine-backed run keeps its operator
+// state in. It is inside the run folder, so a kept run keeps its state and
+// `stream serve` over the same folder can go on from it.
+func (runner *runner) stateScratch() string {
+	if runner.cfg.StateScratch != "" {
+		return runner.cfg.StateScratch
+	}
+	return filepath.Join(runner.cfg.Dir, "lake", "state")
+}
+
 // Run delivers the schedule of cfg batch by batch, runs one update after
 // each, and checks the engine's work against the oracle. Failed checks are
 // in Result.Failures; the error is for a run that could not go on.
@@ -309,6 +329,9 @@ func (r *runner) newEngine() *engine.Engine {
 	}
 	if r.cfg.Measure {
 		opts = append(opts, engine.MeasureAllocations())
+	}
+	if r.cfg.StateBudget > 0 {
+		opts = append(opts, engine.StateBudget(r.cfg.StateBudget, r.stateScratch()))
 	}
 	return engine.New(opts...)
 }

@@ -23,8 +23,11 @@ for one), no C.
 - A level holding `Fanout` runs is merged into one run of the next level.
   Merging is Z-set addition, so a compaction never changes what the spine
   holds.
-- `Get` sums a key's rows over the buffer and every run. `Scan(lo, hi)`
-  merges them over a range of key groups.
+- `Get` sums a key's rows over the buffer and every run. It finds the
+  buffer's rows through a hash chain over `(key group, key)`, kept in a
+  bucket table of plain integers and a link in padding each record was
+  already paying for, so the buffer still holds no pointer. `Scan(lo, hi)`
+  merges the buffer and the runs over a range of key groups.
 - `Checkpoint(epoch)` syncs the runs, then writes the manifest naming
   them. The runs **are** the checkpoint; nothing is copied.
 - `Open` reads the newest manifest that is intact and whose runs are all
@@ -43,6 +46,11 @@ Run and manifest formats are documented at the top of `run.go` and
 2. **Sorting the write buffer is the write path's largest cost** in the
    measurements so far, larger than encoding, writing and fsyncing a run.
    The comparator decodes two varint-prefixed triples per comparison.
+   Keep it off the read path. A bulk load sorts the buffer once and then
+   reads; an operator reads and writes the same buffer all through an
+   epoch, so a lookup that sorted first would sort once a row and cost the
+   square of the buffer. Sorting a buffer this operator fills takes a join
+   of three million rows from 0.12 seconds to 31.9 (E1, 2026-12-12).
 3. **A range read must bound its read-ahead.** A scan of one key group out
    of a large run that allocates and fills a megabyte of read-ahead is no
    longer proportional to the group. `openScan` sizes the buffer from the
@@ -185,6 +193,14 @@ What the spine may hold at once is `spine.Options.Footprint`:
 
     write buffer + block cache + the read-ahead of one scan or merge
     + (fanout + 2) blocks + the run writer's output buffer
+
+The write buffer is the whole of what `MemBudget` says, hash chains
+included: two thirds of it to the triples and a third to the records and
+their buckets, which is the split that fills both at the same moment for
+an entry of about forty-eight bytes. Nothing the buffer holds sits outside
+`Footprint`, because `Footprint` is what a worker derives `GOMEMLIMIT`
+from and what the resident set is judged against; a byte that escapes it
+comes straight off the 1.25x the plan's check 0.1 allows.
 
 The read-ahead is the read-ahead of *one* scan or merge however many runs
 it reads: `ScanBuffer` is split across its sources, so a compaction over

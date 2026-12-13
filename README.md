@@ -170,6 +170,10 @@ go run ./examples/run-on-arrival          # an epoch soon after each file lands
 go run ./examples/run-serve -wait         # a project with the dashboard on 127.0.0.1:8081
 ```
 
+## What this combination makes possible
+
+You can delete a pipeline's code entirely, rewrite it from scratch, point it at the same raw files, and get byte-identical output. That's not a feature of any single component — it only exists because replay, exactly-once, and source-as-truth all hold at once. You can run two versions of the same pipeline side by side on identical inputs and know any difference is in the logic, not the infrastructure. You can answer "what did this table contain on March third" without a time machine, because the version history plus the raw files give you that directly. You can take a pipeline that ran for a year, change one node's type, and the system tells you exactly which downstream rows moved and which didn't — without a full recompute unless you ask for one. None of those four things are possible if even one of those guarantees is missing.
+
 ## Status
 
 A working single-process engine. Pipelines are written in Go or SQL with

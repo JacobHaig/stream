@@ -145,3 +145,17 @@ func decodeEntry(b []byte, at int) (Entry, int, error) {
 	}
 	return Entry{Group: g, Key: key, Row: row, Weight: w}, at + n, nil
 }
+
+// hashGroupKey is FNV-1a 64 over a key group and a key: the hash the write
+// buffer's chains use. It is not PartitionKey, which hashes a key alone
+// and is the routing hash that phases 1 and 2 depend on; this one is
+// in-process bookkeeping and may change without a format change.
+func hashGroupKey(group uint16, key string) uint64 {
+	const offset, prime = uint64(14695981039346656037), uint64(1099511628211)
+	hash := (offset ^ uint64(group&0xff)) * prime
+	hash = (hash ^ uint64(group>>8)) * prime
+	for at := range len(key) {
+		hash = (hash ^ uint64(key[at])) * prime
+	}
+	return hash
+}

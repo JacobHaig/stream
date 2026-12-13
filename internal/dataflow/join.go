@@ -37,8 +37,8 @@ type JoinNode[L, R, K, O comparable] struct {
 	pair      func(L, R) O
 	leftOnly  func(L) O
 	rightOnly func(R) O
-	left      index[K, L]
-	right     index[K, R]
+	left      keyIndex[K, L]
+	right     keyIndex[K, R]
 	match     func(L, R) bool               // residual predicate; nil means none
 	log       joinLog[K, L, R]              // changes integrated since the last snapshot
 	forks     *forks[JoinFuncs[L, R, K, O]] // nil: probes run on one goroutine
@@ -133,7 +133,7 @@ type joinLog[K, L, R comparable] struct {
 
 // addLeft integrates a left delta into ix and records it. What it did to
 // ix is counted in cnt.
-func (lg *joinLog[K, L, R]) addLeft(ix index[K, L], cnt *stateCount, key func(L) K, d zset.Batch[L]) {
+func (lg *joinLog[K, L, R]) addLeft(ix keyIndex[K, L], cnt *stateCount, key func(L) K, d zset.Batch[L]) {
 	if len(d) == 0 {
 		return
 	}
@@ -141,35 +141,35 @@ func (lg *joinLog[K, L, R]) addLeft(ix index[K, L], cnt *stateCount, key func(L)
 	for _, c := range d {
 		lg.lkeys = append(lg.lkeys, key(c.Row))
 	}
-	replayIndex(ix, cnt, lg.lkeys[start:], d)
+	ix.apply(cnt, lg.lkeys[start:], d)
 	lg.left = append(lg.left, d)
 }
 
 // addLeftKeyed is addLeft with the keys of d's rows already computed. A
 // long batch is applied on several cores, with the same result.
-func (lg *joinLog[K, L, R]) addLeftKeyed(ix index[K, L], cnt *stateCount, keys []K, d zset.Batch[L]) {
+func (lg *joinLog[K, L, R]) addLeftKeyed(ix keyIndex[K, L], cnt *stateCount, keys []K, d zset.Batch[L]) {
 	if len(d) == 0 {
 		return
 	}
-	replayIndex(ix, cnt, keys, d)
+	ix.apply(cnt, keys, d)
 	lg.lkeys = append(lg.lkeys, keys...)
 	lg.left = append(lg.left, d)
 }
 
 // addRightKeyed is addRight with the keys of d's rows already computed. A
 // long batch is applied on several cores, with the same result.
-func (lg *joinLog[K, L, R]) addRightKeyed(ix index[K, R], cnt *stateCount, keys []K, d zset.Batch[R]) {
+func (lg *joinLog[K, L, R]) addRightKeyed(ix keyIndex[K, R], cnt *stateCount, keys []K, d zset.Batch[R]) {
 	if len(d) == 0 {
 		return
 	}
-	replayIndex(ix, cnt, keys, d)
+	ix.apply(cnt, keys, d)
 	lg.rkeys = append(lg.rkeys, keys...)
 	lg.right = append(lg.right, d)
 }
 
 // addRight integrates a right delta into ix and records it. What it did to
 // ix is counted in cnt.
-func (lg *joinLog[K, L, R]) addRight(ix index[K, R], cnt *stateCount, key func(R) K, d zset.Batch[R]) {
+func (lg *joinLog[K, L, R]) addRight(ix keyIndex[K, R], cnt *stateCount, key func(R) K, d zset.Batch[R]) {
 	if len(d) == 0 {
 		return
 	}
@@ -177,7 +177,7 @@ func (lg *joinLog[K, L, R]) addRight(ix index[K, R], cnt *stateCount, key func(R
 	for _, c := range d {
 		lg.rkeys = append(lg.rkeys, key(c.Row))
 	}
-	replayIndex(ix, cnt, lg.rkeys[start:], d)
+	ix.apply(cnt, lg.rkeys[start:], d)
 	lg.right = append(lg.right, d)
 }
 
@@ -213,7 +213,7 @@ func NewJoin[L, R, K, O comparable](
 func (n *JoinNode[L, R, K, O]) Stateful() bool { return true }
 
 // StateSize implements StateSizer: the keys held on both sides.
-func (n *JoinNode[L, R, K, O]) StateSize() int { return len(n.left) + len(n.right) }
+func (n *JoinNode[L, R, K, O]) StateSize() int { return n.left.keyCount() + n.right.keyCount() }
 
 // StateChanges implements StateChanger: the keys of either side whose rows
 // the last Step changed, and the keys it dropped. A key written several
@@ -444,27 +444,76 @@ type joinState[K, L, R comparable] struct {
 	Right []indexEntry[K, R]
 }
 
-// Snapshot implements Node.
+// Snapshot implements Node. A spine-backed join writes the run manifest of
+// each of its two indexes: the runs those manifests name are already on
+// disk and never change, so they are the checkpoint and nothing is copied.
 func (n *JoinNode[L, R, K, O]) Snapshot(w io.Writer) error {
+	if left, right, ok := n.spineIndexes(); ok {
+		sw := newSpineStateWriter(w)
+		putSpineIndex(sw, left.saved, left.held)
+		putSpineIndex(sw, right.saved, right.held)
+		return sw.close()
+	}
 	kc, ok1 := codecOf[K]()
 	lc, ok2 := codecOf[L]()
 	rc, ok3 := codecOf[R]()
 	if ok1 && ok2 && ok3 {
 		sw := newStateWriter(w)
-		putIndex(sw, n.left, kc, lc)
-		putIndex(sw, n.right, kc, rc)
+		putIndex(sw, n.leftMap(), kc, lc)
+		putIndex(sw, n.rightMap(), kc, rc)
 		return sw.close()
 	}
-	return encodeState(w, joinState[K, L, R]{Left: n.left.entries(), Right: n.right.entries()})
+	leftMap, rightMap := n.leftMap(), n.rightMap()
+	return encodeState(w, joinState[K, L, R]{Left: leftMap.entries(), Right: rightMap.entries()})
 }
 
-// Restore implements Node.
+// spineIndexes returns the node's two indexes as spines, if that is what
+// they are.
+func (n *JoinNode[L, R, K, O]) spineIndexes() (*spineIndex[K, L], *spineIndex[K, R], bool) {
+	left, ok := n.left.(*spineIndex[K, L])
+	if !ok {
+		return nil, nil, false
+	}
+	right, ok := n.right.(*spineIndex[K, R])
+	return left, right, ok
+}
+
+func (n *JoinNode[L, R, K, O]) leftMap() index[K, L]  { return n.left.(index[K, L]) }
+func (n *JoinNode[L, R, K, O]) rightMap() index[K, R] { return n.right.(index[K, R]) }
+
+// Restore implements Node. It also converts between the two backends: a
+// map-backed checkpoint restored into a spine-backed join is read once and
+// written into the spines, which is what switching a running pipeline onto
+// the spine costs. The other way round is refused rather than converted,
+// because the state of a spine-backed pipeline is as large as its disk and
+// loading it into Go maps is exactly what the budget was set to avoid.
 func (n *JoinNode[L, R, K, O]) Restore(r io.Reader) error {
 	b, err := readState(r)
 	if err != nil {
 		return err
 	}
 	n.log = joinLog[K, L, R]{}
+	left, right, spined := n.spineIndexes()
+	if isSpineState(b) {
+		if !spined {
+			return fmt.Errorf("%w: run the pipeline with a state budget (engine.StateBudget), or refresh it in full", ErrSpineState)
+		}
+		sr, err := newSpineStateReader(b)
+		if err != nil {
+			return err
+		}
+		leftManifest, leftKeys := getSpineIndex(sr)
+		rightManifest, rightKeys := getSpineIndex(sr)
+		if err := sr.done(); err != nil {
+			return err
+		}
+		if err := left.adopt(leftManifest, leftKeys); err != nil {
+			return err
+		}
+		return right.adopt(rightManifest, rightKeys)
+	}
+	var leftRows index[K, L]
+	var rightRows index[K, R]
 	if isBinaryState(b) {
 		kc, ok1 := codecOf[K]()
 		lc, ok2 := codecOf[L]()
@@ -476,19 +525,25 @@ func (n *JoinNode[L, R, K, O]) Restore(r io.Reader) error {
 		if err != nil {
 			return err
 		}
-		left := getIndex(sr, kc, lc)
-		right := getIndex(sr, kc, rc)
+		leftRows = getIndex(sr, kc, lc)
+		rightRows = getIndex(sr, kc, rc)
 		if err := sr.done(); err != nil {
 			return err
 		}
-		n.left, n.right = left, right
-		return nil
+	} else {
+		var st joinState[K, L, R]
+		if err := decodeState(bytes.NewReader(b), &st); err != nil {
+			return err
+		}
+		leftRows, rightRows = loadIndex(st.Left), loadIndex(st.Right)
 	}
-	var st joinState[K, L, R]
-	if err := decodeState(bytes.NewReader(b), &st); err != nil {
-		return err
+	if spined {
+		if err := left.fill(leftRows); err != nil {
+			return err
+		}
+		return right.fill(rightRows)
 	}
-	n.left, n.right = loadIndex(st.Left), loadIndex(st.Right)
+	n.left, n.right = leftRows, rightRows
 	return nil
 }
 
@@ -603,11 +658,11 @@ func (n *JoinNode[L, R, K, O]) restoreDeltas(bs [][]byte) error {
 		}
 		var wg sync.WaitGroup
 		if len(d.Left) > 0 && len(d.Right) > 0 {
-			wg.Go(func() { replayIndex(n.left, nil, d.lkeys, d.Left) })
+			wg.Go(func() { n.left.apply(nil, d.lkeys, d.Left) })
 		} else {
-			replayIndex(n.left, nil, d.lkeys, d.Left)
+			n.left.apply(nil, d.lkeys, d.Left)
 		}
-		replayIndex(n.right, nil, d.rkeys, d.Right)
+		n.right.apply(nil, d.rkeys, d.Right)
 		wg.Wait()
 	}
 	return nil
@@ -624,7 +679,7 @@ type LookupJoinNode[L, R, K, O comparable] struct {
 	lk     func(L) K
 	rk     func(R) K
 	pair   func(L, R) O
-	right  index[K, R]
+	right  keyIndex[K, R]
 	log    joinLog[K, L, R] // right-side changes since the last snapshot
 	counts stateCount       // what the last Step did to the right side
 }
@@ -642,7 +697,7 @@ func NewLookupJoin[L, R, K, O comparable](left, right NodeID, lk func(L) K, rk f
 func (n *LookupJoinNode[L, R, K, O]) Stateful() bool { return true }
 
 // StateSize implements StateSizer: the keys held on the right side.
-func (n *LookupJoinNode[L, R, K, O]) StateSize() int { return len(n.right) }
+func (n *LookupJoinNode[L, R, K, O]) StateSize() int { return n.right.keyCount() }
 
 // StateChanges implements StateChanger: the right-side keys whose rows the
 // last Step changed, and the keys it dropped. The left side is not kept,
@@ -680,10 +735,10 @@ func (n *LookupJoinNode[L, R, K, O]) Snapshot(w io.Writer) error {
 	rc, ok2 := codecOf[R]()
 	if ok1 && ok2 {
 		sw := newStateWriter(w)
-		putIndex(sw, n.right, kc, rc)
+		putIndex(sw, n.right.(index[K, R]), kc, rc)
 		return sw.close()
 	}
-	return encodeState(w, n.right.entries())
+	return encodeState(w, n.right.(index[K, R]).entries())
 }
 
 // Restore implements Node.
@@ -737,7 +792,7 @@ func (n *LookupJoinNode[L, R, K, O]) restoreDeltas(bs [][]byte) error {
 		if err != nil {
 			return fmt.Errorf("delta %d: %w", i+1, err)
 		}
-		replayIndex(n.right, nil, d.rkeys, d.Right)
+		n.right.apply(nil, d.rkeys, d.Right)
 	}
 	return nil
 }

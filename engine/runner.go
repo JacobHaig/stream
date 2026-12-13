@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -170,7 +171,7 @@ func newRunner(e *Engine, d *pipelineDef, b storage.Bucket, sem chan struct{}, r
 		def:         d,
 		sem:         sem,
 		ckpt:        checkpoints{b},
-		ev:          &eventLog{pipeline: d.name, log: log, run: runID, bucket: b, on: e.cfg.onEvent},
+		ev:          &eventLog{pipeline: d.name, log: log, run: runID, bucket: b, on: e.cfg.onEvent, flushed: e.cfg.onFlush},
 		log:         log,
 		caughtUp:    make(chan struct{}),
 		refreshDone: make(chan struct{}),
@@ -241,6 +242,11 @@ func (r *runner) markCaughtUp(ok bool) {
 func (r *runner) run(ctx context.Context) {
 	start := time.Now()
 	r.finish(ctx, start, r.loop(ctx))
+	r.logSpineStats()
+	// The graph may hold operator state open on disk. Nothing reads it
+	// after the run, and on Windows an open file cannot be deleted, so the
+	// next run of the same pipeline could not clean its scratch.
+	r.replaceGraph(nil)
 }
 
 // finish records the outcome of a run (or of an update, see
@@ -627,7 +633,7 @@ func (r *runner) start(ctx context.Context, _ int) error {
 		r.manifest, r.lineage = m, true
 		r.remember(m)
 	}
-	r.g = graph
+	r.replaceGraph(graph)
 	if err := r.attachSourceAreas(); err != nil {
 		return err
 	}
@@ -800,7 +806,8 @@ func (r *runner) reset(ctx context.Context) error {
 			return err
 		}
 	}
-	r.g, r.prog, r.lineage = graph, prog, r.manifest != nil
+	r.replaceGraph(graph)
+	r.prog, r.lineage = prog, r.manifest != nil
 	return nil
 }
 
@@ -1329,7 +1336,62 @@ func (runner *runner) buildGraph(prog *program) (*dataflow.Graph, error) {
 	if runner.e.cfg.measureAlloc {
 		graph.MeasureAllocations()
 	}
+	if budget := runner.e.cfg.stateBudget; budget > 0 {
+		dir := filepath.Join(runner.e.cfg.stateScratch, sanitizePath(runner.def.p.Name()))
+		if err := graph.UseSpine(dir, budget); err != nil {
+			return nil, permanent(err)
+		}
+	}
 	return graph, nil
+}
+
+// replaceGraph makes graph the runner's, closing the one it replaces. A
+// graph whose operators keep state on disk holds its run files open, so the
+// graph a reset or a recompute throws away has to be closed or those files
+// stay open until the process ends.
+func (runner *runner) replaceGraph(graph *dataflow.Graph) {
+	if runner.g != nil && runner.g != graph {
+		if err := runner.g.Close(); err != nil {
+			runner.log.Warn("close the operator state of the previous graph", "pipeline", runner.def.p.Name(), "error", err)
+		}
+	}
+	runner.g = graph
+}
+
+// logSpineStats records what the run's disk-backed operator state did,
+// once, at the end of a run that had any. A throughput on its own cannot
+// be acted on: a Z-set point lookup cannot stop early, so it reads every
+// run of every level, and lookups against cache misses is what says
+// whether a slow run was limited by reading the state or by building it.
+func (runner *runner) logSpineStats() {
+	if runner.g == nil || !runner.g.Spined() {
+		return
+	}
+	stats := runner.g.SpineStats()
+	runner.log.Info("disk-backed operator state",
+		"pipeline", runner.def.p.Name(),
+		"lookups", stats.Lookups,
+		"cacheHits", stats.CacheHits,
+		"cacheMisses", stats.CacheMisses,
+		"runsWritten", stats.RunsWritten,
+		"compactions", stats.Compactions,
+		"bytesWritten", stats.BytesWritten,
+		"sortSeconds", float64(stats.SortNanos)/1e9,
+		"flushSeconds", float64(stats.FlushNanos)/1e9,
+		"mergeSeconds", float64(stats.MergeNanos)/1e9)
+}
+
+// sanitizePath makes a pipeline name usable as one path element.
+func sanitizePath(name string) string {
+	return strings.Map(func(char rune) rune {
+		switch {
+		case char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z', char >= '0' && char <= '9':
+			return char
+		case char == '-', char == '_', char == '.':
+			return char
+		}
+		return '_'
+	}, name)
 }
 
 // commitGrace is how long the commit of an epoch may go on after its

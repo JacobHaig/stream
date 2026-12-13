@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -15,15 +16,24 @@ import (
 	"github.com/uhstray-io/stream/storage"
 )
 
-// Recorder builds the run model from engine events. Give its Handle method
-// to engine.OnEvent. A scheduler calls Begin before it starts an engine run,
-// so the update gets its cause; without Begin, a run_started event opens an
-// update with cause "run".
+// Recorder builds the run model from engine events. The events come from
+// the durable event log, read by a LogSource: the recorder is the one
+// builder of the model, and a process that runs the pipelines and a
+// workspace that only watches them build the same model from the same
+// bytes.
+//
+// A scheduler may call Begin before it starts an engine run, so that the
+// dashboard shows the update while it waits for a slot. Nothing in the
+// model depends on it: a run_started event carries the update's cause,
+// reason and full-refresh flag, so a replay of the log alone opens the
+// same update.
 //
 // The recorder keeps the last HistoryLimit updates of each pipeline in
 // memory, and with Persist, writes each finished update to
 // <checkpoints>/<pipeline>/updates/<id>.json so that a restart keeps the
-// history (Load reads it back).
+// history (Load reads it back). Next to it, it writes how far that
+// history has read the event log (position.json), so a restart reads only
+// the events the history does not already hold.
 //
 // All methods are safe for concurrent use.
 type Recorder struct {
@@ -38,13 +48,17 @@ type Recorder struct {
 	// process's (SSE ids carry it): sequences restart at 1.
 	instance string
 
-	mu     sync.Mutex
-	pipes  map[string]*pipeRec
-	seq    int64
-	ring   []Message // the last ringCap messages, oldest first
-	subs   map[*Subscription]struct{}
-	root   storage.Bucket // opened lazily from persist
-	opener storage.Opener // opens the persist location; nil: storage.Open's default
+	mu sync.Mutex
+	// at is the time of the event being handled, so that an update built
+	// by replaying the log is stamped with the times it really had and
+	// not with the time of the replay. It is zero outside HandleAt.
+	eventTime time.Time
+	pipes     map[string]*pipeRec
+	seq       int64
+	ring      []Message // the last ringCap messages, oldest first
+	subs      map[*Subscription]struct{}
+	root      storage.Bucket // opened lazily from persist
+	opener    storage.Opener // opens the persist location; nil: storage.Open's default
 	// sync orders the writes of the history; it is never flushed (see
 	// save).
 	sync *storage.SyncGroup
@@ -107,6 +121,39 @@ type pipeRec struct {
 	// tableRows totals the changes written per table since the recorder
 	// started.
 	tableRows map[string]int64
+	// at is where the last event handled for this pipeline stood in its
+	// event log, seen is the time that event carried, and resume says
+	// where a reader must start to carry the model on from the stored
+	// history.
+	logAt  engine.EventPosition
+	seen   time.Time
+	resume ResumePoint
+}
+
+// ResumeMode says where a pipeline's event log must be read from for a
+// recorder to carry on the history it holds.
+type ResumeMode string
+
+const (
+	// ResumeFromStart: the recorder holds no history of the pipeline, so
+	// the whole log builds it.
+	ResumeFromStart ResumeMode = "start"
+	// ResumeFromPosition: the stored history reaches exactly the
+	// position, and the log is read on from there.
+	ResumeFromPosition ResumeMode = "position"
+	// ResumeFromEnd: there is stored history but no position that goes
+	// with it, as in a lake written before positions were recorded.
+	// Reading from the start would record the stored updates a second
+	// time, so the reader skips what the log holds now and follows what
+	// comes after it. The first update that finishes writes a position,
+	// and from then on a restart resumes exactly.
+	ResumeFromEnd ResumeMode = "end"
+)
+
+// ResumePoint is where a pipeline's event log must be read from.
+type ResumePoint struct {
+	Mode     ResumeMode
+	Position engine.EventPosition
 }
 
 // updateRec is an open update.
@@ -302,8 +349,18 @@ func (r *Recorder) Begin(pipeline, cause, reason string, fullRefresh bool) int64
 	return ur.u.ID
 }
 
+// stamp is the time to record: the time of the event being handled, or
+// the clock when the recorder acts on its own (Begin, Cancel). Replaying
+// a log must give the updates the times they really had.
+func (recorder *Recorder) stamp() time.Time {
+	if !recorder.eventTime.IsZero() {
+		return recorder.eventTime
+	}
+	return recorder.now().UTC()
+}
+
 func (r *Recorder) open(p *pipeRec, cause string) *updateRec {
-	now := r.now().UTC()
+	now := r.stamp()
 	ur := &updateRec{flows: map[string]int{}, nodes: map[int]*nodeTotals{}, mark: now,
 		sources: map[string]*SourceRead{},
 		u: Update{Pipeline: p.name, ID: p.nextID, Cause: cause, Trigger: p.trigger, State: UpdateQueued,
@@ -357,18 +414,33 @@ func (r *Recorder) Cancel(pipeline string, state UpdateState, msg string) {
 	r.finish(p, state)
 }
 
-// Handle records one engine event. It is meant for engine.OnEvent.
-func (r *Recorder) Handle(ev engine.Event) {
+// Handle records one engine event that came from no known place in the
+// event log. Prefer HandleAt, which a restart can resume from.
+func (recorder *Recorder) Handle(event engine.Event) {
+	recorder.HandleAt(event, engine.EventPosition{})
+}
+
+// HandleAt records one engine event read at a position of the pipeline's
+// event log. The position goes into the stored history, so that a later
+// run of the recorder reads the log on from there instead of from its
+// start. A LogSource calls this for every event it reads.
+func (r *Recorder) HandleAt(ev engine.Event, position engine.EventPosition) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	p := r.pipe(ev.Pipeline)
-	ur := p.cur
-	if ur == nil {
-		ur = r.open(p, CauseRun)
+	if position.Key != "" {
+		p.logAt = position
 	}
 	now := ev.Time.UTC()
 	if now.IsZero() {
 		now = r.now().UTC()
+	}
+	p.seen = now
+	r.eventTime = now
+	defer func() { r.eventTime = time.Time{} }()
+	ur := p.cur
+	if ur == nil {
+		ur = r.openFrom(p, ev)
 	}
 	u := &ur.u
 	if u.State == UpdateQueued && ev.Type != engine.EventRunCompleted && ev.Type != engine.EventRunFailed && ev.Type != engine.EventRunStopped {
@@ -473,6 +545,23 @@ func (r *Recorder) Handle(ev engine.Event) {
 		return
 	}
 	r.publishUpdate(ur)
+}
+
+// openFrom opens an update for an event that arrived without a Begin: a
+// replay of the event log, or an engine that runs with no scheduler. A
+// run_started event carries why the update ran, so the update the log
+// alone builds says what the scheduler's would have said.
+func (recorder *Recorder) openFrom(pipe *pipeRec, event engine.Event) *updateRec {
+	if event.Type != engine.EventRunStarted {
+		return recorder.open(pipe, CauseRun)
+	}
+	cause := event.Cause
+	if cause == "" {
+		cause = CauseRun
+	}
+	update := recorder.open(pipe, cause)
+	update.u.Reason, update.u.FullRefresh = event.Reason, event.FullRefresh
+	return update
 }
 
 func (ur *updateRec) epochRec(epoch uint64, now time.Time) *epochRec {
@@ -710,14 +799,15 @@ func (r *Recorder) finish(p *pipeRec, state UpdateState) {
 	ur := p.cur
 	p.cur = nil
 	u := &ur.u
+	ended := r.stamp()
 	now := r.now().UTC()
 	u.State = state
-	u.Ended = &now
+	u.Ended = &ended
 	start := u.Queued
 	if u.Started != nil {
 		start = *u.Started
 	}
-	u.DurationMS = now.Sub(start).Milliseconds()
+	u.DurationMS = ended.Sub(start).Milliseconds()
 	u.ElapsedMS = 0
 	for i := range u.Flows {
 		f := &u.Flows[i]
@@ -782,7 +872,7 @@ func (r *Recorder) finish(p *pipeRec, state UpdateState) {
 	}
 	r.publishUpdate(ur)
 	if r.persist != "" {
-		r.save(&done, expired)
+		r.save(&done, expired, p.logAt)
 	}
 }
 
@@ -1268,7 +1358,7 @@ func (r *Recorder) bucket(ctx context.Context, pipeline string) (storage.Bucket,
 // can lose the records written since the last full flush (they are absent,
 // not torn); a crash of the process loses nothing. Where fsync is durable
 // (not macOS), the record is durable when save returns, as before.
-func (r *Recorder) save(u *Update, expired []int64) {
+func (r *Recorder) save(u *Update, expired []int64, position engine.EventPosition) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	b, err := r.bucket(ctx, u.Pipeline)
@@ -1278,6 +1368,16 @@ func (r *Recorder) save(u *Update, expired []int64) {
 	}
 	if err := b.Put(r.sync.Ordered(ctx), fmt.Sprintf("%020d.json", u.ID), bytes.NewReader(mustJSON(u))); err != nil {
 		r.log.Warn("observe: save update", "pipeline", u.Pipeline, "update_id", u.ID, "error", err)
+	}
+	// The position goes in after the update, so a crash between the two
+	// leaves a position that names an older update. Load sees that it
+	// does not match and falls back to following the log from its end,
+	// which repeats nothing.
+	if position.Key != "" {
+		stored := logPosition{Version: 1, UpdateID: u.ID, Key: position.Key, Line: position.Line}
+		if err := b.Put(r.sync.Ordered(ctx), positionKey, bytes.NewReader(mustJSON(stored))); err != nil {
+			r.log.Warn("observe: save event-log position", "pipeline", u.Pipeline, "error", err)
+		}
 	}
 	// The expired updates are already out of the history, so nothing
 	// comes back to them: a delete skipped here leaves its file behind
@@ -1308,7 +1408,7 @@ func (r *Recorder) Load(ctx context.Context, pipelines ...string) error {
 			if err != nil {
 				return fmt.Errorf("observe: load history of %s: %w", name, err)
 			}
-			if strings.HasSuffix(info.Key, ".json") {
+			if isUpdateKey(info.Key) {
 				keys = append(keys, info.Key)
 			}
 		}
@@ -1342,8 +1442,100 @@ func (r *Recorder) Load(ctx context.Context, pipelines ...string) error {
 			loaded = append(loaded, &u)
 		}
 		p.history = append(loaded, p.history...)
+		p.resume = r.resumeFrom(ctx, b, p)
 	}
 	return nil
+}
+
+// positionKey holds how far the stored history has read the event log,
+// next to the updates it was built from.
+const positionKey = "position.json"
+
+// logPosition is the content of positionKey: the update the history ends
+// with, and where in the event log the event that ended it stood.
+type logPosition struct {
+	Version  int    `json:"version"`
+	UpdateID int64  `json:"update_id"`
+	Key      string `json:"key"`
+	Line     int    `json:"line"`
+}
+
+// isUpdateKey reports whether a key under updates/ holds an update: the
+// id, 20 digits, and .json. It keeps position.json and anything else
+// stored beside them out of the history.
+func isUpdateKey(key string) bool {
+	stem, isJSON := strings.CutSuffix(key, ".json")
+	if !isJSON || len(stem) != 20 {
+		return false
+	}
+	for _, digit := range stem {
+		if digit < '0' || digit > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// resumeFrom works out where the pipeline's event log must be read from
+// for the loaded history to carry on without a gap and without recording
+// an update twice.
+func (recorder *Recorder) resumeFrom(ctx context.Context, bucket storage.Bucket, pipe *pipeRec) ResumePoint {
+	if len(pipe.history) == 0 {
+		return ResumePoint{Mode: ResumeFromStart}
+	}
+	newest := pipe.history[len(pipe.history)-1].ID
+	data, err := readAll(ctx, bucket, positionKey)
+	if err != nil {
+		if !errors.Is(err, storage.ErrNotExist) {
+			recorder.log.Warn("observe: read event-log position", "pipeline", pipe.name, "error", err)
+		}
+		return ResumePoint{Mode: ResumeFromEnd}
+	}
+	var pos logPosition
+	if err := json.Unmarshal(data, &pos); err != nil || pos.Version != 1 || pos.Key == "" {
+		recorder.log.Warn("observe: unreadable event-log position", "pipeline", pipe.name, "error", err)
+		return ResumePoint{Mode: ResumeFromEnd}
+	}
+	if pos.UpdateID != newest {
+		// The position is from another update than the one the history
+		// ends with: reading from it would build an update the history
+		// already holds.
+		return ResumePoint{Mode: ResumeFromEnd}
+	}
+	return ResumePoint{Mode: ResumeFromPosition, Position: engine.EventPosition{Key: pos.Key, Line: pos.Line}}
+}
+
+// Resume returns where a pipeline's event log must be read from to carry
+// on the history the recorder holds. A pipeline the recorder knows
+// nothing about starts at the beginning of its log.
+func (recorder *Recorder) Resume(pipeline string) ResumePoint {
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	if known, isKnown := recorder.pipes[pipeline]; isKnown && known.resume.Mode != "" {
+		return known.resume
+	}
+	return ResumePoint{Mode: ResumeFromStart}
+}
+
+// CloseInterrupted ends every update the event log leaves open. A process
+// that died in the middle of an update wrote no run_completed, so without
+// this the dashboard would show an update that runs for ever. Call it
+// once, after the log has been read for the first time and before any new
+// update starts.
+func (recorder *Recorder) CloseInterrupted(message string) {
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	for _, pipe := range recorder.pipes {
+		if pipe.cur == nil {
+			continue
+		}
+		pipe.cur.u.Message = message
+		// The update ended with the process that was writing it; the
+		// last event it wrote is the last thing known about it.
+		recorder.eventTime = pipe.seen
+		recorder.finish(pipe, UpdateCanceled)
+		recorder.eventTime = time.Time{}
+	}
 }
 
 func mustJSON(v any) []byte {

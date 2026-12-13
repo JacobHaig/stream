@@ -54,8 +54,8 @@ const (
 	headerSize       = 32
 	footerSize       = 24
 	defaultBlockSize = 64 << 10
-	// runWriteAhead is the run writer's output buffer, counted by
-	// Options.Footprint.
+	// runWriteAhead is the default run writer's output buffer, counted by
+	// Options.Footprint. Options.WriteAhead sets another.
 	runWriteAhead = 1 << 20
 	// blockTrailer is the checksum after a block's payload. A block is
 	// read as payload plus trailer in one allocation, so the writer keeps
@@ -92,7 +92,7 @@ type runWriter struct {
 	err     error
 }
 
-func newRunWriter(path string, blockSize int) (*runWriter, error) {
+func newRunWriter(path string, blockSize, writeAhead int) (*runWriter, error) {
 	if blockSize <= 0 {
 		blockSize = defaultBlockSize
 	}
@@ -103,7 +103,7 @@ func newRunWriter(path string, blockSize int) (*runWriter, error) {
 	// The block is reserved whole, so that append's doubling never leaves
 	// the writer holding twice the block size and Footprint stays true.
 	w := &runWriter{
-		f: f, bw: bufio.NewWriterSize(f, runWriteAhead), path: path,
+		f: f, bw: bufio.NewWriterSize(f, writeAhead), path: path,
 		blockSize: blockSize, off: headerSize,
 		block: make([]byte, 0, blockSize),
 	}

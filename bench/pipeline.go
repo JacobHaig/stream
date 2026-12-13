@@ -147,11 +147,20 @@ func (l *Lake) PrepareViews(n int, campaign bool) (publish func() error, err err
 // Target is where one pipeline run keeps its tables and checkpoints.
 type Target struct {
 	Storage, Checkpoints string
+	// StateBudget, above 0, keeps the keyed state of the pipeline's
+	// operators on local disk under State within that many bytes of
+	// memory, instead of in Go maps (engine.StateBudget).
+	StateBudget int64
+	State       string
 }
 
 // NewTarget makes empty folders for a run named name.
 func (l *Lake) NewTarget(name string) (Target, error) {
-	t := Target{Storage: filepath.Join(l.Root, "runs", name, "tables"), Checkpoints: filepath.Join(l.Root, "runs", name, "ckpt")}
+	t := Target{
+		Storage:     filepath.Join(l.Root, "runs", name, "tables"),
+		Checkpoints: filepath.Join(l.Root, "runs", name, "ckpt"),
+		State:       filepath.Join(l.Root, "runs", name, "state"),
+	}
 	if err := os.RemoveAll(filepath.Join(l.Root, "runs", name)); err != nil {
 		return t, err
 	}

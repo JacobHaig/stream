@@ -30,6 +30,9 @@ type lake struct {
 	t                      *testing.T
 	landing, storage, ckpt string
 	files                  int
+	// scratch is the local directory a spine-backed pipeline keeps its
+	// operator state in, empty for the in-memory default.
+	scratch string
 }
 
 func newLake(t *testing.T) *lake {

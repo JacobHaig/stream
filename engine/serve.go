@@ -33,6 +33,11 @@ type RunOptions struct {
 	// Cause says why the update runs (such as "schedule", "manual" or
 	// "upstream sales"). It is the Cause of the update's run_started event.
 	Cause string
+	// Reason is the longer reason, in the words of whoever asked for the
+	// update ("new files in orders", "requested from the dashboard"). It
+	// is the Reason of the update's run_started event, so that a reader
+	// of the event log alone can tell why the update ran.
+	Reason string
 }
 
 // UpdateResult is the outcome of one update.
@@ -391,13 +396,18 @@ func (e *Engine) update(ctx context.Context, l *live, lr *liveRunner, opts RunOp
 		if opts.FullRefresh {
 			msg = "update with full refresh"
 		}
-		started := Event{Type: EventRunStarted, Cause: opts.Cause, Message: msg}
+		started := Event{Type: EventRunStarted, Cause: opts.Cause, Reason: opts.Reason,
+			FullRefresh: opts.FullRefresh, Message: msg}
 		if r.waitLog.quiet(r.waiting) {
 			// An update of a pipeline that waits may write nothing at
 			// all. Hold the event until the update has something to say.
 			r.ev.hold(started)
 		} else {
 			r.ev.emit(started)
+			// Write it now rather than with the first epoch. A reader of
+			// the log is how the dashboard learns that an update runs,
+			// and the first epoch of a slow update can be minutes away.
+			r.ev.flush(r.eventContext(ctx))
 		}
 		if !lr.ready {
 			res.Started = true
@@ -474,14 +484,26 @@ func (e *Engine) Stop(ctx context.Context) error {
 	e.mu.Unlock()
 	l.stopCancel(ErrStopped)
 	if idle == nil {
+		l.closeGraphs()
 		return nil
 	}
 	select {
 	case <-idle:
+		l.closeGraphs()
 		return nil
 	case <-ctx.Done():
 		l.hardCancel()
 		<-idle
+		l.closeGraphs()
 		return context.Cause(ctx)
+	}
+}
+
+// closeGraphs releases what the runners' operators hold open, which for a
+// pipeline with a state budget is its run files. It runs once nothing is in
+// flight, so no runner is using its graph.
+func (group *live) closeGraphs() {
+	for _, runner := range group.runners {
+		runner.r.replaceGraph(nil)
 	}
 }

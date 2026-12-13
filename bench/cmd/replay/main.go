@@ -45,9 +45,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -59,6 +62,7 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/bench/replay"
+	"github.com/uhstray-io/stream/internal/memstat"
 )
 
 func main() { os.Exit(run()) }
@@ -80,6 +84,8 @@ func run() int {
 	input := flag.String("input", "mem", "where the input files go: mem (out of the file system), disk, or a storage URL")
 	keepInput := flag.Bool("keep-input", false, "keep each input file after the engine has read it (the default deletes it, so the input never piles up)")
 	measure := flag.Bool("measure", false, "count what each step and operator allocates; this runs the operators one at a time, so it measures memory, not speed")
+	stateBudget := flag.Int64("state-budget", 0, "bytes of memory the pipeline's keyed operator state may hold; above 0 it goes on local disk (engine.StateBudget). 0 keeps it in Go maps, the default")
+	jsonOut := flag.String("json", "", "write the run's figures to this file as JSON, for a series that compares two runs")
 	flag.Parse()
 
 	size, ok := replay.Sizes[*sizeName]
@@ -158,7 +164,7 @@ func run() int {
 		fmt.Println("continuous: update ms is the time to write the batch; the engine runs on its own")
 	}
 	res, err := replay.Run(ctx, replay.Config{Size: size, Seed: *seed, Dir: work,
-		Landing: landing, KeepInput: keepFiles, Full: *full, Measure: *measure,
+		Landing: landing, KeepInput: keepFiles, Full: *full, Measure: *measure, StateBudget: *stateBudget,
 		Continuous: *continuous, Guard: func() error {
 			if free, found := freeBytes(work); found && free < 1<<30 {
 				return fmt.Errorf("stopped: only %s free on the disk of %s", gib(free), work)
@@ -186,6 +192,13 @@ func run() int {
 		return 1
 	}
 	report(res)
+	if *jsonOut != "" {
+		if err := writeRunJSON(*jsonOut, res, work, *stateBudget); err != nil {
+			fmt.Fprintln(os.Stderr, "replay: json:", err)
+			return 1
+		}
+		fmt.Println("json:", *jsonOut)
+	}
 
 	failed := len(res.Failures) > 0
 	for _, f := range res.Failures {
@@ -400,7 +413,7 @@ func costs(res *replay.Result) {
 
 // memory prints what the run allocated: the whole run, then per step of
 // an epoch and per layer of the pipeline, with the figure that answers
-// whether the engine thrashes — bytes and objects allocated per input
+// whether the engine thrashes â€” bytes and objects allocated per input
 // row, and whether it stays flat as the tables grow.
 //
 // The per-step and per-layer lines need -measure; without it only the
@@ -529,4 +542,82 @@ func gib(b int64) string {
 		return mib(b)
 	}
 	return fmt.Sprintf("%.2f GiB", float64(b)/(1<<30))
+}
+
+// runJSON is what -json writes: the figures a series compares between a
+// run that keeps its keyed state in memory and one that keeps it on disk.
+// It holds the output's checksums too, so a series can show that the two
+// backends built the same tables and not only that one was faster.
+type runJSON struct {
+	Size            string                     `json:"size"`
+	Seed            uint64                     `json:"seed"`
+	StateBudget     int64                      `json:"state_budget_bytes"`
+	Backend         string                     `json:"backend"`
+	WallMS          int64                      `json:"wall_ms"`
+	UpdateMS        int64                      `json:"update_ms"`
+	InputRows       int64                      `json:"input_rows"`
+	RowsPerSec      float64                    `json:"input_rows_per_second"`
+	PeakRSS         int64                      `json:"peak_rss_bytes"`
+	RSSOverBudget   float64                    `json:"peak_rss_over_budget"`
+	StateDisk       int64                      `json:"state_disk_bytes"`
+	StateOverBudget float64                    `json:"state_over_budget"`
+	RunFiles        int                        `json:"state_run_files"`
+	DiskAfter       int64                      `json:"run_folder_bytes"`
+	Tables          map[string]replay.TableSum `json:"tables"`
+}
+
+// writeRunJSON writes the run's figures. The resident set is the whole
+// process's peak as the operating system reports it, which is the figure a
+// budget has to be judged against: the budget bounds what the operator
+// state holds, and the collector decides what the process holds.
+func writeRunJSON(path string, res *replay.Result, work string, budget int64) error {
+	_, peak := memstat.Resident()
+	stateBytes, runFiles := treeBytes(filepath.Join(work, "lake", "state"))
+	var update time.Duration
+	for _, batchStat := range res.Batches {
+		update += batchStat.Wall
+	}
+	backend := "memory"
+	if budget > 0 {
+		backend = "spine"
+	}
+	out := runJSON{
+		Size: res.Summary.Size, Seed: res.Summary.Seed, StateBudget: budget, Backend: backend,
+		WallMS: res.Wall.Milliseconds(), UpdateMS: update.Milliseconds(),
+		InputRows: res.Summary.InputRows, PeakRSS: peak,
+		StateDisk: stateBytes, RunFiles: runFiles,
+		DiskAfter: res.DiskAfter, Tables: res.Summary.Tables,
+	}
+	if update > 0 {
+		out.RowsPerSec = float64(res.Summary.InputRows) / update.Seconds()
+	}
+	if budget > 0 {
+		out.RSSOverBudget = float64(peak) / float64(budget)
+		out.StateOverBudget = float64(stateBytes) / float64(budget)
+	}
+	file, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	encoder := json.NewEncoder(file)
+	encoder.SetIndent("", "  ")
+	return errors.Join(encoder.Encode(out), file.Close())
+}
+
+// treeBytes returns the bytes a directory tree holds and how many of its
+// files are spine runs.
+func treeBytes(dir string) (bytes int64, runs int) {
+	filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return nil
+		}
+		if info, err := entry.Info(); err == nil {
+			bytes += info.Size()
+		}
+		if strings.HasSuffix(entry.Name(), ".run") {
+			runs++
+		}
+		return nil
+	})
+	return bytes, runs
 }

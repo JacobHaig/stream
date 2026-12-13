@@ -72,6 +72,10 @@ type Service struct {
 	// pipelines, built by Run. Between updates it keeps each pipeline's
 	// compiled graph and state in memory.
 	eng *engine.Engine
+	// events feeds the recorder from the durable event log. The engine
+	// writes the log and the recorder reads it, so the run model is a
+	// projection of what is stored, not of what this process remembers.
+	events *observe.LogSource
 }
 
 type config struct {
@@ -449,6 +453,25 @@ func (s *Service) Run(ctx context.Context) error {
 	if err := s.rec.Load(ctx, names...); err != nil {
 		s.cfg.log.Warn("schedule: load update history", "error", err)
 	}
+	// The run model is built from the event log, not from the engine's
+	// callback: every pipeline's reader starts where the stored history
+	// stopped, and reads on from there.
+	events := observe.NewLogSource(s.rec, s.cfg.checkpoints)
+	for _, pipeline := range pipes {
+		if err := events.Add(ctx, pipeline.name); err != nil {
+			s.cfg.log.Warn("schedule: open the event log", "pipeline", pipeline.name, "error", err)
+		}
+	}
+	if err := events.Sync(ctx); err != nil {
+		s.cfg.log.Warn("schedule: read the event log", "error", err)
+	}
+	// A process that died mid-update left an update open in the log.
+	// Nothing runs yet, so every update still open ended with that
+	// process.
+	s.rec.CloseInterrupted("the service stopped before this update finished")
+	s.mu.Lock()
+	s.events = events
+	s.mu.Unlock()
 	// Read every checkpoint once: the service is ready after this.
 	for _, p := range pipes {
 		if cp, err := engine.ReadCheckpoint(ctx, s.cfg.checkpoints, p.name); err == nil {
@@ -458,7 +481,7 @@ func (s *Service) Run(ctx context.Context) error {
 
 	// One engine runs every update.
 	opts := append([]engine.Option{engine.Checkpoints(s.cfg.checkpoints), engine.Logger(s.cfg.log),
-		engine.OnEvent(s.handleEvent)}, s.cfg.engineOpts...)
+		engine.OnEvent(s.handleEvent), engine.OnEventsFlushed(func(string) { events.Wake() })}, s.cfg.engineOpts...)
 	eng := engine.New(opts...)
 	for _, p := range pipes {
 		if err := eng.Add(p.p, engine.Triggered()); err != nil {
@@ -473,6 +496,17 @@ func (s *Service) Run(ctx context.Context) error {
 	// engine stops them between steps (Stop), then hard ends.
 	hard, cancelHard := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancelHard()
+	// Registered before the engine's stop, so it runs after it: the last
+	// read picks up what the engine flushed as it stopped, and the
+	// history is whole before Run returns.
+	defer func() {
+		last, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if err := events.Sync(last); err != nil {
+			s.cfg.log.Warn("schedule: read the event log", "error", err)
+		}
+	}()
+	go events.Follow(ctx)
 	stopped := make(chan struct{})
 	stopEngine := func(grace time.Duration) {
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), max(grace, 0))
@@ -915,17 +949,24 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 	s.setState(p, observe.PipelineRunning)
 	eng := s.eng
 	s.mu.Unlock()
-	res, err := eng.RunPipeline(uctx, p.name, engine.RunOptions{FullRefresh: req.fullRefresh, Cause: req.cause})
+	res, err := eng.RunPipeline(uctx, p.name, engine.RunOptions{FullRefresh: req.fullRefresh, Cause: req.cause, Reason: req.reason})
 	refreshPending := errors.Is(err, engine.ErrUpstreamRefreshPending)
 	if errors.Is(err, engine.ErrStopped) {
 		err = nil // the service is shutting down
 	}
-	// Whether this update was stopped rather than finished, decided once:
-	// the history below and the error endUpdate keeps must say the same
-	// thing. Reading uctx twice let a cancel that arrives in between make
-	// an update the history records as failed into no error at all, and a
-	// once pipeline's job then ended 0 after it failed.
+	// Whether this update was stopped rather than finished, decided once
+	// and before anything slow runs: the history below and the error
+	// endUpdate keeps must say the same thing. Reading uctx twice let a
+	// cancel that arrives in between make an update the history records
+	// as failed into no error at all, and a once pipeline's job then
+	// ended 0 after it failed. The log read below takes long enough on
+	// its own for such a cancel to land.
 	interrupted := uctx.Err() != nil || res.State == engine.StateStopped
+	// The engine writes its last events before RunPipeline returns, so
+	// reading the log now puts the model in step with the update that
+	// just ended. Without it the next update of this pipeline could open
+	// while the model still shows the last one running.
+	s.syncEvents(hard)
 	// The engine may stop before it starts the update (a bad definition,
 	// a refresh it cannot do, a cancel while waiting).
 	s.release(p)
@@ -1051,8 +1092,10 @@ func (s *Service) setBacklogMetric(p *pipe, st observe.SourceStatus) {
 	s.met.SourceBacklog.With(p.name, st.Name).Set(float64(*st.Backlog))
 }
 
-// handleEvent is the engine's OnEvent: it records the event and follows
-// the sources and commits of the running updates.
+// handleEvent is the engine's OnEvent: it follows the sources and commits
+// of the running updates. The run model is not built here; the event log
+// feeds it (see Run), so that it says the same thing in this process and
+// in one that only reads the lake.
 func (s *Service) handleEvent(ev engine.Event) {
 	s.mu.Lock()
 	p := s.byName[ev.Pipeline]
@@ -1063,7 +1106,6 @@ func (s *Service) handleEvent(ev engine.Event) {
 		p.cancel = nil
 	}
 	s.mu.Unlock()
-	s.rec.Handle(ev)
 	if p == nil {
 		return
 	}
@@ -1117,6 +1159,23 @@ func (s *Service) handleEvent(ev engine.Event) {
 			p.waiting = ev.Message
 		}
 		s.mu.Unlock()
+	}
+}
+
+// syncEvents reads what the event log holds now into the run model, so
+// that a caller about to look at the model sees the update that just
+// ended. A read that fails is logged: the following loop tries again.
+func (service *Service) syncEvents(ctx context.Context) {
+	service.mu.Lock()
+	events := service.events
+	service.mu.Unlock()
+	if events == nil {
+		return
+	}
+	read, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if err := events.Sync(read); err != nil {
+		service.cfg.log.Warn("schedule: read the event log", "error", err)
 	}
 }
 
