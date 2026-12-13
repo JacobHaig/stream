@@ -6,3 +6,5 @@
   Each table's contract is recorded in the catalog beside the table, with
 - 2026-12-13 · feat/contracts · feat(contract): refuse a contract on a source that drops new fields (8 files)
   Schema evolution mode none drops a field the schema does not have before
+- 2026-12-13 · feat/contracts · docs(contract): add the README section, an example and ADR-0019 (23 files)
+  Add examples/contracts, which shows a contract the data meets, a producer

@@ -49,10 +49,10 @@ func (violation Violation) String() string {
 		text.WriteString(": column " + strconv.Quote(violation.Column))
 	}
 	text.WriteString(": " + violation.Problem)
-	// A type pair is only worth printing when a type is the problem. For
-	// a NULL in a NOT NULL column the problem is the NULL itself, and
-	// "got null" after it says nothing.
-	if violation.Want != violation.Got && violation.Want != row.KindNull && violation.Got != row.KindNull {
+	// Every failure names the expected and the actual type, even where
+	// the problem is plain enough without them: a reader parsing the
+	// message should never have to work out which case omits them.
+	if violation.Want != violation.Got && violation.Want != row.KindNull {
 		text.WriteString(": want " + violation.Want.String() + ", got " + violation.Got.String())
 	}
 	if !violation.Version.Zero() {

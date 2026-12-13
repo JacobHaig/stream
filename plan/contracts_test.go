@@ -409,3 +409,59 @@ func TestContractIsPartOfTheDefinition(t *testing.T) {
 		t.Error("changing a column's nullability left the table's fingerprint unchanged")
 	}
 }
+
+// TestEveryFailureNamesTheBoundaryColumnTypesAndVersions is the success
+// criterion "Every failure names the boundary, column, expected and
+// actual type, and both contract versions" (issue #3 §4). An edge failure
+// has two contracts and names both; a runtime failure has one, the
+// table's own, and names the boundary it was checked at instead.
+func TestEveryFailureNamesTheBoundaryColumnTypesAndVersions(t *testing.T) {
+	producer := &Contract{
+		Version: ContractVersion{Major: 1},
+		Columns: []ContractColumn{required("id", row.KindInt), column("amount", row.KindString)}}
+	consumer := &Contract{
+		Version:  ContractVersion{Major: 2, Minor: 1},
+		Columns:  []ContractColumn{required("id", row.KindInt)},
+		Requires: []Requirement{{Input: "raw", Columns: []ContractColumn{column("amount", row.KindInt)}}}}
+	promise := PromiseOf("raw", producer, producer.Schema())
+	unmet := Satisfies("daily", promise, consumer.Requires[0])
+	if len(unmet) != 1 {
+		t.Fatalf("want one unmet requirement, got %v", unmet)
+	}
+	contractErr, isContractError := unmet[0].(*ContractError)
+	if !isContractError {
+		t.Fatalf("want a *ContractError, got %T", unmet[0])
+	}
+	contractErr.ConsumerVersion = consumer.Version
+	for _, phrase := range []string{
+		"raw -> daily", // the boundary: producer and consumer
+		`column "amount"`,
+		"want int, got string", // expected and actual type
+		"contract raw 1.0, daily 2.1",
+	} {
+		if !strings.Contains(contractErr.Error(), phrase) {
+			t.Errorf("the edge failure %q does not name %q", contractErr, phrase)
+		}
+	}
+
+	// A runtime failure: one contract, so one version, and the boundary
+	// is where the rows were checked.
+	schema, err := row.NewSchema(row.Column{ID: 1, Name: "id", Kind: row.KindString})
+	if err != nil {
+		t.Fatal(err)
+	}
+	violations := producer.CheckIngest("raw", schema)
+	if len(violations) == 0 {
+		t.Fatal("want an ingestion violation for a string id")
+	}
+	for _, phrase := range []string{
+		"raw (ingestion)", // the boundary
+		`column "id"`,
+		"want int, got string",
+		"contract 1.0",
+	} {
+		if !strings.Contains(violations[0].Error(), phrase) {
+			t.Errorf("the runtime failure %q does not name %q", violations[0], phrase)
+		}
+	}
+}

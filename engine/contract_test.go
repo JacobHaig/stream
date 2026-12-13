@@ -294,6 +294,37 @@ func TestDeclaredKeyWithDuplicatesFails(t *testing.T) {
 		after, _ := testLake.rows("bronze")
 		equalMaps(t, "bronze after the refused epoch", after, before)
 	})
+	t.Run("a later CDC update duplicates a key", func(t *testing.T) {
+		// The CDC target is keyed by id, so AUTO CDC keeps one row per
+		// id whatever arrives. The contract declares a key on email
+		// instead, which CDC knows nothing about. The second epoch
+		// moves bo onto ada's email, so the table would hold two rows
+		// with one email: a duplicate that only an update created.
+		testLake := newLake(t)
+		customers := func() *dyn.Pipeline {
+			pipeline := dyn.NewPipeline("shop", dyn.Storage(testLake.storage))
+			changes := pipeline.StreamingTable("changes", pipeline.ReadFiles("raw", testLake.landing, dyn.JSON))
+			pipeline.AutoCDC("customers", changes,
+				dyn.Keys("id"), dyn.SequenceBy("seq"), dyn.Except("seq"),
+				dyn.Contract(
+					dyn.Column("id", dyn.Int).NotNull(),
+					dyn.Column("email", dyn.String).NotNull(),
+				),
+				dyn.ContractKeys("email"))
+			return pipeline
+		}
+		testLake.drop(`{"id":1,"email":"ada@example.com","seq":1}`,
+			`{"id":2,"email":"bo@example.com","seq":1}`)
+		testLake.mustRun(customers())
+		before, _ := testLake.rows("customers")
+
+		testLake.drop(`{"id":2,"email":"ada@example.com","seq":2}`)
+		_, err := testLake.run(customers())
+		text := errorText(t, err, "a key duplicated by a CDC update")
+		wants(t, text, "declared key", "not one")
+		after, _ := testLake.rows("customers")
+		equalMaps(t, "customers after the refused CDC epoch", after, before)
+	})
 	t.Run("a unique key passes", func(t *testing.T) {
 		testLake := newLake(t)
 		testLake.drop(`{"id":1,"amount":10}`, `{"id":2,"amount":3}`)

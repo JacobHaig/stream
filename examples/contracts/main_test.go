@@ -30,7 +30,7 @@ func TestRun(t *testing.T) {
   refused: pipeline shop: contract: orders -> per_customer: column "amount": the promised type does not fit: want int, got string (contract orders 2.0)
 
 3. A row that breaks the promise at run time
-  refused: pipeline shop: contract: orders (output): column "order_id": the value is NULL and the column is declared NOT NULL (contract 1.0)
+  refused: pipeline shop: contract: orders (output): column "order_id": the value is NULL and the column is declared NOT NULL: want int, got null (contract 1.0)
   orders:
     order_id=101 customer=ada amount=120
     order_id=102 customer=bo amount=80
