@@ -51,6 +51,16 @@
 //	  schema_evolution: addNewColumns  # or rescue, failOnNewColumns, none
 //	  expectations:
 //	    on_violation: warn             # for expectations with no ON VIOLATION: warn, drop or fail
+//	  freshness:                       # optional; without it nothing is checked
+//	    measure: backlog_age           # or processing
+//	    warn_after: 2m
+//	    error_after: 5m
+//	    mode: eager                    # or deferred, with every: 24h
+//	    unachievable: error            # or warn: a bound the trigger cannot meet
+//
+//	freshness:                         # how the service checks declared bounds
+//	  check: 5s                        # how often the wall-clock checker runs
+//	  webhook: ${FRESHNESS_WEBHOOK:-}  # one POST per warn, breach or recovery
 //
 //	pipelines:                         # default: one per folder of .sql files
 //	  - name: ingest                   # default: the name of the first sql entry
@@ -71,6 +81,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/uhstray-io/stream/freshness"
 )
 
 // Default values.
@@ -84,6 +96,7 @@ const (
 	DefaultLogLevel    = "info"
 	DefaultLogFormat   = "text"
 	AuthTokenEnv       = "STREAM_TOKEN"
+	DefaultFreshCheck  = 5 * time.Second
 	DefaultRefresh     = RefreshRecompute
 	DefaultEvolution   = EvolutionAddNewColumns
 	DefaultOnViolation = ViolationWarn
@@ -107,11 +120,12 @@ type Config struct {
 	// <Storage>/_checkpoints.
 	Checkpoints string
 
-	S3       S3
-	Server   Server
-	History  History
-	Log      Log
-	Defaults Settings
+	S3        S3
+	Server    Server
+	History   History
+	Log       Log
+	Freshness FreshnessService
+	Defaults  Settings
 
 	// Pipelines are the pipelines to run, in the file's order. If the
 	// pipelines key is missing, Resolve finds them from the folder layout.
@@ -163,6 +177,18 @@ type History struct {
 	Retention time.Duration
 }
 
+// FreshnessService configures the wall-clock freshness checker. It does
+// nothing while no pipeline declares a freshness bound.
+type FreshnessService struct {
+	// Check is how often the checker measures every declared table.
+	// Default 5s. It runs on its own timer, so a stalled, paused or
+	// failing pipeline is still checked.
+	Check time.Duration
+	// Webhook, when set, is a URL that gets one JSON POST per warn,
+	// breach or recovery.
+	Webhook string
+}
+
 // Log configures the service's log.
 type Log struct {
 	Level  string // debug, info, warn or error. Default info.
@@ -188,6 +214,12 @@ type Settings struct {
 	SchemaEvolution string
 	// Expectations are the defaults for expectations.
 	Expectations Expectations
+	// Freshness is the pipeline's freshness service level: how far behind
+	// its sources its tables may fall, and how the engine keeps them
+	// current. The zero value declares nothing, and a pipeline that
+	// declares nothing is never checked. A table may override it with its
+	// own freshness.* properties.
+	Freshness freshness.Declaration
 }
 
 // Values of Settings.RefreshPolicy; the same as the engine's.
@@ -325,8 +357,9 @@ func defaults() *Config {
 			MaxUpdates: DefaultMaxUpdates,
 			Retention:  DefaultRetention,
 		},
-		Log:      Log{Level: DefaultLogLevel, Format: DefaultLogFormat},
-		Defaults: defaultSettings(),
+		Log:       Log{Level: DefaultLogLevel, Format: DefaultLogFormat},
+		Freshness: FreshnessService{Check: DefaultFreshCheck},
+		Defaults:  defaultSettings(),
 	}
 }
 

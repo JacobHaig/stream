@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/uhstray-io/stream/freshness"
 )
 
 // YAML writes the effective config, with every default filled in, in the
@@ -48,6 +50,11 @@ func (c *Config) YAML() []byte {
 	section("log")
 	w(1, "level", c.Log.Level)
 	w(1, "format", c.Log.Format)
+	section("freshness")
+	w(1, "check", formatDuration(c.Freshness.Check))
+	if c.Freshness.Webhook != "" {
+		w(1, "webhook", quote(c.Freshness.Webhook))
+	}
 	section("defaults")
 	writeSettings(&b, 1, c.Defaults)
 	if len(c.Pipelines) > 0 {
@@ -91,6 +98,35 @@ func writeSettings(b *strings.Builder, indent int, s Settings) {
 	fmt.Fprintf(b, "%srefresh_policy: %s\n", pad, s.RefreshPolicy)
 	fmt.Fprintf(b, "%sschema_evolution: %s\n", pad, s.SchemaEvolution)
 	fmt.Fprintf(b, "%sexpectations:\n%s  on_violation: %s\n", pad, pad, s.Expectations.OnViolation)
+	writeFreshness(b, pad, s.Freshness)
+}
+
+// writeFreshness writes a pipeline's freshness block, and nothing at all
+// when the pipeline declares none.
+func writeFreshness(out *strings.Builder, pad string, declaration freshness.Declaration) {
+	if !declaration.Declared() {
+		return
+	}
+	fmt.Fprintf(out, "%sfreshness:\n", pad)
+	if declaration.Bounded() {
+		fmt.Fprintf(out, "%s  measure: %s\n", pad, declaration.Of())
+		if declaration.WarnAfter > 0 {
+			fmt.Fprintf(out, "%s  warn_after: %s\n", pad, formatDuration(declaration.WarnAfter))
+		}
+		fmt.Fprintf(out, "%s  error_after: %s\n", pad, formatDuration(declaration.ErrorAfter))
+	}
+	if declaration.EventColumn != "" {
+		fmt.Fprintf(out, "%s  event_column: %s\n", pad, quote(declaration.EventColumn))
+	}
+	if declaration.Mode != freshness.ModeNone {
+		fmt.Fprintf(out, "%s  mode: %s\n", pad, declaration.Mode)
+	}
+	if declaration.Every > 0 {
+		fmt.Fprintf(out, "%s  every: %s\n", pad, formatDuration(declaration.Every))
+	}
+	if declaration.Unachievable != "" {
+		fmt.Fprintf(out, "%s  unachievable: %s\n", pad, declaration.Unachievable)
+	}
 }
 
 // quote writes s as a double-quoted scalar that Parse reads back as s,

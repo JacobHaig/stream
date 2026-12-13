@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/uhstray-io/stream/freshness"
 )
 
 // Parse parses and validates a config file's contents. It does not touch
@@ -208,7 +210,7 @@ func (d *decoder) list(n *node, what string) []string {
 }
 
 func (d *decoder) config(n *node, c *Config) {
-	known := []string{"name", "storage", "checkpoints", "s3", "server", "history", "log", "defaults", "pipelines"}
+	known := []string{"name", "storage", "checkpoints", "s3", "server", "history", "log", "freshness", "defaults", "pipelines"}
 	// defaults is decoded first: pipelines inherit it wherever it is.
 	if n.kind == mapNode {
 		if v := n.get("defaults"); v != nil {
@@ -249,11 +251,83 @@ func (d *decoder) config(n *node, c *Config) {
 					d.oneOf(v, "log.format", []string{"text", "json"}, &c.Log.Format)
 				}
 			})
+		case "freshness":
+			d.mapping(v, "freshness", []string{"check", "webhook"}, func(key string, value *node) {
+				switch key {
+				case "check":
+					if d.duration(value, "freshness.check", &c.Freshness.Check); c.Freshness.Check <= 0 {
+						d.errorf(value, "freshness.check must be more than 0")
+					}
+				case "webhook":
+					if d.str(value, "freshness.webhook", &c.Freshness.Webhook); c.Freshness.Webhook != "" {
+						if link, err := url.Parse(c.Freshness.Webhook); err != nil || link.Scheme != "http" && link.Scheme != "https" {
+							d.errorf(value, "freshness.webhook %q must be an http:// or https:// URL", c.Freshness.Webhook)
+						}
+					}
+				}
+			})
 		case "pipelines":
 			c.discover = false
 			d.pipelines(v, c)
 		}
 	})
+}
+
+// freshnessBlock decodes a pipeline's (or the defaults') freshness block.
+// The keys are the same as the freshness.* table properties, without the
+// prefix, so a bound written in stream.yaml and one written in SQL say the
+// same thing.
+func (dec *decoder) freshnessBlock(block *node, what string, declaration *freshness.Declaration) {
+	known := []string{"measure", "warn_after", "error_after", "event_column", "mode", "every", "unachievable"}
+	out := *declaration
+	before := len(dec.errs)
+	dec.mapping(block, what, known, func(key string, value *node) {
+		field := what + "." + key
+		switch key {
+		case "measure":
+			var text string
+			if dec.str(value, field, &text); text != "" {
+				out.Measure = freshness.Measure(strings.ToLower(text))
+			}
+		case "event_column":
+			dec.str(value, field, &out.EventColumn)
+		case "mode":
+			var text string
+			if dec.str(value, field, &text); text != "" {
+				out.Mode = freshness.Mode(strings.ToLower(text))
+			}
+		case "unachievable":
+			dec.oneOf(value, field, []string{freshness.FailUnachievable, freshness.WarnUnachievable}, &out.Unachievable)
+		case "warn_after":
+			dec.duration(value, field, &out.WarnAfter)
+		case "error_after":
+			dec.duration(value, field, &out.ErrorAfter)
+		case "every":
+			dec.duration(value, field, &out.Every)
+		}
+	})
+	if len(dec.errs) > before {
+		return
+	}
+	if err := out.Validate(); err != nil {
+		for _, one := range splitJoined(err) {
+			dec.errorf(block, "%s: %s", what, one)
+		}
+		return
+	}
+	*declaration = out
+}
+
+// splitJoined returns the messages of an errors.Join tree.
+func splitJoined(err error) []string {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var out []string
+		for _, one := range joined.Unwrap() {
+			out = append(out, splitJoined(one)...)
+		}
+		return out
+	}
+	return []string{err.Error()}
 }
 
 // s3 decodes the S3 settings. Secrets must come from the environment
@@ -393,7 +467,7 @@ func (d *decoder) settings(n *node, what string, s *Settings) {
 	d.mapping(n, what, settingKeys, func(key string, v *node) { d.setting(key, v, what, s) })
 }
 
-var settingKeys = []string{"trigger", "parallelism", "refresh_policy", "schema_evolution", "expectations"}
+var settingKeys = []string{"trigger", "parallelism", "refresh_policy", "schema_evolution", "expectations", "freshness"}
 
 func (d *decoder) setting(key string, v *node, what string, s *Settings) {
 	what += "." + key
@@ -410,6 +484,8 @@ func (d *decoder) setting(key string, v *node, what string, s *Settings) {
 		d.mapping(v, what, []string{"on_violation"}, func(key string, v *node) {
 			d.oneOf(v, what+"."+key, []string{ViolationWarn, ViolationDrop, ViolationFail}, &s.Expectations.OnViolation)
 		})
+	case "freshness":
+		d.freshnessBlock(v, what, &s.Freshness)
 	}
 }
 
