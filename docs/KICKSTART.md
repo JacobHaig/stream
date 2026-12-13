@@ -18,7 +18,8 @@ Onboarding for humans and agents.
 `make help` lists every target. The ones used most:
 
 ```sh
-make check      # what CI runs: gofmt check, go vet, go test -race ./...
+make check      # every check, before you push: gofmt, vet, names, contrast, build, race tests
+make hooks      # run make check automatically on every git push
 make test-fast  # the tests without the race detector (it needs a C compiler)
 make demo       # build the demo project, then serve it at http://127.0.0.1:8081/
 make build      # bin/stream; make release builds it for every platform into dist/
