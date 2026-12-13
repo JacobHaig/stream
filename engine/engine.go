@@ -58,6 +58,7 @@ type config struct {
 	tablePolicy   table.Policy
 	stateBudget   int64
 	stateScratch  string
+	auditors      []Auditor
 }
 
 // Option configures an Engine.

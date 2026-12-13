@@ -103,6 +103,16 @@ type Table interface {
 	// entries above count every row each rule rejected, so a row that
 	// breaks two rules counts against both of them but once here.
 	DroppedRows() int64
+	// QuarantinedRows is how many added rows the most recent Step's
+	// Quarantine expectations kept out of the table, counted once per row.
+	QuarantinedRows() int64
+	// Quarantined returns those rows with the rules they broke, in the
+	// order they arrived. The engine writes them to the table's
+	// quarantine table and commits them with the epoch.
+	Quarantined() []Quarantined
+	// Gates returns what each table-level rule measured over the table
+	// the most recent Step leaves behind. Empty when the table has none.
+	Gates() []GateResult
 }
 
 // Sink is the erased form of a stream.Sink[T].

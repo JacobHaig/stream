@@ -170,6 +170,7 @@ type CreateTable struct {
 	Name        ObjectName
 	Columns     []*ColumnDef  // in source order
 	Constraints []*Constraint // in source order
+	Gates       []*Gate       // in source order
 	Comment     *Literal      // a string literal, or nil
 	PartitionBy []*Ident
 	ClusterBy   []*Ident
@@ -192,6 +193,7 @@ const (
 	ViolationWarn       Violation = iota // no ON VIOLATION clause: keep the row and count it
 	ViolationDropRow                     // ON VIOLATION DROP ROW
 	ViolationFailUpdate                  // ON VIOLATION FAIL UPDATE
+	ViolationQuarantine                  // ON VIOLATION QUARANTINE
 )
 
 func (v Violation) String() string {
@@ -200,6 +202,8 @@ func (v Violation) String() string {
 		return "DROP ROW"
 	case ViolationFailUpdate:
 		return "FAIL UPDATE"
+	case ViolationQuarantine:
+		return "QUARANTINE"
 	}
 	return "WARN"
 }
@@ -210,6 +214,18 @@ type Constraint struct {
 	Constraint  Pos // position of CONSTRAINT
 	Name        *Ident
 	Expect      Expr
+	OnViolation Violation
+}
+
+// Gate is a table-level rule:
+// CONSTRAINT name GATE (rule) [ON VIOLATION FAIL UPDATE].
+//
+// A gate is about the table's resulting contents, not about one row, so
+// its only violations are the warn form (no clause) and FAIL UPDATE.
+type Gate struct {
+	Constraint  Pos // position of CONSTRAINT
+	Name        *Ident
+	Rule        Expr
 	OnViolation Violation
 }
 
@@ -684,6 +700,7 @@ func (n *Ident) Pos() Pos           { return n.NamePos }
 func (n *CreateTable) Pos() Pos     { return n.Create }
 func (n *ColumnDef) Pos() Pos       { return n.Name.NamePos }
 func (n *Constraint) Pos() Pos      { return n.Constraint }
+func (gate *Gate) Pos() Pos         { return gate.Constraint }
 func (n *Property) Pos() Pos        { return n.KeyPos }
 func (n *CreateFlow) Pos() Pos      { return n.Create }
 func (n *AutoCDC) Pos() Pos         { return n.Auto }

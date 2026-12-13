@@ -21,6 +21,11 @@ const (
 	Drop
 	// Fail stops the epoch with an *ExpectationError.
 	Fail
+	// Quarantine removes the row, counts it as failed, and keeps it in
+	// the table's quarantine table with the names of the rules it broke.
+	// It is last in this list on purpose: the numbers of the policies
+	// above it are what older code and older state already use.
+	Quarantine
 )
 
 // String returns "warn", "drop" or "fail".
@@ -32,6 +37,8 @@ func (p Policy) String() string {
 		return "drop"
 	case Fail:
 		return "fail"
+	case Quarantine:
+		return "quarantine"
 	}
 	return fmt.Sprintf("Policy(%d)", int(p))
 }
@@ -52,6 +59,17 @@ type ExpectationResult struct {
 	Policy Policy
 	Passed int64
 	Failed int64
+}
+
+// Quarantined is one row an epoch kept out of a table because it broke at
+// least one rule whose policy is Quarantine, with the names of every rule
+// it broke, in the order the rules were declared. Only added rows (positive
+// weights) are quarantined: a retraction of a row that was never stored has
+// nothing to keep.
+type Quarantined struct {
+	Row    any
+	Weight int64
+	Rules  []string
 }
 
 // ExpectationError is returned (wrapped) by Step when a row fails an
@@ -106,8 +124,11 @@ type TableNode[I, O comparable] struct {
 	expects    []Expectation[I]
 	appendOnly bool
 	stage      Stage[I, O]
+	gates      *gateState[O]
 	last       []ExpectationResult
-	dropped    int64 // rows the last epoch's expectations kept out
+	dropped    int64 // rows the last epoch's Drop expectations kept out
+	heldBack   int64 // rows the last epoch's Quarantine expectations kept out
+	held       []Quarantined
 }
 
 func newTable[I, O comparable](kind TableKind, cfg TableConfig, input NodeID, expects []Expectation[I], st Stage[I, O]) *TableNode[I, O] {
@@ -154,8 +175,32 @@ func (n *TableNode[I, O]) Expectations() []ExpectationResult { return n.last }
 // DroppedRows is the added rows the last epoch's Drop expectations kept
 // out of the table, counted once per row however many rules rejected it.
 // Summing the rules' own Failed counts instead would count a row that
-// broke two rules twice.
+// broke two rules twice. A row a Quarantine rule kept out is counted by
+// QuarantinedRows instead.
 func (tableNode *TableNode[I, O]) DroppedRows() int64 { return tableNode.dropped }
+
+// QuarantinedRows is the added rows the last epoch's Quarantine
+// expectations kept out of the table, counted once per row.
+func (tableNode *TableNode[I, O]) QuarantinedRows() int64 { return tableNode.heldBack }
+
+// Quarantined implements Table: the rows the last epoch held back, in the
+// order they arrived.
+func (tableNode *TableNode[I, O]) Quarantined() []Quarantined { return tableNode.held }
+
+// Gates implements Table: what each gate measured over the table the last
+// epoch leaves behind.
+func (tableNode *TableNode[I, O]) Gates() []GateResult {
+	if tableNode.gates == nil {
+		return nil
+	}
+	return tableNode.gates.results
+}
+
+// SetGates gives the table its table-level rules. It must be called before
+// the node runs; the graph builder does it right after the node is made.
+func (tableNode *TableNode[I, O]) SetGates(gates []Gate[O]) {
+	tableNode.gates = newGateState(gates)
+}
 
 // Changes implements Table. It panics if delta is not a zset.Batch[O].
 func (n *TableNode[I, O]) Changes(delta any) iter.Seq2[any, int64] {
@@ -172,11 +217,14 @@ func (n *TableNode[I, O]) Changes(delta any) iter.Seq2[any, int64] {
 	}
 }
 
-// Stateful implements Node.
-func (n *TableNode[I, O]) Stateful() bool { return n.stage.stateful() }
+// Stateful implements Node. A table with gates is stateful even when its
+// stage is not: the gates' running figures must be checkpointed with the
+// epoch, so that a restart measures the table that the storage holds.
+func (n *TableNode[I, O]) Stateful() bool { return n.stage.stateful() || n.gates != nil }
 
-// StateSize implements StateSizer: the keys held by an AUTO CDC table.
-func (n *TableNode[I, O]) StateSize() int { return n.stage.stateSize() }
+// StateSize implements StateSizer: the keys held by an AUTO CDC table,
+// plus the keys the table's unique gates count.
+func (n *TableNode[I, O]) StateSize() int { return n.stage.stateSize() + n.gates.keyCount() }
 
 // StateChanges implements StateChanger: what the last Step did to the keys
 // of an AUTO CDC table. A table with no state reports 0 and 0.
@@ -184,11 +232,29 @@ func (tableNode *TableNode[I, O]) StateChanges() (updated, removed int64) {
 	return tableNode.stage.stateChanges()
 }
 
-// Snapshot implements Node.
-func (n *TableNode[I, O]) Snapshot(w io.Writer) error { return n.stage.snapshot(w) }
+// Snapshot implements Node. With gates, the running figures are written
+// first, in this package's binary state format, and the stage's own
+// snapshot follows it.
+func (n *TableNode[I, O]) Snapshot(w io.Writer) error {
+	if n.gates == nil {
+		return n.stage.snapshot(w)
+	}
+	if err := writeGateState(w, n.gates); err != nil {
+		return err
+	}
+	return n.stage.snapshot(w)
+}
 
 // Restore implements Node.
-func (n *TableNode[I, O]) Restore(r io.Reader) error { return n.stage.restore(r) }
+func (n *TableNode[I, O]) Restore(r io.Reader) error {
+	if n.gates == nil {
+		return n.stage.restore(r)
+	}
+	if err := readGateState(r, n.gates); err != nil {
+		return err
+	}
+	return n.stage.restore(r)
+}
 
 // deltaStage is implemented by stages that can save the change of their
 // state since it was last saved (see deltaNode). deltas returns nil when
@@ -204,7 +270,9 @@ func (n *TableNode[I, O]) stageDeltas() deltaNode {
 	return nil
 }
 
-func (n *TableNode[I, O]) canDelta() bool                  { return n.stageDeltas() != nil }
+// canDelta is false for a table with gates: the gates' figures are part of
+// the node's snapshot, and a delta of the stage alone would not carry them.
+func (n *TableNode[I, O]) canDelta() bool                  { return n.gates == nil && n.stageDeltas() != nil }
 func (n *TableNode[I, O]) snapshotDelta(w io.Writer) error { return n.stageDeltas().snapshotDelta(w) }
 func (n *TableNode[I, O]) restoreDelta(r io.Reader) error  { return n.stageDeltas().restoreDelta(r) }
 func (n *TableNode[I, O]) clearDelta() {
@@ -230,7 +298,14 @@ func (n *TableNode[I, O]) Step(_ context.Context, inputs []any) (any, error) {
 			}
 		}
 	}
-	return n.stage.step(in)
+	out, err := n.stage.step(in)
+	if err != nil {
+		return nil, err
+	}
+	if n.gates != nil {
+		n.gates.apply(out)
+	}
+	return out, nil
 }
 
 // expect applies the expectations to in and records their counts.
@@ -243,13 +318,14 @@ func (n *TableNode[I, O]) expect(in zset.Batch[I]) (zset.Batch[I], error) {
 		res[j] = ExpectationResult{Name: e.Name, Policy: e.Policy}
 	}
 	n.last = res
-	n.dropped = 0
+	n.dropped, n.heldBack, n.held = 0, 0, nil
 	var out zset.Batch[I]
 	dropped := false
 	failed := -1 // index of the first Fail expectation that failed
 	var failedRow any
 	for i, c := range in {
 		keep := true
+		var broke []string
 		for j, e := range n.expects {
 			ok := e.Check(c.Row)
 			if c.Weight > 0 {
@@ -265,6 +341,9 @@ func (n *TableNode[I, O]) expect(in zset.Batch[I]) (zset.Batch[I], error) {
 			switch e.Policy {
 			case Drop:
 				keep = false
+			case Quarantine:
+				keep = false
+				broke = append(broke, e.Name)
 			case Fail:
 				if c.Weight > 0 && failed < 0 {
 					failed, failedRow = j, c.Row
@@ -272,7 +351,15 @@ func (n *TableNode[I, O]) expect(in zset.Batch[I]) (zset.Batch[I], error) {
 			}
 		}
 		if !keep && c.Weight > 0 {
-			n.dropped += c.Weight // once per row, however many rules rejected it
+			// Once per row, however many rules rejected it. A row any
+			// quarantine rule rejected is held, not dropped, so that the
+			// two counts add up to the rows kept out.
+			if len(broke) > 0 {
+				n.heldBack += c.Weight
+				n.held = append(n.held, Quarantined{Row: c.Row, Weight: c.Weight, Rules: broke})
+			} else {
+				n.dropped += c.Weight
+			}
 		}
 		switch {
 		case !keep && !dropped:
