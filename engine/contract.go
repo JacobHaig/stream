@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/uhstray-io/stream/internal/catalog"
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/table"
 	"github.com/uhstray-io/stream/zset"
 )
 
@@ -272,4 +274,53 @@ func (r *runner) auditContracts(ctx context.Context, delta func(dataflow.Table) 
 		}
 	}
 	return out, nil
+}
+
+// recordContracts writes each contracted table's contract version to the
+// catalog, beside the table itself. It runs when the pipeline starts, so
+// it never touches the epoch's commit path: a contract version is a note
+// about what the table promises, not part of the data it commits.
+//
+// Recording is idempotent. A restart with the same contract writes
+// nothing, and a changed contract appends one version, with how it
+// compares with the one before and the table version it took effect after.
+//
+// The lineage graph (issue #4) will key these records by a stable table
+// identity; until then they are keyed by the pipeline, the table name and
+// the contract's own fingerprint.
+func (r *runner) recordContracts(ctx context.Context) {
+	if r.contracts == nil || r.prog == nil || r.prog.storage == "" {
+		return
+	}
+	store := catalog.Open(r.prog.storage)
+	for _, info := range r.prog.tables {
+		if info.Contract == nil {
+			continue
+		}
+		record, wrote, err := store.RecordContract(ctx, r.def.name, info.Name, info.Contract, r.tableVersionOf(ctx, info))
+		if err != nil {
+			// The catalog is a description of the lake, not part of its
+			// data. Failing to write it must never stop a pipeline that
+			// is otherwise sound.
+			r.log.Warn("contract: record the contract version in the catalog",
+				"pipeline", r.def.name, "table", info.Name, "error", err)
+			continue
+		}
+		if !wrote {
+			continue
+		}
+		r.log.Info("contract: recorded a new contract version",
+			"pipeline", r.def.name, "table", info.Name, "version", record.Version.String(),
+			"compatibility", record.Compatibility, "changes", record.Changes)
+	}
+}
+
+// tableVersionOf returns the table's current version, or -1 when it has
+// none yet. The contract takes effect after it.
+func (r *runner) tableVersionOf(ctx context.Context, info *plan.TableInfo) int64 {
+	commits, err := table.Log(ctx, info.Location)
+	if err != nil || len(commits) == 0 {
+		return -1
+	}
+	return commits[len(commits)-1].Version
 }

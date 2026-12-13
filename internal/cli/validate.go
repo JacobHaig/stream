@@ -74,6 +74,29 @@ type tableReport struct {
 	Plan *explainReport `json:"plan,omitempty"`
 	// Definition is the logical plan as text.
 	Definition string `json:"definition"`
+	// Contract is the table's data contract, when it declares one.
+	Contract *contractReport `json:"contract,omitempty"`
+}
+
+// contractReport is what validate prints about one table's data contract:
+// what it promises, what it needs from its inputs, and how it compares
+// with the version recorded in the catalog.
+type contractReport struct {
+	Version      string         `json:"version"`
+	Columns      []columnReport `json:"columns"`
+	Keys         []string       `json:"keys,omitempty"`
+	OnViolation  string         `json:"on_violation"`
+	AllowRescued bool           `json:"allow_rescued,omitempty"`
+	Requires     []string       `json:"requires,omitempty"`
+	// Recorded is the version the catalog holds for this table, empty
+	// when the catalog holds none.
+	Recorded string `json:"recorded_version,omitempty"`
+	// Compatibility says how this contract compares with the recorded
+	// one: "new", "unchanged", "compatible" or "breaking: full refresh
+	// needed".
+	Compatibility string `json:"compatibility"`
+	// Changes are the changes from the recorded version, one line each.
+	Changes []string `json:"changes,omitempty"`
 }
 
 type columnReport struct {
@@ -167,6 +190,7 @@ func describe(ctx context.Context, pr *project) report {
 				tr.Inputs = ti.Inputs
 				tr.Location = ti.Location
 				tr.Plan = explainOf(ti.Explain)
+				tr.Contract = contractOf(ctx, pr, sp.name, ti)
 				setSchema(&tr, ti.Schema)
 				p.Tables = append(p.Tables, tr)
 				hints[table.NormalizeLocation(ti.Location)] = ti.Schema
@@ -433,6 +457,7 @@ func printTable(env *Env, t tableReport) {
 	for _, e := range t.Expectations {
 		fmt.Fprintf(w, "    expect    %s\n", e)
 	}
+	printContract(env, t.Contract)
 	switch {
 	case t.Waiting != "":
 		fmt.Fprintf(w, "    schema    %s\n", env.style(ansiYellow, "schema not known until data arrives: "+t.Waiting))

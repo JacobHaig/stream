@@ -547,6 +547,7 @@ func (r *runner) start(ctx context.Context, _ int) error {
 	r.compileAt = nil
 	r.prog, r.stateProg = prog, prog
 	r.contracts = newContractAudit(prog)
+	r.recordContracts(ctx)
 	r.epoch, r.offsets, r.meta = cs.epoch, cs.offsets, cs.meta
 	r.pending, r.recompute, r.superseded = nil, nil, 0
 

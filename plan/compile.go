@@ -20,9 +20,10 @@ import (
 // Program is a compiled pipeline. NewGraph returns a runnable graph with
 // fresh operator state; the table descriptions do not change.
 type Program struct {
-	name   string
-	tables []*TableInfo
-	build  func() *dataflow.Graph
+	name    string
+	storage string
+	tables  []*TableInfo
+	build   func() *dataflow.Graph
 }
 
 // TableInfo describes one compiled table.
@@ -64,6 +65,10 @@ type Explain struct {
 
 // Name returns the pipeline name.
 func (p *Program) Name() string { return p.name }
+
+// Storage returns the pipeline's default table location, the lake the
+// catalog lives in.
+func (p *Program) Storage() string { return p.storage }
 
 // Tables returns the tables in topological order.
 func (p *Program) Tables() []*TableInfo { return p.tables }
@@ -131,7 +136,7 @@ func Compile(ctx context.Context, p *Pipeline, opts ...CompileOption) (*Program,
 		markMixed(errs)
 		return nil, errors.Join(errs...)
 	}
-	prog := &Program{name: p.Name}
+	prog := &Program{name: p.Name, storage: p.Storage}
 	var built []*tableState
 	for _, t := range order {
 		ts := c.tables[t.Name]

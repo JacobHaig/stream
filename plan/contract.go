@@ -51,6 +51,20 @@ func ParseContractMode(name string) (ContractMode, error) {
 	return 0, fmt.Errorf("plan: unknown contract failure mode %q", name)
 }
 
+// MarshalText writes the mode name, so a stored contract reads as
+// "fail" rather than as a number.
+func (mode ContractMode) MarshalText() ([]byte, error) { return []byte(mode.String()), nil }
+
+// UnmarshalText parses a mode name.
+func (mode *ContractMode) UnmarshalText(text []byte) error {
+	parsed, err := ParseContractMode(string(text))
+	if err != nil {
+		return err
+	}
+	*mode = parsed
+	return nil
+}
+
 // ContractColumn is one declared column: its name, its type and whether it
 // may be NULL. It is the contract's own column type rather than row.Column
 // because a contract has no column IDs: it states a promise, it does not
@@ -155,6 +169,19 @@ func ParseContractVersion(text string) (ContractVersion, error) {
 		return ContractVersion{}, fmt.Errorf("plan: contract version %q: want major.minor", text)
 	}
 	return ContractVersion{Major: major, Minor: minor}, nil
+}
+
+// MarshalText writes the version as "major.minor".
+func (version ContractVersion) MarshalText() ([]byte, error) { return []byte(version.String()), nil }
+
+// UnmarshalText parses "major.minor".
+func (version *ContractVersion) UnmarshalText(text []byte) error {
+	parsed, err := ParseContractVersion(string(text))
+	if err != nil {
+		return err
+	}
+	*version = parsed
+	return nil
 }
 
 // Schema returns the declared columns as a row.Schema, so that the

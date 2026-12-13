@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	dyn "github.com/uhstray-io/stream"
+	"github.com/uhstray-io/stream/internal/catalog"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/table"
@@ -422,5 +423,82 @@ func TestContractFailureIsPermanent(t *testing.T) {
 	var perm *permanentError
 	if !errors.As(err, &perm) {
 		t.Errorf("a contract violation is not permanent: %T %v", err, err)
+	}
+}
+
+// contractHistory reads a table's recorded contract versions.
+func contractHistory(t *testing.T, l *lake, pipeline, name string) catalog.ContractHistory {
+	t.Helper()
+	history, _, err := catalog.Open(l.storage).ReadContracts(t.Context(), pipeline, name)
+	if err != nil {
+		t.Fatalf("read the contract versions of %s: %v", name, err)
+	}
+	return history
+}
+
+// TestContractVersionsInTheCatalog: a contract is recorded in the catalog
+// beside the table, once; a compatible change bumps the minor version and
+// a breaking change bumps the major version and says a full refresh is
+// needed.
+func TestContractVersionsInTheCatalog(t *testing.T) {
+	l := newLake(t)
+	l.drop(`{"id":1,"amount":10}`)
+	first := dyn.Contract(dyn.Column("id", dyn.Int).NotNull(), dyn.Column("amount", dyn.Int))
+	l.mustRun(contracted(l, first))
+
+	history := contractHistory(t, l, "shop", "bronze")
+	if len(history.Versions) != 1 {
+		t.Fatalf("the catalog holds %d contract versions, want 1: %+v", len(history.Versions), history.Versions)
+	}
+	if got := history.Versions[0]; got.Version.String() != "1.0" || got.Compatibility != catalog.CompatibilityInitial {
+		t.Errorf("the first version is %s (%s), want 1.0 (initial)", got.Version, got.Compatibility)
+	}
+
+	// Restarting with the same contract records nothing new.
+	l.mustRun(contracted(l, first))
+	if got := len(contractHistory(t, l, "shop", "bronze").Versions); got != 1 {
+		t.Errorf("a restart with the same contract recorded %d versions, want 1", got)
+	}
+
+	// A compatible widening: amount becomes a float. It bumps the minor
+	// version and the table is recomputed by difference.
+	l.mustRun(contracted(l, dyn.Contract(dyn.Column("id", dyn.Int).NotNull(), dyn.Column("amount", dyn.Float))))
+	history = contractHistory(t, l, "shop", "bronze")
+	if len(history.Versions) != 2 {
+		t.Fatalf("the catalog holds %d contract versions, want 2: %+v", len(history.Versions), history.Versions)
+	}
+	widened := history.Versions[1]
+	if widened.Version.String() != "1.1" || widened.Compatibility != catalog.CompatibilityCompatible {
+		t.Errorf("the widened version is %s (%s), want 1.1 (compatible)", widened.Version, widened.Compatibility)
+	}
+	if widened.AfterTableVersion < 1 {
+		t.Errorf("the version took effect after table version %d, want a real version", widened.AfterTableVersion)
+	}
+
+	// A breaking change: amount becomes required. It bumps the major
+	// version.
+	l.mustRun(contracted(l, dyn.Contract(dyn.Column("id", dyn.Int).NotNull(), dyn.Column("amount", dyn.Float).NotNull())))
+	history = contractHistory(t, l, "shop", "bronze")
+	broken, _ := history.Latest()
+	if broken.Version.String() != "2.0" || broken.Compatibility != catalog.CompatibilityBreaking {
+		t.Errorf("the breaking version is %s (%s), want 2.0 (breaking)", broken.Version, broken.Compatibility)
+	}
+	if len(broken.Changes) == 0 || !strings.Contains(strings.Join(broken.Changes, " "), "now required") {
+		t.Errorf("the breaking version's changes are %v, want one naming the column that became required", broken.Changes)
+	}
+}
+
+// TestNoContractWritesNoCatalogFile: a pipeline that declares no contract
+// leaves no contract file behind.
+func TestNoContractWritesNoCatalogFile(t *testing.T) {
+	l := newLake(t)
+	l.drop(`{"id":1,"amount":10}`)
+	l.mustRun(contracted(l))
+	_, found, err := catalog.Open(l.storage).ReadContracts(t.Context(), "shop", "bronze")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found {
+		t.Error("a pipeline with no contract wrote a contract file")
 	}
 }
