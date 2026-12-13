@@ -572,7 +572,7 @@ not four:
 
 | `source` | what it is | when |
 |---|---|---|
-| `preview` | a run over a bounded prefix of the real sources, computed and thrown away | asked for; nothing is written |
+| `preview` | a run over a bounded prefix of the real sources, computed and thrown away | asked for, of a saved pipeline or of the editor's draft; nothing is written |
 | `tap` | an epoch of a pipeline that is running now | a run is in flight |
 | `recorded` | an epoch a watched pipeline remembers | a past epoch |
 | `committed` | the stored rows of a table | a table node |
