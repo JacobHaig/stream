@@ -281,6 +281,7 @@ type tableConfig struct {
 	cdc          plan.CDC
 	cdcSet       []string // names of CDC options used
 	scd2         bool
+	contract     *plan.Contract
 	errs         []error
 }
 
@@ -418,6 +419,7 @@ func (p *Pipeline) define(name string, kind plan.TableKind, df *DataFrame, opts 
 	}
 	errs = append(errs, c.errs...)
 	t.Expectations, t.Comment, t.Properties, t.Location = c.expectations, c.comment, c.props, c.location
+	t.Contract = c.contract
 	if kind == plan.AutoCDC {
 		cdc := c.cdc
 		t.CDC = &cdc

@@ -299,6 +299,10 @@ type Table struct {
 	Sinks        []Sink // extra targets (ExportTo)
 	Comment      string
 	Properties   map[string]string
+	// Contract is the schema the table promises on its output and what it
+	// needs from its inputs. A table without one is checked no differently
+	// than it was before contracts existed.
+	Contract *Contract
 }
 
 // Pipeline is a set of table definitions. Tables may read each other by

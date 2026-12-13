@@ -43,7 +43,25 @@ func Walk(v Visitor, n Node) {
 		for _, p := range n.Properties {
 			Walk(v, p)
 		}
+		if n.Contract != nil {
+			Walk(v, n.Contract)
+		}
 		walkQuery(v, n.Query)
+	case *Contract:
+		for _, c := range n.Columns {
+			Walk(v, c)
+		}
+		walkIdents(v, n.Keys)
+		walkLit(v, n.Version)
+		for _, r := range n.Requires {
+			Walk(v, r)
+		}
+	case *ContractRequirement:
+		Walk(v, n.Input)
+		for _, c := range n.Columns {
+			Walk(v, c)
+		}
+		walkIdents(v, n.Keys)
 	case *ColumnDef:
 		Walk(v, n.Name)
 		walkType(v, n.Type)

@@ -45,6 +45,8 @@ type TableInfo struct {
 	Inputs []string
 	// Properties are the table's properties (a copy).
 	Properties map[string]string
+	// Contract is the table's data contract, or nil.
+	Contract *Contract
 }
 
 // Explain is one operator of a compiled table, as the dashboard shows it.
@@ -118,6 +120,12 @@ func Compile(ctx context.Context, p *Pipeline, opts ...CompileOption) (*Program,
 				errs = append(errs, err)
 			}
 		}
+	}
+	// Contracts are checked once every table has compiled, because an edge
+	// check needs both ends. A table that failed to compile is skipped: its
+	// own error is the one worth reading.
+	if len(errs) == 0 {
+		errs = append(errs, c.checkContracts()...)
 	}
 	if len(errs) > 0 {
 		markMixed(errs)
@@ -615,6 +623,7 @@ func (c *compiler) table(ts *tableState) error {
 		Schema:   root.schema,
 		Explain:  root.explain,
 		Inputs:   ts.reads,
+		Contract: t.Contract,
 	}
 	if len(t.Properties) > 0 {
 		ts.info.Properties = maps.Clone(t.Properties)
@@ -718,6 +727,23 @@ func definition(t *Table) string {
 			fmt.Fprintf(&b, " COLUMNS * EXCEPT (%s)", identList(d.Except))
 		}
 		b.WriteString("\n")
+	}
+	// A contract change is a definition change: the rows a table promises
+	// are part of what it is, so a changed contract recomputes the table by
+	// difference, the same way a changed query does.
+	if t.Contract != nil {
+		fmt.Fprintf(&b, "CONTRACT %s\n", t.Contract.String())
+		for _, requirement := range t.Contract.Requires {
+			cols := make([]string, len(requirement.Columns))
+			for i, column := range requirement.Columns {
+				cols[i] = column.String()
+			}
+			fmt.Fprintf(&b, "REQUIRES %s (%s)", quoteIdent(requirement.Input), strings.Join(cols, ", "))
+			if len(requirement.Keys) > 0 {
+				fmt.Fprintf(&b, " KEYS (%s)", identList(requirement.Keys))
+			}
+			b.WriteString("\n")
+		}
 	}
 	return b.String()
 }
