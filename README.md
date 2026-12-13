@@ -153,6 +153,77 @@ In Go the same triggers are `schedule.Every`, `schedule.OnArrival`,
 The same server runs inside a Go program with `server.New` (Go pipelines)
 or `server.FromConfig` (a loaded `stream.yaml`).
 
+## Data contracts
+
+A table can state what it promises on its output, and what it needs from
+its inputs. The engine checks both, so a change that breaks a promise
+fails at the node that caused it rather than showing up as wrong numbers
+downstream.
+
+```sql
+CREATE OR REFRESH STREAMING TABLE orders
+CONTRACT (
+  order_id BIGINT NOT NULL,
+  customer STRING,
+  amount   BIGINT,
+  VERSION '1.0',
+  KEYS (order_id),
+  ON VIOLATION FAIL
+)
+AS SELECT * FROM STREAM read_files('landing', format => 'json');
+
+CREATE OR REFRESH MATERIALIZED VIEW per_customer
+CONTRACT (
+  customer STRING,
+  spent    BIGINT,
+  REQUIRES orders (order_id BIGINT NOT NULL, amount BIGINT)
+)
+AS SELECT customer, sum(amount) AS spent FROM orders GROUP BY customer;
+```
+
+The same in Go:
+
+```go
+pipeline.StreamingTable("orders", pipeline.ReadFiles("order_files", landing, stream.JSON),
+    stream.Contract(
+        stream.Column("order_id", stream.Int).NotNull(),
+        stream.Column("customer", stream.String),
+        stream.Column("amount", stream.Int),
+    ),
+    stream.ContractKeys("order_id"),
+    stream.ContractVersion("1.0"))
+```
+
+A contract is checked in three places:
+
+- **When the pipeline is planned**, by `stream validate` and `stream run`:
+  the table's output must carry the columns it promises, and every
+  producer's promise must meet every consumer's `REQUIRES`. Nothing is
+  written if it does not.
+- **As a source is read**, against the shape of the data: a missing
+  required column, a type that does not fit, or a column the contract does
+  not declare.
+- **Before each epoch commits**, on the rows themselves: a NULL in a
+  `NOT NULL` column, a value whose type does not fit, a duplicate of a
+  declared key (checked against the table's committed rows, so a duplicate
+  a later change creates is caught too), and rescued data the contract
+  does not allow.
+
+A refused epoch commits nothing: the offsets, the checkpoints and the
+table versions stay where they were. `ON VIOLATION DROP` drops the
+violating rows and commits the rest instead.
+
+Changing a contract is classified with the same widening-versus-breaking
+rule the engine uses for a schema change. A compatible change bumps the
+minor version and recomputes the table by difference; a drop, rename,
+narrowing or nullability change bumps the major version and needs a full
+refresh. Every version is recorded in the catalog beside the table, and
+`stream validate` prints how the contract in the code compares with it.
+
+A table that declares no contract behaves exactly as it did before
+contracts existed. See [examples/contracts](examples/contracts/README.md)
+and [ADR-0019](plans/architecture/2026/2026-12.md#adr-0019--declare-a-nodes-schema-as-a-contract-checked-at-plan-time-and-before-every-commit).
+
 ## Examples
 
 [examples/](examples/README.md) has one standalone program per folder, each
@@ -168,6 +239,7 @@ go run ./examples/go-medallion            # the same pipeline in Go; same tables
 go run ./examples/run-definition-change   # edit a query: only the rows that differ are written
 go run ./examples/run-on-arrival          # an epoch soon after each file lands
 go run ./examples/run-serve -wait         # a project with the dashboard on 127.0.0.1:8081
+go run ./examples/contracts               # declared schemas, checked at plan time and before each commit
 ```
 
 ## What this combination makes possible

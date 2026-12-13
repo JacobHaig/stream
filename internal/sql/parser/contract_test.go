@@ -19,15 +19,15 @@ func TestParseContract(t *testing.T) {
 		{
 			name: "columns only",
 			src:  "CREATE STREAMING TABLE t CONTRACT (id BIGINT NOT NULL, amount DOUBLE) AS SELECT * FROM s;",
-			want: func(t *testing.T, c *ast.Contract) {
-				if len(c.Columns) != 2 {
-					t.Fatalf("got %d columns, want 2", len(c.Columns))
+			want: func(t *testing.T, contract *ast.Contract) {
+				if len(contract.Columns) != 2 {
+					t.Fatalf("got %d columns, want 2", len(contract.Columns))
 				}
-				if !c.Columns[0].NotNull || c.Columns[1].NotNull {
+				if !contract.Columns[0].NotNull || contract.Columns[1].NotNull {
 					t.Errorf("NOT NULL went to the wrong column")
 				}
-				if c.Mode != ast.ContractFail {
-					t.Errorf("the default mode is %s, want FAIL", c.Mode)
+				if contract.Mode != ast.ContractFail {
+					t.Errorf("the default mode is %s, want FAIL", contract.Mode)
 				}
 			},
 		},
@@ -41,23 +41,23 @@ func TestParseContract(t *testing.T) {
 			        ALLOW RESCUED DATA,
 			        REQUIRES up (a BIGINT NOT NULL, b STRING) KEYS (a)
 			      ) AS SELECT * FROM s;`,
-			want: func(t *testing.T, c *ast.Contract) {
-				if c.Version == nil || c.Version.Value != "2.3" {
-					t.Errorf("version = %v, want 2.3", c.Version)
+			want: func(t *testing.T, contract *ast.Contract) {
+				if contract.Version == nil || contract.Version.Value != "2.3" {
+					t.Errorf("version = %v, want 2.3", contract.Version)
 				}
-				if len(c.Keys) != 1 || c.Keys[0].Name != "id" {
-					t.Errorf("keys = %v, want id", c.Keys)
+				if len(contract.Keys) != 1 || contract.Keys[0].Name != "id" {
+					t.Errorf("keys = %v, want id", contract.Keys)
 				}
-				if c.Mode != ast.ContractDrop {
-					t.Errorf("mode = %s, want DROP", c.Mode)
+				if contract.Mode != ast.ContractDrop {
+					t.Errorf("mode = %s, want DROP", contract.Mode)
 				}
-				if !c.AllowRescued {
+				if !contract.AllowRescued {
 					t.Error("ALLOW RESCUED DATA was not parsed")
 				}
-				if len(c.Requires) != 1 {
-					t.Fatalf("got %d requirements, want 1", len(c.Requires))
+				if len(contract.Requires) != 1 {
+					t.Fatalf("got %d requirements, want 1", len(contract.Requires))
 				}
-				req := c.Requires[0]
+				req := contract.Requires[0]
 				if req.Input.Name != "up" || len(req.Columns) != 2 || len(req.Keys) != 1 {
 					t.Errorf("requirement = %+v", req)
 				}
@@ -66,9 +66,9 @@ func TestParseContract(t *testing.T) {
 		{
 			name: "quarantine",
 			src:  "CREATE STREAMING TABLE t CONTRACT (id BIGINT, ON VIOLATION QUARANTINE) AS SELECT * FROM s;",
-			want: func(t *testing.T, c *ast.Contract) {
-				if c.Mode != ast.ContractQuarantine {
-					t.Errorf("mode = %s, want QUARANTINE", c.Mode)
+			want: func(t *testing.T, contract *ast.Contract) {
+				if contract.Mode != ast.ContractQuarantine {
+					t.Errorf("mode = %s, want QUARANTINE", contract.Mode)
 				}
 			},
 		},
@@ -78,15 +78,15 @@ func TestParseContract(t *testing.T) {
 			name: "a column named after a clause",
 			src: "CREATE STREAMING TABLE t CONTRACT (keys BIGINT, version STRING, allow BIGINT, " +
 				"requires BIGINT, amount DECIMAL(10, 2)) AS SELECT * FROM s;",
-			want: func(t *testing.T, c *ast.Contract) {
-				if len(c.Columns) != 5 {
-					t.Fatalf("got %d columns, want 5: %+v", len(c.Columns), c.Columns)
+			want: func(t *testing.T, contract *ast.Contract) {
+				if len(contract.Columns) != 5 {
+					t.Fatalf("got %d columns, want 5: %+v", len(contract.Columns), contract.Columns)
 				}
-				if len(c.Requires) != 0 {
-					t.Errorf("a column was taken for a requirement: %+v", c.Requires)
+				if len(contract.Requires) != 0 {
+					t.Errorf("a column was taken for a requirement: %+v", contract.Requires)
 				}
-				if c.Version != nil || len(c.Keys) != 0 || c.AllowRescued {
-					t.Errorf("a column name was taken for a clause: %+v", c)
+				if contract.Version != nil || len(contract.Keys) != 0 || contract.AllowRescued {
+					t.Errorf("a column name was taken for a clause: %+v", contract)
 				}
 			},
 		},
@@ -94,19 +94,19 @@ func TestParseContract(t *testing.T) {
 			name: "with table column definitions",
 			src: "CREATE STREAMING TABLE t (id BIGINT NOT NULL, amount DOUBLE) CONTRACT (KEYS (id)) " +
 				"AS SELECT * FROM s;",
-			want: func(t *testing.T, c *ast.Contract) {
-				if len(c.Columns) != 0 {
-					t.Errorf("the clause declared columns of its own: %+v", c.Columns)
+			want: func(t *testing.T, contract *ast.Contract) {
+				if len(contract.Columns) != 0 {
+					t.Errorf("the clause declared columns of its own: %+v", contract.Columns)
 				}
-				if len(c.Keys) != 1 {
-					t.Errorf("keys = %v, want id", c.Keys)
+				if len(contract.Keys) != 1 {
+					t.Errorf("keys = %v, want id", contract.Keys)
 				}
 			},
 		},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			file := mustParse(t, tc.src)
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			file := mustParse(t, testCase.src)
 			create, ok := file.Statements[0].(*ast.CreateTable)
 			if !ok {
 				t.Fatalf("statement is %T, want *ast.CreateTable", file.Statements[0])
@@ -114,7 +114,7 @@ func TestParseContract(t *testing.T) {
 			if create.Contract == nil {
 				t.Fatal("the CONTRACT clause was not parsed")
 			}
-			tc.want(t, create.Contract)
+			testCase.want(t, create.Contract)
 			roundTrip(t, file)
 		})
 	}
@@ -134,14 +134,14 @@ func TestParseContractErrors(t *testing.T) {
 		{src: "CREATE STREAMING TABLE t CONTRACT (id BIGINT AS SELECT * FROM s;",
 			want: "expected"},
 	}
-	for _, tc := range cases {
-		_, err := parser.ParseFile("test.sql", tc.src)
+	for _, testCase := range cases {
+		_, err := parser.ParseFile("test.sql", testCase.src)
 		if err == nil {
-			t.Errorf("%s: want an error", tc.src)
+			t.Errorf("%s: want an error", testCase.src)
 			continue
 		}
-		if !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%s:\n got  %v\n want it to contain %q", tc.src, err, tc.want)
+		if !strings.Contains(err.Error(), testCase.want) {
+			t.Errorf("%s:\n got  %v\n want it to contain %q", testCase.src, err, testCase.want)
 		}
 	}
 }

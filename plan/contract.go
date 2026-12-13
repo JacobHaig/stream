@@ -297,7 +297,7 @@ func (contract *Contract) Validate() []error {
 		errs = append(errs, fmt.Errorf("contract: it declares no columns and no requirements"))
 	}
 	for _, key := range contract.Keys {
-		if _, ok := contract.Column(key); !ok {
+		if _, declared := contract.Column(key); !declared {
 			errs = append(errs, fmt.Errorf("contract: key column %q is not declared", key))
 		}
 	}
@@ -421,8 +421,8 @@ func Compare(old, new *Contract) Compatibility {
 	compat.Changes = row.Diff(old.Schema(), new.Schema())
 	compat.Impact = row.MaxImpact(compat.Changes)
 	for _, oldColumn := range old.Columns {
-		newColumn, ok := new.Column(oldColumn.Name)
-		if !ok || newColumn.Nullable == oldColumn.Nullable {
+		newColumn, declared := new.Column(oldColumn.Name)
+		if !declared || newColumn.Nullable == oldColumn.Nullable {
 			continue
 		}
 		compat.Nullability = append(compat.Nullability, NullabilityChange{
@@ -511,8 +511,8 @@ func (promise Promise) Column(name string) (ContractColumn, bool) {
 func Satisfies(consumer string, promise Promise, requirement Requirement) []error {
 	var errs []error
 	for _, required := range requirement.Columns {
-		promised, ok := promise.Column(required.Name)
-		if !ok {
+		promised, promises := promise.Column(required.Name)
+		if !promises {
 			errs = append(errs, &ContractError{Consumer: consumer, Producer: promise.Node,
 				Column: required.Name, Want: required.Kind, Problem: "the producer does not promise it",
 				ProducerVersion: promise.Version})
@@ -614,8 +614,8 @@ func (contract *Contract) Meets(node string, schema *row.Schema) []error {
 	}
 	var errs []error
 	for _, declared := range contract.Columns {
-		index, ok := schema.Index(declared.Name)
-		if !ok {
+		index, present := schema.Index(declared.Name)
+		if !present {
 			errs = append(errs, &ContractError{Producer: node, Column: declared.Name, Want: declared.Kind,
 				Problem: "the node's output does not have it", ProducerVersion: contract.Version})
 			continue

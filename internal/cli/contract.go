@@ -19,7 +19,7 @@ const (
 // promises, what it needs from its inputs, and how it compares with the
 // version the catalog recorded. A table without a contract reports
 // nothing.
-func contractOf(ctx context.Context, pr *project, pipeline string, info *plan.TableInfo) *contractReport {
+func contractOf(ctx context.Context, proj *project, pipeline string, info *plan.TableInfo) *contractReport {
 	contract := info.Contract
 	if contract == nil {
 		return nil
@@ -53,8 +53,8 @@ func contractOf(ctx context.Context, pr *project, pipeline string, info *plan.Ta
 		report.Requires = append(report.Requires, text)
 	}
 	report.Compatibility = compatNew
-	recorded, found := recordedContract(ctx, pr, pipeline, info.Name)
-	if !found {
+	recorded, hasRecorded := recordedContract(ctx, proj, pipeline, info.Name)
+	if !hasRecorded {
 		if report.Version == "" {
 			report.Version = "1.0"
 		}
@@ -79,16 +79,16 @@ func contractOf(ctx context.Context, pr *project, pipeline string, info *plan.Ta
 // table. A lake with no catalog, or a table with no recorded contract,
 // reports none: validate still says what the contract promises, it just
 // has nothing to compare it with.
-func recordedContract(ctx context.Context, pr *project, pipeline, table string) (catalog.ContractRecord, bool) {
-	if pr == nil || pr.storage == "" {
+func recordedContract(ctx context.Context, proj *project, pipeline, table string) (catalog.ContractRecord, bool) {
+	if proj == nil || proj.storage == "" {
 		return catalog.ContractRecord{}, false
 	}
-	history, found, err := catalog.Open(pr.storage).ReadContracts(ctx, pipeline, table)
-	if err != nil || !found {
+	history, hasHistory, err := catalog.Open(proj.storage).ReadContracts(ctx, pipeline, table)
+	if err != nil || !hasHistory {
 		return catalog.ContractRecord{}, false
 	}
-	record, ok := history.Latest()
-	if !ok || record.Contract == nil {
+	record, hasRecord := history.Latest()
+	if !hasRecord || record.Contract == nil {
 		return catalog.ContractRecord{}, false
 	}
 	return record, true

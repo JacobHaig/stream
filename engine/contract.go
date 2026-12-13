@@ -252,25 +252,25 @@ func contractFailure(violations plan.Violations) error {
 // auditContracts seeds the key guards from the tables' committed rows,
 // then runs the pre-commit audit. Seeding reads a table only when its
 // contract declares keys, and only once per run.
-func (r *runner) auditContracts(ctx context.Context, delta func(dataflow.Table) any) (func(dataflow.Table) any, error) {
-	if r.contracts == nil {
+func (runner *runner) auditContracts(ctx context.Context, delta func(dataflow.Table) any) (func(dataflow.Table) any, error) {
+	if runner.contracts == nil {
 		return delta, nil
 	}
-	if r.contracts.keyed() {
-		for _, table := range r.g.Tables() {
-			if err := r.contracts.seed(ctx, r.e.cfg.tables.snapshot, table.Name(), table.Location()); err != nil {
+	if runner.contracts.keyed() {
+		for _, table := range runner.g.Tables() {
+			if err := runner.contracts.seed(ctx, runner.e.cfg.tables.snapshot, table.Name(), table.Location()); err != nil {
 				return nil, permanent(err)
 			}
 		}
 	}
-	out, err := r.contracts.audit(r.g.Tables(), delta)
+	out, err := runner.contracts.audit(runner.g.Tables(), delta)
 	if err != nil {
 		return nil, err
 	}
-	for name, count := range r.contracts.dropCounts() {
+	for name, count := range runner.contracts.dropCounts() {
 		if count > 0 {
-			r.log.Warn("contract: dropped rows that broke the contract",
-				"pipeline", r.def.name, "table", name, "rows", count)
+			runner.log.Warn("contract: dropped rows that broke the contract",
+				"pipeline", runner.def.name, "table", name, "rows", count)
 		}
 	}
 	return out, nil
@@ -288,36 +288,36 @@ func (r *runner) auditContracts(ctx context.Context, delta func(dataflow.Table) 
 // The lineage graph (issue #4) will key these records by a stable table
 // identity; until then they are keyed by the pipeline, the table name and
 // the contract's own fingerprint.
-func (r *runner) recordContracts(ctx context.Context) {
-	if r.contracts == nil || r.prog == nil || r.prog.storage == "" {
+func (runner *runner) recordContracts(ctx context.Context) {
+	if runner.contracts == nil || runner.prog == nil || runner.prog.storage == "" {
 		return
 	}
-	store := catalog.Open(r.prog.storage)
-	for _, info := range r.prog.tables {
+	store := catalog.Open(runner.prog.storage)
+	for _, info := range runner.prog.tables {
 		if info.Contract == nil {
 			continue
 		}
-		record, wrote, err := store.RecordContract(ctx, r.def.name, info.Name, info.Contract, r.tableVersionOf(ctx, info))
+		record, wrote, err := store.RecordContract(ctx, runner.def.name, info.Name, info.Contract, runner.tableVersionOf(ctx, info))
 		if err != nil {
 			// The catalog is a description of the lake, not part of its
 			// data. Failing to write it must never stop a pipeline that
 			// is otherwise sound.
-			r.log.Warn("contract: record the contract version in the catalog",
-				"pipeline", r.def.name, "table", info.Name, "error", err)
+			runner.log.Warn("contract: record the contract version in the catalog",
+				"pipeline", runner.def.name, "table", info.Name, "error", err)
 			continue
 		}
 		if !wrote {
 			continue
 		}
-		r.log.Info("contract: recorded a new contract version",
-			"pipeline", r.def.name, "table", info.Name, "version", record.Version.String(),
+		runner.log.Info("contract: recorded a new contract version",
+			"pipeline", runner.def.name, "table", info.Name, "version", record.Version.String(),
 			"compatibility", record.Compatibility, "changes", record.Changes)
 	}
 }
 
 // tableVersionOf returns the table's current version, or -1 when it has
 // none yet. The contract takes effect after it.
-func (r *runner) tableVersionOf(ctx context.Context, info *plan.TableInfo) int64 {
+func (runner *runner) tableVersionOf(ctx context.Context, info *plan.TableInfo) int64 {
 	commits, err := table.Log(ctx, info.Location)
 	if err != nil || len(commits) == 0 {
 		return -1

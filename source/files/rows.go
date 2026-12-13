@@ -56,7 +56,7 @@ func Evolve(mode row.Evolution) Option { return func(c *config) { c.mode = mode 
 // Evolution returns the schema evolution mode the source reads with. It
 // implements plan.EvolvingSource, which a data contract reads to reject a
 // mode that would hide a new field from it.
-func (s *RowsSource) Evolution() row.Evolution { return s.cfg.mode }
+func (source *RowsSource) Evolution() row.Evolution { return source.cfg.mode }
 
 // CaseInsensitive makes Rows match field names to columns
 // case-insensitively, as Spark does.

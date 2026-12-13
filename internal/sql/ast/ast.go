@@ -223,8 +223,8 @@ const (
 	ContractDrop                           // ON VIOLATION DROP
 )
 
-func (m ContractMode) String() string {
-	switch m {
+func (mode ContractMode) String() string {
+	switch mode {
 	case ContractQuarantine:
 		return "QUARANTINE"
 	case ContractDrop:
@@ -738,15 +738,15 @@ func (n *Ident) Pos() Pos       { return n.NamePos }
 func (n *CreateTable) Pos() Pos { return n.Create }
 func (n *ColumnDef) Pos() Pos   { return n.Name.NamePos }
 func (n *Constraint) Pos() Pos  { return n.Constraint }
-func (n *Contract) Pos() Pos    { return n.ContractPos }
+func (node *Contract) Pos() Pos { return node.ContractPos }
 
 // Pos returns the position of the REQUIRES keyword.
-func (n *ContractRequirement) Pos() Pos { return n.RequiresPos }
-func (n *Property) Pos() Pos            { return n.KeyPos }
-func (n *CreateFlow) Pos() Pos          { return n.Create }
-func (n *AutoCDC) Pos() Pos             { return n.Auto }
-func (n *ColumnSelection) Pos() Pos     { return n.SelPos }
-func (n *InsertInto) Pos() Pos          { return n.Insert }
+func (node *ContractRequirement) Pos() Pos { return node.RequiresPos }
+func (n *Property) Pos() Pos               { return n.KeyPos }
+func (n *CreateFlow) Pos() Pos             { return n.Create }
+func (n *AutoCDC) Pos() Pos                { return n.Auto }
+func (n *ColumnSelection) Pos() Pos        { return n.SelPos }
+func (n *InsertInto) Pos() Pos             { return n.Insert }
 func (n *Query) Pos() Pos {
 	if len(n.With) > 0 {
 		return n.With[0].Pos()

@@ -4,3 +4,5 @@
   Each contracted table's delta is checked after compute and before any
 - 2026-12-13 · feat/contracts · feat(catalog,cli): record contract versions and print them in validate (11 files)
   Each table's contract is recorded in the catalog beside the table, with
+- 2026-12-13 · feat/contracts · feat(contract): refuse a contract on a source that drops new fields (8 files)
+  Schema evolution mode none drops a field the schema does not have before

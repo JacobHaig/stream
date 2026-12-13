@@ -48,18 +48,18 @@ func Walk(v Visitor, n Node) {
 		}
 		walkQuery(v, n.Query)
 	case *Contract:
-		for _, c := range n.Columns {
-			Walk(v, c)
+		for _, column := range n.Columns {
+			Walk(v, column)
 		}
 		walkIdents(v, n.Keys)
 		walkLit(v, n.Version)
-		for _, r := range n.Requires {
-			Walk(v, r)
+		for _, requirement := range n.Requires {
+			Walk(v, requirement)
 		}
 	case *ContractRequirement:
 		Walk(v, n.Input)
-		for _, c := range n.Columns {
-			Walk(v, c)
+		for _, column := range n.Columns {
+			Walk(v, column)
 		}
 		walkIdents(v, n.Keys)
 	case *ColumnDef:

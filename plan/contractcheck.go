@@ -49,7 +49,10 @@ func (violation Violation) String() string {
 		text.WriteString(": column " + strconv.Quote(violation.Column))
 	}
 	text.WriteString(": " + violation.Problem)
-	if violation.Want != violation.Got && violation.Want != row.KindNull {
+	// A type pair is only worth printing when a type is the problem. For
+	// a NULL in a NOT NULL column the problem is the NULL itself, and
+	// "got null" after it says nothing.
+	if violation.Want != violation.Got && violation.Want != row.KindNull && violation.Got != row.KindNull {
 		text.WriteString(": want " + violation.Want.String() + ", got " + violation.Got.String())
 	}
 	if !violation.Version.Zero() {
@@ -90,8 +93,8 @@ func (contract *Contract) CheckIngest(node string, schema *row.Schema) Violation
 	}
 	var violations Violations
 	for _, declared := range contract.Columns {
-		index, ok := schema.Index(declared.Name)
-		if !ok {
+		index, present := schema.Index(declared.Name)
+		if !present {
 			violations = append(violations, Violation{Node: node, Boundary: "ingestion", Change: -1,
 				Column: declared.Name, Problem: "the data does not have this required column",
 				Want: declared.Kind, Version: contract.Version})
@@ -112,7 +115,7 @@ func (contract *Contract) CheckIngest(node string, schema *row.Schema) Violation
 	}
 	for index := range schema.Len() {
 		name := schema.Column(index).Name
-		if _, ok := contract.Column(name); ok {
+		if _, declared := contract.Column(name); declared {
 			continue
 		}
 		problem := "the data has a column the contract does not declare"
@@ -144,46 +147,46 @@ func (contract *Contract) CheckRows(node string, schema *row.Schema, changes zse
 	}
 	positions := make([]int, len(contract.Columns))
 	for index, declared := range contract.Columns {
-		position, ok := schema.Index(declared.Name)
-		if !ok {
+		position, present := schema.Index(declared.Name)
+		if !present {
 			position = -1
 		}
 		positions[index] = position
 	}
 	rescued := -1
 	if !contract.AllowRescued {
-		if position, ok := schema.Index(row.RescuedColumn); ok {
+		if position, present := schema.Index(row.RescuedColumn); present {
 			rescued = position
 		}
 	}
 
 	var violations Violations
 	bad := map[int]bool{}
-	note := func(at int, column, problem string, want, got row.Kind) {
-		bad[at] = true
-		violations = append(violations, Violation{Node: node, Boundary: "output", Change: at,
+	note := func(changeIndex int, column, problem string, want, got row.Kind) {
+		bad[changeIndex] = true
+		violations = append(violations, Violation{Node: node, Boundary: "output", Change: changeIndex,
 			Column: column, Problem: problem, Want: want, Got: got, Version: contract.Version})
 	}
-	for at, change := range changes {
+	for changeIndex, change := range changes {
 		for index, declared := range contract.Columns {
 			if positions[index] < 0 {
-				note(at, declared.Name, "the row does not have this declared column", declared.Kind, row.KindNull)
+				note(changeIndex, declared.Name, "the row does not have this declared column", declared.Kind, row.KindNull)
 				continue
 			}
 			value := change.Row.Get(positions[index])
 			if value.IsNull() {
 				if !declared.Nullable {
-					note(at, declared.Name, "the value is NULL and the column is declared NOT NULL", declared.Kind, row.KindNull)
+					note(changeIndex, declared.Name, "the value is NULL and the column is declared NOT NULL", declared.Kind, row.KindNull)
 				}
 				continue
 			}
 			if !row.Fits(declared.Kind, value.Kind()) {
-				note(at, declared.Name, "the value's type does not fit the declared type", declared.Kind, value.Kind())
+				note(changeIndex, declared.Name, "the value's type does not fit the declared type", declared.Kind, value.Kind())
 			}
 		}
 		if rescued >= 0 {
 			if value := change.Row.Get(rescued); !value.IsNull() && value.Str() != "" && value.Str() != "{}" {
-				note(at, row.RescuedColumn, "the row has rescued data and the contract does not allow it", row.KindNull, row.KindNull)
+				note(changeIndex, row.RescuedColumn, "the row has rescued data and the contract does not allow it", row.KindNull, row.KindNull)
 			}
 		}
 	}
@@ -191,8 +194,8 @@ func (contract *Contract) CheckRows(node string, schema *row.Schema, changes zse
 		return changes, violations
 	}
 	kept := make(zset.Batch[row.Row], 0, len(changes)-len(bad))
-	for at, change := range changes {
-		if !bad[at] {
+	for changeIndex, change := range changes {
+		if !bad[changeIndex] {
 			kept = append(kept, change)
 		}
 	}
@@ -212,8 +215,8 @@ func (violations Violations) Violating(changes zset.Batch[row.Row]) zset.Batch[r
 		return nil
 	}
 	out := make(zset.Batch[row.Row], 0, len(bad))
-	for at, change := range changes {
-		if bad[at] {
+	for changeIndex, change := range changes {
+		if bad[changeIndex] {
 			out = append(out, change)
 		}
 	}
@@ -250,8 +253,8 @@ func NewKeyGuard(node string, contract *Contract) *KeyGuard {
 func (guard *KeyGuard) positions(schema *row.Schema) ([]int, error) {
 	out := make([]int, len(guard.columns))
 	for index, name := range guard.columns {
-		position, ok := schema.Index(name)
-		if !ok {
+		position, present := schema.Index(name)
+		if !present {
 			return nil, fmt.Errorf("contract: %s: key column %q is not in the table's schema", guard.node, name)
 		}
 		out[index] = position

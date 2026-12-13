@@ -105,22 +105,22 @@ func TestCompatibilityClassification(t *testing.T) {
 			changed: true, version: "1.1",
 		},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			compat := Compare(base, tc.next)
-			if compat.Changed() != tc.changed {
-				t.Errorf("Changed() = %v, want %v (%v)", compat.Changed(), tc.changed, compat.Reasons())
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			compat := Compare(base, testCase.next)
+			if compat.Changed() != testCase.changed {
+				t.Errorf("Changed() = %v, want %v (%v)", compat.Changed(), testCase.changed, compat.Reasons())
 			}
-			if compat.Breaking() != tc.breaking {
-				t.Errorf("Breaking() = %v, want %v (%v)", compat.Breaking(), tc.breaking, compat.Reasons())
+			if compat.Breaking() != testCase.breaking {
+				t.Errorf("Breaking() = %v, want %v (%v)", compat.Breaking(), testCase.breaking, compat.Reasons())
 			}
-			if compat.Impact != tc.impact {
-				t.Errorf("Impact = %v, want %v", compat.Impact, tc.impact)
+			if compat.Impact != testCase.impact {
+				t.Errorf("Impact = %v, want %v", compat.Impact, testCase.impact)
 			}
-			if got := compat.Next(ContractVersion{Major: 1}).String(); got != tc.version {
-				t.Errorf("Next(1.0) = %s, want %s", got, tc.version)
+			if got := compat.Next(ContractVersion{Major: 1}).String(); got != testCase.version {
+				t.Errorf("Next(1.0) = %s, want %s", got, testCase.version)
 			}
-			if tc.breaking && !strings.Contains(compat.Summary(), "full refresh needed") {
+			if testCase.breaking && !strings.Contains(compat.Summary(), "full refresh needed") {
 				t.Errorf("Summary() = %q, want it to say a full refresh is needed", compat.Summary())
 			}
 		})
@@ -173,20 +173,20 @@ func TestSatisfies(t *testing.T) {
 		{name: "key missing", want: "does not declare it as one", req: Requirement{Input: "orders",
 			Columns: []ContractColumn{column("amount", row.KindInt)}, Keys: []string{"amount"}}},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			errs := Satisfies("daily", promise, tc.req)
-			if tc.want == "" {
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			errs := Satisfies("daily", promise, testCase.req)
+			if testCase.want == "" {
 				if len(errs) > 0 {
 					t.Fatalf("want no error, got %v", errs)
 				}
 				return
 			}
 			if len(errs) != 1 {
-				t.Fatalf("want one error containing %q, got %v", tc.want, errs)
+				t.Fatalf("want one error containing %q, got %v", testCase.want, errs)
 			}
-			if !strings.Contains(errs[0].Error(), tc.want) {
-				t.Errorf("error = %q, want it to contain %q", errs[0], tc.want)
+			if !strings.Contains(errs[0].Error(), testCase.want) {
+				t.Errorf("error = %q, want it to contain %q", errs[0], testCase.want)
 			}
 			// Every failure names the boundary, the column and the
 			// producer's contract version (issue #3 §4).
@@ -232,18 +232,18 @@ func TestContractValidate(t *testing.T) {
 			contract: &Contract{Columns: []ContractColumn{column("id", row.KindInt)},
 				Requires: []Requirement{{Input: "up", Columns: []ContractColumn{column("x", row.KindInt)}, Keys: []string{"y"}}}}},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			errs := tc.contract.Validate()
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			errs := testCase.contract.Validate()
 			if len(errs) == 0 {
-				t.Fatalf("want an error containing %q, got none", tc.want)
+				t.Fatalf("want an error containing %q, got none", testCase.want)
 			}
 			joined := ""
 			for _, err := range errs {
 				joined += err.Error() + "\n"
 			}
-			if !strings.Contains(joined, tc.want) {
-				t.Errorf("errors = %q, want one containing %q", joined, tc.want)
+			if !strings.Contains(joined, testCase.want) {
+				t.Errorf("errors = %q, want one containing %q", joined, testCase.want)
 			}
 		})
 	}
