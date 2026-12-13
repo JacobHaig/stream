@@ -4,7 +4,7 @@ import { h, fill, fmtNum, fmtBytes, fmtDur, fmtAgo, fmtIn, fmtTime, triggerText,
 import * as api from '../api.js';
 import { barChart } from '../charts.js';
 import { renderDAG, nodeTipHTML } from '../dag.js';
-import { kpi, card, table, stateBadge, causeText, controls, errorBox, pipelineLink, dot, whenCell } from '../components.js';
+import { kpi, card, table, stateBadge, causeText, controls, errorBox, pipelineLink, dot, whenCell, freshnessBadge, worstFreshness } from '../components.js';
 import { liveReloader } from './live.js';
 
 export async function mount(ctx) {
@@ -59,6 +59,13 @@ export async function mount(ctx) {
     if (p.state === 'failed' && (p.error || last?.error)) alerts.push(errorBox(`Update #${last?.id ?? ''} failed`, p.error || last.error));
     if (p.state === 'waiting' && p.waiting) alerts.push(h('div', { class: 'warn-box' }, h('b', null, 'Waiting for input. '), p.waiting));
     if (p.state === 'queued' && p.queued) alerts.push(h('div', { class: 'warn-box', style: { borderColor: 'var(--border-strong)', background: 'var(--surface-panel)' } }, h('b', { style: { color: 'var(--status-waiting-fg)' } }, 'Queued. '), p.queued.reason || ''));
+    const late = worstFreshness(p.freshness);
+    if (late && late.level !== 'ok') {
+      alerts.push(h('div', { class: 'warn-box' },
+        h('b', null, late.level === 'breach' ? `Table ${late.table} is past its freshness bound. ` : `Table ${late.table} is falling behind. `),
+        `${late.measure} is ${fmtDur(late.age_seconds * 1000)}, ${fmtDur((late.error_after_seconds || 0) * 1000)} allowed`,
+        late.cause ? h('div', { class: 'sub' }, late.cause) : null));
+    }
 
     const kpis = h('div', { class: 'kpis' },
       kpi(cur ? 'Running for' : 'Last duration', cur ? fmtDur(now() - cur.started) : fmtDur(last?.duration_ms), { accent: cur ? 'running' : null, d: lu ? `update #${lu.id} · ${fmtAgo(lu.started)}` : 'no updates yet' }),
@@ -103,6 +110,16 @@ export async function mount(ctx) {
       height: 170, xLabel: (i) => '#' + chrono[i].id, legend: [{ name: 'Rows added', color: 'var(--status-ok-solid)' }, { name: 'Rows removed', color: 'var(--status-error-solid)' }],
     });
 
+    const freshCols = [
+      { label: 'Table', render: (f) => h('div', null, h('div', { class: 'name' }, h('a', { href: `#/table/${encodeURIComponent(name)}/${encodeURIComponent(f.table)}` }, f.table)), h('div', { class: 'sub' }, f.measure + (f.mode ? ' · ' + f.mode : ''))) },
+      { label: 'Level', render: (f) => freshnessBadge(f) },
+      { label: 'Measured', num: true, render: (f) => fmtDur(f.age_seconds * 1000) },
+      { label: 'Warn after', num: true, render: (f) => (f.warn_after_seconds ? fmtDur(f.warn_after_seconds * 1000) : h('span', { class: 'muted' }, '—')) },
+      { label: 'Breach after', num: true, render: (f) => (f.error_after_seconds ? fmtDur(f.error_after_seconds * 1000) : h('span', { class: 'muted' }, '—')) },
+      { label: 'Since', render: (f) => whenCell(f.since) },
+      { label: 'Cause', render: (f) => (f.cause ? h('span', { class: 'sub mono', title: f.cause }, f.cause) : h('span', { class: 'muted' }, 'nothing late')) },
+    ];
+
     const srcCols = [
       { label: 'Source', render: (s) => h('div', null, h('div', { class: 'name' }, s.kind === 'table' && s.name.includes('.') ? h('a', { href: `#/table/${s.name.split('.').map(encodeURIComponent).join('/')}` }, s.name) : s.name), h('div', { class: 'sub mono' }, s.path || ''), s.error ? h('div', { class: 'sub mono', style: { color: 'var(--status-error-fg)', maxWidth: '520px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: s.error }, s.error) : null) },
       { label: 'Kind', render: (s) => h('span', { class: 'chip kind kind-' + (s.kind === 'table' ? 'external' : 'source') }, s.kind === 'table' ? 'upstream table' : `files${s.format ? ' · ' + s.format : ''}`) },
@@ -124,6 +141,7 @@ export async function mount(ctx) {
           h('div', { class: 'stack' }, card('Update duration', durChart), card('Rows added and removed', rowsChart)),
           card('Run history', rail, { flush: true, hint: `${ups.length} shown` })),
         card('Sources', table(srcCols, p.sources, { empty: 'No sources.' }), { flush: true, hint: `total backlog ${fmtNum(sum(p.sources, (s) => Math.max(0, s.backlog || 0)))}${sum(p.sources, (s) => s.backlog_bytes || 0) ? ' · ' + fmtBytes(sum(p.sources, (s) => s.backlog_bytes || 0)) : ''}` }),
+        p.freshness && p.freshness.length ? card('Freshness', table(freshCols, p.freshness, { empty: 'No table declares a bound.' }), { flush: true, hint: 'declared bounds and what each table measures' }) : null,
         p.config ? card('Configuration', h('pre', { class: 'code' }, JSON.stringify(p.config, null, 2))) : null));
   }
 
