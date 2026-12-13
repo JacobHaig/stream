@@ -60,14 +60,16 @@ type pipelineReport struct {
 }
 
 type tableReport struct {
-	Name         string         `json:"name"`
-	Kind         string         `json:"kind"`
-	DefinedAt    string         `json:"defined_at,omitempty"`
-	Location     string         `json:"location"`
-	Inputs       []string       `json:"inputs"`
-	Expectations []string       `json:"expectations,omitempty"`
-	SchemaKnown  bool           `json:"schema_known"`
-	Schema       []columnReport `json:"schema"`
+	Name         string   `json:"name"`
+	Kind         string   `json:"kind"`
+	DefinedAt    string   `json:"defined_at,omitempty"`
+	Location     string   `json:"location"`
+	Inputs       []string `json:"inputs"`
+	Expectations []string `json:"expectations,omitempty"`
+	// Gates are the table-level rules, as "name: rule (on violation p)".
+	Gates       []string       `json:"gates,omitempty"`
+	SchemaKnown bool           `json:"schema_known"`
+	Schema      []columnReport `json:"schema"`
 	// Waiting says why the table cannot be compiled yet (no data).
 	Waiting string `json:"waiting,omitempty"`
 	// Plan is the compiled operator tree, when the pipeline compiled.
@@ -259,6 +261,9 @@ func tableOf(sp *sqlPipeline, pr *project, t *plan.Table) tableReport {
 	for _, e := range t.Expectations {
 		tr.Expectations = append(tr.Expectations, fmt.Sprintf("%s: %s (on violation %s)", e.Name, e.Cond, e.Policy))
 	}
+	for _, gate := range t.Gates {
+		tr.Gates = append(tr.Gates, fmt.Sprintf("%s: %s (on violation %s)", gate.Name, gate.Cond, gate.Policy))
+	}
 	tr.Definition = plan.FormatTable(t)
 	return tr
 }
@@ -432,6 +437,9 @@ func printTable(env *Env, t tableReport) {
 	fmt.Fprintf(w, "    inputs    %s\n", orNone(strings.Join(t.Inputs, ", ")))
 	for _, e := range t.Expectations {
 		fmt.Fprintf(w, "    expect    %s\n", e)
+	}
+	for _, gate := range t.Gates {
+		fmt.Fprintf(w, "    gate      %s\n", gate)
 	}
 	switch {
 	case t.Waiting != "":

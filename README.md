@@ -51,6 +51,77 @@ CREATE OR REFRESH STREAMING TABLE page_views (
 ) AS SELECT * FROM STREAM(page_views_raw);
 ```
 
+## Data quality gates
+
+A rule on a table is a declared boundary: the table may not publish an
+epoch until its rules clear. The engine computes the epoch, measures the
+rules on that output, and only then writes anything. A rule that refuses
+the epoch leaves every table at the version it already had, writes no
+commit record, and leaves the offsets where they were, so fixing the rule
+or the data and running again reads the same input.
+
+There are two kinds of rule.
+
+**A row-level rule** (`stream.Expect`, SQL `CONSTRAINT name EXPECT (...)`)
+is a condition on one row:
+
+| Policy | A row that fails the rule | SQL |
+|---|---|---|
+| `stream.Warn` | is kept, and counted | `CONSTRAINT c EXPECT (...)` |
+| `stream.Drop` | is left out, and counted | `... ON VIOLATION DROP ROW` |
+| `stream.Quarantine` | is left out and written to the table's quarantine table | `... ON VIOLATION QUARANTINE` |
+| `stream.Fail` | stops the update; nothing of it is written | `... ON VIOLATION FAIL UPDATE` |
+
+**A table-level gate** (`stream.Gate`, SQL `CONSTRAINT name GATE (...)`) is
+a rule about the table the epoch leaves behind, not about one row:
+
+| Rule | Holds while |
+|---|---|
+| `unique(col, ...)` | no key is in the table twice (null keys are ignored, as in SQL) |
+| `row_count() >= n` | the table has at least n rows; also `<=`, `<`, `>`, `=` |
+| `row_count() BETWEEN a AND b` | the row count is inside the bounds |
+
+A gate takes `stream.Warn` or `stream.Fail` only: one number about the
+whole table names no row to drop or quarantine. In SQL, no `ON VIOLATION`
+clause is the warn form.
+
+```go
+pipeline.StreamingTable("orders", orders,
+    stream.Expect("has_customer", "customer_id IS NOT NULL", stream.Quarantine),
+    stream.Gate("one_per_order", "unique(order_id)", stream.Fail))
+```
+
+```sql
+CREATE OR REFRESH STREAMING TABLE orders (
+  CONSTRAINT has_customer EXPECT (customer_id IS NOT NULL) ON VIOLATION QUARANTINE,
+  CONSTRAINT one_per_order GATE (unique(order_id)) ON VIOLATION FAIL UPDATE
+) AS SELECT * FROM STREAM(orders_raw);
+```
+
+The **quarantine table** of a table is a sibling of it, at the table's
+location with `_quarantine` after it
+(`engine.QuarantineLocation(pipeline.TableLocation("orders"))`). Read it as
+any other table. It is committed with the same epoch as the table, so a
+reader never sees the rows that were let through without the rows that
+were kept out, and it is exact after a crash and a replay. Each row keeps
+`_rules`, the names of every rule it broke, then its own columns.
+
+A gate never rescans the table: it keeps a running figure that the epoch's
+delta updates, checkpointed with the table's state, restored after a
+restart, rolled back when an epoch fails, and rebuilt from nothing by a
+full refresh or a recompute by difference. A rule is part of the table's
+definition, so changing one changes the fingerprint: the table is
+recomputed and the new rule applies to the rows already stored.
+
+Every epoch records, per rule, the rows that passed, failed, were dropped
+and were quarantined, and for a gate the measured value and the rule it
+was measured against. A refused epoch records them too, so a stopped
+pipeline explains itself from the event log alone. `stream validate` binds
+every rule before any data is read and prints them in the Explain tree.
+
+See [examples/table-quality-gates](examples/table-quality-gates/) and
+[examples/table-expectations](examples/table-expectations/).
+
 ## Command line
 
 Install the `stream` command with `go install ./cmd/stream`. The commands
@@ -166,6 +237,7 @@ go run ./examples/go-one-table            # the same in Go
 go run ./examples/sql-medallion           # bronze, silver and gold in SQL
 go run ./examples/go-medallion            # the same pipeline in Go; same tables
 go run ./examples/run-definition-change   # edit a query: only the rows that differ are written
+go run ./examples/table-quality-gates     # a gate stops an epoch; held rows go to a quarantine table
 go run ./examples/run-on-arrival          # an epoch soon after each file lands
 go run ./examples/run-serve -wait         # a project with the dashboard on 127.0.0.1:8081
 ```

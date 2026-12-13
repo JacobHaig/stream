@@ -207,13 +207,15 @@ func joinErrors(errs []error) error {
 	return fmt.Errorf("%s", strings.Join(texts, "; "))
 }
 
-// quarantineName is the name of the quarantine table of table.
-func quarantineName(table string) string { return table + "_quarantine" }
+// QuarantineName is the name of the quarantine table of the table named
+// table: the table's own name with "_quarantine" after it.
+func QuarantineName(table string) string { return table + "_quarantine" }
 
-// quarantineLocation is where the quarantine table of a table at location
+// QuarantineLocation is where the quarantine table of a table at location
 // is stored: a sibling of the table, so that nothing that reads or
-// maintains the table walks into it.
-func quarantineLocation(location string) string {
+// maintains the table walks into it. Read it as any other table, for
+// example with stream.ReadSnapshot. It returns "" for "".
+func QuarantineLocation(location string) string {
 	if location == "" {
 		return ""
 	}
