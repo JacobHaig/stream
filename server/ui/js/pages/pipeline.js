@@ -6,12 +6,16 @@ import { barChart } from '../charts.js';
 import { renderDAG, nodeTipHTML } from '../dag.js';
 import { kpi, card, table, stateBadge, causeText, controls, errorBox, pipelineLink, dot, whenCell, freshnessBadge, worstFreshness } from '../components.js';
 import { liveReloader } from './live.js';
+import { inspector } from '../inspect.js';
 
 export async function mount(ctx) {
   const name = ctx.args.pipeline;
   ctx.setCrumbs([{ label: 'Pipelines', href: '#/pipelines' }, { label: name }]);
   const el = h('div');
   let lastSig = '', dagBox = null;
+  // The data panel keeps its own live stream and its own state, so it is
+  // built once and moved, never rebuilt by a repaint.
+  const panel = inspector({ pipeline: name });
 
   async function load() {
     const [p, ups, all] = await Promise.all([api.pipeline(name), api.updates(name, { limit: 50 }), api.pipelines().catch(() => ({ links: [] }))]);
@@ -130,13 +134,16 @@ export async function mount(ctx) {
       { label: 'Backlog', num: true, render: (s) => (s.backlog == null || s.backlog < 0 ? h('span', { class: 'muted', title: 'unknown: the source could not be read' }, '—') : s.backlog ? h('div', null, h('b', { style: { color: 'var(--status-warning-fg)' } }, countUnit(s.backlog, s.backlog_unit)), s.backlog_bytes > 0 ? h('div', { class: 'sub' }, fmtBytes(s.backlog_bytes)) : null) : h('span', { class: 'muted' }, countUnit(0, s.backlog_unit))) },
     ];
 
-    // One vertical rhythm for the whole page: the graph full width, then the
-    // run history beside the two charts it summarises, then the sources.
+    // One vertical rhythm for the whole page: the graph full width, the
+    // rows at one of its nodes under it, then the run history beside the two
+    // charts it summarises, then the sources.
     fill(el, head,
       alerts.length ? h('div', { class: 'stack', style: { marginBottom: 'var(--space-6)' } }, alerts) : null,
       kpis,
       h('div', { class: 'stack' },
         card('Pipeline graph', dagBox, { hint: lu ? `colored by update #${lu.id} · badges show each table's last recompute` : '', tools: lu ? h('a', { class: 'btn sm', href: `#/update/${encodeURIComponent(name)}/${encodeURIComponent(lu.id)}` }, 'Open update #' + lu.id) : null }),
+        card('Data at a node', panel.el, { flush: true,
+          hint: 'the rows going through one step, live while the pipeline runs · looking never writes anything' }),
         h('div', { class: 'grid g-side' },
           h('div', { class: 'stack' }, card('Update duration', durChart), card('Rows added and removed', rowsChart)),
           card('Run history', rail, { flush: true, hint: `${ups.length} shown` })),
@@ -147,7 +154,7 @@ export async function mount(ctx) {
 
   await load();
   const live = liveReloader(load, { tick: 5000, filter: (ev) => !ev.data || !ev.data.pipeline || ev.data.pipeline === name || ev.type === 'reconnected' });
-  return { el, onLive: live.onLive, destroy: live.destroy };
+  return { el, onLive: live.onLive, destroy: () => { panel.destroy(); live.destroy(); } };
 }
 
 // reconcile makes the header, the KPIs and the updates rail agree. The

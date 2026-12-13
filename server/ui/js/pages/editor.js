@@ -12,6 +12,7 @@ import { toast } from '../components.js';
 import { setCatalog, kinds, emptyDocument, nodeById, kindOf, editable } from '../editor/model.js';
 import { createCanvas } from '../editor/canvas.js';
 import { createPanel } from '../editor/panel.js';
+import { inspector } from '../inspect.js';
 
 export async function mount(ctx) {
   const pipeline = ctx.args.pipeline || ctx.query.get('pipeline') || 'untitled';
@@ -189,7 +190,19 @@ export async function mount(ctx) {
   // ---- the SQL, and the rows -----------------------------------------
 
   const sqlBox = h('pre', { class: 'ed-sql', id: 'ed-sql' });
-  const rowsBox = h('div', { class: 'ed-rows', id: 'ed-rows' });
+  // The rows of a step are shown by the dashboard's data panel, not by a
+  // table of the editor's own: a draft on this canvas and a pipeline that
+  // is running answer in the same shape, so one panel draws both, weights
+  // and all, and says that looking wrote nothing.
+  const rows = inspector({
+    pipeline,
+    draft: {
+      fetch: (ask) => api.post('/api/editor/preview', {
+        document: canvas.state.doc, node: ask.node, view: ask.view, side: ask.side, limit: ask.limit,
+      }),
+    },
+  });
+  const rowsBox = h('div', { class: 'ed-rows', id: 'ed-rows' }, rows.el);
   let tab = 'sql';
   function drawBottom() {
     clear(bottom);
@@ -206,28 +219,12 @@ export async function mount(ctx) {
     if (bottom.hidden) drawBottom();
   }
 
-  async function preview(id) {
+  function preview(id) {
     tab = 'rows';
     drawBottom();
-    clear(rowsBox).append(h('p', { class: 'ed-over' }, 'Reading a sample…'));
-    try {
-      const shown = await api.post('/api/editor/preview', { document: canvas.state.doc, node: id });
-      clear(rowsBox);
-      rowsBox.append(h('p', { class: 'ed-over' }, `${shown.rows.length} rows, over ${shown.over}.`));
-      const table = h('table', { class: 'tbl data ed-table' },
-        h('thead', null, h('tr', null, shown.columns.map((column) =>
-          h('th', null, column.name, h('span', { class: 'type-tag' }, column.type))))),
-        h('tbody', null, shown.rows.map((row) => h('tr', null, row.map((value) => h('td', null, value))))));
-      rowsBox.append(table);
-      // The Data panel, when the dashboard has one, opens on the same
-      // step. This is the only thing the editor knows about it.
-      if (window.streamDataPanel) {
-        rowsBox.append(h('button', { class: 'btn', onclick: () => window.streamDataPanel.open({
-          pipeline, node: id, document: canvas.state.doc }) }, 'Open the data panel'));
-      }
-    } catch (error) {
-      clear(rowsBox).append(h('p', { class: 'ed-problem ed-error' }, error.message));
-    }
+    const step = nodeById(canvas.state.doc, id);
+    const kind = step && kindOf(step.kind);
+    rows.setNode(id, (step && step.fields.name) || (kind && kind.label) || id);
   }
 
   // ---- saving --------------------------------------------------------
@@ -264,6 +261,6 @@ export async function mount(ctx) {
 
   return {
     el,
-    destroy() { if (events) events.close(); },
+    destroy() { rows.destroy(); if (events) events.close(); },
   };
 }

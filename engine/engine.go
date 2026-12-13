@@ -56,6 +56,7 @@ type config struct {
 	opener        storage.Opener
 	measureAlloc  bool
 	tablePolicy   table.Policy
+	taps          *Taps
 	stateBudget   int64
 	stateScratch  string
 }
@@ -99,6 +100,14 @@ func KeepCheckpoints(n int) Option { return func(c *config) { c.keep = n } }
 // time, but pipelines running at the same time call it concurrently. It
 // must be quick and must not call back into the engine's Run.
 func OnEvent(f func(Event)) Option { return func(c *config) { c.onEvent = f } }
+
+// WithTaps lets a watcher see the rows going through a running pipeline's
+// nodes, through taps. A pipeline nobody watches pays one atomic load per
+// epoch and nothing else, and a tap can never change what a pipeline
+// computes or writes: it reads the batches an epoch has already made, after
+// the epoch committed. The dashboard's data panel subscribes through the
+// same tap set; the engine never imports the server.
+func WithTaps(taps *Taps) Option { return func(cfg *config) { cfg.taps = taps } }
 
 // OnEventsFlushed calls f with a pipeline's name after its buffered
 // events have been written to the event log, so that a reader of the log
