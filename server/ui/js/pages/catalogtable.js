@@ -4,10 +4,10 @@
 // Everything but the sample comes from one request; the sample is read only
 // when its tab is opened, because it reads the table's files.
 
-import { h, fill, fmtNum, fmtBytes, fmtTime, fmtAgo, plural } from '../util.js';
+import { h, fill, fmtNum, fmtBytes, fmtTime, fmtAgo, plural, typeFamily } from '../util.js';
 import * as api from '../api.js';
 import { renderDAG } from '../dag.js';
-import { kpi, card, table, tabs, kindChip, pipelineLink, errorBox } from '../components.js';
+import { kpi, card, table, tabs, kindChip, typeTag, pipelineLink, errorBox, skeleton } from '../components.js';
 import { liveReloader } from './live.js';
 
 const enc = encodeURIComponent;
@@ -83,15 +83,17 @@ export async function mount(ctx) {
 
   // ---- panes ---------------------------------------------------------------
 
-  const columnsPane = (d) => card('Columns', table([
-    { label: '#', render: (_, i) => h('span', { class: 'muted' }, i + 1) },
-    { label: 'Column', render: (c) => h('span', { class: 'name mono' }, c.name) },
-    { label: 'Type', render: (c) => h('span', { class: 'mono', style: { color: 'var(--k-mv)' } }, c.type || '')},
-    { label: 'Nullable', render: (c) => (c.nullable ? 'yes' : h('span', { class: 'muted' }, 'NOT NULL')) },
-  ], d.columns, { compact: true, empty: 'No columns recorded yet.' }), { flush: true, hint: d.schema_history.length ? `schema version ${d.schema_history[0].version}` : null });
+  // Four short columns do not need a 1600px row: the panel keeps the name,
+  // the type and the constraint close enough to read as one line.
+  const columnsPane = (d) => h('div', { class: 'measure-narrow' }, card('Columns', table([
+    { label: '#', width: '44px', num: true, render: (_, index) => h('span', { class: 'faint' }, index + 1) },
+    { label: 'Column', render: (column) => h('span', { class: 'name mono' }, column.name) },
+    { label: 'Type', width: '34%', render: (column) => typeTag(column.type) },
+    { label: 'Nullable', width: '110px', render: (column) => (column.nullable ? h('span', { class: 'muted' }, 'yes') : h('span', { class: 'chip' }, 'not null')) },
+  ], d.columns, { compact: true, empty: 'No columns recorded yet.' }), { flush: true, hint: d.schema_history.length ? `schema version ${d.schema_history[0].version}` : null }));
 
   function samplePane(d) {
-    const host = h('div', null, h('div', { class: 'loading' }, 'Reading a snapshot…'));
+    const host = h('div', { style: { padding: 'var(--space-5)' } }, skeleton('rows', 8));
     const pick = h('select', { class: 'sel', 'aria-label': 'Rows to read', onchange: (e) => { limit = Number(e.target.value); sample = null; paint(d); } },
       LIMITS.map((n) => h('option', { value: n, selected: n === limit || null }, n + ' rows')));
     const box = card('Sample data', host, { flush: true, hint: 'read from the table at its latest version', tools: h('div', { class: 'row' }, pick, h('button', { class: 'btn sm', onclick: () => { sample = null; paint(d); } }, 'Refresh')) });
@@ -113,8 +115,8 @@ export async function mount(ctx) {
       { label: 'Writer', render: (v) => h('span', { class: 'muted mono' }, v.writer || '—') },
       { label: 'Epoch', num: true, render: (v) => (v.epoch != null ? String(v.epoch) : '—') },
       { label: 'Rows after', num: true, render: (v) => fmtNum(v.rows) },
-      { label: 'Added', num: true, render: (v) => h('span', { style: { color: 'var(--ok)' } }, '+' + fmtNum(v.rows_added || 0)) },
-      { label: 'Removed', num: true, render: (v) => h('span', { style: { color: v.rows_removed ? 'var(--failed)' : null } }, '−' + fmtNum(v.rows_removed || 0)) },
+      { label: 'Added', num: true, render: (v) => h('span', { class: ['diff-added', 'bare'] }, '+' + fmtNum(v.rows_added || 0)) },
+      { label: 'Removed', num: true, render: (v) => h('span', { class: v.rows_removed ? ['diff-removed', 'bare'] : 'faint' }, '−' + fmtNum(v.rows_removed || 0)) },
       { label: 'Files', num: true, render: (v) => fmtNum(v.files || 0) },
       { label: 'Bytes', num: true, render: (v) => fmtBytes(v.bytes || 0) },
     ], d.versions, { compact: true, empty: 'No versions committed yet.' }), { flush: true, hint: 'newest first' }),
@@ -123,7 +125,7 @@ export async function mount(ctx) {
       { label: 'Table version', render: (x) => (x.table_version != null ? 'v' + x.table_version : '—') },
       { label: 'When', render: (x) => h('span', { class: 'nowrap', title: fmtTime(x.time, true) }, fmtTime(x.time, true)) },
       { label: 'Changes', render: (x) => h('div', null, x.changes.map((c) => h('div', { class: c.startsWith('initial') ? '' : 'schema-change' }, c))) },
-      { label: 'Columns', render: (x) => h('span', { class: 'muted mono' }, x.columns.map((c) => c.name).join(', ')) },
+      { label: 'Columns', wide: true, render: (x) => h('span', { class: 'muted mono truncate' }, x.columns.map((column) => column.name).join(', ')) },
     ], d.schema_history, { compact: true, empty: 'No schema history.' }), { flush: true }));
 
   function lineagePane(d) {
@@ -205,13 +207,24 @@ export async function mount(ctx) {
   return { el, onLive: live.onLive, destroy: live.destroy };
 }
 
+// sampleGrid draws rows as a data grid: monospace values, numbers on the
+// right, the first column frozen while the rest scrolls sideways, and an
+// absent value shown as absent rather than as the word "null".
 function sampleGrid(p) {
-  const cols = p.columns.map((c) => (typeof c === 'string' ? { name: c } : c));
+  const cols = p.columns.map((column) => (typeof column === 'string' ? { name: column } : column));
   if (!p.rows.length) return h('div', { class: 'empty-state small' }, 'The table is empty.');
+  const numeric = cols.map((column) => typeFamily(column.type) === 'number');
+  const cell = (value, index) => {
+    if (value == null) return h('td', { class: ['cell-null', numeric[index] && 'num'] }, 'null');
+    const text = typeof value === 'object' ? JSON.stringify(value) : String(value);
+    return h('td', { class: [numeric[index] && 'num', index === 0 && 'pin'], title: text.length > 24 ? text : null }, text);
+  };
   return h('div', null,
-    h('div', { class: 'preview-grid' }, h('table', { class: 'tbl compact' },
-      h('thead', null, h('tr', null, cols.map((c) => h('th', null, c.name, c.type ? h('small', null, c.type) : null)))),
-      h('tbody', null, p.rows.map((r) => h('tr', null, (Array.isArray(r) ? r : cols.map((c) => r[c.name])).map((v) => h('td', { class: v == null ? 'null' : null }, v == null ? 'null' : typeof v === 'object' ? JSON.stringify(v) : String(v)))))))),
-    h('div', { class: 'muted', style: { padding: '8px 12px', fontSize: '11.5px' } },
-      `${plural(p.rows.length, 'row')} of ${fmtNum(p.total ?? p.rows.length)}${p.truncated ? ' (capped at the limit)' : ''}${p.version != null ? ` · version ${p.version}` : ''}`));
+    h('div', { class: 'preview-grid' }, h('table', { class: 'tbl compact data' },
+      h('thead', null, h('tr', null, cols.map((column, index) => h('th', { class: [numeric[index] && 'num', index === 0 && 'pin'] },
+        column.name, column.type ? h('small', null, column.type) : null)))),
+      h('tbody', null, p.rows.map((row) => h('tr', null, (Array.isArray(row) ? row : cols.map((column) => row[column.name])).map(cell)))))),
+    h('div', { class: 'panel-foot' },
+      `${plural(p.rows.length, 'row')} of ${fmtNum(p.total ?? p.rows.length)}${p.truncated ? ' (capped at the limit)' : ''}`,
+      p.version != null ? h('span', null, `version ${p.version}`) : null));
 }

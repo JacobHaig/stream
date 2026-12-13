@@ -25,7 +25,8 @@ function applyAttrs(el, attrs) {
   for (const [k, v] of Object.entries(attrs)) {
     if (v == null || v === false) continue;
     if (k === 'class') el.setAttribute('class', Array.isArray(v) ? v.filter(Boolean).join(' ') : v);
-    else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+    // a custom property needs setProperty; assigning it as a field is a no-op
+    else if (k === 'style' && typeof v === 'object') for (const [prop, val] of Object.entries(v)) { if (prop.startsWith('--')) el.style.setProperty(prop, val); else el.style[prop] = val; }
     else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
     else if (k === 'html') el.innerHTML = v;
     else el.setAttribute(k, v === true ? '' : v);
@@ -197,6 +198,32 @@ export function stateClass(st) {
     case 'skipped': return 'skipped';
     default: return 'idle';
   }
+}
+
+// The design system's mark colour for a state: what a bar, a stroke or a
+// sparkline drawn for that state is filled with. Text takes the -fg token
+// instead, through the .badge and .dot classes.
+const STATE_COLORS = {
+  ok: 'var(--status-ok-solid)',
+  running: 'var(--status-running-solid)',
+  recomputing: 'var(--status-recompute-solid)',
+  failed: 'var(--status-error-solid)',
+  queued: 'var(--status-waiting-solid)',
+  waiting: 'var(--status-warning-solid)',
+};
+export const stateColor = (st) => STATE_COLORS[stateClass(st)] || 'var(--status-blocked-solid)';
+
+// A SQL type name → the design system's data-type family, so the same kind of
+// value is the same colour everywhere a type or a cell is shown.
+export function typeFamily(sqlType) {
+  const name = String(sqlType || '').toUpperCase();
+  if (/BOOL/.test(name)) return 'bool';
+  if (/TIMESTAMP|DATE|TIME|INTERVAL/.test(name)) return 'time';
+  if (/INT|DECIMAL|NUMERIC|FLOAT|DOUBLE|REAL|LONG|SHORT|BYTE(?!S)/.test(name)) return 'number';
+  if (/BINARY|BYTES|BLOB/.test(name)) return 'binary';
+  if (/STRUCT|ARRAY|MAP|JSON|ROW|LIST/.test(name)) return 'complex';
+  if (/CHAR|STRING|TEXT|UUID/.test(name)) return 'string';
+  return 'null';
 }
 
 export function debounce(fn, ms) {

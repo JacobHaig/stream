@@ -81,7 +81,7 @@ func schemaText(s *row.Schema) string {
 }
 
 func newExplain(o string, detail string, s *row.Schema, children ...*op) *Explain {
-	e := &Explain{Op: o, Detail: detail, Schema: schemaText(s), NodeID: -1}
+	e := &Explain{Op: o, Detail: detail, Schema: schemaText(s), Columns: s, NodeID: -1}
 	for _, c := range children {
 		e.Children = append(e.Children, c.explain)
 	}

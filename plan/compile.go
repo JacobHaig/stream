@@ -49,9 +49,13 @@ type TableInfo struct {
 
 // Explain is one operator of a compiled table, as the dashboard shows it.
 type Explain struct {
-	Op       string     // operator: scan, filter, project, aggregate, join, union, distinct, table
-	Detail   string     // expression text, such as the filter condition
-	Schema   string     // output columns, such as "a int, b string"
+	Op     string // operator: scan, filter, project, aggregate, join, union, distinct, table
+	Detail string // expression text, such as the filter condition
+	Schema string // output columns, such as "a int, b string"
+	// Columns are the same columns as Schema, typed. A front end that
+	// offers the columns reaching an operator reads these instead of
+	// parsing Schema. It is nil only when the operator has no schema.
+	Columns  *row.Schema
 	NodeID   int        // dataflow node that runs it (-1 when fused into its parent)
 	Children []*Explain // inputs
 }

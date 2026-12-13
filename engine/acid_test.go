@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	dyn "github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/internal/crashfs"
@@ -43,6 +44,19 @@ type acidCase struct {
 	// spine keeps the pipeline's keyed operator state on local disk,
 	// under the lake's scratch directory, instead of in Go maps.
 	spine bool
+	// arrive, if set, puts the lines of one day in the landing folder in
+	// place of one file written now. A case sets it to control when a
+	// file appears and what modification time it carries.
+	arrive func(testCase acidCase, lake *lake, store *crashfs.Store, day int)
+}
+
+// drop puts the lines of one day in the landing folder.
+func (testCase acidCase) drop(lake *lake, store *crashfs.Store, day int) {
+	if testCase.arrive != nil {
+		testCase.arrive(testCase, lake, store, day)
+		return
+	}
+	lake.drop(testCase.days[day]...)
 }
 
 // run runs one pass of the case's run-th definition with a fresh engine,
@@ -160,10 +174,58 @@ func acidCases() []acidCase {
 		def:    func(lake *lake, _ int) *dyn.Pipeline { return joinPipeline(lake) },
 		tables: joinTables,
 		days:   joinDays,
+	}, {
+		// The recorded epoch reads a file that arrived with an old
+		// modification time, below the source's read watermark, and the
+		// same epoch passes the watermark over the file before it. So its
+		// writes hold a read-set segment, and the crash matrix covers the
+		// file being read exactly once however the crash cuts the epoch.
+		name:   backdatedCase,
+		def:    plain,
+		arrive: backdatedArrival,
+		tables: medallionTables,
+		days: [][]string{
+			{`{"id":1,"user":"a","amount":10}`},
+			{`{"id":2,"user":"b","amount":3}`, `{"id":3,"user":"a","amount":4}`},
+			{`{"id":4,"user":"c","amount":7}`},
+		},
 	}}
 }
 
 const plainRefreshCase = "medallion_full_refresh"
+
+const backdatedCase = "medallion_backdated_arrival"
+
+// backdatedArrival puts the lines of one day in the landing folder the way
+// a writer that keeps a file's old modification time does: cp -p, rsync
+// -t, tar -x and a git checkout all leave files that way.
+//
+// A file is only back-dated once the watermark has passed something, and
+// the watermark only moves when an epoch runs. So the first file is two
+// hours old, the file of day 1 is one hour old and the epoch that reads it
+// moves the watermark over the first, and the second file of day 1 is
+// three hours old, which puts it below that watermark. Every file is given
+// its age before it is read, because a file whose time moves after it was
+// recorded is a different thing to test.
+func backdatedArrival(testCase acidCase, lake *lake, store *crashfs.Store, day int) {
+	switch day {
+	case 0:
+		dropAged(lake, store, 2*time.Hour, testCase.days[0][0])
+	case 1:
+		dropAged(lake, store, time.Hour, testCase.days[1][0])
+		testCase.mustRun(lake.t, lake, 0)
+		dropAged(lake, store, 3*time.Hour, testCase.days[1][1])
+	default:
+		lake.drop(testCase.days[day]...)
+	}
+}
+
+// dropAged writes one landing file and gives it a modification time back
+// of now, as a writer that keeps a file's own time leaves it.
+func dropAged(lake *lake, store *crashfs.Store, back time.Duration, lines ...string) {
+	lake.drop(lines...)
+	store.Age(fmt.Sprintf("landing/day-%03d.json", lake.files), back)
+}
 
 // acidPolicy maintains after every epoch, with thresholds that a table of
 // a few rows crosses at once and a retention that reaches the files the
@@ -271,6 +333,19 @@ func lastEpochs(t *testing.T, lake *lake, pipeline string, names []string) map[s
 	return out
 }
 
+// committedEpoch returns the epoch the pipeline last committed. The
+// recorded run is one epoch for most cases, but a case that has to put
+// its source somewhere first runs epochs of its own, so which epoch was
+// recorded is read rather than assumed.
+func committedEpoch(t *testing.T, lake *lake, pipeline string) uint64 {
+	t.Helper()
+	checkpoint, err := ReadCheckpoint(t.Context(), lake.ckpt, pipeline)
+	if err != nil {
+		t.Fatalf("read the checkpoints of %s: %v", pipeline, err)
+	}
+	return checkpoint.Epoch
+}
+
 func sameTables(got, want map[string]map[string]int64) bool {
 	if len(got) != len(want) {
 		return false
@@ -318,15 +393,19 @@ func runCrashMatrix(t *testing.T, testCase acidCase) {
 	// its writes marked.
 	rec := crashfs.New()
 	lake := crashLake(t, rec, 0)
-	lake.drop(testCase.days[0]...)
+	testCase.drop(lake, rec, 0)
 	testCase.mustRun(t, lake, 0)
-	before := snap(t, lake, testCase.tables)
 	pipeline := testCase.def(lake, 1).Name()
 
-	lake.drop(testCase.days[1]...)
+	testCase.drop(lake, rec, 1)
+	// After the last drop, because a case may run an epoch of its own to
+	// put the source where the recorded epoch needs it.
+	before := snap(t, lake, testCase.tables)
+	landed := lake.files
 	mark := rec.Mark()
 	testCase.mustRun(t, lake, 1)
 	end := rec.Len()
+	recorded := committedEpoch(t, lake, pipeline)
 	after := snap(t, lake, testCase.tables)
 	if sameTables(before, after) {
 		t.Fatalf("the recorded run changed nothing; the matrix would prove nothing")
@@ -343,13 +422,13 @@ func runCrashMatrix(t *testing.T, testCase acidCase) {
 	// The reference: the final definition over the same days, from scratch.
 	refStore := crashfs.New()
 	ref := crashLake(t, refStore, 0)
-	ref.drop(testCase.days[0]...)
-	ref.drop(testCase.days[1]...)
+	testCase.drop(ref, refStore, 0)
+	testCase.drop(ref, refStore, 1)
 	testCase.mustRun(t, ref, 2)
 	if got := snap(t, ref, testCase.tables); !sameTables(got, after) {
 		t.Fatalf("the recorded run does not equal a clean run:%s\nwant:%s", showTables(got), showTables(after))
 	}
-	ref.drop(testCase.days[2]...)
+	testCase.drop(ref, refStore, 2)
 	testCase.mustRun(t, ref, 3)
 	third := snap(t, ref, testCase.tables)
 
@@ -366,7 +445,7 @@ func runCrashMatrix(t *testing.T, testCase acidCase) {
 			}
 			t.Run(name, func(t *testing.T) {
 				img := rec.Image(at, crashVariant.model, crashVariant.tear)
-				checkCrashImage(t, testCase, img, pipeline, before, after, third, lake.scratch)
+				checkCrashImage(t, testCase, img, landed, pipeline, recorded, before, after, third, lake.scratch)
 			})
 		}
 	}
@@ -375,11 +454,11 @@ func runCrashMatrix(t *testing.T, testCase acidCase) {
 // checkCrashImage checks one store a crash could have left: what the next
 // process finds, that a rerun converges on the clean result, and that the
 // pipeline keeps working for one more epoch.
-func checkCrashImage(t *testing.T, testCase acidCase, img *crashfs.Store, pipeline string,
-	before, after, third map[string]map[string]int64, spineSource string,
+func checkCrashImage(t *testing.T, testCase acidCase, img *crashfs.Store, landed int, pipeline string,
+	recorded uint64, before, after, third map[string]map[string]int64, spineSource string,
 ) {
 	t.Helper()
-	crashedLake := crashLake(t, img, 2)
+	crashedLake := crashLake(t, img, landed)
 	if testCase.spine {
 		// The scratch disk is the machine's and survives the crash, so the
 		// image starts from the state the recorded run left on it. Runs
@@ -411,7 +490,7 @@ func checkCrashImage(t *testing.T, testCase acidCase, img *crashfs.Store, pipeli
 
 	// 2. The commit record is the point of truth: if the new epoch is
 	// committed, its tables, its state and its offsets must be there too.
-	if checkpoint.Epoch >= 2 && !checkpoint.RefreshPending {
+	if checkpoint.Epoch >= recorded && !checkpoint.RefreshPending {
 		if !sameTables(got, after) {
 			t.Fatalf("epoch %d is committed, but the tables are not at it:%s\nwant:%s",
 				checkpoint.Epoch, showTables(got), showTables(after))
@@ -439,7 +518,7 @@ func checkCrashImage(t *testing.T, testCase acidCase, img *crashfs.Store, pipeli
 	}
 
 	// 4. The pipeline still works: one more epoch of new data.
-	crashedLake.drop(testCase.days[2]...)
+	testCase.drop(crashedLake, img, 2)
 	if err := testCase.run(crashedLake, 3); err != nil {
 		t.Fatalf("the epoch after recovery failed: %v", err)
 	}

@@ -62,7 +62,7 @@ export async function mount(ctx) {
             h('dt', null, 'State'), h('dd', null, stateBadge(f.state)),
             h('dt', null, 'Decision'), h('dd', null, decisionBadge(f.decision) || '—', f.decision?.reason ? h('div', { class: 'muted', style: { marginTop: '4px' } }, f.decision.reason) : null),
             h('dt', null, 'Rows read'), h('dd', null, fmtNum(f.rows_read)),
-            h('dt', null, 'Rows written'), h('dd', null, h('span', { style: { color: 'var(--ok)' } }, '+' + fmtNum(f.rows_added)), '  ', h('span', { style: { color: 'var(--failed)' } }, '−' + fmtNum(f.rows_removed))),
+            h('dt', null, 'Rows written'), h('dd', null, h('span', { style: { color: 'var(--status-ok-fg)' } }, '+' + fmtNum(f.rows_added)), '  ', h('span', { style: { color: 'var(--status-error-fg)' } }, '−' + fmtNum(f.rows_removed))),
             h('dt', null, 'Bytes written'), h('dd', null, f.bytes ? fmtBytes(f.bytes) : '—'),
             h('dt', null, 'Duration'), h('dd', { title: overheadTitle(f) }, flowDurLabel(f, true)),
             f.stages.length ? [h('dt', null, 'Stages'), h('dd', null, f.stages.map((s) => `${s.name} ${s.duration_ms == null ? '…' : fmtDur(s.duration_ms)}`).join(' · '))] : null),
@@ -75,8 +75,8 @@ export async function mount(ctx) {
             { label: 'Expectation', render: (e) => h('div', null, h('div', { class: 'name' }, e.name), e.rule || e.expr ? h('div', { class: 'sub mono' }, e.rule || e.expr) : null) },
             { label: 'Policy', render: (e) => h('span', { class: 'chip' }, e.policy || 'warn') },
             { label: 'Passed', num: true, render: (e) => fmtNum(e.passed) },
-            { label: 'Failed', num: true, render: (e) => (e.failed ? h('b', { style: { color: 'var(--failed)' } }, fmtNum(e.failed)) : '0') },
-            { label: '', render: (e) => h('div', { style: { width: '80px' } }, meter([{ value: e.passed, color: 'var(--ok)', name: 'passed' }, { value: e.failed, color: 'var(--failed)', name: 'failed' }])) },
+            { label: 'Failed', num: true, render: (e) => (e.failed ? h('b', { style: { color: 'var(--status-error-fg)' } }, fmtNum(e.failed)) : '0') },
+            { label: '', render: (e) => h('div', { style: { width: '80px' } }, meter([{ value: e.passed, color: 'var(--status-ok-fg)', name: 'passed' }, { value: e.failed, color: 'var(--status-error-fg)', name: 'failed' }])) },
           ], exps, { compact: true }) : h('p', { class: 'muted', style: { margin: 0 } }, 'This table has no expectations.'))));
     } else if (tab === 'operators') box.append(operatorList(f.operators));
     else if (tab === 'plan') box.append(f.plan ? codeBlock(f.plan, 'plan') : h('p', { class: 'muted' }, 'No plan recorded.'));
@@ -141,7 +141,7 @@ export async function mount(ctx) {
           h('span', null, 'Pipeline ', pipelineLink(name)),
           h('span', null, 'Cause: ', causeText(u.cause), u.reason ? h('span', { class: 'muted' }, ' · ' + u.reason) : null),
           h('span', { title: fmtTime(u.started, true) }, 'Started ', fmtTime(u.started, true), ` (${fmtAgo(u.started)})`),
-          u.retries ? h('span', { style: { color: 'var(--waiting)' } }, `${u.retries} retr${u.retries === 1 ? 'y' : 'ies'}`) : null)),
+          u.retries ? h('span', { style: { color: 'var(--status-warning-fg)' } }, `${u.retries} retr${u.retries === 1 ? 'y' : 'ies'}`) : null)),
       h('div', { class: 'actions' },
         nav(older, '← Older'), nav(newer, 'Newer →'),
         running ? h('button', { class: 'btn danger', onclick: async () => { if (await confirmDialog('Cancel this update?', 'It stops between steps; committed tables stay correct.', 'Cancel update', true)) { try { await api.control(name, 'cancel'); toast('Cancel requested'); } catch (e) { toast(e.message, true); } } } }, 'Cancel') : null));
@@ -161,12 +161,12 @@ export async function mount(ctx) {
 
     const alerts = [];
     if (u.error) alerts.push(errorBox(u.state === 'canceled' ? 'Canceled' : 'Update failed', u.error));
-    if (u.epochs_elided) alerts.push(h('div', { class: 'warn-box', style: { borderColor: 'var(--border)', background: 'var(--panel-2)' } },
+    if (u.epochs_elided) alerts.push(h('div', { class: 'warn-box', style: { borderColor: 'var(--border)', background: 'var(--surface-raised)' } },
       h('b', null, `${plural(u.epochs_elided, 'epoch')} not shown. `),
       `This update ran epochs ${u.first_epoch ?? '?'} to ${u.last_epoch ?? '?'}; the first and last 50 are kept${u.events_elided ? `, and ${plural(u.events_elided, 'event')} in between are left out` : ''}.`));
     if (u.state === 'waiting' && u.message) alerts.push(h('div', { class: 'warn-box' }, h('b', null, 'Waiting for input. '), u.message));
-    if (u.schema_changes.length) alerts.push(h('div', { class: 'warn-box', style: { borderColor: 'color-mix(in srgb, var(--k-source) 45%, transparent)', background: 'color-mix(in srgb, var(--k-source) 7%, transparent)' } },
-      h('b', { style: { color: 'var(--k-source)' } }, 'Schema changed. '), u.schema_changes.join(' · ')));
+    if (u.schema_changes.length) alerts.push(h('div', { class: 'warn-box', style: { borderColor: 'color-mix(in srgb, var(--kind-source) 45%, transparent)', background: 'color-mix(in srgb, var(--kind-source) 7%, transparent)' } },
+      h('b', { style: { color: 'var(--kind-source)' } }, 'Schema changed. '), u.schema_changes.join(' · ')));
 
     // graph of the pipeline, colored by this update's flows
     let graphCard = null;
@@ -208,10 +208,10 @@ export async function mount(ctx) {
       { label: 'State', render: (f) => stateBadge(f.state) },
       { label: 'Decision', render: (f) => decisionBadge(f.decision) || '—' },
       { label: 'Read', num: true, render: (f) => fmtNum(f.rows_read) },
-      { label: 'Added', num: true, render: (f) => h('span', { style: { color: f.rows_added ? 'var(--ok)' : null } }, '+' + fmtNum(f.rows_added)) },
-      { label: 'Removed', num: true, render: (f) => h('span', { style: { color: f.rows_removed ? 'var(--failed)' : null } }, '−' + fmtNum(f.rows_removed)) },
+      { label: 'Added', num: true, render: (f) => h('span', { style: { color: f.rows_added ? 'var(--status-ok-fg)' : null } }, '+' + fmtNum(f.rows_added)) },
+      { label: 'Removed', num: true, render: (f) => h('span', { style: { color: f.rows_removed ? 'var(--status-error-fg)' : null } }, '−' + fmtNum(f.rows_removed)) },
       { label: 'Bytes', num: true, render: (f) => (f.bytes ? fmtBytes(f.bytes) : '—') },
-      { label: 'Expectations', render: (f) => (f.expectations.length ? h('div', { style: { minWidth: '110px' } }, h('div', { class: 'sub' }, `${fmtNum(sum(f.expectations, (e) => e.failed))} failed`), meter([{ value: sum(f.expectations, (e) => e.passed), color: 'var(--ok)', name: 'passed' }, { value: sum(f.expectations, (e) => e.failed), color: 'var(--failed)', name: 'failed' }])) : h('span', { class: 'muted' }, '—')) },
+      { label: 'Expectations', render: (f) => (f.expectations.length ? h('div', { style: { minWidth: '110px' } }, h('div', { class: 'sub' }, `${fmtNum(sum(f.expectations, (e) => e.failed))} failed`), meter([{ value: sum(f.expectations, (e) => e.passed), color: 'var(--status-ok-fg)', name: 'passed' }, { value: sum(f.expectations, (e) => e.failed), color: 'var(--status-error-fg)', name: 'failed' }])) : h('span', { class: 'muted' }, '—')) },
       { label: 'Schema', render: (f) => (f.schema_changes.length ? h('span', { class: 'schema-change' }, f.schema_changes.join('; ')) : h('span', { class: 'muted' }, '—')) },
       { label: 'Duration', num: true, render: (f) => (f.duration_ms == null ? (f.state === 'running' ? h('span', { class: 'live-dur' }, 'running…') : '—') : h('span', { title: overheadTitle(f) }, flowDurLabel(f))) },
     ];

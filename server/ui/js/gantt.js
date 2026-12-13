@@ -25,7 +25,7 @@ export const STAGE_COLORS = {
   write: 'var(--stage-write)', checkpoint: 'var(--stage-checkpoint)', wait: 'var(--stage-wait)',
   run: 'var(--stage-compute)', epoch: 'var(--stage-read)',
 };
-const stageColor = (n) => STAGE_COLORS[n] || 'var(--c6)';
+const stageColor = (n) => STAGE_COLORS[n] || 'var(--series-6)';
 
 // gantt({rows:[{id, label, sub, badge, state, start, dur, segments:[{name,start,dur}],
 //   children:[{label, sub, start, dur, tip}], detail: () => Element}], total, expanded:Set, onToggle})
@@ -173,7 +173,7 @@ function opNode(o, flow, span) {
     key: span ? span.key : flow.key + '-op' + o.id, kind: 'operator', opKind: o.kind, name: o.label || o.kind,
     start: span ? span.start : flow.start, dur: timed ? time : null, timed, state: span?.state || '', sub: o.expr || '',
     meta: origin === 'skipped' ? ORIGIN_LABEL.skipped : origin ? `${rowsWord(o.rows_out)} · ${ORIGIN_LABEL[origin] || origin}` : timed && !o.rows_out && !rowsIn ? '0 rows · no new input' : rows, children: span ? span.children : [],
-    tip: `<div class="tt-title">${esc(o.label || o.kind)} <span style="color:var(--muted);font-weight:500">${esc(o.kind)}</span></div>`
+    tip: `<div class="tt-title">${esc(o.label || o.kind)} <span style="color:var(--text-muted);font-weight:500">${esc(o.kind)}</span></div>`
       + (o.expr ? `<div class="tt-note mono" style="border:0;margin:0 0 6px;padding:0">${esc(o.expr)}</div>` : '')
       + (origin ? `<div class="tt-kv"><span>Origin</span><b>${esc(ORIGIN_LABEL[origin] || origin)}</b></div>` : '')
       + `<div class="tt-kv"><span>Rows in → out</span><b>${rowsIn ? esc(fmtRows(rowsIn)) : 'not reported'} → ${esc(fmtRows(o.rows_out))}</b></div>`
@@ -186,7 +186,7 @@ function opNode(o, flow, span) {
 const rowsWord = (n) => `${fmtRows(n ?? 0)} ${n === 1 ? 'row' : 'rows'}`;
 const fmtRows = (n) => (n == null ? '—' : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e4 ? (n / 1e3).toFixed(1) + 'k' : String(n));
 
-const SPAN_COLORS = { update: 'var(--stage-plan)', epoch: 'var(--stage-read)', flow: 'var(--stage-compute)', operator: 'var(--k-mv)' };
+const SPAN_COLORS = { update: 'var(--stage-plan)', epoch: 'var(--stage-read)', flow: 'var(--stage-compute)', operator: 'var(--kind-materialized-view)' };
 
 // traceGantt renders the span tree: one row per span, indented by depth,
 // collapsible. A span without a duration is drawn as a thin marker with
@@ -221,7 +221,7 @@ export function traceGantt(roots, o) {
       row.classList.add('elided');
       track.append(h('div', { class: 'g-elided' }), h('span', { class: 'g-meta untimed elided-note', style: { left: '8px' } }, `${n.attrs.elided != null && !isNaN(+n.attrs.elided) ? (+n.attrs.elided === 1 ? '1 epoch' : `${+n.attrs.elided} epochs`) + ' ' : ''}left out to keep the update small`));
     } else if ((dur != null && dur > 0) || zero) {
-      const bar = h('div', { class: ['g-bar', 'plain', running && 'running'], style: { left: pct(n.start) + '%', width: `max(3px, ${pct(dur)}%)`, background: n.kind === 'stage' ? stageColor(n.name) : SPAN_COLORS[n.kind] || 'var(--c6)' } });
+      const bar = h('div', { class: ['g-bar', 'plain', running && 'running'], style: { left: pct(n.start) + '%', width: `max(3px, ${pct(dur)}%)`, background: n.kind === 'stage' ? stageColor(n.name) : SPAN_COLORS[n.kind] || 'var(--series-6)' } });
       track.append(bar);
       if (n.meta) {
         // the label goes after the bar, or before it when the bar reaches the right edge

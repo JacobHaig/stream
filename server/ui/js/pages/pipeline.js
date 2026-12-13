@@ -1,6 +1,6 @@
 // #/pipeline/NAME — one pipeline: its table graph, updates, sources, trends.
 
-import { h, fill, fmtNum, fmtBytes, fmtDur, fmtAgo, fmtIn, fmtTime, triggerText, stateClass, esc, now, clear, sum, plural, OPEN, countUnit } from '../util.js';
+import { h, fill, fmtNum, fmtBytes, fmtDur, fmtAgo, fmtIn, fmtTime, triggerText, stateClass, stateColor, esc, now, clear, sum, plural, OPEN, countUnit } from '../util.js';
 import * as api from '../api.js';
 import { barChart } from '../charts.js';
 import { renderDAG, nodeTipHTML } from '../dag.js';
@@ -58,7 +58,7 @@ export async function mount(ctx) {
     const alerts = [];
     if (p.state === 'failed' && (p.error || last?.error)) alerts.push(errorBox(`Update #${last?.id ?? ''} failed`, p.error || last.error));
     if (p.state === 'waiting' && p.waiting) alerts.push(h('div', { class: 'warn-box' }, h('b', null, 'Waiting for input. '), p.waiting));
-    if (p.state === 'queued' && p.queued) alerts.push(h('div', { class: 'warn-box', style: { borderColor: 'var(--border-strong)', background: 'var(--panel)' } }, h('b', { style: { color: 'var(--queued)' } }, 'Queued. '), p.queued.reason || ''));
+    if (p.state === 'queued' && p.queued) alerts.push(h('div', { class: 'warn-box', style: { borderColor: 'var(--border-strong)', background: 'var(--surface-panel)' } }, h('b', { style: { color: 'var(--status-waiting-fg)' } }, 'Queued. '), p.queued.reason || ''));
 
     const kpis = h('div', { class: 'kpis' },
       kpi(cur ? 'Running for' : 'Last duration', cur ? fmtDur(now() - cur.started) : fmtDur(last?.duration_ms), { accent: cur ? 'running' : null, d: lu ? `update #${lu.id} · ${fmtAgo(lu.started)}` : 'no updates yet' }),
@@ -78,17 +78,17 @@ export async function mount(ctx) {
     // updates rail
     const rail = h('div', { class: 'update-list' }, ups.length ? ups.map((u) => h('a', { class: 'uitem', href: `#/update/${encodeURIComponent(name)}/${encodeURIComponent(u.id)}` },
       dot(u.state),
-      h('span', { class: 't' }, `#${u.id}`, h('span', { class: 'muted', style: { fontWeight: 400, marginLeft: '8px' }, title: u.reason || '' }, causeText(u.cause))),
+      h('span', { class: 't' }, `#${u.id}`, h('span', { class: 'muted', style: { fontWeight: 'var(--weight-regular)', marginLeft: 'var(--space-4)' }, title: u.reason || '' }, causeText(u.cause))),
       h('span', { class: 'r' }, u.state === 'running' ? h('span', { class: 'live-dur' }, fmtDur(now() - u.started) + '…') : fmtDur(u.duration_ms)),
       h('span', { class: 'm' }, h('span', { title: fmtTime(u.started, true) }, fmtAgo(u.started)), h('span', null, `+${fmtNum(u.rows_added)} −${fmtNum(u.rows_removed)}`),
-        u.full_refresh ? h('span', { style: { color: 'var(--k-sink)' } }, 'full refresh') : u.recomputed.length ? h('span', { style: { color: 'var(--recomputing)' } }, 'recompute') : null,
+        u.full_refresh ? h('span', { class: 'dec dec-full_refresh' }, 'full refresh') : u.recomputed.length ? h('span', { class: 'dec dec-recompute' }, 'recompute') : null,
         u.schema_changes.length ? h('span', { class: 'schema-change' }, 'schema') : null,
-        u.exp_failed ? h('span', { style: { color: 'var(--waiting)' } }, `${fmtNum(u.exp_failed)} exp. failed`) : null))) : h('div', { class: 'empty-state small' }, 'No updates yet'));
+        u.exp_failed ? h('span', { class: 'dec dec-waiting' }, `${fmtNum(u.exp_failed)} failed`) : null))) : h('div', { class: 'empty-state small' }, 'No updates yet'));
 
     const chrono = ups.slice().reverse();
     const durChart = barChart({
       bars: chrono.map((u) => ({
-        value: u.duration_ms ?? (u.started ? now() - u.started : 0), color: `var(--${stateClass(u.state) === 'ok' ? 'c1' : stateClass(u.state)})`,
+        value: u.duration_ms ?? (u.started ? now() - u.started : 0), color: stateColor(u.state),
         tip: `<div class="tt-title">Update #${esc(u.id)}</div><div class="tt-kv"><span>State</span><b>${esc(u.state)}</b></div><div class="tt-kv"><span>Cause</span><b>${esc(u.cause)}</b></div><div class="tt-kv"><span>Duration</span><b>${esc(fmtDur(u.duration_ms))}</b></div>`,
         onClick: () => { location.hash = `#/update/${encodeURIComponent(name)}/${encodeURIComponent(u.id)}`; },
       })),
@@ -96,35 +96,35 @@ export async function mount(ctx) {
     });
     const rowsChart = barChart({
       bars: chrono.map((u) => ({
-        stack: [{ value: u.rows_added, color: 'var(--ok)' }, { neg: -u.rows_removed, color: 'var(--failed)' }],
+        stack: [{ value: u.rows_added, color: 'var(--status-ok-solid)' }, { neg: -u.rows_removed, color: 'var(--status-error-solid)' }],
         tip: `<div class="tt-title">Update #${esc(u.id)}</div><div class="tt-kv"><span>Added</span><b>+${esc(fmtNum(u.rows_added))}</b></div><div class="tt-kv"><span>Removed</span><b>−${esc(fmtNum(u.rows_removed))}</b></div>` + (u.recomputed.length ? `<div class="tt-note">Recomputed: ${esc(u.recomputed.join(', '))}</div>` : ''),
         onClick: () => { location.hash = `#/update/${encodeURIComponent(name)}/${encodeURIComponent(u.id)}`; },
       })),
-      height: 170, xLabel: (i) => '#' + chrono[i].id, legend: [{ name: 'Rows added', color: 'var(--ok)' }, { name: 'Rows removed', color: 'var(--failed)' }],
+      height: 170, xLabel: (i) => '#' + chrono[i].id, legend: [{ name: 'Rows added', color: 'var(--status-ok-solid)' }, { name: 'Rows removed', color: 'var(--status-error-solid)' }],
     });
 
     const srcCols = [
-      { label: 'Source', render: (s) => h('div', null, h('div', { class: 'name' }, s.kind === 'table' && s.name.includes('.') ? h('a', { href: `#/table/${s.name.split('.').map(encodeURIComponent).join('/')}` }, s.name) : s.name), h('div', { class: 'sub mono' }, s.path || ''), s.error ? h('div', { class: 'sub mono', style: { color: 'var(--failed)', maxWidth: '520px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: s.error }, s.error) : null) },
+      { label: 'Source', render: (s) => h('div', null, h('div', { class: 'name' }, s.kind === 'table' && s.name.includes('.') ? h('a', { href: `#/table/${s.name.split('.').map(encodeURIComponent).join('/')}` }, s.name) : s.name), h('div', { class: 'sub mono' }, s.path || ''), s.error ? h('div', { class: 'sub mono', style: { color: 'var(--status-error-fg)', maxWidth: '520px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: s.error }, s.error) : null) },
       { label: 'Kind', render: (s) => h('span', { class: 'chip kind kind-' + (s.kind === 'table' ? 'external' : 'source') }, s.kind === 'table' ? 'upstream table' : `files${s.format ? ' · ' + s.format : ''}`) },
       { label: 'Last check', render: (s) => whenCell(s.last_check) },
       { label: 'Last new input', render: (s) => whenCell(s.last_new_input) },
       { label: 'Position', render: (s) => h('span', { class: 'mono sub' }, s.offset || '—') },
       { label: 'Poll', num: true, render: (s) => fmtDur(s.poll_ms) },
-      { label: 'Backlog', num: true, render: (s) => (s.backlog == null || s.backlog < 0 ? h('span', { class: 'muted', title: 'unknown: the source could not be read' }, '—') : s.backlog ? h('div', null, h('b', { style: { color: 'var(--waiting)' } }, countUnit(s.backlog, s.backlog_unit)), s.backlog_bytes > 0 ? h('div', { class: 'sub' }, fmtBytes(s.backlog_bytes)) : null) : h('span', { class: 'muted' }, countUnit(0, s.backlog_unit))) },
+      { label: 'Backlog', num: true, render: (s) => (s.backlog == null || s.backlog < 0 ? h('span', { class: 'muted', title: 'unknown: the source could not be read' }, '—') : s.backlog ? h('div', null, h('b', { style: { color: 'var(--status-warning-fg)' } }, countUnit(s.backlog, s.backlog_unit)), s.backlog_bytes > 0 ? h('div', { class: 'sub' }, fmtBytes(s.backlog_bytes)) : null) : h('span', { class: 'muted' }, countUnit(0, s.backlog_unit))) },
     ];
 
+    // One vertical rhythm for the whole page: the graph full width, then the
+    // run history beside the two charts it summarises, then the sources.
     fill(el, head,
-      alerts.length ? h('div', { class: 'stack', style: { marginBottom: '16px' } }, alerts) : null,
+      alerts.length ? h('div', { class: 'stack', style: { marginBottom: 'var(--space-6)' } }, alerts) : null,
       kpis,
-      // the graph gets the full width; the updates rail sits beside the charts
-      card('Pipeline graph', dagBox, { hint: lu ? `colored by update #${lu.id} · badges show each table's last recompute` : '', tools: lu ? h('a', { class: 'btn sm', href: `#/update/${encodeURIComponent(name)}/${encodeURIComponent(lu.id)}` }, 'Open update #' + lu.id) : null }),
-      h('div', { style: { height: '16px' } }),
-      h('div', { class: 'grid g-side-l' },
-        card('Updates', rail, { flush: true, hint: `${ups.length} shown` }),
-        h('div', { class: 'stack' }, card('Update duration', durChart), card('Rows added and removed', rowsChart))),
-      h('div', { style: { height: '16px' } }),
-      card('Sources', table(srcCols, p.sources, { empty: 'No sources.' }), { flush: true, hint: `total backlog ${fmtNum(sum(p.sources, (s) => Math.max(0, s.backlog || 0)))}${sum(p.sources, (s) => s.backlog_bytes || 0) ? ' · ' + fmtBytes(sum(p.sources, (s) => s.backlog_bytes || 0)) : ''}` }),
-      p.config ? h('div', { style: { marginTop: '16px' } }, card('Configuration', h('pre', { class: 'code' }, JSON.stringify(p.config, null, 2)))) : null);
+      h('div', { class: 'stack' },
+        card('Pipeline graph', dagBox, { hint: lu ? `colored by update #${lu.id} · badges show each table's last recompute` : '', tools: lu ? h('a', { class: 'btn sm', href: `#/update/${encodeURIComponent(name)}/${encodeURIComponent(lu.id)}` }, 'Open update #' + lu.id) : null }),
+        h('div', { class: 'grid g-side' },
+          h('div', { class: 'stack' }, card('Update duration', durChart), card('Rows added and removed', rowsChart)),
+          card('Run history', rail, { flush: true, hint: `${ups.length} shown` })),
+        card('Sources', table(srcCols, p.sources, { empty: 'No sources.' }), { flush: true, hint: `total backlog ${fmtNum(sum(p.sources, (s) => Math.max(0, s.backlog || 0)))}${sum(p.sources, (s) => s.backlog_bytes || 0) ? ' · ' + fmtBytes(sum(p.sources, (s) => s.backlog_bytes || 0)) : ''}` }),
+        p.config ? card('Configuration', h('pre', { class: 'code' }, JSON.stringify(p.config, null, 2))) : null));
   }
 
   await load();
