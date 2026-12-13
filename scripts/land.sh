@@ -3,8 +3,8 @@
 #
 # Merges origin/main into origin/<branch> once (not a rebase, which replays
 # every conflict per commit), refuses AI attribution lines (STRIP=1 removes
-# them first), runs gofmt, vet, the short-name gate, a CGO-free build and the
-# race tests, then fast-forwards main and deletes the branch. See
+# them first), runs scripts/check.sh (with one retry, for a load-sensitive
+# test), then fast-forwards main and deletes the branch. See
 # plans/development/2026-12-11-roadmap.md, "How the work is run".
 set -euo pipefail
 branch="$1"
@@ -25,11 +25,9 @@ git merge-base --is-ancestor origin/main HEAD || git merge -q --no-edit -m "merg
 if git log --format=%B origin/main..HEAD | grep -qiE 'co-authored-by|claude-session'; then
   echo "REFUSED: AI attribution in commits"; exit 1
 fi
-out="$(gofmt -l .)"; if [ -n "$out" ]; then echo "REFUSED: gofmt"; echo "$out"; exit 1; fi
-go vet ./...
-go run ./internal/tools/shortnames -gate ./...
-CGO_ENABLED=0 go build ./...
-go test -race ./... || { echo "test failure: rerunning failed packages once"; go test -race -count=1 ./... ; }
+bash scripts/check.sh || { echo "a check failed: running them once more"; bash scripts/check.sh; }
+# The pre-push hook would run the same checks again on the same commit.
+export STREAM_CHECKED="$(git rev-parse HEAD)"
 git push -q origin HEAD:main
 git push -q origin ":$branch"
 echo "LANDED $branch at $(git rev-parse --short HEAD)"

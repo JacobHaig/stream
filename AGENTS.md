@@ -43,8 +43,12 @@ works. Then read docs/ARCHITECTURE.md and `plans/architecture/DECISIONS.md`.
     `serve`);
   - `cmd/stream/`: the `stream` binary, a thin `main` over `internal/cli`.
 - Tests: `_test.go` files next to the code. Docs: `plans/`.
-- Build and check: `make check` (gofmt check, `go vet`, the short-name check,
-  `go test -race ./...`).
+- Build and check: `make check`, which runs `scripts/check.sh`: the gofmt
+  check, `go vet`, the short-name check, the colour-contrast check, a build
+  with no C code, no third-party modules, and `go test -race ./...`. These
+  run on your machine before a push, not on GitHub Actions (issue #1). Turn
+  on the pre-push hook that runs them once per clone with `make hooks` (or
+  `git config core.hooksPath .githooks`).
 - Benchmarks: `go run ./bench/cmd/report` (1M rows; `-size small` for a quick
   run). Compare two commits with `bench/ab.py` (see the handoff, §6).
 
@@ -152,7 +156,9 @@ owner's personal account since 2026-12-08). The Go module path is still
 ## Review pipeline
 
 - Non-trivial change → branch → PR. CodeRabbit reviews are wired up
-  (`.coderabbit.yaml`); CI runs gofmt, `go vet` and `go test -race ./...`.
+  (`.coderabbit.yaml`); every check runs locally before
+  the push (`scripts/check.sh`, through the pre-push hook). GitHub Actions
+  only runs `go build ./...` once a day, to save Actions minutes (issue #1).
 - Cross-review by a different-vendor agent before requesting human review.
 - Required reviews on `main`: branch protection is not set up yet on the
   GitHub repo.

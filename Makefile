@@ -27,7 +27,7 @@ FUZZTIME ?= 30s
 PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64
 
 .DEFAULT_GOAL := help
-.PHONY: help all check fmt fmt-check vet names names-check names-baseline test test-fast e2e cover cover-html fuzz \
+.PHONY: help all check hooks fmt fmt-check vet names names-check names-baseline test test-fast e2e cover cover-html fuzz \
 	build install release clean \
 	demo demo-data validate run run-continuous serve show \
 	examples example-medallion example-medallion-sql example-local example-typed \
@@ -41,7 +41,11 @@ help: ## Show this list
 
 all: check
 
-check: fmt-check vet names-check test ## Everything CI checks: formatting, vet, short names, all tests with the race detector
+check: ## Every check a change must pass before a push (scripts/check.sh): format, vet, names, contrast, no-C build, no modules, race tests
+	bash scripts/check.sh
+
+hooks: ## Turn on the repository's git hooks, including the pre-push check
+	git config core.hooksPath .githooks
 
 fmt: ## Format every Go file in place
 	gofmt -w .
