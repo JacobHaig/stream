@@ -78,6 +78,7 @@ Conventions:
 | `GET /api/inspect/{p}/nodes/{node}/profile?source=&epoch=` | `inspect.ProfileSet`: one profile per output column |
 | `GET /api/inspect/{p}/tap?nodes=&rows=&profiles=` | Server-Sent Events, one frame per epoch, see below |
 | `POST /api/inspect/{p}/preview` | `inspect.Report`: every step of a bounded run that writes nothing |
+| `POST /api/editor/preview` | the same shapes, over the document on the editor's canvas |
 | `POST /api/pipelines/{p}/run` | `ControlResult`: queue an update now (cause `manual`) |
 | `POST /api/pipelines/{p}/full-refresh` | `ControlResult`: queue a full refresh (and of its downstreams) |
 | `POST /api/pipelines/{p}/pause` | `ControlResult`: no new updates; a running one finishes |
@@ -677,6 +678,24 @@ what each source reads. The answer is an `inspect.Report`: the sources it
 read, every step in topological order with its counts, columns, sample and
 profiles, `wrote_anything` (always false), and `warnings` such as "this pipeline aggregates: counts and sums
 below are over the sample, not over all the data".
+
+### POST /api/editor/preview
+
+The editor's own preview, over the document on its canvas rather than a
+saved pipeline, answers in **these same shapes**, so the panel that draws
+rows is one panel and not two:
+
+```json
+{"document": {"...": "the document being edited"}, "node": "n_filt",
+ "view": "rows", "side": "out", "limit": 50}
+```
+
+`view` is `rows` (the default, an `inspect.Rows`), `compare` (an
+`inspect.Comparison`), `profile` (an `inspect.ProfileSet`) or `report` (the
+whole `inspect.Report`). `node` is the step's id in the document, and the
+answer carries that id back, not the operator number the planner gave it.
+Nothing is written: the document is copied with its sources capped, and one
+epoch is computed in memory and dropped.
 
 ### GET /api/inspect/{p}/tap (SSE)
 

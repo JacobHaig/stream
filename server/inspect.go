@@ -264,6 +264,21 @@ func previewProvenance(report *inspect.Report) inspect.Provenance {
 	return provenance
 }
 
+// previewProfileSet is a preview's profiles of one step, in the shape the
+// panel draws. The editor's preview answers with it too.
+func previewProfileSet(report *inspect.Report, step *inspect.Step, ask rowsAsk) inspect.ProfileSet {
+	provenance := previewProvenance(report)
+	provenance.Sampled, provenance.Total = step.ProfileRows, step.RowsOut
+	provenance.Truncated = step.ProfileRows < step.RowsOut
+	operator := step.Node
+	profiles := step.Profiles
+	if profiles == nil {
+		profiles = []inspect.Profile{}
+	}
+	return inspect.ProfileSet{Node: ask.asked, Operator: &operator, Label: step.Label,
+		Source: inspect.FromPreview, Provenance: provenance, Profiles: profiles}
+}
+
 // committedRows reads the stored contents of a table node.
 func (srv *Server) committedRows(request *http.Request, ask rowsAsk) (inspect.Rows, error) {
 	info, exists := srv.svc.Info(ask.pipeline)
@@ -440,12 +455,7 @@ func (srv *Server) handleInspectProfile(writer http.ResponseWriter, request *htt
 			writeError(writer, http.StatusNotFound, ask.noSuchNode())
 			return
 		}
-		provenance := previewProvenance(report)
-		provenance.Sampled, provenance.Total = step.ProfileRows, step.RowsOut
-		provenance.Truncated = step.ProfileRows < step.RowsOut
-		operator := step.Node
-		writeJSON(writer, http.StatusOK, inspect.ProfileSet{Node: ask.asked, Operator: &operator, Label: step.Label,
-			Source: inspect.FromPreview, Provenance: provenance, Profiles: step.Profiles})
+		writeJSON(writer, http.StatusOK, previewProfileSet(report, step, ask))
 		return
 	}
 	frame, found := srv.frame(ask)

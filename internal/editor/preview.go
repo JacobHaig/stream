@@ -7,9 +7,8 @@ import (
 	"strconv"
 
 	stream "github.com/uhstray-io/stream"
-	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/inspect"
 	"github.com/uhstray-io/stream/plan"
-	"github.com/uhstray-io/stream/row"
 )
 
 // PreviewBudget bounds what a preview reads and shows. A preview is a
@@ -19,30 +18,31 @@ type PreviewBudget struct {
 	Rows     int
 	Files    int
 	MaxBytes int64
+	// Show is how many rows the step being looked at lists. The rest of
+	// the steps are sampled more thinly, because they are counts on a
+	// canvas rather than a table a person reads.
+	Show int
 }
 
 // DefaultPreviewBudget is the budget §8 names.
-var DefaultPreviewBudget = PreviewBudget{Rows: 2000, Files: 8, MaxBytes: 8 << 20}
+var DefaultPreviewBudget = PreviewBudget{Rows: 2000, Files: 8, MaxBytes: 8 << 20, Show: 50}
 
-// Preview is the rows a node produces over a bounded sample.
-type Preview struct {
-	Node string `json:"node"`
-	// Over says what the sample was, so that a total over a sample is
-	// never shown as if it were the whole answer.
-	Over    string     `json:"over"`
-	Columns []Column   `json:"columns"`
-	Rows    [][]string `json:"rows"`
-	// Truncated is set when the budget cut the rows off.
-	Truncated bool `json:"truncated"`
-}
-
-// PreviewNode runs one epoch of the steps up to a node and returns its
-// rows. It writes nothing: the pipeline is a copy whose tables are given a
-// scratch location, the sources are capped, and the rows are read out of
-// the epoch's result in memory.
-func PreviewNode(ctx context.Context, document *Document, nodeID string, options Options, budget PreviewBudget) (*Preview, error) {
+// PreviewNode runs the steps up to a node over a bounded sample of the
+// real sources and reports what every step did to the rows. It writes
+// nothing: the document is copied with its sources capped, the copy is
+// compiled into a throwaway graph, and one epoch is computed in memory and
+// dropped.
+//
+// The answer is the inspector's report, which is the one shape the
+// dashboard draws rows in. A draft on the canvas and a pipeline that is
+// running therefore fill the same panel, and both say what the rows cost:
+// the weights are there, and nothing was written.
+func PreviewNode(ctx context.Context, document *Document, nodeID string, options Options, budget PreviewBudget) (*inspect.Report, error) {
 	if budget.Rows <= 0 {
 		budget = DefaultPreviewBudget
+	}
+	if budget.Show <= 0 {
+		budget.Show = DefaultPreviewBudget.Show
 	}
 	target := document.Lookup(nodeID)
 	if target == nil {
@@ -72,64 +72,27 @@ func PreviewNode(ctx context.Context, document *Document, nodeID string, options
 	if err != nil {
 		return nil, err
 	}
-	program, err := plan.Compile(ctx, logical)
+	focus, err := focusNode(ctx, logical, nodeID)
 	if err != nil {
 		return nil, err
 	}
-	graph := program.NewGraph()
-	batches := map[dataflow.NodeID]any{}
-	var files int
-	for _, source := range graph.Sources() {
-		upto, err := source.Latest(ctx, nil)
-		if err != nil {
-			return nil, err
-		}
-		batch, err := source.Read(ctx, nil, upto)
-		if err != nil {
-			return nil, err
-		}
-		batches[source.ID()] = batch
-		files++
-	}
-	result, err := graph.Exec(ctx, batches)
-	if err != nil {
-		return nil, err
-	}
-	var table dataflow.Table
-	for _, candidate := range graph.Tables() {
-		if candidate.Name() == nodeID {
-			table = candidate
-		}
-	}
-	if table == nil {
-		return nil, errors.New("this step produced no rows to show")
-	}
-	batch, _ := result.Output(table.ID()).(dataflow.RowBatch)
-	preview := &Preview{Node: nodeID, Columns: columnsOf(batch.Schema), Rows: [][]string{},
-		Over: "a sample of at most " + strconv.Itoa(budget.Files) + " files and " + strconv.Itoa(budget.Rows) + " rows"}
-	for _, change := range batch.Rows {
-		if change.Weight <= 0 {
-			continue
-		}
-		if len(preview.Rows) >= budget.Rows {
-			preview.Truncated = true
-			break
-		}
-		preview.Rows = append(preview.Rows, rowText(change.Row, batch.Schema))
-	}
-	return preview, nil
+	return inspect.Preview(ctx, logical, inspect.Options{Focus: focus, Budget: inspect.Budget{
+		Rows: budget.Rows, Bytes: budget.MaxBytes, Sample: budget.Show, Focus: budget.Show}})
 }
 
-func rowText(values row.Row, schema *row.Schema) []string {
-	count := values.Len()
-	if schema != nil && schema.Len() < count {
-		count = schema.Len()
+// focusNode is the operator a step of the document became. A step is a
+// table in the generated SQL, so the step's own id names it.
+func focusNode(ctx context.Context, logical *plan.Pipeline, nodeID string) (int, error) {
+	nodes, err := inspect.Graph(ctx, logical)
+	if err != nil {
+		return -1, err
 	}
-	out := make([]string, count)
-	for index := range count {
-		out[index] = values.Get(index).String()
+	for _, node := range nodes {
+		if node.Table == nodeID {
+			return node.Node, nil
+		}
 	}
-	return out
+	return -1, errors.New("this step produced no rows to show")
 }
 
 // bounded returns a copy of the document whose file sources read at most

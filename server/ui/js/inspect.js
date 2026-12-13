@@ -1,7 +1,7 @@
 // The data panel: the real rows at one node of a pipeline.
 //
 // It is one self-contained module so that any screen can mount it — the
-// pipeline page today, the editor canvas later — with one call:
+// pipeline page and the editor canvas both do — with one call:
 //
 //   const panel = inspector({ pipeline: 'shop', node: 7 });
 //   somewhere.append(panel.el);
@@ -10,7 +10,8 @@
 // Four sources fill the same panel, and the header always says which one
 // it is showing: a preview of a draft, a live tap on the running epoch, a
 // remembered epoch, or a table's committed rows. The server sends one
-// shape for all four (inspect.Rows), so there is one renderer here.
+// shape for all four (inspect.Rows), so there is one renderer here, built
+// out of the dashboard's own table, tabs and empty states.
 //
 // The live stream is this panel's own EventSource. It is deliberately not
 // the dashboard's event feed: that feed drops the whole API cache on every
@@ -18,9 +19,9 @@
 // second must never do. A tap frame is applied as a patch to this panel and
 // to nothing else.
 
-import { h, fill, clear, fmtInt, fmtNum, fmtAgo, fmtDur } from './util.js';
+import { h, fill, clear, fmtInt, fmtNum, fmtAgo, fmtDur, typeFamily } from './util.js';
 import * as api from './api.js';
-import { tabs, errorBox } from './components.js';
+import { tabs, segmented, toolbar, table, typeTag, nullCell, emptyState, histogram, errorBox, skeleton, splitPane } from './components.js';
 
 const enc = encodeURIComponent;
 
@@ -35,7 +36,12 @@ const TABS = [
   { id: 'dropped', label: 'Dropped' },
 ];
 
-export function inspector({ pipeline, node = null } = {}) {
+// inspector builds the panel. Options:
+//   pipeline  the pipeline whose nodes it shows
+//   node      the node to open on, or null for the last table
+//   draft     a canvas that has no saved pipeline to tap: { fetch(ask) }
+//             answers in the same shape from the document being edited.
+export function inspector({ pipeline, node = null, draft = null } = {}) {
   const el = h('div', { class: 'inspector' });
   const bar = h('div', { class: 'insp-bar' });
   const head = h('div', { class: 'insp-head' });
@@ -43,19 +49,20 @@ export function inspector({ pipeline, node = null } = {}) {
   el.append(bar, head, body);
 
   const state = {
-    nodes: [], node, tab: 'rows', source: 'live', paused: false,
+    nodes: [], node, tab: 'rows', source: draft ? 'preview' : 'live', paused: false,
     // frame is the newest epoch that moved a row through the selected
     // node, and quiet counts the epochs since then that did not. A
     // pipeline on a short trigger runs epochs that change nothing, and a
     // panel that showed the newest of them would be empty most of the
     // time; the header always names the epoch it is showing.
-    epoch: null, live: false, frame: null, quiet: 0, error: '', busy: false,
+    epoch: null, live: false, frame: null, quiet: 0, error: '', busy: false, label: '',
   };
   let stream = null, closed = false;
 
   // ---- data ----------------------------------------------------------
 
   async function loadNodes() {
+    if (draft) return;
     try {
       const listed = await api.get(`/api/inspect/${enc(pipeline)}/nodes`);
       state.nodes = listed.nodes || [];
@@ -84,14 +91,11 @@ export function inspector({ pipeline, node = null } = {}) {
       // are.
       if (framed || !committable()) return paint(framed);
     }
-    const query = new URLSearchParams({ limit: String(ROWS_PER_EPOCH) });
-    if (state.source === 'preview') query.set('source', 'preview');
-    if (state.source === 'committed' || state.source === 'live') query.set('source', 'committed');
-    if (state.source === 'epoch') query.set('epoch', String(state.epoch));
     state.busy = true;
     paintBar();
+    body.replaceChildren(skeleton('rows', 5));
     try {
-      paint(await api.get(path(query)));
+      paint(await ask());
     } catch (err) {
       state.error = err.message;
       paint(null);
@@ -101,27 +105,33 @@ export function inspector({ pipeline, node = null } = {}) {
     }
   }
 
+  // ask fetches the current tab from whichever side answers: the draft on
+  // a canvas, or the inspector's endpoints for a pipeline the server runs.
+  function ask() {
+    const view = state.tab === 'dropped' ? 'rows' : state.tab;
+    const side = state.tab === 'dropped' ? 'dropped' : 'out';
+    if (draft) return draft.fetch({ view, side, node: state.node, limit: ROWS_PER_EPOCH });
+    const query = new URLSearchParams({ limit: String(ROWS_PER_EPOCH) });
+    if (state.source === 'preview') query.set('source', 'preview');
+    if (state.source === 'committed' || state.source === 'live') query.set('source', 'committed');
+    if (state.source === 'epoch') query.set('epoch', String(state.epoch));
+    if (side === 'dropped') query.set('side', 'dropped');
+    return api.get(`/api/inspect/${enc(pipeline)}/nodes/${enc(state.node)}/${view}?${query}`);
+  }
+
   // committable reports whether the selected node is a stored table whose
   // rows can be read while no epoch is in hand. Only the Rows tab: a
   // committed table has no input side and no dropped rows.
   function committable() {
-    if (state.tab !== 'rows') return false;
+    if (state.tab !== 'rows' || draft) return false;
     const chosen = state.nodes.find((one) => one.node === state.node);
     return !!chosen && chosen.kind === 'table';
-  }
-
-  function path(query) {
-    const base = `/api/inspect/${enc(pipeline)}/nodes/${enc(state.node)}`;
-    if (state.tab === 'compare') return `${base}/compare?${query}`;
-    if (state.tab === 'profile') return `${base}/profile?${query}`;
-    if (state.tab === 'dropped') { query.set('side', 'dropped'); return `${base}/rows?${query}`; }
-    return `${base}/rows?${query}`;
   }
 
   // ---- the live stream -------------------------------------------------
 
   function connect() {
-    if (api.FIXTURES) return;
+    if (api.FIXTURES || draft) return;
     const token = api.token();
     const query = new URLSearchParams({ rows: String(ROWS_PER_EPOCH), profiles: '1' });
     if (token) query.set('token', token);
@@ -228,32 +238,40 @@ export function inspector({ pipeline, node = null } = {}) {
 
   // ---- painting --------------------------------------------------------
 
-  function paintBar() {
-    const picker = h('select', { class: 'insp-node', 'aria-label': 'Node',
+  // picker is the node list; a canvas names the step itself, because the
+  // steps the panel can show are the ones on the canvas.
+  function picker() {
+    if (draft) return h('b', { class: 'insp-step' }, state.label || 'this step');
+    if (!state.nodes.length) return h('span', { class: 'muted' }, 'no nodes');
+    return h('select', { class: 'insp-node', 'aria-label': 'Node',
       onchange: (event) => { state.node = Number(event.target.value); state.quiet = 0; show(); } },
       state.nodes.map((one) => h('option', { value: one.node, selected: one.node === state.node },
         `${one.label}${one.op ? ' · ' + one.op : ''}`)));
-    const sources = [
+  }
+
+  function sources() {
+    return segmented([
       ['live', state.live ? 'Live' : 'Last epoch'],
       ['preview', 'Preview'],
       ['committed', 'Committed'],
-    ];
-    const seg = h('div', { class: 'seg' }, sources.map(([id, label]) => h('button', {
-      class: id === state.source && 'on', onclick: () => { state.source = id; show(); },
-      title: id === 'preview' ? 'Run this pipeline over a bounded sample of its sources. Nothing is written.' : '',
-    }, label)));
-    fill(bar,
-      h('div', { class: 'insp-left' },
-        state.nodes.length ? picker : h('span', { class: 'muted' }, 'no nodes'),
-        tabs(TABS, state.tab, (id) => { state.tab = id; show(); })),
-      h('div', { class: 'insp-right' },
-        seg,
-        h('button', {
-          class: ['btn', 'sm', state.paused && 'on'], onclick: () => { state.paused = !state.paused; paintBar(); if (!state.paused) show(); },
-          title: 'Freeze the live sample so it can be read',
-        }, state.paused ? 'Paused' : 'Pause'),
-        h('span', { class: ['insp-pip', state.live && !state.paused && 'on'], title: state.live ? 'a run is in flight' : 'no run in flight' }),
-        state.busy ? h('span', { class: 'muted' }, 'working…') : null));
+    ], state.source, (id) => { state.source = id; show(); });
+  }
+
+  function paintBar() {
+    fill(bar, toolbar(
+      picker(),
+      tabs(TABS, state.tab, (id) => { state.tab = id; show(); }),
+      h('span', { class: 'spacer' }),
+      draft ? null : sources(),
+      draft ? null : h('button', {
+        class: ['btn', 'sm', state.paused && 'on'],
+        onclick: () => { state.paused = !state.paused; paintBar(); if (!state.paused) show(); },
+        title: 'Freeze the live sample so it can be read',
+      }, state.paused ? 'Paused' : 'Pause'),
+      draft ? h('button', { class: 'btn sm', onclick: () => show() }, 'Read again') : null,
+      draft ? null : h('span', { class: ['insp-pip', state.live && !state.paused && 'on'],
+        title: state.live ? 'a run is in flight' : 'no run in flight' }),
+      state.busy ? h('span', { class: 'muted' }, 'working…') : null));
   }
 
   // header says where the rows came from and what looking cost.
@@ -262,8 +280,10 @@ export function inspector({ pipeline, node = null } = {}) {
     const prov = answer.provenance || {};
     const parts = [];
     const source = answer.source || 'recorded';
+    // The badge beside this sentence already says which source it is, so
+    // the sentence only adds what the badge cannot: whether a tap is of a
+    // run in flight, and which version of a table was read.
     if (source === 'tap') parts.push('live');
-    if (source === 'preview') parts.push('preview');
     if (source === 'committed') parts.push(`version ${fmtInt(prov.version || 0)}`);
     if (prov.run) parts.push(`update #${prov.run}`);
     if (prov.epoch) parts.push(`epoch ${prov.epoch}`);
@@ -280,6 +300,7 @@ export function inspector({ pipeline, node = null } = {}) {
   }
 
   function paint(answer) {
+    if (answer && answer.label) state.label = answer.label;
     paintBar();
     fill(head,
       h('span', { class: ['insp-src', 'src-' + ((answer && answer.source) || 'none')] }, (answer && answer.source) || 'none'),
@@ -292,13 +313,12 @@ export function inspector({ pipeline, node = null } = {}) {
         : null);
     if (state.error) return fill(body, errorBox('The inspector could not read this pipeline', state.error));
     if (!answer) {
-      return fill(body, h('div', { class: 'empty-state small' },
-        state.source === 'live'
-          ? 'No epoch has been sampled yet. Rows appear here when this pipeline next runs.'
-          : 'Nothing to show.'));
+      return fill(body, state.source === 'live'
+        ? emptyState('No epoch has been sampled yet', 'Rows appear here when this pipeline next runs.')
+        : emptyState('Nothing to show', 'Pick a step with rows in it.'));
     }
-    if (answer.note) fill(body, h('div', { class: 'insp-note' }, answer.note));
-    else clear(body);
+    clear(body);
+    if (answer.note) body.append(h('div', { class: 'insp-note' }, answer.note));
     if (state.tab === 'profile') return body.append(profileTable(answer.profiles || []));
     if (state.tab === 'dropped') return body.append(droppedTable(answer));
     if (state.tab === 'compare') return body.append(compareView(answer));
@@ -312,74 +332,108 @@ export function inspector({ pipeline, node = null } = {}) {
     if (closed) return;
     paintBar();
     connect();
-    await show();
+    if (!draft || state.node != null) await show();
+    else paint(null);
   })();
 
   return {
     el,
     node: () => state.node,
-    setNode(id) { state.node = id; state.quiet = 0; show(); },
+    setNode(id, label) {
+      state.node = id;
+      state.quiet = 0;
+      if (label != null) state.label = label;
+      show();
+    },
     destroy() { closed = true; if (stream) { stream.close(); stream = null; } },
   };
 }
 
 // ---- renderers --------------------------------------------------------
-// One renderer per tab, all of them over the one response shape.
+// One renderer per tab, all of them over the one response shape, and all
+// of them through the dashboard's own table.
 
-// cell draws a JSON value: a null reads as null, a string without quotes.
+// cell draws one value of a row. A value that is absent reads as absent,
+// never as the word "null" in the same ink as the data.
 function cell(value) {
   if (value === undefined) return h('span', { class: 'v-null' }, '—');
-  let parsed = value;
-  if (typeof value === 'string') { try { parsed = JSON.parse(value); } catch { /* already a value */ } }
-  if (parsed === null) return h('span', { class: 'v-null' }, 'null');
-  if (typeof parsed === 'number' || typeof parsed === 'boolean') return h('span', { class: 'v-num' }, String(parsed));
-  if (typeof parsed === 'object') return h('span', { class: 'mono' }, JSON.stringify(parsed));
-  return h('span', null, String(parsed));
+  if (value === null) return nullCell();
+  if (typeof value === 'number' || typeof value === 'boolean') return h('span', { class: 'v-num' }, String(value));
+  if (typeof value === 'object') return h('span', { class: 'mono' }, JSON.stringify(value));
+  return String(value);
 }
 
-function weightCell(weight) {
+// weightTag draws the Z-set weight: +1 adds a row, −1 takes one away.
+function weightTag(weight) {
   if (weight == null) return null;
   const retracted = weight < 0;
-  return h('td', { class: ['insp-w', retracted ? 'w-del' : 'w-add'],
+  return h('span', { class: ['insp-wt', retracted ? 'w-del' : 'w-add'],
     title: retracted ? 'this row is being taken away' : 'this row is being added' },
     (retracted ? '−' : '+') + Math.abs(weight));
 }
 
+// columnHead is a column's name over its declared type.
+function columnHead(column) {
+  return h('span', { class: 'insp-col' }, h('span', null, column.name),
+    typeTag(column.type), column.nullable ? h('span', { class: 'insp-opt', title: 'may be null' }, '?') : null);
+}
+
+// Each column is built fresh: a label is a DOM node, and one node cannot
+// head two tables at once (the compare view draws two).
+const weightColumn = () => ({
+  label: h('span', { title: 'the Z-set weight: +1 adds a row, −1 takes one away' }, '±'),
+  num: true, width: '3rem', render: (change) => weightTag(change.weight),
+});
+const atColumn = () => ({ label: '#', num: true, width: '3.5rem', render: (change) => fmtInt(change.at) });
+
+function valueColumns(schema) {
+  return schema.map((column, position) => ({
+    label: columnHead(column), num: typeFamily(column.type) === 'number',
+    render: (change) => cell((change.values || [])[position]),
+  }));
+}
+
 function rowsTable(answer) {
   const schema = answer.schema || [];
-  if (!schema.length) return h('div', { class: 'empty-state small' }, 'This step has no columns in this epoch.');
-  const head = h('tr', null,
-    h('th', { class: 'insp-w', title: 'the Z-set weight: +1 adds a row, −1 takes one away' }, '±'),
-    h('th', { class: 'num insp-at' }, '#'),
-    schema.map((column) => h('th', null, h('div', null, column.name),
-      h('div', { class: 'insp-type' }, column.type, column.nullable ? '?' : ''))));
-  const rows = (answer.rows || []).map((values, index) => h('tr',
-    { class: (answer.weights || [])[index] < 0 && 'retracted' },
-    weightCell((answer.weights || [])[index]),
-    h('td', { class: 'num insp-at' }, fmtInt((answer.at || [])[index] ?? index)),
-    schema.map((column, position) => h('td', { class: 'mono' }, cell(values[position])))));
-  const body = rows.length ? rows : [h('tr', null, h('td', { colspan: schema.length + 2, class: 'muted' }, 'This step produced no changes in this epoch.'))];
-  return h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl compact insp-tbl' }, h('thead', null, head), h('tbody', null, body)));
+  if (!schema.length) {
+    return emptyState('No columns here', 'This step produced no columns in this epoch.');
+  }
+  const changes = (answer.rows || []).map((values, index) => ({
+    values, weight: (answer.weights || [])[index], at: (answer.at || [])[index] ?? index,
+  }));
+  return table([weightColumn(), atColumn(), ...valueColumns(schema)], changes, {
+    data: true, compact: true, maxHeight: '420px',
+    rowClass: (change) => change.weight < 0 && 'retracted',
+    empty: 'This step produced no changes in this epoch.',
+  });
 }
 
 function droppedTable(answer) {
   const dropped = answer.dropped || [];
-  if (!dropped.length) return h('div', { class: 'empty-state small' }, 'This step kept no rows out of this epoch.');
+  if (!dropped.length) {
+    return emptyState('Nothing was dropped', 'This step kept no rows out of this epoch.');
+  }
   const schema = answer.schema || [];
-  const head = h('tr', null, h('th', { class: 'num insp-at' }, '#'), h('th', null, 'Dropped by'), h('th', null, 'Condition'),
-    schema.map((column) => h('th', null, column.name)));
-  const rows = dropped.map((drop) => h('tr', { class: 'retracted' },
-    h('td', { class: 'num insp-at' }, fmtInt(drop.at)),
-    h('td', null, h('span', { class: 'chip' }, drop.by || '—')),
-    h('td', { class: 'mono insp-why' }, drop.why || '—'),
-    schema.map((column, position) => h('td', { class: 'mono' }, cell((drop.row || [])[position])))));
-  return h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl compact insp-tbl' }, h('thead', null, head), h('tbody', null, rows)));
+  const cols = [
+    { label: '#', num: true, width: '3.5rem', render: (drop) => fmtInt(drop.at) },
+    { label: 'Dropped by', render: (drop) => h('span', { class: 'chip' }, drop.by || '—') },
+    { label: 'Condition', wide: true, mono: true, render: (drop) => drop.why || '—' },
+    ...schema.map((column, position) => ({
+      label: columnHead(column), num: typeFamily(column.type) === 'number',
+      render: (drop) => cell((drop.row || [])[position]),
+    })),
+  ];
+  return table(cols, dropped, { data: true, compact: true, maxHeight: '420px', rowClass: () => 'retracted' });
 }
 
 function compareView(answer) {
   const into = answer.in || { schema: [], rows: [] };
   const out = answer.out || { schema: [], rows: [] };
   const changed = (answer.columns || []).filter((column) => column.change !== 'same');
+  const side = (title, rows) => h('div', { class: 'insp-side' },
+    h('div', { class: 'insp-side-head' }, title), rowsTable(rows));
+  // The two sides share the page evenly, with the system's divider
+  // between them rather than a gap of my own.
   return h('div', { class: 'insp-compare' },
     h('div', { class: 'insp-counts' },
       h('b', null, fmtInt(answer.rows_in)), ' in → ', h('b', null, fmtInt(answer.rows_out)), ' out',
@@ -387,11 +441,11 @@ function compareView(answer) {
       h('span', { class: 'muted' }, ` · ${alignText(answer.align)}`),
       changed.length ? h('span', { class: 'muted' }, ' · ' + changed.map((column) =>
         `${column.name} ${column.change}${column.change === 'retyped' ? ` ${column.from}→${column.to}` : ''}`).join(', ')) : null),
-    h('div', { class: 'insp-sides' },
-      h('div', null, h('div', { class: 'insp-side-head' }, 'Rows in'), rowsTable(into)),
-      h('div', null, h('div', { class: 'insp-side-head' }, 'Rows out'), rowsTable(out))),
-    (out.dropped || []).length ? h('div', null, h('div', { class: 'insp-side-head' }, 'Dropped here'),
-      droppedTable({ schema: into.schema, dropped: out.dropped })) : null);
+    splitPane(side('Rows in', into), side('Rows out', out), { asideWidth: '50%', sticky: false }),
+    (out.dropped || []).length
+      ? h('div', { class: 'insp-side' }, h('div', { class: 'insp-side-head' }, 'Dropped here'),
+        droppedTable({ schema: into.schema, dropped: out.dropped }))
+      : null);
 }
 
 const ALIGN_TEXT = {
@@ -402,18 +456,22 @@ const ALIGN_TEXT = {
 const alignText = (align) => ALIGN_TEXT[align] || '';
 
 function profileTable(profiles) {
-  if (!profiles.length) return h('div', { class: 'empty-state small' }, 'Nothing to profile in this epoch.');
-  const head = h('tr', null, ['Column', 'Type', 'Nulls', 'Distinct', 'Min', 'Max', 'Most common'].map((label, index) =>
-    h('th', { class: index > 1 && index < 4 && 'num' }, label)));
-  const rows = profiles.map((profile) => h('tr', null,
-    h('td', null, h('b', null, profile.name)),
-    h('td', null, h('span', { class: 'insp-type' }, profile.type)),
-    h('td', { class: ['num', profile.nulls && 'insp-nulls'] },
-      profile.nulls ? `${fmtInt(profile.nulls)} (${fmtNum(profile.null_pct || 0, 0)}%)` : '0'),
-    h('td', { class: 'num' }, fmtInt(profile.distinct) + (profile.distinct_exact === false ? '+' : '')),
-    h('td', { class: 'mono' }, cell(profile.min)),
-    h('td', { class: 'mono' }, cell(profile.max)),
-    h('td', { class: 'mono insp-top' }, (profile.top || []).slice(0, 3).map((top) =>
-      h('span', { class: 'chip' }, cell(top.value), ' ×' + fmtInt(top.count))))));
-  return h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl compact insp-tbl' }, h('thead', null, head), h('tbody', null, rows)));
+  if (!profiles.length) {
+    return emptyState('Nothing to profile', 'This step produced no rows in this epoch.');
+  }
+  const cols = [
+    { label: 'Column', render: (profile) => h('b', null, profile.name) },
+    { label: 'Type', render: (profile) => typeTag(profile.type) },
+    { label: 'Nulls', num: true, render: (profile) => h('span', { class: profile.nulls ? 'insp-nulls' : '' },
+      profile.nulls ? `${fmtInt(profile.nulls)} (${fmtNum(profile.null_pct || 0, 0)}%)` : '0') },
+    { label: 'Distinct', num: true, render: (profile) => fmtInt(profile.distinct) + (profile.distinct_exact === false ? '+' : '') },
+    { label: 'Min', mono: true, render: (profile) => cell(profile.min) },
+    { label: 'Max', mono: true, render: (profile) => cell(profile.max) },
+    { label: 'Shape', width: '120px', render: (profile) => (profile.histogram
+      ? histogram(profile.histogram.counts, { title: `${profile.name}: ${fmtNum(profile.histogram.min, 0)} to ${fmtNum(profile.histogram.max, 0)}` })
+      : h('span', { class: 'muted' }, '—')) },
+    { label: 'Most common', wide: true, render: (profile) => h('span', { class: 'insp-top' },
+      (profile.top || []).slice(0, 3).map((top) => h('span', { class: 'chip' }, cell(top.value), ' ×' + fmtInt(top.count)))) },
+  ];
+  return table(cols, profiles, { compact: true, maxHeight: '420px' });
 }
