@@ -30,7 +30,8 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     work=$(mktemp -d)/pre-push-check
     echo "pre-push: checking $local_ref at $local_sha in a separate checkout"
     git worktree add -q --detach "$work" "$local_sha" </dev/null || exit 1
-    bash "$work/scripts/check.sh" </dev/null
+    # This hook's own copy of the checks, run against the pushed files.
+    (cd "$work" && bash "$root/scripts/check.sh" </dev/null)
     status=$?
     git worktree remove --force "$work"
     if [ "$status" -ne 0 ]; then
