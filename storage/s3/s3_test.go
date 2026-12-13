@@ -23,6 +23,14 @@ func TestContractPathStyle(t *testing.T) {
 	})
 }
 
+// TestContractWithoutRanges runs the contract against a store that ignores
+// the Range header and answers with the whole object, as a proxy can.
+func TestContractWithoutRanges(t *testing.T) {
+	storagetest.Run(t, func(t *testing.T) storage.Bucket {
+		return s3test.NewServer(t, s3test.WithoutRanges()).Bucket(t, "lake")
+	})
+}
+
 func TestContractVirtualHosted(t *testing.T) {
 	storagetest.Run(t, func(t *testing.T) storage.Bucket {
 		srv := s3test.NewServer(t, s3test.WithPageSize(4))
@@ -70,6 +78,67 @@ func TestVirtualHostedUsesBucketHost(t *testing.T) {
 	}
 	if data, ok := srv.Object("vhost", "k"); !ok || string(data) != "v" {
 		t.Errorf("server object = %q, %v", data, ok)
+	}
+}
+
+// TestOpenRangeSendsOnlyTheRange proves what OpenRange is for: the bytes
+// before the range never cross the network.
+func TestOpenRangeSendsOnlyTheRange(t *testing.T) {
+	srv := s3test.NewServer(t)
+	cfg := srv.Config()
+	var requested, delivered int64
+	lastStatus := 0
+	cfg.HTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		resp, err := http.DefaultTransport.RoundTrip(req)
+		if resp != nil && req.Method == http.MethodGet {
+			requested++
+			delivered += resp.ContentLength
+			lastStatus = resp.StatusCode
+		}
+		return resp, err
+	})}
+	client, err := s3.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.CreateBucket("big")
+	bucket := client.Bucket("big")
+	content := strings.Repeat("abcdefghij", 100_000) // 1 MB
+	if err := bucket.Put(t.Context(), "file", strings.NewReader(content)); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := storage.OpenRange(t.Context(), bucket, "file", 900_000, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(reader)
+	reader.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != content[900_000:900_010] {
+		t.Errorf("range = %q, want %q", got, content[900_000:900_010])
+	}
+	if requested != 1 || delivered != 10 {
+		t.Errorf("%d GET requests delivering %d bytes, want 1 request of 10 bytes", requested, delivered)
+	}
+	if lastStatus != http.StatusPartialContent {
+		t.Errorf("the store answered %d, want 206", lastStatus)
+	}
+
+	// An offset at the end of the object: S3 answers 416, and that must read
+	// as an object that has ended, not as an error.
+	atEnd, err := storage.OpenRange(t.Context(), bucket, "file", int64(len(content)), 10)
+	if err != nil {
+		t.Fatalf("OpenRange at the end of the object: %v", err)
+	}
+	rest, err := io.ReadAll(atEnd)
+	atEnd.Close()
+	if err != nil || len(rest) != 0 {
+		t.Errorf("read at the end = %q, %v; want no bytes and no error", rest, err)
+	}
+	if lastStatus != http.StatusRequestedRangeNotSatisfiable {
+		t.Errorf("the store answered %d, so the 416 path was not tested", lastStatus)
 	}
 }
 

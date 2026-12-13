@@ -308,24 +308,41 @@ func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	rev, same := s.idle.unchanged(ctx, b, from)
-	if same {
-		return from, nil
+	// A file read in chunks is work the folder's revision cannot see: the
+	// folder has not changed, and there is still a chunk to read.
+	var rev string
+	if start.Partial == nil {
+		var same bool
+		if rev, same = s.idle.unchanged(ctx, b, from); same {
+			return from, nil
+		}
 	}
 	added, more, scan, err := listNewMore(ctx, b, s.cfg, start.readState, &s.set, s.errorf)
 	if err != nil {
 		return nil, err
 	}
-	s.idle.listed(rev, from, len(added) == 0 && !scan.held)
-	if len(added) == 0 {
+	plan := planEpoch(s.cfg, s.format.Name, start.readState, added)
+	s.idle.listed(rev, from, len(added) == 0 && !scan.held && !plan.chunked())
+	if !plan.chunked() && len(plan.files) == 0 {
 		return from, nil
 	}
 	skips := skipCounter{onSkip: s.cfg.onSkip}
-	rows, end, err := s.nextEpoch(ctx, from, base, added, &skips)
+	var rows zset.Batch[row.Row]
+	var end *row.Schema
+	var after readState
+	var passed []readSetEntry
+	if plan.chunked() {
+		rows, end, after, passed, err = s.nextChunkEpoch(ctx, b, scan, plan, base, &skips)
+		more = false // a chunk is one epoch's work; there is nothing to read ahead
+	} else {
+		rows, end, err = s.nextEpoch(ctx, from, base, plan.files, &skips)
+		if err == nil {
+			after, passed = scan.next(plan.files)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
-	after, passed := scan.next(added)
 	if after.Segments, err = s.set.extend(ctx, after.Segments, passed); err != nil {
 		return nil, s.errorf("%w", err)
 	}
@@ -345,6 +362,56 @@ func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 		s.prefetch(ctx, b, to, after, end)
 	}
 	return to, nil
+}
+
+// nextChunkEpoch reads the next chunk of a file too large to read whole,
+// decodes it from schema base, and returns its rows, the schema after it
+// and the read state the epoch ends at.
+func (src *RowsSource) nextChunkEpoch(ctx context.Context, bucket storage.Bucket, scan *walk, plan epochPlan,
+	base *row.Schema, skips *skipCounter) (zset.Batch[row.Row], *row.Schema, readState, []readSetEntry, error) {
+	body, rest, err := plan.readChunk(ctx, bucket, src.cfg, src.format.Name, src.errorf)
+	if err != nil {
+		return nil, nil, readState{}, nil, err
+	}
+	rng := fileRange{file: plan.partial.File, start: plan.partial.Done,
+		end: plan.partial.Done + int64(len(body)), lines: plan.partial.Lines}
+	rows, end, err := src.decodeChunk(ctx, bucket, base, rng, body, skips.add)
+	if err != nil {
+		return nil, nil, readState{}, nil, err
+	}
+	after, passed := plan.advance(scan, rest)
+	return rows, end, after, passed, nil
+}
+
+// decodeChunk decodes one chunk of a file too large to read whole, from
+// schema base, and returns its rows and the schema after it. body is the
+// chunk's bytes when the caller has them already, nil to read them.
+//
+// The chunks of a file are decoded one after another, each from the schema
+// the one before it ended with, exactly as the files of an epoch are. So
+// the rows of the chunks are the rows of the whole file, in the same order.
+func (src *RowsSource) decodeChunk(ctx context.Context, bucket storage.Bucket, base *row.Schema, rng fileRange,
+	body []byte, onSkip func(*BadRecordError)) (zset.Batch[row.Row], *row.Schema, error) {
+	data, shift, err := chunkData(ctx, bucket, src.cfg, rng, src.format.Name, body, src.errorf)
+	if err != nil {
+		return nil, nil, err
+	}
+	skipped := func(bad *BadRecordError) {
+		shiftLines(bad, int(shift))
+		if onSkip != nil {
+			onSkip(bad)
+		}
+	}
+	rows, end, err := src.decodeData(rng.file.Key, data, base, src.cfg.mode, skipped)
+	if err != nil {
+		shiftLines(err, int(shift))
+		return nil, nil, src.badRecord(err)
+	}
+	out := make(zset.Batch[row.Row], 0, len(rows))
+	for _, decoded := range rows {
+		out = append(out, zset.Change[row.Row]{Row: decoded, Weight: 1})
+	}
+	return normalize(out, end), end, nil
 }
 
 // A backlog is read in several epochs. While the engine runs one epoch,
@@ -437,8 +504,13 @@ func (s *RowsSource) Read(ctx context.Context, from, to []byte) (dataflow.RowBat
 			return dataflow.RowBatch{}, err
 		}
 	}
-	s.read.Record(from, to, sizeOf(files))
-	if len(files) == 0 {
+	rng, chunked, err := epochRange(start.readState, end.readState, s.errorf)
+	if err != nil {
+		return dataflow.RowBatch{}, err
+	}
+	files = withoutRange(files, rng, chunked)
+	s.read.Record(from, to, sizeOf(files)+rangeSize(rng, chunked))
+	if !chunked && len(files) == 0 {
 		return dataflow.RowBatch{Schema: start.Schema}, nil
 	}
 	if len(from) > 0 && start.Schema.Fingerprint() != end.Base.Fingerprint() {
@@ -462,7 +534,11 @@ func (s *RowsSource) Read(ctx context.Context, from, to []byte) (dataflow.RowBat
 		}
 		var evolved *row.Schema
 		skips := skipCounter{onSkip: s.cfg.onSkip}
-		rows, evolved, err = s.decodeEpoch(ctx, b, end.Base, files, skips.add)
+		if chunked {
+			rows, evolved, err = s.decodeChunk(ctx, b, end.Base, rng, nil, skips.add)
+		} else {
+			rows, evolved, err = s.decodeEpoch(ctx, b, end.Base, files, skips.add)
+		}
 		if err != nil {
 			return dataflow.RowBatch{}, err
 		}

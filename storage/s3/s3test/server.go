@@ -10,7 +10,10 @@
 // each other.
 //
 // PutObject stores x-amz-meta-* headers and GetObject and HeadObject return
-// them, as S3 does.
+// them, as S3 does. GetObject honours a "bytes=first-last" Range header: it
+// answers 206 with the bytes asked for, clamped to the object, and 416 when
+// the range starts at or past the end of the object. WithoutRanges turns
+// that off, to test a store that ignores the header.
 //
 // Typical use with a client:
 //
@@ -74,8 +77,9 @@ type Server struct {
 	// Credentials are the only credentials the server accepts.
 	Credentials s3.Credentials
 
-	srv      *httptest.Server
-	pageSize int
+	srv          *httptest.Server
+	pageSize     int
+	ignoreRanges bool
 
 	mu       sync.Mutex
 	buckets  map[string]map[string]*object
@@ -105,6 +109,11 @@ func WithCredentials(c s3.Credentials) Option { return func(s *Server) { s.Crede
 // WithPageSize sets the most keys a ListObjectsV2 page returns (default
 // 1000), to exercise client pagination.
 func WithPageSize(n int) Option { return func(s *Server) { s.pageSize = n } }
+
+// WithoutRanges makes GetObject ignore a Range header and answer 200 with
+// the whole object, as a store or a proxy that does not support ranges
+// does. Without it the server honours ranges, as S3 does.
+func WithoutRanges() Option { return func(srv *Server) { srv.ignoreRanges = true } }
 
 // NewServer starts a server and registers its shutdown with t.Cleanup.
 func NewServer(t testing.TB, opts ...Option) *Server {
@@ -385,18 +394,63 @@ func (s *Server) getObject(w http.ResponseWriter, r *http.Request, bucket, key, 
 		s.fail(w, r, http.StatusNotFound, "NoSuchKey", "The specified key does not exist.", reqID)
 		return
 	}
+	data := o.data
+	status := http.StatusOK
+	contentRange := ""
+	if spec := r.Header.Get("Range"); spec != "" && !s.ignoreRanges {
+		first, last, satisfiable := byteRange(spec, int64(len(o.data)))
+		if !satisfiable {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", len(o.data)))
+			s.fail(w, r, http.StatusRequestedRangeNotSatisfiable, "InvalidRange",
+				"The requested range is not satisfiable", reqID)
+			return
+		}
+		data = o.data[first : last+1]
+		status = http.StatusPartialContent
+		contentRange = fmt.Sprintf("bytes %d-%d/%d", first, last, len(o.data))
+	}
 	h := w.Header()
-	h.Set("Content-Length", strconv.Itoa(len(o.data)))
+	h.Set("Content-Length", strconv.Itoa(len(data)))
 	h.Set("Content-Type", "application/octet-stream")
 	h.Set("ETag", `"`+o.etag+`"`)
 	h.Set("Last-Modified", o.modTime.UTC().Format(http.TimeFormat))
+	if contentRange != "" {
+		h.Set("Content-Range", contentRange)
+	}
 	for k, vs := range o.meta {
 		h[k] = vs
 	}
-	w.WriteHeader(http.StatusOK)
+	w.WriteHeader(status)
 	if r.Method == http.MethodGet {
-		w.Write(o.data)
+		w.Write(data)
 	}
+}
+
+// byteRange parses a "bytes=first-last" header, the only form package s3
+// sends, against an object of size bytes. It returns the first and last
+// byte to send, clamped to the object, and reports false when the range
+// starts at or past the end of the object or cannot be parsed, which S3
+// answers with 416.
+func byteRange(spec string, size int64) (first, last int64, satisfiable bool) {
+	rest, found := strings.CutPrefix(spec, "bytes=")
+	if !found {
+		return 0, 0, false
+	}
+	firstText, lastText, found := strings.Cut(rest, "-")
+	if !found {
+		return 0, 0, false
+	}
+	first, err := strconv.ParseInt(firstText, 10, 64)
+	if err != nil || first < 0 || first >= size {
+		return 0, 0, false
+	}
+	last = size - 1
+	if lastText != "" {
+		if last, err = strconv.ParseInt(lastText, 10, 64); err != nil || last < first {
+			return 0, 0, false
+		}
+	}
+	return first, min(last, size-1), true
 }
 
 func (s *Server) putObject(w http.ResponseWriter, r *http.Request, bucket, key string, body []byte, reqID string) {

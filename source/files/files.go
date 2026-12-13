@@ -131,6 +131,7 @@ import (
 
 	"github.com/uhstray-io/stream/format"
 	"github.com/uhstray-io/stream/internal/readsize"
+	"github.com/uhstray-io/stream/nodemem"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 	_ "github.com/uhstray-io/stream/storage/s3" // so that s3:// URLs always work
@@ -144,6 +145,7 @@ type Option func(*config)
 type config struct {
 	maxFiles int
 	maxBytes int64
+	bound    nodemem.Bound
 	settle   time.Duration
 	glob     string
 	open     storage.Opener
@@ -175,6 +177,26 @@ func MaxBytesPerEpoch(n int64) Option { return func(c *config) { c.maxBytes = n 
 
 // DefaultMaxBytesPerEpoch is the MaxBytesPerEpoch default of Rows.
 const DefaultMaxBytesPerEpoch = 128 << 20
+
+// MemoryBound sets how many bytes of source data this node may hold at
+// once. It is the ceiling on everything the per-epoch limits allow, and it
+// is what decides whether a file is read whole or in chunks: a file that
+// fits the bound is read in one go, which is the fast path, and a file that
+// does not is read in chunks of at most this many bytes, one an epoch, so
+// that a file far larger than the node still reads correctly (see the
+// package documentation, "Files larger than the node").
+//
+// With no bound set the node's own memory decides it (nodemem.Detect), so
+// a source larger than memory is read correctly with nothing configured. A
+// number below one byte is no bound at all and becomes nodemem's floor.
+//
+// The bound belongs to the node, not to the source: give every source on
+// one node the same number. It is here, as an option, because there is no
+// cluster yet; when there is, a scheduler sets it per node and picks the
+// node a workload fits.
+func MemoryBound(bytes int64) Option {
+	return func(cfg *config) { cfg.bound = nodemem.Of(bytes) }
+}
 
 // SettleFor leaves a file alone until it has not been modified for d, so
 // that a writer which appends to a file under its final name is read once,
@@ -273,6 +295,7 @@ type source[T comparable] struct {
 	skips skipTally
 	read  readsize.Last
 	set   readSet
+	chunk chunkCache
 
 	mu sync.Mutex
 	b  storage.Bucket
@@ -344,27 +367,54 @@ func (s *source[T]) Latest(ctx context.Context, from typed.Offset) (typed.Offset
 	if err != nil {
 		return nil, err
 	}
-	rev, same := s.idle.unchanged(ctx, b, from)
-	if same {
-		return from, nil
-	}
 	done, err := decodeOffset(from)
 	if err != nil {
 		return nil, s.errorf("%w", err)
+	}
+	// A file read in chunks is work the folder's revision cannot see: the
+	// folder has not changed, and there is still a chunk to read.
+	var rev string
+	if done.Partial == nil {
+		var same bool
+		if rev, same = s.idle.unchanged(ctx, b, from); same {
+			return from, nil
+		}
 	}
 	added, scan, err := listNew(ctx, b, s.cfg, done, &s.set, s.errorf)
 	if err != nil {
 		return from, err
 	}
-	s.idle.listed(rev, from, len(added) == 0 && !scan.held)
-	if len(added) == 0 {
+	plan := planEpoch(s.cfg, s.codec.Name(), done, added)
+	s.idle.listed(rev, from, len(added) == 0 && !scan.held && !plan.chunked())
+	if !plan.chunked() && len(plan.files) == 0 {
 		return from, nil
 	}
-	after, passed := scan.next(added)
+	var after readState
+	var passed []readSetEntry
+	var chunk []byte
+	if plan.chunked() {
+		rest, chunkErr := (*partialRead)(nil), error(nil)
+		chunk, rest, chunkErr = plan.readChunk(ctx, b, s.cfg, s.codec.Name(), s.errorf)
+		if chunkErr != nil {
+			return from, chunkErr
+		}
+		after, passed = plan.advance(scan, rest)
+	} else {
+		after, passed = scan.next(plan.files)
+	}
 	if after.Segments, err = s.set.extend(ctx, after.Segments, passed); err != nil {
 		return from, s.errorf("%w", err)
 	}
-	return encodeOffset(after)
+	to, err := encodeOffset(after)
+	if err != nil {
+		return from, err
+	}
+	if chunk != nil {
+		// Read of this epoch takes these bytes instead of fetching them
+		// again; it is a chunk, so the memory is bounded.
+		s.chunk.put(to, chunk)
+	}
+	return to, nil
 }
 
 // listNew lists the files under the prefix that match the options and are
@@ -402,7 +452,7 @@ func listNewMore(ctx context.Context, bucket storage.Bucket, cfg config, state r
 		if !take {
 			continue
 		}
-		if full || cfg.maxBytes > 0 && len(added) > 0 && size+info.Size > cfg.maxBytes {
+		if full || len(added) > 0 && size+info.Size > cfg.epochBytes() {
 			// A limit stops the listing here. The walk has not seen the
 			// rest of the folder, so it leaves the watermark where it is.
 			timings.addList(started, seen)
@@ -434,13 +484,10 @@ func listNewMore(ctx context.Context, bucket storage.Bucket, cfg config, state r
 // listing sees the rest of them again.
 func withArrivals(scan *walk, added []fileEntry) ([]fileEntry, bool, *walk, error) {
 	whole := append(slices.Clone(scan.arrivals), added...)
-	if scan.cfg.maxFiles <= 0 && scan.cfg.maxBytes <= 0 {
-		return whole, false, scan, nil
-	}
 	var size int64
 	for taken, file := range whole {
 		over := scan.cfg.maxFiles > 0 && taken >= scan.cfg.maxFiles ||
-			scan.cfg.maxBytes > 0 && taken > 0 && size+file.Size > scan.cfg.maxBytes
+			taken > 0 && size+file.Size > scan.cfg.epochBytes()
 		if over {
 			scan.complete = false
 			return whole[:taken], true, scan, nil
@@ -488,6 +535,12 @@ func backlog(ctx context.Context, bucket storage.Bucket, cfg config, state readS
 	for _, arrival := range scan.arrivals {
 		files++
 		bytes += arrival.Size
+	}
+	// So is the rest of a file that is being read in chunks. The listing
+	// skipped it, because it is neither read nor new.
+	if state.Partial != nil {
+		files++
+		bytes += state.Partial.remaining()
 	}
 	return files, bytes, scan.held, nil
 }
@@ -552,7 +605,15 @@ func (s *source[T]) Read(ctx context.Context, from, to typed.Offset) (zset.Batch
 			return nil, err
 		}
 	}
-	s.read.Record(from, to, sizeOf(files))
+	rng, chunked, err := epochRange(done, upto, s.errorf)
+	if err != nil {
+		return nil, err
+	}
+	files = withoutRange(files, rng, chunked)
+	s.read.Record(from, to, sizeOf(files)+rangeSize(rng, chunked))
+	if chunked {
+		return s.readRange(ctx, b, rng, to)
+	}
 	if len(files) == 0 {
 		return nil, nil
 	}
@@ -588,6 +649,41 @@ func (s *source[T]) Read(ctx context.Context, from, to typed.Offset) (zset.Batch
 	}
 	// The epoch is named by the offset it ends at, so reading it again
 	// (a replay after a crash) does not count its records twice.
+	s.skips.record(to, skips.dropped, skips.last)
+	return out, nil
+}
+
+// readRange decodes one chunk of a file too large to read whole: the bytes
+// the epoch ending at to covers, with the bad-record policy applied as it
+// is for a whole file. Line numbers in errors and in skipped records count
+// from the start of the file, not from the start of the chunk.
+func (s *source[T]) readRange(ctx context.Context, bucket storage.Bucket, rng fileRange, to typed.Offset) (zset.Batch[T], error) {
+	data, shift, err := chunkData(ctx, bucket, s.cfg, rng, s.codec.Name(), s.chunk.take(to), s.errorf)
+	if err != nil {
+		return nil, err
+	}
+	skips := skipCounter{onSkip: s.cfg.onSkip}
+	cfg := s.cfg
+	cfg.onSkip = func(bad *BadRecordError) {
+		shiftLines(bad, int(shift))
+		skips.add(bad)
+	}
+	var rows []T
+	timings, started := measuring()
+	err = decodeSkipping(rng.file.Key, data, s.codec.Name() == "csv", cfg, func(data []byte) error {
+		var err error
+		rows, err = decodeAll(s.codec, data)
+		return err
+	})
+	timings.addDecode(started, int64(len(data)))
+	if err != nil {
+		shiftLines(err, int(shift))
+		return nil, err
+	}
+	out := make(zset.Batch[T], 0, len(rows))
+	for _, decoded := range rows {
+		out = append(out, zset.Change[T]{Row: decoded, Weight: 1})
+	}
 	s.skips.record(to, skips.dropped, skips.last)
 	return out, nil
 }

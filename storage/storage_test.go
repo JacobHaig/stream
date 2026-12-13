@@ -31,6 +31,21 @@ func TestLocalContract(t *testing.T) {
 	}, storagetest.Rejects(storage.ValidateLocalKey))
 }
 
+// plainBucket hides the wrapped bucket's OpenRange method, so that it is a
+// Bucket and nothing more. It stands for a backend that cannot read byte
+// ranges: storage.OpenRange must then read from the start of the object.
+type plainBucket struct{ storage.Bucket }
+
+func TestNoRangeOpenerContract(t *testing.T) {
+	storagetest.Run(t, func(t *testing.T) storage.Bucket {
+		bucket := plainBucket{storage.NewMem()}
+		if _, ok := storage.Bucket(bucket).(storage.RangeOpener); ok {
+			t.Fatal("plainBucket implements RangeOpener, so this test proves nothing")
+		}
+		return bucket
+	})
+}
+
 func TestSubContract(t *testing.T) {
 	storagetest.Run(t, func(t *testing.T) storage.Bucket {
 		parent := storage.NewMem()

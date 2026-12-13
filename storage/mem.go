@@ -110,6 +110,26 @@ func (m *Mem) Open(ctx context.Context, key string) (io.ReadCloser, error) {
 	return io.NopCloser(bytes.NewReader(o.data)), nil
 }
 
+// OpenRange implements RangeOpener. It slices the stored bytes, which are
+// never modified after they are stored, so nothing is copied or skipped.
+func (mem *Mem) OpenRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
+	if err := ValidateRange(offset, length); err != nil {
+		return nil, err
+	}
+	object, err := mem.get(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if offset >= int64(len(object.data)) {
+		return emptyReader(), nil
+	}
+	data := object.data[offset:]
+	if length < int64(len(data)) {
+		data = data[:length]
+	}
+	return io.NopCloser(bytes.NewReader(data)), nil
+}
+
 // Stat implements Bucket.
 func (m *Mem) Stat(ctx context.Context, key string) (ObjectInfo, error) {
 	o, err := m.get(ctx, key)

@@ -97,6 +97,12 @@ type readState struct {
 	// Segments names the read set: the files read at or below the
 	// watermark, which the watermark itself cannot name (see readset.go).
 	Segments []segmentRef `json:"segments,omitempty"`
+	// Partial is the file the source has read part of, nil when none. A
+	// file larger than the node's memory bound is read in chunks, one an
+	// epoch, and this is how far the epochs so far got (see chunk.go). It
+	// is not in Recent and the watermark stops below it until it is read
+	// whole, so the next epoch finds it again and takes its next chunk.
+	Partial *partialRead `json:"partial,omitempty"`
 }
 
 // covers reports whether the state records the file as read. Below the
@@ -356,6 +362,17 @@ func (scan *walk) consider(info storage.ObjectInfo) (take bool, err error) {
 	if sortsAt.ModTime.After(scan.newest) {
 		scan.newest = sortsAt.ModTime
 	}
+	if scan.state.Partial.covers(info.Key) {
+		// The file is being read in chunks. The bytes the offset names
+		// have been read and the rest has not, so it is neither a read
+		// file nor a new one: the epoch takes its next chunk, and the
+		// watermark must stop below it until the file is read whole.
+		if current := entryOf(info); !sameFile(scan.state.Partial.File, current) {
+			return false, changed(scan.errorf, scan.state.Partial.File, current)
+		}
+		scan.leftUnread(sortsAt)
+		return false, nil
+	}
 	if sortsAt.atOrBelow(scan.state.Through) {
 		// A file the recent set names has been read, so it is none of the
 		// summary of what lies below the watermark. Only an arrival read
@@ -380,6 +397,12 @@ func (scan *walk) consider(info storage.ObjectInfo) (take bool, err error) {
 	}
 	return true, nil
 }
+
+// leaveUnread states that the epoch does not read every file this listing
+// found, which is what a per-epoch limit and a chunked read both do. An
+// incomplete listing neither moves the watermark nor restates the summary
+// of what lies below it, so the files left over are found again.
+func (scan *walk) leaveUnread() { scan.complete = false }
 
 // leftUnread records a matching file this listing does not read. The
 // watermark must stop below it, or it would be counted as read.
@@ -726,12 +749,13 @@ type offsetDoc struct {
 	Read     int64        `json:"read,omitempty"`
 	Recent   []fileEntry  `json:"recent,omitempty"`
 	Segments []segmentRef `json:"segments,omitempty"`
+	Partial  *partialRead `json:"partial,omitempty"`
 	Files    []fileEntry  `json:"files,omitempty"`
 }
 
 func docOf(state readState) offsetDoc {
 	return offsetDoc{Through: state.Through, Below: state.Below, Read: state.Read,
-		Recent: state.Recent, Segments: state.Segments}
+		Recent: state.Recent, Segments: state.Segments, Partial: state.Partial}
 }
 
 // state returns what the document says was read. An offset in the old
@@ -749,7 +773,7 @@ func (doc offsetDoc) state() (readState, error) {
 		return readState{}, err
 	}
 	return readState{Through: doc.Through, Below: doc.Below, Read: doc.Read,
-		Recent: doc.Recent, Segments: doc.Segments}, nil
+		Recent: doc.Recent, Segments: doc.Segments, Partial: doc.Partial}, nil
 }
 
 func sortedByKey(entries []fileEntry) error {
