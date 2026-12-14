@@ -8,3 +8,5 @@
   Schema evolution mode none drops a field the schema does not have before
 - 2026-12-13 · feat/contracts · docs(contract): add the README section, an example and ADR-0019 (23 files)
   Add examples/contracts, which shows a contract the data meets, a producer
+- 2026-12-13 · feat/contracts · test(contract): cover a CDC duplicate and the shape of every failure (5 files)
+  Add the two success criteria of issue #3 §4 that had no test of their

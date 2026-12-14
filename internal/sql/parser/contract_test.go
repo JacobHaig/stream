@@ -145,3 +145,54 @@ func TestParseContractErrors(t *testing.T) {
 		}
 	}
 }
+
+// TestContractOnEveryNodeKind is the checklist item "SQL to declare
+// output columns, types, nullability and keys on every node type". The
+// CONTRACT clause belongs to the CREATE statement, so it parses the same
+// on a streaming table and on a materialized view; an AUTO CDC target is
+// a streaming table created in its own statement, and carries the
+// contract that covers its keys.
+func TestContractOnEveryNodeKind(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		kind ast.TableKind
+	}{
+		{
+			name: "streaming table",
+			src:  "CREATE STREAMING TABLE t CONTRACT (id BIGINT NOT NULL, amount DOUBLE, KEYS (id)) AS SELECT * FROM s;",
+			kind: ast.StreamingTable,
+		},
+		{
+			name: "materialized view",
+			src: "CREATE MATERIALIZED VIEW v CONTRACT (id BIGINT NOT NULL, total DOUBLE, ON VIOLATION DROP) " +
+				"AS SELECT id, sum(amount) AS total FROM t GROUP BY id;",
+			kind: ast.MaterializedView,
+		},
+		{
+			name: "auto cdc target",
+			src: "CREATE STREAMING TABLE target CONTRACT (id BIGINT NOT NULL, email STRING NOT NULL, KEYS (id), " +
+				"REQUIRES changes (id BIGINT NOT NULL, seq BIGINT NOT NULL));",
+			kind: ast.StreamingTable,
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			file := mustParse(t, testCase.src)
+			create, isCreate := file.Statements[0].(*ast.CreateTable)
+			if !isCreate {
+				t.Fatalf("statement is %T, want *ast.CreateTable", file.Statements[0])
+			}
+			if create.Kind != testCase.kind {
+				t.Errorf("kind is %s, want %s", create.Kind, testCase.kind)
+			}
+			if create.Contract == nil {
+				t.Fatal("the CONTRACT clause was not parsed")
+			}
+			if len(create.Contract.Columns) == 0 {
+				t.Error("the contract declares no columns")
+			}
+			roundTrip(t, file)
+		})
+	}
+}
