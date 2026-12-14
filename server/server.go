@@ -59,6 +59,7 @@ type Server struct {
 	rec     *observe.Recorder
 	met     *observe.Metrics
 	sampler *observe.Sampler
+	taps    *engine.Taps
 	mux     *http.ServeMux
 	handler http.Handler // mux, with the Opener option in each request
 	addErrs []error
@@ -227,12 +228,16 @@ func New(opts ...Option) *Server {
 		}
 	}
 	s := &Server{cfg: cfg, tables: map[string]tableSample{}}
+	s.taps = engine.NewTaps()
 	s.met = observe.NewMetrics()
 	s.rec = observe.NewRecorder(observe.WithMetrics(s.met), observe.Persist(cfg.checkpoints),
 		observe.HistoryLimit(cfg.history), observe.Retention(cfg.retention), observe.WithLogger(cfg.log),
 		observe.Opener(cfg.opener))
 	s.sampler = observe.NewSampler(s.met, cfg.interval, cfg.keep)
-	engOpts := cfg.engOpts
+	// Every engine publishes to one tap set, so the inspector can show the
+	// rows going through a running pipeline. A pipeline nobody watches
+	// pays one atomic load per epoch for it and nothing else.
+	engOpts := append([]engine.Option{engine.WithTaps(s.taps)}, cfg.engOpts...)
 	if cfg.opener != nil {
 		engOpts = append([]engine.Option{engine.WithOpener(cfg.opener)}, engOpts...)
 	}

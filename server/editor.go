@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
+	"github.com/uhstray-io/stream/inspect"
 	"github.com/uhstray-io/stream/internal/editor"
 )
 
@@ -96,6 +98,13 @@ type editorRequest struct {
 	Document *editor.Document `json:"document"`
 	Node     string           `json:"node,omitempty"`
 	Limit    int              `json:"limit,omitempty"`
+	// View picks which part of the preview to answer with: the rows of
+	// the step (the default), the comparison with its input, its column
+	// profiles, or the whole report.
+	View string `json:"view,omitempty"`
+	// Side is which rows the view shows: out (the default), in, or the
+	// ones the step dropped.
+	Side string `json:"side,omitempty"`
 }
 
 func (srv *Server) readEditorRequest(writer http.ResponseWriter, request *http.Request) (*editorRequest, bool) {
@@ -124,21 +133,43 @@ func (srv *Server) handleEditorValidate(writer http.ResponseWriter, request *htt
 	writeJSON(writer, http.StatusOK, result)
 }
 
+// handleEditorPreview runs a draft over a bounded sample and answers in the
+// inspector's shape, so the rows of a step on the canvas and the rows of a
+// running pipeline are drawn by the same panel. Nothing is written.
 func (srv *Server) handleEditorPreview(writer http.ResponseWriter, request *http.Request) {
 	body, valid := srv.readEditorRequest(writer, request)
 	if !valid {
 		return
 	}
 	budget := editor.DefaultPreviewBudget
-	if body.Limit > 0 && body.Limit <= budget.Rows {
-		budget.Rows = body.Limit
+	if body.Limit > 0 && body.Limit <= maxInspectRows {
+		budget.Show = body.Limit
 	}
-	preview, err := editor.PreviewNode(request.Context(), body.Document, body.Node, srv.editorOptions(), budget)
+	report, err := editor.PreviewNode(request.Context(), body.Document, body.Node, srv.editorOptions(), budget)
 	if err != nil {
 		writeError(writer, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(writer, http.StatusOK, preview)
+	step := report.Step(report.Focus)
+	if step == nil {
+		writeError(writer, http.StatusNotFound, "no step "+strconv.Quote(body.Node)+" in this document")
+		return
+	}
+	ask := rowsAsk{pipeline: body.Document.Pipeline, asked: body.Node, node: report.Focus,
+		side: inspect.Side(body.Side), source: inspect.FromPreview, limit: budget.Show}
+	if ask.side == "" {
+		ask.side = inspect.SideOut
+	}
+	switch body.View {
+	case "compare":
+		writeJSON(writer, http.StatusOK, previewComparison(report, step, ask))
+	case "profile":
+		writeJSON(writer, http.StatusOK, previewProfileSet(report, step, ask))
+	case "report":
+		writeJSON(writer, http.StatusOK, report)
+	default:
+		writeJSON(writer, http.StatusOK, previewRows(report, step, ask))
+	}
 }
 
 // handleEditorSave writes the pipeline as SQL. It refuses to write a
