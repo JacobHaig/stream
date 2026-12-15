@@ -421,3 +421,37 @@ func TestStreamReadOfRetractedTable(t *testing.T) {
 	r = must(t, 0, "show", "page_views", "--dir", dir)
 	contains(t, "after refresh", r.stdout, "1 row") // only /home with a user
 }
+
+// TestValidateBudget: a cost budget in stream.yaml is checked where it
+// is written. A declaration the engine cannot run stops validate with
+// the field named, and a good one passes.
+func TestValidateBudget(t *testing.T) {
+	dir := project(t, "shop")
+	write := func(t *testing.T, yaml string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "stream.yaml"), []byte(yaml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write(t, `defaults:
+  budget:
+    cpu: 2h
+    storage: { limit: 10GiB, window: day, action: pause, warn_at: 80% }
+`)
+	must(t, 0, "validate", dir)
+
+	write(t, `defaults:
+  budget:
+    cpu: { limit: 2h, action: explode }
+`)
+	bad := must(t, 1, "validate", dir)
+	contains(t, "validate", bad.stderr, "defaults.budget.cpu.action", "warn, throttle, pause, fail")
+
+	write(t, `defaults:
+  budget:
+    memory: { limit: 4GiB, window: epoch, action: pause, auto_resume: true }
+`)
+	bad = must(t, 1, "validate", dir)
+	contains(t, "validate", bad.stderr, "auto_resume", "window that resets")
+}

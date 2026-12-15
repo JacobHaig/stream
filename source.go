@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"github.com/uhstray-io/stream/internal/sql/bind"
@@ -361,4 +362,21 @@ func (s *fileSource) Backlog(ctx context.Context, from []byte) (files int, bytes
 		return 0, 0, nil
 	}
 	return b.Backlog(ctx, from)
+}
+
+// OldestWaiting reports when the oldest file after from was last written,
+// which is the landing time a freshness backlog age counts from. The
+// second result is false when nothing waits.
+func (src *fileSource) OldestWaiting(ctx context.Context, from []byte) (time.Time, bool, error) {
+	opened, err := src.open()
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	waiter, has := opened.(interface {
+		OldestWaiting(context.Context, []byte) (time.Time, bool, error)
+	})
+	if !has {
+		return time.Time{}, false, nil
+	}
+	return waiter.OldestWaiting(ctx, from)
 }

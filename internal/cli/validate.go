@@ -47,7 +47,11 @@ type report struct {
 	Checkpoints string           `json:"checkpoints"`
 	Pipelines   []pipelineReport `json:"pipelines"`
 	Errors      []string         `json:"errors,omitempty"` // errors not tied to one pipeline
-	OK          bool             `json:"ok"`
+	// Warnings are problems that do not fail the check, such as a
+	// freshness bound a trigger cannot meet when the declaration says
+	// unachievable: warn.
+	Warnings []string `json:"warnings,omitempty"`
+	OK       bool     `json:"ok"`
 }
 
 type pipelineReport struct {
@@ -76,6 +80,12 @@ type tableReport struct {
 	Plan *explainReport `json:"plan,omitempty"`
 	// Definition is the logical plan as text.
 	Definition string `json:"definition"`
+	// Properties are the table's properties, such as refresh_policy and
+	// the freshness.* bound.
+	Properties map[string]string `json:"properties,omitempty"`
+	// Freshness is the table's freshness declaration, with the trigger it
+	// is checked against. Absent when the table declares none.
+	Freshness *freshnessReport `json:"freshness,omitempty"`
 }
 
 type columnReport struct {
@@ -101,6 +111,12 @@ func validate(ctx context.Context, env *Env, dir, storage string, asJSON bool) e
 		return failed
 	}
 	rep := describe(ctx, pr)
+	freshErrs, freshWarnings := checkFreshness(pr, &rep)
+	if len(freshErrs) > 0 {
+		rep.Errors = append(rep.Errors, freshErrs...)
+		rep.OK = false
+	}
+	rep.Warnings = sortedWarnings(freshWarnings)
 	if asJSON {
 		if err := writeJSON(env.Stdout, rep); err != nil {
 			return err
@@ -254,7 +270,7 @@ func upstreamFirst(pr *project, plans map[*sqlPipeline]*plan.Pipeline) []*sqlPip
 
 func tableOf(sp *sqlPipeline, pr *project, t *plan.Table) tableReport {
 	tr := tableReport{Name: t.Name, Kind: kindText(t.Kind), DefinedAt: sp.at[t.Name], Location: pr.tableLocation(t.Name),
-		Schema: []columnReport{}, Inputs: []string{}}
+		Schema: []columnReport{}, Inputs: []string{}, Properties: t.Properties}
 	if t.Location != "" {
 		tr.Location = t.Location
 	}
@@ -416,6 +432,17 @@ func printReport(env *Env, rep report) {
 			}
 		}
 	}
+	if len(rep.Warnings) > 0 {
+		fmt.Fprintln(w)
+		for _, warning := range rep.Warnings {
+			fmt.Fprintf(w, "%s %s\n", env.style(ansiYellow, "warning:"), warning)
+		}
+	}
+	if len(rep.Errors) > 0 {
+		fmt.Fprintln(w)
+		printErrors(env, w, rep.Errors)
+		nErrs += len(rep.Errors)
+	}
 	fmt.Fprintln(w)
 	switch {
 	case nErrs > 0:
@@ -440,6 +467,11 @@ func printTable(env *Env, t tableReport) {
 	}
 	for _, gate := range t.Gates {
 		fmt.Fprintf(w, "    gate      %s\n", gate)
+	}
+	if t.Freshness != nil {
+		var line strings.Builder
+		printFreshness(&line, t.Freshness)
+		fmt.Fprintf(w, "    freshness %s\n", line.String())
 	}
 	switch {
 	case t.Waiting != "":

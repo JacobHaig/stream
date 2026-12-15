@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/uhstray-io/stream/budget"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/table"
@@ -64,7 +65,32 @@ const (
 	// suggestion for a column name that looks mistyped), or it compiled
 	// after waiting ("input is ready").
 	EventWaiting EventType = "waiting"
+	// EventBudgetUsage: what one committed epoch used of each dimension
+	// the pipeline's budget names (Budget.Usage). The window totals of a
+	// budget are these records folded together, so they survive a restart
+	// and can be worked out by anyone who can read the log.
+	EventBudgetUsage EventType = "budget_usage"
+	// EventBudgetWarned: usage passed a limit's warn threshold. The
+	// pipeline keeps running.
+	EventBudgetWarned EventType = "budget_warned"
+	// EventBudgetThrottled: usage passed a limit whose action is throttle.
+	// The pipeline runs less often and reads less per epoch; its committed
+	// output does not change.
+	EventBudgetThrottled EventType = "budget_throttled"
+	// EventBudgetPaused: usage passed a limit whose action is pause. No
+	// epoch is planned until a resume or, where the limit says so, the
+	// window reset.
+	EventBudgetPaused EventType = "budget_paused"
+	// EventBudgetFailed: usage passed a limit whose action is fail. The
+	// pipeline stops with ErrorKindBudget.
+	EventBudgetFailed EventType = "budget_failed"
+	// EventBudgetResumed: a pipeline a budget held runs again.
+	EventBudgetResumed EventType = "budget_resumed"
 )
+
+// BudgetEvents are the event types a cost budget writes.
+var BudgetEvents = []EventType{EventBudgetUsage, EventBudgetWarned, EventBudgetThrottled,
+	EventBudgetPaused, EventBudgetFailed, EventBudgetResumed}
 
 // CauseRecompute is the Cause of the events of a recompute by difference.
 const CauseRecompute = "recompute"
@@ -128,6 +154,43 @@ type Event struct {
 	// size the engine measured, and what each action it chose did.
 	Measured    *table.Stats       `json:"measured,omitempty"`
 	Maintenance []MaintenanceEvent `json:"maintenance,omitempty"`
+	// Budget carries an epoch's resource use and the breaches of a cost
+	// budget. It is set on the budget_* events and nowhere else.
+	Budget *BudgetEvent `json:"budget,omitempty"`
+}
+
+// BudgetEvent is what a cost budget writes to the event log: an epoch's
+// usage on a budget_usage event, and the breach that caused a
+// budget_warned, _throttled, _paused or _failed event.
+//
+// Every field is a number or a name, never a sentence, so that a reader
+// counting breaches or rebuilding window totals never has to match on
+// text. Message holds the sentence.
+type BudgetEvent struct {
+	// Usage is what the epoch used, by dimension, on a budget_usage event.
+	// A dimension the budget does not name is absent, because the engine
+	// did not measure it.
+	Usage budget.Usage `json:"usage,omitempty"`
+	// Limit is the limit a breach event is about, as declared.
+	Limit budget.Limit `json:"limit,omitzero"`
+	// Used is the window total measured, and Ratio is it over the limit.
+	Used  float64 `json:"used,omitempty"`
+	Ratio float64 `json:"ratio,omitempty"`
+	// Action is what the engine did, and OverLimit is false when only the
+	// warn threshold was passed.
+	Action    budget.Action `json:"action,omitempty"`
+	OverLimit bool          `json:"over_limit,omitempty"`
+	// Estimated repeats Dimension.Estimated: CPU and memory are
+	// process-wide figures, so a per-pipeline reading of them is an
+	// estimate. Every reader that shows the number shows this too.
+	Estimated bool `json:"estimated,omitempty"`
+	// WindowEnd is when the window resets, zero for the epoch window.
+	WindowEnd time.Time `json:"window_end,omitzero"`
+	// Detail says more where there is more to say, such as how much of a
+	// storage reading is versions kept for time travel.
+	Detail string `json:"detail,omitempty"`
+	// Status is where every limit of the budget stands after the event.
+	Status []budget.Status `json:"status,omitempty"`
 }
 
 // MaintenanceEvent is what one maintenance action did.
@@ -177,6 +240,7 @@ const (
 	ErrorKindWaiting     = "waiting"     // the input is not there yet (not a failure)
 	ErrorKindCanceled    = "canceled"    // the run was stopped
 	ErrorKindOther       = "other"
+	// ErrorKindBudget is declared in budget.go, beside what raises it.
 )
 
 // EpochMetrics is what the process did while one epoch ran. The numbers
@@ -470,9 +534,11 @@ func (l *eventLog) slog(ev Event) {
 	switch ev.Type {
 	case EventEpochFailed, EventRunFailed:
 		level = slog.LevelError
-	case EventEpochRetry:
+	case EventEpochRetry, EventBudgetWarned, EventBudgetThrottled, EventBudgetPaused:
 		level = slog.LevelWarn
-	case EventEpochSkipped, EventEpochStarted, EventEpochPlanned:
+	case EventBudgetFailed:
+		level = slog.LevelError
+	case EventEpochSkipped, EventEpochStarted, EventEpochPlanned, EventBudgetUsage:
 		level = slog.LevelDebug
 	}
 	if ev.Type == EventTableMaintenance && ev.Error != "" {

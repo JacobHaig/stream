@@ -221,8 +221,154 @@ In Go the same triggers are `schedule.Every`, `schedule.OnArrival`,
 `schedule.Continuous`, `schedule.CronTrigger`, `schedule.Manual` and
 `schedule.Once`. See [examples/run-on-arrival](examples/run-on-arrival/).
 
+### Cost budgets
+
+A pipeline can declare what it may spend. The budget is part of the
+pipeline's definition, not a setting of the machine it runs on, so it
+travels with the code and is reviewed with it.
+
+```yaml
+defaults:
+  budget:
+    cpu: 2h                         # per day by default
+    memory: 8GiB                    # the live heap at the end of an epoch
+pipelines:
+  - name: ingest
+    sql: pipelines/ingest
+    budget:
+      storage: { limit: 1TiB, window: day, action: pause, warn_at: 80%, auto_resume: true }
+      epoch_duration: { limit: 45s, action: throttle }
+      s3_requests: { limit: 500000, window: month, action: fail }
+```
+
+A limit is a dimension, a number in that dimension's unit, a window and
+what to do when it is passed:
+
+| Dimension | Unit | Measured |
+|---|---|---|
+| `cpu` | a duration (`30s`, `2h`) | an estimate: process-wide CPU time, shared out |
+| `memory` | bytes (`4GiB`) | an estimate: the process heap at the end of an epoch |
+| `storage` | bytes | exactly: every byte the pipeline's tables and checkpoints hold |
+| `epoch_duration` | a duration | exactly |
+| `rows_per_epoch` | a count | exactly |
+| `s3_requests` | a count | exactly, charged to the pipeline that made the call |
+| `egress_bytes` | bytes | exactly |
+
+`window` is `epoch`, `hour`, `day` or `month` and resets on the UTC
+boundary; the default is `day` for the dimensions that add up and `epoch`
+for the rest. `action` is `warn` (the default), `throttle`, `pause` or
+`fail`. `warn_at` is the share of the limit that records a warning, 80% by
+default.
+
+Three things are worth knowing before you declare one.
+
+**A limit is passed by at most one epoch.** The epoch that crosses the line
+commits whole, and the action takes effect before the next epoch starts.
+Nothing stops a pipeline in the middle of an epoch, because that is what
+keeps the output exactly-once (ADR-0003, ADR-0020). If you want a tighter
+bound, make the epochs smaller with `epoch_duration` or `rows_per_epoch`.
+
+**`throttle` does not change the output.** It lengthens the trigger and
+asks the source for a smaller batch. The same changes are committed, over
+more epochs and more time.
+
+**`pause` survives a restart.** The breach and the window totals are
+written to the pipeline's event log, so a service that starts again finds
+the pipeline still paused, for the same reason and with the same figures.
+Resume it from the dashboard, with the API, or by raising the limit in
+`stream.yaml`. `auto_resume: true` starts it again by itself when the
+window resets, which the `epoch` window cannot do.
+
+In Go the same declaration is a pipeline option:
+
+```go
+p := stream.NewPipeline("ingest", stream.Storage(lake),
+    stream.Budget(
+        budget.StorageLimit(1<<40, budget.Pause, budget.In(budget.Day), budget.AutoResume()),
+        budget.EpochDurationLimit(45*time.Second, budget.Throttle),
+    ))
+```
+
+The dashboard shows each pipeline's budget, and `/metrics` carries
+`stream_budget_limit`, `stream_budget_usage`, `stream_budget_usage_ratio`,
+`stream_budget_state` and `stream_budget_breaches_total`. The usage series
+of `cpu` and `memory` carry `estimated="true"`: this process runs every
+pipeline, so those two are attributed, not measured. An update a budget
+fails carries the error kind `budget_exceeded`. A pipeline that declares no
+budget is measured for nothing and behaves exactly as it did before.
+See [examples/run-budgets](examples/run-budgets/).
+
 The same server runs inside a Go program with `server.New` (Go pipelines)
 or `server.FromConfig` (a loaded `stream.yaml`).
+
+### Freshness
+
+A pipeline or table can say how far behind its sources it may fall. Where
+the service controls the timing it schedules updates to meet the bound,
+and where it cannot — input stopped arriving, a source failed, the process
+was down — it says so instead of calling a stale table fresh.
+
+```yaml
+pipelines:
+  - name: ingest
+    sql: pipelines/ingest
+    trigger: { every: 30s }
+    freshness:
+      measure: backlog_age   # the default; or processing
+      warn_after: 2m
+      error_after: 5m
+```
+
+The same bound in SQL, per table, and in Go:
+
+```sql
+CREATE OR REFRESH STREAMING TABLE views
+TBLPROPERTIES ('freshness.warn_after' = '2m', 'freshness.error_after' = '5m')
+AS SELECT * FROM STREAM read_files('landing/', format => 'json');
+```
+
+```go
+pipeline.StreamingTable("views", raw,
+    stream.Freshness(freshness.Declaration{WarnAfter: 2 * time.Minute, ErrorAfter: 5 * time.Minute}))
+```
+
+**What is measured.** `backlog_age`, the default, is now minus the landing
+time of the oldest input that is available and not yet committed, and 0
+when nothing waits — so a quiet source never looks stale. `processing` is
+now minus the time of the table's last commit, which is a liveness signal
+rather than a backlog one.
+
+**What `stream validate` checks.** That `warn_after` comes before
+`error_after`, that the measure is one it knows, that the trigger can meet
+the bound at all (five minutes on an hourly cron, on `manual` or on
+`every 10m` cannot be met), and that a downstream bound is not shorter
+than its upstream's. Each is an error; `unachievable: warn` turns it into
+a warning instead.
+
+**What the service does.** A wall-clock checker measures every declared
+table on its own timer, whether or not updates run, so a stalled, paused
+or failing pipeline is still checked. Each level change writes exactly one
+event — `freshness_warn`, `freshness_breach` or `freshness_recovered` —
+names the upstream table or source that is late, and shows up in
+`stream_table_freshness_seconds`, `stream_table_freshness_state`, the API
+and the dashboard. Set `freshness.webhook` in `stream.yaml` for one JSON
+POST per level change; route the rest through Prometheus and Alertmanager.
+The lag is rebuilt from the commit log and the committed offsets, so a
+restart neither clears an open breach nor raises it twice.
+
+A declaration can also hand the triggering to the engine:
+
+| `mode` | What it does |
+|---|---|
+| `eager` | Runs an update as soon as upstream input lands. As current as it gets, one update per change. |
+| `deferred` with `every: 24h` | Collects upstream changes and runs them in one pass on that interval. |
+
+Deferred output is what eager would have produced for the same input —
+every update is incremental and exactly once, so only the timing differs.
+A pipeline that declares no freshness keeps the trigger it was given, gets
+no checker, no extra trigger and no new metric series.
+
+See [examples/run-freshness](examples/run-freshness/).
 
 ## Examples
 

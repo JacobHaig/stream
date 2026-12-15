@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	stream "github.com/uhstray-io/stream"
+	"github.com/uhstray-io/stream/config"
+	"github.com/uhstray-io/stream/freshness"
 	"github.com/uhstray-io/stream/internal/sqlproject"
 	"github.com/uhstray-io/stream/storage"
 )
@@ -44,6 +46,11 @@ type sqlPipeline struct {
 	tables []string          // tables its files define, in order
 	at     map[string]string // table -> "file.sql:line"
 	p      *sqlproject.Pipeline
+	// trigger says when the pipeline runs, and fresh is its freshness
+	// declaration; both come from stream.yaml, and a folder project uses
+	// the defaults.
+	trigger config.Trigger
+	fresh   freshness.Declaration
 }
 
 // loadOptions say where tables and checkpoints go.
@@ -154,7 +161,8 @@ func fromSQLProject(sp *sqlproject.Project, dirs []string) *project {
 		opener: sp.Opener()}
 	for i, p := range sp.Pipelines {
 		pr.pipelines = append(pr.pipelines, &sqlPipeline{name: p.Name(), dir: dirs[i], files: p.Files, src: p.Src,
-			tables: p.Tables, at: p.At, p: p})
+			tables: p.Tables, at: p.At, p: p,
+			trigger: config.Trigger{Kind: config.TriggerEvery, Every: config.DefaultEvery}})
 	}
 	return pr
 }

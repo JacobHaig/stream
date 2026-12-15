@@ -4,7 +4,7 @@ import { h, fill, fmtNum, fmtDur, fmtAgo, fmtIn, triggerText, stateClass, stateC
 import * as api from '../api.js';
 import { sparkline } from '../charts.js';
 import { renderDAG, drawPipelineNode } from '../dag.js';
-import { kpi, card, table, stateBadge, causeText, updateLink, whenCell } from '../components.js';
+import { kpi, card, table, stateBadge, causeText, updateLink, whenCell, budgetBadge, budgetValue, worstLimit, freshnessBadge, worstFreshness } from '../components.js';
 import { liveReloader } from './live.js';
 
 export async function mount(ctx) {
@@ -27,6 +27,8 @@ export async function mount(ctx) {
     const tables = sum(ps, (p) => (typeof p.tables === 'number' ? p.tables : (p.tables || []).length));
     const backlog = sum(ps, (p) => p.backlog);
     const expFailed = sum(ps, (p) => p.last_update?.exp_failed);
+    const budgeted = ps.filter((p) => p.budget);
+    const heldByBudget = budgeted.filter((p) => p.budget.held);
     const okRate = (() => { const done = ps.flatMap((p) => p.history).filter((u) => u.state === 'completed' || u.state === 'failed'); return done.length ? done.filter((u) => u.state === 'completed').length / done.length : null; })();
 
     const head = h('div', { class: 'page-head' },
@@ -40,7 +42,8 @@ export async function mount(ctx) {
       kpi('Rows changed (1h)', fmtNum(rowsHour), { d: `${plural(recent.length, 'update')} in the last hour` }),
       kpi('Update success', okRate == null ? '—' : (okRate * 100).toFixed(1) + '%', { d: 'over recent updates', accent: okRate != null && okRate < 0.9 ? 'failed' : null }),
       kpi('Source backlog', fmtNum(backlog), { d: backlog ? 'files or versions waiting' : 'all caught up', accent: backlog > 5 ? 'failed' : null }),
-      kpi('Expectation failures', fmtNum(expFailed), { d: 'rows in the latest updates', accent: expFailed ? 'failed' : null }));
+      kpi('Expectation failures', fmtNum(expFailed), { d: 'rows in the latest updates', accent: expFailed ? 'failed' : null }),
+      budgeted.length ? kpi('Held by budget', String(heldByBudget.length), { accent: heldByBudget.length ? 'failed' : 'ok', d: heldByBudget.map((p) => p.name).join(', ') || `${plural(budgeted.length, 'pipeline')} within budget` }) : null);
 
     // all-pipelines graph: one node per pipeline, edges from cross-pipeline links
     const sig = JSON.stringify(ps.map((p) => [p.name, p.state, p.last_update?.id, p.current_update?.id]));
@@ -85,8 +88,22 @@ export async function mount(ctx) {
       { label: 'Duration', num: true, render: (p) => { const u = p.current_update || p.last_update; return u ? (u.duration_ms == null && u.started ? h('span', { class: 'live-dur' }, fmtDur(now() - u.started) + '…') : fmtDur(u.duration_ms)) : '—'; } },
       { label: 'Rows per update', render: (p) => sparkline(p.history.map((u) => ({ v: u.rows ?? u.rows_added + u.rows_removed, color: stateColor(u.state), tip: `#${u.id} · ${u.state} · ${fmtNum(u.rows ?? 0)} rows · ${fmtDur(u.duration_ms)}` })), { kind: 'bar', width: 140, height: 26, slots: 20 }) },
       { label: 'Backlog', num: true, render: (p) => (p.backlog ? h('b', { style: { color: p.backlog > 5 ? 'var(--status-warning-fg)' : null } }, fmtNum(p.backlog)) : h('span', { class: 'muted' }, '0')) },
+      { label: 'Freshness', render: (p) => freshnessBadge(worstFreshness(p.freshness)) || h('span', { class: 'muted', title: 'this pipeline declares no freshness bound' }, '—') },
       { label: 'Tables', num: true, render: (p) => (typeof p.tables === 'number' ? p.tables : (p.tables || []).length) },
     ];
+    // The budget column is only there when a pipeline declares one: a
+    // project with no budgets sees the dashboard it saw before.
+    if (ps.some((p) => p.budget)) {
+      cols.push({
+        label: 'Budget', render: (p) => {
+          if (!p.budget) return h('span', { class: 'muted', title: 'no budget declared' }, '—');
+          const worst = worstLimit(p.budget);
+          return h('div', null, budgetBadge(p.budget),
+            worst ? h('div', { class: 'sub', title: `${worst.dimension}: ${budgetValue(worst.used, worst.unit)} of ${budgetValue(worst.limit, worst.unit)} ${worst.window}` },
+              `${worst.dimension} ${(Math.min(worst.ratio || 0, 9.99) * 100).toFixed(0)}%`) : null);
+        },
+      });
+    }
     fill(el, head, kpis,
       card('Pipeline graph', dagBox, { hint: 'Pipelines and the tables they read from each other. Click a pipeline to open it.' }),
       h('div', { style: { height: '16px' } }),
