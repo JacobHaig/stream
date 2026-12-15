@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/storage"
-	"github.com/uhstray-io/stream/table/rowblock"
+	"github.com/uhstray-io/stream/table/internal/rowblock"
 )
 
 // Maintenance keeps a table small and quick to read without changing what
