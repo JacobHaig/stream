@@ -275,7 +275,9 @@ func (sp *Pipeline) Opener() storage.Opener { return sp.P.Opener() }
 
 // LineageCapture returns P's own setting. The engine is given the Pipeline
 // and not P, so without this it would never see the setting.
-func (sp *Pipeline) LineageCapture() (capture, declared bool) { return sp.P.LineageCapture() }
+func (pipeline *Pipeline) LineageCapture() (capture, declared bool) {
+	return pipeline.P.LineageCapture()
+}
 
 // Plan returns the logical plan of P with the defaults applied: tables
 // with no refresh_policy property get Defaults.RefreshPolicy, and the
