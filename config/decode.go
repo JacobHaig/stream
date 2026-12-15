@@ -14,6 +14,7 @@ import (
 
 	"github.com/uhstray-io/stream/budget"
 	"github.com/uhstray-io/stream/freshness"
+	"github.com/uhstray-io/stream/plan"
 )
 
 // Parse parses and validates a config file's contents. It does not touch
@@ -478,7 +479,7 @@ func (d *decoder) setting(key string, v *node, what string, s *Settings) {
 	case "parallelism":
 		d.integer(v, what, 0, &s.Parallelism)
 	case "refresh_policy":
-		d.oneOf(v, what, []string{RefreshRecompute, RefreshNewDataOnly}, &s.RefreshPolicy)
+		d.oneOf(v, what, []string{string(plan.RefreshRecompute), string(plan.RefreshNewDataOnly)}, (*string)(&s.RefreshPolicy))
 	case "schema_evolution":
 		d.oneOf(v, what, []string{EvolutionAddNewColumns, EvolutionRescue, EvolutionFailOnNewColumns, EvolutionNone}, &s.SchemaEvolution)
 	case "expectations":

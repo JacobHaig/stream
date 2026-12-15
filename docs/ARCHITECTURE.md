@@ -101,7 +101,7 @@ in `server.Pipeline`). Everything else lives under `internal/`.
 Dependencies point inward: `zset` depends on nothing; `stream` and
 `internal/dataflow` depend on `zset`; `storage` and `format` stand alone;
 `table` and `source/files` build on `stream`, `storage` and `format`; `engine`
-uses all of them. The service is layered on top: `config` stands alone;
+uses all of them. The service is layered on top: `config` names the values of `plan`, `budget` and `freshness`;
 `observe` records `engine` events; `schedule` drives `engine` and reports to
 `observe`; `server` puts `schedule`, `observe` and `internal/sqlproject`
 behind HTTP; `internal/cli` uses `server`; `cmd/stream` is `internal/cli`.

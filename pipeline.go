@@ -383,10 +383,20 @@ func Property(key, value string) TableOption {
 }
 
 // RefreshPolicy sets what happens when a streaming table's query is
-// edited: "recompute" (the default) recomputes it from its inputs, and
-// "new_data_only" applies the new query to new data only. It is the table
-// property refresh_policy, as in SQL TBLPROPERTIES.
-func RefreshPolicy(policy string) TableOption { return Property("refresh_policy", policy) }
+// edited: RefreshRecompute (the default) or RefreshNewDataOnly. It is the
+// table property refresh_policy, as in SQL TBLPROPERTIES.
+func RefreshPolicy(policy plan.RefreshPolicy) TableOption {
+	return Property(plan.RefreshPolicyProperty, string(policy))
+}
+
+// The policies RefreshPolicy takes.
+const (
+	// RefreshRecompute recomputes the table from its inputs and stores
+	// only the difference.
+	RefreshRecompute = plan.RefreshRecompute
+	// RefreshNewDataOnly applies the new query to new data only.
+	RefreshNewDataOnly = plan.RefreshNewDataOnly
+)
 
 // Freshness declares the table's freshness service level: how far behind
 // its sources it may fall before the service warns or calls it a breach,
