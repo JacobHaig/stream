@@ -130,6 +130,12 @@ func (b *binder) createTable(st *ast.CreateTable) *plan.Table {
 			Name: con.Name.Name, Cond: c.expr(con.Expect), Policy: policy(con.OnViolation),
 		})
 	}
+	gateCtx := &exprCtx{b: b, clause: "a gate", gate: true}
+	for _, gate := range st.Gates {
+		t.Gates = append(t.Gates, plan.Gate{
+			Name: gate.Name.Name, Cond: gateCtx.expr(gate.Rule), Policy: policy(gate.OnViolation),
+		})
+	}
 	if st.Query != nil {
 		b.srcCtx = t.Name
 		t.Query = b.query(st.Query, nil)
@@ -143,6 +149,8 @@ func policy(v ast.Violation) plan.Policy {
 		return plan.Drop
 	case ast.ViolationFailUpdate:
 		return plan.Fail
+	case ast.ViolationQuarantine:
+		return plan.Quarantine
 	}
 	return plan.Warn
 }
@@ -316,6 +324,21 @@ func Expr(cfg *Config, name, src string) (plan.Expr, error) {
 	c := &exprCtx{b: b, clause: name}
 	out := c.expr(e)
 	return out, b.err()
+}
+
+// GateRule binds the rule of a table-level gate given as SQL text, such as
+// "unique(order_id)" or "row_count() >= 1". It differs from Expr in one
+// way: the gate rules are left unresolved for plan to read, because they
+// are about the table and not about one row.
+func GateRule(cfg *Config, name, src string) (plan.Expr, error) {
+	parsed, err := parseExpr(name, src)
+	if err != nil {
+		return nil, err
+	}
+	binder := newBinder(cfg, fragment(name, src))
+	rule := &exprCtx{b: binder, clause: name, gate: true}
+	out := rule.expr(parsed)
+	return out, binder.err()
 }
 
 // SelectList binds select items given as SQL text, such as "lower(page) AS

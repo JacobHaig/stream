@@ -266,6 +266,27 @@ func (t *RowTable) Expectations() []ExpectationResult { return t.table.Expectati
 // expectations kept out, so the engine sees it through the wrapper.
 func (rowTable *RowTable) DroppedRows() int64 { return rowTable.table.DroppedRows() }
 
+// QuarantinedRows forwards the wrapped table's count of the rows its
+// Quarantine expectations kept out.
+func (rowTable *RowTable) QuarantinedRows() int64 { return rowTable.table.QuarantinedRows() }
+
+// Quarantined forwards the wrapped table's held-back rows. The rows are
+// row.Row values of the table's input schema (InputSchema).
+func (rowTable *RowTable) Quarantined() []Quarantined { return rowTable.table.Quarantined() }
+
+// Gates forwards what the wrapped table's gates measured.
+func (rowTable *RowTable) Gates() []GateResult { return rowTable.table.Gates() }
+
+// InputSchema returns the schema of the rows entering the table, which is
+// the schema its quarantined rows are read against. For an AUTO CDC table
+// that is the change events, not the stored rows.
+func (rowTable *RowTable) InputSchema() *row.Schema {
+	if len(rowTable.last) == 0 {
+		return nil
+	}
+	return rowTable.last[0]
+}
+
 // RowSchema returns the table's schema at compile time. Each delta carries
 // the current schema, which may be wider (live star).
 func (t *RowTable) RowSchema() *row.Schema { return t.bound }

@@ -521,6 +521,8 @@ func (p *parser) parseTableElements(ct *ast.CreateTable) {
 	for {
 		if p.isKw("CONSTRAINT") && p.peek(2).Is("EXPECT") {
 			ct.Constraints = append(ct.Constraints, p.parseConstraint())
+		} else if p.isKw("CONSTRAINT") && p.peek(2).Is("GATE") {
+			ct.Gates = append(ct.Gates, p.parseGate())
 		} else if p.isKw("CONSTRAINT") && isName(p.peek(1)) && (p.peek(2).Is("CHECK") || p.peek(2).Is("PRIMARY") || p.peek(2).Is("FOREIGN")) {
 			p.failAt(p.peek(2), strings.ToUpper(p.peek(2).Text)+" constraints are not supported", "use CONSTRAINT name EXPECT (condition)")
 		} else {
@@ -558,22 +560,62 @@ func (p *parser) parseConstraint() *ast.Constraint {
 	p.expectPunct("(")
 	c.Expect = p.parseExpr()
 	p.expectPunct(")")
-	if p.acceptKw("ON") {
-		p.expectKw("VIOLATION")
-		switch {
-		case p.isKw("DROP"):
-			p.next()
-			p.expectKw("ROW")
-			c.OnViolation = ast.ViolationDropRow
-		case p.isKw("FAIL"):
-			p.next()
-			p.expectKw("UPDATE")
-			c.OnViolation = ast.ViolationFailUpdate
-		default:
-			p.errExpected("DROP ROW or FAIL UPDATE", "DROP", "FAIL")
-		}
-	}
+	c.OnViolation = p.parseOnViolation()
 	return c
+}
+
+// parseOnViolation parses "[ON VIOLATION DROP ROW | FAIL UPDATE |
+// QUARANTINE]" after a row-level rule. No clause is the warn form.
+func (parse *parser) parseOnViolation() ast.Violation {
+	if !parse.acceptKw("ON") {
+		return ast.ViolationWarn
+	}
+	parse.expectKw("VIOLATION")
+	switch {
+	case parse.isKw("DROP"):
+		parse.next()
+		parse.expectKw("ROW")
+		return ast.ViolationDropRow
+	case parse.isKw("FAIL"):
+		parse.next()
+		parse.expectKw("UPDATE")
+		return ast.ViolationFailUpdate
+	case parse.isKw("QUARANTINE"):
+		parse.next()
+		return ast.ViolationQuarantine
+	}
+	parse.errExpected("DROP ROW, FAIL UPDATE or QUARANTINE", "DROP", "FAIL", "QUARANTINE")
+	return ast.ViolationWarn
+}
+
+// parseGate parses a table-level rule:
+// CONSTRAINT name GATE (rule) [ON VIOLATION FAIL UPDATE].
+func (parse *parser) parseGate() *ast.Gate {
+	start := parse.expectKw("CONSTRAINT")
+	gate := &ast.Gate{Constraint: start.Pos, Name: parse.parseIdent("constraint name")}
+	parse.expectKw("GATE")
+	parse.expectPunct("(")
+	gate.Rule = parse.parseExpr()
+	parse.expectPunct(")")
+	gate.OnViolation = parse.parseGateViolation()
+	return gate
+}
+
+// parseGateViolation parses "[ON VIOLATION FAIL UPDATE]" after a gate. A
+// gate is about a number over the whole table, so there is no row to drop
+// or to quarantine, and no clause is the warn form.
+func (parse *parser) parseGateViolation() ast.Violation {
+	if !parse.acceptKw("ON") {
+		return ast.ViolationWarn
+	}
+	parse.expectKw("VIOLATION")
+	if parse.isKw("FAIL") {
+		parse.next()
+		parse.expectKw("UPDATE")
+		return ast.ViolationFailUpdate
+	}
+	parse.errExpected("FAIL UPDATE; a gate measures the whole table, so it cannot drop or quarantine a row", "FAIL")
+	return ast.ViolationWarn
 }
 
 // parseProperties parses "(key = value, ...)" after TBLPROPERTIES.

@@ -2,3 +2,5 @@
   Every output column now says which input columns it depends on and how,
 - 2026-12-14 · feat/lineage · feat(lineage): record an epoch's reads beside the table, with the table's retention (23 files)
   Runtime lineage lived only in the pipeline's checkpoints, which prune
+- 2026-12-14 · feat/lineage · docs(lineage): correct the comments the retention rework left behind (6 files)
+  Several comments still described the first design, where runtime lineage

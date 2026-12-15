@@ -37,6 +37,9 @@ func Walk(v Visitor, n Node) {
 		for _, c := range n.Constraints {
 			Walk(v, c)
 		}
+		for _, gate := range n.Gates {
+			Walk(v, gate)
+		}
 		walkLit(v, n.Comment)
 		walkIdents(v, n.PartitionBy)
 		walkIdents(v, n.ClusterBy)
@@ -51,6 +54,9 @@ func Walk(v Visitor, n Node) {
 	case *Constraint:
 		Walk(v, n.Name)
 		Walk(v, n.Expect)
+	case *Gate:
+		Walk(v, n.Name)
+		Walk(v, n.Rule)
 	case *Property:
 		walkLit(v, n.Value)
 	case *CreateFlow:

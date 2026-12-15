@@ -61,6 +61,7 @@ func kindOf(err error) string {
 		return marked.kind
 	}
 	var expectationErr *dataflow.ExpectationError
+	var gateErr *dataflow.GateError
 	var waitingErr *waitingError
 	var restoreErr *restoreFailed
 	var budgetErr *BudgetError
@@ -73,6 +74,8 @@ func kindOf(err error) string {
 		return ErrorKindWaiting
 	case errors.As(err, &expectationErr):
 		return ErrorKindExpectation
+	case errors.As(err, &gateErr):
+		return ErrorKindGate
 	case errors.Is(err, ErrUpstreamFailed):
 		return ErrorKindUpstream
 	case errors.As(err, &restoreErr), errors.Is(err, dataflow.ErrSnapshotMismatch):

@@ -592,7 +592,8 @@ func (c *compiler) table(ts *tableState) error {
 	if t.Kind == StreamingTable && q.rel.retracts != "" {
 		return bindErr("a streaming table needs an append-only input, but %s; use a materialized view, or a lookup join for a stream-static join", q.rel.retracts)
 	}
-	expects, texts, checks, err := bindExpectations(t.Expectations, q.rel)
+	named := map[string]bool{}
+	expects, texts, checks, err := bindExpectations(t.Expectations, q.rel, named)
 	if err != nil {
 		return err
 	}
@@ -603,17 +604,31 @@ func (c *compiler) table(ts *tableState) error {
 		}
 		cfg.Sinks = append(cfg.Sinks, dataflow.EraseRowSink(s))
 	}
+	// The gates are bound after the root op, because they are rules about
+	// the table's stored rows: for an AUTO CDC table those are the rows
+	// the stage leaves behind, not the change events the expectations see.
+	// The compiled gates reach the node through gates, which is filled
+	// before the graph is built.
+	gates := new([]dataflow.Gate[row.Row])
 	var root *op
 	if t.CDC != nil {
-		root, err = cdcOp(t, q, cfg, expects)
+		root, err = cdcOp(t, q, cfg, expects, gates)
 	} else {
-		root = plainTableOp(t, q, cfg, expects)
+		root = plainTableOp(t, q, cfg, expects, gates)
 	}
 	if err != nil {
 		return err
 	}
+	bound, gateTexts, err := bindGates(t.Gates, root.rel, named)
+	if err != nil {
+		return err
+	}
+	*gates = bound
 	if len(texts) > 0 {
 		root.explain.Detail += " EXPECT " + strings.Join(texts, ", ")
+	}
+	if len(gateTexts) > 0 {
+		root.explain.Detail += " GATE " + strings.Join(gateTexts, ", ")
 	}
 	root.explain.checks = checks
 	root.narrow(nil)
@@ -662,12 +677,13 @@ func (c *compiler) query(t *Table) (*op, error) {
 }
 
 // bindExpectations compiles the expectations of a table. It also returns one
-// Check per rule, so that a preview can say which rule kept a row out.
-func bindExpectations(es []Expectation, r rel) ([]dataflow.Expectation[row.Row], []string, []Check, error) {
+// Check per rule, so that a preview can say which rule kept a row out. The
+// names it takes are shared with the table's gates, which may not reuse
+// one.
+func bindExpectations(es []Expectation, r rel, seen map[string]bool) ([]dataflow.Expectation[row.Row], []string, []Check, error) {
 	var out []dataflow.Expectation[row.Row]
 	var texts []string
 	var checks []Check
-	seen := map[string]bool{}
 	for _, e := range es {
 		if e.Name == "" {
 			return nil, nil, nil, bindErr("expectation %s has no name", str(e.Cond))
@@ -692,7 +708,7 @@ func bindExpectations(es []Expectation, r rel) ([]dataflow.Expectation[row.Row],
 }
 
 // plainTableOp is the node of a streaming table or materialized view.
-func plainTableOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expectation[row.Row]) *op {
+func plainTableOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expectation[row.Row], gates *[]dataflow.Gate[row.Row]) *op {
 	o := &op{rel: q.rel, schema: q.schema, inputs: []*op{q}, indirect: expectationDeps(t.Expectations, q.rel)}
 	if t.Kind == MaterializedView {
 		o.rel.retracts = "materialized view " + t.Name + " updates its rows"
@@ -707,6 +723,7 @@ func plainTableOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.
 		} else {
 			n = dataflow.NewStreamingTable(cfg, ids[0], expects)
 		}
+		n.SetGates(*gates)
 		return g.node(o.explain, dataflow.NewRowTable(n, []*row.Schema{q.schema}, o.schema, passThrough, detail))
 	}
 	return o
@@ -720,6 +737,12 @@ func definition(t *Table) string {
 	fmt.Fprintf(&b, "%s %s\nAS %s\n", t.Kind, quoteIdent(t.Name), NodeString(t.Query))
 	for _, e := range t.Expectations {
 		fmt.Fprintf(&b, "EXPECT %s: %s ON VIOLATION %s\n", quoteIdent(e.Name), str(e.Cond), e.Policy)
+	}
+	// A gate decides what the table may hold, so it belongs in the
+	// definition and so in the fingerprint: change a gate and the table is
+	// recomputed and measured again.
+	for _, gate := range t.Gates {
+		fmt.Fprintf(&b, "GATE %s: %s ON VIOLATION %s\n", quoteIdent(gate.Name), str(gate.Cond), gate.Policy)
 	}
 	if d := t.CDC; d != nil {
 		keys := make([]string, len(d.Keys))

@@ -53,6 +53,7 @@ data.
 | Example | What it shows | Run it |
 |---|---|---|
 | [`table-expectations`](table-expectations/) | Rules that warn, drop or fail, and their counts | `go run ./examples/table-expectations` |
+| [`table-quality-gates`](table-quality-gates/) | A gate stops an epoch before anything is written; held rows go to a quarantine table | `go run ./examples/table-quality-gates` |
 | [`table-materialized-views`](table-materialized-views/) | Aggregates and joins (inner, left, anti), kept up to date as files arrive | `go run ./examples/table-materialized-views` |
 | [`table-schema-evolution`](table-schema-evolution/) | A new column arrives: `SELECT *` gains it, named columns do not, old rows read NULL | `go run ./examples/table-schema-evolution` |
 | [`table-append-flow`](table-append-flow/) | Two sources appended into one streaming table | `go run ./examples/table-append-flow` |

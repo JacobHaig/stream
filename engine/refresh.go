@@ -166,7 +166,16 @@ func (r *runner) fullRefresh(ctx context.Context, sh shape) error {
 		if err := r.e.cfg.tables.drop(ctx, t.location); err != nil {
 			return fmt.Errorf("full refresh: drop table %s: %w", t.name, err)
 		}
+		// The quarantine table is part of the table: a refresh that kept
+		// it would leave rows from epochs that no longer exist. Dropping
+		// one that was never written is not an error.
+		if location := QuarantineLocation(t.location); location != "" {
+			if err := r.e.cfg.tables.drop(ctx, location); err != nil {
+				return fmt.Errorf("full refresh: drop quarantine table %s: %w", QuarantineName(t.name), err)
+			}
+		}
 	}
+	r.quarantine = nil
 	if err := r.hook(hookRefreshAfterDrop, m.Base); err != nil {
 		return err
 	}

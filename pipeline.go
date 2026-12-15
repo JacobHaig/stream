@@ -298,13 +298,15 @@ func (p *Pipeline) FromSource(src plan.Source) *DataFrame {
 // ---------------------------------------------------------------------------
 // Tables
 
-// TableOption configures a table: Expect, Comment, Property, Location, and
-// for AutoCDC Keys, SequenceBy, DeleteWhen, Except, Columns and SCD2.
+// TableOption configures a table: Expect, Gate, Comment, Property,
+// Location, and for AutoCDC Keys, SequenceBy, DeleteWhen, Except, Columns
+// and SCD2.
 type TableOption func(*tableConfig)
 
 type tableConfig struct {
 	p            *Pipeline
 	expectations []plan.Expectation
+	gates        []plan.Gate
 	comment      string
 	props        map[string]string
 	location     string
@@ -324,6 +326,11 @@ const (
 	Warn = plan.Warn // keep the row and count it
 	Drop = plan.Drop // drop the row and count it
 	Fail = plan.Fail // stop the update
+	// Quarantine keeps the row out of the table and writes it to the
+	// table's quarantine table, with the names of the rules it broke. The
+	// quarantine table is committed with the epoch, so a reader sees the
+	// kept-out rows exactly when it sees the rows that were let through.
+	Quarantine = plan.Quarantine
 )
 
 // Expect adds a named rule that rows entering the table must meet. cond is
@@ -336,6 +343,28 @@ func Expect(name string, cond any, policy Policy) TableOption {
 		e, err := c.p.condition("Expect("+name+")", cond)
 		c.errs = append(c.errs, err)
 		c.expectations = append(c.expectations, plan.Expectation{Name: name, Cond: e, Policy: policy})
+	}
+}
+
+// Gate adds a named rule about the table's resulting contents, checked
+// after the epoch is computed and before anything of it is committed. A
+// gate that does not hold under Fail stops the epoch: no table version and
+// no commit record are written, and the offsets stay where they were, so
+// the next run reads the same input again.
+//
+// rule is an Expr or SQL text, and must be one of:
+//
+//	stream.Gate("one_per_order", "unique(order_id)", stream.Fail)
+//	stream.Gate("not_empty", "row_count() >= 1", stream.Fail)
+//	stream.Gate("in_range", "row_count() BETWEEN 1 AND 1000", stream.Warn)
+//
+// policy must be Warn or Fail: a number about the whole table names no row
+// to drop or quarantine.
+func Gate(name string, rule any, policy Policy) TableOption {
+	return func(config *tableConfig) {
+		bound, err := config.p.gateRule("Gate("+name+")", rule)
+		config.errs = append(config.errs, err)
+		config.gates = append(config.gates, plan.Gate{Name: name, Cond: bound, Policy: policy})
 	}
 }
 
@@ -468,7 +497,8 @@ func (p *Pipeline) define(name string, kind plan.TableKind, df *DataFrame, opts 
 		o(c)
 	}
 	errs = append(errs, c.errs...)
-	t.Expectations, t.Comment, t.Properties, t.Location = c.expectations, c.comment, c.props, c.location
+	t.Expectations, t.Gates = c.expectations, c.gates
+	t.Comment, t.Properties, t.Location = c.comment, c.props, c.location
 	if kind == plan.AutoCDC {
 		cdc := c.cdc
 		t.CDC = &cdc
@@ -619,6 +649,19 @@ func (p *Pipeline) bindConfig() *bind.Config {
 }
 
 // condition converts a condition argument: an Expr, or SQL text.
+// gateRule reads the rule of a table-level gate: SQL text bound in gate
+// mode, or an Expr built in Go.
+func (pipeline *Pipeline) gateRule(what string, rule any) (plan.Expr, error) {
+	if text, ok := rule.(string); ok {
+		bound, err := bind.GateRule(pipeline.bindConfig(), what, text)
+		if err != nil {
+			return nil, err
+		}
+		return bound, nil
+	}
+	return pipeline.condition(what, rule)
+}
+
 func (p *Pipeline) condition(what string, v any) (plan.Expr, error) {
 	switch v := v.(type) {
 	case string:

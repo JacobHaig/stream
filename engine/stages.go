@@ -8,7 +8,7 @@ import (
 )
 
 // stageNames are the steps of an epoch, in order (see StageEvent).
-var stageNames = []string{"plan", "read", "compute", "write", "checkpoint"}
+var stageNames = []string{"plan", "read", "compute", "audit", "write", "checkpoint"}
 
 // stageClock measures the steps of one attempt of an epoch. Each lap ends a
 // step and starts the next; time added with add (a read inside the compute

@@ -61,6 +61,7 @@ type config struct {
 	stateBudget   int64
 	stateScratch  string
 	lineage       bool
+	auditors      []Auditor
 }
 
 // Option configures an Engine.
@@ -619,6 +620,14 @@ type TableStatus struct {
 	// Expectations has the pass and fail counts of each expectation, in
 	// the order they were declared. It is empty until the first commit.
 	Expectations []ExpectationStatus
+	// Gates has the result of each table-level gate as the last committed
+	// epoch measured it, in the order they were declared. A gate is a
+	// statement about the whole table, so the latest result replaces the
+	// one before it instead of adding to it.
+	Gates []GateEvent
+	// Quarantined is the rows the table's Quarantine expectations kept out
+	// of the table and wrote to its quarantine table.
+	Quarantined int64
 	// Decision and Reason say what the engine decided for the table when
 	// the pipeline last started or updated (see Decision). A typed table
 	// is new on its first run, then unchanged, or full_refresh.
@@ -627,13 +636,17 @@ type TableStatus struct {
 }
 
 // ExpectationStatus counts the rows that passed and failed one expectation.
-// Rows are counted by weight; for a Drop expectation, Failed is the number
-// of rows dropped.
+// Rows are counted by weight.
 type ExpectationStatus struct {
 	Name   string
-	Policy string // "warn", "drop" or "fail"
+	Policy string // "warn", "drop", "quarantine" or "fail"
 	Passed int64
 	Failed int64
+	// Dropped and Quarantined are the failed rows this expectation kept
+	// out of the table, and of those the ones written to the table's
+	// quarantine table. Both are zero for a warn or fail expectation.
+	Dropped     int64
+	Quarantined int64
 }
 
 // addEpoch adds the table results of one committed epoch to the totals.
@@ -646,6 +659,10 @@ func (s *Status) addEpoch(tables []TableEvent) {
 		}
 		ts := &s.Tables[i]
 		ts.Rows += int64(te.Rows)
+		ts.Quarantined += te.Quarantined
+		if len(te.Gates) > 0 {
+			ts.Gates = slices.Clone(te.Gates)
+		}
 		for _, x := range te.Expectations {
 			j := slices.IndexFunc(ts.Expectations, func(es ExpectationStatus) bool { return es.Name == x.Name })
 			if j < 0 {
@@ -654,6 +671,8 @@ func (s *Status) addEpoch(tables []TableEvent) {
 			}
 			ts.Expectations[j].Passed += x.Passed
 			ts.Expectations[j].Failed += x.Failed
+			ts.Expectations[j].Dropped += x.Dropped
+			ts.Expectations[j].Quarantined += x.Quarantined
 		}
 	}
 }
@@ -669,6 +688,7 @@ func (e *Engine) Status() []Status {
 		out[i].Tables = slices.Clone(d.status.Tables)
 		for j := range out[i].Tables {
 			out[i].Tables[j].Expectations = slices.Clone(out[i].Tables[j].Expectations)
+			out[i].Tables[j].Gates = slices.Clone(out[i].Tables[j].Gates)
 		}
 	}
 	return out

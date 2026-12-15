@@ -27,7 +27,7 @@ func TestEpochDetail(t *testing.T) {
 			t.Errorf("stage %+v in an epoch of %d ms", s, ev.DurationMS)
 		}
 	}
-	if want := []string{"plan", "read", "compute", "write", "checkpoint"}; !equalStrings(names, want) {
+	if want := []string{"plan", "read", "compute", "audit", "write", "checkpoint"}; !equalStrings(names, want) {
 		t.Errorf("stages %v, want %v", names, want)
 	}
 
