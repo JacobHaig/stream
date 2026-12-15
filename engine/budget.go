@@ -88,7 +88,7 @@ func (run *runner) tracker(ctx context.Context) (*budget.Tracker, error) {
 		return run.budgets, nil
 	}
 	declared := run.def.budget
-	tracker := budget.New(declared)
+	tracker := budget.NewTracker(declared)
 	if !tracker.Active() {
 		run.budgets = tracker
 		return tracker, nil
@@ -356,7 +356,7 @@ type BudgetState struct {
 // and the log is not read at all.
 func ReadBudgetState(ctx context.Context, checkpointsURL, pipeline string, declared budget.Budget) (BudgetState, error) {
 	state := BudgetState{Declared: declared, State: budget.StateOK}
-	tracker := budget.New(declared)
+	tracker := budget.NewTracker(declared)
 	if !tracker.Active() {
 		return state, nil
 	}

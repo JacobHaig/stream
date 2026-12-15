@@ -13,3 +13,5 @@
   Format, FormatPipeline and FormatTable print a plan. NodeString was a
 - 2026-12-15 · refactor/p6-api · refactor(observe)!: drop the copies of other packages' names (9 files)
   NormalizeLocation and DecisionFullRefresh repeated table's and engine's.
+- 2026-12-15 · refactor/p6-api · refactor!: name an option after what it sets (31 files)
+  Most options are a bare noun (engine.Logger, server.Opener), yet a few said

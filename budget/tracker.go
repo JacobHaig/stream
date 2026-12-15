@@ -134,9 +134,9 @@ type Tracker struct {
 	last    time.Time // the time of the newest record folded in
 }
 
-// New returns a tracker for a budget. A zero budget gives a tracker that
+// NewTracker returns a tracker for a budget. A zero budget gives a tracker that
 // measures nothing and never acts.
-func New(declared Budget) *Tracker {
+func NewTracker(declared Budget) *Tracker {
 	tracker := &Tracker{budget: declared.Clone(), totals: map[Dimension]*running{}}
 	for _, limit := range tracker.budget.Limits {
 		tracker.totals[limit.Dimension] = &running{}
