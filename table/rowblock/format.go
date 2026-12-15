@@ -8,10 +8,15 @@ import (
 	"github.com/uhstray-io/stream/row"
 )
 
-// Magic starts every version 2 data file. It begins with a NUL so that
-// no reader can mistake it for the JSON Lines of version 1, whose first
-// byte is always '{'.
+// Magic starts every version 2 data file. It begins with a NUL, so no
+// reader can mistake it for JSON text such as the JSON Lines of version 1,
+// whose first byte is always '{'.
 const Magic = "\x00SRB"
+
+// Extension ends the name of every version 2 data file. It is the magic
+// in lower case, so a file's name says what its first bytes do, and
+// either one leads to this package.
+const Extension = ".srb"
 
 // Version is the format version this package writes.
 const Version = 2

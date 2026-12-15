@@ -126,7 +126,7 @@ func TestVacuumCollectsOrphans(t *testing.T) {
 	eachLocation(t, func(t *testing.T, loc string) {
 		commitEach(t, loc, manyRows(0, 2))
 		before := snapshotMap(t, loc)
-		orphan := putOrphan(t, loc, "00000000000000000002-orphan.jsonl")
+		orphan := putOrphan(t, loc, "00000000000000000002-orphan.srb")
 		if !slices.Contains(dataKeys(t, loc), orphan) {
 			t.Fatal("the orphan was not written")
 		}
@@ -153,7 +153,7 @@ func TestVacuumCollectsOrphans(t *testing.T) {
 func TestVacuumKeepsYoungOrphans(t *testing.T) {
 	eachLocation(t, func(t *testing.T, loc string) {
 		commitEach(t, loc, manyRows(0, 2))
-		orphan := putOrphan(t, loc, "00000000000000000002-orphan.jsonl")
+		orphan := putOrphan(t, loc, "00000000000000000002-orphan.srb")
 		result, err := table.Vacuum(t.Context(), loc)
 		if err != nil {
 			t.Fatal(err)

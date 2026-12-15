@@ -319,7 +319,7 @@ var (
 		SchemaChanges(context.Context, []byte, []byte) ([]row.Change, error)
 		Kind() string
 		Path() string
-		Backlog(context.Context, []byte) (int, int64, error)
+		Backlog(context.Context, []byte) (int, int64, time.Time, error)
 		ReadBytes([]byte, []byte) (int64, bool)
 		UseCheckpointArea(storage.Bucket)
 	} = (*fileSource)(nil)
@@ -349,34 +349,20 @@ func (s *fileSource) Kind() string { return "files" }
 // Path returns where the source reads from, for dashboards. It does no I/O.
 func (s *fileSource) Path() string { return files.SourcePath(s.url, s.opts["pathglobfilter"]) }
 
-// Backlog returns how many files and bytes after from are not read yet.
-func (s *fileSource) Backlog(ctx context.Context, from []byte) (files int, bytes int64, err error) {
-	src, err := s.open()
+// Backlog returns how many files and bytes after from are not read yet,
+// and when the oldest of them was last written: the landing time a
+// freshness backlog age counts from. oldest is the zero time when no file
+// waits, and also when the underlying source cannot date what waits.
+func (source *fileSource) Backlog(ctx context.Context, from []byte) (files int, bytes int64, oldest time.Time, err error) {
+	opened, err := source.open()
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, time.Time{}, err
 	}
-	b, ok := src.(interface {
-		Backlog(context.Context, []byte) (int, int64, error)
+	counter, ok := opened.(interface {
+		Backlog(context.Context, []byte) (int, int64, time.Time, error)
 	})
 	if !ok {
-		return 0, 0, nil
+		return 0, 0, time.Time{}, nil
 	}
-	return b.Backlog(ctx, from)
-}
-
-// OldestWaiting reports when the oldest file after from was last written,
-// which is the landing time a freshness backlog age counts from. The
-// second result is false when nothing waits.
-func (src *fileSource) OldestWaiting(ctx context.Context, from []byte) (time.Time, bool, error) {
-	opened, err := src.open()
-	if err != nil {
-		return time.Time{}, false, err
-	}
-	waiter, has := opened.(interface {
-		OldestWaiting(context.Context, []byte) (time.Time, bool, error)
-	})
-	if !has {
-		return time.Time{}, false, nil
-	}
-	return waiter.OldestWaiting(ctx, from)
+	return counter.Backlog(ctx, from)
 }

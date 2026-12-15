@@ -451,13 +451,13 @@ func TestChunkedBacklogCountsALargeFileWhole(t *testing.T) {
 	}
 	put(t, bucket, "big.jsonl", content)
 	src := files.Rows("big", dir, files.JSON, files.MemoryBound(chunkBound))
-	countFiles, countBytes, err := src.Backlog(t.Context(), nil)
+	countFiles, countBytes, _, err := src.Backlog(t.Context(), nil)
 	if err != nil || countFiles != 1 || countBytes != int64(len(content)) {
 		t.Fatalf("backlog at the start = %d files, %d bytes, %v; want 1 file of %d bytes",
 			countFiles, countBytes, err, len(content))
 	}
 	next, _ := epoch(t, src, nil)
-	countFiles, countBytes, err = src.Backlog(t.Context(), next)
+	countFiles, countBytes, _, err = src.Backlog(t.Context(), next)
 	if err != nil || countFiles != 0 || countBytes != 0 {
 		t.Fatalf("backlog after the epoch = %d files, %d bytes, %v; want nothing left: the file is one epoch",
 			countFiles, countBytes, err)

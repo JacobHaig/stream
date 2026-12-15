@@ -81,9 +81,14 @@ func TestOptimizePacksSmallFiles(t *testing.T) {
 			t.Fatalf("live files before optimize = %d, want 12", got)
 		}
 
-		// Each file is about 60 bytes, so a target of 200 packs three of
-		// them into one file.
-		result, err := table.Optimize(t.Context(), loc, table.TargetFileSize(200))
+		// Any three files fit a target of three of the largest, so every
+		// file is packed with others and none is left on its own.
+		var largest int64
+		for _, file := range liveFiles(t, loc) {
+			largest = max(largest, file.Bytes)
+		}
+		target := 3*largest + 1
+		result, err := table.Optimize(t.Context(), loc, table.TargetFileSize(target))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -258,21 +258,38 @@ func (checker *freshChecker) backlogAge(ctx context.Context, table *freshTable, 
 		}
 		oldest, cause = landed, why
 	}
+	// undatable notes a source that has input waiting but cannot say when
+	// it landed. That is not the same as having nothing to read, and must
+	// not be treated as one: see the end of this function.
+	undatable := false
 	for _, source := range table.sources {
-		if source.OldestWaiting == nil {
+		if source.Backlog == nil {
 			continue
 		}
-		landed, waiting, err := source.OldestWaiting(ctx, committed[source.Name])
+		count, _, landed, err := source.Backlog(ctx, committed[source.Name])
 		switch {
 		case err != nil:
 			take(table.blindSince(ctx, checker, source.Name, now),
 				table.chain[source.Name]+" (cannot be read: "+err.Error()+")")
-		case waiting:
+		case count == 0:
+			// Nothing waits in this source; it does not age the table.
+		case landed.IsZero():
+			delete(table.failedAt, source.Name)
+			undatable = true
+		default:
 			delete(table.failedAt, source.Name)
 			take(landed, table.chain[source.Name]+" (waiting since "+landed.UTC().Format(time.RFC3339)+")")
 		}
 	}
 	if oldest.IsZero() {
+		if undatable {
+			// Input is waiting that nothing can date, and no other
+			// source gave a time to measure from. The lag is not zero,
+			// it is unmeasured, so say so: an Unknown reading leaves the
+			// level where it was, where a zero age would declare the
+			// table current and quietly clear a breach.
+			return freshness.Reading{Unknown: true}
+		}
 		return freshness.Reading{} // nothing waits: the table is current
 	}
 	age := now.Sub(oldest)

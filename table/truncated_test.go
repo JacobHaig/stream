@@ -3,6 +3,7 @@ package table_test
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"io"
 	"strings"
 	"testing"
@@ -10,13 +11,14 @@ import (
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/table"
+	"github.com/uhstray-io/stream/table/rowblock"
 	"github.com/uhstray-io/stream/zset"
 )
 
-// cutDataFile shortens the table's one data file to its first n lines,
-// keeping whole lines, which is what a write that stopped part way leaves
-// behind. It returns the key it cut.
-func cutDataFile(t *testing.T, loc string, keepLines int) string {
+// cutToFirstBlock shortens the table's one data file to its header and
+// first block, which is what a write that stopped part way leaves behind:
+// a file that ends cleanly where a block ends. It returns the key it cut.
+func cutToFirstBlock(t *testing.T, loc string) string {
 	t.Helper()
 	ctx := context.Background()
 	bucket, err := storage.Open(ctx, loc)
@@ -36,32 +38,33 @@ func cutDataFile(t *testing.T, loc string, keepLines int) string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		lines := bytes.SplitAfter(data, []byte("\n"))
-		if len(lines) <= keepLines {
-			continue // not the file with the rows
+		length, used := binary.Uvarint(data[rowblock.HeaderLen:])
+		end := rowblock.HeaderLen + used + int(length)
+		if used <= 0 || end >= len(data) {
+			continue // a file of one block
 		}
-		cut := bytes.Join(lines[:keepLines], nil)
-		if err := bucket.Put(ctx, info.Key, bytes.NewReader(cut)); err != nil {
+		if err := bucket.Put(ctx, info.Key, bytes.NewReader(data[:end])); err != nil {
 			t.Fatal(err)
 		}
 		return info.Key
 	}
-	t.Fatal("no data file with more than one line")
+	t.Fatal("no data file with more than one block")
 	return ""
 }
 
 // TestTruncatedDataFileIsLoud: a commit records how many changes and how
-// many bytes its data file holds. A file cut short on a line boundary
+// many bytes its data file holds. A file cut short where a block ends
 // decodes cleanly as fewer changes, so without checking those counts the
 // rows go missing with no error at all.
 func TestTruncatedDataFileIsLoud(t *testing.T) {
 	eachLocation(t, func(t *testing.T, loc string) {
 		writer := mustOpen(t, loc, writerA)
-		mustCommit(t, writer, 1, zset.Insert(rec{1, "a"}, rec{2, "b"}, rec{3, "c"}))
-		if got := snapshotMap(t, loc); len(got) != 3 {
-			t.Fatalf("snapshot before the cut = %v, want 3 rows", got)
+		rows := manyRows(0, rowblock.BlockChanges+100)
+		mustCommit(t, writer, 1, rows)
+		if got := snapshotMap(t, loc); len(got) != len(rows) {
+			t.Fatalf("snapshot before the cut has %d rows, want %d", len(got), len(rows))
 		}
-		key := cutDataFile(t, loc, 1)
+		key := cutToFirstBlock(t, loc)
 
 		_, err := table.SnapshotBatch[rec](t.Context(), loc)
 		if err == nil {
@@ -113,11 +116,10 @@ func shortenDataFile(t *testing.T, loc string, keep int) (string, int) {
 	return "", 0
 }
 
-// TestTruncatedRowDataFileIsLoud is the same for a dynamic table, which
-// has its own reader and its own format. A version 2 file can be cut in
-// the middle of a block, which the block lengths catch, or exactly where
-// a block ends, which only the counts in the commit catch; both must be
-// an error, never rows that quietly go missing.
+// TestTruncatedRowDataFileIsLoud is the same for a dynamic table, cut in
+// the middle of a block, which the block lengths catch, or after the
+// header or before it; each must be an error, never rows that quietly go
+// missing.
 func TestTruncatedRowDataFileIsLoud(t *testing.T) {
 	cuts := map[string]int{
 		"mid-block":   -3,

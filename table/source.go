@@ -150,45 +150,35 @@ func (t *feed) latestWithin(ctx context.Context, from []byte, parts int) ([]byte
 }
 
 // Backlog returns how many data-changing versions of the table come after
-// the offset from (versions are this source's unit, in place of files), and
-// the total bytes of their data files. It reads the log entries in that
-// range, not the data files. Versions that change no data (such as
-// checkpoints, or commits of empty deltas) are not counted: the source
-// skips them too. MaxCommitsPerEpoch does not apply.
-func (t *feed) Backlog(ctx context.Context, from []byte) (versions int, bytes int64, err error) {
-	_, err = t.after(ctx, from, func(_ int64, c Commit) bool {
-		if c.DataChange {
-			versions++
-			for _, a := range c.Adds {
-				bytes += a.Bytes
-			}
+// the offset from (versions are this source's unit, in place of files),
+// the total bytes of their data files, and when the oldest of them was
+// committed: the landing time a freshness backlog age counts from. It
+// reads the log entries in that range, not the data files. Versions that
+// change no data (such as checkpoints, or commits of empty deltas) are not
+// counted: the source skips them too. MaxCommitsPerEpoch does not apply.
+//
+// oldest is the zero time when no version waits, and also when the commit
+// that waits carries no timestamp. The count tells those apart.
+func (t *feed) Backlog(ctx context.Context, from []byte) (versions int, bytes int64, oldest time.Time, err error) {
+	_, err = t.after(ctx, from, func(_ int64, commit Commit) bool {
+		if !commit.DataChange {
+			return true
+		}
+		if versions == 0 {
+			// The commits come oldest first, so the first one counted
+			// is the one the backlog age is measured from.
+			oldest = commit.Timestamp
+		}
+		versions++
+		for _, add := range commit.Adds {
+			bytes += add.Bytes
 		}
 		return true
 	})
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, time.Time{}, err
 	}
-	return versions, bytes, nil
-}
-
-// OldestWaiting reports when the oldest data-changing version after the
-// offset from was committed, which is the landing time a freshness backlog
-// age counts from. ok is false when nothing waits. It reads log entries,
-// not data files.
-func (t *feed) OldestWaiting(ctx context.Context, from []byte) (time.Time, bool, error) {
-	var landed time.Time
-	waiting := false
-	_, err := t.after(ctx, from, func(_ int64, commit Commit) bool {
-		if !commit.DataChange {
-			return true
-		}
-		landed, waiting = commit.Timestamp, true
-		return false // the commits come oldest first
-	})
-	if err != nil {
-		return time.Time{}, false, err
-	}
-	return landed, waiting, nil
+	return versions, bytes, oldest, nil
 }
 
 // after calls fn for each commit after the offset from, oldest first, until

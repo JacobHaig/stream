@@ -5,6 +5,7 @@ import (
 	"iter"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/uhstray-io/stream/format"
 	"github.com/uhstray-io/stream/source/files"
@@ -99,14 +100,14 @@ func TestBacklogSkipsTheListingWhileNothingArrives(t *testing.T) {
 	w := newWatched("rev-1")
 	src := watchedSource(w)
 	bl := src.(interface {
-		Backlog(ctx context.Context, from []byte) (int, int64, error)
+		Backlog(ctx context.Context, from []byte) (int, int64, time.Time, error)
 	})
 	put(t, w.Bucket, "a.jsonl", `{"id":1,"amount":10}`)
 	off := latest(t, src, nil)
 	w.listed() // the listing that caught up does not count
 
 	for range 4 {
-		files, bytes, err := bl.Backlog(t.Context(), off)
+		files, bytes, _, err := bl.Backlog(t.Context(), off)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -120,7 +121,7 @@ func TestBacklogSkipsTheListingWhileNothingArrives(t *testing.T) {
 
 	put(t, w.Bucket, "b.jsonl", `{"id":2,"amount":20}`)
 	w.rev.Store("rev-2")
-	files, _, err := bl.Backlog(t.Context(), off)
+	files, _, _, err := bl.Backlog(t.Context(), off)
 	if err != nil {
 		t.Fatal(err)
 	}

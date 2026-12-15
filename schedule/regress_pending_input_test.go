@@ -38,11 +38,17 @@ func writeColumnless(test testing.TB, lake *lake, name string) {
 // engine's own event log. The recorder folds repeated waiting updates into
 // one history entry, so the history cannot tell a pipeline that keeps
 // trying from one that gave up; the event log can.
-func runsStarted(test testing.TB, lake *lake, pipeline string) int {
-	test.Helper()
+//
+// This is polled while the pipeline runs, so it reads a log that is being
+// written: a count that cannot be read right now is 0, to be read again on
+// the next pass, never a failure. The log is also written behind the run —
+// the engine buffers events and flushes them afterwards — so the count
+// trails the runs that have really started and only ever climbs to the
+// truth. Both are reasons to retry rather than to conclude.
+func runsStarted(lake *lake, pipeline string) int {
 	evs, err := engine.ReadEvents(context.Background(), lake.checkpoints, pipeline)
 	if err != nil {
-		test.Fatal(err)
+		return 0
 	}
 	started := 0
 	for _, event := range evs {
@@ -81,7 +87,7 @@ func TestWaitingPipelineKeepsReadingPendingInput(t *testing.T) {
 	// The input is still unread, so the trigger must keep bringing the
 	// pipeline back to it.
 	waitFor(t, "the scheduler to try the unread file again", func() bool {
-		return runsStarted(t, lake, "tiers") >= 3
+		return runsStarted(lake, "tiers") >= 3
 	})
 
 	// And once a file with the columns lands, the rows are read.

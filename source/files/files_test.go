@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/uhstray-io/stream/format"
 	"github.com/uhstray-io/stream/source/files"
@@ -299,7 +300,7 @@ func TestChangedFileFailsRead(t *testing.T) {
 type describer interface {
 	Kind() string
 	Path() string
-	Backlog(ctx context.Context, from []byte) (files int, bytes int64, err error)
+	Backlog(ctx context.Context, from []byte) (files int, bytes int64, oldest time.Time, err error)
 }
 
 var (
@@ -325,9 +326,18 @@ func TestPathAndBacklog(t *testing.T) {
 		rows := files.Rows("v", url, files.JSON, files.Glob("*.jsonl"), files.MaxFilesPerEpoch(1))
 		check := func(d describer, from []byte, wantFiles int) {
 			t.Helper()
-			n, size, err := d.Backlog(ctx, from)
+			n, size, oldest, err := d.Backlog(ctx, from)
 			if err != nil || n != wantFiles || size != int64(wantFiles*len(`{"id":1}`)) {
 				t.Fatalf("%s Backlog = %d files, %d bytes, %v; want %d files", d.Kind(), n, size, err, wantFiles)
+			}
+			// The landing time comes back from the same listing as the
+			// count, and the two have to agree: a file waiting is a file
+			// that landed at some point, and nothing waiting has no time.
+			if wantFiles == 0 && !oldest.IsZero() {
+				t.Errorf("%s Backlog found nothing waiting but dated it %s", d.Kind(), oldest)
+			}
+			if wantFiles > 0 && oldest.IsZero() {
+				t.Errorf("%s Backlog found %d files waiting with no landing time", d.Kind(), wantFiles)
 			}
 		}
 		check(typedSrc, nil, 3)
@@ -339,7 +349,7 @@ func TestPathAndBacklog(t *testing.T) {
 		r2, _ := epoch(t, rows, r1)
 		r3, _ := epoch(t, rows, r2)
 		check(rows, r3, 0)
-		if _, _, err := rows.Backlog(ctx, []byte("not json")); err == nil {
+		if _, _, _, err := rows.Backlog(ctx, []byte("not json")); err == nil {
 			t.Fatal("Backlog accepted a bad offset")
 		}
 	})

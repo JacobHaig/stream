@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/internal/dataflow"
@@ -465,7 +466,7 @@ func TestFileSourceForwardsDashboardMethods(t *testing.T) {
 	ds, ok := src.(interface {
 		Kind() string
 		Path() string
-		Backlog(context.Context, []byte) (int, int64, error)
+		Backlog(context.Context, []byte) (int, int64, time.Time, error)
 	})
 	if !ok {
 		t.Fatalf("%T does not forward Kind, Path and Backlog", src)
@@ -473,7 +474,7 @@ func TestFileSourceForwardsDashboardMethods(t *testing.T) {
 	if ds.Kind() != "files" || !strings.Contains(ds.Path(), land+"/v") {
 		t.Fatalf("Kind %q, Path %q", ds.Kind(), ds.Path())
 	}
-	files, bytes, err := ds.Backlog(t.Context(), nil)
+	files, bytes, _, err := ds.Backlog(t.Context(), nil)
 	if err != nil || files != 2 || bytes == 0 {
 		t.Fatalf("Backlog = %d files, %d bytes, %v", files, bytes, err)
 	}

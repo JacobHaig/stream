@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -219,6 +220,60 @@ func TestCheckerIgnoresAQuietSource(t *testing.T) {
 	}
 	if fixture.age() != 0 {
 		t.Fatalf("age = %s, want 0 while nothing waits", fixture.age())
+	}
+}
+
+// TestCheckerWillNotCallUndatableInputFresh: a source that can count what
+// waits but cannot say when it landed leaves the lag unmeasured, not zero.
+//
+// Backlog reports the zero time both when nothing waits and when the store
+// gives no modification times, and the count is what tells those apart. If
+// the checker read the zero time alone it would see "nothing waits" and
+// declare the table current, which would clear a breach on a source whose
+// input is in fact piling up. An unmeasured lag has to stay unmeasured: an
+// Unknown reading leaves the level where it was.
+func TestCheckerWillNotCallUndatableInputFresh(t *testing.T) {
+	lake := newFreshLake(t)
+	lake.drop(t)
+	fixture := newFreshFixture(t, lake, bound())
+
+	// Breach first, on input that can be dated, so there is a level to
+	// lose: this test is about keeping it, not about reaching it.
+	fixture.check()
+	fixture.clock.Add(10 * time.Minute)
+	fixture.check()
+	breached := fixture.level()
+	if got := fixture.events(); len(got) == 0 || got[len(got)-1] != "freshness_breach" {
+		t.Fatalf("setup: the backlog must breach first, got %v", got)
+	}
+
+	// Now the same input can still be counted, but no longer dated.
+	for _, source := range fixture.checker.tables[0].sources {
+		source.Backlog = func(context.Context, []byte) (int, int64, time.Time, error) {
+			return 3, 300, time.Time{}, nil
+		}
+	}
+	fixture.clock.Add(10 * time.Minute)
+	fixture.check()
+
+	if level := fixture.level(); level != breached {
+		t.Errorf("level = %s after the source stopped dating its backlog, want it held at %s", level, breached)
+	}
+	if got := fixture.events(); got[len(got)-1] == "freshness_recovered" {
+		t.Errorf("input that cannot be dated must not count as recovered, got %v", got)
+	}
+
+	// An empty source is the opposite case and must still read as
+	// current, or nothing would ever recover.
+	for _, source := range fixture.checker.tables[0].sources {
+		source.Backlog = func(context.Context, []byte) (int, int64, time.Time, error) {
+			return 0, 0, time.Time{}, nil
+		}
+	}
+	fixture.clock.Add(10 * time.Minute)
+	fixture.check()
+	if fixture.age() != 0 {
+		t.Errorf("age = %s once nothing waits, want 0", fixture.age())
 	}
 }
 

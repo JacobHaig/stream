@@ -27,7 +27,7 @@ FUZZTIME ?= 30s
 PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64
 
 .DEFAULT_GOAL := help
-.PHONY: help all check hooks fmt fmt-check vet names names-check names-baseline test test-fast e2e cover cover-html fuzz \
+.PHONY: help all project check hooks fmt fmt-check vet names names-check names-baseline test test-fast e2e cover cover-html fuzz \
 	build install release clean \
 	demo demo-data validate run run-continuous serve show \
 	examples example-medallion example-medallion-sql example-local example-typed \
@@ -113,28 +113,35 @@ clean: ## Remove built binaries, coverage output and the demo
 
 ## Run the engine
 
+# project creates the demo the first time a target needs it, when DIR is the
+# default. It uses make's own functions, not shell syntax, so it works the
+# same whether make runs its recipes in sh or in cmd.exe.
+project:
+ifeq ($(DIR),$(DEMO))
+	$(if $(wildcard $(DEMO)),,$(GO) run ./examples/sql-medallion -dir $(DEMO))
+endif
+
 demo: demo-data ## Build the demo project, then serve it with the dashboard at ADDR
 	$(MAKE) serve DIR=$(DEMO)
 
 demo-data: ## Create the demo project (the sql-medallion example, pipeline "shop") in _scratch/shop
-	rm -rf $(DEMO)
-	$(GO) run ./examples/sql-medallion -dir $(DEMO)
+	$(GO) run ./examples/sql-medallion -dir $(DEMO) -fresh
 	@echo "demo project ready in $(DEMO)"
 
-validate: build ## Parse and check the SQL in DIR; print each table's schema and plan
+validate: build project ## Parse and check the SQL in DIR; print each table's schema and plan
 	$(BIN) validate $(DIR)
 
-run: build ## Run the pipelines in DIR once
+run: build project ## Run the pipelines in DIR once
 	$(BIN) run $(DIR) --once
 
-run-continuous: build ## Run the pipelines in DIR until Ctrl-C, checking for new files every 10s
+run-continuous: build project ## Run the pipelines in DIR until Ctrl-C, checking for new files every 10s
 	$(BIN) run $(DIR) --continuous
 
-serve: build ## Serve DIR: dashboard at http://ADDR/, API at /api/, metrics at /metrics
+serve: build project ## Serve DIR: dashboard at http://ADDR/, API at /api/, metrics at /metrics
 	@echo "dashboard: http://$(ADDR)/  (Ctrl-C to stop)"
 	$(BIN) serve $(DIR) --addr $(ADDR)
 
-show: build ## Print the rows of TABLE in DIR
+show: build project ## Print the rows of TABLE in DIR
 	@if [ -z "$(TABLE)" ]; then echo "usage: make show TABLE=name [DIR=path]"; exit 2; fi
 	$(BIN) show $(TABLE) --dir $(DIR)
 

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -599,6 +601,27 @@ func renderRows(batch dataflow.RowBatch) []string {
 		lines = append(lines, text.String())
 	}
 	return lines
+}
+
+// renderValue writes a value so that a whole number reads the same whether
+// its column settled on an integer or on a float.
+//
+// Which it settled on is not a property of the record. A column widens when
+// a record arrives that the narrower kind cannot hold, so a run that has
+// read the whole file may hold a column as a float where a run that has
+// read only the chunks before the widening still holds it as an integer.
+// Both are right about the records they have seen, and the engine
+// recomputes a table whose source column widened (ADR-0008 and ADR-0022).
+// Comparing the two paths on the kind a column happened to be at would be
+// comparing how much of the file each had read.
+func renderValue(value row.Value) string {
+	if value.Kind() != row.KindFloat {
+		return value.String()
+	}
+	if number := value.Float(); number == math.Trunc(number) && !math.IsInf(number, 0) {
+		return strconv.FormatFloat(number, 'f', -1, 64)
+	}
+	return value.String()
 }
 
 // notDrawnFrom returns the first row of got that source does not hold a

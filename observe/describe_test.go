@@ -27,8 +27,9 @@ func TestDescribeSources(t *testing.T) {
 	if fi.Kind != "files" || fi.Path == "" || fi.Backlog == nil {
 		t.Fatalf("files source = %+v", fi)
 	}
-	if n, size, err := fi.Backlog(t.Context(), nil); err != nil || n != 2 || size != 18 {
-		t.Errorf("backlog = %d files, %d bytes, %v; want 2 files, 18 bytes", n, size, err)
+	if n, size, oldest, err := fi.Backlog(t.Context(), nil); err != nil || n != 2 || size != 18 || oldest.IsZero() {
+		t.Errorf("backlog = %d files, %d bytes, oldest %s, %v; want 2 files, 18 bytes and a landing time",
+			n, size, oldest, err)
 	}
 	feed := table.Rows("other_feed", filepath.Join(dir, "lake", "other"))
 	ti := sourceInfo(feed.Name(), feed, feed.Latest)

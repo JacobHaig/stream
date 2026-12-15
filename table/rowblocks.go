@@ -1,7 +1,6 @@
 package table
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -23,88 +22,39 @@ var rowBlockSize = 1 << 20
 // buffer.
 const firstBlockSize = 64 << 10
 
-// dataFormat is how one version of the data-file format is read: where
-// its whole records end in a buffer, and how a goroutine decodes them.
-type dataFormat struct {
-	// whole returns how many leading bytes of data are whole records, 0
-	// when none is. atEnd says the bytes are the end of the file, where
-	// a reader may accept a record that has no terminator.
-	whole func(data []byte, atEnd bool) int
-	// decode returns a decoder for one goroutine. Its first argument is
-	// the bytes, the second how many records come before them (for error
-	// messages), and the third what to append to.
-	decode func() func([]byte, int, zset.Batch[row.Row]) (zset.Batch[row.Row], error)
-	// count is how many records are in a piece, for the record numbers
-	// of later error messages.
-	count func(data []byte) int
-}
-
-// lineFormat is version 1: one JSON change per line.
-var lineFormat = dataFormat{
-	whole: func(data []byte, atEnd bool) int {
-		if atEnd {
-			return len(data) // a last line may have no newline
-		}
-		return bytes.LastIndexByte(data, '\n') + 1
-	},
-	decode: func() func([]byte, int, zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
-		var decoder rowDecoder
-		return decoder.decodeLines
-	},
-	count: func(data []byte) int { return bytes.Count(data, []byte{'\n'}) },
-}
-
-// blockFormat is version 2: length-prefixed columnar blocks.
-var blockFormat = dataFormat{
-	whole: func(data []byte, _ bool) int { return rowblock.WholeBlocks(data) },
-	decode: func() func([]byte, int, zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
-		var decoder rowblock.Decoder
-		return func(data []byte, _ int, into zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
-			err := rowblock.EachBlock(data, func(body []byte) error {
-				next, err := decoder.AppendBlock(body, into)
-				into = next
-				return err
-			})
-			return into, err
-		}
-	},
-	count: func([]byte) int { return 0 },
-}
-
 // errStopEarly ends a read that has what it came for. It never leaves
 // the package.
 var errStopEarly = errors.New("table: enough changes read")
 
-// eachRowBlock reads the changes of the data file r and calls f with
-// them, in file order, a piece at a time. f may keep the batch. A piece
-// is whole records, so f never sees half a change.
+// eachRowBlock reads the changes of the data file reading and calls use
+// with them, in file order, a piece at a time. use may keep the batch. A
+// piece is whole blocks, so use never sees half a change.
 //
-// The file's version is taken from its first bytes: a version 2 file
-// starts with the rowblock magic, anything else is version 1 JSON
-// Lines, so a table written before this reads unchanged.
+// The file must start with the header of table/rowblock. Anything else,
+// such as the JSON Lines that builds before protocol version 4 wrote, is
+// an error: it is never decoded some other way.
 //
 // One goroutine reads the file in pieces, up to GOMAXPROCS (at most 8)
-// decode them, and f gets them in order. The changes and their order are
-// the same at any GOMAXPROCS. A file that fits in the first piece is
+// decode them, and use gets them in order. The changes and their order
+// are the same at any GOMAXPROCS. A file that fits in the first piece is
 // decoded on the calling goroutine.
 func eachRowBlock(ctx context.Context, reading io.Reader, use func(zset.Batch[row.Row]) error) error {
-	format, rest, err := sniffFormat(reading)
-	if err != nil {
+	head := make([]byte, rowblock.HeaderLen)
+	if _, err := io.ReadFull(reading, head); errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return fmt.Errorf("%w: the file is shorter than its header", rowblock.ErrFormat)
+	} else if err != nil {
 		return err
 	}
-	return eachRowBlockIn(ctx, format, rest, use)
-}
-
-// eachRowBlockIn is eachRowBlock once the format is known and the bytes
-// it was read from are back in front of the rest.
-func eachRowBlockIn(ctx context.Context, format dataFormat, rest io.Reader, use func(zset.Batch[row.Row]) error) error {
+	if _, err := rowblock.CheckHeader(head); err != nil {
+		return err
+	}
 	workers := min(runtime.GOMAXPROCS(0), 8)
-	first, err := readBlock(rest, format, nil, nil)
+	first, err := readBlock(reading, nil, nil)
 	if err != nil {
 		return err
 	}
 	if first.last || workers < 2 {
-		return eachBlockSerial(rest, format, first, use)
+		return eachBlockSerial(reading, first, use)
 	}
 
 	type job struct {
@@ -126,9 +76,9 @@ func eachRowBlockIn(ctx context.Context, format dataFormat, rest io.Reader, use 
 	}()
 	for range workers {
 		wg.Go(func() {
-			decode := format.decode()
+			decode := newBlockDecoder()
 			for next := range jobs {
-				next.rows, next.err = decode(next.blk.data, next.blk.line, nil)
+				next.rows, next.err = decode(next.blk.data, nil)
 				select {
 				case free <- next.blk.buf:
 				default:
@@ -161,7 +111,7 @@ func eachRowBlockIn(ctx context.Context, format dataFormat, rest io.Reader, use 
 			case buf = <-free:
 			default:
 			}
-			after, err := readBlock(rest, format, &blk, buf)
+			after, err := readBlock(reading, &blk, buf)
 			if err != nil {
 				failed := &job{err: err, done: make(chan struct{})}
 				close(failed.done)
@@ -192,34 +142,27 @@ func eachRowBlockIn(ctx context.Context, format dataFormat, rest io.Reader, use 
 	return nil
 }
 
-// sniffFormat reads a file's first bytes and says which version wrote
-// it. The bytes it read are put back in front of the rest.
-func sniffFormat(reading io.Reader) (dataFormat, io.Reader, error) {
-	head := make([]byte, rowblock.HeaderLen)
-	read, err := io.ReadFull(reading, head)
-	head = head[:read]
-	switch {
-	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
-		// A short file is version 1: it has no room for a header.
-	case err != nil:
-		return dataFormat{}, nil, err
+// newBlockDecoder returns a decoder for one goroutine: it appends the
+// changes of the whole blocks in data to into.
+func newBlockDecoder() func(data []byte, into zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
+	var decoder rowblock.Decoder
+	return func(data []byte, into zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
+		err := rowblock.EachBlock(data, func(body []byte) error {
+			next, err := decoder.AppendBlock(body, into)
+			into = next
+			return err
+		})
+		return into, err
 	}
-	if rowblock.IsBlockFile(head) {
-		if _, err := rowblock.CheckHeader(head); err != nil {
-			return dataFormat{}, nil, err
-		}
-		return blockFormat, reading, nil
-	}
-	return lineFormat, io.MultiReader(bytes.NewReader(head), reading), nil
 }
 
 // eachBlockSerial decodes blk and the rest of the file on this goroutine.
-func eachBlockSerial(reading io.Reader, format dataFormat, blk block, use func(zset.Batch[row.Row]) error) error {
-	decode := format.decode()
+func eachBlockSerial(reading io.Reader, blk block, use func(zset.Batch[row.Row]) error) error {
+	decode := newBlockDecoder()
 	var rows zset.Batch[row.Row]
 	for {
 		var err error
-		if rows, err = decode(blk.data, blk.line, rows[:0]); err != nil {
+		if rows, err = decode(blk.data, rows[:0]); err != nil {
 			return err
 		}
 		if len(rows) > 0 {
@@ -231,31 +174,29 @@ func eachBlockSerial(reading io.Reader, format dataFormat, blk block, use func(z
 		if blk.last {
 			return nil
 		}
-		if blk, err = readBlock(reading, format, &blk, blk.buf); err != nil {
+		if blk, err = readBlock(reading, &blk, blk.buf); err != nil {
 			return err
 		}
 	}
 }
 
-// block is a run of whole records of a data file.
+// block is a run of whole blocks of a data file.
 type block struct {
 	buf  []byte // the buffer data is in; rest follows data in it
-	data []byte // whole records
-	rest []byte // the start of the record that is cut off
-	line int    // the number of records before data
+	data []byte // whole blocks
+	rest []byte // the start of the block that is cut off
 	last bool   // data ends the file
 }
 
 // readBlock reads the piece after prev (nil: the first piece) into buf,
 // which is reused when it is big enough. buf may be prev.buf once
-// nothing reads prev.data any more: the start of the cut-off record is
-// moved to the front of it first (copy allows the overlap). A record
-// longer than rowBlockSize makes the piece as long as the record.
-func readBlock(reading io.Reader, format dataFormat, prev *block, buf []byte) (block, error) {
+// nothing reads prev.data any more: the start of the cut-off block is
+// moved to the front of it first (copy allows the overlap). A block
+// longer than rowBlockSize makes the piece as long as the block.
+func readBlock(reading io.Reader, prev *block, buf []byte) (block, error) {
 	var out block
 	var carry []byte
 	if prev != nil {
-		out.line = prev.line + format.count(prev.data)
 		carry = prev.rest
 	}
 	size := max(rowBlockSize, 2*len(carry))
@@ -272,50 +213,20 @@ func readBlock(reading io.Reader, format dataFormat, prev *block, buf []byte) (b
 		filled += read
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 			out.buf, out.data, out.last = buf, buf[:filled], true
-			if whole := format.whole(buf[:filled], true); whole != filled {
-				return out, fmt.Errorf("the file ends in the middle of a change")
+			if whole := rowblock.WholeBlocks(buf[:filled]); whole != filled {
+				return out, fmt.Errorf("the file ends in the middle of a block")
 			}
 			return out, nil
 		}
 		if err != nil {
 			return out, err
 		}
-		if whole := format.whole(buf[:filled], false); whole > 0 {
+		if whole := rowblock.WholeBlocks(buf[:filled]); whole > 0 {
 			out.buf, out.data, out.rest = buf, buf[:whole], buf[whole:filled]
 			return out, nil
 		}
-		// No record ends in the buffer: grow it.
+		// No block ends in the buffer: grow it.
 		buf = append(buf, make([]byte, len(buf))...)
 		buf = buf[:cap(buf)]
 	}
-}
-
-// decodeLines appends the changes of non-zero weight of the change lines
-// in p to into. line is the number of lines before p, for error messages.
-// Blank lines are skipped.
-func (d *rowDecoder) decodeLines(p []byte, line int, into zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
-	for len(p) > 0 {
-		var l []byte
-		if i := bytes.IndexByte(p, '\n'); i >= 0 {
-			l, p = p[:i], p[i+1:]
-		} else {
-			l, p = p, nil
-		}
-		line++
-		l = bytes.TrimSpace(l)
-		if len(l) == 0 {
-			continue
-		}
-		r, w, ok := d.fast(l)
-		if !ok {
-			var err error
-			if r, w, err = d.slow(l); err != nil {
-				return nil, fmt.Errorf("change %d: %w", line, err)
-			}
-		}
-		if w != 0 {
-			into = append(into, zset.Change[row.Row]{Row: r, Weight: w})
-		}
-	}
-	return into, nil
 }

@@ -43,7 +43,7 @@ type order struct {
 // backlogger is the optional source method the service calls each check to
 // show how much input waits.
 type backlogger interface {
-	Backlog(ctx context.Context, from []byte) (files int, bytes int64, err error)
+	Backlog(ctx context.Context, from []byte) (files int, bytes int64, oldest time.Time, err error)
 }
 
 func main() {
@@ -102,7 +102,7 @@ func run(n int, settle time.Duration, dir string) error {
 		return nil
 	}
 	backlog := func() error {
-		files, _, err := bl.Backlog(ctx, caughtUp)
+		files, _, _, err := bl.Backlog(ctx, caughtUp)
 		if err != nil {
 			return err
 		}

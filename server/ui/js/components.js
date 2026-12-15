@@ -1,6 +1,6 @@
 // Shared UI pieces used by several pages.
 
-import { h, s, esc, fmtNum, fmtDur, fmtAgo, fmtTime, fmtBytes, fmtPct, fmtIn, stateClass, typeFamily, label, DECISION_LABEL, CAUSE_LABEL, KIND_LABEL, ORIGIN_LABEL, plural } from './util.js';
+import { h, s, clear, esc, fmtNum, fmtDur, fmtAgo, fmtTime, fmtBytes, fmtPct, fmtIn, stateClass, typeFamily, label, DECISION_LABEL, CAUSE_LABEL, KIND_LABEL, ORIGIN_LABEL, plural } from './util.js';
 import { tip } from './charts.js';
 import * as api from './api.js';
 
@@ -73,8 +73,15 @@ export function tabs(list, current, onChange) {
   }, t.label, t.count != null ? h('span', { class: 'count' }, t.count) : null)));
 }
 
-export function segmented(list, current, onChange) {
-  return h('div', { class: 'seg' }, list.map(([id, l]) => h('button', { class: id === current && 'on', onclick: () => onChange(id) }, l)));
+// segmented is a row of options where exactly one is on. Each option is
+// { id, label, title }: the label is a word or two, so the title says
+// what picking that option shows, and each option says it for itself.
+export function segmented(options, current, onChange) {
+  return h('div', { class: 'seg', role: 'group' }, options.map((option) => h('button', {
+    type: 'button', class: option.id === current && 'on', title: option.title,
+    'aria-pressed': String(option.id === current), 'data-option': option.id,
+    onclick: () => onChange(option.id),
+  }, option.label)));
 }
 
 // table builds the data table: a sticky header, numbers right-aligned in
@@ -185,6 +192,134 @@ export function pageError(e) {
     !api.FIXTURES && !unauth && !(e && e.status === 404) ? h('p', { class: 'faint' }, 'Tip: open the dashboard with ?fixtures=1 to see recorded example data.') : null);
 }
 
+
+// ---- typeahead -----------------------------------------------------------------------------
+
+// typeahead hangs a list of suggestions under a text input and lets a
+// person pick one with the keyboard or the pointer. It suits both kinds
+// of picking the dashboard does:
+//
+//   - a whole value from a list (a pipeline name): suggest with
+//     suggestFrom(list);
+//   - a word inside a longer text (a column in an expression): suggest
+//     reads the text and the caret and says which characters a pick
+//     replaces.
+//
+// suggest(text, caret) returns { items, from, to } or null. Each item is
+// { value, label, detail, note, again }: value is what is put in, label
+// what is shown (value by default), detail a short second column, note
+// a faint third one, and again reopens the list after the pick (a
+// function name and its bracket, ready for an argument).
+//
+// Options: suggest, onPick(text, item) after a pick, and host, the
+// element the list is drawn in (the input's parent by default; it is
+// given position: relative). The input need not be on the page yet: the
+// list finds its host the first time it opens. Arrows move, Enter or Tab picks, Escape
+// shuts the list, Ctrl+Space opens it.
+let typeaheadCount = 0;
+
+export function typeahead(input, { suggest, onPick, host = null } = {}) {
+  const listId = 'typeahead-' + (++typeaheadCount);
+  const list = h('div', { class: 'typeahead-list', id: listId, role: 'listbox', hidden: true });
+  function mount() {
+    if (list.parentElement) return;
+    const into = host || input.parentElement;
+    into.classList.add('typeahead-host');
+    into.append(list);
+  }
+  input.setAttribute('role', 'combobox');
+  input.setAttribute('aria-autocomplete', 'list');
+  input.setAttribute('aria-controls', listId);
+  input.setAttribute('aria-expanded', 'false');
+
+  let found = null;
+  let active = 0;
+
+  function caret() { return input.selectionStart ?? input.value.length; }
+
+  function refresh() {
+    found = suggest(input.value, caret());
+    active = 0;
+    render();
+  }
+
+  function close() {
+    found = null;
+    render();
+  }
+
+  function render() {
+    clear(list);
+    const items = (found && found.items) || [];
+    const open = items.length > 0;
+    list.hidden = !open;
+    input.setAttribute('aria-expanded', String(open));
+    if (!open) { input.removeAttribute('aria-activedescendant'); return; }
+    mount();
+    // Under the input itself, not under everything below it in the host:
+    // a field can carry a note and a complaint, and a list hung beneath
+    // those is nowhere near the caret it belongs to.
+    const anchor = input.closest('.expr') || input;
+    list.style.top = (anchor.offsetTop + anchor.offsetHeight + 2) + 'px';
+    items.forEach((item, index) => {
+      const optionId = listId + '-' + index;
+      list.append(h('div', {
+        class: 'typeahead-item' + (index === active ? ' on' : ''), id: optionId, role: 'option',
+        'aria-selected': String(index === active), 'data-value': item.value, title: item.doc || null,
+        onpointerdown: (event) => { event.preventDefault(); pick(index); },
+      },
+        h('b', null, item.label || item.value),
+        h('i', null, item.detail || ''),
+        item.note ? h('em', null, item.note) : null));
+    });
+    input.setAttribute('aria-activedescendant', listId + '-' + active);
+    const shown = list.children[active];
+    if (shown && shown.scrollIntoView) shown.scrollIntoView({ block: 'nearest' });
+  }
+
+  function pick(index) {
+    const item = found && found.items[index];
+    if (!item) return;
+    const text = input.value.slice(0, found.from) + item.value + input.value.slice(found.to);
+    const at = found.from + item.value.length;
+    input.value = text;
+    input.setSelectionRange(at, at);
+    input.focus();
+    close();
+    if (onPick) onPick(text, item);
+    if (item.again) refresh();
+  }
+
+  input.addEventListener('input', refresh);
+  input.addEventListener('focus', refresh);
+  input.addEventListener('blur', () => { setTimeout(close, 120); });
+  input.addEventListener('keydown', (event) => {
+    const count = (found && found.items.length) || 0;
+    if (!count) {
+      if (event.key === ' ' && event.ctrlKey) { event.preventDefault(); refresh(); }
+      return;
+    }
+    if (event.key === 'ArrowDown') { event.preventDefault(); active = (active + 1) % count; render(); }
+    else if (event.key === 'ArrowUp') { event.preventDefault(); active = (active - 1 + count) % count; render(); }
+    else if (event.key === 'Enter' || event.key === 'Tab') { event.preventDefault(); pick(active); }
+    else if (event.key === 'Escape') { event.preventDefault(); close(); }
+  });
+
+  return { refresh, close, isOpen: () => !list.hidden, list };
+}
+
+// suggestFrom makes a typeahead's suggest out of a fixed list, for
+// picking a whole value. Each entry is a string or an item; the ones
+// that start with what is typed come first, then the ones that contain it.
+export function suggestFrom(entries, { max = 10 } = {}) {
+  const items = entries.map((entry) => (typeof entry === 'string' ? { value: entry } : entry));
+  return (text) => {
+    const typed = text.trim().toLowerCase();
+    const starts = items.filter((item) => item.value.toLowerCase().startsWith(typed));
+    const contains = items.filter((item) => !starts.includes(item) && item.value.toLowerCase().includes(typed));
+    return { items: starts.concat(contains).slice(0, max), from: 0, to: text.length };
+  };
+}
 
 // ---- SQL / plan highlighting ----------------------------------------------------------
 

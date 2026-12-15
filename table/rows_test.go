@@ -423,21 +423,26 @@ func TestFeedBacklog(t *testing.T) {
 	}
 	commitRows(t, w, 4, s, nil) // an empty delta: no data change
 	type backlogger interface {
-		Backlog(context.Context, []byte) (int, int64, error)
+		Backlog(context.Context, []byte) (int, int64, time.Time, error)
 	}
 	src := table.Rows("t", loc, table.MaxCommitsPerEpoch(1))
 	typedSrc := any(table.Source[int]("t", loc)).(backlogger)
 	for _, b := range []backlogger{src, typedSrc} {
-		n, size, err := b.Backlog(ctx, nil)
+		n, size, oldest, err := b.Backlog(ctx, nil)
 		if err != nil || n != 3 || size <= 0 || size >= data {
 			t.Fatalf("Backlog(nil) = %d versions, %d bytes, %v; want 3 versions, under %d bytes", n, size, err, data)
+		}
+		// The oldest waiting version is dated from the first commit the
+		// same walk counted, so versions waiting must carry a time.
+		if oldest.IsZero() {
+			t.Errorf("Backlog(nil) = %d versions waiting with no commit time", n)
 		}
 	}
 	o1, err := src.Latest(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, _, err := src.Backlog(ctx, o1); err != nil || n != 2 {
+	if n, _, _, err := src.Backlog(ctx, o1); err != nil || n != 2 {
 		t.Fatalf("Backlog after one version = %d, %v; want 2", n, err)
 	}
 	o := o1
@@ -446,7 +451,7 @@ func TestFeedBacklog(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if n, size, err := src.Backlog(ctx, o); err != nil || n != 0 || size != 0 {
+	if n, size, _, err := src.Backlog(ctx, o); err != nil || n != 0 || size != 0 {
 		t.Fatalf("Backlog when caught up = %d, %d, %v", n, size, err)
 	}
 	// A recreated table is an error, as for Latest.
@@ -454,7 +459,7 @@ func TestFeedBacklog(t *testing.T) {
 		t.Fatal(err)
 	}
 	commitRows(t, w, 5, s, zset.Insert(row.Make(row.Int(9))))
-	if _, _, err := src.Backlog(ctx, o1); err == nil {
+	if _, _, _, err := src.Backlog(ctx, o1); err == nil {
 		t.Fatal("Backlog accepted an offset of a dropped table")
 	}
 }

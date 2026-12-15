@@ -174,23 +174,19 @@ func (s *RowsSource) Kind() string { return "files" }
 // joined to its path.
 func (s *RowsSource) Path() string { return SourcePath(s.url, s.cfg.glob) }
 
-// Backlog returns how many matching files, and how many bytes, are not yet
-// read past the offset from. It lists the folder once and reads no file.
-func (s *RowsSource) Backlog(ctx context.Context, from []byte) (files int, bytes int64, err error) {
-	found, err := s.waiting(ctx, from)
-	return found.files, found.bytes, err
-}
-
-// OldestWaiting reports when the oldest file waiting after the offset from
-// was last written, which is the landing time a freshness backlog age
-// counts from. ok is false when nothing waits. It lists the folder once
-// and reads no file.
-func (reader *RowsSource) OldestWaiting(ctx context.Context, from []byte) (time.Time, bool, error) {
+// Backlog returns how many matching files are not yet read past the offset
+// from, how many bytes they hold, and when the oldest of them was last
+// written: the landing time a freshness backlog age counts from. It lists
+// the folder once and reads no file.
+//
+// oldest is the zero time when no file waits, and also when the store does
+// not give modification times. The count tells those apart.
+func (reader *RowsSource) Backlog(ctx context.Context, from []byte) (files int, bytes int64, oldest time.Time, err error) {
 	found, err := reader.waiting(ctx, from)
-	if err != nil || found.files == 0 {
-		return time.Time{}, false, err
+	if err != nil {
+		return 0, 0, time.Time{}, err
 	}
-	return found.oldest, !found.oldest.IsZero(), nil
+	return found.files, found.bytes, found.oldest, nil
 }
 
 // waiting lists the folder once and reports what is not yet read.

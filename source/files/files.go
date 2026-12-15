@@ -378,11 +378,21 @@ func (s *source[T]) Kind() string { return "files" }
 // joined to its path.
 func (s *source[T]) Path() string { return SourcePath(s.url, s.cfg.glob) }
 
-// Backlog returns how many matching files, and how many bytes, are not yet
-// read past the offset from. It lists the folder once and reads no file.
-func (s *source[T]) Backlog(ctx context.Context, from []byte) (files int, bytes int64, err error) {
-	found, err := s.waiting(ctx, from)
-	return found.files, found.bytes, err
+// Backlog returns how many matching files are not yet read past the offset
+// from, how many bytes they hold, and when the oldest of them was last
+// written: the landing time a freshness backlog age counts from. It lists
+// the folder once and reads no file.
+//
+// oldest is the zero time when no file waits, and also when the store does
+// not give modification times. The count tells those apart: no files
+// waiting means the source is current, while files waiting with no time
+// means it cannot say how old they are.
+func (reader *source[T]) Backlog(ctx context.Context, from []byte) (files int, bytes int64, oldest time.Time, err error) {
+	found, err := reader.waiting(ctx, from)
+	if err != nil {
+		return 0, 0, time.Time{}, err
+	}
+	return found.files, found.bytes, found.oldest, nil
 }
 
 func (s *source[T]) bucket(ctx context.Context) (storage.Bucket, error) {
@@ -571,18 +581,6 @@ type waiting struct {
 	files  int
 	bytes  int64
 	oldest time.Time
-}
-
-// OldestWaiting reports when the oldest file waiting after the offset from
-// was last written, which is the landing time a freshness backlog age
-// counts from. ok is false when nothing waits. It lists the folder once
-// and reads no file.
-func (reader *source[T]) OldestWaiting(ctx context.Context, from []byte) (time.Time, bool, error) {
-	found, err := reader.waiting(ctx, from)
-	if err != nil || found.files == 0 {
-		return time.Time{}, false, err
-	}
-	return found.oldest, !found.oldest.IsZero(), nil
 }
 
 // waiting lists the folder once and reports what is not yet read.

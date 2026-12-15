@@ -38,7 +38,7 @@ func (id WriterID) String() string { return id.Pipeline + "/" + id.Table }
 type AddFile struct {
 	// Path is the file's key relative to the table location.
 	Path string `json:"path"`
-	// Rows is the number of changes (lines) in the file.
+	// Rows is the number of changes in the file.
 	Rows int64 `json:"rows"`
 	// Bytes is the file size.
 	Bytes int64 `json:"bytes"`
@@ -64,10 +64,9 @@ type Commit struct {
 	// MinReaderVersion and MinWriterVersion are the table's protocol at
 	// this version: the lowest reader version that reads the table
 	// correctly here, and the lowest writer version that may append to
-	// it. Every commit records the protocol the table has with it, so the
-	// latest commit alone gives it, and a checkpoint speaks for every
-	// version it stands for. Both are absent on commits written before
-	// the protocol existed, which means version 1. See protocol.go.
+	// it. Every commit records the protocol of the build that wrote it.
+	// Both are absent on commits written before the protocol existed,
+	// which means version 1, and such a table is refused. See protocol.go.
 	MinReaderVersion int `json:"minReaderVersion,omitempty"`
 	MinWriterVersion int `json:"minWriterVersion,omitempty"`
 	// Timestamp is when the writer created the commit.
@@ -90,8 +89,8 @@ type Commit struct {
 	// the negated negative weights of the commit's changes (Z-set
 	// semantics: an update is one removal and one addition). Rows is the
 	// number of live rows after the commit: the sum of the weights of the
-	// table's contents. A checkpoint repeats Rows. Commits written before
-	// these counts existed have no Rows in the log; Log fills it in.
+	// table's contents. A checkpoint repeats Rows. Every commit records
+	// Rows, and readCommit refuses one that does not as corrupt.
 	//
 	// On a commit that rewrites files without changing the contents
 	// (Operation is OperationOptimize) RowsAdded and RowsRemoved describe
@@ -185,6 +184,9 @@ func (s *store) readCommit(ctx context.Context, v int64) (Commit, error) {
 	}
 	if err := s.checkReadable(protocolOf(c), v); err != nil {
 		return Commit{}, err
+	}
+	if c.Rows == nil {
+		return Commit{}, s.errorf("version %d records no row count (corrupt table)", v)
 	}
 	return c, nil
 }
@@ -299,23 +301,21 @@ func (s *store) listLatest(ctx context.Context) (int64, error) {
 // ordered write: it lands after the data files it names, which were
 // written before it.
 //
-// was is the table's protocol at the version before c, and fileFormat the
-// format version of the data files c adds (jsonLinesFormat when it adds
-// none). claim records on c the protocol the table has with it, which is
-// was raised by every registered feature c uses, and refuses to write at
-// all when this build is too old to be that writer. Every commit is
-// written here, so neither the raise nor the refusal can be skipped by a
-// new way of building one.
+// was is the table's protocol at the version before c. claim refuses to
+// write at all when this build may not append to such a table, and
+// records on c the protocol of this build. Every commit is written here,
+// so neither the refusal nor the record can be skipped by a new way of
+// building one.
 //
 // A caller writes its data file before it claims, so a refusal leaves
 // that file an orphan, which Vacuum collects. In practice the reader
 // guard in readCommit has already refused: every path to a commit reads
 // the log first.
-func (s *store) claim(ctx context.Context, c Commit, was protocolVersions, fileFormat int) (Commit, int64, error) {
-	c = withProtocol(c, was, fileFormat)
-	if err := s.checkWritable(protocolOf(c), c.Version); err != nil {
+func (s *store) claim(ctx context.Context, c Commit, was protocolVersions) (Commit, int64, error) {
+	if err := s.checkWritable(was, c.Version); err != nil {
 		return c, 0, err
 	}
+	c = withProtocol(c)
 	if c.Adds == nil {
 		c.Adds = []AddFile{}
 	}
@@ -339,12 +339,10 @@ type state struct {
 	live          []AddFile // in the order they were added
 	writers       map[WriterID]WriterEpoch
 
-	// rows is the live row count at the version, if rowsKnown (the commit
-	// recorded it). noRemovals is true if no live file holds a negative
-	// weight: they come from a checkpoint (consolidated) or from commits
-	// that recorded RowsRemoved == 0.
+	// rows is the live row count at the version. noRemovals is true if no
+	// live file holds a negative weight: they come from a checkpoint that
+	// records none, or from commits that recorded RowsRemoved == 0.
 	rows       int64
-	rowsKnown  bool
 	noRemovals bool
 
 	// versions is the table's protocol at the version: the highest any
@@ -357,7 +355,7 @@ type state struct {
 // from v to the latest checkpoint (or version 1), then applies the commits
 // forwards.
 func (s *store) stateAt(ctx context.Context, v int64) (state, error) {
-	st := state{version: v, writers: map[WriterID]WriterEpoch{}, noRemovals: true, rowsKnown: v == 0, versions: protocolV1}
+	st := state{version: v, writers: map[WriterID]WriterEpoch{}, noRemovals: true}
 	var commits []Commit
 	for u := v; u >= 1; u-- {
 		c, err := s.mustReadCommit(ctx, u)
@@ -379,14 +377,10 @@ func (s *store) stateAt(ctx context.Context, v int64) (state, error) {
 		if c.Schema != nil {
 			st.schema, st.schemaVersion = c.Schema, c.SchemaVersion
 		}
-		if c.Rows != nil {
-			st.rows, st.rowsKnown = *c.Rows, true
-		} else {
-			st.rows, st.rowsKnown = 0, false
-		}
+		st.rows = *c.Rows
 		if c.Checkpoint {
 			st.noRemovals = !c.Retractions
-		} else if len(c.Adds) > 0 && (c.Rows == nil || c.RowsRemoved > 0) {
+		} else if len(c.Adds) > 0 && c.RowsRemoved > 0 {
 			st.noRemovals = false
 		}
 		if c.Checkpoint {
@@ -411,50 +405,10 @@ func (s *store) stateAt(ctx context.Context, v int64) (state, error) {
 	return st, nil
 }
 
-// line is one change in a data file, with the row still encoded.
-type line struct {
-	W int64           `json:"w"`
-	R json.RawMessage `json:"r"`
-}
-
-// typedLine is one change in a data file, decoded.
-type typedLine[T any] struct {
-	W int64 `json:"w"`
-	R T     `json:"r"`
-}
-
-// eachLine decodes the lines of a data file into L (line or typedLine[T]).
-// It reads the whole file, so it ends by checking that the file held what
-// f records (see checkAdd); pass AddFile{Path: path} to read a file no
-// commit describes.
-func eachLine[L any](ctx context.Context, tableStore *store, addFile AddFile, callback func(L) error) error {
-	file, err := tableStore.b.Open(ctx, addFile.Path)
-	if err != nil {
-		return tableStore.errorf("data file %s: %w", addFile.Path, err)
-	}
-	defer file.Close()
-	counted := &countingReader{reader: file}
-	dec := json.NewDecoder(counted)
-	for n := int64(1); ; n++ {
-		var l L
-		if err := dec.Decode(&l); err == io.EOF {
-			return tableStore.checkAdd(addFile, n-1, counted.bytesRead)
-		} else if err != nil {
-			return tableStore.errorf("data file %s: change %d: %w", addFile.Path, n, err)
-		}
-		if err := callback(l); err != nil {
-			return err
-		}
-	}
-}
-
 // Log returns every commit still in the log of the table at location,
 // oldest first. It is meant for tools and dashboards; it reads the whole
 // log, and no data files. Every returned commit has RowsAdded, RowsRemoved
-// and Rows set: for commits written before the log recorded counts, Log
-// computes them from the data files of those commits, once per process (a
-// writer's next commit records the count, so later versions need no data
-// reads).
+// and Rows set, because every commit records them.
 //
 // CleanLog deletes entries past the retention period, so the first commit
 // returned is not always version 1. It is always a checkpoint when it is
@@ -480,9 +434,6 @@ func Log(ctx context.Context, location string) ([]Commit, error) {
 			return nil, err
 		}
 		out = append(out, c)
-	}
-	if err := s.fillCounts(ctx, out); err != nil {
-		return nil, err
 	}
 	return out, nil
 }
