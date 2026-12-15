@@ -3,6 +3,7 @@ package schedule
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -359,6 +360,63 @@ func TestCheckerBreachesOnTheDatedAgeAlone(t *testing.T) {
 	}
 	if cause := fixture.cause(); !strings.Contains(cause, "source:dated") {
 		t.Errorf("cause = %q, want the source whose input was dated", cause)
+	}
+}
+
+// TestCheckerHoldsABreachWhileASourceCannotBeListed: a source that cannot be
+// listed is aged from the table's last commit, and another source can keep
+// the table committing. The age is then small however long input has waited
+// in the source nobody can see, so it must not close an open breach. Once
+// the source can be listed again and holds nothing, the table recovers.
+func TestCheckerHoldsABreachWhileASourceCannotBeListed(t *testing.T) {
+	lake := newFreshLake(t)
+	fixture := newFreshFixture(t, lake, bound())
+	table := fixture.checker.tables[0]
+	landed := fixture.clock.Now().Add(-10 * time.Minute)
+	waitingCount, listError := 0, error(nil)
+	// The table's own landing folder is the source that keeps it
+	// committing; this one joins it.
+	table.sources = append(table.sources, &observe.SourceInfo{Name: "blocked",
+		Backlog: func(context.Context, []byte) (int, int64, time.Time, error) {
+			if listError != nil || waitingCount == 0 {
+				return 0, 0, time.Time{}, listError
+			}
+			return waitingCount, 100, landed, nil
+		}})
+	table.chain["blocked"] = "views <- source:blocked"
+
+	fixture.check()
+	waitingCount = 1
+	fixture.check()
+	if got := fixture.events(); len(got) != 1 || got[0] != "freshness_breach" {
+		t.Fatalf("setup: want one breach, got %v", got)
+	}
+
+	// The late source can no longer be listed, and the table commits what
+	// the other one brings.
+	listError = errors.New("access denied")
+	for i := 0; i < 2; i++ {
+		lake.drop(t)
+		readTheLanding(t, lake)
+		if _, committed := fixture.checker.lastCommit(t.Context(), table); !committed {
+			t.Fatal("setup: the table must have committed")
+		}
+		fixture.check()
+		if level := fixture.level(); level != freshness.Breach {
+			t.Errorf("level = %s while a source cannot be listed, want breach", level)
+		}
+	}
+	if got := fixture.events(); len(got) != 1 {
+		t.Errorf("a breach that is still open must report nothing more, got %v", got)
+	}
+
+	waitingCount, listError = 0, nil
+	fixture.check()
+	if level := fixture.level(); level != freshness.Fresh {
+		t.Errorf("level = %s once the source is listed and empty, want ok", level)
+	}
+	if got := fixture.events(); len(got) != 2 || got[1] != "freshness_recovered" {
+		t.Errorf("want exactly one recovery after the breach, got %v", got)
 	}
 }
 

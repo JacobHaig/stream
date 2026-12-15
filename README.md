@@ -458,8 +458,8 @@ and the dashboard. Set `freshness.webhook` in `stream.yaml` for one JSON
 POST per level change; route the rest through Prometheus and Alertmanager.
 The lag is rebuilt from the commit log and the committed offsets, so a
 restart neither clears an open breach nor raises it twice. While a source
-has input waiting that it cannot date, a table can still go into breach but
-does not recover until that input is read.
+cannot be listed, or has input waiting that it cannot date, a table can
+still go into breach but does not recover.
 
 A declaration can also hand the triggering to the engine:
 
