@@ -251,6 +251,7 @@
   --stage-compute: light-dark(#2563eb, #5b9cff);
   --stage-write: light-dark(#7c4ddb, #9a72f5);
   --stage-checkpoint: light-dark(#a96d14, #e0a93b);
+  --stage-offset-log: light-dark(#b4536a, #e58aa0);
   --stage-wait: light-dark(#d7dde5, #2c3744);
 
   /* ---- categorical series (charts) -------------------------------------- */
