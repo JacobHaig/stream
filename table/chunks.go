@@ -63,6 +63,7 @@ func RowChunks(ctx context.Context, location string, n int) (*row.Schema, iter.S
 				if len(chunk) < n {
 					return true
 				}
+				chunk, _ = widenInts(st.schema, chunk)
 				if !emit(chunk) {
 					return false
 				}
@@ -74,6 +75,7 @@ func RowChunks(ctx context.Context, location string, n int) (*row.Schema, iter.S
 			}
 		}
 		if len(chunk) > 0 {
+			chunk, _ = widenInts(st.schema, chunk)
 			emit(chunk)
 		}
 		return nil

@@ -39,7 +39,8 @@ func rowSnapshot(t *testing.T, loc string) (*row.Schema, map[row.Row]int64) {
 }
 
 // Every kind of value survives a write and a read with its identity: the
-// row read back is == the row written.
+// row read back is == the row written, except that an Int in a Float column
+// is the Float of the same number.
 func TestRowRoundTrip(t *testing.T) {
 	eachLocation(t, func(t *testing.T, loc string) {
 		schema := row.MustSchema(col("b", row.KindBool), col("i", row.KindInt), col("f", row.KindFloat),
@@ -53,7 +54,7 @@ func TestRowRoundTrip(t *testing.T) {
 			row.Make(row.Null(), row.Null(), row.Float(math.Inf(1))),
 			row.Make(row.Null(), row.Null(), row.Float(math.Inf(-1))),
 			row.Make(row.Null(), row.Null(), row.Float(math.Copysign(0, -1))),
-			row.Make(row.Null(), row.Null(), row.Int(7)), // an Int fits a Float column, and stays an Int
+			row.Make(row.Null(), row.Null(), row.Int(7)), // an Int fits a Float column, and is stored as a Float
 			row.Make(row.Null(), row.Int(0), row.Float(-2.5e-300)),
 			row.Make(), // all NULL
 		}
@@ -63,12 +64,10 @@ func TestRowRoundTrip(t *testing.T) {
 		if gotSchema.Fingerprint() != schema.Fingerprint() {
 			t.Fatalf("schema = %v, want %v", gotSchema, schema)
 		}
+		rows[7] = row.Make(row.Null(), row.Null(), row.Float(7))
 		want := zset.ToMap(zset.Insert(rows...))
 		if !maps.Equal(got, want) {
 			t.Fatalf("rows read back differ:\n got %v\nwant %v", got, want)
-		}
-		if got[row.Make(row.Null(), row.Null(), row.Int(7))] != 1 || got[row.Make(row.Null(), row.Null(), row.Float(7))] != 0 {
-			t.Fatal("an Int in a Float column must keep its kind")
 		}
 	})
 }
@@ -180,11 +179,14 @@ func TestSchemaWidenAndBreaking(t *testing.T) {
 		if impacts["amount"] != row.ImpactWiden || impacts["note"] != row.ImpactAppend {
 			t.Fatalf("widen changes = %v", hist[1].Changes)
 		}
-		// The old Int row is unchanged (identity kept); recompute by
-		// difference is the engine's job.
-		_, got := rowSnapshot(t, loc)
-		if got[row.Make(row.Int(5))] != 1 {
-			t.Fatalf("snapshot = %v", got)
+		// The old Int row reads as the Float it now is, however it is
+		// read, so 5 and 5.0 are one row.
+		want := map[row.Row]int64{row.Make(row.Float(5)): 1, row.Make(row.Float(5.5), row.String("x")): 1}
+		if _, got := rowSnapshot(t, loc); !maps.Equal(got, want) {
+			t.Fatalf("snapshot = %v, want %v", got, want)
+		}
+		if got := readAllRows(t, loc); !maps.Equal(got, want) {
+			t.Fatalf("change feed = %v, want %v", got, want)
 		}
 
 		// A writer whose input is behind (the table grew since) commits
@@ -274,6 +276,7 @@ func TestCompactAcrossSchemaVersions(t *testing.T) {
 		if !maps.Equal(after, before) || s.Fingerprint() != s3.Fingerprint() {
 			t.Fatalf("after compaction: %v %v, want %v", s, after, before)
 		}
+		b = row.Make(row.Int(2), row.Float(20)) // seq has widened since
 		want := map[row.Row]int64{a: 1, b: 1, c: 1}
 		if !maps.Equal(after, want) {
 			t.Fatalf("snapshot = %v, want %v", after, want)

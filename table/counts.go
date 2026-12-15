@@ -10,6 +10,13 @@ type counts struct {
 	added, removed int64 // sums of the positive and of the negated negative weights
 }
 
+// sum adds the counts of another file.
+func (total *counts) sum(other counts) {
+	total.changes += other.changes
+	total.added += other.added
+	total.removed += other.removed
+}
+
 func (n *counts) add(weight int64) {
 	n.changes++
 	if weight > 0 {
