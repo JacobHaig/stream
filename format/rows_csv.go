@@ -103,6 +103,12 @@ func (x *csvRows) start() error {
 	x.cr.ReuseRecord = true
 	observed := make([]row.Column, len(x.header))
 	var scratch row.Builder
+	// conflictLine is the first sampled record holding a cell its column
+	// cannot take. The schema is settled from the whole sample at once, so
+	// a conflict surfaces here rather than at the record that caused it;
+	// without this the error would be reported at line 1, the header,
+	// where no bad-record policy can act on it.
+	conflictLine := 0
 	for i, h := range x.header {
 		k := kinds[i]
 		if x.cfg.allStrings {
@@ -113,9 +119,12 @@ func (x *csvRows) start() error {
 		if p, ok := x.ev.lookup([]byte(h)); ok {
 			col := x.ev.schema.Column(p).Kind
 			fits := true
-			for _, rec := range x.sample {
+			for sampled, rec := range x.sample {
 				if rec[i] != "" && !setCell(&scratch, 0, col, rec[i]) {
 					fits = false
+					if line := x.lines[sampled]; conflictLine == 0 || line < conflictLine {
+						conflictLine = line
+					}
 					break
 				}
 			}
@@ -127,6 +136,12 @@ func (x *csvRows) start() error {
 		observed[i] = row.Column{Name: h, Kind: k, Nullable: true}
 	}
 	if err := x.ev.evolve(observed); err != nil {
+		if conflictLine > 0 && errors.Is(err, row.ErrTypeConflict) {
+			// A cell that does not fit its column is one bad record, and
+			// the record is the one the reader names, so that skipping it
+			// (files.SkipBadRecords) drops that record and nothing else.
+			return x.fail(conflictLine, err)
+		}
 		return x.fail(1, err)
 	}
 	x.pos = make([]int, len(x.header))

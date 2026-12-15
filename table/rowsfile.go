@@ -15,25 +15,21 @@ import (
 	"github.com/uhstray-io/stream/zset"
 )
 
-// partRows is the number of changes in one part of a dynamic data file.
+// partRows is the number of changes in one part of a data file.
 // The parts of a file are encoded at the same time. It is one block of
 // the version 2 format, so a part is one block and the bytes of a file
 // never depend on how its parts were scheduled.
 const partRows = rowblock.BlockChanges
 
-// rowFileVersion is the format version new dynamic data files are
-// written in: rowblock.Version, the columnar block format, or 1 for the
-// JSON Lines of before. Files of both versions are always read, whatever
-// this says; it exists so that a test can write an old file, and so that
-// a write can be put back to version 1 without a revert.
-var rowFileVersion = rowblock.Version
-
 // writeRowsFile writes the changes of rows, read against schema, to a new
-// data file at path. Changes with weight 0 are skipped; if none is left,
-// no file is created and the result is zero. A row that does not fit
-// schema fails the write, and nothing is stored.
+// data file at path, in the block format of table/rowblock. Changes with
+// weight 0 are skipped; if none is left, no file is created and the
+// result is zero. A row that does not fit schema fails the write, and
+// nothing is stored. A nil schema checks nothing: the rows of a typed
+// table (see typedRows), and rows that Compact or Optimize read back from
+// the table itself.
 //
-// The file is the change lines of rows in order. Parts of partRows changes
+// The file is the changes of rows in order. Parts of partRows changes
 // are encoded at the same time (see rowsBody), so the bytes are the same
 // at any GOMAXPROCS. They are streamed into Bucket.Put: the content is
 // never held in memory as a whole (backends that need the whole body, such
@@ -56,7 +52,7 @@ func (s *store) writeRowsFile(ctx context.Context, path string, schema *row.Sche
 	return AddFile{Path: path, Rows: body.n.changes, Bytes: body.size}, body.n, nil
 }
 
-// rowsBody is the content of a dynamic data file as an io.Reader. Its
+// rowsBody is the content of a data file as an io.Reader. Its
 // parts are encoded by up to GOMAXPROCS goroutines, at most two per
 // goroutine ahead of the reader, and read in order. WriteTo writes each
 // part with one call. Part 0 carries the file header.
@@ -159,22 +155,6 @@ func (b *rowsBody) encode(encoder *partEncoder, i int) (p encodedPart) {
 	if cap(data) == 0 {
 		data = make([]byte, 0, 32*len(part)) // a guess; wider rows grow it
 	}
-	if rowFileVersion != rowblock.Version {
-		for _, c := range part {
-			if c.Weight == 0 {
-				continue
-			}
-			if err := checkFits(b.schema, c.Row); err != nil {
-				partBuffers.Put(buf)
-				return encodedPart{err: err}
-			}
-			data = appendRowLine(data, c.Weight, c.Row)
-			p.n.add(c.Weight)
-		}
-		*buf = data
-		p.buf = buf
-		return p
-	}
 	if i == 0 {
 		data = rowblock.AppendHeader(data)
 	}
@@ -183,9 +163,11 @@ func (b *rowsBody) encode(encoder *partEncoder, i int) (p encodedPart) {
 		if c.Weight == 0 {
 			continue
 		}
-		if err := checkFits(b.schema, c.Row); err != nil {
-			partBuffers.Put(buf)
-			return encodedPart{err: err}
+		if b.schema != nil {
+			if err := checkFits(b.schema, c.Row); err != nil {
+				partBuffers.Put(buf)
+				return encodedPart{err: err}
+			}
 		}
 		encoder.keep = append(encoder.keep, c)
 		p.n.add(c.Weight)

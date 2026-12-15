@@ -3,8 +3,14 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -25,6 +31,7 @@ func (srv *Server) editorRoutes(mux *http.ServeMux, api func(string, func(http.R
 	api("GET /api/editor/catalog", srv.handleEditorCatalog)
 	api("GET /api/editor/pipelines", srv.handleEditorPipelines)
 	api("GET /api/editor/document/{pipeline}", srv.handleEditorDocument)
+	api("GET /api/editor/folders", srv.handleEditorFolders)
 	api("POST /api/editor/validate", srv.handleEditorValidate)
 	api("POST /api/editor/preview", srv.handleEditorPreview)
 	api("GET /api/editor/events", srv.handleEditorEvents)
@@ -194,13 +201,26 @@ func (srv *Server) handleEditorSave(writer http.ResponseWriter, request *http.Re
 			"error": "this pipeline does not compile yet, so it was not saved", "problems": result.Problems})
 		return
 	}
-	path, err := srv.editorProject().Save(body.Document)
+	written, err := srv.editorProject().Save(body.Document)
 	if err != nil {
 		writeError(writer, http.StatusInternalServerError, err.Error())
 		return
 	}
+	path := srv.projectRelative(written)
 	srv.editorPublish("saved", map[string]any{"pipeline": body.Document.Pipeline, "path": path})
 	writeJSON(writer, http.StatusOK, map[string]any{"path": path, "sql": result.SQL})
+}
+
+// projectRelative writes a path inside the project as the person sees it
+// from the project folder, with forward slashes: "shop/shop.sql", not the
+// whole path down from the drive. A path outside the project is left
+// whole, because shortening it would hide where it is.
+func (srv *Server) projectRelative(path string) string {
+	relative, err := filepath.Rel(srv.cfg.project, path)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return filepath.ToSlash(path)
+	}
+	return filepath.ToSlash(relative)
 }
 
 // ---- the editor's event stream ----
@@ -299,4 +319,115 @@ func (srv *Server) handleEditorEvents(writer http.ResponseWriter, request *http.
 			return
 		}
 	}
+}
+
+// ---- the folder browser ----
+
+// editorFolder is one folder the folder browser shows.
+type editorFolder struct {
+	Name string `json:"name"`
+	// Path is the folder inside the project, with forward slashes: what
+	// the browser asks for to open it.
+	Path string `json:"path"`
+	// Full is the whole path, which is what a source's folder field
+	// holds: a relative one would be read from wherever the server was
+	// started.
+	Full string `json:"full"`
+	// DataFiles counts the files a source can read directly inside, so a
+	// person can see which folder is the one the files land in.
+	DataFiles int `json:"data_files"`
+}
+
+// editorFolders is one folder of the project, opened.
+type editorFolders struct {
+	Path      string         `json:"path"`
+	Full      string         `json:"full"`
+	Parent    string         `json:"parent"`
+	Top       bool           `json:"top"`
+	DataFiles int            `json:"data_files"`
+	Folders   []editorFolder `json:"folders"`
+}
+
+// handleEditorFolders lists the folders inside one folder of the project,
+// for a source's folder browser. It opens nothing outside the project:
+// the folder is opened through os.Root, so neither ".." nor a link can
+// lead it out, and the dashboard may be reached by other people.
+func (srv *Server) handleEditorFolders(writer http.ResponseWriter, request *http.Request) {
+	if !srv.editorEnabled() {
+		writeError(writer, http.StatusNotFound, "this server has no project folder to browse")
+		return
+	}
+	asked := strings.Trim(filepath.ToSlash(request.URL.Query().Get("path")), "/")
+	if asked == "." {
+		asked = ""
+	}
+	root, err := os.OpenRoot(srv.cfg.project)
+	if err != nil {
+		writeError(writer, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer root.Close()
+	entries, err := readRootDir(root, asked)
+	if err != nil {
+		writeError(writer, http.StatusNotFound, "no folder "+strconv.Quote(asked)+" inside the project")
+		return
+	}
+	opened := editorFolders{Path: asked, Full: filepath.ToSlash(filepath.Join(srv.cfg.project, filepath.FromSlash(asked))),
+		Top: asked == "", Folders: []editorFolder{}}
+	if asked != "" {
+		opened.Parent = strings.TrimPrefix(path.Dir(asked), ".")
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if dataFile(entry) {
+			opened.DataFiles++
+		}
+		// Hidden folders and the engine's own (_lake, _editor,
+		// _checkpoints) are not where files land.
+		if !entry.IsDir() || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+			continue
+		}
+		inside := path.Join(asked, name)
+		folder := editorFolder{Name: name, Path: inside,
+			Full: filepath.ToSlash(filepath.Join(srv.cfg.project, filepath.FromSlash(inside)))}
+		if children, err := readRootDir(root, inside); err == nil {
+			for _, child := range children {
+				if dataFile(child) {
+					folder.DataFiles++
+				}
+			}
+		}
+		opened.Folders = append(opened.Folders, folder)
+	}
+	writeJSON(writer, http.StatusOK, opened)
+}
+
+// readRootDir lists a folder under root, sorted by name.
+func readRootDir(root *os.Root, inside string) ([]fs.DirEntry, error) {
+	if inside == "" {
+		inside = "."
+	}
+	folder, err := root.Open(filepath.FromSlash(inside))
+	if err != nil {
+		return nil, err
+	}
+	defer folder.Close()
+	entries, err := folder.ReadDir(-1)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(entries, func(left, right int) bool { return entries[left].Name() < entries[right].Name() })
+	return entries, nil
+}
+
+// dataFile reports whether an entry is a file a source can read.
+func dataFile(entry fs.DirEntry) bool {
+	if entry.IsDir() {
+		return false
+	}
+	switch strings.ToLower(filepath.Ext(entry.Name())) {
+	case ".json", ".jsonl", ".ndjson", ".csv":
+		return true
+	}
+	return false
 }

@@ -30,6 +30,12 @@ func maintenanceOps() []maintenanceOp {
 		},
 		keepsChangeFeed: true,
 	}, {
+		name: "compact",
+		run: func(t *testing.T, loc string) error {
+			return table.Compact(t.Context(), loc)
+		},
+		keepsChangeFeed: true,
+	}, {
 		name: "vacuum",
 		run: func(t *testing.T, loc string) error {
 			_, err := table.Vacuum(t.Context(), loc, table.Retention(0), table.AllowShortRetention())

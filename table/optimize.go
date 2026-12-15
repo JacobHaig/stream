@@ -1,8 +1,8 @@
 package table
 
 import (
-	"bufio"
 	"context"
+	"strconv"
 
 	"github.com/uhstray-io/stream/storage"
 )
@@ -86,7 +86,7 @@ func Optimize(ctx context.Context, location string, opts ...OptimizeOption) (Opt
 			return false, err
 		}
 		var changesBefore int64
-		for _, group := range groups {
+		for groupIndex, group := range groups {
 			for _, file := range group {
 				commit.Removes = append(commit.Removes, file.Path)
 				result.FilesRewritten++
@@ -96,10 +96,11 @@ func Optimize(ctx context.Context, location string, opts ...OptimizeOption) (Opt
 			// In a sync group the data file need not be ordered on its own:
 			// only the log entry names it, and that entry is an ordered
 			// write made after it.
-			written, weights, err := store.writeDataFile(storage.Defer(ctx), dataPath(commit.Version),
-				func(buf *bufio.Writer) (counts, error) {
-					return mergeFiles(ctx, store, current.version, current.schema, group, true, buf)
-				})
+			merged, err := mergeFiles(ctx, store, current.version, group, true)
+			if err != nil {
+				return false, err
+			}
+			written, weights, err := store.writeRowsFile(storage.Defer(ctx), dataPath(commit.Version, commit.Txn+"-"+strconv.Itoa(groupIndex)), nil, merged)
 			if err != nil {
 				return false, err
 			}

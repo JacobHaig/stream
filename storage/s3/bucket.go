@@ -1,6 +1,7 @@
 package s3
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -25,7 +27,10 @@ type Bucket struct {
 	name string
 }
 
-var _ storage.Bucket = (*Bucket)(nil)
+var (
+	_ storage.Bucket      = (*Bucket)(nil)
+	_ storage.RangeOpener = (*Bucket)(nil)
+)
 
 // Bucket returns a handle for the named bucket. It does not contact S3.
 func (c *Client) Bucket(name string) *Bucket {
@@ -82,6 +87,66 @@ func (b *Bucket) Open(ctx context.Context, key string) (io.ReadCloser, error) {
 	}
 	return resp.Body, nil
 }
+
+// OpenRange implements storage.RangeOpener with a Range header on
+// GetObject, so only the bytes of the range cross the network. The returned
+// reader streams the body; it must be closed.
+//
+// S3 answers a range request with 206 and the bytes asked for, clamped to
+// the end of the object. An offset at or past the end gets 416, which is
+// reported as a reader with no bytes rather than as an error, because the
+// object's length is the caller's business. A store or a proxy that ignores
+// the Range header answers 200 with the whole object; the range is then cut
+// out of that stream, so the caller still gets the bytes it asked for.
+func (bucket *Bucket) OpenRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
+	if err := storage.ValidateRange(offset, length); err != nil {
+		return nil, err
+	}
+	if err := storage.ValidateKey(key); err != nil {
+		return nil, err
+	}
+	last := offset + length - 1
+	if last < offset {
+		last = math.MaxInt64 // the length runs past what an int64 holds
+	}
+	resp, err := bucket.c.do(ctx, &request{
+		op: "GetObject", method: http.MethodGet, bucket: bucket.name, key: key,
+		header: http.Header{"Range": {fmt.Sprintf("bytes=%d-%d", offset, last)}},
+	})
+	if err != nil {
+		var apiErr *Error
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+			return emptyBody(), nil // the object ends at or before offset
+		}
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusPartialContent && offset > 0 {
+		// The store sent the whole object; skip to the range.
+		if _, err := io.CopyN(io.Discard, resp.Body, offset); err != nil {
+			resp.Body.Close()
+			if errors.Is(err, io.EOF) {
+				return emptyBody(), nil
+			}
+			return nil, fmt.Errorf("s3: GetObject %s/%s: skip %d bytes: %w", bucket.name, key, offset, err)
+		}
+	}
+	return &rangeBody{limited: io.LimitReader(resp.Body, length), body: resp.Body}, nil
+}
+
+// rangeBody reads at most a range's length from a response body and closes
+// that body.
+type rangeBody struct {
+	limited io.Reader
+	body    io.ReadCloser
+}
+
+func (ranged *rangeBody) Read(buf []byte) (int, error) { return ranged.limited.Read(buf) }
+
+func (ranged *rangeBody) Close() error { return ranged.body.Close() }
+
+// emptyBody is the reader of a range that begins at or past the end of an
+// object: it reports io.EOF at once.
+func emptyBody() io.ReadCloser { return io.NopCloser(bytes.NewReader(nil)) }
 
 // Put implements storage.Bucket with PutObject. S3 replaces objects
 // atomically. The body is read fully into memory first.

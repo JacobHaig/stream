@@ -58,8 +58,10 @@
 // so a replay of the same range returns the same batch.
 //
 // An offset written before the watermark ({"files": [...]}, every file ever
-// read) still loads: its files become the recent set, and the first epoch
-// after that moves the watermark over them.
+// read) is refused by name. Before 1.0 nothing promises to read an older
+// layout (ADR-0023), and this one has no field in common with the offset a
+// source writes now, so reading it as one would say the source had read
+// nothing and ingest every file a second time.
 //
 // # Files that arrive with an old modification time
 //
@@ -114,6 +116,46 @@
 // clock readings), and it is for the harnesses in bench/, not for
 // production. See Timings.
 //
+// # Files larger than the node
+//
+// A file is read whole, into one buffer, when it fits the memory the node
+// may use. That is the fast path, and it is the quickest way to read a
+// file. A file that does not fit is read in chunks instead: one chunk an
+// epoch, each ending at a record boundary, with the offset recording how
+// far into the file the epochs got. So a file far larger than the node
+// reads correctly, and the rows are the rows of a whole-file read, in the
+// same order.
+//
+// Nothing has to be configured for this. The bound comes from GOMEMLIMIT,
+// or from the machine's memory where that is not set. MemoryBound sets it
+// per node when a node has other work on it, and it is also how a test
+// makes a small file large.
+//
+// The epoch is the unit of atomic ingestion. A failure anywhere in an epoch
+// commits nothing of that epoch, and reading it again gives the same rows,
+// so a file that fits the node is taken in all or not at all. A file larger
+// than the node is committed a chunk at a time, and a reader downstream
+// sees the chunks that have been committed while the rest is still being
+// read. ADR-0022 records that tradeoff and what would close it.
+//
+// Chunks need a format whose records are separated by newlines, which is
+// both formats this package reads. A CSV chunk is decoded with the file's
+// header record in front of it, and line numbers in errors count from the
+// start of the file.
+//
+// # Bad input
+//
+// Strict is the default: any record that cannot be read fails the whole
+// epoch, so nothing of it is committed. Permissive (IngestMode) takes in
+// everything that reads and leaves out the record, the chunk or the file
+// the failure is in (SkipBad), counts it (SkipReporter) and hands it to a
+// Quarantine if one is set. A chunk or a file that fails is read again
+// before the ingestion gives up on it (ChunkRetries). Input that the schema
+// cannot take fails the ingestion in both modes.
+//
+// WithSchemaPolicy says how much the schema may change: on any ingestion,
+// only during the initial load, or not at all once it is defined.
+//
 // Every row is a change with weight +1: the source is append-only.
 package files
 
@@ -130,6 +172,7 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/format"
+	"github.com/uhstray-io/stream/internal/nodemem"
 	"github.com/uhstray-io/stream/internal/readsize"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
@@ -144,11 +187,20 @@ type Option func(*config)
 type config struct {
 	maxFiles int
 	maxBytes int64
+	bound    nodemem.Bound
 	settle   time.Duration
 	glob     string
 	open     storage.Opener
-	skip     bool
 	onSkip   func(*BadRecordError)
+
+	// What the ingestion does with input it cannot read (ingest.go).
+	ingestMode Mode
+	skipMode   SkipMode
+	retries    int
+	retriesSet bool
+	quarantine Quarantine
+	// How much the schema may change (schemapolicy.go). Rows only.
+	policy SchemaPolicy
 
 	// Rows only.
 	mode       row.Evolution
@@ -175,6 +227,26 @@ func MaxBytesPerEpoch(n int64) Option { return func(c *config) { c.maxBytes = n 
 
 // DefaultMaxBytesPerEpoch is the MaxBytesPerEpoch default of Rows.
 const DefaultMaxBytesPerEpoch = 128 << 20
+
+// MemoryBound sets how many bytes of source data this node may hold at
+// once. It is the ceiling on everything the per-epoch limits allow, and it
+// is what decides whether a file is read whole or in chunks: a file that
+// fits the bound is read in one go, which is the fast path, and a file that
+// does not is read in chunks of at most this many bytes, one an epoch, so
+// that a file far larger than the node still reads correctly (see the
+// package documentation, "Files larger than the node").
+//
+// With no bound set the node's own memory decides it (nodemem.Detect), so
+// a source larger than memory is read correctly with nothing configured. A
+// number below one byte is no bound at all and becomes nodemem's floor.
+//
+// The bound belongs to the node, not to the source: give every source on
+// one node the same number. It is here, as an option, because there is no
+// cluster yet; when there is, a scheduler sets it per node and picks the
+// node a workload fits.
+func MemoryBound(bytes int64) Option {
+	return func(cfg *config) { cfg.bound = nodemem.Of(bytes) }
+}
 
 // SettleFor leaves a file alone until it has not been modified for d, so
 // that a writer which appends to a file under its final name is read once,
@@ -231,7 +303,9 @@ func Glob(pattern string) Option { return func(c *config) { c.glob = pattern } }
 // records on one line. An error that has no line number, and for CSV an
 // error on the first line of the file (the header), still fails the epoch.
 func SkipBadRecords(onSkip func(*BadRecordError)) Option {
-	return func(c *config) { c.skip, c.onSkip = true, onSkip }
+	return func(cfg *config) {
+		cfg.ingestMode, cfg.skipMode, cfg.onSkip = Permissive, SkipRecord, onSkip
+	}
 }
 
 // BadRecordError reports a record that could not be decoded: the file, the
@@ -273,6 +347,7 @@ type source[T comparable] struct {
 	skips skipTally
 	read  readsize.Last
 	set   readSet
+	chunk chunkCache
 
 	mu sync.Mutex
 	b  storage.Bucket
@@ -329,27 +404,68 @@ func (s *source[T]) Latest(ctx context.Context, from typed.Offset) (typed.Offset
 	if err != nil {
 		return nil, err
 	}
-	rev, same := s.idle.unchanged(ctx, b, from)
-	if same {
-		return from, nil
-	}
 	done, err := decodeOffset(from)
 	if err != nil {
 		return nil, s.errorf("%w", err)
+	}
+	// A file read in chunks is work the folder's revision cannot see: the
+	// folder has not changed, and there is still a chunk to read.
+	var rev string
+	if done.Partial == nil {
+		var same bool
+		if rev, same = s.idle.unchanged(ctx, b, from); same {
+			return from, nil
+		}
 	}
 	added, scan, err := listNew(ctx, b, s.cfg, done, &s.set, s.errorf)
 	if err != nil {
 		return from, err
 	}
-	s.idle.listed(rev, from, len(added) == 0 && !scan.held)
-	if len(added) == 0 {
+	plan := planEpoch(s.cfg, s.codec.Name(), done, added)
+	s.idle.listed(rev, from, len(added) == 0 && !scan.held && !plan.chunked())
+	if !plan.chunked() && len(plan.files) == 0 {
 		return from, nil
 	}
-	after, passed := scan.next(added)
+	var after readState
+	var passed []readSetEntry
+	var chunk []byte
+	if plan.chunked() {
+		var rest *partialRead
+		chunkErr := readUnit(ctx, s.cfg, &s.skips, func() (err error) {
+			chunk, rest, err = plan.readChunk(ctx, b, s.cfg, s.codec.Name(), s.errorf)
+			return err
+		})
+		switch {
+		case chunkErr == nil:
+			after, passed = plan.advance(scan, rest)
+		case !s.cfg.skipsUnit(chunkErr):
+			return from, chunkErr
+		default:
+			// The chunk's bytes could not be read, so where it ends is
+			// not known and the chunk after it cannot be found: leaving
+			// this one out means leaving out the rest of the file.
+			if report := skipRestOfFile(ctx, s.cfg, &s.skips, s.name, plan.partial, chunkErr); report != nil {
+				return from, report
+			}
+			chunk, after, passed = nil, readState{}, nil
+			after, passed = plan.advanceDropping(scan, nil, true)
+		}
+	} else {
+		after, passed = scan.next(plan.files)
+	}
 	if after.Segments, err = s.set.extend(ctx, after.Segments, passed); err != nil {
 		return from, s.errorf("%w", err)
 	}
-	return encodeOffset(after)
+	to, err := encodeOffset(after)
+	if err != nil {
+		return from, err
+	}
+	if chunk != nil {
+		// Read of this epoch takes these bytes instead of fetching them
+		// again; it is a chunk, so the memory is bounded.
+		s.chunk.put(to, chunk)
+	}
+	return to, nil
 }
 
 // listNew lists the files under the prefix that match the options and are
@@ -387,7 +503,7 @@ func listNewMore(ctx context.Context, bucket storage.Bucket, cfg config, state r
 		if !take {
 			continue
 		}
-		if full || cfg.maxBytes > 0 && len(added) > 0 && size+info.Size > cfg.maxBytes {
+		if full || len(added) > 0 && size+info.Size > cfg.epochBytes() {
 			// A limit stops the listing here. The walk has not seen the
 			// rest of the folder, so it leaves the watermark where it is.
 			timings.addList(started, seen)
@@ -419,13 +535,10 @@ func listNewMore(ctx context.Context, bucket storage.Bucket, cfg config, state r
 // listing sees the rest of them again.
 func withArrivals(scan *walk, added []fileEntry) ([]fileEntry, bool, *walk, error) {
 	whole := append(slices.Clone(scan.arrivals), added...)
-	if scan.cfg.maxFiles <= 0 && scan.cfg.maxBytes <= 0 {
-		return whole, false, scan, nil
-	}
 	var size int64
 	for taken, file := range whole {
 		over := scan.cfg.maxFiles > 0 && taken >= scan.cfg.maxFiles ||
-			scan.cfg.maxBytes > 0 && taken > 0 && size+file.Size > scan.cfg.maxBytes
+			taken > 0 && size+file.Size > scan.cfg.epochBytes()
 		if over {
 			scan.complete = false
 			return whole[:taken], true, scan, nil
@@ -483,6 +596,13 @@ func backlog(ctx context.Context, bucket storage.Bucket, cfg config, state readS
 		bytes += arrival.Size
 		landed(arrival.ModTime)
 	}
+	// So is the rest of a file that is being read in chunks. The listing
+	// skipped it, because it is neither read nor new.
+	if state.Partial != nil {
+		files++
+		bytes += state.Partial.remaining()
+		landed(state.Partial.File.ModTime)
+	}
 	return files, bytes, oldest, scan.held, nil
 }
 
@@ -512,13 +632,18 @@ func (reader *source[T]) waiting(ctx context.Context, from []byte) (waiting, err
 	if err != nil {
 		return waiting{}, err
 	}
-	revision, same := reader.idle.unchanged(ctx, bucket, from)
-	if same {
-		return waiting{}, nil
-	}
 	done, err := decodeOffset(from)
 	if err != nil {
 		return waiting{}, reader.errorf("%w", err)
+	}
+	// A file read in chunks is work the folder's revision cannot see: the
+	// folder has not changed, and there is still a chunk to read.
+	var revision string
+	if done.Partial == nil {
+		var same bool
+		if revision, same = reader.idle.unchanged(ctx, bucket, from); same {
+			return waiting{}, nil
+		}
 	}
 	files, bytes, oldest, held, err := backlog(ctx, bucket, reader.cfg, done, &reader.set, reader.errorf)
 	if err != nil {
@@ -588,7 +713,15 @@ func (s *source[T]) Read(ctx context.Context, from, to typed.Offset) (zset.Batch
 			return nil, err
 		}
 	}
-	s.read.Record(from, to, sizeOf(files))
+	rng, chunked, err := epochRange(done, upto, s.errorf)
+	if err != nil {
+		return nil, err
+	}
+	files = withoutKey(withoutRange(files, rng, chunked), upto.Dropped)
+	s.read.Record(from, to, sizeOf(files)+rangeSize(rng, chunked))
+	if chunked {
+		return s.readRange(ctx, b, rng, to)
+	}
 	if len(files) == 0 {
 		return nil, nil
 	}
@@ -597,27 +730,41 @@ func (s *source[T]) Read(ctx context.Context, from, to typed.Offset) (zset.Batch
 	type fileRows struct {
 		rows    []T
 		skipped []*BadRecordError
+		// dropped is set for a file a permissive ingestion left out whole.
+		dropped error
 	}
 	var out zset.Batch[T]
 	skips := skipCounter{onSkip: s.cfg.onSkip}
+	skips.reportRecordsTo(ctx, s.cfg, &s.skips, s.name)
 	workers := decodeWorkers(len(files))
-	cfg := orderedConfig{workers: workers, window: 4 * workers, budget: s.cfg.maxBytes,
+	cfg := orderedConfig{workers: workers, window: 4 * workers, budget: s.cfg.epochBytes(),
 		cost: func(i int) int64 { return files[i].Size }}
 	_, err = decodeOrdered(ctx, len(files), cfg, struct{}{}, func(struct{}, struct{}) bool { return true },
 		func(ctx context.Context, i int, _ struct{}) unitResult[struct{}, fileRows] {
 			var fr fileRows
-			rows, err := s.readFile(ctx, b, files[i], func(bad *BadRecordError) { fr.skipped = append(fr.skipped, bad) })
-			fr.rows = rows
+			err := readUnit(ctx, s.cfg, &s.skips, func() (err error) {
+				fr.rows, fr.skipped = nil, nil
+				fr.rows, err = s.readFile(ctx, b, files[i], func(bad *BadRecordError) { fr.skipped = append(fr.skipped, bad) })
+				return err
+			})
+			if err != nil && s.cfg.skipsUnit(err) {
+				// A file read in one piece is one segment, so SkipSegment
+				// and SkipFile both leave out the file.
+				return unitResult[struct{}, fileRows]{out: fileRows{dropped: err}}
+			}
 			return unitResult[struct{}, fileRows]{out: fr, err: err}
 		},
-		func(_ int, fr fileRows) error {
-			for _, bad := range fr.skipped {
+		func(index int, rows fileRows) error {
+			if rows.dropped != nil {
+				return skipWholeFile(ctx, s.cfg, &s.skips, s.name, files[index], rows.dropped)
+			}
+			for _, bad := range rows.skipped {
 				skips.add(bad)
 			}
-			for _, r := range fr.rows {
+			for _, r := range rows.rows {
 				out = append(out, zset.Change[T]{Row: r, Weight: 1})
 			}
-			return nil
+			return skips.err
 		})
 	if err != nil {
 		return nil, err
@@ -625,6 +772,60 @@ func (s *source[T]) Read(ctx context.Context, from, to typed.Offset) (zset.Batch
 	// The epoch is named by the offset it ends at, so reading it again
 	// (a replay after a crash) does not count its records twice.
 	s.skips.record(to, skips.dropped, skips.last)
+	return out, nil
+}
+
+// readRange decodes one chunk of a file too large to read whole: the bytes
+// the epoch ending at to covers, with the bad-record policy applied as it
+// is for a whole file. Line numbers in errors and in skipped records count
+// from the start of the file, not from the start of the chunk.
+func (s *source[T]) readRange(ctx context.Context, bucket storage.Bucket, rng fileRange, upto typed.Offset) (zset.Batch[T], error) {
+	data, shift, err := chunkData(ctx, bucket, s.cfg, rng, s.codec.Name(), s.chunk.take(upto), s.errorf)
+	if err != nil {
+		return nil, err
+	}
+	skips := skipCounter{onSkip: s.cfg.onSkip}
+	skips.reportRecordsTo(ctx, s.cfg, &s.skips, s.name)
+	cfg := s.cfg
+	cfg.onSkip = func(bad *BadRecordError) {
+		shiftLines(bad, int(shift))
+		skips.add(bad)
+	}
+	var rows []T
+	timings, started := measuring()
+	err = readUnit(ctx, s.cfg, &s.skips, func() error {
+		rows = nil
+		err := decodeSkipping(rng.file.Key, data, s.codec.Name() == "csv", cfg, func(data []byte) error {
+			var err error
+			rows, err = decodeAll(s.codec, data)
+			return err
+		})
+		if err != nil {
+			shiftLines(err, int(shift))
+		}
+		return err
+	})
+	timings.addDecode(started, int64(len(data)))
+	if err == nil {
+		err = skips.err
+	}
+	if err != nil {
+		if !s.cfg.skipsUnit(err) {
+			return nil, err
+		}
+		// Planning the epoch could not decode this chunk either, and its
+		// offset already names the chunk after it: leaving it out is what
+		// the epoch did, so reading it again leaves it out too.
+		if report := skipSegment(ctx, s.cfg, &s.skips, s.name, rng, err); report != nil {
+			return nil, report
+		}
+		rows = nil
+	}
+	out := make(zset.Batch[T], 0, len(rows))
+	for _, decoded := range rows {
+		out = append(out, zset.Change[T]{Row: decoded, Weight: 1})
+	}
+	s.skips.record(upto, skips.dropped, skips.last)
 	return out, nil
 }
 
@@ -717,7 +918,7 @@ func decodeSkipping(key string, data []byte, header bool, cfg config, decode fun
 		if errors.As(err, &de) {
 			bad.Line = de.Line
 		}
-		if !cfg.skip || bad.Line <= 0 || errors.Is(err, row.ErrNewColumn) || (header && bad.Line == firstLine(data)) {
+		if !cfg.skipsRecords() || bad.Line <= 0 || errors.Is(err, row.ErrNewColumn) || (header && bad.Line == firstLine(data)) {
 			return bad
 		}
 		var ok bool

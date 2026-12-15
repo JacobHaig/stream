@@ -8,7 +8,7 @@
 
 import { h, clear } from '../util.js';
 import * as api from '../api.js';
-import { card, emptyState } from '../components.js';
+import { card, emptyState, typeahead, suggestFrom } from '../components.js';
 
 export async function mount(ctx) {
   ctx.setCrumbs([{ label: 'Editor' }]);
@@ -24,14 +24,22 @@ export async function mount(ctx) {
     if (!name) { nameBox.focus(); return; }
     window.location.hash = '#/editor/' + encodeURIComponent(name);
   };
-  nameBox.addEventListener('keydown', (event) => { if (event.key === 'Enter') open(); });
+  // Typing the name of a pipeline that is already here offers it, so the
+  // same box starts a new pipeline or opens one. The list is added before
+  // Enter is listened for, so Enter on a suggestion picks it first.
+  let names = [];
+  typeahead(nameBox, {
+    suggest: (text) => (text.trim() ? suggestFrom(names.map((name) => ({ value: name, detail: 'open on the canvas' })))(text) : null),
+    onPick: () => open(),
+  });
+  nameBox.addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.defaultPrevented) open(); });
 
   element.append(card('Start a pipeline',
     h('div', { class: 'ed-new' },
       h('div', { class: 'field' },
         h('label', { for: 'ed-new-name' }, 'Name it'),
         nameBox,
-        h('div', { class: 'help' }, 'The folder and the SQL file are named after this.')),
+        h('div', { class: 'help' }, 'The folder and the SQL file are named after this. Type the name of one that is already here to open it.')),
       h('button', { class: 'btn primary', id: 'ed-new-btn', onclick: open }, 'Open a canvas'))));
 
   element.append(card('Pipelines in this project', list));
@@ -40,7 +48,7 @@ export async function mount(ctx) {
   try {
     const found = await api.get('/api/editor/pipelines');
     clear(list);
-    const names = (found && found.pipelines) || [];
+    names = (found && found.pipelines) || [];
     if (!names.length) {
       list.append(emptyState('Nothing here yet',
         'Name a pipeline above and draw it. Saving writes it into the project folder as SQL.'));

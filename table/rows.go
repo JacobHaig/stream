@@ -17,7 +17,7 @@ import (
 // A dynamic table holds row.Row values and records its schema in the log.
 // Every commit of a dynamic table has a SchemaVersion; a commit that changes
 // the schema (and every checkpoint) also carries the Schema itself. Rows are
-// stored by position (see rowcodec.go), so the schema can only grow: columns
+// stored by position, so the schema can only grow: columns
 // are appended, and a column can widen (Null to any kind, Int to Float).
 // Readers return rows exactly as they were written.
 
@@ -43,7 +43,7 @@ func (w *Writer) CommitRows(ctx context.Context, epoch uint64, schema *row.Schem
 	if schema == nil {
 		schema = row.MustSchema()
 	}
-	return w.commit(ctx, epoch, schema, rowFileVersion, func(ctx context.Context, path string) (AddFile, counts, error) {
+	return w.commit(ctx, epoch, schema, func(ctx context.Context, path string) (AddFile, counts, error) {
 		return w.s.writeRowsFile(ctx, path, schema, changes)
 	})
 }
@@ -189,7 +189,7 @@ func RowPreview(ctx context.Context, location string, limit int) (schema *row.Sc
 		return nil, 0, nil, 0, s.errorf("the table is typed (it has no schema): read it with Snapshot")
 	}
 	limit = max(limit, 0)
-	if st.noRemovals && st.rowsKnown {
+	if st.noRemovals {
 		var got zset.Batch[row.Row]
 		for _, f := range st.live {
 			if len(got) >= limit {
@@ -233,9 +233,8 @@ func takeRows(b zset.Batch[row.Row], limit int) zset.Batch[row.Row] {
 	return b
 }
 
-// readRowFile appends the changes of one dynamic data file to into. The
-// file's format version is taken from its first bytes, so a file of
-// either version reads the same way (see eachRowBlock).
+// readRowFile appends the changes of one data file to into, as stored:
+// the rows of a dynamic table, or the encoded rows of a typed one.
 func readRowFile(ctx context.Context, tableStore *store, addFile AddFile, into zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
 	return readRowFileUpTo(ctx, tableStore, addFile, into, -1)
 }
