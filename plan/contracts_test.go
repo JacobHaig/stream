@@ -487,3 +487,82 @@ func TestEveryFailureNamesTheBoundaryColumnTypesAndVersions(t *testing.T) {
 		}
 	}
 }
+
+// TestFingerprintFollowsOnlyTheContractPartsThatChangeContents pins which
+// half of a contract is part of the table's definition.
+//
+// A table is recomputed when its fingerprint moves, so anything in the
+// fingerprint costs a recompute to edit. The rule is what can change the
+// rows the table holds: the promised columns and the failure mode can,
+// because a row that breaks the promise is dropped or quarantined. The
+// version, the declared keys and the input requirements cannot - they
+// refuse an epoch or fail a plan, they never remove a row - so editing one
+// of them is free.
+//
+// The freshness declaration of issue #7 will sit on the same side as the
+// version when it lands: a bound on how late data may be changes no row,
+// so moving it must not rewrite the table. The cases below are the shape
+// that check has to take, mirroring TestFingerprintIgnoresProperties.
+func TestFingerprintFollowsOnlyTheContractPartsThatChangeContents(t *testing.T) {
+	base := func() *Contract {
+		return &Contract{
+			Version: ContractVersion{Major: 1},
+			Columns: []ContractColumn{required("id", row.KindInt), column("amount", row.KindInt)},
+		}
+	}
+	fingerprint := func(t *testing.T, contract *Contract) string {
+		t.Helper()
+		prog, err := Compile(context.Background(), contractPipeline("id int, amount int, customer string", contract, nil))
+		if err != nil {
+			t.Fatalf("Compile: %v", err)
+		}
+		return prog.Table("raw").Fingerprint
+	}
+	start := fingerprint(t, base())
+
+	t.Run("free to edit", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			change func(*Contract)
+		}{
+			{"a new version", func(contract *Contract) { contract.Version = ContractVersion{Major: 4, Minor: 2} }},
+			{"declared keys", func(contract *Contract) { contract.Keys = []string{"id"} }},
+			{"an input requirement", func(contract *Contract) {
+				contract.Requires = []Requirement{{Input: "events", Columns: []ContractColumn{column("id", row.KindInt)}}}
+			}},
+		}
+		for _, testCase := range cases {
+			t.Run(testCase.name, func(t *testing.T) {
+				contract := base()
+				testCase.change(contract)
+				if got := fingerprint(t, contract); got != start {
+					t.Errorf("%s moved the fingerprint, so the table would be recomputed for a change that moves no row", testCase.name)
+				}
+			})
+		}
+	})
+
+	t.Run("costs a recompute", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			change func(*Contract)
+		}{
+			{"a new column", func(contract *Contract) {
+				contract.Columns = append(contract.Columns, column("customer", row.KindString))
+			}},
+			{"a widened type", func(contract *Contract) { contract.Columns[1].Kind = row.KindFloat }},
+			{"a column made NOT NULL", func(contract *Contract) { contract.Columns[1].Nullable = false }},
+			{"a different failure mode", func(contract *Contract) { contract.Mode = ContractDrop }},
+			{"allowing rescued data", func(contract *Contract) { contract.AllowRescued = true }},
+		}
+		for _, testCase := range cases {
+			t.Run(testCase.name, func(t *testing.T) {
+				contract := base()
+				testCase.change(contract)
+				if got := fingerprint(t, contract); got == start {
+					t.Errorf("%s left the fingerprint where it was, so the table would keep rows the contract no longer allows", testCase.name)
+				}
+			})
+		}
+	})
+}

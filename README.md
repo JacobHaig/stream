@@ -219,6 +219,11 @@ A fault of the batch rather than of one row - a duplicated declared key -
 fails the epoch whatever the mode, because no single row is the one at
 fault.
 
+Changing a promised column or the failure mode recomputes the table, the
+way an edited query does, because those decide which rows it keeps.
+Changing the version, the declared keys or an input requirement costs
+nothing: they refuse an epoch or fail a plan, and never remove a row.
+
 Changing a contract is classified with the same widening-versus-breaking
 rule the engine uses for a schema change. A compatible change bumps the
 minor version and recomputes the table by difference; a drop, rename,

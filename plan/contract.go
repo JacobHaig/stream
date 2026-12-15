@@ -273,6 +273,37 @@ func (contract *Contract) String() string {
 	return text
 }
 
+// definitionText is the part of the contract that belongs in the table's
+// definition, and so in the fingerprint that decides whether a changed
+// table is recomputed.
+//
+// The rule is what can change the table's contents, and nothing else:
+//
+//   - the declared columns, their types and their nullability, because a
+//     row that does not meet them is dropped or quarantined;
+//   - the failure mode, because DROP keeps fewer rows than FAIL;
+//   - ALLOW RESCUED DATA, for the same reason.
+//
+// Left out, because they refuse or report but never change which rows the
+// table holds: the version, the declared keys (a duplicate fails the
+// epoch, it does not remove a row), and the input requirements, which are
+// checked when the pipeline is planned and never at run time. Editing one
+// of those is free: no recompute, nothing rewritten.
+func (contract *Contract) definitionText() string {
+	if contract == nil {
+		return ""
+	}
+	parts := make([]string, 0, len(contract.Columns))
+	for _, column := range contract.Columns {
+		parts = append(parts, column.String())
+	}
+	text := strings.Join(parts, ", ") + " ON VIOLATION " + strings.ToUpper(contract.Mode.String())
+	if contract.AllowRescued {
+		text += " ALLOW RESCUED DATA"
+	}
+	return text
+}
+
 // Validate reports what is wrong with the contract itself, before any data
 // is looked at: a column with no name, a duplicate column, a key that is
 // not a declared column, or a requirement with no input.

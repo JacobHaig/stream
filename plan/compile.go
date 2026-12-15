@@ -767,22 +767,14 @@ func definition(t *Table) string {
 		}
 		b.WriteString("\n")
 	}
-	// A contract change is a definition change: the rows a table promises
-	// are part of what it is, so a changed contract recomputes the table by
-	// difference, the same way a changed query does.
-	if t.Contract != nil {
-		fmt.Fprintf(&b, "CONTRACT %s\n", t.Contract.String())
-		for _, requirement := range t.Contract.Requires {
-			cols := make([]string, len(requirement.Columns))
-			for i, column := range requirement.Columns {
-				cols[i] = column.String()
-			}
-			fmt.Fprintf(&b, "REQUIRES %s (%s)", quoteIdent(requirement.Input), strings.Join(cols, ", "))
-			if len(requirement.Keys) > 0 {
-				fmt.Fprintf(&b, " KEYS (%s)", identList(requirement.Keys))
-			}
-			b.WriteString("\n")
-		}
+	// A contract decides what the table may hold, so the part of it that can
+	// change the table's contents is a definition change: edit a promised
+	// column and the table is recomputed by difference, the same way an
+	// edited query is. The parts that only refuse or report - the version,
+	// the declared keys, the input requirements - are left out, so editing
+	// one of those rewrites nothing. See Contract.definitionText.
+	if text := t.Contract.definitionText(); text != "" {
+		fmt.Fprintf(&b, "CONTRACT %s\n", text)
 	}
 	return b.String()
 }
