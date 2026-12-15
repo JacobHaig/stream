@@ -14,3 +14,5 @@
   The checklist asks for contracts on every node type. Check that the
 - 2026-12-14 · feat/contracts · fix(contract): keep out of the fingerprint what cannot change a row (5 files)
   A table is recomputed when its fingerprint moves, so everything in the
+- 2026-12-14 · feat/contracts · feat(contract): let a contract's freshness bound take effect (7 files)
+  The ServiceLevel field stored a bound that nothing read, so declaring one

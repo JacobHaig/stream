@@ -29,6 +29,11 @@ func TestFormattingOnlyEditsPrintTheSame(t *testing.T) {
 			"CREATE OR REFRESH MATERIALIZED VIEW `views_per_day` AS SELECT `day`, Count( * ) AS `views` FROM `page_views` GROUP BY (day)",
 		},
 		{
+			"CREATE STREAMING TABLE s (CONSTRAINT one_per_id GATE (unique(id)) ON VIOLATION FAIL UPDATE, CONSTRAINT not_empty GATE (row_count()>=1)) AS SELECT * FROM STREAM(src)",
+			"CREATE STREAMING TABLE s (\n  CONSTRAINT one_per_id GATE (unique(id)) ON VIOLATION FAIL UPDATE,\n  CONSTRAINT not_empty GATE ( row_count( ) >= 1 )\n) AS SELECT * FROM STREAM src",
+			"create streaming table s ( constraint one_per_id gate ( Unique(id) ) on violation fail update, constraint not_empty gate ( Row_Count() >= 1 ) ) as (select * from stream(src))",
+		},
+		{
 			"CREATE STREAMING TABLE s (CONSTRAINT ok EXPECT (a IS NOT NULL AND b > 0) ON VIOLATION DROP ROW) AS SELECT * FROM STREAM(src)",
 			"CREATE STREAMING TABLE s (\n  CONSTRAINT ok EXPECT ((a IS NOT NULL) AND (b > 0)) ON VIOLATION DROP ROW\n) AS SELECT * FROM STREAM src",
 			"create streaming table s ( constraint ok expect ( (a is not null) and b>0 ) on violation drop row ) as (select * from stream(src))",
@@ -135,6 +140,11 @@ func TestSemanticEditsPrintDifferently(t *testing.T) {
 	stmtPairs := [][2]string{
 		{"CREATE STREAMING TABLE t AS SELECT 1", "CREATE MATERIALIZED VIEW t AS SELECT 1"},
 		{"CREATE STREAMING TABLE t (CONSTRAINT c EXPECT (a))", "CREATE STREAMING TABLE t (CONSTRAINT c EXPECT (a) ON VIOLATION DROP ROW)"},
+		{"CREATE STREAMING TABLE t (CONSTRAINT c EXPECT (a) ON VIOLATION DROP ROW)", "CREATE STREAMING TABLE t (CONSTRAINT c EXPECT (a) ON VIOLATION QUARANTINE)"},
+		{"CREATE STREAMING TABLE t (CONSTRAINT c GATE (unique(a)))", "CREATE STREAMING TABLE t (CONSTRAINT c GATE (unique(a)) ON VIOLATION FAIL UPDATE)"},
+		{"CREATE STREAMING TABLE t (CONSTRAINT c GATE (unique(a)))", "CREATE STREAMING TABLE t (CONSTRAINT c GATE (unique(b)))"},
+		{"CREATE STREAMING TABLE t (CONSTRAINT c GATE (row_count() >= 1))", "CREATE STREAMING TABLE t (CONSTRAINT c GATE (row_count() >= 2))"},
+		{"CREATE STREAMING TABLE t (CONSTRAINT c EXPECT (a))", "CREATE STREAMING TABLE t (CONSTRAINT c GATE (unique(a)))"},
 		{"CREATE STREAMING TABLE t (a INT)", "CREATE STREAMING TABLE t (a INT NOT NULL)"},
 		{"CREATE FLOW f AS AUTO CDC INTO t FROM s KEYS (id) SEQUENCE BY seq", "CREATE FLOW f AS AUTO CDC INTO t FROM s KEYS (id) SEQUENCE BY seq STORED AS SCD TYPE 2"},
 		{"CREATE FLOW f AS AUTO CDC INTO t FROM s KEYS (id) SEQUENCE BY seq", "CREATE FLOW f AS AUTO CDC INTO t FROM s KEYS (id) SEQUENCE BY seq COLUMNS * EXCEPT (op)"},

@@ -129,7 +129,7 @@ func TestThreePipelines(t *testing.T) {
 	}
 	ord := st.Tables[i]
 	if ord.Location != loc(salesStorage, "orders") || ord.Rows != kept || len(ord.Expectations) != 1 ||
-		ord.Expectations[0] != (ExpectationStatus{Name: "positive", Policy: "drop", Passed: kept, Failed: dropped}) {
+		ord.Expectations[0] != (ExpectationStatus{Name: "positive", Policy: "drop", Passed: kept, Failed: dropped, Dropped: dropped}) {
 		t.Errorf("orders status %+v, want %d rows, %d passed, %d dropped", ord, kept, kept, dropped)
 	}
 	if len(st.Tables) != 5 {

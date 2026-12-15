@@ -696,7 +696,7 @@ func TestContractQuarantineCommitsTheQuarantineTableInTheSameEpoch(t *testing.T)
 	testLake.mustRun(contracted(testLake, quarantining...))
 
 	bronze := tableVersion(t, plan.TableLocation(testLake.storage, "bronze"))
-	quarantine := tableVersion(t, quarantineLocation(plan.TableLocation(testLake.storage, "bronze")))
+	quarantine := tableVersion(t, QuarantineLocation(plan.TableLocation(testLake.storage, "bronze")))
 	if bronze < 0 || quarantine < 0 {
 		t.Fatalf("bronze is at version %d and its quarantine table at %d; want both written", bronze, quarantine)
 	}

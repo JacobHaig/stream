@@ -682,10 +682,9 @@ func (c *compiler) query(t *Table) (*op, error) {
 }
 
 // bindExpectations compiles the expectations of a table. It also returns one
-// Check per rule, so that a preview can say which rule kept a row out.
-//
-// seen carries the rule names the table has already used, so that an
-// expectation and a gate cannot be given the same name.
+// Check per rule, so that a preview can say which rule kept a row out. The
+// names it takes are shared with the table's gates, which may not reuse
+// one.
 func bindExpectations(es []Expectation, r rel, seen map[string]bool) ([]dataflow.Expectation[row.Row], []string, []Check, error) {
 	var out []dataflow.Expectation[row.Row]
 	var texts []string

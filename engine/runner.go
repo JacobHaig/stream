@@ -1552,8 +1552,8 @@ func (r *runner) openQuarantine(ctx context.Context, tables []dataflow.Table, st
 		if _, open := r.quarantine[gated.Name()]; open {
 			continue
 		}
-		name := quarantineName(gated.Name())
-		location := quarantineLocation(gated.Location())
+		name := QuarantineName(gated.Name())
+		location := QuarantineLocation(gated.Location())
 		if location == "" {
 			return permanent(fmt.Errorf("table %s quarantined %d row(s) but has no storage location", gated.Name(), len(staged[i].held)))
 		}
@@ -1659,7 +1659,7 @@ func (r *runner) commitTableTimed(ctx context.Context, epoch uint64, t dataflow.
 // commitQuarantine writes the rows a table held back in this epoch to its
 // quarantine table.
 func (r *runner) commitQuarantine(ctx context.Context, epoch uint64, gated dataflow.Table, staged *Staged) (int64, error) {
-	name := quarantineName(gated.Name())
+	name := QuarantineName(gated.Name())
 	writer, open := r.quarantine[gated.Name()]
 	if !open {
 		return 0, fmt.Errorf("table %s: quarantine table %s is not open", gated.Name(), name)
@@ -1676,7 +1676,7 @@ func (r *runner) commitQuarantine(ctx context.Context, epoch uint64, gated dataf
 		// store each held row a second time.
 		var stored zset.Batch[row.Row]
 		if err := guard("table "+name+": snapshot", func() (err error) {
-			_, stored, err = r.e.cfg.tables.snapshot(ctx, quarantineLocation(gated.Location()))
+			_, stored, err = r.e.cfg.tables.snapshot(ctx, QuarantineLocation(gated.Location()))
 			return err
 		}); err != nil {
 			return 0, fmt.Errorf("table %s: read quarantine table: %w", gated.Name(), err)
