@@ -12,7 +12,23 @@ import (
 )
 
 // CSVOption configures the CSV codec.
-type CSVOption func(*csvConfig)
+type CSVOption interface{ setCSV(*csvConfig) }
+
+type csvOptionFunc func(*csvConfig)
+
+func (set csvOptionFunc) setCSV(config *csvConfig) { set(config) }
+
+// CSVReadOption configures both ways to read CSV: the CSV codec, which
+// decodes into structs, and CSVRows, which reads dynamic rows.
+type CSVReadOption interface {
+	CSVOption
+	RowsOption
+}
+
+type csvDelimiter rune
+
+func (delimiter csvDelimiter) setCSV(config *csvConfig)   { config.comma = rune(delimiter) }
+func (delimiter csvDelimiter) setRows(config *rowsConfig) { config.comma = rune(delimiter) }
 
 // UnknownColumnPolicy says what decoding does with a header column that
 // matches no field of the row type.
@@ -33,22 +49,27 @@ type csvConfig struct {
 	crlf    bool
 }
 
-// CSVDelimiter sets the field delimiter (default ','). It may not be '"',
-// '\r', '\n' or the Unicode replacement character.
-func CSVDelimiter(r rune) CSVOption { return func(c *csvConfig) { c.comma = r } }
+// CSVDelimiter sets the field delimiter (default ',') of the CSV codec or
+// of CSVRows. It may not be '"', '\r', '\n' or the Unicode replacement
+// character.
+func CSVDelimiter(delimiter rune) CSVReadOption { return csvDelimiter(delimiter) }
 
 // CSVNoHeader declares that the data has no header row. Columns then map to
 // the row type's fields in declaration order, every record must have one
 // column per field, and Encode writes no header.
-func CSVNoHeader() CSVOption { return func(c *csvConfig) { c.header = false } }
+func CSVNoHeader() CSVOption {
+	return csvOptionFunc(func(config *csvConfig) { config.header = false })
+}
 
 // CSVUnknownColumns sets the policy for header columns that match no field.
 func CSVUnknownColumns(p UnknownColumnPolicy) CSVOption {
-	return func(c *csvConfig) { c.unknown = p }
+	return csvOptionFunc(func(config *csvConfig) { config.unknown = p })
 }
 
 // CSVCRLF makes Encode end lines with "\r\n" instead of "\n".
-func CSVCRLF() CSVOption { return func(c *csvConfig) { c.crlf = true } }
+func CSVCRLF() CSVOption {
+	return csvOptionFunc(func(config *csvConfig) { config.crlf = true })
+}
 
 // CSV returns a codec for comma-separated values (RFC 4180, as implemented
 // by encoding/csv). T must be a struct type.
@@ -81,8 +102,8 @@ func CSVCRLF() CSVOption { return func(c *csvConfig) { c.crlf = true } }
 // so a value containing "\r\n" does not survive a round trip unchanged.
 func CSV[T any](opts ...CSVOption) Codec[T] {
 	cfg := csvConfig{comma: ',', header: true, unknown: RejectUnknownColumns}
-	for _, o := range opts {
-		o(&cfg)
+	for _, option := range opts {
+		option.setCSV(&cfg)
 	}
 	return csvCodec[T]{cfg: cfg}
 }
