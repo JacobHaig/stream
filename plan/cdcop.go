@@ -6,7 +6,7 @@ import (
 )
 
 // cdcOp compiles an AUTO CDC table: q is the stream of change events.
-func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expectation[row.Row]) (*op, error) {
+func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expectation[row.Row], gates *[]dataflow.Gate[row.Row]) (*op, error) {
 	d := t.CDC
 	if len(d.Keys) == 0 {
 		return nil, bindErr("AUTO CDC needs at least one key column (KEYS)")
@@ -138,6 +138,7 @@ func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expecta
 				return row.Concat(project(r), nStored, row.Make(seqValue(seqKind, from), end))
 			}
 			n = dataflow.NewCDCTable(kind, cfg, ids[0], expects, dataflow.SCD2Stage(key, seq, isDelete, version))
+			n.SetGates(*gates)
 		} else {
 			st := dataflow.SCD1Stage(key, seq, isDelete)
 			if !identity || !live {
@@ -145,6 +146,7 @@ func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expecta
 			}
 			n = dataflow.NewCDCTable(kind, cfg, ids[0], expects, st)
 		}
+		n.SetGates(*gates)
 		return g.node(o.explain, dataflow.NewRowTable(n, []*row.Schema{in.schema}, o.schema, schema, detail))
 	}
 	return o, nil

@@ -63,6 +63,7 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0008](2026/2026-12.md#adr-0008--handle-a-changed-definition-or-schema-by-recomputing-and-committing-only-the-difference) | A changed definition or schema is recomputed; only the difference is committed | Accepted | 2026-12 |
 | [ADR-0009](2026/2026-12.md#adr-0009--save-operator-state-per-node-as-a-full-snapshot-plus-deltas-listed-in-a-manifest-per-epoch) | Operator state saved per node: full snapshot plus deltas, with a manifest per epoch | Accepted | 2026-12 |
 | [ADR-0012](2026/2026-12.md#adr-0012--split-large-batches-into-parallel-parts-whose-output-does-not-depend-on-the-number-of-cores-user-functions-must-be-pure) | Parallel parts inside operators, output independent of core count; UDFs must be pure | Accepted | 2026-12 |
+| [ADR-0018](2026/2026-12.md#adr-0018--audit-an-epochs-output-between-compute-and-commit-and-keep-the-rows-a-rule-holds-back-in-a-quarantine-table) | Audit an epoch between compute and commit; rows a rule holds back go to a quarantine table committed with the epoch | Proposed | 2026-12 |
 | [ADR-0022](2026/2026-12.md#adr-0022--read-a-source-larger-than-the-node-in-chunks-across-epochs-and-keep-the-epoch-the-unit-of-atomic-ingestion) | A source larger than the node is read a chunk per epoch; the epoch stays the unit of atomic ingestion | Proposed | 2026-12 |
 
 ### Dependencies
@@ -87,6 +88,7 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0005](2026/2026-12.md#adr-0005--use-generic-methods-where-go-allows-package-functions-for-type-wrapping-operators-and-an-erased-runtime-graph) | Generic methods where allowed; package functions for type-wrapping operators; typed API over an erased graph | Accepted | 2026-12 |
 | [ADR-0007](2026/2026-12.md#adr-0007--make-struct-free-dynamic-rows-the-primary-data-model-with-go-and-sql-binding-into-one-logical-plan) | Dynamic rows are primary; Go and SQL bind into one logical plan | Accepted | 2026-12 |
 | [ADR-0013](2026/2026-12.md#adr-0013--keep-a-package-public-only-when-users-need-it-put-the-rest-under-internal) | A package is public only when users need it; the rest lives under `internal/` | Accepted | 2026-12 |
+| [ADR-0023](2026/2026-12.md#adr-0023--make-no-compatibility-promise-before-10-break-apis-formats-and-checkpoints-when-the-cleaner-design-needs-it) | No compatibility promise before 1.0; break APIs, formats and checkpoints when the cleaner design needs it | Accepted | 2026-12 |
 
 ### Operations
 
@@ -100,4 +102,4 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 
 | Year | Decisions | Index |
 |------|-----------|-------|
-| 2026 | 13 | [2026/INDEX.md](2026/INDEX.md) |
+| 2026 | 18 | [2026/INDEX.md](2026/INDEX.md) |
