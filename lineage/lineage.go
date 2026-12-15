@@ -43,8 +43,8 @@ func (derivation Derivation) String() string {
 	return "unknown"
 }
 
-// ParseDerivation returns the derivation with the given name.
-func ParseDerivation(name string) (Derivation, bool) {
+// parseDerivation returns the derivation with the given name.
+func parseDerivation(name string) (Derivation, bool) {
 	for value, text := range derivationNames {
 		if text != "" && text == name {
 			return Derivation(value), true
@@ -100,7 +100,7 @@ func (derivation Derivation) MarshalText() ([]byte, error) {
 
 // UnmarshalText reads a derivation written by MarshalText.
 func (derivation *Derivation) UnmarshalText(text []byte) error {
-	parsed, known := ParseDerivation(string(text))
+	parsed, known := parseDerivation(string(text))
 	if !known {
 		return fmt.Errorf("lineage: %q is not a derivation", text)
 	}

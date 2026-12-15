@@ -43,7 +43,7 @@ func (compiler *compiler) checkContracts() []error {
 				"Use FAIL or DROP, or declare the contract on the table that produces the changes",
 				table.Name, table.Kind))
 		}
-		errs = append(errs, contract.Meets(table.Name, state.info.Schema)...)
+		errs = append(errs, contract.missingColumns(table.Name, state.info.Schema)...)
 		errs = append(errs, compiler.checkRequirements(state)...)
 		errs = append(errs, compiler.checkEvolution(state)...)
 	}
@@ -85,7 +85,7 @@ func (compiler *compiler) checkRequirements(state *tableState) []error {
 			errs = append(errs, err)
 			continue
 		}
-		for _, unmet := range Satisfies(state.def.Name, promise, requirement) {
+		for _, unmet := range unmetRequirements(state.def.Name, promise, requirement) {
 			if contractErr, isContractError := unmet.(*ContractError); isContractError {
 				contractErr.ConsumerVersion = state.def.Contract.Version
 			}
@@ -99,24 +99,24 @@ func (compiler *compiler) checkRequirements(state *tableState) []error {
 // a pipeline table that declares one, otherwise the schema it compiled to,
 // with every column nullable, because an inferred column promises nothing
 // about NULLs.
-func (compiler *compiler) promiseOf(state *tableState, input string) (Promise, error) {
+func (compiler *compiler) promiseOf(state *tableState, input string) (nodePromise, error) {
 	if !slices.Contains(state.reads, input) {
-		return Promise{}, fmt.Errorf("plan: table %s: its contract requires %q, which it does not read; it reads %s",
+		return nodePromise{}, fmt.Errorf("plan: table %s: its contract requires %q, which it does not read; it reads %s",
 			state.def.Name, input, readList(state.reads))
 	}
 	if upstream := compiler.tables[input]; upstream != nil {
 		if upstream.info == nil {
-			return Promise{}, fmt.Errorf("plan: table %s: its input %s did not compile", state.def.Name, input)
+			return nodePromise{}, fmt.Errorf("plan: table %s: its input %s did not compile", state.def.Name, input)
 		}
-		return PromiseOf(input, upstream.def.Contract, upstream.info.Schema), nil
+		return outputPromise(input, upstream.def.Contract, upstream.info.Schema), nil
 	}
 	source := compiler.sources[input]
 	if source == nil || source.schema == nil {
-		return Promise{}, fmt.Errorf("plan: table %s: the schema of source %s is not known", state.def.Name, input)
+		return nodePromise{}, fmt.Errorf("plan: table %s: the schema of source %s is not known", state.def.Name, input)
 	}
 	// A source has no contract of its own: a source's promise is declared
 	// on the table that ingests it, and checked there.
-	return PromiseOf(input, nil, source.schema), nil
+	return outputPromise(input, nil, source.schema), nil
 }
 
 // isCDC reports whether a table kind applies change events rather than
@@ -132,40 +132,4 @@ func readList(reads []string) string {
 		quoted[index] = quoteIdent(name)
 	}
 	return strings.Join(quoted, ", ")
-}
-
-// Contracts returns the contracted tables of a compiled program, in
-// topological order. stream validate prints them.
-func (program *Program) Contracts() []*TableInfo {
-	var out []*TableInfo
-	for _, info := range program.tables {
-		if info.Contract != nil {
-			out = append(out, info)
-		}
-	}
-	return out
-}
-
-// IngestContracts returns, for every contracted table whose query reads
-// external sources directly, the sources it reads. The engine checks the
-// contract against each of those sources' data as it is read, which is the
-// ingestion check: a missing required column, a bad type or an undeclared
-// column never silently changes the table.
-func (program *Program) IngestContracts() map[string][]string {
-	out := map[string][]string{}
-	byName := map[string]*TableInfo{}
-	for _, info := range program.tables {
-		byName[info.Name] = info
-	}
-	for _, info := range program.tables {
-		if info.Contract == nil {
-			continue
-		}
-		for _, input := range info.Inputs {
-			if byName[input] == nil { // not a pipeline table, so a source
-				out[info.Name] = append(out[info.Name], input)
-			}
-		}
-	}
-	return out
 }
