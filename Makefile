@@ -112,15 +112,19 @@ clean: ## Remove built binaries, coverage output and the demo
 
 ## Run the engine
 
-project: # With the default DIR, create the demo project the first time it is needed
-	@if [ "$(DIR)" = "$(DEMO)" ] && [ ! -d "$(DEMO)" ]; then $(MAKE) --no-print-directory demo-data; fi
+# project creates the demo the first time a target needs it, when DIR is the
+# default. It uses make's own functions, not shell syntax, so it works the
+# same whether make runs its recipes in sh or in cmd.exe.
+project:
+ifeq ($(DIR),$(DEMO))
+	$(if $(wildcard $(DEMO)),,$(GO) run ./examples/sql-medallion -dir $(DEMO))
+endif
 
 demo: demo-data ## Build the demo project, then serve it with the dashboard at ADDR
 	$(MAKE) serve DIR=$(DEMO)
 
 demo-data: ## Create the demo project (the sql-medallion example, pipeline "shop") in _scratch/shop
-	rm -rf $(DEMO)
-	$(GO) run ./examples/sql-medallion -dir $(DEMO)
+	$(GO) run ./examples/sql-medallion -dir $(DEMO) -fresh
 	@echo "demo project ready in $(DEMO)"
 
 validate: build project ## Parse and check the SQL in DIR; print each table's schema and plan
