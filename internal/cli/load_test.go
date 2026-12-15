@@ -123,3 +123,11 @@ func TestCrossPipelineNameUsesTableLocation(t *testing.T) {
 		t.Fatalf("archived = %v, want one row n=3 (read from %s)", rows, custom)
 	}
 }
+
+func TestAMissingProjectFolderIsNamed(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "shop")
+	_, err := loadProject(missing, loadOptions{})
+	if err == nil || err.Error() != "no project folder at "+missing {
+		t.Fatalf("got %v, want the missing folder named", err)
+	}
+}

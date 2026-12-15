@@ -101,4 +101,4 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 
 | Year | Decisions | Index |
 |------|-----------|-------|
-| 2026 | 18 | [2026/INDEX.md](2026/INDEX.md) |
+| 2026 | 19 | [2026/INDEX.md](2026/INDEX.md) |
