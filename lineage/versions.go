@@ -62,6 +62,11 @@ func Versions(ctx context.Context, location string, opts VersionOptions) ([]Vers
 			}
 			continue
 		}
+		if opts.Version != 0 && opts.Version != commit.Version {
+			// Not the version asked for: its records need not be read.
+			previous = commit.Epoch
+			continue
+		}
 		for _, epoch := range recorded {
 			if epoch <= previous || epoch > commit.Epoch {
 				continue
@@ -91,9 +96,7 @@ func Versions(ctx context.Context, location string, opts VersionOptions) ([]Vers
 				Epoch{Epoch: read.Epoch, Time: read.Time, Cause: read.Cause, Reads: read.Reads})
 		}
 		previous = commit.Epoch
-		if opts.Version == 0 || opts.Version == commit.Version {
-			out = append(out, version)
-		}
+		out = append(out, version)
 	}
 	return out, nil
 }

@@ -68,6 +68,11 @@ Conventions:
 | `GET /api/catalog/{c}/{s}` | `catalog.SchemaView`: one schema with its tables |
 | `GET /api/catalog/{c}/{s}/{t}` | `catalog.Details`: columns, schema history, versions, stats, lineage |
 | `GET /api/catalog/{c}/{s}/{t}/preview?limit=` | `catalog.Preview` (limit default 100, max 1000) |
+| `GET /api/lineage` | `server.LineageGraph`: the column lineage of every table, and which source reads which table |
+| `GET /api/lineage/{p}/{t}` | `lineage.Table`: one table's columns and what each depends on, one hop deep |
+| `GET /api/lineage/{p}/{t}/trace?column=` | `server.LineageTrace`: one column followed back to its sources |
+| `GET /api/lineage/{p}/{t}/impact?column=` | `server.LineageImpact`: every column that depends on one; `{t}` is a table or a source of the pipeline |
+| `GET /api/lineage/{p}/{t}/versions/{n}` | `lineage.Version`: the epochs and files behind version `n`, and its contract |
 | `GET /api/workloads` | `Workloads`: running, queued, waiting, scheduled, recent |
 | `GET /api/metrics?since=` | `MetricSeries`: runtime, table, state and source series (`since` is RFC 3339 or unix ms) |
 | `GET /api/log?pipeline=&type=&level=&update=&limit=` | `Log`: event log, newest last (limit default 200, max 2000) |
@@ -406,6 +411,8 @@ can read the lake can read the catalog without the engine:
 <storage>/_catalog/_catalog.json          the catalog: name and comment
 <storage>/_catalog/<schema>/_schema.json  a schema: comment, owner pipeline
 <storage>/_catalog/<schema>/<table>.json  a table descriptor
+<storage>/_catalog/_contracts/<schema>/<table>.json     every version of a table's data contract
+<storage>/_catalog/_lineage/<schema>/<table>/           a table's column lineage, one file per definition
 ```
 
 A table found in the lake that no pipeline claims is listed in the schema
@@ -477,6 +484,49 @@ carries `error`.
 
 A row with weight `n > 1` appears `n` times (capped by `limit`). The limit
 is 1 to 1000; the same rows as `GET /api/tables/{p}/{t}/preview`.
+
+## Lineage
+
+What `stream lineage` prints, from the running service. The routes only read.
+A `column` that is missing is a 400, and a table, column or version that is not
+there is a 404.
+
+`GET /api/lineage/{p}/{t}/trace?column=page`:
+
+```json
+{
+  "kind": "table", "schema": "analytics", "name": "per_page", "column": "page",
+  "steps": [
+    {"kind": "table", "schema": "ingest", "name": "views", "column": "page", "derivation": "identity", "depth": 0},
+    {"kind": "source", "name": "view_files", "column": "page", "derivation": "identity", "depth": 1, "terminal": true}
+  ]
+}
+```
+
+`impact` has the same head and `columns`, a list of
+`{"kind", "schema", "name", "column"}`. Sources are matched by name across
+pipelines, as in `stream lineage`.
+
+`incomplete`, on the graph, a trace and an impact, lists the tables whose
+pipeline has not compiled yet because an input is not there. The answer misses
+what those tables read. Asking for one of them by name is a 409.
+
+`GET /api/lineage/{p}/{t}/versions/{n}`:
+
+```json
+{
+  "schema": "ingest", "table": "views", "version": 7,
+  "definition_fingerprint": "4be1...",
+  "contract": {"version": "1.1", "contract_fingerprint": "90aa...", "after_table_version": 4},
+  "epochs": [{"epoch": 9, "time": "2026-12-07T10:00:01Z",
+              "reads": [{"source": "view_files", "files": [{"key": "part-009.json", "size": 2210}]}]}]
+}
+```
+
+`contract` is absent when the table declared none at that version. `epochs` is
+null when lineage capture was off when the version was written: turn it on with
+`lineage: { capture: true }` in `stream.yaml` or `stream serve --lineage`. It
+cannot be applied to versions already written.
 
 ## GET /api/workloads
 
