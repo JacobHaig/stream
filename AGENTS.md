@@ -105,8 +105,13 @@ These come from the foundation plan (§2) and apply to every change.
 10. **Output must not depend on the number of cores.** Parallel parts take
     results in input order (ADR-0012). User functions (`stream.Func`) must be
     pure and safe to call from several goroutines.
-11. **Old checkpoints and tables must still load.** Version state and table
-    formats; never change an existing encoding in place.
+11. **Nothing is frozen before 1.0 (ADR-0023).** Break public APIs, SQL,
+    config keys, encodings and checkpoint formats whenever the cleaner design
+    needs it. Migrate every caller in the same change and delete the old
+    path; add no shims, duplicate methods or "keep the bytes identical"
+    tricks. A binary that meets data it cannot read refuses it with a clear
+    error asking for a full refresh, never misreads it, so keep version
+    numbers on formats.
 12. **Measure before you claim.** A performance claim needs alternating runs
     (5 or more per side), medians with ranges, and the limiting cost named.
     `bench/ab.py` does this.

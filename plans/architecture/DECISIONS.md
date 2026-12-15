@@ -86,6 +86,7 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0005](2026/2026-12.md#adr-0005--use-generic-methods-where-go-allows-package-functions-for-type-wrapping-operators-and-an-erased-runtime-graph) | Generic methods where allowed; package functions for type-wrapping operators; typed API over an erased graph | Accepted | 2026-12 |
 | [ADR-0007](2026/2026-12.md#adr-0007--make-struct-free-dynamic-rows-the-primary-data-model-with-go-and-sql-binding-into-one-logical-plan) | Dynamic rows are primary; Go and SQL bind into one logical plan | Accepted | 2026-12 |
 | [ADR-0013](2026/2026-12.md#adr-0013--keep-a-package-public-only-when-users-need-it-put-the-rest-under-internal) | A package is public only when users need it; the rest lives under `internal/` | Accepted | 2026-12 |
+| [ADR-0023](2026/2026-12.md#adr-0023--make-no-compatibility-promise-before-10-break-apis-formats-and-checkpoints-when-the-cleaner-design-needs-it) | No compatibility promise before 1.0; break APIs, formats and checkpoints when the cleaner design needs it | Accepted | 2026-12 |
 
 ### Operations
 
@@ -99,4 +100,4 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 
 | Year | Decisions | Index |
 |------|-----------|-------|
-| 2026 | 13 | [2026/INDEX.md](2026/INDEX.md) |
+| 2026 | 18 | [2026/INDEX.md](2026/INDEX.md) |

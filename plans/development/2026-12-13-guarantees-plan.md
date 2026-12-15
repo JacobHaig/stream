@@ -74,7 +74,9 @@ owns each piece; the others use it.
 ## Rules every track follows
 
 - The engine's existing promises come first: exactly-once, crash safety, ACID
-  commits, output independent of core count, old checkpoints and tables load.
+  commits, output independent of core count. Before 1.0 there is no
+  compatibility promise (ADR-0023): change an API or format outright rather
+  than adding beside it.
   A pipeline that declares none of the new features behaves exactly as today,
   and a test proves it.
 - No third-party modules (ADR-0002/0015). That rules out a YAML library:
