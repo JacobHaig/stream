@@ -17,3 +17,5 @@
 - 2026-12-14 · feat/contracts · feat(contract): let a contract's freshness bound take effect (7 files)
   The ServiceLevel field stored a bound that nothing read, so declaring one
 - 2026-12-14 · feat/contracts · test(contract): name a test's sound contract descriptively (1 files)
+- 2026-12-14 · feat/contracts · test(contract): pin that a table with no contract resolves as before (2 files)
+  The contract level must change nothing for the tables that declare none,
