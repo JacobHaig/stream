@@ -38,6 +38,16 @@
 // byte or a backslash, and may be at most 1024 bytes long. ValidateKey checks
 // these rules; every backend enforces them and reports violations as
 // ErrInvalidKey.
+//
+// # Byte ranges
+//
+// OpenRange reads a part of an object, so that a very large file can be read
+// in pieces of a size the reader chooses. A backend that can fetch a byte
+// range without reading the bytes before it says so by implementing
+// RangeOpener; all four backends in this package and in storage/s3 do. For
+// any other Bucket, OpenRange reads from the start of the object and throws
+// the first bytes away, so the call works everywhere and costs what the
+// backend can do.
 package storage
 
 import (
@@ -60,6 +70,9 @@ var (
 	// ErrInvalidKey reports a key that breaks the rules in the package
 	// documentation.
 	ErrInvalidKey = errors.New("storage: invalid key")
+	// ErrInvalidRange reports an offset or a length that OpenRange cannot
+	// read, such as a negative offset or a length of zero.
+	ErrInvalidRange = errors.New("storage: invalid byte range")
 )
 
 // MaxKeyLen is the longest key, in bytes, that ValidateKey accepts. It matches

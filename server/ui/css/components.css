@@ -653,3 +653,14 @@ pre.code .p-br { color: var(--text-muted); }
 .insp-side { padding: var(--space-5); min-width: 0; }
 .insp-side-head { font-size: var(--text-xs); text-transform: uppercase; letter-spacing: var(--tracking-wide);
   color: var(--text-muted); margin-bottom: var(--space-3); }
+
+/* Typeahead: suggestions under a text input, picked with the keyboard or the pointer. */
+.typeahead-host { position: relative; }
+.typeahead-list { position: absolute; z-index: var(--z-overlay); left: 0; right: 0; top: 100%;
+  background: var(--surface-raised); border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-md); max-height: 220px; overflow: auto; }
+.typeahead-item { display: flex; gap: var(--space-4); align-items: baseline; padding: var(--space-3) var(--space-4); cursor: pointer; }
+.typeahead-item b { font: var(--weight-semibold) var(--text-xs) var(--font-mono); color: var(--text-primary); }
+.typeahead-item i { font-style: normal; font-size: var(--text-2xs); color: var(--text-muted); flex: 1; }
+.typeahead-item em { font-style: normal; font-size: var(--text-2xs); color: var(--text-faint); }
+.typeahead-item:hover, .typeahead-item.on { background: var(--accent-soft); }

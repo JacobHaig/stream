@@ -135,7 +135,7 @@ func TestUnits(t *testing.T) {
 			files = append(files, fileEntry{Key: fmt.Sprint(i), Size: n})
 		}
 		var out []int
-		for _, u := range (&RowsSource{format: f}).units(files) {
+		for _, u := range (&RowsSource{format: f}).units(files, false) {
 			if u.part == 0 {
 				out = append(out, u.parts)
 			}

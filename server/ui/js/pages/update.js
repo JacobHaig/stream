@@ -91,7 +91,10 @@ export async function mount(ctx) {
     const total = running ? Math.max(now() - u.started, ...ends, ...spanEnds) : Math.max(u.duration_ms || 0, ...ends, ...spanEnds, 1);
     const setView = (v) => { view = v; const q = new URLSearchParams(ctx.query); q.set('view', v); ctx.setQuery(q); paintTimeline(u); };
     const bar = h('div', { class: 'row', style: { padding: '10px 14px', borderBottom: '1px solid var(--border)' } },
-      segmented([['trace', 'Span tree'], ['flows', 'Flows and details']], view, setView),
+      segmented([
+        { id: 'trace', label: 'Span tree', title: 'The update as a tree: each epoch with its stages, each flow with its operators' },
+        { id: 'flows', label: 'Flows and details', title: 'One row per flow with its stages; click a row for its details' },
+      ], view, setView),
       h('span', { class: 'muted', style: { fontSize: '12px' } }, view === 'trace' ? 'update → epoch → its stages, and each flow → its operators; click a row to fold it, hover for expressions' : 'each flow with its stages; duration is the flow\'s own work, from its read to its table commit (plan and checkpoint are shared by the epoch); click a row for details'));
     if (view === 'trace') {
       const ops = u.flows.filter((f) => f.state !== 'skipped').flatMap((f) => f.operators || []).filter((o) => !o.origin);

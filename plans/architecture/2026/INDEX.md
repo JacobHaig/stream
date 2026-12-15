@@ -26,6 +26,7 @@ Template: [../TEMPLATE.md](../TEMPLATE.md).
 | ADR-0018 | 2026-12-13 | Audit an epoch's output between compute and commit, and keep the rows a rule holds back in a quarantine table | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0020 | 2026-12-13 | Enforce a pipeline's cost budget only at an epoch boundary, and label CPU and memory as estimates | Operations | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0021 | 2026-12-13 | Define freshness as backlog age, check it on a wall clock, and let a declared mode do the triggering | Operations | Proposed | Medium | [2026-12.md](2026-12.md) |
+| ADR-0022 | 2026-12-14 | Read a source larger than the node in chunks across epochs, and keep the epoch the unit of atomic ingestion | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0023 | 2026-12-14 | Make no compatibility promise before 1.0: break APIs, formats and checkpoints when the cleaner design needs it | API design | Accepted | High | [2026-12.md](2026-12.md) |
 
 ## Months

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/storage"
+	"github.com/uhstray-io/stream/table/rowblock"
 )
 
 // Maintenance keeps a table small and quick to read without changing what
@@ -50,13 +51,6 @@ const (
 // fills in Adds, Removes and whatever else its operation records.
 func (store *store) maintenanceCommit(ctx context.Context, current state, operation string) (Commit, error) {
 	rows := current.rows
-	if !current.rowsKnown {
-		// The latest commit predates row counts: count the live rows once.
-		var err error
-		if rows, err = store.liveRows(ctx, current.version); err != nil {
-			return Commit{}, err
-		}
-	}
 	return Commit{
 		Version:       current.version + 1,
 		TableID:       current.tableID,
@@ -73,13 +67,8 @@ func (store *store) maintenanceCommit(ctx context.Context, current state, operat
 // protocol at the version before it, which the commit carries forward. It
 // reports again=true when another writer took the version first, so that
 // the caller starts over from the new latest version.
-//
-// Maintenance never stores a data file in a newer format: Optimize
-// rewrites its groups as JSON Lines (see mergeFiles) and Checkpoint
-// writes no file at all, so none of it raises the table's protocol on its
-// own.
 func (store *store) claimMaintenance(ctx context.Context, commit Commit, was protocolVersions) (again bool, err error) {
-	_, _, err = store.claim(ctx, commit, was, jsonLinesFormat)
+	_, _, err = store.claim(ctx, commit, was)
 	if err == nil {
 		store.writeHint(ctx, commit.Version)
 		return false, nil
@@ -122,8 +111,9 @@ func (store *store) retryMaintenance(ctx context.Context, what string, attempt f
 	}
 }
 
-// dataPath returns the key of a new data file of version, with a random
-// part so that two files written for one commit never share a name.
-func dataPath(version int64) string {
-	return fmt.Sprintf("%s%020d-%s.jsonl", dataPrefix, version, strings.ToLower(rand.Text()))
+// dataPath returns the key of a new data file of version. unique is a
+// random part, so that two files written for one commit, or by two
+// writers racing for one version, never share a name.
+func dataPath(version int64, unique string) string {
+	return fmt.Sprintf("%s%020d-%s%s", dataPrefix, version, unique, rowblock.Extension)
 }

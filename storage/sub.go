@@ -63,6 +63,20 @@ func (s *subBucket) Open(ctx context.Context, key string) (io.ReadCloser, error)
 	return s.parent.Open(ctx, k)
 }
 
+// OpenRange implements RangeOpener through the parent bucket. It calls the
+// package function, so a sub-bucket of a backend that cannot read ranges
+// still reads them, from the start of the object.
+func (sub *subBucket) OpenRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
+	if err := ValidateRange(offset, length); err != nil {
+		return nil, err
+	}
+	parentKey, err := sub.full(key)
+	if err != nil {
+		return nil, err
+	}
+	return OpenRange(ctx, sub.parent, parentKey, offset, length)
+}
+
 func (s *subBucket) Stat(ctx context.Context, key string) (ObjectInfo, error) {
 	k, err := s.full(key)
 	if err != nil {

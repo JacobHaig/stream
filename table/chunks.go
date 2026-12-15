@@ -40,7 +40,7 @@ func RowChunks(ctx context.Context, location string, n int) (*row.Schema, iter.S
 	if st.schema == nil && len(st.live) > 0 {
 		return nil, nil, s.errorf("the table is typed (it has no schema): read it with SnapshotBatch")
 	}
-	if !st.noRemovals || !st.rowsKnown {
+	if !st.noRemovals {
 		schema, all, err := RowSnapshot(ctx, location)
 		if err != nil {
 			return nil, nil, err

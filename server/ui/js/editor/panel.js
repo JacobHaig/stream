@@ -8,13 +8,19 @@
 // to; and it underlines the exact characters an error is about.
 
 import { h, clear } from '../util.js';
-import { field as fieldRowOf, exprInput, emptyState, typeTag } from '../components.js';
-import { kindOf, functions } from './model.js';
+import * as api from '../api.js';
+import { field as fieldRowOf, exprInput, emptyState, typeTag, typeahead } from '../components.js';
+import { kindOf, functions, editable, projectRoot } from './model.js';
 
 export function createPanel(host, handlers) {
   let node = null;
   let result = null;
   let problems = [];
+  // browsing is the folder browser that is open, if one is: which step and
+  // field it fills, and the folder it shows. It lives here and not in the
+  // browser's own elements because the panel is redrawn on every answer
+  // from the planner, and a redraw must not shut it.
+  let browsing = null;
 
   function draw() {
     const typing = whereTheCaretIs();
@@ -63,7 +69,10 @@ export function createPanel(host, handlers) {
   // field would fight the person who is using it.
   function whereTheCaretIs() {
     const active = host.ownerDocument.activeElement;
-    if (!active || !host.contains(active)) return null;
+    // Only a box being typed in has a caret to keep: a button inside a
+    // field (Browse, a folder, Use this folder) has a value of nothing,
+    // which would be written back over the field.
+    if (!active || !host.contains(active) || !active.matches('input, select, textarea')) return null;
     const owner = active.closest('[data-field]');
     if (!owner) return null;
     return {
@@ -97,6 +106,7 @@ export function createPanel(host, handlers) {
       return h('div', { class: 'ed-columns-in' },
         h('p', { class: 'ed-over' }, 'This step reads files, so it has no columns coming in.'));
     }
+    if (kind.inputs.length > 1) return inputsOf(kind, columns);
     if (!columns.length) {
       return h('div', { class: 'ed-columns-in' },
         h('p', { class: 'ed-over' }, 'No columns reach this step yet. Connect it to a step that produces rows.'));
@@ -104,6 +114,24 @@ export function createPanel(host, handlers) {
     return h('div', { class: 'ed-columns-in' },
       h('div', { class: 'ed-columns-label' }, `Columns in (${columns.length})`),
       columnList(columns));
+  }
+
+  // inputsOf lists each input of a step that takes several, with the step
+  // wired to it, or with the port's own hint while nothing is.
+  function inputsOf(kind, columns) {
+    const wiredTo = handlers.wiredTo(node.id);
+    return h('div', { class: 'ed-columns-in ed-inputs' },
+      h('div', { class: 'ed-columns-label' }, 'Inputs'),
+      kind.inputs.map((port) => {
+        const feeder = wiredTo[port.name];
+        return h('div', { class: 'ed-input' + (feeder ? '' : ' ed-input-open'), 'data-port': port.name },
+          h('b', null, port.label),
+          feeder
+            ? h('span', null, feeder)
+            : h('span', { class: 'ed-input-hint' }, port.hint || 'Nothing is connected here yet.'));
+      }),
+      columns.length ? h('div', { class: 'ed-columns-label' }, `Columns in (${columns.length})`) : null,
+      columns.length ? columnList(columns) : null);
   }
 
   function columnList(columns) {
@@ -145,6 +173,7 @@ export function createPanel(host, handlers) {
       });
       input.value = node.fields[spec.name] || '';
       row = fieldRowOf(label, input, { help: spec.help, error: problem && problem.message });
+      if (spec.type === 'folder' && editable()) addFolderBrowser(row, input, spec);
     }
     // The caret is put back after a redraw by looking the field up by
     // name, and the walkthrough drives the panel the same way.
@@ -153,14 +182,110 @@ export function createPanel(host, handlers) {
 
     input.addEventListener('input', () => handlers.onField(node.id, spec.name, input.value));
     input.addEventListener('change', () => handlers.onField(node.id, spec.name, input.value));
+    // Escape first shuts an open suggestion list, and only from a field
+    // with nothing open goes back to the canvas. This listener is added
+    // before the list's own, so it sees the list as it was.
+    let completion = null;
     input.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape' && row.querySelector('.ed-complete[hidden]') !== null) handlers.onEscape();
+      if (event.key === 'Escape' && !(completion && completion.isOpen())) handlers.onEscape();
     });
 
-    if (isCode(spec)) attachCompletion(row, input, spec, found);
+    if (isCode(spec)) completion = attachCompletion(row, input, spec, found);
     if (problem) row.append(problemBox(problem, input, spec));
     return row;
   }
+
+  // ---- the folder browser --------------------------------------------
+
+  // addFolderBrowser puts a Browse button beside a folder field. It opens
+  // the project's folders under the field, each with the number of files
+  // a source can read in it, so the folder is picked, not typed.
+  function addFolderBrowser(row, input, spec) {
+    const browse = h('button', { class: 'btn', type: 'button', id: 'ed-browse-btn',
+      'aria-expanded': String(isBrowsing(spec)),
+      onclick: () => {
+        if (isBrowsing(spec)) { browsing = null; draw(); return; }
+        openFolder(spec, startingFolder(input.value));
+      } }, 'Browse\u2026');
+    const pick = h('div', { class: 'ed-folder-pick' });
+    input.replaceWith(pick);
+    pick.append(input, browse);
+    if (isBrowsing(spec)) pick.after(folderList(input, spec));
+  }
+
+  function isBrowsing(spec) {
+    return !!browsing && browsing.node === node.id && browsing.field === spec.name;
+  }
+
+  // startingFolder opens the browser where the field already points, when
+  // that is inside the project, and at the project's top otherwise.
+  function startingFolder(value) {
+    const root = (projectRoot() || '').replaceAll('\\', '/').replace(/\/$/, '');
+    const typed = (value || '').trim().replaceAll('\\', '/').replace(/\/$/, '');
+    if (root && typed.toLowerCase().startsWith(root.toLowerCase() + '/')) return typed.slice(root.length + 1);
+    return '';
+  }
+
+  async function openFolder(spec, inside) {
+    browsing = { node: node.id, field: spec.name, path: inside, listing: null, error: '' };
+    draw();
+    const asked = browsing;
+    try {
+      asked.listing = await api.get('/api/editor/folders?path=' + encodeURIComponent(inside));
+    } catch (error) {
+      // A folder that has gone (or was typed wrong) opens the top instead.
+      if (inside) return openFolder(spec, '');
+      asked.error = error.message;
+    }
+    if (browsing === asked) draw();
+  }
+
+  function folderList(input, spec) {
+    const box = h('div', { class: 'ed-folders', id: 'ed-folders', role: 'group', 'aria-label': 'Folders in the project' });
+    const listing = browsing.listing;
+    if (browsing.error) { box.append(h('p', { class: 'ed-over' }, browsing.error)); return box; }
+    if (!listing) { box.append(h('p', { class: 'ed-over' }, 'Reading the project\u2026')); return box; }
+
+    // The path so far, each part a way back up.
+    const crumbs = h('div', { class: 'ed-folder-crumbs' },
+      h('button', { type: 'button', 'data-path': '', onclick: () => openFolder(spec, '') }, 'project'));
+    let walked = '';
+    for (const part of listing.path ? listing.path.split('/') : []) {
+      walked = walked ? walked + '/' + part : part;
+      const target = walked;
+      crumbs.append(h('span', null, '/'),
+        h('button', { type: 'button', 'data-path': target, onclick: () => openFolder(spec, target) }, part));
+    }
+    box.append(crumbs);
+
+    const list = h('div', { class: 'ed-folder-list' });
+    if (!listing.top) {
+      list.append(h('button', { type: 'button', class: 'ed-folder-item', 'data-path': listing.parent,
+        onclick: () => openFolder(spec, listing.parent) }, h('b', null, '\u2191 up'), h('i', null, '')));
+    }
+    for (const folder of listing.folders) {
+      list.append(h('button', { type: 'button', class: 'ed-folder-item', 'data-path': folder.path,
+        title: folder.full, onclick: () => openFolder(spec, folder.path) },
+        h('b', null, folder.name),
+        h('i', null, folder.data_files ? filesText(folder.data_files) : '')));
+    }
+    if (!listing.folders.length) list.append(h('p', { class: 'ed-over' }, 'No folders inside this one.'));
+    box.append(list);
+
+    box.append(h('div', { class: 'ed-folder-foot' },
+      h('span', null, listing.data_files ? filesText(listing.data_files) + ' here' : 'No JSON or CSV files here'),
+      h('button', { type: 'button', class: 'btn', onclick: () => { browsing = null; draw(); } }, 'Cancel'),
+      h('button', { type: 'button', class: 'btn primary', id: 'ed-folder-use', disabled: listing.top || null,
+        onclick: () => {
+          browsing = null;
+          input.value = listing.full;
+          handlers.onField(node.id, spec.name, listing.full);
+          draw();
+        } }, 'Use this folder')));
+    return box;
+  }
+
+  function filesText(count) { return count + (count === 1 ? ' file' : ' files'); }
 
   // sigil marks what kind of text a field holds, so an expression box
   // never looks like a plain name box.
@@ -200,93 +325,43 @@ export function createPanel(host, handlers) {
 
   // ---- completion ----------------------------------------------------
 
+  // attachCompletion offers, for the word in front of the caret, the
+  // columns that reach this step with their types and the planner's own
+  // functions. The list itself is the design system's typeahead.
   function attachCompletion(row, input, spec, found) {
-    const list = h('div', { class: 'ed-complete', hidden: true });
-    row.append(list);
-    let items = [];
-    let active = 0;
-
-    const columns = () => ((found && found.input_columns) || []);
+    const columns = (found && found.input_columns) || [];
     const wantAggregates = spec.type === 'aggregates';
 
     function candidates(prefix) {
       const lowered = prefix.toLowerCase();
       const out = [];
-      for (const column of columns()) {
+      for (const column of columns) {
         if (column.name.toLowerCase().startsWith(lowered)) {
-          out.push({ insert: column.name, label: column.name, detail: column.type, kindLabel: 'column' });
+          out.push({ value: column.name, detail: column.type, note: 'column' });
         }
       }
       for (const fn of functions()) {
         if (!wantAggregates && fn.class === 'aggregate') continue;
         if (fn.name.startsWith(lowered)) {
-          out.push({ insert: fn.name + '(', label: fn.signature, detail: fn.returns, kindLabel: fn.class, doc: fn.doc });
+          out.push({ value: fn.name + '(', label: fn.signature, detail: fn.returns, note: fn.class, doc: fn.doc, again: true });
         }
       }
       return out.slice(0, 12);
     }
 
-    function wordBefore() {
-      const upto = input.value.slice(0, input.selectionStart ?? input.value.length);
-      const match = upto.match(/[A-Za-z_][A-Za-z0-9_]*$/);
-      return match ? match[0] : '';
-    }
-
-    function render() {
-      clear(list);
-      if (!items.length) { list.hidden = true; return; }
-      // Under the box being typed in, not under everything below it: a
-      // field can carry a note and a complaint, and a list that hangs
-      // beneath those is nowhere near the caret it belongs to.
-      const box = input.closest('.expr') || input;
-      list.style.top = (box.offsetTop + box.offsetHeight + 2) + 'px';
-      items.forEach((item, index) => {
-        list.append(h('div', {
-          class: 'ed-complete-item' + (index === active ? ' ed-active' : ''),
-          'data-insert': item.insert,
-          onpointerdown: (event) => { event.preventDefault(); accept(index); },
-        },
-          h('b', null, item.label),
-          h('i', null, item.detail || ''),
-          h('em', null, item.kindLabel)));
-      });
-      list.hidden = false;
-    }
-
-    function accept(index) {
-      const item = items[index];
-      if (!item) return;
-      const caret = input.selectionStart ?? input.value.length;
-      const word = wordBefore();
-      const next = input.value.slice(0, caret - word.length) + item.insert + input.value.slice(caret);
-      input.value = next;
-      const at = caret - word.length + item.insert.length;
-      input.setSelectionRange(at, at);
-      items = [];
-      list.hidden = true;
-      handlers.onField(node.id, spec.name, next);
-      input.focus();
-    }
-
-    function refresh() {
-      const word = wordBefore();
-      items = word ? candidates(word) : [];
-      active = 0;
-      render();
-    }
-
-    input.addEventListener('input', refresh);
-    input.addEventListener('focus', refresh);
-    input.addEventListener('blur', () => { setTimeout(() => { list.hidden = true; }, 120); });
-    input.addEventListener('keydown', (event) => {
-      if (list.hidden) {
-        if (event.key === ' ' && event.ctrlKey) { event.preventDefault(); refresh(); }
-        return;
-      }
-      if (event.key === 'ArrowDown') { event.preventDefault(); active = (active + 1) % items.length; render(); }
-      else if (event.key === 'ArrowUp') { event.preventDefault(); active = (active - 1 + items.length) % items.length; render(); }
-      else if (event.key === 'Enter' || event.key === 'Tab') { event.preventDefault(); accept(active); }
-      else if (event.key === 'Escape') { event.preventDefault(); items = []; list.hidden = true; }
+    return typeahead(input, {
+      host: row,
+      suggest(text, caret) {
+        const before = text.slice(0, caret);
+        const match = before.match(/[A-Za-z_][A-Za-z0-9_]*$/);
+        const word = match ? match[0] : '';
+        // Right after an opening bracket or a comma an argument goes next,
+        // so the list opens with nothing typed: picking sum( goes straight
+        // on to the column to sum.
+        if (!word && !/[(,]\s*$/.test(before)) return null;
+        return { items: candidates(word), from: caret - word.length, to: caret };
+      },
+      onPick(text) { handlers.onField(node.id, spec.name, text); },
     });
   }
 

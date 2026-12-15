@@ -88,6 +88,7 @@ fuzz: ## Fuzz each parser and decoder for FUZZTIME
 	$(GO) test -run '^$$' -fuzz '^FuzzJSONLinesDecode$$' -fuzztime $(FUZZTIME) ./format
 	$(GO) test -run '^$$' -fuzz '^FuzzJSONRows$$' -fuzztime $(FUZZTIME) ./format
 	$(GO) test -run '^$$' -fuzz '^FuzzFromEncoding$$' -fuzztime $(FUZZTIME) ./row
+	$(GO) test -run '^$$' -fuzz '^FuzzChunkedReadIsAtomic$$' -fuzztime $(FUZZTIME) ./source/files
 
 ## Build and ship
 

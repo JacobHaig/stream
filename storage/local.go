@@ -178,7 +178,35 @@ func (l *Local) wrapErr(op, key string, err error) error {
 
 // Open implements Bucket.
 func (l *Local) Open(ctx context.Context, key string) (io.ReadCloser, error) {
-	p, err := l.path(key)
+	file, err := l.openFile(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	return file, nil
+}
+
+// OpenRange implements RangeOpener. It seeks the open file to offset, so
+// the bytes before the range are never read. Seeking at or past the end of
+// the file is allowed and gives a reader that reports io.EOF at once.
+func (local *Local) OpenRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
+	if err := ValidateRange(offset, length); err != nil {
+		return nil, err
+	}
+	file, err := local.openFile(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := file.Seek(offset, io.SeekStart); err != nil {
+		file.Close()
+		return nil, local.wrapErr("seek", key, err)
+	}
+	return &boundedReader{limited: io.LimitReader(file, length), object: file}, nil
+}
+
+// openFile opens the file that holds key for reading, and fails with
+// ErrNotExist unless it is a regular file.
+func (local *Local) openFile(ctx context.Context, key string) (*os.File, error) {
+	p, err := local.path(key)
 	if err != nil {
 		return nil, err
 	}
@@ -187,16 +215,16 @@ func (l *Local) Open(ctx context.Context, key string) (io.ReadCloser, error) {
 	}
 	f, err := openRead(p)
 	if err != nil {
-		return nil, l.wrapErr("open", key, err)
+		return nil, local.wrapErr("open", key, err)
 	}
 	fi, err := f.Stat()
 	if err != nil {
 		f.Close()
-		return nil, l.wrapErr("open", key, err)
+		return nil, local.wrapErr("open", key, err)
 	}
 	if !fi.Mode().IsRegular() {
 		f.Close()
-		return nil, l.wrapErr("open", key, fs.ErrNotExist)
+		return nil, local.wrapErr("open", key, fs.ErrNotExist)
 	}
 	return f, nil
 }
