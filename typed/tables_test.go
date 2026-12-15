@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/typed"
 	"github.com/uhstray-io/stream/typed/typedtest"
 	"github.com/uhstray-io/stream/zset"
@@ -166,15 +167,15 @@ func TestStreamLocation(t *testing.T) {
 	hist := p.AutoCDCHistory("history", e, typed.Key(eventID), typed.SequenceBy(eventSeq))
 	tests := []struct{ got, want string }{
 		{orders.Location(), "s3://b/lake/orders?region=x"},
-		{orders.Location(), typed.TableLocation(storage, "orders")},
+		{orders.Location(), plan.TableLocation(storage, "orders")},
 		{view.Location(), "mem://elsewhere/v"},
 		{cdc.Location(), "s3://b/lake/customers?region=x"},
 		{hist.Location(), "s3://b/lake/history?region=x"},
 		{in.Location(), ""},
 		{in.Filter(positive).Location(), ""},
-		{typed.TableLocation("", "t"), ""},
-		{typed.TableLocation("/data/lake/", "t"), "/data/lake/t"},
-		{typed.TableLocation("mem://x", "t"), "mem://x/t"},
+		{plan.TableLocation("", "t"), ""},
+		{plan.TableLocation("/data/lake/", "t"), "/data/lake/t"},
+		{plan.TableLocation("mem://x", "t"), "mem://x/t"},
 	}
 	for i, tt := range tests {
 		if tt.got != tt.want {

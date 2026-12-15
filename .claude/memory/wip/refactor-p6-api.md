@@ -19,3 +19,5 @@
   budget.New returned a Tracker, not a Budget. freshness already says
 - 2026-12-15 · refactor/p6-api · refactor(table)!: one report of a writer's last commit (5 files)
   LastCommitBytes was the sum of two fields LastCommit already returns.
+- 2026-12-15 · refactor/p6-api · refactor(row)!: None is NoEvolution (10 files)
+  row.None did not say none of what, and package stream already calls the
