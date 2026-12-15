@@ -75,6 +75,8 @@ type live struct {
 	hard       context.Context // canceled when Stop gives up waiting
 	hardCancel context.CancelFunc
 	stopped    bool
+	lost       error // why the hold on the checkpoints was lost, if it was
+	hold       *lease
 	inflight   int
 	idle       chan struct{} // closed when inflight drops to 0 after Stop
 }
@@ -125,7 +127,10 @@ func (e *Engine) hardContext() context.Context {
 // StateStopped and the context's error.
 //
 // The first RunPipeline checks the whole set of pipelines, as Run does;
-// after it, Add and Run return an error. RunPipeline returns the error of
+// after it, Add and Run return an error. It also takes the checkpoint
+// location, as Run does, and the engine holds it until Stop: if another
+// engine holds it, RunPipeline returns ErrCheckpointsInUse and the next
+// call tries again. RunPipeline returns the error of
 // a failed update; the result has the outcome either way.
 func (e *Engine) RunPipeline(ctx context.Context, name string, opts RunOptions) (UpdateResult, error) {
 	res := UpdateResult{Pipeline: name}
@@ -226,6 +231,9 @@ func (e *Engine) enter(ctx context.Context, name string) (*live, *liveRunner, er
 		e.live = l
 	}
 	l := e.live
+	if l.lost != nil {
+		return nil, nil, l.lost
+	}
 	if l.stopped {
 		return nil, nil, ErrStopped
 	}
@@ -266,8 +274,18 @@ func (e *Engine) prepareLive(ctx context.Context) (*live, error) {
 	if err != nil {
 		return nil, fmt.Errorf("engine: open checkpoints: %w", err)
 	}
+	hold, err := acquireLease(ctx, root, e.cfg.checkpoints, e.cfg.leaseTTL, thisProcess)
+	if err != nil {
+		return nil, err
+	}
+	prepared := false
+	defer func() {
+		if !prepared {
+			hold.release(context.WithoutCancel(ctx))
+		}
+	}()
 	l := &live{upstreams: upstreams, buckets: map[string]storage.Bucket{}, runners: map[string]*liveRunner{},
-		runID: newRunID()}
+		runID: newRunID(), hold: hold}
 	l.stop, l.stopCancel = context.WithCancelCause(context.Background())
 	l.hard, l.hardCancel = context.WithCancel(context.Background())
 	if e.cfg.maxConcurrent > 0 {
@@ -297,6 +315,13 @@ func (e *Engine) prepareLive(ctx context.Context) (*live, error) {
 		lr := l.runners[name]
 		lr.r.refresh, lr.refreshPending = &m, true
 	}
+	prepared = true
+	hold.keep(func(err error) {
+		e.mu.Lock()
+		l.lost, l.stopped = err, true
+		e.mu.Unlock()
+		l.stopCancel(err)
+	})
 	return l, nil
 }
 
@@ -464,8 +489,10 @@ func (e *Engine) statusOf(d *pipelineDef) Status {
 // does, and waits until they return: an epoch being committed finishes
 // first. If ctx ends before they return, Stop cancels the commits too
 // (which is safe: the epochs are replayed) and returns ctx's error once
-// they return. After Stop, RunPipeline returns ErrStopped. Stop of an
-// engine that never ran an update does nothing.
+// they return. Then it lets go of the checkpoint location, which the
+// engine holds from its first update on, as Run does. After Stop,
+// RunPipeline returns ErrStopped. Stop of an engine that never ran an
+// update does nothing.
 func (e *Engine) Stop(ctx context.Context) error {
 	e.mu.Lock()
 	l := e.live
@@ -484,26 +511,30 @@ func (e *Engine) Stop(ctx context.Context) error {
 	e.mu.Unlock()
 	l.stopCancel(ErrStopped)
 	if idle == nil {
-		l.closeGraphs()
+		l.finish(ctx)
 		return nil
 	}
 	select {
 	case <-idle:
-		l.closeGraphs()
+		l.finish(ctx)
 		return nil
 	case <-ctx.Done():
 		l.hardCancel()
 		<-idle
-		l.closeGraphs()
+		l.finish(ctx)
 		return context.Cause(ctx)
 	}
 }
 
-// closeGraphs releases what the runners' operators hold open, which for a
-// pipeline with a state budget is its run files. It runs once nothing is in
-// flight, so no runner is using its graph.
-func (group *live) closeGraphs() {
+// finish releases what the runners' operators hold open, which for a
+// pipeline with a state budget is its run files, and then the hold on the
+// checkpoints. It runs once nothing is in flight, so no runner is using its
+// graph or writing to the checkpoints.
+func (group *live) finish(ctx context.Context) {
 	for _, runner := range group.runners {
 		runner.r.replaceGraph(nil)
 	}
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), group.hold.ttl)
+	defer cancel()
+	group.hold.release(releaseCtx)
 }

@@ -61,6 +61,7 @@ type config struct {
 	stateBudget   int64
 	stateScratch  string
 	auditors      []Auditor
+	leaseTTL      time.Duration // how long a hold on the checkpoints lasts unrenewed
 }
 
 // Option configures an Engine.
@@ -224,6 +225,7 @@ func New(opts ...Option) *Engine {
 		backoffMax: 30 * time.Second,
 		keep:       10,
 		tables:     defaultTables,
+		leaseTTL:   defaultLeaseTTL,
 	}
 	for _, o := range opts {
 		o(&cfg)
@@ -417,6 +419,12 @@ func (e *Engine) add(p Pipeline, trigger Trigger, opts []PipelineOption) error {
 //
 // Run may be called again after it returns; each pipeline then continues
 // from its checkpoints. Run must not be called while it is running.
+//
+// While it runs, the engine holds the checkpoint location (ADR-0024): Run
+// on another engine with the same location returns ErrCheckpointsInUse
+// before it starts anything. An engine that stops without letting go, by
+// a crash, keeps the location for 35 seconds. An engine that loses its
+// hold stops its pipelines and returns ErrCheckpointsInUse.
 func (e *Engine) Run(ctx context.Context) error {
 	e.mu.Lock()
 	if e.running {
@@ -452,6 +460,22 @@ func (e *Engine) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("engine: open checkpoints: %w", err)
 	}
+	hold, err := acquireLease(ctx, root, e.cfg.checkpoints, e.cfg.leaseTTL, thisProcess)
+	if err != nil {
+		e.stoppedIfCanceled(ctx, defs)
+		return err
+	}
+	// Let go once every pipeline has stopped writing (the deferred calls
+	// run after the wait below).
+	defer func() {
+		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.cfg.leaseTTL)
+		defer cancel()
+		hold.release(releaseCtx)
+	}()
+	outer := ctx
+	ctx, cancelRun := context.WithCancelCause(ctx)
+	defer cancelRun(nil)
+	hold.keep(cancelRun)
 
 	var sem chan struct{}
 	if e.cfg.maxConcurrent > 0 {
@@ -468,11 +492,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	}
 	refresh, err := planRefresh(ctx, buckets, defs, upstreams, func(d *pipelineDef) bool { return d.fullRefresh && !d.refreshed })
 	if err != nil {
-		if ctx.Err() != nil {
-			for _, d := range defs {
-				e.setStatus(d, func(s *Status) { s.State = StateStopped })
-			}
-		}
+		e.stoppedIfCanceled(ctx, defs)
 		return err
 	}
 	runners := make(map[string]*runner, len(defs))
@@ -517,10 +537,23 @@ func (e *Engine) Run(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("pipeline %s: %w", d.name, r.result))
 		}
 	}
-	if stopped {
-		errs = append(errs, context.Cause(ctx))
+	if lost := hold.lostErr(); lost != nil {
+		errs = append(errs, lost)
+	} else if stopped {
+		errs = append(errs, context.Cause(outer))
 	}
 	return errors.Join(errs...)
+}
+
+// stoppedIfCanceled marks every pipeline stopped if ctx has ended: Run
+// gave up before it started them because it was canceled.
+func (e *Engine) stoppedIfCanceled(ctx context.Context, defs []*pipelineDef) {
+	if ctx.Err() == nil {
+		return
+	}
+	for _, d := range defs {
+		e.setStatus(d, func(s *Status) { s.State = StateStopped })
+	}
 }
 
 // isContextError reports whether err is the end of a context and nothing
