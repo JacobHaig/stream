@@ -129,6 +129,9 @@ type TableNode[I, O comparable] struct {
 	dropped    int64 // rows the last epoch's Drop expectations kept out
 	heldBack   int64 // rows the last epoch's Quarantine expectations kept out
 	held       []Quarantined
+	// continues is set while the next Step carries on an epoch that an
+	// earlier Step began (see SplitRun): the counts above then add up.
+	continues bool
 }
 
 func newTable[I, O comparable](kind TableKind, cfg TableConfig, input NodeID, expects []Expectation[I], st Stage[I, O]) *TableNode[I, O] {
@@ -198,7 +201,7 @@ func (tableNode *TableNode[I, O]) Gates() []GateResult {
 	if tableNode.gates == nil {
 		return nil
 	}
-	return tableNode.gates.results
+	return tableNode.gates.measured()
 }
 
 // SetGates gives the table its table-level rules. It must be called before
@@ -322,8 +325,12 @@ func (n *TableNode[I, O]) expect(in zset.Batch[I]) (zset.Batch[I], error) {
 	for j, e := range n.expects {
 		res[j] = ExpectationResult{Name: e.Name, Policy: e.Policy}
 	}
-	n.last = res
-	n.dropped, n.heldBack, n.held = 0, 0, nil
+	if n.continues {
+		copy(res, n.last)
+	} else {
+		n.dropped, n.heldBack = 0, 0
+	}
+	n.last, n.held = res, nil
 	var out zset.Batch[I]
 	dropped := false
 	failed := -1 // index of the first Fail expectation that failed

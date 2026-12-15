@@ -152,6 +152,10 @@ type Table interface {
 	// Gates returns what each table-level rule measured over the table
 	// the most recent Step leaves behind. Empty when the table has none.
 	Gates() []GateResult
+	// Gather returns an empty sum of this table's deltas, for a caller
+	// that has the epoch's delta in parts (see SplitRun) and needs it
+	// whole.
+	Gather() Gathered
 }
 
 // Sink is the erased form of a stream.Sink[T].

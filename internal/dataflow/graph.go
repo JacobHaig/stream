@@ -190,13 +190,19 @@ func (g *Graph) Exec(ctx context.Context, sources map[NodeID]any) (*Result, erro
 // definition recomputes, with the stored contents of the tables they read
 // given as the output of those tables' nodes.
 func (g *Graph) ExecGiven(ctx context.Context, sources map[NodeID]any, given map[NodeID]any) (*Result, error) {
+	return g.exec(ctx, sources, given, nil)
+}
+
+// exec runs the nodes once. round is the epoch they run a part of, nil
+// when they run the whole of it (see SplitRun).
+func (g *Graph) exec(ctx context.Context, sources, given map[NodeID]any, round *SplitRun) (*Result, error) {
 	res := &Result{outputs: make([]any, len(g.nodes)), stats: make([]NodeStats, len(g.nodes)), given: given}
 	if g.parallelism <= 1 || len(g.nodes) <= 1 {
 		for _, n := range g.nodes {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			out, err := g.step(ctx, n, res, sources)
+			out, err := g.step(ctx, n, res, sources, round)
 			if err != nil {
 				return nil, err
 			}
@@ -232,7 +238,7 @@ func (g *Graph) ExecGiven(ctx context.Context, sources map[NodeID]any, given map
 			if ctx.Err() != nil {
 				return
 			}
-			out, err := g.step(ctx, n, res, sources)
+			out, err := g.step(ctx, n, res, sources, round)
 			if err != nil {
 				cancel(err)
 				return
@@ -248,7 +254,7 @@ func (g *Graph) ExecGiven(ctx context.Context, sources map[NodeID]any, given map
 }
 
 // step runs one node and turns a panic into an error.
-func (g *Graph) step(ctx context.Context, n Node, res *Result, sources map[NodeID]any) (out any, err error) {
+func (g *Graph) step(ctx context.Context, n Node, res *Result, sources map[NodeID]any, round *SplitRun) (out any, err error) {
 	if v, ok := res.given[n.ID()]; ok {
 		return v, nil
 	}
@@ -267,6 +273,12 @@ func (g *Graph) step(ctx context.Context, n Node, res *Result, sources map[NodeI
 			inputs[i] = outputs[in]
 		}
 	}
+	if round != nil {
+		var runs bool
+		if inputs, runs = round.before(n.ID(), inputs); !runs {
+			return nil, nil
+		}
+	}
 	var alloc memstat.Counter
 	if g.measure {
 		alloc.Start()
@@ -277,6 +289,11 @@ func (g *Graph) step(ctx context.Context, n Node, res *Result, sources map[NodeI
 		return nil, fmt.Errorf("%s: %w", n.Label(), err)
 	}
 	g.stepped(n, inputs, out)
+	if round != nil {
+		if out, err = round.after(n.ID(), out); err != nil {
+			return nil, fmt.Errorf("%s: %w", n.Label(), err)
+		}
+	}
 	st := NodeStats{RowsOut: lenOf(out), Duration: sw.elapsed()}
 	if g.measure {
 		st.AllocBytes, st.AllocObjects = alloc.Since()
