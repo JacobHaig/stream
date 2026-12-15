@@ -1,9 +1,11 @@
 package engine
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/uhstray-io/stream/storage"
 )
@@ -16,15 +18,23 @@ import (
 //
 // The test runs one epoch per Run, so the budget also pays for what a Run
 // costs once: taking and letting go of the checkpoint lease (ADR-0024),
-// two objects and four sync calls.
+// two objects and four sync calls. It pays for the file source's read set
+// as well: one segment an epoch, and a second in the epoch that merges
+// four of them.
 type epochCost struct {
 	objects int64
 	syncs   int64
 }
 
 const (
-	maxEpochObjects = 19
-	maxEpochSyncs   = 30
+	maxEpochObjects = 21
+	maxEpochSyncs   = 34
+
+	// arrivalGap is the time between the landing files. It is more than the
+	// two seconds after which a file source settles what it has read, so
+	// every epoch pays for that: one segment of the read set. Files that
+	// arrived as fast as the test runs would settle only on a slow machine.
+	arrivalGap = 10 * time.Second
 )
 
 // measureEpochs runs n epochs of the medallion pipeline on local disk and
@@ -34,11 +44,25 @@ func measureEpochs(t *testing.T, epochs int) []epochCost {
 	t.Helper()
 	dir := t.TempDir()
 	list := &lake{t: t, landing: filepath.Join(dir, "landing"), storage: filepath.Join(dir, "lake"), ckpt: filepath.Join(dir, "ckpt")}
-	list.drop(`{"id":0,"user":"a","amount":10}`)
+	arrived := time.Now().Add(-time.Hour)
+	arrive := func(rows string) {
+		t.Helper()
+		list.drop(rows)
+		entries, err := os.ReadDir(list.landing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		arrived = arrived.Add(arrivalGap)
+		newest := filepath.Join(list.landing, entries[len(entries)-1].Name())
+		if err := os.Chtimes(newest, arrived, arrived); err != nil {
+			t.Fatal(err)
+		}
+	}
+	arrive(`{"id":0,"user":"a","amount":10}`)
 	list.mustRun(medallion(list, "")) // creates the tables and the folders
 	out := make([]epochCost, 0, epochs)
 	for i := range epochs {
-		list.drop(`{"id":` + string(rune('1'+i)) + `,"user":"b","amount":4}`)
+		arrive(`{"id":` + string(rune('1'+i)) + `,"user":"b","amount":4}`)
 		before := storage.LocalSyncStats()
 		list.mustRun(medallion(list, ""))
 		got := storage.LocalSyncStats().Sub(before)

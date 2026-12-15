@@ -277,6 +277,91 @@ func TestCheckerWillNotCallUndatableInputFresh(t *testing.T) {
 	}
 }
 
+// twoSources gives the fixture's table two sources in place of its own.
+// The first dates its waiting input and the second only counts it, and the
+// test sets what each one has waiting. A count of zero is an empty source.
+type twoSources struct {
+	datedCount     int
+	landed         time.Time
+	undatableCount int
+}
+
+func (fixture *freshFixture) readTwoSources() *twoSources {
+	waiting := &twoSources{}
+	table := fixture.checker.tables[0]
+	table.sources = []*observe.SourceInfo{
+		{Name: "dated", Backlog: func(context.Context, []byte) (int, int64, time.Time, error) {
+			if waiting.datedCount == 0 {
+				return 0, 0, time.Time{}, nil
+			}
+			return waiting.datedCount, 100, waiting.landed, nil
+		}},
+		{Name: "undatable", Backlog: func(context.Context, []byte) (int, int64, time.Time, error) {
+			return waiting.undatableCount, 100, time.Time{}, nil
+		}},
+	}
+	table.chain = map[string]string{"dated": "views <- source:dated", "undatable": "views <- source:undatable"}
+	return waiting
+}
+
+// TestCheckerHoldsABreachWhileOneSourceCannotDateItsInput: when one source
+// dates its waiting input and another only counts it, the dated age is the
+// least the lag can be. A small one does not show that the table caught up,
+// so the breach stays open until the input that cannot be dated is read.
+func TestCheckerHoldsABreachWhileOneSourceCannotDateItsInput(t *testing.T) {
+	fixture := newFreshFixture(t, newFreshLake(t), bound())
+	waiting := fixture.readTwoSources()
+	waiting.datedCount, waiting.landed = 1, fixture.clock.Now()
+	fixture.check()
+	fixture.clock.Add(10 * time.Minute)
+	fixture.check()
+	if got := fixture.events(); len(got) != 1 || got[0] != "freshness_breach" {
+		t.Fatalf("setup: want one breach, got %v", got)
+	}
+
+	// The old input is read. What waits now is recent in one source and
+	// of unknown age in the other.
+	waiting.landed, waiting.undatableCount = fixture.clock.Now(), 3
+	fixture.clock.Add(10 * time.Second)
+	fixture.check()
+	if level := fixture.level(); level != freshness.Breach {
+		t.Errorf("level = %s while input of unknown age waits, want breach", level)
+	}
+	if got := fixture.events(); len(got) != 1 {
+		t.Errorf("a breach that is still open must report nothing more, got %v", got)
+	}
+
+	// The input that could not be dated is read, so the dated age is the
+	// whole lag again and the table recovers.
+	waiting.undatableCount = 0
+	fixture.clock.Add(10 * time.Second)
+	fixture.check()
+	if level := fixture.level(); level != freshness.Fresh {
+		t.Errorf("level = %s once the undatable input is read, want ok", level)
+	}
+	if got := fixture.events(); len(got) != 2 || got[1] != "freshness_recovered" {
+		t.Errorf("want exactly one recovery after the breach, got %v", got)
+	}
+}
+
+// TestCheckerBreachesOnTheDatedAgeAlone: the dated age is the least the lag
+// can be, so once it passes the bound the table is in breach whatever the
+// other source holds.
+func TestCheckerBreachesOnTheDatedAgeAlone(t *testing.T) {
+	fixture := newFreshFixture(t, newFreshLake(t), bound())
+	waiting := fixture.readTwoSources()
+	waiting.datedCount, waiting.landed, waiting.undatableCount = 1, fixture.clock.Now(), 3
+	fixture.check()
+	fixture.clock.Add(10 * time.Minute)
+	fixture.check()
+	if got := fixture.events(); len(got) != 1 || got[0] != "freshness_breach" {
+		t.Fatalf("want one breach on the dated age, got %v", got)
+	}
+	if cause := fixture.cause(); !strings.Contains(cause, "source:dated") {
+		t.Errorf("cause = %q, want the source whose input was dated", cause)
+	}
+}
+
 // TestCheckerBreachesWhileAPipelineIsPaused is issue 7 section 5: the
 // checker runs on its own timer, so a paused pipeline still breaches. No
 // update has to run.
