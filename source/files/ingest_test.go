@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/source/files"
 	"github.com/uhstray-io/stream/storage"
@@ -78,9 +79,9 @@ func TestPermissiveSkipsTheRecord(t *testing.T) {
 	src := files.Rows("permissive", dir, files.JSON,
 		files.IngestMode(files.Permissive), files.SkipBad(files.SkipRecord),
 		files.ReportSkippedTo(quarantine))
-	rows, _, epochs := readAllRows(t, src)
-	if epochs != 1 || len(rows) != 39 {
-		t.Fatalf("read %d rows in %d epochs, want 39 in 1", len(rows), epochs)
+	rows, _, cost := readAllRows(t, src)
+	if cost.epochs != 1 || len(rows) != 39 {
+		t.Fatalf("read %d rows in %d epochs, want 39 in 1", len(rows), cost.epochs)
 	}
 	stats := src.Skipped()
 	if stats.Total != 1 || stats.Last == nil || stats.Last.Line != 18 {
@@ -95,9 +96,10 @@ func TestPermissiveSkipsTheRecord(t *testing.T) {
 	}
 }
 
-// TestPermissiveSkipsTheSegment: a chunk that cannot be read is left out
-// and the chunks after it are read on, so one patch of damage costs one
-// chunk and not the file.
+// TestPermissiveSkipsTheSegment: a piece that cannot be read is left out
+// and the pieces after it are read on, so one patch of damage costs one
+// piece and not the file. It all happens inside the one epoch the file is,
+// so the epoch still commits once, with the damaged piece missing from it.
 func TestPermissiveSkipsTheSegment(t *testing.T) {
 	dir, bucket := localBucket(t)
 	content := damagedLines(400, 210)
@@ -106,12 +108,17 @@ func TestPermissiveSkipsTheSegment(t *testing.T) {
 	src := files.Rows("segments", dir, files.JSON, files.MemoryBound(chunkBound),
 		files.IngestMode(files.Permissive), files.SkipBad(files.SkipSegment),
 		files.ReportSkippedTo(quarantine))
-	rows, _, epochs := readAllRows(t, src)
-	if epochs < 3 {
-		t.Fatalf("the file was read in %d epochs, want several chunks", epochs)
+	rows, _, cost := readAllRows(t, src)
+	if cost.epochs != 1 {
+		t.Fatalf("the file took %d epochs, want 1: a skipped piece does not end the epoch", cost.epochs)
+	}
+	// A piece that is left out is never handed over, so the pieces counted
+	// here are the ones that survived: at least two beside the skipped one.
+	if cost.pieces < 2 {
+		t.Fatalf("the epoch handed over %d pieces, want the ones either side of the one it left out", cost.pieces)
 	}
 	if len(rows) == 0 || len(rows) >= 399 {
-		t.Fatalf("read %d of 400 records: a whole chunk should be missing, and only one", len(rows))
+		t.Fatalf("read %d of 400 records: a whole piece should be missing, and only one", len(rows))
 	}
 	reported := quarantine.all()
 	if len(reported) != 1 || reported[0].Unit != files.SkipSegment {
@@ -155,11 +162,12 @@ func TestPermissiveSkipsTheWholeFile(t *testing.T) {
 	}
 }
 
-// TestSkipFileGivesUpOnTheRestOfAChunkedFile: a file read in chunks has had
-// its earlier chunks committed already, so leaving the file out leaves out
-// what is left of it. The source must not come back to it, and reading the
-// epoch again must read none of it either, which is what a replay after a
-// crash does.
+// TestSkipFileGivesUpOnTheRestOfAChunkedFile: SkipFile on a file read in
+// pieces gives up on the rest of the file at the piece that failed, and the
+// epoch carries on to the end and commits once, holding the pieces before
+// the failure and nothing after it. The source must not come back to the
+// file, and reading the same epoch again must give exactly the same rows,
+// which is what a replay after a crash does.
 func TestSkipFileGivesUpOnTheRestOfAChunkedFile(t *testing.T) {
 	dir, bucket := localBucket(t)
 	put(t, bucket, "big.jsonl", damagedLines(400, 210))
@@ -184,17 +192,20 @@ func TestSkipFileGivesUpOnTheRestOfAChunkedFile(t *testing.T) {
 		}
 		if len(quarantine.all()) > 0 && !gaveUp {
 			gaveUp = true
-			// The epoch that gave up read nothing of the file, and a
-			// replay of it reads nothing either.
+			// The epoch that gave up still committed the pieces it read
+			// before the damaged one, and a replay of it gives those same
+			// rows: where the read gave up is decided by the bytes, so it
+			// falls in the same place every time.
 			replay := files.Rows("giveup", dir, files.JSON, files.MemoryBound(chunkBound),
 				files.IngestMode(files.Permissive), files.SkipBad(files.SkipFile))
 			again, err := replay.Read(t.Context(), from, next)
 			if err != nil {
 				t.Fatalf("replaying the epoch that gave up failed: %v", err)
 			}
-			if len(again.Rows) != 0 {
-				t.Fatalf("replaying the epoch that gave up read %d rows, want none", len(again.Rows))
+			if len(batch.Rows) == 0 {
+				t.Fatal("the epoch that gave up committed no rows, so it left out the pieces before the damage too")
 			}
+			sameRows(t, again.Rows, batch.Rows)
 		}
 		from = next
 	}
@@ -206,7 +217,7 @@ func TestSkipFileGivesUpOnTheRestOfAChunkedFile(t *testing.T) {
 		t.Fatalf("quarantine holds %v, want the one file given up on", reported)
 	}
 	if reported[0].Ingested <= 0 {
-		t.Fatalf("the report says %d bytes were taken in before the file was given up on, want the chunks that were",
+		t.Fatalf("the report says %d bytes were taken in before the file was given up on, want the pieces that were",
 			reported[0].Ingested)
 	}
 	// The source moved on: the file that sorts after the damaged one is
@@ -215,7 +226,7 @@ func TestSkipFileGivesUpOnTheRestOfAChunkedFile(t *testing.T) {
 		t.Fatalf("after giving up the source read %d rows, want the 10 of the file beside it", len(after))
 	}
 	if len(before) == 0 {
-		t.Fatal("no chunk of the damaged file was read before the bad one")
+		t.Fatal("no piece of the damaged file was read before the bad one")
 	}
 }
 
@@ -223,6 +234,15 @@ func TestSkipFileGivesUpOnTheRestOfAChunkedFile(t *testing.T) {
 // outside the data is tried again, which is the point of a retry, and every
 // attempt after the first is counted so that an operator can see how much
 // work the source redid.
+//
+// The whole file is one epoch, so the failures belong inside that epoch
+// rather than between epochs. They are armed after Latest, for two reasons.
+// Planning an epoch that reads in pieces reads the file once to pin its
+// schema (scanSchema), and that pass deliberately spends a budget of its
+// own and reports to no quarantine, so a failure during it never reaches
+// the counts an operator reads; inferring the initial schema reads a sample
+// the same way. Arming afterwards puts the failures squarely in the pass
+// SkipStats.Retries is about.
 func TestChunkRetriesAreCountedAndRecover(t *testing.T) {
 	dir, bucket := localBucket(t)
 	put(t, bucket, "big.jsonl", goodLines(0, 400))
@@ -230,26 +250,36 @@ func TestChunkRetriesAreCountedAndRecover(t *testing.T) {
 	src := files.Rows("flaky", dir, files.JSON, files.MemoryBound(chunkBound),
 		files.ChunkRetries(2),
 		files.WithOpener(func(context.Context, string) (storage.Bucket, error) { return flaky, nil }))
-	// The first epoch runs on a well backend, so that the schema is
-	// inferred and the counts below are the ingestion's own.
-	from, batch := epoch(t, src, nil)
-	rows := batch.Rows
+	to, err := src.Latest(t.Context(), nil)
+	if err != nil {
+		t.Fatalf("planning the epoch on a well backend failed: %v", err)
+	}
+	// Two failures and two retries allowed: the third attempt at that piece
+	// works, so the epoch rides them out and reads the file.
 	flaky.failNext(2)
-	more, _, epochs := readAllRowsFrom(t, src, from)
-	rows = append(rows, more...)
+	var rows zset.Batch[row.Row]
+	pieces := 0
+	if err := src.ReadChunked(t.Context(), nil, to, func(piece dataflow.RowBatch) error {
+		pieces++
+		rows = append(rows, piece.Rows...)
+		return nil
+	}); err != nil {
+		t.Fatalf("reading the epoch failed: %v; the failures were meant to be ridden out", err)
+	}
 	if len(rows) != 400 {
 		t.Fatalf("read %d rows, want all 400: the failures were meant to be ridden out", len(rows))
 	}
-	if epochs < 2 {
-		t.Fatalf("the file was read in %d further epochs, want several chunks", epochs)
+	if pieces < 3 {
+		t.Fatalf("the epoch came in %d pieces, want several", pieces)
 	}
-	if got := src.Skipped().Retries; got < 2 {
-		t.Fatalf("Skipped().Retries = %d, want at least the 2 failures that were retried", got)
+	if got := src.Skipped().Retries; got != 2 {
+		t.Fatalf("Skipped().Retries = %d, want the 2 failed attempts that were read again", got)
 	}
 }
 
 // TestChunkRetriesRunOut: a read that fails every time is uningestible, and
-// in strict mode that fails the ingestion rather than losing the chunk.
+// in strict mode that fails the ingestion rather than losing the piece. The
+// retries are the ones that were asked for and no more.
 func TestChunkRetriesRunOut(t *testing.T) {
 	dir, bucket := localBucket(t)
 	put(t, bucket, "big.jsonl", goodLines(0, 400))
@@ -257,10 +287,13 @@ func TestChunkRetriesRunOut(t *testing.T) {
 	src := files.Rows("flaky", dir, files.JSON, files.MemoryBound(chunkBound),
 		files.ChunkRetries(2),
 		files.WithOpener(func(context.Context, string) (storage.Bucket, error) { return flaky, nil }))
-	from, _ := epoch(t, src, nil)
+	to, err := src.Latest(t.Context(), nil)
+	if err != nil {
+		t.Fatalf("planning the epoch on a well backend failed: %v", err)
+	}
 	flaky.failNext(1000)
-	if _, err := src.Latest(t.Context(), from); err == nil {
-		t.Fatal("a chunk that never reads was taken in")
+	if _, err := src.Read(t.Context(), nil, to); err == nil {
+		t.Fatal("a piece that never reads was taken in")
 	}
 	if got := src.Skipped().Retries; got != 2 {
 		t.Fatalf("Skipped().Retries = %d, want the 2 retries that were asked for", got)
@@ -366,7 +399,7 @@ func TestSchemaBreakingInputFailsInBothModes(t *testing.T) {
 	}
 }
 
-// TestChunkedCSVBadRecordLineNumbers: a CSV chunk is decoded with the
+// TestChunkedCSVBadRecordLineNumbers: a CSV piece is decoded with the
 // file's header record in front of it, so a line number the reader gives
 // counts from the header and not from the start of the file. The source
 // corrects it, because a line number nobody can use to find the record is
@@ -386,8 +419,10 @@ func TestChunkedCSVBadRecordLineNumbers(t *testing.T) {
 	var reported []*files.BadRecordError
 	src := files.Rows("badcsv", dir, files.CSV, files.MemoryBound(chunkBound),
 		files.SkipBadRecords(func(bad *files.BadRecordError) { reported = append(reported, bad) }))
-	if _, _, epochs := readAllRows(t, src); epochs < 2 {
-		t.Fatalf("the file was read in %d epochs, want several chunks", epochs)
+	_, _, cost := readAllRows(t, src)
+	if cost.epochs != 1 || cost.pieces < 2 {
+		t.Fatalf("the file took %d epochs in %d pieces, want one epoch of several pieces, with the damage past the first",
+			cost.epochs, cost.pieces)
 	}
 	if len(reported) == 0 {
 		t.Fatal("nothing was reported as skipped")

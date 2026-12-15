@@ -4,10 +4,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"math"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -577,6 +575,12 @@ func stepOnce(ctx context.Context, source *files.RowsSource, from []byte) epochS
 // the wider schema a later epoch ended with. Comparing the rows themselves
 // would compare the schemas they happen to be padded to, which is not what
 // any of these properties is about.
+//
+// A value is written with its kind and not only its number. A file is one
+// epoch, and the epoch pins the schema of the whole file before it decodes
+// a piece, so a column that widens anywhere in the file is that wide in
+// every row of it: the chunked path gives what the fast path gives, down to
+// whether a number is an integer or a float.
 func renderRows(batch dataflow.RowBatch) []string {
 	var columns []string
 	if batch.Schema != nil {
@@ -590,32 +594,11 @@ func renderRows(batch dataflow.RowBatch) []string {
 			if value.IsNull() || index >= len(columns) {
 				continue
 			}
-			fmt.Fprintf(&text, " %s=%s", columns[index], renderValue(value))
+			fmt.Fprintf(&text, " %s=%s", columns[index], value.String())
 		}
 		lines = append(lines, text.String())
 	}
 	return lines
-}
-
-// renderValue writes a value so that a whole number reads the same whether
-// its column settled on an integer or on a float.
-//
-// Which it settled on is not a property of the record. A column widens when
-// a record arrives that the narrower kind cannot hold, so a run that has
-// read the whole file may hold a column as a float where a run that has
-// read only the chunks before the widening still holds it as an integer.
-// Both are right about the records they have seen, and the engine
-// recomputes a table whose source column widened (ADR-0008 and ADR-0022).
-// Comparing the two paths on the kind a column happened to be at would be
-// comparing how much of the file each had read.
-func renderValue(value row.Value) string {
-	if value.Kind() != row.KindFloat {
-		return value.String()
-	}
-	if number := value.Float(); number == math.Trunc(number) && !math.IsInf(number, 0) {
-		return strconv.FormatFloat(number, 'f', -1, 64)
-	}
-	return value.String()
 }
 
 // notDrawnFrom returns the first row of got that source does not hold a
@@ -657,15 +640,19 @@ func rowAt(rows []string, index int) string {
 // TestFailedEpochKeepsTheOffsetGood is property 2 on a failure that is
 // certain to happen, because the fuzzer's damage is not: a record in the
 // middle of the file cannot decode and the source is not told to skip bad
-// records, so an epoch partway through the file fails every time.
+// records, so the epoch that reads the file fails every time.
 //
-// The failure must leave nothing behind. The offset before it still names
-// everything read so far, asking the same source again gives the same
-// failure, and a source that can get past the record reads the rest of the
-// file from that same offset and ends with every row the file holds.
+// The failure must leave nothing behind. The file is one epoch however
+// large it is, so the epoch that meets the bad record is the first one and
+// it commits nothing at all: there is no prefix of the file to keep, and
+// the offset the run holds is still the one it started from. Asking the
+// same source again gives the same failure, and a source that can get past
+// the record reads the file from that same offset and ends with every row
+// the file holds. Re-reading the whole file is the point of the change: a
+// reader downstream sees a file or nothing, never a prefix of one.
 func TestFailedEpochKeepsTheOffsetGood(t *testing.T) {
 	lines := strings.Split(strings.TrimSuffix(jsonLinesOf(600), "\n"), "\n")
-	const badLine = 420                      // 1-based, far enough in to be several chunks deep
+	const badLine = 420                      // 1-based, far enough in to be several pieces deep
 	lines[badLine-1] = `{"id":"never closed` // an object with no end, so it cannot decode
 	content := strings.Join(lines, "\n") + "\n"
 
@@ -685,8 +672,13 @@ func TestFailedEpochKeepsTheOffsetGood(t *testing.T) {
 	if run.gaveRowsWithAnError {
 		t.Fatalf("the failing epoch gave rows with its error: %v", run.err)
 	}
-	if run.epochs == 0 {
-		t.Fatal("the run failed on its first epoch, so it never had a good offset to keep")
+	if run.epochs != 0 || len(run.rows) != 0 {
+		t.Fatalf("the run committed %d epochs and %d rows before it failed, want none: the file is one epoch and that epoch failed",
+			run.epochs, len(run.rows))
+	}
+	if run.lastGood != nil {
+		t.Fatalf("the failing run kept the offset %s, want the one it started from: no part of the file was committed",
+			run.lastGood)
 	}
 
 	// The same source, asked again from the offset it already had, does the
@@ -699,10 +691,10 @@ func TestFailedEpochKeepsTheOffsetGood(t *testing.T) {
 		}
 	}
 
-	// A source that skips bad records reads on from that same offset, which
-	// is what says the offset was never half-written: the rows it adds to
-	// the ones already read are exactly the rows a skipping run over the
-	// whole file reads after that point.
+	// A source that skips bad records reads from that same offset, which is
+	// what says the offset was never half-written: it reads the file from
+	// the start, and what it gives is exactly what a skipping run straight
+	// through gives.
 	skipping := chunks
 	skipping.skip = true
 	_, wholeSkip := runChunked(ctx, dir, skipping)
@@ -759,8 +751,13 @@ const memoryBoundForPeak = 256 << 10
 // same bound, one eight times the other, and samples the heap while each
 // runs. If the chunked path held the file, the peak would grow with it.
 //
-// The rows of each epoch are thrown away as soon as they are counted, the
-// way an engine that has written an epoch forgets it. Keeping them would
+// Each file is one epoch, so the run takes it with ReadChunked, which is
+// what a caller that cannot hold a whole epoch does. Read would hand back
+// the epoch's rows in one batch, and for a file this size that batch is the
+// memory the pieces exist to avoid.
+//
+// The rows of each piece are thrown away as soon as they are counted, the
+// way an engine that has written a piece forgets it. Keeping them would
 // measure the test's own appetite instead of the source's.
 //
 // Two of the measured runs are given the schema. The third infers one, and
@@ -770,10 +767,10 @@ const memoryBoundForPeak = 256 << 10
 func TestChunkedReadHoldsOnlyAChunk(t *testing.T) {
 	small := measureChunkedRead(t, 26_000, generatedSchema)
 	large := measureChunkedRead(t, 208_000, generatedSchema)
-	t.Logf("bound %d bytes; small file %d bytes in %d epochs, peak heap %d bytes above idle, %d allocated in all",
-		memoryBoundForPeak, small.size, small.epochs, small.peak, small.total)
-	t.Logf("bound %d bytes; large file %d bytes in %d epochs, peak heap %d bytes above idle, %d allocated in all",
-		memoryBoundForPeak, large.size, large.epochs, large.peak, large.total)
+	t.Logf("bound %d bytes; small file %d bytes in %d epochs of %d pieces, peak heap %d bytes above idle, %d allocated in all",
+		memoryBoundForPeak, small.size, small.epochs, small.pieces, small.peak, small.total)
+	t.Logf("bound %d bytes; large file %d bytes in %d epochs of %d pieces, peak heap %d bytes above idle, %d allocated in all",
+		memoryBoundForPeak, large.size, large.epochs, large.pieces, large.peak, large.total)
 	inferred := measureChunkedRead(t, 208_000, nil)
 	t.Logf("the same large file with the schema inferred rather than given: peak heap %d bytes above idle, %d allocated in all",
 		inferred.peak, inferred.total)
@@ -812,6 +809,7 @@ type chunkedReadCost struct {
 	records int
 	rows    int
 	epochs  int
+	pieces  int
 	peak    int64 // the largest heap seen during the run, above the idle heap
 	total   int64 // every byte allocated during the run, peak or not
 }
@@ -847,20 +845,27 @@ func measureChunkedRead(t *testing.T, records int, schema *row.Schema) chunkedRe
 			if bytes.Equal(upto, from) {
 				return
 			}
-			batch, err := source.Read(ctx, from, upto)
+			err = source.ReadChunked(ctx, from, upto, func(piece dataflow.RowBatch) error {
+				cost.rows += len(piece.Rows)
+				cost.pieces++
+				return nil
+			})
 			if err != nil {
 				t.Errorf("reading the large file failed: %v", err)
 				return
 			}
-			cost.rows += len(batch.Rows)
 			cost.epochs++
 			from = upto
 		}
 		t.Error("the large file never ran out of epochs")
 	})
-	if cost.epochs < 8 {
-		t.Fatalf("a file of %d bytes read under a bound of %d took %d epochs, so it was not read in chunks",
-			cost.size, memoryBoundForPeak, cost.epochs)
+	if cost.epochs != 1 {
+		t.Fatalf("a file of %d bytes took %d epochs, want 1: a file is one epoch whatever its size",
+			cost.size, cost.epochs)
+	}
+	if cost.pieces < 8 {
+		t.Fatalf("a file of %d bytes read under a bound of %d came in %d pieces, so it was not read in pieces",
+			cost.size, memoryBoundForPeak, cost.pieces)
 	}
 	return cost
 }

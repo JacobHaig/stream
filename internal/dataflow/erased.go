@@ -33,6 +33,28 @@ type Source interface {
 	Origin() any
 }
 
+// ChunkedSource is an optional interface of a Source that can give one
+// epoch's range in pieces instead of all at once, so that an epoch holding
+// more data than the node can keep is still one epoch. Read gives the same
+// changes as the pieces together.
+type ChunkedSource interface {
+	ReadChunked(ctx context.Context, from, to []byte, each func(any) error) error
+}
+
+// ReadInChunks gives the changes in (from, to] from src a piece at a time,
+// calling each with every piece. A source that reads in pieces is read
+// that way; any other source is read whole and gives one piece.
+func ReadInChunks(ctx context.Context, src Source, from, to []byte, each func(any) error) error {
+	if chunked, ok := src.(ChunkedSource); ok {
+		return chunked.ReadChunked(ctx, from, to, each)
+	}
+	batch, err := src.Read(ctx, from, to)
+	if err != nil {
+		return err
+	}
+	return each(batch)
+}
+
 // TableKind is the kind of a stored table.
 type TableKind int
 

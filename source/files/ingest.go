@@ -228,15 +228,15 @@ func reportSkipped(ctx context.Context, cfg config, tally *skipTally, skipped *S
 }
 
 // skipRestOfFile reports that an ingestion left out what is left of a file
-// it was reading in chunks, and that it will not come back to it.
-func skipRestOfFile(ctx context.Context, cfg config, tally *skipTally, source string, part *partialRead, cause error) error {
+// it was reading in pieces, and that it will not come back to it.
+func skipRestOfFile(ctx context.Context, cfg config, tally *skipTally, source string, part *readCursor, cause error) error {
 	return reportSkipped(ctx, cfg, tally, &SkippedInput{Source: source, File: part.File.Key,
 		Unit: SkipFile, Offset: part.Done, Bytes: part.File.Size - part.Done,
 		Ingested: part.Done, Err: cause})
 }
 
-// skipSegment reports that an ingestion left out one chunk of a file and
-// carried on with the chunk after it.
+// skipSegment reports that an ingestion left out one piece of a file and
+// carried on with the piece after it.
 func skipSegment(ctx context.Context, cfg config, tally *skipTally, source string, rng fileRange, cause error) error {
 	return reportSkipped(ctx, cfg, tally, &SkippedInput{Source: source, File: rng.file.Key,
 		Unit: SkipSegment, Offset: rng.start, Bytes: rng.size(), Err: cause})

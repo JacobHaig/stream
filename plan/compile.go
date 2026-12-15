@@ -482,6 +482,9 @@ func (c *compiler) scan(s Scan) (*op, error) {
 				return id
 			}
 			n := dataflow.NewRowSource(name, si.schema, src, src.Latest, src.Read)
+			if chunked, ok := src.(ChunkedSource); ok {
+				n = n.WithChunks(chunked.ReadChunked)
+			}
 			id := g.node(o.explain, n)
 			g.sources[name] = id
 			return id

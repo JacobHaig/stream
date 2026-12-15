@@ -31,33 +31,32 @@ import (
 // which is every format this package reads: JSON Lines and CSV. A format
 // without that property is read whole, as before.
 
-// partialRead is a file the source has read part of: the epochs so far read
-// the bytes before Done, and the next epoch starts there. Done is always a
-// record boundary, so a record is never split across two epochs.
-type partialRead struct {
+// readCursor is how far through a file a read has got: the bytes before
+// Done have been read, and the next piece starts there. Done is always a
+// record boundary, so a record is never split across two pieces.
+//
+// It lives for one epoch and reaches no offset. An epoch reads a file
+// whole, however large the file is, so between epochs there is no such
+// thing as a file read halfway.
+type readCursor struct {
 	// File is the file, with the size and version it had when the first
-	// chunk was read. A file that no longer matches it has changed, which
+	// piece was read. A file that no longer matches it has changed, which
 	// is the error a changed file is anywhere else.
-	File fileEntry `json:"file"`
+	File fileEntry
 	// Done is how many bytes of the file have been read.
-	Done int64 `json:"done"`
+	Done int64
 	// Lines is how many lines lie before Done, so that a decode error in a
-	// later chunk is numbered from the start of the file and not from the
-	// start of the chunk.
-	Lines int64 `json:"lines,omitempty"`
+	// later piece is numbered from the start of the file and not from the
+	// start of the piece.
+	Lines int64
 }
 
 // remaining is how many bytes of the file are still to read.
-func (part *partialRead) remaining() int64 {
+func (part *readCursor) remaining() int64 {
 	if part == nil {
 		return 0
 	}
 	return part.File.Size - part.Done
-}
-
-// covers reports whether the state is reading part of the file under key.
-func (part *partialRead) covers(key string) bool {
-	return part != nil && part.File.Key == key
 }
 
 // maxHeaderBytes is how far into a CSV file the source looks for the end of
@@ -216,8 +215,8 @@ func (cfg *config) splits(size int64, formatName string) bool {
 // chunk that holds no complete record means one record is larger than the
 // bound, which no chunking can fix: that is an error naming the file and
 // the bound.
-func nextChunk(ctx context.Context, bucket storage.Bucket, cfg config, part partialRead, quoted bool,
-	errorf func(string, ...any) error) (data []byte, after *partialRead, err error) {
+func nextChunk(ctx context.Context, bucket storage.Bucket, cfg config, part readCursor, quoted bool,
+	errorf func(string, ...any) error) (data []byte, after *readCursor, err error) {
 	size := part.File.Size
 	if part.Done < 0 || part.Done >= size {
 		return nil, nil, errorf("file %s: the offset says %d bytes of %d were read, which is not a chunk to read", part.File.Key, part.Done, size)
@@ -236,7 +235,7 @@ func nextChunk(ctx context.Context, bucket storage.Bucket, cfg config, part part
 			part.File.Key, want, part.Done, cfg.memoryBound())
 	}
 	data = data[:end]
-	return data, &partialRead{File: part.File, Done: part.Done + int64(end),
+	return data, &readCursor{File: part.File, Done: part.Done + int64(end),
 		Lines: part.Lines + int64(bytes.Count(data, newline))}, nil
 }
 

@@ -36,6 +36,24 @@ type AppendOnlySource interface {
 	AppendOnly() bool
 }
 
+// ChunkedSource is an optional interface of a Source whose epoch may hold
+// more data than the node can keep in memory at once: a file of 50 GB is
+// one epoch, and this is how the engine reads it without holding it.
+//
+// A source that does not implement it is read whole, with Read.
+type ChunkedSource interface {
+	// ReadChunked gives the changes in (from, to] in order, a piece at a
+	// time, calling each with every piece until the range is read. The
+	// pieces one after another are exactly what Read gives for the same
+	// range, so which of the two the caller uses never changes the
+	// result, and like Read it is deterministic: the same range is read
+	// again as the same pieces, split in the same places.
+	//
+	// Most ranges are one piece. A caller does not ask which: it reads
+	// every range this way and gets one piece when one is all there is.
+	ReadChunked(ctx context.Context, from, to []byte, each func(Batch) error) error
+}
+
 // Sink receives a dynamic table's delta once per epoch. It may also
 // implement dataflow.Resetter (Reset(ctx) error) for full refreshes.
 type Sink interface {

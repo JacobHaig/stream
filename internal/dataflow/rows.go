@@ -154,8 +154,34 @@ type RowSourceNode struct {
 	origin any
 	latest func(ctx context.Context, from []byte) ([]byte, error)
 	read   func(ctx context.Context, from, to []byte) (RowBatch, error)
+	chunks func(ctx context.Context, from, to []byte, each func(RowBatch) error) error
 	bound  *row.Schema
 	last   *row.Schema
+}
+
+// WithChunks records how the source reads a range in pieces, which makes
+// the node a ChunkedSource (see plan.ChunkedSource). It returns n.
+func (n *RowSourceNode) WithChunks(chunks func(ctx context.Context, from, to []byte, each func(RowBatch) error) error) *RowSourceNode {
+	n.chunks = chunks
+	return n
+}
+
+// ReadChunked implements ChunkedSource when the source reads in pieces,
+// and falls back to one piece, the whole range, when it does not. So a
+// caller reads every source this way and never asks which kind it has.
+func (n *RowSourceNode) ReadChunked(ctx context.Context, from, to []byte, each func(any) error) error {
+	if n.chunks == nil {
+		batch, err := n.Read(ctx, from, to)
+		if err != nil {
+			return err
+		}
+		return each(batch)
+	}
+	err := n.chunks(ctx, from, to, func(b RowBatch) error { return each(b) })
+	if err != nil {
+		return fmt.Errorf("source %s: read in chunks: %w", n.name, err)
+	}
+	return nil
 }
 
 // NewRowSource returns a dynamic source node. bound is the schema known at
