@@ -246,10 +246,11 @@ func TestHistoryReplayAfterTheWatermarkMoved(t *testing.T) {
 	}
 }
 
-// TestOldOffsetLoadsAndCompacts: an offset written before the watermark
-// lists every file it read. It must load, those files must not be read
-// again, and the first epoch after it must compact the list away.
-func TestOldOffsetLoadsAndCompacts(t *testing.T) {
+// TestOldOffsetIsRefused: an offset written before the watermark listed
+// every file it read and shares no field with the offset a source writes
+// now. Reading it as one would say the source had read nothing and ingest
+// the whole folder a second time, so it is refused by name instead.
+func TestOldOffsetIsRefused(t *testing.T) {
 	bucket := newTimedBucket()
 	src := sourceOver(bucket)
 	start := time.Now().Add(-time.Hour)
@@ -273,28 +274,22 @@ func TestOldOffsetLoadsAndCompacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-
 	bucket.write(t, "part-99.jsonl", 99, start.Add(time.Hour))
-	next := mustLatest(t, src, encoded)
-	if got := mustRead(t, src, encoded, next); len(got) != 1 || got[0] != 99 {
-		t.Fatalf("the epoch after an old offset read %v, want only the new file", got)
+
+	// Both of the source's entry points refuse it, and neither reads
+	// anything: a source that quietly read the folder again would double
+	// every row downstream.
+	next, err := src.Latest(t.Context(), encoded)
+	if err == nil {
+		t.Fatalf("an offset in the pre-watermark layout was accepted, giving %s", next)
 	}
-	state := readOffset(t, next)
-	if state.Read != oldFiles+1 {
-		t.Fatalf("the converted offset says %d files were read, want %d", state.Read, oldFiles+1)
+	for _, want := range []string{"invalid offset", "before the read watermark", "delete the pipeline's offsets"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("the error %q does not say %q", err, want)
+		}
 	}
-	if len(state.Recent) != 1 || state.Recent[0].Key != "part-99.jsonl" {
-		t.Fatalf("the converted offset holds %v, want only the new file", state.Recent)
-	}
-	if state.Below.Count != oldFiles {
-		t.Fatalf("the watermark covers %d files, want the %d of the old offset", state.Below.Count, oldFiles)
-	}
-	if len(next) >= len(encoded) {
-		t.Fatalf("the converted offset is %d bytes, no smaller than the old %d", len(next), len(encoded))
-	}
-	// Reading the whole history still gives every file the old offset held.
-	if got := mustRead(t, src, nil, next); len(got) != oldFiles+1 {
-		t.Fatalf("replay after conversion read %d rows, want %d", len(got), oldFiles+1)
+	if _, err := src.Read(t.Context(), encoded, encoded); err == nil {
+		t.Fatal("reading from an offset in the pre-watermark layout was allowed")
 	}
 }
 
