@@ -98,14 +98,14 @@ func surface(root string) ([]entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	sort.Slice(found, func(i, j int) bool {
-		if found[i].pkg != found[j].pkg {
-			return found[i].pkg < found[j].pkg
+	sort.Slice(found, func(left, right int) bool {
+		if found[left].pkg != found[right].pkg {
+			return found[left].pkg < found[right].pkg
 		}
-		if found[i].name != found[j].name {
-			return found[i].name < found[j].name
+		if found[left].name != found[right].name {
+			return found[left].name < found[right].name
 		}
-		return found[i].kind < found[j].kind
+		return found[left].kind < found[right].kind
 	})
 	return found, nil
 }
@@ -306,11 +306,11 @@ func printCounts(found []entry) {
 	for name := range totals {
 		names = append(names, name)
 	}
-	sort.Slice(names, func(i, j int) bool { return totals[names[i]]["all"] > totals[names[j]]["all"] })
+	sort.Slice(names, func(left, right int) bool { return totals[names[left]]["all"] > totals[names[right]]["all"] })
 	for _, name := range names {
-		by := totals[name]
+		total := totals[name]
 		fmt.Printf("%4d  %-22s types %-4d funcs %-4d methods %-4d fields %-4d consts %-4d vars %d\n",
-			by["all"], name, by["type"], by["func"], by["method"], by["field"], by["const"], by["var"])
+			total["all"], name, total["type"], total["func"], total["method"], total["field"], total["const"], total["var"])
 	}
 }
 
