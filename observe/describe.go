@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/uhstray-io/stream/freshness"
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
@@ -47,6 +48,13 @@ type TableInfo struct {
 	// Expectations are the table's expectations with their condition
 	// text (planned pipelines), before any row is checked.
 	Expectations []Expectation
+	// Freshness is the bound the table's data contract declares, zero when
+	// it declares none. It is kept apart from Properties because the two
+	// are different promises: a freshness.* property is the operator's
+	// setting for this deployment, while a contract's bound is what the
+	// table promises its consumers, and so wins over it. A typed pipeline
+	// has no contracts, so this is always zero there.
+	Freshness freshness.Declaration
 }
 
 // trimParens drops one pair of parentheses around a whole expression:
@@ -174,6 +182,9 @@ func describePlan(ctx context.Context, pp *plan.Pipeline) *PipelineInfo {
 	seen := map[string]bool{}
 	for _, t := range pp.Tables {
 		ti := &TableInfo{Name: t.Name, Kind: kindOf(t.Kind), Location: t.Location, Properties: t.Properties}
+		if t.Contract != nil {
+			ti.Freshness = t.Contract.ServiceLevel.Freshness
+		}
 		for _, e := range t.Expectations {
 			x := Expectation{Name: e.Name, Policy: strings.ToLower(fmt.Sprint(e.Policy))}
 			if e.Cond != nil {

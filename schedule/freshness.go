@@ -72,7 +72,8 @@ func (pipeline *pipe) applyFreshness() error {
 		if err != nil {
 			return fmt.Errorf("schedule: pipeline %s, table %s: %w", pipeline.name, info.Name, err)
 		}
-		declaration := own.Inherit(pipeline.fresh)
+		own = resolveFreshness(info, own, pipeline.fresh)
+		declaration := own
 		if err := declaration.Validate(); err != nil {
 			return fmt.Errorf("schedule: pipeline %s, table %s: %w", pipeline.name, info.Name, err)
 		}
@@ -129,7 +130,24 @@ func (pipeline *pipe) tableFreshness(info *observe.TableInfo) freshness.Declarat
 		// fixed here, so fall back to the pipeline's declaration.
 		return pipeline.fresh
 	}
-	return own.Inherit(pipeline.fresh)
+	return resolveFreshness(info, own, pipeline.fresh)
+}
+
+// resolveFreshness combines the three levels that may declare a bound,
+// most specific first: the table's data contract, the table's own
+// freshness.* properties, then the pipeline's declaration.
+//
+// The contract wins because it is the promise a consumer reads, while a
+// property is the operator's setting for this deployment. A level that
+// states any bound keeps all of its own, so a contract's warn_after is
+// never paired with a pipeline's longer error_after.
+//
+// This is freshness.Resolve(contract, table, pipeline) written out. When
+// Resolve lands it replaces the body, and the two agree by construction -
+// the freshness package's TestResolveMatchesAChainOfInherit pins that a
+// chain of Inherit is exactly what Resolve computes.
+func resolveFreshness(info *observe.TableInfo, own, pipeline freshness.Declaration) freshness.Declaration {
+	return info.Freshness.Inherit(own.Inherit(pipeline))
 }
 
 // readsOfTable returns the sources a table reads, directly or through

@@ -133,6 +133,14 @@ func freshnessKeys() []string {
 // bareFreshness rewrites a message from the freshness package into the
 // vocabulary of the CONTRACT clause, which writes its keys without the
 // prefix.
+//
+// Only the known key names are rewritten, never the bare prefix wherever
+// it appears: a message may quote a value the user wrote, and stripping
+// the prefix out of "freshness.foo" as a value would report back
+// something they never typed.
 func bareFreshness(message string) string {
-	return strings.ReplaceAll(message, freshness.Prefix, "")
+	for _, key := range freshnessKeys() {
+		message = strings.ReplaceAll(message, freshness.Prefix+key, key)
+	}
+	return message
 }

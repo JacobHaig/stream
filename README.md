@@ -319,9 +319,15 @@ CONTRACT (
 ```
 
 A bound in the contract is what the table promises its consumers, so it
-wins over a table property and over the pipeline's own block. Unlike the
-structural promise it is never failed: late data is still correct data, so
-a breach is reported and the table keeps committing.
+wins over a `freshness.*` table property, which is the operator's setting
+for one deployment, and over the pipeline's own block. A level that states
+any bound keeps all of its own, so a contract's `warn_after` is never
+paired with a pipeline's longer `error_after`.
+
+Unlike the structural promise a service level is never failed: late data
+is still correct data, so a breach is reported and the table keeps
+committing. Tightening a bound costs no recompute either, because nothing
+in it can change a row.
 
 A table that declares no contract behaves exactly as it did before
 contracts existed. See [examples/contracts](examples/contracts/README.md)

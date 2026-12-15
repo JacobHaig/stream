@@ -104,3 +104,18 @@ func TestContractFreshnessErrorsSpeakTheClauseVocabulary(t *testing.T) {
 		})
 	}
 }
+
+// TestContractFreshnessErrorKeepsAValueIntact: the clause's errors are
+// rewritten from the prefixed vocabulary to the bare one, and that rewrite
+// must touch only key names. A value that happens to contain the prefix is
+// the user's own text and is reported back as they wrote it.
+func TestContractFreshnessErrorKeepsAValueIntact(t *testing.T) {
+	_, err := bindContract(t, "CREATE STREAMING TABLE t CONTRACT (id BIGINT NOT NULL, "+
+		"FRESHNESS (measure = 'freshness.warn_after')) AS SELECT * FROM a2;")
+	if err == nil {
+		t.Fatal("want an error for a measure that is not a measure, got none")
+	}
+	if !strings.Contains(err.Error(), "freshness.warn_after") {
+		t.Errorf("%q does not quote the value the user wrote", err)
+	}
+}
