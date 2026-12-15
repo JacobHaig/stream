@@ -28,6 +28,7 @@ export const kinds = () => catalog.kinds;
 export const functions = () => catalog.functions;
 export const kindOf = (name) => catalog.byName[name] || null;
 export const editable = () => catalog.editable;
+export const projectRoot = () => catalog.project;
 
 export function newNodeId() {
   const bytes = new Uint8Array(3);

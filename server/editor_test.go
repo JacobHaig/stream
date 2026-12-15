@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -389,5 +390,69 @@ func TestEditorWithoutAProjectCannotSave(t *testing.T) {
 	}](t, response)
 	if catalog.Editable {
 		t.Error("a server with no project folder should not claim it can save")
+	}
+}
+
+// The folder browser opens the project's folders, counts the files a
+// source could read in each, and never opens anything above the project.
+func TestEditorFoldersStayInsideTheProject(t *testing.T) {
+	testServer, project := editorServer(t)
+	type listing struct {
+		Path    string `json:"path"`
+		Parent  string `json:"parent"`
+		Top     bool   `json:"top"`
+		Folders []struct {
+			Name      string `json:"name"`
+			Path      string `json:"path"`
+			Full      string `json:"full"`
+			DataFiles int    `json:"data_files"`
+		} `json:"folders"`
+		DataFiles int `json:"data_files"`
+	}
+	open := func(inside string) (*http.Response, error) {
+		return http.Get(testServer.URL + "/api/editor/folders?path=" + url.QueryEscape(inside))
+	}
+
+	response, err := open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	top := decodeEditor[listing](t, response)
+	if !top.Top || len(top.Folders) != 1 || top.Folders[0].Name != "landing" {
+		t.Fatalf("the project's top folder lists %+v, want only landing (the engine's _lake is not a place files land)", top.Folders)
+	}
+
+	response, err = open("landing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	landing := decodeEditor[listing](t, response)
+	if landing.Parent != "" || len(landing.Folders) != 1 {
+		t.Fatalf("landing lists %+v with parent %q", landing.Folders, landing.Parent)
+	}
+	orders := landing.Folders[0]
+	if orders.Path != "landing/orders" || orders.DataFiles != 1 {
+		t.Errorf("landing/orders is %+v, want path landing/orders with 1 data file", orders)
+	}
+	if orders.Full != filepath.ToSlash(filepath.Join(project, "landing", "orders")) {
+		t.Errorf("landing/orders has full path %q", orders.Full)
+	}
+
+	for _, outside := range []string{"..", "../..", "landing/../..", "/"} {
+		response, err := open(outside)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if outside == "/" {
+			// A leading slash is read inside the project: it is the top.
+			if response.StatusCode != http.StatusOK {
+				t.Errorf("folders?path=%q = %s, want the project's top", outside, response.Status)
+			}
+			continue
+		}
+		if response.StatusCode != http.StatusNotFound {
+			t.Errorf("folders?path=%q = %s, want 404: the browser must not leave the project", outside, response.Status)
+		}
 	}
 }

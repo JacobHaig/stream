@@ -8,13 +8,19 @@
 // to; and it underlines the exact characters an error is about.
 
 import { h, clear } from '../util.js';
+import * as api from '../api.js';
 import { field as fieldRowOf, exprInput, emptyState, typeTag, typeahead } from '../components.js';
-import { kindOf, functions } from './model.js';
+import { kindOf, functions, editable, projectRoot } from './model.js';
 
 export function createPanel(host, handlers) {
   let node = null;
   let result = null;
   let problems = [];
+  // browsing is the folder browser that is open, if one is: which step and
+  // field it fills, and the folder it shows. It lives here and not in the
+  // browser's own elements because the panel is redrawn on every answer
+  // from the planner, and a redraw must not shut it.
+  let browsing = null;
 
   function draw() {
     const typing = whereTheCaretIs();
@@ -63,7 +69,10 @@ export function createPanel(host, handlers) {
   // field would fight the person who is using it.
   function whereTheCaretIs() {
     const active = host.ownerDocument.activeElement;
-    if (!active || !host.contains(active)) return null;
+    // Only a box being typed in has a caret to keep: a button inside a
+    // field (Browse, a folder, Use this folder) has a value of nothing,
+    // which would be written back over the field.
+    if (!active || !host.contains(active) || !active.matches('input, select, textarea')) return null;
     const owner = active.closest('[data-field]');
     if (!owner) return null;
     return {
@@ -164,6 +173,7 @@ export function createPanel(host, handlers) {
       });
       input.value = node.fields[spec.name] || '';
       row = fieldRowOf(label, input, { help: spec.help, error: problem && problem.message });
+      if (spec.type === 'folder' && editable()) addFolderBrowser(row, input, spec);
     }
     // The caret is put back after a redraw by looking the field up by
     // name, and the walkthrough drives the panel the same way.
@@ -184,6 +194,98 @@ export function createPanel(host, handlers) {
     if (problem) row.append(problemBox(problem, input, spec));
     return row;
   }
+
+  // ---- the folder browser --------------------------------------------
+
+  // addFolderBrowser puts a Browse button beside a folder field. It opens
+  // the project's folders under the field, each with the number of files
+  // a source can read in it, so the folder is picked, not typed.
+  function addFolderBrowser(row, input, spec) {
+    const browse = h('button', { class: 'btn', type: 'button', id: 'ed-browse-btn',
+      'aria-expanded': String(isBrowsing(spec)),
+      onclick: () => {
+        if (isBrowsing(spec)) { browsing = null; draw(); return; }
+        openFolder(spec, startingFolder(input.value));
+      } }, 'Browse\u2026');
+    const pick = h('div', { class: 'ed-folder-pick' });
+    input.replaceWith(pick);
+    pick.append(input, browse);
+    if (isBrowsing(spec)) pick.after(folderList(input, spec));
+  }
+
+  function isBrowsing(spec) {
+    return !!browsing && browsing.node === node.id && browsing.field === spec.name;
+  }
+
+  // startingFolder opens the browser where the field already points, when
+  // that is inside the project, and at the project's top otherwise.
+  function startingFolder(value) {
+    const root = (projectRoot() || '').replaceAll('\\', '/').replace(/\/$/, '');
+    const typed = (value || '').trim().replaceAll('\\', '/').replace(/\/$/, '');
+    if (root && typed.toLowerCase().startsWith(root.toLowerCase() + '/')) return typed.slice(root.length + 1);
+    return '';
+  }
+
+  async function openFolder(spec, inside) {
+    browsing = { node: node.id, field: spec.name, path: inside, listing: null, error: '' };
+    draw();
+    const asked = browsing;
+    try {
+      asked.listing = await api.get('/api/editor/folders?path=' + encodeURIComponent(inside));
+    } catch (error) {
+      // A folder that has gone (or was typed wrong) opens the top instead.
+      if (inside) return openFolder(spec, '');
+      asked.error = error.message;
+    }
+    if (browsing === asked) draw();
+  }
+
+  function folderList(input, spec) {
+    const box = h('div', { class: 'ed-folders', id: 'ed-folders', role: 'group', 'aria-label': 'Folders in the project' });
+    const listing = browsing.listing;
+    if (browsing.error) { box.append(h('p', { class: 'ed-over' }, browsing.error)); return box; }
+    if (!listing) { box.append(h('p', { class: 'ed-over' }, 'Reading the project\u2026')); return box; }
+
+    // The path so far, each part a way back up.
+    const crumbs = h('div', { class: 'ed-folder-crumbs' },
+      h('button', { type: 'button', 'data-path': '', onclick: () => openFolder(spec, '') }, 'project'));
+    let walked = '';
+    for (const part of listing.path ? listing.path.split('/') : []) {
+      walked = walked ? walked + '/' + part : part;
+      const target = walked;
+      crumbs.append(h('span', null, '/'),
+        h('button', { type: 'button', 'data-path': target, onclick: () => openFolder(spec, target) }, part));
+    }
+    box.append(crumbs);
+
+    const list = h('div', { class: 'ed-folder-list' });
+    if (!listing.top) {
+      list.append(h('button', { type: 'button', class: 'ed-folder-item', 'data-path': listing.parent,
+        onclick: () => openFolder(spec, listing.parent) }, h('b', null, '\u2191 up'), h('i', null, '')));
+    }
+    for (const folder of listing.folders) {
+      list.append(h('button', { type: 'button', class: 'ed-folder-item', 'data-path': folder.path,
+        title: folder.full, onclick: () => openFolder(spec, folder.path) },
+        h('b', null, folder.name),
+        h('i', null, folder.data_files ? filesText(folder.data_files) : '')));
+    }
+    if (!listing.folders.length) list.append(h('p', { class: 'ed-over' }, 'No folders inside this one.'));
+    box.append(list);
+
+    box.append(h('div', { class: 'ed-folder-foot' },
+      h('span', null, listing.data_files ? filesText(listing.data_files) + ' here' : 'No JSON or CSV files here'),
+      h('button', { type: 'button', class: 'btn', onclick: () => { browsing = null; draw(); } }, 'Cancel'),
+      h('button', { type: 'button', class: 'btn primary', id: 'ed-folder-use', disabled: listing.top || null,
+        onclick: () => {
+          browsing = null;
+          input.value = listing.full;
+          handlers.onField(node.id, spec.name, listing.full);
+          draw();
+        } }, 'Use this folder')));
+    return box;
+  }
+
+  function filesText(count) { return count + (count === 1 ? ' file' : ' files'); }
 
   // sigil marks what kind of text a field holds, so an expression box
   // never looks like a plain name box.
