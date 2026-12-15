@@ -147,7 +147,7 @@ func (c *Config) discoverPipelines() error {
 			Name:     filepath.Base(d.dir),
 			SQL:      []string{filepath.ToSlash(rel(c.Dir, d.dir))},
 			Files:    d.files,
-			Settings: c.Defaults,
+			Settings: c.Defaults.inherit(),
 		}
 		if prev, ok := byName[p.Name]; ok {
 			errs = append(errs, fmt.Errorf("two pipelines are named %s: %s and %s; rename one folder",

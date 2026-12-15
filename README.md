@@ -150,6 +150,83 @@ In Go the same triggers are `schedule.Every`, `schedule.OnArrival`,
 `schedule.Continuous`, `schedule.CronTrigger`, `schedule.Manual` and
 `schedule.Once`. See [examples/run-on-arrival](examples/run-on-arrival/).
 
+### Cost budgets
+
+A pipeline can declare what it may spend. The budget is part of the
+pipeline's definition, not a setting of the machine it runs on, so it
+travels with the code and is reviewed with it.
+
+```yaml
+defaults:
+  budget:
+    cpu: 2h                         # per day by default
+    memory: 8GiB                    # the live heap at the end of an epoch
+pipelines:
+  - name: ingest
+    sql: pipelines/ingest
+    budget:
+      storage: { limit: 1TiB, window: day, action: pause, warn_at: 80%, auto_resume: true }
+      epoch_duration: { limit: 45s, action: throttle }
+      s3_requests: { limit: 500000, window: month, action: fail }
+```
+
+A limit is a dimension, a number in that dimension's unit, a window and
+what to do when it is passed:
+
+| Dimension | Unit | Measured |
+|---|---|---|
+| `cpu` | a duration (`30s`, `2h`) | an estimate: process-wide CPU time, shared out |
+| `memory` | bytes (`4GiB`) | an estimate: the process heap at the end of an epoch |
+| `storage` | bytes | exactly: every byte the pipeline's tables and checkpoints hold |
+| `epoch_duration` | a duration | exactly |
+| `rows_per_epoch` | a count | exactly |
+| `s3_requests` | a count | exactly, charged to the pipeline that made the call |
+| `egress_bytes` | bytes | exactly |
+
+`window` is `epoch`, `hour`, `day` or `month` and resets on the UTC
+boundary; the default is `day` for the dimensions that add up and `epoch`
+for the rest. `action` is `warn` (the default), `throttle`, `pause` or
+`fail`. `warn_at` is the share of the limit that records a warning, 80% by
+default.
+
+Three things are worth knowing before you declare one.
+
+**A limit is passed by at most one epoch.** The epoch that crosses the line
+commits whole, and the action takes effect before the next epoch starts.
+Nothing stops a pipeline in the middle of an epoch, because that is what
+keeps the output exactly-once (ADR-0003, ADR-0020). If you want a tighter
+bound, make the epochs smaller with `epoch_duration` or `rows_per_epoch`.
+
+**`throttle` does not change the output.** It lengthens the trigger and
+asks the source for a smaller batch. The same changes are committed, over
+more epochs and more time.
+
+**`pause` survives a restart.** The breach and the window totals are
+written to the pipeline's event log, so a service that starts again finds
+the pipeline still paused, for the same reason and with the same figures.
+Resume it from the dashboard, with the API, or by raising the limit in
+`stream.yaml`. `auto_resume: true` starts it again by itself when the
+window resets, which the `epoch` window cannot do.
+
+In Go the same declaration is a pipeline option:
+
+```go
+p := stream.NewPipeline("ingest", stream.Storage(lake),
+    stream.Budget(
+        budget.StorageLimit(1<<40, budget.Pause, budget.In(budget.Day), budget.AutoResume()),
+        budget.EpochDurationLimit(45*time.Second, budget.Throttle),
+    ))
+```
+
+The dashboard shows each pipeline's budget, and `/metrics` carries
+`stream_budget_limit`, `stream_budget_usage`, `stream_budget_usage_ratio`,
+`stream_budget_state` and `stream_budget_breaches_total`. The usage series
+of `cpu` and `memory` carry `estimated="true"`: this process runs every
+pipeline, so those two are attributed, not measured. An update a budget
+fails carries the error kind `budget_exceeded`. A pipeline that declares no
+budget is measured for nothing and behaves exactly as it did before.
+See [examples/run-budgets](examples/run-budgets/).
+
 The same server runs inside a Go program with `server.New` (Go pipelines)
 or `server.FromConfig` (a loaded `stream.yaml`).
 

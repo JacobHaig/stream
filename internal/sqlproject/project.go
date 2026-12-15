@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	stream "github.com/uhstray-io/stream"
+	"github.com/uhstray-io/stream/budget"
 	"github.com/uhstray-io/stream/config"
 	"github.com/uhstray-io/stream/internal/catalog"
 	"github.com/uhstray-io/stream/internal/sql/ast"
@@ -54,6 +55,9 @@ type Spec struct {
 	Files       []string // absolute paths, in order
 	Parallelism int      // 0: Options.Parallelism, else the engine's default
 	Defaults    Defaults
+	// Budget is what the pipeline may spend (stream.Budget). The zero
+	// budget declares nothing.
+	Budget budget.Budget
 }
 
 // Defaults are pipeline-wide defaults for the tables that do not set their
@@ -109,7 +113,7 @@ func FromConfig(c *config.Config, open storage.Opener, configure func(*stream.Pi
 	}
 	specs := make([]Spec, len(c.Pipelines))
 	for i, p := range c.Pipelines {
-		specs[i] = Spec{Name: p.Name, Files: p.Files, Parallelism: p.Parallelism,
+		specs[i] = Spec{Name: p.Name, Files: p.Files, Parallelism: p.Parallelism, Budget: p.Budget,
 			Defaults: Defaults{RefreshPolicy: p.RefreshPolicy, OnViolation: p.Expectations.OnViolation,
 				SchemaEvolution: p.SchemaEvolution}}
 	}
@@ -183,8 +187,12 @@ func Load(o Options, specs []Spec) (*Project, error) {
 	}
 
 	parallelism := map[string]int{}
+	budgets := map[string]budget.Budget{}
 	for _, s := range specs {
 		parallelism[s.Name] = s.Parallelism
+		if !s.Budget.IsZero() {
+			budgets[s.Name] = s.Budget
+		}
 	}
 	evolution := map[string]row.Evolution{}
 	for _, s := range specs {
@@ -212,6 +220,9 @@ func Load(o Options, specs []Spec) (*Project, error) {
 		}
 		if n > 0 {
 			out = append(out, stream.Parallelism(n))
+		}
+		if declared, ok := budgets[sp.name]; ok {
+			out = append(out, stream.Budget(declared.Limits...))
 		}
 		return out
 	}

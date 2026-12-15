@@ -455,6 +455,45 @@ type Pipeline struct {
 	History []UpdatePoint `json:"history"`
 	// StateBytes is the size of the operator state at the last checkpoint.
 	StateBytes int64 `json:"state_bytes"`
+	// Budget is where the pipeline's cost budget stands, null for a
+	// pipeline that declares none.
+	Budget *Budget `json:"budget,omitempty"`
+}
+
+// Budget is where a pipeline's cost budget stands, for the API and the
+// dashboard.
+type Budget struct {
+	// State is the most severe state of its limits: ok, warned,
+	// throttled, paused or failed.
+	State  string        `json:"state"`
+	Limits []BudgetLimit `json:"limits"`
+	// Held is set when a limit stops the pipeline running, and HeldBy
+	// names its dimension.
+	Held   bool   `json:"held"`
+	HeldBy string `json:"held_by,omitempty"`
+	// Throttled is set when a limit whose action is throttle is over.
+	Throttled bool `json:"throttled"`
+	// AutoResume says the pipeline starts again by itself, and ResumesAt
+	// when: the reset of the holding limit's window.
+	AutoResume bool       `json:"auto_resume"`
+	ResumesAt  *time.Time `json:"resumes_at,omitempty"`
+}
+
+// BudgetLimit is one declared limit and what has been used against it.
+type BudgetLimit struct {
+	Dimension string `json:"dimension"`
+	Window    string `json:"window"`
+	Action    string `json:"action"`
+	// Unit says how Limit and Used are written: seconds, bytes or count.
+	Unit  string  `json:"unit"`
+	Limit float64 `json:"limit"`
+	Used  float64 `json:"used"`
+	Ratio float64 `json:"ratio"`
+	State string  `json:"state"`
+	// Estimated is true for cpu and memory, whose figures are
+	// process-wide and so cannot be split between pipelines exactly.
+	Estimated bool      `json:"estimated"`
+	WindowEnd time.Time `json:"window_end,omitzero"`
 }
 
 // UpdatePoint is one update in a sparkline.

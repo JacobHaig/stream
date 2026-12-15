@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/uhstray-io/stream/budget"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/table"
@@ -192,9 +193,11 @@ func (e *Engine) storageContext(ctx context.Context) context.Context {
 	return storage.WithOpener(ctx, e.cfg.opener)
 }
 
-// pipelineContext returns ctx with the opener of pipeline d: its own, else
-// the engine's.
+// pipelineContext returns ctx with the opener of pipeline d (its own, else
+// the engine's) and with d's name, so that a storage backend can charge
+// the requests and bytes it serves to the pipeline that caused them.
 func (e *Engine) pipelineContext(ctx context.Context, d *pipelineDef) context.Context {
+	ctx = storage.WithPipeline(ctx, d.name)
 	if p, ok := d.p.(openerOf); ok {
 		if o := p.Opener(); o != nil {
 			return storage.WithOpener(ctx, o)
@@ -324,6 +327,10 @@ type pipelineDef struct {
 	// tablePolicies are the per-table maintenance policies set with
 	// ManageTable, over the engine's ManagedTables default.
 	tablePolicies map[string]table.Policy
+	// budget is what the pipeline may spend, and budgetSet says it came
+	// from WithBudget rather than from the definition.
+	budget    budget.Budget
+	budgetSet bool
 
 	status Status // guarded by Engine.mu
 
@@ -356,6 +363,10 @@ func (e *Engine) add(p Pipeline, trigger Trigger, opts []PipelineOption) error {
 	}
 	if err := check(p); err != nil {
 		return fmt.Errorf("engine: %w", err)
+	}
+	d.budget = budgetOf(p, d)
+	if err := d.budget.Validate(); err != nil {
+		return fmt.Errorf("engine: pipeline %s: %w", d.name, err)
 	}
 	sh, err := shapeOf(p)
 	if err != nil {

@@ -4,7 +4,7 @@ import { h, fill, fmtNum, fmtBytes, fmtDur, fmtAgo, fmtIn, fmtTime, triggerText,
 import * as api from '../api.js';
 import { barChart } from '../charts.js';
 import { renderDAG, nodeTipHTML } from '../dag.js';
-import { kpi, card, table, stateBadge, causeText, controls, errorBox, pipelineLink, dot, whenCell } from '../components.js';
+import { kpi, card, table, stateBadge, causeText, controls, errorBox, pipelineLink, dot, whenCell, budgetCard, budgetBadge, budgetValue, worstLimit } from '../components.js';
 import { liveReloader } from './live.js';
 
 export async function mount(ctx) {
@@ -47,7 +47,7 @@ export async function mount(ctx) {
     const okRate = done.length ? done.filter((u) => u.state === 'completed').length / done.length : null;
     const head = h('div', { class: 'page-head' },
       h('div', null,
-        h('h1', null, name, stateBadge(p.state, { lg: true })),
+        h('h1', null, name, stateBadge(p.state, { lg: true }), p.budget ? budgetBadge(p.budget, { lg: true }) : null),
         h('div', { class: 'sub' },
           h('span', null, triggerText(p.trigger)),
           h('span', null, cur ? `update #${cur.id} running` : p.next_check ? 'next check ' + fmtIn(p.next_check) : 'no check scheduled'),
@@ -58,6 +58,11 @@ export async function mount(ctx) {
     const alerts = [];
     if (p.state === 'failed' && (p.error || last?.error)) alerts.push(errorBox(`Update #${last?.id ?? ''} failed`, p.error || last.error));
     if (p.state === 'waiting' && p.waiting) alerts.push(h('div', { class: 'warn-box' }, h('b', null, 'Waiting for input. '), p.waiting));
+    if (p.budget && p.budget.held) {
+      const limit = (p.budget.limits || []).find((l) => l.dimension === p.budget.held_by);
+      alerts.push(errorBox('Held by its cost budget',
+        limit ? `${limit.dimension} used ${budgetValue(limit.used, limit.unit)} of ${budgetValue(limit.limit, limit.unit)} ${limit.window === 'epoch' ? 'in one epoch' : 'in the current ' + limit.window}.` : ''));
+    }
     if (p.state === 'queued' && p.queued) alerts.push(h('div', { class: 'warn-box', style: { borderColor: 'var(--border-strong)', background: 'var(--surface-panel)' } }, h('b', { style: { color: 'var(--status-waiting-fg)' } }, 'Queued. '), p.queued.reason || ''));
 
     const kpis = h('div', { class: 'kpis' },
@@ -66,7 +71,8 @@ export async function mount(ctx) {
       kpi('Tables', String(p.graph.nodes.filter((n) => !['source', 'external'].includes(n.kind)).length), { d: `${p.sources.length} source${p.sources.length === 1 ? '' : 's'}` }),
       kpi('Backlog', fmtNum(p.backlog), { d: p.backlog ? 'waiting to be read' : 'caught up', accent: p.backlog > 5 ? 'failed' : null }),
       last && last.exp_passed + last.exp_failed ? kpi('Expectations', fmtNum(last.exp_failed) + ' failed', { d: `${plural(last.exp_passed, 'row')} passed`, accent: last.exp_failed ? 'failed' : null }) : kpi('Expectations', '—', { d: 'none checked' }),
-      kpi('Success rate', okRate == null ? '—' : (okRate * 100).toFixed(0) + '%', { d: done.length ? `last ${plural(done.length, 'finished update')}` : 'no finished updates' }));
+      kpi('Success rate', okRate == null ? '—' : (okRate * 100).toFixed(0) + '%', { d: done.length ? `last ${plural(done.length, 'finished update')}` : 'no finished updates' }),
+      budgetKPI(p.budget));
 
     const graph = graphOf(p, links);
     const sig = JSON.stringify(graph.nodes.map((n) => [n.id, n.status, n.rows, n.duration_ms, n.decision?.kind]));
@@ -124,7 +130,18 @@ export async function mount(ctx) {
           h('div', { class: 'stack' }, card('Update duration', durChart), card('Rows added and removed', rowsChart)),
           card('Run history', rail, { flush: true, hint: `${ups.length} shown` })),
         card('Sources', table(srcCols, p.sources, { empty: 'No sources.' }), { flush: true, hint: `total backlog ${fmtNum(sum(p.sources, (s) => Math.max(0, s.backlog || 0)))}${sum(p.sources, (s) => s.backlog_bytes || 0) ? ' · ' + fmtBytes(sum(p.sources, (s) => s.backlog_bytes || 0)) : ''}` }),
+        p.budget ? budgetCard(p.budget) : null,
         p.config ? card('Configuration', h('pre', { class: 'code' }, JSON.stringify(p.config, null, 2))) : null));
+  }
+
+  // budgetKPI is the tightest of a pipeline's limits, beside the rest.
+  function budgetKPI(b) {
+    if (!b) return null;
+    const worst = worstLimit(b);
+    if (!worst) return kpi('Budget', '—', { d: 'no limits declared' });
+    return kpi('Budget used', (Math.min(worst.ratio || 0, 9.99) * 100).toFixed(0) + '%',
+      { d: `${worst.dimension}: ${budgetValue(worst.used, worst.unit)} of ${budgetValue(worst.limit, worst.unit)}`,
+        accent: b.held ? 'failed' : worst.ratio >= 0.8 ? 'waiting' : null });
   }
 
   await load();

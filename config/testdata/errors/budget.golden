@@ -1,0 +1,8 @@
+budget.yaml:3:10: defaults.budget.cpu: invalid duration "10 minutes": remove the spaces (write durations like 30s, 2h or 1h30m)
+budget.yaml:6:15: defaults.budget.memory.window must be one of epoch, hour, day, month, not "fortnight"
+budget.yaml:9:15: defaults.budget.storage.action must be one of warn, throttle, pause, fail, not "explode"
+budget.yaml:11:7: defaults.budget.rows_per_epoch.warn_at must be more than 0% and at most 100%, not 150%
+budget.yaml:13:5: unknown key "disk" in defaults.budget (known keys: cpu, memory, storage, epoch_duration, rows_per_epoch, s3_requests, egress_bytes)
+budget.yaml:19:9: pipelines[0].budget.egress_bytes.limit must be more than 0, not 0B
+budget.yaml:21:9: pipelines[0].budget.s3_requests.auto_resume only applies to the pause action, not to warn
+budget.yaml:24:9: pipelines[0].budget.epoch_duration.auto_resume needs a window that resets (hour, day or month); the epoch window resets every epoch

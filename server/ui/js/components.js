@@ -1,6 +1,6 @@
 // Shared UI pieces used by several pages.
 
-import { h, s, esc, fmtNum, fmtDur, fmtAgo, fmtTime, stateClass, typeFamily, label, DECISION_LABEL, CAUSE_LABEL, KIND_LABEL, ORIGIN_LABEL, plural } from './util.js';
+import { h, s, esc, fmtNum, fmtDur, fmtAgo, fmtTime, fmtBytes, fmtPct, fmtIn, stateClass, typeFamily, label, DECISION_LABEL, CAUSE_LABEL, KIND_LABEL, ORIGIN_LABEL, plural } from './util.js';
 import { tip } from './charts.js';
 import * as api from './api.js';
 
@@ -268,4 +268,88 @@ export function pipelineLink(p, text) { return h('a', { href: `#/pipeline/${enco
 export function whenCell(t) {
   const el = h('span', { class: 'nowrap', title: fmtTime(t, true) }, fmtAgo(t));
   return el;
+}
+
+// Cost budgets
+//
+// A budget is a promise about resources, so the dashboard shows the
+// promise and the distance left, never a number on its own. Every limit
+// carries the unit its figures are written in, and cpu and memory say
+// they are estimates: they are read from the whole process and shared out
+// between the pipelines, so an exact-looking figure would be a lie.
+
+// BUDGET_STATE maps a budget state onto the state classes the design
+// system already has, so a budget needs no colour of its own.
+const BUDGET_STATE = { ok: 'ok', warned: 'waiting', throttled: 'waiting', paused: 'paused', failed: 'failed' };
+const BUDGET_STATE_TEXT = { ok: 'Within budget', warned: 'Near the limit', throttled: 'Throttled', paused: 'Paused by budget', failed: 'Stopped by budget' };
+const DIMENSION_TEXT = {
+  cpu: 'CPU time', memory: 'Memory', storage: 'Storage', epoch_duration: 'Epoch duration',
+  rows_per_epoch: 'Rows per epoch', s3_requests: 'Object store requests', egress_bytes: 'Bytes read out',
+};
+const WINDOW_TEXT = { epoch: 'each epoch', hour: 'this hour', day: 'today', month: 'this month' };
+const ACTION_TEXT = { warn: 'warn only', throttle: 'run slower', pause: 'pause the pipeline', fail: 'fail the update' };
+
+// budgetValue writes a figure in the unit its limit is declared in.
+export function budgetValue(value, unit) {
+  if (value == null) return '—';
+  if (unit === 'bytes') return fmtBytes(value);
+  if (unit === 'seconds') return fmtDur(value * 1000);
+  return fmtNum(value);
+}
+
+// budgetBadge is the one-word state of a pipeline's budget.
+export function budgetBadge(b, o = {}) {
+  if (!b) return null;
+  const cls = BUDGET_STATE[b.state] || 'idle';
+  return h('span', { class: 'badge st-' + cls + (o.lg ? ' lg' : ''), title: budgetTitle(b) }, BUDGET_STATE_TEXT[b.state] || b.state);
+}
+
+function budgetTitle(b) {
+  if (b.held) return `Held by the ${DIMENSION_TEXT[b.held_by] || b.held_by} budget` + (b.auto_resume && b.resumes_at ? `, resuming ${fmtIn(b.resumes_at)}` : ', until someone resumes it');
+  if (b.throttled) return 'Over a limit whose action is to run slower';
+  const worst = worstLimit(b);
+  return worst ? `${DIMENSION_TEXT[worst.dimension] || worst.dimension}: ${fmtPct(worst.ratio, 0)} of the limit ${WINDOW_TEXT[worst.window] || worst.window}` : 'Within budget';
+}
+
+// worstLimit is the limit closest to being passed.
+export function worstLimit(b) {
+  let worst = null;
+  for (const one of b.limits || []) if (!worst || (one.ratio || 0) > (worst.ratio || 0)) worst = one;
+  return worst;
+}
+
+// budgetMeter is a bar of how much of one limit has been used. It is
+// clamped at the limit, with the overshoot called out in the label: a bar
+// longer than its track would say nothing a number does not.
+export function budgetMeter(limit) {
+  const ratio = Math.max(0, limit.ratio || 0);
+  const filled = Math.min(1, ratio);
+  const cls = ratio >= 1 ? BUDGET_STATE[limit.state] || 'failed' : ratio >= 0.8 ? 'waiting' : 'ok';
+  return h('div', { class: 'meter', title: `${budgetValue(limit.used, limit.unit)} of ${budgetValue(limit.limit, limit.unit)}` },
+    h('span', { class: 'st-' + cls, style: { width: (filled * 100).toFixed(1) + '%', background: 'var(--state-color)' } }));
+}
+
+// budgetCard shows every declared limit of a pipeline, what it has used
+// and what happens when it is passed.
+export function budgetCard(b) {
+  if (!b) return null;
+  const cols = [
+    {
+      label: 'Limit', render: (l) => h('div', null,
+        h('div', { class: 'name' }, DIMENSION_TEXT[l.dimension] || l.dimension,
+          l.estimated ? h('span', { class: 'chip', title: 'cpu and memory are read from the whole process, so a per-pipeline figure is attributed, not measured' }, 'estimate') : null),
+        h('div', { class: 'sub' }, `${budgetValue(l.limit, l.unit)} ${WINDOW_TEXT[l.window] || l.window} · ${ACTION_TEXT[l.action] || l.action}`)),
+    },
+    { label: 'Used', num: true, render: (l) => h('div', null, h('b', null, budgetValue(l.used, l.unit)), h('div', { class: 'sub' }, fmtPct(l.ratio, 0))) },
+    { label: 'Against the limit', render: (l) => budgetMeter(l) },
+    { label: 'State', render: (l) => h('span', { class: 'badge st-' + (BUDGET_STATE[l.state] || 'idle') }, BUDGET_STATE_TEXT[l.state] || l.state) },
+    { label: 'Window resets', render: (l) => (l.window === 'epoch' ? h('span', { class: 'muted' }, 'every epoch') : whenCell(l.window_end)) },
+  ];
+  const note = b.held
+    ? `Held by the ${DIMENSION_TEXT[b.held_by] || b.held_by} budget. ` + (b.auto_resume && b.resumes_at ? `It starts again ${fmtIn(b.resumes_at)}, when the window resets.` : 'Resume it, or raise the limit in stream.yaml.')
+    : b.throttled ? 'Over a limit whose action is to run slower: the same work, spread over longer. The output does not change.' : '';
+  return card('Cost budget', h('div', null,
+    note ? h('div', { class: 'warn-box', style: { marginBottom: 'var(--space-4)' } }, note) : null,
+    table(cols, b.limits || [], { empty: 'No limits declared.' })),
+    { hint: `${plural((b.limits || []).length, 'limit')} declared`, tools: budgetBadge(b) });
 }

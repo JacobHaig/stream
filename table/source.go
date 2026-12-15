@@ -118,6 +118,17 @@ func (t *feed) store(ctx context.Context) (*store, error) {
 }
 
 func (t *feed) latest(ctx context.Context, from []byte) ([]byte, error) {
+	return t.latestWithin(ctx, from, 0)
+}
+
+// latestWithin is latest, stopping at most parts data-changing versions
+// past from. 0 means no bound of its own; MaxCommitsPerEpoch still
+// applies, and the smaller of the two wins.
+func (t *feed) latestWithin(ctx context.Context, from []byte, parts int) ([]byte, error) {
+	bound := t.cfg.maxCommits
+	if parts > 0 && (bound <= 0 || parts < bound) {
+		bound = parts
+	}
 	var to offset
 	n := 0
 	f, err := t.after(ctx, from, func(v int64, c Commit) bool {
@@ -126,7 +137,7 @@ func (t *feed) latest(ctx context.Context, from []byte) ([]byte, error) {
 			return true
 		}
 		to.Version, n = v, n+1
-		return t.cfg.maxCommits <= 0 || n < t.cfg.maxCommits
+		return bound <= 0 || n < bound
 	})
 	if err != nil {
 		return nil, err
@@ -259,6 +270,15 @@ var _ typed.AppendOnlySource = (*tableSource[int])(nil)
 
 func (t *tableSource[T]) Latest(ctx context.Context, from typed.Offset) (typed.Offset, error) {
 	return t.latest(ctx, from)
+}
+
+// LatestWithin stops at most parts data-changing versions past from. The
+// engine calls it instead of Latest for a pipeline a cost budget is
+// throttling, so that the epoch reads a smaller batch. Which versions an
+// epoch takes changes nothing about what the pipeline finally commits: a
+// smaller batch is more epochs over the same changes.
+func (t *tableSource[T]) LatestWithin(ctx context.Context, from typed.Offset, parts int) (typed.Offset, error) {
+	return t.latestWithin(ctx, from, parts)
 }
 
 func (t *tableSource[T]) Read(ctx context.Context, from, to typed.Offset) (zset.Batch[T], error) {

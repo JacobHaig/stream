@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/uhstray-io/stream/budget"
 )
 
 // YAML writes the effective config, with every default filled in, in the
@@ -91,6 +93,26 @@ func writeSettings(b *strings.Builder, indent int, s Settings) {
 	fmt.Fprintf(b, "%srefresh_policy: %s\n", pad, s.RefreshPolicy)
 	fmt.Fprintf(b, "%sschema_evolution: %s\n", pad, s.SchemaEvolution)
 	fmt.Fprintf(b, "%sexpectations:\n%s  on_violation: %s\n", pad, pad, s.Expectations.OnViolation)
+	writeBudget(b, pad, s.Budget)
+}
+
+// writeBudget writes a budget back as the mapping the decoder reads, with
+// every field spelled out: a value this file leaves out is one its reader
+// has to go and look up.
+func writeBudget(out *strings.Builder, pad string, declared budget.Budget) {
+	if declared.IsZero() {
+		return
+	}
+	fmt.Fprintf(out, "%sbudget:\n", pad)
+	for _, limit := range declared.Limits {
+		fmt.Fprintf(out, "%s  %s: { limit: %s, window: %s, action: %s, warn_at: %s",
+			pad, limit.Dimension, budget.Format(limit.Dimension.Unit(), limit.Value),
+			limit.Window, limit.Action, budget.FormatRatio(limit.WarnRatio))
+		if limit.AutoResume {
+			out.WriteString(", auto_resume: true")
+		}
+		out.WriteString(" }\n")
+	}
 }
 
 // quote writes s as a double-quoted scalar that Parse reads back as s,

@@ -1,0 +1,26 @@
+defaults:
+  budget:
+    cpu: 10 minutes
+    memory:
+      limit: 4GiB
+      window: fortnight
+    storage:
+      limit: 1TiB
+      action: explode
+    rows_per_epoch:
+      limit: 1_000_000
+      warn_at: 150%
+    disk:
+      limit: 1GiB
+pipelines:
+  - name: sales
+    budget:
+      egress_bytes:
+        limit: 0
+      s3_requests:
+        limit: 1000
+        auto_resume: true
+      epoch_duration:
+        limit: 30s
+        action: pause
+        auto_resume: true

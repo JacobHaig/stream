@@ -1130,9 +1130,11 @@ func levelOf(t engine.EventType) string {
 	switch t {
 	case engine.EventEpochFailed, engine.EventRunFailed:
 		return "error"
-	case engine.EventEpochRetry:
+	case engine.EventBudgetFailed:
+		return "error"
+	case engine.EventEpochRetry, engine.EventBudgetWarned, engine.EventBudgetThrottled, engine.EventBudgetPaused:
 		return "warn"
-	case engine.EventEpochSkipped, engine.EventEpochStarted, engine.EventEpochPlanned:
+	case engine.EventEpochSkipped, engine.EventEpochStarted, engine.EventEpochPlanned, engine.EventBudgetUsage:
 		return "debug"
 	}
 	return "info"

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/uhstray-io/stream/budget"
 	"github.com/uhstray-io/stream/internal/catalog"
 	"github.com/uhstray-io/stream/internal/sql/ast"
 	"github.com/uhstray-io/stream/internal/sql/bind"
@@ -35,6 +36,9 @@ type Pipeline struct {
 	// readDefaults are read_files options for every file source of the
 	// pipeline that does not set them itself.
 	readDefaults map[string]string
+	// budget is what the pipeline may spend (stream.Budget). The zero
+	// budget declares nothing.
+	budget budget.Budget
 
 	tables []*tableDef
 	byName map[string]*tableDef
@@ -92,6 +96,31 @@ func DefaultReadOptions(opts ...ReadOption) PipelineOption {
 		}
 	}
 }
+
+// Budget declares what the pipeline may spend and what happens when it
+// spends more. The engine measures each committed epoch, compares the
+// window total with the declaration, and warns, throttles, pauses or fails
+// between epochs.
+//
+//	p := stream.NewPipeline("shop", stream.Budget(
+//		budget.CPULimit(10*time.Minute, budget.Pause, budget.In(budget.Day)),
+//		budget.StorageLimit(50<<30, budget.Warn),
+//	))
+//
+// Limits on the same dimension replace each other, so a later Budget adds
+// to an earlier one rather than throwing it away. A pipeline that declares
+// none behaves exactly as it did before budgets existed.
+func Budget(limits ...budget.Limit) PipelineOption {
+	return func(pipeline *Pipeline) {
+		for _, limit := range limits {
+			pipeline.budget.Set(limit)
+		}
+	}
+}
+
+// Budget returns the pipeline's declared budget. The engine reads it when
+// the pipeline is added.
+func (pipeline *Pipeline) Budget() budget.Budget { return pipeline.budget }
 
 // Opener returns the pipeline's storage opener, or nil when it uses the
 // default (or the one its context carries).

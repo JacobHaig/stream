@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/uhstray-io/stream/budget"
 )
 
 // Parse parses and validates a config file's contents. It does not touch
@@ -393,7 +395,7 @@ func (d *decoder) settings(n *node, what string, s *Settings) {
 	d.mapping(n, what, settingKeys, func(key string, v *node) { d.setting(key, v, what, s) })
 }
 
-var settingKeys = []string{"trigger", "parallelism", "refresh_policy", "schema_evolution", "expectations"}
+var settingKeys = []string{"trigger", "parallelism", "refresh_policy", "schema_evolution", "expectations", "budget"}
 
 func (d *decoder) setting(key string, v *node, what string, s *Settings) {
 	what += "." + key
@@ -410,7 +412,126 @@ func (d *decoder) setting(key string, v *node, what string, s *Settings) {
 		d.mapping(v, what, []string{"on_violation"}, func(key string, v *node) {
 			d.oneOf(v, what+"."+key, []string{ViolationWarn, ViolationDrop, ViolationFail}, &s.Expectations.OnViolation)
 		})
+	case "budget":
+		d.budget(v, what, &s.Budget)
 	}
+}
+
+// budgetKeys are the dimensions a budget may limit, as written in the file.
+var budgetKeys = func() []string {
+	out := make([]string, 0, len(budget.Dimensions))
+	for _, dimension := range budget.Dimensions {
+		out = append(out, string(dimension))
+	}
+	return out
+}()
+
+// limitKeys are the keys of one limit.
+var limitKeys = []string{"limit", "window", "action", "warn_at", "auto_resume"}
+
+// budget decodes a budget mapping: one entry per dimension, each either a
+// bare limit (`cpu: 10m`) or a mapping with limit, window, action, warn_at
+// and auto_resume.
+//
+// A pipeline's own entry replaces the default for that dimension whole,
+// rather than merging field by field. A half-inherited limit — this
+// pipeline's number with the project's action — is the kind of thing
+// nobody means and everybody has to go and look up.
+func (dec *decoder) budget(block *node, what string, declared *budget.Budget) {
+	dec.mapping(block, what, budgetKeys, func(key string, entry *node) {
+		dimension := budget.Dimension(key)
+		limit, found := dec.limit(entry, what+"."+key, dimension)
+		if !found {
+			return
+		}
+		if err := limit.Validate(); err != nil {
+			for _, line := range strings.Split(err.Error(), "\n") {
+				dec.errorf(entry, "%s", strings.Replace(line, "budget."+key, what+"."+key, 1))
+			}
+			return
+		}
+		declared.Set(limit)
+	})
+}
+
+// limit decodes one dimension's entry.
+func (dec *decoder) limit(entry *node, what string, dimension budget.Dimension) (budget.Limit, bool) {
+	limit := budget.Limit{Dimension: dimension, Window: dimension.DefaultWindow(),
+		Action: budget.DefaultAction, WarnRatio: budget.DefaultWarnRatio}
+	if entry.null {
+		dec.errorf(entry, "%s needs a limit, such as { limit: 10m, action: pause }", what)
+		return limit, false
+	}
+	if entry.kind == scalarNode {
+		return limit, dec.limitValue(entry, what, &limit)
+	}
+	seen := false
+	dec.mapping(entry, what, limitKeys, func(key string, given *node) {
+		field := what + "." + key
+		switch key {
+		case "limit":
+			seen = dec.limitValue(given, field, &limit)
+		case "window":
+			var window string
+			dec.oneOf(given, field, windowNames(), &window)
+			if window != "" {
+				limit.Window = budget.Window(window)
+			}
+		case "action":
+			var action string
+			dec.oneOf(given, field, actionNames(), &action)
+			if action != "" {
+				limit.Action = budget.Action(action)
+			}
+		case "warn_at":
+			if text, found := dec.scalar(given, field); found {
+				ratio, err := budget.ParseRatio(text)
+				if err != nil {
+					dec.errorf(given, "%s: %v", field, err)
+					return
+				}
+				limit.WarnRatio = ratio
+			}
+		case "auto_resume":
+			dec.boolean(given, field, &limit.AutoResume)
+		}
+	})
+	if !seen && len(dec.errs) == 0 {
+		dec.errorf(entry, "%s needs a limit, such as { limit: 10m, action: pause }", what)
+	}
+	return limit, seen
+}
+
+// limitValue reads the number of a limit in its dimension's unit.
+func (dec *decoder) limitValue(given *node, what string, limit *budget.Limit) bool {
+	text, found := dec.scalar(given, what)
+	if !found {
+		dec.errorf(given, "%s needs a limit, such as { limit: 10m, action: pause }", what)
+		return false
+	}
+	value, err := budget.ParseValue(limit.Dimension, text)
+	if err != nil {
+		dec.errorf(given, "%s: %v", what, err)
+		return false
+	}
+	limit.Value = value
+	return true
+}
+
+func windowNames() []string {
+	out := make([]string, 0, len(budget.Windows))
+	for _, window := range budget.Windows {
+		out = append(out, string(window))
+	}
+	return out
+}
+
+func actionNames() []string {
+	out := make([]string, 0, len(budget.Actions))
+	for _, action := range budget.Actions {
+		out = append(out, string(action))
+	}
+	return out
 }
 
 // trigger decodes `continuous`, `manual`, `on_arrival`, or a mapping with
@@ -528,7 +649,7 @@ func (d *decoder) pipelines(n *node, c *Config) {
 			continue
 		}
 		before := len(d.errs)
-		p := &Pipeline{Line: it.line, Settings: c.Defaults}
+		p := &Pipeline{Line: it.line, Settings: c.Defaults.inherit()}
 		var sqlNode *node
 		d.mapping(it, what, append([]string{"name", "sql"}, settingKeys...), func(key string, v *node) {
 			switch key {

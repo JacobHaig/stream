@@ -38,6 +38,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/uhstray-io/stream/budget"
 	"github.com/uhstray-io/stream/engine"
 	"github.com/uhstray-io/stream/observe"
 	"github.com/uhstray-io/stream/storage"
@@ -192,6 +193,19 @@ type pipe struct {
 	nodeState   []observe.NodeState // per node, at the last checkpoint read
 	done        bool                // a once pipeline that ran
 	refreshing  bool                // a full refresh is pending or running
+
+	// The pipeline's cost budget (see budget.go). budget is what it
+	// declared; the rest is where it stands, read from the event log at
+	// start and followed from the engine's events after that.
+	budget        budget.Budget
+	budgetStatus  []budget.Status
+	budgetState   budget.State
+	budgetHeld    bool // a limit holds the pipeline: it is paused for budget
+	budgetLimit   budget.Limit
+	budgetAuto    bool      // the holding limit resumes by itself at the window reset
+	budgetUntil   time.Time // when that window resets
+	throttled     bool      // a throttling limit is over: check less often
+	throttleUntil time.Time
 }
 
 // request is an update asked for by a person, an upstream or the start.
@@ -239,7 +253,11 @@ func (s *Service) Add(ctx context.Context, p engine.Pipeline, t Trigger, opts ..
 		return fmt.Errorf("schedule: pipeline %s: %w", p.Name(), err)
 	}
 	pp := &pipe{s: s, name: p.Name(), p: p, trig: t, info: info, wake: make(chan struct{}, 1),
-		firstDone: make(chan struct{}), state: observe.PipelineIdle, sources: map[string]*observe.SourceStatus{}}
+		firstDone: make(chan struct{}), state: observe.PipelineIdle, sources: map[string]*observe.SourceStatus{},
+		budget: engine.BudgetOf(p), budgetState: budget.StateOK}
+	if err := pp.budget.Validate(); err != nil {
+		return fmt.Errorf("schedule: pipeline %s: %w", pp.name, err)
+	}
 	for _, o := range opts {
 		o(pp)
 	}
@@ -478,6 +496,9 @@ func (s *Service) Run(ctx context.Context) error {
 			s.setStateBytes(p, cp)
 		}
 	}
+	// A pipeline a budget held when this service last stopped is held now:
+	// the hold lives in the event log, with the usage that caused it.
+	s.loadBudgetState(ctx, pipes)
 
 	// One engine runs every update.
 	opts := append([]engine.Option{engine.Checkpoints(s.cfg.checkpoints), engine.Logger(s.cfg.log),
@@ -591,10 +612,24 @@ func (p *pipe) loop(ctx, hard context.Context) {
 		}
 		var timer <-chan time.Time
 		var t *time.Timer
-		if p.request == nil && !p.paused {
+		switch budgetWake := p.budgetWake(); {
+		case !budgetWake.IsZero():
+			// Paused by a budget that resumes by itself: the only thing
+			// this pipeline waits for is its window reset.
+			p.next = budgetWake
+			t = time.NewTimer(time.Until(budgetWake))
+			timer = t.C
+		case p.request == nil && !p.paused:
 			if next, ok := p.trig.next(lastCheck, s.cfg.idle); ok {
 				if p.failures > 0 {
 					next = laterOf(next, p.lastFail.Add(backoff(s.cfg.failBackoff, p.failures)))
+				}
+				if p.throttled {
+					// Over a limit whose action is throttle: the same work,
+					// spread over longer. The epochs also read smaller
+					// batches (engine, boundedSource), and neither changes
+					// what the pipeline finally commits.
+					next = laterOf(next, lastCheck.Add(p.throttleDelay(s.cfg.idle)))
 				}
 				p.next = next
 				t = time.NewTimer(time.Until(next))
@@ -602,7 +637,7 @@ func (p *pipe) loop(ctx, hard context.Context) {
 			} else {
 				p.next = time.Time{}
 			}
-		} else {
+		default:
 			p.next = time.Time{}
 		}
 		s.publish(p)
@@ -623,6 +658,9 @@ func (p *pipe) loop(ctx, hard context.Context) {
 		}
 		if ctx.Err() != nil {
 			return
+		}
+		if s.liftBudgetPause(ctx, p) {
+			continue // the window reset: plan the next check from scratch
 		}
 
 		s.mu.Lock()
@@ -1159,6 +1197,9 @@ func (s *Service) handleEvent(ev engine.Event) {
 			p.waiting = ev.Message
 		}
 		s.mu.Unlock()
+	case engine.EventBudgetUsage, engine.EventBudgetWarned, engine.EventBudgetThrottled,
+		engine.EventBudgetPaused, engine.EventBudgetFailed, engine.EventBudgetResumed:
+		s.handleBudgetEvent(p, ev)
 	}
 }
 
@@ -1455,10 +1496,16 @@ func (s *Service) Pause(name string) error {
 }
 
 // Resume lets the pipeline run again.
+//
+// A pipeline a cost budget held is resumed through the engine, which
+// records the resume in the event log and keeps the limit that held it
+// quiet until its window resets. Without that quiet the next epoch would
+// pass the same window total again and a resume would buy one epoch.
 func (s *Service) Resume(name string) error {
 	s.mu.Lock()
 	p, err := s.get(name)
-	if err == nil {
+	held := err == nil && p.budgetHeld
+	if err == nil && !held {
 		p.paused = false
 		if p.state == observe.PipelinePaused {
 			s.setState(p, observe.PipelineIdle)
@@ -1466,10 +1513,16 @@ func (s *Service) Resume(name string) error {
 		s.wakeLocked(p)
 	}
 	s.mu.Unlock()
-	if err == nil {
-		s.rec.ServiceEvent(name, "resumed", "info", "resumed")
+	if err != nil {
+		return err
 	}
-	return err
+	if held {
+		if err := s.resumeBudget(context.Background(), p); err != nil {
+			return err
+		}
+	}
+	s.rec.ServiceEvent(name, "resumed", "info", "resumed")
+	return nil
 }
 
 // Cancel stops the running or queued update of the pipeline. The engine
@@ -1677,7 +1730,7 @@ func (s *Service) snapshot(p *pipe) observe.Pipeline {
 	out := observe.Pipeline{Name: p.name, State: p.state, Paused: p.paused, Trigger: p.trig.API(),
 		Origin: p.origin, Path: p.path, Upstreams: nonNil(p.upstreams), Downstreams: nonNil(p.downstreams),
 		Tables: len(p.info.Tables), Sources: len(p.info.Sources), Queued: p.queued, StateBytes: p.stateBytes,
-		History: []observe.UpdatePoint{}}
+		History: []observe.UpdatePoint{}, Budget: p.budgetView()}
 	if !p.next.IsZero() {
 		n := p.next.UTC()
 		out.NextCheck = &n

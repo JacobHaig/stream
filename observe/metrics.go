@@ -4,9 +4,11 @@ import (
 	"context"
 	"runtime/metrics"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
+	"github.com/uhstray-io/stream/budget"
 	m "github.com/uhstray-io/stream/internal/metrics"
 	"github.com/uhstray-io/stream/table"
 )
@@ -54,6 +56,17 @@ type Metrics struct {
 	TableVersions      *m.GaugeVec     // pipeline, table
 	TableLastCommit    *m.GaugeVec     // pipeline, table
 	EventLogDropped    *m.CounterVec   // pipeline
+	BudgetLimit        *m.GaugeVec     // pipeline, dimension, window, action, unit, estimated
+	BudgetUsage        *m.GaugeVec     // pipeline, dimension, window, estimated
+	BudgetRatio        *m.GaugeVec     // pipeline, dimension, window
+	BudgetState        *m.GaugeVec     // pipeline, state
+	BudgetBreaches     *m.CounterVec   // pipeline, dimension, action
+
+	// budgetSeries remembers which budget series a pipeline has, so that
+	// a limit that is taken out of the declaration takes its series with
+	// it rather than freezing at its last value.
+	budgetMu     sync.Mutex
+	budgetSeries map[string][][]string
 
 	rt *runtimeReader
 }
@@ -99,6 +112,11 @@ func NewMetrics() *Metrics {
 	x.TableVersions = reg.Gauge("stream_table_versions", "Latest version of a table.", "pipeline", "table")
 	x.TableLastCommit = reg.Gauge("stream_table_last_commit_timestamp_seconds", "Unix time of a table's last commit.", "pipeline", "table")
 	x.EventLogDropped = reg.Counter("stream_event_log_dropped_lines_total", "Lines of the event log that could not be read, such as a line a crash left half written. The run model is missing what they held.", "pipeline")
+	x.BudgetLimit = reg.Gauge("stream_budget_limit", "A pipeline's declared limit, in the unit of the label: seconds, bytes or a count. estimated is true for cpu and memory, whose figures are process-wide.", "pipeline", "dimension", "window", "action", "unit", "estimated")
+	x.BudgetUsage = reg.Gauge("stream_budget_usage", "What the pipeline has used against a limit in the current window, in the same unit. estimated is true for cpu and memory.", "pipeline", "dimension", "window", "estimated")
+	x.BudgetRatio = reg.Gauge("stream_budget_usage_ratio", "Usage over the limit: 1 means the limit has been reached.", "pipeline", "dimension", "window")
+	x.BudgetState = reg.Gauge("stream_budget_state", "1 for the pipeline's current budget state, 0 for the others: ok, warned, throttled, paused, failed.", "pipeline", "state")
+	x.BudgetBreaches = reg.Counter("stream_budget_breaches_total", "Limits passed, by what the engine did: warn, throttle, pause or fail.", "pipeline", "dimension", "action")
 
 	reg.CounterFunc("process_cpu_seconds_total", "CPU time the process used (runtime/metrics estimate).", func() float64 { return x.rt.read().cpuSeconds })
 	reg.GaugeFunc("go_memstats_heap_alloc_bytes", "Bytes of live and unswept heap objects.", func() float64 { return float64(x.rt.read().heap) })
@@ -119,6 +137,73 @@ func (x *Metrics) SetPipelineState(pipeline string, state PipelineState) {
 		}
 		x.PipelineState.With(pipeline, string(s)).Set(v)
 	}
+}
+
+// SetBudget publishes where a pipeline's cost budget stands: one limit
+// gauge, one usage gauge and one ratio per declared limit, plus the
+// pipeline's overall budget state.
+//
+// Every usage series carries whether the figure is an estimate. CPU and
+// memory are read from the whole process, so a per-pipeline number for
+// them is attributed, not measured, and a dashboard that hides that would
+// be telling its reader something the engine does not know.
+func (metrics *Metrics) SetBudget(pipeline string, status []budget.Status, state budget.State) {
+	if metrics == nil {
+		return
+	}
+	series := make([][]string, 0, len(status)*3)
+	for _, one := range status {
+		dimension, window := string(one.Dimension), string(one.Window)
+		estimated := strconv.FormatBool(one.Estimated)
+		metrics.BudgetLimit.With(pipeline, dimension, window, string(one.Action), string(one.Unit), estimated).Set(one.Limit)
+		metrics.BudgetUsage.With(pipeline, dimension, window, estimated).Set(one.Used)
+		metrics.BudgetRatio.With(pipeline, dimension, window).Set(one.Ratio)
+		series = append(series,
+			[]string{"limit", pipeline, dimension, window, string(one.Action), string(one.Unit), estimated},
+			[]string{"usage", pipeline, dimension, window, estimated},
+			[]string{"ratio", pipeline, dimension, window})
+	}
+	for _, name := range budget.States {
+		value := 0.0
+		if name == state {
+			value = 1
+		}
+		metrics.BudgetState.With(pipeline, string(name)).Set(value)
+	}
+	metrics.forgetOldBudgetSeries(pipeline, series)
+}
+
+// CountBudgetBreach counts one limit the engine acted on.
+func (metrics *Metrics) CountBudgetBreach(pipeline string, dimension budget.Dimension, action budget.Action) {
+	if metrics == nil {
+		return
+	}
+	metrics.BudgetBreaches.With(pipeline, string(dimension), string(action)).Add(1)
+}
+
+// forgetOldBudgetSeries removes the series of limits the pipeline no
+// longer declares. A gauge left behind would keep reporting the last
+// value of a limit that is gone, which is worse than no value at all.
+func (metrics *Metrics) forgetOldBudgetSeries(pipeline string, current [][]string) {
+	metrics.budgetMu.Lock()
+	defer metrics.budgetMu.Unlock()
+	if metrics.budgetSeries == nil {
+		metrics.budgetSeries = map[string][][]string{}
+	}
+	for _, old := range metrics.budgetSeries[pipeline] {
+		if slices.ContainsFunc(current, func(now []string) bool { return slices.Equal(now, old) }) {
+			continue
+		}
+		switch old[0] {
+		case "limit":
+			metrics.BudgetLimit.Delete(old[1:]...)
+		case "usage":
+			metrics.BudgetUsage.Delete(old[1:]...)
+		case "ratio":
+			metrics.BudgetRatio.Delete(old[1:]...)
+		}
+	}
+	metrics.budgetSeries[pipeline] = current
 }
 
 // runtimeSample is one reading of runtime/metrics.

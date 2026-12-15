@@ -14,10 +14,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/uhstray-io/stream/budget"
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/internal/memstat"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
+	"github.com/uhstray-io/stream/storage/s3"
 )
 
 // permanentError marks an error that a retry cannot fix.
@@ -153,6 +155,19 @@ type runner struct {
 	proc         *processReader         // runtime/metrics, read once at each end of an epoch
 	procStart    processSample          // the reading at the start of the current epoch
 	maint        *maintainer            // table maintenance, off the commit path; nil when no table is managed
+	// budgets folds the pipeline's per-epoch usage into window totals and
+	// says what a declared limit asks for. It is nil until the first epoch
+	// of the run builds it from the event log; a pipeline with no budget
+	// gets an inactive one, which measures nothing.
+	budgets *budget.Tracker
+	// s3Start is what the pipeline had cost at the object store when the
+	// current epoch began, and s3Epoch what the epoch itself cost.
+	s3Start s3.Usage
+	s3Epoch s3.Usage
+	// budgetHeld is the breach that stopped the run from planning another
+	// epoch, nil when none did. An update reports it so that the service
+	// can pause the pipeline.
+	budgetHeld *budget.Breach
 }
 
 // sourceRead is what one epoch read from one source.
@@ -814,9 +829,19 @@ func (r *runner) reset(ctx context.Context) error {
 // drain runs epochs until no source has new data.
 func (r *runner) drain(ctx context.Context) error {
 	var recompiled uint64 // the epoch that was compiled again, once
+	r.budgetHeld = nil
 	for {
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
+		}
+		// A declared budget decides before anything of the next epoch runs,
+		// so a pipeline it holds spends nothing more. The epoch that
+		// breached has already committed; this is the one that does not
+		// start.
+		if breach, held, failure := r.budgetHold(ctx); held {
+			r.budgetHeld = &breach
+			r.ev.flush(r.eventContext(ctx))
+			return failure
 		}
 		next := r.epoch + 1
 		var rec *offsetRecord
@@ -1016,9 +1041,16 @@ func (r *runner) latest(ctx context.Context) ([][]byte, error) {
 	srcs := r.g.Sources()
 	ends := make([][]byte, len(srcs))
 	errs := make([]error, len(srcs))
+	throttled := r.budgetThrottled()
 	one := func(i int) {
 		src := srcs[i]
 		errs[i] = guard("source "+src.Name()+": latest", func() (err error) {
+			if throttled {
+				if bounded, ok := src.Origin().(boundedSource); ok {
+					ends[i], err = bounded.LatestWithin(ctx, r.offsets[src.Name()], throttleParts)
+					return err
+				}
+			}
 			ends[i], err = src.Latest(ctx, r.offsets[src.Name()])
 			return err
 		})
@@ -1065,6 +1097,7 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 	r.keptRes = nil
 	r.reads = nil
 	r.procStart = r.proc.read()
+	r.s3Start, r.s3Epoch = r.sampleS3(), s3.Usage{}
 	// Every write of the epoch goes through its sync group: offsets (in
 	// plan), table data and log entries, sinks, state, the commit record.
 	ctx = r.group().Ordered(ctx)
@@ -1159,13 +1192,18 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 		nodes = append(nodes, r.nodeEvent(res, n, state[int(n.ID())]))
 	}
 	took := time.Since(start)
+	process := r.epochMetrics(rows, took, attempt)
+	r.s3Epoch = r.sampleS3().Sub(r.s3Start)
 	done := Event{Type: EventEpochCommitted, Epoch: epoch, Attempt: attempt,
 		DurationMS: took.Milliseconds(), Nodes: nodes, Tables: tables, Stages: r.clock.events(),
-		Sources: r.sourceEvents(rec), Metrics: r.epochMetrics(rows, took, attempt)}
+		Sources: r.sourceEvents(rec), Metrics: process}
 	if rec.Recompute != nil {
 		done.Cause, done.Message = CauseRecompute, rec.Recompute.String()
 	}
 	r.ev.emit(done)
+	// The epoch is durable, so what it cost can be measured and judged
+	// without any risk to it. A budget never cuts an epoch short.
+	r.applyBudget(ctx, epoch, rows, took, process)
 	r.e.setStatus(r.def, func(s *Status) {
 		s.LastEpoch = epoch
 		s.LastCommit = time.Now()
