@@ -191,6 +191,18 @@ func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, f
 	if err != nil {
 		return 0, false, err
 	}
+	return w.claimVersion(ctx, epoch, schema, fileFormat, txn, adds, n)
+}
+
+// claimVersion names data files that are already written in a new version
+// of the table. The caller holds w.mu and has checked that this epoch is
+// not committed yet.
+//
+// Writing the data and naming it are separate so that an epoch too large
+// to hold can write its data as it goes and still reach the log once: see
+// Writer.Stage.
+func (w *Writer) claimVersion(ctx context.Context, epoch uint64, schema *row.Schema, fileFormat int,
+	txn string, adds []AddFile, n counts) (version int64, committed bool, err error) {
 	var dataBytes int64
 	for _, a := range adds {
 		dataBytes += a.Bytes
