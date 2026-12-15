@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"unsafe"
 )
 
 // holdExclusive opens path, a file or a folder, with no sharing at all, as
@@ -120,5 +121,70 @@ func TestListReadsPastAHeldFile(t *testing.T) {
 	keys, err := listKeys(t, bucket, "")
 	if err != nil || !slices.Equal(keys, []string{"landing/a.json"}) {
 		t.Fatalf("list past a held file: %v, %v", keys, err)
+	}
+}
+
+// holdDeletePending marks the file at path for deletion and keeps it open,
+// as Delete does for a moment: until the handle closes, the name is still
+// there and every open of it, a stat included, is refused with "access
+// denied". It returns the close, after which the file is gone.
+func holdDeletePending(t *testing.T, path string) func() {
+	t.Helper()
+	handle, err := createFile(path, deleteAccess|syscall.SYNCHRONIZE)
+	if err != nil {
+		t.Fatalf("open %s for delete: %v", path, err)
+	}
+	const fileDispositionInfo = 4
+	deleteFile := uint32(1) // FILE_DISPOSITION_INFO.DeleteFile, padded
+	result, _, callErr := procSetFileInformationByHandle.Call(uintptr(handle), fileDispositionInfo,
+		uintptr(unsafe.Pointer(&deleteFile)), 1)
+	if result == 0 {
+		syscall.CloseHandle(handle)
+		t.Fatalf("mark %s for delete: %v", path, callErr)
+	}
+	closed := false
+	release := func() {
+		if !closed {
+			closed = true
+			syscall.CloseHandle(handle)
+		}
+	}
+	t.Cleanup(release)
+	return release
+}
+
+// TestListSkipsAFileBeingDeleted lists a folder while a file in it is
+// being deleted. Its stat is refused until the delete finishes; the listing
+// must wait for that and then leave the file out, not fail. A Delete
+// running beside a List does this under load.
+func TestListSkipsAFileBeingDeleted(t *testing.T) {
+	bucket, err := NewLocal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"mix/0/going", "mix/0/staying"} {
+		if err := bucket.Put(t.Context(), key, strings.NewReader("{}")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	going := filepath.Join(bucket.Root(), "mix", "0", "going")
+	finish := holdDeletePending(t, going)
+	if _, err := os.Stat(going); !errors.Is(err, errorAccessDenied) {
+		t.Fatalf("stat of the file being deleted: %v, want access denied; the test deletes nothing", err)
+	}
+
+	was := dirRetryPause
+	dirRetryPause = func(attempt int) {
+		finish()
+		was(attempt)
+	}
+	t.Cleanup(func() { dirRetryPause = was })
+
+	keys, err := listKeys(t, bucket, "mix/")
+	if err != nil {
+		t.Fatalf("list while a file was being deleted: %v", err)
+	}
+	if want := []string{"mix/0/staying"}; !slices.Equal(keys, want) {
+		t.Fatalf("listed %v, want %v", keys, want)
 	}
 }
