@@ -410,3 +410,27 @@ func TestTableLocation(t *testing.T) {
 		}
 	}
 }
+
+// TestFingerprintIgnoresProperties checks that a table's properties stay
+// out of its definition. A changed property must not recompute the table
+// by difference, because properties decide nothing about its contents:
+// a freshness bound, for one, is declared as freshness.* properties, and
+// editing a warn_after should cost nothing.
+func TestFingerprintIgnoresProperties(t *testing.T) {
+	build := func(properties map[string]string) *Program {
+		table := mv("t", Filter{Input: Scan{Source: orders}, Cond: Gt(C("amount"), V(10))})
+		table.Properties = properties
+		return compileT(t, pipe(table))
+	}
+	bare := build(nil).Table("t").Fingerprint
+	declared := build(map[string]string{"freshness.error_after": "5m"}).Table("t").Fingerprint
+	edited := build(map[string]string{"freshness.error_after": "10m"}).Table("t").Fingerprint
+	if bare != declared || declared != edited {
+		t.Errorf("a property changed the fingerprint: bare %s, declared %s, edited %s", bare, declared, edited)
+	}
+	// The properties still reach the compiled table; they are reported,
+	// just not fingerprinted.
+	if got := build(map[string]string{"freshness.error_after": "5m"}).Table("t").Properties["freshness.error_after"]; got != "5m" {
+		t.Errorf("the property did not survive compiling: %q", got)
+	}
+}
