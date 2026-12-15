@@ -116,6 +116,36 @@ func TestTrackerKeepsItsLevelWhenTheLagCannotBeMeasured(t *testing.T) {
 	}
 }
 
+// TestTrackerRaisesButNeverLowersOnALowerBound: an age that is only the
+// least the lag can be proves that a table is late, never that it caught up.
+func TestTrackerRaisesButNeverLowersOnALowerBound(t *testing.T) {
+	fake := newClock()
+	tracker := freshness.NewTracker(freshness.Declaration{WarnAfter: time.Minute, ErrorAfter: 5 * time.Minute})
+	atLeast := func(age time.Duration) freshness.Reading {
+		return freshness.Reading{Age: age, Cause: "source:orders", AtLeast: true}
+	}
+	tracker.Restore(atLeast(2*time.Minute), fake.Now())
+	if tracker.Level() != freshness.Warn {
+		t.Fatalf("level = %q after the restore, want warn", tracker.Level())
+	}
+	if change, changed := tracker.Observe(atLeast(6*time.Minute), fake.Now()); !changed || change.Level != freshness.Breach {
+		t.Fatalf("a lower bound past error_after must breach, got (%v, %v)", change, changed)
+	}
+	for _, age := range []time.Duration{2 * time.Minute, time.Second} {
+		if change, changed := tracker.Observe(atLeast(age), fake.Now()); changed {
+			t.Fatalf("a lower bound of %s must not lower the level, got %v", age, change)
+		}
+		tracker.Restore(atLeast(age), fake.Now())
+		if tracker.Level() != freshness.Breach || tracker.Age() != 6*time.Minute {
+			t.Fatalf("after a lower bound of %s: level %q, age %s, want the breach and its age kept",
+				age, tracker.Level(), tracker.Age())
+		}
+	}
+	if change, changed := tracker.Observe(reading(time.Second, ""), fake.Now()); !changed || change.Level != freshness.Fresh {
+		t.Fatalf("a full measurement must recover the table, got (%v, %v)", change, changed)
+	}
+}
+
 func TestTrackerSinceAndCause(t *testing.T) {
 	fake := newClock()
 	tracker := freshness.NewTracker(freshness.Declaration{ErrorAfter: time.Minute})
