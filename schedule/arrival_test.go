@@ -41,18 +41,44 @@ func dropUnique(t testing.TB, l *lake, file, rows int) {
 }
 
 // snapshotRows returns the rows of the ingest table with their number of
-// copies.
+// copies. Use it to read a table that has settled; to poll one while the
+// pipeline still writes it, use rowsSoFar.
 func snapshotRows(t testing.TB, l *lake) map[string]int64 {
 	t.Helper()
-	snap, err := stream.ReadSnapshot(context.Background(), filepath.Join(l.storage, "views"))
+	rows, err := readSnapshotRows(l)
 	if err != nil {
 		t.Fatal(err)
+	}
+	return rows
+}
+
+// rowsSoFar is snapshotRows for a wait: it returns the rows the table holds
+// at this moment, and nil while the table cannot be read.
+//
+// A table being written is not a broken table. It may not exist yet, a
+// version may be swapped under the read, and a maintenance sweep may remove
+// a file the manifest just named. A poll that failed the test on any of
+// those would be deciding the question from a half-written state, which is
+// the one state the wait exists to get past. So it reports "not yet" and
+// comes back.
+func rowsSoFar(from *lake) map[string]int64 {
+	rows, err := readSnapshotRows(from)
+	if err != nil {
+		return nil
+	}
+	return rows
+}
+
+func readSnapshotRows(from *lake) (map[string]int64, error) {
+	snap, err := stream.ReadSnapshot(context.Background(), filepath.Join(from.storage, "views"))
+	if err != nil {
+		return nil, err
 	}
 	out := map[string]int64{}
 	for r, copies := range snap.Rows {
 		out[stream.Record{Row: r, Schema: snap.Schema}.String()] = copies
 	}
-	return out
+	return out, nil
 }
 
 // TestOnArrivalRunsSoonAfterAFileLands is the point of the trigger: a file
@@ -166,7 +192,18 @@ func TestOnArrivalCoalescesABurst(t *testing.T) {
 		for i := 1; i <= files; i++ {
 			dropUnique(t, l, i, rows)
 		}
-		waitFor(t, "every row to land", func() bool { return len(snapshotRows(t, l)) == files*rows })
+		// The epochs are counted from the update history, so the wait is
+		// not over when the last row lands: the run that wrote it is
+		// recorded as finished after it commits. Waiting for the rows
+		// alone would count the epochs of a pipeline still working, and
+		// undercounting them is what this test would miss.
+		waitFor(t, "every row to land and the run that wrote it to finish", func() bool {
+			if len(rowsSoFar(l)) != files*rows {
+				return false
+			}
+			pipeline, known := h.svc.Snapshot("ingest")
+			return known && pipeline.CurrentUpdate == nil
+		})
 		n := 0
 		for _, u := range h.updates("ingest") {
 			if u.Cause == observe.CauseNewData {
@@ -211,7 +248,7 @@ func TestOnArrivalRunsUnderASteadyStream(t *testing.T) {
 	h := start(t, l, func(ctx context.Context, s *schedule.Service) {
 		mustAdd(t, ctx, s, l.ingest(), schedule.OnArrival(testCheck, testSettle))
 	})
-	h.waitUpdate("ingest", func(u *observe.Update) bool { return u.Cause == observe.CauseStartup }, "the startup update")
+	startup := h.waitUpdate("ingest", func(u *observe.Update) bool { return u.Cause == observe.CauseStartup }, "the startup update")
 
 	stop := make(chan struct{})
 	done := make(chan struct{})
@@ -228,14 +265,29 @@ func TestOnArrivalRunsUnderASteadyStream(t *testing.T) {
 	}()
 	defer func() { close(stop); <-done }()
 
-	waitFor(t, "rows in the table while files keep arriving", func() bool { return len(snapshotRows(t, l)) > 0 })
+	// The rows reach the table when an epoch commits; the update that
+	// committed it reaches the dashboard afterwards. So the wait is for
+	// both: rows in the table, and an update past the startup one on the
+	// dashboard to read them from. Its cause is what this test is about,
+	// so the wait does not look at the cause — only at there being an
+	// update to ask.
+	var update *observe.Update
+	waitFor(t, "rows in the table, and the update that wrote them on the dashboard", func() bool {
+		if len(rowsSoFar(l)) == 0 {
+			return false
+		}
+		pipeline, known := h.svc.Snapshot("ingest")
+		if !known {
+			return false
+		}
+		update = pipeline.CurrentUpdate
+		if update == nil {
+			update = pipeline.LastUpdate
+		}
+		return update != nil && update.ID > startup.ID
+	})
 
-	pipeline, _ := h.svc.Snapshot("ingest")
-	update := pipeline.CurrentUpdate
-	if update == nil {
-		update = pipeline.LastUpdate
-	}
-	if update == nil || update.Cause != observe.CauseNewData {
+	if update.Cause != observe.CauseNewData {
 		t.Errorf("the rows came from %v, want an update caused by new data", update)
 	}
 }
@@ -256,7 +308,7 @@ func TestOnArrivalIsExactlyOnceAcrossARestart(t *testing.T) {
 		dropUnique(t, l, i, rows)
 	}
 	// Cut in the middle of the arrivals, as soon as some rows are in.
-	waitFor(t, "the first rows to land", func() bool { return len(snapshotRows(t, l)) > 0 })
+	waitFor(t, "the first rows to land", func() bool { return len(rowsSoFar(l)) > 0 })
 	first.stop()
 	select {
 	case err := <-first.done:
@@ -271,7 +323,7 @@ func TestOnArrivalIsExactlyOnceAcrossARestart(t *testing.T) {
 	second := start(t, l, func(ctx context.Context, s *schedule.Service) {
 		mustAdd(t, ctx, s, l.ingest(), trigger)
 	})
-	waitFor(t, "every row to land after the restart", func() bool { return len(snapshotRows(t, l)) == files*rows })
+	waitFor(t, "every row to land after the restart", func() bool { return len(rowsSoFar(l)) == files*rows })
 	for line, copies := range snapshotRows(t, l) {
 		if copies != 1 {
 			t.Errorf("row %q has %d copies after the restart, want 1", line, copies)

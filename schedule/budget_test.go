@@ -27,14 +27,6 @@ func (lake *lake) budgeted(limits ...budget.Limit) *stream.Pipeline {
 	return pipeline
 }
 
-// ready waits until the service has read every checkpoint and every
-// budget state. Healthy, which start waits for, is true as soon as Run
-// begins; a test that reads a restored budget has to wait for this.
-func (test *harness) ready() {
-	test.t.Helper()
-	waitFor(test.t, "the service to be ready", func() bool { ready, _ := test.svc.Ready(); return ready })
-}
-
 // shutdown stops the service and waits for Run to return, leaving the
 // result where the harness cleanup can find it.
 func (test *harness) shutdown() {
@@ -211,7 +203,6 @@ func TestBudgetPauseSurvivesARestart(t *testing.T) {
 	second := start(t, lake, func(ctx context.Context, service *schedule.Service) {
 		mustAdd(t, ctx, service, lake.budgeted(limits...), schedule.Every(20*time.Millisecond))
 	})
-	second.ready()
 	snapshot, found := second.svc.Snapshot("ingest")
 	if !found {
 		t.Fatal("no snapshot after the restart")
