@@ -54,7 +54,7 @@ same golden file. What differs is what it costs, and the report says so.
 
 Every run reports what it allocated, in bytes and objects, per input row,
 with the peak and live heap by quarter of the run. `-measure` adds two
-tables: allocations per step of an epoch (plan, read, compute, write,
+tables: allocations per step of an epoch (plan, offset_log, read, compute, write,
 checkpoint) and per layer of the pipeline (bronze, AUTO CDC SCD1 and
 SCD2, gold). It runs the operators one at a time, which is what makes an
 operator's share its own, so a `-measure` run measures memory and not

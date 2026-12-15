@@ -275,6 +275,7 @@ type nodeTotals struct {
 	// stateRows is the state after the last epoch; stateUpdated and
 	// stateRemoved add up over the update's epochs.
 	stateRows, stateUpdated, stateRemoved int64
+	stateCommitNS                         int64
 	origin                                string
 }
 
@@ -646,6 +647,7 @@ func (r *Recorder) committed(p *pipeRec, ur *updateRec, ev engine.Event, now tim
 		t.stateRows = n.StateRows
 		t.stateUpdated += n.StateRowsUpdated
 		t.stateRemoved += n.StateRowsRemoved
+		t.stateCommitNS += n.StateCommitNS
 		t.origin = string(n.Origin)
 		if strings.HasPrefix(n.Label, "source ") {
 			u.RowsRead += int64(n.Rows)
@@ -659,6 +661,9 @@ func (r *Recorder) committed(p *pipeRec, ur *updateRec, ev engine.Event, now tim
 			m.StateRows.With(p.name, node).Set(float64(n.StateRows))
 			m.StateRowsUpdated.With(p.name, node).Add(float64(n.StateRowsUpdated))
 			m.StateRowsRemoved.With(p.name, node).Add(float64(n.StateRowsRemoved))
+		}
+		if m != nil && n.StateCommitNS > 0 {
+			m.StateCommit.With(p.name, fmt.Sprintf("%d %s", n.ID, n.Label)).Observe(float64(n.StateCommitNS) / 1e9)
 		}
 	}
 	for _, te := range ev.Tables {
@@ -740,6 +745,7 @@ func (r *Recorder) committed(p *pipeRec, ur *updateRec, ev engine.Event, now tim
 			if t := ur.nodes[*op.Node]; t != nil {
 				op.RowsIn, op.RowsOut, op.StateBytes = t.rowsIn, t.rowsOut, t.stateBytes
 				op.StateRows, op.StateRowsUpdated, op.StateRowsRemoved = t.stateRows, t.stateUpdated, t.stateRemoved
+				op.StateCommitNS = t.stateCommitNS
 				op.TimeNS, op.TimeUS, op.TimeMS, op.Origin = t.ns, t.ns/1000, t.ns/1_000_000, t.origin
 				if op.Kind == "scan" {
 					read += op.RowsOut
@@ -802,12 +808,31 @@ func (update *updateRec) addProcess(pipe *pipeRec, epochEvent engine.Event, metr
 	stats.GCCycles += epochMetrics.GCCycles
 	stats.GCPauseNS += epochMetrics.GCPauseNS
 	stats.CPUSeconds += epochMetrics.CPUSeconds
+	stats.InputRows += epochMetrics.InputRows
+	stats.EpochNS += epochMetrics.EpochNS
+	if epochMetrics.TriggerNS > 0 {
+		stats.TriggerNS += epochMetrics.TriggerNS
+		stats.triggeredRows += epochMetrics.InputRows
+	}
+	stats.InputRowsPerSec = perSecond(stats.triggeredRows, stats.TriggerNS)
+	stats.ProcessedRowsPerSec = perSecond(stats.InputRows, stats.EpochNS)
 	if metrics != nil {
+		metrics.EpochInputRate.With(pipe.name).Set(epochMetrics.InputRowsPerSec)
+		metrics.EpochProcessedRate.With(pipe.name).Set(epochMetrics.ProcessedRowsPerSec)
 		metrics.EpochAllocBytes.With(pipe.name).Add(float64(epochMetrics.AllocBytes))
 		metrics.EpochGCPause.With(pipe.name).Add(float64(epochMetrics.GCPauseNS) / 1e9)
 		metrics.EpochCPU.With(pipe.name).Add(epochMetrics.CPUSeconds)
 		metrics.EpochHeapBytes.With(pipe.name).Set(float64(epochMetrics.HeapBytes))
 	}
+}
+
+// perSecond is rows over nanos nanoseconds, in rows a second; 0 when no
+// time passed.
+func perSecond(rows, nanos int64) float64 {
+	if nanos <= 0 {
+		return 0
+	}
+	return float64(rows) / (float64(nanos) / 1e9)
 }
 
 // sourceReads returns the update's per-source totals, in the order the
@@ -859,9 +884,6 @@ func (r *Recorder) finish(p *pipeRec, state UpdateState) {
 	u.Sources = ur.sourceReads()
 	if ur.seen {
 		proc := ur.proc
-		if secs := float64(u.DurationMS) / 1000; secs > 0 {
-			proc.RowsPerSec = float64(u.Rows) / secs
-		}
 		u.Process = &proc
 	}
 	ur.decide()

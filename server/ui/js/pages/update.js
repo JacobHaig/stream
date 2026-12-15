@@ -118,11 +118,11 @@ export async function mount(ctx) {
           id: f.table, label: f.table, state: isRecompute(f.decision) && f.state === 'running' ? 'recomputing' : f.state,
           sub: KIND_LABEL[f.kind] ? (f.kind === 'materialized_view' ? 'MV' : f.kind === 'streaming_table' ? 'ST' : KIND_LABEL[f.kind]) : '',
           badge: f.decision && !['new_data', 'none', 'unchanged', 'new_data_only'].includes(f.decision.kind) ? decisionBadge(f.decision) : f.schema_changes.length ? h('span', { class: 'dec dec-schema_grew' }, 'schema') : null,
-          start: f.start_ms, dur: f.duration_ms, durLabel: f.duration_ms == null ? null : flowDurLabel(f), durTitle: overheadTitle(f), shared: f.overhead_ms ? ['plan', 'checkpoint'] : [],
+          start: f.start_ms, dur: f.duration_ms, durLabel: f.duration_ms == null ? null : flowDurLabel(f), durTitle: overheadTitle(f), shared: f.overhead_ms ? ['plan', 'offset_log', 'checkpoint'] : [],
           segments: f.stages.map((s) => ({ name: s.name, start: s.start_ms, dur: s.duration_ms })),
           children: f.operators.map((o) => ({
             kind: o.kind, label: o.label || o.kind, sub: o.expr, note: o.origin ? ORIGIN_LABEL[o.origin] || o.origin : '', skipped: o.origin === 'skipped', start: o.kind === 'scan' && read ? read.start_ms : base, dur: o.origin ? null : o.time_ns != null || o.time_us != null ? o.time_ms : o.time_ms || null,
-            tip: `<div class="tt-title">${esc(o.label)}</div><div class="tt-kv"><span>Rows</span><b>${esc(fmtNum(o.rows_in))} → ${esc(fmtNum(o.rows_out))}</b></div><div class="tt-kv"><span>Time</span><b>${esc(fmtDur(o.time_ms))}</b></div>${o.state_bytes ? `<div class="tt-kv"><span>State</span><b>${esc(fmtBytes(o.state_bytes))}</b></div>` : ''}<div class="tt-note mono">${esc(o.expr || '')}</div>`,
+            tip: `<div class="tt-title">${esc(o.label)}</div><div class="tt-kv"><span>Rows</span><b>${esc(fmtNum(o.rows_in))} → ${esc(fmtNum(o.rows_out))}</b></div><div class="tt-kv"><span>Time</span><b>${esc(fmtDur(o.time_ms))}</b></div>${o.state_bytes ? `<div class="tt-kv"><span>State</span><b>${esc(fmtBytes(o.state_bytes))}</b></div>` : ''}${o.state_commit_ns ? `<div class="tt-kv"><span>State write</span><b>${esc(fmtDur(o.state_commit_ns / 1e6, { precise: true }))}</b></div>` : ''}<div class="tt-note mono">${esc(o.expr || '')}</div>`,
           })),
           detail: () => flowDetail(u, f),
         };
@@ -156,6 +156,8 @@ export async function mount(ctx) {
       kpi(running ? 'Elapsed' : 'Duration', running ? fmtDur(now() - u.started) : fmtDur(u.duration_ms), { accent: running ? 'running' : null, d: u.ended ? 'ended ' + fmtTime(u.ended) : running ? 'still running' : '' }),
       kpi('Flows', `${done}/${flows.length}`, { d: flows.filter((f) => f.state === 'failed').length ? `${flows.filter((f) => f.state === 'failed').length} failed` : 'completed', accent: flows.some((f) => f.state === 'failed') ? 'failed' : null }),
       kpi('Rows read', fmtNum(u.rows_read || sum(flows, (f) => f.rows_read))),
+      u.process ? kpi('Input rate', u.process.trigger_ns ? fmtNum(u.process.input_rows_per_sec) : '—', { unit: u.process.trigger_ns ? 'rows/s' : '', d: u.process.trigger_ns ? 'as the input arrived' : 'needs an epoch before this one' }) : null,
+      u.process ? kpi('Processed rate', u.process.epoch_ns ? fmtNum(u.process.processed_rows_per_sec) : '—', { unit: u.process.epoch_ns ? 'rows/s' : '', d: 'input rows over epoch time' }) : null,
       kpi('Rows written', fmtNum(u.rows_added + u.rows_removed), { d: `+${fmtNum(u.rows_added)}  −${fmtNum(u.rows_removed)}` }),
       kpi('Bytes written', (u.bytes_written || sum(flows, (f) => f.bytes)) ? fmtBytes(u.bytes_written || sum(flows, (f) => f.bytes)) : '—', { d: (u.bytes_written || sum(flows, (f) => f.bytes)) ? '' : 'not reported' }),
       totalExpPassed + totalExpFailed ? kpi('Expectations', fmtNum(totalExpFailed) + ' failed', { d: `${plural(totalExpPassed, 'row')} passed`, accent: totalExpFailed ? 'failed' : null }) : kpi('Expectations', '—', { d: 'none checked' }),
@@ -247,7 +249,7 @@ export async function mount(ctx) {
 
 
 // flowTimes gives each flow one duration: its own work, from its read to its
-// table commit (the flow span). The plan and checkpoint stages are shared by
+// table commit (the flow span). The plan, offset_log and checkpoint stages are shared by
 // the whole epoch, so they are reported apart as epoch overhead. Without a
 // flow span (old history), the flow's duration is used as it is.
 function flowTimes(u) {
@@ -270,7 +272,7 @@ function flowDurLabel(f, long) {
   if (f.flow_ms == null) return f.state === 'running' ? 'running…' : '—';
   return long && f.overhead_ms ? `flow ${fmtDur(f.flow_ms)} · epoch overhead ${fmtDur(f.overhead_ms)}` : fmtDur(f.flow_ms);
 }
-const overheadTitle = (f) => (f.overhead_ms ? `the flow's own work, from its read to its table commit; the epoch adds ${fmtDur(f.overhead_ms)} of shared plan and checkpoint` : '');
+const overheadTitle = (f) => (f.overhead_ms ? `the flow's own work, from its read to its table commit; the epoch adds ${fmtDur(f.overhead_ms)} of shared plan, offset log and checkpoint` : '');
 
 // notRecorded is the page for an update id the server did not keep.
 function notRecorded(name, id) {

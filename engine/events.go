@@ -112,7 +112,8 @@ type Event struct {
 	// Nodes lists what each node did in the epoch.
 	Nodes []NodeEvent `json:"nodes,omitempty"`
 	// Stages lists how long each step of a committed epoch took, in
-	// order: plan, read, compute, write, checkpoint (see StageEvent).
+	// order: plan, offset_log, read, compute, write, checkpoint (see
+	// StageEvent).
 	Stages []StageEvent `json:"stages,omitempty"`
 	// Tables lists what each table committed, with expectation counts.
 	Tables []TableEvent `json:"tables,omitempty"`
@@ -262,9 +263,21 @@ type EpochMetrics struct {
 	GCPauseNS  int64   `json:"gc_pause_ns"`
 	CPUSeconds float64 `json:"cpu_seconds"` // CPU time the process used
 	Goroutines int64   `json:"goroutines"`
-	// RowsPerSec is the changes the epoch wrote to its tables divided by
-	// how long the epoch took.
-	RowsPerSec float64 `json:"rows_per_sec"`
+	// InputRows is the changes the epoch read from its sources, the sum
+	// of its SourceEvent.Rows (Spark's numInputRows). EpochNS is how long
+	// the epoch took, from the start of its planning to its commit, and
+	// TriggerNS how long passed between the start of the planning of the
+	// last committed epoch and of this one: the time its input had to
+	// arrive. TriggerNS is 0 for the first epoch a pipeline commits.
+	InputRows int64 `json:"input_rows"`
+	EpochNS   int64 `json:"epoch_ns"`
+	TriggerNS int64 `json:"trigger_ns,omitempty"`
+	// InputRowsPerSec is InputRows over TriggerNS, the rate the input
+	// arrived at (Spark's inputRowsPerSecond); 0 when TriggerNS is.
+	// ProcessedRowsPerSec is InputRows over EpochNS, the rate the epoch
+	// processed it at (Spark's processedRowsPerSecond).
+	InputRowsPerSec     float64 `json:"input_rows_per_sec"`
+	ProcessedRowsPerSec float64 `json:"processed_rows_per_sec"`
 	// Retries counts the attempts of this epoch that failed before the one
 	// that committed.
 	Retries int `json:"retries,omitempty"`
@@ -296,6 +309,12 @@ type NodeEvent struct {
 	StateRows        int64 `json:"state_rows,omitempty"`
 	StateRowsUpdated int64 `json:"state_rows_updated,omitempty"`
 	StateRowsRemoved int64 `json:"state_rows_removed,omitempty"`
+	// StateCommitNS is how long writing the node's state took at the
+	// end of the epoch: encoding it and handing its file to storage
+	// (Spark's commitTimeMs). The flush that makes the epoch durable is
+	// shared by every node and counts in the checkpoint stage. 0 when the
+	// node keeps no state or its state did not change.
+	StateCommitNS int64 `json:"state_commit_ns,omitempty"`
 	// AllocBytes and AllocObjects are the heap bytes and objects the node
 	// allocated in the epoch. They are 0 unless the engine runs with
 	// MeasureAllocations.
@@ -326,7 +345,9 @@ const (
 
 // StageEvent is the time one step of an epoch took. The steps are:
 //
-//   - plan: find the new data of each source and write the offset log.
+//   - plan: find the new data of each source (Spark's latestOffset).
+//   - offset_log: write the plan to the offset log (Spark's walCommit).
+//     An epoch whose plan an earlier run wrote has no offset_log step.
 //   - read: read the sources' new data.
 //   - compute: run the graph.
 //   - write: commit the tables and their extra sinks.

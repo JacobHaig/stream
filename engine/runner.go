@@ -156,18 +156,30 @@ type runner struct {
 	refreshCause string                    // the cause of the full refresh this start did, until its decisions are out
 	refreshedAt  uint64                    // the base epoch of the last full refresh of this process, for lineage
 	pending      *offsetRecord             // plan of epoch+1, once written
-	planTime     time.Duration             // how long planning pending took
-	planBytes    uint64                    // and what it allocated, with MeasureAllocations
-	planObjects  uint64
-	clock        *stageClock            // the steps of the current attempt
-	keptRes      *dataflow.Result       // a partial recompute: the kept tables' run over the epoch's new data
-	updateFirst  uint64                 // the first epoch the current update committed
-	skipped      bool                   // the last plan found no new data
-	syncGroup    *storage.SyncGroup     // the writes of the epoch being written, settled at its commit; see group
-	reads        map[string]*sourceRead // what the current epoch read from each source
-	proc         *processReader         // runtime/metrics, read once at each end of an epoch
-	procStart    processSample          // the reading at the start of the current epoch
-	maint        *maintainer            // table maintenance, off the commit path; nil when no table is managed
+	// planCost is what planning pending cost, by step: plan, and
+	// offset_log when this plan wrote the offset log (a plan left pending
+	// by an earlier run did not). The bytes and objects are counted only
+	// with MeasureAllocations.
+	planCost map[string]stageCost
+	// offsetLog is what writing the offset log cost in the current plan,
+	// nil when the plan wrote none.
+	offsetLog *stageCost
+	// lastTrigger is when the last committed epoch started planning (its
+	// offset record's time), zero when no epoch has committed. It is
+	// how long the input of the next epoch had to arrive.
+	lastTrigger time.Time
+	// stateCommit is how long the last saveState took to write each node
+	// it wrote, by node.
+	stateCommit map[dataflow.NodeID]time.Duration
+	clock       *stageClock            // the steps of the current attempt
+	keptRes     *dataflow.Result       // a partial recompute: the kept tables' run over the epoch's new data
+	updateFirst uint64                 // the first epoch the current update committed
+	skipped     bool                   // the last plan found no new data
+	syncGroup   *storage.SyncGroup     // the writes of the epoch being written, settled at its commit; see group
+	reads       map[string]*sourceRead // what the current epoch read from each source
+	proc        *processReader         // runtime/metrics, read once at each end of an epoch
+	procStart   processSample          // the reading at the start of the current epoch
+	maint       *maintainer            // table maintenance, off the commit path; nil when no table is managed
 	// contracts checks the declared data contracts before each epoch
 	// commits. It is nil when no table of the pipeline declares one, so a
 	// pipeline without contracts runs exactly as it did before.
@@ -579,7 +591,7 @@ func (r *runner) start(ctx context.Context, _ int) error {
 		r.contracts.read = r.e.cfg.tables.snapshot
 	}
 	r.recordContracts(ctx)
-	r.epoch, r.offsets, r.meta = cs.epoch, cs.offsets, cs.meta
+	r.epoch, r.offsets, r.meta, r.lastTrigger = cs.epoch, cs.offsets, cs.meta, cs.trigger
 	r.pending, r.recompute, r.superseded = nil, nil, 0
 
 	var decisions []tableDecision
@@ -870,7 +882,7 @@ func (r *runner) drain(ctx context.Context) error {
 		// Nothing of this epoch has run yet. Drop the last epoch's stages
 		// and reads, so that a retry while planning reports what this
 		// epoch did (nothing so far) and not what the one before did.
-		r.clock, r.reads = nil, nil
+		r.clock, r.reads, r.offsetLog = nil, nil, nil
 		var planAlloc memstat.Counter
 		planAlloc.Start()
 		planTimer := dataflow.StartTimer()
@@ -879,12 +891,11 @@ func (r *runner) drain(ctx context.Context) error {
 			rec, err = r.plan(ctx)
 			return err
 		})
-		r.planTime = planTimer.Elapsed()
-		r.planBytes, r.planObjects = planAlloc.Since()
+		r.planCost = splitPlan(planTimer.Elapsed(), planAlloc, r.offsetLog)
 		if err != nil {
 			// Planning is all that ran, so it is the only stage the
 			// failed event can report.
-			r.clock, r.reads = newStageClock(r.planTime, r.planBytes, r.planObjects, r.e.cfg.measureAlloc), nil
+			r.clock, r.reads = newStageClock(r.planCost, r.e.cfg.measureAlloc), nil
 			r.failed(ctx, next, err)
 			return err
 		}
@@ -992,10 +1003,16 @@ func (r *runner) plan(ctx context.Context) (*offsetRecord, error) {
 			maps.Copy(rec.Recompute.Reasons, widen)
 			r.widened(widen)
 		}
+		var logAlloc memstat.Counter
+		logAlloc.Start()
+		logTimer := dataflow.StartTimer()
 		stored, err := r.ckpt.writeOffsets(r.group().Ordered(ctx), rec)
 		if err != nil {
 			return nil, orKind(ErrorKindCheckpoint, err)
 		}
+		written := stageCost{duration: logTimer.Elapsed()}
+		written.bytes, written.objects = logAlloc.Since()
+		r.offsetLog = &written
 		r.pending, r.recompute = &stored, nil
 		srcs := make([]SourceEvent, 0, len(stored.Sources))
 		for _, name := range slices.Sorted(maps.Keys(stored.Sources)) {
@@ -1108,14 +1125,18 @@ func (r *runner) hook(p hookPoint, epoch uint64) error {
 func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) error {
 	// The epoch's time counts its planning, which ran before execute: the
 	// plan is one of its stages (see stageNames).
-	start := time.Now().Add(-r.planTime)
+	var planned time.Duration
+	for _, cost := range r.planCost {
+		planned += cost.duration
+	}
+	start := time.Now().Add(-planned)
 	epoch := rec.Epoch
 	ev := Event{Type: EventEpochStarted, Epoch: epoch, Attempt: attempt}
 	if rec.Recompute != nil {
 		ev.Cause = CauseRecompute
 	}
 	r.ev.emit(ev)
-	r.clock = newStageClock(r.planTime, r.planBytes, r.planObjects, r.e.cfg.measureAlloc)
+	r.clock = newStageClock(r.planCost, r.e.cfg.measureAlloc)
 	r.keptRes = nil
 	r.reads = nil
 	r.staged = nil
@@ -1220,11 +1241,13 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 		nodes = append(nodes, r.nodeEvent(res, n, state[int(n.ID())]))
 	}
 	took := time.Since(start)
-	process := r.epochMetrics(rows, took, attempt)
+	sources := r.sourceEvents(rec)
+	process := r.epochMetrics(sources, rec.Time, took, attempt)
+	r.lastTrigger = rec.Time
 	r.s3Epoch = r.sampleS3().Sub(r.s3Start)
 	done := Event{Type: EventEpochCommitted, Epoch: epoch, Attempt: attempt,
 		DurationMS: took.Milliseconds(), Nodes: nodes, Tables: tables, Stages: r.clock.events(),
-		Sources: r.sourceEvents(rec), Metrics: process}
+		Sources: sources, Metrics: process}
 	if rec.Recompute != nil {
 		done.Cause, done.Message = CauseRecompute, rec.Recompute.String()
 	}
@@ -1265,14 +1288,47 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 
 // epochMetrics returns what the process did while the epoch ran: the
 // change in the runtime's counters since execute sampled them, plus the
-// rate at which the epoch wrote rows.
-func (run *runner) epochMetrics(rows int64, took time.Duration, attempt int) *EpochMetrics {
+// epoch's input rows and the two rates Spark reports for them. trigger is
+// when the epoch started planning and took how long it ran.
+func (run *runner) epochMetrics(sources []SourceEvent, trigger time.Time, took time.Duration, attempt int) *EpochMetrics {
 	measured := run.proc.read().since(run.procStart)
-	if secs := took.Seconds(); secs > 0 {
-		measured.RowsPerSec = float64(rows) / secs
+	for _, source := range sources {
+		measured.InputRows += source.Rows
 	}
+	measured.EpochNS = took.Nanoseconds()
+	if !run.lastTrigger.IsZero() && trigger.After(run.lastTrigger) {
+		measured.TriggerNS = trigger.Sub(run.lastTrigger).Nanoseconds()
+	}
+	measured.InputRowsPerSec = perSecond(measured.InputRows, measured.TriggerNS)
+	measured.ProcessedRowsPerSec = perSecond(measured.InputRows, measured.EpochNS)
 	measured.Retries = attempt - 1
 	return measured
+}
+
+// perSecond is rows over nanos nanoseconds, in rows a second; 0 when no
+// time passed.
+func perSecond(rows, nanos int64) float64 {
+	if nanos <= 0 {
+		return 0
+	}
+	return float64(rows) / (float64(nanos) / 1e9)
+}
+
+// splitPlan splits the planning of an epoch, which took took and
+// allocated what alloc counted since it started, into its two steps: the
+// plan, and the offset log write within it (nil when it wrote none).
+func splitPlan(took time.Duration, alloc memstat.Counter, offsetLog *stageCost) map[string]stageCost {
+	plan := stageCost{duration: took}
+	plan.bytes, plan.objects = alloc.Since()
+	costs := map[string]stageCost{}
+	if offsetLog != nil {
+		plan.duration = max(plan.duration-offsetLog.duration, 0)
+		plan.bytes -= min(plan.bytes, offsetLog.bytes)
+		plan.objects -= min(plan.objects, offsetLog.objects)
+		costs["offset_log"] = *offsetLog
+	}
+	costs["plan"] = plan
+	return costs
 }
 
 // eventContext returns the context to write the event log with. The event
@@ -1391,6 +1447,7 @@ func (r *runner) nodeEvent(res *dataflow.Result, n dataflow.Node, stateBytes int
 	ne.Rows, ne.RowsIn = from.Rows(n.ID()), st.RowsIn
 	ne.DurationMS, ne.DurationUS, ne.DurationNS = st.Duration.Milliseconds(), st.Duration.Microseconds(), st.Duration.Nanoseconds()
 	ne.StateRows, ne.StateRowsUpdated, ne.StateRowsRemoved = st.State.Rows, st.State.Updated, st.State.Removed
+	ne.StateCommitNS = r.stateCommit[n.ID()].Nanoseconds()
 	ne.AllocBytes, ne.AllocObjects = st.AllocBytes, st.AllocObjects
 	return ne
 }
