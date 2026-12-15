@@ -2,16 +2,13 @@ package table
 
 import (
 	"context"
-	"errors"
 	"io"
 	"sync"
-
-	"github.com/uhstray-io/stream/table/rowblock"
 )
 
 // counts are the changes that an encoder wrote to a data file.
 type counts struct {
-	changes        int64 // lines
+	changes        int64 // changes of non-zero weight
 	added, removed int64 // sums of the positive and of the negated negative weights
 }
 
@@ -24,63 +21,26 @@ func (n *counts) add(weight int64) {
 	}
 }
 
-// fileWeights returns the counts of a data file.
-//
-// Only commits written before the log recorded counts need this, and
-// those are all version 1 files, which it reads a weight at a time
-// without decoding the rows. A version 2 file is read in full, which
-// costs more but cannot be wrong.
+// fileWeights returns the counts of a data file. Only commits written
+// before the log recorded counts need it.
 func (tableStore *store) fileWeights(ctx context.Context, addFile AddFile) (counts, error) {
-	version, err := tableStore.fileVersion(ctx, addFile)
+	rows, err := readRowFile(ctx, tableStore, addFile, nil)
 	if err != nil {
 		return counts{}, err
 	}
-	var n counts
-	if version == rowblock.Version {
-		rows, err := readRowFile(ctx, tableStore, addFile, nil)
-		if err != nil {
-			return counts{}, err
-		}
-		for _, change := range rows {
-			n.add(change.Weight)
-		}
-		return n, nil
+	var weights counts
+	for _, change := range rows {
+		weights.add(change.Weight)
 	}
-	err = eachLine(ctx, tableStore, addFile, func(change struct {
-		W int64 `json:"w"`
-	}) error {
-		n.add(change.W)
-		return nil
-	})
-	return n, err
-}
-
-// fileVersion is the format version of a data file, read from its first
-// bytes.
-func (tableStore *store) fileVersion(ctx context.Context, addFile AddFile) (int, error) {
-	reader, err := tableStore.b.Open(ctx, addFile.Path)
-	if err != nil {
-		return 0, tableStore.errorf("data file %s: %w", addFile.Path, err)
-	}
-	defer reader.Close()
-	head := make([]byte, rowblock.HeaderLen)
-	read, err := io.ReadFull(reader, head)
-	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-		return 0, tableStore.errorf("data file %s: %w", addFile.Path, err)
-	}
-	if rowblock.IsBlockFile(head[:read]) {
-		return rowblock.Version, nil
-	}
-	return 1, nil
+	return weights, nil
 }
 
 // checkAdd fails if a data file does not hold what its commit recorded for
 // it. Every commit records how many changes and how many bytes its data
-// file holds, and both are exact. Without this check a file cut short on a
-// line boundary, which is what an interrupted or truncated write leaves
-// behind, decodes cleanly as fewer changes: the rows would go missing with
-// no error anywhere. A commit written before the counts existed carries 0,
-// and 0 is not checked, so old tables still read.
+// file holds, and both are exact. Without this check a file cut short
+// where a block ends, which is what an interrupted or truncated write can
+// leave behind, decodes cleanly as fewer changes: the rows would go
+// missing with no error anywhere. 0 is not checked.
 func (tableStore *store) checkAdd(addFile AddFile, changes, bytes int64) error {
 	if addFile.Rows > 0 && changes != addFile.Rows {
 		return tableStore.errorf("data file %s holds %d changes, but its commit records %d: the file is incomplete or was replaced", addFile.Path, changes, addFile.Rows)

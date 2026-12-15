@@ -38,7 +38,7 @@ func (id WriterID) String() string { return id.Pipeline + "/" + id.Table }
 type AddFile struct {
 	// Path is the file's key relative to the table location.
 	Path string `json:"path"`
-	// Rows is the number of changes (lines) in the file.
+	// Rows is the number of changes in the file.
 	Rows int64 `json:"rows"`
 	// Bytes is the file size.
 	Bytes int64 `json:"bytes"`
@@ -406,43 +406,6 @@ func (s *store) stateAt(ctx context.Context, v int64) (state, error) {
 		}
 	}
 	return st, nil
-}
-
-// line is one change in a data file, with the row still encoded.
-type line struct {
-	W int64           `json:"w"`
-	R json.RawMessage `json:"r"`
-}
-
-// typedLine is one change in a data file, decoded.
-type typedLine[T any] struct {
-	W int64 `json:"w"`
-	R T     `json:"r"`
-}
-
-// eachLine decodes the lines of a data file into L (line or typedLine[T]).
-// It reads the whole file, so it ends by checking that the file held what
-// f records (see checkAdd); pass AddFile{Path: path} to read a file no
-// commit describes.
-func eachLine[L any](ctx context.Context, tableStore *store, addFile AddFile, callback func(L) error) error {
-	file, err := tableStore.b.Open(ctx, addFile.Path)
-	if err != nil {
-		return tableStore.errorf("data file %s: %w", addFile.Path, err)
-	}
-	defer file.Close()
-	counted := &countingReader{reader: file}
-	dec := json.NewDecoder(counted)
-	for n := int64(1); ; n++ {
-		var l L
-		if err := dec.Decode(&l); err == io.EOF {
-			return tableStore.checkAdd(addFile, n-1, counted.bytesRead)
-		} else if err != nil {
-			return tableStore.errorf("data file %s: change %d: %w", addFile.Path, n, err)
-		}
-		if err := callback(l); err != nil {
-			return err
-		}
-	}
 }
 
 // Log returns every commit still in the log of the table at location,

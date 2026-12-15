@@ -8,9 +8,9 @@ import (
 	"github.com/uhstray-io/stream/row"
 )
 
-// Magic starts every version 2 data file. It begins with a NUL so that
-// no reader can mistake it for the JSON Lines of version 1, whose first
-// byte is always '{'.
+// Magic starts every version 2 data file. It begins with a NUL, so no
+// reader can mistake it for JSON text such as the JSON Lines of version 1,
+// whose first byte is always '{'.
 const Magic = "\x00SRB"
 
 // Version is the format version this package writes.

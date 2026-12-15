@@ -16,16 +16,16 @@ import (
 	"github.com/uhstray-io/stream/zset"
 )
 
-// The arena for unit I5: every candidate data-file encoding, measured on
-// the same three row shapes, for size, encode speed and decode speed.
+// The arena for unit I5: candidate binary data-file encodings, measured
+// on the same three row shapes, for size, encode speed and decode speed.
+// It chose the block format. The JSON Lines of version 1 has left the
+// arena with its reader; the I5 plan records how it compared.
 //
 //	go test ./table -run XXX -bench 'BenchmarkFormat' -benchmem
 //	go test ./table -run TestFormatSizes -v     # sizes, no lock needed
 //
 // The shapes mirror what the pipelines of bench/storagebytes really
-// store; the sizes the command reports for version 1 (40.89, 167.07 and
-// 64.02 bytes a change) are within a byte of what shapeV1 costs here, so
-// these rows stand in for the real ones.
+// store.
 
 // formatShape is one row shape of the arena.
 type formatShape struct {
@@ -135,7 +135,6 @@ type candidate struct {
 func candidates() []candidate {
 	var encoder rowblock.Encoder
 	var decoder rowblock.Decoder
-	var lines rowDecoder
 
 	blocksEncode := func(dst []byte, changes zset.Batch[row.Row]) []byte {
 		out, err := rowblock.AppendFile(dst, &encoder, changes)
@@ -148,44 +147,11 @@ func candidates() []candidate {
 		return rowblock.DecodeFile(&decoder, data, into)
 	}
 	return []candidate{
-		{
-			name: "v1-jsonlines",
-			encode: func(dst []byte, changes zset.Batch[row.Row]) []byte {
-				for _, change := range changes {
-					dst = appendRowLine(dst, change.Weight, change.Row)
-				}
-				return dst
-			},
-			decode: func(data []byte, into zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
-				return lines.decodeLines(data, 0, into)
-			},
-		},
 		{name: "rowwise", encode: rowwiseEncode, decode: rowwiseDecode},
 		{name: "blocks", encode: blocksEncode, decode: blocksDecode},
-		{
-			name:   "v1+flate1",
-			encode: deflated(1, func(dst []byte, changes zset.Batch[row.Row]) []byte { return appendLines(dst, changes) }),
-			decode: inflated(func(data []byte, into zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
-				return lines.decodeLines(data, 0, into)
-			}),
-		},
-		{
-			name:   "v1+flate6",
-			encode: deflated(6, func(dst []byte, changes zset.Batch[row.Row]) []byte { return appendLines(dst, changes) }),
-			decode: inflated(func(data []byte, into zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
-				return lines.decodeLines(data, 0, into)
-			}),
-		},
 		{name: "blocks+flate1", encode: deflated(1, blocksEncode), decode: inflated(blocksDecode)},
 		{name: "blocks+flate6", encode: deflated(6, blocksEncode), decode: inflated(blocksDecode)},
 	}
-}
-
-func appendLines(dst []byte, changes zset.Batch[row.Row]) []byte {
-	for _, change := range changes {
-		dst = appendRowLine(dst, change.Weight, change.Row)
-	}
-	return dst
 }
 
 // rowwiseEncode is the simplest binary candidate: per change a zigzag
@@ -268,8 +234,8 @@ func TestFormatSizes(t *testing.T) {
 		for _, each := range candidates() {
 			size := len(each.encode(nil, shape.changes))
 			perChange := float64(size) / float64(len(shape.changes))
-			if each.name == "v1-jsonlines" {
-				base = perChange
+			if base == 0 {
+				base = perChange // the first candidate is the baseline
 			}
 			t.Logf("  %-14s %10d bytes  %7.2f /change  %5.2fx smaller", each.name, size, perChange, base/perChange)
 		}

@@ -15,7 +15,7 @@ import (
 	"github.com/uhstray-io/stream/zset"
 )
 
-// partRows is the number of changes in one part of a dynamic data file.
+// partRows is the number of changes in one part of a data file.
 // The parts of a file are encoded at the same time. It is one block of
 // the version 2 format, so a part is one block and the bytes of a file
 // never depend on how its parts were scheduled.
@@ -52,7 +52,7 @@ func (s *store) writeRowsFile(ctx context.Context, path string, schema *row.Sche
 	return AddFile{Path: path, Rows: body.n.changes, Bytes: body.size}, body.n, nil
 }
 
-// rowsBody is the content of a dynamic data file as an io.Reader. Its
+// rowsBody is the content of a data file as an io.Reader. Its
 // parts are encoded by up to GOMAXPROCS goroutines, at most two per
 // goroutine ahead of the reader, and read in order. WriteTo writes each
 // part with one call. Part 0 carries the file header.
