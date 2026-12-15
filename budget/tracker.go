@@ -166,15 +166,6 @@ func (tracker *Tracker) Dimensions() []Dimension {
 	return out
 }
 
-// Measures reports whether the budget limits a dimension.
-func (tracker *Tracker) Measures(dimension Dimension) bool {
-	if !tracker.Active() {
-		return false
-	}
-	_, declared := tracker.budget.Of(dimension)
-	return declared
-}
-
 // Record folds one epoch's usage in and returns what is due, in dimension
 // order so that two runs of the same epochs report the same breaches in
 // the same order.

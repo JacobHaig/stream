@@ -292,7 +292,4 @@ func TestOnlyDeclaredDimensionsAreMeasured(t *testing.T) {
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("dimensions = %v, want %v in a fixed order", got, want)
 	}
-	if tracker.Measures(budget.Memory) {
-		t.Error("memory is not declared, so it is not measured")
-	}
 }

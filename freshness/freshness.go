@@ -97,19 +97,6 @@ const (
 	Breach Level = "breach"
 )
 
-// Worse reports whether the level is further from Fresh than other.
-func (level Level) Worse(other Level) bool { return levelRank(level) > levelRank(other) }
-
-func levelRank(level Level) int {
-	switch level {
-	case Warn:
-		return 1
-	case Breach:
-		return 2
-	}
-	return 0
-}
-
 // Event is the event-log type a level change is recorded under:
 // freshness_warn, freshness_breach or freshness_recovered.
 func (level Level) Event() string {

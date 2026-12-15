@@ -74,24 +74,3 @@ func UsageOf(pipeline string) Usage {
 	}
 	return Usage{}
 }
-
-// AllUsage returns the totals of every pipeline that has used the store,
-// perPipeline name. The empty name holds the work no pipeline claimed.
-func AllUsage() map[string]Usage {
-	usage.lock.Lock()
-	defer usage.lock.Unlock()
-	out := make(map[string]Usage, len(usage.perPipeline))
-	for pipeline, total := range usage.perPipeline {
-		out[pipeline] = *total
-	}
-	return out
-}
-
-// ResetUsage forgets every total. It is for tests that want to measure one
-// piece of work; production never calls it, because a counter that can go
-// backwards cannot be subtracted.
-func ResetUsage() {
-	usage.lock.Lock()
-	defer usage.lock.Unlock()
-	usage.perPipeline = map[string]*Usage{}
-}
