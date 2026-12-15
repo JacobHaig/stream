@@ -2,6 +2,7 @@ package plan
 
 import (
 	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/row"
 )
 
@@ -94,7 +95,35 @@ func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expecta
 	if err != nil {
 		return nil, err
 	}
+	if in != q {
+		// For lineage the CDC node below already records the sequence as
+		// the ordering of the events, so this filter would say the same
+		// thing a second time under another name.
+		in.indirect = nil
+	}
 	o := &op{rel: rel{cols: cols, live: live, retracts: "AUTO CDC table " + t.Name + " updates its rows"}.withEmpty(q.rel), inputs: []*op{in}}
+	// Lineage. A stored column is the event column it was taken from. The
+	// history columns are generated, and hold the sequence value. The
+	// keys, the sequence and the delete rule are indirect: they decide
+	// which event wins for a key and whether it is a delete, and only the
+	// ones that are also stored columns are in the row.
+	o.provenance = make([]colFrom, 0, len(cols))
+	for _, column := range pos {
+		o.provenance = append(o.provenance, identityFrom(0, column))
+	}
+	if history {
+		sequenceFrom := exprFrom(seqB, d.Sequence, q.rel, 0)
+		sequenceFrom.origin = lineage.Generated
+		o.provenance = append(o.provenance, sequenceFrom, sequenceFrom)
+	}
+	for _, key := range d.Keys {
+		o.indirect = append(o.indirect, condDeps(Col{Name: key}, q.rel, 0, lineage.GroupBy)...)
+	}
+	o.indirect = append(o.indirect, condDeps(d.Sequence, q.rel, 0, lineage.Sort)...)
+	if d.DeleteWhen != nil {
+		o.indirect = append(o.indirect, condDeps(d.DeleteWhen, q.rel, 0, lineage.Conditional)...)
+	}
+	o.indirect = append(o.indirect, expectationDeps(t.Expectations, q.rel)...)
 	o.schema = o.rel.schema()
 	if identity && !history {
 		o.schema = in.schema

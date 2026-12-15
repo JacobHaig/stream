@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"github.com/uhstray-io/stream/internal/sql/bind"
+	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/source/files"
@@ -265,6 +266,20 @@ func (s *fileSource) Read(ctx context.Context, from, to []byte) (plan.Batch, err
 
 // AppendOnly implements plan.AppendOnlySource: new files only add rows.
 func (s *fileSource) AppendOnly() bool { return true }
+
+// Inputs implements plan.InputNamer: the files the source read in
+// (from, upto], which is what runtime lineage names.
+func (source *fileSource) Inputs(ctx context.Context, from, upto []byte) ([]lineage.File, error) {
+	opened, err := source.open()
+	if err != nil {
+		return nil, err
+	}
+	namer, canName := opened.(plan.InputNamer)
+	if !canName {
+		return nil, fmt.Errorf("source %s cannot name the files it read", source.name)
+	}
+	return namer.Inputs(ctx, from, upto)
+}
 
 // SchemaAt returns the schema in force at an offset, when the underlying
 // source can tell (the engine uses it to report schema changes).

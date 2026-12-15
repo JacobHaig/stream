@@ -65,6 +65,12 @@ type Server struct {
 
 	editor editorHub
 
+	// lineageWritten is the lineage snapshots this process has already
+	// put in the lake, keyed by pipeline, table and fingerprint, so a
+	// catalog tick that changes nothing costs no reads. Only the catalog
+	// sync goroutine touches it.
+	lineageWritten map[string]bool
+
 	mu      sync.Mutex
 	addr    string // the address Run listens on
 	tables  map[string]tableSample

@@ -62,6 +62,7 @@ stream validate DIR             # parse and bind every SQL file; print each tabl
 stream run DIR                  # process what is there, then stop (--continuous keeps running)
 stream show TABLE --dir DIR     # print a table's rows, schema, or version history
 stream serve DIR                # run as a service, with a dashboard, an API and metrics
+stream lineage DIR              # where every column comes from, and the files behind a version
 ```
 
 ## Run it as a service
@@ -153,6 +154,46 @@ In Go the same triggers are `schedule.Every`, `schedule.OnArrival`,
 The same server runs inside a Go program with `server.New` (Go pipelines)
 or `server.FromConfig` (a loaded `stream.yaml`).
 
+## Lineage
+
+Every column of every table says where it comes from, and every committed
+version says which files it read. Both are derived — one from the plan,
+one from the logs — so nothing extra is written while a pipeline runs and
+lineage cannot change what a pipeline commits.
+
+```sh
+stream lineage DIR                       # every table: its columns, and the columns they depend on
+stream lineage DIR sales.total           # trace one column back to the source columns it rests on
+stream lineage DIR orders.amount --impact  # every column that depends on it, across pipelines
+stream lineage DIR sales --version 7     # the epochs behind version 7, and the exact files each read
+stream lineage DIR --write               # write a snapshot per table under <storage>/_catalog/
+```
+
+**From the plan.** Column lineage is built when a pipeline is compiled, so
+a project that has never run already has it, and it changes the moment a
+definition does. Each edge says how: `identity`, `transform` or
+`aggregation` when the value flows, and `filter`, `join`, `group_by`,
+`sort` or `conditional` when the column only chose which rows are here.
+A column with no edge is not unexplained — it is a declared constant, a
+generated column such as an AUTO CDC `__START_AT`, or a live `*`. The
+graph follows a table read by another pipeline into that pipeline's
+sources.
+
+**From the logs.** For a committed version, lineage names the epochs that
+produced it and, per source, the offset range and the exact files that
+range covers — including a file that arrived late, below the watermark.
+Nothing is captured to make this true: the engine already fixes an epoch's
+offset range before the epoch runs, so an epoch replayed after a crash
+reads the same range and contributes its files exactly once. Runtime
+lineage expires with the checkpoints it is derived from, which is how its
+retention follows vacuum.
+
+The catalog's `upstream` and `downstream` lists are the same graph
+projected onto tables, and the service writes a snapshot per table and
+definition fingerprint under `<storage>/_catalog/_lineage/`, readable with
+no service running. See `go doc ./lineage` and
+[examples/table-lineage](examples/table-lineage/).
+
 ## Examples
 
 [examples/](examples/README.md) has one standalone program per folder, each
@@ -168,6 +209,7 @@ go run ./examples/go-medallion            # the same pipeline in Go; same tables
 go run ./examples/run-definition-change   # edit a query: only the rows that differ are written
 go run ./examples/run-on-arrival          # an epoch soon after each file lands
 go run ./examples/run-serve -wait         # a project with the dashboard on 127.0.0.1:8081
+go run ./examples/table-lineage           # where each column comes from, and the files behind each version
 ```
 
 ## What this combination makes possible

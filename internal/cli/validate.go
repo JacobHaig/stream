@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/table"
@@ -74,6 +75,10 @@ type tableReport struct {
 	Plan *explainReport `json:"plan,omitempty"`
 	// Definition is the logical plan as text.
 	Definition string `json:"definition"`
+	// Lineage is where every column of the table comes from, derived from
+	// the bound plan. The text report points at `stream lineage` instead
+	// of printing it.
+	Lineage *lineage.Table `json:"lineage,omitempty"`
 }
 
 type columnReport struct {
@@ -167,6 +172,7 @@ func describe(ctx context.Context, pr *project) report {
 				tr.Inputs = ti.Inputs
 				tr.Location = ti.Location
 				tr.Plan = explainOf(ti.Explain)
+				tr.Lineage = ti.Lineage
 				setSchema(&tr, ti.Schema)
 				p.Tables = append(p.Tables, tr)
 				hints[table.NormalizeLocation(ti.Location)] = ti.Schema

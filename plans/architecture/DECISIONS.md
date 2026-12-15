@@ -87,6 +87,12 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0007](2026/2026-12.md#adr-0007--make-struct-free-dynamic-rows-the-primary-data-model-with-go-and-sql-binding-into-one-logical-plan) | Dynamic rows are primary; Go and SQL bind into one logical plan | Accepted | 2026-12 |
 | [ADR-0013](2026/2026-12.md#adr-0013--keep-a-package-public-only-when-users-need-it-put-the-rest-under-internal) | A package is public only when users need it; the rest lives under `internal/` | Accepted | 2026-12 |
 
+### Observability and lineage
+
+| ADR | Decision | Status | Record |
+|-----|----------|--------|--------|
+| [ADR-0017](2026/2026-12.md#adr-0017--derive-lineage-from-the-plan-and-the-logs-write-only-static-snapshots) | Column lineage derived from the bound plan; runtime lineage derived from the offset log and the table log, never captured | Proposed | 2026-12 |
+
 ### Operations
 
 | ADR | Decision | Status | Record |
@@ -97,4 +103,4 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 
 | Year | Decisions | Index |
 |------|-----------|-------|
-| 2026 | 12 | [2026/INDEX.md](2026/INDEX.md) |
+| 2026 | 16 | [2026/INDEX.md](2026/INDEX.md) |

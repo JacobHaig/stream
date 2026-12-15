@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/row"
 )
 
@@ -45,6 +46,10 @@ type TableInfo struct {
 	Inputs []string
 	// Properties are the table's properties (a copy).
 	Properties map[string]string
+	// Lineage is where every output column comes from, derived from the
+	// bound plan. It needs no data, so it is here before the table has
+	// ever run. See the lineage package.
+	Lineage *lineage.Table
 }
 
 // Explain is one operator of a compiled table, as the dashboard shows it.
@@ -454,7 +459,7 @@ func (c *compiler) scan(s Scan) (*op, error) {
 		}
 		c.read(name)
 		alias := cmp(s.Alias, name)
-		o := &op{rel: relOf(si.schema, alias), schema: si.schema}
+		o := &op{rel: relOf(si.schema, alias), schema: si.schema, reads: refTo(lineage.SourceRef(name))}
 		o.rel.live = true
 		o.rel.inputs = []string{name}
 		if si.schema.Len() == 0 {
@@ -503,7 +508,7 @@ func (c *compiler) scan(s Scan) (*op, error) {
 	}
 	c.read(s.Table)
 	alias := cmp(s.Alias, s.Table)
-	o := &op{rel: ts.out, schema: ts.info.Schema}
+	o := &op{rel: ts.out, schema: ts.info.Schema, reads: refTo(lineage.TableRef(c.p.Name, s.Table))}
 	o.rel.cols = slices.Clone(ts.out.cols)
 	o.rel.inputs = []string{s.Table}
 	for i := range o.rel.cols {
@@ -621,8 +626,12 @@ func (c *compiler) table(ts *tableState) error {
 	}
 	ts.info.Definition = definition(t)
 	ts.info.Fingerprint = c.fingerprint(ts)
+	ts.info.Lineage = tableLineage(c.p.Name, ts.info, root)
 	return nil
 }
+
+// refTo returns a pointer to ref, for the scan ops that carry one.
+func refTo(ref lineage.Ref) *lineage.Ref { return &ref }
 
 // query compiles the query of t, using the stored schema of t for a
 // by-name union at its root.
@@ -674,7 +683,7 @@ func bindExpectations(es []Expectation, r rel) ([]dataflow.Expectation[row.Row],
 
 // plainTableOp is the node of a streaming table or materialized view.
 func plainTableOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expectation[row.Row]) *op {
-	o := &op{rel: q.rel, schema: q.schema, inputs: []*op{q}}
+	o := &op{rel: q.rel, schema: q.schema, inputs: []*op{q}, indirect: expectationDeps(t.Expectations, q.rel)}
 	if t.Kind == MaterializedView {
 		o.rel.retracts = "materialized view " + t.Name + " updates its rows"
 	}

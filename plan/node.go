@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/row"
 )
 
@@ -34,6 +35,21 @@ type Source interface {
 // it are treated as append-only.
 type AppendOnlySource interface {
 	AppendOnly() bool
+}
+
+// InputNamer is an optional interface of a Source that can name the inputs
+// it read over a range of offsets, such as the files of a file source. It
+// is what makes runtime lineage exact: the engine already records every
+// epoch's offset range, so the files of an epoch are a function of that
+// range and need no extra write while the pipeline runs.
+//
+// A source that does not implement it is a boundary: runtime lineage says
+// the range it was read over and stops there.
+type InputNamer interface {
+	// Inputs returns the inputs read in (from, upto], sorted by key. A
+	// nil from is the beginning of the source. It must be deterministic:
+	// the same range always gives the same list, whatever happened since.
+	Inputs(ctx context.Context, from, upto []byte) ([]lineage.File, error)
 }
 
 // Sink receives a dynamic table's delta once per epoch. It may also
