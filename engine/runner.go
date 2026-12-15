@@ -588,7 +588,7 @@ func (r *runner) start(ctx context.Context, _ int) error {
 	r.prog, r.stateProg = prog, prog
 	r.contracts = newContractAudit(prog)
 	if r.contracts != nil {
-		r.contracts.read = r.e.cfg.tables.snapshot
+		r.contracts.read = r.rowsBefore
 	}
 	r.recordContracts(ctx)
 	r.epoch, r.offsets, r.meta, r.lastTrigger = cs.epoch, cs.offsets, cs.meta, cs.trigger
@@ -857,6 +857,7 @@ func (r *runner) reset(ctx context.Context) error {
 	}
 	r.replaceGraph(graph)
 	r.prog, r.lineage = prog, r.manifest != nil
+	r.contracts.forget()
 	return nil
 }
 

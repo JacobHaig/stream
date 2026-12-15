@@ -32,9 +32,10 @@ type contractAudit struct {
 	dropped map[string]int
 	// locations is where each contracted table is stored, for seeding.
 	locations map[string]string
-	// read reads a table's committed rows. The runner sets it; it is nil
-	// in a test that builds the audit on its own.
-	read func(context.Context, string) (*row.Schema, zset.Batch[row.Row], error)
+	// read reads the rows the named table at location held before the
+	// epoch being audited. The runner sets it; it is nil in a test that
+	// builds the audit on its own.
+	read func(ctx context.Context, name, location string) (*row.Schema, zset.Batch[row.Row], error)
 }
 
 // newContractAudit returns the audit for prog, or nil when no table of the
@@ -218,15 +219,16 @@ func (audit *contractAudit) seed(ctx context.Context, name string) error {
 	if guard == nil || audit.read == nil {
 		return nil
 	}
-	schema, rows, err := audit.read(ctx, audit.locations[name])
+	schema, rows, err := audit.read(ctx, name, audit.locations[name])
 	if err != nil {
 		return fmt.Errorf("contract: read table %s to check its declared key: %w", name, err)
 	}
 	return guard.Seed(schema, rows)
 }
 
-// forget drops what the guards learned from committed data, for a full
-// refresh: the table is empty again, so every key is free again.
+// forget drops what the guards learned. An epoch that failed after its
+// audit has been folded into them and never committed, so before it runs
+// again they have to be read back from the tables.
 func (audit *contractAudit) forget() {
 	if audit == nil {
 		return
@@ -235,6 +237,27 @@ func (audit *contractAudit) forget() {
 		guard.Reset()
 	}
 	clear(audit.seeded)
+}
+
+// rowsBefore reads what the named table held before the epoch being run.
+//
+// A table can already hold that epoch: an attempt committed it and then
+// failed before the pipeline's commit record. The epoch's rows must not be
+// counted as rows it adds to, so the table is read as it was. A recompute
+// is the exception. Its delta is the difference with what the table holds
+// now, so it adds to exactly that.
+func (runner *runner) rowsBefore(ctx context.Context, name, location string) (*row.Schema, zset.Batch[row.Row], error) {
+	isRecompute := runner.pending != nil && runner.pending.Recompute != nil
+	if writer := runner.writers[name]; writer != nil && !isRecompute {
+		last, found, err := writer.LastEpoch(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		if found && last > runner.epoch {
+			return runner.e.cfg.tables.snapshotAt(ctx, location, runner.def.name, name, runner.epoch)
+		}
+	}
+	return runner.e.cfg.tables.snapshot(ctx, location)
 }
 
 // keyed reports whether any contract declares keys, so the runner only
