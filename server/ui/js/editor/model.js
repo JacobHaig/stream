@@ -87,12 +87,26 @@ export function connect(doc, fromId, fromPort, toId, toPort) {
   return edge;
 }
 
-export function removeNode(doc, id) {
+// removeNode takes a step and its edges out of the document. With rejoin,
+// a step in the middle of a chain leaves the chain whole: the step that
+// fed it now feeds what it fed. That needs one way in, so a join (two
+// inputs) or a step with nothing coming in is just removed. It returns
+// the edges it took away and the ones it added, so undo can reverse both.
+export function removeNode(doc, id, { rejoin = false } = {}) {
   const node = nodeById(doc, id);
   const edges = doc.edges.filter((edge) => edge.from === id || edge.to === id);
   doc.nodes = doc.nodes.filter((other) => other.id !== id);
   doc.edges = doc.edges.filter((edge) => edge.from !== id && edge.to !== id);
-  return { node, edges };
+  const bridged = [];
+  const incoming = edges.filter((edge) => edge.to === id);
+  if (rejoin && node && inputPorts(node).length === 1 && incoming.length === 1) {
+    const feeder = incoming[0];
+    for (const outgoing of edges.filter((edge) => edge.from === id)) {
+      const added = connect(doc, feeder.from, feeder.from_port, outgoing.to, outgoing.to_port);
+      if (added) bridged.push(added);
+    }
+  }
+  return { node, edges, bridged };
 }
 
 // edgePoints returns the four points of the curve that draws an edge.

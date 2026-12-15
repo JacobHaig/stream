@@ -7,7 +7,7 @@ import { s } from '../util.js';
 import {
   NODE_WIDTH, NODE_HEIGHT, PORT_RADIUS, kindOf, inputPorts, outputPorts,
   portPosition, edgePoints, curve, hitTest, nodeById, summary, order,
-  connect, removeNode, makeNode, freeInput, hasOutput,
+  connect, removeNode, makeNode, freeInput, hasOutput, edgeId,
 } from './model.js';
 
 const CLICK_SLOP = 4; // pixels of movement that still count as a click
@@ -427,16 +427,18 @@ export function createCanvas(host, doc, handlers) {
         break;
       }
       case 'add': {
-        const taken = removeNode(state.doc, entry.node.id);
-        stack.push({ kind: 'delete', node: entry.node, edges: taken.edges });
+        const taken = removeNode(state.doc, entry.node.id, { rejoin: !!entry.rejoin });
+        stack.push({ kind: 'delete', node: entry.node, edges: taken.edges, bridged: taken.bridged });
         if (state.selected === entry.node.id) select(null);
         drawAll();
         break;
       }
       case 'delete': {
+        const bridged = entry.bridged || [];
+        state.doc.edges = state.doc.edges.filter((edge) => !bridged.some((added) => edgeId(added) === edgeId(edge)));
         state.doc.nodes.push(entry.node);
         for (const edge of entry.edges) state.doc.edges.push(edge);
-        stack.push({ kind: 'add', node: entry.node });
+        stack.push({ kind: 'add', node: entry.node, rejoin: bridged.length > 0 });
         drawAll();
         break;
       }
@@ -493,12 +495,17 @@ export function createCanvas(host, doc, handlers) {
 
   function deleteSelected() {
     if (!state.selected) return;
-    const taken = removeNode(state.doc, state.selected);
+    const taken = removeNode(state.doc, state.selected, { rejoin: true });
     if (!taken.node) return;
-    pushUndo({ kind: 'delete', node: taken.node, edges: taken.edges });
+    pushUndo({ kind: 'delete', node: taken.node, edges: taken.edges, bridged: taken.bridged });
+    // The step being deleted usually holds the focus, and taking it off
+    // the page drops the focus onto the page itself, where Ctrl+Z, the
+    // next key a person presses, does nothing. Keep it on the canvas.
+    const hadFocus = root.contains(document.activeElement);
     select(null);
     drawAll();
-    handlers.onChange('deleted a step');
+    if (hadFocus) root.focus({ preventScroll: true });
+    handlers.onChange(taken.bridged.length ? 'deleted a step and joined the steps either side of it' : 'deleted a step');
   }
 
   function step(delta) {
