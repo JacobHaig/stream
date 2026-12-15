@@ -12,7 +12,7 @@
 //	got := typedtest.Contents(h, orders) // map[Order]int64
 //
 // The reference evaluator for property tests is in package
-// typedtest/ref.
+// typed/internal/ref.
 package typedtest
 
 import (

@@ -68,7 +68,7 @@ there is one runtime, not one per table kind (ADR-0001).
 | `internal/sql/` (`token`, `lexer`, `ast`, `parser`, `funcs`, `bind`) | SQL front end: Databricks pipeline syntax parsed and bound into `plan`. Users reach it through `pipeline.SQL` and `LoadSQLDir` |
 | `zset/` | `Change`, `Batch`, consolidation and integration helpers |
 | `typed/` | Optional typed API over Go structs: `Pipeline`, `Stream[T]`, operators, and the typed `Source[T]` / `Sink[T]` contracts |
-| `typed/typedtest/` | Test harness for typed pipelines, plus the reference (from-scratch) evaluator |
+| `typed/typedtest/` | Test harness for typed pipelines |
 | `internal/dataflow/` | Erased graph: `Node` interface, typed operator nodes, topological order, plan validation |
 | `storage/` | `Bucket` interface, URL opener, local disk and in-memory backends |
 | `storage/s3/` | Our own S3 client: SigV4 signing, List/Get/Put, conditional Put, Delete |
