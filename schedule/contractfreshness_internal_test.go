@@ -81,3 +81,35 @@ func TestContractFreshnessReachesTheTableInfo(t *testing.T) {
 		t.Errorf("the contract's bound resolved to %+v, want %+v", got, info.Freshness)
 	}
 }
+
+// TestNoContractResolvesExactlyAsBefore is the guarantee that matters to
+// every table in the repo that declares no contract: adding the contract
+// level must change nothing for them.
+//
+// It asserts equivalence with the expression this replaced,
+// own.Inherit(pipeline), rather than with a hand-written expectation. The
+// zero Declaration states nothing, so Inherit passes straight through it;
+// pinning that against the old expression means a future change to the
+// chain cannot quietly alter the no-contract case.
+func TestNoContractResolvesExactlyAsBefore(t *testing.T) {
+	declarations := []freshness.Declaration{
+		{},
+		{WarnAfter: time.Minute},
+		{ErrorAfter: 5 * time.Minute},
+		{WarnAfter: time.Minute, ErrorAfter: 5 * time.Minute},
+		{Mode: freshness.ModeDeferred, Every: time.Hour},
+		{Measure: freshness.Processing, ErrorAfter: time.Minute},
+		{ErrorAfter: time.Minute, Unachievable: freshness.WarnUnachievable},
+	}
+	none := &observe.TableInfo{} // a table with no contract
+	for _, own := range declarations {
+		for _, pipeline := range declarations {
+			got := resolveFreshness(none, own, pipeline)
+			want := own.Inherit(pipeline) // what schedule did before contracts
+			if got != want {
+				t.Errorf("own %+v over pipeline %+v resolved to %+v, want %+v (the pre-contract answer)",
+					own, pipeline, got, want)
+			}
+		}
+	}
+}

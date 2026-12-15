@@ -16,3 +16,4 @@
   A table is recomputed when its fingerprint moves, so everything in the
 - 2026-12-14 · feat/contracts · feat(contract): let a contract's freshness bound take effect (7 files)
   The ServiceLevel field stored a bound that nothing read, so declaring one
+- 2026-12-14 · feat/contracts · test(contract): name a test's sound contract descriptively (1 files)
