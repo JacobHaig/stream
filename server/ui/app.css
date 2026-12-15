@@ -393,6 +393,14 @@ input.search.ct-filter { width: 100%; }
 .ed-badge { fill: var(--text-muted); font: var(--text-2xs) var(--font-sans); }
 .ed-port { fill: var(--surface-raised); stroke: var(--border-strong); stroke-width: 2; cursor: crosshair; }
 .ed-port:hover { fill: var(--accent-solid); }
+.ed-port-open { stroke: var(--status-warning-solid); stroke-dasharray: 3 2; }
+.ed-port-label { fill: var(--text-muted); font: var(--weight-semibold) var(--text-2xs) var(--font-sans); }
+.ed-inputs { display: flex; flex-direction: column; gap: var(--space-3); }
+.ed-input { display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--text-xs); color: var(--text-secondary);
+  border-left: 3px solid var(--border-strong); padding-left: var(--space-4); }
+.ed-input b { color: var(--text-primary); }
+.ed-input-open { border-left-color: var(--status-warning-solid); }
+.ed-input-hint { color: var(--status-warning-fg); }
 .ed-selected .ed-box { stroke: var(--accent-solid); stroke-width: 2.5; }
 .ed-state-error .ed-box { stroke: var(--status-error-solid); }
 .ed-state-error .ed-badge { fill: var(--status-error-fg); }

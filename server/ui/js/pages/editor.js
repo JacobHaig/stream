@@ -123,6 +123,14 @@ export async function mount(ctx) {
     onPreview(id) { preview(id); },
     onDelete(id) { canvas.select(id); canvas.deleteSelected(); },
     onEscape() { canvas.focus(); },
+    // wiredTo names, per input port, the step wired to it.
+    wiredTo(id) {
+      const named = {};
+      for (const edge of canvas.state.doc.edges) {
+        if (edge.to === id) named[edge.to_port] = stepName(nodeById(canvas.state.doc, edge.from));
+      }
+      return named;
+    },
   });
   let typingNode = null;
 

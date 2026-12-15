@@ -97,6 +97,7 @@ export function createPanel(host, handlers) {
       return h('div', { class: 'ed-columns-in' },
         h('p', { class: 'ed-over' }, 'This step reads files, so it has no columns coming in.'));
     }
+    if (kind.inputs.length > 1) return inputsOf(kind, columns);
     if (!columns.length) {
       return h('div', { class: 'ed-columns-in' },
         h('p', { class: 'ed-over' }, 'No columns reach this step yet. Connect it to a step that produces rows.'));
@@ -104,6 +105,24 @@ export function createPanel(host, handlers) {
     return h('div', { class: 'ed-columns-in' },
       h('div', { class: 'ed-columns-label' }, `Columns in (${columns.length})`),
       columnList(columns));
+  }
+
+  // inputsOf lists each input of a step that takes several, with the step
+  // wired to it, or with the port's own hint while nothing is.
+  function inputsOf(kind, columns) {
+    const wiredTo = handlers.wiredTo(node.id);
+    return h('div', { class: 'ed-columns-in ed-inputs' },
+      h('div', { class: 'ed-columns-label' }, 'Inputs'),
+      kind.inputs.map((port) => {
+        const feeder = wiredTo[port.name];
+        return h('div', { class: 'ed-input' + (feeder ? '' : ' ed-input-open'), 'data-port': port.name },
+          h('b', null, port.label),
+          feeder
+            ? h('span', null, feeder)
+            : h('span', { class: 'ed-input-hint' }, port.hint || 'Nothing is connected here yet.'));
+      }),
+      columns.length ? h('div', { class: 'ed-columns-label' }, `Columns in (${columns.length})`) : null,
+      columns.length ? columnList(columns) : null);
   }
 
   function columnList(columns) {
