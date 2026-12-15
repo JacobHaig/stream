@@ -65,7 +65,7 @@ func TestEveryNeverDropsRowsAppendedToAFile(t *testing.T) {
 	appendRow(t, lake, 3)
 
 	waitFor(t, "the appended rows to be read, or the pipeline to say it cannot", func() bool {
-		return len(snapshotRows(t, lake)) == 3 || harness.failed("ingest")
+		return len(rowsSoFar(lake)) == 3 || harness.failed("ingest")
 	})
 }
 
@@ -83,7 +83,7 @@ func TestSettleForReadsAnAppendedFileWhole(t *testing.T) {
 		appendRow(t, lake, i)
 		time.Sleep(50 * time.Millisecond)
 	}
-	waitFor(t, "all three rows to be read", func() bool { return len(snapshotRows(t, lake)) == 3 })
+	waitFor(t, "all three rows to be read", func() bool { return len(rowsSoFar(lake)) == 3 })
 	if harness.failed("ingest") {
 		t.Error("an update failed; the settle window should have made this an ordinary read")
 	}

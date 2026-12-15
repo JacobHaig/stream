@@ -93,7 +93,13 @@ func start(t testing.TB, l *lake, add func(ctx context.Context, s *schedule.Serv
 	add(ctx, svc)
 	h := &harness{t: t, svc: svc, rec: rec, stop: cancel, done: make(chan error, 1)}
 	go func() { h.done <- svc.Run(ctx) }()
-	waitFor(t, "the service to start", svc.Healthy)
+	// Ready, not Healthy. Healthy is true the moment Run begins, before
+	// it has read a single checkpoint, so a test that took it as its
+	// starting line could ask a service that had not yet loaded the state
+	// it was about to be asked about. Ready is true once the checkpoints
+	// and the budget state are loaded and the pipelines are about to run,
+	// which is the state every test here goes on to use.
+	waitFor(t, "the service to be ready", func() bool { ready, _ := svc.Ready(); return ready })
 	t.Cleanup(func() {
 		cancel()
 		select {
