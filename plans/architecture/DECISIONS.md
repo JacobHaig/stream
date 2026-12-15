@@ -64,6 +64,7 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0009](2026/2026-12.md#adr-0009--save-operator-state-per-node-as-a-full-snapshot-plus-deltas-listed-in-a-manifest-per-epoch) | Operator state saved per node: full snapshot plus deltas, with a manifest per epoch | Accepted | 2026-12 |
 | [ADR-0012](2026/2026-12.md#adr-0012--split-large-batches-into-parallel-parts-whose-output-does-not-depend-on-the-number-of-cores-user-functions-must-be-pure) | Parallel parts inside operators, output independent of core count; UDFs must be pure | Accepted | 2026-12 |
 | [ADR-0018](2026/2026-12.md#adr-0018--audit-an-epochs-output-between-compute-and-commit-and-keep-the-rows-a-rule-holds-back-in-a-quarantine-table) | Audit an epoch between compute and commit; rows a rule holds back go to a quarantine table committed with the epoch | Proposed | 2026-12 |
+| [ADR-0024](2026/2026-12.md#adr-0024--hold-the-checkpoint-location-with-a-lease-of-write-once-generations-so-a-second-engine-is-refused) | A lease of write-once generations on the checkpoint location; a second engine is refused | Proposed | 2026-12 |
 
 ### Dependencies
 
