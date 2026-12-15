@@ -66,6 +66,9 @@ type Staged struct {
 	// of the rows entering the table, which for an AUTO CDC table is the
 	// change events and not the stored rows.
 	heldSchema *row.Schema
+	// kept says that an auditor replaced Rows with Keep, so that the epoch
+	// commits what the audit left rather than what the graph computed.
+	kept bool
 }
 
 // QuarantineRow is one row an epoch kept out of a table, with the names of
@@ -93,6 +96,27 @@ func (staged *Staged) Hold(held row.Row, weight int64, rules ...string) {
 
 // Held returns the rows kept out of the table so far.
 func (staged *Staged) Held() []QuarantineRow { return staged.held }
+
+// Keep replaces the changes the table commits with rows, which must be a
+// subset of Rows. It is how an auditor acts on what it held: Hold writes a
+// row to the quarantine table, and Keep is what takes it out of the table
+// itself.
+//
+// Assigning to Rows alone would not do: the epoch commits the delta the
+// graph computed, and Rows is only this audit's view of it. Keep makes the
+// audit's view the one that commits.
+func (staged *Staged) Keep(rows zset.Batch[row.Row]) {
+	staged.Rows, staged.kept = rows, true
+}
+
+// delta returns what the table should commit: the delta the graph computed,
+// unless an auditor replaced it with Keep.
+func (staged *Staged) delta(computed any) any {
+	if staged == nil || !staged.kept {
+		return computed
+	}
+	return dataflow.RowBatch{Schema: staged.Schema, Rows: staged.Rows}
+}
 
 // An Auditor inspects an epoch's staged output before any of it is
 // committed. It runs once per table per epoch, after the graph has run and
@@ -132,7 +156,7 @@ func (run *runner) auditEpoch(ctx context.Context, epoch uint64, tables []datafl
 	for i, table := range tables {
 		one := run.stage(epoch, table, out(table))
 		staged[i] = one
-		if err := auditOne(ctx, one, run.e.cfg.auditors); err != nil {
+		if err := auditOne(ctx, one, run.auditors()); err != nil {
 			refusals = append(refusals, fmt.Errorf("table %s: %w", table.Name(), err))
 		}
 	}
@@ -142,6 +166,16 @@ func (run *runner) auditEpoch(ctx context.Context, epoch uint64, tables []datafl
 		return staged, permanent(withKind(ErrorKindGate, joinErrors(refusals)))
 	}
 	return staged, nil
+}
+
+// auditors returns the auditors of this run: the declared data contracts
+// of the pipeline itself, which are a promise the table makes about its
+// own output, and then whatever the engine was given.
+func (run *runner) auditors() []Auditor {
+	if run.contracts == nil {
+		return run.e.cfg.auditors
+	}
+	return append([]Auditor{run.contracts}, run.e.cfg.auditors...)
 }
 
 // stage collects one table's output and what its own rules measured.

@@ -20,9 +20,10 @@ import (
 // Program is a compiled pipeline. NewGraph returns a runnable graph with
 // fresh operator state; the table descriptions do not change.
 type Program struct {
-	name   string
-	tables []*TableInfo
-	build  func() *dataflow.Graph
+	name    string
+	storage string
+	tables  []*TableInfo
+	build   func() *dataflow.Graph
 }
 
 // TableInfo describes one compiled table.
@@ -45,6 +46,8 @@ type TableInfo struct {
 	Inputs []string
 	// Properties are the table's properties (a copy).
 	Properties map[string]string
+	// Contract is the table's data contract, or nil.
+	Contract *Contract
 }
 
 // Explain is one operator of a compiled table, as the dashboard shows it.
@@ -67,6 +70,10 @@ type Explain struct {
 
 // Name returns the pipeline name.
 func (p *Program) Name() string { return p.name }
+
+// Storage returns the pipeline's default table location, the lake the
+// catalog lives in.
+func (p *Program) Storage() string { return p.storage }
 
 // Tables returns the tables in topological order.
 func (p *Program) Tables() []*TableInfo { return p.tables }
@@ -124,11 +131,17 @@ func Compile(ctx context.Context, p *Pipeline, opts ...CompileOption) (*Program,
 			}
 		}
 	}
+	// Contracts are checked once every table has compiled, because an edge
+	// check needs both ends. A table that failed to compile is skipped: its
+	// own error is the one worth reading.
+	if len(errs) == 0 {
+		errs = append(errs, c.checkContracts()...)
+	}
 	if len(errs) > 0 {
 		markMixed(errs)
 		return nil, errors.Join(errs...)
 	}
-	prog := &Program{name: p.Name}
+	prog := &Program{name: p.Name, storage: p.Storage}
 	var built []*tableState
 	for _, t := range order {
 		ts := c.tables[t.Name]
@@ -636,6 +649,7 @@ func (c *compiler) table(ts *tableState) error {
 		Schema:   root.schema,
 		Explain:  root.explain,
 		Inputs:   ts.reads,
+		Contract: t.Contract,
 	}
 	if len(t.Properties) > 0 {
 		ts.info.Properties = maps.Clone(t.Properties)
@@ -751,6 +765,15 @@ func definition(t *Table) string {
 			fmt.Fprintf(&b, " COLUMNS * EXCEPT (%s)", identList(d.Except))
 		}
 		b.WriteString("\n")
+	}
+	// A contract decides what the table may hold, so the part of it that can
+	// change the table's contents is a definition change: edit a promised
+	// column and the table is recomputed by difference, the same way an
+	// edited query is. The parts that only refuse or report - the version,
+	// the declared keys, the input requirements - are left out, so editing
+	// one of those rewrites nothing. See Contract.definitionText.
+	if text := t.Contract.definitionText(); text != "" {
+		fmt.Fprintf(&b, "CONTRACT %s\n", text)
 	}
 	return b.String()
 }

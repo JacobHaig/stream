@@ -236,6 +236,7 @@ const (
 	ErrorKindExpectation = "expectation" // an expectation with the fail policy
 	ErrorKindGate        = "gate"        // a table-level gate, or an auditor, refused the epoch
 	ErrorKindSchema      = "schema"      // a schema change the pipeline cannot take
+	ErrorKindContract    = "contract"    // data that breaks a declared data contract
 	ErrorKindUpstream    = "upstream"    // an upstream pipeline failed
 	ErrorKindWaiting     = "waiting"     // the input is not there yet (not a failure)
 	ErrorKindCanceled    = "canceled"    // the run was stopped

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/uhstray-io/stream/freshness"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/table"
@@ -80,12 +81,42 @@ type tableReport struct {
 	Plan *explainReport `json:"plan,omitempty"`
 	// Definition is the logical plan as text.
 	Definition string `json:"definition"`
+	// Contract is the table's data contract, when it declares one.
+	Contract *contractReport `json:"contract,omitempty"`
 	// Properties are the table's properties, such as refresh_policy and
 	// the freshness.* bound.
 	Properties map[string]string `json:"properties,omitempty"`
 	// Freshness is the table's freshness declaration, with the trigger it
 	// is checked against. Absent when the table declares none.
 	Freshness *freshnessReport `json:"freshness,omitempty"`
+	// promised is the freshness the table's contract declares, which
+	// outranks its properties and its pipeline's block.
+	promised freshness.Declaration
+}
+
+// contractReport is what validate prints about one table's data contract:
+// what it promises, what it needs from its inputs, and how it compares
+// with the version recorded in the catalog.
+type contractReport struct {
+	Version      string         `json:"version"`
+	Columns      []columnReport `json:"columns"`
+	Keys         []string       `json:"keys,omitempty"`
+	OnViolation  string         `json:"on_violation"`
+	AllowRescued bool           `json:"allow_rescued,omitempty"`
+	Requires     []string       `json:"requires,omitempty"`
+	// Recorded is the version the catalog holds for this table, empty
+	// when the catalog holds none.
+	Recorded string `json:"recorded_version,omitempty"`
+	// Compatibility says how this contract compares with the recorded
+	// one: "new", "unchanged", "compatible" or "breaking: full refresh
+	// needed".
+	Compatibility string `json:"compatibility"`
+	// Changes are the changes from the recorded version, one line each.
+	Changes []string `json:"changes,omitempty"`
+	// Freshness is the service level the contract declares, empty when it
+	// declares none. It is a promise about lateness, which is reported and
+	// never failed, so it carries no violation mode.
+	Freshness string `json:"freshness,omitempty"`
 }
 
 type columnReport struct {
@@ -185,6 +216,7 @@ func describe(ctx context.Context, pr *project) report {
 				tr.Inputs = ti.Inputs
 				tr.Location = ti.Location
 				tr.Plan = explainOf(ti.Explain)
+				tr.Contract = contractOf(ctx, pr, sp.name, ti)
 				setSchema(&tr, ti.Schema)
 				p.Tables = append(p.Tables, tr)
 				hints[table.NormalizeLocation(ti.Location)] = ti.Schema
@@ -279,6 +311,9 @@ func tableOf(sp *sqlPipeline, pr *project, t *plan.Table) tableReport {
 	}
 	for _, gate := range t.Gates {
 		tr.Gates = append(tr.Gates, fmt.Sprintf("%s: %s (on violation %s)", gate.Name, gate.Cond, gate.Policy))
+	}
+	if t.Contract != nil {
+		tr.promised = t.Contract.ServiceLevel.Freshness
 	}
 	tr.Definition = plan.FormatTable(t)
 	return tr
@@ -468,6 +503,7 @@ func printTable(env *Env, t tableReport) {
 	for _, gate := range t.Gates {
 		fmt.Fprintf(w, "    gate      %s\n", gate)
 	}
+	printContract(env, t.Contract)
 	if t.Freshness != nil {
 		var line strings.Builder
 		printFreshness(&line, t.Freshness)

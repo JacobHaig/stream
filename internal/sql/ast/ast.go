@@ -175,7 +175,8 @@ type CreateTable struct {
 	PartitionBy []*Ident
 	ClusterBy   []*Ident
 	Properties  []*Property
-	Query       *Query // nil if there is no AS
+	Contract    *Contract // the CONTRACT clause, or nil
+	Query       *Query    // nil if there is no AS
 }
 
 // ColumnDef is a column definition: name TYPE [NOT NULL] [COMMENT '...'].
@@ -215,6 +216,64 @@ type Constraint struct {
 	Name        *Ident
 	Expect      Expr
 	OnViolation Violation
+}
+
+// ContractMode is what a node does with data that breaks its contract.
+type ContractMode uint8
+
+const (
+	ContractFail       ContractMode = iota // ON VIOLATION FAIL, the default
+	ContractQuarantine                     // ON VIOLATION QUARANTINE
+	ContractDrop                           // ON VIOLATION DROP
+)
+
+func (mode ContractMode) String() string {
+	switch mode {
+	case ContractQuarantine:
+		return "QUARANTINE"
+	case ContractDrop:
+		return "DROP"
+	}
+	return "FAIL"
+}
+
+// Contract is the CONTRACT clause of a table definition:
+//
+//	CONTRACT (
+//	  [column definitions,]
+//	  [VERSION '1.0',]
+//	  [KEYS (cols),]
+//	  [ON VIOLATION {FAIL | QUARANTINE | DROP},]
+//	  [ALLOW RESCUED DATA,]
+//	  [REQUIRES input (column definitions) [KEYS (cols)], ...]
+//	)
+//
+// The columns are the output promise. When the clause declares none, the
+// table's own column definitions are the promise instead, so a table that
+// already lists its columns need not list them twice.
+type Contract struct {
+	ContractPos  Pos
+	Columns      []*ColumnDef // in source order
+	Keys         []*Ident
+	Version      *Literal // a string literal such as '1.0', or nil
+	Mode         ContractMode
+	ModePos      Pos
+	AllowRescued bool
+	Requires     []*ContractRequirement // in source order
+	// Freshness is the FRESHNESS item: how late this table's data may be,
+	// written with the same keys as the freshness.* table properties but
+	// without the prefix. FreshnessPos is where the clause started.
+	Freshness    []*Property
+	FreshnessPos Pos
+}
+
+// ContractRequirement is one REQUIRES item: what the node needs from one
+// of its inputs.
+type ContractRequirement struct {
+	RequiresPos Pos
+	Input       *Ident
+	Columns     []*ColumnDef
+	Keys        []*Ident
 }
 
 // Gate is a table-level rule:
@@ -696,16 +755,18 @@ type StructField struct {
 // ---------------------------------------------------------------------------
 // Pos methods
 
-func (n *Ident) Pos() Pos           { return n.NamePos }
-func (n *CreateTable) Pos() Pos     { return n.Create }
-func (n *ColumnDef) Pos() Pos       { return n.Name.NamePos }
-func (n *Constraint) Pos() Pos      { return n.Constraint }
-func (gate *Gate) Pos() Pos         { return gate.Constraint }
-func (n *Property) Pos() Pos        { return n.KeyPos }
-func (n *CreateFlow) Pos() Pos      { return n.Create }
-func (n *AutoCDC) Pos() Pos         { return n.Auto }
-func (n *ColumnSelection) Pos() Pos { return n.SelPos }
-func (n *InsertInto) Pos() Pos      { return n.Insert }
+func (n *Ident) Pos() Pos                  { return n.NamePos }
+func (n *CreateTable) Pos() Pos            { return n.Create }
+func (n *ColumnDef) Pos() Pos              { return n.Name.NamePos }
+func (n *Constraint) Pos() Pos             { return n.Constraint }
+func (gate *Gate) Pos() Pos                { return gate.Constraint }
+func (node *Contract) Pos() Pos            { return node.ContractPos }
+func (node *ContractRequirement) Pos() Pos { return node.RequiresPos }
+func (n *Property) Pos() Pos               { return n.KeyPos }
+func (n *CreateFlow) Pos() Pos             { return n.Create }
+func (n *AutoCDC) Pos() Pos                { return n.Auto }
+func (n *ColumnSelection) Pos() Pos        { return n.SelPos }
+func (n *InsertInto) Pos() Pos             { return n.Insert }
 func (n *Query) Pos() Pos {
 	if len(n.With) > 0 {
 		return n.With[0].Pos()

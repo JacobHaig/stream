@@ -124,6 +124,7 @@ func (b *binder) createTable(st *ast.CreateTable) *plan.Table {
 		}
 		t.Properties[p.Key] = p.Value.Value
 	}
+	t.Contract = b.contract(st.Contract, st.Columns)
 	c := &exprCtx{b: b, clause: "an expectation"}
 	for _, con := range st.Constraints {
 		t.Expectations = append(t.Expectations, plan.Expectation{

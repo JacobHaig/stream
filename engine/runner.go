@@ -167,6 +167,10 @@ type runner struct {
 	proc         *processReader         // runtime/metrics, read once at each end of an epoch
 	procStart    processSample          // the reading at the start of the current epoch
 	maint        *maintainer            // table maintenance, off the commit path; nil when no table is managed
+	// contracts checks the declared data contracts before each epoch
+	// commits. It is nil when no table of the pipeline declares one, so a
+	// pipeline without contracts runs exactly as it did before.
+	contracts *contractAudit
 	// budgets folds the pipeline's per-epoch usage into window totals and
 	// says what a declared limit asks for. It is nil until the first epoch
 	// of the run builds it from the event log; a pipeline with no budget
@@ -569,6 +573,11 @@ func (r *runner) start(ctx context.Context, _ int) error {
 	r.e.publish(prog.tables)
 	r.compileAt = nil
 	r.prog, r.stateProg = prog, prog
+	r.contracts = newContractAudit(prog)
+	if r.contracts != nil {
+		r.contracts.read = r.e.cfg.tables.snapshot
+	}
+	r.recordContracts(ctx)
 	r.epoch, r.offsets, r.meta = cs.epoch, cs.offsets, cs.meta
 	r.pending, r.recompute, r.superseded = nil, nil, 0
 
@@ -1327,6 +1336,9 @@ func (r *runner) executeNormal(ctx context.Context, rec offsetRecord) (*dataflow
 		if err != nil {
 			return nil, err
 		}
+		if err := r.contracts.checkIngest(src.Name(), b); err != nil {
+			return nil, err
+		}
 		r.readStat(src, rng.From, rng.To, b, timer.Elapsed())
 		batches[src.ID()] = b
 	}
@@ -1501,7 +1513,7 @@ func (r *runner) commitTables(ctx context.Context, epoch uint64, out func(datafl
 		wg.Go(func() {
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			evs[i], errs[i] = r.commitTable(ctx, epoch, t, out(t), staged[i])
+			evs[i], errs[i] = r.commitTable(ctx, epoch, t, staged[i].delta(out(t)), staged[i])
 		})
 	}
 	wg.Wait()

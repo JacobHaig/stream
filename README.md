@@ -301,6 +301,108 @@ See [examples/run-budgets](examples/run-budgets/).
 The same server runs inside a Go program with `server.New` (Go pipelines)
 or `server.FromConfig` (a loaded `stream.yaml`).
 
+## Data contracts
+
+A table can state what it promises on its output, and what it needs from
+its inputs. The engine checks both, so a change that breaks a promise
+fails at the node that caused it rather than showing up as wrong numbers
+downstream.
+
+```sql
+CREATE OR REFRESH STREAMING TABLE orders
+CONTRACT (
+  order_id BIGINT NOT NULL,
+  customer STRING,
+  amount   BIGINT,
+  VERSION '1.0',
+  KEYS (order_id),
+  ON VIOLATION FAIL
+)
+AS SELECT * FROM STREAM read_files('landing', format => 'json');
+
+CREATE OR REFRESH MATERIALIZED VIEW per_customer
+CONTRACT (
+  customer STRING,
+  spent    BIGINT,
+  REQUIRES orders (order_id BIGINT NOT NULL, amount BIGINT)
+)
+AS SELECT customer, sum(amount) AS spent FROM orders GROUP BY customer;
+```
+
+The same in Go:
+
+```go
+pipeline.StreamingTable("orders", pipeline.ReadFiles("order_files", landing, stream.JSON),
+    stream.Contract(
+        stream.Column("order_id", stream.Int).NotNull(),
+        stream.Column("customer", stream.String),
+        stream.Column("amount", stream.Int),
+    ),
+    stream.ContractKeys("order_id"),
+    stream.ContractVersion("1.0"))
+```
+
+A contract is checked in three places:
+
+- **When the pipeline is planned**, by `stream validate` and `stream run`:
+  the table's output must carry the columns it promises, and every
+  producer's promise must meet every consumer's `REQUIRES`. Nothing is
+  written if it does not.
+- **As a source is read**, against the shape of the data: a missing
+  required column, a type that does not fit, or a column the contract does
+  not declare.
+- **Before each epoch commits**, on the rows themselves: a NULL in a
+  `NOT NULL` column, a value whose type does not fit, a duplicate of a
+  declared key (checked against the table's committed rows, so a duplicate
+  a later change creates is caught too), and rescued data the contract
+  does not allow.
+
+A refused epoch commits nothing: the offsets, the checkpoints and the
+table versions stay where they were. `ON VIOLATION DROP` drops the
+violating rows and commits the rest instead, and `ON VIOLATION QUARANTINE`
+writes them to the table's quarantine table in the same epoch, each row
+naming the part of the promise it broke.
+
+A fault of the batch rather than of one row - a duplicated declared key -
+fails the epoch whatever the mode, because no single row is the one at
+fault.
+
+Changing a promised column or the failure mode recomputes the table, the
+way an edited query does, because those decide which rows it keeps.
+Changing the version, the declared keys or an input requirement costs
+nothing: they refuse an epoch or fail a plan, and never remove a row.
+
+Changing a contract is classified with the same widening-versus-breaking
+rule the engine uses for a schema change. A compatible change bumps the
+minor version and recomputes the table by difference; a drop, rename,
+narrowing or nullability change bumps the major version and needs a full
+refresh. Every version is recorded in the catalog beside the table, and
+`stream validate` prints how the contract in the code compares with it.
+
+A contract may also carry a **service level**: how late the table's data
+may be, written with the same keys as the `freshness.*` table properties.
+
+```sql
+CONTRACT (
+  order_id BIGINT NOT NULL,
+  FRESHNESS (warn_after = '2m', error_after = '5m')
+)
+```
+
+A bound in the contract is what the table promises its consumers, so it
+wins over a `freshness.*` table property, which is the operator's setting
+for one deployment, and over the pipeline's own block. A level that states
+any bound keeps all of its own, so a contract's `warn_after` is never
+paired with a pipeline's longer `error_after`.
+
+Unlike the structural promise a service level is never failed: late data
+is still correct data, so a breach is reported and the table keeps
+committing. Tightening a bound costs no recompute either, because nothing
+in it can change a row.
+
+A table that declares no contract behaves exactly as it did before
+contracts existed. See [examples/contracts](examples/contracts/README.md)
+and [ADR-0019](plans/architecture/2026/2026-12.md#adr-0019--declare-a-nodes-schema-as-a-contract-checked-at-plan-time-and-before-every-commit).
 ### Freshness
 
 A pipeline or table can say how far behind its sources it may fall. Where
@@ -386,6 +488,7 @@ go run ./examples/run-definition-change   # edit a query: only the rows that dif
 go run ./examples/table-quality-gates     # a gate stops an epoch; held rows go to a quarantine table
 go run ./examples/run-on-arrival          # an epoch soon after each file lands
 go run ./examples/run-serve -wait         # a project with the dashboard on 127.0.0.1:8081
+go run ./examples/contracts               # declared schemas, checked at plan time and before each commit
 ```
 
 ## What this combination makes possible

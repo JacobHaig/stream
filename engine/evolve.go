@@ -585,8 +585,7 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 	for _, rebuilt := range graph.Tables() {
 		r.recomputing[rebuilt.Name()] = !slices.Contains(rec.Recompute.NewDataOnly, rebuilt.Name())
 	}
-	out := func(t dataflow.Table) any { return deltas[t.Name()] }
-	tables, err := r.commitTables(ctx, epoch, out)
+	tables, err := r.commitTables(ctx, epoch, func(t dataflow.Table) any { return deltas[t.Name()] })
 	if err != nil {
 		return nil, nil, err
 	}
