@@ -633,3 +633,48 @@ func tableEvent(t *testing.T, event Event, name string) TableEvent {
 	t.Fatalf("no table %s in the event", name)
 	return TableEvent{}
 }
+
+// stored lists every object under a storage location, with its size, so
+// that two moments can be compared byte for byte.
+func stored(t *testing.T, location string) map[string]int64 {
+	t.Helper()
+	out := map[string]int64{}
+	bucket, err := storage.Open(t.Context(), location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for info, err := range bucket.List(t.Context(), "") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[info.Key] = info.Size
+	}
+	return out
+}
+
+// TestARefusedEpochStagesNothing is the other half of "staged files are
+// never read": there are none. The audit runs before the first byte of
+// the epoch is written, so a refused epoch leaves storage exactly as it
+// found it — no orphan data file to be read by mistake, collected later,
+// or counted by a reader that lists the folder instead of the commit log.
+func TestARefusedEpochStagesNothing(t *testing.T) {
+	lake := newLake(t)
+	lake.drop(`{"id":1,"user":"a","amount":10}`)
+	lake.mustRun(gated(lake))
+	before := stored(t, lake.storage)
+	if len(before) == 0 {
+		t.Fatal("nothing stored after the first run")
+	}
+
+	// The duplicate id refuses silver's epoch. bronze is computed and
+	// would have been written first, so if anything were staged before
+	// the audit, bronze's folder is where it would show.
+	lake.drop(`{"id":1,"user":"b","amount":5}`)
+	if _, err := lake.run(gated(lake)); err == nil {
+		t.Fatal("want the gate to refuse the epoch")
+	}
+	after := stored(t, lake.storage)
+	if !maps.Equal(after, before) {
+		t.Errorf("storage changed over a refused epoch:\n before %v\n after  %v", before, after)
+	}
+}
