@@ -184,32 +184,32 @@ func (graph *Graph) StartSplit(split map[NodeID]bool) *SplitRun {
 		began: make([]bool, count), gathered: make([]Gathered, count), waiting: make([][][]any, count)}
 	appendOnly := make([]bool, count)
 	for _, node := range graph.nodes {
-		id := node.ID()
+		nodeID := node.ID()
 		if node.Kind() == KindSource {
-			run.modes[id], run.once[id] = splitPasses, !split[id]
-			appendOnly[id] = addsOnly(node)
+			run.modes[nodeID], run.once[nodeID] = splitPasses, !split[nodeID]
+			appendOnly[nodeID] = addsOnly(node)
 			continue
 		}
 		inputs := make([]splitInput, len(node.Inputs()))
-		run.once[id] = true
+		run.once[nodeID] = true
 		pieces := false // some input arrives over several rounds
 		for index, input := range node.Inputs() {
 			inputs[index] = splitInput{once: run.once[input], appendOnly: appendOnly[input]}
-			run.once[id] = run.once[id] && run.once[input]
+			run.once[nodeID] = run.once[nodeID] && run.once[input]
 			pieces = pieces || (!run.once[input] && run.modes[input] == splitPasses)
 		}
 		if runner, ok := node.(splitRunner); ok {
-			run.modes[id], appendOnly[id] = runner.split(inputs)
+			run.modes[nodeID], appendOnly[nodeID] = runner.split(inputs)
 		}
-		if !run.once[id] && !pieces {
-			run.modes[id] = splitWaits // everything it waits for comes at the end anyway
+		if !run.once[nodeID] && !pieces {
+			run.modes[nodeID] = splitWaits // everything it waits for comes at the end anyway
 		}
 		switch {
-		case run.once[id]:
-		case run.modes[id] == splitWaits:
-			run.waiting[id] = make([][]any, len(inputs))
-		case run.modes[id] == splitGathers:
-			run.gathered[id] = node.(gathering).gather()
+		case run.once[nodeID]:
+		case run.modes[nodeID] == splitWaits:
+			run.waiting[nodeID] = make([][]any, len(inputs))
+		case run.modes[nodeID] == splitGathers:
+			run.gathered[nodeID] = node.(gathering).gather()
 		}
 	}
 	return run
@@ -259,7 +259,7 @@ func (run *SplitRun) Round(ctx context.Context, sources map[NodeID]any, last boo
 
 // Ran reports whether a node ran in the latest round. What a table says
 // about its latest Step (Quarantined) is about this round only if it did.
-func (run *SplitRun) Ran(id NodeID) bool { return run.ran[id] }
+func (run *SplitRun) Ran(nodeID NodeID) bool { return run.ran[nodeID] }
 
 // Result describes the whole epoch so far: the statistics of every round
 // added up, with placeholders for the outputs (see SumResults).
@@ -267,35 +267,35 @@ func (run *SplitRun) Result() *Result { return run.total }
 
 // before decides whether a node runs in this round, and on what. Nodes of
 // one round run at the same time, so it touches only what is the node's.
-func (run *SplitRun) before(id NodeID, inputs []any) (given []any, runs bool) {
+func (run *SplitRun) before(nodeID NodeID, inputs []any) (given []any, runs bool) {
 	switch {
-	case run.once[id]:
+	case run.once[nodeID]:
 		runs = run.round == 0
-	case run.waiting[id] != nil:
+	case run.waiting[nodeID] != nil:
 		for index, input := range inputs {
 			if input != nil {
-				run.waiting[id][index] = append(run.waiting[id][index], input)
+				run.waiting[nodeID][index] = append(run.waiting[nodeID][index], input)
 			}
 		}
 		if runs = run.last; runs {
-			inputs = make([]any, len(run.waiting[id]))
-			for index, held := range run.waiting[id] {
+			inputs = make([]any, len(run.waiting[nodeID]))
+			for index, held := range run.waiting[nodeID] {
 				inputs[index] = joined(held)
 			}
-			run.waiting[id] = nil
+			run.waiting[nodeID] = nil
 		}
 	default:
 		runs = true
 	}
 	if runs {
-		run.ran[id], run.began[id] = true, true
+		run.ran[nodeID], run.began[nodeID] = true, true
 	}
 	return inputs, runs
 }
 
 // after returns what the node passes on in this round.
-func (run *SplitRun) after(id NodeID, output any) (any, error) {
-	held := run.gathered[id]
+func (run *SplitRun) after(nodeID NodeID, output any) (any, error) {
+	held := run.gathered[nodeID]
 	if held == nil {
 		return output, nil
 	}

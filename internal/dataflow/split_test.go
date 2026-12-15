@@ -121,9 +121,9 @@ func epochBatch(random *rand.Rand, appendOnly bool, live *zset.Batch[splitEvent]
 	var batch zset.Batch[splitEvent]
 	for range random.IntN(60) {
 		if !appendOnly && len(*live) > 0 && random.IntN(3) == 0 {
-			at := random.IntN(len(*live))
-			batch = append(batch, zset.Change[splitEvent]{Row: (*live)[at].Row, Weight: -1})
-			*live = slices.Delete(*live, at, at+1)
+			place := random.IntN(len(*live))
+			batch = append(batch, zset.Change[splitEvent]{Row: (*live)[place].Row, Weight: -1})
+			*live = slices.Delete(*live, place, place+1)
 			continue
 		}
 		added := zset.Change[splitEvent]{Row: splitEvent{random.Int64N(12), random.Int64N(40), random.Int64N(50)}, Weight: 1}
