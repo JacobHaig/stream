@@ -320,6 +320,36 @@ func (r *Recorder) Register(info *PipelineInfo, trigger string) {
 	defer r.mu.Unlock()
 	p := r.pipe(info.Name)
 	p.info, p.trigger = info, trigger
+	replan(p)
+}
+
+// replan gives the open update's flows the plan they were opened without.
+//
+// A pipeline whose input was missing when it was added has no compiled
+// plan, so an update that opens before the first successful compile
+// records its flows with no operators and no plan text. The update is
+// running that plan all the same, and nothing else ever fills those in,
+// so without this it stays in the history for ever as a completed update
+// the dashboard cannot explain.
+//
+// Only a flow that has none is filled. An operator list that is already
+// there carries this run's row counters, and replacing it would throw
+// them away.
+func replan(rec *pipeRec) {
+	if rec.cur == nil || rec.info == nil {
+		return
+	}
+	for i := range rec.cur.u.Flows {
+		flow := &rec.cur.u.Flows[i]
+		if len(flow.Operators) > 0 || flow.Plan != "" {
+			continue
+		}
+		table := rec.info.Table(flow.Table)
+		if table == nil || table.Explain == nil {
+			continue
+		}
+		flow.Operators, flow.Plan, flow.SQL = Operators(table.Explain), PlanText(table.Explain), table.Definition
+	}
 }
 
 // Info returns the registered description of a pipeline, or nil.
