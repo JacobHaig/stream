@@ -2,6 +2,7 @@ package stream
 
 import (
 	"fmt"
+	"github.com/uhstray-io/stream/freshness"
 
 	"github.com/uhstray-io/stream/plan"
 )
@@ -140,4 +141,27 @@ func contractText(contract *plan.Contract) string {
 		return ""
 	}
 	return fmt.Sprintf("contract %s", contract)
+}
+
+// ContractFreshness declares the freshness bound as part of the table's
+// contract, rather than as a table property.
+//
+// The difference is who the promise is for. stream.Freshness is the
+// operator's setting for this deployment; a bound in the contract is what
+// the table promises its consumers, so it wins over both a table property
+// and the pipeline's own block (see freshness.Resolve).
+//
+//	stream.Contract(stream.Column("id", stream.Int).NotNull()),
+//	stream.ContractFreshness(freshness.Declaration{ErrorAfter: 5 * time.Minute}),
+//
+// A freshness breach is reported, never a failure: late data is still
+// correct data, so OnViolation does not apply to it.
+func ContractFreshness(declaration freshness.Declaration) TableOption {
+	return func(config *tableConfig) {
+		if err := declaration.Validate(); err != nil {
+			config.errs = append(config.errs, err)
+			return
+		}
+		config.ensureContract().ServiceLevel.Freshness = declaration
+	}
 }

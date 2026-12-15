@@ -323,9 +323,16 @@ func (printer *printer) contract(contract *Contract) {
 		item()
 		printer.s("ALLOW RESCUED DATA")
 	}
-	if contract.Freshness != "" {
+	if len(contract.Freshness) > 0 {
 		item()
-		printer.s("FRESHNESS " + contract.Freshness)
+		printer.s("FRESHNESS (")
+		for index, property := range contract.Freshness {
+			if index > 0 {
+				printer.s(", ")
+			}
+			printer.property(property)
+		}
+		printer.s(")")
 	}
 	for _, req := range contract.Requires {
 		item()

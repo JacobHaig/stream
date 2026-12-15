@@ -600,19 +600,19 @@ func (parser *parser) parseContract() *ast.Contract {
 			parser.next()
 			parser.expectKw("VIOLATION")
 			contract.Mode = parser.parseContractMode()
-		// FRESHNESS is reserved for the freshness declaration of the
-		// service-level work (issue #7), which owns the vocabulary. The
-		// word is taken here so that it cannot quietly become a column
-		// name in the meantime; the binder says how to declare freshness
-		// today.
+		// FRESHNESS declares how late this table's data may be. Its keys
+		// are the freshness vocabulary, written bare here and with the
+		// freshness. prefix in TBLPROPERTIES; the binder turns one into
+		// the other, so there is one spelling of each.
+		//
 		// A column named "freshness" is "freshness TYPE", so a bracket
-		// straight after the word is the reserved item and nothing else:
-		// a column definition always names a type first.
+		// straight after the word is this clause and nothing else: a
+		// column definition always names a type first.
 		case parser.isKw("FRESHNESS") && parser.peek(1).IsPunct("("):
 			once("FRESHNESS")
 			contract.FreshnessPos = parser.tok().Pos
 			parser.next()
-			contract.Freshness = parser.parseContractFreshness()
+			contract.Freshness = parser.parseProperties()
 		case parser.isKw("ALLOW") && parser.peek(1).Is("RESCUED"):
 			once("ALLOW RESCUED DATA")
 			parser.next()
@@ -635,33 +635,6 @@ func (parser *parser) parseContract() *ast.Contract {
 	}
 	parser.expectPunct(")")
 	return contract
-}
-
-// parseContractFreshness reads the body of a reserved FRESHNESS item,
-// without giving it meaning: the keys and their units belong to the
-// freshness declaration of issue #7, and parsing them here would be a
-// second vocabulary for the same thing. It accepts a parenthesised list
-// and returns its source text, so that the binder can name what it found
-// when it refuses it.
-func (parser *parser) parseContractFreshness() string {
-	start := parser.tok().Pos
-	depth := 0
-	for {
-		switch {
-		case parser.isPunct("("):
-			depth++
-		case parser.isPunct(")"):
-			depth--
-		case parser.tok().Kind == token.EOF:
-			parser.failAt(parser.tok(), "unclosed ( in FRESHNESS", "")
-			return ""
-		}
-		end := parser.tok()
-		parser.next()
-		if depth == 0 {
-			return parser.src[start.Offset : end.Pos.Offset+len(end.Text)]
-		}
-	}
 }
 
 // parseContractMode parses FAIL, QUARANTINE or DROP after ON VIOLATION.

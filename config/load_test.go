@@ -64,7 +64,7 @@ func TestDiscoverLayout(t *testing.T) {
 	if want := []string{filepath.Join(root, "pipelines/analytics/gold.sql"), filepath.Join(root, "pipelines/analytics/silver.sql")}; !reflect.DeepEqual(an.Files, want) {
 		t.Errorf("analytics files %v", an.Files)
 	}
-	if !reflect.DeepEqual(an.SQL, []string{"pipelines/analytics"}) || an.Settings != defaultSettings() {
+	if !reflect.DeepEqual(an.SQL, []string{"pipelines/analytics"}) || !reflect.DeepEqual(an.Settings, defaultSettings()) {
 		t.Errorf("analytics %+v", an)
 	}
 	if in := c.Pipeline("ingest"); len(in.Files) != 2 || !strings.HasSuffix(in.Files[0], "bronze.SQL") {

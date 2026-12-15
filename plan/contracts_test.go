@@ -1,7 +1,10 @@
 package plan
 
 import (
+	"time"
+
 	"context"
+	"github.com/uhstray-io/stream/freshness"
 	"strings"
 	"testing"
 
@@ -529,6 +532,19 @@ func TestFingerprintFollowsOnlyTheContractPartsThatChangeContents(t *testing.T) 
 			{"declared keys", func(contract *Contract) { contract.Keys = []string{"id"} }},
 			{"an input requirement", func(contract *Contract) {
 				contract.Requires = []Requirement{{Input: "events", Columns: []ContractColumn{column("id", row.KindInt)}}}
+			}},
+			// The service level is the case this test was written for.
+			// A freshness bound says how late data may be; it moves no
+			// row, so tightening one must not rewrite the table.
+			{"a freshness bound", func(contract *Contract) {
+				contract.ServiceLevel.Freshness = freshness.Declaration{
+					WarnAfter: 2 * time.Minute, ErrorAfter: 5 * time.Minute}
+			}},
+			// mode is the one that looks like it should recompute,
+			// because it changes when updates run. It still moves no row.
+			{"a freshness mode", func(contract *Contract) {
+				contract.ServiceLevel.Freshness = freshness.Declaration{
+					ErrorAfter: 5 * time.Minute, Mode: freshness.ModeDeferred, Every: time.Hour}
 			}},
 		}
 		for _, testCase := range cases {

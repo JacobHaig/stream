@@ -12,3 +12,5 @@
   Add the two success criteria of issue #3 §4 that had no test of their
 - 2026-12-14 · feat/contracts · test(sql): parse a contract on each node kind (2 files)
   The checklist asks for contracts on every node type. Check that the
+- 2026-12-14 · feat/contracts · fix(contract): keep out of the fingerprint what cannot change a row (5 files)
+  A table is recomputed when its fingerprint moves, so everything in the

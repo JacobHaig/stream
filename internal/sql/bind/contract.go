@@ -1,6 +1,11 @@
 package bind
 
 import (
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/uhstray-io/stream/freshness"
 	"github.com/uhstray-io/stream/internal/sql/ast"
 	"github.com/uhstray-io/stream/plan"
 )
@@ -39,15 +44,11 @@ func (binder *binder) contract(clause *ast.Contract, tableColumns []*ast.ColumnD
 		}
 		contract.Requires = append(contract.Requires, requirement)
 	}
-	if clause.Freshness != "" || clause.FreshnessPos != (ast.Pos{}) {
-		// Freshness belongs to the service-level work (issue #7), which
-		// owns the vocabulary and the checker. A contract holding a second
-		// spelling of the same thing is how two of them start to disagree.
-		binder.fail(clause.FreshnessPos, "FRESHNESS is not part of a CONTRACT yet",
-			"declare it with TBLPROPERTIES ('freshness.warn_after' = '2m', 'freshness.error_after' = '5m')")
+	if len(clause.Freshness) > 0 {
+		contract.ServiceLevel.Freshness = binder.contractFreshness(clause.Freshness)
 	}
-	if len(contract.Columns) == 0 && len(contract.Requires) == 0 {
-		binder.fail(clause.Pos(), "this CONTRACT declares no columns and no requirements",
+	if len(contract.Columns) == 0 && len(contract.Requires) == 0 && !contract.ServiceLevel.Declared() {
+		binder.fail(clause.Pos(), "this CONTRACT declares no columns, no requirements and no service level",
 			"list the columns it promises, or give the table column definitions")
 	}
 	return contract
@@ -75,4 +76,63 @@ func contractMode(mode ast.ContractMode) plan.ContractMode {
 		return plan.ContractDrop
 	}
 	return plan.ContractFail
+}
+
+// contractFreshness binds the FRESHNESS item of a CONTRACT clause.
+//
+// The clause writes the freshness keys bare - warn_after, not
+// freshness.warn_after - because inside a CONTRACT there is nothing else
+// they could belong to. The freshness package parses the prefixed form, so
+// the keys are prefixed here and handed to it: one parser reads both
+// spellings, and the two cannot drift apart.
+//
+// A key that is not a freshness key is reported in the vocabulary the
+// clause was written in, bare, rather than in the prefixed spelling the
+// user never typed. The known names come from the freshness package's own
+// constants, so this does not hold a second copy of the list.
+func (binder *binder) contractFreshness(items []*ast.Property) freshness.Declaration {
+	properties := make(map[string]string, len(items))
+	for _, item := range items {
+		key := strings.ToLower(item.Key)
+		if !slices.Contains(freshnessKeys(), key) {
+			binder.fail(item.Pos(), "unknown freshness key "+strconv.Quote(item.Key),
+				"the freshness keys are "+strings.Join(freshnessKeys(), ", "))
+			continue
+		}
+		if item.Value == nil {
+			binder.fail(item.Pos(), "freshness key "+strconv.Quote(item.Key)+" has no value", "")
+			continue
+		}
+		properties[freshness.Prefix+key] = item.Value.Value
+	}
+	declaration, err := freshness.FromProperties(properties)
+	if err != nil {
+		binder.fail(items[0].Pos(), bareFreshness(err.Error()), "")
+		return freshness.Declaration{}
+	}
+	if err := declaration.Validate(); err != nil {
+		binder.fail(items[0].Pos(), bareFreshness(err.Error()), "")
+		return freshness.Declaration{}
+	}
+	return declaration
+}
+
+// freshnessKeys are the keys a FRESHNESS item accepts, bare. They are the
+// freshness package's own property names with the prefix taken off, so the
+// two lists cannot disagree.
+func freshnessKeys() []string {
+	prefixed := []string{freshness.PropMeasure, freshness.PropWarnAfter, freshness.PropErrorAfter,
+		freshness.PropEventColumn, freshness.PropMode, freshness.PropEvery, freshness.PropUnachievable}
+	bare := make([]string, len(prefixed))
+	for index, key := range prefixed {
+		bare[index] = strings.TrimPrefix(key, freshness.Prefix)
+	}
+	return bare
+}
+
+// bareFreshness rewrites a message from the freshness package into the
+// vocabulary of the CONTRACT clause, which writes its keys without the
+// prefix.
+func bareFreshness(message string) string {
+	return strings.ReplaceAll(message, freshness.Prefix, "")
 }

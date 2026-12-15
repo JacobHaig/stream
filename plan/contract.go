@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/uhstray-io/stream/freshness"
 	"github.com/uhstray-io/stream/row"
 )
 
@@ -135,7 +136,34 @@ type Contract struct {
 	Version ContractVersion `json:"version"`
 	// Requires are the consumer-side input requirements.
 	Requires []Requirement `json:"requires,omitempty"`
+	// ServiceLevel is what the table promises about its data beyond the
+	// shape of its rows. It is deliberately not part of the table's
+	// definition: nothing in it can change a row, so editing one costs no
+	// recompute. See definitionText.
+	ServiceLevel ServiceLevel `json:"service_level,omitempty"`
 }
+
+// ServiceLevel is the part of a contract that is about the service a table
+// gives rather than the shape of its rows.
+//
+// Each member is a declaration owned by the track that checks it. A
+// contract states them so that a consumer reads one promise in one place,
+// and defers to that owner for what each one means.
+//
+// A breach here is reported, never a failure: a table that is late still
+// holds correct rows. The contract's failure modes - ContractFail,
+// ContractQuarantine, ContractDrop - are reached only from the structural
+// check, and nothing in a service level can reach them.
+type ServiceLevel struct {
+	// Freshness is how late this table's data may be. The freshness
+	// package owns the vocabulary, the checker and the precedence rule:
+	// freshness.Resolve combines a contract's bound, a table property and
+	// a pipeline's block, most specific first.
+	Freshness freshness.Declaration `json:"freshness,omitempty"`
+}
+
+// Declared reports whether the service level states anything at all.
+func (level ServiceLevel) Declared() bool { return level.Freshness.Declared() }
 
 // ContractVersion is a contract's major and minor version. A compatible
 // change bumps the minor version; a breaking change bumps the major

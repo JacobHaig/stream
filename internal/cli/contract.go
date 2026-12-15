@@ -52,6 +52,9 @@ func contractOf(ctx context.Context, proj *project, pipeline string, info *plan.
 		}
 		report.Requires = append(report.Requires, text)
 	}
+	if info.Contract.ServiceLevel.Declared() {
+		report.Freshness = info.Contract.ServiceLevel.Freshness.String()
+	}
 	report.Compatibility = compatNew
 	recorded, hasRecorded := recordedContract(ctx, proj, pipeline, info.Name)
 	if !hasRecorded {

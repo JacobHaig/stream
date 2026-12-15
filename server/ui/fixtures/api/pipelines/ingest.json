@@ -1,1 +1,394 @@
-{"name":"ingest","state":"running","paused":false,"trigger":{"kind":"every","every":"30s"},"next_check":null,"origin":"sql","path":"pipelines/ingest","upstreams":[],"tables":3,"sources":[{"name":"raw_events","kind":"files","format":"json","path":"s3://lake/shop/raw/events/","last_check":"2026-12-07T15:41:47.186Z","last_new_input":"2026-12-07T15:40:58.600Z","backlog":3,"backlog_unit":"files","poll_ms":29,"offset":"raw/events/2026-12-07/part-00168.json","backlog_bytes":144633},{"name":"raw_users","kind":"files","format":"json","path":"s3://lake/shop/raw/users/","last_check":"2026-12-07T15:41:46.142Z","last_new_input":"2026-12-07T15:40:37.736Z","backlog":0,"backlog_unit":"files","poll_ms":82,"offset":"raw/users/2026-12-07/part-00286.json"}],"backlog":3,"last_update":{"id":"23","pipeline":"ingest","cause":"schedule","state":"completed","started":"2026-12-07T15:41:12.822Z","ended":"2026-12-07T15:41:14.391Z","duration_ms":1569,"rows_read":22976,"rows_added":22287,"rows_removed":1733,"bytes_written":2499417,"expectations":{"passed":4721,"failed":17},"recomputed":[],"schema_changes":[],"flows_total":3,"flows_done":3,"retries":0},"current_update":{"id":"24","pipeline":"ingest","cause":"schedule","state":"running","started":"2026-12-07T15:41:40.100Z","ended":null,"duration_ms":null,"rows_read":19549,"rows_added":18962,"rows_removed":592,"bytes_written":2116724,"expectations":{"passed":21568,"failed":52},"recomputed":[],"schema_changes":[],"flows_total":3,"flows_done":2,"retries":0,"progress":0.8166666666666667,"elapsed_ms":19900},"queued":null,"waiting":null,"error":null,"history":[{"id":"5","state":"completed","cause":"full_refresh","started":"2026-12-07T15:32:12.484Z","duration_ms":1462,"rows":12780},{"id":"6","state":"completed","cause":"schedule","started":"2026-12-07T15:32:41.765Z","duration_ms":1698,"rows":16985},{"id":"7","state":"completed","cause":"schedule","started":"2026-12-07T15:33:10.895Z","duration_ms":1890,"rows":16867},{"id":"8","state":"completed","cause":"schedule","started":"2026-12-07T15:33:40.927Z","duration_ms":1144,"rows":12773},{"id":"9","state":"canceled","cause":"schedule","started":"2026-12-07T15:34:10.938Z","duration_ms":1410,"rows":12702},{"id":"10","state":"completed","cause":"schedule","started":"2026-12-07T15:34:40.633Z","duration_ms":1604,"rows":17997},{"id":"11","state":"completed","cause":"schedule","started":"2026-12-07T15:35:13.198Z","duration_ms":1464,"rows":12381},{"id":"12","state":"completed","cause":"schedule","started":"2026-12-07T15:35:42.394Z","duration_ms":1485,"rows":19022},{"id":"13","state":"completed","cause":"schedule","started":"2026-12-07T15:36:11.920Z","duration_ms":1552,"rows":16149},{"id":"14","state":"completed","cause":"schema_change","started":"2026-12-07T15:36:43.005Z","duration_ms":1417,"rows":19138},{"id":"15","state":"completed","cause":"schedule","started":"2026-12-07T15:37:10.263Z","duration_ms":1709,"rows":11228},{"id":"16","state":"completed","cause":"schedule","started":"2026-12-07T15:37:41.796Z","duration_ms":1699,"rows":15382},{"id":"17","state":"completed","cause":"schedule","started":"2026-12-07T15:38:11.543Z","duration_ms":1445,"rows":24884},{"id":"18","state":"completed","cause":"schedule","started":"2026-12-07T15:38:43.883Z","duration_ms":1266,"rows":19733},{"id":"19","state":"completed","cause":"schedule","started":"2026-12-07T15:39:10.486Z","duration_ms":1510,"rows":18177},{"id":"20","state":"completed","cause":"schedule","started":"2026-12-07T15:39:43.416Z","duration_ms":1249,"rows":28242},{"id":"21","state":"completed","cause":"schedule","started":"2026-12-07T15:40:12.480Z","duration_ms":1475,"rows":19706},{"id":"22","state":"completed","cause":"schedule","started":"2026-12-07T15:40:42.832Z","duration_ms":1674,"rows":24104},{"id":"23","state":"completed","cause":"schedule","started":"2026-12-07T15:41:12.822Z","duration_ms":1569,"rows":24020},{"id":"24","state":"running","cause":"schedule","started":"2026-12-07T15:41:40.100Z","duration_ms":null,"rows":19554}],"config":{"name":"ingest","sql":"pipelines/ingest","trigger":{"kind":"every","every":"30s"},"storage":"s3://lake/shop","checkpoints":"s3://lake/_checkpoints/ingest"},"graph":{"nodes":[{"id":"raw_events","name":"raw_events","kind":"source","format":"json","status":"completed","backlog":3},{"id":"raw_users","name":"raw_users","kind":"source","format":"json","status":"completed","backlog":0},{"id":"bronze_events","name":"bronze_events","kind":"streaming_table","layer":"bronze","status":"completed","rows":122199,"rows_last":5514,"duration_ms":986,"decision":{"kind":"new_data","reason":"new input from raw_events"},"expectations":null,"schema_changes":[]},{"id":"users","name":"users","kind":"streaming_table","layer":"bronze","status":"completed","rows":88781,"rows_last":3554,"duration_ms":457,"decision":{"kind":"new_data","reason":"new input from raw_users"},"expectations":null,"schema_changes":[]},{"id":"events_clean","name":"events_clean","kind":"streaming_table","layer":"silver","status":"running","rows":92071,"rows_last":10486,"duration_ms":null,"decision":{"kind":"new_data","reason":"new input from bronze_events"},"expectations":{"passed":21568,"failed":52},"schema_changes":[]}],"edges":[{"from":"raw_events","to":"bronze_events","rows":5685},{"from":"raw_users","to":"users","rows":3054},{"from":"bronze_events","to":"events_clean","rows":5514}]}}
+{
+ "name": "ingest",
+ "state": "running",
+ "paused": false,
+ "trigger": {
+  "kind": "every",
+  "every": "30s"
+ },
+ "next_check": null,
+ "origin": "sql",
+ "path": "pipelines/ingest",
+ "upstreams": [],
+ "tables": 3,
+ "sources": [
+  {
+   "name": "raw_events",
+   "kind": "files",
+   "format": "json",
+   "path": "s3://lake/shop/raw/events/",
+   "last_check": "2026-12-07T15:41:47.186Z",
+   "last_new_input": "2026-12-07T15:40:58.600Z",
+   "backlog": 3,
+   "backlog_unit": "files",
+   "poll_ms": 29,
+   "offset": "raw/events/2026-12-07/part-00168.json",
+   "backlog_bytes": 144633
+  },
+  {
+   "name": "raw_users",
+   "kind": "files",
+   "format": "json",
+   "path": "s3://lake/shop/raw/users/",
+   "last_check": "2026-12-07T15:41:46.142Z",
+   "last_new_input": "2026-12-07T15:40:37.736Z",
+   "backlog": 0,
+   "backlog_unit": "files",
+   "poll_ms": 82,
+   "offset": "raw/users/2026-12-07/part-00286.json"
+  }
+ ],
+ "backlog": 3,
+ "last_update": {
+  "id": "23",
+  "pipeline": "ingest",
+  "cause": "schedule",
+  "state": "completed",
+  "started": "2026-12-07T15:41:12.822Z",
+  "ended": "2026-12-07T15:41:14.391Z",
+  "duration_ms": 1569,
+  "rows_read": 22976,
+  "rows_added": 22287,
+  "rows_removed": 1733,
+  "bytes_written": 2499417,
+  "expectations": {
+   "passed": 4721,
+   "failed": 17
+  },
+  "recomputed": [],
+  "schema_changes": [],
+  "flows_total": 3,
+  "flows_done": 3,
+  "retries": 0
+ },
+ "current_update": {
+  "id": "24",
+  "pipeline": "ingest",
+  "cause": "schedule",
+  "state": "running",
+  "started": "2026-12-07T15:41:40.100Z",
+  "ended": null,
+  "duration_ms": null,
+  "rows_read": 19549,
+  "rows_added": 18962,
+  "rows_removed": 592,
+  "bytes_written": 2116724,
+  "expectations": {
+   "passed": 21568,
+   "failed": 52
+  },
+  "recomputed": [],
+  "schema_changes": [],
+  "flows_total": 3,
+  "flows_done": 2,
+  "retries": 0,
+  "progress": 0.8166666666666667,
+  "elapsed_ms": 19900
+ },
+ "queued": null,
+ "waiting": null,
+ "error": null,
+ "history": [
+  {
+   "id": "5",
+   "state": "completed",
+   "cause": "full_refresh",
+   "started": "2026-12-07T15:32:12.484Z",
+   "duration_ms": 1462,
+   "rows": 12780
+  },
+  {
+   "id": "6",
+   "state": "completed",
+   "cause": "schedule",
+   "started": "2026-12-07T15:32:41.765Z",
+   "duration_ms": 1698,
+   "rows": 16985
+  },
+  {
+   "id": "7",
+   "state": "completed",
+   "cause": "schedule",
+   "started": "2026-12-07T15:33:10.895Z",
+   "duration_ms": 1890,
+   "rows": 16867
+  },
+  {
+   "id": "8",
+   "state": "completed",
+   "cause": "schedule",
+   "started": "2026-12-07T15:33:40.927Z",
+   "duration_ms": 1144,
+   "rows": 12773
+  },
+  {
+   "id": "9",
+   "state": "canceled",
+   "cause": "schedule",
+   "started": "2026-12-07T15:34:10.938Z",
+   "duration_ms": 1410,
+   "rows": 12702
+  },
+  {
+   "id": "10",
+   "state": "completed",
+   "cause": "schedule",
+   "started": "2026-12-07T15:34:40.633Z",
+   "duration_ms": 1604,
+   "rows": 17997
+  },
+  {
+   "id": "11",
+   "state": "completed",
+   "cause": "schedule",
+   "started": "2026-12-07T15:35:13.198Z",
+   "duration_ms": 1464,
+   "rows": 12381
+  },
+  {
+   "id": "12",
+   "state": "completed",
+   "cause": "schedule",
+   "started": "2026-12-07T15:35:42.394Z",
+   "duration_ms": 1485,
+   "rows": 19022
+  },
+  {
+   "id": "13",
+   "state": "completed",
+   "cause": "schedule",
+   "started": "2026-12-07T15:36:11.920Z",
+   "duration_ms": 1552,
+   "rows": 16149
+  },
+  {
+   "id": "14",
+   "state": "completed",
+   "cause": "schema_change",
+   "started": "2026-12-07T15:36:43.005Z",
+   "duration_ms": 1417,
+   "rows": 19138
+  },
+  {
+   "id": "15",
+   "state": "completed",
+   "cause": "schedule",
+   "started": "2026-12-07T15:37:10.263Z",
+   "duration_ms": 1709,
+   "rows": 11228
+  },
+  {
+   "id": "16",
+   "state": "completed",
+   "cause": "schedule",
+   "started": "2026-12-07T15:37:41.796Z",
+   "duration_ms": 1699,
+   "rows": 15382
+  },
+  {
+   "id": "17",
+   "state": "completed",
+   "cause": "schedule",
+   "started": "2026-12-07T15:38:11.543Z",
+   "duration_ms": 1445,
+   "rows": 24884
+  },
+  {
+   "id": "18",
+   "state": "completed",
+   "cause": "schedule",
+   "started": "2026-12-07T15:38:43.883Z",
+   "duration_ms": 1266,
+   "rows": 19733
+  },
+  {
+   "id": "19",
+   "state": "completed",
+   "cause": "schedule",
+   "started": "2026-12-07T15:39:10.486Z",
+   "duration_ms": 1510,
+   "rows": 18177
+  },
+  {
+   "id": "20",
+   "state": "completed",
+   "cause": "schedule",
+   "started": "2026-12-07T15:39:43.416Z",
+   "duration_ms": 1249,
+   "rows": 28242
+  },
+  {
+   "id": "21",
+   "state": "completed",
+   "cause": "schedule",
+   "started": "2026-12-07T15:40:12.480Z",
+   "duration_ms": 1475,
+   "rows": 19706
+  },
+  {
+   "id": "22",
+   "state": "completed",
+   "cause": "schedule",
+   "started": "2026-12-07T15:40:42.832Z",
+   "duration_ms": 1674,
+   "rows": 24104
+  },
+  {
+   "id": "23",
+   "state": "completed",
+   "cause": "schedule",
+   "started": "2026-12-07T15:41:12.822Z",
+   "duration_ms": 1569,
+   "rows": 24020
+  },
+  {
+   "id": "24",
+   "state": "running",
+   "cause": "schedule",
+   "started": "2026-12-07T15:41:40.100Z",
+   "duration_ms": null,
+   "rows": 19554
+  }
+ ],
+ "config": {
+  "name": "ingest",
+  "sql": "pipelines/ingest",
+  "trigger": {
+   "kind": "every",
+   "every": "30s"
+  },
+  "storage": "s3://lake/shop",
+  "checkpoints": "s3://lake/_checkpoints/ingest"
+ },
+ "graph": {
+  "nodes": [
+   {
+    "id": "raw_events",
+    "name": "raw_events",
+    "kind": "source",
+    "format": "json",
+    "status": "completed",
+    "backlog": 3
+   },
+   {
+    "id": "raw_users",
+    "name": "raw_users",
+    "kind": "source",
+    "format": "json",
+    "status": "completed",
+    "backlog": 0
+   },
+   {
+    "id": "bronze_events",
+    "name": "bronze_events",
+    "kind": "streaming_table",
+    "layer": "bronze",
+    "status": "completed",
+    "rows": 122199,
+    "rows_last": 5514,
+    "duration_ms": 986,
+    "decision": {
+     "kind": "new_data",
+     "reason": "new input from raw_events"
+    },
+    "expectations": null,
+    "schema_changes": []
+   },
+   {
+    "id": "users",
+    "name": "users",
+    "kind": "streaming_table",
+    "layer": "bronze",
+    "status": "completed",
+    "rows": 88781,
+    "rows_last": 3554,
+    "duration_ms": 457,
+    "decision": {
+     "kind": "new_data",
+     "reason": "new input from raw_users"
+    },
+    "expectations": null,
+    "schema_changes": []
+   },
+   {
+    "id": "events_clean",
+    "name": "events_clean",
+    "kind": "streaming_table",
+    "layer": "silver",
+    "status": "running",
+    "rows": 92071,
+    "rows_last": 10486,
+    "duration_ms": null,
+    "decision": {
+     "kind": "new_data",
+     "reason": "new input from bronze_events"
+    },
+    "expectations": {
+     "passed": 21568,
+     "failed": 52
+    },
+    "schema_changes": []
+   }
+  ],
+  "edges": [
+   {
+    "from": "raw_events",
+    "to": "bronze_events",
+    "rows": 5685
+   },
+   {
+    "from": "raw_users",
+    "to": "users",
+    "rows": 3054
+   },
+   {
+    "from": "bronze_events",
+    "to": "events_clean",
+    "rows": 5514
+   }
+  ]
+ },
+ "budget": {
+  "state": "warned",
+  "limits": [
+   {
+    "dimension": "cpu",
+    "window": "day",
+    "action": "warn",
+    "unit": "seconds",
+    "limit": 7200,
+    "used": 6180,
+    "ratio": 0.858,
+    "state": "warned",
+    "estimated": true,
+    "window_end": "2026-12-08T00:00:00Z"
+   },
+   {
+    "dimension": "storage",
+    "window": "day",
+    "action": "pause",
+    "unit": "bytes",
+    "limit": 1099511627776,
+    "used": 412316860416,
+    "ratio": 0.375,
+    "state": "ok",
+    "estimated": false,
+    "window_end": "2026-12-08T00:00:00Z"
+   },
+   {
+    "dimension": "rows_per_epoch",
+    "window": "epoch",
+    "action": "throttle",
+    "unit": "count",
+    "limit": 1000000,
+    "used": 224970,
+    "ratio": 0.225,
+    "state": "ok",
+    "estimated": false
+   }
+  ],
+  "held": false,
+  "throttled": false,
+  "auto_resume": false
+ }
+}

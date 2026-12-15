@@ -260,11 +260,10 @@ type Contract struct {
 	ModePos      Pos
 	AllowRescued bool
 	Requires     []*ContractRequirement // in source order
-	// Freshness is the source text of a reserved FRESHNESS item, and
-	// FreshnessPos where it started. The freshness declaration of the
-	// service-level work (issue #7) owns what goes in it; the word is
-	// reserved here so that it cannot become a column name first.
-	Freshness    string
+	// Freshness is the FRESHNESS item: how late this table's data may be,
+	// written with the same keys as the freshness.* table properties but
+	// without the prefix. FreshnessPos is where the clause started.
+	Freshness    []*Property
 	FreshnessPos Pos
 }
 

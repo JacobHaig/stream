@@ -197,19 +197,18 @@ func TestContractOnEveryNodeKind(t *testing.T) {
 	}
 }
 
-// TestFreshnessIsReservedInAContract: the freshness declaration belongs to
-// the service-level work (issue #7). The word is reserved inside CONTRACT
-// so that it cannot become a column name first, and parsing it keeps the
-// position, so the binder can say where to declare freshness today.
-func TestFreshnessIsReservedInAContract(t *testing.T) {
+// TestFreshnessInAContract: a FRESHNESS item declares how late the table's
+// data may be, with the freshness keys written bare. It parses with the
+// same property parser as TBLPROPERTIES, so the two spellings cannot drift.
+func TestFreshnessInAContract(t *testing.T) {
 	file := mustParse(t, "CREATE STREAMING TABLE t CONTRACT (id BIGINT NOT NULL, "+
-		"FRESHNESS (warn_after => '2m', error_after => '5m')) AS SELECT * FROM s;")
+		"FRESHNESS (warn_after = '2m', error_after = '5m')) AS SELECT * FROM s;")
 	create := file.Statements[0].(*ast.CreateTable)
-	if create.Contract.Freshness == "" {
-		t.Fatal("the FRESHNESS item was not kept")
+	if len(create.Contract.Freshness) != 2 {
+		t.Fatalf("got %d freshness keys, want 2: %+v", len(create.Contract.Freshness), create.Contract.Freshness)
 	}
-	if !strings.Contains(create.Contract.Freshness, "warn_after") {
-		t.Errorf("the FRESHNESS text is %q, want the keys it was given", create.Contract.Freshness)
+	if create.Contract.Freshness[0].Key != "warn_after" {
+		t.Errorf("the first key is %q, want warn_after", create.Contract.Freshness[0].Key)
 	}
 	if len(create.Contract.Columns) != 1 {
 		t.Errorf("got %d columns, want only id: FRESHNESS was read as a column", len(create.Contract.Columns))
@@ -225,7 +224,7 @@ func TestAColumnMayStillBeCalledFreshness(t *testing.T) {
 	if len(create.Contract.Columns) != 2 {
 		t.Fatalf("got %d columns, want id and freshness", len(create.Contract.Columns))
 	}
-	if create.Contract.Freshness != "" {
-		t.Errorf("a column named freshness was read as the reserved item: %q", create.Contract.Freshness)
+	if len(create.Contract.Freshness) != 0 {
+		t.Errorf("a column named freshness was read as the clause: %+v", create.Contract.Freshness)
 	}
 }
