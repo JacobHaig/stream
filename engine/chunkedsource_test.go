@@ -213,16 +213,17 @@ func TestChunkedPipelineReadsEachRecordOnce(t *testing.T) {
 	}
 }
 
-// TestOffsetWithoutPartialReadStillLoads is the compatibility promise: an
-// offset written before chunked reads existed has no partial read in it,
-// and a source that can now chunk must carry on from such an offset instead
-// of making the engine rebuild the pipeline from the start of its sources.
+// TestOffsetWithoutPartialReadStillLoads: the memory bound is a property of
+// the node, not of the source, so it changes between runs — GOMEMLIMIT
+// moves, or a scheduler gives the node less. A run that reads a file whole
+// writes an offset with no partial read in it, because there is none to
+// record, and the next run under a bound small enough to chunk must carry
+// on from that offset instead of making the engine rebuild the pipeline
+// from the start of its sources.
 //
-// The first run reads a large file whole, under a bound that fits it. That
-// is what the source did before chunked reads existed, and the offset it
-// writes is the old offset exactly: no partial read, because there is none
-// to record. The second run then lowers the bound, so the same source now
-// chunks, and must take that offset as it stands.
+// This is not a promise about an older layout, which nothing makes before
+// 1.0 (ADR-0023). It is one layout with a field that is absent whenever no
+// file is half read, which is most of the time.
 func TestOffsetWithoutPartialReadStillLoads(t *testing.T) {
 	lake := newLake(t)
 	first := chunkedLines(0, 400)

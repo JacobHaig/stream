@@ -58,8 +58,10 @@
 // so a replay of the same range returns the same batch.
 //
 // An offset written before the watermark ({"files": [...]}, every file ever
-// read) still loads: its files become the recent set, and the first epoch
-// after that moves the watermark over them.
+// read) is refused by name. Before 1.0 nothing promises to read an older
+// layout (ADR-0023), and this one has no field in common with the offset a
+// source writes now, so reading it as one would say the source had read
+// nothing and ingest every file a second time.
 //
 // # Files that arrive with an old modification time
 //

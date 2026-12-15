@@ -746,9 +746,7 @@ func replayFiles(ctx context.Context, bucket storage.Bucket, cfg config, set *re
 	return out, nil
 }
 
-// offsetDoc is the JSON of an offset. "files" is the format of releases
-// before the watermark: every file ever read, sorted by key. It is read and
-// converted, never written (see offsetDoc.state).
+// offsetDoc is the JSON of an offset.
 type offsetDoc struct {
 	Through  position     `json:"through,omitzero"`
 	Below    summary      `json:"below,omitzero"`
@@ -757,7 +755,14 @@ type offsetDoc struct {
 	Segments []segmentRef `json:"segments,omitempty"`
 	Partial  *partialRead `json:"partial,omitempty"`
 	Dropped  string       `json:"dropped,omitempty"`
-	Files    []fileEntry  `json:"files,omitempty"`
+
+	// Files was the whole of an offset before the watermark: every file
+	// ever read, sorted by key. Nothing writes it and nothing reads it.
+	// It is named here only so that an offset in that layout is refused
+	// by name, because every other field would be missing from it and it
+	// would otherwise pass for an offset that has read nothing, which
+	// would read the whole source again.
+	Files json.RawMessage `json:"files,omitempty"`
 }
 
 func docOf(state readState) offsetDoc {
@@ -765,16 +770,12 @@ func docOf(state readState) offsetDoc {
 		Recent: state.Recent, Segments: state.Segments, Partial: state.Partial, Dropped: state.Dropped}
 }
 
-// state returns what the document says was read. An offset in the old
-// format becomes one whose watermark has not moved and whose recent set is
-// every file it listed; the first epoch after that moves the watermark over
-// them.
+// state returns what the document says was read.
 func (doc offsetDoc) state() (readState, error) {
-	if doc.Files != nil {
-		if err := sortedByKey(doc.Files); err != nil {
-			return readState{}, err
-		}
-		return readState{Read: int64(len(doc.Files)), Recent: doc.Files}, nil
+	if len(doc.Files) > 0 {
+		return readState{}, errors.New(
+			"invalid offset: this is the layout from before the read watermark, which this release does not read; " +
+				"delete the pipeline's offsets to read the source again from the start")
 	}
 	if err := sortedByKey(doc.Recent); err != nil {
 		return readState{}, err
