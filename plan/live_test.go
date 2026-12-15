@@ -182,8 +182,8 @@ func TestUnionByNameLive(t *testing.T) {
 		mv("fixed", Union{ByName: true, Columns: []string{"id", "a", "c"}, Inputs: []Node{Scan{Source: s1}, Project{Input: Scan{Source: s2}, Items: []Item{{Expr: C("id")}}}}}),
 	)
 	prog := compileT(t, p)
-	if got := NodeString(p.Tables[1].Query); got != "(STREAM(s1) UNION ALL BY NAME (SELECT id FROM STREAM(s2)) COLUMNS (id, a, c))" {
-		t.Errorf("NodeString = %s", got)
+	if got := nodeString(p.Tables[1].Query); got != "(STREAM(s1) UNION ALL BY NAME (SELECT id FROM STREAM(s2)) COLUMNS (id, a, c))" {
+		t.Errorf("nodeString = %s", got)
 	}
 	r := newRunner(t, prog)
 	r.mustStep(map[string]Batch{"s1": ins(s1.schema, R(1, "x")), "s2": ins(s2.schema, R("y", 2))})

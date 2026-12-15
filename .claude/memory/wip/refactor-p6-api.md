@@ -7,3 +7,5 @@
 - 2026-12-15 · refactor/p6-api · refactor(typed)!: make the reference evaluator internal (8 files)
   ref recomputes a query from scratch so this repo's property tests can
 - 2026-12-15 · refactor/p6-api · style(tools): give apisurface's variables real names (1 files)
+- 2026-12-15 · refactor/p6-api · refactor(inspect)!: unexport the helpers only the preview uses (6 files)
+  The service needs Preview, Graph, the samples and the dropped rows. How a

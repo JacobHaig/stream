@@ -725,7 +725,7 @@ func plainTableOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.
 // properties are not part of it.
 func definition(t *Table) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s %s\nAS %s\n", t.Kind, quoteIdent(t.Name), NodeString(t.Query))
+	fmt.Fprintf(&b, "%s %s\nAS %s\n", t.Kind, quoteIdent(t.Name), nodeString(t.Query))
 	for _, e := range t.Expectations {
 		fmt.Fprintf(&b, "EXPECT %s: %s ON VIOLATION %s\n", quoteIdent(e.Name), str(e.Cond), e.Policy)
 	}
