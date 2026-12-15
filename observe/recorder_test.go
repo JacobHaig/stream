@@ -401,12 +401,12 @@ func TestRecorderDecisions(t *testing.T) {
 
 	r.Begin("shop", CauseFullRefresh, "full refresh of upstream ingest", true)
 	commit(1, engine.Event{Type: engine.EventFullRefresh},
-		engine.Event{Type: engine.EventTableDecision, Table: "bronze", Decision: DecisionFullRefresh, Message: "full refresh of upstream ingest"},
-		engine.Event{Type: engine.EventTableDecision, Table: "gold", Decision: DecisionFullRefresh, Message: "full refresh of upstream ingest"},
+		engine.Event{Type: engine.EventTableDecision, Table: "bronze", Decision: engine.DecisionFullRefresh, Message: "full refresh of upstream ingest"},
+		engine.Event{Type: engine.EventTableDecision, Table: "gold", Decision: engine.DecisionFullRefresh, Message: "full refresh of upstream ingest"},
 		engine.Event{Type: engine.EventTableDecision, Table: "bronze", Decision: "new", Message: "first run"})
 	u, _ = r.Update("shop", 2)
 	for _, f := range u.Flows {
-		if f.Decision == nil || f.Decision.Kind != DecisionFullRefresh || f.Decision.Reason != "full refresh of upstream ingest" || !f.Recomputed {
+		if f.Decision == nil || f.Decision.Kind != string(engine.DecisionFullRefresh) || f.Decision.Reason != "full refresh of upstream ingest" || !f.Recomputed {
 			t.Errorf("full refresh flow %s = %+v", f.Table, f.Decision)
 		}
 	}

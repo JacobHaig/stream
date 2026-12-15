@@ -9,3 +9,5 @@
 - 2026-12-15 · refactor/p6-api · style(tools): give apisurface's variables real names (1 files)
 - 2026-12-15 · refactor/p6-api · refactor(inspect)!: unexport the helpers only the preview uses (6 files)
   The service needs Preview, Graph, the samples and the dropped rows. How a
+- 2026-12-15 · refactor/p6-api · refactor(plan)!: keep one public way to print a plan (7 files)
+  Format, FormatPipeline and FormatTable print a plan. NodeString was a

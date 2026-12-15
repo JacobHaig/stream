@@ -21,21 +21,21 @@ func readAll(ctx context.Context, b storage.Bucket, key string) ([]byte, error) 
 	return io.ReadAll(rc)
 }
 
-// OffsetInfo describes an opaque source offset: the files source's
+// offsetInfo describes an opaque source offset: the files source's
 // {"read": n, "recent": [...]} and the table feed's {"version": n}.
 // Unknown offsets give ok == false.
-type OffsetInfo struct {
+type offsetInfo struct {
 	Files   int64 // files processed (files sources)
 	Version int64 // table version (table sources)
 	Unit    string
 }
 
-// ParseOffset reads the known offset encodings. A files offset written
+// parseOffset reads the known offset encodings. A files offset written
 // before the read watermark lists every file it read ({"files": [...]});
 // one written since counts them ({"read": n}).
-func ParseOffset(off []byte) (OffsetInfo, bool) {
+func parseOffset(off []byte) (offsetInfo, bool) {
 	if len(off) == 0 {
-		return OffsetInfo{}, true
+		return offsetInfo{}, true
 	}
 	var o struct {
 		Read    *int64             `json:"read"`
@@ -44,27 +44,27 @@ func ParseOffset(off []byte) (OffsetInfo, bool) {
 		Version *int64             `json:"version"`
 	}
 	if json.Unmarshal(off, &o) != nil {
-		return OffsetInfo{}, false
+		return offsetInfo{}, false
 	}
 	switch {
 	case o.Read != nil:
-		return OffsetInfo{Files: *o.Read, Unit: "files"}, true
+		return offsetInfo{Files: *o.Read, Unit: "files"}, true
 	case o.Recent != nil:
-		return OffsetInfo{Files: int64(len(*o.Recent)), Unit: "files"}, true
+		return offsetInfo{Files: int64(len(*o.Recent)), Unit: "files"}, true
 	case o.Files != nil:
-		return OffsetInfo{Files: int64(len(*o.Files)), Unit: "files"}, true
+		return offsetInfo{Files: int64(len(*o.Files)), Unit: "files"}, true
 	case o.Version != nil:
-		return OffsetInfo{Version: *o.Version, Unit: "versions"}, true
+		return offsetInfo{Version: *o.Version, Unit: "versions"}, true
 	}
-	return OffsetInfo{}, false
+	return offsetInfo{}, false
 }
 
 // Backlog returns how many files or versions lie between two offsets of a
 // source, from (committed) to latest (available now); ok is false when the
 // offsets are not a known encoding.
 func Backlog(from, latest []byte) (n int64, unit string, ok bool) {
-	f, ok1 := ParseOffset(from)
-	l, ok2 := ParseOffset(latest)
+	f, ok1 := parseOffset(from)
+	l, ok2 := parseOffset(latest)
 	if !ok1 || !ok2 {
 		return 0, "", false
 	}
@@ -86,7 +86,7 @@ func DescribeOffset(off []byte) string {
 	if len(off) == 0 {
 		return "start"
 	}
-	o, ok := ParseOffset(off)
+	o, ok := parseOffset(off)
 	if !ok {
 		return ""
 	}

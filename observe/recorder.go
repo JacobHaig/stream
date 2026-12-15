@@ -67,8 +67,8 @@ type Recorder struct {
 // RecorderOption configures a Recorder.
 type RecorderOption func(*Recorder)
 
-// DefaultMaxUpdates is the default HistoryLimit (config.DefaultMaxUpdates).
-const DefaultMaxUpdates = 1000
+// defaultMaxUpdates is the default HistoryLimit (config.defaultMaxUpdates).
+const defaultMaxUpdates = 1000
 
 // HistoryLimit sets how many finished updates per pipeline are kept (in
 // memory and on disk). The default is DefaultMaxUpdates.
@@ -102,7 +102,7 @@ func WithLogger(l *slog.Logger) RecorderOption { return func(r *Recorder) { r.lo
 
 // NewRecorder returns an empty recorder.
 func NewRecorder(opts ...RecorderOption) *Recorder {
-	r := &Recorder{limit: DefaultMaxUpdates, ringCap: 5000, log: slog.Default(), now: time.Now,
+	r := &Recorder{limit: defaultMaxUpdates, ringCap: 5000, log: slog.Default(), now: time.Now,
 		pipes: map[string]*pipeRec{}, subs: map[*Subscription]struct{}{}, instance: newInstance(), sync: storage.NewSyncGroup()}
 	for _, o := range opts {
 		o(r)
@@ -460,7 +460,7 @@ func (r *Recorder) HandleAt(ev engine.Event, position engine.EventPosition) {
 		// change while an epoch runs (unchanged -> schema_grew).
 		f := ur.flow(ev.Table, p.info)
 		d := &Decision{Kind: string(ev.Decision), Reason: ev.Message}
-		if d.Kind == "new" && f.Decision != nil && f.Decision.Kind == DecisionFullRefresh {
+		if d.Kind == "new" && f.Decision != nil && f.Decision.Kind == string(engine.DecisionFullRefresh) {
 			d = f.Decision // the refresh recreates the table: it stays a full refresh
 		}
 		f.Decision = d
@@ -889,7 +889,7 @@ func (ur *updateRec) decide() {
 	u := &ur.u
 	for i := range u.Flows {
 		f := &u.Flows[i]
-		if f.Decision != nil && f.Decision.Kind == DecisionFullRefresh {
+		if f.Decision != nil && f.Decision.Kind == string(engine.DecisionFullRefresh) {
 			f.Recomputed = true
 			u.Recomputed = appendNew(u.Recomputed, f.Table)
 		}
