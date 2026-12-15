@@ -9,6 +9,7 @@ import (
 
 	"github.com/uhstray-io/stream/freshness"
 	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/table"
@@ -55,6 +56,9 @@ type TableInfo struct {
 	// table promises its consumers, and so wins over it. A typed pipeline
 	// has no contracts, so this is always zero there.
 	Freshness freshness.Declaration
+	// Lineage is where every column of the table comes from, derived from
+	// the bound plan. It is nil when the pipeline did not compile.
+	Lineage *lineage.Table
 }
 
 // trimParens drops one pair of parentheses around a whole expression:
@@ -228,6 +232,7 @@ func describePlan(ctx context.Context, pp *plan.Pipeline) *PipelineInfo {
 				continue
 			}
 			ti.Schema, ti.Fingerprint, ti.Definition, ti.Explain = ct.Schema, ct.Fingerprint, ct.Definition, ct.Explain
+			ti.Lineage = ct.Lineage
 			if ct.Location != "" {
 				ti.Location = ct.Location
 			}

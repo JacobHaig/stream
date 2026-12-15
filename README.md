@@ -133,6 +133,7 @@ stream validate DIR             # parse and bind every SQL file; print each tabl
 stream run DIR                  # process what is there, then stop (--continuous keeps running)
 stream show TABLE --dir DIR     # print a table's rows, schema, or version history
 stream serve DIR                # run as a service, with a dashboard, an API and metrics
+stream lineage DIR              # where every column comes from, and the files behind a version
 ```
 
 ## Run it as a service
@@ -472,6 +473,56 @@ no checker, no extra trigger and no new metric series.
 
 See [examples/run-freshness](examples/run-freshness/).
 
+## Lineage
+
+Every column of every table says where it comes from, and every committed
+version can say which files it read. Column lineage is derived from the
+definition and costs an epoch nothing. File lineage is recorded as an
+epoch runs, when a pipeline asks for it. Neither can change what a
+pipeline commits.
+
+```sh
+stream lineage DIR                         # every table: its columns, and the columns they depend on
+stream lineage DIR sales.total             # trace one column back to the source columns it rests on
+stream lineage DIR orders.amount --impact  # every column that depends on it, across pipelines
+stream lineage DIR sales --version 7       # the epochs behind version 7, and the exact files each read
+stream lineage DIR --write                 # write a snapshot per table under <storage>/_catalog/
+
+stream run DIR --lineage                   # record what each epoch reads, for --version above
+```
+
+**From the plan.** Column lineage is built when a pipeline is compiled, so
+a project that has never run already has it, and it changes the moment a
+definition does. Each edge says how: `identity`, `transform` or
+`aggregation` when the value flows, and `filter`, `join`, `group_by`,
+`sort` or `conditional` when the column only chose which rows are here.
+A column with no edge is not unexplained — it is a declared constant, a
+generated column such as an AUTO CDC `__START_AT`, or a live `*`. The
+graph follows a table read by another pipeline into that pipeline's
+sources.
+
+**From the run.** With `--lineage` (`engine.CaptureLineage()`), each epoch
+leaves beside every table it feeds one small record of the files it read
+for that table — including a file that arrived late, below the watermark.
+`stream lineage TABLE --version N` then answers from the table's folder
+alone, with no service and no checkpoints. The record is written inside the
+epoch's existing sync group and ordered before anything commits, so it is
+durable with the epoch, adds no flush, and a version in a table's log
+always implies it. Because the epoch's offset range is fixed before the
+epoch runs, a replay after a crash reads the same range and contributes its
+files exactly once.
+
+It is off by default: it costs one object per table per epoch, and a
+pipeline that does not ask for it writes exactly what it wrote before. The
+records expire with the table's own log cleanup, so their retention is the
+table's — seven days by default.
+
+The catalog's `upstream` and `downstream` lists are the same graph
+projected onto tables, and the service writes a snapshot per table and
+definition fingerprint under `<storage>/_catalog/_lineage/`, readable with
+no service running. See `go doc ./lineage` and
+[examples/table-lineage](examples/table-lineage/).
+
 ## Examples
 
 [examples/](examples/README.md) has one standalone program per folder, each
@@ -489,6 +540,7 @@ go run ./examples/table-quality-gates     # a gate stops an epoch; held rows go 
 go run ./examples/run-on-arrival          # an epoch soon after each file lands
 go run ./examples/run-serve -wait         # a project with the dashboard on 127.0.0.1:8081
 go run ./examples/contracts               # declared schemas, checked at plan time and before each commit
+go run ./examples/table-lineage           # where each column comes from, and the files behind each version
 ```
 
 ## What this combination makes possible

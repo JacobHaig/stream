@@ -91,6 +91,12 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0013](2026/2026-12.md#adr-0013--keep-a-package-public-only-when-users-need-it-put-the-rest-under-internal) | A package is public only when users need it; the rest lives under `internal/` | Accepted | 2026-12 |
 | [ADR-0023](2026/2026-12.md#adr-0023--make-no-compatibility-promise-before-10-break-apis-formats-and-checkpoints-when-the-cleaner-design-needs-it) | No compatibility promise before 1.0; break APIs, formats and checkpoints when the cleaner design needs it | Accepted | 2026-12 |
 
+### Observability and lineage
+
+| ADR | Decision | Status | Record |
+|-----|----------|--------|--------|
+| [ADR-0017](2026/2026-12.md#adr-0017--derive-column-lineage-from-the-plan-record-an-epochs-reads-beside-the-table-it-wrote) | Column lineage derived from the bound plan; an epoch records its reads beside the table, in the epoch's sync group, off by default | Proposed | 2026-12 |
+
 ### Operations
 
 | ADR | Decision | Status | Record |

@@ -60,6 +60,7 @@ type config struct {
 	taps          *Taps
 	stateBudget   int64
 	stateScratch  string
+	lineage       bool
 	auditors      []Auditor
 }
 
@@ -132,6 +133,20 @@ func OnEventsFlushed(f func(pipeline string)) Option { return func(c *config) { 
 // a few hundred bytes can report 0: the figures are for epochs of
 // thousands of rows, not for a handful.
 func MeasureAllocations() Option { return func(cfg *config) { cfg.measureAlloc = true } }
+
+// CaptureLineage makes every epoch record, beside each table it writes,
+// which files of which source it read for that table. lineage.Versions
+// then answers, for any committed version, exactly what produced it.
+//
+// It is off by default because it is the one part of lineage that costs
+// an epoch anything: one small object per table per epoch, written in the
+// epoch's sync group, so it is durable with the epoch and adds no flush.
+// Column lineage needs none of this and is always there, derived from the
+// definition (ADR-0017).
+//
+// The records expire with the table's own log cleanup, so their retention
+// is the table's: seven days by default.
+func CaptureLineage() Option { return func(cfg *config) { cfg.lineage = true } }
 
 // ManagedTables makes the engine keep every table it writes small and
 // quick to read, with policy. It is off by default (the zero

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/uhstray-io/stream/freshness"
+	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/table"
@@ -83,6 +84,10 @@ type tableReport struct {
 	Definition string `json:"definition"`
 	// Contract is the table's data contract, when it declares one.
 	Contract *contractReport `json:"contract,omitempty"`
+	// Lineage is where every column of the table comes from, derived from
+	// the bound plan. The text report points at `stream lineage` instead
+	// of printing it.
+	Lineage *lineage.Table `json:"lineage,omitempty"`
 	// Properties are the table's properties, such as refresh_policy and
 	// the freshness.* bound.
 	Properties map[string]string `json:"properties,omitempty"`
@@ -217,6 +222,7 @@ func describe(ctx context.Context, pr *project) report {
 				tr.Location = ti.Location
 				tr.Plan = explainOf(ti.Explain)
 				tr.Contract = contractOf(ctx, pr, sp.name, ti)
+				tr.Lineage = ti.Lineage
 				setSchema(&tr, ti.Schema)
 				p.Tables = append(p.Tables, tr)
 				hints[table.NormalizeLocation(ti.Location)] = ti.Schema
@@ -521,6 +527,12 @@ func printTable(env *Env, t tableReport) {
 		}
 		fmt.Fprintf(w, "    schema\n")
 		g.write(w, env, "      ")
+	}
+	if t.Lineage != nil {
+		// Lineage is large and has its own shape, so the text report says
+		// where to read it rather than printing it. --json carries it.
+		fmt.Fprintf(w, "    lineage   %s\n",
+			env.style(ansiDim, fmt.Sprintf("stream lineage DIR %s.COLUMN", t.Name)))
 	}
 	fmt.Fprintf(w, "    plan\n")
 	if t.Plan != nil {

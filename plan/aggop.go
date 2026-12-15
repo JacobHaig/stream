@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/row"
 )
 
@@ -34,11 +35,13 @@ func keyFunc(keys []bexpr) func(row.Row) row.Row {
 // aggregateOp groups in by the keys of a and computes its aggregates.
 func aggregateOp(a Aggregate, in *op) (*op, error) {
 	var (
-		cols  []relCol
-		keys  []bexpr
-		specs []aggSpec
-		reads []int
-		parts []string
+		cols     []relCol
+		keys     []bexpr
+		specs    []aggSpec
+		reads    []int
+		parts    []string
+		from     []colFrom
+		grouping []colDep
 	)
 	for _, it := range a.Keys {
 		if it.Star || it.Expr == nil {
@@ -54,6 +57,10 @@ func aggregateOp(a Aggregate, in *op) (*op, error) {
 		}
 		cols = append(cols, c)
 		keys = append(keys, b)
+		from = append(from, exprFrom(b, it.Expr, in.rel, 0))
+		// A grouping key is in the output and also decides which rows
+		// share a group, so it is a direct edge and an indirect one.
+		grouping = append(grouping, condDeps(it.Expr, in.rel, 0, lineage.GroupBy)...)
 		reads = append(reads, exprCols(it.Expr, in.rel)...)
 		parts = append(parts, it.String())
 	}
@@ -68,6 +75,7 @@ func aggregateOp(a Aggregate, in *op) (*op, error) {
 		}
 		cols = append(cols, relCol{name: name, kind: sp.kind})
 		specs = append(specs, sp)
+		from = append(from, aggFrom(ag, in.rel, 0))
 		for _, x := range ag.Args {
 			reads = append(reads, exprCols(x, in.rel)...)
 		}
@@ -76,7 +84,8 @@ func aggregateOp(a Aggregate, in *op) (*op, error) {
 	if len(cols) == 0 {
 		return nil, bindErr("aggregate has no keys and no aggregates")
 	}
-	o := &op{rel: rel{cols: cols, retracts: "an aggregate updates its rows"}.withEmpty(in.rel), inputs: []*op{in}}
+	o := &op{rel: rel{cols: cols, retracts: "an aggregate updates its rows"}.withEmpty(in.rel), inputs: []*op{in},
+		provenance: from, indirect: grouping}
 	o.schema = o.rel.schema()
 	detail := strings.Join(parts, ", ")
 	if len(a.Keys) > 0 {

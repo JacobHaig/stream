@@ -154,6 +154,7 @@ type runner struct {
 	stateProg    *program                  // the program whose graph saved manifest
 	manifests    map[uint64]*stateManifest // known manifests, for pruning
 	refreshCause string                    // the cause of the full refresh this start did, until its decisions are out
+	refreshedAt  uint64                    // the base epoch of the last full refresh of this process, for lineage
 	pending      *offsetRecord             // plan of epoch+1, once written
 	planTime     time.Duration             // how long planning pending took
 	planBytes    uint64                    // and what it allocated, with MeasureAllocations
@@ -1124,6 +1125,10 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 	// Every write of the epoch goes through its sync group: offsets (in
 	// plan), table data and log entries, sinks, state, the commit record.
 	ctx = r.group().Ordered(ctx)
+
+	// What this epoch reads, recorded beside each table before anything
+	// commits, so a table's log entry always implies it (lineagewrite.go).
+	r.recordLineage(ctx, rec)
 
 	var res *dataflow.Result
 	var tables []TableEvent

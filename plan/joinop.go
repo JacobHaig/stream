@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/row"
 )
 
@@ -273,6 +274,7 @@ func (jp *joinPlan) op(out rel) *op {
 	}
 	detail := jp.detail()
 	o.explain = newExplain("join", detail, o.schema, jp.l, jp.r)
+	jp.lineage(o, semi)
 
 	// Projection pushdown: the columns each side must keep. Unread columns
 	// are set to NULL below the join, so its state holds less.
@@ -333,6 +335,42 @@ func (jp *joinPlan) op(out rel) *op {
 		return g.node(o.explain, dataflow.NewRowNode(f, []*row.Schema{o.schema}, passThrough, detail))
 	}
 	return o
+}
+
+// lineage fills in where the join's output columns come from, and which
+// input columns decided which rows are there.
+//
+// A join copies its inputs' columns: the left ones, then the right ones,
+// or only the left ones for a semi or anti join. The keys and the residual
+// predicate are indirect: they chose the pairs, and their values are not
+// in the output unless a column names them too.
+func (jp *joinPlan) lineage(joined *op, semi bool) {
+	if !semi {
+		joined.provenance = make([]colFrom, jp.lw+jp.rw)
+		for position := range jp.lw {
+			joined.provenance[position] = identityFrom(0, position)
+		}
+		for position := range jp.rw {
+			joined.provenance[jp.lw+position] = identityFrom(1, position)
+		}
+	}
+	keyText := strings.Join(jp.keyText, " AND ")
+	for _, column := range jp.lcols {
+		joined.indirect = append(joined.indirect, colDep{input: 0, col: column, how: lineage.Join, text: keyText})
+	}
+	for _, column := range jp.rcols {
+		joined.indirect = append(joined.indirect, colDep{input: 1, col: column, how: lineage.Join, text: keyText})
+	}
+	for _, residual := range jp.resid {
+		text := str(residual)
+		for _, column := range exprCols(residual, jp.comb) {
+			side, position := 0, column
+			if column >= jp.lw {
+				side, position = 1, column-jp.lw
+			}
+			joined.indirect = append(joined.indirect, colDep{input: side, col: position, how: lineage.Filter, text: text})
+		}
+	}
 }
 
 func fixedOrPass(semi bool, s *row.Schema) func([]*row.Schema) *row.Schema {

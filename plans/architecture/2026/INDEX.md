@@ -23,6 +23,7 @@ Template: [../TEMPLATE.md](../TEMPLATE.md).
 | ADR-0013 | 2026-12-08 | Keep a package public only when users need it; put the rest under internal/ | API design | Accepted | Medium | [2026-12.md](2026-12.md) |
 | ADR-0014 | 2026-12-09 | Allow a third-party module only with an explicit reason and a small dependency tree | Dependencies | Superseded by ADR-0015 | Medium | [2026-12.md](2026-12.md) |
 | ADR-0015 | 2026-12-09 | Approve each third-party module with its full dependency list; never allow C code | Dependencies | Accepted | Medium | [2026-12.md](2026-12.md) |
+| ADR-0017 | 2026-12-13 | Derive column lineage from the plan; record an epoch's reads beside the table it wrote | Observability and lineage | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0018 | 2026-12-13 | Audit an epoch's output between compute and commit, and keep the rows a rule holds back in a quarantine table | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0019 | 2026-12-13 | Declare a node's schema as a contract, checked at plan time and before every commit | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0020 | 2026-12-13 | Enforce a pipeline's cost budget only at an epoch boundary, and label CPU and memory as estimates | Operations | Proposed | Medium | [2026-12.md](2026-12.md) |
