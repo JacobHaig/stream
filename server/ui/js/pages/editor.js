@@ -9,7 +9,7 @@
 import { h, clear, debounce } from '../util.js';
 import * as api from '../api.js';
 import { toast } from '../components.js';
-import { setCatalog, kinds, emptyDocument, nodeById, kindOf, editable } from '../editor/model.js';
+import { setCatalog, kinds, emptyDocument, nodeById, kindOf, editable, summary } from '../editor/model.js';
 import { createCanvas } from '../editor/canvas.js';
 import { createPanel } from '../editor/panel.js';
 import { inspector } from '../inspect.js';
@@ -222,9 +222,18 @@ export async function mount(ctx) {
   function preview(id) {
     tab = 'rows';
     drawBottom();
-    const step = nodeById(canvas.state.doc, id);
+    rows.setNode(id, stepName(nodeById(canvas.state.doc, id)) || id);
+  }
+
+  // stepName is what the rows panel calls a step: what it is and what it
+  // does, as the canvas draws it, so two filters are never both "Filter".
+  // A long summary keeps its end, which for a folder is the part that
+  // tells two sources apart.
+  function stepName(step) {
     const kind = step && kindOf(step.kind);
-    rows.setNode(id, (step && step.fields.name) || (kind && kind.label) || id);
+    if (!kind) return null;
+    const said = summary(step);
+    return kind.label + ': ' + (said.length > 40 ? '…' + said.slice(-39) : said);
   }
 
   // ---- saving --------------------------------------------------------

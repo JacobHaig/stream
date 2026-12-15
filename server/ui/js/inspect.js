@@ -300,7 +300,9 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
   }
 
   function paint(answer) {
-    if (answer && answer.label) state.label = answer.label;
+    // A canvas names its own steps; the server's label is the planner's
+    // name for the operator, which a person editing the canvas never saw.
+    if (answer && answer.label && !draft) state.label = answer.label;
     paintBar();
     fill(head,
       h('span', { class: ['insp-src', 'src-' + ((answer && answer.source) || 'none')] }, (answer && answer.source) || 'none'),
