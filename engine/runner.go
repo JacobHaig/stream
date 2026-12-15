@@ -20,6 +20,7 @@ import (
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/storage/s3"
+	"github.com/uhstray-io/stream/zset"
 )
 
 // permanentError marks an error that a retry cannot fix.
@@ -37,17 +38,20 @@ func permanent(err error) error {
 }
 
 // retryable reports whether trying again may succeed. Errors from user
-// data and plan mismatches are deterministic, so they are not retried, and
+// data, a refused gate and plan mismatches are deterministic, so they are
+// not retried, and
 // neither is a failed device sync: a retry of that would report success
 // for data the kernel has already dropped (storage.ErrSyncFailed).
 func retryable(err error) bool {
 	var pe *permanentError
 	var ee *dataflow.ExpectationError
+	var ge *dataflow.GateError
 	var we *waitingError
 	switch {
 	case errors.As(err, &pe),
 		errors.As(err, &we),
 		errors.As(err, &ee),
+		errors.As(err, &ge),
 		errors.Is(err, dataflow.ErrNotAppendOnly),
 		errors.Is(err, dataflow.ErrSnapshotMismatch),
 		errors.Is(err, storage.ErrSyncFailed),
@@ -123,17 +127,25 @@ type runner struct {
 	stopped bool // result is the context's error
 
 	// Pipeline state, owned by the run goroutine.
-	prog         *program               // the compiled definition
-	meta         map[string]tableMeta   // dynamic tables, as of epoch
-	recompute    *recomputePlan         // a recompute to plan next, nil if none
-	superseded   uint64                 // a planned epoch that a recompute replaces
-	decisions    []tableDecision        // the decisions of the last start
-	waiting      string                 // why the pipeline waits for input
-	waitLog      waitLog                // how often the same wait is written to the event log
-	compileAt    map[string][]byte      // offsets to bind sources at, over the committed ones
-	seen         map[string]*row.Schema // schemas read from sources without SchemaAt
-	g            *dataflow.Graph
-	writers      map[string]tableWriter    // by table name
+	prog       *program               // the compiled definition
+	meta       map[string]tableMeta   // dynamic tables, as of epoch
+	recompute  *recomputePlan         // a recompute to plan next, nil if none
+	superseded uint64                 // a planned epoch that a recompute replaces
+	decisions  []tableDecision        // the decisions of the last start
+	waiting    string                 // why the pipeline waits for input
+	waitLog    waitLog                // how often the same wait is written to the event log
+	compileAt  map[string][]byte      // offsets to bind sources at, over the committed ones
+	seen       map[string]*row.Schema // schemas read from sources without SchemaAt
+	g          *dataflow.Graph
+	writers    map[string]tableWriter // by table name
+	quarantine map[string]tableWriter // quarantine table writers, by table name
+	staged     []*Staged              // what the audit of the current attempt saw
+	// recomputing names the tables this epoch rebuilds from the beginning
+	// of their sources. Their quarantine tables are rebuilt with them:
+	// the rows a recompute holds back are every row the new rules reject
+	// in the whole history, so what it writes is the difference with what
+	// is stored, not an addition to it.
+	recomputing  map[string]bool
 	epoch        uint64                    // last committed epoch, 0 if none
 	offsets      map[string][]byte         // end offsets of epoch
 	manifest     *stateManifest            // the saved state of epoch; nil: a fresh graph is the state
@@ -916,7 +928,7 @@ func (r *runner) failed(ctx context.Context, epoch uint64, err error) {
 		return // stopped, not failed
 	}
 	r.ev.emit(Event{Type: EventEpochFailed, Epoch: epoch, Error: err.Error(), ErrorKind: kindOf(err),
-		Stages: r.clock.events(), Sources: r.reached(epoch)})
+		Stages: r.clock.events(), Sources: r.reached(epoch), Tables: auditEvents(r.staged)})
 }
 
 // reached returns what the attempt that just failed had read from each
@@ -1096,6 +1108,8 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 	r.clock = newStageClock(r.planTime, r.planBytes, r.planObjects, r.e.cfg.measureAlloc)
 	r.keptRes = nil
 	r.reads = nil
+	r.staged = nil
+	r.recomputing = nil
 	r.procStart = r.proc.read()
 	r.s3Start, r.s3Epoch = r.sampleS3(), s3.Usage{}
 	// Every write of the epoch goes through its sync group: offsets (in
@@ -1464,9 +1478,21 @@ func (r *runner) commitTables(ctx context.Context, epoch uint64, out func(datafl
 	if err := ctx.Err(); err != nil {
 		return nil, context.Cause(ctx) // canceled before the commit: stop here
 	}
+	// Audit first: the epoch's output is inspected while nothing of it has
+	// been written, so a rule that refuses it leaves every table at the
+	// version it already had (see audit.go).
+	tables := r.g.Tables()
+	staged, refused := r.auditEpoch(ctx, epoch, tables, out)
+	r.staged = staged
+	r.clock.lap("audit")
+	if refused != nil {
+		return auditEvents(staged), refused
+	}
 	ctx, cancel := r.commitContext(ctx)
 	defer cancel()
-	tables := r.g.Tables()
+	if err := r.openQuarantine(ctx, tables, staged); err != nil {
+		return auditEvents(staged), err
+	}
 	evs := make([]TableEvent, len(tables))
 	errs := make([]error, len(tables))
 	sem := make(chan struct{}, r.g.Parallelism())
@@ -1475,25 +1501,71 @@ func (r *runner) commitTables(ctx context.Context, epoch uint64, out func(datafl
 		wg.Go(func() {
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			evs[i], errs[i] = r.commitTable(ctx, epoch, t, out(t))
+			evs[i], errs[i] = r.commitTable(ctx, epoch, t, out(t), staged[i])
 		})
 	}
 	wg.Wait()
 	return evs, errors.Join(errs...)
 }
 
+// auditEvents returns what each table's rules measured, for the event of
+// an epoch that was refused before anything was written.
+func auditEvents(staged []*Staged) []TableEvent {
+	evs := make([]TableEvent, 0, len(staged))
+	for _, one := range staged {
+		if one == nil {
+			continue
+		}
+		event := TableEvent{Name: one.Table, Rows: len(one.Rows), Expectations: one.Expectations, Gates: one.Gates}
+		for _, held := range one.held {
+			event.Quarantined += held.Weight
+		}
+		evs = append(evs, event)
+	}
+	return evs
+}
+
+// openQuarantine opens a writer for the quarantine table of every table
+// that held rows back in this epoch. Nothing is opened for a table that
+// held none, so a pipeline that never quarantines a row writes no
+// quarantine table at all.
+func (r *runner) openQuarantine(ctx context.Context, tables []dataflow.Table, staged []*Staged) error {
+	if r.quarantine == nil {
+		r.quarantine = map[string]tableWriter{}
+	}
+	for i, gated := range tables {
+		if staged[i] == nil || (len(staged[i].held) == 0 && !r.recomputing[gated.Name()]) {
+			continue
+		}
+		if _, open := r.quarantine[gated.Name()]; open {
+			continue
+		}
+		name := QuarantineName(gated.Name())
+		location := QuarantineLocation(gated.Location())
+		if location == "" {
+			return permanent(fmt.Errorf("table %s quarantined %d row(s) but has no storage location", gated.Name(), len(staged[i].held)))
+		}
+		writer, err := r.e.cfg.tables.open(ctx, location, r.def.name, name)
+		if err != nil {
+			return fmt.Errorf("open quarantine table %s: %w", name, err)
+		}
+		r.quarantine[gated.Name()] = writer
+	}
+	return nil
+}
+
 // commitTable commits one table's delta. A dynamic table's delta is a
 // dataflow.RowBatch: it is written with CommitRows and its schema, also
 // when it has no rows but its schema changed, so the table records the
 // new schema.
-func (r *runner) commitTable(ctx context.Context, epoch uint64, t dataflow.Table, delta any) (TableEvent, error) {
+func (r *runner) commitTable(ctx context.Context, epoch uint64, t dataflow.Table, delta any, staged *Staged) (TableEvent, error) {
 	start := time.Now()
-	te, err := r.commitTableTimed(ctx, epoch, t, delta)
+	te, err := r.commitTableTimed(ctx, epoch, t, delta, staged)
 	te.DurationMS = time.Since(start).Milliseconds()
 	return te, err
 }
 
-func (r *runner) commitTableTimed(ctx context.Context, epoch uint64, t dataflow.Table, delta any) (TableEvent, error) {
+func (r *runner) commitTableTimed(ctx context.Context, epoch uint64, t dataflow.Table, delta any, staged *Staged) (TableEvent, error) {
 	te := TableEvent{Name: t.Name()}
 	if l, ok := delta.(interface{ Len() int }); ok {
 		te.Rows = l.Len()
@@ -1516,14 +1588,22 @@ func (r *runner) commitTableTimed(ctx context.Context, epoch uint64, t dataflow.
 			}
 		}
 	}
-	for _, x := range t.Expectations() {
-		expectation := ExpectationEvent{Name: x.Name, Policy: x.Policy.String(), Passed: x.Passed, Failed: x.Failed}
-		if x.Policy == dataflow.Drop {
-			expectation.Dropped = x.Failed
-		}
-		te.Expectations = append(te.Expectations, expectation)
-	}
+	te.Expectations, te.Gates = staged.Expectations, staged.Gates
 	te.Dropped = t.DroppedRows()
+	// The rows kept out go to the quarantine table first, so that a reader
+	// of the two tables never sees an epoch's let-through rows without the
+	// rows it held back. Both commits are idempotent by epoch, and neither
+	// counts until the commit record names the epoch.
+	if len(staged.held) > 0 || r.recomputing[t.Name()] {
+		version, err := r.commitQuarantine(ctx, epoch, t, staged)
+		if err != nil {
+			return te, err
+		}
+		te.QuarantineVersion = version
+		for _, held := range staged.held {
+			te.Quarantined += held.Weight
+		}
+	}
 	w := r.writers[t.Name()]
 	var v int64
 	var committed bool
@@ -1562,4 +1642,45 @@ func (r *runner) commitTableTimed(ctx context.Context, epoch uint64, t dataflow.
 		}
 	}
 	return te, nil
+}
+
+// commitQuarantine writes the rows a table held back in this epoch to its
+// quarantine table.
+func (r *runner) commitQuarantine(ctx context.Context, epoch uint64, gated dataflow.Table, staged *Staged) (int64, error) {
+	name := QuarantineName(gated.Name())
+	writer, open := r.quarantine[gated.Name()]
+	if !open {
+		return 0, fmt.Errorf("table %s: quarantine table %s is not open", gated.Name(), name)
+	}
+	schema, err := quarantineSchema(staged.heldSchema)
+	if err != nil {
+		return 0, permanent(fmt.Errorf("table %s: %w", gated.Name(), err))
+	}
+	batch := quarantineBatch(staged.held)
+	if r.recomputing[gated.Name()] {
+		// The recompute re-read the whole history, so these are every row
+		// the rules reject in it. Commit the difference with what is
+		// stored, as the table itself does, or a replay of history would
+		// store each held row a second time.
+		var stored zset.Batch[row.Row]
+		if err := guard("table "+name+": snapshot", func() (err error) {
+			_, stored, err = r.e.cfg.tables.snapshot(ctx, QuarantineLocation(gated.Location()))
+			return err
+		}); err != nil {
+			return 0, fmt.Errorf("table %s: read quarantine table: %w", gated.Name(), err)
+		}
+		batch = zset.Consolidate(zset.Concat(zset.Consolidate(batch), zset.Negate(stored)))
+	}
+	if len(batch) == 0 {
+		return 0, nil
+	}
+	var version int64
+	err = guard("table "+name+": commit", func() (err error) {
+		version, _, err = writer.CommitRows(ctx, epoch, schema, batch)
+		return err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("table %s: quarantine commit epoch %d: %w", gated.Name(), epoch, err)
+	}
+	return version, nil
 }

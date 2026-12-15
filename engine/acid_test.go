@@ -101,6 +101,28 @@ var medallionDays = [][]string{
 
 var medallionTables = []string{"bronze", "silver_all", "silver_cols", "gold"}
 
+// gatedPipeline quarantines rows with no user and gates the uniqueness of
+// id on the table below. The quarantine table is a write of the epoch
+// before the commit record, so the matrix has to cover it: after any
+// crash the quarantine table must hold the old epoch or the new one, and
+// never a row twice.
+func gatedPipeline(lake *lake) *dyn.Pipeline {
+	pipeline := dyn.NewPipeline("gated", dyn.Storage(lake.storage))
+	pipeline.StreamingTable("bronze", pipeline.ReadFiles("raw", lake.landing, dyn.JSON),
+		dyn.Expect("has_user", "user IS NOT NULL", dyn.Quarantine))
+	pipeline.StreamingTable("silver", pipeline.ReadTable("bronze").Select("id", "user", "amount"),
+		dyn.Gate("one_per_id", "unique(id)", dyn.Fail))
+	return pipeline
+}
+
+// gatedDays each hold one row the quarantine rule keeps out, so every run
+// of the matrix writes the quarantine table as well as the tables.
+var gatedDays = [][]string{
+	{`{"id":1,"user":"a","amount":10}`, `{"id":2,"amount":3}`},
+	{`{"id":3,"user":"c","amount":4}`, `{"id":4,"amount":9}`},
+	{`{"id":5,"user":"e","amount":1}`, `{"id":6,"amount":2}`},
+}
+
 func acidCases() []acidCase {
 	plain := func(lake *lake, _ int) *dyn.Pipeline { return medallion(lake, "") }
 	return []acidCase{{
@@ -174,6 +196,15 @@ func acidCases() []acidCase {
 		def:    func(lake *lake, _ int) *dyn.Pipeline { return joinPipeline(lake) },
 		tables: joinTables,
 		days:   joinDays,
+	}, {
+		// A pipeline that quarantines rows and gates a table. Its epoch
+		// writes the quarantine table before the table's own commit and
+		// before the commit record, which is the one new write this
+		// feature adds inside an epoch.
+		name:   "gated_quarantine",
+		def:    func(lake *lake, _ int) *dyn.Pipeline { return gatedPipeline(lake) },
+		tables: []string{"bronze", "bronze_quarantine", "silver"},
+		days:   gatedDays,
 	}, {
 		// The recorded epoch reads a file that arrived with an old
 		// modification time, below the source's read watermark, and the

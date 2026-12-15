@@ -234,6 +234,7 @@ const (
 	ErrorKindState       = "state"       // saving or restoring the operator state
 	ErrorKindCheckpoint  = "checkpoint"  // writing the offset log or the commit record
 	ErrorKindExpectation = "expectation" // an expectation with the fail policy
+	ErrorKindGate        = "gate"        // a table-level gate, or an auditor, refused the epoch
 	ErrorKindSchema      = "schema"      // a schema change the pipeline cannot take
 	ErrorKindUpstream    = "upstream"    // an upstream pipeline failed
 	ErrorKindWaiting     = "waiting"     // the input is not there yet (not a failure)
@@ -358,6 +359,14 @@ type TableEvent struct {
 	// had this epoch (a replay).
 	Committed    bool               `json:"committed"`
 	Expectations []ExpectationEvent `json:"expectations,omitempty"`
+	// Gates is what each table-level rule measured over the table this
+	// epoch leaves behind.
+	Gates []GateEvent `json:"gates,omitempty"`
+	// Quarantined is the added rows the table's Quarantine expectations
+	// kept out of it, counted once per row, and QuarantineVersion the
+	// version its quarantine table got for them, 0 when it wrote none.
+	Quarantined       int64 `json:"quarantined,omitempty"`
+	QuarantineVersion int64 `json:"quarantine_version,omitempty"`
 	// Dropped is the added rows the table's Drop expectations kept out of
 	// it, counted once per row. It is not the sum of the rules' own
 	// Dropped counts: a row that breaks two rules is one row kept out, but
@@ -399,6 +408,31 @@ type ExpectationEvent struct {
 	// which is every failed row when Policy is "drop" and none otherwise.
 	// A "fail" policy stops the epoch, so it writes no rows at all.
 	Dropped int64 `json:"dropped,omitempty"`
+	// Quarantined counts the failed rows that were kept out of the table
+	// and written to its quarantine table, which is every failed row when
+	// Policy is "quarantine" and none otherwise.
+	Quarantined int64 `json:"quarantined,omitempty"`
+}
+
+// GateEvent is what one table-level rule measured over the table an epoch
+// leaves behind. It is recorded for a committed epoch and for an epoch a
+// gate refused, so a stopped pipeline explains itself from the log alone.
+type GateEvent struct {
+	Name string `json:"name"`
+	// Policy is "warn" or "fail".
+	Policy string `json:"policy"`
+	// Kind is what the gate measures: "row_count" or "unique".
+	Kind string `json:"kind"`
+	// Passed says whether Value is inside the rule.
+	Passed bool `json:"passed"`
+	// Value is the measured figure: the table's live rows for a row_count
+	// gate, the keys held more than once for a unique gate.
+	Value int64 `json:"value"`
+	// Rule is what Value was checked against, such as
+	// "row_count() BETWEEN 1 AND 10".
+	Rule string `json:"rule"`
+	// Detail names an example of the breach when the epoch produced one.
+	Detail string `json:"detail,omitempty"`
 }
 
 // eventLog sends events to slog and buffers them for the JSON Lines files

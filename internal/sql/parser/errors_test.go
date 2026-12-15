@@ -55,6 +55,13 @@ func TestErrors(t *testing.T) {
 		{"CREATE STREAMING TABLE t SELECT 1", `1:26: expected AS, ";" or end of input, found "SELECT"`, ""},
 		{"CREATE STREAMING TABLE t COMMENT 'a' COMMENT 'b'", "1:38: duplicate COMMENT clause", ""},
 		{"CREATE STREAMING TABLE t (a INT, CONSTRAINT c CHECK (a > 0))", "1:47: CHECK constraints are not supported", "use CONSTRAINT name EXPECT (condition)"},
+		// A gate measures the whole table, so only the warn form (no
+		// clause) and FAIL UPDATE are legal after it.
+		{"CREATE STREAMING TABLE t (CONSTRAINT c GATE (unique(a)) ON VIOLATION DROP ROW)",
+			`1:70: expected FAIL UPDATE; a gate measures the whole table, so it cannot drop or quarantine a row, found "DROP"`, ""},
+		{"CREATE STREAMING TABLE t (CONSTRAINT c GATE (unique(a)) ON VIOLATION QUARANTINE)",
+			`1:70: expected FAIL UPDATE; a gate measures the whole table, so it cannot drop or quarantine a row, found "QUARANTINE"`, ""},
+		{"CREATE STREAMING TABLE t (CONSTRAINT c GATE (unique(a)) ON VIOLATION FAIL)", `1:74: expected UPDATE, found ")"`, ""},
 		{"CREATE STREAMING TABLE t (a)", `1:28: expected a type name, found ")"`, ""},
 		{"CREATE STREAMING TABLE select AS SELECT 1", `1:24: expected table name, found "select"`, "SELECT is a reserved word; to use it as a name, quote it: `select`"},
 		{"CREATE STREAMING TABLE a CREATE STREAMING TABLE b", `1:26: expected AS, ";" or end of input, found "CREATE"`, ""},

@@ -20,6 +20,10 @@ type exprCtx struct {
 	clause string // for errors: "WHERE", "the select list", ...
 	agg    *aggScope
 	inAgg  bool // inside the arguments of an aggregate call
+	// gate marks the rule of a table-level gate. The gate rules
+	// (plan.IsGateRule) are about the whole table, so they are not scalar
+	// functions and are left for plan to read.
+	gate bool
 }
 
 var null = plan.Lit{Value: row.Null()}
@@ -238,6 +242,12 @@ func (b *binder) kind(t *ast.DataType) (row.Kind, bool) {
 // call binds a function call.
 func (c *exprCtx) call(e *ast.FuncCall) plan.Expr {
 	b := c.b
+	if c.gate && plan.IsGateRule(e.Name) {
+		if e.Star || e.Distinct {
+			b.fail(e.Pos(), e.Name+" is a gate rule; it takes neither * nor DISTINCT", "")
+		}
+		return plan.Call{Name: strings.ToLower(e.Name), Args: c.exprs(e.Args), Pos: b.pos(e.Pos())}
+	}
 	f, ok := funcs.Lookup(e.Name)
 	if !ok {
 		if u, ok := b.cfg.udf(e.Name); ok {

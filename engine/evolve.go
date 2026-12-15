@@ -579,6 +579,12 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 		deltas[t.Name()] = dataflow.RowBatch{Schema: c.Schema, Rows: diff}
 	}
 	r.g, r.prog, r.lineage = graph, prog, false
+	// Every table of this path ran from the beginning of its sources, so
+	// every quarantine table is rebuilt with its table.
+	r.recomputing = map[string]bool{}
+	for _, rebuilt := range graph.Tables() {
+		r.recomputing[rebuilt.Name()] = !slices.Contains(rec.Recompute.NewDataOnly, rebuilt.Name())
+	}
 	out := func(t dataflow.Table) any { return deltas[t.Name()] }
 	tables, err := r.commitTables(ctx, epoch, out)
 	if err != nil {
@@ -888,6 +894,13 @@ func (r *runner) recomputePart(ctx context.Context, rec offsetRecord, prog *prog
 		deltas[t.Name()] = dataflow.RowBatch{Schema: schemas[t.Name()], Rows: difference(c, stored)}
 	}
 	r.g, r.prog, r.lineage = g, prog, false
+	// The kept tables took in the epoch's new data as in any other epoch;
+	// the rest ran from the beginning, so their quarantine tables are
+	// rebuilt with them.
+	r.recomputing = map[string]bool{}
+	for _, rebuilt := range g.Tables() {
+		r.recomputing[rebuilt.Name()] = !keep(rebuilt.Name())
+	}
 	tables, err := r.commitTables(ctx, rec.Epoch, func(t dataflow.Table) any { return deltas[t.Name()] })
 	if err != nil {
 		return nil, nil, true, err

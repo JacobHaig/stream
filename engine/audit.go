@@ -1,0 +1,273 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/zset"
+)
+
+// Write, audit, publish.
+//
+// An epoch is a transaction. The graph computes the epoch's output, the
+// audit inspects that output, and only then is anything written: the table
+// versions, the extra sinks, the operator state and last of all the commit
+// record, which is what marks the epoch done.
+//
+// The audit runs between the two. It is the single point where a rule may
+// refuse an epoch:
+//
+//   - the table-level gates declared on each table (stream.Gate, SQL GATE);
+//   - any Auditor the engine was given (engine.Audit), which is how other
+//     declared guarantees - a contract on a table's output, a budget - stop
+//     an epoch without building a second commit path.
+//
+// A refusal is not retried. A gate measures the epoch's own output, so the
+// same input gives the same answer however many times it runs; retrying
+// would only hide the reason. The pipeline fails with the rule that
+// refused it, no table version and no commits/<epoch>.json are written,
+// and the offsets stay where they were, so fixing the rule or the data and
+// running again reads the same input.
+//
+// Rows an expectation held back (stream.Quarantine) are written to the
+// table's quarantine table in the same epoch, before the table's own
+// commit, so that a reader never sees the rows that were let through
+// without the rows that were kept out.
+
+// Staged is one table's output of an epoch, as it stands before anything
+// of the epoch is written. An Auditor sees it and may refuse the epoch by
+// returning an error, or hold rows back by calling Hold.
+type Staged struct {
+	// Pipeline, Table and Epoch say what this is.
+	Pipeline string
+	Table    string
+	Epoch    uint64
+	// Kind is the table kind: streaming_table, materialized_view,
+	// auto_cdc or auto_cdc_history.
+	Kind string
+	// Schema is the schema of Rows. It is nil for a typed pipeline, whose
+	// rows are Go values and not row.Row.
+	Schema *row.Schema
+	// Rows is the delta the epoch computed for the table: the changes it
+	// would commit. It is nil for a typed pipeline.
+	Rows zset.Batch[row.Row]
+	// Expectations and Gates are what the table's own declared rules
+	// measured in this epoch.
+	Expectations []ExpectationEvent
+	Gates        []GateEvent
+
+	// held are the rows kept out of the table, from the table's own
+	// Quarantine expectations and from Hold.
+	held []QuarantineRow
+	// heldSchema is the schema the held rows are read against: the schema
+	// of the rows entering the table, which for an AUTO CDC table is the
+	// change events and not the stored rows.
+	heldSchema *row.Schema
+}
+
+// QuarantineRow is one row an epoch kept out of a table, with the names of
+// the rules it broke.
+type QuarantineRow struct {
+	// Row is the row as it entered the table.
+	Row row.Row
+	// Weight is how many copies of it were kept out.
+	Weight int64
+	// Rules names every rule the row broke, in the order they were
+	// declared.
+	Rules []string
+}
+
+// Hold keeps a row out of the table and writes it to the table's
+// quarantine table with the epoch. It is how an Auditor quarantines a row
+// of its own; rules is why.
+//
+// Hold does not remove the row from Rows: an auditor that holds a row it
+// found in Rows removes it there too. The engine's own Quarantine
+// expectations do both before the audit runs.
+func (staged *Staged) Hold(held row.Row, weight int64, rules ...string) {
+	staged.held = append(staged.held, QuarantineRow{Row: held, Weight: weight, Rules: rules})
+}
+
+// Held returns the rows kept out of the table so far.
+func (staged *Staged) Held() []QuarantineRow { return staged.held }
+
+// An Auditor inspects an epoch's staged output before any of it is
+// committed. It runs once per table per epoch, after the graph has run and
+// before the first byte of the epoch is written.
+//
+// A non-nil error refuses the epoch: no table version and no commit record
+// are written, the offsets stay where they were, and the pipeline fails
+// with that error without retrying. Return a *dataflow.GateError to report
+// a named rule.
+//
+// Audit must not depend on wall-clock time, on the size of the epoch or on
+// the number of cores: two runs over the same input must decide the same
+// way.
+type Auditor interface {
+	// Name identifies the auditor in errors and in the event log.
+	Name() string
+	// Audit inspects one table's staged output.
+	Audit(ctx context.Context, staged *Staged) error
+}
+
+// Audit adds auditors that run on every table of every pipeline, after the
+// declared gates of the table itself. They run in the order they are
+// given.
+func Audit(auditors ...Auditor) Option {
+	return func(cfg *config) { cfg.auditors = append(cfg.auditors, auditors...) }
+}
+
+// auditEpoch runs the audit over every table of the epoch. It returns one
+// TableEvent per table, holding what each table's rules measured and the
+// rows it held back, and an error if any rule refused the epoch.
+//
+// It is called from commitTables before any writer is touched, so a
+// refusal leaves the epoch with nothing written at all.
+func (run *runner) auditEpoch(ctx context.Context, epoch uint64, tables []dataflow.Table, out func(dataflow.Table) any) ([]*Staged, error) {
+	staged := make([]*Staged, len(tables))
+	var refusals []error
+	for i, table := range tables {
+		one := run.stage(epoch, table, out(table))
+		staged[i] = one
+		if err := auditOne(ctx, one, run.e.cfg.auditors); err != nil {
+			refusals = append(refusals, fmt.Errorf("table %s: %w", table.Name(), err))
+		}
+	}
+	if len(refusals) > 0 {
+		// Every refusal is reported, not just the first: a reader of the
+		// failure wants to fix the epoch once.
+		return staged, permanent(withKind(ErrorKindGate, joinErrors(refusals)))
+	}
+	return staged, nil
+}
+
+// stage collects one table's output and what its own rules measured.
+func (run *runner) stage(epoch uint64, table dataflow.Table, delta any) *Staged {
+	staged := &Staged{Pipeline: run.def.name, Table: table.Name(), Epoch: epoch, Kind: table.TableKind().String()}
+	if batch, ok := delta.(dataflow.RowBatch); ok {
+		staged.Schema, staged.Rows = batch.Schema, batch.Rows
+	}
+	for _, measured := range table.Expectations() {
+		event := ExpectationEvent{Name: measured.Name, Policy: measured.Policy.String(), Passed: measured.Passed, Failed: measured.Failed}
+		switch measured.Policy {
+		case dataflow.Drop:
+			event.Dropped = measured.Failed
+		case dataflow.Quarantine:
+			event.Quarantined = measured.Failed
+		}
+		staged.Expectations = append(staged.Expectations, event)
+	}
+	for _, measured := range table.Gates() {
+		staged.Gates = append(staged.Gates, GateEvent{Name: measured.Name, Policy: measured.Policy.String(),
+			Kind: measured.Kind.String(), Passed: measured.Passed, Value: measured.Value, Rule: measured.Rule, Detail: measured.Detail})
+	}
+	if rowTable, ok := table.(*dataflow.RowTable); ok {
+		staged.heldSchema = rowTable.InputSchema()
+	}
+	for _, held := range table.Quarantined() {
+		stored, ok := held.Row.(row.Row)
+		if !ok {
+			continue // a typed table: its rows have no columns to store
+		}
+		staged.held = append(staged.held, QuarantineRow{Row: stored, Weight: held.Weight, Rules: held.Rules})
+	}
+	return staged
+}
+
+// auditOne checks one table's declared gates and then runs the auditors.
+func auditOne(ctx context.Context, staged *Staged, auditors []Auditor) error {
+	for _, gate := range staged.Gates {
+		if gate.Passed || gate.Policy != dataflow.Fail.String() {
+			continue
+		}
+		return &dataflow.GateError{Table: staged.Table, Gate: gate.Name, Rule: gate.Rule, Value: gate.Value, Detail: gate.Detail}
+	}
+	for _, auditor := range auditors {
+		if err := auditor.Audit(ctx, staged); err != nil {
+			return fmt.Errorf("audit %s: %w", auditor.Name(), err)
+		}
+	}
+	return nil
+}
+
+// joinErrors returns one error that reads as a list. errors.Join would do,
+// but its message puts each error on its own line, and a failure event is
+// one line of JSON.
+func joinErrors(errs []error) error {
+	if len(errs) == 1 {
+		return errs[0]
+	}
+	texts := make([]string, len(errs))
+	for i, err := range errs {
+		texts[i] = err.Error()
+	}
+	return fmt.Errorf("%s", strings.Join(texts, "; "))
+}
+
+// QuarantineName is the name of the quarantine table of the table named
+// table: the table's own name with "_quarantine" after it.
+func QuarantineName(table string) string { return table + "_quarantine" }
+
+// QuarantineLocation is where the quarantine table of a table at location
+// is stored: a sibling of the table, so that nothing that reads or
+// maintains the table walks into it. Read it as any other table, for
+// example with stream.ReadSnapshot. It returns "" for "".
+func QuarantineLocation(location string) string {
+	if location == "" {
+		return ""
+	}
+	path, query, hasQuery := strings.Cut(location, "?")
+	path = strings.TrimRight(path, "/") + "_quarantine"
+	if hasQuery {
+		return path + "?" + query
+	}
+	return path
+}
+
+// QuarantineRulesColumn is the one column a quarantine table adds in front
+// of the row's own columns: the rules the row broke, comma separated.
+//
+// The epoch that held a row is not a column. It is recorded where the
+// engine records every other epoch: the quarantine table commits once per
+// epoch, so its own log names the epoch of every row it gained, and the
+// epoch's event carries the count and the version it wrote. Keeping the
+// epoch in the row would make the table's contents depend on where the
+// epoch boundaries fell, and a recompute by difference, which replays the
+// whole history under the current rules, would rewrite every row of it.
+const QuarantineRulesColumn = "_rules"
+
+// quarantineSchema returns the schema of the quarantine table of a table
+// whose rows have schema in: the rules, then the row's own columns
+// unchanged.
+func quarantineSchema(stored *row.Schema) (*row.Schema, error) {
+	columns := []row.Column{{Name: QuarantineRulesColumn, Kind: row.KindString}}
+	if stored != nil {
+		for _, column := range stored.Columns() {
+			if column.Name == QuarantineRulesColumn {
+				return nil, fmt.Errorf("a quarantined table may not have a column named %s", column.Name)
+			}
+			columns = append(columns, row.Column{Name: column.Name, Kind: column.Kind})
+		}
+	}
+	return row.NewSchema(columns...)
+}
+
+// quarantineBatch turns the rows a table held back into the changes its
+// quarantine table stores. The order is the order the rows arrived, which
+// depends on the data alone, so two runs over the same input write the
+// same file.
+func quarantineBatch(held []QuarantineRow) zset.Batch[row.Row] {
+	batch := make(zset.Batch[row.Row], 0, len(held))
+	for _, one := range held {
+		values := make([]row.Value, 0, one.Row.Len()+1)
+		values = append(values, row.String(strings.Join(one.Rules, ",")))
+		for _, value := range one.Row.All() {
+			values = append(values, value)
+		}
+		batch = append(batch, zset.Change[row.Row]{Row: row.Make(values...), Weight: one.Weight})
+	}
+	return batch
+}
