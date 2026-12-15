@@ -300,12 +300,12 @@ func TestChunkedBacklogCountsTheRest(t *testing.T) {
 	}
 	put(t, bucket, "big.jsonl", content)
 	src := files.Rows("big", dir, files.JSON, files.MemoryBound(chunkBound))
-	countFiles, countBytes, err := src.Backlog(t.Context(), nil)
+	countFiles, countBytes, _, err := src.Backlog(t.Context(), nil)
 	if err != nil || countFiles != 1 || countBytes != int64(len(content)) {
 		t.Fatalf("backlog at the start = %d files, %d bytes, %v", countFiles, countBytes, err)
 	}
 	next, _ := epoch(t, src, nil)
-	countFiles, countBytes, err = src.Backlog(t.Context(), next)
+	countFiles, countBytes, _, err = src.Backlog(t.Context(), next)
 	if err != nil || countFiles != 1 {
 		t.Fatalf("backlog after one chunk = %d files, %v", countFiles, err)
 	}

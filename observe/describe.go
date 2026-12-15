@@ -95,15 +95,18 @@ type SourceInfo struct {
 	// Latest is the source's Latest, for polling; nil when unknown.
 	Latest func(ctx context.Context, from []byte) ([]byte, error)
 	// Backlog counts the files (or, for a table source, the versions)
-	// waiting after the committed offset from, and their size, without
-	// reading them; nil when the source cannot.
-	Backlog func(ctx context.Context, from []byte) (files int, bytes int64, err error)
-	// OldestWaiting reports when the oldest input waiting after the
-	// committed offset from landed: a file's modification time, or the
-	// time of the oldest table commit not yet read. ok is false when
-	// nothing waits. It is the landing time a freshness backlog age
-	// counts from, and nil when the source cannot say.
-	OldestWaiting func(ctx context.Context, from []byte) (landed time.Time, waiting bool, err error)
+	// waiting after the committed offset from, their size, and when the
+	// oldest of them landed: a file's modification time, or the time of
+	// the oldest table commit not yet read. It does not read them. It is
+	// nil when the source cannot count at all.
+	//
+	// oldest is the landing time a freshness backlog age counts from. It
+	// is the zero time when nothing waits, and also when the source can
+	// count what waits but cannot date it. Those two are told apart by
+	// the count, and they mean opposite things: a count of 0 says the
+	// source is current, while a count above 0 with no time says how
+	// stale it is cannot be known.
+	Backlog func(ctx context.Context, from []byte) (count int, bytes int64, oldest time.Time, err error)
 }
 
 // Table returns the named table, or nil.
@@ -275,17 +278,11 @@ type pather interface{ Path() string }
 // "table".
 type kinder interface{ Kind() string }
 
-// backlogger is implemented by sources that can count what waits: files,
-// or table versions.
+// backlogger is implemented by sources that can count what waits — files,
+// or table versions — and say when the oldest of it landed: a file source
+// from the modification times, a table source from the commit times.
 type backlogger interface {
-	Backlog(ctx context.Context, from []byte) (files int, bytes int64, err error)
-}
-
-// waiter is implemented by sources that can say when the oldest input they
-// still have to read landed: a file source from the modification times, a
-// table source from the commit times.
-type waiter interface {
-	OldestWaiting(ctx context.Context, from []byte) (landed time.Time, waiting bool, err error)
+	Backlog(ctx context.Context, from []byte) (count int, bytes int64, oldest time.Time, err error)
 }
 
 func sourceInfo(name string, origin any, latest func(context.Context, []byte) ([]byte, error)) *SourceInfo {
@@ -304,9 +301,6 @@ func sourceInfo(name string, origin any, latest func(context.Context, []byte) ([
 	}
 	if b, ok := origin.(backlogger); ok {
 		si.Backlog = b.Backlog
-	}
-	if w, ok := origin.(waiter); ok {
-		si.OldestWaiting = w.OldestWaiting
 	}
 	return si
 }

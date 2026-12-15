@@ -70,11 +70,18 @@ func TestBackDatedFileIsRead(t *testing.T) {
 
 	// The file a writer that kept an old modification time leaves behind.
 	bucket.write(t, "a.jsonl", 3, now.Add(-2*time.Hour))
-	files, bytes, err := src.(interface {
-		Backlog(context.Context, []byte) (int, int64, error)
+	files, bytes, oldest, err := src.(interface {
+		Backlog(context.Context, []byte) (int, int64, time.Time, error)
 	}).Backlog(t.Context(), second)
 	if err != nil || files != 1 || bytes == 0 {
 		t.Fatalf("Backlog after a back-dated file = %d files, %d bytes, %v; want one file waiting", files, bytes, err)
+	}
+	// The back-dated file is what waits, so it is also what the backlog
+	// age counts from: the old modification time, not the time it was
+	// noticed.
+	if !oldest.Equal(now.Add(-2 * time.Hour)) {
+		t.Errorf("Backlog dated the back-dated file %s, want its own modification time %s",
+			oldest, now.Add(-2*time.Hour))
 	}
 	third := mustLatest(t, src, second)
 	if got := mustRead(t, src, second, third); len(got) != 1 || got[0] != 3 {
@@ -404,8 +411,8 @@ func TestBackDatedFileWithoutAReadSetIsLoud(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "at or below the read watermark") {
 		t.Fatalf("Latest after a back-dated file = %v, want an error naming the watermark", err)
 	}
-	if _, _, err := src.(interface {
-		Backlog(context.Context, []byte) (int, int64, error)
+	if _, _, _, err := src.(interface {
+		Backlog(context.Context, []byte) (int, int64, time.Time, error)
 	}).Backlog(t.Context(), second); err == nil {
 		t.Fatal("Backlog after a back-dated file = nil, want an error")
 	}

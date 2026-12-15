@@ -111,7 +111,7 @@ func TestTruncatedOrReplacedFileIsLoud(t *testing.T) {
 				if _, err := src.Latest(t.Context(), offset); err == nil || !strings.Contains(err.Error(), "a.jsonl changed") {
 					t.Fatalf("Latest after the file was %s = %v, want a changed-file error", testCase.name, err)
 				}
-				if _, _, err := src.(describer).Backlog(t.Context(), offset); err == nil {
+				if _, _, _, err := src.(describer).Backlog(t.Context(), offset); err == nil {
 					t.Fatalf("Backlog after the file was %s = nil, want an error", testCase.name)
 				}
 			})

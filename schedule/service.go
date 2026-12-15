@@ -1147,7 +1147,7 @@ func sourceBacklog(ctx context.Context, src *observe.SourceInfo, committed []byt
 	if src.Backlog == nil {
 		return nil
 	}
-	n, size, err := src.Backlog(ctx, committed)
+	n, size, _, err := src.Backlog(ctx, committed)
 	if err != nil {
 		return err
 	}
