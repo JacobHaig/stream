@@ -81,7 +81,12 @@ func TestEventLogCarriesInputAndProcessedRates(t *testing.T) {
 	if second.Metrics.TriggerNS != interval.Nanoseconds() {
 		t.Errorf("second epoch trigger = %d ns, want %d: the time between the two plans", second.Metrics.TriggerNS, interval.Nanoseconds())
 	}
-	if want := 2 / interval.Seconds(); second.Metrics.InputRowsPerSec != want {
+	// Two plans on one tick of a coarse clock have no interval and no rate.
+	want := 0.0
+	if interval > 0 {
+		want = 2 / interval.Seconds()
+	}
+	if second.Metrics.InputRowsPerSec != want {
 		t.Errorf("input rate = %v rows/s, want %v (2 rows over %v)", second.Metrics.InputRowsPerSec, want, interval)
 	}
 
