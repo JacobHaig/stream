@@ -245,6 +245,10 @@ func (checker *freshChecker) processingAge(ctx context.Context, table *freshTabl
 // instead: the engine cannot see what is waiting there, so it reports how
 // long it has been since the table last produced anything, and names the
 // source as the cause. That keeps a failing source from looking fresh.
+//
+// A source can also have input waiting that it cannot date. The age of the
+// other sources' input is then only the least the lag can be, and the
+// reading says so with AtLeast.
 func (checker *freshChecker) backlogAge(ctx context.Context, table *freshTable, now time.Time) freshness.Reading {
 	committed, known := checker.offsets(ctx, table.pipeline)
 	if !known {
@@ -296,7 +300,7 @@ func (checker *freshChecker) backlogAge(ctx context.Context, table *freshTable, 
 	if age < 0 {
 		age = 0
 	}
-	return freshness.Reading{Age: age, Cause: cause}
+	return freshness.Reading{Age: age, Cause: cause, AtLeast: undatable}
 }
 
 // blindSince is the time a table has been unable to see what waits in a
