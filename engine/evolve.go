@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/internal/memstat"
@@ -1021,6 +1022,7 @@ type checkpointState struct {
 	offsets   map[string][]byte
 	meta      map[string]tableMeta
 	pending   []offsetRecord // planned epochs after epoch, in order
+	trigger   time.Time      // when the committed epoch started planning; zero if none
 }
 
 func (r *runner) readCheckpoint(ctx context.Context) (checkpointState, error) {
@@ -1044,7 +1046,7 @@ func (r *runner) readCheckpoint(ctx context.Context) (checkpointState, error) {
 		if !ok {
 			return cs, permanent(fmt.Errorf("epoch %d is committed but its offset log is missing", epoch))
 		}
-		cs.offsets = rec.ends()
+		cs.offsets, cs.trigger = rec.ends(), rec.Time
 		commit, err := r.ckpt.readCommit(ctx, epoch)
 		if err != nil {
 			return cs, err

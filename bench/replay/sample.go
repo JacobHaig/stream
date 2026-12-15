@@ -10,7 +10,7 @@ import (
 
 // StageNames are the steps of an epoch, in the order of BatchStat.Stages
 // (see engine.StageEvent).
-var StageNames = [...]string{"plan", "read", "compute", "write", "checkpoint"}
+var StageNames = [...]string{"plan", "offset_log", "read", "compute", "write", "checkpoint"}
 
 // sampler measures the cost of one update: CPU time of the process, CPU
 // time of the garbage collector, what the update allocated, how many

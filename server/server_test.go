@@ -240,6 +240,10 @@ func TestEndToEnd(t *testing.T) {
 	if u.Process == nil || u.Process.HeapBytes <= 0 || u.Process.MappedBytes <= 0 || u.Process.Goroutines <= 0 {
 		t.Errorf("update process = %+v, want a live heap, mapped memory and goroutines", u.Process)
 	}
+	// Spark's numInputRows and processedRowsPerSecond, over the API.
+	if want := float64(u.Process.InputRows) / (float64(u.Process.EpochNS) / 1e9); u.Process.InputRows != 3 || u.Process.ProcessedRowsPerSec != want {
+		t.Errorf("update process input = %d rows at %v rows/s, want 3 rows at %v", u.Process.InputRows, u.Process.ProcessedRowsPerSec, want)
+	}
 	events.waitFor(t, "a completed ingest update", func(ev, data string) bool {
 		return ev == "update" && strings.Contains(data, `"pipeline":"ingest"`) && strings.Contains(data, `"state":"completed"`)
 	})
@@ -332,7 +336,9 @@ func TestEndToEnd(t *testing.T) {
 		"stream_state_rows", "stream_state_rows_updated_total",
 		"stream_table_files_added_total{pipeline=\"ingest\",table=\"views\"} 2",
 		"stream_expectation_dropped_total", "stream_epoch_alloc_bytes_total",
-		"stream_epoch_cpu_seconds_total", "stream_epoch_heap_bytes"} {
+		"stream_epoch_cpu_seconds_total", "stream_epoch_heap_bytes",
+		"stream_epoch_input_rows_per_second{pipeline=\"ingest\"}", "stream_epoch_processed_rows_per_second{pipeline=\"ingest\"}",
+		"stream_epoch_stage_seconds_count{pipeline=\"ingest\",stage=\"offset_log\"}", "stream_state_commit_seconds_bucket"} {
 		if !strings.Contains(string(body), name) {
 			t.Errorf("/metrics lacks %s", name)
 		}
