@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -63,7 +62,7 @@ func compactOnce(ctx context.Context, s *store) (done bool, err error) {
 	}
 
 	txn := strings.ToLower(rand.Text())
-	path := fmt.Sprintf("%s%020d-%s.jsonl", dataPrefix, v+1, txn)
+	path := dataPath(v+1, txn)
 	merged, err := mergeFiles(ctx, s, st.version, st.live, false)
 	if err != nil {
 		return false, err

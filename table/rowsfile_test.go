@@ -89,7 +89,7 @@ func TestRowsFileBadRowStoresNothing(t *testing.T) {
 	for _, procs := range []int{1, 8} {
 		old := runtime.GOMAXPROCS(procs)
 		st := &store{b: storage.NewMem(), loc: "mem://test"}
-		_, _, err := st.writeRowsFile(t.Context(), "data/x.jsonl", s, b)
+		_, _, err := st.writeRowsFile(t.Context(), "data/x.srb", s, b)
 		runtime.GOMAXPROCS(old)
 		if err == nil || !strings.Contains(err.Error(), "row (not an int)") {
 			t.Errorf("GOMAXPROCS=%d: error %v, want the first row that does not fit", procs, err)
@@ -103,7 +103,7 @@ func TestRowsFileBadRowStoresNothing(t *testing.T) {
 // A batch with only weights of 0 writes no file.
 func TestRowsFileNoChanges(t *testing.T) {
 	st := &store{b: storage.NewMem(), loc: "mem://test"}
-	f, n, err := st.writeRowsFile(t.Context(), "data/x.jsonl", row.MustSchema(), zset.Batch[row.Row]{{Row: row.Make(), Weight: 0}})
+	f, n, err := st.writeRowsFile(t.Context(), "data/x.srb", row.MustSchema(), zset.Batch[row.Row]{{Row: row.Make(), Weight: 0}})
 	if err != nil || f != (AddFile{}) || n != (counts{}) {
 		t.Fatalf("got %+v %+v %v, want nothing", f, n, err)
 	}

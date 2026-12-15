@@ -6,6 +6,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/uhstray-io/stream/row"
@@ -18,9 +19,12 @@ import (
 // storedChanges decodes the data file at path of the table at loc with
 // the block format's own decoder, so a test sees exactly what is on disk
 // and not what the table package makes of it. A file that is not a block
-// file fails the test.
+// file, or whose name does not say it is one, fails the test.
 func storedChanges(t *testing.T, loc, path string) zset.Batch[row.Row] {
 	t.Helper()
+	if !strings.HasSuffix(path, rowblock.Extension) {
+		t.Fatalf("data file %s does not end in %s", path, rowblock.Extension)
+	}
 	bucket, err := storage.Open(t.Context(), loc)
 	if err != nil {
 		t.Fatal(err)

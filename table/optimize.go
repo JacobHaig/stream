@@ -2,6 +2,7 @@ package table
 
 import (
 	"context"
+	"strconv"
 
 	"github.com/uhstray-io/stream/storage"
 )
@@ -85,7 +86,7 @@ func Optimize(ctx context.Context, location string, opts ...OptimizeOption) (Opt
 			return false, err
 		}
 		var changesBefore int64
-		for _, group := range groups {
+		for groupIndex, group := range groups {
 			for _, file := range group {
 				commit.Removes = append(commit.Removes, file.Path)
 				result.FilesRewritten++
@@ -99,7 +100,7 @@ func Optimize(ctx context.Context, location string, opts ...OptimizeOption) (Opt
 			if err != nil {
 				return false, err
 			}
-			written, weights, err := store.writeRowsFile(storage.Defer(ctx), dataPath(commit.Version), nil, merged)
+			written, weights, err := store.writeRowsFile(storage.Defer(ctx), dataPath(commit.Version, commit.Txn+"-"+strconv.Itoa(groupIndex)), nil, merged)
 			if err != nil {
 				return false, err
 			}

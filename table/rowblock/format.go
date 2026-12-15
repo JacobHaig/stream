@@ -13,6 +13,11 @@ import (
 // whose first byte is always '{'.
 const Magic = "\x00SRB"
 
+// Extension ends the name of every version 2 data file. It is the magic
+// in lower case, so a file's name says what its first bytes do, and
+// either one leads to this package.
+const Extension = ".srb"
+
 // Version is the format version this package writes.
 const Version = 2
 

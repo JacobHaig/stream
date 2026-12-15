@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/storage"
+	"github.com/uhstray-io/stream/table/rowblock"
 )
 
 // Maintenance keeps a table small and quick to read without changing what
@@ -117,8 +118,9 @@ func (store *store) retryMaintenance(ctx context.Context, what string, attempt f
 	}
 }
 
-// dataPath returns the key of a new data file of version, with a random
-// part so that two files written for one commit never share a name.
-func dataPath(version int64) string {
-	return fmt.Sprintf("%s%020d-%s.jsonl", dataPrefix, version, strings.ToLower(rand.Text()))
+// dataPath returns the key of a new data file of version. unique is a
+// random part, so that two files written for one commit, or by two
+// writers racing for one version, never share a name.
+func dataPath(version int64, unique string) string {
+	return fmt.Sprintf("%s%020d-%s%s", dataPrefix, version, unique, rowblock.Extension)
 }

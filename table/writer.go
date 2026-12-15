@@ -363,7 +363,7 @@ func (w *Writer) observeRows(c Commit) {
 // it as the commit's adds (nil when there are none). The version in the
 // file name is the version the writer expects to claim; it is only a hint.
 func (w *Writer) writeData(ctx context.Context, txn string, write func(ctx context.Context, path string) (AddFile, counts, error)) ([]AddFile, counts, error) {
-	path := fmt.Sprintf("%s%020d-%s.jsonl", dataPrefix, w.known+1, txn)
+	path := dataPath(w.known+1, txn)
 	// In a sync group the data file need not be ordered on its own: only
 	// the log entry names it, and that entry is an ordered write, which
 	// comes after it (see storage.SyncGroup).

@@ -15,7 +15,7 @@
 //	_log/00000000000000000001.json   commit of version 1 (20-digit, zero-padded)
 //	_log/00000000000000000002.json   commit of version 2
 //	_log/_last                       hint: the latest version, as decimal text
-//	data/<version>-<random>.jsonl    a delta file
+//	data/<version>-<random>.srb      a delta file (see rowblock.Extension)
 //
 // Every data file is in the columnar block format of table/rowblock: a
 // header, then blocks of changes, each a row and its weight. A weight is
