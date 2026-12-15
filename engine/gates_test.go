@@ -342,20 +342,11 @@ func TestResultIsTheSameWhateverTheEpochSizes(t *testing.T) {
 	if !maps.Equal(oneBronze, manyBronze) {
 		t.Errorf("bronze differs:\n one  %v\n many %v", oneBronze, manyBronze)
 	}
-	// The quarantine rows carry the epoch that held them, which is the
-	// only thing that may differ, so they are compared without it.
-	if got, want := withoutEpoch(quarantineRows(t, many, "bronze")), withoutEpoch(quarantineRows(t, one, "bronze")); !maps.Equal(got, want) {
+	// A quarantined row carries no epoch, so the two quarantine tables are
+	// equal row for row, not only after the epoch is taken out.
+	if got, want := quarantineRows(t, many, "bronze"), quarantineRows(t, one, "bronze"); !maps.Equal(got, want) {
 		t.Errorf("quarantine differs:\n one  %v\n many %v", want, got)
 	}
-}
-
-func withoutEpoch(rows map[string]int64) map[string]int64 {
-	out := map[string]int64{}
-	for text, count := range rows {
-		_, rest, _ := strings.Cut(text, " ")
-		out[rest] += count
-	}
-	return out
 }
 
 // TestAuditorRefusesAnEpoch proves the hook other tracks plug into: an
