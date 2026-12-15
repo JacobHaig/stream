@@ -54,10 +54,10 @@ var batches = []string{
 `,
 }
 
-// rowLimit is the budget: two rows an epoch. rows_per_epoch counts every
-// row an epoch commits across the pipeline's tables, the materialized
-// view included, so the single epoch that reads both files above commits
-// nine and passes the limit comfortably.
+// rowLimit is the budget: two rows an epoch. rows_per_epoch counts the
+// rows an epoch reads from the pipeline's sources, each once however many
+// tables it reaches, so the single epoch that reads both files above reads
+// six and passes the limit comfortably.
 const rowLimit = 2
 
 func main() {
@@ -146,8 +146,8 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	// 4. The epoch that passed the limit committed whole: that is the
 	//    overshoot, and it is bounded by one epoch's worth of rows.
 	used := usedRows(first, "budgeted")
-	fmt.Fprintf(out, "\n  The limit is %d rows an epoch and the epoch that passed it committed %.0f\n", rowLimit, used)
-	fmt.Fprintf(out, "  (every row of every table, the materialized view included).\n")
+	fmt.Fprintf(out, "\n  The limit is %d rows an epoch and the epoch that passed it read %.0f\n", rowLimit, used)
+	fmt.Fprintf(out, "  (each order once, though it reached a table and a materialized view).\n")
 	fmt.Fprintf(out, "  It committed whole, which is the one-epoch overshoot a budget allows:\n")
 	fmt.Fprintf(out, "  a pipeline is never stopped part way through an epoch.\n")
 

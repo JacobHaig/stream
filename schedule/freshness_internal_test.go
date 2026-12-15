@@ -583,6 +583,25 @@ func TestFreshnessModeTakesTheTriggeringOver(t *testing.T) {
 	}
 }
 
+// TestATableModeOverridesTheOneOthersInherit checks that a table which only
+// inherits the pipeline's mode does not disagree with a table that states
+// its own.
+func TestATableModeOverridesTheOneOthersInherit(t *testing.T) {
+	lake := newFreshLake(t)
+	service := New(nil, nil, Checkpoints(lake.checkpoints), Logger(quietLogger()))
+	pipeline := stream.NewPipeline("ingest", stream.Storage(lake.storage))
+	raw := pipeline.ReadFiles("view_files", lake.landing+"/", stream.JSON)
+	pipeline.StreamingTable("stated", raw,
+		stream.Property(freshness.PropMode, "deferred"), stream.Property(freshness.PropEvery, "24h"))
+	pipeline.StreamingTable("inherited", raw)
+	if err := service.Add(t.Context(), pipeline, Manual(), Freshness(freshness.Declaration{Mode: freshness.ModeEager})); err != nil {
+		t.Fatal(err)
+	}
+	if added := service.byName["ingest"]; !added.deferred {
+		t.Fatalf("trigger = %q, want the mode the table states", added.trig.Kind())
+	}
+}
+
 // TestAddRejectsABadDeclaration checks that a declaration is validated
 // where it enters the service, not only in `stream validate`.
 func TestAddRejectsABadDeclaration(t *testing.T) {

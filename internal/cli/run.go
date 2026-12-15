@@ -59,6 +59,7 @@ Exit status: 0 on success (and after a clean stop), 1 when a pipeline failed.`,
 			fs.BoolVar(&o.adopt, "adopt-tables", false, "let these pipelines write tables that another pipeline wrote last, for a rename that is meant to keep its data")
 			fs.IntVar(&o.parallelism, "parallelism", 0, "operators run at once per pipeline (default: number of CPUs)")
 			fs.BoolVar(&o.verbose, "v", false, "verbose: print initial schemas, skipped checks and the engine log")
+			fs.BoolVar(&o.lineage, "lineage", false, "record beside each table which files each epoch read for it, for 'stream lineage TABLE --version N'")
 			return func(ctx context.Context, env *Env, args []string) error {
 				if len(args) != 1 {
 					return usageError("want one folder or stream.yaml, got %d arguments", len(args))
@@ -82,6 +83,7 @@ type runOptions struct {
 	adopt         bool
 	parallelism   int
 	verbose       bool
+	lineage       bool
 }
 
 // continuousFlag is --continuous or --continuous=30s.
@@ -151,8 +153,12 @@ func run(ctx context.Context, env *Env, dir string, o *runOptions) error {
 		logger = slog.New(slog.NewTextHandler(env.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	}
 	sum := newSummary(env, o.verbose, names)
-	e := engine.New(engine.Checkpoints(pr.checkpoints), engine.Logger(logger), engine.OnEvent(sum.event),
-		engine.WithOpener(pr.opener))
+	eopts := []engine.Option{engine.Checkpoints(pr.checkpoints), engine.Logger(logger),
+		engine.OnEvent(sum.event), engine.WithOpener(pr.opener)}
+	if o.lineage {
+		eopts = append(eopts, engine.CaptureLineage())
+	}
+	e := engine.New(eopts...)
 	trigger := engine.Triggered()
 	if !o.once {
 		trigger = engine.Continuous(o.interval)

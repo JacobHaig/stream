@@ -13,32 +13,32 @@ import (
 // Policy is what a table does with a row that fails an expectation.
 type Policy int
 
-// The expectation policies.
+// The expectation policies, from the least a policy does about a failed
+// row to the most. No number is stored anywhere: the event log, the
+// fingerprints and the definitions name a policy by String.
 const (
 	// Warn keeps the row and counts it as failed.
 	Warn Policy = iota + 1
 	// Drop removes the row and counts it as failed.
 	Drop
-	// Fail stops the epoch with an *ExpectationError.
-	Fail
 	// Quarantine removes the row, counts it as failed, and keeps it in
 	// the table's quarantine table with the names of the rules it broke.
-	// It is last in this list on purpose: the numbers of the policies
-	// above it are what older code and older state already use.
 	Quarantine
+	// Fail stops the epoch with an *ExpectationError.
+	Fail
 )
 
-// String returns "warn", "drop" or "fail".
+// String returns "warn", "drop", "quarantine" or "fail".
 func (p Policy) String() string {
 	switch p {
 	case Warn:
 		return "warn"
 	case Drop:
 		return "drop"
-	case Fail:
-		return "fail"
 	case Quarantine:
 		return "quarantine"
+	case Fail:
+		return "fail"
 	}
 	return fmt.Sprintf("Policy(%d)", int(p))
 }

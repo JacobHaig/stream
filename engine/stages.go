@@ -8,7 +8,14 @@ import (
 )
 
 // stageNames are the steps of an epoch, in order (see StageEvent).
-var stageNames = []string{"plan", "read", "compute", "audit", "write", "checkpoint"}
+var stageNames = []string{"plan", "offset_log", "read", "compute", "audit", "write", "checkpoint"}
+
+// stageCost is what a step that ran before the clock started cost: the
+// planning steps, which run before an epoch is executed.
+type stageCost struct {
+	duration       time.Duration
+	bytes, objects uint64
+}
 
 // stageClock measures the steps of one attempt of an epoch. Each lap ends a
 // step and starts the next; time added with add (a read inside the compute
@@ -35,12 +42,19 @@ type stageClock struct {
 	exclBytes, exclObj       uint64
 }
 
-func newStageClock(plan time.Duration, planBytes, planObjects uint64, measure bool) *stageClock {
-	clock := &stageClock{timer: dataflow.StartTimer(), d: map[string]time.Duration{"plan": plan}, measure: measure}
+// newStageClock starts the clock of an attempt, with the steps that ran
+// before it (see runner.planCost).
+func newStageClock(before map[string]stageCost, measure bool) *stageClock {
+	clock := &stageClock{timer: dataflow.StartTimer(), d: map[string]time.Duration{}, measure: measure}
 	if measure {
-		clock.allocBytes = map[string]uint64{"plan": planBytes}
-		clock.allocObjects = map[string]uint64{"plan": planObjects}
+		clock.allocBytes, clock.allocObjects = map[string]uint64{}, map[string]uint64{}
 		clock.counter.Start()
+	}
+	for name, cost := range before {
+		clock.d[name] = cost.duration
+		if measure {
+			clock.allocBytes[name], clock.allocObjects[name] = cost.bytes, cost.objects
+		}
 	}
 	return clock
 }

@@ -61,6 +61,7 @@ type program struct {
 	build func() (*dataflow.Graph, error)
 	// The fields below are set for dynamic pipelines only.
 	dynamic bool
+	storage string            // the lake the tables and the catalog live in
 	tables  []*plan.TableInfo // topological order
 	policy  map[string]string // table -> RefreshPolicy value
 }
@@ -127,6 +128,7 @@ func compile(ctx context.Context, p Pipeline, schemaOf sourceSchemaFunc, stored 
 		return &program{
 			build:   func() (*dataflow.Graph, error) { return prog.NewGraph(), nil },
 			dynamic: true,
+			storage: prog.Storage(),
 			tables:  prog.Tables(),
 			policy:  policy,
 		}, nil

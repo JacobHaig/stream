@@ -14,7 +14,8 @@ import (
 // TestRecorderCarriesEpochMetrics checks that everything the engine now
 // reports per epoch reaches the run model the API returns.
 func TestRecorderCarriesEpochMetrics(t *testing.T) {
-	recorder := NewRecorder(WithMetrics(NewMetrics()))
+	metrics := NewMetrics()
+	recorder := NewRecorder(WithMetrics(metrics))
 	recorder.Register(info(), "manual")
 	recorder.Begin("shop", CauseManual, "", false)
 	handle := recorder.Handle
@@ -28,7 +29,7 @@ func TestRecorderCarriesEpochMetrics(t *testing.T) {
 		Nodes: []engine.NodeEvent{
 			{ID: 0, Label: "source raw", Rows: 400},
 			{ID: 4, Label: "group", Rows: 7, RowsIn: 400, StateBytes: 2048,
-				StateRows: 120, StateRowsUpdated: 7, StateRowsRemoved: 2}},
+				StateRows: 120, StateRowsUpdated: 7, StateRowsRemoved: 2, StateCommitNS: 3_000_000}},
 		Tables: []engine.TableEvent{{Name: "bronze", Rows: 400, Added: 400, Committed: true, Version: 1,
 			BytesWritten: 5120, BytesData: 4096, BytesLog: 1024, FilesAdded: 1, FilesRemoved: 0, RowsTotal: 400,
 			// Two drop rules rejected overlapping rows: 5 + 4 rejections,
@@ -38,9 +39,11 @@ func TestRecorderCarriesEpochMetrics(t *testing.T) {
 			Expectations: []engine.ExpectationEvent{
 				{Name: "has_user", Policy: "drop", Passed: 395, Failed: 5, Dropped: 5},
 				{Name: "has_page", Policy: "drop", Passed: 396, Failed: 4, Dropped: 4}}}},
-		Stages: []engine.StageEvent{{Name: "read", DurationMS: 20, DurationUS: 20000}},
+		Stages: []engine.StageEvent{{Name: "plan", DurationUS: 700}, {Name: "offset_log", DurationMS: 1, DurationUS: 1500},
+			{Name: "read", DurationMS: 20, DurationUS: 20000}},
 		Metrics: &engine.EpochMetrics{HeapBytes: 1 << 20, MappedBytes: 8 << 20, AllocBytes: 4096,
-			AllocObjects: 64, GCCycles: 1, GCPauseNS: 1500, CPUSeconds: 0.25, Goroutines: 12, RowsPerSec: 10000}})
+			AllocObjects: 64, GCCycles: 1, GCPauseNS: 1500, CPUSeconds: 0.25, Goroutines: 12,
+			InputRows: 400, EpochNS: 40_000_000, TriggerNS: 2_000_000_000, InputRowsPerSec: 200, ProcessedRowsPerSec: 10_000}})
 	handle(engine.Event{Time: at(60), Pipeline: "shop", Type: engine.EventRunCompleted, DurationMS: 60})
 
 	update, found := recorder.Last("shop")
@@ -84,6 +87,24 @@ func TestRecorderCarriesEpochMetrics(t *testing.T) {
 	if update.Process.HeapBytes != 1<<20 || update.Process.PeakHeapBytes != 1<<20 || update.Process.AllocBytes != 4096 ||
 		update.Process.GCPauseNS != 1500 || update.Process.CPUSeconds != 0.25 || update.Process.Goroutines != 12 {
 		t.Errorf("process = %+v", update.Process)
+	}
+	// 400 input rows that arrived over 2 s and were processed in 40 ms.
+	if update.Process.InputRows != 400 || update.Process.InputRowsPerSec != 200 || update.Process.ProcessedRowsPerSec != 10_000 {
+		t.Errorf("process rates = %+v, want 400 rows at 200 rows/s in, 10000 rows/s processed", update.Process)
+	}
+	var text strings.Builder
+	if err := metrics.Registry.WriteText(&text); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{
+		`stream_epoch_input_rows_per_second{pipeline="shop"} 200`,
+		`stream_epoch_processed_rows_per_second{pipeline="shop"} 10000`,
+		`stream_state_commit_seconds_sum{pipeline="shop",node="4 group"} 0.003`,
+		`stream_epoch_stage_seconds_sum{pipeline="shop",stage="offset_log"} 0.0015`,
+	} {
+		if !strings.Contains(text.String(), line+"\n") {
+			t.Errorf("/metrics lacks %s", line)
+		}
 	}
 
 	// The operators of a real plan carry the same state numbers: that path

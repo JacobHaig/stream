@@ -62,9 +62,13 @@ func (testCase acidCase) drop(lake *lake, store *crashfs.Store, day int) {
 // run runs one pass of the case's run-th definition with a fresh engine,
 // as a new process would.
 func (testCase acidCase) run(lake *lake, run int) error {
-	eopts := testCase.eopts
+	// Every case captures runtime lineage, so the crash matrix covers the
+	// one write lineage adds to an epoch: it is ordered before any table
+	// commits, so in every crash image a version implies the record of
+	// what the epoch that wrote it read (checkLineageCovers).
+	eopts := append([]Option{CaptureLineage()}, testCase.eopts...)
 	if testCase.spine {
-		eopts = append(append([]Option{}, eopts...), StateBudget(acidStateBudget, lake.scratch))
+		eopts = append(eopts, StateBudget(acidStateBudget, lake.scratch))
 	}
 	engine := New(testOpts(lake.ckpt, eopts...)...)
 	var opts []PipelineOption
@@ -539,6 +543,14 @@ func checkCrashImage(t *testing.T, testCase acidCase, img *crashfs.Store, landed
 		}
 	}
 
+	// 2b. Lineage is written in the epoch's sync group and ordered before
+	// anything commits, so a table's log entry for a version implies the
+	// record of what the epoch that wrote it read. The reverse is allowed:
+	// a record for an epoch that never committed is an ordered write that
+	// landed before the crash, and the replay of that epoch overwrites it
+	// with the same bytes.
+	checkLineageCovers(t, crashedLake, testCase.tables)
+
 	// 3. Recovery: the next run converges on the clean result.
 	if err := testCase.run(crashedLake, 2); err != nil {
 		t.Fatalf("the run after the crash failed: %v", err)
@@ -606,4 +618,43 @@ func countRunFiles(t *testing.T, dir string) int {
 		t.Fatalf("walk %s: %v", dir, err)
 	}
 	return runs
+}
+
+// checkLineageCovers checks the invariant the lineage write exists for:
+// every version a table's log holds, written by an epoch, has the record
+// of what that epoch read. It is a crash-image check, so it runs before
+// any recovery.
+//
+// A table that reads no source directly keeps no records, and an epoch
+// that read nothing writes none; both show up as a table with no records
+// at all, which is not a failure.
+func checkLineageCovers(t *testing.T, lake *lake, tables []string) {
+	t.Helper()
+	for _, name := range tables {
+		location := plan.TableLocation(lake.storage, name)
+		epochs, err := table.LineageEpochs(t.Context(), location)
+		if err != nil || len(epochs) == 0 {
+			continue // no lineage for this table; nothing to check
+		}
+		have := map[uint64]bool{}
+		for _, epoch := range epochs {
+			have[epoch] = true
+		}
+		commits, err := table.Log(t.Context(), location)
+		if err != nil {
+			t.Fatalf("table %s: read the log: %v", name, err)
+		}
+		oldest := epochs[0]
+		for _, commit := range commits {
+			// Records expire from the bottom with the log; only check the
+			// stretch the table still has records for.
+			if commit.Epoch < oldest || commit.Epoch == 0 || commit.Writer == nil {
+				continue
+			}
+			if !have[commit.Epoch] {
+				t.Fatalf("table %s is at version %d from epoch %d, but no lineage record says what that epoch read:"+
+					" the write is not ordered before the commit", name, commit.Version, commit.Epoch)
+			}
+		}
+	}
 }

@@ -14,15 +14,17 @@ import (
 	"strings"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/row"
 )
 
 // Program is a compiled pipeline. NewGraph returns a runnable graph with
 // fresh operator state; the table descriptions do not change.
 type Program struct {
-	name   string
-	tables []*TableInfo
-	build  func() *dataflow.Graph
+	name    string
+	storage string
+	tables  []*TableInfo
+	build   func() *dataflow.Graph
 }
 
 // TableInfo describes one compiled table.
@@ -45,6 +47,12 @@ type TableInfo struct {
 	Inputs []string
 	// Properties are the table's properties (a copy).
 	Properties map[string]string
+	// Contract is the table's data contract, or nil.
+	Contract *Contract
+	// Lineage is where every output column comes from, derived from the
+	// bound plan. It needs no data, so it is here before the table has
+	// ever run. See the lineage package.
+	Lineage *lineage.Table
 }
 
 // Explain is one operator of a compiled table, as the dashboard shows it.
@@ -67,6 +75,10 @@ type Explain struct {
 
 // Name returns the pipeline name.
 func (p *Program) Name() string { return p.name }
+
+// Storage returns the pipeline's default table location, the lake the
+// catalog lives in.
+func (program *Program) Storage() string { return program.storage }
 
 // Tables returns the tables in topological order.
 func (p *Program) Tables() []*TableInfo { return p.tables }
@@ -124,11 +136,17 @@ func Compile(ctx context.Context, p *Pipeline, opts ...CompileOption) (*Program,
 			}
 		}
 	}
+	// Contracts are checked once every table has compiled, because an edge
+	// check needs both ends. A table that failed to compile is skipped: its
+	// own error is the one worth reading.
+	if len(errs) == 0 {
+		errs = append(errs, c.checkContracts()...)
+	}
 	if len(errs) > 0 {
 		markMixed(errs)
 		return nil, errors.Join(errs...)
 	}
-	prog := &Program{name: p.Name}
+	prog := &Program{name: p.Name, storage: p.Storage}
 	var built []*tableState
 	for _, t := range order {
 		ts := c.tables[t.Name]
@@ -459,7 +477,7 @@ func (c *compiler) scan(s Scan) (*op, error) {
 		}
 		c.read(name)
 		alias := cmp(s.Alias, name)
-		o := &op{rel: relOf(si.schema, alias), schema: si.schema}
+		o := &op{rel: relOf(si.schema, alias), schema: si.schema, reads: refTo(lineage.SourceRef(name))}
 		o.rel.live = true
 		o.rel.inputs = []string{name}
 		if si.schema.Len() == 0 {
@@ -508,7 +526,7 @@ func (c *compiler) scan(s Scan) (*op, error) {
 	}
 	c.read(s.Table)
 	alias := cmp(s.Alias, s.Table)
-	o := &op{rel: ts.out, schema: ts.info.Schema}
+	o := &op{rel: ts.out, schema: ts.info.Schema, reads: refTo(lineage.TableRef(c.p.Name, s.Table))}
 	o.rel.cols = slices.Clone(ts.out.cols)
 	o.rel.inputs = []string{s.Table}
 	for i := range o.rel.cols {
@@ -636,14 +654,19 @@ func (c *compiler) table(ts *tableState) error {
 		Schema:   root.schema,
 		Explain:  root.explain,
 		Inputs:   ts.reads,
+		Contract: t.Contract,
 	}
 	if len(t.Properties) > 0 {
 		ts.info.Properties = maps.Clone(t.Properties)
 	}
 	ts.info.Definition = definition(t)
 	ts.info.Fingerprint = c.fingerprint(ts)
+	ts.info.Lineage = tableLineage(c.p.Name, ts.info, root)
 	return nil
 }
+
+// refTo returns a pointer to ref, for the scan ops that carry one.
+func refTo(ref lineage.Ref) *lineage.Ref { return &ref }
 
 // query compiles the query of t, using the stored schema of t for a
 // by-name union at its root.
@@ -700,7 +723,7 @@ func bindExpectations(es []Expectation, r rel, seen map[string]bool) ([]dataflow
 
 // plainTableOp is the node of a streaming table or materialized view.
 func plainTableOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expectation[row.Row], gates *[]dataflow.Gate[row.Row]) *op {
-	o := &op{rel: q.rel, schema: q.schema, inputs: []*op{q}}
+	o := &op{rel: q.rel, schema: q.schema, inputs: []*op{q}, indirect: expectationDeps(t.Expectations, q.rel)}
 	if t.Kind == MaterializedView {
 		o.rel.retracts = "materialized view " + t.Name + " updates its rows"
 	}
@@ -751,6 +774,15 @@ func definition(t *Table) string {
 			fmt.Fprintf(&b, " COLUMNS * EXCEPT (%s)", identList(d.Except))
 		}
 		b.WriteString("\n")
+	}
+	// A contract decides what the table may hold, so the part of it that can
+	// change the table's contents is a definition change: edit a promised
+	// column and the table is recomputed by difference, the same way an
+	// edited query is. The parts that only refuse or report - the version,
+	// the declared keys, the input requirements - are left out, so editing
+	// one of those rewrites nothing. See Contract.definitionText.
+	if text := t.Contract.definitionText(); text != "" {
+		fmt.Fprintf(&b, "CONTRACT %s\n", text)
 	}
 	return b.String()
 }

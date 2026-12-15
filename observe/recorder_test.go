@@ -414,3 +414,79 @@ func TestRecorderDecisions(t *testing.T) {
 		t.Errorf("recomputed = %v", u.Recomputed)
 	}
 }
+
+// A pipeline whose input is missing when it is added has no compiled plan,
+// so an update that opens before the first successful compile records its
+// flows without one. When the compile succeeds the flows must gain the
+// plan: the update is running it, and nothing else ever fills it in, so
+// otherwise it stays in the history as a completed update the dashboard
+// cannot explain. This is the deterministic form of the e2e failure where
+// a day 1 update reported "0 operators, plan """.
+func TestRecorderFillsThePlanOfAnOpenUpdate(t *testing.T) {
+	recorder := NewRecorder()
+	noPlan := &PipelineInfo{Name: "shop", CompileError: "no files to infer the schema from",
+		Tables: []*TableInfo{{Name: "bronze", Kind: KindStreamingTable}}}
+	recorder.Register(noPlan, "every 1m")
+	recorder.Begin("shop", CauseNewData, "", false)
+
+	update, found := recorder.Update("shop", 1)
+	if !found {
+		t.Fatal("no update")
+	}
+	if got := update.Flows[0]; len(got.Operators) != 0 || got.Plan != "" {
+		t.Fatalf("the update opened with a plan it could not have: %d operators, plan %q", len(got.Operators), got.Plan)
+	}
+
+	// The input is there now and the pipeline compiles.
+	compiled := &PipelineInfo{Name: "shop", Tables: []*TableInfo{{Name: "bronze", Kind: KindStreamingTable,
+		Definition: "SELECT * FROM raw",
+		Explain:    &plan.Explain{Op: "table", NodeID: 1, Children: []*plan.Explain{{Op: "scan", Detail: "raw", NodeID: 0}}}}}}
+	recorder.Register(compiled, "every 1m")
+
+	update, found = recorder.Update("shop", 1)
+	if !found {
+		t.Fatal("no update after the recompile")
+	}
+	filled := update.Flows[0]
+	if len(filled.Operators) == 0 {
+		t.Error("the flow has no operators after the recompile")
+	}
+	if filled.Plan == "" {
+		t.Error("the flow has no plan text after the recompile")
+	}
+	if filled.SQL != "SELECT * FROM raw" {
+		t.Errorf("the flow's definition is %q", filled.SQL)
+	}
+}
+
+// Filling the plan must not throw away an operator list that is already
+// there: it carries the row counters of the run so far.
+func TestRecorderKeepsTheCountersOfAFlowThatHasAPlan(t *testing.T) {
+	recorder := NewRecorder()
+	explain := &plan.Explain{Op: "table", NodeID: 1, Children: []*plan.Explain{{Op: "scan", Detail: "raw", NodeID: 0}}}
+	info := &PipelineInfo{Name: "shop", Tables: []*TableInfo{{Name: "bronze", Kind: KindStreamingTable, Explain: explain}}}
+	recorder.Register(info, "every 1m")
+	recorder.Begin("shop", CauseNewData, "", false)
+
+	// The run reports rows through the operators of the open update.
+	handle := recorder.Handle
+	handle(engine.Event{Time: at(0), Pipeline: "shop", Type: engine.EventRunStarted})
+	handle(engine.Event{Time: at(50), Pipeline: "shop", Type: engine.EventEpochCommitted, Epoch: 1, Attempt: 1,
+		Nodes:  []engine.NodeEvent{{ID: 1, Label: "table bronze", Rows: 4, RowsIn: 4, DurationUS: 300}},
+		Tables: []engine.TableEvent{{Name: "bronze", Rows: 4, Added: 4, Version: 1, Committed: true}}})
+
+	// A later describe (the layers pass, say) must leave those alone.
+	recorder.Register(info, "every 1m")
+
+	update, found := recorder.Update("shop", 1)
+	if !found {
+		t.Fatal("no update")
+	}
+	var rowsIn int64
+	for _, operator := range update.Flows[0].Operators {
+		rowsIn += operator.RowsIn
+	}
+	if rowsIn != 4 {
+		t.Errorf("the operators lost their counters: rows in = %d, want 4", rowsIn)
+	}
+}

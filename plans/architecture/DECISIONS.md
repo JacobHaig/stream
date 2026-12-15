@@ -64,7 +64,9 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0009](2026/2026-12.md#adr-0009--save-operator-state-per-node-as-a-full-snapshot-plus-deltas-listed-in-a-manifest-per-epoch) | Operator state saved per node: full snapshot plus deltas, with a manifest per epoch | Accepted | 2026-12 |
 | [ADR-0012](2026/2026-12.md#adr-0012--split-large-batches-into-parallel-parts-whose-output-does-not-depend-on-the-number-of-cores-user-functions-must-be-pure) | Parallel parts inside operators, output independent of core count; UDFs must be pure | Accepted | 2026-12 |
 | [ADR-0018](2026/2026-12.md#adr-0018--audit-an-epochs-output-between-compute-and-commit-and-keep-the-rows-a-rule-holds-back-in-a-quarantine-table) | Audit an epoch between compute and commit; rows a rule holds back go to a quarantine table committed with the epoch | Proposed | 2026-12 |
+| [ADR-0019](2026/2026-12.md#adr-0019--declare-a-nodes-schema-as-a-contract-checked-at-plan-time-and-before-every-commit) | A node declares its schema as a contract, checked at plan time and before every commit | Proposed | 2026-12 |
 | [ADR-0022](2026/2026-12.md#adr-0022--read-a-source-larger-than-the-node-in-chunks-across-epochs-and-keep-the-epoch-the-unit-of-atomic-ingestion) | A source larger than the node is read a chunk per epoch; the epoch stays the unit of atomic ingestion | Proposed | 2026-12 |
+| [ADR-0024](2026/2026-12.md#adr-0024--hold-the-checkpoint-location-with-a-lease-of-write-once-generations-so-a-second-engine-is-refused) | A lease of write-once generations on the checkpoint location; a second engine is refused | Proposed | 2026-12 |
 
 ### Dependencies
 
@@ -90,6 +92,12 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0013](2026/2026-12.md#adr-0013--keep-a-package-public-only-when-users-need-it-put-the-rest-under-internal) | A package is public only when users need it; the rest lives under `internal/` | Accepted | 2026-12 |
 | [ADR-0023](2026/2026-12.md#adr-0023--make-no-compatibility-promise-before-10-break-apis-formats-and-checkpoints-when-the-cleaner-design-needs-it) | No compatibility promise before 1.0; break APIs, formats and checkpoints when the cleaner design needs it | Accepted | 2026-12 |
 
+### Observability and lineage
+
+| ADR | Decision | Status | Record |
+|-----|----------|--------|--------|
+| [ADR-0017](2026/2026-12.md#adr-0017--derive-column-lineage-from-the-plan-record-an-epochs-reads-beside-the-table-it-wrote) | Column lineage derived from the bound plan; an epoch records its reads beside the table, in the epoch's sync group, off by default | Proposed | 2026-12 |
+
 ### Operations
 
 | ADR | Decision | Status | Record |
@@ -102,4 +110,4 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 
 | Year | Decisions | Index |
 |------|-----------|-------|
-| 2026 | 19 | [2026/INDEX.md](2026/INDEX.md) |
+| 2026 | 23 | [2026/INDEX.md](2026/INDEX.md) |

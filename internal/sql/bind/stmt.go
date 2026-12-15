@@ -124,6 +124,7 @@ func (b *binder) createTable(st *ast.CreateTable) *plan.Table {
 		}
 		t.Properties[p.Key] = p.Value.Value
 	}
+	t.Contract = b.contract(st.Contract, st.Columns)
 	c := &exprCtx{b: b, clause: "an expectation"}
 	for _, con := range st.Constraints {
 		t.Expectations = append(t.Expectations, plan.Expectation{
@@ -147,10 +148,10 @@ func policy(v ast.Violation) plan.Policy {
 	switch v {
 	case ast.ViolationDropRow:
 		return plan.Drop
-	case ast.ViolationFailUpdate:
-		return plan.Fail
 	case ast.ViolationQuarantine:
 		return plan.Quarantine
+	case ast.ViolationFailUpdate:
+		return plan.Fail
 	}
 	return plan.Warn
 }

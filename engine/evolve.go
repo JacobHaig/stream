@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/internal/memstat"
@@ -585,8 +586,7 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 	for _, rebuilt := range graph.Tables() {
 		r.recomputing[rebuilt.Name()] = !slices.Contains(rec.Recompute.NewDataOnly, rebuilt.Name())
 	}
-	out := func(t dataflow.Table) any { return deltas[t.Name()] }
-	tables, err := r.commitTables(ctx, epoch, out)
+	tables, err := r.commitTables(ctx, epoch, func(t dataflow.Table) any { return deltas[t.Name()] })
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1034,6 +1034,7 @@ type checkpointState struct {
 	offsets   map[string][]byte
 	meta      map[string]tableMeta
 	pending   []offsetRecord // planned epochs after epoch, in order
+	trigger   time.Time      // when the committed epoch started planning; zero if none
 }
 
 func (r *runner) readCheckpoint(ctx context.Context) (checkpointState, error) {
@@ -1057,7 +1058,7 @@ func (r *runner) readCheckpoint(ctx context.Context) (checkpointState, error) {
 		if !ok {
 			return cs, permanent(fmt.Errorf("epoch %d is committed but its offset log is missing", epoch))
 		}
-		cs.offsets = rec.ends()
+		cs.offsets, cs.trigger = rec.ends(), rec.Time
 		commit, err := r.ckpt.readCommit(ctx, epoch)
 		if err != nil {
 			return cs, err

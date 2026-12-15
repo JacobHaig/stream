@@ -33,6 +33,10 @@ type idleCache struct {
 // Every local file system we know of does; a network share may be slow to
 // show it. Listing now and then bounds how late a file can be noticed if
 // that trust is misplaced.
+//
+// It also bounds how late a file changed in place is reported. Appending to
+// a file does not touch its directory, so a change made after an idle check
+// is found by the next full listing and not before.
 const fullListEvery = 30 * time.Second
 
 // unchanged returns the revision to record with the listing that follows,

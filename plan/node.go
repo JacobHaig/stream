@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/row"
 )
 
@@ -34,6 +35,31 @@ type Source interface {
 // it are treated as append-only.
 type AppendOnlySource interface {
 	AppendOnly() bool
+}
+
+// EvolvingSource is an optional interface of a Source that says how it
+// takes a schema change in its data. A contract uses it to reject a
+// pairing that would hide data from the check: row.None drops a new field
+// before anything downstream can see it, so a contracted table may not
+// read such a source.
+type EvolvingSource interface {
+	Evolution() row.Evolution
+}
+
+// InputNamer is an optional interface of a Source that can name the inputs
+// it read over a range of offsets, such as the files of a file source. It
+// is what makes runtime lineage exact: the engine fixes every epoch's
+// offset range before the epoch runs, so the inputs of an epoch are a
+// function of that range, and a replay of the epoch names the same ones.
+//
+// A source that does not implement it is a boundary: the epoch's record
+// carries a note saying the source could not name what it read, so an
+// empty list is never mistaken for "it read nothing".
+type InputNamer interface {
+	// Inputs returns the inputs read in (from, upto], sorted by key. A
+	// nil from is the beginning of the source. It must be deterministic:
+	// the same range always gives the same list, whatever happened since.
+	Inputs(ctx context.Context, from, upto []byte) ([]lineage.File, error)
 }
 
 // Sink receives a dynamic table's delta once per epoch. It may also
@@ -303,6 +329,10 @@ type Table struct {
 	Sinks      []Sink // extra targets (ExportTo)
 	Comment    string
 	Properties map[string]string
+	// Contract is the schema the table promises on its output and what it
+	// needs from its inputs. A table without one is checked no differently
+	// than it was before contracts existed.
+	Contract *Contract
 }
 
 // Pipeline is a set of table definitions. Tables may read each other by

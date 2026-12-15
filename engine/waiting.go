@@ -154,6 +154,11 @@ func (r *runner) compileWaiting(ctx context.Context, offsets map[string][]byte, 
 // suggested name, since the column may arrive. Other binding errors are
 // permanent; anything else (storage errors) is retried.
 func (r *runner) compileError(err error, probe *inputProbe) error {
+	if errors.Is(err, plan.ErrContract) {
+		// A contract failure is deterministic: the same plan breaks the
+		// same promise every time, so retrying only repeats it.
+		return permanent(err)
+	}
 	bes := bindErrors(err)
 	if len(bes) == 0 {
 		return err
