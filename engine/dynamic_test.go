@@ -890,11 +890,11 @@ func (b countingBucket) Open(ctx context.Context, key string) (io.ReadCloser, er
 // that a source reading a large file in byte ranges is counted and reaches
 // the backing bucket's own range read instead of the read-from-the-start
 // fallback.
-func (b countingBucket) OpenRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
+func (counting countingBucket) OpenRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
 	countingStore.mu.Lock()
-	countingStore.opens[b.prefix+key]++
+	countingStore.opens[counting.prefix+key]++
 	countingStore.mu.Unlock()
-	return storage.OpenRange(ctx, b.Bucket, key, offset, length)
+	return storage.OpenRange(ctx, counting.Bucket, key, offset, length)
 }
 
 func countingURL(what string) string {
