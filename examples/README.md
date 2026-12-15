@@ -69,6 +69,8 @@ data.
 | [`run-checkpoints`](run-checkpoints/) | Stop mid-way, start again: every row exactly once | `go run ./examples/run-checkpoints` |
 | [`run-continuous`](run-continuous/) | A continuous run that picks up files as they arrive, for a bounded time | `go run ./examples/run-continuous` |
 | [`run-on-arrival`](run-on-arrival/) | A pipeline that runs an epoch soon after a file lands, not at the next poll | `go run ./examples/run-on-arrival` |
+| [`run-budgets`](run-budgets/) | A cost budget pausing a pipeline at an epoch boundary, surviving a restart, and resuming unchanged | `go run ./examples/run-budgets` |
+| [`run-freshness`](run-freshness/) | A declared freshness bound: the table falls behind, the service says so, then it recovers | `go run ./examples/run-freshness` |
 | [`run-serve`](run-serve/) | A `stream.yaml` project served with the dashboard on 127.0.0.1:8081 | `go run ./examples/run-serve -wait` |
 
 ## Storage

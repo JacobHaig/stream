@@ -233,6 +233,7 @@ func filterOp(in *op, cond Expr) (*op, error) {
 	// which rows are: an indirect dependency of every output column.
 	o.indirect = condDeps(cond, in.rel, 0, lineage.Filter)
 	o.explain = newExplain("filter", text, in.schema, in)
+	o.explain.checks = conjunctChecks(cond, in.rel)
 	o.needIn = func(need []bool) [][]bool { return [][]bool{needWith(need, cols)} }
 	keep := b.pred()
 	o.add = func(g *gctx, ids []dataflow.NodeID) dataflow.NodeID {

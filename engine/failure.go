@@ -63,7 +63,10 @@ func kindOf(err error) string {
 	var expectationErr *dataflow.ExpectationError
 	var waitingErr *waitingError
 	var restoreErr *restoreFailed
+	var budgetErr *BudgetError
 	switch {
+	case errors.As(err, &budgetErr):
+		return ErrorKindBudget
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return ErrorKindCanceled
 	case errors.As(err, &waitingErr):

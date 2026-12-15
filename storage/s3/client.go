@@ -290,6 +290,9 @@ func (c *Client) do(ctx context.Context, r *request) (*http.Response, error) {
 			return nil, fmt.Errorf("s3: %s %s: %w", r.op, c.resource(r), err)
 		}
 		resp, err := c.http.Do(req)
+		// Every attempt is charged, failures and retries included: the
+		// store bills for requests it served, not for calls that succeeded.
+		count(ctx, int64(len(r.body)), responseBytes(resp))
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, fmt.Errorf("s3: %s %s: %w", r.op, c.resource(r), ctx.Err())
@@ -314,6 +317,17 @@ func (c *Client) do(ctx context.Context, r *request) (*http.Response, error) {
 		}
 		return nil, apiErr
 	}
+}
+
+// responseBytes is how many bytes the store will send back for a
+// response, from its Content-Length. A response whose length the server
+// did not declare counts as nothing: a guess would be charged to a
+// pipeline's egress budget, and a budget acts on what it measured.
+func responseBytes(resp *http.Response) int64 {
+	if resp == nil || resp.ContentLength < 0 {
+		return 0
+	}
+	return resp.ContentLength
 }
 
 // backoff sleeps before retry number attempt (1-based), using exponential

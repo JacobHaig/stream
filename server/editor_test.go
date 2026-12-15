@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/uhstray-io/stream/inspect"
 	"github.com/uhstray-io/stream/server"
 )
 
@@ -255,18 +256,53 @@ func TestEditorPreviewReadsRowsAndWritesNothing(t *testing.T) {
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("POST /api/editor/preview = %s", response.Status)
 	}
-	preview := decodeEditor[struct {
-		Node    string     `json:"node"`
-		Rows    [][]string `json:"rows"`
-		Columns []struct {
-			Name string `json:"name"`
-		} `json:"columns"`
-	}](t, response)
+	preview := decodeEditor[inspect.Rows](t, response)
+	// The editor's preview answers in the inspector's shape: the same
+	// weights, the same provenance, and the same promise that looking
+	// wrote nothing. The node id that comes back is the document's own.
 	if preview.Node != "n_filt" {
 		t.Errorf("the preview is of %q, want n_filt", preview.Node)
 	}
+	if preview.Source != inspect.FromPreview {
+		t.Errorf("the preview says its source is %q", preview.Source)
+	}
 	if len(preview.Rows) != 2 {
 		t.Errorf("the filter keeps 2 of 3 rows, got %d: %v", len(preview.Rows), preview.Rows)
+	}
+	if len(preview.Weights) != len(preview.Rows) {
+		t.Errorf("%d rows came with %d weights", len(preview.Rows), len(preview.Weights))
+	}
+	for index, weight := range preview.Weights {
+		if weight != 1 {
+			t.Errorf("row %d of a first read has weight %d, want 1", index, weight)
+		}
+	}
+	if preview.Provenance.WroteAnything {
+		t.Error("a preview says it wrote something")
+	}
+	if preview.Provenance.Sampled != 2 || preview.Provenance.Total != 2 {
+		t.Errorf("the preview counted %d of %d rows, want 2 of 2", preview.Provenance.Sampled, preview.Provenance.Total)
+	}
+
+	// The same endpoint answers with the comparison and the profiles, so
+	// the editor's panel is the dashboard's panel.
+	response = postEditor(t, testServer.URL, "/api/editor/preview",
+		map[string]any{"document": document, "node": "n_filt", "view": "compare"})
+	compare := decodeEditor[inspect.Comparison](t, response)
+	if compare.RowsIn != 3 || compare.RowsOut != 2 || compare.Dropped != 1 {
+		t.Errorf("compare = %d in, %d out, %d dropped; want 3/2/1", compare.RowsIn, compare.RowsOut, compare.Dropped)
+	}
+	if compare.Align != inspect.AlignKeep {
+		t.Errorf("a filter aligns as %q, want keep", compare.Align)
+	}
+	if len(compare.Output.Dropped) != 1 || compare.Output.Dropped[0].Why == "" {
+		t.Errorf("the dropped row does not name what dropped it: %+v", compare.Output.Dropped)
+	}
+	response = postEditor(t, testServer.URL, "/api/editor/preview",
+		map[string]any{"document": document, "node": "n_filt", "view": "profile"})
+	profiles := decodeEditor[inspect.ProfileSet](t, response)
+	if len(profiles.Profiles) == 0 {
+		t.Error("the profile view of a step with rows has no profiles")
 	}
 	if entries, _ := os.ReadDir(filepath.Join(project, "_lake")); len(entries) != 0 {
 		t.Errorf("a preview wrote into the lake: %v", entries)

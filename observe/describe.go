@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/lineage"
@@ -101,6 +102,12 @@ type SourceInfo struct {
 	// waiting after the committed offset from, and their size, without
 	// reading them; nil when the source cannot.
 	Backlog func(ctx context.Context, from []byte) (files int, bytes int64, err error)
+	// OldestWaiting reports when the oldest input waiting after the
+	// committed offset from landed: a file's modification time, or the
+	// time of the oldest table commit not yet read. ok is false when
+	// nothing waits. It is the landing time a freshness backlog age
+	// counts from, and nil when the source cannot say.
+	OldestWaiting func(ctx context.Context, from []byte) (landed time.Time, waiting bool, err error)
 }
 
 // Table returns the named table, or nil.
@@ -279,6 +286,13 @@ type backlogger interface {
 	Backlog(ctx context.Context, from []byte) (files int, bytes int64, err error)
 }
 
+// waiter is implemented by sources that can say when the oldest input they
+// still have to read landed: a file source from the modification times, a
+// table source from the commit times.
+type waiter interface {
+	OldestWaiting(ctx context.Context, from []byte) (landed time.Time, waiting bool, err error)
+}
+
 func sourceInfo(name string, origin any, latest func(context.Context, []byte) ([]byte, error)) *SourceInfo {
 	si := &SourceInfo{Name: name, Kind: "other", Latest: latest}
 	if k, ok := origin.(kinder); ok && k.Kind() != "" {
@@ -295,6 +309,9 @@ func sourceInfo(name string, origin any, latest func(context.Context, []byte) ([
 	}
 	if b, ok := origin.(backlogger); ok {
 		si.Backlog = b.Backlog
+	}
+	if w, ok := origin.(waiter); ok {
+		si.OldestWaiting = w.OldestWaiting
 	}
 	return si
 }

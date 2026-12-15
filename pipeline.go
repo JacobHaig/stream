@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/uhstray-io/stream/budget"
+	"github.com/uhstray-io/stream/freshness"
 	"github.com/uhstray-io/stream/internal/catalog"
 	"github.com/uhstray-io/stream/internal/sql/ast"
 	"github.com/uhstray-io/stream/internal/sql/bind"
@@ -35,6 +37,9 @@ type Pipeline struct {
 	// readDefaults are read_files options for every file source of the
 	// pipeline that does not set them itself.
 	readDefaults map[string]string
+	// budget is what the pipeline may spend (stream.Budget). The zero
+	// budget declares nothing.
+	budget budget.Budget
 
 	tables []*tableDef
 	byName map[string]*tableDef
@@ -92,6 +97,31 @@ func DefaultReadOptions(opts ...ReadOption) PipelineOption {
 		}
 	}
 }
+
+// Budget declares what the pipeline may spend and what happens when it
+// spends more. The engine measures each committed epoch, compares the
+// window total with the declaration, and warns, throttles, pauses or fails
+// between epochs.
+//
+//	p := stream.NewPipeline("shop", stream.Budget(
+//		budget.CPULimit(10*time.Minute, budget.Pause, budget.In(budget.Day)),
+//		budget.StorageLimit(50<<30, budget.Warn),
+//	))
+//
+// Limits on the same dimension replace each other, so a later Budget adds
+// to an earlier one rather than throwing it away. A pipeline that declares
+// none behaves exactly as it did before budgets existed.
+func Budget(limits ...budget.Limit) PipelineOption {
+	return func(pipeline *Pipeline) {
+		for _, limit := range limits {
+			pipeline.budget.Set(limit)
+		}
+	}
+}
+
+// Budget returns the pipeline's declared budget. The engine reads it when
+// the pipeline is added.
+func (pipeline *Pipeline) Budget() budget.Budget { return pipeline.budget }
 
 // Opener returns the pipeline's storage opener, or nil when it uses the
 // default (or the one its context carries).
@@ -327,6 +357,27 @@ func Property(key, value string) TableOption {
 // "new_data_only" applies the new query to new data only. It is the table
 // property refresh_policy, as in SQL TBLPROPERTIES.
 func RefreshPolicy(policy string) TableOption { return Property("refresh_policy", policy) }
+
+// Freshness declares the table's freshness service level: how far behind
+// its sources it may fall before the service warns or calls it a breach,
+// and how the engine keeps it current. It writes the freshness.* table
+// properties, the same ones SQL TBLPROPERTIES sets, so a bound written in
+// Go, in SQL and in stream.yaml says the same thing.
+//
+//	stream.Freshness(freshness.Declaration{WarnAfter: 2 * time.Minute, ErrorAfter: 5 * time.Minute})
+//
+// A table with no declaration is never checked and costs nothing.
+func Freshness(declaration freshness.Declaration) TableOption {
+	return func(cfg *tableConfig) {
+		if err := declaration.Validate(); err != nil {
+			cfg.errs = append(cfg.errs, err)
+			return
+		}
+		for key, value := range declaration.Properties() {
+			Property(key, value)(cfg)
+		}
+	}
+}
 
 // Location stores the table at url instead of under the pipeline's Storage.
 func Location(url string) TableOption { return func(c *tableConfig) { c.location = url } }

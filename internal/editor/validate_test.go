@@ -209,15 +209,30 @@ func TestPreviewShowsRowsAndWritesNothing(t *testing.T) {
 		{"n_with", "2 rows"},
 		{"n_aggr", "1 rows"},
 	} {
-		preview, err := PreviewNode(context.Background(), document, step.node, Options{Storage: storage}, DefaultPreviewBudget)
+		report, err := PreviewNode(context.Background(), document, step.node, Options{Storage: storage}, DefaultPreviewBudget)
 		if err != nil {
 			t.Fatalf("%s: %v", step.node, err)
 		}
-		if got := len(preview.Rows); got != atoiTest(t, step.want) {
-			t.Errorf("%s showed %d rows, want %s (%v)", step.node, got, step.want, preview.Rows)
+		focused := report.Step(report.Focus)
+		if focused == nil {
+			t.Fatalf("%s: the report has no step for the node it focused on", step.node)
 		}
-		if preview.Over == "" {
+		if focused.Table != step.node {
+			t.Errorf("%s: the report focused on %q", step.node, focused.Table)
+		}
+		if got := focused.RowsOut; got != atoiTest(t, step.want) {
+			t.Errorf("%s showed %d rows, want %s", step.node, got, step.want)
+		}
+		if focused.Sample == nil || len(focused.Sample.Rows) != focused.RowsOut {
+			t.Errorf("%s: the step listed %v of its %d rows", step.node, focused.Sample, focused.RowsOut)
+		}
+		// A preview must always say what it read, so that a total over a
+		// sample is never read as the whole answer.
+		if len(report.Sources) == 0 {
 			t.Errorf("%s did not say what the sample was", step.node)
+		}
+		if report.WroteAnything {
+			t.Errorf("%s: a preview says it wrote something", step.node)
 		}
 	}
 	entries, err := os.ReadDir(storage)

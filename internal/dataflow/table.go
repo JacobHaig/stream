@@ -151,6 +151,11 @@ func (n *TableNode[I, O]) Sinks() []Sink { return n.cfg.Sinks }
 // Expectations implements Table.
 func (n *TableNode[I, O]) Expectations() []ExpectationResult { return n.last }
 
+// Checks returns the table's expectations with the condition each one
+// tests, in the order they were declared. A watcher uses them to say which
+// rule kept a row out; the epoch's own path never calls it.
+func (tableNode *TableNode[I, O]) Checks() []Expectation[I] { return tableNode.expects }
+
 // DroppedRows is the added rows the last epoch's Drop expectations kept
 // out of the table, counted once per row however many rules rejected it.
 // Summing the rules' own Failed counts instead would count a row that

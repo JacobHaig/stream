@@ -1,2 +1,4 @@
 - 2026-12-14 · feat/lineage · feat(lineage): derive column and file lineage from the plan and the logs (34 files)
   Every output column now says which input columns it depends on and how,
+- 2026-12-14 · feat/lineage · feat(lineage): record an epoch's reads beside the table, with the table's retention (23 files)
+  Runtime lineage lived only in the pipeline's checkpoints, which prune

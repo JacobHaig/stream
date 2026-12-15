@@ -51,6 +51,28 @@
 //	  schema_evolution: addNewColumns  # or rescue, failOnNewColumns, none
 //	  expectations:
 //	    on_violation: warn             # for expectations with no ON VIOLATION: warn, drop or fail
+//	  budget:                          # what a pipeline may spend; none by default
+//	    cpu: { limit: 1h, window: day, action: warn }
+//	    memory: { limit: 2GiB, action: pause }         # window: epoch, a peak
+//	    storage: { limit: 500GiB, action: warn }       # a level, measured exactly
+//	    epoch_duration: { limit: 10m, action: warn }
+//	    rows_per_epoch: { limit: 5_000_000, action: throttle }
+//	    s3_requests: { limit: 1_000_000, window: day, action: warn }
+//	    egress_bytes: { limit: 100GiB, window: month, action: pause, auto_resume: true }
+//	    # Every limit also takes warn_at (default 80%) and action (default
+//	    # warn). A pipeline's own entry for a dimension replaces the
+//	    # default for it whole. cpu and memory are estimates: the figures
+//	    # are process-wide.
+//	  freshness:                       # optional; without it nothing is checked
+//	    measure: backlog_age           # or processing
+//	    warn_after: 2m
+//	    error_after: 5m
+//	    mode: eager                    # or deferred, with every: 24h
+//	    unachievable: error            # or warn: a bound the trigger cannot meet
+//
+//	freshness:                         # how the service checks declared bounds
+//	  check: 5s                        # how often the wall-clock checker runs
+//	  webhook: ${FRESHNESS_WEBHOOK:-}  # one POST per warn, breach or recovery
 //
 //	pipelines:                         # default: one per folder of .sql files
 //	  - name: ingest                   # default: the name of the first sql entry
@@ -71,6 +93,9 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/uhstray-io/stream/budget"
+	"github.com/uhstray-io/stream/freshness"
 )
 
 // Default values.
@@ -84,6 +109,7 @@ const (
 	DefaultLogLevel    = "info"
 	DefaultLogFormat   = "text"
 	AuthTokenEnv       = "STREAM_TOKEN"
+	DefaultFreshCheck  = 5 * time.Second
 	DefaultRefresh     = RefreshRecompute
 	DefaultEvolution   = EvolutionAddNewColumns
 	DefaultOnViolation = ViolationWarn
@@ -107,11 +133,12 @@ type Config struct {
 	// <Storage>/_checkpoints.
 	Checkpoints string
 
-	S3       S3
-	Server   Server
-	History  History
-	Log      Log
-	Defaults Settings
+	S3        S3
+	Server    Server
+	History   History
+	Log       Log
+	Freshness FreshnessService
+	Defaults  Settings
 
 	// Pipelines are the pipelines to run, in the file's order. If the
 	// pipelines key is missing, Resolve finds them from the folder layout.
@@ -163,6 +190,18 @@ type History struct {
 	Retention time.Duration
 }
 
+// FreshnessService configures the wall-clock freshness checker. It does
+// nothing while no pipeline declares a freshness bound.
+type FreshnessService struct {
+	// Check is how often the checker measures every declared table.
+	// Default 5s. It runs on its own timer, so a stalled, paused or
+	// failing pipeline is still checked.
+	Check time.Duration
+	// Webhook, when set, is a URL that gets one JSON POST per warn,
+	// breach or recovery.
+	Webhook string
+}
+
 // Log configures the service's log.
 type Log struct {
 	Level  string // debug, info, warn or error. Default info.
@@ -188,6 +227,25 @@ type Settings struct {
 	SchemaEvolution string
 	// Expectations are the defaults for expectations.
 	Expectations Expectations
+	// Budget is what the pipeline may spend: a limit per resource, the
+	// window it is measured over, and what happens when it is passed. The
+	// zero budget declares nothing, and such a pipeline behaves exactly as
+	// it did before budgets existed.
+	Budget budget.Budget
+	// Freshness is the pipeline's freshness service level: how far behind
+	// its sources its tables may fall, and how the engine keeps them
+	// current. The zero value declares nothing, and a pipeline that
+	// declares nothing is never checked. A table may override it with its
+	// own freshness.* properties.
+	Freshness freshness.Declaration
+}
+
+// inherit returns a copy of the settings for one pipeline, sharing
+// nothing with them. A pipeline that declares a budget limit must not
+// change the project's defaults, nor another pipeline that inherited them.
+func (settings Settings) inherit() Settings {
+	settings.Budget = settings.Budget.Clone()
+	return settings
 }
 
 // Values of Settings.RefreshPolicy; the same as the engine's.
@@ -325,8 +383,9 @@ func defaults() *Config {
 			MaxUpdates: DefaultMaxUpdates,
 			Retention:  DefaultRetention,
 		},
-		Log:      Log{Level: DefaultLogLevel, Format: DefaultLogFormat},
-		Defaults: defaultSettings(),
+		Log:       Log{Level: DefaultLogLevel, Format: DefaultLogFormat},
+		Freshness: FreshnessService{Check: DefaultFreshCheck},
+		Defaults:  defaultSettings(),
 	}
 }
 

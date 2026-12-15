@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/uhstray-io/stream/budget"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden files in testdata")
@@ -66,6 +68,7 @@ func TestPlanExample(t *testing.T) {
 		Server:      Server{Address: "127.0.0.1:8080", Dashboard: true, Metrics: true},
 		History:     History{MaxUpdates: DefaultMaxUpdates, Retention: DefaultRetention},
 		Log:         Log{Level: "info", Format: "text"},
+		Freshness:   FreshnessService{Check: DefaultFreshCheck},
 		Defaults:    def,
 		Pipelines: []*Pipeline{
 			{Name: "ingest", SQL: []string{"pipelines/ingest"}, Line: 7, Settings: ingest},
@@ -134,6 +137,19 @@ pipelines:
   - name: fast
     sql: f
     trigger: { every: 1m30s }
+    budget:
+      cpu: 30m
+      memory: 4GiB
+      storage:
+        limit: 1TiB
+        window: day
+        action: pause
+        warn_at: 90%
+        auto_resume: true
+      epoch_duration: { limit: 45s, action: throttle }
+      rows_per_epoch: { limit: 1000000, action: fail }
+      s3_requests: { limit: 500000, window: month }
+      egress_bytes: { limit: 100GiB, window: month, action: pause }
 `
 	for _, src := range []string{planExample, full, ""} {
 		c1 := mustParse(t, src, env())
@@ -464,4 +480,84 @@ func TestSecret(t *testing.T) {
 	if string(c.Server.AuthToken) != "hunter2" {
 		t.Errorf("value lost")
 	}
+}
+
+// TestBudgetDeclaration: the budget block parses into limits, a pipeline
+// inherits the defaults it does not override, and an override replaces
+// the default for that dimension only.
+func TestBudgetDeclaration(t *testing.T) {
+	parsed := mustParse(t, `defaults:
+  budget:
+    cpu: 2h
+    memory: 8GiB
+    storage: { limit: 1TiB, window: day, action: pause, warn_at: 90%, auto_resume: true }
+pipelines:
+  - name: plain
+    sql: a
+  - name: tight
+    sql: b
+    budget:
+      cpu: 10m
+      egress_bytes: { limit: 50GB, window: month, action: fail }
+  - name: free
+    sql: c
+    budget: {}
+`, env())
+	plain, tight, free := parsed.Pipelines[0], parsed.Pipelines[1], parsed.Pipelines[2]
+
+	// The defaults reach a pipeline that declares nothing of its own.
+	if got := plain.Budget.Limits; len(got) != 3 {
+		t.Fatalf("plain has %d limits, want the 3 defaults: %v", len(got), got)
+	}
+	cpu, declared := limitFor(plain.Budget, budget.CPU)
+	if !declared || cpu.Value != (2*time.Hour).Seconds() || cpu.Action != budget.DefaultAction {
+		t.Errorf("plain cpu %+v, want 2h with the default action", cpu)
+	}
+	storage, _ := limitFor(plain.Budget, budget.Storage)
+	if storage.Value != 1<<40 || storage.Window != budget.Day || storage.Action != budget.Pause ||
+		storage.WarnRatio != 0.9 || !storage.AutoResume {
+		t.Errorf("plain storage %+v", storage)
+	}
+
+	// An override replaces one dimension and leaves the rest.
+	if got := len(tight.Budget.Limits); got != 4 {
+		t.Fatalf("tight has %d limits, want the 3 defaults with one replaced and one added", got)
+	}
+	tightCPU, _ := limitFor(tight.Budget, budget.CPU)
+	if tightCPU.Value != (10 * time.Minute).Seconds() {
+		t.Errorf("tight cpu %v seconds, want 600", tightCPU.Value)
+	}
+	egress, declared := limitFor(tight.Budget, budget.EgressBytes)
+	if !declared || egress.Value != 50e9 || egress.Window != budget.Month || egress.Action != budget.Fail {
+		t.Errorf("tight egress_bytes %+v", egress)
+	}
+	tightMemory, _ := limitFor(tight.Budget, budget.Memory)
+	if tightMemory.Value != 8<<30 {
+		t.Errorf("tight memory %v, want the inherited 8GiB", tightMemory.Value)
+	}
+	// The default is not changed by a pipeline that overrode part of it.
+	defaultCPU, _ := limitFor(parsed.Defaults.Budget, budget.CPU)
+	if defaultCPU.Value != (2 * time.Hour).Seconds() {
+		t.Errorf("the default cpu limit became %v seconds", defaultCPU.Value)
+	}
+	// An empty block still inherits: it declares nothing, it does not
+	// cancel the defaults.
+	if len(free.Budget.Limits) != 3 {
+		t.Errorf("an empty budget block gave %d limits, want the 3 defaults", len(free.Budget.Limits))
+	}
+	for _, pipeline := range parsed.Pipelines {
+		if err := pipeline.Budget.Validate(); err != nil {
+			t.Errorf("pipeline %s: %v", pipeline.Name, err)
+		}
+	}
+}
+
+// limitFor finds a declared limit by dimension.
+func limitFor(declared budget.Budget, dimension budget.Dimension) (budget.Limit, bool) {
+	for _, limit := range declared.Limits {
+		if limit.Dimension == dimension {
+			return limit, true
+		}
+	}
+	return budget.Limit{}, false
 }
