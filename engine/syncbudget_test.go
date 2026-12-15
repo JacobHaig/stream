@@ -13,14 +13,18 @@ import (
 // (everything but macOS) each object costs two: the file and its
 // directory. The budget is a regression guard: it is the measured cost
 // plus a little room, and a change that needs more has to say why.
+//
+// The test runs one epoch per Run, so the budget also pays for what a Run
+// costs once: taking and letting go of the checkpoint lease (ADR-0024),
+// two objects and four sync calls.
 type epochCost struct {
 	objects int64
 	syncs   int64
 }
 
 const (
-	maxEpochObjects = 17
-	maxEpochSyncs   = 26
+	maxEpochObjects = 19
+	maxEpochSyncs   = 30
 )
 
 // measureEpochs runs n epochs of the medallion pipeline on local disk and

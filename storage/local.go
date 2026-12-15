@@ -24,6 +24,11 @@ const tmpDirName = ".storage-tmp"
 // directory while Put is creating it or moving a file into it.
 const maxDirRaces = 64
 
+// dirRetryPause waits before retry attempt+1 of a read that Windows
+// refused for a moment. A variable so that a test can act at the moment of
+// the retry.
+var dirRetryPause = racePause
+
 // Local is a Bucket stored in a directory of the local file system. Key
 // "a/b/c" is the file <root>/a/b/c.
 //
@@ -657,7 +662,7 @@ func (l *Local) walk(ctx context.Context, dir, keyPrefix, rest string, yield fun
 		yield(ObjectInfo{}, err)
 		return false
 	}
-	des, err := os.ReadDir(dir)
+	des, err := retryTransient(func() ([]fs.DirEntry, error) { return os.ReadDir(dir) })
 	if err != nil {
 		if isNotExist(err) {
 			return true // missing, or removed concurrently
@@ -704,7 +709,7 @@ func (l *Local) walk(ctx context.Context, dir, keyPrefix, rest string, yield fun
 		if keyProblem(key) != "" {
 			continue
 		}
-		fi, err := os.Stat(e.path)
+		fi, err := retryTransient(func() (fs.FileInfo, error) { return os.Stat(e.path) })
 		if err != nil {
 			if isNotExist(err) {
 				continue // deleted concurrently
@@ -720,4 +725,21 @@ func (l *Local) walk(ctx context.Context, dir, keyPrefix, rest string, yield fun
 		}
 	}
 	return true
+}
+
+// retryTransient runs read, a read of a folder or of a file's attributes
+// for List, until Windows stops refusing it for a moment. It refuses to
+// read a folder that another handle holds without sharing (a writer
+// working in it, a virus scanner), and a folder or file that a concurrent
+// Delete is removing. retryTransient retries those as place retries a
+// write. Once a deleted name is gone, read reports that it does not exist.
+// A refusal that lasts longer is returned.
+func retryTransient[T any](read func() (T, error)) (T, error) {
+	for attempt := 0; ; attempt++ {
+		result, err := read()
+		if err == nil || attempt >= maxDirRaces || !transientErr(err) {
+			return result, err
+		}
+		dirRetryPause(attempt)
+	}
 }
