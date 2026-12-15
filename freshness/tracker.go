@@ -86,7 +86,7 @@ func (tracker *Tracker) levelOf(reading Reading) (Level, bool) {
 		return tracker.level, false
 	}
 	level := tracker.declaration.Level(reading.Age)
-	if reading.AtLeast && tracker.level.Worse(level) {
+	if reading.AtLeast && tracker.level.worse(level) {
 		return tracker.level, false
 	}
 	return level, true
