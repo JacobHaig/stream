@@ -17,7 +17,7 @@
 //	_log/_last                       hint: the latest version, as decimal text
 //	data/<version>-<random>.srb      a delta file (see rowblock.Extension)
 //
-// Every data file is in the columnar block format of table/rowblock: a
+// Every data file is in the columnar block format of table/internal/rowblock: a
 // header, then blocks of changes, each a row and its weight. A weight is
 // never 0. A dynamic table stores its rows by position against its schema
 // (see "Dynamic tables"). A typed table stores each row as one Bytes

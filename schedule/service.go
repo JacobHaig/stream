@@ -1029,8 +1029,16 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 
 	if info.CompileError != "" {
 		// The input may be there now: compile again for the flows' plans.
+		// When it still cannot be compiled, say why. The update runs
+		// either way, but its flows will have no plan to show, so a
+		// silent failure here is what an unexplained update looks like
+		// later. It is logged at debug because a pipeline waiting for
+		// its first input repeats it on every poll.
 		if ni, err := s.Redescribe(uctx, p.name); err == nil {
 			info = ni
+		} else {
+			s.cfg.log.Debug("schedule: no compiled plan for this update",
+				"pipeline", p.name, "compile_error", info.CompileError, "error", err)
 		}
 	}
 	id := s.rec.Begin(p.name, req.cause, req.reason, req.fullRefresh)

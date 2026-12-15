@@ -87,8 +87,8 @@ func committedEvent(pipeline string, epoch uint64, at time.Time) engine.Event {
 		nodes = append(nodes, engine.NodeEvent{ID: id, Label: fmt.Sprintf("node %d", id), Rows: 100, RowsIn: 100,
 			DurationUS: 120, DurationNS: 120000, StateBytes: 4096, StateRows: 500, StateRowsUpdated: 20})
 	}
-	stages := make([]engine.StageEvent, 0, 5)
-	for _, name := range []string{"plan", "read", "compute", "write", "checkpoint"} {
+	stages := make([]engine.StageEvent, 0, 6)
+	for _, name := range []string{"plan", "offset_log", "read", "compute", "write", "checkpoint"} {
 		stages = append(stages, engine.StageEvent{Name: name, DurationMS: 2, DurationUS: 2000})
 	}
 	return engine.Event{Time: at, Pipeline: pipeline, Type: engine.EventEpochCommitted, Epoch: epoch, DurationMS: 300,
@@ -103,7 +103,8 @@ func committedEvent(pipeline string, epoch uint64, at time.Time) engine.Event {
 				BytesData: 3500, BytesLog: 500, FilesAdded: 1, RowsTotal: int64(epoch) * 30},
 		},
 		Metrics: &engine.EpochMetrics{HeapBytes: 50 << 20, MappedBytes: 120 << 20, AllocBytes: 2 << 20,
-			AllocObjects: 20000, GCCycles: 1, GCPauseNS: 90000, CPUSeconds: 0.2, Goroutines: 12, RowsPerSec: 500},
+			AllocObjects: 20000, GCCycles: 1, GCPauseNS: 90000, CPUSeconds: 0.2, Goroutines: 12,
+			InputRows: 100, EpochNS: 200_000_000, ProcessedRowsPerSec: 500},
 	}
 }
 

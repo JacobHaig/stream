@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/row"
 )
 
@@ -27,6 +28,16 @@ type op struct {
 	// projection to throw away is then never built. It reports whether
 	// it took the projection; the caller keeps its own node when not.
 	fuse func(pick []int) bool
+	// provenance[i] is where output column i comes from, for lineage. nil
+	// means the op does not change its rows: column i is column i of
+	// input 0. See lineage.go.
+	provenance []colFrom
+	// indirect are the input columns that decided which rows reach the
+	// output without being in them: a filter condition, a join key.
+	indirect []colDep
+	// reads, for a scan, is the table or source the op reads; nil for
+	// every other op. A scan is where a lineage walk stops.
+	reads *lineage.Ref
 }
 
 // gctx is the state of one graph build.
@@ -218,6 +229,9 @@ func filterOp(in *op, cond Expr) (*op, error) {
 	cols := exprCols(cond, in.rel)
 	o := &op{rel: in.rel, schema: in.schema, inputs: []*op{in}}
 	text := str(cond)
+	// The condition's columns are not in the output, but they decided
+	// which rows are: an indirect dependency of every output column.
+	o.indirect = condDeps(cond, in.rel, 0, lineage.Filter)
 	o.explain = newExplain("filter", text, in.schema, in)
 	o.explain.checks = conjunctChecks(cond, in.rel)
 	o.needIn = func(need []bool) [][]bool { return [][]bool{needWith(need, cols)} }
@@ -289,6 +303,14 @@ func unionOp(ins []*op) (*op, error) {
 		o.rel = o.rel.withEmpty(in.rel)
 	}
 	o.schema = o.rel.schema()
+	// Every input contributes its own column in the same place.
+	o.provenance = make([]colFrom, len(cols))
+	for position := range cols {
+		for index := range ins {
+			o.provenance[position].deps = append(o.provenance[position].deps,
+				colDep{input: index, col: position, how: lineage.Identity})
+		}
+	}
 	o.explain = newExplain("union", fmt.Sprintf("%d inputs", len(ins)), o.schema, ins...)
 	o.needIn = func(need []bool) [][]bool {
 		out := make([][]bool, len(ins))
@@ -421,6 +443,20 @@ func unionByNameOp(ins []*op, columns []string, stored *row.Schema) (*op, error)
 		o.rel = o.rel.withEmpty(in.rel)
 	}
 	o.schema = o.rel.schema()
+	// Columns are matched by name, so an input contributes to the output
+	// column its own column of that name, wherever it sits.
+	o.provenance = make([]colFrom, len(cols))
+	for position, column := range cols {
+		for index, input := range ins {
+			for inputPosition, inputColumn := range input.rel.cols {
+				if inputColumn.name == column.name {
+					o.provenance[position].deps = append(o.provenance[position].deps,
+						colDep{input: index, col: inputPosition, how: lineage.Identity})
+					break
+				}
+			}
+		}
+	}
 	detail := "BY NAME"
 	if fixedCols {
 		detail += " COLUMNS (" + identList(columns) + ")"

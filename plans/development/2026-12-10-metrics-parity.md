@@ -44,17 +44,18 @@ to this engine, with the reason).
 | --- | --- | --- | --- | --- | --- |
 | `id`, `runId`, `batchId`, `timestamp` | pipeline name, run id (`engine/events.go:235`), `Event.Epoch`, `Event.Time` (`engine/events.go:71-76`) | event log, API | yes | yes | have |
 | `batchDuration` / `durationMs.triggerExecution` | `Event.DurationMS` on `epoch_committed` (`engine/runner.go:942`) | event log, API, `/metrics` | yes | yes | have |
-| `durationMs.latestOffset` | `plan` stage (`engine/stages.go:6`, timed at `engine/runner.go:659-665`) | event log, API, `/metrics` | yes | yes | have |
+| `durationMs.latestOffset` | `plan` stage (`engine/stages.go`, timed in `runner.drain`): asking each source for its new data, without the offset log write since G3 | event log, API, `/metrics` | yes | yes | have |
 | `durationMs.getBatch` | `read` stage (`engine/runner.go:1037`) | event log, API | yes | yes | have |
 | `durationMs.addBatch` | `compute` + `write` stages (`engine/runner.go:1111`, `:872`) | event log, API | yes | yes | have |
-| `durationMs.walCommit` | folded into `plan`: the offset log is written there (`engine/runner.go:763`) | event log | yes | yes | have |
+| `durationMs.walCommit` | was folded into `plan`, so it could not be read apart | event log, API, `/metrics` | yes | yes | **added (G3)** — the `offset_log` stage, timed around the offset log write in `runner.plan`. An epoch whose plan an earlier run wrote has no such stage, as it wrote nothing |
 | `durationMs.commitOffsets` | `checkpoint` stage (`engine/runner.go:919`) | event log, API | yes | yes | have |
 | `durationMs.queryPlanning` | compile happens once at pipeline start, not per epoch (`engine/runner.go:426`) | — | — | — | n/a — the plan is compiled per *run*, not per batch; a per-epoch number would always be 0 |
 | phase durations **of a failed epoch** | nothing: `Stages` was only ever set on `epoch_committed` | — | — | — | **added** — `epoch_failed` and `epoch_retry` now carry the stages reached |
 | `numInputRows` | source nodes' `NodeEvent.Rows` (`engine/runner.go:1078`), summed into `Update.RowsRead` (`observe/recorder.go:503-505`) | event log, API | yes | yes | have |
 | `sources[].numInputRows` (per source) | had to be inferred from a node label prefix `"source "` | — | — | — | **added** — `SourceEvent.Rows` |
-| `sources[].inputRowsPerSecond` | only a process-wide `RowsPerSec` in the sampler (`observe/metrics.go:276`) — in memory, lost on restart | sampler | **no** | **no** | **added** — `SourceEvent.Rows` + `SourceEvent.ReadNS` per epoch, in the event log |
-| `processedRowsPerSecond` | derivable from `Event.DurationMS` and table rows, never stated | — | — | — | **added** — `EpochMetrics.RowsPerSec` |
+| `sources[].inputRowsPerSecond` | only a process-wide `RowsPerSec` in the sampler (`observe/metrics.go:276`) — in memory, lost on restart | sampler | **no** | **no** | **added** — a source's `SourceEvent.Rows` over its epoch's `EpochMetrics.TriggerNS` (G3), in the event log. `Rows` over `ReadNS` is the rate the source was *read* at |
+| `processedRowsPerSecond` | `EpochMetrics.RowsPerSec` divided the rows *written* by the epoch's time; Spark divides the rows *read* | — | — | — | **added (G3)** — `EpochMetrics.ProcessedRowsPerSec`: `InputRows` over `EpochNS`, Spark's definition. `RowsPerSec` is removed (ADR-0023) |
+| `inputRowsPerSecond` | nothing: the rate the input *arrived* at was never stated | — | — | — | **added (G3)** — `EpochMetrics.InputRowsPerSec`: `InputRows` over `TriggerNS`, the time from the start of the last committed epoch's planning to this one's. It is 0 for the first epoch, as in Spark. The start times are the offset records' own, so it is right across a restart |
 | `sources[].startOffset` / `endOffset` | `SourceEvent.From` / `To` on `epoch_planned` (`engine/events.go:108-112`, `engine/runner.go:768-777`) | event log, API | yes | yes | have |
 | `sources[].latestOffset` | the `To` of the plan *is* the latest offset at plan time (`engine/runner.go:798`) | event log | yes | yes | have |
 | `sources[]` on the **committed** event | the committed event carried no sources at all | — | — | — | **added** — `Event.Sources` on `epoch_committed` |
@@ -63,6 +64,7 @@ to this engine, with the reason).
 | `stateOperators[].numRowsTotal` | `StateSize() int` exists on every stateful node and was **dead code** — nothing outside tests called it (`internal/dataflow/rows.go:304-308`) | — | — | — | **added** — `NodeEvent.StateRows` |
 | `stateOperators[].numRowsUpdated` | nothing | — | — | — | **added** — `NodeEvent.StateRowsUpdated` |
 | `stateOperators[].numRowsRemoved` | nothing | — | — | — | **added** — `NodeEvent.StateRowsRemoved` |
+| `stateOperators[].commitTimeMs` | nothing: state writes counted only in the whole `checkpoint` stage | — | — | — | **added (G3)** — `NodeEvent.StateCommitNS`: how long encoding and handing over the node's state took. The flush that makes the epoch durable is shared and stays in `checkpoint` |
 | `stateOperators[].memoryUsedBytes` | `NodeEvent.StateBytes` (`engine/events.go:132`) — the snapshot plus deltas **on disk**, not heap | event log, API, `/metrics` | yes | yes | have (adapted — on-disk size; the heap cost of state is not separable in Go) |
 | `stateOperators[].numRowsDroppedByWatermark` | nothing | — | — | — | **n/a** — no watermark, so no late-row drop |
 | `stateOperators[].customMetrics.loadedMapCacheHit` / `Miss` / `stateOnCurrentVersionSizeBytes` | nothing | — | — | — | **n/a** — these are RocksDB state-store internals. `stream` keeps state in Go maps and writes a snapshot plus deltas per epoch; the nearest analogue, how much of the state was written as a delta rather than a full snapshot, is in the state manifest (`engine/state.go:518`) |
@@ -123,8 +125,8 @@ Rows marked n/a are n/a because of that, not because they were forgotten.
 | --- | --- | --- |
 | event log as JSON Lines on durable storage | exactly that: `<checkpoints>/<pipeline>/events/<run>-<seq>.jsonl`, one file per flush because object stores cannot append (`engine/events.go:214`, `:325`) | have — the strongest piece, and the reason the split can work |
 | replay a finished application's log | `engine.ReadEvents` (`engine/events.go:353`) plus the persisted update JSONs (`observe/recorder.go:1130`) | have (the data); gap (the service) |
-| history server: serve a finished run from the log alone | nothing — the dashboard reads a live in-process `Recorder` (`server/api.go:33-45` → `observe.Recorder`) | **gap** — a reader that builds the run model from storage instead of from the callback. Not in this change's scope; this change makes it *possible* by putting every metric in the log |
-| rolling / compaction of the event log | none: files accumulate under `events/` with no retention | **gap** — noted, not closed. Checkpoints are pruned (`engine/runner.go:956`); event files are not |
+| history server: serve a finished run from the log alone | the run model is built from the event log since F1; a workspace that serves it with no engine attached is roadmap F2 | **not a metric** — a service, tracked as F2. Every metric it would serve is in the log |
+| rolling / compaction of the event log | none: files accumulate under `events/` with no retention | **not a metric** — log housekeeping, tracked as roadmap C3. Checkpoints are pruned; event files are not |
 | metrics sink (Dropwizard → Prometheus) | `/metrics` in the Prometheus text format from our own registry (`server/api.go:49`, `internal/metrics/`) | have |
 | driver / executor JMX | n/a — no JVM | n/a |
 
@@ -132,36 +134,77 @@ Rows marked n/a are n/a because of that, not because they were forgotten.
 
 ## Score
 
-Rows of the tables above, by verdict:
+Recounted on 2026-12-14, after G3. Rows of the tables in sections 1 to 4,
+which are the metrics, by verdict:
 
 | Verdict | Count |
 | --- | --- |
-| have (including adapted) | 29 |
-| added by this change | 18 |
-| n/a, with the reason given above | 10 |
-| still missing | 4 |
+| have (including adapted) | 25 |
+| added, by the 2026-12-10 change or by G3 | 20 |
+| n/a, with the reason given above | 9 |
+| still missing | 1 |
 
-Two of the 29 "have" rows also gained detail (the bytes split into data and
-log, and the live rows after a commit), so the change touches 20 rows in
-all.
+So stream reports **45 of the 46** Spark metrics that apply to it. The one
+left is `observedMetrics`, below. Section 5 is the event log as a system,
+not metrics: three rows are have, JMX is n/a, and the other two are
+services tracked on the roadmap (F2 and C3).
+
+The 2026-12-10 count was 47 of 51, over sections 1 to 5 together. G3 found
+that it was wrong both ways:
+
+- Two of its 47 were not what Spark reports. `walCommit` was folded into
+  the `plan` stage, so it could not be read apart, and
+  `processedRowsPerSecond` divided the rows an epoch *wrote*, where Spark
+  divides the rows it *read*.
+- Two Spark progress metrics had no row: `inputRowsPerSecond` at the query
+  level and `stateOperators[].commitTimeMs`.
+- Three of its four "missing" are not metrics: the history service (F2),
+  event-log retention (C3) and the cost of the extra reads during a
+  run-time recompile, which is a gap in what the `read` stage counts (see
+  below), not a metric Spark has and stream lacks.
+
+G3 adds the four metrics, each measured, not estimated:
+
+| Spark metric | stream | How it is measured |
+| --- | --- | --- |
+| `durationMs.walCommit` | the `offset_log` stage | a performance-counter timer around the offset log write in `runner.plan`; `plan` is the rest of planning |
+| `stateOperators[].commitTimeMs` | `NodeEvent.StateCommitNS` | a timer around each node's `saveNode`, the encode and the hand-over to storage; the shared flush stays in `checkpoint` |
+| `inputRowsPerSecond` | `EpochMetrics.InputRowsPerSec` | `InputRows` over `TriggerNS`, the gap between the times in the two offset records |
+| `processedRowsPerSecond` | `EpochMetrics.ProcessedRowsPerSec` | `InputRows` over `EpochNS`, the same clock reading as the event's `DurationMS` |
+
+`EpochMetrics.InputRows` is the sum of the epoch's `SourceEvent.Rows`
+(`numInputRows`). The two time fields that the rates divide by,
+`TriggerNS` and `EpochNS`, are in the event too, so a reader can check
+each rate. They reach the update model (`ProcessStats`, summed over the
+update's epochs), `/metrics` (`stream_epoch_input_rows_per_second`,
+`stream_epoch_processed_rows_per_second`, `stream_state_commit_seconds`,
+and `offset_log` in `stream_epoch_stage_seconds`) and the dashboard (the
+update page's Input rate and Processed rate, the timeline's `offset_log`
+segment and the operator tooltip's state write time).
+
+Tests, each over a pipeline with known input, reading the event log back
+from storage: `TestEventLogCarriesInputAndProcessedRates`,
+`TestEventLogCarriesOffsetLogStage` and
+`TestEventLogCarriesStateCommitTime` in `engine/sparkmetrics_test.go`;
+`TestRecorderCarriesEpochMetrics` (update model and `/metrics`) and
+`server.TestEndToEnd` (HTTP API and `/metrics`).
 
 Still missing, and why:
 
-1. **A history service that reads a finished run from storage.** The data is
-   all there after this change; serving it needs a reader that builds
-   `observe.Update` from `engine.ReadEvents` instead of from the in-process
-   callback. That is the control-plane half of the split and deserves its
-   own change.
-2. **Event-log retention.** Event files are never pruned or compacted.
-3. **Reads during a run-time recompile.** When a source changes a compiled
-   column mid-epoch the engine re-reads the epoch to get the new schemas
-   (`runner.readSchemas`). Those reads are not added to the `read` stage or
-   to the source counts, so a recompile looks cheaper than it was. Narrow,
-   and only on dynamic pipelines whose source schema changed during an
-   epoch.
-4. **User-defined `observe()` metrics.** Spark lets a query declare an
-   arbitrary aggregate over a dataset and reports it per batch. Expectations
-   cover the data-quality case; the general case needs a new operator.
+1. **User-defined `observe()` metrics.** Spark lets a query declare an
+   arbitrary aggregate over a dataset and reports it per batch.
+   Expectations cover the data-quality case; the general case needs a new
+   operator, in the Go and SQL APIs, the plan and the dataflow, before
+   there is a number to report.
+
+Gaps in what a reported metric counts, not missing metrics:
+
+- **Reads during a run-time recompile.** When a source changes a compiled
+  column mid-epoch the engine re-reads the epoch to get the new schemas
+  (`runner.readSchemas`). Those reads are not added to the `read` stage or
+  to the source counts, so a recompile looks cheaper than it was. Narrow,
+  and only on dynamic pipelines whose source schema changed during an
+  epoch.
 
 ## What this change adds, and where it lands
 
@@ -193,7 +236,9 @@ The same change makes the epoch's stage durations trustworthy on Windows.
 `epoch_failed` and `epoch_retry`, `ErrorKind` on every failure event, and
 `Metrics *EpochMetrics` with the process numbers for the epoch:
 `HeapBytes`, `MappedBytes`, `AllocBytes`, `AllocObjects`, `GCCycles`,
-`GCPauseNS`, `CPUSeconds`, `Goroutines`, `RowsPerSec`, `Retries`.
+`GCPauseNS`, `CPUSeconds`, `Goroutines`, `RowsPerSec`, `Retries`. (G3
+replaced `RowsPerSec` with `InputRows`, `EpochNS`, `TriggerNS`,
+`InputRowsPerSec` and `ProcessedRowsPerSec`; see the score above.)
 
 All of it reaches the HTTP API through `observe` and the dashboard model,
 and the counters reach `/metrics`.

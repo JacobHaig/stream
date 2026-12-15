@@ -22,7 +22,7 @@ import (
 const partRows = rowblock.BlockChanges
 
 // writeRowsFile writes the changes of rows, read against schema, to a new
-// data file at path, in the block format of table/rowblock. Changes with
+// data file at path, in the block format of table/internal/rowblock. Changes with
 // weight 0 are skipped; if none is left, no file is created and the
 // result is zero. A row that does not fit schema fails the write, and
 // nothing is stored. A nil schema checks nothing: the rows of a typed

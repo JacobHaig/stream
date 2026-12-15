@@ -72,7 +72,7 @@ func checkFreshness(loaded *project, rep *report) (errs, warnings []string) {
 				errs = append(errs, fmt.Sprintf("pipeline %s, table %s: %v", pipeline.name, table.Name, err))
 				continue
 			}
-			declaration = declaration.Inherit(pipeline.fresh)
+			declaration = freshness.Resolve(table.promised, declaration, pipeline.fresh)
 			if !declaration.Declared() {
 				continue
 			}

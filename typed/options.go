@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
-	"github.com/uhstray-io/stream/plan"
 )
 
 // Option configures a table. Options are checked by Pipeline.Build: an
@@ -155,7 +154,7 @@ func parseTable[I, O comparable](p *Pipeline, kind dataflow.TableKind, name stri
 	p.tables[name] = true
 
 	cdc := kind == dataflow.AutoCDC || kind == dataflow.AutoCDCHistory
-	spec := tableSpec[I, O]{cfg: dataflow.TableConfig{Name: name, Location: plan.TableLocation(p.storage, name)}}
+	spec := tableSpec[I, O]{cfg: dataflow.TableConfig{Name: name, Location: dataflow.TableLocation(p.storage, name)}}
 	expectNames := map[string]bool{}
 	for _, o := range opts {
 		switch o := o.(type) {
@@ -174,7 +173,8 @@ func parseTable[I, O comparable](p *Pipeline, kind dataflow.TableKind, name stri
 				p.errorf("%s: Expect(%q) is given twice", op, o.name)
 			case o.check == nil:
 				p.errorf("%s: Expect(%q) has a nil function", op, o.name)
-			case o.policy < Warn || o.policy > Fail:
+			case o.policy != Warn && o.policy != Drop && o.policy != Fail:
+				// A typed table has no quarantine table.
 				p.errorf("%s: Expect(%q) has an invalid policy %d", op, o.name, int(o.policy))
 			}
 			expectNames[o.name] = true

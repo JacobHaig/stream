@@ -84,8 +84,19 @@ type ProcessStats struct {
 	GCPauseNS  int64   `json:"gc_pause_ns"`
 	CPUSeconds float64 `json:"cpu_seconds"`
 	Goroutines int64   `json:"goroutines"`
-	// RowsPerSec is the changes written over the update's duration.
-	RowsPerSec float64 `json:"rows_per_sec"`
+	// InputRows, EpochNS and TriggerNS add up the epochs' own (see
+	// engine.EpochMetrics). InputRowsPerSec is InputRows over TriggerNS,
+	// counting only the epochs that had a trigger interval, and
+	// ProcessedRowsPerSec is InputRows over EpochNS: Spark's
+	// inputRowsPerSecond and processedRowsPerSecond over the update.
+	InputRows           int64   `json:"input_rows"`
+	EpochNS             int64   `json:"epoch_ns"`
+	TriggerNS           int64   `json:"trigger_ns"`
+	InputRowsPerSec     float64 `json:"input_rows_per_sec"`
+	ProcessedRowsPerSec float64 `json:"processed_rows_per_sec"`
+	// triggeredRows is InputRows of the epochs that had a trigger
+	// interval: InputRowsPerSec's numerator.
+	triggeredRows int64
 }
 
 // Update is one run of a pipeline (one Engine.RunPipeline: one or more epochs, a
@@ -240,7 +251,7 @@ type Flow struct {
 	Error  string   `json:"error,omitempty"`
 }
 
-// Stage is one step of a flow: plan, read, compute, write, checkpoint (as
+// Stage is one step of a flow: plan, offset_log, read, compute, write, checkpoint (as
 // far as the engine reports them; see the package documentation).
 type Stage struct {
 	Name       string `json:"name"`
@@ -312,6 +323,9 @@ type Operator struct {
 	StateRows        int64 `json:"state_rows"`
 	StateRowsUpdated int64 `json:"state_rows_updated"`
 	StateRowsRemoved int64 `json:"state_rows_removed"`
+	// StateCommitNS is the time the update spent writing the operator's
+	// state at the ends of its epochs (engine.NodeEvent.StateCommitNS).
+	StateCommitNS int64 `json:"state_commit_ns"`
 	// Origin is where the node's output came from in the last epoch it
 	// took part in: "stored_table_rows" (a kept table that a recomputed
 	// table reads: its stored rows were fed in, read from the table, not
@@ -322,8 +336,8 @@ type Operator struct {
 
 // Span is one bar of an update's timeline. Kinds: update, epoch, stage,
 // flow, operator. Spans form a tree through Parent (the ID of the parent;
-// -1 for the root): update > epoch > stage (plan, read, compute, write,
-// checkpoint) and update > epoch > flow > operator.
+// -1 for the root): update > epoch > stage (plan, offset_log, read,
+// compute, write, checkpoint) and update > epoch > flow > operator.
 type Span struct {
 	ID         int               `json:"id"`
 	Parent     int               `json:"parent"`

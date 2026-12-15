@@ -86,7 +86,11 @@ func TestRunPipelineKeepsState(t *testing.T) {
 	}
 	sameAs(t, l, tiersAt(""), "bronze", "silver")
 
-	// A new engine (a new process) continues from the checkpoints.
+	// A new engine (a new process) continues from the checkpoints, once
+	// the old one has stopped and let go of them.
+	if err := e.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	l.drop(`{"id":4,"amount":5}`)
 	e2 := serving(t, l.ckpt, []Pipeline{tiers(l, "")})
 	if res := mustUpdate(t, e2, "tiers", RunOptions{}); !res.Started || res.FirstEpoch != 3 {

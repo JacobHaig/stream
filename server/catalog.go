@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/internal/catalog"
+	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/observe"
 )
 
@@ -16,6 +17,13 @@ import (
 // tables into the lake's catalog folder. The write is idempotent and only
 // changed files are written, so this is a few reads of small files.
 const catalogSyncEvery = 30 * time.Second
+
+// catalogRetryEvery is how soon the catalog is written again while a
+// pipeline still has no lineage, which is the normal state of a pipeline
+// that reads a table another pipeline has not written yet. It compiles as
+// soon as the input exists, and the catalog should not lag a whole tick
+// behind it.
+const catalogRetryEvery = 2 * time.Second
 
 // reader returns the catalog reader: the lake's files, the tables of the
 // running pipelines, and the server's own size cache.
@@ -79,7 +87,7 @@ func (server *Server) catalogEntries() []catalog.Entry {
 		for _, table := range info.Tables {
 			ref := catalog.Ref{Catalog: name, Schema: pipeline, Name: table.Name}
 			entry := entries[ref]
-			for _, input := range table.Inputs {
+			for _, input := range upstreamNames(table) {
 				upstream := catalog.SourceRef(strings.TrimPrefix(input, "source:"))
 				if src := strings.TrimPrefix(input, "source:"); src != input {
 					if sourceInfo := info.Source(src); sourceInfo != nil && sourceInfo.TableLocation != "" {
@@ -102,6 +110,29 @@ func (server *Server) catalogEntries() []catalog.Entry {
 	out := make([]catalog.Entry, 0, len(order))
 	for _, ref := range order {
 		out = append(out, *entries[ref])
+	}
+	return out
+}
+
+// upstreamNames returns what a table reads, in the form the catalog's
+// lineage uses: a table of the same pipeline by name, a source as
+// "source:<name>".
+//
+// It is the projection of the table's column lineage onto tables, so the
+// catalog and `stream lineage` always agree: one graph, two views of it. A
+// table whose pipeline did not compile has no lineage, and then the plan's
+// own input list is all there is.
+func upstreamNames(table *observe.TableInfo) []string {
+	if table.Lineage == nil {
+		return table.Inputs
+	}
+	var out []string
+	for _, ref := range table.Lineage.TableEdges() {
+		name := ref.Name
+		if ref.Kind == lineage.KindSource {
+			name = "source:" + ref.Name
+		}
+		out = appendNew(out, name)
 	}
 	return out
 }
@@ -147,22 +178,29 @@ func (server *Server) syncCatalog(ctx context.Context) {
 	if server.cfg.storage == "" {
 		return
 	}
-	ticker := time.NewTicker(catalogSyncEvery)
-	defer ticker.Stop()
 	for {
-		server.syncCatalogOnce(ctx)
+		wait := catalogSyncEvery
+		if !server.syncCatalogOnce(ctx) {
+			wait = catalogRetryEvery
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-ticker.C:
+		case <-timer.C:
 		}
 	}
 }
 
-func (server *Server) syncCatalogOnce(ctx context.Context) {
+// syncCatalogOnce writes the catalog and the lineage snapshots once. It
+// reports whether every table it knows has lineage; when one does not, the
+// caller comes back sooner. Only syncCatalog calls it, so its record of
+// what it has written needs no lock.
+func (server *Server) syncCatalogOnce(ctx context.Context) bool {
 	entries := server.catalogEntries()
 	if len(entries) == 0 {
-		return
+		return false
 	}
 	snap := catalog.Snapshot{Catalog: server.catalogName(), Tables: entries}
 	seen := map[string]bool{}
@@ -174,6 +212,7 @@ func (server *Server) syncCatalogOnce(ctx context.Context) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	complete := server.syncLineage(ctx)
 	written, err := catalog.Sync(ctx, server.catalogReader().Store(), snap)
 	switch {
 	case err != nil && ctx.Err() == nil:
@@ -181,6 +220,55 @@ func (server *Server) syncCatalogOnce(ctx context.Context) {
 	case written > 0:
 		server.cfg.log.Info("catalog: registered tables", "files", written, "lake", server.cfg.storage)
 	}
+	return complete
+}
+
+// syncLineage writes one lineage snapshot per table into the lake, keyed
+// by the table's definition fingerprint. A definition change writes a new
+// snapshot and leaves the old one readable, so the lineage of a version
+// written under the old definition is still there.
+//
+// Writing the same plan again costs one read per table: a snapshot whose
+// bytes are already right is not written. Nothing in an update waits for
+// this, and a failure is logged and retried at the next tick.
+func (server *Server) syncLineage(ctx context.Context) bool {
+	store := lineage.Open(server.cfg.storage)
+	written, complete := 0, true
+	for _, pipeline := range server.svc.Names() {
+		info, found := server.svc.Info(pipeline)
+		if !found {
+			continue
+		}
+		for _, table := range info.Tables {
+			if table.Lineage == nil {
+				// The pipeline has not compiled: its inputs are not
+				// all there yet. Come back for it.
+				complete = false
+				continue
+			}
+			key := pipeline + "/" + table.Name + "/" + table.Lineage.Fingerprint
+			if server.lineageWritten[key] {
+				continue
+			}
+			wrote, err := store.Write(ctx, *table.Lineage)
+			if err != nil {
+				complete = false
+				server.cfg.log.Warn("catalog: cannot write lineage", "table", table.Name, "error", err)
+				continue
+			}
+			if server.lineageWritten == nil {
+				server.lineageWritten = map[string]bool{}
+			}
+			server.lineageWritten[key] = true
+			if wrote {
+				written++
+			}
+		}
+	}
+	if written > 0 {
+		server.cfg.log.Info("catalog: registered lineage", "files", written, "lake", server.cfg.storage)
+	}
+	return complete
 }
 
 // ---- handlers ----

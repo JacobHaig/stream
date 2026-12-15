@@ -498,17 +498,20 @@ func (p *parser) parseCreateTable(create token.Token, kind ast.TableKind, orRefr
 			once("TBLPROPERTIES")
 			p.next()
 			ct.Properties = p.parseProperties()
+		case p.isKw("CONTRACT"):
+			once("CONTRACT")
+			ct.Contract = p.parseContract()
 		case p.isKw("AS"):
 			p.next()
 			ct.Query = p.parseQuery()
 			return ct
 		default:
 			if kind == ast.MaterializedView {
-				p.errExpected("AS", "AS", "COMMENT", "TBLPROPERTIES", "PARTITIONED", "CLUSTER")
+				p.errExpected("AS", "AS", "COMMENT", "CONTRACT", "TBLPROPERTIES", "PARTITIONED", "CLUSTER")
 			}
 			t := p.tok()
 			if t.Kind != token.EOF && !t.IsPunct(";") {
-				p.errExpected(`AS, ";" or end of input`, "AS", "COMMENT", "TBLPROPERTIES", "PARTITIONED", "CLUSTER")
+				p.errExpected(`AS, ";" or end of input`, "AS", "COMMENT", "CONTRACT", "TBLPROPERTIES", "PARTITIONED", "CLUSTER")
 			}
 			return ct
 		}
@@ -562,6 +565,111 @@ func (p *parser) parseConstraint() *ast.Constraint {
 	p.expectPunct(")")
 	c.OnViolation = p.parseOnViolation()
 	return c
+}
+
+// parseContract parses the CONTRACT clause of a table definition. Its
+// items are comma-separated and may come in any order: column definitions,
+// VERSION, KEYS, ON VIOLATION, ALLOW RESCUED DATA and REQUIRES.
+//
+// None of these words is reserved, so each clause is recognised by the word
+// that follows it: a column named "keys" is "keys INT", never "KEYS (...)".
+func (parser *parser) parseContract() *ast.Contract {
+	start := parser.expectKw("CONTRACT")
+	contract := &ast.Contract{ContractPos: start.Pos}
+	parser.expectPunct("(")
+	seen := map[string]bool{}
+	once := func(clause string) {
+		if seen[clause] {
+			parser.failAt(parser.tok(), "duplicate "+clause+" in CONTRACT", "")
+		}
+		seen[clause] = true
+	}
+	for {
+		switch {
+		case parser.isKw("VERSION") && parser.peek(1).Kind == token.String:
+			once("VERSION")
+			parser.next()
+			contract.Version = parser.parseStringLit("contract version, such as '1.0'")
+		case parser.isKw("KEYS") && parser.peek(1).IsPunct("("):
+			once("KEYS")
+			parser.next()
+			contract.Keys = parser.parseIdentList("key column name")
+		case parser.isKw("ON") && parser.peek(1).Is("VIOLATION"):
+			once("ON VIOLATION")
+			contract.ModePos = parser.tok().Pos
+			parser.next()
+			parser.expectKw("VIOLATION")
+			contract.Mode = parser.parseContractMode()
+		// FRESHNESS declares how late this table's data may be. Its keys
+		// are the freshness vocabulary, written bare here and with the
+		// freshness. prefix in TBLPROPERTIES; the binder turns one into
+		// the other, so there is one spelling of each.
+		//
+		// A column named "freshness" is "freshness TYPE", so a bracket
+		// straight after the word is this clause and nothing else: a
+		// column definition always names a type first.
+		case parser.isKw("FRESHNESS") && parser.peek(1).IsPunct("("):
+			once("FRESHNESS")
+			contract.FreshnessPos = parser.tok().Pos
+			parser.next()
+			contract.Freshness = parser.parseProperties()
+		case parser.isKw("ALLOW") && parser.peek(1).Is("RESCUED"):
+			once("ALLOW RESCUED DATA")
+			parser.next()
+			parser.expectKw("RESCUED")
+			parser.expectKw("DATA")
+			contract.AllowRescued = true
+		// A requirement is REQUIRES name (name TYPE, ...), so it takes
+		// four tokens to tell it from a column called "requires": the
+		// type of such a column may itself be parenthesised, as in
+		// "requires DECIMAL(10, 2)", but what follows the bracket there
+		// is a number, not a column name.
+		case parser.isKw("REQUIRES") && isName(parser.peek(1)) && parser.peek(2).IsPunct("(") && isName(parser.peek(3)):
+			contract.Requires = append(contract.Requires, parser.parseContractRequirement())
+		default:
+			contract.Columns = append(contract.Columns, parser.parseColumnDef())
+		}
+		if !parser.acceptPunct(",") {
+			break
+		}
+	}
+	parser.expectPunct(")")
+	return contract
+}
+
+// parseContractMode parses FAIL, QUARANTINE or DROP after ON VIOLATION.
+func (parser *parser) parseContractMode() ast.ContractMode {
+	switch {
+	case parser.acceptKw("FAIL"):
+		return ast.ContractFail
+	case parser.acceptKw("QUARANTINE"):
+		return ast.ContractQuarantine
+	case parser.acceptKw("DROP"):
+		return ast.ContractDrop
+	default:
+		parser.errExpected("FAIL, QUARANTINE or DROP", "FAIL", "QUARANTINE", "DROP")
+		return ast.ContractFail
+	}
+}
+
+// parseContractRequirement parses one REQUIRES item of a CONTRACT clause:
+// REQUIRES input (column definitions) [KEYS (cols)].
+func (parser *parser) parseContractRequirement() *ast.ContractRequirement {
+	start := parser.expectKw("REQUIRES")
+	requirement := &ast.ContractRequirement{RequiresPos: start.Pos, Input: parser.parseIdent("the name of an input table or source")}
+	parser.expectPunct("(")
+	for {
+		requirement.Columns = append(requirement.Columns, parser.parseColumnDef())
+		if !parser.acceptPunct(",") {
+			break
+		}
+	}
+	parser.expectPunct(")")
+	if parser.isKw("KEYS") && parser.peek(1).IsPunct("(") {
+		parser.next()
+		requirement.Keys = parser.parseIdentList("key column name")
+	}
+	return requirement
 }
 
 // parseOnViolation parses "[ON VIOLATION DROP ROW | FAIL UPDATE |

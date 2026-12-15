@@ -41,8 +41,11 @@ Run and manifest formats are documented at the top of `run.go` and
 1. **A point lookup cannot stop early.** In an LSM the newest run that
    holds a key wins. In a Z-set every run's weight counts, so `Get` reads
    every run that can hold the key. Reading "each level newest first", as
-   the plan's read path puts it, is not wrong but the order buys nothing;
-   what would buy something is a per-run filter that says a key is absent.
+   the plan's read path puts it, is not wrong but the order buys nothing.
+   What does buy something is the per-run Bloom filter (`bloom.go`): a
+   lookup skips a run whose filter says the key is absent, so it probes
+   the runs that hold the key and under 1% of the rest. The filters are
+   held inside the block cache's budget, at most half of it.
 2. **Sorting the write buffer is the write path's largest cost** in the
    measurements so far, larger than encoding, writing and fsyncing a run.
    The comparator decodes two varint-prefixed triples per comparison.

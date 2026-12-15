@@ -275,6 +275,7 @@ type nodeTotals struct {
 	// stateRows is the state after the last epoch; stateUpdated and
 	// stateRemoved add up over the update's epochs.
 	stateRows, stateUpdated, stateRemoved int64
+	stateCommitNS                         int64
 	origin                                string
 }
 
@@ -320,6 +321,36 @@ func (r *Recorder) Register(info *PipelineInfo, trigger string) {
 	defer r.mu.Unlock()
 	p := r.pipe(info.Name)
 	p.info, p.trigger = info, trigger
+	replan(p)
+}
+
+// replan gives the open update's flows the plan they were opened without.
+//
+// A pipeline whose input was missing when it was added has no compiled
+// plan, so an update that opens before the first successful compile
+// records its flows with no operators and no plan text. The update is
+// running that plan all the same, and nothing else ever fills those in,
+// so without this it stays in the history for ever as a completed update
+// the dashboard cannot explain.
+//
+// Only a flow that has none is filled. An operator list that is already
+// there carries this run's row counters, and replacing it would throw
+// them away.
+func replan(rec *pipeRec) {
+	if rec.cur == nil || rec.info == nil {
+		return
+	}
+	for i := range rec.cur.u.Flows {
+		flow := &rec.cur.u.Flows[i]
+		if len(flow.Operators) > 0 || flow.Plan != "" {
+			continue
+		}
+		table := rec.info.Table(flow.Table)
+		if table == nil || table.Explain == nil {
+			continue
+		}
+		flow.Operators, flow.Plan, flow.SQL = Operators(table.Explain), PlanText(table.Explain), table.Definition
+	}
 }
 
 // Info returns the registered description of a pipeline, or nil.
@@ -616,6 +647,7 @@ func (r *Recorder) committed(p *pipeRec, ur *updateRec, ev engine.Event, now tim
 		t.stateRows = n.StateRows
 		t.stateUpdated += n.StateRowsUpdated
 		t.stateRemoved += n.StateRowsRemoved
+		t.stateCommitNS += n.StateCommitNS
 		t.origin = string(n.Origin)
 		if strings.HasPrefix(n.Label, "source ") {
 			u.RowsRead += int64(n.Rows)
@@ -629,6 +661,9 @@ func (r *Recorder) committed(p *pipeRec, ur *updateRec, ev engine.Event, now tim
 			m.StateRows.With(p.name, node).Set(float64(n.StateRows))
 			m.StateRowsUpdated.With(p.name, node).Add(float64(n.StateRowsUpdated))
 			m.StateRowsRemoved.With(p.name, node).Add(float64(n.StateRowsRemoved))
+		}
+		if m != nil && n.StateCommitNS > 0 {
+			m.StateCommit.With(p.name, fmt.Sprintf("%d %s", n.ID, n.Label)).Observe(float64(n.StateCommitNS) / 1e9)
 		}
 	}
 	for _, te := range ev.Tables {
@@ -710,6 +745,7 @@ func (r *Recorder) committed(p *pipeRec, ur *updateRec, ev engine.Event, now tim
 			if t := ur.nodes[*op.Node]; t != nil {
 				op.RowsIn, op.RowsOut, op.StateBytes = t.rowsIn, t.rowsOut, t.stateBytes
 				op.StateRows, op.StateRowsUpdated, op.StateRowsRemoved = t.stateRows, t.stateUpdated, t.stateRemoved
+				op.StateCommitNS = t.stateCommitNS
 				op.TimeNS, op.TimeUS, op.TimeMS, op.Origin = t.ns, t.ns/1000, t.ns/1_000_000, t.origin
 				if op.Kind == "scan" {
 					read += op.RowsOut
@@ -772,12 +808,31 @@ func (update *updateRec) addProcess(pipe *pipeRec, epochEvent engine.Event, metr
 	stats.GCCycles += epochMetrics.GCCycles
 	stats.GCPauseNS += epochMetrics.GCPauseNS
 	stats.CPUSeconds += epochMetrics.CPUSeconds
+	stats.InputRows += epochMetrics.InputRows
+	stats.EpochNS += epochMetrics.EpochNS
+	if epochMetrics.TriggerNS > 0 {
+		stats.TriggerNS += epochMetrics.TriggerNS
+		stats.triggeredRows += epochMetrics.InputRows
+	}
+	stats.InputRowsPerSec = perSecond(stats.triggeredRows, stats.TriggerNS)
+	stats.ProcessedRowsPerSec = perSecond(stats.InputRows, stats.EpochNS)
 	if metrics != nil {
+		metrics.EpochInputRate.With(pipe.name).Set(epochMetrics.InputRowsPerSec)
+		metrics.EpochProcessedRate.With(pipe.name).Set(epochMetrics.ProcessedRowsPerSec)
 		metrics.EpochAllocBytes.With(pipe.name).Add(float64(epochMetrics.AllocBytes))
 		metrics.EpochGCPause.With(pipe.name).Add(float64(epochMetrics.GCPauseNS) / 1e9)
 		metrics.EpochCPU.With(pipe.name).Add(epochMetrics.CPUSeconds)
 		metrics.EpochHeapBytes.With(pipe.name).Set(float64(epochMetrics.HeapBytes))
 	}
+}
+
+// perSecond is rows over nanos nanoseconds, in rows a second; 0 when no
+// time passed.
+func perSecond(rows, nanos int64) float64 {
+	if nanos <= 0 {
+		return 0
+	}
+	return float64(rows) / (float64(nanos) / 1e9)
 }
 
 // sourceReads returns the update's per-source totals, in the order the
@@ -829,9 +884,6 @@ func (r *Recorder) finish(p *pipeRec, state UpdateState) {
 	u.Sources = ur.sourceReads()
 	if ur.seen {
 		proc := ur.proc
-		if secs := float64(u.DurationMS) / 1000; secs > 0 {
-			proc.RowsPerSec = float64(u.Rows) / secs
-		}
 		u.Process = &proc
 	}
 	ur.decide()

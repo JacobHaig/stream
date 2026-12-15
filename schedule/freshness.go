@@ -72,7 +72,10 @@ func (pipeline *pipe) applyFreshness() error {
 		if err != nil {
 			return fmt.Errorf("schedule: pipeline %s, table %s: %w", pipeline.name, info.Name, err)
 		}
-		declaration := own.Inherit(pipeline.fresh)
+		declaration := resolveFreshness(info, own, pipeline.fresh)
+		// A mode the pipeline declares is already in mode and every, so only
+		// one this table states itself can disagree with another table's.
+		own = freshness.Resolve(info.Freshness, own)
 		if err := declaration.Validate(); err != nil {
 			return fmt.Errorf("schedule: pipeline %s, table %s: %w", pipeline.name, info.Name, err)
 		}
@@ -129,7 +132,14 @@ func (pipeline *pipe) tableFreshness(info *observe.TableInfo) freshness.Declarat
 		// fixed here, so fall back to the pipeline's declaration.
 		return pipeline.fresh
 	}
-	return own.Inherit(pipeline.fresh)
+	return resolveFreshness(info, own, pipeline.fresh)
+}
+
+// resolveFreshness combines the three levels that may declare a bound for
+// a table: its data contract, its own freshness.* properties, then the
+// pipeline's declaration (see freshness.Resolve).
+func resolveFreshness(info *observe.TableInfo, own, pipeline freshness.Declaration) freshness.Declaration {
+	return freshness.Resolve(info.Freshness, own, pipeline)
 }
 
 // readsOfTable returns the sources a table reads, directly or through

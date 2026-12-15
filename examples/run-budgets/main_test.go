@@ -19,7 +19,7 @@ func TestRun(t *testing.T) {
 	got := out.String()
 	for _, want := range []string{
 		"budgeted  paused",
-		"rows_per_epoch 9/2 paused",
+		"rows_per_epoch 6/2 paused",
 		"(held by rows_per_epoch)",
 		"it still holds the 6 orders",
 		"committed exactly what the plain one did",

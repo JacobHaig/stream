@@ -15,6 +15,7 @@ import (
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/table"
+	"github.com/uhstray-io/stream/typed/typedtest"
 )
 
 // The tests of a declared cost budget. Every one of them uses
@@ -648,4 +649,73 @@ func processCPUSeconds() float64 {
 		idle = sample[1].Value.Float64()
 	}
 	return max(total-idle, 0)
+}
+
+// rowsWritten sums the changes the first committed epoch of a pipeline
+// wrote to its tables, for comparison with rows_per_epoch.
+func rowsWritten(t *testing.T, ckpt, pipeline string) int64 {
+	t.Helper()
+	all, err := ReadEvents(t.Context(), ckpt, pipeline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range all {
+		if event.Type != EventEpochCommitted {
+			continue
+		}
+		var written int64
+		for _, committed := range event.Tables {
+			written += int64(committed.Rows)
+		}
+		return written
+	}
+	t.Fatalf("pipeline %s committed no epoch", pipeline)
+	return 0
+}
+
+// TestRowsPerEpochCountsWhatTheSourcesRead: rows_per_epoch is the changes
+// an epoch read, so a row counts once however many tables it reaches. Here
+// five rows reach a streaming table and a view over it: ten changes are
+// written, five are read.
+func TestRowsPerEpochCountsWhatTheSourcesRead(t *testing.T) {
+	lake := newLake(t)
+	lake.drop(rowsFile(1, 5)...)
+	pipeline := dyn.NewPipeline("ingest", dyn.Storage(lake.storage),
+		dyn.Budget(budget.RowsPerEpochLimit(1000, budget.Warn)))
+	pipeline.StreamingTable("bronze", pipeline.ReadFiles("raw", lake.landing, dyn.JSON))
+	pipeline.MaterializedView("per_amount", pipeline.ReadTable("bronze").GroupBy("amount").Agg(dyn.Count().As("n")))
+	engine := serving(t, lake.ckpt, []Pipeline{pipeline})
+
+	mustUpdate(t, engine, "ingest", RunOptions{Cause: "manual"})
+	usage := firstBudgetEvent(t, lake.ckpt, "ingest", EventBudgetUsage)
+	if got := usage.Budget.Usage[budget.RowsPerEpoch]; got != 5 {
+		t.Errorf("rows_per_epoch = %v, want the 5 rows the source read", got)
+	}
+	if written := rowsWritten(t, lake.ckpt, "ingest"); written != 10 {
+		t.Errorf("the epoch wrote %d changes, want 10: 5 to bronze and 5 to the view", written)
+	}
+}
+
+// TestRowsPerEpochCountsWhatTypedSourcesRead is the same for a typed
+// pipeline, whose budget comes from Budget: six items reach the items
+// table and two stock rows.
+func TestRowsPerEpochCountsWhatTypedSourcesRead(t *testing.T) {
+	storage, ckpt := memURL("lake"), memURL("ckpt")
+	items := typedtest.NewSource[Item]("items")
+	items.Insert(Item{"a", 1}, Item{"a", 2}, Item{"a", 3}, Item{"b", 1}, Item{"b", 2}, Item{"b", 3})
+	engine := New(testOpts(ckpt)...)
+	if err := engine.Add(inventoryPipeline(storage, items), Triggered(),
+		Budget(budget.Of(budget.RowsPerEpochLimit(1000, budget.Warn)))); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	usage := firstBudgetEvent(t, ckpt, "inventory", EventBudgetUsage)
+	if got := usage.Budget.Usage[budget.RowsPerEpoch]; got != 6 {
+		t.Errorf("rows_per_epoch = %v, want the 6 items the source read", got)
+	}
+	if written := rowsWritten(t, ckpt, "inventory"); written != 8 {
+		t.Errorf("the epoch wrote %d changes, want 8: 6 items and 2 stock rows", written)
+	}
 }
