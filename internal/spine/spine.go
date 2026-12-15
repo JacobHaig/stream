@@ -24,8 +24,9 @@ type Options struct {
 	// MemBudget is the bytes the write buffer may hold before it is
 	// flushed to a run. Default 64 MiB.
 	MemBudget int64
-	// CacheBudget is the bytes of decoded blocks kept for point lookups.
-	// Zero disables the cache. Default 32 MiB.
+	// CacheBudget is the bytes kept for point lookups: decoded blocks, and
+	// the runs' Bloom filters, which may take up to half of it. A negative
+	// value disables the cache, and with it the filters. Default 32 MiB.
 	CacheBudget int64
 	// BlockSize is the target size of a run's blocks. Default 64 KiB.
 	BlockSize int
@@ -59,9 +60,11 @@ type Options struct {
 //	+ the block buffers the cache keeps to hand back to the next read
 //
 // A merge reads Fanout runs plus the write buffer and writes one run, so
-// Fanout+2 block buffers are in hand at the worst moment. Everything else
-// the spine holds is a slice header or an index record, which is why the
-// write buffer and the block cache are nearly the whole of it.
+// Fanout+2 block buffers are in hand at the worst moment. The runs' Bloom
+// filters are held inside the block cache's budget. Everything else the
+// spine holds is a slice header or an index record, and the filter of the
+// one run being written, which is why the write buffer and the block cache
+// are nearly the whole of it.
 //
 // This is the number a worker derives its runtime memory limit from. The
 // collector decides the resident set otherwise: at the default GOGC it
@@ -127,11 +130,15 @@ type Stats struct {
 	BytesWritten   int64
 	EntriesMerged  int64
 	Lookups        int64
-	SortNanos      int64
-	FlushNanos     int64
-	MergeNanos     int64
-	CacheHits      int64
-	CacheMisses    int64
+	// RunsProbed counts the runs a lookup searched, and RunsSkipped the
+	// runs it passed over because their filter rules the key out.
+	RunsProbed  int64
+	RunsSkipped int64
+	SortNanos   int64
+	FlushNanos  int64
+	MergeNanos  int64
+	CacheHits   int64
+	CacheMisses int64
 }
 
 // Spine is a Z-set of (key group, key, row, weight) kept in sorted
@@ -221,7 +228,7 @@ func (s *Spine) adopt(m *Manifest) error {
 		}
 		for _, ref := range l.Runs {
 			id, _ := runSeq(ref.File)
-			r, err := openRun(filepath.Join(s.dir, runsDir, ref.File), id)
+			r, err := openRun(filepath.Join(s.dir, runsDir, ref.File), id, s.cache)
 			if err != nil {
 				s.Close()
 				return err
@@ -319,16 +326,25 @@ func (s *Spine) Add(e Entry) error {
 // There is no early exit here, and there is none to be had. In a
 // log-structured merge tree the newest run that holds a key wins, so a
 // lookup stops at the first hit; in a Z-set the weights of every run add
-// up, so a lookup must read them all. Order among the runs does not matter.
+// up, so a lookup must read every run that holds the key. Order among the
+// runs does not matter. What a lookup can skip is a run that does not hold
+// the key: one whose key-group range leaves the key out, or whose Bloom
+// filter does.
 func (s *Spine) Get(g uint16, key string) ([]Change, error) {
 	s.stats.Lookups++
 	dst := s.scratch[:0]
 	dst = s.buf.lookup(g, key, dst)
+	hash := filterHash(g, key)
 	for _, lvl := range s.levels {
 		for _, r := range lvl {
 			if g < r.hdr.Lo || g > r.hdr.Hi {
 				continue
 			}
+			if !r.mayHold(hash) {
+				s.stats.RunsSkipped++
+				continue
+			}
+			s.stats.RunsProbed++
 			var err error
 			if dst, err = r.lookup(s.cache, g, key, dst); err != nil {
 				s.scratch = dst[:0]
@@ -445,7 +461,7 @@ func (s *Spine) flush() error {
 		s.buf.reset()
 		return nil
 	}
-	w, path, err := s.newRun()
+	w, path, err := s.newRun(int64(s.buf.len()))
 	if err != nil {
 		return err
 	}
@@ -470,12 +486,13 @@ func (s *Spine) flush() error {
 	return s.compactLevels()
 }
 
-// newRun starts a run file with the next sequence number.
-func (s *Spine) newRun() (*runWriter, string, error) {
+// newRun starts a run file with the next sequence number, for at most
+// keyBound distinct keys.
+func (s *Spine) newRun(keyBound int64) (*runWriter, string, error) {
 	name := runName(s.seq)
 	s.seq++
 	path := filepath.Join(s.dir, runsDir, name)
-	w, err := newRunWriter(path, s.opt.BlockSize, s.opt.WriteAhead)
+	w, err := newRunWriter(path, s.opt.BlockSize, s.opt.WriteAhead, keyBound)
 	return w, path, err
 }
 
@@ -495,7 +512,7 @@ func (s *Spine) closeRun(w *runWriter, path string) (*runReader, error) {
 	s.stats.EntriesWritten += entries
 	s.stats.BytesWritten += size
 	id, _ := runSeq(filepath.Base(path))
-	return openRun(path, id)
+	return openRun(path, id, s.cache)
 }
 
 // compactLevels merges a level into the next while it holds Fanout runs.
@@ -551,6 +568,8 @@ func (s *Spine) mergeRuns(runs []*runReader) (*runReader, error) {
 	start := time.Now()
 	srcs := make([]source, 0, len(runs))
 	ahead := s.readAhead(len(runs))
+	// A merged run holds no key that none of its runs held.
+	var keyBound int64
 	for _, r := range runs {
 		sc, err := r.openScan(0, ^uint16(0), ahead)
 		if err != nil {
@@ -561,9 +580,10 @@ func (s *Spine) mergeRuns(runs []*runReader) (*runReader, error) {
 		}
 		srcs = append(srcs, sc)
 		s.stats.EntriesMerged += r.hdr.Entries
+		keyBound += r.hdr.Keys
 	}
 	m := newMerger(srcs)
-	w, path, err := s.newRun()
+	w, path, err := s.newRun(keyBound)
 	if err != nil {
 		m.close()
 		return nil, err

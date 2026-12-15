@@ -11,11 +11,11 @@ import (
 	"strings"
 )
 
-// Run file format, version 1. Everything is little-endian.
+// Run file format, version 2. Everything is little-endian.
 //
-//	header   32 bytes
+//	header   40 bytes
 //	           0  4  magic "STRN"
-//	           4  1  format version (1)
+//	           4  1  format version (2)
 //	           5  1  key codec id (0: opaque bytes)
 //	           6  1  row codec id (0: opaque bytes)
 //	           7  1  block codec id (0: none)
@@ -24,19 +24,29 @@ import (
 //	          12  8  entry count
 //	          20  4  block count
 //	          24  4  block size hint
-//	          28  4  crc32c of bytes 0..27
+//	          28  8  distinct (key group, key) count
+//	          36  4  crc32c of bytes 0..35
 //	blocks   each about the block size, never splitting an entry:
 //	           payload: repeated uvarint group, uvarint keyLen, key,
 //	                    uvarint rowLen, row, varint weight
 //	           then 4 bytes crc32c of the payload
+//	filter   a Bloom filter over the run's (key group, key) pairs, a power
+//	         of two bytes long (bloom.go)
 //	index    one record per block: uvarint group, uvarint keyLen, key,
 //	         uvarint file offset, uvarint payload length, uvarint entries
-//	footer   24 bytes
+//	footer   32 bytes
 //	           0  8  index offset
 //	           8  4  index length
 //	          12  4  crc32c of the index
-//	          16  4  reserved (0)
-//	          20  4  magic "STRN"
+//	          16  4  filter length; the filter ends where the index starts
+//	          20  4  crc32c of the filter
+//	          24  1  filter probes per key
+//	          25  3  reserved (0)
+//	          28  4  magic "STRN"
+//
+// Version 1 had no filter and no key count, with a 32-byte header and a
+// 24-byte footer. A version 1 run is refused, not read: before 1.0 a format
+// change is a full refresh (ADR-0023).
 //
 // The key-group range in the header is the decision the plan asks phase 0
 // to make: a run covers a contiguous range of key groups, and entries are
@@ -48,11 +58,11 @@ import (
 // for a compression module, so no run is compressed.
 const (
 	runMagic         = "STRN"
-	runVersion       = 1
+	runVersion       = 2
 	codecOpaque      = 0
 	blockCodecNone   = 0
-	headerSize       = 32
-	footerSize       = 24
+	headerSize       = 40
+	footerSize       = 32
 	defaultBlockSize = 64 << 10
 	// runWriteAhead is the default run writer's output buffer, counted by
 	// Options.Footprint. Options.WriteAhead sets another.
@@ -90,9 +100,18 @@ type runWriter struct {
 	lo, hi  uint16
 	any     bool
 	err     error
+
+	// filter is sized for keyBound keys and folded to keys at close.
+	filter   bloomFilter
+	keyBound int64
+	keys     int64
+	lastHash uint64
 }
 
-func newRunWriter(path string, blockSize, writeAhead int) (*runWriter, error) {
+// newRunWriter starts a run of at most keyBound distinct (key group, key)
+// pairs. The bound sizes the filter before the keys are seen; a flush knows
+// it from the buffer's entry count and a merge from its runs' key counts.
+func newRunWriter(path string, blockSize, writeAhead int, keyBound int64) (*runWriter, error) {
 	if blockSize <= 0 {
 		blockSize = defaultBlockSize
 	}
@@ -105,7 +124,8 @@ func newRunWriter(path string, blockSize, writeAhead int) (*runWriter, error) {
 	w := &runWriter{
 		f: f, bw: bufio.NewWriterSize(f, writeAhead), path: path,
 		blockSize: blockSize, off: headerSize,
-		block: make([]byte, 0, blockSize),
+		block:  make([]byte, 0, blockSize),
+		filter: newBloomFilter(keyBound), keyBound: keyBound,
 	}
 	if _, err := w.bw.Write(make([]byte, headerSize)); err != nil {
 		f.Close()
@@ -141,6 +161,7 @@ func (w *runWriter) add(e Entry) error {
 	}
 	w.block = appendTriple(w.block, e.Group, e.Key, e.Row)
 	w.block = binary.AppendVarint(w.block, e.Weight)
+	w.addKey(filterHash(e.Group, e.Key))
 	w.entries++
 	w.inBlock++
 	if !w.any || e.Group < w.lo {
@@ -151,6 +172,19 @@ func (w *runWriter) add(e Entry) error {
 	}
 	w.any = true
 	return nil
+}
+
+// addKey counts a key and sets its filter bits. Entries arrive in order,
+// so the rows of one key are adjacent and a key is new exactly when its
+// hash differs from the last one. Two adjacent keys with the same 64-bit
+// hash count once, which costs nothing: their filter bits are the same.
+func (writer *runWriter) addKey(hash uint64) {
+	if writer.keys > 0 && hash == writer.lastHash {
+		return
+	}
+	writer.keys++
+	writer.lastHash = hash
+	writer.filter.add(hash)
 }
 
 func (w *runWriter) flushBlock() error {
@@ -187,7 +221,15 @@ func (w *runWriter) close() (int64, error) {
 	if w.err != nil {
 		return 0, w.err
 	}
-	idxOff := w.off
+	if w.keys > w.keyBound {
+		return 0, w.fail(fmt.Errorf("spine: run %s holds %d keys, more than the %d its filter was sized for", w.path, w.keys, w.keyBound))
+	}
+	filter := w.filter.foldTo(w.keys)
+	w.filter = nil
+	if _, err := w.bw.Write(filter); err != nil {
+		return 0, w.fail(err)
+	}
+	idxOff := w.off + int64(len(filter))
 	if _, err := w.bw.Write(w.idx); err != nil {
 		return 0, w.fail(err)
 	}
@@ -195,7 +237,10 @@ func (w *runWriter) close() (int64, error) {
 	binary.LittleEndian.PutUint64(ftr[0:], uint64(idxOff))
 	binary.LittleEndian.PutUint32(ftr[8:], uint32(len(w.idx)))
 	binary.LittleEndian.PutUint32(ftr[12:], crc32.Checksum(w.idx, castagnoli))
-	copy(ftr[20:], runMagic)
+	binary.LittleEndian.PutUint32(ftr[16:], uint32(len(filter)))
+	binary.LittleEndian.PutUint32(ftr[20:], crc32.Checksum(filter, castagnoli))
+	ftr[24] = bloomProbes
+	copy(ftr[28:], runMagic)
 	if _, err := w.bw.Write(ftr[:]); err != nil {
 		return 0, w.fail(err)
 	}
@@ -213,7 +258,8 @@ func (w *runWriter) close() (int64, error) {
 	binary.LittleEndian.PutUint64(hdr[12:], uint64(w.entries))
 	binary.LittleEndian.PutUint32(hdr[20:], uint32(w.blocks))
 	binary.LittleEndian.PutUint32(hdr[24:], uint32(w.blockSize))
-	binary.LittleEndian.PutUint32(hdr[28:], crc32.Checksum(hdr[:28], castagnoli))
+	binary.LittleEndian.PutUint64(hdr[28:], uint64(w.keys))
+	binary.LittleEndian.PutUint32(hdr[36:], crc32.Checksum(hdr[:36], castagnoli))
 	if _, err := w.f.WriteAt(hdr[:], 0); err != nil {
 		return 0, w.fail(err)
 	}
@@ -229,11 +275,18 @@ type runHeader struct {
 	Entries   int64
 	Blocks    int
 	BlockSize int
+	// Keys is the count of distinct (key group, key) pairs.
+	Keys int64
 }
 
 // runReader reads a run. The block index is held as the raw index bytes
 // plus the offset of each record: one []byte and one []uint32, so the
 // collector sees two pointers however many blocks the run has.
+//
+// The filter is resident when the cache lets it be: its bytes are held
+// against the block cache's budget (blockCache.pin). A run whose filter
+// does not fit is read without it, and every lookup probes it as if every
+// key might be there.
 type runReader struct {
 	path   string
 	f      *os.File
@@ -242,9 +295,13 @@ type runReader struct {
 	idx    []byte
 	idxOff []uint32
 	size   int64
+
+	filter       bloomFilter
+	filterProbes int
+	cache        *blockCache
 }
 
-func openRun(path string, id uint64) (*runReader, error) {
+func openRun(path string, id uint64, cache *blockCache) (*runReader, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -259,17 +316,22 @@ func openRun(path string, id uint64) (*runReader, error) {
 		f.Close()
 		return nil, fmt.Errorf("%w: %s is %d bytes", ErrFormat, path, size)
 	}
-	r := &runReader{path: path, f: f, id: id, size: size}
+	r := &runReader{path: path, f: f, id: id, size: size, cache: cache}
 	var hdr [headerSize]byte
 	if _, err := f.ReadAt(hdr[:], 0); err != nil {
 		f.Close()
 		return nil, err
 	}
-	if string(hdr[0:4]) != runMagic || hdr[4] != runVersion {
+	if string(hdr[0:4]) != runMagic {
 		f.Close()
 		return nil, fmt.Errorf("%w: %s: bad header", ErrFormat, path)
 	}
-	if crc32.Checksum(hdr[:28], castagnoli) != binary.LittleEndian.Uint32(hdr[28:]) {
+	if hdr[4] != runVersion {
+		f.Close()
+		return nil, fmt.Errorf("%w: %s is run format version %d, and this build reads only version %d; rebuild the state with a full refresh",
+			ErrFormat, path, hdr[4], runVersion)
+	}
+	if crc32.Checksum(hdr[:36], castagnoli) != binary.LittleEndian.Uint32(hdr[36:]) {
 		f.Close()
 		return nil, fmt.Errorf("%w: %s: header checksum", ErrFormat, path)
 	}
@@ -283,13 +345,14 @@ func openRun(path string, id uint64) (*runReader, error) {
 		Entries:   int64(binary.LittleEndian.Uint64(hdr[12:])),
 		Blocks:    int(binary.LittleEndian.Uint32(hdr[20:])),
 		BlockSize: int(binary.LittleEndian.Uint32(hdr[24:])),
+		Keys:      int64(binary.LittleEndian.Uint64(hdr[28:])),
 	}
 	var ftr [footerSize]byte
 	if _, err := f.ReadAt(ftr[:], size-footerSize); err != nil {
 		f.Close()
 		return nil, err
 	}
-	if string(ftr[20:24]) != runMagic {
+	if string(ftr[28:32]) != runMagic {
 		f.Close()
 		return nil, fmt.Errorf("%w: %s: bad footer", ErrFormat, path)
 	}
@@ -323,6 +386,10 @@ func openRun(path string, id uint64) (*runReader, error) {
 		f.Close()
 		return nil, fmt.Errorf("%w: %s: %d index bytes left over", ErrFormat, path, len(r.idx)-at)
 	}
+	if err := r.loadFilter(ftr, idxOff); err != nil {
+		f.Close()
+		return nil, err
+	}
 	return r, nil
 }
 
@@ -355,7 +422,47 @@ func parseIdx(idx []byte, at int) (g uint16, key string, off int64, length, coun
 	return g, key, off, length, count, at, nil
 }
 
-func (r *runReader) Close() error { return r.f.Close() }
+// loadFilter checks the footer's filter fields and reads the filter, if the
+// cache has room for it.
+func (reader *runReader) loadFilter(footer [footerSize]byte, indexOffset int64) error {
+	length := int(binary.LittleEndian.Uint32(footer[16:]))
+	probes := int(footer[24])
+	offset := indexOffset - int64(length)
+	if length < bloomMinBytes || length&(length-1) != 0 || offset < headerSize {
+		return fmt.Errorf("%w: %s: filter of %d bytes before the index at %d", ErrFormat, reader.path, length, indexOffset)
+	}
+	if probes < 1 || probes > 64 {
+		return fmt.Errorf("%w: %s: filter probes %d", ErrFormat, reader.path, probes)
+	}
+	if !reader.cache.pin(int64(length)) {
+		return nil
+	}
+	filter := make(bloomFilter, length)
+	if _, err := reader.f.ReadAt(filter, offset); err != nil {
+		reader.cache.unpin(int64(length))
+		return err
+	}
+	if crc32.Checksum(filter, castagnoli) != binary.LittleEndian.Uint32(footer[20:]) {
+		reader.cache.unpin(int64(length))
+		return fmt.Errorf("%w: %s: filter checksum", ErrFormat, reader.path)
+	}
+	reader.filter, reader.filterProbes = filter, probes
+	return nil
+}
+
+// mayHold reports whether the run may hold the key with this filterHash.
+// A run read without its filter may hold any key.
+func (reader *runReader) mayHold(hash uint64) bool {
+	return reader.filter == nil || reader.filter.mayContain(hash, reader.filterProbes)
+}
+
+// Close releases the run's file and gives its filter's bytes back to the
+// cache.
+func (reader *runReader) Close() error {
+	reader.cache.unpin(int64(len(reader.filter)))
+	reader.filter = nil
+	return reader.f.Close()
+}
 
 // Header returns the run's header.
 func (r *runReader) Header() runHeader { return r.hdr }
