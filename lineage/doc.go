@@ -2,13 +2,16 @@
 //
 // There are two halves. The static half is derived from a pipeline's bound
 // plan: for every output column, the input columns it depends on and how.
-// It needs no data, so it answers for a project that has never run. The
-// runtime half is derived from a pipeline's checkpoints: for every
-// committed table version, the epochs that produced it and the exact files
-// each of them read.
+// It needs no data and costs an epoch nothing, so it answers for a project
+// that has never run. The runtime half says, for every committed table
+// version, the epochs that produced it and the exact files each of them
+// read; it is recorded beside the table as an epoch runs, and only when a
+// pipeline asks for it (engine.CaptureLineage).
 //
-// Both halves are derived. Nothing here is written during an epoch, so
-// lineage cannot change what a pipeline commits. See ADR-0017.
+// Neither half can change what a pipeline commits: the static half writes
+// nothing at all, and the runtime half's one write is ordered inside the
+// epoch's existing sync group, before anything commits, so it adds no
+// flush and no new ordering. See ADR-0017.
 //
 // # The static half
 //
@@ -46,15 +49,21 @@
 //
 // # The runtime half
 //
-// A [Version] is one committed version of a table: its definition
-// fingerprint, and the [Epoch] list that produced it. An epoch names, per
-// source, the offset range it was read over and the [File] list that range
-// covers. engine.ReadLineage builds these from the table's log and the
-// pipeline's offset records; a source names its files by implementing
-// plan.InputNamer.
+// [Versions] reads a table's committed versions from its location and
+// nothing else: no pipeline, no checkpoints and no service. Each [Version]
+// carries the definition fingerprint it was written under and the [Epoch]
+// list that produced it, and each epoch names, per source, the [File] list
+// it read.
 //
-// An epoch whose offset record has been vacuumed keeps its number and
-// loses its reads: runtime lineage expires with what proves it.
+// What it reads are the [EpochRead] records the engine wrote beside the
+// table while it ran, one per epoch, joined to versions through the table's
+// own log. A source names its files by implementing plan.InputNamer; one
+// that cannot leaves a [Read.Note] saying why, so an empty file list is
+// never mistaken for "it read nothing".
+//
+// The records expire with the table's log cleanup, so their retention is
+// the table's — seven days by default. A version whose records have gone
+// keeps its number and loses its reads.
 //
 // # Stability
 //

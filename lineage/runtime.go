@@ -45,11 +45,16 @@ const (
 // that range names.
 type Read struct {
 	Source string `json:"source"`
-	// From and Upto are the source's offsets, the range (From, Upto].
-	// They are opaque bytes, as the source wrote them; a nil From is the
-	// beginning of the source.
-	From []byte `json:"from,omitempty"`
-	Upto []byte `json:"to,omitempty"`
+	// FromStart says the epoch read this source from its beginning rather
+	// than from where the epoch before it stopped, which is what a
+	// recompute and the first epoch after a full refresh do. Such an
+	// epoch covers what the epochs before it read, so a reader counts it
+	// instead of them, not as well as them.
+	//
+	// The offsets themselves are not kept: they are opaque bytes that
+	// only the source can read, they are large, and the files below are
+	// what they were resolved to.
+	FromStart bool `json:"from_start,omitempty"`
 	// Files are the inputs the source read in that range, sorted by key.
 	Files []File `json:"files,omitempty"`
 	// Note says why Files is empty for a source that cannot name its
@@ -95,4 +100,40 @@ func (version *Version) Files() []Read {
 func SortFiles(files []File) []File {
 	slices.SortFunc(files, func(left, right File) int { return strings.Compare(left.Key, right.Key) })
 	return slices.CompactFunc(files, func(left, right File) bool { return left.Key == right.Key })
+}
+
+// EpochRead is the record a pipeline leaves beside a table for one epoch:
+// what that epoch read for that table. It is the one thing lineage writes
+// while a pipeline runs, and it is written in the epoch's sync group,
+// before the table's own log entry, so it is durable with the epoch and
+// never arrives after the version it describes.
+//
+// It is keyed by epoch and not by version because the epoch is fixed
+// before the epoch runs and a version number is not. A reader joins the
+// two through the table's log, whose commits carry the epoch that wrote
+// each version.
+type EpochRead struct {
+	Epoch    uint64    `json:"epoch"`
+	Time     time.Time `json:"time,omitzero"`
+	Pipeline string    `json:"pipeline"`
+	Table    string    `json:"table"`
+	// Fingerprint is the table's definition in this epoch.
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// Cause is empty for an ordinary epoch, or CauseRecompute or
+	// CauseRefresh.
+	Cause string `json:"cause,omitempty"`
+	// Reads are the sources this table read, sorted by name. A table that
+	// reads no source directly writes no record: what it rests on is the
+	// versions of the tables it reads, which the graph follows.
+	Reads []Read `json:"reads,omitempty"`
+}
+
+// Empty reports whether the record would say nothing.
+func (read *EpochRead) Empty() bool {
+	for _, source := range read.Reads {
+		if len(source.Files) > 0 || source.Note != "" {
+			return false
+		}
+	}
+	return true
 }

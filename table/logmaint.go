@@ -117,6 +117,11 @@ type CleanLogResult struct {
 	// Cutoff is the time the run measured against: a log entry is deleted
 	// only when every version at or after it is outside the window.
 	Cutoff time.Time
+	// LineageDeleted is the number of lineage records the run deleted
+	// with those entries: a version whose commit is gone cannot be given
+	// the epochs that produced it, so its lineage describes nothing. This
+	// is what keeps lineage retention in step with the log's.
+	LineageDeleted int
 	// DryRun reports whether the entries were counted but not deleted.
 	DryRun bool
 }
@@ -189,6 +194,11 @@ func CleanLog(ctx context.Context, location string, opts ...VacuumOption) (Clean
 			result.EntriesDeleted++
 		}
 		result.OldestVersion = version
+		if !cfg.dryRun {
+			if result.LineageDeleted, err = store.expireLineageBelow(ctx, version); err != nil {
+				return CleanLogResult{}, err
+			}
+		}
 		return result, nil
 	}
 	return result, nil

@@ -13,8 +13,10 @@ go run ./examples/table-lineage -dir ./demo  # choose the folder (new or empty)
 
 ## What it shows
 
-Lineage has two halves, and both are derived. Nothing is written while an
-epoch runs, so lineage cannot change what a pipeline commits.
+Lineage has two halves. Column lineage is derived from the definition and
+costs an epoch nothing. File lineage is recorded while an epoch runs, and
+only when a pipeline asks for it. Neither can change what a pipeline
+commits.
 
 **Column lineage comes from the plan.** `observe.Describe` compiles the
 pipeline and gives each table a `lineage.Table`: for every output column,
@@ -38,13 +40,20 @@ per table. `Sources` walks a column back to the source columns it rests
 on, through every table in between and across pipelines; `Impact` walks
 the other way, which is the question to ask before changing a column.
 
-**File lineage comes from the logs.** `engine.ReadLineage` answers "what
-did version N read" from three things already on disk: the table's log
-says which epoch wrote version N, the engine's offset record says the
-range each source was read over in that epoch, and the file source turns
-that range back into the files it covers. Because an epoch's range is
-fixed before the epoch runs, a crash and replay of that epoch reads the
+**File lineage is recorded as the epoch runs.** With
+`engine.CaptureLineage()` each epoch writes, beside every table it feeds,
+one small record of the files it read for that table.
+`lineage.Versions(ctx, location)` reads them back and joins them to
+versions through the table's own log — from the table's folder alone, with
+no pipeline, no checkpoints and no service. The write is ordered inside the
+epoch's existing sync group and placed before anything commits, so a
+version in the log always implies it, and because an epoch's offset range
+is fixed before the epoch runs, a crash and replay of that epoch reads the
 same range and names the same files once.
+
+It is off by default: it costs one object per table per epoch, and a
+pipeline that does not ask for it writes exactly what it wrote before. The
+records expire with the table's own log cleanup.
 
 **Snapshots live in the lake.** `lineage.Open(lake).Write` stores one
 snapshot per table and definition fingerprint under
@@ -59,5 +68,6 @@ a terminal:
 stream lineage DIR                      # every table's columns and where they come from
 stream lineage DIR by_region.total      # trace one column to its sources
 stream lineage DIR paid.amount --impact # every column that depends on it
+stream run DIR --lineage                # record what each epoch reads
 stream lineage DIR paid --version 2     # the epochs and files behind version 2
 ```

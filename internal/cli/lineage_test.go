@@ -232,15 +232,16 @@ func TestLineageSnapshotsPerFingerprint(t *testing.T) {
 	}
 }
 
-// runProject runs a project once through the engine, as `stream run --once`
-// does, and returns its folder.
+// runProject runs a project once through the engine, as
+// `stream run --once --lineage` does, and returns its folder.
 func runProject(t *testing.T, dir string) {
 	t.Helper()
 	loaded, err := loadProject(dir, loadOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner := engine.New(engine.Checkpoints(loaded.checkpoints), engine.Logger(slog.New(slog.DiscardHandler)))
+	runner := engine.New(engine.Checkpoints(loaded.checkpoints), engine.Logger(slog.New(slog.DiscardHandler)),
+		engine.CaptureLineage())
 	for _, pipeline := range loaded.pipelines {
 		if err := runner.Add(pipeline.p, engine.Triggered()); err != nil {
 			t.Fatal(err)
@@ -316,7 +317,8 @@ func TestLineageAfterFullRefresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner := engine.New(engine.Checkpoints(loaded.checkpoints), engine.Logger(slog.New(slog.DiscardHandler)))
+	runner := engine.New(engine.Checkpoints(loaded.checkpoints), engine.Logger(slog.New(slog.DiscardHandler)),
+		engine.CaptureLineage())
 	for _, pipeline := range loaded.pipelines {
 		if err := runner.Add(pipeline.p, engine.Triggered(), engine.FullRefresh()); err != nil {
 			t.Fatal(err)

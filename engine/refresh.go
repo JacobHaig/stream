@@ -180,7 +180,7 @@ func (r *runner) fullRefresh(ctx context.Context, sh shape) error {
 		r.def.refreshed = true // FullRefresh applies to one Run only
 	}
 	r.refresh = nil
-	r.refreshCause = m.Cause
+	r.refreshCause, r.refreshedAt = m.Cause, m.Base
 	r.ev.emit(Event{Type: EventFullRefresh, Epoch: m.Base, Cause: m.Cause,
 		Message: fmt.Sprintf("sinks reset, tables dropped, checkpoints deleted; epochs continue after %d", m.Base)})
 	return nil

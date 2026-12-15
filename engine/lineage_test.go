@@ -4,12 +4,14 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	dyn "github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/internal/crashfs"
 	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/storage"
+	"github.com/uhstray-io/stream/table"
 )
 
 // lineageLake is one streaming table over a landing folder: the smallest
@@ -20,24 +22,10 @@ func lineagePipeline(lake *lake) *dyn.Pipeline {
 	return pipeline
 }
 
-// sourcesOf returns a pipeline's sources by name, which ReadLineage needs
-// to name the files an epoch read.
-func sourcesOf(t *testing.T, pipeline *dyn.Pipeline) map[string]plan.Source {
-	t.Helper()
-	planned, err := pipeline.Plan()
-	if err != nil {
-		t.Fatal(err)
-	}
-	out := map[string]plan.Source{}
-	for _, table := range planned.Tables {
-		walkSources(table.Query, func(src plan.Source) { out[src.Name()] = src })
-	}
-	return out
-}
-
+// runOnce runs one pass with a fresh engine, capturing runtime lineage.
 func runOnce(t *testing.T, lake *lake, pipeline *dyn.Pipeline) error {
 	t.Helper()
-	runner := New(testOpts(lake.ckpt)...)
+	runner := New(testOpts(lake.ckpt, CaptureLineage())...)
 	if err := runner.Add(pipeline, Triggered()); err != nil {
 		t.Fatal(err)
 	}
@@ -47,10 +35,9 @@ func runOnce(t *testing.T, lake *lake, pipeline *dyn.Pipeline) error {
 // versionsOf reads the runtime lineage of a table of a running lake.
 func versionsOf(t *testing.T, lake *lake, pipeline *dyn.Pipeline, name string) []lineage.Version {
 	t.Helper()
-	versions, err := ReadLineage(t.Context(), LineageOptions{Checkpoints: lake.ckpt, Pipeline: pipeline.Name(),
-		Location: plan.TableLocation(lake.storage, name), Table: name, Sources: sourcesOf(t, pipeline)})
+	versions, err := lineage.Versions(t.Context(), plan.TableLocation(lake.storage, name), lineage.VersionOptions{})
 	if err != nil {
-		t.Fatalf("ReadLineage: %v", err)
+		t.Fatalf("lineage.Versions: %v", err)
 	}
 	return versions
 }
@@ -66,8 +53,7 @@ func TestLineagePerVersionFiles(t *testing.T) {
 	if err := runOnce(t, lake, lineagePipeline(lake)); err != nil {
 		t.Fatal(err)
 	}
-	versions, err := ReadLineage(t.Context(), LineageOptions{Checkpoints: lake.ckpt, Pipeline: "ingest",
-		Location: plan.TableLocation(lake.storage, "raw"), Table: "raw", Sources: sourcesOf(t, lineagePipeline(lake))})
+	versions, err := lineage.Versions(t.Context(), plan.TableLocation(lake.storage, "raw"), lineage.VersionOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,9 +149,12 @@ func TestLineageReplayedEpochNamesEachFileOnce(t *testing.T) {
 	}
 }
 
-// Runtime lineage expires with the checkpoints it is derived from, which
-// is how its retention follows vacuum: nothing outlives what proves it.
-func TestLineageExpiresWithTheCheckpoints(t *testing.T) {
+// Runtime lineage lives beside the table and expires with the table's own
+// log, not with the pipeline's checkpoints: the checkpoints are pruned
+// after a few epochs, while a table keeps its versions for the retention
+// period. A version whose commit is gone from the log can no longer be
+// given its epochs, so its lineage has nothing left to describe.
+func TestLineageExpiresWithTheTable(t *testing.T) {
 	lake := newLake(t)
 	for range 3 {
 		lake.drop(`{"id":1}`)
@@ -173,10 +162,9 @@ func TestLineageExpiresWithTheCheckpoints(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	location := plan.TableLocation(lake.storage, "raw")
 	read := func() []lineage.Version {
-		versions, err := ReadLineage(t.Context(), LineageOptions{Checkpoints: lake.ckpt, Pipeline: "ingest",
-			Location: plan.TableLocation(lake.storage, "raw"), Table: "raw",
-			Sources: sourcesOf(t, lineagePipeline(lake))})
+		versions, err := lineage.Versions(t.Context(), location, lineage.VersionOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -188,10 +176,11 @@ func TestLineageExpiresWithTheCheckpoints(t *testing.T) {
 	}
 	for _, version := range before {
 		if len(version.Epochs) == 0 || len(version.Epochs[0].Reads) == 0 {
-			t.Fatalf("version %d has no reads before pruning", version.Version)
+			t.Fatalf("version %d has no reads before the log is cleaned", version.Version)
 		}
 	}
-	// Prune the checkpoints of the first two epochs, as vacuum does.
+
+	// Pruning the checkpoints changes nothing: the records are not there.
 	root, err := openBucketForTest(t, lake.ckpt)
 	if err != nil {
 		t.Fatal(err)
@@ -199,19 +188,77 @@ func TestLineageExpiresWithTheCheckpoints(t *testing.T) {
 	if err := (checkpoints{root}).prune(t.Context(), 3); err != nil {
 		t.Fatal(err)
 	}
-	// The versions are still in the table's own log; what they read is
-	// not, because the offset records that proved it are gone.
+	for _, version := range before {
+		if got := len(read()); got != 3 {
+			t.Fatalf("after pruning the checkpoints, raw has %d versions, want 3", got)
+		}
+		if len(version.Epochs) == 0 {
+			t.Errorf("version %d lost its epochs when the checkpoints were pruned", version.Version)
+		}
+	}
+
+	// What expires it is the table's own maintenance, with the epoch of
+	// the oldest commit still in the log: a version whose commit is gone
+	// cannot be given its epochs, so its lineage describes nothing. Here
+	// that floor is epoch 3.
+	deleted, err := table.ExpireLineage(t.Context(), location, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deleted != 2 {
+		t.Errorf("expired %d lineage records, want the 2 below epoch 3", deleted)
+	}
 	for _, version := range read() {
 		reads := 0
 		for _, epoch := range version.Epochs {
 			reads += len(epoch.Reads)
 		}
 		if version.Version < 3 && reads != 0 {
-			t.Errorf("version %d still reports %d reads after pruning", version.Version, reads)
+			t.Errorf("version %d still reports %d reads after they expired", version.Version, reads)
 		}
 		if version.Version == 3 && reads == 0 {
-			t.Errorf("version 3 lost its reads, which were not pruned")
+			t.Errorf("version 3 lost its reads, which did not expire")
 		}
+	}
+
+}
+
+// The log cleanup expires lineage with the entries it deletes, so the two
+// always retain the same stretch of history and neither outlives the
+// other. It runs from table.Maintain, off the commit path.
+func TestLineageExpiresWithTheLogCleanup(t *testing.T) {
+	lake := newLake(t)
+	for range 3 {
+		lake.drop(`{"id":1}`)
+		if err := runOnce(t, lake, lineagePipeline(lake)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	location := plan.TableLocation(lake.storage, "raw")
+	// A checkpoint gives the cleanup a boundary to stop at; with no
+	// retention every version below it is outside the window.
+	if _, err := table.Checkpoint(t.Context(), location); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond) // the cutoff is "now"; let the commits fall behind it
+	cleaned, err := table.CleanLog(t.Context(), location, table.Retention(time.Millisecond),
+		table.AllowShortRetention())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleaned.EntriesDeleted == 0 {
+		t.Fatalf("the cleanup deleted no log entry, so it expired no lineage: %+v", cleaned)
+	}
+	if cleaned.LineageDeleted != cleaned.EntriesDeleted {
+		t.Errorf("the cleanup deleted %d log entries but %d lineage records",
+			cleaned.EntriesDeleted, cleaned.LineageDeleted)
+	}
+	epochs, err := table.LineageEpochs(t.Context(), location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(epochs) != 0 {
+		t.Errorf("lineage records %v outlived the log entries they belong to", epochs)
 	}
 }
 

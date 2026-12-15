@@ -141,21 +141,11 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	}
 
 	// 6. The runtime half: for each committed version of paid, the epochs
-	//    that produced it and the files each of them read. Nothing was
-	//    written to record this. It is derived from the offset range the
-	//    engine fixed before each epoch ran and from the table's own log,
-	//    so a crash and replay cannot count a file twice.
-	sources, err := engine.SourcesOf(pipeline)
-	if err != nil {
-		return err
-	}
-	versions, err := engine.ReadLineage(ctx, engine.LineageOptions{
-		Checkpoints: checkpoints,
-		Pipeline:    pipeline.Name(),
-		Location:    pipeline.TableLocation("paid"),
-		Table:       "paid",
-		Sources:     sources,
-	})
+	//    that produced it and the files each of them read. It takes the
+	//    table's location and nothing else -- no pipeline, no checkpoints
+	//    and no service -- because each epoch leaves a small record of
+	//    what it read beside the table, before anything commits.
+	versions, err := lineage.Versions(ctx, pipeline.TableLocation("paid"), lineage.VersionOptions{})
 	if err != nil {
 		return err
 	}
@@ -172,7 +162,7 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 		}
 	}
 
-	// 7. A snapshot per table, under the lake, keyed by the definition
+	// 7. A static snapshot per table, under the lake, keyed by the definition
 	//    fingerprint. It is a plain file: no service has to be running to
 	//    read it, and an older definition's snapshot stays readable.
 	store := lineage.Open(lake)
@@ -219,7 +209,10 @@ func short(fingerprint string) string {
 // runOnce runs the pipeline with a new engine until it has read the files
 // that are there, as a daily job would.
 func runOnce(ctx context.Context, pipeline *stream.Pipeline, checkpoints string) error {
-	pipelineEngine := engine.New(engine.Checkpoints(checkpoints))
+	// CaptureLineage makes each epoch record what it read for each table.
+	// It is off by default: it is the one part of lineage that costs an
+	// epoch anything, one small object per table.
+	pipelineEngine := engine.New(engine.Checkpoints(checkpoints), engine.CaptureLineage())
 	if err := pipelineEngine.Add(pipeline, engine.Triggered()); err != nil {
 		return err
 	}

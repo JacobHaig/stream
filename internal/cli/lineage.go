@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/uhstray-io/stream/engine"
 	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
@@ -79,13 +78,16 @@ func showLineage(ctx context.Context, env *Env, dir, storage string, ask lineage
 		printErrors(env, env.Stderr, splitErrors(err))
 		return failed
 	}
-	graph, pipelines, err := projectLineage(ctx, loaded)
+	if ask.version != 0 {
+		// A version's reads are recorded beside the table, so this
+		// needs no compiled plan and answers for a definition that has
+		// since changed.
+		return showVersionLineage(ctx, env, loaded, ask)
+	}
+	graph, _, err := projectLineage(ctx, loaded)
 	if err != nil {
 		printErrors(env, env.Stderr, splitErrors(err))
 		return failed
-	}
-	if ask.version != 0 {
-		return showVersionLineage(ctx, env, loaded, pipelines, ask)
 	}
 	if ask.write {
 		store := lineage.Open(loaded.storage)
@@ -323,15 +325,12 @@ func printImpact(env *Env, graph *lineage.Graph, ask lineageQuery) error {
 
 // showVersionLineage prints the runtime lineage of one table version: the
 // epochs that produced it and the files each of them read.
-func showVersionLineage(ctx context.Context, env *Env, loaded *project, sources map[string]map[string]plan.Source,
-	ask lineageQuery) error {
-	owner := loaded.pipelineOf(ask.table)
-	if owner == nil {
+func showVersionLineage(ctx context.Context, env *Env, loaded *project, ask lineageQuery) error {
+	if loaded.pipelineOf(ask.table) == nil {
 		return fmt.Errorf("no table named %s in %s", ask.table, loaded.root)
 	}
-	versions, err := engine.ReadLineage(ctx, engine.LineageOptions{Checkpoints: loaded.checkpoints,
-		Pipeline: owner.name, Location: loaded.tableLocation(ask.table), Table: ask.table,
-		Version: ask.version, Sources: sources[owner.name]})
+	versions, err := lineage.Versions(ctx, loaded.tableLocation(ask.table),
+		lineage.VersionOptions{Version: ask.version})
 	if err != nil {
 		return err
 	}

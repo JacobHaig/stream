@@ -91,7 +91,7 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 
 | ADR | Decision | Status | Record |
 |-----|----------|--------|--------|
-| [ADR-0017](2026/2026-12.md#adr-0017--derive-lineage-from-the-plan-and-the-logs-write-only-static-snapshots) | Column lineage derived from the bound plan; runtime lineage derived from the offset log and the table log, never captured | Proposed | 2026-12 |
+| [ADR-0017](2026/2026-12.md#adr-0017--derive-column-lineage-from-the-plan-record-an-epochs-reads-beside-the-table-it-wrote) | Column lineage derived from the bound plan; an epoch records its reads beside the table, in the epoch's sync group, off by default | Proposed | 2026-12 |
 
 ### Operations
 
