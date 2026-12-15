@@ -32,9 +32,9 @@ func committedEpochs(t *testing.T, ckpt, pipeline string) map[uint64]Event {
 // plannedAt is when epoch started planning, as its offset record says.
 func plannedAt(t *testing.T, ckpt string, epoch uint64) time.Time {
 	t.Helper()
-	record, ok, err := (checkpoints{mustSub(t, ckpt, "metered")}).readOffsets(t.Context(), epoch)
-	if err != nil || !ok {
-		t.Fatalf("offset record of epoch %d: found %v, %v", epoch, ok, err)
+	record, found, err := (checkpoints{mustSub(t, ckpt, "metered")}).readOffsets(t.Context(), epoch)
+	if err != nil || !found {
+		t.Fatalf("offset record of epoch %d: found %v, %v", epoch, found, err)
 	}
 	return record.Time
 }
@@ -109,8 +109,8 @@ func TestEventLogCarriesOffsetLogStage(t *testing.T) {
 	testLake.mustRun(metered(testLake))
 
 	planned := lastCommit(t, testLake.ckpt, "metered")
-	offsetLog, ok := stage(planned, "offset_log")
-	if !ok || offsetLog.DurationUS < 0 {
+	offsetLog, found := stage(planned, "offset_log")
+	if !found || offsetLog.DurationUS < 0 {
 		t.Fatalf("an epoch planned in this run has stages %+v, want an offset_log stage", planned.Stages)
 	}
 	if planned.Stages[0].Name != "plan" || planned.Stages[1].Name != "offset_log" {
@@ -132,10 +132,10 @@ func TestEventLogCarriesOffsetLogStage(t *testing.T) {
 	}
 	testLake.mustRun(metered(testLake))
 	replayed := committedEpochs(t, testLake.ckpt, "metered")[2]
-	if _, ok := stage(replayed, "offset_log"); ok {
+	if _, found := stage(replayed, "offset_log"); found {
 		t.Errorf("a replayed plan reports stages %+v; it wrote no offset log", replayed.Stages)
 	}
-	if _, ok := stage(replayed, "plan"); !ok {
+	if _, found := stage(replayed, "plan"); !found {
 		t.Errorf("a replayed plan reports stages %+v, want a plan stage", replayed.Stages)
 	}
 }
@@ -149,8 +149,8 @@ func TestEventLogCarriesStateCommitTime(t *testing.T) {
 	testLake.mustRun(metered(testLake))
 
 	committed := lastCommit(t, testLake.ckpt, "metered")
-	checkpoint, ok := stage(committed, "checkpoint")
-	if !ok {
+	checkpoint, found := stage(committed, "checkpoint")
+	if !found {
 		t.Fatalf("no checkpoint stage in %+v", committed.Stages)
 	}
 	// The stage is reported in whole microseconds.

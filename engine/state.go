@@ -217,8 +217,8 @@ func (r *runner) saveState(ctx context.Context, epoch uint64) (*stateManifest, e
 	}
 	wg.Wait()
 	r.stateCommit = make(map[dataflow.NodeID]time.Duration, len(written))
-	for i, id := range written {
-		r.stateCommit[id] = took[i]
+	for i, node := range written {
+		r.stateCommit[node] = took[i]
 	}
 	for _, err := range errs { // the first error in node order
 		if err != nil {
