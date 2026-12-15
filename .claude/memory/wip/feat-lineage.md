@@ -4,3 +4,5 @@
   Runtime lineage lived only in the pipeline's checkpoints, which prune
 - 2026-12-14 · feat/lineage · docs(lineage): correct the comments the retention rework left behind (6 files)
   Several comments still described the first design, where runtime lineage
+- 2026-12-14 · feat/lineage · test(files): name a source's inputs under test, and list lineage as a package (5 files)
+  Inputs is what makes a committed version's lineage exact, and it was the
