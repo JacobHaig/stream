@@ -17,3 +17,5 @@
   Most options are a bare noun (engine.Logger, server.Opener), yet a few said
 - 2026-12-15 · refactor/p6-api · refactor(budget)!: New is NewTracker (4 files)
   budget.New returned a Tracker, not a Budget. freshness already says
+- 2026-12-15 · refactor/p6-api · refactor(table)!: one report of a writer's last commit (5 files)
+  LastCommitBytes was the sum of two fields LastCommit already returns.

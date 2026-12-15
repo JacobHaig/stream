@@ -34,7 +34,7 @@ const (
 	// FailOnNewColumns stops with an error when a new field appears.
 	FailOnNewColumns = row.FailOnNewColumns
 	// NoEvolution keeps the schema and drops new fields.
-	NoEvolution = row.None
+	NoEvolution = row.NoEvolution
 )
 
 // sources makes the sources of both front ends, so that ReadFiles in Go and

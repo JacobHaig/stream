@@ -115,7 +115,7 @@ reflection. Each batch carries its `row.Schema`. Columns are only ever
 appended, so a row written under an old schema is the same row under a newer
 one. Sources infer the schema from the data and evolve it by mode
 (`AddNewColumns` by default, `Rescue` into `_rescued_data`,
-`FailOnNewColumns`, `None`); `int` widens to `float`.
+`FailOnNewColumns`, `NoEvolution`); `int` widens to `float`.
 
 Both front ends bind into package `plan`: scans, filters, projections (with
 a live `*` that follows new columns), joins (inner, outer, semi, anti,

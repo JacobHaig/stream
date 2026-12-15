@@ -125,12 +125,12 @@ func TestJSONRowsModes(t *testing.T) {
 		wantLine(t, readErr(rr), 1, row.ErrTypeConflict)
 	})
 	t.Run("none", func(t *testing.T) {
-		rr := JSONRows(strings.NewReader(`{"id":1,"x":1,"y":{"a":1}}`+"\n"+`{"x":2,"id":2}`), WithSchema(base), WithEvolution(row.None))
+		rr := JSONRows(strings.NewReader(`{"id":1,"x":1,"y":{"a":1}}`+"\n"+`{"x":2,"id":2}`), WithSchema(base), WithEvolution(row.NoEvolution))
 		rows := readAll(t, rr)
 		if !rr.Schema().Equal(base) || rows[0] != row.Make(row.Int(1)) || rows[1] != row.Make(row.Int(2)) {
 			t.Fatalf("none: %v %s", rows, rr.Schema())
 		}
-		rr = JSONRows(strings.NewReader(`{"id":1.5}`), WithSchema(base), WithEvolution(row.None))
+		rr = JSONRows(strings.NewReader(`{"id":1.5}`), WithSchema(base), WithEvolution(row.NoEvolution))
 		wantLine(t, readErr(rr), 1, row.ErrTypeConflict)
 	})
 	t.Run("rescue", func(t *testing.T) {
@@ -325,7 +325,7 @@ func FuzzJSONRows(f *testing.F) {
 	f.Add(`{"a":1}{"b":2}`)
 	f.Add("{\"a\":123456789012345678901234567890,\"a\":true}\n\n")
 	f.Fuzz(func(t *testing.T, in string) {
-		for _, mode := range []row.Evolution{row.AddNewColumns, row.Rescue, row.None} {
+		for _, mode := range []row.Evolution{row.AddNewColumns, row.Rescue, row.NoEvolution} {
 			rr := JSONRows(strings.NewReader(in), WithEvolution(mode))
 			for r, err := range rr.All() {
 				if err != nil {

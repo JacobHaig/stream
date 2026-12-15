@@ -82,7 +82,7 @@ func TestRowsParallelDecodeIsSequential(t *testing.T) {
 			from = to
 		}
 	}
-	for _, mode := range []row.Evolution{row.AddNewColumns, row.Rescue, row.FailOnNewColumns, row.None} {
+	for _, mode := range []row.Evolution{row.AddNewColumns, row.Rescue, row.FailOnNewColumns, row.NoEvolution} {
 		for _, skip := range []bool{false, true} {
 			want := run(1, mode, skip)
 			for _, procs := range []int{2, 8} {
@@ -227,7 +227,7 @@ func TestRowsSplitFileIsSequential(t *testing.T) {
 		}
 		return o
 	}
-	for _, mode := range []row.Evolution{row.AddNewColumns, row.Rescue, row.FailOnNewColumns, row.None} {
+	for _, mode := range []row.Evolution{row.AddNewColumns, row.Rescue, row.FailOnNewColumns, row.NoEvolution} {
 		for _, skip := range []bool{false, true} {
 			want := run(1, mode, skip)
 			for _, procs := range []int{3, 8} {
