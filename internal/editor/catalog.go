@@ -209,7 +209,8 @@ func init() {
 		Inputs: rowsIn, Outputs: rowsOut,
 		Fields: []Field{
 			{Name: "name", Label: "New column", Type: FieldText, Required: true, Placeholder: "amount_usd"},
-			{Name: "expression", Label: "Is", Type: FieldExpression, Required: true, Placeholder: "amount * rate"},
+			{Name: "expression", Label: "Computed as", Type: FieldExpression, Required: true, Placeholder: "amount * rate",
+				Help: "An expression over the columns coming in."},
 		},
 		Summary: func(node *Node) string {
 			name, expression := node.Field("name"), node.Field("expression")
@@ -268,7 +269,7 @@ func init() {
 		Inputs:   []Port{{Name: "left", Label: "Left"}, {Name: "right", Label: "Right"}},
 		Outputs:  rowsOut,
 		Fields: []Field{
-			{Name: "kind", Label: "Kind", Type: FieldChoice, Required: true,
+			{Name: "kind", Label: "Join type", Type: FieldChoice, Required: true,
 				Choices: []string{"inner", "left", "right", "full"}, Default: "inner"},
 			{Name: "on", Label: "Matching rows where", Type: FieldExpression, Required: true,
 				Placeholder: "left_rows.nodeID = right_rows.customer_id"},
