@@ -15,3 +15,5 @@
   NormalizeLocation and DecisionFullRefresh repeated table's and engine's.
 - 2026-12-15 · refactor/p6-api · refactor!: name an option after what it sets (31 files)
   Most options are a bare noun (engine.Logger, server.Opener), yet a few said
+- 2026-12-15 · refactor/p6-api · refactor(budget)!: New is NewTracker (4 files)
+  budget.New returned a Tracker, not a Budget. freshness already says
