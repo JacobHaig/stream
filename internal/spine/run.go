@@ -101,17 +101,22 @@ type runWriter struct {
 	any     bool
 	err     error
 
-	// filter is sized for keyBound keys and folded to keys at close.
+	// filter is sized for keyBound keys and folded to keys at close. Its
+	// bytes are held against cache until then.
 	filter   bloomFilter
 	keyBound int64
 	keys     int64
 	lastHash uint64
+	cache    *blockCache
+	held     int64
 }
 
 // newRunWriter starts a run of at most keyBound distinct (key group, key)
 // pairs. The bound sizes the filter before the keys are seen; a flush knows
 // it from the buffer's entry count and a merge from its runs' key counts.
-func newRunWriter(path string, blockSize, writeAhead int, keyBound int64) (*runWriter, error) {
+// The filter's bytes are held against the block cache while the run is
+// written.
+func newRunWriter(path string, blockSize, writeAhead int, keyBound int64, cache *blockCache) (*runWriter, error) {
 	if blockSize <= 0 {
 		blockSize = defaultBlockSize
 	}
@@ -125,13 +130,23 @@ func newRunWriter(path string, blockSize, writeAhead int, keyBound int64) (*runW
 		f: f, bw: bufio.NewWriterSize(f, writeAhead), path: path,
 		blockSize: blockSize, off: headerSize,
 		block:  make([]byte, 0, blockSize),
-		filter: newBloomFilter(keyBound), keyBound: keyBound,
+		filter: newBloomFilter(keyBound), keyBound: keyBound, cache: cache,
 	}
 	if _, err := w.bw.Write(make([]byte, headerSize)); err != nil {
 		f.Close()
 		return nil, err
 	}
+	w.held = int64(len(w.filter))
+	cache.reserve(w.held)
 	return w, nil
+}
+
+// abandon gives up a run that will not be closed, after an error. The file
+// is left for prune, since no manifest names it.
+func (writer *runWriter) abandon() {
+	writer.cache.unpin(writer.held)
+	writer.held = 0
+	writer.f.Close()
 }
 
 func (w *runWriter) fail(err error) error {
@@ -214,7 +229,7 @@ func (w *runWriter) flushBlock() error {
 
 // close finishes the run, makes it durable and returns its size in bytes.
 func (w *runWriter) close() (int64, error) {
-	defer w.f.Close()
+	defer w.abandon()
 	if err := w.flushBlock(); err != nil {
 		return 0, err
 	}

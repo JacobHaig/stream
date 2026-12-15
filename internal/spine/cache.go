@@ -94,12 +94,24 @@ func (cache *blockCache) pin(bytes int64) bool {
 	if cache == nil || cache.pinned+bytes > cache.budget/filterShare {
 		return false
 	}
-	cache.pinned += bytes
-	cache.evict()
+	cache.reserve(bytes)
 	return true
 }
 
-// unpin gives back what pin held.
+// reserve holds bytes for the filter a run writer is building, evicting
+// blocks to make room. Unlike pin it never refuses: a run is written with
+// its filter whatever the cache holds, so that its bytes depend on its keys
+// alone. Only when filters outgrow the whole budget does the spine hold
+// more than Footprint.
+func (cache *blockCache) reserve(bytes int64) {
+	if cache == nil {
+		return
+	}
+	cache.pinned += bytes
+	cache.evict()
+}
+
+// unpin gives back what pin or reserve held.
 func (cache *blockCache) unpin(bytes int64) {
 	if cache != nil {
 		cache.pinned -= bytes

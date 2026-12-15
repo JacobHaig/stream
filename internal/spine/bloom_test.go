@@ -218,7 +218,8 @@ func TestCorruptFilterIsCaught(t *testing.T) {
 
 // Filters are held inside the block cache's budget, at most half of it. A
 // run whose filter does not fit is probed without one, and lookups stay
-// right. Closing the spine gives every filter byte back.
+// right. A writer's filter is given back when its run is closed, and
+// closing the spine gives back the rest.
 func TestFiltersStayInsideTheCacheBudget(t *testing.T) {
 	const cacheBudget = 8 << 10
 	store, err := Open(t.TempDir(), Options{MemBudget: 1 << 20, CacheBudget: cacheBudget, BlockSize: 512, Fanout: 64, Groups: 64})
@@ -243,7 +244,7 @@ func TestFiltersStayInsideTheCacheBudget(t *testing.T) {
 	if pinned := store.cache.pinned; pinned > cacheBudget/filterShare {
 		t.Fatalf("filters hold %d bytes, over their %d-byte share of the cache", pinned, cacheBudget/filterShare)
 	}
-	withFilter, without := 0, 0
+	withFilter, without, resident := 0, 0, int64(0)
 	for _, level := range store.levels {
 		for _, run := range level {
 			if run.filter == nil {
@@ -251,7 +252,11 @@ func TestFiltersStayInsideTheCacheBudget(t *testing.T) {
 			} else {
 				withFilter++
 			}
+			resident += int64(len(run.filter))
 		}
+	}
+	if pinned := store.cache.pinned; pinned != resident {
+		t.Fatalf("the cache holds %d bytes for filters, but the open runs' filters are %d: a writer did not give its filter back", pinned, resident)
 	}
 	if withFilter == 0 || without == 0 {
 		t.Fatalf("%d runs have a filter and %d do not, want some of each at this budget", withFilter, without)

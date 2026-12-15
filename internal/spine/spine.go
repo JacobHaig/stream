@@ -61,9 +61,9 @@ type Options struct {
 //
 // A merge reads Fanout runs plus the write buffer and writes one run, so
 // Fanout+2 block buffers are in hand at the worst moment. The runs' Bloom
-// filters are held inside the block cache's budget. Everything else the
-// spine holds is a slice header or an index record, and the filter of the
-// one run being written, which is why the write buffer and the block cache
+// filters, and the filter of the run being written, are held inside the
+// block cache's budget. Everything else the spine holds is a slice header
+// or an index record, which is why the write buffer and the block cache
 // are nearly the whole of it.
 //
 // This is the number a worker derives its runtime memory limit from. The
@@ -467,6 +467,7 @@ func (s *Spine) flush() error {
 	}
 	for i := range s.buf.len() {
 		if err := w.add(s.buf.at(i)); err != nil {
+			w.abandon()
 			return err
 		}
 	}
@@ -492,7 +493,7 @@ func (s *Spine) newRun(keyBound int64) (*runWriter, string, error) {
 	name := runName(s.seq)
 	s.seq++
 	path := filepath.Join(s.dir, runsDir, name)
-	w, err := newRunWriter(path, s.opt.BlockSize, s.opt.WriteAhead, keyBound)
+	w, err := newRunWriter(path, s.opt.BlockSize, s.opt.WriteAhead, keyBound, s.cache)
 	return w, path, err
 }
 
@@ -591,14 +592,17 @@ func (s *Spine) mergeRuns(runs []*runReader) (*runReader, error) {
 	for m.next() {
 		if err := w.add(m.cur()); err != nil {
 			m.close()
+			w.abandon()
 			return nil, err
 		}
 	}
 	if err := m.err(); err != nil {
 		m.close()
+		w.abandon()
 		return nil, err
 	}
 	if err := m.close(); err != nil {
+		w.abandon()
 		return nil, err
 	}
 	r, err := s.closeRun(w, path)
