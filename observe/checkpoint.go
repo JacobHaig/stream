@@ -30,9 +30,7 @@ type offsetInfo struct {
 	Unit    string
 }
 
-// parseOffset reads the known offset encodings. A files offset written
-// before the read watermark lists every file it read ({"files": [...]});
-// one written since counts them ({"read": n}).
+// parseOffset reads the known offset encodings.
 func parseOffset(off []byte) (offsetInfo, bool) {
 	if len(off) == 0 {
 		return offsetInfo{}, true
@@ -40,7 +38,6 @@ func parseOffset(off []byte) (offsetInfo, bool) {
 	var o struct {
 		Read    *int64             `json:"read"`
 		Recent  *[]json.RawMessage `json:"recent"`
-		Files   *[]json.RawMessage `json:"files"`
 		Version *int64             `json:"version"`
 	}
 	if json.Unmarshal(off, &o) != nil {
@@ -51,8 +48,6 @@ func parseOffset(off []byte) (offsetInfo, bool) {
 		return offsetInfo{Files: *o.Read, Unit: "files"}, true
 	case o.Recent != nil:
 		return offsetInfo{Files: int64(len(*o.Recent)), Unit: "files"}, true
-	case o.Files != nil:
-		return offsetInfo{Files: int64(len(*o.Files)), Unit: "files"}, true
 	case o.Version != nil:
 		return offsetInfo{Version: *o.Version, Unit: "versions"}, true
 	}

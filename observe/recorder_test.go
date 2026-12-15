@@ -36,7 +36,7 @@ func runFrom(recorder *Recorder, base time.Time, epoch uint64, rows int) {
 	handle(engine.Event{Time: after(0), Pipeline: "shop", Type: engine.EventRunStarted, Message: "triggered"})
 	handle(engine.Event{Time: after(1), Pipeline: "shop", Type: engine.EventTableDecision, Table: "gold", Decision: engine.DecisionRecompute, Message: "definition changed"})
 	handle(engine.Event{Time: after(10), Pipeline: "shop", Type: engine.EventEpochPlanned, Epoch: epoch,
-		Sources: []engine.SourceEvent{{Name: "raw", To: []byte(`{"files":[{"key":"a"}]}`)}}})
+		Sources: []engine.SourceEvent{{Name: "raw", To: []byte(`{"read":1}`)}}})
 	handle(engine.Event{Time: after(12), Pipeline: "shop", Type: engine.EventEpochStarted, Epoch: epoch, Attempt: 1})
 	handle(engine.Event{Time: after(13), Pipeline: "shop", Type: engine.EventEpochRetry, Epoch: epoch, Attempt: 1, Error: "flaky"})
 	handle(engine.Event{Time: after(40), Pipeline: "shop", Type: engine.EventSchemaChanged, Epoch: epoch, Table: "bronze",
@@ -264,8 +264,8 @@ func TestRecorderRetention(t *testing.T) {
 }
 
 func TestOffsets(t *testing.T) {
-	files2 := []byte(`{"files":[{"key":"a"},{"key":"b"}]}`)
-	files5 := []byte(`{"files":[{"key":"a"},{"key":"b"},{"key":"c"},{"key":"d"},{"key":"e"}]}`)
+	files2 := []byte(`{"read":2}`)
+	files5 := []byte(`{"read":5}`)
 	if n, u, ok := Backlog(files2, files5); !ok || n != 3 || u != "files" {
 		t.Errorf("files backlog = %d %s", n, u)
 	}
@@ -275,7 +275,7 @@ func TestOffsets(t *testing.T) {
 	if _, _, ok := Backlog(nil, []byte("opaque")); ok {
 		t.Error("an opaque offset has a backlog")
 	}
-	for off, want := range map[string]string{"": "start", `{"files":[{"key":"a"}]}`: "1 file", `{"version":3}`: "version 3", "x": ""} {
+	for off, want := range map[string]string{"": "start", `{"read":1}`: "1 file", `{"version":3}`: "version 3", "x": ""} {
 		if got := DescribeOffset([]byte(off)); got != want {
 			t.Errorf("DescribeOffset(%q) = %q, want %q", off, got, want)
 		}

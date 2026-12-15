@@ -27,3 +27,5 @@
   s3.AllUsage and s3.ResetUsage (a test hook; the tests now subtract two
 - 2026-12-15 · refactor/p6-api · refactor(server)!: make the embedded dashboard internal (224 files)
   Only server imports it, to serve its files; server.Dashboard is how a
+- 2026-12-15 · refactor/p6-api · refactor(server)!: make the embedded dashboard internal (224 files)
+  Only server imports it, to serve its files; server.Dashboard is how a

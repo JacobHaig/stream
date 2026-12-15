@@ -20,10 +20,10 @@ func TestRecorderCarriesEpochMetrics(t *testing.T) {
 	handle := recorder.Handle
 	handle(engine.Event{Time: at(0), Pipeline: "shop", Type: engine.EventRunStarted})
 	handle(engine.Event{Time: at(10), Pipeline: "shop", Type: engine.EventEpochPlanned, Epoch: 1,
-		Sources: []engine.SourceEvent{{Name: "raw", To: []byte(`{"files":[{"key":"a"},{"key":"b"}]}`)}}})
+		Sources: []engine.SourceEvent{{Name: "raw", To: []byte(`{"read":2}`)}}})
 	handle(engine.Event{Time: at(12), Pipeline: "shop", Type: engine.EventEpochStarted, Epoch: 1, Attempt: 1})
 	handle(engine.Event{Time: at(50), Pipeline: "shop", Type: engine.EventEpochCommitted, Epoch: 1, DurationMS: 38,
-		Sources: []engine.SourceEvent{{Name: "raw", To: []byte(`{"files":[{"key":"a"},{"key":"b"}]}`),
+		Sources: []engine.SourceEvent{{Name: "raw", To: []byte(`{"read":2}`),
 			Rows: 400, Bytes: 8192, ReadNS: 20_000_000}},
 		Nodes: []engine.NodeEvent{
 			{ID: 0, Label: "source raw", Rows: 400},

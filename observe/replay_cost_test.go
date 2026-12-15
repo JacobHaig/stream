@@ -68,7 +68,7 @@ func writeSyntheticLog(tb testing.TB, checkpointsURL, pipeline string, epochs in
 		at := base.Add(time.Duration(epoch) * time.Second)
 		put([]engine.Event{
 			{Time: at, Pipeline: pipeline, Type: engine.EventEpochPlanned, Epoch: uint64(epoch),
-				Sources: []engine.SourceEvent{{Name: "raw", From: []byte(`{"files":[{"key":"a"}]}`), To: []byte(`{"files":[{"key":"a"},{"key":"b"}]}`)}}},
+				Sources: []engine.SourceEvent{{Name: "raw", From: []byte(`{"read":1}`), To: []byte(`{"read":2}`)}}},
 			{Time: at.Add(time.Millisecond), Pipeline: pipeline, Type: engine.EventEpochStarted, Epoch: uint64(epoch), Attempt: 1},
 			committedEvent(pipeline, uint64(epoch), at.Add(300*time.Millisecond)),
 		})
@@ -93,8 +93,8 @@ func committedEvent(pipeline string, epoch uint64, at time.Time) engine.Event {
 	}
 	return engine.Event{Time: at, Pipeline: pipeline, Type: engine.EventEpochCommitted, Epoch: epoch, DurationMS: 300,
 		Nodes: nodes, Stages: stages,
-		Sources: []engine.SourceEvent{{Name: "raw", From: []byte(`{"files":[{"key":"a"}]}`),
-			To: []byte(`{"files":[{"key":"a"},{"key":"b"}]}`), Rows: 100, Bytes: 8192, ReadNS: 400000}},
+		Sources: []engine.SourceEvent{{Name: "raw", From: []byte(`{"read":1}`),
+			To: []byte(`{"read":2}`), Rows: 100, Bytes: 8192, ReadNS: 400000}},
 		Tables: []engine.TableEvent{
 			{Name: "bronze", Rows: 100, Added: 100, Version: int64(epoch), Committed: true, DurationMS: 1, BytesWritten: 9000,
 				BytesData: 8000, BytesLog: 1000, FilesAdded: 1, RowsTotal: int64(epoch) * 100,
