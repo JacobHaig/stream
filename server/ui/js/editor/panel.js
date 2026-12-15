@@ -250,9 +250,13 @@ export function createPanel(host, handlers) {
     return typeahead(input, {
       host: row,
       suggest(text, caret) {
-        const match = text.slice(0, caret).match(/[A-Za-z_][A-Za-z0-9_]*$/);
+        const before = text.slice(0, caret);
+        const match = before.match(/[A-Za-z_][A-Za-z0-9_]*$/);
         const word = match ? match[0] : '';
-        if (!word) return null;
+        // Right after an opening bracket or a comma an argument goes next,
+        // so the list opens with nothing typed: picking sum( goes straight
+        // on to the column to sum.
+        if (!word && !/[(,]\s*$/.test(before)) return null;
         return { items: candidates(word), from: caret - word.length, to: caret };
       },
       onPick(text) { handlers.onField(node.id, spec.name, text); },
