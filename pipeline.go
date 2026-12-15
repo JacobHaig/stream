@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -122,6 +121,10 @@ func Budget(limits ...budget.Limit) PipelineOption {
 // Budget returns the pipeline's declared budget. The engine reads it when
 // the pipeline is added.
 func (pipeline *Pipeline) Budget() budget.Budget { return pipeline.budget }
+
+// Storage returns where the pipeline stores its tables (the Storage
+// option), or "" when none was given.
+func (p *Pipeline) Storage() string { return p.storage }
 
 // Opener returns the pipeline's storage opener, or nil when it uses the
 // default (or the one its context carries).
@@ -619,7 +622,9 @@ func (p *Pipeline) SQLFile(name, src string) {
 	p.sql = append(p.sql, f)
 }
 
-// LoadSQLDir adds every .sql file directly in dir, in name order.
+// LoadSQLDir adds every .sql file directly in dir, in name order. The
+// pipeline's own options and Go tables apply as they do to any other. To
+// load a project of several pipelines, use sqlproject.LoadDir.
 func (p *Pipeline) LoadSQLDir(dir string) error {
 	paths, err := filepath.Glob(filepath.Join(dir, "*.sql"))
 	if err != nil {
@@ -634,23 +639,6 @@ func (p *Pipeline) LoadSQLDir(dir string) error {
 	}
 	p.sql = append(p.sql, files...)
 	return nil
-}
-
-// LoadSQLDir returns the pipeline defined by the .sql files in dir. One
-// folder is one pipeline, named after the folder.
-func LoadSQLDir(dir string, opts ...PipelineOption) (*Pipeline, error) {
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := os.Stat(abs); err != nil {
-		return nil, err
-	}
-	p := NewPipeline(filepath.Base(abs), opts...)
-	if err := p.LoadSQLDir(dir); err != nil {
-		return nil, err
-	}
-	return p, nil
 }
 
 func (p *Pipeline) bindConfig() *bind.Config {

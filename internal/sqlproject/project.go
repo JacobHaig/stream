@@ -44,6 +44,9 @@ type Options struct {
 	// the feeds of other pipelines' tables), as stream.Opener does; build it
 	// with s3.Opener. Nil means the context's opener or the default.
 	Opener storage.Opener
+	// PipelineOptions are applied to every pipeline, after the options
+	// made from the other fields.
+	PipelineOptions []stream.PipelineOption
 	// Configure, when set, is called on each pipeline before its SQL files
 	// are added, so Go code can add tables, functions and sources.
 	Configure func(*stream.Pipeline)
@@ -224,7 +227,7 @@ func Load(o Options, specs []Spec) (*Project, error) {
 		if declared, ok := budgets[sp.name]; ok {
 			out = append(out, stream.Budget(declared.Limits...))
 		}
-		return out
+		return append(out, o.PipelineOptions...)
 	}
 	// Pass 1: plan each pipeline once, reading the other pipelines' tables
 	// at their default locations, to learn every table's own location and

@@ -99,7 +99,7 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	//    wiring, so the SQL needs no locations. This is what the stream
 	//    command does, which is why the folder also runs as it is with
 	//    `stream run --once`.
-	pipelines, err := sqlproject.LoadDir(filepath.Join(dir, "pipelines"), lake)
+	pipelines, err := sqlproject.LoadDir(filepath.Join(dir, "pipelines"), stream.Storage(lake))
 	if err != nil {
 		return err
 	}
