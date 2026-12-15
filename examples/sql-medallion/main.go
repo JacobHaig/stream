@@ -39,7 +39,14 @@ var tables = []string{
 func main() {
 	dir := flag.String("dir", "", "project folder (default: a new temporary folder, removed at the end)")
 	keep := flag.Bool("keep", false, "keep the temporary folder instead of removing it")
+	fresh := flag.Bool("fresh", false, "remove the folder given by -dir first, so the project starts empty")
 	flag.Parse()
+	if *fresh && *dir != "" {
+		if err := os.RemoveAll(*dir); err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			os.Exit(1)
+		}
+	}
 	slog.SetLogLoggerLevel(slog.LevelWarn) // show only the engine's warnings and errors
 	os.Exit(start(os.Stdout, *dir, *keep))
 }
