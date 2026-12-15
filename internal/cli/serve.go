@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/uhstray-io/stream/config"
+	"github.com/uhstray-io/stream/engine"
 	"github.com/uhstray-io/stream/server"
 )
 
@@ -46,6 +47,7 @@ Exit status: 0 after a clean stop, 1 on errors.`,
 		Flags: func(fs *flag.FlagSet) func(context.Context, *Env, []string) error {
 			addr := fs.String("addr", "", "listen `address` (default: server.address of stream.yaml, else 127.0.0.1:8081)")
 			verbose := fs.Bool("v", false, "verbose: log at debug level")
+			capture := fs.Bool("lineage", false, lineageUsage)
 			return func(ctx context.Context, env *Env, args []string) error {
 				if len(args) > 1 {
 					return usageError("want at most one folder or stream.yaml, got %d arguments", len(args))
@@ -54,13 +56,13 @@ Exit status: 0 after a clean stop, 1 on errors.`,
 				if len(args) == 1 {
 					arg = args[0]
 				}
-				return serve(ctx, env, arg, *addr, *verbose)
+				return serve(ctx, env, arg, *addr, *verbose, *capture)
 			}
 		},
 	})
 }
 
-func serve(ctx context.Context, env *Env, arg, addr string, verbose bool) error {
+func serve(ctx context.Context, env *Env, arg, addr string, verbose, capture bool) error {
 	cfg, err := loadConfig(arg)
 	if err != nil {
 		printErrors(env, env.Stderr, splitErrors(err))
@@ -89,7 +91,11 @@ func serve(ctx context.Context, env *Env, arg, addr string, verbose bool) error 
 
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	srv, err := server.FromConfig(cfg, server.Listener(ln), server.NoSignals(), server.Version(version()))
+	opts := []server.Option{server.Listener(ln), server.NoSignals(), server.Version(version())}
+	if capture {
+		opts = append(opts, server.EngineOptions(engine.CaptureLineage()))
+	}
+	srv, err := server.FromConfig(cfg, opts...)
 	if err != nil {
 		printErrors(env, env.Stderr, splitErrors(err))
 		return failed

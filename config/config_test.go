@@ -151,7 +151,7 @@ pipelines:
       s3_requests: { limit: 500000, window: month }
       egress_bytes: { limit: 100GiB, window: month, action: pause }
 `
-	for _, src := range []string{planExample, full, ""} {
+	for _, src := range []string{planExample, full, lineageExample, ""} {
 		c1 := mustParse(t, src, env())
 		out := c1.YAML()
 		c2, err := parse(out, "out.yaml", env())

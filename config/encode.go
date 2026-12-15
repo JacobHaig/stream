@@ -101,6 +101,9 @@ func writeSettings(b *strings.Builder, indent int, s Settings) {
 	fmt.Fprintf(b, "%sexpectations:\n%s  on_violation: %s\n", pad, pad, s.Expectations.OnViolation)
 	writeBudget(b, pad, s.Budget)
 	writeFreshness(b, pad, s.Freshness)
+	if s.Lineage.Set {
+		fmt.Fprintf(b, "%slineage: { capture: %t }\n", pad, s.Lineage.Capture)
+	}
 }
 
 // writeBudget writes a budget back as the mapping the decoder reads, with

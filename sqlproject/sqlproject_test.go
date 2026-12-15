@@ -103,3 +103,24 @@ func TestLoadDirNoSQL(t *testing.T) {
 		t.Fatal("a folder with no .sql files loaded without an error")
 	}
 }
+
+// The lineage setting of stream.yaml stays on the pipelines LoadDir
+// returns: files that are not recorded cannot be recovered later.
+func TestLoadDirKeepsLineageCapture(t *testing.T) {
+	dir := t.TempDir()
+	for name, text := range map[string]string{
+		"a.sql":       "CREATE STREAMING TABLE a AS SELECT * FROM STREAM read_files('landing/', format => 'json');",
+		"stream.yaml": "pipelines: [{ name: a, sql: a.sql, lineage: { capture: true } }]\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pipelines, err := sqlproject.LoadDir(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if capture, declared := pipelines[0].LineageCapture(); !capture || !declared {
+		t.Errorf("capture = %v, declared = %v, want both", capture, declared)
+	}
+}

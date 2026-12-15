@@ -69,6 +69,10 @@
 //	    error_after: 5m
 //	    mode: eager                    # or deferred, with every: 24h
 //	    unachievable: error            # or warn: a bound the trigger cannot meet
+//	  lineage:
+//	    capture: false                 # true: record which files each epoch read, for
+//	                                   # 'stream lineage TABLE --version N'. Versions
+//	                                   # already written cannot be given them later.
 //
 //	freshness:                         # how the service checks declared bounds
 //	  check: 5s                        # how often the wall-clock checker runs
@@ -238,6 +242,23 @@ type Settings struct {
 	// declares nothing is never checked. A table may override it with its
 	// own freshness.* properties.
 	Freshness freshness.Declaration
+	// Lineage says what the pipeline records about where its data came
+	// from.
+	Lineage Lineage
+}
+
+// Lineage is what a pipeline records about where its data came from, beyond
+// the column lineage that its definition gives for free.
+type Lineage struct {
+	// Capture makes every epoch record which files it read, beside each
+	// table it read them for. It covers the epochs that run while it is on:
+	// a version already written cannot be given its files later, because
+	// nothing else records them.
+	Capture bool
+	// Set says that the file sets Capture, for the pipeline or in the
+	// defaults. Without it the engine's own default holds
+	// (engine.CaptureLineage, which the --lineage flag turns on).
+	Set bool
 }
 
 // inherit returns a copy of the settings for one pipeline, sharing

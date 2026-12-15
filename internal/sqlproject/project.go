@@ -58,6 +58,9 @@ type Spec struct {
 	// Budget is what the pipeline may spend (stream.Budget). The zero
 	// budget declares nothing.
 	Budget budget.Budget
+	// Lineage says whether the pipeline's epochs record which files they
+	// read (stream.CaptureLineage). The zero value leaves it to the engine.
+	Lineage config.Lineage
 }
 
 // Defaults are pipeline-wide defaults for the tables that do not set their
@@ -113,7 +116,7 @@ func FromConfig(c *config.Config, open storage.Opener, configure func(*stream.Pi
 	}
 	specs := make([]Spec, len(c.Pipelines))
 	for i, p := range c.Pipelines {
-		specs[i] = Spec{Name: p.Name, Files: p.Files, Parallelism: p.Parallelism, Budget: p.Budget,
+		specs[i] = Spec{Name: p.Name, Files: p.Files, Parallelism: p.Parallelism, Budget: p.Budget, Lineage: p.Lineage,
 			Defaults: Defaults{RefreshPolicy: p.RefreshPolicy, OnViolation: p.Expectations.OnViolation,
 				SchemaEvolution: p.SchemaEvolution}}
 	}
@@ -188,8 +191,10 @@ func Load(o Options, specs []Spec) (*Project, error) {
 
 	parallelism := map[string]int{}
 	budgets := map[string]budget.Budget{}
+	capture := map[string]config.Lineage{}
 	for _, s := range specs {
 		parallelism[s.Name] = s.Parallelism
+		capture[s.Name] = s.Lineage
 		if !s.Budget.IsZero() {
 			budgets[s.Name] = s.Budget
 		}
@@ -223,6 +228,9 @@ func Load(o Options, specs []Spec) (*Project, error) {
 		}
 		if declared, ok := budgets[sp.name]; ok {
 			out = append(out, stream.Budget(declared.Limits...))
+		}
+		if declared := capture[sp.name]; declared.Set {
+			out = append(out, stream.CaptureLineage(declared.Capture))
 		}
 		return out
 	}
@@ -264,6 +272,10 @@ func (sp *Pipeline) Name() string { return sp.name }
 
 // Opener returns the storage opener the pipeline runs with (P's), or nil.
 func (sp *Pipeline) Opener() storage.Opener { return sp.P.Opener() }
+
+// LineageCapture returns P's own setting. The engine is given the Pipeline
+// and not P, so without this it would never see the setting.
+func (sp *Pipeline) LineageCapture() (capture, declared bool) { return sp.P.LineageCapture() }
 
 // Plan returns the logical plan of P with the defaults applied: tables
 // with no refresh_policy property get Defaults.RefreshPolicy, and the

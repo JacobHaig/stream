@@ -32,6 +32,34 @@ import (
 // goes on: lineage is observability, and the rule that comes first is that
 // it never changes what a pipeline commits.
 
+// capturingPipeline is implemented by a pipeline definition that says whether
+// its epochs record what they read (stream.CaptureLineage).
+type capturingPipeline interface {
+	LineageCapture() (capture, declared bool)
+}
+
+// WithLineage turns the recording of file lineage on or off for one
+// pipeline, over what its definition says and over the engine's default
+// (CaptureLineage).
+func WithLineage(capture bool) PipelineOption {
+	return func(def *pipelineDef) { def.lineage, def.lineageSet = capture, true }
+}
+
+// lineageOf returns whether a pipeline's epochs record what they read: the
+// option if one was given, else what the definition says, else the
+// engine's default.
+func lineageOf(pipeline Pipeline, def *pipelineDef, engineDefault bool) bool {
+	if def.lineageSet {
+		return def.lineage
+	}
+	if declaring, ok := pipeline.(capturingPipeline); ok {
+		if capture, declared := declaring.LineageCapture(); declared {
+			return capture
+		}
+	}
+	return engineDefault
+}
+
 // recordLineage writes what this epoch reads, per table.
 //
 // It runs before the tables commit, from the plan alone: which sources
@@ -39,7 +67,7 @@ import (
 // A table that reads no source directly gets no record; what it rests on
 // is the versions of the tables it reads, which lineage.Graph follows.
 func (run *runner) recordLineage(ctx context.Context, rec offsetRecord) {
-	if !run.e.cfg.lineage {
+	if !run.def.lineage {
 		// Off by default: an epoch of a pipeline that does not ask for
 		// runtime lineage writes exactly what it wrote before.
 		return
