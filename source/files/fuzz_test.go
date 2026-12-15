@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -913,7 +914,12 @@ func writeLines(t *testing.T, bucket storage.Bucket, key string, records int) in
 // stop of the world, so they are taken a millisecond apart: that is often
 // enough to catch a chunk that is live for the length of an epoch, and
 // seldom enough not to slow the run down much.
+//
+// The collector runs far more often than usual while the work does. The
+// heap size counts garbage that is not collected yet, and on a busy machine
+// at the usual setting that can be several times what is really held.
 func peakHeapDuring(work func()) (peak, total int64) {
+	defer debug.SetGCPercent(debug.SetGCPercent(10))
 	runtime.GC()
 	var stats runtime.MemStats
 	runtime.ReadMemStats(&stats)

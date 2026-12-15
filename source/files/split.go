@@ -9,7 +9,7 @@ import (
 // Reading a file that does not fit the node's memory bound. The file is
 // still one epoch: the epoch reads it a piece at a time, so the node holds
 // one piece and the whole file is committed at once. See chunk.go for
-// where a piece ends, and ADR-0022 for why the file is one epoch.
+// where a piece ends, and ADR-0025 for why the file is one epoch.
 
 // epochPlan is what one epoch reads: whole files, or one file too large to
 // hold, read in pieces. Never both, so that the pieces of a large file are
@@ -34,6 +34,17 @@ func planEpoch(cfg config, formatName string, added []fileEntry) epochPlan {
 	return epochPlan{files: added}
 }
 
+// readsInPieces reports whether the epoch (from, upto] is one file read in
+// pieces. A range the offsets alone cannot name is the replay of several
+// epochs, which is read whole.
+func readsInPieces(cfg config, formatName string, from, upto readState, errorf func(string, ...any) error) (bool, error) {
+	files, named, err := epochFiles(from, upto, errorf)
+	if err != nil || !named {
+		return false, err
+	}
+	return planEpoch(cfg, formatName, files).split, nil
+}
+
 // fileRange is a byte range of one file that an epoch reads.
 type fileRange struct {
 	file       fileEntry
@@ -56,27 +67,27 @@ func (rng fileRange) size() int64 { return rng.end - rng.start }
 func (plan epochPlan) pieces(ctx context.Context, bucket storage.Bucket, cfg config, formatName string,
 	tally *skipTally, errorf func(string, ...any) error, each func(rng fileRange, body []byte) error) error {
 	quoted := quotedFields(formatName)
-	at := readCursor{File: plan.files[0]}
-	for at.remaining() > 0 {
+	cursor := readCursor{File: plan.files[0]}
+	for cursor.remaining() > 0 {
 		var body []byte
 		var next *readCursor
 		// Fetching a piece is one unit of the read, so a backend that
 		// fails for a moment is ridden out here as it is for a whole file.
 		err := readUnit(ctx, cfg, tally, func() (err error) {
-			body, next, err = nextChunk(ctx, bucket, cfg, at, quoted, errorf)
+			body, next, err = nextChunk(ctx, bucket, cfg, cursor, quoted, errorf)
 			return err
 		})
 		if err != nil {
 			return err
 		}
-		rng := fileRange{file: at.File, start: at.Done, end: at.Done + int64(len(body)), lines: at.Lines}
+		rng := fileRange{file: cursor.File, start: cursor.Done, end: cursor.Done + int64(len(body)), lines: cursor.Lines}
 		if err := each(rng, body); err != nil {
 			return err
 		}
 		if next == nil {
 			return nil // the last piece ends where the file does
 		}
-		at = *next
+		cursor = *next
 	}
 	return nil
 }

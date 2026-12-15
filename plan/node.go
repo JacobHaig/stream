@@ -42,6 +42,10 @@ type AppendOnlySource interface {
 //
 // A source that does not implement it is read whole, with Read.
 type ChunkedSource interface {
+	// ReadsInPieces reports whether the range (from, to] is too much to
+	// hold and has to be read with ReadChunked. Most ranges are not, and
+	// the engine reads those with Read.
+	ReadsInPieces(from, upto []byte) (bool, error)
 	// ReadChunked gives the changes in (from, to] in order, a piece at a
 	// time, calling each with every piece until the range is read. The
 	// pieces one after another are exactly what Read gives for the same
@@ -49,9 +53,9 @@ type ChunkedSource interface {
 	// result, and like Read it is deterministic: the same range is read
 	// again as the same pieces, split in the same places.
 	//
-	// Most ranges are one piece. A caller does not ask which: it reads
-	// every range this way and gets one piece when one is all there is.
-	ReadChunked(ctx context.Context, from, to []byte, each func(Batch) error) error
+	// An error from each stops the read and must be returned, whatever the
+	// source does about input it cannot read: it is the epoch that failed.
+	ReadChunked(ctx context.Context, from, upto []byte, each func(Batch) error) error
 }
 
 // Sink receives a dynamic table's delta once per epoch. It may also

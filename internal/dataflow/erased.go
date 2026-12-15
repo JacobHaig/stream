@@ -38,21 +38,38 @@ type Source interface {
 // more data than the node can keep is still one epoch. Read gives the same
 // changes as the pieces together.
 type ChunkedSource interface {
-	ReadChunked(ctx context.Context, from, to []byte, each func(any) error) error
+	// ReadsInPieces reports whether the range has to be read with
+	// ReadChunked. Most do not, and those are read with Read.
+	ReadsInPieces(from, upto []byte) (bool, error)
+	ReadChunked(ctx context.Context, from, upto []byte, each func(any) error) error
 }
 
-// ReadInChunks gives the changes in (from, to] from src a piece at a time,
-// calling each with every piece. A source that reads in pieces is read
-// that way; any other source is read whole and gives one piece.
-func ReadInChunks(ctx context.Context, src Source, from, to []byte, each func(any) error) error {
-	if chunked, ok := src.(ChunkedSource); ok {
-		return chunked.ReadChunked(ctx, from, to, each)
+// chunkReader is how a source node reads a range in pieces, for a source
+// that can. B is the type of one piece.
+type chunkReader[B any] struct {
+	split func(from, upto []byte) (bool, error)
+	read  func(ctx context.Context, from, upto []byte, each func(B) error) error
+}
+
+func (reader chunkReader[B]) readsInPieces(name string, from, upto []byte) (bool, error) {
+	if reader.split == nil {
+		return false, nil
 	}
-	batch, err := src.Read(ctx, from, to)
+	split, err := reader.split(from, upto)
 	if err != nil {
-		return err
+		return false, fmt.Errorf("source %s: read: %w", name, err)
 	}
-	return each(batch)
+	return split, nil
+}
+
+func (reader chunkReader[B]) readChunked(ctx context.Context, name string, from, upto []byte, each func(any) error) error {
+	if reader.read == nil {
+		return fmt.Errorf("source %s cannot be read in pieces", name)
+	}
+	if err := reader.read(ctx, from, upto, func(piece B) error { return each(piece) }); err != nil {
+		return fmt.Errorf("source %s: read in pieces: %w", name, err)
+	}
+	return nil
 }
 
 // TableKind is the kind of a stored table.

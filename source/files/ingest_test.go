@@ -250,7 +250,7 @@ func TestChunkRetriesAreCountedAndRecover(t *testing.T) {
 	src := files.Rows("flaky", dir, files.JSON, files.MemoryBound(chunkBound),
 		files.ChunkRetries(2),
 		files.WithOpener(func(context.Context, string) (storage.Bucket, error) { return flaky, nil }))
-	to, err := src.Latest(t.Context(), nil)
+	upto, err := src.Latest(t.Context(), nil)
 	if err != nil {
 		t.Fatalf("planning the epoch on a well backend failed: %v", err)
 	}
@@ -259,7 +259,7 @@ func TestChunkRetriesAreCountedAndRecover(t *testing.T) {
 	flaky.failNext(2)
 	var rows zset.Batch[row.Row]
 	pieces := 0
-	if err := src.ReadChunked(t.Context(), nil, to, func(piece dataflow.RowBatch) error {
+	if err := src.ReadChunked(t.Context(), nil, upto, func(piece dataflow.RowBatch) error {
 		pieces++
 		rows = append(rows, piece.Rows...)
 		return nil
@@ -287,12 +287,12 @@ func TestChunkRetriesRunOut(t *testing.T) {
 	src := files.Rows("flaky", dir, files.JSON, files.MemoryBound(chunkBound),
 		files.ChunkRetries(2),
 		files.WithOpener(func(context.Context, string) (storage.Bucket, error) { return flaky, nil }))
-	to, err := src.Latest(t.Context(), nil)
+	upto, err := src.Latest(t.Context(), nil)
 	if err != nil {
 		t.Fatalf("planning the epoch on a well backend failed: %v", err)
 	}
 	flaky.failNext(1000)
-	if _, err := src.Read(t.Context(), nil, to); err == nil {
+	if _, err := src.Read(t.Context(), nil, upto); err == nil {
 		t.Fatal("a piece that never reads was taken in")
 	}
 	if got := src.Skipped().Retries; got != 2 {

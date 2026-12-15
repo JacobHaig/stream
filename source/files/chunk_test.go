@@ -66,20 +66,20 @@ type readCost struct {
 // last epoch ended with, and what it cost. take reads one epoch, calling
 // its callback once per piece.
 func readAll(t *testing.T, src *files.RowsSource, from []byte,
-	take func(from, to []byte, each func(dataflow.RowBatch) error) error) (zset.Batch[row.Row], *row.Schema, readCost) {
+	take func(from, upto []byte, each func(dataflow.RowBatch) error) error) (zset.Batch[row.Row], *row.Schema, readCost) {
 	t.Helper()
 	var all zset.Batch[row.Row]
 	var schema *row.Schema
 	var cost readCost
 	for range 10000 {
-		to, err := src.Latest(t.Context(), from)
+		upto, err := src.Latest(t.Context(), from)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if string(to) == string(from) {
+		if string(upto) == string(from) {
 			return all, schema, cost
 		}
-		if err := take(from, to, func(piece dataflow.RowBatch) error {
+		if err := take(from, upto, func(piece dataflow.RowBatch) error {
 			cost.pieces++
 			all = append(all, piece.Rows...)
 			if piece.Schema != nil {
@@ -89,7 +89,7 @@ func readAll(t *testing.T, src *files.RowsSource, from []byte,
 		}); err != nil {
 			t.Fatal(err)
 		}
-		from, cost.epochs = to, cost.epochs+1
+		from, cost.epochs = upto, cost.epochs+1
 	}
 	t.Fatal("the source never ran out of epochs")
 	return nil, nil, readCost{}
@@ -106,8 +106,8 @@ func readAllRows(t *testing.T, src *files.RowsSource) (zset.Batch[row.Row], *row
 // readAllRowsFrom is readAllRows carrying on from an offset.
 func readAllRowsFrom(t *testing.T, src *files.RowsSource, from []byte) (zset.Batch[row.Row], *row.Schema, readCost) {
 	t.Helper()
-	return readAll(t, src, from, func(from, to []byte, each func(dataflow.RowBatch) error) error {
-		return src.ReadChunked(t.Context(), from, to, each)
+	return readAll(t, src, from, func(from, upto []byte, each func(dataflow.RowBatch) error) error {
+		return src.ReadChunked(t.Context(), from, upto, each)
 	})
 }
 
@@ -117,8 +117,8 @@ func readAllRowsFrom(t *testing.T, src *files.RowsSource, from []byte) (zset.Bat
 // epoch against each other.
 func readAllWhole(t *testing.T, src *files.RowsSource) (zset.Batch[row.Row], *row.Schema, readCost) {
 	t.Helper()
-	return readAll(t, src, nil, func(from, to []byte, each func(dataflow.RowBatch) error) error {
-		batch, err := src.Read(t.Context(), from, to)
+	return readAll(t, src, nil, func(from, upto []byte, each func(dataflow.RowBatch) error) error {
+		batch, err := src.Read(t.Context(), from, upto)
 		if err != nil {
 			return err
 		}
@@ -130,7 +130,7 @@ func readAllWhole(t *testing.T, src *files.RowsSource) (zset.Batch[row.Row], *ro
 // changes a piece at a time. files.Source returns a typed.Source, so a test
 // that wants the pieces asks for the method by shape.
 type chunkedTyped[T any] interface {
-	ReadChunked(ctx context.Context, from, to typed.Offset, each func(zset.Batch[T]) error) error
+	ReadChunked(ctx context.Context, from, upto typed.Offset, each func(zset.Batch[T]) error) error
 }
 
 // readAllTyped is readAllRows for a typed source.
@@ -140,38 +140,38 @@ func readAllTyped[T comparable](t *testing.T, src typed.Source[T]) (zset.Batch[T
 	if !ok {
 		t.Fatalf("a %T cannot be read a piece at a time", src)
 	}
-	return readAllTypedWith(t, src, func(from, to typed.Offset, each func(zset.Batch[T]) error) error {
-		return chunked.ReadChunked(t.Context(), from, to, each)
+	return readAllTypedWith(t, src, func(from, upto typed.Offset, each func(zset.Batch[T]) error) error {
+		return chunked.ReadChunked(t.Context(), from, upto, each)
 	})
 }
 
 // readAllTypedWhole is readAllTyped reading each epoch with Read instead.
 func readAllTypedWhole[T comparable](t *testing.T, src typed.Source[T]) (zset.Batch[T], readCost) {
 	t.Helper()
-	return readAllTypedWith(t, src, func(from, to typed.Offset, each func(zset.Batch[T]) error) error {
-		return each(read(t, src, from, to))
+	return readAllTypedWith(t, src, func(from, upto typed.Offset, each func(zset.Batch[T]) error) error {
+		return each(read(t, src, from, upto))
 	})
 }
 
 func readAllTypedWith[T comparable](t *testing.T, src typed.Source[T],
-	take func(from, to typed.Offset, each func(zset.Batch[T]) error) error) (zset.Batch[T], readCost) {
+	take func(from, upto typed.Offset, each func(zset.Batch[T]) error) error) (zset.Batch[T], readCost) {
 	t.Helper()
 	var all zset.Batch[T]
 	var from typed.Offset
 	var cost readCost
 	for range 10000 {
-		to := latest(t, src, from)
-		if string(to) == string(from) {
+		upto := latest(t, src, from)
+		if string(upto) == string(from) {
 			return all, cost
 		}
-		if err := take(from, to, func(piece zset.Batch[T]) error {
+		if err := take(from, upto, func(piece zset.Batch[T]) error {
 			cost.pieces++
 			all = append(all, piece...)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
-		from, cost.epochs = to, cost.epochs+1
+		from, cost.epochs = upto, cost.epochs+1
 	}
 	t.Fatal("the source never ran out of epochs")
 	return nil, readCost{}

@@ -15,6 +15,7 @@ type SourceNode[T any] struct {
 	origin any
 	latest func(ctx context.Context, from []byte) ([]byte, error)
 	read   func(ctx context.Context, from, to []byte) (zset.Batch[T], error)
+	chunks chunkReader[zset.Batch[T]]
 }
 
 // NewSource returns a source node. latest and read are the source's Latest
@@ -32,6 +33,24 @@ func NewSource[T any](
 func (n *SourceNode[T]) WithOrigin(src any) *SourceNode[T] {
 	n.origin = src
 	return n
+}
+
+// WithChunks records how the source reads a range in pieces (see
+// typed.ChunkedSource). It returns the node.
+func (source *SourceNode[T]) WithChunks(split func(from, upto []byte) (bool, error),
+	read func(ctx context.Context, from, upto []byte, each func(zset.Batch[T]) error) error) *SourceNode[T] {
+	source.chunks = chunkReader[zset.Batch[T]]{split, read}
+	return source
+}
+
+// ReadsInPieces implements ChunkedSource.
+func (source *SourceNode[T]) ReadsInPieces(from, upto []byte) (bool, error) {
+	return source.chunks.readsInPieces(source.name, from, upto)
+}
+
+// ReadChunked implements ChunkedSource.
+func (source *SourceNode[T]) ReadChunked(ctx context.Context, from, upto []byte, each func(any) error) error {
+	return source.chunks.readChunked(ctx, source.name, from, upto, each)
 }
 
 // Origin implements Source.
