@@ -9,7 +9,7 @@
 import { h, clear, debounce } from '../util.js';
 import * as api from '../api.js';
 import { toast } from '../components.js';
-import { setCatalog, kinds, emptyDocument, nodeById, kindOf, editable } from '../editor/model.js';
+import { setCatalog, kinds, emptyDocument, nodeById, kindOf, editable, summary } from '../editor/model.js';
 import { createCanvas } from '../editor/canvas.js';
 import { createPanel } from '../editor/panel.js';
 import { inspector } from '../inspect.js';
@@ -44,7 +44,48 @@ export async function mount(ctx) {
   const stage = h('div', { class: 'ed-canvas', id: 'ed-canvas' });
   const panelHost = h('div', { class: 'ed-panel', id: 'ed-panel' });
   const bottom = h('div', { class: 'ed-bottom', id: 'ed-bottom', hidden: true });
-  el.append(bar, h('div', { class: 'ed-body' }, palette, h('div', { class: 'ed-middle' }, stage, bottom), panelHost));
+
+  // ---- panels that fold away ------------------------------------------
+
+  // The palette, the step's panel and the SQL and rows below the canvas
+  // each fold away, so a long pipeline can have the whole width. Which
+  // ones are folded is remembered between visits.
+  const FOLDED_KEY = 'stream.editor.folded';
+  const folded = readFolded();
+  function readFolded() {
+    try { return JSON.parse(window.localStorage.getItem(FOLDED_KEY)) || {}; } catch { return {}; }
+  }
+  function setFolded(name, value) {
+    folded[name] = value;
+    try { window.localStorage.setItem(FOLDED_KEY, JSON.stringify(folded)); } catch { /* private mode keeps it for this visit */ }
+  }
+
+  // dock wraps a side panel with a head that names it and a button that
+  // folds it. A folded dock is a narrow strip holding only the button.
+  function dock(name, side, title, body) {
+    const toggle = h('button', { class: 'btn ghost sm ed-dock-toggle', type: 'button', id: 'ed-toggle-' + name,
+      'aria-controls': body.id });
+    const wrapper = h('div', { class: 'ed-dock ed-dock-' + side, 'data-dock': name },
+      h('div', { class: 'ed-dock-head' }, h('span', null, title), toggle), body);
+    body.classList.add('ed-dock-body');
+    const paint = () => {
+      const shut = !!folded[name];
+      wrapper.classList.toggle('ed-folded', shut);
+      el.classList.toggle('ed-folded-' + name, shut);
+      toggle.setAttribute('aria-expanded', String(!shut));
+      toggle.setAttribute('aria-label', (shut ? 'Show ' : 'Hide ') + title.toLowerCase());
+      toggle.title = (shut ? 'Show ' : 'Hide ') + title.toLowerCase();
+      const pointsLeft = (side === 'left') !== shut;
+      toggle.textContent = pointsLeft ? '«' : '»';
+    };
+    toggle.addEventListener('click', () => { setFolded(name, !folded[name]); paint(); });
+    paint();
+    return { el: wrapper, open() { if (folded[name]) { setFolded(name, false); paint(); } } };
+  }
+
+  const paletteDock = dock('palette', 'left', 'Palette', palette);
+  const panelDock = dock('panel', 'right', 'Step', panelHost);
+  el.append(bar, h('div', { class: 'ed-body' }, paletteDock.el, h('div', { class: 'ed-middle' }, stage, bottom), panelDock.el));
 
   // ---- palette -------------------------------------------------------
 
@@ -104,7 +145,7 @@ export async function mount(ctx) {
   const canvas = createCanvas(stage, document, {
     onChange(what) { say(what); schedule(); },
     onSelect(id) { panel.show(id ? nodeById(canvas.state.doc, id) : null, lastResult); },
-    onOpenPanel() { panel.focusFirstField(); },
+    onOpenPanel() { panelDock.open(); panel.focusFirstField(); },
   });
 
   const panel = createPanel(panelHost, {
@@ -123,6 +164,14 @@ export async function mount(ctx) {
     onPreview(id) { preview(id); },
     onDelete(id) { canvas.select(id); canvas.deleteSelected(); },
     onEscape() { canvas.focus(); },
+    // wiredTo names, per input port, the step wired to it.
+    wiredTo(id) {
+      const named = {};
+      for (const edge of canvas.state.doc.edges) {
+        if (edge.to === id) named[edge.to_port] = stepName(nodeById(canvas.state.doc, edge.from));
+      }
+      return named;
+    },
   });
   let typingNode = null;
 
@@ -204,15 +253,23 @@ export async function mount(ctx) {
   });
   const rowsBox = h('div', { class: 'ed-rows', id: 'ed-rows' }, rows.el);
   let tab = 'sql';
+  // The SQL and the rows fold down to their tabs. Picking a tab, or
+  // asking for a step's rows, unfolds them again.
   function drawBottom() {
     clear(bottom);
     bottom.hidden = false;
+    const shut = !!folded.bottom;
+    el.classList.toggle('ed-folded-bottom', shut);
+    const show = (next) => { tab = next; setFolded('bottom', false); drawBottom(); };
     bottom.append(h('div', { class: 'tabs' },
-      h('button', { class: tab === 'sql' ? 'on' : '', id: 'ed-tab-sql',
-        onclick: () => { tab = 'sql'; drawBottom(); } }, 'SQL'),
-      h('button', { class: tab === 'rows' ? 'on' : '', id: 'ed-tab-rows',
-        onclick: () => { tab = 'rows'; drawBottom(); } }, 'Rows')));
-    bottom.append(tab === 'sql' ? sqlBox : rowsBox);
+      h('button', { class: tab === 'sql' && !shut ? 'on' : '', id: 'ed-tab-sql', onclick: () => show('sql') }, 'SQL'),
+      h('button', { class: tab === 'rows' && !shut ? 'on' : '', id: 'ed-tab-rows', onclick: () => show('rows') }, 'Rows'),
+      h('span', { class: 'spacer' }),
+      h('button', { class: 'btn ghost sm ed-dock-toggle', type: 'button', id: 'ed-toggle-bottom',
+        'aria-expanded': String(!shut), title: shut ? 'Show the SQL and rows' : 'Hide the SQL and rows',
+        'aria-label': shut ? 'Show the SQL and rows' : 'Hide the SQL and rows',
+        onclick: () => { setFolded('bottom', !shut); drawBottom(); } }, shut ? '˄' : '˅')));
+    if (!shut) bottom.append(tab === 'sql' ? sqlBox : rowsBox);
   }
   function showSQL(text) {
     sqlBox.textContent = text || '-- nothing to save yet';
@@ -221,10 +278,20 @@ export async function mount(ctx) {
 
   function preview(id) {
     tab = 'rows';
+    setFolded('bottom', false);
     drawBottom();
-    const step = nodeById(canvas.state.doc, id);
+    rows.setNode(id, stepName(nodeById(canvas.state.doc, id)) || id);
+  }
+
+  // stepName is what the rows panel calls a step: what it is and what it
+  // does, as the canvas draws it, so two filters are never both "Filter".
+  // A long summary keeps its end, which for a folder is the part that
+  // tells two sources apart.
+  function stepName(step) {
     const kind = step && kindOf(step.kind);
-    rows.setNode(id, (step && step.fields.name) || (kind && kind.label) || id);
+    if (!kind) return null;
+    const said = summary(step);
+    return kind.label + ': ' + (said.length > 40 ? '…' + said.slice(-39) : said);
   }
 
   // ---- saving --------------------------------------------------------

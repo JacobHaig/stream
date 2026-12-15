@@ -59,6 +59,10 @@ type Field struct {
 type Port struct {
 	Name  string `json:"name"`
 	Label string `json:"label"`
+	// Hint tells a person how to wire the port while nothing is wired to
+	// it. A step with one input needs none: there is one place a line
+	// can go. A step with two says which port is which.
+	Hint string `json:"hint,omitempty"`
 }
 
 // Kind is everything the editor knows about one node kind. It is the only
@@ -209,7 +213,8 @@ func init() {
 		Inputs: rowsIn, Outputs: rowsOut,
 		Fields: []Field{
 			{Name: "name", Label: "New column", Type: FieldText, Required: true, Placeholder: "amount_usd"},
-			{Name: "expression", Label: "Is", Type: FieldExpression, Required: true, Placeholder: "amount * rate"},
+			{Name: "expression", Label: "Computed as", Type: FieldExpression, Required: true, Placeholder: "amount * rate",
+				Help: "An expression over the columns coming in."},
 		},
 		Summary: func(node *Node) string {
 			name, expression := node.Field("name"), node.Field("expression")
@@ -265,10 +270,15 @@ func init() {
 		Name: "join", Label: "Join", Group: GroupTransform,
 		Help:     "Match rows of two inputs on a condition.",
 		Retracts: true,
-		Inputs:   []Port{{Name: "left", Label: "Left"}, {Name: "right", Label: "Right"}},
-		Outputs:  rowsOut,
+		Inputs: []Port{
+			{Name: "left", Label: "Left",
+				Hint: "Drag a line from the output of the first step to the upper port on the join's left edge."},
+			{Name: "right", Label: "Right",
+				Hint: "Drag a line from the output of a second step to the lower port on the join's left edge. Its rows are matched against the left ones."},
+		},
+		Outputs: rowsOut,
 		Fields: []Field{
-			{Name: "kind", Label: "Kind", Type: FieldChoice, Required: true,
+			{Name: "kind", Label: "Join type", Type: FieldChoice, Required: true,
 				Choices: []string{"inner", "left", "right", "full"}, Default: "inner"},
 			{Name: "on", Label: "Matching rows where", Type: FieldExpression, Required: true,
 				Placeholder: "left_rows.nodeID = right_rows.customer_id"},

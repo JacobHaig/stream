@@ -61,6 +61,9 @@ type walk struct {
 	out     string
 	shots   []shot
 	base    string
+	// checks are the facts about the page the walk asserted, in order,
+	// each one true when it was checked.
+	checks []string
 }
 
 func run(out, project, address string, devtools int, profile string, headful bool, browserPath string) error {
@@ -129,6 +132,8 @@ func run(out, project, address string, devtools int, profile string, headful boo
 		  health: (document.querySelector('#ed-health')||{}).textContent,
 		  why: (document.querySelector('#ed-health')||{}).title,
 		  status: (document.querySelector('#ed-status')||{}).textContent,
+		  focus: document.activeElement ? document.activeElement.tagName + '.' + (document.activeElement.getAttribute('class') || '') : null,
+		  edges: document.querySelectorAll('.ed-edge').length,
 		})`, &state)
 		fmt.Printf("  the page was: %s\n", state)
 		walker.writeIndex(projectDir, err)
@@ -188,13 +193,10 @@ func (walker *walk) steps(projectDir string) error {
 	}
 	walker.capture("03-dropped-read-files", "Drags \"Read files\" out of the palette and drops it on the canvas. The step is picked, and the panel on the right asks for the one thing it needs.")
 
-	if err := walker.setField("folder", landing); err != nil {
+	if err := walker.browseToLanding(landing); err != nil {
 		return err
 	}
-	if err := walker.waitValidated(); err != nil {
-		return err
-	}
-	walker.capture("04-source-columns", "Types the landing folder. Within a few milliseconds the planner has read the files and the panel lists the columns that come out, with their types. The step shows \"5 columns\".")
+	walker.capture("04-source-columns", "\"Use this folder\" puts the whole path in the field. Within a few milliseconds the planner has read the files and the panel lists the columns that come out, with their types. The step shows \"5 columns\".")
 
 	if err := walker.browser.ClickOn("#ed-preview-btn"); err != nil {
 		return err
@@ -216,7 +218,7 @@ func (walker *walk) steps(projectDir string) error {
 	if err := walker.browser.Type("amo"); err != nil {
 		return err
 	}
-	if err := walker.browser.WaitFor("document.querySelector('.ed-complete-item')", 5*time.Second); err != nil {
+	if err := walker.browser.WaitFor("document.querySelector('.typeahead-item')", 5*time.Second); err != nil {
 		return err
 	}
 	walker.capture("07-autocomplete", "Typing \"amo\" in the condition offers the columns that actually reach this step, with their types, and the planner's own scalar functions.")
@@ -237,6 +239,10 @@ func (walker *walk) steps(projectDir string) error {
 		return err
 	}
 	if err := walker.setField("name", "amount_usd"); err != nil {
+		return err
+	}
+	if err := walker.check("a computed column's expression is labelled \"Computed as\"",
+		"document.querySelector('.ed-panel [data-field=\"expression\"] label').textContent === 'Computed as *'"); err != nil {
 		return err
 	}
 	if err := walker.setField("expression", "amount * raet"); err != nil {
@@ -262,7 +268,7 @@ func (walker *walk) steps(projectDir string) error {
 	if err := walker.setField("keys", "country"); err != nil {
 		return err
 	}
-	if err := walker.setField("aggregates", "count(*) AS orders, sum(amount_usd) AS total"); err != nil {
+	if err := walker.completeAfterBracket(); err != nil {
 		return err
 	}
 	if err := walker.waitValidated(); err != nil {
@@ -276,7 +282,11 @@ func (walker *walk) steps(projectDir string) error {
 	if err := walker.browser.WaitFor("document.querySelector('#ed-rows table')", 20*time.Second); err != nil {
 		return err
 	}
-	walker.capture("12-preview-aggregate", "The same \"Show rows\" at the aggregate, over the same bounded sample. The panel says what the sample was, so a total over a sample is never read as the whole answer.")
+	if err := walker.check("the rows panel names the step it shows",
+		"document.querySelector('#ed-rows .insp-step').textContent === 'Group and total: by country'"); err != nil {
+		return err
+	}
+	walker.capture("12-preview-aggregate", "The same \"Show rows\" at the aggregate, over the same bounded sample. The panel is headed with the step it shows, \"Group and total: by country\", and says what the sample was, so a total over a sample is never read as the whole answer.")
 
 	// ---- an output table -------------------------------------------
 	if err := walker.dragTool("materialized_view", 0.66, 0.62); err != nil {
@@ -290,6 +300,10 @@ func (walker *walk) steps(projectDir string) error {
 	}
 	walker.capture("13-complete", "A materialized view finishes the pipeline. Every step checks out.")
 
+	if err := walker.joinHint(); err != nil {
+		return err
+	}
+
 	if err := walker.browser.ClickOn("#ed-tidy-btn"); err != nil {
 		return err
 	}
@@ -302,6 +316,10 @@ func (walker *walk) steps(projectDir string) error {
 		return err
 	}
 	walker.capture("15-the-sql", "The SQL tab shows what the picture means, live. This is the text that will be written to disk.")
+
+	if err := walker.foldPanels(); err != nil {
+		return err
+	}
 
 	// ---- the keyboard ----------------------------------------------
 	if err := walker.browser.ClickOn(canvasSelector); err != nil {
@@ -317,6 +335,10 @@ func (walker *walk) steps(projectDir string) error {
 		return err
 	}
 	walker.capture("16-keyboard", "Tab walks the pipeline in the order rows flow through it and Enter opens the panel with the first field focused, so the whole editor works without a pointer.")
+
+	if err := walker.deleteMiddle(); err != nil {
+		return err
+	}
 
 	// ---- one mistake, not a cascade --------------------------------
 	if err := walker.breakFilter(); err != nil {
@@ -336,7 +358,11 @@ func (walker *walk) steps(projectDir string) error {
 	if err := walker.browser.WaitFor("/Saved to/.test(document.querySelector('#ed-status').textContent)", 20*time.Second); err != nil {
 		return err
 	}
-	walker.capture("19-saved", "Save writes the pipeline as SQL into the project folder, in the layout `stream run` and sqlproject.LoadDir expect.")
+	if err := walker.check("the save message gives the path inside the project",
+		"document.querySelector('#ed-status').textContent === 'Saved to shop/shop.sql'"); err != nil {
+		return err
+	}
+	walker.capture("19-saved", "Save writes the pipeline as SQL into the project folder, in the layout `stream run` and sqlproject.LoadDir expect. The message says where from the project folder: \"Saved to shop/shop.sql\".")
 
 	// ---- loading it back -------------------------------------------
 	// A reload, not a navigation: the address has not changed, so only a
@@ -359,6 +385,232 @@ func (walker *walk) steps(projectDir string) error {
 		return err
 	}
 	walker.capture("21-in-the-project", "Back at the front door, the pipeline is in the project's list, because it is a folder of SQL on disk like any other.")
+
+	if err := walker.openByTypeahead(); err != nil {
+		return err
+	}
+	return walker.styleGuide()
+}
+
+// ---- the polish, one fix at a time ----
+
+// browseToLanding picks the source's folder with the folder browser:
+// Browse, then landing, then orders, then Use this folder.
+func (walker *walk) browseToLanding(landing string) error {
+	if err := walker.browser.ClickOn("#ed-browse-btn"); err != nil {
+		return err
+	}
+	if err := walker.browser.WaitFor(`document.querySelector('.ed-folder-item[data-path="landing"]')`, 10*time.Second); err != nil {
+		return err
+	}
+	walker.capture("04a-folder-browser", "The folder field has a Browse button. It opens the project's folders under the field, so the folder is picked rather than typed out.")
+	if err := walker.browser.ClickOn(`.ed-folder-item[data-path="landing"]`); err != nil {
+		return err
+	}
+	if err := walker.browser.WaitFor(`document.querySelector('.ed-folder-item[data-path="landing/orders"]')`, 10*time.Second); err != nil {
+		return err
+	}
+	if err := walker.browser.ClickOn(`.ed-folder-item[data-path="landing/orders"]`); err != nil {
+		return err
+	}
+	if err := walker.browser.WaitFor(`/2 files here/.test((document.querySelector('.ed-folder-foot')||{}).textContent||'')`, 10*time.Second); err != nil {
+		return err
+	}
+	walker.capture("04b-folder-orders", "Into landing, then orders: the browser counts the JSON and CSV files in each folder, so the one the files land in is easy to see.")
+	if err := walker.browser.ClickOn("#ed-folder-use"); err != nil {
+		return err
+	}
+	if err := walker.waitValidated(); err != nil {
+		return err
+	}
+	return walker.check("Use this folder put the landing folder in the field",
+		`document.querySelector('.ed-panel [data-field="folder"] input').value === `+quoteJS(landing))
+}
+
+// completeAfterBracket types the totals up to "sum(" and checks that the
+// list opens there, offering the columns, before typing the rest.
+func (walker *walk) completeAfterBracket() error {
+	if err := walker.focusField("aggregates"); err != nil {
+		return err
+	}
+	if err := walker.browser.Key("a", 2); err != nil { // Ctrl+A
+		return err
+	}
+	if err := walker.browser.Key("Delete", 0); err != nil {
+		return err
+	}
+	if err := walker.browser.Type("count(*) AS orders, sum("); err != nil {
+		return err
+	}
+	if err := walker.browser.WaitFor(`document.querySelector('.ed-panel [data-field="aggregates"] .typeahead-item[data-value="amount_usd"]')`, 5*time.Second); err != nil {
+		return err
+	}
+	walker.capture("11a-complete-after-bracket", "Right after \"sum(\" the list opens with nothing more typed, offering the columns that reach the step: an argument goes there.")
+	if err := walker.browser.Type("amount_usd) AS total"); err != nil {
+		return err
+	}
+	return walker.browser.Key("Escape", 0)
+}
+
+// joinHint drops a join wired to the source and checks that it says
+// where the second input goes, then deletes it again.
+func (walker *walk) joinHint() error {
+	if err := walker.selectKind("read_files"); err != nil {
+		return err
+	}
+	if err := walker.dragTool("join", 0.30, 0.86); err != nil {
+		return err
+	}
+	if err := walker.browser.WaitFor(`document.querySelector('.ed-input-open[data-port="right"] .ed-input-hint')`, 10*time.Second); err != nil {
+		return err
+	}
+	if err := walker.check("the join's open right port is labelled and drawn open on the canvas",
+		`!!document.querySelector('.ed-node[data-kind="join"] .ed-port-open[data-port="right"]') &&
+		 !document.querySelector('.ed-node[data-kind="join"] .ed-port-open[data-port="left"]') &&
+		 document.querySelector('.ed-node[data-kind="join"] .ed-port-label[data-port="right"]').textContent === 'Right'`); err != nil {
+		return err
+	}
+	walker.capture("13a-join-second-input", "A join dropped next to the source wires its left input. Its ports are named beside them, the open right one is dashed, and the panel says where to drag the second input's line.")
+	if err := walker.browser.ClickOn("#ed-delete-btn"); err != nil {
+		return err
+	}
+	return walker.waitValidated()
+}
+
+// foldPanels folds the palette, the step's panel and the SQL and rows,
+// checks the canvas took the room, and unfolds them again.
+func (walker *walk) foldPanels() error {
+	var before float64
+	if err := walker.browser.Eval(`document.querySelector('`+canvasSelector+`').getBoundingClientRect().width`, &before); err != nil {
+		return err
+	}
+	for _, name := range []string{"palette", "panel", "bottom"} {
+		if err := walker.browser.ClickOn("#ed-toggle-" + name); err != nil {
+			return err
+		}
+	}
+	if err := walker.browser.WaitFor(`document.querySelector('.ed-page.ed-folded-palette.ed-folded-panel.ed-folded-bottom')`, 5*time.Second); err != nil {
+		return err
+	}
+	if err := walker.check("folding the side panels gives the canvas their width",
+		fmt.Sprintf(`document.querySelector('%s').getBoundingClientRect().width > %f + 400`, canvasSelector, before)); err != nil {
+		return err
+	}
+	if err := walker.browser.ClickOn("#ed-fit-btn"); err != nil {
+		return err
+	}
+	walker.capture("15a-panels-folded", "The palette, the step's panel and the SQL below each fold away with the button in their corner, and the canvas takes the room. The editor remembers which are folded.")
+	for _, name := range []string{"palette", "panel", "bottom"} {
+		if err := walker.browser.ClickOn("#ed-toggle-" + name); err != nil {
+			return err
+		}
+	}
+	return walker.browser.WaitFor(`!document.querySelector('.ed-page.ed-folded-palette, .ed-page.ed-folded-panel, .ed-page.ed-folded-bottom')`, 5*time.Second)
+}
+
+// deleteMiddle deletes the filter, the step between the source and the
+// computed column, and checks the chain is still whole; Ctrl+Z puts the
+// filter back.
+func (walker *walk) deleteMiddle() error {
+	if err := walker.selectKind("filter"); err != nil {
+		return err
+	}
+	if err := walker.browser.Key("Delete", 0); err != nil {
+		return err
+	}
+	if err := walker.waitValidated(); err != nil {
+		return err
+	}
+	if err := walker.check("deleting the middle step left 3 connections and 4 steps that all check out",
+		`document.querySelectorAll('.ed-edge:not(.ed-edge-pending)').length === 3 &&
+		 document.querySelectorAll('.ed-node').length === 4 && !document.querySelector('.ed-node[data-kind="filter"]')`); err != nil {
+		return err
+	}
+	walker.capture("16a-deleted-middle", "Deleting the filter, which sat between the source and the computed column, joins the two: the pipeline stays one chain and still checks out.")
+	if err := walker.browser.Key("z", 2); err != nil { // Ctrl+Z
+		return err
+	}
+	if err := walker.browser.WaitFor(`document.querySelector('.ed-node[data-kind="filter"]') && document.querySelectorAll('.ed-edge:not(.ed-edge-pending)').length === 4`, 10*time.Second); err != nil {
+		return err
+	}
+	return walker.waitValidated()
+}
+
+// openByTypeahead types the start of the pipeline's name at the front
+// door and opens it from the typeahead.
+func (walker *walk) openByTypeahead() error {
+	if err := walker.browser.ClickOn("#ed-new-name"); err != nil {
+		return err
+	}
+	if err := walker.browser.Type("sh"); err != nil {
+		return err
+	}
+	if err := walker.browser.WaitFor(`document.querySelector('.typeahead-item[data-value="shop"]')`, 5*time.Second); err != nil {
+		return err
+	}
+	walker.capture("22-typeahead-front-door", "The name box is a typeahead from the design system: typing the start of a pipeline that is already in the project offers it.")
+	if err := walker.browser.Key("Enter", 0); err != nil {
+		return err
+	}
+	if err := walker.waitReady(); err != nil {
+		return err
+	}
+	return walker.check("Enter on the suggestion opened the shop canvas", `location.hash === '#/editor/shop'`)
+}
+
+// styleGuide shows the typeahead and the segmented control in the style
+// guide, and checks that every option of every segmented control on the
+// page and on the metrics page has a title of its own.
+func (walker *walk) styleGuide() error {
+	if err := walker.browser.Navigate(walker.base + "/#/styleguide?s=components"); err != nil {
+		return err
+	}
+	if err := walker.browser.WaitFor("document.querySelector('#sg-typeahead-table')", 20*time.Second); err != nil {
+		return err
+	}
+	if err := walker.browser.Eval(`document.querySelector('#sg-typeahead-table').scrollIntoView({block: 'center'})`, nil); err != nil {
+		return err
+	}
+	if err := walker.browser.ClickOn("#sg-typeahead-table"); err != nil {
+		return err
+	}
+	if err := walker.browser.Type("ord"); err != nil {
+		return err
+	}
+	if err := walker.browser.WaitFor(`document.querySelectorAll('.typeahead-item').length === 3`, 5*time.Second); err != nil {
+		return err
+	}
+	walker.capture("23-styleguide-typeahead", "The typeahead in the style guide: a whole value from a list (\"ord\" offers three tables) and a word inside an expression, with its keyboard and its roles written beside it.")
+	const titled = `(() => { const groups = [...document.querySelectorAll('.seg')];
+	  return groups.length > 0 && groups.every((group) => { const titles = [...group.querySelectorAll('button')].map((button) => button.title);
+	    return titles.every(Boolean) && new Set(titles).size === titles.length; }); })()`
+	if err := walker.check("every option of the style guide's segmented control has its own title", titled); err != nil {
+		return err
+	}
+	if err := walker.browser.Eval(`document.querySelector('.seg').scrollIntoView({block: 'center'})`, nil); err != nil {
+		return err
+	}
+	walker.capture("24-styleguide-segmented", "segmented() takes { id, label, title } for each option, so a one-word option such as \"1h\" says what picking it shows.")
+	if err := walker.browser.Navigate(walker.base + "/#/metrics"); err != nil {
+		return err
+	}
+	if err := walker.browser.WaitFor("document.querySelector('.seg button')", 20*time.Second); err != nil {
+		return err
+	}
+	return walker.check("every option of the metrics page's range picker has its own title", titled)
+}
+
+// check asserts a fact about the page and records it.
+func (walker *walk) check(fact, expression string) error {
+	var holds bool
+	if err := walker.browser.Eval("!!("+expression+")", &holds); err != nil {
+		return err
+	}
+	if !holds {
+		return fmt.Errorf("uxwalk: not so: %s", fact)
+	}
+	walker.checks = append(walker.checks, fact)
+	fmt.Printf("  checked: %s\n", fact)
 	return nil
 }
 
@@ -510,6 +762,12 @@ func (walker *walk) writeIndex(projectDir string, failure error) error {
 	fmt.Fprintf(&text, "Project folder: `%s`\n\n", filepath.ToSlash(projectDir))
 	for _, taken := range walker.shots {
 		fmt.Fprintf(&text, "- **%s** — %s\n", taken.file, taken.what)
+	}
+	if len(walker.checks) > 0 {
+		text.WriteString("\nChecked on the page:\n\n")
+		for _, fact := range walker.checks {
+			fmt.Fprintf(&text, "- %s\n", fact)
+		}
 	}
 	if failure != nil {
 		fmt.Fprintf(&text, "\nThe walkthrough stopped: %v\n", failure)

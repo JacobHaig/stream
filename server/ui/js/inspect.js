@@ -251,9 +251,10 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
 
   function sources() {
     return segmented([
-      ['live', state.live ? 'Live' : 'Last epoch'],
-      ['preview', 'Preview'],
-      ['committed', 'Committed'],
+      { id: 'live', label: state.live ? 'Live' : 'Last epoch',
+        title: state.live ? 'The rows passing this step in the run in flight' : 'The rows of the last epoch that moved rows through this step' },
+      { id: 'preview', label: 'Preview', title: 'Run this step now over a bounded sample of its sources. Nothing is written.' },
+      { id: 'committed', label: 'Committed', title: 'The rows the table holds now, as of its last commit' },
     ], state.source, (id) => { state.source = id; show(); });
   }
 
@@ -300,7 +301,9 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
   }
 
   function paint(answer) {
-    if (answer && answer.label) state.label = answer.label;
+    // A canvas names its own steps; the server's label is the planner's
+    // name for the operator, which a person editing the canvas never saw.
+    if (answer && answer.label && !draft) state.label = answer.label;
     paintBar();
     fill(head,
       h('span', { class: ['insp-src', 'src-' + ((answer && answer.source) || 'none')] }, (answer && answer.source) || 'none'),

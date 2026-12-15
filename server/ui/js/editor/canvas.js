@@ -7,7 +7,7 @@ import { s } from '../util.js';
 import {
   NODE_WIDTH, NODE_HEIGHT, PORT_RADIUS, kindOf, inputPorts, outputPorts,
   portPosition, edgePoints, curve, hitTest, nodeById, summary, order,
-  connect, removeNode, makeNode, freeInput, hasOutput,
+  connect, removeNode, makeNode, freeInput, hasOutput, edgeId,
 } from './model.js';
 
 const CLICK_SLOP = 4; // pixels of movement that still count as a click
@@ -57,17 +57,27 @@ export function createCanvas(host, doc, handlers) {
     const detail = s('text', { class: 'ed-detail', x: 16, y: 41 });
     const badge = s('text', { class: 'ed-badge', x: 16, y: 59 });
     group.append(box, stripe, title, detail, badge);
+    // A step with more than one input names its ports beside them, so the
+    // "Right" a problem talks about is somewhere a person can see.
+    const named = inputPorts(node).length > 1;
+    const inputs = [];
     for (const port of inputPorts(node)) {
       const at = portPosition(node, port.name, 'in');
-      group.append(s('circle', { class: 'ed-port ed-port-in', 'data-port': port.name,
-        cx: at.x - node.position.x, cy: at.y - node.position.y, r: PORT_RADIUS }));
+      const circle = s('circle', { class: 'ed-port ed-port-in', 'data-port': port.name,
+        cx: at.x - node.position.x, cy: at.y - node.position.y, r: PORT_RADIUS });
+      group.append(circle);
+      if (named) {
+        group.append(s('text', { class: 'ed-port-label', 'data-port': port.name, 'text-anchor': 'end',
+          x: -PORT_RADIUS - 5, y: at.y - node.position.y - PORT_RADIUS - 2 }, port.label));
+      }
+      inputs.push({ port, circle });
     }
     for (const port of outputPorts(node)) {
       const at = portPosition(node, port.name, 'out');
       group.append(s('circle', { class: 'ed-port ed-port-out', 'data-port': port.name,
         cx: at.x - node.position.x, cy: at.y - node.position.y, r: PORT_RADIUS }));
     }
-    nodeParts.set(node.id, { group, title, detail, badge });
+    nodeParts.set(node.id, { group, title, detail, badge, inputs });
     return group;
   }
 
@@ -103,6 +113,13 @@ export function createCanvas(host, doc, handlers) {
     if (node.id === state.selected) classes.push('ed-selected');
     if (found) classes.push('ed-state-' + found.state);
     parts.group.setAttribute('class', classes.join(' '));
+    // An open port on a step with several inputs is drawn as waiting for
+    // a line; with one input the step's own state already says so.
+    for (const { port, circle } of parts.inputs) {
+      const open = parts.inputs.length > 1 &&
+        !state.doc.edges.some((edge) => edge.to === node.id && edge.to_port === port.name);
+      circle.setAttribute('class', 'ed-port ed-port-in' + (open ? ' ed-port-open' : ''));
+    }
     if (problem) {
       parts.badge.textContent = (problem.severity === 'error' ? '▲ ' : '● ') + clip(problem.message, 28);
     } else if (found && found.state === 'blocked') {
@@ -427,16 +444,18 @@ export function createCanvas(host, doc, handlers) {
         break;
       }
       case 'add': {
-        const taken = removeNode(state.doc, entry.node.id);
-        stack.push({ kind: 'delete', node: entry.node, edges: taken.edges });
+        const taken = removeNode(state.doc, entry.node.id, { rejoin: !!entry.rejoin });
+        stack.push({ kind: 'delete', node: entry.node, edges: taken.edges, bridged: taken.bridged });
         if (state.selected === entry.node.id) select(null);
         drawAll();
         break;
       }
       case 'delete': {
+        const bridged = entry.bridged || [];
+        state.doc.edges = state.doc.edges.filter((edge) => !bridged.some((added) => edgeId(added) === edgeId(edge)));
         state.doc.nodes.push(entry.node);
         for (const edge of entry.edges) state.doc.edges.push(edge);
-        stack.push({ kind: 'add', node: entry.node });
+        stack.push({ kind: 'add', node: entry.node, rejoin: bridged.length > 0 });
         drawAll();
         break;
       }
@@ -493,12 +512,17 @@ export function createCanvas(host, doc, handlers) {
 
   function deleteSelected() {
     if (!state.selected) return;
-    const taken = removeNode(state.doc, state.selected);
+    const taken = removeNode(state.doc, state.selected, { rejoin: true });
     if (!taken.node) return;
-    pushUndo({ kind: 'delete', node: taken.node, edges: taken.edges });
+    pushUndo({ kind: 'delete', node: taken.node, edges: taken.edges, bridged: taken.bridged });
+    // The step being deleted usually holds the focus, and taking it off
+    // the page drops the focus onto the page itself, where Ctrl+Z, the
+    // next key a person presses, does nothing. Keep it on the canvas.
+    const hadFocus = root.contains(document.activeElement);
     select(null);
     drawAll();
-    handlers.onChange('deleted a step');
+    if (hadFocus) root.focus({ preventScroll: true });
+    handlers.onChange(taken.bridged.length ? 'deleted a step and joined the steps either side of it' : 'deleted a step');
   }
 
   function step(delta) {
