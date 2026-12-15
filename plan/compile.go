@@ -78,7 +78,7 @@ func (p *Program) Name() string { return p.name }
 
 // Storage returns the pipeline's default table location, the lake the
 // catalog lives in.
-func (p *Program) Storage() string { return p.storage }
+func (program *Program) Storage() string { return program.storage }
 
 // Tables returns the tables in topological order.
 func (p *Program) Tables() []*TableInfo { return p.tables }
