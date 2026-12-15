@@ -63,7 +63,9 @@ func runChunkedWith(t *testing.T, lake *lake, bound int64, opts ...Option) error
 // TestChunkedIngestionCrashMatrix is the crash matrix of an epoch that
 // reads a middle chunk.
 func TestChunkedIngestionCrashMatrix(t *testing.T) {
-	t.Parallel()
+	// Not in parallel with the rest: TestEpochSyncBudget measures writes
+	// and syncs on counters the whole process shares, so a test that runs
+	// beside it and writes anything spends its budget for it.
 	content := strings.Join(chunkedCrashFile, "\n") + "\n"
 	if int64(len(content)) < 3*chunkedBound {
 		t.Fatalf("the big file is %d bytes, too few chunks of %d to have a middle one",
