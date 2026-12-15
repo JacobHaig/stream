@@ -59,7 +59,7 @@ func (run *runner) recordLineage(ctx context.Context, rec offsetRecord) {
 			continue
 		}
 		record := lineage.EpochRead{Epoch: rec.Epoch, Time: now, Pipeline: run.def.name,
-			Table: info.Name, Fingerprint: info.Fingerprint, Cause: run.causeOf(rec, info.Name)}
+			Table: info.Name, DefinitionFingerprint: info.Fingerprint, Cause: run.causeOf(rec, info.Name)}
 		for _, ref := range info.Lineage.Inputs {
 			if ref.Kind != lineage.KindSource {
 				continue

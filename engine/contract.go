@@ -6,6 +6,7 @@ import (
 
 	"github.com/uhstray-io/stream/internal/catalog"
 	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/table"
@@ -248,28 +249,26 @@ func contractFailure(violations plan.Violations) error {
 	return permanent(orKind(ErrorKindContract, violations.Err()))
 }
 
-// recordContracts writes each contracted table's contract version to the
-// catalog, beside the table itself. It runs when the pipeline starts, so
-// it never touches the epoch's commit path: a contract version is a note
+// recordContracts writes each table's contract version to the catalog,
+// keyed by the table's lineage reference. It runs when the pipeline starts,
+// so it never touches the epoch's commit path: a contract version is a note
 // about what the table promises, not part of the data it commits.
 //
 // Recording is idempotent. A restart with the same contract writes
-// nothing, and a changed contract appends one version, with how it
-// compares with the one before and the table version it took effect after.
+// nothing. A changed contract appends one version, with how it compares
+// with the one before and the table version it took effect after, which is
+// what joins a table version to its contract.
 //
-// The lineage graph (issue #4) will key these records by a stable table
-// identity; until then they are keyed by the pipeline, the table name and
-// the contract's own fingerprint.
+// A table that declares no contract is looked up too, at the cost of one
+// small read: if it declared one before, the catalog must say when that
+// stopped, or the versions written from now on would seem to be under it.
 func (runner *runner) recordContracts(ctx context.Context) {
-	if runner.contracts == nil || runner.prog == nil || runner.prog.storage == "" {
+	if runner.prog == nil || !runner.prog.dynamic || runner.prog.storage == "" {
 		return
 	}
 	store := catalog.Open(runner.prog.storage)
 	for _, info := range runner.prog.tables {
-		if info.Contract == nil {
-			continue
-		}
-		record, wrote, err := store.RecordContract(ctx, runner.def.name, info.Name, info.Contract, runner.tableVersionOf(ctx, info))
+		record, wrote, err := runner.recordContract(ctx, store, info)
 		if err != nil {
 			// The catalog is a description of the lake, not part of its
 			// data. Failing to write it must never stop a pipeline that
@@ -287,12 +286,21 @@ func (runner *runner) recordContracts(ctx context.Context) {
 	}
 }
 
-// tableVersionOf returns the table's current version, or -1 when it has
-// none yet. The contract takes effect after it.
-func (runner *runner) tableVersionOf(ctx context.Context, info *plan.TableInfo) int64 {
-	commits, err := table.Log(ctx, info.Location)
-	if err != nil || len(commits) == 0 {
-		return -1
+// recordContract records one table's contract, or that it has none now.
+func (runner *runner) recordContract(ctx context.Context, store *catalog.Store,
+	info *plan.TableInfo) (catalog.ContractRecord, bool, error) {
+	ref := lineage.TableRef(runner.def.name, info.Name)
+	if info.Contract == nil {
+		if _, found, err := store.ReadContracts(ctx, ref); err != nil || !found {
+			return catalog.ContractRecord{}, false, err
+		}
 	}
-	return commits[len(commits)-1].Version
+	// A version that cannot be read is an error and not "no version yet":
+	// a guess here would put the wrong contract on every version the table
+	// already has.
+	version, err := table.LatestVersion(ctx, info.Location)
+	if err != nil {
+		return catalog.ContractRecord{}, false, err
+	}
+	return store.RecordContract(ctx, ref, info.Contract, version)
 }

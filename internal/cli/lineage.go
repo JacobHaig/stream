@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/uhstray-io/stream/internal/catalog"
 	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
@@ -32,9 +33,12 @@ copied), transform (computed from it), aggregation (aggregated over rows),
 or an indirect kind (filter, join, group_by, sort, conditional) for an input
 that decided which rows are there without being in them.
 
-With --version, it prints which epochs produced that version of the table and
-exactly which files they read, from the records beside the table. Those are
-written only by a run that asked for them: see 'stream run --lineage'.
+With --version, it prints the contract that version of the table was written
+under, which epochs produced it and exactly which files they read. The epochs
+and files come from records beside the table, which are written only by a run
+that asked for them: set lineage: { capture: true } in stream.yaml, or use
+--lineage with 'stream run' or 'stream serve'. A version that was already
+written without them cannot be given them later.
 
 Exit status: 0 when the project binds, 1 when it does not.`,
 		Flags: func(flags *flag.FlagSet) func(context.Context, *Env, []string) error {
@@ -327,12 +331,17 @@ func printImpact(env *Env, graph *lineage.Graph, ask lineageQuery) error {
 // showVersionLineage prints the runtime lineage of one table version: the
 // epochs that produced it and the files each of them read.
 func showVersionLineage(ctx context.Context, env *Env, loaded *project, ask lineageQuery) error {
-	if loaded.pipelineOf(ask.table) == nil {
+	owner := loaded.pipelineOf(ask.table)
+	if owner == nil {
 		return fmt.Errorf("no table named %s in %s", ask.table, loaded.root)
 	}
 	versions, err := lineage.Versions(ctx, loaded.tableLocation(ask.table),
 		lineage.VersionOptions{Version: ask.version})
 	if err != nil {
+		return err
+	}
+	store := catalog.Open(loaded.storage)
+	if err := store.JoinContracts(ctx, lineage.TableRef(owner.name, ask.table), versions); err != nil {
 		return err
 	}
 	if ask.asJSON {
@@ -344,7 +353,13 @@ func showVersionLineage(ctx context.Context, env *Env, loaded *project, ask line
 	}
 	for _, version := range versions {
 		fmt.Fprintf(env.Stdout, "%s.%s version %d (definition %s)\n", version.Schema, version.Table, version.Version,
-			short(version.Fingerprint))
+			short(version.DefinitionFingerprint))
+		if contract := version.Contract; contract != nil {
+			fmt.Fprintf(env.Stdout, "  contract %s (%s), in force after version %d\n", contract.Version,
+				short(contract.ContractFingerprint), contract.AfterTableVersion)
+		} else {
+			fmt.Fprintln(env.Stdout, "  no contract")
+		}
 		for _, epoch := range version.Epochs {
 			cause := ""
 			if epoch.Cause != "" {

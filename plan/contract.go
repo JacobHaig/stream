@@ -247,8 +247,8 @@ func (contract *Contract) Column(name string) (ContractColumn, bool) {
 // Fingerprint is a hex digest of everything the contract promises: its
 // columns, keys, failure mode and rescued-data rule. Two contracts with the
 // same fingerprint promise the same thing, whatever version they carry. It
-// is what keys a contract version in the catalog until the lineage graph
-// (issue #4) gives tables stable identities.
+// is not the table's definition fingerprint: the keys and the requirements
+// are in this one only.
 func (contract *Contract) Fingerprint() string {
 	if contract == nil {
 		return ""

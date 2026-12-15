@@ -71,7 +71,7 @@ func TestLineagePerVersionFiles(t *testing.T) {
 		if !slices.Equal(keys, want) {
 			t.Errorf("version %d read %v, want %v", version.Version, keys, want)
 		}
-		if version.Fingerprint == "" {
+		if version.DefinitionFingerprint == "" {
 			t.Errorf("version %d has no definition fingerprint", version.Version)
 		}
 	}

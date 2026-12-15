@@ -151,7 +151,7 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	}
 	fmt.Fprintln(out, "\nWhat each version of paid read:")
 	for _, version := range versions {
-		fmt.Fprintf(out, "  version %d (%s)\n", version.Version, short(version.Fingerprint))
+		fmt.Fprintf(out, "  version %d (%s)\n", version.Version, short(version.DefinitionFingerprint))
 		for _, epoch := range version.Epochs {
 			fmt.Fprintf(out, "    epoch %d\n", epoch.Epoch)
 			for _, read := range epoch.Reads {

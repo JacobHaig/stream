@@ -8,6 +8,7 @@ import (
 
 	dyn "github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/internal/catalog"
+	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/table"
@@ -460,7 +461,7 @@ func TestContractFailureIsPermanent(t *testing.T) {
 // contractHistory reads a table's recorded contract versions.
 func contractHistory(t *testing.T, testLake *lake, pipeline, name string) catalog.ContractHistory {
 	t.Helper()
-	history, _, err := catalog.Open(testLake.storage).ReadContracts(t.Context(), pipeline, name)
+	history, _, err := catalog.Open(testLake.storage).ReadContracts(t.Context(), lineage.TableRef(pipeline, name))
 	if err != nil {
 		t.Fatalf("read the contract versions of %s: %v", name, err)
 	}
@@ -525,7 +526,7 @@ func TestNoContractWritesNoCatalogFile(t *testing.T) {
 	testLake := newLake(t)
 	testLake.drop(`{"id":1,"amount":10}`)
 	testLake.mustRun(contracted(testLake))
-	_, found, err := catalog.Open(testLake.storage).ReadContracts(t.Context(), "shop", "bronze")
+	_, found, err := catalog.Open(testLake.storage).ReadContracts(t.Context(), lineage.TableRef("shop", "bronze"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -259,10 +259,10 @@ type Table struct {
 	Kind string `json:"kind,omitempty"`
 	// Location is where the table is stored.
 	Location string `json:"location,omitempty"`
-	// Fingerprint is the table's definition fingerprint. Snapshots are
+	// DefinitionFingerprint is the table's definition fingerprint. Snapshots are
 	// keyed by it, so a definition change writes a new file and leaves the
 	// old one readable.
-	Fingerprint string `json:"fingerprint,omitempty"`
+	DefinitionFingerprint string `json:"definition_fingerprint,omitempty"`
 	// Inputs are the tables and sources the table reads, sorted.
 	Inputs []Ref `json:"inputs,omitempty"`
 	// Columns are the table's output columns, in storage order.

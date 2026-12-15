@@ -73,8 +73,8 @@ func Versions(ctx context.Context, location string, opts VersionOptions) ([]Vers
 			if !found {
 				continue // expired between the listing and the read
 			}
-			if version.Fingerprint == "" || epoch == commit.Epoch {
-				version.Fingerprint = read.Fingerprint
+			if version.DefinitionFingerprint == "" || epoch == commit.Epoch {
+				version.DefinitionFingerprint = read.DefinitionFingerprint
 			}
 			if version.Schema == "" {
 				version.Schema, version.Table = read.Pipeline, read.Table

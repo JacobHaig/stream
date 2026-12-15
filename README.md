@@ -485,7 +485,7 @@ pipeline commits.
 stream lineage DIR                         # every table: its columns, and the columns they depend on
 stream lineage DIR sales.total             # trace one column back to the source columns it rests on
 stream lineage DIR orders.amount --impact  # every column that depends on it, across pipelines
-stream lineage DIR sales --version 7       # the epochs behind version 7, and the exact files each read
+stream lineage DIR sales --version 7       # the contract version 7 was written under, its epochs, and the files each read
 stream lineage DIR --write                 # write a snapshot per table under <storage>/_catalog/
 
 stream run DIR --lineage                   # record what each epoch reads, for --version above

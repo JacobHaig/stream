@@ -124,7 +124,7 @@ func (operator *op) columnFrom(col int) colFrom {
 // where each of them comes from, and the operators of its bound plan.
 func tableLineage(schema string, info *TableInfo, root *op) *lineage.Table {
 	out := &lineage.Table{Schema: schema, Name: info.Name, Kind: info.Kind.String(),
-		Location: info.Location, Fingerprint: info.Fingerprint}
+		Location: info.Location, DefinitionFingerprint: info.Fingerprint}
 	out.Nodes = planNodes(root)
 
 	// The indirect dependencies of every operator below the root reach
