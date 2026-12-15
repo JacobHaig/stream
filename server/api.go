@@ -21,7 +21,7 @@ import (
 	"github.com/uhstray-io/stream/internal/metrics"
 	"github.com/uhstray-io/stream/observe"
 	"github.com/uhstray-io/stream/schedule"
-	"github.com/uhstray-io/stream/server/ui"
+	"github.com/uhstray-io/stream/server/internal/ui"
 	"github.com/uhstray-io/stream/table"
 )
 

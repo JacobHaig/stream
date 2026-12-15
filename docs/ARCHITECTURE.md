@@ -82,7 +82,7 @@ there is one runtime, not one per table kind (ADR-0001).
 | `internal/catalog/` | The three-level namespace over a lake (`catalog.schema.table`): its files under `<storage>/_catalog/`, the reader that joins them with the tables themselves, and the registration a running service does |
 | `schedule/` | The long-lived service: triggers (every, on_arrival, continuous, cron, manual, once), cheap source checks, upstream wake-ups, control (pause, resume, run now, full refresh, cancel) |
 | `server/` | `stream serve` as a library: HTTP API, SSE, `/metrics`, health checks, auth; `server.New` (Go pipelines) and `server.FromConfig` (`stream.yaml`) |
-| `server/ui/` | The embedded dashboard: plain HTML, CSS and JavaScript with no build step |
+| `server/internal/ui/` | The embedded dashboard: plain HTML, CSS and JavaScript with no build step |
 | `config/` | Reads `stream.yaml` with our own strict YAML-subset parser: defaults, validation with line numbers, `${VAR}` expansion |
 | `internal/sqlproject/` | Builds the pipelines of a SQL project (folders of `.sql` files and their defaults), shared by the CLI and `server.FromConfig` |
 | `sqlproject/` | One function, `LoadDir`: the pipelines of a project folder, wired to read each other's tables by name, for a program that runs them itself |

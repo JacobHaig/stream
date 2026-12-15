@@ -1,6 +1,6 @@
 // Package server runs pipelines as a long-lived service with an HTTP API,
 // a live event stream, Prometheus metrics, health checks and the embedded
-// dashboard (package server/ui). It uses net/http only.
+// dashboard (package server/internal/ui). It uses net/http only.
 //
 //	srv := server.New(
 //	    server.Pipelines(ingest, analytics),

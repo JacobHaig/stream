@@ -2,9 +2,9 @@
 
 The JSON API of `stream serve` and `server.New(...).Run(ctx)`. The Go types
 are in [`observe/model.go`](../observe/model.go); this file lists every
-endpoint with an example. Examples are under [`ui/fixtures/api/`](ui/fixtures/api/), one file per
+endpoint with an example. Examples are under [`internal/ui/fixtures/api/`](internal/ui/fixtures/api/), one file per
 path (the URL tree is mirrored, the query string dropped). Responses from a
-real run are under `ui/fixtures/api/recorded/` (`/api/x` is `recorded/x.json`,
+real run are under `internal/ui/fixtures/api/recorded/` (`/api/x` is `recorded/x.json`,
 plus `events.sse`): the SQL medallion pipeline ("medallion") of the test
 scenario `internal/scenario/pageviews` over its four days, with a Go
 pipeline "reports" that reads `page_views_slim`. Both first wait for input (no files yet); day 2 adds
@@ -87,7 +87,7 @@ Conventions:
 | `GET /metrics` | Prometheus text format 0.0.4 |
 | `GET /healthz` | `200 ok` while the process serves |
 | `GET /readyz` | `200 ready`, or `503` with the reason: checkpoints not loaded yet, or a pipeline failing |
-| `GET /` and other paths | the dashboard (`server/ui`), `index.html` for client routes |
+| `GET /` and other paths | the dashboard (`server/internal/ui`), `index.html` for client routes |
 
 ## GET /api/info
 

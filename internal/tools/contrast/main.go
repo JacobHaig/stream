@@ -1,7 +1,7 @@
 // Command contrast measures the dashboard's colour tokens against WCAG AA.
 //
 // The design system writes every colour once, as a light-dark() pair in
-// server/ui/css/tokens.css. This reads that file, resolves both sides of
+// server/internal/ui/css/tokens.css. This reads that file, resolves both sides of
 // every pair, and measures the foreground/background combinations the UI
 // actually draws (pairs.go) in both themes. A pair must clear its level in
 // light and in dark, because the reader picks the side.
@@ -26,7 +26,7 @@ import (
 )
 
 // defaultTokens is where the stylesheet lives, relative to the repo root.
-const defaultTokens = "server/ui/css/tokens.css"
+const defaultTokens = "server/internal/ui/css/tokens.css"
 
 func main() {
 	gate := flag.Bool("gate", false, "print only failures and exit 1 if there are any")

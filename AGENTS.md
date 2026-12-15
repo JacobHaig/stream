@@ -35,7 +35,7 @@ works. Then read docs/ARCHITECTURE.md and `plans/architecture/DECISIONS.md`.
   - `schedule/`: the long-lived service: triggers, source checks, upstream
     wake-ups, and control (pause, resume, run now, full refresh, cancel);
   - `server/`: the HTTP API, SSE, `/metrics`, health checks and auth
-    (`server/ui/`: the embedded dashboard, plain HTML, CSS and JavaScript);
+    (`server/internal/ui/`: the embedded dashboard, plain HTML, CSS and JavaScript);
   - `config/`: `stream.yaml`, read by our own strict YAML-subset parser;
   - `internal/sqlproject/`: builds the pipelines of a SQL project, for the
     CLI and `server.FromConfig`;

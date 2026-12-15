@@ -23,3 +23,7 @@
   row.None did not say none of what, and package stream already calls the
 - 2026-12-15 · refactor/p6-api · refactor(typed)!: one rule for a table's default location (6 files)
   typed.TableLocation was a second copy of the rule, kept equal by a test.
+- 2026-12-15 · refactor/p6-api · refactor!: delete exported methods nothing calls (8 files)
+  s3.AllUsage and s3.ResetUsage (a test hook; the tests now subtract two
+- 2026-12-15 · refactor/p6-api · refactor(server)!: make the embedded dashboard internal (224 files)
+  Only server imports it, to serve its files; server.Dashboard is how a
