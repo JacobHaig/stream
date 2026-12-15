@@ -3,79 +3,65 @@ package storage_test
 import (
 	"os"
 	"path/filepath"
-	"strconv"
+	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/uhstray-io/stream/storage"
 )
 
 // A ranged listing is worth having only if the keys it skips cost nothing.
-// A local listing's cost is one os.Stat a file, which the package calls
-// directly, so there is no counter to read: the honest observable is the
-// time. The margin is large on purpose -- the skipped folder holds
-// thousands of files and the listed one holds a handful -- so the test says
-// "the stats did not happen" and not "the machine was quick today".
-func TestLocalListFromSkipsTheStats(t *testing.T) {
-	const skipped, listed = 4000, 4
+// The folders here refuse exactly the call that must not be made, so a
+// listing that made it fails instead of merely taking longer.
+func TestLocalListFromTouchesNothingItSkips(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs folder permissions that the file system enforces")
+	}
 	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, "old"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(root, "new"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for i := range skipped {
-		name := filepath.Join(root, "old", strconv.Itoa(1000000+i))
-		if err := os.WriteFile(name, []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for i := range listed {
-		name := filepath.Join(root, "new", strconv.Itoa(i))
-		if err := os.WriteFile(name, []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
 	bucket, err := storage.NewLocal(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	count := func(after string) (int, time.Duration) {
-		started := time.Now()
-		found := 0
-		for _, err := range storage.ListFrom(t.Context(), bucket, "", after) {
-			if err != nil {
+	for _, key := range []string{"day=01/a", "day=01/b", "day=02/a"} {
+		if err := bucket.Put(t.Context(), key, strings.NewReader("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	finished := filepath.Join(root, "day=01")
+	t.Cleanup(func() { os.Chmod(finished, 0o755) })
+	for _, testCase := range []struct {
+		name  string
+		mode  os.FileMode
+		after string
+	}{
+		// A folder below the boundary may not be opened at all.
+		{"a folder cut off whole", 0, "day=010"},
+		// The boundary falls inside this one, so its names are read. They
+		// can be, but a stat of any file in it is refused.
+		{"the files of a folder that holds the boundary", 0o444, "day=01/b"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			if err := os.Chmod(finished, testCase.mode); err != nil {
 				t.Fatal(err)
 			}
-			found++
-		}
-		return found, time.Since(started)
-	}
-	if got, _ := count(""); got != skipped+listed {
-		t.Fatalf("a full listing found %d objects, want %d", got, skipped+listed)
-	}
-	// Warm whatever the file system caches, so the comparison is between
-	// two warm walks and not between a cold one and a warm one.
-	whole, _ := count("")
-	_, wholeTook := count("")
-	// "new/" sorts below "old/", so the boundary names the end of "new/"
-	// and the listing is the whole of "old/".
-	ranged, rangedTook := count("new/\xff")
-	if ranged != skipped {
-		t.Fatalf("ListFrom found %d objects, want the %d under old/", ranged, skipped)
-	}
-	// The other way round: skip the big folder, keep the small one.
-	fewer, fewerTook := count("old/\xff")
-	if fewer != 0 {
-		t.Fatalf("ListFrom past old/ found %d objects, want 0", fewer)
-	}
-	t.Logf("%d objects: whole %v, from new/ %v (%d), past old/ %v (%d)",
-		whole, wholeTook, rangedTook, ranged, fewerTook, fewer)
-	if fewerTook*10 > wholeTook {
-		t.Errorf("skipping %d of %d files took %v against %v for the whole listing: the stats were not skipped",
-			skipped, skipped+listed, fewerTook, wholeTook)
+			refused := false
+			for _, err := range bucket.List(t.Context(), "") {
+				refused = refused || err != nil
+			}
+			if !refused {
+				t.Fatal("a full listing was not refused, so this proves nothing")
+			}
+			var keys []string
+			for info, err := range storage.ListFrom(t.Context(), bucket, "", testCase.after) {
+				if err != nil {
+					t.Fatalf("the listing touched what it skips: %v", err)
+				}
+				keys = append(keys, info.Key)
+			}
+			if len(keys) != 1 || keys[0] != "day=02/a" {
+				t.Errorf("listed %q, want day=02/a alone", keys)
+			}
+		})
 	}
 }
 

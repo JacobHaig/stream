@@ -302,10 +302,18 @@ type walk struct {
 	// short by a per-epoch limit has not seen every file, so it can neither
 	// check the summary nor move the watermark.
 	complete bool
+
+	// seals works out where the next listing may start (see seal.go).
+	// What the listing skipped is carried in belowCount and belowDigest.
+	seals sealRun
+	// agreed says the files found below the watermark are the ones the
+	// offset recorded there.
+	agreed bool
 }
 
-func newWalk(cfg config, state readState, set *readSet, errorf func(string, ...any) error, now time.Time) *walk {
+func newWalk(cfg config, state readState, set *readSet, sealed seal, errorf func(string, ...any) error, now time.Time) *walk {
 	scan := &walk{cfg: cfg, state: state, set: set, errorf: errorf, now: now,
+		belowCount: sealed.Count, belowDigest: sealed.Digest, seals: sealRunFrom(sealed),
 		recent: make([]tracked, len(state.Recent))}
 	for i, entry := range state.Recent {
 		scan.recent[i] = tracked{entry: entry, sortsAt: entry.position()}
@@ -314,6 +322,18 @@ func newWalk(cfg config, state readState, set *readSet, errorf func(string, ...a
 		}
 	}
 	return scan
+}
+
+// sealOf is the boundary this listing leaves for the next one. A listing
+// cut short by a limit seals nothing: it has not seen the whole folder. One
+// that found the files below the watermark other than the offset recorded
+// them seals nothing either, because an arrival waiting there is counted by
+// the run and has not been read.
+func (scan *walk) sealOf() seal {
+	if !scan.complete || !scan.agreed {
+		return seal{}
+	}
+	return scan.seals.boundary
 }
 
 // consider classifies one listed object. take says it is input this epoch
@@ -363,13 +383,16 @@ func (scan *walk) consider(info storage.ObjectInfo) (take bool, err error) {
 		// skipped for every file down here, which is most of the folder.
 		if scan.recentBelow {
 			if found, err := scan.seeRecent(info, sortsAt); found || err != nil {
+				scan.seals.follow(info, false) // read, but not in the summary
 				return false, err
 			}
 		}
+		scan.seals.follow(info, true)
 		scan.belowCount++
 		scan.belowDigest += digestOf(entryOf(info))
 		return false, nil
 	}
+	scan.seals.follow(info, false)
 	if found, err := scan.seeRecent(info, sortsAt); found || err != nil {
 		return false, err
 	}
@@ -393,6 +416,12 @@ func (scan *walk) leftUnread(sortsAt position) {
 	if !scan.hasUnread || sortsAt.compare(scan.lowest) < 0 {
 		scan.lowest, scan.hasUnread = sortsAt, true
 	}
+}
+
+// agrees reports whether a complete listing found the files below the
+// watermark that the offset recorded there.
+func (scan *walk) agrees() bool {
+	return scan.belowCount == scan.state.Below.Count && scan.belowDigest == scan.state.Below.Digest
 }
 
 // settle finishes a complete listing by comparing what it found at or
@@ -421,8 +450,8 @@ func (scan *walk) settle(ctx context.Context, bucket storage.Bucket) error {
 	if !scan.complete {
 		return nil
 	}
-	agrees := scan.belowCount == scan.state.Below.Count && scan.belowDigest == scan.state.Below.Digest
-	if agrees {
+	scan.agreed = scan.agrees()
+	if scan.agreed {
 		if scan.state.readSetCovers() || !scan.set.ready() || scan.belowCount == 0 {
 			return nil
 		}

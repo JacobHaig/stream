@@ -51,6 +51,51 @@ func Revision(ctx context.Context, b Bucket, prefix, prev string) (string, error
 	return r.Revision(ctx, prefix, prev)
 }
 
+// RangeRevisioner is an optional Bucket capability: a cheap check for
+// whether objects were added or removed at the low end of the key space.
+//
+// It is what makes a ranged listing (RangeLister) safe to use. Starting a
+// listing after a key is only sound for a caller that knows nothing it
+// needs has appeared at or below that key, and a listing is the one thing
+// that would have told it. This is the other half: a token that says the
+// skipped range is as it was.
+//
+// A backend implements it only when it can answer much faster than
+// listing that range. Use the package function RevisionBelow, which
+// returns "" for a backend that does not.
+type RangeRevisioner interface {
+	// RevisionBelow returns a token for the set of objects whose key
+	// sorts at or below `through`, which must not be empty. prev is the
+	// token of an earlier call on the same bucket with the same
+	// `through`, or "" when there is none.
+	//
+	// If no object at or below `through` was added or removed since prev
+	// was taken, RevisionBelow returns prev. An equal, non-empty token
+	// therefore proves that a listing which starts after `through`
+	// misses nothing: not an object added beside the ones already there,
+	// not one added in a folder that was empty, and not one added in a
+	// folder that did not exist at all. A different token proves
+	// nothing: it may change when nothing the caller cares about did.
+	//
+	// An empty token means "cannot tell now", and the caller must list
+	// the whole prefix.
+	//
+	// Like Revisioner, it does not see a change to the content of an
+	// object that keeps its key. Objects are immutable by replacement,
+	// so a caller that cares about content checks it when it reads.
+	RevisionBelow(ctx context.Context, through, prev string) (string, error)
+}
+
+// RevisionBelow returns b's token for the objects at or below `through`,
+// or "" when b has no cheap check. See RangeRevisioner.
+func RevisionBelow(ctx context.Context, bucket Bucket, through, prev string) (string, error) {
+	ranged, ok := bucket.(RangeRevisioner)
+	if !ok || through == "" {
+		return "", nil
+	}
+	return ranged.RevisionBelow(ctx, through, prev)
+}
+
 // revisionGuard is how long a directory's modification time must have been
 // settled before Local.Revision stands behind it. A file system stamps
 // times from a coarse clock (about 15ms on Windows, a whole second on some
@@ -66,14 +111,41 @@ var revisionGuard = 2 * time.Second
 //
 // The token covers the whole bucket, not only prefix. That is allowed, and
 // it is what keeps the check to one stat per directory.
-func (l *Local) Revision(ctx context.Context, prefix, prev string) (string, error) {
+func (local *Local) Revision(ctx context.Context, prefix, prev string) (string, error) {
+	return local.revision(ctx, "", prev)
+}
+
+// RevisionBelow implements RangeRevisioner. It stats the directories that
+// can hold a key at or below `through` and no others, so a folder that
+// sorts above the boundary -- the one a writer is filling now -- does not
+// move the token.
+//
+// A folder keyed "d/" can hold a key at or below `through` only if "d/"
+// itself sorts below it, so that is the test, and it is applied as the
+// walk goes down: a folder that fails it is not opened, and neither is
+// anything inside it.
+//
+// The root is always in the token. That is what covers the two things a
+// per-folder check cannot see: a file put straight in the root, and a
+// whole new folder, which arrives as an entry in the root whatever its
+// name.
+func (local *Local) RevisionBelow(ctx context.Context, through, prev string) (string, error) {
+	if through == "" {
+		return "", nil
+	}
+	return local.revision(ctx, through, prev)
+}
+
+// revision answers both capabilities: limit is the top of the range the
+// token covers, and "" is the whole bucket.
+func (local *Local) revision(ctx context.Context, limit, prev string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if dirs, ok := decodeRevision(prev); ok && l.stillAt(dirs) {
+	if was, dirs, ok := decodeRevision(prev); ok && was == limit && local.stillAt(dirs) {
 		return prev, nil
 	}
-	return l.readRevision(ctx)
+	return local.readRevision(ctx, limit)
 }
 
 // revDir is one directory in a token: its path under the root ("" is the
@@ -87,10 +159,10 @@ type revDir struct {
 // modification time the token recorded. If they all do, no entry was added
 // or removed anywhere under the root, so the token still describes the
 // bucket, directories included.
-func (l *Local) stillAt(dirs []revDir) bool {
-	for _, d := range dirs {
-		fi, err := os.Stat(filepath.Join(l.root, filepath.FromSlash(d.rel)))
-		if err != nil || !fi.IsDir() || fi.ModTime().UnixNano() != d.mod {
+func (local *Local) stillAt(dirs []revDir) bool {
+	for _, dir := range dirs {
+		info, err := os.Stat(filepath.Join(local.root, filepath.FromSlash(dir.rel)))
+		if err != nil || !info.IsDir() || info.ModTime().UnixNano() != dir.mod {
 			return false
 		}
 	}
@@ -98,9 +170,11 @@ func (l *Local) stillAt(dirs []revDir) bool {
 }
 
 // readRevision walks the directories under the root (never the files) and
-// builds a token from their modification times. It returns "" when a
-// directory changed too recently for its stamp to be trusted.
-func (l *Local) readRevision(ctx context.Context) (string, error) {
+// builds a token from their modification times. limit, when it is not
+// empty, keeps the walk to the directories that can hold a key at or
+// below it. It returns "" when a directory changed too recently for its
+// stamp to be trusted.
+func (local *Local) readRevision(ctx context.Context, limit string) (string, error) {
 	settled := time.Now().Add(-revisionGuard)
 	var dirs []revDir
 	var walk func(dir, rel string) (bool, error)
@@ -132,25 +206,37 @@ func (l *Local) readRevision(ctx context.Context) (string, error) {
 			if !de.IsDir() || de.Name() == tmpDirName {
 				continue
 			}
-			ok, err := walk(filepath.Join(dir, de.Name()), path.Join(rel, de.Name()))
+			below := path.Join(rel, de.Name())
+			if limit != "" && below+"/" >= limit {
+				continue // nothing in it can be at or below the limit
+			}
+			ok, err := walk(filepath.Join(dir, de.Name()), below)
 			if !ok || err != nil {
 				return ok, err
 			}
 		}
 		return true, nil
 	}
-	ok, err := walk(l.root, "")
+	ok, err := walk(local.root, "")
 	if err != nil || !ok || len(dirs) == 0 {
 		return "", err
 	}
-	return encodeRevision(dirs), nil
+	return encodeRevision(limit, dirs), nil
 }
 
-// encodeRevision writes a token: one line per directory, the modification
-// time in nanoseconds, a space, and the path under the root as a quoted Go
-// string.
-func encodeRevision(dirs []revDir) string {
+// encodeRevision writes a token: first the range it covers, as a quoted Go
+// string ("" is the whole bucket), then one line per directory with the
+// modification time in nanoseconds, a space, and the path under the root as
+// a quoted Go string.
+//
+// The range is in the token because an equal token is a licence to skip a
+// listing, and a token for one range says nothing about another. Carrying
+// it means two tokens are only ever compared when they are about the same
+// thing, whatever a caller passes in.
+func encodeRevision(limit string, dirs []revDir) string {
 	var b strings.Builder
+	b.WriteString(strconv.Quote(limit))
+	b.WriteByte('\n')
 	for _, d := range dirs {
 		b.WriteString(strconv.FormatInt(d.mod, 10))
 		b.WriteByte(' ')
@@ -160,34 +246,52 @@ func encodeRevision(dirs []revDir) string {
 	return b.String()
 }
 
-// decodeRevision reads a token written by encodeRevision. It reports false
-// for the empty token and for anything it does not recognise, which makes
-// the caller read the directories again.
-func decodeRevision(s string) ([]revDir, bool) {
-	if s == "" {
-		return nil, false
+// decodeRevision reads a token written by encodeRevision, returning the
+// range it covers and the directories it holds. It reports false for the
+// empty token and for anything it does not recognise, which makes the
+// caller read the directories again.
+func decodeRevision(s string) (string, []revDir, bool) {
+	head, body, found := strings.Cut(s, "\n")
+	if !found {
+		return "", nil, false
+	}
+	limit, err := strconv.Unquote(head)
+	if err != nil {
+		return "", nil, false
 	}
 	var dirs []revDir
-	for line := range strings.SplitSeq(strings.TrimSuffix(s, "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSuffix(body, "\n"), "\n") {
 		mod, rel, ok := strings.Cut(line, " ")
 		if !ok {
-			return nil, false
+			return "", nil, false
 		}
 		n, err := strconv.ParseInt(mod, 10, 64)
 		if err != nil {
-			return nil, false
+			return "", nil, false
 		}
 		name, err := strconv.Unquote(rel)
 		if err != nil || name != path.Clean("/" + name)[1:] {
-			return nil, false
+			return "", nil, false
 		}
 		dirs = append(dirs, revDir{rel: name, mod: n})
 	}
-	return dirs, true
+	return limit, dirs, true
 }
 
 // Revision implements Revisioner for a prefixed view: it asks the bucket
 // underneath, which answers for its whole namespace.
 func (s *subBucket) Revision(ctx context.Context, prefix, prev string) (string, error) {
 	return Revision(ctx, s.parent, s.prefix+prefix, prev)
+}
+
+// RevisionBelow implements RangeRevisioner for a prefixed view. The
+// boundary moves into the parent's namespace, where the range it names
+// also holds everything below the view itself. That is more than the view
+// asked about, which only ever makes the token move when it need not: the
+// caller then lists, which is always right.
+func (s *subBucket) RevisionBelow(ctx context.Context, through, prev string) (string, error) {
+	if through == "" {
+		return "", nil
+	}
+	return RevisionBelow(ctx, s.parent, s.prefix+through, prev)
 }

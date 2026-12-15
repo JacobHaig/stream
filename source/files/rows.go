@@ -137,6 +137,7 @@ type RowsSource struct {
 	cfg    config
 
 	idle  idleCache
+	seals sealCache
 	skips skipTally
 	read  readsize.Last
 	set   readSet
@@ -221,7 +222,8 @@ func (reader *RowsSource) waiting(ctx context.Context, from []byte) (waiting, er
 	if same {
 		return waiting{}, nil
 	}
-	files, bytes, oldest, held, err := backlog(ctx, bucket, reader.cfg, start.readState, &reader.set, reader.errorf)
+	files, bytes, oldest, held, err := backlog(ctx, bucket, reader.cfg, start.readState, &reader.set,
+		reader.seals.start(ctx, bucket, from).seal, reader.errorf)
 	if err != nil {
 		return waiting{}, err
 	}
@@ -303,7 +305,7 @@ func (s *RowsSource) initialSchema(ctx context.Context) (*row.Schema, error) {
 	}
 	sampleCfg := s.cfg
 	sampleCfg.maxFiles, sampleCfg.maxBytes = s.cfg.sample, s.cfg.maxBytes
-	files, _, err := listNew(ctx, b, sampleCfg, readState{}, &s.set, s.errorf)
+	files, _, err := listNew(ctx, b, sampleCfg, readState{}, &s.set, seal{}, s.errorf)
 	if err != nil {
 		return nil, err
 	}
@@ -351,13 +353,15 @@ func (src *RowsSource) latest(ctx context.Context, from []byte, limited config) 
 	if same {
 		return from, nil
 	}
-	added, more, scan, err := listNewMore(ctx, bucket, limited, start.readState, &src.set, src.errorf)
+	sealed := src.seals.start(ctx, bucket, from)
+	added, more, scan, err := listNewMore(ctx, bucket, limited, start.readState, &src.set, sealed.seal, src.errorf)
 	if err != nil {
 		return nil, err
 	}
 	plan := planEpoch(limited, src.format.Name, added)
 	src.idle.listed(rev, from, len(added) == 0 && !scan.held)
 	if len(plan.files) == 0 {
+		src.seals.finish(from, from, sealed, scan.sealOf())
 		return from, nil
 	}
 	// Planning may decode a different range from the one a recompute
@@ -404,6 +408,7 @@ func (src *RowsSource) latest(ctx context.Context, from []byte, limited config) 
 	// (Read without the cache, or a replay after a crash) does not count
 	// its records twice.
 	src.skips.record(upto, skips.dropped, skips.last)
+	src.seals.finish(from, upto, sealed, scan.sealOf())
 	src.mu.Lock()
 	if !plan.split {
 		// A file read in pieces is read again as the epoch runs: keeping
@@ -586,7 +591,7 @@ func (s *RowsSource) prefetch(ctx context.Context, b storage.Bucket, to []byte, 
 	s.mu.Unlock()
 	go func() {
 		defer close(p.done)
-		files, _, err := listNew(ctx, b, limited, read, &s.set, s.errorf)
+		files, _, err := listNew(ctx, b, limited, read, &s.set, seal{}, s.errorf)
 		if err != nil || len(files) == 0 || planEpoch(limited, s.format.Name, files).split {
 			p.err = errors.Join(err, errNoPrefetch)
 			return

@@ -40,12 +40,13 @@ func run() int {
 	width := flag.Int("width", shapes.DefaultWidth, "bytes per row")
 	format := flag.String("format", "json", "json (JSON Lines) or csv")
 	store := flag.String("store", "mem", "where the tables and checkpoints go: mem or disk")
-	source := flag.String("source", "mem", "where the input comes from: mem (made up as it is read) or disk (written to a folder first)")
+	source := flag.String("source", "mem", "where the input comes from: mem (made up as it is read), disk (written to a folder first) or s3 (written to an in-process fake S3 server)")
 	only := flag.String("shapes", "", "run only the shapes whose name holds one of these words, comma separated")
 	runs := flag.Int("runs", 1, "runs of each shape; the table shows the median and the spread")
 	maxEpochs := flag.Int("max-epochs", 2000, "epochs to really run before a shape is sampled and extrapolated; 0 runs them all")
 	alloc := flag.Bool("alloc", true, "run each shape a second time with allocation counting on")
 	dir := flag.String("dir", "", "run folder, empty or new (default: a new temporary folder)")
+	partition := flag.Int("partition", 0, "files per landing folder, the way a lake lands a day at a time; 0 is one flat folder (written and s3 sources only)")
 	keep := flag.Bool("keep", false, "keep the run folder")
 	jsonOut := flag.String("json", "", "also write the report as JSON to this file ('-' for standard output)")
 	flag.Parse()
@@ -111,7 +112,7 @@ func run() int {
 		var got []shapes.Result
 		for i := range *runs {
 			opts := shapes.Options{Shape: shape, Seed: 1, Width: *width, Format: chosenFormat, Store: chosenStore, Source: src,
-				Dir: filepath.Join(work, fmt.Sprintf("%s-%d", safeName(shape.Name), i)), MaxEpochs: *maxEpochs}
+				Dir: filepath.Join(work, fmt.Sprintf("%s-%d", safeName(shape.Name), i)), MaxEpochs: *maxEpochs, Partition: *partition}
 			res, err := shapes.Run(ctx, opts)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "shapes: %s: %v\n", shape.Name, err)
@@ -130,7 +131,7 @@ func run() int {
 		fastest, slowest := shapes.Spread(got)
 		if *alloc {
 			opts := shapes.Options{Shape: shape, Seed: 1, Width: *width, Format: chosenFormat, Store: chosenStore, Source: src,
-				Dir: filepath.Join(work, safeName(shape.Name)+"-alloc"), MaxEpochs: *maxEpochs, Alloc: true}
+				Dir: filepath.Join(work, safeName(shape.Name)+"-alloc"), MaxEpochs: *maxEpochs, Alloc: true, Partition: *partition}
 			allocRun, err := shapes.Run(ctx, opts)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "shapes: %s (allocations): %v\n", shape.Name, err)
@@ -258,8 +259,10 @@ func parseSource(name string) (shapes.Source, error) {
 		return shapes.Generated, nil
 	case shapes.Written:
 		return shapes.Written, nil
+	case shapes.ObjectStore:
+		return shapes.ObjectStore, nil
 	}
-	return "", fmt.Errorf("unknown source %q (mem or disk)", name)
+	return "", fmt.Errorf("unknown source %q (mem, disk or s3)", name)
 }
 
 // diskNeeded is about how many bytes one run puts on disk.

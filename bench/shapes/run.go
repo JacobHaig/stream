@@ -20,6 +20,7 @@ import (
 	"github.com/uhstray-io/stream/engine"
 	"github.com/uhstray-io/stream/source/files"
 	"github.com/uhstray-io/stream/storage"
+	"github.com/uhstray-io/stream/storage/s3/s3test"
 	"github.com/uhstray-io/stream/table"
 )
 
@@ -45,10 +46,20 @@ type Source string
 
 // The sources. Generated files never exist; written ones are put in a
 // temporary folder first, which is the only way to see what a real file
-// system adds to the cost.
+// system adds to the cost. ObjectStore puts the same generated files on an
+// in-process fake S3 server (storage/s3/s3test), which is the only way to
+// see what listing over HTTP adds.
 const (
-	Generated Source = "mem"
-	Written   Source = "disk"
+	Generated   Source = "mem"
+	Written     Source = "disk"
+	ObjectStore Source = "s3"
+)
+
+// s3Bucket is the bucket an ObjectStore run lands its files in, and
+// s3Prefix the prefix inside it.
+const (
+	s3Bucket = "shapes"
+	s3Prefix = "landing"
 )
 
 // Options configures one run of one shape.
@@ -69,6 +80,11 @@ type Options struct {
 	// MaxEpochs caps how many epochs really run. A shape with more is
 	// sampled and its totals are scaled up, with Extrapolated set.
 	MaxEpochs int
+	// Partition puts this many files in each landing folder, the way a
+	// lake lands a day at a time, instead of one flat folder. It only
+	// applies to a source that is written somewhere (Written,
+	// ObjectStore); 0 is one flat folder.
+	Partition int
 }
 
 // Inside is the split the file source measured by itself: the time it
@@ -188,6 +204,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	if err := harness.openStorage(); err != nil {
 		return res, err
 	}
+	defer harness.closeStorage()
 	runner := engine.New(harness.engineOptions()...)
 	defer runner.Stop(context.WithoutCancel(ctx))
 	if err := runner.Add(harness.pipeline(), engine.Triggered()); err != nil {
@@ -347,7 +364,8 @@ type shapeRun struct {
 	gen  *Gen
 
 	lake     storage.Bucket // the in-memory lake, for a Memory store
-	landing  storage.Bucket // the folder written files go to
+	landing  storage.Bucket // the folder or bucket written files go to
+	objects  *s3test.Server // the fake S3 server, for an ObjectStore source
 	srcURL   string
 	tableURL string
 	ckptURL  string
@@ -359,7 +377,8 @@ type shapeRun struct {
 // openStorage decides the URLs of the run and opens what they need.
 func (harness *shapeRun) openStorage() error {
 	harness.srcURL = genScheme + "://input"
-	if harness.opts.Source == Written {
+	switch harness.opts.Source {
+	case Written:
 		dir := filepath.Join(harness.opts.Dir, "landing")
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
@@ -369,6 +388,15 @@ func (harness *shapeRun) openStorage() error {
 			return err
 		}
 		harness.landing, harness.srcURL = landing, dir
+	case ObjectStore:
+		harness.objects = s3test.Start()
+		harness.objects.CreateBucket(s3Bucket)
+		harness.srcURL = "s3://" + s3Bucket + "/" + s3Prefix
+		landing, err := harness.objects.Opener()(context.Background(), harness.srcURL)
+		if err != nil {
+			return err
+		}
+		harness.landing = landing
 	}
 	if harness.opts.Store == Disk {
 		harness.tableURL = filepath.Join(harness.opts.Dir, "lake", "tables")
@@ -381,8 +409,16 @@ func (harness *shapeRun) openStorage() error {
 	return nil
 }
 
-// opener maps this run's two schemes to its buckets and leaves every
-// other URL to storage.Open, so no scheme is registered process-wide.
+// closeStorage stops what openStorage started.
+func (harness *shapeRun) closeStorage() {
+	if harness.objects != nil {
+		harness.objects.Close()
+		harness.objects = nil
+	}
+}
+
+// opener maps this run's schemes to its buckets and leaves every other URL
+// to storage.Open, so no scheme is registered process-wide.
 func (harness *shapeRun) opener() storage.Opener {
 	return func(ctx context.Context, raw string) (storage.Bucket, error) {
 		if parsed, err := url.Parse(raw); err == nil {
@@ -391,6 +427,10 @@ func (harness *shapeRun) opener() storage.Opener {
 				return harness.gen, nil
 			case lakeScheme:
 				return storage.Sub(harness.lake, strings.Trim(parsed.Host+parsed.Path, "/"))
+			case "s3":
+				if harness.objects != nil {
+					return harness.objects.Opener()(ctx, raw)
+				}
 			}
 		}
 		return storage.Open(ctx, raw)
@@ -432,6 +472,17 @@ func (harness *shapeRun) collect(event engine.Event) {
 	harness.mutex.Unlock()
 }
 
+// landingKey is where file i is written. With Partition set the folders
+// fill in key order, so the folders below the newest are finished with,
+// which is the shape a date-partitioned lake has.
+func (harness *shapeRun) landingKey(file int) string {
+	key := harness.gen.Key(file)
+	if harness.opts.Partition <= 0 {
+		return key
+	}
+	return fmt.Sprintf("part=%06d/%s", file/harness.opts.Partition, key)
+}
+
 // reveal makes the first n files readable. With a Written source that
 // means writing the new ones into the landing folder first.
 func (harness *shapeRun) reveal(ctx context.Context, upto int) error {
@@ -442,7 +493,7 @@ func (harness *shapeRun) reveal(ctx context.Context, upto int) error {
 			if err != nil {
 				return err
 			}
-			err = harness.landing.Put(ctx, harness.gen.Key(i), reader)
+			err = harness.landing.Put(ctx, harness.landingKey(i), reader)
 			reader.Close()
 			if err != nil {
 				return err
