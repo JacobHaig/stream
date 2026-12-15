@@ -551,8 +551,8 @@ func (e *Engine) stoppedIfCanceled(ctx context.Context, defs []*pipelineDef) {
 	if ctx.Err() == nil {
 		return
 	}
-	for _, d := range defs {
-		e.setStatus(d, func(s *Status) { s.State = StateStopped })
+	for _, def := range defs {
+		e.setStatus(def, func(status *Status) { status.State = StateStopped })
 	}
 }
 
