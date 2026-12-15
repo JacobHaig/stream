@@ -216,7 +216,7 @@ func (walker *walk) steps(projectDir string) error {
 	if err := walker.browser.Type("amo"); err != nil {
 		return err
 	}
-	if err := walker.browser.WaitFor("document.querySelector('.ed-complete-item')", 5*time.Second); err != nil {
+	if err := walker.browser.WaitFor("document.querySelector('.typeahead-item')", 5*time.Second); err != nil {
 		return err
 	}
 	walker.capture("07-autocomplete", "Typing \"amo\" in the condition offers the columns that actually reach this step, with their types, and the planner's own scalar functions.")

@@ -12,7 +12,7 @@ import { h, s, fill, fmtNum, fmtBytes, fmtDur } from '../util.js';
 import {
   card, table, tabs, stateBadge, kindChip, layerChip, typeTag, kpi, toolbar,
   skeleton, emptyState, histogram, field, exprInput, splitPane, toast,
-  confirmDialog, decisionBadge, codeBlock, dot, segmented,
+  confirmDialog, decisionBadge, codeBlock, dot, segmented, typeahead, suggestFrom,
 } from '../components.js';
 import { sparkline, meter } from '../charts.js';
 
@@ -360,6 +360,8 @@ export async function mount(ctx) {
           h('label', { class: 'checkbox' }, h('input', { type: 'checkbox', checked: true }), 'Recompute downstream')),
         h('div', { class: 'stack' }, expression.el, broken.el))),
 
+      card('Typeahead', typeaheadSample()),
+
       card('Feedback', h('div', { class: 'stack' },
         row('toast()', h('button', { class: 'btn', onclick: () => toast('analytics: update requested') }, 'Show a toast'),
           h('button', { class: 'btn danger', onclick: () => toast('analytics: the server refused', true) }, 'Show an error toast')),
@@ -382,6 +384,36 @@ export async function mount(ctx) {
   }
 
   // ---- data display -----------------------------------------------------------------
+
+  // typeaheadSample shows both ways the typeahead picks: a whole value
+  // from a list, and a word inside an expression.
+  function typeaheadSample() {
+    const tables = h('input', { class: 'input', id: 'sg-typeahead-table', placeholder: 'start typing: ord', autocomplete: 'off', spellcheck: 'false' });
+    typeahead(tables, { suggest: suggestFrom([
+      { value: 'orders', detail: 'streaming table' },
+      { value: 'orders_by_country', detail: 'materialized view' },
+      { value: 'order_lines', detail: 'streaming table' },
+      { value: 'customers', detail: 'streaming table' },
+    ]) });
+    const columns = [['amount', 'DECIMAL(10,2)'], ['country', 'STRING'], ['customer_id', 'BIGINT'], ['created_at', 'TIMESTAMP']];
+    const expression = exprInput({ label: 'A word inside an expression', sigil: 'fx', placeholder: 'start typing: am', help: 'suggest(text, caret) says which characters a pick replaces.' });
+    expression.input.id = 'sg-typeahead-expr';
+    typeahead(expression.input, {
+      host: expression.el,
+      suggest(text, caret) {
+        const word = (text.slice(0, caret).match(/[A-Za-z_]\w*$/) || [''])[0];
+        if (!word) return null;
+        const items = columns.filter(([name]) => name.startsWith(word.toLowerCase()))
+          .map(([name, type]) => ({ value: name, detail: type, note: 'column' }));
+        return { items, from: caret - word.length, to: caret };
+      },
+    });
+    return h('div', { class: 'grid g2' },
+      h('div', { class: 'stack' },
+        field('A whole value from a list', tables, { help: 'typeahead(input, { suggest: suggestFrom(list) })' }),
+        h('p', { class: 'muted' }, 'Arrows move, Enter or Tab picks, Escape shuts the list and Ctrl+Space opens it. The input is a combobox and the list a listbox, so a screen reader follows the active option.')),
+      h('div', { class: 'stack' }, expression.el));
+  }
 
   function dataSection() {
     const rows = [

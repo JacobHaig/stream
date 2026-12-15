@@ -439,15 +439,6 @@ input.search.ct-filter { width: 100%; }
 .ed-fix:hover { border-color: var(--accent-border); color: var(--accent); }
 .ed-panel-actions { display: flex; gap: var(--space-4); margin-top: var(--space-7); }
 
-.ed-complete { position: absolute; z-index: var(--z-overlay); left: 0; right: 0; top: 0;
-  background: var(--surface-raised); border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
-  box-shadow: var(--shadow-md); max-height: 220px; overflow: auto; }
-.ed-complete-item { display: flex; gap: var(--space-4); align-items: baseline; padding: var(--space-3) var(--space-4); cursor: pointer; }
-.ed-complete-item b { font: var(--weight-semibold) var(--text-xs) var(--font-mono); }
-.ed-complete-item i { font-style: normal; font-size: var(--text-2xs); color: var(--text-muted); flex: 1; }
-.ed-complete-item em { font-style: normal; font-size: var(--text-2xs); color: var(--text-faint); }
-.ed-complete-item:hover, .ed-complete-item.ed-active { background: var(--accent-soft); }
-
 .ed-bottom { background: var(--surface-panel); border: 1px solid var(--border); border-radius: var(--radius-md);
   max-height: 34%; overflow: auto; }
 .ed-bottom .tabs { margin-bottom: 0; padding: var(--space-2) var(--space-4) 0;

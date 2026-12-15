@@ -8,7 +8,7 @@
 // to; and it underlines the exact characters an error is about.
 
 import { h, clear } from '../util.js';
-import { field as fieldRowOf, exprInput, emptyState, typeTag } from '../components.js';
+import { field as fieldRowOf, exprInput, emptyState, typeTag, typeahead } from '../components.js';
 import { kindOf, functions } from './model.js';
 
 export function createPanel(host, handlers) {
@@ -172,11 +172,15 @@ export function createPanel(host, handlers) {
 
     input.addEventListener('input', () => handlers.onField(node.id, spec.name, input.value));
     input.addEventListener('change', () => handlers.onField(node.id, spec.name, input.value));
+    // Escape first shuts an open suggestion list, and only from a field
+    // with nothing open goes back to the canvas. This listener is added
+    // before the list's own, so it sees the list as it was.
+    let completion = null;
     input.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape' && row.querySelector('.ed-complete[hidden]') !== null) handlers.onEscape();
+      if (event.key === 'Escape' && !(completion && completion.isOpen())) handlers.onEscape();
     });
 
-    if (isCode(spec)) attachCompletion(row, input, spec, found);
+    if (isCode(spec)) completion = attachCompletion(row, input, spec, found);
     if (problem) row.append(problemBox(problem, input, spec));
     return row;
   }
@@ -219,93 +223,39 @@ export function createPanel(host, handlers) {
 
   // ---- completion ----------------------------------------------------
 
+  // attachCompletion offers, for the word in front of the caret, the
+  // columns that reach this step with their types and the planner's own
+  // functions. The list itself is the design system's typeahead.
   function attachCompletion(row, input, spec, found) {
-    const list = h('div', { class: 'ed-complete', hidden: true });
-    row.append(list);
-    let items = [];
-    let active = 0;
-
-    const columns = () => ((found && found.input_columns) || []);
+    const columns = (found && found.input_columns) || [];
     const wantAggregates = spec.type === 'aggregates';
 
     function candidates(prefix) {
       const lowered = prefix.toLowerCase();
       const out = [];
-      for (const column of columns()) {
+      for (const column of columns) {
         if (column.name.toLowerCase().startsWith(lowered)) {
-          out.push({ insert: column.name, label: column.name, detail: column.type, kindLabel: 'column' });
+          out.push({ value: column.name, detail: column.type, note: 'column' });
         }
       }
       for (const fn of functions()) {
         if (!wantAggregates && fn.class === 'aggregate') continue;
         if (fn.name.startsWith(lowered)) {
-          out.push({ insert: fn.name + '(', label: fn.signature, detail: fn.returns, kindLabel: fn.class, doc: fn.doc });
+          out.push({ value: fn.name + '(', label: fn.signature, detail: fn.returns, note: fn.class, doc: fn.doc, again: true });
         }
       }
       return out.slice(0, 12);
     }
 
-    function wordBefore() {
-      const upto = input.value.slice(0, input.selectionStart ?? input.value.length);
-      const match = upto.match(/[A-Za-z_][A-Za-z0-9_]*$/);
-      return match ? match[0] : '';
-    }
-
-    function render() {
-      clear(list);
-      if (!items.length) { list.hidden = true; return; }
-      // Under the box being typed in, not under everything below it: a
-      // field can carry a note and a complaint, and a list that hangs
-      // beneath those is nowhere near the caret it belongs to.
-      const box = input.closest('.expr') || input;
-      list.style.top = (box.offsetTop + box.offsetHeight + 2) + 'px';
-      items.forEach((item, index) => {
-        list.append(h('div', {
-          class: 'ed-complete-item' + (index === active ? ' ed-active' : ''),
-          'data-insert': item.insert,
-          onpointerdown: (event) => { event.preventDefault(); accept(index); },
-        },
-          h('b', null, item.label),
-          h('i', null, item.detail || ''),
-          h('em', null, item.kindLabel)));
-      });
-      list.hidden = false;
-    }
-
-    function accept(index) {
-      const item = items[index];
-      if (!item) return;
-      const caret = input.selectionStart ?? input.value.length;
-      const word = wordBefore();
-      const next = input.value.slice(0, caret - word.length) + item.insert + input.value.slice(caret);
-      input.value = next;
-      const at = caret - word.length + item.insert.length;
-      input.setSelectionRange(at, at);
-      items = [];
-      list.hidden = true;
-      handlers.onField(node.id, spec.name, next);
-      input.focus();
-    }
-
-    function refresh() {
-      const word = wordBefore();
-      items = word ? candidates(word) : [];
-      active = 0;
-      render();
-    }
-
-    input.addEventListener('input', refresh);
-    input.addEventListener('focus', refresh);
-    input.addEventListener('blur', () => { setTimeout(() => { list.hidden = true; }, 120); });
-    input.addEventListener('keydown', (event) => {
-      if (list.hidden) {
-        if (event.key === ' ' && event.ctrlKey) { event.preventDefault(); refresh(); }
-        return;
-      }
-      if (event.key === 'ArrowDown') { event.preventDefault(); active = (active + 1) % items.length; render(); }
-      else if (event.key === 'ArrowUp') { event.preventDefault(); active = (active - 1 + items.length) % items.length; render(); }
-      else if (event.key === 'Enter' || event.key === 'Tab') { event.preventDefault(); accept(active); }
-      else if (event.key === 'Escape') { event.preventDefault(); items = []; list.hidden = true; }
+    return typeahead(input, {
+      host: row,
+      suggest(text, caret) {
+        const match = text.slice(0, caret).match(/[A-Za-z_][A-Za-z0-9_]*$/);
+        const word = match ? match[0] : '';
+        if (!word) return null;
+        return { items: candidates(word), from: caret - word.length, to: caret };
+      },
+      onPick(text) { handlers.onField(node.id, spec.name, text); },
     });
   }
 
