@@ -30,11 +30,17 @@
 // lookup must read every run that can hold the key, and the order it reads
 // them in does not matter. Get sums over all levels.
 //
+// What a lookup can skip is a run that cannot hold the key. Each run
+// carries a Bloom filter over its (key group, key) pairs (bloom.go), so a
+// lookup across many runs probes the runs that hold the key and, at the
+// filter's false-positive rate, under one in a hundred of the rest.
+//
 // # Memory
 //
 // The resident path holds no Go object per row. The write buffer is one
 // byte arena plus a slice of fixed-size records; a cached block is one
-// []byte. Keys and rows handed out by Scan and by the iterators share that
+// []byte, and so is a run's filter, held against the block cache's
+// budget. Keys and rows handed out by Scan and by the iterators share that
 // memory instead of being copied, in the style of
 // internal/dataflow/state.go. The garbage collector therefore scans a
 // handful of slice headers however many entries the spine holds, which is
