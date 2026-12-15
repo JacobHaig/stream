@@ -886,6 +886,17 @@ func (b countingBucket) Open(ctx context.Context, key string) (io.ReadCloser, er
 	return b.Bucket.Open(ctx, key)
 }
 
+// OpenRange counts a read of part of an object as a read of the object, so
+// that a source reading a large file in byte ranges is counted and reaches
+// the backing bucket's own range read instead of the read-from-the-start
+// fallback.
+func (b countingBucket) OpenRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
+	countingStore.mu.Lock()
+	countingStore.opens[b.prefix+key]++
+	countingStore.mu.Unlock()
+	return storage.OpenRange(ctx, b.Bucket, key, offset, length)
+}
+
 func countingURL(what string) string {
 	countingStore.once.Do(func() {
 		storage.Register("countmem", func(ctx context.Context, u *url.URL) (storage.Bucket, error) {

@@ -388,6 +388,30 @@ func (view *bucket) Open(ctx context.Context, key string) (io.ReadCloser, error)
 	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
+var _ storage.RangeOpener = (*bucket)(nil)
+
+// OpenRange implements storage.RangeOpener, so that a source reading a
+// large file in byte ranges is tested through the same path under crashfs
+// as it takes in a real backend, and not through the read-from-the-start
+// fallback.
+func (view *bucket) OpenRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
+	if err := storage.ValidateRange(offset, length); err != nil {
+		return nil, err
+	}
+	data, err := view.get(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if offset >= int64(len(data)) {
+		return io.NopCloser(bytes.NewReader(nil)), nil
+	}
+	end := min(offset+length, int64(len(data)))
+	if offset+length < offset { // a length that runs past the end of int64 means "the rest"
+		end = int64(len(data))
+	}
+	return io.NopCloser(bytes.NewReader(data[offset:end])), nil
+}
+
 func (view *bucket) Stat(ctx context.Context, key string) (storage.ObjectInfo, error) {
 	fullKey, err := view.key(key)
 	if err != nil {

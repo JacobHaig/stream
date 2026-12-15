@@ -657,6 +657,15 @@ func (s *RowsSource) decodeFiles(ctx context.Context, b storage.Bucket, start *r
 		// dropped is set for a file a permissive ingestion left out whole.
 		dropped error
 	}
+	// Inferring the initial schema reads the sample with the same
+	// settings, but what it leaves out is not what the ingestion leaves
+	// out: an epoch that reads these files counts and reports their
+	// skipped input itself. So the sample keeps its own tally and reaches
+	// no quarantine.
+	sampleCfg, tally := s.cfg, &s.skips
+	if prefixOnly {
+		sampleCfg.quarantine, tally = nil, &skipTally{}
+	}
 	units := s.units(files, prefixOnly)
 	shared := make([]sharedFile, len(files)) // the content of the files decoded in parts
 	workers := decodeWorkers(len(units))
@@ -668,7 +677,7 @@ func (s *RowsSource) decodeFiles(ctx context.Context, b storage.Bucket, start *r
 			var out unitRows
 			skipped := func(bad *BadRecordError) { out.skipped = append(out.skipped, bad) }
 			var end *row.Schema
-			err := readUnit(ctx, s.cfg, &s.skips, func() (err error) {
+			err := readUnit(ctx, sampleCfg, tally, func() (err error) {
 				out.rows, out.skipped = nil, nil
 				if u.parts == 1 {
 					out.rows, end, err = s.decodeFile(ctx, b, files[u.file], from, mode, skipped, prefixOnly)
@@ -686,7 +695,7 @@ func (s *RowsSource) decodeFiles(ctx context.Context, b storage.Bucket, start *r
 		},
 		func(i int, out unitRows) error {
 			if out.dropped != nil {
-				return skipWholeFile(ctx, s.cfg, &s.skips, s.name, files[units[i].file], out.dropped)
+				return skipWholeFile(ctx, sampleCfg, tally, s.name, files[units[i].file], out.dropped)
 			}
 			if onSkip != nil {
 				for _, bad := range out.skipped {

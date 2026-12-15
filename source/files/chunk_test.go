@@ -53,9 +53,14 @@ func csvOf(n int) string {
 // last epoch ended with and how many epochs it took.
 func readAllRows(t *testing.T, src *files.RowsSource) (zset.Batch[row.Row], *row.Schema, int) {
 	t.Helper()
+	return readAllRowsFrom(t, src, nil)
+}
+
+// readAllRowsFrom is readAllRows carrying on from an offset.
+func readAllRowsFrom(t *testing.T, src *files.RowsSource, from []byte) (zset.Batch[row.Row], *row.Schema, int) {
+	t.Helper()
 	var all zset.Batch[row.Row]
 	var schema *row.Schema
-	var from []byte
 	epochs := 0
 	for range 10000 {
 		to, batch := epoch(t, src, from)
