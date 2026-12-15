@@ -6,3 +6,5 @@
   Several comments still described the first design, where runtime lineage
 - 2026-12-14 · feat/lineage · test(files): name a source's inputs under test, and list lineage as a package (5 files)
   Inputs is what makes a committed version's lineage exact, and it was the
+- 2026-12-14 · feat/lineage · docs(adr): say what the opt-in default for lineage capture costs (2 files)
+  ADR-0017 answered issue #4 §9 question 2 with "opt-in" and the reason,
