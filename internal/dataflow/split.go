@@ -439,3 +439,6 @@ func (node *TableNode[I, O]) continueEpoch(more bool) {
 		node.gates.continues = more
 	}
 }
+
+// GatherRows returns an empty sum of RowBatch deltas.
+func GatherRows() Gathered { return &gatheredRows{inner: &gathered[row.Row]{}} }

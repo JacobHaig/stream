@@ -98,7 +98,7 @@ func (audit *contractAudit) checkIngest(source string, batch any) error {
 		// Every mode stops here. The ingestion check is about the shape of
 		// the data, not about single rows, so there is nothing to drop or
 		// to quarantine: every row of the batch is equally wrong.
-		return contractFailure(violations)
+		return contractFailure(violations.Err())
 	}
 	return nil
 }
@@ -126,46 +126,51 @@ func (audit *contractAudit) Audit(ctx context.Context, staged *Staged) error {
 	if err := audit.seed(ctx, staged.Table); err != nil {
 		return permanent(err)
 	}
-	_, violations := contract.CheckRows(staged.Table, staged.Schema, staged.Rows)
-	// The rows that would commit: everything no violation named, which is
-	// everything when the contract fails the epoch instead.
-	kept := staged.Rows
-	if len(violations) > 0 && contract.Mode != plan.ContractFail {
-		kept = violations.Keep(staged.Rows)
-	}
-	guard := audit.guards[staged.Table]
-	if guard != nil {
+	// Each part of the delta is checked as it comes. The key and the
+	// verdict wait for the end: it is the epoch that duplicates a key, not
+	// a part of it. An epoch refused here commits nothing, so what was
+	// held or left out of it on the way is of no account.
+	keys := audit.guards[staged.Table].Epoch()
+	var found plan.Violations
+	var unnamed, dropped int
+	if err := staged.Filter(ctx, func(rows zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
+		_, violations := contract.CheckRows(staged.Table, staged.Schema, rows)
+		kept := rows
+		switch {
+		case len(violations) == 0:
+		case contract.Mode == plan.ContractFail:
+			// The error names the first and counts the rest.
+			if len(found) == 0 {
+				found, violations = violations[:1:1], violations[1:]
+			}
+			unnamed += len(violations)
+		default:
+			if contract.Mode == plan.ContractQuarantine {
+				if err := audit.quarantine(staged, rows, violations); err != nil {
+					return nil, err
+				}
+			}
+			kept = violations.Keep(rows)
+			dropped += len(rows) - len(kept)
+		}
 		// The key is checked against the rows that would commit, so that
 		// a row the contract already took out cannot break it.
-		keyViolations, err := guard.Check(staged.Schema, kept)
-		if err != nil {
-			return permanent(err)
-		}
-		violations = append(violations, keyViolations...)
+		return kept, permanent(keys.Add(staged.Schema, kept))
+	}); err != nil {
+		return err
 	}
-	if len(violations) > 0 {
-		// A violation of the batch rather than of one row - a key
-		// duplicated across rows, a schema that does not match - fails
-		// whatever the mode: no single row is the one at fault.
-		if contract.Mode == plan.ContractFail || violations.WholeBatch() {
-			return contractFailure(violations)
-		}
-		if contract.Mode == plan.ContractQuarantine {
-			if err := audit.quarantine(staged, violations); err != nil {
-				return err
-			}
-		}
-		audit.dropped[staged.Table] += len(staged.Rows) - len(kept)
-		staged.Keep(kept)
+	// A key duplicated across rows fails whatever the mode: no single row
+	// is the one at fault.
+	found = append(found, keys.Violations()...)
+	if len(found) > 0 {
+		return contractFailure(found.ErrWith(unnamed))
 	}
-	if guard != nil {
-		// Fold the kept rows in. A refusal above returned already, and a
-		// refusal by any other table's rules fails the pipeline, which
-		// rebuilds the guard from the committed table when it runs again.
-		if err := guard.Commit(staged.Schema, kept); err != nil {
-			return permanent(err)
-		}
+	if dropped > 0 {
+		audit.dropped[staged.Table] += dropped
 	}
+	// Fold the kept rows in. A refusal above returned already. An epoch
+	// that fails after this has its guards read again (see forget).
+	keys.Commit()
 	return nil
 }
 
@@ -177,7 +182,7 @@ func (audit *contractAudit) Audit(ctx context.Context, staged *Staged) error {
 // an AUTO CDC table they differ - the rows entering it are change events,
 // the rows it holds are the stored ones - and the epoch is refused rather
 // than a row written under the wrong schema.
-func (audit *contractAudit) quarantine(staged *Staged, violations plan.Violations) error {
+func (audit *contractAudit) quarantine(staged *Staged, rows zset.Batch[row.Row], violations plan.Violations) error {
 	if staged.heldSchema != nil && !staged.Schema.Equal(staged.heldSchema) {
 		return permanent(withKind(ErrorKindContract, fmt.Errorf(
 			"table %s: ON VIOLATION QUARANTINE cannot be used here: the rows this table stores do not have "+
@@ -185,7 +190,7 @@ func (audit *contractAudit) quarantine(staged *Staged, violations plan.Violation
 			staged.Table)))
 	}
 	rules := violations.Rules()
-	for index, change := range staged.Rows {
+	for index, change := range rows {
 		if broken := rules[index]; len(broken) > 0 {
 			staged.Hold(change.Row, change.Weight, broken...)
 		}
@@ -264,11 +269,11 @@ func (runner *runner) rowsBefore(ctx context.Context, name, location string) (*r
 // pays for seeding when a key is actually declared.
 func (audit *contractAudit) keyed() bool { return audit != nil && len(audit.guards) > 0 }
 
-// contractFailure wraps the violations as the error that stops the epoch.
+// contractFailure marks what was violated as the error that stops the epoch.
 // It is permanent: replaying the same data gives the same violation, so a
 // retry would only repeat it.
-func contractFailure(violations plan.Violations) error {
-	return permanent(orKind(ErrorKindContract, violations.Err()))
+func contractFailure(violated error) error {
+	return permanent(orKind(ErrorKindContract, violated))
 }
 
 // recordContracts writes each contracted table's contract version to the

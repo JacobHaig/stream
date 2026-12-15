@@ -70,15 +70,17 @@ type Violations []Violation
 
 // Err returns the first violation as an error, with how many more there
 // were, or nil when there are none.
-func (violations Violations) Err() error {
-	switch len(violations) {
-	case 0:
+func (violations Violations) Err() error { return violations.ErrWith(0) }
+
+// ErrWith is Err for a check that found more violations than it kept.
+func (violations Violations) ErrWith(more int) error {
+	if len(violations) == 0 {
 		return nil
-	case 1:
-		return violations[0]
-	default:
-		return fmt.Errorf("%s (and %d more contract violations)", violations[0], len(violations)-1)
 	}
+	if more += len(violations) - 1; more > 0 {
+		return fmt.Errorf("%s (and %d more contract violations)", violations[0], more)
+	}
+	return violations[0]
 }
 
 // CheckIngest checks a source's schema against the contract as each read
@@ -272,25 +274,12 @@ func (guard *KeyGuard) Seed(schema *row.Schema, changes zset.Batch[row.Row]) err
 	if guard == nil || len(changes) == 0 {
 		return nil
 	}
-	delta, err := guard.delta(schema, changes)
-	if err != nil {
+	epoch := guard.Epoch()
+	if err := epoch.Add(schema, changes); err != nil {
 		return err
 	}
-	guard.fold(delta)
+	epoch.Commit()
 	return nil
-}
-
-// delta returns the weight each key gains from changes.
-func (guard *KeyGuard) delta(schema *row.Schema, changes zset.Batch[row.Row]) (map[row.Row]int64, error) {
-	positions, err := guard.positions(schema)
-	if err != nil {
-		return nil, err
-	}
-	delta := make(map[row.Row]int64, len(changes))
-	for _, change := range changes {
-		delta[row.Key(change.Row, positions)] += change.Weight
-	}
-	return delta, nil
 }
 
 func (guard *KeyGuard) fold(delta map[row.Row]int64) {
@@ -304,43 +293,58 @@ func (guard *KeyGuard) fold(delta map[row.Row]int64) {
 	}
 }
 
-// Check reports the keys that would hold more than one live row once
-// changes commit. It changes nothing: call Commit once the epoch is
-// allowed to proceed.
-func (guard *KeyGuard) Check(schema *row.Schema, changes zset.Batch[row.Row]) (Violations, error) {
-	if guard == nil || len(changes) == 0 {
-		return nil, nil
-	}
-	delta, err := guard.delta(schema, changes)
-	if err != nil {
-		return nil, err
-	}
-	var violations Violations
-	for key, weight := range delta {
-		total := guard.counts[key] + weight
-		if total <= 1 {
-			continue
-		}
-		violations = append(violations, Violation{Node: guard.node, Boundary: "output", Change: -1,
-			Column:  strings.Join(guard.columns, ", "),
-			Problem: fmt.Sprintf("the declared key %s holds %d rows after this epoch, not one", key.String(), total),
-			Version: guard.version})
-	}
-	return violations, nil
+// Epoch starts the check of one epoch's changes, which may come in parts.
+// It changes nothing in the guard until its Commit. The epoch of a nil
+// guard checks nothing.
+func (guard *KeyGuard) Epoch() *KeyEpoch {
+	return &KeyEpoch{guard: guard, delta: map[row.Row]int64{}}
 }
 
-// Commit folds the epoch's changes into the guard, once the epoch is
-// committing.
-func (guard *KeyGuard) Commit(schema *row.Schema, changes zset.Batch[row.Row]) error {
-	if guard == nil || len(changes) == 0 {
+// KeyEpoch is the weight each key gains in one epoch.
+type KeyEpoch struct {
+	guard *KeyGuard
+	delta map[row.Row]int64
+}
+
+// Add takes in changes the epoch would commit.
+func (epoch *KeyEpoch) Add(schema *row.Schema, changes zset.Batch[row.Row]) error {
+	if epoch.guard == nil || len(changes) == 0 {
 		return nil
 	}
-	delta, err := guard.delta(schema, changes)
+	positions, err := epoch.guard.positions(schema)
 	if err != nil {
 		return err
 	}
-	guard.fold(delta)
+	for _, change := range changes {
+		epoch.delta[row.Key(change.Row, positions)] += change.Weight
+	}
 	return nil
+}
+
+// Violations reports the keys that would hold more than one live row once
+// the epoch commits, in the order of their text.
+func (epoch *KeyEpoch) Violations() Violations {
+	var violations Violations
+	for key, weight := range epoch.delta {
+		total := epoch.guard.counts[key] + weight
+		if total <= 1 {
+			continue
+		}
+		violations = append(violations, Violation{Node: epoch.guard.node, Boundary: "output", Change: -1,
+			Column:  strings.Join(epoch.guard.columns, ", "),
+			Problem: fmt.Sprintf("the declared key %s holds %d rows after this epoch, not one", key.String(), total),
+			Version: epoch.guard.version})
+	}
+	slices.SortFunc(violations, func(left, right Violation) int { return strings.Compare(left.Problem, right.Problem) })
+	return violations
+}
+
+// Commit folds the epoch into the guard, once the epoch is allowed to
+// proceed.
+func (epoch *KeyEpoch) Commit() {
+	if epoch.guard != nil {
+		epoch.guard.fold(epoch.delta)
+	}
 }
 
 // Reset empties the guard, for a full refresh.

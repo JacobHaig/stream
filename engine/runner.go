@@ -85,6 +85,7 @@ type hookPoint string
 
 const (
 	hookAfterOffsets hookPoint = "after_offsets" // the offset log is written
+	hookAfterPiece   hookPoint = "after_piece"   // an epoch read in pieces: one round ran and is staged
 	hookAfterExec    hookPoint = "after_exec"    // the graph ran, nothing committed
 	hookAfterTables  hookPoint = "after_tables"  // tables and sinks committed
 	hookAfterNodes   hookPoint = "after_nodes"   // node state files written, no manifest yet
@@ -1161,10 +1162,7 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 			return err
 		}
 	} else {
-		if res, err = r.executeNormal(ctx, rec); err != nil {
-			return err
-		}
-		if tables, err = r.commitTables(ctx, epoch, func(t dataflow.Table) any { return res.Output(t.ID()) }); err != nil {
+		if res, tables, err = r.executeNormal(ctx, rec); err != nil {
 			return err
 		}
 	}
@@ -1381,12 +1379,18 @@ func (r *runner) commitEpoch(ctx context.Context, commit commitRecord) error {
 	return nil
 }
 
-// executeNormal reads the planned ranges and runs the graph.
-func (r *runner) executeNormal(ctx context.Context, rec offsetRecord) (*dataflow.Result, error) {
+// executeNormal reads the planned ranges, runs the graph and commits the
+// tables. An epoch with a source that has to be read in pieces goes on in
+// executeSplit once the other sources are read.
+func (r *runner) executeNormal(ctx context.Context, rec offsetRecord) (*dataflow.Result, []TableEvent, error) {
+	split, err := r.splitSources(rec)
+	if err != nil {
+		return nil, nil, err
+	}
 	batches := map[dataflow.NodeID]any{}
 	for _, src := range r.g.Sources() {
 		rng, ok := rec.Sources[src.Name()]
-		if !ok || bytes.Equal(rng.From, rng.To) {
+		if !ok || bytes.Equal(rng.From, rng.To) || split[src.ID()] {
 			continue // no new data; a missing entry is an empty batch
 		}
 		var b any
@@ -1396,23 +1400,27 @@ func (r *runner) executeNormal(ctx context.Context, rec offsetRecord) (*dataflow
 			return err
 		})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := r.contracts.checkIngest(src.Name(), b); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		r.readStat(src, rng.From, rng.To, b, timer.Elapsed())
 		batches[src.ID()] = b
 	}
+	if len(split) > 0 {
+		return r.executeSplit(ctx, rec, split, batches)
+	}
 	r.clock.lap("read")
 	res, err := r.g.Exec(ctx, batches)
 	if err != nil {
-		return nil, orKind(ErrorKindCompute, err)
+		return nil, nil, orKind(ErrorKindCompute, err)
 	}
 	if err := r.hook(hookAfterExec, rec.Epoch); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return res, nil
+	tables, err := r.commitTables(ctx, rec.Epoch, func(t dataflow.Table) any { return res.Output(t.ID()) })
+	return res, tables, err
 }
 
 // nodeEvent describes what node n did in the epoch whose result is res.
@@ -1591,11 +1599,8 @@ func auditEvents(staged []*Staged) []TableEvent {
 		if one == nil {
 			continue
 		}
-		event := TableEvent{Name: one.Table, Rows: len(one.Rows), Expectations: one.Expectations, Gates: one.Gates}
-		for _, held := range one.held {
-			event.Quarantined += held.Weight
-		}
-		evs = append(evs, event)
+		evs = append(evs, TableEvent{Name: one.Table, Rows: one.changes(), Expectations: one.Expectations, Gates: one.Gates,
+			Quarantined: one.heldWeight()})
 	}
 	return evs
 }
@@ -1605,28 +1610,37 @@ func auditEvents(staged []*Staged) []TableEvent {
 // held none, so a pipeline that never quarantines a row writes no
 // quarantine table at all.
 func (r *runner) openQuarantine(ctx context.Context, tables []dataflow.Table, staged []*Staged) error {
-	if r.quarantine == nil {
-		r.quarantine = map[string]tableWriter{}
-	}
 	for i, gated := range tables {
 		if staged[i] == nil || (len(staged[i].held) == 0 && !r.recomputing[gated.Name()]) {
 			continue
 		}
-		if _, open := r.quarantine[gated.Name()]; open {
-			continue
+		if _, err := r.quarantineWriter(ctx, gated); err != nil {
+			return err
 		}
-		name := QuarantineName(gated.Name())
-		location := QuarantineLocation(gated.Location())
-		if location == "" {
-			return permanent(fmt.Errorf("table %s quarantined %d row(s) but has no storage location", gated.Name(), len(staged[i].held)))
-		}
-		writer, err := r.e.cfg.tables.open(ctx, location, r.def.name, name)
-		if err != nil {
-			return fmt.Errorf("open quarantine table %s: %w", name, err)
-		}
-		r.quarantine[gated.Name()] = writer
 	}
 	return nil
+}
+
+// quarantineWriter returns the writer of a table's quarantine table,
+// opened on the first call.
+func (run *runner) quarantineWriter(ctx context.Context, gated dataflow.Table) (tableWriter, error) {
+	if writer, open := run.quarantine[gated.Name()]; open {
+		return writer, nil
+	}
+	name := QuarantineName(gated.Name())
+	location := QuarantineLocation(gated.Location())
+	if location == "" {
+		return nil, permanent(fmt.Errorf("table %s quarantined rows but has no storage location", gated.Name()))
+	}
+	writer, err := run.e.cfg.tables.open(ctx, location, run.def.name, name)
+	if err != nil {
+		return nil, fmt.Errorf("open quarantine table %s: %w", name, err)
+	}
+	if run.quarantine == nil {
+		run.quarantine = map[string]tableWriter{}
+	}
+	run.quarantine[gated.Name()] = writer
+	return writer, nil
 }
 
 // commitTable commits one table's delta. A dynamic table's delta is a
@@ -1642,27 +1656,7 @@ func (r *runner) commitTable(ctx context.Context, epoch uint64, t dataflow.Table
 
 func (r *runner) commitTableTimed(ctx context.Context, epoch uint64, t dataflow.Table, delta any, staged *Staged) (TableEvent, error) {
 	te := TableEvent{Name: t.Name()}
-	if l, ok := delta.(interface{ Len() int }); ok {
-		te.Rows = l.Len()
-	}
-	if te.Rows > 0 {
-		weights := func(w int64) {
-			if w > 0 {
-				te.Added += w
-			} else {
-				te.Removed -= w
-			}
-		}
-		if b, ok := delta.(dataflow.RowBatch); ok {
-			for _, c := range b.Rows {
-				weights(c.Weight)
-			}
-		} else {
-			for _, w := range t.Changes(delta) {
-				weights(w)
-			}
-		}
-	}
+	te.Rows, te.Added, te.Removed = countDelta(t, delta)
 	te.Expectations, te.Gates = staged.Expectations, staged.Gates
 	te.Dropped = t.DroppedRows()
 	// The rows kept out go to the quarantine table first, so that a reader
@@ -1675,9 +1669,7 @@ func (r *runner) commitTableTimed(ctx context.Context, epoch uint64, t dataflow.
 			return te, err
 		}
 		te.QuarantineVersion = version
-		for _, held := range staged.held {
-			te.Quarantined += held.Weight
-		}
+		te.Quarantined = staged.heldWeight()
 	}
 	w := r.writers[t.Name()]
 	var v int64
@@ -1701,22 +1693,56 @@ func (r *runner) commitTableTimed(ctx context.Context, epoch uint64, t dataflow.
 		return te, fmt.Errorf("table %s: commit epoch %d: %w", t.Name(), epoch, err)
 	}
 	te.Version, te.Committed = v, committed
-	if bw, ok := w.(bytesWriter); ok && committed {
-		te.BytesWritten = bw.LastCommitBytes()
-	}
-	if stats, ok := w.(statsWriter); ok && committed {
-		if lastCommit := stats.LastCommit(); lastCommit.Committed {
-			te.BytesData, te.BytesLog = lastCommit.DataBytes, lastCommit.LogBytes
-			te.FilesAdded, te.FilesRemoved = lastCommit.FilesAdded, lastCommit.FilesRemoved
-			te.RowsTotal = lastCommit.Rows
-		}
-	}
+	te.measure(w)
 	for _, s := range t.Sinks() {
 		if err := guard("sink "+s.Name()+": commit", func() error { return s.Commit(ctx, epoch, delta) }); err != nil {
 			return te, fmt.Errorf("table %s: sink %s: commit epoch %d: %w", t.Name(), s.Name(), epoch, err)
 		}
 	}
 	return te, nil
+}
+
+// countDelta returns how many changes a delta of a table has, and the sums
+// of their positive and of their negative weights (removed is positive).
+func countDelta(node dataflow.Table, delta any) (changes int, added, removed int64) {
+	counter, ok := delta.(interface{ Len() int })
+	if !ok || counter.Len() == 0 {
+		return 0, 0, 0
+	}
+	count := func(weight int64) {
+		if weight > 0 {
+			added += weight
+		} else {
+			removed -= weight
+		}
+	}
+	if batch, ok := delta.(dataflow.RowBatch); ok {
+		for _, change := range batch.Rows {
+			count(change.Weight)
+		}
+	} else {
+		for _, weight := range node.Changes(delta) {
+			count(weight)
+		}
+	}
+	return counter.Len(), added, removed
+}
+
+// measure adds what the writer's commit of this event's table stored.
+func (event *TableEvent) measure(writer tableWriter) {
+	if !event.Committed {
+		return
+	}
+	if sized, ok := writer.(bytesWriter); ok {
+		event.BytesWritten = sized.LastCommitBytes()
+	}
+	if stats, ok := writer.(statsWriter); ok {
+		if lastCommit := stats.LastCommit(); lastCommit.Committed {
+			event.BytesData, event.BytesLog = lastCommit.DataBytes, lastCommit.LogBytes
+			event.FilesAdded, event.FilesRemoved = lastCommit.FilesAdded, lastCommit.FilesRemoved
+			event.RowsTotal = lastCommit.Rows
+		}
+	}
 }
 
 // commitQuarantine writes the rows a table held back in this epoch to its

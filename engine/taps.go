@@ -330,7 +330,7 @@ func sampleNodes(graph *dataflow.Graph, result *dataflow.Result, opts WatchOptio
 		stats := result.Stats(node.ID())
 		schema, rows := inspect.RowsOf(result.Output(node.ID()))
 		tap := NodeTap{Node: int(node.ID()), Label: node.Label(), Kind: node.Kind().String(), Inputs: []int{},
-			RowsIn: stats.RowsIn, RowsOut: len(rows), DurationUS: stats.Duration.Microseconds()}
+			RowsIn: stats.RowsIn, RowsOut: max(len(rows), result.Rows(node.ID())), DurationUS: stats.Duration.Microseconds()}
 		for _, input := range node.Inputs() {
 			tap.Inputs = append(tap.Inputs, int(input))
 		}
