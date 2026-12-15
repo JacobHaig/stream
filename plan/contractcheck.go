@@ -2,6 +2,7 @@ package plan
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -40,7 +41,9 @@ func (violation Violation) Is(target error) bool { return target == ErrContract 
 
 func (violation Violation) String() string {
 	var text strings.Builder
-	text.WriteString("contract: ")
+	// The word "contract" is not repeated here. A runtime violation is
+	// reported through the pre-commit audit, which already names the
+	// auditor that refused the epoch.
 	text.WriteString(violation.Node)
 	if violation.Boundary != "" {
 		text.WriteString(" (" + violation.Boundary + ")")
@@ -346,4 +349,67 @@ func (guard *KeyGuard) Reset() {
 		return
 	}
 	clear(guard.counts)
+}
+
+// Rules returns, for each change the check found fault with, the names of
+// the contract rules it broke, in column order. The name of a rule is
+// "contract.<column>", so a row in the quarantine table says which part of
+// the promise it broke beside the rule names of any expectation that held
+// it.
+//
+// A violation of the whole batch rather than one change - a schema that
+// does not match, a duplicated key - has no change to name, and is left
+// out. Such a violation cannot be quarantined or dropped, because no one
+// row is at fault.
+func (violations Violations) Rules() map[int][]string {
+	if len(violations) == 0 {
+		return nil
+	}
+	rules := map[int][]string{}
+	for _, violation := range violations {
+		if violation.Change < 0 {
+			continue
+		}
+		name := "contract." + violation.Column
+		if !slices.Contains(rules[violation.Change], name) {
+			rules[violation.Change] = append(rules[violation.Change], name)
+		}
+	}
+	return rules
+}
+
+// WholeBatch reports whether any violation is about the batch rather than
+// one of its changes. Such a violation always fails the epoch, whatever
+// the contract's failure mode: dropping or quarantining "the batch" would
+// mean choosing arbitrarily which rows to blame.
+func (violations Violations) WholeBatch() bool {
+	for _, violation := range violations {
+		if violation.Change < 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// Keep returns the changes no violation named: what the table commits once
+// the violating rows are dropped or quarantined. A violation of the whole
+// batch names no change, so it keeps everything; such a violation fails
+// the epoch instead.
+func (violations Violations) Keep(changes zset.Batch[row.Row]) zset.Batch[row.Row] {
+	bad := map[int]bool{}
+	for _, violation := range violations {
+		if violation.Change >= 0 {
+			bad[violation.Change] = true
+		}
+	}
+	if len(bad) == 0 {
+		return changes
+	}
+	kept := make(zset.Batch[row.Row], 0, len(changes)-len(bad))
+	for changeIndex, change := range changes {
+		if !bad[changeIndex] {
+			kept = append(kept, change)
+		}
+	}
+	return kept
 }

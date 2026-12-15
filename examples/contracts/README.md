@@ -15,7 +15,7 @@ go run ./examples/contracts -dir ./demo  # uses ./demo (must be new or empty)
 
 ## What it shows
 
-The example runs four pipelines over the same orders.
+The example runs five pipelines over the same orders.
 
 **1. A contract the data meets.** `orders` promises `order_id`, `customer`
 and `amount`, with `order_id` never NULL and unique. `per_customer`
@@ -38,6 +38,12 @@ versions are untouched.
 the contract. `DROP` leaves the violating rows out and commits the rest,
 the way `ON VIOLATION DROP ROW` works for an expectation. The default is
 `FAIL`, which is what step 3 does.
+
+**5. The same row under `ON VIOLATION QUARANTINE`.** The good rows commit
+and the bad one goes to `orders_quarantine` in the same epoch, with a
+`_rules` column saying which part of the promise it broke
+(`contract.order_id`). The two tables commit together, so a reader never
+sees the rows that were let through without the rows that were kept out.
 
 ## The same thing in SQL
 

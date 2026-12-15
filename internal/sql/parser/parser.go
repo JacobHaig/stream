@@ -524,6 +524,8 @@ func (p *parser) parseTableElements(ct *ast.CreateTable) {
 	for {
 		if p.isKw("CONSTRAINT") && p.peek(2).Is("EXPECT") {
 			ct.Constraints = append(ct.Constraints, p.parseConstraint())
+		} else if p.isKw("CONSTRAINT") && p.peek(2).Is("GATE") {
+			ct.Gates = append(ct.Gates, p.parseGate())
 		} else if p.isKw("CONSTRAINT") && isName(p.peek(1)) && (p.peek(2).Is("CHECK") || p.peek(2).Is("PRIMARY") || p.peek(2).Is("FOREIGN")) {
 			p.failAt(p.peek(2), strings.ToUpper(p.peek(2).Text)+" constraints are not supported", "use CONSTRAINT name EXPECT (condition)")
 		} else {
@@ -561,21 +563,7 @@ func (p *parser) parseConstraint() *ast.Constraint {
 	p.expectPunct("(")
 	c.Expect = p.parseExpr()
 	p.expectPunct(")")
-	if p.acceptKw("ON") {
-		p.expectKw("VIOLATION")
-		switch {
-		case p.isKw("DROP"):
-			p.next()
-			p.expectKw("ROW")
-			c.OnViolation = ast.ViolationDropRow
-		case p.isKw("FAIL"):
-			p.next()
-			p.expectKw("UPDATE")
-			c.OnViolation = ast.ViolationFailUpdate
-		default:
-			p.errExpected("DROP ROW or FAIL UPDATE", "DROP", "FAIL")
-		}
-	}
+	c.OnViolation = p.parseOnViolation()
 	return c
 }
 
@@ -612,6 +600,19 @@ func (parser *parser) parseContract() *ast.Contract {
 			parser.next()
 			parser.expectKw("VIOLATION")
 			contract.Mode = parser.parseContractMode()
+		// FRESHNESS is reserved for the freshness declaration of the
+		// service-level work (issue #7), which owns the vocabulary. The
+		// word is taken here so that it cannot quietly become a column
+		// name in the meantime; the binder says how to declare freshness
+		// today.
+		// A column named "freshness" is "freshness TYPE", so a bracket
+		// straight after the word is the reserved item and nothing else:
+		// a column definition always names a type first.
+		case parser.isKw("FRESHNESS") && parser.peek(1).IsPunct("("):
+			once("FRESHNESS")
+			contract.FreshnessPos = parser.tok().Pos
+			parser.next()
+			contract.Freshness = parser.parseContractFreshness()
 		case parser.isKw("ALLOW") && parser.peek(1).Is("RESCUED"):
 			once("ALLOW RESCUED DATA")
 			parser.next()
@@ -634,6 +635,33 @@ func (parser *parser) parseContract() *ast.Contract {
 	}
 	parser.expectPunct(")")
 	return contract
+}
+
+// parseContractFreshness reads the body of a reserved FRESHNESS item,
+// without giving it meaning: the keys and their units belong to the
+// freshness declaration of issue #7, and parsing them here would be a
+// second vocabulary for the same thing. It accepts a parenthesised list
+// and returns its source text, so that the binder can name what it found
+// when it refuses it.
+func (parser *parser) parseContractFreshness() string {
+	start := parser.tok().Pos
+	depth := 0
+	for {
+		switch {
+		case parser.isPunct("("):
+			depth++
+		case parser.isPunct(")"):
+			depth--
+		case parser.tok().Kind == token.EOF:
+			parser.failAt(parser.tok(), "unclosed ( in FRESHNESS", "")
+			return ""
+		}
+		end := parser.tok()
+		parser.next()
+		if depth == 0 {
+			return parser.src[start.Offset : end.Pos.Offset+len(end.Text)]
+		}
+	}
 }
 
 // parseContractMode parses FAIL, QUARANTINE or DROP after ON VIOLATION.
@@ -669,6 +697,60 @@ func (parser *parser) parseContractRequirement() *ast.ContractRequirement {
 		requirement.Keys = parser.parseIdentList("key column name")
 	}
 	return requirement
+}
+
+// parseOnViolation parses "[ON VIOLATION DROP ROW | FAIL UPDATE |
+// QUARANTINE]" after a row-level rule. No clause is the warn form.
+func (parse *parser) parseOnViolation() ast.Violation {
+	if !parse.acceptKw("ON") {
+		return ast.ViolationWarn
+	}
+	parse.expectKw("VIOLATION")
+	switch {
+	case parse.isKw("DROP"):
+		parse.next()
+		parse.expectKw("ROW")
+		return ast.ViolationDropRow
+	case parse.isKw("FAIL"):
+		parse.next()
+		parse.expectKw("UPDATE")
+		return ast.ViolationFailUpdate
+	case parse.isKw("QUARANTINE"):
+		parse.next()
+		return ast.ViolationQuarantine
+	}
+	parse.errExpected("DROP ROW, FAIL UPDATE or QUARANTINE", "DROP", "FAIL", "QUARANTINE")
+	return ast.ViolationWarn
+}
+
+// parseGate parses a table-level rule:
+// CONSTRAINT name GATE (rule) [ON VIOLATION FAIL UPDATE].
+func (parse *parser) parseGate() *ast.Gate {
+	start := parse.expectKw("CONSTRAINT")
+	gate := &ast.Gate{Constraint: start.Pos, Name: parse.parseIdent("constraint name")}
+	parse.expectKw("GATE")
+	parse.expectPunct("(")
+	gate.Rule = parse.parseExpr()
+	parse.expectPunct(")")
+	gate.OnViolation = parse.parseGateViolation()
+	return gate
+}
+
+// parseGateViolation parses "[ON VIOLATION FAIL UPDATE]" after a gate. A
+// gate is about a number over the whole table, so there is no row to drop
+// or to quarantine, and no clause is the warn form.
+func (parse *parser) parseGateViolation() ast.Violation {
+	if !parse.acceptKw("ON") {
+		return ast.ViolationWarn
+	}
+	parse.expectKw("VIOLATION")
+	if parse.isKw("FAIL") {
+		parse.next()
+		parse.expectKw("UPDATE")
+		return ast.ViolationFailUpdate
+	}
+	parse.errExpected("FAIL UPDATE; a gate measures the whole table, so it cannot drop or quarantine a row", "FAIL")
+	return ast.ViolationWarn
 }
 
 // parseProperties parses "(key = value, ...)" after TBLPROPERTIES.

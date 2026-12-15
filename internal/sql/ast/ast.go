@@ -170,6 +170,7 @@ type CreateTable struct {
 	Name        ObjectName
 	Columns     []*ColumnDef  // in source order
 	Constraints []*Constraint // in source order
+	Gates       []*Gate       // in source order
 	Comment     *Literal      // a string literal, or nil
 	PartitionBy []*Ident
 	ClusterBy   []*Ident
@@ -193,6 +194,7 @@ const (
 	ViolationWarn       Violation = iota // no ON VIOLATION clause: keep the row and count it
 	ViolationDropRow                     // ON VIOLATION DROP ROW
 	ViolationFailUpdate                  // ON VIOLATION FAIL UPDATE
+	ViolationQuarantine                  // ON VIOLATION QUARANTINE
 )
 
 func (v Violation) String() string {
@@ -201,6 +203,8 @@ func (v Violation) String() string {
 		return "DROP ROW"
 	case ViolationFailUpdate:
 		return "FAIL UPDATE"
+	case ViolationQuarantine:
+		return "QUARANTINE"
 	}
 	return "WARN"
 }
@@ -256,6 +260,12 @@ type Contract struct {
 	ModePos      Pos
 	AllowRescued bool
 	Requires     []*ContractRequirement // in source order
+	// Freshness is the source text of a reserved FRESHNESS item, and
+	// FreshnessPos where it started. The freshness declaration of the
+	// service-level work (issue #7) owns what goes in it; the word is
+	// reserved here so that it cannot become a column name first.
+	Freshness    string
+	FreshnessPos Pos
 }
 
 // ContractRequirement is one REQUIRES item: what the node needs from one
@@ -265,6 +275,18 @@ type ContractRequirement struct {
 	Input       *Ident
 	Columns     []*ColumnDef
 	Keys        []*Ident
+}
+
+// Gate is a table-level rule:
+// CONSTRAINT name GATE (rule) [ON VIOLATION FAIL UPDATE].
+//
+// A gate is about the table's resulting contents, not about one row, so
+// its only violations are the warn form (no clause) and FAIL UPDATE.
+type Gate struct {
+	Constraint  Pos // position of CONSTRAINT
+	Name        *Ident
+	Rule        Expr
+	OnViolation Violation
 }
 
 // Property is one TBLPROPERTIES entry. Key is the key text: a string literal's
@@ -734,13 +756,12 @@ type StructField struct {
 // ---------------------------------------------------------------------------
 // Pos methods
 
-func (n *Ident) Pos() Pos       { return n.NamePos }
-func (n *CreateTable) Pos() Pos { return n.Create }
-func (n *ColumnDef) Pos() Pos   { return n.Name.NamePos }
-func (n *Constraint) Pos() Pos  { return n.Constraint }
-func (node *Contract) Pos() Pos { return node.ContractPos }
-
-// Pos returns the position of the REQUIRES keyword.
+func (n *Ident) Pos() Pos                  { return n.NamePos }
+func (n *CreateTable) Pos() Pos            { return n.Create }
+func (n *ColumnDef) Pos() Pos              { return n.Name.NamePos }
+func (n *Constraint) Pos() Pos             { return n.Constraint }
+func (gate *Gate) Pos() Pos                { return gate.Constraint }
+func (node *Contract) Pos() Pos            { return node.ContractPos }
 func (node *ContractRequirement) Pos() Pos { return node.RequiresPos }
 func (n *Property) Pos() Pos               { return n.KeyPos }
 func (n *CreateFlow) Pos() Pos             { return n.Create }

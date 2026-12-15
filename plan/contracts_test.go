@@ -358,11 +358,33 @@ func TestRequirementOnAnInputTheTableDoesNotRead(t *testing.T) {
 	}
 }
 
-func TestQuarantineIsRejectedUntilTheQuarantineTableExists(t *testing.T) {
+// TestQuarantineCompilesOnATableThatStoresWhatItChecks: QUARANTINE needs
+// the rows the contract checks to have the shape the quarantine table
+// stores, which is true of every table that stores its query's rows.
+func TestQuarantineCompilesOnATableThatStoresWhatItChecks(t *testing.T) {
 	rawContract := &Contract{Columns: []ContractColumn{required("id", row.KindInt)}, Mode: ContractQuarantine}
-	_, err := Compile(context.Background(), contractPipeline("id int", rawContract, nil))
-	if err == nil || !strings.Contains(err.Error(), "QUARANTINE is not available yet") {
-		t.Fatalf("want QUARANTINE to be rejected for now, got %v", err)
+	if _, err := Compile(context.Background(), contractPipeline("id int", rawContract, nil)); err != nil {
+		t.Fatalf("QUARANTINE on a streaming table should compile: %v", err)
+	}
+}
+
+// TestQuarantineIsRejectedOnAnAutoCDCTable: an AUTO CDC table's quarantine
+// table holds the change events it reads, not the rows it stores, so a row
+// the contract rejected has nowhere right to go.
+func TestQuarantineIsRejectedOnAnAutoCDCTable(t *testing.T) {
+	pipeline := contractPipeline("id int, seq int", nil, nil)
+	pipeline.Tables = append(pipeline.Tables, &Table{
+		Name:  "target",
+		Kind:  AutoCDC,
+		Query: Scan{Table: "raw"},
+		CDC:   &CDC{Keys: []string{"id"}, Sequence: C("seq")},
+		Contract: &Contract{
+			Columns: []ContractColumn{required("id", row.KindInt)},
+			Mode:    ContractQuarantine},
+	})
+	_, err := Compile(context.Background(), pipeline)
+	if err == nil || !strings.Contains(err.Error(), "QUARANTINE cannot be used on an") {
+		t.Fatalf("want QUARANTINE refused on an AUTO CDC table, got %v", err)
 	}
 }
 

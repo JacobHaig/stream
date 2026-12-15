@@ -260,9 +260,10 @@ type Policy = dataflow.Policy
 
 // The expectation policies.
 const (
-	Warn = dataflow.Warn
-	Drop = dataflow.Drop
-	Fail = dataflow.Fail
+	Warn       = dataflow.Warn
+	Drop       = dataflow.Drop
+	Fail       = dataflow.Fail
+	Quarantine = dataflow.Quarantine
 )
 
 // Expectation is a named rule for the rows entering a table (for AUTO CDC
@@ -303,11 +304,14 @@ type Table struct {
 	Kind         TableKind
 	Query        Node
 	Expectations []Expectation
-	CDC          *CDC   // AutoCDC and AutoCDCHistory only
-	Location     string // overrides Pipeline.Storage joined with Name
-	Sinks        []Sink // extra targets (ExportTo)
-	Comment      string
-	Properties   map[string]string
+	// Gates are the table-level rules: rules about the table's resulting
+	// contents rather than about one row. See Gate.
+	Gates      []Gate
+	CDC        *CDC   // AutoCDC and AutoCDCHistory only
+	Location   string // overrides Pipeline.Storage joined with Name
+	Sinks      []Sink // extra targets (ExportTo)
+	Comment    string
+	Properties map[string]string
 	// Contract is the schema the table promises on its output and what it
 	// needs from its inputs. A table without one is checked no differently
 	// than it was before contracts existed.

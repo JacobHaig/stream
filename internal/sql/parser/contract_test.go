@@ -196,3 +196,36 @@ func TestContractOnEveryNodeKind(t *testing.T) {
 		})
 	}
 }
+
+// TestFreshnessIsReservedInAContract: the freshness declaration belongs to
+// the service-level work (issue #7). The word is reserved inside CONTRACT
+// so that it cannot become a column name first, and parsing it keeps the
+// position, so the binder can say where to declare freshness today.
+func TestFreshnessIsReservedInAContract(t *testing.T) {
+	file := mustParse(t, "CREATE STREAMING TABLE t CONTRACT (id BIGINT NOT NULL, "+
+		"FRESHNESS (warn_after => '2m', error_after => '5m')) AS SELECT * FROM s;")
+	create := file.Statements[0].(*ast.CreateTable)
+	if create.Contract.Freshness == "" {
+		t.Fatal("the FRESHNESS item was not kept")
+	}
+	if !strings.Contains(create.Contract.Freshness, "warn_after") {
+		t.Errorf("the FRESHNESS text is %q, want the keys it was given", create.Contract.Freshness)
+	}
+	if len(create.Contract.Columns) != 1 {
+		t.Errorf("got %d columns, want only id: FRESHNESS was read as a column", len(create.Contract.Columns))
+	}
+	roundTrip(t, file)
+}
+
+// TestAColumnMayStillBeCalledFreshness checks the reservation did not take
+// the word away from a plain column definition.
+func TestAColumnMayStillBeCalledFreshness(t *testing.T) {
+	file := mustParse(t, "CREATE STREAMING TABLE t CONTRACT (id BIGINT NOT NULL, freshness STRING) AS SELECT * FROM s;")
+	create := file.Statements[0].(*ast.CreateTable)
+	if len(create.Contract.Columns) != 2 {
+		t.Fatalf("got %d columns, want id and freshness", len(create.Contract.Columns))
+	}
+	if create.Contract.Freshness != "" {
+		t.Errorf("a column named freshness was read as the reserved item: %q", create.Contract.Freshness)
+	}
+}

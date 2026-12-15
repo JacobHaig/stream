@@ -211,7 +211,13 @@ A contract is checked in three places:
 
 A refused epoch commits nothing: the offsets, the checkpoints and the
 table versions stay where they were. `ON VIOLATION DROP` drops the
-violating rows and commits the rest instead.
+violating rows and commits the rest instead, and `ON VIOLATION QUARANTINE`
+writes them to the table's quarantine table in the same epoch, each row
+naming the part of the promise it broke.
+
+A fault of the batch rather than of one row - a duplicated declared key -
+fails the epoch whatever the mode, because no single row is the one at
+fault.
 
 Changing a contract is classified with the same widening-versus-breaking
 rule the engine uses for a schema change. A compatible change bumps the

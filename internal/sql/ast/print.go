@@ -59,6 +59,9 @@ func (p *printer) node(n Node) {
 		p.createTable(n)
 	case *ColumnDef:
 		p.columnDef(n)
+	case *Gate:
+		p.gate(n)
+
 	case *Constraint:
 		p.constraint(n)
 	case *Property:
@@ -233,7 +236,7 @@ func (p *printer) createTable(n *CreateTable) {
 	p.s(n.Kind.String())
 	p.s(" ")
 	p.dotted(n.Name)
-	if len(n.Columns)+len(n.Constraints) > 0 {
+	if len(n.Columns)+len(n.Constraints)+len(n.Gates) > 0 {
 		p.s(" (")
 		first := true
 		for _, c := range n.Columns {
@@ -249,6 +252,13 @@ func (p *printer) createTable(n *CreateTable) {
 			}
 			first = false
 			p.constraint(c)
+		}
+		for _, gate := range n.Gates {
+			if !first {
+				p.s(", ")
+			}
+			first = false
+			p.gate(gate)
 		}
 		p.s(")")
 	}
@@ -313,6 +323,10 @@ func (printer *printer) contract(contract *Contract) {
 		item()
 		printer.s("ALLOW RESCUED DATA")
 	}
+	if contract.Freshness != "" {
+		item()
+		printer.s("FRESHNESS " + contract.Freshness)
+	}
 	for _, req := range contract.Requires {
 		item()
 		printer.s("REQUIRES ")
@@ -355,6 +369,18 @@ func (p *printer) constraint(c *Constraint) {
 	if c.OnViolation != ViolationWarn {
 		p.s(" ON VIOLATION ")
 		p.s(c.OnViolation.String())
+	}
+}
+
+func (print *printer) gate(gate *Gate) {
+	print.s("CONSTRAINT ")
+	print.ident(gate.Name.Name)
+	print.s(" GATE (")
+	print.expr(gate.Rule, 0)
+	print.s(")")
+	if gate.OnViolation != ViolationWarn {
+		print.s(" ON VIOLATION ")
+		print.s(gate.OnViolation.String())
 	}
 }
 

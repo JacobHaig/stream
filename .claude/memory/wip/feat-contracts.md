@@ -10,3 +10,5 @@
   Add examples/contracts, which shows a contract the data meets, a producer
 - 2026-12-13 · feat/contracts · test(contract): cover a CDC duplicate and the shape of every failure (5 files)
   Add the two success criteria of issue #3 §4 that had no test of their
+- 2026-12-14 · feat/contracts · test(sql): parse a contract on each node kind (2 files)
+  The checklist asks for contracts on every node type. Check that the

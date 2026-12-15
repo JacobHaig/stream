@@ -33,9 +33,15 @@ func (compiler *compiler) checkContracts() []error {
 		for _, err := range contract.Validate() {
 			errs = append(errs, fmt.Errorf("plan: table %s: %w", table.Name, err))
 		}
-		if contract.Mode == ContractQuarantine {
-			errs = append(errs, fmt.Errorf("plan: table %s: ON VIOLATION QUARANTINE is not available yet; "+
-				"it needs the quarantine table of the data-quality gates (issue #5). Use FAIL or DROP", table.Name))
+		if contract.Mode == ContractQuarantine && isCDC(table.Kind) {
+			// A quarantine table holds a row as it entered the table. For
+			// an AUTO CDC table those are the change events, not the rows
+			// the contract checked, so a quarantined row would be stored
+			// under a schema it does not have.
+			errs = append(errs, fmt.Errorf("plan: table %s: ON VIOLATION QUARANTINE cannot be used on an %s table, "+
+				"because its quarantine table holds the change events it reads and not the rows it stores. "+
+				"Use FAIL or DROP, or declare the contract on the table that produces the changes",
+				table.Name, table.Kind))
 		}
 		errs = append(errs, contract.Meets(table.Name, state.info.Schema)...)
 		errs = append(errs, compiler.checkRequirements(state)...)
@@ -112,6 +118,10 @@ func (compiler *compiler) promiseOf(state *tableState, input string) (Promise, e
 	// on the table that ingests it, and checked there.
 	return PromiseOf(input, nil, source.schema), nil
 }
+
+// isCDC reports whether a table kind applies change events rather than
+// storing the rows its query produces.
+func isCDC(kind TableKind) bool { return kind == AutoCDC || kind == AutoCDCHistory }
 
 func readList(reads []string) string {
 	if len(reads) == 0 {

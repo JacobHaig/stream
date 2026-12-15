@@ -30,7 +30,7 @@ func TestRun(t *testing.T) {
   refused: pipeline shop: contract: orders -> per_customer: column "amount": the promised type does not fit: want int, got string (contract orders 2.0)
 
 3. A row that breaks the promise at run time
-  refused: pipeline shop: contract: orders (output): column "order_id": the value is NULL and the column is declared NOT NULL: want int, got null (contract 1.0)
+  refused: pipeline shop: table orders: audit contract: orders (output): column "order_id": the value is NULL and the column is declared NOT NULL: want int, got null (contract 1.0)
   orders:
     order_id=101 customer=ada amount=120
     order_id=102 customer=bo amount=80
@@ -42,6 +42,15 @@ func TestRun(t *testing.T) {
     order_id=102 customer=bo amount=80
     order_id=103 customer=ada amount=30
     order_id=104 customer=cy amount=40
+
+5. The same row under ON VIOLATION QUARANTINE
+  orders:
+    order_id=101 customer=ada amount=120
+    order_id=102 customer=bo amount=80
+    order_id=103 customer=ada amount=30
+    order_id=104 customer=cy amount=40
+  orders_quarantine:
+    _rules=contract.order_id order_id=NULL customer=dee amount=50
 `
 	if !strings.HasSuffix(out.String(), want) {
 		t.Errorf("output:\n%s\nwant it to end with:%s", out.String(), want)

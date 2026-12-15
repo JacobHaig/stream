@@ -59,6 +59,7 @@ type config struct {
 	taps          *Taps
 	stateBudget   int64
 	stateScratch  string
+	auditors      []Auditor
 }
 
 // Option configures an Engine.

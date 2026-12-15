@@ -13,7 +13,10 @@
 //
 //  3. a row that breaks the promise at run time, which commits nothing;
 //
-//  4. the same row under ON VIOLATION DROP, which keeps the good rows.
+//  4. the same row under ON VIOLATION DROP, which keeps the good rows;
+//
+//  5. the same row under ON VIOLATION QUARANTINE, which keeps the good
+//     rows and files the bad one with the rule it broke.
 //
 //     go run ./examples/contracts              # a new temporary folder, removed at the end
 //     go run ./examples/contracts -keep        # keep that folder and say where it is
@@ -183,7 +186,48 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	if err := once(ctx, dropLake, dropping()); err != nil {
 		return fmt.Errorf("ON VIOLATION DROP should have run: %w", err)
 	}
-	return show(ctx, out, dropping(), "orders")
+	if err := show(ctx, out, dropping(), "orders"); err != nil {
+		return err
+	}
+
+	// 5. The same row under ON VIOLATION QUARANTINE. The good rows commit
+	//    and the bad one goes to the table's quarantine table in the same
+	//    epoch, saying which part of the promise it broke.
+	fmt.Fprintln(out, "\n5. The same row under ON VIOLATION QUARANTINE")
+	heldLake := filepath.Join(dir, "quarantine-lake")
+	holding := func() *stream.Pipeline {
+		pipeline := stream.NewPipeline("shop", stream.Storage(heldLake))
+		pipeline.StreamingTable("orders", pipeline.ReadFiles("order_files", landing, stream.JSON),
+			stream.Contract(
+				stream.Column("order_id", stream.Int).NotNull(),
+				stream.Column("customer", stream.String),
+				stream.Column("amount", stream.Int),
+			),
+			stream.OnViolation(stream.ContractQuarantine))
+		return pipeline
+	}
+	if err := once(ctx, heldLake, holding()); err != nil {
+		return fmt.Errorf("ON VIOLATION QUARANTINE should have run: %w", err)
+	}
+	if err := show(ctx, out, holding(), "orders"); err != nil {
+		return err
+	}
+	return showQuarantine(ctx, out, holding(), "orders")
+}
+
+// showQuarantine prints the rows a table held back. The quarantine table is
+// a sibling of the table, and puts a _rules column, naming the rules the row
+// broke, in front of the row's own columns.
+func showQuarantine(ctx context.Context, out io.Writer, pipeline *stream.Pipeline, name string) error {
+	rows, err := stream.ReadSnapshot(ctx, pipeline.TableLocation(name)+"_quarantine")
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "  %s_quarantine:\n", name)
+	for _, line := range rows.Lines() {
+		fmt.Fprintf(out, "    %s\n", line)
+	}
+	return nil
 }
 
 // once runs a pipeline for one pass and returns what it did.

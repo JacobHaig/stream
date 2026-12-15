@@ -39,6 +39,13 @@ func (binder *binder) contract(clause *ast.Contract, tableColumns []*ast.ColumnD
 		}
 		contract.Requires = append(contract.Requires, requirement)
 	}
+	if clause.Freshness != "" || clause.FreshnessPos != (ast.Pos{}) {
+		// Freshness belongs to the service-level work (issue #7), which
+		// owns the vocabulary and the checker. A contract holding a second
+		// spelling of the same thing is how two of them start to disagree.
+		binder.fail(clause.FreshnessPos, "FRESHNESS is not part of a CONTRACT yet",
+			"declare it with TBLPROPERTIES ('freshness.warn_after' = '2m', 'freshness.error_after' = '5m')")
+	}
 	if len(contract.Columns) == 0 && len(contract.Requires) == 0 {
 		binder.fail(clause.Pos(), "this CONTRACT declares no columns and no requirements",
 			"list the columns it promises, or give the table column definitions")

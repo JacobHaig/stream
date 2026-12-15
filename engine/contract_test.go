@@ -628,3 +628,91 @@ func TestBreakingChangeSaysFullRefreshNeeded(t *testing.T) {
 		})
 	}
 }
+
+// TestContractQuarantineMode is the success criterion "A file missing a
+// required column fails in fail mode. In quarantine mode its rows go to
+// quarantine and valid rows commit exactly once" (issue #3 §4). The rows
+// go to the quarantine table of the data-quality gates (issue #5), named
+// with the part of the promise they broke.
+func TestContractQuarantineMode(t *testing.T) {
+	testLake := newLake(t)
+	testLake.drop(`{"id":1,"amount":10}`, `{"amount":3}`, `{"id":3,"amount":7}`)
+	quarantining := append(orderContract(), dyn.OnViolation(dyn.ContractQuarantine))
+	testLake.mustRun(contracted(testLake, quarantining...))
+
+	rows, _ := testLake.rows("bronze")
+	if len(rows) != 2 {
+		t.Errorf("bronze holds %d rows, want the 2 that met the contract: %v", len(rows), rows)
+	}
+	for _, kept := range rows {
+		if kept != 1 {
+			t.Errorf("a row committed %d times, want exactly once: %v", kept, rows)
+		}
+	}
+	held := quarantineRows(t, testLake, "bronze")
+	if len(held) != 1 {
+		t.Fatalf("the quarantine table holds %d rows, want 1: %v", len(held), held)
+	}
+	for text := range held {
+		if !strings.Contains(text, "contract.id") {
+			t.Errorf("the quarantined row %q does not name the rule it broke", text)
+		}
+	}
+}
+
+// TestContractQuarantineReplayGivesTheSameTable is the success criterion
+// "Quarantined rows, once fixed and replayed, give the same table as if
+// valid from the start".
+func TestContractQuarantineReplayGivesTheSameTable(t *testing.T) {
+	quarantining := append(orderContract(), dyn.OnViolation(dyn.ContractQuarantine))
+
+	// One run where a row arrives broken, is quarantined, and the fixed
+	// row arrives in a later file.
+	fixed := newLake(t)
+	fixed.drop(`{"id":1,"amount":10}`, `{"amount":3}`)
+	fixed.mustRun(contracted(fixed, quarantining...))
+	fixed.drop(`{"id":2,"amount":3}`)
+	fixed.mustRun(contracted(fixed, quarantining...))
+	afterFix, _ := fixed.rows("bronze")
+
+	// One where the same rows were right from the start.
+	clean := newLake(t)
+	clean.drop(`{"id":1,"amount":10}`)
+	clean.mustRun(contracted(clean, quarantining...))
+	clean.drop(`{"id":2,"amount":3}`)
+	clean.mustRun(contracted(clean, quarantining...))
+	fromTheStart, _ := clean.rows("bronze")
+
+	equalMaps(t, "the table after a fixed and replayed row", afterFix, fromTheStart)
+}
+
+// TestContractQuarantineCommitsTheQuarantineTableInTheSameEpoch checks
+// that a quarantined row never appears without the rows let through: both
+// commit in one epoch, and a refused epoch writes neither.
+func TestContractQuarantineCommitsTheQuarantineTableInTheSameEpoch(t *testing.T) {
+	testLake := newLake(t)
+	testLake.drop(`{"id":1,"amount":10}`, `{"amount":3}`)
+	quarantining := append(orderContract(), dyn.OnViolation(dyn.ContractQuarantine))
+	testLake.mustRun(contracted(testLake, quarantining...))
+
+	bronze := tableVersion(t, plan.TableLocation(testLake.storage, "bronze"))
+	quarantine := tableVersion(t, quarantineLocation(plan.TableLocation(testLake.storage, "bronze")))
+	if bronze < 0 || quarantine < 0 {
+		t.Fatalf("bronze is at version %d and its quarantine table at %d; want both written", bronze, quarantine)
+	}
+}
+
+// TestContractKeyViolationFailsWhateverTheMode: a duplicated key is a
+// fault of the batch, not of one row, so neither DROP nor QUARANTINE can
+// choose which row to blame. Both refuse the epoch.
+func TestContractKeyViolationFailsWhateverTheMode(t *testing.T) {
+	for _, mode := range []dyn.ContractMode{dyn.ContractDrop, dyn.ContractQuarantine} {
+		t.Run(mode.String(), func(t *testing.T) {
+			testLake := newLake(t)
+			testLake.drop(`{"id":1,"amount":10}`, `{"id":1,"amount":99}`)
+			opts := append(orderContract(), dyn.ContractKeys("id"), dyn.OnViolation(mode))
+			_, err := testLake.run(contracted(testLake, opts...))
+			wants(t, errorText(t, err, "a duplicated key in "+mode.String()+" mode"), "declared key")
+		})
+	}
+}
