@@ -29,3 +29,7 @@
   Only server imports it, to serve its files; server.Dashboard is how a
 - 2026-12-15 · refactor/p6-api · refactor(server)!: make the embedded dashboard internal (224 files)
   Only server imports it, to serve its files; server.Dashboard is how a
+- 2026-12-15 · refactor/p6-api · refactor(plan,lineage)!: keep the compiler's contract checks inside it (5 files)
+  How a promise is built and compared is the compiler's work, so Promise,
+- 2026-12-15 · refactor/p6-api · docs: mark P1 to P5, P7 and D7 done, and say how to read check.sh (2 files)
+  Each was checked against the code on main.
