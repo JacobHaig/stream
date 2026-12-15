@@ -14,6 +14,11 @@ type Reading struct {
 	// checkpoint yet, the table has never committed). The tracker keeps
 	// the level it has and reports no change.
 	Unknown bool
+	// AtLeast is set when Age is only the least the lag can be, because
+	// some of the waiting input could not be dated. Such a reading can
+	// show that a table is late but not that it caught up, so the tracker
+	// may raise the level on it and never lowers it.
+	AtLeast bool
 }
 
 // Change is one level change of one table.
@@ -59,31 +64,47 @@ func (tracker *Tracker) Declaration() Declaration { return tracker.declaration }
 // Restore adopts the level of a reading without reporting a change. The
 // service calls it once per table at start, with the lag rebuilt from the
 // commit log and the offsets of the waiting input, so that a restart
-// neither clears an open breach nor raises it a second time.
+// neither clears an open breach nor raises it a second time. A reading that
+// cannot prove a level leaves the tracker at the one it has, as in Observe.
 func (tracker *Tracker) Restore(reading Reading, now time.Time) {
 	tracker.started = true
-	if reading.Unknown {
+	level, proven := tracker.levelOf(reading)
+	if !proven {
 		return
 	}
 	tracker.age, tracker.cause = reading.Age, reading.Cause
-	level := tracker.declaration.Level(reading.Age)
 	if level != tracker.level || tracker.since.IsZero() {
 		tracker.level, tracker.since = level, now
 	}
 }
 
+// levelOf returns the level a reading puts the table at, and false when the
+// reading does not prove one: the lag is unknown, or the reading is only a
+// lower bound on it and falls below the level the table is at.
+func (tracker *Tracker) levelOf(reading Reading) (Level, bool) {
+	if reading.Unknown {
+		return tracker.level, false
+	}
+	level := tracker.declaration.Level(reading.Age)
+	if reading.AtLeast && tracker.level.Worse(level) {
+		return tracker.level, false
+	}
+	return level, true
+}
+
 // Observe records a reading. It returns the level change, and false when
-// the level did not move.
+// the level did not move. A reading that does not prove a level changes
+// nothing: the level, age and cause stay as the last one left them.
 func (tracker *Tracker) Observe(reading Reading, now time.Time) (Change, bool) {
 	if !tracker.started {
 		tracker.Restore(reading, now)
 		return Change{}, false
 	}
-	if reading.Unknown {
+	level, proven := tracker.levelOf(reading)
+	if !proven {
 		return Change{}, false
 	}
 	tracker.age, tracker.cause = reading.Age, reading.Cause
-	level := tracker.declaration.Level(reading.Age)
 	if level == tracker.level {
 		return Change{}, false
 	}
@@ -98,8 +119,9 @@ func (tracker *Tracker) Level() Level { return tracker.level }
 // Since returns when the table reached its current level.
 func (tracker *Tracker) Since() time.Time { return tracker.since }
 
-// Age returns the last lag the tracker was given.
+// Age returns the lag of the last reading the tracker accepted.
 func (tracker *Tracker) Age() time.Duration { return tracker.age }
 
-// Cause returns what the last reading said is late, or "" when nothing is.
+// Cause returns what the last accepted reading said is late, or "" when
+// nothing is.
 func (tracker *Tracker) Cause() string { return tracker.cause }
