@@ -130,6 +130,7 @@ type RowsSource struct {
 	cfg    config
 
 	idle  idleCache
+	seals sealCache
 	skips skipTally
 	read  readsize.Last
 
@@ -181,7 +182,7 @@ func (s *RowsSource) Backlog(ctx context.Context, from []byte) (files int, bytes
 	if err != nil {
 		return 0, 0, s.errorf("%w", err)
 	}
-	files, bytes, held, err := backlog(ctx, b, s.cfg, start.readState, s.errorf)
+	files, bytes, held, err := backlog(ctx, b, s.cfg, start.readState, s.seals.start(ctx, b, from), s.errorf)
 	if err == nil {
 		s.idle.listed(rev, from, files == 0 && !held)
 	}
@@ -262,7 +263,7 @@ func (s *RowsSource) initialSchema(ctx context.Context) (*row.Schema, error) {
 	}
 	sampleCfg := s.cfg
 	sampleCfg.maxFiles, sampleCfg.maxBytes = s.cfg.sample, s.cfg.maxBytes
-	files, _, err := listNew(ctx, b, sampleCfg, readState{}, s.errorf)
+	files, _, err := listNew(ctx, b, sampleCfg, readState{}, seal{}, s.errorf)
 	if err != nil {
 		return nil, err
 	}
@@ -305,12 +306,13 @@ func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 	if same {
 		return from, nil
 	}
-	added, more, scan, err := listNewMore(ctx, b, s.cfg, start.readState, s.errorf)
+	added, more, scan, err := listNewMore(ctx, b, s.cfg, start.readState, s.seals.start(ctx, b, from), s.errorf)
 	if err != nil {
 		return nil, err
 	}
 	s.idle.listed(rev, from, len(added) == 0 && !scan.held)
 	if len(added) == 0 {
+		s.seals.finish(from, scan.sealOf())
 		return from, nil
 	}
 	skips := skipCounter{onSkip: s.cfg.onSkip}
@@ -327,6 +329,7 @@ func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 	// (Read without the cache, or a replay after a crash) does not count
 	// its records twice.
 	s.skips.record(to, skips.dropped, skips.last)
+	s.seals.finish(to, scan.sealOf())
 	s.mu.Lock()
 	s.cache = &epochCache{from: slices.Clone(from), to: to, rows: rows}
 	s.pinned = end
@@ -362,7 +365,7 @@ func (s *RowsSource) prefetch(ctx context.Context, b storage.Bucket, to []byte, 
 	s.mu.Unlock()
 	go func() {
 		defer close(p.done)
-		files, _, err := listNew(ctx, b, s.cfg, read, s.errorf)
+		files, _, err := listNew(ctx, b, s.cfg, read, seal{}, s.errorf)
 		if err != nil || len(files) == 0 {
 			p.err = errors.Join(err, errNoPrefetch)
 			return

@@ -226,15 +226,72 @@ type walk struct {
 	// short by a per-epoch limit has not seen every file, so it can neither
 	// check the summary nor move the watermark.
 	complete bool
+
+	// started is the seal this listing began after, if any: the files at
+	// or below it are not listed, and what they come to is carried in
+	// belowCount and belowDigest (see seal.go).
+	started seal
+	// The seal this listing is working out. run* follows every matching
+	// file that had already been read, and seal* is the run as it stood
+	// where the last folder ended, which is the only place a boundary may
+	// be.
+	sealing    bool
+	folder     string
+	runKey     string
+	runCount   int64
+	runDigest  uint64
+	sealAt     string
+	sealCount  int64
+	sealDigest uint64
 }
 
-func newWalk(cfg config, state readState, errorf func(string, ...any) error, now time.Time) *walk {
+func newWalk(cfg config, state readState, started seal, errorf func(string, ...any) error, now time.Time) *walk {
 	scan := &walk{cfg: cfg, state: state, errorf: errorf, now: now,
 		recent: make([]tracked, len(state.Recent))}
 	for i, entry := range state.Recent {
 		scan.recent[i] = tracked{entry: entry, sortsAt: entry.position()}
 	}
+	// The files the listing skips are below the watermark and were read,
+	// so they count towards the summary and towards the run this listing
+	// goes on extending.
+	scan.started = started
+	scan.belowCount, scan.belowDigest = started.count, started.digest
+	scan.sealing = true
+	scan.sealAt, scan.sealCount, scan.sealDigest = started.after, started.count, started.digest
+	scan.runKey, scan.runCount, scan.runDigest = started.after, started.count, started.digest
 	return scan
+}
+
+// sealKey follows the run of already-read files at the low end of the
+// listing, which is what the next listing may start after. read says the
+// file is at or below the watermark, and so has been read.
+func (scan *walk) sealKey(info storage.ObjectInfo, read bool) {
+	if !scan.sealing {
+		return
+	}
+	if folder := topFolder(info.Key); folder != scan.folder {
+		// Everything before this folder is a whole number of folders in
+		// which every file had been read, so the boundary may go to the
+		// last key of the one that just ended.
+		scan.folder = folder
+		scan.sealAt, scan.sealCount, scan.sealDigest = scan.runKey, scan.runCount, scan.runDigest
+	}
+	if !read {
+		scan.sealing = false
+		return
+	}
+	scan.runKey, scan.runCount = info.Key, scan.runCount+1
+	scan.runDigest += digestOf(entryOf(info))
+}
+
+// sealOf is the boundary this listing leaves for the next one. A listing
+// cut short by a limit seals nothing: it has not seen the whole folder, so
+// it cannot say where the run of already-read files ends.
+func (scan *walk) sealOf() seal {
+	if !scan.complete || scan.sealAt == "" {
+		return seal{}
+	}
+	return seal{after: scan.sealAt, count: scan.sealCount, digest: scan.sealDigest}
 }
 
 // consider classifies one listed object. take says it is input this epoch
@@ -257,7 +314,9 @@ func (scan *walk) consider(info storage.ObjectInfo) (take bool, err error) {
 	if sortsAt.ModTime.After(scan.newest) {
 		scan.newest = sortsAt.ModTime
 	}
-	if sortsAt.atOrBelow(scan.state.Through) {
+	read := sortsAt.atOrBelow(scan.state.Through)
+	scan.sealKey(info, read)
+	if read {
 		scan.belowCount++
 		scan.belowDigest += digestOf(entryOf(info))
 		return false, nil

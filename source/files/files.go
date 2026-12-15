@@ -84,6 +84,39 @@
 // seconds, which bounds how late a file is noticed on a file system whose
 // directory times lag.
 //
+// A check that does have to list need not list the folders it is finished
+// with. After a complete listing the source notes the end of the last
+// whole folder in which every matching file had been read, and asks the
+// backend for a token covering the keys at or below it
+// (storage.RangeRevisioner). While that token holds, the next listing
+// starts after that boundary (storage.RangeLister) and carries the summary
+// of what it skipped, so a check costs one stat per folder instead of one
+// per file.
+//
+// The token is what makes that safe, and not the watermark. A file written
+// now has the modification time of now, so it has to be read whatever its
+// key, and a late arrival for an old partition has a low key: nothing in
+// the offset rules it out. The token moves whenever anything is added or
+// removed at or below the boundary -- beside the files already there, in a
+// folder that was empty, or in a folder that did not exist -- and the
+// source then lists the whole prefix again and reads what it finds. A
+// backend that offers no such token, S3 among them, lists the whole prefix
+// every time.
+//
+// A seal rests on the file system moving a directory's time when an entry
+// is added to it, which is the same trust the idle cache puts in it, so a
+// seal is dropped on the same 30-second timer. A file that lands in a
+// folder the source has sealed is therefore noticed no later than one that
+// lands anywhere else, whatever the file system says.
+//
+// A flat landing folder seals nothing, because its one folder changes
+// whenever a file arrives, so its checks go on costing a stat per file
+// ever read. Partition the landing folder, by day or by batch, for checks
+// whose cost stops growing with the history.
+//
+// None of this is in the offset: it is worked out again after a restart,
+// and a wrong or missing seal only ever means a longer listing.
+//
 // # Measuring where the time goes
 //
 // The engine times an epoch in five steps, and none of them is "listing"
@@ -250,6 +283,7 @@ type source[T comparable] struct {
 	cfg   config
 
 	idle  idleCache
+	seals sealCache
 	skips skipTally
 	read  readsize.Last
 
@@ -292,7 +326,7 @@ func (s *source[T]) Backlog(ctx context.Context, from []byte) (files int, bytes 
 	if err != nil {
 		return 0, 0, s.errorf("%w", err)
 	}
-	files, bytes, held, err := backlog(ctx, b, s.cfg, done, s.errorf)
+	files, bytes, held, err := backlog(ctx, b, s.cfg, done, s.seals.start(ctx, b, from), s.errorf)
 	if err == nil {
 		s.idle.listed(rev, from, files == 0 && !held)
 	}
@@ -325,30 +359,36 @@ func (s *source[T]) Latest(ctx context.Context, from typed.Offset) (typed.Offset
 	if err != nil {
 		return nil, s.errorf("%w", err)
 	}
-	added, scan, err := listNew(ctx, b, s.cfg, done, s.errorf)
+	added, scan, err := listNew(ctx, b, s.cfg, done, s.seals.start(ctx, b, from), s.errorf)
 	if err != nil {
 		return from, err
 	}
 	s.idle.listed(rev, from, len(added) == 0 && !scan.held)
 	if len(added) == 0 {
+		s.seals.finish(from, scan.sealOf())
 		return from, nil
 	}
-	return encodeOffset(scan.next(added))
+	ahead, err := encodeOffset(scan.next(added))
+	if err != nil {
+		return nil, err
+	}
+	s.seals.finish(ahead, scan.sealOf())
+	return ahead, nil
 }
 
 // listNew lists the files under the prefix that match the options and are
 // not yet read, in key order, up to MaxFilesPerEpoch and MaxBytesPerEpoch.
 // It returns the walk as well, which holds what the offset after this epoch
 // needs.
-func listNew(ctx context.Context, bucket storage.Bucket, cfg config, state readState, errorf func(string, ...any) error) ([]fileEntry, *walk, error) {
-	added, _, scan, err := listNewMore(ctx, bucket, cfg, state, errorf)
+func listNew(ctx context.Context, bucket storage.Bucket, cfg config, state readState, sealed seal, errorf func(string, ...any) error) ([]fileEntry, *walk, error) {
+	added, _, scan, err := listNewMore(ctx, bucket, cfg, state, sealed, errorf)
 	return added, scan, err
 }
 
 // listNewMore is listNew that also reports whether a limit left new files
 // out (more files wait for the next epoch).
-func listNewMore(ctx context.Context, bucket storage.Bucket, cfg config, state readState, errorf func(string, ...any) error) (added []fileEntry, more bool, scan *walk, err error) {
-	scan = newWalk(cfg, state, errorf, time.Now())
+func listNewMore(ctx context.Context, bucket storage.Bucket, cfg config, state readState, sealed seal, errorf func(string, ...any) error) (added []fileEntry, more bool, scan *walk, err error) {
+	scan = newWalk(cfg, state, sealed, errorf, time.Now())
 	if cfg.glob != "" {
 		if _, err := path.Match(cfg.glob, ""); err != nil {
 			return nil, false, scan, errorf("glob %q: %w", cfg.glob, err)
@@ -357,7 +397,7 @@ func listNewMore(ctx context.Context, bucket storage.Bucket, cfg config, state r
 	timings, started := measuring()
 	var size, seen int64
 	full := false
-	for info, err := range bucket.List(ctx, "") {
+	for info, err := range storage.ListFrom(ctx, bucket, "", sealed.after) {
 		if err != nil {
 			timings.addList(started, seen)
 			return nil, false, scan, errorf("list: %w", err)
@@ -389,8 +429,8 @@ func listNewMore(ctx context.Context, bucket storage.Bucket, cfg config, state r
 // backlog counts the files under the prefix that match the options and are
 // not yet read, and their total size, from one listing without reading any
 // file. The per-epoch limits do not apply: this is everything waiting.
-func backlog(ctx context.Context, bucket storage.Bucket, cfg config, state readState, errorf func(string, ...any) error) (files int, bytes int64, held bool, err error) {
-	scan := newWalk(cfg, state, errorf, time.Now())
+func backlog(ctx context.Context, bucket storage.Bucket, cfg config, state readState, sealed seal, errorf func(string, ...any) error) (files int, bytes int64, held bool, err error) {
+	scan := newWalk(cfg, state, sealed, errorf, time.Now())
 	if cfg.glob != "" {
 		if _, err := path.Match(cfg.glob, ""); err != nil {
 			return 0, 0, false, errorf("glob %q: %w", cfg.glob, err)
@@ -398,7 +438,7 @@ func backlog(ctx context.Context, bucket storage.Bucket, cfg config, state readS
 	}
 	timings, started := measuring()
 	var seen int64
-	for info, err := range bucket.List(ctx, "") {
+	for info, err := range storage.ListFrom(ctx, bucket, "", sealed.after) {
 		if err != nil {
 			timings.addList(started, seen)
 			return 0, 0, false, errorf("list: %w", err)

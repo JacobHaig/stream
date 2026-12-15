@@ -42,7 +42,7 @@ func BenchmarkListKnownFolder(b *testing.B) {
 	errorf := func(format string, args ...any) error { return fmt.Errorf(format, args...) }
 	b.ResetTimer()
 	for b.Loop() {
-		added, _, err := listNew(ctx, bucket, config{}, done, errorf)
+		added, _, err := listNew(ctx, bucket, config{}, done, seal{}, errorf)
 		if err != nil || len(added) != 0 {
 			b.Fatalf("added %d, err %v", len(added), err)
 		}

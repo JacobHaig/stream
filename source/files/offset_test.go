@@ -68,6 +68,21 @@ func (bucket *timedBucket) List(ctx context.Context, prefix string) iter.Seq2[st
 	}
 }
 
+// ListFrom stamps the times too. Without it the embedded Mem's own
+// ListFrom would be promoted, and storage.ListFrom would take that one
+// and hand back the times this bucket exists to replace: a decorator over
+// a concrete backend has to cover every optional capability the backend
+// has, or it is bypassed exactly where it matters.
+func (bucket *timedBucket) ListFrom(ctx context.Context, prefix, after string) iter.Seq2[storage.ObjectInfo, error] {
+	return func(yield func(storage.ObjectInfo, error) bool) {
+		for info, err := range bucket.Mem.ListFrom(ctx, prefix, after) {
+			if !yield(bucket.stamp(info), err) {
+				return
+			}
+		}
+	}
+}
+
 func (bucket *timedBucket) Stat(ctx context.Context, key string) (storage.ObjectInfo, error) {
 	info, err := bucket.Mem.Stat(ctx, key)
 	if err != nil {

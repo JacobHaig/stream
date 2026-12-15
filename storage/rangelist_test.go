@@ -66,16 +66,33 @@ func TestLocalListFromSkipsTheStats(t *testing.T) {
 	if ranged != skipped {
 		t.Fatalf("ListFrom found %d objects, want the %d under old/", ranged, skipped)
 	}
-	// The other way round: skip the big folder, keep the small one.
-	fewer, fewerTook := count("old/\xff")
-	if fewer != 0 {
-		t.Fatalf("ListFrom past old/ found %d objects, want 0", fewer)
+	// The other way round, two ways. A boundary inside old/ cannot cut the
+	// folder off, because a key in it may still sort above the boundary,
+	// so the directory is read and only the stats are skipped.
+	inside, insideTook := count("old/\xff")
+	if inside != 0 {
+		t.Fatalf("ListFrom from inside old/ found %d objects, want 0", inside)
 	}
-	t.Logf("%d objects: whole %v, from new/ %v (%d), past old/ %v (%d)",
-		whole, wholeTook, rangedTook, ranged, fewerTook, fewer)
-	if fewerTook*10 > wholeTook {
-		t.Errorf("skipping %d of %d files took %v against %v for the whole listing: the stats were not skipped",
-			skipped, skipped+listed, fewerTook, wholeTook)
+	// A boundary above every key the folder can hold does cut it off, and
+	// then the directory is never read at all. '0' sorts above '/'.
+	past, pastTook := count("old0")
+	if past != 0 {
+		t.Fatalf("ListFrom past old/ found %d objects, want 0", past)
+	}
+	t.Logf("%d objects: whole %v, from new/ %v (%d), inside old/ %v, past old/ %v",
+		whole, wholeTook, rangedTook, ranged, insideTook, pastTook)
+	// Reading the directory is what is left when the stats go, and it is
+	// not free, so this is a factor rather than nothing. A listing that
+	// still stat'ed every file would come out at about one.
+	if insideTook*2 > wholeTook {
+		t.Errorf("skipping the stats of %d of %d files took %v against %v for the whole listing: the stats were not skipped",
+			skipped, skipped+listed, insideTook, wholeTook)
+	}
+	// Cutting the folder off leaves nothing at all to do, so this one can
+	// be held to a great deal more.
+	if pastTook*10 > wholeTook {
+		t.Errorf("cutting off a folder of %d files took %v against %v for the whole listing: the folder was still read",
+			skipped, pastTook, wholeTook)
 	}
 }
 
