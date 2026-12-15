@@ -10,8 +10,18 @@ import (
 
 	"github.com/uhstray-io/stream/freshness"
 	"github.com/uhstray-io/stream/observe"
+	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/schedule"
 	"github.com/uhstray-io/stream/table"
+)
+
+// How much input each run feeds through ingest. Every file holds all three
+// pages, so modeRows, the total number of view rows, is the only number
+// that says the whole input has been counted.
+const (
+	modeDrops       = 3
+	modeRowsPerDrop = 4
+	modeRows        = modeDrops * modeRowsPerDrop
 )
 
 // perPage reads the rows of the per_page table as "page=n" lines, sorted,
@@ -58,8 +68,8 @@ func runMode(t *testing.T, declaration freshness.Declaration) (rows []string, an
 	committed := countUpdates(runner, "ingest")
 	before := countUpdates(runner, "analytics")
 
-	for i := 0; i < 3; i++ {
-		lake.drop(t, 4)
+	for i := 0; i < modeDrops; i++ {
+		lake.drop(t, modeRowsPerDrop)
 		want := committed + 1
 		waitFor(t, fmt.Sprintf("ingest commit %d", want), func() bool { return countUpdates(runner, "ingest") >= want })
 		committed = countUpdates(runner, "ingest")
@@ -81,7 +91,7 @@ func runMode(t *testing.T, declaration freshness.Declaration) (rows []string, an
 		last := runner.updates("analytics")
 		return len(last) > before && last[len(last)-1].State == observe.UpdateCompleted
 	})
-	waitFor(t, "per_page to hold every file", func() bool { return len(perPage(t, lake.storage)) == 3 })
+	waitFor(t, "per_page to count every row", func() bool { return perPageTotal(lake.storage) == modeRows })
 	return perPage(t, lake.storage), countUpdates(runner, "analytics")
 }
 
@@ -157,30 +167,44 @@ func runBounded(t *testing.T, declaration freshness.Declaration) []string {
 	})
 	runner.waitUpdate("ingest", func(update *observe.Update) bool { return update.State == observe.UpdateCompleted }, "the first ingest update")
 	waitFor(t, "the first analytics update", func() bool { return countUpdates(runner, "analytics") > 0 })
-	for i := 0; i < 3; i++ {
-		lake.drop(t, 4)
+	for i := 0; i < modeDrops; i++ {
+		lake.drop(t, modeRowsPerDrop)
 	}
-	waitFor(t, "per_page to hold every file", func() bool { return perPageRows(lake.storage) == 3 })
+	waitFor(t, "per_page to count every row", func() bool { return perPageTotal(lake.storage) == modeRows })
 	return perPage(t, lake.storage)
 }
 
-// perPageRows counts the rows of per_page, and returns 0 while the table
-// is not there yet or cannot be read.
-func perPageRows(storage string) int {
+// perPageTotal sums the n column of per_page: how many view rows have been
+// counted so far. It returns 0 while the table is not there yet or cannot
+// be read.
+//
+// Waiting on this total is what makes comparing two runs sound. Waiting on
+// the number of distinct pages does not work, because drop writes pages
+// p0, p1, p2, p0 into every file: all three pages exist as soon as the
+// first file is committed, while every count is still climbing. A wait on
+// the page count therefore returns almost immediately and the table is
+// read mid-flight, which shows up as one mode reporting partial counts.
+func perPageTotal(storage string) int {
 	schema, _, rows, _, err := table.RowPreview(context.Background(), filepath.Join(storage, "per_page"), 1000)
 	if err != nil {
 		return 0
 	}
-	if _, has := schema.Index("page"); !has {
+	count, has := schema.Index("n")
+	if !has {
 		return 0
 	}
-	count := 0
-	for _, weight := range rows.Rows() {
-		if weight > 0 {
-			count++
+	total := 0
+	for value, weight := range rows.Rows() {
+		if weight <= 0 {
+			continue
 		}
+		seen := value.Get(count)
+		if seen.Kind() != row.KindInt {
+			return 0
+		}
+		total += int(seen.Int())
 	}
-	return count
+	return total
 }
 
 // TestABoundAloneDoesNotChangeTheOutput is the criterion of issue 7
