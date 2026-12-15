@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -48,15 +50,16 @@ import (
 //     file. TestChunkedReadHoldsOnlyAChunk measures this; it is the only
 //     test here that writes a file of megabytes.
 //
-// Property 4 does not hold today, and these tests say so rather than
-// stepping around it. The cause is not the chunked path:
-// TestAValueThatDoesNotFitIsSkipped shows, in five lines of CSV and a
-// whole-file read, that a CSV value which does not fit its column is
-// reported at line 1 instead of at its own line, so SkipBadRecords refuses
-// to skip it (an error on the header line is never skipped) and the whole
-// epoch fails. The fast path then reads nothing while the chunked path
-// reads every chunk before the bad one, and the subset breaks. The seed
-// corpus holds the input the fuzzer found this with.
+// Two defects were found here and fixed, and the inputs that found them
+// are in the corpus so that they stay fixed. A CSV value that did not fit
+// its column was reported at line 1 rather than at its own line, so
+// SkipBadRecords refused to skip it (an error on the header line is never
+// skipped) and the whole epoch failed while the chunked path read every
+// chunk before it: TestAValueThatDoesNotFitIsSkipped is that one in five
+// lines of CSV. And the prefix a CSV chunk was decoded with stopped at the
+// file's first record even when that record was a blank line, so the
+// reader passed over it and ate the chunk's own first record as a header:
+// TestChunkedCSVWithBlankLinesBeforeTheHeader is that one.
 
 // wholeBound is a bound no test file comes near, so the source reads a file
 // whole: that is the fast path the chunked path is compared with.
@@ -410,15 +413,16 @@ func checkEveryProperty(t *testing.T, sample corruptFile) {
 // A file holds one record whose id is not a number, and the schema says
 // that column is an integer. SkipBadRecords says such a record is dropped
 // and the rest of the file is read, and that the record is reported at the
-// line it starts on. JSON Lines does exactly that. CSV reports the record
-// at line 1, which is the header line, and decodeSkipping never skips an
-// error on the header, so the whole epoch fails and not a single row of the
-// file is read.
+// line it starts on. Both formats must do exactly that. CSV used to report
+// the record at line 1, which is the header line, and decodeSkipping never
+// skips an error on the header, so the whole epoch failed and not a single
+// row of the file was read.
 //
-// Why it matters to the chunked path: the fast path dies on its first
-// epoch while the chunked path commits every chunk before the bad one, so
-// the chunked path ends up with rows the fast path never produced. That is
-// property 4 broken, and this test says where: not in the chunking.
+// Why it mattered to the chunked path: the fast path died on its first
+// epoch while the chunked path committed every chunk before the bad one,
+// so the chunked path ended up with rows the fast path never produced,
+// breaking property 4. The fix is in the CSV reader, which now carries the
+// record's own line through the conversion error.
 func TestAValueThatDoesNotFitIsSkipped(t *testing.T) {
 	jsonLines := `{"id":1,"page":"home","note":"a"}` + "\n" +
 		`{"id":2,"page":"cart","note":"b"}` + "\n" +
@@ -586,11 +590,32 @@ func renderRows(batch dataflow.RowBatch) []string {
 			if value.IsNull() || index >= len(columns) {
 				continue
 			}
-			fmt.Fprintf(&text, " %s=%s", columns[index], value)
+			fmt.Fprintf(&text, " %s=%s", columns[index], renderValue(value))
 		}
 		lines = append(lines, text.String())
 	}
 	return lines
+}
+
+// renderValue writes a value so that a whole number reads the same whether
+// its column settled on an integer or on a float.
+//
+// Which it settled on is not a property of the record. A column widens when
+// a record arrives that the narrower kind cannot hold, so a run that has
+// read the whole file may hold a column as a float where a run that has
+// read only the chunks before the widening still holds it as an integer.
+// Both are right about the records they have seen, and the engine
+// recomputes a table whose source column widened (ADR-0008 and ADR-0022).
+// Comparing the two paths on the kind a column happened to be at would be
+// comparing how much of the file each had read.
+func renderValue(value row.Value) string {
+	if value.Kind() != row.KindFloat {
+		return value.String()
+	}
+	if number := value.Float(); number == math.Trunc(number) && !math.IsInf(number, 0) {
+		return strconv.FormatFloat(number, 'f', -1, 64)
+	}
+	return value.String()
 }
 
 // notDrawnFrom returns the first row of got that source does not hold a

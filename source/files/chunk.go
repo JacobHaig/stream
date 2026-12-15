@@ -148,6 +148,32 @@ func firstRecordEnd(window []byte, quoted bool) int {
 	return first
 }
 
+// headerRecordEnd is where the prefix of a file ends that holds its header
+// record: the first record that is not blank, and every blank line before
+// it. A CSV reader passes over a blank line rather than taking it as a
+// header of one empty column, so a chunk re-prepended with a prefix that
+// stopped at a blank line would lose its own first record to the header.
+// It returns 0 when no such record ends inside the window.
+func headerRecordEnd(window []byte, quoted bool) int {
+	header := 0
+	start := 0
+	scanRecords(window, quoted, func(end int) bool {
+		if blankRecord(window[start:end]) {
+			start = end
+			return true
+		}
+		header = end
+		return false
+	})
+	return header
+}
+
+// blankRecord reports whether a record holds nothing a reader would take
+// as a field: a bare line ending, with or without a carriage return.
+func blankRecord(record []byte) bool {
+	return len(bytes.Trim(record, "\r\n")) == 0
+}
+
 // memoryBound is the node's memory bound: how many bytes of source data
 // this source may hold at once. MemoryBound sets it; with nothing set the
 // node's own memory decides (see nodemem.Detect).
@@ -228,7 +254,7 @@ func headerOf(ctx context.Context, bucket storage.Bucket, file fileEntry, errorf
 	if err != nil {
 		return nil, err
 	}
-	end := firstRecordEnd(window, true)
+	end := headerRecordEnd(window, true)
 	if end == 0 {
 		return nil, errorf("file %s: no header record ends in its first %d bytes", file.Key, want)
 	}

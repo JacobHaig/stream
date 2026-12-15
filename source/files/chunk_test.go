@@ -349,3 +349,99 @@ func sameRows(t *testing.T, got, want zset.Batch[row.Row]) {
 		}
 	}
 }
+
+// TestChunkedCSVWithBlankLinesBeforeTheHeader: a CSV reader passes over a
+// blank line rather than taking it as a header of one empty column. The
+// prefix a chunk is decoded with has to pass over it too, or the chunk's
+// own first record is eaten as a header and the chunked path loses one
+// record per chunk. The fuzzer found this on a file whose first byte had
+// been overwritten with a newline.
+func TestChunkedCSVWithBlankLinesBeforeTheHeader(t *testing.T) {
+	for _, before := range []string{"\n", "\n\n", "\r\n"} {
+		t.Run(fmt.Sprintf("%q", before), func(t *testing.T) {
+			dir := t.TempDir()
+			bucket, err := storage.Open(t.Context(), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			put(t, bucket, "blank.csv", before+csvOf(400))
+			chunked, _, epochs := readAllRows(t, files.Rows("blank", dir, files.CSV, files.MemoryBound(chunkBound)))
+			if epochs < 3 {
+				t.Fatalf("the file was read in %d epochs, want several chunks", epochs)
+			}
+			whole, _, _ := readAllRows(t, files.Rows("blank", dir, files.CSV))
+			if len(whole) != 400 {
+				t.Fatalf("the fast path read %d of 400 records", len(whole))
+			}
+			sameRows(t, chunked, whole)
+		})
+	}
+}
+
+// TestChunkedWideningPartWayThroughAFile: a column widens when a record
+// arrives that the narrower kind cannot hold. In a file read whole that
+// happens before anything is committed, so every row comes out in the wider
+// kind. In a file read in chunks the records before the widening were
+// committed in the narrower kind, and the engine recomputes a table whose
+// source column widened (ADR-0008). What must still hold is that the
+// records are the same records with the same values, and that both paths
+// end with the same schema.
+func TestChunkedWideningPartWayThroughAFile(t *testing.T) {
+	var text strings.Builder
+	pad := strings.Repeat("p", 40)
+	text.WriteString("id,page,note\n")
+	for i := range 400 {
+		if i == 300 {
+			fmt.Fprintf(&text, "%d.5,page-%03d,%s\n", i, i, pad)
+			continue
+		}
+		fmt.Fprintf(&text, "%d,page-%03d,%s\n", i, i, pad)
+	}
+	dir := t.TempDir()
+	bucket, err := storage.Open(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, bucket, "widening.csv", text.String())
+
+	chunked, chunkedSchema, epochs := readAllRows(t, files.Rows("widen", dir, files.CSV, files.MemoryBound(chunkBound)))
+	if epochs < 3 {
+		t.Fatalf("the file was read in %d epochs, want several chunks", epochs)
+	}
+	whole, wholeSchema, _ := readAllRows(t, files.Rows("widen", dir, files.CSV))
+	if len(chunked) != len(whole) || len(whole) != 400 {
+		t.Fatalf("the chunked path read %d rows and the fast path %d, want 400 each", len(chunked), len(whole))
+	}
+	if !sameSchemaNames(chunkedSchema, wholeSchema) {
+		t.Fatalf("the two paths ended with different schemas:\n chunked: %v\n whole:   %v", chunkedSchema, wholeSchema)
+	}
+	if kind := wholeSchema.Columns()[0].Kind; kind != row.KindFloat {
+		t.Fatalf("the id column settled on %v, want a float: one record does not fit an integer", kind)
+	}
+	// The values match whichever kind the column held when each row was
+	// read. The engine recomputes the rows read before the widening.
+	for i := range chunked {
+		if number(chunked[i]) != number(whole[i]) {
+			t.Fatalf("row %d differs by value: chunked %v, whole %v", i, chunked[i], whole[i])
+		}
+	}
+}
+
+// number reads a change's id column as a float, whichever numeric kind the
+// column settled on.
+func number(change zset.Change[row.Row]) float64 {
+	value := change.Row.Get(0)
+	if value.Kind() == row.KindInt {
+		return float64(value.Int())
+	}
+	return value.Float()
+}
+
+// sameSchemaNames reports whether two schemas name the same columns with
+// the same kinds.
+func sameSchemaNames(left, right *row.Schema) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	return left.String() == right.String()
+}
