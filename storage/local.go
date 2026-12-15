@@ -24,6 +24,11 @@ const tmpDirName = ".storage-tmp"
 // directory while Put is creating it or moving a file into it.
 const maxDirRaces = 64
 
+// dirRetryPause waits before retry attempt+1 of reading a folder that
+// Windows refused for a moment. A variable so that a test can act at the
+// moment of the retry.
+var dirRetryPause = racePause
+
 // Local is a Bucket stored in a directory of the local file system. Key
 // "a/b/c" is the file <root>/a/b/c.
 //
@@ -629,7 +634,7 @@ func (l *Local) walk(ctx context.Context, dir, keyPrefix, rest string, yield fun
 		yield(ObjectInfo{}, err)
 		return false
 	}
-	des, err := os.ReadDir(dir)
+	des, err := readDir(dir)
 	if err != nil {
 		if isNotExist(err) {
 			return true // missing, or removed concurrently
@@ -692,4 +697,19 @@ func (l *Local) walk(ctx context.Context, dir, keyPrefix, rest string, yield fun
 		}
 	}
 	return true
+}
+
+// readDir reads the folder dir. Windows refuses for a moment to read a
+// folder that another handle holds without sharing (a writer working in
+// it, a virus scanner) and one that a concurrent Delete is removing, so it
+// retries those as place retries a write, and reports the error when they
+// last longer.
+func readDir(dir string) ([]fs.DirEntry, error) {
+	for attempt := 0; ; attempt++ {
+		entries, err := os.ReadDir(dir)
+		if err == nil || attempt >= maxDirRaces || !transientErr(err) {
+			return entries, err
+		}
+		dirRetryPause(attempt)
+	}
 }
