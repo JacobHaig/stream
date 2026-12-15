@@ -250,8 +250,8 @@ func TestContractValidate(t *testing.T) {
 			}
 		})
 	}
-	ok := &Contract{Columns: []ContractColumn{required("id", row.KindInt)}, Keys: []string{"id"}}
-	if errs := ok.Validate(); len(errs) > 0 {
+	sound := &Contract{Columns: []ContractColumn{required("id", row.KindInt)}, Keys: []string{"id"}}
+	if errs := sound.Validate(); len(errs) > 0 {
 		t.Errorf("a sound contract: want no errors, got %v", errs)
 	}
 }
