@@ -766,6 +766,37 @@ func TestServeControl(t *testing.T) {
 
 		// New files are not processed while paused: give the 200ms
 		// trigger ten chances.
+		//
+		// The baseline below is only worth reading once the run model
+		// has caught up with whatever was in flight when the pause
+		// landed. Pausing stops the scheduler at once, but the model is
+		// built from the event log and trails it, so an update still
+		// running at that moment could enter the history after the
+		// baseline was taken and be mistaken for one that ran while
+		// paused.
+		//
+		// The other two baselines in this test wait for settled. That
+		// one cannot be used here: it also demands a completed last
+		// update and an empty backlog, and no input has been dropped
+		// yet, so this pipeline's startup update is still "waiting" for
+		// columns no file has brought. What matters for a baseline is
+		// just that nothing is running or about to, which is the rest of
+		// what settled asks.
+		s.waitFor(t, 30*time.Second, "the run model to catch up before the baseline", func() (bool, string) {
+			var detail observe.PipelineDetail
+			if err := s.tryGet("/api/pipelines/"+pipeline, &detail); err != nil {
+				return false, err.Error()
+			}
+			switch {
+			case detail.CurrentUpdate != nil:
+				return false, fmt.Sprintf("update %d is %s", detail.CurrentUpdate.ID, detail.CurrentUpdate.State)
+			case detail.Queued != nil:
+				return false, "queued: " + detail.Queued.Reason
+			case detail.LastUpdate == nil || !finished(detail.LastUpdate.State):
+				return false, fmt.Sprintf("last update %+v", detail.LastUpdate)
+			}
+			return true, ""
+		})
 		before := s.lastUpdateID(t)
 		p.dropDay(t, pageviews.Days[0])
 		window := time.NewTimer(2 * time.Second)
