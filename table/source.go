@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/uhstray-io/stream/internal/readsize"
 	"github.com/uhstray-io/stream/storage"
@@ -168,6 +169,26 @@ func (t *feed) Backlog(ctx context.Context, from []byte) (versions int, bytes in
 		return 0, 0, err
 	}
 	return versions, bytes, nil
+}
+
+// OldestWaiting reports when the oldest data-changing version after the
+// offset from was committed, which is the landing time a freshness backlog
+// age counts from. ok is false when nothing waits. It reads log entries,
+// not data files.
+func (t *feed) OldestWaiting(ctx context.Context, from []byte) (time.Time, bool, error) {
+	var landed time.Time
+	waiting := false
+	_, err := t.after(ctx, from, func(_ int64, commit Commit) bool {
+		if !commit.DataChange {
+			return true
+		}
+		landed, waiting = commit.Timestamp, true
+		return false // the commits come oldest first
+	})
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	return landed, waiting, nil
 }
 
 // after calls fn for each commit after the offset from, oldest first, until

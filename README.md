@@ -230,6 +230,75 @@ See [examples/run-budgets](examples/run-budgets/).
 The same server runs inside a Go program with `server.New` (Go pipelines)
 or `server.FromConfig` (a loaded `stream.yaml`).
 
+### Freshness
+
+A pipeline or table can say how far behind its sources it may fall. Where
+the service controls the timing it schedules updates to meet the bound,
+and where it cannot — input stopped arriving, a source failed, the process
+was down — it says so instead of calling a stale table fresh.
+
+```yaml
+pipelines:
+  - name: ingest
+    sql: pipelines/ingest
+    trigger: { every: 30s }
+    freshness:
+      measure: backlog_age   # the default; or processing
+      warn_after: 2m
+      error_after: 5m
+```
+
+The same bound in SQL, per table, and in Go:
+
+```sql
+CREATE OR REFRESH STREAMING TABLE views
+TBLPROPERTIES ('freshness.warn_after' = '2m', 'freshness.error_after' = '5m')
+AS SELECT * FROM STREAM read_files('landing/', format => 'json');
+```
+
+```go
+pipeline.StreamingTable("views", raw,
+    stream.Freshness(freshness.Declaration{WarnAfter: 2 * time.Minute, ErrorAfter: 5 * time.Minute}))
+```
+
+**What is measured.** `backlog_age`, the default, is now minus the landing
+time of the oldest input that is available and not yet committed, and 0
+when nothing waits — so a quiet source never looks stale. `processing` is
+now minus the time of the table's last commit, which is a liveness signal
+rather than a backlog one.
+
+**What `stream validate` checks.** That `warn_after` comes before
+`error_after`, that the measure is one it knows, that the trigger can meet
+the bound at all (five minutes on an hourly cron, on `manual` or on
+`every 10m` cannot be met), and that a downstream bound is not shorter
+than its upstream's. Each is an error; `unachievable: warn` turns it into
+a warning instead.
+
+**What the service does.** A wall-clock checker measures every declared
+table on its own timer, whether or not updates run, so a stalled, paused
+or failing pipeline is still checked. Each level change writes exactly one
+event — `freshness_warn`, `freshness_breach` or `freshness_recovered` —
+names the upstream table or source that is late, and shows up in
+`stream_table_freshness_seconds`, `stream_table_freshness_state`, the API
+and the dashboard. Set `freshness.webhook` in `stream.yaml` for one JSON
+POST per level change; route the rest through Prometheus and Alertmanager.
+The lag is rebuilt from the commit log and the committed offsets, so a
+restart neither clears an open breach nor raises it twice.
+
+A declaration can also hand the triggering to the engine:
+
+| `mode` | What it does |
+|---|---|
+| `eager` | Runs an update as soon as upstream input lands. As current as it gets, one update per change. |
+| `deferred` with `every: 24h` | Collects upstream changes and runs them in one pass on that interval. |
+
+Deferred output is what eager would have produced for the same input —
+every update is incremental and exactly once, so only the timing differs.
+A pipeline that declares no freshness keeps the trigger it was given, gets
+no checker, no extra trigger and no new metric series.
+
+See [examples/run-freshness](examples/run-freshness/).
+
 ## Examples
 
 [examples/](examples/README.md) has one standalone program per folder, each

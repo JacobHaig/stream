@@ -219,6 +219,7 @@ func filterOp(in *op, cond Expr) (*op, error) {
 	o := &op{rel: in.rel, schema: in.schema, inputs: []*op{in}}
 	text := str(cond)
 	o.explain = newExplain("filter", text, in.schema, in)
+	o.explain.checks = conjunctChecks(cond, in.rel)
 	o.needIn = func(need []bool) [][]bool { return [][]bool{needWith(need, cols)} }
 	keep := b.pred()
 	o.add = func(g *gctx, ids []dataflow.NodeID) dataflow.NodeID {

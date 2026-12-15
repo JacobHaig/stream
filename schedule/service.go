@@ -32,6 +32,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,6 +41,7 @@ import (
 
 	"github.com/uhstray-io/stream/budget"
 	"github.com/uhstray-io/stream/engine"
+	"github.com/uhstray-io/stream/freshness"
 	"github.com/uhstray-io/stream/observe"
 	"github.com/uhstray-io/stream/storage"
 )
@@ -77,6 +79,10 @@ type Service struct {
 	// writes the log and the recorder reads it, so the run model is a
 	// projection of what is stored, not of what this process remembers.
 	events *observe.LogSource
+	// fresh measures the tables that declared a freshness bound; nil when
+	// none did. hooks delivers the freshness webhook.
+	fresh *freshChecker
+	hooks *http.Client
 }
 
 type config struct {
@@ -88,6 +94,13 @@ type config struct {
 	maxRunning  int
 	failBackoff time.Duration
 	unready     int
+	// freshCheck is how often the freshness checker measures the declared
+	// tables; webhook is where it posts a level change, and now is the
+	// clock it reads (the tests give it a fake one).
+	freshCheck     time.Duration
+	webhook        string
+	webhookTimeout time.Duration
+	now            func() time.Time
 }
 
 // Option configures a Service.
@@ -129,11 +142,39 @@ func FailureBackoff(d time.Duration) Option { return func(c *config) { c.failBac
 // the service not ready (Ready). The default is 3.
 func UnreadyAfter(n int) Option { return func(c *config) { c.unready = max(n, 1) } }
 
+// FreshnessCheck sets how often the freshness checker measures the tables
+// that declared a bound. The default is 5s. A service whose pipelines
+// declare no bound starts no checker, whatever this says.
+func FreshnessCheck(interval time.Duration) Option {
+	return func(cfg *config) { cfg.freshCheck = max(interval, time.Millisecond) }
+}
+
+// FreshnessWebhook sets a URL that gets one JSON POST per freshness warn,
+// breach or recovery. Delivery is best effort: it never changes what a
+// pipeline commits.
+func FreshnessWebhook(url string) Option { return func(cfg *config) { cfg.webhook = url } }
+
+// WebhookTimeout bounds one webhook delivery. The default is 5s.
+func WebhookTimeout(timeout time.Duration) Option {
+	return func(cfg *config) { cfg.webhookTimeout = max(timeout, time.Millisecond) }
+}
+
+// Clock replaces the wall clock the freshness checker reads. It is for
+// tests, which move time themselves instead of waiting.
+func Clock(now func() time.Time) Option {
+	return func(cfg *config) {
+		if now != nil {
+			cfg.now = now
+		}
+	}
+}
+
 // New returns a service. rec receives the run model of every update; m (may
 // be nil) gets the scheduler's metrics. If rec is nil, the service makes
 // one.
 func New(rec *observe.Recorder, m *observe.Metrics, opts ...Option) *Service {
-	cfg := config{log: slog.Default(), idle: time.Second, grace: 10 * time.Second, failBackoff: 30 * time.Second, unready: 3}
+	cfg := config{log: slog.Default(), idle: time.Second, grace: 10 * time.Second, failBackoff: 30 * time.Second,
+		unready: 3, freshCheck: DefaultFreshnessCheck, webhookTimeout: 5 * time.Second, now: time.Now}
 	for _, o := range opts {
 		o(&cfg)
 	}
@@ -167,6 +208,12 @@ type pipe struct {
 	info      *observe.PipelineInfo
 	wake      chan struct{}
 	firstDone chan struct{} // closed after the first update (any outcome)
+
+	// fresh is the pipeline's freshness declaration; every table that
+	// declares none of its own inherits it. deferred is set when its mode
+	// batches upstream changes instead of following them.
+	fresh    freshness.Declaration
+	deferred bool
 
 	// The settle window of an on_arrival trigger, touched only by the
 	// pipeline's own loop (see settled).
@@ -206,6 +253,9 @@ type pipe struct {
 	budgetUntil   time.Time // when that window resets
 	throttled     bool      // a throttling limit is over: check less often
 	throttleUntil time.Time
+	// freshness is the state of each table of the pipeline that declared
+	// a freshness bound (empty when none did).
+	freshness []observe.FreshnessStatus
 }
 
 // request is an update asked for by a person, an upstream or the start.
@@ -223,6 +273,19 @@ type PipelineOption func(*pipe)
 // the ones found through table sources.
 func DependsOn(names ...string) PipelineOption {
 	return func(p *pipe) { p.dependsOn = append(p.dependsOn, names...) }
+}
+
+// Freshness declares the pipeline's freshness service level: how far
+// behind its sources its tables may fall, and how the engine keeps them
+// current. Every table of the pipeline that sets no freshness.* property
+// of its own inherits it.
+//
+// A declaration with a mode takes the pipeline's triggering over: eager
+// runs an update as soon as upstream input lands, and deferred collects
+// upstream changes and runs them in one pass on the declared interval. The
+// user declares the trait and the mode; the service does the triggering.
+func Freshness(declaration freshness.Declaration) PipelineOption {
+	return func(pipeline *pipe) { pipeline.fresh = declaration }
 }
 
 // Origin describes where the pipeline comes from, for the dashboard:
@@ -263,6 +326,9 @@ func (s *Service) Add(ctx context.Context, p engine.Pipeline, t Trigger, opts ..
 	}
 	if pp.origin == "" {
 		pp.origin = info.Origin
+	}
+	if err := pp.applyFreshness(); err != nil {
+		return err
 	}
 	info.Origin, info.Path = pp.origin, pp.path
 	for _, src := range info.Sources {
@@ -568,8 +634,19 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 	s.mu.Unlock()
 
+	// The freshness checker runs on its own wall-clock timer, so a
+	// stalled, paused or failing pipeline is still measured. A service
+	// whose pipelines declare no bound starts no checker at all.
+	s.mu.Lock()
+	s.fresh = s.newFreshChecker()
+	checker := s.fresh
+	s.mu.Unlock()
+
 	loopCtx := ctx
 	var wg sync.WaitGroup
+	if checker != nil {
+		wg.Go(func() { checker.run(loopCtx, s.cfg.freshCheck) })
+	}
 	for _, p := range pipes {
 		wg.Go(func() { p.loop(loopCtx, hard) })
 	}
@@ -1283,6 +1360,12 @@ func (s *Service) wakeDownstream(p *pipe, tables []string) {
 	defer s.mu.Unlock()
 	for _, d := range p.downstreams {
 		q := s.byName[d]
+		if q.deferred {
+			// Deferred freshness: the changes are collected and run in
+			// one pass on the declared interval, so an upstream commit
+			// does not wake it. Its timer finds the same input waiting.
+			continue
+		}
 		reads, viaTables := readsOf(q, p, tables)
 		if viaTables && len(reads) == 0 {
 			continue // q reads other tables of p
@@ -1739,6 +1822,9 @@ func (s *Service) snapshot(p *pipe) observe.Pipeline {
 		if st.Backlog != nil {
 			out.Backlog += *st.Backlog
 		}
+	}
+	if len(p.freshness) > 0 {
+		out.Freshness = slices.Clone(p.freshness)
 	}
 	if p.waiting != "" {
 		w := p.waiting

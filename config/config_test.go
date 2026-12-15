@@ -68,6 +68,7 @@ func TestPlanExample(t *testing.T) {
 		Server:      Server{Address: "127.0.0.1:8080", Dashboard: true, Metrics: true},
 		History:     History{MaxUpdates: DefaultMaxUpdates, Retention: DefaultRetention},
 		Log:         Log{Level: "info", Format: "text"},
+		Freshness:   FreshnessService{Check: DefaultFreshCheck},
 		Defaults:    def,
 		Pipelines: []*Pipeline{
 			{Name: "ingest", SQL: []string{"pipelines/ingest"}, Line: 7, Settings: ingest},

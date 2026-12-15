@@ -13,6 +13,35 @@ export function stateBadge(st, o = {}) {
 
 export const dot = (st) => h('span', { class: 'dot st-' + stateClass(st), title: st || '' });
 
+// Freshness levels reuse the status colours: a breach reads like a
+// failure, a warning like a pipeline that waits, and a fresh table like a
+// completed update. No new colour is introduced.
+const FRESHNESS_STATE = { breach: 'failed', warn: 'waiting', ok: 'completed' };
+const FRESHNESS_TEXT = { breach: 'Stale', warn: 'Falling behind', ok: 'Fresh' };
+
+// worstFreshness returns the worst level over a pipeline's declared
+// tables, or null when the pipeline declared no bound.
+export function worstFreshness(list) {
+  if (!list || !list.length) return null;
+  for (const level of ['breach', 'warn', 'ok']) {
+    const found = list.find((f) => f.level === level);
+    if (found) return found;
+  }
+  return null;
+}
+
+// freshnessBadge shows one table's standing against its declared bound.
+export function freshnessBadge(f, o = {}) {
+  if (!f) return null;
+  const el = h('span', { class: ['badge', 'st-' + stateClass(FRESHNESS_STATE[f.level] || 'idle'), o.lg && 'lg'] },
+    h('span', { class: 'dot' }), FRESHNESS_TEXT[f.level] || f.level);
+  const bound = f.error_after_seconds ? `${fmtDur(f.error_after_seconds * 1000)} allowed` : 'no bound';
+  tip(el, `<b>${esc(f.table)}: ${esc(FRESHNESS_TEXT[f.level] || f.level)}</b>`
+    + `<div class="tt-note">${esc(f.measure)} is ${esc(fmtDur(f.age_seconds * 1000))}, ${esc(bound)}</div>`
+    + (f.cause ? `<div class="tt-note">${esc(f.cause)}</div>` : ''));
+  return el;
+}
+
 export function decisionBadge(d) {
   if (!d || !d.kind) return null;
   const el = h('span', { class: 'dec dec-' + d.kind }, label(DECISION_LABEL, d.kind));

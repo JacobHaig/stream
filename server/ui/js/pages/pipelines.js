@@ -4,7 +4,7 @@ import { h, fill, fmtNum, fmtDur, fmtAgo, fmtIn, triggerText, stateClass, stateC
 import * as api from '../api.js';
 import { sparkline } from '../charts.js';
 import { renderDAG, drawPipelineNode } from '../dag.js';
-import { kpi, card, table, stateBadge, causeText, updateLink, whenCell, budgetBadge, budgetValue, worstLimit } from '../components.js';
+import { kpi, card, table, stateBadge, causeText, updateLink, whenCell, budgetBadge, budgetValue, worstLimit, freshnessBadge, worstFreshness } from '../components.js';
 import { liveReloader } from './live.js';
 
 export async function mount(ctx) {
@@ -88,6 +88,7 @@ export async function mount(ctx) {
       { label: 'Duration', num: true, render: (p) => { const u = p.current_update || p.last_update; return u ? (u.duration_ms == null && u.started ? h('span', { class: 'live-dur' }, fmtDur(now() - u.started) + '…') : fmtDur(u.duration_ms)) : '—'; } },
       { label: 'Rows per update', render: (p) => sparkline(p.history.map((u) => ({ v: u.rows ?? u.rows_added + u.rows_removed, color: stateColor(u.state), tip: `#${u.id} · ${u.state} · ${fmtNum(u.rows ?? 0)} rows · ${fmtDur(u.duration_ms)}` })), { kind: 'bar', width: 140, height: 26, slots: 20 }) },
       { label: 'Backlog', num: true, render: (p) => (p.backlog ? h('b', { style: { color: p.backlog > 5 ? 'var(--status-warning-fg)' : null } }, fmtNum(p.backlog)) : h('span', { class: 'muted' }, '0')) },
+      { label: 'Freshness', render: (p) => freshnessBadge(worstFreshness(p.freshness)) || h('span', { class: 'muted', title: 'this pipeline declares no freshness bound' }, '—') },
       { label: 'Tables', num: true, render: (p) => (typeof p.tables === 'number' ? p.tables : (p.tables || []).length) },
     ];
     // The budget column is only there when a pipeline declares one: a

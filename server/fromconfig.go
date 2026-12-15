@@ -42,7 +42,7 @@ func FromConfig(cfg *config.Config, opts ...Option) (*Server, error) {
 		if err != nil {
 			return nil, fmt.Errorf("pipeline %s: %w", cp.Name, err)
 		}
-		o = append(o, Pipeline(sp, t, schedule.Origin("sql", originPath(cfg.Dir, cp))))
+		o = append(o, Pipeline(sp, t, schedule.Origin("sql", originPath(cfg.Dir, cp)), schedule.Freshness(cp.Freshness)))
 	}
 	o = append(o, Project(cfg.Dir))
 	return New(append(o, opts...)...), nil
@@ -86,6 +86,11 @@ func configOptions(cfg *config.Config, open storage.Opener) ([]Option, error) {
 	if open != nil {
 		o = append(o, Opener(open))
 	}
+	freshOpts := []schedule.Option{schedule.FreshnessCheck(cfg.Freshness.Check)}
+	if cfg.Freshness.Webhook != "" {
+		freshOpts = append(freshOpts, schedule.FreshnessWebhook(cfg.Freshness.Webhook))
+	}
+	o = append(o, ServiceOptions(freshOpts...))
 	return o, nil
 }
 

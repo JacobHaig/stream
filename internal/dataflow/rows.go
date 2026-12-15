@@ -270,6 +270,17 @@ func (rowTable *RowTable) DroppedRows() int64 { return rowTable.table.DroppedRow
 // the current schema, which may be wider (live star).
 func (t *RowTable) RowSchema() *row.Schema { return t.bound }
 
+// RowChecks returns the table's expectations with the condition each one
+// tests, so a watcher can name the rule that kept a row out. It is nil for
+// a table whose rows are not row.Row.
+func (rowTable *RowTable) RowChecks() []Expectation[row.Row] {
+	checked, ok := rowTable.table.(interface{ Checks() []Expectation[row.Row] })
+	if !ok {
+		return nil
+	}
+	return checked.Checks()
+}
+
 // Changes implements Table: delta is a RowBatch; rows are row.Row values.
 func (t *RowTable) Changes(delta any) iter.Seq2[any, int64] {
 	b, err := rowBatchOf(delta)

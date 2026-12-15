@@ -67,6 +67,10 @@ type Metrics struct {
 	// it rather than freezing at its last value.
 	budgetMu     sync.Mutex
 	budgetSeries map[string][][]string
+	// TableFreshness and TableFreshnessState carry a series only for a
+	// table that declared a freshness bound.
+	TableFreshness      *m.GaugeVec // pipeline, table
+	TableFreshnessState *m.GaugeVec // pipeline, table, state
 
 	rt *runtimeReader
 }
@@ -117,6 +121,9 @@ func NewMetrics() *Metrics {
 	x.BudgetRatio = reg.Gauge("stream_budget_usage_ratio", "Usage over the limit: 1 means the limit has been reached.", "pipeline", "dimension", "window")
 	x.BudgetState = reg.Gauge("stream_budget_state", "1 for the pipeline's current budget state, 0 for the others: ok, warned, throttled, paused, failed.", "pipeline", "state")
 	x.BudgetBreaches = reg.Counter("stream_budget_breaches_total", "Limits passed, by what the engine did: warn, throttle, pause or fail.", "pipeline", "dimension", "action")
+
+	x.TableFreshness = reg.Gauge("stream_table_freshness_seconds", "Measured lag of a table that declared a freshness bound.", "pipeline", "table")
+	x.TableFreshnessState = reg.Gauge("stream_table_freshness_state", "1 for the table's current freshness level, 0 for the others: ok, warn or breach.", "pipeline", "table", "state")
 
 	reg.CounterFunc("process_cpu_seconds_total", "CPU time the process used (runtime/metrics estimate).", func() float64 { return x.rt.read().cpuSeconds })
 	reg.GaugeFunc("go_memstats_heap_alloc_bytes", "Bytes of live and unswept heap objects.", func() float64 { return float64(x.rt.read().heap) })
