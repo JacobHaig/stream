@@ -85,7 +85,7 @@ type harness struct {
 func start(t testing.TB, l *lake, add func(ctx context.Context, s *schedule.Service), opts ...schedule.Option) *harness {
 	t.Helper()
 	met := observe.NewMetrics()
-	rec := observe.NewRecorder(observe.WithMetrics(met), observe.Persist(l.checkpoints), observe.WithLogger(quiet()))
+	rec := observe.NewRecorder(observe.WithMetrics(met), observe.Persist(l.checkpoints), observe.Logger(quiet()))
 	opts = append([]schedule.Option{schedule.Checkpoints(l.checkpoints), schedule.Logger(quiet()),
 		schedule.ContinuousIdle(20 * time.Millisecond), schedule.EngineOptions(engine.Backoff(time.Millisecond, time.Millisecond))}, opts...)
 	svc := schedule.New(rec, met, opts...)

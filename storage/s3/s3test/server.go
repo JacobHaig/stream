@@ -208,7 +208,7 @@ func (s *Server) URL(bucket, prefix string) string {
 // its credentials, region and endpoint (path style), and other URLs with
 // storage.OpenDefault. Unlike SetEnv it touches no process-wide state, so
 // tests that use it can run in parallel and can use several servers at once:
-// pass it to an option such as files.WithOpener, or carry it on the context
+// pass it to an option such as files.Opener, or carry it on the context
 // with storage.WithOpener, and use plain s3://bucket/prefix URLs. Buckets are
 // not created; call CreateBucket.
 func (s *Server) Opener() storage.Opener { return s3.Opener(s.Config()) }

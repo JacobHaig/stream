@@ -97,8 +97,8 @@ func WithMetrics(m *Metrics) RecorderOption { return func(r *Recorder) { r.metri
 // default.
 func Opener(open storage.Opener) RecorderOption { return func(r *Recorder) { r.opener = open } }
 
-// WithLogger sets the logger for persistence errors.
-func WithLogger(l *slog.Logger) RecorderOption { return func(r *Recorder) { r.log = l } }
+// Logger sets the logger for persistence errors.
+func Logger(l *slog.Logger) RecorderOption { return func(r *Recorder) { r.log = l } }
 
 // NewRecorder returns an empty recorder.
 func NewRecorder(opts ...RecorderOption) *Recorder {

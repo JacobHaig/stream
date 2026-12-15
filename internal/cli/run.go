@@ -152,7 +152,7 @@ func run(ctx context.Context, env *Env, dir string, o *runOptions) error {
 	}
 	sum := newSummary(env, o.verbose, names)
 	e := engine.New(engine.Checkpoints(pr.checkpoints), engine.Logger(logger), engine.OnEvent(sum.event),
-		engine.WithOpener(pr.opener))
+		engine.Opener(pr.opener))
 	trigger := engine.Triggered()
 	if !o.once {
 		trigger = engine.Continuous(o.interval)

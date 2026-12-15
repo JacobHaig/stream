@@ -11,3 +11,5 @@
   The service needs Preview, Graph, the samples and the dropped rows. How a
 - 2026-12-15 · refactor/p6-api · refactor(plan)!: keep one public way to print a plan (7 files)
   Format, FormatPipeline and FormatTable print a plan. NodeString was a
+- 2026-12-15 · refactor/p6-api · refactor(observe)!: drop the copies of other packages' names (9 files)
+  NormalizeLocation and DecisionFullRefresh repeated table's and engine's.

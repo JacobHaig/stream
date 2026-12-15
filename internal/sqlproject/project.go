@@ -325,7 +325,7 @@ func (pr *Project) build(sp *Pipeline, opts []stream.PipelineOption, configure f
 			loc := pr.TableLocation(t)
 			var topts []table.SourceOption
 			if pr.opener != nil {
-				topts = append(topts, table.WithOpener(pr.opener))
+				topts = append(topts, table.Opener(pr.opener))
 			}
 			var src plan.Source = table.Rows(stream.FeedName(loc), loc, topts...)
 			if !changing[t] {

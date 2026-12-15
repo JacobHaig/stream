@@ -99,7 +99,7 @@ func newFreshFixture(t *testing.T, lake *freshLake, declaration freshness.Declar
 	t.Helper()
 	clock := newFakeClock()
 	metrics := observe.NewMetrics()
-	recorder := observe.NewRecorder(observe.WithMetrics(metrics), observe.WithLogger(quietLogger()))
+	recorder := observe.NewRecorder(observe.WithMetrics(metrics), observe.Logger(quietLogger()))
 	opts = append([]Option{Checkpoints(lake.checkpoints), Logger(quietLogger()), Clock(clock.Now)}, opts...)
 	service := New(recorder, metrics, opts...)
 	if err := service.Add(t.Context(), lake.ingest(), Manual(), Freshness(declaration)); err != nil {
@@ -421,7 +421,7 @@ func TestNoDeclarationNoChecker(t *testing.T) {
 	lake := newFreshLake(t)
 	lake.drop(t)
 	metrics := observe.NewMetrics()
-	recorder := observe.NewRecorder(observe.WithMetrics(metrics), observe.WithLogger(quietLogger()))
+	recorder := observe.NewRecorder(observe.WithMetrics(metrics), observe.Logger(quietLogger()))
 	service := New(recorder, metrics, Checkpoints(lake.checkpoints), Logger(quietLogger()))
 	if err := service.Add(t.Context(), lake.ingest(), Every(time.Hour)); err != nil {
 		t.Fatal(err)

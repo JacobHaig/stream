@@ -356,7 +356,7 @@ func TestPathAndBacklog(t *testing.T) {
 }
 
 // TestTwoS3ConfigsInOneProcess reads the same URL from two fake S3
-// endpoints with different credentials, chosen by files.WithOpener and by
+// endpoints with different credentials, chosen by files.Opener and by
 // the context, with no cross-talk.
 func TestTwoS3ConfigsInOneProcess(t *testing.T) {
 	srvA, srvB := s3test.NewServer(t), s3test.NewServer(t)
@@ -381,7 +381,7 @@ func TestTwoS3ConfigsInOneProcess(t *testing.T) {
 		}
 		return batch
 	}
-	gotA := readAll(t.Context(), files.Source("a", url, codec, files.WithOpener(srvA.Opener())))
+	gotA := readAll(t.Context(), files.Source("a", url, codec, files.Opener(srvA.Opener())))
 	gotB := readAll(storage.WithOpener(t.Context(), srvB.Opener()), files.Source("b", url, codec))
 	if len(gotA) != 1 || gotA[0].Row.ID != 1 || len(gotB) != 1 || gotB[0].Row.ID != 2 {
 		t.Fatalf("A read %v, B read %v", gotA, gotB)

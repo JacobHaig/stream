@@ -111,7 +111,7 @@ func committedEvent(pipeline string, epoch uint64, at time.Time) engine.Event {
 // it took and how many events it read.
 func replayAll(tb testing.TB, checkpointsURL, pipeline string) (time.Duration, int) {
 	tb.Helper()
-	recorder := NewRecorder(Persist(checkpointsURL), WithLogger(quietLogger()))
+	recorder := NewRecorder(Persist(checkpointsURL), Logger(quietLogger()))
 	recorder.Register(&PipelineInfo{Name: pipeline, Tables: []*TableInfo{
 		{Name: "bronze", Kind: KindStreamingTable, Layer: "bronze"},
 		{Name: "gold", Kind: KindMaterializedView, Layer: "silver"},
@@ -145,7 +145,7 @@ func TestReplayCostIsBounded(t *testing.T) {
 	runtime.GC()
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	recorder := NewRecorder(Persist(dir), WithLogger(quietLogger()))
+	recorder := NewRecorder(Persist(dir), Logger(quietLogger()))
 	source := NewLogSource(recorder, dir)
 	ctx := t.Context()
 	if err := source.Add(ctx, "shop"); err != nil {
@@ -182,7 +182,7 @@ func TestReplayCostIsBounded(t *testing.T) {
 
 	// A second recorder that loads the stored history must start where
 	// that history stopped, not at the beginning of the log.
-	second := NewRecorder(Persist(dir), WithLogger(quietLogger()))
+	second := NewRecorder(Persist(dir), Logger(quietLogger()))
 	if err := second.Load(ctx, "shop"); err != nil {
 		t.Fatal(err)
 	}

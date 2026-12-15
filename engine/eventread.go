@@ -44,7 +44,7 @@ type EventReader struct {
 // OpenEventReader opens the event log of a pipeline under the checkpoint
 // location given to Checkpoints, positioned at the start of the log. It
 // opens the location with the opener of ctx: for an engine with
-// WithOpener, pass storage.WithOpener(ctx, opener). A nil logger means
+// Opener, pass storage.WithOpener(ctx, opener). A nil logger means
 // slog.Default.
 func OpenEventReader(ctx context.Context, checkpointsURL, pipeline string, log *slog.Logger) (*EventReader, error) {
 	root, err := storage.Open(ctx, checkpointsURL)
@@ -177,7 +177,7 @@ func (reader *EventReader) readFile(ctx context.Context, key string, skip int, v
 
 // ReadEvents reads the event log of a pipeline from the checkpoint location
 // given to Checkpoints, oldest first. It opens the location with the opener
-// of ctx: for an engine with WithOpener, pass storage.WithOpener(ctx, o).
+// of ctx: for an engine with Opener, pass storage.WithOpener(ctx, o).
 //
 // A line that cannot be decoded, which a crash can leave at the end of a
 // file, is skipped with a warning rather than failing the read.

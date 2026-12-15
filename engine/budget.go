@@ -51,10 +51,10 @@ type budgetedPipeline interface {
 	Budget() budget.Budget
 }
 
-// WithBudget gives the pipeline a budget, over one its definition
+// Budget gives the pipeline a budget, over one its definition
 // declares. Use it when the budget comes from somewhere the definition
 // does not know about, such as a configuration file.
-func WithBudget(declared budget.Budget) PipelineOption {
+func Budget(declared budget.Budget) PipelineOption {
 	return func(def *pipelineDef) { def.budget, def.budgetSet = declared.Clone(), true }
 }
 

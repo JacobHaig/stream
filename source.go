@@ -131,7 +131,7 @@ func (ps pipelineSources) ReadTable(location string) (plan.Source, error) {
 
 func (ps pipelineSources) tableFeed(name, location string) *table.RowsSource {
 	if ps.open != nil {
-		return table.Rows(name, location, table.WithOpener(ps.open))
+		return table.Rows(name, location, table.Opener(ps.open))
 	}
 	return table.Rows(name, location)
 }

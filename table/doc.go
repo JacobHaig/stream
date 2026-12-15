@@ -10,7 +10,7 @@
 // the location with storage.Open, so an opener carried by the context (see
 // storage.WithOpener, for example one from s3.Opener with explicit
 // credentials) applies to writers, commits and reads alike; sources also
-// take one explicitly with WithOpener. Under it:
+// take one explicitly with Opener. Under it:
 //
 //	_log/00000000000000000001.json   commit of version 1 (20-digit, zero-padded)
 //	_log/00000000000000000002.json   commit of version 2

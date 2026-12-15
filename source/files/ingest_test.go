@@ -229,7 +229,7 @@ func TestChunkRetriesAreCountedAndRecover(t *testing.T) {
 	flaky := &flakyBucket{Bucket: bucket}
 	src := files.Rows("flaky", dir, files.JSON, files.MemoryBound(chunkBound),
 		files.ChunkRetries(2),
-		files.WithOpener(func(context.Context, string) (storage.Bucket, error) { return flaky, nil }))
+		files.Opener(func(context.Context, string) (storage.Bucket, error) { return flaky, nil }))
 	// The first epoch runs on a well backend, so that the schema is
 	// inferred and the counts below are the ingestion's own.
 	from, batch := epoch(t, src, nil)
@@ -256,7 +256,7 @@ func TestChunkRetriesRunOut(t *testing.T) {
 	flaky := &flakyBucket{Bucket: bucket}
 	src := files.Rows("flaky", dir, files.JSON, files.MemoryBound(chunkBound),
 		files.ChunkRetries(2),
-		files.WithOpener(func(context.Context, string) (storage.Bucket, error) { return flaky, nil }))
+		files.Opener(func(context.Context, string) (storage.Bucket, error) { return flaky, nil }))
 	from, _ := epoch(t, src, nil)
 	flaky.failNext(1000)
 	if _, err := src.Latest(t.Context(), from); err == nil {
