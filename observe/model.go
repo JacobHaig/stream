@@ -455,6 +455,72 @@ type Pipeline struct {
 	History []UpdatePoint `json:"history"`
 	// StateBytes is the size of the operator state at the last checkpoint.
 	StateBytes int64 `json:"state_bytes"`
+	// Budget is where the pipeline's cost budget stands, null for a
+	// pipeline that declares none.
+	Budget *Budget `json:"budget,omitempty"`
+	// Freshness is the freshness of each table that declared a bound. It
+	// is absent for a pipeline that declared none.
+	Freshness []FreshnessStatus `json:"freshness,omitempty"`
+}
+
+// Budget is where a pipeline's cost budget stands, for the API and the
+// dashboard.
+type Budget struct {
+	// State is the most severe state of its limits: ok, warned,
+	// throttled, paused or failed.
+	State  string        `json:"state"`
+	Limits []BudgetLimit `json:"limits"`
+	// Held is set when a limit stops the pipeline running, and HeldBy
+	// names its dimension.
+	Held   bool   `json:"held"`
+	HeldBy string `json:"held_by,omitempty"`
+	// Throttled is set when a limit whose action is throttle is over.
+	Throttled bool `json:"throttled"`
+	// AutoResume says the pipeline starts again by itself, and ResumesAt
+	// when: the reset of the holding limit's window.
+	AutoResume bool       `json:"auto_resume"`
+	ResumesAt  *time.Time `json:"resumes_at,omitempty"`
+}
+
+// BudgetLimit is one declared limit and what has been used against it.
+type BudgetLimit struct {
+	Dimension string `json:"dimension"`
+	Window    string `json:"window"`
+	Action    string `json:"action"`
+	// Unit says how Limit and Used are written: seconds, bytes or count.
+	Unit  string  `json:"unit"`
+	Limit float64 `json:"limit"`
+	Used  float64 `json:"used"`
+	Ratio float64 `json:"ratio"`
+	State string  `json:"state"`
+	// Estimated is true for cpu and memory, whose figures are
+	// process-wide and so cannot be split between pipelines exactly.
+	Estimated bool      `json:"estimated"`
+	WindowEnd time.Time `json:"window_end,omitzero"`
+}
+
+// FreshnessStatus is one table's standing against its declared freshness
+// bound, as the API reports it.
+type FreshnessStatus struct {
+	Table string `json:"table"`
+	// Measure is the lag that is bounded: backlog_age or processing.
+	Measure string `json:"measure"`
+	// Level is ok, warn or breach.
+	Level string `json:"level"`
+	// AgeSeconds is the measured lag, and Since is when the table reached
+	// its current level.
+	AgeSeconds float64   `json:"age_seconds"`
+	Since      time.Time `json:"since"`
+	// WarnAfterSeconds and ErrorAfterSeconds are the declared bounds; the
+	// warning is 0 when the declaration has none.
+	WarnAfterSeconds  float64 `json:"warn_after_seconds"`
+	ErrorAfterSeconds float64 `json:"error_after_seconds"`
+	// Cause names the first upstream table or source whose input is late,
+	// failing or not arriving. It is empty while nothing is late.
+	Cause string `json:"cause,omitempty"`
+	// Mode is the freshness mode the engine triggers the table with:
+	// eager, deferred, or empty for the pipeline's own trigger.
+	Mode string `json:"mode,omitempty"`
 }
 
 // UpdatePoint is one update in a sparkline.

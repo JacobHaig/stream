@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/uhstray-io/stream/format"
 	"github.com/uhstray-io/stream/internal/dataflow"
@@ -176,23 +177,47 @@ func (s *RowsSource) Path() string { return SourcePath(s.url, s.cfg.glob) }
 // Backlog returns how many matching files, and how many bytes, are not yet
 // read past the offset from. It lists the folder once and reads no file.
 func (s *RowsSource) Backlog(ctx context.Context, from []byte) (files int, bytes int64, err error) {
-	b, err := s.bucket(ctx)
-	if err != nil {
-		return 0, 0, err
+	found, err := s.waiting(ctx, from)
+	return found.files, found.bytes, err
+}
+
+// OldestWaiting reports when the oldest file waiting after the offset from
+// was last written, which is the landing time a freshness backlog age
+// counts from. ok is false when nothing waits. It lists the folder once
+// and reads no file.
+func (reader *RowsSource) OldestWaiting(ctx context.Context, from []byte) (time.Time, bool, error) {
+	found, err := reader.waiting(ctx, from)
+	if err != nil || found.files == 0 {
+		return time.Time{}, false, err
 	}
-	rev, same := s.idle.unchanged(ctx, b, from)
-	if same {
-		return 0, 0, nil
+	return found.oldest, !found.oldest.IsZero(), nil
+}
+
+// waiting lists the folder once and reports what is not yet read.
+func (reader *RowsSource) waiting(ctx context.Context, from []byte) (waiting, error) {
+	bucket, err := reader.bucket(ctx)
+	if err != nil {
+		return waiting{}, err
 	}
 	start, err := decodeRowsOffset(from)
 	if err != nil {
-		return 0, 0, s.errorf("%w", err)
+		return waiting{}, reader.errorf("%w", err)
 	}
-	files, bytes, held, err := backlog(ctx, b, s.cfg, start.readState, &s.set, s.errorf)
-	if err == nil {
-		s.idle.listed(rev, from, files == 0 && !held)
+	// A file read in chunks is work the folder's revision cannot see: the
+	// folder has not changed, and there is still a chunk to read.
+	var revision string
+	if start.Partial == nil {
+		var same bool
+		if revision, same = reader.idle.unchanged(ctx, bucket, from); same {
+			return waiting{}, nil
+		}
 	}
-	return files, bytes, err
+	files, bytes, oldest, held, err := backlog(ctx, bucket, reader.cfg, start.readState, &reader.set, reader.errorf)
+	if err != nil {
+		return waiting{}, err
+	}
+	reader.idle.listed(revision, from, files == 0 && !held)
+	return waiting{files: files, bytes: bytes, oldest: oldest}, nil
 }
 
 func (s *RowsSource) errorf(format string, args ...any) error {

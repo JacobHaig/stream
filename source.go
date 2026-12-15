@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"github.com/uhstray-io/stream/internal/sql/bind"
@@ -266,6 +267,17 @@ func (s *fileSource) Read(ctx context.Context, from, to []byte) (plan.Batch, err
 // AppendOnly implements plan.AppendOnlySource: new files only add rows.
 func (s *fileSource) AppendOnly() bool { return true }
 
+// SampleRead implements plan.SampleSource, when the file source behind it
+// does: a data preview reads only its first files, and the running
+// pipeline's own offsets are untouched.
+func (source *fileSource) SampleRead(ctx context.Context, maxRows int, maxBytes int64) (plan.SampleResult, error) {
+	inner, err := source.open()
+	if err != nil {
+		return plan.SampleResult{}, err
+	}
+	return plan.ReadSample(ctx, inner, maxRows, maxBytes)
+}
+
 // SchemaAt returns the schema in force at an offset, when the underlying
 // source can tell (the engine uses it to report schema changes).
 func (s *fileSource) SchemaAt(ctx context.Context, at []byte) (*row.Schema, error) {
@@ -350,4 +362,21 @@ func (s *fileSource) Backlog(ctx context.Context, from []byte) (files int, bytes
 		return 0, 0, nil
 	}
 	return b.Backlog(ctx, from)
+}
+
+// OldestWaiting reports when the oldest file after from was last written,
+// which is the landing time a freshness backlog age counts from. The
+// second result is false when nothing waits.
+func (src *fileSource) OldestWaiting(ctx context.Context, from []byte) (time.Time, bool, error) {
+	opened, err := src.open()
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	waiter, has := opened.(interface {
+		OldestWaiting(context.Context, []byte) (time.Time, bool, error)
+	})
+	if !has {
+		return time.Time{}, false, nil
+	}
+	return waiter.OldestWaiting(ctx, from)
 }

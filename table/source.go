@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/uhstray-io/stream/internal/readsize"
 	"github.com/uhstray-io/stream/storage"
@@ -118,6 +119,17 @@ func (t *feed) store(ctx context.Context) (*store, error) {
 }
 
 func (t *feed) latest(ctx context.Context, from []byte) ([]byte, error) {
+	return t.latestWithin(ctx, from, 0)
+}
+
+// latestWithin is latest, stopping at most parts data-changing versions
+// past from. 0 means no bound of its own; MaxCommitsPerEpoch still
+// applies, and the smaller of the two wins.
+func (t *feed) latestWithin(ctx context.Context, from []byte, parts int) ([]byte, error) {
+	bound := t.cfg.maxCommits
+	if parts > 0 && (bound <= 0 || parts < bound) {
+		bound = parts
+	}
 	var to offset
 	n := 0
 	f, err := t.after(ctx, from, func(v int64, c Commit) bool {
@@ -126,7 +138,7 @@ func (t *feed) latest(ctx context.Context, from []byte) ([]byte, error) {
 			return true
 		}
 		to.Version, n = v, n+1
-		return t.cfg.maxCommits <= 0 || n < t.cfg.maxCommits
+		return bound <= 0 || n < bound
 	})
 	if err != nil {
 		return nil, err
@@ -157,6 +169,26 @@ func (t *feed) Backlog(ctx context.Context, from []byte) (versions int, bytes in
 		return 0, 0, err
 	}
 	return versions, bytes, nil
+}
+
+// OldestWaiting reports when the oldest data-changing version after the
+// offset from was committed, which is the landing time a freshness backlog
+// age counts from. ok is false when nothing waits. It reads log entries,
+// not data files.
+func (t *feed) OldestWaiting(ctx context.Context, from []byte) (time.Time, bool, error) {
+	var landed time.Time
+	waiting := false
+	_, err := t.after(ctx, from, func(_ int64, commit Commit) bool {
+		if !commit.DataChange {
+			return true
+		}
+		landed, waiting = commit.Timestamp, true
+		return false // the commits come oldest first
+	})
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	return landed, waiting, nil
 }
 
 // after calls fn for each commit after the offset from, oldest first, until
@@ -259,6 +291,15 @@ var _ typed.AppendOnlySource = (*tableSource[int])(nil)
 
 func (t *tableSource[T]) Latest(ctx context.Context, from typed.Offset) (typed.Offset, error) {
 	return t.latest(ctx, from)
+}
+
+// LatestWithin stops at most parts data-changing versions past from. The
+// engine calls it instead of Latest for a pipeline a cost budget is
+// throttling, so that the epoch reads a smaller batch. Which versions an
+// epoch takes changes nothing about what the pipeline finally commits: a
+// smaller batch is more epochs over the same changes.
+func (t *tableSource[T]) LatestWithin(ctx context.Context, from typed.Offset, parts int) (typed.Offset, error) {
+	return t.latestWithin(ctx, from, parts)
 }
 
 func (t *tableSource[T]) Read(ctx context.Context, from, to typed.Offset) (zset.Batch[T], error) {

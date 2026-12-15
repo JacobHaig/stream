@@ -107,5 +107,9 @@ func loadProjectConfig(arg string, o loadOptions) (*project, error) {
 	if err := os.Chdir(cfg.Dir); err != nil {
 		return nil, err
 	}
-	return fromSQLProject(sp, dirs), nil
+	out := fromSQLProject(sp, dirs)
+	for i, pipeline := range out.pipelines {
+		pipeline.trigger, pipeline.fresh = cfg.Pipelines[i].Trigger, cfg.Pipelines[i].Freshness
+	}
+	return out, nil
 }

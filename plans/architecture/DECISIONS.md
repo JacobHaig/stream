@@ -92,9 +92,11 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | ADR | Decision | Status | Record |
 |-----|----------|--------|--------|
 | [ADR-0010](2026/2026-12.md#adr-0010--run-pipelines-as-one-long-lived-process-with-an-embedded-dashboard-api-and-metrics) | One long-lived process: scheduler, dashboard, API and metrics | Accepted | 2026-12 |
+| [ADR-0020](2026/2026-12.md#adr-0020--enforce-a-pipelines-cost-budget-only-at-an-epoch-boundary-and-label-cpu-and-memory-as-estimates) | A cost budget acts only between epochs; cpu and memory are estimates | Proposed | 2026-12 |
+| [ADR-0021](2026/2026-12.md#adr-0021--define-freshness-as-backlog-age-check-it-on-a-wall-clock-and-let-a-declared-mode-do-the-triggering) | Freshness is backlog age by default, checked on the service's own wall clock; a declared eager or deferred mode does the triggering | Proposed | 2026-12 |
 
 ## Years
 
 | Year | Decisions | Index |
 |------|-----------|-------|
-| 2026 | 12 | [2026/INDEX.md](2026/INDEX.md) |
+| 2026 | 13 | [2026/INDEX.md](2026/INDEX.md) |

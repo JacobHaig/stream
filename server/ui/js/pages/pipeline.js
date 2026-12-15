@@ -4,14 +4,18 @@ import { h, fill, fmtNum, fmtBytes, fmtDur, fmtAgo, fmtIn, fmtTime, triggerText,
 import * as api from '../api.js';
 import { barChart } from '../charts.js';
 import { renderDAG, nodeTipHTML } from '../dag.js';
-import { kpi, card, table, stateBadge, causeText, controls, errorBox, pipelineLink, dot, whenCell } from '../components.js';
+import { kpi, card, table, stateBadge, causeText, controls, errorBox, pipelineLink, dot, whenCell, budgetCard, budgetBadge, budgetValue, worstLimit, freshnessBadge, worstFreshness } from '../components.js';
 import { liveReloader } from './live.js';
+import { inspector } from '../inspect.js';
 
 export async function mount(ctx) {
   const name = ctx.args.pipeline;
   ctx.setCrumbs([{ label: 'Pipelines', href: '#/pipelines' }, { label: name }]);
   const el = h('div');
   let lastSig = '', dagBox = null;
+  // The data panel keeps its own live stream and its own state, so it is
+  // built once and moved, never rebuilt by a repaint.
+  const panel = inspector({ pipeline: name });
 
   async function load() {
     const [p, ups, all] = await Promise.all([api.pipeline(name), api.updates(name, { limit: 50 }), api.pipelines().catch(() => ({ links: [] }))]);
@@ -47,7 +51,7 @@ export async function mount(ctx) {
     const okRate = done.length ? done.filter((u) => u.state === 'completed').length / done.length : null;
     const head = h('div', { class: 'page-head' },
       h('div', null,
-        h('h1', null, name, stateBadge(p.state, { lg: true })),
+        h('h1', null, name, stateBadge(p.state, { lg: true }), p.budget ? budgetBadge(p.budget, { lg: true }) : null),
         h('div', { class: 'sub' },
           h('span', null, triggerText(p.trigger)),
           h('span', null, cur ? `update #${cur.id} running` : p.next_check ? 'next check ' + fmtIn(p.next_check) : 'no check scheduled'),
@@ -58,7 +62,19 @@ export async function mount(ctx) {
     const alerts = [];
     if (p.state === 'failed' && (p.error || last?.error)) alerts.push(errorBox(`Update #${last?.id ?? ''} failed`, p.error || last.error));
     if (p.state === 'waiting' && p.waiting) alerts.push(h('div', { class: 'warn-box' }, h('b', null, 'Waiting for input. '), p.waiting));
+    if (p.budget && p.budget.held) {
+      const limit = (p.budget.limits || []).find((l) => l.dimension === p.budget.held_by);
+      alerts.push(errorBox('Held by its cost budget',
+        limit ? `${limit.dimension} used ${budgetValue(limit.used, limit.unit)} of ${budgetValue(limit.limit, limit.unit)} ${limit.window === 'epoch' ? 'in one epoch' : 'in the current ' + limit.window}.` : ''));
+    }
     if (p.state === 'queued' && p.queued) alerts.push(h('div', { class: 'warn-box', style: { borderColor: 'var(--border-strong)', background: 'var(--surface-panel)' } }, h('b', { style: { color: 'var(--status-waiting-fg)' } }, 'Queued. '), p.queued.reason || ''));
+    const late = worstFreshness(p.freshness);
+    if (late && late.level !== 'ok') {
+      alerts.push(h('div', { class: 'warn-box' },
+        h('b', null, late.level === 'breach' ? `Table ${late.table} is past its freshness bound. ` : `Table ${late.table} is falling behind. `),
+        `${late.measure} is ${fmtDur(late.age_seconds * 1000)}, ${fmtDur((late.error_after_seconds || 0) * 1000)} allowed`,
+        late.cause ? h('div', { class: 'sub' }, late.cause) : null));
+    }
 
     const kpis = h('div', { class: 'kpis' },
       kpi(cur ? 'Running for' : 'Last duration', cur ? fmtDur(now() - cur.started) : fmtDur(last?.duration_ms), { accent: cur ? 'running' : null, d: lu ? `update #${lu.id} · ${fmtAgo(lu.started)}` : 'no updates yet' }),
@@ -66,7 +82,8 @@ export async function mount(ctx) {
       kpi('Tables', String(p.graph.nodes.filter((n) => !['source', 'external'].includes(n.kind)).length), { d: `${p.sources.length} source${p.sources.length === 1 ? '' : 's'}` }),
       kpi('Backlog', fmtNum(p.backlog), { d: p.backlog ? 'waiting to be read' : 'caught up', accent: p.backlog > 5 ? 'failed' : null }),
       last && last.exp_passed + last.exp_failed ? kpi('Expectations', fmtNum(last.exp_failed) + ' failed', { d: `${plural(last.exp_passed, 'row')} passed`, accent: last.exp_failed ? 'failed' : null }) : kpi('Expectations', '—', { d: 'none checked' }),
-      kpi('Success rate', okRate == null ? '—' : (okRate * 100).toFixed(0) + '%', { d: done.length ? `last ${plural(done.length, 'finished update')}` : 'no finished updates' }));
+      kpi('Success rate', okRate == null ? '—' : (okRate * 100).toFixed(0) + '%', { d: done.length ? `last ${plural(done.length, 'finished update')}` : 'no finished updates' }),
+      budgetKPI(p.budget));
 
     const graph = graphOf(p, links);
     const sig = JSON.stringify(graph.nodes.map((n) => [n.id, n.status, n.rows, n.duration_ms, n.decision?.kind]));
@@ -103,6 +120,16 @@ export async function mount(ctx) {
       height: 170, xLabel: (i) => '#' + chrono[i].id, legend: [{ name: 'Rows added', color: 'var(--status-ok-solid)' }, { name: 'Rows removed', color: 'var(--status-error-solid)' }],
     });
 
+    const freshCols = [
+      { label: 'Table', render: (f) => h('div', null, h('div', { class: 'name' }, h('a', { href: `#/table/${encodeURIComponent(name)}/${encodeURIComponent(f.table)}` }, f.table)), h('div', { class: 'sub' }, f.measure + (f.mode ? ' · ' + f.mode : ''))) },
+      { label: 'Level', render: (f) => freshnessBadge(f) },
+      { label: 'Measured', num: true, render: (f) => fmtDur(f.age_seconds * 1000) },
+      { label: 'Warn after', num: true, render: (f) => (f.warn_after_seconds ? fmtDur(f.warn_after_seconds * 1000) : h('span', { class: 'muted' }, '—')) },
+      { label: 'Breach after', num: true, render: (f) => (f.error_after_seconds ? fmtDur(f.error_after_seconds * 1000) : h('span', { class: 'muted' }, '—')) },
+      { label: 'Since', render: (f) => whenCell(f.since) },
+      { label: 'Cause', render: (f) => (f.cause ? h('span', { class: 'sub mono', title: f.cause }, f.cause) : h('span', { class: 'muted' }, 'nothing late')) },
+    ];
+
     const srcCols = [
       { label: 'Source', render: (s) => h('div', null, h('div', { class: 'name' }, s.kind === 'table' && s.name.includes('.') ? h('a', { href: `#/table/${s.name.split('.').map(encodeURIComponent).join('/')}` }, s.name) : s.name), h('div', { class: 'sub mono' }, s.path || ''), s.error ? h('div', { class: 'sub mono', style: { color: 'var(--status-error-fg)', maxWidth: '520px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: s.error }, s.error) : null) },
       { label: 'Kind', render: (s) => h('span', { class: 'chip kind kind-' + (s.kind === 'table' ? 'external' : 'source') }, s.kind === 'table' ? 'upstream table' : `files${s.format ? ' · ' + s.format : ''}`) },
@@ -113,23 +140,38 @@ export async function mount(ctx) {
       { label: 'Backlog', num: true, render: (s) => (s.backlog == null || s.backlog < 0 ? h('span', { class: 'muted', title: 'unknown: the source could not be read' }, '—') : s.backlog ? h('div', null, h('b', { style: { color: 'var(--status-warning-fg)' } }, countUnit(s.backlog, s.backlog_unit)), s.backlog_bytes > 0 ? h('div', { class: 'sub' }, fmtBytes(s.backlog_bytes)) : null) : h('span', { class: 'muted' }, countUnit(0, s.backlog_unit))) },
     ];
 
-    // One vertical rhythm for the whole page: the graph full width, then the
-    // run history beside the two charts it summarises, then the sources.
+    // One vertical rhythm for the whole page: the graph full width, the
+    // rows at one of its nodes under it, then the run history beside the two
+    // charts it summarises, then the sources.
     fill(el, head,
       alerts.length ? h('div', { class: 'stack', style: { marginBottom: 'var(--space-6)' } }, alerts) : null,
       kpis,
       h('div', { class: 'stack' },
         card('Pipeline graph', dagBox, { hint: lu ? `colored by update #${lu.id} · badges show each table's last recompute` : '', tools: lu ? h('a', { class: 'btn sm', href: `#/update/${encodeURIComponent(name)}/${encodeURIComponent(lu.id)}` }, 'Open update #' + lu.id) : null }),
+        card('Data at a node', panel.el, { flush: true,
+          hint: 'the rows going through one step, live while the pipeline runs · looking never writes anything' }),
         h('div', { class: 'grid g-side' },
           h('div', { class: 'stack' }, card('Update duration', durChart), card('Rows added and removed', rowsChart)),
           card('Run history', rail, { flush: true, hint: `${ups.length} shown` })),
         card('Sources', table(srcCols, p.sources, { empty: 'No sources.' }), { flush: true, hint: `total backlog ${fmtNum(sum(p.sources, (s) => Math.max(0, s.backlog || 0)))}${sum(p.sources, (s) => s.backlog_bytes || 0) ? ' · ' + fmtBytes(sum(p.sources, (s) => s.backlog_bytes || 0)) : ''}` }),
+        p.budget ? budgetCard(p.budget) : null,
+        p.freshness && p.freshness.length ? card('Freshness', table(freshCols, p.freshness, { empty: 'No table declares a bound.' }), { flush: true, hint: 'declared bounds and what each table measures' }) : null,
         p.config ? card('Configuration', h('pre', { class: 'code' }, JSON.stringify(p.config, null, 2))) : null));
+  }
+
+  // budgetKPI is the tightest of a pipeline's limits, beside the rest.
+  function budgetKPI(b) {
+    if (!b) return null;
+    const worst = worstLimit(b);
+    if (!worst) return kpi('Budget', '—', { d: 'no limits declared' });
+    return kpi('Budget used', (Math.min(worst.ratio || 0, 9.99) * 100).toFixed(0) + '%',
+      { d: `${worst.dimension}: ${budgetValue(worst.used, worst.unit)} of ${budgetValue(worst.limit, worst.unit)}`,
+        accent: b.held ? 'failed' : worst.ratio >= 0.8 ? 'waiting' : null });
   }
 
   await load();
   const live = liveReloader(load, { tick: 5000, filter: (ev) => !ev.data || !ev.data.pipeline || ev.data.pipeline === name || ev.type === 'reconnected' });
-  return { el, onLive: live.onLive, destroy: live.destroy };
+  return { el, onLive: live.onLive, destroy: () => { panel.destroy(); live.destroy(); } };
 }
 
 // reconcile makes the header, the KPIs and the updates rail agree. The

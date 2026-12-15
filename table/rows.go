@@ -447,6 +447,15 @@ func (t *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 	return t.latest(ctx, from)
 }
 
+// LatestWithin stops at most parts data-changing versions past from. The
+// engine calls it instead of Latest for a pipeline a cost budget is
+// throttling, so that the epoch reads a smaller batch. Which versions an
+// epoch takes changes nothing about what the pipeline finally commits: a
+// smaller batch is more epochs over the same changes.
+func (t *RowsSource) LatestWithin(ctx context.Context, from []byte, parts int) ([]byte, error) {
+	return t.latestWithin(ctx, from, parts)
+}
+
 // Read implements plan.Source: the changes of the commits in (from, to],
 // consolidated, with the schema in force at to.
 func (t *RowsSource) Read(ctx context.Context, from, to []byte) (dataflow.RowBatch, error) {
