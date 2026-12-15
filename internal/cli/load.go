@@ -94,7 +94,9 @@ func loadProject(dir string, o loadOptions) (*project, error) {
 	if err != nil {
 		return nil, err
 	}
-	if fi, err := os.Stat(root); err != nil {
+	if fi, err := os.Stat(root); errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("no project folder at %s", dir)
+	} else if err != nil {
 		return nil, err
 	} else if !fi.IsDir() {
 		return nil, fmt.Errorf("%s is not a folder", dir)
