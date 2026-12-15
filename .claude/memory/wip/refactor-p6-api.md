@@ -2,3 +2,8 @@
   P6 is a review of everything this module promises the people who import
 - 2026-12-15 · refactor/p6-api · refactor(table)!: make rowblock internal (16 files)
   rowblock is how a table writes its columnar data files: block framing,
+- 2026-12-15 · refactor/p6-api · refactor(typed)!: make the reference evaluator internal (7 files)
+  ref recomputes a query from scratch so this repo's property tests can
+- 2026-12-15 · refactor/p6-api · refactor(typed)!: make the reference evaluator internal (8 files)
+  ref recomputes a query from scratch so this repo's property tests can
+- 2026-12-15 · refactor/p6-api · style(tools): give apisurface's variables real names (1 files)

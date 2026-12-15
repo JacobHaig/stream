@@ -3,9 +3,6 @@ package inspect
 import (
 	"encoding/json"
 	"time"
-
-	"github.com/uhstray-io/stream/row"
-	"github.com/uhstray-io/stream/zset"
 )
 
 // The one rows response.
@@ -170,12 +167,6 @@ func RowsFromSample(sample Sample, source Source, provenance Provenance) Rows {
 		out.Origins = nil
 	}
 	return out
-}
-
-// RowsFromBatch samples a batch and returns the one response shape.
-func RowsFromBatch(schema *row.Schema, rows zset.Batch[row.Row], limit int, locate Locator,
-	source Source, provenance Provenance) Rows {
-	return RowsFromSample(SampleRows(schema, rows, limit, locate), source, provenance)
 }
 
 // DroppedRows turns the dropped side of a step into the response's dropped
