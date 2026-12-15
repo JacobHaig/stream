@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -194,13 +196,26 @@ func (srv *Server) handleEditorSave(writer http.ResponseWriter, request *http.Re
 			"error": "this pipeline does not compile yet, so it was not saved", "problems": result.Problems})
 		return
 	}
-	path, err := srv.editorProject().Save(body.Document)
+	written, err := srv.editorProject().Save(body.Document)
 	if err != nil {
 		writeError(writer, http.StatusInternalServerError, err.Error())
 		return
 	}
+	path := srv.projectRelative(written)
 	srv.editorPublish("saved", map[string]any{"pipeline": body.Document.Pipeline, "path": path})
 	writeJSON(writer, http.StatusOK, map[string]any{"path": path, "sql": result.SQL})
+}
+
+// projectRelative writes a path inside the project as the person sees it
+// from the project folder, with forward slashes: "shop/shop.sql", not the
+// whole path down from the drive. A path outside the project is left
+// whole, because shortening it would hide where it is.
+func (srv *Server) projectRelative(path string) string {
+	relative, err := filepath.Rel(srv.cfg.project, path)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return filepath.ToSlash(path)
+	}
+	return filepath.ToSlash(relative)
 }
 
 // ---- the editor's event stream ----

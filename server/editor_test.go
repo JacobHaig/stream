@@ -323,6 +323,11 @@ func TestEditorSaveWritesSQLAndRefusesABrokenOne(t *testing.T) {
 		Path string `json:"path"`
 		SQL  string `json:"sql"`
 	}](t, response)
+	// The path is said from the project folder, the way a person finds
+	// the file, not from the root of the drive.
+	if saved.Path != "shop/shop.sql" {
+		t.Errorf("the save answered with path %q, want %q", saved.Path, "shop/shop.sql")
+	}
 	written, err := os.ReadFile(filepath.Join(project, "shop", "shop.sql"))
 	if err != nil {
 		t.Fatalf("the editor saved to %s but nothing is there: %v", saved.Path, err)
