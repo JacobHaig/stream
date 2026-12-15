@@ -74,14 +74,15 @@ func projectOp(p Project, in *op) (*op, error) {
 	var (
 		cols   []relCol
 		exprs  []bexpr
-		reads  []int // input positions read
+		from   []colFrom // where each output column comes from, for lineage
+		reads  []int     // input positions read
 		star   bool
 		simple = true // every output is an input column
 	)
 	for _, it := range p.Items {
 		if it.Star {
 			star = true
-			if err := starItems(it, in.rel, &cols, &exprs, &reads, &simple); err != nil {
+			if err := starItems(it, in.rel, &cols, &exprs, &from, &reads, &simple); err != nil {
 				return nil, err
 			}
 			continue
@@ -104,6 +105,7 @@ func projectOp(p Project, in *op) (*op, error) {
 		}
 		cols = append(cols, c)
 		exprs = append(exprs, b)
+		from = append(from, exprFrom(b, it.Expr, in.rel, 0))
 		reads = append(reads, exprCols(it.Expr, in.rel)...)
 	}
 	if len(cols) == 0 && !(star && in.rel.live) {
@@ -133,7 +135,7 @@ func projectOp(p Project, in *op) (*op, error) {
 		}
 	}
 
-	o := &op{rel: rel{cols: cols, live: live, retracts: in.rel.retracts}.withEmpty(in.rel), inputs: []*op{in}}
+	o := &op{rel: rel{cols: cols, live: live, retracts: in.rel.retracts}.withEmpty(in.rel), inputs: []*op{in}, provenance: from}
 	o.schema = o.rel.schema()
 	items := make([]string, len(p.Items))
 	for i, it := range p.Items {
@@ -198,6 +200,13 @@ func projectOp(p Project, in *op) (*op, error) {
 	if simple && !live && in.fuse != nil && in.fuse(pos) {
 		fused := *in
 		fused.rel, fused.schema, fused.explain, fused.fuse = o.rel, o.schema, o.explain, nil
+		// The fused op now has this projection's columns, so its
+		// provenance is the one the projection picked out of its own.
+		picked := make([]colFrom, len(pos))
+		for i, taken := range pos {
+			picked[i] = in.columnFrom(taken)
+		}
+		fused.provenance = picked
 		in.schema = o.schema
 		below := in.needIn
 		fused.needIn = func(need []bool) [][]bool {
@@ -234,7 +243,7 @@ func projectOp(p Project, in *op) (*op, error) {
 
 // starItems appends the outputs of a star item: the selected input columns,
 // renamed and replaced as the item says.
-func starItems(it Item, in rel, cols *[]relCol, exprs *[]bexpr, reads *[]int, simple *bool) error {
+func starItems(it Item, in rel, cols *[]relCol, exprs *[]bexpr, from *[]colFrom, reads *[]int, simple *bool) error {
 	pos, err := expandStar(it, in)
 	if err != nil {
 		return err
@@ -243,6 +252,7 @@ func starItems(it Item, in rel, cols *[]relCol, exprs *[]bexpr, reads *[]int, si
 	for _, i := range pos {
 		*cols = append(*cols, in.cols[i])
 		*exprs = append(*exprs, bexpr{kind: in.cols[i].kind, col: i, eval: func(r row.Row) row.Value { return r.Get(i) }})
+		*from = append(*from, identityFrom(0, i))
 		*reads = append(*reads, i)
 	}
 	find := func(name string) int {
@@ -286,11 +296,13 @@ func starItems(it Item, in rel, cols *[]relCol, exprs *[]bexpr, reads *[]int, si
 			*simple = false
 		}
 		*reads = append(*reads, exprCols(r.Expr, in)...)
+		replaced := exprFrom(b, r.Expr, in, 0)
 		if j := find(r.Name); j >= 0 {
-			(*cols)[j], (*exprs)[j] = c, b
+			(*cols)[j], (*exprs)[j], (*from)[j] = c, b, replaced
 		} else {
 			*cols = append(*cols, c)
 			*exprs = append(*exprs, b)
+			*from = append(*from, replaced)
 		}
 	}
 	return nil

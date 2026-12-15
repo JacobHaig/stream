@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/storage"
@@ -201,6 +202,7 @@ func (r *runner) saveState(ctx context.Context, epoch uint64) (*stateManifest, e
 	// at the same time. Each node's file does not depend on the others, so
 	// the files are the same in any order.
 	errs := make([]error, len(written))
+	took := make([]time.Duration, len(written))
 	sem := make(chan struct{}, max(runtime.GOMAXPROCS(0), 1))
 	var wg sync.WaitGroup
 	for i, id := range written {
@@ -208,10 +210,16 @@ func (r *runner) saveState(ctx context.Context, epoch uint64) (*stateManifest, e
 		sem <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-sem }()
+			timer := dataflow.StartTimer()
 			nm.Files, errs[i] = r.saveNode(ctx, epoch, id, nm.Files)
+			took[i] = timer.Elapsed()
 		})
 	}
 	wg.Wait()
+	r.stateCommit = make(map[dataflow.NodeID]time.Duration, len(written))
+	for i, node := range written {
+		r.stateCommit[node] = took[i]
+	}
 	for _, err := range errs { // the first error in node order
 		if err != nil {
 			return nil, err

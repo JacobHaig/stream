@@ -53,7 +53,8 @@ const (
 	Storage Dimension = "storage"
 	// EpochDuration is how long one epoch took, in seconds.
 	EpochDuration Dimension = "epoch_duration"
-	// RowsPerEpoch is the changes an epoch wrote to the pipeline's tables.
+	// RowsPerEpoch is the changes an epoch read from the pipeline's
+	// sources. A row counts once, however many tables it reaches.
 	RowsPerEpoch Dimension = "rows_per_epoch"
 	// S3Requests is the S3 requests the pipeline caused.
 	S3Requests Dimension = "s3_requests"
@@ -274,8 +275,8 @@ func EpochDurationLimit(took time.Duration, action Action, opts ...Option) Limit
 	return Declare(EpochDuration, took.Seconds(), action, opts...)
 }
 
-// RowsPerEpochLimit limits the changes one epoch may write to the
-// pipeline's tables.
+// RowsPerEpochLimit limits the changes one epoch may read from the
+// pipeline's sources.
 func RowsPerEpochLimit(rows int64, action Action, opts ...Option) Limit {
 	return Declare(RowsPerEpoch, float64(rows), action, opts...)
 }

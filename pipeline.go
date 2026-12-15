@@ -313,6 +313,7 @@ type tableConfig struct {
 	cdc          plan.CDC
 	cdcSet       []string // names of CDC options used
 	scd2         bool
+	contract     *plan.Contract
 	errs         []error
 }
 
@@ -325,12 +326,12 @@ type Policy = plan.Policy
 const (
 	Warn = plan.Warn // keep the row and count it
 	Drop = plan.Drop // drop the row and count it
-	Fail = plan.Fail // stop the update
 	// Quarantine keeps the row out of the table and writes it to the
 	// table's quarantine table, with the names of the rules it broke. The
 	// quarantine table is committed with the epoch, so a reader sees the
 	// kept-out rows exactly when it sees the rows that were let through.
 	Quarantine = plan.Quarantine
+	Fail       = plan.Fail // stop the update
 )
 
 // Expect adds a named rule that rows entering the table must meet. cond is
@@ -499,6 +500,7 @@ func (p *Pipeline) define(name string, kind plan.TableKind, df *DataFrame, opts 
 	errs = append(errs, c.errs...)
 	t.Expectations, t.Gates = c.expectations, c.gates
 	t.Comment, t.Properties, t.Location = c.comment, c.props, c.location
+	t.Contract = c.contract
 	if kind == plan.AutoCDC {
 		cdc := c.cdc
 		t.CDC = &cdc

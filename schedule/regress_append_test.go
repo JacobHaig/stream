@@ -64,7 +64,10 @@ func TestEveryNeverDropsRowsAppendedToAFile(t *testing.T) {
 	appendRow(t, lake, 2)
 	appendRow(t, lake, 3)
 
-	waitFor(t, "the appended rows to be read, or the pipeline to say it cannot", func() bool {
+	// An append does not touch the folder, so if the service has already
+	// seen the folder idle, it finds the change at its next full listing,
+	// which comes every 30 seconds.
+	waitWithin(t, 45*time.Second, "the appended rows to be read, or the pipeline to say it cannot", func() bool {
 		return len(rowsSoFar(lake)) == 3 || harness.failed("ingest")
 	})
 }

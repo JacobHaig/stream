@@ -78,6 +78,7 @@ there is one runtime, not one per table kind (ADR-0001).
 | `engine/` | Runs many pipelines: epochs, DAG scheduling, offset log, commit log, checkpoints, triggers, event log, retries |
 | `inspect/` | The data inspector: one response shape for the rows at any node (`Rows`, with the Z-set weights and what looking cost), a bounded `Preview` that runs a draft over a prefix of its real sources and writes nothing, column profiles, and the input-versus-output comparison of one step. The live tap, the editor's preview and a table's committed rows all answer in it |
 | `observe/` | The run model the dashboard shows (pipelines, updates, flows, epochs, spans), recorded from engine events, with persisted update history and metric samples |
+| `lineage/` | Where every column comes from: the column graph derived from the bound plan (`Trace`, `Impact`), the snapshots under `<storage>/_catalog/_lineage/`, and `Versions`, the epochs and files behind a committed table version |
 | `internal/metrics/` | Our own metrics library: counters, gauges, histograms, and the Prometheus text format |
 | `internal/catalog/` | The three-level namespace over a lake (`catalog.schema.table`): its files under `<storage>/_catalog/`, the reader that joins them with the tables themselves, and the registration a running service does |
 | `schedule/` | The long-lived service: triggers (every, on_arrival, continuous, cron, manual, once), cheap source checks, upstream wake-ups, control (pause, resume, run now, full refresh, cancel) |
@@ -227,8 +228,8 @@ the numbers exist.
 
 Each committed epoch records:
 
-- **Phases.** `plan`, `read`, `compute`, `write`, `checkpoint`, timed with a
-  performance counter rather than `time.Since`, because on Windows the Go
+- **Phases.** `plan`, `offset_log`, `read`, `compute`, `write`,
+  `checkpoint`, timed with a performance counter rather than `time.Since`, because on Windows the Go
   monotonic clock moves only at each timer interrupt and a short stage would
   read 0 (`internal/dataflow.Timer`). A failed or retried epoch reports the
   phases it reached, so a pipeline that dies in `write` is told apart from
@@ -243,7 +244,12 @@ Each committed epoch records:
   count them reports 0.
 - **Operators.** Per node, rows in and out, time, the size of its state on
   disk, and the state in entries: how many it holds, how many the epoch
-  added or changed, and how many it dropped.
+  added or changed, and how many it dropped, and how long writing its
+  state took.
+- **Rates.** The input rows, and Spark's two rates for them: over the time
+  since the last committed epoch started planning (how fast the input
+  arrived) and over the epoch's own time (how fast it was processed). Both
+  denominators are in the event, so a reader can check each rate.
 - **Tables.** Per table, the changes written, added and removed, the live
   rows after the commit, the data files added and removed, and the bytes
   split into data and log. Per expectation, the rows that passed, failed

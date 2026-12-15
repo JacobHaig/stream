@@ -206,3 +206,53 @@ func TestParseDuration(t *testing.T) {
 		}
 	}
 }
+
+// TestResolveTakesTheMostSpecificBound checks the precedence a data
+// contract, a table property and a pipeline block resolve in: the
+// contract's bound wins whole, because it is the one a consumer relies on.
+func TestResolveTakesTheMostSpecificBound(t *testing.T) {
+	contract := freshness.Declaration{ErrorAfter: time.Minute}
+	table := freshness.Declaration{ErrorAfter: 5 * time.Minute}
+	pipeline := freshness.Declaration{ErrorAfter: time.Hour, Unachievable: freshness.WarnUnachievable}
+
+	got := freshness.Resolve(contract, table, pipeline)
+	if got.ErrorAfter != time.Minute {
+		t.Errorf("the contract's bound must win, got %s", got.ErrorAfter)
+	}
+	// What no level above it states is still inherited from below.
+	if got.Unachievable != freshness.WarnUnachievable {
+		t.Errorf("unachievable must come from the pipeline, got %q", got.Unachievable)
+	}
+	// With no contract, the table's bound wins over the pipeline's.
+	if got := freshness.Resolve(freshness.Declaration{}, table, pipeline); got.ErrorAfter != 5*time.Minute {
+		t.Errorf("the table's bound must win over the pipeline's, got %s", got.ErrorAfter)
+	}
+	// With neither, the pipeline's applies.
+	if got := freshness.Resolve(freshness.Declaration{}, freshness.Declaration{}, pipeline); got.ErrorAfter != time.Hour {
+		t.Errorf("the pipeline's bound must apply, got %s", got.ErrorAfter)
+	}
+}
+
+// TestResolveOfOneOrNoneIsTheDeclarationItself checks the edges, so that a
+// caller with one level does not need a special case.
+func TestResolveOfOneOrNoneIsTheDeclarationItself(t *testing.T) {
+	if got := freshness.Resolve(); got.Declared() {
+		t.Errorf("no declaration at all must resolve to none, got %v", got)
+	}
+	only := freshness.Declaration{ErrorAfter: time.Minute, Mode: freshness.ModeEager}
+	if got := freshness.Resolve(only); got != only {
+		t.Errorf("one declaration must resolve to itself, got %v", got)
+	}
+}
+
+// TestResolveMatchesAChainOfInherit checks that Resolve is the chain it
+// replaces, so a caller that composes Inherit by hand gets the same
+// answer as one that does not.
+func TestResolveMatchesAChainOfInherit(t *testing.T) {
+	contract := freshness.Declaration{Mode: freshness.ModeDeferred, Every: time.Hour}
+	table := freshness.Declaration{Measure: freshness.Processing, ErrorAfter: 5 * time.Minute}
+	pipeline := freshness.Declaration{ErrorAfter: time.Hour, Unachievable: freshness.WarnUnachievable}
+	if got, want := freshness.Resolve(contract, table, pipeline), contract.Inherit(table.Inherit(pipeline)); got != want {
+		t.Errorf("Resolve = %v, the Inherit chain = %v", got, want)
+	}
+}

@@ -567,7 +567,7 @@ func Drop(ctx context.Context, location string) error {
 	if err := s.b.Delete(ctx, hintKey); err != nil {
 		return s.errorf("drop: %w", err)
 	}
-	for _, prefix := range []string{logPrefix, dataPrefix, stagingPrefix} {
+	for _, prefix := range []string{logPrefix, dataPrefix, lineagePrefix, stagingPrefix} {
 		var keys []string
 		for info, err := range s.b.List(ctx, prefix) {
 			if err != nil {

@@ -269,6 +269,9 @@ func TestBuildValidation(t *testing.T) {
 		{"invalid policy", func(p *typed.Pipeline) {
 			p.StreamingTable("t", p.Read(appendOnly()), typed.Expect("x", positive, typed.Policy(9)))
 		}, "invalid policy"},
+		{"quarantine policy", func(pipeline *typed.Pipeline) {
+			pipeline.StreamingTable("t", pipeline.Read(appendOnly()), typed.Expect("x", positive, typed.Policy(dataflow.Quarantine)))
+		}, "invalid policy"},
 		{"duplicate expectation", func(p *typed.Pipeline) {
 			p.StreamingTable("t", p.Read(appendOnly()),
 				typed.Expect("x", positive, typed.Drop), typed.Expect("x", positive, typed.Warn))

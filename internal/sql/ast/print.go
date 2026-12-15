@@ -284,10 +284,74 @@ func (p *printer) createTable(n *CreateTable) {
 		}
 		p.s(")")
 	}
+	if n.Contract != nil {
+		p.contract(n.Contract)
+	}
 	if n.Query != nil {
 		p.s(" AS ")
 		p.query(n.Query)
 	}
+}
+
+// contract prints the CONTRACT clause, items in the order they are stored.
+func (printer *printer) contract(contract *Contract) {
+	printer.s(" CONTRACT (")
+	first := true
+	item := func() {
+		if !first {
+			printer.s(", ")
+		}
+		first = false
+	}
+	for _, col := range contract.Columns {
+		item()
+		printer.columnDef(col)
+	}
+	if contract.Version != nil {
+		item()
+		printer.s("VERSION ")
+		printer.literal(contract.Version)
+	}
+	if len(contract.Keys) > 0 {
+		item()
+		printer.s("KEYS ")
+		printer.identList(contract.Keys)
+	}
+	item()
+	printer.s("ON VIOLATION " + contract.Mode.String())
+	if contract.AllowRescued {
+		item()
+		printer.s("ALLOW RESCUED DATA")
+	}
+	if len(contract.Freshness) > 0 {
+		item()
+		printer.s("FRESHNESS (")
+		for index, property := range contract.Freshness {
+			if index > 0 {
+				printer.s(", ")
+			}
+			printer.property(property)
+		}
+		printer.s(")")
+	}
+	for _, req := range contract.Requires {
+		item()
+		printer.s("REQUIRES ")
+		printer.ident(req.Input.Name)
+		printer.s(" (")
+		for i, col := range req.Columns {
+			if i > 0 {
+				printer.s(", ")
+			}
+			printer.columnDef(col)
+		}
+		printer.s(")")
+		if len(req.Keys) > 0 {
+			printer.s(" KEYS ")
+			printer.identList(req.Keys)
+		}
+	}
+	printer.s(")")
 }
 
 func (p *printer) columnDef(c *ColumnDef) {

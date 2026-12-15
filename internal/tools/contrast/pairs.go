@@ -126,11 +126,13 @@ var Pairs = []Pair{
 	{"stage-compute", "stage-wait", LevelMark, "the compute segment in the track"},
 	{"stage-write", "stage-wait", LevelMark, "the write segment in the track"},
 	{"stage-checkpoint", "stage-wait", LevelMark, "the checkpoint segment in the track"},
+	{"stage-offset-log", "stage-wait", LevelMark, "the offset_log segment in the track"},
 	{"stage-plan", "surface-panel", LevelMark, "the plan segment, and its legend swatch"},
 	{"stage-read", "surface-panel", LevelMark, "the read segment, and its legend swatch"},
 	{"stage-compute", "surface-panel", LevelMark, "the compute segment, and its legend swatch"},
 	{"stage-write", "surface-panel", LevelMark, "the write segment, and its legend swatch"},
 	{"stage-checkpoint", "surface-panel", LevelMark, "the checkpoint segment, and its legend swatch"},
+	{"stage-offset-log", "surface-panel", LevelMark, "the offset_log segment, and its legend swatch"},
 
 	// ---- charts ------------------------------------------------------------
 	{"series-1", "surface-panel", LevelMark, "the first chart series"},

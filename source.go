@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/uhstray-io/stream/internal/sql/bind"
+	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/source/files"
@@ -182,6 +183,19 @@ type fileSource struct {
 	area   storage.Bucket
 }
 
+// Evolution returns the schema evolution mode the source reads with. It
+// implements plan.EvolvingSource, which a data contract reads to reject a
+// mode that would hide a new field from the contract's own check. The
+// option is read from the map rather than from the opened source, because
+// opening is lazy and the plan is checked before anything is read.
+func (source *fileSource) Evolution() row.Evolution {
+	mode, err := row.ParseEvolution(source.opts["schemaevolutionmode"])
+	if err != nil {
+		return row.AddNewColumns // the default; an unparseable value is an error elsewhere
+	}
+	return mode
+}
+
 // UseCheckpointArea gives the source a directory of its own under the
 // pipeline's checkpoints, where a file source keeps its read set. The
 // underlying source is opened lazily, so the bucket is held until it is.
@@ -296,6 +310,20 @@ func (source *fileSource) ReadChunked(ctx context.Context, from, upto []byte, ea
 
 // AppendOnly implements plan.AppendOnlySource: new files only add rows.
 func (s *fileSource) AppendOnly() bool { return true }
+
+// Inputs implements plan.InputNamer: the files the source read in
+// (from, upto], which is what runtime lineage names.
+func (source *fileSource) Inputs(ctx context.Context, from, upto []byte) ([]lineage.File, error) {
+	opened, err := source.open()
+	if err != nil {
+		return nil, err
+	}
+	namer, canName := opened.(plan.InputNamer)
+	if !canName {
+		return nil, fmt.Errorf("source %s cannot name the files it read", source.name)
+	}
+	return namer.Inputs(ctx, from, upto)
+}
 
 // SampleRead implements plan.SampleSource, when the file source behind it
 // does: a data preview reads only its first files, and the running

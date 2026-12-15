@@ -55,7 +55,7 @@
 // Besides time and rows, every run reports what it allocated, in bytes
 // and objects, per input row, and how the peak and live heap move over
 // the run. Config.Measure adds the allocations of each step of an epoch
-// (plan, read, compute, write, checkpoint) and of each layer of the
+// (plan, offset_log, read, compute, write, checkpoint) and of each layer of the
 // pipeline (see Layer), which is what makes a change to one layer
 // visible. It runs the operators one at a time, because that is what
 // makes an operator's share its own, so a run with it measures memory

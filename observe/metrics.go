@@ -37,6 +37,7 @@ type Metrics struct {
 	StateRows          *m.GaugeVec     // pipeline, node
 	StateRowsUpdated   *m.CounterVec   // pipeline, node
 	StateRowsRemoved   *m.CounterVec   // pipeline, node
+	StateCommit        *m.HistogramVec // pipeline, node
 	TableFilesAdded    *m.CounterVec   // pipeline, table
 	TableFilesRemoved  *m.CounterVec   // pipeline, table
 	Failures           *m.CounterVec   // pipeline, kind
@@ -44,6 +45,8 @@ type Metrics struct {
 	EpochGCPause       *m.CounterVec   // pipeline
 	EpochCPU           *m.CounterVec   // pipeline
 	EpochHeapBytes     *m.GaugeVec     // pipeline
+	EpochInputRate     *m.GaugeVec     // pipeline
+	EpochProcessedRate *m.GaugeVec     // pipeline
 	TableDecisions     *m.CounterVec   // pipeline, table, decision
 	SchemaChanges      *m.CounterVec   // pipeline, table
 	SourceBacklog      *m.GaugeVec     // pipeline, source
@@ -87,7 +90,7 @@ func NewMetrics() *Metrics {
 	x.RowsWritten = reg.Counter("stream_flow_rows_written_total", "Changes written to tables: sign is added (positive weights) or removed (negative weights).", "pipeline", "table", "sign")
 	x.RowsRead = reg.Counter("stream_flow_rows_read_total", "Changes read by the scans of each table's plan.", "pipeline", "table")
 	x.BytesWritten = reg.Counter("stream_flow_bytes_written_total", "Bytes written to tables: data files plus log entries.", "pipeline", "table")
-	x.StageDuration = reg.Histogram("stream_epoch_stage_seconds", "How long each stage of a committed epoch took: plan, read, compute, write, checkpoint.", m.DefBuckets, "pipeline", "stage")
+	x.StageDuration = reg.Histogram("stream_epoch_stage_seconds", "How long each stage of a committed epoch took: plan, offset_log, read, compute, write, checkpoint.", m.DefBuckets, "pipeline", "stage")
 	x.ExpectationPassed = reg.Counter("stream_expectation_passed_total", "Rows that passed an expectation.", "pipeline", "table", "expectation")
 	x.ExpectationFailed = reg.Counter("stream_expectation_failed_total", "Rows that failed an expectation.", "pipeline", "table", "expectation")
 	x.ExpectationDropped = reg.Counter("stream_expectation_dropped_total", "Rows kept out of a table by an expectation whose policy is drop.", "pipeline", "table", "expectation")
@@ -97,6 +100,7 @@ func NewMetrics() *Metrics {
 	x.StateRows = reg.Gauge("stream_state_rows", "Entries an operator's state holds after the last epoch.", "pipeline", "node")
 	x.StateRowsUpdated = reg.Counter("stream_state_rows_updated_total", "State entries added or changed.", "pipeline", "node")
 	x.StateRowsRemoved = reg.Counter("stream_state_rows_removed_total", "State entries dropped.", "pipeline", "node")
+	x.StateCommit = reg.Histogram("stream_state_commit_seconds", "How long writing an operator's state took at the end of an epoch.", m.DefBuckets, "pipeline", "node")
 	x.TableFilesAdded = reg.Counter("stream_table_files_added_total", "Data files added to a table.", "pipeline", "table")
 	x.TableFilesRemoved = reg.Counter("stream_table_files_removed_total", "Data files removed from a table.", "pipeline", "table")
 	x.Failures = reg.Counter("stream_failures_total", "Epoch attempts that failed, by where the failure came from.", "pipeline", "kind")
@@ -104,6 +108,8 @@ func NewMetrics() *Metrics {
 	x.EpochGCPause = reg.Counter("stream_epoch_gc_pause_seconds_total", "Time the world was stopped for GC while epochs of this pipeline ran.", "pipeline")
 	x.EpochCPU = reg.Counter("stream_epoch_cpu_seconds_total", "CPU time the process used while epochs of this pipeline ran.", "pipeline")
 	x.EpochHeapBytes = reg.Gauge("stream_epoch_heap_bytes", "Live heap at the end of this pipeline's last epoch.", "pipeline")
+	x.EpochInputRate = reg.Gauge("stream_epoch_input_rows_per_second", "Input rows of the last epoch over the time since the epoch before it started: the rate its input arrived at.", "pipeline")
+	x.EpochProcessedRate = reg.Gauge("stream_epoch_processed_rows_per_second", "Input rows of the last epoch over how long it took: the rate it processed them at.", "pipeline")
 	x.TableDecisions = reg.Counter("stream_table_decisions_total", "Decisions for tables when their pipeline started: new, unchanged, schema_grew, recompute, new_data_only, breaking.", "pipeline", "table", "decision")
 	x.SchemaChanges = reg.Counter("stream_schema_changes_total", "Schema changes of tables, after the initial schema.", "pipeline", "table")
 	x.SourceBacklog = reg.Gauge("stream_source_backlog", "Files or table versions waiting in a source.", "pipeline", "source")

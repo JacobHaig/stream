@@ -146,7 +146,8 @@ func longPath(p string) string {
 // transientErr reports whether err is "access denied" or a sharing
 // violation: what Windows returns while a directory that a concurrent
 // Delete is removing is still there, or while another writer holds a
-// name. Put retries these, as it retries ENOENT.
+// name. Put retries these, as it retries ENOENT, and so does List when it
+// reads a folder.
 func transientErr(err error) bool {
 	return errors.Is(err, errorAccessDenied) || errors.Is(err, errorSharingViolation)
 }

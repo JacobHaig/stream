@@ -8,10 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/uhstray-io/stream/internal/catalog"
+	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/schedule"
 	"github.com/uhstray-io/stream/server"
 )
@@ -165,5 +167,87 @@ func readFileJSON(t *testing.T, path string, target any) {
 	}
 	if err := json.Unmarshal(data, target); err != nil {
 		t.Fatalf("%s: %v\n%s", path, err, data)
+	}
+}
+
+// The service registers a lineage snapshot per table beside the catalog,
+// and the catalog's upstream and downstream lists are that same graph seen
+// from one table. One graph, two views of it: a lineage edge the catalog
+// does not show would be a bug in either.
+func TestCatalogLineageIsTheCatalogGraph(t *testing.T) {
+	testLake := newLake(t)
+	testLake.drop(t, 2)
+	ingest, analytics := testLake.pipelines()
+	srv := server.New(
+		server.Pipeline(ingest, schedule.Every(30*time.Millisecond)),
+		server.Pipeline(analytics, schedule.Every(50*time.Millisecond)),
+		server.Checkpoints(testLake.checkpoints), server.Storage(testLake.storage),
+		server.NoSignals(), server.Logger(quiet()),
+	)
+	testServer := httptest.NewServer(srv.Handler())
+	t.Cleanup(testServer.Close)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- srv.RunService(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("RunService = %v", err)
+		}
+	}()
+	apiClient := &client{t: t, base: testServer.URL}
+
+	// The snapshot is a plain file under the lake: no service needed to
+	// read it, which is what makes it an artifact and not an API.
+	var graph *lineage.Graph
+	waitFor(t, "a lineage snapshot per table on disk", func() bool {
+		for _, name := range []string{"ingest/views", "analytics/per_page"} {
+			parts := strings.Split(name, "/")
+			current := filepath.Join(testLake.storage, "_catalog", "_lineage", parts[0], parts[1], "current.json")
+			if _, err := os.Stat(current); err != nil {
+				return false
+			}
+		}
+		found, err := lineage.Open(testLake.storage).Graph(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		graph = found
+		return len(graph.Tables) == 2
+	})
+	for _, table := range graph.Tables {
+		var details catalog.Details
+		apiClient.get("/api/catalog/main/"+table.Schema+"/"+table.Name, &details)
+		// A table edge is named the same on both sides. A source edge
+		// is a source of this pipeline, which the catalog shows either
+		// as "source:<name>" or, when the source reads another
+		// pipeline's table, as that table: either way it is one entry.
+		tables, sources := 0, 0
+		got := map[string]bool{}
+		for _, reads := range details.Upstream {
+			got[reads] = true
+		}
+		for _, edge := range table.TableEdges() {
+			if edge.Kind == lineage.KindSource {
+				sources++
+				continue
+			}
+			tables++
+			if name := catalog.DefaultCatalog + "." + edge.Schema + "." + edge.Name; !got[name] {
+				t.Errorf("%s.%s reads %s in its lineage but the catalog does not show it: %v",
+					table.Schema, table.Name, name, details.Upstream)
+			}
+		}
+		if len(details.Upstream) != tables+sources {
+			t.Errorf("%s.%s upstream = %v, but its lineage reads %d tables and %d sources",
+				table.Schema, table.Name, details.Upstream, tables, sources)
+		}
+		// Every column of the table is accounted for: it names where it
+		// comes from, or why it has no input.
+		for _, column := range table.Columns {
+			if !column.Accounted() {
+				t.Errorf("%s.%s.%s has no edges and no origin", table.Schema, table.Name, column.Name)
+			}
+		}
 	}
 }

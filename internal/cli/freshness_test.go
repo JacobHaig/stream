@@ -229,6 +229,34 @@ AS SELECT * FROM STREAM read_files('landing/', format => 'json');`
 	}
 }
 
+// TestValidateReadsABoundFromTheContract checks that a contract's bound is
+// held to the trigger too, and that it outranks a table property that the
+// trigger could meet.
+func TestValidateReadsABoundFromTheContract(t *testing.T) {
+	t.Chdir(t.TempDir())
+	dir := freshnessProject(t, `storage: ./data
+defaults:
+  trigger: { every: 10m }
+pipelines:
+  - name: raw
+    sql: pipelines/ingest
+`)
+	sql := `CREATE OR REFRESH STREAMING TABLE views
+CONTRACT (user_id BIGINT, page STRING, FRESHNESS (error_after = '5m'))
+TBLPROPERTIES ('freshness.error_after' = '1h')
+AS SELECT * FROM STREAM read_files('landing/', format => 'json');`
+	if err := os.WriteFile(filepath.Join(dir, "pipelines", "ingest", "bronze.sql"), []byte(sql), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep, code, stderr := runValidate(t, dir)
+	if code == 0 || rep.OK {
+		t.Fatalf("want the contract's bound checked against every 10m, got exit %d\n%s", code, stderr)
+	}
+	if len(rep.Errors) == 0 || !strings.Contains(rep.Errors[0], "cannot be met") {
+		t.Fatalf("want an unachievable-bound error, got %v", rep.Errors)
+	}
+}
+
 // TestValidateIgnoresAProjectWithNoDeclaration proves the no-cost rule at
 // plan time: a project that declares nothing gets no freshness report,
 // no warning and no error.

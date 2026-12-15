@@ -119,6 +119,34 @@ func (declaration Declaration) Inherit(from Declaration) Declaration {
 	return out
 }
 
+// Resolve returns the one declaration that applies to a table, given every
+// declaration that could, from the most specific to the least: a data
+// contract's service level, then the table's own freshness.* properties,
+// then the pipeline's freshness block. The first one that states a bound
+// wins that bound whole; a mode and an unachievable policy are each taken
+// from the first level that states one.
+//
+//	freshness.Resolve(contract, table, pipeline)
+//
+// The contract's bound wins because it is the one a consumer reads and
+// relies on. A table property is the operator's local override of the
+// pipeline default, so it sits below the contract and above the pipeline.
+// Missing levels are passed as the zero Declaration, which states nothing
+// and so changes nothing.
+//
+// Resolve exists so that this order lives in one place rather than in
+// each caller's chain of Inherit calls.
+func Resolve(declarations ...Declaration) Declaration {
+	if len(declarations) == 0 {
+		return Declaration{}
+	}
+	out := declarations[len(declarations)-1]
+	for index := len(declarations) - 2; index >= 0; index-- {
+		out = declarations[index].Inherit(out)
+	}
+	return out
+}
+
 // hasBound reports whether the table wrote any part of a bound itself.
 func (declaration Declaration) hasBound() bool {
 	return declaration.Measure != "" || declaration.WarnAfter != 0 || declaration.ErrorAfter != 0 || declaration.EventColumn != ""

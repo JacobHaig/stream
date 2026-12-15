@@ -22,7 +22,7 @@ function wrappable(row, label) {
 
 export const STAGE_COLORS = {
   plan: 'var(--stage-plan)', read: 'var(--stage-read)', compute: 'var(--stage-compute)',
-  write: 'var(--stage-write)', checkpoint: 'var(--stage-checkpoint)', wait: 'var(--stage-wait)',
+  audit: 'var(--stage-audit)', write: 'var(--stage-write)', checkpoint: 'var(--stage-checkpoint)', offset_log: 'var(--stage-offset-log)', wait: 'var(--stage-wait)',
   run: 'var(--stage-compute)', epoch: 'var(--stage-read)',
 };
 const stageColor = (n) => STAGE_COLORS[n] || 'var(--series-6)';
