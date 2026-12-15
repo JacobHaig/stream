@@ -151,9 +151,9 @@ func firstRecordEnd(window []byte, quoted bool) int {
 // memoryBound is the node's memory bound: how many bytes of source data
 // this source may hold at once. MemoryBound sets it; with nothing set the
 // node's own memory decides (see nodemem.Detect).
-func (c *config) memoryBound() nodemem.Bound {
-	if c.bound.Bytes > 0 {
-		return c.bound
+func (cfg *config) memoryBound() nodemem.Bound {
+	if cfg.bound.Bytes > 0 {
+		return cfg.bound
 	}
 	return nodemem.Detect()
 }
@@ -162,10 +162,10 @@ func (c *config) memoryBound() nodemem.Bound {
 // per-epoch budget set with MaxBytesPerEpoch, never more than the node's
 // memory bound. It is both the size of a chunk and the limit on the whole
 // files an epoch takes, so one number says how much input is in flight.
-func (c *config) epochBytes() int64 {
-	bound := c.memoryBound().Bytes
-	if c.maxBytes > 0 && c.maxBytes < bound {
-		return c.maxBytes
+func (cfg *config) epochBytes() int64 {
+	bound := cfg.memoryBound().Bytes
+	if cfg.maxBytes > 0 && cfg.maxBytes < bound {
+		return cfg.maxBytes
 	}
 	return bound
 }
@@ -178,8 +178,8 @@ func (c *config) epochBytes() int64 {
 // read is faster than several and the node can afford it; that is the rule
 // the source has always followed ("an epoch always takes at least one
 // file"), and it is the fast path.
-func (c *config) splits(size int64, formatName string) bool {
-	return chunkable(formatName) && !c.memoryBound().Fits(size)
+func (cfg *config) splits(size int64, formatName string) bool {
+	return chunkable(formatName) && !cfg.memoryBound().Fits(size)
 }
 
 // nextChunk reads the chunk of part.File that starts at part.Done and

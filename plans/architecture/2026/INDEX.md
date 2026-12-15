@@ -25,7 +25,8 @@ Template: [../TEMPLATE.md](../TEMPLATE.md).
 | ADR-0015 | 2026-12-09 | Approve each third-party module with its full dependency list; never allow C code | Dependencies | Accepted | Medium | [2026-12.md](2026-12.md) |
 | ADR-0020 | 2026-12-13 | Enforce a pipeline's cost budget only at an epoch boundary, and label CPU and memory as estimates | Operations | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0021 | 2026-12-13 | Define freshness as backlog age, check it on a wall clock, and let a declared mode do the triggering | Operations | Proposed | Medium | [2026-12.md](2026-12.md) |
+| ADR-0022 | 2026-12-14 | Read a source larger than the node in chunks across epochs, and keep the epoch the unit of atomic ingestion | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
 
 ## Months
 
-- [2026-12](2026-12.md) — ADR-0001 to ADR-0021
+- [2026-12](2026-12.md) — ADR-0001 to ADR-0022

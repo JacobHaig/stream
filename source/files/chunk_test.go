@@ -24,9 +24,9 @@ import (
 const chunkBound = 4 << 10
 
 // jsonLinesOf writes n JSON Lines records with a predictable shape.
-func jsonLinesOf(n int) string {
+func jsonLinesOf(records int) string {
 	var text strings.Builder
-	for i := range n {
+	for i := range records {
 		fmt.Fprintf(&text, "{\"id\":%d,\"page\":\"page-%03d\",\"note\":\"%s\"}\n", i, i, strings.Repeat("x", 40))
 	}
 	return text.String()
@@ -35,10 +35,10 @@ func jsonLinesOf(n int) string {
 // csvOf writes a CSV file with a header and n records, every tenth of them
 // holding a quoted field with a newline in it, which is the case a chunk
 // boundary must not fall inside.
-func csvOf(n int) string {
+func csvOf(records int) string {
 	var text strings.Builder
 	text.WriteString("id,page,note\n")
-	for i := range n {
+	for i := range records {
 		note := strings.Repeat("y", 30)
 		if i%10 == 0 {
 			note = fmt.Sprintf("line one\nline two %s", strings.Repeat("z", 20))
@@ -63,15 +63,15 @@ func readAllRowsFrom(t *testing.T, src *files.RowsSource, from []byte) (zset.Bat
 	var schema *row.Schema
 	epochs := 0
 	for range 10000 {
-		to, batch := epoch(t, src, from)
-		if string(to) == string(from) {
+		next, batch := epoch(t, src, from)
+		if string(next) == string(from) {
 			return all, schema, epochs
 		}
 		all = append(all, batch.Rows...)
 		if batch.Schema != nil {
 			schema = batch.Schema
 		}
-		from, epochs = to, epochs+1
+		from, epochs = next, epochs+1
 	}
 	t.Fatal("the source never ran out of epochs")
 	return nil, nil, 0
@@ -84,12 +84,12 @@ func readAllTyped[T comparable](t *testing.T, src typed.Source[T]) (zset.Batch[T
 	var from typed.Offset
 	epochs := 0
 	for range 10000 {
-		to := latest(t, src, from)
-		if string(to) == string(from) {
+		next := latest(t, src, from)
+		if string(next) == string(from) {
 			return all, epochs
 		}
-		all = append(all, read(t, src, from, to)...)
-		from, epochs = to, epochs+1
+		all = append(all, read(t, src, from, next)...)
+		from, epochs = next, epochs+1
 	}
 	t.Fatal("the source never ran out of epochs")
 	return nil, 0
@@ -139,9 +139,9 @@ func TestChunkedRowsMatchWholeFile(t *testing.T) {
 // source, which decodes into a Go type instead of dynamic rows.
 func TestChunkedTypedRowsMatchWholeFile(t *testing.T) {
 	type view struct {
-		ID   int    `json:"id" csv:"id"`
-		Page string `json:"page" csv:"page"`
-		Note string `json:"note" csv:"note"`
+		Identity int    `json:"id" csv:"id"`
+		Page     string `json:"page" csv:"page"`
+		Note     string `json:"note" csv:"note"`
 	}
 	content := jsonLinesOf(400)
 	backends(t, func(t *testing.T, url string, bucket storage.Bucket) {
@@ -218,20 +218,20 @@ func TestChunkedReadResumes(t *testing.T) {
 		src := files.Rows("chunked", dir, files.JSON, files.MemoryBound(chunkBound))
 		// Plan and read one epoch, then throw the source away: what
 		// survives is the offset alone.
-		to, batch := epoch(t, src, from)
-		if string(to) == string(from) {
+		next, batch := epoch(t, src, from)
+		if string(next) == string(from) {
 			break
 		}
 		// Plan the same epoch again, as a replay after a crash does, and
 		// read it again: it must give the same offset and the same rows.
 		replay := files.Rows("chunked", dir, files.JSON, files.MemoryBound(chunkBound))
 		again, replayed := epoch(t, replay, from)
-		if string(again) != string(to) {
-			t.Fatalf("replay planned a different offset:\n%s\n%s", again, to)
+		if string(again) != string(next) {
+			t.Fatalf("replay planned a different offset:\n%s\n%s", again, next)
 		}
 		sameRows(t, replayed.Rows, batch.Rows)
 		got = append(got, batch.Rows...)
-		from = to
+		from = next
 	}
 	sameRows(t, got, want)
 }
@@ -304,8 +304,8 @@ func TestChunkedBacklogCountsTheRest(t *testing.T) {
 	if err != nil || countFiles != 1 || countBytes != int64(len(content)) {
 		t.Fatalf("backlog at the start = %d files, %d bytes, %v", countFiles, countBytes, err)
 	}
-	to, _ := epoch(t, src, nil)
-	countFiles, countBytes, err = src.Backlog(t.Context(), to)
+	next, _ := epoch(t, src, nil)
+	countFiles, countBytes, err = src.Backlog(t.Context(), next)
 	if err != nil || countFiles != 1 {
 		t.Fatalf("backlog after one chunk = %d files, %v", countFiles, err)
 	}
@@ -326,9 +326,9 @@ func TestChunkedFileChangingFails(t *testing.T) {
 	}
 	put(t, bucket, "big.jsonl", jsonLinesOf(300))
 	src := files.Rows("big", dir, files.JSON, files.MemoryBound(chunkBound))
-	to, _ := epoch(t, src, nil)
+	next, _ := epoch(t, src, nil)
 	put(t, bucket, "big.jsonl", jsonLinesOf(301))
-	if _, err := src.Latest(t.Context(), to); err == nil {
+	if _, err := src.Latest(t.Context(), next); err == nil {
 		t.Fatal("a file that changed while it was being read in chunks was accepted")
 	} else if !strings.Contains(err.Error(), "changed") {
 		t.Fatalf("error = %v, want one about the file changing", err)

@@ -157,19 +157,19 @@ func ReportSkippedTo(quarantine Quarantine) Option {
 
 // permissive reports whether bad input is left out instead of failing the
 // ingestion.
-func (c *config) permissive() bool { return c.ingestMode == Permissive }
+func (cfg *config) permissive() bool { return cfg.ingestMode == Permissive }
 
 // skipsRecords reports whether a record that cannot be decoded is left out
 // and the rest of its file read on. Only SkipRecord does that; the wider
 // skips leave out the unit the record is in, which the caller handles.
-func (c *config) skipsRecords() bool { return c.permissive() && c.skipMode == SkipRecord }
+func (cfg *config) skipsRecords() bool { return cfg.permissive() && cfg.skipMode == SkipRecord }
 
 // chunkRetries is how often a failed unit is read again.
-func (c *config) chunkRetries() int {
-	if c.retries == 0 && !c.retriesSet {
+func (cfg *config) chunkRetries() int {
+	if cfg.retries == 0 && !cfg.retriesSet {
 		return DefaultChunkRetries
 	}
-	return c.retries
+	return cfg.retries
 }
 
 // errSchemaBreak marks an error that no mode may skip: input that would
@@ -184,8 +184,8 @@ func breaksSchema(err error) bool {
 
 // skipsUnits reports whether the settings leave out a whole chunk or file
 // around a failure, rather than one record or nothing.
-func (c *config) skipsUnits() bool {
-	return c.permissive() && (c.skipMode == SkipSegment || c.skipMode == SkipFile)
+func (cfg *config) skipsUnits() bool {
+	return cfg.permissive() && (cfg.skipMode == SkipSegment || cfg.skipMode == SkipFile)
 }
 
 // skipsUnit reports whether a unit of input that failed as a whole -- a
@@ -195,8 +195,8 @@ func (c *config) skipsUnits() bool {
 // SkipRecord never does: it leaves out one record, and a unit that failed
 // as a whole is not one record. So a pipeline that wants a damaged file
 // passed over has to say so with SkipSegment or SkipFile.
-func (c *config) skipsUnit(err error) bool {
-	return c.skipsUnits() && !breaksSchema(err)
+func (cfg *config) skipsUnit(err error) bool {
+	return cfg.skipsUnits() && !breaksSchema(err)
 }
 
 // readUnit reads one unit of input -- a whole file or one chunk of a large

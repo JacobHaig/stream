@@ -92,7 +92,7 @@ func (rng fileRange) size() int64 { return rng.end - rng.start }
 // reads, when it reads part of one. The range is what the two offsets
 // record, never worked out again from the file, so a replay after a crash
 // reads exactly the bytes the epoch read.
-func epochRange(from, upto readState, errorf func(string, ...any) error) (rng fileRange, ok bool, err error) {
+func epochRange(from, upto readState, errorf func(string, ...any) error) (rng fileRange, reads bool, err error) {
 	notASubset := func() (fileRange, bool, error) {
 		return fileRange{}, false, errorf("read range: the from offset is not a subset of the to offset")
 	}
@@ -129,8 +129,8 @@ func epochRange(from, upto readState, errorf func(string, ...any) error) (rng fi
 // withoutRange returns the files without the one the range reads: an epoch
 // that finishes a file records it as read, and the file entries alone
 // cannot say that only its last chunk was read in this epoch.
-func withoutRange(files []fileEntry, rng fileRange, ok bool) []fileEntry {
-	if !ok {
+func withoutRange(files []fileEntry, rng fileRange, reads bool) []fileEntry {
+	if !reads {
 		return files
 	}
 	out := files[:0:0]
@@ -143,8 +143,8 @@ func withoutRange(files []fileEntry, rng fileRange, ok bool) []fileEntry {
 }
 
 // rangeSize is the bytes a range covers, 0 when the epoch reads no range.
-func rangeSize(rng fileRange, ok bool) int64 {
-	if !ok {
+func rangeSize(rng fileRange, reads bool) int64 {
+	if !reads {
 		return 0
 	}
 	return rng.size()
@@ -202,25 +202,26 @@ func chunkData(ctx context.Context, bucket storage.Bucket, cfg config, rng fileR
 // which the memory bound limits, and the read takes it away.
 type chunkCache struct {
 	mutex sync.Mutex
-	to    []byte
+	epoch []byte // the offset the epoch these bytes belong to ends at
 	data  []byte
 }
 
-func (cache *chunkCache) put(to, data []byte) {
+func (cache *chunkCache) put(epoch, data []byte) {
 	cache.mutex.Lock()
 	defer cache.mutex.Unlock()
-	cache.to, cache.data = bytes.Clone(to), data
+	cache.epoch, cache.data = bytes.Clone(epoch), data
 }
 
-// take returns the bytes kept for the epoch ending at to, and forgets them.
-func (cache *chunkCache) take(to []byte) []byte {
+// take returns the bytes kept for the epoch ending at that offset, and
+// forgets them.
+func (cache *chunkCache) take(epoch []byte) []byte {
 	cache.mutex.Lock()
 	defer cache.mutex.Unlock()
-	if !bytes.Equal(cache.to, to) {
+	if !bytes.Equal(cache.epoch, epoch) {
 		return nil
 	}
 	data := cache.data
-	cache.to, cache.data = nil, nil
+	cache.epoch, cache.data = nil, nil
 	return data
 }
 

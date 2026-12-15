@@ -18,19 +18,19 @@ import (
 // What an ingestion does with input it cannot read: the mode, the skip
 // mode, the retries and the schema policy.
 
-// goodLines writes n JSON Lines records that decode.
-func goodLines(first, n int) string {
+// goodLines writes that many JSON Lines records, counting from first.
+func goodLines(first, records int) string {
 	var text strings.Builder
-	for i := first; i < first+n; i++ {
+	for i := first; i < first+records; i++ {
 		fmt.Fprintf(&text, "{\"id\":%d,\"page\":\"page-%03d\"}\n", i, i)
 	}
 	return text.String()
 }
 
-// damagedLines writes n records with the one at index bad left unclosed, so
+// damagedLines writes that many records with the one at index bad left unclosed, so
 // that it cannot decode.
-func damagedLines(n, bad int) string {
-	lines := strings.Split(strings.TrimSuffix(goodLines(0, n), "\n"), "\n")
+func damagedLines(records, bad int) string {
+	lines := strings.Split(strings.TrimSuffix(goodLines(0, records), "\n"), "\n")
 	lines[bad] = `{"id":` + fmt.Sprint(bad) + `,"page":`
 	return strings.Join(lines, "\n") + "\n"
 }
@@ -173,8 +173,8 @@ func TestSkipFileGivesUpOnTheRestOfAChunkedFile(t *testing.T) {
 	var before, after zset.Batch[row.Row]
 	gaveUp := false
 	for range 100 {
-		to, batch := epoch(t, src, from)
-		if string(to) == string(from) {
+		next, batch := epoch(t, src, from)
+		if string(next) == string(from) {
 			break
 		}
 		if gaveUp {
@@ -188,7 +188,7 @@ func TestSkipFileGivesUpOnTheRestOfAChunkedFile(t *testing.T) {
 			// replay of it reads nothing either.
 			replay := files.Rows("giveup", dir, files.JSON, files.MemoryBound(chunkBound),
 				files.IngestMode(files.Permissive), files.SkipBad(files.SkipFile))
-			again, err := replay.Read(t.Context(), from, to)
+			again, err := replay.Read(t.Context(), from, next)
 			if err != nil {
 				t.Fatalf("replaying the epoch that gave up failed: %v", err)
 			}
@@ -196,7 +196,7 @@ func TestSkipFileGivesUpOnTheRestOfAChunkedFile(t *testing.T) {
 				t.Fatalf("replaying the epoch that gave up read %d rows, want none", len(again.Rows))
 			}
 		}
-		from = to
+		from = next
 	}
 	if !gaveUp {
 		t.Fatal("the source never gave up on the damaged file")
@@ -319,12 +319,12 @@ func TestGrowSchemaOnceAllowsTheInitialLoad(t *testing.T) {
 	put(t, bucket, "b.jsonl", `{"id":2,"page":"cart","seq":7}`+"\n")
 	src := files.Rows("growonce", dir, files.JSON, files.WithSchemaPolicy(files.GrowSchemaOnce),
 		files.SampleFiles(1))
-	to, batch := epoch(t, src, nil)
+	next, batch := epoch(t, src, nil)
 	if names(batch.Schema) != "id,page,seq" {
 		t.Fatalf("the initial load settled on %v, want all three columns", batch.Schema)
 	}
 	put(t, bucket, "c.jsonl", `{"id":3,"page":"pay","extra":1}`+"\n")
-	if _, err := src.Latest(t.Context(), to); err == nil {
+	if _, err := src.Latest(t.Context(), next); err == nil {
 		t.Fatal("the schema grew after the initial load")
 	}
 }
@@ -341,9 +341,9 @@ func TestSchemaBreakingInputFailsInBothModes(t *testing.T) {
 				src := files.Rows("breaking", dir, files.JSON,
 					files.Evolve(row.FailOnNewColumns),
 					files.IngestMode(mode), files.SkipBad(skip))
-				to, _ := epoch(t, src, nil)
+				next, _ := epoch(t, src, nil)
 				put(t, bucket, "day2.jsonl", `{"id":2,"page":"cart","seq":7}`+"\n")
-				if _, err := src.Latest(t.Context(), to); err == nil {
+				if _, err := src.Latest(t.Context(), next); err == nil {
 					t.Fatalf("%s mode with skip %s took in input the schema cannot hold", mode, skip)
 				}
 			})
@@ -357,9 +357,9 @@ func TestSchemaBreakingInputFailsInBothModes(t *testing.T) {
 			put(t, bucket, "day1.jsonl", `{"id":1,"page":"home"}`+"\n")
 			src := files.Rows("locked", dir, files.JSON, files.WithSchemaPolicy(files.LockSchema),
 				files.IngestMode(mode), files.SkipBad(files.SkipFile))
-			to, _ := epoch(t, src, nil)
+			next, _ := epoch(t, src, nil)
 			put(t, bucket, "day2.jsonl", `{"id":2,"page":"cart","seq":7}`+"\n")
-			if _, err := src.Latest(t.Context(), to); err == nil {
+			if _, err := src.Latest(t.Context(), next); err == nil {
 				t.Fatalf("%s mode took in input a locked schema cannot hold", mode)
 			}
 		})

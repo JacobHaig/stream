@@ -114,6 +114,46 @@
 // clock readings), and it is for the harnesses in bench/, not for
 // production. See Timings.
 //
+// # Files larger than the node
+//
+// A file is read whole, into one buffer, when it fits the memory the node
+// may use. That is the fast path, and it is the quickest way to read a
+// file. A file that does not fit is read in chunks instead: one chunk an
+// epoch, each ending at a record boundary, with the offset recording how
+// far into the file the epochs got. So a file far larger than the node
+// reads correctly, and the rows are the rows of a whole-file read, in the
+// same order.
+//
+// Nothing has to be configured for this. The bound comes from GOMEMLIMIT,
+// or from the machine's memory where that is not set. MemoryBound sets it
+// per node when a node has other work on it, and it is also how a test
+// makes a small file large.
+//
+// The epoch is the unit of atomic ingestion. A failure anywhere in an epoch
+// commits nothing of that epoch, and reading it again gives the same rows,
+// so a file that fits the node is taken in all or not at all. A file larger
+// than the node is committed a chunk at a time, and a reader downstream
+// sees the chunks that have been committed while the rest is still being
+// read. ADR-0022 records that tradeoff and what would close it.
+//
+// Chunks need a format whose records are separated by newlines, which is
+// both formats this package reads. A CSV chunk is decoded with the file's
+// header record in front of it, and line numbers in errors count from the
+// start of the file.
+//
+// # Bad input
+//
+// Strict is the default: any record that cannot be read fails the whole
+// epoch, so nothing of it is committed. Permissive (IngestMode) takes in
+// everything that reads and leaves out the record, the chunk or the file
+// the failure is in (SkipBad), counts it (SkipReporter) and hands it to a
+// Quarantine if one is set. A chunk or a file that fails is read again
+// before the ingestion gives up on it (ChunkRetries). Input that the schema
+// cannot take fails the ingestion in both modes.
+//
+// WithSchemaPolicy says how much the schema may change: on any ingestion,
+// only during the initial load, or not at all once it is defined.
+//
 // Every row is a change with weight +1: the source is append-only.
 package files
 
@@ -261,8 +301,8 @@ func Glob(pattern string) Option { return func(c *config) { c.glob = pattern } }
 // records on one line. An error that has no line number, and for CSV an
 // error on the first line of the file (the header), still fails the epoch.
 func SkipBadRecords(onSkip func(*BadRecordError)) Option {
-	return func(c *config) {
-		c.ingestMode, c.skipMode, c.onSkip = Permissive, SkipRecord, onSkip
+	return func(cfg *config) {
+		cfg.ingestMode, cfg.skipMode, cfg.onSkip = Permissive, SkipRecord, onSkip
 	}
 }
 
@@ -712,14 +752,14 @@ func (s *source[T]) Read(ctx context.Context, from, to typed.Offset) (zset.Batch
 			}
 			return unitResult[struct{}, fileRows]{out: fr, err: err}
 		},
-		func(i int, fr fileRows) error {
-			if fr.dropped != nil {
-				return skipWholeFile(ctx, s.cfg, &s.skips, s.name, files[i], fr.dropped)
+		func(index int, rows fileRows) error {
+			if rows.dropped != nil {
+				return skipWholeFile(ctx, s.cfg, &s.skips, s.name, files[index], rows.dropped)
 			}
-			for _, bad := range fr.skipped {
+			for _, bad := range rows.skipped {
 				skips.add(bad)
 			}
-			for _, r := range fr.rows {
+			for _, r := range rows.rows {
 				out = append(out, zset.Change[T]{Row: r, Weight: 1})
 			}
 			return skips.err
@@ -737,8 +777,8 @@ func (s *source[T]) Read(ctx context.Context, from, to typed.Offset) (zset.Batch
 // the epoch ending at to covers, with the bad-record policy applied as it
 // is for a whole file. Line numbers in errors and in skipped records count
 // from the start of the file, not from the start of the chunk.
-func (s *source[T]) readRange(ctx context.Context, bucket storage.Bucket, rng fileRange, to typed.Offset) (zset.Batch[T], error) {
-	data, shift, err := chunkData(ctx, bucket, s.cfg, rng, s.codec.Name(), s.chunk.take(to), s.errorf)
+func (s *source[T]) readRange(ctx context.Context, bucket storage.Bucket, rng fileRange, upto typed.Offset) (zset.Batch[T], error) {
+	data, shift, err := chunkData(ctx, bucket, s.cfg, rng, s.codec.Name(), s.chunk.take(upto), s.errorf)
 	if err != nil {
 		return nil, err
 	}
@@ -783,7 +823,7 @@ func (s *source[T]) readRange(ctx context.Context, bucket storage.Bucket, rng fi
 	for _, decoded := range rows {
 		out = append(out, zset.Change[T]{Row: decoded, Weight: 1})
 	}
-	s.skips.record(to, skips.dropped, skips.last)
+	s.skips.record(upto, skips.dropped, skips.last)
 	return out, nil
 }
 
