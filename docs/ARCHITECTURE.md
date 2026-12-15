@@ -78,6 +78,7 @@ there is one runtime, not one per table kind (ADR-0001).
 | `engine/` | Runs many pipelines: epochs, DAG scheduling, offset log, commit log, checkpoints, triggers, event log, retries |
 | `inspect/` | The data inspector: one response shape for the rows at any node (`Rows`, with the Z-set weights and what looking cost), a bounded `Preview` that runs a draft over a prefix of its real sources and writes nothing, column profiles, and the input-versus-output comparison of one step. The live tap, the editor's preview and a table's committed rows all answer in it |
 | `observe/` | The run model the dashboard shows (pipelines, updates, flows, epochs, spans), recorded from engine events, with persisted update history and metric samples |
+| `lineage/` | Where every column comes from: the column graph derived from the bound plan (`Trace`, `Impact`), the snapshots under `<storage>/_catalog/_lineage/`, and `Versions`, the epochs and files behind a committed table version |
 | `internal/metrics/` | Our own metrics library: counters, gauges, histograms, and the Prometheus text format |
 | `internal/catalog/` | The three-level namespace over a lake (`catalog.schema.table`): its files under `<storage>/_catalog/`, the reader that joins them with the tables themselves, and the registration a running service does |
 | `schedule/` | The long-lived service: triggers (every, on_arrival, continuous, cron, manual, once), cheap source checks, upstream wake-ups, control (pause, resume, run now, full refresh, cancel) |

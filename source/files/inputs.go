@@ -14,9 +14,10 @@ import (
 // decode, so lineage names exactly the files the epoch read, down to the
 // file that arrived late below the watermark.
 //
-// Nothing is written for this. A replayed epoch is the same range, so it
-// names the same files, which is why an epoch replayed after a crash
-// contributes its files exactly once.
+// Naming costs no write of its own: the engine writes the epoch's record,
+// and this only answers what the range covered. A replayed epoch is the
+// same range, so it names the same files, which is why an epoch replayed
+// after a crash contributes its files exactly once.
 
 // inputsOf returns the files of the range (from, upto] of a files source as
 // lineage records them. It falls back on a listing for a range the offsets

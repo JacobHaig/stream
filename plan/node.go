@@ -39,12 +39,13 @@ type AppendOnlySource interface {
 
 // InputNamer is an optional interface of a Source that can name the inputs
 // it read over a range of offsets, such as the files of a file source. It
-// is what makes runtime lineage exact: the engine already records every
-// epoch's offset range, so the files of an epoch are a function of that
-// range and need no extra write while the pipeline runs.
+// is what makes runtime lineage exact: the engine fixes every epoch's
+// offset range before the epoch runs, so the inputs of an epoch are a
+// function of that range, and a replay of the epoch names the same ones.
 //
-// A source that does not implement it is a boundary: runtime lineage says
-// the range it was read over and stops there.
+// A source that does not implement it is a boundary: the epoch's record
+// carries a note saying the source could not name what it read, so an
+// empty list is never mistaken for "it read nothing".
 type InputNamer interface {
 	// Inputs returns the inputs read in (from, upto], sorted by key. A
 	// nil from is the beginning of the source. It must be deterministic:
