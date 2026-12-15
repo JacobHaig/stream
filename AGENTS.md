@@ -50,6 +50,8 @@ works. Then read docs/ARCHITECTURE.md and `plans/architecture/DECISIONS.md`.
   run on your machine before a push, not on GitHub Actions (issue #1). Turn
   on the pre-push hook that runs them once per clone with `make hooks` (or
   `git config core.hooksPath .githooks`).
+- Capture `scripts/check.sh`'s own exit code (`bash scripts/check.sh > /tmp/check.log
+  2>&1; echo $?`): piping it through `tail` or `grep` hides a failure.
 - Benchmarks: `go run ./bench/cmd/report` (1M rows; `-size small` for a quick
   run). Compare two commits with `bench/ab.py` (see the handoff, §6).
 
