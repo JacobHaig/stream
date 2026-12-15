@@ -192,18 +192,18 @@ type Violation uint8
 const (
 	ViolationWarn       Violation = iota // no ON VIOLATION clause: keep the row and count it
 	ViolationDropRow                     // ON VIOLATION DROP ROW
-	ViolationFailUpdate                  // ON VIOLATION FAIL UPDATE
 	ViolationQuarantine                  // ON VIOLATION QUARANTINE
+	ViolationFailUpdate                  // ON VIOLATION FAIL UPDATE
 )
 
 func (v Violation) String() string {
 	switch v {
 	case ViolationDropRow:
 		return "DROP ROW"
-	case ViolationFailUpdate:
-		return "FAIL UPDATE"
 	case ViolationQuarantine:
 		return "QUARANTINE"
+	case ViolationFailUpdate:
+		return "FAIL UPDATE"
 	}
 	return "WARN"
 }
