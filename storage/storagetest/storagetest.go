@@ -51,6 +51,7 @@ func Run(t *testing.T, newBucket func(t *testing.T) storage.Bucket, opts ...Opti
 		fn   func(t *testing.T, b storage.Bucket)
 	}{
 		{"PutOpenStat", testPutOpenStat},
+		{"OpenRange", testOpenRange},
 		{"EmptyObject", testEmptyObject},
 		{"LargeObject", testLargeObject},
 		{"OpenReaderDoesNotBlock", testOpenReaderDoesNotBlock},
@@ -124,6 +125,79 @@ func testPutOpenStat(t *testing.T, b storage.Bucket) {
 	}
 	if info.Key != "dir/obj.txt" || info.Size != 5 || info.ModTime.IsZero() {
 		t.Errorf("Stat = %+v, want key dir/obj.txt, size 5, non-zero ModTime", info)
+	}
+}
+
+// testOpenRange holds every backend to the storage.OpenRange contract,
+// whether it reads ranges itself or has them read from the start of the
+// object.
+func testOpenRange(test *testing.T, bucket storage.Bucket) {
+	const content = "0123456789abcdefghij" // 20 bytes
+	size := int64(len(content))
+	put(test, bucket, "ranged", content)
+	put(test, bucket, "nothing", "")
+
+	readRange := func(key string, offset, length int64) string {
+		test.Helper()
+		reader, err := storage.OpenRange(test.Context(), bucket, key, offset, length)
+		if err != nil {
+			test.Fatalf("OpenRange(%q, %d, %d): %v", key, offset, length, err)
+		}
+		defer reader.Close()
+		data, err := io.ReadAll(reader)
+		if err != nil {
+			test.Fatalf("read range (%q, %d, %d): %v", key, offset, length, err)
+		}
+		return string(data)
+	}
+
+	cases := []struct {
+		name   string
+		key    string
+		offset int64
+		length int64
+		want   string
+	}{
+		{"middle", "ranged", 5, 4, content[5:9]},
+		{"from the start", "ranged", 0, 3, content[:3]},
+		{"the whole object", "ranged", 0, size, content},
+		{"the last byte", "ranged", size - 1, 1, content[size-1:]},
+		{"past the end", "ranged", 15, 1000, content[15:]},
+		{"at the end", "ranged", size, 5, ""},
+		{"beyond the end", "ranged", size + 100, 5, ""},
+		{"an empty object", "nothing", 0, 5, ""},
+	}
+	for _, rangeCase := range cases {
+		got := readRange(rangeCase.key, rangeCase.offset, rangeCase.length)
+		if got != rangeCase.want {
+			test.Errorf("%s: OpenRange(%q, %d, %d) = %q, want %q",
+				rangeCase.name, rangeCase.key, rangeCase.offset, rangeCase.length, got, rangeCase.want)
+		}
+	}
+
+	if _, err := storage.OpenRange(test.Context(), bucket, "no/such/key", 0, 10); !errors.Is(err, storage.ErrNotExist) {
+		test.Errorf("OpenRange of a missing key: err = %v, want ErrNotExist", err)
+	}
+
+	// A bad offset or length is the caller's mistake, not a missing object.
+	for _, bad := range []struct{ offset, length int64 }{{-1, 5}, {0, 0}, {0, -1}, {-2, 0}} {
+		reader, err := storage.OpenRange(test.Context(), bucket, "ranged", bad.offset, bad.length)
+		if err == nil {
+			reader.Close()
+			test.Errorf("OpenRange(%d, %d) succeeded, want an error", bad.offset, bad.length)
+			continue
+		}
+		if !errors.Is(err, storage.ErrInvalidRange) {
+			test.Errorf("OpenRange(%d, %d): err = %v, want ErrInvalidRange", bad.offset, bad.length, err)
+		}
+		if errors.Is(err, storage.ErrNotExist) {
+			test.Errorf("OpenRange(%d, %d): err = %v, must not match ErrNotExist", bad.offset, bad.length, err)
+		}
+	}
+
+	// The object is untouched by the reads above.
+	if got := read(test, bucket, "ranged"); got != content {
+		test.Errorf("Open after range reads = %q, want %q", got, content)
 	}
 }
 

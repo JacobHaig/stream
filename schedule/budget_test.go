@@ -127,25 +127,35 @@ func TestBudgetBreachAgreesEverywhere(t *testing.T) {
 	go func() { done <- service.Run(ctx) }()
 	defer func() { cancel(); <-done }()
 
-	waitFor(t, "the budget pause", func() bool {
+	// The three places compared below are not written at the same moment.
+	// The snapshot and the metrics are set from the engine's event
+	// callback, which runs as the event is emitted; the event log is
+	// written later, when the run flushes its buffer. So the durable log
+	// is the last of the three to carry the pause, and waiting for the
+	// snapshot alone would read the log before the pause reached it.
+	// Wait for every piece of state this test reads, the log included.
+	var paused *engine.Event
+	waitFor(t, "the budget pause in the snapshot and in the event log", func() bool {
 		snapshot, known := service.Snapshot("ingest")
-		return known && snapshot.Budget != nil && snapshot.Budget.Held
+		if !known || snapshot.Budget == nil || !snapshot.Budget.Held {
+			return false
+		}
+		// A half-written log is read again on the next pass, not failed:
+		// the flush is happening as this reads.
+		events, err := engine.ReadEvents(t.Context(), lake.checkpoints, "ingest")
+		if err != nil {
+			return false
+		}
+		paused = nil
+		for i, event := range events {
+			if event.Type == engine.EventBudgetPaused {
+				paused = &events[i]
+			}
+		}
+		return paused != nil
 	})
 
 	// The event log.
-	events, err := engine.ReadEvents(t.Context(), lake.checkpoints, "ingest")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var paused *engine.Event
-	for i, event := range events {
-		if event.Type == engine.EventBudgetPaused {
-			paused = &events[i]
-		}
-	}
-	if paused == nil {
-		t.Fatal("no budget_paused event")
-	}
 	if paused.Pipeline != "ingest" || paused.Budget.Limit.Dimension != budget.RowsPerEpoch ||
 		paused.Budget.Limit.Value != 2 {
 		t.Errorf("event %+v", paused.Budget)
