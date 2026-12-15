@@ -1,7 +1,7 @@
 package table
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -14,6 +14,7 @@ import (
 
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
+	"github.com/uhstray-io/stream/zset"
 )
 
 // maxCommitAttempts bounds how often one Commit retries after losing the
@@ -75,7 +76,7 @@ func OpenWriter(ctx context.Context, location string, id WriterID) (*Writer, err
 }
 
 func newWriter(s *store, id WriterID) *Writer {
-	return &Writer{s: s, id: id, versions: protocolV1}
+	return &Writer{s: s, id: id}
 }
 
 // LastCommitBytes returns the bytes that the writer's last Commit or
@@ -142,37 +143,57 @@ func (w *Writer) ID() WriterID { return w.id }
 // created again) since, the Writer forgets what it knew and reads the log
 // again, so a Writer that outlives a Drop starts from the new log.
 func (w *Writer) Commit(ctx context.Context, epoch uint64, changes iter.Seq2[any, int64]) (version int64, committed bool, err error) {
-	return w.commit(ctx, epoch, nil, jsonLinesFormat, func(ctx context.Context, path string) (AddFile, counts, error) {
-		return w.s.writeDataFile(ctx, path, func(buf *bufio.Writer) (counts, error) {
-			enc := json.NewEncoder(buf)
-			enc.SetEscapeHTML(false)
-			var n counts
-			if changes == nil {
-				return n, nil
-			}
-			for r, weight := range changes {
-				if weight == 0 {
-					continue
-				}
-				if err := enc.Encode(struct {
-					W int64 `json:"w"`
-					R any   `json:"r"`
-				}{weight, r}); err != nil {
-					return counts{}, w.s.errorf("encode row: %w", err)
-				}
-				n.add(weight)
-			}
-			return n, nil
-		})
+	return w.commit(ctx, epoch, nil, func(ctx context.Context, path string) (AddFile, counts, error) {
+		rows, err := typedRows(changes)
+		if err != nil {
+			return AddFile{}, counts{}, w.s.errorf("encode row: %w", err)
+		}
+		return w.s.writeRowsFile(ctx, path, nil, rows)
 	})
+}
+
+// typedRows encodes the changes of a typed table as the rows of a data
+// file. Each row holds one Bytes value: the JSON encoding of the user's
+// row, without HTML escaping, so that equal rows encode the same and
+// Compact can merge them without the row type. Changes with weight 0 are
+// skipped.
+func typedRows(changes iter.Seq2[any, int64]) (zset.Batch[row.Row], error) {
+	var rows zset.Batch[row.Row]
+	if changes == nil {
+		return rows, nil
+	}
+	var encoded bytes.Buffer
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+	for value, weight := range changes {
+		if weight == 0 {
+			continue
+		}
+		encoded.Reset()
+		if err := encoder.Encode(value); err != nil {
+			return nil, err
+		}
+		text := bytes.TrimSuffix(encoded.Bytes(), []byte{'\n'})
+		rows = append(rows, zset.Change[row.Row]{Row: row.Make(row.Bytes(text)), Weight: weight})
+	}
+	return rows, nil
+}
+
+// decodeTyped decodes a row that typedRows encoded as the user's type.
+func decodeTyped[T any](stored row.Row) (T, error) {
+	var value T
+	if stored.Len() != 1 || stored.Get(0).Kind() != row.KindBytes {
+		return value, fmt.Errorf("a row of a typed table holds one encoded value, and this one is %v", stored)
+	}
+	err := json.Unmarshal(stored.Get(0).Bytes(), &value)
+	return value, err
 }
 
 // commit is the commit path shared by Commit (schema == nil, typed rows) and
 // CommitRows (dynamic rows with their schema). write writes the data file
 // at path and returns it and its changes; with no changes it writes no file
-// and returns zero. fileFormat is the format version write stores the file
-// in, which decides whether this commit raises the table's protocol.
-func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, fileFormat int, write func(ctx context.Context, path string) (AddFile, counts, error)) (version int64, committed bool, err error) {
+// and returns zero.
+func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, write func(ctx context.Context, path string) (AddFile, counts, error)) (version int64, committed bool, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.lastBytes, w.lastCommit = 0, CommitStats{}
@@ -228,7 +249,7 @@ func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, f
 			SchemaVersion: sv,
 			Schema:        newSchema,
 		}
-		claimed, logBytes, err := w.s.claim(ctx, c, w.versions, fileFormat)
+		claimed, logBytes, err := w.s.claim(ctx, c, w.versions)
 		if err == nil {
 			w.tableID = tableID
 			w.observe(claimed)
@@ -462,7 +483,7 @@ func (w *Writer) reset() {
 	w.owner, w.hasOwner = WriterID{}, false
 	w.schema, w.schemaVersion = nil, 0
 	w.rows, w.rowsKnown = 0, false
-	w.versions = protocolV1
+	w.versions = protocolVersions{}
 }
 
 // load reads the latest version, the writer's last epoch and the table's

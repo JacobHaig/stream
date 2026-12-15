@@ -73,13 +73,8 @@ func (store *store) maintenanceCommit(ctx context.Context, current state, operat
 // protocol at the version before it, which the commit carries forward. It
 // reports again=true when another writer took the version first, so that
 // the caller starts over from the new latest version.
-//
-// Maintenance never stores a data file in a newer format: Optimize
-// rewrites its groups as JSON Lines (see mergeFiles) and Checkpoint
-// writes no file at all, so none of it raises the table's protocol on its
-// own.
 func (store *store) claimMaintenance(ctx context.Context, commit Commit, was protocolVersions) (again bool, err error) {
-	_, _, err = store.claim(ctx, commit, was, jsonLinesFormat)
+	_, _, err = store.claim(ctx, commit, was)
 	if err == nil {
 		store.writeHint(ctx, commit.Version)
 		return false, nil

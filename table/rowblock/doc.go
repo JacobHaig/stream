@@ -1,8 +1,7 @@
-// Package rowblock is the binary block format of a dynamic table's data
-// files: format version 2. Version 1 is the JSON Lines format of package
-// table, which still reads and still writes compacted files; a reader
-// tells the two apart by the first byte, because a version 2 file starts
-// with a NUL and a JSON Lines file starts with '{'.
+// Package rowblock is the binary block format of every data file of a
+// table: format version 2. Version 1 was the JSON Lines format of package
+// table, which no build reads any more. A typed table stores each of its
+// rows here as one Bytes value, the JSON encoding of the user's row.
 //
 // # Why
 //

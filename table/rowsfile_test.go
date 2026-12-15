@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"io"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -29,21 +28,10 @@ func partsBatch() (*row.Schema, zset.Batch[row.Row]) {
 }
 
 // sequentialRowsFile is the data file one goroutine would write: the
-// header, then one block per part, or, for version 1, the change lines
-// of the batch in order.
-func sequentialRowsFile(b zset.Batch[row.Row], version int) ([]byte, counts) {
-	var want []byte
+// header, then one block per part.
+func sequentialRowsFile(b zset.Batch[row.Row]) ([]byte, counts) {
 	var wantN counts
-	if version != rowblock.Version {
-		for _, c := range b {
-			if c.Weight != 0 {
-				want = appendRowLine(want, c.Weight, c.Row)
-				wantN.add(c.Weight)
-			}
-		}
-		return want, wantN
-	}
-	want = rowblock.AppendHeader(want)
+	want := rowblock.AppendHeader(nil)
 	var encoder rowblock.Encoder
 	var keep zset.Batch[row.Row]
 	for start := 0; start < len(b); start += partRows {
@@ -65,21 +53,10 @@ func sequentialRowsFile(b zset.Batch[row.Row], version int) ([]byte, counts) {
 }
 
 // The data file is the same bytes whatever the number of cores, read
-// with Read or with WriteTo, in either format version.
+// with Read or with WriteTo.
 func TestRowsBodyIsTheSequentialEncoding(t *testing.T) {
-	for _, version := range []int{1, rowblock.Version} {
-		t.Run("version"+strconv.Itoa(version), func(t *testing.T) {
-			was := rowFileVersion
-			rowFileVersion = version
-			defer func() { rowFileVersion = was }()
-			rowsBodyIsTheSequentialEncoding(t, version)
-		})
-	}
-}
-
-func rowsBodyIsTheSequentialEncoding(t *testing.T, version int) {
 	s, b := partsBatch()
-	want, wantN := sequentialRowsFile(b, version)
+	want, wantN := sequentialRowsFile(b)
 	for _, procs := range []int{1, 3, 8} {
 		old := runtime.GOMAXPROCS(procs)
 		read := newRowsBody(s, b)

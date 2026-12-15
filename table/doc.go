@@ -17,32 +17,23 @@
 //	_log/_last                       hint: the latest version, as decimal text
 //	data/<version>-<random>.jsonl    a delta file
 //
-// A data file of a typed table is JSON Lines: each line is one change,
-// {"w": <weight>, "r": <row>}, where the row is the JSON encoding of the
-// user's row type. A weight is never 0.
+// Every data file is in the columnar block format of table/rowblock: a
+// header, then blocks of changes, each a row and its weight. A weight is
+// never 0. A dynamic table stores its rows by position against its schema
+// (see "Dynamic tables"). A typed table stores each row as one Bytes
+// value, the JSON encoding of the user's row type, so that Compact and
+// Optimize merge its rows without knowing the type.
 //
-// A data file of a dynamic table is one of two formats, and the reader
-// tells them apart by the file's first byte:
-//
-//   - version 1, JSON Lines as above, with the row encoded by position
-//     (see rowcodec.go). Tables written before December 2026 hold these,
-//     and Compact still writes them;
-//   - version 2, the columnar block format of table/rowblock, which
-//     starts with a NUL. New commits write this. It stores the same
-//     changes in a fraction of the bytes: about 5 bytes a change for
-//     narrow integer rows against 41, and about 10 against 64 for the
-//     rows an AUTO CDC table commits.
-//
-// Both are always read, so no table has to be rewritten, and a table may
-// hold files of both. The file name does not say which format a file is
-// in; its first bytes do.
+// Builds before protocol version 4 wrote JSON Lines data files too, and
+// no build reads those any more: a table such a build wrote is refused
+// (see "Protocol versions").
 //
 // A commit is a JSON object (see Commit): its version, a timestamp, the
 // writer (pipeline and table) and the writer's epoch, the files it adds and
 // removes, and dataChange. dataChange is false for commits that do not change
 // the table's contents: compaction, and commits of empty deltas. It also
-// carries the protocol the table needs once it is part of it; see
-// "Protocol versions" below.
+// carries the protocol of the build that wrote it; see "Protocol versions"
+// below.
 //
 // # Writing
 //
@@ -73,94 +64,33 @@
 //
 // # Protocol versions
 //
-// A table records the protocol it needs, so that an older build of stream
-// refuses it instead of misreading it. Every commit carries two numbers,
-// minReaderVersion and minWriterVersion: the lowest reader version that
-// reads the table correctly at that version, and the lowest writer version
+// Every commit records the protocol of the build that wrote it as two
+// numbers, minReaderVersion and minWriterVersion: the lowest reader
+// version that reads the table correctly, and the lowest writer version
 // that may append to it. SupportedReaderVersion and SupportedWriterVersion
-// are what this build speaks. Reading a commit that asks for more fails in
-// readCommit, and claiming one fails in claim; both errors wrap
-// ErrUnsupportedProtocol and name the two numbers.
+// are what this build speaks, and every commit it writes records exactly
+// those. readCommit checks every commit read, by readers and writers
+// alike. A commit that asks for a newer reader is refused with
+// ErrUnsupportedProtocol. A commit that records an older protocol, or none
+// (as before the protocol existed), is refused with ErrOldFormat, whose
+// message asks for a full refresh. claim refuses to append to a table that
+// asks for a newer writer. None of these reads a data file first, so a
+// refused table is never misread.
 //
-// A commit records the protocol the table has with it, so the latest
-// commit alone gives the table's protocol, and a checkpoint speaks for
-// every version it stands for. The numbers only ever go up: a writer
-// carries forward what it read and raises it for the features its own
-// commit uses, and a reader or a writer takes the highest of the commits
-// it reads. Version 1 is left out of the JSON, so a table that uses no
-// registered feature has exactly the log entries it had before any of this
-// existed, and a table written before it reads unchanged: a protocol is
-// recorded going forward, never guessed from what a table already holds.
+// Before 1.0 there is no compatibility promise (ADR-0023). A change that
+// an older build would misread, or that would make this build misread
+// what an older one wrote, raises both numbers, and the tables written
+// before it are refused until a full refresh rebuilds them. Drop reads no
+// commit, so the full refresh works on a refused table. Version 4 is the
+// first in which every data file is a block file.
 //
-// Raising the protocol is not a separate step. It is part of the commit
-// that first uses the feature, claimed with PutIfAbsent like any other, so
-// a crash leaves the table either as it was or fully raised.
-//
-// Nothing lowers the protocol. A table that used a feature and then
-// stopped, because Compact consolidated every retraction away or rewrote
-// every block file as JSON Lines, keeps the version it reached. That is
-// the safe direction: it can only refuse a build that would in fact have
-// coped.
-//
-// # Registering a format feature
-//
-// protocolFeatures in protocol.go is the whole registry, and the only
-// place a feature is declared. A row names the feature, the reader and
-// writer versions a table needs once a commit uses it, and a predicate
-// that reports whether a commit about to be claimed uses it. The predicate
-// is given the commit and the format version of the data files it adds,
-// which is what the writer stored and the commit does not say.
-//
-// Add a row when a change would make a build released before it read a
-// table wrongly or damage one, and raise the version by one past the
-// highest already registered. Use a version of its own rather than sharing
-// the newest, whenever the change ships separately from the one that last
-// raised it: builds exist between the two, and they support the older
-// number and not the newer. Sharing a number tells those builds they can
-// read something they cannot.
-//
-// A new data file encoding is registered this way. The columnar block
-// format is the third row: it is used by a commit that adds a file whose
-// format version is rowblock.Version or higher, so the first commit that
-// stores one raises the table's reader version, and a commit that stores
-// JSON Lines does not. A later encoding needs a row of its own, with the
-// next reader version, and the format version threaded to claim the way
-// Writer.commit threads rowFileVersion. Nothing else has to change: the
-// carry-forward, the refusal and the crash safety come from the mechanism.
-//
-// # What older binaries still get wrong
-//
-// A build released before the protocol existed does not read these numbers
-// and cannot be made to refuse anything. What follows is exactly what such
-// a build gets wrong, and it is why a table it may still open should be
-// compacted rather than checkpointed.
-//
-// It reads retracted rows as live. This is the only case that is silently
-// wrong. On a table whose latest checkpoint was written by Checkpoint and
-// whose live files hold a negative weight, a build from before that
-// checkpoint recorded retractions takes any checkpoint to mean the files
-// are consolidated. RowPreview and RowChunks then hand back the live files
-// in order, retracted rows included, and RowPreview's total comes from the
-// log while its rows do not. No error is reported anywhere. Compact's
-// checkpoints are safe, because compaction really does consolidate.
-//
-// It fails confusingly on the two newer encodings. A build from before
-// dynamic tables decodes a row stored by position as the user's Go type,
-// and a build from before the block format decodes a block file as JSON
-// Lines. Both report a decode error against a line of a data file rather
-// than the real cause, so the table looks corrupt when it is only newer.
-//
-// It can damage a dynamic table. A build from before dynamic tables
-// appends a typed commit to one, which the schema check in this package
-// would refuse, and typed and dynamic commits may not mix in one table.
-//
-// One blind spot survives into the future. A build that predates the
-// protocol writes commits with no numbers on them. An ordinary commit of
-// that kind costs nothing, because a reader still reads back past it to
-// the commit that raised the protocol and refuses there. A checkpoint does
-// cost: it ends the backward scan, so the versions after it no longer
-// carry the requirement. Compact and Checkpoint from such a build are the
-// one way a raised protocol is lost.
+// A build released before the protocol existed reads no numbers and
+// refuses nothing. Given a table of this version it fails to decode the
+// block files and reports a decode error against a data file, rather than
+// the real cause. If it appends to the table, its commit records no
+// protocol, and this build refuses the table from then on with
+// ErrOldFormat: the mix is caught, loudly, and a full refresh rebuilds
+// it.
 //
 // # Dynamic tables
 //
@@ -168,10 +98,10 @@
 // with Writer.CommitRows (or RowSink) and read with RowSnapshot and Rows.
 // Every commit records the schema version its rows use, and a commit that
 // changes the schema (and every checkpoint) records the schema itself, so
-// SchemaHistory can list the versions. Rows are stored by position as
-// {"w": <weight>, "r": [<values>]} with a kind-preserving value encoding
-// (see rowcodec.go), so a row reads back exactly as it was written, and a
-// row written under an older schema is the same row under a newer one. The
+// SchemaHistory can list the versions. Rows are stored by position, and
+// the block format keeps the kind of every value, so a row reads back
+// exactly as it was written, and a row written under an older schema is
+// the same row under a newer one. The
 // schema only grows: appended columns and widened kinds; anything else is a
 // breaking change that needs a full refresh. Typed and dynamic commits never
 // mix in one table.

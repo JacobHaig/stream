@@ -3,6 +3,7 @@ package table
 import (
 	"context"
 	"iter"
+	"slices"
 
 	"github.com/uhstray-io/stream/zset"
 )
@@ -128,13 +129,20 @@ func readDelta[T comparable](ctx context.Context, s *store, c Commit, into zset.
 	return into, nil
 }
 
-// readFile appends the changes of one data file to into.
+// readFile appends the changes of one data file of a typed table to into,
+// each row decoded as T.
 func readFile[T comparable](ctx context.Context, tableStore *store, addFile AddFile, into zset.Batch[T]) (zset.Batch[T], error) {
-	err := eachLine(ctx, tableStore, addFile, func(change typedLine[T]) error {
-		if change.W != 0 {
-			into = append(into, zset.Change[T]{Row: change.R, Weight: change.W})
+	stored, err := readRowFile(ctx, tableStore, addFile, nil)
+	if err != nil {
+		return nil, err
+	}
+	into = slices.Grow(into, len(stored))
+	for index, change := range stored {
+		value, err := decodeTyped[T](change.Row)
+		if err != nil {
+			return nil, tableStore.errorf("data file %s: change %d: %w", addFile.Path, index+1, err)
 		}
-		return nil
-	})
-	return into, err
+		into = append(into, zset.Change[T]{Row: value, Weight: change.Weight})
+	}
+	return into, nil
 }

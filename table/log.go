@@ -64,10 +64,9 @@ type Commit struct {
 	// MinReaderVersion and MinWriterVersion are the table's protocol at
 	// this version: the lowest reader version that reads the table
 	// correctly here, and the lowest writer version that may append to
-	// it. Every commit records the protocol the table has with it, so the
-	// latest commit alone gives it, and a checkpoint speaks for every
-	// version it stands for. Both are absent on commits written before
-	// the protocol existed, which means version 1. See protocol.go.
+	// it. Every commit records the protocol of the build that wrote it.
+	// Both are absent on commits written before the protocol existed,
+	// which means version 1, and such a table is refused. See protocol.go.
 	MinReaderVersion int `json:"minReaderVersion,omitempty"`
 	MinWriterVersion int `json:"minWriterVersion,omitempty"`
 	// Timestamp is when the writer created the commit.
@@ -299,23 +298,21 @@ func (s *store) listLatest(ctx context.Context) (int64, error) {
 // ordered write: it lands after the data files it names, which were
 // written before it.
 //
-// was is the table's protocol at the version before c, and fileFormat the
-// format version of the data files c adds (jsonLinesFormat when it adds
-// none). claim records on c the protocol the table has with it, which is
-// was raised by every registered feature c uses, and refuses to write at
-// all when this build is too old to be that writer. Every commit is
-// written here, so neither the raise nor the refusal can be skipped by a
-// new way of building one.
+// was is the table's protocol at the version before c. claim refuses to
+// write at all when this build may not append to such a table, and
+// records on c the protocol of this build. Every commit is written here,
+// so neither the refusal nor the record can be skipped by a new way of
+// building one.
 //
 // A caller writes its data file before it claims, so a refusal leaves
 // that file an orphan, which Vacuum collects. In practice the reader
 // guard in readCommit has already refused: every path to a commit reads
 // the log first.
-func (s *store) claim(ctx context.Context, c Commit, was protocolVersions, fileFormat int) (Commit, int64, error) {
-	c = withProtocol(c, was, fileFormat)
-	if err := s.checkWritable(protocolOf(c), c.Version); err != nil {
+func (s *store) claim(ctx context.Context, c Commit, was protocolVersions) (Commit, int64, error) {
+	if err := s.checkWritable(was, c.Version); err != nil {
 		return c, 0, err
 	}
+	c = withProtocol(c)
 	if c.Adds == nil {
 		c.Adds = []AddFile{}
 	}
@@ -357,7 +354,7 @@ type state struct {
 // from v to the latest checkpoint (or version 1), then applies the commits
 // forwards.
 func (s *store) stateAt(ctx context.Context, v int64) (state, error) {
-	st := state{version: v, writers: map[WriterID]WriterEpoch{}, noRemovals: true, rowsKnown: v == 0, versions: protocolV1}
+	st := state{version: v, writers: map[WriterID]WriterEpoch{}, noRemovals: true, rowsKnown: v == 0}
 	var commits []Commit
 	for u := v; u >= 1; u-- {
 		c, err := s.mustReadCommit(ctx, u)
