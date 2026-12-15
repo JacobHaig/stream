@@ -72,7 +72,7 @@ func (pipeline *pipe) applyFreshness() error {
 		if err != nil {
 			return fmt.Errorf("schedule: pipeline %s, table %s: %w", pipeline.name, info.Name, err)
 		}
-		declaration := own.Inherit(pipeline.fresh)
+		declaration := freshness.Resolve(own, pipeline.fresh)
 		if err := declaration.Validate(); err != nil {
 			return fmt.Errorf("schedule: pipeline %s, table %s: %w", pipeline.name, info.Name, err)
 		}
@@ -129,7 +129,7 @@ func (pipeline *pipe) tableFreshness(info *observe.TableInfo) freshness.Declarat
 		// fixed here, so fall back to the pipeline's declaration.
 		return pipeline.fresh
 	}
-	return own.Inherit(pipeline.fresh)
+	return freshness.Resolve(own, pipeline.fresh)
 }
 
 // readsOfTable returns the sources a table reads, directly or through
