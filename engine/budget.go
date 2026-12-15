@@ -125,8 +125,23 @@ func replayBudget(tracker *budget.Tracker, event Event) {
 	}
 }
 
+// sourceRows is what rows_per_epoch counts: the changes the epoch read from
+// its sources. Counting the changes written to tables instead would count
+// a row once for every table it reaches, so the same input would cost more
+// in a pipeline with a view over its streaming table than in one without.
+// Every pipeline, typed, dynamic or SQL, reads its sources through
+// readStat, and so does a recompute, which counts the history it reads
+// again.
+func (run *runner) sourceRows() int64 {
+	var rows int64
+	for _, stat := range run.reads {
+		rows += stat.rows
+	}
+	return rows
+}
+
 // measureEpoch reads what the epoch that just committed used, for the
-// dimensions the budget names and no others.
+// dimensions the budget names and no others. rows is sourceRows.
 func (run *runner) measureEpoch(ctx context.Context, tracker *budget.Tracker, rows int64,
 	took time.Duration, process *EpochMetrics) (budget.Usage, int64, error) {
 	usage := budget.Usage{}

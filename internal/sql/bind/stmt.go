@@ -148,10 +148,10 @@ func policy(v ast.Violation) plan.Policy {
 	switch v {
 	case ast.ViolationDropRow:
 		return plan.Drop
-	case ast.ViolationFailUpdate:
-		return plan.Fail
 	case ast.ViolationQuarantine:
 		return plan.Quarantine
+	case ast.ViolationFailUpdate:
+		return plan.Fail
 	}
 	return plan.Warn
 }

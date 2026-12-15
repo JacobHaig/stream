@@ -326,12 +326,12 @@ type Policy = plan.Policy
 const (
 	Warn = plan.Warn // keep the row and count it
 	Drop = plan.Drop // drop the row and count it
-	Fail = plan.Fail // stop the update
 	// Quarantine keeps the row out of the table and writes it to the
 	// table's quarantine table, with the names of the rules it broke. The
 	// quarantine table is committed with the epoch, so a reader sees the
 	// kept-out rows exactly when it sees the rows that were let through.
 	Quarantine = plan.Quarantine
+	Fail       = plan.Fail // stop the update
 )
 
 // Expect adds a named rule that rows entering the table must meet. cond is

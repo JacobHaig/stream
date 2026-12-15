@@ -1260,7 +1260,7 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 	}
 	// The epoch is durable, so what it cost can be measured and judged
 	// without any risk to it. A budget never cuts an epoch short.
-	r.applyBudget(ctx, epoch, rows, took, process)
+	r.applyBudget(ctx, epoch, r.sourceRows(), took, process)
 	r.e.setStatus(r.def, func(s *Status) {
 		s.LastEpoch = epoch
 		s.LastCommit = time.Now()

@@ -251,7 +251,7 @@ what to do when it is passed:
 | `memory` | bytes (`4GiB`) | an estimate: the process heap at the end of an epoch |
 | `storage` | bytes | exactly: every byte the pipeline's tables and checkpoints hold |
 | `epoch_duration` | a duration | exactly |
-| `rows_per_epoch` | a count | exactly |
+| `rows_per_epoch` | a count | exactly: the changes an epoch read from its sources, each once |
 | `s3_requests` | a count | exactly, charged to the pipeline that made the call |
 | `egress_bytes` | bytes | exactly |
 

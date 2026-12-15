@@ -2,7 +2,7 @@
 
 A cost budget stopping a pipeline that costs more than it was allowed, and
 what happens on either side of that line. The program runs the same input
-through two pipelines: one with no budget, one that may commit two rows an
+through two pipelines: one with no budget, one that may read two rows an
 epoch before it pauses.
 
 ```sh
@@ -20,21 +20,21 @@ Budget on 'budgeted': rows_per_epoch 2 per epoch, pause when passed, warn at 80%
 
 First run
   plain     idle     no budget
-  budgeted  paused   rows_per_epoch 9/2 paused (held by rows_per_epoch)
+  budgeted  paused   rows_per_epoch 6/2 paused (held by rows_per_epoch)
 
-  The limit is 2 rows an epoch and the epoch that passed it committed 9
-  (every row of every table, the materialized view included).
+  The limit is 2 rows an epoch and the epoch that passed it read 6
+  (each order once, though it reached a table and a materialized view).
   It committed whole, which is the one-epoch overshoot a budget allows:
   a pipeline is never stopped part way through an epoch.
 
 Restart
   The service stopped. Starting a new one over the same checkpoints.
-  budgeted  paused   rows_per_epoch 9/2 paused (held by rows_per_epoch)
+  budgeted  paused   rows_per_epoch 6/2 paused (held by rows_per_epoch)
   Asked it to run anyway: nothing ran, and it still holds the 6 orders
   the epoch before the pause committed.
 
 Resume
-  budgeted  idle     rows_per_epoch 9/2 warned
+  budgeted  idle     rows_per_epoch 6/2 warned
 
 Result
   plain spend_per_customer:
