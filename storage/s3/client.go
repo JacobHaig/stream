@@ -3,8 +3,9 @@
 // third-party dependencies.
 //
 // It implements the operations the Bucket contract needs: ListObjectsV2,
-// GetObject, HeadObject, PutObject (with If-None-Match: * for PutIfAbsent)
-// and DeleteObject, signed with AWS Signature Version 4. It supports
+// GetObject (whole, or one byte range with a Range header), HeadObject,
+// PutObject (with If-None-Match: * for PutIfAbsent) and DeleteObject,
+// signed with AWS Signature Version 4. It supports
 // virtual-hosted and path-style addressing, custom endpoints, session
 // tokens, and retries with exponential backoff and jitter.
 //

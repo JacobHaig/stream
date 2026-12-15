@@ -64,6 +64,7 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0009](2026/2026-12.md#adr-0009--save-operator-state-per-node-as-a-full-snapshot-plus-deltas-listed-in-a-manifest-per-epoch) | Operator state saved per node: full snapshot plus deltas, with a manifest per epoch | Accepted | 2026-12 |
 | [ADR-0012](2026/2026-12.md#adr-0012--split-large-batches-into-parallel-parts-whose-output-does-not-depend-on-the-number-of-cores-user-functions-must-be-pure) | Parallel parts inside operators, output independent of core count; UDFs must be pure | Accepted | 2026-12 |
 | [ADR-0018](2026/2026-12.md#adr-0018--audit-an-epochs-output-between-compute-and-commit-and-keep-the-rows-a-rule-holds-back-in-a-quarantine-table) | Audit an epoch between compute and commit; rows a rule holds back go to a quarantine table committed with the epoch | Proposed | 2026-12 |
+| [ADR-0022](2026/2026-12.md#adr-0022--read-a-source-larger-than-the-node-in-chunks-across-epochs-and-keep-the-epoch-the-unit-of-atomic-ingestion) | A source larger than the node is read a chunk per epoch; the epoch stays the unit of atomic ingestion | Proposed | 2026-12 |
 
 ### Dependencies
 
@@ -101,4 +102,4 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 
 | Year | Decisions | Index |
 |------|-----------|-------|
-| 2026 | 18 | [2026/INDEX.md](2026/INDEX.md) |
+| 2026 | 19 | [2026/INDEX.md](2026/INDEX.md) |

@@ -199,13 +199,18 @@ func (reader *RowsSource) waiting(ctx context.Context, from []byte) (waiting, er
 	if err != nil {
 		return waiting{}, err
 	}
-	revision, same := reader.idle.unchanged(ctx, bucket, from)
-	if same {
-		return waiting{}, nil
-	}
 	start, err := decodeRowsOffset(from)
 	if err != nil {
 		return waiting{}, reader.errorf("%w", err)
+	}
+	// A file read in chunks is work the folder's revision cannot see: the
+	// folder has not changed, and there is still a chunk to read.
+	var revision string
+	if start.Partial == nil {
+		var same bool
+		if revision, same = reader.idle.unchanged(ctx, bucket, from); same {
+			return waiting{}, nil
+		}
 	}
 	files, bytes, oldest, held, err := backlog(ctx, bucket, reader.cfg, start.readState, &reader.set, reader.errorf)
 	if err != nil {
@@ -293,7 +298,7 @@ func (s *RowsSource) initialSchema(ctx context.Context) (*row.Schema, error) {
 	if err != nil {
 		return nil, err
 	}
-	schema, err := s.decodeFiles(ctx, b, row.MustSchema(), row.AddNewColumns, files, s.cfg.onSkip, func([]row.Row) {})
+	schema, err := s.decodeFiles(ctx, b, row.MustSchema(), row.AddNewColumns, files, s.cfg.onSkip, func([]row.Row) {}, true)
 	if err != nil {
 		return nil, err
 	}
@@ -328,24 +333,48 @@ func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	rev, same := s.idle.unchanged(ctx, b, from)
-	if same {
-		return from, nil
+	// A file read in chunks is work the folder's revision cannot see: the
+	// folder has not changed, and there is still a chunk to read.
+	var rev string
+	if start.Partial == nil {
+		var same bool
+		if rev, same = s.idle.unchanged(ctx, b, from); same {
+			return from, nil
+		}
 	}
 	added, more, scan, err := listNewMore(ctx, b, s.cfg, start.readState, &s.set, s.errorf)
 	if err != nil {
 		return nil, err
 	}
-	s.idle.listed(rev, from, len(added) == 0 && !scan.held)
-	if len(added) == 0 {
+	plan := planEpoch(s.cfg, s.format.Name, start.readState, added)
+	s.idle.listed(rev, from, len(added) == 0 && !scan.held && !plan.chunked())
+	if !plan.chunked() && len(plan.files) == 0 {
 		return from, nil
 	}
 	skips := skipCounter{onSkip: s.cfg.onSkip}
-	rows, end, err := s.nextEpoch(ctx, from, base, added, &skips)
+	skips.reportRecordsTo(ctx, s.cfg, &s.skips, s.name)
+	var rows zset.Batch[row.Row]
+	var end *row.Schema
+	var after readState
+	var passed []readSetEntry
+	if plan.chunked() {
+		rows, end, after, passed, err = s.nextChunkEpoch(ctx, b, scan, plan, base, &skips)
+		more = false // a chunk is one epoch's work; there is nothing to read ahead
+	} else {
+		rows, end, err = s.nextEpoch(ctx, from, base, plan.files, &skips)
+		if err == nil {
+			after, passed = scan.next(plan.files)
+		}
+	}
+	if err == nil {
+		err = skips.err
+	}
 	if err != nil {
 		return nil, err
 	}
-	after, passed := scan.next(added)
+	if err := s.checkSchemaPolicy(len(from) == 0, base, end); err != nil {
+		return nil, err
+	}
 	if after.Segments, err = s.set.extend(ctx, after.Segments, passed); err != nil {
 		return nil, s.errorf("%w", err)
 	}
@@ -365,6 +394,100 @@ func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 		s.prefetch(ctx, b, to, after, end)
 	}
 	return to, nil
+}
+
+// nextChunkEpoch reads the next chunk of a file too large to read whole,
+// decodes it from schema base, and returns its rows, the schema after it
+// and the read state the epoch ends at.
+// A chunk that fails is read again, up to the configured number of
+// retries, before the ingestion gives up on it. What happens then is the
+// ingestion mode's answer: Strict fails the epoch, so nothing of it is
+// committed, while Permissive leaves out as much as the skip mode says and
+// carries on with the next chunk.
+func (src *RowsSource) nextChunkEpoch(ctx context.Context, bucket storage.Bucket, scan *walk, plan epochPlan,
+	base *row.Schema, skips *skipCounter) (zset.Batch[row.Row], *row.Schema, readState, []readSetEntry, error) {
+	failed := func(err error) (zset.Batch[row.Row], *row.Schema, readState, []readSetEntry, error) {
+		return nil, nil, readState{}, nil, err
+	}
+	var body []byte
+	var rest *partialRead
+	err := readUnit(ctx, src.cfg, &src.skips, func() (err error) {
+		body, rest, err = plan.readChunk(ctx, bucket, src.cfg, src.format.Name, src.errorf)
+		return err
+	})
+	if err != nil {
+		// The chunk's bytes could not be read, so where it ends is not
+		// known and the chunk after it cannot be found. Leaving this one
+		// out therefore means leaving out the rest of the file.
+		if !src.cfg.skipsUnit(err) {
+			return failed(err)
+		}
+		if report := skipRestOfFile(ctx, src.cfg, &src.skips, src.name, plan.partial, err); report != nil {
+			return failed(report)
+		}
+		after, passed := plan.advanceDropping(scan, nil, true)
+		return nil, base, after, passed, nil
+	}
+	rng := fileRange{file: plan.partial.File, start: plan.partial.Done,
+		end: plan.partial.Done + int64(len(body)), lines: plan.partial.Lines}
+	var rows zset.Batch[row.Row]
+	var end *row.Schema
+	err = readUnit(ctx, src.cfg, &src.skips, func() (err error) {
+		rows, end, err = src.decodeChunk(ctx, bucket, base, rng, body, skips.add)
+		return err
+	})
+	if err == nil {
+		err = skips.err
+	}
+	if err != nil {
+		if !src.cfg.skipsUnit(err) {
+			return failed(err)
+		}
+		report, dropped := error(nil), false
+		if src.cfg.skipMode == SkipFile {
+			report, rest, dropped = skipRestOfFile(ctx, src.cfg, &src.skips, src.name, plan.partial, err), nil, true
+		} else {
+			report = skipSegment(ctx, src.cfg, &src.skips, src.name, rng, err)
+		}
+		if report != nil {
+			return failed(report)
+		}
+		after, passed := plan.advanceDropping(scan, rest, dropped)
+		return nil, base, after, passed, nil
+	}
+	after, passed := plan.advance(scan, rest)
+	return rows, end, after, passed, nil
+}
+
+// decodeChunk decodes one chunk of a file too large to read whole, from
+// schema base, and returns its rows and the schema after it. body is the
+// chunk's bytes when the caller has them already, nil to read them.
+//
+// The chunks of a file are decoded one after another, each from the schema
+// the one before it ended with, exactly as the files of an epoch are. So
+// the rows of the chunks are the rows of the whole file, in the same order.
+func (src *RowsSource) decodeChunk(ctx context.Context, bucket storage.Bucket, base *row.Schema, rng fileRange,
+	body []byte, onSkip func(*BadRecordError)) (zset.Batch[row.Row], *row.Schema, error) {
+	data, shift, err := chunkData(ctx, bucket, src.cfg, rng, src.format.Name, body, src.errorf)
+	if err != nil {
+		return nil, nil, err
+	}
+	skipped := func(bad *BadRecordError) {
+		shiftLines(bad, int(shift))
+		if onSkip != nil {
+			onSkip(bad)
+		}
+	}
+	rows, end, err := src.decodeData(rng.file.Key, data, base, src.cfg.mode, skipped)
+	if err != nil {
+		shiftLines(err, int(shift))
+		return nil, nil, src.badRecord(err)
+	}
+	out := make(zset.Batch[row.Row], 0, len(rows))
+	for _, decoded := range rows {
+		out = append(out, zset.Change[row.Row]{Row: decoded, Weight: 1})
+	}
+	return normalize(out, end), end, nil
 }
 
 // A backlog is read in several epochs. While the engine runs one epoch,
@@ -457,8 +580,13 @@ func (s *RowsSource) Read(ctx context.Context, from, to []byte) (dataflow.RowBat
 			return dataflow.RowBatch{}, err
 		}
 	}
-	s.read.Record(from, to, sizeOf(files))
-	if len(files) == 0 {
+	rng, chunked, err := epochRange(start.readState, end.readState, s.errorf)
+	if err != nil {
+		return dataflow.RowBatch{}, err
+	}
+	files = withoutKey(withoutRange(files, rng, chunked), end.Dropped)
+	s.read.Record(from, to, sizeOf(files)+rangeSize(rng, chunked))
+	if !chunked && len(files) == 0 {
 		return dataflow.RowBatch{Schema: start.Schema}, nil
 	}
 	if len(from) > 0 && start.Schema.Fingerprint() != end.Base.Fingerprint() {
@@ -482,7 +610,27 @@ func (s *RowsSource) Read(ctx context.Context, from, to []byte) (dataflow.RowBat
 		}
 		var evolved *row.Schema
 		skips := skipCounter{onSkip: s.cfg.onSkip}
-		rows, evolved, err = s.decodeEpoch(ctx, b, end.Base, files, skips.add)
+		skips.reportRecordsTo(ctx, s.cfg, &s.skips, s.name)
+		if chunked {
+			err = readUnit(ctx, s.cfg, &s.skips, func() (err error) {
+				rows, evolved, err = s.decodeChunk(ctx, b, end.Base, rng, nil, skips.add)
+				return err
+			})
+			if err != nil && s.cfg.skipsUnit(err) {
+				// The epoch left this chunk out when it was planned, and
+				// its offset pinned the schema it started from. Reading
+				// the epoch again leaves the same chunk out.
+				if report := skipSegment(ctx, s.cfg, &s.skips, s.name, rng, err); report != nil {
+					return dataflow.RowBatch{}, report
+				}
+				rows, evolved, err = nil, end.Base, nil
+			}
+		} else {
+			rows, evolved, err = s.decodeEpoch(ctx, b, end.Base, files, skips.add)
+		}
+		if err == nil {
+			err = skips.err
+		}
 		if err != nil {
 			return dataflow.RowBatch{}, err
 		}
@@ -508,7 +656,7 @@ func (s *RowsSource) decodeEpoch(ctx context.Context, b storage.Bucket, base *ro
 	schema, err := s.decodeFiles(ctx, b, base, s.cfg.mode, files, onSkip, func(rows []row.Row) {
 		parts = append(parts, rows)
 		total += len(rows)
-	})
+	}, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -527,12 +675,23 @@ func (s *RowsSource) decodeEpoch(ctx context.Context, b storage.Bucket, base *ro
 // (see decodeOrdered), whole or in parts (see units); the rows, the schema,
 // the errors and the calls of the onSkip callback are those of decoding
 // the files one after another.
-func (s *RowsSource) decodeFiles(ctx context.Context, b storage.Bucket, start *row.Schema, mode row.Evolution, files []fileEntry, onSkip func(*BadRecordError), keep func([]row.Row)) (*row.Schema, error) {
+func (s *RowsSource) decodeFiles(ctx context.Context, b storage.Bucket, start *row.Schema, mode row.Evolution, files []fileEntry, onSkip func(*BadRecordError), keep func([]row.Row), prefixOnly bool) (*row.Schema, error) {
 	type unitRows struct {
 		rows    []row.Row
 		skipped []*BadRecordError
+		// dropped is set for a file a permissive ingestion left out whole.
+		dropped error
 	}
-	units := s.units(files)
+	// Inferring the initial schema reads the sample with the same
+	// settings, but what it leaves out is not what the ingestion leaves
+	// out: an epoch that reads these files counts and reports their
+	// skipped input itself. So the sample keeps its own tally and reaches
+	// no quarantine.
+	sampleCfg, tally := s.cfg, &s.skips
+	if prefixOnly {
+		sampleCfg.quarantine, tally = nil, &skipTally{}
+	}
+	units := s.units(files, prefixOnly)
 	shared := make([]sharedFile, len(files)) // the content of the files decoded in parts
 	workers := decodeWorkers(len(units))
 	cfg := orderedConfig{workers: workers, window: 4 * workers, budget: s.cfg.maxBytes,
@@ -543,15 +702,26 @@ func (s *RowsSource) decodeFiles(ctx context.Context, b storage.Bucket, start *r
 			var out unitRows
 			skipped := func(bad *BadRecordError) { out.skipped = append(out.skipped, bad) }
 			var end *row.Schema
-			var err error
-			if u.parts == 1 {
-				out.rows, end, err = s.decodeFile(ctx, b, files[u.file], from, mode, skipped)
-			} else {
-				out.rows, end, err = s.decodePart(ctx, b, files[u.file], &shared[u.file], u.part, u.parts, from, mode, skipped)
+			err := readUnit(ctx, sampleCfg, tally, func() (err error) {
+				out.rows, out.skipped = nil, nil
+				if u.parts == 1 {
+					out.rows, end, err = s.decodeFile(ctx, b, files[u.file], from, mode, skipped, prefixOnly)
+				} else {
+					out.rows, end, err = s.decodePart(ctx, b, files[u.file], &shared[u.file], u.part, u.parts, from, mode, skipped)
+				}
+				return err
+			})
+			if err != nil && s.cfg.skipsUnit(err) {
+				// A file read in one piece is one segment, so SkipSegment
+				// and SkipFile both leave out the file (see units).
+				return unitResult[*row.Schema, unitRows]{out: unitRows{dropped: err}, end: from}
 			}
 			return unitResult[*row.Schema, unitRows]{out: out, end: end, err: err}
 		},
-		func(_ int, out unitRows) error {
+		func(i int, out unitRows) error {
+			if out.dropped != nil {
+				return skipWholeFile(ctx, sampleCfg, tally, s.name, files[units[i].file], out.dropped)
+			}
 			if onSkip != nil {
 				for _, bad := range out.skipped {
 					onSkip(bad)
@@ -579,10 +749,16 @@ const minPartBytes = 256 << 10
 // file still uses every core. A part is the lines that start in its share
 // of the bytes, and it is decoded from the schema the part before it ended
 // with, so the parts give what the whole file gives.
-func (s *RowsSource) units(files []fileEntry) []decodeUnit {
+func (s *RowsSource) units(files []fileEntry, prefixOnly bool) []decodeUnit {
 	units := make([]decodeUnit, 0, len(files))
 	procs := runtime.GOMAXPROCS(0)
-	split := s.format.lineRecords && len(files) < procs
+	// A permissive ingestion that leaves out a whole file needs the file
+	// to be one unit, so that leaving the unit out leaves out the file and
+	// not a part of it.
+	// Splitting a file into parts reads the whole file, so a read that may
+	// only take a prefix of it (schema inference over a file larger than
+	// the node) takes each file as one unit.
+	split := s.format.lineRecords && len(files) < procs && !s.cfg.skipsUnits() && !prefixOnly
 	var total int64
 	for _, f := range files {
 		total += f.Size
@@ -615,7 +791,19 @@ func sameSchema(a, b *row.Schema) bool {
 // decodeFile reads one file from schema in the given mode and returns its
 // rows and the evolved schema, applying the bad-record policy. Skipped
 // records are passed to skipped (and not to the onSkip option).
-func (s *RowsSource) decodeFile(ctx context.Context, b storage.Bucket, f fileEntry, schema *row.Schema, mode row.Evolution, skipped func(*BadRecordError)) ([]row.Row, *row.Schema, error) {
+func (s *RowsSource) decodeFile(ctx context.Context, b storage.Bucket, f fileEntry, schema *row.Schema, mode row.Evolution, skipped func(*BadRecordError), prefixOnly bool) ([]row.Row, *row.Schema, error) {
+	if prefixOnly && s.cfg.splits(f.Size, s.format.Name) {
+		// Inferring a schema from a file larger than the node may hold
+		// would defeat the memory bound before a single chunk had been
+		// planned. The first chunk of the file is what the inference
+		// sees; a guess made from the first files does not need more.
+		data, _, err := nextChunk(ctx, b, s.cfg, partialRead{File: f}, quotedFields(s.format.Name), s.errorf)
+		if err != nil {
+			return nil, nil, err
+		}
+		rows, end, err := s.decodeData(f.Key, data, schema, mode, skipped)
+		return rows, end, s.badRecord(err)
+	}
 	var buf *[]byte
 	if s.format.ownsNoBytes {
 		buf = fileBuffers.get(f.Size)

@@ -162,8 +162,9 @@ owner's personal account since 2026-12-08). The Go module path is still
 
 - Non-trivial change → branch → PR. CodeRabbit reviews are wired up
   (`.coderabbit.yaml`); every check runs locally before
-  the push (`scripts/check.sh`, through the pre-push hook). GitHub Actions
-  only runs `go build ./...` once a day, to save Actions minutes (issue #1).
+  the push (`scripts/check.sh`, through the pre-push hook). Nothing runs on
+  GitHub Actions: the owner has switched CI off until further notice, so do
+  not add, change or trigger a workflow.
 - Cross-review by a different-vendor agent before requesting human review.
 - Required reviews on `main`: branch protection is not set up yet on the
   GitHub repo.
