@@ -390,10 +390,11 @@ func TestLineageChangesNothingAPipelineCommits(t *testing.T) {
 	}
 	// Running the same definition again commits nothing new: the pipeline
 	// uses no new feature, so it behaves exactly as before. Each run
-	// writes its own history file under events/, as it always did.
+	// writes its own history file under events/, as it always did, and
+	// takes its own generation of the checkpoint lease.
 	runProjectPlain(t, dir)
 	for _, line := range lakeListing(t, filepath.Join(dir, lakeDir)) {
-		if strings.Contains(line, "/events/") {
+		if strings.Contains(line, "/events/") || strings.Contains(line, "/_lease/") {
 			continue
 		}
 		if !slices.Contains(before, line) {
