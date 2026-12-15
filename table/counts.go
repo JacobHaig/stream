@@ -1,9 +1,7 @@
 package table
 
 import (
-	"context"
 	"io"
-	"sync"
 )
 
 // counts are the changes that an encoder wrote to a data file.
@@ -19,20 +17,6 @@ func (n *counts) add(weight int64) {
 	} else {
 		n.removed -= weight
 	}
-}
-
-// fileWeights returns the counts of a data file. Only commits written
-// before the log recorded counts need it.
-func (tableStore *store) fileWeights(ctx context.Context, addFile AddFile) (counts, error) {
-	rows, err := readRowFile(ctx, tableStore, addFile, nil)
-	if err != nil {
-		return counts{}, err
-	}
-	var weights counts
-	for _, change := range rows {
-		weights.add(change.Weight)
-	}
-	return weights, nil
 }
 
 // checkAdd fails if a data file does not hold what its commit recorded for
@@ -63,91 +47,4 @@ func (counter *countingReader) Read(buf []byte) (int, error) {
 	readCount, err := counter.reader.Read(buf)
 	counter.bytesRead += int64(readCount)
 	return readCount, err
-}
-
-// liveRows returns the live row count of version v (0 for version 0) by
-// summing the weights of its live data files. Writers use it once for a
-// table whose latest commit predates row counts.
-func (s *store) liveRows(ctx context.Context, v int64) (int64, error) {
-	if v == 0 {
-		return 0, nil
-	}
-	st, err := s.stateAt(ctx, v)
-	if err != nil {
-		return 0, err
-	}
-	var rows int64
-	for _, f := range st.live {
-		fileCounts, err := s.fileWeights(ctx, f)
-		if err != nil {
-			return 0, err
-		}
-		rows += fileCounts.added - fileCounts.removed
-	}
-	return rows, nil
-}
-
-// legacyKey names a commit that has no row counts in the log.
-type legacyKey struct {
-	loc, tableID string
-	version      int64
-}
-
-// legacyCounts caches the counts computed for such commits, so that Log
-// reads their data files once per process. A version's content never
-// changes for a given table id, so entries never go stale.
-var legacyCounts sync.Map // legacyKey -> [3]int64{added, removed, rows}
-
-// fillCounts sets RowsAdded, RowsRemoved and Rows on the commits of log
-// (all the versions of one table, oldest first) that predate row counts.
-// Commits that have them are left alone, and their Rows carries forward.
-// For the others it reads the commit's added data files (or, for a
-// checkpoint, carries the count forward), once per process.
-func (s *store) fillCounts(ctx context.Context, log []Commit) error {
-	var rows int64
-	for i := range log {
-		c := &log[i]
-		if c.Rows != nil {
-			rows = *c.Rows
-			continue
-		}
-		key := legacyKey{NormalizeLocation(s.loc), c.TableID, c.Version}
-		if v, ok := legacyCounts.Load(key); ok {
-			got := v.([3]int64)
-			c.RowsAdded, c.RowsRemoved, rows = got[0], got[1], got[2]
-			c.Rows = new(rows)
-			continue
-		}
-		if c.Checkpoint {
-			// A checkpoint lists every live file, so its row count comes
-			// from them. Carrying the count forward would give the same
-			// answer, but only when the log still holds every commit
-			// before it, and CleanLog deletes the oldest ones.
-			var live counts
-			for _, file := range c.Adds {
-				weights, err := s.fileWeights(ctx, file)
-				if err != nil {
-					return err
-				}
-				live.added += weights.added
-				live.removed += weights.removed
-			}
-			rows = live.added - live.removed
-		} else {
-			var n counts
-			for _, a := range c.Adds {
-				fileCounts, err := s.fileWeights(ctx, a)
-				if err != nil {
-					return err
-				}
-				n.added += fileCounts.added
-				n.removed += fileCounts.removed
-			}
-			c.RowsAdded, c.RowsRemoved = n.added, n.removed
-			rows += n.added - n.removed
-		}
-		c.Rows = new(rows)
-		legacyCounts.Store(key, [3]int64{c.RowsAdded, c.RowsRemoved, rows})
-	}
-	return nil
 }

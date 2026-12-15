@@ -189,7 +189,7 @@ func RowPreview(ctx context.Context, location string, limit int) (schema *row.Sc
 		return nil, 0, nil, 0, s.errorf("the table is typed (it has no schema): read it with Snapshot")
 	}
 	limit = max(limit, 0)
-	if st.noRemovals && st.rowsKnown {
+	if st.noRemovals {
 		var got zset.Batch[row.Row]
 		for _, f := range st.live {
 			if len(got) >= limit {

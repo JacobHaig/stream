@@ -89,8 +89,8 @@ type Commit struct {
 	// the negated negative weights of the commit's changes (Z-set
 	// semantics: an update is one removal and one addition). Rows is the
 	// number of live rows after the commit: the sum of the weights of the
-	// table's contents. A checkpoint repeats Rows. Commits written before
-	// these counts existed have no Rows in the log; Log fills it in.
+	// table's contents. A checkpoint repeats Rows. Every commit records
+	// Rows, and readCommit refuses one that does not as corrupt.
 	//
 	// On a commit that rewrites files without changing the contents
 	// (Operation is OperationOptimize) RowsAdded and RowsRemoved describe
@@ -184,6 +184,9 @@ func (s *store) readCommit(ctx context.Context, v int64) (Commit, error) {
 	}
 	if err := s.checkReadable(protocolOf(c), v); err != nil {
 		return Commit{}, err
+	}
+	if c.Rows == nil {
+		return Commit{}, s.errorf("version %d records no row count (corrupt table)", v)
 	}
 	return c, nil
 }
@@ -336,12 +339,10 @@ type state struct {
 	live          []AddFile // in the order they were added
 	writers       map[WriterID]WriterEpoch
 
-	// rows is the live row count at the version, if rowsKnown (the commit
-	// recorded it). noRemovals is true if no live file holds a negative
-	// weight: they come from a checkpoint (consolidated) or from commits
-	// that recorded RowsRemoved == 0.
+	// rows is the live row count at the version. noRemovals is true if no
+	// live file holds a negative weight: they come from a checkpoint that
+	// records none, or from commits that recorded RowsRemoved == 0.
 	rows       int64
-	rowsKnown  bool
 	noRemovals bool
 
 	// versions is the table's protocol at the version: the highest any
@@ -354,7 +355,7 @@ type state struct {
 // from v to the latest checkpoint (or version 1), then applies the commits
 // forwards.
 func (s *store) stateAt(ctx context.Context, v int64) (state, error) {
-	st := state{version: v, writers: map[WriterID]WriterEpoch{}, noRemovals: true, rowsKnown: v == 0}
+	st := state{version: v, writers: map[WriterID]WriterEpoch{}, noRemovals: true}
 	var commits []Commit
 	for u := v; u >= 1; u-- {
 		c, err := s.mustReadCommit(ctx, u)
@@ -376,14 +377,10 @@ func (s *store) stateAt(ctx context.Context, v int64) (state, error) {
 		if c.Schema != nil {
 			st.schema, st.schemaVersion = c.Schema, c.SchemaVersion
 		}
-		if c.Rows != nil {
-			st.rows, st.rowsKnown = *c.Rows, true
-		} else {
-			st.rows, st.rowsKnown = 0, false
-		}
+		st.rows = *c.Rows
 		if c.Checkpoint {
 			st.noRemovals = !c.Retractions
-		} else if len(c.Adds) > 0 && (c.Rows == nil || c.RowsRemoved > 0) {
+		} else if len(c.Adds) > 0 && c.RowsRemoved > 0 {
 			st.noRemovals = false
 		}
 		if c.Checkpoint {
@@ -411,10 +408,7 @@ func (s *store) stateAt(ctx context.Context, v int64) (state, error) {
 // Log returns every commit still in the log of the table at location,
 // oldest first. It is meant for tools and dashboards; it reads the whole
 // log, and no data files. Every returned commit has RowsAdded, RowsRemoved
-// and Rows set: for commits written before the log recorded counts, Log
-// computes them from the data files of those commits, once per process (a
-// writer's next commit records the count, so later versions need no data
-// reads).
+// and Rows set, because every commit records them.
 //
 // CleanLog deletes entries past the retention period, so the first commit
 // returned is not always version 1. It is always a checkpoint when it is
@@ -440,9 +434,6 @@ func Log(ctx context.Context, location string) ([]Commit, error) {
 			return nil, err
 		}
 		out = append(out, c)
-	}
-	if err := s.fillCounts(ctx, out); err != nil {
-		return nil, err
 	}
 	return out, nil
 }

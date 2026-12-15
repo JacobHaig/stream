@@ -47,18 +47,17 @@ type Writer struct {
 	lastBytes  int64 // what the last Commit or CommitRows wrote; see LastCommitBytes
 	lastCommit CommitStats
 
-	// The live row count (sum of weights) as of version known, if
-	// rowsKnown. Version 0 (no table) has 0 rows.
-	rows      int64
-	rowsKnown bool
+	// The live row count (sum of weights) as of version known. Version 0
+	// (no table) has 0 rows.
+	rows int64
 
 	// The table's schema as of version known (dynamic tables only).
 	schema        *row.Schema
 	schemaVersion int64
 
 	// versions is the table's protocol: the highest any commit the writer
-	// has read records. The next commit carries it forward, raised by
-	// whatever features that commit itself uses.
+	// has read records. The next commit is refused when this build may
+	// not write it (see claim).
 	versions protocolVersions
 }
 
@@ -225,14 +224,6 @@ func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, w
 		if err != nil {
 			return 0, false, err
 		}
-		if !w.rowsKnown {
-			// The previous commit has no row count (it was written before
-			// counts existed): count the live rows once.
-			if w.rows, err = w.s.liveRows(ctx, w.known); err != nil {
-				return 0, false, err
-			}
-			w.rowsKnown = true
-		}
 		total := w.rows + n.added - n.removed
 		c := Commit{
 			Version:       w.known + 1,
@@ -293,9 +284,7 @@ func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, w
 func statsOf(commit Commit, dataBytes, logBytes int64) CommitStats {
 	stats := CommitStats{DataBytes: dataBytes, LogBytes: logBytes, FilesAdded: len(commit.Adds),
 		FilesRemoved: len(commit.Removes), Committed: true}
-	if commit.Rows != nil {
-		stats.Rows = *commit.Rows
-	}
+	stats.Rows = *commit.Rows
 	return stats
 }
 
@@ -352,11 +341,7 @@ func (w *Writer) observe(c Commit) {
 // observeRows updates the writer's live row count with commit c, the
 // latest commit it knows.
 func (w *Writer) observeRows(c Commit) {
-	if c.Rows != nil {
-		w.rows, w.rowsKnown = *c.Rows, true
-	} else {
-		w.rowsKnown = false
-	}
+	w.rows = *c.Rows
 }
 
 // writeData writes the changes to a new data file with write and returns
@@ -482,7 +467,7 @@ func (w *Writer) reset() {
 	w.loaded, w.tableID, w.known, w.last, w.has = false, "", 0, WriterEpoch{}, false
 	w.owner, w.hasOwner = WriterID{}, false
 	w.schema, w.schemaVersion = nil, 0
-	w.rows, w.rowsKnown = 0, false
+	w.rows = 0
 	w.versions = protocolVersions{}
 }
 

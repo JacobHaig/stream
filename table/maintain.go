@@ -51,13 +51,6 @@ const (
 // fills in Adds, Removes and whatever else its operation records.
 func (store *store) maintenanceCommit(ctx context.Context, current state, operation string) (Commit, error) {
 	rows := current.rows
-	if !current.rowsKnown {
-		// The latest commit predates row counts: count the live rows once.
-		var err error
-		if rows, err = store.liveRows(ctx, current.version); err != nil {
-			return Commit{}, err
-		}
-	}
 	return Commit{
 		Version:       current.version + 1,
 		TableID:       current.tableID,

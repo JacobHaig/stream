@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/uhstray-io/stream/row"
@@ -86,9 +87,8 @@ func TestRowCounts(t *testing.T) {
 	commitRows(t, w, 5, s, zset.Insert(r(6, "f")))
 	checkCounts(t, loc, "after compaction", 1, 0)
 
-	// A table written before counts existed: strip them from the log.
-	// Log computes them from the data files, and a new writer's next
-	// commit records the right count again.
+	// Every commit records its counts, so a log entry without them is
+	// corrupt, and readers and writers refuse it rather than guess.
 	logs, _ := filepath.Glob(filepath.Join(dir, "_log", "*.json"))
 	for _, p := range logs {
 		data, err := os.ReadFile(p)
@@ -100,32 +100,21 @@ func TestRowCounts(t *testing.T) {
 			t.Fatal(err)
 		}
 		delete(m, "rows")
-		delete(m, "rowsAdded")
-		delete(m, "rowsRemoved")
 		data, _ = json.Marshal(m)
 		if err := os.WriteFile(p, data, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	legacy, err := table.Log(ctx, loc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []int64{6, 4, 3, 3, 3, 4}
-	for i, c := range legacy {
-		if c.Rows == nil || *c.Rows != want[i] {
-			t.Fatalf("legacy version %d rows = %v, want %d", c.Version, deref(c.Rows), want[i])
-		}
-	}
-	if legacy[2].RowsAdded != 1 || legacy[2].RowsRemoved != 2 {
-		t.Fatalf("legacy version 3 = +%d -%d, want +1 -2", legacy[2].RowsAdded, legacy[2].RowsRemoved)
+	if _, err := table.Log(ctx, loc); err == nil || !strings.Contains(err.Error(), "no row count") {
+		t.Fatalf("Log of a table whose commits lost their counts gave %v; want a corrupt-table error", err)
 	}
 	w2, err := table.OpenWriter(ctx, loc, table.WriterID{Pipeline: "p", Table: "t"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	commitRows(t, w2, 6, s, zset.Delete(r(6, "f")))
-	checkCounts(t, loc, "after legacy", 0, 1)
+	if _, _, err := w2.CommitRows(ctx, 6, s, zset.Delete(r(6, "f"))); err == nil || !strings.Contains(err.Error(), "no row count") {
+		t.Fatalf("a commit on a table whose commits lost their counts gave %v; want a corrupt-table error", err)
+	}
 
 	// A full refresh: drop, then write the table again from scratch.
 	if err := table.Drop(ctx, loc); err != nil {
