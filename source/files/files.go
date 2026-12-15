@@ -130,8 +130,8 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/format"
+	"github.com/uhstray-io/stream/internal/nodemem"
 	"github.com/uhstray-io/stream/internal/readsize"
-	"github.com/uhstray-io/stream/nodemem"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 	_ "github.com/uhstray-io/stream/storage/s3" // so that s3:// URLs always work
@@ -149,8 +149,16 @@ type config struct {
 	settle   time.Duration
 	glob     string
 	open     storage.Opener
-	skip     bool
 	onSkip   func(*BadRecordError)
+
+	// What the ingestion does with input it cannot read (ingest.go).
+	ingestMode Mode
+	skipMode   SkipMode
+	retries    int
+	retriesSet bool
+	quarantine Quarantine
+	// How much the schema may change (schemapolicy.go). Rows only.
+	policy SchemaPolicy
 
 	// Rows only.
 	mode       row.Evolution
@@ -253,7 +261,9 @@ func Glob(pattern string) Option { return func(c *config) { c.glob = pattern } }
 // records on one line. An error that has no line number, and for CSV an
 // error on the first line of the file (the header), still fails the epoch.
 func SkipBadRecords(onSkip func(*BadRecordError)) Option {
-	return func(c *config) { c.skip, c.onSkip = true, onSkip }
+	return func(c *config) {
+		c.ingestMode, c.skipMode, c.onSkip = Permissive, SkipRecord, onSkip
+	}
 }
 
 // BadRecordError reports a record that could not be decoded: the file, the
@@ -393,12 +403,26 @@ func (s *source[T]) Latest(ctx context.Context, from typed.Offset) (typed.Offset
 	var passed []readSetEntry
 	var chunk []byte
 	if plan.chunked() {
-		rest, chunkErr := (*partialRead)(nil), error(nil)
-		chunk, rest, chunkErr = plan.readChunk(ctx, b, s.cfg, s.codec.Name(), s.errorf)
-		if chunkErr != nil {
+		var rest *partialRead
+		chunkErr := readUnit(ctx, s.cfg, &s.skips, func() (err error) {
+			chunk, rest, err = plan.readChunk(ctx, b, s.cfg, s.codec.Name(), s.errorf)
+			return err
+		})
+		switch {
+		case chunkErr == nil:
+			after, passed = plan.advance(scan, rest)
+		case !s.cfg.skipsUnit(chunkErr):
 			return from, chunkErr
+		default:
+			// The chunk's bytes could not be read, so where it ends is
+			// not known and the chunk after it cannot be found: leaving
+			// this one out means leaving out the rest of the file.
+			if report := skipRestOfFile(ctx, s.cfg, &s.skips, s.name, plan.partial, chunkErr); report != nil {
+				return from, report
+			}
+			chunk, after, passed = nil, readState{}, nil
+			after, passed = plan.advanceDropping(scan, nil, true)
 		}
-		after, passed = plan.advance(scan, rest)
 	} else {
 		after, passed = scan.next(plan.files)
 	}
@@ -609,7 +633,7 @@ func (s *source[T]) Read(ctx context.Context, from, to typed.Offset) (zset.Batch
 	if err != nil {
 		return nil, err
 	}
-	files = withoutRange(files, rng, chunked)
+	files = withoutKey(withoutRange(files, rng, chunked), upto.Dropped)
 	s.read.Record(from, to, sizeOf(files)+rangeSize(rng, chunked))
 	if chunked {
 		return s.readRange(ctx, b, rng, to)
@@ -622,27 +646,41 @@ func (s *source[T]) Read(ctx context.Context, from, to typed.Offset) (zset.Batch
 	type fileRows struct {
 		rows    []T
 		skipped []*BadRecordError
+		// dropped is set for a file a permissive ingestion left out whole.
+		dropped error
 	}
 	var out zset.Batch[T]
 	skips := skipCounter{onSkip: s.cfg.onSkip}
+	skips.reportRecordsTo(ctx, s.cfg, &s.skips, s.name)
 	workers := decodeWorkers(len(files))
-	cfg := orderedConfig{workers: workers, window: 4 * workers, budget: s.cfg.maxBytes,
+	cfg := orderedConfig{workers: workers, window: 4 * workers, budget: s.cfg.epochBytes(),
 		cost: func(i int) int64 { return files[i].Size }}
 	_, err = decodeOrdered(ctx, len(files), cfg, struct{}{}, func(struct{}, struct{}) bool { return true },
 		func(ctx context.Context, i int, _ struct{}) unitResult[struct{}, fileRows] {
 			var fr fileRows
-			rows, err := s.readFile(ctx, b, files[i], func(bad *BadRecordError) { fr.skipped = append(fr.skipped, bad) })
-			fr.rows = rows
+			err := readUnit(ctx, s.cfg, &s.skips, func() (err error) {
+				fr.rows, fr.skipped = nil, nil
+				fr.rows, err = s.readFile(ctx, b, files[i], func(bad *BadRecordError) { fr.skipped = append(fr.skipped, bad) })
+				return err
+			})
+			if err != nil && s.cfg.skipsUnit(err) {
+				// A file read in one piece is one segment, so SkipSegment
+				// and SkipFile both leave out the file.
+				return unitResult[struct{}, fileRows]{out: fileRows{dropped: err}}
+			}
 			return unitResult[struct{}, fileRows]{out: fr, err: err}
 		},
-		func(_ int, fr fileRows) error {
+		func(i int, fr fileRows) error {
+			if fr.dropped != nil {
+				return skipWholeFile(ctx, s.cfg, &s.skips, s.name, files[i], fr.dropped)
+			}
 			for _, bad := range fr.skipped {
 				skips.add(bad)
 			}
 			for _, r := range fr.rows {
 				out = append(out, zset.Change[T]{Row: r, Weight: 1})
 			}
-			return nil
+			return skips.err
 		})
 	if err != nil {
 		return nil, err
@@ -663,6 +701,7 @@ func (s *source[T]) readRange(ctx context.Context, bucket storage.Bucket, rng fi
 		return nil, err
 	}
 	skips := skipCounter{onSkip: s.cfg.onSkip}
+	skips.reportRecordsTo(ctx, s.cfg, &s.skips, s.name)
 	cfg := s.cfg
 	cfg.onSkip = func(bad *BadRecordError) {
 		shiftLines(bad, int(shift))
@@ -670,15 +709,33 @@ func (s *source[T]) readRange(ctx context.Context, bucket storage.Bucket, rng fi
 	}
 	var rows []T
 	timings, started := measuring()
-	err = decodeSkipping(rng.file.Key, data, s.codec.Name() == "csv", cfg, func(data []byte) error {
-		var err error
-		rows, err = decodeAll(s.codec, data)
+	err = readUnit(ctx, s.cfg, &s.skips, func() error {
+		rows = nil
+		err := decodeSkipping(rng.file.Key, data, s.codec.Name() == "csv", cfg, func(data []byte) error {
+			var err error
+			rows, err = decodeAll(s.codec, data)
+			return err
+		})
+		if err != nil {
+			shiftLines(err, int(shift))
+		}
 		return err
 	})
 	timings.addDecode(started, int64(len(data)))
+	if err == nil {
+		err = skips.err
+	}
 	if err != nil {
-		shiftLines(err, int(shift))
-		return nil, err
+		if !s.cfg.skipsUnit(err) {
+			return nil, err
+		}
+		// Planning the epoch could not decode this chunk either, and its
+		// offset already names the chunk after it: leaving it out is what
+		// the epoch did, so reading it again leaves it out too.
+		if report := skipSegment(ctx, s.cfg, &s.skips, s.name, rng, err); report != nil {
+			return nil, report
+		}
+		rows = nil
 	}
 	out := make(zset.Batch[T], 0, len(rows))
 	for _, decoded := range rows {
@@ -777,7 +834,7 @@ func decodeSkipping(key string, data []byte, header bool, cfg config, decode fun
 		if errors.As(err, &de) {
 			bad.Line = de.Line
 		}
-		if !cfg.skip || bad.Line <= 0 || errors.Is(err, row.ErrNewColumn) || (header && bad.Line == firstLine(data)) {
+		if !cfg.skipsRecords() || bad.Line <= 0 || errors.Is(err, row.ErrNewColumn) || (header && bad.Line == firstLine(data)) {
 			return bad
 		}
 		var ok bool

@@ -103,6 +103,12 @@ type readState struct {
 	// is not in Recent and the watermark stops below it until it is read
 	// whole, so the next epoch finds it again and takes its next chunk.
 	Partial *partialRead `json:"partial,omitempty"`
+	// Dropped names a file whose unread bytes the epoch ending at this
+	// offset left out instead of reading: a permissive ingestion in
+	// SkipFile mode, giving up on a file it was partway through. Read
+	// needs it to know that the epoch read none of the file, because the
+	// file entries alone say only that the file is finished with.
+	Dropped string `json:"dropped,omitempty"`
 }
 
 // covers reports whether the state records the file as read. Below the
@@ -750,12 +756,13 @@ type offsetDoc struct {
 	Recent   []fileEntry  `json:"recent,omitempty"`
 	Segments []segmentRef `json:"segments,omitempty"`
 	Partial  *partialRead `json:"partial,omitempty"`
+	Dropped  string       `json:"dropped,omitempty"`
 	Files    []fileEntry  `json:"files,omitempty"`
 }
 
 func docOf(state readState) offsetDoc {
 	return offsetDoc{Through: state.Through, Below: state.Below, Read: state.Read,
-		Recent: state.Recent, Segments: state.Segments, Partial: state.Partial}
+		Recent: state.Recent, Segments: state.Segments, Partial: state.Partial, Dropped: state.Dropped}
 }
 
 // state returns what the document says was read. An offset in the old
@@ -773,7 +780,7 @@ func (doc offsetDoc) state() (readState, error) {
 		return readState{}, err
 	}
 	return readState{Through: doc.Through, Below: doc.Below, Read: doc.Read,
-		Recent: doc.Recent, Segments: doc.Segments, Partial: doc.Partial}, nil
+		Recent: doc.Recent, Segments: doc.Segments, Partial: doc.Partial, Dropped: doc.Dropped}, nil
 }
 
 func sortedByKey(entries []fileEntry) error {

@@ -6,7 +6,7 @@ import (
 	"errors"
 	"io"
 
-	"github.com/uhstray-io/stream/nodemem"
+	"github.com/uhstray-io/stream/internal/nodemem"
 	"github.com/uhstray-io/stream/storage"
 )
 

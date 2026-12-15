@@ -1,0 +1,250 @@
+package files
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/uhstray-io/stream/row"
+)
+
+// What an ingestion does with input it cannot read.
+//
+// Two settings decide it. The mode says whether bad input stops the
+// ingestion or is left out of it; the skip mode says how much is left out
+// when it is. They are separate because they answer different questions:
+// one is about the promise the pipeline makes, the other about the shape of
+// the damage it expects.
+//
+// Both default to the strict answer. Data that disappears quietly is worse
+// than an ingestion that stops and says why, so a pipeline has to ask for
+// anything else.
+//
+// Whatever the mode, input that would break the schema beyond what the
+// source can absorb fails the whole ingestion: a new column where the
+// evolution mode forbids one, a value that cannot widen into its column
+// where the mode forbids that, and a change the schema policy does not
+// allow (see schemapolicy.go). Nothing valid is committed under a schema
+// that is wrong.
+
+// Mode is what an ingestion does with input it cannot read.
+type Mode uint8
+
+const (
+	// Strict fails the whole epoch on any bad input, so that none of it is
+	// committed. It is the default.
+	Strict Mode = iota
+	// Permissive ingests everything that reads, leaves out what does not
+	// as the skip mode says, and reports what it left out. The valid rows
+	// are still committed in one atomic epoch.
+	Permissive
+)
+
+var modeNames = [...]string{"strict", "permissive"}
+
+func (mode Mode) String() string {
+	if int(mode) < len(modeNames) {
+		return modeNames[mode]
+	}
+	return fmt.Sprintf("Mode(%d)", uint8(mode))
+}
+
+// IngestMode sets whether bad input fails the ingestion (Strict, the
+// default) or is left out of it (Permissive).
+func IngestMode(mode Mode) Option { return func(cfg *config) { cfg.ingestMode = mode } }
+
+// SkipMode is how much input Permissive leaves out around a failure.
+type SkipMode uint8
+
+const (
+	// SkipRecord leaves out only the record that cannot be read. It is the
+	// default, and it is right when the damage is one malformed row.
+	SkipRecord SkipMode = iota
+	// SkipSegment leaves out the chunk the failure is in: the range of
+	// bytes one epoch read of a large file. In a file read whole there is
+	// one segment, the file, so this behaves as SkipFile for it.
+	SkipSegment
+	// SkipFile leaves out the whole file. A file being read in chunks has
+	// had its earlier chunks committed by earlier epochs already, so for
+	// one of those this leaves out the rest of the file and the report
+	// says how many of its bytes were taken in before the failure.
+	SkipFile
+)
+
+var skipNames = [...]string{"record", "segment", "file"}
+
+func (skip SkipMode) String() string {
+	if int(skip) < len(skipNames) {
+		return skipNames[skip]
+	}
+	return fmt.Sprintf("SkipMode(%d)", uint8(skip))
+}
+
+// SkipBad sets how much input Permissive leaves out around a failure. It
+// does nothing in Strict mode, where nothing is left out.
+func SkipBad(skip SkipMode) Option { return func(cfg *config) { cfg.skipMode = skip } }
+
+// DefaultChunkRetries is how often a unit of input that failed is read
+// again before the ingestion gives up on it.
+const DefaultChunkRetries = 2
+
+// ChunkRetries sets how often a chunk or a file that failed is read again
+// before the ingestion gives up on it. The default is DefaultChunkRetries.
+// A count below zero is treated as none.
+//
+// A read fails for two kinds of reason, and a retry answers one of them: a
+// read that failed because of the backend may well work the second time,
+// while input that cannot be decoded will fail the same way however often
+// it is read. Both are counted, in SkipStats.Retries, because an operator
+// reading that number wants to know how much work the source redid.
+func ChunkRetries(count int) Option {
+	return func(cfg *config) { cfg.retries, cfg.retriesSet = max(count, 0), true }
+}
+
+// SkippedInput is one piece of input an ingestion left out: what was left
+// out, where it came from, and why.
+type SkippedInput struct {
+	// Source is the source's name, File the key of the file.
+	Source string
+	File   string
+	// Unit says whether a record, a segment or a file was left out.
+	Unit SkipMode
+	// Line is the 1-based line the bad record starts on, counted from the
+	// start of the file, or 0 where it is not known.
+	Line int
+	// Offset is the first byte of what was left out, and Bytes how many
+	// were. For a single record both are 0: a record is named by its line.
+	Offset, Bytes int64
+	// Ingested is how many bytes of the file earlier epochs committed
+	// before this one left the rest out. It is 0 unless a file being read
+	// in chunks is left out partway through.
+	Ingested int64
+	// Err is why the input could not be read.
+	Err error
+}
+
+func (skipped *SkippedInput) Error() string {
+	where := skipped.File
+	if skipped.Line > 0 {
+		where = fmt.Sprintf("%s line %d", where, skipped.Line)
+	}
+	return fmt.Sprintf("files: skipped %s %s: %v", skipped.Unit, where, skipped.Err)
+}
+
+func (skipped *SkippedInput) Unwrap() error { return skipped.Err }
+
+// Quarantine is where a source reports input it left out, so that the
+// skipped input is a thing the pipeline holds and not only a number in a
+// log. The quality-gate track's quarantine table is what will implement it;
+// until then a pipeline can keep its own record, or set none and read the
+// counts from SkipReporter.
+//
+// Report is called from the goroutine that decodes an epoch, and it is
+// called again for the same input when an epoch is decoded twice (Read
+// after Latest, or a replay after a crash), so an implementation keyed by
+// the epoch's offset records each piece of input once. An error from Report
+// fails the epoch: input that was meant to be quarantined and was not is
+// data lost without a trace.
+type Quarantine interface {
+	Report(ctx context.Context, skipped *SkippedInput) error
+}
+
+// ReportSkippedTo makes the source report every piece of input it leaves
+// out to quarantine, as well as counting it.
+func ReportSkippedTo(quarantine Quarantine) Option {
+	return func(cfg *config) { cfg.quarantine = quarantine }
+}
+
+// permissive reports whether bad input is left out instead of failing the
+// ingestion.
+func (c *config) permissive() bool { return c.ingestMode == Permissive }
+
+// skipsRecords reports whether a record that cannot be decoded is left out
+// and the rest of its file read on. Only SkipRecord does that; the wider
+// skips leave out the unit the record is in, which the caller handles.
+func (c *config) skipsRecords() bool { return c.permissive() && c.skipMode == SkipRecord }
+
+// chunkRetries is how often a failed unit is read again.
+func (c *config) chunkRetries() int {
+	if c.retries == 0 && !c.retriesSet {
+		return DefaultChunkRetries
+	}
+	return c.retries
+}
+
+// errSchemaBreak marks an error that no mode may skip: input that would
+// leave the source's schema wrong. See schemapolicy.go.
+var errSchemaBreak = errors.New("the schema cannot take this input")
+
+// breaksSchema reports whether an error is one that fails the ingestion in
+// every mode.
+func breaksSchema(err error) bool {
+	return errors.Is(err, row.ErrNewColumn) || errors.Is(err, errSchemaBreak)
+}
+
+// skipsUnits reports whether the settings leave out a whole chunk or file
+// around a failure, rather than one record or nothing.
+func (c *config) skipsUnits() bool {
+	return c.permissive() && (c.skipMode == SkipSegment || c.skipMode == SkipFile)
+}
+
+// skipsUnit reports whether a unit of input that failed as a whole -- a
+// chunk or a file that could not be read or decoded -- is left out instead
+// of failing the ingestion.
+//
+// SkipRecord never does: it leaves out one record, and a unit that failed
+// as a whole is not one record. So a pipeline that wants a damaged file
+// passed over has to say so with SkipSegment or SkipFile.
+func (c *config) skipsUnit(err error) bool {
+	return c.skipsUnits() && !breaksSchema(err)
+}
+
+// readUnit reads one unit of input -- a whole file or one chunk of a large
+// one -- and reads it again after a failure, up to the configured number of
+// retries. Every attempt after the first is counted.
+func readUnit(ctx context.Context, cfg config, tally *skipTally, read func() error) error {
+	err := read()
+	for attempt := 0; err != nil && attempt < cfg.chunkRetries(); attempt++ {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return context.Cause(ctx)
+		}
+		tally.retried()
+		err = read()
+	}
+	return err
+}
+
+// reportSkipped counts a piece of input the ingestion left out and hands it
+// to the quarantine, if there is one.
+func reportSkipped(ctx context.Context, cfg config, tally *skipTally, skipped *SkippedInput) error {
+	tally.dropped(skipped.Unit)
+	if cfg.quarantine == nil {
+		return nil
+	}
+	if err := cfg.quarantine.Report(ctx, skipped); err != nil {
+		return fmt.Errorf("files: reporting skipped %s %s to the quarantine: %w", skipped.Unit, skipped.File, err)
+	}
+	return nil
+}
+
+// skipRestOfFile reports that an ingestion left out what is left of a file
+// it was reading in chunks, and that it will not come back to it.
+func skipRestOfFile(ctx context.Context, cfg config, tally *skipTally, source string, part *partialRead, cause error) error {
+	return reportSkipped(ctx, cfg, tally, &SkippedInput{Source: source, File: part.File.Key,
+		Unit: SkipFile, Offset: part.Done, Bytes: part.File.Size - part.Done,
+		Ingested: part.Done, Err: cause})
+}
+
+// skipSegment reports that an ingestion left out one chunk of a file and
+// carried on with the chunk after it.
+func skipSegment(ctx context.Context, cfg config, tally *skipTally, source string, rng fileRange, cause error) error {
+	return reportSkipped(ctx, cfg, tally, &SkippedInput{Source: source, File: rng.file.Key,
+		Unit: SkipSegment, Offset: rng.start, Bytes: rng.size(), Err: cause})
+}
+
+// skipWholeFile reports that an ingestion left out a whole file it was
+// reading in one piece.
+func skipWholeFile(ctx context.Context, cfg config, tally *skipTally, source string, file fileEntry, cause error) error {
+	return reportSkipped(ctx, cfg, tally, &SkippedInput{Source: source, File: file.Key,
+		Unit: SkipFile, Bytes: file.Size, Err: cause})
+}

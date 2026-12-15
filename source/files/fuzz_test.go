@@ -738,12 +738,10 @@ const memoryBoundForPeak = 256 << 10
 // way an engine that has written an epoch forgets it. Keeping them would
 // measure the test's own appetite instead of the source's.
 //
-// The measured runs are given the schema. The last measurement here is the
-// same read with the schema inferred instead, and it is reported rather
-// than asserted: inference decodes a sample of the file whole before any
-// chunk is planned, so its peak does track the file. That is a property of
-// inference, which is not the path under test and is not something this
-// test may quietly hide; the number is logged so that it is on the record.
+// Two of the measured runs are given the schema. The third infers one, and
+// is held to the same bound: a source with nothing configured is the case
+// the fallback exists for, so inferring a schema must not read a file
+// larger than the node whole before the first chunk is ever planned.
 func TestChunkedReadHoldsOnlyAChunk(t *testing.T) {
 	small := measureChunkedRead(t, 26_000, generatedSchema)
 	large := measureChunkedRead(t, 208_000, generatedSchema)
@@ -754,6 +752,9 @@ func TestChunkedReadHoldsOnlyAChunk(t *testing.T) {
 	inferred := measureChunkedRead(t, 208_000, nil)
 	t.Logf("the same large file with the schema inferred rather than given: peak heap %d bytes above idle, %d allocated in all",
 		inferred.peak, inferred.total)
+	if inferred.rows != inferred.records {
+		t.Fatalf("the inferred run read %d of %d rows", inferred.rows, inferred.records)
+	}
 
 	if large.rows != large.records || small.rows != small.records {
 		t.Fatalf("read %d of %d rows and %d of %d rows", small.rows, small.records, large.rows, large.records)
@@ -769,6 +770,14 @@ func TestChunkedReadHoldsOnlyAChunk(t *testing.T) {
 	// And in absolute terms the run never holds a large part of the file.
 	if large.peak > int64(large.size)/2 {
 		t.Fatalf("reading a file of %d bytes held %d bytes of heap at its peak", large.size, large.peak)
+	}
+	// Inference reads a chunk of a file too large for the node, not the
+	// file. It sees more of it than a chunked read does, because it looks
+	// at a sample of files, so it gets the same slack as the file's own
+	// growth rather than the chunk's.
+	if inferred.peak > int64(inferred.size)/2 {
+		t.Fatalf("inferring a schema from a file of %d bytes held %d bytes of heap at its peak, so inference reads past the memory bound",
+			inferred.size, inferred.peak)
 	}
 }
 

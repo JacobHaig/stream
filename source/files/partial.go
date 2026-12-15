@@ -54,6 +54,14 @@ func (plan epochPlan) readChunk(ctx context.Context, bucket storage.Bucket, cfg 
 // chunk that does not finish it records nothing: the file stays outside the
 // offset's file sets, and the next listing finds it again.
 func (plan epochPlan) advance(scan *walk, after *partialRead) (readState, []readSetEntry) {
+	return plan.advanceDropping(scan, after, false)
+}
+
+// advanceDropping is advance for an epoch that may have left the rest of
+// the file out instead of reading it (permissive SkipFile): dropped
+// finishes the file without reading it, and the offset says so, so that a
+// replay of the epoch reads nothing of the file either.
+func (plan epochPlan) advanceDropping(scan *walk, after *partialRead, dropped bool) (readState, []readSetEntry) {
 	var read []fileEntry
 	if after == nil {
 		read = []fileEntry{plan.partial.File}
@@ -63,6 +71,9 @@ func (plan epochPlan) advance(scan *walk, after *partialRead) (readState, []read
 	scan.leaveUnread()
 	state, passed := scan.next(read)
 	state.Partial = after
+	if dropped {
+		state.Dropped = plan.partial.File.Key
+	}
 	return state, passed
 }
 
@@ -99,6 +110,11 @@ func epochRange(from, upto readState, errorf func(string, ...any) error) (rng fi
 		}
 		return fileRange{file: upto.Partial.File, start: start, end: upto.Partial.Done, lines: lines}, true, nil
 	case from.Partial != nil:
+		if upto.Dropped == from.Partial.File.Key {
+			// The epoch gave up on the file instead of reading the rest
+			// of it, so it read nothing at all.
+			return fileRange{}, false, nil
+		}
 		// The epoch read the rest of the file, so the file is read whole
 		// and the offset after it records no partial read.
 		part := from.Partial
@@ -132,6 +148,22 @@ func rangeSize(rng fileRange, ok bool) int64 {
 		return 0
 	}
 	return rng.size()
+}
+
+// withoutKey returns the files without the one under key ("" keeps them
+// all): the file a permissive ingestion gave up on is finished with, and
+// the epoch that gave up on it read none of it.
+func withoutKey(files []fileEntry, key string) []fileEntry {
+	if key == "" {
+		return files
+	}
+	out := files[:0:0]
+	for _, entry := range files {
+		if entry.Key != key {
+			out = append(out, entry)
+		}
+	}
+	return out
 }
 
 // chunkData returns the bytes an epoch decodes for a byte range of a file.
