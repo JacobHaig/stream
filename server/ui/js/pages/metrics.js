@@ -6,7 +6,7 @@ import { lineChart, barChart, color } from '../charts.js';
 import { kpi, card, segmented, table } from '../components.js';
 import { liveReloader } from './live.js';
 
-const RANGES = [['15m', 15 * 60e3], ['1h', 3600e3], ['6h', 6 * 3600e3], ['24h', 24 * 3600e3]];
+const RANGES = [['15m', 15 * 60e3, 'the last 15 minutes'], ['1h', 3600e3, 'the last hour'], ['6h', 6 * 3600e3, 'the last 6 hours'], ['24h', 24 * 3600e3, 'the last 24 hours']];
 
 export async function mount(ctx) {
   ctx.setCrumbs([{ label: 'Metrics' }]);
@@ -41,7 +41,7 @@ export async function mount(ctx) {
 
     const head = h('div', { class: 'page-head' },
       h('div', null, h('h1', null, 'Metrics'), h('div', { class: 'sub' }, h('span', null, 'Process, pipelines, tables and sources. Prometheus text is at '), h('a', { href: '/metrics', target: '_blank' }, '/metrics'))),
-      h('div', { class: 'actions' }, segmented(RANGES.map(([k]) => [k, k]), range, (r) => { range = r; const q = new URLSearchParams(ctx.query); q.set('range', r); ctx.setQuery(q); load(); })));
+      h('div', { class: 'actions' }, segmented(RANGES.map(([id, , span]) => ({ id, label: id, title: 'Show ' + span })), range, (r) => { range = r; const q = new URLSearchParams(ctx.query); q.set('range', r); ctx.setQuery(q); load(); })));
 
     const kpis = h('div', { class: 'kpis' },
       kpi('CPU', last.cpu_pct != null ? last.cpu_pct.toFixed(1) : '—', { unit: '%', d: 'process, all cores' }),

@@ -12,7 +12,7 @@ import { h, s, fill, fmtNum, fmtBytes, fmtDur } from '../util.js';
 import {
   card, table, tabs, stateBadge, kindChip, layerChip, typeTag, kpi, toolbar,
   skeleton, emptyState, histogram, field, exprInput, splitPane, toast,
-  confirmDialog, decisionBadge, codeBlock, dot,
+  confirmDialog, decisionBadge, codeBlock, dot, segmented,
 } from '../components.js';
 import { sparkline, meter } from '../charts.js';
 
@@ -321,7 +321,12 @@ export async function mount(ctx) {
         row('.btn', h('button', { class: 'btn' }, 'Default'), h('button', { class: 'btn primary' }, 'Primary'), h('button', { class: 'btn danger' }, 'Danger'), h('button', { class: 'btn danger primary' }, 'Danger, filled'), h('button', { class: 'btn ghost' }, 'Ghost'), h('button', { class: 'btn', disabled: true }, 'Disabled')),
         row('.btn.sm', h('button', { class: 'btn sm' }, 'Small'), h('button', { class: 'btn sm primary' }, 'Small primary')),
         row('.icon-btn', h('button', { class: 'icon-btn', 'aria-label': 'Zoom in' }, '+'), h('button', { class: 'icon-btn', 'aria-label': 'Zoom out' }, '−')),
-        row('.seg', h('div', { class: 'seg' }, h('button', { class: 'on' }, '15m'), h('button', null, '1h'), h('button', null, '24h'))))),
+        row('segmented()', segmented([
+          { id: '15m', label: '15m', title: 'Show the last 15 minutes' },
+          { id: '1h', label: '1h', title: 'Show the last hour' },
+          { id: '24h', label: '24h', title: 'Show the last 24 hours' },
+        ], '15m', () => {})),
+        h('p', { class: 'muted' }, 'Each option of a segmented control carries its own title, because a label of one word rarely says what picking it shows.'))),
 
       card('Status badges', h('div', { class: 'stack' },
         h('p', { class: 'muted' }, 'Six semantics carry every pipeline state. A badge never relies on colour alone: it carries its word and its dot.'),

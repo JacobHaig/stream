@@ -251,9 +251,10 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
 
   function sources() {
     return segmented([
-      ['live', state.live ? 'Live' : 'Last epoch'],
-      ['preview', 'Preview'],
-      ['committed', 'Committed'],
+      { id: 'live', label: state.live ? 'Live' : 'Last epoch',
+        title: state.live ? 'The rows passing this step in the run in flight' : 'The rows of the last epoch that moved rows through this step' },
+      { id: 'preview', label: 'Preview', title: 'Run this step now over a bounded sample of its sources. Nothing is written.' },
+      { id: 'committed', label: 'Committed', title: 'The rows the table holds now, as of its last commit' },
     ], state.source, (id) => { state.source = id; show(); });
   }
 

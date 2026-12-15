@@ -73,8 +73,15 @@ export function tabs(list, current, onChange) {
   }, t.label, t.count != null ? h('span', { class: 'count' }, t.count) : null)));
 }
 
-export function segmented(list, current, onChange) {
-  return h('div', { class: 'seg' }, list.map(([id, l]) => h('button', { class: id === current && 'on', onclick: () => onChange(id) }, l)));
+// segmented is a row of options where exactly one is on. Each option is
+// { id, label, title }: the label is a word or two, so the title says
+// what picking that option shows, and each option says it for itself.
+export function segmented(options, current, onChange) {
+  return h('div', { class: 'seg', role: 'group' }, options.map((option) => h('button', {
+    type: 'button', class: option.id === current && 'on', title: option.title,
+    'aria-pressed': String(option.id === current), 'data-option': option.id,
+    onclick: () => onChange(option.id),
+  }, option.label)));
 }
 
 // table builds the data table: a sticky header, numbers right-aligned in
