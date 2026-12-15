@@ -233,15 +233,27 @@ func TestLineageSnapshotsPerFingerprint(t *testing.T) {
 }
 
 // runProject runs a project once through the engine, as
-// `stream run --once --lineage` does, and returns its folder.
+// `stream run --once --lineage` does.
 func runProject(t *testing.T, dir string) {
+	t.Helper()
+	runProjectWith(t, dir, engine.CaptureLineage())
+}
+
+// runProjectPlain runs a project once with no lineage options at all, as
+// `stream run --once` does: the pipeline uses no new feature.
+func runProjectPlain(t *testing.T, dir string) {
+	t.Helper()
+	runProjectWith(t, dir)
+}
+
+func runProjectWith(t *testing.T, dir string, opts ...engine.Option) {
 	t.Helper()
 	loaded, err := loadProject(dir, loadOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner := engine.New(engine.Checkpoints(loaded.checkpoints), engine.Logger(slog.New(slog.DiscardHandler)),
-		engine.CaptureLineage())
+	runner := engine.New(append([]engine.Option{engine.Checkpoints(loaded.checkpoints),
+		engine.Logger(slog.New(slog.DiscardHandler))}, opts...)...)
 	for _, pipeline := range loaded.pipelines {
 		if err := runner.Add(pipeline.p, engine.Triggered()); err != nil {
 			t.Fatal(err)
@@ -359,9 +371,17 @@ func TestLineageChangesNothingAPipelineCommits(t *testing.T) {
 		"CREATE STREAMING TABLE raw AS SELECT * FROM STREAM read_files('landing/', format => 'json');\n")
 	write(t, filepath.Join(dir, "landing", "1.json"), `{"id":1}`+"\n")
 	t.Chdir(dir)
-	runProject(t, dir)
+	// No lineage option anywhere: this is a pipeline as it was before the
+	// feature existed, and it must write exactly what it wrote before.
+	runProjectPlain(t, dir)
 	before := lakeListing(t, filepath.Join(dir, lakeDir))
 
+	// It wrote no lineage record: capture is opt-in.
+	for _, line := range before {
+		if strings.Contains(line, "/_lineage/") {
+			t.Errorf("a run that did not ask for lineage wrote %s", line)
+		}
+	}
 	// Asking for lineage writes nothing into the lake.
 	runCLI(t, "lineage", dir)
 	runCLI(t, "lineage", dir, "raw", "--version", "1")
@@ -371,7 +391,7 @@ func TestLineageChangesNothingAPipelineCommits(t *testing.T) {
 	// Running the same definition again commits nothing new: the pipeline
 	// uses no new feature, so it behaves exactly as before. Each run
 	// writes its own history file under events/, as it always did.
-	runProject(t, dir)
+	runProjectPlain(t, dir)
 	for _, line := range lakeListing(t, filepath.Join(dir, lakeDir)) {
 		if strings.Contains(line, "/events/") {
 			continue

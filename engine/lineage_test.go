@@ -80,9 +80,9 @@ func TestLineagePerVersionFiles(t *testing.T) {
 // After a crash anywhere in an epoch, including between the offset log and
 // the commit log, the replayed epoch contributes its files exactly once.
 //
-// Lineage writes nothing itself: an epoch's files are a function of the
-// offset range its plan fixed before it ran, so a replay of that epoch is
-// the same range and names the same files. This is what proves it.
+// An epoch's files are a function of the offset range its plan fixed
+// before it ran, so a replay of that epoch is the same range, writes the
+// same record and names the same files. This is what proves it.
 func TestLineageReplayedEpochNamesEachFileOnce(t *testing.T) {
 	recorder := crashfs.New()
 	lake := crashLake(t, recorder, 0)

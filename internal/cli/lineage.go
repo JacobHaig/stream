@@ -32,8 +32,9 @@ copied), transform (computed from it), aggregation (aggregated over rows),
 or an indirect kind (filter, join, group_by, sort, conditional) for an input
 that decided which rows are there without being in them.
 
-With --version, it reads the pipeline's checkpoints instead and prints which
-epochs produced that version of the table and exactly which files they read.
+With --version, it prints which epochs produced that version of the table and
+exactly which files they read, from the records beside the table. Those are
+written only by a run that asked for them: see 'stream run --lineage'.
 
 Exit status: 0 when the project binds, 1 when it does not.`,
 		Flags: func(flags *flag.FlagSet) func(context.Context, *Env, []string) error {

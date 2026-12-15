@@ -9,9 +9,10 @@ import (
 // Version is the runtime lineage of one committed table version: the
 // epochs that produced it, and exactly what each of them read.
 //
-// It is derived from the pipeline's checkpoints, which already record the
-// offset range of every source in every epoch and which tables committed in
-// it. Nothing extra is written while a pipeline runs.
+// It is built by Versions from the EpochRead records beside the table,
+// joined to the table's own log. A table whose pipeline never asked for
+// capture has versions with no epochs: the records were never written,
+// and nothing else records which files an epoch read.
 type Version struct {
 	// Schema is the pipeline that wrote the version.
 	Schema string `json:"schema,omitempty"`
@@ -41,8 +42,9 @@ const (
 	CauseRefresh   = "refresh"
 )
 
-// Read is the range one source was read over in one epoch, and the files
-// that range names.
+// Read is what one source gave one table in one epoch: the files the
+// epoch's offset range covered, and whether that range began at the
+// source's start.
 type Read struct {
 	Source string `json:"source"`
 	// FromStart says the epoch read this source from its beginning rather

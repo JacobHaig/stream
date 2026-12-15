@@ -117,11 +117,12 @@ func LineageEpochs(ctx context.Context, location string) ([]uint64, error) {
 // ExpireLineage deletes the lineage records of epochs below keepFrom and
 // returns how many it deleted.
 //
-// Maintain calls it after the log cleanup, with the epoch of the oldest
-// commit still in the log: a version whose commit is gone cannot be given
+// CleanLog does this itself, with the oldest version it left in the log
+// (see expireLineageBelow): a version whose commit is gone cannot be given
 // its epochs anyway, so its lineage has nothing left to describe. That is
 // what aligns lineage retention with the retention of the table, which is
-// seven days by default.
+// seven days by default. This is the same thing by epoch, for a caller
+// that knows the epoch to keep from.
 func ExpireLineage(ctx context.Context, location string, keepFrom uint64) (int, error) {
 	store, err := openStore(ctx, location)
 	if err != nil {
@@ -147,22 +148,6 @@ func (store *store) expireLineage(ctx context.Context, keepFrom uint64) (int, er
 		}
 	}
 	return len(stale), nil
-}
-
-// oldestLoggedEpoch returns the epoch of the oldest commit still in the
-// log, which is the floor Maintain expires lineage to. It is 0 when no
-// commit in the log names an epoch, and then nothing is expired.
-func oldestLoggedEpoch(ctx context.Context, location string) (uint64, error) {
-	commits, err := Log(ctx, location)
-	if err != nil {
-		return 0, err
-	}
-	for _, commit := range commits {
-		if commit.Epoch != 0 {
-			return commit.Epoch, nil
-		}
-	}
-	return 0, nil
 }
 
 // expireLineageBelow deletes the lineage records of every epoch below the

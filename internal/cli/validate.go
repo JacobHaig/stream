@@ -484,6 +484,12 @@ func printTable(env *Env, t tableReport) {
 		fmt.Fprintf(w, "    schema\n")
 		g.write(w, env, "      ")
 	}
+	if t.Lineage != nil {
+		// Lineage is large and has its own shape, so the text report says
+		// where to read it rather than printing it. --json carries it.
+		fmt.Fprintf(w, "    lineage   %s\n",
+			env.style(ansiDim, fmt.Sprintf("stream lineage DIR %s.COLUMN", t.Name)))
+	}
 	fmt.Fprintf(w, "    plan\n")
 	if t.Plan != nil {
 		printExplain(env, w, t.Plan, "      ", "", true, true)
