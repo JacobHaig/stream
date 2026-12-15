@@ -354,7 +354,25 @@ input.search.ct-filter { width: 100%; }
    tables, tabs and panels come from css/components.css. */
 
 .ed-page { display: flex; flex-direction: column; gap: var(--space-5); height: calc(100vh - 118px); }
-.ed-body { display: grid; grid-template-columns: 190px minmax(0, 1fr) 348px; gap: var(--space-5); flex: 1; min-height: 0; }
+.ed-body { display: grid; grid-template-columns: var(--ed-left, 190px) minmax(0, 1fr) var(--ed-right, 348px);
+  gap: var(--space-5); flex: 1; min-height: 0; }
+.ed-folded-palette { --ed-left: 40px; }
+.ed-folded-panel { --ed-right: 40px; }
+.ed-dock { display: flex; flex-direction: column; gap: var(--space-2); min-height: 0; min-width: 0; }
+.ed-dock > .ed-dock-body { flex: 1; min-height: 0; }
+.ed-dock-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3);
+  font-size: var(--text-2xs); text-transform: uppercase; letter-spacing: .07em; color: var(--text-muted); padding: 0 var(--space-2); }
+.ed-dock-right .ed-dock-head { flex-direction: row-reverse; }
+.ed-dock-toggle { min-width: 28px; justify-content: center; }
+.ed-folded > .ed-dock-body { display: none; }
+/* A folded panel stays on screen as a strip with its name down it, so it
+   is plain what was folded and where to unfold it. */
+.ed-folded { background: var(--surface-panel); border: 1px solid var(--border); border-radius: var(--radius-md);
+  padding: var(--space-3) 0; }
+.ed-folded .ed-dock-head, .ed-dock-right.ed-folded .ed-dock-head { flex-direction: column; justify-content: flex-start; padding: 0; gap: var(--space-4); }
+.ed-folded .ed-dock-head span { writing-mode: vertical-rl; }
+.ed-bottom .tabs .spacer { flex: 1; }
+.ed-bottom .tabs .ed-dock-toggle { align-self: center; }
 .ed-middle { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; min-height: 0; }
 .ed-status { color: var(--text-muted); font-size: var(--text-xs); }
 
