@@ -57,7 +57,7 @@ func Spread(runs []Result) (fastest, slowest time.Duration) {
 }
 
 // stageOrder is the engine's own split, in the order it happens.
-var stageOrder = [...]string{"plan", "offset_log", "read", "compute", "write", "checkpoint"}
+var stageOrder = [...]string{"plan", "offset_log", "read", "compute", "audit", "write", "checkpoint"}
 
 // WriteTable prints the matrix for a person to read: one block for the
 // headline figures, one for where the time went inside the file source,

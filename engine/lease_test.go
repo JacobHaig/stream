@@ -46,8 +46,8 @@ func openRoot(t *testing.T, url string) storage.Bucket {
 	return root
 }
 
-// runOnce runs the tiers pipeline of l once with a fresh engine.
-func runOnce(lake *lake, opts ...Option) error {
+// runLeaseOnce runs the tiers pipeline of l once with a fresh engine.
+func runLeaseOnce(lake *lake, opts ...Option) error {
 	runner := New(testOpts(lake.ckpt, opts...)...)
 	if err := runner.Add(tiers(lake, ""), Triggered()); err != nil {
 		lake.t.Fatal(err)
@@ -69,7 +69,7 @@ func TestSecondEngineIsRefused(t *testing.T) {
 			committed := committedEpoch(t, lake, "tiers")
 
 			lake.drop(`{"id":2,"amount":3}`)
-			err := runOnce(lake)
+			err := runLeaseOnce(lake)
 			if !errors.Is(err, ErrCheckpointsInUse) {
 				t.Fatalf("Run of a second engine: %v, want ErrCheckpointsInUse", err)
 			}
@@ -105,11 +105,11 @@ func TestCrashedHolderLapses(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := runOnce(lake, withLeaseTTL(ttl)); !errors.Is(err, ErrCheckpointsInUse) {
+			if err := runLeaseOnce(lake, withLeaseTTL(ttl)); !errors.Is(err, ErrCheckpointsInUse) {
 				t.Fatalf("Run while the crashed hold lasts: %v, want ErrCheckpointsInUse", err)
 			}
 			time.Sleep(time.Until(crashed.record.Expires.Add(clockAllowance(ttl))) + 20*time.Millisecond)
-			if err := runOnce(lake, withLeaseTTL(ttl)); err != nil {
+			if err := runLeaseOnce(lake, withLeaseTTL(ttl)); err != nil {
 				t.Fatalf("Run once the crashed hold lapsed: %v", err)
 			}
 			sameAs(t, lake, tiersAt(""), "bronze", "silver")
@@ -128,11 +128,11 @@ func TestHoldOfThisProcessThatEndedIsFree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := runOnce(lake); !errors.Is(err, ErrCheckpointsInUse) {
+	if err := runLeaseOnce(lake); !errors.Is(err, ErrCheckpointsInUse) {
 		t.Fatalf("Run while an engine of this process holds the checkpoints: %v, want ErrCheckpointsInUse", err)
 	}
 	heldHere.Delete(ended.record.Hold) // the engine ended; its release never landed
-	if err := runOnce(lake); err != nil {
+	if err := runLeaseOnce(lake); err != nil {
 		t.Fatalf("Run after the holding engine ended: %v", err)
 	}
 }
@@ -308,7 +308,7 @@ func TestFailedStartLetsGo(t *testing.T) {
 	if err := root.Delete(t.Context(), marker); err != nil {
 		t.Fatal(err)
 	}
-	if err := runOnce(lake); err != nil {
+	if err := runLeaseOnce(lake); err != nil {
 		t.Fatalf("Run after an engine failed to start: %v", err)
 	}
 }
