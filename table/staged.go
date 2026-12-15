@@ -3,6 +3,8 @@ package table
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"iter"
 	"slices"
@@ -65,8 +67,10 @@ type Staged struct {
 }
 
 // Stage begins staging an epoch's delta for this table. isNew is false when
-// the writer has already committed this epoch or a later one, in which
-// case there is nothing to stage and nothing to commit.
+// the writer has already committed this epoch or a later one. There is
+// nothing to write then: Commit will name no file and say so. The Staged
+// still works, for a caller that replays an epoch and has to look at all
+// of it again (see Review).
 //
 // The staged files are safe from Vacuum while the epoch runs, whatever its
 // retention (see stagingMarker).
@@ -76,12 +80,10 @@ func (writer *Writer) Stage(ctx context.Context, epoch uint64) (staged *Staged, 
 	if _, err := writer.refresh(ctx, ""); err != nil {
 		return nil, false, err
 	}
-	if writer.has && writer.last.Epoch >= epoch {
-		return nil, false, nil
-	}
 	txn := strings.ToLower(rand.Text())
-	return &Staged{writer: writer, epoch: epoch, txn: txn, version: writer.known + 1,
-		marker: stagingMarker{store: writer.s, txn: txn}}, true, nil
+	staged = &Staged{writer: writer, epoch: epoch, txn: txn, version: writer.known + 1,
+		marker: stagingMarker{store: writer.s, owner: writer.id.stagingOwner(), txn: txn}}
+	return staged, !writer.has || writer.last.Epoch < epoch, nil
 }
 
 // Add writes one piece of a typed table's delta as a data file of its own
@@ -232,6 +234,27 @@ func (staged *Staged) Review(ctx context.Context, visit func(changes zset.Batch[
 	return nil
 }
 
+// Settle adds up the delta: after it, the staged files hold each row once,
+// with its net weight, if any piece took a row out, and are as they were
+// staged if none did. Commit settles by itself. A caller that judges the
+// epoch first settles before it looks, so that it does not judge a row
+// that a later piece took out again.
+func (staged *Staged) Settle(ctx context.Context) error {
+	if staged.done {
+		return staged.writer.s.errorf("staged epoch %d: settling it after it was committed or discarded", staged.epoch)
+	}
+	if !staged.mixed {
+		return nil
+	}
+	return staged.merge(ctx)
+}
+
+// Counts returns how many changes are staged, and the sums of their
+// positive and of their negative weights (removed is positive).
+func (staged *Staged) Counts() (changes int, added, removed int64) {
+	return int(staged.totals.changes), staged.totals.added, staged.totals.removed
+}
+
 // Commit names every staged file in one new version of the table. After
 // it, the epoch is committed whole: a reader sees all of the files or, if
 // this never runs, none of them.
@@ -246,10 +269,8 @@ func (staged *Staged) Commit(ctx context.Context) (version int64, committed bool
 	if staged.done {
 		return 0, false, staged.writer.s.errorf("staged epoch %d: committed twice", staged.epoch)
 	}
-	if staged.mixed {
-		if err := staged.merge(ctx); err != nil {
-			return 0, false, err
-		}
+	if err := staged.Settle(ctx); err != nil {
+		return 0, false, err
 	}
 	if err := staged.marker.check(ctx); err != nil {
 		return 0, false, err
@@ -408,12 +429,13 @@ func countsOf(changes zset.Batch[row.Row]) counts {
 // looks to Vacuum exactly like the leftover of a crashed writer. Its age
 // does not tell them apart: an epoch over a very large file can take longer
 // than the retention period. So a staged epoch leaves a marker in the
-// table, _staging/<txn>, and Vacuum keeps every data file whose name
-// carries the txn of a live marker.
+// table, _staging/<writer>.<txn>, and Vacuum keeps every data file whose
+// name carries the txn of a live marker.
 //
 // A marker is live while its epoch keeps touching it. A crashed epoch
-// stops, its marker lapses after stagingLife, and Vacuum then collects the
-// marker and the files.
+// stops, and the next epoch its writer stages takes the marker away: a
+// writer runs one epoch at a time. If there is no next one, the marker
+// lapses after stagingLife. Vacuum then collects the files.
 const (
 	stagingPrefix = "_staging/"
 	// stagingLife is how long after its last touch a marker is believed.
@@ -429,11 +451,19 @@ const (
 // stagingMarker is the marker of one staged epoch.
 type stagingMarker struct {
 	store   *store
+	owner   string // the writer, as stagingOwner names it
 	txn     string
 	touched time.Time // when it was last written; zero before the first time
 }
 
-func (marker *stagingMarker) key() string { return stagingPrefix + marker.txn }
+func (marker *stagingMarker) key() string { return stagingPrefix + marker.owner + "." + marker.txn }
+
+// stagingOwner names a writer in the key of its marker. A pipeline may have
+// any name, so the key holds a hash of it.
+func (writerID WriterID) stagingOwner() string {
+	sum := sha256.Sum256([]byte(writerID.Pipeline + "\x00" + writerID.Table))
+	return hex.EncodeToString(sum[:8])
+}
 
 // touch writes the marker if it is new or getting old. It runs before each
 // staged file is written, so no staged file is ever without one.
@@ -445,7 +475,33 @@ func (marker *stagingMarker) touch(ctx context.Context) error {
 	if err := marker.store.b.Put(ctx, marker.key(), strings.NewReader(now.UTC().Format(time.RFC3339)+"\n")); err != nil {
 		return marker.store.errorf("write the staging marker: %w", err)
 	}
+	isFirst := marker.touched.IsZero()
 	marker.touched = now
+	if isFirst {
+		return marker.replaceOlder(ctx)
+	}
+	return nil
+}
+
+// replaceOlder takes away the markers of this writer's earlier epochs,
+// which ended without doing so. If one is running after all, in a process
+// that lost the pipeline to this one, it finds its marker gone and does not
+// commit (see check).
+func (marker *stagingMarker) replaceOlder(ctx context.Context) error {
+	var older []string
+	for info, err := range marker.store.b.List(ctx, stagingPrefix+marker.owner+".") {
+		if err != nil {
+			return marker.store.errorf("list the staging markers: %w", err)
+		}
+		if info.Key != marker.key() {
+			older = append(older, info.Key)
+		}
+	}
+	for _, key := range older {
+		if err := marker.store.b.Delete(ctx, key); err != nil {
+			return marker.store.errorf("delete the staging marker %s: %w", key, err)
+		}
+	}
 	return nil
 }
 
@@ -480,7 +536,8 @@ func (store *store) stagingMarkers(ctx context.Context) (live map[string]bool, l
 			lapsed = append(lapsed, info.Key)
 			continue
 		}
-		live[strings.TrimPrefix(info.Key, stagingPrefix)] = true
+		_, txn, _ := strings.Cut(strings.TrimPrefix(info.Key, stagingPrefix), ".")
+		live[txn] = true
 	}
 	return live, lapsed, nil
 }

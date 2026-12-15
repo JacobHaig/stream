@@ -354,6 +354,11 @@ func (sink rowSink) LastEpoch(ctx context.Context) (uint64, bool, error) {
 	return sinkEpoch(ctx, sink.s)
 }
 
+// StageEpoch implements EpochStager.
+func (sink rowSink) StageEpoch(ctx context.Context, epoch uint64) (StagedDelta, error) {
+	return stageSink(ctx, sink.s, epoch)
+}
+
 func (s rowSink) Commit(ctx context.Context, epoch uint64, delta any) error {
 	b, err := rowBatchOf(delta)
 	if err != nil {

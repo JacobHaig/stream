@@ -175,6 +175,32 @@ type TypedSink[T any] interface {
 	Commit(ctx context.Context, epoch uint64, delta zset.Batch[T]) error
 }
 
+// EpochStager is an optional interface of an erased Sink that can take an
+// epoch's delta in parts and still store it atomically. Every sink
+// EraseSink and EraseRowSink return implements it, and StageEpoch returns
+// nil when the typed sink inside cannot: such a sink has to be given the
+// whole delta in one Commit.
+type EpochStager interface {
+	StageEpoch(ctx context.Context, epoch uint64) (StagedDelta, error)
+}
+
+// StagedDelta is an epoch's delta on its way into a sink. Nothing of it can
+// be read before Commit, and Commit has the contract of Sink.Commit.
+// Discard throws it away, and does nothing after Commit.
+type StagedDelta interface {
+	Add(ctx context.Context, delta any) error
+	Commit(ctx context.Context) error
+	Discard(ctx context.Context)
+}
+
+// stageSink stages an epoch in a typed sink, if it can.
+func stageSink(ctx context.Context, sink any, epoch uint64) (StagedDelta, error) {
+	if stager, ok := sink.(EpochStager); ok {
+		return stager.StageEpoch(ctx, epoch)
+	}
+	return nil, nil
+}
+
 // Resetter is an optional interface of an erased Sink. A sink returned by
 // EraseSink implements it exactly when the typed sink implements
 // stream.ResettableSink (which has the same method), so
@@ -229,6 +255,11 @@ func (e erasedSink[T]) Name() string { return e.s.Name() }
 // LastEpoch implements EpochSink.
 func (erased erasedSink[T]) LastEpoch(ctx context.Context) (uint64, bool, error) {
 	return sinkEpoch(ctx, erased.s)
+}
+
+// StageEpoch implements EpochStager.
+func (erased erasedSink[T]) StageEpoch(ctx context.Context, epoch uint64) (StagedDelta, error) {
+	return stageSink(ctx, erased.s, epoch)
 }
 
 func (e erasedSink[T]) Commit(ctx context.Context, epoch uint64, delta any) error {

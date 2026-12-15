@@ -106,9 +106,18 @@ func TestStagedCommitsOnce(t *testing.T) {
 		if keys := stagingKeys(t, loc); len(keys) != 0 {
 			t.Fatalf("markers left after the commit: %v", keys)
 		}
-		// The same epoch again: nothing to stage.
-		if _, isNew, err := writer.Stage(t.Context(), 2); isNew || err != nil {
+		// The same epoch again: whatever is staged for it is thrown away.
+		again, isNew, err := writer.Stage(t.Context(), 2)
+		if isNew || err != nil {
 			t.Fatalf("Stage of a committed epoch = %v, %v", isNew, err)
+		}
+		mustAddRows(t, again, stagedSchema, zset.Insert(stagedRow(1, 1)))
+		if version, committed, err := again.Commit(t.Context()); version != 2 || committed || err != nil {
+			t.Fatalf("Commit of a committed epoch = %d, %v, %v", version, committed, err)
+		}
+		again.Discard(t.Context())
+		if _, got := rowSnapshot(t, loc); !maps.Equal(got, want) || len(dataKeys(t, loc)) != 3 {
+			t.Fatalf("after committing the epoch again: %v in %d files, want %v in 3", got, len(dataKeys(t, loc)), want)
 		}
 	})
 }
@@ -355,6 +364,35 @@ func TestStagedWithoutItsMarker(t *testing.T) {
 	staged.Discard(t.Context())
 	if log, err := table.Log(t.Context(), loc); err == nil && len(log) != 0 {
 		t.Fatalf("the epoch committed: %+v", log)
+	}
+}
+
+// A run that died left a marker and files. The next epoch of the same
+// writer takes the marker over, so Vacuum can have the files, and leaves
+// the marker of another writer alone.
+func TestStagingReplacesADeadEpochsMarker(t *testing.T) {
+	loc := t.TempDir()
+	dead := mustStage(t, mustOpen(t, loc, writerA), 1)
+	mustAddRows(t, dead, stagedSchema, zset.Insert(stagedRow(1, 1)))
+	other := mustStage(t, mustOpen(t, loc, table.WriterID{Pipeline: "other", Table: "rows"}), 1)
+	mustAddRows(t, other, stagedSchema, zset.Insert(stagedRow(2, 2)))
+	again := mustStage(t, mustOpen(t, loc, writerA), 1)
+	mustAddRows(t, again, stagedSchema, zset.Insert(stagedRow(1, 1)))
+	if keys := stagingKeys(t, loc); len(keys) != 2 {
+		t.Fatalf("markers %v, want one for each writer", keys)
+	}
+	if _, _, err := dead.Commit(t.Context()); err == nil {
+		t.Fatal("the epoch that lost its marker committed")
+	}
+	mustFinish(t, again)
+	mustFinish(t, other)
+	settle()
+	result, err := table.Vacuum(t.Context(), loc, table.Retention(time.Nanosecond), table.AllowShortRetention())
+	if err != nil || result.FilesDeleted != 1 {
+		t.Fatalf("Vacuum = %+v, %v, want the dead epoch's file deleted", result, err)
+	}
+	if _, got := rowSnapshot(t, loc); !maps.Equal(got, map[row.Row]int64{stagedRow(1, 1): 1, stagedRow(2, 2): 1}) {
+		t.Fatalf("snapshot = %v", got)
 	}
 }
 

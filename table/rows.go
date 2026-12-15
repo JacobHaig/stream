@@ -526,35 +526,50 @@ func (t *RowsSink) Name() string { return "table." + t.id.Pipeline + "." + t.id.
 
 // Commit implements plan.Sink.
 func (t *RowsSink) Commit(ctx context.Context, epoch uint64, delta dataflow.RowBatch) error {
-	t.mu.Lock()
-	if t.w == nil {
-		w, err := OpenWriter(ctx, t.loc, t.id)
-		if err != nil {
-			t.mu.Unlock()
-			return err
-		}
-		t.w = w
+	writer, err := t.writer(ctx)
+	if err != nil {
+		return err
 	}
-	w := t.w
-	t.mu.Unlock()
-	_, _, err := w.CommitRows(ctx, epoch, delta.Schema, delta.Rows)
+	_, _, err = writer.CommitRows(ctx, epoch, delta.Schema, delta.Rows)
 	return err
+}
+
+// StageEpoch implements dataflow.EpochStager.
+func (sink *RowsSink) StageEpoch(ctx context.Context, epoch uint64) (dataflow.StagedDelta, error) {
+	writer, err := sink.writer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return stageForSink(ctx, writer, epoch, func(ctx context.Context, staged *Staged, delta any) error {
+		batch, _ := delta.(dataflow.RowBatch)
+		if batch.Schema == nil {
+			return nil
+		}
+		return staged.AddRows(ctx, batch.Schema, batch.Rows)
+	})
+}
+
+// writer returns the sink's Writer, opened on the first call.
+func (sink *RowsSink) writer(ctx context.Context) (*Writer, error) {
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	if sink.w == nil {
+		opened, err := OpenWriter(ctx, sink.loc, sink.id)
+		if err != nil {
+			return nil, err
+		}
+		sink.w = opened
+	}
+	return sink.w, nil
 }
 
 // LastEpoch reports the last epoch this sink committed to its table, and
 // whether it ever committed one. See tableSink.LastEpoch.
 func (sink *RowsSink) LastEpoch(ctx context.Context) (epoch uint64, committed bool, err error) {
-	sink.mu.Lock()
-	if sink.w == nil {
-		opened, err := OpenWriter(ctx, sink.loc, sink.id)
-		if err != nil {
-			sink.mu.Unlock()
-			return 0, false, err
-		}
-		sink.w = opened
+	writer, err := sink.writer(ctx)
+	if err != nil {
+		return 0, false, err
 	}
-	writer := sink.w
-	sink.mu.Unlock()
 	return writer.LastEpoch(ctx)
 }
 
