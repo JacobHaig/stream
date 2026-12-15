@@ -103,8 +103,28 @@ func TestEventLogCarriesEpochMetrics(t *testing.T) {
 	if committed.Metrics.HeapBytes <= 0 || committed.Metrics.MappedBytes <= 0 || committed.Metrics.Goroutines <= 0 {
 		t.Errorf("process metrics = %+v, want a live heap, mapped memory and goroutines", committed.Metrics)
 	}
-	if committed.Metrics.AllocBytes <= 0 {
-		t.Errorf("process allocated %d bytes during the epoch, want more than 0", committed.Metrics.AllocBytes)
+	// The allocation figures are the change over the epoch, taken from
+	// /gc/heap/allocs:bytes and :objects. The runtime publishes those
+	// counters in chunks, as spans are refilled, not on every allocation:
+	// over 200,000 windows that each really allocated, 99% of them showed
+	// no change at all, and none showed less than a kibibyte. An epoch
+	// over four rows is well under that granularity, so "it allocated
+	// something" says nothing about this engine — only where the chunk
+	// boundary happened to fall.
+	//
+	// What the epoch log can honestly promise is that the counters are
+	// there, that neither runs backwards, and that the two agree. The
+	// last of those has teeth: both are published at the same moment, so
+	// one moving without the other means they were not read from the
+	// window this epoch reports.
+	allocBytes, allocObjects := committed.Metrics.AllocBytes, committed.Metrics.AllocObjects
+	if allocBytes < 0 || allocObjects < 0 {
+		t.Errorf("the epoch allocated %d bytes in %d objects; neither counter's change can be negative",
+			allocBytes, allocObjects)
+	}
+	if (allocBytes > 0) != (allocObjects > 0) {
+		t.Errorf("the epoch allocated %d bytes in %d objects; the two counters are published together, so they cannot disagree",
+			allocBytes, allocObjects)
 	}
 
 	// Every stage of the epoch is timed.
