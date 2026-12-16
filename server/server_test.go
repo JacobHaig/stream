@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -273,6 +274,16 @@ func TestEndToEnd(t *testing.T) {
 			}
 		}
 		return sum == 5
+	})
+	// The preview reads the table itself. The metrics and the updates
+	// follow the event log, which the service reads a little later, so
+	// wait until that shows the commit too.
+	waitFor(t, "the analytics commit to reach the run model", func() bool {
+		var counted observe.UpdateList
+		c.get("/api/pipelines/analytics/updates", &counted)
+		return slices.ContainsFunc(counted.Updates, func(update observe.Update) bool {
+			return update.State == observe.UpdateCompleted && update.Rows > 0
+		})
 	})
 
 	// Pipelines, links and the graph.

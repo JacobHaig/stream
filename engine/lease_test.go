@@ -94,9 +94,14 @@ func TestSecondEngineIsRefused(t *testing.T) {
 
 // TestCrashedHolderLapses leaves a hold behind as a process that crashed
 // does: taken, never renewed, never let go. An engine is refused while the
-// hold lasts and takes over once it has lapsed.
+// hold lasts, and for the clock allowance after its expiry, and takes over
+// once that has passed too.
+//
+// The test moves the expiry back instead of waiting for it. The engine
+// that takes over uses the same TTL for its own hold, so one short enough
+// to wait for is also one that a busy machine fails to renew in time.
 func TestCrashedHolderLapses(t *testing.T) {
-	const ttl = 300 * time.Millisecond
+	const ttl = time.Hour
 	for name, newBackend := range leaseBackends(t) {
 		t.Run(name, func(t *testing.T) {
 			lake := newBackend(t)
@@ -108,7 +113,18 @@ func TestCrashedHolderLapses(t *testing.T) {
 			if err := runLeaseOnce(lake, withLeaseTTL(ttl)); !errors.Is(err, ErrCheckpointsInUse) {
 				t.Fatalf("Run while the crashed hold lasts: %v, want ErrCheckpointsInUse", err)
 			}
-			time.Sleep(time.Until(crashed.record.Expires.Add(clockAllowance(ttl))) + 20*time.Millisecond)
+			expired := func(ago time.Duration) {
+				record := crashed.record
+				record.Expires = time.Now().Add(-ago)
+				if err := writeLease(t.Context(), crashed.bucket.Put, crashed.generation, record); err != nil {
+					t.Fatal(err)
+				}
+			}
+			expired(0)
+			if err := runLeaseOnce(lake, withLeaseTTL(ttl)); !errors.Is(err, ErrCheckpointsInUse) {
+				t.Fatalf("Run within the clock allowance of the crashed hold: %v, want ErrCheckpointsInUse", err)
+			}
+			expired(clockAllowance(ttl) + time.Second)
 			if err := runLeaseOnce(lake, withLeaseTTL(ttl)); err != nil {
 				t.Fatalf("Run once the crashed hold lapsed: %v", err)
 			}
