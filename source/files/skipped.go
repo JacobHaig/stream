@@ -3,6 +3,8 @@ package files
 import (
 	"context"
 	"sync"
+
+	"github.com/uhstray-io/stream/internal/ingeststats"
 )
 
 // SkipStats is what the bad-record policy (SkipBadRecords) dropped, as the
@@ -110,6 +112,7 @@ func (tally *skipTally) stats() SkipStats {
 // SkipBadRecords callback. The records of an epoch are handed over in file
 // order from one goroutine (see decodeOrdered), so this needs no lock.
 type skipCounter struct {
+	counts *ingeststats.Counts
 	onSkip func(*BadRecordError) // the SkipBadRecords callback, may be nil
 	// quarantine, when set, takes every skipped record as well. It is
 	// called from this goroutine, and the first error it gives is kept
@@ -122,6 +125,9 @@ type skipCounter struct {
 }
 
 func (counter *skipCounter) add(bad *BadRecordError) {
+	if counter.counts != nil {
+		counter.counts.Records.Add(1)
+	}
 	counter.dropped, counter.last = counter.dropped+1, bad
 	if counter.onSkip != nil {
 		counter.onSkip(bad)
@@ -134,6 +140,7 @@ func (counter *skipCounter) add(bad *BadRecordError) {
 // reportRecordsTo makes the counter hand every skipped record to the
 // source's quarantine as well, when it has one.
 func (counter *skipCounter) reportRecordsTo(ctx context.Context, cfg config, tally *skipTally, source string) {
+	counter.counts = ingeststats.From(ctx)
 	if cfg.quarantine == nil {
 		return
 	}

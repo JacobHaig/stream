@@ -80,7 +80,7 @@ func (run *runner) pieces(ctx context.Context, src dataflow.Source, from, upto [
 	return func(yield func(any, error) bool) {
 		stopped := false
 		err := guard("source "+src.Name()+": read", func() error {
-			return src.(dataflow.ChunkedSource).ReadChunked(ctx, from, upto, func(piece any) error {
+			return src.(dataflow.ChunkedSource).ReadChunked(run.ingestion[src.Name()].Context(ctx), from, upto, func(piece any) error {
 				if stopped || !yield(piece, nil) {
 					stopped = true
 					return errPiecesStopped

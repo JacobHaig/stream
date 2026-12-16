@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/uhstray-io/stream/internal/ingeststats"
 	"github.com/uhstray-io/stream/row"
 )
 
@@ -238,6 +239,9 @@ func readUnit(ctx context.Context, cfg config, tally *skipTally, read func() err
 			return context.Cause(ctx)
 		}
 		tally.retried()
+		if counts := ingeststats.From(ctx); counts != nil {
+			counts.Retries.Add(1)
+		}
 		err = read()
 	}
 	return err
@@ -247,6 +251,14 @@ func readUnit(ctx context.Context, cfg config, tally *skipTally, read func() err
 // to the quarantine, if there is one.
 func reportSkipped(ctx context.Context, cfg config, tally *skipTally, skipped *SkippedInput) error {
 	tally.dropped(skipped.Unit)
+	if counts := ingeststats.From(ctx); counts != nil {
+		switch skipped.Unit {
+		case SkipSegment:
+			counts.Segments.Add(1)
+		case SkipFile:
+			counts.Files.Add(1)
+		}
+	}
 	if cfg.quarantine == nil {
 		return nil
 	}

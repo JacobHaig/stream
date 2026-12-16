@@ -16,6 +16,7 @@ import (
 
 	"github.com/uhstray-io/stream/budget"
 	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/internal/ingeststats"
 	"github.com/uhstray-io/stream/internal/memstat"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
@@ -173,11 +174,12 @@ type runner struct {
 	// stateCommit is how long the last saveState took to write each node
 	// it wrote, by node.
 	stateCommit map[dataflow.NodeID]time.Duration
-	clock       *stageClock            // the steps of the current attempt
-	keptRes     *dataflow.Result       // a partial recompute: the kept tables' run over the epoch's new data
-	updateFirst uint64                 // the first epoch the current update committed
-	skipped     bool                   // the last plan found no new data
-	syncGroup   *storage.SyncGroup     // the writes of the epoch being written, settled at its commit; see group
+	clock       *stageClock        // the steps of the current attempt
+	keptRes     *dataflow.Result   // a partial recompute: the kept tables' run over the epoch's new data
+	updateFirst uint64             // the first epoch the current update committed
+	skipped     bool               // the last plan found no new data
+	syncGroup   *storage.SyncGroup // the writes of the epoch being written, settled at its commit; see group
+	ingestion   map[string]*ingeststats.Counts
 	reads       map[string]*sourceRead // what the current epoch read from each source
 	proc        *processReader         // runtime/metrics, read once at each end of an epoch
 	procStart   processSample          // the reading at the start of the current epoch
@@ -259,6 +261,15 @@ func (run *runner) readStat(src dataflow.Source, fromOffset, toOffset []byte, ba
 	stat.took += took
 }
 
+// Planning can decode a complete file and cache it for Read. Both stages
+// share counters until the attempt commits or fails.
+func (run *runner) beginIngestion() {
+	run.ingestion = make(map[string]*ingeststats.Counts, len(run.g.Sources()))
+	for _, source := range run.g.Sources() {
+		run.ingestion[source.Name()] = new(ingeststats.Counts)
+	}
+}
+
 // sourceEvents returns what the epoch read from each source, by source
 // name, so that two runs of the same epoch list them the same way.
 func (run *runner) sourceEvents(rec offsetRecord) []SourceEvent {
@@ -272,6 +283,12 @@ func (run *runner) sourceEvents(rec offsetRecord) []SourceEvent {
 		if stat := run.reads[name]; stat != nil {
 			event.Rows, event.Bytes = stat.rows, stat.bytes
 			event.ReadNS = stat.took.Nanoseconds()
+		}
+		if counts := run.ingestion[name]; counts != nil {
+			event.Retries = counts.Retries.Load()
+			event.SkippedRecords = counts.Records.Load()
+			event.SkippedSegments = counts.Segments.Load()
+			event.SkippedFiles = counts.Files.Load()
 		}
 		out = append(out, event)
 	}
@@ -896,6 +913,7 @@ func (r *runner) drain(ctx context.Context) error {
 		planTimer := dataflow.StartTimer()
 		err := r.retry(ctx, next, func(ctx context.Context, _ int) error {
 			var err error
+			r.beginIngestion()
 			rec, err = r.plan(ctx)
 			return err
 		})
@@ -917,6 +935,9 @@ func (r *runner) drain(ctx context.Context) error {
 		}
 		r.skipped = false
 		err = r.retry(ctx, next, func(ctx context.Context, attempt int) error {
+			if attempt > 1 {
+				r.beginIngestion()
+			}
 			err := r.execute(ctx, *rec, attempt)
 			if err != nil && errors.Is(err, dataflow.ErrSchemaChanged) {
 				return permanent(err) // recompiled below, not retried
@@ -964,7 +985,17 @@ func (r *runner) failed(ctx context.Context, epoch uint64, err error) {
 // source, when the epoch's plan is still at hand.
 func (run *runner) reached(epoch uint64) []SourceEvent {
 	if run.pending == nil || run.pending.Epoch != epoch {
-		return nil
+		// Planning can exhaust the file retries before an offset exists.
+		var failed offsetRecord
+		for name, counts := range run.ingestion {
+			if counts.Retries.Load() > 0 || counts.Records.Load() > 0 || counts.Files.Load() > 0 || counts.Segments.Load() > 0 {
+				if failed.Sources == nil {
+					failed.Sources = make(map[string]sourceRange)
+				}
+				failed.Sources[name] = sourceRange{}
+			}
+		}
+		return run.sourceEvents(failed)
 	}
 	return run.sourceEvents(*run.pending)
 }
@@ -1091,6 +1122,7 @@ func (r *runner) latest(ctx context.Context) ([][]byte, error) {
 	throttled := r.budgetThrottled()
 	one := func(i int) {
 		src := srcs[i]
+		ctx := r.ingestion[src.Name()].Context(ctx)
 		errs[i] = guard("source "+src.Name()+": latest", func() (err error) {
 			if throttled {
 				if bounded, ok := src.Origin().(boundedSource); ok {
@@ -1403,7 +1435,7 @@ func (r *runner) executeNormal(ctx context.Context, rec offsetRecord) (*dataflow
 		var b any
 		timer := dataflow.StartTimer()
 		err := guard("source "+src.Name()+": read", func() (err error) {
-			b, err = src.Read(ctx, rng.From, rng.To)
+			b, err = src.Read(r.ingestion[src.Name()].Context(ctx), rng.From, rng.To)
 			return err
 		})
 		if err != nil {

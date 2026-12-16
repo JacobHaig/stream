@@ -221,9 +221,13 @@ type SourceEvent struct {
 	// a fast source takes less than a microsecond, so coarser units would
 	// record it as nothing. They are set on epoch_committed; an
 	// epoch_planned event carries only the range.
-	Rows   int64 `json:"rows,omitempty"`
-	Bytes  int64 `json:"bytes,omitempty"`
-	ReadNS int64 `json:"read_ns,omitempty"`
+	Rows            int64 `json:"rows,omitempty"`
+	Bytes           int64 `json:"bytes,omitempty"`
+	ReadNS          int64 `json:"read_ns,omitempty"`
+	Retries         int64 `json:"retries,omitempty"`
+	SkippedRecords  int64 `json:"skipped_records,omitempty"`
+	SkippedSegments int64 `json:"skipped_segments,omitempty"`
+	SkippedFiles    int64 `json:"skipped_files,omitempty"`
 }
 
 // The kinds of ErrorKind: where the failure happened.

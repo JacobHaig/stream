@@ -466,7 +466,7 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 		alloc.Start()
 		timer := dataflow.StartTimer()
 		err := guard("source "+src.Name()+": read", func() (err error) {
-			b, err = src.Read(ctx, from, to)
+			b, err = src.Read(r.ingestion[src.Name()].Context(ctx), from, to)
 			return err
 		})
 		took := timer.Elapsed()

@@ -14,6 +14,7 @@ import (
 
 	"github.com/uhstray-io/stream/format"
 	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/internal/ingeststats"
 	"github.com/uhstray-io/stream/internal/readsize"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
@@ -537,6 +538,7 @@ func (src *RowsSource) decodeChunk(ctx context.Context, bucket storage.Bucket, b
 // same files and takes the result. The result is that of decoding them in
 // Latest; when anything differs, Latest decodes the files itself.
 type prefetched struct {
+	counts  ingeststats.Counts
 	from    []byte        // the offset the next epoch starts at
 	base    *row.Schema   // the schema it starts from
 	done    chan struct{} // closed when the fields below are set
@@ -562,7 +564,7 @@ func (s *RowsSource) prefetch(ctx context.Context, b storage.Bucket, to []byte, 
 			return
 		}
 		p.files = files
-		p.rows, p.end, p.err = s.decodeEpoch(ctx, b, base, files, func(bad *BadRecordError) { p.skipped = append(p.skipped, bad) })
+		p.rows, p.end, p.err = s.decodeEpoch(p.counts.Context(ctx), b, base, files, func(bad *BadRecordError) { p.skipped = append(p.skipped, bad) })
 	}()
 }
 
@@ -581,6 +583,7 @@ func (src *RowsSource) nextEpoch(ctx context.Context, from []byte, base *row.Sch
 		select {
 		case <-p.done:
 			if p.err == nil && slices.Equal(p.files, files) && sameSchema(p.base, base) {
+				ingeststats.From(ctx).Include(&p.counts)
 				for _, bad := range p.skipped {
 					skips.add(bad)
 				}
@@ -770,6 +773,7 @@ func (s *RowsSource) decodeFiles(ctx context.Context, b storage.Bucket, start *r
 	sampleCfg, tally := s.cfg, &s.skips
 	if prefixOnly {
 		sampleCfg.quarantine, tally = nil, &skipTally{}
+		ctx = new(ingeststats.Counts).Context(ctx)
 	}
 	units := s.units(files, prefixOnly)
 	shared := make([]sharedFile, len(files)) // the content of the files decoded in parts
