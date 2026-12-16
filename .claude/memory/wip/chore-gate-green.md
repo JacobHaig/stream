@@ -1,8 +1,0 @@
-- 2026-12-11 · chore/gate-green · refactor(memstat): name every value in the package for what it is (2 files)
-- 2026-12-11 · chore/gate-green · refactor(examples,observe,s3): name every value the recent work left short (10 files)
-- 2026-12-11 · chore/gate-green · refactor(storage,dataflow): name every value the recent work left short (12 files)
-- 2026-12-11 · chore/gate-green · refactor(schedule,shapes): name every value the recent work left short (10 files)
-- 2026-12-11 · chore/gate-green · refactor(bench,crashfs): name every value the new benchmarks declare (17 files)
-- 2026-12-11 · chore/gate-green · refactor(engine): name every value the recent work left short (19 files)
-- 2026-12-11 · chore/gate-green · refactor(files,table,spinebench): name every value the recent work left short (19 files)
-- 2026-12-11 · chore/gate-green · chore(names): lower the short-name baseline to the counts that remain (2 files)
