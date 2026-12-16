@@ -120,3 +120,28 @@ func TestEpochSyncs(t *testing.T) {
 		})
 	}
 }
+
+// A large file can stage many pieces, but still costs one full flush.
+func TestLargeFileEpochSyncs(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("full flushes are used on macOS only")
+	}
+	days := largeDays()
+	testLake := largeLake(t, days[0])
+	testLake.storage = t.TempDir()
+	testLake.ckpt = t.TempDir()
+	var rounds roundCounter
+	engine := serving(t, testLake.ckpt, []Pipeline{largePipeline(testLake, largeBound)}, rounds.count())
+	mustUpdate(t, engine, "large", RunOptions{})
+	testLake.drop(days[1]...)
+	rounds.most.Store(0)
+	before := storage.LocalSyncStats()
+	update := mustUpdate(t, engine, "large", RunOptions{})
+	cost := storage.LocalSyncStats().Sub(before)
+	if update.Epochs != 1 || rounds.most.Load() < 2 {
+		t.Fatalf("got %d epochs with at most %d pieces, want one epoch with several pieces", update.Epochs, rounds.most.Load())
+	}
+	if cost.FullSyncs != 1 {
+		t.Fatalf("large epoch: %+v, want exactly one full sync", cost)
+	}
+}
