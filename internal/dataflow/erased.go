@@ -117,6 +117,7 @@ func (k TableKind) AppendOnly() bool { return k == StreamingTable }
 // commits it to each extra sink in Sinks().
 type Table interface {
 	Node
+	setPart(epochPart)
 	// Name is the table name, unique inside the pipeline.
 	Name() string
 	// TableKind tells how the table is maintained.
@@ -133,16 +134,16 @@ type Table interface {
 	// Sinks returns the extra targets added with stream.ExportTo, in the
 	// order they were given.
 	Sinks() []Sink
-	// Expectations returns the counts of the most recent Step, one entry per
+	// Expectations returns the counts of the current epoch, one entry per
 	// expectation, in the order they were declared. Empty when the table has
 	// no expectations.
 	Expectations() []ExpectationResult
-	// DroppedRows is how many rows the most recent Step's Drop
+	// DroppedRows is how many rows the epoch's Drop
 	// expectations kept out of the table, counted once per row. The
 	// entries above count every row each rule rejected, so a row that
 	// breaks two rules counts against both of them but once here.
 	DroppedRows() int64
-	// QuarantinedRows is how many added rows the most recent Step's
+	// QuarantinedRows is how many added rows the epoch's
 	// Quarantine expectations kept out of the table, counted once per row.
 	QuarantinedRows() int64
 	// Quarantined returns those rows with the rules they broke, in the

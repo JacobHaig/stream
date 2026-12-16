@@ -847,11 +847,16 @@ func (r *runner) recomputePart(ctx context.Context, rec offsetRecord, prog *prog
 		if !first && !more {
 			break
 		}
-		run, err := g.ExecGiven(ctx, batches, in)
+		var run *dataflow.Result
+		if first {
+			run, err = g.ExecGiven(ctx, batches, in)
+			batches = nil
+		} else {
+			run, err = g.ContinueGiven(ctx, in)
+		}
 		if err != nil {
 			return nil, nil, true, err
 		}
-		batches = nil // the sources were read from the beginning in the first run
 		for _, t := range g.Tables() {
 			if keep(t.Name()) {
 				continue

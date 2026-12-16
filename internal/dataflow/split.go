@@ -238,17 +238,13 @@ func (run *SplitRun) Round(ctx context.Context, sources map[NodeID]any, last boo
 	}
 	run.last = last
 	clear(run.ran)
-	for _, node := range run.graph.nodes {
-		if continuing, ok := node.(interface{ continueEpoch(bool) }); ok {
-			continuing.continueEpoch(run.began[node.ID()])
+	for _, table := range run.graph.tables {
+		if run.began[table.ID()] {
+			table.setPart(stagedPart)
 		}
 	}
 	result, err := run.graph.exec(ctx, sources, nil, run)
-	for _, node := range run.graph.nodes {
-		if continuing, ok := node.(interface{ continueEpoch(bool) }); ok {
-			continuing.continueEpoch(false)
-		}
-	}
+	run.graph.resetParts()
 	if err != nil {
 		return nil, err
 	}
@@ -427,16 +423,28 @@ func (node *RowNode) gather() Gathered {
 // Gather implements Table.
 func (rowTable *RowTable) Gather() Gathered { return rowTable.gather() }
 
-func (rowTable *RowTable) continueEpoch(more bool) {
-	if continuing, ok := rowTable.table.(interface{ continueEpoch(bool) }); ok {
-		continuing.continueEpoch(more)
+// Counts span the epoch. A split run stages held rows after each part,
+// while a recompute writes them together after its last part.
+type epochPart uint8
+
+const (
+	firstPart epochPart = iota
+	stagedPart
+	recomputePart
+)
+
+func (graph *Graph) resetParts() {
+	for _, table := range graph.tables {
+		table.setPart(firstPart)
 	}
 }
 
-func (node *TableNode[I, O]) continueEpoch(more bool) {
-	node.continues = more
+func (rowTable *RowTable) setPart(part epochPart) { rowTable.table.setPart(part) }
+
+func (node *TableNode[I, O]) setPart(part epochPart) {
+	node.part = part
 	if node.gates != nil {
-		node.gates.continues = more
+		node.gates.continues = part != firstPart
 	}
 }
 

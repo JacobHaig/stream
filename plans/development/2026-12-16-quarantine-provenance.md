@@ -83,11 +83,9 @@ ADR-0018 on the strength of this plan.
    nothing. No extra per-row writes or independent log are needed.
 
    For rebuilt tables subtract the stored snapshot once from the complete
-   new held multiset, even when empty. In `engine/evolve.go`,
-   `recomputePart` collects ordinary outputs across `ExecGiven` calls.
-   `TableNode.expect` resets its held slice on each call. Capture each
-   executed step's holds before the next call, including the kept pass,
-   and test a rejection confined to the first of several chunks. For
+   new held multiset, even when empty. The companion fix keeps held rows
+   and expectation counts across chunks of a selective recompute. Keep
+   each row's coordinates alongside it as those chunks accumulate. For
    `new_data_only` isolate holds from the new offset range so replaying
    history cannot append old holds again. Keep normal positive-only
    expectation counts separate from negative changes produced by the diff.

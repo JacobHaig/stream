@@ -687,3 +687,43 @@ func TestARefusedEpochStagesNothing(t *testing.T) {
 		t.Errorf("storage changed over a refused epoch:\n before %v\n after  %v", before, after)
 	}
 }
+
+func TestQuarantineAcrossRecomputeChunks(t *testing.T) {
+	old := recomputeChunk
+	recomputeChunk = 1
+	t.Cleanup(func() { recomputeChunk = old })
+	lake := newLake(t)
+	lake.drop(`{"id":1}`, `{"id":2}`, `{"id":3}`)
+	build := func(rules ...dyn.TableOption) *dyn.Pipeline {
+		pipeline := bronzeOnly(lake)
+		pipeline.StreamingTable("silver", pipeline.ReadTable("bronze").Select("id"), rules...)
+		return pipeline
+	}
+	lake.mustRun(build())
+	rule := dyn.Expect("valid", "id > 2", dyn.Quarantine)
+	lake.mustRun(build(rule))
+	want := map[string]int64{"_rules=valid:string id=1:int": 1, "_rules=valid:string id=2:int": 1}
+	if got := quarantineRows(t, lake, "silver"); !maps.Equal(got, want) {
+		t.Fatalf("quarantine %v, want %v", got, want)
+	}
+	checkCounts := func(passed, failed int64) {
+		t.Helper()
+		for _, table := range lastCommit(t, lake.ckpt, "shop").Tables {
+			if table.Name != "silver" {
+				continue
+			}
+			if len(table.Expectations) != 1 || table.Expectations[0].Passed != passed || table.Expectations[0].Failed != failed || table.Quarantined != failed {
+				t.Errorf("silver expectations %+v, quarantined %d, want %d passed, %d quarantined", table.Expectations, table.Quarantined, passed, failed)
+			}
+			return
+		}
+		t.Fatal("missing silver table event")
+	}
+	checkCounts(1, 2)
+	lake.drop(`{"id":4}`)
+	lake.mustRun(build(rule))
+	checkCounts(1, 0)
+	if got := quarantineRows(t, lake, "silver"); !maps.Equal(got, want) {
+		t.Fatalf("after next epoch quarantine %v, want %v", got, want)
+	}
+}
