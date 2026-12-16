@@ -136,7 +136,7 @@ func newPipeline(lake, landing string, minAmount int) *stream.Pipeline {
 	// and with new_data_only.
 	isBig := fmt.Sprintf("amount >= %d", minAmount)
 	big := pipeline.StreamingTable("big_orders", orders.Where(isBig))
-	pipeline.StreamingTable("big_orders_kept", orders.Where(isBig), stream.RefreshPolicy("new_data_only"))
+	pipeline.StreamingTable("big_orders_kept", orders.Where(isBig), stream.RefreshPolicy(stream.RefreshNewDataOnly))
 
 	// The number of big orders.
 	pipeline.MaterializedView("big_order_count", big.GroupBy().Agg(stream.Count().As("orders")))

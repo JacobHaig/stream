@@ -255,10 +255,12 @@ func (checker *freshChecker) processingAge(ctx context.Context, table *freshTabl
 // instead: the engine cannot see what is waiting there, so it reports how
 // long it has been since the table last produced anything, and names the
 // source as the cause. That keeps a failing source from looking fresh.
+// Another source can keep the table committing, though, so that age can be
+// small while old input waits unseen.
 //
-// A source can also have input waiting that it cannot date. The age of the
-// other sources' input is then only the least the lag can be, and the
-// reading says so with AtLeast.
+// A source can also have input waiting that it cannot date. In both cases
+// the age leaves out input that may be older, so the reading is marked
+// AtLeast: it can raise the table's level but not lower it.
 func (checker *freshChecker) backlogAge(ctx context.Context, table *freshTable, now time.Time) freshness.Reading {
 	committed, known := checker.offsets(ctx, table.pipeline)
 	if !known {
@@ -272,10 +274,11 @@ func (checker *freshChecker) backlogAge(ctx context.Context, table *freshTable, 
 		}
 		oldest, cause = landed, why
 	}
-	// undatable notes a source that has input waiting but cannot say when
-	// it landed. That is not the same as having nothing to read, and must
-	// not be treated as one: see the end of this function.
-	undatable := false
+	// partial notes that the age leaves out a source: one that could not
+	// be listed, or one that has input waiting but cannot say when it
+	// landed. Neither is the same as having nothing to read, and must not
+	// be treated as one: see the end of this function.
+	partial := false
 	for _, source := range table.sources {
 		if source.Backlog == nil {
 			continue
@@ -283,20 +286,21 @@ func (checker *freshChecker) backlogAge(ctx context.Context, table *freshTable, 
 		count, _, landed, err := source.Backlog(ctx, committed[source.Name])
 		switch {
 		case err != nil:
+			partial = true
 			take(table.blindSince(ctx, checker, source.Name, now),
 				table.chain[source.Name]+" (cannot be read: "+err.Error()+")")
 		case count == 0:
 			// Nothing waits in this source; it does not age the table.
 		case landed.IsZero():
 			delete(table.failedAt, source.Name)
-			undatable = true
+			partial = true
 		default:
 			delete(table.failedAt, source.Name)
 			take(landed, table.chain[source.Name]+" (waiting since "+landed.UTC().Format(time.RFC3339)+")")
 		}
 	}
 	if oldest.IsZero() {
-		if undatable {
+		if partial {
 			// Input is waiting that nothing can date, and no other
 			// source gave a time to measure from. The lag is not zero,
 			// it is unmeasured, so say so: an Unknown reading leaves the
@@ -310,7 +314,7 @@ func (checker *freshChecker) backlogAge(ctx context.Context, table *freshTable, 
 	if age < 0 {
 		age = 0
 	}
-	return freshness.Reading{Age: age, Cause: cause, AtLeast: undatable}
+	return freshness.Reading{Age: age, Cause: cause, AtLeast: partial}
 }
 
 // blindSince is the time a table has been unable to see what waits in a

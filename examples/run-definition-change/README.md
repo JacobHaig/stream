@@ -19,7 +19,7 @@ The pipeline has four tables:
 |---|---|
 | `orders` | every order (a streaming table) |
 | `big_orders` | the orders with a large amount |
-| `big_orders_kept` | the same query, with `stream.RefreshPolicy("new_data_only")` |
+| `big_orders_kept` | the same query, with `stream.RefreshPolicy(stream.RefreshNewDataOnly)` |
 | `big_order_count` | the number of big orders (a materialized view over `big_orders`) |
 
 1. **Run 1.** A big order is 50 or more. Every table is `new`.

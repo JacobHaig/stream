@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/budget"
+	"github.com/uhstray-io/stream/plan"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden files in testdata")
@@ -218,7 +219,7 @@ defaults:
 	if a == nil || b == nil {
 		t.Fatalf("pipelines %v", c.Pipelines)
 	}
-	if a.Trigger.Every != 5*time.Minute || a.Parallelism != 8 || a.RefreshPolicy != RefreshNewDataOnly ||
+	if a.Trigger.Every != 5*time.Minute || a.Parallelism != 8 || a.RefreshPolicy != plan.RefreshNewDataOnly ||
 		a.SchemaEvolution != EvolutionFailOnNewColumns || a.Expectations.OnViolation != "warn" {
 		t.Errorf("a %+v", a.Settings)
 	}

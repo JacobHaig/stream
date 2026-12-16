@@ -20,7 +20,7 @@ func policyTiers(lake *lake, where string) *dyn.Pipeline {
 	if where != "" {
 		silver = silver.Where(where)
 	}
-	pipeline.StreamingTable("silver", silver, dyn.Property(RefreshPolicy, PolicyNewDataOnly))
+	pipeline.StreamingTable("silver", silver, dyn.RefreshPolicy(dyn.RefreshNewDataOnly))
 	pipeline.MaterializedView("gold", pipeline.ReadTable("silver").GroupBy("amount").Agg(dyn.Count().As("n")))
 	return pipeline
 }

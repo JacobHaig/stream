@@ -72,7 +72,7 @@ func WithSchema(s *row.Schema) Option { return func(c *config) { c.schema = s } 
 func SampleFiles(n int) Option { return func(c *config) { c.sample = max(n, 1) } }
 
 // ReaderOptions passes extra options to the format reader, such as
-// format.CSVAllStrings or format.CSVComma.
+// format.CSVAllStrings or format.CSVDelimiter.
 func ReaderOptions(opts ...format.RowsOption) Option {
 	return func(c *config) { c.readerOpts = append(c.readerOpts, opts...) }
 }

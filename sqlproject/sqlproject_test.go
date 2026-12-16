@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	stream "github.com/uhstray-io/stream"
+	"github.com/uhstray-io/stream/budget"
 	"github.com/uhstray-io/stream/engine"
 	"github.com/uhstray-io/stream/sqlproject"
 	"github.com/uhstray-io/stream/table"
@@ -47,7 +48,7 @@ func TestLoadDirRunsCrossPipelineTables(t *testing.T) {
 	lake := filepath.Join(dir, "lake")
 	t.Chdir(dir) // read_files('landing/') is relative to the working folder
 
-	ps, err := sqlproject.LoadDir(dir, lake)
+	ps, err := sqlproject.LoadDir(dir, stream.Storage(lake))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,12 +80,12 @@ func TestLoadDirRunsCrossPipelineTables(t *testing.T) {
 	}
 }
 
-// An empty storage means the project's own lake, dir/_lake, as for
+// No Storage option means the project's own lake, dir/_lake, as for
 // `stream run`.
 func TestLoadDirDefaultStorage(t *testing.T) {
 	dir := project(t)
 	t.Chdir(dir)
-	ps, err := sqlproject.LoadDir(dir, "")
+	ps, err := sqlproject.LoadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,8 +99,30 @@ func TestLoadDirDefaultStorage(t *testing.T) {
 	}
 }
 
+// The options reach every pipeline, and leaving Storage out of them keeps
+// the project's own.
+func TestLoadDirOptions(t *testing.T) {
+	dir := project(t)
+	t.Chdir(dir)
+	pipelines, err := sqlproject.LoadDir(dir, stream.Budget(budget.RowsPerEpochLimit(1000, budget.Warn)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pipelines) != 2 {
+		t.Fatalf("%d pipelines, want 2", len(pipelines))
+	}
+	for _, pipeline := range pipelines {
+		if _, declared := pipeline.Budget().Of(budget.RowsPerEpoch); !declared {
+			t.Errorf("pipeline %s did not get the budget", pipeline.Name())
+		}
+		if got, want := pipeline.Storage(), filepath.Join(dir, "_lake"); filepath.Clean(got) != want {
+			t.Errorf("pipeline %s stores at %s, want %s", pipeline.Name(), got, want)
+		}
+	}
+}
+
 func TestLoadDirNoSQL(t *testing.T) {
-	if _, err := sqlproject.LoadDir(t.TempDir(), ""); err == nil {
+	if _, err := sqlproject.LoadDir(t.TempDir()); err == nil {
 		t.Fatal("a folder with no .sql files loaded without an error")
 	}
 }
@@ -116,7 +139,7 @@ func TestLoadDirKeepsTheSettings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	pipelines, err := sqlproject.LoadDir(dir, "")
+	pipelines, err := sqlproject.LoadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

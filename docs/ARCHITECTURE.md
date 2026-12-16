@@ -62,10 +62,10 @@ there is one runtime, not one per table kind (ADR-0001).
 
 | Package | Role |
 |---|---|
-| `.` (package `stream`) | **Primary user API**: the struct-free DataFrame API (`NewPipeline`, `ReadFiles`, `Select`, `Where`, `Join`, `GroupBy().Agg()`, `Func`), `pipeline.SQL` and `LoadSQLDir` |
+| `.` (package `stream`) | **Primary user API**: the struct-free DataFrame API (`NewPipeline`, `ReadFiles`, `Select`, `Where`, `Join`, `GroupBy().Agg()`, `Func`), `pipeline.SQL` and `pipeline.LoadSQLDir` |
 | `row/` | Dynamic values, comparable positional rows, schemas and schema evolution |
 | `plan/` | Logical plan shared by both front ends: binding, schema propagation, optimizer, compiler to the dataflow, fingerprints, `Explain`, and `Format`, the canonical text of a plan |
-| `internal/sql/` (`token`, `lexer`, `ast`, `parser`, `funcs`, `bind`) | SQL front end: Databricks pipeline syntax parsed and bound into `plan`. Users reach it through `pipeline.SQL` and `LoadSQLDir` |
+| `internal/sql/` (`token`, `lexer`, `ast`, `parser`, `funcs`, `bind`) | SQL front end: Databricks pipeline syntax parsed and bound into `plan`. Users reach it through `pipeline.SQL` and `pipeline.LoadSQLDir` |
 | `zset/` | `Change`, `Batch`, consolidation and integration helpers |
 | `typed/` | Optional typed API over Go structs: `Pipeline`, `Stream[T]`, operators, and the typed `Source[T]` / `Sink[T]` contracts |
 | `typed/typedtest/` | Test harness for typed pipelines |
@@ -101,7 +101,7 @@ in `server.Pipeline`). Everything else lives under `internal/`.
 Dependencies point inward: `zset` depends on nothing; `stream` and
 `internal/dataflow` depend on `zset`; `storage` and `format` stand alone;
 `table` and `source/files` build on `stream`, `storage` and `format`; `engine`
-uses all of them. The service is layered on top: `config` stands alone;
+uses all of them. The service is layered on top: `config` names the values of `plan`, `budget` and `freshness`;
 `observe` records `engine` events; `schedule` drives `engine` and reports to
 `observe`; `server` puts `schedule`, `observe` and `internal/sqlproject`
 behind HTTP; `internal/cli` uses `server`; `cmd/stream` is `internal/cli`.

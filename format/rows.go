@@ -10,7 +10,11 @@ import (
 )
 
 // RowsOption configures the dynamic row readers JSONRows and CSVRows.
-type RowsOption func(*rowsConfig)
+type RowsOption interface{ setRows(*rowsConfig) }
+
+type rowsOptionFunc func(*rowsConfig)
+
+func (set rowsOptionFunc) setRows(config *rowsConfig) { set(config) }
 
 type rowsConfig struct {
 	schema     *row.Schema
@@ -24,29 +28,36 @@ type rowsConfig struct {
 // WithSchema sets the schema the reader starts from, such as the schema of
 // the previous file of a source. The default is an empty schema: everything
 // is inferred.
-func WithSchema(s *row.Schema) RowsOption { return func(c *rowsConfig) { c.schema = s } }
+func WithSchema(s *row.Schema) RowsOption {
+	return rowsOptionFunc(func(config *rowsConfig) { config.schema = s })
+}
 
 // WithEvolution sets the schema evolution mode (default row.AddNewColumns).
-func WithEvolution(m row.Evolution) RowsOption { return func(c *rowsConfig) { c.mode = m } }
+func WithEvolution(m row.Evolution) RowsOption {
+	return rowsOptionFunc(func(config *rowsConfig) { config.mode = m })
+}
 
 // WithCaseInsensitiveNames matches field names to columns case-insensitively.
-func WithCaseInsensitiveNames() RowsOption { return func(c *rowsConfig) { c.fold = true } }
+func WithCaseInsensitiveNames() RowsOption {
+	return rowsOptionFunc(func(config *rowsConfig) { config.fold = true })
+}
 
 // CSVAllStrings makes CSVRows read every column as a String instead of
 // inferring types.
-func CSVAllStrings() RowsOption { return func(c *rowsConfig) { c.allStrings = true } }
+func CSVAllStrings() RowsOption {
+	return rowsOptionFunc(func(config *rowsConfig) { config.allStrings = true })
+}
 
 // CSVSampleRows sets how many records CSVRows reads to infer column types
 // (default 1000).
-func CSVSampleRows(n int) RowsOption { return func(c *rowsConfig) { c.sample = max(n, 1) } }
-
-// CSVComma sets the CSVRows field delimiter (default ',').
-func CSVComma(r rune) RowsOption { return func(c *rowsConfig) { c.comma = r } }
+func CSVSampleRows(n int) RowsOption {
+	return rowsOptionFunc(func(config *rowsConfig) { config.sample = max(n, 1) })
+}
 
 func newRowsConfig(opts []RowsOption) rowsConfig {
 	c := rowsConfig{sample: 1000, comma: ','}
-	for _, o := range opts {
-		o(&c)
+	for _, option := range opts {
+		option.setRows(&c)
 	}
 	return c
 }

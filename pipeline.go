@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -126,6 +125,10 @@ func Budget(limits ...budget.Limit) PipelineOption {
 // Budget returns the pipeline's declared budget. The engine reads it when
 // the pipeline is added.
 func (pipeline *Pipeline) Budget() budget.Budget { return pipeline.budget }
+
+// Storage returns where the pipeline stores its tables (the Storage
+// option), or "" when none was given.
+func (p *Pipeline) Storage() string { return p.storage }
 
 // CaptureLineage turns the recording of file lineage on or off for this
 // pipeline: which files each epoch read, beside each table it read them
@@ -405,10 +408,20 @@ func Property(key, value string) TableOption {
 }
 
 // RefreshPolicy sets what happens when a streaming table's query is
-// edited: "recompute" (the default) recomputes it from its inputs, and
-// "new_data_only" applies the new query to new data only. It is the table
-// property refresh_policy, as in SQL TBLPROPERTIES.
-func RefreshPolicy(policy string) TableOption { return Property("refresh_policy", policy) }
+// edited: RefreshRecompute (the default) or RefreshNewDataOnly. It is the
+// table property refresh_policy, as in SQL TBLPROPERTIES.
+func RefreshPolicy(policy plan.RefreshPolicy) TableOption {
+	return Property(plan.RefreshPolicyProperty, string(policy))
+}
+
+// The policies RefreshPolicy takes.
+const (
+	// RefreshRecompute recomputes the table from its inputs and stores
+	// only the difference.
+	RefreshRecompute = plan.RefreshRecompute
+	// RefreshNewDataOnly applies the new query to new data only.
+	RefreshNewDataOnly = plan.RefreshNewDataOnly
+)
 
 // Freshness declares the table's freshness service level: how far behind
 // its sources it may fall before the service warns or calls it a breach,
@@ -631,7 +644,9 @@ func (p *Pipeline) SQLFile(name, src string) {
 	p.sql = append(p.sql, f)
 }
 
-// LoadSQLDir adds every .sql file directly in dir, in name order.
+// LoadSQLDir adds every .sql file directly in dir, in name order. The
+// pipeline's own options and Go tables apply as they do to any other. To
+// load a project of several pipelines, use sqlproject.LoadDir.
 func (p *Pipeline) LoadSQLDir(dir string) error {
 	paths, err := filepath.Glob(filepath.Join(dir, "*.sql"))
 	if err != nil {
@@ -646,23 +661,6 @@ func (p *Pipeline) LoadSQLDir(dir string) error {
 	}
 	p.sql = append(p.sql, files...)
 	return nil
-}
-
-// LoadSQLDir returns the pipeline defined by the .sql files in dir. One
-// folder is one pipeline, named after the folder.
-func LoadSQLDir(dir string, opts ...PipelineOption) (*Pipeline, error) {
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := os.Stat(abs); err != nil {
-		return nil, err
-	}
-	p := NewPipeline(filepath.Base(abs), opts...)
-	if err := p.LoadSQLDir(dir); err != nil {
-		return nil, err
-	}
-	return p, nil
 }
 
 func (p *Pipeline) bindConfig() *bind.Config {

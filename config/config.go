@@ -100,6 +100,7 @@ import (
 
 	"github.com/uhstray-io/stream/budget"
 	"github.com/uhstray-io/stream/freshness"
+	"github.com/uhstray-io/stream/plan"
 )
 
 // Default values.
@@ -114,7 +115,7 @@ const (
 	DefaultLogFormat   = "text"
 	AuthTokenEnv       = "STREAM_TOKEN"
 	DefaultFreshCheck  = 5 * time.Second
-	DefaultRefresh     = RefreshRecompute
+	DefaultRefresh     = plan.RefreshRecompute
 	DefaultEvolution   = EvolutionAddNewColumns
 	DefaultOnViolation = ViolationWarn
 )
@@ -221,9 +222,9 @@ type Settings struct {
 	// the engine's default.
 	Parallelism int
 	// RefreshPolicy is what happens to a table whose definition changes:
-	// RefreshRecompute (the default) or RefreshNewDataOnly. It is the
+	// plan.RefreshRecompute (the default) or plan.RefreshNewDataOnly. It is the
 	// default for the table property refresh_policy.
-	RefreshPolicy string
+	RefreshPolicy plan.RefreshPolicy
 	// SchemaEvolution is the default schema evolution mode of file sources:
 	// addNewColumns (the default), rescue, failOnNewColumns or none, as in
 	// row.ParseEvolution. It applies to every read_files call of the
@@ -268,12 +269,6 @@ func (settings Settings) inherit() Settings {
 	settings.Budget = settings.Budget.Clone()
 	return settings
 }
-
-// Values of Settings.RefreshPolicy; the same as the engine's.
-const (
-	RefreshRecompute   = "recompute"
-	RefreshNewDataOnly = "new_data_only"
-)
 
 // Values of Settings.SchemaEvolution; the same as row.Evolution's names.
 const (

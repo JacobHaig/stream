@@ -450,7 +450,7 @@ func TestDynamicNewDataOnly(t *testing.T) {
 	}
 
 	l.drop(`{"id":5,"amount":0}`, `{"id":6,"amount":7}`)
-	policy := dyn.Property(RefreshPolicy, PolicyNewDataOnly)
+	policy := dyn.RefreshPolicy(dyn.RefreshNewDataOnly)
 	e := l.mustRun(def(l, "amount > 1", "amount > 3", policy))
 	for name, d := range decisions(t, e, "tiers") {
 		if d != DecisionNewDataOnly {
@@ -1023,7 +1023,7 @@ func TestRecomputedOnlyForRecomputedTables(t *testing.T) {
 	l.drop(`{"id":1,"amount":10}`, `{"id":2,"amount":3}`)
 	l.mustRun(def("amount > 0")(l))
 	l.drop(`{"id":3,"amount":2}`, `{"id":4,"amount":8}`)
-	e := l.mustRun(def("amount > 3", dyn.Property(RefreshPolicy, PolicyNewDataOnly))(l))
+	e := l.mustRun(def("amount > 3", dyn.RefreshPolicy(dyn.RefreshNewDataOnly))(l))
 	ds := decisions(t, e, "tiers")
 	if ds["bronze"] != DecisionUnchanged || ds["silver"] != DecisionNewDataOnly || ds["gold"] != DecisionRecompute {
 		t.Fatalf("decisions %v", ds)

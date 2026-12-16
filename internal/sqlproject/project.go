@@ -44,6 +44,9 @@ type Options struct {
 	// the feeds of other pipelines' tables), as stream.Opener does; build it
 	// with s3.Opener. Nil means the context's opener or the default.
 	Opener storage.Opener
+	// PipelineOptions are applied to every pipeline, after the options
+	// made from the other fields.
+	PipelineOptions []stream.PipelineOption
 	// Configure, when set, is called on each pipeline before its SQL files
 	// are added, so Go code can add tables, functions and sources.
 	Configure func(*stream.Pipeline)
@@ -66,9 +69,9 @@ type Spec struct {
 // Defaults are pipeline-wide defaults for the tables that do not set their
 // own. The zero value changes nothing.
 type Defaults struct {
-	// RefreshPolicy is the refresh_policy property ("recompute" or
-	// "new_data_only") of tables that have none.
-	RefreshPolicy string
+	// RefreshPolicy is the refresh_policy property of tables that have
+	// none.
+	RefreshPolicy plan.RefreshPolicy
 	// OnViolation is the action ("warn", "drop" or "fail") of the
 	// expectations of SQL tables that have no ON VIOLATION clause.
 	OnViolation string
@@ -242,7 +245,7 @@ func Load(o Options, specs []Spec) (*Project, error) {
 		if declared := capture[sp.name]; declared.Set {
 			out = append(out, stream.CaptureLineage(declared.Capture))
 		}
-		return out
+		return append(out, o.PipelineOptions...)
 	}
 	// Pass 1: plan each pipeline once, reading the other pipelines' tables
 	// at their default locations, to learn every table's own location and
@@ -307,7 +310,7 @@ func (sp *Pipeline) Plan() (*plan.Pipeline, error) {
 	violation, hasViolation := map[string]plan.Policy{"drop": plan.Drop, "fail": plan.Fail}[d.OnViolation]
 	for i, t := range pl.Tables {
 		_, fromSQL := sp.At[t.Name]
-		setPolicy := d.RefreshPolicy != "" && t.Properties[RefreshPolicy] == ""
+		setPolicy := d.RefreshPolicy != "" && t.Properties[plan.RefreshPolicyProperty] == ""
 		setViolation := hasViolation && fromSQL && slices.ContainsFunc(t.Expectations, func(e plan.Expectation) bool { return e.Policy == plan.Warn })
 		if !setPolicy && !setViolation {
 			continue
@@ -320,7 +323,7 @@ func (sp *Pipeline) Plan() (*plan.Pipeline, error) {
 			if c.Properties == nil {
 				c.Properties = map[string]string{}
 			}
-			c.Properties[RefreshPolicy] = d.RefreshPolicy
+			c.Properties[plan.RefreshPolicyProperty] = string(d.RefreshPolicy)
 		}
 		if setViolation {
 			c.Expectations = slices.Clone(t.Expectations)
@@ -334,10 +337,6 @@ func (sp *Pipeline) Plan() (*plan.Pipeline, error) {
 	}
 	return pl, nil
 }
-
-// RefreshPolicy is the table property that Defaults.RefreshPolicy sets
-// (engine.RefreshPolicy).
-const RefreshPolicy = "refresh_policy"
 
 // build returns the stream.Pipeline of one spec. Tables of the other
 // pipelines, read by name, are their change feeds.

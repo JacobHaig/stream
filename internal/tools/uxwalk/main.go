@@ -817,7 +817,7 @@ func runSaved(ctx context.Context, projectDir, lake string) (string, error) {
 	}
 	fmt.Fprintf(&text, "The editor wrote %s:\n\n%s\n", filepath.ToSlash(saved), body)
 
-	pipelines, err := sqlproject.LoadDir(projectDir, lake)
+	pipelines, err := sqlproject.LoadDir(projectDir, stream.Storage(lake))
 	if err != nil {
 		return "", fmt.Errorf("sqlproject.LoadDir refused the saved SQL: %w", err)
 	}

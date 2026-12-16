@@ -17,6 +17,7 @@ import (
 	"github.com/uhstray-io/stream/budget"
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/internal/memstat"
+	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/storage/s3"
@@ -755,7 +756,7 @@ func restoreError(epoch uint64, ds []tableDecision, err error) error {
 	}
 	if len(kept) > 0 {
 		return fmt.Errorf("full refresh needed: the new definition of %s changes the operator state, so it cannot keep the state of epoch %d (refresh_policy = %s): %w",
-			strings.Join(kept, ", "), epoch, PolicyNewDataOnly, err)
+			strings.Join(kept, ", "), epoch, plan.RefreshNewDataOnly, err)
 	}
 	return fmt.Errorf("restore state of epoch %d (if the pipeline definition changed, use engine.FullRefresh): %w", epoch, err)
 }
