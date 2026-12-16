@@ -697,7 +697,7 @@ func TestRowsPerEpochCountsWhatTheSourcesRead(t *testing.T) {
 }
 
 // TestRowsPerEpochCountsWhatTypedSourcesRead is the same for a typed
-// pipeline, whose budget comes from WithBudget: six items reach the items
+// pipeline, whose budget comes from Budget: six items reach the items
 // table and two stock rows.
 func TestRowsPerEpochCountsWhatTypedSourcesRead(t *testing.T) {
 	storage, ckpt := memURL("lake"), memURL("ckpt")
@@ -705,7 +705,7 @@ func TestRowsPerEpochCountsWhatTypedSourcesRead(t *testing.T) {
 	items.Insert(Item{"a", 1}, Item{"a", 2}, Item{"a", 3}, Item{"b", 1}, Item{"b", 2}, Item{"b", 3})
 	engine := New(testOpts(ckpt)...)
 	if err := engine.Add(inventoryPipeline(storage, items), Triggered(),
-		WithBudget(budget.Of(budget.RowsPerEpochLimit(1000, budget.Warn)))); err != nil {
+		Budget(budget.Of(budget.RowsPerEpochLimit(1000, budget.Warn)))); err != nil {
 		t.Fatal(err)
 	}
 	if err := engine.Run(t.Context()); err != nil {

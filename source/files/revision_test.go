@@ -47,7 +47,7 @@ func (w *watched) listed() int64 {
 
 func watchedSource(w *watched) typed.Source[order] {
 	return files.Source[order]("orders", "mem://watched", format.JSONLines[order](),
-		files.WithOpener(func(ctx context.Context, url string) (storage.Bucket, error) { return w, nil }))
+		files.Opener(func(ctx context.Context, url string) (storage.Bucket, error) { return w, nil }))
 }
 
 // TestLatestSkipsTheListingWhileNothingArrives is the whole point of the

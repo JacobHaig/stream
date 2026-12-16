@@ -1,6 +1,6 @@
 // Package server runs pipelines as a long-lived service with an HTTP API,
 // a live event stream, Prometheus metrics, health checks and the embedded
-// dashboard (package server/ui). It uses net/http only.
+// dashboard (package server/internal/ui). It uses net/http only.
 //
 //	srv := server.New(
 //	    server.Pipelines(ingest, analytics),
@@ -237,7 +237,7 @@ func New(opts ...Option) *Server {
 	s.taps = engine.NewTaps()
 	s.met = observe.NewMetrics()
 	s.rec = observe.NewRecorder(observe.WithMetrics(s.met), observe.Persist(cfg.checkpoints),
-		observe.HistoryLimit(cfg.history), observe.Retention(cfg.retention), observe.WithLogger(cfg.log),
+		observe.HistoryLimit(cfg.history), observe.Retention(cfg.retention), observe.Logger(cfg.log),
 		observe.Opener(cfg.opener))
 	s.sampler = observe.NewSampler(s.met, cfg.interval, cfg.keep)
 	// Every engine publishes to one tap set, so the inspector can show the
@@ -245,7 +245,7 @@ func New(opts ...Option) *Server {
 	// pays one atomic load per epoch for it and nothing else.
 	engOpts := append([]engine.Option{engine.WithTaps(s.taps)}, cfg.engOpts...)
 	if cfg.opener != nil {
-		engOpts = append([]engine.Option{engine.WithOpener(cfg.opener)}, engOpts...)
+		engOpts = append([]engine.Option{engine.Opener(cfg.opener)}, engOpts...)
 	}
 	svcOpts := append([]schedule.Option{schedule.Checkpoints(cfg.checkpoints), schedule.Logger(cfg.log),
 		schedule.EngineOptions(engOpts...)}, cfg.svcOpts...)

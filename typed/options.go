@@ -154,7 +154,7 @@ func parseTable[I, O comparable](p *Pipeline, kind dataflow.TableKind, name stri
 	p.tables[name] = true
 
 	cdc := kind == dataflow.AutoCDC || kind == dataflow.AutoCDCHistory
-	spec := tableSpec[I, O]{cfg: dataflow.TableConfig{Name: name, Location: TableLocation(p.storage, name)}}
+	spec := tableSpec[I, O]{cfg: dataflow.TableConfig{Name: name, Location: dataflow.TableLocation(p.storage, name)}}
 	expectNames := map[string]bool{}
 	for _, o := range opts {
 		switch o := o.(type) {

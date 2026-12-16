@@ -39,7 +39,7 @@ type AppendOnlySource interface {
 
 // EvolvingSource is an optional interface of a Source that says how it
 // takes a schema change in its data. A contract uses it to reject a
-// pairing that would hide data from the check: row.None drops a new field
+// pairing that would hide data from the check: row.NoEvolution drops a new field
 // before anything downstream can see it, so a contracted table may not
 // read such a source.
 type EvolvingSource interface {

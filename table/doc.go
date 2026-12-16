@@ -10,14 +10,14 @@
 // the location with storage.Open, so an opener carried by the context (see
 // storage.WithOpener, for example one from s3.Opener with explicit
 // credentials) applies to writers, commits and reads alike; sources also
-// take one explicitly with WithOpener. Under it:
+// take one explicitly with Opener. Under it:
 //
 //	_log/00000000000000000001.json   commit of version 1 (20-digit, zero-padded)
 //	_log/00000000000000000002.json   commit of version 2
 //	_log/_last                       hint: the latest version, as decimal text
 //	data/<version>-<random>.srb      a delta file (see rowblock.Extension)
 //
-// Every data file is in the columnar block format of table/rowblock: a
+// Every data file is in the columnar block format of table/internal/rowblock: a
 // header, then blocks of changes, each a row and its weight. A weight is
 // never 0. A dynamic table stores its rows by position against its schema
 // (see "Dynamic tables"). A typed table stores each row as one Bytes

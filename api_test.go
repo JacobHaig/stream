@@ -13,7 +13,6 @@ import (
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
-	"github.com/uhstray-io/stream/typed"
 	"github.com/uhstray-io/stream/zset"
 )
 
@@ -314,9 +313,6 @@ func TestTableLocation(t *testing.T) {
 		}
 		if got := plan.TableLocation(c.storage, "users"); got != stream.TableLocation(c.storage, "users") {
 			t.Errorf("differs from plan.TableLocation: %q", got)
-		}
-		if got := typed.TableLocation(c.storage, "users"); got != stream.TableLocation(c.storage, "users") {
-			t.Errorf("differs from typed.TableLocation: %q", got)
 		}
 	}
 	p := stream.NewPipeline("x", stream.Storage("mem://lake"))

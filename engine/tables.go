@@ -22,12 +22,6 @@ type tableWriter interface {
 	CommitRows(ctx context.Context, epoch uint64, schema *row.Schema, changes zset.Batch[row.Row]) (version int64, committed bool, err error)
 }
 
-// bytesWriter is implemented by table writers that report what their last
-// commit wrote (data files and log), in bytes.
-type bytesWriter interface {
-	LastCommitBytes() int64
-}
-
 // statsWriter is implemented by table writers that report their last
 // commit in full: the data and log bytes apart, the data files added and
 // removed, and the table's live rows after it.

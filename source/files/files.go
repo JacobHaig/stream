@@ -8,7 +8,7 @@
 // The URL is anything storage.Open accepts: a local path, file://, mem:// or
 // s3:// (package storage/s3 is imported, so s3:// always works). s3:// URLs
 // take credentials from the AWS_* environment, unless the context carries an
-// opener (storage.WithOpener) or the source has one (WithOpener), for
+// opener (storage.WithOpener) or the source has one (Opener), for
 // example from s3.Opener with explicit settings.
 //
 // # Files
@@ -266,10 +266,10 @@ func MemoryBound(bytes int64) Option {
 // second older than it is, which takes a second off the window.
 func SettleFor(window time.Duration) Option { return func(cfg *config) { cfg.settle = window } }
 
-// WithOpener makes the source open its URL with open (for example one built
+// Opener makes the source open its URL with open (for example one built
 // by s3.Opener with explicit credentials) instead of storage.Open. It takes
-// precedence over an opener carried by the context (see storage.WithOpener).
-func WithOpener(open storage.Opener) Option { return func(c *config) { c.open = open } }
+// precedence over an opener carried by the context (see storage.Opener).
+func Opener(open storage.Opener) Option { return func(c *config) { c.open = open } }
 
 // openBucket opens url with the configured opener, or else storage.Open,
 // which honours an opener carried by ctx.

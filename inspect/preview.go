@@ -290,7 +290,7 @@ func explainByNode(program *plan.Program) map[int]nodeDetail {
 			return
 		}
 		if _, seen := out[explain.NodeID]; !seen && explain.NodeID >= 0 {
-			out[explain.NodeID] = nodeDetail{operator: explain.Op, detail: explain.Detail, table: table, rules: Rules(explain.Checks())}
+			out[explain.NodeID] = nodeDetail{operator: explain.Op, detail: explain.Detail, table: table, rules: rulesOf(explain.Checks())}
 		}
 		for _, child := range explain.Children {
 			walk(child, table)
@@ -334,7 +334,7 @@ func describe(node dataflow.Node, detail nodeDetail, result *dataflow.Result, lo
 	outSchema, outRows := RowsOf(result.Output(node.ID()))
 	step := Step{Node: nodeID, Label: node.Label(), Kind: node.Kind().String(), Operator: detail.operator, Detail: detail.detail,
 		Table: detail.table, Inputs: []int{}, RowsIn: stats.RowsIn, RowsOut: len(outRows),
-		DurationUS: stats.Duration.Microseconds(), Align: AlignNone, Columns: Columns(outSchema)}
+		DurationUS: stats.Duration.Microseconds(), Align: AlignNone, Columns: columnsOf(outSchema)}
 	for _, input := range node.Inputs() {
 		step.Inputs = append(step.Inputs, int(input))
 	}
@@ -353,9 +353,9 @@ func describe(node dataflow.Node, detail nodeDetail, result *dataflow.Result, lo
 	}
 	var dropped []int
 	if node.Kind() != dataflow.KindSource && len(node.Inputs()) == 1 {
-		step.Align, dropped = Alignment(inRows, outRows)
+		step.Align, dropped = alignRows(inRows, outRows)
 		step.Dropped = len(dropped)
-		step.ColumnDiff = SchemaDiff(inSchema, outSchema)
+		step.ColumnDiff = diffSchemas(inSchema, outSchema)
 	}
 	// A source node already has the locator its read spans gave it; every
 	// other node carries its input's origins through where it can.
@@ -379,9 +379,9 @@ func describe(node dataflow.Node, detail nodeDetail, result *dataflow.Result, lo
 
 	if focused && len(node.Inputs()) == 1 {
 		inLocator := locators[node.Inputs()[0]]
-		pairing := Pair(inSchema, outSchema, inRows, outRows, budget.Focus, detail.rules, inLocator)
+		pairing := pairRows(inSchema, outSchema, inRows, outRows, budget.Focus, detail.rules, inLocator)
 		step.Pairing = &pairing
-		step.DroppedRows = Dropped(inSchema, inRows, outRows, budget.Focus, detail.rules, inLocator)
+		step.DroppedRows = droppedPairs(inSchema, inRows, outRows, budget.Focus, detail.rules, inLocator)
 	}
 	return step
 }

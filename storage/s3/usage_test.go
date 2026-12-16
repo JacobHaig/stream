@@ -15,8 +15,7 @@ import (
 // bytes land on the pipeline whose context made them, and work with no
 // pipeline is charged to nobody.
 func TestUsageIsChargedToThePipelineOnTheContext(t *testing.T) {
-	s3.ResetUsage()
-	t.Cleanup(s3.ResetUsage)
+	silverBefore, goldBefore := s3.UsageOf("silver"), s3.UsageOf("gold")
 	bucket := s3test.NewServer(t).Bucket(t, "lake")
 	body := bytes.Repeat([]byte("x"), 4096)
 
@@ -38,7 +37,7 @@ func TestUsageIsChargedToThePipelineOnTheContext(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	silverUsage := s3.UsageOf("silver")
+	silverUsage := s3.UsageOf("silver").Sub(silverBefore)
 	if silverUsage.Requests != 2 {
 		t.Errorf("silver requests = %d, want 2 (one put, one get)", silverUsage.Requests)
 	}
@@ -48,7 +47,7 @@ func TestUsageIsChargedToThePipelineOnTheContext(t *testing.T) {
 	if silverUsage.BytesIn != int64(len(body)) {
 		t.Errorf("silver bytes in = %d, want %d", silverUsage.BytesIn, len(body))
 	}
-	goldUsage := s3.UsageOf("gold")
+	goldUsage := s3.UsageOf("gold").Sub(goldBefore)
 	if goldUsage.Requests != 1 || goldUsage.BytesOut != 10 {
 		t.Errorf("gold usage = %+v, want one put of 10 bytes", goldUsage)
 	}
@@ -60,20 +59,16 @@ func TestUsageIsChargedToThePipelineOnTheContext(t *testing.T) {
 // TestUsageWithNoPipelineIsCountedSeparately: a call with no attribution
 // is not charged to the pipeline that happened to run before it.
 func TestUsageWithNoPipelineIsCountedSeparately(t *testing.T) {
-	s3.ResetUsage()
-	t.Cleanup(s3.ResetUsage)
+	silverBefore, unclaimedBefore := s3.UsageOf("silver"), s3.UsageOf("")
 	bucket := s3test.NewServer(t).Bucket(t, "lake")
 	if err := bucket.Put(context.Background(), "loose.bin", bytes.NewReader([]byte("hello"))); err != nil {
 		t.Fatal(err)
 	}
-	if charged := s3.UsageOf("silver"); charged.Requests != 0 {
+	if charged := s3.UsageOf("silver").Sub(silverBefore); charged.Requests != 0 {
 		t.Errorf("silver was charged %+v for work it did not do", charged)
 	}
-	if unclaimed := s3.UsageOf(""); unclaimed.Requests != 1 {
+	if unclaimed := s3.UsageOf("").Sub(unclaimedBefore); unclaimed.Requests != 1 {
 		t.Errorf("unclaimed requests = %d, want 1", unclaimed.Requests)
-	}
-	if all := s3.AllUsage(); len(all) != 1 {
-		t.Errorf("all usage = %v, want one entry", all)
 	}
 }
 

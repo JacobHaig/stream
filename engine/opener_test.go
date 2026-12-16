@@ -14,7 +14,7 @@ import (
 
 // TestOpeners runs two pipelines in one engine, each on its own S3 server
 // with its own credentials (stream.Opener), and the checkpoints on a third
-// (WithOpener). The URLs are plain s3:// URLs with the same bucket name:
+// (Opener). The URLs are plain s3:// URLs with the same bucket name:
 // only the openers tell the servers apart.
 func TestOpeners(t *testing.T) {
 	srv := map[string]*s3test.Server{}
@@ -45,7 +45,7 @@ func TestOpeners(t *testing.T) {
 	put("b", "1.json", `{"id":3}`+"\n")
 
 	ckpt := "s3://data/checkpoints"
-	e := New(testOpts(ckpt, WithOpener(srv["ckpt"].Opener()))...)
+	e := New(testOpts(ckpt, Opener(srv["ckpt"].Opener()))...)
 	for _, name := range []string{"a", "b"} {
 		if err := e.Add(pipe(name), Triggered()); err != nil {
 			t.Fatal(err)
@@ -60,7 +60,7 @@ func TestOpeners(t *testing.T) {
 
 	// Updates of a long-lived engine use the same openers.
 	put("a", "2.json", `{"id":4}`+"\n")
-	e2 := New(testOpts(ckpt, WithOpener(srv["ckpt"].Opener()))...)
+	e2 := New(testOpts(ckpt, Opener(srv["ckpt"].Opener()))...)
 	for _, name := range []string{"a", "b"} {
 		if err := e2.Add(pipe(name), Triggered()); err != nil {
 			t.Fatal(err)

@@ -29,7 +29,7 @@ import (
 // evolution mode, as JSONRows does: Int widens to Float, and other
 // conflicts are errors, or go to _rescued_data in Rescue mode. A String
 // column accepts any cell. Header columns that the schema does not take
-// (None or Rescue mode) are dropped or rescued on every row.
+// (NoEvolution or Rescue mode) are dropped or rescued on every row.
 func CSVRows(r io.Reader, opts ...RowsOption) *RowReader {
 	c := newRowsConfig(opts)
 	cr := csv.NewReader(r)

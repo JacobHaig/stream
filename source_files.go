@@ -116,7 +116,7 @@ func openFiles(name, url string, opts map[string]string, open storage.Opener) (p
 		return nil, err
 	}
 	if open != nil {
-		fo = append(fo, files.WithOpener(open))
+		fo = append(fo, files.Opener(open))
 	}
 	return files.Rows(name, url, f, fo...), nil
 }

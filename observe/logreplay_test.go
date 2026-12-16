@@ -106,7 +106,7 @@ type shopRun struct {
 func runShop(t *testing.T) *shopRun {
 	t.Helper()
 	run := &shopRun{lake: newShopLake(t), info: describeShop(t),
-		live: observe.NewRecorder(observe.WithLogger(quietLog())), scheduled: observe.NewRecorder(observe.WithLogger(quietLog()))}
+		live: observe.NewRecorder(observe.Logger(quietLog())), scheduled: observe.NewRecorder(observe.Logger(quietLog()))}
 	run.live.Register(run.info, "manual")
 	run.scheduled.Register(run.info, "manual")
 	eng := engine.New(engine.Checkpoints(run.lake.checkpoints), engine.Logger(quietLog()),
@@ -151,7 +151,7 @@ func runShop(t *testing.T) *shopRun {
 // alone, as a process that did not run the pipeline does.
 func replay(t *testing.T, checkpoints string, info *observe.PipelineInfo) (*observe.Recorder, *observe.LogSource) {
 	t.Helper()
-	recorder := observe.NewRecorder(observe.WithLogger(quietLog()))
+	recorder := observe.NewRecorder(observe.Logger(quietLog()))
 	recorder.Register(info, "manual")
 	source := observe.NewLogSource(recorder, checkpoints)
 	if err := source.Add(t.Context(), shop); err != nil {
@@ -418,7 +418,7 @@ var oldHistory = []updateSummary{
 func TestOldEventLogReplays(t *testing.T) {
 	checkpoints := t.TempDir()
 	writeOldLog(t, checkpoints)
-	recorder := observe.NewRecorder(observe.WithLogger(quietLog()))
+	recorder := observe.NewRecorder(observe.Logger(quietLog()))
 	source := observe.NewLogSource(recorder, checkpoints)
 	if err := source.Add(t.Context(), shop); err != nil {
 		t.Fatal(err)
@@ -442,7 +442,7 @@ func TestOldEventLogReplays(t *testing.T) {
 // from where that history ends, as a restarted service does.
 func openPersisted(t *testing.T, checkpoints string) (*observe.Recorder, *observe.LogSource) {
 	t.Helper()
-	recorder := observe.NewRecorder(observe.Persist(checkpoints), observe.WithLogger(quietLog()))
+	recorder := observe.NewRecorder(observe.Persist(checkpoints), observe.Logger(quietLog()))
 	if err := recorder.Load(t.Context(), shop); err != nil {
 		t.Fatal(err)
 	}

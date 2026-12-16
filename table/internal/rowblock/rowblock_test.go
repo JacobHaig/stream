@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/uhstray-io/stream/row"
-	"github.com/uhstray-io/stream/table/rowblock"
+	"github.com/uhstray-io/stream/table/internal/rowblock"
 	"github.com/uhstray-io/stream/zset"
 )
 

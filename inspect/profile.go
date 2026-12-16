@@ -9,15 +9,15 @@ import (
 	"github.com/uhstray-io/stream/zset"
 )
 
-// MaxDistinct is how many different values a profile counts exactly. Past
+// maxDistinct is how many different values a profile counts exactly. Past
 // it the profile stops learning new values and says so (Profile.Exact).
-const MaxDistinct = 10000
+const maxDistinct = 10000
 
-// TopValues is how many of the most common values a profile keeps.
-const TopValues = 8
+// topValues is how many of the most common values a profile keeps.
+const topValues = 8
 
-// HistogramBuckets is how many buckets a number or date histogram has.
-const HistogramBuckets = 16
+// histogramBuckets is how many buckets a number or date histogram has.
+const histogramBuckets = 16
 
 // KindCount counts the values of one kind in a column. A column with more
 // than one entry holds values of mixed types, which is usually a surprise
@@ -67,7 +67,7 @@ type Profile struct {
 	Min json.RawMessage `json:"min,omitempty"`
 	Max json.RawMessage `json:"max,omitempty"`
 	// Top holds the most common values, most common first, at most
-	// TopValues of them. Ties are broken by value order, so the list is the
+	// topValues of them. Ties are broken by value order, so the list is the
 	// same on every run.
 	Top []TopValue `json:"top,omitempty"`
 	// Kinds counts the values by kind, with NULL left out. It has one entry
@@ -105,7 +105,7 @@ func (profile *columnProfile) add(value row.Value) {
 		}
 		profile.seen = true
 	}
-	if _, known := profile.counts[value]; known || len(profile.counts) < MaxDistinct {
+	if _, known := profile.counts[value]; known || len(profile.counts) < maxDistinct {
 		profile.counts[value]++
 	} else {
 		profile.overflow = true
@@ -216,8 +216,8 @@ func (profile *columnProfile) top() []TopValue {
 		}
 		return row.Compare(all[left].value, all[right].value) < 0
 	})
-	if len(all) > TopValues {
-		all = all[:TopValues]
+	if len(all) > topValues {
+		all = all[:topValues]
 	}
 	out := make([]TopValue, len(all))
 	for index, item := range all {
@@ -255,7 +255,7 @@ func (profile *columnProfile) histogram() *Histogram {
 	if !lowOK || !highOK || low >= high {
 		return nil
 	}
-	counts := make([]int64, HistogramBuckets)
+	counts := make([]int64, histogramBuckets)
 	for value, count := range profile.counts {
 		number, isNumber := histNumber(value)
 		if !isNumber {
@@ -264,9 +264,9 @@ func (profile *columnProfile) histogram() *Histogram {
 			}
 			continue
 		}
-		bucket := int((number - low) / (high - low) * HistogramBuckets)
-		if bucket >= HistogramBuckets {
-			bucket = HistogramBuckets - 1
+		bucket := int((number - low) / (high - low) * histogramBuckets)
+		if bucket >= histogramBuckets {
+			bucket = histogramBuckets - 1
 		}
 		if bucket < 0 {
 			bucket = 0

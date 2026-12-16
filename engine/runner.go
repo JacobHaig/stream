@@ -1700,12 +1700,10 @@ func (r *runner) commitTableTimed(ctx context.Context, epoch uint64, t dataflow.
 		return te, fmt.Errorf("table %s: commit epoch %d: %w", t.Name(), epoch, err)
 	}
 	te.Version, te.Committed = v, committed
-	if bw, ok := w.(bytesWriter); ok && committed {
-		te.BytesWritten = bw.LastCommitBytes()
-	}
 	if stats, ok := w.(statsWriter); ok && committed {
 		if lastCommit := stats.LastCommit(); lastCommit.Committed {
 			te.BytesData, te.BytesLog = lastCommit.DataBytes, lastCommit.LogBytes
+			te.BytesWritten = lastCommit.DataBytes + lastCommit.LogBytes
 			te.FilesAdded, te.FilesRemoved = lastCommit.FilesAdded, lastCommit.FilesRemoved
 			te.RowsTotal = lastCommit.Rows
 		}

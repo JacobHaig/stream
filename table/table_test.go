@@ -958,7 +958,7 @@ func TestTwoS3ConfigsInOneProcess(t *testing.T) {
 	}
 
 	// A source with an explicit opener ignores the context's.
-	src := table.Source[rec]("feed", loc, table.WithOpener(srvB.Opener()))
+	src := table.Source[rec]("feed", loc, table.Opener(srvB.Opener()))
 	to, err := src.Latest(ctxA, nil)
 	if err != nil {
 		t.Fatal(err)

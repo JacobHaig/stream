@@ -158,7 +158,7 @@ func run(ctx context.Context, env *Env, dir string, o *runOptions) error {
 	}
 	sum := newSummary(env, o.verbose, names)
 	eopts := []engine.Option{engine.Checkpoints(pr.checkpoints), engine.Logger(logger),
-		engine.OnEvent(sum.event), engine.WithOpener(pr.opener)}
+		engine.OnEvent(sum.event), engine.Opener(pr.opener)}
 	if o.lineage {
 		eopts = append(eopts, engine.CaptureLineage())
 	}

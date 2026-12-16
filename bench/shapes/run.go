@@ -24,7 +24,7 @@ import (
 )
 
 // The URL schemes of a run. They are handed to the engine with
-// engine.WithOpener, so nothing is registered process-wide and nothing
+// engine.Opener, so nothing is registered process-wide and nothing
 // else in the process can reach them.
 const (
 	genScheme  = "genfiles"  // the generated input
@@ -403,7 +403,7 @@ func (harness *shapeRun) engineOptions() []engine.Option {
 		engine.Logger(quiet),
 		engine.Retries(0),
 		engine.KeepCheckpoints(2),
-		engine.WithOpener(harness.opener()),
+		engine.Opener(harness.opener()),
 		engine.OnEvent(harness.collect),
 	}
 	if harness.opts.Alloc {

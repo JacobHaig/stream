@@ -67,13 +67,13 @@ func TestBindErrors(t *testing.T) {
 		msg := compileErr(t, mv("t", tc.q))
 		for _, w := range tc.want {
 			if !strings.Contains(msg, w) {
-				t.Errorf("%s:\n error %q\n does not contain %q", NodeString(tc.q), msg, w)
+				t.Errorf("%s:\n error %q\n does not contain %q", nodeString(tc.q), msg, w)
 			}
 		}
 		var be *BindError
 		_, err := Compile(context.Background(), pipe(mv("t", tc.q)))
 		if !errors.As(err, &be) {
-			t.Errorf("%s: error is %T, want a *BindError", NodeString(tc.q), err)
+			t.Errorf("%s: error is %T, want a *BindError", nodeString(tc.q), err)
 		}
 	}
 }
@@ -392,8 +392,8 @@ func TestBindErrorPos(t *testing.T) {
 		t.Errorf("type error: %v", err)
 	}
 	// Positions are not part of the plan text.
-	if NodeString(q(Col{Name: "a", Pos: Pos{Line: 1, Column: 1}}).Tables[0].Query) != NodeString(q(Col{Name: "a"}).Tables[0].Query) {
-		t.Error("NodeString depends on Pos")
+	if nodeString(q(Col{Name: "a", Pos: Pos{Line: 1, Column: 1}}).Tables[0].Query) != nodeString(q(Col{Name: "a"}).Tables[0].Query) {
+		t.Error("nodeString depends on Pos")
 	}
 }
 

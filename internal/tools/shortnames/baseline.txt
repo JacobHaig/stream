@@ -48,6 +48,6 @@ github.com/uhstray-io/stream/storage/s3/s3test 92
 github.com/uhstray-io/stream/storage/storagetest 92
 github.com/uhstray-io/stream/table 712
 github.com/uhstray-io/stream/typed 395
+github.com/uhstray-io/stream/typed/internal/ref 97
 github.com/uhstray-io/stream/typed/typedtest 77
-github.com/uhstray-io/stream/typed/typedtest/ref 97
 github.com/uhstray-io/stream/zset 86

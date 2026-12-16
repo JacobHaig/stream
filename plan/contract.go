@@ -515,11 +515,11 @@ func (compat Compatibility) Next(previous ContractVersion) ContractVersion {
 // ---------------------------------------------------------------------------
 // Satisfaction: does a producer's promise meet a consumer's requirement?
 
-// Promise is what a producer promises on its output. A producer with a
+// nodePromise is what a producer promises on its output. A producer with a
 // contract promises its contract; one without promises the schema it was
 // compiled to, with every column nullable, because an inferred column makes
 // no promise about NULLs.
-type Promise struct {
+type nodePromise struct {
 	// Node is the producer's name, for error messages.
 	Node string
 	// Columns are the promised columns.
@@ -534,14 +534,14 @@ type Promise struct {
 	Version ContractVersion
 }
 
-// PromiseOf returns what a node promises. contract may be nil, in which
+// outputPromise returns what a node promises. contract may be nil, in which
 // case the promise is the inferred schema, with every column nullable.
-func PromiseOf(node string, contract *Contract, schema *row.Schema) Promise {
+func outputPromise(node string, contract *Contract, schema *row.Schema) nodePromise {
 	if contract != nil {
-		return Promise{Node: node, Columns: contract.Columns, Keys: contract.Keys,
+		return nodePromise{Node: node, Columns: contract.Columns, Keys: contract.Keys,
 			Declared: true, Version: contract.Version}
 	}
-	promise := Promise{Node: node}
+	promise := nodePromise{Node: node}
 	for index := range schema.Len() {
 		column := schema.Column(index)
 		promise.Columns = append(promise.Columns, ContractColumn{Name: column.Name, Kind: column.Kind, Nullable: true})
@@ -550,7 +550,7 @@ func PromiseOf(node string, contract *Contract, schema *row.Schema) Promise {
 }
 
 // Column returns the promised column with this name.
-func (promise Promise) Column(name string) (ContractColumn, bool) {
+func (promise nodePromise) Column(name string) (ContractColumn, bool) {
 	for _, column := range promise.Columns {
 		if column.Name == name {
 			return column, true
@@ -559,7 +559,7 @@ func (promise Promise) Column(name string) (ContractColumn, bool) {
 	return ContractColumn{}, false
 }
 
-// Satisfies reports every way the promise fails to meet the requirement.
+// unmetRequirements reports every way the promise fails to meet the requirement.
 // An empty result means the edge is sound. consumer names the node that
 // declared the requirement, for the error messages.
 //
@@ -567,7 +567,7 @@ func (promise Promise) Column(name string) (ContractColumn, bool) {
 // fits a column of the required type (row.Fits): an INT promise meets a
 // DOUBLE requirement, because int widens to float, and not the other way
 // round.
-func Satisfies(consumer string, promise Promise, requirement Requirement) []error {
+func unmetRequirements(consumer string, promise nodePromise, requirement Requirement) []error {
 	var errs []error
 	for _, required := range requirement.Columns {
 		promised, promises := promise.Column(required.Name)
@@ -661,13 +661,13 @@ func (err *ContractError) Error() string {
 	return text.String()
 }
 
-// Meets reports every declared column the schema does not carry: the
+// missingColumns reports every declared column the schema does not carry: the
 // node's own output promise, checked at plan time against the schema it
 // compiled to. A contract is a floor, so a column the schema has and the
 // contract does not is not reported here. Nullability is not checked at
 // plan time, because an inferred schema never says a column is NOT NULL;
 // the runtime output check enforces it on the rows themselves.
-func (contract *Contract) Meets(node string, schema *row.Schema) []error {
+func (contract *Contract) missingColumns(node string, schema *row.Schema) []error {
 	if contract == nil {
 		return nil
 	}

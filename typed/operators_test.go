@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	"github.com/uhstray-io/stream/typed"
+	"github.com/uhstray-io/stream/typed/internal/ref"
 	"github.com/uhstray-io/stream/typed/typedtest"
-	"github.com/uhstray-io/stream/typed/typedtest/ref"
 	"github.com/uhstray-io/stream/zset"
 )
 

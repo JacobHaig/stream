@@ -22,10 +22,10 @@ const (
 	// FailOnNewColumns makes a new field an error. Widening still applies;
 	// type conflicts are errors.
 	FailOnNewColumns
-	// None keeps the schema fixed: new fields are dropped, and a value that
+	// NoEvolution keeps the schema fixed: new fields are dropped, and a value that
 	// does not fit its column (including one that would need widening) is an
 	// error.
-	None
+	NoEvolution
 )
 
 var evolutionNames = [...]string{"addNewColumns", "rescue", "failOnNewColumns", "none"}
@@ -257,7 +257,7 @@ func (s *Schema) Evolve(observed *Schema, mode Evolution, opts ...EvolveOption) 
 		if Fits(col.Kind, oc.Kind) {
 			continue
 		}
-		if impact, ok := widenable(col.Kind, oc.Kind); ok && mode != None {
+		if impact, ok := widenable(col.Kind, oc.Kind); ok && mode != NoEvolution {
 			c := write()
 			c[pos].Kind = oc.Kind
 			changes = append(changes, Change{Op: WidenColumn, Impact: impact, Position: pos,

@@ -55,7 +55,7 @@ type NodeState struct {
 // location url (the engine's Checkpoints). A pipeline with no checkpoints
 // gives a zero Checkpoint and no error. It reads only; it is safe while the
 // pipeline runs, and then gives the state as of some recent epoch. It opens
-// url with the opener of ctx: for an engine with WithOpener, pass
+// url with the opener of ctx: for an engine with Opener, pass
 // storage.WithOpener(ctx, o).
 func ReadCheckpoint(ctx context.Context, url, pipeline string) (Checkpoint, error) {
 	var cp Checkpoint

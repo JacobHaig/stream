@@ -379,9 +379,6 @@ func NewSampler(m *Metrics, interval time.Duration, keep int) *Sampler {
 		tables: map[TableRef][]TablePoint{}, state: map[TableRef][]StatePoint{}, stateOf: map[TableRef]string{}, sources: map[TableRef]*SourceSeries{}}
 }
 
-// Interval returns the sampling interval.
-func (s *Sampler) Interval() time.Duration { return s.interval }
-
 func trim[T any](list []T, keep int) []T {
 	if n := len(list) - keep; n > 0 {
 		return slices.Delete(list, 0, n)

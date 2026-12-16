@@ -152,7 +152,7 @@ func TestFirstContractIsNeverBreaking(t *testing.T) {
 }
 
 func TestSatisfies(t *testing.T) {
-	promise := Promise{Node: "orders", Declared: true, Version: ContractVersion{Major: 1},
+	promise := nodePromise{Node: "orders", Declared: true, Version: ContractVersion{Major: 1},
 		Columns: []ContractColumn{required("order_id", row.KindInt), column("amount", row.KindInt)},
 		Keys:    []string{"order_id"}}
 	cases := []struct {
@@ -178,7 +178,7 @@ func TestSatisfies(t *testing.T) {
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			errs := Satisfies("daily", promise, testCase.req)
+			errs := unmetRequirements("daily", promise, testCase.req)
 			if testCase.want == "" {
 				if len(errs) > 0 {
 					t.Fatalf("want no error, got %v", errs)
@@ -206,11 +206,11 @@ func TestSatisfies(t *testing.T) {
 // schema it compiled to, with every column nullable, because an inferred
 // column says nothing about NULLs.
 func TestUndeclaredProducerPromise(t *testing.T) {
-	promise := PromiseOf("raw", nil, schema("id int, amount float"))
+	promise := outputPromise("raw", nil, schema("id int, amount float"))
 	if promise.Declared {
 		t.Error("a promise from an inferred schema says it is declared")
 	}
-	errs := Satisfies("daily", promise, Requirement{Input: "raw",
+	errs := unmetRequirements("daily", promise, Requirement{Input: "raw",
 		Columns: []ContractColumn{required("id", row.KindInt)}})
 	if len(errs) != 1 || !strings.Contains(errs[0].Error(), "promises it nullable") {
 		t.Fatalf("want one nullability error, got %v", errs)
@@ -316,11 +316,14 @@ func TestPlanTimeEdgeCheckPasses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
-	if got := len(prog.Contracts()); got != 2 {
-		t.Errorf("Contracts() returned %d tables, want 2", got)
+	contracted := 0
+	for _, info := range prog.Tables() {
+		if info.Contract != nil {
+			contracted++
+		}
 	}
-	if ingest := prog.IngestContracts(); len(ingest["raw"]) != 1 || ingest["raw"][0] != "events" {
-		t.Errorf("IngestContracts() = %v, want raw to ingest events", ingest)
+	if contracted != 2 {
+		t.Errorf("%d tables have a contract, want 2", contracted)
 	}
 }
 
@@ -399,9 +402,6 @@ func TestNoContractCompilesExactlyAsBefore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
-	if got := len(prog.Contracts()); got != 0 {
-		t.Errorf("Contracts() returned %d tables, want 0", got)
-	}
 	for _, info := range prog.Tables() {
 		if info.Contract != nil {
 			t.Errorf("table %s has a contract it never declared", info.Name)
@@ -448,8 +448,8 @@ func TestEveryFailureNamesTheBoundaryColumnTypesAndVersions(t *testing.T) {
 		Version:  ContractVersion{Major: 2, Minor: 1},
 		Columns:  []ContractColumn{required("id", row.KindInt)},
 		Requires: []Requirement{{Input: "raw", Columns: []ContractColumn{column("amount", row.KindInt)}}}}
-	promise := PromiseOf("raw", producer, producer.Schema())
-	unmet := Satisfies("daily", promise, consumer.Requires[0])
+	promise := outputPromise("raw", producer, producer.Schema())
+	unmet := unmetRequirements("daily", promise, consumer.Requires[0])
 	if len(unmet) != 1 {
 		t.Fatalf("want one unmet requirement, got %v", unmet)
 	}

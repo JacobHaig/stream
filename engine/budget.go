@@ -51,10 +51,10 @@ type budgetedPipeline interface {
 	Budget() budget.Budget
 }
 
-// WithBudget gives the pipeline a budget, over one its definition
+// Budget gives the pipeline a budget, over one its definition
 // declares. Use it when the budget comes from somewhere the definition
 // does not know about, such as a configuration file.
-func WithBudget(declared budget.Budget) PipelineOption {
+func Budget(declared budget.Budget) PipelineOption {
 	return func(def *pipelineDef) { def.budget, def.budgetSet = declared.Clone(), true }
 }
 
@@ -88,7 +88,7 @@ func (run *runner) tracker(ctx context.Context) (*budget.Tracker, error) {
 		return run.budgets, nil
 	}
 	declared := run.def.budget
-	tracker := budget.New(declared)
+	tracker := budget.NewTracker(declared)
 	if !tracker.Active() {
 		run.budgets = tracker
 		return tracker, nil
@@ -371,7 +371,7 @@ type BudgetState struct {
 // and the log is not read at all.
 func ReadBudgetState(ctx context.Context, checkpointsURL, pipeline string, declared budget.Budget) (BudgetState, error) {
 	state := BudgetState{Declared: declared, State: budget.StateOK}
-	tracker := budget.New(declared)
+	tracker := budget.NewTracker(declared)
 	if !tracker.Active() {
 		return state, nil
 	}

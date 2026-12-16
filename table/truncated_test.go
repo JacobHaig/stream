@@ -11,7 +11,7 @@ import (
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/table"
-	"github.com/uhstray-io/stream/table/rowblock"
+	"github.com/uhstray-io/stream/table/internal/rowblock"
 	"github.com/uhstray-io/stream/zset"
 )
 

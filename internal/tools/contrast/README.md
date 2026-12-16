@@ -9,7 +9,7 @@ go run ./internal/tools/contrast -theme dark  one theme
 ```
 
 `go test ./internal/tools/contrast` runs the same gate, so a colour change in
-`server/ui/css/tokens.css` that drops a pair below its level fails the build
+`server/internal/ui/css/tokens.css` that drops a pair below its level fails the build
 with the pair and the measured ratio named.
 
 ## What it measures

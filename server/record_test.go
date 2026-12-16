@@ -41,7 +41,7 @@ const recordRoot = "/srv/shop"
 //     and a full refresh of medallion (reports follows);
 //   - day 5: a page view file that is not JSON, so the last update fails.
 //
-// It then writes every API response under ui/fixtures/api/recorded/,
+// It then writes every API response under internal/ui/fixtures/api/recorded/,
 // mirroring the API paths (/api/pipelines -> recorded/pipelines.json). It
 // only runs with STREAM_RECORD_FIXTURES=1:
 //
@@ -50,7 +50,7 @@ func TestRecordFixtures(t *testing.T) {
 	if os.Getenv("STREAM_RECORD_FIXTURES") == "" {
 		t.Skip("set STREAM_RECORD_FIXTURES=1 to record the dashboard fixtures")
 	}
-	out, err := filepath.Abs(filepath.Join("ui", "fixtures", "api", "recorded"))
+	out, err := filepath.Abs(filepath.Join("internal", "ui", "fixtures", "api", "recorded"))
 	if err != nil {
 		t.Fatal(err)
 	}

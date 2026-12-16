@@ -44,6 +44,7 @@ import (
 	"github.com/uhstray-io/stream/freshness"
 	"github.com/uhstray-io/stream/observe"
 	"github.com/uhstray-io/stream/storage"
+	"github.com/uhstray-io/stream/table"
 )
 
 // Errors of the control methods.
@@ -378,7 +379,7 @@ func (s *Service) plan() error {
 			if t.Location == "" {
 				continue
 			}
-			loc := observe.NormalizeLocation(t.Location)
+			loc := table.NormalizeLocation(t.Location)
 			if o, ok := owner[loc]; ok && o != p.name {
 				errs = append(errs, fmt.Errorf("schedule: pipelines %s and %s both write %s", o, p.name, t.Location))
 			}
@@ -400,7 +401,7 @@ func (s *Service) plan() error {
 			if src.TableLocation == "" {
 				continue
 			}
-			if o, ok := owner[observe.NormalizeLocation(src.TableLocation)]; ok && o != p.name {
+			if o, ok := owner[table.NormalizeLocation(src.TableLocation)]; ok && o != p.name {
 				ups = append(ups, o)
 			}
 		}
@@ -462,7 +463,7 @@ func (s *Service) setLayers(owner map[string]string) {
 			if src.TableLocation == "" {
 				continue
 			}
-			loc := observe.NormalizeLocation(src.TableLocation)
+			loc := table.NormalizeLocation(src.TableLocation)
 			o, ok := owner[loc]
 			if !ok || o == p.name {
 				continue
@@ -470,7 +471,7 @@ func (s *Service) setLayers(owner map[string]string) {
 			up := s.byName[o]
 			visit(up, append(stack, p.name))
 			for _, t := range up.info.Tables {
-				if observe.NormalizeLocation(t.Location) == loc {
+				if table.NormalizeLocation(t.Location) == loc {
 					srcDepth[src.Name] = t.Depth
 				}
 			}
@@ -1396,11 +1397,11 @@ func readsOf(q, p *pipe, tables []string) (reads []string, viaTables bool) {
 	read := map[string]bool{}
 	for _, src := range q.info.Sources {
 		if src.TableLocation != "" {
-			read[observe.NormalizeLocation(src.TableLocation)] = true
+			read[table.NormalizeLocation(src.TableLocation)] = true
 		}
 	}
 	for _, t := range p.info.Tables {
-		if t.Location == "" || !read[observe.NormalizeLocation(t.Location)] {
+		if t.Location == "" || !read[table.NormalizeLocation(t.Location)] {
 			continue
 		}
 		viaTables = true
@@ -1757,7 +1758,7 @@ func (s *Service) Redescribe(ctx context.Context, name string) (*observe.Pipelin
 	for _, q := range s.pipes {
 		for _, t := range q.info.Tables {
 			if t.Location != "" {
-				owner[observe.NormalizeLocation(t.Location)] = q.name
+				owner[table.NormalizeLocation(t.Location)] = q.name
 			}
 		}
 	}
@@ -1794,10 +1795,10 @@ func (s *Service) sourcePath(src *observe.SourceInfo) string {
 	if src.TableLocation == "" {
 		return src.Path
 	}
-	loc := observe.NormalizeLocation(src.TableLocation)
+	loc := table.NormalizeLocation(src.TableLocation)
 	for _, q := range s.pipes {
 		for _, t := range q.info.Tables {
-			if t.Location != "" && observe.NormalizeLocation(t.Location) == loc {
+			if t.Location != "" && table.NormalizeLocation(t.Location) == loc {
 				return q.name + "/" + t.Name
 			}
 		}

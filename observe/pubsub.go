@@ -69,12 +69,9 @@ func (r *Recorder) Subscribe(after int64) (replay []Message, complete bool, sub 
 	return replay, complete, sub
 }
 
-// Instance returns this recorder's instance id, different in every
-// process. Live message ids are "<instance>-<seq>", so that a client
+// MessageID returns the live id of the message with sequence seq,
+// "<instance>-<seq>". The instance differs in every process, so a client
 // reconnecting after a restart is told to reload (ParseMessageID).
-func (r *Recorder) Instance() string { return r.instance }
-
-// MessageID returns the live id of the message with sequence seq.
 func (r *Recorder) MessageID(seq int64) string {
 	return r.instance + "-" + strconv.FormatInt(seq, 10)
 }

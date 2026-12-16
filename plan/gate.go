@@ -35,9 +35,9 @@ func IsGateRule(name string) bool {
 	return false
 }
 
-// GateRule returns the rule text of a gate as it goes into a table's
+// gateText returns the rule text of a gate as it goes into a table's
 // definition, and so into its fingerprint.
-func GateRule(gate Gate) string {
+func gateText(gate Gate) string {
 	return fmt.Sprintf("%s: %s ON VIOLATION %s", gate.Name, str(gate.Cond), gate.Policy)
 }
 
