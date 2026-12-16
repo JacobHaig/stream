@@ -10,25 +10,18 @@ import (
 	"github.com/uhstray-io/stream/storage"
 )
 
-// epochCost is what one epoch of the medallion pipeline costs in objects
-// and sync calls on local disk. Where fsync is the durability point
-// (everything but macOS) each object costs two: the file and its
-// directory. The budget is a regression guard: it is the measured cost
-// plus a little room, and a change that needs more has to say why.
-//
-// The test runs one epoch per Run, so the budget also pays for what a Run
-// costs once: taking and letting go of the checkpoint lease (ADR-0024),
-// two objects and four sync calls. It pays for the file source's read set
-// as well: one segment an epoch, and a second in the epoch that merges
-// four of them.
-type epochCost struct {
-	objects int64
-	syncs   int64
-}
-
+// An epoch pays for the file and directory syncs for each durable object.
+// The budget includes two lease writes per Run (ADR-0024), one read set
+// segment per epoch and another in the epoch that merges four segments.
 const (
 	maxEpochObjects = 21
 	maxEpochSyncs   = 34
+
+	// On macOS the group orders writes with barriers and flushes once
+	// (ADR-0011). Concurrent writes can share a barrier. With GOMAXPROCS=1
+	// we measured ten barriers plus one when read set segments merge.
+	maxEpochBarriers = 11
+	leaseSyncs       = 4 // file and directory at both acquisition and release
 
 	// arrivalGap is the time between the landing files. It is more than the
 	// two seconds after which a file source settles what it has read, so
@@ -40,7 +33,7 @@ const (
 // measureEpochs runs n epochs of the medallion pipeline on local disk and
 // returns what each one wrote. The counts are process-wide, so this test
 // does not run in parallel with others.
-func measureEpochs(t *testing.T, epochs int) []epochCost {
+func measureEpochs(t *testing.T, epochs int) []storage.SyncStats {
 	t.Helper()
 	dir := t.TempDir()
 	list := &lake{t: t, landing: filepath.Join(dir, "landing"), storage: filepath.Join(dir, "lake"), ckpt: filepath.Join(dir, "ckpt")}
@@ -60,13 +53,13 @@ func measureEpochs(t *testing.T, epochs int) []epochCost {
 	}
 	arrive(`{"id":0,"user":"a","amount":10}`)
 	list.mustRun(medallion(list, "")) // creates the tables and the folders
-	out := make([]epochCost, 0, epochs)
+	out := make([]storage.SyncStats, 0, epochs)
 	for i := range epochs {
 		arrive(`{"id":` + string(rune('1'+i)) + `,"user":"b","amount":4}`)
 		before := storage.LocalSyncStats()
 		list.mustRun(medallion(list, ""))
 		got := storage.LocalSyncStats().Sub(before)
-		out = append(out, epochCost{objects: got.Writes, syncs: got.FullSyncs + got.Barriers + got.PlainSyncs})
+		out = append(out, got)
 		t.Logf("epoch %d: %+v", i+2, got)
 	}
 	return out
@@ -74,14 +67,21 @@ func measureEpochs(t *testing.T, epochs int) []epochCost {
 
 func TestEpochSyncBudget(t *testing.T) {
 	for i, cost := range measureEpochs(t, 4) {
-		if cost.objects > maxEpochObjects {
-			t.Errorf("epoch %d wrote %d objects, budget %d", i+2, cost.objects, maxEpochObjects)
+		if cost.Writes > maxEpochObjects {
+			t.Errorf("epoch %d wrote %d objects, budget %d", i+2, cost.Writes, maxEpochObjects)
 		}
-		if cost.syncs > maxEpochSyncs {
-			t.Errorf("epoch %d made %d sync calls, budget %d", i+2, cost.syncs, maxEpochSyncs)
+		syncs := cost.FullSyncs + cost.PlainSyncs
+		if runtime.GOOS == "darwin" {
+			if cost.FullSyncs != leaseSyncs+1 {
+				t.Errorf("epoch %d made %d full syncs, want four for the lease and one for the epoch", i+2, cost.FullSyncs)
+			}
+			if cost.Barriers > maxEpochBarriers {
+				t.Errorf("epoch %d made %d barriers, budget %d", i+2, cost.Barriers, maxEpochBarriers)
+			}
+			syncs-- // the group flush is separate from file and directory syncs
 		}
-	}
-	if runtime.GOOS == "darwin" {
-		t.Log("macOS: the sync calls above are mostly barriers; one full flush per epoch is checked by TestEpochSyncs")
+		if syncs > maxEpochSyncs {
+			t.Errorf("epoch %d made %d file and directory syncs, budget %d", i+2, syncs, maxEpochSyncs)
+		}
 	}
 }
