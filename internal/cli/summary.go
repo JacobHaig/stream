@@ -212,16 +212,16 @@ func (s *summary) final(st []engine.Status, d time.Duration) {
 }
 
 // budgetText says what a limit measured and what happens next.
-func budgetText(ev engine.Event) string {
-	switch ev.Type {
+func budgetText(event engine.Event) string {
+	switch event.Type {
 	case engine.EventBudgetThrottled:
-		return ev.Message + "; the next updates read less"
+		return event.Message + "; the next updates read less"
 	case engine.EventBudgetPaused:
-		return ev.Message + "; paused, so nothing more runs"
+		return event.Message + "; paused, so nothing more runs"
 	case engine.EventBudgetFailed:
-		return ev.Message + "; failed, so nothing more runs"
+		return event.Message + "; failed, so nothing more runs"
 	}
-	return ev.Message
+	return event.Message
 }
 
 func decisionText(d engine.Decision) string {
