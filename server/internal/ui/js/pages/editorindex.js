@@ -8,11 +8,18 @@
 
 import { h, clear } from '../util.js';
 import * as api from '../api.js';
-import { card, emptyState, typeahead, suggestFrom } from '../components.js';
+import { icon, card, emptyState, typeahead, suggestFrom } from '../components.js';
 
 export async function mount(ctx) {
   ctx.setCrumbs([{ label: 'Editor' }]);
   const element = h('div', { class: 'ed-index' });
+  element.append(h('div', { class: 'page-head' }, h('div', null,
+    h('h1', null, 'Pipeline editor'),
+    h('div', { class: 'sub' }, 'Connect steps, preview rows and save your pipeline as SQL.'))));
+  if (api.FIXTURES) {
+    element.append(card(null, emptyState('Recorded data', 'Open a project with stream serve to create and edit pipelines.')));
+    return { el: element };
+  }
   const list = h('div', { class: 'ed-index-list', id: 'ed-index-list' });
 
   const nameBox = h('input', {
@@ -35,12 +42,12 @@ export async function mount(ctx) {
   nameBox.addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.defaultPrevented) open(); });
 
   element.append(card('Start a pipeline',
-    h('div', { class: 'ed-new' },
-      h('div', { class: 'field' },
-        h('label', { for: 'ed-new-name' }, 'Name it'),
-        nameBox,
-        h('div', { class: 'help' }, 'The folder and the SQL file are named after this. Type the name of one that is already here to open it.')),
-      h('button', { class: 'btn primary', id: 'ed-new-btn', onclick: open }, 'Open a canvas'))));
+    h('div', { class: 'field' },
+      h('label', { for: 'ed-new-name' }, 'Pipeline name'),
+      h('div', { class: 'ed-new' },
+        h('div', { class: 'ed-name-field' }, nameBox),
+        h('button', { class: 'btn primary', id: 'ed-new-btn', onclick: open }, icon('arrow'), 'Open canvas')),
+      h('div', { class: 'help' }, 'Use a new name for the SQL file or choose a pipeline from this project.'))));
 
   element.append(card('Pipelines in this project', list));
 
@@ -50,13 +57,13 @@ export async function mount(ctx) {
     clear(list);
     names = (found && found.pipelines) || [];
     if (!names.length) {
-      list.append(emptyState('Nothing here yet',
-        'Name a pipeline above and draw it. Saving writes it into the project folder as SQL.'));
+      list.append(emptyState('No saved pipelines',
+        'Saved pipelines will appear here.'));
     } else {
       for (const name of names) {
         list.append(h('a', { class: 'ed-index-item', href: '#/editor/' + encodeURIComponent(name) },
           h('b', null, name),
-          h('span', null, 'open on the canvas')));
+          h('span', null, 'Open canvas →')));
       }
     }
   } catch (failure) {

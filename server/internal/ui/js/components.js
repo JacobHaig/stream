@@ -420,6 +420,11 @@ export function toast(msg, err) {
 // ---- pipeline controls -----------------------------------------------------------------------
 
 const ICONS = {
+  arrow: 'M2 8h12m-5-5 5 5-5 5', undo: 'M2 6h7a4 4 0 0 1 0 8H6M5 2 1 6l4 4',
+  redo: 'M14 6H7a4 4 0 0 0 0 8h3M11 2l4 4-4 4', fit: 'M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4',
+  tidy: 'M1 2h5v4H1zM10 10h5v4h-5zM6 4h2v8h2',
+  save: 'M2 2h9l3 3v9H2zM5 2v4h5V2M5 14V9h6v5',
+  source: 'M1 4h5l2 2h7v8H1z', transform: 'M2 4h11l-2-2M14 12H3l2 2M2 8h12', sink: 'M2 2h12v12H2zM2 6h12M6 6v8',
   activity: 'M1 8h3l2-6 3.5 12L12 8h3', chart: 'M2 13V8m4 5V4m4 9V6m4 7V2', plus: 'M2 8h12M8 2v12',
   play: 'M5 3l9 5-9 5z', pause: 'M5 3v10M11 3v10', refresh: 'M13 8a5 5 0 1 1-1.5-3.6M13 2v3h-3', stop: 'M4 4h8v8H4z', resume: 'M5 3l9 5-9 5z',
 };

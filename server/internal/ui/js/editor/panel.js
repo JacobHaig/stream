@@ -26,8 +26,8 @@ export function createPanel(host, handlers) {
     const typing = whereTheCaretIs();
     clear(host);
     if (!node) {
-      host.append(emptyState('No step picked',
-        'Drag a step in from the palette on the left, or click one on the canvas.'));
+      host.append(emptyState('Step settings',
+        'Select a step to edit its fields and preview its rows.'));
       return;
     }
     const kind = kindOf(node.kind);

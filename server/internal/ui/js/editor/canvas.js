@@ -30,7 +30,7 @@ export function createCanvas(host, doc, handlers) {
   };
 
   const root = s('svg', { class: 'ed-stage', tabindex: '0', role: 'application',
-    'aria-label': 'Pipeline canvas' });
+    'aria-label': 'Pipeline canvas', 'aria-description': 'Use arrow keys to select a step and Enter to edit it.' });
   const defs = s('defs', null,
     s('marker', { id: 'ed-arrow', viewBox: '0 0 8 8', refX: '7', refY: '4',
       markerWidth: '8', markerHeight: '8', orient: 'auto-start-reverse' },
@@ -51,6 +51,7 @@ export function createCanvas(host, doc, handlers) {
     const kind = kindOf(node.kind) || { label: node.kind, inputs: [], outputs: [], group: 'transform' };
     const group = s('g', { class: 'ed-node', tabindex: '0', role: 'button',
       'data-node': node.id, 'data-kind': node.kind });
+    group.addEventListener('focus', () => select(node.id));
     const box = s('rect', { class: 'ed-box', width: NODE_WIDTH, height: NODE_HEIGHT, rx: 9 });
     const stripe = s('rect', { class: 'ed-stripe ed-group-' + kind.group, width: 4, height: NODE_HEIGHT, rx: 2 });
     const title = s('text', { class: 'ed-title', x: 16, y: 23 });
@@ -529,11 +530,16 @@ export function createCanvas(host, doc, handlers) {
     const ids = order(state.doc);
     if (!ids.length) return;
     const at = ids.indexOf(state.selected);
-    select(ids[(at + delta + ids.length + (at < 0 ? 1 : 0)) % ids.length]);
+    const next = ids[(at + delta + ids.length + (at < 0 ? 1 : 0)) % ids.length];
+    nodeParts.get(next)?.group.focus({ preventScroll: true });
   }
 
   root.addEventListener('keydown', (event) => {
-    if (event.key === 'Tab') { event.preventDefault(); step(event.shiftKey ? -1 : 1); return; }
+    if (['ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown'].includes(event.key)) {
+      event.preventDefault();
+      step(event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1);
+      return;
+    }
     if (event.key === 'Enter') { event.preventDefault(); handlers.onOpenPanel(state.selected); return; }
     if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); deleteSelected(); return; }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
@@ -553,7 +559,7 @@ export function createCanvas(host, doc, handlers) {
     undo,
     redo,
     deleteSelected,
-    focus() { root.focus({ preventScroll: true }); },
+    focus(id) { (nodeParts.get(id)?.group || root).focus({ preventScroll: true }); },
     setValidation(result) {
       state.validation = result;
       for (const node of state.doc.nodes) drawNode(node);

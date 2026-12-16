@@ -51,7 +51,7 @@ export async function mount(ctx) {
         h('div', { class: 'sub' }, h('span', null, plural(ps.length, 'pipeline')), h('span', null, plural(tables, 'table')), h('span', null, plural(links.length, 'dependency', 'dependencies')))),
       h('div', { class: 'actions' }, h('a', { class: 'btn', href: '#/workloads' }, icon('activity'), 'Workloads'),
         api.FIXTURES ? h('a', { class: 'btn', href: '#/metrics' }, icon('chart'), 'Metrics')
-          : h('a', { class: 'btn primary', href: '#/editor' }, icon('plus'), 'New pipeline')));
+          : h('a', { class: 'btn primary', href: '#/editor' }, icon('arrow'), 'Open editor')));
 
     const kpis = h('div', { class: 'kpis' },
       kpi('Running now', String(running.length), { accent: running.length ? 'running' : null, d: running.map((p) => p.name).join(', ') || 'nothing running' }),

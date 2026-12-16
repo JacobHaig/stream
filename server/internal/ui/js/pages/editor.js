@@ -8,8 +8,8 @@
 
 import { h, clear, debounce } from '../util.js';
 import * as api from '../api.js';
-import { toast } from '../components.js';
-import { setCatalog, kinds, emptyDocument, nodeById, kindOf, editable, summary } from '../editor/model.js';
+import { highlightSQL, icon, toast } from '../components.js';
+import { NODE_WIDTH, NODE_HEIGHT, setCatalog, kinds, emptyDocument, nodeById, kindOf, editable, summary } from '../editor/model.js';
 import { createCanvas } from '../editor/canvas.js';
 import { createPanel } from '../editor/panel.js';
 import { inspector } from '../inspect.js';
@@ -18,26 +18,26 @@ export async function mount(ctx) {
   const pipeline = ctx.args.pipeline || ctx.query.get('pipeline') || 'untitled';
   ctx.setCrumbs([{ label: 'Editor', href: '#/editor' }, { label: pipeline }]);
 
-  const catalog = setCatalog(await api.get('/api/editor/catalog'));
-  let document = emptyDocument(pipeline);
-  try {
-    const loaded = await api.get('/api/editor/document/' + encodeURIComponent(pipeline));
-    if (loaded && loaded.nodes) document = loaded;
-  } catch { /* a pipeline that is not there yet is an empty canvas */ }
+  if (api.FIXTURES) {
+    return { el: h('div', { class: 'empty-state' }, 'Open a live project to edit this pipeline.') };
+  }
+  setCatalog(await api.get('/api/editor/catalog'));
+  const loaded = await api.get('/api/editor/document/' + encodeURIComponent(pipeline));
+  const document = loaded?.nodes ? loaded : emptyDocument(pipeline);
 
   const el = h('div', { class: 'ed-page' });
-  const status = h('span', { class: 'ed-status', id: 'ed-status' }, 'Ready.');
-  const health = h('span', { class: 'badge', id: 'ed-health' }, '');
+  const status = h('span', { class: 'ed-status', id: 'ed-status', role: 'status' }, '');
+  const health = h('button', { class: 'badge', id: 'ed-health', disabled: true }, '');
   const trouble = h('span', { class: 'ed-trouble', id: 'ed-trouble' }, '');
-  const saveButton = h('button', { class: 'btn primary', id: 'ed-save-btn' }, 'Save as SQL');
+  const saveButton = h('button', { class: 'btn primary', id: 'ed-save-btn' }, icon('save'), 'Save as SQL');
   const bar = h('div', { class: 'toolbar' },
     h('strong', null, pipeline),
     health, trouble, status,
     h('span', { class: 'spacer' }),
-    h('button', { class: 'btn', id: 'ed-undo-btn', title: 'Ctrl+Z' }, 'Undo'),
-    h('button', { class: 'btn', id: 'ed-redo-btn', title: 'Ctrl+Shift+Z' }, 'Redo'),
-    h('button', { class: 'btn', id: 'ed-tidy-btn', title: 'Lay the steps out in the order rows flow' }, 'Tidy'),
-    h('button', { class: 'btn', id: 'ed-fit-btn' }, 'Fit'),
+    h('button', { class: 'btn', id: 'ed-undo-btn', title: 'Ctrl+Z' }, icon('undo'), 'Undo'),
+    h('button', { class: 'btn', id: 'ed-redo-btn', title: 'Ctrl+Shift+Z' }, icon('redo'), 'Redo'),
+    h('button', { class: 'btn', id: 'ed-tidy-btn', title: 'Lay the steps out in the order rows flow' }, icon('tidy'), 'Tidy'),
+    h('button', { class: 'btn', id: 'ed-fit-btn' }, icon('fit'), 'Fit'),
     saveButton);
 
   const palette = h('div', { class: 'ed-palette', id: 'ed-palette' });
@@ -89,18 +89,27 @@ export async function mount(ctx) {
 
   // ---- palette -------------------------------------------------------
 
-  const groups = [['source', 'Sources'], ['transform', 'Steps'], ['sink', 'Where it goes']];
+  const groups = [['source', 'Sources'], ['transform', 'Transforms'], ['sink', 'Outputs']];
   for (const [group, label] of groups) {
     const list = kinds().filter((kind) => kind.group === group);
     if (!list.length) continue;
     palette.append(h('div', { class: 'ed-palette-head' }, label));
     for (const kind of list) {
       const chip = h('button', {
-        class: 'ed-tool', 'data-kind': kind.name, type: 'button',
+        class: 'ed-tool ed-tool-' + group, 'data-kind': kind.name, type: 'button',
         title: kind.help,
-      }, h('b', null, kind.label), h('i', null, kind.help));
+      }, icon(group), h('b', null, kind.label), h('i', null, kind.help));
       chip.addEventListener('pointerdown', (event) => startPaletteDrag(event, kind.name));
-      chip.addEventListener('click', () => {
+      chip.addEventListener('click', (event) => {
+        if (!event.detail || event.pointerType === 'touch') {
+          const view = canvas.state.view;
+          const previous = nodeById(canvas.state.doc, canvas.state.selected);
+          const node = canvas.place(kind.name,
+            previous ? previous.position.x + NODE_WIDTH + 64 : (stage.clientWidth / 2 - view.panX) / view.zoom - NODE_WIDTH / 2,
+            previous ? previous.position.y : (stage.clientHeight / 2 - view.panY) / view.zoom - NODE_HEIGHT / 2);
+          canvas.focus(node.id);
+          return;
+        }
         canvas.arm(kind.name);
         say('Click the canvas to place a ' + kind.label + '.');
       });
@@ -113,6 +122,7 @@ export async function mount(ctx) {
   // who would rather not drag.
   let ghost = null;
   function startPaletteDrag(event, kindName) {
+    if (event.pointerType === 'touch') return;
     event.preventDefault();
     ghost = h('div', { class: 'ed-ghost' }, kindOf(kindName).label);
     window.document.body.append(ghost);
@@ -121,7 +131,9 @@ export async function mount(ctx) {
     const drop = (upEvent) => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', drop);
+      window.removeEventListener('pointercancel', drop);
       if (ghost) { ghost.remove(); ghost = null; }
+      if (upEvent.type === 'pointercancel') return;
       const box = stage.getBoundingClientRect();
       if (upEvent.clientX >= box.left && upEvent.clientX <= box.right &&
           upEvent.clientY >= box.top && upEvent.clientY <= box.bottom) {
@@ -133,6 +145,7 @@ export async function mount(ctx) {
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', drop);
+    window.addEventListener('pointercancel', drop);
   }
   function moveGhost(event) {
     if (!ghost) return;
@@ -175,6 +188,11 @@ export async function mount(ctx) {
   });
   let typingNode = null;
 
+  const start = h('button', { class: 'btn ed-start', onclick: () => {
+    paletteDock.open();
+    palette.querySelector('.ed-tool')?.click();
+  } }, icon('plus'), 'Add a source');
+  stage.append(start);
   canvas.draw();
   canvas.home();
   panel.show(null, null);
@@ -215,10 +233,11 @@ export async function mount(ctx) {
   function showHealth(result) {
     const wrong = result.problems.filter((problem) => problem.severity === 'error');
     clear(health);
+    health.hidden = !canvas.state.doc.nodes.length && !wrong.length;
     health.className = 'badge ' + (wrong.length ? 'sem-error' : 'sem-ok');
     health.append(wrong.length
       ? `${wrong.length} problem${wrong.length === 1 ? '' : 's'}`
-      : `${canvas.state.doc.nodes.length} steps check out`);
+      : `${canvas.state.doc.nodes.length} valid step${canvas.state.doc.nodes.length === 1 ? '' : 's'}`);
     health.title = wrong.length
       ? wrong.map((problem) => problem.message).join('\n')
       : `checked in ${result.took_ms.toFixed(2)} ms`;
@@ -232,13 +251,14 @@ export async function mount(ctx) {
       trouble.append(loose[0].message + (loose.length > 1 ? ` (and ${loose.length - 1} more)` : ''));
     }
     const placed = wrong.find((problem) => problem.node);
+    health.disabled = !placed;
     health.onclick = placed ? () => canvas.focus(placed.node) : null;
     health.style.cursor = placed ? 'pointer' : '';
   }
 
   // ---- the SQL, and the rows -----------------------------------------
 
-  const sqlBox = h('pre', { class: 'ed-sql', id: 'ed-sql' });
+  const sqlBox = h('pre', { class: 'ed-sql code', id: 'ed-sql' });
   // The rows of a step are shown by the dashboard's data panel, not by a
   // table of the editor's own: a draft on this canvas and a pipeline that
   // is running answer in the same shape, so one panel draws both, weights
@@ -272,7 +292,7 @@ export async function mount(ctx) {
     if (!shut) bottom.append(tab === 'sql' ? sqlBox : rowsBox);
   }
   function showSQL(text) {
-    sqlBox.textContent = text || '-- nothing to save yet';
+    sqlBox.innerHTML = highlightSQL(text || '-- Add steps to generate SQL');
     if (bottom.hidden) drawBottom();
   }
 
@@ -316,7 +336,7 @@ export async function mount(ctx) {
 
   // ---- live ----------------------------------------------------------
 
-  const events = editable() ? new EventSource('/api/editor/events') : null;
+  const events = editable() && !api.token() ? new EventSource('/api/editor/events') : null;
   if (events) {
     events.addEventListener('saved', (event) => {
       const data = JSON.parse(event.data);
