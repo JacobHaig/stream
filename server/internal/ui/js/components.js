@@ -101,10 +101,16 @@ export function table(cols, rows, o = {}) {
           if (!td.title && !td.querySelector('[title]') && td.textContent.length > TRUNCATE_OVER) td.title = td.textContent;
           return td;
         }));
-      if (o.onRow) tr.addEventListener('click', (e) => { if (!e.target.closest('a,button')) o.onRow(r, e); });
+      if (o.onRow) {
+        tr.addEventListener('click', (event) => { if (!event.target.closest('a,button')) o.onRow(r, event); });
+        if (!tr.querySelector('a,button')) {
+          tr.tabIndex = 0;
+          tr.addEventListener('keydown', (event) => { if (event.key === 'Enter') o.onRow(r, event); });
+        }
+      }
       return tr;
     })));
-  if (!rows.length && o.empty) return h('div', { class: o.class }, grid, h('div', { class: 'empty-state small' }, o.empty));
+  if (!rows.length && o.empty) return h('div', { class: ['empty-state small', o.class] }, o.empty);
   return h('div', { class: ['tbl-wrap', o.class], style: o.maxHeight ? { '--tbl-max': o.maxHeight } : null }, grid);
 }
 
@@ -383,15 +389,23 @@ function fmtBytesShort(b) { const u = ['B', 'KB', 'MB', 'GB']; let i = 0; while 
 
 export function confirmDialog(title, text, okLabel = 'Confirm', danger = false) {
   return new Promise((resolve) => {
-    const close = (v) => { back.remove(); document.removeEventListener('keydown', onKey); resolve(v); };
-    const onKey = (e) => { if (e.key === 'Escape') close(false); };
-    const ok = h('button', { class: ['btn', 'primary', danger && 'danger'], onclick: () => close(true) }, okLabel);
-    const back = h('div', { class: 'modal-back', onclick: (e) => { if (e.target === back) close(false); } },
-      h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true' }, h('h3', null, title), h('p', null, text),
-        h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => close(false) }, 'Cancel'), ok)));
-    document.body.append(back);
-    document.addEventListener('keydown', onKey);
-    ok.focus();
+    const dialog = h('dialog', { class: 'modal', 'aria-label': title },
+      h('h3', null, title), h('p', null, text),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn', onclick: () => dialog.close() }, 'Cancel'),
+        h('button', { class: ['btn', 'primary', danger && 'danger'], onclick: () => dialog.close('confirm') }, okLabel)));
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      resolve(dialog.returnValue === 'confirm');
+    });
+    dialog.addEventListener('click', (event) => {
+      if (event.target !== dialog) return;
+      const bounds = dialog.getBoundingClientRect();
+      if (event.clientX < bounds.left || event.clientX > bounds.right ||
+          event.clientY < bounds.top || event.clientY > bounds.bottom) dialog.close();
+    });
+    document.body.append(dialog);
+    dialog.showModal();
   });
 }
 

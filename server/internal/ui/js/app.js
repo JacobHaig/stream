@@ -249,22 +249,6 @@ function liveStatus() {
 
 // ---- start ----------------------------------------------------------------------------
 
-// balanceKpis lays each KPI row out in balanced rows: as many columns as fit
-// (cards at least KPI_MIN wide), then spread evenly, so 6 cards become 3+3 and
-// never 5+1.
-const KPI_MIN = 150, KPI_GAP = 12;
-function balanceKpis(row) {
-  const n = row.children.length;
-  if (!n) return;
-  const fit = Math.max(1, Math.floor((row.clientWidth + KPI_GAP) / (KPI_MIN + KPI_GAP)));
-  const cols = n <= fit ? n : Math.ceil(n / Math.ceil(n / fit));
-  row.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
-}
-const kpiObserver = new ResizeObserver((entries) => { for (const e of entries) balanceKpis(e.target); });
-new MutationObserver(() => {
-  for (const row of document.querySelectorAll('#content .kpis:not([data-balanced])')) { row.dataset.balanced = '1'; kpiObserver.observe(row); balanceKpis(row); }
-}).observe(document.getElementById('content'), { childList: true, subtree: true });
-
 buildNav();
 themeButton();
 liveStatus();
