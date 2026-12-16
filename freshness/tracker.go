@@ -14,10 +14,11 @@ type Reading struct {
 	// checkpoint yet, the table has never committed). The tracker keeps
 	// the level it has and reports no change.
 	Unknown bool
-	// AtLeast is set when Age is only the least the lag can be, because
-	// some of the waiting input could not be dated. Such a reading can
-	// show that a table is late but not that it caught up, so the tracker
-	// may raise the level on it and never lowers it.
+	// AtLeast is set when the lag may be longer than Age, because some of
+	// the waiting input could not be dated or a source could not be
+	// listed. Such a reading can show that a table is late but not that
+	// it caught up, so the tracker may raise the level on it and never
+	// lowers it.
 	AtLeast bool
 }
 
