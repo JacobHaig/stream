@@ -28,11 +28,11 @@ type sourceConfig struct {
 	open       storage.Opener
 }
 
-// WithOpener makes the source open its table with open (for example one
+// Opener makes the source open its table with open (for example one
 // built by s3.Opener with explicit credentials) instead of storage.Open. It
 // takes precedence over an opener carried by the context (see
-// storage.WithOpener).
-func WithOpener(open storage.Opener) SourceOption { return func(c *sourceConfig) { c.open = open } }
+// storage.Opener).
+func Opener(open storage.Opener) SourceOption { return func(c *sourceConfig) { c.open = open } }
 
 // AppendOnly asserts that the table only ever receives positive weights
 // (for example a streaming table), so the source can feed a streaming

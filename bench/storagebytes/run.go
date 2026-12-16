@@ -18,7 +18,7 @@ import (
 )
 
 // The URL schemes of a run. They reach this run's buckets only, through
-// engine.WithOpener, so nothing is registered process-wide.
+// engine.Opener, so nothing is registered process-wide.
 const (
 	landingScheme = "sbland"
 	lakeScheme    = "sblake"
@@ -109,7 +109,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		engine.Checkpoints(lakeScheme+"://checkpoints"),
 		engine.Logger(quiet),
 		engine.Retries(0),
-		engine.WithOpener(run.opener()),
+		engine.Opener(run.opener()),
 	)
 	defer engineUnderTest.Stop(context.WithoutCancel(ctx))
 	if err := engineUnderTest.Add(pipeline, engine.Triggered()); err != nil {

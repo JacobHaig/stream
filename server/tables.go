@@ -62,7 +62,7 @@ func (s *Server) handleTable(w http.ResponseWriter, r *http.Request) {
 	for _, in := range ti.Inputs {
 		name := in
 		if src := info.Source(trimSource(in)); src != nil && src.TableLocation != "" {
-			if o, ok := owners[observe.NormalizeLocation(src.TableLocation)]; ok && o.Pipeline != p {
+			if o, ok := owners[table.NormalizeLocation(src.TableLocation)]; ok && o.Pipeline != p {
 				name = o.Pipeline + "." + o.Table
 			}
 		}

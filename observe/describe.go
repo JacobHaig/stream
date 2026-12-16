@@ -12,7 +12,6 @@ import (
 	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
-	"github.com/uhstray-io/stream/table"
 )
 
 // PipelineInfo is the static description of a pipeline: its tables, their
@@ -356,7 +355,7 @@ func SetLayers(info *PipelineInfo, sourceDepth func(source string) int) {
 	}
 	for _, t := range info.Tables {
 		t.Depth = d(t.Name, nil)
-		t.Layer = LayerName(t.Depth)
+		t.Layer = layerName(t.Depth)
 	}
 }
 
@@ -373,8 +372,8 @@ func (info *PipelineInfo) Clone() *PipelineInfo {
 	return &c
 }
 
-// LayerName returns bronze, silver or gold for a depth from 0.
-func LayerName(depth int) string {
+// layerName returns bronze, silver or gold for a depth from 0.
+func layerName(depth int) string {
 	switch depth {
 	case 0:
 		return "bronze"
@@ -448,10 +447,6 @@ func appendNew(list []string, s string) []string {
 // plan.TableLocation, the rule the compiler and the engine use, so that the
 // location the dashboard shows is the one the pipeline writes to.
 func joinLocation(storage, name string) string { return plan.TableLocation(storage, name) }
-
-// NormalizeLocation is table.NormalizeLocation: the key that identifies a
-// table location across spellings.
-func NormalizeLocation(loc string) string { return table.NormalizeLocation(loc) }
 
 // Operators flattens a compiled plan into operators, root first, with ids
 // from 1 and inputs as ids.

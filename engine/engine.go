@@ -196,13 +196,13 @@ func StateBudget(budget int64, scratch string) Option {
 	return func(cfg *config) { cfg.stateBudget, cfg.stateScratch = budget, scratch }
 }
 
-// WithOpener makes the engine open storage with o instead of the process
+// Opener makes the engine open storage with o instead of the process
 // default (storage.Open): the checkpoint location, and the storage of every
 // pipeline (its tables, files and table feeds) that does not set its own
 // opener (stream.Opener). Build o with s3.Opener to give the engine its own
 // S3 endpoint and credentials. ReadEvents and ReadCheckpoint take the
-// opener from their context: pass storage.WithOpener(ctx, o).
-func WithOpener(o storage.Opener) Option { return func(c *config) { c.opener = o } }
+// opener from their context: pass storage.Opener(ctx, o).
+func Opener(o storage.Opener) Option { return func(c *config) { c.opener = o } }
 
 // openerOf is implemented by pipelines that open storage with their own
 // opener (stream.Pipeline with stream.Opener).
@@ -355,7 +355,7 @@ type pipelineDef struct {
 	// ManageTable, over the engine's ManagedTables default.
 	tablePolicies map[string]table.Policy
 	// budget is what the pipeline may spend, and budgetSet says it came
-	// from WithBudget rather than from the definition.
+	// from Budget rather than from the definition.
 	budget    budget.Budget
 	budgetSet bool
 

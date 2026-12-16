@@ -149,7 +149,7 @@ func TestTypedSourceHoldsOnePiece(t *testing.T) {
 	}
 	watched := &largestRead{Bucket: bucket}
 	src := files.Source("big", dir, format.JSONLines[pieceRow](), files.MemoryBound(bound),
-		files.WithOpener(func(context.Context, string) (storage.Bucket, error) { return watched, nil }))
+		files.Opener(func(context.Context, string) (storage.Bucket, error) { return watched, nil }))
 	upto := latest(t, src, nil)
 	seen, largest := 0, 0
 	if err := src.(typed.ChunkedSource[pieceRow]).ReadChunked(t.Context(), nil, upto, func(piece zset.Batch[pieceRow]) error {

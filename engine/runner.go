@@ -1733,12 +1733,10 @@ func (event *TableEvent) measure(writer tableWriter) {
 	if !event.Committed {
 		return
 	}
-	if sized, ok := writer.(bytesWriter); ok {
-		event.BytesWritten = sized.LastCommitBytes()
-	}
 	if stats, ok := writer.(statsWriter); ok {
 		if lastCommit := stats.LastCommit(); lastCommit.Committed {
 			event.BytesData, event.BytesLog = lastCommit.DataBytes, lastCommit.LogBytes
+			event.BytesWritten = lastCommit.DataBytes + lastCommit.LogBytes
 			event.FilesAdded, event.FilesRemoved = lastCommit.FilesAdded, lastCommit.FilesRemoved
 			event.RowsTotal = lastCommit.Rows
 		}

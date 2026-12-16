@@ -8,7 +8,7 @@
 // index always give the same bytes. A file re-read therefore gives the
 // same rows and the file source's size and ETag check passes. The tables
 // and the checkpoints go in memory by default, and on disk only when
-// asked. Both are handed to the engine with engine.WithOpener under
+// asked. Both are handed to the engine with engine.Opener under
 // schemes of this package's own, so nothing is registered process-wide.
 //
 // # What it reports

@@ -68,7 +68,7 @@ func writeSyntheticLog(tb testing.TB, checkpointsURL, pipeline string, epochs in
 		at := base.Add(time.Duration(epoch) * time.Second)
 		put([]engine.Event{
 			{Time: at, Pipeline: pipeline, Type: engine.EventEpochPlanned, Epoch: uint64(epoch),
-				Sources: []engine.SourceEvent{{Name: "raw", From: []byte(`{"files":[{"key":"a"}]}`), To: []byte(`{"files":[{"key":"a"},{"key":"b"}]}`)}}},
+				Sources: []engine.SourceEvent{{Name: "raw", From: []byte(`{"read":1}`), To: []byte(`{"read":2}`)}}},
 			{Time: at.Add(time.Millisecond), Pipeline: pipeline, Type: engine.EventEpochStarted, Epoch: uint64(epoch), Attempt: 1},
 			committedEvent(pipeline, uint64(epoch), at.Add(300*time.Millisecond)),
 		})
@@ -93,8 +93,8 @@ func committedEvent(pipeline string, epoch uint64, at time.Time) engine.Event {
 	}
 	return engine.Event{Time: at, Pipeline: pipeline, Type: engine.EventEpochCommitted, Epoch: epoch, DurationMS: 300,
 		Nodes: nodes, Stages: stages,
-		Sources: []engine.SourceEvent{{Name: "raw", From: []byte(`{"files":[{"key":"a"}]}`),
-			To: []byte(`{"files":[{"key":"a"},{"key":"b"}]}`), Rows: 100, Bytes: 8192, ReadNS: 400000}},
+		Sources: []engine.SourceEvent{{Name: "raw", From: []byte(`{"read":1}`),
+			To: []byte(`{"read":2}`), Rows: 100, Bytes: 8192, ReadNS: 400000}},
 		Tables: []engine.TableEvent{
 			{Name: "bronze", Rows: 100, Added: 100, Version: int64(epoch), Committed: true, DurationMS: 1, BytesWritten: 9000,
 				BytesData: 8000, BytesLog: 1000, FilesAdded: 1, RowsTotal: int64(epoch) * 100,
@@ -112,7 +112,7 @@ func committedEvent(pipeline string, epoch uint64, at time.Time) engine.Event {
 // it took and how many events it read.
 func replayAll(tb testing.TB, checkpointsURL, pipeline string) (time.Duration, int) {
 	tb.Helper()
-	recorder := NewRecorder(Persist(checkpointsURL), WithLogger(quietLogger()))
+	recorder := NewRecorder(Persist(checkpointsURL), Logger(quietLogger()))
 	recorder.Register(&PipelineInfo{Name: pipeline, Tables: []*TableInfo{
 		{Name: "bronze", Kind: KindStreamingTable, Layer: "bronze"},
 		{Name: "gold", Kind: KindMaterializedView, Layer: "silver"},
@@ -146,7 +146,7 @@ func TestReplayCostIsBounded(t *testing.T) {
 	runtime.GC()
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	recorder := NewRecorder(Persist(dir), WithLogger(quietLogger()))
+	recorder := NewRecorder(Persist(dir), Logger(quietLogger()))
 	source := NewLogSource(recorder, dir)
 	ctx := t.Context()
 	if err := source.Add(ctx, "shop"); err != nil {
@@ -183,7 +183,7 @@ func TestReplayCostIsBounded(t *testing.T) {
 
 	// A second recorder that loads the stored history must start where
 	// that history stopped, not at the beginning of the log.
-	second := NewRecorder(Persist(dir), WithLogger(quietLogger()))
+	second := NewRecorder(Persist(dir), Logger(quietLogger()))
 	if err := second.Load(ctx, "shop"); err != nil {
 		t.Fatal(err)
 	}

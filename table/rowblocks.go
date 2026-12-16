@@ -9,7 +9,7 @@ import (
 	"sync"
 
 	"github.com/uhstray-io/stream/row"
-	"github.com/uhstray-io/stream/table/rowblock"
+	"github.com/uhstray-io/stream/table/internal/rowblock"
 	"github.com/uhstray-io/stream/zset"
 )
 
@@ -30,7 +30,7 @@ var errStopEarly = errors.New("table: enough changes read")
 // with them, in file order, a piece at a time. use may keep the batch. A
 // piece is whole blocks, so use never sees half a change.
 //
-// The file must start with the header of table/rowblock. Anything else,
+// The file must start with the header of table/internal/rowblock. Anything else,
 // such as the JSON Lines that builds before protocol version 4 wrote, is
 // an error: it is never decoded some other way.
 //

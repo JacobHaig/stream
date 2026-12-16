@@ -94,28 +94,28 @@ func TestEvolve(t *testing.T) {
 	}
 	cases := []tc{
 		{"same kinds", obs("id", KindInt, "name", KindString), AddNewColumns, "", nil, nil},
-		{"null value fits", obs("id", KindNull), None, "", nil, nil},
+		{"null value fits", obs("id", KindNull), NoEvolution, "", nil, nil},
 		{"int into float fits", obs("id", KindInt), AddNewColumns, "", nil, nil},
 
 		{"add", obs("seq", KindInt, "x", KindNull), AddNewColumns, "id int, price int, tag null, name string, seq int, x null", []Impact{ImpactAppend, ImpactAppend}, nil},
 		{"add rescue", obs("seq", KindInt), Rescue, "id int, price int, tag null, name string, _rescued_data string", []Impact{ImpactAppend}, nil},
 		{"add fail", obs("seq", KindInt), FailOnNewColumns, "", nil, ErrNewColumn},
-		{"add none", obs("seq", KindInt), None, "", nil, nil},
+		{"add none", obs("seq", KindInt), NoEvolution, "", nil, nil},
 
 		{"null widens", obs("tag", KindBool), AddNewColumns, "id int, price int, tag bool, name string", []Impact{ImpactAppend}, nil},
 		{"null widens rescue", obs("tag", KindBool), Rescue, "id int, price int, tag bool, name string", []Impact{ImpactAppend}, nil},
 		{"null widens fail-on-new", obs("tag", KindBool), FailOnNewColumns, "id int, price int, tag bool, name string", []Impact{ImpactAppend}, nil},
-		{"null widen none", obs("tag", KindBool), None, "", nil, ErrTypeConflict},
+		{"null widen none", obs("tag", KindBool), NoEvolution, "", nil, ErrTypeConflict},
 
 		{"int to float", obs("price", KindFloat), AddNewColumns, "id int, price float, tag null, name string", []Impact{ImpactWiden}, nil},
 		{"int to float rescue", obs("price", KindFloat), Rescue, "id int, price float, tag null, name string", []Impact{ImpactWiden}, nil},
 		{"int to float fail-on-new", obs("price", KindFloat), FailOnNewColumns, "id int, price float, tag null, name string", []Impact{ImpactWiden}, nil},
-		{"int to float none", obs("price", KindFloat), None, "", nil, ErrTypeConflict},
+		{"int to float none", obs("price", KindFloat), NoEvolution, "", nil, ErrTypeConflict},
 
 		{"conflict", obs("name", KindInt), AddNewColumns, "", nil, ErrTypeConflict},
 		{"conflict rescue", obs("name", KindInt), Rescue, "id int, price int, tag null, name string, _rescued_data string", []Impact{ImpactAppend}, nil},
 		{"conflict fail-on-new", obs("id", KindString), FailOnNewColumns, "", nil, ErrTypeConflict},
-		{"conflict none", obs("id", KindBool), None, "", nil, ErrTypeConflict},
+		{"conflict none", obs("id", KindBool), NoEvolution, "", nil, ErrTypeConflict},
 		{"float into int is a widen, string into int a conflict", obs("id", KindString), AddNewColumns, "", nil, ErrTypeConflict},
 
 		{"mixed", obs("price", KindFloat, "new", KindString, "tag", KindInt), AddNewColumns,

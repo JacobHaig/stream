@@ -28,13 +28,13 @@ const (
 	AlignNone Align = "none"
 )
 
-// Alignment reports how output lines up with input, and for AlignKeep the
+// alignRows reports how output lines up with input, and for AlignKeep the
 // positions of the input changes that did not reach the output.
 //
 // The check is exact and costs one pass over the input: AlignRow when the
 // batches have the same length and matching weights, AlignKeep when the
 // output is the input with changes left out, AlignNone otherwise.
-func Alignment(input, output zset.Batch[row.Row]) (Align, []int) {
+func alignRows(input, output zset.Batch[row.Row]) (Align, []int) {
 	if len(input) == len(output) {
 		same := true
 		for index := range input {
@@ -98,8 +98,8 @@ type Rule struct {
 	Holds func(row.Row) bool
 }
 
-// Rules turns the checks of a compiled operator into rules.
-func Rules(checks []plan.Check) []Rule {
+// rulesOf turns the checks of a compiled operator into rules.
+func rulesOf(checks []plan.Check) []Rule {
 	if len(checks) == 0 {
 		return nil
 	}
@@ -114,11 +114,11 @@ func Rules(checks []plan.Check) []Rule {
 	return out
 }
 
-// Why returns the first of the rules that the row fails, as a Drop. Rules
+// whyDropped returns the first of the rules that the row fails, as a Drop. Rules
 // are in the order the user wrote them, so the first failure is the one to
 // show. A row that passes every rule gives the "other" reason, which happens
 // for an operator that drops rows for a reason no condition describes.
-func Why(rules []Rule, value row.Row) *Drop {
+func whyDropped(rules []Rule, value row.Row) *Drop {
 	for _, rule := range rules {
 		if rule.Holds == nil || rule.Holds(value) {
 			continue
@@ -157,9 +157,9 @@ type ColumnDiff struct {
 	Position int `json:"at"`
 }
 
-// SchemaDiff compares an output schema with an input schema by column name:
+// diffSchemas compares an output schema with an input schema by column name:
 // the output columns in order, then the input columns the output lost.
-func SchemaDiff(input, output *row.Schema) []ColumnDiff {
+func diffSchemas(input, output *row.Schema) []ColumnDiff {
 	var diffs []ColumnDiff
 	outWidth, inWidth := 0, 0
 	if output != nil {
@@ -278,21 +278,21 @@ func pairOutput(align Align, inLen int, dropped []int) []int {
 	return out
 }
 
-// Pair builds the side-by-side sample of one step. limit bounds how many
+// pairRows builds the side-by-side sample of one step. limit bounds how many
 // input changes it shows; rules, when the step has them, explain a dropped
 // row; locate, when it is not nil, says where an input change came from.
 //
 // For AlignNone there is no row-level correspondence, so the result holds
 // the input sample with no output beside it; use the step's output sample
 // instead.
-func Pair(inSchema, outSchema *row.Schema, input, output zset.Batch[row.Row],
+func pairRows(inSchema, outSchema *row.Schema, input, output zset.Batch[row.Row],
 	limit int, rules []Rule, locate Locator) Pairing {
-	align, dropped := Alignment(input, output)
-	pairing := Pairing{Align: align, InColumns: Columns(inSchema), OutColumns: Columns(outSchema), Total: len(input)}
+	align, dropped := alignRows(input, output)
+	pairing := Pairing{Align: align, InColumns: columnsOf(inSchema), OutColumns: columnsOf(outSchema), Total: len(input)}
 	mapping := pairOutput(align, len(input), dropped)
 	for _, position := range Pick(len(input), limit) {
 		change := input[position]
-		pair := PairRow{Position: position, Weight: change.Weight, Input: Values(inSchema, change.Row), OutAt: -1}
+		pair := PairRow{Position: position, Weight: change.Weight, Input: jsonValues(inSchema, change.Row), OutAt: -1}
 		if locate != nil {
 			pair.Origin = locate(position)
 		}
@@ -304,10 +304,10 @@ func Pair(inSchema, outSchema *row.Schema, input, output zset.Batch[row.Row],
 		}
 		if pair.OutAt >= 0 && pair.OutAt < len(output) {
 			outRow := output[pair.OutAt].Row
-			pair.Out = Values(outSchema, outRow)
+			pair.Out = jsonValues(outSchema, outRow)
 			pair.Changed = changedAt(inSchema, outSchema, change.Row, outRow)
 		} else if align == AlignKeep {
-			pair.Drop = Why(rules, change.Row)
+			pair.Drop = whyDropped(rules, change.Row)
 		}
 		pairing.Rows = append(pairing.Rows, pair)
 	}
@@ -318,10 +318,10 @@ func Pair(inSchema, outSchema *row.Schema, input, output zset.Batch[row.Row],
 	return pairing
 }
 
-// Dropped returns a bounded sample of only the input changes a step kept
+// droppedPairs returns a bounded sample of only the input changes a step kept
 // out, each with the condition it failed. It is empty unless the step
 // aligns as AlignKeep.
-func Dropped(inSchema *row.Schema, input, output zset.Batch[row.Row], limit int, rules []Rule, locate Locator) []PairRow {
+func droppedPairs(inSchema *row.Schema, input, output zset.Batch[row.Row], limit int, rules []Rule, locate Locator) []PairRow {
 	_, _, rows := DroppedSide(inSchema, input, output, limit, rules, locate)
 	return rows
 }
@@ -331,7 +331,7 @@ func Dropped(inSchema *row.Schema, input, output zset.Batch[row.Row], limit int,
 // walks the batches once, so a caller that wants both does not pay twice.
 func DroppedSide(inSchema *row.Schema, input, output zset.Batch[row.Row], limit int, rules []Rule,
 	locate Locator) (align Align, count int, sample []PairRow) {
-	align, dropped := Alignment(input, output)
+	align, dropped := alignRows(input, output)
 	if align != AlignKeep || len(dropped) == 0 {
 		return align, 0, []PairRow{}
 	}
@@ -339,8 +339,8 @@ func DroppedSide(inSchema *row.Schema, input, output zset.Batch[row.Row], limit 
 	for _, index := range Pick(len(dropped), limit) {
 		position := dropped[index]
 		change := input[position]
-		pair := PairRow{Position: position, Weight: change.Weight, Input: Values(inSchema, change.Row),
-			OutAt: -1, Drop: Why(rules, change.Row)}
+		pair := PairRow{Position: position, Weight: change.Weight, Input: jsonValues(inSchema, change.Row),
+			OutAt: -1, Drop: whyDropped(rules, change.Row)}
 		if locate != nil {
 			pair.Origin = locate(position)
 		}

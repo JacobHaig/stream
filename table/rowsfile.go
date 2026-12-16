@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/uhstray-io/stream/row"
-	"github.com/uhstray-io/stream/table/rowblock"
+	"github.com/uhstray-io/stream/table/internal/rowblock"
 	"github.com/uhstray-io/stream/zset"
 )
 
@@ -22,7 +22,7 @@ import (
 const partRows = rowblock.BlockChanges
 
 // writeRowsFile writes the changes of rows, read against schema, to a new
-// data file at path, in the block format of table/rowblock. Changes with
+// data file at path, in the block format of table/internal/rowblock. Changes with
 // weight 0 are skipped; if none is left, no file is created and the
 // result is zero. A row that does not fit schema fails the write, and
 // nothing is stored. An Int in a Float column is stored as the Float it

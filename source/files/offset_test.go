@@ -78,7 +78,7 @@ func (bucket *timedBucket) Stat(ctx context.Context, key string) (storage.Object
 
 // sourceOver returns a source that reads bucket.
 func sourceOver(bucket storage.Bucket, opts ...Option) typed.Source[entry] {
-	opts = append(opts, WithOpener(func(context.Context, string) (storage.Bucket, error) { return bucket, nil }))
+	opts = append(opts, Opener(func(context.Context, string) (storage.Bucket, error) { return bucket, nil }))
 	return Source[entry]("landing", "mem://landing/", format.JSONLines[entry](), opts...)
 }
 

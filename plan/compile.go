@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"sort"
@@ -386,20 +385,7 @@ func checkName(name string) error {
 // "C:/lake/orders", not `C:\lake/orders`. Both name the same directory, and
 // '/' is the form the rest of the system uses, including
 // table.NormalizeLocation.
-func TableLocation(storageURL, name string) string {
-	if storageURL == "" {
-		return ""
-	}
-	path, query, hasQuery := strings.Cut(storageURL, "?")
-	if !strings.Contains(path, "://") {
-		path = filepath.ToSlash(path)
-	}
-	path = strings.TrimRight(path, "/") + "/" + name
-	if hasQuery {
-		path += "?" + query
-	}
-	return path
-}
+func TableLocation(storageURL, name string) string { return dataflow.TableLocation(storageURL, name) }
 
 // compile binds and compiles a query node.
 func (c *compiler) compile(n Node) (*op, error) {
@@ -751,7 +737,7 @@ func plainTableOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.
 // properties are not part of it.
 func definition(t *Table) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s %s\nAS %s\n", t.Kind, quoteIdent(t.Name), NodeString(t.Query))
+	fmt.Fprintf(&b, "%s %s\nAS %s\n", t.Kind, quoteIdent(t.Name), nodeString(t.Query))
 	for _, e := range t.Expectations {
 		fmt.Fprintf(&b, "EXPECT %s: %s ON VIOLATION %s\n", quoteIdent(e.Name), str(e.Cond), e.Policy)
 	}

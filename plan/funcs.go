@@ -62,8 +62,8 @@ func init() {
 	}
 }
 
-// Functions returns the names of the built-in scalar functions.
-func Functions() []string {
+// functionNames returns the names of the built-in scalar functions.
+func functionNames() []string {
 	names := make([]string, 0, len(builtins))
 	for n := range builtins {
 		names = append(names, n)
@@ -79,7 +79,7 @@ func (b exprBinder) call(e Call) (bexpr, error) {
 	fn, ok := builtins[name]
 	if !ok {
 		msg := "unknown function " + name
-		if s := closest(name, Functions()); s != "" {
+		if s := closest(name, functionNames()); s != "" {
 			msg += "; did you mean " + s + "?"
 		}
 		return bexpr{}, bindErr("%s: %s", e, msg)

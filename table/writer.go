@@ -44,7 +44,6 @@ type Writer struct {
 	owner    WriterID
 	hasOwner bool
 
-	lastBytes  int64 // what the last Commit or CommitRows wrote; see LastCommitBytes
 	lastCommit CommitStats
 
 	// The live row count (sum of weights) as of version known. Version 0
@@ -78,21 +77,12 @@ func newWriter(s *store, id WriterID) *Writer {
 	return &Writer{s: s, id: id}
 }
 
-// LastCommitBytes returns the bytes that the writer's last Commit or
-// CommitRows stored: its data file plus its log entry. A commit of an empty
-// delta still stores a small log entry that records the epoch, so it is not
-// 0. It is 0 when that call committed nothing (the epoch was already
-// committed) or failed. Commits do not write checkpoints; Compact does.
-func (w *Writer) LastCommitBytes() int64 {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.lastBytes
-}
-
 // CommitStats is what one commit stored, as LastCommit reports it.
 type CommitStats struct {
 	// DataBytes is the size of the data file the commit wrote, LogBytes
-	// the size of its log entry. Their sum is LastCommitBytes.
+	// the size of its log entry. A commit of an empty delta still stores
+	// a small log entry that records the epoch. Commits do not write
+	// checkpoints; Compact does.
 	DataBytes int64
 	LogBytes  int64
 	// FilesAdded and FilesRemoved count the data files the commit added
@@ -107,8 +97,8 @@ type CommitStats struct {
 	Committed bool
 }
 
-// LastCommit returns what the writer's last Commit or CommitRows stored.
-// Its DataBytes plus LogBytes is LastCommitBytes.
+// LastCommit returns what the writer's last Commit or CommitRows stored. It
+// is the zero CommitStats when that call committed nothing or failed.
 func (writer *Writer) LastCommit() CommitStats {
 	writer.mu.Lock()
 	defer writer.mu.Unlock()
@@ -195,7 +185,7 @@ func decodeTyped[T any](stored row.Row) (T, error) {
 func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, write func(ctx context.Context, path string) (AddFile, counts, error)) (version int64, committed bool, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.lastBytes, w.lastCommit = 0, CommitStats{}
+	w.lastCommit = CommitStats{}
 	if _, err := w.refresh(ctx, ""); err != nil {
 		return 0, false, err
 	}
@@ -259,7 +249,6 @@ func (writer *Writer) claimVersion(ctx context.Context, epoch uint64, schema *ro
 			writer.sawOwner(claimed)
 			writer.record(claimed.Version, epoch)
 			writer.s.writeHint(ctx, claimed.Version)
-			writer.lastBytes = dataBytes + logBytes
 			writer.lastCommit = statsOf(claimed, dataBytes, logBytes)
 			return claimed.Version, true, nil
 		}
@@ -272,7 +261,6 @@ func (writer *Writer) claimVersion(ctx context.Context, epoch uint64, schema *ro
 		if mine > 0 {
 			// The claim did land (its outcome was unknown).
 			writer.s.writeHint(ctx, mine)
-			writer.lastBytes = dataBytes + logBytes
 			writer.lastCommit = statsOf(claimed, dataBytes, logBytes)
 			return mine, true, nil
 		}

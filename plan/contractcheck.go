@@ -207,27 +207,6 @@ func (contract *Contract) CheckRows(node string, schema *row.Schema, changes zse
 	return kept, violations
 }
 
-// Violating returns the changes a check found fault with, for the
-// quarantine table.
-func (violations Violations) Violating(changes zset.Batch[row.Row]) zset.Batch[row.Row] {
-	bad := map[int]bool{}
-	for _, violation := range violations {
-		if violation.Change >= 0 {
-			bad[violation.Change] = true
-		}
-	}
-	if len(bad) == 0 {
-		return nil
-	}
-	out := make(zset.Batch[row.Row], 0, len(bad))
-	for changeIndex, change := range changes {
-		if bad[changeIndex] {
-			out = append(out, change)
-		}
-	}
-	return out
-}
-
 // ---------------------------------------------------------------------------
 // Key uniqueness
 

@@ -260,9 +260,6 @@ type Stage struct {
 	DurationUS int64  `json:"duration_us"`
 }
 
-// DecisionFullRefresh is the decision of every table in a full refresh.
-const DecisionFullRefresh = "full_refresh"
-
 // Table kinds, as Flow.Kind, GraphNode.Kind and Table.Kind.
 const (
 	KindStreamingTable   = "streaming_table"

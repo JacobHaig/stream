@@ -106,7 +106,7 @@ func TestBudgetBreachAgreesEverywhere(t *testing.T) {
 	lake := newLake(t)
 	lake.drop(t, 5)
 	metrics := observe.NewMetrics()
-	recorder := observe.NewRecorder(observe.WithMetrics(metrics), observe.Persist(lake.checkpoints), observe.WithLogger(quiet()))
+	recorder := observe.NewRecorder(observe.WithMetrics(metrics), observe.Persist(lake.checkpoints), observe.Logger(quiet()))
 	service := schedule.New(recorder, metrics,
 		schedule.Checkpoints(lake.checkpoints), schedule.Logger(quiet()),
 		schedule.ContinuousIdle(20*time.Millisecond))

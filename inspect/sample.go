@@ -40,8 +40,8 @@ type Column struct {
 	Nullable bool `json:"nullable"`
 }
 
-// Columns describes a schema. A nil schema has no columns.
-func Columns(schema *row.Schema) []Column {
+// columnsOf describes a schema. A nil schema has no columns.
+func columnsOf(schema *row.Schema) []Column {
 	if schema == nil {
 		return []Column{}
 	}
@@ -112,12 +112,12 @@ func Pick(total, limit int) []int {
 	return out
 }
 
-// Values encodes one row against a schema as JSON values, one per column. A
+// jsonValues encodes one row against a schema as JSON values, one per column. A
 // row that is shorter than the schema (trailing NULLs are not stored) gives
 // nulls for the missing columns; a row that is wider than the schema (a live
 // star gained a column this epoch) keeps its extra values, so nothing a step
 // produced is hidden.
-func Values(schema *row.Schema, value row.Row) []json.RawMessage {
+func jsonValues(schema *row.Schema, value row.Row) []json.RawMessage {
 	width := value.Len()
 	if schema != nil && schema.Len() > width {
 		width = schema.Len()
@@ -133,19 +133,14 @@ func Values(schema *row.Schema, value row.Row) []json.RawMessage {
 // Locator, or one that returns nil, leaves a sampled row without an origin.
 type Locator func(position int) *Origin
 
-// SampleBatch returns at most limit changes of batch, chosen by Pick. locate
-// may be nil.
-func SampleBatch(batch dataflow.RowBatch, limit int, locate Locator) Sample {
-	return SampleRows(batch.Schema, batch.Rows, limit, locate)
-}
-
-// SampleRows is SampleBatch for a batch and its schema given apart.
+// SampleRows returns at most limit changes of a batch, chosen by Pick.
+// locate may be nil.
 func SampleRows(schema *row.Schema, rows zset.Batch[row.Row], limit int, locate Locator) Sample {
 	picked := Pick(len(rows), limit)
-	sample := Sample{Columns: Columns(schema), Rows: make([]Row, 0, len(picked)), Total: len(rows)}
+	sample := Sample{Columns: columnsOf(schema), Rows: make([]Row, 0, len(picked)), Total: len(rows)}
 	for _, position := range picked {
 		change := rows[position]
-		sampled := Row{Position: position, Weight: change.Weight, Values: Values(schema, change.Row)}
+		sampled := Row{Position: position, Weight: change.Weight, Values: jsonValues(schema, change.Row)}
 		if locate != nil {
 			sampled.Origin = locate(position)
 		}

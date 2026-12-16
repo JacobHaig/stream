@@ -282,7 +282,7 @@ func (staged *Staged) Commit(ctx context.Context) (version int64, committed bool
 	writer := staged.writer
 	writer.mu.Lock()
 	defer writer.mu.Unlock()
-	writer.lastBytes, writer.lastCommit = 0, CommitStats{}
+	writer.lastCommit = CommitStats{}
 	if _, err := writer.refresh(ctx, ""); err != nil {
 		return 0, false, err
 	}

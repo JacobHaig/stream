@@ -3,7 +3,6 @@ package typed
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -152,33 +151,4 @@ func checkName(name string) error {
 		return fmt.Errorf("invalid name %q: use letters, digits, '-', '_' and '.'", name)
 	}
 	return nil
-}
-
-// TableLocation returns where a pipeline with Storage(storageURL) stores the
-// table name: the URL path joined with the name, with any query parameters
-// kept at the end. TableLocation("s3://b/lake?region=x", "orders") is
-// "s3://b/lake/orders?region=x". It returns "" when storageURL is "". Use it
-// to find another pipeline's table without that Pipeline value.
-//
-// A storage URL without a scheme is a local path (storage.OpenDefault reads
-// it that way). Its separators become '/', so that the result never mixes
-// the two forms on Windows: TableLocation(`C:\lake`, "orders") is
-// "C:/lake/orders", not `C:\lake/orders`.
-//
-// It returns the same location as stream.TableLocation and
-// plan.TableLocation for every input; TestTableLocation in api_test.go
-// pins that.
-func TableLocation(storageURL, name string) string {
-	if storageURL == "" {
-		return ""
-	}
-	path, query, hasQuery := strings.Cut(storageURL, "?")
-	if !strings.Contains(path, "://") {
-		path = filepath.ToSlash(path)
-	}
-	path = strings.TrimRight(path, "/") + "/" + name
-	if hasQuery {
-		path += "?" + query
-	}
-	return path
 }

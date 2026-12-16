@@ -249,7 +249,7 @@ func TestChunkRetriesAreCountedAndRecover(t *testing.T) {
 	flaky := &flakyBucket{Bucket: bucket}
 	src := files.Rows("flaky", dir, files.JSON, files.MemoryBound(chunkBound),
 		files.ChunkRetries(2),
-		files.WithOpener(func(context.Context, string) (storage.Bucket, error) { return flaky, nil }))
+		files.Opener(func(context.Context, string) (storage.Bucket, error) { return flaky, nil }))
 	upto, err := src.Latest(t.Context(), nil)
 	if err != nil {
 		t.Fatalf("planning the epoch on a well backend failed: %v", err)
@@ -286,7 +286,7 @@ func TestChunkRetriesRunOut(t *testing.T) {
 	flaky := &flakyBucket{Bucket: bucket}
 	src := files.Rows("flaky", dir, files.JSON, files.MemoryBound(chunkBound),
 		files.ChunkRetries(2),
-		files.WithOpener(func(context.Context, string) (storage.Bucket, error) { return flaky, nil }))
+		files.Opener(func(context.Context, string) (storage.Bucket, error) { return flaky, nil }))
 	upto, err := src.Latest(t.Context(), nil)
 	if err != nil {
 		t.Fatalf("planning the epoch on a well backend failed: %v", err)

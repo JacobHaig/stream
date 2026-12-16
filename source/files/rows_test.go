@@ -92,7 +92,7 @@ func TestRowsEvolutionModes(t *testing.T) {
 		{row.AddNewColumns, "id,page,extra", row.Make(row.Int(2), row.String("cart"), row.String(`{"a":true}`)), nil},
 		{row.Rescue, "id,page,_rescued_data", row.Make(row.Int(2), row.String("cart"), row.String(`{"extra":{"a":true}}`)), nil},
 		{row.FailOnNewColumns, "", row.Row{}, row.ErrNewColumn},
-		{row.None, "id,page", row.Make(row.Int(2), row.String("cart")), nil},
+		{row.NoEvolution, "id,page", row.Make(row.Int(2), row.String("cart")), nil},
 	} {
 		t.Run(tc.mode.String(), func(t *testing.T) {
 			dir := t.TempDir()
@@ -236,7 +236,7 @@ func TestRowsCSVAndOptions(t *testing.T) {
 
 		// A fixed schema: no inference, and None keeps it.
 		fixed := row.MustSchema(row.Column{Name: "id", Kind: row.KindString, Nullable: true})
-		src2 := files.Rows("csv2", url, files.CSV, files.Glob("2.csv"), files.WithSchema(fixed), files.Evolve(row.None))
+		src2 := files.Rows("csv2", url, files.CSV, files.Glob("2.csv"), files.WithSchema(fixed), files.Evolve(row.NoEvolution))
 		_, b2 := epoch(t, src2, nil)
 		if names(b2.Schema) != "id" || !zset.Equal(b2.Rows, zset.Insert(row.Make(row.String("4")))) {
 			t.Fatalf("fixed schema = %v %v", b2.Schema, b2.Rows)

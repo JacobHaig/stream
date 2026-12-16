@@ -370,7 +370,13 @@ func TestSourceKind(t *testing.T) {
 	}
 }
 
-func TestLastCommitBytes(t *testing.T) {
+// lastCommitBytes is what the writer's last commit stored, data and log.
+func lastCommitBytes(writer *table.Writer) int64 {
+	stats := writer.LastCommit()
+	return stats.DataBytes + stats.LogBytes
+}
+
+func TestLastCommitSize(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
 	loc := fileURL(dir)
@@ -392,22 +398,22 @@ func TestLastCommitBytes(t *testing.T) {
 	}
 	s := row.MustSchema(col("id", row.KindInt))
 	commitRows(t, w, 1, s, zset.Insert(row.Make(row.Int(1)), row.Make(row.Int(2))))
-	first := w.LastCommitBytes()
+	first := lastCommitBytes(w)
 	if first <= 0 || first != stored() {
-		t.Fatalf("LastCommitBytes after the first commit = %d, stored %d", first, stored())
+		t.Fatalf("the size of LastCommit after the first commit = %d, stored %d", first, stored())
 	}
 	// Replaying a committed epoch stores nothing.
 	if _, committed, err := w.CommitRows(ctx, 1, s, zset.Insert(row.Make(row.Int(3)))); err != nil || committed {
 		t.Fatalf("replay committed=%v err=%v", committed, err)
 	}
-	if n := w.LastCommitBytes(); n != 0 {
-		t.Fatalf("LastCommitBytes after a replay = %d, want 0", n)
+	if n := lastCommitBytes(w); n != 0 {
+		t.Fatalf("the size of LastCommit after a replay = %d, want 0", n)
 	}
 	// An empty delta stores only its log entry.
 	before := stored()
 	commitRows(t, w, 2, s, nil)
-	if n := w.LastCommitBytes(); n <= 0 || n != stored()-before {
-		t.Fatalf("LastCommitBytes after an empty delta = %d, stored %d", n, stored()-before)
+	if n := lastCommitBytes(w); n <= 0 || n != stored()-before {
+		t.Fatalf("the size of LastCommit after an empty delta = %d, stored %d", n, stored()-before)
 	}
 }
 
@@ -422,7 +428,7 @@ func TestFeedBacklog(t *testing.T) {
 	var data int64
 	for e := range uint64(3) {
 		commitRows(t, w, e+1, s, zset.Insert(row.Make(row.Int(int64(e)))))
-		data += w.LastCommitBytes()
+		data += lastCommitBytes(w)
 	}
 	commitRows(t, w, 4, s, nil) // an empty delta: no data change
 	type backlogger interface {

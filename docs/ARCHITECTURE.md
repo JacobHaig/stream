@@ -68,7 +68,7 @@ there is one runtime, not one per table kind (ADR-0001).
 | `internal/sql/` (`token`, `lexer`, `ast`, `parser`, `funcs`, `bind`) | SQL front end: Databricks pipeline syntax parsed and bound into `plan`. Users reach it through `pipeline.SQL` and `LoadSQLDir` |
 | `zset/` | `Change`, `Batch`, consolidation and integration helpers |
 | `typed/` | Optional typed API over Go structs: `Pipeline`, `Stream[T]`, operators, and the typed `Source[T]` / `Sink[T]` contracts |
-| `typed/typedtest/` | Test harness for typed pipelines, plus the reference (from-scratch) evaluator |
+| `typed/typedtest/` | Test harness for typed pipelines |
 | `internal/dataflow/` | Erased graph: `Node` interface, typed operator nodes, topological order, plan validation |
 | `storage/` | `Bucket` interface, URL opener, local disk and in-memory backends |
 | `storage/s3/` | Our own S3 client: SigV4 signing, List/Get/Put, conditional Put, Delete |
@@ -83,7 +83,7 @@ there is one runtime, not one per table kind (ADR-0001).
 | `internal/catalog/` | The three-level namespace over a lake (`catalog.schema.table`): its files under `<storage>/_catalog/`, the reader that joins them with the tables themselves, and the registration a running service does |
 | `schedule/` | The long-lived service: triggers (every, on_arrival, continuous, cron, manual, once), cheap source checks, upstream wake-ups, control (pause, resume, run now, full refresh, cancel) |
 | `server/` | `stream serve` as a library: HTTP API, SSE, `/metrics`, health checks, auth; `server.New` (Go pipelines) and `server.FromConfig` (`stream.yaml`) |
-| `server/ui/` | The embedded dashboard: plain HTML, CSS and JavaScript with no build step |
+| `server/internal/ui/` | The embedded dashboard: plain HTML, CSS and JavaScript with no build step |
 | `config/` | Reads `stream.yaml` with our own strict YAML-subset parser: defaults, validation with line numbers, `${VAR}` expansion |
 | `internal/sqlproject/` | Builds the pipelines of a SQL project (folders of `.sql` files and their defaults), shared by the CLI and `server.FromConfig` |
 | `sqlproject/` | One function, `LoadDir`: the pipelines of a project folder, wired to read each other's tables by name, for a program that runs them itself |
@@ -116,7 +116,7 @@ reflection. Each batch carries its `row.Schema`. Columns are only ever
 appended, so a row written under an old schema is the same row under a newer
 one. Sources infer the schema from the data and evolve it by mode
 (`AddNewColumns` by default, `Rescue` into `_rescued_data`,
-`FailOnNewColumns`, `None`); `int` widens to `float`.
+`FailOnNewColumns`, `NoEvolution`); `int` widens to `float`.
 
 Both front ends bind into package `plan`: scans, filters, projections (with
 a live `*` that follows new columns), joins (inner, outer, semi, anti,

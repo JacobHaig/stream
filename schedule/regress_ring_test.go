@@ -18,7 +18,7 @@ import (
 func TestReviewIdleSnapshotsEvictEventLog(t *testing.T) {
 	l := newLake(t)
 	l.drop(t, 2)
-	rec := observe.NewRecorder(observe.EventBuffer(200), observe.WithLogger(quiet()))
+	rec := observe.NewRecorder(observe.EventBuffer(200), observe.Logger(quiet()))
 	svc := schedule.New(rec, nil, schedule.Checkpoints(l.checkpoints), schedule.Logger(quiet()),
 		schedule.ContinuousIdle(10*time.Millisecond), schedule.EngineOptions(engine.Backoff(time.Millisecond, time.Millisecond)))
 	ctx, cancel := context.WithCancel(t.Context())

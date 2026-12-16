@@ -9,7 +9,7 @@
 // §7 (the node registry) and §8 (preview on a sample).
 //
 // Nothing here draws anything and nothing here speaks HTTP; package server
-// serves it and server/ui/js/editor draws it.
+// serves it and server/internal/ui/js/editor draws it.
 package editor
 
 import (

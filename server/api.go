@@ -21,7 +21,8 @@ import (
 	"github.com/uhstray-io/stream/internal/metrics"
 	"github.com/uhstray-io/stream/observe"
 	"github.com/uhstray-io/stream/schedule"
-	"github.com/uhstray-io/stream/server/ui"
+	"github.com/uhstray-io/stream/server/internal/ui"
+	"github.com/uhstray-io/stream/table"
 )
 
 // routes builds the handler.
@@ -556,7 +557,7 @@ func (s *Server) owners() map[string]observe.TableRef {
 		}
 		for _, t := range info.Tables {
 			if t.Location != "" {
-				out[observe.NormalizeLocation(t.Location)] = observe.TableRef{Pipeline: name, Table: t.Name}
+				out[table.NormalizeLocation(t.Location)] = observe.TableRef{Pipeline: name, Table: t.Name}
 			}
 		}
 	}
@@ -628,7 +629,7 @@ func (s *Server) graph(ctx context.Context, name string, info *observe.PipelineI
 	for _, src := range info.Sources {
 		id, node := "source:"+src.Name, observe.GraphNode{Name: src.Name, Kind: observe.KindSource, Pipeline: name, Layer: "source", Status: "idle"}
 		if src.TableLocation != "" {
-			if o, ok := owners[observe.NormalizeLocation(src.TableLocation)]; ok && o.Pipeline != name {
+			if o, ok := owners[table.NormalizeLocation(src.TableLocation)]; ok && o.Pipeline != name {
 				id = o.Pipeline + "." + o.Table
 				node = observe.GraphNode{Name: o.Table, Kind: observe.KindExternal, Pipeline: o.Pipeline, Layer: "source", Status: "idle"}
 				oc, ol := s.lastFlows(o.Pipeline)
@@ -695,7 +696,7 @@ func (s *Server) links() []observe.Link {
 			if src.TableLocation == "" {
 				continue
 			}
-			o, ok := owners[observe.NormalizeLocation(src.TableLocation)]
+			o, ok := owners[table.NormalizeLocation(src.TableLocation)]
 			if !ok || o.Pipeline == name {
 				continue
 			}

@@ -108,7 +108,7 @@ func (r *RowReader) Changes() []row.Change {
 
 // Position markers in the evolver's name cache.
 const (
-	posIgnore = -1 // None mode: drop the field
+	posIgnore = -1 // NoEvolution: drop the field
 	posRescue = -2 // Rescue mode: put the field in _rescued_data
 )
 
@@ -164,7 +164,7 @@ func (e *evolver) evolve(observed []row.Column) error {
 	return nil
 }
 
-// unknown marks a name the schema still lacks after evolve (None or Rescue
+// unknown marks a name the schema still lacks after evolve (NoEvolution or Rescue
 // mode) and returns its marker.
 func (e *evolver) unknown(name string) int {
 	p := posIgnore

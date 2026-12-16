@@ -4,10 +4,10 @@ import (
 	"strings"
 )
 
-// NodeString returns the canonical text of a logical plan: SQL-like, with
+// nodeString returns the canonical text of a logical plan: SQL-like, with
 // every name quoted the same way and * kept symbolic. Equal plans have
 // equal text; it is the query part of a table's fingerprint.
-func NodeString(n Node) string {
+func nodeString(n Node) string {
 	var b strings.Builder
 	writeNode(&b, n)
 	return b.String()

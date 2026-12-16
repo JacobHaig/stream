@@ -68,7 +68,7 @@ func Take(ctx context.Context, opts Options) (Sample, error) {
 		engine.Checkpoints(lakeScheme+"://checkpoints"),
 		engine.Logger(quiet),
 		engine.Retries(0),
-		engine.WithOpener(run.opener()),
+		engine.Opener(run.opener()),
 	)
 	defer engineUnderTest.Stop(context.WithoutCancel(ctx))
 	if err := engineUnderTest.Add(pipeline, engine.Triggered()); err != nil {

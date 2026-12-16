@@ -7,7 +7,7 @@ import (
 )
 
 // repoTokens is the real stylesheet, reached from this package's directory.
-var repoTokens = filepath.Join("..", "..", "..", "server", "ui", "css", "tokens.css")
+var repoTokens = filepath.Join("..", "..", "..", "server", "internal", "ui", "css", "tokens.css")
 
 // TestDashboardMeetsAA is the gate: every pair the dashboard draws clears
 // WCAG AA in both themes. A colour change in tokens.css that drops one below

@@ -11,7 +11,7 @@ import (
 // error that wraps ErrOldFormat, instead of quietly giving a wrong answer.
 //
 // Version 4 is the first in which every data file is in the columnar
-// block format of table/rowblock, typed tables included. Tables of
+// block format of table/internal/rowblock, typed tables included. Tables of
 // versions 1 to 3 may hold JSON Lines data files, which no build reads
 // any more. Before 1.0 there is no compatibility promise (ADR-0023): a
 // change that an older build would misread raises both numbers, and a

@@ -17,7 +17,7 @@ func use(dimension budget.Dimension, value float64) budget.Usage {
 }
 
 func TestZeroBudgetNeverActs(t *testing.T) {
-	tracker := budget.New(budget.Budget{})
+	tracker := budget.NewTracker(budget.Budget{})
 	if tracker.Active() {
 		t.Fatal("a zero budget is not active")
 	}
@@ -38,7 +38,7 @@ func TestZeroBudgetNeverActs(t *testing.T) {
 func TestWarnThresholdThenLimit(t *testing.T) {
 	declared := budget.Budget{}
 	declared.Set(budget.Declare(budget.CPU, 10, budget.Warn, budget.In(budget.Hour)))
-	tracker := budget.New(declared)
+	tracker := budget.NewTracker(declared)
 
 	if breaches := tracker.Record(budget.Record{Epoch: 1, Moment: moment(1, 0), Usage: use(budget.CPU, 7)}); len(breaches) != 0 {
 		t.Fatalf("7 of 10 is below 80%%: %v", breaches)
@@ -68,7 +68,7 @@ func TestWarnThresholdThenLimit(t *testing.T) {
 func TestWindowResetsTheTotal(t *testing.T) {
 	declared := budget.Budget{}
 	declared.Set(budget.Declare(budget.CPU, 10, budget.Warn, budget.In(budget.Hour)))
-	tracker := budget.New(declared)
+	tracker := budget.NewTracker(declared)
 	tracker.Record(budget.Record{Epoch: 1, Moment: moment(1, 0), Usage: use(budget.CPU, 9)})
 	if got := tracker.Total(budget.CPU); got != 9 {
 		t.Fatalf("total = %v, want 9", got)
@@ -84,7 +84,7 @@ func TestPeakAndLevelAndTotal(t *testing.T) {
 	declared.Set(budget.Declare(budget.Memory, 1000, budget.Warn, budget.In(budget.Hour)))
 	declared.Set(budget.Declare(budget.Storage, 1e9, budget.Warn, budget.In(budget.Hour)))
 	declared.Set(budget.Declare(budget.S3Requests, 1e6, budget.Warn, budget.In(budget.Hour)))
-	tracker := budget.New(declared)
+	tracker := budget.NewTracker(declared)
 	for _, usage := range []budget.Usage{
 		{budget.Memory: 300, budget.Storage: 10, budget.S3Requests: 2},
 		{budget.Memory: 800, budget.Storage: 20, budget.S3Requests: 3},
@@ -106,7 +106,7 @@ func TestPeakAndLevelAndTotal(t *testing.T) {
 func TestEpochWindowIsOneEpoch(t *testing.T) {
 	declared := budget.Budget{}
 	declared.Set(budget.Declare(budget.RowsPerEpoch, 100, budget.Fail))
-	tracker := budget.New(declared)
+	tracker := budget.NewTracker(declared)
 	if limit, _ := declared.Of(budget.RowsPerEpoch); limit.Window != budget.Epoch {
 		t.Fatalf("rows_per_epoch defaults to the epoch window, got %s", limit.Window)
 	}
@@ -124,7 +124,7 @@ func TestEpochWindowIsOneEpoch(t *testing.T) {
 func TestPauseHoldsTheNextEpochUntilResume(t *testing.T) {
 	declared := budget.Budget{}
 	declared.Set(budget.Declare(budget.CPU, 10, budget.Pause, budget.In(budget.Hour)))
-	tracker := budget.New(declared)
+	tracker := budget.NewTracker(declared)
 	breaches := tracker.Record(budget.Record{Epoch: 1, Moment: moment(1, 0), Usage: use(budget.CPU, 12)})
 	if len(breaches) != 1 || breaches[0].Action != budget.Pause {
 		t.Fatalf("breaches = %+v", breaches)
@@ -146,7 +146,7 @@ func TestPauseHoldsTheNextEpochUntilResume(t *testing.T) {
 func TestResumeIsQuietForTheRestOfTheWindow(t *testing.T) {
 	declared := budget.Budget{}
 	declared.Set(budget.Declare(budget.CPU, 10, budget.Pause, budget.In(budget.Hour)))
-	tracker := budget.New(declared)
+	tracker := budget.NewTracker(declared)
 	breaches := tracker.Record(budget.Record{Epoch: 1, Moment: moment(1, 0), Usage: use(budget.CPU, 12)})
 	tracker.MarkPaused(breaches[0].Limit, moment(1, 0))
 	tracker.MarkResumed(moment(1, 5))
@@ -168,7 +168,7 @@ func TestResumeIsQuietForTheRestOfTheWindow(t *testing.T) {
 func TestAutoResumeAtTheWindowReset(t *testing.T) {
 	declared := budget.Budget{}
 	declared.Set(budget.Declare(budget.CPU, 10, budget.Pause, budget.In(budget.Hour), budget.AutoResume()))
-	tracker := budget.New(declared)
+	tracker := budget.NewTracker(declared)
 	breaches := tracker.Record(budget.Record{Epoch: 1, Moment: moment(1, 0), Usage: use(budget.CPU, 12)})
 	tracker.MarkPaused(breaches[0].Limit, moment(1, 0))
 	if _, held := tracker.Check(moment(1, 59)); !held {
@@ -185,7 +185,7 @@ func TestAutoResumeAtTheWindowReset(t *testing.T) {
 func TestFailHoldsUntilResumeEvenWhenTheWindowResets(t *testing.T) {
 	declared := budget.Budget{}
 	declared.Set(budget.Declare(budget.CPU, 10, budget.Fail, budget.In(budget.Hour)))
-	tracker := budget.New(declared)
+	tracker := budget.NewTracker(declared)
 	breaches := tracker.Record(budget.Record{Epoch: 1, Moment: moment(1, 0), Usage: use(budget.CPU, 12)})
 	if len(breaches) != 1 || breaches[0].Action != budget.Fail {
 		t.Fatalf("breaches = %+v", breaches)
@@ -208,7 +208,7 @@ func TestReplayRebuildsTheSameState(t *testing.T) {
 	declared.Set(budget.Declare(budget.CPU, 10, budget.Pause, budget.In(budget.Hour)))
 	declared.Set(budget.Declare(budget.Memory, 900, budget.Warn, budget.In(budget.Hour)))
 
-	live := budget.New(declared)
+	live := budget.NewTracker(declared)
 	records := []budget.Record{
 		{Epoch: 1, Moment: moment(1, 0), Usage: budget.Usage{budget.CPU: 4, budget.Memory: 300}},
 		{Epoch: 2, Moment: moment(1, 10), Usage: budget.Usage{budget.CPU: 4, budget.Memory: 800}},
@@ -227,7 +227,7 @@ func TestReplayRebuildsTheSameState(t *testing.T) {
 		t.Fatal("the live tracker paused")
 	}
 
-	restarted := budget.New(declared)
+	restarted := budget.NewTracker(declared)
 	for _, record := range records {
 		restarted.Replay(record)
 	}
@@ -243,7 +243,7 @@ func TestReplayRebuildsTheSameState(t *testing.T) {
 	}
 	// Replaying reports nothing: the breaches were recorded when they
 	// happened and must not be written to the log a second time.
-	quiet := budget.New(declared)
+	quiet := budget.NewTracker(declared)
 	for _, record := range records {
 		quiet.Replay(record)
 	}
@@ -256,7 +256,7 @@ func TestStatusAndState(t *testing.T) {
 	declared := budget.Budget{}
 	declared.Set(budget.Declare(budget.CPU, 10, budget.Throttle, budget.In(budget.Hour)))
 	declared.Set(budget.Declare(budget.Memory, 1000, budget.Warn, budget.In(budget.Hour)))
-	tracker := budget.New(declared)
+	tracker := budget.NewTracker(declared)
 	tracker.Record(budget.Record{Epoch: 1, Moment: moment(1, 0), Usage: budget.Usage{budget.CPU: 11, budget.Memory: 850}})
 	status := tracker.Status(moment(1, 1))
 	if len(status) != 2 {
@@ -286,13 +286,10 @@ func TestOnlyDeclaredDimensionsAreMeasured(t *testing.T) {
 	declared := budget.Budget{}
 	declared.Set(budget.Declare(budget.Storage, 1e9, budget.Warn))
 	declared.Set(budget.Declare(budget.CPU, 10, budget.Warn))
-	tracker := budget.New(declared)
+	tracker := budget.NewTracker(declared)
 	want := []budget.Dimension{budget.CPU, budget.Storage}
 	got := tracker.Dimensions()
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("dimensions = %v, want %v in a fixed order", got, want)
-	}
-	if tracker.Measures(budget.Memory) {
-		t.Error("memory is not declared, so it is not measured")
 	}
 }

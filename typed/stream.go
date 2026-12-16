@@ -34,7 +34,7 @@ func (s Stream[T]) Table() string { return s.table }
 
 // Location returns where the table that s is the output of is stored: its
 // Location option, or the pipeline's Storage joined with the table name (see
-// TableLocation). It is "" when s is not a table or no location was given.
+// stream.TableLocation). It is "" when s is not a table or no location was given.
 // A pipeline that reads this table can use it as the table's URL.
 func (s Stream[T]) Location() string { return s.location }
 
