@@ -14,3 +14,4 @@
 - 2026-12-15 · feat/atomic-chunked-epoch · test(engine): allow two plans on one tick of a coarse clock (2 files)
 - 2026-12-15 · feat/atomic-chunked-epoch · test(engine): hold one large-file epoch to the crash matrix and to the fast path (7 files)
 - 2026-12-15 · feat/atomic-chunked-epoch · docs: record one epoch for one source file (ADR-0025) (11 files)
+- 2026-12-15 · feat/atomic-chunked-epoch · test(schedule): read the next check once no update is running (1 files)
