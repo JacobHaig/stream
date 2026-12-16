@@ -64,7 +64,7 @@
 //	Go                          SQL option              meaning
 //	Evolve(mode)                schemaEvolutionMode     addNewColumns (default), rescue, failOnNewColumns, none
 //	IngestMode(mode)            ingestMode              strict (default) or permissive
-//	SkipBad(skip)                skipMode                record (default), segment or file in permissive mode
+//	SkipBad(skip)               skipMode                record (default), segment or file in permissive mode
 //	ChunkRetries(count)         chunkRetries            retries per failed read (default 2, zero disables retries)
 //	WithSchemaPolicy(policy)    schemaPolicy            evolve (default), growOnce or locked
 //	MemoryBound(bytes)          memoryBound             positive raw input size (automatic by default, SQL accepts '64m')

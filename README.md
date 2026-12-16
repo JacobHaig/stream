@@ -51,6 +51,54 @@ CREATE OR REFRESH STREAMING TABLE page_views (
 ) AS SELECT * FROM STREAM(page_views_raw);
 ```
 
+## Reading damaged or large files
+
+By default, a failed file or piece gets two retries. If it still fails,
+the epoch commits nothing. To keep the good records in a damaged JSON
+Lines file, set `ingestMode` to `permissive` and `skipMode` to `record`.
+
+```sql
+CREATE STREAMING TABLE events AS
+SELECT * FROM STREAM read_files('landing/', format => 'json',
+  ingestMode => 'permissive', skipMode => 'record', chunkRetries => 1,
+  schemaPolicy => 'growOnce', memoryBound => '64MiB');
+```
+
+The same read in Go uses these options.
+
+```go
+events := pipeline.ReadFiles("events_files", "landing/", stream.JSON,
+    stream.IngestMode(stream.Permissive), stream.SkipBad(stream.SkipRecord),
+    stream.ChunkRetries(1), stream.WithSchemaPolicy(stream.GrowSchemaOnce),
+    stream.MemoryBound(64 << 20))
+```
+
+For both `stream run` and `stream serve`, put shared settings under
+`defaults` in `stream.yaml`. Each pipeline can override individual keys
+in its own `ingestion` block. An explicit `read_files` option wins.
+
+```yaml
+defaults:
+  ingestion:
+    mode: permissive
+    skip_mode: record
+    chunk_retries: 1
+    schema_policy: growOnce
+    memory_bound: 64MiB
+```
+
+- `memoryBound` limits raw input bytes per read. Omit it for automatic
+  sizing. A larger file runs in pieces and commits in one epoch.
+- In `permissive` mode, `record` (the default) skips one malformed record,
+  `segment` skips the piece containing it, and `file` skips that piece
+  and the rest of the file. Earlier pieces still commit. A file read
+  whole is one piece. Set `chunkRetries` to zero to disable retries.
+- `schemaPolicy` controls when the schema may change. `evolve` (the
+  default) allows changes permitted by `schemaEvolutionMode`, `growOnce`
+  allows them only during the initial load, and `locked` keeps the
+  schema inferred from the sample. A forbidden change fails the epoch
+  even in permissive mode.
+
 ## Data quality gates
 
 A rule on a table is a declared boundary: the table may not publish an
