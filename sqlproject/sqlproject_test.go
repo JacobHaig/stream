@@ -104,13 +104,13 @@ func TestLoadDirNoSQL(t *testing.T) {
 	}
 }
 
-// The lineage setting of stream.yaml stays on the pipelines LoadDir
-// returns: files that are not recorded cannot be recovered later.
-func TestLoadDirKeepsLineageCapture(t *testing.T) {
+// The settings of stream.yaml that a pipeline can carry stay on the
+// pipelines LoadDir returns.
+func TestLoadDirKeepsTheSettings(t *testing.T) {
 	dir := t.TempDir()
 	for name, text := range map[string]string{
 		"a.sql":       "CREATE STREAMING TABLE a AS SELECT * FROM STREAM read_files('landing/', format => 'json');",
-		"stream.yaml": "pipelines: [{ name: a, sql: a.sql, lineage: { capture: true } }]\n",
+		"stream.yaml": "pipelines: [{ name: a, sql: a.sql, parallelism: 3, lineage: { capture: true }, budget: { rows_per_epoch: 5 } }]\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
 			t.Fatal(err)
@@ -122,5 +122,11 @@ func TestLoadDirKeepsLineageCapture(t *testing.T) {
 	}
 	if capture, declared := pipelines[0].LineageCapture(); !capture || !declared {
 		t.Errorf("capture = %v, declared = %v, want both", capture, declared)
+	}
+	if limits := pipelines[0].Budget().Limits; len(limits) != 1 || limits[0].Value != 5 {
+		t.Errorf("budget limits %+v, want 5 rows an epoch", limits)
+	}
+	if planned, err := pipelines[0].Plan(); err != nil || planned.Parallelism != 3 {
+		t.Errorf("plan = %+v, %v; want parallelism 3", planned, err)
 	}
 }

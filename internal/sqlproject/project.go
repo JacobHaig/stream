@@ -114,13 +114,23 @@ func FromConfig(c *config.Config, open storage.Opener, configure func(*stream.Pi
 	if c.Dir == "" {
 		return nil, errors.New("sqlproject: the config is not resolved: use config.Load or config.Discover")
 	}
-	specs := make([]Spec, len(c.Pipelines))
-	for i, p := range c.Pipelines {
-		specs[i] = Spec{Name: p.Name, Files: p.Files, Parallelism: p.Parallelism, Budget: p.Budget, Lineage: p.Lineage,
-			Defaults: Defaults{RefreshPolicy: p.RefreshPolicy, OnViolation: p.Expectations.OnViolation,
-				SchemaEvolution: p.SchemaEvolution}}
+	return Load(Options{Root: c.Dir, Storage: c.Storage, Checkpoints: c.Checkpoints, Opener: open, Configure: configure}, SpecsOf(c))
+}
+
+// SpecsOf returns one spec per pipeline of a config, with every setting a
+// pipeline is loaded with. Every front end builds its specs here: one that
+// copied the settings by itself would drop the next one that is added, and
+// nothing would say so. The trigger and the freshness bound are not here,
+// because the service applies them and not the pipeline.
+func SpecsOf(cfg *config.Config) []Spec {
+	specs := make([]Spec, len(cfg.Pipelines))
+	for i, declared := range cfg.Pipelines {
+		specs[i] = Spec{Name: declared.Name, Files: declared.Files, Parallelism: declared.Parallelism,
+			Budget: declared.Budget, Lineage: declared.Lineage,
+			Defaults: Defaults{RefreshPolicy: declared.RefreshPolicy, OnViolation: declared.Expectations.OnViolation,
+				SchemaEvolution: declared.SchemaEvolution}}
 	}
-	return Load(Options{Root: c.Dir, Storage: c.Storage, Checkpoints: c.Checkpoints, Opener: open, Configure: configure}, specs)
+	return specs
 }
 
 // Load parses every file and builds one stream.Pipeline per spec. A table
@@ -272,6 +282,11 @@ func (sp *Pipeline) Name() string { return sp.name }
 
 // Opener returns the storage opener the pipeline runs with (P's), or nil.
 func (sp *Pipeline) Opener() storage.Opener { return sp.P.Opener() }
+
+// Budget returns the budget P declares. The engine and the service are given
+// the Pipeline and not P, so without this a budget of stream.yaml would be
+// read, checked and then never enforced.
+func (pipeline *Pipeline) Budget() budget.Budget { return pipeline.P.Budget() }
 
 // LineageCapture returns P's own setting. The engine is given the Pipeline
 // and not P, so without this it would never see the setting.

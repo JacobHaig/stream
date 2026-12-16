@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/engine"
+	"github.com/uhstray-io/stream/storage"
 )
 
 // defaultInterval is how often a continuous run checks its sources.
@@ -202,6 +203,8 @@ func run(ctx context.Context, env *Env, dir string, o *runOptions) error {
 		fmt.Fprintf(env.Stdout, "  full refresh %s (and every pipeline downstream)\n", strings.Join(rs, ", "))
 	}
 
+	printHeld(ctx, env, pr)
+
 	// After the first signal, a second one stops the process at once.
 	runDone := make(chan struct{})
 	go func() {
@@ -227,6 +230,25 @@ func run(ctx context.Context, env *Env, dir string, o *runOptions) error {
 		return failed
 	}
 	return nil
+}
+
+// printHeld names the pipelines that an earlier run left held by a budget.
+// The engine reads nothing for them and says nothing about it, because the
+// event that paused them is already in their log.
+func printHeld(ctx context.Context, env *Env, loaded *project) {
+	ctx = storage.WithOpener(ctx, loaded.opener)
+	for _, pipeline := range loaded.pipelines {
+		state, err := engine.ReadBudgetState(ctx, loaded.checkpoints, pipeline.name, engine.BudgetOf(pipeline.p))
+		if err != nil || (!state.Paused && !state.Failed) {
+			continue // the engine reports a log it cannot read
+		}
+		verb := "paused"
+		if state.Failed {
+			verb = "failed"
+		}
+		fmt.Fprintf(env.Stdout, "  %s %s by its budget (%s); raise the limit in stream.yaml to run it again\n",
+			env.style(ansiYellow, pipeline.name+":"), verb, state.Limit.Dimension)
+	}
 }
 
 func hasFailure(st []engine.Status) bool {

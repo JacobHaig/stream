@@ -106,6 +106,10 @@ func (s *summary) event(ev engine.Event) {
 	case engine.EventEpochFailed:
 		s.failed[ev.Pipeline] = true
 		s.line(ev, "%s epoch %d: %s", env.style(ansiRed, "failed:"), ev.Epoch, ev.Error)
+	case engine.EventBudgetWarned, engine.EventBudgetThrottled, engine.EventBudgetPaused:
+		s.line(ev, "%s %s", env.style(ansiYellow, "budget:"), budgetText(ev))
+	case engine.EventBudgetFailed:
+		s.line(ev, "%s %s", env.style(ansiRed, "budget:"), budgetText(ev))
 	case engine.EventRunCompleted:
 		if ev.Message != "" && ev.Message != s.waiting[ev.Pipeline] {
 			s.line(ev, "%s", env.style(ansiYellow, ev.Message))
@@ -205,6 +209,19 @@ func (s *summary) final(st []engine.Status, d time.Duration) {
 			fmt.Fprintf(env.Stdout, "  %s %s\n", env.style(ansiYellow, p.Pipeline+":"), p.Waiting)
 		}
 	}
+}
+
+// budgetText says what a limit measured and what happens next.
+func budgetText(ev engine.Event) string {
+	switch ev.Type {
+	case engine.EventBudgetThrottled:
+		return ev.Message + "; the next updates read less"
+	case engine.EventBudgetPaused:
+		return ev.Message + "; paused, so nothing more runs"
+	case engine.EventBudgetFailed:
+		return ev.Message + "; failed, so nothing more runs"
+	}
+	return ev.Message
 }
 
 func decisionText(d engine.Decision) string {
