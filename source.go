@@ -269,6 +269,22 @@ func (s *fileSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 	return src.Latest(ctx, from)
 }
 
+// LatestWithin stops at most parts files past from. The engine calls it
+// instead of Latest for a pipeline that a cost budget throttles.
+func (source *fileSource) LatestWithin(ctx context.Context, from []byte, parts int) ([]byte, error) {
+	inner, err := source.open()
+	if err != nil {
+		return nil, err
+	}
+	bounded, canStopShort := inner.(interface {
+		LatestWithin(ctx context.Context, from []byte, parts int) ([]byte, error)
+	})
+	if !canStopShort {
+		return inner.Latest(ctx, from)
+	}
+	return bounded.LatestWithin(ctx, from, parts)
+}
+
 // Read implements plan.Source.
 func (s *fileSource) Read(ctx context.Context, from, to []byte) (plan.Batch, error) {
 	src, err := s.open()

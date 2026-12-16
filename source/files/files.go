@@ -410,24 +410,29 @@ func (s *source[T]) bucket(ctx context.Context) (storage.Bucket, error) {
 }
 
 func (s *source[T]) Latest(ctx context.Context, from typed.Offset) (typed.Offset, error) {
-	b, err := s.bucket(ctx)
+	return s.latest(ctx, from, s.cfg)
+}
+
+// latest applies this epoch's file limit without changing the source settings.
+func (src *source[T]) latest(ctx context.Context, from typed.Offset, limited config) (typed.Offset, error) {
+	bucket, err := src.bucket(ctx)
 	if err != nil {
 		return nil, err
 	}
 	done, err := decodeOffset(from)
 	if err != nil {
-		return nil, s.errorf("%w", err)
+		return nil, src.errorf("%w", err)
 	}
-	rev, same := s.idle.unchanged(ctx, b, from)
+	rev, same := src.idle.unchanged(ctx, bucket, from)
 	if same {
 		return from, nil
 	}
-	added, scan, err := listNew(ctx, b, s.cfg, done, &s.set, s.errorf)
+	added, scan, err := listNew(ctx, bucket, limited, done, &src.set, src.errorf)
 	if err != nil {
 		return from, err
 	}
-	plan := planEpoch(s.cfg, s.codec.Name(), added)
-	s.idle.listed(rev, from, len(added) == 0 && !scan.held)
+	plan := planEpoch(limited, src.codec.Name(), added)
+	src.idle.listed(rev, from, len(added) == 0 && !scan.held)
 	if len(plan.files) == 0 {
 		return from, nil
 	}
@@ -435,14 +440,14 @@ func (s *source[T]) Latest(ctx context.Context, from typed.Offset) (typed.Offset
 	// ends, so the offset records it as read like any other file. Where
 	// the pieces fall is settled when the epoch is read and never kept.
 	after, passed := scan.next(plan.files)
-	if after.Segments, err = s.set.extend(ctx, after.Segments, passed); err != nil {
-		return from, s.errorf("%w", err)
+	if after.Segments, err = src.set.extend(ctx, after.Segments, passed); err != nil {
+		return from, src.errorf("%w", err)
 	}
-	to, err := encodeOffset(after)
+	upto, err := encodeOffset(after)
 	if err != nil {
 		return from, err
 	}
-	return to, nil
+	return upto, nil
 }
 
 // listNew lists the files under the prefix that match the options and are

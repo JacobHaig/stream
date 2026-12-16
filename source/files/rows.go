@@ -315,35 +315,40 @@ func (s *RowsSource) initialSchema(ctx context.Context) (*row.Schema, error) {
 // Latest implements plan.Source. It decodes the new files to compute the
 // schema at the new offset.
 func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
+	return s.latest(ctx, from, s.cfg)
+}
+
+// latest applies this epoch's file limit without changing the source settings.
+func (src *RowsSource) latest(ctx context.Context, from []byte, limited config) ([]byte, error) {
 	start, err := decodeRowsOffset(from)
 	if err != nil {
-		return nil, s.errorf("%w", err)
+		return nil, src.errorf("%w", err)
 	}
 	base := start.Schema
 	if len(from) == 0 {
-		if base, err = s.initialSchema(ctx); err != nil {
+		if base, err = src.initialSchema(ctx); err != nil {
 			return nil, err
 		}
 	}
-	b, err := s.bucket(ctx)
+	bucket, err := src.bucket(ctx)
 	if err != nil {
 		return nil, err
 	}
-	rev, same := s.idle.unchanged(ctx, b, from)
+	rev, same := src.idle.unchanged(ctx, bucket, from)
 	if same {
 		return from, nil
 	}
-	added, more, scan, err := listNewMore(ctx, b, s.cfg, start.readState, &s.set, s.errorf)
+	added, more, scan, err := listNewMore(ctx, bucket, limited, start.readState, &src.set, src.errorf)
 	if err != nil {
 		return nil, err
 	}
-	plan := planEpoch(s.cfg, s.format.Name, added)
-	s.idle.listed(rev, from, len(added) == 0 && !scan.held)
+	plan := planEpoch(limited, src.format.Name, added)
+	src.idle.listed(rev, from, len(added) == 0 && !scan.held)
 	if len(plan.files) == 0 {
 		return from, nil
 	}
-	skips := skipCounter{onSkip: s.cfg.onSkip}
-	skips.reportRecordsTo(ctx, s.cfg, &s.skips, s.name)
+	skips := skipCounter{onSkip: src.cfg.onSkip}
+	skips.reportRecordsTo(ctx, src.cfg, &src.skips, src.name)
 	var rows zset.Batch[row.Row]
 	var end *row.Schema
 	var after readState
@@ -352,10 +357,10 @@ func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 		// The file does not fit the node, so its rows cannot be kept for
 		// Read to take: find the schema of the whole file, which the
 		// offset pins, and let the epoch decode the rows as it runs.
-		end, err = s.scanSchema(ctx, b, plan, base)
+		end, err = src.scanSchema(ctx, bucket, plan, base)
 		more = false // the file is the whole epoch; there is nothing to read ahead
 	} else {
-		rows, end, err = s.nextEpoch(ctx, from, base, plan.files, &skips)
+		rows, end, err = src.nextEpoch(ctx, from, base, plan.files, &skips)
 	}
 	if err == nil {
 		after, passed = scan.next(plan.files)
@@ -364,32 +369,32 @@ func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := s.checkSchemaPolicy(len(from) == 0, base, end); err != nil {
+	if err := src.checkSchemaPolicy(len(from) == 0, base, end); err != nil {
 		return nil, err
 	}
-	if after.Segments, err = s.set.extend(ctx, after.Segments, passed); err != nil {
-		return nil, s.errorf("%w", err)
+	if after.Segments, err = src.set.extend(ctx, after.Segments, passed); err != nil {
+		return nil, src.errorf("%w", err)
 	}
-	to, err := encodeRowsOffset(rowsOffset{readState: after, Base: base, Schema: end})
+	upto, err := encodeRowsOffset(rowsOffset{readState: after, Base: base, Schema: end})
 	if err != nil {
 		return nil, err
 	}
 	// The epoch is named by the offset it ends at, so decoding it again
 	// (Read without the cache, or a replay after a crash) does not count
 	// its records twice.
-	s.skips.record(to, skips.dropped, skips.last)
-	s.mu.Lock()
+	src.skips.record(upto, skips.dropped, skips.last)
+	src.mu.Lock()
 	if !plan.split {
 		// A file read in pieces is read again as the epoch runs: keeping
 		// its rows here is the memory the pieces exist to avoid.
-		s.cache = &epochCache{from: slices.Clone(from), to: to, rows: rows}
+		src.cache = &epochCache{from: slices.Clone(from), to: upto, rows: rows}
 	}
-	s.pinned = end
-	s.mu.Unlock()
+	src.pinned = end
+	src.mu.Unlock()
 	if more {
-		s.prefetch(ctx, b, to, after, end)
+		src.prefetch(ctx, bucket, upto, after, end, limited)
 	}
-	return to, nil
+	return upto, nil
 }
 
 // scanSchema reads the plan's one large file a piece at a time and
@@ -544,15 +549,15 @@ type prefetched struct {
 
 // prefetch starts decoding the epoch after the offset to, whose files are
 // read, with schema base. It runs until done or until ctx ends.
-func (s *RowsSource) prefetch(ctx context.Context, b storage.Bucket, to []byte, read readState, base *row.Schema) {
+func (s *RowsSource) prefetch(ctx context.Context, b storage.Bucket, to []byte, read readState, base *row.Schema, limited config) {
 	p := &prefetched{from: to, base: base, done: make(chan struct{})}
 	s.mu.Lock()
 	s.next = p
 	s.mu.Unlock()
 	go func() {
 		defer close(p.done)
-		files, _, err := listNew(ctx, b, s.cfg, read, &s.set, s.errorf)
-		if err != nil || len(files) == 0 {
+		files, _, err := listNew(ctx, b, limited, read, &s.set, s.errorf)
+		if err != nil || len(files) == 0 || planEpoch(limited, s.format.Name, files).split {
 			p.err = errors.Join(err, errNoPrefetch)
 			return
 		}
