@@ -14,6 +14,7 @@ import (
 
 	"github.com/uhstray-io/stream/budget"
 	"github.com/uhstray-io/stream/freshness"
+	"github.com/uhstray-io/stream/internal/nodemem"
 	"github.com/uhstray-io/stream/plan"
 )
 
@@ -469,7 +470,7 @@ func (d *decoder) settings(n *node, what string, s *Settings) {
 	d.mapping(n, what, settingKeys, func(key string, v *node) { d.setting(key, v, what, s) })
 }
 
-var settingKeys = []string{"trigger", "parallelism", "refresh_policy", "schema_evolution", "expectations", "budget", "freshness", "lineage"}
+var settingKeys = []string{"trigger", "parallelism", "refresh_policy", "schema_evolution", "ingestion", "expectations", "budget", "freshness", "lineage"}
 
 func (d *decoder) setting(key string, v *node, what string, s *Settings) {
 	what += "." + key
@@ -482,6 +483,8 @@ func (d *decoder) setting(key string, v *node, what string, s *Settings) {
 		d.oneOf(v, what, []string{string(plan.RefreshRecompute), string(plan.RefreshNewDataOnly)}, (*string)(&s.RefreshPolicy))
 	case "schema_evolution":
 		d.oneOf(v, what, []string{EvolutionAddNewColumns, EvolutionRescue, EvolutionFailOnNewColumns, EvolutionNone}, &s.SchemaEvolution)
+	case "ingestion":
+		d.ingestion(v, what, &s.Ingestion)
 	case "expectations":
 		d.mapping(v, what, []string{"on_violation"}, func(key string, v *node) {
 			d.oneOf(v, what+"."+key, []string{ViolationWarn, ViolationDrop, ViolationFail}, &s.Expectations.OnViolation)
@@ -499,6 +502,36 @@ func (d *decoder) setting(key string, v *node, what string, s *Settings) {
 			s.Lineage.Set = true
 		})
 	}
+}
+
+func (dec *decoder) ingestion(block *node, what string, out *Ingestion) {
+	keys := []string{"mode", "skip_mode", "chunk_retries", "schema_policy", "memory_bound"}
+	dec.mapping(block, what, keys, func(key string, value *node) {
+		if value.null {
+			return
+		}
+		field := what + "." + key
+		switch key {
+		case "mode":
+			dec.oneOf(value, field, []string{"strict", "permissive"}, &out.Mode)
+		case "skip_mode":
+			dec.oneOf(value, field, []string{"record", "segment", "file"}, &out.SkipMode)
+		case "chunk_retries":
+			out.ChunkRetries = new(int)
+			dec.integer(value, field, 0, out.ChunkRetries)
+		case "schema_policy":
+			dec.oneOf(value, field, []string{"evolve", "growOnce", "locked"}, &out.SchemaPolicy)
+		case "memory_bound":
+			if text, present := dec.scalar(value, field); present {
+				size, err := nodemem.ParseBound(text)
+				if err != nil {
+					dec.errorf(value, "%s: %v", field, err)
+					return
+				}
+				out.MemoryBound = size
+			}
+		}
+	})
 }
 
 // budgetKeys are the dimensions a budget may limit, as written in the file.

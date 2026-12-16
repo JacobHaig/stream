@@ -14,6 +14,7 @@ import (
 
 	"github.com/uhstray-io/stream/config"
 	"github.com/uhstray-io/stream/observe"
+	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/table"
 )
 
@@ -284,6 +285,7 @@ func TestEverySettingIsCovered(t *testing.T) {
 		"Parallelism",     // TestConfigParallelismApplies, sqlproject.TestFromConfigDefaults
 		"RefreshPolicy",   // TestConfigRefreshPolicyApplies
 		"SchemaEvolution", // TestConfigSchemaEvolutionApplies
+		"Ingestion",       // TestConfigIngestionApplies
 		"Expectations",    // TestConfigOnViolationApplies
 		"Budget",          // TestRunEnforcesTheConfigBudget, TestServeEnforcesTheConfigBudget
 		"Freshness",       // serve only: TestServeAppliesTheConfigFreshness
@@ -294,4 +296,38 @@ func TestEverySettingIsCovered(t *testing.T) {
 			t.Errorf("config.Settings.%s: no test shows that run and serve apply it", field.Name)
 		}
 	}
+}
+
+// Each pair of lines fills one 18-byte piece. The damaged middle piece
+// loses both its rows. Record skipping would keep five, file skipping two.
+func TestConfigIngestionApplies(t *testing.T) {
+	bothCommands(t, func(t *testing.T, update func(dir, table string, rows int)) {
+		dir := settingsProject(t, `defaults:
+  trigger: { every: 50ms }
+  ingestion: { mode: permissive, skip_mode: file, chunk_retries: 3, memory_bound: 18 }
+pipelines:
+  - name: events
+    sql: events
+    ingestion: { skip_mode: segment, chunk_retries: 0, schema_policy: growOnce }
+`, map[string]string{"events": copyOf("events")})
+		land(t, dir, "1.json", `{"id":1}`, `{"id":2}`, `{"id":?}`, `{"id":4}`, `{"id":5}`, `{"id":6}`)
+		loaded, err := loadProjectConfig(dir, loadOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		planned, err := loaded.pipelines[0].p.Plan()
+		if err != nil {
+			t.Fatal(err)
+		}
+		description := plan.Format(planned.Tables[0].Query)
+		for _, want := range []string{"chunkretries => '0'", "schemapolicy => 'grow once'"} {
+			if !strings.Contains(description, want) {
+				t.Errorf("%s missing from %s", want, description)
+			}
+		}
+		update(dir, "events", 4)
+		if got := rowCount(t, dir, "events"); got != 4 {
+			t.Errorf("events has %d rows, want four from the undamaged pieces", got)
+		}
+	})
 }

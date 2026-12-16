@@ -49,6 +49,12 @@
 //	  parallelism: 0                   # 0: the engine's default
 //	  refresh_policy: recompute        # or new_data_only
 //	  schema_evolution: addNewColumns  # or rescue, failOnNewColumns, none
+//	  ingestion:                       # optional defaults for read_files
+//	    mode: strict                   # or permissive to skip unreadable input
+//	    skip_mode: record              # or segment or file
+//	    chunk_retries: 2               # 0 disables retries
+//	    schema_policy: evolve          # or growOnce or locked
+//	    memory_bound: 64MiB            # omit for automatic sizing
 //	  expectations:
 //	    on_violation: warn             # for expectations with no ON VIOLATION: warn, drop or fail
 //	  budget:                          # what a pipeline may spend; none by default
@@ -230,6 +236,8 @@ type Settings struct {
 	// row.ParseEvolution. It applies to every read_files call of the
 	// pipeline that does not set schemaEvolutionMode itself.
 	SchemaEvolution string
+	// Ingestion sets defaults for read_files. An explicit SQL option wins.
+	Ingestion Ingestion
 	// Expectations are the defaults for expectations.
 	Expectations Expectations
 	// Budget is what the pipeline may spend: a limit per resource, the
@@ -262,11 +270,24 @@ type Lineage struct {
 	Set bool
 }
 
+// Ingestion holds the file read options set in stream.yaml. Omitted
+// options leave the source defaults in effect.
+type Ingestion struct {
+	Mode         string
+	SkipMode     string
+	ChunkRetries *int // nil leaves the retry count unset, zero disables retries
+	SchemaPolicy string
+	MemoryBound  int64 // raw bytes, zero means automatic sizing
+}
+
 // inherit returns a copy of the settings for one pipeline, sharing
 // nothing with them. A pipeline that declares a budget limit must not
 // change the project's defaults, nor another pipeline that inherited them.
 func (settings Settings) inherit() Settings {
 	settings.Budget = settings.Budget.Clone()
+	if count := settings.Ingestion.ChunkRetries; count != nil {
+		settings.Ingestion.ChunkRetries = new(*count)
+	}
 	return settings
 }
 

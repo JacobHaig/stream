@@ -99,10 +99,33 @@ func writeSettings(b *strings.Builder, indent int, s Settings) {
 	fmt.Fprintf(b, "%srefresh_policy: %s\n", pad, s.RefreshPolicy)
 	fmt.Fprintf(b, "%sschema_evolution: %s\n", pad, s.SchemaEvolution)
 	fmt.Fprintf(b, "%sexpectations:\n%s  on_violation: %s\n", pad, pad, s.Expectations.OnViolation)
+	writeIngestion(b, pad, s.Ingestion)
 	writeBudget(b, pad, s.Budget)
 	writeFreshness(b, pad, s.Freshness)
 	if s.Lineage.Set {
 		fmt.Fprintf(b, "%slineage: { capture: %t }\n", pad, s.Lineage.Capture)
+	}
+}
+
+func writeIngestion(out *strings.Builder, pad string, options Ingestion) {
+	if options == (Ingestion{}) {
+		return
+	}
+	fmt.Fprintf(out, "%singestion:\n", pad)
+	if options.Mode != "" {
+		fmt.Fprintf(out, "%s  mode: %s\n", pad, options.Mode)
+	}
+	if options.SkipMode != "" {
+		fmt.Fprintf(out, "%s  skip_mode: %s\n", pad, options.SkipMode)
+	}
+	if options.ChunkRetries != nil {
+		fmt.Fprintf(out, "%s  chunk_retries: %d\n", pad, *options.ChunkRetries)
+	}
+	if options.SchemaPolicy != "" {
+		fmt.Fprintf(out, "%s  schema_policy: %s\n", pad, options.SchemaPolicy)
+	}
+	if options.MemoryBound != 0 {
+		fmt.Fprintf(out, "%s  memory_bound: %d\n", pad, options.MemoryBound)
 	}
 }
 

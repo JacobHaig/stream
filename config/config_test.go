@@ -562,3 +562,37 @@ func limitFor(declared budget.Budget, dimension budget.Dimension) (budget.Limit,
 	}
 	return budget.Limit{}, false
 }
+
+func TestIngestionSettings(t *testing.T) {
+	cfg := mustParse(t, `defaults:
+  ingestion: { mode: permissive, skip_mode: segment, chunk_retries: 5, schema_policy: grow_once, memory_bound: 32MiB }
+pipelines:
+  - name: first
+    sql: first
+    ingestion: { chunk_retries: 0, mode: strict }
+  - name: second
+    sql: second
+`, env())
+	first, second := cfg.Pipelines[0].Ingestion, cfg.Pipelines[1].Ingestion
+	if first.Mode != "strict" || first.SkipMode != "segment" || first.SchemaPolicy != "growOnce" || first.MemoryBound != 32<<20 || first.ChunkRetries == nil || *first.ChunkRetries != 0 {
+		t.Fatalf("first pipeline got %+v", first)
+	}
+	if second.Mode != "permissive" || second.ChunkRetries == nil || *second.ChunkRetries != 5 || second.ChunkRetries == cfg.Defaults.Ingestion.ChunkRetries {
+		t.Fatalf("second pipeline got %+v", second)
+	}
+	again := mustParse(t, string(cfg.YAML()), env())
+	for index, pipeline := range cfg.Pipelines {
+		if !reflect.DeepEqual(pipeline.Ingestion, again.Pipelines[index].Ingestion) {
+			t.Fatalf("ingestion settings changed in YAML round trip\n%s", cfg.YAML())
+		}
+	}
+}
+
+func TestInvalidIngestionSettings(t *testing.T) {
+	for field, value := range map[string]string{"mode": "lenient", "skip_mode": "page", "schema_policy": "never", "memory_bound": "0", "chunk_retries": "-1", "typo": "false"} {
+		_, err := parse([]byte("defaults: { ingestion: { "+field+": "+value+" } }\n"), "stream.yaml", env())
+		if err == nil || !strings.Contains(err.Error(), field) {
+			t.Errorf("%s: got %v", field, err)
+		}
+	}
+}

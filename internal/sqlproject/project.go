@@ -79,6 +79,36 @@ type Defaults struct {
 	// "rescue", "failOnNewColumns" or "none") of file sources that set
 	// none (stream.DefaultReadOptions).
 	SchemaEvolution string
+	// Ingestion applies to each read_files option the source leaves unset.
+	Ingestion config.Ingestion
+}
+
+func (defaults Defaults) readOptions() ([]stream.ReadOption, error) {
+	var options []stream.ReadOption
+	if defaults.SchemaEvolution != "" {
+		mode, err := row.ParseEvolution(defaults.SchemaEvolution)
+		if err != nil {
+			return nil, fmt.Errorf("schema evolution: %w", err)
+		}
+		options = append(options, stream.Evolve(mode))
+	}
+	ingestion := defaults.Ingestion
+	if ingestion.Mode != "" {
+		options = append(options, stream.FileOption("ingestMode", ingestion.Mode))
+	}
+	if ingestion.SkipMode != "" {
+		options = append(options, stream.FileOption("skipMode", ingestion.SkipMode))
+	}
+	if ingestion.ChunkRetries != nil {
+		options = append(options, stream.ChunkRetries(*ingestion.ChunkRetries))
+	}
+	if ingestion.SchemaPolicy != "" {
+		options = append(options, stream.FileOption("schemaPolicy", ingestion.SchemaPolicy))
+	}
+	if ingestion.MemoryBound != 0 {
+		options = append(options, stream.MemoryBound(ingestion.MemoryBound))
+	}
+	return options, nil
 }
 
 // Project is a loaded SQL project.
@@ -131,7 +161,7 @@ func SpecsOf(cfg *config.Config) []Spec {
 		specs[i] = Spec{Name: declared.Name, Files: declared.Files, Parallelism: declared.Parallelism,
 			Budget: declared.Budget, Lineage: declared.Lineage,
 			Defaults: Defaults{RefreshPolicy: declared.RefreshPolicy, OnViolation: declared.Expectations.OnViolation,
-				SchemaEvolution: declared.SchemaEvolution}}
+				SchemaEvolution: declared.SchemaEvolution, Ingestion: declared.Ingestion}}
 	}
 	return specs
 }
@@ -212,16 +242,13 @@ func Load(o Options, specs []Spec) (*Project, error) {
 			budgets[s.Name] = s.Budget
 		}
 	}
-	evolution := map[string]row.Evolution{}
-	for _, s := range specs {
-		if s.Defaults.SchemaEvolution == "" {
-			continue
-		}
-		m, err := row.ParseEvolution(s.Defaults.SchemaEvolution)
+	reads := map[string][]stream.ReadOption{}
+	for _, spec := range specs {
+		options, err := spec.Defaults.readOptions()
 		if err != nil {
-			return nil, fmt.Errorf("pipeline %s: schema evolution: %w", s.Name, err)
+			return nil, fmt.Errorf("pipeline %s: %w", spec.Name, err)
 		}
-		evolution[s.Name] = m
+		reads[spec.Name] = options
 	}
 	pr.opener = o.Opener
 	opts := func(sp *Pipeline) []stream.PipelineOption {
@@ -229,8 +256,8 @@ func Load(o Options, specs []Spec) (*Project, error) {
 		if o.Opener != nil {
 			out = append(out, stream.Opener(o.Opener))
 		}
-		if m, ok := evolution[sp.name]; ok {
-			out = append(out, stream.DefaultReadOptions(stream.Evolve(m)))
+		if options := reads[sp.name]; len(options) > 0 {
+			out = append(out, stream.DefaultReadOptions(options...))
 		}
 		n := parallelism[sp.name]
 		if n == 0 {
