@@ -1,0 +1,10 @@
+log: { level: error }
+freshness: { check: 100ms }
+pipelines:
+  - name: shop
+    sql: sql
+    trigger: { every: 500ms }
+    freshness: { measure: backlog_age, warn_after: 1s, error_after: 2s }
+    budget:
+      rows_per_epoch: { limit: 2, action: pause }
+    lineage: { capture: true }
