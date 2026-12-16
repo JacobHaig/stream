@@ -1,11 +1,13 @@
 package files_test
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/uhstray-io/stream/format"
+	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/source/files"
 	"github.com/uhstray-io/stream/storage"
@@ -13,10 +15,11 @@ import (
 	"github.com/uhstray-io/stream/zset"
 )
 
-// A file larger than the node's memory bound is read in chunks, one an
-// epoch. These tests hold the chunked path to the one promise that matters:
-// its rows are the rows of the fast path, in the same order, whatever the
-// bound and wherever the chunk boundaries fall.
+// A file larger than the node's memory bound is still one epoch: the epoch
+// reads it a piece at a time so that the node holds one piece, and commits
+// the whole file at once. These tests hold that path to the one promise
+// that matters: its rows are the rows of the fast path, in the same order,
+// whatever the bound and wherever the piece boundaries fall.
 
 // chunkBound is the memory bound the tests run under. It is small so that
 // an ordinary test file is far larger than the node may hold, which is the
@@ -48,51 +51,130 @@ func csvOf(records int) string {
 	return text.String()
 }
 
-// readAllRows reads a dynamic source to the end, one epoch at a time, and
-// returns every row in the order the epochs gave them, with the schema the
-// last epoch ended with and how many epochs it took.
-func readAllRows(t *testing.T, src *files.RowsSource) (zset.Batch[row.Row], *row.Schema, int) {
+// readCost is what reading a source to the end took: how many epochs it
+// committed, and how many pieces those epochs were delivered in. Both
+// numbers are needed to say what happened, because a file larger than the
+// node is one epoch of several pieces: the pieces are how the epoch keeps
+// to the memory bound, and not one of them is committed on its own.
+type readCost struct {
+	epochs int
+	pieces int
+}
+
+// readAll reads a source to the end from an offset, one epoch at a time,
+// and returns every row in the order the epochs gave them, the schema the
+// last epoch ended with, and what it cost. take reads one epoch, calling
+// its callback once per piece.
+func readAll(t *testing.T, src *files.RowsSource, from []byte,
+	take func(from, upto []byte, each func(dataflow.RowBatch) error) error) (zset.Batch[row.Row], *row.Schema, readCost) {
+	t.Helper()
+	var all zset.Batch[row.Row]
+	var schema *row.Schema
+	var cost readCost
+	for range 10000 {
+		upto, err := src.Latest(t.Context(), from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(upto) == string(from) {
+			return all, schema, cost
+		}
+		if err := take(from, upto, func(piece dataflow.RowBatch) error {
+			cost.pieces++
+			all = append(all, piece.Rows...)
+			if piece.Schema != nil {
+				schema = piece.Schema
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		from, cost.epochs = upto, cost.epochs+1
+	}
+	t.Fatal("the source never ran out of epochs")
+	return nil, nil, readCost{}
+}
+
+// readAllRows reads a dynamic source to the end with ReadChunked, which is
+// how a caller that cannot hold a whole epoch reads one, so the piece count
+// is the one such a caller sees.
+func readAllRows(t *testing.T, src *files.RowsSource) (zset.Batch[row.Row], *row.Schema, readCost) {
 	t.Helper()
 	return readAllRowsFrom(t, src, nil)
 }
 
 // readAllRowsFrom is readAllRows carrying on from an offset.
-func readAllRowsFrom(t *testing.T, src *files.RowsSource, from []byte) (zset.Batch[row.Row], *row.Schema, int) {
+func readAllRowsFrom(t *testing.T, src *files.RowsSource, from []byte) (zset.Batch[row.Row], *row.Schema, readCost) {
 	t.Helper()
-	var all zset.Batch[row.Row]
-	var schema *row.Schema
-	epochs := 0
-	for range 10000 {
-		next, batch := epoch(t, src, from)
-		if string(next) == string(from) {
-			return all, schema, epochs
+	return readAll(t, src, from, func(from, upto []byte, each func(dataflow.RowBatch) error) error {
+		return src.ReadChunked(t.Context(), from, upto, each)
+	})
+}
+
+// readAllWhole is readAllRows reading each epoch with Read instead, which
+// gives the epoch at once. Its piece count is one per epoch by
+// construction; what it is for is holding the two ways of reading the same
+// epoch against each other.
+func readAllWhole(t *testing.T, src *files.RowsSource) (zset.Batch[row.Row], *row.Schema, readCost) {
+	t.Helper()
+	return readAll(t, src, nil, func(from, upto []byte, each func(dataflow.RowBatch) error) error {
+		batch, err := src.Read(t.Context(), from, upto)
+		if err != nil {
+			return err
 		}
-		all = append(all, batch.Rows...)
-		if batch.Schema != nil {
-			schema = batch.Schema
-		}
-		from, epochs = next, epochs+1
-	}
-	t.Fatal("the source never ran out of epochs")
-	return nil, nil, 0
+		return each(batch)
+	})
+}
+
+// chunkedTyped is the shape of a typed source that can give one epoch's
+// changes a piece at a time. files.Source returns a typed.Source, so a test
+// that wants the pieces asks for the method by shape.
+type chunkedTyped[T any] interface {
+	ReadChunked(ctx context.Context, from, upto typed.Offset, each func(zset.Batch[T]) error) error
 }
 
 // readAllTyped is readAllRows for a typed source.
-func readAllTyped[T comparable](t *testing.T, src typed.Source[T]) (zset.Batch[T], int) {
+func readAllTyped[T comparable](t *testing.T, src typed.Source[T]) (zset.Batch[T], readCost) {
+	t.Helper()
+	chunked, ok := src.(chunkedTyped[T])
+	if !ok {
+		t.Fatalf("a %T cannot be read a piece at a time", src)
+	}
+	return readAllTypedWith(t, src, func(from, upto typed.Offset, each func(zset.Batch[T]) error) error {
+		return chunked.ReadChunked(t.Context(), from, upto, each)
+	})
+}
+
+// readAllTypedWhole is readAllTyped reading each epoch with Read instead.
+func readAllTypedWhole[T comparable](t *testing.T, src typed.Source[T]) (zset.Batch[T], readCost) {
+	t.Helper()
+	return readAllTypedWith(t, src, func(from, upto typed.Offset, each func(zset.Batch[T]) error) error {
+		return each(read(t, src, from, upto))
+	})
+}
+
+func readAllTypedWith[T comparable](t *testing.T, src typed.Source[T],
+	take func(from, upto typed.Offset, each func(zset.Batch[T]) error) error) (zset.Batch[T], readCost) {
 	t.Helper()
 	var all zset.Batch[T]
 	var from typed.Offset
-	epochs := 0
+	var cost readCost
 	for range 10000 {
-		next := latest(t, src, from)
-		if string(next) == string(from) {
-			return all, epochs
+		upto := latest(t, src, from)
+		if string(upto) == string(from) {
+			return all, cost
 		}
-		all = append(all, read(t, src, from, next)...)
-		from, epochs = next, epochs+1
+		if err := take(from, upto, func(piece zset.Batch[T]) error {
+			cost.pieces++
+			all = append(all, piece...)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		from, cost.epochs = upto, cost.epochs+1
 	}
 	t.Fatal("the source never ran out of epochs")
-	return nil, 0
+	return nil, readCost{}
 }
 
 // TestChunkedRowsMatchWholeFile is the promise of the fallback: a file read
@@ -116,20 +198,40 @@ func TestChunkedRowsMatchWholeFile(t *testing.T) {
 				put(t, bucket, shape.key, shape.content)
 
 				whole := files.Rows("whole", url, shape.format, files.MemoryBound(1<<30))
-				wholeRows, wholeSchema, wholeEpochs := readAllRows(t, whole)
-				if wholeEpochs != 1 {
-					t.Fatalf("the fast path took %d epochs, want 1", wholeEpochs)
+				wholeRows, wholeSchema, wholeCost := readAllRows(t, whole)
+				if wholeCost.epochs != 1 || wholeCost.pieces != 1 {
+					t.Fatalf("the fast path took %d epochs in %d pieces, want one piece in one epoch", wholeCost.epochs, wholeCost.pieces)
 				}
 
 				chunked := files.Rows("chunked", url, shape.format, files.MemoryBound(chunkBound))
-				chunkedRows, chunkedSchema, chunkedEpochs := readAllRows(t, chunked)
-				if chunkedEpochs < 3 {
-					t.Fatalf("the chunked path took %d epochs, want several", chunkedEpochs)
+				chunkedRows, chunkedSchema, chunkedCost := readAllRows(t, chunked)
+				// The file is one epoch however small the bound is. The
+				// bound decides how many pieces that epoch is delivered in,
+				// not how many epochs the file is committed in.
+				if chunkedCost.epochs != 1 {
+					t.Fatalf("the file took %d epochs, want 1: a file is one epoch whatever the bound", chunkedCost.epochs)
+				}
+				if chunkedCost.pieces < 3 {
+					t.Fatalf("the epoch came in %d pieces, want several: the file is %d bytes and the bound is %d",
+						chunkedCost.pieces, len(shape.content), chunkBound)
 				}
 				if names(chunkedSchema) != names(wholeSchema) {
 					t.Fatalf("schema: chunked %v, whole %v", chunkedSchema, wholeSchema)
 				}
 				sameRows(t, chunkedRows, wholeRows)
+
+				// Read is the pieces concatenated: a caller that can hold
+				// the epoch sees exactly what a caller taking it a piece at
+				// a time sees, over the same range and under the same bound.
+				atOnce := files.Rows("at once", url, shape.format, files.MemoryBound(chunkBound))
+				atOnceRows, atOnceSchema, atOnceCost := readAllWhole(t, atOnce)
+				if atOnceCost.epochs != 1 {
+					t.Fatalf("reading the same range with Read took %d epochs, want 1", atOnceCost.epochs)
+				}
+				if names(atOnceSchema) != names(chunkedSchema) {
+					t.Fatalf("schema: Read %v, the pieces %v", atOnceSchema, chunkedSchema)
+				}
+				sameRows(t, chunkedRows, atOnceRows)
 			})
 		})
 	}
@@ -149,30 +251,52 @@ func TestChunkedTypedRowsMatchWholeFile(t *testing.T) {
 		codec := format.JSONLines[view]()
 
 		whole := files.Source("whole", url, codec, files.MemoryBound(1<<30))
-		wholeRows, wholeEpochs := readAllTyped(t, whole)
-		if wholeEpochs != 1 {
-			t.Fatalf("the fast path took %d epochs, want 1", wholeEpochs)
+		wholeRows, wholeCost := readAllTyped(t, whole)
+		if wholeCost.epochs != 1 || wholeCost.pieces != 1 {
+			t.Fatalf("the fast path took %d epochs in %d pieces, want one piece in one epoch", wholeCost.epochs, wholeCost.pieces)
 		}
 
 		chunked := files.Source("chunked", url, codec, files.MemoryBound(chunkBound))
-		chunkedRows, chunkedEpochs := readAllTyped(t, chunked)
-		if chunkedEpochs < 3 {
-			t.Fatalf("the chunked path took %d epochs, want several", chunkedEpochs)
+		chunkedRows, chunkedCost := readAllTyped(t, chunked)
+		if chunkedCost.epochs != 1 {
+			t.Fatalf("the file took %d epochs, want 1: a file is one epoch whatever the bound", chunkedCost.epochs)
 		}
-		if len(chunkedRows) != len(wholeRows) {
-			t.Fatalf("chunked read %d rows, whole read %d", len(chunkedRows), len(wholeRows))
+		if chunkedCost.pieces < 3 {
+			t.Fatalf("the epoch came in %d pieces, want several: the file is %d bytes and the bound is %d",
+				chunkedCost.pieces, len(content), chunkBound)
 		}
-		for i := range wholeRows {
-			if chunkedRows[i] != wholeRows[i] {
-				t.Fatalf("row %d: chunked %v, whole %v", i, chunkedRows[i], wholeRows[i])
-			}
+		sameTypedRows(t, chunkedRows, wholeRows)
+
+		// Read is the pieces concatenated, over the same range and under
+		// the same bound.
+		atOnce := files.Source("at once", url, codec, files.MemoryBound(chunkBound))
+		atOnceRows, atOnceCost := readAllTypedWhole(t, atOnce)
+		if atOnceCost.epochs != 1 {
+			t.Fatalf("reading the same range with Read took %d epochs, want 1", atOnceCost.epochs)
 		}
+		sameTypedRows(t, chunkedRows, atOnceRows)
 	})
+}
+
+// sameTypedRows fails unless the two batches hold the same changes in the
+// same order.
+func sameTypedRows[T comparable](t *testing.T, got, want zset.Batch[T]) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("read %d changes, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("change %d: got %v, want %v", i, got[i], want[i])
+		}
+	}
 }
 
 // TestChunkBoundaryPlacement runs the same file under many bounds. Where
 // the boundaries fall must not change a single row, which is what says the
-// boundaries land between records and never inside one.
+// boundaries land between records and never inside one. The bound decides
+// how many pieces the epoch comes in and nothing else: the file is one
+// epoch under every bound, and a tighter bound means more pieces.
 func TestChunkBoundaryPlacement(t *testing.T) {
 	content := csvOf(120)
 	dir := t.TempDir()
@@ -182,18 +306,43 @@ func TestChunkBoundaryPlacement(t *testing.T) {
 	}
 	put(t, bucket, "big.csv", content)
 	want, wantSchema, _ := readAllRows(t, files.Rows("whole", dir, files.CSV, files.MemoryBound(1<<30)))
-	for _, bound := range []int64{97, 128, 251, 512, 1021, 2048, 4093} {
+	// The bounds rise, so the piece counts must fall. previous is what the
+	// bound below this one came in, 0 before the first; tightest and
+	// loosest are the ends of the range.
+	previous, tightest, loosest := 0, 0, 0
+	bounds := []int64{97, 128, 251, 512, 1021, 2048, 4093}
+	for _, bound := range bounds {
 		t.Run(fmt.Sprint(bound), func(t *testing.T) {
-			src := files.Rows("chunked", dir, files.CSV, files.MemoryBound(bound))
-			got, schema, epochs := readAllRows(t, src)
-			if epochs < 2 {
-				t.Fatalf("bound %d took %d epochs", bound, epochs)
+			if bound >= int64(len(content)) {
+				t.Fatalf("the bound of %d is not below the file's %d bytes, so the file is not read in pieces", bound, len(content))
 			}
+			src := files.Rows("chunked", dir, files.CSV, files.MemoryBound(bound))
+			got, schema, cost := readAllRows(t, src)
+			if cost.epochs != 1 {
+				t.Fatalf("bound %d took %d epochs, want 1: a file is one epoch whatever the bound", bound, cost.epochs)
+			}
+			if cost.pieces < 2 {
+				t.Fatalf("bound %d read a file of %d bytes in %d pieces, want several", bound, len(content), cost.pieces)
+			}
+			if previous > 0 && cost.pieces > previous {
+				t.Fatalf("bound %d came in %d pieces, more than the %d of the bound below it: a looser bound must not read smaller pieces",
+					bound, cost.pieces, previous)
+			}
+			if previous == 0 {
+				tightest = cost.pieces
+			}
+			previous, loosest = cost.pieces, cost.pieces
 			if names(schema) != names(wantSchema) {
 				t.Fatalf("schema %v, want %v", schema, wantSchema)
 			}
 			sameRows(t, got, want)
 		})
+	}
+	// Over the whole range of bounds the count really moves, which is what
+	// says the pieces follow the bound rather than some fixed size.
+	if tightest <= loosest {
+		t.Fatalf("a bound of %d came in %d pieces and a bound of %d in %d; the tighter bound must give more",
+			bounds[0], tightest, bounds[len(bounds)-1], loosest)
 	}
 }
 
@@ -288,10 +437,12 @@ func TestChunkedBadRecordLineNumbers(t *testing.T) {
 	}
 }
 
-// TestChunkedBacklogCountsTheRest: a file being read in chunks is work
-// still to do, so the backlog must say so. A scheduler that saw none would
-// stop triggering and leave the rest of the file unread.
-func TestChunkedBacklogCountsTheRest(t *testing.T) {
+// TestChunkedBacklogCountsALargeFileWhole: a file too large to hold is work
+// still to do, and the backlog must count all of it. A scheduler that saw
+// none would stop triggering and leave the file unread. There is no part of
+// it to count: the file is one epoch, so before that epoch every byte is
+// outstanding and after it none is.
+func TestChunkedBacklogCountsALargeFileWhole(t *testing.T) {
 	content := jsonLinesOf(300)
 	dir := t.TempDir()
 	bucket, err := storage.Open(t.Context(), dir)
@@ -302,15 +453,14 @@ func TestChunkedBacklogCountsTheRest(t *testing.T) {
 	src := files.Rows("big", dir, files.JSON, files.MemoryBound(chunkBound))
 	countFiles, countBytes, _, err := src.Backlog(t.Context(), nil)
 	if err != nil || countFiles != 1 || countBytes != int64(len(content)) {
-		t.Fatalf("backlog at the start = %d files, %d bytes, %v", countFiles, countBytes, err)
+		t.Fatalf("backlog at the start = %d files, %d bytes, %v; want 1 file of %d bytes",
+			countFiles, countBytes, err, len(content))
 	}
 	next, _ := epoch(t, src, nil)
 	countFiles, countBytes, _, err = src.Backlog(t.Context(), next)
-	if err != nil || countFiles != 1 {
-		t.Fatalf("backlog after one chunk = %d files, %v", countFiles, err)
-	}
-	if countBytes <= 0 || countBytes >= int64(len(content)) {
-		t.Fatalf("backlog after one chunk = %d bytes, want a part of %d", countBytes, len(content))
+	if err != nil || countFiles != 0 || countBytes != 0 {
+		t.Fatalf("backlog after the epoch = %d files, %d bytes, %v; want nothing left: the file is one epoch",
+			countFiles, countBytes, err)
 	}
 }
 
@@ -365,9 +515,12 @@ func TestChunkedCSVWithBlankLinesBeforeTheHeader(t *testing.T) {
 				t.Fatal(err)
 			}
 			put(t, bucket, "blank.csv", before+csvOf(400))
-			chunked, _, epochs := readAllRows(t, files.Rows("blank", dir, files.CSV, files.MemoryBound(chunkBound)))
-			if epochs < 3 {
-				t.Fatalf("the file was read in %d epochs, want several chunks", epochs)
+			chunked, _, cost := readAllRows(t, files.Rows("blank", dir, files.CSV, files.MemoryBound(chunkBound)))
+			if cost.epochs != 1 {
+				t.Fatalf("the file took %d epochs, want 1", cost.epochs)
+			}
+			if cost.pieces < 3 {
+				t.Fatalf("the epoch came in %d pieces, want several: each one is decoded with the header in front of it", cost.pieces)
 			}
 			whole, _, _ := readAllRows(t, files.Rows("blank", dir, files.CSV))
 			if len(whole) != 400 {
@@ -379,13 +532,11 @@ func TestChunkedCSVWithBlankLinesBeforeTheHeader(t *testing.T) {
 }
 
 // TestChunkedWideningPartWayThroughAFile: a column widens when a record
-// arrives that the narrower kind cannot hold. In a file read whole that
-// happens before anything is committed, so every row comes out in the wider
-// kind. In a file read in chunks the records before the widening were
-// committed in the narrower kind, and the engine recomputes a table whose
-// source column widened (ADR-0008). What must still hold is that the
-// records are the same records with the same values, and that both paths
-// end with the same schema.
+// arrives that the narrower kind cannot hold. The whole file is one epoch,
+// and the epoch pins the schema of the whole file before it decodes a
+// single piece, so the rows of the pieces before the widening come out in
+// the wider kind too. The two paths therefore agree on every row down to
+// the kind of the value, not merely on the number it holds.
 func TestChunkedWideningPartWayThroughAFile(t *testing.T) {
 	var text strings.Builder
 	pad := strings.Repeat("p", 40)
@@ -404,13 +555,16 @@ func TestChunkedWideningPartWayThroughAFile(t *testing.T) {
 	}
 	put(t, bucket, "widening.csv", text.String())
 
-	chunked, chunkedSchema, epochs := readAllRows(t, files.Rows("widen", dir, files.CSV, files.MemoryBound(chunkBound)))
-	if epochs < 3 {
-		t.Fatalf("the file was read in %d epochs, want several chunks", epochs)
+	chunked, chunkedSchema, cost := readAllRows(t, files.Rows("widen", dir, files.CSV, files.MemoryBound(chunkBound)))
+	if cost.epochs != 1 {
+		t.Fatalf("the file took %d epochs, want 1: the widening must happen inside one epoch", cost.epochs)
+	}
+	if cost.pieces < 3 {
+		t.Fatalf("the epoch came in %d pieces, want several, with the widening record in a later one", cost.pieces)
 	}
 	whole, wholeSchema, _ := readAllRows(t, files.Rows("widen", dir, files.CSV))
-	if len(chunked) != len(whole) || len(whole) != 400 {
-		t.Fatalf("the chunked path read %d rows and the fast path %d, want 400 each", len(chunked), len(whole))
+	if len(whole) != 400 {
+		t.Fatalf("the fast path read %d rows, want 400", len(whole))
 	}
 	if !sameSchemaNames(chunkedSchema, wholeSchema) {
 		t.Fatalf("the two paths ended with different schemas:\n chunked: %v\n whole:   %v", chunkedSchema, wholeSchema)
@@ -418,23 +572,10 @@ func TestChunkedWideningPartWayThroughAFile(t *testing.T) {
 	if kind := wholeSchema.Columns()[0].Kind; kind != row.KindFloat {
 		t.Fatalf("the id column settled on %v, want a float: one record does not fit an integer", kind)
 	}
-	// The values match whichever kind the column held when each row was
-	// read. The engine recomputes the rows read before the widening.
-	for i := range chunked {
-		if number(chunked[i]) != number(whole[i]) {
-			t.Fatalf("row %d differs by value: chunked %v, whole %v", i, chunked[i], whole[i])
-		}
-	}
-}
-
-// number reads a change's id column as a float, whichever numeric kind the
-// column settled on.
-func number(change zset.Change[row.Row]) float64 {
-	value := change.Row.Get(0)
-	if value.Kind() == row.KindInt {
-		return float64(value.Int())
-	}
-	return value.Float()
+	// Every row is the same row, kind and all: a value read in a piece
+	// before the widening is a float too, because the epoch pinned the
+	// schema of the whole file before it decoded any of it.
+	sameRows(t, chunked, whole)
 }
 
 // sameSchemaNames reports whether two schemas name the same columns with

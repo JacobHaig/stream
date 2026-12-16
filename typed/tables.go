@@ -32,11 +32,21 @@ func (p *Pipeline) Read[T comparable](src Source[T]) Stream[T] {
 		to, err := src.Latest(ctx, Offset(from))
 		return []byte(to), err
 	}
-	read := func(ctx context.Context, from, to []byte) (zset.Batch[T], error) {
-		return src.Read(ctx, Offset(from), Offset(to))
+	read := func(ctx context.Context, from, upto []byte) (zset.Batch[T], error) {
+		return src.Read(ctx, Offset(from), Offset(upto))
 	}
 	return newStream[T](p, nodeDef{
-		build:    func() dataflow.Node { return dataflow.NewSource(name, latest, read).WithOrigin(src) },
+		build: func() dataflow.Node {
+			node := dataflow.NewSource(name, latest, read).WithOrigin(src)
+			if chunked, ok := src.(ChunkedSource[T]); ok {
+				node = node.WithChunks(
+					func(from, upto []byte) (bool, error) { return chunked.ReadsInPieces(Offset(from), Offset(upto)) },
+					func(ctx context.Context, from, upto []byte, each func(zset.Batch[T]) error) error {
+						return chunked.ReadChunked(ctx, Offset(from), Offset(upto), each)
+					})
+			}
+			return node
+		},
 		retracts: retracts,
 	})
 }

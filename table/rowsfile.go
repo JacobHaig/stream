@@ -25,7 +25,8 @@ const partRows = rowblock.BlockChanges
 // data file at path, in the block format of table/internal/rowblock. Changes with
 // weight 0 are skipped; if none is left, no file is created and the
 // result is zero. A row that does not fit schema fails the write, and
-// nothing is stored. A nil schema checks nothing: the rows of a typed
+// nothing is stored. An Int in a Float column is stored as the Float it
+// reads as (see widenInts). A nil schema checks nothing: the rows of a typed
 // table (see typedRows), and rows that Compact or Optimize read back from
 // the table itself.
 //
@@ -58,6 +59,7 @@ func (s *store) writeRowsFile(ctx context.Context, path string, schema *row.Sche
 // part with one call. Part 0 carries the file header.
 type rowsBody struct {
 	schema *row.Schema
+	floats []int // the Float columns of schema
 	rows   zset.Batch[row.Row]
 	parts  int
 
@@ -91,21 +93,21 @@ type encodedPart struct {
 var partBuffers = sync.Pool{New: func() any { return new([]byte) }}
 
 func newRowsBody(schema *row.Schema, rows zset.Batch[row.Row]) *rowsBody {
-	b := &rowsBody{schema: schema, rows: rows, parts: (len(rows) + partRows - 1) / partRows}
-	workers := min(runtime.GOMAXPROCS(0), b.parts)
+	body := &rowsBody{schema: schema, floats: schema.FloatColumns(), rows: rows, parts: (len(rows) + partRows - 1) / partRows}
+	workers := min(runtime.GOMAXPROCS(0), body.parts)
 	if workers <= 1 {
-		return b // encoded by the reader, part by part
+		return body // encoded by the reader, part by part
 	}
-	b.done = make([]chan encodedPart, b.parts)
-	for i := range b.done {
-		b.done[i] = make(chan encodedPart, 1)
+	body.done = make([]chan encodedPart, body.parts)
+	for i := range body.done {
+		body.done[i] = make(chan encodedPart, 1)
 	}
-	b.tokens = make(chan struct{}, 2*workers)
-	b.quit = make(chan struct{})
+	body.tokens = make(chan struct{}, 2*workers)
+	body.quit = make(chan struct{})
 	for range workers {
-		b.wg.Go(b.work)
+		body.wg.Go(body.work)
 	}
-	return b
+	return body
 }
 
 // work encodes the next part to start until none is left or stop. The
@@ -135,6 +137,7 @@ func (b *rowsBody) work() {
 type partEncoder struct {
 	blocks rowblock.Encoder
 	keep   zset.Batch[row.Row]
+	widen  row.Builder
 }
 
 var partEncoders = sync.Pool{New: func() any { return new(partEncoder) }}
@@ -168,6 +171,9 @@ func (b *rowsBody) encode(encoder *partEncoder, i int) (p encodedPart) {
 				partBuffers.Put(buf)
 				return encodedPart{err: err}
 			}
+		}
+		if len(b.floats) > 0 {
+			c.Row, _ = row.WidenInts(&encoder.widen, c.Row, b.floats)
 		}
 		encoder.keep = append(encoder.keep, c)
 		p.n.add(c.Weight)

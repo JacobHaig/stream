@@ -19,7 +19,9 @@ import (
 // the schema (and every checkpoint) also carries the Schema itself. Rows are
 // stored by position, so the schema can only grow: columns
 // are appended, and a column can widen (Null to any kind, Int to Float).
-// Readers return rows exactly as they were written.
+// Readers return rows as they were written, read against the schema asked
+// for: an Int written before its column widened reads as a Float (see
+// widenInts).
 
 // CommitRows is Commit for a dynamic table: it appends one epoch's delta of
 // rows, read against schema. Every value of every row must fit its column
@@ -82,7 +84,7 @@ func RowSnapshot(ctx context.Context, location string) (*row.Schema, zset.Batch[
 	if st.schema == nil && len(st.live) > 0 {
 		return nil, nil, s.errorf("the table is typed (it has no schema): read it with Snapshot")
 	}
-	all, err := readRowFiles(ctx, s, st.live, nil)
+	all, err := readRowFiles(ctx, s, st.schema, st.live, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -120,7 +122,7 @@ func RowSnapshotAtEpoch(ctx context.Context, location string, writerID WriterID,
 	if err != nil {
 		return nil, nil, err
 	}
-	rows, err := readRowFiles(ctx, tableStore, tableState.live, nil)
+	rows, err := readRowFiles(ctx, tableStore, tableState.schema, tableState.live, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -199,9 +201,10 @@ func RowPreview(ctx context.Context, location string, limit int) (schema *row.Sc
 				return nil, 0, nil, 0, err
 			}
 		}
+		got, _ = widenInts(st.schema, got)
 		return st.schema, v, takeRows(zset.Consolidate(got), limit), st.rows, nil
 	}
-	all, err := readRowFiles(ctx, s, st.live, nil)
+	all, err := readRowFiles(ctx, s, st.schema, st.live, nil)
 	if err != nil {
 		return nil, 0, nil, 0, err
 	}
@@ -272,8 +275,9 @@ func readRowFileUpTo(ctx context.Context, tableStore *store, addFile AddFile, in
 }
 
 // readRowFiles reads several data files into one batch, sized up front from
-// the row counts the commits recorded.
-func readRowFiles(ctx context.Context, s *store, files []AddFile, into zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
+// the row counts the commits recorded. The rows are read against schema
+// (see widenInts); nil leaves them as they were written.
+func readRowFiles(ctx context.Context, tableStore *store, schema *row.Schema, files []AddFile, into zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
 	var n int64
 	for _, f := range files {
 		n += f.Rows
@@ -281,10 +285,11 @@ func readRowFiles(ctx context.Context, s *store, files []AddFile, into zset.Batc
 	into = slices.Grow(into, int(n))
 	var err error
 	for _, f := range files {
-		if into, err = readRowFile(ctx, s, f, into); err != nil {
+		if into, err = readRowFile(ctx, tableStore, f, into); err != nil {
 			return nil, err
 		}
 	}
+	into, _ = widenInts(schema, into)
 	return into, nil
 }
 
@@ -351,11 +356,10 @@ func (s *store) schemaAt(ctx context.Context, v int64) (*row.Schema, error) {
 // plan.Source of row batches. It works like Source (same offsets, options and
 // errors), and:
 //
-//   - each batch carries the schema in force at its end offset; rows are
-//     returned exactly as they were written, so rows from before a schema
-//     change read with the appended columns as NULL (and, after an Int ->
-//     Float widening, an old row may still hold an Int in the Float column;
-//     row.Fits holds);
+//   - each batch carries the schema in force at its end offset, and its
+//     rows are read against that schema: rows from before a schema change
+//     read with the appended columns as NULL, and an Int written before its
+//     column widened to Float reads as a Float;
 //   - Schema returns the table's latest schema, for binding a plan;
 //   - SchemaAt returns the schema in force at an offset.
 //
@@ -474,7 +478,7 @@ func (t *RowsSource) Read(ctx context.Context, from, to []byte) (dataflow.RowBat
 		}
 		n := len(out)
 		var err error
-		if out, err = readRowDelta(ctx, s, c, out); err != nil {
+		if out, err = readRowFiles(ctx, s, nil, c.Adds, out); err != nil {
 			return err
 		}
 		if t.cfg.appendOnly && zset.HasRetractions(out[n:]) {
@@ -496,12 +500,8 @@ func (t *RowsSource) Read(ctx context.Context, from, to []byte) (dataflow.RowBat
 		t.cache.table, t.cache.version, t.cache.schema = e.Table, e.Version, schema
 		t.cacheMu.Unlock()
 	}
+	out, _ = widenInts(schema, out)
 	return dataflow.RowBatch{Schema: schema, Rows: zset.Consolidate(out)}, nil
-}
-
-// readRowDelta appends the rows of every file c adds to into.
-func readRowDelta(ctx context.Context, s *store, c Commit, into zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
-	return readRowFiles(ctx, s, c.Adds, into)
 }
 
 // RowSink returns a plan.Sink that commits each epoch's row batch to the
@@ -526,35 +526,50 @@ func (t *RowsSink) Name() string { return "table." + t.id.Pipeline + "." + t.id.
 
 // Commit implements plan.Sink.
 func (t *RowsSink) Commit(ctx context.Context, epoch uint64, delta dataflow.RowBatch) error {
-	t.mu.Lock()
-	if t.w == nil {
-		w, err := OpenWriter(ctx, t.loc, t.id)
-		if err != nil {
-			t.mu.Unlock()
-			return err
-		}
-		t.w = w
+	writer, err := t.writer(ctx)
+	if err != nil {
+		return err
 	}
-	w := t.w
-	t.mu.Unlock()
-	_, _, err := w.CommitRows(ctx, epoch, delta.Schema, delta.Rows)
+	_, _, err = writer.CommitRows(ctx, epoch, delta.Schema, delta.Rows)
 	return err
+}
+
+// StageEpoch implements dataflow.EpochStager.
+func (sink *RowsSink) StageEpoch(ctx context.Context, epoch uint64) (dataflow.StagedDelta, error) {
+	writer, err := sink.writer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return stageForSink(ctx, writer, epoch, func(ctx context.Context, staged *Staged, delta any) error {
+		batch, _ := delta.(dataflow.RowBatch)
+		if batch.Schema == nil {
+			return nil
+		}
+		return staged.AddRows(ctx, batch.Schema, batch.Rows)
+	})
+}
+
+// writer returns the sink's Writer, opened on the first call.
+func (sink *RowsSink) writer(ctx context.Context) (*Writer, error) {
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	if sink.w == nil {
+		opened, err := OpenWriter(ctx, sink.loc, sink.id)
+		if err != nil {
+			return nil, err
+		}
+		sink.w = opened
+	}
+	return sink.w, nil
 }
 
 // LastEpoch reports the last epoch this sink committed to its table, and
 // whether it ever committed one. See tableSink.LastEpoch.
 func (sink *RowsSink) LastEpoch(ctx context.Context) (epoch uint64, committed bool, err error) {
-	sink.mu.Lock()
-	if sink.w == nil {
-		opened, err := OpenWriter(ctx, sink.loc, sink.id)
-		if err != nil {
-			sink.mu.Unlock()
-			return 0, false, err
-		}
-		sink.w = opened
+	writer, err := sink.writer(ctx)
+	if err != nil {
+		return 0, false, err
 	}
-	writer := sink.w
-	sink.mu.Unlock()
 	return writer.LastEpoch(ctx)
 }
 

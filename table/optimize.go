@@ -96,7 +96,7 @@ func Optimize(ctx context.Context, location string, opts ...OptimizeOption) (Opt
 			// In a sync group the data file need not be ordered on its own:
 			// only the log entry names it, and that entry is an ordered
 			// write made after it.
-			merged, err := mergeFiles(ctx, store, current.version, group, true)
+			merged, err := mergeFiles(ctx, store, current.schema, current.version, group, true)
 			if err != nil {
 				return false, err
 			}

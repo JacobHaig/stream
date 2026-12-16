@@ -154,8 +154,27 @@ type RowSourceNode struct {
 	origin any
 	latest func(ctx context.Context, from []byte) ([]byte, error)
 	read   func(ctx context.Context, from, to []byte) (RowBatch, error)
+	chunks chunkReader[RowBatch]
 	bound  *row.Schema
 	last   *row.Schema
+}
+
+// WithChunks records how the source reads a range in pieces (see
+// plan.ChunkedSource). It returns the node.
+func (source *RowSourceNode) WithChunks(split func(from, upto []byte) (bool, error),
+	read func(ctx context.Context, from, upto []byte, each func(RowBatch) error) error) *RowSourceNode {
+	source.chunks = chunkReader[RowBatch]{split, read}
+	return source
+}
+
+// ReadsInPieces implements ChunkedSource.
+func (source *RowSourceNode) ReadsInPieces(from, upto []byte) (bool, error) {
+	return source.chunks.readsInPieces(source.name, from, upto)
+}
+
+// ReadChunked implements ChunkedSource.
+func (source *RowSourceNode) ReadChunked(ctx context.Context, from, upto []byte, each func(any) error) error {
+	return source.chunks.readChunked(ctx, source.name, from, upto, each)
 }
 
 // NewRowSource returns a dynamic source node. bound is the schema known at
@@ -333,6 +352,11 @@ func (s rowSink) Name() string { return s.s.Name() }
 // LastEpoch implements EpochSink.
 func (sink rowSink) LastEpoch(ctx context.Context) (uint64, bool, error) {
 	return sinkEpoch(ctx, sink.s)
+}
+
+// StageEpoch implements EpochStager.
+func (sink rowSink) StageEpoch(ctx context.Context, epoch uint64) (StagedDelta, error) {
+	return stageSink(ctx, sink.s, epoch)
 }
 
 func (s rowSink) Commit(ctx context.Context, epoch uint64, delta any) error {

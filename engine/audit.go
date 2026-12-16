@@ -48,25 +48,32 @@ type Staged struct {
 	// Kind is the table kind: streaming_table, materialized_view,
 	// auto_cdc or auto_cdc_history.
 	Kind string
-	// Schema is the schema of Rows. It is nil for a typed pipeline, whose
-	// rows are Go values and not row.Row.
+	// Schema is the schema of the rows. It is nil for a typed pipeline,
+	// whose rows are Go values and not row.Row.
 	Schema *row.Schema
-	// Rows is the delta the epoch computed for the table: the changes it
-	// would commit. It is nil for a typed pipeline.
-	Rows zset.Batch[row.Row]
 	// Expectations and Gates are what the table's own declared rules
 	// measured in this epoch.
 	Expectations []ExpectationEvent
 	Gates        []GateEvent
 
+	// rows is the delta the epoch computed for the table: the changes it
+	// would commit. It is nil for a typed pipeline, and for an epoch read
+	// in pieces, whose delta is in parts.
+	rows  zset.Batch[row.Row]
+	parts *splitTable
+	// failed is why a delta in parts could not be read or written. That
+	// is not a verdict on the data, so the epoch may be tried again.
+	failed error
+
 	// held are the rows kept out of the table, from the table's own
-	// Quarantine expectations and from Hold.
+	// Quarantine expectations and from Hold. In an epoch read in pieces
+	// they are only those not yet staged.
 	held []QuarantineRow
 	// heldSchema is the schema the held rows are read against: the schema
 	// of the rows entering the table, which for an AUTO CDC table is the
 	// change events and not the stored rows.
 	heldSchema *row.Schema
-	// kept says that an auditor replaced Rows with Keep, so that the epoch
+	// kept says that an auditor left rows out with Filter, so that the epoch
 	// commits what the audit left rather than what the graph computed.
 	kept bool
 }
@@ -83,39 +90,99 @@ type QuarantineRow struct {
 	Rules []string
 }
 
-// Hold keeps a row out of the table and writes it to the table's
-// quarantine table with the epoch. It is how an Auditor quarantines a row
-// of its own; rules is why.
+// Each calls visit with the delta the epoch computed for the table: the
+// changes it would commit. It calls it once with all of them, unless the
+// epoch read more than memory holds; then the delta is given in parts, one
+// after another. A rule about the epoch as a whole therefore adds up what
+// it sees, and decides when Each returns. A delta with no changes, and the
+// table of a typed pipeline, give no call.
 //
-// Hold does not remove the row from Rows: an auditor that holds a row it
-// found in Rows removes it there too. The engine's own Quarantine
-// expectations do both before the audit runs.
+// The batch may not be changed or kept after visit returns.
+func (staged *Staged) Each(ctx context.Context, visit func(rows zset.Batch[row.Row]) error) error {
+	return staged.Filter(ctx, func(rows zset.Batch[row.Row]) (zset.Batch[row.Row], error) { return rows, visit(rows) })
+}
+
+// Filter is Each for an auditor that keeps rows out of the table: the table
+// commits the rows visit returns, which must be the batch it was given or
+// a new one with some of its changes left out. It is how an auditor acts on
+// what it holds: Hold writes a row to the quarantine table, and Filter is
+// what takes it out of the table itself.
+func (staged *Staged) Filter(ctx context.Context, visit func(rows zset.Batch[row.Row]) (kept zset.Batch[row.Row], err error)) error {
+	if staged.parts != nil {
+		var refused error
+		err := staged.parts.rows.review(ctx, func(rows zset.Batch[row.Row]) (kept zset.Batch[row.Row], err error) {
+			if kept, refused = visit(rows); refused != nil {
+				return nil, refused
+			}
+			return kept, staged.flushHeld(ctx)
+		})
+		if refused == nil {
+			staged.failed = err
+		}
+		return err
+	}
+	if len(staged.rows) == 0 {
+		return nil
+	}
+	kept, err := visit(staged.rows)
+	if err != nil {
+		return err
+	}
+	if len(kept) != len(staged.rows) {
+		staged.rows, staged.kept = kept, true
+	}
+	return nil
+}
+
+// Hold writes a row to the table's quarantine table with the epoch. It is
+// how an Auditor quarantines a row of its own; rules is why.
+//
+// Hold does not take the row out of the table: an auditor that holds a row
+// it was shown by Filter leaves it out of what it returns. The engine's
+// own Quarantine expectations do both before the audit runs.
 func (staged *Staged) Hold(held row.Row, weight int64, rules ...string) {
 	staged.held = append(staged.held, QuarantineRow{Row: held, Weight: weight, Rules: rules})
 }
 
-// Held returns the rows kept out of the table so far.
-func (staged *Staged) Held() []QuarantineRow { return staged.held }
+// flushHeld stages the held rows of an epoch read in pieces, so that they
+// are not all in memory at once.
+func (staged *Staged) flushHeld(ctx context.Context) error {
+	if staged.parts == nil || len(staged.held) == 0 {
+		return nil
+	}
+	held := staged.held
+	staged.held = nil
+	return staged.parts.hold(ctx, held)
+}
 
-// Keep replaces the changes the table commits with rows, which must be a
-// subset of Rows. It is how an auditor acts on what it held: Hold writes a
-// row to the quarantine table, and Keep is what takes it out of the table
-// itself.
-//
-// Assigning to Rows alone would not do: the epoch commits the delta the
-// graph computed, and Rows is only this audit's view of it. Keep makes the
-// audit's view the one that commits.
-func (staged *Staged) Keep(rows zset.Batch[row.Row]) {
-	staged.Rows, staged.kept = rows, true
+// changes is how many changes the table would commit.
+func (staged *Staged) changes() int {
+	if staged.parts != nil {
+		changes, _, _ := staged.parts.rows.counts()
+		return changes
+	}
+	return len(staged.rows)
+}
+
+// heldWeight is how many rows are kept out of the table.
+func (staged *Staged) heldWeight() int64 {
+	var total int64
+	if staged.parts != nil {
+		total = staged.parts.heldWeight
+	}
+	for _, held := range staged.held {
+		total += held.Weight
+	}
+	return total
 }
 
 // delta returns what the table should commit: the delta the graph computed,
-// unless an auditor replaced it with Keep.
+// unless an auditor left part of it out.
 func (staged *Staged) delta(computed any) any {
 	if staged == nil || !staged.kept {
 		return computed
 	}
-	return dataflow.RowBatch{Schema: staged.Schema, Rows: staged.Rows}
+	return dataflow.RowBatch{Schema: staged.Schema, Rows: staged.rows}
 }
 
 // An Auditor inspects an epoch's staged output before any of it is
@@ -152,20 +219,33 @@ func Audit(auditors ...Auditor) Option {
 // refusal leaves the epoch with nothing written at all.
 func (run *runner) auditEpoch(ctx context.Context, epoch uint64, tables []dataflow.Table, out func(dataflow.Table) any) ([]*Staged, error) {
 	staged := make([]*Staged, len(tables))
-	var refusals []error
 	for i, table := range tables {
-		one := run.stage(epoch, table, out(table))
-		staged[i] = one
-		if err := auditOne(ctx, one, run.auditors()); err != nil {
-			refusals = append(refusals, fmt.Errorf("table %s: %w", table.Name(), err))
+		staged[i] = run.stage(epoch, table, out(table))
+	}
+	return staged, run.auditAll(ctx, staged)
+}
+
+// auditAll runs the audit over every table of an epoch, however it was
+// computed. Every refusal is reported, not just the first: a reader of the
+// failure wants to fix the epoch once.
+//
+// A refusal is about the data and is not retried. Failing to read what the
+// epoch staged is not a refusal, and may be.
+func (run *runner) auditAll(ctx context.Context, staged []*Staged) error {
+	var refusals []error
+	for _, one := range staged {
+		err := auditOne(ctx, one, run.auditors())
+		if one.failed != nil {
+			return withKind(ErrorKindTable, fmt.Errorf("table %s: audit: %w", one.Table, one.failed))
+		}
+		if err != nil {
+			refusals = append(refusals, fmt.Errorf("table %s: %w", one.Table, err))
 		}
 	}
-	if len(refusals) > 0 {
-		// Every refusal is reported, not just the first: a reader of the
-		// failure wants to fix the epoch once.
-		return staged, permanent(withKind(ErrorKindGate, joinErrors(refusals)))
+	if len(refusals) == 0 {
+		return nil
 	}
-	return staged, nil
+	return permanent(withKind(ErrorKindGate, joinErrors(refusals)))
 }
 
 // auditors returns the auditors of this run: the declared data contracts
@@ -178,12 +258,26 @@ func (run *runner) auditors() []Auditor {
 	return append([]Auditor{run.contracts}, run.e.cfg.auditors...)
 }
 
+// audits reports whether anything but the named table's own gates looks at
+// its rows before they commit.
+func (run *runner) audits(name string) bool {
+	return len(run.e.cfg.auditors) > 0 || (run.contracts != nil && run.contracts.contracts[name] != nil)
+}
+
 // stage collects one table's output and what its own rules measured.
 func (run *runner) stage(epoch uint64, table dataflow.Table, delta any) *Staged {
-	staged := &Staged{Pipeline: run.def.name, Table: table.Name(), Epoch: epoch, Kind: table.TableKind().String()}
+	staged := run.measured(epoch, table)
 	if batch, ok := delta.(dataflow.RowBatch); ok {
-		staged.Schema, staged.Rows = batch.Schema, batch.Rows
+		staged.Schema, staged.rows = batch.Schema, batch.Rows
 	}
+	staged.held = quarantinedRows(table)
+	return staged
+}
+
+// measured returns what a table's own rules measured over the epoch.
+func (run *runner) measured(epoch uint64, table dataflow.Table) *Staged {
+	staged := &Staged{Pipeline: run.def.name, Table: table.Name(), Epoch: epoch, Kind: table.TableKind().String(),
+		heldSchema: inputSchemaOf(table)}
 	for _, measured := range table.Expectations() {
 		event := ExpectationEvent{Name: measured.Name, Policy: measured.Policy.String(), Passed: measured.Passed, Failed: measured.Failed}
 		switch measured.Policy {
@@ -198,17 +292,30 @@ func (run *runner) stage(epoch uint64, table dataflow.Table, delta any) *Staged 
 		staged.Gates = append(staged.Gates, GateEvent{Name: measured.Name, Policy: measured.Policy.String(),
 			Kind: measured.Kind.String(), Passed: measured.Passed, Value: measured.Value, Rule: measured.Rule, Detail: measured.Detail})
 	}
+	return staged
+}
+
+// inputSchemaOf is the schema of the rows entering a table, nil for a
+// typed one.
+func inputSchemaOf(table dataflow.Table) *row.Schema {
 	if rowTable, ok := table.(*dataflow.RowTable); ok {
-		staged.heldSchema = rowTable.InputSchema()
+		return rowTable.InputSchema()
 	}
+	return nil
+}
+
+// quarantinedRows returns the rows the table's own expectations kept out in
+// its latest Step.
+func quarantinedRows(table dataflow.Table) []QuarantineRow {
+	var kept []QuarantineRow
 	for _, held := range table.Quarantined() {
 		stored, ok := held.Row.(row.Row)
 		if !ok {
 			continue // a typed table: its rows have no columns to store
 		}
-		staged.held = append(staged.held, QuarantineRow{Row: stored, Weight: held.Weight, Rules: held.Rules})
+		kept = append(kept, QuarantineRow{Row: stored, Weight: held.Weight, Rules: held.Rules})
 	}
-	return staged
+	return kept
 }
 
 // auditOne checks one table's declared gates and then runs the auditors.
@@ -223,6 +330,11 @@ func auditOne(ctx context.Context, staged *Staged, auditors []Auditor) error {
 		if err := auditor.Audit(ctx, staged); err != nil {
 			return fmt.Errorf("audit %s: %w", auditor.Name(), err)
 		}
+	}
+	// Rows held outside Filter are not staged yet.
+	if err := staged.flushHeld(ctx); err != nil {
+		staged.failed = err
+		return err
 	}
 	return nil
 }

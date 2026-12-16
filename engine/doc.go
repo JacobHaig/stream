@@ -215,6 +215,13 @@
 //     fails with "full refresh needed: <reason>" and writes nothing, until
 //     it runs with FullRefresh.
 //
+// A file larger than memory. One source file is one epoch whatever its
+// size. A file that does not fit the node goes through the graph a piece at
+// a time, each table's output is staged as data files that nothing names
+// yet, and one commit per table names them after the audit has judged the
+// whole epoch (split.go, ADR-0025). A recompute does not do this: it reads
+// its sources whole.
+//
 // Recompute by difference. The recomputed tables are those decided
 // recompute and every table downstream of one. They run in a fresh graph
 // from the beginning of their sources up to the end offsets of the epoch;

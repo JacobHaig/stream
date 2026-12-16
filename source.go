@@ -278,6 +278,36 @@ func (s *fileSource) Read(ctx context.Context, from, to []byte) (plan.Batch, err
 	return src.Read(ctx, from, to)
 }
 
+// ReadsInPieces implements plan.ChunkedSource, when the file source behind
+// it does: a file larger than the node is one epoch, read a piece at a time.
+func (source *fileSource) ReadsInPieces(from, upto []byte) (bool, error) {
+	inner, err := source.open()
+	if err != nil {
+		return false, err
+	}
+	if chunked, ok := inner.(plan.ChunkedSource); ok {
+		return chunked.ReadsInPieces(from, upto)
+	}
+	return false, nil
+}
+
+// ReadChunked implements plan.ChunkedSource. A source that cannot read in
+// pieces gives the whole range as one.
+func (source *fileSource) ReadChunked(ctx context.Context, from, upto []byte, each func(plan.Batch) error) error {
+	inner, err := source.open()
+	if err != nil {
+		return err
+	}
+	if chunked, ok := inner.(plan.ChunkedSource); ok {
+		return chunked.ReadChunked(ctx, from, upto, each)
+	}
+	batch, err := inner.Read(ctx, from, upto)
+	if err != nil {
+		return err
+	}
+	return each(batch)
+}
+
 // AppendOnly implements plan.AppendOnlySource: new files only add rows.
 func (s *fileSource) AppendOnly() bool { return true }
 
@@ -342,6 +372,7 @@ func (s *fileSource) SchemaChanges(ctx context.Context, from, to []byte) ([]row.
 var (
 	_ plan.Source           = (*fileSource)(nil)
 	_ plan.AppendOnlySource = (*fileSource)(nil)
+	_ plan.ChunkedSource    = (*fileSource)(nil)
 	_ interface {
 		SchemaAt(context.Context, []byte) (*row.Schema, error)
 		SchemaChanges(context.Context, []byte, []byte) ([]row.Change, error)

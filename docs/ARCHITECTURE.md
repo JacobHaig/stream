@@ -190,10 +190,23 @@ sequenceDiagram
    dynamic table's data file is encoded in parts of 4096 changes at the
    same time and written in order, so its bytes do not depend on the
    number of cores.
+
+   Before the commits the epoch is audited: gates, contracts and auditors
+   may refuse all of it, or hold single rows back in a quarantine table.
 4. **Checkpoint.** Write the state of the nodes that changed and the state
    manifest (see State store), then the commit-log entry
    `commits/<epoch>.json`. The commit-log entry is the single point that marks
    the epoch done.
+
+**A file larger than memory is still one epoch** (ADR-0025). Steps 2 and 3
+then run in rounds. Each round reads a piece of the file, steps the graph over
+it and *stages* what each table gained: a data file that no log entry names.
+After the last piece, a round without input lets out what could only be known
+at the end, such as the totals of an aggregate. The audit then reads the staged
+files back and judges the whole epoch, and one log entry per table names them.
+Until then no reader sees any of the file. A failure deletes the staged files,
+and the epoch starts again from the last commit. Memory holds one piece, the
+operators' state, and the net change of the nodes that answer at the end.
 
 **Recovery.** Load the latest committed epoch `E` and its state. If
 `offsets/E+1` exists without `commits/E+1`, re-run epoch `E+1` with exactly
@@ -340,6 +353,7 @@ Our own format, built on Z-sets (ADR-0004):
 <table>/_log/00000000000000000001.json   one commit per version, written with PutIfAbsent
 <table>/_log/_last                       hint: the latest version
 <table>/data/<version>-<random>.jsonl    rows as {"w": <weight>, "r": <row>}
+<table>/_staging/<writer>.<random>       an epoch is staging files that no commit names yet
 ```
 
 A dynamic table stores rows by position, and each commit records the schema
@@ -355,6 +369,10 @@ number of live rows after it, which the dashboard shows.
   and retries on conflict.
 - **Idempotency**: a commit for an epoch this writer already committed is a
   no-op.
+- **Staging**: a writer can write an epoch's data in several files and name
+  them in one commit (`Writer.Stage`). If any of them took a row out, they
+  are merged first, so a commit holds each row once. While it lasts, a marker
+  in `_staging/` tells Vacuum to leave those files alone.
 
 ## Catalog
 

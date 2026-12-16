@@ -63,7 +63,7 @@ func compactOnce(ctx context.Context, s *store) (done bool, err error) {
 
 	txn := strings.ToLower(rand.Text())
 	path := dataPath(v+1, txn)
-	merged, err := mergeFiles(ctx, s, st.version, st.live, false)
+	merged, err := mergeFiles(ctx, s, st.schema, st.version, st.live, false)
 	if err != nil {
 		return false, err
 	}
@@ -120,15 +120,17 @@ func compactOnce(ctx context.Context, s *store) (done bool, err error) {
 // mergeFiles returns the consolidated changes of files: each distinct row
 // once, with its total weight, in the order the rows first appear. Rows
 // written under an older schema of a dynamic table have fewer trailing
-// columns, and merge with the same row written under a newer one.
+// columns, and merge with the same row written under a newer one. schema is
+// the table's current schema (nil for a typed table): an Int in a column
+// that has widened to Float since merges with the Float of the same number.
 //
 // keepNegative says what to do with a row whose total weight across files
 // is negative. Compact passes false, because files are then every live file
 // of the table and a negative total means the table is corrupt. Optimize
 // passes true, because files are only some of them and the rest of the
 // table holds what balances the row.
-func mergeFiles(ctx context.Context, s *store, version int64, files []AddFile, keepNegative bool) (zset.Batch[row.Row], error) {
-	all, err := readRowFiles(ctx, s, files, nil)
+func mergeFiles(ctx context.Context, tableStore *store, schema *row.Schema, version int64, files []AddFile, keepNegative bool) (zset.Batch[row.Row], error) {
+	all, err := readRowFiles(ctx, tableStore, schema, files, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -136,7 +138,7 @@ func mergeFiles(ctx context.Context, s *store, version int64, files []AddFile, k
 	if !keepNegative {
 		for _, change := range merged {
 			if change.Weight < 0 {
-				return nil, s.errorf("compact version %d: row %v has negative total weight %d (corrupt table)", version, change.Row, change.Weight)
+				return nil, tableStore.errorf("compact version %d: row %v has negative total weight %d (corrupt table)", version, change.Row, change.Weight)
 			}
 		}
 	}

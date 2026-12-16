@@ -115,7 +115,9 @@ type VacuumResult struct {
 // that are gone were not needed, and the ones left are still there. A file
 // written since Vacuum listed the location is not a candidate at all. A
 // file an uncommitted writer holds is kept by its age, which is why
-// retention has a floor (MinRetention).
+// retention has a floor (MinRetention). An epoch that stages many files
+// before it commits them can run for longer than any retention, so it marks
+// them, and a marked file is kept whatever its age (see Writer.Stage).
 func Vacuum(ctx context.Context, location string, opts ...VacuumOption) (VacuumResult, error) {
 	var cfg vacuumConfig
 	if err := cfg.apply(opts); err != nil {
@@ -126,16 +128,33 @@ func Vacuum(ctx context.Context, location string, opts ...VacuumOption) (VacuumR
 		return VacuumResult{}, err
 	}
 	result := VacuumResult{Cutoff: time.Now().UTC().Add(-cfg.retention), DryRun: cfg.dryRun}
+	// The markers are read before the log. A staged epoch that commits in
+	// between removes its marker after its log entry is there, so its files
+	// are found by the one or by the other.
+	staging, lapsed, err := store.stagingMarkers(ctx)
+	if err != nil {
+		return VacuumResult{}, store.errorf("vacuum: %w", err)
+	}
 	needed, oldest, err := store.neededFiles(ctx, result.Cutoff)
 	if err != nil {
 		return VacuumResult{}, err
+	}
+	// A lapsed marker goes before its files do: an epoch that comes back to
+	// life looks for its marker before it commits.
+	for _, key := range lapsed {
+		if cfg.dryRun {
+			break
+		}
+		if err := store.b.Delete(ctx, key); err != nil {
+			return VacuumResult{}, store.errorf("vacuum: delete %s: %w", key, err)
+		}
 	}
 	result.OldestRetainedVersion = oldest
 	for info, err := range store.b.List(ctx, dataPrefix) {
 		if err != nil {
 			return VacuumResult{}, store.errorf("vacuum: list data files: %w", err)
 		}
-		if _, ok := needed[info.Key]; ok || info.ModTime.IsZero() || info.ModTime.After(result.Cutoff) {
+		if _, ok := needed[info.Key]; ok || staging[stagedTxn(info.Key)] || info.ModTime.IsZero() || info.ModTime.After(result.Cutoff) {
 			result.FilesKept++
 			result.BytesKept += info.Size
 			continue

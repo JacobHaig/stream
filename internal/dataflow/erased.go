@@ -33,6 +33,45 @@ type Source interface {
 	Origin() any
 }
 
+// ChunkedSource is an optional interface of a Source that can give one
+// epoch's range in pieces instead of all at once, so that an epoch holding
+// more data than the node can keep is still one epoch. Read gives the same
+// changes as the pieces together.
+type ChunkedSource interface {
+	// ReadsInPieces reports whether the range has to be read with
+	// ReadChunked. Most do not, and those are read with Read.
+	ReadsInPieces(from, upto []byte) (bool, error)
+	ReadChunked(ctx context.Context, from, upto []byte, each func(any) error) error
+}
+
+// chunkReader is how a source node reads a range in pieces, for a source
+// that can. B is the type of one piece.
+type chunkReader[B any] struct {
+	split func(from, upto []byte) (bool, error)
+	read  func(ctx context.Context, from, upto []byte, each func(B) error) error
+}
+
+func (reader chunkReader[B]) readsInPieces(name string, from, upto []byte) (bool, error) {
+	if reader.split == nil {
+		return false, nil
+	}
+	split, err := reader.split(from, upto)
+	if err != nil {
+		return false, fmt.Errorf("source %s: read: %w", name, err)
+	}
+	return split, nil
+}
+
+func (reader chunkReader[B]) readChunked(ctx context.Context, name string, from, upto []byte, each func(any) error) error {
+	if reader.read == nil {
+		return fmt.Errorf("source %s cannot be read in pieces", name)
+	}
+	if err := reader.read(ctx, from, upto, func(piece B) error { return each(piece) }); err != nil {
+		return fmt.Errorf("source %s: read in pieces: %w", name, err)
+	}
+	return nil
+}
+
 // TableKind is the kind of a stored table.
 type TableKind int
 
@@ -113,6 +152,10 @@ type Table interface {
 	// Gates returns what each table-level rule measured over the table
 	// the most recent Step leaves behind. Empty when the table has none.
 	Gates() []GateResult
+	// Gather returns an empty sum of this table's deltas, for a caller
+	// that has the epoch's delta in parts (see SplitRun) and needs it
+	// whole.
+	Gather() Gathered
 }
 
 // Sink is the erased form of a stream.Sink[T].
@@ -130,6 +173,32 @@ type Sink interface {
 type TypedSink[T any] interface {
 	Name() string
 	Commit(ctx context.Context, epoch uint64, delta zset.Batch[T]) error
+}
+
+// EpochStager is an optional interface of an erased Sink that can take an
+// epoch's delta in parts and still store it atomically. Every sink
+// EraseSink and EraseRowSink return implements it, and StageEpoch returns
+// nil when the typed sink inside cannot: such a sink has to be given the
+// whole delta in one Commit.
+type EpochStager interface {
+	StageEpoch(ctx context.Context, epoch uint64) (StagedDelta, error)
+}
+
+// StagedDelta is an epoch's delta on its way into a sink. Nothing of it can
+// be read before Commit, and Commit has the contract of Sink.Commit.
+// Discard throws it away, and does nothing after Commit.
+type StagedDelta interface {
+	Add(ctx context.Context, delta any) error
+	Commit(ctx context.Context) error
+	Discard(ctx context.Context)
+}
+
+// stageSink stages an epoch in a typed sink, if it can.
+func stageSink(ctx context.Context, sink any, epoch uint64) (StagedDelta, error) {
+	if stager, ok := sink.(EpochStager); ok {
+		return stager.StageEpoch(ctx, epoch)
+	}
+	return nil, nil
 }
 
 // Resetter is an optional interface of an erased Sink. A sink returned by
@@ -186,6 +255,11 @@ func (e erasedSink[T]) Name() string { return e.s.Name() }
 // LastEpoch implements EpochSink.
 func (erased erasedSink[T]) LastEpoch(ctx context.Context) (uint64, bool, error) {
 	return sinkEpoch(ctx, erased.s)
+}
+
+// StageEpoch implements EpochStager.
+func (erased erasedSink[T]) StageEpoch(ctx context.Context, epoch uint64) (StagedDelta, error) {
+	return stageSink(ctx, erased.s, epoch)
 }
 
 func (e erasedSink[T]) Commit(ctx context.Context, epoch uint64, delta any) error {

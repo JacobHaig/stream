@@ -20,9 +20,9 @@ type Source[T any] interface {
 	// from (nil = the beginning), within the source's own batch limits. It
 	// returns from when there is nothing new.
 	Latest(ctx context.Context, from Offset) (Offset, error)
-	// Read returns exactly the changes in (from, to]. It must be
+	// Read returns exactly the changes in (from, upto]. It must be
 	// deterministic: the engine replays a range after a crash.
-	Read(ctx context.Context, from, to Offset) (zset.Batch[T], error)
+	Read(ctx context.Context, from, upto Offset) (zset.Batch[T], error)
 }
 
 // AppendOnlySource is an optional interface for a Source. A source whose
@@ -32,6 +32,22 @@ type Source[T any] interface {
 // every delta at run time.
 type AppendOnlySource interface {
 	AppendOnly() bool
+}
+
+// ChunkedSource is an optional interface for a Source whose epoch may hold
+// more data than the node can keep in memory at once: one file of 50 GB is
+// one epoch, and this is how the engine reads it without holding it. A
+// source that does not implement it is read whole, with Read.
+type ChunkedSource[T any] interface {
+	// ReadsInPieces reports whether the range (from, upto] is too much to
+	// hold and has to be read with ReadChunked. Most ranges are not, and
+	// the engine reads those with Read.
+	ReadsInPieces(from, upto Offset) (bool, error)
+	// ReadChunked calls each with the changes in (from, upto], a piece at a
+	// time and in order. The pieces one after another are exactly what Read
+	// gives for the range, and the same range always gives the same
+	// pieces. An error from each stops the read and must be returned.
+	ReadChunked(ctx context.Context, from, upto Offset, each func(zset.Batch[T]) error) error
 }
 
 // Sink receives a table's delta once per epoch.

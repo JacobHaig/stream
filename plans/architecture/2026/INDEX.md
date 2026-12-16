@@ -28,10 +28,11 @@ Template: [../TEMPLATE.md](../TEMPLATE.md).
 | ADR-0019 | 2026-12-13 | Declare a node's schema as a contract, checked at plan time and before every commit | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0020 | 2026-12-13 | Enforce a pipeline's cost budget only at an epoch boundary, and label CPU and memory as estimates | Operations | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0021 | 2026-12-13 | Define freshness as backlog age, check it on a wall clock, and let a declared mode do the triggering | Operations | Proposed | Medium | [2026-12.md](2026-12.md) |
-| ADR-0022 | 2026-12-14 | Read a source larger than the node in chunks across epochs, and keep the epoch the unit of atomic ingestion | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
+| ADR-0022 | 2026-12-14 | Read a source larger than the node in chunks across epochs, and keep the epoch the unit of atomic ingestion | Runtime model | Superseded by ADR-0025 | Medium | [2026-12.md](2026-12.md) |
 | ADR-0023 | 2026-12-14 | Make no compatibility promise before 1.0: break APIs, formats and checkpoints when the cleaner design needs it | API design | Accepted | High | [2026-12.md](2026-12.md) |
 | ADR-0024 | 2026-12-14 | Hold the checkpoint location with a lease of write-once generations, so a second engine is refused | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
+| ADR-0025 | 2026-12-15 | Ingest a source file of any size as one epoch: run it through the graph in pieces, stage every table's files, and name them in one commit | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
 
 ## Months
 
-- [2026-12](2026-12.md) — ADR-0001 to ADR-0024
+- [2026-12](2026-12.md) — ADR-0001 to ADR-0025

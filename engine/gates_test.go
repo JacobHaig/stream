@@ -11,7 +11,9 @@ import (
 	dyn "github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/plan"
+	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
+	"github.com/uhstray-io/stream/zset"
 )
 
 // gated is a two-table pipeline: bronze reads the landing folder and
@@ -383,14 +385,21 @@ type testAuditor struct{ refuse, hold string }
 
 func (auditor *testAuditor) Name() string { return "test" }
 
-func (auditor *testAuditor) Audit(_ context.Context, staged *Staged) error {
+func (auditor *testAuditor) Audit(ctx context.Context, staged *Staged) error {
 	if staged.Table == auditor.refuse {
 		return errors.New("refused by the test")
 	}
-	if staged.Table == auditor.hold && len(staged.Rows) > 0 {
-		staged.Hold(staged.Rows[0].Row, 1, "held_by_test")
+	if staged.Table != auditor.hold {
+		return nil
 	}
-	return nil
+	done := false
+	return staged.Each(ctx, func(rows zset.Batch[row.Row]) error {
+		if !done {
+			staged.Hold(rows[0].Row, 1, "held_by_test")
+			done = true
+		}
+		return nil
+	})
 }
 
 // bronzeOnly is one table over the landing folder, with the row-level

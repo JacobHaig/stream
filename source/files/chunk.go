@@ -13,51 +13,51 @@ import (
 // Reading a file that does not fit the node's memory bound.
 //
 // The fast path reads a whole file into one buffer. It is the quickest way
-// to read a file and the only way this source worked before, but a file
-// larger than the memory the node may use cannot be read that way at all.
-// So the source falls back to chunks: an epoch reads one chunk of the file,
-// the offset records how far into the file it got, and the next epoch takes
-// the chunk after it. Nothing has to be configured for this to happen; the
-// source compares the file's size with the node's bound (see nodemem) and
-// decides for itself.
+// to read a file, but a file larger than the memory the node may use cannot
+// be read that way at all. Such a file is read in chunks, one after another
+// within one epoch, so the node holds one chunk and the file is still
+// committed whole or not at all (split.go runs the epoch; ADR-0025 says
+// why). Nothing has to be configured for this to happen: the source
+// compares the file's size with the node's bound (see nodemem) and decides
+// for itself.
 //
-// A chunk ends at a record boundary, so the records of the chunks are
-// exactly the records of the file, in the same order, and the rows of the
-// chunked path are the rows of the fast path. The boundary is resolved when
-// the epoch is planned and written into the offset, so a replay after a
-// crash reads exactly the same bytes and gives exactly the same rows.
+// This file says where a chunk ends. It ends at a record boundary, so the
+// records of the chunks are exactly the records of the file, in the same
+// order, and the rows are those of the fast path. The boundaries follow
+// from the file and the bound alone and no offset holds them: an epoch that
+// fails or is cut short by a crash starts the file again from its first
+// byte, and may do so under another bound.
 //
-// The fallback needs a format whose records are separated by newlines,
-// which is every format this package reads: JSON Lines and CSV. A format
-// without that property is read whole, as before.
+// Chunks need a format whose records are separated by newlines, which is
+// every format this package reads: JSON Lines and CSV. A format without
+// that property is read whole.
 
-// partialRead is a file the source has read part of: the epochs so far read
-// the bytes before Done, and the next epoch starts there. Done is always a
-// record boundary, so a record is never split across two epochs.
-type partialRead struct {
+// readCursor is how far through a file a read has got: the bytes before
+// Done have been read, and the next piece starts there. Done is always a
+// record boundary, so a record is never split across two pieces.
+//
+// It lives for one epoch and reaches no offset. An epoch reads a file
+// whole, however large the file is, so between epochs there is no such
+// thing as a file read halfway.
+type readCursor struct {
 	// File is the file, with the size and version it had when the first
-	// chunk was read. A file that no longer matches it has changed, which
+	// piece was read. A file that no longer matches it has changed, which
 	// is the error a changed file is anywhere else.
-	File fileEntry `json:"file"`
+	File fileEntry
 	// Done is how many bytes of the file have been read.
-	Done int64 `json:"done"`
+	Done int64
 	// Lines is how many lines lie before Done, so that a decode error in a
-	// later chunk is numbered from the start of the file and not from the
-	// start of the chunk.
-	Lines int64 `json:"lines,omitempty"`
+	// later piece is numbered from the start of the file and not from the
+	// start of the piece.
+	Lines int64
 }
 
 // remaining is how many bytes of the file are still to read.
-func (part *partialRead) remaining() int64 {
+func (part *readCursor) remaining() int64 {
 	if part == nil {
 		return 0
 	}
 	return part.File.Size - part.Done
-}
-
-// covers reports whether the state is reading part of the file under key.
-func (part *partialRead) covers(key string) bool {
-	return part != nil && part.File.Key == key
 }
 
 // maxHeaderBytes is how far into a CSV file the source looks for the end of
@@ -184,10 +184,10 @@ func (cfg *config) memoryBound() nodemem.Bound {
 	return nodemem.Detect()
 }
 
-// epochBytes is how many bytes of file an epoch reads at a time: the
-// per-epoch budget set with MaxBytesPerEpoch, never more than the node's
-// memory bound. It is both the size of a chunk and the limit on the whole
-// files an epoch takes, so one number says how much input is in flight.
+// epochBytes is how many bytes of file are in memory at a time: the budget
+// set with MaxBytesPerEpoch, never more than the node's memory bound. It is
+// both the size of a chunk and the limit on the whole files an epoch takes.
+// The one file an epoch reads in chunks may be any size.
 func (cfg *config) epochBytes() int64 {
 	bound := cfg.memoryBound().Bytes
 	if cfg.maxBytes > 0 && cfg.maxBytes < bound {
@@ -216,8 +216,8 @@ func (cfg *config) splits(size int64, formatName string) bool {
 // chunk that holds no complete record means one record is larger than the
 // bound, which no chunking can fix: that is an error naming the file and
 // the bound.
-func nextChunk(ctx context.Context, bucket storage.Bucket, cfg config, part partialRead, quoted bool,
-	errorf func(string, ...any) error) (data []byte, after *partialRead, err error) {
+func nextChunk(ctx context.Context, bucket storage.Bucket, cfg config, part readCursor, quoted bool,
+	errorf func(string, ...any) error) (data []byte, after *readCursor, err error) {
 	size := part.File.Size
 	if part.Done < 0 || part.Done >= size {
 		return nil, nil, errorf("file %s: the offset says %d bytes of %d were read, which is not a chunk to read", part.File.Key, part.Done, size)
@@ -236,7 +236,7 @@ func nextChunk(ctx context.Context, bucket storage.Bucket, cfg config, part part
 			part.File.Key, want, part.Done, cfg.memoryBound())
 	}
 	data = data[:end]
-	return data, &partialRead{File: part.File, Done: part.Done + int64(end),
+	return data, &readCursor{File: part.File, Done: part.Done + int64(end),
 		Lines: part.Lines + int64(bytes.Count(data, newline))}, nil
 }
 

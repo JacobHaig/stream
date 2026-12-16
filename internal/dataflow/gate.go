@@ -156,14 +156,24 @@ type gateState[T any] struct {
 	// keys are held more than once.
 	keys       []map[string]int64
 	duplicates []int64
-	results    []GateResult
+	// moved[i] holds the keys of gates[i] that this epoch moved across
+	// one, to name a duplicate it made in a message: true for a key that
+	// is held more than once now and was not before the epoch, false for
+	// the opposite. A key that moved and came back is not in it. It is nil
+	// until there is one.
+	moved []map[string]bool
+	// results is what measured worked out, nil when apply has run since.
+	results []GateResult
+	// continues is set while the next apply is of the same epoch as the
+	// one before it (see SplitRun).
+	continues bool
 }
 
 func newGateState[T any](gates []Gate[T]) *gateState[T] {
 	if len(gates) == 0 {
 		return nil
 	}
-	state := &gateState[T]{gates: gates, keys: make([]map[string]int64, len(gates)), duplicates: make([]int64, len(gates))}
+	state := &gateState[T]{gates: gates, keys: make([]map[string]int64, len(gates)), duplicates: make([]int64, len(gates)), moved: make([]map[string]bool, len(gates))}
 	for i, gate := range gates {
 		if gate.Kind == GateUnique {
 			state.keys[i] = map[string]int64{}
@@ -172,31 +182,43 @@ func newGateState[T any](gates []Gate[T]) *gateState[T] {
 	return state
 }
 
-// apply folds the epoch's delta into the running figures and measures
-// every gate against the table as it stands afterwards.
+// apply folds the epoch's delta, or a part of it, into the running figures.
 func (state *gateState[T]) apply(delta zset.Batch[T]) {
+	state.results = []GateResult{}
+	if !state.continues {
+		clear(state.moved)
+	}
 	for _, change := range delta {
 		state.rows += change.Weight
 	}
-	samples := make([]string, len(state.gates))
 	for i, gate := range state.gates {
-		if gate.Kind != GateUnique {
-			continue
+		if gate.Kind == GateUnique {
+			state.applyUnique(i, gate, delta)
 		}
-		samples[i] = state.applyUnique(i, gate, delta)
 	}
-	results := make([]GateResult, len(state.gates))
-	for i, gate := range state.gates {
-		results[i] = state.measure(i, gate, samples[i])
-	}
-	state.results = results
 }
 
-// applyUnique folds the delta into the key counts of gate i and returns
-// the smallest key the delta itself pushed over one, or "".
-func (state *gateState[T]) applyUnique(at int, gate Gate[T], delta zset.Batch[T]) string {
+// measured returns every gate checked against the table as the last apply
+// left it, and nil before the first.
+func (state *gateState[T]) measured() []GateResult {
+	if state.results == nil || len(state.results) > 0 {
+		return state.results
+	}
+	for i, gate := range state.gates {
+		sample := ""
+		for key, made := range state.moved[i] {
+			if made && (sample == "" || key < sample) {
+				sample = key
+			}
+		}
+		state.results = append(state.results, state.measure(i, gate, sample))
+	}
+	return state.results
+}
+
+// applyUnique folds the delta into the key counts of gate i.
+func (state *gateState[T]) applyUnique(at int, gate Gate[T], delta zset.Batch[T]) {
 	counts := state.keys[at]
-	sample := ""
 	for _, change := range delta {
 		key, ok := gate.Key(change.Row)
 		if !ok {
@@ -212,14 +234,24 @@ func (state *gateState[T]) applyUnique(at int, gate Gate[T], delta zset.Batch[T]
 		}
 		if before <= 1 && after > 1 {
 			state.duplicates[at]++
-			if sample == "" || key < sample {
-				sample = key
-			}
+			state.move(at, key, true)
 		} else if before > 1 && after <= 1 {
 			state.duplicates[at]--
+			state.move(at, key, false)
 		}
 	}
-	return sample
+}
+
+// move records that the epoch moved a key across one.
+func (state *gateState[T]) move(at int, key string, over bool) {
+	if _, back := state.moved[at][key]; back {
+		delete(state.moved[at], key) // it is where the epoch found it
+		return
+	}
+	if state.moved[at] == nil {
+		state.moved[at] = map[string]bool{}
+	}
+	state.moved[at][key] = over
 }
 
 // measure checks gate i against the figures as they stand.

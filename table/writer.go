@@ -201,66 +201,78 @@ func (w *Writer) commit(ctx context.Context, epoch uint64, schema *row.Schema, w
 	if err != nil {
 		return 0, false, err
 	}
+	return w.claimVersion(ctx, epoch, schema, txn, adds, n)
+}
+
+// claimVersion names data files that are already written in a new version
+// of the table. The caller holds writer.mu and has checked that this epoch is
+// not committed yet.
+//
+// Writing the data and naming it are separate so that an epoch too large
+// to hold can write its data as it goes and still reach the log once: see
+// Writer.Stage.
+func (writer *Writer) claimVersion(ctx context.Context, epoch uint64, schema *row.Schema,
+	txn string, adds []AddFile, changed counts) (version int64, committed bool, err error) {
 	var dataBytes int64
 	for _, a := range adds {
 		dataBytes += a.Bytes
 	}
 	for attempt := 1; ; attempt++ {
-		tableID := w.tableID
-		if w.known == 0 {
+		tableID := writer.tableID
+		if writer.known == 0 {
 			tableID = strings.ToLower(rand.Text()) // this commit creates the table
 		}
-		sv, newSchema, err := w.schemaFor(schema)
+		schemaVersion, newSchema, err := writer.schemaFor(schema)
 		if err != nil {
 			return 0, false, err
 		}
-		total := w.rows + n.added - n.removed
+		total := writer.rows + changed.added - changed.removed
 		c := Commit{
-			Version:       w.known + 1,
+			Version:       writer.known + 1,
 			TableID:       tableID,
 			Timestamp:     time.Now().UTC(),
-			Writer:        &w.id,
+			Writer:        &writer.id,
 			Epoch:         epoch,
 			Txn:           txn,
 			Adds:          adds,
 			DataChange:    len(adds) > 0,
-			RowsAdded:     n.added,
-			RowsRemoved:   n.removed,
+			RowsAdded:     changed.added,
+			RowsRemoved:   changed.removed,
 			Rows:          &total,
-			SchemaVersion: sv,
+			SchemaVersion: schemaVersion,
 			Schema:        newSchema,
 		}
-		claimed, logBytes, err := w.s.claim(ctx, c, w.versions)
+		claimed, logBytes, err := writer.s.claim(ctx, c, writer.versions)
 		if err == nil {
-			w.tableID = tableID
-			w.observe(claimed)
-			w.sawOwner(claimed)
-			w.record(claimed.Version, epoch)
-			w.s.writeHint(ctx, claimed.Version)
-			w.lastCommit = statsOf(claimed, dataBytes, logBytes)
+			writer.tableID = tableID
+			writer.observe(claimed)
+			writer.sawOwner(claimed)
+			writer.record(claimed.Version, epoch)
+			writer.s.writeHint(ctx, claimed.Version)
+			writer.lastCommit = statsOf(claimed, dataBytes, logBytes)
 			return claimed.Version, true, nil
 		}
 		// Another writer took the version, or the outcome is unknown. Read
 		// what the log holds now.
-		mine, rerr := w.refresh(ctx, txn)
+		mine, rerr := writer.refresh(ctx, txn)
 		if rerr != nil {
-			return 0, false, fmt.Errorf("%w (and reading the log back failed: %v)", w.s.errorf("commit epoch %d: %w", epoch, err), rerr)
+			return 0, false, fmt.Errorf("%w (and reading the log back failed: %v)", writer.s.errorf("commit epoch %d: %w", epoch, err), rerr)
 		}
 		if mine > 0 {
 			// The claim did land (its outcome was unknown).
-			w.s.writeHint(ctx, mine)
-			w.lastCommit = statsOf(claimed, dataBytes, logBytes)
+			writer.s.writeHint(ctx, mine)
+			writer.lastCommit = statsOf(claimed, dataBytes, logBytes)
 			return mine, true, nil
 		}
-		if w.has && w.last.Epoch >= epoch {
+		if writer.has && writer.last.Epoch >= epoch {
 			// Another instance with the same writer id committed it.
-			return w.last.Version, false, nil
+			return writer.last.Version, false, nil
 		}
 		if !errors.Is(err, storage.ErrExists) {
-			return 0, false, w.s.errorf("commit epoch %d: %w", epoch, err)
+			return 0, false, writer.s.errorf("commit epoch %d: %w", epoch, err)
 		}
 		if attempt >= maxCommitAttempts {
-			return 0, false, w.s.errorf("commit epoch %d: lost the race for a version %d times", epoch, attempt)
+			return 0, false, writer.s.errorf("commit epoch %d: lost the race for a version %d times", epoch, attempt)
 		}
 		if err := ctx.Err(); err != nil {
 			return 0, false, err
@@ -526,8 +538,8 @@ func (w *Writer) load(ctx context.Context, txn string) (mine int64, err error) {
 }
 
 // Drop deletes the table at location: its hint, its log (newest version
-// first, so that an interrupted Drop leaves a shorter but valid log) and its
-// data files. Other objects under the location are left alone. Dropping a
+// first, so that an interrupted Drop leaves a shorter but valid log), its
+// data files and its staging markers. Other objects under the location are left alone. Dropping a
 // table that does not exist is not an error.
 //
 // Drop returns an error unless the table really is gone. What to delete
@@ -543,7 +555,7 @@ func Drop(ctx context.Context, location string) error {
 	if err := s.b.Delete(ctx, hintKey); err != nil {
 		return s.errorf("drop: %w", err)
 	}
-	for _, prefix := range []string{logPrefix, dataPrefix, lineagePrefix} {
+	for _, prefix := range []string{logPrefix, dataPrefix, lineagePrefix, stagingPrefix} {
 		var keys []string
 		for info, err := range s.b.List(ctx, prefix) {
 			if err != nil {
