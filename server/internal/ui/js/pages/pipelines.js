@@ -4,14 +4,29 @@ import { h, fill, fmtNum, fmtDur, fmtAgo, fmtIn, triggerText, stateClass, stateC
 import * as api from '../api.js';
 import { sparkline } from '../charts.js';
 import { renderDAG, drawPipelineNode } from '../dag.js';
-import { kpi, card, table, stateBadge, causeText, updateLink, whenCell, budgetBadge, budgetValue, worstLimit, freshnessBadge, worstFreshness } from '../components.js';
+import { kpi, icon, card, table, stateBadge, causeText, updateLink, whenCell, budgetBadge, budgetValue, worstLimit, freshnessBadge, worstFreshness } from '../components.js';
 import { liveReloader } from './live.js';
 
 export async function mount(ctx) {
   ctx.setCrumbs([{ label: 'Pipelines' }]);
   const el = h('div');
   let lastSig = '';
+  el.className = 'stack';
+  const overview = h('div');
+  const directory = h('div');
+  const search = h('input', {
+    type: 'search', class: 'search', placeholder: 'Filter pipelines…', 'aria-label': 'Filter pipelines by name',
+    value: ctx.query.get('q') || '',
+  });
+  search.addEventListener('input', () => {
+    const query = new URLSearchParams();
+    if (search.value) query.set('q', search.value);
+    ctx.setQuery(query);
+    showMatches();
+  });
   let dagBox = h('div');
+  let showMatches;
+  el.append(overview, card('All pipelines', directory, { flush: true, tools: search }));
 
   async function load() {
     const data = await api.pipelines();
@@ -33,20 +48,22 @@ export async function mount(ctx) {
 
     const head = h('div', { class: 'page-head' },
       h('div', null, h('h1', null, 'Pipelines'),
-        h('div', { class: 'sub' }, h('span', null, plural(ps.length, 'pipeline')), h('span', null, plural(tables, 'table')), h('span', null, plural(links.length, 'cross-pipeline edge')))),
-      h('div', { class: 'actions' }, h('a', { class: 'btn', href: '#/workloads' }, 'Workloads'), h('a', { class: 'btn', href: '#/metrics' }, 'Metrics')));
+        h('div', { class: 'sub' }, h('span', null, plural(ps.length, 'pipeline')), h('span', null, plural(tables, 'table')), h('span', null, plural(links.length, 'dependency', 'dependencies')))),
+      h('div', { class: 'actions' }, h('a', { class: 'btn', href: '#/workloads' }, icon('activity'), 'Workloads'),
+        api.FIXTURES ? h('a', { class: 'btn', href: '#/metrics' }, icon('chart'), 'Metrics')
+          : h('a', { class: 'btn primary', href: '#/editor' }, icon('plus'), 'New pipeline')));
 
     const kpis = h('div', { class: 'kpis' },
       kpi('Running now', String(running.length), { accent: running.length ? 'running' : null, d: running.map((p) => p.name).join(', ') || 'nothing running' }),
-      kpi('Failed', String(failed.length), { accent: failed.length ? 'failed' : 'ok', d: failed.map((p) => p.name).join(', ') || 'all healthy' }),
-      kpi('Rows changed (1h)', fmtNum(rowsHour), { d: `${plural(recent.length, 'update')} in the last hour` }),
-      kpi('Update success', okRate == null ? '—' : (okRate * 100).toFixed(1) + '%', { d: 'over recent updates', accent: okRate != null && okRate < 0.9 ? 'failed' : null }),
-      kpi('Source backlog', fmtNum(backlog), { d: backlog ? 'files or versions waiting' : 'all caught up', accent: backlog > 5 ? 'failed' : null }),
-      kpi('Expectation failures', fmtNum(expFailed), { d: 'rows in the latest updates', accent: expFailed ? 'failed' : null }),
+      kpi('Failed', String(failed.length), { accent: failed.length ? 'failed' : 'ok', d: failed.map((p) => p.name).join(', ') || 'no failed pipelines' }),
+      kpi('Rows changed', fmtNum(rowsHour), { d: `${plural(recent.length, 'update')} in 1h` }),
+      kpi('Update success', okRate == null ? '—' : (okRate * 100).toFixed(1) + '%', { d: 'recent updates', accent: okRate != null && okRate < 0.9 ? 'failed' : null }),
+      kpi('Source backlog', fmtNum(backlog), { d: backlog ? 'pending inputs' : 'all caught up', accent: backlog > 5 ? 'waiting' : null }),
+      kpi('Expectation failures', fmtNum(expFailed), { d: 'latest updates', accent: expFailed ? 'failed' : null }),
       budgeted.length ? kpi('Held by budget', String(heldByBudget.length), { accent: heldByBudget.length ? 'failed' : 'ok', d: heldByBudget.map((p) => p.name).join(', ') || `${plural(budgeted.length, 'pipeline')} within budget` }) : null);
 
     // all-pipelines graph: one node per pipeline, edges from cross-pipeline links
-    const sig = JSON.stringify(ps.map((p) => [p.name, p.state, p.last_update?.id, p.current_update?.id]));
+    const sig = JSON.stringify([links, ps.map((p) => [p.name, p.state, p.last_update?.id, p.current_update?.id, p.upstreams])]);
     if (sig !== lastSig) {
       lastSig = sig;
       const pairs = new Map();
@@ -68,7 +85,7 @@ export async function mount(ctx) {
         };
       });
       dagBox = renderDAG({ nodes, edges: [...pairs.values()].map((e) => ({ ...e, label: e.tables.join(', ') })) }, {
-        drawNode: drawPipelineNode, nodeW: 236, nodeH: 66, gapX: 170, legendKinds: false, maxHeight: 360,
+        drawNode: drawPipelineNode, nodeW: 236, nodeH: 74, gapX: 170, legendKinds: false, maxHeight: 360,
         edgeLabel: (e) => (e.tables.length ? `${plural(e.tables.length, 'table')}${e.rows ? ' · ' + plural(e.rows, 'row') : ''}` : 'depends'),
         nodeTip: (n) => {
           const p = ps.find((x) => x.name === n.id);
@@ -76,7 +93,7 @@ export async function mount(ctx) {
             + (p.upstreams.length ? `<div class="tt-kv"><span>Reads from</span><b>${esc(p.upstreams.join(', '))}</b></div>` : '')
             + (p.error ? `<div class="tt-note" style="color:var(--status-error-fg)">${esc(p.error)}</div>` : '') + (p.waiting ? `<div class="tt-note">${esc(p.waiting)}</div>` : '');
         },
-        ariaLabel: 'Graph of pipelines and the tables they share',
+        empty: 'No registered pipelines.', ariaLabel: 'Graph of pipelines and the tables they share',
       });
     }
 
@@ -104,10 +121,19 @@ export async function mount(ctx) {
         },
       });
     }
-    fill(el, head, kpis,
-      card('Pipeline graph', dagBox, { hint: 'Pipelines and the tables they read from each other. Click a pipeline to open it.' }),
-      h('div', { style: { height: '16px' } }),
-      card('All pipelines', table(cols, ps, { onRow: (p) => { location.hash = '#/pipeline/' + encodeURIComponent(p.name); }, empty: 'No pipelines are registered.' }), { flush: true }));
+    fill(overview, head, kpis,
+      card('Pipeline graph', dagBox, { hint: 'Follow the arrows from upstream pipelines to their consumers.' }));
+    showMatches = () => {
+      const filter = search.value.trim().toLowerCase();
+      const matches = ps.filter((pipeline) => pipeline.name.toLowerCase().includes(filter));
+      const scroll = directory.firstElementChild?.scrollLeft || 0;
+      fill(directory, table(cols, matches, {
+        onRow: (pipeline) => { location.hash = '#/pipeline/' + encodeURIComponent(pipeline.name); },
+        empty: filter ? 'No pipelines match this name.' : 'No pipelines are registered.',
+      }));
+      directory.firstElementChild.scrollLeft = scroll;
+    };
+    showMatches();
   }
 
   await load();

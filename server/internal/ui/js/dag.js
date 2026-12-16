@@ -184,13 +184,13 @@ function trunc(str, max) { str = String(str ?? ''); return str.length > max ? st
 
 // renderDAG(graph, {drawNode, onNodeClick, nodeTip, selected, nodeW, nodeH, edgeLabel, maxHeight, empty})
 // returns an element with the graph and zoom controls.
-const MIN_FIT = 0.5;
+const MIN_FIT = 0.78;
 
 export function renderDAG(graph, o = {}) {
   const box = h('div', { class: 'dag' });
   if (!graph.nodes.length) { box.append(h('div', { class: 'empty-state small' }, o.empty || 'No tables yet')); return box; }
   const L = layout(graph.nodes, graph.edges, { nodeW: o.nodeW, nodeH: o.nodeH, gapX: o.gapX, gapY: o.gapY });
-  const svg = s('svg', { class: 'dag-svg', role: 'img', 'aria-label': o.ariaLabel || 'Dependency graph' });
+  const svg = s('svg', { class: 'dag-svg', role: 'group', 'aria-label': o.ariaLabel || 'Dependency graph' });
   const defs = s('defs');
   for (const k of ['default', 'active', 'failed', 'cross']) {
     defs.append(s('marker', { id: `arrow-${k}`, viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse' },
@@ -242,13 +242,26 @@ export function renderDAG(graph, o = {}) {
   for (const n of L.nodes) {
     const g = s('g', { class: ['node', 'st-' + stateClass(n.status), n.kind && 'kind-' + n.kind, o.selected === n.id && 'selected', (o.onNodeClick || n.href) && 'clickable'], transform: `translate(${n.x},${n.y})`, tabindex: 0 });
     g.dataset.id = n.id;
+    g.setAttribute('role', o.onNodeClick ? 'button' : n.href ? 'link' : 'group');
+    g.setAttribute('aria-label', [n.name, n.status, n.sub, n.meta].filter(Boolean).join(', '));
+    g.addEventListener('focus', () => {
+      if (!g.matches(':focus-visible')) return;
+      const bounds = g.getBoundingClientRect();
+      const frame = svg.getBoundingClientRect();
+      if (bounds.left < frame.left || bounds.right > frame.right - 48 ||
+          bounds.top < frame.top || bounds.bottom > frame.bottom) {
+        tx = (frame.width - 48) / 2 - (n.x + n.w / 2) * scale;
+        ty = frame.height / 2 - (n.y + n.h / 2) * scale;
+        apply();
+      }
+    });
     draw(g, n, n.w, n.h);
     g.addEventListener('mouseenter', () => highlight(n.id, true));
     g.addEventListener('mouseleave', () => { highlight(n.id, false); hideTip(); });
     if (o.nodeTip) g.addEventListener('mousemove', (ev) => showTip(o.nodeTip(n), ev.clientX, ev.clientY));
     const act = (ev) => { if (o.onNodeClick) o.onNodeClick(n, ev); else if (n.href) location.hash = n.href; };
     g.addEventListener('click', act);
-    g.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') act(ev); });
+    g.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || (ev.key === ' ' && o.onNodeClick)) { ev.preventDefault(); act(ev); } });
     ng.append(g);
   }
   function highlight(id, on) {
@@ -270,7 +283,7 @@ export function renderDAG(graph, o = {}) {
     // to read, so the graph stays at MIN_FIT and is panned by dragging
     fitScale = Math.max(MIN_FIT, Math.min(1, room / L.width, maxH / L.height));
     scale = fitScale;
-    const H = Math.max(120, Math.min(maxH, L.height * scale));
+    const H = Math.max(156, Math.min(maxH, L.height * scale + 24));
     svg.setAttribute('width', W); svg.setAttribute('height', H);
     const over = L.width * scale > room + 1;
     tx = over ? 4 : (room - L.width * scale) / 2; ty = Math.max(0, (H - L.height * scale) / 2);
@@ -293,7 +306,7 @@ export function renderDAG(graph, o = {}) {
     drag = { x: e.clientX, y: e.clientY, tx, ty }; svg.setPointerCapture(e.pointerId); svg.classList.add('panning');
   });
   svg.addEventListener('pointermove', (e) => { if (drag) { tx = drag.tx + e.clientX - drag.x; ty = drag.ty + e.clientY - drag.y; apply(); } });
-  svg.addEventListener('pointerup', () => { drag = null; svg.classList.remove('panning'); });
+  svg.addEventListener('lostpointercapture', () => { drag = null; svg.classList.remove('panning'); });
   const ctr = h('div', { class: 'dag-controls' },
     h('button', { class: 'icon-btn', title: 'Zoom in', 'aria-label': 'Zoom in', onclick: () => zoomAt(1.25, svg.clientWidth / 2, svg.clientHeight / 2) }, '+'),
     h('button', { class: 'icon-btn', title: 'Zoom out', 'aria-label': 'Zoom out', onclick: () => zoomAt(0.8, svg.clientWidth / 2, svg.clientHeight / 2) }, '−'),
@@ -316,10 +329,10 @@ function dagLegend(kinds) {
 // ---- node drawers ------------------------------------------------------------------------------
 
 function badge(g, x, y, text, cls, anchorEnd) {
-  const w = text.length * 5.6 + 10;
+  const w = text.length * 6.6 + 14;
   const bx = anchorEnd ? x - w : x;
   const b = s('g', { class: 'nbadge ' + cls, transform: `translate(${bx},${y})` });
-  b.append(s('rect', { width: w, height: 15, rx: 7.5 }), s('text', { x: w / 2, y: 10.8, 'text-anchor': 'middle' }, text));
+  b.append(s('rect', { width: w, height: 17, rx: 5 }), s('text', { x: w / 2, y: 12, 'text-anchor': 'middle' }, text));
   g.append(b);
   return w;
 }
@@ -362,7 +375,7 @@ export function drawPipelineNode(g, n, W, H) {
   if (stateClass(n.status) === 'running') g.append(s('rect', { class: 'node-pulse', width: W, height: H, rx: 8 }));
   g.append(s('text', { class: 'node-title', x: 14, y: 24 }, trunc(n.name, 20)));
   badge(g, W - 10, 11, label({}, n.status || 'idle').toUpperCase(), 'state st-' + stateClass(n.status), true);
-  g.append(s('text', { class: 'node-sub', x: 14, y: 41 }, trunc(n.sub || '', 34)));
+  g.append(s('text', { class: 'node-sub', x: 14, y: 44 }, trunc(n.sub || '', 34)));
   g.append(s('text', { class: 'node-meta', x: 14, y: H - 11 }, trunc(n.meta || '', 36)));
 }
 

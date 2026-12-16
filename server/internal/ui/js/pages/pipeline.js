@@ -15,7 +15,7 @@ export async function mount(ctx) {
   let lastSig = '', dagBox = null;
   // The data panel keeps its own live stream and its own state, so it is
   // built once and moved, never rebuilt by a repaint.
-  const panel = inspector({ pipeline: name });
+  const panel = api.FIXTURES ? null : inspector({ pipeline: name });
 
   async function load() {
     const [p, ups, all] = await Promise.all([api.pipeline(name), api.updates(name, { limit: 50 }), api.pipelines().catch(() => ({ links: [] }))]);
@@ -148,7 +148,7 @@ export async function mount(ctx) {
       kpis,
       h('div', { class: 'stack' },
         card('Pipeline graph', dagBox, { hint: lu ? `colored by update #${lu.id} · badges show each table's last recompute` : '', tools: lu ? h('a', { class: 'btn sm', href: `#/update/${encodeURIComponent(name)}/${encodeURIComponent(lu.id)}` }, 'Open update #' + lu.id) : null }),
-        card('Data at a node', panel.el, { flush: true,
+        panel && card('Data at a node', panel.el, { flush: true,
           hint: 'the rows going through one step, live while the pipeline runs · looking never writes anything' }),
         h('div', { class: 'grid g-side' },
           h('div', { class: 'stack' }, card('Update duration', durChart), card('Rows added and removed', rowsChart)),
@@ -171,7 +171,7 @@ export async function mount(ctx) {
 
   await load();
   const live = liveReloader(load, { tick: 5000, filter: (ev) => !ev.data || !ev.data.pipeline || ev.data.pipeline === name || ev.type === 'reconnected' });
-  return { el, onLive: live.onLive, destroy: () => { panel.destroy(); live.destroy(); } };
+  return { el, onLive: live.onLive, destroy: () => { panel?.destroy(); live.destroy(); } };
 }
 
 // reconcile makes the header, the KPIs and the updates rail agree. The

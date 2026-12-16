@@ -420,6 +420,7 @@ export function toast(msg, err) {
 // ---- pipeline controls -----------------------------------------------------------------------
 
 const ICONS = {
+  activity: 'M1 8h3l2-6 3.5 12L12 8h3', chart: 'M2 13V8m4 5V4m4 9V6m4 7V2', plus: 'M2 8h12M8 2v12',
   play: 'M5 3l9 5-9 5z', pause: 'M5 3v10M11 3v10', refresh: 'M13 8a5 5 0 1 1-1.5-3.6M13 2v3h-3', stop: 'M4 4h8v8H4z', resume: 'M5 3l9 5-9 5z',
 };
 export function icon(name) { return s('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' }, s('path', { d: ICONS[name] })); }
