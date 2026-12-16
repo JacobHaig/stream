@@ -276,7 +276,12 @@ export function renderDAG(graph, o = {}) {
   const maxH = o.maxHeight || 520;
   let scale = 1, tx = 0, ty = 0, fitScale = 1;
   const apply = () => vp.setAttribute('transform', `translate(${tx},${ty}) scale(${scale})`);
+  let labelsFitted = false;
   const fit = () => {
+    if (!labelsFitted && box.isConnected && box.clientWidth) {
+      for (const node of ng.children) fitNodeLabels(node);
+      labelsFitted = true;
+    }
     const W = box.clientWidth || 800;
     const room = W - 48; // keep the graph clear of the zoom buttons on the right
     // fit the whole graph to the width; below MIN_FIT the text gets too small
@@ -328,6 +333,29 @@ function dagLegend(kinds) {
 
 // ---- node drawers ------------------------------------------------------------------------------
 
+// A table name can be any width. Measure the font in the mounted SVG and
+// reserve space only for badges sharing that line.
+function fitNodeLabels(node) {
+  const width = node.querySelector('.node-bg')?.width.baseVal.value;
+  if (!width) return;
+  const badges = Array.from(node.querySelectorAll('.nbadge'), (badge) => badge.transform.baseVal.getItem(0).matrix);
+  for (const label of node.querySelectorAll('.node-title, .node-sub, .node-meta')) {
+    const baseline = label.y.baseVal.getItem(0).value;
+    const badge = badges.find((origin) => baseline >= origin.f && baseline <= origin.f + 17);
+    const space = (badge?.e ?? width) - label.x.baseVal.getItem(0).value - 8;
+    if (label.getComputedTextLength() <= space) continue;
+    const chars = Array.from(label.textContent);
+    let start = 0, end = chars.length;
+    while (start + 1 < end) {
+      const middle = Math.floor((start + end) / 2);
+      label.textContent = chars.slice(0, middle).join('') + '…';
+      if (label.getComputedTextLength() <= space) start = middle;
+      else end = middle;
+    }
+    label.textContent = start ? chars.slice(0, start).join('') + '…' : '';
+  }
+}
+
 function badge(g, x, y, text, cls, anchorEnd) {
   const w = text.length * 6.6 + 14;
   const bx = anchorEnd ? x - w : x;
@@ -345,13 +373,13 @@ export function drawTableNode(g, n, W, H) {
   const ic = s('g', { class: 'node-icon', transform: 'translate(12,11)' });
   ic.append(s('rect', { width: 28, height: 20, rx: 4 }), s('text', { x: 14, y: 13.5, 'text-anchor': 'middle' }, KIND_SHORT[n.kind] || '•'));
   g.append(ic);
-  g.append(s('text', { class: 'node-title', x: 48, y: 25 }, trunc(n.name, showLayer ? 18 : 22)));
-  if (showLayer) badge(g, W - 10, 11, n.layer.toUpperCase(), 'layer layer-' + n.layer, true);
+  g.append(s('text', { class: 'node-title', x: 48, y: 25 }, n.name));
+  if (showLayer) badge(g, W - 10, 30, n.layer.toUpperCase(), 'layer layer-' + n.layer, true);
   let sub = KIND_LABEL[n.kind] || n.kind || '';
   if (n.kind === 'external') sub = '↗ from ' + (n.pipeline || 'another pipeline');
   if (n.kind === 'external' && n.direction === 'down') sub = '↘ read by ' + (n.pipeline || 'another pipeline');
   if (n.kind === 'source' && n.format) sub = `Source · ${n.format}`;
-  g.append(s('text', { class: 'node-sub', x: 48, y: 40 }, trunc(sub, 30)));
+  g.append(s('text', { class: 'node-sub', x: 48, y: 43 }, trunc(sub, 30)));
   // bottom line: metrics and decision
   const parts = [];
   if (n.kind === 'source') parts.push(n.error ? 'read failed' : n.backlog == null ? 'backlog unknown' : n.backlog > 0 ? `${countUnit(n.backlog, n.backlog_unit)} waiting` : 'no backlog');
@@ -373,7 +401,7 @@ export function drawPipelineNode(g, n, W, H) {
   g.append(s('rect', { class: 'node-bg', width: W, height: H, rx: 8 }));
   g.append(s('rect', { class: 'node-strip', width: 4, height: H - 12, x: 0, y: 6, rx: 2 }));
   if (stateClass(n.status) === 'running') g.append(s('rect', { class: 'node-pulse', width: W, height: H, rx: 8 }));
-  g.append(s('text', { class: 'node-title', x: 14, y: 24 }, trunc(n.name, 20)));
+  g.append(s('text', { class: 'node-title', x: 14, y: 24 }, n.name));
   badge(g, W - 10, 11, label({}, n.status || 'idle').toUpperCase(), 'state st-' + stateClass(n.status), true);
   g.append(s('text', { class: 'node-sub', x: 14, y: 44 }, trunc(n.sub || '', 34)));
   g.append(s('text', { class: 'node-meta', x: 14, y: H - 11 }, trunc(n.meta || '', 36)));
