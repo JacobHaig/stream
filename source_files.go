@@ -70,7 +70,7 @@ func fileOptions(opts map[string]string) (files.Format, []files.Option, error) {
 			if n == 0 || n != len(v) {
 				return f, nil, fmt.Errorf("%s must be one character, not %q", k, v)
 			}
-			reader = append(reader, format.CSVComma(r))
+			reader = append(reader, format.CSVDelimiter(r))
 		}
 	}
 	if len(reader) > 0 {

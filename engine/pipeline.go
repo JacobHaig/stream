@@ -44,18 +44,6 @@ type planned struct{ p *plan.Pipeline }
 func (p planned) Name() string                  { return p.p.Name }
 func (p planned) Plan() (*plan.Pipeline, error) { return p.p, nil }
 
-// RefreshPolicy is the key of the plan.Table property (SQL TBLPROPERTIES)
-// that says what happens when the table's definition changes:
-// "recompute" (the default) recomputes the table by difference;
-// "new_data_only" applies the new definition to new data only.
-const RefreshPolicy = "refresh_policy"
-
-// The values of the RefreshPolicy property.
-const (
-	PolicyRecompute   = "recompute"
-	PolicyNewDataOnly = "new_data_only"
-)
-
 // program is one compiled form of a pipeline: what a runner runs.
 type program struct {
 	build func() (*dataflow.Graph, error)
@@ -63,7 +51,7 @@ type program struct {
 	dynamic bool
 	storage string            // the lake the tables and the catalog live in
 	tables  []*plan.TableInfo // topological order
-	policy  map[string]string // table -> RefreshPolicy value
+	policy  map[string]plan.RefreshPolicy
 }
 
 func (p *program) table(name string) *plan.TableInfo {
@@ -92,8 +80,9 @@ func check(p Pipeline) error {
 			return fmt.Errorf("pipeline %s: Plan returned nil", p.Name())
 		}
 		for _, t := range pp.Tables {
-			if v := t.Properties[RefreshPolicy]; v != "" && v != PolicyRecompute && v != PolicyNewDataOnly {
-				return fmt.Errorf("pipeline %s: table %s: %s = %q: want %q or %q", p.Name(), t.Name, RefreshPolicy, v, PolicyRecompute, PolicyNewDataOnly)
+			if policy := plan.RefreshPolicy(t.Properties[plan.RefreshPolicyProperty]); policy != "" && !policy.Known() {
+				return fmt.Errorf("pipeline %s: table %s: %s = %q: want %q or %q", p.Name(), t.Name,
+					plan.RefreshPolicyProperty, policy, plan.RefreshRecompute, plan.RefreshNewDataOnly)
 			}
 		}
 		return nil
@@ -121,9 +110,9 @@ func compile(ctx context.Context, p Pipeline, schemaOf sourceSchemaFunc, stored 
 		if err != nil {
 			return nil, err
 		}
-		policy := map[string]string{}
+		policy := map[string]plan.RefreshPolicy{}
 		for _, t := range pp.Tables {
-			policy[t.Name] = t.Properties[RefreshPolicy]
+			policy[t.Name] = plan.RefreshPolicy(t.Properties[plan.RefreshPolicyProperty])
 		}
 		return &program{
 			build:   func() (*dataflow.Graph, error) { return prog.NewGraph(), nil },

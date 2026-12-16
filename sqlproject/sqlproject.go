@@ -5,12 +5,15 @@
 // in the same project store their tables in one lake and may read each
 // other's tables by name; LoadDir does the wiring that this needs.
 //
-// Use package stream's LoadSQLDir for a single pipeline. Use
+// For a single pipeline, use stream.NewPipeline and its LoadSQLDir. Use
 // server.FromConfig, or the `stream serve` command, to run a project as a
 // service with triggers.
 package sqlproject
 
 import (
+	"path/filepath"
+	"slices"
+
 	// The internal package of the same name does the work. It is shared
 	// with server.FromConfig and the stream command, so that every front
 	// end wires cross-pipeline table references the same way.
@@ -27,9 +30,11 @@ import (
 // they are called; its triggers are for `stream serve` and are ignored
 // here.
 //
-// Tables are stored at storage/<table>, so a table name is unique across
-// the project. An empty storage means the project's own: the storage of
-// its stream.yaml, else dir/_lake. A query may read a table of another
+// opts apply to every pipeline, as they do in stream.NewPipeline.
+//
+// Tables are stored at <storage>/<table>, so a table name is unique across
+// the project. Without stream.Storage, the storage is the project's own:
+// that of its stream.yaml, else dir/_lake. A query may read a table of another
 // pipeline by its name: it reads that table's change feed, so each run
 // reads only what is new, and the engine runs the pipelines in dependency
 // order. Add them to one engine in any order.
@@ -39,19 +44,25 @@ import (
 //
 // Syntax errors in every file, and tables defined twice, are reported
 // together. Binding errors are reported when a pipeline is planned.
-func LoadDir(dir, storage string) ([]*stream.Pipeline, error) {
+func LoadDir(dir string, opts ...stream.PipelineOption) ([]*stream.Pipeline, error) {
 	cfg, err := config.Discover(dir)
 	if err != nil {
 		return nil, err
 	}
+	// The project needs the storage and the opener itself, to wire the
+	// pipelines together: read them off a pipeline that has the options.
+	given := stream.NewPipeline(filepath.Base(cfg.Dir), opts...)
+	storage := given.Storage()
 	if storage == "" {
 		storage = cfg.Storage
+		opts = append(slices.Clone(opts), stream.Storage(storage))
 	}
 	specs := make([]project.Spec, len(cfg.Pipelines))
 	for i, p := range cfg.Pipelines {
 		specs[i] = project.Spec{Name: p.Name, Files: p.Files}
 	}
-	pr, err := project.Load(project.Options{Root: cfg.Dir, Storage: storage}, specs)
+	pr, err := project.Load(project.Options{Root: cfg.Dir, Storage: storage,
+		Opener: given.Opener(), PipelineOptions: opts}, specs)
 	if err != nil {
 		return nil, err
 	}

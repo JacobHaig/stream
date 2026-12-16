@@ -46,7 +46,7 @@ In `reports.sql`, `FROM orders` names a table of another pipeline. One call
 loads all three pipelines and wires that up:
 
 ```go
-pipelines, err := sqlproject.LoadDir(filepath.Join(dir, "pipelines"), lake)
+pipelines, err := sqlproject.LoadDir(filepath.Join(dir, "pipelines"), stream.Storage(lake))
 ```
 
 [`sqlproject.LoadDir`](../../sqlproject) treats every folder of `.sql`

@@ -49,7 +49,8 @@ func TestGoAndSQLBuildTheSamePlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sqlPipeline, err := stream.LoadSQLDir("testdata/medallion")
+	sqlPipeline := stream.NewPipeline("medallion")
+	err = sqlPipeline.LoadSQLDir("testdata/medallion")
 	if err != nil {
 		t.Fatal(err)
 	}

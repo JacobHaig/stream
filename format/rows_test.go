@@ -246,7 +246,7 @@ func TestCSVRows(t *testing.T) {
 	}
 
 	// Widening after the sample, then a conflict with its line number.
-	rr = CSVRows(strings.NewReader("a;b\n1;x\n2.5;y\nnope;z\n"), CSVSampleRows(1), CSVComma(';'))
+	rr = CSVRows(strings.NewReader("a;b\n1;x\n2.5;y\nnope;z\n"), CSVSampleRows(1), CSVDelimiter(';'))
 	r1, _ := rr.Next()
 	r2, _ := rr.Next()
 	if r1 != row.Make(row.Int(1), row.String("x")) || r2 != row.Make(row.Float(2.5), row.String("y")) || rr.Schema().String() != "a float, b string" {

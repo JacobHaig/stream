@@ -147,7 +147,7 @@ func changedInputs(prog *program, stored map[string]tableMeta, t *plan.TableInfo
 	return sources
 }
 
-func decideTable(t *plan.TableInfo, stored map[string]tableMeta, committed bool, policy string, changed []string) tableDecision {
+func decideTable(t *plan.TableInfo, stored map[string]tableMeta, committed bool, policy plan.RefreshPolicy, changed []string) tableDecision {
 	d := tableDecision{table: t.Name}
 	if !committed {
 		d.decision, d.reason = DecisionNew, "first run"
@@ -155,7 +155,7 @@ func decideTable(t *plan.TableInfo, stored map[string]tableMeta, committed bool,
 	}
 	m, ok := stored[t.Name]
 	if !ok {
-		if policy == PolicyNewDataOnly {
+		if policy == plan.RefreshNewDataOnly {
 			d.decision, d.reason = DecisionNewDataOnly, "new table; refresh_policy = new_data_only, so it starts with new data only"
 			return d
 		}
@@ -177,7 +177,7 @@ func decideTable(t *plan.TableInfo, stored map[string]tableMeta, committed bool,
 		if m.Definition == t.Definition {
 			why = fmt.Sprintf("an input changed (%s)", strings.Join(changed, ", "))
 		}
-		if policy == PolicyNewDataOnly {
+		if policy == plan.RefreshNewDataOnly {
 			d.decision, d.reason = DecisionNewDataOnly, why+"; refresh_policy = new_data_only: the new definition applies to new data only"
 			return d
 		}
@@ -478,7 +478,7 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 		if err != nil && from == nil && errors.Is(err, storage.ErrNotExist) {
 			return nil, permanent(fmt.Errorf("recompute (%s): source %s cannot replay its history: %w; "+
 				"set the table property %s = '%s' on the changed tables to apply their new definition to new data only, or run a full refresh",
-				rec.Recompute, src.Name(), err, RefreshPolicy, PolicyNewDataOnly))
+				rec.Recompute, src.Name(), err, plan.RefreshPolicyProperty, plan.RefreshNewDataOnly))
 		}
 		return b, err
 	}

@@ -54,8 +54,8 @@ func TestRunAfterGoAPIKeepsTheFingerprint(t *testing.T) {
 
 			// A user's own program, over the same .sql files.
 			t.Chdir(dir)
-			p, err := stream.LoadSQLDir(filepath.Join(dir, "pipelines", "ingest"), stream.Storage(lake))
-			if err != nil {
+			p := stream.NewPipeline("ingest", stream.Storage(lake))
+			if err := p.LoadSQLDir(filepath.Join(dir, "pipelines", "ingest")); err != nil {
 				t.Fatal(err)
 			}
 			e := engine.New(engine.Checkpoints(filepath.Join(lake, checkpointsDir)),
