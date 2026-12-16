@@ -149,7 +149,7 @@ func MeasureAllocations() Option { return func(cfg *config) { cfg.measureAlloc =
 // is the table's: seven days by default.
 //
 // This is the default for every pipeline of the engine. A pipeline that
-// says otherwise, with WithLineage or in its own definition
+// says otherwise, with Lineage or in its own definition
 // (stream.CaptureLineage, or lineage.capture in stream.yaml), wins.
 func CaptureLineage() Option { return func(cfg *config) { cfg.lineage = true } }
 
@@ -363,7 +363,7 @@ type pipelineDef struct {
 	budget    budget.Budget
 	budgetSet bool
 	// lineage says the pipeline's epochs record what they read. Add
-	// resolves it; before that it holds what WithLineage gave, and
+	// resolves it; before that it holds what Lineage gave, and
 	// lineageSet says that it was given.
 	lineage    bool
 	lineageSet bool

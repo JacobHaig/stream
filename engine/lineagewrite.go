@@ -38,10 +38,10 @@ type capturingPipeline interface {
 	LineageCapture() (capture, declared bool)
 }
 
-// WithLineage turns the recording of file lineage on or off for one
+// Lineage turns the recording of file lineage on or off for one
 // pipeline, over what its definition says and over the engine's default
 // (CaptureLineage).
-func WithLineage(capture bool) PipelineOption {
+func Lineage(capture bool) PipelineOption {
 	return func(def *pipelineDef) { def.lineage, def.lineageSet = capture, true }
 }
 
