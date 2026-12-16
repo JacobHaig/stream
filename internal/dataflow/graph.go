@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"time"
 
@@ -193,14 +194,16 @@ func (g *Graph) ExecGiven(ctx context.Context, sources map[NodeID]any, given map
 	return g.exec(ctx, sources, given, nil)
 }
 
-// ContinueGiven feeds another chunk of stored tables to a recompute.
-// The first call to ExecGiven already read the external sources.
-func (graph *Graph) ContinueGiven(ctx context.Context, given map[NodeID]any) (*Result, error) {
+// ContinueRecompute keeps the audit results of earlier chunks. A table
+// applying its new definition only to fresh input starts its audit here.
+func (graph *Graph) ContinueRecompute(ctx context.Context, sources, given map[NodeID]any, newDataOnly []string) (*Result, error) {
 	for _, table := range graph.tables {
-		table.setPart(recomputePart)
+		if !slices.Contains(newDataOnly, table.Name()) {
+			table.setPart(recomputePart)
+		}
 	}
 	defer graph.resetParts()
-	return graph.exec(ctx, nil, given, nil)
+	return graph.exec(ctx, sources, given, nil)
 }
 
 // exec runs the nodes once. round is the epoch they run a part of, nil

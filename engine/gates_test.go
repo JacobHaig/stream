@@ -727,3 +727,27 @@ func TestQuarantineAcrossRecomputeChunks(t *testing.T) {
 		t.Fatalf("after next epoch quarantine %v, want %v", got, want)
 	}
 }
+
+func TestQuarantineWithMixedRefreshPolicies(t *testing.T) {
+	lake := newLake(t)
+	build := func(updated bool) *dyn.Pipeline {
+		pipeline := bronzeOnly(lake, dyn.Expect("valid", "id > 0", dyn.Quarantine))
+		condition := "id > 0"
+		var options []dyn.TableOption
+		if updated {
+			condition = "id > 1"
+			options = append(options, dyn.RefreshPolicy(dyn.RefreshNewDataOnly))
+		}
+		pipeline.StreamingTable("silver", pipeline.ReadTable("bronze").Select("id").Where(condition), options...)
+		pipeline.MaterializedView("gold", pipeline.ReadTable("silver").GroupBy().Agg(dyn.Count().As("n")))
+		return pipeline
+	}
+	lake.drop(`{"id":0}`, `{"id":1}`)
+	lake.mustRun(build(false))
+	lake.drop(`{"id":2}`)
+	lake.mustRun(build(true))
+	want := map[string]int64{"_rules=valid:string id=0:int": 1}
+	if got := quarantineRows(t, lake, "bronze"); !maps.Equal(got, want) {
+		t.Fatalf("quarantine %v, want %v", got, want)
+	}
+}

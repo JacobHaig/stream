@@ -482,7 +482,7 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 		}
 		return b, err
 	}
-	exec := func(rangeOf func(sourceRange) (from, to []byte)) (*dataflow.Result, error) {
+	exec := func(rangeOf func(sourceRange) (from, to []byte), newDataOnly []string) (*dataflow.Result, error) {
 		batches := map[dataflow.NodeID]any{}
 		for _, src := range graph.Sources() {
 			rng, ok := rec.Sources[src.Name()]
@@ -499,6 +499,9 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 			}
 			batches[src.ID()] = b
 		}
+		if len(newDataOnly) > 0 {
+			return graph.ContinueRecompute(ctx, batches, nil, newDataOnly)
+		}
 		return graph.Exec(ctx, batches)
 	}
 
@@ -514,7 +517,7 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 	contents := map[string]dataflow.RowBatch{}
 	fresh := map[string]dataflow.RowBatch{}
 	if len(rec.Recompute.NewDataOnly) == 0 {
-		res, err = exec(func(s sourceRange) ([]byte, []byte) { return nil, s.To })
+		res, err = exec(func(s sourceRange) ([]byte, []byte) { return nil, s.To }, nil)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -526,11 +529,11 @@ func (r *runner) executeRecompute(ctx context.Context, rec offsetRecord, attempt
 			contents[t.Name()] = dataflow.RowBatch{Schema: output.Schema, Rows: zset.Consolidate(output.Rows)}
 		}
 	} else {
-		hist, err := exec(func(s sourceRange) ([]byte, []byte) { return nil, s.From })
+		hist, err := exec(func(s sourceRange) ([]byte, []byte) { return nil, s.From }, nil)
 		if err != nil {
 			return nil, nil, err
 		}
-		res, err = exec(func(s sourceRange) ([]byte, []byte) { return s.From, s.To })
+		res, err = exec(func(s sourceRange) ([]byte, []byte) { return s.From, s.To }, rec.Recompute.NewDataOnly)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -852,7 +855,7 @@ func (r *runner) recomputePart(ctx context.Context, rec offsetRecord, prog *prog
 			run, err = g.ExecGiven(ctx, batches, in)
 			batches = nil
 		} else {
-			run, err = g.ContinueGiven(ctx, in)
+			run, err = g.ContinueRecompute(ctx, nil, in, nil)
 		}
 		if err != nil {
 			return nil, nil, true, err
