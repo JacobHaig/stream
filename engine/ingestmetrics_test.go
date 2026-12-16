@@ -65,3 +65,20 @@ func TestFailedPlanningReportsFileRetries(t *testing.T) {
 	}
 	t.Fatal("missing failure event")
 }
+
+func TestRecomputeCountsSkippedInputOnce(t *testing.T) {
+	lake := newLake(t)
+	build := func(rules ...dyn.TableOption) *dyn.Pipeline {
+		pipeline := dyn.NewPipeline("ingest", dyn.Storage(lake.storage))
+		pipeline.StreamingTable("bronze", pipeline.ReadFiles("raw", lake.landing, dyn.JSON, dyn.IngestMode(dyn.Permissive)), rules...)
+		return pipeline
+	}
+	lake.drop(`{"id":1}`)
+	lake.mustRun(build())
+	lake.drop(`{"id":2}`, `broken`)
+	lake.mustRun(build(dyn.Expect("valid", "id > 0", dyn.Drop)))
+	event := lastCommit(t, lake.ckpt, "ingest")
+	if event.Cause != CauseRecompute || len(event.Sources) != 1 || event.Sources[0].SkippedRecords != 1 {
+		t.Fatalf("cause %q, sources %+v, want a recompute with one skipped record", event.Cause, event.Sources)
+	}
+}

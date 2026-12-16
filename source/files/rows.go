@@ -150,6 +150,7 @@ type RowsSource struct {
 }
 
 type epochCache struct {
+	skips    *ingeststats.Counts
 	from, to []byte
 	rows     zset.Batch[row.Row]
 }
@@ -348,6 +349,14 @@ func (src *RowsSource) latest(ctx context.Context, from []byte, limited config) 
 	if len(plan.files) == 0 {
 		return from, nil
 	}
+	// Planning may decode a different range from the one a recompute
+	// consumes. Charge retries immediately and skips only on a cache hit.
+	var planned *ingeststats.Counts
+	if counts := ingeststats.From(ctx); counts != nil && !plan.split {
+		planned = new(ingeststats.Counts)
+		ctx = planned.Context(ctx)
+		defer func() { counts.Retries.Add(planned.Retries.Load()) }()
+	}
 	skips := skipCounter{onSkip: src.cfg.onSkip}
 	skips.reportRecordsTo(ctx, src.cfg, &src.skips, src.name)
 	var rows zset.Batch[row.Row]
@@ -388,7 +397,7 @@ func (src *RowsSource) latest(ctx context.Context, from []byte, limited config) 
 	if !plan.split {
 		// A file read in pieces is read again as the epoch runs: keeping
 		// its rows here is the memory the pieces exist to avoid.
-		src.cache = &epochCache{from: slices.Clone(from), to: upto, rows: rows}
+		src.cache = &epochCache{from: slices.Clone(from), to: upto, rows: rows, skips: planned}
 	}
 	src.pinned = end
 	src.mu.Unlock()
@@ -582,8 +591,13 @@ func (src *RowsSource) nextEpoch(ctx context.Context, from []byte, base *row.Sch
 	if p != nil && bytes.Equal(p.from, from) {
 		select {
 		case <-p.done:
-			if p.err == nil && slices.Equal(p.files, files) && sameSchema(p.base, base) {
-				ingeststats.From(ctx).Include(&p.counts)
+			matched := slices.Equal(p.files, files) && sameSchema(p.base, base)
+			counts := ingeststats.From(ctx)
+			if matched && counts != nil {
+				counts.Retries.Add(p.counts.Retries.Load())
+			}
+			if p.err == nil && matched {
+				counts.IncludeSkips(&p.counts)
 				for _, bad := range p.skipped {
 					skips.add(bad)
 				}
@@ -684,6 +698,7 @@ func (src *RowsSource) readEpoch(ctx context.Context, from, upto []byte, emit fu
 		return emit(dataflow.RowBatch{Schema: end.Schema, Rows: rows})
 	}
 	if cached != nil {
+		ingeststats.From(ctx).IncludeSkips(cached.skips)
 		if err := send(cached.rows); err != nil {
 			return err
 		}

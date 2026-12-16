@@ -25,12 +25,11 @@ func From(ctx context.Context) *Counts {
 	return counts
 }
 
-// Include attributes work done ahead to the attempt that used the result.
-func (counts *Counts) Include(ahead *Counts) {
-	if counts == nil {
+// IncludeSkips counts only skipped input from a decode whose rows were used.
+func (counts *Counts) IncludeSkips(ahead *Counts) {
+	if counts == nil || ahead == nil {
 		return
 	}
-	counts.Retries.Add(ahead.Retries.Load())
 	counts.Records.Add(ahead.Records.Load())
 	counts.Segments.Add(ahead.Segments.Load())
 	counts.Files.Add(ahead.Files.Load())
