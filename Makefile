@@ -9,8 +9,16 @@
 #   LABEL=word      name added to a saved benchmark record
 #   FUZZTIME=30s    time per fuzz target
 #
-# On Windows, install GNU make (scoop install make) and run it from Git Bash,
-# or use the mingw32-make that comes with Strawberry Perl.
+# On Windows, install GNU make (scoop install make) and Git for Windows. make
+# then works from cmd, PowerShell and Git Bash.
+
+# The recipes need sh, awk, rm and other Unix tools. Git for Windows ships them
+# in usr/bin, which cmd and PowerShell do not have on PATH, so add it here.
+ifeq ($(OS),Windows_NT)
+GIT_ROOT := $(firstword $(subst /mingw64/, ,$(subst $() ,?,$(shell git --exec-path))))
+export PATH := $(subst /,\,$(subst ?, ,$(GIT_ROOT)))\usr\bin;$(PATH)
+SHELL := sh.exe
+endif
 
 GO       ?= go
 EXE      := $(shell $(GO) env GOEXE)
