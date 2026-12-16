@@ -231,6 +231,7 @@ type pipe struct {
 	request     *request // an update asked for, not started yet
 	queued      *observe.Queued
 	cancel      context.CancelFunc // of the running or queued update
+	updateCtx   context.Context    // of the running or queued update
 	canceled    bool               // cancel was asked for the current update
 	waiting     string
 	lastErr     string
@@ -1021,7 +1022,7 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 	info := p.info
 	uctx, cancel := context.WithCancel(hard)
 	defer cancel()
-	p.cancel = cancel
+	p.cancel, p.updateCtx = cancel, uctx
 	if req.fullRefresh {
 		p.refreshing = true
 	}
@@ -1029,14 +1030,9 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 
 	if info.CompileError != "" {
 		// The input may be there now: compile again for the flows' plans.
-		// When it still cannot be compiled, say why. The update runs
-		// either way, but its flows will have no plan to show, so a
-		// silent failure here is what an unexplained update looks like
-		// later. It is logged at debug because a pipeline waiting for
-		// its first input repeats it on every poll.
-		if ni, err := s.Redescribe(uctx, p.name); err == nil {
-			info = ni
-		} else {
+		// It may also arrive just after this, so describeLate looks again
+		// once the engine has compiled the pipeline.
+		if _, err := s.Redescribe(uctx, p.name); err != nil {
 			s.cfg.log.Debug("schedule: no compiled plan for this update",
 				"pipeline", p.name, "compile_error", info.CompileError, "error", err)
 		}
@@ -1134,7 +1130,7 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 	// plan yet; one whose schema changed has a stale one. Describe it again
 	// so the next updates show their plans and operators.
 	s.mu.Lock()
-	stale := info.CompileError != ""
+	stale := p.info.CompileError != ""
 	s.mu.Unlock()
 	if u, ok := s.rec.Last(p.name); ok && u.ID > 0 && len(u.SchemaChanges) > 0 {
 		stale = true
@@ -1241,6 +1237,7 @@ func (s *Service) handleEvent(ev engine.Event) {
 		}
 		p.planned[ev.Epoch] = ev.Sources
 		s.mu.Unlock()
+		s.describeLate(p)
 	case engine.EventEpochCommitted:
 		var tables []string
 		var rows int64
@@ -1286,6 +1283,32 @@ func (s *Service) handleEvent(ev engine.Event) {
 	case engine.EventBudgetUsage, engine.EventBudgetWarned, engine.EventBudgetThrottled,
 		engine.EventBudgetPaused, engine.EventBudgetFailed, engine.EventBudgetResumed:
 		s.handleBudgetEvent(p, ev)
+	}
+}
+
+// describeLate describes a pipeline that had no compiled plan when its
+// update opened, because its input arrived after that. The engine has
+// planned an epoch, so it has compiled the pipeline and the plan can be had.
+//
+// It runs inside the engine's event callback on purpose. An event is
+// written to the log only after the callback returns, so the open update
+// has its plan before the run model can read that the epoch committed or
+// that the update ended. Describing the pipeline after the update is too
+// late: a finished update is not filled in, and would stay in the history
+// with no plan. It costs one compile, the first time input arrives.
+func (service *Service) describeLate(pipeline *pipe) {
+	service.mu.Lock()
+	missing, ctx := pipeline.info.CompileError != "", pipeline.updateCtx
+	service.mu.Unlock()
+	if !missing || ctx == nil {
+		return
+	}
+	info, err := service.Redescribe(ctx, pipeline.name)
+	if err == nil && info.CompileError != "" {
+		err = errors.New(info.CompileError)
+	}
+	if err != nil {
+		service.cfg.log.Warn("schedule: no compiled plan for this update", "pipeline", pipeline.name, "error", err)
 	}
 }
 
