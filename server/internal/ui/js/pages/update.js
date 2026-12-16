@@ -166,6 +166,17 @@ export async function mount(ctx) {
 
     const alerts = [];
     if (u.error) alerts.push(errorBox(u.state === 'canceled' ? 'Canceled' : 'Update failed', u.error));
+    for (const source of u.sources || []) {
+      const skipped = ['record', 'segment', 'file'].flatMap((unit) => {
+        const count = source[`skipped_${unit}s`];
+        return count ? [plural(count, unit)] : [];
+      });
+      if (!source.retries && !skipped.length) continue;
+      const details = [];
+      if (skipped.length) details.push('Skipped ' + skipped.join(', '));
+      if (source.retries) details.push(plural(source.retries, 'read retry', 'read retries'));
+      alerts.push(h('div', { class: 'warn-box' }, h('b', null, source.name), ' · ', details.join(' · ')));
+    }
     if (u.epochs_elided) alerts.push(h('div', { class: 'warn-box', style: { borderColor: 'var(--border)', background: 'var(--surface-raised)' } },
       h('b', null, `${plural(u.epochs_elided, 'epoch')} not shown. `),
       `This update ran epochs ${u.first_epoch ?? '?'} to ${u.last_epoch ?? '?'}; the first and last 50 are kept${u.events_elided ? `, and ${plural(u.events_elided, 'event')} in between are left out` : ''}.`));
