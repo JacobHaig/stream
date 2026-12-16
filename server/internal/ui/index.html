@@ -6,31 +6,39 @@
 <meta name="darkreader-lock">
 <meta name="color-scheme" content="dark light">
 <title>stream · pipelines</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%235b9cff'/%3E%3Cpath d='M7 20c4 0 4-8 9-8s5 8 9 8' stroke='white' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M6 14c7 0 9-10 20-5M6 20c7 0 9-10 20-5M6 26c7 0 9-10 20-5' stroke='white' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
 <script src="js/theme.js"></script>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
+<dialog id="menu" aria-label="Navigation"></dialog>
 <div class="app">
   <aside class="sidebar" aria-label="Navigation">
     <div class="brand">
-      <span class="logo"><svg width="16" height="16" viewBox="0 0 32 32" aria-hidden="true"><path d="M3 20c5 0 5-9 13-9s8 9 13 9" stroke="white" stroke-width="4" fill="none" stroke-linecap="round"/></svg></span>
-      <span>stream<small id="brand-sub">pipelines console</small></span>
+      <span class="logo"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><path d="M6 14c7 0 9-10 20-5M6 20c7 0 9-10 20-5M6 26c7 0 9-10 20-5" stroke="white" stroke-width="2.8" fill="none" stroke-linecap="round"/></svg></span>
+      <span class="brand-name">stream<small id="brand-sub">pipelines console</small></span>
+      <button class="icon-btn" id="menu-close" aria-label="Close navigation">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13"/></svg>
+      </button>
     </div>
-    <nav class="nav" id="nav-main"></nav>
+    <nav class="nav" id="nav-main" aria-label="Workspace"></nav>
     <div class="nav-head"><span>Pipelines</span></div>
-    <nav class="nav" id="nav-pipelines"></nav>
+    <nav class="nav" id="nav-pipelines" aria-label="Pipelines"></nav>
     <div class="sidebar-foot">
-      <a href="#/styleguide">Style guide</a>
+      <a href="#/styleguide" data-id="styleguide">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="12" height="12" rx="2"/><path d="M2 7h12M7 7v7"/></svg>Style guide</a>
       <span id="sidebar-foot"></span>
     </div>
   </aside>
   <div class="main">
     <header class="topbar">
-      <div class="crumbs" id="crumbs"></div>
+      <button class="icon-btn" id="menu-open" aria-label="Open navigation" aria-haspopup="dialog" aria-controls="menu">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 3h14M1 8h14M1 13h14"/></svg>
+      </button>
+      <nav class="crumbs" id="crumbs" aria-label="Breadcrumb"></nav>
       <div class="top-actions">
         <span class="fixture-flag" id="fixture-flag" hidden title="Data comes from recorded fixtures, not a running server">FIXTURES</span>
-        <span class="live live-connecting" id="live" title="Live updates"><i></i><span>Connecting</span></span>
+        <span class="live live-connecting" id="live" role="status" title="Live updates"><i></i><span>Connecting</span></span>
         <button class="icon-btn" id="theme-btn" title="Toggle theme" aria-label="Toggle theme"></button>
       </div>
     </header>

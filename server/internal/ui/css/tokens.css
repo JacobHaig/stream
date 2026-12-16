@@ -77,10 +77,10 @@
   /* ---- layout ----------------------------------------------------------- */
 
   --sidebar-width: 232px;
-  --topbar-height: 48px;
+  --topbar-height: 52px;
   --content-max: 1760px;
-  --control-height: 30px;
-  --control-height-sm: 26px;
+  --control-height: 34px;
+  --control-height-sm: 28px;
   --row-height: 34px;
   --row-height-dense: 28px;
 
@@ -125,7 +125,7 @@
   --text-primary: light-dark(#111823, #e8edf4);
   --text-secondary: light-dark(#3a4653, #b6c2d1);
   --text-muted: light-dark(#596577, #8d9cb0);
-  --text-faint: light-dark(#67727f, #7e8da1);
+  --text-faint: light-dark(#606d7c, #8d9cb0);
   --text-inverse: light-dark(#ffffff, #0b0e13);
   /* A filled button is bright in dark and deep in light, so its label flips
      with it: white on the light theme's blue, near-black on the dark

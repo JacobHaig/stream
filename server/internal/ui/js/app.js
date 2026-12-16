@@ -22,12 +22,12 @@ const content = document.getElementById('content');
 const crumbsEl = document.getElementById('crumbs');
 
 const NAV = [
-  ['pipelines', 'Pipelines', 'M2 4h12M2 8h12M2 12h7'],
+  ['pipelines', 'Pipelines', 'M1.5 6h4v4h-4zM10.5 1.5h4v4h-4zM10.5 10.5h4v4h-4zM5.5 8H8M10.5 3.5H8v9h2.5'],
   ['catalog', 'Catalog', 'M3 4c0-1.1 2.2-2 5-2s5 .9 5 2-2.2 2-5 2-5-.9-5-2zM3 8c0 1.1 2.2 2 5 2s5-.9 5-2M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4'],
-  ['workloads', 'Workloads', 'M2 13V8m4 5V4m4 9V6m4 7V2'],
-  ['metrics', 'Metrics', 'M2 12l3-4 3 2 3-5 3 3'],
-  ['events', 'Event log', 'M3 3h10v10H3zM5.5 6h5M5.5 8.5h5M5.5 11h3'],
   ['editor', 'Editor', 'M2 4.5h4M10 4.5h4M2 11.5h4M10 11.5h4M8 2.5v4M8 9.5v4M6 4.5a2 2 0 1 0 4 0 2 2 0 1 0-4 0M6 11.5a2 2 0 1 0 4 0 2 2 0 1 0-4 0'],
+  ['workloads', 'Workloads', 'M2 13V8m4 5V4m4 9V6m4 7V2'],
+  ['metrics', 'Metrics', 'M1 8h3l2-6 3.5 12L12 8h3'],
+  ['events', 'Event log', 'M3 1.5h10v13H3zM5.5 5h5M5.5 8h5M5.5 11h3'],
 ];
 
 const ROUTES = [
@@ -89,7 +89,10 @@ async function route() {
   const r = parse();
   if (current && current.inst && current.inst.destroy) current.inst.destroy();
   current = null;
-  for (const a of document.querySelectorAll('#nav-main a')) a.classList.toggle('active', !!r && a.dataset.id === r.nav);
+  for (const link of document.querySelectorAll('.sidebar a[data-id]')) {
+    highlightLink(link, link.dataset.id === r?.nav);
+  }
+  window.scrollTo(0, 0);
   highlightPipelineNav(r && r.args && r.args.pipeline);
   clear(content);
   if (!r) {
@@ -104,13 +107,13 @@ async function route() {
   current = { route: r, token };
   try {
     const inst = await r.page.mount({ ...ctx, args: r.args || {}, query: r.query });
-    if (current.token !== token) { inst && inst.destroy && inst.destroy(); return; }
+    if (current?.token !== token) { inst && inst.destroy && inst.destroy(); return; }
     current.inst = inst;
     clear(holder);
     holder.append(inst.el);
   } catch (e) {
     console.error(e);
-    if (current.token !== token) return;
+    if (current?.token !== token) return;
     clear(holder);
     holder.append(pageError(e));
   }
@@ -119,9 +122,34 @@ async function route() {
 
 // ---- sidebar ---------------------------------------------------------------------
 
+function highlightLink(link, active) {
+  link.classList.toggle('active', active);
+  if (active) link.setAttribute('aria-current', 'page');
+  else link.removeAttribute('aria-current');
+}
+
 function buildNav() {
+  // Both layouts share one set of links, including live pipeline status.
+  const menu = document.getElementById('menu');
+  const sidebar = document.querySelector('.sidebar');
+  const shell = sidebar.parentElement;
+  const narrow = matchMedia('(max-width: 960px)');
+  document.getElementById('menu-open').addEventListener('click', () => {
+    menu.append(sidebar);
+    menu.showModal();
+  });
+  menu.addEventListener('close', () => shell.prepend(sidebar));
+  menu.addEventListener('click', (event) => {
+    if (event.target === menu || event.target.closest('a, #menu-close')) menu.close();
+  });
+  narrow.addEventListener('change', () => menu.close());
+  window.addEventListener('hashchange', () => menu.close());
+
   const nav = document.getElementById('nav-main');
   for (const [id, labelText, d] of NAV) {
+    if (id === 'pipelines' || id === 'workloads') {
+      nav.append(h('div', { class: 'nav-head' }, id === 'pipelines' ? 'Workspace' : 'Monitoring'));
+    }
     nav.append(h('a', { href: '#/' + id, 'data-id': id },
       s('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' }, s('path', { d })), labelText,
       h('span', { class: 'count', id: 'nav-count-' + id, hidden: true })));
@@ -131,23 +159,27 @@ function buildNav() {
 let pipelineNames = [];
 // setSidebarState recolours one pipeline's dot from a live pipeline event,
 // without waiting for the next list fetch.
-function setSidebarState(p) {
-  const a = document.querySelector(`#nav-pipelines a[data-p="${CSS.escape(p.name)}"]`);
-  if (!a) return;
-  a.title = `${p.name}: ${p.state}`;
-  const d = a.querySelector('.dot');
-  if (d) d.className = 'dot st-' + stateClass(p.state);
+function setSidebarState(pipeline, link = document.querySelector(`#nav-pipelines a[data-p="${CSS.escape(pipeline.name)}"]`)) {
+  if (!link) return;
+  link.title = `${pipeline.name}: ${pipeline.state}`;
+  link.setAttribute('aria-label', link.title);
+  link.querySelector('.dot').className = 'dot st-' + stateClass(pipeline.state);
 }
 
 async function refreshSidebar() {
   try {
     const { pipelines } = await api.pipelines();
     pipelineNames = pipelines.map((p) => p.name);
-    const nav = clear(document.getElementById('nav-pipelines'));
-    for (const p of pipelines) {
-      nav.append(h('a', { class: 'pl', href: '#/pipeline/' + encodeURIComponent(p.name), 'data-p': p.name, title: `${p.name}: ${p.state}` },
-        h('span', { class: 'dot st-' + stateClass(p.state) }), p.name));
+    const nav = document.getElementById('nav-pipelines');
+    const links = Array.from(nav.children);
+    if (links.length !== pipelines.length || links.some((link, index) => link.dataset.p !== pipelineNames[index])) {
+      clear(nav);
+      for (const name of pipelineNames) {
+        nav.append(h('a', { class: 'pl', href: '#/pipeline/' + encodeURIComponent(name), 'data-p': name },
+          h('span', { class: 'dot' }), h('span', { class: 'pl-name' }, name)));
+      }
     }
+    pipelines.forEach((pipeline, index) => setSidebarState(pipeline, nav.children[index]));
     highlightPipelineNav(current && current.route && current.route.args && current.route.args.pipeline);
     const running = pipelines.filter((p) => p.current_update || p.state === 'running').length;
     const wl = document.getElementById('nav-count-workloads');
@@ -161,7 +193,7 @@ async function refreshSidebar() {
 }
 
 function highlightPipelineNav(name) {
-  for (const a of document.querySelectorAll('#nav-pipelines a')) a.classList.toggle('active', a.dataset.p === name);
+  for (const a of document.querySelectorAll('#nav-pipelines a')) highlightLink(a, a.dataset.p === name);
 }
 
 // ---- theme ------------------------------------------------------------------------

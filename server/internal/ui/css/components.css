@@ -73,15 +73,16 @@ button { font: inherit; color: inherit; }
    tallest one in its row is where most of the dashboard's dead space came
    from. A card that should fill its row asks for it with .fill. */
 .grid { display: grid; gap: var(--space-6); align-items: start; }
+.grid > * { min-width: 0; }
 .grid > .fill { align-self: stretch; }
 .g2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .g3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .g4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .g-side { grid-template-columns: minmax(0, 1fr) 340px; }
 .g-side-l { grid-template-columns: 280px minmax(0, 1fr); }
-@media (max-width: 1280px) { .g4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .g-side { grid-template-columns: 1fr; } }
-@media (max-width: 1100px) { .g-side-l { grid-template-columns: 1fr; } }
-@media (max-width: 960px) { .g2, .g3 { grid-template-columns: 1fr; } }
+@media (max-width: 1280px) { .g4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .g-side { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 1100px) { .g-side-l { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 960px) { .g2, .g3 { grid-template-columns: minmax(0, 1fr); } }
 
 /* ---- split pane ------------------------------------------------------------ */
 /* Two panes side by side with a divider; the aside is sticky and scrolls on
@@ -93,7 +94,7 @@ button { font: inherit; color: inherit; }
 .split > .split-pane { min-width: 0; }
 .split > .split-pane.sticky { position: sticky; top: calc(var(--topbar-height) + var(--space-4)); align-self: start; max-height: calc(100vh - var(--topbar-height) - var(--space-8)); overflow: auto; }
 @media (max-width: 1100px) {
-  .split, .split.split-right { grid-template-columns: 1fr; }
+  .split, .split.split-right { grid-template-columns: minmax(0, 1fr); }
   .split > .split-divider { height: 1px; }
   .split > .split-pane.sticky { position: static; max-height: none; }
 }
