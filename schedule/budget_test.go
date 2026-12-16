@@ -254,7 +254,13 @@ func TestBudgetThrottleLengthensTheTrigger(t *testing.T) {
 	if after := len(test.updates("ingest")); after > before+1 {
 		t.Errorf("a throttled pipeline ran %d updates in 250ms with a 10ms trigger", after-before)
 	}
+	// There is no next check while an update runs, and on a busy machine
+	// one may still be running.
 	snapshot, _ := test.svc.Snapshot("ingest")
+	for deadline := time.Now().Add(30 * time.Second); snapshot.NextCheck == nil && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+		snapshot, _ = test.svc.Snapshot("ingest")
+	}
 	if snapshot.NextCheck == nil || time.Until(*snapshot.NextCheck) < 5*time.Second {
 		t.Errorf("next check %v, want it pushed out by the throttle", snapshot.NextCheck)
 	}
