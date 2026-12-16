@@ -23,9 +23,11 @@ func TestRecorderCarriesEpochMetrics(t *testing.T) {
 	handle(engine.Event{Time: at(10), Pipeline: "shop", Type: engine.EventEpochPlanned, Epoch: 1,
 		Sources: []engine.SourceEvent{{Name: "raw", To: []byte(`{"read":2}`)}}})
 	handle(engine.Event{Time: at(12), Pipeline: "shop", Type: engine.EventEpochStarted, Epoch: 1, Attempt: 1})
+	handle(engine.Event{Time: at(14), Pipeline: "shop", Type: engine.EventEpochRetry, Epoch: 1,
+		Sources: []engine.SourceEvent{{Name: "raw", Retries: 2, SkippedFiles: 1}}})
 	handle(engine.Event{Time: at(50), Pipeline: "shop", Type: engine.EventEpochCommitted, Epoch: 1, DurationMS: 38,
 		Sources: []engine.SourceEvent{{Name: "raw", To: []byte(`{"read":2}`),
-			Rows: 400, Bytes: 8192, ReadNS: 20_000_000}},
+			Rows: 400, Bytes: 8192, ReadNS: 20_000_000, Retries: 1, SkippedRecords: 4, SkippedSegments: 2, SkippedFiles: 1}},
 		Nodes: []engine.NodeEvent{
 			{ID: 0, Label: "source raw", Rows: 400},
 			{ID: 4, Label: "group", Rows: 7, RowsIn: 400, StateBytes: 2048,
@@ -56,6 +58,9 @@ func TestRecorderCarriesEpochMetrics(t *testing.T) {
 	src := update.Sources[0]
 	if src.Name != "raw" || src.Rows != 400 || src.Bytes != 8192 || src.Offset != "2 files" {
 		t.Errorf("source read = %+v", src)
+	}
+	if src.Retries != 3 || src.SkippedRecords != 4 || src.SkippedSegments != 2 || src.SkippedFiles != 1 {
+		t.Errorf("ingestion counters = %+v", src)
 	}
 	if src.RowsPerSec != 20000 {
 		t.Errorf("source rate = %v rows/s, want 20000 (400 rows in 20 ms)", src.RowsPerSec)
@@ -97,6 +102,10 @@ func TestRecorderCarriesEpochMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, line := range []string{
+		`stream_source_retries_total{pipeline="shop",source="raw"} 3`,
+		`stream_source_skipped_total{pipeline="shop",source="raw",unit="record"} 4`,
+		`stream_source_skipped_total{pipeline="shop",source="raw",unit="segment"} 2`,
+		`stream_source_skipped_total{pipeline="shop",source="raw",unit="file"} 1`,
 		`stream_epoch_input_rows_per_second{pipeline="shop"} 200`,
 		`stream_epoch_processed_rows_per_second{pipeline="shop"} 10000`,
 		`stream_state_commit_seconds_sum{pipeline="shop",node="4 group"} 0.003`,

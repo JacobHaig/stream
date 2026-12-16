@@ -57,9 +57,13 @@ type SourceRead struct {
 	// cannot say) and ReadNS the time spent reading. The time is in
 	// nanoseconds because a read from a warm local source takes less than
 	// a microsecond, and milliseconds would report it as nothing.
-	Rows   int64 `json:"rows"`
-	Bytes  int64 `json:"bytes"`
-	ReadNS int64 `json:"read_ns"`
+	Rows            int64 `json:"rows"`
+	Bytes           int64 `json:"bytes"`
+	ReadNS          int64 `json:"read_ns"`
+	Retries         int64 `json:"retries,omitempty"`
+	SkippedRecords  int64 `json:"skipped_records,omitempty"`
+	SkippedSegments int64 `json:"skipped_segments,omitempty"`
+	SkippedFiles    int64 `json:"skipped_files,omitempty"`
 	// RowsPerSec is Rows over the time spent reading them.
 	RowsPerSec float64 `json:"rows_per_sec"`
 	// Offset describes the offset the update read up to, such as

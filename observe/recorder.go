@@ -533,6 +533,7 @@ func (r *Recorder) HandleAt(ev engine.Event, position engine.EventPosition) {
 		}
 		u.FlowsDone = 0
 	case engine.EventEpochRetry:
+		ur.readSources(p, ev, m)
 		u.Retries++
 		if m != nil {
 			m.EpochRetries.With(p.name).Inc()
@@ -541,6 +542,7 @@ func (r *Recorder) HandleAt(ev engine.Event, position engine.EventPosition) {
 	case engine.EventEpochCommitted:
 		r.committed(p, ur, ev, now)
 	case engine.EventEpochFailed:
+		ur.readSources(p, ev, m)
 		er := ur.epochRec(ev.Epoch, now)
 		er.failed, er.committed = true, now
 		if len(ev.Stages) > 0 {
@@ -760,32 +762,55 @@ func (r *Recorder) committed(p *pipeRec, ur *updateRec, ev engine.Event, now tim
 	u.FlowsDone = len(u.Flows)
 }
 
-// readSources folds the per-source reads of a committed epoch into the
-// update's totals.
-func (update *updateRec) readSources(pipe *pipeRec, epochEvent engine.Event, metrics *Metrics) {
-	for _, sourceEvent := range epochEvent.Sources {
-		sourceRead, ok := update.sources[sourceEvent.Name]
-		if !ok {
-			sourceRead = &SourceRead{Name: sourceEvent.Name}
-			update.sources[sourceEvent.Name] = sourceRead
-			update.order = append(update.order, sourceEvent.Name)
+// Include retries from failed attempts. A skip only takes effect when
+// the epoch commits, so a replay cannot count the same loss twice.
+func (update *updateRec) readSources(pipe *pipeRec, event engine.Event, metrics *Metrics) {
+	for _, source := range event.Sources {
+		if event.Type != engine.EventEpochCommitted && source.Retries == 0 {
+			continue
 		}
-		sourceRead.Rows += sourceEvent.Rows
-		sourceRead.Bytes += sourceEvent.Bytes
-		sourceRead.ReadNS += sourceEvent.ReadNS
-		if off := DescribeOffset(sourceEvent.To); off != "" {
-			sourceRead.Offset = off
+		total := update.sources[source.Name]
+		if total == nil {
+			total = &SourceRead{Name: source.Name}
+			update.sources[source.Name] = total
+			update.order = append(update.order, source.Name)
 		}
-		update.u.BytesRead += sourceEvent.Bytes
+		total.Retries += source.Retries
+		if metrics != nil && source.Retries > 0 {
+			metrics.SourceRetries.With(pipe.name, source.Name).Add(float64(source.Retries))
+		}
+		if event.Type != engine.EventEpochCommitted {
+			continue
+		}
+		total.SkippedRecords += source.SkippedRecords
+		total.SkippedSegments += source.SkippedSegments
+		total.SkippedFiles += source.SkippedFiles
 		if metrics != nil {
-			if sourceEvent.Rows > 0 {
-				metrics.SourceRowsRead.With(pipe.name, sourceEvent.Name).Add(float64(sourceEvent.Rows))
+			add := func(unit string, count int64) {
+				if count > 0 {
+					metrics.SourceSkipped.With(pipe.name, source.Name, unit).Add(float64(count))
+				}
 			}
-			if sourceEvent.Bytes > 0 {
-				metrics.SourceBytesRead.With(pipe.name, sourceEvent.Name).Add(float64(sourceEvent.Bytes))
+			add("record", source.SkippedRecords)
+			add("segment", source.SkippedSegments)
+			add("file", source.SkippedFiles)
+		}
+		total.Rows += source.Rows
+		total.Bytes += source.Bytes
+		total.ReadNS += source.ReadNS
+		if off := DescribeOffset(source.To); off != "" {
+			total.Offset = off
+		}
+		update.u.BytesRead += source.Bytes
+		if metrics != nil {
+			if source.Rows > 0 {
+				metrics.SourceRowsRead.With(pipe.name, source.Name).Add(float64(source.Rows))
 			}
-			if sourceEvent.ReadNS > 0 {
-				metrics.SourceRead.With(pipe.name, sourceEvent.Name).Observe(float64(sourceEvent.ReadNS) / 1e9)
+			if source.Bytes > 0 {
+				metrics.SourceBytesRead.With(pipe.name, source.Name).Add(float64(source.Bytes))
+			}
+			if source.ReadNS > 0 {
+				metrics.SourceRead.With(pipe.name, source.Name).Observe(float64(source.ReadNS) / 1e9)
 			}
 		}
 	}

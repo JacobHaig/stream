@@ -31,6 +31,8 @@ type Metrics struct {
 	ExpectationPassed  *m.CounterVec   // pipeline, table, expectation
 	ExpectationFailed  *m.CounterVec   // pipeline, table, expectation
 	ExpectationDropped *m.CounterVec   // pipeline, table, expectation
+	SourceRetries      *m.CounterVec   // pipeline, source
+	SourceSkipped      *m.CounterVec   // pipeline, source, unit
 	SourceRowsRead     *m.CounterVec   // pipeline, source
 	SourceBytesRead    *m.CounterVec   // pipeline, source
 	SourceRead         *m.HistogramVec // pipeline, source
@@ -94,6 +96,8 @@ func NewMetrics() *Metrics {
 	x.ExpectationPassed = reg.Counter("stream_expectation_passed_total", "Rows that passed an expectation.", "pipeline", "table", "expectation")
 	x.ExpectationFailed = reg.Counter("stream_expectation_failed_total", "Rows that failed an expectation.", "pipeline", "table", "expectation")
 	x.ExpectationDropped = reg.Counter("stream_expectation_dropped_total", "Rows kept out of a table by an expectation whose policy is drop.", "pipeline", "table", "expectation")
+	x.SourceRetries = reg.Counter("stream_source_retries_total", "File or piece retries across all epoch attempts.", "pipeline", "source")
+	x.SourceSkipped = reg.Counter("stream_source_skipped_total", "Units of input skipped by committed epochs.", "pipeline", "source", "unit")
 	x.SourceRowsRead = reg.Counter("stream_source_rows_read_total", "Changes read from a source.", "pipeline", "source")
 	x.SourceBytesRead = reg.Counter("stream_source_bytes_read_total", "Bytes read from a source, where it can say.", "pipeline", "source")
 	x.SourceRead = reg.Histogram("stream_source_read_seconds", "How long reading one epoch's data from a source took.", m.DefBuckets, "pipeline", "source")

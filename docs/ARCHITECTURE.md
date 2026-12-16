@@ -255,6 +255,12 @@ Each committed epoch records:
   time: about 330 µs for an offset of a thousand files against 0.8 µs for
   the ask, on one run of `bench/cmd/metricscost`. A source that does not
   count them reports 0.
+  A file source reports retries and skipped records, segments and files
+  separately. Read-ahead counts belong to the epoch that uses the result.
+  `stream_source_retries_total` includes failed attempts.
+  `stream_source_skipped_total` counts skips in committed epochs only.
+  Both have `pipeline` and `source` labels. The skip counter also has a
+  `unit` label of `record`, `segment` or `file`.
 - **Operators.** Per node, rows in and out, time, the size of its state on
   disk, and the state in entries: how many it holds, how many the epoch
   added or changed, and how many it dropped, and how long writing its
