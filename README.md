@@ -598,7 +598,7 @@ Speed at 1M rows (median of 5 runs on a laptop):
 
 Not yet built: event-time windows, Parquet, state larger than memory,
 Kafka and database CDC connectors, distributed execution. See
-[the handoff](plans/development/2026-12-08-project-state-and-handoff.md)
+[the handoff](plans/development/2026-12-15-handoff.md)
 for the full state and the open work.
 
 Requires Go 1.27. No third-party modules so far; one is added only with an
@@ -619,6 +619,6 @@ maps them, and [examples/](examples/) has one runnable program per feature.
 - **[AGENTS.md](AGENTS.md)** — canonical operating instructions for AI agents.
 - **[docs/KICKSTART.md](docs/KICKSTART.md)** — set up, run, and develop here.
 - **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — current-state architecture.
-- **[Project state and handoff](plans/development/2026-12-08-project-state-and-handoff.md)**
-  — what is built, the artifacts, the open work. Start here to continue.
+- **[Handoff](plans/development/2026-12-15-handoff.md)** — the current state, the open work
+  and the known problems. Start here to continue.
 - **[plans/](plans/)** — development plans and architecture decision records.

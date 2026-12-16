@@ -8,7 +8,7 @@ Current-state architecture. Decisions and their trade-offs live in
 > complete: the foundation, dynamic rows and SQL, the service and
 > dashboard, and the performance work. Update this file when the code and
 > this description differ. For project status and the next steps, read
-> [the handoff](../plans/development/2026-12-08-project-state-and-handoff.md).
+> [the handoff](../plans/development/2026-12-15-handoff.md).
 
 ## Overview
 

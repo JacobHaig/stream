@@ -96,7 +96,7 @@ To compare two commits, build `./bench/cmd/report` at each and run
 
 ## Develop here
 
-- Read the **[handoff](../plans/development/2026-12-08-project-state-and-handoff.md)**
+- Read the **[handoff](../plans/development/2026-12-15-handoff.md)**
   for the state of the project and the open work.
 - Read **AGENTS.md** first (ground rules: stdlib by default, the generic-method rule,
   reference-evaluator tests, `-race`), then **[ARCHITECTURE.md](ARCHITECTURE.md)**.

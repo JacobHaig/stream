@@ -15,10 +15,13 @@ weights), and the engine runs in micro-batch epochs with exactly-once output.
 ## Start here
 
 To continue this project, read
-[plans/development/2026-12-08-project-state-and-handoff.md](plans/development/2026-12-08-project-state-and-handoff.md)
-first. It holds the status, every artifact and where it lives, the
-invariants a change must keep, the open work in order, and how the owner
-works. Then read docs/ARCHITECTURE.md and `plans/architecture/DECISIONS.md`.
+[plans/development/2026-12-15-handoff.md](plans/development/2026-12-15-handoff.md)
+first. It holds the current state, what each unfinished piece must do, the
+open decisions and the known problems. The
+[2026-12-08 handoff](plans/development/2026-12-08-project-state-and-handoff.md)
+has the artifacts, how to measure, the invariants a change must keep and how
+the owner works; "the handoff" below means that one. Then read the
+[roadmap](plans/development/2026-12-14-roadmap.md), docs/ARCHITECTURE.md and `plans/architecture/DECISIONS.md`.
 
 ## Stack & layout
 
