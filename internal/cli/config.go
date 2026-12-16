@@ -87,7 +87,7 @@ func loadProjectConfig(arg string, o loadOptions) (*project, error) {
 	specs := make([]sqlproject.Spec, len(cfg.Pipelines))
 	dirs := make([]string, len(cfg.Pipelines))
 	for i, p := range cfg.Pipelines {
-		specs[i] = sqlproject.Spec{Name: p.Name, Files: p.Files, Parallelism: p.Parallelism,
+		specs[i] = sqlproject.Spec{Name: p.Name, Files: p.Files, Parallelism: p.Parallelism, Lineage: p.Lineage,
 			Defaults: sqlproject.Defaults{RefreshPolicy: p.RefreshPolicy, OnViolation: p.Expectations.OnViolation,
 				SchemaEvolution: p.SchemaEvolution}}
 		if o.parallelism > 0 {

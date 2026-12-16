@@ -39,6 +39,10 @@ type Pipeline struct {
 	// budget is what the pipeline may spend (stream.Budget). The zero
 	// budget declares nothing.
 	budget budget.Budget
+	// captureLineage turns file lineage on or off for the pipeline, and
+	// lineageSet says that it was given (stream.CaptureLineage).
+	captureLineage bool
+	lineageSet     bool
 
 	tables []*tableDef
 	byName map[string]*tableDef
@@ -125,6 +129,24 @@ func (pipeline *Pipeline) Budget() budget.Budget { return pipeline.budget }
 // Storage returns where the pipeline stores its tables (the Storage
 // option), or "" when none was given.
 func (p *Pipeline) Storage() string { return p.storage }
+
+// CaptureLineage turns the recording of file lineage on or off for this
+// pipeline: which files each epoch read, beside each table it read them
+// for. lineage.Versions and `stream lineage TABLE --version N` read it back.
+//
+// It wins over the engine's default (engine.CaptureLineage), so false keeps
+// one pipeline out of an engine that captures. It covers the epochs that
+// run while it is on: a version already written cannot be given its files
+// later. Column lineage needs no switch.
+func CaptureLineage(capture bool) PipelineOption {
+	return func(pipeline *Pipeline) { pipeline.captureLineage, pipeline.lineageSet = capture, true }
+}
+
+// LineageCapture returns what CaptureLineage set, and whether it was given.
+// The engine reads it when the pipeline is added.
+func (pipeline *Pipeline) LineageCapture() (capture, declared bool) {
+	return pipeline.captureLineage, pipeline.lineageSet
+}
 
 // Opener returns the pipeline's storage opener, or nil when it uses the
 // default (or the one its context carries).

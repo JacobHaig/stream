@@ -19,10 +19,30 @@ type Version struct {
 	Table  string `json:"table"`
 	// Version is the table's version number, as its log counts them.
 	Version int64 `json:"version"`
-	// Fingerprint is the definition the version was written under.
-	Fingerprint string `json:"fingerprint,omitempty"`
+	// DefinitionFingerprint is the definition the version was written
+	// under. It is not the contract's fingerprint: either changes without
+	// the other.
+	DefinitionFingerprint string `json:"definition_fingerprint,omitempty"`
+	// Contract is the data contract the version was written under. It is
+	// nil when the table declared none then, and in what Versions returns:
+	// contracts are recorded in the lake's catalog and not beside the
+	// table, so `stream lineage` and the HTTP API fill it in.
+	Contract *ContractInForce `json:"contract,omitempty"`
 	// Epochs are the epochs that contributed to this version, in order.
 	Epochs []Epoch `json:"epochs"`
+}
+
+// ContractInForce names the data contract one table version was written
+// under. A version is joined to it by AfterTableVersion, never by a
+// fingerprint.
+type ContractInForce struct {
+	// Version is the contract version, "major.minor".
+	Version string `json:"version"`
+	// ContractFingerprint is the digest of what the contract promises.
+	ContractFingerprint string `json:"contract_fingerprint"`
+	// AfterTableVersion is the table version the contract took effect
+	// after; 0 means it has held since the table's first version.
+	AfterTableVersion int64 `json:"after_table_version"`
 }
 
 // Epoch is one epoch that contributed to a version.
@@ -119,8 +139,8 @@ type EpochRead struct {
 	Time     time.Time `json:"time,omitzero"`
 	Pipeline string    `json:"pipeline"`
 	Table    string    `json:"table"`
-	// Fingerprint is the table's definition in this epoch.
-	Fingerprint string `json:"fingerprint,omitempty"`
+	// DefinitionFingerprint is the table's definition in this epoch.
+	DefinitionFingerprint string `json:"definition_fingerprint,omitempty"`
 	// Cause is empty for an ordinary epoch, or CauseRecompute or
 	// CauseRefresh.
 	Cause string `json:"cause,omitempty"`

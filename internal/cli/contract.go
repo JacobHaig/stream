@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/uhstray-io/stream/internal/catalog"
+	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/plan"
 )
 
@@ -86,15 +87,11 @@ func recordedContract(ctx context.Context, proj *project, pipeline, table string
 	if proj == nil || proj.storage == "" {
 		return catalog.ContractRecord{}, false
 	}
-	history, hasHistory, err := catalog.Open(proj.storage).ReadContracts(ctx, pipeline, table)
+	history, hasHistory, err := catalog.Open(proj.storage).ReadContracts(ctx, lineage.TableRef(pipeline, table))
 	if err != nil || !hasHistory {
 		return catalog.ContractRecord{}, false
 	}
-	record, hasRecord := history.Latest()
-	if !hasRecord || record.Contract == nil {
-		return catalog.ContractRecord{}, false
-	}
-	return record, true
+	return history.LastDeclared()
 }
 
 // printContract prints a table's contract under its expectations.

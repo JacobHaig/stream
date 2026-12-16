@@ -1,0 +1,9 @@
+defaults:
+  lineage: true
+pipelines:
+  - name: sales
+    sql: a
+    lineage: { captures: true }
+  - name: returns
+    sql: b
+    lineage: { capture: sometimes }

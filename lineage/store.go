@@ -34,8 +34,8 @@ const (
 
 // Current names the snapshot in force for a table.
 type Current struct {
-	Fingerprint string    `json:"fingerprint"`
-	Updated     time.Time `json:"updated,omitzero"`
+	DefinitionFingerprint string    `json:"definition_fingerprint"`
+	Updated               time.Time `json:"updated,omitzero"`
 }
 
 // Store reads and writes the lineage snapshots of one lake.
@@ -76,14 +76,14 @@ func (store *Store) Write(ctx context.Context, table Table) (bool, error) {
 	if table.Schema == "" || table.Name == "" {
 		return false, fmt.Errorf("lineage: a snapshot needs a schema and a table name")
 	}
-	if table.Fingerprint == "" {
+	if table.DefinitionFingerprint == "" {
 		return false, fmt.Errorf("lineage: table %s.%s has no fingerprint to key its snapshot by", table.Schema, table.Name)
 	}
 	bucket, err := store.bucket(ctx)
 	if err != nil {
 		return false, err
 	}
-	wrote, err := putJSON(ctx, bucket, snapshotKey(table.Schema, table.Name, table.Fingerprint), table)
+	wrote, err := putJSON(ctx, bucket, snapshotKey(table.Schema, table.Name, table.DefinitionFingerprint), table)
 	if err != nil {
 		return false, err
 	}
@@ -91,11 +91,11 @@ func (store *Store) Write(ctx context.Context, table Table) (bool, error) {
 	if err != nil {
 		return wrote, err
 	}
-	if found && current.Fingerprint == table.Fingerprint {
+	if found && current.DefinitionFingerprint == table.DefinitionFingerprint {
 		return wrote, nil
 	}
 	pointed, err := putJSON(ctx, bucket, tableDir(table.Schema, table.Name)+currentFile,
-		Current{Fingerprint: table.Fingerprint, Updated: time.Now().UTC()})
+		Current{DefinitionFingerprint: table.DefinitionFingerprint, Updated: time.Now().UTC()})
 	return wrote || pointed, err
 }
 
@@ -111,7 +111,7 @@ func (store *Store) Read(ctx context.Context, schema, name, fingerprint string) 
 		if err != nil || !found {
 			return nil, false, err
 		}
-		fingerprint = current.Fingerprint
+		fingerprint = current.DefinitionFingerprint
 	}
 	table, found, err := getJSON[Table](ctx, bucket, snapshotKey(schema, name, fingerprint))
 	if err != nil || !found {

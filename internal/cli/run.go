@@ -59,7 +59,7 @@ Exit status: 0 on success (and after a clean stop), 1 when a pipeline failed.`,
 			fs.BoolVar(&o.adopt, "adopt-tables", false, "let these pipelines write tables that another pipeline wrote last, for a rename that is meant to keep its data")
 			fs.IntVar(&o.parallelism, "parallelism", 0, "operators run at once per pipeline (default: number of CPUs)")
 			fs.BoolVar(&o.verbose, "v", false, "verbose: print initial schemas, skipped checks and the engine log")
-			fs.BoolVar(&o.lineage, "lineage", false, "record beside each table which files each epoch read for it, for 'stream lineage TABLE --version N'")
+			fs.BoolVar(&o.lineage, "lineage", false, lineageUsage)
 			return func(ctx context.Context, env *Env, args []string) error {
 				if len(args) != 1 {
 					return usageError("want one folder or stream.yaml, got %d arguments", len(args))
@@ -72,6 +72,10 @@ Exit status: 0 on success (and after a clean stop), 1 when a pipeline failed.`,
 		},
 	})
 }
+
+// lineageUsage describes --lineage, which run and serve share.
+const lineageUsage = "record beside each table which files each epoch read for it, for 'stream lineage TABLE --version N'; " +
+	"the default for pipelines whose stream.yaml does not set lineage.capture"
 
 type runOptions struct {
 	once          bool

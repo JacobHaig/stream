@@ -147,6 +147,10 @@ func MeasureAllocations() Option { return func(cfg *config) { cfg.measureAlloc =
 //
 // The records expire with the table's own log cleanup, so their retention
 // is the table's: seven days by default.
+//
+// This is the default for every pipeline of the engine. A pipeline that
+// says otherwise, with WithLineage or in its own definition
+// (stream.CaptureLineage, or lineage.capture in stream.yaml), wins.
 func CaptureLineage() Option { return func(cfg *config) { cfg.lineage = true } }
 
 // ManagedTables makes the engine keep every table it writes small and
@@ -358,6 +362,11 @@ type pipelineDef struct {
 	// from Budget rather than from the definition.
 	budget    budget.Budget
 	budgetSet bool
+	// lineage says the pipeline's epochs record what they read. Add
+	// resolves it; before that it holds what WithLineage gave, and
+	// lineageSet says that it was given.
+	lineage    bool
+	lineageSet bool
 
 	status Status // guarded by Engine.mu
 
@@ -395,6 +404,7 @@ func (e *Engine) add(p Pipeline, trigger Trigger, opts []PipelineOption) error {
 	if err := d.budget.Validate(); err != nil {
 		return fmt.Errorf("engine: pipeline %s: %w", d.name, err)
 	}
+	d.lineage = lineageOf(p, d, e.cfg.lineage)
 	sh, err := shapeOf(p)
 	if err != nil {
 		return fmt.Errorf("engine: %w", err)

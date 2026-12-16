@@ -469,7 +469,7 @@ func (d *decoder) settings(n *node, what string, s *Settings) {
 	d.mapping(n, what, settingKeys, func(key string, v *node) { d.setting(key, v, what, s) })
 }
 
-var settingKeys = []string{"trigger", "parallelism", "refresh_policy", "schema_evolution", "expectations", "budget", "freshness"}
+var settingKeys = []string{"trigger", "parallelism", "refresh_policy", "schema_evolution", "expectations", "budget", "freshness", "lineage"}
 
 func (d *decoder) setting(key string, v *node, what string, s *Settings) {
 	what += "." + key
@@ -490,6 +490,14 @@ func (d *decoder) setting(key string, v *node, what string, s *Settings) {
 		d.budget(v, what, &s.Budget)
 	case "freshness":
 		d.freshnessBlock(v, what, &s.Freshness)
+	case "lineage":
+		d.mapping(v, what, []string{"capture"}, func(key string, value *node) {
+			if value.null {
+				return // an empty value sets nothing, as everywhere in the file
+			}
+			d.boolean(value, what+"."+key, &s.Lineage.Capture)
+			s.Lineage.Set = true
+		})
 	}
 }
 

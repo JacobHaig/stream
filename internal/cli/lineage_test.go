@@ -209,7 +209,7 @@ func TestLineageSnapshotsPerFingerprint(t *testing.T) {
 		t.Fatalf("fingerprints after the change: %v %v", after, err)
 	}
 	// The old snapshot is still readable under its own fingerprint.
-	kept, found, err := store.Read(t.Context(), "sales", "out", old.Fingerprint)
+	kept, found, err := store.Read(t.Context(), "sales", "out", old.DefinitionFingerprint)
 	if err != nil || !found {
 		t.Fatalf("the old snapshot is gone: %v %v", found, err)
 	}
@@ -221,7 +221,7 @@ func TestLineageSnapshotsPerFingerprint(t *testing.T) {
 	if err != nil || !found {
 		t.Fatal("no current snapshot")
 	}
-	if current.Fingerprint == old.Fingerprint {
+	if current.DefinitionFingerprint == old.DefinitionFingerprint {
 		t.Error("the current snapshot still points at the old definition")
 	}
 	// The lineage files are invisible to the catalog's own reader: they

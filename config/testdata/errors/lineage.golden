@@ -1,0 +1,3 @@
+lineage.yaml:2:12: defaults.lineage must be a mapping (key: value), not the value "true"
+lineage.yaml:6:16: unknown key "captures" in pipelines[0].lineage; did you mean "capture"?
+lineage.yaml:9:25: pipelines[1].lineage.capture must be true or false, not "sometimes"

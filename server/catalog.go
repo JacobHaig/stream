@@ -246,7 +246,7 @@ func (server *Server) syncLineage(ctx context.Context) bool {
 				complete = false
 				continue
 			}
-			key := pipeline + "/" + table.Name + "/" + table.Lineage.Fingerprint
+			key := pipeline + "/" + table.Name + "/" + table.Lineage.DefinitionFingerprint
 			if server.lineageWritten[key] {
 				continue
 			}

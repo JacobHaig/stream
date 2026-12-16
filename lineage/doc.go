@@ -6,7 +6,8 @@
 // that has never run. The runtime half says, for every committed table
 // version, the epochs that produced it and the exact files each of them
 // read; it is recorded beside the table as an epoch runs, and only when a
-// pipeline asks for it (engine.CaptureLineage).
+// pipeline asks for it: lineage.capture in stream.yaml, the --lineage flag,
+// stream.CaptureLineage or engine.CaptureLineage.
 //
 // Neither half can change what a pipeline commits: the static half writes
 // nothing at all, and the runtime half's one write is ordered inside the

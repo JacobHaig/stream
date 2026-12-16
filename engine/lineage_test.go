@@ -71,7 +71,7 @@ func TestLineagePerVersionFiles(t *testing.T) {
 		if !slices.Equal(keys, want) {
 			t.Errorf("version %d read %v, want %v", version.Version, keys, want)
 		}
-		if version.Fingerprint == "" {
+		if version.DefinitionFingerprint == "" {
 			t.Errorf("version %d has no definition fingerprint", version.Version)
 		}
 	}
@@ -270,4 +270,58 @@ func openBucketForTest(t *testing.T, url string) (storage.Bucket, error) {
 		return nil, err
 	}
 	return storage.Sub(root, "ingest")
+}
+
+// The most specific setting decides whether a pipeline records what it
+// reads: the option given when it is added, then its own definition, then
+// the engine's default.
+func TestLineageCaptureSettings(t *testing.T) {
+	on, off := true, false
+	for _, testCase := range []struct {
+		name       string
+		engine     bool
+		definition *bool
+		option     *bool
+		want       bool
+	}{
+		{"nothing set", false, nil, nil, false},
+		{"engine default", true, nil, nil, true},
+		{"definition on", false, &on, nil, true},
+		{"definition off over the engine", true, &off, nil, false},
+		{"option on over the definition", false, &off, &on, true},
+		{"option off over both", true, &on, &off, false},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			lake := newLake(t)
+			lake.drop(`{"id":1}`)
+			definition := []dyn.PipelineOption{dyn.Storage(lake.storage)}
+			if testCase.definition != nil {
+				definition = append(definition, dyn.CaptureLineage(*testCase.definition))
+			}
+			pipeline := dyn.NewPipeline("ingest", definition...)
+			pipeline.StreamingTable("raw", pipeline.ReadFiles("raw_files", lake.landing, dyn.JSON))
+			var engineOptions []Option
+			if testCase.engine {
+				engineOptions = append(engineOptions, CaptureLineage())
+			}
+			var options []PipelineOption
+			if testCase.option != nil {
+				options = append(options, WithLineage(*testCase.option))
+			}
+			runner := New(testOpts(lake.ckpt, engineOptions...)...)
+			if err := runner.Add(pipeline, Triggered(), options...); err != nil {
+				t.Fatal(err)
+			}
+			if err := runner.Run(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			versions := versionsOf(t, lake, pipeline, "raw")
+			if len(versions) != 1 {
+				t.Fatalf("raw has %d versions, want 1", len(versions))
+			}
+			if got := len(versions[0].Epochs) > 0; got != testCase.want {
+				t.Errorf("recorded = %v, want %v", got, testCase.want)
+			}
+		})
+	}
 }

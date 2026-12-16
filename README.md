@@ -487,10 +487,11 @@ pipeline commits.
 stream lineage DIR                         # every table: its columns, and the columns they depend on
 stream lineage DIR sales.total             # trace one column back to the source columns it rests on
 stream lineage DIR orders.amount --impact  # every column that depends on it, across pipelines
-stream lineage DIR sales --version 7       # the epochs behind version 7, and the exact files each read
+stream lineage DIR sales --version 7       # the contract version 7 was written under, its epochs, and the files each read
 stream lineage DIR --write                 # write a snapshot per table under <storage>/_catalog/
 
 stream run DIR --lineage                   # record what each epoch reads, for --version above
+stream serve DIR --lineage                 # the same for the service
 ```
 
 **From the plan.** Column lineage is built when a pipeline is compiled, so
@@ -503,7 +504,7 @@ generated column such as an AUTO CDC `__START_AT`, or a live `*`. The
 graph follows a table read by another pipeline into that pipeline's
 sources.
 
-**From the run.** With `--lineage` (`engine.CaptureLineage()`), each epoch
+**From the run.** With capture on, each epoch
 leaves beside every table it feeds one small record of the files it read
 for that table — including a file that arrived late, below the watermark.
 `stream lineage TABLE --version N` then answers from the table's folder
@@ -517,7 +518,33 @@ files exactly once.
 It is off by default: it costs one object per table per epoch, and a
 pipeline that does not ask for it writes exactly what it wrote before. The
 records expire with the table's own log cleanup, so their retention is the
-table's — seven days by default.
+table's — seven days by default. Turn it on in `stream.yaml`, for every
+pipeline or for one:
+
+```yaml
+defaults:
+  lineage: { capture: true }
+pipelines:
+  - name: ingest
+    sql: pipelines/ingest
+  - name: scratch
+    sql: pipelines/scratch
+    lineage: { capture: false }     # a pipeline's own setting wins
+```
+
+`--lineage` on `stream run` and `stream serve` (`engine.CaptureLineage()` in
+Go) is the default for pipelines whose `stream.yaml` says nothing, so a
+`capture: false` there still holds. **Turn it on before you need it.** It
+covers the epochs that run from then on. A version that was already written
+cannot be given its files later, because nothing else records them.
+
+**With the contract.** `--version N` also names the [data
+contract](#data-contracts) the version was written under. That needs no
+capture. A table's definition and its contract change separately, so each has
+its own fingerprint in the output.
+
+The service answers the same questions at `/api/lineage` (see
+[server/API.md](server/API.md)).
 
 The catalog's `upstream` and `downstream` lists are the same graph
 projected onto tables, and the service writes a snapshot per table and

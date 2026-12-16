@@ -53,7 +53,9 @@ same range and names the same files once.
 
 It is off by default: it costs one object per table per epoch, and a
 pipeline that does not ask for it writes exactly what it wrote before. The
-records expire with the table's own log cleanup.
+records expire with the table's own log cleanup. A project of `.sql` files
+turns it on with `lineage: { capture: true }` in `stream.yaml`. It covers the
+epochs that run from then on, not the versions already written.
 
 **Snapshots live in the lake.** `lineage.Open(lake).Write` stores one
 snapshot per table and definition fingerprint under
