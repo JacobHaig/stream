@@ -675,7 +675,6 @@ func (src *RowsSource) readEpoch(ctx context.Context, from, upto []byte, emit fu
 		}
 	}
 	src.read.Record(from, upto, sizeOf(files))
-	plan := planEpoch(src.cfg, src.format.Name, files)
 	if len(files) == 0 {
 		return emit(dataflow.RowBatch{Schema: start.Schema})
 	}
@@ -707,20 +706,40 @@ func (src *RowsSource) readEpoch(ctx context.Context, from, upto []byte, emit fu
 		if err != nil {
 			return err
 		}
-		var evolved *row.Schema
 		skips := skipCounter{onSkip: src.cfg.onSkip}
 		skips.reportRecordsTo(ctx, src.cfg, &src.skips, src.name)
+		// A replay can span several epochs. Read each large file in
+		// its original pieces so SkipSegment drops only the damaged
+		// piece and SkipFile keeps the pieces before it. Decode runs
+		// of small files together as in an ordinary epoch.
+		evolved := end.Base
 		var rows zset.Batch[row.Row]
-		if plan.split {
-			evolved, err = src.readPieces(ctx, bucket, plan, end.Base, end.Schema, &skips, send)
-		} else {
-			rows, evolved, err = src.decodeEpoch(ctx, bucket, end.Base, files, skips.add)
-		}
-		if err == nil {
-			err = skips.err
-		}
-		if err != nil {
-			return err
+		for len(files) > 0 {
+			count := 0
+			for count < len(files) && !src.cfg.splits(files[count].Size, src.format.Name) {
+				count++
+			}
+			if count == 0 {
+				plan := planEpoch(src.cfg, src.format.Name, files[:1])
+				evolved, err = src.readPieces(ctx, bucket, plan, evolved, end.Schema, &skips, send)
+				files = files[1:]
+			} else {
+				rows, evolved, err = src.decodeEpoch(ctx, bucket, evolved, files[:count], skips.add)
+				files = files[count:]
+			}
+			if err != nil {
+				return err
+			}
+			if skips.err != nil {
+				return skips.err
+			}
+			if rows != nil && len(files) > 0 {
+				// A later file may have widened a column.
+				if err := send(normalize(rows, end.Schema)); err != nil {
+					return err
+				}
+				rows = nil
+			}
 		}
 		if evolved.Fingerprint() != end.Schema.Fingerprint() {
 			return src.errorf("replay of the epoch gave schema %v, but the offset pinned %v", evolved, end.Schema)
@@ -728,7 +747,7 @@ func (src *RowsSource) readEpoch(ctx context.Context, from, upto []byte, emit fu
 		// Same epoch, same offset: this replaces the count Latest
 		// recorded for it instead of adding to it.
 		src.skips.record(upto, skips.dropped, skips.last)
-		if !plan.split {
+		if rows != nil {
 			if err := send(rows); err != nil {
 				return err
 			}

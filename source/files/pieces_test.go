@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -212,5 +213,44 @@ func (body *watchedBody) Read(into []byte) (int, error) {
 		if body.given <= largest || body.bucket.largest.CompareAndSwap(largest, body.given) {
 			return count, err
 		}
+	}
+}
+
+// Recomputing several epochs in one read must leave out exactly the same
+// part of a damaged file as the epoch that first read it.
+func TestReplayKeepsGoodPiecesAcrossEpochs(t *testing.T) {
+	dir, bucket := localBucket(t)
+	put(t, bucket, "a.jsonl", goodLines(0, 3))
+	put(t, bucket, "b.jsonl", damagedLines(400, 200))
+	put(t, bucket, "c.jsonl", goodLines(400, 3))
+	for _, skip := range skipModes {
+		t.Run(skip.String(), func(t *testing.T) {
+			source := files.Rows("input", dir, files.JSON, files.MemoryBound(chunkBound),
+				files.IngestMode(files.Permissive), files.SkipBad(skip))
+			var offset []byte
+			var want zset.Batch[row.Row]
+			for range 3 {
+				next, err := source.Latest(t.Context(), offset)
+				if err != nil {
+					t.Fatal(err)
+				}
+				batch, err := source.Read(t.Context(), offset, next)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(batch.Rows) == 0 {
+					t.Fatal("expected good rows in every epoch")
+				}
+				want = append(want, batch.Rows...)
+				offset = next
+			}
+			replay, err := source.Read(t.Context(), nil, offset)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(replay.Rows, want) {
+				t.Fatalf("replay returned %d rows, want the same %d rows in order", len(replay.Rows), len(want))
+			}
+		})
 	}
 }
