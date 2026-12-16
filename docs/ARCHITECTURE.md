@@ -352,9 +352,14 @@ Our own format, built on Z-sets (ADR-0004):
 ```
 <table>/_log/00000000000000000001.json   one commit per version, written with PutIfAbsent
 <table>/_log/_last                       hint: the latest version
-<table>/data/<version>-<random>.jsonl    rows as {"w": <weight>, "r": <row>}
+<table>/data/<version>-<random>.srb      a delta file: blocks of rows and their weights
 <table>/_staging/<writer>.<random>       an epoch is staging files that no commit names yet
 ```
+
+Every data file is in one columnar block format, `table/internal/rowblock`: a
+header, then blocks of changes, each a row and its weight. A typed table
+stores each row as one value, the JSON of the user's row type. Tables with
+JSON Lines data files, from before table protocol 4, are refused.
 
 A dynamic table stores rows by position, and each commit records the schema
 version its rows use; a commit that changes the schema records the schema
