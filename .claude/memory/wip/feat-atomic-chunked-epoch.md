@@ -11,3 +11,6 @@
   A declared key was checked against a table that already held the epoch being run again, so a pipeline with CONTRACT KEYS failed for good after a retry or a restart that followed a table commit.
 - 2026-12-15 · feat/atomic-chunked-epoch · feat(engine): read a file larger than memory as one epoch (8 files)
   The epoch runs through the graph a piece at a time. Each table's output is staged as it comes, the audit judges the whole epoch, and one commit a table names what was staged. A failure throws the staged files away and starts again at the last committed offset.
+- 2026-12-15 · feat/atomic-chunked-epoch · test(engine): allow two plans on one tick of a coarse clock (2 files)
+- 2026-12-15 · feat/atomic-chunked-epoch · test(engine): hold one large-file epoch to the crash matrix and to the fast path (7 files)
+- 2026-12-15 · feat/atomic-chunked-epoch · docs: record one epoch for one source file (ADR-0025) (11 files)
