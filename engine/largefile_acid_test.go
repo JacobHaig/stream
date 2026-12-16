@@ -7,8 +7,10 @@ import (
 	"testing"
 
 	dyn "github.com/uhstray-io/stream"
+	"github.com/uhstray-io/stream/internal/crashfs"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/source/files"
+	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/table"
 )
 
@@ -116,6 +118,46 @@ func TestLargeFileCrashMatrix(t *testing.T) {
 				t.Fatalf("no epoch took more than %d rounds, so the large file was not read in pieces", most)
 			}
 		})
+	}
+}
+
+// TestLargeEpochIsFlushedOnce: however many files an epoch stages, it waits
+// for the disk no more often than one that reads its file whole. Its data
+// files and markers are deferred writes, which one later ordered write
+// makes safe (ADR-0011), and only the epoch's last writes are waited for.
+// TestEpochSyncs counts the flushes themselves, on macOS.
+func TestLargeEpochIsFlushedOnce(t *testing.T) {
+	waited := map[int64]int{}
+	for _, bound := range []int64{wholeBound, largeBound} {
+		store := crashfs.New()
+		testLake := crashLake(t, store, 0)
+		testLake.drop(largeRecords(1, 9)...)
+		testLake.mustRun(largePipeline(testLake, bound))
+		testLake.drop(largeRecords(10, 60)...)
+		mark := store.Mark()
+		testLake.mustRun(largePipeline(testLake, bound))
+		staged := 0
+		for _, write := range store.Ops()[mark:] {
+			isData := strings.Contains(write.Key, "/data/") || strings.Contains(write.Key, "/_staging/")
+			switch {
+			case write.Mode == storage.WriteDurable:
+				waited[bound]++
+			case isData && write.Kind == crashfs.OpPut:
+				staged++
+				if write.Mode != storage.WriteDeferred {
+					t.Errorf("%s is written %s, want deferred", write.Key, write.Mode)
+				}
+			}
+			if isData && write.Mode == storage.WriteDurable {
+				t.Errorf("the epoch waits for %s", write.Key)
+			}
+		}
+		if bound == largeBound && staged < 20 {
+			t.Fatalf("the large file staged %d objects, so it was not read in pieces", staged)
+		}
+	}
+	if waited[largeBound] != waited[wholeBound] {
+		t.Errorf("read in pieces the epoch waits for %d writes, read whole for %d", waited[largeBound], waited[wholeBound])
 	}
 }
 

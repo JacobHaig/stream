@@ -611,8 +611,8 @@ func renderRows(batch dataflow.RowBatch) []string {
 // a record arrives that the narrower kind cannot hold, so a run that has
 // read the whole file may hold a column as a float where a run that has
 // read only the chunks before the widening still holds it as an integer.
-// Both are right about the records they have seen, and the engine
-// recomputes a table whose source column widened (ADR-0008 and ADR-0022).
+// Both are right about the records they have seen, and the engine stores
+// the rows of one epoch under one schema (ADR-0025).
 // Comparing the two paths on the kind a column happened to be at would be
 // comparing how much of the file each had read.
 func renderValue(value row.Value) string {

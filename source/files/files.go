@@ -120,23 +120,23 @@
 //
 // A file is read whole, into one buffer, when it fits the memory the node
 // may use. That is the fast path, and it is the quickest way to read a
-// file. A file that does not fit is read in chunks instead: one chunk an
-// epoch, each ending at a record boundary, with the offset recording how
-// far into the file the epochs got. So a file far larger than the node
-// reads correctly, and the rows are the rows of a whole-file read, in the
-// same order.
+// file. A file that does not fit is read in chunks instead, each ending at
+// a record boundary. The engine runs them through the pipeline one after
+// another inside one epoch, and holds one chunk at a time. The rows are the
+// rows of a whole-file read, in the same order.
 //
 // Nothing has to be configured for this. The bound comes from GOMEMLIMIT,
 // or from the machine's memory where that is not set. MemoryBound sets it
 // per node when a node has other work on it, and it is also how a test
 // makes a small file large.
 //
-// The epoch is the unit of atomic ingestion. A failure anywhere in an epoch
-// commits nothing of that epoch, and reading it again gives the same rows,
-// so a file that fits the node is taken in all or not at all. A file larger
-// than the node is committed a chunk at a time, and a reader downstream
-// sees the chunks that have been committed while the rest is still being
-// read. ADR-0022 records that tradeoff and what would close it.
+// A file is taken in whole or not at all, whatever its size: every table
+// downstream shows all of it from one commit on, and nothing of it before.
+// A failure anywhere in the file commits nothing, and the retry starts the
+// file again. ADR-0025 records the design and what it costs.
+//
+// A recompute is the exception to the bound, not to the commit: it reads
+// the history it needs in one go (see the engine package).
 //
 // Chunks need a format whose records are separated by newlines, which is
 // both formats this package reads. A CSV chunk is decoded with the file's
@@ -232,9 +232,9 @@ const DefaultMaxBytesPerEpoch = 128 << 20
 // once. It is the ceiling on everything the per-epoch limits allow, and it
 // is what decides whether a file is read whole or in chunks: a file that
 // fits the bound is read in one go, which is the fast path, and a file that
-// does not is read in chunks of at most this many bytes, one an epoch, so
-// that a file far larger than the node still reads correctly (see the
-// package documentation, "Files larger than the node").
+// does not is read in chunks of at most this many bytes, one after another
+// in one epoch, so that a file far larger than the node is still committed
+// as one (see the package documentation, "Files larger than the node").
 //
 // With no bound set the node's own memory decides it (nodemem.Detect), so
 // a source larger than memory is read correctly with nothing configured. A

@@ -138,16 +138,20 @@ func (skipped *SkippedInput) Unwrap() error { return skipped.Err }
 
 // Quarantine is where a source reports input it left out, so that the
 // skipped input is a thing the pipeline holds and not only a number in a
-// log. The quality-gate track's quarantine table is what will implement it;
-// until then a pipeline can keep its own record, or set none and read the
-// counts from SkipReporter.
+// log. With none set, SkipReporter still gives the counts.
 //
-// Report is called from the goroutine that decodes an epoch, and it is
-// called again for the same input when an epoch is decoded twice (Read
-// after Latest, or a replay after a crash), so an implementation keyed by
-// the epoch's offset records each piece of input once. An error from Report
-// fails the epoch: input that was meant to be quarantined and was not is
-// data lost without a trace.
+// It is not the quarantine table the engine keeps beside a table
+// (stream.Quarantine). That one holds rows: what a rule rejected, in the
+// table's own columns. What is skipped here could not be read into columns.
+// It is a place in a file and an error, and it belongs to a source, which
+// may feed several tables.
+//
+// Report is called from the goroutine that decodes an epoch, before the
+// epoch commits. It is called again for the same input when an epoch is
+// decoded twice (Read after Latest, a retry, or a replay after a crash), so
+// an implementation that records each piece of input once keys it by file,
+// line and offset. An error from Report fails the epoch: input that was
+// meant to be reported and was not is data lost without a trace.
 type Quarantine interface {
 	Report(ctx context.Context, skipped *SkippedInput) error
 }

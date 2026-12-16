@@ -13,23 +13,24 @@ import (
 // Reading a file that does not fit the node's memory bound.
 //
 // The fast path reads a whole file into one buffer. It is the quickest way
-// to read a file and the only way this source worked before, but a file
-// larger than the memory the node may use cannot be read that way at all.
-// So the source falls back to chunks: an epoch reads one chunk of the file,
-// the offset records how far into the file it got, and the next epoch takes
-// the chunk after it. Nothing has to be configured for this to happen; the
-// source compares the file's size with the node's bound (see nodemem) and
-// decides for itself.
+// to read a file, but a file larger than the memory the node may use cannot
+// be read that way at all. Such a file is read in chunks, one after another
+// within one epoch, so the node holds one chunk and the file is still
+// committed whole or not at all (split.go runs the epoch; ADR-0025 says
+// why). Nothing has to be configured for this to happen: the source
+// compares the file's size with the node's bound (see nodemem) and decides
+// for itself.
 //
-// A chunk ends at a record boundary, so the records of the chunks are
-// exactly the records of the file, in the same order, and the rows of the
-// chunked path are the rows of the fast path. The boundary is resolved when
-// the epoch is planned and written into the offset, so a replay after a
-// crash reads exactly the same bytes and gives exactly the same rows.
+// This file says where a chunk ends. It ends at a record boundary, so the
+// records of the chunks are exactly the records of the file, in the same
+// order, and the rows are those of the fast path. The boundaries follow
+// from the file and the bound alone and no offset holds them: an epoch that
+// fails or is cut short by a crash starts the file again from its first
+// byte, and may do so under another bound.
 //
-// The fallback needs a format whose records are separated by newlines,
-// which is every format this package reads: JSON Lines and CSV. A format
-// without that property is read whole, as before.
+// Chunks need a format whose records are separated by newlines, which is
+// every format this package reads: JSON Lines and CSV. A format without
+// that property is read whole.
 
 // readCursor is how far through a file a read has got: the bytes before
 // Done have been read, and the next piece starts there. Done is always a
@@ -183,10 +184,10 @@ func (cfg *config) memoryBound() nodemem.Bound {
 	return nodemem.Detect()
 }
 
-// epochBytes is how many bytes of file an epoch reads at a time: the
-// per-epoch budget set with MaxBytesPerEpoch, never more than the node's
-// memory bound. It is both the size of a chunk and the limit on the whole
-// files an epoch takes, so one number says how much input is in flight.
+// epochBytes is how many bytes of file are in memory at a time: the budget
+// set with MaxBytesPerEpoch, never more than the node's memory bound. It is
+// both the size of a chunk and the limit on the whole files an epoch takes.
+// The one file an epoch reads in chunks may be any size.
 func (cfg *config) epochBytes() int64 {
 	bound := cfg.memoryBound().Bytes
 	if cfg.maxBytes > 0 && cfg.maxBytes < bound {

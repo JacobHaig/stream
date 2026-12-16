@@ -17,7 +17,7 @@ the issue wins on *what*, and this plan wins on *who owns it*.
 | 5 | Data quality gates: declared pass/fail boundaries | G | ADR-0018 |
 | 6 | Cost budgets per pipeline | B | ADR-0020 |
 | 7 | Freshness declarations with bounds and alerts | F | ADR-0021 |
-| 8 | Bounded-memory ingestion: fast path, chunked fallback | I | ADR-0022 |
+| 8 | Bounded-memory ingestion: fast path, chunked fallback | I | ADR-0022, superseded by ADR-0025 |
 
 ADR numbers are reserved up front so parallel tracks cannot take the same
 one (ADR-0016 is the table-format draft). Every ADR is written as

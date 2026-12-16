@@ -65,8 +65,9 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0012](2026/2026-12.md#adr-0012--split-large-batches-into-parallel-parts-whose-output-does-not-depend-on-the-number-of-cores-user-functions-must-be-pure) | Parallel parts inside operators, output independent of core count; UDFs must be pure | Accepted | 2026-12 |
 | [ADR-0018](2026/2026-12.md#adr-0018--audit-an-epochs-output-between-compute-and-commit-and-keep-the-rows-a-rule-holds-back-in-a-quarantine-table) | Audit an epoch between compute and commit; rows a rule holds back go to a quarantine table committed with the epoch | Proposed | 2026-12 |
 | [ADR-0019](2026/2026-12.md#adr-0019--declare-a-nodes-schema-as-a-contract-checked-at-plan-time-and-before-every-commit) | A node declares its schema as a contract, checked at plan time and before every commit | Proposed | 2026-12 |
-| [ADR-0022](2026/2026-12.md#adr-0022--read-a-source-larger-than-the-node-in-chunks-across-epochs-and-keep-the-epoch-the-unit-of-atomic-ingestion) | A source larger than the node is read a chunk per epoch; the epoch stays the unit of atomic ingestion | Proposed | 2026-12 |
+| [ADR-0022](2026/2026-12.md#adr-0022--read-a-source-larger-than-the-node-in-chunks-across-epochs-and-keep-the-epoch-the-unit-of-atomic-ingestion) | A source larger than the node is read a chunk per epoch; the epoch stays the unit of atomic ingestion | Superseded by ADR-0025 | 2026-12 |
 | [ADR-0024](2026/2026-12.md#adr-0024--hold-the-checkpoint-location-with-a-lease-of-write-once-generations-so-a-second-engine-is-refused) | A lease of write-once generations on the checkpoint location; a second engine is refused | Proposed | 2026-12 |
+| [ADR-0025](2026/2026-12.md#adr-0025--ingest-a-source-file-of-any-size-as-one-epoch-run-it-through-the-graph-in-pieces-stage-every-tables-files-and-name-them-in-one-commit) | A source file of any size is one epoch: it runs through the graph in pieces, each table stages its files, one commit names them | Proposed | 2026-12 |
 
 ### Dependencies
 
@@ -110,4 +111,4 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 
 | Year | Decisions | Index |
 |------|-----------|-------|
-| 2026 | 23 | [2026/INDEX.md](2026/INDEX.md) |
+| 2026 | 24 | [2026/INDEX.md](2026/INDEX.md) |
