@@ -16,14 +16,14 @@ Each program writes its input and its tables to a new temporary folder,
 prints where it is, and removes that folder when it ends. Pass `-keep` to
 keep it and look inside, or `-dir ./demo` to choose the folder yourself (it
 must be new or empty); a folder you choose is yours and is never removed.
-None declares a Go struct or a column type, except
-`go-typed`: columns are named by strings, and every schema comes from the
-data.
+Most examples infer columns from the data. The typed example uses Go structs,
+and contracts can declare column types in SQL.
 
 ## SQL front end
 
 | Example | What it shows | Run it |
 |---|---|---|
+| [`guarantees`](guarantees/) | A contract, a quality gate, a budget pause, a freshness alert and file lineage in one SQL project | `go run ./examples/guarantees` |
 | [`sql-one-file`](sql-one-file/) | One `.sql` file: one streaming table over JSON files, run once | `go run ./examples/sql-one-file` |
 | [`sql-many-files`](sql-many-files/) | `bronze.sql`, `silver.sql` and `gold.sql` chained into one pipeline | `go run ./examples/sql-many-files` |
 | [`sql-many-pipelines`](sql-many-pipelines/) | Three pipeline folders in one engine: one reads another's tables, one runs at the same time | `go run ./examples/sql-many-pipelines` |

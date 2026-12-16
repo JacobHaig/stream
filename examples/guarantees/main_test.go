@@ -6,6 +6,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/uhstray-io/stream/table"
 )
 
 func setup(t *testing.T) {
@@ -55,6 +57,15 @@ func TestRejectedOrders(t *testing.T) {
 			}
 			if err := run(t.Context(), io.Discard); err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("got %v, want %q", err, test.want)
+			}
+			for _, location := range []string{"_lake/orders", "_lake/orders_quarantine"} {
+				commits, err := table.Log(t.Context(), location)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(commits) != 0 {
+					t.Errorf("%s has %d commits after a rejected epoch", location, len(commits))
+				}
 			}
 		})
 	}
