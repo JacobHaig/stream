@@ -197,6 +197,9 @@ type runner struct {
 	// epoch, nil when none did. An update reports it so that the service
 	// can pause the pipeline.
 	budgetHeld *budget.Breach
+	// contractNotes are the contract records the catalog could not take
+	// yet. writeContracts tries them again after each epoch.
+	contractNotes []contractNote
 }
 
 // sourceRead is what one epoch read from one source.
@@ -590,7 +593,9 @@ func (r *runner) start(ctx context.Context, _ int) error {
 	if r.contracts != nil {
 		r.contracts.read = r.e.cfg.tables.snapshot
 	}
-	r.recordContracts(ctx)
+	if err := r.recordContracts(ctx); err != nil {
+		return err
+	}
 	r.epoch, r.offsets, r.meta, r.lastTrigger = cs.epoch, cs.offsets, cs.meta, cs.trigger
 	r.pending, r.recompute, r.superseded = nil, nil, 0
 
@@ -1261,6 +1266,7 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 	// The epoch is durable, so what it cost can be measured and judged
 	// without any risk to it. A budget never cuts an epoch short.
 	r.applyBudget(ctx, epoch, r.sourceRows(), took, process)
+	r.writeContracts(ctx)
 	r.e.setStatus(r.def, func(s *Status) {
 		s.LastEpoch = epoch
 		s.LastCommit = time.Now()

@@ -249,6 +249,14 @@ func contractFailure(violations plan.Violations) error {
 	return permanent(orKind(ErrorKindContract, violations.Err()))
 }
 
+// contractNote is a contract that the catalog has still to be told about.
+type contractNote struct {
+	table *plan.TableInfo
+	// after is the version the table had when the pipeline started under
+	// this contract: the last one that is not under it.
+	after int64
+}
+
 // recordContracts writes each table's contract version to the catalog,
 // keyed by the table's lineage reference. It runs when the pipeline starts,
 // so it never touches the epoch's commit path: a contract version is a note
@@ -262,45 +270,67 @@ func contractFailure(violations plan.Violations) error {
 // A table that declares no contract is looked up too, at the cost of one
 // small read: if it declared one before, the catalog must say when that
 // stopped, or the versions written from now on would seem to be under it.
-func (runner *runner) recordContracts(ctx context.Context) {
+//
+// A record that cannot be written stops nothing; writeContracts tries it
+// again after each epoch. The error is for a table whose version cannot be
+// read. No epoch could commit to it either, so the start is tried again.
+func (runner *runner) recordContracts(ctx context.Context) error {
 	if runner.prog == nil || !runner.prog.dynamic || runner.prog.storage == "" {
+		return nil
+	}
+	store := catalog.Open(runner.prog.storage)
+	var notes []contractNote
+	for _, info := range runner.prog.tables {
+		if info.Contract == nil {
+			_, found, err := store.ReadContracts(ctx, lineage.TableRef(runner.def.name, info.Name))
+			if err == nil && !found {
+				continue
+			}
+		}
+		after, err := table.LatestVersion(ctx, info.Location)
+		if err != nil {
+			return fmt.Errorf("contract: read the version of table %s: %w", info.Name, err)
+		}
+		// A start inside a run that still has this to write: the versions
+		// in between are under the contract too. A full refresh in between
+		// numbers the table from the start again, which is lower still.
+		for _, earlier := range runner.contractNotes {
+			if earlier.table.Name == info.Name {
+				after = min(after, earlier.after)
+			}
+		}
+		notes = append(notes, contractNote{table: info, after: after})
+	}
+	runner.contractNotes = notes
+	runner.writeContracts(ctx)
+	return nil
+}
+
+// writeContracts writes the contract records that are still to be written,
+// and keeps the ones that fail for the next epoch.
+//
+// The catalog is a description of the lake, not part of its data. Failing
+// to write it must never stop a pipeline that is otherwise sound.
+func (runner *runner) writeContracts(ctx context.Context) {
+	if len(runner.contractNotes) == 0 {
 		return
 	}
 	store := catalog.Open(runner.prog.storage)
-	for _, info := range runner.prog.tables {
-		record, wrote, err := runner.recordContract(ctx, store, info)
+	var failed []contractNote
+	for _, note := range runner.contractNotes {
+		ref := lineage.TableRef(runner.def.name, note.table.Name)
+		record, wrote, err := store.RecordContract(ctx, ref, note.table.Contract, note.after)
 		if err != nil {
-			// The catalog is a description of the lake, not part of its
-			// data. Failing to write it must never stop a pipeline that
-			// is otherwise sound.
-			runner.log.Warn("contract: record the contract version in the catalog",
-				"pipeline", runner.def.name, "table", info.Name, "error", err)
+			runner.log.Warn("contract: record the contract version in the catalog; the next epoch tries again",
+				"pipeline", runner.def.name, "table", note.table.Name, "error", err)
+			failed = append(failed, note)
 			continue
 		}
-		if !wrote {
-			continue
-		}
-		runner.log.Info("contract: recorded a new contract version",
-			"pipeline", runner.def.name, "table", info.Name, "version", record.Version.String(),
-			"compatibility", record.Compatibility, "changes", record.Changes)
-	}
-}
-
-// recordContract records one table's contract, or that it has none now.
-func (runner *runner) recordContract(ctx context.Context, store *catalog.Store,
-	info *plan.TableInfo) (catalog.ContractRecord, bool, error) {
-	ref := lineage.TableRef(runner.def.name, info.Name)
-	if info.Contract == nil {
-		if _, found, err := store.ReadContracts(ctx, ref); err != nil || !found {
-			return catalog.ContractRecord{}, false, err
+		if wrote {
+			runner.log.Info("contract: recorded a new contract version",
+				"pipeline", runner.def.name, "table", note.table.Name, "version", record.Version.String(),
+				"compatibility", record.Compatibility, "changes", record.Changes)
 		}
 	}
-	// A version that cannot be read is an error and not "no version yet":
-	// a guess here would put the wrong contract on every version the table
-	// already has.
-	version, err := table.LatestVersion(ctx, info.Location)
-	if err != nil {
-		return catalog.ContractRecord{}, false, err
-	}
-	return store.RecordContract(ctx, ref, info.Contract, version)
+	runner.contractNotes = failed
 }

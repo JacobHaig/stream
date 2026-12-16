@@ -1,9 +1,12 @@
 package engine
 
 import (
+	"context"
 	"errors"
+	"io"
 	"maps"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	dyn "github.com/uhstray-io/stream"
@@ -11,6 +14,7 @@ import (
 	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/table"
 )
 
@@ -715,5 +719,96 @@ func TestContractKeyViolationFailsWhateverTheMode(t *testing.T) {
 			_, err := testLake.run(contracted(testLake, opts...))
 			wants(t, errorText(t, err, "a duplicated key in "+mode.String()+" mode"), "declared key")
 		})
+	}
+}
+
+// brokenContracts is an opener whose buckets refuse every write of a
+// contract record while down is set. Everything else works.
+func brokenContracts(down *atomic.Bool) storage.Opener {
+	return func(ctx context.Context, location string) (storage.Bucket, error) {
+		bucket, err := storage.Open(ctx, location)
+		return &contractlessBucket{Bucket: bucket, location: location, down: down}, err
+	}
+}
+
+type contractlessBucket struct {
+	storage.Bucket
+	location string
+	down     *atomic.Bool
+}
+
+func (bucket *contractlessBucket) refuses(key string) bool {
+	return bucket.down.Load() && strings.Contains(bucket.location+"/"+key, "/_contracts/")
+}
+
+func (bucket *contractlessBucket) Put(ctx context.Context, key string, content io.Reader) error {
+	if bucket.refuses(key) {
+		return errors.New("the bucket is down")
+	}
+	return bucket.Bucket.Put(ctx, key, content)
+}
+
+func (bucket *contractlessBucket) PutIfAbsent(ctx context.Context, key string, content io.Reader) error {
+	if bucket.refuses(key) {
+		return errors.New("the bucket is down")
+	}
+	return bucket.Bucket.PutIfAbsent(ctx, key, content)
+}
+
+// TestContractRecordIsWrittenAgain: a contract that could not be recorded
+// when the pipeline started is recorded after a later epoch, for the table
+// version it really took effect after. The versions written while the
+// catalog was down are then under it, and not under the contract before.
+func TestContractRecordIsWrittenAgain(t *testing.T) {
+	testLake := newLake(t)
+	testLake.drop(`{"id":1,"amount":10}`)
+	testLake.mustRun(contracted(testLake, orderContract()...))
+	location := plan.TableLocation(testLake.storage, "bronze")
+	before := tableVersion(t, location)
+
+	var down atomic.Bool
+	down.Store(true)
+	running := New(testOpts(testLake.ckpt, Opener(brokenContracts(&down)))...)
+	widened := dyn.Contract(dyn.Column("id", dyn.Int).NotNull(), dyn.Column("amount", dyn.Float))
+	if err := running.Add(contracted(testLake, widened), Triggered()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = running.Stop(context.Background()) })
+	update := func(line string) {
+		t.Helper()
+		testLake.drop(line)
+		if _, err := running.RunPipeline(t.Context(), "shop", RunOptions{}); err != nil {
+			t.Fatalf("a contract record that cannot be written stopped the pipeline: %v", err)
+		}
+	}
+	update(`{"id":2,"amount":2.5}`)
+	update(`{"id":3,"amount":3.5}`)
+	if got := len(contractHistory(t, testLake, "shop", "bronze").Versions); got != 1 {
+		t.Fatalf("%d contract versions while the catalog is down, want 1", got)
+	}
+	written := tableVersion(t, location)
+	if written < before+2 {
+		t.Fatalf("table version %d after version %d: the outage covers fewer than two versions", written, before)
+	}
+
+	down.Store(false)
+	update(`{"id":4,"amount":4.5}`)
+	history := contractHistory(t, testLake, "shop", "bronze")
+	if len(history.Versions) != 2 {
+		t.Fatalf("%d contract versions after the catalog came back, want 2", len(history.Versions))
+	}
+	if got := history.Versions[1].AfterTableVersion; got != before {
+		t.Errorf("the contract took effect after version %d, want %d", got, before)
+	}
+	for version, want := range map[int64]string{before: "1.0", before + 1: "1.1", written: "1.1"} {
+		if record, found := history.InForce(version); !found || record.Version.String() != want {
+			t.Errorf("version %d is under contract %s, want %s", version, record.Version, want)
+		}
+	}
+
+	// It is written once, and not again by the epochs after it.
+	update(`{"id":5,"amount":5.5}`)
+	if got := len(contractHistory(t, testLake, "shop", "bronze").Versions); got != 2 {
+		t.Errorf("%d contract versions after one more epoch, want 2", got)
 	}
 }
