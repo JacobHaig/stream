@@ -706,12 +706,43 @@ func (src *source[T]) readEpoch(ctx context.Context, from, upto typed.Offset, em
 		}
 	}
 	src.read.Record(from, upto, sizeOf(files))
-	if plan := planEpoch(src.cfg, src.codec.Name(), files); plan.split {
-		return src.readPieces(ctx, bucket, plan, upto, emit)
-	}
 	if len(files) == 0 {
 		return nil
 	}
+	skips := skipCounter{onSkip: src.cfg.onSkip}
+	skips.reportRecordsTo(ctx, src.cfg, &src.skips, src.name)
+	for len(files) > 0 {
+		plan := nextReadPlan(src.cfg, src.codec.Name(), files)
+		if plan.split {
+			err = src.readPieces(ctx, bucket, plan, &skips, emit)
+		} else {
+			err = src.readWholeFiles(ctx, bucket, plan.files, &skips, emit)
+		}
+		if err != nil {
+			return err
+		}
+		files = files[len(plan.files):]
+	}
+	// The epoch is named by the offset it ends at, so reading it again
+	// (a replay after a crash) does not count its records twice.
+	src.skips.record(upto, skips.dropped, skips.last)
+	return nil
+}
+
+// A replay can span several epochs. Read each large file in its original
+// pieces so SkipSegment drops only the damaged piece and SkipFile keeps
+// the pieces before it. Decode runs of small files together as usual.
+func nextReadPlan(cfg config, formatName string, files []fileEntry) epochPlan {
+	for index, file := range files {
+		if cfg.splits(file.Size, formatName) {
+			return planEpoch(cfg, formatName, files[:max(1, index)])
+		}
+	}
+	return epochPlan{files: files}
+}
+
+func (src *source[T]) readWholeFiles(ctx context.Context, bucket storage.Bucket, files []fileEntry,
+	skips *skipCounter, emit func(zset.Batch[T]) error) error {
 	// The files are independent: decode them in parallel, and keep their
 	// rows, errors and skipped records in key order (see decodeOrdered).
 	type fileRows struct {
@@ -721,12 +752,10 @@ func (src *source[T]) readEpoch(ctx context.Context, from, upto typed.Offset, em
 		dropped error
 	}
 	var out zset.Batch[T]
-	skips := skipCounter{onSkip: src.cfg.onSkip}
-	skips.reportRecordsTo(ctx, src.cfg, &src.skips, src.name)
 	workers := decodeWorkers(len(files))
 	cfg := orderedConfig{workers: workers, window: 4 * workers, budget: src.cfg.epochBytes(),
 		cost: func(i int) int64 { return files[i].Size }}
-	_, err = decodeOrdered(ctx, len(files), cfg, struct{}{}, func(struct{}, struct{}) bool { return true },
+	_, err := decodeOrdered(ctx, len(files), cfg, struct{}{}, func(struct{}, struct{}) bool { return true },
 		func(ctx context.Context, i int, _ struct{}) unitResult[struct{}, fileRows] {
 			var fr fileRows
 			err := readUnit(ctx, src.cfg, &src.skips, func() (err error) {
@@ -756,9 +785,6 @@ func (src *source[T]) readEpoch(ctx context.Context, from, upto typed.Offset, em
 	if err != nil {
 		return err
 	}
-	// The epoch is named by the offset it ends at, so reading it again
-	// (a replay after a crash) does not count its records twice.
-	src.skips.record(upto, skips.dropped, skips.last)
 	return emit(out)
 }
 
@@ -770,14 +796,12 @@ func (src *source[T]) readEpoch(ctx context.Context, from, upto typed.Offset, em
 // A permissive ingestion gives up on the rest of the file when it cannot
 // read a piece's bytes, because where the piece ends is not known and so
 // the piece after it cannot be found, and when SkipFile asks it to.
-func (src *source[T]) readPieces(ctx context.Context, bucket storage.Bucket, plan epochPlan, upto typed.Offset,
+func (src *source[T]) readPieces(ctx context.Context, bucket storage.Bucket, plan epochPlan, skips *skipCounter,
 	emit func(zset.Batch[T]) error) error {
-	skips := skipCounter{onSkip: src.cfg.onSkip}
-	skips.reportRecordsTo(ctx, src.cfg, &src.skips, src.name)
 	cursor := readCursor{File: plan.files[0]}
 	err := plan.pieces(ctx, bucket, src.cfg, src.codec.Name(), &src.skips, src.errorf, func(rng fileRange, body []byte) error {
 		cursor = readCursor{File: rng.file, Done: rng.start, Lines: rng.lines}
-		out, err := src.readPiece(ctx, bucket, rng, body, &skips)
+		out, err := src.readPiece(ctx, bucket, rng, body, skips)
 		if err != nil {
 			return err
 		}
@@ -789,16 +813,10 @@ func (src *source[T]) readPieces(ctx context.Context, bucket storage.Bucket, pla
 		}
 		err = nil
 	}
-	if err == nil {
-		err = skips.err
-	}
 	if err != nil {
 		return err
 	}
-	// The epoch is named by the offset it ends at, so reading it again
-	// (a replay after a crash) does not count its records twice.
-	src.skips.record(upto, skips.dropped, skips.last)
-	return nil
+	return skips.err
 }
 
 // readPiece decodes one piece of a file too large to read whole, with the

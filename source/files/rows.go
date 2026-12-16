@@ -708,25 +708,16 @@ func (src *RowsSource) readEpoch(ctx context.Context, from, upto []byte, emit fu
 		}
 		skips := skipCounter{onSkip: src.cfg.onSkip}
 		skips.reportRecordsTo(ctx, src.cfg, &src.skips, src.name)
-		// A replay can span several epochs. Read each large file in
-		// its original pieces so SkipSegment drops only the damaged
-		// piece and SkipFile keeps the pieces before it. Decode runs
-		// of small files together as in an ordinary epoch.
 		evolved := end.Base
 		var rows zset.Batch[row.Row]
 		for len(files) > 0 {
-			count := 0
-			for count < len(files) && !src.cfg.splits(files[count].Size, src.format.Name) {
-				count++
-			}
-			if count == 0 {
-				plan := planEpoch(src.cfg, src.format.Name, files[:1])
+			plan := nextReadPlan(src.cfg, src.format.Name, files)
+			if plan.split {
 				evolved, err = src.readPieces(ctx, bucket, plan, evolved, end.Schema, &skips, send)
-				files = files[1:]
 			} else {
-				rows, evolved, err = src.decodeEpoch(ctx, bucket, evolved, files[:count], skips.add)
-				files = files[count:]
+				rows, evolved, err = src.decodeEpoch(ctx, bucket, evolved, plan.files, skips.add)
 			}
+			files = files[len(plan.files):]
 			if err != nil {
 				return err
 			}

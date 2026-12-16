@@ -254,3 +254,37 @@ func TestReplayKeepsGoodPiecesAcrossEpochs(t *testing.T) {
 		})
 	}
 }
+
+func TestTypedReplayKeepsGoodPiecesAcrossEpochs(t *testing.T) {
+	dir, bucket := localBucket(t)
+	put(t, bucket, "a.jsonl", goodLines(0, 3))
+	put(t, bucket, "b.jsonl", damagedLines(400, 200))
+	put(t, bucket, "c.jsonl", goodLines(400, 3))
+	for _, skip := range skipModes {
+		t.Run(skip.String(), func(t *testing.T) {
+			source := files.Source("input", dir, format.JSONLines[pieceRow](), files.MemoryBound(chunkBound),
+				files.IngestMode(files.Permissive), files.SkipBad(skip))
+			var offset typed.Offset
+			var want zset.Batch[pieceRow]
+			for range 3 {
+				next := latest(t, source, offset)
+				batch, err := source.Read(t.Context(), offset, next)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(batch) == 0 {
+					t.Fatal("expected good rows in every epoch")
+				}
+				want = append(want, batch...)
+				offset = next
+			}
+			replay, err := source.Read(t.Context(), nil, offset)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(replay, want) {
+				t.Fatalf("replay returned %d rows, want the same %d rows in order", len(replay), len(want))
+			}
+		})
+	}
+}
