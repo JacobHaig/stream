@@ -331,3 +331,26 @@ pipelines:
 		}
 	})
 }
+
+func TestValidateShowsBudgetAndLineage(t *testing.T) {
+	dir := settingsProject(t, `pipelines:
+  - name: shop
+    sql: shop
+    budget:
+      rows_per_epoch: { limit: 2, action: pause }
+    lineage: { capture: true }
+`, map[string]string{"shop": copyOf("orders")})
+	land(t, dir, "input.json", `{"id":1}`)
+	report, code, stderr := runValidate(t, dir)
+	if code != 0 || len(report.Pipelines) != 1 {
+		t.Fatalf("validate: %d, %s, %+v", code, stderr, report)
+	}
+	pipeline := report.Pipelines[0]
+	if pipeline.Capture == nil || !*pipeline.Capture || len(pipeline.Budget) != 1 || pipeline.Budget[0].Value != 2 || pipeline.Budget[0].Action != "pause" {
+		t.Fatalf("pipeline guarantees: %+v", pipeline)
+	}
+	output := runCLI(t, "validate", dir)
+	if !strings.Contains(output, "rows_per_epoch 2") || !strings.Contains(output, "pause when passed") || !strings.Contains(output, "file lineage capture  true") {
+		t.Fatalf("validate missing guarantees:\n%s", output)
+	}
+}

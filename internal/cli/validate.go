@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/uhstray-io/stream/budget"
 	"github.com/uhstray-io/stream/freshness"
 	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/plan"
@@ -57,12 +58,14 @@ type report struct {
 }
 
 type pipelineReport struct {
-	Name   string        `json:"name"`
-	Dir    string        `json:"dir"`
-	Files  []string      `json:"files"`
-	Tables []tableReport `json:"tables"`
-	Errors []string      `json:"errors,omitempty"`
-	carets []string      // Errors with the source line and a caret, for text output
+	Budget  []budget.Limit `json:"budget,omitempty"`
+	Capture *bool          `json:"lineage_capture,omitempty"`
+	Name    string         `json:"name"`
+	Dir     string         `json:"dir"`
+	Files   []string       `json:"files"`
+	Tables  []tableReport  `json:"tables"`
+	Errors  []string       `json:"errors,omitempty"`
+	carets  []string       // Errors with the source line and a caret, for text output
 }
 
 type tableReport struct {
@@ -197,6 +200,10 @@ func describe(ctx context.Context, pr *project) report {
 	reports := map[*sqlPipeline]pipelineReport{}
 	for _, sp := range upstreamFirst(pr, plans) {
 		p := pipelineReport{Name: sp.name, Dir: rel(pr.root, sp.dir), Tables: []tableReport{}}
+		p.Budget = sp.p.Budget().Limits
+		if capture, declared := sp.p.LineageCapture(); declared {
+			p.Capture = &capture
+		}
 		if p.Dir == "." {
 			p.Dir = ""
 		}
@@ -458,6 +465,12 @@ func printReport(env *Env, rep report) {
 	for _, p := range rep.Pipelines {
 		fmt.Fprintf(w, "\n%s %s  (%s, %s)\n", env.style(ansiBold, "pipeline"), env.style(ansiBold+ansiCyan, p.Name),
 			plural(int64(len(p.Files)), "file", "files"), plural(int64(len(p.Tables)), "table", "tables"))
+		for _, limit := range p.Budget {
+			fmt.Fprintf(w, "  budget  %s\n", limit)
+		}
+		if p.Capture != nil {
+			fmt.Fprintf(w, "  file lineage capture  %t\n", *p.Capture)
+		}
 		for _, t := range p.Tables {
 			nTables++
 			printTable(env, t)
