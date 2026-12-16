@@ -75,7 +75,9 @@ func TestCrashRecoveryLocal(t *testing.T) {
 // flush per epoch on macOS, where the other writes are ordered by
 // barriers; with a checkpoint bucket outside sync groups (mem), one flush
 // before the commit record instead. The counts are process-wide, so this
-// test does not run in parallel with others.
+// test does not run in parallel with others. Keep one engine running across
+// updates so the checkpoint lease's acquisition and release fall outside
+// the epoch we measure (ADR-0024).
 func TestEpochSyncs(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("full flushes and barriers are used on macOS only")
@@ -93,19 +95,15 @@ func TestEpochSyncs(t *testing.T) {
 			}
 			in := newSalesInputs()
 			in.customers.Insert(customerBatch()...)
-			e := New(testOpts(ckpt)...)
-			if err := e.Add(salesPipeline(tables, in, nil), Triggered()); err != nil {
-				t.Fatal(err)
-			}
+			engine := serving(t, ckpt, []Pipeline{salesPipeline(tables, in, nil)})
 			in.orders.Insert(orderBatch(0, 25)...)
-			if err := e.Run(t.Context()); err != nil { // creates the tables and folders
-				t.Fatal(err)
-			}
+			mustUpdate(t, engine, "sales", RunOptions{}) // creates the tables and folders
 			for i := range 3 {
 				in.orders.Insert(orderBatch(int64(25*(i+1)), 25)...)
 				before := storage.LocalSyncStats()
-				if err := e.Run(t.Context()); err != nil {
-					t.Fatal(err)
+				update := mustUpdate(t, engine, "sales", RunOptions{})
+				if update.Epochs != 1 {
+					t.Fatalf("update %d: got %d epochs, want 1", i, update.Epochs)
 				}
 				got := storage.LocalSyncStats().Sub(before)
 				if got.FullSyncs != 1 {
@@ -116,7 +114,7 @@ func TestEpochSyncs(t *testing.T) {
 				}
 				t.Logf("update %d: %+v", i, got)
 			}
-			if st := statusOf(t, e, "sales"); st.LastEpoch != 4 {
+			if st := statusOf(t, engine, "sales"); st.LastEpoch != 4 {
 				t.Errorf("last epoch %d, want 4", st.LastEpoch)
 			}
 		})
