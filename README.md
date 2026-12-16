@@ -93,11 +93,19 @@ defaults:
   `segment` skips the piece containing it, and `file` skips that piece
   and the rest of the file. Earlier pieces still commit. A file read
   whole is one piece. Set `chunkRetries` to zero to disable retries.
+  For `segment` and `file`, keep the same memory bound when replaying
+  damaged input. Changing the bound can move piece boundaries and change
+  which good rows the source keeps.
 - `schemaPolicy` controls when the schema may change. `evolve` (the
   default) allows changes permitted by `schemaEvolutionMode`, `growOnce`
   allows them only during the initial load, and `locked` keeps the
   schema inferred from the sample. A forbidden change fails the epoch
   even in permissive mode.
+
+The dashboard flags skipped input and read retries on the update page.
+In `/metrics`, filter `stream_source_retries_total` and
+`stream_source_skipped_total` by pipeline and source. Retries include
+failed attempts. Skips count committed epochs only, grouped by unit.
 
 ## Data quality gates
 
