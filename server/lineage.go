@@ -10,6 +10,7 @@ import (
 	"github.com/uhstray-io/stream/internal/catalog"
 	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/observe"
+	"github.com/uhstray-io/stream/table"
 )
 
 // The lineage routes answer what `stream lineage` does, from the running
@@ -51,18 +52,18 @@ func (server *Server) lineageGraph() LineageGraph {
 		if !found {
 			continue
 		}
-		for _, table := range info.Tables {
-			if table.Lineage == nil {
-				graph.Incomplete = append(graph.Incomplete, pipeline+"."+table.Name)
+		for _, described := range info.Tables {
+			if described.Lineage == nil {
+				graph.Incomplete = append(graph.Incomplete, pipeline+"."+described.Name)
 				continue
 			}
-			graph.Add(*table.Lineage)
+			graph.Add(*described.Lineage)
 		}
 		for _, source := range info.Sources {
 			if source.TableLocation == "" {
 				continue
 			}
-			if owner, owned := owners[observe.NormalizeLocation(source.TableLocation)]; owned {
+			if owner, owned := owners[table.NormalizeLocation(source.TableLocation)]; owned {
 				graph.Link(source.Name, lineage.TableRef(owner.Pipeline, owner.Table))
 			}
 		}
