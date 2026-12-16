@@ -280,6 +280,10 @@ Resume it from the dashboard, with the API, or by raising the limit in
 `stream.yaml`. `auto_resume: true` starts it again by itself when the
 window resets, which the `epoch` window cannot do.
 
+`stream run` enforces the same budget as `stream serve`. It has no resume
+of its own: it names each pipeline that a budget holds when it starts, and
+raising the limit is what lets that pipeline run again.
+
 In Go the same declaration is a pipeline option:
 
 ```go

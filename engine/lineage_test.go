@@ -306,7 +306,7 @@ func TestLineageCaptureSettings(t *testing.T) {
 			}
 			var options []PipelineOption
 			if testCase.option != nil {
-				options = append(options, WithLineage(*testCase.option))
+				options = append(options, Lineage(*testCase.option))
 			}
 			runner := New(testOpts(lake.ckpt, engineOptions...)...)
 			if err := runner.Add(pipeline, Triggered(), options...); err != nil {

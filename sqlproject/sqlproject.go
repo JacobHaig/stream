@@ -27,9 +27,11 @@ import (
 // included), each named after its folder. Folders whose names start with
 // "_" or "." are skipped, so the lake under dir is not one. A stream.yaml
 // in dir, when there is one, says which folders are pipelines and what
-// they are called; its triggers are for `stream serve` and are ignored
-// here. Its lineage setting is kept: each pipeline records file lineage, or
-// does not, as the file says.
+// they are called. Its budget, parallelism, schema_evolution and lineage
+// settings are kept on the pipelines. Its triggers and freshness bounds are
+// for `stream serve` and are ignored here, and so are refresh_policy and
+// expectations.on_violation: write those in the SQL, as a table property and
+// as an ON VIOLATION clause.
 //
 // opts apply to every pipeline, as they do in stream.NewPipeline.
 //
@@ -58,12 +60,8 @@ func LoadDir(dir string, opts ...stream.PipelineOption) ([]*stream.Pipeline, err
 		storage = cfg.Storage
 		opts = append(slices.Clone(opts), stream.Storage(storage))
 	}
-	specs := make([]project.Spec, len(cfg.Pipelines))
-	for i, p := range cfg.Pipelines {
-		specs[i] = project.Spec{Name: p.Name, Files: p.Files, Lineage: p.Lineage}
-	}
 	pr, err := project.Load(project.Options{Root: cfg.Dir, Storage: storage,
-		Opener: given.Opener(), PipelineOptions: opts}, specs)
+		Opener: given.Opener(), PipelineOptions: opts}, project.SpecsOf(cfg))
 	if err != nil {
 		return nil, err
 	}
