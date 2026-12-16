@@ -326,18 +326,18 @@ func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 // latest is Latest under the per-epoch limits of limited, which is the
 // source's own configuration unless a budget throttles the pipeline (see
 // LatestWithin).
-func (s *RowsSource) latest(ctx context.Context, from []byte, limited config) ([]byte, error) {
+func (src *RowsSource) latest(ctx context.Context, from []byte, limited config) ([]byte, error) {
 	start, err := decodeRowsOffset(from)
 	if err != nil {
-		return nil, s.errorf("%w", err)
+		return nil, src.errorf("%w", err)
 	}
 	base := start.Schema
 	if len(from) == 0 {
-		if base, err = s.initialSchema(ctx); err != nil {
+		if base, err = src.initialSchema(ctx); err != nil {
 			return nil, err
 		}
 	}
-	b, err := s.bucket(ctx)
+	b, err := src.bucket(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -346,30 +346,30 @@ func (s *RowsSource) latest(ctx context.Context, from []byte, limited config) ([
 	var rev string
 	if start.Partial == nil {
 		var same bool
-		if rev, same = s.idle.unchanged(ctx, b, from); same {
+		if rev, same = src.idle.unchanged(ctx, b, from); same {
 			return from, nil
 		}
 	}
-	added, more, scan, err := listNewMore(ctx, b, limited, start.readState, &s.set, s.errorf)
+	added, more, scan, err := listNewMore(ctx, b, limited, start.readState, &src.set, src.errorf)
 	if err != nil {
 		return nil, err
 	}
-	plan := planEpoch(s.cfg, s.format.Name, start.readState, added)
-	s.idle.listed(rev, from, len(added) == 0 && !scan.held && !plan.chunked())
+	plan := planEpoch(src.cfg, src.format.Name, start.readState, added)
+	src.idle.listed(rev, from, len(added) == 0 && !scan.held && !plan.chunked())
 	if !plan.chunked() && len(plan.files) == 0 {
 		return from, nil
 	}
-	skips := skipCounter{onSkip: s.cfg.onSkip}
-	skips.reportRecordsTo(ctx, s.cfg, &s.skips, s.name)
+	skips := skipCounter{onSkip: src.cfg.onSkip}
+	skips.reportRecordsTo(ctx, src.cfg, &src.skips, src.name)
 	var rows zset.Batch[row.Row]
 	var end *row.Schema
 	var after readState
 	var passed []readSetEntry
 	if plan.chunked() {
-		rows, end, after, passed, err = s.nextChunkEpoch(ctx, b, scan, plan, base, &skips)
+		rows, end, after, passed, err = src.nextChunkEpoch(ctx, b, scan, plan, base, &skips)
 		more = false // a chunk is one epoch's work; there is nothing to read ahead
 	} else {
-		rows, end, err = s.nextEpoch(ctx, from, base, plan.files, &skips)
+		rows, end, err = src.nextEpoch(ctx, from, base, plan.files, &skips)
 		if err == nil {
 			after, passed = scan.next(plan.files)
 		}
@@ -380,11 +380,11 @@ func (s *RowsSource) latest(ctx context.Context, from []byte, limited config) ([
 	if err != nil {
 		return nil, err
 	}
-	if err := s.checkSchemaPolicy(len(from) == 0, base, end); err != nil {
+	if err := src.checkSchemaPolicy(len(from) == 0, base, end); err != nil {
 		return nil, err
 	}
-	if after.Segments, err = s.set.extend(ctx, after.Segments, passed); err != nil {
-		return nil, s.errorf("%w", err)
+	if after.Segments, err = src.set.extend(ctx, after.Segments, passed); err != nil {
+		return nil, src.errorf("%w", err)
 	}
 	to, err := encodeRowsOffset(rowsOffset{readState: after, Base: base, Schema: end})
 	if err != nil {
@@ -393,13 +393,13 @@ func (s *RowsSource) latest(ctx context.Context, from []byte, limited config) ([
 	// The epoch is named by the offset it ends at, so decoding it again
 	// (Read without the cache, or a replay after a crash) does not count
 	// its records twice.
-	s.skips.record(to, skips.dropped, skips.last)
-	s.mu.Lock()
-	s.cache = &epochCache{from: slices.Clone(from), to: to, rows: rows}
-	s.pinned = end
-	s.mu.Unlock()
+	src.skips.record(to, skips.dropped, skips.last)
+	src.mu.Lock()
+	src.cache = &epochCache{from: slices.Clone(from), to: to, rows: rows}
+	src.pinned = end
+	src.mu.Unlock()
 	if more {
-		s.prefetch(ctx, b, to, after, end, limited)
+		src.prefetch(ctx, b, to, after, end, limited)
 	}
 	return to, nil
 }

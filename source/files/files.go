@@ -416,30 +416,30 @@ func (s *source[T]) Latest(ctx context.Context, from typed.Offset) (typed.Offset
 // latest is Latest under the per-epoch limits of limited, which is the
 // source's own configuration unless a budget throttles the pipeline (see
 // LatestWithin).
-func (s *source[T]) latest(ctx context.Context, from typed.Offset, limited config) (typed.Offset, error) {
-	b, err := s.bucket(ctx)
+func (src *source[T]) latest(ctx context.Context, from typed.Offset, limited config) (typed.Offset, error) {
+	b, err := src.bucket(ctx)
 	if err != nil {
 		return nil, err
 	}
 	done, err := decodeOffset(from)
 	if err != nil {
-		return nil, s.errorf("%w", err)
+		return nil, src.errorf("%w", err)
 	}
 	// A file read in chunks is work the folder's revision cannot see: the
 	// folder has not changed, and there is still a chunk to read.
 	var rev string
 	if done.Partial == nil {
 		var same bool
-		if rev, same = s.idle.unchanged(ctx, b, from); same {
+		if rev, same = src.idle.unchanged(ctx, b, from); same {
 			return from, nil
 		}
 	}
-	added, scan, err := listNew(ctx, b, limited, done, &s.set, s.errorf)
+	added, scan, err := listNew(ctx, b, limited, done, &src.set, src.errorf)
 	if err != nil {
 		return from, err
 	}
-	plan := planEpoch(s.cfg, s.codec.Name(), done, added)
-	s.idle.listed(rev, from, len(added) == 0 && !scan.held && !plan.chunked())
+	plan := planEpoch(src.cfg, src.codec.Name(), done, added)
+	src.idle.listed(rev, from, len(added) == 0 && !scan.held && !plan.chunked())
 	if !plan.chunked() && len(plan.files) == 0 {
 		return from, nil
 	}
@@ -448,20 +448,20 @@ func (s *source[T]) latest(ctx context.Context, from typed.Offset, limited confi
 	var chunk []byte
 	if plan.chunked() {
 		var rest *partialRead
-		chunkErr := readUnit(ctx, s.cfg, &s.skips, func() (err error) {
-			chunk, rest, err = plan.readChunk(ctx, b, s.cfg, s.codec.Name(), s.errorf)
+		chunkErr := readUnit(ctx, src.cfg, &src.skips, func() (err error) {
+			chunk, rest, err = plan.readChunk(ctx, b, src.cfg, src.codec.Name(), src.errorf)
 			return err
 		})
 		switch {
 		case chunkErr == nil:
 			after, passed = plan.advance(scan, rest)
-		case !s.cfg.skipsUnit(chunkErr):
+		case !src.cfg.skipsUnit(chunkErr):
 			return from, chunkErr
 		default:
 			// The chunk's bytes could not be read, so where it ends is
 			// not known and the chunk after it cannot be found: leaving
 			// this one out means leaving out the rest of the file.
-			if report := skipRestOfFile(ctx, s.cfg, &s.skips, s.name, plan.partial, chunkErr); report != nil {
+			if report := skipRestOfFile(ctx, src.cfg, &src.skips, src.name, plan.partial, chunkErr); report != nil {
 				return from, report
 			}
 			chunk, after, passed = nil, readState{}, nil
@@ -470,8 +470,8 @@ func (s *source[T]) latest(ctx context.Context, from typed.Offset, limited confi
 	} else {
 		after, passed = scan.next(plan.files)
 	}
-	if after.Segments, err = s.set.extend(ctx, after.Segments, passed); err != nil {
-		return from, s.errorf("%w", err)
+	if after.Segments, err = src.set.extend(ctx, after.Segments, passed); err != nil {
+		return from, src.errorf("%w", err)
 	}
 	to, err := encodeOffset(after)
 	if err != nil {
@@ -480,7 +480,7 @@ func (s *source[T]) latest(ctx context.Context, from typed.Offset, limited confi
 	if chunk != nil {
 		// Read of this epoch takes these bytes instead of fetching them
 		// again; it is a chunk, so the memory is bounded.
-		s.chunk.put(to, chunk)
+		src.chunk.put(to, chunk)
 	}
 	return to, nil
 }
