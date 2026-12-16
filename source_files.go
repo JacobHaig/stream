@@ -2,6 +2,7 @@ package stream
 
 import (
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 
 // fileOptions converts read_files options to file source options. It is
 // called when the pipeline is built, so a bad option is a build error.
+// Canonical spellings keep equivalent settings equal in fingerprints.
 func fileOptions(opts map[string]string) (files.Format, []files.Option, error) {
 	var f files.Format
 	switch opts["format"] {
@@ -52,6 +54,49 @@ func fileOptions(opts map[string]string) (files.Format, []files.Option, error) {
 				return f, nil, fmt.Errorf("maxBytesPerEpoch: %w", err)
 			}
 			out = append(out, files.MaxBytesPerEpoch(n))
+		case "ingestmode":
+			opts[k] = strings.ToLower(v)
+			switch opts[k] {
+			case "strict":
+				out = append(out, files.IngestMode(files.Strict))
+			case "permissive":
+				out = append(out, files.IngestMode(files.Permissive))
+			default:
+				return f, nil, fmt.Errorf("ingestMode must be strict or permissive, got %q", v)
+			}
+		case "skipmode":
+			opts[k] = strings.ToLower(v)
+			switch opts[k] {
+			case "record":
+				out = append(out, files.SkipBad(files.SkipRecord))
+			case "segment":
+				out = append(out, files.SkipBad(files.SkipSegment))
+			case "file":
+				out = append(out, files.SkipBad(files.SkipFile))
+			default:
+				return f, nil, fmt.Errorf("skipMode must be record, segment or file, got %q", v)
+			}
+		case "chunkretries":
+			retries, err := strconv.Atoi(v)
+			if err != nil || retries < 0 {
+				return f, nil, fmt.Errorf("chunkRetries must be a nonnegative integer, got %q", v)
+			}
+			opts[k] = strconv.Itoa(retries)
+			out = append(out, files.ChunkRetries(retries))
+		case "schemapolicy":
+			policy, err := files.ParseSchemaPolicy(v)
+			if err != nil {
+				return f, nil, fmt.Errorf("schemaPolicy must be evolve, growOnce or locked, got %q", v)
+			}
+			opts[k] = policy.String()
+			out = append(out, files.WithSchemaPolicy(policy))
+		case "memorybound":
+			bound, err := nodemem.ParseBound(v)
+			if err != nil {
+				return f, nil, fmt.Errorf("memoryBound: %w", err)
+			}
+			opts[k] = strconv.FormatInt(bound, 10)
+			out = append(out, files.MemoryBound(bound))
 		case "settlefor":
 			duration, err := time.ParseDuration(v)
 			if err != nil || duration < 0 {
@@ -82,7 +127,8 @@ func fileOptions(opts map[string]string) (files.Format, []files.Option, error) {
 
 // openFiles opens the dynamic file source of read_files.
 func openFiles(name, url string, opts map[string]string, open storage.Opener) (plan.Source, error) {
-	f, fo, err := fileOptions(opts)
+	// The plan may be reading the source description concurrently.
+	f, fo, err := fileOptions(maps.Clone(opts))
 	if err != nil {
 		return nil, err
 	}

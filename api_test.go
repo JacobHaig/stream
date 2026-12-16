@@ -472,3 +472,42 @@ func TestFingerprintIgnoresNoOpReadOptions(t *testing.T) {
 		t.Error("evolution mode rescue did not change the fingerprint")
 	}
 }
+
+func TestIngestionReadOptions(t *testing.T) {
+	pipeline := stream.NewPipeline("shop", stream.DefaultReadOptions(stream.SkipBad(stream.SkipFile), stream.ChunkRetries(5)))
+	fromGo := pipeline.ReadFiles("f_files", "mem://in/", stream.JSON, stream.IngestMode(stream.Permissive),
+		stream.SkipBad(stream.SkipSegment), stream.ChunkRetries(0), stream.WithSchemaPolicy(stream.GrowSchemaOnce), stream.MemoryBound(64<<20))
+	fromSQL := pipeline.SQL("f", "SELECT * FROM STREAM read_files('mem://in/', format => 'json', ingestMode => 'Permissive', skipMode => 'segment', chunkRetries => 0, schemaPolicy => 'growOnce', memoryBound => '64MiB')")
+	var description string
+	for _, frame := range []*stream.DataFrame{fromGo, fromSQL} {
+		node, err := frame.Plan()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := plan.Format(node)
+		if description != "" && description != got {
+			t.Fatalf("Go and SQL differ\n%s%s", description, got)
+		}
+		description = got
+		for _, want := range []string{"ingestmode => 'permissive'", "skipmode => 'segment'", "chunkretries => '0'", "schemapolicy => 'grow once'", "memorybound => '67108864'"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s missing in %s", want, got)
+			}
+		}
+	}
+}
+
+func TestInvalidIngestionReadOptions(t *testing.T) {
+	pipeline := stream.NewPipeline("shop")
+	for option, value := range map[string]string{"ingestMode": "'unknown'", "skipMode": "'row'", "chunkRetries": "'-1'", "schemaPolicy": "'anything'", "memoryBound": "0"} {
+		frame := pipeline.SQL("f", "SELECT * FROM read_files('mem://in/', format => 'json', "+option+" => "+value+")")
+		if err := frame.Err(); err == nil || !strings.Contains(err.Error(), option) {
+			t.Errorf("%s: got %v", option, err)
+		}
+	}
+	for _, option := range []stream.ReadOption{stream.IngestMode(200), stream.SkipBad(200), stream.ChunkRetries(-1), stream.WithSchemaPolicy(200), stream.MemoryBound(-1)} {
+		if err := pipeline.ReadFiles("f", "mem://in/", stream.JSON, option).Err(); err == nil {
+			t.Error("invalid Go option accepted")
+		}
+	}
+}

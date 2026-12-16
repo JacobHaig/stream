@@ -56,7 +56,8 @@ type pipelineSources struct {
 var readFilesOptions = map[string]bool{
 	"format": true, "schemaevolutionmode": true, "pathglobfilter": true, "header": true,
 	"delimiter": true, "sep": true, "maxfilesperepoch": true, "maxbytesperepoch": true, "inferschema": true,
-	"settlefor": true,
+	"settlefor": true, "ingestmode": true, "skipmode": true, "chunkretries": true,
+	"schemapolicy": true, "memorybound": true,
 }
 
 // noOpReadOptions maps a read_files option to the value that is already the
@@ -74,6 +75,7 @@ var readFilesOptions = map[string]bool{
 // change, so a value written there stays part of the definition.
 var noOpReadOptions = map[string]string{
 	"schemaevolutionmode": row.AddNewColumns.String(),
+	"ingestmode":          files.Strict.String(), "skipmode": files.SkipRecord.String(), "schemapolicy": files.EvolveSchema.String(),
 }
 
 func (ps pipelineSources) ReadFiles(name, url string, opts map[string]string) (plan.Source, error) {

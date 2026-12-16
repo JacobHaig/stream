@@ -63,6 +63,11 @@
 //
 //	Go                          SQL option              meaning
 //	Evolve(mode)                schemaEvolutionMode     addNewColumns (default), rescue, failOnNewColumns, none
+//	IngestMode(mode)            ingestMode              strict (default) or permissive
+//	SkipBad(skip)                skipMode                record (default), segment or file in permissive mode
+//	ChunkRetries(count)         chunkRetries            retries per failed read (default 2, zero disables retries)
+//	WithSchemaPolicy(policy)    schemaPolicy            evolve (default), growOnce or locked
+//	MemoryBound(bytes)          memoryBound             positive raw input size (automatic by default, SQL accepts '64m')
 //	Glob(pattern)               pathGlobFilter          read only matching file names
 //	MaxFilesPerEpoch(n)         maxFilesPerEpoch        new files per epoch (default 1000; 0: no limit)
 //	MaxBytesPerEpoch(n)         maxBytesPerEpoch        bytes per epoch (default 128 MiB; 0: no limit; SQL also takes '64m')
