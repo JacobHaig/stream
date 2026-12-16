@@ -182,6 +182,11 @@ html:has(#menu[open]) { overflow: hidden; }
 /* ---- Gantt ------------------------------------------------------------------------ */
 
 .gantt { font-size: var(--text-sm); }
+@media (max-width: 760px) {
+  .gantt { overflow-x: auto; }
+  .gantt .g-head { top: 0; }
+  .gantt > * { min-width: 680px; }
+}
 .g-row { display: grid; grid-template-columns: minmax(220px, 26%) 1fr 96px; align-items: center; min-height: var(--row-height); border-bottom: 1px solid var(--border-subtle); }
 .g-row.expandable, .g-row.wrappable { cursor: pointer; }
 .g-row.expandable:hover, .g-row.wrappable:hover { background: var(--surface-hover); }
@@ -352,7 +357,10 @@ input.search.ct-filter { width: 100%; }
 
 /* ---- style guide ------------------------------------------------------------------ */
 
-.sg-section { margin-bottom: var(--space-9); }
+@media (max-width: 580px) {
+  .sg-section .card-head { gap: var(--space-2) var(--space-5); }
+  .sg-specimen { flex-wrap: wrap; overflow-wrap: anywhere; }
+}
 .sg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: var(--space-5); }
 /* A pane that pins one theme: color-scheme is what light-dark() reads, so
    everything inside resolves to that side, swatch and caption alike. */

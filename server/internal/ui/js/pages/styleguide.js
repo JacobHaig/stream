@@ -29,8 +29,8 @@ const SECTIONS = [
 // Which token groups the colour section shows, and what each one is drawn on.
 // The background decides the ratio, so it has to be the one the UI uses.
 const COLOUR_GROUPS = [
-  { title: 'Surfaces', match: /^surface-/, on: 'surface-page', note: 'The planes a page is built from. None of these is measured: a surface is what other things are measured against.' },
-  { title: 'Borders', match: /^border/, on: 'surface-panel', note: '--border-control is the only edge a button or an input has, so it clears 3:1. A hairline between two table rows carries no meaning and owes nothing.' },
+  { title: 'Surfaces', match: /^surface-/, on: 'surface-page', note: 'Each surface provides the background for text and controls.' },
+  { title: 'Borders', match: /^border/, on: 'surface-panel', note: 'Control outlines need 3:1 contrast. Decorative dividers have no minimum.' },
   { title: 'Text', match: /^text-/, on: 'surface-panel', note: 'Every one of these clears 4.5:1 on a panel and on the page.' },
   { title: 'Accent and focus', match: /^(accent|focus-ring-color)/, on: 'surface-panel', note: 'The focus ring is a mark, so it owes 3:1, not 4.5.' },
   { title: 'Status', match: /^status-/, on: 'surface-panel', note: 'Six semantics carry every pipeline state, plus recompute. -fg is text, -solid a mark, -soft a tint to sit on, -border its hairline.' },
@@ -176,7 +176,7 @@ export async function mount(ctx) {
         h('div', null,
           h('h1', null, 'Style guide'),
           h('div', { class: 'sub' },
-            h('span', null, 'Every token and every component, read out of the stylesheet as it is now.'),
+            h('span', null, 'Live examples from the dashboard stylesheets.'),
             h('span', null, 'css/tokens.css'),
             h('span', null, 'css/components.css'))),
         h('div', { class: 'actions' },
@@ -190,13 +190,29 @@ export async function mount(ctx) {
   function colourSection() {
     const names = tokenNames();
     const host = h('div', { class: 'stack' });
-    host.append(h('div', { class: 'note-box info' }, h('div', null,
-      h('b', null, 'Both themes, side by side. '),
-      'Each panel pins its own color-scheme, so one screen says what light and dark both do. ',
-      'A token that carries text is shown as text and owes 4.5:1; one that draws a mark is shown as a block and owes 3:1; ',
-      'a surface or a tint is what the others are measured against, so it is marked ',
-      h('i', null, 'ground'), ' and judged on nothing. Every ratio here is measured in this browser against the surface in the heading. ',
-      'The same pairs are gated in Go by ', h('code', null, 'go run ./internal/tools/contrast -gate'), '.')));
+    const result = h('span', { class: 'muted', role: 'status' });
+    const filter = h('input', {
+      type: 'search', class: 'search', placeholder: 'Filter colour tokens…', 'aria-label': 'Filter colour tokens',
+    });
+    const groups = [];
+    const search = () => {
+      const query = filter.value.trim().toLowerCase().replace(/^--/, '');
+      let count = 0;
+      for (const section of groups) {
+        let shown = 0;
+        for (const swatch of section.querySelectorAll('.sg-swatch')) {
+          swatch.hidden = !swatch.dataset.token.includes(query);
+          if (!swatch.hidden) shown++;
+        }
+        section.hidden = !shown;
+        count += shown / THEMES.length;
+      }
+      result.textContent = count ? `${count} colour token${count === 1 ? '' : 's'}` : 'No matching colours';
+    };
+    filter.addEventListener('input', search);
+    host.append(h('div', { class: 'filters' }, filter, result),
+      h('p', { class: 'muted' },
+        'Contrast is measured in both themes. Text needs 4.5:1 and marks need 3:1. Backgrounds are labelled “ground”.'));
 
     const resolvers = THEMES.map(([theme]) => resolverFor(theme));
     for (const group of COLOUR_GROUPS) {
@@ -208,12 +224,14 @@ export async function mount(ctx) {
         return themePanel(theme, labelText,
           h('div', { class: 'sg-grid' }, members.filter(isColour).map((name) => swatch(name, resolve, backdrop))));
       });
-      host.append(card(group.title,
+      groups.push(card(group.title,
         h('div', null,
           group.note ? h('p', { class: 'muted' }, group.note) : null,
           h('div', { class: 'grid g2' }, panes)),
         { hint: `on --${group.on}`, class: 'sg-section' }));
     }
+    host.append(...groups);
+    search();
     for (const resolve of resolvers) resolve.dispose();
     return host;
   }
@@ -240,7 +258,7 @@ export async function mount(ctx) {
       ? h('span', { class: 'sg-ratio ground' }, 'ground')
       : h('span', { class: ['sg-ratio', passes ? 'pass' : 'fail'] },
         ratio == null ? 'not a colour' : `${ratio.toFixed(2)}:1 ${passes ? 'AA' : 'under ' + level}`);
-    return h('div', { class: 'sg-swatch' }, face,
+    return h('div', { class: 'sg-swatch', 'data-token': name }, face,
       h('div', { class: 'sg-meta' },
         h('code', null, '--' + name),
         on ? h('code', { class: 'faint' }, 'on --' + on) : null,
