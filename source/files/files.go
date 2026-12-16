@@ -410,6 +410,13 @@ func (s *source[T]) bucket(ctx context.Context) (storage.Bucket, error) {
 }
 
 func (s *source[T]) Latest(ctx context.Context, from typed.Offset) (typed.Offset, error) {
+	return s.latest(ctx, from, s.cfg)
+}
+
+// latest is Latest under the per-epoch limits of limited, which is the
+// source's own configuration unless a budget throttles the pipeline (see
+// LatestWithin).
+func (s *source[T]) latest(ctx context.Context, from typed.Offset, limited config) (typed.Offset, error) {
 	b, err := s.bucket(ctx)
 	if err != nil {
 		return nil, err
@@ -427,7 +434,7 @@ func (s *source[T]) Latest(ctx context.Context, from typed.Offset) (typed.Offset
 			return from, nil
 		}
 	}
-	added, scan, err := listNew(ctx, b, s.cfg, done, &s.set, s.errorf)
+	added, scan, err := listNew(ctx, b, limited, done, &s.set, s.errorf)
 	if err != nil {
 		return from, err
 	}

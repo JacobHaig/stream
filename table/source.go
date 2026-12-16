@@ -288,7 +288,10 @@ func (t *tableSource[T]) Latest(ctx context.Context, from typed.Offset) (typed.O
 // throttling, so that the epoch reads a smaller batch. Which versions an
 // epoch takes changes nothing about what the pipeline finally commits: a
 // smaller batch is more epochs over the same changes.
-func (t *tableSource[T]) LatestWithin(ctx context.Context, from typed.Offset, parts int) (typed.Offset, error) {
+//
+// It takes and returns plain bytes, not typed.Offset, because the engine
+// asks for one method that typed and dynamic sources share.
+func (t *tableSource[T]) LatestWithin(ctx context.Context, from []byte, parts int) ([]byte, error) {
 	return t.latestWithin(ctx, from, parts)
 }
 

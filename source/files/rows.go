@@ -320,6 +320,13 @@ func (s *RowsSource) initialSchema(ctx context.Context) (*row.Schema, error) {
 // Latest implements plan.Source. It decodes the new files to compute the
 // schema at the new offset.
 func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
+	return s.latest(ctx, from, s.cfg)
+}
+
+// latest is Latest under the per-epoch limits of limited, which is the
+// source's own configuration unless a budget throttles the pipeline (see
+// LatestWithin).
+func (s *RowsSource) latest(ctx context.Context, from []byte, limited config) ([]byte, error) {
 	start, err := decodeRowsOffset(from)
 	if err != nil {
 		return nil, s.errorf("%w", err)
@@ -343,7 +350,7 @@ func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 			return from, nil
 		}
 	}
-	added, more, scan, err := listNewMore(ctx, b, s.cfg, start.readState, &s.set, s.errorf)
+	added, more, scan, err := listNewMore(ctx, b, limited, start.readState, &s.set, s.errorf)
 	if err != nil {
 		return nil, err
 	}
@@ -392,7 +399,7 @@ func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 	s.pinned = end
 	s.mu.Unlock()
 	if more {
-		s.prefetch(ctx, b, to, after, end)
+		s.prefetch(ctx, b, to, after, end, limited)
 	}
 	return to, nil
 }
@@ -509,14 +516,14 @@ type prefetched struct {
 
 // prefetch starts decoding the epoch after the offset to, whose files are
 // read, with schema base. It runs until done or until ctx ends.
-func (s *RowsSource) prefetch(ctx context.Context, b storage.Bucket, to []byte, read readState, base *row.Schema) {
+func (s *RowsSource) prefetch(ctx context.Context, b storage.Bucket, to []byte, read readState, base *row.Schema, limited config) {
 	p := &prefetched{from: to, base: base, done: make(chan struct{})}
 	s.mu.Lock()
 	s.next = p
 	s.mu.Unlock()
 	go func() {
 		defer close(p.done)
-		files, _, err := listNew(ctx, b, s.cfg, read, &s.set, s.errorf)
+		files, _, err := listNew(ctx, b, limited, read, &s.set, s.errorf)
 		if err != nil || len(files) == 0 {
 			p.err = errors.Join(err, errNoPrefetch)
 			return
