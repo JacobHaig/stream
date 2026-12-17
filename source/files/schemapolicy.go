@@ -63,13 +63,6 @@ func ParseSchemaPolicy(name string) (SchemaPolicy, error) {
 	return 0, fmt.Errorf("files: unknown schema policy %q", name)
 }
 
-// WithSchemaPolicy sets how much the source's schema may change. The
-// default is EvolveSchema. It applies to a Rows source; a typed source
-// takes its schema from its Go type, which no input can change.
-func WithSchemaPolicy(policy SchemaPolicy) Option {
-	return func(cfg *config) { cfg.policy = policy }
-}
-
 // checkSchemaPolicy fails when the change an epoch made to the schema is
 // one the policy does not allow. initial says the epoch is the source's
 // first, the initial load.
@@ -95,10 +88,10 @@ func (src *RowsSource) checkSchemaPolicy(initial bool, base, end *row.Schema) er
 		if initial {
 			return nil
 		}
-		return src.errorf("%w: schema policy %q lets the schema grow only during the initial load, and this epoch %s. Set files.WithSchemaPolicy(files.EvolveSchema) to allow it, or fix the input",
+		return src.errorf("%w: schema policy %q lets the schema grow only during the initial load, and this epoch %s. Use files.Evolve with files.EvolveSchema to allow it, or fix the input",
 			errSchemaBreak, GrowSchemaOnce, describeChanges(changes))
 	case LockSchema:
-		return src.errorf("%w: schema policy %q fixes the schema once it is defined, and this epoch %s. Set a different files.WithSchemaPolicy to allow it, or fix the input",
+		return src.errorf("%w: schema policy %q fixes the schema once it is defined, and this epoch %s. Use files.Evolve with a different schema policy to allow it, or fix the input",
 			errSchemaBreak, LockSchema, describeChanges(changes))
 	}
 	return nil

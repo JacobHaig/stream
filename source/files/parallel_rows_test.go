@@ -57,7 +57,7 @@ func TestRowsParallelDecodeIsSequential(t *testing.T) {
 	run := func(procs int, mode row.Evolution, skip bool) outcome {
 		defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(procs))
 		var o outcome
-		opts := []files.Option{files.Evolve(mode), files.MaxFilesPerEpoch(25), files.SampleFiles(3)}
+		opts := []files.Option{files.Evolve(mode, files.EvolveSchema), files.MaxFilesPerEpoch(25), files.SampleFiles(3)}
 		if skip {
 			opts = append(opts, files.SkipBadRecords(func(e *files.BadRecordError) { o.skipped = append(o.skipped, e.Error()) }))
 		}
@@ -210,7 +210,7 @@ func TestRowsSplitFileIsSequential(t *testing.T) {
 	run := func(procs int, mode row.Evolution, skip bool) outcome {
 		defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(procs))
 		var o outcome
-		opts := []files.Option{files.Evolve(mode), files.SampleFiles(1)}
+		opts := []files.Option{files.Evolve(mode, files.EvolveSchema), files.SampleFiles(1)}
 		if skip {
 			opts = append(opts, files.SkipBadRecords(func(e *files.BadRecordError) { o.skipped = append(o.skipped, e.Error()) }))
 		}

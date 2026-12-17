@@ -171,8 +171,7 @@
 // before the ingestion gives up on it (ChunkRetries). Input that the schema
 // cannot take fails the ingestion in both modes.
 //
-// WithSchemaPolicy says how much the schema may change: on any ingestion,
-// only during the initial load, or not at all once it is defined.
+// Evolve sets how Rows handles new fields and when the schema may change.
 //
 // Every row is a change with weight +1: the source is append-only.
 package files
@@ -218,11 +217,10 @@ type config struct {
 	retries    int
 	retriesSet bool
 	quarantine Quarantine
-	// How much the schema may change (schemapolicy.go). Rows only.
-	policy SchemaPolicy
 
 	// Rows only.
 	mode       row.Evolution
+	policy     SchemaPolicy
 	fold       bool
 	schema     *row.Schema
 	sample     int

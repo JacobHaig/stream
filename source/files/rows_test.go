@@ -98,7 +98,7 @@ func TestRowsEvolutionModes(t *testing.T) {
 			dir := t.TempDir()
 			b, _ := storage.Open(t.Context(), dir)
 			put(t, b, "1.jsonl", day1)
-			src := files.Rows("v", dir, files.JSON, files.Evolve(tc.mode))
+			src := files.Rows("v", dir, files.JSON, files.Evolve(tc.mode, files.EvolveSchema))
 			o1, b1 := epoch(t, src, nil)
 			if names(b1.Schema) != "id,page" {
 				t.Fatalf("initial schema = %v (inference must add columns in every mode)", b1.Schema)
@@ -236,7 +236,7 @@ func TestRowsCSVAndOptions(t *testing.T) {
 
 		// A fixed schema: no inference, and None keeps it.
 		fixed := row.MustSchema(row.Column{Name: "id", Kind: row.KindString, Nullable: true})
-		src2 := files.Rows("csv2", url, files.CSV, files.Glob("2.csv"), files.WithSchema(fixed), files.Evolve(row.NoEvolution))
+		src2 := files.Rows("csv2", url, files.CSV, files.Glob("2.csv"), files.WithSchema(fixed), files.Evolve(row.NoEvolution, files.EvolveSchema))
 		_, b2 := epoch(t, src2, nil)
 		if names(b2.Schema) != "id" || !zset.Equal(b2.Rows, zset.Insert(row.Make(row.String("4")))) {
 			t.Fatalf("fixed schema = %v %v", b2.Schema, b2.Rows)

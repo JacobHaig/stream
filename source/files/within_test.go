@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/source/files"
 )
 
@@ -76,7 +77,7 @@ func TestThrottleLeavesTheInitialLoadWhole(t *testing.T) {
 	dir, bucket := localBucket(t)
 	put(t, bucket, "day1.jsonl", "{\"id\":1}\n")
 	put(t, bucket, "day2.jsonl", "{\"id\":2,\"page\":\"home\"}\n")
-	src := files.Rows("raw", dir, files.JSON, files.SampleFiles(1), files.WithSchemaPolicy(files.GrowSchemaOnce))
+	src := files.Rows("raw", dir, files.JSON, files.SampleFiles(1), files.Evolve(row.AddNewColumns, files.GrowSchemaOnce))
 	if got := strings.Join(fileIDs(t.Context(), t, src, 9), "|"); got != "1 2" {
 		t.Errorf("the epochs read %q, want both files in the initial load", got)
 	}

@@ -315,7 +315,7 @@ func TestSchemaPolicy(t *testing.T) {
 		t.Run(shape.name, func(t *testing.T) {
 			dir, bucket := localBucket(t)
 			put(t, bucket, "day1.jsonl", `{"id":1,"page":"home"}`+"\n")
-			src := files.Rows("policy", dir, files.JSON, files.WithSchemaPolicy(shape.policy))
+			src := files.Rows("policy", dir, files.JSON, files.Evolve(row.AddNewColumns, shape.policy))
 			first, batch := epoch(t, src, nil)
 			if names(batch.Schema) != "id,page" {
 				t.Fatalf("the initial schema is %v", batch.Schema)
@@ -350,7 +350,7 @@ func TestGrowSchemaOnceAllowsTheInitialLoad(t *testing.T) {
 	dir, bucket := localBucket(t)
 	put(t, bucket, "a.jsonl", `{"id":1,"page":"home"}`+"\n")
 	put(t, bucket, "b.jsonl", `{"id":2,"page":"cart","seq":7}`+"\n")
-	src := files.Rows("growonce", dir, files.JSON, files.WithSchemaPolicy(files.GrowSchemaOnce),
+	src := files.Rows("growonce", dir, files.JSON, files.Evolve(row.AddNewColumns, files.GrowSchemaOnce),
 		files.SampleFiles(1))
 	next, batch := epoch(t, src, nil)
 	if names(batch.Schema) != "id,page,seq" {
@@ -372,7 +372,7 @@ func TestSchemaBreakingInputFailsInBothModes(t *testing.T) {
 				dir, bucket := localBucket(t)
 				put(t, bucket, "day1.jsonl", `{"id":1,"page":"home"}`+"\n")
 				src := files.Rows("breaking", dir, files.JSON,
-					files.Evolve(row.FailOnNewColumns),
+					files.Evolve(row.FailOnNewColumns, files.EvolveSchema),
 					files.IngestMode(mode), files.SkipBad(skip))
 				next, _ := epoch(t, src, nil)
 				put(t, bucket, "day2.jsonl", `{"id":2,"page":"cart","seq":7}`+"\n")
@@ -388,7 +388,7 @@ func TestSchemaBreakingInputFailsInBothModes(t *testing.T) {
 		t.Run("locked/"+mode.String(), func(t *testing.T) {
 			dir, bucket := localBucket(t)
 			put(t, bucket, "day1.jsonl", `{"id":1,"page":"home"}`+"\n")
-			src := files.Rows("locked", dir, files.JSON, files.WithSchemaPolicy(files.LockSchema),
+			src := files.Rows("locked", dir, files.JSON, files.Evolve(row.AddNewColumns, files.LockSchema),
 				files.IngestMode(mode), files.SkipBad(files.SkipFile))
 			next, _ := epoch(t, src, nil)
 			put(t, bucket, "day2.jsonl", `{"id":2,"page":"cart","seq":7}`+"\n")

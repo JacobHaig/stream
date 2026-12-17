@@ -50,11 +50,13 @@ var (
 	CSV = Format{Name: "csv", Open: format.CSVRows, ownsNoBytes: true}
 )
 
-// Evolve sets the schema evolution mode of Rows (default
-// row.AddNewColumns): what happens when a file has a field the schema lacks,
-// or a value that does not fit its column. See row.Evolution. The mode
-// applies after the initial schema is known (see Rows).
-func Evolve(mode row.Evolution) Option { return func(c *config) { c.mode = mode } }
+// Evolve sets how Rows reads unexpected fields and values (mode) and
+// when the schema may change (policy). The defaults are row.AddNewColumns
+// and EvolveSchema. The mode applies after the initial schema is known
+// (see Rows). Typed sources always use the schema of their Go type.
+func Evolve(mode row.Evolution, policy SchemaPolicy) Option {
+	return func(cfg *config) { cfg.mode, cfg.policy = mode, policy }
+}
 
 // Evolution returns the schema evolution mode the source reads with. It
 // implements plan.EvolvingSource, which a data contract reads to reject a

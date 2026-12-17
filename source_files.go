@@ -30,16 +30,17 @@ func fileOptions(opts map[string]string) (files.Format, []files.Option, error) {
 		return f, nil, fmt.Errorf("unsupported format %q: use json or csv", opts["format"])
 	}
 	var out []files.Option
+	mode, policy := row.AddNewColumns, files.EvolveSchema
 	var reader []format.RowsOption
 	for k, v := range opts {
 		switch k {
 		case "format":
 		case "schemaevolutionmode":
-			m, err := row.ParseEvolution(v)
+			evolution, err := row.ParseEvolution(v)
 			if err != nil {
 				return f, nil, fmt.Errorf("schemaEvolutionMode: %w", err)
 			}
-			out = append(out, files.Evolve(m))
+			mode = evolution
 		case "pathglobfilter":
 			out = append(out, files.Glob(v))
 		case "maxfilesperepoch":
@@ -84,12 +85,12 @@ func fileOptions(opts map[string]string) (files.Format, []files.Option, error) {
 			opts[k] = strconv.Itoa(retries)
 			out = append(out, files.ChunkRetries(retries))
 		case "schemapolicy":
-			policy, err := files.ParseSchemaPolicy(v)
+			parsed, err := files.ParseSchemaPolicy(v)
 			if err != nil {
 				return f, nil, fmt.Errorf("schemaPolicy must be evolve, growOnce or locked, got %q", v)
 			}
+			policy = parsed
 			opts[k] = policy.String()
-			out = append(out, files.WithSchemaPolicy(policy))
 		case "memorybound":
 			bound, err := nodemem.ParseBound(v)
 			if err != nil {
@@ -118,6 +119,9 @@ func fileOptions(opts map[string]string) (files.Format, []files.Option, error) {
 			}
 			reader = append(reader, format.CSVDelimiter(r))
 		}
+	}
+	if mode != row.AddNewColumns || policy != files.EvolveSchema {
+		out = append(out, files.Evolve(mode, policy))
 	}
 	if len(reader) > 0 {
 		out = append(out, files.ReaderOptions(reader...))
