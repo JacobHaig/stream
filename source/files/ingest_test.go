@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -99,6 +100,59 @@ func TestPermissiveSkipsTheRecord(t *testing.T) {
 	}
 	if reported[0].Source != "permissive" || reported[0].File != "day1.jsonl" {
 		t.Fatalf("quarantine entry %+v does not name the source and the file", reported[0])
+	}
+}
+
+type skipJournal struct {
+	reports []*files.SkippedInput
+	failure error
+}
+
+func (journal *skipJournal) Report(_ context.Context, skipped *files.SkippedInput) error {
+	journal.reports = append(journal.reports, skipped)
+	return journal.failure
+}
+
+func TestSkippedRecordReportFailureOnReplay(t *testing.T) {
+	ctx := t.Context()
+	dir, bucket := localBucket(t)
+	put(t, bucket, "orders.jsonl", damagedLines(3, 1))
+	journal := &skipJournal{}
+	open := func() *files.RowsSource {
+		return files.Rows("orders", dir, files.JSON,
+			files.Evolve(row.AddNewColumns, files.GrowSchemaOnce),
+			files.IngestMode(files.Permissive), files.SkipBad(files.SkipRecord),
+			files.ReportSkippedTo(journal))
+	}
+	source := open()
+	if _, err := source.Schema(ctx); err != nil || len(journal.reports) != 0 {
+		t.Fatalf("schema sampling made %d reports, err = %v", len(journal.reports), err)
+	}
+	offset, err := source.Latest(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := source.Read(ctx, nil, offset)
+	if err != nil || len(first.Rows) != 2 || len(journal.reports) != 1 {
+		t.Fatalf("first read = %v, %v, reports = %v", first.Rows, err, journal.reports)
+	}
+
+	// A restarted reader must report again. Losing the report must fail
+	// the read even though permissive mode allows skipping the record.
+	restarted := open()
+	journal.failure = errors.New("journal unavailable")
+	if _, err := restarted.Read(ctx, nil, offset); !errors.Is(err, journal.failure) {
+		t.Fatalf("replay error = %v, want %v", err, journal.failure)
+	}
+	journal.failure = nil
+	replay, err := restarted.Read(ctx, nil, offset)
+	if err != nil || !slices.Equal(first.Rows, replay.Rows) || len(journal.reports) != 3 {
+		t.Fatalf("retry = %v, %v, reports = %v", replay.Rows, err, journal.reports)
+	}
+	for _, report := range journal.reports {
+		if report.Source != "orders" || report.File != "orders.jsonl" || report.Unit != files.SkipRecord || report.Line != 2 || report.Offset != 0 {
+			t.Fatalf("wrong skipped record on replay: %+v", report)
+		}
 	}
 }
 

@@ -14,6 +14,42 @@ import (
 	"github.com/uhstray-io/stream/zset"
 )
 
+func TestTypedChangesResumeAtEpoch(t *testing.T) {
+	ctx, location := t.Context(), t.TempDir()
+	writer := mustOpen(t, location, writerA)
+	other := mustOpen(t, location, table.WriterID{Pipeline: "other", Table: writerA.Table})
+	order := rec{1, "order"}
+	start, _ := mustCommit(t, writer, 1, zset.Batch[rec]{{Row: order, Weight: 3}})
+	mustCommit(t, other, 1, zset.Insert(order))
+	optimizeAndCheckpoint(t, location)
+	removed := zset.Batch[rec]{{Row: order, Weight: -2}}
+	end, _ := mustCommit(t, writer, 2, removed)
+	mustCommit(t, writer, 3, nil)
+	if _, err := table.Checkpoint(ctx, location); err != nil {
+		t.Fatal(err)
+	}
+	// The table has advanced beyond the pipeline's last committed epoch.
+	mustCommit(t, writer, 4, zset.Insert(order))
+
+	count := 0
+	for change, err := range table.Changes[rec](ctx, location, start, table.AtEpoch(writerA, 3)) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if change.Commit.Version != end || change.Schema != nil || !slices.Equal(change.Delta, removed) {
+			t.Fatalf("got %+v, want only the retraction at version %d", change, end)
+		}
+		count++
+	}
+	if count != 1 {
+		t.Fatalf("got %d changes, want one", count)
+	}
+	rows, err := table.ReadTyped[rec](ctx, location)
+	if err != nil || !slices.Equal(rows, zset.Batch[rec]{{Row: order, Weight: 3}}) {
+		t.Fatalf("latest snapshot = %v, %v, want three copies across both writers", rows, err)
+	}
+}
+
 func TestRowChangesAtEpoch(t *testing.T) {
 	eachLocation(t, func(t *testing.T, loc string) {
 		ctx := t.Context()
