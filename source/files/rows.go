@@ -16,6 +16,7 @@ import (
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/internal/filetiming"
 	"github.com/uhstray-io/stream/internal/ingeststats"
+	"github.com/uhstray-io/stream/internal/nodemem"
 	"github.com/uhstray-io/stream/internal/readsize"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
@@ -338,6 +339,7 @@ func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 
 // latest applies this epoch's file limit without changing the source settings.
 func (src *RowsSource) latest(ctx context.Context, from []byte, limited config) ([]byte, error) {
+	limited = limited.within(ctx)
 	start, err := decodeRowsOffset(from)
 	if err != nil {
 		return nil, src.errorf("%w", err)
@@ -420,7 +422,9 @@ func (src *RowsSource) latest(ctx context.Context, from []byte, limited config) 
 	}
 	src.pinned = end
 	src.mu.Unlock()
-	if more {
+	if more && !nodemem.Shared(ctx) {
+		// The rows of the next epoch would be held from now until it is
+		// read, however long that is, and nobody has set that memory aside.
 		src.prefetch(ctx, bucket, upto, after, end, limited)
 	}
 	return upto, nil
@@ -443,7 +447,7 @@ func (src *RowsSource) scanSchema(ctx context.Context, bucket storage.Bucket, pl
 	// here reaches a quarantine or the skipped-record count. Retries are
 	// the exception, because the scan really does retry a backend that
 	// fails, and a count of them that left those out would be wrong.
-	cfg := src.cfg
+	cfg := src.cfg.within(ctx)
 	cfg.quarantine = nil
 	end := base
 	err := plan.pieces(ctx, bucket, cfg, src.format.Name, &src.skips, src.errorf, func(rng fileRange, body []byte) error {
@@ -486,7 +490,7 @@ func (src *RowsSource) scanSchema(ctx context.Context, bucket storage.Bucket, pl
 func (src *RowsSource) readPieces(ctx context.Context, bucket storage.Bucket, plan epochPlan,
 	base, want *row.Schema, skips *skipCounter, emit func(decodedRows) error) (*row.Schema, error) {
 	end, cursor := base, readCursor{File: plan.files[0]}
-	err := plan.pieces(ctx, bucket, src.cfg, src.format.Name, &src.skips, src.errorf, func(rng fileRange, body []byte) error {
+	err := plan.pieces(ctx, bucket, src.cfg.within(ctx), src.format.Name, &src.skips, src.errorf, func(rng fileRange, body []byte) error {
 		cursor = readCursor{File: rng.file, Done: rng.start, Lines: rng.lines}
 		var batch decodedRows
 		after := end
@@ -668,7 +672,7 @@ func (s *RowsSource) Read(ctx context.Context, from, to []byte) (dataflow.RowBat
 }
 
 // ReadsInPieces implements plan.ChunkedSource.
-func (src *RowsSource) ReadsInPieces(from, upto []byte) (bool, error) {
+func (src *RowsSource) ReadsInPieces(ctx context.Context, from, upto []byte) (bool, error) {
 	start, err := decodeRowsOffset(from)
 	if err != nil {
 		return false, src.errorf("%w", err)
@@ -677,7 +681,7 @@ func (src *RowsSource) ReadsInPieces(from, upto []byte) (bool, error) {
 	if err != nil {
 		return false, src.errorf("%w", err)
 	}
-	return readsInPieces(src.cfg, src.format.Name, start.readState, end.readState, src.errorf)
+	return readsInPieces(src.cfg.within(ctx), src.format.Name, start.readState, end.readState, src.errorf)
 }
 
 // ReadChunked implements plan.ChunkedSource: it gives the epoch a piece at
@@ -727,6 +731,11 @@ func (src *RowsSource) readEpoch(ctx context.Context, from, upto []byte, emit fu
 	if cached != nil && bytes.Equal(cached.from, from) && bytes.Equal(cached.to, upto) {
 		src.cache = nil
 	} else {
+		if nodemem.Shared(ctx) {
+			// A recompute reads another range than the one that was
+			// planned, whose rows would be held beside it.
+			src.cache = nil
+		}
 		cached = nil
 	}
 	src.mu.Unlock()
@@ -752,7 +761,7 @@ func (src *RowsSource) readEpoch(ctx context.Context, from, upto []byte, emit fu
 		evolved := end.Base
 		var batch decodedRows
 		for len(files) > 0 {
-			plan := nextReadPlan(src.cfg, src.format.Name, files)
+			plan := nextReadPlan(src.cfg.within(ctx), src.format.Name, files)
 			if plan.split {
 				evolved, err = src.readPieces(ctx, bucket, plan, evolved, end.Schema, &skips, send)
 			} else {
@@ -850,7 +859,8 @@ func (s *RowsSource) decodeFiles(ctx context.Context, b storage.Bucket, start *r
 	units := s.units(files, prefixOnly)
 	shared := make([]sharedFile, len(files)) // the content of the files decoded in parts
 	workers := decodeWorkers(len(units))
-	cfg := orderedConfig{workers: workers, window: 4 * workers, budget: s.cfg.maxBytes,
+	limited := s.cfg.within(ctx)
+	cfg := orderedConfig{workers: workers, window: 4 * workers, budget: limited.epochBytes(),
 		cost: func(i int) int64 { return units[i].size }, firstAlone: start.Len() == 0}
 	return decodeOrdered(ctx, len(units), cfg, start, sameSchema,
 		func(ctx context.Context, i int, from *row.Schema) unitResult[*row.Schema, unitRows] {
@@ -952,12 +962,13 @@ func sameSchema(a, b *row.Schema) bool {
 // rows and the evolved schema, applying the bad-record policy. Skipped
 // records are passed to skipped in file order.
 func (s *RowsSource) decodeFile(ctx context.Context, b storage.Bucket, f fileEntry, schema *row.Schema, mode row.Evolution, skipped func(*BadRecordError), prefixOnly bool, origins *[]Origin) ([]row.Row, *row.Schema, error) {
-	if prefixOnly && s.cfg.splits(f.Size, s.format.Name) {
+	limited := s.cfg.within(ctx)
+	if prefixOnly && limited.splits(f.Size, s.format.Name) {
 		// Inferring a schema from a file larger than the node may hold
 		// would defeat the memory bound before a single chunk had been
 		// planned. The first chunk of the file is what the inference
 		// sees; a guess made from the first files does not need more.
-		data, _, err := nextChunk(ctx, b, s.cfg, readCursor{File: f}, quotedFields(s.format.Name), s.errorf)
+		data, _, err := nextChunk(ctx, b, limited, readCursor{File: f}, quotedFields(s.format.Name), s.errorf)
 		if err != nil {
 			return nil, nil, err
 		}

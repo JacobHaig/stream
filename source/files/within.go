@@ -12,9 +12,9 @@ import "context"
 // took, so the next call without a throttle takes a full batch from the
 // same offset, and the files come in the same order either way.
 
-// within returns the configuration with the per-epoch limits of a throttled
+// throttled returns the configuration with the per-epoch limits of a throttled
 // epoch. A limit the pipeline set itself stays when it is the smaller one.
-func (cfg config) within(parts int) config {
+func (cfg config) throttled(parts int) config {
 	parts = max(parts, 1)
 	if cfg.maxFiles <= 0 || cfg.maxFiles > parts {
 		cfg.maxFiles = parts
@@ -24,7 +24,7 @@ func (cfg config) within(parts int) config {
 
 // LatestWithin is Latest for an epoch that takes at most parts files.
 func (src *source[T]) LatestWithin(ctx context.Context, from []byte, parts int) ([]byte, error) {
-	return src.latest(ctx, from, src.cfg.within(parts))
+	return src.latest(ctx, from, src.cfg.throttled(parts))
 }
 
 // LatestWithin is Latest for an epoch that takes at most parts files.
@@ -37,5 +37,5 @@ func (src *RowsSource) LatestWithin(ctx context.Context, from []byte, parts int)
 	if len(from) == 0 && src.cfg.policy == GrowSchemaOnce {
 		return src.Latest(ctx, from)
 	}
-	return src.latest(ctx, from, src.cfg.within(parts))
+	return src.latest(ctx, from, src.cfg.throttled(parts))
 }

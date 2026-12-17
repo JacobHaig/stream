@@ -45,7 +45,7 @@ type stagingWriter interface {
 
 // splitSources returns the sources this epoch has to read in pieces, nil if
 // there are none.
-func (run *runner) splitSources(rec offsetRecord) (map[dataflow.NodeID]bool, error) {
+func (run *runner) splitSources(ctx context.Context, rec offsetRecord) (map[dataflow.NodeID]bool, error) {
 	var split map[dataflow.NodeID]bool
 	for _, src := range run.g.Sources() {
 		planned, found := rec.Sources[src.Name()]
@@ -55,7 +55,7 @@ func (run *runner) splitSources(rec offsetRecord) (map[dataflow.NodeID]bool, err
 		}
 		var inPieces bool
 		if err := guard("source "+src.Name()+": read", func() (err error) {
-			inPieces, err = chunked.ReadsInPieces(planned.From, planned.To)
+			inPieces, err = chunked.ReadsInPieces(ctx, planned.From, planned.To)
 			return err
 		}); err != nil {
 			return nil, err

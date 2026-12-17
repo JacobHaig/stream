@@ -298,13 +298,13 @@ func (s *fileSource) Read(ctx context.Context, from, to []byte) (plan.Batch, err
 
 // ReadsInPieces implements plan.ChunkedSource, when the file source behind
 // it does: a file larger than the node is one epoch, read a piece at a time.
-func (source *fileSource) ReadsInPieces(from, upto []byte) (bool, error) {
+func (source *fileSource) ReadsInPieces(ctx context.Context, from, upto []byte) (bool, error) {
 	inner, err := source.open()
 	if err != nil {
 		return false, err
 	}
 	if chunked, ok := inner.(plan.ChunkedSource); ok {
-		return chunked.ReadsInPieces(from, upto)
+		return chunked.ReadsInPieces(ctx, from, upto)
 	}
 	return false, nil
 }

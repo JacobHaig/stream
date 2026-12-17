@@ -148,6 +148,10 @@
 // per node when a node has other work on it, and it is also how a test
 // makes a small file large.
 //
+// An engine with a limit for all of its pipelines (engine.MemoryLimit)
+// gives each source a share of it, which acts as a lower MemoryBound. A
+// source with a share also decodes nothing ahead of the epoch it is in.
+//
 // A file is taken in whole or not at all, whatever its size: every table
 // downstream shows all of it from one commit on, and nothing of it before.
 // A failure anywhere in the file commits nothing, and the retry starts the
@@ -415,6 +419,7 @@ func (s *source[T]) Latest(ctx context.Context, from typed.Offset) (typed.Offset
 
 // latest applies this epoch's file limit without changing the source settings.
 func (src *source[T]) latest(ctx context.Context, from typed.Offset, limited config) (typed.Offset, error) {
+	limited = limited.within(ctx)
 	bucket, err := src.bucket(ctx)
 	if err != nil {
 		return nil, err
@@ -670,7 +675,7 @@ func (s *source[T]) Read(ctx context.Context, from, to typed.Offset) (zset.Batch
 }
 
 // ReadsInPieces implements typed.ChunkedSource.
-func (src *source[T]) ReadsInPieces(from, upto typed.Offset) (bool, error) {
+func (src *source[T]) ReadsInPieces(ctx context.Context, from, upto typed.Offset) (bool, error) {
 	done, err := decodeOffset(from)
 	if err != nil {
 		return false, src.errorf("%w", err)
@@ -679,7 +684,7 @@ func (src *source[T]) ReadsInPieces(from, upto typed.Offset) (bool, error) {
 	if err != nil {
 		return false, src.errorf("%w", err)
 	}
-	return readsInPieces(src.cfg, src.codec.Name(), done, target, src.errorf)
+	return readsInPieces(src.cfg.within(ctx), src.codec.Name(), done, target, src.errorf)
 }
 
 // ReadChunked implements typed.ChunkedSource: it gives the epoch a piece
@@ -717,7 +722,7 @@ func (src *source[T]) readEpoch(ctx context.Context, from, upto typed.Offset, em
 	var skips skipCounter
 	skips.reportRecordsTo(ctx, src.cfg, &src.skips, src.name)
 	for len(files) > 0 {
-		plan := nextReadPlan(src.cfg, src.codec.Name(), files)
+		plan := nextReadPlan(src.cfg.within(ctx), src.codec.Name(), files)
 		if plan.split {
 			err = src.readPieces(ctx, bucket, plan, &skips, emit)
 		} else {
@@ -769,7 +774,8 @@ func (src *source[T]) readWholeFiles(ctx context.Context, bucket storage.Bucket,
 	}
 	var out zset.Batch[T]
 	workers := decodeWorkers(len(files))
-	cfg := orderedConfig{workers: workers, window: 4 * workers, budget: src.cfg.epochBytes(),
+	limited := src.cfg.within(ctx)
+	cfg := orderedConfig{workers: workers, window: 4 * workers, budget: limited.epochBytes(),
 		cost: func(i int) int64 { return files[i].Size }}
 	_, err := decodeOrdered(ctx, len(files), cfg, struct{}{}, func(struct{}, struct{}) bool { return true },
 		func(ctx context.Context, i int, _ struct{}) unitResult[struct{}, fileRows] {
@@ -815,7 +821,7 @@ func (src *source[T]) readWholeFiles(ctx context.Context, bucket storage.Bucket,
 func (src *source[T]) readPieces(ctx context.Context, bucket storage.Bucket, plan epochPlan, skips *skipCounter,
 	emit func(zset.Batch[T]) error) error {
 	cursor := readCursor{File: plan.files[0]}
-	err := plan.pieces(ctx, bucket, src.cfg, src.codec.Name(), &src.skips, src.errorf, func(rng fileRange, body []byte) error {
+	err := plan.pieces(ctx, bucket, src.cfg.within(ctx), src.codec.Name(), &src.skips, src.errorf, func(rng fileRange, body []byte) error {
 		cursor = readCursor{File: rng.file, Done: rng.start, Lines: rng.lines}
 		out, err := src.readPiece(ctx, bucket, rng, body, skips)
 		if err != nil {

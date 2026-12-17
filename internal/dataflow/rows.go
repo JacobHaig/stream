@@ -183,15 +183,15 @@ type RowSourceNode struct {
 
 // WithChunks records how the source reads a range in pieces (see
 // plan.ChunkedSource). It returns the node.
-func (source *RowSourceNode) WithChunks(split func(from, upto []byte) (bool, error),
+func (source *RowSourceNode) WithChunks(split func(ctx context.Context, from, upto []byte) (bool, error),
 	read func(ctx context.Context, from, upto []byte, each func(RowBatch) error) error) *RowSourceNode {
 	source.chunks = chunkReader[RowBatch]{split, read}
 	return source
 }
 
 // ReadsInPieces implements ChunkedSource.
-func (source *RowSourceNode) ReadsInPieces(from, upto []byte) (bool, error) {
-	return source.chunks.readsInPieces(source.name, from, upto)
+func (source *RowSourceNode) ReadsInPieces(ctx context.Context, from, upto []byte) (bool, error) {
+	return source.chunks.readsInPieces(ctx, source.name, from, upto)
 }
 
 // ReadChunked implements ChunkedSource.

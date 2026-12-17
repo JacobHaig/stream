@@ -1446,7 +1446,7 @@ func (r *runner) commitEpoch(ctx context.Context, commit commitRecord) error {
 // tables. An epoch with a source that has to be read in pieces goes on in
 // executeSplit once the other sources are read.
 func (r *runner) executeNormal(ctx context.Context, rec offsetRecord) (*dataflow.Result, []TableEvent, error) {
-	split, err := r.splitSources(rec)
+	split, err := r.splitSources(ctx, rec)
 	if err != nil {
 		return nil, nil, err
 	}

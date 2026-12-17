@@ -87,6 +87,7 @@ const (
 	OriginSet                      // a person or a config set it
 	OriginGoMemLimit               // a share of GOMEMLIMIT
 	OriginSystem                   // a share of the machine's memory
+	OriginShare                    // a share of the engine's memory limit
 )
 
 // String names the origin as the source a number came from, so that it reads
@@ -101,6 +102,8 @@ func (origin Origin) String() string {
 		return "GOMEMLIMIT"
 	case OriginSystem:
 		return "the machine's memory"
+	case OriginShare:
+		return "the engine's memory limit"
 	}
 	return "an unknown source"
 }

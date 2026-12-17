@@ -77,7 +77,7 @@ func (folder *partitionedFolder) settle(t *testing.T) {
 // anySource is a typed or a dynamic source, seen as the epochs it reads.
 type anySource struct {
 	latest func(context.Context, []byte) ([]byte, error)
-	split  func(from, upto []byte) (bool, error)
+	split  func(ctx context.Context, from, upto []byte) (bool, error)
 	// read returns the rows of an epoch and how many pieces they came in.
 	read func(ctx context.Context, from, upto []byte) (rows []any, pieces int, err error)
 }
@@ -94,7 +94,9 @@ func anySources(folder *partitionedFolder) map[string]anySource {
 	rowsSrc := files.Rows("landing", "file://landing", files.JSON, opts...)
 	rowsSrc.UseCheckpointArea(storage.NewMem())
 	return map[string]anySource{
-		"typed": {split: func(from, upto []byte) (bool, error) { return pieced.ReadsInPieces(from, upto) },
+		"typed": {split: func(ctx context.Context, from, upto []byte) (bool, error) {
+			return pieced.ReadsInPieces(ctx, from, upto)
+		},
 			latest: func(ctx context.Context, from []byte) ([]byte, error) { return typedSrc.Latest(ctx, from) },
 			read: func(ctx context.Context, from, upto []byte) (rows []any, pieces int, err error) {
 				err = pieced.ReadChunked(ctx, from, upto, func(batch zset.Batch[pieceRow]) error {
@@ -182,7 +184,7 @@ func TestALateLargeFileInASealedFolder(t *testing.T) {
 				if pieces := epoch(400); pieces < 2 {
 					t.Errorf("the late file came in %d pieces, want several", pieces)
 				}
-				if split, err := src.split(from, offset); err != nil || !split {
+				if split, err := src.split(t.Context(), from, offset); err != nil || !split {
 					t.Errorf("ReadsInPieces = %v, %v, want the late file read in pieces", split, err)
 				}
 				if folder.refuse != 0 {

@@ -40,7 +40,7 @@ type Source interface {
 type ChunkedSource interface {
 	// ReadsInPieces reports whether the range has to be read with
 	// ReadChunked. Most do not, and those are read with Read.
-	ReadsInPieces(from, upto []byte) (bool, error)
+	ReadsInPieces(ctx context.Context, from, upto []byte) (bool, error)
 	// ReadChunked gives the range to each, a piece at a time. It works for
 	// every range: one that does not have to be read in pieces, or that is
 	// the history of many epochs, comes in as many as the source likes.
@@ -50,15 +50,15 @@ type ChunkedSource interface {
 // chunkReader is how a source node reads a range in pieces, for a source
 // that can. B is the type of one piece.
 type chunkReader[B any] struct {
-	split func(from, upto []byte) (bool, error)
+	split func(ctx context.Context, from, upto []byte) (bool, error)
 	read  func(ctx context.Context, from, upto []byte, each func(B) error) error
 }
 
-func (reader chunkReader[B]) readsInPieces(name string, from, upto []byte) (bool, error) {
+func (reader chunkReader[B]) readsInPieces(ctx context.Context, name string, from, upto []byte) (bool, error) {
 	if reader.split == nil {
 		return false, nil
 	}
-	split, err := reader.split(from, upto)
+	split, err := reader.split(ctx, from, upto)
 	if err != nil {
 		return false, fmt.Errorf("source %s: read: %w", name, err)
 	}

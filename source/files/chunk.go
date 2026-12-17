@@ -185,6 +185,23 @@ func (cfg *config) memoryBound() nodemem.Bound {
 	return nodemem.Detect()
 }
 
+// within returns the configuration with its memory bound brought down to
+// the share of the engine's memory limit that ctx carries, if it does (see
+// nodemem.WithShare). Everything that plans or reads goes through it, so an
+// engine's limit acts on a source exactly as MemoryBound does.
+func (cfg config) within(ctx context.Context) config {
+	cfg.bound = cfg.memoryBound().Within(ctx)
+	return cfg
+}
+
+// raiseBound says how to give the source more memory.
+func (cfg *config) raiseBound() string {
+	if cfg.memoryBound().From == nodemem.OriginShare {
+		return "engine.MemoryLimit"
+	}
+	return "files.MemoryBound"
+}
+
 // epochBytes is how many bytes of file are in memory at a time: the budget
 // set with MaxBytesPerEpoch, never more than the node's memory bound. It is
 // both the size of a chunk and the limit on the whole files an epoch takes.
@@ -233,8 +250,8 @@ func nextChunk(ctx context.Context, bucket storage.Bucket, cfg config, part read
 	}
 	end := lastRecordEnd(data, quoted)
 	if end == 0 {
-		return nil, nil, errorf("file %s: no record ends in the %d bytes at offset %d, so the file cannot be read in chunks: one record is larger than the node's memory bound of %s. Raise it with files.MemoryBound",
-			part.File.Key, want, part.Done, cfg.memoryBound())
+		return nil, nil, errorf("file %s: no record ends in the %d bytes at offset %d, so the file cannot be read in chunks: one record is larger than the node's memory bound of %s. Raise it with %s",
+			part.File.Key, want, part.Done, cfg.memoryBound(), cfg.raiseBound())
 	}
 	data = data[:end]
 	return data, &readCursor{File: part.File, Done: part.Done + int64(end),

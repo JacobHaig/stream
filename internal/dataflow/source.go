@@ -37,15 +37,15 @@ func (n *SourceNode[T]) WithOrigin(src any) *SourceNode[T] {
 
 // WithChunks records how the source reads a range in pieces (see
 // typed.ChunkedSource). It returns the node.
-func (source *SourceNode[T]) WithChunks(split func(from, upto []byte) (bool, error),
+func (source *SourceNode[T]) WithChunks(split func(ctx context.Context, from, upto []byte) (bool, error),
 	read func(ctx context.Context, from, upto []byte, each func(zset.Batch[T]) error) error) *SourceNode[T] {
 	source.chunks = chunkReader[zset.Batch[T]]{split, read}
 	return source
 }
 
 // ReadsInPieces implements ChunkedSource.
-func (source *SourceNode[T]) ReadsInPieces(from, upto []byte) (bool, error) {
-	return source.chunks.readsInPieces(source.name, from, upto)
+func (source *SourceNode[T]) ReadsInPieces(ctx context.Context, from, upto []byte) (bool, error) {
+	return source.chunks.readsInPieces(ctx, source.name, from, upto)
 }
 
 // ReadChunked implements ChunkedSource.

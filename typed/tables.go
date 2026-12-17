@@ -40,7 +40,9 @@ func (p *Pipeline) Read[T comparable](src Source[T]) Stream[T] {
 			node := dataflow.NewSource(name, latest, read).WithOrigin(src)
 			if chunked, ok := src.(ChunkedSource[T]); ok {
 				node = node.WithChunks(
-					func(from, upto []byte) (bool, error) { return chunked.ReadsInPieces(Offset(from), Offset(upto)) },
+					func(ctx context.Context, from, upto []byte) (bool, error) {
+						return chunked.ReadsInPieces(ctx, Offset(from), Offset(upto))
+					},
 					func(ctx context.Context, from, upto []byte, each func(zset.Batch[T]) error) error {
 						return chunked.ReadChunked(ctx, Offset(from), Offset(upto), each)
 					})

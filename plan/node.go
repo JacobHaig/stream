@@ -46,7 +46,10 @@ type ChunkedSource interface {
 	// ReadsInPieces reports whether the range (from, to] is too much to
 	// hold and has to be read with ReadChunked. Most ranges are not, and
 	// the engine reads those with Read.
-	ReadsInPieces(from, upto []byte) (bool, error)
+	//
+	// The memory there is comes from the node, or from ctx when the engine
+	// keeps a limit for all of its pipelines.
+	ReadsInPieces(ctx context.Context, from, upto []byte) (bool, error)
 	// ReadChunked gives the changes in (from, to] in order, a piece at a
 	// time, calling each with every piece until the range is read. The
 	// pieces one after another are exactly what Read gives for the same

@@ -44,7 +44,7 @@ func TestPermissiveReadDoesNotSwallowTheEpochsFailure(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if split, err := src.ReadsInPieces(nil, upto); err != nil || !split {
+			if split, err := src.ReadsInPieces(t.Context(), nil, upto); err != nil || !split {
 				t.Fatalf("ReadsInPieces = %v, %v, want the file read in pieces", split, err)
 			}
 			pieces := 0
@@ -66,7 +66,7 @@ func TestPermissiveReadDoesNotSwallowTheEpochsFailure(t *testing.T) {
 		t.Run("typed "+skip.String(), func(t *testing.T) {
 			src := files.Source("big", dir, format.JSONLines[pieceRow](), options...).(typed.ChunkedSource[pieceRow])
 			upto := latest(t, src.(typed.Source[pieceRow]), nil)
-			if split, err := src.ReadsInPieces(nil, upto); err != nil || !split {
+			if split, err := src.ReadsInPieces(t.Context(), nil, upto); err != nil || !split {
 				t.Fatalf("ReadsInPieces = %v, %v, want the file read in pieces", split, err)
 			}
 			pieces := 0
@@ -101,7 +101,7 @@ func TestSmallFileIsReadWhole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if split, err := src.ReadsInPieces(nil, upto); err != nil || split {
+	if split, err := src.ReadsInPieces(t.Context(), nil, upto); err != nil || split {
 		t.Fatalf("ReadsInPieces = %v, %v, want false", split, err)
 	}
 }
