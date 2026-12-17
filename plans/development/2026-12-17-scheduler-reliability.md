@@ -4,7 +4,9 @@ Local checks on `ec9d2c0`, based on `42a81c2`. A separate integration
 build of `ec9d2c0` with retention through `5c8ad22` passed focused race
 tests for lease refusal, canceled startup, takeover, late events, active
 and newest update retention, reconstructed totals and lease loss.
-Repeat those checks when the final retention changes land.
+The combined build with the numbered event index, memory target and
+quarantine fixes through `1161123` also passed focused race tests for
+scheduler startup, competing engines, lease loss and delayed writes.
 
 ## Service startup (C5)
 

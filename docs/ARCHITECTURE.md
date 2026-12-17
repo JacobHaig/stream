@@ -298,7 +298,9 @@ The table gives medians and ranges. RSS is the process peak from
 | Off | Untracked | 341 MiB (289–423) | 0.77 s (0.75–0.86) |
 | 48 MiB | 44.1 MiB | 111 MiB (105–117) | 1.51 s (1.34–1.63) |
 
-Smaller pieces and waiting for memory cost time. Each limited run
+The engine reserves eight times the input piece size to allow for
+decoded rows, another source and operator output. Smaller pieces and
+waiting for memory cost time. Each limited run
 recorded eight waits. The test covers row ingestion and aggregation.
 Join state can exceed its share and disk-backed joins add I/O.
 
@@ -335,6 +337,11 @@ It still writes its last events, and a reader that starts after that finds them
 in their place, before those of the engine that took over. A reader that is
 past that place already, such as the budget of an engine that is running, sees
 them only when it reads the log again.
+
+Upgrade all readers and writers together. Older engines cannot read the
+indexed segments. A storage backend must support atomic creation when
+the index name is absent. If storage repeats an event file write after
+expiry has summarized its usage, the budget can count that usage twice.
 
 `history.max_updates` is a different limit: it is how many updates the
 dashboard lists, and deletes nothing from the event log. The offset log, the

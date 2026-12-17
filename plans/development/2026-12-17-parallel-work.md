@@ -20,6 +20,7 @@ work. A worker report alone does not close a milestone.
 | workspace | Astra 6.3 | M5 · Complete canvas and sample preview | graph |
 | memory | Opus 5.5 | M4 · Share the engine memory budget | held-rows, events |
 | conflicts | Astra 6.3 | M5 · Recover concurrent edits | workspace |
+| memory-config | Astra 6.3 | M4 · Configure the shared memory target in YAML and the CLI | memory |
 | state | Opus 5.5 | M3/M4 · Reduce state and CDC memory | memory |
 | tables | Astra 6.3 | M15 · Simplify table APIs | held-rows, deployment |
 | network | Opus 5.5 | M1 · Verify durability on network drives | listing |
