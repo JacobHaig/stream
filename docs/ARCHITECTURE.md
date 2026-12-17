@@ -636,3 +636,12 @@ Still to come: event-time windows with watermarks and our own Parquet
 vacuum and time travel (phase 3); Kafka, Postgres and MySQL CDC connectors
 (phase 4); key-partitioned and distributed execution (phase 5); Iceberg and
 Delta export (phase 6).
+
+## Local cluster simulation
+
+[`internal/swarm`](../internal/swarm) assigns slots to workers and rejects
+late results after a change of ownership. Its deterministic tests inject
+lost messages, worker stalls and coordinator replacement. The production
+engine still runs in one process. The [swarm plan](../plans/development/2026-12-17-swarm.md)
+lists the proposed lease rules and the recovery steps required before
+network execution.

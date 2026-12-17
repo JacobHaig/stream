@@ -30,7 +30,7 @@ the owner works; "the handoff" below means that one. Then read the
   (primary struct-free API), `row/`, `plan/`, `internal/sql/...`, `zset/`, `typed/`,
   `typed/typedtest/`, `internal/dataflow/`, `storage/`, `storage/s3/`,
   `format/`, `source/files/`, `source/manual/`, `source/kafka/`, `source/delta/`,
-  `storage/adls/`, `table/`, `engine/`, `inspect/`, `lineage/`, `sqlproject/`,
+  `storage/adls/`, `internal/swarm/` (local simulation), `table/`, `engine/`, `inspect/`, `lineage/`, `sqlproject/`,
   `examples/` (standalone
   programs, one per folder), `internal/scenario/` (test scenarios). The service
   (`stream serve`) is built from:

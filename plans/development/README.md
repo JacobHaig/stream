@@ -7,3 +7,10 @@ Start with [2026-12-15-handoff.md](2026-12-15-handoff.md):
 the current state, the open work and the known problems.
 
 The current roadmap, tying every plan together: [2026-12-14-roadmap.md](2026-12-14-roadmap.md).
+
+## December 17 reviews and experiments
+
+- [Roadmap and release risks](2026-12-17-direction-review.md)
+- [Databricks SDP comparison](2026-12-17-sdp-comparison.md)
+- [Editor audit](2026-12-17-editor-review.md) and [browser timings](2026-12-17-dashboard-performance.md)
+- [Swarm membership and failure simulation](2026-12-17-swarm.md)
