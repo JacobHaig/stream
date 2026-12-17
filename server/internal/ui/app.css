@@ -290,6 +290,7 @@ html:has(#menu[open]) { overflow: hidden; }
 
 /* ---- workloads ------------------------------------------------------------------- */
 
+.workload-queues { grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); }
 .wl-card { padding: var(--space-5) var(--space-6); border-bottom: 1px solid var(--border); }
 .wl-card:last-child { border-bottom: 0; }
 .wl-top { display: flex; align-items: center; gap: var(--space-5); margin-bottom: var(--space-4); flex-wrap: wrap; }
@@ -308,7 +309,33 @@ html:has(#menu[open]) { overflow: hidden; }
 
 /* ---- event log ------------------------------------------------------------------- */
 
-.log-row td { font-size: var(--text-sm); }
+.event-log .toolbar > * { flex: 1 1 140px; min-width: 0; }
+.event-log .toolbar .search { flex-grow: 2; }
+.event-log .tbl-wrap { position: relative; max-height: max(260px, calc(100dvh - 265px)); }
+.event-log table.tbl { min-width: 0; }
+.event-log .tbl td { overflow-wrap: anywhere; vertical-align: top; }
+.event-log .tbl td:first-child { white-space: nowrap; }
+.event-log td .row { flex-wrap: wrap; }
+.event-log td:last-child { width: 40%; }
+.event-log tr:has(.lvl-error) td:first-child { box-shadow: inset 3px 0 var(--status-error-solid); }
+.event-log tr:has(.lvl-error) td:last-child { color: var(--status-error-fg); }
+@media (max-width: 760px) {
+  .event-log .page-head .actions { margin-left: auto; }
+  .event-log .toolbar { display: grid; grid-template-columns: 1fr 1fr; }
+  .event-log .toolbar > * { width: 100%; min-height: 38px; }
+  .event-log .tbl-wrap { max-height: max(260px, calc(100dvh - 315px)); }
+  .event-log .records tbody tr { grid-template-columns: 1fr auto; gap: var(--space-2) var(--space-5); }
+  .event-log .records td::before { display: none; }
+  .event-log .records td:first-child { grid-area: 1 / 2; color: var(--text-muted); text-align: right; }
+  .event-log .records td:first-child .sub { display: none; }
+  .event-log .records td:nth-child(2) { grid-area: 2 / 2; text-align: right; }
+  .event-log .records td:nth-child(3) { grid-area: 1 / 1; }
+  .event-log .records td:nth-child(4) { grid-area: 2 / 1; color: var(--text-secondary); }
+  .event-log .records td:nth-child(4) .sub { display: inline; margin-left: var(--space-3); }
+  .event-log .records td:last-child { width: auto; }
+  .event-log tr:has(.lvl-error) { box-shadow: inset 3px 0 var(--status-error-solid); }
+  .event-log tr:has(.lvl-error) td:first-child { box-shadow: none; }
+}
 .lvl { font-size: var(--text-2xs); font-weight: var(--weight-bold); text-transform: uppercase; letter-spacing: .04em; }
 .lvl-error { color: var(--status-error-fg); }
 .lvl-warn { color: var(--status-warning-fg); }
