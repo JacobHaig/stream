@@ -2,6 +2,8 @@ package plan
 
 import (
 	"fmt"
+	"math"
+	"math/big"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -344,34 +346,56 @@ func refAgg(sp aggSpec, rows []zset.Change[row.Row]) row.Value {
 		}
 		vals[v] += c.Weight
 	}
-	var n, si int64
-	var sf float64
+	// big.Rat never rounds, so this is the sum whatever the order.
+	total, count := new(big.Rat), int64(0)
+	var missing, plusInf, minusInf bool
 	isFloat := sp.kind == row.KindFloat
-	for v, w := range vals {
+	for value, weight := range vals {
 		if sp.distinct {
-			if w <= 0 {
+			if weight <= 0 {
 				continue
 			}
-			w = 1
+			weight = 1
 		}
-		n += w
-		if v.Kind() == row.KindInt {
-			si += w * v.Int()
+		if weight == 0 {
+			continue
+		}
+		count += weight
+		term := new(big.Rat)
+		if value.Kind() == row.KindInt {
+			term.SetInt64(value.Int())
 		} else {
-			sf += float64(w) * v.Float()
 			isFloat = true
+			switch number := value.Float(); {
+			case math.IsNaN(number):
+				missing = true
+			case math.IsInf(number, 0):
+				plusInf, minusInf = plusInf || number > 0, minusInf || number < 0
+			default:
+				term.SetFloat64(number)
+			}
 		}
+		total.Add(total, term.Mul(term, new(big.Rat).SetInt64(weight)))
 	}
-	if n <= 0 {
+	if count <= 0 {
 		return row.Null()
 	}
+	switch {
+	case missing, plusInf && minusInf:
+		return row.Float(math.NaN())
+	case plusInf:
+		return row.Float(math.Inf(1))
+	case minusInf:
+		return row.Float(math.Inf(-1))
+	}
+	if sp.fn == AggSum && !isFloat {
+		return row.Int(total.Num().Int64())
+	}
 	if sp.fn == AggAvg {
-		return row.Float((float64(si) + sf) / float64(n))
+		total.Quo(total, new(big.Rat).SetInt64(count))
 	}
-	if !isFloat {
-		return row.Int(si)
-	}
-	return row.Float(float64(si) + sf)
+	nearest, _ := total.Float64()
+	return row.Float(nearest)
 }
 
 func (env *refEnv) join(j Join) refRel {
@@ -432,7 +456,13 @@ func randValue(rng *rand.Rand, k row.Kind) row.Value {
 	case row.KindInt:
 		return row.Int(int64(rng.IntN(8) - 2))
 	case row.KindFloat:
-		return row.Float(float64(rng.IntN(12)-4) / 2)
+		// Tenths are not whole in binary, and the others are far apart or
+		// not finite: a sum that rounds on the way, or that forgets what
+		// it rounded, differs from the reference.
+		if rng.IntN(4) == 0 {
+			return row.Float(pick(rng, 1e16, -1e16, 1e308, 1e-300, 5e-324, math.Inf(1), math.NaN()))
+		}
+		return row.Float(float64(rng.IntN(120)-40) / 10)
 	case row.KindString:
 		return row.String(pick(rng, "a", "b", "c", "B", "ab"))
 	}
@@ -531,7 +561,10 @@ func refQueries() map[string]Node {
 			{Func: AggSum, Args: []Expr{C("v")}},
 			{Func: AggSum, Args: []Expr{C("f")}},
 			{Func: AggSum, Args: []Expr{C("v")}, Distinct: true},
+			{Func: AggSum, Args: []Expr{C("f")}, Distinct: true},
 			{Func: AggAvg, Args: []Expr{C("v")}},
+			{Func: AggAvg, Args: []Expr{C("f")}},
+			{Func: AggAvg, Args: []Expr{C("f")}, Distinct: true},
 			{Func: AggMin, Args: []Expr{C("s")}},
 			{Func: AggMax, Args: []Expr{C("f")}},
 			{Func: AggCountIf, Args: []Expr{Gt(C("v"), V(2))}},

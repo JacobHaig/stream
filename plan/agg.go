@@ -1,6 +1,9 @@
 package plan
 
 import (
+	"fmt"
+
+	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/row"
 )
 
@@ -10,6 +13,7 @@ type aggSpec struct {
 	args     []func(row.Row) row.Value
 	distinct bool
 	kind     row.Kind // result kind
+	text     string   // the call as written, for an error
 }
 
 // aggAcc is the accumulator of one group: one slot per aggregate. Its
@@ -20,12 +24,12 @@ type aggAcc struct {
 
 // aggSlot holds the state of one aggregate of one group.
 type aggSlot struct {
-	N    int64       // rows counted (count), or non-null values (sum, avg)
-	I    int64       // sum of Int values
-	F    float64     // sum of Float values
-	NF   int64       // number of Float values in the sum
-	Vals []row.Value // sorted distinct values (min, max, DISTINCT)
-	Cnts []int64     // weight of each value in Vals
+	N        int64               // rows counted (count), or non-null values (sum, avg)
+	Integers dataflow.IntegerSum // exact sum of the Int values
+	Floats   *dataflow.FloatSum  // exact sum of the Float values; nil before the first
+	NF       int64               // number of Float values in the sum
+	Vals     []row.Value         // sorted distinct values (min, max, DISTINCT)
+	Cnts     []int64             // weight of each value in Vals
 }
 
 // addVal changes the weight of v by w in the sorted multiset.
@@ -110,14 +114,7 @@ func addToAcc(specs []aggSpec, acc *aggAcc, r row.Row, w int64) *aggAcc {
 				s.addVal(v, w)
 				continue
 			}
-			s.N += w
-			switch v.Kind() {
-			case row.KindInt:
-				s.I += w * v.Int()
-			case row.KindFloat:
-				s.F += float64(w) * v.Float()
-				s.NF += w
-			}
+			s.addNumber(v, w)
 		case AggMin, AggMax:
 			if v := sp.args[0](r); !v.IsNull() {
 				s.addVal(v, w)
@@ -127,58 +124,86 @@ func addToAcc(specs []aggSpec, acc *aggAcc, r row.Row, w int64) *aggAcc {
 	return acc
 }
 
-// slotValue returns the value one aggregate of one group has reached.
-func slotValue(sp *aggSpec, s *aggSlot) row.Value {
+// addNumber adds v to the sum w times.
+func (s *aggSlot) addNumber(v row.Value, w int64) {
+	s.N += w
+	switch v.Kind() {
+	case row.KindInt:
+		s.Integers.Add(v.Int(), w)
+	case row.KindFloat:
+		if s.Floats == nil {
+			s.Floats = &dataflow.FloatSum{}
+		}
+		s.Floats.Add(v.Float(), w)
+		s.NF += w
+	}
+}
+
+// slotValue returns the value one aggregate of one group has reached. It
+// fails for a sum of integers that an Int cannot hold.
+func slotValue(sp *aggSpec, s *aggSlot) (row.Value, error) {
 	switch sp.fn {
 	case AggCount:
 		if sp.distinct {
-			return row.Int(int64(positive(s)))
+			return row.Int(int64(positive(s))), nil
 		}
-		return row.Int(s.N)
+		return row.Int(s.N), nil
 	case AggCountIf:
-		return row.Int(s.N)
+		return row.Int(s.N), nil
 	case AggMin:
 		for j := range s.Vals {
 			if s.Cnts[j] > 0 {
-				return s.Vals[j]
+				return s.Vals[j], nil
 			}
 		}
-		return vNull
+		return vNull, nil
 	case AggMax:
 		for j := len(s.Vals) - 1; j >= 0; j-- {
 			if s.Cnts[j] > 0 {
-				return s.Vals[j]
+				return s.Vals[j], nil
 			}
 		}
-		return vNull
+		return vNull, nil
 	}
 	// sum and avg
-	n, si, sf, nf := s.N, s.I, s.F, s.NF
 	if sp.distinct {
-		n, si, sf, nf = 0, 0, 0, 0
-		for j, v := range s.Vals {
-			if s.Cnts[j] <= 0 {
-				continue
-			}
-			n++
-			if v.Kind() == row.KindInt {
-				si += v.Int()
-			} else {
-				sf += v.Float()
-				nf++
+		var once aggSlot
+		for place, value := range s.Vals {
+			if s.Cnts[place] > 0 {
+				once.addNumber(value, 1)
 			}
 		}
+		s = &once
 	}
-	if n <= 0 {
-		return vNull
+	if s.N <= 0 {
+		return vNull, nil
 	}
+	if sp.fn == AggSum && s.NF == 0 && sp.kind == row.KindInt {
+		total, fits := s.Integers.Int64()
+		if !fits {
+			return vNull, fmt.Errorf("%s: %w: it is %s, which BIGINT cannot hold; CAST the argument to DOUBLE for a rounded sum",
+				sp.text, dataflow.ErrSumOverflow, s.Integers)
+		}
+		return row.Int(total), nil
+	}
+	total := s.Floats.Plus(s.Integers)
 	if sp.fn == AggAvg {
-		return row.Float((float64(si) + sf) / float64(n))
+		return row.Float(total.Mean(s.N)), nil
 	}
-	if nf == 0 && sp.kind == row.KindInt {
-		return row.Int(si)
+	return row.Float(total.Float64()), nil
+}
+
+// sumsFormat is the version of the saved groups (dataflow.Agg.Format): none
+// for aggregates without a sum or a mean, whose state never changed. A
+// DISTINCT sum keeps the values it always kept, but the result saved beside
+// them was rounded another way, so its older state is refused as well.
+func sumsFormat(specs []aggSpec) byte {
+	for index := range specs {
+		if specs[index].fn == AggSum || specs[index].fn == AggAvg {
+			return dataflow.ExactSums
+		}
 	}
-	return row.Float(float64(si) + sf)
+	return 0
 }
 
 func positive(s *aggSlot) int {

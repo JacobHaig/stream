@@ -13,7 +13,7 @@ import (
 
 func isEven(i item) bool                            { return i.Val%2 == 0 }
 func doubled(i item) int64                          { return 2 * i.Val }
-func valFloat(i item) float64                       { return float64(i.Val) }
+func valFloat(i item) float64                       { return float64(i.Val) / 10 }
 func valPlusKey(i item) []int64                     { return []int64{i.Val, i.Key, i.Val} }
 func keyAndVal(i item) [2]int64                     { return [2]int64{i.Key, i.Val} }
 func positive(i item) bool                          { return i.Val > 0 }

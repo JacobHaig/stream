@@ -9,6 +9,7 @@ package ref
 
 import (
 	"cmp"
+	"math/big"
 	"slices"
 
 	"github.com/uhstray-io/stream/typed"
@@ -122,26 +123,30 @@ func Sum[T, K comparable](in Multiset[T], key func(T) K, value func(T) int64) Mu
 	})
 }
 
-// SumFloat adds up value per group.
+// SumFloat adds up value per group. It rounds once, at the end.
 func SumFloat[T, K comparable](in Multiset[T], key func(T) K, value func(T) float64) Multiset[typed.KV[K, float64]] {
 	return Group(in, key, func(rows []T) float64 {
-		var s float64
-		for _, r := range rows {
-			s += value(r)
-		}
-		return s
+		nearest, _ := exactSum(rows, value).Float64()
+		return nearest
 	})
 }
 
-// Avg is the mean of value per group.
+// Avg is the mean of value per group. It rounds once, at the end.
 func Avg[T, K comparable](in Multiset[T], key func(T) K, value func(T) float64) Multiset[typed.KV[K, float64]] {
 	return Group(in, key, func(rows []T) float64 {
-		var s float64
-		for _, r := range rows {
-			s += value(r)
-		}
-		return s / float64(len(rows))
+		total := exactSum(rows, value)
+		nearest, _ := total.Quo(total, new(big.Rat).SetInt64(int64(len(rows)))).Float64()
+		return nearest
 	})
+}
+
+// exactSum adds up finite values without rounding.
+func exactSum[T any](rows []T, value func(T) float64) *big.Rat {
+	total := new(big.Rat)
+	for _, one := range rows {
+		total.Add(total, new(big.Rat).SetFloat64(value(one)))
+	}
+	return total
 }
 
 // Min is the smallest value per group.

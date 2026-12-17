@@ -101,23 +101,35 @@ func aggregateOp(a Aggregate, in *op) (*op, error) {
 	wIn, nk := in.rel.width(), len(keys)
 	o.needIn = func([]bool) [][]bool { return [][]bool{needOf(wIn, reads)} }
 	o.add = func(g *gctx, ids []dataflow.NodeID) dataflow.NodeID {
-		agg := dataflow.Agg[row.Row, *aggAcc, *aggAcc]{
-			Add: func(acc *aggAcc, r row.Row, w int64) *aggAcc { return addToAcc(specs, acc, r, w) },
-			// The accumulator goes straight to out, which builds the
-			// group's row in one pass. Turning it into a row of its own
-			// first, and joining that to the key, built two rows and a
-			// builder for every group a batch touched.
-			Result: func(acc *aggAcc, _ int64) *aggAcc { return acc },
-		}
-		// One builder for the node: a group node runs its output loop on
-		// one goroutine, as the key function next to it already assumes.
+		// One builder and one list of values for the node: a group node
+		// runs its output loop on one goroutine, as the key function next
+		// to it already assumes.
 		var builder row.Builder
-		out := func(key row.Row, acc *aggAcc) row.Row {
+		values := make([]row.Value, len(specs))
+		agg := dataflow.Agg[row.Row, *aggAcc, []row.Value]{
+			Add: func(acc *aggAcc, r row.Row, w int64) *aggAcc { return addToAcc(specs, acc, r, w) },
+			// The values go straight to out, which builds the group's row
+			// in one pass. Turning them into a row of their own first, and
+			// joining that to the key, built two rows and a builder for
+			// every group a batch touched.
+			Result: func(acc *aggAcc, _ int64) ([]row.Value, error) {
+				for index := range specs {
+					value, err := slotValue(&specs[index], &acc.Slots[index])
+					if err != nil {
+						return nil, err
+					}
+					values[index] = value
+				}
+				return values, nil
+			},
+			Format: sumsFormat(specs),
+		}
+		out := func(key row.Row, values []row.Value) row.Row {
 			for i := range nk {
 				builder.Set(i, key.Get(i))
 			}
-			for i := range specs {
-				builder.Set(nk+i, slotValue(&specs[i], &acc.Slots[i]))
+			for index, value := range values {
+				builder.Set(nk+index, value)
 			}
 			return builder.Row()
 		}
@@ -130,8 +142,8 @@ func aggregateOp(a Aggregate, in *op) (*op, error) {
 
 // bindAgg binds the arguments of one aggregate call.
 func bindAgg(a Agg, r rel) (aggSpec, error) {
-	sp := aggSpec{fn: a.Func, distinct: a.Distinct}
 	call := a.call()
+	sp := aggSpec{fn: a.Func, distinct: a.Distinct, text: call}
 	switch a.Func {
 	case AggCount:
 		if len(a.Args) == 0 && a.Distinct {

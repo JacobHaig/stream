@@ -155,8 +155,10 @@ func keySetBytes[K comparable](keys map[K]struct{}) int64 {
 // slots of eight are taken, so on average about two thirds are.
 func mapSlots(entries int, slot int64) int64 { return int64(entries) * (slot + 1) * 3 / 2 }
 
-// referredDepth ends the walk of a value that refers to itself.
-const referredDepth = 8
+// referredDepth ends the walk of a value that refers to itself. The deepest
+// state there is, the digits of an exact sum in an aggregate of a compiled
+// plan, is ten steps down.
+const referredDepth = 12
 
 // referredBytes returns about what a value holds outside itself: the bytes
 // of its strings and slices and of what it points to. It reads unexported

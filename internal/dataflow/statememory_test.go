@@ -76,7 +76,7 @@ func TestStateMemoryMatchesTheHeap(t *testing.T) {
 	const count = 60_000
 	count64 := Agg[row.Row, int64, int64]{
 		Add:    func(sum int64, _ row.Row, weight int64) int64 { return sum + weight },
-		Result: func(sum, _ int64) int64 { return sum },
+		Result: func(sum, _ int64) (int64, error) { return sum, nil },
 	}
 	for _, shape := range []struct {
 		name  string
@@ -91,6 +91,24 @@ func TestStateMemoryMatchesTheHeap(t *testing.T) {
 		}, func() any { return rows(count, 300, 40) }},
 		{"group", func() Node {
 			return NewGroup(0, rowKey, count64, func(key row.Row, total int64) row.Row { return row.Make(key.Get(0), row.Int(total)) })
+		}, func() any { return rows(count, count, 40) }},
+		{"group, exact sums beyond 127 bits", func() Node {
+			// The accumulator of a compiled plan: a list of slots, each
+			// with a pointer to its sum.
+			type slot struct{ Sum *FloatSum }
+			type slots struct{ List []slot }
+			apart := Agg[row.Row, *slots, float64]{
+				Add: func(held *slots, value row.Row, weight int64) *slots {
+					if held == nil {
+						held = &slots{List: []slot{{&FloatSum{}}}}
+					}
+					held.List[0].Sum.Add(1e300, weight)
+					held.List[0].Sum.Add(float64(value.Get(1).Int())/10, weight)
+					return held
+				},
+				Result: func(held *slots, _ int64) (float64, error) { return held.List[0].Sum.Float64(), nil },
+			}
+			return NewGroup(0, rowKey, apart, func(key row.Row, total float64) row.Row { return row.Make(key.Get(0), row.Float(total)) })
 		}, func() any { return rows(count, count, 40) }},
 		{"distinct", func() Node { return NewDistinct(0, rowKey) }, func() any { return rows(count, count, 40) }},
 		{"auto cdc", func() Node {

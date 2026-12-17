@@ -171,7 +171,7 @@ func loadedGroup(keys int) dataflow.Node {
 		func(row int64) int64 { return row },
 		dataflow.Agg[int64, int64, int64]{
 			Add:    func(acc, row int64, weight int64) int64 { return acc + row*weight },
-			Result: func(acc, count int64) int64 { return acc },
+			Result: func(acc, count int64) (int64, error) { return acc, nil },
 		},
 		func(key, value int64) int64 { return key })
 	graph.Add(node)

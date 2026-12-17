@@ -341,6 +341,9 @@ func (run *SplitRun) before(nodeID NodeID, inputs []any) (given []any, runs bool
 		}
 	default:
 		runs = true
+		if node, ok := innerOf(run.graph.nodes[nodeID]).(stepsInParts); ok && run.gathered[nodeID] != nil {
+			node.setPartial(!run.last)
+		}
 	}
 	if runs {
 		run.ran[nodeID], run.began[nodeID] = true, true

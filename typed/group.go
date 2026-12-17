@@ -26,18 +26,21 @@ func (g Grouped[T, K]) Count() Stream[KV[K, int64]] {
 	return aggregate(g, "Count", true, dataflow.CountAgg[T]())
 }
 
-// Sum adds up value over the rows of each group.
+// Sum adds up value over the rows of each group. An epoch that leaves a sum
+// an int64 cannot hold fails, and its error names the group.
 func (g Grouped[T, K]) Sum(value func(T) int64) Stream[KV[K, int64]] {
 	return aggregate(g, "Sum", value != nil, dataflow.SumAgg(value))
 }
 
-// SumFloat adds up value over the rows of each group. Removals subtract, so
-// a result can differ from a fresh sum by floating-point rounding.
+// SumFloat adds up value over the rows of each group. The sum is exact and
+// rounded once, so it depends only on the rows of the group: not on the
+// order they came in, nor on rows that have left it.
 func (g Grouped[T, K]) SumFloat(value func(T) float64) Stream[KV[K, float64]] {
 	return aggregate(g, "SumFloat", value != nil, dataflow.SumFloatAgg(value))
 }
 
-// Avg is the mean of value over the rows of each group.
+// Avg is the mean of value over the rows of each group, exact and rounded
+// once as in SumFloat.
 func (g Grouped[T, K]) Avg(value func(T) float64) Stream[KV[K, float64]] {
 	return aggregate(g, "Avg", value != nil, dataflow.AvgAgg(value))
 }
@@ -79,7 +82,7 @@ func (g Grouped[T, K]) Aggregate[A any, R comparable](agg Aggregator[T, A, R]) S
 			}
 			return acc
 		},
-		Result: func(acc A, _ int64) R { return agg.Result(acc) },
+		Result: func(acc A, _ int64) (R, error) { return agg.Result(acc), nil },
 	})
 }
 
