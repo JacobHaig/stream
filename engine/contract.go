@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/uhstray-io/stream/internal/catalog"
 	"github.com/uhstray-io/stream/internal/dataflow"
@@ -110,26 +111,27 @@ func (audit *contractAudit) Name() string { return "contract" }
 // every table version where they were.
 //
 // What happens to a row that breaks the promise is the contract's failure
-// mode. FAIL refuses the epoch here. DROP and QUARANTINE never let the row
+// mode. FAIL refuses the epoch here. A table that is recomputed is checked
+// over all it will hold, so a new contract does not start over a row that
+// breaks it. A table with new_data_only is checked over its new rows. DROP and QUARANTINE never let the row
 // into the table in the first place (admitContracts), so here they have
 // nothing left to find. The declared keys are checked here in every mode.
 func (audit *contractAudit) Audit(ctx context.Context, staged *Staged) error {
 	if staged.Schema == nil || !audit.audits(staged.Table) {
 		return nil // a typed table, whose rows have no columns, or nothing to check
 	}
-	contract := audit.contracts[staged.Table]
-	if err := audit.seed(ctx, staged.Table); err != nil {
-		return permanent(err)
-	}
-	// Each part of the delta is checked as it comes. The key and the
-	// verdict wait for the end: it is the epoch that duplicates a key, not
-	// a part of it.
-	keys := audit.guards[staged.Table].Epoch()
+	contract, guard := audit.contracts[staged.Table], audit.guards[staged.Table]
+	// Each part is checked as it comes. The key and the verdict wait for the
+	// end: it is the epoch that duplicates a key, not a part of it.
+	var keys *plan.KeyEpoch
 	var found plan.Violations
 	var unnamed int
-	if err := staged.Each(ctx, func(rows zset.Batch[row.Row]) error {
+	check := func(schema *row.Schema, rows zset.Batch[row.Row]) error {
 		if contract.Mode == plan.ContractFail {
-			if _, violations := contract.CheckRows(staged.Table, staged.Schema, rows); len(violations) > 0 {
+			_, violations := contract.CheckRows(staged.Table, schema, rows)
+			// A row that breaks the contract may leave.
+			violations = slices.DeleteFunc(violations, func(one plan.Violation) bool { return one.Change >= 0 && rows[one.Change].Weight < 0 })
+			if len(violations) > 0 {
 				// The error names the first and counts the rest.
 				if len(found) == 0 {
 					found, violations = violations[:1:1], violations[1:]
@@ -137,8 +139,24 @@ func (audit *contractAudit) Audit(ctx context.Context, staged *Staged) error {
 				unnamed += len(violations)
 			}
 		}
-		return permanent(keys.Add(staged.Schema, rows))
-	}); err != nil {
+		return permanent(keys.Add(schema, rows))
+	}
+	var err error
+	if staged.recomputed() {
+		// The contract may be new, and the rows it is about unchanged. So it
+		// is the whole table that has to keep it, not only the difference.
+		guard.Reset()
+		delete(audit.seeded, staged.Table)
+		keys = guard.Epoch()
+		err = staged.eachHeld(ctx, check)
+	} else {
+		if err := audit.seed(ctx, staged.Table); err != nil {
+			return permanent(err)
+		}
+		keys = guard.Epoch()
+		err = staged.Each(ctx, func(rows zset.Batch[row.Row]) error { return check(staged.Schema, rows) })
+	}
+	if err != nil {
 		return err
 	}
 	// A key duplicated across rows fails whatever the mode: no single row
@@ -150,6 +168,7 @@ func (audit *contractAudit) Audit(ctx context.Context, staged *Staged) error {
 	// Fold the rows in. A refusal above returned already. An epoch that
 	// fails after this has its guards read again (see forget).
 	keys.Commit()
+	audit.seeded[staged.Table] = true
 	return nil
 }
 

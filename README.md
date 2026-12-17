@@ -516,7 +516,12 @@ violating rows and commits the rest instead, and `ON VIOLATION QUARANTINE`
 writes them to the table's quarantine table in the same epoch, each row
 naming the part of the promise it broke. Either way the row never enters the
 table, so the tables that read it, its gates and its sinks do not see it. A
-new contract of either kind is applied to the rows already stored too.
+new contract of either kind is applied to the rows already stored too. A new
+contract that fails the epoch is held to them as well: the run is refused
+while a stored row breaks it or shares a declared key. With `refresh_policy
+= new_data_only` the stored rows are left alone and only new ones are
+checked. In the history of an `AUTO CDC` table, ending a version writes it
+again, so a stored version that breaks the contract is refused then.
 
 Earlier versions left such rows in the tables below a contracted one, and a
 new `DROP` contract left them in the table itself. The first run of this
@@ -548,6 +553,9 @@ rows change:
 
 This version writes checkpoints that earlier versions refuse. To go back to
 an earlier version, run a full refresh with it.
+
+A table that started under a failing contract in an earlier version, over
+rows that broke it, is not checked again until it is next recomputed.
 
 A fault of the batch rather than of one row - a duplicated declared key -
 fails the epoch whatever the mode, because no single row is the one at

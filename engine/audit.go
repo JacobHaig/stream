@@ -107,6 +107,26 @@ func (staged *Staged) Each(ctx context.Context, visit func(rows zset.Batch[row.R
 	return staged.Filter(ctx, func(rows zset.Batch[row.Row]) (zset.Batch[row.Row], error) { return rows, visit(rows) })
 }
 
+// recomputed reports whether the epoch computes the whole table again, so
+// that its delta is only the difference with what the table holds.
+func (staged *Staged) recomputed() bool {
+	return staged.parts != nil && staged.parts.epoch.recomputes(staged.parts)
+}
+
+// eachHeld calls visit with the rows the table holds once the epoch is
+// committed, a part at a time. It is for a table that is recomputed.
+func (staged *Staged) eachHeld(ctx context.Context, visit func(schema *row.Schema, rows zset.Batch[row.Row]) error) error {
+	var refused error
+	err := staged.parts.rows.contents(ctx, recomputeChunk, func(schema *row.Schema, rows zset.Batch[row.Row]) error {
+		refused = visit(schema, rows)
+		return refused
+	})
+	if refused == nil {
+		staged.failed = err
+	}
+	return err
+}
+
 // Filter is Each for an auditor that keeps rows out of the table: the table
 // commits the rows visit returns, which must be the batch it was given or
 // a new one with some of its changes left out. It is how an auditor acts on
