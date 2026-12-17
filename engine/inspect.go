@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/storage"
 )
 
@@ -59,15 +60,10 @@ type NodeState struct {
 // storage.WithOpener(ctx, o).
 func ReadCheckpoint(ctx context.Context, url, pipeline string) (Checkpoint, error) {
 	var cp Checkpoint
-	root, err := storage.Open(ctx, url)
+	c, err := openCheckpoints(ctx, url, pipeline)
 	if err != nil {
 		return cp, err
 	}
-	b, err := storage.Sub(root, pipeline)
-	if err != nil {
-		return cp, err
-	}
-	c := checkpoints{b}
 	if _, ok, err := c.readMarker(ctx); err != nil {
 		return cp, err
 	} else if ok {
@@ -118,4 +114,45 @@ func ReadCheckpoint(ctx context.Context, url, pipeline string) (Checkpoint, erro
 		cp.Pending, cp.PendingEpoch, cp.PendingRecompute = true, next.Epoch, next.Recompute != nil
 	}
 	return cp, nil
+}
+
+func openCheckpoints(ctx context.Context, url, pipeline string) (checkpoints, error) {
+	root, err := storage.Open(ctx, url)
+	if err != nil {
+		return checkpoints{}, err
+	}
+	bucket, err := storage.Sub(root, pipeline)
+	if err != nil {
+		return checkpoints{}, err
+	}
+	return checkpoints{bucket}, nil
+}
+
+// PlanChange compares a compiled pipeline with its latest commit under the
+// checkpoint location url. It reads through the opener of ctx without running
+// the pipeline. Results follow the program's table order, then removed tables
+// in name order. A breaking change is a DecisionBreaking result, not an error.
+func PlanChange(ctx context.Context, url, pipeline string, prog *plan.Program) ([]TableChange, error) {
+	if prog == nil {
+		return nil, fmt.Errorf("engine: pipeline %s: missing compiled program", pipeline)
+	}
+	log, err := openCheckpoints(ctx, url, pipeline)
+	if err != nil {
+		return nil, err
+	}
+	epoch, found, err := log.latestCommit(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var stored map[string]tableMeta
+	if found {
+		commit, err := log.readCommit(ctx, epoch)
+		if err != nil {
+			return nil, fmt.Errorf("engine: pipeline %s: %w", pipeline, err)
+		}
+		stored = commit.dynamicTables()
+	}
+	// The only error from decide summarizes the breaking changes for Run.
+	changes, _, _ := decide(&program{tables: prog.Tables()}, stored, found)
+	return changes, nil
 }
