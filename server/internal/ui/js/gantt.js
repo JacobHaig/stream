@@ -53,6 +53,7 @@ export function gantt(o) {
       start = s0; dur = s1 - s0;
     }
     const row = h('div', { class: ['g-row', 'st-' + st, open && 'open', (r.children?.length || r.detail) && 'expandable'], tabindex: 0, role: 'button', 'aria-expanded': String(!!open) });
+    row.dataset.flow = r.id;
     const lab = h('div', { class: 'g-label' },
       h('span', { class: 'caret' }, (r.children?.length || r.detail) ? chevron() : null),
       h('span', { class: 'dot st-' + st }),

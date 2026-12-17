@@ -567,3 +567,13 @@ pre.code.ed-sql { border: 0; border-radius: 0; margin: 0; padding: var(--space-5
   .ed-new { align-items: stretch; flex-direction: column; }
   .ed-panel-actions { flex-wrap: wrap; }
 }
+
+/* Keep the flow name below both sticky headers when jumping from the graph. */
+.g-row[data-flow] { scroll-margin-top: calc(var(--topbar-height) + 40px); }
+@media (max-width: 760px) {
+  .gantt > .g-detail {
+    position: sticky; left: 0; width: 100%; min-width: 0;
+    padding: var(--space-4);
+  }
+  .flow-detail { grid-template-columns: minmax(0, 1fr); }
+}

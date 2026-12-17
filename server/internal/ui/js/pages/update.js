@@ -25,22 +25,38 @@ export async function mount(ctx) {
   const el = h('div');
   const expanded = new Set((ctx.query.get('flow') || '').split(',').filter(Boolean));
   const flowTab = new Map(); // flow -> tab id
-  let lastSig = '', dagBox = null, timelineHost = h('div');
-  let view = ctx.query.get('view') || 'trace'; // trace: span tree; flows: flows with details
+  let lastSig = '', dagBox = null, currentUpdate;
+  const timelineHost = h('div');
+  let view = ctx.query.get('view') === 'flows' ? 'flows' : 'trace'; // trace: span tree; flows: flows with details
   const collapsed = new Set();
 
   async function load() {
     const [u, p, ups] = await Promise.all([api.update(name, id), api.pipeline(name).catch(() => null), api.updates(name, { limit: 200 }).catch(() => ({ updates: [] }))]);
     flowTimes(u);
+    currentUpdate = u;
     paint(u, p, ups.updates);
   }
 
-  const toggle = (u, f) => {
-    if (expanded.has(f)) expanded.delete(f); else expanded.add(f);
-    const q = new URLSearchParams(ctx.query); q.set('flow', [...expanded].join(',')); if (!expanded.size) q.delete('flow');
-    ctx.setQuery(q);
-    paintTimeline(u);
-  };
+  function showTimeline(update, nextView, flow) {
+    view = nextView;
+    const query = new URLSearchParams(ctx.query);
+    query.set('view', view);
+    if (expanded.size) query.set('flow', [...expanded].join(','));
+    else query.delete('flow');
+    ctx.setQuery(query);
+    paintTimeline(update);
+    const target = flow
+      ? timelineHost.querySelector(`[data-flow="${CSS.escape(flow)}"]`)
+      : timelineHost.querySelector('.seg .on');
+    target?.focus({ preventScroll: true });
+    return target;
+  }
+
+  function openFlow(update, flow) {
+    expanded.add(flow);
+    const row = showTimeline(update, 'flows', flow);
+    row?.scrollIntoView({ block: 'start', inline: 'nearest' });
+  }
 
   function flowDetail(u, f) {
     const tab = flowTab.get(f.table) || 'overview';
@@ -89,13 +105,13 @@ export async function mount(ctx) {
     const ends = u.flows.map((f) => (f.duration_ms != null ? f.start_ms + f.duration_ms : f.start_ms));
     const spanEnds = (u.spans || []).map((sp) => (sp.start_ms || 0) + (sp.duration_ms || 0));
     const total = running ? Math.max(now() - u.started, ...ends, ...spanEnds) : Math.max(u.duration_ms || 0, ...ends, ...spanEnds, 1);
-    const setView = (v) => { view = v; const q = new URLSearchParams(ctx.query); q.set('view', v); ctx.setQuery(q); paintTimeline(u); };
+    const setView = (next) => showTimeline(u, next);
     const bar = h('div', { class: 'row', style: { padding: '10px 14px', borderBottom: '1px solid var(--border)' } },
       segmented([
         { id: 'trace', label: 'Span tree', title: 'The update as a tree: each epoch with its stages, each flow with its operators' },
         { id: 'flows', label: 'Flows and details', title: 'One row per flow with its stages; click a row for its details' },
       ], view, setView),
-      h('span', { class: 'muted', style: { fontSize: '12px' } }, view === 'trace' ? 'update → epoch → its stages, and each flow → its operators; click a row to fold it, hover for expressions' : 'each flow with its stages; duration is the flow\'s own work, from its read to its table commit (plan and checkpoint are shared by the epoch); click a row for details'));
+      h('span', { class: 'muted', style: { fontSize: '12px' } }, view === 'trace' ? 'Expand a span to see stages and operators.' : 'Expand a flow for details. Duration excludes shared planning and checkpoint time.'));
     if (view === 'trace') {
       const ops = u.flows.filter((f) => f.state !== 'skipped').flatMap((f) => f.operators || []).filter((o) => !o.origin);
       // updates recorded before the engine timed operators have none
@@ -107,7 +123,11 @@ export async function mount(ctx) {
     }
     const g = gantt({
       total, expanded,
-      onToggle: (t) => toggle(u, t),
+      onToggle: (flow) => {
+        if (expanded.has(flow)) expanded.delete(flow);
+        else expanded.add(flow);
+        showTimeline(u, view, flow);
+      },
       rows: u.flows.map((f) => {
         // operators run interleaved inside the compute stage; show them from its start
         // scans start with the read stage, the other operators with compute
@@ -202,23 +222,25 @@ export async function mount(ctx) {
         const rows = f ? f.rows_added + f.rows_removed : scannedRows(byTable.get(e.to), from, e.from);
         return { ...e, rows, cross: from?.kind === 'external' };
       });
-      const sig = JSON.stringify(nodes.map((n) => [n.id, n.status, n.rows, n.change, n.duration_ms]));
+      const sig = JSON.stringify([nodes, edges]);
       if (sig !== lastSig || !dagBox) {
         lastSig = sig;
         dagBox = renderDAG({ nodes, edges }, {
           nodeTip: nodeTipHTML, maxHeight: 420,
           onNodeClick: (n) => {
             if (['source', 'external'].includes(n.kind) || !byTable.has(n.name)) { if (n.kind === 'external' && n.pipeline) location.hash = `#/table/${encodeURIComponent(n.pipeline)}/${encodeURIComponent(n.name)}`; return; }
-            expanded.add(n.name); view = 'flows'; paintTimeline(u);
-            timelineHost.querySelector('.g-row.open')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            openFlow(currentUpdate, n.name);
           },
         });
       }
-      graphCard = card('Flow graph', dagBox, { hint: 'rows on edges are the changes each table wrote in this update; click a table to open its flow' });
+      graphCard = card('Flow graph', dagBox, { hint: 'Select a table to see its flow. Arrows show row changes.' });
     }
 
     paintTimeline(u);
     const flowCols = [
+      { label: 'Timeline', render: (flow) => h('button', {
+        class: 'btn sm', 'aria-label': 'Show flow details for ' + flow.table, onclick: () => openFlow(u, flow.table),
+      }, 'Details') },
       { label: 'Flow', render: (f) => h('div', { class: 'row' }, h('span', { class: 'dot st-' + stateClass(f.state) }), h('span', { class: 'name' }, tableLink(name, f.table)), layerChip(f.layer)) },
       { label: 'Kind', render: (f) => kindChip(f.kind) },
       { label: 'State', render: (f) => stateBadge(f.state) },
@@ -238,7 +260,7 @@ export async function mount(ctx) {
       graphCard, graphCard ? h('div', { style: { height: '16px' } }) : null,
       card('Timeline', timelineHost, { flush: true }),
       h('div', { style: { height: '16px' } }),
-      card('Flows', table(flowCols, flows, { onRow: (f) => toggle(u, f.table), selected: (f) => expanded.has(f.table) }), { flush: true }),
+      card('Flows', table(flowCols, flows, { onRow: (flow) => openFlow(u, flow.table) }), { flush: true }),
       u.events && u.events.length ? h('div', { style: { marginTop: '16px' } }, card('Events', table([
         { label: 'Time', render: (e) => fmtTime(e.time) }, { label: 'Type', render: (e) => h('span', { class: 'mono' }, e.type) },
         { label: 'Table', render: (e) => e.table || '' }, { label: 'Message', render: (e) => e.message || e.error || '' }], u.events, { compact: true }), { flush: true })) : null);
