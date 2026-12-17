@@ -380,10 +380,6 @@ func (s *store) stateAt(ctx context.Context, v int64) (state, error) {
 		st.rows = *c.Rows
 		if c.Checkpoint {
 			st.noRemovals = !c.Retractions
-		} else if len(c.Adds) > 0 && c.RowsRemoved > 0 {
-			st.noRemovals = false
-		}
-		if c.Checkpoint {
 			st.live = slices.Clone(c.Adds)
 			for _, we := range c.Writers {
 				st.writers[we.WriterID] = we
@@ -394,6 +390,9 @@ func (s *store) stateAt(ctx context.Context, v int64) (state, error) {
 					return slices.Contains(c.Removes, f.Path)
 				})
 			}
+			// Once all old files are gone, only the new files can
+			// contain retractions.
+			st.noRemovals = (len(st.live) == 0 || st.noRemovals) && c.RowsRemoved == 0
 			st.live = append(st.live, c.Adds...)
 		}
 		if c.Writer != nil {

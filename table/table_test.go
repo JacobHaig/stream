@@ -359,6 +359,9 @@ func TestNegativeWeightIsCorruption(t *testing.T) {
 		if _, err := table.SnapshotBatch[rec](t.Context(), loc); err == nil || !strings.Contains(err.Error(), "negative") {
 			t.Fatalf("snapshot err = %v, want negative weight error", err)
 		}
+		if _, err := table.Optimize(t.Context(), loc); err == nil || !strings.Contains(err.Error(), "negative") {
+			t.Fatalf("optimize err = %v, want negative weight error", err)
+		}
 		if err := table.Compact(t.Context(), loc); err == nil || !strings.Contains(err.Error(), "negative") {
 			t.Fatalf("compact err = %v, want negative weight error", err)
 		}

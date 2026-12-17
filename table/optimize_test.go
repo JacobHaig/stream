@@ -328,3 +328,53 @@ func TestOptimizeBesideAWriter(t *testing.T) {
 		}
 	})
 }
+
+// Both maintenance paths must match the original typed snapshot, signed
+// history and writer cursor, even after reopening the table.
+func TestTypedMaintenance(t *testing.T) {
+	for _, operation := range []string{"compact", "optimize then checkpoint"} {
+		t.Run(operation, func(t *testing.T) {
+			eachLocation(t, func(t *testing.T, loc string) {
+				ctx := t.Context()
+				first, second := rec{1, "<a&>"}, rec{2, "b"}
+				commitEach(t, loc, zset.Insert(first, first, second), zset.Delete(second), nil)
+				before := feed(t, loc)
+				if operation == "compact" {
+					if err := table.Compact(ctx, loc); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					optimizeAndCheckpoint(t, loc)
+				}
+				log, err := table.Log(ctx, loc)
+				if err != nil {
+					t.Fatal(err)
+				}
+				last := log[len(log)-1]
+				if !last.Checkpoint || last.DataChange || last.Retractions || len(last.Adds) != 1 || last.Adds[0].Rows != 1 || *last.Rows != 2 {
+					t.Fatalf("checkpoint = %+v", last)
+				}
+				if got := snapshotMap(t, loc); !maps.Equal(got, map[rec]int64{first: 2}) {
+					t.Fatalf("snapshot = %v", got)
+				}
+				if got := feed(t, loc); !slices.EqualFunc(got, before, maps.Equal) {
+					t.Fatalf("feed = %v, want %v", got, before)
+				}
+				reopened := mustOpen(t, loc, writerA)
+				if version, committed := mustCommit(t, reopened, 3, zset.Insert(second)); committed || version != 3 {
+					t.Fatalf("replayed empty epoch = (%d, %v)", version, committed)
+				}
+			})
+		})
+	}
+}
+
+func optimizeAndCheckpoint(t *testing.T, loc string) {
+	t.Helper()
+	if _, err := table.Optimize(t.Context(), loc); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := table.Checkpoint(t.Context(), loc); err != nil {
+		t.Fatal(err)
+	}
+}
