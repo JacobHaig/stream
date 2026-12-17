@@ -1,0 +1,40 @@
+== 1 off
+off        wall   1.65s  heap objects  551.1M live  251.7M  state    0.0M
+           701857792  maximum resident set size
+pipeline0  records 2017394 72b864f6dad54314  totals 20000 67e15abf6bfd4d49
+== 1 limited
+limited    wall   1.61s  heap objects   37.5M live   21.7M  state    6.7M  limit 48.0M peak 32.0M, 0 waits for 0.00s
+            60637184  maximum resident set size
+pipeline0  records 2017394 72b864f6dad54314  totals 20000 67e15abf6bfd4d49
+== 2 off
+off        wall   1.66s  heap objects  551.1M live  251.8M  state    0.0M
+           702365696  maximum resident set size
+pipeline0  records 2017394 72b864f6dad54314  totals 20000 67e15abf6bfd4d49
+== 2 limited
+limited    wall   1.62s  heap objects   37.1M live   21.3M  state    6.7M  limit 48.0M peak 32.0M, 0 waits for 0.00s
+            61243392  maximum resident set size
+pipeline0  records 2017394 72b864f6dad54314  totals 20000 67e15abf6bfd4d49
+== 3 off
+off        wall   1.67s  heap objects  497.9M live  251.7M  state    0.0M
+           702152704  maximum resident set size
+pipeline0  records 2017394 72b864f6dad54314  totals 20000 67e15abf6bfd4d49
+== 3 limited
+limited    wall   1.62s  heap objects   37.1M live   21.3M  state    6.7M  limit 48.0M peak 32.0M, 0 waits for 0.00s
+            62128128  maximum resident set size
+pipeline0  records 2017394 72b864f6dad54314  totals 20000 67e15abf6bfd4d49
+== 4 off
+off        wall   1.64s  heap objects  498.0M live  251.8M  state    0.0M
+           702283776  maximum resident set size
+pipeline0  records 2017394 72b864f6dad54314  totals 20000 67e15abf6bfd4d49
+== 4 limited
+limited    wall   1.61s  heap objects   37.5M live   21.7M  state    6.7M  limit 48.0M peak 32.0M, 0 waits for 0.00s
+            63307776  maximum resident set size
+pipeline0  records 2017394 72b864f6dad54314  totals 20000 67e15abf6bfd4d49
+== 5 off
+off        wall   1.64s  heap objects  498.0M live  251.8M  state    0.0M
+           702283776  maximum resident set size
+pipeline0  records 2017394 72b864f6dad54314  totals 20000 67e15abf6bfd4d49
+== 5 limited
+limited    wall   1.63s  heap objects   37.2M live   21.3M  state    6.7M  limit 48.0M peak 32.0M, 0 waits for 0.00s
+            60686336  maximum resident set size
+pipeline0  records 2017394 72b864f6dad54314  totals 20000 67e15abf6bfd4d49
