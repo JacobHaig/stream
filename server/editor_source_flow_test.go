@@ -14,7 +14,24 @@ import (
 	"github.com/uhstray-io/stream/observe"
 )
 
+func lookupDraft(location string) map[string]any {
+	document := tableDraft("report", location, "regional_orders")
+	nodes := document["nodes"].([]map[string]any)
+	nodes[1]["kind"] = "join"
+	nodes[1]["fields"] = map[string]string{"kind": "inner", "on": "left_rows.country = right_rows.market"}
+	document["nodes"] = append(nodes, map[string]any{"id": "n_lookup", "kind": "read_manual", "fields": map[string]string{"csv": "market,region\nNorway,North\nSweden,North\n"}})
+	edges := document["edges"].([]map[string]any)
+	edges[0]["to_port"] = "left"
+	document["edges"] = append(edges, map[string]any{"from": "n_lookup", "from_port": "rows", "to": "n_filt", "to_port": "right"})
+	return document
+}
+
 func TestEditorCatalogToNewTable(t *testing.T) {
+	t.Run("filter", func(t *testing.T) { catalogFlow(t, false) })
+	t.Run("lookup", func(t *testing.T) { catalogFlow(t, true) })
+}
+
+func catalogFlow(t *testing.T, lookup bool) {
 	cfg, base := deployProject(t)
 	srv, address, stop := serveDeploy(t, cfg)
 	initial := deployDraft(t, address, base, editorDocument("landing/orders"), http.StatusOK)
@@ -26,7 +43,13 @@ func TestEditorCatalogToNewTable(t *testing.T) {
 	if len(sources.Tables) != 1 {
 		t.Fatalf("sources: %+v", sources)
 	}
-	document := tableDraft("report", sources.Tables[0].Location, "regional_orders")
+	location := sources.Tables[0].Location
+	document := tableDraft("report", location, "regional_orders")
+	expected, nodes := "Norway", 3
+	if lookup {
+		document = lookupDraft(location)
+		expected, nodes = "North", 4
+	}
 	preview := postEditor(t, address, "/api/editor/preview", map[string]any{"document": document, "node": "n_filt"})
 	if preview.StatusCode != http.StatusOK {
 		message, _ := decodeBody(preview)
@@ -43,7 +66,7 @@ func TestEditorCatalogToNewTable(t *testing.T) {
 	}
 	stop()
 	loaded, revision, err := (editor.Project{Root: cfg.Dir}).Load("report")
-	if err != nil || revision != result.Revision || len(loaded.Nodes) != 3 {
+	if err != nil || revision != result.Revision || len(loaded.Nodes) != nodes {
 		t.Fatalf("reload: %+v %s %v", loaded, revision, err)
 	}
 	fresh, err := config.Discover(cfg.Dir)
@@ -78,7 +101,7 @@ func TestEditorCatalogToNewTable(t *testing.T) {
 			t.Fatal(err)
 		}
 		lines := snapshot.Lines()
-		if len(lines) != count || !strings.Contains(strings.Join(lines, " "), "Norway") {
+		if len(lines) != count || !strings.Contains(strings.Join(lines, " "), expected) {
 			t.Fatalf("joined rows: %v", lines)
 		}
 	}

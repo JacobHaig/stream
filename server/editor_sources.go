@@ -25,7 +25,7 @@ var editorConnectors = []editorConnector{
 	{"manual", "Manual table", editor.Kinds["read_manual"] != nil, "Enter a small lookup table. Its rows are saved in the pipeline SQL."},
 	{"local", "Local files", true, "Read CSV or JSON from a landing folder on the server."},
 	{"s3", "Amazon S3", true, "Read CSV or JSON from an s3:// bucket using the server's credentials."},
-	{"adls", "Azure Data Lake Storage", false, "Direct Azure storage reads are not available in this build."},
+	{"adls", "Azure Data Lake Storage", true, "Read CSV or JSON from an abfss:// folder with server credentials."},
 	{"kafka", "Apache Kafka", false, "Direct topic reads are not available. Use a landing folder of exported JSON or CSV files."},
 	{"delta", "Delta Lake", false, "Direct Delta log and Parquet reads are not available. Export a snapshot to CSV or JSON first."},
 }

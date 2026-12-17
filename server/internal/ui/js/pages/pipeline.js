@@ -134,7 +134,7 @@ export async function mount(ctx) {
 
     const srcCols = [
       { label: 'Source', render: (s) => h('div', null, h('div', { class: 'name' }, s.kind === 'table' && s.name.includes('.') ? h('a', { href: `#/table/${s.name.split('.').map(encodeURIComponent).join('/')}` }, s.name) : s.name), h('div', { class: 'sub mono' }, s.path || ''), s.error ? h('div', { class: 'sub text-error pipeline-reason', title: s.error }, s.error) : null) },
-      { label: 'Kind', render: (s) => h('span', { class: 'chip kind kind-' + (s.kind === 'table' ? 'external' : 'source') }, s.kind === 'table' ? 'upstream table' : `files${s.format ? ' · ' + s.format : ''}`) },
+      { label: 'Kind', render: (s) => h('span', { class: 'chip kind kind-' + (s.kind === 'table' ? 'external' : 'source') }, s.kind === 'table' ? 'upstream table' : s.kind === "manual" ? "Manual table" : s.kind === "kafka" ? "Kafka" : s.kind === "delta" ? "Delta Lake" : `files${s.format ? ' · ' + s.format : ''}`) },
       { label: 'Last check', render: (s) => whenCell(s.last_check) },
       { label: 'Last new input', render: (s) => whenCell(s.last_new_input) },
       { label: 'Position', render: (s) => h('span', { class: 'mono sub' }, s.offset || '—') },
