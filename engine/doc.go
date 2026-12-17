@@ -105,6 +105,10 @@
 //
 // # Updates on demand
 //
+// Call Start to acquire the checkpoint lease before accessing shared
+// update history. RunPipeline starts the engine on demand if needed.
+// After a successful Start, call Stop even if no update ran.
+//
 // A server or a scheduler keeps one engine and runs updates with
 // RunPipeline instead of Run: each call processes the data available for
 // one pipeline and returns an UpdateResult. The engine keeps every

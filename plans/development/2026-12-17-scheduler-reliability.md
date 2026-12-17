@@ -1,7 +1,10 @@
 # Scheduler reliability, 2026-12-17
 
-Local checks on `f3e755e`, based on `fac44ae`. The event retention work was
-separate. Repeat the restart and takeover tests after integrating it.
+Local checks on `ec9d2c0`, based on `42a81c2`. A separate integration
+build of `ec9d2c0` with retention through `5c8ad22` passed focused race
+tests for lease refusal, canceled startup, takeover, late events, active
+and newest update retention, reconstructed totals and lease loss.
+Repeat those checks when the final retention changes land.
 
 ## Service startup (C5)
 
