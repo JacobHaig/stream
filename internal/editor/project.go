@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 )
 
 // Project is a folder of SQL pipelines the editor reads and writes. It is
@@ -25,10 +24,6 @@ type Project struct {
 
 // ErrChanged means the SQL or the canvas changed after the caller loaded it.
 var ErrChanged = errors.New("the pipeline changed on disk. Reload it or save a copy")
-
-// Serialize the comparison and publication across tabs and server instances
-// in this process. Deploy holds this through the scheduler's swap.
-var projectFiles sync.RWMutex
 
 type layout struct {
 	SQLHash  string    `json:"sql_hash"`
@@ -83,17 +78,16 @@ func readProject(root *os.Root, name string) (projectFileset, error) {
 		}
 	}
 	files.sql, err = root.ReadFile(files.sqlPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return files, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return files, err
 	}
 	files.canvas, err = root.ReadFile(files.layoutPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return files, err
 	}
-	files.revision = revision(files.sql, files.canvas)
+	if files.sql != nil {
+		files.revision = revision(files.sql, files.canvas)
+	}
 	return files, nil
 }
 
@@ -108,16 +102,16 @@ func (project Project) Save(document *Document, base string) (Saved, error) {
 }
 
 // Deploy holds the revision across preparation and installation. The installer
-// calls persist once after checking compatibility. Its error means the live
+// checks the draft against the locked source and calls persist once. Its error means the live
 // definition did not change, so restore the previous SQL and layout.
-func (project Project) Deploy(document *Document, base string, install func(persist func() (Saved, error)) error) (Saved, error) {
+func (project Project) Deploy(document *Document, base string, install func(draft *Document, persist func() (Saved, error)) error) (Saved, error) {
 	if base == "" {
 		return Saved{}, ErrChanged
 	}
 	return project.write(document, base, install)
 }
 
-func (project Project) write(document *Document, base string, install func(func() (Saved, error)) error) (Saved, error) {
+func (project Project) write(document *Document, base string, install func(*Document, func() (Saved, error)) error) (Saved, error) {
 	if err := document.checkGraph(); err != nil {
 		return Saved{}, err
 	}
@@ -126,8 +120,11 @@ func (project Project) write(document *Document, base string, install func(func(
 		return Saved{}, err
 	}
 	defer root.Close()
-	projectFiles.Lock()
-	defer projectFiles.Unlock()
+	lock, err := lockProject(root, true)
+	if err != nil {
+		return Saved{}, err
+	}
+	defer lock.Close()
 	files, err := readProject(root, document.Pipeline)
 	if err != nil {
 		return Saved{}, err
@@ -166,23 +163,21 @@ func (project Project) write(document *Document, base string, install func(func(
 		return Saved{}, ErrChanged
 	}
 	persist := func() (Saved, error) {
-		if install != nil {
-			// An external text editor may have written during compilation.
-			current, err := readProject(root, document.Pipeline)
-			if err != nil {
-				return Saved{}, err
-			}
-			if current.revision != base {
-				return Saved{}, ErrChanged
-			}
+		// An external text editor may have written during compilation.
+		current, err := readProject(root, document.Pipeline)
+		if err != nil {
+			return Saved{}, err
+		}
+		if current.revision != base || !bytes.Equal(current.canvas, files.canvas) {
+			return Saved{}, ErrChanged
 		}
 		if saved.Revision == base {
 			return saved, nil
 		}
-		if err := replaceFile(root, files.layoutPath, canvas); err != nil {
+		if err := replaceFile(root, files.layoutPath, canvas, files.canvas); err != nil {
 			return Saved{}, err
 		}
-		if err := replaceFile(root, files.sqlPath, sql); err != nil {
+		if err := replaceFile(root, files.sqlPath, sql, files.sql); err != nil {
 			return Saved{}, errors.Join(err, restoreFile(root, files.layoutPath, canvas, files.canvas))
 		}
 		return saved, nil
@@ -191,7 +186,7 @@ func (project Project) write(document *Document, base string, install func(func(
 		return persist()
 	}
 	var written Saved
-	err = install(func() (Saved, error) {
+	err = install(&draft, func() (Saved, error) {
 		var err error
 		written, err = persist()
 		return written, err
@@ -204,17 +199,31 @@ func (project Project) write(document *Document, base string, install func(func(
 	return written, err
 }
 
+func checkFile(root *os.Root, path string, expected []byte) error {
+	current, err := root.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if expected == nil {
+			return nil
+		}
+		return ErrChanged
+	}
+	if err != nil {
+		return err
+	}
+	if expected == nil || !bytes.Equal(current, expected) {
+		return ErrChanged
+	}
+	return nil
+}
+
 // Do not undo an external edit made while the scheduler checked the swap.
 func restoreFile(root *os.Root, path string, written, original []byte) error {
-	current, err := root.ReadFile(path)
-	if err == nil && !bytes.Equal(current, written) {
-		err = ErrChanged
-	}
+	err := checkFile(root, path, written)
 	if err == nil {
 		if original == nil {
 			err = root.Remove(path)
 		} else {
-			err = replaceFile(root, path, original)
+			err = replaceFile(root, path, original, written)
 		}
 	}
 	if err != nil {
@@ -225,7 +234,10 @@ func restoreFile(root *os.Root, path string, written, original []byte) error {
 
 // Publish a complete file. An interrupted save can leave a newer layout,
 // which Load ignores unless its SQL hash matches.
-func replaceFile(root *os.Root, path string, body []byte) error {
+func replaceFile(root *os.Root, path string, body, previous []byte) error {
+	if previous != nil && bytes.Equal(body, previous) {
+		return checkFile(root, path, previous)
+	}
 	folder := filepath.Dir(path)
 	if err := root.MkdirAll(folder, 0755); err != nil {
 		return err
@@ -250,6 +262,19 @@ func replaceFile(root *os.Root, path string, body []byte) error {
 	if err != nil {
 		return err
 	}
+	// Editors outside stream do not take the directory lock. Check again
+	// after syncing the temporary file, immediately before publication.
+	if err := checkFile(root, path, previous); err != nil {
+		return err
+	}
+	if previous == nil {
+		// Link never replaces a file created concurrently.
+		err := root.Link(temp, path)
+		if errors.Is(err, os.ErrExist) {
+			return ErrChanged
+		}
+		return err
+	}
 	return root.Rename(temp, path)
 }
 
@@ -261,9 +286,12 @@ func (project Project) Load(pipeline string) (*Document, string, error) {
 		return nil, "", err
 	}
 	defer root.Close()
-	projectFiles.RLock()
+	lock, err := lockProject(root, false)
+	if err != nil {
+		return nil, "", err
+	}
+	defer lock.Close()
 	files, err := readProject(root, pipeline)
-	projectFiles.RUnlock()
 	if err != nil {
 		return nil, "", err
 	}

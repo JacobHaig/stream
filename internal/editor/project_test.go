@@ -94,7 +94,7 @@ func TestDeployRestoresFilesOnRefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused := errors.New("swap refused")
-	install := func(persist func() (Saved, error)) error {
+	install := func(_ *Document, persist func() (Saved, error)) error {
 		if _, err := persist(); err != nil {
 			return err
 		}
@@ -132,7 +132,7 @@ func TestDeployRestoresFilesOnRefusal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = project.Deploy(document, base, func(persist func() (Saved, error)) error {
+	_, err = project.Deploy(document, base, func(_ *Document, persist func() (Saved, error)) error {
 		if err := os.WriteFile(initial.Path, []byte("-- external"), 0644); err != nil {
 			return err
 		}
@@ -167,7 +167,7 @@ func TestDeployRefusesUnsupportedBase(t *testing.T) {
 	if err := os.WriteFile(path, []byte(original), 0644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := project.Deploy(demo(landing(t)), revision([]byte(original), nil), func(func() (Saved, error)) error {
+	_, err := project.Deploy(demo(landing(t)), revision([]byte(original), nil), func(*Document, func() (Saved, error)) error {
 		t.Fatal("installer called for SQL the canvas cannot open")
 		return nil
 	})

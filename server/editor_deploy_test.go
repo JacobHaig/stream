@@ -352,3 +352,21 @@ func TestEditorDeployGuards(t *testing.T) {
 	}
 	deployDraft(t, url, base, document, http.StatusConflict)
 }
+
+func TestEditorDeployAfterExternalRewrite(t *testing.T) {
+	cfg, base := deployProject(t)
+	srv, url, _ := serveDeploy(t, cfg)
+	before, _ := srv.Service().Pipeline("shop")
+	path := filepath.Join(cfg.Dir, "shop", "shop.sql")
+	for _, body := range []string{"-- changed\n" + before.(*sqlproject.Pipeline).Src[0], "incomplete SQL"} {
+		if err := os.WriteFile(path, []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+		result := deployDraft(t, url, base, editorDocument("landing/orders"), http.StatusPreconditionFailed)
+		after, _ := srv.Service().Pipeline("shop")
+		data, err := os.ReadFile(path)
+		if err != nil || string(data) != body || before != after || result.UpdateID != "" {
+			t.Fatalf("stale deployment changed disk or live pipeline: %+v %s %v", result, data, err)
+		}
+	}
+}

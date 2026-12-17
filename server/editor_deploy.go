@@ -57,17 +57,13 @@ func (srv *Server) handleEditorDeploy(writer http.ResponseWriter, request *http.
 		return
 	}
 	defer srv.editor.deploy.Unlock()
-	if err := srv.editorProject().AttachSource(document); err != nil {
-		writeError(writer, http.StatusConflict, err.Error())
-		return
-	}
 	ctx := request.Context()
 	var updateID int64
 	var sql string
-	saved, err := srv.editorProject().Deploy(document, body.BaseRevision, func(persist func() (editor.Saved, error)) error {
+	saved, err := srv.editorProject().Deploy(document, body.BaseRevision, func(draft *editor.Document, persist func() (editor.Saved, error)) error {
 		var err error
 		updateID, err = srv.svc.Replace(ctx, name, func() (engine.Pipeline, string, error) {
-			checked, err := srv.checkDeployment(ctx, document)
+			checked, err := srv.checkDeployment(ctx, draft)
 			if err != nil {
 				return nil, "", err
 			}
