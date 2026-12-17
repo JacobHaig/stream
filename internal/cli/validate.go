@@ -422,8 +422,8 @@ func inputNames(query plan.Node, sourceName func(plan.Source) string) []string {
 			walk(node.Left)
 			walk(node.Right)
 		case plan.Union:
-			for _, in := range node.Inputs {
-				walk(in)
+			for _, input := range node.Inputs {
+				walk(input)
 			}
 		}
 	}

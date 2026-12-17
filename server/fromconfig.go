@@ -62,7 +62,7 @@ func FromConfig(cfg *config.Config, opts ...Option) (*Server, error) {
 	o = append(o, Project(cfg.Dir))
 	srv := New(append(o, opts...)...)
 	for _, err := range srv.addErrs {
-		if _, ok := errors.AsType[*schedule.FreshnessError](err); ok {
+		if _, matched := errors.AsType[*schedule.FreshnessError](err); matched {
 			return nil, err
 		}
 	}

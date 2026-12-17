@@ -296,7 +296,7 @@ AS SELECT * FROM STREAM read_files('landing/', format => 'json');`
 			if err != nil {
 				t.Fatal(err)
 			}
-			if trigger, ok := srv.Service().Trigger("raw"); !ok || trigger.String() != "every 10s" {
+			if trigger, found := srv.Service().Trigger("raw"); !found || trigger.String() != "every 10s" {
 				t.Fatalf("wrong effective trigger %v", trigger)
 			}
 		} else if err == nil || !strings.Contains(err.Error(), testCase.problem) {
