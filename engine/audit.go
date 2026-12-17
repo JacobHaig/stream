@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
@@ -73,9 +74,13 @@ type Staged struct {
 	// of the rows entering the table, which for an AUTO CDC table is the
 	// change events and not the stored rows.
 	heldSchema *row.Schema
-	// kept says that an auditor left rows out with Filter, so that the epoch
-	// commits what the audit left rather than what the graph computed.
+	// kept says that rows were left out, by setAside or by an auditor with
+	// Filter, so that the epoch commits what is left rather than what the
+	// graph computed.
 	kept bool
+	// setAside says that the rows the table's contract quarantines were
+	// taken out as they came (see contractAudit.setAside).
+	setAside bool
 }
 
 // QuarantineRow is one row an epoch kept out of a table, with the names of
@@ -88,6 +93,9 @@ type QuarantineRow struct {
 	// Rules names every rule the row broke, in the order they were
 	// declared.
 	Rules []string
+
+	// origin is the record the row was read from, if it is one.
+	origin dataflow.Origin
 }
 
 // Each calls visit with the delta the epoch computed for the table: the
@@ -140,6 +148,10 @@ func (staged *Staged) Filter(ctx context.Context, visit func(rows zset.Batch[row
 // Hold does not take the row out of the table: an auditor that holds a row
 // it was shown by Filter leaves it out of what it returns. The engine's
 // own Quarantine expectations do both before the audit runs.
+//
+// The quarantine table says where a row was read from only for rows a rule
+// of the table itself held back. An auditor sees what the table would
+// store, which does not say, so the source columns of its rows are NULL.
 func (staged *Staged) Hold(held row.Row, weight int64, rules ...string) {
 	staged.held = append(staged.held, QuarantineRow{Row: held, Weight: weight, Rules: rules})
 }
@@ -267,10 +279,12 @@ func (run *runner) audits(name string) bool {
 // stage collects one table's output and what its own rules measured.
 func (run *runner) stage(epoch uint64, table dataflow.Table, delta any) *Staged {
 	staged := run.measured(epoch, table)
-	if batch, ok := delta.(dataflow.RowBatch); ok {
+	left, aside := run.contracts.setAside(table, delta)
+	if batch, ok := left.(dataflow.RowBatch); ok {
 		staged.Schema, staged.rows = batch.Schema, batch.Rows
 	}
-	staged.held = quarantinedRows(table)
+	staged.held = append(quarantinedRows(table), aside...)
+	staged.kept = len(aside) > 0
 	return staged
 }
 
@@ -278,6 +292,9 @@ func (run *runner) stage(epoch uint64, table dataflow.Table, delta any) *Staged 
 func (run *runner) measured(epoch uint64, table dataflow.Table) *Staged {
 	staged := &Staged{Pipeline: run.def.name, Table: table.Name(), Epoch: epoch, Kind: table.TableKind().String(),
 		heldSchema: inputSchemaOf(table)}
+	if rowTable, ok := table.(*dataflow.RowTable); ok {
+		staged.setAside = rowTable.SetsAside()
+	}
 	for _, measured := range table.Expectations() {
 		event := ExpectationEvent{Name: measured.Name, Policy: measured.Policy.String(), Passed: measured.Passed, Failed: measured.Failed}
 		switch measured.Policy {
@@ -313,7 +330,7 @@ func quarantinedRows(table dataflow.Table) []QuarantineRow {
 		if !ok {
 			continue // a typed table: its rows have no columns to store
 		}
-		kept = append(kept, QuarantineRow{Row: stored, Weight: held.Weight, Rules: held.Rules})
+		kept = append(kept, QuarantineRow{Row: stored, Weight: held.Weight, Rules: held.Rules, origin: held.Origin})
 	}
 	return kept
 }
@@ -373,27 +390,66 @@ func QuarantineLocation(location string) string {
 	return path
 }
 
-// QuarantineRulesColumn is the one column a quarantine table adds in front
-// of the row's own columns: the rules the row broke, comma separated.
+// The columns a quarantine table puts in front of the row's own.
+//
+// The first names the rules the row broke, comma separated. The other three
+// say which record the row was read from: the source by the name it was
+// declared with, the file by its key under the source's location, and the
+// byte of the file the record starts at, counted from 0. In JSON that is the
+// start of the line, in CSV the first byte of the record. They are NULL for
+// a row that is not one record of one file: one that a join, an aggregate or
+// a DISTINCT made, one read from a stored table, and one an Auditor held.
 //
 // The epoch that held a row is not a column. It is recorded where the
 // engine records every other epoch: the quarantine table commits once per
-// epoch, so its own log names the epoch of every row it gained, and the
-// epoch's event carries the count and the version it wrote. Keeping the
+// epoch, so its own log names the epoch of every row it gained or lost, and
+// the epoch's event carries the count and the version it wrote. Keeping the
 // epoch in the row would make the table's contents depend on where the
 // epoch boundaries fell, and a recompute by difference, which replays the
 // whole history under the current rules, would rewrite every row of it.
-const QuarantineRulesColumn = "_rules"
+// The source columns have no such trouble, because they are the same
+// however the input was cut into epochs.
+const (
+	QuarantineRulesColumn  = "_rules"
+	QuarantineSourceColumn = "_source"
+	QuarantineFileColumn   = "_source_file"
+	QuarantineOffsetColumn = "_source_offset"
+)
+
+// quarantineColumns are those columns, in order. Rows are stored by the
+// position of their columns, so these are also the version of the layout:
+// a table that starts with anything else is refused (isQuarantineLayout).
+// A change to them must change a name or a kind.
+var quarantineColumns = []row.Column{
+	{Name: QuarantineRulesColumn, Kind: row.KindString},
+	{Name: QuarantineSourceColumn, Kind: row.KindString, Nullable: true},
+	{Name: QuarantineFileColumn, Kind: row.KindString, Nullable: true},
+	{Name: QuarantineOffsetColumn, Kind: row.KindInt, Nullable: true},
+}
+
+// isQuarantineLayout reports whether a stored quarantine table has the
+// columns this version puts in front.
+func isQuarantineLayout(stored *row.Schema) bool {
+	if stored.Len() < len(quarantineColumns) {
+		return false
+	}
+	for position, column := range quarantineColumns {
+		if found := stored.Column(position); found.Name != column.Name || found.Kind != column.Kind {
+			return false
+		}
+	}
+	return true
+}
 
 // quarantineSchema returns the schema of the quarantine table of a table
-// whose rows have schema in: the rules, then the row's own columns
+// whose rows have schema in: the columns above, then the row's own columns
 // unchanged.
 func quarantineSchema(stored *row.Schema) (*row.Schema, error) {
-	columns := []row.Column{{Name: QuarantineRulesColumn, Kind: row.KindString}}
+	columns := slices.Clone(quarantineColumns)
 	if stored != nil {
 		for _, column := range stored.Columns() {
-			if column.Name == QuarantineRulesColumn {
-				return nil, fmt.Errorf("a quarantined table may not have a column named %s", column.Name)
+			if slices.ContainsFunc(quarantineColumns, func(added row.Column) bool { return added.Name == column.Name }) {
+				return nil, fmt.Errorf("a table that quarantines rows may not have a column named %s, because its quarantine table adds one: rename it", column.Name)
 			}
 			columns = append(columns, row.Column{Name: column.Name, Kind: column.Kind})
 		}
@@ -408,8 +464,13 @@ func quarantineSchema(stored *row.Schema) (*row.Schema, error) {
 func quarantineBatch(held []QuarantineRow) zset.Batch[row.Row] {
 	batch := make(zset.Batch[row.Row], 0, len(held))
 	for _, one := range held {
-		values := make([]row.Value, 0, one.Row.Len()+1)
+		values := make([]row.Value, 0, one.Row.Len()+len(quarantineColumns))
 		values = append(values, row.String(strings.Join(one.Rules, ",")))
+		if file := one.origin.File; file != nil {
+			values = append(values, row.String(file.Source), row.String(file.Key), row.Int(one.origin.Offset))
+		} else {
+			values = append(values, row.Null(), row.Null(), row.Null())
+		}
 		for _, value := range one.Row.All() {
 			values = append(values, value)
 		}

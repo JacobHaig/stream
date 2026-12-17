@@ -82,10 +82,12 @@ func (run *runner) pieces(ctx context.Context, src dataflow.Source, from, upto [
 		stopped := false
 		var took time.Duration
 		var rows int64
+		origins := originsOf(src)
 		timer := dataflow.StartTimer()
 		err := guard("source "+src.Name()+": read", func() error {
-			return src.(dataflow.ChunkedSource).ReadChunked(run.ingestion[src.Name()].Context(ctx), from, upto, func(piece any) error {
+			return src.(dataflow.ChunkedSource).ReadChunked(origins.reading(run.ingestion[src.Name()].Context(ctx)), from, upto, func(piece any) error {
 				took += timer.Elapsed()
+				piece = origins.attach(piece)
 				if counter, ok := piece.(interface{ Len() int }); ok {
 					rows += int64(counter.Len())
 				}
@@ -363,11 +365,15 @@ func (one *splitTable) dynamic() bool {
 // take stages what the table gained in one round, and the rows its
 // expectations kept out of it.
 func (one *splitTable) take(ctx context.Context, delta any, ran bool) error {
+	var held []QuarantineRow
+	if ran {
+		delta, held = one.epoch.run.contracts.setAside(one.node, delta)
+	}
 	if one.muted {
 		return nil
 	}
 	if ran {
-		if err := one.hold(ctx, quarantinedRows(one.node)); err != nil {
+		if err := one.hold(ctx, append(quarantinedRows(one.node), held...)); err != nil {
 			return err
 		}
 	}

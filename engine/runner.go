@@ -711,6 +711,9 @@ func (r *runner) start(ctx context.Context, _ int) error {
 		r.ev.emit(Event{Type: EventRecovered, Epoch: cs.epoch, Message: msg})
 	}
 	r.e.setStatus(r.def, func(s *Status) { s.LastEpoch = cs.epoch })
+	if err := r.checkQuarantines(ctx); err != nil {
+		return err
+	}
 	if err := r.openWriters(ctx); err != nil {
 		return err
 	}
@@ -1140,7 +1143,7 @@ func (r *runner) latest(ctx context.Context) ([][]byte, error) {
 	throttled := r.budgetThrottled()
 	one := func(i int) {
 		src := srcs[i]
-		ctx := r.ingestion[src.Name()].Context(ctx)
+		ctx := originsOf(src).planning(r.ingestion[src.Name()].Context(ctx))
 		errs[i] = guard("source "+src.Name()+": latest", func() (err error) {
 			if throttled {
 				if bounded, ok := src.Origin().(boundedSource); ok {
@@ -1454,14 +1457,16 @@ func (r *runner) executeNormal(ctx context.Context, rec offsetRecord) (*dataflow
 			continue // no new data; a missing entry is an empty batch
 		}
 		var b any
+		origins := originsOf(src)
 		timer := dataflow.StartTimer()
 		err := guard("source "+src.Name()+": read", func() (err error) {
-			b, err = src.Read(r.ingestion[src.Name()].Context(ctx), rng.From, rng.To)
+			b, err = src.Read(origins.reading(r.ingestion[src.Name()].Context(ctx)), rng.From, rng.To)
 			return err
 		})
 		if err != nil {
 			return nil, nil, err
 		}
+		b = origins.attach(b)
 		if err := r.contracts.checkIngest(src.Name(), b); err != nil {
 			return nil, nil, err
 		}
@@ -1532,6 +1537,7 @@ func (runner *runner) buildGraph(prog *program) (*dataflow.Graph, error) {
 	if err != nil {
 		return nil, err
 	}
+	trackOrigins(graph, prog)
 	if runner.e.cfg.measureAlloc {
 		graph.MeasureAllocations()
 	}
@@ -1701,6 +1707,9 @@ func (run *runner) quarantineWriter(ctx context.Context, gated dataflow.Table) (
 	location := QuarantineLocation(gated.Location())
 	if location == "" {
 		return nil, permanent(fmt.Errorf("table %s quarantined rows but has no storage location", gated.Name()))
+	}
+	if err := run.checkQuarantine(ctx, gated); err != nil {
+		return nil, err
 	}
 	writer, err := run.e.cfg.tables.open(ctx, location, run.def.name, name)
 	if err != nil {

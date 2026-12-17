@@ -48,6 +48,8 @@ type epochSink interface {
 type tableStore struct {
 	open func(ctx context.Context, location, pipeline, table string) (tableWriter, error)
 	drop func(ctx context.Context, location string) error
+	// schema reads the schema of a dynamic table, nil if it has none yet.
+	schema func(ctx context.Context, location string) (*row.Schema, error)
 	// snapshot reads a dynamic table's current contents, consolidated.
 	snapshot func(ctx context.Context, location string) (*row.Schema, zset.Batch[row.Row], error)
 	// snapshotAt reads a dynamic table's contents as a writer left them at

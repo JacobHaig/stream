@@ -62,7 +62,7 @@ func lastFailure(t *testing.T, ckpt, pipeline string) Event {
 
 // TestQuarantineKeepsRowsAndCommitsWithTheEpoch covers success criterion 4:
 // the quarantine table holds exactly the violating rows, with their rule
-// names and epoch.
+// names and the records they were read from.
 func TestQuarantineKeepsRowsAndCommitsWithTheEpoch(t *testing.T) {
 	lake := newLake(t)
 	lake.drop(`{"id":1,"user":"a","amount":10}`, `{"id":2,"amount":3}`, `{"id":3,"user":"c","amount":4}`)
@@ -76,7 +76,7 @@ func TestQuarantineKeepsRowsAndCommitsWithTheEpoch(t *testing.T) {
 		t.Fatalf("bronze %v, want %v", bronze, want)
 	}
 	held := quarantineRows(t, lake, "bronze")
-	if want := map[string]int64{"_rules=has_user:string id=2:int amount=3:int": 1}; !maps.Equal(held, want) {
+	if want := map[string]int64{heldAt("has_user", 1, 32, "id=2:int amount=3:int"): 1}; !maps.Equal(held, want) {
 		t.Fatalf("quarantine %v, want %v", held, want)
 	}
 
@@ -109,7 +109,7 @@ func TestQuarantineIsExactlyOnceAfterACrash(t *testing.T) {
 	// A new process replays the epoch and finishes it.
 	lake.mustRun(gated(lake))
 	held := quarantineRows(t, lake, "bronze")
-	if want := map[string]int64{"_rules=has_user:string id=2:int amount=3:int": 1}; !maps.Equal(held, want) {
+	if want := map[string]int64{heldAt("has_user", 1, 32, "id=2:int amount=3:int"): 1}; !maps.Equal(held, want) {
 		t.Fatalf("quarantine after the replay %v, want %v", held, want)
 	}
 	bronze, _ := lake.rows("bronze")
@@ -320,7 +320,7 @@ func written(t *testing.T, location string) bool {
 }
 
 // TestResultIsTheSameWhateverTheEpochSizes covers success criterion 10:
-// the same rows in one epoch and in three give the same tables and the
+// the same files in one epoch and in four give the same tables and the
 // same quarantine.
 func TestResultIsTheSameWhateverTheEpochSizes(t *testing.T) {
 	lines := []string{
@@ -329,15 +329,13 @@ func TestResultIsTheSameWhateverTheEpochSizes(t *testing.T) {
 		`{"id":3,"user":"c","amount":4}`,
 		`{"id":4,"amount":9}`,
 	}
-	one := newLake(t)
-	one.drop(lines...)
-	one.mustRun(gated(one))
-
-	many := newLake(t)
+	one, many := newLake(t), newLake(t)
 	for _, line := range lines {
+		one.drop(line)
 		many.drop(line)
 		many.mustRun(gated(many))
 	}
+	one.mustRun(gated(one))
 
 	oneBronze, _ := one.rows("bronze")
 	manyBronze, _ := many.rows("bronze")
@@ -434,7 +432,7 @@ func TestANewRuleAppliesToStoredRows(t *testing.T) {
 		t.Errorf("bronze %v, want %v: the new rule did not apply to the stored row", rows, want)
 	}
 	held := quarantineRows(t, lake, "bronze")
-	if want := map[string]int64{"_rules=has_user:string id=2:int": 1}; !maps.Equal(held, want) {
+	if want := map[string]int64{heldAt("has_user", 1, 20, "id=2:int"): 1}; !maps.Equal(held, want) {
 		t.Errorf("quarantine %v, want %v", held, want)
 	}
 
@@ -744,7 +742,7 @@ func TestQuarantineWithMixedRefreshPolicies(t *testing.T) {
 	lake.mustRun(build(false))
 	lake.drop(`{"id":2}`)
 	lake.mustRun(build(true))
-	want := map[string]int64{"_rules=valid:string id=0:int": 1}
+	want := map[string]int64{heldAt("valid", 1, 0, "id=0:int"): 1}
 	if got := quarantineRows(t, lake, "bronze"); !maps.Equal(got, want) {
 		t.Fatalf("quarantine %v, want %v", got, want)
 	}

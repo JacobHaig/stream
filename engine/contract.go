@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/uhstray-io/stream/internal/catalog"
 	"github.com/uhstray-io/stream/internal/dataflow"
@@ -136,6 +137,14 @@ func (audit *contractAudit) Audit(ctx context.Context, staged *Staged) error {
 	var unnamed, dropped int
 	if err := staged.Filter(ctx, func(rows zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
 		_, violations := contract.CheckRows(staged.Table, staged.Schema, rows)
+		if staged.setAside {
+			// While the table has this contract, no row that breaks it gets
+			// in. So one that leaves was stored before the contract, and
+			// nothing may keep it from leaving.
+			violations = slices.DeleteFunc(violations, func(violation plan.Violation) bool {
+				return violation.Change >= 0 && rows[violation.Change].Weight < 0
+			})
+		}
 		kept := rows
 		switch {
 		case len(violations) == 0:

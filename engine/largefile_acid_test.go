@@ -63,6 +63,23 @@ func largeRecords(first, count int) []string {
 	return lines
 }
 
+// withoutAmounts puts a record with no amount behind each tenth record, and
+// one at the end of each day.
+func withoutAmounts(days [][]string) [][]string {
+	for day, lines := range days {
+		var more []string
+		for index, line := range lines {
+			more = append(more, line)
+			if index%10 == 9 || index == len(lines)-1 {
+				from, upto := strings.Index(line, `"amount"`), strings.Index(line, `"note"`)
+				more = append(more, strings.Replace(line[:from]+line[upto:], `"id":`, `"id":9`, 1))
+			}
+		}
+		days[day] = more
+	}
+	return days
+}
+
 // largePipeline reads the landing folder under a memory bound and puts
 // every way a table can take a large epoch into one pipeline: a table whose
 // rows pass straight through and are partly quarantined, one under a gate
@@ -101,6 +118,15 @@ func TestLargeFileCrashMatrix(t *testing.T) {
 		name: "large_file_contract",
 		def:  func(lake *lake, _ int) *dyn.Pipeline { return largePipeline(lake, largeBound, contract...) },
 	}, {
+		// The contract holds rows back as they come, beside a rule that does.
+		name: "large_file_contract_quarantine",
+		days: withoutAmounts(largeDays()),
+		def: func(lake *lake, _ int) *dyn.Pipeline {
+			return largePipeline(lake, largeBound, dyn.OnViolation(dyn.ContractQuarantine),
+				dyn.Contract(dyn.Column("id", dyn.Int).NotNull(), dyn.Column("user", dyn.String), dyn.Column("person", dyn.Int),
+					dyn.Column("amount", dyn.Float).NotNull(), dyn.Column("note", dyn.String)))
+		},
+	}, {
 		// Maintenance after the epoch, with no retention at all: an
 		// optimize, a log cleanup and a vacuum of what the epoch replaced.
 		name:  "large_file_managed",
@@ -109,7 +135,10 @@ func TestLargeFileCrashMatrix(t *testing.T) {
 	}} {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
-			testCase.tables, testCase.days = largeTables, largeDays()
+			testCase.tables = largeTables
+			if testCase.days == nil {
+				testCase.days = largeDays()
+			}
 			var rounds roundCounter
 			testCase.eopts = append(testCase.eopts, rounds.count())
 			runCrashMatrix(t, testCase)
