@@ -222,12 +222,12 @@ func (reader *RowsSource) waiting(ctx context.Context, from []byte) (waiting, er
 	if same {
 		return waiting{}, nil
 	}
-	files, bytes, oldest, held, err := backlog(ctx, bucket, reader.cfg, start.readState, &reader.set,
-		reader.seals.start(ctx, bucket, from).seal, reader.errorf)
+	sealed := reader.seals.start(ctx, bucket, from)
+	files, bytes, oldest, held, err := backlog(ctx, bucket, reader.cfg, start.readState, &reader.set, sealed.seal, reader.errorf)
 	if err != nil {
 		return waiting{}, err
 	}
-	reader.idle.listed(revision, from, files == 0 && !held)
+	reader.idle.listed(revision, from, files == 0 && !held, sealed.since)
 	return waiting{files: files, bytes: bytes, oldest: oldest}, nil
 }
 
@@ -359,7 +359,7 @@ func (src *RowsSource) latest(ctx context.Context, from []byte, limited config) 
 		return nil, err
 	}
 	plan := planEpoch(limited, src.format.Name, added)
-	src.idle.listed(rev, from, len(added) == 0 && !scan.held)
+	src.idle.listed(rev, from, len(added) == 0 && !scan.held, sealed.since)
 	if len(plan.files) == 0 {
 		src.seals.finish(from, from, sealed, scan.sealOf())
 		return from, nil

@@ -394,3 +394,55 @@ func TestADeafFileSystemCostsTheSealAndNotTheFile(t *testing.T) {
 		t.Error("a file added below the watermark went unnoticed after the seal expired")
 	}
 }
+
+// wholeRevision makes the bucket answer Revision as well, so that the idle
+// check and the seal run together, as they do over a local folder.
+type wholeRevision struct{ *rangeBucket }
+
+func (bucket wholeRevision) Revision(ctx context.Context, _, _ string) (string, error) {
+	return bucket.RevisionBelow(ctx, "\xff", "")
+}
+
+// TestAChangeInPlaceIsNoticedWithinOneInterval. Appending to a file moves
+// no directory, so only a listing of the whole folder sees it. The idle
+// check and the seal both put that listing off, each for one interval. The
+// two must not add up: a listing that starts at a seal has not looked at
+// the sealed files, so it may not restart the idle check's interval.
+func TestAChangeInPlaceIsNoticedWithinOneInterval(t *testing.T) {
+	bucket := newRangeBucket()
+	src := sourceOver(wholeRevision{bucket})
+	now := time.Now()
+	clock := func() time.Time { return now }
+	concrete := src.(*source[entry])
+	concrete.seals.clock, concrete.idle.clock = clock, clock
+
+	old := now.Add(-24 * time.Hour)
+	var at typed.Offset
+	write := func(key string, id int64) {
+		bucket.write(t, key, id, old.Add(time.Duration(id)*time.Minute))
+		at = mustLatest(t, src, at)
+	}
+	write("day=01/a.jsonl", 1)
+	write("day=02/a.jsonl", 2)
+	write("day=02/b.jsonl", 3)
+	write("day=02/c.jsonl", 4) // confirms the seal at the end of day=01
+	looked := now              // the last listing of the whole folder
+
+	// New files keep coming, so the source goes on listing from the seal,
+	// and then it is idle.
+	bucket.boundaries()
+	now = looked.Add(sealFor - time.Second)
+	write("day=02/d.jsonl", 5)
+	at = mustLatest(t, src, at)
+	for _, from := range bucket.boundaries() {
+		if from != "day=01/a.jsonl" {
+			t.Fatalf("a listing started at %q, want the seal: the test proves nothing", from)
+		}
+	}
+
+	bucket.writeText(t, "day=01/a.jsonl", `{"id":1}`+"\n"+`{"id":6}`+"\n", old.Add(time.Minute))
+	now = looked.Add(sealFor)
+	if _, err := src.Latest(t.Context(), at); err == nil {
+		t.Errorf("a file changed in place was not noticed %s after the last listing of the whole folder", sealFor)
+	}
+}

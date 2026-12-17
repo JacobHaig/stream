@@ -464,7 +464,7 @@ func (src *source[T]) latest(ctx context.Context, from typed.Offset, limited con
 		return from, err
 	}
 	plan := planEpoch(limited, src.codec.Name(), added)
-	src.idle.listed(rev, from, len(added) == 0 && !scan.held)
+	src.idle.listed(rev, from, len(added) == 0 && !scan.held, start.since)
 	if len(plan.files) == 0 {
 		src.seals.finish(from, from, start, scan.sealOf())
 		return from, nil
@@ -646,12 +646,12 @@ func (reader *source[T]) waiting(ctx context.Context, from []byte) (waiting, err
 	if same {
 		return waiting{}, nil
 	}
-	files, bytes, oldest, held, err := backlog(ctx, bucket, reader.cfg, done, &reader.set,
-		reader.seals.start(ctx, bucket, from).seal, reader.errorf)
+	start := reader.seals.start(ctx, bucket, from)
+	files, bytes, oldest, held, err := backlog(ctx, bucket, reader.cfg, done, &reader.set, start.seal, reader.errorf)
 	if err != nil {
 		return waiting{}, err
 	}
-	reader.idle.listed(revision, from, files == 0 && !held)
+	reader.idle.listed(revision, from, files == 0 && !held, start.since)
 	return waiting{files: files, bytes: bytes, oldest: oldest}, nil
 }
 
