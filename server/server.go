@@ -42,6 +42,7 @@ import (
 	"github.com/uhstray-io/stream/config"
 	"github.com/uhstray-io/stream/engine"
 	"github.com/uhstray-io/stream/internal/catalog"
+	"github.com/uhstray-io/stream/internal/sqlproject"
 	"github.com/uhstray-io/stream/observe"
 	"github.com/uhstray-io/stream/schedule"
 	"github.com/uhstray-io/stream/storage"
@@ -107,6 +108,7 @@ type serverConfig struct {
 	svcOpts     []schedule.Option
 	engOpts     []engine.Option
 	pipelines   []pipelineSpec
+	deployments map[string]sqlproject.Spec
 }
 
 type pipelineSpec struct {

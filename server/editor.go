@@ -43,6 +43,7 @@ func (srv *Server) editorRoutes(mux *http.ServeMux, api func(string, func(http.R
 	// action: refused on a read-only server, and refused from another
 	// origin.
 	mux.Handle("POST /api/editor/save", srv.guard(http.HandlerFunc(srv.handleEditorSave), true))
+	mux.Handle("POST /api/editor/deploy", srv.guard(http.HandlerFunc(srv.handleEditorDeploy), true))
 }
 
 // editorEnabled reports whether the server has a project folder to edit.
@@ -67,11 +68,13 @@ func (srv *Server) editorOptions(name string) editor.Options {
 // browser asks for it once and builds every form from it, so adding a
 // node kind is a Go change and a reload.
 func (srv *Server) handleEditorCatalog(writer http.ResponseWriter, request *http.Request) {
+	editable := srv.editorEnabled() && !srv.readOnly(request)
 	writeJSON(writer, http.StatusOK, map[string]any{
-		"kinds":     editor.Palette(),
-		"functions": editor.Functions(),
-		"editable":  srv.editorEnabled() && !srv.readOnly(request),
-		"project":   srv.cfg.project,
+		"kinds":      editor.Palette(),
+		"functions":  editor.Functions(),
+		"editable":   editable,
+		"deployable": editable && srv.canDeploy(),
+		"project":    srv.cfg.project,
 	})
 }
 
@@ -298,6 +301,7 @@ func (srv *Server) projectRelative(path string) string {
 // the same transport the dashboard already uses: Server-Sent Events with
 // a retry and a keepalive, and nothing of our own on the wire.
 type editorHub struct {
+	deploy      sync.Mutex
 	mutex       sync.Mutex
 	generation  int
 	subscribers map[chan editorMessage]struct{}

@@ -36,6 +36,8 @@ func FromConfig(cfg *config.Config, opts ...Option) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	specs := sqlproject.SpecsOf(cfg)
+	deployments := make(map[string]sqlproject.Spec)
 	for i, sp := range pr.Pipelines {
 		cp := cfg.Pipelines[i]
 		t, err := Trigger(cp.Trigger)
@@ -43,9 +45,21 @@ func FromConfig(cfg *config.Config, opts ...Option) (*Server, error) {
 			return nil, fmt.Errorf("pipeline %s: %w", cp.Name, err)
 		}
 		o = append(o, Pipeline(sp, t, schedule.Origin("sql", originPath(cfg.Dir, cp)), schedule.Freshness(cp.Freshness)))
+		// A Go pipeline or a different file layout cannot be rebuilt from
+		// the editor's single SQL file. Once triggers cannot be replaced.
+		if cp.Trigger.Kind != config.TriggerOnce && len(sp.Files) == 1 &&
+			sp.Files[0] == filepath.Join(cfg.Dir, cp.Name, cp.Name+".sql") {
+			spec := specs[i]
+			spec.Files = []string{sp.Files[0]}
+			deployments[cp.Name] = spec
+		}
 	}
 	o = append(o, Project(cfg.Dir))
-	return New(append(o, opts...)...), nil
+	srv := New(append(o, opts...)...)
+	if srv.cfg.project == cfg.Dir && srv.cfg.storage == cfg.Storage && srv.svc.Checkpoints() == cfg.Checkpoints {
+		srv.cfg.deployments = deployments
+	}
+	return srv, nil
 }
 
 // ConfigOptions returns the server options for the settings of a config,
