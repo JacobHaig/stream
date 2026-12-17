@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -59,7 +60,7 @@ func (srv *Server) handleEditorCatalog(writer http.ResponseWriter, request *http
 	writeJSON(writer, http.StatusOK, map[string]any{
 		"kinds":     editor.Palette(),
 		"functions": editor.Functions(),
-		"editable":  srv.editorEnabled(),
+		"editable":  srv.editorEnabled() && !srv.readOnly(request),
 		"project":   srv.cfg.project,
 	})
 }
@@ -91,20 +92,28 @@ func (srv *Server) handleEditorDocument(writer http.ResponseWriter, request *htt
 		writeJSON(writer, http.StatusOK, empty)
 		return
 	}
-	document, err := srv.editorProject().Load(name)
-	if err != nil {
+	document, revision, err := srv.editorProject().Load(name)
+	if errors.Is(err, os.ErrNotExist) {
 		writeJSON(writer, http.StatusOK, empty)
 		return
 	}
-	writeJSON(writer, http.StatusOK, document)
+	if err != nil {
+		writeError(writer, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	writeJSON(writer, http.StatusOK, struct {
+		*editor.Document
+		Revision string `json:"revision"`
+	}{document, revision})
 }
 
 // editorRequest is the body of every editor POST: the document, and what
 // to do with it.
 type editorRequest struct {
-	Document *editor.Document `json:"document"`
-	Node     string           `json:"node,omitempty"`
-	Limit    int              `json:"limit,omitempty"`
+	BaseRevision string           `json:"base_revision,omitempty"`
+	Document     *editor.Document `json:"document"`
+	Node         string           `json:"node,omitempty"`
+	Limit        int              `json:"limit,omitempty"`
 	// View picks which part of the preview to answer with: the rows of
 	// the step (the default), the comparison with its input, its column
 	// profiles, or the whole report.
@@ -201,14 +210,18 @@ func (srv *Server) handleEditorSave(writer http.ResponseWriter, request *http.Re
 			"error": "this pipeline does not compile yet, so it was not saved", "problems": result.Problems})
 		return
 	}
-	written, err := srv.editorProject().Save(body.Document)
+	saved, err := srv.editorProject().Save(body.Document, body.BaseRevision)
+	if errors.Is(err, editor.ErrChanged) {
+		writeError(writer, http.StatusPreconditionFailed, err.Error())
+		return
+	}
 	if err != nil {
 		writeError(writer, http.StatusInternalServerError, err.Error())
 		return
 	}
-	path := srv.projectRelative(written)
-	srv.editorPublish("saved", map[string]any{"pipeline": body.Document.Pipeline, "path": path})
-	writeJSON(writer, http.StatusOK, map[string]any{"path": path, "sql": result.SQL})
+	path := srv.projectRelative(saved.Path)
+	srv.editorPublish("saved", map[string]any{"pipeline": body.Document.Pipeline, "path": path, "revision": saved.Revision})
+	writeJSON(writer, http.StatusOK, map[string]any{"path": path, "sql": result.SQL, "revision": saved.Revision})
 }
 
 // projectRelative writes a path inside the project as the person sees it

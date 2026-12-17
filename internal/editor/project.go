@@ -1,14 +1,17 @@
 package editor
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 // Project is a folder of SQL pipelines the editor reads and writes. It is
@@ -18,86 +21,156 @@ type Project struct {
 	Root string
 }
 
-// SQLPath is where a pipeline's SQL file lives: one folder per pipeline,
-// as `stream run` and sqlproject.LoadDir expect.
-func (project Project) SQLPath(pipeline string) string {
-	return filepath.Join(project.Root, pipeline, pipeline+".sql")
-}
+// ErrChanged means the SQL or the canvas changed after the caller loaded it.
+var ErrChanged = errors.New("the pipeline changed on disk. Reload it or save a copy")
 
-// layoutPath is where the canvas layout lives: beside the lake, not in it,
-// because the SQL describes the pipeline and this describes the picture.
-func (project Project) layoutPath(pipeline string) string {
-	return filepath.Join(project.Root, "_editor", pipeline+".json")
-}
+// Serialize the comparison and publication across tabs and server instances
+// in this process. Validation and query execution run outside this lock.
+var projectFiles sync.RWMutex
 
-// layout is the canvas state that the SQL cannot hold: where each node
-// sits. It is keyed to the bytes it was saved with, so an SQL file edited
-// in another editor is read again rather than drawn from a stale picture.
 type layout struct {
-	SQLHash   string              `json:"sql_hash"`
-	Positions map[string]Position `json:"positions"`
+	SQLHash  string    `json:"sql_hash"`
+	Document *Document `json:"document"`
 }
 
-// Save writes the document as SQL and remembers the layout. It returns
-// the path written.
-func (project Project) Save(document *Document) (string, error) {
+type Saved struct {
+	Path     string
+	Revision string
+}
+
+type projectFileset struct {
+	sqlPath, layoutPath string
+	sql, canvas         []byte
+	revision            string
+}
+
+func readProject(root *os.Root, name string) (projectFileset, error) {
+	var files projectFileset
+	if !filepath.IsLocal(name) || strings.ContainsAny(name, "/\\") || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || strings.TrimSpace(name) == "" {
+		return files, fmt.Errorf("invalid pipeline name %q", name)
+	}
+	files.sqlPath = filepath.Join(name, name+".sql")
+	files.layoutPath = filepath.Join("_editor", name+".json")
+	entries, err := fs.ReadDir(root.FS(), name)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return files, err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.EqualFold(filepath.Ext(entry.Name()), ".sql") && entry.Name() != name+".sql" {
+			return files, fmt.Errorf("open %s in a text editor. The canvas supports one SQL file named %s.sql", name, name)
+		}
+	}
+	files.sql, err = root.ReadFile(files.sqlPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return files, nil
+	}
+	if err != nil {
+		return files, err
+	}
+	files.canvas, err = root.ReadFile(files.layoutPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return files, err
+	}
+	files.revision = revision(files.sql, files.canvas)
+	return files, nil
+}
+
+func revision(sql, canvas []byte) string {
+	return hashOf(hashOf(string(sql)) + hashOf(string(canvas)))
+}
+
+// Save compares the version the editor opened with both files on disk.
+// An empty base creates a pipeline. Retrying an identical save is safe.
+func (project Project) Save(document *Document, base string) (Saved, error) {
 	generated, err := document.Generate(Compact, nil)
 	if err != nil {
-		return "", err
+		return Saved{}, err
 	}
-	text := generated.Text()
-	path := project.SQLPath(document.Pipeline)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return "", err
-	}
-	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
-		return "", err
-	}
-	positions := map[string]Position{}
-	for _, node := range document.Nodes {
-		positions[node.NodeID] = node.Position
-	}
-	saved, err := json.MarshalIndent(layout{SQLHash: hashOf(text), Positions: positions}, "", "  ")
+	sql := []byte(generated.Text())
+	canvas, err := json.MarshalIndent(layout{SQLHash: hashOf(string(sql)), Document: document}, "", "  ")
 	if err != nil {
-		return "", err
+		return Saved{}, err
 	}
-	if err := os.MkdirAll(filepath.Dir(project.layoutPath(document.Pipeline)), 0o755); err != nil {
-		return "", err
+	root, err := os.OpenRoot(project.Root)
+	if err != nil {
+		return Saved{}, err
 	}
-	if err := os.WriteFile(project.layoutPath(document.Pipeline), saved, 0o644); err != nil {
-		return "", err
+	defer root.Close()
+	projectFiles.Lock()
+	defer projectFiles.Unlock()
+	files, err := readProject(root, document.Pipeline)
+	if err != nil {
+		return Saved{}, err
 	}
-	return path, nil
+	saved := Saved{Path: filepath.Join(project.Root, files.sqlPath), Revision: revision(sql, canvas)}
+	if files.revision == saved.Revision {
+		return saved, nil
+	}
+	if base != files.revision {
+		return Saved{}, ErrChanged
+	}
+	if err := replaceFile(root, files.layoutPath, canvas); err != nil {
+		return Saved{}, err
+	}
+	if err := replaceFile(root, files.sqlPath, sql); err != nil {
+		return Saved{}, err
+	}
+	return saved, nil
 }
 
-// Load reads a pipeline's SQL back into a document. The SQL is the truth;
-// the layout file only says where the nodes sat, and is ignored when the
-// SQL has changed since it was written.
-func (project Project) Load(pipeline string) (*Document, error) {
-	text, err := os.ReadFile(project.SQLPath(pipeline))
-	if err != nil {
-		return nil, err
+// Publish a complete file. An interrupted save can leave a newer layout,
+// which Load ignores unless its SQL hash matches.
+func replaceFile(root *os.Root, path string, body []byte) error {
+	folder := filepath.Dir(path)
+	if err := root.MkdirAll(folder, 0755); err != nil {
+		return err
 	}
-	document, err := FromSQL(pipeline, string(text))
-	if err != nil {
-		return nil, err
+	temp := filepath.Join(folder, ".stream-"+rand.Text())
+	mode := os.FileMode(0644)
+	if info, err := root.Stat(path); err == nil {
+		mode = info.Mode().Perm()
 	}
-	saved, err := os.ReadFile(project.layoutPath(pipeline))
+	file, err := root.OpenFile(temp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	defer root.Remove(temp)
+	_, err = file.Write(body)
 	if err == nil {
-		var remembered layout
-		if json.Unmarshal(saved, &remembered) == nil && remembered.SQLHash == hashOf(string(text)) {
-			for _, node := range document.Nodes {
-				if saved, known := remembered.Positions[node.NodeID]; known {
-					node.Position = saved
-				}
-			}
-			return document, nil
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		err = file.Sync()
 	}
-	Autolayout(document)
-	return document, nil
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return root.Rename(temp, path)
+}
+
+// Load restores stable node IDs and positions only for the SQL that
+// produced this layout. External edits are parsed from the SQL file.
+func (project Project) Load(pipeline string) (*Document, string, error) {
+	root, err := os.OpenRoot(project.Root)
+	if err != nil {
+		return nil, "", err
+	}
+	defer root.Close()
+	projectFiles.RLock()
+	files, err := readProject(root, pipeline)
+	projectFiles.RUnlock()
+	if err != nil {
+		return nil, "", err
+	}
+	if files.revision == "" {
+		return nil, "", os.ErrNotExist
+	}
+	var saved layout
+	if json.Unmarshal(files.canvas, &saved) == nil && saved.SQLHash == hashOf(string(files.sql)) && saved.Document != nil && saved.Document.Pipeline == pipeline && saved.Document.SchemaVersion == DocumentVersion {
+		return saved.Document, files.revision, nil
+	}
+	document, err := FromSQL(pipeline, string(files.sql))
+	return document, files.revision, err
 }
 
 // Pipelines lists the pipelines of the project: one folder of .sql files

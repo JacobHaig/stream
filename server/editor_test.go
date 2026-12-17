@@ -456,3 +456,63 @@ func TestEditorFoldersStayInsideTheProject(t *testing.T) {
 		}
 	}
 }
+
+func TestEditorRejectsStaleSaves(t *testing.T) {
+	app, root := editorServer(t)
+	document := editorDocument(filepath.Join(root, "landing", "orders"))
+	save := func(base string, status int) string {
+		t.Helper()
+		response := postEditor(t, app.URL, "/api/editor/save", map[string]any{"document": document, "base_revision": base})
+		if response.StatusCode != status {
+			t.Fatalf("save %s, want %d", response.Status, status)
+		}
+		return decodeEditor[struct {
+			Revision string `json:"revision"`
+		}](t, response).Revision
+	}
+	first := save("", 200)
+	if first == "" || save("", 200) != first {
+		t.Fatal("retry changed the revision")
+	}
+	nodes := document["nodes"].([]map[string]any)
+	nodes[0]["position"] = map[string]any{"x": 712, "y": 37}
+	second := save(first, 200)
+	if second == first {
+		t.Fatal("moving a step did not change the revision")
+	}
+	nodes[1]["fields"] = map[string]string{"condition": "amount > 1"}
+	save(first, 412)
+	save("", 412)
+	back, err := http.Get(app.URL + "/api/editor/document/shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer back.Body.Close()
+	loaded := decodeEditor[struct {
+		Revision string `json:"revision"`
+		Nodes    []struct {
+			ID       string             `json:"id"`
+			Position map[string]float64 `json:"position"`
+			Fields   map[string]string  `json:"fields"`
+		} `json:"nodes"`
+	}](t, back)
+	if loaded.Revision != second || len(loaded.Nodes) != 3 || loaded.Nodes[0].ID != "n_read" || loaded.Nodes[0].Position["x"] != 712 || loaded.Nodes[1].Fields["condition"] != "amount > 500" {
+		t.Fatalf("unexpected saved document: %+v", loaded)
+	}
+	path := filepath.Join(root, "shop", "shop.sql")
+	if err := os.WriteFile(path, []byte("broken SQL"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	save(second, 412)
+	broken, err := http.Get(app.URL + "/api/editor/document/shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer broken.Body.Close()
+	if broken.StatusCode != 422 {
+		t.Fatalf("invalid SQL returned %s, want 422", broken.Status)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "broken SQL" {
+		t.Fatalf("external edit overwritten: %q, %v", data, err)
+	}
+}

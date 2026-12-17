@@ -260,17 +260,17 @@ func TestSaveAndLoadRoundTrip(t *testing.T) {
 	folder := landing(t)
 	document := demo(folder)
 	project := Project{Root: t.TempDir()}
-	path, err := project.Save(document)
+	saved, err := project.Save(document, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	written, err := os.ReadFile(path)
+	written, err := os.ReadFile(saved.Path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("saved SQL:\n%s", written)
 
-	again, err := project.Load("shop")
+	again, _, err := project.Load("shop")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,11 +292,11 @@ func TestSaveAndLoadRoundTrip(t *testing.T) {
 	if len(result.Problems) != 0 {
 		t.Fatalf("the loaded document does not validate: %+v", result.Problems)
 	}
-	second, err := Project{Root: t.TempDir()}.Save(again)
+	second, err := Project{Root: t.TempDir()}.Save(again, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	round, err := os.ReadFile(second)
+	round, err := os.ReadFile(second.Path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,10 +308,10 @@ func TestSaveAndLoadRoundTrip(t *testing.T) {
 func TestLoadKeepsThePositionsItSaved(t *testing.T) {
 	document := demo(landing(t))
 	project := Project{Root: t.TempDir()}
-	if _, err := project.Save(document); err != nil {
+	if _, err := project.Save(document, ""); err != nil {
 		t.Fatal(err)
 	}
-	again, err := project.Load("shop")
+	again, _, err := project.Load("shop")
 	if err != nil {
 		t.Fatal(err)
 	}
