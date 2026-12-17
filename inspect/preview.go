@@ -172,6 +172,11 @@ func (report *Report) Step(node int) *Step {
 // the beginning, so the same data gives the same report, whatever the
 // number of cores.
 //
+// A contract that drops or quarantines rows does so here too, in the same
+// graph a run uses. One that fails the epoch gives a warning and not an
+// error: the preview sees only the beginning of the data, and a row of a view
+// may be another one by its end.
+//
 // A table a draft reads from another pipeline is read as its current
 // contents, up to the budget, and the report says so (SourceRead.Contents).
 func Preview(ctx context.Context, pipeline *plan.Pipeline, opts Options) (*Report, error) {
@@ -225,6 +230,7 @@ func Preview(ctx context.Context, pipeline *plan.Pipeline, opts Options) (*Repor
 		step := describe(node, details[int(node.ID())], result, locators, budget, int(node.ID()) == report.Focus)
 		report.Steps = append(report.Steps, step)
 	}
+	report.Warnings = append(report.Warnings, contractWarnings(program, graph, result)...)
 	if aggregated(report.Steps) {
 		report.Warnings = append(report.Warnings,
 			"this pipeline aggregates: counts and sums below are over the sample, not over all the data")

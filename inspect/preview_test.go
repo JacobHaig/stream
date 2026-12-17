@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -265,4 +266,35 @@ func firstDifference(left, right string) int {
 		}
 	}
 	return min(len(left), len(right))
+}
+
+// TestPreviewNamesTheContractThatDroppedARow: the step of a table says which
+// column of its contract kept a row out, as the quarantine table does.
+func TestPreviewNamesTheContractThatDroppedARow(t *testing.T) {
+	for _, mode := range []stream.ContractMode{stream.ContractDrop, stream.ContractQuarantine} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "a.jsonl"), []byte("{\"id\":1,\"amount\":2}\n{\"id\":null,\"amount\":3}\n{\"id\":4,\"amount\":null}\n"), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		pipeline := stream.NewPipeline("shop", stream.Storage(filepath.Join(t.TempDir(), "lake")))
+		pipeline.StreamingTable("orders", pipeline.ReadFiles("raw", dir, stream.JSON),
+			stream.Contract(stream.Column("id", stream.Int).NotNull(), stream.Column("amount", stream.Int).NotNull()), stream.OnViolation(mode))
+		compiled, err := pipeline.Plan()
+		if err != nil {
+			t.Fatal(err)
+		}
+		report, err := inspect.Preview(t.Context(), compiled, inspect.Options{Focus: -1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		step := report.Step(report.Focus)
+		var rules []string
+		for _, dropped := range step.DroppedRows {
+			rules = append(rules, dropped.Drop.Expectation+" "+dropped.Drop.Policy+": "+dropped.Drop.Text)
+		}
+		want := []string{"contract.id " + mode.String() + ": id int NOT NULL", "contract.amount " + mode.String() + ": amount int NOT NULL"}
+		if step.RowsOut != 1 || !slices.Equal(rules, want) {
+			t.Errorf("%s: %d rows pass and the others are dropped by %q, want 1 and %q", mode, step.RowsOut, rules, want)
+		}
+	}
 }

@@ -114,7 +114,7 @@ func (audit *contractAudit) Name() string { return "contract" }
 // mode. FAIL refuses the epoch here. A table that is recomputed is checked
 // over all it will hold, so a new contract does not start over a row that
 // breaks it. A table with new_data_only is checked over its new rows. DROP and QUARANTINE never let the row
-// into the table in the first place (admitContracts), so here they have
+// into the table in the first place (plan.Program.NewGraph), so here they have
 // nothing left to find. The declared keys are checked here in every mode.
 func (audit *contractAudit) Audit(ctx context.Context, staged *Staged) error {
 	if staged.Schema == nil || !audit.audits(staged.Table) {
@@ -179,31 +179,6 @@ func (audit *contractAudit) audits(name string) bool {
 		return false
 	}
 	return audit.contracts[name].Mode == plan.ContractFail || audit.guards[name] != nil
-}
-
-// admitContracts gives the tables of a graph whose contract drops or
-// quarantines rows that rule, so that the rows which break it get neither
-// into the table nor to what reads it.
-func admitContracts(graph *dataflow.Graph, prog *program) error {
-	if !prog.dynamic {
-		return nil
-	}
-	for _, info := range prog.tables {
-		name, contract := info.Name, info.Contract
-		if contract == nil || contract.Mode == plan.ContractFail {
-			continue
-		}
-		if err := graph.Admit(name, dataflow.Admission{
-			Holds: contract.Mode == plan.ContractQuarantine,
-			Judge: func(schema *row.Schema, changes zset.Batch[row.Row]) (zset.Batch[row.Row], map[int][]string) {
-				_, violations := contract.CheckRows(name, schema, changes)
-				return violations.Keep(changes), violations.Rules()
-			},
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // seed folds a table's committed rows into its key guard. It runs once per

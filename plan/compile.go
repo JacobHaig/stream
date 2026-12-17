@@ -96,8 +96,13 @@ func (p *Program) Table(name string) *TableInfo {
 // of programs compiled from the same pipeline definition have the same
 // nodes, IDs and labels, whatever the source schemas, so a snapshot of one
 // restores into another (Graph.Snapshot, Graph.Restore). Each source node
-// has the plan.Source as its Origin.
-func (p *Program) NewGraph() *dataflow.Graph { return p.build() }
+// has the plan.Source as its Origin. A table whose contract drops or
+// quarantines rows does so in the graph.
+func (p *Program) NewGraph() *dataflow.Graph {
+	graph := p.build()
+	p.admitRows(graph)
+	return graph
+}
 
 // Compile binds, optimizes and compiles a pipeline. It calls Schema on every
 // source once. All problems are reported together (errors.Join); binding
@@ -631,6 +636,9 @@ func (c *compiler) table(ts *tableState) error {
 	}
 	if len(gateTexts) > 0 {
 		root.explain.Detail += " GATE " + strings.Join(gateTexts, ", ")
+	}
+	if t.CDC == nil { // the rows an AUTO CDC table checks are not those it reads
+		checks = append(checks, contractChecks(t.Contract, q.schema)...)
 	}
 	root.explain.checks = checks
 	root.narrow(nil)

@@ -1577,9 +1577,6 @@ func (runner *runner) buildGraph(prog *program) (*dataflow.Graph, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := admitContracts(graph, prog); err != nil {
-		return nil, permanent(err)
-	}
 	graph.TrackOrigins()
 	if runner.e.cfg.measureAlloc {
 		graph.MeasureAllocations()

@@ -9,12 +9,14 @@ import "github.com/uhstray-io/stream/row"
 //
 // A filter has one check per top-level AND of its condition, so that
 // "qty > 0 AND price IS NOT NULL" tells the reader which half failed. A
-// table has one check per expectation.
+// table has one check per expectation, and one per column of a contract that
+// drops or quarantines rows.
 type Check struct {
 	// Text is the condition as SQL.
 	Text string
-	// Expectation is the rule's name when the check is an expectation, and
-	// empty for a part of a WHERE condition.
+	// Expectation is the rule's name when the check is an expectation, or
+	// "contract.<column>" when it is part of a contract, and empty for a part
+	// of a WHERE condition.
 	Expectation string
 	// Policy is the expectation's policy; it is 0 for a WHERE condition.
 	Policy Policy
