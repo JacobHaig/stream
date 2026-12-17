@@ -66,6 +66,10 @@ func TestInPlaceOf(t *testing.T) {
 	if got := read(own); got != "third" {
 		t.Errorf("read %q from the image, want %q", got, "third")
 	}
+	image.Forget()
+	if _, err := storage.Open(t.Context(), own); err == nil {
+		t.Error("the image still opens after it was forgotten")
+	}
 	if got := recorder.Len(); got != mark+1 {
 		t.Errorf("the store recorded %d writes, want %d", got, mark+1)
 	}

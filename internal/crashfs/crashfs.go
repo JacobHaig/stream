@@ -161,6 +161,17 @@ func (store *Store) URL(path string) string {
 	return "crash://" + store.host + "/" + strings.Trim(path, "/")
 }
 
+// Forget takes the store's URLs away, so that its memory can be freed. A
+// store that is never forgotten lives as long as the process, which a test
+// that makes hundreds of images notices.
+func (store *Store) Forget() {
+	registry.Lock()
+	defer registry.Unlock()
+	if registry.stores[store.host] == store {
+		delete(registry.stores, store.host)
+	}
+}
+
 // InPlaceOf puts the store behind the URLs of another one, and returns a
 // function that puts the other one back. A machine that starts again finds
 // its disk at the URLs it had, and an image has URLs of its own. A URL can

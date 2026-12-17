@@ -520,6 +520,7 @@ func runCrashMatrix(t *testing.T, testCase acidCase) {
 			}
 			t.Run(name, func(t *testing.T) {
 				img := rec.Image(at, crashVariant.model, crashVariant.tear)
+				t.Cleanup(img.Forget)
 				found := checkCrashImage(t, testCase, restartedLake(t, rec, img, landed), img, crash, false)
 				if found.replays {
 					replays++
@@ -531,6 +532,7 @@ func runCrashMatrix(t *testing.T, testCase acidCase) {
 			if testCase.moves {
 				t.Run(name+"_moved", func(t *testing.T) {
 					img := rec.Image(at, crashVariant.model, crashVariant.tear)
+					t.Cleanup(img.Forget)
 					checkCrashImage(t, testCase, crashLake(t, img, landed), img, crash, true)
 				})
 			}
