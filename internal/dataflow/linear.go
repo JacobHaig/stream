@@ -62,20 +62,28 @@ func (n *FilterNode[T]) Step(_ context.Context, inputs []any) (any, error) {
 		return in, nil
 	}
 	fs := n.forks.get(n.keep, parts)
-	outs := make([]zset.Batch[T], parts)
+	// Each part first marks the rows it keeps, at a byte a row, and the
+	// output is made once its size is known. Growing a slice in every part
+	// allocated several times what the output holds, which for a filter
+	// that nearly every row passes was the largest cost of a first load of
+	// an AUTO CDC table: its filter only looks for a missing sequence.
+	kept := make([]bool, len(in))
+	counts := make([]int, parts)
 	forChunks(len(in), parts, func(part, lo, hi int) {
-		keep := fs[part]
-		var mine zset.Batch[T]
-		for _, c := range in[lo:hi] {
-			if keep(c.Row) {
-				mine = append(mine, c)
+		keep, count := fs[part], 0
+		for i := lo; i < hi; i++ {
+			if keep(in[i].Row) {
+				kept[i] = true
+				count++
 			}
 		}
-		outs[part] = mine
+		counts[part] = count
 	})
 	total := 0
-	for _, o := range outs {
-		total += len(o)
+	starts := make([]int, parts) // where the rows of each part go
+	for part, count := range counts {
+		starts[part] = total
+		total += count
 	}
 	switch total {
 	case 0:
@@ -83,10 +91,16 @@ func (n *FilterNode[T]) Step(_ context.Context, inputs []any) (any, error) {
 	case len(in):
 		return in, nil // every row passed
 	}
-	out := make(zset.Batch[T], 0, total)
-	for _, o := range outs {
-		out = append(out, o...)
-	}
+	out := make(zset.Batch[T], total)
+	forChunks(len(in), parts, func(part, lo, hi int) {
+		place := starts[part]
+		for i := lo; i < hi; i++ {
+			if kept[i] {
+				out[place] = in[i]
+				place++
+			}
+		}
+	})
 	return out, nil
 }
 

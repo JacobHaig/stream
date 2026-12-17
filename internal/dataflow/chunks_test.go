@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"unsafe"
 
 	"github.com/uhstray-io/stream/zset"
 )
@@ -61,11 +62,42 @@ func TestFilterParallelIsSequential(t *testing.T) {
 		func(x int) bool { return x%3 == 0 },
 		func(int) bool { return false },
 		func(x int) bool { return x > 990 },
+		func(x int) bool { return x != 500 },
 	} {
 		seq, _ := NewFilter(0, keep).Step(context.Background(), []any{in})
 		par, _ := NewFilter(0, keep).Parallel(func() func(int) bool { return keep }).Step(context.Background(), []any{in})
 		if !slices.Equal(seq.(zset.Batch[int]), par.(zset.Batch[int])) {
 			t.Fatal("parallel filter output differs from the sequential one")
+		}
+	}
+}
+
+// A parallel filter that every row passes hands on its input and allocates
+// a mark for each row, not a copy of the batch; one that a few rows do not
+// pass makes one batch of the right size.
+func TestFilterParallelAllocatesItsOutputOnce(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(4))
+	in := make(zset.Batch[int], 200_000)
+	for i := range in {
+		in[i] = zset.Change[int]{Row: i, Weight: 1}
+	}
+	batchBytes := uint64(len(in)) * uint64(unsafe.Sizeof(in[0]))
+	for _, testCase := range []struct {
+		name string
+		keep func(int) bool
+		most uint64
+	}{
+		{"every row passes", func(int) bool { return true }, batchBytes / 4},
+		{"a few do not", func(x int) bool { return x%1000 != 0 }, batchBytes + batchBytes/4},
+	} {
+		filter := NewFilter(0, testCase.keep).Parallel(func() func(int) bool { return testCase.keep })
+		spent := measure(func() {
+			if _, err := filter.Step(context.Background(), []any{in}); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if spent.bytes > testCase.most {
+			t.Errorf("%s: the filter allocated %d bytes for a batch of %d, want at most %d", testCase.name, spent.bytes, batchBytes, testCase.most)
 		}
 	}
 }
