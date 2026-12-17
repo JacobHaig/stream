@@ -34,6 +34,9 @@ work. A worker report alone does not close a milestone.
 | freshness-start | Astra 6.3 | M2 · Check declared freshness before serving | guarantees |
 | release-review | Astra 6.3 | M15 · Audit remaining release gates | workflow-qa, guarantees, commit-log |
 | measure | Opus 5.5 | M3/M4 · Measure against the targets | release-review |
+| crash replay | Opus 5.5 | M1 · Verify pending epochs at the original URLs | commit-log |
+| recompute-cost | Opus 5.5 | M3 · Reduce the cost of comparing staged rows | measure |
+| cdc-report | Astra 6.3 | M4 · Check heap retained by the benchmark itself | measure |
 
 ## Integration and verification
 
