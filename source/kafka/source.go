@@ -126,19 +126,19 @@ func (src *source) Latest(ctx context.Context, from []byte) ([]byte, error) {
 	return json.Marshal(end)
 }
 
-func (src *source) Read(ctx context.Context, from, to []byte) (plan.Batch, error) {
+func (src *source) Read(ctx context.Context, from, until []byte) (plan.Batch, error) {
 	start, err := src.decode(from)
 	if err != nil {
 		return plan.Batch{}, err
 	}
-	end, err := src.decode(to)
+	end, err := src.decode(until)
 	if err != nil {
 		return plan.Batch{}, err
 	}
 	if len(start.Partitions) > len(end.Partitions) || len(from) > 0 && start.Identity != end.Identity {
 		return plan.Batch{}, invalidOffset
 	}
-	if len(to) == 0 {
+	if len(until) == 0 {
 		return plan.Batch{Schema: schema}, ctx.Err()
 	}
 	for index, prev := range start.Partitions {
