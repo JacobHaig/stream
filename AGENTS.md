@@ -25,7 +25,7 @@ the owner works; "the handoff" below means that one. Then read the
 
 ## Stack & layout
 
-- Stack: Go 1.27, standard library only so far (see rule 1). Module `github.com/uhstray-io/stream`.
+- Stack: Go 1.27, standard library in the core (see rule 1). Module `github.com/uhstray-io/stream`.
 - Packages (see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)): the root package `stream`
   (primary struct-free API), `row/`, `plan/`, `internal/sql/...`, `zset/`, `typed/`,
   `typed/typedtest/`, `internal/dataflow/`, `storage/`, `storage/s3/`,
@@ -49,7 +49,7 @@ the owner works; "the handoff" below means that one. Then read the
 - Tests: `_test.go` files next to the code. Docs: `plans/`.
 - Build and check: `make check`, which runs `scripts/check.sh`: the gofmt
   check, `go vet`, the short-name check, the colour-contrast check, a build
-  with no C code, no third-party modules, and `go test -race ./...`. These
+  with no C code, the connector dependency check, and `go test -race ./...`. These
   run on your machine before a push, not on GitHub Actions (issue #1). Turn
   on the pre-push hook that runs them once per clone with `make hooks` (or
   `git config core.hooksPath .githooks`).
@@ -63,7 +63,7 @@ the owner works; "the handoff" below means that one. Then read the
 These come from the foundation plan (§2) and apply to every change.
 
 1. **No third-party module without an explicit reason.** The standard
-   library is the default, and today `go.mod` has no `require` block. A
+   library is the default. A
    module may be added only when it is fundamental to a feature (a format, a
    wire protocol, a cloud client, a state store), it is used at the edge and
    never by the core (`zset`, `row`, `plan`, the dataflow, the engine), and
@@ -74,7 +74,11 @@ These come from the foundation plan (§2) and apply to every change.
    below with its reason and its full dependency list. Raise it before
    adding it. (ADR-0015, which replaced ADR-0014 and ADR-0002.)
 
-   Dependencies: none yet.
+   On 2026-12-17 the owner approved `github.com/twmb/franz-go` for the Kafka
+   protocol and `github.com/parquet-go/parquet-go` for reading Delta data
+   files at the connector boundary only. The [full module graph](plans/development/2026-12-17-source-modules.txt)
+   includes their transitive and test dependencies. Run `bash scripts/check-modules.sh`
+   to check the approved graph and the boundary.
 2. **Use Go 1.27 features where they help.** Generic methods for the fluent
    API, `iter.Seq` / `iter.Seq2` for row iteration, `encoding/json` (v2-backed),
    `hash/maphash`.

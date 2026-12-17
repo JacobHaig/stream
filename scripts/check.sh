@@ -3,7 +3,7 @@
 #
 # GitHub Actions only builds the code once a day (issue #1), so this is the
 # gate: formatting, vet, the short-name ratchet, the colour-contrast gate,
-# a build with no C code, no third-party modules, and every test with the
+# a build with no C code, approved connector modules, and every test with the
 # race detector. `make check` and the pre-push hook (.githooks/pre-push) run
 # it, and so does scripts/land.sh before it moves main.
 #
@@ -33,11 +33,8 @@ go run ./internal/tools/contrast -gate
 step "build with no C code"
 CGO_ENABLED=0 go build ./...
 
-step "no third-party modules"
-if grep -q '^require' go.mod; then
-  echo "go.mod has a require block; this repo uses the standard library only (ADR-0002)."
-  exit 1
-fi
+step "approved connector dependencies"
+bash scripts/check-modules.sh
 
 step "tests with the race detector"
 go test -race ./...
