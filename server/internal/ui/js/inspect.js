@@ -19,7 +19,7 @@
 // second must never do. A tap frame is applied as a patch to this panel and
 // to nothing else.
 
-import { h, fill, clear, fmtInt, fmtNum, fmtAgo, fmtDur, typeFamily } from './util.js';
+import { h, fill, clear, fmtInt, fmtNum, fmtAgo, fmtDur, typeFamily, plural } from './util.js';
 import * as api from './api.js';
 import { tabs, segmented, toolbar, table, typeTag, nullCell, emptyState, histogram, errorBox, skeleton, splitPane } from './components.js';
 
@@ -290,8 +290,8 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
     if (prov.epoch) parts.push(`epoch ${prov.epoch}`);
     if (prov.of != null) {
       parts.push(prov.truncated
-        ? `sampled ${fmtInt(prov.sampled)} of ${fmtInt(prov.of)} rows`
-        : `${fmtInt(prov.sampled ?? prov.of)} rows`);
+        ? `sampled ${fmtInt(prov.sampled)} of ${plural(prov.of, 'row')}`
+        : plural(prov.sampled ?? prov.of, 'row'));
     }
     if (prov.files_read) parts.push(`${fmtInt(prov.files_read)} file${prov.files_read === 1 ? '' : 's'} read`);
     parts.push(prov.wrote_anything ? 'wrote to a table' : 'nothing written');
