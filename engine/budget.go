@@ -403,18 +403,19 @@ func ReadBudgetState(ctx context.Context, checkpointsURL, pipeline string, decla
 
 // BudgetStatus returns where a pipeline's budget stands in this engine,
 // from the tracker the pipeline's runner holds. It returns nil for a
-// pipeline with no budget or one that has not run yet.
+// pipeline with no budget, and for one that has not run yet, under this
+// budget if Replace changed it.
+//
+// It waits for no update, so a callback of OnEvent may call it.
 func (engine *Engine) BudgetStatus(name string) []budget.Status {
+	// Read under the lock Replace drops the tracker with, so that no
+	// reading of the old one comes back after Replace returned.
 	engine.mu.Lock()
-	var tracker *budget.Tracker
-	if engine.live != nil && engine.live.runners[name] != nil {
-		tracker = engine.live.runners[name].r.budgets
-	}
-	engine.mu.Unlock()
-	if tracker == nil {
+	defer engine.mu.Unlock()
+	if engine.live == nil || engine.live.runners[name] == nil {
 		return nil
 	}
-	return tracker.Status(time.Now().UTC())
+	return engine.live.runners[name].r.budgets.Status(time.Now().UTC())
 }
 
 // ResumeBudget lets a pipeline a budget paused or failed run again, and

@@ -1,6 +1,7 @@
 package budget_test
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -291,5 +292,58 @@ func TestOnlyDeclaredDimensionsAreMeasured(t *testing.T) {
 	got := tracker.Dimensions()
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("dimensions = %v, want %v in a fixed order", got, want)
+	}
+}
+
+// TestReadWhileRecording: a dashboard reads a tracker while its pipeline
+// folds epochs in, is paused and is resumed. The race detector checks the
+// access; the test checks that no reading shows half an epoch.
+func TestReadWhileRecording(t *testing.T) {
+	tracker := budget.NewTracker(budget.Budget{Limits: []budget.Limit{
+		budget.Declare(budget.CPU, 10, budget.Pause),
+		budget.Declare(budget.S3Requests, 10, budget.Fail),
+	}})
+	noon := moment(12, 0)
+	done := make(chan struct{})
+	var readers sync.WaitGroup
+	for range 2 {
+		readers.Go(func() {
+			for {
+				status := tracker.Status(noon)
+				if status[0].Used != status[1].Used {
+					t.Errorf("a reading of half an epoch: %v and %v", status[0].Used, status[1].Used)
+					return
+				}
+				tracker.State(noon)
+				tracker.Paused()
+				tracker.Failed()
+				tracker.Throttled()
+				tracker.Total(budget.CPU)
+				select {
+				case <-done:
+					return
+				default:
+				}
+			}
+		})
+	}
+	for epoch := range uint64(500) {
+		for _, breach := range tracker.Record(budget.Record{Epoch: epoch, Moment: noon,
+			Usage: budget.Usage{budget.CPU: 1, budget.S3Requests: 1}}) {
+			if breach.Action == budget.Pause {
+				tracker.MarkPaused(breach.Limit, noon)
+			} else if breach.Action == budget.Fail {
+				tracker.MarkFailed(breach.Limit, noon)
+			}
+		}
+		tracker.Reconcile()
+		if _, held := tracker.Check(noon); held {
+			tracker.MarkResumed(noon)
+		}
+	}
+	close(done)
+	readers.Wait()
+	if total := tracker.Total(budget.CPU); total != 500 {
+		t.Errorf("total %v, want 500", total)
 	}
 }

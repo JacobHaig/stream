@@ -7,6 +7,8 @@ import (
 	"runtime/metrics"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -536,6 +538,88 @@ func TestBudgetWarnKeepsRunning(t *testing.T) {
 	}
 	if rows := bronzeRows(t, lake.storage); len(rows) != 15 {
 		t.Errorf("stored %d rows, want 15", len(rows))
+	}
+}
+
+// TestBudgetStatusDuringUpdates reads the budget all the time, as a
+// dashboard does and from a callback of the update itself, while updates
+// commit, are canceled, and have their budget replaced. The race detector
+// checks the access. Every replacement raises the limit, so a reading of a
+// smaller limit than one already in place is a reading of a tracker that is
+// gone.
+func TestBudgetStatusDuringUpdates(t *testing.T) {
+	lake := newLake(t)
+	limited := func(rows int64) *dyn.Pipeline {
+		return bronze(lake, budget.Declare(budget.RowsPerEpoch, float64(rows), budget.Warn))
+	}
+	var engine *Engine
+	var inPlace atomic.Int64
+	inPlace.Store(100)
+	look := func() []budget.Status {
+		least := float64(inPlace.Load())
+		status := engine.BudgetStatus("ingest")
+		if len(status) > 1 || len(status) == 1 && status[0].Limit < least {
+			t.Errorf("budget %+v, want nothing or one limit of at least %v", status, least)
+		}
+		return status
+	}
+	var called atomic.Int32
+	var cancelNext atomic.Pointer[context.CancelFunc]
+	engine = serving(t, lake.ckpt, []Pipeline{limited(100)},
+		OnEvent(func(event Event) {
+			look()
+			if event.Type == EventBudgetUsage {
+				called.Add(1)
+			}
+		}),
+		withHook(func(_ string, point hookPoint, _ uint64) error {
+			if point == hookAfterOffsets {
+				if cancel := cancelNext.Swap(nil); cancel != nil {
+					(*cancel)()
+				}
+			}
+			return nil
+		}))
+
+	done := make(chan struct{})
+	var readers sync.WaitGroup
+	for range 2 {
+		readers.Go(func() {
+			for {
+				select {
+				case <-done:
+					return
+				default:
+					look()
+				}
+			}
+		})
+	}
+	defer readers.Wait()
+	defer close(done)
+	const rounds = 10
+	for round := range int64(rounds) {
+		lake.drop(rowsFile(int(10*round), 2)...)
+		mustUpdate(t, engine, "ingest", RunOptions{})
+		lake.drop(rowsFile(int(10*round)+5, 3)...)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancelNext.Store(&cancel)
+		if result, err := engine.RunPipeline(ctx, "ingest", RunOptions{}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("the canceled update: %+v, %v", result, err)
+		}
+		if status := look(); len(status) != 1 || status[0].Used != 2 {
+			t.Errorf("after the cancel %+v, want the 2 rows of the last epoch", status)
+		}
+		mustReplace(t, engine, limited(101+round))
+		inPlace.Store(101 + round)
+		look()
+		mustUpdate(t, engine, "ingest", RunOptions{})
+		if status := look(); len(status) != 1 || status[0].Used != 3 {
+			t.Errorf("after the swap %+v, want the 3 rows of the replayed epoch", status)
+		}
+	}
+	if called.Load() != 2*rounds {
+		t.Errorf("%d readings during a commit, want %d", called.Load(), 2*rounds)
 	}
 }
 

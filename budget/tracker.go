@@ -3,6 +3,7 @@ package budget
 import (
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 )
 
@@ -123,10 +124,13 @@ type running struct {
 
 // Tracker holds a pipeline's budget and its window totals.
 //
-// It is not safe for concurrent use: one pipeline's runner owns one
-// tracker and folds its epochs in on its own goroutine.
+// It is safe for concurrent use: the pipeline's runner folds its epochs in
+// while a dashboard reads the status. Each call sees a whole record or none
+// of it. The tracker calls nothing while it holds its lock.
 type Tracker struct {
-	budget  Budget
+	budget Budget // never changes
+
+	guard   sync.Mutex // held to use what follows
 	totals  map[Dimension]*running
 	paused  *Limit
 	failed  *Limit
@@ -189,6 +193,8 @@ func (tracker *Tracker) fold(record Record, reporting bool) []Breach {
 	if !tracker.Active() {
 		return nil
 	}
+	tracker.guard.Lock()
+	defer tracker.guard.Unlock()
 	moment := record.Moment.UTC()
 	if moment.After(tracker.last) {
 		tracker.last = moment
@@ -240,10 +246,11 @@ func (tracker *Tracker) fold(record Record, reporting bool) []Breach {
 	return breaches
 }
 
-// roll starts a new window when moment falls outside the one the running total
-// belongs to. newRecord says a committed epoch is being folded in, which
-// is the only thing that ends an epoch window: every epoch is its own, and
-// a clock reading on its own must not throw one away.
+// roll starts a new window when moment falls outside the one the running
+// total belongs to. The caller holds the lock. newRecord says a committed
+// epoch is being folded in, which is the only thing that ends an epoch
+// window: every epoch is its own, and a clock reading on its own must not
+// throw one away.
 //
 // A pause whose limit declared auto_resume goes with the window. A failure
 // never does: a fail is a stop, and a person decides when a stopped
@@ -280,6 +287,8 @@ func (tracker *Tracker) Check(moment time.Time) (Breach, bool) {
 	if !tracker.Active() {
 		return Breach{}, false
 	}
+	tracker.guard.Lock()
+	defer tracker.guard.Unlock()
 	moment = moment.UTC()
 	for _, limit := range tracker.budget.Limits {
 		// Rolling here is what lets a window reset lift a pause without an
@@ -307,6 +316,8 @@ func (tracker *Tracker) Check(moment time.Time) (Breach, bool) {
 // when it acts, and the replay of a budget_paused event calls it again, so
 // a restart finds the pipeline where it left it.
 func (tracker *Tracker) MarkPaused(limit Limit, moment time.Time) {
+	tracker.guard.Lock()
+	defer tracker.guard.Unlock()
 	paused := limit
 	tracker.paused, tracker.pausedA = &paused, moment.UTC()
 	if total := tracker.totals[limit.Dimension]; total != nil {
@@ -316,6 +327,8 @@ func (tracker *Tracker) MarkPaused(limit Limit, moment time.Time) {
 
 // MarkFailed records that a limit failed the pipeline.
 func (tracker *Tracker) MarkFailed(limit Limit, moment time.Time) {
+	tracker.guard.Lock()
+	defer tracker.guard.Unlock()
 	failed := limit
 	tracker.failed = &failed
 	if total := tracker.totals[limit.Dimension]; total != nil {
@@ -332,6 +345,8 @@ func (tracker *Tracker) MarkFailed(limit Limit, moment time.Time) {
 // time, and a resume would buy exactly one epoch. A limit that is passed
 // and forgiven stays forgiven until its window resets.
 func (tracker *Tracker) MarkResumed(moment time.Time) {
+	tracker.guard.Lock()
+	defer tracker.guard.Unlock()
 	for _, held := range []*Limit{tracker.paused, tracker.failed} {
 		if held == nil {
 			continue
@@ -352,6 +367,8 @@ func (tracker *Tracker) MarkResumed(moment time.Time) {
 // a limit in stream.yaml the plain way to let a held pipeline run again.
 // A limit whose dimension is no longer declared holds nothing either.
 func (tracker *Tracker) Reconcile() {
+	tracker.guard.Lock()
+	defer tracker.guard.Unlock()
 	for _, held := range []**Limit{&tracker.paused, &tracker.failed} {
 		if *held == nil {
 			continue
@@ -372,7 +389,12 @@ func (tracker *Tracker) Reconcile() {
 
 // Paused returns the limit that paused the pipeline.
 func (tracker *Tracker) Paused() (Limit, bool) {
-	if tracker == nil || tracker.paused == nil {
+	if tracker == nil {
+		return Limit{}, false
+	}
+	tracker.guard.Lock()
+	defer tracker.guard.Unlock()
+	if tracker.paused == nil {
 		return Limit{}, false
 	}
 	return *tracker.paused, true
@@ -380,7 +402,12 @@ func (tracker *Tracker) Paused() (Limit, bool) {
 
 // Failed returns the limit that failed the pipeline.
 func (tracker *Tracker) Failed() (Limit, bool) {
-	if tracker == nil || tracker.failed == nil {
+	if tracker == nil {
+		return Limit{}, false
+	}
+	tracker.guard.Lock()
+	defer tracker.guard.Unlock()
+	if tracker.failed == nil {
 		return Limit{}, false
 	}
 	return *tracker.failed, true
@@ -392,6 +419,8 @@ func (tracker *Tracker) Throttled() bool {
 	if !tracker.Active() {
 		return false
 	}
+	tracker.guard.Lock()
+	defer tracker.guard.Unlock()
 	for _, limit := range tracker.budget.Limits {
 		if limit.Action != Throttle {
 			continue
@@ -409,6 +438,8 @@ func (tracker *Tracker) Total(dimension Dimension) float64 {
 	if !tracker.Active() {
 		return 0
 	}
+	tracker.guard.Lock()
+	defer tracker.guard.Unlock()
 	if total := tracker.totals[dimension]; total != nil {
 		return total.value
 	}
@@ -420,6 +451,8 @@ func (tracker *Tracker) Status(moment time.Time) []Status {
 	if !tracker.Active() {
 		return nil
 	}
+	tracker.guard.Lock()
+	defer tracker.guard.Unlock()
 	moment = moment.UTC()
 	out := make([]Status, 0, len(tracker.budget.Limits))
 	for _, limit := range tracker.budget.Limits {
