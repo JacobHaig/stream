@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/uhstray-io/stream/storage"
+	"github.com/uhstray-io/stream/zset"
 )
 
 // DefaultTargetFileSize is the file size Optimize packs small files toward.
@@ -96,9 +97,18 @@ func Optimize(ctx context.Context, location string, opts ...OptimizeOption) (Opt
 			// In a sync group the data file need not be ordered on its own:
 			// only the log entry names it, and that entry is an ordered
 			// write made after it.
-			merged, err := mergeFiles(ctx, store, current.schema, current.version, group, len(group) < len(current.live))
+			rows, err := readRowFiles(ctx, store, current.schema, group, nil)
 			if err != nil {
 				return false, err
+			}
+			merged := zset.Consolidate(rows)
+			// Only a group covering the whole table must balance on its own.
+			if len(group) == len(current.live) {
+				for _, change := range merged {
+					if change.Weight < 0 {
+						return false, store.errorf("optimize version %d: row %v has negative total weight %d (corrupt table)", current.version, change.Row, change.Weight)
+					}
+				}
 			}
 			written, weights, err := store.writeRowsFile(storage.Defer(ctx), dataPath(commit.Version, commit.Txn+"-"+strconv.Itoa(groupIndex)), nil, merged)
 			if err != nil {

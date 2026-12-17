@@ -21,8 +21,8 @@
 // header, then blocks of changes, each a row and its weight. A weight is
 // never 0. A dynamic table stores its rows by position against its schema
 // (see "Dynamic tables"). A typed table stores each row as one Bytes
-// value, the JSON encoding of the user's row type, so that Compact and
-// Optimize merge its rows without knowing the type.
+// value, the JSON encoding of the user's row type, so that Optimize
+// merges its rows without knowing the type.
 //
 // Builds before protocol version 4 wrote JSON Lines data files too, and
 // no build reads those any more: a table such a build wrote is refused
@@ -108,15 +108,6 @@
 // schema only grows: appended columns and widened kinds; anything else is a
 // breaking change that needs a full refresh. Typed and dynamic commits never
 // mix in one table.
-//
-// # Compaction
-//
-// Compact writes one consolidated file with the current contents, and a
-// dataChange=false commit that removes the old live files and is marked as a
-// checkpoint. Readers that rebuild the live file set stop reading the log
-// backwards at the latest checkpoint, so compaction also keeps snapshot reads
-// short. Compaction does not delete the removed files, because the change
-// feed of older versions still reads them.
 //
 // # Maintenance
 //

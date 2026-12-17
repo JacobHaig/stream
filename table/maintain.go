@@ -34,9 +34,6 @@ import (
 const (
 	// OperationWrite is a writer's commit of one epoch's delta.
 	OperationWrite = "write"
-	// OperationCompact is a Compact commit: the whole table rewritten as
-	// one consolidated file, marked as a checkpoint.
-	OperationCompact = "compact"
 	// OperationOptimize is an Optimize commit: some live files rewritten as
 	// fewer larger ones, with no change to the contents.
 	OperationOptimize = "optimize"

@@ -79,9 +79,7 @@ func nextCommit(t *testing.T, loc string) table.Commit {
 func TestEveryCommitRecordsTheProtocol(t *testing.T) {
 	eachLocation(t, func(t *testing.T, loc string) {
 		writer := commitEach(t, loc, manyRows(0, 2), manyRows(2, 2), nil)
-		if err := table.Compact(t.Context(), loc); err != nil {
-			t.Fatal(err)
-		}
+		optimizeAndCheckpoint(t, loc)
 		mustCommit(t, writer, 4, zset.Batch[rec]{{Row: manyRows(0, 1)[0].Row, Weight: -1}})
 		mustCommit(t, writer, 5, manyRows(10, 2))
 		if _, err := table.Optimize(t.Context(), loc, table.TargetFileSize(1<<20)); err != nil {
@@ -109,7 +107,7 @@ func TestEveryCommitRecordsTheProtocol(t *testing.T) {
 				}
 			}
 		}
-		for _, operation := range []string{table.OperationWrite, table.OperationOptimize, table.OperationCheckpoint, table.OperationCompact} {
+		for _, operation := range []string{table.OperationWrite, table.OperationOptimize, table.OperationCheckpoint} {
 			if !operations[operation] {
 				t.Fatalf("no commit of operation %q was checked: %v", operation, operations)
 			}
@@ -249,7 +247,6 @@ func TestATableInAnOlderFormatIsRefused(t *testing.T) {
 				for _, err := range table.Changes[rec](ctx, loc, 0) {
 					refused("Changes", err)
 				}
-				refused("Compact", table.Compact(ctx, loc))
 				_, err = table.Optimize(ctx, loc)
 				refused("Optimize", err)
 				_, err = table.Checkpoint(ctx, loc)

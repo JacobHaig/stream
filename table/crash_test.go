@@ -30,9 +30,13 @@ func maintenanceOps() []maintenanceOp {
 		},
 		keepsChangeFeed: true,
 	}, {
-		name: "compact",
+		name: "optimize_then_checkpoint",
 		run: func(t *testing.T, loc string) error {
-			return table.Compact(t.Context(), loc)
+			if _, err := table.Optimize(t.Context(), loc); err != nil {
+				return err
+			}
+			_, err := table.Checkpoint(t.Context(), loc)
+			return err
 		},
 		keepsChangeFeed: true,
 	}, {

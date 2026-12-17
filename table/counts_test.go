@@ -80,9 +80,7 @@ func TestRowCounts(t *testing.T) {
 	checkCounts(t, loc, "empty delta", 0, 0)
 
 	// Compaction keeps the count on its checkpoint.
-	if err := table.Compact(ctx, loc); err != nil {
-		t.Fatal(err)
-	}
+	optimizeAndCheckpoint(t, loc)
 	checkCounts(t, loc, "compaction", 0, 0)
 	commitRows(t, w, 5, s, zset.Insert(r(6, "f")))
 	checkCounts(t, loc, "after compaction", 1, 0)
@@ -160,9 +158,7 @@ func TestRowCountsTyped(t *testing.T) {
 	}
 	commit(1, zset.Insert(1, 2, 3))
 	commit(2, append(zset.Delete(1), zset.Insert(4)...))
-	if err := table.Compact(ctx, loc); err != nil {
-		t.Fatal(err)
-	}
+	optimizeAndCheckpoint(t, loc)
 	log, err := table.Log(ctx, loc)
 	if err != nil {
 		t.Fatal(err)
@@ -243,11 +239,9 @@ func TestRowPreview(t *testing.T) {
 	}
 
 	// After compaction there are no removals in the live files again.
-	if err := table.Compact(ctx, loc); err != nil {
-		t.Fatal(err)
-	}
+	optimizeAndCheckpoint(t, loc)
 	_, v, rows, total, err = table.RowPreview(ctx, loc, 3)
-	if err != nil || v != 4 || total != 8 || sum(rows) != 3 {
+	if err != nil || v != 5 || total != 8 || sum(rows) != 3 {
 		t.Fatalf("preview after compaction = %d %v %d %v", v, rows, total, err)
 	}
 }

@@ -33,12 +33,10 @@ func TestLastWriter(t *testing.T) {
 		want("after the other writer committed", second, writerB, true)
 		want("as the first writer sees it", first, writerB, true)
 
-		// A compaction commit names no writer. The checkpoint it writes
+		// Maintenance commits name no writer. The checkpoint
 		// records every writer's last commit, so a writer that starts
 		// from it still finds who wrote last.
-		if err := table.Compact(ctx, loc); err != nil {
-			t.Fatal(err)
-		}
+		optimizeAndCheckpoint(t, loc)
 		want("after a compaction", mustOpen(t, loc, writerA), writerB, true)
 		want("after a compaction, for the writer that wrote last", mustOpen(t, loc, writerB), writerB, true)
 

@@ -99,19 +99,17 @@ type Commit struct {
 	RowsAdded   int64  `json:"rowsAdded,omitempty"`
 	RowsRemoved int64  `json:"rowsRemoved,omitempty"`
 	Rows        *int64 `json:"rows,omitempty"`
-	// Operation says what made the commit: OperationWrite, OperationCompact,
+	// Operation says what made the commit: OperationWrite,
 	// OperationOptimize or OperationCheckpoint. It is empty on commits
 	// written before the log recorded it.
 	Operation string `json:"operation,omitempty"`
 	// Checkpoint marks a commit after which the live files are exactly its
-	// Adds (compaction, and Checkpoint). Readers stop scanning the log
+	// Adds. Readers stop scanning the log
 	// backwards here.
 	Checkpoint bool `json:"checkpoint,omitempty"`
 	// Retractions is set on a checkpoint whose live files hold a negative
-	// weight. Compact consolidates, so its checkpoints never set it; a
-	// checkpoint written by Checkpoint keeps the files as they are, so it
-	// does when they do. Readers use it to tell whether the live files can
-	// be read in order without consolidating them first.
+	// weight. Readers use it to tell whether they can read the live files in
+	// order without consolidating them first.
 	Retractions bool `json:"retractions,omitempty"`
 	// Writers is set on checkpoints: the last epoch of every writer so far.
 	Writers []WriterEpoch `json:"writers,omitempty"`

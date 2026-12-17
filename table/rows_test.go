@@ -250,7 +250,7 @@ var row1 = rec{1, "a"}
 // Compaction merges rows written under different schema versions, keeps the
 // latest schema in the checkpoint, and leaves snapshot and change feed
 // unchanged.
-func TestCompactAcrossSchemaVersions(t *testing.T) {
+func TestOptimizeAcrossSchemaVersions(t *testing.T) {
 	eachLocation(t, func(t *testing.T, loc string) {
 		ctx := t.Context()
 		s1 := row.MustSchema(col("id", row.KindInt))
@@ -264,9 +264,7 @@ func TestCompactAcrossSchemaVersions(t *testing.T) {
 		feedBefore := readAllRows(t, loc)
 		_, before := rowSnapshot(t, loc)
 
-		if err := table.Compact(ctx, loc); err != nil {
-			t.Fatal(err)
-		}
+		optimizeAndCheckpoint(t, loc)
 		log, _ := table.Log(ctx, loc)
 		last := log[len(log)-1]
 		if !last.Checkpoint || last.SchemaVersion != 3 || last.Schema == nil || last.Schema.Fingerprint() != s3.Fingerprint() || last.Adds[0].Rows != 3 {
@@ -290,9 +288,7 @@ func TestCompactAcrossSchemaVersions(t *testing.T) {
 		if hist, _ := table.SchemaHistory(ctx, loc); len(hist) != 3 {
 			t.Fatalf("history after compaction = %d entries, want 3", len(hist))
 		}
-		if err := table.Compact(ctx, loc); err != nil {
-			t.Fatal(err)
-		}
+		optimizeAndCheckpoint(t, loc)
 		if _, got := rowSnapshot(t, loc); !maps.Equal(got, map[row.Row]int64{b: 1, c: 1}) {
 			t.Fatalf("snapshot after second compaction = %v", got)
 		}
@@ -344,9 +340,7 @@ func TestRowsS3(t *testing.T) {
 	w := mustOpen(t, loc, writerA)
 	commitRows(t, w, 1, s1, zset.Insert(row.Make(row.Int(1))))
 	commitRows(t, w, 2, s2, zset.Insert(row.Make(row.Int(2), row.Int(5))))
-	if err := table.Compact(t.Context(), loc); err != nil {
-		t.Fatal(err)
-	}
+	optimizeAndCheckpoint(t, loc)
 	s, got := rowSnapshot(t, loc)
 	if s.Len() != 2 || len(got) != 2 {
 		t.Fatalf("snapshot = %v %v", s, got)

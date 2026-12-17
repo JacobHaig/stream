@@ -27,7 +27,7 @@ const partRows = rowblock.BlockChanges
 // result is zero. A row that does not fit schema fails the write, and
 // nothing is stored. An Int in a Float column is stored as the Float it
 // reads as (see widenInts). A nil schema checks nothing: the rows of a typed
-// table (see typedRows), and rows that Compact or Optimize read back from
+// table (see typedRows), and rows that Optimize reads back from
 // the table itself.
 //
 // The file is the changes of rows in order. Parts of partRows changes

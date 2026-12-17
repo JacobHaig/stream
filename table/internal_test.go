@@ -122,7 +122,7 @@ func TestLostCommitResponse(t *testing.T) {
 }
 
 // Compaction whose log write response is lost still counts as done.
-func TestCompactLostResponse(t *testing.T) {
+func TestOptimizeLostResponse(t *testing.T) {
 	fb, w, dir := newFaulty(t, true)
 	ctx := t.Context()
 	for e := uint64(1); e <= 3; e++ {
@@ -131,13 +131,14 @@ func TestCompactLostResponse(t *testing.T) {
 		}
 	}
 	fb.fails = 1
-	s := &store{loc: dir, b: fb}
-	if done, err := compactOnce(ctx, s); err != nil || !done {
-		t.Fatalf("compactOnce = %v, %v", done, err)
+	ctx = storage.WithOpener(ctx, func(context.Context, string) (storage.Bucket, error) { return fb, nil })
+	result, err := Optimize(ctx, dir)
+	if err != nil || result.Version != 4 {
+		t.Fatalf("Optimize = %+v, %v", result, err)
 	}
-	st, err := s.stateAt(ctx, 4)
-	if err != nil || len(st.live) != 1 {
-		t.Fatalf("state after compaction = %+v, %v", st, err)
+	current, err := w.s.stateAt(ctx, 4)
+	if err != nil || len(current.live) != 1 {
+		t.Fatalf("state after compaction = %+v, %v", current, err)
 	}
 }
 

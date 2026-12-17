@@ -271,9 +271,7 @@ func TestSnapshotMatchesIntegratedDeltas(t *testing.T) {
 			mustCommit(t, w, e, b)
 			zset.Integrate(want, b)
 			if e%7 == 0 {
-				if err := table.Compact(ctx, loc); err != nil {
-					t.Fatal(err)
-				}
+				optimizeAndCheckpoint(t, loc)
 			}
 			if got := snapshotMap(t, loc); !maps.Equal(got, want) {
 				t.Fatalf("epoch %d: snapshot = %v, want %v", e, got, want)
@@ -314,23 +312,19 @@ func TestCompactionKeepsWriterEpochs(t *testing.T) {
 		mustCommit(t, w, 1, zset.Insert(rec{1, "a"}))
 		mustCommit(t, w, 2, zset.Insert(rec{2, "<b&>"}))
 		mustCommit(t, w, 3, zset.Delete(rec{1, "a"}))
-		if err := table.Compact(ctx, loc); err != nil {
-			t.Fatal(err)
-		}
+		optimizeAndCheckpoint(t, loc)
 		log, err := table.Log(ctx, loc)
 		if err != nil {
 			t.Fatal(err)
 		}
 		last := log[len(log)-1]
-		if !last.Checkpoint || last.DataChange || len(last.Removes) != 3 || len(last.Adds) != 1 || last.Adds[0].Rows != 1 {
+		if !last.Checkpoint || last.DataChange || len(log[len(log)-2].Removes) != 3 || len(last.Adds) != 1 || last.Adds[0].Rows != 1 {
 			t.Fatalf("compaction commit = %+v", last)
 		}
 		// Compacting a compacted table does nothing.
-		if err := table.Compact(ctx, loc); err != nil {
-			t.Fatal(err)
-		}
-		if v, _ := table.LatestVersion(ctx, loc); v != 4 {
-			t.Fatalf("version after second compaction = %d, want 4", v)
+		optimizeAndCheckpoint(t, loc)
+		if v, _ := table.LatestVersion(ctx, loc); v != 5 {
+			t.Fatalf("version after second compaction = %d, want 5", v)
 		}
 		// A new writer finds its epoch in the checkpoint.
 		w2 := mustOpen(t, loc, writerA)
@@ -342,9 +336,7 @@ func TestCompactionKeepsWriterEpochs(t *testing.T) {
 		}
 		// Later rows cancel against the compacted file (HTML characters too).
 		mustCommit(t, w2, 4, zset.Delete(rec{2, "<b&>"}))
-		if err := table.Compact(ctx, loc); err != nil {
-			t.Fatal(err)
-		}
+		optimizeAndCheckpoint(t, loc)
 		if got := snapshotMap(t, loc); len(got) != 0 {
 			t.Fatalf("snapshot = %v, want empty", got)
 		}
@@ -362,9 +354,6 @@ func TestNegativeWeightIsCorruption(t *testing.T) {
 		if _, err := table.Optimize(t.Context(), loc); err == nil || !strings.Contains(err.Error(), "negative") {
 			t.Fatalf("optimize err = %v, want negative weight error", err)
 		}
-		if err := table.Compact(t.Context(), loc); err == nil || !strings.Contains(err.Error(), "negative") {
-			t.Fatalf("compact err = %v, want negative weight error", err)
-		}
 	})
 }
 
@@ -381,9 +370,7 @@ func TestEmptyTable(t *testing.T) {
 		if err := table.Drop(ctx, loc); err != nil {
 			t.Fatal(err)
 		}
-		if err := table.Compact(ctx, loc); err != nil {
-			t.Fatal(err)
-		}
+		optimizeAndCheckpoint(t, loc)
 	})
 }
 
@@ -491,21 +478,19 @@ func TestSourceChangeFeed(t *testing.T) {
 		}
 		// Nothing new: Latest returns from. Compaction and empty commits do
 		// not count as new.
-		if err := table.Compact(ctx, loc); err != nil {
-			t.Fatal(err)
-		}
+		optimizeAndCheckpoint(t, loc)
 		mustCommit(t, w, 4, nil)
 		if again, err := src.Latest(ctx, to); err != nil || string(again) != string(to) {
 			t.Fatalf("Latest(3) with only non-data commits = %q, %v", again, err)
 		}
 		mustCommit(t, w, 5, zset.Delete(rec{2, "b"}))
 		to2, err := src.Latest(ctx, to)
-		if err != nil || version(t, to2) != 6 {
-			t.Fatalf("Latest(3) = %q, %v; want 6", to2, err)
+		if err != nil || version(t, to2) != 7 {
+			t.Fatalf("Latest(3) = %q, %v; want 7", to2, err)
 		}
 		b3, err := src.Read(ctx, to, to2)
 		if err != nil || !zset.Equal(b3, zset.Delete(rec{2, "b"})) {
-			t.Fatalf("Read(3, 6) = %v, %v", b3, err)
+			t.Fatalf("Read(3, 7) = %v, %v", b3, err)
 		}
 		if _, err := src.Read(ctx, to2, to); err == nil {
 			t.Fatal("reversed range: want error")
@@ -601,9 +586,7 @@ func TestPipelineReadsChangeFeed(t *testing.T) {
 		orders.Push(b)
 		uh.MustStep(t)
 		if epoch%10 == 0 {
-			if err := table.Compact(t.Context(), loc); err != nil {
-				t.Fatal(err)
-			}
+			optimizeAndCheckpoint(t, loc)
 		}
 		if epoch%3 != 0 { // the downstream pipeline sometimes lags behind
 			continue
@@ -676,9 +659,7 @@ func TestS3(t *testing.T) {
 	if dataFiles != 4 { // three commits plus one orphan
 		t.Fatalf("data files = %d, want 4", dataFiles)
 	}
-	if err := table.Compact(ctx, loc); err != nil {
-		t.Fatal(err)
-	}
+	optimizeAndCheckpoint(t, loc)
 	want := map[rec]int64{{2, "b"}: 1, {3, "c"}: 1}
 	if got := snapshotMap(t, loc); !maps.Equal(got, want) {
 		t.Fatalf("snapshot = %v, want %v", got, want)

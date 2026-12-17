@@ -28,9 +28,7 @@ func TestRowChangesAtEpoch(t *testing.T) {
 		start := mustFinish(t, staged)
 		other := mustOpen(t, loc, table.WriterID{Pipeline: "other", Table: "a"})
 		commitRows(t, other, 99, stagedSchema, zset.Insert(stagedRow(2, 10)))
-		if err := table.Compact(ctx, loc); err != nil {
-			t.Fatal(err)
-		}
+		optimizeAndCheckpoint(t, loc)
 		commitRows(t, writer, 3, stagedSchema, nil)
 		const last = math.MaxUint64 - 2
 		removed := zset.Batch[row.Row]{{Row: held, Weight: -1}}
@@ -73,9 +71,7 @@ func TestRowChangesExpired(t *testing.T) {
 			writer := mustOpen(t, loc, writerA)
 			commitRows(t, writer, 1, stagedSchema, zset.Insert(stagedRow(1, 5)))
 			commitRows(t, writer, 2, stagedSchema, zset.Insert(stagedRow(2, 5)))
-			if err := table.Compact(ctx, loc); err != nil {
-				t.Fatal(err)
-			}
+			optimizeAndCheckpoint(t, loc)
 			settle()
 			var err error
 			if cleanup == "Vacuum" {

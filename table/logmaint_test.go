@@ -91,9 +91,7 @@ func TestCheckpointRecordsRetractions(t *testing.T) {
 			t.Fatalf("contents after the checkpoint = %v, want 3 rows", snapshot)
 		}
 		// A table whose files were consolidated says so.
-		if err := table.Compact(t.Context(), loc); err != nil {
-			t.Fatal(err)
-		}
+		optimizeAndCheckpoint(t, loc)
 		if commits, err = table.Log(t.Context(), loc); err != nil {
 			t.Fatal(err)
 		}

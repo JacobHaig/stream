@@ -29,11 +29,8 @@ type CheckpointResult struct {
 //
 // Opening a table reads the log backwards from the latest version to the
 // latest checkpoint, because a checkpoint says the live files are exactly
-// the ones it lists. Compact writes such a commit, but it rewrites the
-// whole table to do it. Checkpoint writes the same marker on its own, so
-// the work of bounding a table's open cost is separate from the work of
-// packing its files, and a table that is optimized file by file still
-// opens in a bounded number of reads.
+// the ones it lists. This bounds the work of opening a table independently
+// of how often Optimize packs its files.
 //
 // The commit it writes changes no data, so the contents and the change
 // feed do not change. It is safe beside writers and readers, and does

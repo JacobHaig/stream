@@ -18,7 +18,7 @@ type Stats struct {
 	SmallFiles int
 	// StoredFiles and StoredBytes count every data file under the
 	// location, live or not. DeadBytes is what the latest version does
-	// not read: files that Optimize or Compact replaced, and orphans left
+	// not read: files that Optimize replaced, and orphans left
 	// by an interrupted write. Vacuum frees them once they are past the
 	// retention period.
 	StoredFiles int

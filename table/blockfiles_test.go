@@ -112,95 +112,79 @@ func TestTypedCommitsWriteBlockFiles(t *testing.T) {
 	})
 }
 
-// Optimize and Compact write block files, for typed and dynamic tables
-// alike, and what they store is the consolidated changes of the files
-// they replace: row for row, in the order rows first appear, weights
+// Optimize writes block files, for typed and dynamic tables
+// alike, and what it stores is the consolidated changes of the files
+// it replaces: row for row, in the order rows first appear, weights
 // included. The table's contents and its change feed do not change.
 func TestMaintenanceWritesBlockFiles(t *testing.T) {
-	operations := []struct {
-		name string
-		run  func(t *testing.T, loc string)
-	}{{
-		name: table.OperationOptimize,
-		run: func(t *testing.T, loc string) {
-			if _, err := table.Optimize(t.Context(), loc, table.TargetFileSize(1<<20)); err != nil {
+	t.Run("typed", func(t *testing.T) {
+		eachLocation(t, func(t *testing.T, loc string) {
+			epochs := typedEpochs()
+			commitEach(t, loc, epochs...)
+			beforeRows, beforeFeed := snapshotMap(t, loc), feed(t, loc)
+
+			if _, err := table.Optimize(t.Context(), loc); err != nil {
 				t.Fatal(err)
 			}
-		},
-	}, {
-		name: table.OperationCompact,
-		run: func(t *testing.T, loc string) {
-			if err := table.Compact(t.Context(), loc); err != nil {
+
+			adds := latestAdds(t, loc, table.OperationOptimize)
+			if len(adds) != 1 {
+				t.Fatalf("%s wrote %d files, want 1", table.OperationOptimize, len(adds))
+			}
+			want := zset.Consolidate(slices.Concat(epochs...))
+			if got := storedRecs(t, storedChanges(t, loc, adds[0].Path)); !slices.Equal(got, want) {
+				t.Fatalf("%s stored\n %v\nwant\n %v", table.OperationOptimize, got, want)
+			}
+			if got := snapshotMap(t, loc); !maps.Equal(got, beforeRows) {
+				t.Fatalf("%s changed the contents:\n got %v\nwant %v", table.OperationOptimize, got, beforeRows)
+			}
+			if got := feed(t, loc); !slices.EqualFunc(got, beforeFeed, maps.Equal) {
+				t.Fatalf("%s changed the change feed:\n got %v\nwant %v", table.OperationOptimize, got, beforeFeed)
+			}
+		})
+	})
+	t.Run(table.OperationOptimize+"/dynamic", func(t *testing.T) {
+		eachLocation(t, func(t *testing.T, loc string) {
+			narrow := row.MustSchema(col("id", row.KindInt), col("name", row.KindString))
+			wide := row.MustSchema(col("id", row.KindInt), col("name", row.KindString), col("score", row.KindFloat))
+			first := row.Make(row.Int(1), row.String("a"))
+			second := row.Make(row.Int(2), row.String("b"))
+			third := row.Make(row.Int(3), row.String("c"), row.Float(0.5))
+			epochs := []struct {
+				schema  *row.Schema
+				changes zset.Batch[row.Row]
+			}{
+				{narrow, zset.Batch[row.Row]{{Row: first, Weight: 2}, {Row: second, Weight: 1}}},
+				// The schema grows: first, stored under it, is the
+				// same row as first stored under the narrow one.
+				{wide, zset.Batch[row.Row]{{Row: third, Weight: 4}, {Row: first, Weight: -1}}},
+				{wide, zset.Batch[row.Row]{{Row: second, Weight: -1}, {Row: third, Weight: -1}}},
+			}
+			writer := mustOpen(t, loc, writerA)
+			var all zset.Batch[row.Row]
+			for index, epoch := range epochs {
+				commitRows(t, writer, uint64(index+1), epoch.schema, epoch.changes)
+				all = append(all, epoch.changes...)
+			}
+			_, before := rowSnapshot(t, loc)
+
+			if _, err := table.Optimize(t.Context(), loc); err != nil {
 				t.Fatal(err)
 			}
-		},
-	}}
-	for _, operation := range operations {
-		t.Run(operation.name+"/typed", func(t *testing.T) {
-			eachLocation(t, func(t *testing.T, loc string) {
-				epochs := typedEpochs()
-				commitEach(t, loc, epochs...)
-				beforeRows, beforeFeed := snapshotMap(t, loc), feed(t, loc)
 
-				operation.run(t, loc)
-
-				adds := latestAdds(t, loc, operation.name)
-				if len(adds) != 1 {
-					t.Fatalf("%s wrote %d files, want 1", operation.name, len(adds))
-				}
-				want := zset.Consolidate(slices.Concat(epochs...))
-				if got := storedRecs(t, storedChanges(t, loc, adds[0].Path)); !slices.Equal(got, want) {
-					t.Fatalf("%s stored\n %v\nwant\n %v", operation.name, got, want)
-				}
-				if got := snapshotMap(t, loc); !maps.Equal(got, beforeRows) {
-					t.Fatalf("%s changed the contents:\n got %v\nwant %v", operation.name, got, beforeRows)
-				}
-				if got := feed(t, loc); !slices.EqualFunc(got, beforeFeed, maps.Equal) {
-					t.Fatalf("%s changed the change feed:\n got %v\nwant %v", operation.name, got, beforeFeed)
-				}
-			})
+			adds := latestAdds(t, loc, table.OperationOptimize)
+			if len(adds) != 1 {
+				t.Fatalf("%s wrote %d files, want 1", table.OperationOptimize, len(adds))
+			}
+			want := zset.Consolidate(all)
+			if got := storedChanges(t, loc, adds[0].Path); !slices.Equal(got, want) {
+				t.Fatalf("%s stored\n %v\nwant\n %v", table.OperationOptimize, got, want)
+			}
+			if _, got := rowSnapshot(t, loc); !maps.Equal(got, before) {
+				t.Fatalf("%s changed the contents:\n got %v\nwant %v", table.OperationOptimize, got, before)
+			}
 		})
-		t.Run(operation.name+"/dynamic", func(t *testing.T) {
-			eachLocation(t, func(t *testing.T, loc string) {
-				narrow := row.MustSchema(col("id", row.KindInt), col("name", row.KindString))
-				wide := row.MustSchema(col("id", row.KindInt), col("name", row.KindString), col("score", row.KindFloat))
-				first := row.Make(row.Int(1), row.String("a"))
-				second := row.Make(row.Int(2), row.String("b"))
-				third := row.Make(row.Int(3), row.String("c"), row.Float(0.5))
-				epochs := []struct {
-					schema  *row.Schema
-					changes zset.Batch[row.Row]
-				}{
-					{narrow, zset.Batch[row.Row]{{Row: first, Weight: 2}, {Row: second, Weight: 1}}},
-					// The schema grows: first, stored under it, is the
-					// same row as first stored under the narrow one.
-					{wide, zset.Batch[row.Row]{{Row: third, Weight: 4}, {Row: first, Weight: -1}}},
-					{wide, zset.Batch[row.Row]{{Row: second, Weight: -1}, {Row: third, Weight: -1}}},
-				}
-				writer := mustOpen(t, loc, writerA)
-				var all zset.Batch[row.Row]
-				for index, epoch := range epochs {
-					commitRows(t, writer, uint64(index+1), epoch.schema, epoch.changes)
-					all = append(all, epoch.changes...)
-				}
-				_, before := rowSnapshot(t, loc)
-
-				operation.run(t, loc)
-
-				adds := latestAdds(t, loc, operation.name)
-				if len(adds) != 1 {
-					t.Fatalf("%s wrote %d files, want 1", operation.name, len(adds))
-				}
-				want := zset.Consolidate(all)
-				if got := storedChanges(t, loc, adds[0].Path); !slices.Equal(got, want) {
-					t.Fatalf("%s stored\n %v\nwant\n %v", operation.name, got, want)
-				}
-				if _, got := rowSnapshot(t, loc); !maps.Equal(got, before) {
-					t.Fatalf("%s changed the contents:\n got %v\nwant %v", operation.name, got, before)
-				}
-			})
-		})
-	}
+	})
 }
 
 // Optimize rewrites only some of the live files, so a row whose weight

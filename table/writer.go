@@ -81,8 +81,8 @@ func newWriter(s *store, id WriterID) *Writer {
 type CommitStats struct {
 	// DataBytes is the size of the data file the commit wrote, LogBytes
 	// the size of its log entry. A commit of an empty delta still stores
-	// a small log entry that records the epoch. Commits do not write
-	// checkpoints; Compact does.
+	// a small log entry that records the epoch. Only Checkpoint writes
+	// checkpoints.
 	DataBytes int64
 	LogBytes  int64
 	// FilesAdded and FilesRemoved count the data files the commit added
@@ -144,7 +144,7 @@ func (w *Writer) Commit(ctx context.Context, epoch uint64, changes iter.Seq2[any
 // typedRows encodes the changes of a typed table as the rows of a data
 // file. Each row holds one Bytes value: the JSON encoding of the user's
 // row, without HTML escaping, so that equal rows encode the same and
-// Compact can merge them without the row type. Changes with weight 0 are
+// Optimize can merge them without the row type. Changes with weight 0 are
 // skipped.
 func typedRows(changes iter.Seq2[any, int64]) (zset.Batch[row.Row], error) {
 	var rows zset.Batch[row.Row]
