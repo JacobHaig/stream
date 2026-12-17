@@ -91,6 +91,21 @@ update a supported pipeline already loaded by the service.
 
 Grant server credentials access only to data that pipeline authors may read.
 
+### Transform rows with SQL expressions
+
+Connect **SQL expressions** to a source and enter a comma-separated list.
+For example, keep a customer identifier and calculate two new columns.
+
+```sql
+customer_id, amount * 2 AS doubled, amount >= 100 AS large
+```
+
+Name each computed value with `AS`. Preview the step to check the types
+and results. This field accepts scalar expressions over incoming columns.
+Use a separate Filter, Join or Group and total step to change the input.
+**Remove duplicates** keeps one copy of each distinct output row. To
+deduplicate by a subset of columns, select just those columns first.
+
 ## Reading damaged or large files
 
 By default, a failed file or piece gets two retries. If it still fails,
@@ -280,7 +295,8 @@ take a project folder (every folder with `.sql` files is a pipeline) or its
 stream validate DIR             # parse and bind every SQL file; print each table's schema and plan
 stream validate DIR --changes   # compare with the last committed pipeline, including removed tables
 stream quarantine DIR orders    # show the first 20 retained changes, oldest first
-stream run DIR                  # process what is there, then stop (--continuous keeps running)
+stream run DIR                  # keep checking for new input until stopped
+stream run DIR --once           # process available input and stop
 stream show TABLE --dir DIR     # print a table's rows, schema, or version history
 stream serve DIR                # run as a service, with a dashboard, an API and metrics
 stream lineage DIR              # where every column comes from, and the files behind a version
