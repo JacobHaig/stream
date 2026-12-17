@@ -198,14 +198,14 @@ func (r *runner) fullRefresh(ctx context.Context, sh shape) error {
 // refreshDecisions turns the decisions of the tables a full refresh reset
 // into full_refresh, with the refresh's cause ("requested" or
 // "upstream <pipeline>") as the reason.
-func refreshDecisions(ds []tableDecision, cause string) []tableDecision {
+func refreshDecisions(ds []TableChange, cause string) []TableChange {
 	reason := "full refresh requested"
 	if up, ok := strings.CutPrefix(cause, "upstream "); ok {
 		reason = "full refresh of upstream " + up
 	}
-	out := make([]tableDecision, len(ds))
+	out := make([]TableChange, len(ds))
 	for i, d := range ds {
-		out[i] = tableDecision{d.table, DecisionFullRefresh, reason}
+		out[i] = TableChange{d.Table, DecisionFullRefresh, reason}
 	}
 	return out
 }

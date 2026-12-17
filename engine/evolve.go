@@ -76,40 +76,41 @@ const (
 	DecisionFullRefresh Decision = "full_refresh"
 )
 
-// tableDecision is the decision for one table, with its reason.
-type tableDecision struct {
-	table    string
-	decision Decision
-	reason   string
+// TableChange is the decision for one table, with its reason.
+type TableChange struct {
+	Table    string
+	Decision Decision
+	Reason   string
 }
 
 // decide compares the compiled tables of a dynamic pipeline with the stored
 // metadata (plan §3). committed says whether the pipeline has committed an
 // epoch. It returns one decision per table, the recompute to plan (nil if
 // none), and an error naming every breaking change.
-func decide(prog *program, stored map[string]tableMeta, committed bool) ([]tableDecision, *recomputePlan, error) {
-	var out []tableDecision
+func decide(prog *program, stored map[string]tableMeta, committed bool) ([]TableChange, *recomputePlan, error) {
+	var out []TableChange
 	rc := &recomputePlan{Reasons: map[string]string{}}
 	var breaking []string
 	for _, t := range prog.tables {
-		d := decideTable(t, stored, committed, prog.policy[t.Name], changedInputs(prog, stored, t))
-		if d.decision == DecisionRecompute {
-			d.reason += lookupNote(t)
+		policy := plan.RefreshPolicy(t.Properties[plan.RefreshPolicyProperty])
+		d := decideTable(t, stored, committed, policy, changedInputs(prog, stored, t))
+		if d.Decision == DecisionRecompute {
+			d.Reason += lookupNote(t)
 		}
 		out = append(out, d)
-		switch d.decision {
+		switch d.Decision {
 		case DecisionRecompute:
-			rc.Reasons[t.Name] = d.reason
+			rc.Reasons[t.Name] = d.Reason
 		case DecisionNewDataOnly:
 			rc.NewDataOnly = append(rc.NewDataOnly, t.Name)
 		case DecisionBreaking:
-			breaking = append(breaking, fmt.Sprintf("table %s: %s", t.Name, d.reason))
+			breaking = append(breaking, fmt.Sprintf("table %s: %s", t.Name, d.Reason))
 		}
 	}
 	if committed {
 		for _, name := range slices.Sorted(maps.Keys(stored)) {
 			if prog.table(name) == nil {
-				out = append(out, tableDecision{name, DecisionRecompute, "table removed from the pipeline; its stored data is left in place"})
+				out = append(out, TableChange{name, DecisionRecompute, "table removed from the pipeline; its stored data is left in place"})
 				rc.Reasons[name] = "table removed"
 			}
 		}
@@ -147,29 +148,29 @@ func changedInputs(prog *program, stored map[string]tableMeta, t *plan.TableInfo
 	return sources
 }
 
-func decideTable(t *plan.TableInfo, stored map[string]tableMeta, committed bool, policy plan.RefreshPolicy, changed []string) tableDecision {
-	d := tableDecision{table: t.Name}
+func decideTable(t *plan.TableInfo, stored map[string]tableMeta, committed bool, policy plan.RefreshPolicy, changed []string) TableChange {
+	d := TableChange{Table: t.Name}
 	if !committed {
-		d.decision, d.reason = DecisionNew, "first run"
+		d.Decision, d.Reason = DecisionNew, "first run"
 		return d
 	}
 	m, ok := stored[t.Name]
 	if !ok {
 		if policy == plan.RefreshNewDataOnly {
-			d.decision, d.reason = DecisionNewDataOnly, "new table; refresh_policy = new_data_only, so it starts with new data only"
+			d.Decision, d.Reason = DecisionNewDataOnly, "new table; refresh_policy = new_data_only, so it starts with new data only"
 			return d
 		}
-		d.decision, d.reason = DecisionRecompute, "new table: computed from the history of its inputs"
+		d.Decision, d.Reason = DecisionRecompute, "new table: computed from the history of its inputs"
 		return d
 	}
 
 	changes, impact := schemaChanges(m.Schema, t.Schema, m.Definition == t.Definition)
 	if impact == row.ImpactBreaking {
-		d.decision, d.reason = DecisionBreaking, describeChanges(changes)
+		d.Decision, d.Reason = DecisionBreaking, describeChanges(changes)
 		return d
 	}
 	if impact == row.ImpactWiden {
-		d.decision, d.reason = DecisionRecompute, describeChanges(changes)
+		d.Decision, d.Reason = DecisionRecompute, describeChanges(changes)
 		return d
 	}
 	if m.Fingerprint != t.Fingerprint {
@@ -178,17 +179,17 @@ func decideTable(t *plan.TableInfo, stored map[string]tableMeta, committed bool,
 			why = fmt.Sprintf("an input changed (%s)", strings.Join(changed, ", "))
 		}
 		if policy == plan.RefreshNewDataOnly {
-			d.decision, d.reason = DecisionNewDataOnly, why+"; refresh_policy = new_data_only: the new definition applies to new data only"
+			d.Decision, d.Reason = DecisionNewDataOnly, why+"; refresh_policy = new_data_only: the new definition applies to new data only"
 			return d
 		}
-		d.decision, d.reason = DecisionRecompute, why
+		d.Decision, d.Reason = DecisionRecompute, why
 		return d
 	}
 	if impact == row.ImpactAppend {
-		d.decision, d.reason = DecisionSchemaGrew, describeChanges(changes)
+		d.Decision, d.Reason = DecisionSchemaGrew, describeChanges(changes)
 		return d
 	}
-	d.decision, d.reason = DecisionUnchanged, "same definition and schema"
+	d.Decision, d.Reason = DecisionUnchanged, "same definition and schema"
 	return d
 }
 
@@ -368,9 +369,9 @@ func (r *runner) updateDecisions() {
 		}
 		return
 	}
-	ds := make([]tableDecision, 0, len(r.prog.tables))
+	ds := make([]TableChange, 0, len(r.prog.tables))
 	for _, t := range r.prog.tables {
-		ds = append(ds, tableDecision{t.Name, DecisionUnchanged, "same definition and schema"})
+		ds = append(ds, TableChange{t.Name, DecisionUnchanged, "same definition and schema"})
 	}
 	r.decisions = ds
 	r.emitDecisions(ds)
@@ -378,18 +379,18 @@ func (r *runner) updateDecisions() {
 
 // typedDecisions returns the decisions of a typed pipeline's tables: new
 // (first run) or unchanged. Typed pipelines have no schema evolution.
-func (r *runner) typedDecisions(first bool) ([]tableDecision, error) {
+func (r *runner) typedDecisions(first bool) ([]TableChange, error) {
 	sh, err := shapeOf(r.def.p)
 	if err != nil {
 		return nil, permanent(err)
 	}
-	d := tableDecision{decision: DecisionUnchanged, reason: "same definition"}
+	d := TableChange{Decision: DecisionUnchanged, Reason: "same definition"}
 	if first {
-		d.decision, d.reason = DecisionNew, "first run"
+		d.Decision, d.Reason = DecisionNew, "first run"
 	}
-	ds := make([]tableDecision, 0, len(sh.tables))
+	ds := make([]TableChange, 0, len(sh.tables))
 	for _, t := range sh.tables {
-		d.table = t.name
+		d.Table = t.name
 		ds = append(ds, d)
 	}
 	return ds, nil
@@ -401,22 +402,22 @@ func (r *runner) typedDecisions(first bool) ([]tableDecision, error) {
 // created it) but its schema changed. The decision becomes schema_grew, in
 // the epoch's events and in the Status.
 func (r *runner) grewAtRunTime(epoch uint64, grew map[string][]row.Change) {
-	var ds []tableDecision
+	var ds []TableChange
 	for i, d := range r.decisions {
-		changes := grew[d.table]
-		if len(changes) == 0 || (d.decision != DecisionUnchanged && d.decision != DecisionNew) {
+		changes := grew[d.Table]
+		if len(changes) == 0 || (d.Decision != DecisionUnchanged && d.Decision != DecisionNew) {
 			continue
 		}
-		r.decisions[i] = tableDecision{d.table, DecisionSchemaGrew, describeUpstream(changes)}
+		r.decisions[i] = TableChange{d.Table, DecisionSchemaGrew, describeUpstream(changes)}
 		ds = append(ds, r.decisions[i])
 	}
 	for _, d := range ds {
-		r.ev.emit(Event{Type: EventTableDecision, Epoch: epoch, Table: d.table, Decision: d.decision, Message: d.reason})
+		r.ev.emit(Event{Type: EventTableDecision, Epoch: epoch, Table: d.Table, Decision: d.Decision, Message: d.Reason})
 	}
 	r.e.setStatus(r.def, func(s *Status) {
 		for _, d := range ds {
-			if i := slices.IndexFunc(s.Tables, func(ts TableStatus) bool { return ts.Name == d.table }); i >= 0 {
-				s.Tables[i].Decision, s.Tables[i].Reason = d.decision, d.reason
+			if i := slices.IndexFunc(s.Tables, func(ts TableStatus) bool { return ts.Name == d.Table }); i >= 0 {
+				s.Tables[i].Decision, s.Tables[i].Reason = d.Decision, d.Reason
 			}
 		}
 	})
@@ -1034,6 +1035,16 @@ func recomputedTables(g *dataflow.Graph, own []string, rc *recomputePlan) map[st
 	return redo
 }
 
+func (commit commitRecord) dynamicTables() map[string]tableMeta {
+	stored := make(map[string]tableMeta)
+	for name, table := range commit.Tables {
+		if table.Fingerprint != "" || table.Schema != nil {
+			stored[name] = table.tableMeta
+		}
+	}
+	return stored
+}
+
 // readCheckpoint reads what start needs: the latest committed epoch, its
 // end offsets and table metadata, and the planned epochs after it.
 type checkpointState struct {
@@ -1051,7 +1062,7 @@ func (r *runner) readCheckpoint(ctx context.Context) (checkpointState, error) {
 	if err != nil {
 		return cs, err
 	}
-	cs.offsets, cs.meta = map[string][]byte{}, map[string]tableMeta{}
+	cs.offsets = map[string][]byte{}
 	if !found {
 		// Nothing committed since the start or the last full refresh:
 		// count on from the epoch base.
@@ -1071,11 +1082,7 @@ func (r *runner) readCheckpoint(ctx context.Context) (checkpointState, error) {
 		if err != nil {
 			return cs, err
 		}
-		for name, t := range commit.Tables {
-			if t.Fingerprint != "" || t.Schema != nil {
-				cs.meta[name] = t.tableMeta
-			}
-		}
+		cs.meta = commit.dynamicTables()
 	}
 	cs.epoch, cs.committed = epoch, found
 	// Normally two planned epochs at most: a normal one, and the recompute
@@ -1097,15 +1104,15 @@ func (r *runner) readCheckpoint(ctx context.Context) (checkpointState, error) {
 }
 
 // emitDecisions records the decision for every table.
-func (r *runner) emitDecisions(ds []tableDecision) {
+func (r *runner) emitDecisions(ds []TableChange) {
 	for _, d := range ds {
-		r.ev.emit(Event{Type: EventTableDecision, Epoch: r.epoch, Table: d.table, Decision: d.decision, Message: d.reason})
+		r.ev.emit(Event{Type: EventTableDecision, Epoch: r.epoch, Table: d.Table, Decision: d.Decision, Message: d.Reason})
 	}
 	r.e.setStatus(r.def, func(s *Status) {
 		for _, d := range ds {
-			i := slices.IndexFunc(s.Tables, func(ts TableStatus) bool { return ts.Name == d.table })
+			i := slices.IndexFunc(s.Tables, func(ts TableStatus) bool { return ts.Name == d.Table })
 			if i >= 0 {
-				s.Tables[i].Decision, s.Tables[i].Reason = d.decision, d.reason
+				s.Tables[i].Decision, s.Tables[i].Reason = d.Decision, d.Reason
 			}
 		}
 	})

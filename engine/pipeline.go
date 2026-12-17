@@ -51,7 +51,6 @@ type program struct {
 	dynamic bool
 	storage string            // the lake the tables and the catalog live in
 	tables  []*plan.TableInfo // topological order
-	policy  map[string]plan.RefreshPolicy
 }
 
 func (p *program) table(name string) *plan.TableInfo {
@@ -110,16 +109,11 @@ func compile(ctx context.Context, p Pipeline, schemaOf sourceSchemaFunc, stored 
 		if err != nil {
 			return nil, err
 		}
-		policy := map[string]plan.RefreshPolicy{}
-		for _, t := range pp.Tables {
-			policy[t.Name] = plan.RefreshPolicy(t.Properties[plan.RefreshPolicyProperty])
-		}
 		return &program{
 			build:   func() (*dataflow.Graph, error) { return prog.NewGraph(), nil },
 			dynamic: true,
 			storage: prog.Storage(),
 			tables:  prog.Tables(),
-			policy:  policy,
 		}, nil
 	}
 	return nil, check(p)

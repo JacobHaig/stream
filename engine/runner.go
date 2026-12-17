@@ -134,7 +134,7 @@ type runner struct {
 	meta       map[string]tableMeta   // dynamic tables, as of epoch
 	recompute  *recomputePlan         // a recompute to plan next, nil if none
 	superseded uint64                 // a planned epoch that a recompute replaces
-	decisions  []tableDecision        // the decisions of the last start
+	decisions  []TableChange          // the decisions of the last start
 	waiting    string                 // why the pipeline waits for input
 	waitLog    waitLog                // how often the same wait is written to the event log
 	compileAt  map[string][]byte      // offsets to bind sources at, over the committed ones
@@ -618,7 +618,7 @@ func (r *runner) start(ctx context.Context, _ int) error {
 	r.epoch, r.offsets, r.meta, r.lastTrigger = cs.epoch, cs.offsets, cs.meta, cs.trigger
 	r.pending, r.recompute, r.superseded = nil, nil, 0
 
-	var decisions []tableDecision
+	var decisions []TableChange
 	if prog.dynamic {
 		ds, rc, err := decide(prog, cs.meta, cs.committed)
 		if err == nil && r.refreshCause != "" {
@@ -725,10 +725,10 @@ func (r *runner) start(ctx context.Context, _ int) error {
 // into recomputes, because a source widened a column.
 func (r *runner) widened(widen map[string]string) {
 	reason := (&recomputePlan{Reasons: widen}).String() + ": stored values are rewritten as the wider type"
-	var ds []tableDecision
+	var ds []TableChange
 	for i, d := range r.decisions {
-		if d.decision == DecisionUnchanged || d.decision == DecisionSchemaGrew {
-			r.decisions[i] = tableDecision{d.table, DecisionRecompute, reason + lookupNote(r.prog.table(d.table))}
+		if d.Decision == DecisionUnchanged || d.Decision == DecisionSchemaGrew {
+			r.decisions[i] = TableChange{d.Table, DecisionRecompute, reason + lookupNote(r.prog.table(d.Table))}
 			ds = append(ds, r.decisions[i])
 		}
 	}
@@ -765,11 +765,11 @@ func samePlan(a, b *recomputePlan) bool {
 }
 
 // restoreError explains a state snapshot that does not fit the graph.
-func restoreError(epoch uint64, ds []tableDecision, err error) error {
+func restoreError(epoch uint64, ds []TableChange, err error) error {
 	var kept []string
 	for _, d := range ds {
-		if d.decision == DecisionNewDataOnly {
-			kept = append(kept, d.table)
+		if d.Decision == DecisionNewDataOnly {
+			kept = append(kept, d.Table)
 		}
 	}
 	if len(kept) > 0 {
