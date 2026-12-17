@@ -175,3 +175,38 @@ func TestDeployRefusesUnsupportedBase(t *testing.T) {
 		t.Fatalf("unsupported SQL: %v", err)
 	}
 }
+
+func TestEditorRevisionAfterRevert(t *testing.T) {
+	project := Project{Root: t.TempDir()}
+	document := demo(landing(t))
+	first, err := project.Save(document, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	document.Lookup("n_filt").Fields["condition"] = "amount > 300"
+	second, err := project.Save(document, first.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	document.Lookup("n_filt").Fields["condition"] = "amount > 500"
+	restored, err := project.Save(document, second.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.SQL != first.SQL || restored.Revision == first.Revision {
+		t.Fatal("restoring the SQL reused the original revision")
+	}
+	for _, base := range []string{second.Revision, restored.Revision} {
+		retry, err := project.Save(document, base)
+		if err != nil || retry != restored {
+			t.Fatalf("retry changed the revision: %+v %v", retry, err)
+		}
+	}
+	_, err = project.Deploy(document, first.Revision, func(*Document, func() (Saved, error)) error {
+		t.Fatal("installed an obsolete review")
+		return nil
+	})
+	if !errors.Is(err, ErrChanged) {
+		t.Fatal(err)
+	}
+}

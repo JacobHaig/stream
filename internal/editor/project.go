@@ -26,6 +26,9 @@ type Project struct {
 var ErrChanged = errors.New("the pipeline changed on disk. Reload it or save a copy")
 
 type layout struct {
+	// Include the previous revision in the hash so restoring old SQL
+	// cannot make a deployment reviewed before intervening saves current.
+	Parent   string    `json:"parent,omitempty"`
 	SQLHash  string    `json:"sql_hash"`
 	Document *Document `json:"document"`
 }
@@ -40,6 +43,7 @@ type projectFileset struct {
 	sqlPath, layoutPath string
 	sql, canvas         []byte
 	revision            string
+	prior               layout // decoded by document
 }
 
 // ValidPipelineName reports whether the project can store this pipeline as a folder.
@@ -102,8 +106,8 @@ func (project Project) Save(document *Document, base string) (Saved, error) {
 }
 
 // Deploy holds the revision across preparation and installation. The installer
-// checks the draft against the locked source and calls persist once. Its error means the live
-// definition did not change, so restore the previous SQL and layout.
+// checks the draft against the locked source and calls persist once. On
+// refusal the live definition did not change, so restore both files.
 func (project Project) Deploy(document *Document, base string, install func(draft *Document, persist func() (Saved, error)) error) (Saved, error) {
 	if base == "" {
 		return Saved{}, ErrChanged
@@ -151,7 +155,17 @@ func (project Project) write(document *Document, base string, install func(*Docu
 		return Saved{}, err
 	}
 	sql := []byte(generated.Text())
-	canvas, err := json.MarshalIndent(layout{SQLHash: hashOf(string(sql)), Document: document}, "", "  ")
+	next := layout{Parent: base, SQLHash: hashOf(string(sql)), Document: document}
+	// A no-op keeps its revision. A retry of a lost response uses the
+	// original base and reproduces the same bytes without special handling.
+	if base == files.revision && bytes.Equal(sql, files.sql) && files.prior.Parent != base {
+		same := next
+		same.Parent = files.prior.Parent
+		if current, err := json.MarshalIndent(same, "", "  "); err == nil && bytes.Equal(current, files.canvas) {
+			next = same
+		}
+	}
+	canvas, err := json.MarshalIndent(next, "", "  ")
 	if err != nil {
 		return Saved{}, err
 	}
@@ -302,19 +316,18 @@ func (project Project) Load(pipeline string) (*Document, string, error) {
 	return document, files.revision, err
 }
 
-func (files projectFileset) document(pipeline string) (*Document, error) {
+func (files *projectFileset) document(pipeline string) (*Document, error) {
 	parsed, err := FromSQL(pipeline, string(files.sql))
 	if err != nil {
 		return nil, err
 	}
-	var saved layout
 	if len(files.canvas) == 0 {
 		return parsed, nil
 	}
-	if err := jsonv2.Unmarshal(files.canvas, &saved, jsonv2.RejectUnknownMembers(true)); err != nil {
+	if err := jsonv2.Unmarshal(files.canvas, &files.prior, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return nil, fmt.Errorf("cannot read the editor layout for %s: %w", pipeline, err)
 	}
-	document := saved.Document
+	document := files.prior.Document
 	if document == nil || document.Pipeline != pipeline {
 		return parsed, nil
 	}
@@ -332,7 +345,7 @@ func (files projectFileset) document(pipeline string) (*Document, error) {
 		return nil, err
 	}
 	if !parsed.original.sameSteps(canvas.original) {
-		if saved.SQLHash != hashOf(string(files.sql)) {
+		if files.prior.SQLHash != hashOf(string(files.sql)) {
 			parsed.restoreIDs(document)
 		}
 		return parsed, nil
