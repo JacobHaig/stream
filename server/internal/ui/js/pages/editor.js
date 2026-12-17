@@ -134,9 +134,9 @@ export async function mount(ctx) {
         class: 'ed-tool ed-tool-' + group, 'data-kind': kind.name, type: 'button',
         title: kind.help,
       }, icon(group), h('b', null, kind.label), h('i', null, kind.help));
-      if (kind.name === 'read_table') {
+      if (kind.name === 'read_table' || kind.name === 'read_manual') {
         chip.classList.add('ed-picker-tool');
-        chip.addEventListener('click', () => openSources());
+        chip.addEventListener('click', () => openSources({ mode: kind.name === 'read_manual' ? 'manual' : 'catalog' }));
         palette.append(chip);
         continue;
       }

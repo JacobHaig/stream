@@ -3,10 +3,12 @@
 import { h, fill } from '../util.js';
 import * as api from '../api.js';
 import { field, typeTag } from '../components.js';
+import { manualData } from './manual.js';
 import { kindOf } from './model.js';
 
 export function sourcePicker(host, pipeline, actions, { mode = 'catalog', search = '', editing = null } = {}) {
-  const title = h('h3', { id: 'ed-source-title' }, editing ? 'Choose a table' : 'Add a source');
+  const heading = editing?.kind === 'read_manual' ? 'Edit manual data' : editing ? 'Choose a table' : 'Add a source';
+  const title = h('h3', { id: 'ed-source-title' }, heading);
   const body = h('div', { class: 'ed-source-body' });
   const dialog = h('dialog', { class: 'modal ed-sources', 'aria-labelledby': title.id },
     h('div', { class: 'row' }, title, h('span', { class: 'spacer' }),
@@ -15,7 +17,11 @@ export function sourcePicker(host, pipeline, actions, { mode = 'catalog', search
   dialog.addEventListener('close', () => { controller.abort(); dialog.remove(); }, { once: true });
   host.append(dialog);
   dialog.showModal();
-  load();
+  const manual = () => manualData(editing, csv => use('read_manual', { csv }));
+  if (editing?.kind === 'read_manual') {
+    body.append(manual());
+    body.querySelector('textarea').focus();
+  } else load();
 
   function use(kind, fields) {
     dialog.close();
@@ -37,6 +43,7 @@ export function sourcePicker(host, pipeline, actions, { mode = 'catalog', search
 
   function render(tables, connectors) {
     const panes = {
+      manual,
       catalog: () => tableList(tables, search, actions.output, node => {
         dialog.close();
         actions.focus(node);
@@ -106,10 +113,7 @@ function tableList(tables, initial, output, focus, select) {
           ? 'Select this output, then add a transform to connect it.'
           : 'This table belongs to this pipeline. Restore its named output in the draft to use it.')
           : !table.location ? h('div', { class: 'help' }, 'No storage location available.') : null,
-        columns.length ? h('details', { open: matches.length === 1 },
-          h('summary', null, 'Columns (' + columns.length + ')'),
-          h('div', { class: 'ed-chips' }, columns.map(column =>
-            h('span', { class: 'chip' }, h('b', null, column.name), typeTag(column.type)))))
+        columns.length ? columnDetails(columns, matches.length === 1)
           : h('div', { class: 'help' }, 'No columns reported.'));
     }));
   }
@@ -119,9 +123,21 @@ function tableList(tables, initial, output, focus, select) {
   return h('div', null, h('div', { class: 'ed-source-filters' }, field('Search catalog', query), field('Schema', schema)), count, list);
 }
 
+// Search all columns but only build the chips for tables being inspected.
+function columnDetails(columns, expanded) {
+  const details = h('details', { open: expanded }, h('summary', null, 'Columns (' + columns.length + ')'));
+  function show() {
+    details.append(h('div', { class: 'ed-chips' }, columns.map(column =>
+      h('span', { class: 'chip' }, h('b', null, column.name), typeTag(column.type)))));
+  }
+  if (expanded) show();
+  else details.addEventListener('toggle', show, { once: true });
+  return details;
+}
+
 function cloudFiles(example, use) {
   const folder = h('input', { class: 'input', placeholder: example, required: true, autocomplete: 'off',
-    pattern: example.split(':')[0] + '://[^/ ]+.*' });
+    pattern: example.split(':')[0] + '://[^\\/ ]+.*' });
   const spec = kindOf('read_files').fields.find(item => item.name === 'format');
   const format = h('select', { class: 'select' }, spec.choices.map(choice => h('option', null, choice)));
   format.value = spec.default;

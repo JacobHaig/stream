@@ -759,3 +759,18 @@ pre.code.ed-sql { border: 0; border-radius: 0; margin: 0; padding: var(--space-5
   .ed-source-filters { grid-template-columns: minmax(0, 1fr); }
   .ed-source-choices .btn { flex: 1; }
 }
+.ed-manual { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+.ed-manual textarea.input, .ed-form textarea[readonly] { font-family: var(--font-mono); }
+.ed-manual summary { cursor: pointer; color: var(--accent); }
+.ed-manual details p { margin: var(--space-3) 0; }
+.ed-manual-grid { max-height: 30dvh; overflow: auto; }
+.ed-manual-grid table { width: 100%; }
+.ed-manual-grid th { white-space: nowrap; padding-right: var(--space-2); color: var(--text-muted); font-size: var(--text-xs); font-weight: var(--weight-medium); text-align: right; }
+.ed-manual-grid textarea.input { width: 100%; min-width: 106px; padding: var(--space-3); vertical-align: middle; }
+.ed-manual-grid tr:first-child textarea { background: var(--surface-raised); font-weight: var(--weight-semibold); }
+.ed-manual .btn.primary { margin-left: auto; }
+@media (max-width: 540px) {
+  .ed-manual .btn { padding-inline: var(--space-3); }
+  .ed-manual .row { gap: var(--space-2); }
+  .ed-manual-grid textarea.input { min-height: 44px; }
+}

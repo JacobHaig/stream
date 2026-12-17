@@ -159,6 +159,13 @@ export function createPanel(host, handlers) {
       });
       row = built.el;
       input = built.input;
+    } else if (spec.type === 'manual_csv' || spec.type === 'catalog_table') {
+      const manual = spec.type === 'manual_csv';
+      input = h(manual ? 'textarea' : 'input', { class: 'input', readonly: true, rows: manual ? 4 : null });
+      input.value = node.fields[spec.name] || '';
+      row = fieldRowOf(label, input, { help: spec.help, error: problem && problem.message });
+      row.append(h('button', { class: 'btn', onclick: () => handlers.onSource(node) },
+        manual ? 'Edit data' : 'Choose table'));
     } else if (spec.type === 'choice') {
       input = h('select', { class: 'select' },
         spec.choices.map((choice) => h('option', { value: choice }, choice)));
@@ -172,10 +179,6 @@ export function createPanel(host, handlers) {
       });
       input.value = node.fields[spec.name] || '';
       row = fieldRowOf(label, input, { help: spec.help, error: problem && problem.message });
-      if (spec.type === 'catalog_table') {
-        input.readOnly = true;
-        row.append(h('button', { class: 'btn', onclick: () => handlers.onSource(node) }, 'Choose table'));
-      }
       if (spec.type === 'folder' && editable()) addFolderBrowser(row, input, spec);
     }
     // The caret is put back after a redraw by looking the field up by

@@ -155,6 +155,9 @@ export function hitTest(doc, x, y) {
 export function summary(node) {
   const kind = kindOf(node.kind);
   if (!kind) return node.kind;
+  // Distinguish both sides of a manual join without putting data rows
+  // in the canvas, the input picker or the accessible name.
+  if (node.kind === 'read_manual' && node.fields.csv) return node.fields.csv.split(/\r?\n/, 1)[0];
   const pattern = kind.summary || '{name}';
   return pattern.replace(/\{(\w+)\}/g, (_, field) => node.fields[field]?.trim() || '?');
 }

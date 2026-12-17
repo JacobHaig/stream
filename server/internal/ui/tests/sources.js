@@ -10,6 +10,8 @@ const kinds = [
   { name: 'read_files', group: 'source', label: 'Read files', inputs: [], outputs, summary: '{folder}',
     fields: [{ name: 'folder', type: 'folder', label: 'Folder' },
       { name: 'format', type: 'choice', label: 'Format', choices: ['json', 'csv'], default: 'json' }] },
+  { name: 'read_manual', group: 'source', label: 'Enter rows', inputs: [], outputs, summary: 'CSV with a header',
+    fields: [{ name: 'csv', type: 'manual_csv', label: 'Data' }] },
   { name: 'read_table', group: 'source', label: 'Read table', inputs: [], outputs, summary: '{location}',
     fields: [{ name: 'location', type: 'catalog_table', label: 'Location' }] },
   { name: 'filter', group: 'transform', label: 'Filter', inputs, outputs, fields: [] },
@@ -24,6 +26,7 @@ const tables = [
 ];
 const connectors = [
   ['catalog', 'Catalog', true, 'Use a table from the catalog.'],
+  ['manual', 'Manual data', true, 'Enter a few rows.'],
   ['local', 'Local files', true, 'Browse folders in this project.'],
   ['s3', 'S3', true, 'Read a folder in S3.'],
   ['adls', 'ADLS', true, 'Read a folder in Azure Data Lake Storage.'],
@@ -75,6 +78,11 @@ async function run() {
   find('.ed-source-body button').click();
   await until(() => find(search));
   check(find('.ed-source-unavailable').textContent.includes('Delta logs'), 'Missing connector reason');
+  const schema = find('.ed-sources select');
+  schema.value = 'main.sales';
+  schema.dispatchEvent(new Event('change'));
+  check(!find('.ed-table-list button'), 'Do not read missing output by location');
+  schema.value = '';
   change(search, 'CUSTOMER_ID');
   check(find('.ed-table-list details[open]').textContent.includes('amount'), 'Column search');
   find('.ed-table-list button').click();
@@ -102,6 +110,40 @@ async function run() {
     find('.ed-sources form button').click();
     await until(() => draft.nodes.at(-1).fields.folder === folder);
   }
+  // Manual rows.
+  find('.ed-tool[data-kind=read_manual]').click();
+  const csv = '.ed-manual .field textarea';
+  const save = '.ed-manual button.primary';
+  const cell = '.ed-manual-grid [aria-label="Row 1, column 2"]';
+  await until(() => find(csv));
+  const clipboardData = new DataTransfer();
+  clipboardData.setData('text/plain', 'id\tname\r\n1\tAda, Lee\r\n2\tLin');
+  find(csv).dispatchEvent(new ClipboardEvent('paste', { clipboardData, cancelable: true }));
+  check(find(cell).value === 'Ada, Lee', 'Paste spreadsheet');
+  clipboardData.setData('text/plain', 'Lin\tNYC\nJay\tParis');
+  find(cell).dispatchEvent(new ClipboardEvent('paste', { clipboardData, cancelable: true }));
+  check(find('.ed-manual-grid [aria-label="Row 2, column 3"]').value === 'Paris', 'Extend grid on paste');
+  change(csv, 'id,name\n1,"Ada, ""A""\nLee"');
+  check(find(cell).value === 'Ada, "A"\nLee', 'Quoted line break');
+  change(cell, 'Lin, "L"');
+  const expected = 'id,name\n1,"Lin, ""L"""';
+  check(find(csv).value === expected, 'Serialize grid');
+  find(save).click();
+  await until(() => draft.nodes.at(-1).fields.csv === expected);
+  check(find('.ed-node[data-kind=read_manual]').getAttribute('aria-label').includes('id,name'), 'Identify the manual source by its header');
+  find('.ed-form button').click();
+  check(find(csv).value === expected, 'Reopen data');
+  for (const invalid of ['id,name', 'id,\n1,Ada', 'id,name\n1', 'id,name\n1,"Lin', 'id\n' + 'é'.repeat(32767)]) {
+    change(csv, invalid);
+    check(find(save).disabled, 'Invalid CSV accepted');
+  }
+  change(csv, 'id\n' + 'x'.repeat(65533));
+  check(!find(save).disabled, '64 KiB boundary');
+  find('.ed-manual details button').click();
+  find(save).click();
+  await until(() => draft.nodes.at(-1).fields.csv.startsWith('order_id'));
+  find('#ed-undo-btn').click();
+  await until(() => draft.nodes.at(-1).fields.csv === expected);
   result.textContent = 'Passed';
 }
 run().catch(error => { result.textContent = error.message; throw error; });
