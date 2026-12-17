@@ -106,6 +106,35 @@ func TestListGivesUpOnAFolderHeldForGood(t *testing.T) {
 	}
 }
 
+// TestListFromNeverMeetsAHeldFolderItSkips keeps a folder held that sorts
+// below the boundary. A full listing gives up on it; a ranged one has no
+// reason to open it, and must neither fail nor wait.
+func TestListFromNeverMeetsAHeldFolderItSkips(t *testing.T) {
+	bucket, err := NewLocal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"day=01/a.json", "day=02/a.json"} {
+		if err := bucket.Put(t.Context(), key, strings.NewReader("{}")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	holdExclusive(t, filepath.Join(bucket.Root(), "day=01"))
+	was := dirRetryPause
+	dirRetryPause = func(int) { t.Error("the listing waited for a folder it skips") }
+	t.Cleanup(func() { dirRetryPause = was })
+	var keys []string
+	for info, err := range ListFrom(t.Context(), bucket, "", "day=010") {
+		if err != nil {
+			t.Fatalf("list past a held folder: %v", err)
+		}
+		keys = append(keys, info.Key)
+	}
+	if !slices.Equal(keys, []string{"day=02/a.json"}) {
+		t.Fatalf("listed %v, want day=02/a.json alone", keys)
+	}
+}
+
 // TestListReadsPastAHeldFile holds a file, not a folder, with no sharing.
 // Reading its folder and its attributes needs no access the holder denies,
 // so the listing sees it at once.
