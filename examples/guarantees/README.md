@@ -25,11 +25,15 @@ for a temporary copy that disappears on exit.
    to `orders_files.amount`, then see which files that source read.
 
 ```sh
+go run ./cmd/stream validate "$demo" --changes
+go run ./cmd/stream quarantine "$demo" orders --json
 go run ./cmd/stream lineage "$demo" orders.amount
 go run ./cmd/stream lineage "$demo" orders --version 1
 go run ./cmd/stream lineage "$demo" orders --version 2
 ```
 
+Validation reports `orders` unchanged. Quarantine history shows order 102
+with weight +1 in epoch 1, even though the pipeline has committed epoch 2.
 Version 1 names `orders.jsonl` and version 2 names `second.jsonl`.
 The file list applies to the whole version.
 

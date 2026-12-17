@@ -186,11 +186,24 @@ take a project folder (every folder with `.sql` files is a pipeline) or its
 
 ```sh
 stream validate DIR             # parse and bind every SQL file; print each table's schema and plan
+stream validate DIR --changes   # compare with the last committed pipeline, including removed tables
+stream quarantine DIR orders    # show the first 20 retained changes, oldest first
 stream run DIR                  # process what is there, then stop (--continuous keeps running)
 stream show TABLE --dir DIR     # print a table's rows, schema, or version history
 stream serve DIR                # run as a service, with a dashboard, an API and metrics
 stream lineage DIR              # where every column comes from, and the files behind a version
 ```
+
+A valid definition can still require a full refresh. Check the decisions
+in `stream validate DIR --changes --json` before deploying. A checkpoint
+read error fails the command. A breaking change appears in the report and
+can still pass SQL validation.
+
+For quarantine history, give the original table name. Positive weights
+count rows held and negative weights count rows released. The command
+reports each change’s commit epoch through the last pipeline checkpoint.
+History can expire after cleanup. A full refresh starts a new history.
+Use `--limit 0` only when all changes fit in memory.
 
 ## Run it as a service
 
