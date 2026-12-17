@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/uhstray-io/stream/internal/drive"
 )
 
 // Revisioner is an optional Bucket capability: a cheap check for whether
@@ -111,6 +113,11 @@ var revisionGuard = 2 * time.Second
 //
 // The token covers the whole bucket, not only prefix. That is allowed, and
 // it is what keeps the check to one stat per directory.
+//
+// There is no token for a bucket with a directory on a network drive. The
+// times come from the server, through a cache that may not show a change
+// made by another machine, so they prove nothing about what was added. A
+// drive of an unknown kind keeps its token.
 func (local *Local) Revision(ctx context.Context, prefix, prev string) (string, error) {
 	return local.revision(ctx, "", prev)
 }
@@ -173,10 +180,14 @@ func (local *Local) stillAt(dirs []revDir) bool {
 // builds a token from their modification times. limit, when it is not
 // empty, keeps the walk to the directories that can hold a key at or
 // below it. It returns "" when a directory changed too recently for its
-// stamp to be trusted.
+// stamp to be trusted, or is on a network drive.
 func (local *Local) readRevision(ctx context.Context, limit string) (string, error) {
 	settled := time.Now().Add(-revisionGuard)
 	var dirs []revDir
+	// A folder under the root can be the mount point of another file
+	// system, so the kind of drive is asked for once per device, not once.
+	// Where the system has no device numbers, all count as one.
+	trusted := map[uint64]bool{}
 	var walk func(dir, rel string) (bool, error)
 	walk = func(dir, rel string) (bool, error) {
 		if err := ctx.Err(); err != nil {
@@ -191,6 +202,13 @@ func (local *Local) readRevision(ctx context.Context, limit string) (string, err
 		}
 		if fi.ModTime().After(settled) {
 			return false, nil
+		}
+		device, _ := drive.DeviceOf(fi)
+		if !trusted[device] {
+			if _, kind, _ := drive.KindAt(dir); kind == drive.Network {
+				return false, nil
+			}
+			trusted[device] = true
 		}
 		dirs = append(dirs, revDir{rel: rel, mod: fi.ModTime().UnixNano()})
 		des, err := os.ReadDir(dir)
