@@ -234,6 +234,19 @@ func TestRoundTripRefusesCommentLoss(t *testing.T) {
 	}
 }
 
+func TestOutputWithoutLayoutKeepsComments(t *testing.T) {
+	const original = "-- keep this note\nCREATE MATERIALIZED VIEW kept AS SELECT * FROM read_files('input', format => 'json');"
+	draft, err := FromSQL("shop", original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft.original.statements[0].sink = "previous_layout_id"
+	generated, err := draft.Generate(Compact, nil)
+	if err != nil || generated.Text() != original {
+		t.Fatalf("changed SQL after losing layout: %v, %v", generated, err)
+	}
+}
+
 func TestDeletingOutputProtectsSQLComments(t *testing.T) {
 	const kept = "CREATE MATERIALIZED VIEW kept AS SELECT * FROM read_files('input', format => 'json');"
 	for _, test := range []struct {

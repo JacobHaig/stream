@@ -230,17 +230,34 @@ func (edit replacement) apply(original string) (string, error) {
 }
 
 func (source *sourceFile) render(pipeline string, sinks []string, fresh *sourceFile) (string, error) {
+	// Without the saved layout, a reload can assign different IDs. Match
+	// by the unique output name only after reserving every exact ID.
+	name := func(part *sourceStatement) string {
+		return part.steps[len(part.steps)-1].fields["name"]
+	}
+	originalIDs := make(map[string]bool, len(source.statements))
+	for _, part := range source.statements {
+		originalIDs[part.sink] = true
+	}
 	retained := make(map[string]bool, len(sinks))
-	for _, sink := range sinks {
+	unmatched := make(map[string]string)
+	for index, sink := range sinks {
 		retained[sink] = true
+		if !originalIDs[sink] {
+			unmatched[name(fresh.statements[index])] = sink
+		}
 	}
 	byID := map[string]*sourceStatement{}
 	headers := map[*sourceStatement]int{}
 	trailer := 0
 	for _, part := range source.statements {
+		sink := part.sink
+		if !retained[sink] {
+			sink = unmatched[name(part)]
+		}
 		// Deleted statements never reach the field replacement checks.
 		// Include the leading text that would disappear with the output.
-		if !retained[part.sink] {
+		if sink == "" {
 			removed := source.text[trailer:part.end]
 			tokens, err := lexer.Tokenize("", removed)
 			if err != nil {
@@ -254,7 +271,7 @@ func (source *sourceFile) render(pipeline string, sinks []string, fresh *sourceF
 				cursor = item.End
 			}
 		}
-		byID[part.sink] = part
+		byID[sink] = part
 		headers[part] = trailer
 		trailer = part.end
 	}
