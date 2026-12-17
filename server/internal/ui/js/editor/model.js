@@ -111,9 +111,9 @@ export function removeNode(doc, id, { rejoin = false } = {}) {
 }
 
 // edgePoints returns the four points of the curve that draws an edge.
-export function edgePoints(doc, edge) {
-  const from = nodeById(doc, edge.from);
-  const to = nodeById(doc, edge.to);
+export function edgePoints(nodes, edge) {
+  const from = nodes.get(edge.from);
+  const to = nodes.get(edge.to);
   if (!from || !to) return null;
   const start = portPosition(from, edge.from_port, 'out');
   const end = portPosition(to, edge.to_port, 'in');
@@ -130,6 +130,10 @@ export function curve(points) {
 export function hitTest(doc, x, y) {
   for (let index = doc.nodes.length - 1; index >= 0; index--) {
     const node = doc.nodes[index];
+    // Reject distant nodes before looking up their ports.
+    const reach = PORT_RADIUS + 6;
+    if (x < node.position.x - reach || x > node.position.x + NODE_WIDTH + reach ||
+        y < node.position.y - reach || y > node.position.y + NODE_HEIGHT + reach) continue;
     for (const port of outputPorts(node)) {
       const at = portPosition(node, port.name, 'out');
       if ((at.x - x) ** 2 + (at.y - y) ** 2 <= (PORT_RADIUS + 6) ** 2) return { node, port: port.name, side: 'out' };
@@ -160,16 +164,19 @@ export function summary(node) {
 export function order(doc) {
   const incoming = new Map(doc.nodes.map((node) => [node.id, []]));
   for (const edge of doc.edges) if (incoming.has(edge.to)) incoming.get(edge.to).push(edge.from);
-  const done = new Set();
-  const out = [];
-  const visit = (id, guard) => {
-    if (done.has(id) || guard.has(id)) return;
-    guard.add(id);
-    for (const upstream of incoming.get(id) || []) visit(upstream, guard);
-    guard.delete(id);
-    done.add(id);
-    out.push(id);
-  };
-  for (const node of doc.nodes) visit(node.id, new Set());
-  return out;
+  const visited = new Set();
+  const result = [];
+  // A deep chain must not depend on the browser's recursion limit.
+  for (const node of doc.nodes) {
+    const pending = [{ id: node.id }];
+    while (pending.length) {
+      const { id, ready } = pending.pop();
+      if (ready) { result.push(id); continue; }
+      if (visited.has(id) || !incoming.has(id)) continue;
+      visited.add(id);
+      pending.push({ id, ready: true });
+      for (const upstream of incoming.get(id).toReversed()) pending.push({ id: upstream });
+    }
+  }
+  return result;
 }

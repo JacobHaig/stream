@@ -10,6 +10,7 @@ import { h, clear, debounce } from '../util.js';
 import * as api from '../api.js';
 import { confirmDialog, highlightSQL, icon, toast } from '../components.js';
 import { NODE_WIDTH, NODE_HEIGHT, setCatalog, kinds, nodeById, kindOf, editable, summary } from '../editor/model.js';
+import { commands } from '../editor/commands.js';
 import { createCanvas } from '../editor/canvas.js';
 import { createChanges } from '../editor/changes.js';
 import { createPanel } from '../editor/panel.js';
@@ -42,6 +43,7 @@ export async function mount(ctx) {
     h('strong', null, pipeline),
     health, trouble, status,
     h('span', { class: 'spacer' }),
+    h('button', { class: 'btn', title: 'Ctrl+K · Add, find and edit steps', onclick: () => openCommands() }, 'Commands'),
     h('button', { class: 'btn', id: 'ed-undo-btn', title: 'Ctrl+Z' }, icon('undo'), 'Undo'),
     h('button', { class: 'btn', id: 'ed-redo-btn', title: 'Ctrl+Shift+Z' }, icon('redo'), 'Redo'),
     h('button', { class: 'btn', id: 'ed-tidy-btn', title: 'Lay the steps out in the order rows flow' }, icon('tidy'), 'Tidy'),
@@ -174,6 +176,7 @@ export async function mount(ctx) {
   // ---- canvas and panel ----------------------------------------------
 
   const canvas = createCanvas(stage, document, {
+    onStatus: say,
     onChange(what) { say(what); schedule(); },
     onSelect(id) { panel.show(id ? nodeById(canvas.state.doc, id) : null, lastResult); },
     onOpenPanel() { panelDock.open(); panel.focusFirstField(); },
@@ -185,18 +188,15 @@ export async function mount(ctx) {
       // Moving focus to Changes can fire change after the last input.
       // A duplicate notification must not cancel the check we just started.
       if (!node || node.fields[field] === value) return;
-      if (!typingNode || typingNode !== id + '.' + field) {
-        canvas.recordField(id, field, node.fields[field] || '');
-        typingNode = id + '.' + field;
-        setTimeout(() => { typingNode = null; }, 600);
-      }
+      canvas.recordField(id, field, node.fields[field]);
       node.fields[field] = value;
       canvas.drawNode(node);
       schedule();
     },
     onPreview(id) { preview(id); },
     onDelete(id) { canvas.select(id); canvas.deleteSelected(); },
-    onEscape() { canvas.focus(); },
+    onEscape() { canvas.focus(canvas.state.selected); stage.scrollIntoView({ block: 'nearest' }); },
+    onConnect(port) { openCommands('input', port); },
     // wiredTo names, per input port, the step wired to it.
     wiredTo(id) {
       const named = {};
@@ -206,7 +206,7 @@ export async function mount(ctx) {
       return named;
     },
   });
-  let typingNode = null;
+
 
   const start = h('button', { class: 'btn ed-start', onclick: () => {
     paletteDock.open();
@@ -283,7 +283,15 @@ export async function mount(ctx) {
     }
     const placed = wrong.find((problem) => problem.node);
     health.disabled = !placed;
-    health.onclick = placed ? () => canvas.focus(placed.node) : null;
+    health.onclick = placed ? () => {
+      canvas.focus(placed.node);
+      panelDock.open();
+      const field = [...panelHost.querySelectorAll('[data-owner]')].find(control => control.dataset.field === placed.field);
+      if (field) {
+        field.focus();
+        if (placed.span && field.selectionStart != null) field.setSelectionRange(...placed.span);
+      } else panelHost.scrollIntoView({ block: 'nearest' });
+    } : null;
     health.style.cursor = placed ? 'pointer' : '';
   }
 
@@ -316,8 +324,27 @@ export async function mount(ctx) {
     conflicted: () => !conflict.hidden,
   } : null);
   saveButton.before(changes.button);
+  const openCommands = commands(el, canvas, {
+    add: kind => palette.querySelector('[data-kind="' + kind.name + '"]').click(),
+    check: () => changes.button.click(),
+    save: () => saveButton.click(),
+    edit: () => { panelDock.open(); panel.focusFirstField(); },
+    preview,
+  });
+  function shortcut(event) {
+    if (!(event.ctrlKey || event.metaKey) || event.isComposing || destroyed || el.querySelector('dialog[open]')) return;
+    const key = event.key.toLowerCase();
+    if (key === 'k' || key === 'f') {
+      event.preventDefault();
+      openCommands(key === 'k' ? 'commands' : 'find');
+    } else if (key === 'z' && el.contains(event.target) && !stage.contains(event.target)) {
+      event.preventDefault();
+      if (event.shiftKey) canvas.redo(); else canvas.undo();
+    }
+  }
+  window.addEventListener('keydown', shortcut);
   el.addEventListener('keydown', (event) => {
-    if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey)) return;
+    if (event.target.closest('dialog') || event.key !== 'Enter' || !(event.ctrlKey || event.metaKey)) return;
     event.preventDefault();
     event.stopPropagation();
     if (!event.repeat) changes.button.click();
@@ -476,6 +503,8 @@ export async function mount(ctx) {
     destroy() {
       destroyed = true;
       window.removeEventListener('beforeunload', warnBeforeLeaving);
+      window.removeEventListener('keydown', shortcut);
+      canvas.destroy();
       rows.destroy();
       changes.destroy();
       events?.close();

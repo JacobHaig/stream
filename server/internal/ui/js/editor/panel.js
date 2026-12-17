@@ -22,6 +22,10 @@ export function createPanel(host, handlers) {
   // from the planner, and a redraw must not shut it.
   let browsing = null;
 
+  host.addEventListener('keydown', event => {
+    if (event.key === 'Escape') { event.preventDefault(); handlers.onEscape(); }
+  });
+
   function draw() {
     const typing = whereTheCaretIs();
     clear(host);
@@ -105,26 +109,14 @@ export function createPanel(host, handlers) {
       return h('div', { class: 'ed-columns-in' },
         h('p', { class: 'ed-over' }, 'This step reads files, so it has no columns coming in.'));
     }
-    if (kind.inputs.length > 1) return inputsOf(kind, columns);
-    if (!columns.length) {
-      return h('div', { class: 'ed-columns-in' },
-        h('p', { class: 'ed-over' }, 'No columns reach this step yet. Connect it to a step that produces rows.'));
-    }
-    return h('div', { class: 'ed-columns-in' },
-      h('div', { class: 'ed-columns-label' }, `Columns in (${columns.length})`),
-      columnList(columns));
-  }
-
-  // inputsOf lists each input of a step that takes several, with the step
-  // wired to it, or with the port's own hint while nothing is.
-  function inputsOf(kind, columns) {
     const wiredTo = handlers.wiredTo(node.id);
     return h('div', { class: 'ed-columns-in ed-inputs' },
       h('div', { class: 'ed-columns-label' }, 'Inputs'),
       kind.inputs.map((port) => {
         const feeder = wiredTo[port.name];
         return h('div', { class: 'ed-input' + (feeder ? '' : ' ed-input-open'), 'data-port': port.name },
-          h('b', null, port.label),
+          h('button', { class: 'btn sm', type: 'button', onclick: () => handlers.onConnect(port),
+            'aria-label': 'Connect ' + port.label }, port.label + (feeder ? ' · Change' : ' · Connect')),
           feeder
             ? h('span', null, feeder)
             : h('span', { class: 'ed-input-hint' }, port.hint || 'Nothing is connected here yet.'));
@@ -196,7 +188,7 @@ export function createPanel(host, handlers) {
     // before the list's own, so it sees the list as it was.
     let completion = null;
     input.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape' && !(completion && completion.isOpen())) handlers.onEscape();
+      if (event.key === 'Escape' && completion?.isOpen()) event.stopPropagation();
     });
 
     if (isCode(spec)) completion = attachCompletion(row, input, spec, found);
