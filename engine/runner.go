@@ -55,6 +55,7 @@ func retryable(err error) bool {
 		errors.As(err, &ge),
 		errors.Is(err, dataflow.ErrNotAppendOnly),
 		errors.Is(err, dataflow.ErrSnapshotMismatch),
+		errors.Is(err, dataflow.ErrSumOverflow),
 		errors.Is(err, storage.ErrSyncFailed),
 		errors.Is(err, context.Canceled),
 		errors.Is(err, context.DeadlineExceeded):
