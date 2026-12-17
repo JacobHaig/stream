@@ -1,9 +1,9 @@
 # table-expectations
 
-Data quality rules (expectations) on a table, with the three policies:
-warn, drop and fail. The program prints how many rows passed and failed
-each rule, then shows that a failing row stops the update and writes
-nothing.
+This example uses three expectation policies on a table. It prints how
+many rows passed and failed each rule, then shows how a failing row stops
+the epoch before commit. For the quarantine policy, see
+[table-quality-gates](../table-quality-gates/).
 
 ```sh
 go run ./examples/table-expectations              # from the repo root
@@ -25,7 +25,7 @@ pipeline.StreamingTable("orders", orders,
 |---|---|---|
 | `stream.Warn` | is kept, and counted | `CONSTRAINT c EXPECT (...)` |
 | `stream.Drop` | is left out, and counted | `... ON VIOLATION DROP ROW` |
-| `stream.Fail` | stops the update; nothing of it is written | `... ON VIOLATION FAIL UPDATE` |
+| `stream.Fail` | stops the update before the epoch commits | `... ON VIOLATION FAIL UPDATE` |
 
 The condition is SQL text or an expression (`stream.Col("amount").Gt(0)`).
 The counts come from the engine's status, `e.Status()[i].Tables[j].Expectations`;

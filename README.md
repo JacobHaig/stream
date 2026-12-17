@@ -11,6 +11,10 @@ streaming tables, materialized views and CDC tables all run on one incremental
 engine. Output is exactly-once: the engine works in micro-batch epochs with an
 offset log and a commit log.
 
+**Before 1.0**, public APIs, SQL, configuration and stored formats can
+change. An upgrade can require a full refresh. Keep source history
+available for a rebuild. See [ADR-0023](plans/architecture/2026/2026-12.md#adr-0023--make-no-compatibility-promise-before-10-break-apis-formats-and-checkpoints-when-the-cleaner-design-needs-it).
+
 ## Quick start
 
 No Go structs and no declared types: columns are named by strings, and each
@@ -79,9 +83,10 @@ The default policy is `files.EvolveSchema`. To skip individual bad records,
 use `files.IngestMode(files.Permissive)` with `files.SkipBad(files.SkipRecord)`.
 Strict mode remains the default.
 
-Use `files.ReportSkippedTo` for per-record details. Schema sampling does
-not generate reports. Retries and replay can report the same record again,
-so deduplicate by source, file, line and offset when storing reports.
+Use `files.ReportSkippedTo` to receive details of each skipped record,
+segment or file. Schema sampling sends no reports. A reporting error
+fails the read. Retries and replay can report the same input again, so
+deduplicate by source, file, skip unit, line and offset when storing reports.
 
 For both `stream run` and `stream serve`, put shared ingestion settings under
 `defaults` in `stream.yaml`. Each pipeline can override individual keys
@@ -127,11 +132,12 @@ failed attempts. Skips count committed epochs only, grouped by unit.
 ## Data quality gates
 
 A rule on a table is a declared boundary: the table may not publish an
-epoch until its rules clear. The engine computes the epoch, measures the
-rules on that output, and only then writes anything. A rule that refuses
-the epoch leaves every table at the version it already had, writes no
-commit record, and leaves the offsets where they were, so fixing the rule
-or the data and running again reads the same input.
+epoch until its rules clear. A refusal leaves table versions and the
+committed checkpoint unchanged. The engine has already recorded the
+planned input and may have written lineage. A retry expects the original
+files. If you correct one in place, the engine rejects the changed file.
+Preserve the input history before a full refresh, which rebuilds from
+the files that remain. See the [recovery example](examples/guarantees/README.md#recover).
 
 There are two kinds of rule.
 
@@ -143,7 +149,7 @@ is a condition on one row:
 | `stream.Warn` | is kept, and counted | `CONSTRAINT c EXPECT (...)` |
 | `stream.Drop` | is left out, and counted | `... ON VIOLATION DROP ROW` |
 | `stream.Quarantine` | is left out and written to the table's quarantine table | `... ON VIOLATION QUARANTINE` |
-| `stream.Fail` | stops the update; nothing of it is written | `... ON VIOLATION FAIL UPDATE` |
+| `stream.Fail` | stops the update before the epoch commits | `... ON VIOLATION FAIL UPDATE` |
 
 **A table-level gate** (`stream.Gate`, SQL `CONSTRAINT name GATE (...)`) is
 a rule about the table the epoch leaves behind, not about one row:
@@ -184,7 +190,7 @@ record of one file: the result of a join, an aggregate or a `DISTINCT`, or
 a row read from another table. A quarantine table from before these columns
 is refused, and a full refresh of its pipeline rebuilds it.
 
-A gate never rescans the table: it keeps a running figure that the epoch's
+A gate normally keeps a running figure that the epoch's
 delta updates, checkpointed with the table's state, restored after a
 restart, rolled back when an epoch fails, and rebuilt from nothing by a
 full refresh or a recompute by difference. A rule is part of the table's
@@ -204,7 +210,8 @@ See [examples/table-quality-gates](examples/table-quality-gates/) and
 
 ## Read and maintain tables
 
-`stream.ReadSnapshot` still returns a dynamic table as a map of row weights.
+`stream.ReadSnapshot` still returns a snapshot whose `Rows` field maps
+dynamic rows to weights.
 For a limited preview or a specific pipeline epoch, use the table package.
 
 ```go
@@ -212,14 +219,16 @@ writer := table.WriterID{Pipeline: "shop", Table: "orders"}
 snapshot, err := table.Read(ctx, location, table.AtEpoch(writer, epoch), table.Limit(20))
 ```
 
-`snapshot.Total` counts all copies at that version. Omit `Limit` for all
-rows. `Limit(0)` returns no rows. Tables with retractions may require a
-full read even for a small preview.
+The snapshot includes all writers at the last version this writer
+committed through `epoch`. `snapshot.Total` counts all copies at that
+version. Omit `Limit` for all rows. `Limit(0)` returns no rows.
+Tables with retractions may require a full read even for a small preview.
 
 Use `table.ReadTyped[T]` for a typed table. Each distinct row carries its
 weight. Iterate `table.Changes[T]` after a version for signed changes,
 using `row.Row` for dynamic tables. On a change feed, `AtEpoch` selects
-only the named writer's changes through that epoch.
+only the named writer's changes through that epoch. Both historical
+reads and change feeds can fail after log cleanup or vacuum.
 
 In place of `table.Compact`, run `table.Optimize` to pack small files and
 then `table.Checkpoint` to record the live file set. Each operation can
@@ -512,8 +521,8 @@ A contract is checked in three places:
   checked against the rows the table holds already. The first epoch of a
   run checks all of them.
 
-A refused epoch commits nothing: the offsets, the checkpoints and the
-table versions stay where they were. `ON VIOLATION DROP` drops the
+A refused epoch leaves committed offsets, checkpoints and table versions
+unchanged. `ON VIOLATION DROP` drops the
 violating rows and commits the rest instead, and `ON VIOLATION QUARANTINE`
 writes them to the table's quarantine table in the same epoch, each row
 naming the part of the promise it broke. Either way the row never enters the
@@ -593,8 +602,9 @@ fault.
 
 Changing a promised column or the failure mode recomputes the table, the
 way an edited query does, because those decide which rows it keeps.
-Changing the version, the declared keys or an input requirement costs
-nothing: they refuse an epoch or fail a plan, and never remove a row.
+Changing the version, the declared keys or an input requirement alone
+does not recompute the table. Checking new keys reads the stored rows
+and can refuse the epoch.
 
 Changing a contract is classified with the same widening-versus-breaking
 rule the engine uses for a schema change. A compatible change bumps the
@@ -707,11 +717,9 @@ See [examples/run-freshness](examples/run-freshness/).
 
 ## Lineage
 
-Every column of every table says where it comes from, and every committed
-version can say which files it read. Column lineage is derived from the
-definition and costs an epoch nothing. File lineage is recorded as an
-epoch runs, when a pipeline asks for it. Neither can change what a
-pipeline commits.
+Column lineage comes from the pipeline definition. File lineage is
+optional and records reads during an epoch. Neither changes the rows
+a pipeline commits.
 
 ```sh
 stream lineage DIR                         # every table: its columns, and the columns they depend on
@@ -735,24 +743,23 @@ generated column such as an AUTO CDC `__START_AT`, or a live `*`. The
 graph follows a table read by another pipeline into that pipeline's
 sources.
 
-**From the run.** With capture on, each epoch
-leaves beside every table it feeds one small record of the files it read
-for that table — including a file that arrived late, below the watermark.
+**From the run.** With capture on, the engine tries to record each table's
+direct reads, including files that arrived late, below the watermark.
 With `TABLE.COLUMN --version N`, the column trace comes from today's SQL.
 The file list covers the whole table version. Direct inputs match by
 source name, so the report cannot establish an individual row’s origin.
 
-`stream lineage DIR TABLE --version N` then answers from the table's folder
-alone, with no service and no checkpoints. The record is written inside the
-epoch's existing sync group and ordered before anything commits, so it is
-durable with the epoch, adds no flush, and a version in a table's log
-always implies it. Because the epoch's offset range is fixed before the
-epoch runs, a replay after a crash reads the same range and contributes its
-files exactly once.
+`stream lineage DIR TABLE --version N` uses the project to locate the
+table and joins its recorded reads with contract history from the catalog.
+It needs no running service or checkpoints. The engine orders the write
+before the table commit in the same sync group. If the write fails,
+the engine logs a warning and can still commit the data. A report of
+`no recorded reads` can therefore mean the record is missing. The gap
+is permanent. If cleanup of a refused epoch fails, or an older build
+left stale records, a version can also list extra files.
 
-It is off by default: it costs one object per table per epoch, and a
-pipeline that does not ask for it writes exactly what it wrote before. The
-records expire with the table's own log cleanup, so their retention is the
+Capture is off by default. Each record costs one object per table per epoch.
+Records expire with the table's own log cleanup, so their retention is the
 table's — seven days by default. Turn it on in `stream.yaml`, for every
 pipeline or for one:
 

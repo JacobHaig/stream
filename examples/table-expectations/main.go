@@ -1,7 +1,7 @@
-// Command table-expectations shows the three kinds of data quality rules
+// Command table-expectations shows three data quality policies
 // (expectations) on a table: warn keeps a bad row, drop leaves it out, and
 // fail stops the update. It prints the counts of each rule, then shows that
-// a failing row stops the run and writes nothing.
+// a failing row stops the run before the epoch commits.
 //
 //	go run ./examples/table-expectations              # a new temporary folder, removed at the end
 //	go run ./examples/table-expectations -keep        # keep that folder and say where it is

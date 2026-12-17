@@ -69,18 +69,18 @@ and the gate stops the epoch:
 pipeline shop: table orders: gate one_per_order failed: unique(order_id), measured 1 (first duplicate key (101))
 ```
 
-The gate is measured after the epoch is computed and before anything of it
-is written, so **nothing of the refused epoch was published**: order 104,
-which breaks no rule, is not in the table either. A refused epoch is not
-retried, because the same input would be refused the same way.
+The engine checks the gate before committing the epoch. Even order 104,
+which breaks no rule, stays out of the table. The run stops. The planned
+input remains on disk, and replacing a file in place will fail the next
+run. See [how to recover](../guarantees/README.md#recover).
 
-The offsets still point before the batch, so fixing the rule and running
+The committed offsets still point before the batch, so fixing the rule and running
 again reads the same files: change `one_per_order` to `stream.Warn` and
 the next run publishes the batch, duplicate and all, with the breach
 recorded in the epoch's event instead.
 
-A gate never rescans the table. Each one keeps a small running figure that
-the epoch's delta updates, and the figures are part of the table's
-checkpointed state: they are restored with it after a restart, rolled back
-with it when an epoch fails, and rebuilt from nothing by a full refresh or
-a recompute by difference.
+Each gate updates its checkpointed state from the epoch's changes.
+A uniqueness gate tracks each key. The engine restores the state on
+restart and rolls it back on failure. If a definition change keeps
+existing rows under `new_data_only`, the engine can read those rows
+again to rebuild the gate.

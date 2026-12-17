@@ -53,12 +53,12 @@ and contracts can declare column types in SQL.
 | Example | What it shows | Run it |
 |---|---|---|
 | [`table-expectations`](table-expectations/) | Rules that warn, drop or fail, and their counts | `go run ./examples/table-expectations` |
-| [`table-quality-gates`](table-quality-gates/) | A gate stops an epoch before anything is written; held rows go to a quarantine table | `go run ./examples/table-quality-gates` |
+| [`table-quality-gates`](table-quality-gates/) | A gate stops an epoch before commit and a row rule sends held rows to quarantine | `go run ./examples/table-quality-gates` |
 | [`table-materialized-views`](table-materialized-views/) | Aggregates and joins (inner, left, anti), kept up to date as files arrive | `go run ./examples/table-materialized-views` |
 | [`table-schema-evolution`](table-schema-evolution/) | A new column arrives: `SELECT *` gains it, named columns do not, old rows read NULL | `go run ./examples/table-schema-evolution` |
 | [`table-append-flow`](table-append-flow/) | Two sources appended into one streaming table | `go run ./examples/table-append-flow` |
 | [`table-read-back`](table-read-back/) | Reading a stored table: its schema, rows and version history | `go run ./examples/table-read-back` |
-| [`table-lineage`](table-lineage/) | Where each column comes from, before any run, and the exact files behind each version | `go run ./examples/table-lineage` |
+| [`table-lineage`](table-lineage/) | Where each column comes from and which file reads were recorded for each version | `go run ./examples/table-lineage` |
 
 ## Running pipelines
 

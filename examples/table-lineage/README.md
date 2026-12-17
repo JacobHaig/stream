@@ -45,15 +45,15 @@ the other way, which is the question to ask before changing a column.
 one small record of the files it read for that table.
 `lineage.Versions(ctx, location)` reads them back and joins them to
 versions through the table's own log — from the table's folder alone, with
-no pipeline, no checkpoints and no service. The write is ordered inside the
-epoch's existing sync group and placed before anything commits, so a
-version in the log always implies it, and because an epoch's offset range
-is fixed before the epoch runs, a crash and replay of that epoch reads the
-same range and names the same files once.
+no pipeline, no checkpoints and no service. The engine orders the write
+before the table commit in the same sync group. A replay reads the same
+planned input. A write error leaves a warning and can leave a committed
+version with no recorded reads. Cleanup failures after a refusal can leave
+extra files in a report. The list covers the whole version, including files
+whose rows were all rejected.
 
-It is off by default: it costs one object per table per epoch, and a
-pipeline that does not ask for it writes exactly what it wrote before. The
-records expire with the table's own log cleanup. A project of `.sql` files
+Capture is off by default. Each record costs one object per table per epoch.
+Records expire with the table's own log cleanup. A project of `.sql` files
 turns it on with `lineage: { capture: true }` in `stream.yaml`. It covers the
 epochs that run from then on, not the versions already written.
 

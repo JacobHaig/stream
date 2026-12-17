@@ -26,7 +26,7 @@ save a checkpoint.
 flowchart LR
     subgraph user["Front ends"]
         GO["Go API (stream)"] --> P["Logical plan (plan)"]
-        SQL["SQL files (sql/...)"] --> P
+        SQL["SQL files (internal/sql/...)"] --> P
         TY["Typed API (typed)"]
     end
     subgraph runtime["Runtime (erased)"]
@@ -88,13 +88,13 @@ there is one runtime, not one per table kind (ADR-0001).
 | `config/` | Reads `stream.yaml` with our own strict YAML-subset parser: defaults, validation with line numbers, `${VAR}` expansion |
 | `internal/sqlproject/` | Builds the pipelines of a SQL project (folders of `.sql` files and their defaults), shared by the CLI and `server.FromConfig` |
 | `sqlproject/` | One function, `LoadDir`: the pipelines of a project folder, wired to read each other's tables by name, for a program that runs them itself |
-| `internal/cli/` | The `stream` commands: `run`, `validate`, `show`, `serve` |
+| `internal/cli/` | The `stream` commands, including `run`, `validate`, `show`, `serve`, `lineage` and `quarantine` |
 | `cmd/stream/` | The `stream` binary: a thin `main` over `internal/cli` |
 | `internal/scenario/` | Test scenarios (a medallion over four days, three shop pipelines) for the e2e and server tests |
 | `examples/` | Standalone runnable examples, one way to use stream per folder |
 
-**What is public.** A package outside `internal/` is a promise to users
-that it does not break. A package stays public only when a user needs it:
+**What is public.** Before 1.0 even public packages can change without
+compatibility shims (ADR-0023). A package stays public only when a user needs it:
 they import it, or a public signature names its types (for example
 `plan.Source` in `FromSource`, `zset.Batch` in `typed`, `schedule.Trigger`
 in `server.Pipeline`). Everything else lives under `internal/`.
@@ -617,8 +617,10 @@ since then.
 | ADR-0010 | One long-lived process (`stream serve`) with a scheduler, dashboard, API and metrics |
 | ADR-0011 | One full device flush per epoch, with ordering barriers for the writes before it |
 | ADR-0012 | Parallel parts inside operators with output independent of core count; UDFs must be pure |
+| ADR-0013 | Keep a package public only when users need it |
 | ADR-0014 | A third-party module only with an explicit reason and a small tree (superseded by ADR-0015) |
 | ADR-0015 | Each third-party module signed off with its full dependency list; never in the core; no C code |
+| ADR-0023 | No compatibility promise before 1.0. Refuse unreadable formats with recovery guidance |
 
 Full records: [plans/architecture/2026/2026-12.md](../plans/architecture/2026/2026-12.md).
 

@@ -88,8 +88,7 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	//
 	//    stream.Gate is about the table the epoch leaves behind. Its rule
 	//    is unique(columns) or a bound on row_count(). The engine measures
-	//    it after the epoch is computed and before anything of the epoch is
-	//    written, so a gate that does not hold under stream.Fail leaves
+	//    it before committing, so a gate that fails under stream.Fail leaves
 	//    every table at the version it already had.
 	pipeline := stream.NewPipeline("shop", stream.Storage(lake))
 	orders := pipeline.ReadFiles("order_files", landing, stream.JSON)
@@ -134,8 +133,8 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	fmt.Fprintf(out, "\nThe second run failed:\n  %v\n", runErr)
 
 	// 6. Nothing of the refused epoch was published: order 104, which
-	//    breaks no rule, is not in the table either. The offsets still
-	//    point before the batch, so fixing the input or the rule and
+	//    breaks no rule, is not in the table either. The committed offsets
+	//    still point before the batch, so changing the rule and
 	//    running again reads the same files.
 	after, err := stream.ReadSnapshot(ctx, pipeline.TableLocation("orders"))
 	if err != nil {
