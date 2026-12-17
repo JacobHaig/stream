@@ -97,13 +97,16 @@ func bindUnique(gate Gate, call Call, out rel) (dataflow.Gate[row.Row], error) {
 		return dataflow.Gate[row.Row]{}, bindErr("unique() needs at least one column")
 	}
 	evals := make([]func(row.Row) row.Value, len(call.Args))
+	positions := make([]int, len(call.Args))
+	plain := true // every argument is a column as it is
 	columns := make([]string, len(call.Args))
 	for i, arg := range call.Args {
 		bound, err := bindExpr(arg, out)
 		if err != nil {
 			return dataflow.Gate[row.Row]{}, err
 		}
-		evals[i], columns[i] = bound.eval, str(arg)
+		evals[i], columns[i], positions[i] = bound.eval, str(arg), bound.col
+		plain = plain && bound.col >= 0
 	}
 	key := func(stored row.Row) (string, bool) {
 		values := make([]row.Value, len(evals))
@@ -114,6 +117,16 @@ func bindUnique(gate Gate, call Call, out rel) (dataflow.Gate[row.Row], error) {
 			}
 		}
 		return row.Make(values...).Encoding(), true
+	}
+	if plain {
+		// The same key, built from the stored row in one allocation. It
+		// keeps no scratch, because the graphs of a program share it.
+		key = func(stored row.Row) (string, bool) {
+			if row.AnyNull(stored, positions) {
+				return "", false
+			}
+			return row.Key(stored, positions).Encoding(), true
+		}
 	}
 	text := func(encoded string) string {
 		keyRow, err := row.FromEncoding(encoded)

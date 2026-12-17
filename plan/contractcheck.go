@@ -261,14 +261,21 @@ func (guard *KeyGuard) Seed(schema *row.Schema, changes zset.Batch[row.Row]) err
 	return nil
 }
 
+// fold adds the weights of an epoch. The keys of delta share memory with the
+// keys of the whole epoch, so the guard keeps copies of them. Assigning to a
+// key the map has replaces its key too, so that takes a copy as well; but a
+// key that is unique is only ever added and deleted.
 func (guard *KeyGuard) fold(delta map[row.Row]int64) {
 	for key, weight := range delta {
+		if weight == 0 {
+			continue
+		}
 		total := guard.counts[key] + weight
 		if total == 0 {
 			delete(guard.counts, key)
 			continue
 		}
-		guard.counts[key] = total
+		guard.counts[key.Clone()] = total
 	}
 }
 
@@ -283,6 +290,7 @@ func (guard *KeyGuard) Epoch() *KeyEpoch {
 type KeyEpoch struct {
 	guard *KeyGuard
 	delta map[row.Row]int64
+	arena row.Arena // the keys of delta
 }
 
 // Add takes in changes the epoch would commit.
@@ -295,7 +303,7 @@ func (epoch *KeyEpoch) Add(schema *row.Schema, changes zset.Batch[row.Row]) erro
 		return err
 	}
 	for _, change := range changes {
-		epoch.delta[row.Key(change.Row, positions)] += change.Weight
+		epoch.delta[epoch.arena.Key(change.Row, positions)] += change.Weight
 	}
 	return nil
 }
