@@ -3,12 +3,15 @@ package schedule_test
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	stream "github.com/uhstray-io/stream"
+	"github.com/uhstray-io/stream/engine"
 	"github.com/uhstray-io/stream/observe"
 	"github.com/uhstray-io/stream/schedule"
 )
@@ -234,62 +237,106 @@ func TestOnArrivalCoalescesABurst(t *testing.T) {
 	}
 }
 
-// TestOnArrivalRunsUnderASteadyStream: input that never stops changing must
-// not hold an update off forever. After maxSettleWait windows the pipeline
-// runs with what is there, and its rows reach the table.
-//
-// What it waits for is rows in the table, not an update that finished. An
-// update runs epochs back to back until its input is consumed, so while
-// files keep arriving faster than the epochs drain them, the one update
-// that maxSettleWait let through stays running and commits epoch after
-// epoch. Waiting for it to finish would be waiting for the stream to stop.
-func TestOnArrivalRunsUnderASteadyStream(t *testing.T) {
-	l := newLake(t)
-	h := start(t, l, func(ctx context.Context, s *schedule.Service) {
-		mustAdd(t, ctx, s, l.ingest(), schedule.OnArrival(testCheck, testSettle))
-	})
-	startup := h.waitUpdate("ingest", func(u *observe.Update) bool { return u.Cause == observe.CauseStartup }, "the startup update")
+// Hold each commit before the engine plans its next epoch. This lets the
+// test add input at every boundary without replacing the scheduler's event
+// callback or racing a background writer against the engine.
+type commitGate struct {
+	slog.Handler
+	proceed <-chan struct{}
+}
 
-	stop := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for i := 1; ; i++ {
-			select {
-			case <-stop:
-				return
-			case <-time.After(testSettle / 2): // a new file inside every window
-			}
-			dropUnique(t, l, i, 1)
-		}
-	}()
-	defer func() { close(stop); <-done }()
+func (gate commitGate) WithAttrs([]slog.Attr) slog.Handler { return gate }
 
-	// The rows reach the table when an epoch commits; the update that
-	// committed it reaches the dashboard afterwards. So the wait is for
-	// both: rows in the table, and an update past the startup one on the
-	// dashboard to read them from. Its cause is what this test is about,
-	// so the wait does not look at the cause — only at there being an
-	// update to ask.
-	var update *observe.Update
-	waitFor(t, "rows in the table, and the update that wrote them on the dashboard", func() bool {
-		if len(rowsSoFar(l)) == 0 {
-			return false
-		}
-		pipeline, known := h.svc.Snapshot("ingest")
-		if !known {
-			return false
-		}
-		update = pipeline.CurrentUpdate
-		if update == nil {
-			update = pipeline.LastUpdate
-		}
-		return update != nil && update.ID > startup.ID
-	})
-
-	if update.Cause != observe.CauseNewData {
-		t.Errorf("the rows came from %v, want an update caused by new data", update)
+func (gate commitGate) Handle(_ context.Context, record slog.Record) error {
+	if record.Message == "engine: "+string(engine.EventEpochCommitted) {
+		<-gate.proceed
 	}
+	return nil
+}
+
+func TestOnArrivalRunsUnderASteadyStream(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lake := newLake(t)
+		proceed := make(chan struct{})
+		defer close(proceed)
+		logger := slog.New(commitGate{quiet().Handler(), proceed})
+		harness := start(t, lake, func(ctx context.Context, service *schedule.Service) {
+			mustAdd(t, ctx, service, lake.ingest(), schedule.OnArrival(testCheck, testSettle))
+		}, schedule.EngineOptions(engine.Logger(logger)))
+		service := harness.svc
+		startup := harness.waitUpdate("ingest", func(update *observe.Update) bool {
+			return update.Cause == observe.CauseStartup
+		}, "startup")
+		synctest.Wait()
+
+		// Change the offset twice per window. The first check after
+		// ten windows must start an update even as the input changes.
+		initial, _ := service.Snapshot("ingest")
+		if initial.NextCheck == nil {
+			t.Fatal("no arrival check scheduled")
+		}
+		deadline := initial.NextCheck.Add(10 * testSettle)
+		const files = 21
+		for index := 1; index <= files; index++ {
+			dropUnique(t, lake, index, 1)
+			if index < files {
+				time.Sleep(testSettle / 2)
+				synctest.Wait()
+			}
+		}
+		before, _ := service.Snapshot("ingest")
+		if before.CurrentUpdate != nil || before.LastUpdate == nil || before.LastUpdate.ID != startup.ID {
+			t.Fatal("started an update before ten windows of changing input")
+		}
+		time.Sleep(time.Until(deadline))
+		synctest.Wait()
+		running, _ := service.Snapshot("ingest")
+		update := running.CurrentUpdate
+		if update == nil || update.Cause != observe.CauseNewData || update.ID <= startup.ID {
+			t.Fatalf("want a new data update after ten windows, got %+v", update)
+		}
+
+		// Pause holds the next update. As long as each epoch finds more
+		// work the current update continues, even with pause requested.
+		if err := service.Pause("ingest"); err != nil {
+			t.Fatal(err)
+		}
+		const extra = 3
+		for index := 1; index <= extra; index++ {
+			dropUnique(t, lake, files+index, 1)
+			select {
+			case proceed <- struct{}{}:
+			default:
+				t.Fatalf("expected commit %d", index)
+			}
+			synctest.Wait()
+			snapshot, _ := service.Snapshot("ingest")
+			if !snapshot.Paused || snapshot.CurrentUpdate == nil || snapshot.CurrentUpdate.ID != update.ID {
+				t.Fatalf("lost running update %d under steady input: %+v", update.ID, snapshot)
+			}
+		}
+		// Stop supplying files. The update now drains and pause takes effect.
+		select {
+		case proceed <- struct{}{}:
+		default:
+			t.Fatal("expected the final commit")
+		}
+		synctest.Wait()
+		paused, _ := service.Snapshot("ingest")
+		last := paused.LastUpdate
+		if paused.State != observe.PipelinePaused || last == nil || last.ID != update.ID || last.State != observe.UpdateCompleted || last.Rows != files+extra {
+			t.Fatalf("after drain: pipeline %s, last update %+v", paused.State, last)
+		}
+		rows := snapshotRows(t, lake)
+		if len(rows) != files+extra {
+			t.Fatalf("got %d distinct rows, want %d", len(rows), files+extra)
+		}
+		for row, copies := range rows {
+			if copies != 1 {
+				t.Errorf("row %s has %d copies", row, copies)
+			}
+		}
+	})
 }
 
 // TestOnArrivalIsExactlyOnceAcrossARestart stops the service while files
