@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Dashboard refresh checks</title>
+<p id="result">Checking…</p>
+<main>Initial results</main>
+<script type="module">
+import { liveReloader } from '../js/pages/live.js';
+
+const host = document.querySelector('main');
+const result = document.querySelector('#result');
+let release;
+const delayed = new Promise(resolve => { release = resolve; });
+let calls = 0;
+const live = liveReloader(async () => {
+  const version = ++calls;
+  if (version === 1) await delayed;
+  if (version === 3) throw Error('Offline');
+  host.textContent = String(version);
+}, { host });
+try {
+  const pending = [live.now(), live.now(), live.now()];
+  release();
+  await Promise.all(pending);
+  if (calls !== 2 || host.textContent !== '2') throw Error('Slow refresh overwrote newer results');
+  await live.now();
+  if (!document.querySelector('.refresh-warning') || host.textContent !== '2') throw Error('Lost previous results');
+  await live.now();
+  if (document.querySelector('.refresh-warning') || host.textContent !== '4') throw Error('Retry did not recover');
+  result.textContent = 'PASS';
+} catch (error) {
+  result.textContent = 'FAIL ' + error.message;
+  throw error;
+} finally {
+  live.destroy();
+}
+</script>

@@ -21,18 +21,35 @@ export function repaint(host, draw) {
 
 export function liveReloader(load, o = {}) {
   let pending = false, timer = null, last = 0, dead = false;
-  let warning, latest = 0;
+  let warning, loading = false, again = false;
   const minGap = o.minGap || 1200;
   const run = async () => {
     if (dead) return;
-    const request = ++latest;
     clearTimeout(timer);
-    pending = false; last = Date.now();
+    pending = false;
+    // Each page paints inside load(). Keep one request in flight and
+    // combine triggers during it into one read of the latest state.
+    if (loading) {
+      again = true;
+      return;
+    }
+    loading = true;
+    try {
+      do {
+        again = false;
+        last = Date.now();
+        await refresh();
+      } while (again && !dead);
+    } finally {
+      loading = false;
+    }
+  };
+  async function refresh() {
     try {
       await load();
-      if (request === latest) warning?.remove();
+      warning?.remove();
     } catch (error) {
-      if (dead || request !== latest) return;
+      if (dead || again) return;
       if (!o.host) { console.warn('reload failed', error); return; }
       if (!warning) warning = h('div', { class: 'warn-box refresh-warning', role: 'alert' },
         h('div', null, h('strong', null, 'Refresh failed. Showing the last available data.'), h('div')),
@@ -40,7 +57,7 @@ export function liveReloader(load, o = {}) {
       warning.firstElementChild.lastElementChild.textContent = error.message;
       if (!warning.isConnected) o.host.before(warning);
     }
-  };
+  }
   const schedule = () => {
     if (pending || dead) return;
     pending = true;
