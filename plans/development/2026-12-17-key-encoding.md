@@ -66,6 +66,11 @@ time. Other work was running on the machine.
 - **What is left:** the output row of each operator, and for a new key its
   bag, its rows and its copy.
 
+The table predates both the atomic counter and the integration change
+to use Go type assertions for interface keys. The integrated code passes
+the allocation ceilings and the copied-arena, disk cache and dirty-key
+retention tests.
+
 The atomic count of the arena came later and is not in the table. It costs
 about 3 ns a key when only keys are built: 23.8 [22.7–26.6] → 27.1 [26.5–28.2]
 ns, five runs a side, one side after the other. `BenchmarkKeyShapes` against

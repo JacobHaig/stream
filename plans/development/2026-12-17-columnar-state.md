@@ -131,4 +131,6 @@ same order.
 ## Still open
 
 - The AUTO CDC target on Windows with 24 cores.
-- SCD type 2 tables still keep their keys in a Go map.
+
+The later [key changes](2026-12-17-key-encoding.md) moved SCD type 2
+keys to the append-only table used by type 1.
