@@ -422,9 +422,10 @@ func TestChunkedBadRecordLineNumbers(t *testing.T) {
 	}
 	put(t, bucket, "bad.jsonl", strings.Join(lines, "\n")+"\n")
 
-	var skipped []*files.BadRecordError
+	var skipped []*files.SkippedInput
 	src := files.Rows("bad", dir, files.JSON, files.MemoryBound(chunkBound),
-		files.SkipBadRecords(func(bad *files.BadRecordError) { skipped = append(skipped, bad) }))
+		files.IngestMode(files.Permissive),
+		files.ReportSkippedTo(skipReport(func(bad *files.SkippedInput) { skipped = append(skipped, bad) })))
 	rows, _, _ := readAllRows(t, src)
 	if len(rows) != 199 {
 		t.Fatalf("read %d rows, want 199 (one record is bad)", len(rows))

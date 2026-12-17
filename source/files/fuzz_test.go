@@ -44,7 +44,7 @@ import (
 //     source away and starts again at every epoch boundary gives, which is
 //     what a crashed process that comes back with nothing but its offsets
 //     does. checkEveryProperty holds this.
-//  4. With files.SkipBadRecords, the rows of the chunked path are a subset
+//  4. In permissive record mode, the rows of the chunked path are a subset
 //     of the rows of the fast path over the same bytes. checkEveryProperty
 //     holds this.
 //  5. What a run holds in memory follows the bound, not the size of the
@@ -54,7 +54,7 @@ import (
 // Two defects were found here and fixed, and the inputs that found them
 // are in the corpus so that they stay fixed. A CSV value that did not fit
 // its column was reported at line 1 rather than at its own line, so
-// SkipBadRecords refused to skip it (an error on the header line is never
+// SkipRecord refused to skip it (an error on the header line is never
 // skipped) and the whole epoch failed while the chunked path read every
 // chunk before it: TestAValueThatDoesNotFitIsSkipped is that one in five
 // lines of CSV. And the prefix a CSV chunk was decoded with stopped at the
@@ -412,7 +412,7 @@ func checkEveryProperty(t *testing.T, sample corruptFile) {
 // reading in chunks: it is a plain whole-file read.
 //
 // A file holds one record whose id is not a number, and the schema says
-// that column is an integer. SkipBadRecords says such a record is dropped
+// that column is an integer. SkipRecord says such a record is dropped
 // and the rest of the file is read, and that the record is reported at the
 // line it starts on. Both formats must do exactly that. CSV used to report
 // the record at line 1, which is the header line, and decodeSkipping never
@@ -446,10 +446,11 @@ func TestAValueThatDoesNotFitIsSkipped(t *testing.T) {
 				t.Fatal(err)
 			}
 			put(t, bucket, shape.key, shape.content)
-			var reported []*files.BadRecordError
+			var reported []*files.SkippedInput
 			source := files.Rows("small", dir, shape.format, files.MemoryBound(wholeBound),
 				files.WithSchema(generatedSchema),
-				files.SkipBadRecords(func(bad *files.BadRecordError) { reported = append(reported, bad) }))
+				files.IngestMode(files.Permissive),
+				files.ReportSkippedTo(skipReport(func(bad *files.SkippedInput) { reported = append(reported, bad) })))
 			upto, err := source.Latest(t.Context(), nil)
 			if err != nil {
 				t.Fatalf("one record that cannot decode failed the whole epoch instead of being skipped: %v", err)
@@ -507,9 +508,8 @@ func (how readPlan) open(dir string, skipped *atomic.Int64) *files.RowsSource {
 		options = append(options, files.WithSchema(how.schema))
 	}
 	if how.skip {
-		// The callback is called from several goroutines, and counting
-		// there checks that it never panics either.
-		options = append(options, files.SkipBadRecords(func(*files.BadRecordError) { skipped.Add(1) }))
+		options = append(options, files.IngestMode(files.Permissive),
+			files.ReportSkippedTo(skipReport(func(*files.SkippedInput) { skipped.Add(1) })))
 	}
 	return files.Rows("damaged", dir, how.format, options...)
 }
@@ -745,7 +745,7 @@ func resumeSkipping(ctx context.Context, t *testing.T, dir string, from []byte) 
 	t.Helper()
 	var rows []string
 	source := files.Rows("resumed", dir, files.JSON, files.MemoryBound(chunkBound),
-		files.WithSchema(generatedSchema), files.SkipBadRecords(func(*files.BadRecordError) {}))
+		files.WithSchema(generatedSchema), files.IngestMode(files.Permissive))
 	for range maxFuzzEpochs {
 		upto, err := source.Latest(ctx, from)
 		if err != nil {

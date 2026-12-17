@@ -86,6 +86,11 @@ func (skip SkipMode) String() string {
 
 // SkipBad sets how much input Permissive leaves out around a failure. It
 // does nothing in Strict mode, where nothing is left out.
+//
+// The default, SkipRecord, blanks the line where the decode error starts
+// and retries decoding. Errors without a line number, CSV header errors
+// and forbidden schema changes still fail the epoch. SkipReporter counts
+// skipped records. Use ReportSkippedTo for details of each one.
 func SkipBad(skip SkipMode) Option { return func(cfg *config) { cfg.skipMode = skip } }
 
 // DefaultChunkRetries is how often a unit of input that failed is read

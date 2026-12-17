@@ -139,7 +139,7 @@ func (x *csvRows) start() error {
 		if conflictLine > 0 && errors.Is(err, row.ErrTypeConflict) {
 			// A cell that does not fit its column is one bad record, and
 			// the record is the one the reader names, so that skipping it
-			// (files.SkipBadRecords) drops that record and nothing else.
+			// (files.SkipRecord) drops that record and nothing else.
 			return x.fail(conflictLine, err)
 		}
 		return x.fail(1, err)

@@ -171,7 +171,12 @@
 // before the ingestion gives up on it (ChunkRetries). Input that the schema
 // cannot take fails the ingestion in both modes.
 //
+// To skip individual bad records, use IngestMode(Permissive). SkipRecord
+// is the default unit. Add ReportSkippedTo to receive each skipped input.
+//
 // Evolve sets how Rows handles new fields and when the schema may change.
+// For example, Evolve(row.AddNewColumns, GrowSchemaOnce) lets the source
+// add columns during the first load and fixes the schema after that.
 //
 // Every row is a change with weight +1: the source is append-only.
 package files
@@ -209,7 +214,6 @@ type config struct {
 	settle   time.Duration
 	glob     string
 	open     storage.Opener
-	onSkip   func(*BadRecordError)
 
 	// What the ingestion does with input it cannot read (ingest.go).
 	ingestMode Mode
@@ -303,28 +307,6 @@ func (c *config) openBucket(ctx context.Context, url string) (storage.Bucket, er
 // A malformed pattern makes Latest fail.
 func Glob(pattern string) Option { return func(c *config) { c.glob = pattern } }
 
-// SkipBadRecords makes the source skip records that cannot be decoded,
-// instead of failing the epoch (the default). onSkip, if not nil, is called
-// for each skipped record; use it to log them. It can be called from
-// several goroutines, and again for the same record when the engine replays
-// an epoch.
-//
-// A skipped record is lost data, so the source always counts it, callback
-// or not: the source implements SkipReporter, whose Skipped method reports
-// how many records the last epoch dropped, how many were dropped in all,
-// and the last of them. The count is what makes a dropped record impossible
-// to miss; the callback is for the detail of each one.
-//
-// A skipped record is the line where the decode error starts: the source
-// blanks that line and decodes the file again. This suits JSON Lines and CSV
-// records on one line. An error that has no line number, and for CSV an
-// error on the first line of the file (the header), still fails the epoch.
-func SkipBadRecords(onSkip func(*BadRecordError)) Option {
-	return func(cfg *config) {
-		cfg.ingestMode, cfg.skipMode, cfg.onSkip = Permissive, SkipRecord, onSkip
-	}
-}
-
 // BadRecordError reports a record that could not be decoded: the file, the
 // 1-based line where the record starts (0 if unknown) and the cause, which
 // is usually a *format.DecodeError.
@@ -384,7 +366,7 @@ var (
 
 func (s *source[T]) Name() string { return s.name }
 
-// Skipped implements SkipReporter: the records SkipBadRecords dropped.
+// Skipped implements SkipReporter: the input this source skipped.
 func (src *source[T]) Skipped() SkipStats { return src.skips.stats() }
 
 // AppendOnly implements stream.AppendOnlySource: file rows are only added.
@@ -732,7 +714,7 @@ func (src *source[T]) readEpoch(ctx context.Context, from, upto typed.Offset, em
 	if len(files) == 0 {
 		return nil
 	}
-	skips := skipCounter{onSkip: src.cfg.onSkip}
+	var skips skipCounter
 	skips.reportRecordsTo(ctx, src.cfg, &src.skips, src.name)
 	for len(files) > 0 {
 		plan := nextReadPlan(src.cfg, src.codec.Name(), files)
@@ -863,8 +845,7 @@ func (src *source[T]) readPiece(ctx context.Context, bucket storage.Bucket, rng 
 	if err != nil {
 		return nil, err
 	}
-	cfg := src.cfg
-	cfg.onSkip = func(bad *BadRecordError) {
+	skipped := func(bad *BadRecordError) {
 		shiftLines(bad, int(shift))
 		skips.add(bad)
 	}
@@ -872,7 +853,7 @@ func (src *source[T]) readPiece(ctx context.Context, bucket storage.Bucket, rng 
 	timings, started := filetiming.Start()
 	err = readUnit(ctx, src.cfg, &src.skips, func() error {
 		rows = nil
-		err := decodeSkipping(rng.file.Key, data, src.codec.Name() == "csv", cfg, func(data []byte) error {
+		err := src.cfg.decodeSkipping(rng.file.Key, data, src.codec.Name() == "csv", skipped, func(data []byte) error {
 			var err error
 			rows, err = decodeAll(src.codec, data)
 			return err
@@ -913,11 +894,9 @@ func (s *source[T]) readFile(ctx context.Context, b storage.Bucket, f fileEntry,
 	if err != nil {
 		return nil, err
 	}
-	cfg := s.cfg
-	cfg.onSkip = skipped
 	var rows []T
 	timings, started := filetiming.Start()
-	err = decodeSkipping(f.Key, data, s.codec.Name() == "csv", cfg, func(data []byte) error {
+	err = s.cfg.decodeSkipping(f.Key, data, s.codec.Name() == "csv", skipped, func(data []byte) error {
 		var err error
 		rows, err = decodeAll(s.codec, data)
 		return err
@@ -977,13 +956,13 @@ func fetchBytes(ctx context.Context, bucket storage.Bucket, file fileEntry, erro
 }
 
 // decodeSkipping runs decode on data. On a decode error it applies the
-// bad-record policy: by default the error is returned as a *BadRecordError;
-// with SkipBadRecords the bad line is blanked and decode runs again on the
-// whole file. header says the first line of the file is a header (CSV),
+// bad-record policy. By default it returns a *BadRecordError.
+// In permissive mode with SkipRecord it blanks the bad line and retries.
+// header says the first line of the file is a header (CSV),
 // whose errors are never skipped. Errors that are not about one record
 // (no line number, or a new column under FailOnNewColumns) are never
 // skipped either.
-func decodeSkipping(key string, data []byte, header bool, cfg config, decode func([]byte) error) error {
+func (cfg *config) decodeSkipping(key string, data []byte, header bool, skipped func(*BadRecordError), decode func([]byte) error) error {
 	for {
 		err := decode(data)
 		if err == nil {
@@ -1001,8 +980,8 @@ func decodeSkipping(key string, data []byte, header bool, cfg config, decode fun
 		if data, ok = blankLine(data, bad.Line); !ok {
 			return bad
 		}
-		if cfg.onSkip != nil {
-			cfg.onSkip(bad)
+		if skipped != nil {
+			skipped(bad)
 		}
 	}
 }

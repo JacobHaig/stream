@@ -181,7 +181,7 @@ func (s *RowsSource) Name() string { return s.name }
 // source without one keeps no read set (see readset.go).
 func (src *RowsSource) UseCheckpointArea(bucket storage.Bucket) { src.set.use(bucket) }
 
-// Skipped implements SkipReporter: the records SkipBadRecords dropped. The
+// Skipped implements SkipReporter: the input this source skipped. The
 // files read to infer the initial schema are not counted; their records are
 // counted when an epoch reads them.
 func (src *RowsSource) Skipped() SkipStats { return src.skips.stats() }
@@ -312,7 +312,7 @@ func (s *RowsSource) initialSchema(ctx context.Context) (*row.Schema, error) {
 	if err != nil {
 		return nil, err
 	}
-	schema, err := s.decodeFiles(ctx, b, row.MustSchema(), row.AddNewColumns, files, s.cfg.onSkip, func([]row.Row, []Origin) {}, true)
+	schema, err := s.decodeFiles(ctx, b, row.MustSchema(), row.AddNewColumns, files, nil, func([]row.Row, []Origin) {}, true)
 	if err != nil {
 		return nil, err
 	}
@@ -375,7 +375,7 @@ func (src *RowsSource) latest(ctx context.Context, from []byte, limited config) 
 		ctx = planned.Context(ctx)
 		defer func() { counts.Retries.Add(planned.Retries.Load()) }()
 	}
-	skips := skipCounter{onSkip: src.cfg.onSkip}
+	var skips skipCounter
 	skips.reportRecordsTo(ctx, src.cfg, &src.skips, src.name)
 	var batch decodedRows
 	var end *row.Schema
@@ -444,7 +444,7 @@ func (src *RowsSource) scanSchema(ctx context.Context, bucket storage.Bucket, pl
 	// the exception, because the scan really does retry a backend that
 	// fails, and a count of them that left those out would be wrong.
 	cfg := src.cfg
-	cfg.quarantine, cfg.onSkip = nil, nil
+	cfg.quarantine = nil
 	end := base
 	err := plan.pieces(ctx, bucket, cfg, src.format.Name, &src.skips, src.errorf, func(rng fileRange, body []byte) error {
 		after := end
@@ -747,7 +747,7 @@ func (src *RowsSource) readEpoch(ctx context.Context, from, upto []byte, emit fu
 		if err != nil {
 			return err
 		}
-		skips := skipCounter{onSkip: src.cfg.onSkip}
+		var skips skipCounter
 		skips.reportRecordsTo(ctx, src.cfg, &src.skips, src.name)
 		evolved := end.Base
 		var batch decodedRows
@@ -950,7 +950,7 @@ func sameSchema(a, b *row.Schema) bool {
 
 // decodeFile reads one file from schema in the given mode and returns its
 // rows and the evolved schema, applying the bad-record policy. Skipped
-// records are passed to skipped (and not to the onSkip option).
+// records are passed to skipped in file order.
 func (s *RowsSource) decodeFile(ctx context.Context, b storage.Bucket, f fileEntry, schema *row.Schema, mode row.Evolution, skipped func(*BadRecordError), prefixOnly bool, origins *[]Origin) ([]row.Row, *row.Schema, error) {
 	if prefixOnly && s.cfg.splits(f.Size, s.format.Name) {
 		// Inferring a schema from a file larger than the node may hold
@@ -1055,8 +1055,6 @@ func (s *RowsSource) badRecord(err error) error {
 // of it) from schema in the given mode, and returns its rows and the
 // evolved schema, applying the bad-record policy (see decodeSkipping).
 func (s *RowsSource) decodeData(key string, data []byte, schema *row.Schema, mode row.Evolution, skipped func(*BadRecordError), offset int64, origins *[]Origin) ([]row.Row, *row.Schema, error) {
-	cfg := s.cfg
-	cfg.onSkip = skipped
 	opts := append([]format.RowsOption{format.WithSchema(schema), format.WithEvolution(mode)}, s.cfg.readerOpts...)
 	if s.cfg.fold {
 		opts = append(opts, format.WithCaseInsensitiveNames())
@@ -1066,7 +1064,7 @@ func (s *RowsSource) decodeData(key string, data []byte, schema *row.Schema, mod
 	timings, started := filetiming.Start()
 	defer func() { timings.AddDecode(started, int64(len(data))) }()
 	original := data
-	err := decodeSkipping(key, data, s.format.Name == "csv", cfg, func(data []byte) error {
+	err := s.cfg.decodeSkipping(key, data, s.format.Name == "csv", skipped, func(data []byte) error {
 		if rows == nil {
 			// At most one row per line: no growing, and no garbage.
 			rows = make([]row.Row, 0, bytes.Count(data, []byte{'\n'})+1)

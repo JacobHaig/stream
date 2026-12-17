@@ -1,14 +1,24 @@
 package files_test
 
 import (
+	"context"
 	"slices"
 	"testing"
 
 	"github.com/uhstray-io/stream/format"
+	"github.com/uhstray-io/stream/internal/ingeststats"
 	"github.com/uhstray-io/stream/source/files"
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/zset"
 )
+
+// skipReport lets a test inspect every quarantine report, including replays.
+type skipReport func(*files.SkippedInput)
+
+func (report skipReport) Report(_ context.Context, skipped *files.SkippedInput) error {
+	report(skipped)
+	return nil
+}
 
 // bucket opens a fresh local directory as a bucket.
 func bucket(t *testing.T) (string, storage.Bucket) {
@@ -21,7 +31,7 @@ func bucket(t *testing.T) (string, storage.Bucket) {
 	return dir, store
 }
 
-// A record SkipBadRecords drops is lost data, so the source must count it
+// A skipped record is lost data, so the source must count it
 // even when there is no callback to see it. The count must also survive a
 // replay of the same epoch without growing: the engine reads an epoch again
 // after a crash, and it drops the same records again.
@@ -29,7 +39,7 @@ func TestSkippedRecordsAreCounted(t *testing.T) {
 	dir, store := bucket(t)
 	put(t, store, "a.jsonl", `{"id":1,"amount":10}`+"\n"+"not json\n"+`{"id":3,"amount":30}`+"\n")
 
-	src := files.Source[order]("orders", dir, format.JSONLines[order](), files.SkipBadRecords(nil))
+	src := files.Source[order]("orders", dir, format.JSONLines[order](), files.IngestMode(files.Permissive))
 	rep, ok := src.(files.SkipReporter)
 	if !ok {
 		t.Fatal("a file source must report the records it drops")
@@ -74,11 +84,13 @@ func TestSkippedRowsAreCounted(t *testing.T) {
 	dir, store := bucket(t)
 	put(t, store, "a.jsonl", `{"id":1}`+"\n"+"not json\n"+`{"id":3}`+"\n")
 
-	src := files.Rows("orders", dir, files.JSON, files.SkipBadRecords(nil))
+	src := files.Rows("orders", dir, files.JSON, files.IngestMode(files.Permissive))
 	if got := src.Skipped(); got.Total != 0 {
 		t.Fatalf("before any read: %+v, want zero", got)
 	}
-	firstOffset, err := src.Latest(t.Context(), nil)
+	var attempt ingeststats.Counts
+	ctx := attempt.Context(t.Context())
+	firstOffset, err := src.Latest(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +102,10 @@ func TestSkippedRowsAreCounted(t *testing.T) {
 	}
 
 	// Read takes the rows Latest decoded: nothing is dropped again.
-	batch, err := src.Read(t.Context(), nil, firstOffset)
+	if got := attempt.Records.Load(); got != 0 {
+		t.Fatalf("planning charged %d skipped records before Read", got)
+	}
+	batch, err := src.Read(ctx, nil, firstOffset)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,9 +116,17 @@ func TestSkippedRowsAreCounted(t *testing.T) {
 		t.Fatalf("after Read: %+v, want the same count", got)
 	}
 
-	// A replay decodes the epoch again, and still counts it once.
-	if _, err := src.Read(t.Context(), nil, firstOffset); err != nil {
+	if got := attempt.Records.Load(); got != 1 {
+		t.Fatalf("cached read charged %d skips, want one", got)
+	}
+
+	// A replay is another attempt, but the source total stays the same.
+	var replay ingeststats.Counts
+	if _, err := src.Read(replay.Context(t.Context()), nil, firstOffset); err != nil {
 		t.Fatal(err)
+	}
+	if got := replay.Records.Load(); got != 1 {
+		t.Fatalf("replay charged %d skips, want one", got)
 	}
 	if got := src.Skipped(); got.Epoch != 1 || got.Total != 1 {
 		t.Fatalf("after a replay: %+v, want the same count", got)

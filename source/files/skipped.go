@@ -7,8 +7,7 @@ import (
 	"github.com/uhstray-io/stream/internal/ingeststats"
 )
 
-// SkipStats is what the bad-record policy (SkipBadRecords) dropped, as the
-// source last saw it. The zero value says nothing was dropped.
+// SkipStats counts skipped input and retries.
 type SkipStats struct {
 	// Epoch is the number of records skipped by the epoch the source
 	// decoded last. An epoch that read no file leaves it as it was.
@@ -31,16 +30,14 @@ type SkipStats struct {
 	Retries int64
 }
 
-// SkipReporter reports the records a source dropped under SkipBadRecords.
+// SkipReporter reports the input a source skipped or retried.
 // The sources of this package implement it:
 //
-//	if r, ok := src.(files.SkipReporter); ok && r.Skipped().Total > 0 {
+//	if reporter, ok := src.(files.SkipReporter); ok && reporter.Skipped().Total > 0 {
 //		// records were dropped
 //	}
 //
-// It is how a dropped record is noticed when SkipBadRecords is given no
-// callback: the count is always kept, so data never leaves the source
-// without a number to show for it.
+// The counts are kept even without a quarantine.
 type SkipReporter interface {
 	Skipped() SkipStats
 }
@@ -108,12 +105,10 @@ func (tally *skipTally) stats() SkipStats {
 		Segments: tally.segments, Files: tally.files, Retries: tally.retries}
 }
 
-// skipCounter counts the records of one epoch on their way to the
-// SkipBadRecords callback. The records of an epoch are handed over in file
+// skipCounter counts the records of one epoch. Skips arrive in file
 // order from one goroutine (see decodeOrdered), so this needs no lock.
 type skipCounter struct {
 	counts *ingeststats.Counts
-	onSkip func(*BadRecordError) // the SkipBadRecords callback, may be nil
 	// quarantine, when set, takes every skipped record as well. It is
 	// called from this goroutine, and the first error it gives is kept
 	// here and fails the epoch: a record that was meant to be quarantined
@@ -129,9 +124,6 @@ func (counter *skipCounter) add(bad *BadRecordError) {
 		counter.counts.Records.Add(1)
 	}
 	counter.dropped, counter.last = counter.dropped+1, bad
-	if counter.onSkip != nil {
-		counter.onSkip(bad)
-	}
 	if counter.quarantine != nil && counter.err == nil {
 		counter.err = counter.quarantine(bad)
 	}

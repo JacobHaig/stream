@@ -59,7 +59,8 @@ func TestRowsParallelDecodeIsSequential(t *testing.T) {
 		var o outcome
 		opts := []files.Option{files.Evolve(mode, files.EvolveSchema), files.MaxFilesPerEpoch(25), files.SampleFiles(3)}
 		if skip {
-			opts = append(opts, files.SkipBadRecords(func(e *files.BadRecordError) { o.skipped = append(o.skipped, e.Error()) }))
+			opts = append(opts, files.IngestMode(files.Permissive),
+				files.ReportSkippedTo(skipReport(func(bad *files.SkippedInput) { o.skipped = append(o.skipped, bad.Error()) })))
 		}
 		src := files.Rows("v", dir, files.JSON, opts...)
 		var from []byte
@@ -123,7 +124,8 @@ func TestRowsPrefetchIsTransparent(t *testing.T) {
 	}
 	var skipped []string
 	src := files.Rows("v", dir, files.JSON, files.MaxFilesPerEpoch(4),
-		files.SkipBadRecords(func(e *files.BadRecordError) { skipped = append(skipped, e.Error()) }))
+		files.IngestMode(files.Permissive),
+		files.ReportSkippedTo(skipReport(func(bad *files.SkippedInput) { skipped = append(skipped, bad.Error()) })))
 	epochs := 0
 	var from []byte
 	for epoch := 0; ; epoch++ {
@@ -144,7 +146,7 @@ func TestRowsPrefetchIsTransparent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fresh := files.Rows("v", dir, files.JSON, files.MaxFilesPerEpoch(4), files.SkipBadRecords(nil))
+		fresh := files.Rows("v", dir, files.JSON, files.MaxFilesPerEpoch(4), files.IngestMode(files.Permissive))
 		want, err := fresh.Read(t.Context(), from, to)
 		if err != nil {
 			t.Fatal(err)
@@ -212,7 +214,8 @@ func TestRowsSplitFileIsSequential(t *testing.T) {
 		var o outcome
 		opts := []files.Option{files.Evolve(mode, files.EvolveSchema), files.SampleFiles(1)}
 		if skip {
-			opts = append(opts, files.SkipBadRecords(func(e *files.BadRecordError) { o.skipped = append(o.skipped, e.Error()) }))
+			opts = append(opts, files.IngestMode(files.Permissive),
+				files.ReportSkippedTo(skipReport(func(bad *files.SkippedInput) { o.skipped = append(o.skipped, bad.Error()) })))
 		}
 		src := files.Rows("v", dir, files.JSON, opts...)
 		to, err := src.Latest(t.Context(), nil)

@@ -216,19 +216,20 @@ func TestBadRecords(t *testing.T) {
 		var skipped atomic.Int64
 		var lines []int
 		lenient := files.Source[order]("orders", url, format.JSONLines[order](), files.Glob("*.jsonl"),
-			files.SkipBadRecords(func(e *files.BadRecordError) { skipped.Add(1); lines = append(lines, e.Line) }))
+			files.IngestMode(files.Permissive),
+			files.ReportSkippedTo(skipReport(func(bad *files.SkippedInput) { skipped.Add(1); lines = append(lines, bad.Line) })))
 		got := read(t, lenient, nil, latest(t, lenient, nil))
 		if !slices.Equal(got, zset.Insert(order{ID: 1}, order{ID: 3})) || skipped.Load() != 2 || !slices.Equal(lines, []int{2, 5}) {
 			t.Fatalf("skip jsonl: rows %v, skipped %d at lines %v", got, skipped.Load(), lines)
 		}
 
-		csvSkip := files.Source[order]("orders", url, format.CSV[order](), files.Glob("*.csv"), files.SkipBadRecords(nil))
+		csvSkip := files.Source[order]("orders", url, format.CSV[order](), files.Glob("*.csv"), files.IngestMode(files.Permissive))
 		if got := read(t, csvSkip, nil, latest(t, csvSkip, nil)); !slices.Equal(got, zset.Insert(order{1, 10}, order{3, 30})) {
 			t.Fatalf("skip csv: rows %v", got)
 		}
 		// A CSV header error is never skipped.
 		put(t, b, "c.csv", "id,amount,unknown\n1,10,x\n")
-		header := files.Source[order]("orders", url, format.CSV[order](format.CSVUnknownColumns(format.RejectUnknownColumns)), files.Glob("c.csv"), files.SkipBadRecords(nil))
+		header := files.Source[order]("orders", url, format.CSV[order](format.CSVUnknownColumns(format.RejectUnknownColumns)), files.Glob("c.csv"), files.IngestMode(files.Permissive))
 		if _, err := header.Read(t.Context(), nil, latest(t, header, nil)); !errors.As(err, &bre) || bre.Line != 1 {
 			t.Fatalf("csv header error = %v, want BadRecordError at line 1", err)
 		}

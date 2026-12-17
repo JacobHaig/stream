@@ -218,7 +218,8 @@ func TestRowsCSVAndOptions(t *testing.T) {
 
 		var skipped []int
 		src := files.Rows("csv", url, files.CSV, files.Glob("*.csv"), files.SampleFiles(1),
-			files.SkipBadRecords(func(e *files.BadRecordError) { skipped = append(skipped, e.Line) }),
+			files.IngestMode(files.Permissive),
+			files.ReportSkippedTo(skipReport(func(bad *files.SkippedInput) { skipped = append(skipped, bad.Line) })),
 			files.ReaderOptions(format.CSVSampleRows(1)))
 		if s, err := src.Schema(ctx); err != nil {
 			t.Fatal(err)
@@ -230,8 +231,8 @@ func TestRowsCSVAndOptions(t *testing.T) {
 		if names(batch.Schema) != "id,amount,seq" || !zset.Equal(batch.Rows, want) {
 			t.Fatalf("csv = %v %v, want %v", batch.Schema, batch.Rows, want)
 		}
-		if len(skipped) == 0 || skipped[0] != 3 {
-			t.Fatalf("skipped lines = %v, want [3 ...]", skipped)
+		if len(skipped) != 1 || skipped[0] != 3 {
+			t.Fatalf("skipped lines = %v, want [3]", skipped)
 		}
 
 		// A fixed schema: no inference, and None keeps it.

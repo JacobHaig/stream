@@ -81,7 +81,7 @@ func TestOriginsAcrossChunks(t *testing.T) {
 				want = append(want, Origin{"events", key, int64(start + index)})
 				start += index + len(record)
 			}
-			source := originSource(bucket, test.format, SkipBadRecords(nil))
+			source := originSource(bucket, test.format, IngestMode(Permissive))
 			planning := WithOrigins(t.Context(), func([]Origin) { t.Fatal("planning emitted origins") })
 			upto, err := source.Latest(planning, nil)
 			if err != nil {
@@ -89,7 +89,7 @@ func TestOriginsAcrossChunks(t *testing.T) {
 			}
 			whole := readOrigins(t, source, nil, upto, want)
 			for _, bound := range []int64{15, 21, 28} {
-				split := originSource(bucket, test.format, SkipBadRecords(nil), MemoryBound(bound))
+				split := originSource(bucket, test.format, IngestMode(Permissive), MemoryBound(bound))
 				pinned, err := split.Latest(planning, nil)
 				if err != nil {
 					t.Fatal(err)
@@ -131,7 +131,7 @@ func TestOriginsAcrossParallelParts(t *testing.T) {
 	bucket := newTimedBucket()
 	bucket.writeText(t, key, input, time.Now())
 	schema := row.MustSchema(row.Column{Name: "id", Kind: row.KindInt})
-	source := originSource(bucket, JSON, WithSchema(schema), SkipBadRecords(nil))
+	source := originSource(bucket, JSON, WithSchema(schema), IngestMode(Permissive))
 	if len(source.units([]fileEntry{{Size: int64(len(input))}}, false)) != 2 {
 		t.Fatal("fixture must split into two parts")
 	}
@@ -142,7 +142,7 @@ func TestOriginsAcrossParallelParts(t *testing.T) {
 	want := []Origin{{"events", key, 0}, {"events", key, int64(len(prefix))}, {"events", key, int64(len(prefix + long + skipped))}}
 	batch := readOrigins(t, source, nil, upto, want)
 	runtime.GOMAXPROCS(1)
-	replay := readOrigins(t, originSource(bucket, JSON, SkipBadRecords(nil)), nil, upto, want)
+	replay := readOrigins(t, originSource(bucket, JSON, IngestMode(Permissive)), nil, upto, want)
 	if !slices.Equal(replay.Rows, batch.Rows) {
 		t.Fatalf("serial replay changed %v to %v", batch.Rows, replay.Rows)
 	}
@@ -155,7 +155,7 @@ func TestOriginsPrefetchAndCache(t *testing.T) {
 		bucket.writeText(t, key, "bad\n{\"id\":1}\n", stamp)
 	}
 	for _, capture := range []bool{false, true} {
-		source := originSource(bucket, JSON, SkipBadRecords(nil), MaxFilesPerEpoch(1))
+		source := originSource(bucket, JSON, IngestMode(Permissive), MaxFilesPerEpoch(1))
 		ctx := t.Context()
 		if capture {
 			ctx = WithOrigins(ctx, nil)

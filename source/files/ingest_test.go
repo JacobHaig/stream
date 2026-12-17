@@ -58,13 +58,19 @@ func TestStrictModeCommitsNothing(t *testing.T) {
 		opts []files.Option
 	}{
 		{"the default", nil},
+		{"skip unit alone stays strict", []files.Option{files.SkipBad(files.SkipRecord)}},
+		{"reporting alone stays strict", []files.Option{files.ReportSkippedTo(skipReport(func(*files.SkippedInput) {
+			t.Error("strict mode reported a skip")
+		}))}},
 		{"strict, said", []files.Option{files.IngestMode(files.Strict)}},
 		{"strict beats a skip mode", []files.Option{files.IngestMode(files.Strict), files.SkipBad(files.SkipFile)}},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			src := files.Rows("strict", dir, files.JSON, mode.opts...)
-			if _, err := src.Latest(t.Context(), nil); err == nil {
-				t.Fatal("a record that cannot be read was taken in")
+			_, err := src.Latest(t.Context(), nil)
+			var bad *files.BadRecordError
+			if !errors.As(err, &bad) || bad.File != "day1.jsonl" || bad.Line != 18 {
+				t.Fatalf("got %v, want BadRecordError at day1.jsonl line 18", err)
 			}
 		})
 	}
@@ -416,9 +422,10 @@ func TestChunkedCSVBadRecordLineNumbers(t *testing.T) {
 	if err := bucket.Put(t.Context(), "bad.csv", strings.NewReader(put)); err != nil {
 		t.Fatal(err)
 	}
-	var reported []*files.BadRecordError
+	var reported []*files.SkippedInput
 	src := files.Rows("badcsv", dir, files.CSV, files.MemoryBound(chunkBound),
-		files.SkipBadRecords(func(bad *files.BadRecordError) { reported = append(reported, bad) }))
+		files.IngestMode(files.Permissive),
+		files.ReportSkippedTo(skipReport(func(bad *files.SkippedInput) { reported = append(reported, bad) })))
 	_, _, cost := readAllRows(t, src)
 	if cost.epochs != 1 || cost.pieces < 2 {
 		t.Fatalf("the file took %d epochs in %d pieces, want one epoch of several pieces, with the damage past the first",
