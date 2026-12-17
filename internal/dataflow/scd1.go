@@ -448,7 +448,7 @@ func (s *scd1[T, K]) read(b []byte, fresh bool) error {
 	kc, ok1 := codecOf[K]()
 	tc, ok2 := codecOf[T]()
 	if !ok1 || !ok2 {
-		return fmt.Errorf("%w: binary state for AUTO CDC of %T", errState, *new(T))
+		return fmt.Errorf("%w: binary state for AUTO CDC of %T", ErrStateFormat, *new(T))
 	}
 	sr, err := newStateReader(b)
 	if err != nil {

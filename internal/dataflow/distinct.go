@@ -183,7 +183,7 @@ func (n *DistinctNode[T, K]) read(r io.Reader, full bool) (distinctDelta[T, K], 
 	tc, ok1 := codecOf[T]()
 	kc, ok2 := codecOf[K]()
 	if !ok1 || !ok2 {
-		return d, fmt.Errorf("%w: binary state for a distinct of %T", errState, *new(T))
+		return d, fmt.Errorf("%w: binary state for a distinct of %T", ErrStateFormat, *new(T))
 	}
 	sr, err := newStateReader(b)
 	if err != nil {

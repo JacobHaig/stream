@@ -1,6 +1,7 @@
 package dataflow
 
 import (
+	"bufio"
 	"context"
 	"encoding/gob"
 	"fmt"
@@ -126,9 +127,14 @@ func encodeState(w io.Writer, v any) error {
 	return nil
 }
 
-// decodeState reads a value written by encodeState into v.
+// decodeState reads a value written by encodeState into v. Bytes that carry
+// the mark of another format give ErrStateFormat.
 func decodeState(r io.Reader, v any) error {
-	if err := gob.NewDecoder(r).Decode(v); err != nil {
+	buffered := bufio.NewReader(r)
+	if first, err := buffered.Peek(1); err == nil && unknownMark(first[0]) {
+		return fmt.Errorf("dataflow: %w: it starts with byte %#x", ErrStateFormat, first[0])
+	}
+	if err := gob.NewDecoder(buffered).Decode(v); err != nil {
 		return fmt.Errorf("dataflow: decode state: %w", err)
 	}
 	return nil

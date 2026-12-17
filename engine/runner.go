@@ -815,6 +815,9 @@ func restoreError(epoch uint64, ds []TableChange, err error) error {
 		return fmt.Errorf("full refresh needed: the new definition of %s changes the operator state, so it cannot keep the state of epoch %d (refresh_policy = %s): %w",
 			strings.Join(kept, ", "), epoch, plan.RefreshNewDataOnly, err)
 	}
+	if errors.Is(err, dataflow.ErrStateFormat) {
+		return fmt.Errorf("full refresh needed: the state of epoch %d was written by another version of stream (engine.FullRefresh rebuilds it from the sources): %w", epoch, err)
+	}
 	return fmt.Errorf("restore state of epoch %d (if the pipeline definition changed, use engine.FullRefresh): %w", epoch, err)
 }
 

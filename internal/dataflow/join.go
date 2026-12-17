@@ -539,7 +539,7 @@ func (n *JoinNode[L, R, K, O]) Restore(r io.Reader) error {
 		lc, ok2 := codecOf[L]()
 		rc, ok3 := codecOf[R]()
 		if !ok1 || !ok2 || !ok3 {
-			return fmt.Errorf("%w: binary state for a join of %T", errState, *new(L))
+			return fmt.Errorf("%w: binary state for a join of %T", ErrStateFormat, *new(L))
 		}
 		sr, err := newStateReader(b)
 		if err != nil {
@@ -619,7 +619,7 @@ func readJoinDelta[K, L, R comparable](r io.Reader) (joinDelta[K, L, R], error) 
 	lc, ok1 := codecOf[L]()
 	rc, ok2 := codecOf[R]()
 	if !ok0 || !ok1 || !ok2 {
-		return d, fmt.Errorf("%w: binary delta for a join of %T", errState, *new(L))
+		return d, fmt.Errorf("%w: binary delta for a join of %T", ErrStateFormat, *new(L))
 	}
 	sr, err := newStateReader(b)
 	if err != nil {
@@ -772,7 +772,7 @@ func (n *LookupJoinNode[L, R, K, O]) Restore(r io.Reader) error {
 		kc, ok1 := codecOf[K]()
 		rc, ok2 := codecOf[R]()
 		if !ok1 || !ok2 {
-			return fmt.Errorf("%w: binary state for a lookup join of %T", errState, *new(R))
+			return fmt.Errorf("%w: binary state for a lookup join of %T", ErrStateFormat, *new(R))
 		}
 		sr, err := newStateReader(b)
 		if err != nil {

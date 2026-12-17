@@ -331,7 +331,7 @@ func (s *scd2[T, K, O]) read(b []byte, st map[K][]scd2Event[T]) (map[K][]scd2Eve
 	kc, ok1 := codecOf[K]()
 	tc, ok2 := codecOf[T]()
 	if !ok1 || !ok2 {
-		return nil, fmt.Errorf("%w: binary state for AUTO CDC of %T", errState, *new(T))
+		return nil, fmt.Errorf("%w: binary state for AUTO CDC of %T", ErrStateFormat, *new(T))
 	}
 	sr, err := newStateReader(b)
 	if err != nil {

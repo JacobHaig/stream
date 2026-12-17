@@ -33,6 +33,19 @@ const (
 	minStateVersion = 1
 )
 
+// ErrStateFormat is returned (wrapped) by RestoreNode for a state that is
+// in a format this build does not read: one a newer build wrote, or one so
+// old that its reader is gone. The state is whole, so nothing is wrong with
+// the checkpoint. The pipeline needs a full refresh, or the build that
+// wrote the state.
+var ErrStateFormat = errors.New("operator state in a format this build does not read")
+
+// unknownMark says whether a state that is not in the format its reader
+// expects starts with the mark of another format of ours. Every one of them starts with
+// a byte that no gob stream starts with (see above), so a mark this build
+// does not know, or one this node never had, is told apart from damage.
+func unknownMark(first byte) bool { return first >= 0x80 && first < 0xF8 }
+
 // isBinaryState reports whether b was written by a stateWriter.
 func isBinaryState(b []byte) bool { return len(b) > 0 && b[0] == stateMagic }
 
@@ -59,7 +72,7 @@ func newSpineStateReader(b []byte) (*stateReader, error) {
 		return nil, fmt.Errorf("%w: bad spine header", errState)
 	}
 	if b[1] != spineStateVersion {
-		return nil, fmt.Errorf("%w: spine state version %d, want %d", errState, b[1], spineStateVersion)
+		return nil, fmt.Errorf("%w: spine state version %d, want %d", ErrStateFormat, b[1], spineStateVersion)
 	}
 	return &stateReader{s: unsafe.String(&b[0], len(b)), at: 2, version: b[1]}, nil
 }
@@ -136,10 +149,13 @@ type stateReader struct {
 // from readState meet this.
 func newStateReader(b []byte) (*stateReader, error) {
 	if len(b) < 2 || b[0] != stateMagic {
+		if len(b) > 0 && unknownMark(b[0]) && b[0] != stateMagic {
+			return nil, fmt.Errorf("%w: it starts with byte %#x", ErrStateFormat, b[0])
+		}
 		return nil, fmt.Errorf("%w: bad header", errState)
 	}
 	if b[1] < minStateVersion || b[1] > stateVersion {
-		return nil, fmt.Errorf("%w: version %d, want %d to %d", errState, b[1], minStateVersion, stateVersion)
+		return nil, fmt.Errorf("%w: version %d, want %d to %d", ErrStateFormat, b[1], minStateVersion, stateVersion)
 	}
 	return &stateReader{s: unsafe.String(&b[0], len(b)), at: 2, version: b[1]}, nil
 }

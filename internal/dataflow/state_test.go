@@ -3,6 +3,7 @@ package dataflow
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"reflect"
@@ -288,6 +289,56 @@ func TestCDCStateFormats(t *testing.T) {
 		}
 		if path, ok := equalState(reflect.ValueOf(g.Node(id)), reflect.ValueOf(k.Node(id)), "cdc"); !ok {
 			t.Fatalf("full and delta: restored state differs at %s", path)
+		}
+	}
+}
+
+// Every stateful node refuses state in a format it does not know with
+// ErrStateFormat, so that the engine can say what to do about it. A gated
+// table's state starts with a length instead of a mark, which is any byte:
+// it must still load.
+func TestUnknownStateFormatIsTold(t *testing.T) {
+	ctx := context.Background()
+	for name, build := range map[string]func() allGraph{"rows": buildAll(rowKinds), "typed": buildAll(pairKinds)} {
+		t.Run(name, func(t *testing.T) {
+			fresh := build()
+			for _, node := range fresh.g.Nodes() {
+				if !node.Stateful() {
+					continue
+				}
+				for _, state := range [][]byte{{0xBF, 1, 0}, {stateMagic, stateVersion + 1, 0}} {
+					err := fresh.g.RestoreNode(node.ID(), node.Label(), state)
+					if !errors.Is(err, ErrStateFormat) {
+						t.Errorf("node %s: state %x gives %v, want ErrStateFormat", node.Label(), state, err)
+					}
+				}
+			}
+		})
+	}
+	gated := func() (*Graph, NodeID, NodeID) {
+		graph := NewGraph("gated", 1)
+		source := graph.Add(NewSource[row.Row]("c", nil, nil))
+		node := NewCDCTable(AutoCDC, TableConfig{Name: "gated"}, source, nil,
+			SCD1Stage(firstCol, func(event row.Row) int64 { return event.Get(1).Int() }, nil))
+		node.SetGates([]Gate[row.Row]{{Name: "unique", Kind: GateUnique, Policy: Warn, Key: func(kept row.Row) (string, bool) { return kept.Encoding(), true }}})
+		return graph, source, graph.Add(node)
+	}
+	for keys := range 80 {
+		graph, source, table := gated()
+		batch := make(zset.Batch[row.Row], keys)
+		for i := range batch {
+			batch[i] = zset.Change[row.Row]{Row: row.Make(row.Int(int64(i)), row.Int(1)), Weight: 1}
+		}
+		if _, err := graph.Exec(ctx, map[NodeID]any{source: batch}); err != nil {
+			t.Fatal(err)
+		}
+		var saved bytes.Buffer
+		if err := graph.SnapshotNode(table, &saved, false); err != nil {
+			t.Fatal(err)
+		}
+		restored, _, table := gated()
+		if err := restored.RestoreNode(table, graph.Node(table).Label(), saved.Bytes()); err != nil {
+			t.Fatalf("%d keys, first byte %#x: %v", keys, saved.Bytes()[0], err)
 		}
 	}
 }

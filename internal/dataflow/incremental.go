@@ -122,7 +122,8 @@ func (g *Graph) Snapshotted(id NodeID) {
 
 // RestoreNode replaces the state of node id with a full snapshot followed by
 // deltas, applied in order. label must be the label the node had when it
-// was saved; a different one gives an error wrapping ErrSnapshotMismatch.
+// was saved; a different one gives an error wrapping ErrSnapshotMismatch. A
+// state in a format this build does not read gives ErrStateFormat.
 func (g *Graph) RestoreNode(id NodeID, label string, full []byte, deltas ...[]byte) error {
 	if int(id) < 0 || int(id) >= len(g.nodes) {
 		return fmt.Errorf("%w: unknown node %d (%s)", ErrSnapshotMismatch, id, label)
