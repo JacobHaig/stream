@@ -204,7 +204,7 @@ import (
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 	_ "github.com/uhstray-io/stream/storage/adls" // read-only abfss:// sources
-	_ "github.com/uhstray-io/stream/storage/s3" // so that s3:// URLs always work
+	_ "github.com/uhstray-io/stream/storage/s3"   // so that s3:// URLs always work
 	"github.com/uhstray-io/stream/typed"
 	"github.com/uhstray-io/stream/zset"
 )
