@@ -10,6 +10,8 @@ make shapes                                     # 100k rows, nothing on disk
 go run ./bench/cmd/shapes -rows 1000000 -runs 5
 go run ./bench/cmd/shapes -shapes "full load,100 epochs" -runs 5
 go run ./bench/cmd/shapes -store disk -source disk -keep
+go run ./bench/cmd/shapes -store disk -source disk -partition 100   # a folder per 100 files
+go run ./bench/cmd/shapes -source s3            # list and read over HTTP, from a fake server
 go run ./bench/cmd/shapes -json out.json        # to diff between commits
 ```
 
@@ -19,6 +21,11 @@ and the same seed and index always give the same bytes, so a re-read gives
 the same rows and the source's size and ETag check passes. The tables and
 the checkpoints are in memory unless `-store disk`, and peak disk is
 reported either way so the disk cost is visible rather than hidden.
+
+A run with `-partition` writes its folders as it goes. The source does not
+vouch for a folder changed in the last two seconds, so a short run never
+skips a finished one. `BenchmarkPlanOneNewFile` in `source/files` starts
+from a history that has settled, and is the one to compare listings with.
 
 Each shape prints a checksum of the table it built. They must not change
 with `GOMAXPROCS`, and the full-load shape and the hundred-epoch shape over

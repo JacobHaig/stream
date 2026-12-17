@@ -121,33 +121,33 @@ func (bucket *rangeBucket) boundaries() []string {
 func sealed(t *testing.T, bucket *rangeBucket, src typed.Source[entry]) (typed.Offset, string) {
 	t.Helper()
 	old := time.Now().Add(-24 * time.Hour)
-	var at typed.Offset
+	var offset typed.Offset
 	// One file an epoch, two folders, so that the first folder ends with
 	// every file in it read and the second is the one still being filled.
 	for index, key := range []string{"day=01/a.jsonl", "day=01/b.jsonl", "day=02/a.jsonl", "day=02/b.jsonl"} {
 		bucket.write(t, key, int64(index+1), old.Add(time.Duration(index)*time.Minute))
-		next := mustLatest(t, src, at)
-		if got := mustRead(t, src, at, next); len(got) != 1 {
+		next := mustLatest(t, src, offset)
+		if got := mustRead(t, src, offset, next); len(got) != 1 {
 			t.Fatalf("epoch %d read %v, want one row", index+1, got)
 		}
-		at = next
+		offset = next
 	}
 	// Two more checks with nothing new: the first takes a token for the
 	// boundary, the second is the one that may use it.
 	for range 2 {
-		if next := mustLatest(t, src, at); string(next) != string(at) {
+		if next := mustLatest(t, src, offset); string(next) != string(offset) {
 			t.Fatalf("a check with nothing new moved the offset")
 		}
 	}
 	bucket.boundaries()
-	if next := mustLatest(t, src, at); string(next) != string(at) {
+	if next := mustLatest(t, src, offset); string(next) != string(offset) {
 		t.Fatalf("a check with nothing new moved the offset")
 	}
 	from := bucket.boundaries()
 	if len(from) != 1 || from[0] == "" {
 		t.Fatalf("the listing started from %q, want a boundary: the folder was never sealed", from)
 	}
-	return at, from[0]
+	return offset, from[0]
 }
 
 // TestSealSkipsAFinishedFolder is the win: once a folder is finished with,
@@ -206,13 +206,13 @@ func TestALateFileUnderTheSealIsNeverLost(t *testing.T) {
 				if keepsReadSet {
 					withReadSet(t, src)
 				}
-				at, boundary := sealed(t, bucket, src)
+				offset, boundary := sealed(t, bucket, src)
 				if arrival.key >= boundary {
 					t.Fatalf("key %q is not below the boundary %q: the test proves nothing", arrival.key, boundary)
 				}
 				bucket.write(t, arrival.key, 99, time.Now().Add(-arrival.age))
-				waiting, backlogErr := backlogOf(t, src, at)
-				next, err := src.Latest(t.Context(), at)
+				waiting, backlogErr := backlogOf(t, src, offset)
+				next, err := src.Latest(t.Context(), offset)
 				if arrival.age > 0 && !keepsReadSet {
 					if err == nil || backlogErr == nil {
 						t.Fatalf("a file below the watermark at %q was taken quietly: backlog %v, epoch %v", arrival.key, backlogErr, err)
@@ -225,7 +225,7 @@ func TestALateFileUnderTheSealIsNeverLost(t *testing.T) {
 				if waiting != 1 {
 					t.Errorf("the backlog counts %d files, want the late one", waiting)
 				}
-				if got := mustRead(t, src, at, next); len(got) != 1 || got[0] != 99 {
+				if got := mustRead(t, src, offset, next); len(got) != 1 || got[0] != 99 {
 					t.Fatalf("the epoch read %v, want the late file", got)
 				}
 				// Once, and once only, however the seal is built again.
@@ -245,11 +245,11 @@ func TestALateFileUnderTheSealIsNeverLost(t *testing.T) {
 }
 
 // backlogOf counts the files waiting past an offset.
-func backlogOf(t *testing.T, src typed.Source[entry], at typed.Offset) (int, error) {
+func backlogOf(t *testing.T, src typed.Source[entry], offset typed.Offset) (int, error) {
 	t.Helper()
 	waiting, _, _, err := src.(interface {
 		Backlog(context.Context, []byte) (int, int64, time.Time, error)
-	}).Backlog(t.Context(), at)
+	}).Backlog(t.Context(), offset)
 	return waiting, err
 }
 
@@ -259,7 +259,7 @@ func backlogOf(t *testing.T, src typed.Source[entry], at typed.Offset) (int, err
 func TestSealIsDroppedWhenTheOffsetIsNotTheOneItWasMadeFor(t *testing.T) {
 	bucket := newRangeBucket()
 	src := sourceOver(bucket)
-	at, _ := sealed(t, bucket, src)
+	offset, _ := sealed(t, bucket, src)
 
 	// A fresh file, so that the next check has something to do.
 	bucket.write(t, "day=02/c.jsonl", 50, time.Now())
@@ -274,7 +274,7 @@ func TestSealIsDroppedWhenTheOffsetIsNotTheOneItWasMadeFor(t *testing.T) {
 	}
 	// And the history still replays whole, which is the path a recompute
 	// takes: the seal must not touch it.
-	whole := mustLatest(t, src, at)
+	whole := mustLatest(t, src, offset)
 	rows := mustRead(t, src, nil, whole)
 	if len(rows) != 5 {
 		t.Fatalf("a replay of the whole history read %d rows, want 5", len(rows))
@@ -287,20 +287,20 @@ func TestSealIsDroppedWhenTheOffsetIsNotTheOneItWasMadeFor(t *testing.T) {
 func TestSealSurvivesARestart(t *testing.T) {
 	bucket := newRangeBucket()
 	src := sourceOver(bucket)
-	at, _ := sealed(t, bucket, src)
+	offset, _ := sealed(t, bucket, src)
 	bucket.write(t, "day=02/c.jsonl", 50, time.Now())
 
 	fresh := sourceOver(bucket)
-	next, err := fresh.Latest(t.Context(), at)
+	next, err := fresh.Latest(t.Context(), offset)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := mustRead(t, fresh, at, next); len(got) != 1 || got[0] != 50 {
+	if got := mustRead(t, fresh, offset, next); len(got) != 1 || got[0] != 50 {
 		t.Fatalf("a new source read %v, want the one new file", got)
 	}
 	// The same epoch from the source that holds the seal, which is what
 	// the engine would replay after a crash.
-	if got := mustRead(t, src, at, next); len(got) != 1 || got[0] != 50 {
+	if got := mustRead(t, src, offset, next); len(got) != 1 || got[0] != 50 {
 		t.Fatalf("the epoch replayed as %v, want the one new file", got)
 	}
 }
@@ -312,8 +312,8 @@ func TestSealSurvivesARestart(t *testing.T) {
 func TestSealKeepsTheSummaryOfWhatItSkips(t *testing.T) {
 	bucket := newRangeBucket()
 	src := sourceOver(bucket)
-	at, _ := sealed(t, bucket, src)
-	sealedState := readOffset(t, at)
+	offset, _ := sealed(t, bucket, src)
+	sealedState := readOffset(t, offset)
 
 	// The same folder, the same epochs, read by a source that never
 	// sealed anything because the bucket offers no ranged check.
@@ -348,9 +348,9 @@ func sealClock(t *testing.T, src typed.Source[entry]) *time.Time {
 	if !ok {
 		t.Fatalf("the source is a %T, which keeps no seal", src)
 	}
-	at := time.Now()
-	concrete.seals.clock = func() time.Time { return at }
-	return &at
+	offset := time.Now()
+	concrete.seals.clock = func() time.Time { return offset }
+	return &offset
 }
 
 // listedFrom is the boundary of the one listing the last check made.
@@ -371,14 +371,14 @@ func TestSealIsDroppedNowAndThen(t *testing.T) {
 	bucket := newRangeBucket()
 	src := sourceOver(bucket)
 	clock := sealClock(t, src)
-	at, boundary := sealed(t, bucket, src)
+	offset, boundary := sealed(t, bucket, src)
 
-	mustLatest(t, src, at)
+	mustLatest(t, src, offset)
 	if got := listedFrom(t, bucket); got != boundary {
 		t.Fatalf("listed from %q, want the seal at %q still in force", got, boundary)
 	}
 	*clock = clock.Add(sealFor)
-	mustLatest(t, src, at)
+	mustLatest(t, src, offset)
 	if got := listedFrom(t, bucket); got != "" {
 		t.Errorf("listed from %q after %s, want the whole folder", got, sealFor)
 	}
@@ -393,14 +393,14 @@ func TestADeafFileSystemCostsTheSealAndNotTheFile(t *testing.T) {
 	bucket := newRangeBucket()
 	src := sourceOver(bucket)
 	clock := sealClock(t, src)
-	at, boundary := sealed(t, bucket, src)
+	offset, boundary := sealed(t, bucket, src)
 	bucket.deafen(t.Context(), boundary)
 
 	// A file for a day that is finished with, dated as that day: below the
 	// watermark by its time and below the boundary by its key.
 	bucket.write(t, "day=01/aa.jsonl", 99, time.Now().Add(-24*time.Hour))
 
-	if _, err := src.Latest(t.Context(), at); err != nil {
+	if _, err := src.Latest(t.Context(), offset); err != nil {
 		t.Fatalf("a check while the seal held: %v", err)
 	}
 	if got := listedFrom(t, bucket); got != boundary {
@@ -408,7 +408,7 @@ func TestADeafFileSystemCostsTheSealAndNotTheFile(t *testing.T) {
 	}
 
 	*clock = clock.Add(sealFor)
-	_, err := src.Latest(t.Context(), at)
+	_, err := src.Latest(t.Context(), offset)
 	if got := listedFrom(t, bucket); got != "" {
 		t.Fatalf("listed from %q after %s, want the whole folder", got, sealFor)
 	}
@@ -441,15 +441,15 @@ func TestAChangeInPlaceIsNoticedWithinOneInterval(t *testing.T) {
 	concrete.seals.clock, concrete.idle.clock = clock, clock
 
 	old := now.Add(-24 * time.Hour)
-	var at typed.Offset
-	write := func(key string, id int64) {
-		bucket.write(t, key, id, old.Add(time.Duration(id)*time.Minute))
-		at = mustLatest(t, src, at)
+	var offset typed.Offset
+	write := func(key string, number int64) {
+		bucket.write(t, key, number, old.Add(time.Duration(number)*time.Minute))
+		offset = mustLatest(t, src, offset)
 	}
 	write("day=01/a.jsonl", 1)
 	write("day=02/a.jsonl", 2)
 	write("day=02/b.jsonl", 3)
-	write("day=02/c.jsonl", 4) // confirms the seal at the end of day=01
+	write("day=02/c.jsonl", 4) // confirms the seal offset the end of day=01
 	looked := now              // the last listing of the whole folder
 
 	// New files keep coming, so the source goes on listing from the seal,
@@ -457,7 +457,7 @@ func TestAChangeInPlaceIsNoticedWithinOneInterval(t *testing.T) {
 	bucket.boundaries()
 	now = looked.Add(sealFor - time.Second)
 	write("day=02/d.jsonl", 5)
-	at = mustLatest(t, src, at)
+	offset = mustLatest(t, src, offset)
 	for _, from := range bucket.boundaries() {
 		if from != "day=01/a.jsonl" {
 			t.Fatalf("a listing started at %q, want the seal: the test proves nothing", from)
@@ -466,7 +466,7 @@ func TestAChangeInPlaceIsNoticedWithinOneInterval(t *testing.T) {
 
 	bucket.writeText(t, "day=01/a.jsonl", `{"id":1}`+"\n"+`{"id":6}`+"\n", old.Add(time.Minute))
 	now = looked.Add(sealFor)
-	if _, err := src.Latest(t.Context(), at); err == nil {
+	if _, err := src.Latest(t.Context(), offset); err == nil {
 		t.Errorf("a file changed in place was not noticed %s after the last listing of the whole folder", sealFor)
 	}
 }
@@ -480,27 +480,27 @@ func TestAFileThatArrivesBehindAListingIsFound(t *testing.T) {
 	bucket := newRangeBucket()
 	src := sourceOver(bucket)
 	old := time.Now().Add(-24 * time.Hour)
-	var at typed.Offset
+	var offset typed.Offset
 	for index, key := range []string{"day=01/b.jsonl", "day=02/a.jsonl", "day=02/b.jsonl"} {
 		bucket.write(t, key, int64(index+1), old.Add(time.Duration(index)*time.Minute))
-		at = mustLatest(t, src, at)
+		offset = mustLatest(t, src, offset)
 	}
 	ran := false
 	bucket.duringKey, bucket.during = "day=02/", func() {
 		ran = true
 		bucket.write(t, "day=01/a.jsonl", 99, time.Now())
-		if _, err := backlogOf(t, src, at); err != nil {
+		if _, err := backlogOf(t, src, offset); err != nil {
 			t.Error(err)
 		}
 	}
-	if next := mustLatest(t, src, at); string(next) != string(at) {
+	if next := mustLatest(t, src, offset); string(next) != string(offset) {
 		t.Fatal("the listing saw the file: it did not arrive behind it")
 	}
 	if !ran {
 		t.Fatal("no file arrived during the listing")
 	}
-	next := mustLatest(t, src, at)
-	if got := mustRead(t, src, at, next); len(got) != 1 || got[0] != 99 {
+	next := mustLatest(t, src, offset)
+	if got := mustRead(t, src, offset, next); len(got) != 1 || got[0] != 99 {
 		t.Fatalf("the next epoch read %v, want the file that arrived behind the last listing", got)
 	}
 }
@@ -512,13 +512,13 @@ func TestAFileThatArrivesBehindAListingIsFound(t *testing.T) {
 func TestPlanningAnEpochAgainKeepsTheSeal(t *testing.T) {
 	bucket := newRangeBucket()
 	src := sourceOver(bucket)
-	at, boundary := sealed(t, bucket, src)
+	offset, boundary := sealed(t, bucket, src)
 	bucket.write(t, "day=02/c.jsonl", 50, time.Now())
-	planned := mustLatest(t, src, at)
+	planned := mustLatest(t, src, offset)
 	if got := listedFrom(t, bucket); got != boundary {
 		t.Fatalf("the first plan listed from %q, want %q", got, boundary)
 	}
-	if again := mustLatest(t, src, at); string(again) != string(planned) {
+	if again := mustLatest(t, src, offset); string(again) != string(planned) {
 		t.Fatalf("planned twice from one offset: %s, then %s", planned, again)
 	}
 	if got := listedFrom(t, bucket); got != boundary {
@@ -588,7 +588,7 @@ func TestSealedListingsReadWhatWholeListingsRead(t *testing.T) {
 		var removed []string
 		live := map[string]int64{}
 		for step := range 60 {
-			id := int64(step + 1)
+			number := int64(step + 1)
 			day := 1 + step/10
 			when := start.Add(time.Duration(step) * time.Minute)
 			switch choice := random.IntN(10); {
@@ -615,8 +615,8 @@ func TestSealedListingsReadWhatWholeListingsRead(t *testing.T) {
 			}
 			if day > 0 {
 				key := fmt.Sprintf("day=%02d/%02d-%02d.jsonl", day, random.IntN(100), step)
-				bucket.write(t, key, id, when)
-				live[key] = id
+				bucket.write(t, key, number, when)
+				live[key] = number
 			}
 			bucket.boundaries()
 			sealedNext, wholeNext := mustLatest(t, sealing, sealedAt), mustLatest(t, whole, wholeAt)
@@ -661,18 +661,18 @@ func TestAFileStillSettlingIsNotSealedOver(t *testing.T) {
 	bucket := newRangeBucket()
 	src := sourceOver(bucket, SettleFor(time.Hour))
 	withReadSet(t, src)
-	at, _ := sealed(t, bucket, src)
+	offset, _ := sealed(t, bucket, src)
 	bucket.write(t, "day=01/aa.jsonl", 99, time.Now())
 	for range 4 {
-		if next := mustLatest(t, src, at); string(next) != string(at) {
+		if next := mustLatest(t, src, offset); string(next) != string(offset) {
 			t.Fatal("a file inside its settle window was read")
 		}
 	}
 	bucket.mutex.Lock()
 	bucket.times["day=01/aa.jsonl"] = time.Now().Add(-2 * time.Hour)
 	bucket.mutex.Unlock()
-	next := mustLatest(t, src, at)
-	if got := mustRead(t, src, at, next); len(got) != 1 || got[0] != 99 {
+	next := mustLatest(t, src, offset)
+	if got := mustRead(t, src, offset, next); len(got) != 1 || got[0] != 99 {
 		t.Fatalf("after its settle window the epoch read %v, want the late file", got)
 	}
 }
@@ -686,15 +686,15 @@ func TestAnUnseenFileDoesNotUpsetTheSummary(t *testing.T) {
 	bucket := newRangeBucket()
 	src := sourceOver(bucket)
 	withReadSet(t, src)
-	at, boundary := sealed(t, bucket, src)
-	before := readOffset(t, at).Below
+	offset, boundary := sealed(t, bucket, src)
+	before := readOffset(t, offset).Below
 	bucket.deafen(t.Context(), boundary)
 	old := time.Now().Add(-48 * time.Hour)
 	bucket.write(t, "day=01/aa.jsonl", 98, old)
 	bucket.write(t, "day=02/aa.jsonl", 99, old)
 
-	next := mustLatest(t, src, at)
-	if got := mustRead(t, src, at, next); !slices.Equal(got, []int64{98, 99}) {
+	next := mustLatest(t, src, offset)
+	if got := mustRead(t, src, offset, next); !slices.Equal(got, []int64{98, 99}) {
 		t.Fatalf("the epoch read %v, want both late files", got)
 	}
 	if after := readOffset(t, next).Below; after.Count < before.Count {

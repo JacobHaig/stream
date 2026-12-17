@@ -139,15 +139,15 @@ func TestALateLargeFileInASealedFolder(t *testing.T) {
 				}
 				folder := &partitionedFolder{Local: local, tick: time.Now().Add(-time.Hour)}
 				src := anySources(folder)[kind]
-				var at []byte
+				var offset []byte
 				rows := 0
 				epoch := func(wantRows int) (pieces int) {
 					t.Helper()
-					next, err := src.latest(t.Context(), at)
+					next, err := src.latest(t.Context(), offset)
 					if err != nil {
 						t.Fatal(err)
 					}
-					got, pieces, err := src.read(t.Context(), at, next)
+					got, pieces, err := src.read(t.Context(), offset, next)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -158,7 +158,7 @@ func TestALateLargeFileInASealedFolder(t *testing.T) {
 					if len(got) != wantRows || len(distinct) != wantRows {
 						t.Fatalf("the epoch read %d rows, %d of them distinct, want %d", len(got), len(distinct), wantRows)
 					}
-					at, rows = next, rows+wantRows
+					offset, rows = next, rows+wantRows
 					return pieces
 				}
 
@@ -178,18 +178,18 @@ func TestALateLargeFileInASealedFolder(t *testing.T) {
 				folder.tick = folder.tick.Add(-2 * time.Hour)
 				folder.land(t, layout.finished+"/aa.jsonl", goodLines(1000, 400))
 				folder.refuse = 1
-				from := at
+				from := offset
 				if pieces := epoch(400); pieces < 2 {
 					t.Errorf("the late file came in %d pieces, want several", pieces)
 				}
-				if split, err := src.split(from, at); err != nil || !split {
+				if split, err := src.split(from, offset); err != nil || !split {
 					t.Errorf("ReadsInPieces = %v, %v, want the late file read in pieces", split, err)
 				}
 				if folder.refuse != 0 {
 					t.Error("no read was refused, so no retry was tested")
 				}
 				epoch(0)
-				replayed, _, err := src.read(t.Context(), nil, at)
+				replayed, _, err := src.read(t.Context(), nil, offset)
 				if err != nil || len(replayed) != rows {
 					t.Errorf("a replay read %d rows, %v, want %d", len(replayed), err, rows)
 				}
