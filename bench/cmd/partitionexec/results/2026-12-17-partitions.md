@@ -23,8 +23,10 @@ partitionexec -partitions 1,2,4,8 -trials 7 -fill 300000 -rows 100000 -customers
 partitionexec -partitions 1,2,4,8 -trials 5 -store -fill 300000 -rows 100000 -customers 50000 -regions 2000 -max-rss 1024
 ```
 
-The binary was built in the integration tree. It records revision `3b06cdb`
-with uncommitted changes, and what those were is not recorded. Its SHA-256 is
+The measured code is `3b06cdb` in the integration tree: this harness and the
+partitions, with the exact SUM and AVG. The binary says that the tree was
+modified, because a test file and a local journal were untracked. Neither is
+part of the binary. Its SHA-256 is
 `cba3261431c3af54fa9315b8d8b4f436adf8f0aa937fbca200aa808614b8062e`.
 
 ## Partitions against one partition
