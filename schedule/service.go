@@ -749,7 +749,8 @@ func (p *pipe) loop(ctx, hard context.Context, firstClosed bool) {
 			p.next = time.Time{}
 		}
 		s.publish(p)
-		ready := p.request != nil && (!p.paused || p.request.cause == observe.CauseManual || p.request.fullRefresh)
+		generation := p.generation
+		ready := p.request != nil && !p.held()
 		s.mu.Unlock()
 
 		scheduled := false
@@ -772,15 +773,13 @@ func (p *pipe) loop(ctx, hard context.Context, firstClosed bool) {
 		}
 
 		s.mu.Lock()
-		if s.replacing == p {
+		// A timer armed for a previous definition no longer applies,
+		// even if the deployment request was canceled before this wake.
+		if s.replacing == p || p.generation != generation || p.held() || p.request == nil && !scheduled {
 			s.mu.Unlock()
 			continue
 		}
 		req := p.request
-		if req == nil && (!scheduled || p.paused) || req != nil && p.paused && req.cause != observe.CauseManual && !req.fullRefresh {
-			s.mu.Unlock()
-			continue
-		}
 		p.working = true
 		s.mu.Unlock()
 		if req == nil {
@@ -838,6 +837,11 @@ func stopTimer(t *time.Timer) {
 	}
 }
 
+// held reports whether pause holds the current request (with s.mu held).
+func (pipeline *pipe) held() bool {
+	return pipeline.paused && (pipeline.request == nil || pipeline.request.cause != observe.CauseManual && !pipeline.request.fullRefresh)
+}
+
 // waitUpstreams waits, queued, until the upstreams finished their first
 // update and until no upstream has a full refresh pending. It reads the
 // request again each time: when the request is dropped (Cancel) or held
@@ -848,7 +852,7 @@ func (p *pipe) waitUpstreams(ctx context.Context) bool {
 	for {
 		s.mu.Lock()
 		req := p.request
-		if req == nil || p.paused && req.cause != observe.CauseManual && !req.fullRefresh {
+		if req == nil || p.held() {
 			s.unqueue(p)
 			s.mu.Unlock()
 			return true
@@ -1042,7 +1046,7 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 		s.mu.Unlock()
 		return
 	}
-	if p.paused && req.cause != observe.CauseManual && !req.fullRefresh {
+	if p.held() {
 		// Paused after the check: the request waits for Resume.
 		s.unqueue(p)
 		s.mu.Unlock()

@@ -55,6 +55,9 @@ func (service *Service) Replace(ctx context.Context, name string, prepare func()
 	if err != nil {
 		return 0, err
 	}
+	if err := context.Cause(ctx); err != nil {
+		return 0, err
+	}
 	if definition == nil || reflect.ValueOf(definition).Kind() == reflect.Pointer && reflect.ValueOf(definition).IsNil() {
 		return 0, errors.New("schedule: missing replacement definition")
 	}
@@ -133,7 +136,7 @@ func (service *Service) reserve(name string) (*pipe, error) {
 		return nil, ErrBusy
 	}
 	for _, pipeline := range service.pipes {
-		if pipeline.refreshing {
+		if pipeline.refreshing || pipeline.request != nil && pipeline.request.fullRefresh {
 			return nil, fmt.Errorf("%w: %s is refreshing", ErrBusy, pipeline.name)
 		}
 	}

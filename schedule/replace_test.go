@@ -131,6 +131,14 @@ func TestReplaceFailureKeepsOldDefinition(t *testing.T) {
 	}); updateID != 0 || !errors.Is(err, conflict) {
 		t.Fatalf("prepare error = %d, %v", updateID, err)
 	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if updateID, err := service.Replace(ctx, "ingest", func() (engine.Pipeline, string, error) {
+		cancel()
+		return lake.ingest(), "canceled", nil
+	}); updateID != 0 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled preparation = %d, %v", updateID, err)
+	}
 	if updateID, err := service.Replace(t.Context(), "ingest", func() (engine.Pipeline, string, error) {
 		return sqlIngest(lake, lake.landing, "missing_column > 1"), "bad", nil
 	}); updateID != 0 || err == nil || !strings.Contains(err.Error(), "missing_column") {
@@ -310,4 +318,34 @@ func TestReplaceRejectsStaleRedescribeAndUpdatesFreshness(t *testing.T) {
 	if trigger, _ := service.Trigger("ingest"); trigger.Kind() != "manual" || len(service.Freshness("ingest")) != 0 {
 		t.Fatal("old freshness declaration survived replacement")
 	}
+}
+
+// Only the scheduler knows about the explicit dependency. The engine
+// would accept the replacement, so detect the cycle before calling it.
+func TestReplaceRejectsExplicitDependencyCycle(t *testing.T) {
+	lake := newLake(t)
+	lake.drop(t, 2)
+	old := lake.ingest()
+	runner := start(t, lake, func(ctx context.Context, service *schedule.Service) {
+		mustAdd(t, ctx, service, old, schedule.Manual())
+		mustAdd(t, ctx, service, ingestNamed(t, lake, "child"), schedule.Manual(), schedule.DependsOn("ingest"))
+	})
+	updateID, err := runner.svc.Replace(t.Context(), "ingest", func() (engine.Pipeline, string, error) {
+		next := stream.NewPipeline("ingest", stream.Storage(lake.storage))
+		next.MaterializedView("views", next.ReadTableFeed("feed", filepath.Join(lake.storage, "child_t")))
+		return next, "cycle", nil
+	})
+	if updateID != 0 || err == nil || !strings.Contains(err.Error(), "cycle") {
+		t.Fatalf("dependency cycle = %d, %v", updateID, err)
+	}
+	snapshot, _ := runner.svc.Snapshot("ingest")
+	if len(snapshot.Upstreams) != 0 || !slices.Equal(snapshot.Downstreams, []string{"child"}) {
+		t.Fatalf("failed replacement changed dependencies %+v", snapshot)
+	}
+	if err := runner.svc.RunNow("ingest"); err != nil {
+		t.Fatal(err)
+	}
+	runner.waitUpdate("child", func(update *observe.Update) bool {
+		return update.Cause == observe.CauseUpstream && update.State == observe.UpdateCompleted
+	}, "explicit dependency after refusal")
 }
