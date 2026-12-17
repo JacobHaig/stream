@@ -925,14 +925,14 @@ func fetch(ctx context.Context, b storage.Bucket, f fileEntry, errorf func(strin
 func fetchBytes(ctx context.Context, bucket storage.Bucket, file fileEntry, errorf func(string, ...any) error, buf []byte) ([]byte, error) {
 	info, err := bucket.Stat(ctx, file.Key)
 	if err != nil {
-		return nil, errorf("%w", err)
+		return nil, plannedFileError(errorf, file, err)
 	}
 	if now := entryOf(info); !sameFile(file, now) {
 		return nil, changed(errorf, file, now)
 	}
 	rc, err := bucket.Open(ctx, file.Key)
 	if err != nil {
-		return nil, errorf("%w", err)
+		return nil, plannedFileError(errorf, file, err)
 	}
 	defer rc.Close()
 	// Read exactly the recorded size into one buffer of that size, then
@@ -992,11 +992,24 @@ func (cfg *config) decodeSkipping(key string, data []byte, header bool, skipped 
 	}
 }
 
+const fileRecovery = "files must be immutable once visible. Restore the original file with matching metadata to retry, even after a refusal. " +
+	"To use corrected input, preserve the full input history before running a full refresh (--full-refresh TABLE). " +
+	"It rebuilds the pipeline from the remaining files only."
+
+// A file can disappear before Stat or between Stat and Open.
+func plannedFileError(errorf func(string, ...any) error, file fileEntry, err error) error {
+	if errors.Is(err, storage.ErrNotExist) {
+		return errorf("planned file %s is missing (was size %d etag %q mtime %v, %w): %s",
+			file.Key, file.Size, file.ETag, file.ModTime, err, fileRecovery)
+	}
+	return errorf("%w", err)
+}
+
 // changed is the error for a file that differs from what its offset entry
 // recorded.
 func changed(errorf func(string, ...any) error, was, now fileEntry) error {
-	return errorf("file %s changed after it was planned (was size %d etag %q mtime %v, now size %d etag %q mtime %v): files must be immutable once visible",
-		was.Key, was.Size, was.ETag, was.ModTime, now.Size, now.ETag, now.ModTime)
+	return errorf("file %s changed after it was planned (was size %d etag %q mtime %v, now size %d etag %q mtime %v): %s",
+		was.Key, was.Size, was.ETag, was.ModTime, now.Size, now.ETag, now.ModTime, fileRecovery)
 }
 
 func decodeAll[T any](codec format.Codec[T], data []byte) ([]T, error) {

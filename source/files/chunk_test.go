@@ -2,6 +2,7 @@ package files_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -483,6 +484,19 @@ func TestChunkedFileChangingFails(t *testing.T) {
 		t.Fatal("a file that changed while it was being read in chunks was accepted")
 	} else if !strings.Contains(err.Error(), "changed") {
 		t.Fatalf("error = %v, want one about the file changing", err)
+	}
+	_, err = src.Read(t.Context(), nil, next)
+	checkRecovery(t, err, "big.jsonl changed after it was planned")
+	if err := bucket.Delete(t.Context(), "big.jsonl"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = src.Read(t.Context(), nil, next)
+	if !errors.Is(err, storage.ErrNotExist) {
+		t.Fatalf("replay of a missing file = %v, want storage.ErrNotExist", err)
+	}
+	checkRecovery(t, err, "planned file big.jsonl is missing")
+	if retries := src.Skipped().Retries; retries != 2*files.DefaultChunkRetries {
+		t.Errorf("retries across two failed reads = %d, want %d", retries, 2*files.DefaultChunkRetries)
 	}
 }
 

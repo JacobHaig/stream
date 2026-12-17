@@ -272,14 +272,20 @@ func TestChangedFileFailsRead(t *testing.T) {
 		// Overwritten with other content (a different size).
 		put(t, b, "a.jsonl", `{"id":1}`+"\n"+`{"id":2}`)
 		_, err := src.Read(t.Context(), nil, to)
-		if err == nil || !strings.Contains(err.Error(), "a.jsonl changed") || !strings.Contains(err.Error(), "immutable") {
-			t.Fatalf("replay of a grown file = %v, want a changed-file error", err)
-		}
+		checkRecovery(t, err, "a.jsonl changed after it was planned")
 		// Overwritten with the same size: the ETag tells.
 		put(t, b, "a.jsonl", `{"id":7}`)
 		if _, err := src.Read(t.Context(), nil, to); err == nil || !strings.Contains(err.Error(), "changed") {
 			t.Fatalf("replay of a rewritten file = %v, want a changed-file error", err)
 		}
+		if err := b.Delete(t.Context(), "a.jsonl"); err != nil {
+			t.Fatal(err)
+		}
+		_, err = src.Read(t.Context(), nil, to)
+		if !errors.Is(err, storage.ErrNotExist) {
+			t.Fatalf("replay of a missing file = %v, want storage.ErrNotExist", err)
+		}
+		checkRecovery(t, err, "planned file a.jsonl is missing")
 		// Restoring the original content makes the replay valid again on
 		// backends whose ETag is a content hash (S3); either way it must not
 		// return rows other than the first read's.
@@ -295,6 +301,15 @@ func TestChangedFileFailsRead(t *testing.T) {
 			t.Fatalf("Latest after a change = %v, want a changed-file error", err)
 		}
 	})
+}
+
+func checkRecovery(t *testing.T, err error, reason string) {
+	t.Helper()
+	for _, want := range []string{reason, "immutable", "original file", "full refresh", "input history", "remaining files"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("replay error = %v, want %q", err, want)
+		}
+	}
 }
 
 // The hooks the dashboard uses to describe a file source.

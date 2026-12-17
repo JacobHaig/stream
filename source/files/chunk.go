@@ -299,14 +299,14 @@ func readRangeBytes(ctx context.Context, bucket storage.Bucket, file fileEntry, 
 	errorf func(string, ...any) error) ([]byte, error) {
 	info, err := bucket.Stat(ctx, file.Key)
 	if err != nil {
-		return nil, errorf("%w", err)
+		return nil, plannedFileError(errorf, file, err)
 	}
 	if now := entryOf(info); !sameFile(file, now) {
 		return nil, changed(errorf, file, now)
 	}
 	reader, err := storage.OpenRange(ctx, bucket, file.Key, offset, length)
 	if err != nil {
-		return nil, errorf("%w", err)
+		return nil, plannedFileError(errorf, file, err)
 	}
 	defer reader.Close()
 	data := make([]byte, length)
