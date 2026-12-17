@@ -113,6 +113,10 @@ func OpenReadOnly(ctx context.Context, rawURL string) (Bucket, error) {
 
 type readOnlyBucket struct{ Bucket }
 
+func (bucket readOnlyBucket) OpenRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
+	return OpenRange(ctx, bucket.Bucket, key, offset, length)
+}
+
 func (readOnlyBucket) Put(context.Context, string, io.Reader) error         { return fs.ErrPermission }
 func (readOnlyBucket) PutIfAbsent(context.Context, string, io.Reader) error { return fs.ErrPermission }
 func (readOnlyBucket) Delete(context.Context, string) error                 { return fs.ErrPermission }
@@ -133,7 +137,7 @@ func OpenDefault(ctx context.Context, rawURL string) (Bucket, error) {
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return nil, fmt.Errorf("storage: parse URL: %w", err)
+		return nil, fmt.Errorf("storage: cannot parse URL")
 	}
 	scheme := strings.ToLower(u.Scheme)
 	switch scheme {
