@@ -22,8 +22,9 @@ import (
 // The history of a source can be far larger than one epoch, so a recompute
 // runs in rounds as a large epoch does (split.go): it reads the history a
 // piece at a time and stages what each table gains. Once all of it is
-// staged, each table's new contents are compared with its stored ones, a
-// part at a time, and the differences are committed as one epoch.
+// staged, each table's new contents are compared with its stored ones, in
+// memory as far as they fit (table/merge.go), and the differences are
+// committed as one epoch.
 //
 // The tables that need no recompute are kept, with their state. They take
 // in the epoch's new data first, as in any epoch. The recomputed tables

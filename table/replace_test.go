@@ -7,6 +7,8 @@ import (
 	"maps"
 	"math/rand/v2"
 	"net/url"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -57,11 +59,10 @@ func committedFiles(t *testing.T, loc string) []map[row.Row]int64 {
 // other file behind.
 func TestReplaceCommitsOnlyTheDifference(t *testing.T) {
 	random := rand.New(rand.NewPCG(3, 5))
-	for round := range 40 {
-		hold := int64(1 << 30)
-		if round%2 == 0 {
-			hold = pieceHold
-		}
+	for round := range 90 {
+		// Far past the limit, around it, so that some parts are held and
+		// some are not, and far below it.
+		hold := []int64{pieceHold, 4<<10 + random.Int64N(40<<10), 1 << 30}[round%3]
 		loc := fmt.Sprintf("mem://replace-%d", round)
 		writer := mustOpen(t, loc, writerA)
 		stored, wanted := map[row.Row]int64{}, map[row.Row]int64{}
@@ -208,6 +209,119 @@ func TestReplaceAddsRepeatedRowsUpInMemory(t *testing.T) {
 	mustFinish(t, staged)
 	if _, got := rowSnapshot(t, loc); len(got) != 3 || got[textRow(0)]+got[textRow(1)]+got[textRow(2)] != 50_000 {
 		t.Fatalf("the table holds %v", got)
+	}
+}
+
+// replaceWith stages contents in place of what the table holds, under a
+// limit, and returns the bytes written to find the difference.
+func replaceWith(t *testing.T, writer *table.Writer, counter *countedBucket, epoch uint64, hold int64, contents zset.Batch[row.Row]) (staged *table.Staged, written int64) {
+	t.Helper()
+	staged = mustStage(t, writer, epoch)
+	staged.HoldAtMost(hold)
+	staged.Replace()
+	before := counter.bytes.Load()
+	for first := 0; first < len(contents); first += 500 {
+		mustAddRows(t, staged, stagedSchema, contents[first:min(first+500, len(contents))])
+	}
+	if err := staged.Settle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return staged, counter.bytes.Load() - before
+}
+
+// numbered returns count different rows, and the bytes a merger reckons
+// they take.
+func numbered(first, count int64) (rows zset.Batch[row.Row], size int64) {
+	for number := first; number < first+count; number++ {
+		content := textRow(number)
+		rows = append(rows, zset.Change[row.Row]{Row: content, Weight: 1})
+		size += int64(len(content.Encoding())) + 48
+	}
+	return rows, size
+}
+
+// Comparing a table with new contents that fit writes the difference and
+// nothing else: the stored rows take no room beside them. Holding both sides
+// is what made a recompute write everything twice over.
+func TestReplaceComparesInMemoryWhatFits(t *testing.T) {
+	loc, counter := countedLocation(t, "fits")
+	writer := mustOpen(t, loc, writerA)
+	contents, size := numbered(0, 10_000)
+	commitRows(t, writer, 1, stagedSchema, contents)
+
+	puts := counter.puts.Load()
+	staged, _ := replaceWith(t, writer, counter, 2, size+size/20, contents)
+	if wrote := counter.puts.Load() - puts; wrote != 0 {
+		t.Fatalf("%d objects were written to find that nothing changed", wrote)
+	}
+	if changes, _, _ := staged.Counts(); changes != 0 || staged.Distinct() != 10_000 {
+		t.Fatalf("%d changes of %d different rows, want none of 10,000", changes, staged.Distinct())
+	}
+	staged.Discard(t.Context())
+
+	// A tenth of the rows go and as many come, which still fits once rows
+	// that are in both have made room.
+	moved, _ := numbered(1000, 10_000)
+	puts = counter.puts.Load()
+	staged, _ = replaceWith(t, writer, counter, 2, size+size/20, moved)
+	if wrote := counter.puts.Load() - puts; wrote != 2 {
+		t.Fatalf("%d objects were written for one difference, want its file and the marker", wrote)
+	}
+	if changes, added, removed := staged.Counts(); changes != 2000 || added != 1000 || removed != 1000 || staged.Distinct() != 10_000 {
+		t.Fatalf("%d changes, %d added and %d removed of %d different rows", changes, added, removed, staged.Distinct())
+	}
+	mustFinish(t, staged)
+	if _, got := rowSnapshot(t, loc); !maps.Equal(got, zset.ToMap(moved)) {
+		t.Fatalf("the table holds %d rows, want %d", len(got), len(moved))
+	}
+}
+
+// Contents a little over the limit write the parts that do not fit. Writing
+// both sides whole, however little was too much, takes twice the table.
+func TestReplaceWritesOnlyWhatDoesNotFit(t *testing.T) {
+	loc, counter := countedLocation(t, "over")
+	writer := mustOpen(t, loc, writerA)
+	contents, size := numbered(0, 20_000)
+	commitRows(t, writer, 1, stagedSchema, contents)
+	whole := counter.bytes.Load()
+	staged, written := replaceWith(t, writer, counter, 2, size-size/10, contents)
+	defer staged.Discard(t.Context())
+	if changes, _, _ := staged.Counts(); changes != 0 || staged.Distinct() != int64(len(contents)) {
+		t.Fatalf("%d changes of %d different rows", changes, staged.Distinct())
+	}
+	t.Logf("%d bytes written to compare a table of %d", written, whole)
+	if written == 0 || written > whole*3/2 {
+		t.Fatalf("comparing a table of %d bytes wrote %d, for a tenth that did not fit", whole, written)
+	}
+}
+
+// The rows and their order in the commit do not depend on the number of
+// cores, whether the comparison fits or not. (Not parallel: it sets
+// GOMAXPROCS.)
+func TestReplaceIsTheSameAtAnyGOMAXPROCS(t *testing.T) {
+	previous := runtime.GOMAXPROCS(0)
+	t.Cleanup(func() { runtime.GOMAXPROCS(previous) })
+	stored, size := numbered(0, 12_000)
+	wanted, _ := numbered(3000, 12_000)
+	for name, hold := range map[string]int64{"fits": 2 * size, "some": size * 3 / 4, "little": size / 20} {
+		var outputs [2][]zset.Change[row.Row]
+		for index, cores := range []int{1, 4} {
+			runtime.GOMAXPROCS(cores)
+			loc, counter := countedLocation(t, fmt.Sprintf("%s-%d", name, cores))
+			writer := mustOpen(t, loc, writerA)
+			commitRows(t, writer, 1, stagedSchema, stored)
+			staged, _ := replaceWith(t, writer, counter, 2, hold, wanted)
+			if err := staged.Review(t.Context(), func(changes zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
+				outputs[index] = append(outputs[index], changes...)
+				return changes, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			staged.Discard(t.Context())
+		}
+		if len(outputs[0]) != 6000 || !slices.Equal(outputs[0], outputs[1]) {
+			t.Errorf("%s: %d changes at one core and %d at four, or in another order", name, len(outputs[0]), len(outputs[1]))
+		}
 	}
 }
 

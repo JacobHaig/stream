@@ -282,10 +282,12 @@
 // A recompute runs in rounds, as an epoch with a large file does
 // (recompute.go): the history and the kept tables' contents go through the
 // graph a piece at a time, the output is staged, and the new contents are
-// compared with the stored ones in parts that share the node's memory
-// bound. The bound is a target for those parts and not a limit on the
-// process. Operator state, and what an operator can only answer at the end
-// of its input, are held as in any epoch. So are the keys of a contract.
+// compared with the stored ones. The tables share the node's memory bound
+// for that: each holds its new contents up to its share, and what does not
+// fit goes through temporary files. The bound is a target for what they
+// hold and not a limit on the process. Operator state, and what an operator
+// can only answer at the end of its input, are held as in any epoch. So are
+// the keys of a contract.
 //
 // The difference is with the table as the epoch before left it. So when a
 // recompute is tried again after some tables committed it, their sinks and

@@ -132,8 +132,10 @@ decision: `new`, `unchanged`, `schema_grew` (no work), `recompute` (evaluate
 the table again, compare with what is stored, and commit only the
 difference), `new_data_only`, `breaking` (needs `--full-refresh`) or
 `full_refresh`. A recompute reads the history and the stored tables a piece at
-a time and compares them in parts, so what it holds is the operators' state
-and a bounded part of each.
+a time. It holds a table's new contents up to a limit and reads the stored
+rows past them, so a table that fits is compared without writing anything but
+the difference. Only the part of a larger table that does not fit goes through
+temporary files.
 
 ## Typed at the edges, erased inside
 
