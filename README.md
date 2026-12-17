@@ -565,12 +565,11 @@ an earlier version, run a full refresh with it.
 A table that started under a failing contract in an earlier version, over
 rows that broke it, is not checked again until it is next recomputed.
 
-**Declared keys and the rows already stored.** Declared `KEYS` are no part of
-a table's definition, so to add them recomputes nothing. The stored rows have
-to keep them all the same: no two may share a key once an epoch commits. An
-earlier version accepted `KEYS` that the stored rows broke. With this version
-such a pipeline stops at its first epoch after the upgrade and writes nothing.
-The error names the table and a key. To go on, do one of these:
+**Declared keys and stored rows.** Adding `KEYS` to an existing contract
+checks the stored rows without recomputing the table. Earlier versions
+could accept duplicate keys. After an upgrade, the first epoch stops
+before committing if duplicates remain. The error identifies the table
+and a duplicate key. Choose how to resolve the conflict.
 
 - Correct the source and run a full refresh. If later data takes the rows
   back, an epoch that leaves one row for each key goes through without it.

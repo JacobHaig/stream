@@ -63,6 +63,12 @@ no table data.
 - The later `TestGuaranteesContractHoldsDownstream` checks DROP and
   QUARANTINE both from the first epoch and after storing rows. All
   four cases require three accepted orders in the table and its view.
+- `engine/gatekept_test.go` covers changing a gate while keeping stored
+  rows, rebuilding a different table and restarting after partial commits.
+- `engine/contract_keys_test.go` covers adding keys with no fresh input,
+  partial commits and resolving duplicates. With `new_data_only`,
+  existing duplicates may remain but their multiplicity cannot increase.
+  The first check loads the table into memory.
 
 **ADR-0020, budgets.**
 - The overshoot is one epoch, as the ADR says: three rows used against two.
