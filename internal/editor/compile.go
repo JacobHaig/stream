@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	stream "github.com/uhstray-io/stream"
@@ -78,20 +79,37 @@ func (document *Document) checkGraph() error {
 	if document == nil {
 		return errors.New("missing pipeline document")
 	}
+	if document.SchemaVersion != DocumentVersion {
+		return fmt.Errorf("unsupported editor document version %d", document.SchemaVersion)
+	}
 	seen := make(map[string]bool)
 	for _, node := range document.Nodes {
-		if node == nil || node.NodeID == "" || seen[node.NodeID] {
+		if node == nil || !plainIdentifier.MatchString(node.NodeID) || seen[strings.ToLower(node.NodeID)] {
 			return errors.New("each step needs a unique ID")
 		}
 		if Kinds[node.Kind] == nil {
 			return fmt.Errorf("unknown step kind %q", node.Kind)
 		}
-		seen[node.NodeID] = true
+		seen[strings.ToLower(node.NodeID)] = true
 	}
+	type input struct{ node, port string }
+	connected := map[input]bool{}
 	for _, edge := range document.Edges {
-		if !seen[edge.FromNode] || !seen[edge.ToNode] {
+		from, target := document.Lookup(edge.FromNode), document.Lookup(edge.ToNode)
+		if from == nil || target == nil {
 			return errors.New("a connection refers to a missing step")
 		}
+		if !slices.ContainsFunc(Kinds[from.Kind].Outputs, func(port Port) bool { return port.Name == edge.FromPort }) {
+			return &DocumentError{Node: from.NodeID, Message: fmt.Sprintf("unknown output %q", edge.FromPort)}
+		}
+		if !slices.ContainsFunc(Kinds[target.Kind].Inputs, func(port Port) bool { return port.Name == edge.ToPort }) {
+			return &DocumentError{Node: target.NodeID, Message: fmt.Sprintf("unknown input %q", edge.ToPort)}
+		}
+		key := input{edge.ToNode, edge.ToPort}
+		if connected[key] {
+			return &DocumentError{Node: target.NodeID, Message: "multiple connections to " + edge.ToPort}
+		}
+		connected[key] = true
 	}
 	return nil
 }

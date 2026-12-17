@@ -3,6 +3,8 @@ package editor
 import (
 	"regexp"
 	"strings"
+
+	"github.com/uhstray-io/stream/internal/sql/ast"
 )
 
 // Mode says which shape of SQL to generate.
@@ -48,14 +50,14 @@ func plain(parts ...string) text { return text{{text: strings.Join(parts, "")}} 
 
 // typed is text the user typed, as they typed it.
 func typed(node *Node, field string) text {
-	return text{{text: node.Field(field), node: node.NodeID, field: field}}
+	return text{{text: node.Fields[field], node: node.NodeID, field: field}}
 }
 
 // quoted is a field written as a SQL string. The span covers what is
 // inside the quotes, so an error on it underlines what the user typed.
 func quoted(node *Node, field string) text {
-	value := node.Field(field)
-	return text{{text: "'"}, {text: strings.ReplaceAll(value, "'", "''"), node: node.NodeID, field: field}, {text: "'"}}
+	value := ast.QuoteString(node.Fields[field])
+	return text{{text: "'"}, {text: value[1 : len(value)-1], node: node.NodeID, field: field}, {text: "'"}}
 }
 
 func nested(rel relation) text { return text{{sub: &rel}} }
@@ -202,15 +204,6 @@ func (emit *emitter) relation(rel relation, indent string) {
 
 var plainIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// quoteIdentifier back-quotes a name that is not a plain identifier, so a
-// column called "order date" still works.
-func quoteIdentifier(name string) string {
-	if plainIdentifier.MatchString(name) {
-		return name
-	}
-	return "`" + strings.ReplaceAll(name, "`", "``") + "`"
-}
-
 // DocumentError is a problem with the document itself, named at the node
 // it belongs to.
 type DocumentError struct {
@@ -226,6 +219,16 @@ func (err *DocumentError) Error() string { return err.Message }
 // unfinished, so that an empty field reads as "this field is required"
 // rather than as a syntax error from the parser.
 func (document *Document) Generate(mode Mode, only map[string]bool) (*SQL, error) {
+	if err := document.checkGraph(); err != nil {
+		return nil, err
+	}
+	issues := &Result{}
+	document.check(issues)
+	for _, problem := range issues.Problems {
+		if only == nil || only[problem.Node] {
+			return nil, &DocumentError{Node: problem.Node, Field: problem.Field, Message: problem.Message}
+		}
+	}
 	order, err := document.Order()
 	if err != nil {
 		return nil, err
@@ -249,7 +252,7 @@ func (document *Document) Generate(mode Mode, only map[string]bool) (*SQL, error
 					ready = false
 					break
 				}
-				inputs[index] = relation{from: plain(sql.Tables[upstream])}
+				inputs[index] = relation{from: plain(ast.QuoteIdent(sql.Tables[upstream]))}
 			}
 			if !ready {
 				continue
@@ -262,7 +265,7 @@ func (document *Document) Generate(mode Mode, only map[string]bool) (*SQL, error
 				tableKind = kind.TableKind
 			}
 			emit := newEmitter(nodeID+".sql", &sql.spans)
-			emit.write("CREATE " + tableKind + " " + nodeID + " AS\n")
+			emit.write("CREATE " + tableKind + " " + ast.QuoteIdent(nodeID) + " AS\n")
 			emit.relation(kind.Build(node, inputs), "")
 			emit.write(";\n")
 			sql.Files = append(sql.Files, File{Name: nodeID + ".sql", Text: emit.buf.String()})
@@ -287,9 +290,9 @@ func (document *Document) Generate(mode Mode, only map[string]bool) (*SQL, error
 		if err != nil {
 			return nil, err
 		}
-		emit.write("\nCREATE " + kind.TableKind + " " + quoteIdentifier(name))
-		if comment := node.Field("comment"); comment != "" {
-			emit.write("\nCOMMENT '" + strings.ReplaceAll(comment, "'", "''") + "'")
+		emit.write("\nCREATE " + kind.TableKind + " " + ast.QuoteIdent(name))
+		if comment := node.Fields["comment"]; comment != "" {
+			emit.write("\nCOMMENT " + ast.QuoteString(comment))
 		}
 		emit.write(" AS\n")
 		emit.relation(body, "")

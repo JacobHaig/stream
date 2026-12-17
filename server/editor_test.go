@@ -516,3 +516,31 @@ func TestEditorRejectsStaleSaves(t *testing.T) {
 		t.Fatalf("external edit overwritten: %q, %v", data, err)
 	}
 }
+
+func TestEditorRejectsUnknownAndDuplicateMembers(t *testing.T) {
+	app, root := editorServer(t)
+	document := editorDocument(filepath.Join(root, "landing", "orders"))
+	body, err := json.Marshal(map[string]any{"document": document})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		strings.Replace(string(body), `"document":`, `"document":null,"document":`, 1),
+		strings.Replace(string(body), `"kind":`, `"options":{},"kind":`, 1),
+		strings.Replace(string(body), `"schema_version":1`, `"schema_version":2`, 1),
+		strings.Replace(string(body), `"format":`, `"format":"csv","format":`, 1),
+		string(body) + "{}",
+	} {
+		response, err := http.Post(app.URL+"/api/editor/save", "application/json", strings.NewReader(bad))
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusBadRequest {
+			t.Errorf("accepted %s: %s", bad, response.Status)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "shop", "shop.sql")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected SQL file: %v", err)
+	}
+}

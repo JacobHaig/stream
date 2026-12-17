@@ -3,6 +3,8 @@ package editor
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -263,11 +265,28 @@ func (document *Document) check(result *Result) map[string]bool {
 			unfinished[node.NodeID] = true
 			continue
 		}
+		for _, name := range slices.Sorted(maps.Keys(node.Fields)) {
+			if !slices.ContainsFunc(kind.Fields, func(field Field) bool { return field.Name == name }) {
+				result.Problems = append(result.Problems, Problem{Severity: SeverityError, Phase: PhaseDocument, Node: node.NodeID, Field: name, Message: "unknown field " + name + " on " + node.Kind})
+				unfinished[node.NodeID] = true
+				if state := result.Nodes[node.NodeID]; state != nil {
+					state.State = StateError
+				}
+			}
+		}
 		for _, field := range kind.Fields {
 			if field.Required && node.Field(field.Name) == "" {
 				result.Problems = append(result.Problems, Problem{Severity: SeverityError, Phase: PhaseDocument,
 					Node: node.NodeID, Field: field.Name, Message: field.Label + " is required"})
 				unfinished[node.NodeID] = true
+			} else if value := node.Fields[field.Name]; value != "" {
+				if err := field.validate(value); err != nil {
+					result.Problems = append(result.Problems, fieldProblem(node, field, err))
+					unfinished[node.NodeID] = true
+					if state := result.Nodes[node.NodeID]; state != nil {
+						state.State = StateError
+					}
+				}
 			}
 		}
 		for index, port := range kind.Inputs {
@@ -278,7 +297,7 @@ func (document *Document) check(result *Result) map[string]bool {
 			}
 		}
 		if kind.Group == GroupSink {
-			if name := node.Field("name"); name != "" {
+			if name := strings.ToLower(node.Field("name")); name != "" {
 				sinkNames[name] = append(sinkNames[name], node.NodeID)
 			}
 		}
@@ -294,7 +313,7 @@ func (document *Document) check(result *Result) map[string]bool {
 		}
 	}
 	for nodeID := range unfinished {
-		if node := result.Nodes[nodeID]; node != nil {
+		if node := result.Nodes[nodeID]; node != nil && node.State == StateOK {
 			node.State = StateUnfinished
 		}
 	}

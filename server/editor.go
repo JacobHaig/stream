@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -138,12 +139,16 @@ type editorRequest struct {
 
 func (srv *Server) readEditorRequest(writer http.ResponseWriter, request *http.Request) (*editorRequest, bool) {
 	var body editorRequest
-	if err := json.NewDecoder(http.MaxBytesReader(writer, request.Body, 4<<20)).Decode(&body); err != nil {
+	if err := jsonv2.UnmarshalRead(http.MaxBytesReader(writer, request.Body, 4<<20), &body, jsonv2.RejectUnknownMembers(true)); err != nil {
 		writeError(writer, http.StatusBadRequest, "the request body is not a document: "+err.Error())
 		return nil, false
 	}
 	if body.Document == nil {
 		writeError(writer, http.StatusBadRequest, "the request has no document")
+		return nil, false
+	}
+	if body.Document.SchemaVersion != editor.DocumentVersion {
+		writeError(writer, http.StatusBadRequest, "unsupported editor document version")
 		return nil, false
 	}
 	for _, node := range body.Document.Nodes {

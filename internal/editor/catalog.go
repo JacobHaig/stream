@@ -3,6 +3,8 @@ package editor
 import (
 	"sort"
 	"strings"
+
+	"github.com/uhstray-io/stream/internal/sql/ast"
 )
 
 // Group is where a kind sits in the palette.
@@ -120,9 +122,7 @@ func Palette() []*Kind {
 	for _, name := range rest {
 		out = append(out, Kinds[name])
 	}
-	for _, kind := range out {
-		kind.fillEmpties()
-	}
+
 	return out
 }
 
@@ -158,7 +158,7 @@ func sortedHas(list []string, want string) bool {
 var rowsIn = []Port{{Name: "rows", Label: "Rows"}}
 var rowsOut = []Port{{Name: "rows", Label: "Rows"}}
 
-func register(kind *Kind) { Kinds[kind.Name] = kind }
+func register(kind *Kind) { kind.fillEmpties(); Kinds[kind.Name] = kind }
 
 func init() {
 	register(&Kind{
@@ -343,7 +343,7 @@ func Summary(node *Node) string {
 // what the user typed, not the quotes that may be added around it.
 func identField(node *Node, name string) text {
 	value := node.Field(name)
-	quoted := quoteIdentifier(value)
+	quoted := ast.QuoteIdent(value)
 	if quoted == value {
 		return typed(node, name)
 	}
