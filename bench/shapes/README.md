@@ -89,9 +89,9 @@ files of one row allocate 71,318 bytes and 49 objects a file, the same per
 file as 10k files of ten rows. The work does not grow with the rows, it
 grows with the files.
 
-Many *epochs* is a different cost, and it is the offset. A `Rows` source
-keeps its offset as JSON holding every file it has processed, and it
-rewrites the whole thing every epoch. A thousand files over a hundred
+These figures predate the watermark. At the time, a `Rows` source
+kept its offset as JSON holding every file it had processed and
+rewrote the whole thing every epoch. A thousand files over a hundred
 epochs write 21.9 MiB of offset; one row per epoch writes 4.75 GiB of it,
 92.5% of the source's time. The cost per epoch rises as the offset grows —
 over 200 sampled epochs it went from 0.24 to 0.56 ms — so the quoted 8
@@ -99,11 +99,11 @@ rows/s is a lower bound and the real figure is worse. Listing is the same
 shape of problem: 200 epochs over 100k files visited 20.1M directory
 entries.
 
-This is the known limit recorded in `source/files`: the offset grows with
-the number of files, not with the state. Until an offset is a watermark
-plus a small set, an epoch per row is not a supported shape, and a pipeline
-with many small epochs over a long-lived folder will slow down over its
-life even if nothing else changes.
+The current source keeps a watermark and recent entries in the offset,
+with the older read set beside the checkpoint. On local storage it can
+skip unchanged partition folders between full checks. A flat folder or
+a source without reliable change tokens still needs a full listing.
+Use `BenchmarkPlanOneNewFile` to measure this part of planning separately.
 
 ### What to do with a slow shape
 

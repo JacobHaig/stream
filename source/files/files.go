@@ -50,8 +50,7 @@
 //
 // The watermark lags one epoch behind: the files an epoch read are always
 // in "recent", so Read(from, to) can name them. The offset is therefore the
-// size of an epoch or two, not of the whole history, and an update costs
-// the same whether a thousand files or a million have been read.
+// size of an epoch or two. Listing costs depend on how files are arranged.
 //
 // Each epoch (Latest) adds up to MaxFilesPerEpoch new keys, in key order.
 // Read(from, to) reads the files in to that are not in from, in key order,
@@ -130,7 +129,7 @@
 // A flat landing folder seals nothing, because its one folder changes
 // whenever a file arrives, so its checks go on costing a stat per file
 // ever read. Partition the landing folder, by day or by batch and at
-// any depth, for checks whose cost stops growing with the history.
+// any depth, to let the source check older folders without listing each file.
 //
 // None of this is in the offset: it is worked out again after a restart,
 // and a missing seal only ever means a longer listing.
