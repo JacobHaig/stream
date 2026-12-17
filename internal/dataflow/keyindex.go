@@ -12,7 +12,7 @@ import (
 // rows in sorted immutable runs on local disk, with a bounded part in
 // memory, so that the state may be larger than the memory the process may
 // use. The spine is opt-in: the engine turns it on for a pipeline that is
-// given a memory budget (engine.StateBudget).
+// given a memory budget (engine.StateOnDisk).
 //
 // The two backends hold the same Z-set and answer total and the weight of
 // every row the same. One thing differs and is named here rather than

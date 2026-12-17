@@ -208,6 +208,14 @@ func kindOfPipeline(pipeline Pipeline) string {
 // pipeline and of its upstreams.
 func (engine *Engine) checkCompiles(ctx context.Context, group *live, refreshing bool, next *pipelineDef) error {
 	ctx = engine.pipelineContext(ctx, next)
+	// The caller holds the turn, so the pipeline's part of the memory limit
+	// is free. Compiling reads samples of the sources.
+	memory := group.runners[next.name].r.memory
+	if err := memory.admit(ctx, memory.need(1, false)); err != nil {
+		return err
+	}
+	defer memory.release()
+	ctx = memory.sharing(ctx, 1)
 	trial := &runner{e: engine, def: next, ckpt: checkpoints{group.buckets[next.name]}}
 	fromNothing := func() error { return trial.compiles(ctx, checkpointState{}) }
 	if refreshing {

@@ -35,11 +35,11 @@ func TestSmall(t *testing.T) {
 	smallAgainstGolden(t, 0)
 }
 
-// spineStateBudget is the memory a spine-backed replay gives the whole
-// pipeline. It is small on purpose: a budget the small replay's join does
-// not fit in is what makes the run write and merge runs and read keys back
-// from disk, which is the path under test.
-const spineStateBudget = 16 << 20
+// spineMemoryLimit is the memory limit of a spine-backed replay, of which a
+// third goes to the state. It is small on purpose: a share the small
+// replay's join does not fit in is what makes the run write and merge runs
+// and read keys back from disk, which is the path under test.
+const spineMemoryLimit = 48 << 20
 
 // TestSmallOnTheSpine runs the same small replay with the join's state on
 // local disk. It is held to the same golden file as TestSmall: the golden
@@ -48,12 +48,12 @@ const spineStateBudget = 16 << 20
 // written in. The two backends differ in that order and in nothing the
 // golden records.
 func TestSmallOnTheSpine(t *testing.T) {
-	smallAgainstGolden(t, spineStateBudget)
+	smallAgainstGolden(t, spineMemoryLimit)
 }
 
-func smallAgainstGolden(t *testing.T, budget int64) {
+func smallAgainstGolden(t *testing.T, limit int64) {
 	t.Helper()
-	res, err := Run(context.Background(), Config{Size: Small, Seed: 1, Dir: t.TempDir(), StateBudget: budget})
+	res, err := Run(context.Background(), Config{Size: Small, Seed: 1, Dir: t.TempDir(), MemoryLimit: limit})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func smallAgainstGolden(t *testing.T, budget int64) {
 	}
 	path := GoldenPath(".", Small.Name)
 	if *update {
-		if budget > 0 {
+		if limit > 0 {
 			return // the in-memory run writes the golden
 		}
 		if err := WriteGolden(path, res.Summary); err != nil {
@@ -75,7 +75,7 @@ func smallAgainstGolden(t *testing.T, budget int64) {
 		t.Fatalf("read %s: %v (exists %v); run with -update to write it", path, err, ok)
 	}
 	if d := DiffGolden(res.Summary, want); d != "" {
-		t.Errorf("summary differs from %s (GOMAXPROCS=%d, state budget %d):\n%s", path, runtime.GOMAXPROCS(0), budget, d)
+		t.Errorf("summary differs from %s (GOMAXPROCS=%d, memory limit %d):\n%s", path, runtime.GOMAXPROCS(0), limit, d)
 	}
 	w := res.Worst()
 	t.Logf("%d batches in %s, worst ratio %.3f at batch %d (%s)", len(res.Batches), res.Wall, w.Ratio(), w.Batch, w.MaxNode)

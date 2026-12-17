@@ -274,6 +274,9 @@ func (epoch *splitEpoch) recomputes(one *splitTable) bool {
 func (epoch *splitEpoch) holdShare() int64 {
 	whole := stageHold
 	if whole == 0 {
+		whole = epoch.run.memory.merging()
+	}
+	if whole == 0 {
 		whole = nodemem.Detect().Bytes
 	}
 	return max(whole/int64(len(epoch.flow.Tables())), 1)

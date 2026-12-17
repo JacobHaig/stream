@@ -516,7 +516,7 @@ func (n *JoinNode[L, R, K, O]) Restore(r io.Reader) error {
 	left, right, spined := n.spineIndexes()
 	if isSpineState(b) {
 		if !spined {
-			return fmt.Errorf("%w: run the pipeline with a state budget (engine.StateBudget), or refresh it in full", ErrSpineState)
+			return fmt.Errorf("%w: run the pipeline with its state on disk (engine.StateOnDisk), or refresh it in full", ErrSpineState)
 		}
 		sr, err := newSpineStateReader(b)
 		if err != nil {

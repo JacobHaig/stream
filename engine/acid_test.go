@@ -68,7 +68,7 @@ func (testCase acidCase) run(lake *lake, run int) error {
 	// what the epoch that wrote it read (checkLineageCovers).
 	eopts := append([]Option{CaptureLineage()}, testCase.eopts...)
 	if testCase.spine {
-		eopts = append(eopts, StateBudget(acidStateBudget, lake.scratch))
+		eopts = append(eopts, MemoryLimit(acidMemoryLimit), StateOnDisk(lake.scratch))
 	}
 	engine := New(testOpts(lake.ckpt, eopts...)...)
 	var opts []PipelineOption
@@ -280,11 +280,12 @@ func acidPolicy() table.Policy {
 	}
 }
 
-// acidStateBudget is the memory a spine-backed case gives the whole
-// pipeline. It is small so that the write buffer fills and runs are
-// written and merged inside a few epochs of a few rows, which is what
-// makes the crash matrix cover the spine's own writes at all.
-const acidStateBudget = 4 << 20
+// acidMemoryLimit is the memory a spine-backed case gives its engine, of
+// which the state of its one pipeline gets 4 MiB. It is small so that the
+// write buffer fills and runs are written and merged inside a few epochs of
+// a few rows, which is what makes the crash matrix cover the spine's own
+// writes at all.
+const acidMemoryLimit = 16 << 20
 
 // crashLake returns a lake whose landing, tables and checkpoints all live
 // in s, so that every write of a run is recorded in one journal. A

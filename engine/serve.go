@@ -343,6 +343,10 @@ func (e *Engine) prepareLive(ctx context.Context) (*live, []driveUse, error) {
 	if e.cfg.maxConcurrent > 0 {
 		l.sem = make(chan struct{}, e.cfg.maxConcurrent)
 	}
+	memory, err := e.newMemory(len(defs))
+	if err != nil {
+		return nil, uses, err
+	}
 	for _, d := range defs {
 		b, err := storage.Sub(root, d.name)
 		if err != nil {
@@ -350,6 +354,7 @@ func (e *Engine) prepareLive(ctx context.Context) (*live, []driveUse, error) {
 		}
 		l.buckets[d.name] = b
 		r := newRunner(e, d, b, l.sem, l.runID)
+		r.memory = memory.pipeline()
 		r.markRefreshDone(true)
 		l.runners[d.name] = &liveRunner{r: r, turn: make(chan struct{}, 1)}
 		d.status.Upstreams = upstreams[d.name]
@@ -522,7 +527,7 @@ func (e *Engine) Stop(ctx context.Context) error {
 }
 
 // finish releases what the runners' operators hold open, which for a
-// pipeline with a state budget is its run files, and then the hold on the
+// pipeline with state on disk is its run files, and then the hold on the
 // checkpoints. It runs once nothing is in flight, so no runner is using its
 // graph or writing to the checkpoints.
 func (group *live) finish(ctx context.Context) {

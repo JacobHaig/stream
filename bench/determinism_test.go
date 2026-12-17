@@ -26,15 +26,15 @@ func TestOutputIsTheSameAtAnyGOMAXPROCS(t *testing.T) {
 	// not of how many cores read them, so the data files must be
 	// identical here too. They are not identical to the in-memory run's,
 	// and that is the one thing phase 0 changes; see the package
-	// documentation of internal/spine and engine.StateBudget.
-	t.Run("spine", func(t *testing.T) { determinismAtAnyGOMAXPROCS(t, spineStateBudget) })
+	// documentation of internal/spine and engine.StateOnDisk.
+	t.Run("spine", func(t *testing.T) { determinismAtAnyGOMAXPROCS(t, spineMemoryLimit) })
 }
 
-// spineStateBudget is the memory the spine-backed runs of this package
-// give a whole pipeline.
-const spineStateBudget = 16 << 20
+// spineMemoryLimit is the memory limit of the spine-backed runs of this
+// package. An engine with one pipeline gives a third of it to the state.
+const spineMemoryLimit = 48 << 20
 
-func determinismAtAnyGOMAXPROCS(t *testing.T, budget int64) {
+func determinismAtAnyGOMAXPROCS(t *testing.T, limit int64) {
 	ctx := t.Context()
 	l, err := NewLake(t.TempDir(), Small)
 	if err != nil {
@@ -46,7 +46,7 @@ func determinismAtAnyGOMAXPROCS(t *testing.T, budget int64) {
 		if targets[i], err = l.NewTarget("procs" + string(rune('a'+i))); err != nil {
 			t.Fatal(err)
 		}
-		targets[i].StateBudget = budget
+		targets[i].MemoryLimit = limit
 	}
 	runAll := func() {
 		t.Helper()
@@ -73,7 +73,7 @@ func determinismAtAnyGOMAXPROCS(t *testing.T, budget int64) {
 	}
 	runAll()
 
-	if budget > 0 {
+	if limit > 0 {
 		// Without this the spine subtest would pass while the state was
 		// in memory all along, and prove nothing it does not already.
 		runs := 0

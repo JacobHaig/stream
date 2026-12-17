@@ -84,7 +84,7 @@ func run() int {
 	input := flag.String("input", "mem", "where the input files go: mem (out of the file system), disk, or a storage URL")
 	keepInput := flag.Bool("keep-input", false, "keep each input file after the engine has read it (the default deletes it, so the input never piles up)")
 	measure := flag.Bool("measure", false, "count what each step and operator allocates; this runs the operators one at a time, so it measures memory, not speed")
-	stateBudget := flag.Int64("state-budget", 0, "bytes of memory the pipeline's keyed operator state may hold; above 0 it goes on local disk (engine.StateBudget). 0 keeps it in Go maps, the default")
+	memoryLimit := flag.Int64("memory-limit", 0, "bytes of memory the engine may hold (engine.MemoryLimit); above 0 the state of the joins goes on local disk (engine.StateOnDisk). 0, the default, is no limit and keeps it in Go maps")
 	jsonOut := flag.String("json", "", "write the run's figures to this file as JSON, for a series that compares two runs")
 	flag.Parse()
 
@@ -164,7 +164,7 @@ func run() int {
 		fmt.Println("continuous: update ms is the time to write the batch; the engine runs on its own")
 	}
 	res, err := replay.Run(ctx, replay.Config{Size: size, Seed: *seed, Dir: work,
-		Landing: landing, KeepInput: keepFiles, Full: *full, Measure: *measure, StateBudget: *stateBudget,
+		Landing: landing, KeepInput: keepFiles, Full: *full, Measure: *measure, MemoryLimit: *memoryLimit,
 		Continuous: *continuous, Guard: func() error {
 			if free, found := freeBytes(work); found && free < 1<<30 {
 				return fmt.Errorf("stopped: only %s free on the disk of %s", gib(free), work)
@@ -193,7 +193,7 @@ func run() int {
 	}
 	report(res)
 	if *jsonOut != "" {
-		if err := writeRunJSON(*jsonOut, res, work, *stateBudget); err != nil {
+		if err := writeRunJSON(*jsonOut, res, work, *memoryLimit); err != nil {
 			fmt.Fprintln(os.Stderr, "replay: json:", err)
 			return 1
 		}
@@ -549,28 +549,28 @@ func gib(b int64) string {
 // It holds the output's checksums too, so a series can show that the two
 // backends built the same tables and not only that one was faster.
 type runJSON struct {
-	Size            string                     `json:"size"`
-	Seed            uint64                     `json:"seed"`
-	StateBudget     int64                      `json:"state_budget_bytes"`
-	Backend         string                     `json:"backend"`
-	WallMS          int64                      `json:"wall_ms"`
-	UpdateMS        int64                      `json:"update_ms"`
-	InputRows       int64                      `json:"input_rows"`
-	RowsPerSec      float64                    `json:"input_rows_per_second"`
-	PeakRSS         int64                      `json:"peak_rss_bytes"`
-	RSSOverBudget   float64                    `json:"peak_rss_over_budget"`
-	StateDisk       int64                      `json:"state_disk_bytes"`
-	StateOverBudget float64                    `json:"state_over_budget"`
-	RunFiles        int                        `json:"state_run_files"`
-	DiskAfter       int64                      `json:"run_folder_bytes"`
-	Tables          map[string]replay.TableSum `json:"tables"`
+	Size           string                     `json:"size"`
+	Seed           uint64                     `json:"seed"`
+	EngineLimit    int64                      `json:"engine_limit_bytes"`
+	Backend        string                     `json:"backend"`
+	WallMS         int64                      `json:"wall_ms"`
+	UpdateMS       int64                      `json:"update_ms"`
+	InputRows      int64                      `json:"input_rows"`
+	RowsPerSec     float64                    `json:"input_rows_per_second"`
+	PeakRSS        int64                      `json:"peak_rss_bytes"`
+	RSSOverLimit   float64                    `json:"peak_rss_over_engine_limit"`
+	StateDisk      int64                      `json:"state_disk_bytes"`
+	StateOverLimit float64                    `json:"state_over_engine_limit"`
+	RunFiles       int                        `json:"state_run_files"`
+	DiskAfter      int64                      `json:"run_folder_bytes"`
+	Tables         map[string]replay.TableSum `json:"tables"`
 }
 
 // writeRunJSON writes the run's figures. The resident set is the whole
 // process's peak as the operating system reports it, which is the figure a
-// budget has to be judged against: the budget bounds what the operator
-// state holds, and the collector decides what the process holds.
-func writeRunJSON(path string, res *replay.Result, work string, budget int64) error {
+// limit has to be judged against: the limit is for what the engine holds,
+// and the collector decides what the process holds.
+func writeRunJSON(path string, res *replay.Result, work string, limit int64) error {
 	_, peak := memstat.Resident()
 	stateBytes, runFiles := treeBytes(filepath.Join(work, "lake", "state"))
 	var update time.Duration
@@ -578,11 +578,11 @@ func writeRunJSON(path string, res *replay.Result, work string, budget int64) er
 		update += batchStat.Wall
 	}
 	backend := "memory"
-	if budget > 0 {
+	if limit > 0 {
 		backend = "spine"
 	}
 	out := runJSON{
-		Size: res.Summary.Size, Seed: res.Summary.Seed, StateBudget: budget, Backend: backend,
+		Size: res.Summary.Size, Seed: res.Summary.Seed, EngineLimit: limit, Backend: backend,
 		WallMS: res.Wall.Milliseconds(), UpdateMS: update.Milliseconds(),
 		InputRows: res.Summary.InputRows, PeakRSS: peak,
 		StateDisk: stateBytes, RunFiles: runFiles,
@@ -591,9 +591,9 @@ func writeRunJSON(path string, res *replay.Result, work string, budget int64) er
 	if update > 0 {
 		out.RowsPerSec = float64(res.Summary.InputRows) / update.Seconds()
 	}
-	if budget > 0 {
-		out.RSSOverBudget = float64(peak) / float64(budget)
-		out.StateOverBudget = float64(stateBytes) / float64(budget)
+	if limit > 0 {
+		out.RSSOverLimit = float64(peak) / float64(limit)
+		out.StateOverLimit = float64(stateBytes) / float64(limit)
 	}
 	file, err := os.Create(path)
 	if err != nil {

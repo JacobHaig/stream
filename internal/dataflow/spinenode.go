@@ -64,8 +64,8 @@ func (graph *Graph) UseSpine(dir string, budget int64) error {
 	options, bags := spineOptionsFor(share)
 	floor := options.Fixed() + bags + minSpineBudget
 	if share < floor {
-		return fmt.Errorf("dataflow: a state budget of %d bytes leaves %d bytes for each of the %d operator indexes of pipeline %q, under the %d bytes one needs",
-			budget, share, wanted, graph.name, floor)
+		return fmt.Errorf("dataflow: pipeline %q may keep %d bytes of state in memory, which is %d for each of its %d join indexes, and one needs %d: raise the memory limit",
+			graph.name, budget, share, wanted, floor)
 	}
 	for _, node := range graph.nodes {
 		backed, ok := innerOf(node).(spineNode)

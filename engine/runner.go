@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -105,12 +104,15 @@ type hookFunc func(pipeline string, point hookPoint, epoch uint64) error
 
 // runner runs one pipeline during one Engine.Run.
 type runner struct {
-	e    *Engine
-	def  *pipelineDef
-	sem  chan struct{} // shared slot semaphore; nil means no limit
-	ckpt checkpoints
-	ev   *eventLog
-	log  *slog.Logger
+	e   *Engine
+	def *pipelineDef
+	sem chan struct{} // shared slot semaphore; nil means no limit
+	// memory is the pipeline's part of the engine's memory limit, nil
+	// without one (see memory.go).
+	memory *pipelineMemory
+	ckpt   checkpoints
+	ev     *eventLog
+	log    *slog.Logger
 
 	upstreams []*runner
 	caughtUp  chan struct{} // closed after the first full pass, or on exit
@@ -438,6 +440,11 @@ func (r *runner) loop(ctx context.Context) error {
 // its schema at an offset, and keeps the schema of the batch: the next
 // compile binds against it.
 func (r *runner) readSchemas(ctx context.Context, rec offsetRecord) error {
+	if err := r.memory.admit(ctx, r.epochNeed()); err != nil {
+		return err
+	}
+	defer r.memory.release()
+	ctx = r.sharing(ctx)
 	for _, src := range r.g.Sources() {
 		if _, ok := src.Origin().(schemaSource); ok {
 			continue
@@ -574,6 +581,13 @@ func (r *runner) retry(ctx context.Context, epoch uint64, f func(ctx context.Con
 // compare dynamic tables with the stored metadata, recover from the
 // checkpoints, and open the table writers.
 func (r *runner) start(ctx context.Context, _ int) error {
+	// Compiling reads samples of the sources, and restoring reads the
+	// saved state beside the state it builds.
+	if err := r.memory.admit(ctx, r.memory.need(1, false)); err != nil {
+		return err
+	}
+	defer r.memory.release()
+	ctx = r.memory.sharing(ctx, 1)
 	if r.refresh != nil {
 		sh, err := shapeOf(r.def.p)
 		if err != nil {
@@ -910,6 +924,7 @@ func (r *runner) reset(ctx context.Context) error {
 func (r *runner) drain(ctx context.Context) error {
 	var recompiled uint64 // the epoch that was compiled again, once
 	r.budgetHeld = nil
+	defer r.memory.release()
 	for {
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
@@ -923,6 +938,12 @@ func (r *runner) drain(ctx context.Context) error {
 			r.ev.flush(r.eventContext(ctx))
 			return failure
 		}
+		// Back of the queue: the pipelines that wait for memory go before
+		// another epoch of this one.
+		r.memory.release()
+		if err := r.memory.admit(ctx, r.epochNeed()); err != nil {
+			return err
+		}
 		next := r.epoch + 1
 		var rec *offsetRecord
 		// Nothing of this epoch has run yet. Drop the last epoch's stages
@@ -933,9 +954,14 @@ func (r *runner) drain(ctx context.Context) error {
 		planAlloc.Start()
 		planTimer := dataflow.StartTimer()
 		err := r.retry(ctx, next, func(ctx context.Context, _ int) error {
-			var err error
+			if err := r.memory.admit(ctx, r.epochNeed()); err != nil {
+				return err
+			}
 			r.beginIngestion()
-			rec, err = r.plan(ctx)
+			var err error
+			if rec, err = r.plan(r.sharing(ctx)); err != nil {
+				r.memory.release() // not while it waits to try again
+			}
 			return err
 		})
 		r.planCost = splitPlan(planTimer.Elapsed(), planAlloc, r.offsetLog)
@@ -959,11 +985,16 @@ func (r *runner) drain(ctx context.Context) error {
 			if attempt > 1 {
 				r.beginIngestion()
 			}
-			err := r.execute(ctx, *rec, attempt)
+			if err := r.memory.admit(ctx, r.epochNeed()); err != nil {
+				return err
+			}
+			err := r.execute(r.sharing(ctx), *rec, attempt)
 			if err != nil && errors.Is(err, dataflow.ErrSchemaChanged) {
+				r.memory.release()
 				return permanent(err) // recompiled below, not retried
 			}
 			if err != nil {
+				defer r.memory.release() // not while it waits to try again
 				if rerr := r.reset(ctx); rerr != nil {
 					return fmt.Errorf("%w (and reset failed: %w)", err, rerr)
 				}
@@ -1319,6 +1350,7 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 	if r.e.cfg.taps.Watching(r.def.name) {
 		r.e.cfg.taps.publish(r.def.name, epoch, r.g, res)
 	}
+	r.measureState()
 	// The epoch is durable, so what it cost can be measured and judged
 	// without any risk to it. A budget never cuts an epoch short.
 	r.applyBudget(ctx, epoch, r.sourceRows(), took, process)
@@ -1541,11 +1573,8 @@ func (runner *runner) buildGraph(prog *program) (*dataflow.Graph, error) {
 	if runner.e.cfg.measureAlloc {
 		graph.MeasureAllocations()
 	}
-	if budget := runner.e.cfg.stateBudget; budget > 0 {
-		dir := filepath.Join(runner.e.cfg.stateScratch, sanitizePath(runner.def.p.Name()))
-		if err := graph.UseSpine(dir, budget); err != nil {
-			return nil, permanent(err)
-		}
+	if err := runner.memory.equip(graph, runner.def.p.Name()); err != nil {
+		return nil, permanent(err)
 	}
 	return graph, nil
 }
@@ -1561,6 +1590,7 @@ func (runner *runner) replaceGraph(graph *dataflow.Graph) {
 		}
 	}
 	runner.g = graph
+	runner.measureState()
 }
 
 // logSpineStats records what the run's disk-backed operator state did,

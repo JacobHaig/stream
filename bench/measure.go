@@ -100,8 +100,8 @@ var quiet = slog.New(slog.DiscardHandler)
 // processes all new data.
 func RunOnce(ctx context.Context, p engine.Pipeline, t Target) error {
 	opts := []engine.Option{engine.Checkpoints(t.Checkpoints), engine.Logger(quiet), engine.Retries(0)}
-	if t.StateBudget > 0 {
-		opts = append(opts, engine.StateBudget(t.StateBudget, t.State))
+	if t.MemoryLimit > 0 {
+		opts = append(opts, engine.MemoryLimit(t.MemoryLimit), engine.StateOnDisk(t.State))
 	}
 	e := engine.New(opts...)
 	if err := e.Add(p, engine.Triggered()); err != nil {

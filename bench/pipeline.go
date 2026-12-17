@@ -147,10 +147,10 @@ func (l *Lake) PrepareViews(n int, campaign bool) (publish func() error, err err
 // Target is where one pipeline run keeps its tables and checkpoints.
 type Target struct {
 	Storage, Checkpoints string
-	// StateBudget, above 0, keeps the keyed state of the pipeline's
-	// operators on local disk under State within that many bytes of
-	// memory, instead of in Go maps (engine.StateBudget).
-	StateBudget int64
+	// MemoryLimit, above 0, is the engine's memory limit
+	// (engine.MemoryLimit), with the state of the joins on local disk
+	// under State instead of in Go maps (engine.StateOnDisk).
+	MemoryLimit int64
 	State       string
 }
 

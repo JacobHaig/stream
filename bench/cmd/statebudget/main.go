@@ -1,15 +1,16 @@
-// Command statebudget measures what a memory budget costs and buys for a
-// pipeline whose join keeps more state than the budget allows.
+// Command statebudget measures what a memory limit costs and buys for a
+// pipeline whose join keeps more state than the limit allows.
 //
 //	go run ./bench/cmd/statebudget -backend memory -json a.json
-//	go run ./bench/cmd/statebudget -backend spine -budget 80MiB -json b.json
+//	go run ./bench/cmd/statebudget -backend spine -limit 240MiB -json b.json
 //
 // The pipeline is one inner join of two streaming tables, both read from
 // generated JSON files, with a streaming table over the join so that every
 // joined row is kept and neither side of the index is narrowed away. The
 // join is the operator phase 0 of the distributed compute plan moves onto
-// the spine, and the two sides of its index are the state the budget is
-// about.
+// the spine, and the two sides of its index are the state the limit is
+// about. The engine gives a third of the limit to the state of its one
+// pipeline and the rest to the rows of the epoch.
 //
 // # What it reports
 //
@@ -20,12 +21,11 @@
 //
 // # Why GOMEMLIMIT
 //
-// A budget bounds what the operator state holds; the collector decides
+// The engine's limit is for what the engine holds; the collector decides
 // what the process holds. At the default GOGC the heap may reach twice the
-// live data, so a budget alone does not bound the resident set. With
-// -backend spine the command derives a runtime memory limit from the
-// budget and says what it set, exactly as internal/spine's own harness
-// does. Pass -memlimit to set one by hand, or -memlimit 0 for none.
+// live data, so the engine's limit alone does not bound the resident set.
+// With -backend spine the command derives a runtime memory limit from it
+// and says what it set, exactly as internal/spine's own harness does. Pass -memlimit to set one by hand, or -memlimit 0 for none.
 package main
 
 import (
@@ -66,8 +66,8 @@ var tables = []string{"customers", "orders", "orders_by_city"}
 
 func run() int {
 	backend := flag.String("backend", "memory", "memory (Go maps, the default) or spine (sorted runs on local disk)")
-	budgetText := flag.String("budget", "80MiB", "memory the keyed operator state may hold, with -backend spine")
-	memLimitText := flag.String("memlimit", "auto", "the runtime memory limit: auto (from the budget), off, or a size")
+	limitText := flag.String("limit", "240MiB", "the engine's memory limit (engine.MemoryLimit), with -backend spine")
+	memLimitText := flag.String("memlimit", "auto", "the runtime memory limit: auto (from -limit), off, or a size")
 	customers := flag.Int("customers", 1_500_000, "rows on the right of the join")
 	orders := flag.Int("orders", 1_500_000, "rows on the left of the join")
 	perFile := flag.Int("per-file", 100_000, "rows in one input file")
@@ -78,9 +78,9 @@ func run() int {
 	showLog := flag.Bool("log", false, "print the engine's own log to standard error")
 	flag.Parse()
 
-	budget, err := parseSize(*budgetText)
+	limit, err := parseSize(*limitText)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "statebudget: -budget:", err)
+		fmt.Fprintln(os.Stderr, "statebudget: -limit:", err)
 		return 2
 	}
 	if *backend != "memory" && *backend != "spine" {
@@ -88,7 +88,7 @@ func run() int {
 		return 2
 	}
 	if *backend == "memory" {
-		budget = 0
+		limit = 0
 	}
 
 	work := *dir
@@ -107,7 +107,7 @@ func run() int {
 		defer os.RemoveAll(work)
 	}
 
-	memLimit, err := memoryLimit(*memLimitText, budget)
+	memLimit, err := memoryLimit(*memLimitText, limit)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "statebudget: -memlimit:", err)
 		return 2
@@ -117,8 +117,8 @@ func run() int {
 	}
 
 	landing := filepath.Join(work, "landing")
-	fmt.Printf("statebudget %s: %d customers, %d orders, budget %s, memory limit %s, in %s\n",
-		*backend, *customers, *orders, mib(budget), mib(memLimit), work)
+	fmt.Printf("statebudget %s: %d customers, %d orders, engine limit %s, runtime limit %s, in %s\n",
+		*backend, *customers, *orders, mib(limit), mib(memLimit), work)
 	inputRows, inputBytes, err := generate(landing, *customers, *orders, *perFile, *seed)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "statebudget: generate:", err)
@@ -132,13 +132,13 @@ func run() int {
 	if *showLog {
 		counters.echo = slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug})
 	}
-	if err := runPipeline(context.Background(), work, landing, budget, counters); err != nil {
+	if err := runPipeline(context.Background(), work, landing, limit, counters); err != nil {
 		fmt.Fprintln(os.Stderr, "statebudget: run:", err)
 		return 1
 	}
 	wall := time.Since(start)
 
-	report, err := collect(work, *backend, budget, memLimit, inputRows, wall)
+	report, err := collect(work, *backend, limit, memLimit, inputRows, wall)
 	report.Spine = counters.found
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "statebudget:", err)
@@ -170,14 +170,14 @@ func pipeline(storage, landing string) *stream.Pipeline {
 
 // runPipeline runs the pipeline once over everything in the landing
 // folder, as `stream run --once` would.
-func runPipeline(ctx context.Context, work, landing string, budget int64, collector slog.Handler) error {
+func runPipeline(ctx context.Context, work, landing string, limit int64, collector slog.Handler) error {
 	options := []engine.Option{
 		engine.Checkpoints(filepath.Join(work, "lake", "checkpoints")),
 		engine.Logger(slog.New(collector)),
 		engine.Retries(0),
 	}
-	if budget > 0 {
-		options = append(options, engine.StateBudget(budget, filepath.Join(work, "lake", "state")))
+	if limit > 0 {
+		options = append(options, engine.MemoryLimit(limit), engine.StateOnDisk(filepath.Join(work, "lake", "state")))
 	}
 	running := engine.New(options...)
 	built := pipeline(filepath.Join(work, "lake", "tables"), landing)
@@ -253,7 +253,7 @@ func generateInto(dir string, count, perFile int, line func(out *strings.Builder
 // Report is what one run measured.
 type Report struct {
 	Backend      string  `json:"backend"`
-	Budget       int64   `json:"state_budget_bytes"`
+	EngineLimit  int64   `json:"engine_limit_bytes"`
 	MemoryLimit  int64   `json:"memory_limit_bytes"`
 	InputRows    int64   `json:"input_rows"`
 	WallMS       int64   `json:"wall_ms"`
@@ -261,16 +261,16 @@ type Report struct {
 	PeakRSS      int64   `json:"peak_rss_bytes"`
 	PeakPrivate  int64   `json:"peak_private_bytes"`
 	RSSOverLimit float64 `json:"peak_rss_over_memory_limit"`
-	// PrivateOverBudget is the figure a budget is answerable for: what
-	// the process committed for itself against what the operator state
+	// PrivateOverLimit is the figure the engine's limit is answerable
+	// for: what the process committed for itself against what the engine
 	// was allowed to hold.
-	PrivateOverBudget float64            `json:"peak_private_over_budget"`
-	StateDisk         int64              `json:"state_disk_bytes"`
-	StateRuns         int                `json:"state_run_files"`
-	StateRatio        float64            `json:"state_over_budget"`
-	LakeDisk          int64              `json:"lake_disk_bytes"`
-	Tables            map[string]Check   `json:"tables"`
-	Spine             map[string]float64 `json:"spine,omitempty"`
+	PrivateOverLimit float64            `json:"peak_private_over_engine_limit"`
+	StateDisk        int64              `json:"state_disk_bytes"`
+	StateRuns        int                `json:"state_run_files"`
+	StateRatio       float64            `json:"state_over_engine_limit"`
+	LakeDisk         int64              `json:"lake_disk_bytes"`
+	Tables           map[string]Check   `json:"tables"`
+	Spine            map[string]float64 `json:"spine,omitempty"`
 }
 
 // Check is a table's row count and a checksum that does not depend on the
@@ -280,13 +280,13 @@ type Check struct {
 	Checksum string `json:"checksum"`
 }
 
-func collect(work, backend string, budget, memLimit, inputRows int64, wall time.Duration) (Report, error) {
+func collect(work, backend string, limit, memLimit, inputRows int64, wall time.Duration) (Report, error) {
 	_, peak := memstat.Resident()
 	_, peakPrivate := memstat.Private()
 	stateBytes, runs := treeBytes(filepath.Join(work, "lake", "state"))
 	lakeBytes, _ := treeBytes(filepath.Join(work, "lake"))
 	report := Report{
-		Backend: backend, Budget: budget, MemoryLimit: memLimit,
+		Backend: backend, EngineLimit: limit, MemoryLimit: memLimit,
 		InputRows: inputRows, WallMS: wall.Milliseconds(), PeakRSS: peak,
 		PeakPrivate: peakPrivate,
 		StateDisk:   stateBytes, StateRuns: runs, LakeDisk: lakeBytes,
@@ -298,9 +298,9 @@ func collect(work, backend string, budget, memLimit, inputRows int64, wall time.
 	if memLimit > 0 {
 		report.RSSOverLimit = float64(peak) / float64(memLimit)
 	}
-	if budget > 0 {
-		report.StateRatio = float64(stateBytes) / float64(budget)
-		report.PrivateOverBudget = float64(peakPrivate) / float64(budget)
+	if limit > 0 {
+		report.StateRatio = float64(stateBytes) / float64(limit)
+		report.PrivateOverLimit = float64(peakPrivate) / float64(limit)
 	}
 	for _, name := range tables {
 		location := filepath.Join(work, "lake", "tables", name)
@@ -333,11 +333,11 @@ func print(report Report) {
 	fmt.Printf("wall        %s, %.0f input rows a second\n", time.Duration(report.WallMS)*time.Millisecond, report.RowsPerSec)
 	fmt.Printf("peak RSS    %s working set, %s committed", mib(report.PeakRSS), mib(report.PeakPrivate))
 	if report.MemoryLimit > 0 {
-		fmt.Printf(", %.2fx the memory limit", report.RSSOverLimit)
+		fmt.Printf(", %.2fx the runtime limit", report.RSSOverLimit)
 	}
 	fmt.Println()
 	if report.Backend == "spine" {
-		fmt.Printf("state       %s on disk in %d run files, %.2fx the budget\n",
+		fmt.Printf("state       %s on disk in %d run files, %.2fx the engine limit\n",
 			mib(report.StateDisk), report.StateRuns, report.StateRatio)
 	}
 	fmt.Printf("lake        %s on disk\n", mib(report.LakeDisk))
@@ -365,30 +365,26 @@ func writeJSON(path string, report Report) error {
 	return errors.Join(encoder.Encode(report), file.Close())
 }
 
-// collectorHeadroom is the share of the budget the collector is given
-// above everything the state may hold. It is the same shape of figure
+// collectorHeadroom is the share of the engine's limit the collector is
+// given above everything the engine may hold. It is the same shape of figure
 // internal/spine's harness derives its limit from.
 const collectorHeadroom = 4
 
 // memoryLimit returns the runtime memory limit to set: none for "off" or
-// for a run with no budget, a size when one is given, and otherwise what
-// the budget plus the resident set the process already holds plus the
-// collector's room above both comes to.
-func memoryLimit(text string, budget int64) (int64, error) {
+// for an engine with no limit, a size when one is given, and otherwise what
+// the engine's limit plus the resident set the process already holds plus
+// the collector's room above both comes to.
+func memoryLimit(text string, limit int64) (int64, error) {
 	switch {
 	case text == "off" || text == "0":
 		return 0, nil
 	case text != "auto":
 		return parseSize(text)
-	case budget <= 0:
+	case limit <= 0:
 		return 0, nil
 	}
 	base, _ := memstat.Resident()
-	// The engine holds the epoch's rows and the table writers' buffers
-	// beside the state, which the budget says nothing about. Giving the
-	// limit the budget again covers them without making the limit a
-	// figure the budget cannot be read out of.
-	return base + 2*budget + budget/collectorHeadroom, nil
+	return base + limit + limit/collectorHeadroom, nil
 }
 
 // parseSize reads a size: a number of bytes, or one with a KiB, MiB or GiB

@@ -60,13 +60,13 @@ type Config struct {
 	Guard func() error
 	// OnEvent, if set, is called with every engine event.
 	OnEvent func(engine.Event)
-	// StateBudget, above 0, keeps the keyed state of the pipeline's
-	// operators on local disk within that many bytes of memory
-	// (engine.StateBudget) instead of in Go maps. The golden file is a
+	// MemoryLimit, above 0, is the engine's memory limit
+	// (engine.MemoryLimit), with the state of the joins on local disk
+	// instead of in Go maps (engine.StateOnDisk). The golden file is a
 	// row count and a weighted checksum of each table, so it does not
-	// depend on the order rows are written in and a run with a budget
+	// depend on the order rows are written in and a run with a limit
 	// must match the same golden as one without.
-	StateBudget int64
+	MemoryLimit int64
 	// StateScratch is the directory that state lives in. Empty means
 	// Dir/state.
 	StateScratch string
@@ -330,8 +330,8 @@ func (r *runner) newEngine() *engine.Engine {
 	if r.cfg.Measure {
 		opts = append(opts, engine.MeasureAllocations())
 	}
-	if r.cfg.StateBudget > 0 {
-		opts = append(opts, engine.StateBudget(r.cfg.StateBudget, r.stateScratch()))
+	if r.cfg.MemoryLimit > 0 {
+		opts = append(opts, engine.MemoryLimit(r.cfg.MemoryLimit), engine.StateOnDisk(r.stateScratch()))
 	}
 	return engine.New(opts...)
 }
