@@ -129,13 +129,11 @@ func (e *Engine) hardContext() context.Context {
 // committed is replayed by the next update. A stopped update returns
 // StateStopped and the context's error.
 //
-// The first RunPipeline checks the whole set of pipelines, as Run does;
-// after it, Add and Run return an error, and Replace changes a pipeline.
-// It also takes the checkpoint location, as Run does, and the engine holds
-// it until Stop: if another
-// engine holds it, RunPipeline returns ErrCheckpointsInUse and the next
-// call tries again. RunPipeline returns the error of
-// a failed update; the result has the outcome either way.
+// Unless Start already did so, the first RunPipeline checks the pipelines
+// and takes the checkpoint location until Stop. A failed start can be
+// retried. RunPipeline returns the error of a failed update and the result
+// has the outcome either way. After startup Add and Run return errors.
+// Use Replace to change a pipeline between updates.
 func (e *Engine) RunPipeline(ctx context.Context, name string, opts RunOptions) (UpdateResult, error) {
 	res := UpdateResult{Pipeline: name}
 	l, lr, err := e.enter(ctx, name)
@@ -246,37 +244,55 @@ func (e *Engine) notRun(res UpdateResult, err error) (UpdateResult, error) {
 	return res, err
 }
 
-// enter prepares the engine for updates on the first call, and counts an
-// update in flight.
-func (e *Engine) enter(ctx context.Context, name string) (*live, *liveRunner, error) {
-	var uses []driveUse
-	defer func() { e.warnOfDrives(ctx, uses) }() // after the unlock below
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.running {
+// Start checks the pipelines and takes the checkpoint lease without
+// running an update. Call it after Add to refuse a second service before
+// it reads or changes history. A busy location returns ErrCheckpointsInUse.
+// Start can be repeated. After it succeeds, call Stop to release the lease
+// even if no update ran. Canceling ctx only cancels startup.
+func (engine *Engine) Start(ctx context.Context) error {
+	engine.mu.Lock()
+	_, uses, err := engine.startLocked(ctx)
+	engine.mu.Unlock()
+	engine.warnOfDrives(ctx, uses)
+	return err
+}
+
+// startLocked prepares the engine once. Report drive warnings after unlocking.
+func (engine *Engine) startLocked(ctx context.Context) (*live, []driveUse, error) {
+	if engine.running {
 		return nil, nil, errors.New("engine: Run is running: it and RunPipeline cannot serve the same engine")
 	}
-	if e.live == nil {
-		l, stored, err := e.prepareLive(ctx)
-		uses = stored
-		if err != nil {
-			return nil, nil, err
+	if engine.live == nil {
+		group, uses, err := engine.prepareLive(ctx)
+		if err == nil {
+			engine.live = group
 		}
-		e.live = l
+		return group, uses, err
 	}
-	l := e.live
-	if l.lost != nil {
-		return nil, nil, l.lost
+	if engine.live.lost != nil {
+		return nil, nil, engine.live.lost
 	}
-	if l.stopped {
+	if engine.live.stopped {
 		return nil, nil, ErrStopped
 	}
-	lr := l.runners[name]
-	if lr == nil {
+	return engine.live, nil, nil
+}
+
+// enter counts an update in flight before Stop can release the lease.
+func (engine *Engine) enter(ctx context.Context, name string) (*live, *liveRunner, error) {
+	engine.mu.Lock()
+	group, uses, err := engine.startLocked(ctx)
+	defer engine.warnOfDrives(ctx, uses)
+	defer engine.mu.Unlock()
+	if err != nil {
+		return nil, nil, err
+	}
+	runner := group.runners[name]
+	if runner == nil {
 		return nil, nil, fmt.Errorf("%w: %s", ErrUnknownPipeline, name)
 	}
-	l.inflight++
-	return l, lr, nil
+	group.inflight++
+	return group, runner, nil
 }
 
 func (e *Engine) leave() {
@@ -469,10 +485,9 @@ func (e *Engine) statusOf(d *pipelineDef) Status {
 // does, and waits until they return: an epoch being committed finishes
 // first. If ctx ends before they return, Stop cancels the commits too
 // (which is safe: the epochs are replayed) and returns ctx's error once
-// they return. Then it lets go of the checkpoint location, which the
-// engine holds from its first update on, as Run does. After Stop,
-// RunPipeline returns ErrStopped. Stop of an engine that never ran an
-// update does nothing.
+// they return. Then it releases the checkpoint lease taken by Start or
+// the first update. After Stop, Start and RunPipeline return ErrStopped.
+// Stop of an engine that never started does nothing.
 func (e *Engine) Stop(ctx context.Context) error {
 	e.mu.Lock()
 	l := e.live
