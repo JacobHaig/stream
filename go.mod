@@ -5,6 +5,7 @@ go 1.27
 require (
 	github.com/parquet-go/parquet-go v0.33.1
 	github.com/twmb/franz-go v1.22.4
+	github.com/twmb/franz-go/pkg/kmsg v1.15.2
 )
 
 require (
@@ -14,7 +15,6 @@ require (
 	github.com/parquet-go/bitpack v1.1.1 // indirect
 	github.com/parquet-go/jsonlite v1.5.7 // indirect
 	github.com/pierrec/lz4/v4 v4.1.35 // indirect
-	github.com/twmb/franz-go/pkg/kmsg v1.15.2 // indirect
 	github.com/twpayne/go-geom v1.6.1 // indirect
 	golang.org/x/sys v0.48.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
