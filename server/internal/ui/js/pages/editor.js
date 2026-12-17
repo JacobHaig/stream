@@ -247,6 +247,7 @@ export async function mount(ctx) {
       showSQL(result.sql);
     } catch (error) {
       if (destroyed || checking !== generation) return;
+      health.textContent = 'Check failed';
       say('Could not check the pipeline: ' + error.message);
     } finally {
       inFlight = false;
@@ -256,6 +257,11 @@ export async function mount(ctx) {
   const validateSoon = debounce(validate, 180);
   function schedule() {
     ++generation;
+    health.disabled = true;
+    health.className = 'badge sem-waiting';
+    health.textContent = 'Checking…';
+    health.title = '';
+    clear(trouble);
     rows.invalidate();
     changes.invalidate();
     validateSoon();
@@ -263,12 +269,13 @@ export async function mount(ctx) {
 
   function showHealth(result) {
     const wrong = result.problems.filter((problem) => problem.severity === 'error');
+    const waiting = Object.keys(result.nodes).filter(id => result.nodes[id].state === 'waiting');
     clear(health);
     health.hidden = !canvas.state.doc.nodes.length && !wrong.length;
-    health.className = 'badge ' + (wrong.length ? 'sem-error' : 'sem-ok');
+    health.className = 'badge ' + (wrong.length ? 'sem-error' : waiting.length ? 'sem-waiting' : 'sem-ok');
     health.append(wrong.length
       ? `${wrong.length} problem${wrong.length === 1 ? '' : 's'}`
-      : `${canvas.state.doc.nodes.length} valid step${canvas.state.doc.nodes.length === 1 ? '' : 's'}`);
+      : waiting.length ? 'Waiting for input' : `${canvas.state.doc.nodes.length} valid step${canvas.state.doc.nodes.length === 1 ? '' : 's'}`);
     health.title = wrong.length
       ? wrong.map((problem) => problem.message).join('\n')
       : `checked in ${result.took_ms.toFixed(2)} ms`;
@@ -281,7 +288,7 @@ export async function mount(ctx) {
     if (loose.length) {
       trouble.append(loose[0].message + (loose.length > 1 ? ` (and ${loose.length - 1} more)` : ''));
     }
-    const placed = wrong.find((problem) => problem.node);
+    const placed = wrong.find(problem => problem.node) || (waiting.length ? { node: waiting[0] } : null);
     health.disabled = !placed;
     health.onclick = placed ? () => {
       canvas.focus(placed.node);
@@ -305,9 +312,9 @@ export async function mount(ctx) {
   const rows = inspector({
     pipeline,
     draft: {
-      fetch: node => api.post('/api/editor/preview', {
+      fetch: (node, signal) => api.post('/api/editor/preview', {
         document: canvas.state.doc, node, view: 'report', limit: 50,
-      }),
+      }, { signal }),
     },
   });
   const rowsBox = h('div', { class: 'ed-rows', id: 'ed-rows' }, rows.el);

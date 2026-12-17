@@ -185,6 +185,8 @@ export function createCanvas(host, doc, handlers) {
       parts.badge.textContent = (problem.severity === 'error' ? '▲ ' : '● ') + clip(problem.message, 28);
     } else if (found && found.state === 'blocked') {
       parts.badge.textContent = 'waiting for an earlier step';
+    } else if (found?.state === 'waiting') {
+      parts.badge.textContent = 'waiting for input';
     } else if (changed) {
       parts.badge.textContent = label(DECISION_LABEL, decision);
     } else if (found && found.state === 'ok') {
@@ -199,6 +201,7 @@ export function createCanvas(host, doc, handlers) {
     const parts = [kind.label, summary(node)];
     if (problem) parts.push(...problems.get(node.id).map(issue => issue.message));
     else if (found && found.state === 'ok') parts.push(found.columns.length + ' columns out');
+    else if (found?.state === 'waiting') parts.push('waiting for input');
     else if (found && found.state === 'blocked') parts.push('blocked by an earlier step');
     const decision = state.decisions.get(node.id);
     if (decision) parts.push(label(DECISION_LABEL, decision));
@@ -457,8 +460,8 @@ export function createCanvas(host, doc, handlers) {
   function lastWithFreeOutput() {
     const ids = order(state.doc);
     for (let index = ids.length - 1; index >= 0; index--) {
-      const node = nodeById(state.doc, ids[index]);
-      if (node && hasOutput(node) && !state.doc.edges.some((edge) => edge.from === node.id)) return node;
+      const node = nodes.get(ids[index]);
+      if (node && hasOutput(node) && !incident.get(node.id)?.some(({ edge }) => edge.from === node.id)) return node;
     }
     return null;
   }

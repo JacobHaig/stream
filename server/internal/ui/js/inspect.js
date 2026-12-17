@@ -39,7 +39,7 @@ const TABS = [
 // inspector builds the panel. Options:
 //   pipeline  the pipeline whose nodes it shows
 //   node      the node to open on, or null for the last table
-//   draft     a canvas that has no saved pipeline to tap: { fetch(ask) }
+//   draft     a canvas that has no saved pipeline to tap: { fetch(node, signal) }
 //             answers in the same shape from the document being edited.
 export function inspector({ pipeline, node = null, draft = null } = {}) {
   const el = h('div', { class: 'inspector' });
@@ -59,6 +59,7 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
   };
   let stream = null, closed = false;
   let request = 0;
+  let reading = null;
 
   // ---- data ----------------------------------------------------------
 
@@ -84,7 +85,9 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
   // source never fetches: it draws the last frame the stream delivered.
   async function show() {
     const ticket = ++request;
-    state.error = '';
+    reading?.abort();
+    state.busy = false;
+    if (draft) state.error = '';
     if (state.node == null) return paint(null);
     if (draft && state.frame) return paint(fromFrame());
     if (state.source === 'live') {
@@ -126,7 +129,10 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
   function ask() {
     const view = state.tab === 'dropped' ? 'rows' : state.tab;
     const side = state.tab === 'dropped' ? 'dropped' : 'out';
-    if (draft) return draft.fetch(state.node);
+    if (draft) {
+      reading = new AbortController();
+      return draft.fetch(state.node, reading.signal);
+    }
     const query = new URLSearchParams({ limit: String(ROWS_PER_EPOCH) });
     if (state.source === 'preview') query.set('source', 'preview');
     if (state.source === 'committed' || state.source === 'live') query.set('source', 'committed');
@@ -282,11 +288,15 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
   }
 
   function paintBar() {
+    const available = draft && !state.hasInputs
+      ? TABS.filter(tab => tab.id === 'rows' || tab.id === 'profile') : TABS;
     fill(bar, toolbar(
       picker(),
-      draft && state.node == null ? null : tabs(draft && !state.hasInputs
-        ? TABS.filter(tab => tab.id === 'rows' || tab.id === 'profile') : TABS,
-      state.tab, (id) => { state.tab = id; if (state.busy && draft) paintBar(); else show(); }),
+      draft && state.node == null ? null : tabs(available, state.tab, id => {
+        state.tab = id;
+        if (state.busy && draft) paintBar();
+        else show();
+      }),
       h('span', { class: 'spacer' }),
       draft ? null : sources(),
       draft ? null : h('button', {
@@ -342,6 +352,8 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
         : null);
     if (state.error) return fill(body, errorBox('The inspector could not read this pipeline', state.error));
     if (!answer) {
+      if (draft) return fill(body, emptyState(state.label || 'Preview rows',
+        'Select a step and choose Show rows to read a fresh sample.'));
       return fill(body, state.source === 'live'
         ? emptyState('No epoch has been sampled yet', 'Rows appear here when this pipeline next runs.')
         : emptyState('Nothing to show', 'Pick a step with rows in it.'));
@@ -372,6 +384,7 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
     invalidate() {
       if (state.node == null) return;
       ++request;
+      reading?.abort();
       state.frame = state.node = null;
       state.busy = false;
       state.error = '';
@@ -389,7 +402,7 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
       if (label != null) state.label = label;
       show();
     },
-    destroy() { closed = true; if (stream) { stream.close(); stream = null; } },
+    destroy() { closed = true; reading?.abort(); if (stream) { stream.close(); stream = null; } },
   };
 }
 

@@ -50,6 +50,9 @@ export function createPanel(host, handlers) {
     for (const problem of general) {
       host.append(h('p', { class: 'ed-problem ed-' + problem.severity }, problem.message));
     }
+    if (found?.state === 'waiting' && !problems.some(problem => problem.node === node.id)) {
+      host.append(h('p', { class: 'ed-problem ed-info' }, 'Waiting for input rows to determine the columns.'));
+    }
     if (found && found.state === 'blocked') {
       host.append(h('p', { class: 'ed-problem ed-info' },
         'Not checked yet: an earlier step has a problem. Fix that one and this one is checked again.'));
