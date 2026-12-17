@@ -213,7 +213,7 @@ removes most of those syncs. Whether that gives 25 ms is not known.
   check, the build without C, and the race tests of its own package.
 - The full crash run was made on commit `031a5b0`. Later commits change only
   the measuring command and this file.
-- The crash matrix in `engine/acid_test.go` opens each image under a new
-  URL. The engine then sees a changed input and computes everything again,
-  so in the case that was checked the matrix never replayed the pending
-  epoch. This was so before this branch and is not fixed here.
+- At the prototype base, the production crash matrix gave each image
+  a new URL, which triggered recomputation. The subsequent test fix
+  checks replay at the original URLs and recomputation at changed URLs.
+  Keep both checks when testing a future protocol.
