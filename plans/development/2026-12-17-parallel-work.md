@@ -1,6 +1,6 @@
 # Parallel implementation and verification
 
-This graph covers the six active [roadmap milestones](2026-12-14-roadmap.md).
+This graph covers the six initially active [roadmap milestones](2026-12-14-roadmap.md).
 Each row has a separate worktree and a high-reasoning worker. The coordinator
 checks the evidence and integrates prerequisites before starting dependent
 work. A worker report alone does not close a milestone.
