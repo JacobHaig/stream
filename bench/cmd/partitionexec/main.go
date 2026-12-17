@@ -89,6 +89,7 @@ type settings struct {
 	Hot        int // percent of the orders that are of one customer
 	Seed       uint64
 	Store      bool
+	MaxMemory  int64 // MiB of resident set at which a trial stops, 0 for none
 }
 
 // trial is what one process measured. Times are in nanoseconds and of all
@@ -140,6 +141,7 @@ func compare() error {
 	flag.IntVar(&given.Hot, "hot", 0, "percent of the orders that are of one customer")
 	flag.Uint64Var(&given.Seed, "seed", 1, "seed of the input")
 	flag.BoolVar(&given.Store, "store", false, "commit tables and checkpoints to a temporary folder")
+	flag.Int64Var(&given.MaxMemory, "max-rss", 1024, "stop when a process has had a resident set of more MiB than this, 0 for no limit")
 	jsonOut := flag.String("json", "", "write all trials to this file as JSON")
 	flag.Parse()
 
@@ -222,7 +224,15 @@ func startTrial(work settings) (trial, error) {
 		return trial{}, fmt.Errorf("the trial printed %q: %w", out, err)
 	}
 	got.Resident = peakResident(command.ProcessState)
-	return got, nil
+	return got, work.checkMemory(got.Resident)
+}
+
+// checkMemory returns an error when a process had more memory than allowed.
+func (work settings) checkMemory(resident int64) error {
+	if work.MaxMemory > 0 && resident > work.MaxMemory<<20 {
+		return fmt.Errorf("the resident set reached %d MiB, and the limit is %d", resident>>20, work.MaxMemory)
+	}
+	return nil
 }
 
 func runTrial(text string) error {
@@ -242,6 +252,9 @@ type stepper func(ctx context.Context, epoch int) (*partitionexec.Result, error)
 
 func measure(ctx context.Context, work settings) (trial, error) {
 	orders, customers := work.input()
+	if err := work.checkMemory(ownResident()); err != nil {
+		return trial{}, err
+	}
 	folder := ""
 	if work.Store {
 		made, err := os.MkdirTemp("", "partitionexec-")
@@ -271,6 +284,9 @@ func measure(ctx context.Context, work settings) (trial, error) {
 		}
 		for _, delta := range result.Deltas {
 			got.add(epoch, delta)
+		}
+		if err := work.checkMemory(ownResident()); err != nil {
+			return trial{}, err
 		}
 		if epoch == 0 {
 			continue
@@ -502,7 +518,7 @@ func report(out io.Writer, variants []settings, measured [][]trial) {
 		walls[name(variant)] = middle(measured[index], wall)
 	}
 	smallest := slices.MinFunc(variants, func(one, two settings) int { return cmp.Compare(one.Partitions, two.Partitions) }).Partitions
-	fmt.Fprintf(out, "%-10s %28s %12s %10s %10s %10s %8s\n", "variant", "ms an epoch (min, max)", "changes/s", "speedup", "by graph", "peak MiB", "GC cpu s")
+	fmt.Fprintf(out, "%-10s %28s %12s %10s %10s %8s\n", "variant", "ms an epoch (min, max)", "changes/s", "speedup", "peak MiB", "GC cpu s")
 	for index, variant := range variants {
 		results := measured[index]
 		epochs := float64(variant.Epochs)
@@ -511,17 +527,24 @@ func report(out io.Writer, variants []settings, measured [][]trial) {
 			least, most = min(least, wall(got)), max(most, wall(got))
 		}
 		median := walls[name(variant)]
-		// speedup is against the same variant on the fewest partitions, and
-		// "by graph" against one graph on the same cores.
-		byGraph := "-"
-		if base, ok := walls["graph-"+strconv.Itoa(variant.Partitions)]; ok {
-			byGraph = fmt.Sprintf("%.2f", base/median)
-		}
-		fmt.Fprintf(out, "%-10s %10.2f (%6.2f, %6.2f) %12.0f %10.2f %10s %10.0f %8.2f\n", name(variant),
+		// speedup is against the same variant on the fewest partitions.
+		fmt.Fprintf(out, "%-10s %10.2f (%6.2f, %6.2f) %12.0f %10.2f %10.0f %8.2f\n", name(variant),
 			median/epochs/1e6, least/epochs/1e6, most/epochs/1e6, float64(variant.Rows)*epochs/(median/1e9),
-			walls[variant.Variant+"-"+strconv.Itoa(smallest)]/median, byGraph,
+			walls[variant.Variant+"-"+strconv.Itoa(smallest)]/median,
 			middle(results, func(got trial) float64 { return float64(got.Resident) })/(1<<20),
 			middle(results, func(got trial) float64 { return got.Garbage }))
+	}
+
+	if !given.Store {
+		fmt.Fprintf(out, "\npartitions against one graph, the pipeline as the engine runs it (above 1: partitions are faster)\n")
+		fmt.Fprintf(out, "%-10s %20s %20s\n", "variant", "on the same cores", "graph on "+strconv.Itoa(smallest))
+		for _, variant := range variants {
+			if variant.Variant == "parts" {
+				median := walls[name(variant)]
+				fmt.Fprintf(out, "%-10s %20.2f %20.2f\n", name(variant),
+					walls["graph-"+strconv.Itoa(variant.Partitions)]/median, walls["graph-"+strconv.Itoa(smallest)]/median)
+			}
+		}
 	}
 
 	fmt.Fprintf(out, "\nwhere the time of the partitions went, in core-ms an epoch (medians)\n")

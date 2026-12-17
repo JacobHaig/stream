@@ -39,9 +39,15 @@ func TestVariantsMakeTheSameTables(t *testing.T) {
 	if got, err := measure(t.Context(), other); err != nil || got.Checksum == measured[0][0].Checksum {
 		t.Errorf("another input has the same checksum: %v", err)
 	}
+	if ownResident() > 0 {
+		other.MaxMemory = 1
+		if _, err := measure(t.Context(), other); err == nil {
+			t.Error("a trial with more than 1 MiB did not stop")
+		}
+	}
 	var out bytes.Buffer
-	report(&out, variants[:3], measured[:3])
-	if text := out.String(); !strings.Contains(text, "graph-2") || !strings.Contains(text, "parts-1") || strings.Contains(text, "NaN") {
+	report(&out, append([]settings{{Variant: "graph", Partitions: 1, Epochs: 2}}, variants[:3]...), append([][]trial{measured[0]}, measured[:3]...))
+	if text := out.String(); !strings.Contains(text, "graph-2") || !strings.Contains(text, "parts-1") || strings.Contains(text, "NaN") || strings.Contains(text, "Inf") {
 		t.Errorf("the report is\n%s", text)
 	}
 }

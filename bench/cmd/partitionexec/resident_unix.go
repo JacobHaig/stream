@@ -15,6 +15,19 @@ func peakResident(ended *os.ProcessState) int64 {
 	if !ok {
 		return 0
 	}
+	return residentOf(usage)
+}
+
+// ownResident returns the largest resident set of this process so far.
+func ownResident() int64 {
+	var usage syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
+		return 0
+	}
+	return residentOf(&usage)
+}
+
+func residentOf(usage *syscall.Rusage) int64 {
 	if runtime.GOOS == "darwin" {
 		return int64(usage.Maxrss)
 	}
