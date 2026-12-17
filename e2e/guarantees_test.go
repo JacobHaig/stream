@@ -94,12 +94,17 @@ func (root project) succeed(t *testing.T, args ...string) string {
 	return output
 }
 
-// refuse runs the pipeline once and wants it to fail with this reason.
-func (root project) refuse(t *testing.T, reason string) {
+// refuse checks the exit code and the diagnostic from one failed run.
+func (root project) refuse(t *testing.T, reason string, details ...string) {
 	t.Helper()
 	code, output := root.stream(t, "run", ".", "--once")
 	if code != 1 || !strings.Contains(output, reason) {
 		t.Fatalf("exit %d, want 1 and %q:\n%s", code, reason, output)
+	}
+	for _, detail := range details {
+		if !strings.Contains(output, detail) {
+			t.Errorf("missing %q in diagnostic:\n%s", detail, output)
+		}
 	}
 }
 
@@ -312,8 +317,17 @@ func TestGuaranteesRefuseAnEpoch(t *testing.T) {
 			checkRows(t, "orders", orders, firstOrders)
 			root.checkHeld(t, "orders.jsonl@30 positive_amount +1")
 
+			recovery := []string{
+				"attempt 3 failed, retrying", "original file", "preserve the full input history",
+				"full refresh", "--full-refresh TABLE", "remaining files only",
+			}
+			must(t, os.Remove(filepath.Join(root.dir, "landing", "second.jsonl")))
+			root.refuse(t, "planned file second.jsonl is missing", recovery...)
+			if after := root.committed(t); after != before {
+				t.Errorf("a missing file changed %+v to %+v", before, after)
+			}
 			root.drop(t, "second.jsonl", order104+held)
-			root.refuse(t, "second.jsonl changed after it was planned")
+			root.refuse(t, "second.jsonl changed after it was planned", recovery...)
 			if after := root.committed(t); after != before {
 				t.Errorf("a changed file changed %+v to %+v", before, after)
 			}
