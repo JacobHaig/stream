@@ -274,29 +274,32 @@ export function renderDAG(graph, o = {}) {
 
   // pan and zoom
   const maxH = o.maxHeight || 520;
-  let scale = 1, tx = 0, ty = 0, fitScale = 1;
-  const apply = () => vp.setAttribute('transform', `translate(${tx},${ty}) scale(${scale})`);
+  let scale = 1, tx = 0, ty = 0, fitScale = 1, room = 0;
+  const apply = () => {
+    vp.setAttribute('transform', `translate(${tx},${ty}) scale(${scale})`);
+    box.classList.toggle('overflowing', tx + L.width * scale > room + 1);
+  };
   let labelsFitted = false;
-  const fit = () => {
+  const fit = (overview = false) => {
     if (!labelsFitted && box.isConnected && box.clientWidth) {
       for (const node of ng.children) fitNodeLabels(node);
       labelsFitted = true;
     }
     const W = box.clientWidth || 800;
-    const room = W - 48; // keep the graph clear of the zoom buttons on the right
-    // fit the whole graph to the width; below MIN_FIT the text gets too small
-    // to read, so the graph stays at MIN_FIT and is panned by dragging
-    fitScale = Math.max(MIN_FIT, Math.min(1, room / L.width, maxH / L.height));
-    scale = fitScale;
-    const H = Math.max(156, Math.min(maxH, L.height * scale + 24));
+    room = Math.max(1, W - 48); // leave space for the controls
+    // Start with readable labels. An explicit fit shows the entire graph
+    // even on a phone, keeping the canvas height so the page stays put.
+    fitScale = Math.min(1, room / L.width, maxH / L.height);
+    const initial = Math.max(MIN_FIT, fitScale);
+    scale = overview ? fitScale : initial;
+    const H = Math.max(156, Math.min(maxH, L.height * initial + 24));
     svg.setAttribute('width', W); svg.setAttribute('height', H);
     const over = L.width * scale > room + 1;
     tx = over ? 4 : (room - L.width * scale) / 2; ty = Math.max(0, (H - L.height * scale) / 2);
-    box.classList.toggle('overflowing', over);
     apply();
   };
   const zoomAt = (f, cx, cy) => {
-    const ns = Math.max(0.25, Math.min(2.5, scale * f));
+    const ns = Math.max(Math.min(fitScale, 0.25), Math.min(2.5, scale * f));
     tx = cx - ((cx - tx) * ns) / scale; ty = cy - ((cy - ty) * ns) / scale; scale = ns; apply();
   };
   svg.addEventListener('wheel', (e) => {
@@ -315,20 +318,23 @@ export function renderDAG(graph, o = {}) {
   const ctr = h('div', { class: 'dag-controls' },
     h('button', { class: 'icon-btn', title: 'Zoom in', 'aria-label': 'Zoom in', onclick: () => zoomAt(1.25, svg.clientWidth / 2, svg.clientHeight / 2) }, '+'),
     h('button', { class: 'icon-btn', title: 'Zoom out', 'aria-label': 'Zoom out', onclick: () => zoomAt(0.8, svg.clientWidth / 2, svg.clientHeight / 2) }, '−'),
-    h('button', { class: 'icon-btn', title: 'Fit to view', 'aria-label': 'Fit to view', onclick: fit }, '⤢'));
+    h('button', { class: 'icon-btn', title: 'Fit to view', 'aria-label': 'Fit to view', onclick: () => fit(true) }, '⤢'));
   box.append(svg, ctr);
-  if (o.legend !== false) box.append(dagLegend(o.legendKinds));
+  if (o.legend !== false) box.append(dagLegend(L.nodes, o.legendKinds));
   let lastW = 0;
-  new ResizeObserver((en) => { const w = Math.round(en[0].contentRect.width); if (w && w !== lastW) { lastW = w; requestAnimationFrame(fit); } }).observe(box);
+  new ResizeObserver((en) => { const w = Math.round(en[0].contentRect.width); if (w && w !== lastW) { lastW = w; requestAnimationFrame(() => fit()); } }).observe(box);
   return box;
 }
 
-function dagLegend(kinds) {
-  const st = [['ok', 'Completed'], ['running', 'Running'], ['recomputing', 'Recomputing'], ['queued', 'Queued'], ['waiting', 'Waiting'], ['failed', 'Failed'], ['idle', 'Idle']];
+function dagLegend(nodes, legendKinds) {
+  const states = new Set(nodes.map((node) => stateClass(node.status)));
+  const kinds = legendKinds === false ? [] : [...new Set(nodes.map((node) => node.kind).filter((kind) => KIND_SHORT[kind]))];
+  const labels = { ok: 'Completed', running: 'Running', recomputing: 'Recomputing', queued: 'Queued', waiting: 'Waiting', failed: 'Failed', idle: 'Idle', paused: 'Paused', canceled: 'Canceled', skipped: 'Skipped' };
   return h('div', { class: 'dag-legend' },
-    st.map(([k, l]) => h('span', { class: 'lg st-' + k }, h('i'), l)),
-    kinds !== false && h('span', { class: 'lg-sep' }),
-    kinds !== false && (kinds || ['source', 'streaming_table', 'materialized_view', 'auto_cdc', 'view', 'sink', 'external']).map((k) => h('span', { class: 'lg kind kind-' + k }, h('b', null, KIND_SHORT[k]), KIND_LABEL[k])));
+    Object.entries(labels).filter(([state]) => states.has(state)).map(([state, text]) =>
+      h('span', { class: 'lg st-' + state }, h('i'), text)),
+    kinds.length ? h('span', { class: 'lg-sep' }) : null,
+    kinds.map((kind) => h('span', { class: 'lg kind kind-' + kind }, h('b', null, KIND_SHORT[kind]), KIND_LABEL[kind])));
 }
 
 // ---- node drawers ------------------------------------------------------------------------------

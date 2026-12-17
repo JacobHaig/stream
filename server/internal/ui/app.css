@@ -611,6 +611,8 @@ pre.code.ed-sql { border: 0; border-radius: 0; margin: 0; padding: var(--space-5
   .kpis .kpi .d { margin-top: var(--space-1); }
   .tabs button { min-height: var(--space-10); padding-inline: var(--space-4); }
   .section-menu button { padding: var(--space-4) var(--space-3); font-size: var(--text-sm); }
+  .dag-controls { top: var(--space-4); right: var(--space-4); }
+  .dag-controls .icon-btn { width: 34px; height: 34px; }
   .op { grid-template-columns: 68px minmax(0, 1fr); }
   .op .m { grid-column: 2; text-align: left; white-space: normal; }
 }
