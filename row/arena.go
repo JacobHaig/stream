@@ -48,8 +48,8 @@ func (arena *Arena) take(size int) []byte {
 	}
 	next := blockLeast
 	if block := arena.block; block != nil {
-		if end := int(block.taken.Add(int64(size))); end <= len(block.bytes) {
-			return block.bytes[end-size : end : end]
+		if end := block.taken.Add(int64(size)); end <= int64(len(block.bytes)) {
+			return block.bytes[end-int64(size) : end : end]
 		}
 		next = min(2*len(block.bytes), blockMost)
 	}

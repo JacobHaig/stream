@@ -1,10 +1,6 @@
 package dataflow
 
-import (
-	"unsafe"
-
-	"github.com/uhstray-io/stream/row"
-)
+import "github.com/uhstray-io/stream/row"
 
 // Keys that share memory.
 //
@@ -37,10 +33,7 @@ func keyCloner[K comparable]() func(K) K {
 	if _, isRow := any(zero).(row.Row); !isRow {
 		return nil
 	}
-	return func(key K) K {
-		clone := (*(*row.Row)(unsafe.Pointer(&key))).Clone()
-		return *(*K)(unsafe.Pointer(&clone))
-	}
+	return any(row.Row.Clone).(func(K) K)
 }
 
 // keySharing is embedded by the nodes that keep keys in state that loses
@@ -71,11 +64,10 @@ type keyStore[K comparable] struct{ arena row.Arena }
 
 // add returns a copy of key to keep.
 func (store *keyStore[K]) add(key K) K {
-	if _, isRow := any(key).(row.Row); !isRow {
-		return key
+	if content, isRow := any(key).(row.Row); isRow {
+		return any(store.arena.Copy(content)).(K)
 	}
-	stored := store.arena.Copy(*(*row.Row)(unsafe.Pointer(&key)))
-	return *(*K)(unsafe.Pointer(&stored))
+	return key
 }
 
 // dirtySet is the keys whose state changed since the last snapshot, for a
