@@ -22,9 +22,8 @@ const (
 	// guarantee.
 	ContractFail ContractMode = iota
 	// ContractQuarantine moves the violating rows aside and commits the
-	// rest. The quarantine table belongs to the data-quality gates (issue
-	// #5); until it is here, a contract that asks for quarantine is
-	// rejected when the pipeline is compiled.
+	// rest. They go to the table's quarantine table, with the part of the
+	// contract they broke.
 	ContractQuarantine
 	// ContractDrop drops the violating rows, as ON VIOLATION DROP ROW does
 	// for an expectation.

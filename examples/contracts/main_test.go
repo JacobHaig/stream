@@ -50,7 +50,7 @@ func TestRun(t *testing.T) {
     order_id=103 customer=ada amount=30
     order_id=104 customer=cy amount=40
   orders_quarantine:
-    _rules=contract.order_id order_id=NULL customer=dee amount=50
+    _rules=contract.order_id _source=order_files _source_file=2.jsonl _source_offset=45 order_id=NULL customer=dee amount=50
 `
 	if !strings.HasSuffix(out.String(), want) {
 		t.Errorf("output:\n%s\nwant it to end with:%s", out.String(), want)

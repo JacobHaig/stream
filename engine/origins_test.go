@@ -90,7 +90,7 @@ func TestHeldRowsPointAtTheirBytes(t *testing.T) {
 	}} {
 		t.Run(testCase.name, func(t *testing.T) {
 			var tables []map[string]int64
-			for _, bound := range []int64{wholeBound, 1 << 10} {
+			for _, bound := range []int64{wholeBound, 32} {
 				testLake := newLake(t)
 				for key, content := range testCase.content {
 					putFile(t, testLake.landing, key, content)
@@ -98,7 +98,11 @@ func TestHeldRowsPointAtTheirBytes(t *testing.T) {
 				pipeline := dyn.NewPipeline("shop", dyn.Storage(testLake.storage))
 				source := files.Rows("raw", testLake.landing, testCase.format, files.MemoryBound(bound))
 				pipeline.StreamingTable("bronze", pipeline.FromSource(source), dyn.Expect("positive", "id > 0", dyn.Quarantine))
-				testLake.mustRun(pipeline)
+				var rounds roundCounter
+				testLake.mustRun(pipeline, rounds.count())
+				if inPieces := rounds.most.Load() > 2; inPieces != (bound != wholeBound) {
+					t.Fatalf("the bound %d gave %d rounds", bound, rounds.most.Load())
+				}
 
 				_, held, err := table.RowSnapshot(t.Context(), QuarantineLocation(plan.TableLocation(testLake.storage, "bronze")))
 				if err != nil {
@@ -213,6 +217,39 @@ func TestHeldRowsAfterAFullRefreshAndNewDataOnly(t *testing.T) {
 	delete(want, heldAt("valid", 2, 0, "id=2:int"))
 	if got := quarantineRows(t, testLake, "bronze"); !maps.Equal(got, want) {
 		t.Fatalf("after a full refresh %v, want %v", got, want)
+	}
+}
+
+// TestHeldEventsAndWidenedRowsKeepTheirPlace: an AUTO CDC table holds back
+// the change events themselves, and a column that widens in a later file has
+// all the rows read again, which are at the places they were.
+func TestHeldEventsAndWidenedRowsKeepTheirPlace(t *testing.T) {
+	testLake := newLake(t)
+	build := func() *dyn.Pipeline {
+		pipeline := dyn.NewPipeline("shop", dyn.Storage(testLake.storage))
+		pipeline.AutoCDC("people", pipeline.ReadFiles("raw", testLake.landing, dyn.JSON),
+			dyn.Keys("id"), dyn.SequenceBy("turn"), dyn.Expect("aged", "age > 0", dyn.Quarantine))
+		return pipeline
+	}
+	testLake.drop(`{"id":1,"turn":1,"age":30}`, `{"id":1,"turn":2,"age":-1}`, `{"id":1,"turn":2,"age":-1}`)
+	testLake.mustRun(build())
+	want := map[string]int64{
+		heldAt("aged", 1, 27, "id=1:int turn=2:int age=-1:int"): 1,
+		heldAt("aged", 1, 54, "id=1:int turn=2:int age=-1:int"): 1,
+	}
+	if got := quarantineRows(t, testLake, "people"); !maps.Equal(got, want) {
+		t.Errorf("the table holds %v back, want %v", got, want)
+	}
+
+	testLake.drop(`{"id":2,"turn":1,"age":0.5}`, `{"id":2,"turn":2,"age":-0.5}`)
+	testLake.mustRun(build())
+	want = map[string]int64{
+		heldAt("aged", 1, 27, "id=1:int turn=2:int age=-1.0:float"): 1,
+		heldAt("aged", 1, 54, "id=1:int turn=2:int age=-1.0:float"): 1,
+		heldAt("aged", 2, 28, "id=2:int turn=2:int age=-0.5:float"): 1,
+	}
+	if got := quarantineRows(t, testLake, "people"); !maps.Equal(got, want) {
+		t.Errorf("after the column widened the table holds %v back, want %v", got, want)
 	}
 }
 

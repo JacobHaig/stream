@@ -42,7 +42,8 @@ the way `ON VIOLATION DROP ROW` works for an expectation. The default is
 **5. The same row under `ON VIOLATION QUARANTINE`.** The good rows commit
 and the bad one goes to `orders_quarantine` in the same epoch, with a
 `_rules` column saying which part of the promise it broke
-(`contract.order_id`). The two tables commit together, so a reader never
+(`contract.order_id`), and the source, the file and the byte the row was
+read from. The two tables commit together, so a reader never
 sees the rows that were let through without the rows that were kept out.
 
 ## The same thing in SQL

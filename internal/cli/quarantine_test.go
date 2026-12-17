@@ -47,6 +47,9 @@ pipelines:
 			Weight  int64
 			Row     struct {
 				Rules  string `json:"_rules"`
+				Source string `json:"_source"`
+				File   string `json:"_source_file"`
+				Offset *int64 `json:"_source_offset"`
 				Amount int64
 			}
 		}
@@ -62,6 +65,9 @@ pipelines:
 		change := history.Changes[index]
 		if change.Epoch != uint64(index+1) || change.Version != int64(index+1) || change.Weight != weight || change.Row.Amount != -5 || change.Row.Rules != "positive" {
 			t.Fatal(full)
+		}
+		if change.Row.Source != "orders_files" || change.Row.File != "a.json" || change.Row.Offset == nil || *change.Row.Offset != 0 {
+			t.Fatalf("the change does not say where its row was read from: %s", full)
 		}
 	}
 	limited := read("1")

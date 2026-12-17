@@ -113,7 +113,8 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 
 	// 4. The held rows are in the table's quarantine table, a sibling of
 	//    the table, committed with the same epoch. Each row keeps the
-	//    rules it broke in _rules, then its own columns.
+	//    rules it broke in _rules, then the source, the file and the byte
+	//    it was read from, then its own columns.
 	held, err := stream.ReadSnapshot(ctx, engine.QuarantineLocation(pipeline.TableLocation("orders")))
 	if err != nil {
 		return err

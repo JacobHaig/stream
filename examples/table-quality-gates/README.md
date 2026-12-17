@@ -26,7 +26,7 @@ the table and writes it to the table's quarantine table:
 
 ```
 orders_quarantine:
-  _rules=has_customer order_id=102 customer_id=NULL amount=40
+  _rules=has_customer _source=order_files _source_file=1.jsonl _source_offset=46 order_id=102 customer_id=NULL amount=40
 ```
 
 The quarantine table is a sibling of the table, at
@@ -34,8 +34,19 @@ The quarantine table is a sibling of the table, at
 table's location with `_quarantine` after it. Read it as any other table.
 It is committed with the same epoch as the table, so a reader never sees
 the rows that were let through without the rows that were kept out. Its
-`_rules` column names every rule the row broke; its other columns are the
-row's own. The epoch that held a row is not a column: the quarantine table
+`_rules` column names every rule the row broke. The next three say which
+record it was: the source by its name, the file under the source's
+location, and the byte of the file the record starts at, counted from 0.
+
+```sh
+tail -c +47 ./demo/landing/orders/1.jsonl | head -n 1   # 46 + 1
+```
+
+They are NULL for a row that is not one record of one file, such as the
+result of a join or an aggregate, or a row read from another table. The
+other columns are the row's own, so a table that quarantines rows may not
+have a column with one of those four names. The epoch that held a row is
+not a column: the quarantine table
 commits once per epoch, so its own log already names it.
 
 `stream.Gate` is about the table the epoch leaves behind, not about one

@@ -216,8 +216,9 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 }
 
 // showQuarantine prints the rows a table held back. The quarantine table is
-// a sibling of the table, and puts a _rules column, naming the rules the row
-// broke, in front of the row's own columns.
+// a sibling of the table. In front of the row's own columns it has _rules,
+// naming the rules the row broke, and the source, the file and the byte the
+// row was read from.
 func showQuarantine(ctx context.Context, out io.Writer, pipeline *stream.Pipeline, name string) error {
 	rows, err := stream.ReadSnapshot(ctx, pipeline.TableLocation(name)+"_quarantine")
 	if err != nil {

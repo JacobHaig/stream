@@ -19,8 +19,8 @@ const (
 	// the default.
 	ContractFail = plan.ContractFail
 	// ContractQuarantine moves the violating rows aside and commits the
-	// rest. It needs the quarantine table of the data-quality gates, which
-	// is not here yet.
+	// rest. They go to the table's quarantine table, with the part of the
+	// contract they broke.
 	ContractQuarantine = plan.ContractQuarantine
 	// ContractDrop drops the violating rows and commits the rest.
 	ContractDrop = plan.ContractDrop

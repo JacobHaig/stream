@@ -160,7 +160,12 @@ location with `_quarantine` after it
 any other table. It is committed with the same epoch as the table, so a
 reader never sees the rows that were let through without the rows that
 were kept out, and it is exact after a crash and a replay. Each row keeps
-`_rules`, the names of every rule it broke, then its own columns.
+`_rules`, the names of every rule it broke, then `_source`, `_source_file`
+and `_source_offset`, the source, the file and the byte its record starts
+at, then its own columns. The three are NULL for a row that is not one
+record of one file: the result of a join, an aggregate or a `DISTINCT`, or
+a row read from another table. A quarantine table from before these columns
+is refused, and a full refresh of its pipeline rebuilds it.
 
 A gate never rescans the table: it keeps a running figure that the epoch's
 delta updates, checkpointed with the table's state, restored after a
