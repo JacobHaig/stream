@@ -83,11 +83,12 @@ Use `files.ReportSkippedTo` for per-record details. Schema sampling does
 not generate reports. Retries and replay can report the same record again,
 so deduplicate by source, file, line and offset when storing reports.
 
-For both `stream run` and `stream serve`, put shared settings under
+For both `stream run` and `stream serve`, put shared ingestion settings under
 `defaults` in `stream.yaml`. Each pipeline can override individual keys
 in its own `ingestion` block. An explicit `read_files` option wins.
 
 ```yaml
+memory_limit: 256MiB
 defaults:
   ingestion:
     mode: permissive
@@ -97,14 +98,20 @@ defaults:
     memory_bound: 64MiB
 ```
 
-- `memoryBound` limits raw input bytes per read. Omit it for automatic
+- Top-level `memory_limit` sets a shared target for operator state and
+  active epochs across all pipelines. It defaults to zero (off).
+  Use `stream run DIR --memory-limit 1GiB` to override the file or
+  `stream serve DIR --memory-limit 0` to disable it. Process memory can
+  [exceed the target](docs/ARCHITECTURE.md#one-memory-limit-for-the-engine).
+- `memory_bound` limits raw input bytes per read. A source with a smaller
+  share of the engine target uses that share instead. Omit it for automatic
   sizing. A larger file runs in pieces and commits in one epoch.
 - In `permissive` mode, `record` (the default) skips one malformed record,
   `segment` skips the piece containing it, and `file` skips that piece
   and the rest of the file. Earlier pieces still commit. A file read
   whole is one piece. Set `chunkRetries` to zero to disable retries.
-  For `segment` and `file`, keep the same memory bound when replaying
-  damaged input. Changing the bound can move piece boundaries and change
+  For `segment` and `file`, keep the same memory settings, pipeline count and
+  concurrency when replaying damaged input. Changing the bound can move piece boundaries and change
   which good rows the source keeps.
 - `schemaPolicy` controls when the schema may change. `evolve` (the
   default) allows changes permitted by `schemaEvolutionMode`, `growOnce`
