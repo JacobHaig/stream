@@ -20,6 +20,9 @@ import (
 type RowBatch struct {
 	Schema *row.Schema
 	Rows   zset.Batch[row.Row]
+	// Origins says where each change of Rows was read from, one for each.
+	// It is nil unless something below needs it (see Graph.TrackOrigins).
+	Origins []Origin
 }
 
 // Len returns the number of changes, so Result.Rows works for row batches.
@@ -38,6 +41,7 @@ type Describer interface {
 type RowNode struct {
 	nodeBase
 	inner  Node
+	tracks bool // it carries origins; see TrackOrigins
 	last   []*row.Schema
 	schema func(in []*row.Schema) *row.Schema
 	detail string
@@ -94,10 +98,20 @@ func (node *RowNode) StateChanges() (updated, removed int64) {
 // Step implements Node.
 func (n *RowNode) Step(ctx context.Context, inputs []any) (any, error) {
 	ins := make([]any, len(inputs))
+	var origins [][]Origin
+	if n.tracks {
+		origins = make([][]Origin, len(inputs))
+	}
 	for i, v := range inputs {
 		b, err := rowBatchOf(v)
 		if err != nil {
 			return nil, err
+		}
+		if n.tracks {
+			if err := checkOrigins(b); err != nil {
+				return nil, err
+			}
+			origins[i] = b.Origins
 		}
 		if b.Schema != nil && b.Schema.Len() >= n.last[i].Len() {
 			n.last[i] = b.Schema
@@ -106,7 +120,14 @@ func (n *RowNode) Step(ctx context.Context, inputs []any) (any, error) {
 			ins[i] = b.Rows
 		}
 	}
-	out, err := n.inner.Step(ctx, ins)
+	var out any
+	var from []Origin
+	var err error
+	if n.tracks {
+		out, from, err = n.inner.(originCarrier).carry(ctx, ins, origins)
+	} else {
+		out, err = n.inner.Step(ctx, ins)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +135,7 @@ func (n *RowNode) Step(ctx context.Context, inputs []any) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return RowBatch{Schema: n.outSchema(), Rows: rows}, nil
+	return RowBatch{Schema: n.outSchema(), Rows: rows, Origins: from}, nil
 }
 
 // OutputSchema returns the output schema for the latest input schemas.
@@ -157,6 +178,7 @@ type RowSourceNode struct {
 	chunks chunkReader[RowBatch]
 	bound  *row.Schema
 	last   *row.Schema
+	tracks bool // its batches need Origins; see TrackOrigins
 }
 
 // WithChunks records how the source reads a range in pieces (see
@@ -234,7 +256,10 @@ func (n *RowSourceNode) Step(_ context.Context, inputs []any) (any, error) {
 		}
 	}
 	b.Schema = n.last
-	return b, nil
+	if !n.tracks {
+		b.Origins = nil
+	}
+	return b, checkOrigins(b)
 }
 
 // check reports ErrSchemaChanged when s changes a bound column.
@@ -258,6 +283,13 @@ type RowTable struct {
 	*RowNode
 	table Table
 	bound *row.Schema
+
+	// Set by TrackOrigins: holds says that an expectation may hold rows
+	// back, and keeps is the table inside if it has to keep what enters it
+	// in entered.
+	holds   bool
+	keeps   *TableNode[row.Row, row.Row]
+	entered RowBatch
 }
 
 // NewRowTable wraps a table node over row.Row. bound is the table's schema

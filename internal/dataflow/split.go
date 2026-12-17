@@ -136,6 +136,7 @@ func joined(batches []any) any {
 			if piece.Schema != nil {
 				whole.Schema = piece.Schema
 			}
+			whole.Origins = addOrigins(whole.Origins, len(whole.Rows), piece.Origins, len(piece.Rows))
 			whole.Rows = append(whole.Rows, piece.Rows...)
 		default:
 			if !rows.IsValid() {
@@ -166,6 +167,7 @@ type SplitRun struct {
 	graph *Graph
 	given map[NodeID]bool // the nodes that do not run in this epoch
 	modes []splitMode
+	adds  []bool // by node: its output has no negative weights
 	once  []bool
 	ran   []bool // by node: it ran in the latest round
 	began []bool // by node: it has run in this epoch
@@ -190,9 +192,9 @@ func (graph *Graph) StartSplit(split map[NodeID]bool) *SplitRun {
 // as the contents of a table do.
 func (graph *Graph) StartSplitGiven(split, given map[NodeID]bool) *SplitRun {
 	count := len(graph.nodes)
-	run := &SplitRun{graph: graph, given: given, modes: make([]splitMode, count), once: make([]bool, count), ran: make([]bool, count),
-		began: make([]bool, count), gathered: make([]Gathered, count), waiting: make([][][]any, count)}
 	appendOnly := make([]bool, count)
+	run := &SplitRun{graph: graph, given: given, modes: make([]splitMode, count), adds: appendOnly, once: make([]bool, count), ran: make([]bool, count),
+		began: make([]bool, count), gathered: make([]Gathered, count), waiting: make([][][]any, count)}
 	for _, node := range graph.nodes {
 		nodeID := node.ID()
 		if node.Kind() == KindSource {

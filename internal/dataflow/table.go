@@ -70,6 +70,11 @@ type Quarantined struct {
 	Row    any
 	Weight int64
 	Rules  []string
+	// Origin is where the row was read from, if that is known (see
+	// Graph.TrackOrigins).
+	Origin Origin
+
+	input int // its position in the batch that entered the table
 }
 
 // ExpectationError is returned (wrapped) by Step when a row fails an
@@ -130,6 +135,13 @@ type TableNode[I, O comparable] struct {
 	heldBack   int64 // rows the last epoch's Quarantine expectations kept out
 	held       []Quarantined
 	continues  bool // the next Step is a further part of the last one's epoch
+
+	// keepsEntered makes a Step keep what its expectations let through in
+	// entered, and in enteredAt the position of each in the input, nil when
+	// all of it was let through (see RowTable.TakeEntered).
+	keepsEntered bool
+	entered      zset.Batch[I]
+	enteredAt    []int
 }
 
 func newTable[I, O comparable](kind TableKind, cfg TableConfig, input NodeID, expects []Expectation[I], st Stage[I, O]) *TableNode[I, O] {
@@ -304,6 +316,9 @@ func (n *TableNode[I, O]) Step(_ context.Context, inputs []any) (any, error) {
 			}
 		}
 	}
+	if n.keepsEntered {
+		n.entered = in
+	}
 	out, err := n.stage.step(in)
 	if err != nil {
 		return nil, err
@@ -329,7 +344,7 @@ func (n *TableNode[I, O]) expect(in zset.Batch[I]) (zset.Batch[I], error) {
 		n.dropped, n.heldBack = 0, 0
 	}
 	n.last = res
-	n.held = nil
+	n.held, n.enteredAt = nil, nil
 	var out zset.Batch[I]
 	dropped := false
 	failed := -1 // index of the first Fail expectation that failed
@@ -367,7 +382,7 @@ func (n *TableNode[I, O]) expect(in zset.Batch[I]) (zset.Batch[I], error) {
 			// two counts add up to the rows kept out.
 			if len(broke) > 0 {
 				n.heldBack += c.Weight
-				n.held = append(n.held, Quarantined{Row: c.Row, Weight: c.Weight, Rules: broke})
+				n.held = append(n.held, Quarantined{Row: c.Row, Weight: c.Weight, Rules: broke, input: i})
 			} else {
 				n.dropped += c.Weight
 			}
@@ -376,8 +391,17 @@ func (n *TableNode[I, O]) expect(in zset.Batch[I]) (zset.Batch[I], error) {
 		case !keep && !dropped:
 			dropped = true
 			out = append(make(zset.Batch[I], 0, len(in)), in[:i]...)
+			if n.keepsEntered {
+				n.enteredAt = make([]int, i, len(in))
+				for position := range n.enteredAt {
+					n.enteredAt[position] = position
+				}
+			}
 		case keep && dropped:
 			out = append(out, c)
+			if n.keepsEntered {
+				n.enteredAt = append(n.enteredAt, i)
+			}
 		}
 	}
 	if failed >= 0 {

@@ -27,6 +27,8 @@ type RowUnionByName struct {
 	fixed bool
 	cast  func(row.Value, row.Kind) row.Value
 	maps  []nameMap
+
+	tracks bool // it carries origins; see TrackOrigins
 }
 
 type nameMap struct {
@@ -75,8 +77,15 @@ func (n *RowUnionByName) Step(_ context.Context, inputs []any) (any, error) {
 		}
 	}
 	var out zset.Batch[row.Row]
+	var from []Origin
 	var b row.Builder
 	for i, in := range batches {
+		if n.tracks {
+			if err := checkOrigins(in); err != nil {
+				return nil, err
+			}
+			from = addOrigins(from, len(out), in.Origins, len(in.Rows))
+		}
 		if len(in.Rows) == 0 {
 			continue
 		}
@@ -98,7 +107,7 @@ func (n *RowUnionByName) Step(_ context.Context, inputs []any) (any, error) {
 			out = append(out, zset.Change[row.Row]{Row: r, Weight: c.Weight})
 		}
 	}
-	return RowBatch{Schema: n.out, Rows: out}, nil
+	return RowBatch{Schema: n.out, Rows: out, Origins: from}, nil
 }
 
 // grow appends the input columns the output does not have.
