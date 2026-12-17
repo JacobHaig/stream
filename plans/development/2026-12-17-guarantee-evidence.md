@@ -1,6 +1,6 @@
 # Evidence for the declared guarantees
 
-Measured against `ab6579a`. This file supports the owner's decision on
+Measured against `2d443ea`. This file supports the owner's decision on
 ADRs 0017 to 0021 and 0025. It accepts none of them, and all six remain
 Proposed.
 
