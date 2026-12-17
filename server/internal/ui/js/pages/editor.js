@@ -11,6 +11,7 @@ import * as api from '../api.js';
 import { confirmDialog, highlightSQL, icon, toast } from '../components.js';
 import { NODE_WIDTH, NODE_HEIGHT, setCatalog, kinds, nodeById, kindOf, editable, summary } from '../editor/model.js';
 import { createCanvas } from '../editor/canvas.js';
+import { createChanges } from '../editor/changes.js';
 import { createPanel } from '../editor/panel.js';
 import { inspector } from '../inspect.js';
 
@@ -242,7 +243,11 @@ export async function mount(ctx) {
       if (again) { again = false; validate(); }
     }
   }
-  const schedule = debounce(validate, 180);
+  const validateSoon = debounce(validate, 180);
+  function schedule() {
+    changes.invalidate();
+    validateSoon();
+  }
 
   function showHealth(result) {
     const wrong = result.problems.filter((problem) => problem.severity === 'error');
@@ -287,23 +292,32 @@ export async function mount(ctx) {
   });
   const rowsBox = h('div', { class: 'ed-rows', id: 'ed-rows' }, rows.el);
   let tab = 'sql';
-  // The SQL and the rows fold down to their tabs. Picking a tab, or
-  // asking for a step's rows, unfolds them again.
+  const changes = createChanges(canvas, () => {
+    show('changes');
+    bottom.scrollIntoView({ block: 'nearest' });
+  });
+  saveButton.before(changes.button);
+  const panels = { sql: sqlBox, rows: rowsBox, changes: changes.el };
+  function show(next) {
+    tab = next;
+    setFolded('bottom', false);
+    drawBottom();
+    bottom.scrollTop = 0;
+  }
   function drawBottom() {
     clear(bottom);
     bottom.hidden = false;
     const shut = !!folded.bottom;
     el.classList.toggle('ed-folded-bottom', shut);
-    const show = (next) => { tab = next; setFolded('bottom', false); drawBottom(); };
+    const toggle = shut ? 'Show the SQL, rows and changes' : 'Hide the SQL, rows and changes';
     bottom.append(h('div', { class: 'tabs' },
-      h('button', { class: tab === 'sql' && !shut ? 'on' : '', id: 'ed-tab-sql', onclick: () => show('sql') }, 'SQL'),
-      h('button', { class: tab === 'rows' && !shut ? 'on' : '', id: 'ed-tab-rows', onclick: () => show('rows') }, 'Rows'),
+      Object.entries({ sql: 'SQL', rows: 'Rows', changes: 'Changes' }).map(([key, title]) =>
+        h('button', { class: tab === key && !shut ? 'on' : '', id: 'ed-tab-' + key, onclick: () => show(key) }, title)),
       h('span', { class: 'spacer' }),
       h('button', { class: 'btn ghost sm ed-dock-toggle', type: 'button', id: 'ed-toggle-bottom',
-        'aria-expanded': String(!shut), title: shut ? 'Show the SQL and rows' : 'Hide the SQL and rows',
-        'aria-label': shut ? 'Show the SQL and rows' : 'Hide the SQL and rows',
+        'aria-expanded': String(!shut), title: toggle, 'aria-label': toggle,
         onclick: () => { setFolded('bottom', !shut); drawBottom(); } }, shut ? '˄' : '˅')));
-    if (!shut) bottom.append(tab === 'sql' ? sqlBox : rowsBox);
+    if (!shut) bottom.append(panels[tab]);
   }
   function showSQL(text) {
     sqlBox.innerHTML = highlightSQL(text || '-- Add steps to generate SQL');
@@ -311,9 +325,7 @@ export async function mount(ctx) {
   }
 
   function preview(id) {
-    tab = 'rows';
-    setFolded('bottom', false);
-    drawBottom();
+    show('rows');
     rows.setNode(id, stepName(nodeById(canvas.state.doc, id)) || id);
   }
 
@@ -412,6 +424,6 @@ export async function mount(ctx) {
 
   return {
     el,
-    destroy() { window.removeEventListener('beforeunload', warnBeforeLeaving); rows.destroy(); if (events) events.close(); },
+    destroy() { window.removeEventListener('beforeunload', warnBeforeLeaving); rows.destroy(); changes.destroy(); if (events) events.close(); },
   };
 }

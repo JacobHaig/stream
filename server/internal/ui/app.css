@@ -473,6 +473,8 @@ input.search.ct-filter { width: 100%; }
 .ed-state-ok .ed-badge { fill: var(--text-faint); }
 .ed-state-waiting .ed-badge { fill: var(--status-waiting-fg); }
 
+.ed-node .ed-badge.ed-decision { fill: var(--dec-color, var(--text-secondary)); font-weight: var(--weight-semibold); }
+
 .ed-panel { background: var(--surface-panel); border: 1px solid var(--border); border-radius: var(--radius-md);
   padding: var(--space-5); overflow: auto; }
 .ed-panel h2 { font-size: var(--text-md); margin: 0 0 var(--space-2); }
@@ -522,6 +524,16 @@ input.search.ct-filter { width: 100%; }
 pre.code.ed-sql { border: 0; border-radius: 0; margin: 0; padding: var(--space-5); font: var(--text-xs)/1.6 var(--font-mono);
   color: var(--text-secondary); background: var(--surface-code); white-space: pre; overflow: auto; }
 .ed-rows { padding: var(--space-4) var(--space-5); }
+.ed-changes { padding: var(--space-4) var(--space-5); overflow-wrap: anywhere; font-size: var(--text-sm); }
+.ed-change-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-3); }
+.ed-breaking { color: var(--status-error-fg); }
+.ed-changes ul { list-style: none; margin: 0; padding: 0; }
+.ed-changes li { margin-top: var(--space-4); padding-top: var(--space-4); border-top: 1px solid var(--border); color: var(--text-secondary); }
+.ed-changes li .ed-change-head { margin-bottom: var(--space-2); color: var(--text-primary); font-family: var(--font-mono); }
+.ed-change-head .dec { font-family: var(--font-sans); }
+.ed-changes li button { border: 0; background: none; padding: 0; color: var(--accent); font: inherit;
+  text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.ed-changes li button:hover { text-decoration: underline; }
 .ed-over { margin: 0 0 var(--space-4); font-size: var(--text-xs); color: var(--text-muted); }
 
 /* A problem the planner could not place on one step, said in the bar. */

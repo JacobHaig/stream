@@ -3,7 +3,7 @@
 // has to be a real element so it can take keyboard focus and announce its
 // own errors, and the dashboard already draws its graphs this way.
 
-import { s } from '../util.js';
+import { s, label, DECISION_LABEL } from '../util.js';
 import {
   NODE_WIDTH, NODE_HEIGHT, PORT_RADIUS, kindOf, inputPorts, outputPorts,
   portPosition, edgePoints, curve, hitTest, nodeById, summary, order,
@@ -27,6 +27,7 @@ export function createCanvas(host, doc, handlers) {
     undo: [],
     redo: [],
     validation: null,
+    decisions: new Map(),
   };
 
   const root = s('svg', { class: 'ed-stage', tabindex: '0', role: 'application',
@@ -121,10 +122,15 @@ export function createCanvas(host, doc, handlers) {
         !state.doc.edges.some((edge) => edge.to === node.id && edge.to_port === port.name);
       circle.setAttribute('class', 'ed-port ed-port-in' + (open ? ' ed-port-open' : ''));
     }
+    const decision = state.decisions.get(node.id);
+    const changed = decision && decision !== 'unchanged' && !problem && found?.state !== 'blocked';
+    parts.badge.setAttribute('class', changed ? 'ed-badge ed-decision dec-' + decision : 'ed-badge');
     if (problem) {
       parts.badge.textContent = (problem.severity === 'error' ? '▲ ' : '● ') + clip(problem.message, 28);
     } else if (found && found.state === 'blocked') {
       parts.badge.textContent = 'waiting for an earlier step';
+    } else if (changed) {
+      parts.badge.textContent = label(DECISION_LABEL, decision);
     } else if (found && found.state === 'ok') {
       parts.badge.textContent = found.columns.length + ' columns';
     } else {
@@ -138,6 +144,8 @@ export function createCanvas(host, doc, handlers) {
     if (problem) parts.push('1 problem: ' + problem.message);
     else if (found && found.state === 'ok') parts.push(found.columns.length + ' columns out');
     else if (found && found.state === 'blocked') parts.push('blocked by an earlier step');
+    const decision = state.decisions.get(node.id);
+    if (decision) parts.push(label(DECISION_LABEL, decision));
     return parts.join(', ');
   }
 
@@ -560,6 +568,13 @@ export function createCanvas(host, doc, handlers) {
     redo,
     deleteSelected,
     focus(id) { (nodeParts.get(id)?.group || root).focus({ preventScroll: true }); },
+    setDecisions(decisions) {
+      const previous = state.decisions;
+      state.decisions = decisions;
+      for (const node of state.doc.nodes) {
+        if (previous.has(node.id) || decisions.has(node.id)) drawNode(node);
+      }
+    },
     setValidation(result) {
       state.validation = result;
       for (const node of state.doc.nodes) drawNode(node);

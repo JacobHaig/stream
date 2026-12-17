@@ -78,7 +78,7 @@ export async function get(path, { maxAge = 0 } = {}) {
   return data;
 }
 
-export async function post(path, body) {
+export async function post(path, body, { signal } = {}) {
   if (FIXTURES) {
     await new Promise((r) => setTimeout(r, 300));
     return { ok: true, fixture: true };
@@ -86,7 +86,7 @@ export async function post(path, body) {
   const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
   const tk = token();
   if (tk) headers.Authorization = 'Bearer ' + tk;
-  const res = await fetch(path, { method: 'POST', headers, body: body ? JSON.stringify(body) : undefined });
+  const res = await fetch(path, { method: 'POST', headers, signal, body: body ? JSON.stringify(body) : undefined });
   if (!res.ok) {
     let msg = res.statusText;
     try { const j = await res.json(); msg = j.error || j.message || msg; } catch { /* not JSON */ }
