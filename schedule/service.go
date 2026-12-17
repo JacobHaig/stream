@@ -43,7 +43,6 @@ import (
 	"github.com/uhstray-io/stream/engine"
 	"github.com/uhstray-io/stream/freshness"
 	"github.com/uhstray-io/stream/observe"
-	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/table"
 )
 
@@ -506,10 +505,12 @@ func (s *Service) setLayers(owner map[string]string) {
 // Run runs the service until ctx is canceled (or, when every pipeline is
 // Once, until they all ran). It returns nil on a clean shutdown. All
 // updates run on one long-lived engine, which keeps each pipeline's graph
-// and state in memory between updates. When ctx is canceled, running
-// updates stop between steps (a started commit gets ShutdownGrace to
-// finish); either way the tables stay exactly-once correct. Run may be
-// called once: a second call returns an error.
+// and state in memory between updates. Run takes the checkpoint lease
+// before loading history, even for manual pipelines. If another engine
+// holds it, Run returns engine.ErrCheckpointsInUse wrapped with context.
+// On cancellation, running updates stop between steps (a started commit
+// gets ShutdownGrace to finish). The tables stay exactly-once correct.
+// Run may be called once: a second call returns an error.
 func (s *Service) Run(ctx context.Context) error {
 	s.mu.Lock()
 	if s.running {
@@ -540,9 +541,33 @@ func (s *Service) Run(ctx context.Context) error {
 		s.mu.Unlock()
 	}()
 
-	if _, err := storage.Open(ctx, s.cfg.checkpoints); err != nil {
-		return fmt.Errorf("schedule: open checkpoints: %w", err)
+	// Loading history can expire records and close interrupted updates.
+	// Take the lease first so a second service cannot close a live run.
+	events := observe.NewLogSource(s.rec, s.cfg.checkpoints)
+	opts := append([]engine.Option{engine.Logger(s.cfg.log),
+		engine.OnEvent(s.handleEvent), engine.OnEventsFlushed(func(string) { events.Wake() })}, s.cfg.engineOpts...)
+	// The engine must lease the location whose history we read.
+	eng := engine.New(append(opts, engine.Checkpoints(s.cfg.checkpoints))...)
+	for _, p := range pipes {
+		if err := eng.Add(p.p, engine.Triggered()); err != nil {
+			return fmt.Errorf("schedule: pipeline %s: %w", p.name, err)
+		}
 	}
+	if err := eng.Start(ctx); err != nil {
+		return fmt.Errorf("schedule: start engine: %w", err)
+	}
+	// Updates run under hard, which outlives ctx: when ctx ends, the
+	// engine stops them between steps (Stop), then hard ends.
+	hard, cancelHard := context.WithCancel(context.WithoutCancel(ctx))
+	stopEngine := sync.OnceFunc(func() {
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), max(s.cfg.grace, 0))
+		defer cancel()
+		if err := eng.Stop(sctx); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+			s.cfg.log.Warn("schedule: stop the engine", "error", err)
+		}
+		cancelHard()
+	})
+	defer stopEngine()
 	names := make([]string, 0, len(pipes))
 	for _, p := range pipes {
 		names = append(names, p.name)
@@ -553,7 +578,6 @@ func (s *Service) Run(ctx context.Context) error {
 	// The run model is built from the event log, not from the engine's
 	// callback: every pipeline's reader starts where the stored history
 	// stopped, and reads on from there.
-	events := observe.NewLogSource(s.rec, s.cfg.checkpoints)
 	for _, pipeline := range pipes {
 		if err := events.Add(ctx, pipeline.name); err != nil {
 			s.cfg.log.Warn("schedule: open the event log", "pipeline", pipeline.name, "error", err)
@@ -561,6 +585,9 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 	if err := events.Sync(ctx); err != nil {
 		s.cfg.log.Warn("schedule: read the event log", "error", err)
+	}
+	if ctx.Err() != nil {
+		return nil
 	}
 	// A process that died mid-update left an update open in the log.
 	// Nothing runs yet, so every update still open ended with that
@@ -579,26 +606,11 @@ func (s *Service) Run(ctx context.Context) error {
 	// the hold lives in the event log, with the usage that caused it.
 	s.loadBudgetState(ctx, pipes)
 
-	// One engine runs every update.
-	opts := append([]engine.Option{engine.Checkpoints(s.cfg.checkpoints), engine.Logger(s.cfg.log),
-		engine.OnEvent(s.handleEvent), engine.OnEventsFlushed(func(string) { events.Wake() })}, s.cfg.engineOpts...)
-	eng := engine.New(opts...)
-	for _, p := range pipes {
-		if err := eng.Add(p.p, engine.Triggered()); err != nil {
-			return fmt.Errorf("schedule: pipeline %s: %w", p.name, err)
-		}
-	}
 	s.mu.Lock()
 	s.eng = eng
 	s.mu.Unlock()
 
-	// Updates run under hard, which outlives ctx: when ctx ends, the
-	// engine stops them between steps (Stop), then hard ends.
-	hard, cancelHard := context.WithCancel(context.WithoutCancel(ctx))
-	defer cancelHard()
-	// Registered before the engine's stop, so it runs after it: the last
-	// read picks up what the engine flushed as it stopped, and the
-	// history is whole before Run returns.
+	// Read the last events flushed at shutdown before Run returns.
 	defer func() {
 		last, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
@@ -606,16 +618,16 @@ func (s *Service) Run(ctx context.Context) error {
 			s.cfg.log.Warn("schedule: read the event log", "error", err)
 		}
 	}()
-	go events.Follow(ctx)
+	// A Once service can return while ctx is still live. Stop its reader
+	// before the final sync so it cannot follow the next service's log.
+	follow, stopFollowing := context.WithCancel(ctx)
+	var reader sync.WaitGroup
+	reader.Go(func() { events.Follow(follow) })
+	defer func() {
+		stopFollowing()
+		reader.Wait()
+	}()
 	stopped := make(chan struct{})
-	stopEngine := func(grace time.Duration) {
-		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), max(grace, 0))
-		defer cancel()
-		if err := eng.Stop(sctx); err != nil && !errors.Is(err, context.DeadlineExceeded) {
-			s.cfg.log.Warn("schedule: stop the engine", "error", err)
-		}
-		cancelHard()
-	}
 	stopGrace := context.AfterFunc(ctx, func() {
 		defer close(stopped)
 		s.mu.Lock()
@@ -623,14 +635,12 @@ func (s *Service) Run(ctx context.Context) error {
 		swapping := s.swapDone
 		s.mu.Unlock()
 		if swapping != nil {
-			<-swapping // a first Replace can start the engine, even before its first update
+			<-swapping // let an in-flight replacement finish
 		}
-		stopEngine(s.cfg.grace)
+		stopEngine()
 	})
 	defer func() {
-		if stopGrace() {
-			stopEngine(s.cfg.grace) // every pipeline was Once: release the engine
-		} else {
+		if !stopGrace() {
 			<-stopped
 		}
 	}()
