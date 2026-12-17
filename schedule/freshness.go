@@ -35,13 +35,13 @@ type freshChecker struct {
 	service *Service
 	now     func() time.Time
 	tables  []*freshTable
-	// restored is false until the first pass, which adopts each table's
-	// level instead of reporting a change.
-	restored bool
+	stop    context.CancelFunc
 }
 
 // freshTable is one table with a freshness bound.
 type freshTable struct {
+	generation  uint64
+	restored    bool // the first pass adopts the level without reporting it
 	pipeline    *pipe
 	name        string
 	location    string
@@ -104,23 +104,29 @@ func (pipeline *pipe) applyFreshness() error {
 func (service *Service) newFreshChecker() *freshChecker {
 	checker := &freshChecker{service: service, now: service.cfg.now}
 	for _, pipeline := range service.pipes {
-		for _, info := range pipeline.info.Tables {
-			declaration := pipeline.tableFreshness(info)
-			if !declaration.Bounded() {
-				continue
-			}
-			sources, chain := readsOfTable(pipeline.info, info.Name)
-			checker.tables = append(checker.tables, &freshTable{
-				pipeline: pipeline, name: info.Name, location: info.Location,
-				declaration: declaration, tracker: freshness.NewTracker(declaration),
-				sources: sources, chain: chain, failedAt: map[string]time.Time{},
-			})
-		}
+		checker.tables = append(checker.tables, pipeline.freshTables()...)
 	}
 	if len(checker.tables) == 0 {
 		return nil
 	}
 	return checker
+}
+
+func (pipeline *pipe) freshTables() []*freshTable {
+	var tables []*freshTable
+	for _, info := range pipeline.info.Tables {
+		declaration := pipeline.tableFreshness(info)
+		if !declaration.Bounded() {
+			continue
+		}
+		sources, chain := readsOfTable(pipeline.info, info.Name)
+		tables = append(tables, &freshTable{
+			pipeline: pipeline, generation: pipeline.generation, name: info.Name, location: info.Location,
+			declaration: declaration, tracker: freshness.NewTracker(declaration),
+			sources: sources, chain: chain, failedAt: map[string]time.Time{},
+		})
+	}
+	return tables
 }
 
 // tableFreshness is the declaration of one table: its own freshness.*
@@ -181,6 +187,48 @@ func readsOfTable(info *observe.PipelineInfo, table string) ([]*observe.SourceIn
 	return sources, chain
 }
 
+// startFreshness starts the timer only if a table needs it (with service.mu held).
+func (service *Service) startFreshness() {
+	checker := service.newFreshChecker()
+	if checker == nil {
+		return
+	}
+	service.fresh = checker
+	ctx, cancel := context.WithCancel(service.runCtx)
+	checker.stop = cancel
+	service.freshWG.Go(func() { checker.run(ctx, service.cfg.freshCheck) })
+}
+
+// replaceFreshness swaps only the replaced pipeline's trackers. Other
+// pipelines keep their alert levels and the same timer.
+func (service *Service) replaceFreshness(target *pipe) {
+	if service.met != nil {
+		for _, status := range target.freshness {
+			service.met.TableFreshness.Delete(target.name, status.Table)
+			for _, level := range []freshness.Level{freshness.Fresh, freshness.Warn, freshness.Breach} {
+				service.met.TableFreshnessState.Delete(target.name, status.Table, string(level))
+			}
+		}
+	}
+	target.freshness = nil
+	if service.fresh == nil {
+		service.startFreshness()
+		return
+	}
+	var tables []*freshTable
+	for _, table := range service.fresh.tables {
+		if table.pipeline != target {
+			tables = append(tables, table)
+		}
+	}
+	tables = append(tables, target.freshTables()...)
+	service.fresh.tables = tables
+	if len(tables) == 0 {
+		service.fresh.stop()
+		service.fresh = nil
+	}
+}
+
 // run measures every declared table on its own timer until ctx is done.
 func (checker *freshChecker) run(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
@@ -202,19 +250,33 @@ func (checker *freshChecker) run(ctx context.Context, interval time.Duration) {
 // checkOnce measures every declared table and reports the level changes.
 func (checker *freshChecker) checkOnce(ctx context.Context) {
 	now := checker.now()
-	for _, table := range checker.tables {
+	service := checker.service
+	service.mu.Lock()
+	tables := checker.tables // replaceFreshness installs a new slice
+	service.mu.Unlock()
+	for _, table := range tables {
 		if ctx.Err() != nil {
 			return
 		}
+		service.mu.Lock()
+		if table.pipeline.generation != table.generation || service.replacing == table.pipeline {
+			service.mu.Unlock()
+			continue
+		}
+		table.pipeline.measuring = true
+		service.mu.Unlock()
 		reading := checker.measure(ctx, table, now)
-		if !checker.restored {
+		if !table.restored {
+			table.restored = true
 			table.tracker.Restore(reading, now)
 		} else if change, moved := table.tracker.Observe(reading, now); moved {
 			checker.report(ctx, table, change)
 		}
 		checker.publish(table)
+		service.mu.Lock()
+		table.pipeline.measuring = false
+		service.mu.Unlock()
 	}
-	checker.restored = true
 }
 
 // measure reads one table's lag from durable facts.

@@ -1,0 +1,192 @@
+package schedule
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"time"
+
+	"github.com/uhstray-io/stream/engine"
+	"github.com/uhstray-io/stream/observe"
+)
+
+// ErrBusy means the scheduler could not reserve the pipeline or a control
+// request would displace a reserved update.
+var ErrBusy = errors.New("schedule: pipeline busy")
+
+// Replace reserves an idle pipeline, installs the definition returned by
+// prepare and queues one manual update. It returns the recorder ID of that
+// update. The update runs even while manually paused, without resuming the
+// pipeline. A budget hold, a check or update in progress, a queued request,
+// a full refresh or another replacement refuses the reservation before
+// prepare runs. A Once pipeline cannot be replaced.
+//
+// prepare runs without the service lock. It must check compatibility with
+// engine.PlanChange, persist the revision and return its immutable definition
+// with the same name and budget. The caller serializes document writes. If
+// Replace returns an error the old definition is still installed and the
+// caller can roll back any files prepare wrote. On success the definition
+// stays installed even if the update fails, is canceled or the service stops.
+// Canceling ctx after the swap does not cancel the update. Use Cancel for that.
+func (service *Service) Replace(ctx context.Context, name string, prepare func() (engine.Pipeline, string, error)) (int64, error) {
+	target, err := service.reserve(name)
+	if err != nil {
+		return 0, err
+	}
+	defer func() {
+		service.mu.Lock()
+		service.replacing = nil
+		if service.swapDone != nil {
+			close(service.swapDone)
+			service.swapDone = nil
+		}
+		service.wakeLocked(target)
+		service.mu.Unlock()
+	}()
+	if err := context.Cause(ctx); err != nil {
+		return 0, err
+	}
+	if prepare == nil {
+		return 0, errors.New("schedule: missing replacement callback")
+	}
+	definition, revision, err := prepare()
+	if err != nil {
+		return 0, err
+	}
+	if definition == nil || reflect.ValueOf(definition).Kind() == reflect.Pointer && reflect.ValueOf(definition).IsNil() {
+		return 0, errors.New("schedule: missing replacement definition")
+	}
+	if definition.Name() != name || revision == "" {
+		return 0, fmt.Errorf("schedule: expected pipeline %q with a revision", name)
+	}
+	if !target.budget.Equal(engine.BudgetOf(definition)) {
+		return 0, fmt.Errorf("schedule: replacing %s cannot change its budget", name)
+	}
+	info, err := observe.Describe(ctx, definition)
+	if err != nil {
+		return 0, err
+	}
+	if info.Name != name {
+		return 0, fmt.Errorf("schedule: replacement plan is named %q, expected %q", info.Name, name)
+	}
+	info.Origin, info.Path = target.origin, target.path
+	next := &pipe{name: name, p: definition, info: info, trig: target.configured, fresh: target.fresh, dependsOn: target.dependsOn}
+	if err := next.applyFreshness(); err != nil {
+		return 0, err
+	}
+	if next.trig.Kind() == "once" {
+		return 0, errors.New("schedule: cannot replace with a once trigger")
+	}
+
+	// Check the scheduler's own edges (including DependsOn) before the
+	// irreversible step. Engine callbacks need service.mu while Replace
+	// waits for other pipelines, so never hold it across the engine call.
+	service.mu.Lock()
+	if service.stopped || service.runCtx.Err() != nil {
+		service.mu.Unlock()
+		return 0, ErrStopped
+	}
+	graph, owner, err := service.replan(next)
+	if err != nil {
+		service.mu.Unlock()
+		return 0, err
+	}
+	service.swapDone = make(chan struct{})
+	service.mu.Unlock()
+	swap, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(service.runCtx, cancel)()
+	if err := service.eng.Replace(swap, name, definition); err != nil {
+		return 0, err
+	}
+
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	service.install(target, next, graph, owner)
+	req := &request{cause: observe.CauseManual, reason: "deploy revision " + revision, since: time.Now()}
+	req.updateID = service.rec.Begin(name, req.cause, req.reason, false)
+	target.request = req
+	target.queued = &observe.Queued{Reason: req.reason, Since: req.since.UTC()}
+	service.setState(target, observe.PipelineQueued)
+	return req.updateID, nil
+}
+
+func (service *Service) reserve(name string) (*pipe, error) {
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	if !service.ready || service.stopped || service.runCtx.Err() != nil {
+		return nil, ErrStopped
+	}
+	target, err := service.get(name)
+	if err != nil {
+		return nil, err
+	}
+	if target.trig.Kind() == "once" {
+		return nil, errors.New("schedule: cannot replace a once pipeline")
+	}
+	if target.budgetHeld {
+		return nil, fmt.Errorf("%w: %s is held by its budget", ErrBusy, name)
+	}
+	if service.replacing != nil || target.working || target.measuring || target.request != nil {
+		return nil, ErrBusy
+	}
+	for _, pipeline := range service.pipes {
+		if pipeline.refreshing {
+			return nil, fmt.Errorf("%w: %s is refreshing", ErrBusy, pipeline.name)
+		}
+	}
+	if _, open := service.rec.CurrentSummary(name); open {
+		return nil, ErrBusy
+	}
+	service.replacing = target
+	return target, nil
+}
+
+// replan builds only the fields plan needs. It cannot publish speculative
+// layers or leave the running graph half changed on a cycle.
+func (service *Service) replan(next *pipe) (*Service, map[string]string, error) {
+	graph := &Service{byName: make(map[string]*pipe)}
+	for _, current := range service.pipes {
+		node := &pipe{name: current.name, info: current.info, dependsOn: current.dependsOn}
+		if current.name == next.name {
+			node = next
+		}
+		graph.pipes = append(graph.pipes, node)
+		graph.byName[node.name] = node
+	}
+	owner, err := graph.plan()
+	return graph, owner, err
+}
+
+// install publishes the validated graph and drops observations that belonged
+// to the old sources. An upstream wake during prepare is covered by the
+// manual update. On refusal the loop instead handles that wake as usual.
+func (service *Service) install(target, next *pipe, graph *Service, owner map[string]string) {
+	target.p, target.info = next.p, next.info
+	target.trig, target.deferred = next.trig, next.deferred
+	target.generation++
+	target.forgetArrival()
+	target.waiting, target.lastErr, target.failures = "", "", 0
+	target.planned, target.next = nil, time.Time{}
+	if service.met != nil {
+		for name := range target.sources {
+			service.met.SourceBacklog.Delete(target.name, name)
+		}
+	}
+	target.sources = make(map[string]*observe.SourceStatus)
+	for _, source := range next.info.Sources {
+		target.sources[source.Name] = &observe.SourceStatus{Name: source.Name, Kind: source.Kind, Path: source.Path}
+	}
+	for _, node := range graph.pipes {
+		current := service.byName[node.name]
+		if !slices.Equal(current.upstreams, node.upstreams) || !slices.Equal(current.downstreams, node.downstreams) {
+			current.upstreams, current.downstreams = node.upstreams, node.downstreams
+			service.wakeLocked(current)
+		}
+	}
+	service.setLayers(owner)
+	service.rec.Register(target.info, target.trig.String())
+	service.replaceFreshness(target)
+}

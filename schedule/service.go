@@ -82,8 +82,12 @@ type Service struct {
 	events *observe.LogSource
 	// fresh measures the tables that declared a freshness bound; nil when
 	// none did. hooks delivers the freshness webhook.
-	fresh *freshChecker
-	hooks *http.Client
+	fresh     *freshChecker
+	freshWG   sync.WaitGroup
+	runCtx    context.Context
+	replacing *pipe         // reserves one definition and serializes topology changes
+	swapDone  chan struct{} // closed when Engine.Replace and publication finish
+	hooks     *http.Client
 }
 
 type config struct {
@@ -197,18 +201,22 @@ func (s *Service) Checkpoints() string { return s.cfg.checkpoints }
 
 // pipe is one pipeline of the service.
 type pipe struct {
-	s         *Service
-	published []byte                          // the last snapshot published (JSON), to skip repeats
-	planned   map[uint64][]engine.SourceEvent // source ranges of the running update's epochs
-	name      string
-	p         engine.Pipeline
-	trig      Trigger
-	origin    string
-	path      string
-	dependsOn []string
-	info      *observe.PipelineInfo
-	wake      chan struct{}
-	firstDone chan struct{} // closed after the first update (any outcome)
+	s          *Service
+	published  []byte                          // the last snapshot published (JSON), to skip repeats
+	planned    map[uint64][]engine.SourceEvent // source ranges of the running update's epochs
+	name       string
+	p          engine.Pipeline
+	trig       Trigger
+	configured Trigger // trigger before a freshness mode takes over
+	generation uint64  // identifies the definition used by a slow Redescribe
+	working    bool    // loop is checking input, waiting for upstreams or running an update
+	measuring  bool    // freshness checker is reading this definition
+	origin     string
+	path       string
+	dependsOn  []string
+	info       *observe.PipelineInfo
+	wake       chan struct{}
+	firstDone  chan struct{} // closed after the first update (any outcome)
 
 	// fresh is the pipeline's freshness declaration; every table that
 	// declares none of its own inherits it. deferred is set when its mode
@@ -262,6 +270,7 @@ type pipe struct {
 
 // request is an update asked for by a person, an upstream or the start.
 type request struct {
+	updateID    int64 // a replacement opens its manual update before waking the loop
 	cause       string
 	reason      string
 	fullRefresh bool
@@ -317,7 +326,7 @@ func (s *Service) Add(ctx context.Context, p engine.Pipeline, t Trigger, opts ..
 	if err != nil {
 		return fmt.Errorf("schedule: pipeline %s: %w", p.Name(), err)
 	}
-	pp := &pipe{s: s, name: p.Name(), p: p, trig: t, info: info, wake: make(chan struct{}, 1),
+	pp := &pipe{s: s, name: p.Name(), p: p, trig: t, configured: t, info: info, wake: make(chan struct{}, 1),
 		firstDone: make(chan struct{}), state: observe.PipelineIdle, sources: map[string]*observe.SourceStatus{},
 		budget: engine.BudgetOf(p), budgetState: budget.StateOK}
 	if err := pp.budget.Validate(); err != nil {
@@ -372,7 +381,7 @@ func (s *Service) Pipeline(name string) (engine.Pipeline, bool) {
 }
 
 // plan finds the dependencies between pipelines and checks them.
-func (s *Service) plan() error {
+func (s *Service) plan() (map[string]string, error) {
 	owner := map[string]string{} // normalized table location -> pipeline
 	var errs []error
 	for _, p := range s.pipes {
@@ -409,7 +418,6 @@ func (s *Service) plan() error {
 		slices.Sort(ups)
 		p.upstreams = slices.Compact(ups)
 	}
-	s.setLayers(owner)
 	for _, p := range s.pipes {
 		p.downstreams = []string{}
 		for _, q := range s.pipes {
@@ -443,7 +451,7 @@ func (s *Service) plan() error {
 			break
 		}
 	}
-	return errors.Join(errs...)
+	return owner, errors.Join(errs...)
 }
 
 // setLayers sets the table layers of every pipeline, counting the depth of
@@ -516,10 +524,13 @@ func (s *Service) Run(ctx context.Context) error {
 		s.mu.Unlock()
 		return errors.New("schedule: no checkpoint location: use schedule.Checkpoints(url)")
 	}
-	if err := s.plan(); err != nil {
+	owner, err := s.plan()
+	if err != nil {
 		s.mu.Unlock()
 		return err
 	}
+	s.setLayers(owner)
+	s.runCtx = ctx
 	s.running, s.ran, s.stopped, s.started = true, true, false, time.Now()
 	pipes := slices.Clone(s.pipes)
 	s.mu.Unlock()
@@ -609,7 +620,11 @@ func (s *Service) Run(ctx context.Context) error {
 		defer close(stopped)
 		s.mu.Lock()
 		s.stopped = true
+		swapping := s.swapDone
 		s.mu.Unlock()
+		if swapping != nil {
+			<-swapping // a first Replace can start the engine, even before its first update
+		}
 		stopEngine(s.cfg.grace)
 	})
 	defer func() {
@@ -634,27 +649,32 @@ func (s *Service) Run(ctx context.Context) error {
 		}
 		s.setState(p, observe.PipelineIdle)
 	}
-	s.mu.Unlock()
-
-	// The freshness checker runs on its own wall-clock timer, so a
-	// stalled, paused or failing pipeline is still measured. A service
-	// whose pipelines declare no bound starts no checker at all.
-	s.mu.Lock()
-	s.fresh = s.newFreshChecker()
-	checker := s.fresh
-	s.mu.Unlock()
-
-	loopCtx := ctx
+	s.startFreshness()
 	var wg sync.WaitGroup
-	if checker != nil {
-		wg.Go(func() { checker.run(loopCtx, s.cfg.freshCheck) })
-	}
 	for _, p := range pipes {
-		wg.Go(func() { p.loop(loopCtx, hard) })
+		manual := p.trig.Kind() == "manual"
+		wg.Go(func() { p.loop(ctx, hard, manual) })
 	}
+	s.mu.Unlock()
 	wg.Wait()
 	s.mu.Lock()
+	s.stopped = true
+	if s.fresh != nil {
+		s.fresh.stop()
+	}
+	swapping := s.swapDone
+	s.mu.Unlock()
+	if swapping != nil {
+		<-swapping
+	}
+	s.freshWG.Wait()
+	s.mu.Lock()
 	for _, p := range pipes {
+		if p.request != nil && p.request.updateID != 0 {
+			s.rec.Cancel(p.name, observe.UpdateCanceled, "the service stopped")
+			p.request = nil
+			p.queued = nil
+		}
 		if !p.done || p.state != observe.PipelineFailed && p.state != observe.PipelineCompleted {
 			s.setState(p, observe.PipelineStopped)
 		}
@@ -674,17 +694,26 @@ func (s *Service) Run(ctx context.Context) error {
 }
 
 // loop is the life of one pipeline in the service.
-func (p *pipe) loop(ctx, hard context.Context) {
+func (p *pipe) loop(ctx, hard context.Context, firstClosed bool) {
 	s := p.s
-	firstClosed := false
 	defer func() {
-		if !firstClosed && p.trig.Kind() != "manual" {
+		if !firstClosed {
 			close(p.firstDone)
 		}
 	}()
 	lastCheck := time.Now()
 	for {
 		s.mu.Lock()
+		p.working = false
+		if s.replacing == p {
+			s.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return
+			case <-p.wake:
+				continue
+			}
+		}
 		if p.trig.Kind() == "once" && p.done {
 			s.mu.Unlock()
 			return
@@ -743,15 +772,17 @@ func (p *pipe) loop(ctx, hard context.Context) {
 		}
 
 		s.mu.Lock()
-		req := p.request
-		paused := p.paused
-		s.mu.Unlock()
-		if req != nil && paused && req.cause != observe.CauseManual && !req.fullRefresh {
-			continue // kept until resume
-		}
-		if req == nil && !scheduled {
+		if s.replacing == p {
+			s.mu.Unlock()
 			continue
 		}
+		req := p.request
+		if req == nil && (!scheduled || p.paused) || req != nil && p.paused && req.cause != observe.CauseManual && !req.fullRefresh {
+			s.mu.Unlock()
+			continue
+		}
+		p.working = true
+		s.mu.Unlock()
 		if req == nil {
 			// A scheduled check: run only when a source has new input.
 			lastCheck = time.Now()
@@ -779,7 +810,7 @@ func (p *pipe) loop(ctx, hard context.Context) {
 		}
 		p.runUpdate(ctx, hard)
 		lastCheck = time.Now()
-		if !firstClosed && p.trig.Kind() != "manual" {
+		if !firstClosed {
 			firstClosed = true
 			close(p.firstDone)
 		}
@@ -1037,7 +1068,10 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 				"pipeline", p.name, "compile_error", info.CompileError, "error", err)
 		}
 	}
-	id := s.rec.Begin(p.name, req.cause, req.reason, req.fullRefresh)
+	id := req.updateID
+	if id == 0 {
+		id = s.rec.Begin(p.name, req.cause, req.reason, req.fullRefresh)
+	}
 	s.rec.ServiceEvent(p.name, "update_queued", "info", fmt.Sprintf("update %d queued: %s", id, orText(req.reason, req.cause)))
 
 	// Wait for a slot.
@@ -1556,6 +1590,12 @@ func (s *Service) FullRefresh(name string) error {
 			}
 		}
 	}
+	for _, target := range set {
+		if s.replacing != nil || target.request != nil && target.request.updateID != 0 {
+			s.mu.Unlock()
+			return ErrBusy
+		}
+	}
 	for i, q := range set {
 		reason := "full refresh requested"
 		if i > 0 {
@@ -1579,6 +1619,9 @@ func (s *Service) ask(name string, r *request) error {
 	p, err := s.get(name)
 	if err != nil {
 		return err
+	}
+	if s.replacing == p || p.request != nil && p.request.updateID != 0 {
+		return ErrBusy
 	}
 	r.since = time.Now()
 	// A person's request replaces a pending upstream or scheduled one, but
@@ -1654,6 +1697,9 @@ func (s *Service) Cancel(name string) (int64, error) {
 	if p.cancel == nil {
 		if req := p.request; req != nil {
 			p.request = nil // a request that has not started
+			if req.updateID != 0 {
+				s.rec.Cancel(name, observe.UpdateCanceled, "canceled before it started")
+			}
 			s.unqueue(p)
 			if req.fullRefresh && p.refreshing {
 				// The refresh will not run: downstreams waiting for it
@@ -1666,7 +1712,7 @@ func (s *Service) Cancel(name string) (int64, error) {
 			s.wakeLocked(p)
 			s.mu.Unlock()
 			s.rec.ServiceEvent(name, "update_canceled", "info", "a pending request was dropped")
-			return 0, nil
+			return req.updateID, nil
 		}
 		s.mu.Unlock()
 		return 0, ErrNotRunning
@@ -1765,17 +1811,23 @@ func (s *Service) Info(name string) (*observe.PipelineInfo, bool) {
 // schemas) and keeps the new description.
 func (s *Service) Redescribe(ctx context.Context, name string) (*observe.PipelineInfo, error) {
 	s.mu.Lock()
-	p, ok := s.byName[name]
-	s.mu.Unlock()
-	if !ok {
-		return nil, fmt.Errorf("%w %q", ErrUnknownPipeline, name)
+	p, err := s.get(name)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
 	}
-	info, err := observe.Describe(ctx, p.p)
+	definition, generation := p.p, p.generation
+	s.mu.Unlock()
+	info, err := observe.Describe(ctx, definition)
 	if err != nil {
 		return nil, err
 	}
 	info.Origin, info.Path = p.origin, p.path
 	s.mu.Lock()
+	if p.generation != generation {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("schedule: pipeline %s changed during description", name)
+	}
 	p.info = info
 	owner := map[string]string{}
 	for _, q := range s.pipes {
