@@ -36,6 +36,17 @@ func TestZeroBudgetNeverActs(t *testing.T) {
 	}
 }
 
+func TestTrackerBudgetIsIndependent(t *testing.T) {
+	declared := budget.Budget{}
+	declared.Set(budget.Declare(budget.RowsPerEpoch, 10, budget.Warn))
+	tracker := budget.NewTracker(declared)
+	copyOfBudget := tracker.Budget()
+	copyOfBudget.Set(budget.Declare(budget.RowsPerEpoch, 42, budget.Warn))
+	if status := tracker.Status(moment(1, 0)); len(status) != 1 || status[0].Limit != 10 {
+		t.Fatalf("editing the returned budget changed the live limit: %+v", status)
+	}
+}
+
 func TestWarnThresholdThenLimit(t *testing.T) {
 	declared := budget.Budget{}
 	declared.Set(budget.Declare(budget.CPU, 10, budget.Warn, budget.In(budget.Hour)))

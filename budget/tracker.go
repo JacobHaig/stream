@@ -148,8 +148,8 @@ func NewTracker(declared Budget) *Tracker {
 	return tracker
 }
 
-// Budget returns the declared budget.
-func (tracker *Tracker) Budget() Budget { return tracker.budget }
+// Budget returns an independent copy of the declared budget.
+func (tracker *Tracker) Budget() Budget { return tracker.budget.Clone() }
 
 // Active reports whether the pipeline declared any limit.
 func (tracker *Tracker) Active() bool { return tracker != nil && !tracker.budget.IsZero() }
