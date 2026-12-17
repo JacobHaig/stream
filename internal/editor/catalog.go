@@ -41,6 +41,8 @@ const (
 	FieldAggregates FieldType = "aggregates"
 	// FieldFolder is a path or URL a source reads.
 	FieldFolder FieldType = "folder"
+	// FieldCatalogTable is the location of an existing Stream table.
+	FieldCatalogTable FieldType = "catalog_table"
 	// FieldTableName names a table this pipeline writes.
 	FieldTableName FieldType = "table_name"
 )
@@ -100,7 +102,7 @@ var Kinds = map[string]*Kind{}
 // PaletteOrder is the order the palette draws the kinds in. It is spelled
 // out rather than sorted, because a palette reads best in the order a
 // pipeline is built.
-var PaletteOrder = []string{"read_files", "filter", "with_column", "select", "aggregate", "join", "streaming_table", "materialized_view"}
+var PaletteOrder = []string{"read_files", "read_table", "filter", "with_column", "select", "aggregate", "join", "streaming_table", "materialized_view"}
 
 // Palette returns the kinds in palette order, for the browser.
 func Palette() []*Kind {
@@ -181,6 +183,19 @@ func init() {
 				call = joinText(call, plain(", maxFilesPerEpoch => "), typed(node, "max_files"))
 			}
 			return relation{from: joinText(call, plain(")"))}
+		},
+	})
+
+	register(&Kind{
+		Name: "read_table", Label: "Read table", Group: GroupSource,
+		Help:    "Read an existing Stream table and follow its changes. Write the result to a materialized view.",
+		Outputs: rowsOut, Retracts: true,
+		Fields: []Field{
+			{Name: "location", Label: "Table", Type: FieldCatalogTable, Required: true},
+		},
+		Summary: "{location}",
+		Build: func(node *Node, _ []relation) relation {
+			return relation{from: identField(node, "location")}
 		},
 	})
 

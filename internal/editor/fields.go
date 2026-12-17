@@ -3,6 +3,7 @@ package editor
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +19,14 @@ import (
 // when a field supplied an extra clause or swallowed the following step.
 func (field Field) validate(value string) error {
 	switch field.Type {
+	case FieldCatalogTable:
+		// Match the SQL binder's location rules. A quoted bare name still
+		// refers to a table in this pipeline.
+		path := filepath.ToSlash(value)
+		if !strings.Contains(value, "://") && !filepath.IsAbs(value) &&
+			!strings.HasPrefix(path, "/") && !strings.HasPrefix(path, "./") {
+			return errors.New("choose a table location from the catalog")
+		}
 	case FieldTableName:
 		if value == "." || value == ".." || strings.ContainsAny(value, "/\\?#%*:\"<>| \t\r\n") {
 			return errors.New("invalid table name")

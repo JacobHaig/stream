@@ -67,7 +67,10 @@ func PreviewNode(ctx context.Context, document *Document, nodeID string, options
 	}
 	ctx, cancel := context.WithTimeout(ctx, inspect.DefaultBudget.Timeout)
 	defer cancel()
-	ctx, sources := previewContext(options.readContext(ctx), sample, budget)
+	ctx, sources, err := previewContext(options.readContext(ctx), sample, budget)
+	if err != nil {
+		return nil, err
+	}
 	logical, err := options.plan(pipelineName(sample), generated)
 	if err != nil {
 		return nil, err
@@ -96,7 +99,13 @@ func PreviewNode(ctx context.Context, document *Document, nodeID string, options
 		if node == nil {
 			continue
 		}
-		if source := sources[node.Field("folder")]; source != nil {
+		if read.Contents {
+			if source := sources.tables[node.Field("location")]; source != nil {
+				read.Bytes = source.bytes
+			}
+			continue
+		}
+		if source := sources.folders[node.Field("folder")]; source != nil {
 			read.Files = len(source.files)
 			read.Bytes = 0
 			for _, file := range source.files {

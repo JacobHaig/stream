@@ -25,6 +25,10 @@ func TestRegistryRoundTrip(t *testing.T) {
 		Edge{"raw", "rows", "matched", "left"},
 		Edge{"picked", "rows", "matched", "right"},
 		Edge{"matched", "rows", "joined", "rows"})
+	doc.Nodes = append(doc.Nodes,
+		&Node{NodeID: "catalog", Kind: "read_table", Fields: fieldsOf("location", catalogFixture(t))},
+		&Node{NodeID: "copy", Kind: "materialized_view", Fields: fieldsOf("name", "copied")})
+	doc.Edges = append(doc.Edges, Edge{"catalog", "rows", "copy", "rows"})
 	before, err := CompileDraft(t.Context(), doc, Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -64,7 +68,7 @@ func TestRegistryRoundTrip(t *testing.T) {
 				t.Errorf("missing field %s.%s", kind.Name, field.Name)
 			}
 			switch field.Type {
-			case FieldChoice, FieldNumber, FieldExpression, FieldColumns, FieldAggregates, FieldText, FieldTableName, FieldFolder:
+			case FieldChoice, FieldNumber, FieldExpression, FieldColumns, FieldAggregates, FieldText, FieldTableName, FieldFolder, FieldCatalogTable:
 			default:
 				t.Errorf("unhandled control %s", field.Type)
 			}

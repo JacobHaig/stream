@@ -295,6 +295,10 @@ func (reader *sqlReader) from(ref ast.TableRef, alias string) (*Node, error) {
 				reader.single("name", source.Name.Pos())
 				return sink, nil
 			}
+			// check validates the location before accepting this document.
+			node := reader.add("read_table", fieldsOf("location", name))
+			reader.single("location", source.Name.Pos())
+			return node, nil
 		}
 	case *ast.Join:
 		if alias != "" || source.On == nil || source.Type > ast.FullJoin {

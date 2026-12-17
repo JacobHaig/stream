@@ -196,8 +196,8 @@ func Validate(ctx context.Context, document *Document, options Options) *Result 
 				if problem.Severity == SeverityInfo {
 					state.State = StateWaiting
 				}
-				if problem.Field == "" && document.Lookup(problem.Node).Kind == "read_files" {
-					problem.Field = "folder"
+				if kind := Kinds[document.Lookup(problem.Node).Kind]; problem.Field == "" && kind.Group == GroupSource {
+					problem.Field = kind.Fields[0].Name
 				}
 			}
 			result.Problems = append(result.Problems, problem)
