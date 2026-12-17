@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand/v2"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -377,4 +379,62 @@ func TestSpineJoinForgetsItsEpochs(t *testing.T) {
 			t.Fatalf("after epoch %d the join still holds %d batches and keys of its epochs", epoch+1, held)
 		}
 	}
+}
+
+// TestDiskCacheDoesNotKeepPassingKeys: the cache of a join on disk holds
+// the keys it caches and not the blocks they were built in. A key built
+// for every row of a busy key fills those blocks. A cached key that was kept
+// where it was built would hold 16 KiB, which the cache does not count
+// against its budget.
+func TestDiskCacheDoesNotKeepPassingKeys(t *testing.T) {
+	const epochs, busy, ceiling = 100, 700, 512 << 10
+	graph := NewGraph("cache", 1)
+	left := graph.Add(NewSource[row.Row]("left", nil, nil))
+	right := graph.Add(NewSource[row.Row]("right", nil, nil))
+	var arena row.Arena
+	key := func(source row.Row) row.Row { return arena.Key(source, []int{0}) }
+	join := NewJoin(InnerJoin, left, right, key, key, func(one, _ row.Row) row.Row { return one }, nil, nil)
+	join.SharedKeys()
+	graph.Add(join)
+	if err := graph.UseSpine(t.TempDir(), 8<<20); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := graph.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	heap := func() int64 {
+		runtime.GC()
+		runtime.GC()
+		var stats runtime.MemStats
+		runtime.ReadMemStats(&stats)
+		return int64(stats.HeapAlloc)
+	}
+	event := func(name string, number int64) row.Row {
+		return row.Make(row.String("a key long enough to fill a block "+name), row.Int(number))
+	}
+	var before int64
+	for epoch := range epochs {
+		batch := make(zset.Batch[row.Row], 0, 2*busy+1)
+		for number := range int64(busy) {
+			passing := event("busy", number)
+			batch = append(batch, zset.Change[row.Row]{Row: passing, Weight: 1}, zset.Change[row.Row]{Row: passing, Weight: -1})
+		}
+		batch = append(batch, zset.Change[row.Row]{Row: event(fmt.Sprint("staying ", epoch), 1), Weight: 1})
+		stepEpoch(t, graph, uint64(epoch+1), batch, nil)
+		if epoch == 0 {
+			before = heap()
+		}
+	}
+	cached := join.left.(*spineIndex[row.Row, row.Row])
+	if count := len(cached.hot) + len(cached.cold); count < epochs {
+		t.Fatalf("the cache holds %d keys, want %d or more: the test checks nothing", count, epochs)
+	}
+	grown := heap() - before
+	t.Logf("holds %d KiB more after %d epochs", grown>>10, epochs)
+	if grown > ceiling {
+		t.Errorf("%d cached keys hold %d KiB, ceiling %d: they keep the keys that passed", epochs, grown>>10, ceiling>>10)
+	}
+	runtime.KeepAlive(graph)
 }

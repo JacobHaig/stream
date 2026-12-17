@@ -271,6 +271,99 @@ func TestStateDoesNotKeepPassingKeys(t *testing.T) {
 	}
 }
 
+// TestDirtyKeysDoNotKeepPassingKeys runs many epochs without a snapshot, so
+// that the keys changed since the last one add up. Each epoch changes one
+// key more among many rows of a busy key. What is remembered for the next
+// snapshot must be those keys, and not the blocks they were built in; and
+// the snapshot must still hold every one of them.
+func TestDirtyKeysDoNotKeepPassingKeys(t *testing.T) {
+	const epochs, busy, ceiling = 100, 1_500, 512 << 10
+	keyOf := func(text string) row.Value { return row.String("a key long enough to fill a block " + text) }
+	for _, table := range sharedKeyTables() {
+		switch table.Name {
+		case "grouped", "grouped_computed", "current", "history":
+		default:
+			continue // a join remembers the rows of every batch, and so its keys
+		}
+		t.Run(table.Name, func(t *testing.T) {
+			program := compileT(t, pipe(table))
+			running, saved := newRunner(t, program), checkpoints{}
+			_, feeds := running.sources["feed"]
+			step := func(sequence int, keys ...row.Value) {
+				batch, name := Batch{Schema: sharedLeft.schema}, "left"
+				if feeds {
+					batch.Schema, name = sharedFeed.schema, "feed"
+				}
+				for _, key := range keys {
+					changed := row.Make(key, row.Int(1), row.Float(1), row.Int(1))
+					if feeds {
+						changed = row.Make(row.Int(int64(sequence)), key, row.Int(1), row.Bool(false))
+					}
+					batch.Rows = append(batch.Rows, zset.Change[row.Row]{Row: changed, Weight: 1})
+				}
+				if _, err := running.g.Exec(context.Background(), map[dataflow.NodeID]any{running.sources[name]: batch}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			heap := func() int64 {
+				runtime.GC()
+				runtime.GC()
+				var stats runtime.MemStats
+				runtime.ReadMemStats(&stats)
+				return int64(stats.HeapAlloc)
+			}
+			// Every key is in the state before the snapshot, so that all
+			// that comes after it only marks keys as changed.
+			known := []row.Value{keyOf("busy")}
+			for number := range epochs {
+				known = append(known, keyOf(fmt.Sprint("changing ", number)))
+			}
+			step(1, known...)
+			saved.save(t, running.g)
+
+			before := heap()
+			for epoch := range epochs {
+				// Events for the busy key come too late to count.
+				step(1, slices.Repeat([]row.Value{keyOf("busy")}, busy)...)
+				step(2+epoch, keyOf(fmt.Sprint("changing ", epoch)))
+			}
+			grown := heap() - before
+			t.Logf("holds %d KiB more after %d epochs", grown>>10, epochs)
+			if grown > ceiling {
+				t.Errorf("%d changed keys hold %d KiB, ceiling %d: they keep the keys that passed", epochs, grown>>10, ceiling>>10)
+			}
+
+			saved.save(t, running.g)
+			restored := newRunner(t, program)
+			saved.restore(t, restored.g)
+			running.mustStep(map[string]Batch{})
+			last := map[string]Batch{"left": {Schema: sharedLeft.schema}, "feed": {Schema: sharedFeed.schema}}
+			for number := range epochs {
+				key := keyOf(fmt.Sprint("changing ", number))
+				for name, changed := range map[string]row.Row{
+					"left": row.Make(key, row.Int(1), row.Float(1), row.Int(1)),
+					"feed": row.Make(row.Int(1_000), key, row.Int(2), row.Bool(false)),
+				} {
+					batch := last[name]
+					batch.Rows = append(batch.Rows, zset.Change[row.Row]{Row: changed, Weight: 1})
+					last[name] = batch
+				}
+			}
+			for name := range last {
+				if _, used := running.sources[name]; !used {
+					delete(last, name)
+				}
+			}
+			running.mustStep(last)
+			restored.mustStep(last)
+			want, got := running.deltaText()[table.Name], restored.deltaText()[table.Name]
+			if len(want) == 0 || !slices.Equal(got, want) {
+				t.Errorf("after the delta of %d changed keys the restored table gives %d changes, the running one %d, and they differ", epochs, len(got), len(want))
+			}
+		})
+	}
+}
+
 // TestKeyGuardDoesNotKeepPassingKeys is the same check for a declared key.
 func TestKeyGuardDoesNotKeepPassingKeys(t *testing.T) {
 	const epochs, passing = 100, 700
