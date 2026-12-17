@@ -15,7 +15,7 @@
 //
 // For each shape: rows a second; the engine's five steps; the split the
 // file source measured inside them (listing, fetching bytes, decoding
-// them, and encoding and decoding the offset, see files.MeasureInto);
+// them, and encoding and decoding the offset);
 // allocations per row and per file; and the peak heap and peak disk.
 // Across the shapes it fits time = a*files + b*rows + c*epochs and says
 // how well that fit holds.

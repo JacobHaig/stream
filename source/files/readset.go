@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/uhstray-io/stream/internal/filetiming"
 	"github.com/uhstray-io/stream/storage"
 )
 
@@ -266,14 +267,14 @@ func (set *readSet) keys(ctx context.Context, refs []segmentRef) (map[string]uin
 
 // read returns the entries of one segment.
 func (set *readSet) read(ctx context.Context, bucket storage.Bucket, ref segmentRef) ([]readSetEntry, error) {
-	timings, started := measuring()
+	timings, started := filetiming.Start()
 	reader, err := bucket.Open(ctx, ref.ID)
 	if err != nil {
 		return nil, fmt.Errorf("read set: open segment %s, which the offset names: %w. Rebuild the pipeline from the start of its sources (engine.FullRefresh) to read the folder again", ref.ID, err)
 	}
 	defer reader.Close()
 	data, err := io.ReadAll(reader)
-	timings.addOffset(started, int64(len(data)))
+	timings.AddOffset(started, int64(len(data)))
 	if err != nil {
 		return nil, fmt.Errorf("read set: read segment %s: %w", ref.ID, err)
 	}
@@ -416,9 +417,9 @@ func (set *readSet) write(ctx context.Context, bucket storage.Bucket, entries []
 	entries = sortEntries(entries)
 	data := encodeSegment(entries)
 	name := segmentName(data)
-	timings, started := measuring()
+	timings, started := filetiming.Start()
 	err := bucket.PutIfAbsent(ctx, name, bytes.NewReader(data))
-	timings.addOffset(started, int64(len(data)))
+	timings.AddOffset(started, int64(len(data)))
 	if err != nil && !errors.Is(err, storage.ErrExists) {
 		return segmentRef{}, fmt.Errorf("read set: write segment %s: %w", name, err)
 	}

@@ -18,7 +18,7 @@ import (
 	stream "github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/bench"
 	"github.com/uhstray-io/stream/engine"
-	"github.com/uhstray-io/stream/source/files"
+	"github.com/uhstray-io/stream/internal/filetiming"
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/storage/s3/s3test"
 	"github.com/uhstray-io/stream/table"
@@ -211,9 +211,9 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 
-	var timings files.Timings
-	files.MeasureInto(&timings)
-	defer files.MeasureInto(nil)
+	var timings filetiming.Timings
+	filetiming.MeasureInto(&timings)
+	defer filetiming.MeasureInto(nil)
 
 	smp := startSample()
 	cpu0 := bench.CPUTime()
@@ -248,7 +248,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	}
 	res.CPU = bench.CPUTime() - cpu0
 	res.PeakHeap = smp.stop()
-	files.MeasureInto(nil)
+	filetiming.MeasureInto(nil)
 
 	harness.mutex.Lock()
 	evs := harness.events
@@ -311,7 +311,7 @@ func growth(walls []time.Duration, epochs int) time.Duration {
 }
 
 // inside reads the file source's own split out of a Timings.
-func inside(timings *files.Timings) Inside {
+func inside(timings *filetiming.Timings) Inside {
 	var split Inside
 	split.List, _, split.Listed = timings.List()
 	split.Fetch, split.Fetched, split.Bytes = timings.Fetch()

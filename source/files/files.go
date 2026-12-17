@@ -134,17 +134,6 @@
 // None of this is in the offset: it is worked out again after a restart,
 // and a missing seal only ever means a longer listing.
 //
-// # Measuring where the time goes
-//
-// The engine times an epoch in five steps, and none of them is "listing"
-// or "decoding": a Rows source does most of its work in Latest, which the
-// engine counts as planning. MeasureInto makes the source add up, by
-// itself, the time it spends listing the folder, fetching file bytes,
-// decoding them, and encoding and decoding its offset. It is off by
-// default and costs nothing when off (one atomic load per operation, no
-// clock readings), and it is for the harnesses in bench/, not for
-// production. See Timings.
-//
 // # Files larger than the node
 //
 // A file is read whole, into one buffer, when it fits the memory the node
@@ -201,6 +190,7 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/format"
+	"github.com/uhstray-io/stream/internal/filetiming"
 	"github.com/uhstray-io/stream/internal/nodemem"
 	"github.com/uhstray-io/stream/internal/readsize"
 	"github.com/uhstray-io/stream/row"
@@ -502,18 +492,18 @@ func listNewMore(ctx context.Context, bucket storage.Bucket, cfg config, state r
 			return nil, false, scan, errorf("glob %q: %w", cfg.glob, err)
 		}
 	}
-	timings, started := measuring()
+	timings, started := filetiming.Start()
 	var size, seen int64
 	full := false
 	for info, err := range storage.ListFrom(ctx, bucket, "", sealed.after) {
 		if err != nil {
-			timings.addList(started, seen)
+			timings.AddList(started, seen)
 			return nil, false, scan, errorf("list: %w", err)
 		}
 		seen++
 		take, err := scan.consider(info)
 		if err != nil {
-			timings.addList(started, seen)
+			timings.AddList(started, seen)
 			return nil, false, scan, err
 		}
 		if !take {
@@ -522,7 +512,7 @@ func listNewMore(ctx context.Context, bucket storage.Bucket, cfg config, state r
 		if full || len(added) > 0 && size+info.Size > cfg.epochBytes() {
 			// A limit stops the listing here. The walk has not seen the
 			// rest of the folder, so it leaves the watermark where it is.
-			timings.addList(started, seen)
+			timings.AddList(started, seen)
 			return added, true, scan, nil
 		}
 		added = append(added, entryOf(info))
@@ -530,7 +520,7 @@ func listNewMore(ctx context.Context, bucket storage.Bucket, cfg config, state r
 		full = cfg.maxFiles > 0 && len(added) >= cfg.maxFiles
 	}
 	scan.complete = true
-	timings.addList(started, seen)
+	timings.AddList(started, seen)
 	if err := scan.settle(ctx, bucket); err != nil {
 		return nil, false, scan, err
 	}
@@ -581,17 +571,17 @@ func backlog(ctx context.Context, bucket storage.Bucket, cfg config, state readS
 			oldest = when
 		}
 	}
-	timings, started := measuring()
+	timings, started := filetiming.Start()
 	var seen int64
 	for info, err := range storage.ListFrom(ctx, bucket, "", sealed.after) {
 		if err != nil {
-			timings.addList(started, seen)
+			timings.AddList(started, seen)
 			return 0, 0, time.Time{}, false, errorf("list: %w", err)
 		}
 		seen++
 		take, err := scan.consider(info)
 		if err != nil {
-			timings.addList(started, seen)
+			timings.AddList(started, seen)
 			return 0, 0, time.Time{}, false, err
 		}
 		if !take {
@@ -602,7 +592,7 @@ func backlog(ctx context.Context, bucket storage.Bucket, cfg config, state readS
 		landed(info.ModTime)
 	}
 	scan.complete = true
-	timings.addList(started, seen)
+	timings.AddList(started, seen)
 	if err := scan.settle(ctx, bucket); err != nil {
 		return 0, 0, time.Time{}, false, err
 	}
@@ -881,7 +871,7 @@ func (src *source[T]) readPiece(ctx context.Context, bucket storage.Bucket, rng 
 		skips.add(bad)
 	}
 	var rows []T
-	timings, started := measuring()
+	timings, started := filetiming.Start()
 	err = readUnit(ctx, src.cfg, &src.skips, func() error {
 		rows = nil
 		err := decodeSkipping(rng.file.Key, data, src.codec.Name() == "csv", cfg, func(data []byte) error {
@@ -894,7 +884,7 @@ func (src *source[T]) readPiece(ctx context.Context, bucket storage.Bucket, rng 
 		}
 		return err
 	})
-	timings.addDecode(started, int64(len(data)))
+	timings.AddDecode(started, int64(len(data)))
 	if err == nil {
 		err = skips.err
 	}
@@ -928,21 +918,21 @@ func (s *source[T]) readFile(ctx context.Context, b storage.Bucket, f fileEntry,
 	cfg := s.cfg
 	cfg.onSkip = skipped
 	var rows []T
-	timings, started := measuring()
+	timings, started := filetiming.Start()
 	err = decodeSkipping(f.Key, data, s.codec.Name() == "csv", cfg, func(data []byte) error {
 		var err error
 		rows, err = decodeAll(s.codec, data)
 		return err
 	})
-	timings.addDecode(started, int64(len(data)))
+	timings.AddDecode(started, int64(len(data)))
 	return rows, err
 }
 
-// fetch is fetchBytes, timed when a harness asked for it (MeasureInto).
+// fetch is fetchBytes, timed when a harness asked for it.
 func fetch(ctx context.Context, b storage.Bucket, f fileEntry, errorf func(string, ...any) error, buf []byte) ([]byte, error) {
-	timings, started := measuring()
+	timings, started := filetiming.Start()
 	data, err := fetchBytes(ctx, b, f, errorf, buf)
-	timings.addFetch(started, int64(len(data)))
+	timings.AddFetch(started, int64(len(data)))
 	return data, err
 }
 

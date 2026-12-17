@@ -10,14 +10,15 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/format"
+	"github.com/uhstray-io/stream/internal/filetiming"
 	"github.com/uhstray-io/stream/source/files"
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/typed"
 )
 
 // BenchmarkPlanOneNewFile times planning an epoch of one new file over a
-// local folder that already holds a history. It uses only exported names,
-// so the file can be copied next to an older commit to compare the two.
+// local folder that already holds a history. It counts entries with the
+// same internal meter as the shapes benchmark.
 //
 //   - days: the history lies in finished day folders, and the file lands in
 //     the current one. This is what a seal is for, and "files-listed/op"
@@ -103,9 +104,9 @@ func BenchmarkPlanOneNewFile(b *testing.B) {
 					plan()
 				}
 
-				var timings files.Timings
-				files.MeasureInto(&timings)
-				defer files.MeasureInto(nil)
+				var timings filetiming.Timings
+				filetiming.MeasureInto(&timings)
+				defer filetiming.MeasureInto(nil)
 				b.ReportAllocs()
 				b.ResetTimer()
 				for range b.N {

@@ -1,4 +1,5 @@
-package files
+// Package filetiming measures file source work for benchmark harnesses.
+package filetiming
 
 import (
 	"sync/atomic"
@@ -45,7 +46,7 @@ type Timings struct {
 var meter atomic.Pointer[Timings]
 
 // MeasureInto makes every file source in this process add what it spends
-// to t, until MeasureInto(nil) turns measuring off again. It is meant for
+// to timings, until MeasureInto(nil) turns measuring off again. It is meant for
 // the harnesses in bench/, not for production: the totals are
 // process-wide, so they are one run's only while one pipeline runs at a
 // time.
@@ -92,10 +93,10 @@ func (timings *Timings) Reset() {
 	}
 }
 
-// measuring returns the Timings to add to and the time now, or nil and
-// the zero time when measuring is off. The add* methods below ignore a
+// Start returns the Timings to add to and the time now, or nil and
+// the zero time when measuring is off. The Add methods below ignore a
 // nil Timings, so a measured site is two extra lines and one atomic load.
-func measuring() (*Timings, time.Time) {
+func Start() (*Timings, time.Time) {
 	timings := meter.Load()
 	if timings == nil {
 		return nil, time.Time{}
@@ -103,7 +104,8 @@ func measuring() (*Timings, time.Time) {
 	return timings, time.Now()
 }
 
-func (timings *Timings) addList(started time.Time, entries int64) {
+// AddList records the elapsed time and entries listed.
+func (timings *Timings) AddList(started time.Time, entries int64) {
 	if timings == nil {
 		return
 	}
@@ -112,7 +114,8 @@ func (timings *Timings) addList(started time.Time, entries int64) {
 	timings.listEntries.Add(entries)
 }
 
-func (timings *Timings) addFetch(started time.Time, bytes int64) {
+// AddFetch records the elapsed time and bytes fetched.
+func (timings *Timings) AddFetch(started time.Time, bytes int64) {
 	if timings == nil {
 		return
 	}
@@ -121,7 +124,8 @@ func (timings *Timings) addFetch(started time.Time, bytes int64) {
 	timings.fetchBytes.Add(bytes)
 }
 
-func (timings *Timings) addDecode(started time.Time, bytes int64) {
+// AddDecode records the elapsed time and bytes decoded.
+func (timings *Timings) AddDecode(started time.Time, bytes int64) {
 	if timings == nil {
 		return
 	}
@@ -130,7 +134,8 @@ func (timings *Timings) addDecode(started time.Time, bytes int64) {
 	timings.decBytes.Add(bytes)
 }
 
-func (timings *Timings) addOffset(started time.Time, bytes int64) {
+// AddOffset records the elapsed time and offset bytes processed.
+func (timings *Timings) AddOffset(started time.Time, bytes int64) {
 	if timings == nil {
 		return
 	}

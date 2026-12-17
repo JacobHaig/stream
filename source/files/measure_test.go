@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/uhstray-io/stream/internal/filetiming"
 	"github.com/uhstray-io/stream/source/files"
 	"github.com/uhstray-io/stream/storage"
 )
@@ -41,10 +42,14 @@ func twoEpochs(t *testing.T, name string) int64 {
 	return bytes
 }
 
-// Measuring is off until MeasureInto turns it on: a Timings nobody
-// handed to the package stays at zero while files are read.
+// An inactive meter takes no clock reading and receives no updates.
 func TestTimingsOffByDefault(t *testing.T) {
-	var timings files.Timings
+	if meter, started := filetiming.Start(); meter != nil || !started.IsZero() {
+		t.Fatal("file timing enabled by default")
+	}
+	var timings filetiming.Timings
+	filetiming.MeasureInto(&timings)
+	filetiming.MeasureInto(nil)
 	twoEpochs(t, "measure-off")
 	listD, listN, _ := timings.List()
 	fetchD, fetchN, _ := timings.Fetch()
@@ -60,9 +65,9 @@ func TestTimingsOffByDefault(t *testing.T) {
 // every file was fetched once and decoded at least once, the fetched bytes
 // are the bytes of the files, and the offset was encoded and decoded.
 func TestTimingsSplit(t *testing.T) {
-	var timings files.Timings
-	files.MeasureInto(&timings)
-	defer files.MeasureInto(nil)
+	var timings filetiming.Timings
+	filetiming.MeasureInto(&timings)
+	defer filetiming.MeasureInto(nil)
 
 	bytes := twoEpochs(t, "measure-on")
 

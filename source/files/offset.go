@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/uhstray-io/stream/internal/filetiming"
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/typed"
 )
@@ -501,11 +502,11 @@ func (scan *walk) settle(ctx context.Context, bucket storage.Bucket) error {
 // file at or below the watermark that the offset's recent set does not
 // name. It is the second pass settle takes, and only settle takes it.
 func (scan *walk) belowWatermark(ctx context.Context, bucket storage.Bucket, visit func(fileEntry) error) error {
-	timings, started := measuring()
+	timings, started := filetiming.Start()
 	var seen int64
 	for info, err := range bucket.List(ctx, "") {
 		if err != nil {
-			timings.addList(started, seen)
+			timings.AddList(started, seen)
 			return scan.errorf("list: %w", err)
 		}
 		seen++
@@ -517,11 +518,11 @@ func (scan *walk) belowWatermark(ctx context.Context, bucket storage.Bucket, vis
 			continue
 		}
 		if err := visit(entry); err != nil {
-			timings.addList(started, seen)
+			timings.AddList(started, seen)
 			return err
 		}
 	}
-	timings.addList(started, seen)
+	timings.AddList(started, seen)
 	return nil
 }
 
@@ -605,10 +606,10 @@ func (scan *walk) canSwallow(sortsAt position) bool {
 
 // merge returns the entries of both, sorted by key.
 func merge(kept, added []fileEntry) []fileEntry {
-	timings, started := measuring()
+	timings, started := filetiming.Start()
 	all := append(slices.Clone(kept), added...)
 	slices.SortFunc(all, func(left, right fileEntry) int { return strings.Compare(left.Key, right.Key) })
-	timings.addOffset(started, 0) // no JSON here: the bytes are counted where it is encoded
+	timings.AddOffset(started, 0) // no JSON here: the bytes are counted where it is encoded
 	return all
 }
 
@@ -677,14 +678,14 @@ func replayFiles(ctx context.Context, bucket storage.Bucket, cfg config, set *re
 			fromCover.known = known
 		}
 	}
-	timings, started := measuring()
+	timings, started := filetiming.Start()
 	var seen, count int64
 	var digest uint64
 	var out []fileEntry
 	found := make(map[string]bool, len(uptoCover.known))
 	for info, err := range bucket.List(ctx, "") {
 		if err != nil {
-			timings.addList(started, seen)
+			timings.AddList(started, seen)
 			return nil, errorf("list: %w", err)
 		}
 		seen++
@@ -702,7 +703,7 @@ func replayFiles(ctx context.Context, bucket storage.Bucket, cfg config, set *re
 		if was, read := uptoCover.known[entry.Key]; read {
 			found[entry.Key] = true
 			if was != digestOf(entry) {
-				timings.addList(started, seen)
+				timings.AddList(started, seen)
 				return nil, errorf("file %s, at or below the read watermark, changed after it was read: files must be immutable once visible", entry.Key)
 			}
 		}
@@ -712,7 +713,7 @@ func replayFiles(ctx context.Context, bucket storage.Bucket, cfg config, set *re
 			out = append(out, entry)
 		}
 	}
-	timings.addList(started, seen)
+	timings.AddList(started, seen)
 	if uptoCover.known != nil {
 		// A file removed after it was read is allowed, and leaves nothing
 		// to replay. One the range still needs is another matter: the
@@ -801,9 +802,9 @@ func sortedByKey(entries []fileEntry) error {
 }
 
 func encodeOffset(state readState) (typed.Offset, error) {
-	timings, started := measuring()
+	timings, started := filetiming.Start()
 	data, err := json.Marshal(docOf(state))
-	timings.addOffset(started, int64(len(data)))
+	timings.AddOffset(started, int64(len(data)))
 	if err != nil {
 		return nil, err
 	}
@@ -816,8 +817,8 @@ func decodeOffset(offset typed.Offset) (readState, error) {
 	if len(offset) == 0 {
 		return readState{}, nil
 	}
-	timings, started := measuring()
-	defer func() { timings.addOffset(started, int64(len(offset))) }()
+	timings, started := filetiming.Start()
+	defer func() { timings.AddOffset(started, int64(len(offset))) }()
 	var doc offsetDoc
 	if err := json.Unmarshal(offset, &doc); err != nil {
 		return readState{}, fmt.Errorf("invalid offset: %w", err)

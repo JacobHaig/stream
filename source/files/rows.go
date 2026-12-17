@@ -14,6 +14,7 @@ import (
 
 	"github.com/uhstray-io/stream/format"
 	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/internal/filetiming"
 	"github.com/uhstray-io/stream/internal/ingeststats"
 	"github.com/uhstray-io/stream/internal/readsize"
 	"github.com/uhstray-io/stream/row"
@@ -1060,8 +1061,8 @@ func (s *RowsSource) decodeData(key string, data []byte, schema *row.Schema, mod
 	}
 	var rows []row.Row
 	var end *row.Schema
-	timings, started := measuring()
-	defer func() { timings.addDecode(started, int64(len(data))) }()
+	timings, started := filetiming.Start()
+	defer func() { timings.AddDecode(started, int64(len(data))) }()
 	original := data
 	err := decodeSkipping(key, data, s.format.Name == "csv", cfg, func(data []byte) error {
 		if rows == nil {
@@ -1131,9 +1132,9 @@ type rowsDoc struct {
 }
 
 func encodeRowsOffset(offset rowsOffset) ([]byte, error) {
-	timings, started := measuring()
+	timings, started := filetiming.Start()
 	data, err := json.Marshal(rowsDoc{offsetDoc: docOf(offset.readState), Base: offset.Base, Schema: offset.Schema})
-	timings.addOffset(started, int64(len(data)))
+	timings.AddOffset(started, int64(len(data)))
 	return data, err
 }
 
@@ -1141,8 +1142,8 @@ func decodeRowsOffset(encoded []byte) (rowsOffset, error) {
 	if len(encoded) == 0 {
 		return rowsOffset{}, nil
 	}
-	timings, started := measuring()
-	defer func() { timings.addOffset(started, int64(len(encoded))) }()
+	timings, started := filetiming.Start()
+	defer func() { timings.AddOffset(started, int64(len(encoded))) }()
 	var doc rowsDoc
 	if err := json.Unmarshal(encoded, &doc); err != nil {
 		return rowsOffset{}, fmt.Errorf("invalid offset: %w", err)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 
+	"github.com/uhstray-io/stream/internal/filetiming"
 	"github.com/uhstray-io/stream/internal/nodemem"
 	"github.com/uhstray-io/stream/storage"
 )
@@ -271,9 +272,9 @@ func headerOf(ctx context.Context, bucket storage.Bucket, file fileEntry, errorf
 // (see storage.OpenRange).
 func readRange(ctx context.Context, bucket storage.Bucket, file fileEntry, offset, length int64,
 	errorf func(string, ...any) error) ([]byte, error) {
-	timings, started := measuring()
+	timings, started := filetiming.Start()
 	data, err := readRangeBytes(ctx, bucket, file, offset, length, errorf)
-	timings.addFetch(started, int64(len(data)))
+	timings.AddFetch(started, int64(len(data)))
 	return data, err
 }
 
