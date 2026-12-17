@@ -83,6 +83,9 @@ func TestRowChangesExpired(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantRowHistoryError(t, loc, cleanup)
+			if _, err := table.Read(ctx, loc, table.AtEpoch(writerA, 1)); err == nil {
+				t.Fatalf("expired epoch read succeeded after %s", cleanup)
+			}
 		})
 	}
 }
@@ -225,5 +228,40 @@ func TestReadLimitStopsWithinRepeatedRow(t *testing.T) {
 	}
 	if _, err := table.Read(ctx, loc); err == nil {
 		t.Fatal("full read missed the missing file")
+	}
+}
+
+// A release can cancel a held row entirely during Optimize. Both original
+// changes must still carry the same file coordinates in retained history.
+func TestChangesKeepQuarantineOffsets(t *testing.T) {
+	ctx, location := t.Context(), t.TempDir()
+	writer := mustOpen(t, location, writerA)
+	schema := row.MustSchema(col("_rules", row.KindString), col("_source", row.KindString),
+		col("_source_file", row.KindString), col("_source_offset", row.KindInt))
+	first := row.Make(row.String("positive"), row.String("orders"), row.String("orders.json"), row.Int(0))
+	later := row.Make(row.String("positive"), row.String("orders"), row.String("orders.json"), row.Int(1<<33))
+	unknown := row.Make(row.String("positive"), row.Null(), row.Null(), row.Null())
+	held := zset.Insert(first, later, unknown)
+	released := zset.Delete(first, later)
+	commitRows(t, writer, 1, schema, held)
+	commitRows(t, writer, 2, schema, released)
+	optimizeAndCheckpoint(t, location)
+	commitRows(t, writer, 3, schema, zset.Delete(unknown))
+
+	fence := table.AtEpoch(writerA, 2)
+	snapshot, err := table.Read(ctx, location, fence)
+	if err != nil || snapshot.Total != 1 || !slices.Equal(snapshot.Rows, zset.Insert(unknown)) {
+		t.Fatalf("held at epoch 2 = %+v, %v", snapshot, err)
+	}
+	want := []zset.Batch[row.Row]{held, released}
+	count := 0
+	for batch, err := range table.Changes[row.Row](ctx, location, 0, fence) {
+		if err != nil || count >= len(want) || batch.Commit.Epoch != uint64(count+1) || !schema.Equal(batch.Schema) || !slices.Equal(batch.Delta, want[count]) {
+			t.Fatalf("change %d = %+v, %v", count, batch, err)
+		}
+		count++
+	}
+	if count != len(want) {
+		t.Fatalf("got %d commits, want %d", count, len(want))
 	}
 }
