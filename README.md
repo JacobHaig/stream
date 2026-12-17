@@ -205,6 +205,13 @@ reports each change’s commit epoch through the last pipeline checkpoint.
 History can expire after cleanup. A full refresh starts a new history.
 Use `--limit 0` only when all changes fit in memory.
 
+In the dashboard editor, change a filter and choose **Check changes**.
+The Changes tab lists what the engine would do for each output compared
+with the latest committed checkpoint. Select a table name to find its
+step on the canvas. Editing the draft clears the result. Checking leaves
+the project and running service unchanged. **Save as SQL** writes the
+project files. Restart the service to load the new definition.
+
 ## Run it as a service
 
 `stream serve` runs the pipelines until it is stopped. It checks the
@@ -561,6 +568,7 @@ stream lineage DIR                         # every table: its columns, and the c
 stream lineage DIR sales.total             # trace one column back to the source columns it rests on
 stream lineage DIR orders.amount --impact  # every column that depends on it, across pipelines
 stream lineage DIR sales --version 7       # the contract version 7 was written under, its epochs, and the files each read
+stream lineage DIR orders.amount --version 1  # current column trace and recorded reads for version 1
 stream lineage DIR --write                 # write a snapshot per table under <storage>/_catalog/
 
 stream run DIR --lineage                   # record what each epoch reads, for --version above
@@ -580,7 +588,11 @@ sources.
 **From the run.** With capture on, each epoch
 leaves beside every table it feeds one small record of the files it read
 for that table — including a file that arrived late, below the watermark.
-`stream lineage TABLE --version N` then answers from the table's folder
+With `TABLE.COLUMN --version N`, the column trace comes from today's SQL.
+The file list covers the whole table version. Direct inputs match by
+source name, so the report cannot establish an individual row’s origin.
+
+`stream lineage DIR TABLE --version N` then answers from the table's folder
 alone, with no service and no checkpoints. The record is written inside the
 epoch's existing sync group and ordered before anything commits, so it is
 durable with the epoch, adds no flush, and a version in a table's log

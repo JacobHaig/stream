@@ -27,15 +27,15 @@ for a temporary copy that disappears on exit.
 ```sh
 go run ./cmd/stream validate "$demo" --changes
 go run ./cmd/stream quarantine "$demo" orders --json
-go run ./cmd/stream lineage "$demo" orders.amount
-go run ./cmd/stream lineage "$demo" orders --version 1
-go run ./cmd/stream lineage "$demo" orders --version 2
+go run ./cmd/stream lineage "$demo" orders.amount --version 1
+go run ./cmd/stream lineage "$demo" orders.amount --version 2
 ```
 
 Validation reports `orders` unchanged. Quarantine history shows order 102
 with weight +1 in epoch 1, even though the pipeline has committed epoch 2.
 Version 1 names `orders.jsonl` and version 2 names `second.jsonl`.
-The file list applies to the whole version.
+The trace uses the current SQL. The file list covers the whole version,
+including any reads that did not contribute to this column.
 
 ## Run the SQL directly
 
