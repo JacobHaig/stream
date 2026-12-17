@@ -592,7 +592,8 @@ The CSV many-small-files shape went 123,202 → 51,200 allocations and
   bytes, or on an `int64`, would make keys free but would change what
   checkpoints store, with nothing in the file to tell a reader which
   encoding a node used. That is a format change and an ADR, not a
-  micro-tune.
+  micro-tune. *(Update, December 17: done without a change of format. See
+  [key encoding](2026-12-17-key-encoding.md).)*
 - **`narrowOp`'s row.** It costs exactly one allocation per input row,
   measured by deleting it: `BenchmarkEquiJoin` 41,115 → 31,102. It buys
   a permanently smaller join index, which is the trade it exists for.

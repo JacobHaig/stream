@@ -459,9 +459,15 @@ costs about the size of the change, not of the state. State over dynamic rows
 uses our own length-prefixed binary format (version 2); typed state uses
 `encoding/gob`. Older checkpoints are still read. Restore runs per node in
 parallel. An unknown node encoding returns an error asking for a full
-refresh. AUTO CDC type 1 uses an append-only key table because even a
-deleted key retains its sequence. Operator state stays in RAM unless
+refresh. AUTO CDC uses an append-only key table because even a deleted
+key retains its sequence. Operator state stays in RAM unless
 `engine.StateOnDisk` places join state in sorted files (`internal/spine`).
+
+A compiled plan builds the keys of a batch in blocks of memory they share
+(`row.Arena`), so looking a key up costs no allocation. State that keeps a
+key takes a copy of it (`internal/dataflow/sharedkeys.go`). An operator that
+puts keys into state that outlives the batch must do the same, or a few
+bytes hold on to 16 KiB. The saved state does not depend on this.
 
 The state manifest has its own version, separate from the node encoding.
 The engine reads manifests 2 and 3 and writes 3. A table that keeps rows
