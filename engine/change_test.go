@@ -2,10 +2,14 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	dyn "github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/storage"
@@ -117,5 +121,47 @@ func TestPlanChangeLatestCommit(t *testing.T) {
 	}
 	if _, err := PlanChange(ctx, lake.ckpt, "tiers", prog); err == nil || !strings.Contains(err.Error(), "commit log") {
 		t.Fatalf("want commit log error, got %v", err)
+	}
+}
+
+func TestCheckpointInspectionLeavesLocalStorageAlone(t *testing.T) {
+	ctx := t.Context()
+	lake := newLake(t)
+	lake.ckpt = filepath.Join(t.TempDir(), "checkpoints")
+	lake.drop(`{"id":1,"amount":10}`)
+	pipeline := tiers(lake, "")
+	prog, err := pipeline.Compile(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want Decision, epoch uint64) {
+		t.Helper()
+		changes, err := PlanChange(ctx, lake.ckpt, "tiers", prog)
+		if err != nil || len(changes) != 2 || changes[0].Decision != want {
+			t.Fatalf("PlanChange = %+v, %v, want bronze %s", changes, err, want)
+		}
+		checkpoint, err := ReadCheckpoint(ctx, lake.ckpt, "tiers")
+		if err != nil || checkpoint.Epoch != epoch {
+			t.Fatalf("ReadCheckpoint epoch = %d, %v, want %d", checkpoint.Epoch, err, epoch)
+		}
+	}
+	check(DecisionNew, 0)
+	if _, err := os.Stat(lake.ckpt); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("inspection should leave the directory absent, stat returned %v", err)
+	}
+	lake.mustRun(pipeline)
+	// Creating and deleting a probe file changes the directory's mtime.
+	scratch := filepath.Join(lake.ckpt, ".storage-tmp")
+	before := time.Unix(1000000000, 0)
+	if err := os.Chtimes(scratch, before, before); err != nil {
+		t.Fatal(err)
+	}
+	check(DecisionUnchanged, 1)
+	info, err := os.Stat(scratch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(before) {
+		t.Error("inspection changed the temporary directory")
 	}
 }

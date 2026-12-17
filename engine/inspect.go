@@ -117,7 +117,7 @@ func ReadCheckpoint(ctx context.Context, url, pipeline string) (Checkpoint, erro
 }
 
 func openCheckpoints(ctx context.Context, url, pipeline string) (checkpoints, error) {
-	root, err := storage.Open(ctx, url)
+	root, err := storage.OpenReadOnly(ctx, url)
 	if err != nil {
 		return checkpoints{}, err
 	}
