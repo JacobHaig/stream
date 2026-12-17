@@ -127,6 +127,38 @@ async function run() {
     }
   }
   check(graph.crossings === crossings, 'Wrong crossing count');
+
+  // ?compare runs only checks that also held before these optimizations.
+  if (new URLSearchParams(location.search).has('compare')) return;
+  check(times.initialListRequests === 1, 'Sidebar did not share the pipeline list');
+  const read = window.fetch;
+  let release;
+  const delayed = new Promise(resolve => { release = resolve; });
+  let started;
+  const pending = new Promise(resolve => { started = resolve; });
+  window.fetch = async (url, options) => {
+    const response = await read(url, options);
+    if (url.startsWith('/api/log?')) {
+      started();
+      await delayed;
+    }
+    return response;
+  };
+  const notify = () => feed.dispatchEvent(new MessageEvent('event', { data: '{}' }));
+  notify();
+  location.hash = '#/events';
+  await pending;
+  log.events[0].message = 'Correction during navigation';
+  notify();
+  release();
+  await until(() => content.querySelector('[data-event="501"]')?.textContent.includes('Correction during navigation'));
+  const pause = [...content.querySelectorAll('button')].find(button => button.textContent === 'Pause live');
+  pause.click();
+  log.events[0].message = 'Reused sequence number';
+  notify();
+  pause.click();
+  await until(() => content.querySelector('[data-event="501"]')?.textContent.includes('Reused sequence number'));
+  check(count('[data-event]') === 500, 'Correction duplicated rows');
 }
 
 try {

@@ -106,11 +106,18 @@ async function route() {
   const token = {};
   current = { route: r, token };
   try {
-    const inst = await r.page.mount({ ...ctx, args: r.args || {}, query: r.query });
+    // A previous route may still be resolving its pipeline or finishing a
+    // debounced search. Only this route may update the shared shell.
+    const inst = await r.page.mount({
+      args: r.args || {}, query: r.query,
+      setCrumbs(list) { if (current?.token === token) ctx.setCrumbs(list); },
+      setQuery(query) { if (current?.token === token) ctx.setQuery(query); },
+    });
     if (current?.token !== token) { inst && inst.destroy && inst.destroy(); return; }
     current.inst = inst;
     clear(holder);
     holder.append(inst.el);
+    if (current.dirty) inst.onLive?.({ type: 'reconnected' });
   } catch (e) {
     console.error(e);
     if (current?.token !== token) return;
@@ -166,9 +173,13 @@ function setSidebarState(pipeline, link = document.querySelector(`#nav-pipelines
   link.querySelector('.dot').className = 'dot st-' + stateClass(pipeline.state);
 }
 
+let sidebarRequest = 0;
 async function refreshSidebar() {
+  if (locked) return;
+  const request = ++sidebarRequest;
   try {
     const { pipelines } = await api.pipelines();
+    if (locked || request !== sidebarRequest) return;
     pipelineNames = pipelines.map((p) => p.name);
     const nav = document.getElementById('nav-pipelines');
     const links = Array.from(nav.children);
@@ -243,7 +254,8 @@ function liveStatus() {
   api.onLive((ev) => {
     if (ev.type === 'pipeline' && ev.data && ev.data.name) setSidebarState(api.normPipelineSummary(ev.data));
     if (ev.type !== 'metrics') { refresh(); settle(); }
-    if (current && current.inst && current.inst.onLive) current.inst.onLive(ev);
+    if (current && !current.inst && ev.type !== 'metrics') current.dirty = true;
+    current?.inst?.onLive?.(ev);
   });
 }
 
