@@ -124,12 +124,20 @@ func (n *JoinNode[L, R, K, O]) probe(rows int, out zset.Batch[O], body func(f Jo
 // saved: replaying them over that state rebuilds the current one, bags in
 // the same order. lkeys and rkeys hold the key of every change of left and
 // right, in order, so that a delta can be saved with its keys.
+//
+// A join whose indexes are on disk saves no delta, so nothing would ever
+// read its log or empty it. It is unkept: the changes are integrated and
+// let go of.
 type joinLog[K, L, R comparable] struct {
-	left  []zset.Batch[L]
-	right []zset.Batch[R]
-	lkeys []K
-	rkeys []K
+	left   []zset.Batch[L]
+	right  []zset.Batch[R]
+	lkeys  []K
+	rkeys  []K
+	unkept bool
 }
+
+// clear forgets the recorded changes.
+func (lg *joinLog[K, L, R]) clear() { *lg = joinLog[K, L, R]{unkept: lg.unkept} }
 
 // addLeft integrates a left delta into ix and records it. What it did to
 // ix is counted in cnt.
@@ -143,6 +151,9 @@ func (lg *joinLog[K, L, R]) addLeft(ix keyIndex[K, L], cnt *stateCount, key func
 	}
 	ix.apply(cnt, lg.lkeys[start:], d)
 	lg.left = append(lg.left, d)
+	if lg.unkept {
+		lg.clear()
+	}
 }
 
 // addLeftKeyed is addLeft with the keys of d's rows already computed. A
@@ -152,6 +163,9 @@ func (lg *joinLog[K, L, R]) addLeftKeyed(ix keyIndex[K, L], cnt *stateCount, key
 		return
 	}
 	ix.apply(cnt, keys, d)
+	if lg.unkept {
+		return
+	}
 	lg.lkeys = append(lg.lkeys, keys...)
 	lg.left = append(lg.left, d)
 }
@@ -163,6 +177,9 @@ func (lg *joinLog[K, L, R]) addRightKeyed(ix keyIndex[K, R], cnt *stateCount, ke
 		return
 	}
 	ix.apply(cnt, keys, d)
+	if lg.unkept {
+		return
+	}
 	lg.rkeys = append(lg.rkeys, keys...)
 	lg.right = append(lg.right, d)
 }
@@ -179,6 +196,9 @@ func (lg *joinLog[K, L, R]) addRight(ix keyIndex[K, R], cnt *stateCount, key fun
 	}
 	ix.apply(cnt, lg.rkeys[start:], d)
 	lg.right = append(lg.right, d)
+	if lg.unkept {
+		lg.clear()
+	}
 }
 
 // WithMatch sets a residual predicate: a left and a right row with equal
@@ -492,7 +512,7 @@ func (n *JoinNode[L, R, K, O]) Restore(r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	n.log = joinLog[K, L, R]{}
+	n.log.clear()
 	left, right, spined := n.spineIndexes()
 	if isSpineState(b) {
 		if !spined {
@@ -668,7 +688,7 @@ func (n *JoinNode[L, R, K, O]) restoreDeltas(bs [][]byte) error {
 	return nil
 }
 
-func (n *JoinNode[L, R, K, O]) clearDelta() { n.log = joinLog[K, L, R]{} }
+func (n *JoinNode[L, R, K, O]) clearDelta() { n.log.clear() }
 
 // LookupJoinNode is a stream-static join. Each left change is joined with the
 // right side's integrated state at that epoch (including the right side's
@@ -747,7 +767,7 @@ func (n *LookupJoinNode[L, R, K, O]) Restore(r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	n.log = joinLog[K, L, R]{}
+	n.log.clear()
 	if isBinaryState(b) {
 		kc, ok1 := codecOf[K]()
 		rc, ok2 := codecOf[R]()
@@ -797,4 +817,4 @@ func (n *LookupJoinNode[L, R, K, O]) restoreDeltas(bs [][]byte) error {
 	return nil
 }
 
-func (n *LookupJoinNode[L, R, K, O]) clearDelta() { n.log = joinLog[K, L, R]{} }
+func (n *LookupJoinNode[L, R, K, O]) clearDelta() { n.log.clear() }

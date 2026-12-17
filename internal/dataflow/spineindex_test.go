@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"math/rand/v2"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/uhstray-io/stream/row"
@@ -334,5 +336,45 @@ func TestSpineStatsAreReported(t *testing.T) {
 	}
 	if stats.Adds == 0 {
 		t.Fatalf("the graph reports no adds: %+v", stats)
+	}
+}
+
+// paddedRow is a row with a key, a number that tells it apart and a text of
+// width bytes.
+func paddedRow(key, number int64, width int) row.Row {
+	return row.Make(row.Int(key), row.Int(number), row.String(strings.Repeat("x", width)))
+}
+
+// stepEpoch runs one epoch over the two sources of a spineGraph and saves
+// its state, as the engine does.
+func stepEpoch(t *testing.T, graph *Graph, epoch uint64, left, right zset.Batch[row.Row]) {
+	t.Helper()
+	if _, err := graph.Exec(t.Context(), map[NodeID]any{0: left, 1: right}); err != nil {
+		t.Fatalf("epoch %d: %v", epoch, err)
+	}
+	graph.SaveAt(epoch)
+	if err := graph.SnapshotNode(2, io.Discard, false); err != nil {
+		t.Fatalf("save epoch %d: %v", epoch, err)
+	}
+	graph.Snapshotted(2)
+}
+
+// A join on disk holds its budget and nothing of the epochs behind it. It
+// once kept every batch it was ever given, in the log of a delta that such
+// a join never writes.
+func TestSpineJoinForgetsItsEpochs(t *testing.T) {
+	const epochs, perEpoch, width = 6, 500, 100
+	graph := spineGraph(t, t.TempDir())
+	for epoch := range uint64(epochs) {
+		batch := make(zset.Batch[row.Row], perEpoch)
+		for place := range batch {
+			number := int64(epoch)*perEpoch + int64(place)
+			batch[place] = zset.Change[row.Row]{Row: paddedRow(number, number, width), Weight: 1}
+		}
+		stepEpoch(t, graph, epoch+1, batch, nil)
+		join := innerOf(graph.Node(2)).(*JoinNode[row.Row, row.Row, row.Row, row.Row])
+		if held := len(join.log.left) + len(join.log.lkeys); held != 0 {
+			t.Fatalf("after epoch %d the join still holds %d batches and keys of its epochs", epoch+1, held)
+		}
 	}
 }

@@ -205,6 +205,7 @@ func (join *JoinNode[L, R, K, O]) useSpine(dir string, share int64) error {
 		return err
 	}
 	join.left, join.right = left, right
+	join.log = joinLog[K, L, R]{unkept: true}
 	// A probe in parts reads the other side's index from several
 	// goroutines, and a spine is read by one. The output does not change:
 	// the parts' batches are taken in input order either way.
