@@ -33,7 +33,12 @@ func previewContext(ctx context.Context, doc *Document, budget PreviewBudget) (c
 	sources := previewInputs{folders: map[string]*previewSource{}, tables: map[string]*previewTable{}}
 	open := storage.OpenerFrom(ctx)
 	limits := map[string]int{}
+	deltaFolders := map[string]bool{}
 	for _, node := range doc.Nodes {
+		if node.Kind == "read_delta" {
+			deltaFolders[node.Field("location")] = true
+			continue
+		}
 		if node.Kind == "read_table" {
 			// The planner opens the literal location for the schema. The
 			// inspector requests its normalized form for the snapshot. Use
@@ -53,6 +58,10 @@ func previewContext(ctx context.Context, doc *Document, budget PreviewBudget) (c
 			continue
 		}
 		folder := node.Field("folder")
+
+		if _, seen := limits[folder]; !seen {
+			limits[folder] = 0
+		}
 		limit, _ := strconv.Atoi(node.Field("max_files"))
 		if limit <= 0 {
 			continue
@@ -66,8 +75,16 @@ func previewContext(ctx context.Context, doc *Document, budget PreviewBudget) (c
 	return storage.WithOpener(ctx, func(ctx context.Context, location string) (storage.Bucket, error) {
 		lock.Lock()
 		defer lock.Unlock()
+		_, files := limits[location]
+		// Delta samples its own versioned files and needs the intact transaction log.
+		if deltaFolders[location] {
+			if files || sources.tables[location] != nil {
+				return nil, fmt.Errorf("ambiguous Delta folder %q in preview", location)
+			}
+			return open(ctx, location)
+		}
 		if source := sources.tables[location]; source != nil {
-			if limits[location] != 0 {
+			if files {
 				return nil, fmt.Errorf("ambiguous table location %q in preview", location)
 			}
 			if source.Bucket == nil {

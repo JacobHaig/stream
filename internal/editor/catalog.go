@@ -45,6 +45,8 @@ const (
 	FieldCatalogTable FieldType = "catalog_table"
 	// FieldManualCSV holds CSV text, including a header.
 	FieldManualCSV FieldType = "manual_csv"
+	// FieldKafkaConnection selects a server profile by name.
+	FieldKafkaConnection FieldType = "kafka_connection"
 	// FieldTableName names a table this pipeline writes.
 	FieldTableName FieldType = "table_name"
 )
@@ -104,7 +106,7 @@ var Kinds = map[string]*Kind{}
 // PaletteOrder is the order the palette draws the kinds in. It is spelled
 // out rather than sorted, because a palette reads best in the order a
 // pipeline is built.
-var PaletteOrder = []string{"read_files", "read_table", "read_manual", "filter", "with_column", "select", "aggregate", "join", "streaming_table", "materialized_view"}
+var PaletteOrder = []string{"read_files", "read_table", "read_manual", "read_kafka", "read_delta", "filter", "with_column", "select", "aggregate", "join", "streaming_table", "materialized_view"}
 
 // Palette returns the kinds in palette order, for the browser.
 func Palette() []*Kind {
@@ -211,6 +213,30 @@ func init() {
 		Summary: "CSV with a header",
 		Build: func(node *Node, _ []relation) relation {
 			return relation{from: joinText(plain("read_manual("), quoted(node, "csv"), plain(")"))}
+		},
+	})
+
+	register(&Kind{
+		Name: "read_kafka", Label: "Kafka topic", Group: GroupSource,
+		Help:    "Choose a server connection and a topic. Each message produces one row.",
+		Outputs: rowsOut,
+		Fields: []Field{
+			{Name: "connection", Label: "Connection", Type: FieldKafkaConnection, Required: true},
+			{Name: "topic", Label: "Topic", Type: FieldText, Required: true},
+		},
+		Summary: "{connection} / {topic}",
+		Build: func(node *Node, _ []relation) relation {
+			return relation{from: joinText(plain("read_kafka("), quoted(node, "connection"), plain(", "), quoted(node, "topic"), plain(")"))}
+		},
+	})
+	register(&Kind{
+		Name: "read_delta", Label: "Delta Lake", Group: GroupSource,
+		Help:    "Read a Delta table from the folder containing _delta_log. Write changes to a materialized view.",
+		Outputs: rowsOut, Retracts: true,
+		Fields:  []Field{{Name: "location", Label: "Delta folder", Type: FieldText, Required: true}},
+		Summary: "{location}",
+		Build: func(node *Node, _ []relation) relation {
+			return relation{from: joinText(plain("read_delta("), quoted(node, "location"), plain(")"))}
 		},
 	})
 

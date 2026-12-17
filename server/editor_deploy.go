@@ -106,10 +106,12 @@ func (srv *Server) handleEditorDeploy(writer http.ResponseWriter, request *http.
 // update, and a client can skip the preview entirely.
 func (srv *Server) checkDeployment(ctx context.Context, document *editor.Document) (string, error) {
 	for _, node := range document.Nodes {
-		if node.Kind != "read_files" {
+		folder := node.Field("folder")
+		if node.Kind == "read_delta" {
+			folder = node.Field("location")
+		} else if node.Kind != "read_files" {
 			continue
 		}
-		folder := node.Field("folder")
 		if !filepath.IsAbs(folder) && !strings.Contains(folder, "://") {
 			// The SQL loader opens relative paths from the working directory.
 			// Drafts open them from the project. Never check a different input.

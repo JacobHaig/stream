@@ -53,6 +53,27 @@ func TestRegistryRoundTrip(t *testing.T) {
 			t.Errorf("plan changed for %s", table.Name)
 		}
 	}
+	// Exercise remote sources without needing a broker or storage credentials.
+	remote, err := FromSQL("remote", `CREATE OR REFRESH STREAMING TABLE messages AS SELECT * FROM STREAM read_kafka('prod','orders');
+ CREATE OR REFRESH MATERIALIZED VIEW archive AS SELECT * FROM read_delta('lake/O''Brien');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote.original = nil
+	generated, err := remote.Generate(Compact, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := FromSQL("remote", generated.Text())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, node := range reopened.Nodes {
+		if node.Kind == "read_kafka" && (node.Field("connection") != "prod" || node.Field("topic") != "orders") || node.Kind == "read_delta" && node.Field("location") != "lake/O'Brien" {
+			t.Fatalf("changed connector fields: %+v", node)
+		}
+	}
+	parsed.Nodes = append(parsed.Nodes, reopened.Nodes...)
 	token := regexp.MustCompile(`\{(\w+)\}`)
 	for _, kind := range Palette() {
 		var example *Node
@@ -70,7 +91,7 @@ func TestRegistryRoundTrip(t *testing.T) {
 				t.Errorf("missing field %s.%s", kind.Name, field.Name)
 			}
 			switch field.Type {
-			case FieldChoice, FieldNumber, FieldExpression, FieldColumns, FieldAggregates, FieldText, FieldTableName, FieldFolder, FieldCatalogTable, FieldManualCSV:
+			case FieldChoice, FieldNumber, FieldExpression, FieldColumns, FieldAggregates, FieldText, FieldTableName, FieldFolder, FieldCatalogTable, FieldManualCSV, FieldKafkaConnection:
 			default:
 				t.Errorf("unhandled control %s", field.Type)
 			}

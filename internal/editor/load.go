@@ -243,20 +243,25 @@ func (reader *sqlReader) from(ref ast.TableRef, alias string) (*Node, error) {
 		if !matches(source.Alias) {
 			break
 		}
-		if source.Name == "read_manual" {
-			if len(source.Args) != 1 {
-				break
-			}
-			value, ok := source.Args[0].(*ast.Literal)
-			if !ok || value.Kind != ast.LitString {
-				break
-			}
-			node := reader.add("read_manual", fieldsOf("csv", value.Value))
-			reader.single("csv", value.Pos())
-			return node, nil
-		}
 		if source.Name != "read_files" {
-			break
+			kind := Kinds[source.Name]
+			if kind == nil || kind.Group != GroupSource || source.Name == "read_table" || len(source.Args) != len(kind.Fields) {
+				break
+			}
+			// Each connector argument is a positional string in palette order.
+			fields := map[string]string{}
+			for index, arg := range source.Args {
+				literal, ok := arg.(*ast.Literal)
+				if !ok || literal.Kind != ast.LitString {
+					return nil, fmt.Errorf("%s argument: %w", source.Name, errUnsupportedShape)
+				}
+				fields[kind.Fields[index].Name] = literal.Value
+			}
+			node := reader.add(source.Name, fields)
+			for index, arg := range source.Args {
+				reader.single(kind.Fields[index].Name, arg.Pos())
+			}
+			return node, nil
 		}
 		fields := map[string]string{"max_files": ""}
 		positions := map[string]ast.Pos{}
