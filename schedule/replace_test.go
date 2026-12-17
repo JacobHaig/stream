@@ -349,3 +349,67 @@ func TestReplaceRejectsExplicitDependencyCycle(t *testing.T) {
 		return update.Cause == observe.CauseUpstream && update.State == observe.UpdateCompleted
 	}, "explicit dependency after refusal")
 }
+
+func TestReplaceFreshnessRequiresOptInAndUsesContinuousIdle(t *testing.T) {
+	for _, enforce := range []bool{false, true} {
+		t.Run(fmt.Sprintf("enforce=%t", enforce), func(t *testing.T) {
+			lake := newLake(t)
+			old := lake.ingest()
+			options := []schedule.Option{schedule.ContinuousIdle(3 * time.Second)}
+			if enforce {
+				options = append(options, schedule.ValidateFreshnessOnReplace())
+			}
+			runner := start(t, lake, func(ctx context.Context, service *schedule.Service) {
+				mustAdd(t, ctx, service, old, schedule.Continuous())
+			}, options...)
+			next := stream.NewPipeline("ingest", stream.Storage(lake.storage))
+			next.StreamingTable("views", next.ReadFiles("view_files", lake.landing+"/", stream.JSON),
+				stream.Property(freshness.PropErrorAfter, "2s"))
+			prepare := func() (engine.Pipeline, string, error) { return next, "bound", nil }
+			if !enforce {
+				replaceIdle(t, runner.svc, "ingest", prepare)
+				return
+			}
+			waitFor(t, "freshness refusal", func() bool {
+				updateID, err := runner.svc.Replace(t.Context(), "ingest", prepare)
+				if errors.Is(err, schedule.ErrBusy) {
+					return false
+				}
+				if updateID != 0 || err == nil || !strings.Contains(err.Error(), "unread for 3s") {
+					t.Fatalf("expected 3s idle to exceed the new 2s bound, got %d, %v", updateID, err)
+				}
+				return true
+			})
+		})
+	}
+}
+
+func TestReplaceChecksUnchangedDownstreamFreshness(t *testing.T) {
+	lake := newLake(t)
+	old := lake.ingest()
+	runner := start(t, lake, func(ctx context.Context, service *schedule.Service) {
+		mustAdd(t, ctx, service, old, schedule.Every(time.Minute))
+		mustAdd(t, ctx, service, lake.analytics(), schedule.Manual(), schedule.Freshness(freshness.Declaration{
+			Mode: freshness.ModeDeferred, Every: time.Minute, ErrorAfter: 3 * time.Minute,
+		}))
+	}, schedule.ValidateFreshnessOnReplace())
+	next := stream.NewPipeline("ingest", stream.Storage(lake.storage))
+	next.StreamingTable("views", next.ReadFiles("view_files", lake.landing+"/", stream.JSON),
+		stream.Property(freshness.PropErrorAfter, "3m"))
+	waitFor(t, "downstream refusal", func() bool {
+		updateID, err := runner.svc.Replace(t.Context(), "ingest", func() (engine.Pipeline, string, error) {
+			return next, "slower", nil
+		})
+		if errors.Is(err, schedule.ErrBusy) {
+			return false
+		}
+		if updateID != 0 || err == nil || !strings.Contains(err.Error(), "table per_page") ||
+			!strings.Contains(err.Error(), "ingest.views") || !strings.Contains(err.Error(), "at least 4m0s") {
+			t.Fatalf("expected analytics to reject ingest's slower promise, got %d, %v", updateID, err)
+		}
+		return true
+	})
+	if current, _ := runner.svc.Pipeline("ingest"); current != old {
+		t.Fatal("failed swap replaced ingest")
+	}
+}

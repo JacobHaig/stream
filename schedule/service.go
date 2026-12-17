@@ -98,6 +98,8 @@ type config struct {
 	maxRunning  int
 	failBackoff time.Duration
 	unready     int
+	// Apply the startup check to live replacements in configured services.
+	validateFreshnessOnReplace bool
 	// freshCheck is how often the freshness checker measures the declared
 	// tables; webhook is where it posts a level change, and now is the
 	// clock it reads (the tests give it a fake one).

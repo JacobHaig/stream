@@ -16,6 +16,13 @@ import (
 // request would displace a reserved update.
 var ErrBusy = errors.New("schedule: pipeline busy")
 
+// ValidateFreshnessOnReplace checks the proposed graph with the same
+// freshness policy as Service.CheckFreshness before installing a revision.
+// Services that only monitor lag can leave the check off.
+func ValidateFreshnessOnReplace() Option {
+	return func(cfg *config) { cfg.validateFreshnessOnReplace = true }
+}
+
 // Replace reserves an idle pipeline, installs the definition returned by
 // prepare and queues one manual update. It returns the recorder ID of that
 // update. The update runs even while manually paused, without resuming the
@@ -75,7 +82,8 @@ func (service *Service) Replace(ctx context.Context, name string, prepare func()
 		return 0, fmt.Errorf("schedule: replacement plan is named %q, expected %q", info.Name, name)
 	}
 	info.Origin, info.Path = target.origin, target.path
-	next := &pipe{name: name, p: definition, info: info, trig: target.configured, fresh: target.fresh, dependsOn: target.dependsOn}
+	next := &pipe{name: name, p: definition, info: info, configured: target.configured,
+		trig: target.configured, fresh: target.fresh, dependsOn: target.dependsOn}
 	if err := next.applyFreshness(); err != nil {
 		return 0, err
 	}
@@ -98,6 +106,17 @@ func (service *Service) Replace(ctx context.Context, name string, prepare func()
 	}
 	service.swapDone = make(chan struct{})
 	service.mu.Unlock()
+	// The snapshot includes unchanged consumers. Their promises may no
+	// longer hold after this pipeline changes its bound or adds a table.
+	if service.cfg.validateFreshnessOnReplace {
+		warnings, err := graph.CheckFreshness()
+		for _, warning := range warnings {
+			service.cfg.log.Warn(warning)
+		}
+		if err != nil {
+			return 0, err
+		}
+	}
 	swap, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(service.runCtx, cancel)()
@@ -147,12 +166,14 @@ func (service *Service) reserve(name string) (*pipe, error) {
 	return target, nil
 }
 
-// replan builds only the fields plan needs. It cannot publish speculative
-// layers or leave the running graph half changed on a cycle.
+// replan copies the dependencies and freshness settings needed for
+// validation. It cannot publish speculative layers or leave the running
+// graph half changed on a cycle.
 func (service *Service) replan(next *pipe) (*Service, map[string]string, error) {
-	graph := &Service{byName: make(map[string]*pipe)}
+	graph := &Service{byName: make(map[string]*pipe), cfg: config{idle: service.cfg.idle}}
 	for _, current := range service.pipes {
-		node := &pipe{name: current.name, info: current.info, dependsOn: current.dependsOn}
+		node := &pipe{name: current.name, info: current.info, dependsOn: current.dependsOn,
+			configured: current.configured, fresh: current.fresh}
 		if current.name == next.name {
 			node = next
 		}
