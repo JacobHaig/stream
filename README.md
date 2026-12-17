@@ -183,6 +183,29 @@ every rule before any data is read and prints them in the Explain tree.
 See [examples/table-quality-gates](examples/table-quality-gates/) and
 [examples/table-expectations](examples/table-expectations/).
 
+## Read and maintain tables
+
+`stream.ReadSnapshot` still returns a dynamic table as a map of row weights.
+For a limited preview or a specific pipeline epoch, use the table package.
+
+```go
+writer := table.WriterID{Pipeline: "shop", Table: "orders"}
+snapshot, err := table.Read(ctx, location, table.AtEpoch(writer, epoch), table.Limit(20))
+```
+
+`snapshot.Total` counts all copies at that version. Omit `Limit` for all
+rows. `Limit(0)` returns no rows. Tables with retractions may require a
+full read even for a small preview.
+
+Use `table.ReadTyped[T]` for a typed table. Each distinct row carries its
+weight. Iterate `table.Changes[T]` after a version for signed changes,
+using `row.Row` for dynamic tables. On a change feed, `AtEpoch` selects
+only the named writer's changes through that epoch.
+
+In place of `table.Compact`, run `table.Optimize` to pack small files and
+then `table.Checkpoint` to record the live file set. Each operation can
+commit a separate version. Check the error after each call.
+
 ## Command line
 
 Install the `stream` command with `go install ./cmd/stream`. The commands
