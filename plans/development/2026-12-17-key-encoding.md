@@ -20,8 +20,12 @@ how state is saved.
 ## What changed
 
 - `row.Arena` builds rows next to each other in blocks of up to 16 KiB. The
-  garbage collector owns the blocks and a block is never written twice, so
-  a key that is kept by mistake costs memory and is never wrong.
+  garbage collector owns the blocks and no part of a block is written twice,
+  so a key that is kept by mistake costs memory and is never wrong.
+- An arena may be copied. The copies share one atomic count of the bytes
+  taken, so none of them builds a row where another did. Before this, a copy
+  could write over rows of the arena it came from. No operator copied one,
+  but `row.Arena` is public.
 - The key functions of a compiled plan build their keys in an arena.
 - State that outlives a batch keeps a copy. Joins, semi joins and
   aggregates can lose keys, so each copy has memory of its own. AUTO CDC
@@ -62,6 +66,12 @@ time. Other work was running on the machine.
 - **What is left:** the output row of each operator, and for a new key its
   bag, its rows and its copy.
 
+The atomic count of the arena came later and is not in the table. It costs
+about 3 ns a key when only keys are built: 23.8 [22.7–26.6] → 27.1 [26.5–28.2]
+ns, five runs a side, one side after the other. `BenchmarkKeyShapes` against
+the commit before it shows the same allocations to within 0.01 a row, and
+times whose ranges overlap in every case.
+
 Memory, 100,000 keys of about 10 characters, each seen three times, one
 process a run under `/usr/bin/time -l`, five alternating runs. "Held" is the
 live heap after a collection.
@@ -89,8 +99,15 @@ None of this is a claim that the process needs less memory.
   change for change.
 - `TestStateDoesNotKeepPassingKeys` and `TestKeyGuardDoesNotKeepPassingKeys`:
   state does not hold the blocks of keys that left. Six of the copies were
-  taken out in turn, and one of the two failed each time. The copies of the
-  disk cache and of the keys changed since a snapshot have no such test.
+  taken out in turn, and one of the two failed each time.
+- `TestDiskCacheDoesNotKeepPassingKeys` and
+  `TestDirtyKeysDoNotKeepPassingKeys` do the same for the disk cache and for
+  the keys changed since a snapshot. They fail without the copies of the disk
+  cache, of aggregates and of AUTO CDC type 2. The copy of type 1 was not
+  taken out.
+- `TestArenaCopiesKeepRowsImmutable` and `TestArenaCopiesBuildConcurrently`:
+  rows built through copies of one arena stay as they were built. Both fail
+  with a count in each copy.
 - Allocation ceilings in `plan/alloc_test.go`. They fail on the base.
 - Once, by hand: base and head ran the same four epochs of those 16 tables.
   The outputs were equal in order. Each build then went on from the state
