@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -25,7 +26,7 @@ type Project struct {
 var ErrChanged = errors.New("the pipeline changed on disk. Reload it or save a copy")
 
 // Serialize the comparison and publication across tabs and server instances
-// in this process. Validation and query execution run outside this lock.
+// in this process. Deploy holds this through the scheduler's swap.
 var projectFiles sync.RWMutex
 
 type layout struct {
@@ -57,6 +58,19 @@ func readProject(root *os.Root, name string) (projectFileset, error) {
 	}
 	files.sqlPath = filepath.Join(name, name+".sql")
 	files.layoutPath = filepath.Join("_editor", name+".json")
+	// Even a link within the project can alias a different pipeline.
+	for _, path := range []string{name, "_editor", files.sqlPath, files.layoutPath} {
+		info, err := root.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return files, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() && !info.Mode().IsRegular() {
+			return files, fmt.Errorf("unsafe project path %q", path)
+		}
+	}
 	entries, err := fs.ReadDir(root.FS(), name)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return files, err
@@ -88,6 +102,23 @@ func revision(sql, canvas []byte) string {
 // Save compares the version the editor opened with both files on disk.
 // An empty base creates a pipeline. Retrying an identical save is safe.
 func (project Project) Save(document *Document, base string) (Saved, error) {
+	return project.write(document, base, nil)
+}
+
+// Deploy holds the revision across preparation and installation. The installer
+// calls persist once after checking compatibility. Its error means the live
+// definition did not change, so restore the previous SQL and layout.
+func (project Project) Deploy(document *Document, base string, install func(persist func() (Saved, error)) error) (Saved, error) {
+	if base == "" {
+		return Saved{}, ErrChanged
+	}
+	return project.write(document, base, install)
+}
+
+func (project Project) write(document *Document, base string, install func(func() (Saved, error)) error) (Saved, error) {
+	if err := document.checkGraph(); err != nil {
+		return Saved{}, err
+	}
 	generated, err := document.Generate(Compact, nil)
 	if err != nil {
 		return Saved{}, err
@@ -109,19 +140,68 @@ func (project Project) Save(document *Document, base string) (Saved, error) {
 		return Saved{}, err
 	}
 	saved := Saved{Path: filepath.Join(project.Root, files.sqlPath), Revision: revision(sql, canvas)}
-	if files.revision == saved.Revision {
+	if install == nil && files.revision == saved.Revision {
 		return saved, nil
 	}
 	if base != files.revision {
 		return Saved{}, ErrChanged
 	}
-	if err := replaceFile(root, files.layoutPath, canvas); err != nil {
-		return Saved{}, err
+	persist := func() (Saved, error) {
+		if install != nil {
+			// An external text editor may have written during compilation.
+			current, err := readProject(root, document.Pipeline)
+			if err != nil {
+				return Saved{}, err
+			}
+			if current.revision != base {
+				return Saved{}, ErrChanged
+			}
+		}
+		if saved.Revision == base {
+			return saved, nil
+		}
+		if err := replaceFile(root, files.layoutPath, canvas); err != nil {
+			return Saved{}, err
+		}
+		if err := replaceFile(root, files.sqlPath, sql); err != nil {
+			return Saved{}, errors.Join(err, restoreFile(root, files.layoutPath, canvas, files.canvas))
+		}
+		return saved, nil
 	}
-	if err := replaceFile(root, files.sqlPath, sql); err != nil {
-		return Saved{}, err
+	if install == nil {
+		return persist()
 	}
-	return saved, nil
+	var written Saved
+	err = install(func() (Saved, error) {
+		var err error
+		written, err = persist()
+		return written, err
+	})
+	if err != nil && written.Revision != "" && written.Revision != base {
+		return Saved{}, errors.Join(err,
+			restoreFile(root, files.sqlPath, sql, files.sql),
+			restoreFile(root, files.layoutPath, canvas, files.canvas))
+	}
+	return written, err
+}
+
+// Do not undo an external edit made while the scheduler checked the swap.
+func restoreFile(root *os.Root, path string, written, original []byte) error {
+	current, err := root.ReadFile(path)
+	if err == nil && !bytes.Equal(current, written) {
+		err = ErrChanged
+	}
+	if err == nil {
+		if original == nil {
+			err = root.Remove(path)
+		} else {
+			err = replaceFile(root, path, original)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("could not restore %s: %w", path, err)
+	}
+	return nil
 }
 
 // Publish a complete file. An interrupted save can leave a newer layout,

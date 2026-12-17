@@ -85,3 +85,74 @@ func TestLoadIgnoresMismatchedCanvas(t *testing.T) {
 		}
 	}
 }
+
+func TestDeployRestoresFilesOnRefusal(t *testing.T) {
+	project := Project{Root: t.TempDir()}
+	document := demo(landing(t))
+	initial, err := project.Save(document, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := errors.New("swap refused")
+	install := func(persist func() (Saved, error)) error {
+		if _, err := persist(); err != nil {
+			return err
+		}
+		return refused
+	}
+	if _, err := project.Deploy(document, "stale", install); !errors.Is(err, ErrChanged) {
+		t.Fatalf("identical stale deploy: %v", err)
+	}
+	document.Lookup("n_filt").Fields["condition"] = "amount > 800"
+	for _, canvas := range []bool{true, false} {
+		path := filepath.Join(project.Root, "_editor", "shop.json")
+		if !canvas {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, base, err := project.Load("shop")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := project.Deploy(document, base, install); !errors.Is(err, refused) {
+			t.Fatal(err)
+		}
+		_, after, err := project.Load("shop")
+		if err != nil || after != base {
+			t.Fatalf("after refusal: %s, want %s, %v", after, base, err)
+		}
+		if !canvas {
+			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("layout left: %v", err)
+			}
+		}
+	}
+	_, base, err := project.Load("shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = project.Deploy(document, base, func(persist func() (Saved, error)) error {
+		if err := os.WriteFile(initial.Path, []byte("-- external"), 0644); err != nil {
+			return err
+		}
+		_, err := persist()
+		return err
+	})
+	if !errors.Is(err, ErrChanged) {
+		t.Fatalf("external edit: %v", err)
+	}
+	if body, err := os.ReadFile(initial.Path); err != nil || string(body) != "-- external" {
+		t.Fatalf("external edit overwritten: %q %v", body, err)
+	}
+}
+
+func TestProjectRejectsAliasedLayout(t *testing.T) {
+	project := Project{Root: t.TempDir()}
+	if err := os.Symlink("shop", filepath.Join(project.Root, "_editor")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := project.Save(demo(landing(t)), ""); err == nil {
+		t.Fatal("saved through symlink")
+	}
+}
