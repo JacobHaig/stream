@@ -220,6 +220,10 @@ it completed. A failed update leaves the new definition in place.
 If another tab saved first, download your draft before reloading.
 Use one service to edit a project. Separate processes do not share a lock.
 
+The editor preserves unchanged text in supported single-file SQL. If an
+edit would discard a comment, make that change in a text editor. If a
+column is missing, select the problem count to jump to the affected step.
+
 ## Run it as a service
 
 `stream serve` runs the pipelines until it is stopped. It checks the
