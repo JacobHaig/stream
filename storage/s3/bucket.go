@@ -253,10 +253,10 @@ func (b *Bucket) List(ctx context.Context, prefix string) iter.Seq2[storage.Obje
 }
 
 // ListFrom implements storage.RangeLister with the ListObjectsV2 start-after
-// parameter, so the skipped keys are never sent at all. S3 honours
-// start-after on the first request of a listing only: once a continuation
-// token is in play the token itself says where the page begins, and sending
-// both is an error.
+// parameter, so S3 never sends the skipped keys. The parameter goes on the
+// first request only: after that the continuation token says where the page
+// begins. A store that speaks the protocol but ignores the parameter sends
+// the skipped keys too, and they are dropped here.
 func (bucket *Bucket) ListFrom(ctx context.Context, prefix, after string) iter.Seq2[storage.ObjectInfo, error] {
 	return func(yield func(storage.ObjectInfo, error) bool) {
 		token := ""
@@ -281,6 +281,9 @@ func (bucket *Bucket) ListFrom(ctx context.Context, prefix, after string) iter.S
 				if err != nil {
 					yield(storage.ObjectInfo{}, fmt.Errorf("s3: ListObjectsV2 %s: %w", bucket.name, err))
 					return
+				}
+				if after != "" && info.Key <= after {
+					continue
 				}
 				if !yield(info, nil) {
 					return

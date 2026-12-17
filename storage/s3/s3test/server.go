@@ -77,9 +77,10 @@ type Server struct {
 	// Credentials are the only credentials the server accepts.
 	Credentials s3.Credentials
 
-	srv          *httptest.Server
-	pageSize     int
-	ignoreRanges bool
+	srv              *httptest.Server
+	pageSize         int
+	ignoreRanges     bool
+	ignoreStartAfter bool
 
 	mu       sync.Mutex
 	buckets  map[string]map[string]*object
@@ -114,6 +115,10 @@ func WithPageSize(n int) Option { return func(s *Server) { s.pageSize = n } }
 // the whole object, as a store or a proxy that does not support ranges
 // does. Without it the server honours ranges, as S3 does.
 func WithoutRanges() Option { return func(srv *Server) { srv.ignoreRanges = true } }
+
+// WithoutStartAfter makes ListObjectsV2 ignore the start-after parameter and
+// list from the start, as some stores that speak the S3 protocol do.
+func WithoutStartAfter() Option { return func(srv *Server) { srv.ignoreStartAfter = true } }
 
 // NewServer starts a server and registers its shutdown with t.Cleanup.
 func NewServer(t testing.TB, opts ...Option) *Server {
@@ -569,6 +574,9 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, bucket, reqID stri
 	}
 	prefix := q.Get("prefix")
 	after := q.Get("start-after")
+	if s.ignoreStartAfter {
+		after = ""
+	}
 	token := q.Get("continuation-token")
 	if token != "" {
 		k, err := base64.RawURLEncoding.DecodeString(token)
