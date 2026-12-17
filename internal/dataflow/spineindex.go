@@ -148,6 +148,7 @@ type spineIndex[K, T comparable] struct {
 	groups   uint16
 	keyCodec bytesCodec[K]
 	rowCodec bytesCodec[T]
+	copyKey  func(K) K // copies a key the cache keeps; nil keeps it as it is
 
 	// hot and cold are the cache of bags. A miss in hot is looked for in
 	// cold and moved up; when hot is full, cold is dropped and hot becomes
@@ -173,7 +174,7 @@ type spineIndex[K, T comparable] struct {
 func newSpineIndex[K, T comparable](store *spine.Spine, groups uint16, keyCodec bytesCodec[K], rowCodec bytesCodec[T], bagBudget int64) *spineIndex[K, T] {
 	return &spineIndex[K, T]{
 		store: store, groups: groups,
-		keyCodec: keyCodec, rowCodec: rowCodec,
+		keyCodec: keyCodec, rowCodec: rowCodec, copyKey: keyCloner[K](),
 		hot:       make(map[K]*diskBag[T]),
 		bagBudget: bagBudget / 2, // two generations share the budget
 	}
@@ -220,7 +221,7 @@ func (backend *spineIndex[K, T]) keep(key K, bag *diskBag[T]) {
 	if len(backend.hot) > 0 && backend.hotBytes+bag.charged > backend.bagBudget {
 		backend.turn()
 	}
-	backend.hot[key] = bag
+	backend.hot[ownKey(backend.copyKey, key)] = bag
 	backend.hotBytes += bag.charged
 }
 
@@ -314,8 +315,10 @@ func (backend *spineIndex[K, T]) total(key K) int64 { return backend.load(key).t
 // the key's bag, so that a key read later in the same epoch sees it. The
 // shape is replayIndexWith's: resolve each change's bag first, then apply
 // the changes in order, then settle, so the counts do not depend on the
-// order the changes arrived in.
-func (backend *spineIndex[K, T]) apply(counts *stateCount, keys []K, changes []zset.Change[T]) {
+// order the changes arrived in. The spine copies every key into its write
+// buffer, and the cache copies the ones it keeps whoever asks, so the
+// caller's copyKey has nothing to add.
+func (backend *spineIndex[K, T]) apply(counts *stateCount, _ func(K) K, keys []K, changes []zset.Change[T]) {
 	if len(changes) == 0 {
 		return
 	}

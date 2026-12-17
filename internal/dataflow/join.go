@@ -31,6 +31,7 @@ const (
 // loses its last match emits them again.
 type JoinNode[L, R, K, O comparable] struct {
 	nodeBase
+	keySharing[K]
 	mode      JoinMode
 	lk        func(L) K
 	rk        func(R) K
@@ -123,7 +124,8 @@ func (n *JoinNode[L, R, K, O]) probe(rows int, out zset.Batch[O], body func(f Jo
 // joinLog records the batches a join integrated since its state was last
 // saved: replaying them over that state rebuilds the current one, bags in
 // the same order. lkeys and rkeys hold the key of every change of left and
-// right, in order, so that a delta can be saved with its keys.
+// right, in order, so that a delta can be saved with its keys. They are
+// every key of the batches, so keys that share memory are kept as they are.
 //
 // A join whose indexes are on disk saves no delta, so nothing would ever
 // read its log or empty it. It is unkept: the changes are integrated and
@@ -141,7 +143,7 @@ func (lg *joinLog[K, L, R]) clear() { *lg = joinLog[K, L, R]{unkept: lg.unkept} 
 
 // addLeft integrates a left delta into ix and records it. What it did to
 // ix is counted in cnt.
-func (lg *joinLog[K, L, R]) addLeft(ix keyIndex[K, L], cnt *stateCount, key func(L) K, d zset.Batch[L]) {
+func (lg *joinLog[K, L, R]) addLeft(ix keyIndex[K, L], cnt *stateCount, copyKey func(K) K, key func(L) K, d zset.Batch[L]) {
 	if len(d) == 0 {
 		return
 	}
@@ -149,7 +151,7 @@ func (lg *joinLog[K, L, R]) addLeft(ix keyIndex[K, L], cnt *stateCount, key func
 	for _, c := range d {
 		lg.lkeys = append(lg.lkeys, key(c.Row))
 	}
-	ix.apply(cnt, lg.lkeys[start:], d)
+	ix.apply(cnt, copyKey, lg.lkeys[start:], d)
 	lg.left = append(lg.left, d)
 	if lg.unkept {
 		lg.clear()
@@ -158,11 +160,11 @@ func (lg *joinLog[K, L, R]) addLeft(ix keyIndex[K, L], cnt *stateCount, key func
 
 // addLeftKeyed is addLeft with the keys of d's rows already computed. A
 // long batch is applied on several cores, with the same result.
-func (lg *joinLog[K, L, R]) addLeftKeyed(ix keyIndex[K, L], cnt *stateCount, keys []K, d zset.Batch[L]) {
+func (lg *joinLog[K, L, R]) addLeftKeyed(ix keyIndex[K, L], cnt *stateCount, copyKey func(K) K, keys []K, d zset.Batch[L]) {
 	if len(d) == 0 {
 		return
 	}
-	ix.apply(cnt, keys, d)
+	ix.apply(cnt, copyKey, keys, d)
 	if lg.unkept {
 		return
 	}
@@ -172,11 +174,11 @@ func (lg *joinLog[K, L, R]) addLeftKeyed(ix keyIndex[K, L], cnt *stateCount, key
 
 // addRightKeyed is addRight with the keys of d's rows already computed. A
 // long batch is applied on several cores, with the same result.
-func (lg *joinLog[K, L, R]) addRightKeyed(ix keyIndex[K, R], cnt *stateCount, keys []K, d zset.Batch[R]) {
+func (lg *joinLog[K, L, R]) addRightKeyed(ix keyIndex[K, R], cnt *stateCount, copyKey func(K) K, keys []K, d zset.Batch[R]) {
 	if len(d) == 0 {
 		return
 	}
-	ix.apply(cnt, keys, d)
+	ix.apply(cnt, copyKey, keys, d)
 	if lg.unkept {
 		return
 	}
@@ -186,7 +188,7 @@ func (lg *joinLog[K, L, R]) addRightKeyed(ix keyIndex[K, R], cnt *stateCount, ke
 
 // addRight integrates a right delta into ix and records it. What it did to
 // ix is counted in cnt.
-func (lg *joinLog[K, L, R]) addRight(ix keyIndex[K, R], cnt *stateCount, key func(R) K, d zset.Batch[R]) {
+func (lg *joinLog[K, L, R]) addRight(ix keyIndex[K, R], cnt *stateCount, copyKey func(K) K, key func(R) K, d zset.Batch[R]) {
 	if len(d) == 0 {
 		return
 	}
@@ -194,7 +196,7 @@ func (lg *joinLog[K, L, R]) addRight(ix keyIndex[K, R], cnt *stateCount, key fun
 	for _, c := range d {
 		lg.rkeys = append(lg.rkeys, key(c.Row))
 	}
-	ix.apply(cnt, lg.rkeys[start:], d)
+	ix.apply(cnt, copyKey, lg.rkeys[start:], d)
 	lg.right = append(lg.right, d)
 	if lg.unkept {
 		lg.clear()
@@ -271,8 +273,7 @@ func (n *JoinNode[L, R, K, O]) Step(_ context.Context, inputs []any) (any, error
 
 	// The keys of both sides, computed once: the probes keep them for the
 	// index updates, and an outer join needs them before the probes, to
-	// work out which keys gain or lose a match. A key function over rows
-	// builds a row, so computing a key twice costs an allocation a row.
+	// work out which keys gain or lose a match.
 	lkeys := make([]K, len(dl))
 	rkeys := make([]K, len(dr))
 	var keys keyOrder[K]
@@ -315,7 +316,7 @@ func (n *JoinNode[L, R, K, O]) Step(_ context.Context, inputs []any) (any, error
 			}
 		}
 	})
-	n.log.addLeftKeyed(n.left, &n.counts, lkeys, dl)
+	n.log.addLeftKeyed(n.left, &n.counts, n.copyKey, lkeys, dl)
 	out = n.probe(len(dr), out, func(f JoinFuncs[L, R, K, O], lo, hi int, emit func(O, int64)) {
 		for i, c := range dr[lo:hi] {
 			k := rkeys[lo+i]
@@ -333,7 +334,7 @@ func (n *JoinNode[L, R, K, O]) Step(_ context.Context, inputs []any) (any, error
 			}
 		}
 	})
-	n.log.addRightKeyed(n.right, &n.counts, rkeys, dr)
+	n.log.addRightKeyed(n.right, &n.counts, n.copyKey, rkeys, dr)
 
 	if outer {
 		// Emit rows that lost their last match, using the new state.
@@ -382,7 +383,7 @@ func (n *JoinNode[L, R, K, O]) stepResidual(dl zset.Batch[L], dr zset.Batch[R]) 
 			}
 		}
 	}
-	n.log.addLeft(n.left, &n.counts, n.lk, dl)
+	n.log.addLeft(n.left, &n.counts, n.copyKey, n.lk, dl)
 	for _, c := range dr {
 		for _, l := range n.left.rows(n.rk(c.Row)) {
 			if n.match(l.Row, c.Row) {
@@ -390,7 +391,7 @@ func (n *JoinNode[L, R, K, O]) stepResidual(dl zset.Batch[L], dr zset.Batch[R]) 
 			}
 		}
 	}
-	n.log.addRight(n.right, &n.counts, n.rk, dr)
+	n.log.addRight(n.right, &n.counts, n.copyKey, n.rk, dr)
 	if outer {
 		for _, k := range keys.keys {
 			n.unmatched(k, 1, emit)
@@ -669,7 +670,9 @@ func (n *JoinNode[L, R, K, O]) restoreDelta(r io.Reader) error {
 }
 
 // restoreDeltas applies deltas in order. The two sides are independent,
-// so they are applied at the same time.
+// so they are applied at the same time. The keys share the memory of the
+// saved state with the rows beside them, which the index keeps, so they are
+// not copied.
 func (n *JoinNode[L, R, K, O]) restoreDeltas(bs [][]byte) error {
 	for i, b := range bs {
 		d, err := readKeyedJoinDelta(b, n.lk, n.rk)
@@ -678,11 +681,11 @@ func (n *JoinNode[L, R, K, O]) restoreDeltas(bs [][]byte) error {
 		}
 		var wg sync.WaitGroup
 		if len(d.Left) > 0 && len(d.Right) > 0 {
-			wg.Go(func() { n.left.apply(nil, d.lkeys, d.Left) })
+			wg.Go(func() { n.left.apply(nil, nil, d.lkeys, d.Left) })
 		} else {
-			n.left.apply(nil, d.lkeys, d.Left)
+			n.left.apply(nil, nil, d.lkeys, d.Left)
 		}
-		n.right.apply(nil, d.rkeys, d.Right)
+		n.right.apply(nil, nil, d.rkeys, d.Right)
 		wg.Wait()
 	}
 	return nil
@@ -696,6 +699,7 @@ func (n *JoinNode[L, R, K, O]) clearDelta() { n.log.clear() }
 // output, so the output is append-only when the left input is.
 type LookupJoinNode[L, R, K, O comparable] struct {
 	nodeBase
+	keySharing[K]
 	lk     func(L) K
 	rk     func(R) K
 	pair   func(L, R) O
@@ -737,7 +741,7 @@ func (n *LookupJoinNode[L, R, K, O]) Step(_ context.Context, inputs []any) (any,
 	if err != nil {
 		return nil, err
 	}
-	n.log.addRight(n.right, &n.counts, n.rk, dr)
+	n.log.addRight(n.right, &n.counts, n.copyKey, n.rk, dr)
 	var out zset.Batch[O]
 	for _, c := range dl {
 		for _, r := range n.right.rows(n.lk(c.Row)) {
@@ -805,14 +809,14 @@ func (n *LookupJoinNode[L, R, K, O]) restoreDelta(r io.Reader) error {
 	return n.restoreDeltas([][]byte{b})
 }
 
-// restoreDeltas applies deltas in order.
+// restoreDeltas applies deltas in order. See JoinNode.restoreDeltas.
 func (n *LookupJoinNode[L, R, K, O]) restoreDeltas(bs [][]byte) error {
 	for i, b := range bs {
 		d, err := readKeyedJoinDelta(b, n.lk, n.rk)
 		if err != nil {
 			return fmt.Errorf("delta %d: %w", i+1, err)
 		}
-		n.right.apply(nil, d.rkeys, d.Right)
+		n.right.apply(nil, nil, d.rkeys, d.Right)
 	}
 	return nil
 }

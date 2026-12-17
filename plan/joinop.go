@@ -399,13 +399,16 @@ func (jp *joinPlan) node(li, ri dataflow.NodeID) (dataflow.Node, func(row.Row) b
 	switch jp.kind {
 	case SemiJoin, AntiJoin:
 		n := dataflow.NewSemiJoin(jp.kind == AntiJoin, li, ri, lk, rk)
+		n.SharedKeys()
 		if resid != nil {
 			n.WithMatch(match)
 		}
 		return n, nil
 	}
 	if jp.lookup {
-		return dataflow.NewLookupJoin(li, ri, lk, rk, pair), resid
+		lookup := dataflow.NewLookupJoin(li, ri, lk, rk, pair)
+		lookup.SharedKeys()
+		return lookup, resid
 	}
 	// The key functions may keep scratch state: a part of a parallel probe
 	// gets keys of its own. The other functions keep none. Volatile keys
@@ -419,6 +422,7 @@ func (jp *joinPlan) node(li, ri dataflow.NodeID) (dataflow.Node, func(row.Row) b
 		// A right join is a left join with the sides swapped.
 		swapped := func(r, l row.Row) row.Row { return pair(l, r) }
 		n := dataflow.NewJoin(dataflow.LeftJoin, ri, li, rk, lk, swapped, rightOnly, nil)
+		n.SharedKeys()
 		if resid != nil {
 			n.WithMatch(func(r, l row.Row) bool { return match(l, r) })
 		}
@@ -434,6 +438,7 @@ func (jp *joinPlan) node(li, ri dataflow.NodeID) (dataflow.Node, func(row.Row) b
 	}
 	mode := map[JoinKind]dataflow.JoinMode{InnerJoin: dataflow.InnerJoin, LeftJoin: dataflow.LeftJoin, FullJoin: dataflow.FullJoin}[jp.kind]
 	n := dataflow.NewJoin(mode, li, ri, lk, rk, pair, leftOnly, rightOnly)
+	n.SharedKeys()
 	if resid != nil {
 		n.WithMatch(match)
 	}

@@ -53,8 +53,8 @@ func TestReplayIndexParallel(t *testing.T) {
 		}
 		cseq.begin()
 		cpar.begin()
-		replayIndexWith(seq, &cseq, keys, cs, 1)
-		replayIndexWith(par, &cpar, keys, cs, 4)
+		replayIndexWith(seq, &cseq, nil, keys, cs, 1)
+		replayIndexWith(par, &cpar, nil, keys, cs, 4)
 		if path, ok := equalState(reflect.ValueOf(seq), reflect.ValueOf(par), "index"); !ok {
 			t.Fatalf("round %d: the parallel replay differs at %s", round, path)
 		}
@@ -114,7 +114,7 @@ func TestIndexCountsNetChange(t *testing.T) {
 				for i, change := range testCase.batch {
 					keys[i] = keyOf(change.Row)
 				}
-				replayIndexWith(rowIndex, &counts, keys, testCase.batch, workers)
+				replayIndexWith(rowIndex, &counts, nil, keys, testCase.batch, workers)
 				if updated, removed := counts.changes(); updated != testCase.updated || removed != testCase.removed {
 					t.Errorf("counted %d updated and %d removed, want %d and %d", updated, removed, testCase.updated, testCase.removed)
 				}
@@ -250,7 +250,7 @@ func TestCDCStateFormats(t *testing.T) {
 		case *scd1[row.Row, row.Row]:
 			err = encodeState(&gb, st.all())
 		case *scd2[row.Row, row.Row, row.Row]:
-			err = encodeState(&gb, st.state)
+			err = encodeState(&gb, st.all())
 		}
 		if err != nil {
 			t.Fatal(err)

@@ -25,12 +25,13 @@ type Agg[T, A, R any] struct {
 // only the retraction. When the value did not change it emits nothing.
 type GroupNode[T any, K comparable, A any, R, O comparable] struct {
 	nodeBase
+	keySharing[K]
 	key    func(T) K
 	agg    Agg[T, A, R]
 	out    func(K, R) O
 	state  map[K]*groupState[A, O]
-	dirty  map[K]struct{} // groups changed since the last snapshot
-	counts stateCount     // what the last Step did to the groups
+	dirty  dirtySet[K] // groups changed since the last snapshot
+	counts stateCount  // what the last Step did to the groups
 }
 
 type groupState[A any, O comparable] struct {
@@ -38,6 +39,9 @@ type groupState[A any, O comparable] struct {
 	count  int64
 	out    O
 	hasOut bool
+	// touched is set, during Step, on the groups the batch has changed. It
+	// fits in the padding after hasOut, so it costs no memory.
+	touched bool
 }
 
 // NewGroup returns an aggregate node over input. key picks the group of a
@@ -74,7 +78,7 @@ func (n *GroupNode[T, K, A, R, O]) Step(_ context.Context, inputs []any) (any, e
 	if err != nil {
 		return nil, err
 	}
-	var touched keyOrder[K]
+	var touched []K // the groups of the batch, in the order it first names them
 	for _, c := range in {
 		if c.Weight == 0 {
 			continue
@@ -83,23 +87,22 @@ func (n *GroupNode[T, K, A, R, O]) Step(_ context.Context, inputs []any) (any, e
 		st := n.state[k]
 		if st == nil {
 			st = &groupState[A, O]{}
-			n.state[k] = st
+			n.state[ownKey(n.copyKey, k)] = st
 		}
-		touched.add(k)
+		if !st.touched {
+			st.touched = true
+			touched = append(touched, k)
+		}
 		st.acc = n.agg.Add(st.acc, c.Row, c.Weight)
 		st.count += c.Weight
 	}
-	if n.dirty == nil {
-		n.dirty = map[K]struct{}{}
-	}
-	for _, k := range touched.keys {
-		n.dirty[k] = struct{}{}
-	}
+	n.dirty.add(touched)
 	var out zset.Batch[O]
 	// Every group left from an earlier epoch has a value, so hasOut tells
 	// a group this Step emptied from one it also created.
-	for _, k := range touched.keys {
+	for _, k := range touched {
 		st := n.state[k]
+		st.touched = false
 		if st.count <= 0 {
 			if st.hasOut {
 				out = append(out, zset.Change[O]{Row: st.out, Weight: -1})
@@ -149,7 +152,7 @@ func (n *GroupNode[T, K, A, R, O]) Restore(r io.Reader) error {
 	for _, e := range es {
 		n.state[e.Key] = &groupState[A, O]{acc: e.Acc, count: e.Count, out: e.Out, hasOut: e.HasOut}
 	}
-	n.dirty = nil
+	n.dirty.clear()
 	return nil
 }
 
@@ -162,7 +165,7 @@ type groupDelta[K comparable, A any, O comparable] struct {
 
 func (n *GroupNode[T, K, A, R, O]) snapshotDelta(w io.Writer) error {
 	var d groupDelta[K, A, O]
-	for k := range n.dirty {
+	for k := range n.dirty.keys {
 		if st := n.state[k]; st != nil {
 			d.Set = append(d.Set, groupEntry[K, A, O]{Key: k, Acc: st.acc, Count: st.count, Out: st.out, HasOut: st.hasOut})
 		} else {
@@ -186,7 +189,7 @@ func (n *GroupNode[T, K, A, R, O]) restoreDelta(r io.Reader) error {
 	return nil
 }
 
-func (n *GroupNode[T, K, A, R, O]) clearDelta() { n.dirty = nil }
+func (n *GroupNode[T, K, A, R, O]) clearDelta() { n.dirty.clear() }
 
 // CountAgg counts the rows of a group.
 func CountAgg[T any]() Agg[T, int64, int64] {

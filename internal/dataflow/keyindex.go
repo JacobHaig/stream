@@ -34,9 +34,11 @@ type keyIndex[K, T comparable] interface {
 	total(key K) int64
 	// apply integrates changes into the index, changes[i] under keys[i],
 	// and counts in counts what it did to the index (nil counts nothing).
+	// A key the index comes to hold is kept as copyKey returns it; nil says
+	// that keys may be kept as they are.
 	// A backend that can fail records the failure for err; it does not
 	// stop part-way without saying so.
-	apply(counts *stateCount, keys []K, changes []zset.Change[T])
+	apply(counts *stateCount, copyKey func(K) K, keys []K, changes []zset.Change[T])
 	// keyCount returns how many keys the index holds.
 	keyCount() int
 	// memory returns about how many bytes of memory the index holds.
@@ -52,8 +54,8 @@ type keyIndex[K, T comparable] interface {
 // index implements keyIndex with a Go map. These are the methods of the
 // interface that it did not already have.
 
-func (mapped index[K, T]) apply(counts *stateCount, keys []K, changes []zset.Change[T]) {
-	replayIndex(mapped, counts, keys, changes)
+func (mapped index[K, T]) apply(counts *stateCount, copyKey func(K) K, keys []K, changes []zset.Change[T]) {
+	replayIndex(mapped, counts, copyKey, keys, changes)
 }
 
 func (mapped index[K, T]) keyCount() int { return len(mapped) }

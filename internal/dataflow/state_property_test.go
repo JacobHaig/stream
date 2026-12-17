@@ -36,10 +36,17 @@ type kinds[T, K comparable] struct {
 	out     func(K, int64) T
 	outF    func(K, float64) T
 	version func(T, int64, int64, bool) T
+	// sharedKey, when it is given, makes the key function of one graph in
+	// place of key. Its keys share memory, as those of a compiled plan do.
+	sharedKey func() func(T) K
 }
 
 func buildAll[T, K comparable](ks kinds[T, K]) func() allGraph {
 	return func() allGraph {
+		key := ks.key
+		if ks.sharedKey != nil {
+			key = ks.sharedKey()
+		}
 		g := NewGraph("all", 1)
 		l := g.Add(NewSource[T]("l", nil, nil))
 		r := g.Add(NewSource[T]("r", nil, nil))
@@ -48,29 +55,36 @@ func buildAll[T, K comparable](ks kinds[T, K]) func() allGraph {
 		residual := func(a, b T) bool { return ks.v(a) >= ks.v(b) }
 		var joins []NodeID
 		for _, mode := range []JoinMode{InnerJoin, LeftJoin, FullJoin} {
-			joins = append(joins, g.Add(NewJoin(mode, l, r, ks.key, ks.key, ks.cat, only, only)))
-			joins = append(joins, g.Add(NewJoin(mode, l, r, ks.key, ks.key, ks.cat, only, only).WithMatch(residual)))
+			joins = append(joins, g.Add(NewJoin(mode, l, r, key, key, ks.cat, only, only)))
+			joins = append(joins, g.Add(NewJoin(mode, l, r, key, key, ks.cat, only, only).WithMatch(residual)))
 		}
-		g.Add(NewLookupJoin(l, r, ks.key, ks.key, ks.cat))
+		g.Add(NewLookupJoin(l, r, key, key, ks.cat))
 		for _, anti := range []bool{false, true} {
-			g.Add(NewSemiJoin(anti, l, r, ks.key, ks.key))
-			g.Add(NewSemiJoin(anti, l, r, ks.key, ks.key).WithMatch(residual))
+			g.Add(NewSemiJoin(anti, l, r, key, key))
+			g.Add(NewSemiJoin(anti, l, r, key, key).WithMatch(residual))
 		}
 		fv := func(x T) float64 { return float64(ks.v(x)) }
-		g.Add(NewGroup(joins[1], ks.key, CountAgg[T](), ks.out))
-		g.Add(NewGroup(joins[5], ks.key, SumAgg(ks.v), ks.out))
-		g.Add(NewGroup(l, ks.key, SumFloatAgg(fv), ks.outF))
-		g.Add(NewGroup(l, ks.key, AvgAgg(fv), ks.outF))
-		g.Add(NewGroup(l, ks.key, MinAgg(ks.v), ks.out))
-		g.Add(NewGroup(r, ks.key, MaxAgg(ks.v), ks.out))
-		g.Add(NewDistinct(l, ks.key))
-		g.Add(NewDistinct(joins[3], ks.key))
+		g.Add(NewGroup(joins[1], key, CountAgg[T](), ks.out))
+		g.Add(NewGroup(joins[5], key, SumAgg(ks.v), ks.out))
+		g.Add(NewGroup(l, key, SumFloatAgg(fv), ks.outF))
+		g.Add(NewGroup(l, key, AvgAgg(fv), ks.outF))
+		g.Add(NewGroup(l, key, MinAgg(ks.v), ks.out))
+		g.Add(NewGroup(r, key, MaxAgg(ks.v), ks.out))
+		g.Add(NewDistinct(l, key))
+		g.Add(NewDistinct(joins[3], key))
 		seq := func(x T) int64 { return ks.v(x) }
 		del := func(x T) bool { return ks.v(x)%5 == 0 }
-		g.Add(NewCDCTable(AutoCDC, TableConfig{Name: "scd1"}, c, nil, SCD1Stage(ks.key, seq, del)))
+		g.Add(NewCDCTable(AutoCDC, TableConfig{Name: "scd1"}, c, nil, SCD1Stage(key, seq, del)))
 		g.Add(NewCDCTable(AutoCDC, TableConfig{Name: "scd1p"}, c, nil,
-			Project(SCD1Stage(ks.key, seq, del), func(x T) T { return ks.mk(ks.k(x), 0) })))
-		g.Add(NewCDCTable(AutoCDCHistory, TableConfig{Name: "scd2"}, c, nil, SCD2Stage(ks.key, seq, del, ks.version)))
+			Project(SCD1Stage(key, seq, del), func(x T) T { return ks.mk(ks.k(x), 0) })))
+		g.Add(NewCDCTable(AutoCDCHistory, TableConfig{Name: "scd2"}, c, nil, SCD2Stage(key, seq, del, ks.version)))
+		if ks.sharedKey != nil {
+			for _, node := range g.Nodes() {
+				if sharing, ok := node.(interface{ SharedKeys() }); ok {
+					sharing.SharedKeys()
+				}
+			}
+		}
 		return allGraph{g, l, r, c}
 	}
 }
@@ -87,6 +101,17 @@ var rowKinds = kinds[row.Row, row.Row]{
 		return row.Make(x.Get(0), x.Get(1), row.Int(from), row.Int(to), row.Bool(cur))
 	},
 }
+
+// sharedKinds is rowKinds with keys built in an arena, as a compiled plan
+// builds them.
+var sharedKinds = func() kinds[row.Row, row.Row] {
+	shared := rowKinds
+	shared.sharedKey = func() func(row.Row) row.Row {
+		var arena row.Arena
+		return func(source row.Row) row.Row { return arena.Key(source, []int{0}) }
+	}
+	return shared
+}()
 
 var pairKinds = kinds[pair, int64]{
 	mk:   func(k, v int64) pair { return pair{k, v} },
@@ -116,6 +141,10 @@ func TestStateRestoreProperty(t *testing.T) {
 		t.Run(fmt.Sprintf("rows/seed%d", seed), func(t *testing.T) {
 			t.Parallel()
 			testRestoreProperty(t, seed, buildAll(rowKinds), rowKinds.mk)
+		})
+		t.Run(fmt.Sprintf("shared keys/seed%d", seed), func(t *testing.T) {
+			t.Parallel()
+			testRestoreProperty(t, seed, buildAll(sharedKinds), sharedKinds.mk)
 		})
 		t.Run(fmt.Sprintf("typed/seed%d", seed), func(t *testing.T) {
 			t.Parallel()
@@ -261,8 +290,8 @@ func sameState(t *testing.T, epoch int, a, b *Graph) {
 // node runs, so a restored node is free to differ there. counts (the state
 // metrics of the last Step) and seen (the stamp that counts a bag once per
 // Step) are such fields; the metrics say what a Step did, not what the
-// state is.
-var skipFields = map[string]bool{"log": true, "dirty": true, "last": true, "pos": true, "counts": true, "seen": true}
+// state is. store and stores are the memory the keys of the state lie in.
+var skipFields = map[string]bool{"log": true, "dirty": true, "last": true, "pos": true, "counts": true, "seen": true, "store": true, "stores": true}
 
 // equalTables compares two key tables as sets of entries. Where an entry
 // lies depends on the order its key was added in, which is another after a

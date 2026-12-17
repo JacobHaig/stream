@@ -37,7 +37,7 @@ func SCD1Stage[T, K comparable](key func(T) K, seq func(T) int64, isDelete func(
 // to it are fixed with -old +new changes. A delete closes the current
 // version and creates no version of its own.
 func SCD2Stage[T, K, O comparable](key func(T) K, seq func(T) int64, isDelete func(T) bool, version func(row T, validFrom, validTo int64, current bool) O) Stage[T, O] {
-	return &scd2[T, K, O]{key: key, seq: seq, isDelete: isDelete, version: version, state: map[K][]scd2Event[T]{}}
+	return &scd2[T, K, O]{key: key, seq: seq, isDelete: isDelete, version: version, hash: hasher[K]()}
 }
 
 // groupEvents splits a batch of events by key, keeping the order of keys and,
@@ -130,9 +130,11 @@ type scd2[T, K, O comparable] struct {
 	seq      func(T) int64
 	isDelete func(T) bool
 	version  func(T, int64, int64, bool) O
-	state    map[K][]scd2Event[T] // per key, sorted by Seq, unique Seq
-	dirty    dirtyKeys[K]         // keys changed since the last snapshot
-	counts   stateCount           // what the last step did to the keys
+	hash     func(K) uint64
+	state    keyTable[K, []scd2Event[T]] // per key, sorted by Seq, unique Seq
+	store    keyStore[K]                 // the keys the state took from a batch
+	dirty    dirtyKeys[K]                // keys changed since the last snapshot
+	counts   stateCount                  // what the last step did to the keys
 }
 
 func (s *scd2[T, K, O]) step(in zset.Batch[T]) (zset.Batch[O], error) {
@@ -140,16 +142,25 @@ func (s *scd2[T, K, O]) step(in zset.Batch[T]) (zset.Batch[O], error) {
 	keys, events := groupEvents(in, s.key)
 	var out zset.Batch[O]
 	for _, k := range keys {
-		old := s.state[k]
+		hash := s.hash(k)
+		place := s.state.find(hash, k)
+		var old []scd2Event[T]
+		if place >= 0 {
+			old = s.state.at(place).value
+		}
 		fresh := s.newEvents(old, events[k])
 		if len(fresh) == 0 {
 			continue
 		}
 		merged := mergeEvents(old, fresh)
 		out = s.versionDelta(out, old, merged, fresh)
-		s.state[k] = merged
+		if place < 0 {
+			place = s.state.add(hash, s.store.add(k), nil)
+		}
+		entry := s.state.at(place)
+		entry.value = merged
 		s.counts.changed()
-		s.dirty.add(k, len(s.state))
+		s.dirty.add(entry.key, s.state.size())
 	}
 	return zset.Consolidate(out), nil
 }
@@ -268,32 +279,38 @@ func (s *scd2[T, K, O]) versionDelta(out zset.Batch[O], old, merged, fresh []scd
 }
 
 func (s *scd2[T, K, O]) stateful() bool { return true }
-func (s *scd2[T, K, O]) stateSize() int { return len(s.state) }
+func (s *scd2[T, K, O]) stateSize() int { return s.state.size() }
 
 // stateChanges returns the keys whose history the last step added events
 // to, new keys included. A key's history is never taken out of the state,
 // a delete only closes the current version, so removed is always 0.
 func (scd *scd2[T, K, O]) stateChanges() (updated, removed int64) { return scd.counts.changes() }
 
+// all returns the state as one map (for the gob format).
+func (scd *scd2[T, K, O]) all() map[K][]scd2Event[T] {
+	histories := make(map[K][]scd2Event[T], scd.state.size())
+	for entry := range scd.state.entries() {
+		histories[entry.key] = entry.value
+	}
+	return histories
+}
+
 func (s *scd2[T, K, O]) snapshot(w io.Writer) error {
 	kc, ok1 := codecOf[K]()
 	tc, ok2 := codecOf[T]()
 	if !ok1 || !ok2 {
-		return encodeState(w, s.state)
+		return encodeState(w, s.all())
 	}
 	sw := newStateWriter(w)
-	sw.count(len(s.state))
-	// One cell for every key: see the comment in scd1's snapshot.
-	var key K
-	for k, evs := range s.state {
-		key = k
-		putSCD2(sw, &key, evs, kc, tc)
+	sw.count(s.state.size())
+	for entry := range s.state.entries() {
+		putSCD2(sw, &entry.key, entry.value, kc, tc)
 	}
 	return sw.close()
 }
 
 // putSCD2 writes one key of an SCD type 2 state: its events in order. It
-// takes the key by pointer so that the caller can reuse the cell.
+// takes the key by pointer: see putSCD1.
 func putSCD2[T, K any](writer *stateWriter, key *K, evs []scd2Event[T], keyCodec codec[K], rowCodec codec[T]) {
 	keyCodec.put(writer, key)
 	writer.count(len(evs))
@@ -309,37 +326,47 @@ func (s *scd2[T, K, O]) restore(r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	var st map[K][]scd2Event[T]
 	if isBinaryState(b) {
-		st, err = s.read(b, nil)
+		s.reset(0)
+		err = s.read(b)
 	} else {
-		err = decodeState(bytes.NewReader(b), &st)
+		var histories map[K][]scd2Event[T]
+		if err = decodeState(bytes.NewReader(b), &histories); err == nil {
+			s.reset(len(histories))
+			for key, events := range histories {
+				s.state.put(s.hash(key), key, events)
+			}
+		}
 	}
 	if err != nil {
 		return err
 	}
-	if st == nil {
-		st = map[K][]scd2Event[T]{}
-	}
-	s.state = st
 	s.dirty.clear()
 	return nil
 }
 
-// read reads a binary state or delta into st (a new map when st is nil).
-func (s *scd2[T, K, O]) read(b []byte, st map[K][]scd2Event[T]) (map[K][]scd2Event[T], error) {
+// reset empties the state, with room for about count keys.
+func (scd *scd2[T, K, O]) reset(count int) {
+	scd.state, scd.store = keyTable[K, []scd2Event[T]]{}, keyStore[K]{}
+	if count > 0 {
+		scd.state.reserve(count)
+	}
+}
+
+// read reads a binary state or delta into the state.
+func (s *scd2[T, K, O]) read(b []byte) error {
 	kc, ok1 := codecOf[K]()
 	tc, ok2 := codecOf[T]()
 	if !ok1 || !ok2 {
-		return nil, fmt.Errorf("%w: binary state for AUTO CDC of %T", ErrStateFormat, *new(T))
+		return fmt.Errorf("%w: binary state for AUTO CDC of %T", ErrStateFormat, *new(T))
 	}
 	sr, err := newStateReader(b)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	n := sr.count()
-	if st == nil {
-		st = make(map[K][]scd2Event[T], n)
+	if s.state.size() == 0 {
+		s.reset(n)
 	}
 	for range n {
 		k := kc.get(sr)
@@ -353,10 +380,10 @@ func (s *scd2[T, K, O]) read(b []byte, st map[K][]scd2Event[T]) (map[K][]scd2Eve
 			break
 		}
 		if len(evs) > 0 {
-			st[k] = evs
+			s.state.put(s.hash(k), k, evs)
 		}
 	}
-	return st, sr.done()
+	return sr.done()
 }
 
 // deltas implements deltaStage: AUTO CDC saves deltas when its types have
@@ -380,7 +407,8 @@ func (s *scd2[T, K, O]) snapshotDelta(w io.Writer) error {
 	sw := newStateWriter(w)
 	sw.count(len(keys))
 	for i := range keys {
-		putSCD2(sw, &keys[i], s.state[keys[i]], kc, tc)
+		place := s.state.find(s.hash(keys[i]), keys[i])
+		putSCD2(sw, &keys[i], s.state.at(place).value, kc, tc)
 	}
 	return sw.close()
 }
@@ -390,8 +418,7 @@ func (s *scd2[T, K, O]) restoreDelta(r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.read(b, s.state)
-	return err
+	return s.read(b)
 }
 
 func (s *scd2[T, K, O]) clearDelta() { s.dirty.clear() }

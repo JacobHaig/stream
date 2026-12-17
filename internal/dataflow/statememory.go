@@ -74,7 +74,7 @@ func (semi *SemiJoinNode[T, U, K]) stateMemory() int64 {
 }
 
 func (group *GroupNode[T, K, A, R, O]) stateMemory() int64 {
-	return mapMemory(group.state) + keySetBytes(group.dirty)
+	return mapMemory(group.state) + keySetBytes(group.dirty.keys)
 }
 
 func (distinct *DistinctNode[T, K]) stateMemory() int64 {
@@ -105,7 +105,7 @@ func (stage *scd1[T, K]) stateMemory() int64 {
 }
 
 func (stage *scd2[T, K, O]) stateMemory() int64 {
-	return mapMemory(stage.state) + sliceBytes(stage.dirty.keys)
+	return stage.state.memory() + sliceBytes(stage.dirty.keys)
 }
 
 func (state *gateState[T]) memory() int64 {

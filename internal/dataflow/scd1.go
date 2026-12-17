@@ -48,8 +48,9 @@ type scd1[T, K comparable] struct {
 	isDelete func(T) bool
 	hash     func(K) uint64 // for the shard of a key
 	state    [scd1Shards]keyTable[K, scd1Entry[T]]
-	dirty    dirtyKeys[K] // keys changed since the last snapshot
-	counts   stateCount   // what the last step did to the keys
+	stores   [scd1Shards]keyStore[K] // the keys each shard took from a batch
+	dirty    dirtyKeys[K]            // keys changed since the last snapshot
+	counts   stateCount              // what the last step did to the keys
 }
 
 func newSCD1[T, K comparable](key func(T) K, seq func(T) int64, isDelete func(T) bool) *scd1[T, K] {
@@ -78,6 +79,7 @@ func hasher[K comparable]() func(K) uint64 {
 func (s *scd1[T, K]) reset(n int) {
 	for i := range s.state {
 		s.state[i] = keyTable[K, scd1Entry[T]]{}
+		s.stores[i] = keyStore[K]{}
 		if n > 0 {
 			s.state[i].reserve(n / scd1Shards)
 		}
@@ -291,7 +293,7 @@ func (stage *scd1[T, K]) applyShard(shard int, evs []scd1Event[K], in zset.Batch
 		place := table.find(event.hash, event.key)
 		has := place >= 0
 		if !has {
-			place = table.add(event.hash, event.key, scd1Entry[T]{})
+			place = table.add(event.hash, stage.stores[shard].add(event.key), scd1Entry[T]{})
 		}
 		current := &table.at(place).value
 		if !current.mark {

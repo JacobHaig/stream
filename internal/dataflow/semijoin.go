@@ -13,6 +13,7 @@ import (
 // weight per key.
 type SemiJoinNode[T, U, K comparable] struct {
 	nodeBase
+	keySharing[K]
 	anti  bool
 	lk    func(T) K
 	rk    func(U) K
@@ -83,8 +84,6 @@ func (n *SemiJoinNode[T, U, K]) Step(_ context.Context, inputs []any) (any, erro
 		keys.add(k)
 	}
 	// The key of a left row is wanted twice, to test it and to index it.
-	// A key function over rows builds a row, so computing it twice costs
-	// an allocation per row for nothing.
 	leftKeys := make([]K, len(dl))
 	for i, c := range dl {
 		leftKeys[i] = n.lk(c.Row)
@@ -112,18 +111,18 @@ func (n *SemiJoinNode[T, U, K]) Step(_ context.Context, inputs []any) (any, erro
 			out = append(out, c)
 		}
 	}
-	addBatchKeyed(n.left, &n.counts, leftKeys, dl)
+	addBatchKeyed(n.left, &n.counts, n.copyKey, leftKeys, dl)
 	// A weight in right is never 0, so an old of 0 means the key was not
-	// there, and t != old means this Step wrote a new weight.
+	// there, and t != old means this Step wrote a new weight. Assigning
+	// replaces the key in the map, so it takes a key to keep each time.
 	for _, k := range keys.keys {
 		old := n.right[k]
 		switch t := old + dR[k]; {
+		case t == old:
 		case t != 0:
-			n.right[k] = t
-			if t != old {
-				n.counts.changed()
-			}
-		case old != 0:
+			n.right[ownKey(n.copyKey, k)] = t
+			n.counts.changed()
+		default:
 			delete(n.right, k)
 			n.counts.dropped()
 		}
@@ -134,8 +133,7 @@ func (n *SemiJoinNode[T, U, K]) Step(_ context.Context, inputs []any) (any, erro
 // stepResidual is Step with a residual predicate.
 func (n *SemiJoinNode[T, U, K]) stepResidual(dl zset.Batch[T], dr zset.Batch[U]) zset.Batch[T] {
 	// Each side's keys are wanted twice, to order them and to index the
-	// rows, and a key function over rows builds a row, so they are built
-	// once and kept.
+	// rows, so they are built once.
 	leftKeys := make([]K, len(dl))
 	rightKeys := make([]K, len(dr))
 	var keys keyOrder[K]
@@ -166,8 +164,8 @@ func (n *SemiJoinNode[T, U, K]) stepResidual(dl zset.Batch[T], dr zset.Batch[U])
 	for _, k := range keys.keys {
 		emit(k, -1)
 	}
-	addBatchKeyed(n.left, &n.counts, leftKeys, dl)
-	addBatchKeyed(n.rightRows, &n.counts, rightKeys, dr)
+	addBatchKeyed(n.left, &n.counts, n.copyKey, leftKeys, dl)
+	addBatchKeyed(n.rightRows, &n.counts, n.copyKey, rightKeys, dr)
 	for _, k := range keys.keys {
 		emit(k, 1)
 	}

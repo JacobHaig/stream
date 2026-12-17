@@ -10,7 +10,8 @@ import (
 
 // keyFunc returns a function that builds a grouping or join key from the
 // bound expressions. It must be called once per graph: the returned
-// function may reuse a builder.
+// function keeps an arena, and may reuse a builder. The keys share memory
+// with each other, so a node that uses one is told so (SharedKeys).
 func keyFunc(keys []bexpr) func(row.Row) row.Row {
 	pos := make([]int, len(keys))
 	simple := true
@@ -20,15 +21,16 @@ func keyFunc(keys []bexpr) func(row.Row) row.Row {
 			simple = false
 		}
 	}
+	var arena row.Arena
 	if simple {
-		return func(r row.Row) row.Row { return row.Key(r, pos) }
+		return func(r row.Row) row.Row { return arena.Key(r, pos) }
 	}
 	var b row.Builder
 	return func(r row.Row) row.Row {
 		for i, k := range keys {
 			b.Set(i, k.eval(r))
 		}
-		return b.Row()
+		return arena.Build(&b)
 	}
 }
 
@@ -120,6 +122,7 @@ func aggregateOp(a Aggregate, in *op) (*op, error) {
 			return builder.Row()
 		}
 		n := dataflow.NewGroup(ids[0], keyFunc(keys), agg, out)
+		n.SharedKeys()
 		return g.node(o.explain, rowNode(n, o.inputs, fixed(o.schema), detail))
 	}
 	return o, nil

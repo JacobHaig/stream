@@ -188,25 +188,25 @@ func addBatch[K, T comparable](ix index[K, T], counts *stateCount, batch zset.Ba
 	for i, change := range batch {
 		keys[i] = key(change.Row)
 	}
-	replayIndex(ix, counts, keys, batch)
+	replayIndex(ix, counts, nil, keys, batch)
 }
 
 // addBatchKeyed is addBatch with the keys of the batch's rows already
-// computed. A key function over rows builds a row, so working a key out
-// twice costs an allocation a row, and a caller that has probed the index
-// already holds them.
-func addBatchKeyed[K, T comparable](ix index[K, T], counts *stateCount, keys []K, batch zset.Batch[T]) {
+// computed: a caller that has probed the index already holds them. copyKey
+// is as for replayIndex.
+func addBatchKeyed[K, T comparable](ix index[K, T], counts *stateCount, copyKey func(K) K, keys []K, batch zset.Batch[T]) {
 	if len(batch) == 0 {
 		return
 	}
-	replayIndex(ix, counts, keys, batch)
+	replayIndex(ix, counts, copyKey, keys, batch)
 }
 
 // resolve returns the bag for key, making one if the key is new and the
 // change is not a no-op. A bag it makes is stamped as new, so that a key
 // this Step both creates and empties counts as no change at all. It
-// returns nil when there is nothing to do.
-func (ix index[K, T]) resolve(counts *stateCount, key K, weight int64) *bag[T] {
+// returns nil when there is nothing to do. A new key is kept as copyKey
+// returns it (nil: as it is).
+func (ix index[K, T]) resolve(counts *stateCount, copyKey func(K) K, key K, weight int64) *bag[T] {
 	if existing := ix[key]; existing != nil {
 		return existing
 	}
@@ -215,7 +215,7 @@ func (ix index[K, T]) resolve(counts *stateCount, key K, weight int64) *bag[T] {
 	}
 	newBag := &bag[T]{}
 	counts.made(&newBag.seen)
-	ix[key] = newBag
+	ix[ownKey(copyKey, key)] = newBag
 	return newBag
 }
 
@@ -326,22 +326,24 @@ const replayParallel = 8192
 // and each bag has one worker. The result is the same either way.
 //
 // What the changes did to the index is counted in counts (nil counts
-// nothing), always on this goroutine: the workers touch no counter.
-func replayIndex[K, T comparable](ix index[K, T], counts *stateCount, keys []K, cs []zset.Change[T]) {
+// nothing), always on this goroutine: the workers touch no counter. A key
+// that is new to the index is kept as copyKey returns it; nil keeps it as it
+// is, for keys that do not share their memory with keys that are not kept.
+func replayIndex[K, T comparable](ix index[K, T], counts *stateCount, copyKey func(K) K, keys []K, cs []zset.Change[T]) {
 	workers := min(runtime.GOMAXPROCS(0), 8)
 	if len(cs) < replayParallel {
 		workers = 1
 	}
-	replayIndexWith(ix, counts, keys, cs, workers)
+	replayIndexWith(ix, counts, copyKey, keys, cs, workers)
 }
 
 // replayIndexWith is replayIndex with the number of cores to use given, so
 // that a test can run the same changes both ways and compare.
-func replayIndexWith[K, T comparable](ix index[K, T], counts *stateCount, keys []K, cs []zset.Change[T], workers int) {
+func replayIndexWith[K, T comparable](ix index[K, T], counts *stateCount, copyKey func(K) K, keys []K, cs []zset.Change[T], workers int) {
 	bags := make([]*bag[T], len(cs))
 	if workers < 2 {
 		for i, change := range cs {
-			if keyBag := ix.resolve(counts, keys[i], change.Weight); keyBag != nil {
+			if keyBag := ix.resolve(counts, copyKey, keys[i], change.Weight); keyBag != nil {
 				bags[i] = keyBag
 				keyBag.add(change.Row, change.Weight)
 			}
@@ -364,7 +366,7 @@ func replayIndexWith[K, T comparable](ix index[K, T], counts *stateCount, keys [
 		if bags[i] != nil || cs[i].Weight == 0 {
 			continue
 		}
-		bags[i] = ix.resolve(counts, keys[i], cs[i].Weight)
+		bags[i] = ix.resolve(counts, copyKey, keys[i], cs[i].Weight)
 	}
 	for w := range workers {
 		wg.Go(func() {
