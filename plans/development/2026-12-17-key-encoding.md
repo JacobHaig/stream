@@ -87,9 +87,10 @@ None of this is a claim that the process needs less memory.
   retractions, NULL keys and a column that appears on the way. One core
   without a break equals two cores with a restart before every epoch,
   change for change.
-- `TestStateDoesNotKeepPassingKeys`: state does not hold the blocks of keys that
-  left. Each of the six copies was taken out in turn, and the test failed
-  each time.
+- `TestStateDoesNotKeepPassingKeys` and `TestKeyGuardDoesNotKeepPassingKeys`:
+  state does not hold the blocks of keys that left. Six of the copies were
+  taken out in turn, and one of the two failed each time. The copies of the
+  disk cache and of the keys changed since a snapshot have no such test.
 - Allocation ceilings in `plan/alloc_test.go`. They fail on the base.
 - Once, by hand: base and head ran the same four epochs of those 16 tables.
   The outputs were equal in order. Each build then went on from the state
