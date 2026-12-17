@@ -82,8 +82,7 @@ func FromSQL(pipeline, text string) (*Document, error) {
 		reader.single("name", create.Name.Pos())
 		if create.Comment == nil {
 			reader.insertAfter("comment", create.Name.Pos())
-		}
-		if create.Comment != nil {
+		} else {
 			reader.optional("comment", create.Comment.Pos(), 1)
 		}
 		reader.connect(upstream, sink, "rows")

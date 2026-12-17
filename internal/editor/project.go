@@ -286,9 +286,6 @@ func (files projectFileset) document(pipeline string) (*Document, error) {
 	if err := jsonv2.Unmarshal(files.canvas, &saved, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return nil, fmt.Errorf("cannot read the editor layout for %s: %w", pipeline, err)
 	}
-	if saved.SQLHash != hashOf(string(files.sql)) {
-		return parsed, nil
-	}
 	document := saved.Document
 	if document == nil || document.Pipeline != pipeline {
 		return parsed, nil
@@ -307,6 +304,9 @@ func (files projectFileset) document(pipeline string) (*Document, error) {
 		return nil, err
 	}
 	if !parsed.original.sameSteps(canvas.original) {
+		if saved.SQLHash != hashOf(string(files.sql)) {
+			parsed.restoreIDs(document)
+		}
 		return parsed, nil
 	}
 	for index, sink := range document.Sinks() {
@@ -397,3 +397,65 @@ func fieldsOf(pairs ...string) map[string]string {
 }
 
 var errUnsupportedShape = fmt.Errorf("the editor cannot draw this SQL yet")
+
+// Keep identity and layout across text edits without copying any SQL fields.
+// Match outputs by name before trying a rename in the same file position.
+// Follow each input port independently, stopping at another named output.
+func (document *Document) restoreIDs(saved *Document) {
+	previous := saved.Sinks()
+	current := document.Sinks()
+	byName := map[string]string{}
+	names := map[string]bool{}
+	for _, sink := range previous {
+		byName[saved.Lookup(sink).Field("name")] = sink
+	}
+	for _, sink := range current {
+		names[document.Lookup(sink).Field("name")] = true
+	}
+
+	oldInputs, inputs := saved.inputsOf(), document.inputsOf()
+	matched := map[string]*Node{}
+	used := map[string]bool{}
+	var match func(string, string)
+	match = func(nodeID, prior string) {
+		before, now := saved.Lookup(prior), document.Lookup(nodeID)
+		if before == nil || now == nil || before.Kind != now.Kind || used[prior] || matched[nodeID] != nil {
+			return
+		}
+		if other := document.Lookup(prior); other != nil && other != now {
+			return
+		}
+		matched[nodeID] = before
+		used[prior] = true
+		for index, input := range inputs[nodeID] {
+			if Kinds[document.Lookup(input).Kind].Group != GroupSink {
+				match(input, oldInputs[prior][index])
+			}
+		}
+	}
+	for index, sink := range current {
+		prior := byName[document.Lookup(sink).Field("name")]
+		if prior == "" && index < len(previous) && !names[saved.Lookup(previous[index]).Field("name")] {
+			prior = previous[index]
+		}
+		match(sink, prior)
+	}
+	remap := func(nodeID string) string {
+		if before := matched[nodeID]; before != nil {
+			return before.NodeID
+		}
+		return nodeID
+	}
+	for _, node := range document.Nodes {
+		if before := matched[node.NodeID]; before != nil {
+			node.NodeID, node.Position, node.Comment = before.NodeID, before.Position, before.Comment
+		}
+	}
+	for index, edge := range document.Edges {
+		document.Edges[index].FromNode = remap(edge.FromNode)
+		document.Edges[index].ToNode = remap(edge.ToNode)
+	}
+	for _, part := range document.original.statements {
+		part.sink = remap(part.sink)
+	}
+}

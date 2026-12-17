@@ -165,3 +165,32 @@ func TestRoundTripOptionalFields(t *testing.T) {
 		t.Fatalf("removing fields: %v %+v", err, generated)
 	}
 }
+
+func TestProjectRetainsIDsAfterExternalEdit(t *testing.T) {
+	project := Project{Root: t.TempDir()}
+	doc := demo("landing")
+	initial, err := project.Save(doc, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	external := strings.Replace(strings.Replace(initial.SQL, "500", "615", 1), "gold_by_country", "renamed", 1)
+	if err := os.WriteFile(initial.Path, []byte(external), 0644); err != nil {
+		t.Fatal(err)
+	}
+	loaded, base, err := project.Load("shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, node := range doc.Nodes {
+		if got := loaded.Lookup(node.NodeID); got == nil || got.Position != node.Position {
+			t.Errorf("lost %s", node.NodeID)
+		}
+	}
+	if loaded.Lookup("n_filt").Field("condition") != "amount > 615" || loaded.Lookup("n_sink").Field("name") != "renamed" {
+		t.Fatal("stale layout fields replaced external edits")
+	}
+	saved, err := project.Save(loaded, base)
+	if err != nil || saved.SQL != external {
+		t.Fatalf("resaving: %v %s", err, saved.SQL)
+	}
+}

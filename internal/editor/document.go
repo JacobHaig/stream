@@ -68,7 +68,7 @@ func NewNodeID() string {
 	return "n_" + hex.EncodeToString(bytes[:])
 }
 
-// Field returns a node's field, trimmed of the spaces around it.
+// Field trims SQL fragments, preserving whitespace in literal values and names.
 func (node *Node) Field(name string) string {
 	switch name {
 	case "name", "folder", "comment":
