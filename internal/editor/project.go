@@ -44,9 +44,15 @@ type projectFileset struct {
 	revision            string
 }
 
+// ValidPipelineName reports whether the project can store this pipeline as a folder.
+func ValidPipelineName(name string) bool {
+	return filepath.IsLocal(name) && !strings.ContainsAny(name, "/\\\r\n") &&
+		!strings.HasPrefix(name, ".") && !strings.HasPrefix(name, "_") && strings.TrimSpace(name) != ""
+}
+
 func readProject(root *os.Root, name string) (projectFileset, error) {
 	var files projectFileset
-	if !filepath.IsLocal(name) || strings.ContainsAny(name, "/\\") || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || strings.TrimSpace(name) == "" {
+	if !ValidPipelineName(name) {
 		return files, fmt.Errorf("invalid pipeline name %q", name)
 	}
 	files.sqlPath = filepath.Join(name, name+".sql")
@@ -179,17 +185,8 @@ func (saved layout) matches(pipeline string, sql []byte) bool {
 	if document == nil || document.Pipeline != pipeline || document.SchemaVersion != DocumentVersion || saved.SQLHash != hashOf(string(sql)) {
 		return false
 	}
-	seen := make(map[string]bool)
-	for _, node := range document.Nodes {
-		if node == nil || node.NodeID == "" || seen[node.NodeID] || Kinds[node.Kind] == nil {
-			return false
-		}
-		seen[node.NodeID] = true
-	}
-	for _, edge := range document.Edges {
-		if !seen[edge.FromNode] || !seen[edge.ToNode] {
-			return false
-		}
+	if document.checkGraph() != nil {
+		return false
 	}
 	generated, err := document.Generate(Compact, nil)
 	return err == nil && generated.Text() == string(sql)

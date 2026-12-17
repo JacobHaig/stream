@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	stream "github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/internal/sql/token"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
@@ -106,14 +105,6 @@ type Result struct {
 	SQL string `json:"sql"`
 }
 
-// Options say where the document's pipeline would live.
-type Options struct {
-	// Storage is where its tables would be stored. Validation never
-	// writes there; it is part of a table's identity, so it is part of
-	// what compiles.
-	Storage string
-}
-
 // Validate compiles the document with the real planner and returns the
 // columns of every node and every problem, each located at the node,
 // field and span it belongs to.
@@ -126,6 +117,11 @@ func Validate(ctx context.Context, document *Document, options Options) *Result 
 	// Every list is empty rather than nil: a front end that reads this
 	// JSON should never have to tell "no problems" from "null".
 	result := &Result{Nodes: map[string]*NodeResult{}, Problems: []Problem{}}
+	if err := document.checkGraph(); err != nil {
+		result.Problems = append(result.Problems, Problem{Severity: SeverityError, Phase: PhaseDocument, Message: err.Error()})
+		result.TookMs = msSince(started)
+		return result
+	}
 	for _, node := range document.Nodes {
 		result.Nodes[node.NodeID] = &NodeResult{State: StateOK, Columns: []Column{}, InputColumns: []Column{}}
 	}
@@ -163,11 +159,8 @@ func Validate(ctx context.Context, document *Document, options Options) *Result 
 		return result
 	}
 
-	pipeline := stream.NewPipeline(pipelineName(document), stream.Storage(options.Storage))
-	for _, file := range generated.Files {
-		pipeline.SQLFile(file.Name, file.Text)
-	}
-	logical, planErr := pipeline.Plan()
+	ctx = options.readContext(ctx)
+	logical, planErr := options.plan(pipelineName(document), generated)
 	var program *plan.Program
 	var compileErr error
 	if planErr == nil {
@@ -212,11 +205,7 @@ func Validate(ctx context.Context, document *Document, options Options) *Result 
 		}
 		if len(healthy) > 0 {
 			if only, err := document.Generate(Expanded, healthy); err == nil {
-				second := stream.NewPipeline(pipelineName(document), stream.Storage(options.Storage))
-				for _, file := range only.Files {
-					second.SQLFile(file.Name, file.Text)
-				}
-				if logicalAgain, err := second.Plan(); err == nil {
+				if logicalAgain, err := options.plan(pipelineName(document), only); err == nil {
 					// Its errors are not reported: the first pass already
 					// said what is wrong, and this pass exists only to
 					// learn the columns of what is right.
@@ -305,7 +294,9 @@ func (document *Document) check(result *Result) map[string]bool {
 		}
 	}
 	for nodeID := range unfinished {
-		result.Nodes[nodeID].State = StateUnfinished
+		if node := result.Nodes[nodeID]; node != nil {
+			node.State = StateUnfinished
+		}
 	}
 	return unfinished
 }

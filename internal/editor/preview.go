@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strconv"
 
-	stream "github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/inspect"
 	"github.com/uhstray-io/stream/plan"
 )
@@ -44,6 +43,9 @@ func PreviewNode(ctx context.Context, document *Document, nodeID string, options
 	if budget.Show <= 0 {
 		budget.Show = DefaultPreviewBudget.Show
 	}
+	if err := document.checkGraph(); err != nil {
+		return nil, err
+	}
 	target := document.Lookup(nodeID)
 	if target == nil {
 		return nil, fmt.Errorf("no step %s", nodeID)
@@ -64,11 +66,8 @@ func PreviewNode(ctx context.Context, document *Document, nodeID string, options
 	if err != nil {
 		return nil, err
 	}
-	pipeline := stream.NewPipeline(pipelineName(sample), stream.Storage(options.Storage))
-	for _, file := range generated.Files {
-		pipeline.SQLFile(file.Name, file.Text)
-	}
-	logical, err := pipeline.Plan()
+	ctx = options.readContext(ctx)
+	logical, err := options.plan(pipelineName(sample), generated)
 	if err != nil {
 		return nil, err
 	}
