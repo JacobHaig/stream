@@ -166,11 +166,33 @@ func (project Project) Load(pipeline string) (*Document, string, error) {
 		return nil, "", os.ErrNotExist
 	}
 	var saved layout
-	if json.Unmarshal(files.canvas, &saved) == nil && saved.SQLHash == hashOf(string(files.sql)) && saved.Document != nil && saved.Document.Pipeline == pipeline && saved.Document.SchemaVersion == DocumentVersion {
+	if json.Unmarshal(files.canvas, &saved) == nil && saved.matches(pipeline, files.sql) {
 		return saved.Document, files.revision, nil
 	}
 	document, err := FromSQL(pipeline, string(files.sql))
 	return document, files.revision, err
+}
+
+// The SQL remains authoritative even if someone edits the layout file.
+func (saved layout) matches(pipeline string, sql []byte) bool {
+	document := saved.Document
+	if document == nil || document.Pipeline != pipeline || document.SchemaVersion != DocumentVersion || saved.SQLHash != hashOf(string(sql)) {
+		return false
+	}
+	seen := make(map[string]bool)
+	for _, node := range document.Nodes {
+		if node == nil || node.NodeID == "" || seen[node.NodeID] || Kinds[node.Kind] == nil {
+			return false
+		}
+		seen[node.NodeID] = true
+	}
+	for _, edge := range document.Edges {
+		if !seen[edge.FromNode] || !seen[edge.ToNode] {
+			return false
+		}
+	}
+	generated, err := document.Generate(Compact, nil)
+	return err == nil && generated.Text() == string(sql)
 }
 
 // Pipelines lists the pipelines of the project: one folder of .sql files

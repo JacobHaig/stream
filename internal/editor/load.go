@@ -26,6 +26,11 @@ func FromSQL(pipeline, text string) (*Document, error) {
 		if !ok {
 			return nil, fmt.Errorf("%s: %w", ast.String(statement), errUnsupportedShape)
 		}
+		if create.Private || len(create.Name) != 1 || len(create.Columns) > 0 ||
+			len(create.Constraints) > 0 || len(create.Gates) > 0 || create.Contract != nil ||
+			len(create.PartitionBy) > 0 || len(create.ClusterBy) > 0 || len(create.Properties) > 0 {
+			return nil, fmt.Errorf("table %s has declarations the canvas cannot preserve: %w", create.Name.Last(), errUnsupportedShape)
+		}
 		if create.Query == nil {
 			return nil, fmt.Errorf("table %s has no query: %w", create.Name.Last(), errUnsupportedShape)
 		}
@@ -72,6 +77,9 @@ func (reader *sqlReader) connect(from, into *Node, port string) {
 
 // query returns the node that produces a query's rows.
 func (reader *sqlReader) query(query *ast.Query) (*Node, error) {
+	if query.HasOrderOrLimit() {
+		return nil, fmt.Errorf("ORDER BY or LIMIT: %w", errUnsupportedShape)
+	}
 	if len(query.With) > 0 {
 		return nil, fmt.Errorf("WITH: %w", errUnsupportedShape)
 	}
@@ -83,6 +91,9 @@ func (reader *sqlReader) query(query *ast.Query) (*Node, error) {
 }
 
 func (reader *sqlReader) selection(selection *ast.Select) (*Node, error) {
+	if selection.Distinct || selection.Having != nil {
+		return nil, fmt.Errorf("DISTINCT or HAVING: %w", errUnsupportedShape)
+	}
 	current, err := reader.from(selection.From)
 	if err != nil {
 		return nil, err
@@ -166,11 +177,14 @@ func (reader *sqlReader) from(ref ast.TableRef) (*Node, error) {
 					fields["format"] = strings.ToLower(literalText(typed.Value))
 				case "maxfilesperepoch":
 					fields["max_files"] = literalText(typed.Value)
+				default:
+					return nil, fmt.Errorf("read_files option %s: %w", typed.Name.Name, errUnsupportedShape)
 				}
 			default:
-				if index == 0 {
-					fields["folder"] = literalText(argument)
+				if index != 0 {
+					return nil, fmt.Errorf("extra read_files argument: %w", errUnsupportedShape)
 				}
+				fields["folder"] = literalText(argument)
 			}
 		}
 		return reader.add("read_files", fields), nil
