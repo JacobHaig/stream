@@ -559,8 +559,8 @@ func TestRowsOfAnEmptyTableAreAlwaysNew(t *testing.T) {
 	}
 }
 
-// A small file is fetched whole with its footer, so no later request would
-// notice that the read was cancelled.
+// A small file is fetched in one request, so no later request would notice
+// that the read was cancelled.
 func TestCancelStopsBetweenBatches(t *testing.T) {
 	table := newFixture(t)
 	table.create(write(table, "a.parquet", orders(1, 1500)))

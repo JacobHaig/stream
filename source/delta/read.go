@@ -1,6 +1,7 @@
 package delta
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -120,8 +121,16 @@ func openFile(ctx context.Context, bucket storage.Bucket, snap *snapshot, data d
 	if reader.fixed, err = snap.partitionValues(data); err != nil {
 		return nil, err
 	}
-	ranges := &rangeReader{ctx: ctx, bucket: bucket, key: data.path, size: data.size, limit: limit}
-	reader.file, err = parquet.OpenFile(ranges, data.size, parquet.SkipMagicBytes(true), parquet.OptimisticRead(true),
+	var content io.ReaderAt = &rangeReader{ctx: ctx, bucket: bucket, key: data.path, size: data.size, limit: limit}
+	if data.size <= int64(buffer) {
+		// One request, where the footer and each column would take their own.
+		whole := make([]byte, data.size)
+		if _, err := content.ReadAt(whole, 0); err != nil {
+			return nil, err
+		}
+		content = bytes.NewReader(whole)
+	}
+	reader.file, err = parquet.OpenFile(content, data.size, parquet.SkipMagicBytes(true), parquet.OptimisticRead(true),
 		parquet.SkipPageIndex(true), parquet.SkipBloomFilters(true), parquet.ReadBufferSize(buffer))
 	if err != nil {
 		return nil, err
