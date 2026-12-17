@@ -73,6 +73,16 @@ events := pipeline.ReadFiles("events_files", "landing/", stream.JSON,
     stream.MemoryBound(64 << 20))
 ```
 
+If you use the lower-level `source/files` package directly, pass both
+settings to `files.Evolve(row.AddNewColumns, files.GrowSchemaOnce)`.
+The default policy is `files.EvolveSchema`. To skip individual bad records,
+use `files.IngestMode(files.Permissive)` with `files.SkipBad(files.SkipRecord)`.
+Strict mode remains the default.
+
+Use `files.ReportSkippedTo` for per-record details. Schema sampling does
+not generate reports. Retries and replay can report the same record again,
+so deduplicate by source, file, line and offset when storing reports.
+
 For both `stream run` and `stream serve`, put shared settings under
 `defaults` in `stream.yaml`. Each pipeline can override individual keys
 in its own `ingestion` block. An explicit `read_files` option wins.
