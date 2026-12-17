@@ -635,12 +635,14 @@ when nothing waits — so a quiet source never looks stale. `processing` is
 now minus the time of the table's last commit, which is a liveness signal
 rather than a backlog one.
 
-**What `stream validate` checks.** That `warn_after` comes before
-`error_after`, that the measure is one it knows, that the trigger can meet
-the bound at all (five minutes on an hourly cron, on `manual` or on
-`every 10m` cannot be met), and that a downstream bound is not shorter
-than its upstream's. Each is an error; `unachievable: warn` turns it into
-a warning instead.
+**Freshness checks before startup.** `stream validate`, `stream serve`
+and `server.FromConfig` check whether the effective schedule can meet
+each bound and whether downstream tables promise faster updates than
+their inputs. An hourly schedule cannot guarantee a two-second bound.
+By default the service refuses to start before writing any data.
+Set `unachievable: warn` to log a warning and allow startup instead.
+Declarations still need a supported measure and a `warn_after` earlier
+than `error_after`. One-shot `stream run` has no schedule to check.
 
 **What the service does.** A wall-clock checker measures every declared
 table on its own timer, whether or not updates run, so a stalled, paused

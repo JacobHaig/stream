@@ -68,10 +68,12 @@ no table data.
 
 **ADR-0021, freshness.**
 - A paused pipeline alerts, and the alert fails nothing.
-- **Wording.** "Refused before a single row is written" is true only when
-  someone runs `stream validate`. With a two-second bound and an hourly
-  trigger, `stream serve` starts, commits rows and gives no warning.
-  `stream run` has no schedule and does not check the bound.
+- On `2d443ea`, only validation refused a two-second bound with an
+  hourly trigger. The startup regression in `internal/cli/freshness_test.go`
+  now requires refusal before data or checkpoint writes and a successful
+  commit with `unachievable: warn`. `server.FromConfig` also checks
+  upstream declarations and effective triggers. One-shot `stream run`
+  has no schedule. Live replacements remain outside this startup check.
 
 **ADR-0025, one file is one epoch.**
 - A 600-row file is read in 4 KiB pieces, and its last record breaks the
