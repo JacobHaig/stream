@@ -88,6 +88,11 @@ export function createCanvas(host, doc, handlers) {
   // structural edit, then reuse mounted groups as the viewport moves.
   let nodes = new Map();
   let paths = [];
+  // The order only changes when steps or wires change. Keep it lazy so
+  // pointer edits and horizontal navigation never need a graph walk.
+  let ordered;
+  let depths;
+  function stepOrder() { return ordered ??= order(state.doc); }
   const incident = new Map();
   const problems = new Map();
   let bounds = null;
@@ -96,6 +101,7 @@ export function createCanvas(host, doc, handlers) {
   resize.observe(root);
 
   function drawAll() {
+    ordered = depths = null;
     nodes = new Map(state.doc.nodes.map(node => [node.id, node]));
     host.classList.toggle('ed-empty', !nodes.size);
     paths = state.doc.edges.map(edge => ({ edge, points: edgePoints(nodes, edge) }));
@@ -305,6 +311,7 @@ export function createCanvas(host, doc, handlers) {
       renderViewport(true);
       handlers.onChange('Moved a step');
     } else if (dragging) {
+      if (event.pointerType === 'touch') readSelection();
       focus(dragging.node.id);
     } else if (connecting) {
       const point = docPoint(event);
@@ -360,7 +367,7 @@ export function createCanvas(host, doc, handlers) {
     state.placing = null;
     drawAll();
     select(node.id);
-    handlers.onChange('added a ' + (kindOf(kindName) || {}).label);
+    handlers.onChange('Added ' + kindOf(kindName).label);
     return node;
   }
 
@@ -372,7 +379,7 @@ export function createCanvas(host, doc, handlers) {
     if (!state.doc.nodes.length) return;
     pushUndo({ kind: 'layout', places: state.doc.nodes.map((node) =>
       ({ id: node.id, x: node.position.x, y: node.position.y })) });
-    const ids = order(state.doc);
+    const ids = stepOrder();
     const depth = layers(ids);
     const taken = new Map();
     for (const id of ids) {
@@ -423,6 +430,16 @@ export function createCanvas(host, doc, handlers) {
     applyView();
   }
 
+  // Return from the Fit overview without making the user pinch or pan.
+  function readSelection() {
+    const node = nodes.get(state.selected);
+    if (!node || view.zoom >= 1) return;
+    view.zoom = 1;
+    view.panX = (root.clientWidth - NODE_WIDTH) / 2 - node.position.x;
+    view.panY = (root.clientHeight - NODE_HEIGHT) / 2 - node.position.y;
+    applyView();
+  }
+
   // fitView centres the whole pipeline in the canvas.
   function fitView() {
     if (!state.doc.nodes.length) return;
@@ -461,7 +478,7 @@ export function createCanvas(host, doc, handlers) {
   }
 
   function lastWithFreeOutput() {
-    const ids = order(state.doc);
+    const ids = stepOrder();
     for (let index = ids.length - 1; index >= 0; index--) {
       const node = nodes.get(ids[index]);
       if (node && hasOutput(node) && !incident.get(node.id)?.some(({ edge }) => edge.from === node.id)) return node;
@@ -472,11 +489,15 @@ export function createCanvas(host, doc, handlers) {
   // ---- selection, undo, keyboard -------------------------------------
 
   function select(id, extend = false, reveal = true) {
-    const changed = new Set(selection);
-    if (!extend) selection.clear();
-    if (id) { selection.add(id); changed.add(id); }
+    if (!extend) {
+      for (const key of selection) nodeParts.get(key)?.group.classList.remove('ed-selected');
+      selection.clear();
+    }
+    if (id) {
+      selection.add(id);
+      nodeParts.get(id)?.group.classList.add('ed-selected');
+    }
     state.selected = id;
-    for (const key of changed) if (nodes.has(key)) drawNode(nodes.get(key));
     if (id && reveal) bringIntoView(nodes.get(id));
     handlers.onSelect(id);
   }
@@ -627,15 +648,15 @@ export function createCanvas(host, doc, handlers) {
   }
 
   function navigate(event) {
-    const ids = order(state.doc);
-    const at = ids.indexOf(state.selected);
     const key = event.key;
     const current = nodes.get(state.selected);
     let next;
     if (key === 'Tab') {
+      const ids = stepOrder();
+      const at = ids.indexOf(state.selected);
       next = ids[event.shiftKey ? at - 1 : at + 1];
       if (!next) return; // let Tab leave the canvas at either end
-    } else if (!current) next = ids[0];
+    } else if (!current) next = stepOrder()[0];
     else if (event.altKey) {
       const distance = event.shiftKey ? 40 : 8;
       pushUndo({ kind: 'move', id: current.id, ...current.position });
@@ -647,9 +668,10 @@ export function createCanvas(host, doc, handlers) {
       handlers.onChange('Moved a step');
     } else if (key === 'ArrowLeft' || key === 'ArrowRight') {
       const [from, to] = key === 'ArrowRight' ? ['from', 'to'] : ['to', 'from'];
-      next = state.doc.edges.find(edge => edge[from] === current.id)?.[to];
+      next = incident.get(current.id)?.find(({ edge }) => edge[from] === current.id)?.edge[to];
     } else {
-      const depth = layers(ids);
+      const ids = stepOrder();
+      const depth = depths ??= layers(ids);
       const peers = ids.filter(id => depth.get(id) === depth.get(current.id))
         .sort((left, right) => nodes.get(left).position.y - nodes.get(right).position.y);
       next = peers[peers.indexOf(current.id) + (key === 'ArrowUp' ? -1 : 1)];
@@ -718,6 +740,7 @@ export function createCanvas(host, doc, handlers) {
         last.time = now;
       } else pushUndo({ kind: 'field', id, field, value: previousValue, time: now });
     },
+    readSelection,
     fit: fitView,
     home: homeView,
     tidy,

@@ -118,12 +118,20 @@ function largeGraph(size) {
   const host = document.createElement('div');
   host.style.cssText = 'width:600px;height:400px';
   find('main').replaceChildren(host);
-  const canvas = createCanvas(host, { nodes: nodes.toReversed(), edges }, { onSelect() {} });
+  const canvas = createCanvas(host, { nodes: nodes.toReversed(), edges }, { onSelect() {}, onChange() {} });
   canvas.draw();
   canvas.focus(nodes.at(-1).id);
   press('Tab', false, true);
   assert(document.activeElement.dataset.node === nodes.at(-2).id, 'Focus virtualized predecessor');
   assert(host.querySelectorAll('.ed-node').length < 12 && host.querySelectorAll('.ed-edge').length < 12, 'Bound mounted SVG');
+  press('ArrowRight');
+  assert(document.activeElement.dataset.node === nodes.at(-1).id, 'Follow an indexed outgoing edge');
+  canvas.wire(nodes.at(-1).id, 'rows', '');
+  press('Tab');
+  assert(document.activeElement.dataset.node === nodes[0].id, 'Refresh traversal order after disconnect');
+  canvas.undo();
+  press('Tab', false, true);
+  assert(document.activeElement.dataset.node === nodes.at(-2).id, 'Refresh traversal order after undo');
   canvas.destroy();
 }
 

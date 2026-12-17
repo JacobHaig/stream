@@ -55,7 +55,7 @@ export function commands(host, canvas, actions) {
       entries.push({ label, detail, run, search: [label, detail, extra].join(' ').toLowerCase() });
     }
     if (mode === 'commands') {
-      for (const kind of kinds()) add('Add ' + kind.label, () => actions.add(kind), kind.group, kind.name);
+      for (const kind of kinds()) add('Add ' + kind.label, () => actions.add(kind), kind.group, [kind.name, kind.help].join(' '));
       if (current) {
         add('Edit step', actions.edit, 'Enter');
         for (const input of inputPorts(current)) add('Connect ' + input.label, () => open('input', input));
@@ -85,7 +85,10 @@ export function commands(host, canvas, actions) {
       const label = kindOf(node.kind).label + ' · ' + summary(node);
       add(label, () => {
         if (port) canvas.wire(selected, port.name, node.id, outputPorts(node)[0].name);
-        else canvas.focus(node.id);
+        else {
+          canvas.focus(node.id);
+          actions.reveal();
+        }
       }, 'Step ' + (index + 1), [node.kind, ...Object.values(node.fields), ...columns, issues.get(node.id)].join(' '));
     });
     title.textContent = port ? 'Connect ' + port.label.toLowerCase() : mode === 'commands' ? 'Commands' : 'Find a step';

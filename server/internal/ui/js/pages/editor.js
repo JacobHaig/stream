@@ -55,6 +55,12 @@ export async function mount(ctx) {
 
   const palette = h('div', { class: 'ed-palette', id: 'ed-palette' });
   const stage = h('div', { class: 'ed-canvas', id: 'ed-canvas' });
+  const narrow = window.matchMedia('(max-width: 1050px)');
+  const editStep = h('button', { class: 'btn primary', type: 'button', id: 'ed-edit-step', hidden: true,
+    onclick: editSelection });
+  const navigation = h('div', { class: 'ed-step-nav' },
+    h('button', { class: 'btn', type: 'button', id: 'ed-find-step', onclick: () => openCommands('find') }, 'Find step'),
+    editStep);
   const panelHost = h('div', { class: 'ed-panel', id: 'ed-panel' });
   const bottom = h('div', { class: 'ed-bottom', id: 'ed-bottom', hidden: true });
 
@@ -107,7 +113,7 @@ export async function mount(ctx) {
     h('div', null, conflictTitle,
       'Your draft is still here. Compare edits to keep changes from both versions.', recoveryError),
     h('div', { class: 'row', style: { flexWrap: 'wrap' } }, download, compare, reload));
-  el.append(bar, conflict, h('div', { class: 'ed-body' }, paletteDock.el, h('div', { class: 'ed-middle' }, stage, bottom), panelDock.el));
+  el.append(bar, conflict, h('div', { class: 'ed-body' }, paletteDock.el, h('div', { class: 'ed-middle' }, stage, navigation, bottom), panelDock.el));
 
   // ---- palette -------------------------------------------------------
 
@@ -204,9 +210,29 @@ export async function mount(ctx) {
     tableLabel: tables.label,
     onStatus: say,
     onChange(what) { say(what); schedule(); },
-    onSelect(id) { panel.show(id ? nodeById(canvas.state.doc, id) : null, lastResult); },
-    onOpenPanel() { panelDock.open(); panel.focusFirstField(); },
+    onSelect(id) {
+      const step = id ? nodeById(canvas.state.doc, id) : null;
+      editStep.hidden = !step;
+      editStep.textContent = step ? 'Edit ' + kindOf(step.kind).label : '';
+      panel.show(step, lastResult);
+    },
+    onOpenPanel: editSelection,
   });
+
+  function editSelection() {
+    panelDock.open();
+    panel.focusFirstField(narrow.matches);
+  }
+
+  function returnToStep() {
+    canvas.focus(canvas.state.selected);
+    revealSelection();
+  }
+
+  function revealSelection() {
+    if (narrow.matches) canvas.readSelection();
+    stage.scrollIntoView({ block: narrow.matches ? 'center' : 'nearest' });
+  }
 
   function onField(id, field, value) {
     const node = nodeById(canvas.state.doc, id);
@@ -225,13 +251,13 @@ export async function mount(ctx) {
     onField,
     onPreview(id) { preview(id); },
     onDelete(id) { canvas.select(id); canvas.deleteSelected(); },
-    onEscape() { canvas.focus(canvas.state.selected); stage.scrollIntoView({ block: 'nearest' }); },
+    onEscape: returnToStep,
     onConnect(port) { openCommands('input', port); },
     // wiredTo names, per input port, the step wired to it.
     wiredTo(id) {
       const named = {};
       for (const edge of canvas.state.doc.edges) {
-        if (edge.to === id) named[edge.to_port] = stepName(nodeById(canvas.state.doc, edge.from));
+        if (edge.to === id) named[edge.to_port] = { id: edge.from, label: stepName(nodeById(canvas.state.doc, edge.from)) };
       }
       return named;
     },
@@ -377,7 +403,7 @@ export async function mount(ctx) {
     // On a phone the panel starts below the fold. Leave room for the
     // results to grow without scrolling again when a slow check returns.
     changes.el.focus({ preventScroll: true });
-    bottom.scrollIntoView({ block: window.matchMedia('(max-width: 1050px)').matches ? 'center' : 'nearest' });
+    bottom.scrollIntoView({ block: narrow.matches ? 'center' : 'nearest' });
   }, deployable ? {
     deploy: () => save(true),
     saved: () => JSON.parse(savedText),
@@ -388,7 +414,8 @@ export async function mount(ctx) {
     add: kind => palette.querySelector('[data-kind="' + kind.name + '"]').click(),
     check: () => changes.button.click(),
     save: () => saveButton.click(),
-    edit: () => { panelDock.open(); panel.focusFirstField(); },
+    edit: editSelection,
+    reveal: revealSelection,
     preview,
   });
   function shortcut(event) {
