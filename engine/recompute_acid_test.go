@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	dyn "github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/internal/crashfs"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/storage"
@@ -50,14 +51,22 @@ func TestRecomputeCrashMatrix(t *testing.T) {
 			recorded revision
 		}{{"cut_off", which.next}, {"supersedes", firstRevision}} {
 			t.Run(which.name+"_"+cut.name, func(t *testing.T) {
-				runRecomputeMatrix(t, cut.recorded, which.next)
+				recomputeMatrix{define: revisedPipeline, tables: revisedTables, days: recomputeDays()}.run(t, cut.recorded, which.next)
 			})
 		}
 	}
 }
 
-func runRecomputeMatrix(t *testing.T, recorded, next revision) {
-	days := recomputeDays()
+// recomputeMatrix is the pipeline a crash matrix runs, and the files of its
+// three epochs.
+type recomputeMatrix struct {
+	define func(testLake *lake, bound int64, revised revision) *dyn.Pipeline
+	tables []string
+	days   [][]string
+}
+
+func (matrix recomputeMatrix) run(t *testing.T, recorded, next revision) {
+	days, define, tables := matrix.days, matrix.define, matrix.tables
 	landing := memURL("landing")
 	on := func(t *testing.T, store *crashfs.Store, files int) *lake {
 		testLake := crashLake(t, store, files)
@@ -75,9 +84,9 @@ func runRecomputeMatrix(t *testing.T, recorded, next revision) {
 				for reference.files < one.days {
 					reference.drop(days[reference.files]...)
 				}
-				reference.mustRun(revisedPipeline(reference, wholeBound, one.revised))
+				reference.mustRun(define(reference, wholeBound, one.revised))
 			}
-			known[key] = snap(t, reference, revisedTables)
+			known[key] = snap(t, reference, tables)
 		}
 		return known[key]
 	}
@@ -85,12 +94,12 @@ func runRecomputeMatrix(t *testing.T, recorded, next revision) {
 	store := crashfs.New()
 	recording := on(t, store, 0)
 	recording.drop(days[0]...)
-	recording.mustRun(revisedPipeline(recording, largeBound, firstRevision))
+	recording.mustRun(define(recording, largeBound, firstRevision))
 	recording.drop(days[1]...)
 	mark := store.Mark()
-	recording.mustRun(revisedPipeline(recording, largeBound, recorded))
+	recording.mustRun(define(recording, largeBound, recorded))
 	before, after := clean(ran{firstRevision, 1}), clean(ran{firstRevision, 1}, ran{recorded, 2})
-	if got := snap(t, recording, revisedTables); !sameTables(got, after) {
+	if got := snap(t, recording, tables); !sameTables(got, after) {
 		t.Fatalf("the recorded run left:%s\nwant:%s", showTables(got), showTables(after))
 	}
 
@@ -103,12 +112,12 @@ func runRecomputeMatrix(t *testing.T, recorded, next revision) {
 		if committedEpoch(t, crashed, "revised") > 1 {
 			runs = append(runs, ran{cut, 2})
 		}
-		crashed.mustRun(revisedPipeline(crashed, largeBound, next), options...)
-		if got, want := snap(t, crashed, revisedTables), clean(append(runs, ran{next, 2})...); !sameTables(got, want) {
+		crashed.mustRun(define(crashed, largeBound, next), options...)
+		if got, want := snap(t, crashed, tables), clean(append(runs, ran{next, 2})...); !sameTables(got, want) {
 			t.Fatalf("recovered:%s\nwant:%s", showTables(got), showTables(want))
 		}
 		checkpoint := committedEpoch(t, crashed, "revised")
-		for name, epoch := range lastEpochs(t, crashed, "revised", revisedTables) {
+		for name, epoch := range lastEpochs(t, crashed, "revised", tables) {
 			if epoch > checkpoint {
 				t.Fatalf("%s is at epoch %d, past the checkpoints' %d", name, epoch, checkpoint)
 			}
@@ -116,8 +125,8 @@ func runRecomputeMatrix(t *testing.T, recorded, next revision) {
 		// The pipeline still works, with the state the recompute left.
 		crashed.drop(days[2]...)
 		defer crashed.remove(crashed.files)
-		crashed.mustRun(revisedPipeline(crashed, largeBound, next))
-		if got, want := snap(t, crashed, revisedTables), clean(append(runs, ran{next, 2}, ran{next, 3})...); !sameTables(got, want) {
+		crashed.mustRun(define(crashed, largeBound, next))
+		if got, want := snap(t, crashed, tables), clean(append(runs, ran{next, 2}, ran{next, 3})...); !sameTables(got, want) {
 			t.Fatalf("after one more epoch:%s\nwant:%s", showTables(got), showTables(want))
 		}
 	}
@@ -134,7 +143,7 @@ func runRecomputeMatrix(t *testing.T, recorded, next revision) {
 			}
 			images++
 			name := nameAt(at-mark, model)
-			left := snap(t, on(t, image, 2), revisedTables)
+			left := snap(t, on(t, image, 2), tables)
 			for table, rows := range left {
 				if !maps.Equal(rows, before[table]) && !maps.Equal(rows, after[table]) {
 					t.Fatalf("%s: %s is neither the old epoch nor the new one: %v", name, table, sorted(rows))
@@ -164,7 +173,7 @@ func runRecomputeMatrix(t *testing.T, recorded, next revision) {
 				continue
 			}
 			start := second.Mark()
-			on(t, second, 2).mustRun(revisedPipeline(on(t, second, 2), largeBound, next))
+			on(t, second, 2).mustRun(define(on(t, second, 2), largeBound, next))
 			for then := start; then <= second.Len(); then++ {
 				twice := second.Image(then, crashfs.PowerLoss, false)
 				if digest := imageDigest(twice); seen[digest] {

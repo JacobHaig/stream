@@ -735,6 +735,21 @@ func (r *runner) widened(widen map[string]string) {
 	r.emitDecisions(ds)
 }
 
+// newDataOnly returns the tables that have a new definition for new data
+// only, and have not committed it yet. Such a change alone needs no
+// recompute (see decide), so one planned for another reason has to say that
+// their stored rows stay.
+func (r *runner) newDataOnly() []string {
+	var names []string
+	for _, decision := range r.decisions {
+		table := r.prog.table(decision.Table)
+		if decision.Decision == DecisionNewDataOnly && table != nil && r.meta[table.Name].Fingerprint != table.Fingerprint {
+			names = append(names, table.Name)
+		}
+	}
+	return names
+}
+
 // untouched reports whether no table of g has committed epoch (or a later
 // one). Sinks commit after their table, so they have not seen it either.
 func (r *runner) untouched(ctx context.Context, g *dataflow.Graph, epoch uint64) (bool, error) {
@@ -1037,7 +1052,7 @@ func (r *runner) plan(ctx context.Context) (*offsetRecord, error) {
 		rec.Recompute = r.recompute
 		if len(widen) > 0 {
 			if rec.Recompute == nil {
-				rec.Recompute = &recomputePlan{Reasons: map[string]string{}}
+				rec.Recompute = &recomputePlan{Reasons: map[string]string{}, NewDataOnly: r.newDataOnly()}
 			}
 			maps.Copy(rec.Recompute.Reasons, widen)
 			r.widened(widen)

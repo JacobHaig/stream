@@ -97,6 +97,9 @@ type recomputing struct {
 	// one had read already, which is not for a table that takes in only
 	// new data.
 	history bool
+	// bound are the schemas the graph's sources were compiled for, by
+	// source name.
+	bound map[string]*row.Schema
 }
 
 func (epoch *recomputing) newDataOnly(name string) bool {
@@ -112,7 +115,13 @@ func (run *runner) executeRecompute(ctx context.Context, rec offsetRecord) (*dat
 	// Compile against the source schemas at the end of the epoch: a
 	// widened column (Int to Float) must be bound as widened, and the
 	// stored values are rewritten through the new graph.
-	prog, err := compile(ctx, run.def.p, run.inputSchemas(rec.ends(), nil), run.meta)
+	bound := map[string]*row.Schema{}
+	schemas := run.inputSchemas(rec.ends(), nil)
+	prog, err := compile(ctx, run.def.p, func(ctx context.Context, source plan.Source) (*row.Schema, error) {
+		schema, err := schemas(ctx, source)
+		bound[source.Name()] = schema
+		return schema, err
+	}, run.meta)
 	if err != nil {
 		var unbound *plan.BindError
 		if errors.As(err, &unbound) {
@@ -124,6 +133,7 @@ func (run *runner) executeRecompute(ctx context.Context, rec offsetRecord) (*dat
 	if err != nil {
 		return nil, nil, err
 	}
+	epoch.bound = bound
 	defer func() {
 		epoch.discard(ctx)
 		if run.g != epoch.flow { // it failed before the graph was taken over
@@ -411,20 +421,51 @@ func (epoch *recomputing) sources(selected func(table string) bool, rangeOf func
 	return inputs
 }
 
-// sourcePieces reads a range of a source.
+// sourcePieces reads a range of a source. A range that ends before the
+// epoch does can have an older schema than the graph was compiled for, and
+// its rows are then given as the graph reads them.
 func (epoch *recomputing) sourcePieces(ctx context.Context, source dataflow.Source, from, upto []byte) iter.Seq2[any, error] {
 	return func(yield func(any, error) bool) {
+		bound := epoch.bound[source.Name()]
 		for piece, err := range epoch.run.pieces(ctx, source, from, upto) {
 			if err != nil && from == nil && errors.Is(err, storage.ErrNotExist) {
 				err = permanent(fmt.Errorf("recompute (%s): source %s cannot replay its history: %w; "+
 					"set the table property %s = '%s' on the changed tables to apply their new definition to new data only, or run a full refresh",
 					epoch.rec.Recompute, source.Name(), err, plan.RefreshPolicyProperty, plan.RefreshNewDataOnly))
 			}
+			if batch, dynamic := piece.(dataflow.RowBatch); dynamic && err == nil {
+				piece = grown(batch, bound)
+			}
 			if !yield(piece, err) {
 				return
 			}
 		}
 	}
+}
+
+// grown returns the rows of an older schema as rows of the one it grew
+// into: a column that was added is NULL in them, and the whole numbers of a
+// column that became Float are floats. So a row has one form whenever it
+// was read, and is taken out again by the same form. When bound is not a
+// later form of the batch's schema the batch is returned as it is, for the
+// graph to refuse (ErrSchemaChanged).
+func grown(batch dataflow.RowBatch, bound *row.Schema) dataflow.RowBatch {
+	if batch.Schema == nil || bound == nil {
+		return batch
+	}
+	changes := row.Diff(batch.Schema, bound)
+	if len(changes) == 0 || row.MaxImpact(changes) >= row.ImpactBreaking {
+		return batch
+	}
+	// The source may keep the rows it gave, so they are not changed here.
+	floats := bound.FloatColumns()
+	rows := make(zset.Batch[row.Row], len(batch.Rows))
+	var builder row.Builder
+	for index, change := range batch.Rows {
+		change.Row, _ = row.WidenInts(&builder, change.Row, floats)
+		rows[index] = change
+	}
+	return dataflow.RowBatch{Schema: bound, Rows: rows}
 }
 
 // storedRows reads what a kept table holds after this epoch, the epoch's

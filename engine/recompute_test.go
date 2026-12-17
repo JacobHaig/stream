@@ -114,11 +114,6 @@ func TestRecomputeInPiecesCommitsWhatOneReadCommits(t *testing.T) {
 			{"no_new_file", [][]string{largeRecords(1, 140)}},
 			{"widened", [][]string{largeRecords(1, 8), largeRecords(9, 100)}},
 		} {
-			if which.next.keeps && data.name == "widened" {
-				// The history is read with the kinds it had, which the
-				// graph of the wider column refuses, in pieces or whole.
-				continue
-			}
 			t.Run(which.name+"_"+data.name, func(t *testing.T) {
 				recompute := func(bound int64) (*lake, int64) {
 					var rounds roundCounter
