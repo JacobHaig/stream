@@ -196,13 +196,8 @@ func init() {
 		Build: func(node *Node, inputs []relation) relation {
 			// A filter adds a WHERE to the step before it when that step
 			// has no select list and no grouping of its own.
-			out := inputs[0].open(true)
-			condition := typed(node, "condition")
-			if out.where != nil {
-				out.where = joinText(plain("("), out.where, plain(") AND ("), condition, plain(")"))
-			} else {
-				out.where = condition
-			}
+			out := inputs[0].open(false)
+			out.where = typed(node, "condition")
 			return out
 		},
 	})
@@ -288,13 +283,13 @@ func init() {
 		},
 		Build: func(node *Node, inputs []relation) relation {
 			side := func(rel relation, alias string) text {
-				if rel.plainSource() {
+				if rel.plainSource() && !rel.join {
 					return joinText(rel.from, plain(" AS ", alias))
 				}
 				return joinText(nested(rel), plain(" AS ", alias))
 			}
 			kindWord := strings.ToUpper(orPlaceholder(node.Field("kind"), "inner"))
-			return relation{from: joinText(side(inputs[0], "left_rows"),
+			return relation{join: true, from: joinText(side(inputs[0], "left_rows"),
 				plain(" ", kindWord, " JOIN "), side(inputs[1], "right_rows"),
 				plain(" ON "), typed(node, "on"))}
 		},
@@ -311,7 +306,7 @@ func init() {
 		register(&Kind{
 			Name: sink.name, Label: sink.label, Group: GroupSink, Help: sink.help,
 			TableKind: sink.tableKind,
-			Inputs:    rowsIn,
+			Inputs:    rowsIn, Outputs: rowsOut,
 			Fields: []Field{
 				{Name: "name", Label: "Table name", Type: FieldTableName, Required: true, Placeholder: "gold_sales"},
 				{Name: "comment", Label: "Comment", Type: FieldText, Help: "Shown in the catalog."},

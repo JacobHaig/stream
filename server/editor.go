@@ -170,6 +170,12 @@ func (srv *Server) handleEditorChanges(writer http.ResponseWriter, request *http
 		writeError(writer, http.StatusBadRequest, "choose a pipeline name before checking changes")
 		return
 	}
+	if srv.editorEnabled() && editor.ValidPipelineName(body.Document.Pipeline) {
+		if err := srv.editorProject().AttachSource(body.Document); err != nil {
+			writeError(writer, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
+	}
 	ctx := request.Context()
 	program, err := editor.CompileDraft(ctx, body.Document, srv.editorOptions(name))
 	if err != nil {
@@ -197,6 +203,12 @@ func (srv *Server) handleEditorValidate(writer http.ResponseWriter, request *htt
 	body, valid := srv.readEditorRequest(writer, request)
 	if !valid {
 		return
+	}
+	if srv.editorEnabled() && editor.ValidPipelineName(body.Document.Pipeline) {
+		if err := srv.editorProject().AttachSource(body.Document); err != nil {
+			writeError(writer, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
 	}
 	result := editor.Validate(request.Context(), body.Document, srv.editorOptions(body.Document.Pipeline))
 	result.Generation = srv.editorNextGeneration()
@@ -268,6 +280,12 @@ func (srv *Server) handleEditorSave(writer http.ResponseWriter, request *http.Re
 			"error": "this pipeline does not compile yet, so it was not saved", "problems": result.Problems})
 		return
 	}
+	if srv.editorEnabled() && editor.ValidPipelineName(body.Document.Pipeline) {
+		if err := srv.editorProject().AttachSource(body.Document); err != nil {
+			writeError(writer, http.StatusPreconditionFailed, err.Error())
+			return
+		}
+	}
 	// Per-step validation also accepts unfinished graphs. Check the exact
 	// output SQL before replacing a working pipeline.
 	if _, err := editor.CompileDraft(request.Context(), body.Document, options); err != nil {
@@ -285,7 +303,7 @@ func (srv *Server) handleEditorSave(writer http.ResponseWriter, request *http.Re
 	}
 	path := srv.projectRelative(saved.Path)
 	srv.editorPublish("saved", map[string]any{"pipeline": body.Document.Pipeline, "path": path, "revision": saved.Revision})
-	writeJSON(writer, http.StatusOK, map[string]any{"path": path, "sql": result.SQL, "revision": saved.Revision})
+	writeJSON(writer, http.StatusOK, map[string]any{"path": path, "sql": saved.SQL, "revision": saved.Revision})
 }
 
 // projectRelative writes a path inside the project as the person sees it

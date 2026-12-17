@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -27,6 +28,7 @@ const (
 // source is a WHERE, not another layer of brackets — and it is what keeps
 // the text a person typed separate from the text the generator wrote.
 type relation struct {
+	join    bool
 	from    text
 	items   text // nil means *
 	where   text
@@ -274,6 +276,17 @@ func (document *Document) Generate(mode Mode, only map[string]bool) (*SQL, error
 		return sql, nil
 	}
 
+	// A dangling branch has no SQL representation. A draft can still
+	// validate it, but saving it would hide a step from the runtime.
+	if only == nil && len(document.Sinks()) > 0 {
+		downstream := document.consumers()
+		for _, node := range document.Nodes {
+			if Kinds[node.Kind].Group != GroupSink && len(downstream[node.NodeID]) == 0 {
+				return nil, &DocumentError{Node: node.NodeID, Message: "connect this step to an output before saving"}
+			}
+		}
+	}
+	var sinks []string
 	emit := newEmitter(document.Pipeline+".sql", &sql.spans)
 	emit.write("-- " + document.Pipeline + "\n-- Written by the stream workspace editor.\n")
 	for _, nodeID := range document.Sinks() {
@@ -298,8 +311,24 @@ func (document *Document) Generate(mode Mode, only map[string]bool) (*SQL, error
 		emit.relation(body, "")
 		emit.write(";\n")
 		sql.Tables[nodeID] = name
+		sinks = append(sinks, nodeID)
 	}
-	sql.Files = []File{{Name: document.Pipeline + ".sql", Text: emit.buf.String()}}
+	output := emit.buf.String()
+	fresh, err := FromSQL(document.Pipeline, output)
+	if err != nil {
+		return nil, err
+	}
+	if len(fresh.original.statements) != len(sinks) {
+		return nil, fmt.Errorf("the generated SQL does not match the outputs")
+	}
+	if document.original != nil && len(sinks) == len(document.Sinks()) {
+		output, err = document.original.render(document.Pipeline, sinks, fresh.original)
+		if err != nil {
+			return nil, err
+		}
+		sql.spans = nil
+	}
+	sql.Files = []File{{Name: document.Pipeline + ".sql", Text: output}}
 	return sql, nil
 }
 
@@ -315,6 +344,10 @@ func (document *Document) fold(nodeID string, wired map[string][]string, include
 	for index, upstream := range wired[nodeID] {
 		if upstream == "" || !included(upstream) {
 			return relation{}, &DocumentError{Node: nodeID, Message: "nothing is connected to this step"}
+		}
+		if source := document.Lookup(upstream); Kinds[source.Kind].Group == GroupSink {
+			inputs[index] = relation{from: plain(ast.QuoteIdent(source.Field("name")))}
+			continue
 		}
 		folded, err := document.fold(upstream, wired, included)
 		if err != nil {

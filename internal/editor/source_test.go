@@ -1,0 +1,167 @@
+package editor
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+const imported = "-- raw; header\r\ncReATE OR REFRESH STREAMING TABLE raw COMMENT 'so;urce' as\r\n" +
+	"select * FROM STREAM read_files(r'landing\\orders', format => 'JSON', maxFilesPerEpoch => 7) where amount /* keep */ > 10; -- one\r\n" +
+	"/* totals */ CREATE MATERIALIZED VIEW totals AS select country, sum(amount) as total FROM raw GROUP BY country;\n" +
+	"CREATE MATERIALIZED VIEW picked AS SELECT country, amount FROM (select *, amount * 2 as extra from raw where country <> 'x;y') where extra > 12 -- trailer"
+
+func TestRoundTripFields(t *testing.T) {
+	for _, test := range []struct{ kind, field, value, before, after string }{
+		{"filter", "condition", "amount > 40", "> 10", "> 40"},
+		{"read_files", "folder", "new folder", `r'landing\orders'`, "'new folder'"},
+		{"read_files", "max_files", "42", "=> 7", "=> 42"},
+		{"aggregate", "aggregates", "sum(extra) AS total", "sum(amount)", "sum(extra)"},
+		{"with_column", "expression", "amount * 7", "amount * 2", "amount * 7"},
+		{"select", "columns", "country, extra", "country, amount FROM", "country, extra FROM"},
+		{"streaming_table", "comment", " new 'comment' ", "'so;urce'", `' new \'comment\' '`},
+	} {
+		t.Run(test.kind+"."+test.field, func(t *testing.T) {
+			doc, err := FromSQL("shop", imported)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, node := range doc.Nodes {
+				if node.Kind == test.kind {
+					node.Fields[test.field] = test.value
+					break
+				}
+			}
+			generated, err := doc.Generate(Compact, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := strings.Replace(imported, test.before, test.after, 1); generated.Text() != want {
+				t.Errorf("want %s\ngot %s", want, generated.Text())
+			}
+		})
+	}
+}
+
+func TestRoundTripProject(t *testing.T) {
+	root := t.TempDir()
+	project := Project{Root: root}
+	if err := os.Mkdir(filepath.Join(root, "shop"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "shop", "shop.sql")
+	if err := os.WriteFile(path, []byte(imported), 0644); err != nil {
+		t.Fatal(err)
+	}
+	doc, base, err := project.Load("shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := project.Load("shop")
+	if err != nil || !reflect.DeepEqual(second, doc) {
+		t.Fatalf("unstable import %v", err)
+	}
+	doc.Nodes[0].Position.Left = 514
+	saved, err := project.Save(doc, base)
+	if err != nil || saved.SQL != imported {
+		t.Fatalf("layout edit rewrote SQL %s %v", saved.SQL, err)
+	}
+	old := doc.Sinks()[0]
+	doc.Lookup(old).Fields["name"] = "renamed"
+	saved, err = project.Save(doc, saved.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.ReplaceAll(strings.Replace(imported, "TABLE raw", "TABLE renamed", 1), "FROM raw", "FROM renamed")
+	want = strings.Replace(want, "from raw", "from renamed", 1)
+	if saved.SQL != want {
+		t.Fatalf("rename got %s", saved.SQL)
+	}
+	again, _, err := project.Load("shop")
+	if err != nil || !reflect.DeepEqual(doc.Nodes, again.Nodes) || !reflect.DeepEqual(doc.Edges, again.Edges) {
+		t.Fatalf("identity or positions lost %v", err)
+	}
+}
+
+func TestRoundTripExamples(t *testing.T) {
+	for _, path := range []string{"testdata/medallion/bronze.sql", "examples/sql-one-file/orders.sql", "examples/sql-many-files/bronze.sql", "examples/sql-medallion/bronze.sql", "examples/sql-many-pipelines/pipelines/audit/audit.sql", "examples/run-serve/project/pipelines/ingest/orders.sql"} {
+		body, err := os.ReadFile(filepath.Join("../..", path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, err := FromSQL("demo", string(body))
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		generated, err := doc.Generate(Compact, nil)
+		if err != nil || generated.Text() != string(body) {
+			t.Errorf("%s changed: %v", path, err)
+		}
+	}
+}
+
+func TestImportRejectsAmbiguity(t *testing.T) {
+	for _, query := range []string{
+		"SELECT * FROM read_files('x', format => 'json', FORMAT => 'csv')",
+		"SELECT * FROM read_files('x', format => type)",
+		"SELECT * FROM read_files('x', format => 'json') AS events",
+		"SELECT sum(amount), country FROM read_files('x', format => 'json') GROUP BY country",
+		"SELECT sum(amount) FROM read_files('x', format => 'json') GROUP BY country",
+		"SELECT country AS region, sum(amount) FROM read_files('x', format => 'json') GROUP BY country",
+		"SELECT * FROM read_files('x', format => 'json') GROUP BY country",
+	} {
+		if _, err := FromSQL("shop", "CREATE MATERIALIZED VIEW orders AS "+query); !errors.Is(err, errUnsupportedShape) {
+			t.Errorf("%s: %v", query, err)
+		}
+	}
+}
+
+func TestSaveRefusesUnsupportedBase(t *testing.T) {
+	root := t.TempDir()
+	project := Project{Root: root}
+	if err := os.Mkdir(filepath.Join(root, "shop"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "shop", "shop.sql")
+	original := "CREATE STREAMING TABLE orders AS SELECT DISTINCT amount FROM read_files('x', format => 'json')"
+	if err := os.WriteFile(path, []byte(original), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := project.Save(demo("x"), revision([]byte(original), nil)); !errors.Is(err, errUnsupportedShape) {
+		t.Fatalf("save: %v", err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != original {
+		t.Fatal("overwrote unsupported SQL")
+	}
+}
+
+func TestRoundTripOptionalFields(t *testing.T) {
+	const body = "-- header\nCREATE OR REFRESH STREAMING TABLE orders AS SELECT * FROM STREAM read_files('it''s', format => 'json') -- trail"
+	doc, err := FromSQL("shop", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Nodes[0].Fields["max_files"] = "3"
+	doc.Nodes[1].Fields["comment"] = "added"
+	generated, err := doc.Generate(Compact, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Replace(strings.Replace(body, "orders AS", "orders COMMENT 'added' AS", 1), "'json')", "'json', maxFilesPerEpoch => 3)", 1)
+	if generated.Text() != want {
+		t.Fatalf("got %s", generated.Text())
+	}
+	again, err := FromSQL("shop", want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(again.Nodes[0].Fields, "max_files")
+	delete(again.Nodes[1].Fields, "comment")
+	generated, err = again.Generate(Compact, nil)
+	if err != nil || generated.Text() != strings.Replace(body, "orders AS", "orders  AS", 1) {
+		t.Fatalf("removing fields: %v %+v", err, generated)
+	}
+}

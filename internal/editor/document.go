@@ -27,6 +27,7 @@ const DocumentVersion = 1
 // Document is one pipeline as the canvas holds it: nodes with a kind and a
 // flat map of fields, and edges that name ports.
 type Document struct {
+	original      *sourceFile
 	SchemaVersion int     `json:"schema_version"`
 	Pipeline      string  `json:"pipeline"`
 	Nodes         []*Node `json:"nodes"`
@@ -69,6 +70,10 @@ func NewNodeID() string {
 
 // Field returns a node's field, trimmed of the spaces around it.
 func (node *Node) Field(name string) string {
+	switch name {
+	case "name", "folder", "comment":
+		return node.Fields[name]
+	}
 	return strings.TrimSpace(node.Fields[name])
 }
 

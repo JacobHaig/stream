@@ -57,6 +57,10 @@ func (srv *Server) handleEditorDeploy(writer http.ResponseWriter, request *http.
 		return
 	}
 	defer srv.editor.deploy.Unlock()
+	if err := srv.editorProject().AttachSource(document); err != nil {
+		writeError(writer, http.StatusConflict, err.Error())
+		return
+	}
 	ctx := request.Context()
 	var updateID int64
 	var sql string

@@ -544,3 +544,41 @@ func TestEditorRejectsUnknownAndDuplicateMembers(t *testing.T) {
 		t.Fatalf("unexpected SQL file: %v", err)
 	}
 }
+
+func TestEditorPreservesOriginalSQLThroughRequests(t *testing.T) {
+	app, root := editorServer(t)
+	path := filepath.Join(root, "shop", "shop.sql")
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	const original = "-- header\r\nCREATE OR REFRESH STREAMING TABLE orders AS select * from STREAM read_files('landing/orders', format => 'json') WHERE amount /* payment */ > 500;\r\n" +
+		"/* second */ CREATE MATERIALIZED VIEW gold AS SELECT amount FROM orders; -- tail"
+	if err := os.WriteFile(path, []byte(original), 0644); err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.Get(app.URL + "/api/editor/document/shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	doc := decodeEditor[map[string]any](t, response)
+	revision := doc["revision"]
+	delete(doc, "revision")
+	for _, item := range doc["nodes"].([]any) {
+		node := item.(map[string]any)
+		if node["kind"] == "filter" {
+			node["fields"].(map[string]any)["condition"] = "amount > 800"
+		}
+	}
+	want := strings.Replace(original, "500", "800", 1)
+	for _, action := range []string{"validate", "save"} {
+		reply := postEditor(t, app.URL, "/api/editor/"+action, map[string]any{"document": doc, "base_revision": revision})
+		got := decodeEditor[map[string]any](t, reply)
+		if reply.StatusCode != http.StatusOK || got["sql"] != want {
+			t.Fatalf("%s: %s %+v", action, reply.Status, got)
+		}
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != want {
+		t.Fatalf("disk SQL %s, %v", data, err)
+	}
+}

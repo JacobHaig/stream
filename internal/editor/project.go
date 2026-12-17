@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -35,6 +36,7 @@ type layout struct {
 }
 
 type Saved struct {
+	SQL      string
 	Path     string
 	Revision string
 }
@@ -119,15 +121,6 @@ func (project Project) write(document *Document, base string, install func(func(
 	if err := document.checkGraph(); err != nil {
 		return Saved{}, err
 	}
-	generated, err := document.Generate(Compact, nil)
-	if err != nil {
-		return Saved{}, err
-	}
-	sql := []byte(generated.Text())
-	canvas, err := json.MarshalIndent(layout{SQLHash: hashOf(string(sql)), Document: document}, "", "  ")
-	if err != nil {
-		return Saved{}, err
-	}
 	root, err := os.OpenRoot(project.Root)
 	if err != nil {
 		return Saved{}, err
@@ -139,19 +132,38 @@ func (project Project) write(document *Document, base string, install func(func(
 	if err != nil {
 		return Saved{}, err
 	}
-	saved := Saved{Path: filepath.Join(project.Root, files.sqlPath), Revision: revision(sql, canvas)}
+	if install != nil && files.revision != base {
+		return Saved{}, ErrChanged
+	}
+	draft := *document
+	if files.revision != "" {
+		loaded, err := files.document(document.Pipeline)
+		if err != nil {
+			if base != files.revision {
+				return Saved{}, ErrChanged
+			}
+			return Saved{}, err
+		}
+		draft.original = loaded.original
+	}
+	if len(draft.Sinks()) == 0 {
+		return Saved{}, errors.New("add an output before saving")
+	}
+	generated, err := draft.Generate(Compact, nil)
+	if err != nil {
+		return Saved{}, err
+	}
+	sql := []byte(generated.Text())
+	canvas, err := json.MarshalIndent(layout{SQLHash: hashOf(string(sql)), Document: document}, "", "  ")
+	if err != nil {
+		return Saved{}, err
+	}
+	saved := Saved{SQL: string(sql), Path: filepath.Join(project.Root, files.sqlPath), Revision: revision(sql, canvas)}
 	if install == nil && files.revision == saved.Revision {
 		return saved, nil
 	}
 	if base != files.revision {
 		return Saved{}, ErrChanged
-	}
-	if install != nil {
-		// A revision identifies bytes. It does not prove the canvas can
-		// represent the existing SQL without losing declarations.
-		if _, err := files.document(document.Pipeline); err != nil {
-			return Saved{}, err
-		}
 	}
 	persist := func() (Saved, error) {
 		if install != nil {
@@ -263,24 +275,59 @@ func (project Project) Load(pipeline string) (*Document, string, error) {
 }
 
 func (files projectFileset) document(pipeline string) (*Document, error) {
-	var saved layout
-	if json.Unmarshal(files.canvas, &saved) == nil && saved.matches(pipeline, files.sql) {
-		return saved.Document, nil
+	parsed, err := FromSQL(pipeline, string(files.sql))
+	if err != nil {
+		return nil, err
 	}
-	return FromSQL(pipeline, string(files.sql))
+	var saved layout
+	if len(files.canvas) == 0 {
+		return parsed, nil
+	}
+	if err := jsonv2.Unmarshal(files.canvas, &saved, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return nil, fmt.Errorf("cannot read the editor layout for %s: %w", pipeline, err)
+	}
+	if saved.SQLHash != hashOf(string(files.sql)) {
+		return parsed, nil
+	}
+	document := saved.Document
+	if document == nil || document.Pipeline != pipeline {
+		return parsed, nil
+	}
+	if err := document.checkGraph(); err != nil {
+		return nil, err
+	}
+	// A matching hash alone cannot prove that the layout represents
+	// the SQL. Compare every step, including references and join sides.
+	generated, err := document.Generate(Compact, nil)
+	if err != nil {
+		return nil, err
+	}
+	canvas, err := FromSQL(pipeline, generated.Text())
+	if err != nil {
+		return nil, err
+	}
+	if !parsed.original.sameSteps(canvas.original) {
+		return parsed, nil
+	}
+	for index, sink := range document.Sinks() {
+		parsed.original.statements[index].sink = sink
+	}
+	document.original = parsed.original
+	return document, nil
 }
 
-// The SQL remains authoritative even if someone edits the layout file.
-func (saved layout) matches(pipeline string, sql []byte) bool {
-	document := saved.Document
-	if document == nil || document.Pipeline != pipeline || document.SchemaVersion != DocumentVersion || saved.SQLHash != hashOf(string(sql)) {
-		return false
+// AttachSource restores the trusted SQL after the browser sends back only
+// the graph. Save and Deploy repeat the check under the publication lock.
+func (project Project) AttachSource(document *Document) error {
+	current, _, err := project.Load(document.Pipeline)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
 	}
-	if document.checkGraph() != nil {
-		return false
+	if err != nil {
+		return err
 	}
-	generated, err := document.Generate(Compact, nil)
-	return err == nil && generated.Text() == string(sql)
+	document.original = current.original
+	return nil
 }
 
 // Pipelines lists the pipelines of the project: one folder of .sql files
