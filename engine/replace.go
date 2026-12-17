@@ -156,10 +156,15 @@ func (engine *Engine) replace(ctx context.Context, name string, pipeline Pipelin
 		if err != nil {
 			return err
 		}
+		added := engine.newTableUses(ctx, runner.r.def, next)
 		swapped, err := engine.swap(ctx, group, runner, topo, created, next)
 		held.release()
-		if err != nil || swapped {
+		if err != nil {
 			return err
+		}
+		if swapped {
+			engine.warnOfDrives(ctx, added)
+			return nil
 		}
 		// Another Replace was first. Check against what it left.
 	}

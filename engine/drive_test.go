@@ -12,7 +12,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	dyn "github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/internal/drive"
 	"github.com/uhstray-io/stream/storage"
 )
@@ -235,4 +237,105 @@ func TestALeaseThatCannotBeWrittenWarns(t *testing.T) {
 			wantStores(t, "after the failure", &log, []string{"checkpoints"})
 		})
 	}
+}
+
+// withExtra is the shop pipeline with one more table, stored at location.
+func withExtra(onDisk *lake, location string) *dyn.Pipeline {
+	pipeline := medallion(onDisk, "")
+	pipeline.StreamingTable("extra", pipeline.ReadTable("bronze").Select("id"), dyn.Location(location))
+	return pipeline
+}
+
+// TestReplaceWarnsOfNewTables: a definition that puts a table in a new place
+// on a share is warned about, once it is in use. Tables that stay where they
+// were are not mentioned again, whether or not they had a warning.
+func TestReplaceWarnsOfNewTables(t *testing.T) {
+	onDisk := localLake(t)
+	share := t.TempDir()
+	putOnDrives(t, map[string]drive.Kind{onDisk.storage: drive.Network, share: drive.Network})
+	var log bytes.Buffer
+	service := serving(t, onDisk.ckpt, []Pipeline{medallion(onDisk, "")}, Logger(slog.New(slog.NewJSONHandler(&log, nil))))
+	mustUpdate(t, service, "shop", RunOptions{})
+	want := [][]string{{"shop.bronze", "shop.silver_all", "shop.silver_cols", "shop.gold"}}
+	wantStores(t, "at start", &log, want...)
+
+	mustReplace(t, service, medallion(onDisk, "amount > 1"))
+	wantStores(t, "the same tables", &log, want...)
+
+	refused := withExtra(onDisk, filepath.Join(share, "refused"))
+	refused.StreamingTable("broken", refused.ReadTable("bronze").Select("missing"))
+	if err := service.Replace(t.Context(), "shop", refused); err == nil {
+		t.Fatal("a definition with an unknown column was taken")
+	}
+	wantStores(t, "a refused definition", &log, want...)
+
+	mustReplace(t, service, withExtra(onDisk, filepath.Join(share, "extra")))
+	want = append(want, []string{"shop.extra"})
+	wantStores(t, "a new table", &log, want...)
+
+	mustReplace(t, service, withExtra(onDisk, filepath.Join(share, "moved")))
+	want = append(want, []string{"shop.extra"})
+	wantStores(t, "a table that moved", &log, want...)
+
+	mustReplace(t, service, withExtra(onDisk, filepath.Join(share, "extra")))
+	mustUpdate(t, service, "shop", RunOptions{})
+	wantStores(t, "a table that moved back", &log, want...)
+}
+
+// TestALookAtADriveHoldsNothingUp: a share that does not answer holds up the
+// call that looks at it and nothing else. The status can be read, and
+// updates run, of the replaced pipeline too.
+func TestALookAtADriveHoldsNothingUp(t *testing.T) {
+	onDisk := localLake(t)
+	share := filepath.Join(t.TempDir(), "share")
+	was := drive.KindAt
+	t.Cleanup(func() { drive.KindAt = was })
+	looks, answers := make(chan struct{}), make(chan struct{})
+	drive.KindAt = func(path string) (string, drive.Kind, error) {
+		// The look comes before any folder of the share exists, so it is at
+		// the nearest one that does: the parent.
+		if path == filepath.Dir(share) || path == onDisk.ckpt {
+			looks <- struct{}{}
+			<-answers
+			return "nfs", drive.Network, nil
+		}
+		return "localfs", drive.Local, nil
+	}
+	var log bytes.Buffer
+	service := serving(t, onDisk.ckpt, []Pipeline{medallion(onDisk, ""), lone(onDisk)}, Logger(slog.New(slog.NewJSONHandler(&log, nil))))
+
+	for _, call := range []struct {
+		name string
+		run  func() error
+	}{
+		{"the first update", func() error {
+			_, err := service.RunPipeline(t.Context(), "shop", RunOptions{})
+			return err
+		}},
+		{"Replace", func() error { return service.Replace(t.Context(), "shop", withExtra(onDisk, share)) }},
+	} {
+		done := make(chan error, 1)
+		go func() { done <- call.run() }()
+		<-looks
+		free := make(chan error, 1)
+		go func() {
+			service.Status()
+			_, shop := service.RunPipeline(t.Context(), "shop", RunOptions{})
+			_, other := service.RunPipeline(t.Context(), "lone", RunOptions{})
+			free <- errors.Join(shop, other)
+		}()
+		select {
+		case err := <-free:
+			if err != nil {
+				t.Errorf("updates during the look of %s: %v", call.name, err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Errorf("%s holds the engine up while it looks at a drive", call.name)
+		}
+		answers <- struct{}{}
+		if err := <-done; err != nil {
+			t.Errorf("%s: %v", call.name, err)
+		}
+	}
+	wantStores(t, "in the end", &log, []string{"checkpoints"}, []string{"shop.extra"})
 }

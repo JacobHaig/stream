@@ -2,8 +2,10 @@ package engine
 
 import (
 	"context"
+	"slices"
 
 	"github.com/uhstray-io/stream/storage"
+	"github.com/uhstray-io/stream/table"
 )
 
 // Every guarantee of the engine ends in a sync of the drive under the
@@ -43,6 +45,30 @@ func (engine *Engine) driveUses(ctx context.Context, root storage.Bucket, defs [
 		for _, written := range def.status.Tables {
 			uses = append(uses, engine.tableUse(ctx, def, written.Name, written.Location))
 		}
+	}
+	return uses
+}
+
+// newTableUses returns the uses of the locations that next has and old,
+// which it replaces, has not.
+func (engine *Engine) newTableUses(ctx context.Context, old, next *pipelineDef) []driveUse {
+	before, err := shapeOf(old.p)
+	if err != nil {
+		return nil
+	}
+	after, err := shapeOf(next.p)
+	if err != nil {
+		return nil
+	}
+	var uses []driveUse
+	for _, added := range after.tables {
+		location := table.NormalizeLocation(added.location)
+		if slices.ContainsFunc(before.tables, func(known shapeTable) bool {
+			return table.NormalizeLocation(known.location) == location
+		}) {
+			continue
+		}
+		uses = append(uses, engine.tableUse(ctx, next, added.name, added.location))
 	}
 	return uses
 }
