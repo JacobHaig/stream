@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -23,7 +24,10 @@ import (
 // Pipelines) to run next to the SQL ones.
 //
 // The SQL files are parsed now: syntax errors, and tables defined in two
-// pipelines, are returned here. Binding errors are returned by Run.
+// pipelines, are returned here. Freshness bounds are checked against the
+// effective triggers and upstream promises before Run can write data.
+// A declaration with unachievable: warn logs a warning and permits startup.
+// Binding errors are returned by Run.
 //
 // Relative paths in the SQL, such as read_files('landing/'), are relative
 // to the working folder; `stream serve` changes to cfg.Dir first.
@@ -57,6 +61,18 @@ func FromConfig(cfg *config.Config, opts ...Option) (*Server, error) {
 	}
 	o = append(o, Project(cfg.Dir))
 	srv := New(append(o, opts...)...)
+	for _, err := range srv.addErrs {
+		if _, ok := errors.AsType[*schedule.FreshnessError](err); ok {
+			return nil, err
+		}
+	}
+	warnings, err := srv.svc.CheckFreshness()
+	for _, warning := range warnings {
+		srv.cfg.log.Warn(warning)
+	}
+	if err != nil {
+		return nil, err
+	}
 	if srv.cfg.project == cfg.Dir && srv.cfg.storage == cfg.Storage && srv.svc.Checkpoints() == cfg.Checkpoints {
 		srv.cfg.deployments = deployments
 	}

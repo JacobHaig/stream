@@ -3,6 +3,7 @@ package server_test
 import (
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/uhstray-io/stream/config"
 	"github.com/uhstray-io/stream/observe"
+	"github.com/uhstray-io/stream/schedule"
 	"github.com/uhstray-io/stream/server"
 )
 
@@ -173,5 +175,132 @@ func TestFromConfigErrors(t *testing.T) {
 	}
 	if _, err := server.FromConfig(&config.Config{}); err == nil {
 		t.Error("unresolved config: no error")
+	}
+}
+
+func TestFromConfigChecksEffectiveFreshnessWait(t *testing.T) {
+	for _, testCase := range []struct {
+		name      string
+		trigger   string
+		freshness string
+		idle      time.Duration
+		problem   string
+		warning   string
+	}{
+		{"hourly", "{ every: 1h }", "error_after: 2s", 0, "error_after 2s cannot be met", ""},
+		{"warn explicitly", "{ every: 1h }", "error_after: 2s, unachievable: warn", 0, "", "error_after 2s cannot be met"},
+		{"warning threshold only", "{ every: 1m }", "warn_after: 30s, error_after: 2m", 0, "", "warn_after 30s"},
+		{"eager replaces manual", "manual", "mode: eager, error_after: 1m", 0, "", ""},
+		{"deferred replaces fast trigger", "{ every: 1s }", "mode: deferred, every: 1h, error_after: 1m", 0, "1h0m0s", ""},
+		{"slow continuous", "continuous", "error_after: 2s", 3 * time.Second, "3s", ""},
+		{"fast continuous", "continuous", "error_after: 500ms", 100 * time.Millisecond, "", ""},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			dir := project(t, `pipelines:
+  - name: raw
+    sql: pipelines/ingest
+    trigger: `+testCase.trigger+`
+    freshness: { `+testCase.freshness+` }
+`)
+			t.Chdir(dir)
+			cfg, err := config.Load("stream.yaml")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var logs strings.Builder
+			opts := []server.Option{server.Logger(slog.New(slog.NewTextHandler(&logs, nil)))}
+			if testCase.idle > 0 {
+				opts = append(opts, server.ServiceOptions(schedule.ContinuousIdle(testCase.idle)))
+			}
+			srv, err := server.FromConfig(cfg, opts...)
+			if testCase.problem != "" {
+				if srv != nil || err == nil || !strings.Contains(err.Error(), "pipeline raw, table views") || !strings.Contains(err.Error(), testCase.problem) {
+					t.Fatalf("want refusal with %q, got %v", testCase.problem, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if testCase.warning == "" && logs.Len() != 0 || !strings.Contains(logs.String(), testCase.warning) {
+				t.Fatalf("want warning %q, got %q", testCase.warning, logs.String())
+			}
+		})
+	}
+}
+
+func TestFromConfigChecksUpstreamFreshnessBeforeFirstCommit(t *testing.T) {
+	dir := project(t, `defaults: { trigger: { every: 30s } }
+pipelines:
+  - name: report
+    sql: pipelines/analytics
+    freshness: { error_after: 5m }
+  - name: raw
+    sql: pipelines/ingest
+`)
+	t.Chdir(dir)
+	// The contract wins over the property. There is no source data yet.
+	sql := `CREATE STREAMING TABLE views
+CONTRACT (page STRING, FRESHNESS (error_after = '5m'))
+TBLPROPERTIES ('freshness.error_after' = '1m')
+AS SELECT * FROM STREAM read_files('landing/', format => 'json');`
+	if err := os.WriteFile("pipelines/ingest/bronze.sql", []byte(sql), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load("stream.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = server.FromConfig(cfg)
+	if err == nil || !strings.Contains(err.Error(), "per_page") || !strings.Contains(err.Error(), "raw.views") || !strings.Contains(err.Error(), "5m30s") {
+		t.Fatalf("want upstream bound plus 30s, got %v", err)
+	}
+	cfg.Pipelines[0].Freshness.Unachievable = "warn"
+	var logs strings.Builder
+	if _, err := server.FromConfig(cfg, server.Logger(slog.New(slog.NewTextHandler(&logs, nil)))); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "raw.views") {
+		t.Fatalf("missing warning about upstream promise: %s", logs.String())
+	}
+}
+
+func TestFromConfigAppliesTableFreshnessModeAcrossPipeline(t *testing.T) {
+	dir := project(t, `pipelines:
+  - name: raw
+    sql: pipelines/ingest
+    trigger: manual
+    freshness: { mode: eager }
+`)
+	t.Chdir(dir)
+	sql := `CREATE STREAMING TABLE views
+TBLPROPERTIES ('freshness.error_after' = '1m')
+AS SELECT * FROM STREAM read_files('landing/', format => 'json');
+CREATE STREAMING TABLE refunds
+TBLPROPERTIES ('freshness.mode' = 'deferred', 'freshness.every' = '1h')
+AS SELECT * FROM STREAM read_files('landing/', format => 'json');`
+	cfg, err := config.Load("stream.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, testCase := range []struct{ query, problem string }{
+		{sql, "table views: freshness error_after 1m0s cannot be met"},
+		{strings.Replace(sql, "1h", "10s", 1), ""},
+		{strings.Replace(sql, "'1m'", "'1m', 'freshness.mode' = 'eager'", 1), "different freshness modes"},
+	} {
+		if err := os.WriteFile("pipelines/ingest/bronze.sql", []byte(testCase.query), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		srv, err := server.FromConfig(cfg)
+		if testCase.problem == "" {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if trigger, ok := srv.Service().Trigger("raw"); !ok || trigger.String() != "every 10s" {
+				t.Fatalf("wrong effective trigger %v", trigger)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), testCase.problem) {
+			t.Fatalf("want %q, got %v", testCase.problem, err)
+		}
 	}
 }

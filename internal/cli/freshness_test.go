@@ -2,11 +2,15 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/uhstray-io/stream/observe"
 )
 
 // freshnessProject writes a two-pipeline project whose freshness block is
@@ -307,5 +311,71 @@ pipelines:
 	fresh := rep.Pipelines[0].Tables[0].Freshness
 	if fresh == nil || fresh.Mode != "eager" || !strings.Contains(fresh.Trigger, "eager") {
 		t.Fatalf("the report must show the mode's trigger, got %+v", fresh)
+	}
+}
+
+func TestServeRejectsUnachievableFreshnessBeforeWriting(t *testing.T) {
+	t.Chdir(t.TempDir())
+	dir := freshnessProject(t, `storage: ./data
+checkpoints: ./state
+pipelines:
+  - name: shop
+    sql: pipelines/ingest
+    trigger: { every: 1h }
+    freshness: { warn_after: 1s, error_after: 2s }
+`)
+	rep, code, stderr := runValidate(t, dir)
+	if code != 1 || len(rep.Errors) != 1 || !strings.Contains(rep.Errors[0], "error_after 2s cannot be met") {
+		t.Fatalf("validate exit %d, errors %v, stderr %s", code, rep.Errors, stderr)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	var output, problems syncBuffer
+	code = Main(ctx, []string{"serve", dir, "--addr", "127.0.0.1:0"}, &output, &problems)
+	if code != 1 || !strings.Contains(problems.String(), rep.Errors[0]) {
+		t.Errorf("serve exit %d, want the validation error %q, got %s", code, rep.Errors[0], &problems)
+	}
+	for _, name := range []string{"data", "state"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Errorf("expected no %s before refusal, stat returned %v", name, err)
+		}
+	}
+}
+
+func TestServeStartsWithExplicitFreshnessWarning(t *testing.T) {
+	dir := settingsProject(t, `pipelines:
+  - name: shop
+    sql: shop
+    trigger: { every: 1h }
+    freshness: { error_after: 2s, unachievable: warn }
+`, map[string]string{"shop": copyOf("orders")})
+	land(t, dir, "orders.json", `{"id":1}`)
+	serveUntil(t, dir, "first update with the declared bound", func(snapshot observe.Pipeline) bool {
+		return len(snapshot.Freshness) == 1 && snapshot.Freshness[0].ErrorAfterSeconds == 2 && rowCount(t, dir, "orders") == 1
+	}, "shop")
+}
+
+func TestValidateUsesTheModeOfAnotherTableInThePipeline(t *testing.T) {
+	dir := settingsProject(t, `pipelines:
+  - name: shop
+    sql: shop
+    trigger: manual
+    freshness: { mode: eager }
+`, map[string]string{"shop": `CREATE STREAMING TABLE orders
+TBLPROPERTIES ('freshness.error_after' = '1m')
+AS SELECT * FROM STREAM read_files('landing/', format => 'json');
+CREATE STREAMING TABLE refunds
+TBLPROPERTIES ('freshness.mode' = 'deferred', 'freshness.every' = '1h')
+AS SELECT * FROM STREAM read_files('returns/', format => 'json');`})
+	land(t, dir, "orders.json", `{"id":1}`)
+	write(t, filepath.Join(dir, "returns", "refunds.json"), "{\"id\":1}\n")
+	rep, code, stderr := runValidate(t, dir)
+	if code != 1 || len(rep.Errors) != 1 || !strings.Contains(rep.Errors[0], "orders") {
+		t.Fatalf("want rejection of the orders bound, got %v, %s", rep.Errors, stderr)
+	}
+	for _, table := range rep.Pipelines[0].Tables {
+		if table.Freshness == nil || table.Freshness.Mode != "deferred" || table.Freshness.WorstWait != "1h0m0s" {
+			t.Fatalf("%s has the wrong effective schedule: %+v", table.Name, table.Freshness)
+		}
 	}
 }
