@@ -473,13 +473,8 @@ refresh. AUTO CDC uses an append-only key table because even a deleted
 key retains its sequence. Operator state stays in RAM unless
 `engine.StateOnDisk` places join state in sorted files (`internal/spine`).
 
-Built-in SUM and AVG maintain an exact total of the input values and round
-the result on output. A signed withdrawal therefore cancels the original
-contribution even if a prior result had lost precision. Integer SUM reports
-overflow at the epoch boundary. These aggregates have a version marker
-before the saved accumulator. A checkpoint containing the older rounded
-state requires a full refresh from source history. Aggregates without a
-sum keep their existing formats.
+The built-in SUM and AVG aggregates carry a version marker before
+the saved accumulator. Other aggregates keep their existing formats.
 
 A compiled plan builds the keys of a batch in blocks of memory they share
 (`row.Arena`), so looking a key up costs no allocation. State that keeps a
