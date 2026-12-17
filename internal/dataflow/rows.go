@@ -340,6 +340,19 @@ func (rowTable *RowTable) gateFigures() *gateState[row.Row] {
 	return inner.gateFigures()
 }
 
+// RestoreGated runs restore, which restores this table from a state saved
+// when it had another number of gates. The figures of those gates are read
+// and dropped. Call MeasureStored before the table runs.
+func (rowTable *RowTable) RestoreGated(saved int, restore func() error) error {
+	inner, ok := rowTable.table.(interface {
+		restoreGated(saved int, restore func() error) error
+	})
+	if !ok {
+		return restore()
+	}
+	return inner.restoreGated(saved, restore)
+}
+
 // MeasureStored makes the gates measure the rows that each visits, in any
 // number of parts, in place of what passed the table before. It is for a
 // table that keeps stored rows its definition would not give. Call it

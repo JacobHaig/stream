@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/storage"
 )
 
@@ -319,7 +320,12 @@ func (c *countWriter) Write(p []byte) (int, error) {
 // manifest of that state. A checkpoint of the gob layout is restored, then
 // converted: its state is written again as a manifest, so that later
 // epochs can write deltas and reset can read it.
-func (r *runner) loadState(ctx context.Context, g *dataflow.Graph, epoch uint64) (*stateManifest, error) {
+//
+// A table of prog that keeps its rows can have another number of gates than
+// it had when the state was saved. What the gates had measured is then left
+// out, because it is measured again from the stored rows (measureKept). Every
+// other state has to fit as it always does.
+func (r *runner) loadState(ctx context.Context, prog *program, g *dataflow.Graph, epoch uint64) (*stateManifest, error) {
 	m, ok, err := r.ckpt.readManifest(ctx, epoch)
 	if err != nil {
 		return nil, err
@@ -344,18 +350,26 @@ func (r *runner) loadState(ctx context.Context, g *dataflow.Graph, epoch uint64)
 	if m.Graph != g.Name() {
 		return nil, &restoreFailed{fmt.Errorf("%w: written by pipeline %q, not %q", dataflow.ErrSnapshotMismatch, m.Graph, g.Name())}
 	}
+	regated, err := regatedTables(prog, g, r.meta)
+	if err != nil {
+		return nil, &restoreFailed{err}
+	}
 	want := 0
 	for _, n := range g.Nodes() {
-		if n.Stateful() {
+		if n.Stateful() && !regated[n.ID()].gatesOnly {
 			want++
 		}
 	}
-	if len(m.Nodes) != want {
-		return nil, &restoreFailed{fmt.Errorf("%w: the state has %d stateful nodes, the graph has %d", dataflow.ErrSnapshotMismatch, len(m.Nodes), want)}
+	var jobs []restoreJob
+	for _, nm := range m.Nodes {
+		job := restoreJob{id: dataflow.NodeID(nm.ID), nm: nm, regated: regated[dataflow.NodeID(nm.ID)]}
+		if job.regated.gatesOnly && job.regated.table.Label() == nm.Label {
+			continue
+		}
+		jobs = append(jobs, job)
 	}
-	jobs := make([]restoreJob, len(m.Nodes))
-	for i, nm := range m.Nodes {
-		jobs[i] = restoreJob{id: dataflow.NodeID(nm.ID), nm: nm}
+	if len(jobs) != want {
+		return nil, &restoreFailed{fmt.Errorf("%w: the state has %d stateful nodes, the graph has %d", dataflow.ErrSnapshotMismatch, len(jobs), want)}
 	}
 	if err := r.restoreNodes(ctx, g, m.Epoch, jobs); err != nil {
 		return nil, err
@@ -366,8 +380,50 @@ func (r *runner) loadState(ctx context.Context, g *dataflow.Graph, epoch uint64)
 // restoreJob is a node to restore: node id of the graph from the files of
 // nm.
 type restoreJob struct {
-	id dataflow.NodeID
-	nm nodeManifest
+	id      dataflow.NodeID
+	nm      nodeManifest
+	regated regated
+}
+
+// regated is a table that has another number of gates than it had when its
+// state was saved. It is the zero value for any other node.
+type regated struct {
+	table *dataflow.RowTable
+	saved int // how many gates the saved state has figures of
+	// gatesOnly says that those figures are all the state the table's node
+	// has, so that there is none to restore.
+	gatesOnly bool
+}
+
+// regatedTables returns those tables by the node of the graph. stored is what
+// the last commit says of the tables.
+//
+// Only the gates may have changed, beside rules that keep no state. With the
+// same query, the node that has the table's ID and label is the one that saved
+// the state, and the state is of the same kind. If the query changed too,
+// that is not known, and it is an error.
+func regatedTables(prog *program, graph *dataflow.Graph, stored map[string]tableMeta) (map[dataflow.NodeID]regated, error) {
+	if !prog.dynamic {
+		return nil, nil
+	}
+	tables := map[dataflow.NodeID]regated{}
+	for _, info := range prog.tables {
+		before, known := stored[info.Name]
+		table, ok := graph.Table(info.Name).(*dataflow.RowTable)
+		if !known || !ok {
+			continue
+		}
+		saved, now := plan.GateCount(before.Definition), plan.GateCount(info.Definition)
+		if saved == now {
+			continue
+		}
+		if plan.QueryChanged(before.Definition, info.Definition) {
+			return nil, fmt.Errorf("%w: table %s has %d gates and had %d, and its query changed too: change the gates first, let the pipeline commit an epoch, and then change the query",
+				dataflow.ErrSnapshotMismatch, info.Name, now, saved)
+		}
+		tables[table.ID()] = regated{table: table, saved: saved, gatesOnly: !table.KeepsState()}
+	}
+	return tables, nil
 }
 
 // restoreNodes restores the nodes of jobs, of the manifest of epoch, at
@@ -375,7 +431,7 @@ type restoreJob struct {
 // returns the error of the first job in order that failed.
 func (r *runner) restoreNodes(ctx context.Context, g *dataflow.Graph, epoch uint64, jobs []restoreJob) error {
 	if len(jobs) == 1 {
-		return r.restoreNode(ctx, g, jobs[0].id, epoch, jobs[0].nm)
+		return r.restoreNode(ctx, g, jobs[0], epoch)
 	}
 	errs := make([]error, len(jobs))
 	sem := make(chan struct{}, max(runtime.GOMAXPROCS(0), 1))
@@ -384,7 +440,7 @@ func (r *runner) restoreNodes(ctx context.Context, g *dataflow.Graph, epoch uint
 		sem <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			errs[i] = r.restoreNode(ctx, g, j.id, epoch, j.nm)
+			errs[i] = r.restoreNode(ctx, g, j, epoch)
 		})
 	}
 	wg.Wait()
@@ -422,9 +478,10 @@ func (r *runner) readNodeFile(ctx context.Context, key string, size int) ([]byte
 	return append(data, rest...), nil
 }
 
-// restoreNode restores node id of g from the files of nm, a node of the
-// manifest of epoch.
-func (r *runner) restoreNode(ctx context.Context, g *dataflow.Graph, id dataflow.NodeID, epoch uint64, nm nodeManifest) error {
+// restoreNode restores the node of job, which is one of g, from its files in
+// the manifest of epoch.
+func (r *runner) restoreNode(ctx context.Context, g *dataflow.Graph, job restoreJob, epoch uint64) error {
+	id, nm := job.id, job.nm
 	var files [][]byte
 	for _, f := range nm.Files {
 		if f.Data != nil {
@@ -443,9 +500,12 @@ func (r *runner) restoreNode(ctx context.Context, g *dataflow.Graph, id dataflow
 	if len(files) == 0 {
 		return permanent(fmt.Errorf("state of epoch %d: node %d (%s) has no files", epoch, nm.ID, nm.Label))
 	}
-	if err := guard("restore", func() error {
-		return g.RestoreNode(id, nm.Label, files[0], files[1:]...)
-	}); err != nil {
+	restore := func() error { return g.RestoreNode(id, nm.Label, files[0], files[1:]...) }
+	if job.regated.table != nil {
+		plain := restore
+		restore = func() error { return job.regated.table.RestoreGated(job.regated.saved, plain) }
+	}
+	if err := guard("restore", restore); err != nil {
 		return &restoreFailed{err}
 	}
 	return nil

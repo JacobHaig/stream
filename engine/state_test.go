@@ -236,7 +236,7 @@ func TestStateReadsGobCheckpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &runner{e: New(), ckpt: checkpoints{b}}
-	if _, err := r.loadState(ctx, g, 2); err != nil {
+	if _, err := r.loadState(ctx, prog, g, 2); err != nil {
 		t.Fatal(err)
 	}
 	var old bytes.Buffer

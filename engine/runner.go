@@ -710,7 +710,7 @@ func (r *runner) start(ctx context.Context, _ int) error {
 		if err := checkKeptState(prog, graph, cs.meta); err != nil {
 			return err
 		}
-		m, err := r.loadState(ctx, graph, cs.epoch)
+		m, err := r.loadState(ctx, prog, graph, cs.epoch)
 		var rf *restoreFailed
 		if errors.As(err, &rf) {
 			return permanent(restoreError(cs.epoch, decisions, rf.err))
@@ -912,7 +912,7 @@ func (r *runner) reset(ctx context.Context) error {
 		return permanent(err)
 	}
 	if r.manifest != nil {
-		_, err := r.loadState(ctx, graph, r.manifest.Epoch)
+		_, err := r.loadState(ctx, prog, graph, r.manifest.Epoch)
 		var rf *restoreFailed
 		if errors.As(err, &rf) {
 			return permanent(fmt.Errorf("restore state of epoch %d: %w", r.manifest.Epoch, rf.err))

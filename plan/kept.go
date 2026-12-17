@@ -30,6 +30,18 @@ func QueryChanged(before, after string) bool {
 	return queryBefore != queryAfter
 }
 
+// GateCount returns how many gates a definition of a table has (see
+// TableInfo.Definition).
+func GateCount(definition string) int {
+	count := 0
+	for line := range strings.SplitSeq(definition, "\n") {
+		if strings.HasPrefix(line, "GATE ") {
+			count++
+		}
+	}
+	return count
+}
+
 // definitionParts splits the text definition writes: everything but the
 // rules and gates, and the rules that keep rows out, each without what it
 // does with them.

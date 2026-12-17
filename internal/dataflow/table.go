@@ -280,6 +280,16 @@ func (n *TableNode[I, O]) Restore(r io.Reader) error {
 	return n.stage.restore(r)
 }
 
+// restoreGated runs restore with the number of gates the saved state has
+// figures of, which the table has no use for any more. The gates it has now
+// start with nothing.
+func (n *TableNode[I, O]) restoreGated(saved int, restore func() error) error {
+	gates := n.gates
+	n.gates = newGateState(make([]Gate[O], saved))
+	defer func() { n.gates = gates }()
+	return restore()
+}
+
 // deltaStage is implemented by stages that can save the change of their
 // state since it was last saved (see deltaNode). deltas returns nil when
 // the stage cannot (its types have no binary codec).

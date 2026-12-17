@@ -548,6 +548,11 @@ rows change:
 - The gates of the table measure the rows it holds, the old ones included.
   After a change of its definition the engine reads the table once to
   measure them again. So a new gate can refuse the run because of old rows.
+  You can add gates and remove them without a full refresh. A changed gate
+  acts from the next epoch, which needs new data. Do not change the query in
+  the same run when the number of gates changes: the engine refuses that and
+  writes nothing. Change the gates first, let an epoch commit, and then change
+  the query.
   Earlier versions could leave a gate with wrong figures. They are corrected
   by the next change of the table's definition, or by a full refresh.
 - If a view can withdraw rows, a change that might admit previously

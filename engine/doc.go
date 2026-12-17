@@ -333,6 +333,14 @@
 // over a new definition they measure the stored rows again, which reads the
 // table once, a block at a time. From there they follow what it commits.
 //
+// So the saved figures of its gates are not needed, and the number of gates
+// can change. A table without other state then leaves its node out of what is
+// restored. An AUTO CDC table restores its keys and drops the figures saved
+// with them. All other nodes have to match the saved state by number, place
+// and label, as without such a change. If the query changed in the same run,
+// the place of the table's node is not certain, and the start fails before
+// anything is written (state.go).
+//
 // Other operators keep no such record. So a start or a recompute fails, before
 // anything is written, if a row that a definition kept out could now be
 // taken back from an operator that keeps state: a count below such a table
