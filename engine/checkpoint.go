@@ -52,6 +52,11 @@ type offsetRecord struct {
 	Epoch   uint64                 `json:"epoch"`
 	Time    time.Time              `json:"time"`
 	Sources map[string]sourceRange `json:"sources"`
+	// Definition is the digest of the definition that planned the epoch
+	// (program.definition). Only that definition may run it again; any
+	// other supersedes it. A record of a dynamic pipeline without one was
+	// written before it was kept, and is superseded too.
+	Definition string `json:"definition,omitempty"`
 	// Recompute is set for a recompute by difference.
 	Recompute *recomputePlan `json:"recompute,omitempty"`
 }

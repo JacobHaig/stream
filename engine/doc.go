@@ -240,6 +240,13 @@
 // replay its history (deleted files) fails the recompute with an error that
 // suggests new_data_only or a full refresh.
 //
+// A definition that changes while an epoch is planned and not committed.
+// The offset log records the definition that planned each epoch, and only
+// that definition runs it again. For any other, the next epoch supersedes
+// it: the new epoch covers the same input and takes back the rows that some
+// tables had already committed, so a change can follow a failed change, or
+// undo it, and every row is still written once (supersede.go).
+//
 // A recompute of a table with a lookup join joins every left row with the
 // right side as it is now, as a full refresh would: rows output earlier,
 // when the right side was older, may change. The decision's reason says

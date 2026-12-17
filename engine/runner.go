@@ -133,7 +133,7 @@ type runner struct {
 	prog       *program               // the compiled definition
 	meta       map[string]tableMeta   // dynamic tables, as of epoch
 	recompute  *recomputePlan         // a recompute to plan next, nil if none
-	superseded uint64                 // a planned epoch that a recompute replaces
+	superseded uint64                 // a planned epoch that the next one replaces
 	decisions  []TableChange          // the decisions of the last start
 	waiting    string                 // why the pipeline waits for input
 	waitLog    waitLog                // how often the same wait is written to the event log
@@ -644,10 +644,9 @@ func (r *runner) start(ctx context.Context, _ int) error {
 	}
 	r.decisions = decisions
 
-	// Pending epochs: replay the last one planned. A normal epoch that was
-	// planned under an older definition cannot be replayed when the
-	// definition changed; the recompute supersedes it, under the next
-	// epoch number.
+	// Pending epochs: replay the last one planned, unless it was planned
+	// under another definition. The next epoch number then supersedes it
+	// (see supersede.go).
 	graph, err := r.buildGraph(prog)
 	if err != nil {
 		return permanent(err)
@@ -656,7 +655,8 @@ func (r *runner) start(ctx context.Context, _ int) error {
 	if n := len(cs.pending); n > 0 {
 		last := cs.pending[n-1]
 		replan := false
-		if last.Recompute != nil && !samePlan(last.Recompute, r.recompute) {
+		redefined := last.Definition != prog.definition()
+		if !redefined && last.Recompute != nil && !samePlan(last.Recompute, r.recompute) {
 			// The decisions changed since the recompute was planned (for
 			// example a refresh_policy was set because it failed). It can
 			// be planned again if no table has committed it yet.
@@ -665,6 +665,9 @@ func (r *runner) start(ctx context.Context, _ int) error {
 			}
 		}
 		switch {
+		case redefined:
+			r.superseded = last.Epoch
+			msg = fmt.Sprintf("epoch %d was planned but not committed, and the definition changed: the next epoch replaces it", last.Epoch)
 		case last.Recompute != nil && replan:
 			r.superseded = last.Epoch
 			msg = fmt.Sprintf("recompute epoch %d was planned but nothing of it was committed, and the decisions changed: it is planned again", last.Epoch)
@@ -715,6 +718,9 @@ func (r *runner) start(ctx context.Context, _ int) error {
 	}
 	r.e.setStatus(r.def, func(s *Status) { s.LastEpoch = cs.epoch })
 	if err := r.openWriters(ctx); err != nil {
+		return err
+	}
+	if err := r.settleSinks(ctx); err != nil {
 		return err
 	}
 	r.refreshCause = "" // the decisions of the refresh are out
@@ -1002,7 +1008,7 @@ func (run *runner) reached(epoch uint64) []SourceEvent {
 
 // plan returns the plan of the next epoch: the pending one if there is one,
 // else a new plan written to the offset log. It returns nil when no source
-// has new data and no recompute is due.
+// has new data, no recompute is due and no planned epoch is to be replaced.
 //
 // A recompute by difference is planned when the pipeline started with a
 // changed definition or schema (see decide), and when a source's schema
@@ -1010,7 +1016,7 @@ func (run *runner) reached(epoch uint64) []SourceEvent {
 func (r *runner) plan(ctx context.Context) (*offsetRecord, error) {
 	if r.pending == nil {
 		next := max(r.epoch, r.superseded) + 1
-		rec := offsetRecord{Epoch: next, Time: time.Now().UTC(), Sources: map[string]sourceRange{}}
+		rec := offsetRecord{Epoch: next, Time: time.Now().UTC(), Sources: map[string]sourceRange{}, Definition: r.prog.definition()}
 		changed := false
 		ends, err := r.latest(ctx)
 		if err != nil {
@@ -1023,7 +1029,7 @@ func (r *runner) plan(ctx context.Context) (*offsetRecord, error) {
 			}
 			rec.Sources[src.Name()] = sourceRange{From: from, To: ends[i]}
 		}
-		if !changed && r.recompute == nil {
+		if !changed && r.recompute == nil && r.superseded <= r.epoch {
 			return nil, nil
 		}
 		widen, breaking, err := r.sourceSchemaEvents(ctx, rec)
@@ -1458,7 +1464,11 @@ func (r *runner) executeNormal(ctx context.Context, rec offsetRecord) (*dataflow
 	if err := r.hook(hookAfterExec, rec.Epoch); err != nil {
 		return nil, nil, err
 	}
-	tables, err := r.commitTables(ctx, rec.Epoch, func(t dataflow.Table) any { return res.Output(t.ID()) })
+	changes, err := r.withLeftovers(ctx, rec.Epoch, res)
+	if err != nil {
+		return nil, nil, err
+	}
+	tables, err := r.commitTables(ctx, rec.Epoch, changes)
 	return res, tables, err
 }
 
@@ -1645,12 +1655,12 @@ func auditEvents(staged []*Staged) []TableEvent {
 }
 
 // openQuarantine opens a writer for the quarantine table of every table
-// that held rows back in this epoch. Nothing is opened for a table that
-// held none, so a pipeline that never quarantines a row writes no
-// quarantine table at all.
+// that held rows back in this epoch, or that may hold rows of an epoch
+// this one supersedes. Nothing is opened for another table, so a pipeline
+// that never quarantines a row writes no quarantine table at all.
 func (r *runner) openQuarantine(ctx context.Context, tables []dataflow.Table, staged []*Staged) error {
 	for i, gated := range tables {
-		if staged[i] == nil || (len(staged[i].held) == 0 && !r.recomputing[gated.Name()]) {
+		if staged[i] == nil || !r.writesQuarantine(staged[i], gated.Name()) {
 			continue
 		}
 		if _, err := r.quarantineWriter(ctx, gated); err != nil {
@@ -1658,6 +1668,12 @@ func (r *runner) openQuarantine(ctx context.Context, tables []dataflow.Table, st
 		}
 	}
 	return nil
+}
+
+// writesQuarantine reports whether the epoch may change the quarantine
+// table of the named table.
+func (run *runner) writesQuarantine(staged *Staged, name string) bool {
+	return len(staged.held) > 0 || run.recomputing[name] || staged.Epoch > run.epoch+1
 }
 
 // quarantineWriter returns the writer of a table's quarantine table,
@@ -1702,7 +1718,7 @@ func (r *runner) commitTableTimed(ctx context.Context, epoch uint64, t dataflow.
 	// of the two tables never sees an epoch's let-through rows without the
 	// rows it held back. Both commits are idempotent by epoch, and neither
 	// counts until the commit record names the epoch.
-	if len(staged.held) > 0 || r.recomputing[t.Name()] {
+	if r.writesQuarantine(staged, t.Name()) {
 		version, err := r.commitQuarantine(ctx, epoch, t, staged)
 		if err != nil {
 			return te, err
@@ -1715,7 +1731,10 @@ func (r *runner) commitTableTimed(ctx context.Context, epoch uint64, t dataflow.
 	var committed bool
 	var err error
 	if b, ok := delta.(dataflow.RowBatch); ok {
-		te.schema = b.Schema
+		if b, err = r.fitStored(ctx, t.Location(), t.Name(), epoch, b); err != nil {
+			return te, err
+		}
+		delta, te.schema = b, b.Schema
 		if te.Rows > 0 || (b.Schema != nil && !b.Schema.Equal(r.meta[t.Name()].Schema)) {
 			err = guard("table "+t.Name()+": commit", func() (err error) {
 				v, committed, err = w.CommitRows(ctx, epoch, b.Schema, b.Rows)
@@ -1808,13 +1827,25 @@ func (r *runner) commitQuarantine(ctx context.Context, epoch uint64, gated dataf
 			return 0, fmt.Errorf("table %s: read quarantine table: %w", gated.Name(), err)
 		}
 		batch = zset.Consolidate(zset.Concat(zset.Consolidate(batch), zset.Negate(stored)))
+	} else {
+		left, err := r.leftover(ctx, writer, QuarantineLocation(gated.Location()), name, epoch)
+		if err != nil {
+			return 0, err
+		}
+		if len(left.Rows) > 0 {
+			batch = zset.Consolidate(zset.Concat(batch, left.Rows))
+		}
 	}
 	if len(batch) == 0 {
 		return 0, nil
 	}
+	change, err := r.fitStored(ctx, QuarantineLocation(gated.Location()), name, epoch, dataflow.RowBatch{Schema: schema, Rows: batch})
+	if err != nil {
+		return 0, err
+	}
 	var version int64
 	err = guard("table "+name+": commit", func() (err error) {
-		version, _, err = writer.CommitRows(ctx, epoch, schema, batch)
+		version, _, err = writer.CommitRows(ctx, epoch, change.Schema, change.Rows)
 		return err
 	})
 	if err != nil {

@@ -785,6 +785,14 @@ func (r *runner) recomputePart(ctx context.Context, rec offsetRecord, prog *prog
 		}
 	}
 
+	for _, t := range g.Tables() {
+		if keep(t.Name()) {
+			if kept[t.Name()], err = r.withLeftover(ctx, t, rec.Epoch, kept[t.Name()]); err != nil {
+				return nil, nil, true, err
+			}
+		}
+	}
+
 	// 2. The recomputed tables run from the beginning, reading the kept
 	// tables' contents after this epoch. The contents are fed in chunks,
 	// one run of the graph per chunk, so that a large table is never held

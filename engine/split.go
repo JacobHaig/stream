@@ -124,6 +124,9 @@ func (run *runner) executeSplit(ctx context.Context, rec offsetRecord, split map
 	if err := run.hook(hookAfterExec, rec.Epoch); err != nil {
 		return nil, nil, err
 	}
+	if err := epoch.each(func(_ int, one *splitTable) error { return one.takeBack(ctx) }); err != nil {
+		return nil, nil, err
+	}
 	tables, err := epoch.commit(ctx)
 	return epoch.graph.Result(), tables, err
 }
@@ -328,6 +331,32 @@ func (one *splitTable) take(ctx context.Context, delta any, ran bool) error {
 	return nil
 }
 
+// takeBack stages the leftover of an epoch that this one supersedes, for
+// the table and its quarantine table (see supersede.go).
+func (one *splitTable) takeBack(ctx context.Context) error {
+	run, name, location := one.epoch.run, one.node.Name(), one.node.Location()
+	if one.epoch.epoch <= run.epoch+1 || !one.dynamic() {
+		return nil
+	}
+	left, err := run.leftover(ctx, run.writers[name], location, name, one.epoch.epoch)
+	if err != nil {
+		return err
+	}
+	if len(left.Rows) > 0 {
+		if err := one.take(ctx, left, false); err != nil {
+			return err
+		}
+	}
+	writer, err := one.openQuarantine(ctx)
+	if err != nil {
+		return err
+	}
+	if left, err = run.leftover(ctx, writer, QuarantineLocation(location), QuarantineName(name), one.epoch.epoch); err != nil || len(left.Rows) == 0 {
+		return err
+	}
+	return one.stageHeld(ctx, left)
+}
+
 // settle adds the parts up, so that the audit sees what would commit.
 func (one *splitTable) settle(ctx context.Context) error {
 	if err := one.rows.settle(ctx); err != nil {
@@ -341,6 +370,18 @@ func (one *splitTable) hold(ctx context.Context, held []QuarantineRow) error {
 	if len(held) == 0 {
 		return nil
 	}
+	schema, err := quarantineSchema(inputSchemaOf(one.node))
+	if err != nil {
+		return permanent(fmt.Errorf("table %s: %w", one.node.Name(), err))
+	}
+	for _, kept := range held {
+		one.heldWeight += kept.Weight
+	}
+	return one.stageHeld(ctx, dataflow.RowBatch{Schema: schema, Rows: quarantineBatch(held)})
+}
+
+// stageHeld stages a change of the quarantine table.
+func (one *splitTable) stageHeld(ctx context.Context, change dataflow.RowBatch) error {
 	if one.quarantine == nil {
 		writer, err := one.openQuarantine(ctx)
 		if err != nil {
@@ -351,14 +392,7 @@ func (one *splitTable) hold(ctx context.Context, held []QuarantineRow) error {
 			return err
 		}
 	}
-	schema, err := quarantineSchema(inputSchemaOf(one.node))
-	if err != nil {
-		return permanent(fmt.Errorf("table %s: %w", one.node.Name(), err))
-	}
-	for _, kept := range held {
-		one.heldWeight += kept.Weight
-	}
-	if err := one.quarantine.add(ctx, dataflow.RowBatch{Schema: schema, Rows: quarantineBatch(held)}); err != nil {
+	if err := one.quarantine.add(ctx, change); err != nil {
 		return fmt.Errorf("table %s: quarantine stage epoch %d: %w", one.node.Name(), one.epoch.epoch, err)
 	}
 	return nil
