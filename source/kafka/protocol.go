@@ -3,8 +3,10 @@ package kafka
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"iter"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -137,7 +139,7 @@ func (src *source) planRange(ctx context.Context, client *kgo.Client, start chec
 
 // Address the leader by topic ID and fetch at an explicit offset. There is
 // no consumer group, auto commit, background prefetch or offset reset.
-func (info metadata) fetch(ctx context.Context, client *kgo.Client, partition int32, next, until, budget int64) ([]*kgo.Record, error) {
+func (info metadata) fetch(ctx context.Context, client *kgo.Client, partition int32, next, until, budget int64) (iter.Seq2[*kgo.Record, error], error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	req := kmsg.NewPtrFetchRequest()
@@ -170,13 +172,38 @@ func (info metadata) fetch(ctx context.Context, client *kgo.Client, partition in
 	if data.LogStartOffset < 0 || data.LogStartOffset > next || data.LastStableOffset < until {
 		return nil, lostRange
 	}
-	opts := kgo.ProcessFetchPartitionOpts{Offset: next, Partition: partition, IsolationLevel: kgo.ReadCommitted(), KeepControlRecords: true}
-	decoded, _ := kgo.ProcessFetchPartition(opts, data, client.OptValue(kgo.WithDecompressor).(kgo.Decompressor), nil)
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
+	return decodeBatches(*data, next, client.OptValue(kgo.WithDecompressor).(kgo.Decompressor)), nil
+}
+
+// Bound decompression to one batch at a time. A fetch can contain many
+// compressed batches and can end with part of the next one. Re-fetch a
+// partial tail at the next expected offset, failing if we made no progress.
+func decodeBatches(data kmsg.FetchResponseTopicPartition, next int64, decompressor kgo.Decompressor) iter.Seq2[*kgo.Record, error] {
+	return func(yield func(*kgo.Record, error) bool) {
+		opts := kgo.ProcessFetchPartitionOpts{Offset: next, Partition: data.Partition, IsolationLevel: kgo.ReadCommitted(), KeepControlRecords: true}
+		remaining := data.RecordBatches
+		progress := false
+		for len(remaining) >= 12 {
+			// The Kafka envelope starts with an int64 offset and int32 length.
+			length := 12 + int64(binary.BigEndian.Uint32(remaining[8:]))
+			if length > int64(len(remaining)) {
+				break
+			}
+			data.RecordBatches, remaining = remaining[:length], remaining[length:]
+			decoded, _ := kgo.ProcessFetchPartition(opts, &data, decompressor, nil)
+			if decoded.Err != nil || len(decoded.Records) == 0 {
+				yield(nil, fmt.Errorf("kafka: invalid batch in partition %d", data.Partition))
+				return
+			}
+			for _, record := range decoded.Records {
+				progress = true
+				if !yield(record, nil) {
+					return
+				}
+			}
+		}
+		if !progress {
+			yield(nil, fmt.Errorf("kafka: missing records at partition %d offset %d", data.Partition, next))
+		}
 	}
-	if decoded.Err != nil || len(decoded.Records) == 0 {
-		return nil, fmt.Errorf("kafka: missing or invalid records at partition %d offset %d", partition, next)
-	}
-	return decoded.Records, nil
 }

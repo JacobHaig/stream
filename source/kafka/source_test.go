@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
@@ -19,7 +21,7 @@ func fixture() broker {
 		if partition == 0 && offset == 3 {
 			return records(3, kmsg.Record{Value: []byte("abc")})
 		}
-		if partition == 0 && offset == 4 {
+		if partition == 0 && (offset == 4 || offset == 5) {
 			return records(4, kmsg.Record{Key: []byte("key")}, kmsg.Record{Value: []byte("future")})
 		}
 		return records(offset, kmsg.Record{Key: []byte{}, Value: []byte{}})
@@ -60,7 +62,7 @@ func TestReplay(t *testing.T) {
 	check(restarted)
 	next := latest(t, restarted, end)
 	delta, err := restarted.Read(ctx, end, next)
-	if err != nil || len(delta.Rows) != 2 || delta.Rows[0].Row.Get(2) != row.Int(5) || delta.Rows[1].Row.Get(2) != row.Int(12) {
+	if err != nil || len(delta.Rows) != 2 || delta.Rows[0].Row.Get(2) != row.Int(5) || delta.Rows[0].Row.Get(4) != row.String("future") || delta.Rows[1].Row.Get(2) != row.Int(12) {
 		t.Fatalf("resume = %v, %v", delta, err)
 	}
 }
@@ -146,5 +148,65 @@ func TestIdentity(t *testing.T) {
 	}
 	if _, err := src.Latest(t.Context(), []byte("{}")); !errors.Is(err, invalidOffset) {
 		t.Fatal("invalid offset accepted")
+	}
+	src.opts = append(src.opts, kgo.Dialer(func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("private-password at private.invalid")
+	}), kgo.RequestRetries(0))
+	if _, err := src.Latest(t.Context(), nil); err == nil || strings.Contains(err.Error(), "private") {
+		t.Fatal("failed dial leaked connection details or was ignored")
+	}
+}
+
+func TestEpochLimits(t *testing.T) {
+	fake := fixture()
+	fake.parts = []position{{11, 11}, {2, 2}}
+	if end := latest(t, fake.source(t), nil); end != nil {
+		t.Fatal("empty input advanced offsets")
+	}
+	fake.parts = []position{{11, 11 + epochRows}, {2, 3}}
+	src := fake.source(t)
+	first := latest(t, src, nil)
+	saved, err := src.decode(first)
+	if err != nil || !slices.Equal(saved.Partitions, []position{{11, 11 + epochRows/2}, {2, 3}}) {
+		t.Fatalf("first range = %v, %v", saved, err)
+	}
+	second := latest(t, src, first)
+	saved, err = src.decode(second)
+	if err != nil || !slices.Equal(saved.Partitions, fake.parts) {
+		t.Fatalf("second range = %v, %v", saved, err)
+	}
+	if _, err := src.Read(t.Context(), second, first); !errors.Is(err, invalidOffset) {
+		t.Fatal("reversed range accepted")
+	}
+	if _, err := src.decode(bytes.Replace(first, []byte(`"First":11,`), nil, 1)); !errors.Is(err, invalidOffset) {
+		t.Fatal("missing start accepted")
+	}
+}
+
+func TestFetchBoundaries(t *testing.T) {
+	fake := fixture()
+	fake.parts = []position{{0, 3}}
+	bad := compressedRecord(1)
+	bad[len(bad)-1] ^= 1
+	fake.fetch = func(int32, int64) []byte { return append(records(0, kmsg.Record{}), bad...) }
+	src := fake.source(t)
+	end := latest(t, src, nil)
+	sample, err := plan.ReadSample(t.Context(), src, 1, 10)
+	if err != nil || !sample.Truncated || len(sample.Batch.Rows) != 1 {
+		t.Fatalf("preview decoded past budget: %v, %v", sample, err)
+	}
+	if _, err := src.Read(t.Context(), nil, end); err == nil {
+		t.Fatal("corrupt second batch accepted")
+	}
+	fake.fetch = func(_ int32, offset int64) []byte {
+		if offset == 0 {
+			pair := append(records(0, kmsg.Record{}), compressedRecord(1)...)
+			return append(pair, records(2, kmsg.Record{})[:25]...)
+		}
+		return records(2, kmsg.Record{})
+	}
+	batch, err := fake.source(t).Read(t.Context(), nil, end)
+	if err != nil || len(batch.Rows) != 3 || batch.Rows[1].Row.Get(4) != row.String("zipped") {
+		t.Fatalf("failed to retry partial batch: %v, %v", batch, err)
 	}
 }

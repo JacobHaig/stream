@@ -1,6 +1,8 @@
 package kafka
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/binary"
 	"hash/crc32"
@@ -126,12 +128,31 @@ func (fake broker) respond(t *testing.T, req kmsg.Request) kmsg.Response {
 }
 
 func records(offset int64, entries ...kmsg.Record) []byte {
+	return encodeBatch(makeBatch(offset, entries...))
+}
+
+func makeBatch(offset int64, entries ...kmsg.Record) kmsg.RecordBatch {
 	batch := kmsg.RecordBatch{FirstOffset: offset, Magic: 2, NumRecords: int32(len(entries)), LastOffsetDelta: int32(len(entries) - 1)}
 	for index, entry := range entries {
 		entry.OffsetDelta = int32(index)
 		entry.Length = int32(len(entry.AppendTo(nil)) - 1)
 		batch.Records = entry.AppendTo(batch.Records)
 	}
+	return batch
+}
+
+func compressedRecord(offset int64) []byte {
+	var body bytes.Buffer
+	writer := gzip.NewWriter(&body)
+	batch := makeBatch(offset, kmsg.Record{Value: []byte("zipped")})
+	writer.Write(batch.Records)
+	writer.Close()
+	batch.Attributes = 1
+	batch.Records = body.Bytes()
+	return encodeBatch(batch)
+}
+
+func encodeBatch(batch kmsg.RecordBatch) []byte {
 	encoded := batch.AppendTo(nil)
 	binary.BigEndian.PutUint32(encoded[8:], uint32(len(encoded)-12))
 	binary.BigEndian.PutUint32(encoded[17:], crc32.Checksum(encoded[21:], crc32.MakeTable(crc32.Castagnoli)))

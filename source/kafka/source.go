@@ -1,6 +1,7 @@
 package kafka
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -75,7 +76,13 @@ func (src *source) decode(data []byte) (checkpoint, error) {
 	if len(data) == 0 {
 		return saved, nil
 	}
-	if json.Unmarshal(data, &saved) != nil || saved.Version != 1 || saved.Source != src.String() || saved.Identity == "" || len(saved.Partitions) == 0 || len(saved.Partitions) > epochRows {
+	if json.Unmarshal(data, &saved) != nil || saved.Version != 1 || saved.Source != src.String() || saved.Identity == "" {
+		return checkpoint{}, invalidOffset
+	}
+	// Missing fields must never silently turn into offset zero. Engine
+	// checkpoints store the exact bytes returned by Latest.
+	encoded, err := json.Marshal(saved)
+	if err != nil || !bytes.Equal(data, encoded) || len(saved.Partitions) == 0 || len(saved.Partitions) > epochRows {
 		return checkpoint{}, invalidOffset
 	}
 	for _, part := range saved.Partitions {
@@ -193,15 +200,15 @@ func (src *source) read(ctx context.Context, client *kgo.Client, end checkpoint,
 			if err != nil {
 				return plan.SampleResult{}, err
 			}
-			for _, record := range records {
+			for record, decodeErr := range records {
 				if err := ctx.Err(); err != nil {
 					return plan.SampleResult{}, err
 				}
-				if next == part.Next {
-					break
+				if decodeErr != nil {
+					return plan.SampleResult{}, decodeErr
 				}
 				size := int64(len(record.Key) + len(record.Value))
-				if maxRows == len(result.Batch.Rows) || maxBytes >= 0 && size > maxBytes-result.Bytes {
+				if maxBytes >= 0 && size > maxBytes-result.Bytes {
 					result.Truncated = true
 					return result, nil
 				}
@@ -215,6 +222,9 @@ func (src *source) read(ctx context.Context, client *kgo.Client, end checkpoint,
 				result.Batch.Rows = append(result.Batch.Rows, zset.Change[row.Row]{Row: value, Weight: 1})
 				result.Bytes += size
 				next++
+				if next == part.Next || maxRows == len(result.Batch.Rows) || maxBytes == result.Bytes {
+					break
+				}
 			}
 		}
 	}
