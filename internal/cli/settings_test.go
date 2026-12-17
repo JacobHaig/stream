@@ -73,11 +73,17 @@ func tableColumns(t *testing.T, dir, name string) []string {
 // satisfies reached, and stops it.
 func serveUntil(t *testing.T, dir, what string, reached func(observe.Pipeline) bool, names ...string) {
 	t.Helper()
+	serveUntilWithFlags(t, dir, nil, what, reached, names...)
+}
+
+func serveUntilWithFlags(t *testing.T, dir string, flags []string, what string, reached func(observe.Pipeline) bool, names ...string) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	stdout, stderr := &syncBuffer{}, &syncBuffer{}
 	code := make(chan int, 1)
-	go func() { code <- Main(ctx, []string{"serve", dir, "--addr", "127.0.0.1:0"}, stdout, stderr) }()
+	args := append([]string{"serve", dir, "--addr", "127.0.0.1:0"}, flags...)
+	go func() { code <- Main(ctx, args, stdout, stderr) }()
 	address := regexp.MustCompile(`dashboard\s+(http://127\.0\.0\.1:\d+/)`)
 	for _, name := range names {
 		waitUntil(t, name+": "+what, 20*time.Second, func() bool {

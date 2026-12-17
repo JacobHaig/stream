@@ -2,15 +2,43 @@ package cli
 
 import (
 	"errors"
+	"flag"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 
 	"github.com/uhstray-io/stream/config"
+	"github.com/uhstray-io/stream/internal/nodemem"
 	"github.com/uhstray-io/stream/internal/sqlproject"
 	"github.com/uhstray-io/stream/server"
 )
+
+// A missing flag inherits memory_limit. An explicit zero turns it off.
+type memoryLimitFlag struct {
+	bytes int64
+	set   bool
+}
+
+func (limit *memoryLimitFlag) register(flags *flag.FlagSet) {
+	const usage = "shared engine target in `bytes` (e.g. 256MiB). Overrides memory_limit in stream.yaml. " +
+		"Zero turns it off (default). Process RSS can exceed the target."
+	flags.Func("memory-limit", usage, func(value string) error {
+		size, err := nodemem.ParseBytes(value)
+		if err != nil {
+			return err
+		}
+		limit.bytes, limit.set = size, true
+		return nil
+	})
+}
+
+func (limit memoryLimitFlag) resolve(configured int64) int64 {
+	if limit.set {
+		return limit.bytes
+	}
+	return configured
+}
 
 // configFile returns the config file that a command argument names: the
 // argument itself when it is a file, or the config file in the folder (see
@@ -56,10 +84,10 @@ func loadConfig(arg string) (*config.Config, error) {
 
 // loadProjectConfig is loadProject for `stream run` and `stream validate`
 // that also reads stream.yaml: arg is a folder or a config file. Without a
-// config file it is loadProject. With one, the pipelines, storage,
-// checkpoints and parallelism come from the config; the flags in o
-// override them (--storage alone also moves the checkpoints to
-// <storage>/_checkpoints, as without a config).
+// config file it is loadProject. With one, the pipelines and memory
+// target come from the config. The flags in o override its storage,
+// checkpoints and parallelism. As without a config, --storage alone
+// also moves the checkpoints to <storage>/_checkpoints.
 func loadProjectConfig(arg string, o loadOptions) (*project, error) {
 	file, err := configFile(arg)
 	if err != nil {
@@ -109,5 +137,6 @@ func loadProjectConfig(arg string, o loadOptions) (*project, error) {
 	for i, pipeline := range out.pipelines {
 		pipeline.trigger, pipeline.fresh = cfg.Pipelines[i].Trigger, cfg.Pipelines[i].Freshness
 	}
+	out.memoryLimit = cfg.MemoryLimit
 	return out, nil
 }

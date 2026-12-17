@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/uhstray-io/stream/config"
+	"github.com/uhstray-io/stream/engine"
 	"github.com/uhstray-io/stream/internal/sqlproject"
 	"github.com/uhstray-io/stream/schedule"
 	"github.com/uhstray-io/stream/storage"
@@ -17,9 +18,9 @@ import (
 // FromConfig returns a server for a resolved config (config.Load or
 // config.Discover): its SQL pipelines with their triggers, storage,
 // checkpoints, listen address, auth token, dashboard and metrics switches,
-// history limits and log settings. opts are applied after the config, so
-// they override it, and may add Go pipelines (Pipeline, Pipelines) to run
-// next to the SQL ones.
+// history limits, memory target and log settings. Options apply after
+// the config, so they override it and may add Go pipelines (Pipeline,
+// Pipelines) to run next to the SQL ones.
 //
 // The SQL files are parsed now: syntax errors, and tables defined in two
 // pipelines, are returned here. Binding errors are returned by Run.
@@ -86,6 +87,7 @@ func configOptions(cfg *config.Config, open storage.Opener) ([]Option, error) {
 		Token(string(cfg.Server.AuthToken)),
 		MaxUpdates(cfg.History.MaxUpdates),
 		Retention(cfg.History.Retention),
+		EngineOptions(engine.MemoryLimit(cfg.MemoryLimit)),
 		Logger(logger),
 	}
 	if cfg.Server.AllowUnauthenticated {

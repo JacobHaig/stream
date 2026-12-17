@@ -12,6 +12,7 @@ import (
 	"github.com/uhstray-io/stream/budget"
 	"github.com/uhstray-io/stream/engine"
 	"github.com/uhstray-io/stream/freshness"
+	"github.com/uhstray-io/stream/internal/membudget"
 	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
@@ -177,6 +178,13 @@ func validate(ctx context.Context, env *Env, dir string, opts validateOptions) e
 		ctx = storage.WithOpener(ctx, pr.opener)
 	}
 	rep := describe(ctx, pr, opts.changes)
+	// Match the engine's startup check once discovery has counted the pipelines.
+	if pr.memoryLimit != 0 {
+		if _, err := membudget.Divide(pr.memoryLimit, len(pr.pipelines), 0); err != nil {
+			rep.Errors = append(rep.Errors, "memory_limit: "+err.Error())
+			rep.OK = false
+		}
+	}
 	freshErrs, freshWarnings := checkFreshness(pr, &rep)
 	if len(freshErrs) > 0 {
 		rep.Errors = append(rep.Errors, freshErrs...)

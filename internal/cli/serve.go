@@ -48,6 +48,8 @@ Exit status: 0 after a clean stop, 1 on errors.`,
 			addr := fs.String("addr", "", "listen `address` (default: server.address of stream.yaml, else 127.0.0.1:8081)")
 			verbose := fs.Bool("v", false, "verbose: log at debug level")
 			capture := fs.Bool("lineage", false, lineageUsage)
+			var memoryLimit memoryLimitFlag
+			memoryLimit.register(fs)
 			return func(ctx context.Context, env *Env, args []string) error {
 				if len(args) > 1 {
 					return usageError("want at most one folder or stream.yaml, got %d arguments", len(args))
@@ -56,18 +58,19 @@ Exit status: 0 after a clean stop, 1 on errors.`,
 				if len(args) == 1 {
 					arg = args[0]
 				}
-				return serve(ctx, env, arg, *addr, *verbose, *capture)
+				return serve(ctx, env, arg, *addr, *verbose, *capture, memoryLimit)
 			}
 		},
 	})
 }
 
-func serve(ctx context.Context, env *Env, arg, addr string, verbose, capture bool) error {
+func serve(ctx context.Context, env *Env, arg, addr string, verbose, capture bool, memoryLimit memoryLimitFlag) error {
 	cfg, err := loadConfig(arg)
 	if err != nil {
 		printErrors(env, env.Stderr, splitErrors(err))
 		return failed
 	}
+	cfg.MemoryLimit = memoryLimit.resolve(cfg.MemoryLimit)
 	if addr != "" {
 		cfg.Server.Address = addr
 		if err := config.CheckServer(cfg.Server); err != nil {

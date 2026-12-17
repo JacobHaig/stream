@@ -32,8 +32,8 @@ func init() {
   name; the engine finds the dependency and runs the pipelines in order.
   Relative paths in the SQL, such as read_files('landing/views/', ...),
   are relative to DIR. With a stream.yaml in DIR (or given instead of
-  DIR), its pipelines, storage, checkpoints and parallelism are used, and
-  the flags override them; its triggers are for 'stream serve'.
+  DIR), its pipelines, storage, checkpoints, memory target and parallelism
+  are used. Flags override the file. Triggers are for 'stream serve'.
 
 Storage
   Tables are stored at <storage>/<table>. The default storage is DIR/_lake
@@ -52,6 +52,7 @@ Modes
 Exit status: 0 on success (and after a clean stop), 1 when a pipeline failed.`,
 		Flags: func(fs *flag.FlagSet) func(context.Context, *Env, []string) error {
 			o := &runOptions{interval: defaultInterval}
+			o.memoryLimit.register(fs)
 			fs.BoolVar(&o.once, "once", false, "process the data that is there, then stop")
 			fs.Var((*continuousFlag)(o), "continuous", "run until stopped, checking sources every `interval` (default 10s)")
 			fs.StringVar(&o.storage, "storage", "", "table storage `URL` (default DIR/_lake)")
@@ -87,6 +88,7 @@ type runOptions struct {
 	refresh       []string
 	adopt         bool
 	parallelism   int
+	memoryLimit   memoryLimitFlag
 	verbose       bool
 	lineage       bool
 }
@@ -163,6 +165,7 @@ func run(ctx context.Context, env *Env, dir string, o *runOptions) error {
 	if o.lineage {
 		eopts = append(eopts, engine.CaptureLineage())
 	}
+	eopts = append(eopts, engine.MemoryLimit(o.memoryLimit.resolve(pr.memoryLimit)))
 	e := engine.New(eopts...)
 	trigger := engine.Triggered()
 	if !o.once {

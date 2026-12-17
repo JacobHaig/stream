@@ -33,6 +33,7 @@ type project struct {
 	root        string // absolute DIR
 	storage     string // tables are at storage/<table>
 	checkpoints string
+	memoryLimit int64 // shared engine target in bytes, zero when off
 	pipelines   []*sqlPipeline
 	locations   map[string]string // table -> its own location, when it has one
 	opener      storage.Opener    // from the config's s3 section; nil: the default
