@@ -70,6 +70,13 @@ func (testCase acidCase) drop(lake *lake, store *crashfs.Store, day int) {
 		testCase.arrive(testCase, lake, store, day)
 		return
 	}
+	// Keep the first file past the watermark's age threshold throughout
+	// the matrix. Otherwise a fresh plan after a pre-plan crash can move
+	// it out of Recent just because the test took longer to run.
+	if day == 0 {
+		dropAged(lake, store, time.Hour, testCase.days[day]...)
+		return
+	}
 	lake.drop(testCase.days[day]...)
 }
 
