@@ -83,7 +83,8 @@ type binder struct {
 	// shown against itemFiles[i].
 	itemFiles []*ast.File
 
-	// srcCtx names read_files sources: <srcCtx>_files, then _files2, ...
+	// srcCtx names the sources of table functions: <srcCtx>_files for
+	// read_files, then _files2, ..., and <srcCtx>_manual for read_manual.
 	srcCtx  string
 	srcSeen map[string]int
 }
@@ -124,20 +125,17 @@ func (b *binder) err() error {
 // errors show the fragment with a caret.
 func fragment(name, src string) *ast.File { return &ast.File{Name: name, Src: src} }
 
-// sourceName returns a fresh name for a read_files source.
-func (b *binder) sourceName() string {
-	return b.nextSourceName("files")
-}
-
-func (binder *binder) nextSourceName(kind string) string {
-	base := binder.srcCtx
+// sourceName returns a fresh name for the source of a table function, from
+// the table or flow that reads it and a suffix for the function.
+func (b *binder) sourceName(suffix string) string {
+	base := b.srcCtx
 	if base == "" {
 		base = "query"
 	}
-	base += "_" + kind
-	binder.srcSeen[base]++
-	if count := binder.srcSeen[base]; count > 1 {
-		return base + itoa(count)
+	base += suffix
+	b.srcSeen[base]++
+	if n := b.srcSeen[base]; n > 1 {
+		return base + itoa(n)
 	}
 	return base
 }

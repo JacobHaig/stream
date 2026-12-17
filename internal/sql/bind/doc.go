@@ -30,4 +30,6 @@
 //   - A table alias equal to the table name is dropped.
 //   - read_files sources are made by Config.Sources, which the Go API uses
 //     too, so ReadFiles in Go and read_files in SQL give the same source.
+//   - read_manual sources with the same rows describe themselves the same
+//     way, however their CSV text is written (see package source/manual).
 package bind

@@ -37,7 +37,7 @@ func (binder *binder) connector(call *ast.TableFunc) plan.Node {
 		binder.fail(call.Pos(), "no source factory configured for "+call.Name, "")
 		return plan.Union{}
 	}
-	name := binder.nextSourceName(strings.TrimPrefix(call.Name, "read_"))
+	name := binder.sourceName("_" + strings.TrimPrefix(call.Name, "read_"))
 	var source plan.Source
 	var err error
 	if call.Name == "read_kafka" {

@@ -7,6 +7,7 @@ import (
 
 	"github.com/uhstray-io/stream/internal/sql/ast"
 	"github.com/uhstray-io/stream/plan"
+	"github.com/uhstray-io/stream/source/manual"
 )
 
 // scope holds the CTEs visible in a query, innermost last.
@@ -481,15 +482,46 @@ func (b *binder) external(pos ast.Pos, loc string) plan.Node {
 	return plan.Scan{Source: src}
 }
 
-// tableFunc binds read_files(path, option => value, ...).
-func (b *binder) tableFunc(r *ast.TableFunc) plan.Node {
-	if r.Name == "read_delta" || r.Name == "read_kafka" {
-		return b.connector(r)
+// tableFunc binds a table function in FROM.
+func (queryBinder *binder) tableFunc(call *ast.TableFunc) plan.Node {
+	switch call.Name {
+	case "read_files":
+		return queryBinder.readFiles(call)
+	case "read_delta", "read_kafka":
+		return queryBinder.connector(call)
+	case "read_manual":
+		return queryBinder.readManual(call)
 	}
-	if r.Name != "read_files" {
-		b.fail(r.Pos(), "unknown table function "+r.Name, DidYouMean(r.Name, []string{"read_files"}))
+	queryBinder.fail(call.Pos(), "unknown table function "+call.Name, DidYouMean(call.Name, []string{"read_files", "read_manual", "read_delta", "read_kafka"}))
+	return plan.Union{}
+}
+
+// readManual binds read_manual('CSV text with a header').
+func (queryBinder *binder) readManual(call *ast.TableFunc) plan.Node {
+	place := call.Pos()
+	var text *ast.Literal
+	if len(call.Args) == 1 {
+		place = call.Args[0].Pos()
+		text, _ = call.Args[0].(*ast.Literal)
+	}
+	if text == nil || text.Kind != ast.LitString {
+		queryBinder.fail(place, "read_manual takes one string, the CSV text with its header", "read_manual('code,name\\nUS,United States')")
 		return plan.Union{}
 	}
+	source, err := manual.New(queryBinder.sourceName("_manual"), text.Value)
+	if err != nil {
+		queryBinder.fail(place, "read_manual: "+err.Error(), "")
+		return plan.Union{}
+	}
+	var scan plan.Node = plan.Scan{Source: source}
+	if call.Alias != nil {
+		scan = queryBinder.alias(scan, call.Alias)
+	}
+	return scan
+}
+
+// readFiles binds read_files(path, option => value, ...).
+func (b *binder) readFiles(r *ast.TableFunc) plan.Node {
 	var url string
 	opts := map[string]string{}
 	for i, a := range r.Args {
@@ -517,7 +549,7 @@ func (b *binder) tableFunc(r *ast.TableFunc) plan.Node {
 		b.fail(r.Pos(), "read_files needs a source factory (bind.Config.Sources)", "")
 		return plan.Union{}
 	}
-	name := b.sourceName()
+	name := b.sourceName("_files")
 	src, err := b.cfg.Sources.ReadFiles(name, url, opts)
 	if err != nil {
 		b.fail(r.Pos(), err.Error(), "")
