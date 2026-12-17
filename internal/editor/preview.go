@@ -18,9 +18,7 @@ type PreviewBudget struct {
 	Rows     int
 	Files    int
 	MaxBytes int64
-	// Show is how many rows the step being looked at lists. The rest of
-	// the steps are sampled more thinly, because they are counts on a
-	// canvas rather than a table a person reads.
+	// Show caps the displayed rows of the focused step and each input.
 	Show int
 }
 
@@ -57,15 +55,19 @@ func PreviewNode(ctx context.Context, document *Document, nodeID string, options
 	if target == nil {
 		return nil, fmt.Errorf("no step %s", nodeID)
 	}
+	// Exclude unrelated branches before ordering and checking fields.
+	// Even a cycle elsewhere must not prevent inspecting this input.
+	wanted := document.ancestorsOf(nodeID)
 	sample := document.bounded(budget)
-	wanted := sample.ancestorsOf(nodeID)
-	generated, err := sample.Generate(Expanded, wanted)
+	sample.Nodes = slices.DeleteFunc(sample.Nodes, func(node *Node) bool { return !wanted[node.NodeID] })
+	sample.Edges = slices.DeleteFunc(slices.Clone(sample.Edges), func(edge Edge) bool { return !wanted[edge.ToNode] })
+	generated, err := sample.Generate(Expanded, nil)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, inspect.DefaultBudget.Timeout)
 	defer cancel()
-	ctx, sources := previewContext(options.readContext(ctx), sample, wanted, budget)
+	ctx, sources := previewContext(options.readContext(ctx), sample, budget)
 	logical, err := options.plan(pipelineName(sample), generated)
 	if err != nil {
 		return nil, err

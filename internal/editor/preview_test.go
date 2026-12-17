@@ -149,3 +149,19 @@ CREATE MATERIALIZED VIEW joined AS SELECT * FROM orders AS left_rows INNER JOIN 
 	}
 	t.Fatal("no join")
 }
+
+func TestPreviewHealthyBranch(t *testing.T) {
+	doc := demo(landing(t))
+	branch(doc, "loop", "loop_filter", "true")
+	edges := append([]Edge(nil), doc.Edges...)
+	report, err := PreviewNode(t.Context(), doc, "n_filt", Options{}, DefaultPreviewBudget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Step(report.Focus).RowsOut != 2 || !reflect.DeepEqual(doc.Edges, edges) {
+		t.Fatal("isolated preview lost rows or changed the document")
+	}
+	if _, err := PreviewNode(t.Context(), doc, "loop_filter", Options{}, DefaultPreviewBudget); err == nil {
+		t.Fatal("preview accepted cycle")
+	}
+}

@@ -23,11 +23,11 @@ type previewSource struct {
 	truncated bool
 }
 
-func previewContext(ctx context.Context, doc *Document, wanted map[string]bool, budget PreviewBudget) (context.Context, map[string]*previewSource) {
+func previewContext(ctx context.Context, doc *Document, budget PreviewBudget) (context.Context, map[string]*previewSource) {
 	open := storage.OpenerFrom(ctx)
 	limits := map[string]int{}
 	for _, node := range doc.Nodes {
-		if node.Kind != "read_files" || !wanted[node.NodeID] {
+		if node.Kind != "read_files" {
 			continue
 		}
 		folder := node.Field("folder")

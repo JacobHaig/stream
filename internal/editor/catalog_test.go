@@ -18,7 +18,13 @@ func TestRegistryRoundTrip(t *testing.T) {
 		&Node{NodeID: "matched", Kind: "join", Fields: fieldsOf("kind", "inner", "on", "left_rows.nodeID = right_rows.ref")},
 		&Node{NodeID: "joined", Kind: "materialized_view", Fields: fieldsOf("name", "joined", "comment", "matches")})
 	doc.Edges[0].FromNode = "raw"
-	doc.Edges = append(doc.Edges, Edge{"n_read", "rows", "raw", "rows"}, Edge{"raw", "rows", "added", "rows"}, Edge{"added", "rows", "picked", "rows"}, Edge{"raw", "rows", "matched", "left"}, Edge{"picked", "rows", "matched", "right"}, Edge{"matched", "rows", "joined", "rows"})
+	doc.Edges = append(doc.Edges,
+		Edge{"n_read", "rows", "raw", "rows"},
+		Edge{"raw", "rows", "added", "rows"},
+		Edge{"added", "rows", "picked", "rows"},
+		Edge{"raw", "rows", "matched", "left"},
+		Edge{"picked", "rows", "matched", "right"},
+		Edge{"matched", "rows", "joined", "rows"})
 	before, err := CompileDraft(t.Context(), doc, Options{})
 	if err != nil {
 		t.Fatal(err)
