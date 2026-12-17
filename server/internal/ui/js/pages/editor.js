@@ -217,6 +217,7 @@ export async function mount(ctx) {
       panel.show(step, lastResult);
     },
     onOpenPanel: editSelection,
+    onTap() { if (narrow.matches) navigation.scrollIntoView({ block: 'nearest' }); },
   });
 
   function editSelection() {

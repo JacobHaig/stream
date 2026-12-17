@@ -313,6 +313,7 @@ export function createCanvas(host, doc, handlers) {
     } else if (dragging) {
       if (event.pointerType === 'touch') readSelection();
       focus(dragging.node.id);
+      if (event.pointerType === 'touch') handlers.onTap?.();
     } else if (connecting) {
       const point = docPoint(event);
       const hit = hitTest(state.doc, point.x, point.y);
