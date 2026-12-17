@@ -57,6 +57,24 @@ func TestRecomputeCrashMatrix(t *testing.T) {
 	}
 }
 
+// TestNewDataOnlyAfterAHalfCommittedRecompute: a recompute is cut off when
+// some tables have it, and the next start has a definition that gives
+// silver new data only. The plan of the recompute does not know of that, so
+// replaying it would rewrite the rows silver is to keep.
+func TestNewDataOnlyAfterAHalfCommittedRecompute(t *testing.T) {
+	setRecompute(t, 20, 6<<10)
+	keepsFrom := func(next *revision) { next.where, next.small, next.keeps = keptRevised.where, keptRevised.small, true }
+	t.Run("another_definition", func(t *testing.T) {
+		recomputeMatrix{define: revisedPipeline, tables: revisedTables, days: recomputeDays()}.run(t, allRevised, allRevised.with(keepsFrom))
+	})
+	// Here the recompute is due to the source alone.
+	for _, shape := range keptShapes {
+		t.Run("widened_"+shape.name, func(t *testing.T) {
+			recomputeMatrix{define: shape.define, tables: shape.tables, days: growths[0].days()}.run(t, firstRevision, keptRevised)
+		})
+	}
+}
+
 // recomputeMatrix is the pipeline a crash matrix runs, and the files of its
 // three epochs.
 type recomputeMatrix struct {
