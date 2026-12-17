@@ -110,6 +110,25 @@ func TestTokenPlaceholder(t *testing.T) {
 	}
 }
 
+func TestMemoryLimit(t *testing.T) {
+	for input, want := range map[string]int64{
+		"": 0, "memory_limit: 0": 0, "memory_limit: 16777216": 16777216,
+		"memory_limit: ${TARGET}": 256 << 20, `{"memory_limit":"2GiB"}`: 2 << 30,
+	} {
+		cfg := mustParse(t, input, env("TARGET", "256MiB"))
+		again := mustParse(t, string(cfg.YAML()), env())
+		if cfg.MemoryLimit != want || again.MemoryLimit != want {
+			t.Errorf("%q: got %d, after YAML %d, want %d", input, cfg.MemoryLimit, again.MemoryLimit, want)
+		}
+	}
+	for _, value := range []string{"-1", "1.5GiB", "8PB", "999999999999TiB", "[1]"} {
+		_, err := Parse([]byte("name: test\nmemory_limit: " + value))
+		if err == nil || !strings.Contains(err.Error(), "2:15: memory_limit") {
+			t.Errorf("memory_limit %q: want a located error, got %v", value, err)
+		}
+	}
+}
+
 func TestRoundTrip(t *testing.T) {
 	full := `name: "my lake"
 storage: "s3://lake/shop?region=eu-west-1&endpoint=http://localhost:9000"

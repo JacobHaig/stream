@@ -213,7 +213,7 @@ func (d *decoder) list(n *node, what string) []string {
 }
 
 func (d *decoder) config(n *node, c *Config) {
-	known := []string{"name", "storage", "checkpoints", "s3", "server", "history", "log", "freshness", "defaults", "pipelines"}
+	known := []string{"name", "storage", "checkpoints", "memory_limit", "s3", "server", "history", "log", "freshness", "defaults", "pipelines"}
 	// defaults is decoded first: pipelines inherit it wherever it is.
 	if n.kind == mapNode {
 		if v := n.get("defaults"); v != nil {
@@ -231,6 +231,15 @@ func (d *decoder) config(n *node, c *Config) {
 		case "checkpoints":
 			if d.str(v, key, &c.Checkpoints); c.Checkpoints != "" {
 				d.checkLocation(v, key, c.Checkpoints)
+			}
+		case "memory_limit":
+			if text, ok := d.scalar(v, key); ok {
+				size, err := nodemem.ParseBytes(text)
+				if err != nil {
+					d.errorf(v, "%s: %v", key, err)
+					return
+				}
+				c.MemoryLimit = size
 			}
 		case "s3":
 			d.s3(v, &c.S3)

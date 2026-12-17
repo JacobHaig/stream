@@ -26,6 +26,7 @@ func (c *Config) YAML() []byte {
 	}
 	w(0, "storage", quote(c.Storage))
 	w(0, "checkpoints", quote(c.Checkpoints))
+	w(0, "memory_limit", strconv.FormatInt(c.MemoryLimit, 10))
 	if !c.S3.IsZero() {
 		section("s3")
 		w(1, "endpoint", quote(c.S3.Endpoint))

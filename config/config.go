@@ -12,6 +12,7 @@
 //	name: shop                         # default: the name of the folder
 //	storage: ./_lake                   # tables; a local path or s3://bucket/prefix
 //	checkpoints: ./_lake/_checkpoints  # default: <storage>/_checkpoints
+//	memory_limit: 256MiB               # shared engine target, default 0 (off)
 //
 //	s3:                                # for s3:// storage and checkpoints
 //	  endpoint: http://localhost:9000  # default: AWS_ENDPOINT_URL_S3, AWS_ENDPOINT_URL, AWS
@@ -94,6 +95,17 @@
 // $${ writes a literal ${. Durations are written like 500ms, 10s, 5m, 2h,
 // 7d or 1h30m. Unknown keys are errors.
 //
+// memory_limit sets a target for operator state and running epochs across
+// all pipelines. Process RSS can exceed it. Each file source uses the
+// smaller of its own ingestion.memory_bound (automatic if omitted) and
+// its share of the target. Keep the target and pipeline count stable when
+// replaying damaged input with segment or file skips, since piece sizes
+// can change which rows are skipped.
+//
+// Both stream run and stream serve accept --memory-limit to override
+// the file. For example, stream run . --once --memory-limit 1GiB raises
+// the example target, and stream serve . --memory-limit 0 disables it.
+//
 // Without a config file, Discover uses the folder layout alone: the folder
 // and each folder below it that holds .sql files is one pipeline named after
 // the folder, and folders whose names start with "_" or "." are skipped.
@@ -143,6 +155,9 @@ type Config struct {
 	// Checkpoints is where checkpoints and event logs live. Default:
 	// <Storage>/_checkpoints.
 	Checkpoints string
+
+	// MemoryLimit is the engine's shared target in bytes. Zero disables it.
+	MemoryLimit int64
 
 	S3        S3
 	Server    Server
