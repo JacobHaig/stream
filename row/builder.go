@@ -160,34 +160,37 @@ func (b *Builder) Get(i int) Value {
 
 // Row returns the row built so far and resets the builder. It allocates
 // once, for the row.
-func (b *Builder) Row() Row {
-	n := b.n
-	for n > 0 && b.slots[n-1].kind == KindNull {
+func (b *Builder) Row() Row { return b.build(nil) }
+
+// build is Row with the result built in arena, unless that is nil.
+func (builder *Builder) build(arena *Arena) Row {
+	n := builder.n
+	for n > 0 && builder.slots[n-1].kind == KindNull {
 		n--
 	}
 	if n == 0 {
-		b.Reset()
+		builder.Reset()
 		return Row{}
 	}
 	plen := 0
-	for _, s := range b.slots[:n] {
+	for _, s := range builder.slots[:n] {
 		if s.kind != KindNull {
 			plen += int(s.end - s.start)
 		}
 	}
-	e := newEncoder(n, plen)
-	for _, s := range b.slots[:n] {
+	e := newEncoder(arena, n, plen)
+	for _, s := range builder.slots[:n] {
 		if s.kind == KindNull {
 			e.put(KindNull, "")
 			continue
 		}
-		p := b.data[s.start:s.end]
+		p := builder.data[s.start:s.end]
 		e.buf[e.tags+e.col] = byte(s.kind)
 		copy(e.buf[e.dat+e.pos:], p)
 		e.pos += len(p)
 		putUint(e.buf[e.offs+e.col*e.w:], e.w, e.pos)
 		e.col++
 	}
-	b.Reset()
+	builder.Reset()
 	return e.row()
 }

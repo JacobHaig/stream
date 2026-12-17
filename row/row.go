@@ -313,10 +313,17 @@ type encoder struct {
 	col             int
 }
 
-func newEncoder(n, plen int) encoder {
+// newEncoder returns an encoder for a row built in arena, or in memory of
+// its own when arena is nil.
+func newEncoder(arena *Arena, n, plen int) encoder {
 	w := widthFor(n, plen)
 	size := 1 + w + n + n*w + plen
-	e := encoder{buf: make([]byte, size), w: w, n: n}
+	e := encoder{w: w, n: n}
+	if arena == nil {
+		e.buf = make([]byte, size)
+	} else {
+		e.buf = arena.take(size)
+	}
 	e.buf[0] = byte(w)
 	putUint(e.buf[1:], w, n)
 	e.tags = 1 + w
@@ -339,11 +346,14 @@ func (e *encoder) row() Row { return Row{enc: unsafe.String(&e.buf[0], len(e.buf
 // order: position j of the result is r.Get(positions[j]). It allocates once,
 // and not at all when the result is r itself (for example positions
 // 0, 1, ..., k-1 with k >= r.Len()).
-func Project(r Row, positions []int) Row {
-	if r.enc == "" {
+func Project(r Row, positions []int) Row { return project(nil, r, positions) }
+
+// project is Project with the result built in arena, unless that is nil.
+func project(arena *Arena, source Row, positions []int) Row {
+	if source.enc == "" {
 		return Row{}
 	}
-	w, n := header(r.enc)
+	w, n := header(source.enc)
 	if len(positions) >= n {
 		identity := true
 		for j, p := range positions {
@@ -353,7 +363,7 @@ func Project(r Row, positions []int) Row {
 			}
 		}
 		if identity {
-			return r
+			return source
 		}
 	}
 	// Pass 1: the last non-null output position and the payload length.
@@ -365,7 +375,7 @@ func Project(r Row, positions []int) Row {
 		if p >= n {
 			continue
 		}
-		k, pay := span(r.enc, w, n, p)
+		k, pay := span(source.enc, w, n, p)
 		if k != KindNull {
 			outN = j + 1
 			plen += len(pay)
@@ -374,13 +384,13 @@ func Project(r Row, positions []int) Row {
 	if outN == 0 {
 		return Row{}
 	}
-	e := newEncoder(outN, plen)
+	e := newEncoder(arena, outN, plen)
 	for _, p := range positions[:outN] {
 		if p >= n {
 			e.put(KindNull, "")
 			continue
 		}
-		e.put(span(r.enc, w, n, p))
+		e.put(span(source.enc, w, n, p))
 	}
 	return e.row()
 }
@@ -424,7 +434,7 @@ func Concat(a Row, width int, b Row) Row {
 		aw, _ = header(a.enc)
 		plen += len(a.enc) - (1 + aw + an + an*aw)
 	}
-	e := newEncoder(width+bn, plen)
+	e := newEncoder(nil, width+bn, plen)
 	for i := range an {
 		e.put(span(a.enc, aw, an, i))
 	}
