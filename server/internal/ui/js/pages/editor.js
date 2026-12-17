@@ -12,6 +12,7 @@ import { confirmDialog, highlightSQL, icon, toast } from '../components.js';
 import { NODE_WIDTH, NODE_HEIGHT, setCatalog, kinds, nodeById, kindOf, editable, summary } from '../editor/model.js';
 import { commands } from '../editor/commands.js';
 import { createCanvas } from '../editor/canvas.js';
+import { reviewConflict } from '../editor/conflicts.js';
 import { createChanges } from '../editor/changes.js';
 import { createPanel } from '../editor/panel.js';
 import { inspector } from '../inspect.js';
@@ -26,7 +27,8 @@ export async function mount(ctx) {
   const catalog = await api.get('/api/editor/catalog');
   setCatalog(catalog);
   const deployable = catalog.deployable === true && editable();
-  const loaded = await api.get('/api/editor/document/' + encodeURIComponent(pipeline));
+  const documentPath = '/api/editor/document/' + encodeURIComponent(pipeline);
+  const loaded = await api.get(documentPath);
   const { revision: opened = '', ...document } = loaded;
   let revision = opened;
   let savedText = JSON.stringify(document);
@@ -96,15 +98,14 @@ export async function mount(ctx) {
   const paletteDock = dock('palette', 'left', 'Palette', palette);
   const panelDock = dock('panel', 'right', 'Step', panelHost);
   const download = h('button', { class: 'btn primary', onclick: downloadDraft }, 'Download draft');
-  const reload = h('button', { class: 'btn', onclick: async () => {
-    if (!dirty() || await confirmDialog('Reload saved pipeline?', 'Your unsaved edits will be discarded.', 'Reload', true)) {
-      savedText = JSON.stringify(canvas.state.doc);
-      window.location.reload();
-    }
-  } }, 'Reload saved version');
+  const compare = h('button', { class: 'btn', id: 'ed-compare-btn', onclick: () => recover(false) }, 'Compare edits');
+  const reload = h('button', { class: 'btn', onclick: () => recover(true) }, 'Reload saved version');
+  const recoveryError = h('div', { role: 'alert' });
+  const conflictTitle = h('strong');
   const conflict = h('div', { class: 'warn-box', role: 'alert', hidden: true },
-    h('strong', null, 'This pipeline changed on disk. '), 'Your edits are still here. Download your draft before reloading to keep your edits.',
-    h('div', { class: 'row', style: { marginTop: '8px', flexWrap: 'wrap' } }, reload, download));
+    h('div', null, conflictTitle,
+      'Your draft is still here. Compare edits to keep changes from both versions.', recoveryError),
+    h('div', { class: 'row', style: { flexWrap: 'wrap' } }, download, compare, reload));
   el.append(bar, conflict, h('div', { class: 'ed-body' }, paletteDock.el, h('div', { class: 'ed-middle' }, stage, bottom), panelDock.el));
 
   // ---- palette -------------------------------------------------------
@@ -228,17 +229,16 @@ export async function mount(ctx) {
   // ---- validation ----------------------------------------------------
 
   let lastResult = null;
-  let inFlight = false;
-  let again = false;
+  let validation;
   let generation = 0;
 
   async function validate() {
     if (destroyed) return;
     const checking = generation;
-    if (inFlight) { again = true; return; }
-    inFlight = true;
+    validation?.abort();
+    validation = new AbortController();
     try {
-      const result = await api.post('/api/editor/validate', { document: canvas.state.doc });
+      const result = await api.post('/api/editor/validate', { document: canvas.state.doc }, { signal: validation.signal });
       if (destroyed || checking !== generation) return;
       lastResult = result;
       canvas.setValidation(result);
@@ -249,14 +249,12 @@ export async function mount(ctx) {
       if (destroyed || checking !== generation) return;
       health.textContent = 'Check failed';
       say('Could not check the pipeline: ' + error.message);
-    } finally {
-      inFlight = false;
-      if (again) { again = false; validate(); }
     }
   }
   const validateSoon = debounce(validate, 180);
   function schedule() {
     ++generation;
+    validation?.abort();
     health.disabled = true;
     health.className = 'badge sem-waiting';
     health.textContent = 'Checking…';
@@ -412,11 +410,59 @@ export async function mount(ctx) {
   }
   window.addEventListener('beforeunload', warnBeforeLeaving);
 
-  function showConflict() {
+  function showConflict(message = 'This pipeline changed on disk.') {
+    conflictTitle.textContent = message + ' ';
     conflict.hidden = false;
     saveButton.disabled = true;
-    changes.invalidate('This pipeline changed on disk. Download your draft before reloading.');
-    say('Changes on disk');
+    changes.invalidate('Compare edits or reload the saved version before deploying.');
+    say(message);
+  }
+
+  async function recover(discard) {
+    compare.disabled = reload.disabled = true;
+    recoveryError.textContent = '';
+    try {
+      const response = await api.get(documentPath);
+      if (destroyed) return;
+      const { revision: latest = '', ...saved } = response;
+      if (saved.pipeline !== pipeline || saved.schema_version !== document.schema_version ||
+          !Array.isArray(saved.nodes) || !Array.isArray(saved.edges) || (!latest && saved.nodes.length)) {
+        throw Error('Could not verify the saved document.');
+      }
+      const snapshot = JSON.stringify(canvas.state.doc);
+      async function apply(next, active) {
+        const current = await api.get(documentPath);
+        if (destroyed || !active()) return;
+        if ((current.revision || '') !== latest || snapshot !== JSON.stringify(canvas.state.doc)) {
+          throw Error('The file or draft changed again. Close this comparison and try again.');
+        }
+        const selected = canvas.state.selected;
+        revision = latest;
+        savedText = JSON.stringify(saved);
+        conflict.hidden = true;
+        saveButton.disabled = false;
+        lastResult = null;
+        clear(sqlBox);
+        canvas.setDocument(next);
+        canvas.select(nodeById(next, selected)?.id || null);
+        if (!canvas.state.selected) canvas.home();
+        schedule();
+        changes.invalidate('Check changes again before deploying.');
+        say(dirty() ? 'Draft updated. Your changes are unsaved.' : 'Loaded the saved version.');
+        requestAnimationFrame(() => { if (!destroyed) saveButton.focus(); });
+      }
+      if (discard) {
+        if (dirty() && !await confirmDialog('Reload saved pipeline?',
+          'This discards your unsaved edits and resets undo history.', 'Reload', true)) return;
+        await apply(saved, () => true);
+      } else {
+        reviewConflict(el, JSON.parse(savedText), JSON.parse(snapshot), saved, apply);
+      }
+    } catch (error) {
+      recoveryError.textContent = 'Your draft is unchanged. ' + error.message;
+    } finally {
+      compare.disabled = reload.disabled = false;
+    }
   }
 
   async function downloadDraft() {
@@ -424,7 +470,7 @@ export async function mount(ctx) {
     let sql;
     try {
       const result = await api.post('/api/editor/validate', { document: JSON.parse(draft) });
-      sql = result.sql;
+      if (!result.problems?.length) sql = result.sql;
     } catch {
       // The canvas can still be recovered when the server is offline.
     }
@@ -478,13 +524,17 @@ export async function mount(ctx) {
       } else if (error.status === 409) {
         say('Fix the problems before saving.');
         toast(error.message, true);
+      } else if (!error.status || error.status >= 500) {
+        showConflict('Save not confirmed. Compare with disk before retrying.');
+        recoveryError.textContent = error.message;
+        download.focus();
       } else toast('Could not save: ' + error.message, true);
     } finally {
       saving = false;
       changes.busy(false);
       saveButton.disabled = !conflict.hidden;
       reload.disabled = false;
-      if (incoming && incoming !== revision) showConflict();
+      if (incoming && incoming !== revision && conflict.hidden) showConflict();
       incoming = null;
     }
   }
@@ -511,6 +561,7 @@ export async function mount(ctx) {
       destroyed = true;
       window.removeEventListener('beforeunload', warnBeforeLeaving);
       window.removeEventListener('keydown', shortcut);
+      validation?.abort();
       canvas.destroy();
       rows.destroy();
       changes.destroy();

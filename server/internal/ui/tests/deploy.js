@@ -1,5 +1,6 @@
 // Exercise the mounted page, including the real JSON client and SSE parser.
 // No fixture requests leave the page.
+import { compareSteps } from '../js/editor/conflicts.js';
 import { mount } from '../js/pages/editor.js';
 import { startLive } from '../js/api.js';
 
@@ -14,6 +15,8 @@ const catalog = { editable: true, kinds: [{
 const draft = { pipeline, revision: 'original', schema_version: 1, edges: [], nodes: [
   { id: 'output', kind: 'table', fields: { name: table }, position: { x: 40, y: 40 } },
 ] };
+let onDisk = draft;
+let saveReply;
 const saved = { pipeline, path: 'orders/orders.sql', sql: 'SELECT country FROM orders', revision: 'deployed' };
 const calls = [];
 let comparison = { changes: [{ table, decision: 'recompute', reason: 'Filter changed' }] };
@@ -21,17 +24,23 @@ const accepted = { ...saved, update_id: '10' };
 let deploy = () => Response.json(accepted);
 let detail = { pipeline, id: '10', state: 'completed' };
 const lookups = [];
+const withheld = new Map();
 window.fetch = async (path, options) => {
+  const pending = withheld.get(path);
+  if (pending) {
+    pending.signal = options.signal;
+    return pending.promise;
+  }
   const body = options.body && JSON.parse(options.body);
   switch (path.split('?')[0]) {
     case '/api/editor/catalog': return Response.json(catalog);
-    case '/api/editor/document/orders': return Response.json(draft);
+    case '/api/editor/document/orders': return onDisk instanceof Response ? onDisk : Response.json(onDisk);
     case '/api/editor/validate': return Response.json({ nodes: {}, problems: [], took_ms: 1, sql: saved.sql });
     case '/api/editor/changes': return Response.json(await comparison);
     case '/api/editor/save':
     case '/api/editor/deploy':
       calls.push({ path, body });
-      return path.endsWith('/save') ? Response.json({ ...saved, revision: 'saved' }) : deploy();
+      return path.endsWith('/save') ? saveReply || Response.json({ ...saved, revision: 'saved' }) : deploy();
     default:
       lookups.push(path);
       if (!path.startsWith('/api/pipelines/orders/updates/')) throw Error('Unexpected request ' + path);
@@ -178,6 +187,138 @@ async function recovery() {
   await until(() => changes().textContent.includes('Completed'), 10000);
 }
 
+function mergeChecks() {
+  const base = { nodes: ['left', 'right', 'join'].map(id => ({ ...structuredClone(draft.nodes[0]), id })),
+    edges: ['left', 'right'].map(from => ({ from, from_port: 'rows', to: 'join', to_port: from })) };
+  const mine = structuredClone(base), other = structuredClone(base);
+  mine.nodes[0].fields.name = 'first';
+  other.nodes[1].fields.name = 'second';
+  const mixed = compareSteps(base, mine, other).resolve(new Map());
+  assert(mixed.nodes[0].fields.name === 'first' && mixed.nodes[1].fields.name === 'second', 'Combine two independent edits');
+  assert(!compareSteps(base, mine, mine).conflicts.length, 'Identical replay');
+  mine.edges[0].from = 'right';
+  other.edges[1].from = 'left';
+  const ports = compareSteps(base, mine, other);
+  assert(ports.conflicts.length === 1 && ports.conflicts[0].id === 'join', 'Inputs belong to the join');
+  assert(ports.resolve(new Map([['join', 'mine']])).edges.every(edge => edge.from === 'right'), 'Keep both chosen ports');
+  other.nodes.shift();
+  other.edges = [];
+  assert(compareSteps(base, mine, other).conflicts.some(step => step.id === 'left'), 'Deletion versus edit');
+  const removed = compareSteps(base, mine, { nodes: [], edges: [] });
+  assert(removed.resolve(new Map([['pipeline', 'mine']])) === mine, 'Recover a deleted pipeline as a complete draft');
+}
+
+async function replacedDraft() {
+  await open(true);
+  const requests = ['validate', 'changes', 'preview'].map(name => {
+    const pending = Promise.withResolvers();
+    withheld.set('/api/editor/' + name, pending);
+    return pending;
+  });
+  emit('saved', { revision: 'newer' });
+  edit('pending');
+  find('#ed-preview-btn').click();
+  find('#ed-check-btn').click();
+  await until(() => requests.every(item => item.signal));
+  withheld.clear();
+  find('#ed-compare-btn').click();
+  await until(() => find('.ed-merge .primary'));
+  find('.ed-merge .primary').click();
+  await until(() => find('.warn-box').hidden);
+  assert(requests.every(item => item.signal.aborted), 'Abort validation, comparison and preview on replacement');
+  for (const pending of requests) pending.resolve(Response.json({ error: 'Obsolete response' }, { status: 500 }));
+  await tick();
+  find('#ed-tab-rows').click();
+  assert(!page.el.textContent.includes('Obsolete response'), 'Ignore late checks on the old document');
+}
+
+async function interruptedSave() {
+  await open(true);
+  edit('in_flight');
+  const delayed = Promise.withResolvers();
+  saveReply = delayed.promise;
+  find('#ed-save-btn').click();
+  await until(() => calls.length === 1);
+  edit('typed_during_save');
+  delayed.reject(Error('Lost connection'));
+  await until(() => find('.warn-box').textContent.includes('Save not confirmed'));
+  saveReply = null;
+  onDisk = { ...calls[0].body.document, revision: 'written' };
+  find('#ed-compare-btn').click();
+  await until(() => find('.ed-merge[open]'));
+  assert(find('.ed-merge').textContent.includes('typed_during_save'), 'Keep edits made after an interrupted save');
+  find('input[value=mine]').click();
+  find('.ed-merge .primary').click();
+  await until(() => find('.warn-box').hidden);
+  assert(calls.length === 1, 'Recovery never retries a write');
+  find('#ed-save-btn').click();
+  await until(() => calls.length === 2);
+  assert(calls[1].body.base_revision === 'written' && calls[1].body.document.nodes[0].fields.name === 'typed_during_save',
+    'Retry with the latest revision and all later edits');
+  onDisk = draft;
+}
+
+async function conflicts() {
+  await open(true);
+  edit('my_output');
+  saveReply = Response.json({ error: 'changed' }, { status: 412 });
+  find('#ed-save-btn').click();
+  await until(() => !find('.warn-box').hidden);
+  saveReply = null;
+  const compare = () => find('#ed-compare-btn').click();
+  const apply = () => find('.ed-merge .primary');
+  const value = () => find('input[data-field=name]').value;
+  onDisk = Response.json({ error: 'Unsupported SQL' }, { status: 422 });
+  compare();
+  await until(() => find('.warn-box').textContent.includes('Unsupported SQL'));
+  assert(value() === 'my_output', 'A broken file cannot replace the draft');
+  onDisk = structuredClone(draft);
+  onDisk.revision = 'other';
+  onDisk.nodes[0].fields.name = 'saved_output';
+  compare();
+  await until(apply);
+  const dialog = find('.ed-merge');
+  assert(dialog.scrollWidth <= dialog.clientWidth && document.documentElement.scrollWidth <= innerWidth, 'Choices fit the screen');
+  assert(apply().disabled && dialog.textContent.includes('saved_output') && dialog.textContent.includes('my_output'), 'Show both values');
+  find('input[value=theirs]').click();
+  onDisk.revision = 'newer';
+  apply().click();
+  await until(() => dialog.textContent.includes('changed again'));
+  dialog.close();
+  await until(() => !find('.ed-merge'));
+  assert(value() === 'my_output' && calls.length === 1, 'Keep edits when the comparison goes stale');
+  compare();
+  await until(apply);
+  find('input[value=theirs]').click();
+  apply().click();
+  await until(() => find('.warn-box').hidden && !find('.ed-merge'));
+  find('#ed-undo-btn').click();
+  assert(value() === 'saved_output' && calls.length === 1, 'Refresh selection and clear undo without saving');
+  edit('edited_again');
+  onDisk.revision = 'latest';
+  onDisk.nodes[0].fields.name = 'saved_again';
+  emit('saved', onDisk);
+  compare();
+  await until(apply);
+  find('input[value=mine]').click();
+  apply().click();
+  await until(() => find('.warn-box').hidden && !find('.ed-merge'));
+  find('#ed-tab-changes').click();
+  assert(value() === 'edited_again' && button().disabled, 'Keep mine requires fresh review');
+  await check();
+  assert(changes().textContent.includes('saved_again') && changes().textContent.includes('edited_again'), 'Review against latest disk');
+  detail = { pipeline, id: '10', state: 'running' };
+  deploy = () => Response.json(accepted);
+  button().click();
+  await until(() => find('#ed-changes a'));
+  assert(calls.at(-1).body.base_revision === 'latest', 'Deploy only against the reviewed revision');
+  emit('saved', { revision: 'later' });
+  emit('update', { id: '10', state: 'failed', error: 'Original update failed' });
+  await until(() => changes().textContent.includes('Original update failed'));
+  assert(find('#ed-changes a').hash === '#/update/orders/10', 'A disk conflict preserves the exact accepted update');
+  onDisk = draft;
+}
+
 async function test() {
   catalog.editable = false;
   await open(true);
@@ -300,6 +441,10 @@ async function test() {
   assert(button().disabled && changes().textContent.includes('Offline'), 'Report an uncertain outcome');
   await outcomes();
   await recovery();
+  mergeChecks();
+  await replacedDraft();
+  await interruptedSave();
+  await conflicts();
   page.destroy();
 }
 

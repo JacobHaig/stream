@@ -640,6 +640,14 @@ pre.code.ed-sql { border: 0; border-radius: 0; margin: 0; padding: var(--space-5
 }
 
 /* Canvas commands and step settings */
+.ed-merge { width: min(620px, 94vw); max-height: 90dvh; overflow: auto; padding: var(--space-5); }
+.ed-merge fieldset { min-width: 0; margin: var(--space-4) 0; padding: var(--space-3); border: 1px solid var(--border); }
+.ed-merge label { display: flex; align-items: flex-start; gap: var(--space-3); cursor: pointer; padding: var(--space-3); }
+.ed-merge label:has(:checked) { background: var(--surface-raised); }
+.ed-merge label span { min-width: 0; }
+.ed-merge pre { white-space: pre-wrap; font-size: var(--text-xs); margin: var(--space-2) 0; }
+.ed-merge details, .ed-merge summary { margin-block: var(--space-4); }
+.ed-merge .btn { min-height: 44px; }
 .ed-command-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--space-4); }
 .ed-commands { width: min(480px, 94vw); }
 .ed-commands .input { width: 100%; }

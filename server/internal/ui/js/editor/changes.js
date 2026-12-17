@@ -99,13 +99,10 @@ export function createChanges(canvas, open, deployment) {
   }
 
   function invalidate(message) {
-    if (message) {
-      if (!request && !watch) return;
-      reset();
-    } else {
-      if (!request) return;
-      clearComparison();
-    }
+    // A change on disk invalidates the review, but an accepted update
+    // still belongs to its exact ID until the next explicit comparison.
+    if (!request && !message) return;
+    clearComparison();
     status.textContent = message || 'Draft edited. Check again to see the latest changes.';
   }
 
@@ -209,7 +206,7 @@ export function createChanges(canvas, open, deployment) {
     const diff = draftDiff(deployment.saved(), draft);
     if (diff) review.append(diff);
     if (deployment.conflicted()) {
-      note.textContent = 'This pipeline changed on disk. Reload before deploying.';
+      note.textContent = 'This pipeline changed on disk. Compare edits before deploying.';
       return;
     }
     if (broken || !changes.length) {
