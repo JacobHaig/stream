@@ -30,6 +30,8 @@ work. A worker report alone does not close a milestone.
 | commit-log | Opus 5.5 | M3 · Verify commit protocol | keys |
 | workflow-qa | Astra 6.3 | M5 · Prove browser deployment | conflicts, reliability, options |
 | guarantees | Opus 5.5 | M2 · Verify declared guarantees | options, memory |
+| lineage repair | Opus 5.5 | M2 · Exclude refused reads from version reports | guarantees |
+| freshness-start | Astra 6.3 | M2 · Check declared freshness before serving | guarantees |
 | release-review | Astra 6.3 | M15 · Audit remaining release gates | workflow-qa, guarantees, commit-log |
 | measure | Opus 5.5 | M3/M4 · Measure against the targets | release-review |
 
