@@ -42,7 +42,7 @@ function fixturePath(p) {
   return FIXTURE_ROOT + clean.split('/').map(encodeURIComponent).join('/') + '.json';
 }
 
-const cache = new Map(); // path -> {t, data}
+const cache = new Map(); // path -> {request, completed}
 
 // In fixture mode the clock is pinned to the recording's "now" before any
 // page computes a relative time.
@@ -54,8 +54,24 @@ function fixtureClock() {
 
 export async function get(path, { maxAge = 0, signal } = {}) {
   if (FIXTURES) await fixtureClock();
-  const c = cache.get(path);
-  if (c && Date.now() - c.t < maxAge) return c.data;
+  // Only share reads that allow caching and have no independent cancellation.
+  if (!maxAge || signal) return read(path, signal);
+  const cached = cache.get(path);
+  if (cached && (cached.completed == null || Date.now() - cached.completed < maxAge)) return cached.request;
+  const entry = { request: read(path) };
+  cache.set(path, entry);
+  try {
+    const data = await entry.request;
+    // Invalidation detaches the entry, even if the response is still in flight.
+    entry.completed = Date.now();
+    return data;
+  } catch (error) {
+    if (cache.get(path) === entry) cache.delete(path);
+    throw error;
+  }
+}
+
+async function read(path, signal) {
   const url = FIXTURES ? fixturePath(path) : path;
   const headers = { Accept: 'application/json' };
   const tk = token();
@@ -74,7 +90,6 @@ export async function get(path, { maxAge = 0, signal } = {}) {
   }
   const data = await res.json();
   if (FIXTURES && data && data.now) setClock(data.now);
-  cache.set(path, { t: Date.now(), data });
   return data;
 }
 
@@ -360,7 +375,8 @@ export async function workloads() {
 
 export async function metrics(sinceMs) {
   const q = sinceMs ? `?since=${new Date(sinceMs).toISOString()}` : '';
-  return get('/api/metrics' + q, { maxAge: 2000 });
+  // The moving start time gives every chart refresh a different URL.
+  return get('/api/metrics' + q);
 }
 
 export async function eventLog({ pipeline: p, limit = 300 } = {}) {

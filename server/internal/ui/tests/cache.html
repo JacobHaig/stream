@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Dashboard API concurrency checks</title>
+<output id="result">Checking…</output>
+<script type="module">
+import { get, invalidate } from '../js/api.js';
+
+const result = document.querySelector('#result');
+const requests = [];
+window.fetch = () => new Promise(resolve => requests.push(resolve));
+function check(condition, message) {
+  if (!condition) throw Error(message);
+}
+
+try {
+  const path = '/api/pipelines';
+  const list = () => get(path, { maxAge: 1500 });
+  const first = list(), shared = list();
+  check(requests.length === 1, 'Duplicate sidebar and page reads');
+  invalidate('/api/');
+  const newer = list();
+  check(requests.length === 2, 'Reused invalidated read');
+  requests[1](Response.json('new'));
+  await newer;
+  requests[0](Response.json('old'));
+  check(await first === 'old' && await shared === 'old', 'Lost a caller');
+  check(await list() === 'new', 'Delayed result overwrote new data');
+
+  invalidate();
+  const failure = list();
+  requests[2](new Response('', { status: 503 }));
+  check(await failure.catch(error => error.status) === 503, 'Missing error');
+  const retry = list();
+  const fresh = get(path);
+  const separate = get(path, { maxAge: 1500, signal: new AbortController().signal });
+  check(requests.length === 6, 'Retry, uncached or cancellable request incorrectly shared');
+  requests.slice(3).forEach(resolve => resolve(Response.json('ok')));
+  await Promise.all([retry, fresh, separate]);
+  result.textContent = 'PASS';
+} catch (error) {
+  result.textContent = 'FAIL ' + error.message;
+  throw error;
+}
+</script>
