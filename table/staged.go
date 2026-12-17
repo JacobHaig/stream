@@ -121,6 +121,11 @@ func (staged *Staged) holdLimit() int64 {
 // there is none. It is how a recompute commits a table that may be larger
 // than memory. The pieces may take rows out again, as long as their sum
 // does not. Call it before the first piece, on a dynamic table.
+//
+// If the table has this epoch already, the difference is with what the
+// epoch before left in it. So it is the same difference again, for a sink
+// that missed the epoch and for a rule that judges it, and Commit writes
+// nothing.
 func (staged *Staged) Replace() { staged.contents = staged.newMerger(0) }
 
 // ReplaceSince is Replace with pieces that are a change to what this writer
@@ -132,17 +137,9 @@ func (staged *Staged) Replace() { staged.contents = staged.newMerger(0) }
 // again. The files both versions name cancel out unread. It fails if the
 // log no longer says what the table held then.
 func (staged *Staged) ReplaceSince(ctx context.Context, epoch uint64) error {
-	tableStore := staged.writer.s
-	then, err := tableStore.offsetAtEpoch(ctx, staged.writer.id, epoch)
+	held, err := staged.writer.s.stateAtEpoch(ctx, staged.writer.id, epoch)
 	if err != nil {
 		return err
-	}
-	held, err := tableStore.stateAt(ctx, then.Version)
-	if err != nil {
-		return err
-	}
-	if held.tableID != then.Table {
-		return tableStore.errorf("the table was dropped and recreated while reading epoch %d", epoch)
 	}
 	staged.Replace()
 	staged.base = held.live
@@ -356,23 +353,25 @@ func (staged *Staged) Settle(ctx context.Context) error {
 }
 
 // settleContents stages the difference between the new contents and what
-// the table holds.
+// the table holds, not counting this epoch if it has it.
 //
 // What the table holds is read under the schema it has, and the new
 // contents under theirs. When a column widened, an Int the table holds is
 // another row than the Float it becomes, so it is written again.
 func (staged *Staged) settleContents(ctx context.Context) error {
 	tableStore := staged.writer.s
-	latest, err := tableStore.latest(ctx)
-	if err != nil {
-		return err
-	}
-	now, err := tableStore.stateAt(ctx, latest)
+	now, err := staged.before(ctx)
 	if err != nil {
 		return err
 	}
 	if now.schema == nil && len(now.live) > 0 {
 		return tableStore.errorf("staged epoch %d: the table is typed (it has no schema), so its contents cannot be replaced with rows", staged.epoch)
+	}
+	// The definition that gave the table its last columns can be gone: an
+	// epoch superseded it. The rows it left are taken out with the columns
+	// they have, and the table keeps its schema (see Writer.schemaFor).
+	if staged.schema == nil || isOlderForm(staged.schema, now.schema) {
+		staged.schema = now.schema
 	}
 	merge := staged.contents
 	take := func(files, other []AddFile, schema *row.Schema, side int) error {
@@ -404,6 +403,26 @@ func (staged *Staged) settleContents(ctx context.Context) error {
 	staged.distinct, staged.replaced = merge.distinct, true
 	staged.contents, staged.base = nil, nil
 	return nil
+}
+
+// isOlderForm reports whether rows of schema given fit the stored schema,
+// and not the other way round.
+func isOlderForm(given, stored *row.Schema) bool {
+	return row.MaxImpact(row.Diff(stored, given)) >= row.ImpactBreaking &&
+		row.MaxImpact(row.Diff(given, stored)) < row.ImpactBreaking
+}
+
+// before returns the table as it is without this epoch.
+func (staged *Staged) before(ctx context.Context) (state, error) {
+	tableStore := staged.writer.s
+	if !staged.isNew {
+		return tableStore.stateAtEpoch(ctx, staged.writer.id, staged.epoch-1)
+	}
+	latest, err := tableStore.latest(ctx)
+	if err != nil {
+		return state{}, err
+	}
+	return tableStore.stateAt(ctx, latest)
 }
 
 // Distinct returns how many different rows the new contents have, after

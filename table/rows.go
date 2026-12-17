@@ -110,22 +110,32 @@ func RowSnapshotAtEpoch(ctx context.Context, location string, writerID WriterID,
 	if err != nil {
 		return nil, nil, err
 	}
-	atEpoch, err := tableStore.offsetAtEpoch(ctx, writerID, epoch)
+	tableState, err := tableStore.stateAtEpoch(ctx, writerID, epoch)
 	if err != nil {
 		return nil, nil, err
-	}
-	tableState, err := tableStore.stateAt(ctx, atEpoch.Version)
-	if err != nil {
-		return nil, nil, err
-	}
-	if tableState.tableID != atEpoch.Table {
-		return nil, nil, tableStore.errorf("the table was dropped and recreated while reading epoch %d", epoch)
 	}
 	rows, err := readRowFiles(ctx, tableStore, tableState.schema, tableState.live, nil)
 	if err != nil {
 		return nil, nil, err
 	}
 	return tableState.schema, zset.Consolidate(rows), nil
+}
+
+// stateAtEpoch returns the table as the writer left it at the end of epoch
+// (see RowSnapshotAtEpoch).
+func (store *store) stateAtEpoch(ctx context.Context, writerID WriterID, epoch uint64) (state, error) {
+	atEpoch, err := store.offsetAtEpoch(ctx, writerID, epoch)
+	if err != nil {
+		return state{}, err
+	}
+	then, err := store.stateAt(ctx, atEpoch.Version)
+	if err != nil {
+		return state{}, err
+	}
+	if then.tableID != atEpoch.Table {
+		return state{}, store.errorf("the table was dropped and recreated while reading epoch %d", epoch)
+	}
+	return then, nil
 }
 
 // offsetAtEpoch returns the table ID and version of the latest commit of writer id

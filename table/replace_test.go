@@ -336,6 +336,98 @@ func TestReplaceSinceCountsTheLostEpochOnce(t *testing.T) {
 	}
 }
 
+// The epoch that is replaced added a column, and the one that replaces it
+// does not have it. The rows with the column are taken out, whether the
+// pieces are the new contents or a change to the old ones.
+func TestReplaceRowsWithMoreColumns(t *testing.T) {
+	wider := row.MustSchema(append(stagedSchema.Columns(), row.Column{Name: "extra", Kind: row.KindInt})...)
+	wide := func(number int64) row.Row { return row.Make(row.Int(number), row.Float(0), row.Int(number)) }
+	for _, hold := range []int64{1, 1 << 30} {
+		for _, whole := range []bool{true, false} {
+			loc := t.TempDir()
+			writer := mustOpen(t, loc, writerA)
+			commitRows(t, writer, 1, stagedSchema, zset.Insert(textRow(1), textRow(2)))
+			commitRows(t, writer, 2, wider, zset.Insert(wide(3), wide(4)))
+			staged := mustStage(t, writer, 3)
+			staged.HoldAtMost(hold)
+			if whole {
+				staged.Replace()
+				mustAddRows(t, staged, stagedSchema, zset.Insert(textRow(1), textRow(2)))
+			} else if err := staged.ReplaceSince(t.Context(), 1); err != nil {
+				t.Fatal(err)
+			}
+			mustAddRows(t, staged, stagedSchema, zset.Insert(textRow(5)))
+			mustFinish(t, staged)
+			if _, got := rowSnapshot(t, loc); !maps.Equal(got, map[row.Row]int64{textRow(1): 1, textRow(2): 1, textRow(5): 1}) {
+				t.Fatalf("whole contents %v under %d bytes: the table holds %v", whole, hold, got)
+			}
+		}
+	}
+}
+
+// An epoch the table has already is staged again for a sink that missed it
+// or a rule that judges it. Both need the difference it made, not the one
+// with what the table holds now, which is none. Nothing is committed twice.
+func TestReplaceAgainGivesTheSameDifference(t *testing.T) {
+	for _, hold := range []int64{pieceHold, 1 << 30} {
+		for _, since := range []bool{false, true} {
+			loc := t.TempDir()
+			writer := mustOpen(t, loc, writerA)
+			rows := func(first, count int64) zset.Batch[row.Row] {
+				var batch zset.Batch[row.Row]
+				for number := range count {
+					batch = append(batch, zset.Change[row.Row]{Row: textRow(first + number), Weight: 1})
+				}
+				return batch
+			}
+			commitRows(t, writer, 1, stagedSchema, rows(0, 200))
+			commitRows(t, writer, 2, stagedSchema, rows(200, 50))
+			var differences [2]map[row.Row]int64
+			for attempt := range differences {
+				staged, isNew, err := writer.Stage(t.Context(), 3)
+				if err != nil || isNew != (attempt == 0) {
+					t.Fatalf("attempt %d: Stage = %v, %v", attempt, isNew, err)
+				}
+				staged.HoldAtMost(hold)
+				if since {
+					if err := staged.ReplaceSince(t.Context(), 1); err != nil {
+						t.Fatal(err)
+					}
+					mustAddRows(t, staged, stagedSchema, rows(220, 200))
+				} else {
+					staged.Replace()
+					mustAddRows(t, staged, stagedSchema, rows(100, 320))
+				}
+				if err := staged.Settle(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				differences[attempt] = map[row.Row]int64{}
+				if err := staged.Review(t.Context(), func(changes zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
+					for _, change := range changes {
+						differences[attempt][change.Row] += change.Weight
+					}
+					return changes, nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if _, committed, err := staged.Commit(t.Context()); err != nil || committed != (attempt == 0) {
+					t.Fatalf("attempt %d: Commit = %v, %v", attempt, committed, err)
+				}
+			}
+			if len(differences[0]) == 0 || !maps.Equal(differences[0], differences[1]) {
+				t.Fatalf("the second attempt differs by %d rows, the first by %d", len(differences[1]), len(differences[0]))
+			}
+			want := zset.ToMap(rows(100, 320))
+			if since {
+				want = zset.ToMap(append(rows(0, 200), rows(220, 200)...))
+			}
+			if _, got := rowSnapshot(t, loc); !maps.Equal(got, want) {
+				t.Fatalf("the table holds %d rows, want %d", len(got), len(want))
+			}
+		}
+	}
+}
+
 // What the table held at the epoch can be gone from the log. Guessing would
 // store rows twice, so the epoch is refused.
 func TestReplaceSinceFailsWithoutTheEpoch(t *testing.T) {
