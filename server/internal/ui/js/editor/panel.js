@@ -115,7 +115,7 @@ export function createPanel(host, handlers) {
     const kind = kindOf(node.kind);
     if (!kind.inputs.length) {
       return h('div', { class: 'ed-columns-in' },
-        h('p', { class: 'ed-over' }, 'This step reads files, so it has no columns coming in.'));
+        h('p', { class: 'ed-over' }, 'This source has no incoming columns.'));
     }
     const wiredTo = handlers.wiredTo(node.id);
     return h('div', { class: 'ed-columns-in ed-inputs' },
@@ -172,6 +172,10 @@ export function createPanel(host, handlers) {
       });
       input.value = node.fields[spec.name] || '';
       row = fieldRowOf(label, input, { help: spec.help, error: problem && problem.message });
+      if (spec.type === 'catalog_table') {
+        input.readOnly = true;
+        row.append(h('button', { class: 'btn', onclick: () => handlers.onSource(node) }, 'Choose table'));
+      }
       if (spec.type === 'folder' && editable()) addFolderBrowser(row, input, spec);
     }
     // The caret is put back after a redraw by looking the field up by

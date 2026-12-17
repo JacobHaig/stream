@@ -56,6 +56,8 @@ export async function mount(ctx) {
           d.format ? h('span', null, 'format ', d.format) : null,
           d.comment ? h('span', { class: 'muted' }, d.comment) : null)),
       h('div', { class: 'actions' },
+        !api.FIXTURES && h('a', { class: 'btn primary',
+          href: '#/editor?source=' + enc([d.catalog, d.schema, d.name].join('.')) }, 'Use in editor'),
         h('a', { class: 'btn', href: `#/catalog?c=${enc(d.catalog)}&s=${enc(d.schema)}` }, 'Schema ' + d.schema),
         d.pipeline ? h('a', { class: 'btn', href: `#/table/${enc(d.pipeline)}/${enc(d.name)}` }, 'Pipeline view') : null));
 

@@ -10,6 +10,7 @@ import { h, clear, debounce } from '../util.js';
 import * as api from '../api.js';
 import { confirmDialog, highlightSQL, icon, toast } from '../components.js';
 import { NODE_WIDTH, NODE_HEIGHT, setCatalog, kinds, nodeById, kindOf, editable, summary } from '../editor/model.js';
+import { sourcePicker } from '../editor/sources.js';
 import { commands } from '../editor/commands.js';
 import { createCanvas } from '../editor/canvas.js';
 import { reviewConflict } from '../editor/conflicts.js';
@@ -110,6 +111,19 @@ export async function mount(ctx) {
 
   // ---- palette -------------------------------------------------------
 
+  const browse = kindOf('read_table');
+  if (browse) palette.append(h('button', { class: 'btn primary', id: 'ed-add-source',
+    onclick: () => openSources() }, icon('plus'), 'Add source'));
+
+  function placeStep(kind, fields) {
+    const view = canvas.state.view;
+    const previous = nodeById(canvas.state.doc, canvas.state.selected);
+    const node = canvas.place(kind,
+      previous ? previous.position.x + NODE_WIDTH + 64 : (stage.clientWidth / 2 - view.panX) / view.zoom - NODE_WIDTH / 2,
+      previous ? previous.position.y : (stage.clientHeight / 2 - view.panY) / view.zoom - NODE_HEIGHT / 2, fields);
+    canvas.focus(node.id);
+  }
+
   const groups = [['source', 'Sources'], ['transform', 'Transforms'], ['sink', 'Outputs']];
   for (const [group, label] of groups) {
     const list = kinds().filter((kind) => kind.group === group);
@@ -120,15 +134,16 @@ export async function mount(ctx) {
         class: 'ed-tool ed-tool-' + group, 'data-kind': kind.name, type: 'button',
         title: kind.help,
       }, icon(group), h('b', null, kind.label), h('i', null, kind.help));
+      if (kind.name === 'read_table') {
+        chip.classList.add('ed-picker-tool');
+        chip.addEventListener('click', () => openSources());
+        palette.append(chip);
+        continue;
+      }
       chip.addEventListener('pointerdown', (event) => startPaletteDrag(event, kind.name));
       chip.addEventListener('click', (event) => {
         if (!event.detail || event.pointerType === 'touch') {
-          const view = canvas.state.view;
-          const previous = nodeById(canvas.state.doc, canvas.state.selected);
-          const node = canvas.place(kind.name,
-            previous ? previous.position.x + NODE_WIDTH + 64 : (stage.clientWidth / 2 - view.panX) / view.zoom - NODE_WIDTH / 2,
-            previous ? previous.position.y : (stage.clientHeight / 2 - view.panY) / view.zoom - NODE_HEIGHT / 2);
-          canvas.focus(node.id);
+          placeStep(kind.name);
           return;
         }
         canvas.arm(kind.name);
@@ -183,17 +198,20 @@ export async function mount(ctx) {
     onOpenPanel() { panelDock.open(); panel.focusFirstField(); },
   });
 
+  function onField(id, field, value) {
+    const node = nodeById(canvas.state.doc, id);
+    // Moving focus to Changes can fire change after the last input.
+    // A duplicate notification must not cancel the check we just started.
+    if (!node || node.fields[field] === value) return;
+    canvas.recordField(id, field, node.fields[field]);
+    node.fields[field] = value;
+    canvas.drawNode(node);
+    schedule();
+  }
+
   const panel = createPanel(panelHost, {
-    onField(id, field, value) {
-      const node = nodeById(canvas.state.doc, id);
-      // Moving focus to Changes can fire change after the last input.
-      // A duplicate notification must not cancel the check we just started.
-      if (!node || node.fields[field] === value) return;
-      canvas.recordField(id, field, node.fields[field]);
-      node.fields[field] = value;
-      canvas.drawNode(node);
-      schedule();
-    },
+    onSource: editing => openSources({ editing }),
+    onField,
     onPreview(id) { preview(id); },
     onDelete(id) { canvas.select(id); canvas.deleteSelected(); },
     onEscape() { canvas.focus(canvas.state.selected); stage.scrollIntoView({ block: 'nearest' }); },
@@ -208,8 +226,33 @@ export async function mount(ctx) {
     },
   });
 
+  function openSources(options) {
+    canvas.arm(null);
+    sourcePicker(el, pipeline, {
+      output: name => canvas.state.doc.nodes.find(node => kindOf(node.kind)?.group === 'sink' &&
+        node.fields.name?.trim().toLowerCase() === name.toLowerCase()),
+      focus(node) {
+        canvas.focus(node.id);
+        stage.scrollIntoView({ block: 'nearest' });
+        say('Add a transform to connect it to ' + node.fields.name + '.');
+      },
+      apply(kind, fields, editing) {
+        if (editing) {
+          for (const [key, value] of Object.entries(fields)) onField(editing.id, key, value);
+          panel.show(editing, lastResult);
+          canvas.focus(editing.id);
+        } else placeStep(kind, fields);
+        panelDock.open();
+        if (kind === 'read_files' && !fields.folder) {
+          panelHost.querySelector('#ed-browse-btn')?.click();
+          panel.focusFirstField();
+        } else stage.scrollIntoView({ block: 'nearest' });
+      },
+    }, options);
+  }
 
   const start = h('button', { class: 'btn ed-start', onclick: () => {
+    if (browse) return openSources();
     paletteDock.open();
     palette.querySelector('.ed-tool')?.click();
   } }, icon('plus'), 'Add a source');
@@ -554,6 +597,10 @@ export async function mount(ctx) {
   }
 
   validate();
+  const search = ctx.query?.get('source');
+  if (browse && search) requestAnimationFrame(() => {
+    if (!destroyed && el.isConnected) openSources({ search });
+  });
 
   return {
     el,

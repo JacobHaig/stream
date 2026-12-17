@@ -344,9 +344,10 @@ export function createCanvas(host, doc, handlers) {
   // place drops a new step. When a step is selected and both ends are
   // free, the new step is wired to it: connecting up is the next thing a
   // person wants, and asking for a second gesture to get it is a tax.
-  function place(kindName, left, top) {
+  function place(kindName, left, top, fields = {}) {
     const spot = clearOf(left, top);
     const node = makeNode(kindName, spot.left, spot.top);
+    Object.assign(node.fields, fields);
     pushUndo(topology());
     const previous = state.selected ? nodeById(state.doc, state.selected) : lastWithFreeOutput();
     state.doc.nodes.push(node);

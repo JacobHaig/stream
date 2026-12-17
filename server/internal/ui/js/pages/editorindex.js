@@ -22,6 +22,10 @@ export async function mount(ctx) {
   }
   const list = h('div', { class: 'ed-index-list', id: 'ed-index-list' });
 
+  const source = ctx.query?.get('source');
+  const canvasLink = name => '#/editor/' + encodeURIComponent(name) + (source ? '?source=' + encodeURIComponent(source) : '');
+  if (source) element.append(h('div', { class: 'sub' }, 'Choose a pipeline to use ', h('b', null, source), ' as a source.'));
+
   const nameBox = h('input', {
     class: 'input', id: 'ed-new-name', placeholder: 'orders_by_country',
     autocomplete: 'off', spellcheck: 'false',
@@ -29,7 +33,7 @@ export async function mount(ctx) {
   const open = () => {
     const name = nameBox.value.trim();
     if (!name) { nameBox.focus(); return; }
-    window.location.hash = '#/editor/' + encodeURIComponent(name);
+    window.location.hash = canvasLink(name);
   };
   // Typing the name of a pipeline that is already here offers it, so the
   // same box starts a new pipeline or opens one. The list is added before
@@ -61,7 +65,7 @@ export async function mount(ctx) {
         'Saved pipelines will appear here.'));
     } else {
       for (const name of names) {
-        list.append(h('a', { class: 'ed-index-item', href: '#/editor/' + encodeURIComponent(name) },
+        list.append(h('a', { class: 'ed-index-item', href: canvasLink(name) },
           h('b', null, name),
           h('span', null, 'Open canvas →')));
       }
