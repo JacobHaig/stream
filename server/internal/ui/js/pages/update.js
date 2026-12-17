@@ -8,7 +8,7 @@ import { meter } from '../charts.js';
 import { renderDAG, nodeTipHTML } from '../dag.js';
 import { gantt, buildTrace, traceGantt } from '../gantt.js';
 import { segmented, kpi, card, sectionMenu, table, stateBadge, causeText, decisionBadge, errorBox, pipelineLink, tableLink, codeBlock, operatorList, tabs, layerChip, kindChip, confirmDialog, toast } from '../components.js';
-import { liveReloader } from './live.js';
+import { liveReloader, repaint } from './live.js';
 
 async function findPipeline(id) {
   const { pipelines } = await api.pipelines();
@@ -35,7 +35,7 @@ export async function mount(ctx) {
     const [u, p, ups] = await Promise.all([api.update(name, id), api.pipeline(name).catch(() => null), api.updates(name, { limit: 200 }).catch(() => ({ updates: [] }))]);
     flowTimes(u);
     currentUpdate = u;
-    paint(u, p, ups.updates);
+    repaint(el, () => paint(u, p, ups.updates));
   }
 
   function showTimeline(update, nextView, flow) {
@@ -61,14 +61,19 @@ export async function mount(ctx) {
 
   function flowDetail(u, f) {
     const tab = flowTab.get(f.table) || 'overview';
-    const setTab = (t) => { flowTab.set(f.table, t); paintTimeline(u); };
+    const setTab = next => {
+      flowTab.set(f.table, next);
+      repaint(timelineHost, () => paintTimeline(u));
+    };
     const box = h('div');
-    box.append(tabs([
+    const strip = tabs([
       { id: 'overview', label: 'Overview' },
       { id: 'operators', label: 'Operators', count: f.operators.length },
       { id: 'plan', label: 'Explain' },
       { id: 'sql', label: 'Definition' },
-    ], tab, setTab));
+    ], tab, setTab);
+    [...strip.children].forEach((button, index) => { button.dataset.focus = f.table + '/' + index; });
+    box.append(strip);
     if (tab === 'overview') {
       const exps = f.expectations;
       box.append(h('div', { class: 'flow-detail' },
@@ -119,7 +124,7 @@ export async function mount(ctx) {
       const untimed = ops.length && !ops.some((o) => o.time_ns != null || o.time_us != null || o.time_ms > 0) && !(u.spans || []).some((sp) => sp.kind === 'operator' && (sp.duration_ns != null || sp.duration_us != null || sp.duration_ms > 0));
       fill(timelineHost, bar,
         untimed ? h('div', { class: 'timing-note' }, h('b', null, 'No operator timing in this update.'), 'Operators show as ◇ markers with the rows they output. Updates from before the engine timed operators have none.') : null,
-        traceGantt(buildTrace(u), { total, collapsed, onToggle: (k) => { if (collapsed.has(k)) collapsed.delete(k); else collapsed.add(k); paintTimeline(u); } }));
+        traceGantt(buildTrace(u), { total, collapsed, onToggle: (k) => { if (collapsed.has(k)) collapsed.delete(k); else collapsed.add(k); repaint(timelineHost, () => paintTimeline(u)); } }));
       return;
     }
     const g = gantt({
@@ -275,7 +280,7 @@ export async function mount(ctx) {
     if (e.status === 404 && name) return { el: notRecorded(name, id) };
     throw e;
   }
-  const live = liveReloader(load, { tick: 0, filter: (ev) => !ev.data || !ev.data.pipeline || ev.data.pipeline === name });
+  const live = liveReloader(load, { host: el, tick: 0, filter: (ev) => !ev.data || !ev.data.pipeline || ev.data.pipeline === name });
   // a running update's elapsed time moves every second
   const t = setInterval(() => { if (!document.hidden && el.querySelector('.live-dur')) live.onLive({ type: 'tick' }); }, 2000);
   return { el, onLive: live.onLive, destroy: () => { live.destroy(); clearInterval(t); } };
@@ -312,9 +317,9 @@ const overheadTitle = (f) => (f.overhead_ms ? `the flow's own work, from its rea
 function notRecorded(name, id) {
   return h('div', { class: 'empty-state' },
     h('h3', null, 'No update recorded'),
-    h('p', null, `Update #${id} of ${name} found nothing to do, so the server did not keep it. Its events are still in the event log.`),
-    h('div', { class: 'row', style: { justifyContent: 'center' } },
-      h('a', { class: 'btn', href: '#/pipeline/' + encodeURIComponent(name) }, 'Open ' + name),
+    h('p', null, `Update #${id} is unavailable for ${name}. Check the event log or choose another update from run history.`),
+    h('div', { class: 'empty-actions' },
+      h('a', { class: 'btn', href: '#/pipeline/' + encodeURIComponent(name) }, 'Open pipeline'),
       h('a', { class: 'btn', href: '#/events?pipeline=' + encodeURIComponent(name) }, 'Event log')));
 }
 

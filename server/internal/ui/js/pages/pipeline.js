@@ -4,8 +4,8 @@ import { h, fill, fmtNum, fmtBytes, fmtDur, fmtAgo, fmtIn, fmtTime, triggerText,
 import * as api from '../api.js';
 import { barChart } from '../charts.js';
 import { renderDAG, nodeTipHTML } from '../dag.js';
-import { kpi, card, sectionMenu, table, stateBadge, causeText, controls, errorBox, pipelineLink, dot, whenCell, budgetCard, budgetBadge, budgetValue, worstLimit, freshnessBadge, worstFreshness } from '../components.js';
-import { liveReloader } from './live.js';
+import { kpi, card, sectionMenu, table, stateBadge, causeText, controls, errorBox, pipelineLink, whenCell, budgetCard, budgetBadge, budgetValue, worstLimit, freshnessBadge, worstFreshness } from '../components.js';
+import { liveReloader, repaint } from './live.js';
 import { inspector } from '../inspect.js';
 
 export async function mount(ctx) {
@@ -21,7 +21,7 @@ export async function mount(ctx) {
   async function load() {
     const [p, ups, all] = await Promise.all([api.pipeline(name), api.updates(name, { limit: 50 }), api.pipelines().catch(() => ({ links: [] }))]);
     const r = reconcile(p, ups.updates);
-    paint(r.p, r.ups, all.links || []);
+    repaint(el, () => paint(r.p, r.ups, all.links || []));
   }
 
   function graphOf(p, links) {
@@ -94,8 +94,9 @@ export async function mount(ctx) {
     }
 
     // updates rail
+    const historyScroll = el.querySelector('.update-list')?.scrollTop || 0;
     const rail = h('div', { class: 'update-list' }, ups.length ? ups.map((u) => h('a', { class: 'uitem', href: `#/update/${encodeURIComponent(name)}/${encodeURIComponent(u.id)}` },
-      dot(u.state),
+      stateBadge(u.state),
       h('span', { class: 't' }, `#${u.id}`, h('span', { class: 'muted', style: { fontWeight: 'var(--weight-regular)', marginLeft: 'var(--space-4)' }, title: u.reason || '' }, causeText(u.cause))),
       h('span', { class: 'r' }, u.state === 'running' ? h('span', { class: 'live-dur' }, fmtDur(now() - u.started) + '…') : fmtDur(u.duration_ms)),
       h('span', { class: 'm' }, h('span', { title: fmtTime(u.started, true) }, fmtAgo(u.started)), h('span', null, `+${fmtNum(u.rows_added)} −${fmtNum(u.rows_removed)}`),
@@ -144,7 +145,8 @@ export async function mount(ctx) {
     const graphCard = card('Pipeline graph', dagBox, { hint: lu ? `Update #${lu.id} · select a table for details` : '', tools: lu ? h('a', { class: 'btn sm', href: `#/update/${encodeURIComponent(name)}/${encodeURIComponent(lu.id)}` }, 'Open update #' + lu.id) : null });
     const inspectorCard = panel && card('Data at a node', panel.el, { flush: true,
       hint: 'Inspect rows without writing data.' });
-    const history = card('Run history', rail, { flush: true, hint: `${ups.length} shown` });
+    const history = card('Run history', rail, { flush: true, hint: `${ups.length} shown`,
+      tools: h('a', { href: '#/events?pipeline=' + encodeURIComponent(name) }, 'Event log') });
     const sources = card('Sources', table(srcCols, p.sources, { records: true, empty: 'No sources.' }), { flush: true, hint: `total backlog ${fmtNum(sum(p.sources, (s) => Math.max(0, s.backlog || 0)))}${sum(p.sources, (s) => s.backlog_bytes || 0) ? ' · ' + fmtBytes(sum(p.sources, (s) => s.backlog_bytes || 0)) : ''}` });
     const budget = budgetCard(p.budget);
     const freshness = p.freshness && p.freshness.length ? card('Freshness', table(freshCols, p.freshness, { records: true, empty: 'No table declares a bound.' }), { flush: true, hint: 'declared bounds and what each table measures' }) : null;
@@ -159,6 +161,7 @@ export async function mount(ctx) {
           h('div', { class: 'stack' }, card('Update duration', durChart), card('Rows added and removed', rowsChart)),
           history),
         sources, budget, freshness, config));
+    rail.scrollTop = historyScroll;
   }
 
   // budgetKPI is the tightest of a pipeline's limits, beside the rest.
@@ -172,7 +175,7 @@ export async function mount(ctx) {
   }
 
   await load();
-  const live = liveReloader(load, { tick: 5000, filter: (ev) => !ev.data || !ev.data.pipeline || ev.data.pipeline === name || ev.type === 'reconnected' });
+  const live = liveReloader(load, { host: el, tick: 5000, filter: (ev) => !ev.data || !ev.data.pipeline || ev.data.pipeline === name || ev.type === 'reconnected' });
   return { el, onLive: live.onLive, destroy: () => { panel?.destroy(); live.destroy(); } };
 }
 

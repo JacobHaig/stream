@@ -104,6 +104,6 @@ export async function mount(ctx) {
       h('div', { class: 'actions' }, reset, pauseBtn)),
     card(null, h('div', null, toolbar(search, pipeSel, typeSel, lvlSel), body), { flush: true }));
   await load();
-  const live = liveReloader(async () => { if (!paused) await load(); }, { minGap: 800 });
+  const live = liveReloader(async () => { if (!paused) await load(); }, { host: el, minGap: 800 });
   return { el, onLive: live.onLive, destroy: live.destroy };
 }

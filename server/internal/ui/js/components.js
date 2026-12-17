@@ -81,12 +81,13 @@ export function sectionMenu() {
         menu.append(button);
       }
       button.textContent = label;
+      target.tabIndex = -1;
       button.onclick = () => {
-        target.tabIndex = -1;
         target.focus({ preventScroll: true });
         target.scrollIntoView({ block: 'start' });
       };
       target.classList.add('section-target');
+      target.dataset.focus = label;
     });
     while (menu.children.length > entries.length) menu.lastChild.remove();
     return menu;
@@ -253,8 +254,17 @@ export function errorBox(title, msg) {
   return h('div', { class: 'error-box' }, h('div', null, h('b', null, title), msg ? h('pre', null, msg) : null));
 }
 
-export function pageError(e) {
+export function pageError(e, retry) {
   const unauth = e && e.status === 401;
+  if (retry && !unauth) {
+    const missing = e?.status === 404;
+    return h('div', { role: 'alert', class: 'card' }, emptyState(
+      missing ? 'This page is unavailable' : 'Could not load this page',
+      e?.message || String(e), [
+        h('button', { class: 'btn primary', onclick: retry }, 'Try again'),
+        h('a', { class: 'btn', href: '#/pipelines' }, 'View pipelines'),
+      ]));
+  }
   return h('div', { class: 'empty-state' },
     h('h3', null, unauth ? 'This server needs a token' : e && e.status === 404 ? 'Not found' : 'Could not load this page'),
     h('p', null, e && e.message ? e.message : String(e)),
@@ -503,10 +513,10 @@ export function controls(p, after) {
   const paused = p.state === 'paused' || p.paused;
   if (api.INFO.read_only) return [h('span', { class: 'badge outline', title: 'This server listens on a network address without a token, so control actions are off.' }, 'Read-only server')];
   return [
-    running ? h('button', { class: 'btn danger', onclick: async () => { if (await confirmDialog('Cancel the running update?', `The update of ${p.name} stops between steps. Committed tables stay exactly-once correct.`, 'Cancel update', true)) run('cancel', 'cancel requested'); } }, icon('stop'), 'Cancel') : null,
-    paused ? h('button', { class: 'btn', onclick: () => run('resume', 'resumed') }, icon('resume'), 'Resume') : h('button', { class: 'btn', onclick: () => run('pause', 'paused') }, icon('pause'), 'Pause'),
-    h('button', { class: 'btn', onclick: async () => { if (await confirmDialog('Full refresh?', `This drops every table of ${p.name}, deletes its checkpoints and recomputes everything from the sources. Downstream pipelines refresh too.`, 'Full refresh', true)) run('full-refresh', 'full refresh started'); } }, icon('refresh'), 'Full refresh'),
-    h('button', { class: 'btn primary', disabled: running || null, onclick: () => run('run', 'update requested') }, icon('play'), 'Run now'),
+    running ? h('button', { 'data-focus': 'cancel', class: 'btn danger', onclick: async () => { if (await confirmDialog('Cancel the running update?', `The update of ${p.name} stops between steps. Committed tables stay exactly-once correct.`, 'Cancel update', true)) run('cancel', 'cancel requested'); } }, icon('stop'), 'Cancel') : null,
+    paused ? h('button', { 'data-focus': 'resume', class: 'btn', onclick: () => run('resume', 'resumed') }, icon('resume'), 'Resume') : h('button', { 'data-focus': 'pause', class: 'btn', onclick: () => run('pause', 'paused') }, icon('pause'), 'Pause'),
+    h('button', { 'data-focus': 'refresh', class: 'btn', onclick: async () => { if (await confirmDialog('Full refresh?', `This drops every table of ${p.name}, deletes its checkpoints and recomputes everything from the sources. Downstream pipelines refresh too.`, 'Full refresh', true)) run('full-refresh', 'full refresh started'); } }, icon('refresh'), 'Full refresh'),
+    h('button', { 'data-focus': 'run', class: 'btn primary', disabled: running || null, onclick: () => run('run', 'update requested') }, icon('play'), 'Run now'),
   ];
 }
 

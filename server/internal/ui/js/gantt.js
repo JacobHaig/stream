@@ -210,6 +210,7 @@ export function traceGantt(roots, o) {
     const hasKids = n.children.length > 0;
     const open = hasKids && !collapsed.has(n.key);
     const row = h('div', { class: ['g-row', 'trace-row', 'k-' + n.kind, n.origin === 'skipped' && 'op-skipped', hasKids && 'expandable', open && 'open'], tabindex: hasKids ? 0 : null, role: hasKids ? 'button' : null, 'aria-expanded': hasKids ? String(open) : null });
+    row.dataset.focus = n.key;
     row.append(h('div', { class: 'g-label', style: { paddingLeft: 12 + depth * 16 + 'px' } },
       h('span', { class: 'caret' }, hasKids || n.sub ? chevron() : null),
       h('span', { class: 'span-kind k-' + n.kind }, n.kind === 'operator' ? n.opKind || 'op' : n.kind),

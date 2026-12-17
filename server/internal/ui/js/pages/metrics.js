@@ -4,7 +4,7 @@ import { h, fill, fmtNum, fmtBytes, fmtDur, toMs, now, clear, esc, stateClass, p
 import * as api from '../api.js';
 import { lineChart, barChart, color } from '../charts.js';
 import { kpi, card, sectionMenu, segmented, table } from '../components.js';
-import { liveReloader } from './live.js';
+import { liveReloader, repaint } from './live.js';
 
 const RANGES = [['15m', 15 * 60e3, 'the last 15 minutes'], ['1h', 3600e3, 'the last hour'], ['6h', 6 * 3600e3, 'the last 6 hours'], ['24h', 24 * 3600e3, 'the last 24 hours']];
 
@@ -13,21 +13,24 @@ export async function mount(ctx) {
   const el = h('div', { class: 'detail-page' });
   const jumps = sectionMenu();
   let range = RANGES.find(([name]) => name === ctx.query.get('range'))?.[0] || '1h';
-  let data = null, ups = [];
+  let requested = range;
+  let data = null, ups = [], missing = [];
   const livePts = []; // runtime points that arrived over SSE since the last load
 
   async function load() {
-    const requestedRange = range;
+    const requestedRange = requested;
     const span = RANGES.find((r) => r[0] === requestedRange)[1];
     const [m, ps] = await Promise.all([api.metrics(now() - span), api.pipelines()]);
-    const lists = await Promise.all(ps.pipelines.map((p) => api.updates(p.name, { limit: 50 }).then((x) => x.updates.map((u) => ({ ...u, pipeline: p.name }))).catch(() => [])));
+    const lists = await Promise.all(ps.pipelines.map((p) => api.updates(p.name, { limit: 50 }).then((x) => x.updates.map((u) => ({ ...u, pipeline: p.name }))).catch(() => null)));
     // the metric points carry no version count; the table stats do
     const stats = await Promise.all((m.tables || []).map((t) => (t.points.at(-1)?.version != null ? null : api.tableStats(t.pipeline, t.table).catch(() => null))));
     (m.tables || []).forEach((t, i) => { t.versions = t.points.at(-1)?.version ?? stats[i]?.versions ?? null; });
-    if (range !== requestedRange) return;
-    data = m; ups = lists.flat();
+    if (requested !== requestedRange) return;
+    range = requestedRange;
+    missing = ps.pipelines.filter((pipeline, index) => !lists[index]).map(pipeline => pipeline.name);
+    data = m; ups = lists.filter(Boolean).flat();
     livePts.length = 0;
-    paint();
+    repaint(el, paint);
   }
 
   function paint() {
@@ -44,7 +47,7 @@ export async function mount(ctx) {
 
     const head = h('div', { class: 'page-head' },
       h('div', null, h('h1', null, 'Metrics'), h('div', { class: 'sub' }, h('span', null, 'Process and pipeline activity'), api.FIXTURES ? null : h('a', { href: '/metrics', target: '_blank' }, 'Prometheus metrics ↗'))),
-      h('div', { class: 'actions' }, segmented(RANGES.map(([id, , span]) => ({ id, label: id, title: 'Show ' + span })), range, (r) => { range = r; const q = new URLSearchParams(ctx.query); q.set('range', r); ctx.setQuery(q); load(); })));
+      h('div', { class: 'actions' }, segmented(RANGES.map(([id, , span]) => ({ id, label: id, title: 'Show ' + span })), range, (r) => { requested = r; const q = new URLSearchParams(ctx.query); q.set('range', r); ctx.setQuery(q); live.now(); })));
 
     const kpis = h('div', { class: 'kpis' },
       kpi('CPU', last.cpu_pct != null ? last.cpu_pct.toFixed(1) : '—', { unit: '%', d: 'process, all cores' }),
@@ -110,6 +113,9 @@ export async function mount(ctx) {
           { label: 'Change', num: true, render: (n) => { const d = n.last - n.first; return h('span', { style: { color: d > 0 ? 'var(--status-warning-fg)' : 'var(--status-ok-fg)' } }, (d >= 0 ? '+' : '−') + fmtBytes(Math.abs(d))); } },
         ], topNodes, { compact: true, empty: 'No stateful operators.' }), { flush: true })),
       sections.Updates,
+      missing.length ? h('div', { class: 'warn-box refresh-warning', role: 'status' },
+        h('span', null, 'Update history unavailable for ' + missing.join(', ') + '. Totals may be incomplete.'),
+        h('button', { class: 'btn sm', onclick: () => live.now() }, 'Retry')) : null,
       h('div', { class: 'grid g2' },
         chart('Update duration', lineChart({ series: durSeries, yFormat: (v) => fmtDur(v), xDomain, yMin: 0 }), 'per update, by pipeline'),
         chart('Rows per second', lineChart({ series: rpsSeries, yFormat: fmtNum, xDomain, yMin: 0 }), 'rows written ÷ update duration')),
@@ -123,7 +129,9 @@ export async function mount(ctx) {
           { label: 'Update', render: (u) => h('a', { href: `#/update/${encodeURIComponent(u.pipeline)}/${encodeURIComponent(u.id)}` }, `${u.pipeline} #${u.id}`) },
           { label: 'What', render: (u) => h('div', null, u.recomputed.length ? h('div', { style: { color: u.full_refresh ? 'var(--kind-sink)' : 'var(--status-recompute-fg)' } }, (u.full_refresh ? 'full refresh of ' : 'recomputed ') + u.recomputed.join(', ')) : null, u.schema_changes.map((c) => h('div', { class: 'schema-change' }, c))) },
         ], upd.filter((u) => u.recomputed.length || u.schema_changes.length).reverse(), { compact: true, empty: 'None in this range.' }), { flush: true, hint: plural(recomputes.length, 'recompute') }),
-        card('Expectations', h('div', { class: 'stack' },
+        card('Expectations', expTot.p + expTot.f === 0
+          ? h('div', { class: 'empty-state small' }, 'No rows were checked in this range.')
+          : h('div', { class: 'stack' },
           h('div', { class: 'stats-row' },
             h('div', { class: 'mini-stat' }, h('span', { class: 'k' }, 'Rows passed'), h('span', { class: 'v' }, fmtNum(expTot.p))),
             h('div', { class: 'mini-stat' }, h('span', { class: 'k' }, 'Rows failed'), h('span', { class: 'v', style: { color: expTot.f ? 'var(--status-error-fg)' : null } }, fmtNum(expTot.f))),
@@ -152,14 +160,20 @@ export async function mount(ctx) {
   }
 
   await load();
-  const live = liveReloader(load, { tick: 30000 });
-  const repaint = (() => { let t; return () => { clearTimeout(t); t = setTimeout(() => { if (data) paint(); }, 300); }; })();
+  const live = liveReloader(load, { host: el, tick: 30000 });
+  let timer;
   return {
     el,
     onLive(ev) {
-      if (ev.type === 'metrics' && ev.data) { livePts.push(ev.data); if (livePts.length > 2000) livePts.shift(); repaint(); return; }
+      if (ev.type === 'metrics' && ev.data) {
+        livePts.push(ev.data);
+        if (livePts.length > 2000) livePts.shift();
+        clearTimeout(timer);
+        timer = setTimeout(() => repaint(el, paint), 300);
+        return;
+      }
       live.onLive(ev);
     },
-    destroy: live.destroy,
+    destroy() { clearTimeout(timer); live.destroy(); },
   };
 }

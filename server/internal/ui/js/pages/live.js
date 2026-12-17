@@ -1,14 +1,45 @@
+import { h } from '../util.js';
+
+// Refreshes can move existing elements (the graph and section menu) or
+// rebuild them (table links and controls). Restore only the same target.
+// Its position alone isn't enough when new updates arrive at the top.
+export function repaint(host, draw) {
+  const active = document.activeElement;
+  if (!host.contains(active)) return draw();
+  const attr = ['data-focus', 'data-option', 'data-flow', 'href', 'aria-label'].find(name => active.hasAttribute(name));
+  const selector = attr && active.localName + '[' + attr + '="' + CSS.escape(active.getAttribute(attr)) + '"]';
+  const index = selector && [...host.querySelectorAll(selector)].indexOf(active);
+  draw();
+  if (document.activeElement !== document.body) return;
+  const next = active.isConnected ? active : selector && host.querySelectorAll(selector)[index];
+  next?.focus({ preventScroll: true });
+}
+
 // liveReloader re-runs a page's load function when live events arrive
 // (throttled), on reconnect, and optionally on a timer so relative times stay
-// fresh. Errors during a background reload are logged, not shown.
+// fresh. Leave the last snapshot visible when a refresh fails.
 
 export function liveReloader(load, o = {}) {
   let pending = false, timer = null, last = 0, dead = false;
+  let warning, latest = 0;
   const minGap = o.minGap || 1200;
   const run = async () => {
     if (dead) return;
+    const request = ++latest;
+    clearTimeout(timer);
     pending = false; last = Date.now();
-    try { await load(); } catch (e) { console.warn('reload failed', e); }
+    try {
+      await load();
+      if (request === latest) warning?.remove();
+    } catch (error) {
+      if (dead || request !== latest) return;
+      if (!o.host) { console.warn('reload failed', error); return; }
+      if (!warning) warning = h('div', { class: 'warn-box refresh-warning', role: 'alert' },
+        h('div', null, h('strong', null, 'Refresh failed. Showing the last available data.'), h('div')),
+        h('button', { class: 'btn sm', onclick: run }, 'Retry'));
+      warning.firstElementChild.lastElementChild.textContent = error.message;
+      if (!warning.isConnected) o.host.before(warning);
+    }
   };
   const schedule = () => {
     if (pending || dead) return;
@@ -23,7 +54,7 @@ export function liveReloader(load, o = {}) {
       if (o.filter && !o.filter(ev)) return;
       schedule();
     },
-    destroy() { dead = true; clearTimeout(timer); if (tick) clearInterval(tick); },
+    destroy() { dead = true; warning?.remove(); clearTimeout(timer); if (tick) clearInterval(tick); },
     now: run,
   };
 }

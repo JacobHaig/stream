@@ -4,8 +4,8 @@ import { h, fill, fmtNum, fmtDur, fmtAgo, fmtIn, triggerText, stateClass, stateC
 import * as api from '../api.js';
 import { sparkline } from '../charts.js';
 import { renderDAG, drawPipelineNode } from '../dag.js';
-import { kpi, icon, card, table, stateBadge, causeText, updateLink, whenCell, budgetBadge, budgetValue, worstLimit, freshnessBadge, worstFreshness } from '../components.js';
-import { liveReloader } from './live.js';
+import { kpi, icon, card, emptyState, table, stateBadge, causeText, updateLink, whenCell, budgetBadge, budgetValue, worstLimit, freshnessBadge, worstFreshness } from '../components.js';
+import { liveReloader, repaint } from './live.js';
 
 export async function mount(ctx) {
   ctx.setCrumbs([{ label: 'Pipelines' }]);
@@ -26,11 +26,12 @@ export async function mount(ctx) {
   });
   let dagBox = h('div');
   let showMatches;
-  el.append(overview, card('All pipelines', directory, { flush: true, tools: search }));
+  const listing = card('All pipelines', directory, { flush: true, tools: search });
+  el.append(overview, listing);
 
   async function load() {
     const data = await api.pipelines();
-    paint(data);
+    repaint(el, () => paint(data));
   }
 
   function paint({ pipelines: ps, links }) {
@@ -53,6 +54,12 @@ export async function mount(ctx) {
         api.FIXTURES ? h('a', { class: 'btn', href: '#/metrics' }, icon('chart'), 'Metrics')
           : h('a', { class: 'btn primary', href: '#/editor' }, icon('arrow'), 'Open editor')));
 
+    listing.hidden = !ps.length;
+    if (!ps.length) {
+      fill(overview, head, card(null, emptyState('No pipelines registered',
+        'Open the editor to create a pipeline or check which project this server is serving.')));
+      return;
+    }
     const kpis = h('div', { class: 'kpis' },
       kpi('Running now', String(running.length), { accent: running.length ? 'running' : null, d: running.map((p) => p.name).join(', ') || 'nothing running' }),
       kpi('Failed', String(failed.length), { accent: failed.length ? 'failed' : 'ok', d: failed.map((p) => p.name).join(', ') || 'no failed pipelines' }),
@@ -126,11 +133,19 @@ export async function mount(ctx) {
     showMatches = () => {
       const filter = search.value.trim().toLowerCase();
       const matches = ps.filter((pipeline) => pipeline.name.toLowerCase().includes(filter));
+      if (!matches.length) {
+        fill(directory, emptyState('No matching pipelines', 'Try another name or show all pipelines.',
+          h('button', { class: 'btn sm', onclick: () => {
+            search.value = '';
+            search.dispatchEvent(new Event('input'));
+            search.focus();
+          } }, 'Clear filter')));
+        return;
+      }
       const scroll = directory.firstElementChild?.scrollLeft || 0;
       fill(directory, table(cols, matches, {
         records: true,
         onRow: (pipeline) => { location.hash = '#/pipeline/' + encodeURIComponent(pipeline.name); },
-        empty: filter ? 'No pipelines match this name.' : 'No pipelines are registered.',
       }));
       directory.firstElementChild.scrollLeft = scroll;
     };
@@ -138,6 +153,6 @@ export async function mount(ctx) {
   }
 
   await load();
-  const live = liveReloader(load, { tick: 5000 });
+  const live = liveReloader(load, { host: el, tick: 5000 });
   return { el, onLive: live.onLive, destroy: live.destroy };
 }

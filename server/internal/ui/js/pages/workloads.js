@@ -4,7 +4,7 @@ import { h, fill, fmtNum, fmtDur, fmtAgo, fmtIn, toMs, triggerText, now, clear, 
 import * as api from '../api.js';
 import { progress } from '../charts.js';
 import { kpi, card, table, stateBadge, causeText, pipelineLink, updateLink, tableLink } from '../components.js';
-import { liveReloader } from './live.js';
+import { liveReloader, repaint } from './live.js';
 
 export async function mount(ctx) {
   ctx.setCrumbs([{ label: 'Workloads' }]);
@@ -16,7 +16,10 @@ export async function mount(ctx) {
     return label;
   }
 
-  async function load() { paint(await api.workloads()); }
+  async function load() {
+    const data = await api.workloads();
+    repaint(el, () => paint(data));
+  }
 
   function paint(d) {
     clocks = [];
@@ -84,7 +87,7 @@ export async function mount(ctx) {
   }
 
   await load();
-  const live = liveReloader(load, { tick: 5000 });
+  const live = liveReloader(load, { host: el, tick: 5000 });
   const t = setInterval(() => { if (!document.hidden) clocks.forEach(tick => tick()); }, 1000); // countdowns and elapsed times
   return { el, onLive: live.onLive, destroy: () => { live.destroy(); clearInterval(t); } };
 }

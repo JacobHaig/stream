@@ -115,7 +115,7 @@ async function route() {
     console.error(e);
     if (current?.token !== token) return;
     clear(holder);
-    holder.append(pageError(e));
+    holder.append(pageError(e, r.nav === 'editor' ? null : route));
   }
   content.focus({ preventScroll: true });
 }

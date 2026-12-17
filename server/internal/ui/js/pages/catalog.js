@@ -7,8 +7,8 @@
 
 import { h, s, fill, fmtNum, fmtBytes, fmtAgo, fmtTime, plural, sum } from '../util.js';
 import * as api from '../api.js';
-import { kpi, card, table, kindChip, pipelineLink } from '../components.js';
-import { liveReloader } from './live.js';
+import { kpi, card, emptyState, table, kindChip, pipelineLink } from '../components.js';
+import { liveReloader, repaint } from './live.js';
 
 const CARET = 'M6 4l4 4-4 4';
 
@@ -57,6 +57,11 @@ export async function mount(ctx) {
     ctx.setQuery(q);
     paintTree();
     paintMain();
+    const heading = mainHost.querySelector('h2');
+    if (sc && heading) {
+      heading.focus({ preventScroll: true });
+      heading.scrollIntoView({ block: matchMedia('(max-width: 1100px)').matches ? 'start' : 'nearest' });
+    }
   }
 
   // ---- the tree ------------------------------------------------------------
@@ -80,12 +85,12 @@ export async function mount(ctx) {
 
   function paintTree() {
     const groups = visible();
-    if (!groups.length) { fill(treeHost, h('div', { class: 'empty-state small' }, 'Nothing matches that filter.')); return; }
+    if (!groups.length) { fill(treeHost, h('div', { class: 'empty-state small' }, filter ? 'Nothing matches that filter.' : 'No catalogs available.')); return; }
     fill(treeHost, groups.map((g) => {
       const k = key(g.c.name);
       const openNow = isOpen(k);
       return h('div', { class: 'ct-group' },
-        h('button', { class: ['ct-row', 'ct-cat', openNow && 'open'], 'aria-expanded': String(openNow), onclick: () => { if (open.has(k)) open.delete(k); else open.add(k); paintTree(); } },
+        h('button', { class: ['ct-row', 'ct-cat', openNow && 'open'], 'data-focus': g.c.name, 'aria-expanded': String(openNow), onclick: () => { if (open.has(k)) open.delete(k); else open.add(k); repaint(treeHost, paintTree); } },
           caret(), h('span', { class: 'ct-name' }, g.c.name), h('span', { class: 'ct-count' }, g.c.tables)),
         openNow ? h('ul', { class: 'ct-list' }, g.schemas.map((x) => schemaNode(g.c, x))) : null);
     }));
@@ -100,7 +105,7 @@ export async function mount(ctx) {
       href: schemaHref(c.name, x.sc.name), 'aria-expanded': String(openNow), 'aria-current': on && !sel.table ? 'true' : null,
       onclick: (e) => {
         e.preventDefault();
-        if (!filter && on && open.has(k)) { open.delete(k); paintTree(); return; } // a second click folds it away
+        if (!filter && on && open.has(k)) { open.delete(k); repaint(treeHost, paintTree); return; } // a second click folds it away
         select(c.name, x.sc.name);
       },
     }, caret(), h('span', { class: 'ct-name' }, x.sc.name), h('span', { class: 'ct-count' }, x.sc.tables.length));
@@ -147,7 +152,9 @@ export async function mount(ctx) {
     };
     return h('div', null,
       h('div', { class: 'ct-pane-head' },
-        h('h2', null, h('span', { class: 'muted' }, cat.name + '.'), sch.name),
+        h('div', { class: 'ct-heading' },
+          h('h2', { tabindex: -1, 'data-focus': 'schema' }, h('span', { class: 'muted' }, cat.name + '.'), sch.name),
+          h('button', { class: 'btn sm', onclick: () => { select('', ''); search.focus(); } }, 'All schemas')),
         h('div', { class: 'sub muted' },
           sch.pipeline ? h('span', null, 'Pipeline ', pipelineLink(sch.pipeline)) : h('span', null, 'No owning pipeline'),
           h('span', null, ' · ', plural(rows.length, 'table')),
@@ -172,18 +179,18 @@ export async function mount(ctx) {
 
   function summaryPane() {
     const cats = tree.catalogs;
-    const schemas = cats.flatMap((c) => c.schemas);
+    const schemas = cats.flatMap((c) => c.schemas.map(schema => ({ ...schema, catalog: c.name })));
     const tables = schemas.flatMap((x) => x.tables);
+    if (!schemas.length) return card(null, emptyState('No schemas yet',
+      'Tables appear here after a pipeline commits its first output.',
+      h('a', { class: 'btn', href: '#/pipelines' }, 'View pipelines')));
     const rows = tables.some((t) => t.stats.rows != null) ? sum(tables, (t) => t.stats.rows || 0) : null;
     return h('div', null,
       h('div', { class: 'kpis' },
-        kpi('Catalogs', String(cats.length), { d: cats.map((c) => c.name).join(', ') }),
-        kpi('Schemas', String(schemas.length), { d: 'one per pipeline' }),
-        kpi('Tables', String(tables.length), { d: plural(tables.filter((t) => t.type === 'materialized_view').length, 'materialized view') }),
         kpi('Rows', fmtNum(rows), { d: 'across every table' }),
         kpi('Size on disk', fmtBytes(sum(tables, (t) => t.stats.bytes || 0)), { d: plural(sum(tables, (t) => t.stats.files || 0), 'file') })),
       card('Schemas', table([
-        { label: 'Schema', render: (x) => h('span', { class: 'name' }, h('a', { href: schemaHref(x.catalog || cats[0]?.name || '', x.name), onclick: (e) => { e.preventDefault(); select(x.catalog || cats[0]?.name || '', x.name); } }, x.name)) },
+        { label: 'Schema', render: (x) => h('a', { href: schemaHref(x.catalog, x.name), onclick: (e) => { e.preventDefault(); select(x.catalog, x.name); } }, cats.length > 1 ? x.catalog + '.' + x.name : x.name) },
         { label: 'Pipeline', render: (x) => (x.pipeline ? pipelineLink(x.pipeline) : h('span', { class: 'muted' }, '—')) },
         { label: 'Tables', num: true, render: (x) => String(x.tables.length) },
         { label: 'Rows', num: true, render: (x) => fmtNum(x.tables.some((t) => t.stats.rows != null) ? sum(x.tables, (t) => t.stats.rows || 0) : null) },
@@ -197,6 +204,8 @@ export async function mount(ctx) {
   // The shell is built once: a repaint never detaches the filter box, so it
   // keeps its text and the caret while a live reload refreshes the tree.
   const headHost = h('div');
+  const path = h('code');
+  const storagePath = h('details', { class: 'lake-path' }, h('summary', null, 'Storage path'), path);
   el.append(headHost, h('div', { class: 'grid g-side-l' },
     card(null, h('div', null, h('div', { class: 'ct-filter-row' }, search), treeHost), { flush: true, class: 'ct-panel' }),
     mainHost));
@@ -205,6 +214,7 @@ export async function mount(ctx) {
     const cats = tree.catalogs;
     const schemas = cats.flatMap((c) => c.schemas);
     const tables = schemas.flatMap((x) => x.tables);
+    path.textContent = tree.lake;
     fill(headHost,
       h('div', { class: 'page-head' },
         h('div', null,
@@ -213,7 +223,8 @@ export async function mount(ctx) {
             h('span', null, plural(cats.length, 'catalog')),
             h('span', null, plural(schemas.length, 'schema', 'schemas')),
             h('span', null, plural(tables.length, 'table')),
-            tree.lake ? h('span', { title: 'the lake this catalog describes' }, tree.lake) : null))),
+            h('span', null, plural(tables.filter(table => table.type === 'materialized_view').length, 'materialized view')),
+            tree.lake ? storagePath : null))),
       tree.error ? h('div', { class: 'warn-box', style: { marginBottom: '16px' } }, h('b', null, 'Part of the catalog could not be read. '), tree.error) : null);
     paintTree();
     paintMain();
@@ -237,10 +248,10 @@ export async function mount(ctx) {
     if (!sel.catalog && tree.catalogs.length === 1) sel.catalog = tree.catalogs[0].name;
     if (!initialized && sel.catalog && sel.schema) { open.add(key(sel.catalog)); open.add(key(sel.catalog, sel.schema)); }
     if (tree.catalogs.length) initialized = true;
-    paint();
+    repaint(el, paint);
   }
 
   await load();
-  const live = liveReloader(load, { tick: 30000 });
+  const live = liveReloader(load, { host: el, tick: 30000 });
   return { el, onLive: live.onLive, destroy: live.destroy };
 }
