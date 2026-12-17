@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"iter"
 	"slices"
 	"strings"
 )
@@ -34,7 +35,7 @@ func QueryChanged(before, after string) bool {
 // TableInfo.Definition).
 func GateCount(definition string) int {
 	count := 0
-	for line := range strings.SplitSeq(definition, "\n") {
+	for line := range definitionLines(definition) {
 		if strings.HasPrefix(line, "GATE ") {
 			count++
 		}
@@ -42,12 +43,39 @@ func GateCount(definition string) int {
 	return count
 }
 
+// definitionLines splits only between clauses. The printer doubles quotes
+// inside strings and identifiers, so each escaped pair leaves quote unchanged.
+func definitionLines(text string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		start := 0
+		var quote rune
+		for index, char := range text {
+			if quote != 0 {
+				if char == quote {
+					quote = 0
+				}
+				continue
+			}
+			switch char {
+			case '\'', '`':
+				quote = char
+			case '\n':
+				if !yield(text[start:index]) {
+					return
+				}
+				start = index + 1
+			}
+		}
+		yield(text[start:])
+	}
+}
+
 // definitionParts splits the text definition writes: everything but the
 // rules and gates, and the rules that keep rows out, each without what it
 // does with them.
 func definitionParts(text string) (query string, keepsOut []string) {
 	var rest []string
-	for _, line := range strings.Split(text, "\n") {
+	for line := range definitionLines(text) {
 		rule, action, _ := cutLast(line, " ON VIOLATION ")
 		switch {
 		case strings.HasPrefix(line, "GATE "):

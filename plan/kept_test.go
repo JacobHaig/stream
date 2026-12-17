@@ -6,6 +6,30 @@ import (
 	"github.com/uhstray-io/stream/row"
 )
 
+func TestQuotedDefinitionLines(t *testing.T) {
+	makeText := func(source, value string, gates ...Gate) string {
+		return definition(&Table{Name: "orders", Kind: MaterializedView,
+			Query: Filter{Input: Scan{Table: source}, Cond: Eq(C("note"), V(value))},
+			Gates: gates})
+	}
+	source := "input`s\nGATE embedded\nname"
+	value := "it's a\nGATE literal\nEXPECT rule\nCONTRACT term\nend"
+	before := makeText(source, value)
+	after := makeText(source, value, Gate{Name: "check\nGATE nested", Cond: Call{Name: "row_count"}, Policy: Warn})
+	if GateCount(before) != 0 || GateCount(after) != 1 || QueryChanged(before, after) {
+		t.Errorf("quoted text mistaken for a rule in %q or %q", before, after)
+	}
+	for _, changed := range []string{
+		makeText("input`s\nGATE other\nname", value),
+		makeText(source, "it's a\nGATE changed\nEXPECT rule\nCONTRACT term\nend"),
+		makeText(source, "it's a\nGATE literal\nEXPECT changed\nCONTRACT term\nend"),
+	} {
+		if !QueryChanged(before, changed) {
+			t.Errorf("missed query change in %q", changed)
+		}
+	}
+}
+
 // TestLetsInMore: only a change that can let in a row the table kept out
 // counts. The definitions are written by the code that writes a
 // fingerprint's, so that the two cannot drift apart.
