@@ -146,6 +146,13 @@ func (project Project) write(document *Document, base string, install func(func(
 	if base != files.revision {
 		return Saved{}, ErrChanged
 	}
+	if install != nil {
+		// A revision identifies bytes. It does not prove the canvas can
+		// represent the existing SQL without losing declarations.
+		if _, err := files.document(document.Pipeline); err != nil {
+			return Saved{}, err
+		}
+	}
 	persist := func() (Saved, error) {
 		if install != nil {
 			// An external text editor may have written during compilation.
@@ -251,12 +258,16 @@ func (project Project) Load(pipeline string) (*Document, string, error) {
 	if files.revision == "" {
 		return nil, "", os.ErrNotExist
 	}
+	document, err := files.document(pipeline)
+	return document, files.revision, err
+}
+
+func (files projectFileset) document(pipeline string) (*Document, error) {
 	var saved layout
 	if json.Unmarshal(files.canvas, &saved) == nil && saved.matches(pipeline, files.sql) {
-		return saved.Document, files.revision, nil
+		return saved.Document, nil
 	}
-	document, err := FromSQL(pipeline, string(files.sql))
-	return document, files.revision, err
+	return FromSQL(pipeline, string(files.sql))
 }
 
 // The SQL remains authoritative even if someone edits the layout file.

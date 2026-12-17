@@ -156,3 +156,22 @@ func TestProjectRejectsAliasedLayout(t *testing.T) {
 		t.Fatal("saved through symlink")
 	}
 }
+
+func TestDeployRefusesUnsupportedBase(t *testing.T) {
+	project := Project{Root: t.TempDir()}
+	const original = "CREATE STREAMING TABLE orders AS SELECT DISTINCT amount FROM read_files('orders')"
+	if err := os.Mkdir(filepath.Join(project.Root, "shop"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(project.Root, "shop", "shop.sql")
+	if err := os.WriteFile(path, []byte(original), 0644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := project.Deploy(demo(landing(t)), revision([]byte(original), nil), func(func() (Saved, error)) error {
+		t.Fatal("installer called for SQL the canvas cannot open")
+		return nil
+	})
+	if !errors.Is(err, errUnsupportedShape) {
+		t.Fatalf("unsupported SQL: %v", err)
+	}
+}
