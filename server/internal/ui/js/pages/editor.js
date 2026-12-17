@@ -398,7 +398,7 @@ export async function mount(ctx) {
         showConflict();
       } else if (error.status === 409) {
         say('Fix the problems before saving.');
-        toast('The pipeline did not compile.', true);
+        toast(error.message, true);
       } else toast('Could not save: ' + error.message, true);
     } finally {
       saving = false;

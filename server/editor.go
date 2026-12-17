@@ -253,10 +253,17 @@ func (srv *Server) handleEditorSave(writer http.ResponseWriter, request *http.Re
 	if !valid {
 		return
 	}
-	result := editor.Validate(request.Context(), body.Document, srv.editorOptions(body.Document.Pipeline))
+	options := srv.editorOptions(body.Document.Pipeline)
+	result := editor.Validate(request.Context(), body.Document, options)
 	if len(result.Problems) > 0 {
 		writeJSON(writer, http.StatusConflict, map[string]any{
 			"error": "this pipeline does not compile yet, so it was not saved", "problems": result.Problems})
+		return
+	}
+	// Per-step validation also accepts unfinished graphs. Check the exact
+	// output SQL before replacing a working pipeline.
+	if _, err := editor.CompileDraft(request.Context(), body.Document, options); err != nil {
+		writeError(writer, http.StatusConflict, err.Error())
 		return
 	}
 	saved, err := srv.editorProject().Save(body.Document, body.BaseRevision)

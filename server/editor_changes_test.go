@@ -81,3 +81,25 @@ func TestEditorChangesRejectInvalidRequests(t *testing.T) {
 		}
 	}
 }
+
+func TestEditorSaveRequiresOutput(t *testing.T) {
+	service, project := editorServer(t)
+	document := editorDocument("landing/orders")
+	body := map[string]any{"document": document}
+	response := postEditor(t, service.URL, "/api/editor/save", body)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("save = %s", response.Status)
+	}
+	saved := decodeEditor[struct{ Revision, SQL string }](t, response)
+	body["base_revision"] = saved.Revision
+	document["nodes"] = document["nodes"].([]map[string]any)[:2]
+	document["edges"] = document["edges"].([]map[string]any)[:1]
+	refused := postEditor(t, service.URL, "/api/editor/save", body)
+	if refused.StatusCode != http.StatusConflict {
+		t.Fatalf("save without an output = %s", refused.Status)
+	}
+	written, err := os.ReadFile(filepath.Join(project, "shop", "shop.sql"))
+	if err != nil || string(written) != saved.SQL {
+		t.Fatalf("original SQL changed: %v %s", err, written)
+	}
+}

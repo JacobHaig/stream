@@ -84,7 +84,7 @@ export function createChanges(canvas, open) {
       } }, table) : h('span', null, table);
       list.append(h('li', null,
         h('div', { class: 'ed-change-head' }, name, decisionBadge({ kind: decision })),
-        reason, output && effects[decision] ? ' ' + effects[decision] : null));
+        reason, output && effects[decision] ? h('div', null, effects[decision]) : null));
     }
     canvas.setDecisions(decisions);
   }
