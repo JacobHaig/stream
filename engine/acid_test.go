@@ -7,7 +7,9 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +24,14 @@ import (
 // kill (every write that returned is there) and under a power loss (only
 // the writes the storage contract guarantees), with the writes a power loss
 // may lose either gone or cut in half.
+//
+// The image is at the URLs of the store it was made from, as the disk of a
+// machine that starts again is. A source's URL is part of its fingerprint:
+// at another URL the next run recomputes every table, and an epoch that was
+// planned and not committed is replaced and never replayed. So each run
+// after a crash is also checked for what it did (checkRecovery). A case
+// that sets moves has each image checked at another URL too, where that
+// recompute is what must happen.
 //
 // After each crash the store is checked without running anything (what the
 // next process finds), then the pipeline is run again, and then one more
@@ -48,6 +58,10 @@ type acidCase struct {
 	// place of one file written now. A case sets it to control when a
 	// file appears and what modification time it carries.
 	arrive func(testCase acidCase, lake *lake, store *crashfs.Store, day int)
+	// moves also checks every image at another URL. It is for a pipeline
+	// whose definition holds the URL of its source, as ReadFiles does and
+	// files.Rows does not.
+	moves bool
 }
 
 // drop puts the lines of one day in the landing folder.
@@ -60,13 +74,19 @@ func (testCase acidCase) drop(lake *lake, store *crashfs.Store, day int) {
 }
 
 // run runs one pass of the case's run-th definition with a fresh engine,
-// as a new process would.
-func (testCase acidCase) run(lake *lake, run int) error {
+// as a new process would, and returns the events of that engine.
+func (testCase acidCase) run(lake *lake, run int) ([]Event, error) {
 	// Every case captures runtime lineage, so the crash matrix covers the
 	// one write lineage adds to an epoch: it is ordered before any table
 	// commits, so in every crash image a version implies the record of
 	// what the epoch that wrote it read (checkLineageCovers).
-	eopts := append([]Option{CaptureLineage()}, testCase.eopts...)
+	var mutex sync.Mutex
+	var events []Event
+	eopts := append([]Option{CaptureLineage(), OnEvent(func(event Event) {
+		mutex.Lock()
+		defer mutex.Unlock()
+		events = append(events, event)
+	})}, testCase.eopts...)
 	if testCase.spine {
 		eopts = append(eopts, MemoryLimit(acidMemoryLimit), StateOnDisk(lake.scratch))
 	}
@@ -78,14 +98,19 @@ func (testCase acidCase) run(lake *lake, run int) error {
 	if err := engine.Add(testCase.def(lake, run), Triggered(), opts...); err != nil {
 		lake.t.Fatal(err)
 	}
-	return engine.Run(lake.t.Context())
+	err := engine.Run(lake.t.Context())
+	mutex.Lock()
+	defer mutex.Unlock()
+	return events, err
 }
 
-func (testCase acidCase) mustRun(t *testing.T, lake *lake, run int) {
+func (testCase acidCase) mustRun(t *testing.T, lake *lake, run int) []Event {
 	t.Helper()
-	if err := testCase.run(lake, run); err != nil {
+	events, err := testCase.run(lake, run)
+	if err != nil {
 		t.Fatalf("run %d: %v", run, err)
 	}
+	return events
 }
 
 // cdcPipeline is an AUTO CDC (SCD1) table with a view over it.
@@ -299,6 +324,14 @@ func crashLake(t *testing.T, store *crashfs.Store, files int) *lake {
 	}
 }
 
+// restartedLake returns the lake the next process finds on the same machine
+// after a crash: image, at the URLs of the store it was made from. It stays
+// there until t ends.
+func restartedLake(t *testing.T, recorder, image *crashfs.Store, files int) *lake {
+	t.Cleanup(image.InPlaceOf(recorder))
+	return crashLake(t, image, files)
+}
+
 // joinPipeline joins two streaming tables built from the same landing
 // files. Its join is the operator phase 0 moves onto the spine, so this is
 // the pipeline whose state a spine-backed crash case exercises.
@@ -419,6 +452,7 @@ func TestACIDCrashMatrix(t *testing.T) {
 	for _, testCase := range acidCases() {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
+			testCase.moves = true
 			runCrashMatrix(t, testCase)
 		})
 	}
@@ -439,10 +473,14 @@ func runCrashMatrix(t *testing.T, testCase acidCase) {
 	before := snap(t, lake, testCase.tables)
 	landed := lake.files
 	mark := rec.Mark()
-	testCase.mustRun(t, lake, 1)
+	events := testCase.mustRun(t, lake, 1)
 	end := rec.Len()
-	recorded := committedEpoch(t, lake, pipeline)
 	after := snap(t, lake, testCase.tables)
+	commits := ofType(events, EventEpochCommitted)
+	if len(commits) != 1 {
+		t.Fatalf("the recorded run committed %d epochs, want 1", len(commits))
+	}
+	crash := crashedRun{pipeline: pipeline, landed: landed, commit: commits[0], before: before, after: after, scratch: lake.scratch}
 	if sameTables(before, after) {
 		t.Fatalf("the recorded run changed nothing; the matrix would prove nothing")
 	}
@@ -466,13 +504,14 @@ func runCrashMatrix(t *testing.T, testCase acidCase) {
 	}
 	testCase.drop(ref, refStore, 2)
 	testCase.mustRun(t, ref, 3)
-	third := snap(t, ref, testCase.tables)
+	crash.third = snap(t, ref, testCase.tables)
 
 	type variant struct {
 		model crashfs.Model
 		tear  bool
 	}
 	variants := []variant{{crashfs.Kill, false}, {crashfs.PowerLoss, false}, {crashfs.PowerLoss, true}}
+	replays, halves := 0, 0
 	for at := mark; at <= end; at++ {
 		for _, crashVariant := range variants {
 			name := fmt.Sprintf("at_%d_%s", at-mark, crashVariant.model)
@@ -481,26 +520,63 @@ func runCrashMatrix(t *testing.T, testCase acidCase) {
 			}
 			t.Run(name, func(t *testing.T) {
 				img := rec.Image(at, crashVariant.model, crashVariant.tear)
-				checkCrashImage(t, testCase, img, landed, pipeline, recorded, before, after, third, lake.scratch)
+				found := checkCrashImage(t, testCase, restartedLake(t, rec, img, landed), img, crash, false)
+				if found.replays {
+					replays++
+				}
+				if found.replays && found.tables > 0 && found.tables < len(testCase.tables) {
+					halves++
+				}
 			})
+			if testCase.moves {
+				t.Run(name+"_moved", func(t *testing.T) {
+					img := rec.Image(at, crashVariant.model, crashVariant.tear)
+					checkCrashImage(t, testCase, crashLake(t, img, landed), img, crash, true)
+				})
+			}
 		}
 	}
+	t.Logf("%d images had the epoch planned and not committed, %d of them with some of its tables committed", replays, halves)
+	if replays == 0 || halves == 0 {
+		t.Fatal("no crash left the epoch to replay, or none left it in some tables only; the matrix proved nothing about them")
+	}
+}
+
+// crashedRun is the recorded run of a matrix and what it is compared with.
+type crashedRun struct {
+	pipeline string
+	landed   int   // the files in the landing folder
+	commit   Event // the recorded epoch
+	// before and after are the tables around the recorded epoch, and third
+	// is them after one more.
+	before, after, third map[string]map[string]int64
+	scratch              string // the local disk the run left
+}
+
+// crashFound is what a crash left for the next process.
+type crashFound struct {
+	replays bool // the recorded epoch is planned and not committed
+	tables  int  // how many tables have it
+}
+
+// ofType returns the events of one type.
+func ofType(events []Event, kind EventType) []Event {
+	return slices.DeleteFunc(slices.Clone(events), func(event Event) bool { return event.Type != kind })
 }
 
 // checkCrashImage checks one store a crash could have left: what the next
 // process finds, that a rerun converges on the clean result, and that the
-// pipeline keeps working for one more epoch.
-func checkCrashImage(t *testing.T, testCase acidCase, img *crashfs.Store, landed int, pipeline string,
-	recorded uint64, before, after, third map[string]map[string]int64, spineSource string,
-) {
+// pipeline keeps working for one more epoch. moved says that crashedLake
+// is at other URLs than the run that crashed.
+func checkCrashImage(t *testing.T, testCase acidCase, crashedLake *lake, img *crashfs.Store, crash crashedRun, moved bool) crashFound {
 	t.Helper()
-	crashedLake := crashLake(t, img, landed)
+	pipeline, recorded, before, after := crash.pipeline, crash.commit.Epoch, crash.before, crash.after
 	if testCase.spine {
 		// The scratch disk is the machine's and survives the crash, so the
 		// image starts from the state the recorded run left on it. Runs
 		// written for an epoch that never committed are there too, which is
 		// exactly what a crash leaves and what prune has to collect.
-		copyTree(t, spineSource, crashedLake.scratch)
+		copyTree(t, crash.scratch, crashedLake.scratch)
 	}
 	checkpoint, err := ReadCheckpoint(t.Context(), crashedLake.ckpt, pipeline)
 	if err != nil {
@@ -552,9 +628,31 @@ func checkCrashImage(t *testing.T, testCase acidCase, img *crashfs.Store, landed
 	// with the same bytes.
 	checkLineageCovers(t, crashedLake, testCase.tables)
 
-	// 3. Recovery: the next run converges on the clean result.
-	if err := testCase.run(crashedLake, 2); err != nil {
+	// 3. Recovery: the next run replays the epoch, or plans it if the crash
+	// came before its plan, and converges on the clean result.
+	committed := committedVersions(t, crashedLake, testCase.tables, recorded)
+	found := crashFound{
+		replays: checkpoint.Pending && checkpoint.PendingEpoch == recorded && !checkpoint.RefreshPending,
+		tables:  len(committed),
+	}
+	events, err := testCase.run(crashedLake, 2)
+	if err != nil {
 		t.Fatalf("the run after the crash failed: %v", err)
+	}
+	last := recorded
+	if moved {
+		last = checkMovedRecovery(t, checkpoint, events)
+	} else {
+		checkRecovery(t, checkpoint, found, crash.commit, events)
+		// A table that had the epoch keeps the version that holds it, and
+		// no table takes the epoch twice.
+		if !checkpoint.RefreshPending {
+			for name, version := range committedVersions(t, crashedLake, testCase.tables, recorded) {
+				if had, ok := committed[name]; ok && had != version {
+					t.Fatalf("table %s had epoch %d at version %d, and has it at version %d after the replay", name, recorded, had, version)
+				}
+			}
+		}
 	}
 	if got := snap(t, crashedLake, testCase.tables); !sameTables(got, after) {
 		t.Fatalf("after recovery the tables do not equal a clean run:%s\nwant:%s",
@@ -563,13 +661,127 @@ func checkCrashImage(t *testing.T, testCase acidCase, img *crashfs.Store, landed
 
 	// 4. The pipeline still works: one more epoch of new data.
 	testCase.drop(crashedLake, img, 2)
-	if err := testCase.run(crashedLake, 3); err != nil {
+	events, err = testCase.run(crashedLake, 3)
+	if err != nil {
 		t.Fatalf("the epoch after recovery failed: %v", err)
 	}
-	if got := snap(t, crashedLake, testCase.tables); !sameTables(got, third) {
-		t.Fatalf("the epoch after recovery does not equal a clean run:%s\nwant:%s",
-			showTables(got), showTables(third))
+	if commits := ofType(events, EventEpochCommitted); len(commits) != 1 || commits[0].Epoch != last+1 || commits[0].Cause != "" {
+		t.Fatalf("the run after recovery committed %s, want epoch %d and no recompute", showEpochs(commits), last+1)
 	}
+	if got := snap(t, crashedLake, testCase.tables); !sameTables(got, crash.third) {
+		t.Fatalf("the epoch after recovery does not equal a clean run:%s\nwant:%s",
+			showTables(got), showTables(crash.third))
+	}
+	return found
+}
+
+// checkRecovery checks what the run after a crash did, on the machine that
+// crashed. A committed epoch leaves it nothing to do. An epoch that was
+// planned is replayed: it is not planned again, and it commits under its
+// own number with the ranges it had. An epoch that was not planned is
+// planned now, and reads up to the same offsets. In no case does the run recompute
+// a table, unless the recorded epoch did.
+func checkRecovery(t *testing.T, checkpoint Checkpoint, found crashFound, recorded Event, events []Event) {
+	t.Helper()
+	commits, plans := ofType(events, EventEpochCommitted), ofType(events, EventEpochPlanned)
+	if checkpoint.Epoch >= recorded.Epoch && !checkpoint.RefreshPending {
+		if len(commits)+len(plans) > 0 {
+			t.Fatalf("epoch %d was committed, and the run after the crash planned %s and committed %s",
+				recorded.Epoch, showEpochs(plans), showEpochs(commits))
+		}
+		return
+	}
+	if len(commits) != 1 || commits[0].Epoch != recorded.Epoch || commits[0].Cause != recorded.Cause {
+		t.Fatalf("the run after the crash committed %s, want %s", showEpochs(commits), showEpochs([]Event{recorded}))
+	}
+	// An epoch planned now starts where the last commit ended. That is not
+	// where the recorded one did if it belongs to a full refresh that the
+	// crash cut off before its marker, because nothing is left of that.
+	got, want := rangesOf(commits[0], found.replays), rangesOf(recorded, found.replays)
+	if !maps.Equal(got, want) {
+		t.Fatalf("the run after the crash read %v, and the epoch it stands for read %v", got, want)
+	}
+	if !found.replays {
+		if len(plans) != 1 {
+			t.Fatalf("no epoch was planned before the crash, and the run after it planned %s", showEpochs(plans))
+		}
+		return
+	}
+	if len(plans) != 0 {
+		t.Fatalf("epoch %d was planned before the crash, and the run after it planned %s", recorded.Epoch, showEpochs(plans))
+	}
+	recoveries := ofType(events, EventRecovered)
+	if len(recoveries) != 1 || !strings.HasSuffix(recoveries[0].Message, "was planned but not committed: replaying it") {
+		t.Fatalf("the run after the crash does not say that it replays epoch %d: %+v", recorded.Epoch, recoveries)
+	}
+}
+
+// checkMovedRecovery checks what the run after a crash did when every URL
+// changed. The source is another one to the engine, so it recomputes the
+// tables that were committed, in an epoch after any that was planned. It
+// returns the number of that epoch.
+func checkMovedRecovery(t *testing.T, checkpoint Checkpoint, events []Event) uint64 {
+	t.Helper()
+	commits := ofType(events, EventEpochCommitted)
+	if len(commits) != 1 {
+		t.Fatalf("the run at another URL committed %s, want one epoch", showEpochs(commits))
+	}
+	if checkpoint.Epoch == 0 || checkpoint.RefreshPending {
+		return commits[0].Epoch // a full refresh left nothing to recompute
+	}
+	if want := max(checkpoint.Epoch, checkpoint.PendingEpoch) + 1; commits[0].Epoch != want || commits[0].Cause != CauseRecompute {
+		t.Fatalf("the run at another URL committed %s, want a recompute in epoch %d", showEpochs(commits), want)
+	}
+	if !slices.ContainsFunc(ofType(events, EventTableDecision), func(event Event) bool {
+		return event.Decision == DecisionRecompute && strings.HasPrefix(event.Message, "an input changed")
+	}) {
+		t.Fatal("no table was recomputed because its input changed")
+	}
+	return commits[0].Epoch
+}
+
+// rangesOf returns the range of each source an epoch read, or only its end.
+func rangesOf(event Event, starts bool) map[string]string {
+	ranges := map[string]string{}
+	for _, source := range event.Sources {
+		ranges[source.Name] = "up to " + string(source.To)
+		if starts {
+			ranges[source.Name] = fmt.Sprintf("after %s up to %s", source.From, source.To)
+		}
+	}
+	return ranges
+}
+
+// showEpochs lists the epochs of some events, with the cause of each.
+func showEpochs(events []Event) string {
+	shown := []string{}
+	for _, event := range events {
+		shown = append(shown, strings.TrimSpace(fmt.Sprintf("%d %s", event.Epoch, event.Cause)))
+	}
+	return fmt.Sprintf("%q", shown)
+}
+
+// committedVersions returns the version that holds the given epoch of each
+// table that has it. It fails if a table has the epoch twice.
+func committedVersions(t *testing.T, lake *lake, tables []string, epoch uint64) map[string]int64 {
+	t.Helper()
+	versions := map[string]int64{}
+	for _, name := range tables {
+		commits, err := table.Log(t.Context(), plan.TableLocation(lake.storage, name))
+		if err != nil {
+			t.Fatalf("table %s: read the log: %v", name, err)
+		}
+		for _, commit := range commits {
+			if commit.Writer == nil || commit.Epoch != epoch {
+				continue
+			}
+			if other, twice := versions[name]; twice {
+				t.Fatalf("table %s has epoch %d at version %d and at version %d", name, epoch, other, commit.Version)
+			}
+			versions[name] = commit.Version
+		}
+	}
+	return versions
 }
 
 // copyTree copies a directory tree, for a crash image that starts from the

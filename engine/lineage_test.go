@@ -107,16 +107,29 @@ func TestLineageReplayedEpochNamesEachFileOnce(t *testing.T) {
 		t.Fatal("the recorded epoch wrote nothing; the test would prove nothing")
 	}
 	want := map[string]int{"day-001.json": 1, "day-002.json": 1}
+	name, replayed := lineagePipeline(lake).Name(), 0
 
 	for at := mark; at <= end; at++ {
 		for _, model := range []crashfs.Model{crashfs.Kill, crashfs.PowerLoss} {
 			t.Run(fmt.Sprintf("at_%d_%s", at-mark, model), func(t *testing.T) {
 				image := recorder.Image(at, model, false)
-				crashed := crashLake(t, image, landed)
+				crashed := restartedLake(t, recorder, image, landed)
+				checkpoint, err := ReadCheckpoint(t.Context(), crashed.ckpt, name)
+				if err != nil {
+					t.Fatal(err)
+				}
 				// The next process replays the epoch that was planned and
 				// not committed, exactly as it would after a real crash.
 				if err := runOnce(t, crashed, lineagePipeline(crashed)); err != nil {
 					t.Fatalf("the run after the crash failed: %v", err)
+				}
+				if checkpoint.Pending {
+					replayed++
+					if !hasEvent(t, crashed.ckpt, name, func(event Event) bool {
+						return event.Type == EventRecovered && event.Message == "epoch 2 was planned but not committed: replaying it"
+					}) {
+						t.Error("the run after the crash did not replay epoch 2")
+					}
 				}
 				versions := versionsOf(t, crashed, lineagePipeline(crashed), "raw")
 				epochSeen := map[uint64]int64{}
@@ -152,6 +165,9 @@ func TestLineageReplayedEpochNamesEachFileOnce(t *testing.T) {
 				}
 			})
 		}
+	}
+	if replayed == 0 {
+		t.Error("no crash left epoch 2 planned and not committed")
 	}
 }
 

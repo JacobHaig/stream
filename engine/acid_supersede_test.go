@@ -60,21 +60,33 @@ func TestSupersededEpochKeepsNewDataOnlyExactlyOnce(t *testing.T) {
 
 	for at := mark; at <= end; at++ {
 		for _, model := range []crashfs.Model{crashfs.Kill, crashfs.PowerLoss} {
-			t.Run(nameAt(at-mark, model), func(t *testing.T) {
-				img := rec.Image(at, model, false)
-				crashedLake := crashLake(t, img, 2)
-				// The next process starts with the changed definition.
-				if _, err := crashedLake.run(policyTiers(crashedLake, "amount > 5")); err != nil {
-					t.Fatalf("run after the crash: %v", err)
-				}
-				got := snap(t, crashedLake, tables)
-				for _, name := range tables {
-					if !maps.Equal(got[name], want[name]) {
-						t.Errorf("%s after the crash = %v,\n want (no crash)        %v",
-							name, sorted(got[name]), sorted(want[name]))
-					}
-				}
+			name := nameAt(at-mark, model)
+			t.Run(name, func(t *testing.T) {
+				checkSuperseded(t, restartedLake(t, rec, rec.Image(at, model, false), 2), want, DecisionUnchanged)
 			})
+			t.Run(name+"_moved", func(t *testing.T) {
+				checkSuperseded(t, crashLake(t, rec.Image(at, model, false), 2), want, DecisionRecompute)
+			})
+		}
+	}
+}
+
+// checkSuperseded runs the changed definition on what a crash left, and
+// compares the tables with those of a run without one. Where the crash was,
+// only silver changed, and bronze keeps its rows. At another URL the source
+// changed too, so bronze is recomputed.
+func checkSuperseded(t *testing.T, crashed *lake, want map[string]map[string]int64, bronze Decision) {
+	t.Helper()
+	next, err := crashed.run(policyTiers(crashed, "amount > 5"))
+	if err != nil {
+		t.Fatalf("run after the crash: %v", err)
+	}
+	if got := decisionsOf(t, next, "tiers"); got["bronze"] != bronze || got["silver"] != DecisionNewDataOnly {
+		t.Errorf("decisions %v, want bronze %s and silver %s", got, bronze, DecisionNewDataOnly)
+	}
+	for name, got := range snap(t, crashed, sortedKeys(want)) {
+		if !maps.Equal(got, want[name]) {
+			t.Errorf("%s after the crash = %v,\n want (no crash)        %v", name, sorted(got), sorted(want[name]))
 		}
 	}
 }

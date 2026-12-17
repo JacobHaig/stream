@@ -161,6 +161,30 @@ func (store *Store) URL(path string) string {
 	return "crash://" + store.host + "/" + strings.Trim(path, "/")
 }
 
+// InPlaceOf puts the store behind the URLs of another one, and returns a
+// function that puts the other one back. A machine that starts again finds
+// its disk at the URLs it had, and an image has URLs of its own. A URL can
+// be part of what a program remembers: the engine takes a source whose URL
+// changed for another source.
+//
+// One store at a time can be in place of another.
+func (store *Store) InPlaceOf(other *Store) (putBack func()) {
+	registry.Lock()
+	defer registry.Unlock()
+	if registry.stores[other.host] != other {
+		panic("crashfs: " + other.host + " already has another store in its place")
+	}
+	own := store.host
+	store.host = other.host
+	registry.stores[other.host] = store
+	return func() {
+		registry.Lock()
+		defer registry.Unlock()
+		store.host = own
+		registry.stores[other.host] = other
+	}
+}
+
 // Ops returns the journal so far.
 func (store *Store) Ops() []Op {
 	store.mutex.Lock()

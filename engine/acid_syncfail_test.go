@@ -63,7 +63,7 @@ func TestFailedSyncStopsTheEpoch(t *testing.T) {
 
 	// A new process recovers from what is on disk.
 	store.FailWrites(nil)
-	if err := testCase.run(lake, 1); err != nil {
+	if _, err := testCase.run(lake, 1); err != nil {
 		t.Fatalf("the run after the failed sync: %v", err)
 	}
 	if got := snap(t, lake, testCase.tables); !sameTables(got, want) {
