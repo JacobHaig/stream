@@ -89,6 +89,13 @@ update a supported pipeline already loaded by the service.
 | Kafka | `read_kafka('sales', 'orders')` | [Named profile](source/kafka/README.md) with TLS by default. Use a contiguous, non-transactional topic with UTF-8 keys and values. |
 | Delta Lake | `read_delta('lake/orders')` | Select the folder containing `_delta_log`. A Stream catalog table uses its own storage format. |
 
+Delta reads start with a snapshot and track added and removed files.
+Use a materialized view for this input. Keep all JSON commits from version
+zero and any files needed by pending updates. This reader cannot start
+from a Delta checkpoint, and it refuses nested types, DECIMAL columns,
+deletion vectors and column mapping. A large overwrite with retractions
+must fit in memory. See [the reader limitations](source/delta/delta.go).
+
 Grant server credentials access only to data that pipeline authors may read.
 
 ### Transform rows with SQL expressions
