@@ -35,3 +35,16 @@ func TestDocumentRejectsUnrepresentedChanges(t *testing.T) {
 		})
 	}
 }
+
+func TestPreviewPreservesSourceLimits(t *testing.T) {
+	doc := demo(landing(t))
+	source := doc.Lookup("n_read")
+	source.Fields["max_files"] = "1"
+	if got := doc.bounded(DefaultPreviewBudget).Lookup("n_read").Field("max_files"); got != "1" {
+		t.Fatalf("limit became %s", got)
+	}
+	source.Fields["max_files"] = "bad"
+	if _, err := PreviewNode(t.Context(), doc, "n_sink", Options{}, DefaultPreviewBudget); err == nil {
+		t.Fatal("preview masked invalid file limit")
+	}
+}

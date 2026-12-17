@@ -40,6 +40,9 @@ func PreviewNode(ctx context.Context, document *Document, nodeID string, options
 	if budget.Rows <= 0 {
 		budget = DefaultPreviewBudget
 	}
+	if budget.Files <= 0 {
+		budget.Files = DefaultPreviewBudget.Files
+	}
 	if budget.Show <= 0 {
 		budget.Show = DefaultPreviewBudget.Show
 	}
@@ -105,7 +108,11 @@ func (document *Document) bounded(budget PreviewBudget) *Document {
 			fields[name] = value
 		}
 		if node.Kind == "read_files" {
-			fields["max_files"] = strconv.Itoa(budget.Files)
+			// Never hide a malformed limit or increase a smaller one.
+			current, err := strconv.ParseUint(fields["max_files"], 10, 63)
+			if fields["max_files"] == "" || err == nil && (current == 0 || current > uint64(budget.Files)) {
+				fields["max_files"] = strconv.Itoa(budget.Files)
+			}
 		}
 		copied.Nodes = append(copied.Nodes, &Node{NodeID: node.NodeID, Kind: node.Kind, Position: node.Position, Fields: fields})
 	}

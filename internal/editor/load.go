@@ -263,7 +263,8 @@ func (reader *sqlReader) from(ref ast.TableRef, alias string) (*Node, error) {
 				arg = named.Value
 			}
 			value, ok := arg.(*ast.Literal)
-			if !ok || value.Kind != ast.LitString && !(field == "max_files" && value.Kind == ast.LitInt) || positions[field].IsValid() {
+			if !ok || value.Value == "" || positions[field].IsValid() ||
+				(value.Kind != ast.LitString && !(field == "max_files" && value.Kind == ast.LitInt)) {
 				return nil, fmt.Errorf("invalid or repeated read_files %s: %w", field, errUnsupportedShape)
 			}
 			fields[field] = value.Value

@@ -2,6 +2,7 @@ package editor
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -87,18 +88,44 @@ func TestRoundTripProject(t *testing.T) {
 }
 
 func TestRoundTripExamples(t *testing.T) {
-	for _, path := range []string{"testdata/medallion/bronze.sql", "examples/sql-one-file/orders.sql", "examples/sql-many-files/bronze.sql", "examples/sql-medallion/bronze.sql", "examples/sql-many-pipelines/pipelines/audit/audit.sql", "examples/run-serve/project/pipelines/ingest/orders.sql"} {
-		body, err := os.ReadFile(filepath.Join("../..", path))
+	supported := map[string]bool{
+		"testdata/medallion/bronze.sql":                          true,
+		"examples/sql-one-file/orders.sql":                       true,
+		"examples/sql-many-files/bronze.sql":                     true,
+		"examples/sql-medallion/bronze.sql":                      true,
+		"examples/sql-many-pipelines/pipelines/audit/audit.sql":  true,
+		"examples/run-serve/project/pipelines/ingest/orders.sql": true,
+	}
+	for _, root := range []string{"testdata", "examples"} {
+		err := filepath.WalkDir(filepath.Join("../..", root), func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if entry.IsDir() || filepath.Ext(path) != ".sql" {
+				return nil
+			}
+			body, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			doc, err := FromSQL("demo", string(body))
+			if err != nil {
+				if !errors.Is(err, errUnsupportedShape) {
+					t.Errorf("%s: %v", path, err)
+				}
+				if supported[strings.TrimPrefix(filepath.ToSlash(path), "../../")] {
+					t.Errorf("lost support for %s: %v", path, err)
+				}
+				return nil
+			}
+			generated, err := doc.Generate(Compact, nil)
+			if err != nil || generated.Text() != string(body) {
+				t.Errorf("%s changed: %v", path, err)
+			}
+			return nil
+		})
 		if err != nil {
 			t.Fatal(err)
-		}
-		doc, err := FromSQL("demo", string(body))
-		if err != nil {
-			t.Fatalf("%s: %v", path, err)
-		}
-		generated, err := doc.Generate(Compact, nil)
-		if err != nil || generated.Text() != string(body) {
-			t.Errorf("%s changed: %v", path, err)
 		}
 	}
 }
@@ -107,6 +134,7 @@ func TestImportRejectsAmbiguity(t *testing.T) {
 	for _, query := range []string{
 		"SELECT * FROM read_files('x', format => 'json', FORMAT => 'csv')",
 		"SELECT * FROM read_files('x', format => type)",
+		"SELECT * FROM read_files('x', format => 'json', maxFilesPerEpoch => '')",
 		"SELECT * FROM read_files('x', format => 'json') AS events",
 		"SELECT sum(amount), country FROM read_files('x', format => 'json') GROUP BY country",
 		"SELECT sum(amount) FROM read_files('x', format => 'json') GROUP BY country",
@@ -192,5 +220,47 @@ func TestProjectRetainsIDsAfterExternalEdit(t *testing.T) {
 	saved, err := project.Save(loaded, base)
 	if err != nil || saved.SQL != external {
 		t.Fatalf("resaving: %v %s", err, saved.SQL)
+	}
+}
+
+func TestRoundTripRefusesCommentLoss(t *testing.T) {
+	doc, err := FromSQL("shop", imported)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Nodes[1].Fields["condition"] = "country = 'NO'"
+	if _, err := doc.Generate(Compact, nil); err == nil || !strings.Contains(err.Error(), "comment") {
+		t.Fatalf("expected explicit comment loss error, got %v", err)
+	}
+}
+
+func TestRoundTripSharedStepsAndRepeatedFilters(t *testing.T) {
+	doc := demo(landing(t))
+	branch(doc, "second", "n_filt", "country = 'NO'")
+	project := Project{Root: t.TempDir()}
+	saved, err := project.Save(doc, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, _, err := project.Load("shop")
+	if err != nil || !reflect.DeepEqual(doc.Nodes, loaded.Nodes) || !reflect.DeepEqual(doc.Edges, loaded.Edges) {
+		t.Fatalf("lost shared steps: %v", err)
+	}
+	raw, err := FromSQL("shop", saved.SQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filters := 0
+	for _, node := range raw.Nodes {
+		if node.Kind == "filter" {
+			filters++
+		}
+	}
+	if filters != 3 {
+		t.Fatalf("lost separate filters: %s", saved.SQL)
+	}
+	result := Validate(t.Context(), loaded, Options{})
+	if len(result.Problems) != 0 || result.SQL != saved.SQL {
+		t.Fatalf("saved SQL differs: %+v", result)
 	}
 }
