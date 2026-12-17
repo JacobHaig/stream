@@ -16,7 +16,7 @@ type pickerSources struct {
 		SamePipeline bool `json:"same_pipeline"`
 	}
 	Connectors []struct {
-		ID          string `json:"id"`
+		ConnectorID string `json:"id"`
 		Available   bool
 		Description string
 	}
@@ -32,9 +32,9 @@ func TestEditorSourcesEmpty(t *testing.T) {
 	available := map[string]bool{}
 	for _, connector := range sources.Connectors {
 		if connector.Description == "" {
-			t.Fatalf("missing description for %s", connector.ID)
+			t.Fatalf("missing description for %s", connector.ConnectorID)
 		}
-		available[connector.ID] = connector.Available
+		available[connector.ConnectorID] = connector.Available
 	}
 	for _, name := range []string{"catalog", "manual", "local", "s3", "adls", "kafka", "delta"} {
 		if _, ok := available[name]; !ok {

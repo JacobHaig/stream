@@ -14,7 +14,7 @@ import (
 )
 
 type editorConnector struct {
-	ID          string `json:"id"`
+	ConnectorID string `json:"id"`
 	Label       string `json:"label"`
 	Available   bool   `json:"available"`
 	Description string `json:"description"`
