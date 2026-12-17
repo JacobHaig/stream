@@ -46,8 +46,8 @@ import (
 // (sealStart) because a freshness check may list the same source while an
 // epoch is being planned, and one must not vouch for the other.
 //
-// The boundary is always the end of a whole folder, never a key inside
-// one. The folder a writer is filling has its modification time moved by
+// The boundary always lies where the listing leaves one folder for another,
+// never between two files of one. The folder a writer is filling has its modification time moved by
 // every arrival, so a boundary inside it would make the token differ on
 // every check and seal nothing; a boundary below it leaves it out of the
 // range the token covers.
@@ -192,9 +192,9 @@ func (run *sealRun) follow(info storage.ObjectInfo, counted bool) {
 	if run.broken {
 		return
 	}
-	if folder := topFolder(info.Key); folder != run.folder {
-		// Everything before this folder is a whole number of folders in
-		// which every file had been read.
+	if folder := folderOf(info.Key); folder != run.folder {
+		// Every file listed before this one had been read, and the folder
+		// that held the last of them has given way to another.
 		run.folder, run.boundary = folder, run.run
 	}
 	if !counted {
@@ -206,14 +206,14 @@ func (run *sealRun) follow(info storage.ObjectInfo, counted bool) {
 	run.run.Digest += digestOf(entryOf(info))
 }
 
-// topFolder is the first segment of a key: the folder whose end a boundary
-// may sit at. A key with no '/' is its own folder, so a file straight in
-// the landing folder ends a run instead of extending one. That is right
-// rather than merely safe: such a file is in no folder that a check could
-// call unchanged on its own.
-func topFolder(key string) string {
-	if cut := strings.IndexByte(key, '/'); cut >= 0 {
-		return key[:cut]
-	}
-	return key
+// folderOf is the part of a key before its last '/': the folder that holds
+// the file. It is empty for a file straight in the landing folder.
+//
+// A boundary may sit at the end of any folder, however deep, so that days
+// inside months inside years are sealed a day at a time. Where it sits
+// decides only how often the token holds: the token covers every folder
+// that can hold a key at or below the boundary, and so the months and years
+// above the day, whose times move when a day is added.
+func folderOf(key string) string {
+	return key[:strings.LastIndexByte(key, '/')+1]
 }

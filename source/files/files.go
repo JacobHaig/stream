@@ -107,7 +107,7 @@
 //
 // A check that does have to list need not list the folders it is finished
 // with. After a complete listing the source notes the end of the last
-// whole folder in which every matching file had been read, and asks the
+// folder up to which every matching file had been read, and asks the
 // backend for a token covering the keys at or below it
 // (storage.RangeRevisioner). While that token holds, the next listing
 // starts after that boundary (storage.RangeLister) and carries the summary
@@ -129,8 +129,8 @@
 //
 // A flat landing folder seals nothing, because its one folder changes
 // whenever a file arrives, so its checks go on costing a stat per file
-// ever read. Partition the landing folder, by day or by batch, for checks
-// whose cost stops growing with the history.
+// ever read. Partition the landing folder, by day or by batch and at
+// any depth, for checks whose cost stops growing with the history.
 //
 // None of this is in the offset: it is worked out again after a restart,
 // and a missing seal only ever means a longer listing.

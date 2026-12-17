@@ -121,13 +121,15 @@ func anySources(folder *partitionedFolder) map[string]anySource {
 }
 
 // TestALateLargeFileInASealedFolder runs the whole of it over a real
-// folder. A source seals the days it has finished with and goes on reading new files without listing them. A file
+// folder. A source seals the days it has finished with, at whatever depth
+// the days lie, and goes on reading new files without listing them. A file
 // then lands in a finished day, with an old modification time and too large
 // to read whole, from a store that fails at first. The epoch must read each
 // of its rows once, in pieces, and a replay must read every file once.
 func TestALateLargeFileInASealedFolder(t *testing.T) {
 	for _, layout := range []struct{ name, finished, current string }{
 		{"a folder a day", "day=01", "day=02"},
+		{"days inside months", "year=2026/month=12/day=01", "year=2026/month=12/day=02"},
 	} {
 		for _, kind := range []string{"typed", "rows"} {
 			t.Run(layout.name+"/"+kind, func(t *testing.T) {
