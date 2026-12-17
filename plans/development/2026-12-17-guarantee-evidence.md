@@ -36,7 +36,8 @@ no table data.
 - The old column definition can be read from the snapshot under that
   fingerprint. `stream serve` and `stream lineage --write` write snapshots.
   `stream run` does not, so a project that only uses `run` loses them.
-- **Defect.** A version can list a file that was never committed. See below.
+- A replacement clears reads of refused epochs unless the individual
+  table committed them. See [replacement checks](#replacement-checks).
 - **Wording.** The ADR says a version always implies its record. That holds
   for a crash, but an ordinary write error is logged and the epoch commits
   without one.
@@ -81,14 +82,17 @@ no table data.
   one version made of several data files.
 - This fixture is small. It says nothing about peak memory.
 
-## Open defects, with tests that fail today
+## Replacement checks
 
-The tests are on the branch `JacobHaig/stream-guarantees-pending`, one
-commit for each owner, so that `main` stays green until the fixes land.
+`TestGuaranteesLineageLeavesOutARefusedEpoch` adds a duplicate order
+in `second.jsonl`. A gate refuses it. After the file is removed and
+another table changes, the next version of orders lists only
+`third.jsonl`. Engine tests cover chained refusals, capture switched
+off, retries, partial commits and crashes during the replacement.
 
-1. **`TestGuaranteesLineageLeavesOutARefusedEpoch`.** A gate refuses epoch 2,
-   which read `second.jsonl`. The file is deleted, and an edit of another
-   table lets epoch 3 replace epoch 2. Version 2 of `orders` then lists
-   `second.jsonl`. The refused epoch's record stays beside the table, and the
-   reader counts every record since the previous version. Issue #4 asks for
-   the files that produced a version "and no others".
+The replacement writes an empty read list in its sync group. The table
+folder then loses the refused file list. An unreadable table history
+prevents cleanup so committed reads survive. A cleanup error logs a
+warning and the data can still commit. That can leave extra files in
+a report, as can stale records from older builds. A full refresh
+rebuilds from the inputs that remain. It cannot recover missing files.
