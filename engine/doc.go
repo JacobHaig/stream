@@ -215,8 +215,10 @@
 //     recomputed by difference, below. "an input changed (...)" names only
 //     the inputs that changed.
 //   - new_data_only: the definition changed and the table has the property
-//     refresh_policy = 'new_data_only'. Stored rows are kept; the new
-//     definition applies to data that arrives from now on.
+//     refresh_policy = 'new_data_only'. The new definition applies only
+//     to incoming data, even if a column widens in the same epoch.
+//     If a column widens in a later epoch, the engine recomputes the
+//     table with the current definition. This can change older rows.
 //   - full_refresh: a full refresh dropped the table and rebuilds it from
 //     the beginning of its sources ("full refresh requested", or "full
 //     refresh of upstream <pipeline>" for the cascade). Typed tables get

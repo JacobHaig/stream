@@ -742,8 +742,11 @@ func (r *runner) widened(widen map[string]string) {
 func (r *runner) newDataOnly() []string {
 	var names []string
 	for _, decision := range r.decisions {
+		if decision.Decision != DecisionNewDataOnly {
+			continue
+		}
 		table := r.prog.table(decision.Table)
-		if decision.Decision == DecisionNewDataOnly && table != nil && r.meta[table.Name].Fingerprint != table.Fingerprint {
+		if table != nil && r.meta[table.Name].Fingerprint != table.Fingerprint {
 			names = append(names, table.Name)
 		}
 	}
