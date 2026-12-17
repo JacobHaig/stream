@@ -137,6 +137,17 @@ func (m *stateManifest) node(id int, label string) *nodeManifest {
 	return nil
 }
 
+// without returns the manifest with no files for a node, so that the next
+// epoch writes the node in full.
+func (m *stateManifest) without(id dataflow.NodeID) *stateManifest {
+	if m == nil {
+		return nil
+	}
+	rest := *m
+	rest.Nodes = slices.DeleteFunc(slices.Clone(m.Nodes), func(saved nodeManifest) bool { return saved.ID == int(id) })
+	return &rest
+}
+
 // readManifest reads the state manifest of an epoch: from its commit
 // record, or, for a checkpoint written before the manifest moved there,
 // from state/<epoch>.json. ok is false when there is neither.

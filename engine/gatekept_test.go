@@ -228,6 +228,29 @@ func TestAGateJudgesTheStoredRows(t *testing.T) {
 	}
 }
 
+// TestAGateThatComesWithNoRows: the epoch that changes a gate has rows for
+// another table only. What the gate measured is there after a restart.
+func TestAGateThatComesWithNoRows(t *testing.T) {
+	testLake, other := newLake(t), newLake(t)
+	build := func(rule string) *dyn.Pipeline {
+		pipeline := dyn.NewPipeline("judged", dyn.Storage(testLake.storage))
+		pipeline.StreamingTable("landed", pipeline.ReadFiles("still", testLake.landing, dyn.JSON))
+		pipeline.StreamingTable("kept", pipeline.ReadTable("landed").Select("id"), with(storedGates(rule), newDataOnly)...)
+		pipeline.StreamingTable("apart", pipeline.ReadFiles("moving", other.landing, dyn.JSON))
+		return pipeline
+	}
+	testLake.drop(`{"id":1}`, `{"id":1}`)
+	other.drop(`{"id":1}`)
+	testLake.mustRun(build("row_count() >= 0"))
+	for day := range 3 {
+		other.drop(`{"id":2}`)
+		testLake.mustRun(build("unique(id)"))
+		if looked := checkStoredGates(t, testLake, "judged", fmt.Sprintf("day %d", day)); looked != 1 {
+			t.Fatalf("looked at %d gates", looked)
+		}
+	}
+}
+
 // TestAGateOnANewColumn: the stored rows do not have the column, so for them
 // it is NULL, and a row with no key is in no gate on that key.
 func TestAGateOnANewColumn(t *testing.T) {

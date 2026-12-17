@@ -122,13 +122,16 @@ func leftOut(table dataflow.Table, absent map[row.Row]int64) {
 // measureKept makes the gates of each table that has a new definition and
 // keeps its rows measure those rows. It is for an epoch that recomputes
 // nothing, before its graph runs. The figures the gates have may be of other
-// rules than they have now.
+// rules than they have now. The table's state is then written in full, also
+// when the epoch brings it no rows: its files hold the figures from before.
 func (run *runner) measureKept(ctx context.Context) error {
 	for _, info := range run.prog.tables {
 		if before, known := run.meta[info.Name]; known && before.Definition != info.Definition {
-			if err := run.measureStored(ctx, run.g.Table(info.Name)); err != nil {
+			table := run.g.Table(info.Name)
+			if err := run.measureStored(ctx, table); err != nil {
 				return err
 			}
+			run.manifest = run.manifest.without(table.ID())
 		}
 	}
 	return nil
