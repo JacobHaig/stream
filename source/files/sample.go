@@ -30,6 +30,11 @@ func (src *RowsSource) SampleRead(ctx context.Context, maxRows int, maxBytes int
 	if maxRows <= 0 {
 		return result, nil
 	}
+	// The preview has its own spans. Its private reads must never emit
+	// coordinates to an ingestion sharing the context.
+	if captureOrigins(ctx) {
+		ctx = context.WithValue(ctx, originsKey{}, nil)
+	}
 	settings := src.cfg
 	settings.maxFiles, settings.maxBytes = 1, 0
 	clone := &RowsSource{name: src.name, url: src.url, format: src.format, cfg: settings}
