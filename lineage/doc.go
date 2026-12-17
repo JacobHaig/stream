@@ -62,6 +62,15 @@
 // that cannot leaves a [Read.Note] saying why, so an empty file list is
 // never mistaken for "it read nothing".
 //
+// Only committed epochs count. An epoch that was refused, or died before
+// its commit, leaves its record and normally runs again. If a later epoch
+// replaces it instead, that epoch empties the record first, beside every
+// table that did not commit it ([EpochRead.Empty]), and Versions passes over
+// it. A version can still name files that it was not made from in two cases:
+// emptying the record failed, which the engine logs as a warning, or the
+// record was left by a build from before records were emptied. A full refresh
+// of the table clears both.
+//
 // The records expire with the table's log cleanup, so their retention is
 // the table's — seven days by default. A version whose records have gone
 // keeps its number and loses its reads.

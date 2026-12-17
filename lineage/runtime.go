@@ -150,7 +150,9 @@ type EpochRead struct {
 	Reads []Read `json:"reads,omitempty"`
 }
 
-// Empty reports whether the record would say nothing.
+// Empty reports whether the record says nothing. An epoch that read nothing
+// for the table writes no record. An empty one takes the place of the record
+// of an epoch that never committed, once a later epoch has replaced it.
 func (read *EpochRead) Empty() bool {
 	for _, source := range read.Reads {
 		if len(source.Files) > 0 || source.Note != "" {

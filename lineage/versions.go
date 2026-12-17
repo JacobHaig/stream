@@ -30,6 +30,9 @@ type VersionOptions struct {
 // state when the commit happened. A table with no commits gives no
 // versions and no error.
 //
+// An epoch that never committed and was replaced by a later one is not
+// among them: its record has no reads.
+//
 // A version whose epochs have been expired keeps its number and loses its
 // reads. A version of a table that reads no source directly has no reads
 // of its own: what it rests on is the versions of the tables it reads,
@@ -77,6 +80,9 @@ func Versions(ctx context.Context, location string, opts VersionOptions) ([]Vers
 			}
 			if !found {
 				continue // expired between the listing and the read
+			}
+			if read.Empty() {
+				continue // replaced before it committed
 			}
 			if version.DefinitionFingerprint == "" || epoch == commit.Epoch {
 				version.DefinitionFingerprint = read.DefinitionFingerprint
