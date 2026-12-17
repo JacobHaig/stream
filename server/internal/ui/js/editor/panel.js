@@ -16,6 +16,7 @@ export function createPanel(host, handlers) {
   let node = null;
   let result = null;
   let problems = [];
+  let fields;
   // browsing is the folder browser that is open, if one is: which step and
   // field it fills, and the folder it shows. It lives here and not in the
   // browser's own elements because the panel is redrawn on every answer
@@ -28,6 +29,10 @@ export function createPanel(host, handlers) {
 
   function draw() {
     const typing = whereTheCaretIs();
+    // Removing a focused field can fire change synchronously. After Undo
+    // that would write the discarded value back into the same step.
+    fields?.abort();
+    fields = new AbortController();
     clear(host);
     if (!node) {
       host.append(emptyState('Step settings',
@@ -188,8 +193,8 @@ export function createPanel(host, handlers) {
     // Send even the final change to the input's owner. The canvas ignores
     // events for steps that have since been removed.
     const update = () => handlers.onField(input.dataset.owner, spec.name, input.value);
-    input.addEventListener('input', update);
-    input.addEventListener('change', update);
+    input.addEventListener('input', update, { signal: fields.signal });
+    input.addEventListener('change', update, { signal: fields.signal });
     // Escape first shuts an open suggestion list, and only from a field
     // with nothing open goes back to the canvas. This listener is added
     // before the list's own, so it sees the list as it was.
