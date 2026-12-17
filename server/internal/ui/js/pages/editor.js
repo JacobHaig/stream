@@ -230,18 +230,23 @@ export async function mount(ctx) {
   let lastResult = null;
   let inFlight = false;
   let again = false;
+  let generation = 0;
 
   async function validate() {
+    if (destroyed) return;
+    const checking = generation;
     if (inFlight) { again = true; return; }
     inFlight = true;
     try {
       const result = await api.post('/api/editor/validate', { document: canvas.state.doc });
+      if (destroyed || checking !== generation) return;
       lastResult = result;
       canvas.setValidation(result);
       panel.show(canvas.state.selected ? nodeById(canvas.state.doc, canvas.state.selected) : null, result);
       showHealth(result);
       showSQL(result.sql);
     } catch (error) {
+      if (destroyed || checking !== generation) return;
       say('Could not check the pipeline: ' + error.message);
     } finally {
       inFlight = false;
@@ -250,6 +255,8 @@ export async function mount(ctx) {
   }
   const validateSoon = debounce(validate, 180);
   function schedule() {
+    ++generation;
+    rows.invalidate();
     changes.invalidate();
     validateSoon();
   }
@@ -290,8 +297,8 @@ export async function mount(ctx) {
   const rows = inspector({
     pipeline,
     draft: {
-      fetch: (ask) => api.post('/api/editor/preview', {
-        document: canvas.state.doc, node: ask.node, view: ask.view, side: ask.side, limit: ask.limit,
+      fetch: node => api.post('/api/editor/preview', {
+        document: canvas.state.doc, node, view: 'report', limit: 50,
       }),
     },
   });
@@ -344,7 +351,9 @@ export async function mount(ctx) {
 
   function preview(id) {
     show('rows');
-    rows.setNode(id, stepName(nodeById(canvas.state.doc, id)) || id);
+    const node = nodeById(canvas.state.doc, id);
+    rows.setNode(id, stepName(node) || id, kindOf(node.kind).inputs.length > 0);
+    bottom.scrollIntoView({ block: 'nearest' });
   }
 
   // stepName is what the rows panel calls a step: what it is and what it

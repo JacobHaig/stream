@@ -58,6 +58,7 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
     epoch: null, live: false, frame: null, quiet: 0, error: '', busy: false, label: '',
   };
   let stream = null, closed = false;
+  let request = 0;
 
   // ---- data ----------------------------------------------------------
 
@@ -82,7 +83,10 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
   // show fetches the current tab for the current node and source. The live
   // source never fetches: it draws the last frame the stream delivered.
   async function show() {
+    const ticket = ++request;
+    state.error = '';
     if (state.node == null) return paint(null);
+    if (draft && state.frame) return paint(fromFrame());
     if (state.source === 'live') {
       const framed = fromFrame();
       // Nothing is remembered until someone watches, which is what makes
@@ -93,15 +97,27 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
     }
     state.busy = true;
     paintBar();
+    clear(head);
     body.replaceChildren(skeleton('rows', 5));
     try {
-      paint(await ask());
+      const answer = await ask();
+      if (closed || request !== ticket) return;
+      if (draft) {
+        // One report supplies every tab and every input. Asking again on
+        // tab switches would compare different files as new data lands.
+        state.frame = {
+          source: 'preview', focus: answer.focus, sources: answer.sources,
+          took_ms: answer.took_ms, warnings: answer.warnings,
+          nodes: answer.steps.map(step => ({ ...step, id: step.node, dropped_in: step.dropped })),
+        };
+        paint(fromFrame());
+      } else paint(answer);
     } catch (err) {
+      if (closed || request !== ticket) return;
       state.error = err.message;
       paint(null);
     } finally {
-      state.busy = false;
-      paintBar();
+      if (!closed && request === ticket) { state.busy = false; paintBar(); }
     }
   }
 
@@ -110,7 +126,7 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
   function ask() {
     const view = state.tab === 'dropped' ? 'rows' : state.tab;
     const side = state.tab === 'dropped' ? 'dropped' : 'out';
-    if (draft) return draft.fetch({ view, side, node: state.node, limit: ROWS_PER_EPOCH });
+    if (draft) return draft.fetch(state.node);
     const query = new URLSearchParams({ limit: String(ROWS_PER_EPOCH) });
     if (state.source === 'preview') query.set('source', 'preview');
     if (state.source === 'committed' || state.source === 'live') query.set('source', 'committed');
@@ -162,12 +178,17 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
   function fromFrame() {
     const frame = state.frame;
     if (!frame) return null;
-    const tapped = (frame.nodes || []).find((one) => one.id === state.node);
+    const tapped = (frame.nodes || []).find((one) => one.id === (draft ? frame.focus : state.node));
     if (!tapped) return null;
     const provenance = {
       run: frame.run, epoch: frame.epoch, computed_at: frame.time,
       wrote_anything: false, sampled: 0, of: tapped.rows_out, truncated: false,
     };
+    if (draft) {
+      provenance.took_ms = frame.took_ms;
+      provenance.files_read = frame.sources.reduce((sum, read) => sum + (read.files || 0), 0);
+      provenance.sampleRows = frame.sources.reduce((sum, read) => sum + read.rows, 0);
+    }
     const source = frame.source || 'recorded';
     if (state.tab === 'profile') {
       return {
@@ -186,7 +207,8 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
         provenance: { ...provenance, sampled: (out.dropped || []).length, of: tapped.dropped_in || 0,
           truncated: (out.dropped || []).length < (tapped.dropped_in || 0) } };
     }
-    const feeding = (frame.nodes || []).find((one) => one.id === (tapped.inputs || [])[0]);
+    const inputs = (tapped.inputs || []).map(id => frame.nodes.find(one => one.id === id)).filter(Boolean);
+    const feeding = inputs[0];
     const into = feeding
       ? rowsOf(feeding, feeding.sample, { ...provenance, of: feeding.rows_out }, source, 'in')
       : { schema: [], rows: [], weights: [], provenance, source, side: 'in' };
@@ -195,7 +217,8 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
       provenance: out.provenance,
       align: tapped.align || 'none', rows_in: tapped.rows_in, rows_out: tapped.rows_out,
       dropped: tapped.dropped_in || 0, in: into, out,
-      columns: columnDiff(into.schema, out.schema),
+      columns: inputs.length > 1 ? [] : columnDiff(into.schema, out.schema),
+      otherInputs: inputs.slice(1).map(input => rowsOf(input, input.sample, provenance, source, 'in')),
     };
   }
 
@@ -261,7 +284,9 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
   function paintBar() {
     fill(bar, toolbar(
       picker(),
-      tabs(TABS, state.tab, (id) => { state.tab = id; show(); }),
+      draft && state.node == null ? null : tabs(draft && !state.hasInputs
+        ? TABS.filter(tab => tab.id === 'rows' || tab.id === 'profile') : TABS,
+      state.tab, (id) => { state.tab = id; if (state.busy && draft) paintBar(); else show(); }),
       h('span', { class: 'spacer' }),
       draft ? null : sources(),
       draft ? null : h('button', {
@@ -269,7 +294,7 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
         onclick: () => { state.paused = !state.paused; paintBar(); if (!state.paused) show(); },
         title: 'Freeze the live sample so it can be read',
       }, state.paused ? 'Paused' : 'Pause'),
-      draft ? h('button', { class: 'btn sm', onclick: () => show() }, 'Read again') : null,
+      draft && state.node != null ? h('button', { class: 'btn sm', disabled: state.busy, onclick: () => { state.frame = null; show(); } }, 'Read again') : null,
       draft ? null : h('span', { class: ['insp-pip', state.live && !state.paused && 'on'],
         title: state.live ? 'a run is in flight' : 'no run in flight' }),
       state.busy ? h('span', { class: 'muted' }, 'working…') : null));
@@ -288,6 +313,7 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
     if (source === 'committed') parts.push(`version ${fmtInt(prov.version || 0)}`);
     if (prov.run) parts.push(`update #${prov.run}`);
     if (prov.epoch) parts.push(`epoch ${prov.epoch}`);
+    if (draft) parts.push('Over a sample of ' + plural(prov.sampleRows, 'source row'));
     if (prov.of != null) {
       parts.push(prov.truncated
         ? `sampled ${fmtInt(prov.sampled)} of ${plural(prov.of, 'row')}`
@@ -321,6 +347,7 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
         : emptyState('Nothing to show', 'Pick a step with rows in it.'));
     }
     clear(body);
+    if (draft && state.frame?.warnings?.length) body.append(h('div', { class: 'insp-note' }, state.frame.warnings.join(' ')));
     if (answer.note) body.append(h('div', { class: 'insp-note' }, answer.note));
     if (state.tab === 'profile') return body.append(profileTable(answer.profiles || []));
     if (state.tab === 'dropped') return body.append(droppedTable(answer));
@@ -342,7 +369,21 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
   return {
     el,
     node: () => state.node,
-    setNode(id, label) {
+    invalidate() {
+      if (state.node == null) return;
+      ++request;
+      state.frame = state.node = null;
+      state.busy = false;
+      state.error = '';
+      state.label = 'Draft changed';
+      paint(null);
+    },
+    setNode(id, label, hasInputs) {
+      if (draft) {
+        state.frame = null;
+        state.hasInputs = hasInputs;
+        state.tab = 'rows';
+      }
       state.node = id;
       state.quiet = 0;
       if (label != null) state.label = label;
@@ -444,7 +485,9 @@ function compareView(answer) {
       h('span', { class: 'muted' }, ` · ${alignText(answer.align)}`),
       changed.length ? h('span', { class: 'muted' }, ' · ' + changed.map((column) =>
         `${column.name} ${column.change}${column.change === 'retyped' ? ` ${column.from}→${column.to}` : ''}`).join(', ')) : null),
-    splitPane(side('Rows in', into), side('Rows out', out), { asideWidth: '50%', sticky: false }),
+    splitPane(answer.otherInputs?.length
+      ? h('div', null, side('Left input', into), side('Right input', answer.otherInputs[0]))
+      : side('Rows in', into), side('Rows out', out), { asideWidth: '50%', sticky: false }),
     (out.dropped || []).length
       ? h('div', { class: 'insp-side' }, h('div', { class: 'insp-side-head' }, 'Dropped here'),
         droppedTable({ schema: into.schema, dropped: out.dropped }))
