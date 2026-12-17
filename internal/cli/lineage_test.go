@@ -426,3 +426,62 @@ func lakeListing(t *testing.T, lake string) []string {
 }
 
 var _ = stream.JSON
+
+func TestColumnVersionUsesCurrentTraceAndRecordedFiles(t *testing.T) {
+	dir := selectProject(t)
+	runProject(t, dir)
+	write(t, filepath.Join(dir, "landing", "2.json"), `{"a":2,"b":3,"c":4,"d":5}`+"\n")
+	runProject(t, dir)
+	// The definition at version 1 used b+c. Only today's definition uses a.
+	write(t, filepath.Join(dir, "sales", "out.sql"),
+		"CREATE STREAMING TABLE out AS SELECT a AS y FROM STREAM read_files('landing/', format => 'json') WHERE d > 0;\n")
+
+	args := []string{"lineage", dir, "out.y", "--version", "1"}
+	output := runCLI(t, args...)
+	for _, want := range []string{"Current definition", "out.y", "whole table version", "current input columns:", "1.json"} {
+		if !strings.Contains(output, want) {
+			t.Errorf("missing %q in %s", want, output)
+		}
+	}
+	if strings.Contains(output, "2.json") {
+		t.Errorf("included another version: %s", output)
+	}
+	var report columnVersion
+	if err := json.Unmarshal([]byte(runCLI(t, append(args, "--json")...)), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Table != "out" || report.Column != "y" || report.RequestedVersion != 1 || len(report.CurrentTrace) != 2 || report.TableVersion == nil || report.TableVersion.Version != 1 {
+		t.Fatalf("unexpected report: %+v", report)
+	}
+	reads := report.TableVersion.Files()
+	if len(reads) != 1 || len(reads[0].Files) != 1 || filepath.Base(reads[0].Files[0].Key) != "1.json" {
+		t.Fatalf("reads: %+v", reads)
+	}
+	names := report.CurrentColumnsBySource[reads[0].Source]
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"a", "d"}) {
+		t.Errorf("current columns: %v", names)
+	}
+}
+
+func TestColumnVersionMissingData(t *testing.T) {
+	dir := selectProject(t)
+	runProjectPlain(t, dir)
+	for _, test := range []struct{ version, want string }{{"1", "no recorded reads"}, {"2", "no committed version 2"}} {
+		args := []string{"lineage", dir, "out.x", "--version", test.version}
+		if output := runCLI(t, args...); !strings.Contains(output, test.want) {
+			t.Errorf("missing %q in %s", test.want, output)
+		}
+		var report columnVersion
+		if err := json.Unmarshal([]byte(runCLI(t, append(args, "--json")...)), &report); err != nil {
+			t.Fatal(err)
+		}
+		if len(report.CurrentTrace) == 0 || (report.TableVersion != nil) != (test.version == "1") || (report.TableVersion != nil && len(report.TableVersion.Epochs) != 0) {
+			t.Errorf("unexpected report: %+v", report)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	if code := Main(t.Context(), []string{"lineage", dir, "out.unknown", "--version", "1"}, &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "no column named unknown") {
+		t.Errorf("unknown column: exit %d, %s", code, stderr.String())
+	}
+}

@@ -40,7 +40,12 @@ that asked for them: set lineage: { capture: true } in stream.yaml, or use
 --lineage with 'stream run' or 'stream serve'. A version that was already
 written without them cannot be given them later.
 
-Exit status: 0 when the project binds, 1 when it does not.`,
+With TABLE.COLUMN --version N, the trace uses today's definition. Each
+recorded source is matched by name to direct inputs of that column. Files
+cover the whole table version. They cannot identify individual rows or
+recover the definition used when that version was written.
+
+Exit status: 0 on success, 1 when the query fails.`,
 		Flags: func(flags *flag.FlagSet) func(context.Context, *Env, []string) error {
 			asJSON := flags.Bool("json", false, "print the lineage as JSON")
 			storage := flags.String("storage", "", "table storage URL (default DIR/_lake)")
@@ -60,6 +65,9 @@ Exit status: 0 when the project binds, 1 when it does not.`,
 				}
 				if ask.version != 0 && ask.table == "" {
 					return usageError("--version needs a table")
+				}
+				if ask.version != 0 && (ask.impact || ask.write) {
+					return usageError("--version cannot be combined with --impact or --write")
 				}
 				return showLineage(ctx, env, args[0], *storage, ask)
 			}
@@ -84,9 +92,7 @@ func showLineage(ctx context.Context, env *Env, dir, storage string, ask lineage
 		return failed
 	}
 	if ask.version != 0 {
-		// A version's reads are recorded beside the table, so this
-		// needs no compiled plan and answers for a definition that has
-		// since changed.
+		// Only a column query needs the current plan.
 		return showVersionLineage(ctx, env, loaded, ask)
 	}
 	graph, _, err := projectLineage(ctx, loaded)
@@ -286,16 +292,32 @@ func printTableLineage(env *Env, found *lineage.Table) {
 
 func printTrace(env *Env, graph *lineage.Graph, ask lineageQuery) error {
 	ref := lineage.TableRef("", ask.table)
-	if graph.Table(ref) == nil {
-		return fmt.Errorf("no table named %s", ask.table)
+	steps, err := columnTrace(graph, ref, ask.column)
+	if err != nil {
+		return err
 	}
-	steps := graph.Trace(ref, ask.column)
 	if ask.asJSON {
 		return writeJSON(env.Stdout, steps)
 	}
+	printTraceSteps(env, ask, steps)
+	return nil
+}
+
+func columnTrace(graph *lineage.Graph, ref lineage.Ref, column string) ([]lineage.Step, error) {
+	found := graph.Table(ref)
+	if found == nil {
+		return nil, fmt.Errorf("no table named %s", ref.Name)
+	}
+	if found.Column(column) == nil {
+		return nil, fmt.Errorf("no column named %s in %s", column, ref.Name)
+	}
+	return graph.Trace(ref, column), nil
+}
+
+func printTraceSteps(env *Env, ask lineageQuery, steps []lineage.Step) {
 	if len(steps) == 0 {
 		fmt.Fprintf(env.Stdout, "%s.%s depends on no input column\n", ask.table, ask.column)
-		return nil
+		return
 	}
 	fmt.Fprintf(env.Stdout, "%s.%s\n", ask.table, ask.column)
 	for _, step := range steps {
@@ -305,7 +327,6 @@ func printTrace(env *Env, graph *lineage.Graph, ask lineageQuery) error {
 		}
 		fmt.Fprintf(env.Stdout, "%s%-12s %s%s\n", strings.Repeat("  ", step.Depth+1), step.Derivation, step.ColumnRef, mark)
 	}
-	return nil
 }
 
 func printImpact(env *Env, graph *lineage.Graph, ask lineageQuery) error {
@@ -328,6 +349,17 @@ func printImpact(env *Env, graph *lineage.Graph, ask lineageQuery) error {
 	return nil
 }
 
+// A source name connects the two reports only for direct inputs. An
+// upstream table can have a different version history and source names.
+type columnVersion struct {
+	Table                  string              `json:"table"`
+	Column                 string              `json:"column"`
+	RequestedVersion       int64               `json:"requested_version"`
+	CurrentTrace           []lineage.Step      `json:"current_trace"`
+	CurrentColumnsBySource map[string][]string `json:"current_columns_by_source"`
+	TableVersion           *lineage.Version    `json:"table_version"`
+}
+
 // showVersionLineage prints the runtime lineage of one table version: the
 // epochs that produced it and the files each of them read.
 func showVersionLineage(ctx context.Context, env *Env, loaded *project, ask lineageQuery) error {
@@ -344,7 +376,33 @@ func showVersionLineage(ctx context.Context, env *Env, loaded *project, ask line
 	if err := store.JoinContracts(ctx, lineage.TableRef(owner.name, ask.table), versions); err != nil {
 		return err
 	}
-	if ask.asJSON {
+	var columns map[string][]string
+	if ask.column != "" {
+		graph, _, err := projectLineage(ctx, loaded)
+		if err != nil {
+			return err
+		}
+		steps, err := columnTrace(graph, lineage.TableRef(owner.name, ask.table), ask.column)
+		if err != nil {
+			return err
+		}
+		columns = make(map[string][]string)
+		for _, step := range steps {
+			if step.Depth == 0 && step.Kind == lineage.KindSource && !slices.Contains(columns[step.Name], step.Column) {
+				columns[step.Name] = append(columns[step.Name], step.Column)
+			}
+		}
+		if ask.asJSON {
+			report := columnVersion{Table: ask.table, Column: ask.column, RequestedVersion: ask.version, CurrentTrace: steps, CurrentColumnsBySource: columns}
+			if len(versions) > 0 {
+				report.TableVersion = &versions[0]
+			}
+			return writeJSON(env.Stdout, report)
+		}
+		fmt.Fprintln(env.Stdout, "Current definition")
+		printTraceSteps(env, ask, steps)
+		fmt.Fprintln(env.Stdout, "Recorded reads for the whole table version (sources matched by name)")
+	} else if ask.asJSON {
 		return writeJSON(env.Stdout, versions)
 	}
 	if len(versions) == 0 {
@@ -360,6 +418,9 @@ func showVersionLineage(ctx context.Context, env *Env, loaded *project, ask line
 		} else {
 			fmt.Fprintln(env.Stdout, "  no contract")
 		}
+		if len(version.Epochs) == 0 {
+			fmt.Fprintln(env.Stdout, "  no recorded reads for this version")
+		}
 		for _, epoch := range version.Epochs {
 			cause := ""
 			if epoch.Cause != "" {
@@ -368,6 +429,9 @@ func showVersionLineage(ctx context.Context, env *Env, loaded *project, ask line
 			fmt.Fprintf(env.Stdout, "  epoch %d%s\n", epoch.Epoch, cause)
 			for _, read := range epoch.Reads {
 				fmt.Fprintf(env.Stdout, "    source %s\n", read.Source)
+				if names := columns[read.Source]; len(names) > 0 {
+					fmt.Fprintf(env.Stdout, "      current input columns: %s\n", strings.Join(names, ", "))
+				}
 				if read.Note != "" {
 					fmt.Fprintf(env.Stdout, "      %s\n", read.Note)
 				}
