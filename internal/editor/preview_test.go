@@ -119,3 +119,33 @@ func TestPreviewReadBudget(t *testing.T) {
 		t.Fatalf("oversize first file: %v, %d opens", err, source.opens.Load())
 	}
 }
+
+func TestPreviewBothJoinInputs(t *testing.T) {
+	folder := landing(t)
+	doc, err := FromSQL("shop", fmt.Sprintf(`CREATE STREAMING TABLE orders AS SELECT * FROM read_files('%s', format=>'json');
+CREATE MATERIALIZED VIEW joined AS SELECT * FROM orders AS left_rows INNER JOIN (SELECT *, nodeID AS ref FROM orders WHERE amount>500) AS right_rows ON left_rows.nodeID=right_rows.ref;`, folder))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, node := range doc.Nodes {
+		if node.Kind != "join" {
+			continue
+		}
+		report, err := PreviewNode(t.Context(), doc, node.NodeID, Options{}, PreviewBudget{Show: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		focus := report.Step(report.Focus)
+		if len(focus.Inputs) != 2 || focus.RowsOut != 2 || len(focus.Sample.Rows) != 1 {
+			t.Fatalf("join: %+v", focus)
+		}
+		for index, count := range []int{3, 2} {
+			input := report.Step(focus.Inputs[index])
+			if input.RowsOut != count || input.Sample == nil || len(input.Sample.Rows) != 1 {
+				t.Fatalf("input %d: %+v", index, input)
+			}
+		}
+		return
+	}
+	t.Fatal("no join")
+}
