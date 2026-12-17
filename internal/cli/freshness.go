@@ -7,6 +7,7 @@ import (
 
 	"github.com/uhstray-io/stream/freshness"
 	"github.com/uhstray-io/stream/observe"
+	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/schedule"
 	"github.com/uhstray-io/stream/server"
 )
@@ -40,8 +41,19 @@ func checkFreshness(loaded *project, rep *report) (errs, warnings []string) {
 		for i := range rep.Pipelines[index].Tables {
 			table := &rep.Pipelines[index].Tables[i]
 			reports[table.Name] = table
-			info.Tables = append(info.Tables, &observe.TableInfo{Name: table.Name, Inputs: table.Inputs,
-				Properties: table.Properties, Freshness: table.promised})
+			detail := &observe.TableInfo{Name: table.Name, Location: table.Location, Properties: table.Properties}
+			if contract := table.logical.Contract; contract != nil {
+				detail.Freshness = contract.ServiceLevel.Freshness
+			}
+			detail.Inputs = inputNames(table.logical.Query, func(source plan.Source) string {
+				feed, ok := source.(interface{ TableLocation() string })
+				if !ok {
+					return ""
+				}
+				info.Sources = append(info.Sources, &observe.SourceInfo{Name: source.Name(), TableLocation: feed.TableLocation()})
+				return "source:" + source.Name()
+			})
+			info.Tables = append(info.Tables, detail)
 		}
 		entries, err := schedule.PlanFreshness(info, trigger, pipeline.fresh)
 		if err != nil {

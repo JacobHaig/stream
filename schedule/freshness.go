@@ -98,8 +98,8 @@ func resolveDeclarations(pipeline *observe.PipelineInfo, trigger Trigger, defaul
 			return plan, fmt.Errorf("schedule: pipeline %s, table %s: %w", pipeline.Name, info.Name, err)
 		}
 		if declaration.Declared() {
-			plan.tables = append(plan.tables, TableFreshness{pipeline: pipeline.Name, Table: info.Name,
-				Declaration: declaration, inputs: info.Inputs})
+			plan.tables = append(plan.tables, TableFreshness{pipeline: pipeline, Table: info.Name,
+				Declaration: declaration, info: info})
 		}
 		own := freshness.Resolve(info.Freshness, properties)
 		if own.Mode == freshness.ModeNone {

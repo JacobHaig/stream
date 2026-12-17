@@ -11,7 +11,6 @@ import (
 
 	"github.com/uhstray-io/stream/budget"
 	"github.com/uhstray-io/stream/engine"
-	"github.com/uhstray-io/stream/freshness"
 	"github.com/uhstray-io/stream/internal/membudget"
 	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/plan"
@@ -122,9 +121,9 @@ type tableReport struct {
 	// Freshness is the table's freshness declaration, with the trigger it
 	// is checked against. Absent when the table declares none.
 	Freshness *freshnessReport `json:"freshness,omitempty"`
-	// promised is the freshness the table's contract declares, which
-	// outranks its properties and its pipeline's block.
-	promised freshness.Declaration
+	// The plan keeps table reads distinct from file sources of the same
+	// name when checking upstream freshness promises.
+	logical *plan.Table
 }
 
 // contractReport is what validate prints about one table's data contract:
@@ -370,9 +369,7 @@ func tableOf(sp *sqlPipeline, pr *project, t *plan.Table) tableReport {
 	for _, gate := range t.Gates {
 		tr.Gates = append(tr.Gates, fmt.Sprintf("%s: %s (on violation %s)", gate.Name, gate.Cond, gate.Policy))
 	}
-	if t.Contract != nil {
-		tr.promised = t.Contract.ServiceLevel.Freshness
-	}
+	tr.logical = t
 	tr.Definition = plan.FormatTable(t)
 	return tr
 }
@@ -397,36 +394,40 @@ func explainOf(e *plan.Explain) *explainReport {
 
 // inputsOf lists the tables and sources a query reads, in order.
 func inputsOf(n plan.Node) []string {
+	return inputNames(n, plan.Source.Name)
+}
+
+func inputNames(query plan.Node, sourceName func(plan.Source) string) []string {
 	out := []string{}
 	var walk func(plan.Node)
-	walk = func(n plan.Node) {
-		switch n := n.(type) {
+	walk = func(node plan.Node) {
+		switch node := node.(type) {
 		case plan.Scan:
-			name := n.Table
-			if n.Source != nil {
-				name = n.Source.Name()
+			name := node.Table
+			if node.Source != nil {
+				name = sourceName(node.Source)
 			}
 			if name != "" && !slices.Contains(out, name) {
 				out = append(out, name)
 			}
 		case plan.Filter:
-			walk(n.Input)
+			walk(node.Input)
 		case plan.Project:
-			walk(n.Input)
+			walk(node.Input)
 		case plan.Aggregate:
-			walk(n.Input)
+			walk(node.Input)
 		case plan.Distinct:
-			walk(n.Input)
+			walk(node.Input)
 		case plan.Join:
-			walk(n.Left)
-			walk(n.Right)
+			walk(node.Left)
+			walk(node.Right)
 		case plan.Union:
-			for _, in := range n.Inputs {
+			for _, in := range node.Inputs {
 				walk(in)
 			}
 		}
 	}
-	walk(n)
+	walk(query)
 	return out
 }
 

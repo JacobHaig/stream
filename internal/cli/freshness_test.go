@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/observe"
+	"github.com/uhstray-io/stream/server"
 )
 
 // freshnessProject writes a two-pipeline project whose freshness block is
@@ -377,5 +378,25 @@ AS SELECT * FROM STREAM read_files('returns/', format => 'json');`})
 		if table.Freshness == nil || table.Freshness.Mode != "deferred" || table.Freshness.WorstWait != "1h0m0s" {
 			t.Fatalf("%s has the wrong effective schedule: %+v", table.Name, table.Freshness)
 		}
+	}
+}
+
+func TestFreshnessDoesNotTreatAFileSourceAsAnUpstreamTable(t *testing.T) {
+	dir := settingsProject(t, `defaults: { trigger: { every: 1s }, freshness: { error_after: 1m } }
+pipelines:
+  - { name: raw, sql: raw }
+  - { name: other, sql: other }
+`, map[string]string{"raw": copyOf("views"), "other": copyOf("views_files")})
+	land(t, dir, "input.json", `{"id":1}`)
+	rep, code, stderr := runValidate(t, dir)
+	if code != 0 || !rep.OK {
+		t.Fatalf("independent tables should validate, got %v, %s", rep.Errors, stderr)
+	}
+	cfg, err := loadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.FromConfig(cfg); err != nil {
+		t.Fatal(err)
 	}
 }
