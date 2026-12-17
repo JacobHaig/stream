@@ -39,6 +39,8 @@ type keyIndex[K, T comparable] interface {
 	apply(counts *stateCount, keys []K, changes []zset.Change[T])
 	// keyCount returns how many keys the index holds.
 	keyCount() int
+	// memory returns about how many bytes of memory the index holds.
+	memory() int64
 	// err returns the first error the index met, or nil. A map never
 	// fails; a spine reads and writes a disk, and Step asks it once per
 	// epoch rather than at every row.

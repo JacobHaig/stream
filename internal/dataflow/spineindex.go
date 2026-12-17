@@ -3,6 +3,7 @@ package dataflow
 import (
 	"fmt"
 	"slices"
+	"unsafe"
 
 	"github.com/uhstray-io/stream/internal/spine"
 	"github.com/uhstray-io/stream/zset"
@@ -38,6 +39,23 @@ type diskBag[T comparable] struct {
 	// pos finds a row while the bag is unsorted. It is built by apply and
 	// dropped by sort, so a bag that is only read costs no map.
 	pos map[string]int
+	// charged is what the cache last counted the bag as.
+	charged int64
+}
+
+// bagOverhead is what a cached bag costs beside its key and its rows: the
+// bag itself and its place in the cache's map.
+const bagOverhead = 192
+
+// memory is what the bag holds, with a key of keyBytes bytes. A row and its
+// encoding share their bytes, or the row is a number that fits its slot.
+func (bag *diskBag[T]) memory(keyBytes int) int64 {
+	total := bagOverhead + allocated(int64(keyBytes)) +
+		int64(cap(bag.rows))*int64(unsafe.Sizeof(zset.Change[T]{})) + int64(cap(bag.encs))*16
+	for _, encoded := range bag.encs {
+		total += allocated(int64(len(encoded)))
+	}
+	return total
 }
 
 // find returns the place of the row with encoding enc, or -1.
@@ -135,8 +153,13 @@ type spineIndex[K, T comparable] struct {
 	// cold and moved up; when hot is full, cold is dropped and hot becomes
 	// the new cold. Two generations keep the cache bounded and the keys of
 	// the last epochs resident without a list to maintain.
-	hot, cold map[K]*diskBag[T]
-	maxBags   int
+	//
+	// The bound is in bytes, not in bags: a key may hold one short row or
+	// ten thousand wide ones. hotBytes and coldBytes are what the two
+	// generations hold, and bagBudget what each of them may.
+	hot, cold           map[K]*diskBag[T]
+	hotBytes, coldBytes int64
+	bagBudget           int64
 
 	held     int64           // distinct keys the index holds
 	saved    *spine.Manifest // the runs of the last checkpoint
@@ -144,25 +167,22 @@ type spineIndex[K, T comparable] struct {
 	changes  []spine.Change // scratch for a lookup
 }
 
-// bagBytes is what one cached bag is reckoned to cost: the bag itself, a
-// row with its encoding, and the map entry that finds it. It is an
-// estimate, and the only use of it is to turn a share of the memory budget
-// into a number of bags, so that the cache grows with the budget instead
-// of being a constant that a small budget cannot afford.
-const bagBytes = 512
-
 // newSpineIndex returns an index backed by store, caching bags in
 // bagBudget bytes of memory. The caller has checked that K and T have byte
 // codecs.
 func newSpineIndex[K, T comparable](store *spine.Spine, groups uint16, keyCodec bytesCodec[K], rowCodec bytesCodec[T], bagBudget int64) *spineIndex[K, T] {
-	// Two generations share the budget, so each holds half of it.
-	bags := int(bagBudget / 2 / bagBytes)
 	return &spineIndex[K, T]{
 		store: store, groups: groups,
 		keyCodec: keyCodec, rowCodec: rowCodec,
-		hot:     make(map[K]*diskBag[T]),
-		maxBags: max(bags, 256),
+		hot:       make(map[K]*diskBag[T]),
+		bagBudget: bagBudget / 2, // two generations share the budget
 	}
+}
+
+// memory implements keyIndex: what the spine was given, and the bags that
+// are cached beside it.
+func (backend *spineIndex[K, T]) memory() int64 {
+	return backend.options.Footprint() + backend.hotBytes + backend.coldBytes
 }
 
 func (backend *spineIndex[K, T]) fail(err error) {
@@ -191,11 +211,63 @@ func (backend *spineIndex[K, T]) cached(key K) (*diskBag[T], bool) {
 
 // keep puts a bag in the cache, dropping the older generation when the
 // newer one is full.
+//
+// The newest bag is kept whatever its size. A key whose rows alone are more
+// than the budget has to be in memory to be read at all, and reading it
+// from disk again for every row that joins it would never end.
 func (backend *spineIndex[K, T]) keep(key K, bag *diskBag[T]) {
-	if len(backend.hot) >= backend.maxBags {
-		backend.cold, backend.hot = backend.hot, make(map[K]*diskBag[T], backend.maxBags)
+	bag.charged = bag.memory(len(backend.keyCodec.encode(key)))
+	if len(backend.hot) > 0 && backend.hotBytes+bag.charged > backend.bagBudget {
+		backend.turn()
 	}
 	backend.hot[key] = bag
+	backend.hotBytes += bag.charged
+}
+
+// turn drops the older generation and starts a new one.
+func (backend *spineIndex[K, T]) turn() {
+	backend.cold, backend.coldBytes = backend.hot, backend.hotBytes
+	backend.hot, backend.hotBytes = make(map[K]*diskBag[T], len(backend.cold)), 0
+}
+
+// recount counts a cached bag again after a batch changed its rows. A bag
+// the cache has dropped in the meantime counts for nothing.
+func (backend *spineIndex[K, T]) recount(key K, bag *diskBag[T]) {
+	held := bag.memory(len(backend.keyCodec.encode(key)))
+	grown := held - bag.charged
+	switch {
+	case backend.hot[key] == bag:
+		backend.hotBytes += grown
+	case backend.cold[key] == bag:
+		backend.coldBytes += grown
+	default:
+		return
+	}
+	bag.charged = held
+}
+
+// trim brings the cache back within its budget. A batch makes the bags of
+// its keys grow after they were cached, so it may leave far more than fits.
+// Which bags go does not matter to any answer, only to what is read from
+// disk again.
+func (backend *spineIndex[K, T]) trim() {
+	if backend.hotBytes+backend.coldBytes <= 2*backend.bagBudget {
+		return
+	}
+	backend.cold, backend.coldBytes = nil, 0
+	for key, bag := range backend.hot {
+		if backend.hotBytes <= backend.bagBudget {
+			return
+		}
+		delete(backend.hot, key)
+		backend.hotBytes -= bag.charged
+	}
+}
+
+// forget empties the cache.
+func (backend *spineIndex[K, T]) forget() {
+	backend.hot, backend.cold = make(map[K]*diskBag[T]), nil
+	backend.hotBytes, backend.coldBytes = 0, 0
 }
 
 // load returns the bag of key, reading it from the spine when the cache
@@ -290,6 +362,7 @@ func (backend *spineIndex[K, T]) apply(counts *stateCount, keys []K, changes []z
 			continue // each key settles once, place its first change
 		}
 		bag.sort()
+		backend.recount(keys[place], bag)
 		if len(bag.rows) > 0 {
 			counts.wrote(&bag.seen)
 			if !present[place] {
@@ -302,6 +375,7 @@ func (backend *spineIndex[K, T]) apply(counts *stateCount, keys []K, changes []z
 			backend.held--
 		}
 	}
+	backend.trim()
 }
 
 // checkpoint makes the index's runs durable place an epoch and records the
@@ -378,7 +452,7 @@ func (backend *spineIndex[K, T]) adopt(manifest *spine.Manifest, keys int64) err
 		return err
 	}
 	backend.store, backend.held, backend.saved = store, keys, manifest
-	backend.hot, backend.cold = make(map[K]*diskBag[T], backend.maxBags), nil
+	backend.forget()
 	backend.firstErr = nil
 	return nil
 }
@@ -389,8 +463,8 @@ func (backend *spineIndex[K, T]) adopt(manifest *spine.Manifest, keys int64) err
 // flushes to runs as it fills. It happens on the restore that turns the
 // spine on, and never again.
 func (backend *spineIndex[K, T]) fill(rows index[K, T]) error {
-	backend.hot, backend.cold, backend.held = make(map[K]*diskBag[T], backend.maxBags), nil, 0
-	backend.saved = nil
+	backend.forget()
+	backend.held, backend.saved = 0, nil
 	for key, bag := range rows {
 		if len(bag.rows) == 0 {
 			continue
