@@ -114,6 +114,11 @@ func chunkData(ctx context.Context, bucket storage.Bucket, cfg config, rng fileR
 	if err != nil {
 		return nil, 0, err
 	}
+	// Leading blank lines may fill one or more pieces on their own.
+	// Until we pass the real header, prepending it would read it as data.
+	if rng.start < int64(len(header)) {
+		return body, rng.lines, nil
+	}
 	whole := make([]byte, 0, len(header)+len(body))
 	whole = append(whole, header...)
 	whole = append(whole, body...)

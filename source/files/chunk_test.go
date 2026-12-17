@@ -586,3 +586,28 @@ func sameSchemaNames(left, right *row.Schema) bool {
 	}
 	return left.String() == right.String()
 }
+
+func TestChunkBeforeCSVHeader(t *testing.T) {
+	for _, content := range []string{"", "id", "id\r\n1\r\n2\r\n"} {
+		dir := t.TempDir()
+		bucket, err := storage.Open(t.Context(), dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(t, bucket, "data.csv", strings.Repeat("\r\n", 6)+content)
+		source := files.Rows("raw", dir, files.CSV, files.MemoryBound(8))
+		upto, err := source.Latest(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := source.Read(t.Context(), nil, upto)
+		if err != nil {
+			t.Fatal(err)
+		}
+		whole, err := files.Rows("raw", dir, files.CSV).Read(t.Context(), nil, upto)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sameRows(t, got.Rows, whole.Rows)
+	}
+}

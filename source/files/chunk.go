@@ -171,7 +171,7 @@ func headerRecordEnd(window []byte, quoted bool) int {
 // blankRecord reports whether a record holds nothing a reader would take
 // as a field: a bare line ending, with or without a carriage return.
 func blankRecord(record []byte) bool {
-	return len(bytes.Trim(record, "\r\n")) == 0
+	return bytes.Equal(record, newline) || bytes.Equal(record, []byte("\r\n")) || bytes.Equal(record, []byte("\r"))
 }
 
 // memoryBound is the node's memory bound: how many bytes of source data
@@ -242,9 +242,8 @@ func nextChunk(ctx context.Context, bucket storage.Bucket, cfg config, part read
 
 var newline = []byte{'\n'}
 
-// headerOf returns the header record of a CSV file, newline and all. Every
-// chunk after the first is decoded with it in front, because a CSV reader
-// takes its column names from the first record it sees.
+// headerOf returns the prefix through the CSV header, including any
+// leading blank lines. Pieces after that prefix need a copy of it.
 func headerOf(ctx context.Context, bucket storage.Bucket, file fileEntry, errorf func(string, ...any) error) ([]byte, error) {
 	want := min(int64(maxHeaderBytes), file.Size)
 	if want <= 0 {
@@ -255,6 +254,10 @@ func headerOf(ctx context.Context, bucket storage.Bucket, file fileEntry, errorf
 		return nil, err
 	}
 	end := headerRecordEnd(window, true)
+	if end == 0 && want == file.Size {
+		// Blank lines alone or a final header without a newline.
+		return window, nil
+	}
 	if end == 0 {
 		return nil, errorf("file %s: no header record ends in its first %d bytes", file.Key, want)
 	}
