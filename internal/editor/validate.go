@@ -60,10 +60,16 @@ type Problem struct {
 	Span       []int  `json:"span,omitempty"`
 	Message    string `json:"message"`
 	Suggestion string `json:"suggestion,omitempty"`
+	Column     string `json:"column,omitempty"`
+	Input      string `json:"input,omitempty"`
+	InputEmpty bool   `json:"input_empty,omitempty"`
 }
 
 // NodeResult is what validation found out about one node.
 type NodeResult struct {
+	// Operator identifies the output in this validation's expanded graph.
+	// A compact runtime definition has a different set of operators.
+	Operator     *int     `json:"operator,omitempty"`
 	State        string   `json:"state"`
 	Columns      []Column `json:"columns"`
 	InputColumns []Column `json:"input_columns"`
@@ -119,7 +125,7 @@ func Validate(ctx context.Context, document *Document, options Options) *Result 
 	// Every list is empty rather than nil: a front end that reads this
 	// JSON should never have to tell "no problems" from "null".
 	result := &Result{Nodes: map[string]*NodeResult{}, Problems: []Problem{}}
-	if err := document.checkGraph(); err != nil {
+	if err := document.checkIDs(); err != nil {
 		result.Problems = append(result.Problems, Problem{Severity: SeverityError, Phase: PhaseDocument, Message: err.Error()})
 		result.TookMs = msSince(started)
 		return result
@@ -128,113 +134,93 @@ func Validate(ctx context.Context, document *Document, options Options) *Result 
 		result.Nodes[node.NodeID] = &NodeResult{State: StateOK, Columns: []Column{}, InputColumns: []Column{}}
 	}
 
-	order, err := document.Order()
-	if err != nil {
-		result.Problems = append(result.Problems, Problem{Severity: SeverityError, Phase: PhaseDocument,
-			Message: err.Error()})
-		result.TookMs = msSince(started)
-		return result
+	document.check(result)
+	order, cycles := document.orderAndCycles()
+	for _, nodeID := range cycles {
+		result.fail(&DocumentError{Node: nodeID, Message: "this step feeds itself in a circle"})
+	}
+	for _, problem := range document.edgeErrors() {
+		result.fail(problem)
 	}
 
-	unfinished := document.check(result)
-	blocked := document.spread(order, unfinished)
-	for nodeID, cause := range blocked {
-		if result.Nodes[nodeID].State == StateOK {
-			result.Nodes[nodeID].State = StateBlocked
-			result.Nodes[nodeID].BlockedBy = cause
-		}
-	}
-	checkable := map[string]bool{}
-	for _, nodeID := range order {
-		if !unfinished[nodeID] {
-			if _, stopped := blocked[nodeID]; !stopped {
-				checkable[nodeID] = true
-			}
-		}
-	}
-
-	generated, err := document.Generate(Expanded, checkable)
-	if err != nil {
-		result.Problems = append(result.Problems, Problem{Severity: SeverityError, Phase: PhaseDocument,
-			Message: err.Error()})
-		result.TookMs = msSince(started)
-		return result
-	}
-
+	// The SQL binder can fail before the planner sees other errors.
+	// Remove each reported branch and retry as long as the graph shrinks.
+	// Reuse each expanded source's schema within this validation only.
 	ctx = options.readContext(ctx)
-	logical, planErr := options.plan(pipelineName(document), generated)
-	var program *plan.Program
-	var compileErr error
-	if planErr == nil {
-		program, compileErr = plan.Compile(ctx, logical)
-	}
-	for _, problem := range locate(generated, planErr, compileErr) {
-		result.Problems = append(result.Problems, problem)
-		if problem.Node != "" && problem.Severity == SeverityError {
-			result.Nodes[problem.Node].State = StateError
+	schemas := map[string]*row.Schema{}
+	cache := plan.SourceSchema(func(ctx context.Context, source plan.Source) (*row.Schema, error) {
+		if schema := schemas[source.Name()]; schema != nil {
+			return schema, nil
 		}
-		if problem.Node != "" && problem.Severity == SeverityInfo && result.Nodes[problem.Node].State == StateOK {
-			result.Nodes[problem.Node].State = StateWaiting
+		schema, err := source.Schema(ctx)
+		if err == nil {
+			schemas[source.Name()] = schema
 		}
-	}
-
-	// A step that reads a step in error was never checked, so it is
-	// blocked, not wrong. The planner does the same thing: it refuses a
-	// table whose input has errors and adds no error of its own.
-	wrong := map[string]bool{}
-	for nodeID, node := range result.Nodes {
-		if node.State == StateError || node.State == StateUnfinished {
-			wrong[nodeID] = true
+		return schema, err
+	})
+	wired := document.inputsOf()
+	previous := len(document.Nodes) + 1
+	for {
+		active := document.healthy(order, wired, result)
+		if len(active.Nodes) == 0 || len(active.Nodes) >= previous {
+			break
 		}
-	}
-	for nodeID, cause := range document.spread(order, wrong) {
-		if result.Nodes[nodeID].State == StateOK {
-			result.Nodes[nodeID].State = StateBlocked
-			result.Nodes[nodeID].BlockedBy = cause
+		previous = len(active.Nodes)
+		generated, err := active.Generate(Expanded, nil)
+		if err != nil {
+			result.fail(err)
+			break
 		}
-	}
-	// One mistake must not blank the steps that are fine. plan.Compile
-	// gives back no program at all when any table fails, so the columns
-	// of every healthy step would vanish the moment a column name is
-	// mistyped three steps along — and those are exactly the columns the
-	// person needs to fix it. Compile the healthy part again on its own.
-	if program == nil && len(wrong) > 0 {
-		healthy := map[string]bool{}
-		for nodeID := range checkable {
-			if result.Nodes[nodeID].State == StateOK {
-				healthy[nodeID] = true
-			}
+		logical, planErr := options.plan(pipelineName(document), generated)
+		var program *plan.Program
+		var compileErr error
+		if planErr == nil {
+			program, compileErr = plan.Compile(ctx, logical, cache)
 		}
-		if len(healthy) > 0 {
-			if only, err := document.Generate(Expanded, healthy); err == nil {
-				if logicalAgain, err := options.plan(pipelineName(document), only); err == nil {
-					// Its errors are not reported: the first pass already
-					// said what is wrong, and this pass exists only to
-					// learn the columns of what is right.
-					if programAgain, err := plan.Compile(ctx, logicalAgain); err == nil {
-						program = programAgain
-					}
+		if program != nil {
+			for _, info := range program.Tables() {
+				state := result.Nodes[info.Name]
+				state.Columns = columnsOf(info.Schema)
+				operator := info.Explain.NodeID
+				state.Operator = &operator
+				if len(state.Columns) == 0 {
+					state.State = StateWaiting
 				}
 			}
+			break
+		}
+		for _, problem := range locate(generated, planErr, compileErr) {
+			state := result.Nodes[problem.Node]
+			if state != nil {
+				state.State = StateError
+				if problem.Severity == SeverityInfo {
+					state.State = StateWaiting
+				}
+				if problem.Field == "" && document.Lookup(problem.Node).Kind == "read_files" {
+					problem.Field = "folder"
+				}
+			}
+			result.Problems = append(result.Problems, problem)
 		}
 	}
-	if program != nil {
-		for _, nodeID := range order {
-			if info := program.Table(nodeID); info != nil {
-				result.Nodes[nodeID].Columns = columnsOf(info.Schema)
-			} else if checkable[nodeID] && result.Nodes[nodeID].State == StateOK {
-				result.Nodes[nodeID].State = StateBlocked
-				result.Nodes[nodeID].BlockedBy = upstreamInTrouble(document, nodeID, result)
+	for _, node := range document.Nodes {
+		state := result.Nodes[node.NodeID]
+		for _, input := range wired[node.NodeID] {
+			if upstream := result.Nodes[input]; upstream != nil {
+				state.InputColumns = append(state.InputColumns, upstream.Columns...)
 			}
 		}
-	}
-	for _, nodeID := range order {
-		result.Nodes[nodeID].InputColumns = document.inputColumnsOf(nodeID, result)
-		result.Nodes[nodeID].FieldTypes = fieldTypes(document.Lookup(nodeID), result.Nodes[nodeID])
+		state.FieldTypes = fieldTypes(node, state)
 	}
 
-	if compact, err := document.Generate(Compact, checkable); err == nil {
-		result.SQL = compact.Text()
+	// Never present a partial file as the SQL that Save would write.
+	if len(result.Problems) == 0 && len(document.Sinks()) > 0 {
+		compact, err := document.Generate(Compact, nil)
+		if err != nil {
+			result.fail(err)
+		} else {
+			result.SQL = compact.Text()
+		}
 	}
 	result.TookMs = msSince(started)
 	return result
@@ -251,9 +237,8 @@ func pipelineName(document *Document) string {
 	return document.Pipeline
 }
 
-// check reports the problems the editor can see without the planner, and
-// returns the nodes that are too unfinished to compile.
-func (document *Document) check(result *Result) map[string]bool {
+// check reports the problems the editor can see without the planner.
+func (document *Document) check(result *Result) {
 	unfinished := map[string]bool{}
 	wired := document.inputsOf()
 	sinkNames := map[string][]string{}
@@ -262,7 +247,9 @@ func (document *Document) check(result *Result) map[string]bool {
 		if !known {
 			result.Problems = append(result.Problems, Problem{Severity: SeverityError, Phase: PhaseDocument,
 				Node: node.NodeID, Message: "unknown step kind " + node.Kind})
-			unfinished[node.NodeID] = true
+			if state := result.Nodes[node.NodeID]; state != nil {
+				state.State = StateError
+			}
 			continue
 		}
 		for _, name := range slices.Sorted(maps.Keys(node.Fields)) {
@@ -275,7 +262,7 @@ func (document *Document) check(result *Result) map[string]bool {
 			}
 		}
 		for _, field := range kind.Fields {
-			if field.Required && node.Field(field.Name) == "" {
+			if field.Required && strings.TrimSpace(node.Fields[field.Name]) == "" {
 				result.Problems = append(result.Problems, Problem{Severity: SeverityError, Phase: PhaseDocument,
 					Node: node.NodeID, Field: field.Name, Message: field.Label + " is required"})
 				unfinished[node.NodeID] = true
@@ -302,7 +289,8 @@ func (document *Document) check(result *Result) map[string]bool {
 			}
 		}
 	}
-	for name, ids := range sinkNames {
+	for _, name := range slices.Sorted(maps.Keys(sinkNames)) {
+		ids := sinkNames[name]
 		if len(ids) < 2 {
 			continue
 		}
@@ -317,74 +305,49 @@ func (document *Document) check(result *Result) map[string]bool {
 			node.State = StateUnfinished
 		}
 	}
-	return unfinished
 }
 
-// spread returns, per node downstream of a broken node, the nodeID of the
-// nearest node that broke. One root cause, never a cascade (§6).
-func (document *Document) spread(order []string, broken map[string]bool) map[string]string {
-	blocked := map[string]string{}
-	wired := document.inputsOf()
+func (result *Result) fail(err error) {
+	problem := Problem{Severity: SeverityError, Phase: PhaseDocument, Message: err.Error()}
+	var issue *DocumentError
+	if errors.As(err, &issue) {
+		problem.Node, problem.Field = issue.Node, issue.Field
+		if state := result.Nodes[issue.Node]; state != nil {
+			state.State = StateError
+		}
+	}
+	result.Problems = append(result.Problems, problem)
+}
+
+func (document *Document) healthy(order []string, wired map[string][]string, result *Result) *Document {
+	active := &Document{Pipeline: document.Pipeline, SchemaVersion: document.SchemaVersion}
 	for _, nodeID := range order {
-		if broken[nodeID] {
+		state := result.Nodes[nodeID]
+		if state == nil || state.State != StateOK {
 			continue
 		}
-		for _, upstream := range wired[nodeID] {
-			if upstream == "" {
+		for _, input := range wired[nodeID] {
+			upstream := result.Nodes[input]
+			if upstream == nil || upstream.State == StateOK {
 				continue
 			}
-			switch {
-			case broken[upstream]:
-				blocked[nodeID] = upstream
-			case blocked[upstream] != "":
-				blocked[nodeID] = blocked[upstream]
+			state.State, state.BlockedBy = StateBlocked, input
+			if upstream.BlockedBy != "" {
+				state.BlockedBy = upstream.BlockedBy
 			}
+			break
+		}
+		if state.State == StateOK {
+			active.Nodes = append(active.Nodes, document.Lookup(nodeID))
 		}
 	}
-	return blocked
-}
-
-// upstreamInTrouble names the nearest node upstream of nodeID that is in
-// error, for a node the planner refused without an error of its own.
-func upstreamInTrouble(document *Document, nodeID string, result *Result) string {
-	wired := document.inputsOf()
-	seen := map[string]bool{}
-	var walk func(string) string
-	walk = func(here string) string {
-		for _, upstream := range wired[here] {
-			if upstream == "" || seen[upstream] {
-				continue
-			}
-			seen[upstream] = true
-			if state := result.Nodes[upstream]; state != nil && state.State == StateError {
-				return upstream
-			}
-			if found := walk(upstream); found != "" {
-				return found
-			}
-		}
-		return ""
-	}
-	return walk(nodeID)
-}
-
-// inputColumnsOf returns the columns that reach a node: the columns its
-// first wired input produces.
-func (document *Document) inputColumnsOf(nodeID string, result *Result) []Column {
-	wired := document.inputsOf()
-	var columns []Column
-	for _, upstream := range wired[nodeID] {
-		if upstream == "" {
-			continue
-		}
-		if state := result.Nodes[upstream]; state != nil {
-			columns = append(columns, state.Columns...)
+	for _, edge := range document.Edges {
+		from, into := result.Nodes[edge.FromNode], result.Nodes[edge.ToNode]
+		if from != nil && into != nil && from.State == StateOK && into.State == StateOK {
+			active.Edges = append(active.Edges, edge)
 		}
 	}
-	if columns == nil {
-		columns = []Column{}
-	}
-	return columns
+	return active
 }
 
 func columnsOf(schema *row.Schema) []Column {
@@ -417,12 +380,12 @@ func locateOne(generated *SQL, err error, phase string) Problem {
 	if errors.As(err, &bindErr) {
 		problem.Message = bindErr.Msg
 		problem.Suggestion = bindErr.Suggestion
+		problem.Column, problem.Input, problem.InputEmpty = bindErr.Column, bindErr.Input, bindErr.InputEmpty
 		problem.Node = bindErr.Table
 		if bindErr.InputEmpty {
 			problem.Severity = SeverityInfo
-			problem.Message = bindErr.Msg + " — it has no columns until data arrives"
 		}
-		place(generated, &problem, bindErr.Pos.File, bindErr.Pos.Line, bindErr.Pos.Column, len(bindErr.Column))
+		place(generated, &problem, bindErr.Pos.File, bindErr.Pos.Line, bindErr.Pos.Column, units(bindErr.Column))
 		return problem
 	}
 
@@ -437,7 +400,7 @@ func locateOne(generated *SQL, err error, phase string) Problem {
 	// Anything else: an error about one table still names it, because the
 	// expanded shape names each table after its node.
 	for node := range generated.Tables {
-		if strings.Contains(err.Error(), " "+node) {
+		if strings.HasPrefix(err.Error(), "plan: table "+node+":") {
 			problem.Node = node
 			problem.Message = trimTablePrefix(err.Error(), node)
 			break
@@ -459,7 +422,7 @@ func place(generated *SQL, problem *Problem, file string, line, column, length i
 	}
 	node, field, offset, found := generated.Locate(file, line, column)
 	if !found {
-		if named, isFile := strings.CutSuffix(file, ".sql"); isFile {
+		if named, isFile := strings.CutSuffix(file, ".sql"); isFile && generated.Tables[named] != "" {
 			problem.Node = named
 		}
 		return
@@ -493,18 +456,7 @@ func flatten(err error) []error {
 		}
 		return out
 	}
-	// A wrapped single error: keep unwrapping while the wrapper adds only
-	// context, so that the leaf's type (a *plan.BindError) is still
-	// reachable, but stop at the leaf itself.
-	if unwrapped := errors.Unwrap(err); unwrapped != nil {
-		if _, joined := unwrapped.(interface{ Unwrap() []error }); joined {
-			return flatten(unwrapped)
-		}
-		var bindErr *plan.BindError
-		var syntaxErr *token.Error
-		if !errors.As(err, &bindErr) && !errors.As(err, &syntaxErr) {
-			return flatten(unwrapped)
-		}
-	}
+	// Keep single-error wrappers. They carry the table name when a
+	// source fails, and errors.As still reaches position-bearing errors.
 	return []error{err}
 }

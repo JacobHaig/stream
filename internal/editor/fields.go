@@ -18,6 +18,10 @@ import (
 // when a field supplied an extra clause or swallowed the following step.
 func (field Field) validate(value string) error {
 	switch field.Type {
+	case FieldTableName:
+		if value == "." || value == ".." || strings.ContainsAny(value, "/\\?#%*:\"<>| \t\r\n") {
+			return errors.New("invalid table name")
+		}
 	case FieldChoice:
 		if !slices.Contains(field.Choices, value) {
 			return fmt.Errorf("choose one of %s", strings.Join(field.Choices, ", "))

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/uhstray-io/stream/internal/sql/ast"
 )
@@ -95,12 +96,14 @@ type File struct {
 
 // Span is where one field's text ended up in a generated file.
 type Span struct {
-	File   string
-	Node   string
-	Field  string
-	Line   int // 1-based
-	Column int // 1-based, where the field's text starts
-	Length int // of the field's text
+	File    string
+	Node    string
+	Field   string
+	Line    int // 1-based
+	Column  int // 1-based, where the field's text starts
+	Length  int // rune count on this line
+	offset  int // UTF-16 length of earlier lines in this field
+	content string
 }
 
 // SQL is generated SQL together with the map back to what the user typed.
@@ -141,7 +144,7 @@ func (sql *SQL) Locate(file string, line, column int) (node, field string, offse
 		return "", "", 0, false
 	}
 	span := sql.spans[best]
-	return span.Node, span.Field, column - span.Column, true
+	return span.Node, span.Field, span.offset + units(string([]rune(span.content)[:column-span.Column])), true
 }
 
 // emitter writes one SQL file and remembers where each field's text went.
@@ -161,10 +164,10 @@ func (emit *emitter) write(text string) {
 	emit.buf.WriteString(text)
 	if newline := strings.LastIndexByte(text, '\n'); newline >= 0 {
 		emit.line += strings.Count(text, "\n")
-		emit.column = len(text) - newline
+		emit.column = 1 + utf8.RuneCountInString(text[newline+1:])
 		return
 	}
-	emit.column += len(text)
+	emit.column += utf8.RuneCountInString(text)
 }
 
 // pieces writes a run of text, recording where each typed piece landed.
@@ -177,8 +180,13 @@ func (emit *emitter) pieces(parts text, indent string) {
 			continue
 		}
 		if part.field != "" {
-			*emit.spans = append(*emit.spans, Span{File: emit.file, Node: part.node, Field: part.field,
-				Line: emit.line, Column: emit.column, Length: len(part.text)})
+			line, column, offset := emit.line, emit.column, 0
+			for content := range strings.SplitSeq(part.text, "\n") {
+				*emit.spans = append(*emit.spans, Span{File: emit.file, Node: part.node, Field: part.field, Line: line, Column: column, Length: utf8.RuneCountInString(content), offset: offset, content: content})
+				line++
+				column = 1
+				offset += units(content) + 1
+			}
 		}
 		emit.write(part.text)
 	}

@@ -54,12 +54,6 @@ func CompileDraft(ctx context.Context, document *Document, options Options) (*pl
 	if !ValidPipelineName(document.Pipeline) {
 		return nil, fmt.Errorf("invalid pipeline name %q", document.Pipeline)
 	}
-	result := &Result{}
-	document.check(result)
-	if len(result.Problems) > 0 {
-		problem := result.Problems[0]
-		return nil, &DocumentError{Node: problem.Node, Field: problem.Field, Message: problem.Message}
-	}
 	generated, err := document.Generate(Compact, nil)
 	if err != nil {
 		return nil, err
@@ -76,6 +70,21 @@ func CompileDraft(ctx context.Context, document *Document, options Options) (*pl
 
 // Check references before traversing a graph supplied by the browser or a layout file.
 func (document *Document) checkGraph() error {
+	if err := document.checkIDs(); err != nil {
+		return err
+	}
+	for _, node := range document.Nodes {
+		if Kinds[node.Kind] == nil {
+			return &DocumentError{Node: node.NodeID, Message: fmt.Sprintf("unknown step kind %q", node.Kind)}
+		}
+	}
+	if problems := document.edgeErrors(); len(problems) > 0 {
+		return problems[0]
+	}
+	return nil
+}
+
+func (document *Document) checkIDs() error {
 	if document == nil {
 		return errors.New("missing pipeline document")
 	}
@@ -87,29 +96,39 @@ func (document *Document) checkGraph() error {
 		if node == nil || !plainIdentifier.MatchString(node.NodeID) || seen[strings.ToLower(node.NodeID)] {
 			return errors.New("each step needs a unique ID")
 		}
-		if Kinds[node.Kind] == nil {
-			return fmt.Errorf("unknown step kind %q", node.Kind)
-		}
 		seen[strings.ToLower(node.NodeID)] = true
 	}
+	return nil
+}
+
+func (document *Document) edgeErrors() []*DocumentError {
+	var problems []*DocumentError
 	type input struct{ node, port string }
 	connected := map[input]bool{}
 	for _, edge := range document.Edges {
 		from, target := document.Lookup(edge.FromNode), document.Lookup(edge.ToNode)
 		if from == nil || target == nil {
-			return errors.New("a connection refers to a missing step")
+			nodeID := edge.ToNode
+			if target == nil {
+				nodeID = edge.FromNode
+			}
+			problems = append(problems, &DocumentError{Node: nodeID, Message: "a connection refers to a missing step"})
+			continue
+		}
+		if Kinds[from.Kind] == nil || Kinds[target.Kind] == nil {
+			continue
 		}
 		if !slices.ContainsFunc(Kinds[from.Kind].Outputs, func(port Port) bool { return port.Name == edge.FromPort }) {
-			return &DocumentError{Node: from.NodeID, Message: fmt.Sprintf("unknown output %q", edge.FromPort)}
+			problems = append(problems, &DocumentError{Node: from.NodeID, Message: fmt.Sprintf("unknown output %q", edge.FromPort)})
 		}
 		if !slices.ContainsFunc(Kinds[target.Kind].Inputs, func(port Port) bool { return port.Name == edge.ToPort }) {
-			return &DocumentError{Node: target.NodeID, Message: fmt.Sprintf("unknown input %q", edge.ToPort)}
+			problems = append(problems, &DocumentError{Node: target.NodeID, Message: fmt.Sprintf("unknown input %q", edge.ToPort)})
 		}
 		key := input{edge.ToNode, edge.ToPort}
 		if connected[key] {
-			return &DocumentError{Node: target.NodeID, Message: "multiple connections to " + edge.ToPort}
+			problems = append(problems, &DocumentError{Node: target.NodeID, Message: "multiple connections to " + edge.ToPort})
 		}
 		connected[key] = true
 	}
-	return nil
+	return problems
 }

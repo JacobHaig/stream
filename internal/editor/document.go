@@ -130,32 +130,40 @@ func (document *Document) consumers() map[string][]string {
 // there is one, because a cycle is a document error the canvas must show
 // rather than a compile error the user cannot place.
 func (document *Document) Order() ([]string, error) {
+	order, cycle := document.orderAndCycles()
+	if len(cycle) > 0 {
+		return nil, fmt.Errorf("these steps feed each other in a circle: %s", strings.Join(cycle, ", "))
+	}
+	return order, nil
+}
+
+// Keep a postorder even on a cycle. Validation can then drop the cycle
+// and its dependents without hiding independent branches.
+func (document *Document) orderAndCycles() ([]string, []string) {
 	wired := document.inputsOf()
-	state := map[string]int{} // 0 unseen, 1 on the stack, 2 done
-	var order []string
-	var cycle []string
-	var visit func(nodeID string) bool
-	visit = func(nodeID string) bool {
-		switch state[nodeID] {
-		case 2:
-			return true
-		case 1:
-			cycle = append(cycle, nodeID)
-			return false
+	done := map[string]bool{}
+	active := map[string]int{}
+	var path, order, cycle []string
+	var visit func(string)
+	visit = func(nodeID string) {
+		if start, ok := active[nodeID]; ok {
+			cycle = append(cycle, path[start:]...)
+			return
 		}
-		state[nodeID] = 1
-		for _, upstream := range wired[nodeID] {
-			if upstream == "" {
-				continue
-			}
-			if !visit(upstream) {
-				cycle = append(cycle, nodeID)
-				return false
+		if done[nodeID] {
+			return
+		}
+		active[nodeID] = len(path)
+		path = append(path, nodeID)
+		for _, input := range wired[nodeID] {
+			if input != "" {
+				visit(input)
 			}
 		}
-		state[nodeID] = 2
+		path = path[:len(path)-1]
+		delete(active, nodeID)
+		done[nodeID] = true
 		order = append(order, nodeID)
-		return true
 	}
 	ids := make([]string, 0, len(document.Nodes))
 	for _, node := range document.Nodes {
@@ -163,11 +171,9 @@ func (document *Document) Order() ([]string, error) {
 	}
 	sort.Strings(ids)
 	for _, nodeID := range ids {
-		if !visit(nodeID) {
-			return nil, fmt.Errorf("these steps feed each other in a circle: %s", strings.Join(cycle, ", "))
-		}
+		visit(nodeID)
 	}
-	return order, nil
+	return order, cycle
 }
 
 // retracting reports, per node nodeID, whether the rows it produces can be
