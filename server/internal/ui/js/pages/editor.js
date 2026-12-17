@@ -8,8 +8,8 @@
 
 import { h, clear, debounce } from '../util.js';
 import * as api from '../api.js';
-import { highlightSQL, icon, toast } from '../components.js';
-import { NODE_WIDTH, NODE_HEIGHT, setCatalog, kinds, emptyDocument, nodeById, kindOf, editable, summary } from '../editor/model.js';
+import { confirmDialog, highlightSQL, icon, toast } from '../components.js';
+import { NODE_WIDTH, NODE_HEIGHT, setCatalog, kinds, nodeById, kindOf, editable, summary } from '../editor/model.js';
 import { createCanvas } from '../editor/canvas.js';
 import { createPanel } from '../editor/panel.js';
 import { inspector } from '../inspect.js';
@@ -23,7 +23,11 @@ export async function mount(ctx) {
   }
   setCatalog(await api.get('/api/editor/catalog'));
   const loaded = await api.get('/api/editor/document/' + encodeURIComponent(pipeline));
-  const document = loaded?.nodes ? loaded : emptyDocument(pipeline);
+  const { revision: opened = '', ...document } = loaded;
+  let revision = opened;
+  let savedText = JSON.stringify(document);
+  let saving = false;
+  let incoming = null;
 
   const el = h('div', { class: 'ed-page' });
   const status = h('span', { class: 'ed-status', id: 'ed-status', role: 'status' }, '');
@@ -85,7 +89,17 @@ export async function mount(ctx) {
 
   const paletteDock = dock('palette', 'left', 'Palette', palette);
   const panelDock = dock('panel', 'right', 'Step', panelHost);
-  el.append(bar, h('div', { class: 'ed-body' }, paletteDock.el, h('div', { class: 'ed-middle' }, stage, bottom), panelDock.el));
+  const download = h('button', { class: 'btn primary', onclick: downloadDraft }, 'Download draft');
+  const reload = h('button', { class: 'btn', onclick: async () => {
+    if (!dirty() || await confirmDialog('Reload saved pipeline?', 'Your unsaved edits will be discarded.', 'Reload', true)) {
+      savedText = JSON.stringify(canvas.state.doc);
+      window.location.reload();
+    }
+  } }, 'Reload saved version');
+  const conflict = h('div', { class: 'warn-box', role: 'alert', hidden: true },
+    h('strong', null, 'This pipeline changed on disk. '), 'Your edits are still here. Download your draft before reloading to keep your edits.',
+    h('div', { class: 'row', style: { marginTop: '8px', flexWrap: 'wrap' } }, reload, download));
+  el.append(bar, conflict, h('div', { class: 'ed-body' }, paletteDock.el, h('div', { class: 'ed-middle' }, stage, bottom), panelDock.el));
 
   // ---- palette -------------------------------------------------------
 
@@ -316,19 +330,67 @@ export async function mount(ctx) {
 
   // ---- saving --------------------------------------------------------
 
-  async function save() {
+  function dirty() { return JSON.stringify(canvas.state.doc) !== savedText; }
+
+  function warnBeforeLeaving(event) {
+    if (!dirty()) return;
+    event.preventDefault();
+    event.returnValue = true;
+  }
+  window.addEventListener('beforeunload', warnBeforeLeaving);
+
+  function showConflict() {
+    conflict.hidden = false;
+    saveButton.disabled = true;
+    say('Changes on disk');
+  }
+
+  async function downloadDraft() {
+    const draft = JSON.stringify(canvas.state.doc, null, 2);
+    let sql;
     try {
-      const saved = await api.post('/api/editor/save', { document: canvas.state.doc });
-      say('Saved to ' + saved.path);
+      const result = await api.post('/api/editor/validate', { document: JSON.parse(draft) });
+      sql = result.sql;
+    } catch {
+      // The canvas can still be recovered when the server is offline.
+    }
+    const url = URL.createObjectURL(new Blob([sql || draft], { type: sql ? 'text/plain' : 'application/json' }));
+    const filename = pipeline + '-draft.' + (sql ? 'sql' : 'json');
+    const link = h('a', { href: url, download: filename });
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    if (!sql) toast('SQL unavailable. Downloaded the canvas as JSON.');
+  }
+
+  async function save() {
+    if (saving || !conflict.hidden || !editable()) return;
+    saving = true;
+    saveButton.disabled = reload.disabled = true;
+    const submitted = JSON.stringify(canvas.state.doc);
+    try {
+      const saved = await api.post('/api/editor/save', {
+        document: canvas.state.doc,
+        base_revision: revision,
+      });
       toast('Saved ' + saved.path);
-      showSQL(saved.sql);
+      revision = saved.revision;
+      savedText = submitted;
+      conflict.hidden = true;
+      say(dirty() ? 'Newer edits are unsaved' : 'Saved to ' + saved.path);
+      if (!dirty()) showSQL(saved.sql);
     } catch (error) {
-      if (error.status === 409) {
-        say('Not saved: the pipeline does not compile yet.');
-        toast('Not saved: fix the problems first', true);
-        return;
-      }
-      toast('Could not save: ' + error.message, true);
+      if (error.status === 412) {
+        showConflict();
+      } else if (error.status === 409) {
+        say('Fix the problems before saving.');
+        toast('The pipeline did not compile.', true);
+      } else toast('Could not save: ' + error.message, true);
+    } finally {
+      saving = false;
+      saveButton.disabled = !conflict.hidden;
+      reload.disabled = false;
+      if (incoming && incoming !== revision) showConflict();
+      incoming = null;
     }
   }
 
@@ -340,7 +402,9 @@ export async function mount(ctx) {
   if (events) {
     events.addEventListener('saved', (event) => {
       const data = JSON.parse(event.data);
-      if (data.pipeline === pipeline) say('Saved to ' + data.path);
+      if (data.pipeline !== pipeline || data.revision === revision) return;
+      if (saving) incoming = data.revision;
+      else showConflict();
     });
   }
 
@@ -348,6 +412,6 @@ export async function mount(ctx) {
 
   return {
     el,
-    destroy() { rows.destroy(); if (events) events.close(); },
+    destroy() { window.removeEventListener('beforeunload', warnBeforeLeaving); rows.destroy(); if (events) events.close(); },
   };
 }

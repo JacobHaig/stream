@@ -491,12 +491,12 @@ func TestEditorRejectsStaleSaves(t *testing.T) {
 	loaded := decodeEditor[struct {
 		Revision string `json:"revision"`
 		Nodes    []struct {
-			ID       string             `json:"id"`
+			NodeID   string             `json:"id"`
 			Position map[string]float64 `json:"position"`
 			Fields   map[string]string  `json:"fields"`
 		} `json:"nodes"`
 	}](t, back)
-	if loaded.Revision != second || len(loaded.Nodes) != 3 || loaded.Nodes[0].ID != "n_read" || loaded.Nodes[0].Position["x"] != 712 || loaded.Nodes[1].Fields["condition"] != "amount > 500" {
+	if loaded.Revision != second || len(loaded.Nodes) != 3 || loaded.Nodes[0].NodeID != "n_read" || loaded.Nodes[0].Position["x"] != 712 || loaded.Nodes[1].Fields["condition"] != "amount > 500" {
 		t.Fatalf("unexpected saved document: %+v", loaded)
 	}
 	path := filepath.Join(root, "shop", "shop.sql")
