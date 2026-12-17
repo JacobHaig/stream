@@ -75,6 +75,29 @@ type Local struct {
 	dev               *device // for sync groups; nil: writes are always durable
 }
 
+func openLocal(ctx context.Context, dir string) (Bucket, error) {
+	if ctx.Value(readOnlyKey{}) != true {
+		return NewLocal(dir)
+	}
+	root, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, fmt.Errorf("storage: local bucket %q: %w", dir, err)
+	}
+	info, err := os.Stat(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		// Snapshot the empty bucket. If an existing root disappears later,
+		// Local.List must still report that error.
+		return NewMem(), nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("storage: local bucket %q: %w", dir, err)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("storage: local bucket %q: not a directory", dir)
+	}
+	return &Local{root: root}, nil
+}
+
 // NewLocal returns a Bucket rooted at dir, creating the directory if it does
 // not exist. It probes the file system for name folding (see Local) with a
 // temporary file under the root; if the root is read-only the probe cannot

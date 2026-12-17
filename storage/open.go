@@ -3,6 +3,8 @@ package storage
 import (
 	"context"
 	"fmt"
+	"io"
+	"io/fs"
 	"net/url"
 	"runtime"
 	"slices"
@@ -95,6 +97,26 @@ func Open(ctx context.Context, rawURL string) (Bucket, error) {
 	return OpenDefault(ctx, rawURL)
 }
 
+type readOnlyKey struct{}
+
+// OpenReadOnly opens a bucket for inspection. The local backend skips directory
+// creation and name-folding probes. A missing local directory gives an empty
+// view. Custom openers can delegate to Open or OpenDefault with the supplied
+// context to keep this behavior.
+func OpenReadOnly(ctx context.Context, rawURL string) (Bucket, error) {
+	bucket, err := Open(context.WithValue(ctx, readOnlyKey{}, true), rawURL)
+	if err != nil {
+		return nil, err
+	}
+	return readOnlyBucket{bucket}, nil
+}
+
+type readOnlyBucket struct{ Bucket }
+
+func (readOnlyBucket) Put(context.Context, string, io.Reader) error         { return fs.ErrPermission }
+func (readOnlyBucket) PutIfAbsent(context.Context, string, io.Reader) error { return fs.ErrPermission }
+func (readOnlyBucket) Delete(context.Context, string) error                 { return fs.ErrPermission }
+
 // OpenDefault opens rawURL with the built-in backends and the registered
 // schemes, ignoring any opener carried by ctx. The accepted forms are listed
 // in the package documentation. A string without "://" is a local path.
@@ -107,7 +129,7 @@ func OpenDefault(ctx context.Context, rawURL string) (Bucket, error) {
 		return nil, fmt.Errorf("storage: empty URL")
 	}
 	if !strings.Contains(rawURL, "://") {
-		return NewLocal(rawURL)
+		return openLocal(ctx, rawURL)
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -116,7 +138,7 @@ func OpenDefault(ctx context.Context, rawURL string) (Bucket, error) {
 	scheme := strings.ToLower(u.Scheme)
 	switch scheme {
 	case "file":
-		return openFile(u)
+		return openFile(ctx, u)
 	case "mem":
 		return openMem(u)
 	}
@@ -132,7 +154,7 @@ func OpenDefault(ctx context.Context, rawURL string) (Bucket, error) {
 	return open(ctx, u)
 }
 
-func openFile(u *url.URL) (Bucket, error) {
+func openFile(ctx context.Context, u *url.URL) (Bucket, error) {
 	if u.Host != "" && u.Host != "localhost" {
 		return nil, fmt.Errorf("storage: file URL %q has host %q: use file:///absolute/path or a bare path", u.String(), u.Host)
 	}
@@ -147,7 +169,7 @@ func openFile(u *url.URL) (Bucket, error) {
 	if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' {
 		p = p[1:]
 	}
-	return NewLocal(p)
+	return openLocal(ctx, p)
 }
 
 func openMem(u *url.URL) (Bucket, error) {

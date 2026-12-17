@@ -375,3 +375,32 @@ func TestLocalLongKeys(t *testing.T) {
 		t.Errorf("Put of a 1024-byte key: %v, want nil or ErrInvalidKey", err)
 	}
 }
+
+func TestOpenReadOnly(t *testing.T) {
+	root := t.TempDir()
+	path := (&url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(root), "/")}).String()
+	var opened bool
+	ctx := storage.WithOpener(t.Context(), func(ctx context.Context, location string) (storage.Bucket, error) {
+		opened = true
+		return storage.OpenDefault(ctx, location)
+	})
+	bucket, err := storage.OpenReadOnly(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !opened {
+		t.Fatal("skipped the context opener")
+	}
+	for _, err := range []error{
+		bucket.Put(ctx, "key", strings.NewReader("value")),
+		bucket.PutIfAbsent(ctx, "key", strings.NewReader("value")),
+		bucket.Delete(ctx, "key"),
+	} {
+		if !errors.Is(err, os.ErrPermission) {
+			t.Errorf("write error = %v, want permission denied", err)
+		}
+	}
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+		t.Fatalf("inspection left files in an empty directory: %v, %v", entries, err)
+	}
+}
