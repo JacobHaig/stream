@@ -613,9 +613,10 @@ func merge(kept, added []fileEntry) []fileEntry {
 }
 
 // epochFiles returns the files the epoch (from, upto] reads: those upto
-// records and from does not, in key order. named is false when upto records
-// files below its watermark that from does not cover, which the entries
-// alone cannot name: replayFiles lists the folder for those.
+// records and from does not, in key order. named is false when the range is
+// longer than one epoch and the watermark has since passed some of its
+// files, so that the entries cannot name them: replayFiles lists the folder
+// for those.
 //
 // It fails when from is not a prefix of upto, which would make the epoch
 // meaningless.
@@ -629,9 +630,13 @@ func epochFiles(from, upto readState, errorf func(string, ...any) error) (files 
 			return nil, false, notASubset()
 		}
 	}
+	// A file stays among the recent ones until the watermark passes it and
+	// never comes back, so one that from does not name was read after it.
+	// Where the file sorts says nothing: one that arrived late is read from
+	// below the watermark of from.
 	var out []fileEntry
 	for _, entry := range upto.Recent {
-		if !from.covers(entry) {
+		if !contains(from.Recent, entry.Key) {
 			out = append(out, entry)
 		}
 	}
