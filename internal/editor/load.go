@@ -201,7 +201,7 @@ func (reader *sqlReader) selection(selection *ast.Select) (*Node, error) {
 
 // project turns a select list into the step that makes it: nothing for a
 // bare star, an added column for a star plus one named item, a column pick
-// for a list of plain names.
+// for a list of plain names, or a projection for other expressions.
 func (reader *sqlReader) project(current *Node, selection *ast.Select) (*Node, error) {
 	items := selection.Items
 	bareStar := func(item *ast.SelectItem) bool {
@@ -218,18 +218,16 @@ func (reader *sqlReader) project(current *Node, selection *ast.Select) (*Node, e
 		reader.connect(current, added, "rows")
 		return added, nil
 	}
-	names := make([]string, 0, len(items))
-	for _, item := range items {
-		if item.Alias != nil {
-			return nil, fmt.Errorf("the select list of %s: %w", ast.String(selection), errUnsupportedShape)
+	kind, field := "select", "columns"
+	values := make([]string, len(items))
+	for index, item := range items {
+		if _, column := item.Expr.(*ast.ColumnRef); !column || item.Alias != nil {
+			kind, field = "project", "projections"
 		}
-		if _, isColumn := item.Expr.(*ast.ColumnRef); !isColumn {
-			return nil, fmt.Errorf("the select list of %s: %w", ast.String(selection), errUnsupportedShape)
-		}
-		names = append(names, ast.String(item.Expr))
+		values[index] = itemText(item)
 	}
-	picked := reader.add("select", fieldsOf("columns", strings.Join(names, ", ")))
-	reader.clause(selection, "SELECT", "columns")
+	picked := reader.add(kind, fieldsOf(field, strings.Join(values, ", ")))
+	reader.clause(selection, "SELECT", field)
 	reader.connect(current, picked, "rows")
 	return picked, nil
 }

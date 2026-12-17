@@ -10,6 +10,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/uhstray-io/stream/internal/sql/ast"
+	"github.com/uhstray-io/stream/internal/sql/funcs"
 	"github.com/uhstray-io/stream/internal/sql/lexer"
 	"github.com/uhstray-io/stream/internal/sql/parser"
 	"github.com/uhstray-io/stream/internal/sql/token"
@@ -39,7 +40,7 @@ func (field Field) validate(value string) error {
 		if _, err := strconv.ParseUint(value, 10, 63); err != nil {
 			return errors.New("enter a non-negative whole number")
 		}
-	case FieldColumns, FieldAggregates, FieldExpression:
+	case FieldColumns, FieldProjections, FieldAggregates, FieldExpression:
 		tokens, err := lexer.Tokenize(field.Name, value)
 		if err != nil {
 			return err
@@ -63,7 +64,11 @@ func (field Field) validate(value string) error {
 			case part.IsPunct(")"), part.IsPunct("]"):
 				depth--
 			case part.Kind == token.EOF || depth == 0 && part.IsPunct(","):
-				item, err := parser.ParseSelectItem(field.Name, value[start:part.Pos.Offset])
+				fragment := value[start:part.Pos.Offset]
+				item, err := parser.ParseSelectItem(field.Name, fragment)
+				if err == nil && field.Type == FieldProjections {
+					err = scalarProjection(field.Name, fragment, item.Expr)
+				}
 				if syntax, ok := err.(*token.Error); ok {
 					syntax.Pos.Offset += start
 				}
@@ -80,6 +85,21 @@ func (field Field) validate(value string) error {
 		}
 	}
 	return nil
+}
+
+// An aggregate would turn a row-by-row projection into a grouping step.
+// Leave unknown names to the binder so it can suggest the right function.
+func scalarProjection(field, fragment string, expr ast.Expr) error {
+	var err error
+	ast.Inspect(expr, func(node ast.Node) bool {
+		if call, ok := node.(*ast.FuncCall); ok && err == nil {
+			if function, known := funcs.Lookup(call.Name); known && function.Class != funcs.Scalar {
+				err = token.NewError(field, fragment, call.Pos(), "use only scalar functions in a projection", "")
+			}
+		}
+		return err == nil
+	})
+	return err
 }
 
 // Browser selections and String.slice use UTF-16 code units.

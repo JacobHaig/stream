@@ -36,6 +36,8 @@ const (
 	FieldExpression FieldType = "expression"
 	// FieldColumns is a comma-separated list of column names.
 	FieldColumns FieldType = "columns"
+	// FieldProjections holds a select list of columns and scalar expressions.
+	FieldProjections FieldType = "projections"
 	// FieldAggregates is a comma-separated list of aggregate items, such
 	// as "count(*) AS n, sum(amount) AS total".
 	FieldAggregates FieldType = "aggregates"
@@ -106,7 +108,7 @@ var Kinds = map[string]*Kind{}
 // PaletteOrder is the order the palette draws the kinds in. It is spelled
 // out rather than sorted, because a palette reads best in the order a
 // pipeline is built.
-var PaletteOrder = []string{"read_files", "read_table", "read_manual", "read_kafka", "read_delta", "filter", "with_column", "select", "aggregate", "join", "streaming_table", "materialized_view"}
+var PaletteOrder = []string{"read_files", "read_table", "read_manual", "read_kafka", "read_delta", "filter", "with_column", "select", "project", "aggregate", "join", "streaming_table", "materialized_view"}
 
 // Palette returns the kinds in palette order, for the browser.
 func Palette() []*Kind {
@@ -288,6 +290,23 @@ func init() {
 		Build: func(node *Node, inputs []relation) relation {
 			out := inputs[0].open(true)
 			out.items = typed(node, "columns")
+			return out
+		},
+	})
+
+	register(&Kind{
+		Name: "project", Label: "SQL expressions", Group: GroupTransform,
+		Help:   "Choose columns and compute new ones with SQL expressions.",
+		Inputs: rowsIn, Outputs: rowsOut,
+		Fields: []Field{
+			{Name: "projections", Label: "Columns and expressions", Type: FieldProjections, Required: true,
+				Placeholder: "country, amount * rate AS amount_usd",
+				Help:        "Separate items with commas. Use AS to name a result."},
+		},
+		Summary: "{projections}",
+		Build: func(node *Node, inputs []relation) relation {
+			out := inputs[0].open(true)
+			out.items = typed(node, "projections")
 			return out
 		},
 	})
