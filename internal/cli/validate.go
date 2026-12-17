@@ -32,8 +32,9 @@ that reads a source with no data yet shows "schema not known until data
 arrives"; that is not an error.
 
 --changes compares each compiled pipeline with its latest committed
-checkpoint. It includes removed tables and writes nothing. Breaking changes
-need a full refresh to run, but do not fail validation.
+checkpoint. It includes removed tables and does not update any table or
+checkpoint. Breaking changes need a full refresh to run, but do not fail
+validation.
 
 Exit status: 0 when valid, 1 on validation or checkpoint read errors.`,
 		Flags: func(fs *flag.FlagSet) func(context.Context, *Env, []string) error {
