@@ -76,10 +76,10 @@ func (sum IntegerSum) negated() IntegerSum {
 }
 
 // shiftLeft multiplies the sum by 2^by. It reports false when the result
-// needs more than 126 bits, so two results that fit can be added.
+// needs more than 126 bits and a sign, so two results that fit can be added.
 func (sum IntegerSum) shiftLeft(by int) (IntegerSum, bool) {
-	_, high, low := sum.magnitude()
-	if length128(high, low)+by > 126 {
+	sign := uint64(sum.High >> 63)
+	if length128(uint64(sum.High)^sign, sum.Low^sign)+by > 126 {
 		return IntegerSum{}, false
 	}
 	if by >= 64 {

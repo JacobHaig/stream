@@ -126,6 +126,14 @@ and sinks. Names and types are checked when the pipeline is built, so a typo
 fails before any data is read, with a position and a suggestion. Expressions
 compile to closures over column positions. Each compiled table has an `Explain` tree, which `stream validate` prints.
 
+`SUM` and `AVG` keep the exact total of each group and round it once, when it
+is read. So a result depends only on the rows in the group, not on their order,
+on rows that have left, or on a restart. `0.1 + 0.2` still gives
+`0.30000000000000004`, because the inputs are binary floats. A `SUM` of
+integers that does not fit `BIGINT` at the end of an epoch fails that epoch.
+The error names the group and the total. State that an older build saved for
+these two aggregates is refused and needs a full refresh.
+
 Each table stores a definition fingerprint and its schema. At each start the
 engine compares them with the code (ADR-0008) and gives each table a
 decision: `new`, `unchanged`, `schema_grew` (no work), `recompute` (evaluate
