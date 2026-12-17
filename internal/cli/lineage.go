@@ -382,18 +382,24 @@ func showVersionLineage(ctx context.Context, env *Env, loaded *project, ask line
 		if err != nil {
 			return err
 		}
-		steps, err := columnTrace(graph, lineage.TableRef(owner.name, ask.table), ask.column)
+		ref := lineage.TableRef(owner.name, ask.table)
+		steps, err := columnTrace(graph, ref, ask.column)
 		if err != nil {
 			return err
 		}
 		columns = make(map[string][]string)
-		for _, step := range steps {
-			if step.Depth == 0 && step.Kind == lineage.KindSource && !slices.Contains(columns[step.Name], step.Column) {
-				columns[step.Name] = append(columns[step.Name], step.Column)
+		// Use direct edges before Trace resolves links to upstream tables.
+		for _, edge := range graph.Table(ref).Column(ask.column).Edges {
+			name := edge.From.Name
+			if edge.From.Kind == lineage.KindSource && !slices.Contains(columns[name], edge.Column) {
+				columns[name] = append(columns[name], edge.Column)
 			}
 		}
 		if ask.asJSON {
-			report := columnVersion{Table: ask.table, Column: ask.column, RequestedVersion: ask.version, CurrentTrace: steps, CurrentColumnsBySource: columns}
+			report := columnVersion{
+				Table: ask.table, Column: ask.column, RequestedVersion: ask.version,
+				CurrentTrace: steps, CurrentColumnsBySource: columns,
+			}
 			if len(versions) > 0 {
 				report.TableVersion = &versions[0]
 			}
@@ -410,8 +416,11 @@ func showVersionLineage(ctx context.Context, env *Env, loaded *project, ask line
 		return nil
 	}
 	for _, version := range versions {
-		fmt.Fprintf(env.Stdout, "%s.%s version %d (definition %s)\n", version.Schema, version.Table, version.Version,
-			short(version.DefinitionFingerprint))
+		fmt.Fprintf(env.Stdout, "%s.%s version %d", version.Schema, version.Table, version.Version)
+		if version.DefinitionFingerprint != "" {
+			fmt.Fprintf(env.Stdout, " (definition %s)", short(version.DefinitionFingerprint))
+		}
+		fmt.Fprintln(env.Stdout)
 		if contract := version.Contract; contract != nil {
 			fmt.Fprintf(env.Stdout, "  contract %s (%s), in force after version %d\n", contract.Version,
 				short(contract.ContractFingerprint), contract.AfterTableVersion)
