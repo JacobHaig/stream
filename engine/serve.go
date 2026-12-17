@@ -249,13 +249,16 @@ func (e *Engine) notRun(res UpdateResult, err error) (UpdateResult, error) {
 // enter prepares the engine for updates on the first call, and counts an
 // update in flight.
 func (e *Engine) enter(ctx context.Context, name string) (*live, *liveRunner, error) {
+	var uses []driveUse
+	defer func() { e.warnOfDrives(ctx, uses) }() // after the unlock below
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.running {
 		return nil, nil, errors.New("engine: Run is running: it and RunPipeline cannot serve the same engine")
 	}
 	if e.live == nil {
-		l, err := e.prepareLive(ctx)
+		l, stored, err := e.prepareLive(ctx)
+		uses = stored
 		if err != nil {
 			return nil, nil, err
 		}
@@ -288,26 +291,27 @@ func (e *Engine) leave() {
 }
 
 // prepareLive checks the pipelines and builds their runners. It runs with
-// e.mu held.
-func (e *Engine) prepareLive(ctx context.Context) (*live, error) {
+// e.mu held. It also returns what is stored on which drive, as far as it
+// came, for the caller to look at once it has let go of e.mu.
+func (e *Engine) prepareLive(ctx context.Context) (*live, []driveUse, error) {
 	if len(e.addErrs) > 0 {
-		return nil, errors.Join(e.addErrs...)
+		return nil, nil, errors.Join(e.addErrs...)
 	}
 	if e.cfg.checkpoints == "" {
-		return nil, errors.New("engine: no checkpoint location: use engine.Checkpoints(url)")
+		return nil, nil, errors.New("engine: no checkpoint location: use engine.Checkpoints(url)")
 	}
 	defs := e.defs
 	upstreams, err := planDAG(defs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	root, err := storage.Open(e.storageContext(ctx), e.cfg.checkpoints)
 	if err != nil {
-		return nil, fmt.Errorf("engine: open checkpoints: %w", err)
+		return nil, nil, fmt.Errorf("engine: open checkpoints: %w", err)
 	}
 	hold, err := acquireLease(ctx, root, e.cfg.checkpoints, e.cfg.leaseTTL, thisProcess)
 	if err != nil {
-		return nil, err
+		return nil, []driveUse{checkpointUse(root)}, err
 	}
 	prepared := false
 	defer func() {
@@ -315,7 +319,7 @@ func (e *Engine) prepareLive(ctx context.Context) (*live, error) {
 			hold.release(context.WithoutCancel(ctx))
 		}
 	}()
-	e.warnOfDrives(ctx, root, defs)
+	uses := e.driveUses(ctx, root, defs)
 	l := &live{topo: &topology{defs: defs, upstreams: upstreams}, buckets: map[string]storage.Bucket{}, runners: map[string]*liveRunner{},
 		runID: newRunID(), hold: hold}
 	l.stop, l.stopCancel = context.WithCancelCause(context.Background())
@@ -326,7 +330,7 @@ func (e *Engine) prepareLive(ctx context.Context) (*live, error) {
 	for _, d := range defs {
 		b, err := storage.Sub(root, d.name)
 		if err != nil {
-			return nil, fmt.Errorf("engine: pipeline %s: checkpoints: %w", d.name, err)
+			return nil, uses, fmt.Errorf("engine: pipeline %s: checkpoints: %w", d.name, err)
 		}
 		l.buckets[d.name] = b
 		r := newRunner(e, d, b, l.sem, l.runID)
@@ -340,7 +344,7 @@ func (e *Engine) prepareLive(ctx context.Context) (*live, error) {
 	// crash interrupted, apply to the first updates.
 	markers, err := planRefresh(ctx, l.buckets, defs, upstreams, func(d *pipelineDef) bool { return d.fullRefresh && !d.refreshed })
 	if err != nil {
-		return nil, err
+		return nil, uses, err
 	}
 	for name, m := range markers {
 		lr := l.runners[name]
@@ -353,7 +357,7 @@ func (e *Engine) prepareLive(ctx context.Context) (*live, error) {
 		e.mu.Unlock()
 		l.stopCancel(err)
 	})
-	return l, nil
+	return l, uses, nil
 }
 
 // planLiveRefresh plans a full refresh of name and of the pipelines

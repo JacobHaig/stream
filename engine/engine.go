@@ -39,6 +39,8 @@ type Engine struct {
 	// read them before they have data.
 	hintMu sync.Mutex
 	hints  map[string]*row.Schema
+
+	warnedDrives sync.Map // of warnedDrive: the drive warnings given so far
 }
 
 // config holds the engine options.
@@ -497,6 +499,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	}
 	hold, err := acquireLease(ctx, root, e.cfg.checkpoints, e.cfg.leaseTTL, thisProcess)
 	if err != nil {
+		e.warnOfDrives(ctx, []driveUse{checkpointUse(root)})
 		e.stoppedIfCanceled(ctx, defs)
 		return err
 	}
@@ -511,7 +514,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	ctx, cancelRun := context.WithCancelCause(ctx)
 	defer cancelRun(nil)
 	hold.keep(cancelRun)
-	e.warnOfDrives(ctx, root, defs)
+	e.warnOfDrives(ctx, e.driveUses(ctx, root, defs))
 
 	var sem chan struct{}
 	if e.cfg.maxConcurrent > 0 {

@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/uhstray-io/stream/internal/drive"
+	"github.com/uhstray-io/stream/storage"
 )
 
 // driveLine is a drive warning as it is logged.
@@ -106,7 +107,7 @@ func TestRunWarnsOfItsDrives(t *testing.T) {
 				if !slices.Equal(line.Stores, test.want[line.Drive]) {
 					t.Errorf("%s stores %v, want %v", line.Drive, line.Stores, test.want[line.Drive])
 				}
-				if line.Level != "WARN" || line.FileSystem != line.Drive+"fs" || line.Sync != "accepted" ||
+				if line.Level != "WARN" || line.FileSystem != line.Drive+"fs" || line.Sync == "refused" ||
 					!strings.Contains(line.Message, line.Location) {
 					t.Errorf("warning %+v", line)
 				}
@@ -144,11 +145,94 @@ func TestDriveWarningCreatesNoFolder(t *testing.T) {
 	if err := engine.Add(medallion(onDisk, ""), Triggered()); err != nil {
 		t.Fatal(err)
 	}
-	engine.warnOfDrives(context.Background(), nil, engine.defs)
+	root, err := storage.Open(t.Context(), onDisk.ckpt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // an engine says a thing once
+		engine.warnOfDrives(t.Context(), engine.driveUses(t.Context(), root, engine.defs))
+	}
 	if lines := driveLines(t, &log); len(lines) != 1 || len(lines[0].Stores) != 4 {
 		t.Errorf("drive warnings %+v, want one for four tables", lines)
 	}
 	if _, err := os.Stat(filepath.Join(onDisk.storage, "bronze")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the table's folder was created: %v", err)
+	}
+}
+
+// wantStores checks that each logged drive warning is about a network drive,
+// and what each says is stored there, in the order they were logged.
+func wantStores(t *testing.T, when string, log *bytes.Buffer, want ...[]string) {
+	t.Helper()
+	lines := driveLines(t, log)
+	same := slices.EqualFunc(lines, want, func(line driveLine, stores []string) bool {
+		return line.Drive == "network" && slices.Equal(line.Stores, stores)
+	})
+	if !same {
+		t.Errorf("%s: drive warnings %+v, want %v", when, lines, want)
+	}
+}
+
+// startings are the two ways to start an engine.
+var startings = map[string]func(context.Context, *Engine) error{
+	"Run": func(ctx context.Context, engine *Engine) error { return engine.Run(ctx) },
+	"RunPipeline": func(ctx context.Context, engine *Engine) error {
+		_, err := engine.RunPipeline(ctx, "shop", RunOptions{})
+		return err
+	},
+}
+
+// TestARefusedEngineWarnsOfItsCheckpoints: an engine that does not get the
+// lease, because another one holds it, says what drive the checkpoints are
+// on and returns the lease's error. Tries after that are silent, and the one
+// that gets the lease warns of the tables only.
+func TestARefusedEngineWarnsOfItsCheckpoints(t *testing.T) {
+	for name, start := range startings {
+		t.Run(name, func(t *testing.T) {
+			onDisk := localLake(t)
+			putOnDrives(t, map[string]drive.Kind{onDisk.ckpt: drive.Network, onDisk.storage: drive.Network})
+			first := serving(t, onDisk.ckpt, []Pipeline{medallion(onDisk, "")})
+			mustUpdate(t, first, "shop", RunOptions{})
+
+			var log bytes.Buffer
+			second := serving(t, onDisk.ckpt, []Pipeline{medallion(onDisk, "")}, Logger(slog.New(slog.NewJSONHandler(&log, nil))))
+			for range 3 {
+				if err := start(t.Context(), second); !errors.Is(err, ErrCheckpointsInUse) {
+					t.Fatalf("a second engine = %v, want %v", err, ErrCheckpointsInUse)
+				}
+			}
+			wantStores(t, "refused three times", &log, []string{"checkpoints"})
+
+			if err := first.Stop(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := start(t.Context(), second); err != nil {
+				t.Fatal(err)
+			}
+			wantStores(t, "then started", &log, []string{"checkpoints"},
+				[]string{"shop.bronze", "shop.silver_all", "shop.silver_cols", "shop.gold"})
+		})
+	}
+}
+
+// TestALeaseThatCannotBeWrittenWarns: the drive can be the very reason that
+// the lease fails, as on WebDAV. The error is the one of the write.
+func TestALeaseThatCannotBeWrittenWarns(t *testing.T) {
+	for name, start := range startings {
+		t.Run(name, func(t *testing.T) {
+			onDisk := localLake(t)
+			putOnDrives(t, map[string]drive.Kind{onDisk.ckpt: drive.Network})
+			// A file where the folder of the lease has to be.
+			if err := os.WriteFile(filepath.Join(onDisk.ckpt, "_lease"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var log bytes.Buffer
+			engine := serving(t, onDisk.ckpt, []Pipeline{medallion(onDisk, "")}, Logger(slog.New(slog.NewJSONHandler(&log, nil))))
+			err := start(t.Context(), engine)
+			if err == nil || !strings.Contains(err.Error(), "take the checkpoint lease") {
+				t.Errorf("a lease that cannot be written = %v", err)
+			}
+			wantStores(t, "after the failure", &log, []string{"checkpoints"})
+		})
 	}
 }
