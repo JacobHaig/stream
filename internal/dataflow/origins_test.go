@@ -57,8 +57,6 @@ func addOriginTable(graph *Graph, name string, input NodeID, policy Policy) *Row
 	return table
 }
 
-func noTable(string) bool { return false }
-
 func execOrigins(t *testing.T, graph *Graph, sources map[NodeID]any) *Result {
 	t.Helper()
 	result, err := graph.Exec(context.Background(), sources)
@@ -108,7 +106,7 @@ func TestOriginsFollowTheRows(t *testing.T) {
 	all := addRowNode(graph, NewUnion[row.Row](mapped, second))
 	byName := graph.Add(NewRowUnionByName([]NodeID{all, second}, []*row.Schema{originSchema, originSchema}, originSchema, false, nil))
 	table := addOriginTable(graph, "held", byName, Quarantine)
-	graph.TrackOrigins(noTable)
+	graph.TrackOrigins()
 
 	left, right := originBatch(1, 0, 3*minChunk), originBatch(2, 100, 50)
 	execOrigins(t, graph, map[NodeID]any{first: left, second: right})
@@ -133,7 +131,7 @@ func TestOriginsOfEqualAndUnknownRows(t *testing.T) {
 		plain := addOriginTable(graph, "plain", addRowNode(graph, NewUnion[row.Row](inputs...)), Quarantine)
 		named := addOriginTable(graph, "named", graph.Add(NewRowUnionByName(inputs, []*row.Schema{originSchema, originSchema},
 			originSchema, false, nil)), Quarantine)
-		graph.TrackOrigins(noTable)
+		graph.TrackOrigins()
 
 		same := row.Make(row.Int(1), row.Int(1), row.Int(3))
 		file := &SourceFile{Source: "known", Key: "1.json"}
@@ -177,7 +175,7 @@ func TestOriginsEndAtComputedRows(t *testing.T) {
 			graph := NewGraph("origins", 1)
 			source := addOriginSource(graph, "orders", true)
 			table := addOriginTable(graph, "held", compute(graph, source), Quarantine)
-			graph.TrackOrigins(noTable)
+			graph.TrackOrigins()
 			if graph.Node(source).(*RowSourceNode).TracksOrigins() {
 				t.Error("the source is asked for origins nothing can use")
 			}
@@ -201,14 +199,14 @@ func TestUntrackedGraphCarriesNoOrigins(t *testing.T) {
 	source := addOriginSource(graph, "orders", true)
 	filtered := addRowNode(graph, NewFilter(source, amountIsNot(5)))
 	table := addOriginTable(graph, "dropped", filtered, Drop)
-	graph.TrackOrigins(noTable)
+	graph.TrackOrigins()
 	result := execOrigins(t, graph, map[NodeID]any{source: originBatch(1, 0, 20)})
 	for _, nodeID := range []NodeID{source, filtered, table.ID()} {
 		if batch := result.Output(nodeID).(RowBatch); batch.Origins != nil {
 			t.Errorf("node %d carries origins", nodeID)
 		}
 	}
-	if graph.Node(source).(*RowSourceNode).TracksOrigins() || table.SetsAside() {
+	if graph.Node(source).(*RowSourceNode).TracksOrigins() || table.Holds() {
 		t.Error("the graph tracks origins")
 	}
 }
@@ -217,58 +215,12 @@ func TestOriginsMustMatchTheRows(t *testing.T) {
 	graph := NewGraph("origins", 1)
 	source := addOriginSource(graph, "orders", true)
 	addOriginTable(graph, "held", source, Quarantine)
-	graph.TrackOrigins(noTable)
+	graph.TrackOrigins()
 	batch := originBatch(1, 0, 3)
 	batch.Origins = batch.Origins[:2]
 	_, err := graph.Exec(context.Background(), map[NodeID]any{source: batch})
 	if err == nil || !strings.Contains(err.Error(), "3 changes has 2 origins") {
 		t.Fatalf("got the error %v", err)
-	}
-}
-
-// What a table gives to TakeEntered is what its expectations let in, with
-// origins, once.
-func TestTakeEntered(t *testing.T) {
-	for _, policy := range []Policy{Warn, Drop, Quarantine} {
-		graph := NewGraph("origins", 1)
-		source := addOriginSource(graph, "orders", true)
-		table := addOriginTable(graph, "contracted", source, policy)
-		graph.TrackOrigins(func(name string) bool { return name == "contracted" })
-		if !table.SetsAside() {
-			t.Fatal("the table does not keep its rows")
-		}
-		for _, count := range []int{30, 2, 11} {
-			execOrigins(t, graph, map[NodeID]any{source: originBatch(1, 0, count)})
-			entered := table.TakeEntered()
-			want := 0
-			for index := range count {
-				if policy == Warn || index%7 != 3 {
-					want++
-				}
-			}
-			if len(entered.Rows) != want || len(entered.Origins) != want {
-				t.Fatalf("policy %v: %d rows with %d origins entered, want %d", policy, len(entered.Rows), len(entered.Origins), want)
-			}
-			for index, change := range entered.Rows {
-				if entered.Origins[index].Offset != change.Row.Get(1).Int() {
-					t.Fatalf("policy %v: row %v has the offset %d", policy, change.Row, entered.Origins[index].Offset)
-				}
-			}
-			if again := table.TakeEntered(); len(again.Rows) != 0 {
-				t.Fatalf("a second call returned %d rows", len(again.Rows))
-			}
-		}
-	}
-}
-
-// A table whose input can take rows back cannot decide on a row for good.
-func TestRetractingInputIsNotSetAside(t *testing.T) {
-	graph := NewGraph("origins", 1)
-	source := addOriginSource(graph, "orders", false)
-	table := addOriginTable(graph, "contracted", source, Warn)
-	graph.TrackOrigins(func(string) bool { return true })
-	if table.SetsAside() || graph.Node(source).(*RowSourceNode).TracksOrigins() {
-		t.Error("the table sets rows aside that a later input can take back")
 	}
 }
 
@@ -280,7 +232,7 @@ func TestOriginsInRounds(t *testing.T) {
 		pieces, whole := addOriginSource(graph, "pieces", true), addOriginSource(graph, "whole", false)
 		all := addRowNode(graph, NewUnion[row.Row](addRowNode(graph, NewFilter(pieces, amountIsNot(5))), whole))
 		table := addOriginTable(graph, "held", all, Quarantine)
-		graph.TrackOrigins(noTable)
+		graph.TrackOrigins()
 
 		left, right := originBatch(1, 0, 60), originBatch(2, 0, 20)
 		run := graph.StartSplit(map[NodeID]bool{pieces: true})

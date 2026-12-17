@@ -458,3 +458,35 @@ func (bucket *lostReplies) Put(ctx context.Context, key string, body io.Reader) 
 	}
 	return err
 }
+
+// A change that only gets another weight is written too.
+func TestStagedReviewOfAWeight(t *testing.T) {
+	loc := t.TempDir()
+	writer := mustOpen(t, loc, writerA)
+	commitRows(t, writer, 1, stagedSchema, zset.Batch[row.Row]{{Row: stagedRow(1, 1), Weight: 3}, {Row: stagedRow(2, 2), Weight: 1}})
+	staged := mustStage(t, writer, 2)
+	mustAddRows(t, staged, stagedSchema, zset.Batch[row.Row]{{Row: stagedRow(1, 1), Weight: -2}, {Row: stagedRow(3, 3), Weight: 1}})
+	mustAddRows(t, staged, stagedSchema, zset.Insert(stagedRow(4, 4)))
+	if err := staged.Review(t.Context(), func(changes zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
+		if len(changes) == 1 {
+			return changes, nil
+		}
+		other := slices.Clone(changes)
+		for index := range other {
+			if other[index].Weight == -2 {
+				other[index].Weight = -1
+			}
+		}
+		return other, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if changes, added, removed := staged.Counts(); changes != 3 || added != 2 || removed != 1 {
+		t.Errorf("%d changes, %d added and %d removed are staged, want 3, 2 and 1", changes, added, removed)
+	}
+	mustFinish(t, staged)
+	want := map[row.Row]int64{stagedRow(1, 1): 2, stagedRow(2, 2): 1, stagedRow(3, 3): 1, stagedRow(4, 4): 1}
+	if _, got := rowSnapshot(t, loc); !maps.Equal(got, want) {
+		t.Fatalf("snapshot = %v, want %v", got, want)
+	}
+}

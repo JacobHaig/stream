@@ -134,6 +134,7 @@ func (run *runner) executeRecompute(ctx context.Context, rec offsetRecord) (*dat
 		return nil, nil, err
 	}
 	epoch.bound = bound
+	run.older = olderRows(prog, run.meta, epoch)
 	defer func() {
 		epoch.discard(ctx)
 		if run.g != epoch.flow { // it failed before the graph was taken over
@@ -208,6 +209,9 @@ func (run *runner) startRecompute(ctx context.Context, rec offsetRecord, prog *p
 			}
 			return !epoch.newDataOnly(name)
 		}}
+	if err := epoch.checkGivenRows(run.meta); err != nil {
+		return nil, errors.Join(err, graph.Close())
+	}
 	return epoch, nil
 }
 

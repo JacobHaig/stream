@@ -250,6 +250,9 @@
 //     to incoming data, even if a column widens in the same epoch.
 //     If a column widens in a later epoch, the engine recomputes the
 //     table with the current definition. This can change older rows.
+//     Rows of the earlier definition stay until something takes them
+//     out, and a row the earlier definition kept out cannot be taken out;
+//     see "Tables with rows of an earlier definition" below.
 //   - full_refresh: a full refresh dropped the table and rebuilds it from
 //     the beginning of its sources ("full refresh requested", or "full
 //     refresh of upstream <pipeline>" for the cascade). Typed tables get
@@ -311,6 +314,28 @@
 // so ("lookup join rows use the current right side; earlier output may
 // change"). Set refresh_policy = 'new_data_only' on the table to keep the
 // old rows as they are.
+//
+// Tables with rows of an earlier definition. A table that new_data_only
+// kept over a change is marked in the commit record, until it is recomputed
+// or refreshed, also if the policy is removed. An epoch takes out of a marked
+// table, and of its sinks, only rows that the table held before the epoch.
+// For that it reads the whole table, in an epoch that takes out more of a
+// row than it adds; memory holds one block and the counts of those rows. In
+// a table without the mark such a change leaves a negative weight, which a
+// read reports as damage (olderrows.go).
+//
+// Operators keep no such record. So a start or a recompute fails, before
+// anything is written, if a row that a definition kept out could now be
+// taken back from an operator that keeps state: a count below such a table
+// that has new_data_only too, the table's own gates, or a count in its own
+// changed query. A table that only gains rows is not affected, nor is a
+// change that only keeps out more.
+//
+// The mark came with version 3 of the state manifest. Version 2 is read. It
+// has no marks, so a table that was kept over a change before the upgrade is
+// not protected until its definition changes again or it is refreshed. An
+// older build refuses a version 3 checkpoint. To go back to one, run a full
+// refresh with it.
 //
 // Each compile binds every source against its schema at the committed
 // offset (plan.SourceSchema) and starts every table from its stored schema

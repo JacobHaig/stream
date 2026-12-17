@@ -284,12 +284,9 @@ type RowTable struct {
 	table Table
 	bound *row.Schema
 
-	// Set by TrackOrigins: holds says that an expectation may hold rows
-	// back, and keeps is the table inside if it has to keep what enters it
-	// in entered.
-	holds   bool
-	keeps   *TableNode[row.Row, row.Row]
-	entered RowBatch
+	// holds says that a rule of the table may hold rows back. It is set by
+	// Admit and TrackOrigins.
+	holds bool
 }
 
 // NewRowTable wraps a table node over row.Row. bound is the table's schema
@@ -324,6 +321,12 @@ func (rowTable *RowTable) QuarantinedRows() int64 { return rowTable.table.Quaran
 // Quarantined forwards the wrapped table's held-back rows. The rows are
 // row.Row values of the table's input schema (InputSchema).
 func (rowTable *RowTable) Quarantined() []Quarantined { return rowTable.table.Quarantined() }
+
+// Gated reports whether the table has gates, which measure what it holds.
+func (rowTable *RowTable) Gated() bool {
+	inner, ok := rowTable.table.(interface{ gated() bool })
+	return ok && inner.gated()
+}
 
 // Gates forwards what the wrapped table's gates measured.
 func (rowTable *RowTable) Gates() []GateResult { return rowTable.table.Gates() }

@@ -21,6 +21,9 @@ type tableMeta struct {
 	Fingerprint string      `json:"fingerprint,omitempty"`
 	Definition  string      `json:"definition,omitempty"`
 	Schema      *row.Schema `json:"schema,omitempty"`
+	// OlderRows says that the table holds rows of an earlier definition, so
+	// what its query takes back may not be in it (see olderrows.go).
+	OlderRows bool `json:"older_rows,omitempty"`
 }
 
 // recomputePlan marks an epoch as a recompute by difference in the offset

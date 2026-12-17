@@ -316,6 +316,13 @@ func (contract *Contract) String() string {
 // epoch, it does not remove a row), and the input requirements, which are
 // checked when the pipeline is planned and never at run time. Editing one
 // of those is free: no recompute, nothing rewritten.
+//
+// ON ENTRY says when DROP and QUARANTINE act: as a row enters the table, so
+// that what reads the table does not get it either. They once acted only as
+// the epoch was stored, and a new contract left the rows the table held.
+// The words make the definition another one, so the tables written then, and
+// those below them, are recomputed once. FAIL acts as it did, by refusing the
+// epoch, and keeps its definition.
 func (contract *Contract) definitionText() string {
 	if contract == nil {
 		return ""
@@ -325,6 +332,9 @@ func (contract *Contract) definitionText() string {
 		parts = append(parts, column.String())
 	}
 	text := strings.Join(parts, ", ") + " ON VIOLATION " + strings.ToUpper(contract.Mode.String())
+	if contract.Mode != ContractFail {
+		text += " ON ENTRY"
+	}
 	if contract.AllowRescued {
 		text += " ALLOW RESCUED DATA"
 	}

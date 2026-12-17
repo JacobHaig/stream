@@ -74,13 +74,9 @@ type Staged struct {
 	// of the rows entering the table, which for an AUTO CDC table is the
 	// change events and not the stored rows.
 	heldSchema *row.Schema
-	// kept says that rows were left out, by setAside or by an auditor with
-	// Filter, so that the epoch commits what is left rather than what the
-	// graph computed.
+	// kept says that an auditor left rows out with Filter, so that the epoch
+	// commits what the audit left rather than what the graph computed.
 	kept bool
-	// setAside says that the rows the table's contract quarantines were
-	// taken out as they came (see contractAudit.setAside).
-	setAside bool
 }
 
 // QuarantineRow is one row an epoch kept out of a table, with the names of
@@ -88,7 +84,8 @@ type Staged struct {
 type QuarantineRow struct {
 	// Row is the row as it entered the table.
 	Row row.Row
-	// Weight is how many copies of it were kept out.
+	// Weight is how many copies of it were kept out. It is negative when the
+	// table took back a row that a rule had kept out before.
 	Weight int64
 	// Rules names every rule the row broke, in the order they were
 	// declared.
@@ -176,14 +173,21 @@ func (staged *Staged) changes() int {
 	return len(staged.rows)
 }
 
-// heldWeight is how many rows are kept out of the table.
+// heldWeight is how many added rows are kept out of the table.
 func (staged *Staged) heldWeight() int64 {
-	var total int64
+	total := weightAdded(staged.held)
 	if staged.parts != nil {
-		total = staged.parts.heldWeight
+		total += staged.parts.heldWeight
 	}
-	for _, held := range staged.held {
-		total += held.Weight
+	return total
+}
+
+// weightAdded is how many rows were held back, not counting those that the
+// table took back.
+func weightAdded(held []QuarantineRow) int64 {
+	var total int64
+	for _, one := range held {
+		total += max(one.Weight, 0)
 	}
 	return total
 }
@@ -273,18 +277,16 @@ func (run *runner) auditors() []Auditor {
 // audits reports whether anything but the named table's own gates looks at
 // its rows before they commit.
 func (run *runner) audits(name string) bool {
-	return len(run.e.cfg.auditors) > 0 || (run.contracts != nil && run.contracts.contracts[name] != nil)
+	return len(run.e.cfg.auditors) > 0 || run.contracts.audits(name)
 }
 
 // stage collects one table's output and what its own rules measured.
 func (run *runner) stage(epoch uint64, table dataflow.Table, delta any) *Staged {
 	staged := run.measured(epoch, table)
-	left, aside := run.contracts.setAside(table, delta)
-	if batch, ok := left.(dataflow.RowBatch); ok {
+	if batch, ok := delta.(dataflow.RowBatch); ok {
 		staged.Schema, staged.rows = batch.Schema, batch.Rows
 	}
-	staged.held = append(quarantinedRows(table), aside...)
-	staged.kept = len(aside) > 0
+	staged.held = quarantinedRows(table)
 	return staged
 }
 
@@ -292,9 +294,6 @@ func (run *runner) stage(epoch uint64, table dataflow.Table, delta any) *Staged 
 func (run *runner) measured(epoch uint64, table dataflow.Table) *Staged {
 	staged := &Staged{Pipeline: run.def.name, Table: table.Name(), Epoch: epoch, Kind: table.TableKind().String(),
 		heldSchema: inputSchemaOf(table)}
-	if rowTable, ok := table.(*dataflow.RowTable); ok {
-		staged.setAside = rowTable.SetsAside()
-	}
 	for _, measured := range table.Expectations() {
 		event := ExpectationEvent{Name: measured.Name, Policy: measured.Policy.String(), Passed: measured.Passed, Failed: measured.Failed}
 		switch measured.Policy {

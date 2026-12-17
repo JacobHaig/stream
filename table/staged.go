@@ -292,8 +292,9 @@ func (staged *Staged) Schema() *row.Schema { return staged.schema }
 
 // Review calls visit with the changes of each staged file, in the order
 // they were staged, and keeps of each what visit returns. Returning the
-// batch as it was given leaves the file alone; returning fewer changes
-// writes the file again without the others. It is how a rule that judges
+// batch as it was given leaves the file alone. Returning another one, with
+// fewer changes or with other weights, writes the file again. visit may not
+// change the batch it was given. It is how a rule that judges
 // the whole epoch reads an epoch that memory cannot hold, one file at a
 // time.
 func (staged *Staged) Review(ctx context.Context, visit func(changes zset.Batch[row.Row]) (zset.Batch[row.Row], error)) error {
@@ -312,7 +313,8 @@ func (staged *Staged) Review(ctx context.Context, visit func(changes zset.Batch[
 		if err != nil {
 			return err
 		}
-		if len(left) == len(changes) {
+		// Another batch of the same length can have other weights.
+		if len(left) == len(changes) && (len(left) == 0 || &left[0] == &changes[0]) {
 			kept = append(kept, file)
 			totals.sum(countsOf(changes))
 			continue
@@ -414,15 +416,7 @@ func isOlderForm(given, stored *row.Schema) bool {
 
 // before returns the table as it is without this epoch.
 func (staged *Staged) before(ctx context.Context) (state, error) {
-	tableStore := staged.writer.s
-	if !staged.isNew {
-		return tableStore.stateAtEpoch(ctx, staged.writer.id, staged.epoch-1)
-	}
-	latest, err := tableStore.latest(ctx)
-	if err != nil {
-		return state{}, err
-	}
-	return tableStore.stateAt(ctx, latest)
+	return staged.writer.s.stateBefore(ctx, staged.writer.id, staged.epoch, !staged.isNew)
 }
 
 // Distinct returns how many different rows the new contents have, after

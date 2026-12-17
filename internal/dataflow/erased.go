@@ -155,8 +155,8 @@ type Table interface {
 	// QuarantinedRows is how many added rows the epoch's
 	// Quarantine expectations kept out of the table, counted once per row.
 	QuarantinedRows() int64
-	// Quarantined returns those rows with the rules they broke, in the
-	// order they arrived. The engine writes them to the table's
+	// Quarantined returns those rows with the rules they broke, and the
+	// rows held before that the epoch took back, in the order they arrived. The engine writes them to the table's
 	// quarantine table and commits them with the epoch.
 	Quarantined() []Quarantined
 	// Gates returns what each table-level rule measured over the table

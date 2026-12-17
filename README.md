@@ -514,7 +514,40 @@ A refused epoch commits nothing: the offsets, the checkpoints and the
 table versions stay where they were. `ON VIOLATION DROP` drops the
 violating rows and commits the rest instead, and `ON VIOLATION QUARANTINE`
 writes them to the table's quarantine table in the same epoch, each row
-naming the part of the promise it broke.
+naming the part of the promise it broke. Either way the row never enters the
+table, so the tables that read it, its gates and its sinks do not see it. A
+new contract of either kind is applied to the rows already stored too.
+
+Earlier versions left such rows in the tables below a contracted one, and a
+new `DROP` contract left them in the table itself. The first run of this
+version corrects that: it recomputes each table with a `DROP` or `QUARANTINE`
+contract, and the tables below it, once. Two cases need your attention:
+
+- A table with `refresh_policy = new_data_only` is not recomputed. Rows that
+  were wrong before stay in it, and only new rows are judged. Run a full
+  refresh to correct them.
+- A recompute reads the whole history of the sources. If an old source file
+  is gone, the run stops with `cannot replay its history` and changes
+  nothing. `refresh_policy = new_data_only` lets the pipeline go on, with the
+  wrong rows still there. A full refresh rebuilds the tables from the files
+  that are left, so it loses the rows of those that are gone.
+
+`refresh_policy = new_data_only` keeps what a table holds when its
+definition changes. Know these limits before you use it on a view whose
+rows change:
+
+- Rows of the earlier definition stay. A view that groups can show an old
+  row of a group beside the new one. A full refresh removes them.
+- A change that lets in more rows, such as a removed rule, is refused if a
+  table below, a gate or the view's own `GROUP BY` would keep a state that
+  never saw those rows. The run stops before it writes anything and names
+  the tables. Undo the change, remove the policy from the tables it names,
+  or run a full refresh.
+- Later, a new or changed view that groups the rows of such a table is
+  refused too, until a full refresh.
+
+This version writes checkpoints that earlier versions refuse. To go back to
+an earlier version, run a full refresh with it.
 
 A fault of the batch rather than of one row - a duplicated declared key -
 fails the epoch whatever the mode, because no single row is the one at

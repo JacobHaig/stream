@@ -221,11 +221,11 @@ func (epoch *splitEpoch) each(visit func(index int, one *splitTable) error) erro
 func (epoch *splitEpoch) open(ctx context.Context) error {
 	run := epoch.run
 	for _, node := range epoch.flow.Tables() {
-		one := &splitTable{epoch: epoch, node: node}
+		one := &splitTable{epoch: epoch, node: node, released: released{}, takenOut: released{}}
 		epoch.tables = append(epoch.tables, one)
 		// A dynamic table's delta is read back by what judges it and by
 		// its sinks, so it is staged even when the table has it already.
-		readBack := run.audits(node.Name()) || (one.dynamic() && len(node.Sinks()) > 0)
+		readBack := run.audits(node.Name()) || run.older[node.Name()] || (one.dynamic() && len(node.Sinks()) > 0)
 		var err error
 		if one.rows, err = one.stage(ctx, node.Name(), run.writers[node.Name()], node, readBack); err != nil {
 			return err
@@ -350,11 +350,16 @@ type splitTable struct {
 	node  dataflow.Table
 	rows  tableParts
 	// quarantine is the rows kept out so far, nil while there are none,
-	// and heldWeight how many they are.
+	// heldWeight how many the epoch kept out, and released those it took
+	// back.
 	quarantine tableParts
 	heldWeight int64
-	staged     *Staged
-	sinks      []*splitSink
+	released   released
+	// takenOut is what the epoch takes out of the table itself, if it holds
+	// rows of an earlier definition.
+	takenOut released
+	staged   *Staged
+	sinks    []*splitSink
 	// muted is set while the rows that pass the table are not to be staged:
 	// a recompute gives the graph rows a table holds already, and runs the
 	// history past a table that takes in only new data.
@@ -369,20 +374,19 @@ func (one *splitTable) dynamic() bool {
 // take stages what the table gained in one round, and the rows its
 // expectations kept out of it.
 func (one *splitTable) take(ctx context.Context, delta any, ran bool) error {
-	var held []QuarantineRow
-	if ran {
-		delta, held = one.epoch.run.contracts.setAside(one.node, delta)
-	}
 	if one.muted {
 		return nil
 	}
 	if ran {
-		if err := one.hold(ctx, append(quarantinedRows(one.node), held...)); err != nil {
+		if err := one.hold(ctx, quarantinedRows(one.node)); err != nil {
 			return err
 		}
 	}
 	if delta == nil {
 		return nil
+	}
+	if batch, ok := delta.(dataflow.RowBatch); ok && one.epoch.run.older[one.node.Name()] && !one.epoch.recomputes(one) {
+		one.takenOut.add(batch.Rows)
 	}
 	if err := one.rows.add(ctx, delta); err != nil {
 		return fmt.Errorf("table %s: stage epoch %d: %w", one.node.Name(), one.epoch.epoch, err)
@@ -400,7 +404,7 @@ func (one *splitTable) settle(ctx context.Context) error {
 	if err := one.rows.settle(ctx); err != nil {
 		return fmt.Errorf("table %s: merge epoch %d: %w", one.node.Name(), one.epoch.epoch, err)
 	}
-	return nil
+	return one.leaveOut(ctx, one.takenOut, one.node.Name(), one.epoch.run.writers[one.node.Name()], one.rows)
 }
 
 // hold stages rows for the table's quarantine table.
@@ -415,10 +419,12 @@ func (one *splitTable) hold(ctx context.Context, held []QuarantineRow) error {
 	if err != nil {
 		return permanent(fmt.Errorf("table %s: %w", one.node.Name(), err))
 	}
-	for _, kept := range held {
-		one.heldWeight += kept.Weight
+	one.heldWeight += weightAdded(held)
+	batch := quarantineBatch(held)
+	if !one.epoch.recomputes(one) {
+		one.released.add(batch)
 	}
-	if err := one.quarantine.add(ctx, dataflow.RowBatch{Schema: schema, Rows: quarantineBatch(held)}); err != nil {
+	if err := one.quarantine.add(ctx, dataflow.RowBatch{Schema: schema, Rows: batch}); err != nil {
 		return fmt.Errorf("table %s: quarantine stage epoch %d: %w", one.node.Name(), one.epoch.epoch, err)
 	}
 	return nil
@@ -448,6 +454,24 @@ func (one *splitTable) settleQuarantine(ctx context.Context) error {
 	}
 	if err := one.quarantine.settle(ctx); err != nil {
 		return fmt.Errorf("table %s: merge the quarantine of epoch %d: %w", one.node.Name(), one.epoch.epoch, err)
+	}
+	return one.leaveOut(ctx, one.released, QuarantineName(one.node.Name()), one.epoch.run.quarantine[one.node.Name()], one.quarantine)
+}
+
+// leaveOut takes out of what is staged for a table the rows that it would
+// take back and that the table does not hold. Call it once they are settled.
+func (one *splitTable) leaveOut(ctx context.Context, rows released, name string, writer tableWriter, staged tableParts) error {
+	review := func(visit func(zset.Batch[row.Row]) zset.Batch[row.Row]) error {
+		return staged.review(ctx, func(rows zset.Batch[row.Row]) (zset.Batch[row.Row], error) { return visit(rows), nil })
+	}
+	absent, err := rows.neverHeld(ctx, name, writer, one.epoch.epoch, staged.schema(), func(visit func(zset.Batch[row.Row])) error {
+		return review(func(rows zset.Batch[row.Row]) zset.Batch[row.Row] { visit(rows); return rows })
+	})
+	if err == nil && len(absent) > 0 {
+		err = review(func(rows zset.Batch[row.Row]) zset.Batch[row.Row] { return without(rows, absent) })
+	}
+	if err != nil {
+		return fmt.Errorf("table %s: %w", one.node.Name(), err)
 	}
 	return nil
 }

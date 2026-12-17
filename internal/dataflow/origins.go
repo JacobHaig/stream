@@ -47,29 +47,19 @@ type originCarrier interface {
 }
 
 // TrackOrigins makes the graph carry origins to the tables that hold rows
-// back. Those are the tables with a Quarantine expectation, and the ones
-// setsAside names, whose rows a rule outside the graph judges: such a table
-// keeps what enters it for TakeEntered, if it can (see there). Call it
-// before the graph runs. A graph no table of which holds rows back is left
-// as it is.
-func (graph *Graph) TrackOrigins(setsAside func(table string) bool) {
-	var adds []bool // by node: its output has no negative weights
+// back, by a Quarantine expectation or by an Admission. Call it after Admit
+// and before the graph runs. A graph no table of which holds rows back is
+// left as it is.
+func (graph *Graph) TrackOrigins() {
 	for _, table := range graph.tables {
 		rowTable, dynamic := table.(*RowTable)
 		if !dynamic {
 			continue
 		}
-		rowTable.holds = slices.ContainsFunc(rowTable.RowChecks(), func(rule Expectation[row.Row]) bool { return rule.Policy == Quarantine })
-		if setsAside(table.Name()) {
-			if adds == nil {
-				adds = graph.StartSplit(nil).adds
-			}
-			inner, ok := rowTable.table.(*TableNode[row.Row, row.Row])
-			if ok && !inner.stage.stateful() && adds[table.Inputs()[0]] {
-				rowTable.keeps, inner.keepsEntered = inner, true
-			}
+		if slices.ContainsFunc(rowTable.RowChecks(), func(rule Expectation[row.Row]) bool { return rule.Policy == Quarantine }) {
+			rowTable.holds = true
 		}
-		if rowTable.holds || rowTable.keeps != nil {
+		if rowTable.holds {
 			graph.trackTo(table.Inputs()[0])
 		}
 	}
@@ -187,21 +177,21 @@ func (node *FilterNode[T]) carry(ctx context.Context, inputs []any, origins [][]
 	return kept, from, nil
 }
 
+// Holds reports whether a rule of the table can hold rows back. It is known
+// once TrackOrigins was called.
+func (rowTable *RowTable) Holds() bool { return rowTable.holds }
+
 // Step implements Node. It also gives the rows the table held back their
 // origins, which the rows it let through lose here.
 func (rowTable *RowTable) Step(ctx context.Context, inputs []any) (any, error) {
-	if !rowTable.holds && rowTable.keeps == nil {
-		return rowTable.RowNode.Step(ctx, inputs)
+	output, err := rowTable.RowNode.Step(ctx, inputs)
+	if err != nil || !rowTable.holds {
+		return output, err
 	}
-	rowTable.entered = RowBatch{}
 	batch, err := rowBatchOf(inputs[0])
 	if err == nil {
 		err = checkOrigins(batch)
 	}
-	if err != nil {
-		return nil, err
-	}
-	output, err := rowTable.RowNode.Step(ctx, inputs)
 	if err != nil {
 		return nil, err
 	}
@@ -211,34 +201,5 @@ func (rowTable *RowTable) Step(ctx context.Context, inputs []any) (any, error) {
 			held[index].Origin = batch.Origins[held[index].input]
 		}
 	}
-	if inner := rowTable.keeps; inner != nil {
-		rowTable.entered = RowBatch{Schema: rowTable.InputSchema(), Rows: inner.entered, Origins: batch.Origins}
-		if batch.Origins != nil && inner.enteredAt != nil {
-			rowTable.entered.Origins = make([]Origin, len(inner.enteredAt))
-			for index, position := range inner.enteredAt {
-				rowTable.entered.Origins[index] = batch.Origins[position]
-			}
-		}
-		inner.entered, inner.enteredAt = nil, nil
-	}
 	return output, nil
-}
-
-// SetsAside reports whether the table keeps its entering rows for
-// TakeEntered.
-func (rowTable *RowTable) SetsAside() bool { return rowTable.keeps != nil }
-
-// TakeEntered returns the rows that entered the table in its latest Step,
-// those its expectations kept out aside, with their origins. It forgets
-// them, so a second call returns nothing.
-//
-// Only a table TrackOrigins was asked for keeps them, and only if its stored
-// rows are the entering ones and no later input can take one out. Then a
-// rule about single rows can be decided on them once and for all, and what
-// the table would have gained is the same rows. Equal ones may be added up
-// there, which is why the rule looks here.
-func (rowTable *RowTable) TakeEntered() RowBatch {
-	entered := rowTable.entered
-	rowTable.entered = RowBatch{}
-	return entered
 }

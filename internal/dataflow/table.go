@@ -63,9 +63,8 @@ type ExpectationResult struct {
 
 // Quarantined is one row an epoch kept out of a table because it broke at
 // least one rule whose policy is Quarantine, with the names of every rule
-// it broke, in the order the rules were declared. Only added rows (positive
-// weights) are quarantined: a retraction of a row that was never stored has
-// nothing to keep.
+// it broke, in the order the rules were declared. The weight is negative
+// when the input takes back a row that the same rules kept out before.
 type Quarantined struct {
 	Row    any
 	Weight int64
@@ -120,7 +119,8 @@ type Stage[I, O any] interface {
 }
 
 // TableNode is the node of a stored table. It applies the expectations to its
-// input, checks the append-only rule, runs its stage (identity or AUTO CDC),
+// input, checks the append-only rule, lets in the rows its Admission allows,
+// runs its stage (identity or AUTO CDC),
 // and outputs the table's delta. It implements Table.
 type TableNode[I, O comparable] struct {
 	nodeBase
@@ -136,12 +136,14 @@ type TableNode[I, O comparable] struct {
 	held       []Quarantined
 	continues  bool // the next Step is a further part of the last one's epoch
 
-	// keepsEntered makes a Step keep what its expectations let through in
-	// entered, and in enteredAt the position of each in the input, nil when
-	// all of it was let through (see RowTable.TakeEntered).
-	keepsEntered bool
-	entered      zset.Batch[I]
-	enteredAt    []int
+	// Set by Graph.Admit, at most one of them: judgeEntering decides on the
+	// rows the expectations let through, and judgeStored on what the stage
+	// makes of them.
+	judgeEntering func(zset.Batch[I]) (zset.Batch[I], map[int][]string)
+	judgeStored   func(zset.Batch[O]) zset.Batch[O]
+	// passedAt is the position in the input of each row the expectations
+	// let through, for judgeEntering. It is nil when all of them were.
+	passedAt []int
 }
 
 func newTable[I, O comparable](kind TableKind, cfg TableConfig, input NodeID, expects []Expectation[I], st Stage[I, O]) *TableNode[I, O] {
@@ -201,8 +203,8 @@ func (tableNode *TableNode[I, O]) DroppedRows() int64 { return tableNode.dropped
 // expectations kept out of the table, counted once per row.
 func (tableNode *TableNode[I, O]) QuarantinedRows() int64 { return tableNode.heldBack }
 
-// Quarantined implements Table: the rows the last epoch held back, in the
-// order they arrived.
+// Quarantined implements Table: the rows the last epoch held back, and those
+// it no longer does, in the order they arrived.
 func (tableNode *TableNode[I, O]) Quarantined() []Quarantined { return tableNode.held }
 
 // Gates implements Table: what each gate measured over the table the last
@@ -239,6 +241,8 @@ func (n *TableNode[I, O]) Changes(delta any) iter.Seq2[any, int64] {
 // stage is not: the gates' running figures must be checkpointed with the
 // epoch, so that a restart measures the table that the storage holds.
 func (n *TableNode[I, O]) Stateful() bool { return n.stage.stateful() || n.gates != nil }
+
+func (n *TableNode[I, O]) gated() bool { return n.gates != nil }
 
 // StateSize implements StateSizer: the keys held by an AUTO CDC table,
 // plus the keys the table's unique gates count.
@@ -305,6 +309,7 @@ func (n *TableNode[I, O]) Step(_ context.Context, inputs []any) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	n.held, n.passedAt = nil, nil
 	in, err = n.expect(in)
 	if err != nil {
 		return nil, err
@@ -316,12 +321,12 @@ func (n *TableNode[I, O]) Step(_ context.Context, inputs []any) (any, error) {
 			}
 		}
 	}
-	if n.keepsEntered {
-		n.entered = in
-	}
-	out, err := n.stage.step(in)
+	out, err := n.stage.step(n.admit(in))
 	if err != nil {
 		return nil, err
+	}
+	if n.judgeStored != nil && len(out) > 0 {
+		out = n.judgeStored(out)
 	}
 	if n.gates != nil {
 		n.gates.apply(out)
@@ -344,7 +349,6 @@ func (n *TableNode[I, O]) expect(in zset.Batch[I]) (zset.Batch[I], error) {
 		n.dropped, n.heldBack = 0, 0
 	}
 	n.last = res
-	n.held, n.enteredAt = nil, nil
 	var out zset.Batch[I]
 	dropped := false
 	failed := -1 // index of the first Fail expectation that failed
@@ -376,13 +380,17 @@ func (n *TableNode[I, O]) expect(in zset.Batch[I]) (zset.Batch[I], error) {
 				}
 			}
 		}
+		// A row any quarantine rule rejected is held, not dropped. When the
+		// input takes it back it breaks the same rules, and leaves the rows
+		// that are held.
+		if len(broke) > 0 {
+			n.held = append(n.held, Quarantined{Row: c.Row, Weight: c.Weight, Rules: broke, input: i})
+		}
 		if !keep && c.Weight > 0 {
-			// Once per row, however many rules rejected it. A row any
-			// quarantine rule rejected is held, not dropped, so that the
-			// two counts add up to the rows kept out.
+			// Once per row, however many rules rejected it, so that the two
+			// counts add up to the rows kept out.
 			if len(broke) > 0 {
 				n.heldBack += c.Weight
-				n.held = append(n.held, Quarantined{Row: c.Row, Weight: c.Weight, Rules: broke, input: i})
 			} else {
 				n.dropped += c.Weight
 			}
@@ -391,16 +399,16 @@ func (n *TableNode[I, O]) expect(in zset.Batch[I]) (zset.Batch[I], error) {
 		case !keep && !dropped:
 			dropped = true
 			out = append(make(zset.Batch[I], 0, len(in)), in[:i]...)
-			if n.keepsEntered {
-				n.enteredAt = make([]int, i, len(in))
-				for position := range n.enteredAt {
-					n.enteredAt[position] = position
+			if n.judgeEntering != nil {
+				n.passedAt = make([]int, i, len(in))
+				for position := range n.passedAt {
+					n.passedAt[position] = position
 				}
 			}
 		case keep && dropped:
 			out = append(out, c)
-			if n.keepsEntered {
-				n.enteredAt = append(n.enteredAt, i)
+			if n.judgeEntering != nil {
+				n.passedAt = append(n.passedAt, i)
 			}
 		}
 	}

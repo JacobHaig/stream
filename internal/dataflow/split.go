@@ -167,7 +167,6 @@ type SplitRun struct {
 	graph *Graph
 	given map[NodeID]bool // the nodes that do not run in this epoch
 	modes []splitMode
-	adds  []bool // by node: its output has no negative weights
 	once  []bool
 	ran   []bool // by node: it ran in the latest round
 	began []bool // by node: it has run in this epoch
@@ -192,9 +191,9 @@ func (graph *Graph) StartSplit(split map[NodeID]bool) *SplitRun {
 // as the contents of a table do.
 func (graph *Graph) StartSplitGiven(split, given map[NodeID]bool) *SplitRun {
 	count := len(graph.nodes)
-	appendOnly := make([]bool, count)
-	run := &SplitRun{graph: graph, given: given, modes: make([]splitMode, count), adds: appendOnly, once: make([]bool, count), ran: make([]bool, count),
+	run := &SplitRun{graph: graph, given: given, modes: make([]splitMode, count), once: make([]bool, count), ran: make([]bool, count),
 		began: make([]bool, count), gathered: make([]Gathered, count), waiting: make([][][]any, count)}
+	appendOnly := make([]bool, count)
 	for _, node := range graph.nodes {
 		nodeID := node.ID()
 		if node.Kind() == KindSource {
@@ -248,6 +247,26 @@ func addsOnly(node Node) bool {
 	}
 	promise, ok := source.Origin().(interface{ AppendOnly() bool })
 	return !ok || promise.AppendOnly()
+}
+
+// AddsOnly reports, for each node, whether what it passes on never takes a
+// row back.
+func (graph *Graph) AddsOnly() []bool {
+	adds := make([]bool, len(graph.nodes))
+	for _, node := range graph.nodes {
+		if node.Kind() == KindSource {
+			adds[node.ID()] = addsOnly(node)
+			continue
+		}
+		inputs := make([]splitInput, len(node.Inputs()))
+		for index, input := range node.Inputs() {
+			inputs[index].appendOnly = adds[input]
+		}
+		if runner, ok := node.(splitRunner); ok {
+			_, adds[node.ID()] = runner.split(inputs)
+		}
+	}
+	return adds
 }
 
 // Round runs one round. sources holds the batches read for it: in the first

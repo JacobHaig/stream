@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/uhstray-io/stream/internal/catalog"
 	"github.com/uhstray-io/stream/internal/dataflow"
@@ -29,9 +28,6 @@ type contractAudit struct {
 	// rows. Seeding runs once, lazily, so a pipeline with no declared keys
 	// never reads a table it would not otherwise read.
 	seeded map[string]bool
-	// dropped counts the changes each table's contract dropped, for the
-	// log.
-	dropped map[string]int
 	// locations is where each contracted table is stored, for seeding.
 	locations map[string]string
 	// read reads the rows the named table at location held before the
@@ -48,7 +44,7 @@ func newContractAudit(prog *program) *contractAudit {
 		return nil
 	}
 	audit := &contractAudit{contracts: map[string]*plan.Contract{}, guards: map[string]*plan.KeyGuard{},
-		ingest: map[string][]string{}, seeded: map[string]bool{}, dropped: map[string]int{},
+		ingest: map[string][]string{}, seeded: map[string]bool{},
 		locations: map[string]string{}}
 	byName := map[string]bool{}
 	for _, table := range prog.tables {
@@ -114,58 +110,34 @@ func (audit *contractAudit) Name() string { return "contract" }
 // every table version where they were.
 //
 // What happens to a row that breaks the promise is the contract's failure
-// mode. FAIL refuses the epoch. DROP leaves the row out of the table.
-// QUARANTINE leaves it out and writes it to the table's quarantine table,
-// with the part of the promise it broke.
+// mode. FAIL refuses the epoch here. DROP and QUARANTINE never let the row
+// into the table in the first place (admitContracts), so here they have
+// nothing left to find. The declared keys are checked here in every mode.
 func (audit *contractAudit) Audit(ctx context.Context, staged *Staged) error {
-	if audit == nil {
-		return nil
+	if staged.Schema == nil || !audit.audits(staged.Table) {
+		return nil // a typed table, whose rows have no columns, or nothing to check
 	}
 	contract := audit.contracts[staged.Table]
-	if contract == nil || staged.Schema == nil {
-		return nil // no contract, or a typed table, whose rows have no columns
-	}
 	if err := audit.seed(ctx, staged.Table); err != nil {
 		return permanent(err)
 	}
 	// Each part of the delta is checked as it comes. The key and the
 	// verdict wait for the end: it is the epoch that duplicates a key, not
-	// a part of it. An epoch refused here commits nothing, so what was
-	// held or left out of it on the way is of no account.
+	// a part of it.
 	keys := audit.guards[staged.Table].Epoch()
 	var found plan.Violations
-	var unnamed, dropped int
-	if err := staged.Filter(ctx, func(rows zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
-		_, violations := contract.CheckRows(staged.Table, staged.Schema, rows)
-		if staged.setAside {
-			// While the table has this contract, no row that breaks it gets
-			// in. So one that leaves was stored before the contract, and
-			// nothing may keep it from leaving.
-			violations = slices.DeleteFunc(violations, func(violation plan.Violation) bool {
-				return violation.Change >= 0 && rows[violation.Change].Weight < 0
-			})
-		}
-		kept := rows
-		switch {
-		case len(violations) == 0:
-		case contract.Mode == plan.ContractFail:
-			// The error names the first and counts the rest.
-			if len(found) == 0 {
-				found, violations = violations[:1:1], violations[1:]
-			}
-			unnamed += len(violations)
-		default:
-			if contract.Mode == plan.ContractQuarantine {
-				if err := audit.quarantine(staged, rows, violations); err != nil {
-					return nil, err
+	var unnamed int
+	if err := staged.Each(ctx, func(rows zset.Batch[row.Row]) error {
+		if contract.Mode == plan.ContractFail {
+			if _, violations := contract.CheckRows(staged.Table, staged.Schema, rows); len(violations) > 0 {
+				// The error names the first and counts the rest.
+				if len(found) == 0 {
+					found, violations = violations[:1:1], violations[1:]
 				}
+				unnamed += len(violations)
 			}
-			kept = violations.Keep(rows)
-			dropped += len(rows) - len(kept)
 		}
-		// The key is checked against the rows that would commit, so that
-		// a row the contract already took out cannot break it.
-		return kept, permanent(keys.Add(staged.Schema, kept))
+		return permanent(keys.Add(staged.Schema, rows))
 	}); err != nil {
 		return err
 	}
@@ -175,48 +147,44 @@ func (audit *contractAudit) Audit(ctx context.Context, staged *Staged) error {
 	if len(found) > 0 {
 		return contractFailure(found.ErrWith(unnamed))
 	}
-	if dropped > 0 {
-		audit.dropped[staged.Table] += dropped
-	}
-	// Fold the kept rows in. A refusal above returned already. An epoch
-	// that fails after this has its guards read again (see forget).
+	// Fold the rows in. A refusal above returned already. An epoch that
+	// fails after this has its guards read again (see forget).
 	keys.Commit()
 	return nil
 }
 
-// quarantine sends every change that broke the promise to the table's
-// quarantine table, naming the columns it broke.
-//
-// The quarantine table stores a row as it entered the table, so a contract
-// may only quarantine where the rows it checked have that same shape. For
-// an AUTO CDC table they differ - the rows entering it are change events,
-// the rows it holds are the stored ones - and the epoch is refused rather
-// than a row written under the wrong schema.
-func (audit *contractAudit) quarantine(staged *Staged, rows zset.Batch[row.Row], violations plan.Violations) error {
-	if staged.heldSchema != nil && !staged.Schema.Equal(staged.heldSchema) {
-		return permanent(withKind(ErrorKindContract, fmt.Errorf(
-			"table %s: ON VIOLATION QUARANTINE cannot be used here: the rows this table stores do not have "+
-				"the shape of the rows entering it, which is what its quarantine table holds. Use FAIL or DROP",
-			staged.Table)))
+// audits reports whether the named table's contract has something to check
+// in what an epoch would commit.
+func (audit *contractAudit) audits(name string) bool {
+	if audit == nil || audit.contracts[name] == nil {
+		return false
 	}
-	rules := violations.Rules()
-	for index, change := range rows {
-		if broken := rules[index]; len(broken) > 0 {
-			staged.Hold(change.Row, change.Weight, broken...)
+	return audit.contracts[name].Mode == plan.ContractFail || audit.guards[name] != nil
+}
+
+// admitContracts gives the tables of a graph whose contract drops or
+// quarantines rows that rule, so that the rows which break it get neither
+// into the table nor to what reads it.
+func admitContracts(graph *dataflow.Graph, prog *program) error {
+	if !prog.dynamic {
+		return nil
+	}
+	for _, info := range prog.tables {
+		name, contract := info.Name, info.Contract
+		if contract == nil || contract.Mode == plan.ContractFail {
+			continue
+		}
+		if err := graph.Admit(name, dataflow.Admission{
+			Holds: contract.Mode == plan.ContractQuarantine,
+			Judge: func(schema *row.Schema, changes zset.Batch[row.Row]) (zset.Batch[row.Row], map[int][]string) {
+				_, violations := contract.CheckRows(name, schema, changes)
+				return violations.Keep(changes), violations.Rules()
+			},
+		}); err != nil {
+			return err
 		}
 	}
 	return nil
-}
-
-// dropCounts returns how many changes each table's contract dropped, and
-// forgets them.
-func (audit *contractAudit) dropCounts() map[string]int {
-	if audit == nil || len(audit.dropped) == 0 {
-		return nil
-	}
-	out := audit.dropped
-	audit.dropped = map[string]int{}
-	return out
 }
 
 // seed folds a table's committed rows into its key guard. It runs once per

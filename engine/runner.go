@@ -134,6 +134,7 @@ type runner struct {
 	// Pipeline state, owned by the run goroutine.
 	prog         *program               // the compiled definition
 	meta         map[string]tableMeta   // dynamic tables, as of epoch
+	older        map[string]bool        // the tables the epoch under way leaves with rows of an earlier definition
 	recompute    *recomputePlan         // a recompute to plan next, nil if none
 	superseded   uint64                 // a planned epoch that the next one replaces
 	decisions    []TableChange          // the decisions of the last start
@@ -706,6 +707,9 @@ func (r *runner) start(ctx context.Context, _ int) error {
 		}
 	}
 	if cs.committed && !recomputing {
+		if err := checkKeptState(prog, graph, cs.meta); err != nil {
+			return err
+		}
 		m, err := r.loadState(ctx, graph, cs.epoch)
 		var rf *restoreFailed
 		if errors.As(err, &rf) {
@@ -1255,6 +1259,7 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 			return err
 		}
 	} else {
+		r.older = olderRows(r.prog, r.meta, nil)
 		if res, tables, err = r.executeNormal(ctx, rec); err != nil {
 			return err
 		}
@@ -1282,7 +1287,7 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 	if r.prog.dynamic {
 		meta = map[string]tableMeta{}
 		for _, t := range r.prog.tables {
-			m := tableMeta{Fingerprint: t.Fingerprint, Definition: t.Definition, Schema: r.meta[t.Name].Schema}
+			m := tableMeta{Fingerprint: t.Fingerprint, Definition: t.Definition, Schema: r.meta[t.Name].Schema, OlderRows: r.older[t.Name]}
 			if m.Schema == nil {
 				m.Schema = t.Schema
 			}
@@ -1520,6 +1525,9 @@ func (r *runner) executeNormal(ctx context.Context, rec offsetRecord) (*dataflow
 	if err != nil {
 		return nil, nil, err
 	}
+	if changes, err = r.withoutNeverHad(ctx, rec.Epoch, res, changes); err != nil {
+		return nil, nil, err
+	}
 	tables, err := r.commitTables(ctx, rec.Epoch, changes)
 	return res, tables, err
 }
@@ -1569,7 +1577,10 @@ func (runner *runner) buildGraph(prog *program) (*dataflow.Graph, error) {
 	if err != nil {
 		return nil, err
 	}
-	trackOrigins(graph, prog)
+	if err := admitContracts(graph, prog); err != nil {
+		return nil, permanent(err)
+	}
+	graph.TrackOrigins()
 	if runner.e.cfg.measureAlloc {
 		graph.MeasureAllocations()
 	}
@@ -1867,7 +1878,10 @@ func (r *runner) commitQuarantine(ctx context.Context, epoch uint64, gated dataf
 	if err != nil {
 		return 0, permanent(fmt.Errorf("table %s: %w", gated.Name(), err))
 	}
-	batch := quarantineBatch(staged.held)
+	batch, takenBack := quarantineBatch(staged.held), released{}
+	if takenBack.add(batch); len(takenBack) > 0 {
+		batch = zset.Consolidate(batch) // it may take back what it adds
+	}
 	left, err := r.leftover(ctx, writer, QuarantineLocation(gated.Location()), name, epoch)
 	if err != nil {
 		return 0, err
@@ -1875,12 +1889,19 @@ func (r *runner) commitQuarantine(ctx context.Context, epoch uint64, gated dataf
 	if len(left.Rows) > 0 {
 		batch = zset.Consolidate(zset.Concat(batch, left.Rows))
 	}
-	if len(batch) == 0 {
-		return 0, nil
-	}
 	change, err := r.fitStored(ctx, QuarantineLocation(gated.Location()), name, epoch, dataflow.RowBatch{Schema: schema, Rows: batch})
 	if err != nil {
 		return 0, err
+	}
+	absent, err := takenBack.neverHeld(ctx, name, writer, epoch, change.Schema, func(visit func(zset.Batch[row.Row])) error {
+		visit(change.Rows)
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	if change.Rows = without(change.Rows, absent); len(change.Rows) == 0 {
+		return 0, nil
 	}
 	var version int64
 	err = guard("table "+name+": commit", func() (err error) {

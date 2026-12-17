@@ -5,10 +5,7 @@ import (
 	"fmt"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
-	"github.com/uhstray-io/stream/plan"
-	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/source/files"
-	"github.com/uhstray-io/stream/zset"
 )
 
 // Where a held row came from.
@@ -23,15 +20,6 @@ import (
 // piece or attempt read the row, so a recompute finds the stored rows equal
 // to its own. A row with no single record behind it has no answer, and its
 // columns are NULL.
-
-// trackOrigins makes a graph carry origins to the tables that hold rows
-// back: by an expectation, or by a contract ON VIOLATION QUARANTINE.
-func trackOrigins(graph *dataflow.Graph, prog *program) {
-	graph.TrackOrigins(func(name string) bool {
-		info := prog.table(name)
-		return info != nil && info.Contract != nil && info.Contract.Mode == plan.ContractQuarantine
-	})
-}
 
 // originReader asks a source for the origins of what it reads, if the graph
 // has a use for them. It is for one read at a time.
@@ -83,54 +71,6 @@ func (reader *originReader) attach(read any) any {
 	return batch
 }
 
-// setAside takes the rows that break a table's contract out of what the
-// table gained in its latest Step, if the contract quarantines them and the
-// table can tell already (see dataflow.RowTable.TakeEntered). It returns
-// what is left, and the rows with their origins.
-//
-// The audit runs at the end of the epoch, on rows read back from storage if
-// the epoch is large, and those do not say where they came from. What it
-// would hold back is taken out here instead. It still looks at the rest.
-//
-// The tables of an epoch call this at the same time.
-func (audit *contractAudit) setAside(node dataflow.Table, gained any) (left any, held []QuarantineRow) {
-	rowTable, dynamic := node.(*dataflow.RowTable)
-	if !dynamic {
-		return gained, nil
-	}
-	entered := rowTable.TakeEntered()
-	batch, ok := gained.(dataflow.RowBatch)
-	if audit == nil || !ok || len(entered.Rows) == 0 {
-		return gained, nil
-	}
-	_, violations := audit.contracts[node.Name()].CheckRows(node.Name(), entered.Schema, entered.Rows)
-	if len(violations) == 0 {
-		return gained, nil
-	}
-	rules := violations.Rules()
-	broken := make(map[row.Row]bool, len(rules))
-	for index, change := range entered.Rows {
-		if len(rules[index]) == 0 {
-			continue
-		}
-		one := QuarantineRow{Row: change.Row, Weight: change.Weight, Rules: rules[index]}
-		if entered.Origins != nil {
-			one.origin = entered.Origins[index]
-		}
-		held = append(held, one)
-		broken[change.Row] = true
-	}
-	// Equal rows break the same promise, so each goes whole or not at all.
-	kept := make(zset.Batch[row.Row], 0, max(len(batch.Rows)-len(broken), 0))
-	for _, change := range batch.Rows {
-		if change.Weight < 0 || !broken[change.Row] {
-			kept = append(kept, change)
-		}
-	}
-	batch.Rows = kept
-	return batch, held
-}
-
 // checkQuarantine fails if a table's quarantine table cannot take the rows
 // this version holds back: a column of the table has the name of one that
 // the quarantine table adds, or an older version wrote it without them.
@@ -154,7 +94,7 @@ func (run *runner) checkQuarantine(ctx context.Context, gated dataflow.Table) er
 func (run *runner) checkQuarantines(ctx context.Context) error {
 	for _, table := range run.g.Tables() {
 		rowTable, dynamic := table.(*dataflow.RowTable)
-		if !dynamic || table.Location() == "" || !run.quarantines(rowTable) {
+		if !dynamic || table.Location() == "" || !rowTable.Holds() {
 			continue
 		}
 		if err := run.checkQuarantine(ctx, table); err != nil {
@@ -162,15 +102,4 @@ func (run *runner) checkQuarantines(ctx context.Context) error {
 		}
 	}
 	return nil
-}
-
-// quarantines reports whether the table's own rules can hold rows back.
-func (run *runner) quarantines(rowTable *dataflow.RowTable) bool {
-	for _, rule := range rowTable.RowChecks() {
-		if rule.Policy == dataflow.Quarantine {
-			return true
-		}
-	}
-	info := run.prog.table(rowTable.Name())
-	return info != nil && info.Contract != nil && info.Contract.Mode == plan.ContractQuarantine
 }

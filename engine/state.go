@@ -37,11 +37,18 @@ import (
 // state/<epoch>.gob. They are still read; the first start converts the
 // state into a manifest.
 
+//
+// Version 3 came with tableMeta.OlderRows in the commit record. A build
+// that reads only version 2 would drop the mark and then damage the table,
+// so it must not go on from such a checkpoint. A version 2 checkpoint has no
+// marks, and is read as it is.
+
 const (
-	nodesDir         = stateDir + "nodes/"
-	manifestVersion  = 2
-	maxDeltas        = 32 // deltas in a chain before a node is written in full again
-	minFullForDeltas = 64 << 10
+	nodesDir           = stateDir + "nodes/"
+	manifestVersion    = 3
+	minManifestVersion = 2
+	maxDeltas          = 32 // deltas in a chain before a node is written in full again
+	minFullForDeltas   = 64 << 10
 
 	// A delta of at most maxInlineDelta bytes rides in the manifest, while
 	// the node's inline bytes stay under maxInlineChain. The manifest is
@@ -152,8 +159,9 @@ func (c checkpoints) readManifest(ctx context.Context, epoch uint64) (*stateMani
 }
 
 func checkManifest(epoch uint64, manifest *stateManifest) (*stateManifest, bool, error) {
-	if manifest.Version != manifestVersion {
-		return nil, false, permanent(fmt.Errorf("state manifest of epoch %d has version %d; this engine reads version %d", epoch, manifest.Version, manifestVersion))
+	if manifest.Version < minManifestVersion || manifest.Version > manifestVersion {
+		return nil, false, permanent(fmt.Errorf("state manifest of epoch %d has version %d; this engine reads versions %d to %d: use the version of stream that wrote it, or run a full refresh",
+			epoch, manifest.Version, minManifestVersion, manifestVersion))
 	}
 	return manifest, true, nil
 }
