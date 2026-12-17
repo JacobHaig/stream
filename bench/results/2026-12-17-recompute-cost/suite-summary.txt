@@ -1,0 +1,40 @@
+run 1 base done
+run 1 head done
+run 2 base done
+run 2 head done
+run 3 base done
+run 3 head done
+run 4 base done
+run 4 head done
+run 5 base done
+run 5 head done
+runs per side: 5, alternating; load average 1.9–3.3
+checks passed: base 5/5, head 5/5
+step                                                                 base wall ms           head wall ms  ratio  base cpu head cpu  verdict
+initial load, bronze only (JSON → table)                      262.0 [260.0–272.0]    273.0 [260.0–280.0]   1.0×    1446.0   1455.0  no measurable difference (ranges overlap)
+initial load, bronze + silver                                 340.0 [328.0–355.0]    334.0 [334.0–339.0]   1.0×    1879.0   1887.0  no measurable difference (ranges overlap)
+initial load, bronze + silver + gold GROUP BY                 396.0 [389.0–403.0]    393.0 [378.0–407.0]   1.0×    1973.0   1953.0  no measurable difference (ranges overlap)
+initial load, full medallion (Go API)                         547.0 [545.0–560.0]    550.0 [527.0–566.0]   1.0×    2739.0   2766.0  no measurable difference (ranges overlap)
+initial load, full medallion (SQL)                            552.0 [539.0–567.0]    546.0 [543.0–553.0]   1.0×    2715.0   2723.0  no measurable difference (ranges overlap)
++10000 rows in 1 file, new engine per update                     96.0 [92.0–98.0]       94.0 [90.0–97.0]   1.0×     217.0    218.0  no measurable difference (ranges overlap)
++10000 rows in 1 file, running engine (5 ms poll)                24.0 [22.0–27.0]       23.0 [22.0–25.0]   1.0×      30.0     32.0  no measurable difference (ranges overlap)
++1 row in 1 file, running engine (1 ms poll)                     11.0 [10.0–13.0]       12.0 [10.0–12.0]   0.9×       7.0      7.0  no measurable difference (ranges overlap)
++10000 rows with a new field `campaign`                       109.0 [100.0–111.0]    106.0 [102.0–109.0]   1.0×     250.0    249.0  no measurable difference (ranges overlap)
+silver filter edited: recompute by difference                 811.0 [804.0–870.0]    449.0 [442.0–458.0]   1.8×    2928.0   1908.0  faster
+same edited pipeline, from scratch (comparison)               575.0 [566.0–606.0]    561.0 [545.0–576.0]   1.0×    2920.0   2867.0  no measurable difference (ranges overlap)
+AUTO CDC only: 1000000 users, 1520000 events                  416.0 [401.0–423.0]    406.0 [397.0–455.0]   1.0×    1348.0   1403.0  no measurable difference (ranges overlap)
+
+peak heap, MiB                                                               base                   head
+initial load, bronze only (JSON → table)                      258.4 [252.9–265.9]    252.1 [244.8–271.8]
+initial load, bronze + silver                                 378.8 [376.5–396.0]    397.7 [386.2–409.0]
+initial load, bronze + silver + gold GROUP BY                 392.2 [375.4–423.7]    397.8 [382.9–420.9]
+initial load, full medallion (Go API)                         676.5 [626.5–725.0]    629.0 [581.4–682.0]
+initial load, full medallion (SQL)                            676.0 [611.5–706.0]    663.3 [624.5–714.2]
++10000 rows in 1 file, new engine per update                  153.4 [153.3–154.4]    154.3 [153.2–154.3]
++10000 rows in 1 file, running engine (5 ms poll)             146.1 [144.3–147.6]    145.8 [145.4–150.3]
++1 row in 1 file, running engine (1 ms poll)                  111.7 [111.6–111.7]    111.7 [111.6–111.7]
++10000 rows with a new field `campaign`                       164.5 [163.7–164.6]    164.5 [141.3–164.6]
+silver filter edited: recompute by difference                 532.0 [510.3–535.2]    439.6 [413.1–468.9]
+same edited pipeline, from scratch (comparison)               682.6 [564.7–705.3]    625.1 [590.4–736.8]
+AUTO CDC only: 1000000 users, 1520000 events                  620.1 [541.2–643.1]    300.7 [300.5–327.0]
+peak resident set of the process (all steps), MiB            1850.0 [1841.4–1987.1]   1930.3 [1851.4–2206.7]
