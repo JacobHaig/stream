@@ -63,3 +63,39 @@ Each starts with a fresh copy and adds one row to the first file.
 
 In both cases the test checks that neither the orders table nor its
 quarantine table has a commit.
+
+## Recover
+
+A refused epoch stays first in line. The pipeline fails again on every run,
+and files that arrive later wait behind it. Correcting the file in place is
+not enough: the epoch recorded the file as it was, so the run fails with
+`changed after it was planned`.
+
+| What stopped | How to go on |
+|---|---|
+| A contract or gate | Correct the file, then run `stream run DIR --once --full-refresh orders`. This rebuilds the table and its quarantine from all the files and starts their versions again at 1. |
+| A contract, keeping the history | Change `ON VIOLATION FAIL` to `ON VIOLATION QUARANTINE`. The next run holds the bad row and commits the rest. |
+| The budget | Resume the pipeline in the dashboard or the API, or raise the limit in `stream.yaml`. |
+| Freshness | Nothing stopped. The alert ends when the waiting file is read. |
+| Lineage capture | Nothing stopped. Turn capture on, or correct the write error in the log. Versions written in between keep `no recorded reads`. |
+
+A gate has no quarantine, because it finds a fault in the whole table and
+cannot say which row to hold.
+
+## Read an old version
+
+`stream lineage DIR orders.amount --version 1` joins three facts with
+different scopes.
+
+- **The column trace is today's SQL**, whichever version you ask for.
+- **The files are those of the whole version.** A file is listed even when
+  all of its rows went to quarantine. No report says which file a row of
+  `orders` came from.
+- **A quarantined row names its own file**, with the byte where its record
+  starts, in `_source_file` and `_source_offset`.
+
+To keep the column definitions of old versions, run
+`stream lineage DIR --write` before you edit the SQL. `stream serve` does
+this by itself, and `stream run` does not. Each definition is stored under
+the `definition_fingerprint` that `--version N --json` prints, in
+`_lake/_catalog/_lineage/shop/orders/`.
