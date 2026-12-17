@@ -10,6 +10,7 @@ import (
 	"github.com/uhstray-io/stream/internal/catalog"
 	"github.com/uhstray-io/stream/internal/editor"
 	"github.com/uhstray-io/stream/plan"
+	"github.com/uhstray-io/stream/source/kafka"
 	"github.com/uhstray-io/stream/table"
 )
 
@@ -26,8 +27,8 @@ var editorConnectors = []editorConnector{
 	{"local", "Local files", true, "Read CSV or JSON from a landing folder on the server."},
 	{"s3", "Amazon S3", true, "Read CSV or JSON from an s3:// bucket using the server's credentials."},
 	{"adls", "Azure Data Lake Storage", true, "Read CSV or JSON from an abfss:// folder with server credentials."},
-	{"kafka", "Apache Kafka", false, "Direct topic reads are not available. Use a landing folder of exported JSON or CSV files."},
-	{"delta", "Delta Lake", false, "Direct Delta log and Parquet reads are not available. Export a snapshot to CSV or JSON first."},
+	{"kafka", "Apache Kafka", false, "Read a topic through a server connection profile."},
+	{"delta", "Delta Lake", true, "Choose the folder containing the Delta transaction log and Parquet files."},
 }
 
 type editorTable struct {
@@ -74,7 +75,14 @@ func (srv *Server) handleEditorSources(writer http.ResponseWriter, request *http
 	ctx, cancel := background(request)
 	defer cancel()
 	tables, err := srv.editorTables(ctx, request.URL.Query().Get("pipeline"))
-	result := map[string]any{"tables": tables, "connectors": editorConnectors}
+	profiles := kafka.Connections()
+	connectors := append([]editorConnector(nil), editorConnectors...)
+	for index, item := range connectors {
+		if item.ConnectorID == "kafka" {
+			connectors[index].Available = len(profiles) > 0
+		}
+	}
+	result := map[string]any{"tables": tables, "connectors": connectors, "kafka_connections": profiles}
 	if err != nil {
 		result["error"] = err.Error()
 	}

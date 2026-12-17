@@ -3,6 +3,7 @@ package server_test
 import (
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,7 +12,8 @@ import (
 )
 
 type pickerSources struct {
-	Tables []struct {
+	Profiles []string `json:"kafka_connections"`
+	Tables   []struct {
 		catalog.Entry
 		SamePipeline bool `json:"same_pipeline"`
 	}
@@ -23,11 +25,15 @@ type pickerSources struct {
 }
 
 func TestEditorSourcesEmpty(t *testing.T) {
+	t.Setenv("STREAM_KAFKA_INVENTORY_BROKERS", "broker.invalid:9093")
 	live, _ := editorServer(t)
 	var sources pickerSources
 	(&client{t: t, base: live.URL}).get("/api/editor/sources", &sources)
 	if sources.Tables == nil || len(sources.Tables) != 0 {
 		t.Fatalf("empty catalog: %+v", sources.Tables)
+	}
+	if !slices.Contains(sources.Profiles, "inventory") || strings.Contains(strings.Join(sources.Profiles, ","), "broker.invalid") {
+		t.Fatalf("invalid Kafka profiles: %q", sources.Profiles)
 	}
 	available := map[string]bool{}
 	for _, connector := range sources.Connectors {
@@ -37,7 +43,7 @@ func TestEditorSourcesEmpty(t *testing.T) {
 		available[connector.ConnectorID] = connector.Available
 	}
 	for _, name := range []string{"catalog", "manual", "local", "s3", "adls", "kafka", "delta"} {
-		if _, ok := available[name]; !ok {
+		if !available[name] {
 			t.Errorf("missing connector %s", name)
 		}
 	}
