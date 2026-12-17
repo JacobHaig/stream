@@ -126,14 +126,18 @@ func fragment(name, src string) *ast.File { return &ast.File{Name: name, Src: sr
 
 // sourceName returns a fresh name for a read_files source.
 func (b *binder) sourceName() string {
-	base := b.srcCtx
+	return b.nextSourceName("files")
+}
+
+func (binder *binder) nextSourceName(kind string) string {
+	base := binder.srcCtx
 	if base == "" {
 		base = "query"
 	}
-	base += "_files"
-	b.srcSeen[base]++
-	if n := b.srcSeen[base]; n > 1 {
-		return base + itoa(n)
+	base += "_" + kind
+	binder.srcSeen[base]++
+	if count := binder.srcSeen[base]; count > 1 {
+		return base + itoa(count)
 	}
 	return base
 }

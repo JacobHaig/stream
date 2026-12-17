@@ -483,6 +483,9 @@ func (b *binder) external(pos ast.Pos, loc string) plan.Node {
 
 // tableFunc binds read_files(path, option => value, ...).
 func (b *binder) tableFunc(r *ast.TableFunc) plan.Node {
+	if r.Name == "read_delta" || r.Name == "read_kafka" {
+		return b.connector(r)
+	}
 	if r.Name != "read_files" {
 		b.fail(r.Pos(), "unknown table function "+r.Name, DidYouMean(r.Name, []string{"read_files"}))
 		return plan.Union{}
