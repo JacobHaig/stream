@@ -234,6 +234,38 @@ func TestRoundTripRefusesCommentLoss(t *testing.T) {
 	}
 }
 
+func TestDeletingOutputProtectsSQLComments(t *testing.T) {
+	const kept = "CREATE MATERIALIZED VIEW kept AS SELECT * FROM read_files('input', format => 'json');"
+	for _, test := range []struct {
+		note   string
+		inside string
+		refuse bool
+	}{
+		{"-- important\n", "", true},
+		{"", "/* decision */", true},
+		{"", "", false},
+	} {
+		removed := test.note + "CREATE MATERIALIZED VIEW gone AS SELECT * " + test.inside + " FROM read_files('a--b', format => 'json');"
+		original, err := FromSQL("shop", removed+kept)
+		if err != nil {
+			t.Fatal(err)
+		}
+		draft, err := FromSQL("shop", kept)
+		if err != nil {
+			t.Fatal(err)
+		}
+		draft.original = original.original
+		result, err := draft.Generate(Compact, nil)
+		if test.refuse {
+			if err == nil || !strings.Contains(err.Error(), "comment") {
+				t.Errorf("silently removed comments in %s: %v", removed, err)
+			}
+		} else if err != nil || result.Text() != kept {
+			t.Errorf("plain deletion: %v, %v", result, err)
+		}
+	}
+}
+
 func TestRoundTripSharedStepsAndRepeatedFilters(t *testing.T) {
 	doc := demo(landing(t))
 	branch(doc, "second", "n_filt", "country = 'NO'")

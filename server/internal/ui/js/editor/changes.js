@@ -217,7 +217,7 @@ export function createChanges(canvas, open, deployment) {
       return;
     }
     note.textContent = `Deploy saves ${draft.pipeline}/${draft.pipeline}.sql, replaces the running definition ` +
-      'and requests an update. SQL comments may be lost.';
+      'and requests an update.';
     checkedText = submitted;
     deploy.disabled = false;
   }

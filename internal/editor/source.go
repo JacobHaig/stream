@@ -230,10 +230,30 @@ func (edit replacement) apply(original string) (string, error) {
 }
 
 func (source *sourceFile) render(pipeline string, sinks []string, fresh *sourceFile) (string, error) {
+	retained := make(map[string]bool, len(sinks))
+	for _, sink := range sinks {
+		retained[sink] = true
+	}
 	byID := map[string]*sourceStatement{}
 	headers := map[*sourceStatement]int{}
 	trailer := 0
 	for _, part := range source.statements {
+		// Deleted statements never reach the field replacement checks.
+		// Include the leading text that would disappear with the output.
+		if !retained[part.sink] {
+			removed := source.text[trailer:part.end]
+			tokens, err := lexer.Tokenize("", removed)
+			if err != nil {
+				return "", err
+			}
+			cursor := 0
+			for _, item := range tokens {
+				if strings.TrimSpace(removed[cursor:item.Pos.Offset]) != "" {
+					return "", fmt.Errorf("removing this output would delete an SQL comment. Edit the statement in a text editor")
+				}
+				cursor = item.End
+			}
+		}
 		byID[part.sink] = part
 		headers[part] = trailer
 		trailer = part.end
