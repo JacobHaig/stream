@@ -33,6 +33,7 @@ import (
 // editorRoutes adds the editor endpoints to the mux.
 func (srv *Server) editorRoutes(mux *http.ServeMux, api func(string, func(http.ResponseWriter, *http.Request))) {
 	api("GET /api/editor/catalog", srv.handleEditorCatalog)
+	api("GET /api/editor/sources", srv.handleEditorSources)
 	api("GET /api/editor/pipelines", srv.handleEditorPipelines)
 	api("GET /api/editor/document/{pipeline}", srv.handleEditorDocument)
 	api("GET /api/editor/folders", srv.handleEditorFolders)
@@ -156,6 +157,10 @@ func (srv *Server) readEditorRequest(writer http.ResponseWriter, request *http.R
 			writeError(writer, http.StatusBadRequest, "the document contains a missing step")
 			return nil, false
 		}
+	}
+	if err := srv.checkEditorSources(request.Context(), body.Document); err != nil {
+		writeError(writer, http.StatusBadRequest, err.Error())
+		return nil, false
 	}
 	return &body, true
 }
