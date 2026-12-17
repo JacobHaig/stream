@@ -84,9 +84,9 @@ func (log *tableLog) open(ctx context.Context) (storage.Bucket, error) {
 	if opener == nil {
 		opener = storage.OpenDefault
 	}
-	// storage.OpenReadOnly returns a wrapper without OpenRange, through
-	// which every read of a Parquet footer would fetch the whole file. Keep
-	// the bucket it wraps. This package only calls methods that read.
+	// storage.OpenReadOnly returns a wrapper without ListFrom, through which
+	// every look for new commits would list the whole log. Keep the bucket
+	// it wraps. This package only calls methods that read.
 	var inner storage.Bucket
 	keep := func(ctx context.Context, location string) (bucket storage.Bucket, err error) {
 		inner, err = opener(ctx, location)

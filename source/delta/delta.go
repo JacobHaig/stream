@@ -51,6 +51,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -105,7 +106,21 @@ func (src *source) Kind() string { return "delta" }
 func (src *source) AppendOnly() bool { return false }
 
 func (src *source) errorf(text string, args ...any) error {
-	return fmt.Errorf("delta: source %s (%s): "+text, append([]any{src.name, src.log.location}, args...)...)
+	return fmt.Errorf("delta: source %s (%s): "+text, append([]any{src.name, shown(src.log.location)}, args...)...)
+}
+
+// shown returns a location as an error may print it: a URL without its
+// password, query and fragment, where a token can be.
+func shown(location string) string {
+	if !strings.Contains(location, "://") {
+		return location
+	}
+	parsed, err := url.Parse(location)
+	if err != nil {
+		return "a URL that cannot be parsed"
+	}
+	parsed.RawQuery, parsed.Fragment, parsed.RawFragment = "", "", ""
+	return parsed.Redacted()
 }
 
 // offset is a position in the table's log.

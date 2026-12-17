@@ -601,6 +601,25 @@ func TestOffsetsAreChecked(t *testing.T) {
 	}
 }
 
+// A location is in every error, and errors reach logs and the dashboard. A
+// token someone put in the URL must not.
+func TestErrorsHideCredentials(t *testing.T) {
+	for location, want := range map[string]string{
+		"abfss://lake@account.dfs.core.windows.net/orders?sig=secret": "(abfss://lake@account.dfs.core.windows.net/orders)",
+		"s3://user:secret@lake/orders#secret":                         "(s3://user:xxxxx@lake/orders)",
+		"s3://lake/%zz?sig=secret":                                    "(a URL that cannot be parsed)",
+		"./what?/orders":                                              "(./what?/orders)",
+	} {
+		src, err := New("orders", location, func(context.Context, string) (storage.Bucket, error) { return nil, errors.New("refused") })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = src.Latest(t.Context(), nil); err == nil || strings.Contains(err.Error(), "secret") || !strings.Contains(err.Error(), want) {
+			t.Errorf("error %v, want %s", err, want)
+		}
+	}
+}
+
 func TestReadsNothingIntoAWrongLocation(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "orders")
 	src, err := New("orders", missing, nil)
@@ -773,9 +792,9 @@ func TestReadsFromS3(t *testing.T) {
 	if batch := mustRead(t, src, nil, first); len(batch.Rows) != 5000 {
 		t.Fatal(len(batch.Rows))
 	}
-	// Without this every read of a footer would fetch the whole file.
-	if _, ranged := src.(*source).log.bucket.(storage.RangeOpener); !ranged {
-		t.Fatal("the bucket lost its range reads")
+	// Without this every look for new commits would list the whole log.
+	if _, ranged := src.(*source).log.bucket.(storage.RangeLister); !ranged {
+		t.Fatal("the bucket lost its ranged listing")
 	}
 	table.commit(remove("region=%C3%A9%20x/a.parquet", true), write(table, "b.parquet", orders(2, 5000)))
 	if got := text(mustRead(t, src, first, mustLatest(t, src, first))); got != "+1(5001, NULL, 1250.25) -1(1, customer-1, 0.25)" {
