@@ -278,6 +278,7 @@ async function conflicts() {
   compare();
   await until(apply);
   const dialog = find('.ed-merge');
+  assert(dialog.querySelector('legend').textContent === 'Streaming table · Step 1', 'Identify conflicting steps by kind and number');
   assert(dialog.scrollWidth <= dialog.clientWidth && document.documentElement.scrollWidth <= innerWidth, 'Choices fit the screen');
   assert(apply().disabled && dialog.textContent.includes('saved_output') && dialog.textContent.includes('my_output'), 'Show both values');
   find('input[value=theirs]').click();

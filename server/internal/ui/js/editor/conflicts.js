@@ -1,7 +1,7 @@
 // A step owns its input ports. Changing either side of a join therefore
 // counts as editing that join, even when all its fields stay the same.
 import { h, plural } from '../util.js';
-import { kindOf } from './model.js';
+import { kindOf, summary } from './model.js';
 
 function steps(doc) {
   const entries = new Map(doc.nodes.map(node => [node.id, { node, inputs: [] }]));
@@ -70,18 +70,37 @@ export function compareSteps(base, draft, saved) {
   return { changes, conflicts, resolve };
 }
 
-function describe(step) {
+// Use the same numbering on both sides, even if a step moved or was deleted.
+function stepLabels(...documents) {
+  const labels = new Map();
+  for (const doc of documents) {
+    for (const node of doc.nodes) {
+      if (labels.has(node.id)) continue;
+      const kind = kindOf(node.kind)?.label || node.kind;
+      labels.set(node.id, kind + ' · Step ' + (labels.size + 1));
+    }
+  }
+  return labels;
+}
+
+function describe(step, labels, nodes) {
   if (!step) return 'Removed';
-  if (step.doc) return [...steps(step.doc).values()].map(describe).join('\n\n') || 'File deleted';
+  if (step.doc) return [...steps(step.doc).values()].map(entry =>
+    labels.get(entry.node.id) + '\n' + describe(entry, labels, nodes)).join('\n\n') || 'File deleted';
   const { node, inputs } = step;
   const kind = kindOf(node.kind);
-  const lines = [kind?.label || node.kind];
+  const lines = [];
   for (const [field, value] of Object.entries(node.fields)) {
     const label = kind?.fields.find(spec => spec.name === field)?.label || field;
     lines.push(label + ' · ' + (value || '(empty)'));
   }
   if (node.comment) lines.push(node.comment);
-  for (const edge of inputs) lines.push(edge.to_port + ' ← ' + edge.from + ' / ' + edge.from_port);
+  for (const edge of inputs) {
+    const input = nodes.get(edge.from);
+    const port = kind?.inputs?.find(port => port.name === edge.to_port)?.label || edge.to_port;
+    lines.push(port + ' ← ' + labels.get(edge.from) + (input ? ' · ' + summary(input) : '') +
+      (edge.from_port === 'rows' ? '' : ' / ' + edge.from_port));
+  }
   lines.push('Position · ' + node.position.x + ', ' + node.position.y);
   return lines.join('\n');
 }
@@ -90,6 +109,9 @@ function describe(step) {
 // snapshots are still current and the next write carries the new revision.
 export function reviewConflict(host, base, draft, saved, apply) {
   const { conflicts, changes, resolve } = compareSteps(base, draft, saved);
+  const labels = stepLabels(base, draft, saved);
+  const mine = new Map(draft.nodes.map(node => [node.id, node]));
+  const theirs = new Map(saved.nodes.map(node => [node.id, node]));
   const choices = new Map();
   const warning = h('div', { role: 'alert', class: 'ed-breaking' });
   const cancel = h('button', { class: 'btn', onclick: () => dialog.close() }, 'Cancel');
@@ -129,18 +151,20 @@ export function reviewConflict(host, base, draft, saved, apply) {
   for (const conflict of conflicts) {
     const pair = {};
     options.push(pair);
-    dialog.append(h('fieldset', null, h('legend', null, conflict.mine?.doc ? 'Entire pipeline' : 'Step ' + conflict.id),
+    dialog.append(h('fieldset', null, h('legend', null, conflict.mine?.doc ? 'Entire pipeline' : labels.get(conflict.id)),
       ['mine', 'theirs'].map(side => {
         const input = pair[side] = h('input', { type: 'radio', name: conflict.id, value: side,
           onchange: () => pick(side, input) });
         return h('label', null, input, h('span', null,
-          h('strong', null, side === 'mine' ? 'Keep mine' : 'Take saved'), h('pre', null, describe(conflict[side]))));
+          h('strong', null, side === 'mine' ? 'Keep mine' : 'Take saved'),
+          h('pre', null, describe(conflict[side], labels, side === 'mine' ? mine : theirs))));
       })));
   }
   if (changes.length) dialog.append(h('details', { open: !conflicts.length },
     h('summary', null, plural(changes.length, 'independent edit')),
     changes.map(({ id, entry, source }) => h('div', null,
-      h('strong', null, source + ' · ' + id), h('pre', null, describe(entry))))));
+      h('strong', null, source + ' · ' + labels.get(id)),
+      h('pre', null, describe(entry, labels, source === 'Mine' ? mine : theirs))))));
   dialog.append(h('p', null, 'Applying resets undo history. Review the draft before saving or deploying.'),
     warning, h('div', { class: 'row' }, cancel, submit));
   dialog.addEventListener('close', () => dialog.remove(), { once: true });
