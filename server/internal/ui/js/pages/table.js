@@ -37,6 +37,7 @@ export async function mount(ctx) {
     tab = t;
     const q = new URLSearchParams(ctx.query); q.set('tab', t); ctx.setQuery(q);
     paint(data);
+    el.querySelector('.tabs .on')?.focus({ preventScroll: true });
   };
 
   function lineage(t) {
@@ -99,12 +100,12 @@ export async function mount(ctx) {
     const expHist = t.expectation_history || [];
     const tabList = [
       { id: 'overview', label: 'Overview' },
+      { id: 'preview', label: 'Data preview' },
       { id: 'schema', label: 'Schema', count: (t.schema || []).length },
       { id: 'history', label: 'Versions', count: versions.length },
       { id: 'expectations', label: 'Expectations', count: (t.expectations || []).length },
       { id: 'decisions', label: 'Recompute decisions' },
       { id: 'plan', label: 'Plan' },
-      { id: 'preview', label: 'Data preview' },
     ];
     // the URL may name a tab by its label or an old name; anything unknown
     // falls back to the first tab rather than an empty pane

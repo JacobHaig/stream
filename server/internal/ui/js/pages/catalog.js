@@ -21,7 +21,7 @@ export async function mount(ctx) {
   ctx.setCrumbs([{ label: 'Catalog' }]);
   const el = h('div');
   let tree = { lake: '', error: '', catalogs: [] };
-  let filter = '';
+  let filter = (ctx.query.get('q') || '').trim().toLowerCase();
   let sel = { catalog: ctx.query.get('c') || '', schema: ctx.query.get('s') || '', table: ctx.query.get('t') || '' };
   const open = new Set(); // "catalog" and "catalog\u0000schema" of the expanded nodes
 
@@ -30,7 +30,15 @@ export async function mount(ctx) {
 
   const search = h('input', {
     class: 'search ct-filter', type: 'search', placeholder: 'Filter catalogs, schemas, tables',
-    'aria-label': 'Filter the catalog', oninput: (e) => { filter = e.target.value.trim().toLowerCase(); paintTree(); },
+    'aria-label': 'Filter the catalog', value: ctx.query.get('q') || '',
+    oninput: () => {
+      filter = search.value.trim().toLowerCase();
+      if (filter) ctx.query.set('q', search.value);
+      else ctx.query.delete('q');
+      ctx.setQuery(ctx.query);
+      paintTree();
+      paintMain();
+    },
   });
   const treeHost = h('div', { class: 'ct-tree' });
   const mainHost = h('div');
@@ -43,6 +51,8 @@ export async function mount(ctx) {
     if (c) q.set('c', c); else q.delete('c');
     if (sc) q.set('s', sc); else q.delete('s');
     q.delete('t');
+    q.delete('q');
+    search.value = filter = '';
     ctx.query = q;
     ctx.setQuery(q);
     paintTree();
@@ -62,7 +72,7 @@ export async function mount(ctx) {
       const cHit = hit(c.name) || hit(c.comment);
       const schemas = c.schemas.map((sc) => {
         const sHit = cHit || hit(sc.name) || hit(sc.pipeline) || hit(sc.comment);
-        return { sc, hit: sHit, tables: sHit ? sc.tables : sc.tables.filter((t) => hit(t.name) || hit(t.comment) || hit(t.type)) };
+        return { sc, hit: sHit, tables: sHit ? sc.tables : sc.tables.filter((t) => hit(`${t.catalog}.${t.schema}.${t.name}`) || hit(t.comment) || hit(t.type)) };
       }).filter((x) => x.hit || x.tables.length);
       return { c, hit: cHit, schemas };
     }).filter((x) => x.hit || x.schemas.length);
@@ -90,7 +100,7 @@ export async function mount(ctx) {
       href: schemaHref(c.name, x.sc.name), 'aria-expanded': String(openNow), 'aria-current': on && !sel.table ? 'true' : null,
       onclick: (e) => {
         e.preventDefault();
-        if (on && open.has(k)) { open.delete(k); paintTree(); return; } // a second click folds it away
+        if (!filter && on && open.has(k)) { open.delete(k); paintTree(); return; } // a second click folds it away
         select(c.name, x.sc.name);
       },
     }, caret(), h('span', { class: 'ct-name' }, x.sc.name), h('span', { class: 'ct-count' }, x.sc.tables.length));
@@ -103,6 +113,20 @@ export async function mount(ctx) {
   // ---- the right-hand pane -------------------------------------------------
 
   function paintMain() {
+    if (filter) {
+      const matches = visible().flatMap((group) => group.schemas.flatMap((schema) => schema.tables));
+      fill(mainHost, card('Matching tables', table([
+        { label: 'Table', render: (entry) => h('a', { class: 'name', href: tableHref(entry) }, entry.name) },
+        { label: 'Schema', render: (entry) => h('a', { href: schemaHref(entry.catalog, entry.schema) }, entry.catalog + '.' + entry.schema) },
+        { label: 'Type', render: (entry) => kindChip(entry.type) },
+        { label: 'Rows', num: true, render: (entry) => fmtNum(entry.stats.rows) },
+        { label: 'Size', num: true, render: (entry) => fmtBytes(entry.stats.bytes) },
+      ], matches, { compact: true, zebra: true, empty: 'No tables match. Try a different name or type.' }), {
+        flush: true, hint: plural(matches.length, 'table'),
+        tools: h('button', { class: 'btn sm', onclick: () => { search.value = ''; search.dispatchEvent(new Event('input')); search.focus(); } }, 'Clear filter'),
+      }));
+      return;
+    }
     const cat = tree.catalogs.find((c) => c.name === sel.catalog);
     const sch = cat && cat.schemas.find((x) => x.name === sel.schema);
     fill(mainHost, sch ? schemaPane(cat, sch) : summaryPane());
@@ -200,9 +224,10 @@ export async function mount(ctx) {
   // reader nothing about what is in the lake.
   const SMALL_TREE = 40;
 
+  let initialized = false;
   async function load() {
     tree = await api.catalogTree();
-    if (tree.catalogs.length && !open.size) {
+    if (tree.catalogs.length && !initialized) {
       const tables = sum(tree.catalogs.flatMap((c) => c.schemas), (sc) => sc.tables.length);
       for (const cat of tree.catalogs) {
         open.add(key(cat.name));
@@ -210,7 +235,8 @@ export async function mount(ctx) {
       }
     }
     if (!sel.catalog && tree.catalogs.length === 1) sel.catalog = tree.catalogs[0].name;
-    if (sel.catalog && sel.schema) { open.add(key(sel.catalog)); open.add(key(sel.catalog, sel.schema)); }
+    if (!initialized && sel.catalog && sel.schema) { open.add(key(sel.catalog)); open.add(key(sel.catalog, sel.schema)); }
+    if (tree.catalogs.length) initialized = true;
     paint();
   }
 

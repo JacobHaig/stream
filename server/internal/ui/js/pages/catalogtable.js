@@ -34,7 +34,7 @@ export async function mount(ctx) {
   const el = h('div');
   let tab = ctx.query.get('tab') || TABS[0].id;
   if (!TABS.some((x) => x.id === tab)) tab = ALIAS[String(tab).toLowerCase()] || TABS[0].id;
-  let limit = 100;
+  let limit = 100, sampleRequest = 0;
   let sample = null; // the last preview read, for this limit
   let known = new Map(); // "catalog.schema.table" -> its entry in the tree
 
@@ -42,13 +42,14 @@ export async function mount(ctx) {
     tab = t;
     const q = new URLSearchParams(ctx.query); q.set('tab', t); ctx.setQuery(q);
     paint(d);
+    el.querySelector('.tabs .on')?.focus({ preventScroll: true });
   };
 
   function paint(d) {
     const st = d.stats;
     const head = h('div', { class: 'page-head' },
       h('div', null,
-        h('h1', null, h('span', { class: 'muted' }, `${d.catalog}.${d.schema}.`), d.name, kindChip(d.type)),
+        h('h1', null, h('span', null, h('span', { class: 'muted' }, `${d.catalog}.${d.schema}.`), d.name), kindChip(d.type)),
         h('div', { class: 'sub' },
           d.pipeline ? h('span', null, 'Pipeline ', pipelineLink(d.pipeline)) : h('span', null, 'No owning pipeline'),
           h('span', null, st.last_commit ? `last commit ${fmtAgo(st.last_commit)}` : 'never committed'),
@@ -100,8 +101,13 @@ export async function mount(ctx) {
     const show = (p) => fill(host, sampleGrid(p));
     if (sample && sample.limit === limit) show(sample);
     else {
+      const request = ++sampleRequest;
       api.catalogPreview(d.catalog, d.schema, d.name, limit)
-        .then((p) => { sample = { ...p, limit }; if (tab === 'sample') show(sample); })
+        .then((rows) => {
+          if (request !== sampleRequest) return;
+          sample = { ...rows, limit };
+          if (tab === 'sample') show(sample);
+        })
         .catch((e) => fill(host, h('div', { class: 'empty-state small' }, e.message)));
     }
     return box;

@@ -68,9 +68,33 @@ export function card(title, body, o = {}) {
 }
 
 export function tabs(list, current, onChange) {
-  return h('div', { class: 'tabs', role: 'tablist' }, list.map((t) => h('button', {
-    class: t.id === current && 'on', role: 'tab', 'aria-selected': String(t.id === current), onclick: () => onChange(t.id),
-  }, t.label, t.count != null ? h('span', { class: 'count' }, t.count) : null)));
+  const strip = h('div', { class: 'tabs', role: 'tablist' });
+  list.forEach((item, index) => {
+    const selected = item.id === current;
+    const tab = h('button', {
+      class: selected && 'on', role: 'tab', 'aria-selected': String(selected), tabindex: selected ? 0 : -1,
+      onclick: () => onChange(item.id),
+      onkeydown: (event) => {
+        // Arrows only move focus. Opening a data tab may read files.
+        const next = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: list.length - 1 }[event.key];
+        if (next == null) return;
+        event.preventDefault();
+        strip.children[(next + list.length) % list.length].focus();
+      },
+    }, item.label, item.count != null ? h('span', { class: 'count' }, item.count) : null);
+    strip.append(tab);
+    // A deep link or a live repaint can put the active tab off screen.
+    // Only move the strip, keeping the page at the reader's scroll position.
+    if (selected) requestAnimationFrame(() => {
+      if (strip.scrollWidth <= strip.clientWidth) return;
+      const bounds = tab.getBoundingClientRect();
+      const frame = strip.getBoundingClientRect();
+      if (bounds.left < frame.left || bounds.right > frame.right) {
+        strip.scrollLeft += bounds.left - frame.left - (frame.width - bounds.width) / 2;
+      }
+    });
+  });
+  return strip;
 }
 
 // segmented is a row of options where exactly one is on. Each option is

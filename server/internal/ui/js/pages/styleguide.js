@@ -162,6 +162,7 @@ export async function mount(ctx) {
     section = next;
     const query = new URLSearchParams(ctx.query); query.set('s', next); ctx.setQuery(query);
     paint();
+    el.querySelector('.tabs .on')?.focus({ preventScroll: true });
   };
 
   function paint() {
