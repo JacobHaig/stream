@@ -43,6 +43,8 @@ const (
 	FieldFolder FieldType = "folder"
 	// FieldCatalogTable is the location of an existing Stream table.
 	FieldCatalogTable FieldType = "catalog_table"
+	// FieldManualCSV holds CSV text, including a header.
+	FieldManualCSV FieldType = "manual_csv"
 	// FieldTableName names a table this pipeline writes.
 	FieldTableName FieldType = "table_name"
 )
@@ -102,7 +104,7 @@ var Kinds = map[string]*Kind{}
 // PaletteOrder is the order the palette draws the kinds in. It is spelled
 // out rather than sorted, because a palette reads best in the order a
 // pipeline is built.
-var PaletteOrder = []string{"read_files", "read_table", "filter", "with_column", "select", "aggregate", "join", "streaming_table", "materialized_view"}
+var PaletteOrder = []string{"read_files", "read_table", "read_manual", "filter", "with_column", "select", "aggregate", "join", "streaming_table", "materialized_view"}
 
 // Palette returns the kinds in palette order, for the browser.
 func Palette() []*Kind {
@@ -196,6 +198,19 @@ func init() {
 		Summary: "{location}",
 		Build: func(node *Node, _ []relation) relation {
 			return relation{from: identField(node, "location")}
+		},
+	})
+
+	register(&Kind{
+		Name: "read_manual", Label: "Enter rows", Group: GroupSource,
+		Help:    "Type or paste CSV with column names in the first row. These rows are saved in the pipeline SQL.",
+		Outputs: rowsOut,
+		Fields: []Field{
+			{Name: "csv", Label: "CSV rows", Type: FieldManualCSV, Required: true, Placeholder: "country,amount\nNO,900\nSE,100"},
+		},
+		Summary: "CSV with a header",
+		Build: func(node *Node, _ []relation) relation {
+			return relation{from: joinText(plain("read_manual("), quoted(node, "csv"), plain(")"))}
 		},
 	})
 

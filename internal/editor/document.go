@@ -71,7 +71,7 @@ func NewNodeID() string {
 // Field trims SQL fragments, preserving whitespace in literal values and names.
 func (node *Node) Field(name string) string {
 	switch name {
-	case "name", "folder", "comment", "location":
+	case "name", "folder", "comment", "location", "csv":
 		return node.Fields[name]
 	}
 	return strings.TrimSpace(node.Fields[name])

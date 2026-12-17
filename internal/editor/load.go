@@ -240,7 +240,22 @@ func (reader *sqlReader) from(ref ast.TableRef, alias string) (*Node, error) {
 	}
 	switch source := ref.(type) {
 	case *ast.TableFunc:
-		if source.Name != "read_files" || !matches(source.Alias) {
+		if !matches(source.Alias) {
+			break
+		}
+		if source.Name == "read_manual" {
+			if len(source.Args) != 1 {
+				break
+			}
+			value, ok := source.Args[0].(*ast.Literal)
+			if !ok || value.Kind != ast.LitString {
+				break
+			}
+			node := reader.add("read_manual", fieldsOf("csv", value.Value))
+			reader.single("csv", value.Pos())
+			return node, nil
+		}
+		if source.Name != "read_files" {
 			break
 		}
 		fields := map[string]string{"max_files": ""}

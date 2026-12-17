@@ -27,8 +27,10 @@ func TestRegistryRoundTrip(t *testing.T) {
 		Edge{"matched", "rows", "joined", "rows"})
 	doc.Nodes = append(doc.Nodes,
 		&Node{NodeID: "catalog", Kind: "read_table", Fields: fieldsOf("location", catalogFixture(t))},
-		&Node{NodeID: "copy", Kind: "materialized_view", Fields: fieldsOf("name", "copied")})
-	doc.Edges = append(doc.Edges, Edge{"catalog", "rows", "copy", "rows"})
+		&Node{NodeID: "copy", Kind: "materialized_view", Fields: fieldsOf("name", "copied")},
+		&Node{NodeID: "manual", Kind: "read_manual", Fields: fieldsOf("csv", "country,amount\nNO,900\n")},
+		&Node{NodeID: "lookup", Kind: "streaming_table", Fields: fieldsOf("name", "rates")})
+	doc.Edges = append(doc.Edges, Edge{"catalog", "rows", "copy", "rows"}, Edge{"manual", "rows", "lookup", "rows"})
 	before, err := CompileDraft(t.Context(), doc, Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +70,7 @@ func TestRegistryRoundTrip(t *testing.T) {
 				t.Errorf("missing field %s.%s", kind.Name, field.Name)
 			}
 			switch field.Type {
-			case FieldChoice, FieldNumber, FieldExpression, FieldColumns, FieldAggregates, FieldText, FieldTableName, FieldFolder, FieldCatalogTable:
+			case FieldChoice, FieldNumber, FieldExpression, FieldColumns, FieldAggregates, FieldText, FieldTableName, FieldFolder, FieldCatalogTable, FieldManualCSV:
 			default:
 				t.Errorf("unhandled control %s", field.Type)
 			}
