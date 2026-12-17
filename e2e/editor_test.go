@@ -92,6 +92,22 @@ func committedUpdate(t *testing.T, server *serveProc, updateID int64) observe.Up
 	return update
 }
 
+// Both filter changes remove exactly one row by recomputing orders.
+func checkFilterDeployment(t *testing.T, server *serveProc, previous observe.Update, result editorResult) observe.Update {
+	t.Helper()
+	update := committedUpdate(t, server, result.UpdateID)
+	if result.Pipeline != pipeline || update.ID <= previous.ID || update.Reason != "deploy revision "+result.Revision {
+		t.Fatalf("deployment %+v identified the wrong update: %+v", result, update)
+	}
+	if update.FirstEpoch != previous.LastEpoch+1 || update.RowsRemoved != 1 || update.RowsAdded != 0 {
+		t.Fatalf("expected one retraction after epoch %d, got %+v", previous.LastEpoch, update)
+	}
+	if len(update.Flows) != 1 || update.Flows[0].Table != "orders" || update.Flows[0].Decision == nil || update.Flows[0].Decision.Kind != "recompute" {
+		t.Fatalf("expected orders recompute, got %+v", update.Flows)
+	}
+	return update
+}
+
 func runOrders(t *testing.T, server *serveProc, want ...string) observe.Update {
 	t.Helper()
 	previous := server.lastUpdateID(t)
@@ -171,10 +187,10 @@ func TestServeEditorWorkflow(t *testing.T) {
 	var deployed editorResult
 	submitEditor(t, server, "deploy", draft, 200, &deployed)
 	checkSaved(t, root, server, deployed)
-	update := committedUpdate(t, server, deployed.UpdateID)
-	if deployed.Pipeline != pipeline || deployed.SQL != saved.SQL || update.ID <= first.ID || update.Reason != "deploy revision "+deployed.Revision || update.FirstEpoch != first.LastEpoch+1 || update.RowsRemoved != 1 || len(update.Flows) != 1 || update.Flows[0].Decision == nil || update.Flows[0].Decision.Kind != "recompute" {
-		t.Fatalf("wrong deployment: %+v, update %+v", deployed, update)
+	if deployed.SQL != saved.SQL {
+		t.Fatalf("deployed SQL %q differs from save %q", deployed.SQL, saved.SQL)
 	}
+	update := checkFilterDeployment(t, server, first, deployed)
 	checkOrders(t, server, "amount=700", "amount=900")
 
 	// Make the refused definition distinguishable on the next input too.
@@ -189,6 +205,7 @@ func TestServeEditorWorkflow(t *testing.T) {
 	checkSaved(t, root, server, deployed)
 	root.drop(t, "second.json", "{\"amount\":200}\n{\"amount\":600}\n")
 	next := runOrders(t, server, "amount=600", "amount=700", "amount=900")
+
 	// Even an idle service owns the checkpoint history until it shuts down.
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
