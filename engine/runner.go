@@ -1263,6 +1263,9 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 		}
 	} else {
 		r.older = olderRows(r.prog, r.meta, nil)
+		if err := r.measureKept(ctx); err != nil {
+			return err
+		}
 		if res, tables, err = r.executeNormal(ctx, rec); err != nil {
 			return err
 		}

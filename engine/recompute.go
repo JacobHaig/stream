@@ -284,7 +284,8 @@ func (epoch *recomputing) runPartial(ctx context.Context) error {
 
 // runNewDataApart runs a recompute with tables that take in only the
 // epoch's new data. Every table runs over the history and then over the new
-// data, and those tables keep only what the second run gives.
+// data, and those tables keep only what the second run gives. Their gates
+// measure the rows that are stored in place of the first run's.
 func (epoch *recomputing) runNewDataApart(ctx context.Context) error {
 	var counted []dataflow.NodeID // the tables both runs count for
 	for _, one := range epoch.tables {
@@ -297,6 +298,13 @@ func (epoch *recomputing) runNewDataApart(ctx context.Context) error {
 		return err
 	}
 	epoch.history = false
+	for _, one := range epoch.tables {
+		if epoch.newDataOnly(one.node.Name()) {
+			if err := epoch.run.measureStored(ctx, one.node); err != nil {
+				return err
+			}
+		}
+	}
 	return epoch.runPart(ctx, nil, epoch.sources(nil, theNewData), counted...)
 }
 

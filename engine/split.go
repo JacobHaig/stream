@@ -404,7 +404,9 @@ func (one *splitTable) settle(ctx context.Context) error {
 	if err := one.rows.settle(ctx); err != nil {
 		return fmt.Errorf("table %s: merge epoch %d: %w", one.node.Name(), one.epoch.epoch, err)
 	}
-	return one.leaveOut(ctx, one.takenOut, one.node.Name(), one.epoch.run.writers[one.node.Name()], one.rows)
+	absent, err := one.leaveOut(ctx, one.takenOut, one.node.Name(), one.epoch.run.writers[one.node.Name()], one.rows)
+	leftOut(one.node, absent)
+	return err
 }
 
 // hold stages rows for the table's quarantine table.
@@ -455,12 +457,14 @@ func (one *splitTable) settleQuarantine(ctx context.Context) error {
 	if err := one.quarantine.settle(ctx); err != nil {
 		return fmt.Errorf("table %s: merge the quarantine of epoch %d: %w", one.node.Name(), one.epoch.epoch, err)
 	}
-	return one.leaveOut(ctx, one.released, QuarantineName(one.node.Name()), one.epoch.run.quarantine[one.node.Name()], one.quarantine)
+	_, err := one.leaveOut(ctx, one.released, QuarantineName(one.node.Name()), one.epoch.run.quarantine[one.node.Name()], one.quarantine)
+	return err
 }
 
 // leaveOut takes out of what is staged for a table the rows that it would
-// take back and that the table does not hold. Call it once they are settled.
-func (one *splitTable) leaveOut(ctx context.Context, rows released, name string, writer tableWriter, staged tableParts) error {
+// take back and that the table does not hold, and returns how many of each.
+// Call it once they are settled.
+func (one *splitTable) leaveOut(ctx context.Context, rows released, name string, writer tableWriter, staged tableParts) (map[row.Row]int64, error) {
 	review := func(visit func(zset.Batch[row.Row]) zset.Batch[row.Row]) error {
 		return staged.review(ctx, func(rows zset.Batch[row.Row]) (zset.Batch[row.Row], error) { return visit(rows), nil })
 	}
@@ -471,9 +475,9 @@ func (one *splitTable) leaveOut(ctx context.Context, rows released, name string,
 		err = review(func(rows zset.Batch[row.Row]) zset.Batch[row.Row] { return without(rows, absent) })
 	}
 	if err != nil {
-		return fmt.Errorf("table %s: %w", one.node.Name(), err)
+		return nil, fmt.Errorf("table %s: %w", one.node.Name(), err)
 	}
-	return nil
+	return absent, nil
 }
 
 // judged describes the table to the audit.

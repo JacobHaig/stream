@@ -32,6 +32,10 @@ import (
 // count that never saw a row cannot tell that it has to leave it alone. So
 // a change that would let such a row reach an operator that keeps its state
 // is refused before anything is written (checkKeptState, checkGivenRows).
+//
+// The gates of a table measure what it holds, so they can follow it. They
+// measure the stored rows again when the table keeps them over a change
+// (measureStored), and a row that is left out is left out of their figures.
 
 // olderRows returns which tables hold rows of an earlier definition once
 // the next epoch commits. stored is what the last commit says of the tables,
@@ -89,6 +93,7 @@ func (run *runner) withoutNeverHad(ctx context.Context, epoch uint64, result *da
 			return nil, err
 		}
 		change.Rows = without(change.Rows, absent)
+		leftOut(table, absent)
 		left[name] = change
 	}
 	if len(left) == 0 {
@@ -100,6 +105,54 @@ func (run *runner) withoutNeverHad(ctx context.Context, epoch uint64, result *da
 		}
 		return changes(table)
 	}, nil
+}
+
+// leftOut tells the gates of a table that it keeps rows its query took out,
+// because it never held them.
+func leftOut(table dataflow.Table, absent map[row.Row]int64) {
+	if rowTable, ok := table.(*dataflow.RowTable); ok {
+		changes := make(zset.Batch[row.Row], 0, len(absent))
+		for content, copies := range absent {
+			changes = append(changes, zset.Change[row.Row]{Row: content, Weight: -copies})
+		}
+		rowTable.LeftOut(changes)
+	}
+}
+
+// measureKept makes the gates of each table that has a new definition and
+// keeps its rows measure those rows. It is for an epoch that recomputes
+// nothing, before its graph runs. The figures the gates have may be of other
+// rules than they have now.
+func (run *runner) measureKept(ctx context.Context) error {
+	for _, info := range run.prog.tables {
+		if before, known := run.meta[info.Name]; known && before.Definition != info.Definition {
+			if err := run.measureStored(ctx, run.g.Table(info.Name)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// measureStored makes the gates of a table measure what it held at the last
+// committed epoch. It reads the table a block at a time, and not at all if
+// the table has no gates.
+func (run *runner) measureStored(ctx context.Context, table dataflow.Table) error {
+	rowTable, ok := table.(*dataflow.RowTable)
+	if !ok || !rowTable.Gated() {
+		return nil
+	}
+	name := table.Name()
+	reader, ok := run.writers[name].(priorRows)
+	if !ok {
+		return permanent(fmt.Errorf("table %s: its storage cannot read what it held before an epoch, which its gates need after a new definition", name))
+	}
+	if err := rowTable.MeasureStored(func(visit func(zset.Batch[row.Row]) error) error {
+		return reader.EachBefore(ctx, run.epoch+1, rowTable.RowSchema(), visit)
+	}); err != nil {
+		return fmt.Errorf("table %s: measure its gates over the rows of epoch %d: %w", name, run.epoch, err)
+	}
+	return nil
 }
 
 // checkKeptState fails if the state the operators keep does not go with a
@@ -128,9 +181,6 @@ func checkKeptState(prog *program, graph *dataflow.Graph, stored map[string]tabl
 			}
 		}
 		if !adds[table.ID()] {
-			if rowTable, ok := table.(*dataflow.RowTable); ok && rowTable.Gated() {
-				affected[info.Name] = true
-			}
 			maps.Copy(affected, statefulBelow(graph, own, table.ID(), nil))
 		}
 		if len(affected) > 0 {
@@ -170,6 +220,7 @@ func (epoch *recomputing) checkGivenRows(stored map[string]tableMeta) error {
 // statefulBelow returns the tables whose computation keeps state about the
 // rows that a table passes on. It goes through operators and tables that
 // treat each row by itself, and no further than the first that keeps state.
+// The gates of a table are no such state, because they follow what it holds.
 // If only is not nil, it stays among the tables in it.
 func statefulBelow(graph *dataflow.Graph, own []string, from dataflow.NodeID, only map[string]bool) map[string]bool {
 	affected := map[string]bool{}
@@ -179,7 +230,11 @@ func statefulBelow(graph *dataflow.Graph, own []string, from dataflow.NodeID, on
 		if (only != nil && !only[name]) || !slices.ContainsFunc(node.Inputs(), func(input dataflow.NodeID) bool { return reached[input] }) {
 			continue
 		}
-		if node.Stateful() {
+		stateful := node.Stateful()
+		if table, ok := node.(*dataflow.RowTable); ok {
+			stateful = table.KeepsState()
+		}
+		if stateful {
 			affected[name] = true
 		} else {
 			reached[node.ID()] = true

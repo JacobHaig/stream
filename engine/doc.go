@@ -324,11 +324,14 @@
 // a table without the mark such a change leaves a negative weight, which a
 // read reports as damage (olderrows.go).
 //
-// Operators keep no such record. So a start or a recompute fails, before
+// The gates of such a table measure what it holds. When it keeps its rows
+// over a new definition they measure the stored rows again, which reads the
+// table once, a block at a time. From there they follow what it commits.
+//
+// Other operators keep no such record. So a start or a recompute fails, before
 // anything is written, if a row that a definition kept out could now be
 // taken back from an operator that keeps state: a count below such a table
-// that has new_data_only too, the table's own gates, or a count in its own
-// changed query. A table that only gains rows is not affected, nor is a
+// that has new_data_only too, or a count in its own changed query. A table that only gains rows is not affected, nor is a
 // change that only keeps out more.
 //
 // The mark came with version 3 of the state manifest. Version 2 is read. It

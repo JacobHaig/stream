@@ -25,7 +25,9 @@ import (
 // it, and rolled back with it when an epoch fails. A full refresh and a
 // recompute by difference start the figures from nothing and feed the
 // rebuilt contents through them, so a gate sees the same table the
-// storage holds.
+// storage holds. A table that keeps its stored rows over a new definition
+// is the one case where what passed the node is not what is stored: the
+// engine then feeds the stored rows through them (RowTable.MeasureStored).
 
 // GateKind is what a gate measures.
 type GateKind int
@@ -197,6 +199,9 @@ func (state *gateState[T]) apply(delta zset.Batch[T]) {
 		}
 	}
 }
+
+// reset forgets every figure, as for a table that holds nothing.
+func (state *gateState[T]) reset() { *state = *newGateState(state.gates) }
 
 // measured returns every gate checked against the table as the last apply
 // left it, and nil before the first.

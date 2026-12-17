@@ -24,11 +24,16 @@ var olderRules = map[string][]dyn.TableOption{
 	"contract_quarantine": {dyn.Contract(dyn.Column("total", dyn.Int).NotNull()), dyn.OnViolation(dyn.ContractQuarantine)},
 }
 
+// rawFiles are the landed files, read in pieces of at most bound bytes.
+func rawFiles(testLake *lake, bound int64) *files.RowsSource {
+	return files.Rows("raw", testLake.landing, files.JSON, files.MemoryBound(bound))
+}
+
 // olderPipeline is a view of the users' totals with the options given, and
 // tables that read it: one that stores its rows and one that counts them.
 func olderPipeline(testLake *lake, bound int64, totals, below []dyn.TableOption) *dyn.Pipeline {
 	pipeline := dyn.NewPipeline("older", dyn.Storage(testLake.storage))
-	pipeline.StreamingTable("landed", pipeline.FromSource(files.Rows("raw", testLake.landing, files.JSON, files.MemoryBound(bound))))
+	pipeline.StreamingTable("landed", pipeline.FromSource(rawFiles(testLake, bound)))
 	pipeline.MaterializedView("users", pipeline.ReadTable("landed").GroupBy("user", "city").Agg(dyn.Sum("amount").As("total")))
 	pipeline.MaterializedView("totals", pipeline.ReadTable("users").Select("city", "total"), totals...)
 	pipeline.MaterializedView("copied", pipeline.ReadTable("totals").Select("*"), below...)
@@ -402,10 +407,9 @@ func guardCases() []guardCase {
 				"undo it":                    build(with(rule, newDataOnly), policy, nil),
 				"recompute the tables below": build(policy, nil, nil),
 			}},
-		{name: "the table's own gate keeps its state",
-			before:  func(testLake *lake) *dyn.Pipeline { return releaseShape(testLake, with(rule, newDataOnly, gate)) },
-			after:   func(testLake *lake) *dyn.Pipeline { return releaseShape(testLake, with(policy, gate)) },
-			refused: []string{"state of table totals"}},
+		{name: "the table's own gate follows what it holds",
+			before: func(testLake *lake) *dyn.Pipeline { return releaseShape(testLake, with(rule, newDataOnly, gate)) },
+			after:  func(testLake *lake) *dyn.Pipeline { return releaseShape(testLake, with(policy, gate)) }},
 		{name: "its own count over rows that can be taken back", before: build(nil, nil, busy("total > 5", "users")), after: build(nil, nil, busy("total > 0", "users")),
 			refused: []string{"state of table busy"}},
 		{name: "its own count over rows that only come", before: build(nil, nil, busy("amount > 5", "landed")), after: build(nil, nil, busy("amount > 0", "landed"))},
@@ -562,7 +566,7 @@ func TestAChangedFilterBesideARecompute(t *testing.T) {
 		testLake := newLake(t)
 		build := func(condition string) *dyn.Pipeline {
 			pipeline := dyn.NewPipeline("older", dyn.Storage(testLake.storage))
-			pipeline.StreamingTable("landed", pipeline.FromSource(files.Rows("raw", testLake.landing, files.JSON, files.MemoryBound(bound))))
+			pipeline.StreamingTable("landed", pipeline.FromSource(rawFiles(testLake, bound)))
 			counted := pipeline.ReadTable("landed").Where(condition).GroupBy("city").Agg(dyn.Count().As("n"))
 			pipeline.MaterializedView("kept", counted, newDataOnly)
 			pipeline.MaterializedView("recomputed", counted)

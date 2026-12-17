@@ -242,7 +242,9 @@ func (n *TableNode[I, O]) Changes(delta any) iter.Seq2[any, int64] {
 // epoch, so that a restart measures the table that the storage holds.
 func (n *TableNode[I, O]) Stateful() bool { return n.stage.stateful() || n.gates != nil }
 
-func (n *TableNode[I, O]) gated() bool { return n.gates != nil }
+func (n *TableNode[I, O]) gateFigures() *gateState[O] { return n.gates }
+
+func (n *TableNode[I, O]) stageStateful() bool { return n.stage.stateful() }
 
 // StateSize implements StateSizer: the keys held by an AUTO CDC table,
 // plus the keys the table's unique gates count.

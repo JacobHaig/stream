@@ -189,7 +189,9 @@ delta updates, checkpointed with the table's state, restored after a
 restart, rolled back when an epoch fails, and rebuilt from nothing by a
 full refresh or a recompute by difference. A rule is part of the table's
 definition, so changing one changes the fingerprint: the table is
-recomputed and the new rule applies to the rows already stored.
+recomputed and the new rule applies to the rows already stored. A table with
+`refresh_policy = new_data_only` is not recomputed, so for it the engine reads
+the stored rows once to measure the gates again.
 
 Every epoch records, per rule, the rows that passed, failed, were dropped
 and were quarantined, and for a gate the measured value and the rule it
@@ -543,8 +545,13 @@ rows change:
 
 - Rows of the earlier definition stay. A view that groups can show an old
   row of a group beside the new one. A full refresh removes them.
+- The gates of the table measure the rows it holds, the old ones included.
+  After a change of its definition the engine reads the table once to
+  measure them again. So a new gate can refuse the run because of old rows.
+  Earlier versions could leave a gate with wrong figures. They are corrected
+  by the next change of the table's definition, or by a full refresh.
 - If a view can withdraw rows, a change that might admit previously
-  excluded rows can leave a gate or grouping operation with inconsistent
+  excluded rows can leave a grouping operation with inconsistent
   state. The engine refuses these changes before committing. It cannot
   prove every query edit safe, so even a change to `HAVING` alone can
   trigger the check. Undo the edit, allow the affected tables to

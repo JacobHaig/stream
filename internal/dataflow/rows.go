@@ -322,10 +322,53 @@ func (rowTable *RowTable) QuarantinedRows() int64 { return rowTable.table.Quaran
 // row.Row values of the table's input schema (InputSchema).
 func (rowTable *RowTable) Quarantined() []Quarantined { return rowTable.table.Quarantined() }
 
+// KeepsState reports whether the table keeps state beside the figures of
+// its gates, which is what an AUTO CDC table knows of each key.
+func (rowTable *RowTable) KeepsState() bool {
+	inner, ok := rowTable.table.(interface{ stageStateful() bool })
+	return !ok || inner.stageStateful()
+}
+
 // Gated reports whether the table has gates, which measure what it holds.
-func (rowTable *RowTable) Gated() bool {
-	inner, ok := rowTable.table.(interface{ gated() bool })
-	return ok && inner.gated()
+func (rowTable *RowTable) Gated() bool { return rowTable.gateFigures() != nil }
+
+func (rowTable *RowTable) gateFigures() *gateState[row.Row] {
+	inner, ok := rowTable.table.(interface{ gateFigures() *gateState[row.Row] })
+	if !ok {
+		return nil
+	}
+	return inner.gateFigures()
+}
+
+// MeasureStored makes the gates measure the rows that each visits, in any
+// number of parts, in place of what passed the table before. It is for a
+// table that keeps stored rows its definition would not give. Call it
+// before the Step of the epoch that those rows are from before.
+func (rowTable *RowTable) MeasureStored(each func(visit func(zset.Batch[row.Row]) error) error) error {
+	figures := rowTable.gateFigures()
+	if figures == nil {
+		return nil
+	}
+	figures.reset()
+	err := each(func(rows zset.Batch[row.Row]) error {
+		figures.apply(rows)
+		return nil
+	})
+	clear(figures.moved) // a message names only what the epoch itself did
+	return err
+}
+
+// LeftOut tells the gates that the table does not commit these changes of
+// the epoch that has just run.
+func (rowTable *RowTable) LeftOut(changes zset.Batch[row.Row]) {
+	figures := rowTable.gateFigures()
+	if figures == nil || len(changes) == 0 {
+		return
+	}
+	continues := figures.continues
+	figures.continues = true // it is still the same epoch
+	figures.apply(zset.Negate(changes))
+	figures.continues = continues
 }
 
 // Gates forwards what the wrapped table's gates measured.
