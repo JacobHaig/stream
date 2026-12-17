@@ -1,7 +1,10 @@
 package table_test
 
 import (
+	"errors"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -146,4 +149,14 @@ func TestRowChangesPinTableAndVersion(t *testing.T) {
 		writePair()
 	}
 	t.Fatal("expected error after drop and recreation")
+}
+
+func TestHistoryDoesNotCreateMissingTable(t *testing.T) {
+	location := filepath.Join(t.TempDir(), "missing")
+	for _, err := range table.RowChangesAtEpoch(t.Context(), location, writerA, 1) {
+		t.Fatalf("unexpected history for missing table: %v", err)
+	}
+	if _, err := os.Stat(location); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("reading missing history should leave the path absent, got %v", err)
+	}
 }

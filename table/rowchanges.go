@@ -28,11 +28,12 @@ type RowChangeSet struct {
 func RowChangesAtEpoch(ctx context.Context, location string, writerID WriterID, epoch uint64) iter.Seq2[RowChangeSet, error] {
 	return func(yield func(RowChangeSet, error) bool) {
 		fail := func(err error) { yield(RowChangeSet{}, err) }
-		tableStore, err := openStore(ctx, location)
+		bucket, err := storage.OpenReadOnly(ctx, location)
 		if err != nil {
 			fail(err)
 			return
 		}
+		tableStore := &store{loc: location, b: bucket}
 		end, err := tableStore.offsetAtEpoch(ctx, writerID, epoch)
 		if err != nil {
 			fail(err)
