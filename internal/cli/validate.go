@@ -10,10 +10,12 @@ import (
 	"strings"
 
 	"github.com/uhstray-io/stream/budget"
+	"github.com/uhstray-io/stream/engine"
 	"github.com/uhstray-io/stream/freshness"
 	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/table"
 )
 
@@ -21,7 +23,7 @@ func init() {
 	Register(&Command{
 		Name:    "validate",
 		Summary: "parse and bind every SQL file; print each table's schema and plan",
-		Usage:   "stream validate DIR|stream.yaml [--json]",
+		Usage:   "stream validate DIR|stream.yaml [--changes] [--json] [flags]",
 		Help: `Every folder under DIR with .sql files is one pipeline, or stream.yaml lists
 them (see 'stream run -h'); the config is checked too.
 validate reads the schema of every source (not its data), binds every query
@@ -29,18 +31,31 @@ and prints, per table: its kind, inputs, schema and compiled plan. A table
 that reads a source with no data yet shows "schema not known until data
 arrives"; that is not an error.
 
-Exit status: 0 when every file is valid, 1 when there are errors.`,
+--changes compares each compiled pipeline with its latest committed
+checkpoint. It includes removed tables and writes nothing. Breaking changes
+need a full refresh to run, but do not fail validation.
+
+Exit status: 0 when valid, 1 on validation or checkpoint read errors.`,
 		Flags: func(fs *flag.FlagSet) func(context.Context, *Env, []string) error {
-			asJSON := fs.Bool("json", false, "print the report as JSON")
-			storage := fs.String("storage", "", "table storage URL (default DIR/_lake); used for table locations")
+			var opts validateOptions
+			fs.BoolVar(&opts.asJSON, "json", false, "print the report as JSON")
+			fs.BoolVar(&opts.changes, "changes", false, "preview table changes since the last commit")
+			fs.StringVar(&opts.storage, "storage", "", "table storage URL (default DIR/_lake)")
+			fs.StringVar(&opts.checkpoints, "checkpoints", "", "checkpoint URL for --changes (default <storage>/_checkpoints)")
 			return func(ctx context.Context, env *Env, args []string) error {
 				if len(args) != 1 {
 					return usageError("want one folder or stream.yaml, got %d arguments", len(args))
 				}
-				return validate(ctx, env, args[0], *storage, *asJSON)
+				return validate(ctx, env, args[0], opts)
 			}
 		},
 	})
+}
+
+type validateOptions struct {
+	loadOptions
+	asJSON  bool
+	changes bool
 }
 
 // report is what validate prints, as text or JSON.
@@ -64,8 +79,16 @@ type pipelineReport struct {
 	Dir     string         `json:"dir"`
 	Files   []string       `json:"files"`
 	Tables  []tableReport  `json:"tables"`
+	Changes []changeReport `json:"changes,omitempty"`
 	Errors  []string       `json:"errors,omitempty"`
 	carets  []string       // Errors with the source line and a caret, for text output
+}
+
+// Changes belong to the pipeline because removed tables have no table report.
+type changeReport struct {
+	Table    string          `json:"table"`
+	Decision engine.Decision `json:"decision"`
+	Reason   string          `json:"reason"`
 }
 
 type tableReport struct {
@@ -139,24 +162,27 @@ type explainReport struct {
 	Children []*explainReport `json:"children,omitempty"`
 }
 
-func validate(ctx context.Context, env *Env, dir, storage string, asJSON bool) error {
-	pr, err := loadProjectConfig(dir, loadOptions{storage: storage})
+func validate(ctx context.Context, env *Env, dir string, opts validateOptions) error {
+	pr, err := loadProjectConfig(dir, opts.loadOptions)
 	if err != nil {
-		if asJSON {
+		if opts.asJSON {
 			writeJSON(env.Stdout, report{Errors: splitErrors(err)})
 		} else {
 			printErrors(env, env.Stderr, splitErrors(err))
 		}
 		return failed
 	}
-	rep := describe(ctx, pr)
+	if pr.opener != nil {
+		ctx = storage.WithOpener(ctx, pr.opener)
+	}
+	rep := describe(ctx, pr, opts.changes)
 	freshErrs, freshWarnings := checkFreshness(pr, &rep)
 	if len(freshErrs) > 0 {
 		rep.Errors = append(rep.Errors, freshErrs...)
 		rep.OK = false
 	}
 	rep.Warnings = sortedWarnings(freshWarnings)
-	if asJSON {
+	if opts.asJSON {
 		if err := writeJSON(env.Stdout, rep); err != nil {
 			return err
 		}
@@ -172,7 +198,7 @@ func validate(ctx context.Context, env *Env, dir, storage string, asJSON bool) e
 // describe binds and compiles every pipeline of a project, upstream
 // pipelines first. A table of another pipeline that has no data yet is
 // bound against the schema compiled for it, as the engine does.
-func describe(ctx context.Context, pr *project) report {
+func describe(ctx context.Context, pr *project, changes bool) report {
 	rep := report{Root: pr.root, Storage: pr.storage, Checkpoints: pr.checkpoints, OK: true}
 	plans := map[*sqlPipeline]*plan.Pipeline{}
 	planErrs := map[*sqlPipeline]error{}
@@ -223,6 +249,16 @@ func describe(ctx context.Context, pr *project) report {
 		}
 		prog, err := plan.Compile(ctx, pl, plan.SourceSchema(schemaOf))
 		if err == nil {
+			if changes {
+				preview, err := engine.PlanChange(ctx, pr.checkpoints, sp.name, prog)
+				if err != nil {
+					p.Errors, p.carets = pr.describeErrors(fmt.Errorf("preview changes for %s: %w", sp.name, err))
+					rep.OK = false
+				}
+				for _, change := range preview {
+					p.Changes = append(p.Changes, changeReport(change))
+				}
+			}
 			for _, ti := range prog.Tables() {
 				tr := tableOf(sp, pr, defs[ti.Name])
 				tr.Inputs = ti.Inputs
@@ -470,6 +506,16 @@ func printReport(env *Env, rep report) {
 		}
 		if p.Capture != nil {
 			fmt.Fprintf(w, "  file lineage capture  %t\n", *p.Capture)
+		}
+		if len(p.Changes) > 0 {
+			fmt.Fprintln(w, "  changes since the last commit")
+			for _, change := range p.Changes {
+				action := decisionText(change.Decision)
+				if change.Decision == engine.DecisionBreaking {
+					action = env.style(ansiYellow, action+" (full refresh needed)")
+				}
+				fmt.Fprintf(w, "    %s  %s  %s\n", change.Table, action, humanize(change.Reason))
+			}
 		}
 		for _, t := range p.Tables {
 			nTables++

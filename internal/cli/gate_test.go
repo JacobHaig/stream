@@ -23,7 +23,7 @@ func TestValidateShowsGates(t *testing.T) {
 
 	var out bytes.Buffer
 	env := &Env{Stdout: &out, Stderr: &out}
-	if err := validate(t.Context(), env, dir, "", false); err != nil {
+	if err := validate(t.Context(), env, dir, validateOptions{}); err != nil {
 		t.Fatalf("validate: %v\n%s", err, out.String())
 	}
 	text := out.String()
@@ -53,7 +53,7 @@ func TestValidateRejectsABadGate(t *testing.T) {
 
 	var out bytes.Buffer
 	env := &Env{Stdout: &out, Stderr: &out}
-	err := validate(t.Context(), env, dir, "", false)
+	err := validate(t.Context(), env, dir, validateOptions{})
 	if err == nil {
 		t.Fatalf("validate passed, want the unknown column reported:\n%s", out.String())
 	}
