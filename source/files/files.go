@@ -764,13 +764,24 @@ func (src *source[T]) readEpoch(ctx context.Context, from, upto typed.Offset, em
 	return nil
 }
 
-// A replay can span several epochs. Read each large file in its original
-// pieces so SkipSegment drops only the damaged piece and SkipFile keeps
-// the pieces before it. Decode runs of small files together as usual.
+// nextReadPlan takes the next part of a read off the front of its files: one
+// large file, or a run of small ones.
+//
+// A replay can span several epochs. Each large file is read in its original
+// pieces, so SkipSegment drops only the damaged piece and SkipFile keeps the
+// pieces before it. Small files are decoded together, as many as an epoch
+// would take (see epochBytes): a recompute reads the whole history in one
+// go, and a history of many small files may be far more than memory holds.
 func nextReadPlan(cfg config, formatName string, files []fileEntry) epochPlan {
+	var size int64
 	for index, file := range files {
-		if cfg.splits(file.Size, formatName) {
-			return planEpoch(cfg, formatName, files[:max(1, index)])
+		size += file.Size
+		if index > 0 && (size > cfg.epochBytes() || cfg.splits(file.Size, formatName)) {
+			files = files[:index]
+			break
+		}
+		if index == 0 && cfg.splits(file.Size, formatName) {
+			return epochPlan{files: files[:1], split: true}
 		}
 	}
 	return epochPlan{files: files}

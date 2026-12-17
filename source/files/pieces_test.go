@@ -1,8 +1,10 @@
 package files_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -286,5 +288,117 @@ func TestTypedReplayKeepsGoodPiecesAcrossEpochs(t *testing.T) {
 				t.Fatalf("replay returned %d rows, want the same %d rows in order", len(replay), len(want))
 			}
 		})
+	}
+}
+
+// A history of many small files is read a bounded part at a time, as one
+// large file is. The parts together are what one read gives, with the
+// schema the offset pins on every one of them, though a column appears and
+// another widens only in a late file.
+func TestManySmallFilesAreReadInParts(t *testing.T) {
+	dir, bucket := localBucket(t)
+	const perFile = 10
+	var want []string
+	for number := range 60 {
+		lines := goodLines(number*perFile, perFile)
+		if number == 50 {
+			lines = strings.ReplaceAll(lines, "}", `,"late":1}`)
+		}
+		if number == 55 {
+			lines = strings.ReplaceAll(lines, "}", `,"late":1.5}`)
+		}
+		put(t, bucket, fmt.Sprintf("part-%03d.jsonl", number), lines)
+		want = append(want, lines)
+	}
+	const bound = 2 << 10
+	size := len(strings.Join(want, ""))
+	if size < 5*bound {
+		t.Fatalf("the files are %d bytes, too few for a bound of %d", size, bound)
+	}
+	whole := files.Rows("parts", dir, files.JSON)
+	upto, err := whole.Latest(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := whole.Read(t.Context(), nil, upto)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The reader is a new process on a smaller node, which has only the
+	// offsets: the history up to the end, and a range within it.
+	for _, test := range []struct {
+		name string
+		read func(*files.RowsSource) []byte
+	}{
+		{"one epoch", func(*files.RowsSource) []byte { return upto }},
+		{"many epochs", func(source *files.RowsSource) []byte {
+			var offset []byte
+			for {
+				next, err := source.Latest(t.Context(), offset)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if bytes.Equal(next, offset) {
+					return offset
+				}
+				offset = next
+			}
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			end := test.read(files.Rows("parts", dir, files.JSON, files.MemoryBound(bound)))
+			source := files.Rows("parts", dir, files.JSON, files.MemoryBound(bound))
+			parts := 0
+			var rows zset.Batch[row.Row]
+			if err := source.ReadChunked(t.Context(), nil, end, func(part dataflow.RowBatch) error {
+				parts++
+				if !part.Schema.Equal(all.Schema) {
+					t.Fatalf("part %d has schema %v, want %v", parts, part.Schema, all.Schema)
+				}
+				if most := bound / (len(goodLines(0, 1)) - 1); len(part.Rows) > most {
+					t.Fatalf("part %d has %d rows, more than the %d that fit the bound", parts, len(part.Rows), most)
+				}
+				rows = append(rows, part.Rows...)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if parts < size/bound || parts >= 60 {
+				t.Errorf("%d bytes in 60 files came in %d parts under a bound of %d", size, parts, bound)
+			}
+			if !slices.Equal(rows, all.Rows) {
+				t.Fatalf("the parts hold %d rows, want the same %d rows in order", len(rows), len(all.Rows))
+			}
+			again, err := source.Read(t.Context(), nil, end)
+			if err != nil || !again.Schema.Equal(all.Schema) || !slices.Equal(again.Rows, all.Rows) {
+				t.Fatalf("Read gives %d rows with schema %v (%v), want %d with %v", len(again.Rows), again.Schema, err, len(all.Rows), all.Schema)
+			}
+		})
+	}
+}
+
+func TestManySmallFilesOfATypedSourceAreReadInParts(t *testing.T) {
+	dir, bucket := localBucket(t)
+	for number := range 60 {
+		put(t, bucket, fmt.Sprintf("part-%03d.jsonl", number), goodLines(number*10, 10))
+	}
+	upto := latest(t, files.Source("parts", dir, format.JSONLines[pieceRow]()), nil)
+	source := files.Source("parts", dir, format.JSONLines[pieceRow](), files.MemoryBound(2<<10))
+	parts, seen := 0, 0
+	if err := source.(typed.ChunkedSource[pieceRow]).ReadChunked(t.Context(), nil, upto, func(part zset.Batch[pieceRow]) error {
+		parts++
+		for _, change := range part {
+			if change.Row.Number != seen {
+				t.Fatalf("row %d is %v", seen, change)
+			}
+			seen++
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if seen != 600 || parts < 3 || parts >= 60 {
+		t.Fatalf("%d rows came in %d parts", seen, parts)
 	}
 }
