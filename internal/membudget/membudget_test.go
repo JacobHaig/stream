@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"math/rand/v2"
-	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -66,7 +65,7 @@ func TestDivideRefusesALimitThatIsTooSmall(t *testing.T) {
 func TestEpochsWaitForStateAndForEachOther(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ledger := New(100)
-		first, second := ledger.Account(), ledger.Account()
+		first, second := ledger.Account(0), ledger.Account(0)
 		first.SetState(30)
 		second.SetState(20)
 		admit(t, first, 40)
@@ -105,13 +104,13 @@ func TestEpochsWaitForStateAndForEachOther(t *testing.T) {
 func TestStateOverTheLimitNeverStopsTheEpochs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ledger := New(100)
-		greedy := ledger.Account()
+		greedy := ledger.Account(0)
 		greedy.SetState(1000)
 		var group sync.WaitGroup
 		var mutex sync.Mutex
 		inside, done := 0, 0
 		for range 5 {
-			account := ledger.Account()
+			account := ledger.Account(0)
 			group.Go(func() {
 				for range 3 {
 					if _, err := account.Admit(t.Context(), 10); err != nil {
@@ -148,13 +147,13 @@ func TestStateOverTheLimitNeverStopsTheEpochs(t *testing.T) {
 func TestLargeEpochIsNotPassedOver(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ledger := New(100)
-		running := ledger.Account()
+		running := ledger.Account(0)
 		admit(t, running, 50)
 		var mutex sync.Mutex
 		var order []int64
 		var group sync.WaitGroup
 		for _, bytes := range []int64{95, 10, 20} {
-			account := ledger.Account()
+			account := ledger.Account(0)
 			group.Go(func() {
 				if _, err := account.Admit(t.Context(), bytes); err != nil {
 					t.Error(err)
@@ -186,7 +185,7 @@ func TestAskingForMoreNeverDeadlocks(t *testing.T) {
 		ledger := New(100)
 		var group sync.WaitGroup
 		for range 2 {
-			account := ledger.Account()
+			account := ledger.Account(0)
 			admit(t, account, 50)
 			group.Go(func() {
 				defer account.Close()
@@ -208,7 +207,7 @@ func TestAskingForMoreNeverDeadlocks(t *testing.T) {
 
 func TestAdmitAgainKeepsWhatIsEnough(t *testing.T) {
 	ledger := New(100)
-	account := ledger.Account()
+	account := ledger.Account(0)
 	admit(t, account, 60)
 	admit(t, account, 60)
 	admit(t, account, 10)
@@ -227,18 +226,18 @@ func TestAdmitAgainKeepsWhatIsEnough(t *testing.T) {
 func TestStoppedWaiterLeavesTheQueue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ledger := New(100)
-		running := ledger.Account()
+		running := ledger.Account(0)
 		admit(t, running, 50)
 		gone := errors.New("the pipeline was stopped")
 		ctx, cancel := context.WithCancelCause(t.Context())
 		refused := make(chan error, 1)
-		large := ledger.Account()
+		large := ledger.Account(0)
 		go func() {
 			_, err := large.Admit(ctx, 90)
 			refused <- err
 		}()
 		synctest.Wait()
-		small := ledger.Account()
+		small := ledger.Account(0)
 		let := make(chan struct{})
 		go func() {
 			admit(t, small, 50)
@@ -271,19 +270,18 @@ func TestNilAccountCountsNothing(t *testing.T) {
 }
 
 // Many pipelines with random needs, some of them stopped while they wait:
-// what is let in never passes the limit, everyone finishes, and nothing is
-// left over.
+// with every state within its share, what is held never passes the limit.
+// Everyone finishes, and nothing is left over.
 func TestRandomPipelines(t *testing.T) {
-	const limit = 1000
+	const pipelines, share, limit = 12, 50, 1000
 	ledger := New(limit)
 	var group sync.WaitGroup
-	for seed := range uint64(12) {
+	for seed := range uint64(pipelines) {
 		group.Go(func() {
 			random := rand.New(rand.NewPCG(seed, 99))
-			account := ledger.Account()
+			account := ledger.Account(share)
 			defer account.Close()
 			for range 300 {
-				account.SetState(random.Int64N(50))
 				ctx, cancel := context.WithCancel(t.Context())
 				if random.IntN(4) == 0 {
 					go cancel()
@@ -291,11 +289,7 @@ func TestRandomPipelines(t *testing.T) {
 				_, err := account.Admit(ctx, 1+random.Int64N(400))
 				cancel()
 				if err == nil {
-					// 12 states of at most 50 move while epochs run, so
-					// that much is allowed above what admission checked.
-					if usage := ledger.Usage(); usage.Held() > limit+12*50 {
-						t.Errorf("held %d of %d", usage.Held(), limit)
-					}
+					account.SetState(random.Int64N(share + 1))
 					account.Release()
 				}
 			}
@@ -309,7 +303,40 @@ func TestRandomPipelines(t *testing.T) {
 	if usage.Waits == 0 {
 		t.Error("nobody ever waited, so the test shows nothing")
 	}
-	if !slices.IsSorted([]int64{0, usage.Peak, limit + 12*50}) {
-		t.Errorf("peak %d", usage.Peak)
+	if usage.Peak > limit {
+		t.Errorf("held %d at the most, over the limit of %d", usage.Peak, limit)
 	}
+}
+
+// An epoch is let in with the room for its state to grow to its share, so
+// two pipelines that both start empty do not pass the limit later.
+func TestEpochHasRoomForItsState(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ledger := New(100)
+		first, second := ledger.Account(30), ledger.Account(30)
+		admit(t, first, 40)
+		let := make(chan struct{})
+		go func() {
+			admit(t, second, 20)
+			close(let)
+		}()
+		synctest.Wait()
+		if usage := ledger.Usage(); usage.Waiting != 1 || usage.Epochs != 70 {
+			t.Fatalf("beside an empty state that may grow: %+v", usage)
+		}
+		first.SetState(25)
+		if usage := ledger.Usage(); usage.State != 25 || usage.Epochs != 45 || usage.Waiting != 1 {
+			t.Errorf("as it grows within its share: %+v", usage)
+		}
+		first.SetState(45)
+		if usage := ledger.Usage(); usage.State != 45 || usage.Epochs != 40 {
+			t.Errorf("past its share: %+v", usage)
+		}
+		first.SetState(10)
+		first.Release()
+		<-let
+		if usage := ledger.Usage(); usage.State != 10 || usage.Epochs != 50 || usage.Peak != 85 {
+			t.Errorf("with the second let in: %+v", usage)
+		}
+	})
 }

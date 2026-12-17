@@ -27,7 +27,10 @@
 //     it never stops them.
 //   - State never waits. It is held between epochs, for as long as the
 //     pipeline lives, so waiting for another pipeline's could last for
-//     ever. Each pipeline has a share of its own instead.
+//     ever. Each pipeline has a share of its own instead, and an epoch is
+//     let in only with the room for its pipeline's state to grow to that
+//     share. State grows in no other way, so what is held stays within the
+//     limit as long as every state stays within its share.
 //
 // # What it is not
 //
@@ -129,7 +132,8 @@ func New(limit int64) *Ledger { return &Ledger{limit: limit} }
 type Usage struct {
 	Limit int64
 	// State and Epochs are what is held now, by the pipelines' keyed
-	// state and by their running epochs.
+	// state and by their running epochs: their rows, and the room for the
+	// state they may add.
 	State, Epochs int64
 	// Running is how many epochs are let in now, and Waiting how many are
 	// not.
@@ -157,8 +161,8 @@ func (ledger *Ledger) Usage() Usage {
 		Peak: ledger.peak, Waits: ledger.waits, Waited: ledger.waited}
 }
 
-// Account opens the account of one pipeline.
-func (ledger *Ledger) Account() *Account { return &Account{ledger: ledger} }
+// Account opens the account of a pipeline whose state has that share.
+func (ledger *Ledger) Account(share int64) *Account { return &Account{ledger: ledger, share: share} }
 
 // fits reports whether an epoch may be let in now. The caller holds the
 // mutex.
@@ -192,8 +196,10 @@ func (ledger *Ledger) advance() {
 // without a limit: it lets everything in and counts nothing.
 type Account struct {
 	ledger *Ledger
+	share  int64 // how much the state may grow to
 	state  int64
-	epoch  int64
+	epoch  int64 // the rows of the epoch
+	room   int64 // the part of the share the state does not hold yet, while inside
 	inside bool
 }
 
@@ -214,14 +220,15 @@ func (account *Account) Admit(ctx context.Context, bytes int64) (time.Duration, 
 		return 0, context.Cause(ctx)
 	}
 	ledger := account.ledger
+	room := max(account.share-account.state, 0)
 	ledger.mutex.Lock()
-	if len(ledger.queue) == 0 && ledger.fits(bytes) {
-		ledger.enter(bytes)
-		account.epoch, account.inside = bytes, true
+	if len(ledger.queue) == 0 && ledger.fits(bytes+room) {
+		ledger.enter(bytes + room)
+		account.epoch, account.room, account.inside = bytes, room, true
 		ledger.mutex.Unlock()
 		return 0, nil
 	}
-	waiting := &waiter{bytes: bytes, let: make(chan struct{})}
+	waiting := &waiter{bytes: bytes + room, let: make(chan struct{})}
 	ledger.queue = append(ledger.queue, waiting)
 	ledger.waits++
 	ledger.mutex.Unlock()
@@ -238,13 +245,13 @@ func (account *Account) Admit(ctx context.Context, bytes int64) (time.Duration, 
 	defer ledger.mutex.Unlock()
 	ledger.waited += took
 	if stopped == nil {
-		account.epoch, account.inside = bytes, true
+		account.epoch, account.room, account.inside = bytes, room, true
 		return took, nil
 	}
 	if place := slices.Index(ledger.queue, waiting); place >= 0 {
 		ledger.queue = slices.Delete(ledger.queue, place, place+1)
 	} else { // let in at the moment it gave up
-		ledger.epochs -= bytes
+		ledger.epochs -= waiting.bytes
 		ledger.running--
 	}
 	ledger.advance() // the epochs behind it may fit
@@ -260,9 +267,9 @@ func (account *Account) Release() {
 	ledger := account.ledger
 	ledger.mutex.Lock()
 	defer ledger.mutex.Unlock()
-	ledger.epochs -= account.epoch
+	ledger.epochs -= account.epoch + account.room
 	ledger.running--
-	account.epoch, account.inside = 0, false
+	account.epoch, account.room, account.inside = 0, 0, false
 	ledger.advance()
 }
 
@@ -277,6 +284,11 @@ func (account *Account) SetState(bytes int64) {
 	defer ledger.mutex.Unlock()
 	ledger.state += bytes - account.state
 	account.state = bytes
+	if account.inside {
+		room := max(account.share-bytes, 0)
+		ledger.epochs += room - account.room
+		account.room = room
+	}
 	ledger.mark()
 	ledger.advance()
 }
