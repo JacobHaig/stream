@@ -52,7 +52,7 @@ function fixtureClock() {
   return clockP;
 }
 
-export async function get(path, { maxAge = 0 } = {}) {
+export async function get(path, { maxAge = 0, signal } = {}) {
   if (FIXTURES) await fixtureClock();
   const c = cache.get(path);
   if (c && Date.now() - c.t < maxAge) return c.data;
@@ -62,7 +62,7 @@ export async function get(path, { maxAge = 0 } = {}) {
   if (tk && !FIXTURES) headers.Authorization = 'Bearer ' + tk;
   let res;
   try {
-    res = await fetch(url, { headers, cache: 'no-store' });
+    res = await fetch(url, { headers, signal, cache: 'no-store' });
   } catch (e) {
     throw new APIError(0, 'cannot reach the server: ' + e.message, path);
   }

@@ -527,6 +527,11 @@ pre.code.ed-sql { border: 0; border-radius: 0; margin: 0; padding: var(--space-5
 .ed-changes { padding: var(--space-4) var(--space-5); overflow-wrap: anywhere; font-size: var(--text-sm); }
 .ed-change-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-3); }
 .ed-changes [role="status"] { flex: 1 1 160px; }
+.ed-changes > div:not(:first-child, :empty) { margin-top: var(--space-3); }
+.ed-changes #ed-deploy-note { font-size: var(--text-xs); }
+.ed-changes .ed-diff summary { cursor: pointer; color: var(--accent); }
+.ed-changes .ed-diff li { margin-top: var(--space-2); padding-top: 0; border: none; }
+.ed-changes :is(button, summary, a) { scroll-margin-top: 48px; }
 .ed-changes:focus-visible { outline-offset: calc(-1 * var(--focus-ring-width)); }
 .ed-breaking { color: var(--status-error-fg); }
 .ed-changes ul { list-style: none; margin: 0; padding: 0; }
@@ -577,6 +582,9 @@ pre.code.ed-sql { border: 0; border-radius: 0; margin: 0; padding: var(--space-5
   .ed-page > .toolbar { gap: var(--space-3); padding: var(--space-4); }
   .ed-page > .toolbar .spacer { flex-basis: 100%; }
   .ed-page > .toolbar .btn { padding: 0 var(--space-3); flex: 1; }
+  .ed-page > .warn-box { flex-direction: column; gap: var(--space-2); }
+  .ed-changes .btn, .ed-page > .warn-box .btn { flex: 1; min-height: 44px; }
+  .ed-changes [role="status"] { flex-basis: 100%; }
   .ed-page > .toolbar .btn svg { display: none; }
   .ed-new { align-items: stretch; flex-direction: column; }
   .ed-panel-actions { flex-wrap: wrap; }

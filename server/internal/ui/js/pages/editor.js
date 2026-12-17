@@ -22,13 +22,16 @@ export async function mount(ctx) {
   if (api.FIXTURES) {
     return { el: h('div', { class: 'empty-state' }, 'Open a live project to edit this pipeline.') };
   }
-  setCatalog(await api.get('/api/editor/catalog'));
+  const catalog = await api.get('/api/editor/catalog');
+  setCatalog(catalog);
+  const deployable = catalog.deployable === true && editable();
   const loaded = await api.get('/api/editor/document/' + encodeURIComponent(pipeline));
   const { revision: opened = '', ...document } = loaded;
   let revision = opened;
   let savedText = JSON.stringify(document);
   let saving = false;
   let incoming = null;
+  let destroyed = false;
 
   const el = h('div', { class: 'ed-page' });
   const status = h('span', { class: 'ed-status', id: 'ed-status', role: 'status' }, '');
@@ -179,7 +182,9 @@ export async function mount(ctx) {
   const panel = createPanel(panelHost, {
     onField(id, field, value) {
       const node = nodeById(canvas.state.doc, id);
-      if (!node) return;
+      // Moving focus to Changes can fire change after the last input.
+      // A duplicate notification must not cancel the check we just started.
+      if (!node || node.fields[field] === value) return;
       if (!typingNode || typingNode !== id + '.' + field) {
         canvas.recordField(id, field, node.fields[field] || '');
         typingNode = id + '.' + field;
@@ -216,7 +221,7 @@ export async function mount(ctx) {
   bar.querySelector('#ed-redo-btn').addEventListener('click', () => canvas.redo());
   bar.querySelector('#ed-tidy-btn').addEventListener('click', () => canvas.tidy());
   bar.querySelector('#ed-fit-btn').addEventListener('click', () => canvas.fit());
-  saveButton.addEventListener('click', save);
+  saveButton.addEventListener('click', () => save(false));
   saveButton.disabled = !editable();
   if (!editable()) saveButton.title = 'This server has no project folder to save into.';
 
@@ -298,8 +303,18 @@ export async function mount(ctx) {
     // results to grow without scrolling again when a slow check returns.
     changes.el.focus({ preventScroll: true });
     bottom.scrollIntoView({ block: window.matchMedia('(max-width: 1050px)').matches ? 'center' : 'nearest' });
-  });
+  }, deployable ? {
+    deploy: () => save(true),
+    saved: () => JSON.parse(savedText),
+    conflicted: () => !conflict.hidden,
+  } : null);
   saveButton.before(changes.button);
+  el.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) changes.button.click();
+  }, true);
   const panels = { sql: sqlBox, rows: rowsBox, changes: changes.el };
   function show(next) {
     tab = next;
@@ -357,6 +372,7 @@ export async function mount(ctx) {
   function showConflict() {
     conflict.hidden = false;
     saveButton.disabled = true;
+    changes.invalidate('This pipeline changed on disk. Download your draft before reloading.');
     say('Changes on disk');
   }
 
@@ -377,31 +393,53 @@ export async function mount(ctx) {
     if (!sql) toast('SQL unavailable. Downloaded the canvas as JSON.');
   }
 
-  async function save() {
-    if (saving || !conflict.hidden || !editable()) return;
+  async function save(deploy) {
+    if (destroyed || saving || !conflict.hidden || !editable()) return;
+    const submitted = JSON.stringify(canvas.state.doc);
+    if (deploy && (!deployable || !changes.checked(submitted))) return;
     saving = true;
     saveButton.disabled = reload.disabled = true;
-    const submitted = JSON.stringify(canvas.state.doc);
+    changes.busy(true);
     try {
-      const saved = await api.post('/api/editor/save', {
-        document: canvas.state.doc,
-        base_revision: revision,
+      if (deploy) {
+        await changes.prepare();
+        // The user can still edit while we look up the current update.
+        if (destroyed || incoming || !changes.checked(JSON.stringify(canvas.state.doc))) {
+          changes.invalidate(incoming ? 'The saved version changed. Reload before deploying.' : 'Draft changed. Check changes again.');
+          return;
+        }
+      } else {
+        changes.invalidate('Check changes again after saving.');
+      }
+      const saved = await api.post(deploy ? '/api/editor/deploy' : '/api/editor/save', {
+        document: canvas.state.doc, base_revision: revision,
       });
-      toast('Saved ' + saved.path);
+      if (destroyed) return;
+      if (!saved.revision || !saved.path || (deploy && saved.pipeline !== pipeline)) {
+        throw new Error('Unexpected response. Verify the saved version before retrying.');
+      }
       revision = saved.revision;
       savedText = submitted;
-      conflict.hidden = true;
-      say(dirty() ? 'Newer edits are unsaved' : 'Saved to ' + saved.path);
+      const message = deploy ? 'Deployed ' + pipeline + '. Update requested.' : 'Saved ' + saved.path;
+      toast(message);
+      say(dirty() ? 'Newer edits are unsaved' : message);
       if (!dirty()) showSQL(saved.sql);
+      if (deploy) changes.accepted(saved.path);
     } catch (error) {
+      if (destroyed) return;
       if (error.status === 412) {
         showConflict();
+        download.focus();
+      } else if (deploy) {
+        changes.failed(error);
+        say('Deployment not confirmed. See Changes.');
       } else if (error.status === 409) {
         say('Fix the problems before saving.');
         toast(error.message, true);
       } else toast('Could not save: ' + error.message, true);
     } finally {
       saving = false;
+      changes.busy(false);
       saveButton.disabled = !conflict.hidden;
       reload.disabled = false;
       if (incoming && incoming !== revision) showConflict();
@@ -427,6 +465,12 @@ export async function mount(ctx) {
 
   return {
     el,
-    destroy() { window.removeEventListener('beforeunload', warnBeforeLeaving); rows.destroy(); changes.destroy(); if (events) events.close(); },
+    destroy() {
+      destroyed = true;
+      window.removeEventListener('beforeunload', warnBeforeLeaving);
+      rows.destroy();
+      changes.destroy();
+      events?.close();
+    },
   };
 }
