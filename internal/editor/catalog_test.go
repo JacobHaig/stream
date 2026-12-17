@@ -31,6 +31,11 @@ func TestRegistryRoundTrip(t *testing.T) {
 		&Node{NodeID: "manual", Kind: "read_manual", Fields: fieldsOf("csv", "country,amount\nNO,900\n")},
 		&Node{NodeID: "lookup", Kind: "streaming_table", Fields: fieldsOf("name", "rates")})
 	doc.Edges = append(doc.Edges, Edge{"catalog", "rows", "copy", "rows"}, Edge{"manual", "rows", "lookup", "rows"})
+	doc.Nodes = append(doc.Nodes,
+		&Node{NodeID: "projected", Kind: "project", Fields: fieldsOf("projections", "nodeID AS ref")},
+		&Node{NodeID: "unique_rows", Kind: "distinct", Fields: fieldsOf()},
+		&Node{NodeID: "unique_refs", Kind: "materialized_view", Fields: fieldsOf("name", "unique_refs")})
+	doc.Edges = append(doc.Edges, Edge{"raw", "rows", "projected", "rows"}, Edge{"projected", "rows", "unique_rows", "rows"}, Edge{"unique_rows", "rows", "unique_refs", "rows"})
 	before, err := CompileDraft(t.Context(), doc, Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -91,7 +96,7 @@ func TestRegistryRoundTrip(t *testing.T) {
 				t.Errorf("missing field %s.%s", kind.Name, field.Name)
 			}
 			switch field.Type {
-			case FieldChoice, FieldNumber, FieldExpression, FieldColumns, FieldAggregates, FieldText, FieldTableName, FieldFolder, FieldCatalogTable, FieldManualCSV, FieldKafkaConnection:
+			case FieldChoice, FieldNumber, FieldExpression, FieldColumns, FieldAggregates, FieldText, FieldTableName, FieldFolder, FieldCatalogTable, FieldManualCSV, FieldKafkaConnection, FieldProjections:
 			default:
 				t.Errorf("unhandled control %s", field.Type)
 			}
