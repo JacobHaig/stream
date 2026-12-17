@@ -106,21 +106,22 @@ export function fmtShortDur(d) {
   return `${Math.floor(hh / 24)}d`;
 }
 
+// Reuse the locale and time zone lookup across table cells and chart ticks.
+const hours = { hour: '2-digit', minute: '2-digit', hour12: false };
+const minutes = new Intl.DateTimeFormat(undefined, hours);
+const seconds = new Intl.DateTimeFormat(undefined, { ...hours, second: '2-digit' });
+const day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+
 export function fmtTime(t, withDate) {
-  const ms = toMs(t);
-  if (ms == null) return '—';
-  const d = new Date(ms);
-  const time = d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
-  if (!withDate) return time;
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' ' + time;
+  const stamp = toMs(t);
+  if (stamp == null) return '—';
+  const time = seconds.format(stamp);
+  return withDate ? day.format(stamp) + ' ' + time : time;
 }
 
-export function fmtClock(ms, spanMs) {
-  const d = new Date(ms);
-  if (spanMs > 2 * 86400000) return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-  const o = { hour: '2-digit', minute: '2-digit', hour12: false };
-  if (spanMs < 5 * 60000) o.second = '2-digit';
-  return d.toLocaleTimeString(undefined, o);
+export function fmtClock(stamp, spanMs) {
+  if (spanMs > 2 * 86400000) return day.format(stamp);
+  return (spanMs < 5 * 60000 ? seconds : minutes).format(stamp);
 }
 
 // ---- numbers ---------------------------------------------------------------
