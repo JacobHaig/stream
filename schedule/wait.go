@@ -1,6 +1,14 @@
 package schedule
 
-import "time"
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/uhstray-io/stream/freshness"
+	"github.com/uhstray-io/stream/observe"
+)
 
 // Limits of the cron gap search: enough steps for a dense expression to
 // show its longest gap, and enough span for a sparse one (monthly, yearly)
@@ -74,4 +82,115 @@ func largestCronGap(cron *Cron, from time.Time) (gap time.Duration, forever bool
 		return 0, true // it matches once and never again
 	}
 	return gap, false
+}
+
+// TableFreshness describes a declaration after the whole pipeline has
+// picked its trigger. A mode on one table affects every table's wait.
+type TableFreshness struct {
+	Table       string
+	Declaration freshness.Declaration
+	pipeline    string
+	wait        time.Duration
+	forever     bool
+	inputs      []string
+}
+
+// WorstWait describes the longest the trigger can leave input unread.
+func (entry TableFreshness) WorstWait() string {
+	if entry.forever {
+		return "ever (it only runs when asked)"
+	}
+	return entry.wait.String()
+}
+
+// PlanFreshness resolves a pipeline's declarations without registering it
+// with a service. It uses the same mode selection as Service.Add.
+func PlanFreshness(info *observe.PipelineInfo, trigger Trigger, defaults freshness.Declaration) ([]TableFreshness, error) {
+	plan, err := resolveDeclarations(info, trigger, defaults)
+	if err != nil {
+		return nil, err
+	}
+	return plan.declarations(0), nil
+}
+
+func (plan freshnessPlan) declarations(idle time.Duration) []TableFreshness {
+	if len(plan.tables) == 0 {
+		return nil
+	}
+	wait, forever := plan.trigger.WorstWait(idle)
+	for index := range plan.tables {
+		entry := &plan.tables[index]
+		entry.Declaration.Mode, entry.Declaration.Every = plan.mode, plan.every
+		entry.wait, entry.forever = wait, forever
+	}
+	return plan.tables
+}
+
+// CheckFreshness checks the registered pipelines with the service's trigger
+// overrides and continuous idle time, before any updates run.
+func (service *Service) CheckFreshness() (warnings []string, err error) {
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	var tables []TableFreshness
+	for _, pipeline := range service.pipes {
+		plan, err := resolveDeclarations(pipeline.info, pipeline.configured, pipeline.fresh)
+		if err != nil {
+			return nil, err
+		}
+		tables = append(tables, plan.declarations(service.cfg.idle)...)
+	}
+	return CheckFreshness(tables)
+}
+
+// CheckFreshness compares each bound with its trigger and its upstream
+// promises. Supply all pipelines together, in the desired diagnostic order.
+func CheckFreshness(tables []TableFreshness) (warnings []string, err error) {
+	var errs []error
+	declared := make(map[string]*TableFreshness, len(tables))
+	for index := range tables {
+		entry := &tables[index]
+		if entry.Declaration.Bounded() {
+			declared[entry.Table] = entry
+		}
+	}
+	for index := range tables {
+		entry := &tables[index]
+		if !entry.Declaration.Bounded() {
+			continue
+		}
+		report := func(message string) {
+			if entry.Declaration.Fails() {
+				errs = append(errs, errors.New(message))
+			} else {
+				warnings = append(warnings, message)
+			}
+		}
+		possible, warning := entry.Declaration.Achievable(entry.wait, entry.forever)
+		switch {
+		case !possible:
+			report(fmt.Sprintf("pipeline %s, table %s: freshness error_after %s cannot be met: "+
+				"the trigger leaves input unread for %s. Choose a shorter interval or raise error_after.",
+				entry.pipeline, entry.Table, entry.Declaration.ErrorAfter, entry.WorstWait()))
+		case warning:
+			warnings = append(warnings, fmt.Sprintf("pipeline %s, table %s: freshness warn_after %s is not met by the trigger alone: "+
+				"it leaves input unread for %s, so the table sits at the warning level on a quiet schedule",
+				entry.pipeline, entry.Table, entry.Declaration.WarnAfter, entry.WorstWait()))
+		}
+		// The downstream promise has to allow for both the upstream
+		// promise and the wait before this pipeline can read the result.
+		for _, input := range entry.inputs {
+			upstream := declared[strings.TrimPrefix(input, "source:")]
+			if upstream == nil || upstream.Table == entry.Table {
+				continue
+			}
+			least := upstream.Declaration.ErrorAfter + entry.wait
+			if entry.Declaration.ErrorAfter < least {
+				report(fmt.Sprintf("pipeline %s, table %s: freshness error_after %s is shorter than what %s.%s promises (%s) plus this table's own wait (%s): "+
+					"a table cannot be fresher than what it reads, so the bound needs to be at least %s",
+					entry.pipeline, entry.Table, entry.Declaration.ErrorAfter, upstream.pipeline, upstream.Table,
+					upstream.Declaration.ErrorAfter, entry.WorstWait(), least))
+			}
+		}
+	}
+	return warnings, errors.Join(errs...)
 }

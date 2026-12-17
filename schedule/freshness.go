@@ -57,46 +57,67 @@ type freshTable struct {
 	failedAt map[string]time.Time
 }
 
-// applyFreshness validates the pipeline's declaration and the freshness
-// properties of its tables, and lets a declared mode take the triggering
-// over. A pipeline that declares nothing keeps its trigger untouched and
-// costs nothing more than before.
+// FreshnessError marks a malformed declaration or conflicting modes.
+type FreshnessError struct{ error }
+
+func (problem *FreshnessError) Unwrap() error { return problem.error }
+
+// applyFreshness sets the trigger without enforcing feasibility. Checking
+// upstream promises needs all pipelines, which Add has not seen yet.
 func (pipeline *pipe) applyFreshness() error {
-	if err := pipeline.fresh.Validate(); err != nil {
-		return fmt.Errorf("schedule: pipeline %s: %w", pipeline.name, err)
+	plan, err := resolveDeclarations(pipeline.info, pipeline.trig, pipeline.fresh)
+	if err != nil {
+		return &FreshnessError{err}
 	}
-	mode, every := pipeline.fresh.Mode, pipeline.fresh.Every
+	pipeline.trig, pipeline.deferred = plan.trigger, plan.mode == freshness.ModeDeferred
+	return nil
+}
+
+type freshnessPlan struct {
+	trigger Trigger
+	mode    freshness.Mode
+	every   time.Duration
+	tables  []TableFreshness
+}
+
+// Explicit table modes override the pipeline default and must agree with
+// each other. Resolve the trigger only after seeing the last table.
+func resolveDeclarations(pipeline *observe.PipelineInfo, trigger Trigger, defaults freshness.Declaration) (freshnessPlan, error) {
+	plan := freshnessPlan{trigger: trigger, mode: defaults.Mode, every: defaults.Every}
+	if err := defaults.Validate(); err != nil {
+		return plan, fmt.Errorf("schedule: pipeline %s: %w", pipeline.Name, err)
+	}
 	owner := ""
-	for _, info := range pipeline.info.Tables {
-		own, err := freshness.FromProperties(info.Properties)
+	for _, info := range pipeline.Tables {
+		properties, err := freshness.FromProperties(info.Properties)
 		if err != nil {
-			return fmt.Errorf("schedule: pipeline %s, table %s: %w", pipeline.name, info.Name, err)
+			return plan, fmt.Errorf("schedule: pipeline %s, table %s: %w", pipeline.Name, info.Name, err)
 		}
-		declaration := resolveFreshness(info, own, pipeline.fresh)
-		// A mode the pipeline declares is already in mode and every, so only
-		// one this table states itself can disagree with another table's.
-		own = freshness.Resolve(info.Freshness, own)
+		declaration := resolveFreshness(info, properties, defaults)
 		if err := declaration.Validate(); err != nil {
-			return fmt.Errorf("schedule: pipeline %s, table %s: %w", pipeline.name, info.Name, err)
+			return plan, fmt.Errorf("schedule: pipeline %s, table %s: %w", pipeline.Name, info.Name, err)
 		}
+		if declaration.Declared() {
+			plan.tables = append(plan.tables, TableFreshness{pipeline: pipeline.Name, Table: info.Name,
+				Declaration: declaration, inputs: info.Inputs})
+		}
+		own := freshness.Resolve(info.Freshness, properties)
 		if own.Mode == freshness.ModeNone {
 			continue
 		}
-		if owner != "" && (own.Mode != mode || own.Every != every) {
-			return fmt.Errorf("schedule: pipeline %s: tables %s and %s declare different freshness modes (%s and %s); "+
-				"a mode triggers the whole pipeline, so declare one mode for it", pipeline.name, owner, info.Name, mode, own.Mode)
+		if owner != "" && (own.Mode != plan.mode || own.Every != plan.every) {
+			return plan, fmt.Errorf("schedule: pipeline %s: tables %s and %s declare different freshness modes (%s and %s); "+
+				"a mode triggers the whole pipeline, so declare one mode for it", pipeline.Name, owner, info.Name, plan.mode, own.Mode)
 		}
-		mode, every, owner = own.Mode, own.Every, info.Name
+		plan.mode, plan.every, owner = own.Mode, own.Every, info.Name
 	}
-	switch mode {
+	switch plan.mode {
 	case freshness.ModeEager:
-		pipeline.trig = OnArrival(0, 0)
+		plan.trigger = OnArrival(0, 0)
 	case freshness.ModeDeferred:
-		pipeline.trig, pipeline.deferred = Every(every), true
-	default:
-		return nil
+		plan.trigger = Every(plan.every)
 	}
-	return nil
+	return plan, nil
 }
 
 // newFreshChecker returns the checker for the service's declared tables,
