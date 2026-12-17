@@ -210,7 +210,15 @@ The Changes tab lists what the engine would do for each output compared
 with the latest committed checkpoint. Select a table name to find its
 step on the canvas. Editing the draft clears the result. Checking leaves
 the project and running service unchanged. **Save as SQL** writes the
-project files. Restart the service to load the new definition.
+project files. Restart the service to load a save made this way.
+
+For a running SQL pipeline with a repeating trigger and one editable
+file named `name/name.sql`, choose **Deploy** after checking the draft.
+The service checks the revision again, writes the SQL, replaces the running
+definition and requests an update. Follow the linked update to see whether
+it completed. A failed update leaves the new definition in place.
+If another tab saved first, download your draft before reloading.
+Use one service to edit a project. Separate processes do not share a lock.
 
 ## Run it as a service
 
