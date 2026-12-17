@@ -35,12 +35,13 @@ window.fetch = async (path, options) => {
     default:
       lookups.push(path);
       if (!path.startsWith('/api/pipelines/orders/updates/')) throw Error('Unexpected request ' + path);
-      return Response.json(await detail);
+      return detail instanceof Response ? detail : Response.json(await detail);
   }
 };
 
 const streams = new Map();
 window.EventSource = class extends EventTarget {
+  static CLOSED = 2;
   constructor(path) { super(); streams.set(path, this); }
   close() {}
 };
@@ -64,8 +65,9 @@ function assert(ok, message) {
   if (!ok) throw Error(message);
 }
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
-async function until(condition) {
-  for (let i = 0; i < 100; i++) {
+async function until(condition, timeout = 2000) {
+  const deadline = performance.now() + timeout;
+  while (performance.now() < deadline) {
     if (condition()) return;
     await tick();
   }
@@ -84,7 +86,103 @@ function edit(value) {
   input.dispatchEvent(new Event('input'));
 }
 
+async function submit(reply, snapshot) {
+  await check();
+  deploy = () => Response.json(reply);
+  detail = snapshot;
+  button().click();
+  await until(() => !find('#ed-check-btn').disabled);
+}
+
+async function outcomes() {
+  await open(true);
+  for (const reply of [{ ...accepted, pipeline: 'other' },
+    ...[undefined, Number('9007199254740993'), '0', '-1', '1e2', '01'].map(update_id => ({ ...saved, update_id }))]) {
+    await submit(reply);
+    assert(button().disabled && changes().textContent.includes('Unexpected response'), 'Require an exact deployment identity');
+    assert(!lookups.length && calls.at(-1).body.base_revision === 'original', 'Do not guess or advance the revision');
+  }
+
+  for (const [id, state, label] of [['20', 'completed', 'Completed'], ['21', 'canceled', 'Canceled'],
+    ['22', 'failed', 'Failed'], ['23', 'waiting', 'Waiting']]) {
+    const error = state === 'failed' ? 'Source missing' : '';
+    await submit({ ...saved, update_id: id }, { pipeline, id, state, error,
+      flows: [{ table, decision: { kind: 'unchanged', reason: 'From detail' } }] });
+    await until(() => changes().textContent.includes('From detail'));
+    assert(changes().textContent.includes(label) && changes().textContent.includes(error), 'Already ' + state);
+    assert(changes().textContent.includes('Deployed ' + saved.path), 'Keep deployment separate from run status');
+    assert(lookups.at(-1) === '/api/pipelines/orders/updates/' + id, 'Read the returned update directly');
+  }
+}
+
+async function recovery() {
+  await open(true);
+  const id = '9007199254740993';
+  const neighbor = '9007199254740992';
+  const slow = Promise.withResolvers();
+  await submit({ ...saved, update_id: id }, slow.promise);
+  assert(lookups.join() === '/api/pipelines/orders/updates/' + id, 'Do not round the detail URL');
+  assert(find('#ed-changes a').hash === '#/update/orders/' + id, 'Link the exact update before detail arrives');
+  emit('update', { id, state: 'running' });
+  emit('update', { id, state: 'queued' });
+  emit('event', { type: 'table_decision', update_id: id, table, decision: 'schema_grew' });
+  for (const other of [{ pipeline: 'other', id }, { pipeline, id: neighbor }, { pipeline, id: '9007199254740994' }]) {
+    emit('update', { ...other, cause: 'schedule', state: 'completed' });
+    emit('event', { type: 'table_decision', pipeline: other.pipeline, update_id: other.id, table, decision: 'breaking' });
+  }
+  await until(() => find('.ed-node .dec-schema_grew'));
+  assert(changes().textContent.includes('Running') && lookups.length === 1, 'Ignore competing runs and replayed starts');
+  assert(changes().scrollWidth <= changes().clientWidth, 'Large ID fits the panel');
+
+  detail = { pipeline, id: neighbor, state: 'completed' };
+  emit('reset', {});
+  await tick();
+  assert(lookups.length === 2 && changes().textContent.includes('Running'), 'Reject detail for another update');
+  detail = { pipeline: 'other', id, state: 'completed' };
+  emit('reset', {});
+  await tick();
+  assert(changes().textContent.includes('Running'), 'Reject detail for another pipeline');
+
+  const stream = streams.get('/api/events');
+  stream.onerror();
+  detail = { pipeline, id, state: 'canceled', flows: [{ table, decision: { kind: 'new', reason: 'Missed decision' } }] };
+  stream.onopen();
+  await until(() => changes().textContent.includes('Missed decision'));
+  slow.resolve({ pipeline, id, state: 'running', flows: [{ table, decision: { kind: 'breaking' } }] });
+  await tick();
+  await new Promise(requestAnimationFrame);
+  assert(changes().textContent.includes('Canceled') && find('.ed-node .dec-new'), 'Reconnect beats late detail');
+
+  await submit(accepted, Response.json({ error: 'Unavailable' }, { status: 503 }));
+  await until(() => changes().textContent.includes('Retrying'));
+  assert(changes().textContent.includes('Deployed ' + saved.path), 'A failed lookup does not undo deployment');
+  stream.readyState = EventSource.CLOSED;
+  stream.onerror();
+  await until(() => streams.get('/api/events') !== stream, 4000);
+  detail = { pipeline, id: '10', state: 'failed', error: 'Lost final event' };
+  streams.get('/api/events').onopen();
+  await until(() => changes().textContent.includes('Lost final event'));
+
+  const stale = Promise.withResolvers();
+  await submit({ ...saved, update_id: '11' }, stale.promise);
+  await check();
+  stale.resolve({ pipeline, id: '11', state: 'failed', error: 'Stale failure',
+    flows: [{ table, decision: { kind: 'breaking' } }] });
+  await tick();
+  await new Promise(requestAnimationFrame);
+  assert(!changes().textContent.includes('Stale failure') && find('.ed-node .dec-recompute'), 'New comparison replaces the watch');
+
+  await submit({ ...saved, update_id: '12' }, { pipeline, id: '12', state: 'running' });
+  await until(() => changes().textContent.includes('Running'));
+  detail = { pipeline, id: '12', state: 'completed' };
+  await until(() => changes().textContent.includes('Completed'), 10000);
+}
+
 async function test() {
+  catalog.editable = false;
+  await open(true);
+  assert(!button() && find('#ed-save-btn').disabled, 'Deployment also requires editing');
+  catalog.editable = true;
   for (const capability of [undefined, false, 'true']) {
     await open(capability);
     await check();
@@ -142,8 +240,11 @@ async function test() {
   await until(() => !find('#ed-check-btn').disabled);
   await until(() => find('.ed-node .dec-schema_grew'));
   assert(changes().textContent.includes('Running') && lookups.join() === '/api/pipelines/orders/updates/10', 'Capture fast updates');
+  detail = { pipeline, id: '10', state: 'failed', error: 'Read failed',
+    flows: [{ table, decision: { kind: 'recompute', reason: 'From final detail' } }] };
   emit('update', { id: '10', state: 'failed', error: 'Read failed' });
   emit('update', { id: '11', state: 'completed' });
+  await until(() => changes().textContent.includes('From final detail'));
   assert(changes().textContent.includes('Read failed') && button().disabled, 'Keep the observed outcome');
   await check();
   deploy = () => Response.json({ error: 'Column removed' }, { status: 409 });
@@ -152,10 +253,16 @@ async function test() {
   assert(calls.at(-1).body.base_revision === 'deployed', 'Use accepted revision');
   assert(button().disabled && changes().textContent.includes('Column removed'), 'Show deployment refusal');
   await check();
+  deploy = () => Response.json({ error: 'Rollback failed. Check orders.sql before retrying.' }, { status: 500 });
+  button().click();
+  await until(() => !find('#ed-check-btn').disabled);
+  assert(button().disabled && changes().textContent.includes('Rollback failed'), 'Preserve rollback errors');
+  await check();
   deploy = () => Response.json({ error: 'Stale' }, { status: 412 });
   button().click();
   await until(() => !find('#ed-check-btn').disabled);
   assert(!find('.warn-box').hidden && find('#ed-save-btn').disabled, 'Offer conflict recovery');
+  assert(changes().textContent.includes('Stale'), 'Show the conflict reason');
   assert(document.activeElement.textContent === 'Download draft', 'Focus draft recovery');
   assert(document.documentElement.scrollWidth <= innerWidth, 'Conflict recovery fits the screen');
   await check();
@@ -177,17 +284,22 @@ async function test() {
   button().click();
   await until(() => calls.length === 2);
   edit('during_post');
-  detail = { pipeline, id: '12', state: 'running' };
+  detail = { pipeline, id: '12', state: 'running', flows: [{ table, decision: { kind: 'new' } }] };
   late.resolve(Response.json({ ...saved, update_id: '12' }));
   await until(() => !find('#ed-check-btn').disabled);
   emit('update', { id: '12', state: 'running' });
-  assert(changes().textContent.includes('Running') && !find('.ed-decision'), 'Follow the update without stale badges');
+  await new Promise(requestAnimationFrame);
+  assert(changes().textContent.includes('Running') && !find('.ed-decision') && !find('#ed-changes li'),
+    'Follow the update without stale badges');
   assert(find('#ed-status').textContent.includes('unsaved') && button().disabled, 'Keep newer edits dirty');
   await check();
   deploy = () => { throw Error('Offline'); };
   button().click();
   await until(() => !find('#ed-check-btn').disabled);
+  assert(calls.at(-1).body.document.nodes[0].fields.name === 'during_post', 'Keep edits made during deployment');
   assert(button().disabled && changes().textContent.includes('Offline'), 'Report an uncertain outcome');
+  await outcomes();
+  await recovery();
   page.destroy();
 }
 
