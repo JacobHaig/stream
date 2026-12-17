@@ -83,7 +83,8 @@ type Defaults struct {
 	Ingestion config.Ingestion
 }
 
-func (defaults Defaults) readOptions() ([]stream.ReadOption, error) {
+// ReadOptions returns the file source defaults shared by loaded SQL and editor drafts.
+func (defaults Defaults) ReadOptions() ([]stream.ReadOption, error) {
 	var options []stream.ReadOption
 	if defaults.SchemaEvolution != "" {
 		mode, err := row.ParseEvolution(defaults.SchemaEvolution)
@@ -244,7 +245,7 @@ func Load(o Options, specs []Spec) (*Project, error) {
 	}
 	reads := map[string][]stream.ReadOption{}
 	for _, spec := range specs {
-		options, err := spec.Defaults.readOptions()
+		options, err := spec.Defaults.ReadOptions()
 		if err != nil {
 			return nil, fmt.Errorf("pipeline %s: %w", spec.Name, err)
 		}
