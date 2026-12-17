@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/uhstray-io/stream/internal/nodemem"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/zset"
@@ -57,13 +58,28 @@ type Staged struct {
 	adds []AddFile
 	// written is every file this epoch has put in the table's folder and
 	// not deleted again, named by the commit or not.
-	written []string
+	written map[string]bool
 	totals  counts
 	// mixed is set when one commit could name a row both added and
 	// removed, or held once as an Int and once as a Float: the files are
 	// then merged before they are named.
 	mixed bool
 	done  bool
+
+	// isNew is false when the table had this epoch before it was staged.
+	isNew bool
+	// hold is the most a merge of the pieces keeps in memory, 0 for the
+	// node's bound (see HoldAtMost).
+	hold int64
+	// contents is set while the pieces are the table's new contents and
+	// not a change to them: it collects the pieces until Settle turns them
+	// into the difference (see Replace). base is what they start from.
+	contents *merger
+	base     []AddFile
+	// replaced is set once the difference is staged, which nothing can be
+	// added to. distinct is how many different rows the new contents have.
+	replaced bool
+	distinct int64
 }
 
 // Stage begins staging an epoch's delta for this table. isNew is false when
@@ -83,7 +99,54 @@ func (writer *Writer) Stage(ctx context.Context, epoch uint64) (staged *Staged, 
 	txn := strings.ToLower(rand.Text())
 	staged = &Staged{writer: writer, epoch: epoch, txn: txn, version: writer.known + 1,
 		marker: stagingMarker{store: writer.s, owner: writer.id.stagingOwner(), txn: txn}}
-	return staged, !writer.has || writer.last.Epoch < epoch, nil
+	staged.isNew = !writer.has || writer.last.Epoch < epoch
+	return staged, staged.isNew, nil
+}
+
+// HoldAtMost sets how many bytes of rows adding up the pieces may keep in
+// memory before it goes on with files. It is a target for what this Staged
+// holds and not a limit on the process. Without it the target is the
+// node's memory bound (package nodemem). Call it before the first piece.
+func (staged *Staged) HoldAtMost(bytes int64) { staged.hold = max(bytes, 1) }
+
+func (staged *Staged) holdLimit() int64 {
+	if staged.hold > 0 {
+		return staged.hold
+	}
+	return nodemem.Detect().Bytes
+}
+
+// Replace makes the pieces the table's new contents: Commit writes only
+// the difference between them and what the table holds, and nothing if
+// there is none. It is how a recompute commits a table that may be larger
+// than memory. The pieces may take rows out again, as long as their sum
+// does not. Call it before the first piece, on a dynamic table.
+func (staged *Staged) Replace() { staged.contents = staged.newMerger(0) }
+
+// ReplaceSince is Replace with pieces that are a change to what this writer
+// left in the table at the end of an epoch. The new contents are those rows
+// and the pieces together, whatever the table took in since.
+//
+// It is for a table that is ahead of its pipeline: a crash left it with an
+// epoch the pipeline never finished, and the pieces hold that epoch's rows
+// again. The files both versions name cancel out unread. It fails if the
+// log no longer says what the table held then.
+func (staged *Staged) ReplaceSince(ctx context.Context, epoch uint64) error {
+	tableStore := staged.writer.s
+	then, err := tableStore.offsetAtEpoch(ctx, staged.writer.id, epoch)
+	if err != nil {
+		return err
+	}
+	held, err := tableStore.stateAt(ctx, then.Version)
+	if err != nil {
+		return err
+	}
+	if held.tableID != then.Table {
+		return tableStore.errorf("the table was dropped and recreated while reading epoch %d", epoch)
+	}
+	staged.Replace()
+	staged.base = held.live
+	return nil
 }
 
 // Add writes one piece of a typed table's delta as a data file of its own
@@ -93,7 +156,7 @@ func (staged *Staged) Add(ctx context.Context, changes iter.Seq2[any, int64]) er
 	if err != nil {
 		return staged.writer.s.errorf("encode row: %w", err)
 	}
-	if staged.schema != nil {
+	if staged.schema != nil || staged.contents != nil {
 		return staged.writer.s.errorf("staged epoch %d: a typed piece after a dynamic one", staged.epoch)
 	}
 	staged.typed = true
@@ -118,11 +181,37 @@ func (staged *Staged) AddRows(ctx context.Context, schema *row.Schema, changes z
 	if err != nil {
 		return err
 	}
-	if err := staged.add(ctx, grown, changes); err != nil {
+	if staged.contents != nil {
+		err = staged.gain(ctx, grown, changes)
+	} else {
+		err = staged.add(ctx, grown, changes)
+	}
+	if err != nil {
 		return err
 	}
 	staged.schema = grown
 	return nil
+}
+
+// gain adds a piece to the table's new contents.
+func (staged *Staged) gain(ctx context.Context, schema *row.Schema, changes zset.Batch[row.Row]) error {
+	if err := staged.check(schema); err != nil {
+		return err
+	}
+	if staged.mixed {
+		// A column widened. The rows so far were told apart as Ints, so
+		// they are taken in again as the Floats they are now.
+		before := staged.contents
+		staged.contents, staged.mixed = staged.newMerger(0), false
+		if err := before.finish(ctx, func(rows zset.Batch[row.Row]) error {
+			rows, _ = widenInts(schema, rows)
+			return staged.contents.add(ctx, gainedSide, rows)
+		}); err != nil {
+			return err
+		}
+	}
+	changes, _ = widenInts(schema, changes)
+	return staged.contents.add(ctx, gainedSide, changes)
 }
 
 // grow returns the schema of the pieces so far and of the next one, which
@@ -150,13 +239,7 @@ func (staged *Staged) grow(next *row.Schema) (*row.Schema, error) {
 
 // add checks a piece against the table and writes it.
 func (staged *Staged) add(ctx context.Context, schema *row.Schema, changes zset.Batch[row.Row]) error {
-	if staged.done {
-		return staged.writer.s.errorf("staged epoch %d: adding to it after it was committed or discarded", staged.epoch)
-	}
-	staged.writer.mu.Lock()
-	_, _, err := staged.writer.schemaFor(schema)
-	staged.writer.mu.Unlock()
-	if err != nil {
+	if err := staged.check(schema); err != nil {
 		return err
 	}
 	file, written, err := staged.write(ctx, schema, changes)
@@ -167,6 +250,20 @@ func (staged *Staged) add(ctx context.Context, schema *row.Schema, changes zset.
 	staged.totals.sum(written)
 	staged.mixed = staged.mixed || written.removed > 0
 	return nil
+}
+
+// check fails if a piece with this schema cannot be added.
+func (staged *Staged) check(schema *row.Schema) error {
+	if staged.done {
+		return staged.writer.s.errorf("staged epoch %d: adding to it after it was committed or discarded", staged.epoch)
+	}
+	if staged.replaced {
+		return staged.writer.s.errorf("staged epoch %d: adding to the table's new contents after they were compared with the old", staged.epoch)
+	}
+	staged.writer.mu.Lock()
+	defer staged.writer.mu.Unlock()
+	_, _, err := staged.writer.schemaFor(schema)
+	return err
 }
 
 // write stores changes as a data file of its own, under a name no other
@@ -183,7 +280,10 @@ func (staged *Staged) write(ctx context.Context, schema *row.Schema, changes zse
 	}
 	path := dataPath(staged.version, staged.txn+"-"+strings.ToLower(rand.Text()))
 	// Recorded before the write: one that fails may still have landed.
-	staged.written = append(staged.written, path)
+	if staged.written == nil {
+		staged.written = map[string]bool{}
+	}
+	staged.written[path] = true
 	return staged.writer.s.writeRowsFile(ctx, path, schema, changes)
 }
 
@@ -239,14 +339,150 @@ func (staged *Staged) Review(ctx context.Context, visit func(changes zset.Batch[
 // staged if none did. Commit settles by itself. A caller that judges the
 // epoch first settles before it looks, so that it does not judge a row
 // that a later piece took out again.
+//
+// After Replace the staged files are the difference with what the table
+// holds. No piece can be added to them.
 func (staged *Staged) Settle(ctx context.Context) error {
 	if staged.done {
 		return staged.writer.s.errorf("staged epoch %d: settling it after it was committed or discarded", staged.epoch)
 	}
-	if !staged.mixed {
+	switch {
+	case staged.contents != nil:
+		return staged.settleContents(ctx)
+	case staged.mixed:
+		return staged.merge(ctx)
+	}
+	return nil
+}
+
+// settleContents stages the difference between the new contents and what
+// the table holds.
+//
+// What the table holds is read under the schema it has, and the new
+// contents under theirs. When a column widened, an Int the table holds is
+// another row than the Float it becomes, so it is written again.
+func (staged *Staged) settleContents(ctx context.Context) error {
+	tableStore := staged.writer.s
+	latest, err := tableStore.latest(ctx)
+	if err != nil {
+		return err
+	}
+	now, err := tableStore.stateAt(ctx, latest)
+	if err != nil {
+		return err
+	}
+	if now.schema == nil && len(now.live) > 0 {
+		return tableStore.errorf("staged epoch %d: the table is typed (it has no schema), so its contents cannot be replaced with rows", staged.epoch)
+	}
+	merge := staged.contents
+	take := func(files, other []AddFile, schema *row.Schema, side int) error {
+		shared := make(map[string]bool, len(other))
+		for _, file := range other {
+			shared[file.Path] = true
+		}
+		for _, file := range files {
+			if shared[file.Path] {
+				continue // in both versions: it cancels out
+			}
+			if err := tableStore.eachFileBatch(ctx, file, schema, func(rows zset.Batch[row.Row]) error {
+				return merge.add(ctx, side, rows)
+			}); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
-	return staged.merge(ctx)
+	if err := take(staged.base, now.live, staged.schema, gainedSide); err != nil {
+		return err
+	}
+	if err := take(now.live, staged.base, now.schema, storedSide); err != nil {
+		return err
+	}
+	if err := staged.stageSum(ctx, merge); err != nil {
+		return err
+	}
+	staged.distinct, staged.replaced = merge.distinct, true
+	staged.contents, staged.base = nil, nil
+	return nil
+}
+
+// Distinct returns how many different rows the new contents have, after
+// Settle (see Replace).
+func (staged *Staged) Distinct() int64 { return staged.distinct }
+
+// Contents calls visit with what the table will hold once this epoch is
+// committed, and with its schema. It is for a reader of the table inside
+// the epoch that writes it. Each batch has at most count changes, and may
+// be kept. Every weight is positive, but equal rows can come in separate
+// changes. visit is called at least once, if only for the schema.
+//
+// What is held at a time is one batch, unless rows were taken out of the
+// table. Those have to be added up first, as a merge of the pieces is (see
+// HoldAtMost). Call Contents after Settle.
+func (staged *Staged) Contents(ctx context.Context, count int, visit func(schema *row.Schema, rows zset.Batch[row.Row]) error) error {
+	tableStore := staged.writer.s
+	if err := staged.Settle(ctx); err != nil {
+		return err
+	}
+	latest, err := tableStore.latest(ctx)
+	if err != nil {
+		return err
+	}
+	now, err := tableStore.stateAt(ctx, latest)
+	if err != nil {
+		return err
+	}
+	files, schema, onlyAdds := now.live, now.schema, now.noRemovals
+	if staged.isNew {
+		files = slices.Concat(files, staged.adds)
+		onlyAdds = onlyAdds && staged.totals.removed == 0
+		if staged.schema != nil {
+			schema = staged.schema
+		}
+	}
+	visited := false
+	var part zset.Batch[row.Row]
+	var size int64
+	flush := func() error {
+		rows := part
+		part, size, visited = nil, 0, true
+		return visit(schema, rows)
+	}
+	give := func(rows zset.Batch[row.Row]) error {
+		for _, change := range rows {
+			if change.Weight < 0 {
+				return tableStore.errorf("version %d: row %v has negative total weight %d (corrupt table)", latest, change.Row, change.Weight)
+			}
+			part = append(part, change)
+			size += int64(len(change.Row.Encoding())) + changeOverhead
+			if len(part) >= count || size >= staged.holdLimit() {
+				if err := flush(); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	use := give
+	var merge *merger
+	if !onlyAdds {
+		merge = staged.newMerger(0)
+		use = func(rows zset.Batch[row.Row]) error { return merge.add(ctx, gainedSide, rows) }
+	}
+	for _, file := range files {
+		if err := tableStore.eachFileBatch(ctx, file, schema, use); err != nil {
+			return err
+		}
+	}
+	if merge != nil {
+		if err := merge.finish(ctx, give); err != nil {
+			return err
+		}
+	}
+	if len(part) > 0 || !visited {
+		return flush()
+	}
+	return nil
 }
 
 // Counts returns how many changes are staged, and the sums of their
@@ -301,11 +537,9 @@ func (staged *Staged) Commit(ctx context.Context) (version int64, committed bool
 		return version, committed, err
 	}
 	if committed {
-		named := make(map[string]bool, len(staged.adds))
 		for _, file := range staged.adds {
-			named[file.Path] = true
+			delete(staged.written, file.Path)
 		}
-		staged.written = slices.DeleteFunc(staged.written, func(path string) bool { return named[path] })
 	}
 	staged.clean(ctx)
 	return version, committed, nil
@@ -313,53 +547,56 @@ func (staged *Staged) Commit(ctx context.Context) (version int64, committed bool
 
 // merge replaces the staged files with files that hold the same delta
 // consolidated: each row once, with the sum of its weights, and no row
-// whose weights cancelled out.
-//
-// The files together may be more than memory holds, so the rows are split
-// into parts by a hash of their content and merged a part at a time. All
-// the changes of one row are in one part, and a part is about as large as
-// the largest staged file, which was held in memory when it was written.
-// The split depends on the rows alone, so the files are the same on every
-// run. One part, the usual case, keeps the rows in the order they were
-// staged.
+// whose weights cancelled out. The files together may be more than memory
+// holds (see merger).
 func (staged *Staged) merge(ctx context.Context) error {
-	var largest int64
+	merge := staged.newMerger(0)
 	for _, file := range staged.adds {
-		largest = max(largest, file.Rows)
-	}
-	if largest == 0 {
-		return nil
-	}
-	parts := (totalRows(staged.adds) + largest - 1) / largest
-	var merged []AddFile
-	var totals counts
-	for part := range parts {
-		var changes zset.Batch[row.Row]
-		for _, file := range staged.adds {
-			held, err := readRowFiles(ctx, staged.writer.s, staged.schema, []AddFile{file}, nil)
-			if err != nil {
-				return err
-			}
-			if parts == 1 {
-				changes = append(changes, held...)
-				continue
-			}
-			for _, change := range held {
-				if int64(contentHash(change.Row)%uint64(parts)) == part {
-					changes = append(changes, change)
-				}
-			}
-		}
-		file, written, err := staged.write(ctx, staged.schema, zset.Consolidate(changes))
-		if err != nil {
+		if err := staged.writer.s.eachFileBatch(ctx, file, staged.schema, func(rows zset.Batch[row.Row]) error {
+			return merge.add(ctx, gainedSide, rows)
+		}); err != nil {
 			return err
 		}
-		if file.Rows > 0 {
-			merged = append(merged, file)
-			totals.sum(written)
-		}
 	}
-	staged.adds, staged.totals, staged.mixed = merged, totals, false
+	return staged.stageSum(ctx, merge)
+}
+
+// stageSum makes what a merger adds up to the staged files. A merger that
+// split gives many small batches, which are put together into files of
+// about half of what it may hold.
+func (staged *Staged) stageSum(ctx context.Context, merge *merger) error {
+	var files []AddFile
+	var totals counts
+	var rows zset.Batch[row.Row]
+	var size int64
+	flush := func() error {
+		file, written, err := staged.write(ctx, staged.schema, rows)
+		rows, size = nil, 0
+		if err != nil || file.Rows == 0 {
+			return err
+		}
+		files = append(files, file)
+		totals.sum(written)
+		return nil
+	}
+	if err := merge.finish(ctx, func(sum zset.Batch[row.Row]) error {
+		size += heldSize(sum)
+		if rows == nil {
+			rows = sum
+		} else {
+			rows = append(rows, sum...)
+		}
+		if size >= merge.limit/2 {
+			return flush()
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := flush(); err != nil {
+		return err
+	}
+	staged.adds, staged.totals, staged.mixed = files, totals, false
 	return nil
 }
 
@@ -397,7 +634,7 @@ func (staged *Staged) Discard(ctx context.Context) {
 func (staged *Staged) clean(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discardTimeout)
 	defer cancel()
-	for _, path := range staged.written {
+	for path := range staged.written {
 		_ = staged.writer.s.b.Delete(ctx, path)
 	}
 	staged.written = nil
@@ -409,7 +646,7 @@ func (staged *Staged) drop(ctx context.Context, path string) {
 	if staged.writer.s.b.Delete(ctx, path) != nil {
 		return // still in written: tried again at the end
 	}
-	staged.written = slices.DeleteFunc(staged.written, func(written string) bool { return written == path })
+	delete(staged.written, path)
 }
 
 // countsOf counts a batch as writing it would.
