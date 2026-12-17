@@ -65,6 +65,12 @@ no table data.
   four cases require three accepted orders in the table and its view.
 - `engine/gatekept_test.go` covers changing a gate while keeping stored
   rows, rebuilding a different table and restarting after partial commits.
+  The recalculated totals survive an epoch with no new rows for the table.
+- `engine/gatecount_test.go` covers adding and removing gates without
+  losing AUTO CDC state. A simultaneous query and gate-count edit is
+  refused. `plan/kept_test.go` checks that quoted lines in a query are
+  never counted as gates. `engine/misfit_test.go` covers replay from
+  history when the saved state cannot be reused.
 - `engine/contract_keys_test.go` covers adding keys with no fresh input,
   partial commits and resolving duplicates. With `new_data_only`,
   existing duplicates may remain but their multiplicity cannot increase.
