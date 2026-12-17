@@ -4,7 +4,7 @@ import { h, plural } from '../util.js';
 import { decisionBadge, icon } from '../components.js';
 import { post } from '../api.js';
 import { edgeId, kindOf, summary } from './model.js';
-import { watchNext } from './watch.js';
+import { watchUpdate } from './watch.js';
 
 const effects = {
   schema_grew: 'Stored rows stay valid. No rewrite is needed.',
@@ -120,25 +120,22 @@ export function createChanges(canvas, open, deployment) {
     if (deploy) deploy.disabled = value || !checkedText;
   }
 
-  async function prepare() {
+  function prepare() {
     open();
     status.textContent = 'Deploying…';
     note.textContent = '';
-    const signal = request.signal;
-    const next = await watchNext(canvas.state.doc.pipeline);
-    if (signal.aborted) next.stop();
-    else watch = next;
   }
 
-  function accepted(path) {
+  function accepted({ path, pipeline, update_id }) {
     checkedText = null;
-    status.textContent = 'Deployed ' + path + '. Update requested.' +
+    status.textContent = 'Deployed ' + path + '.' +
       (request ? '' : ' Newer edits are unsaved.');
     review.replaceChildren();
-    update.replaceChildren(watch.el);
-    watch.show(latest => {
+    renderTables([], true);
+    watch = watchUpdate(pipeline, update_id, latest => {
       if (request) renderTables(latest, true);
     });
+    update.replaceChildren(watch.el);
   }
 
   function failed(error) {

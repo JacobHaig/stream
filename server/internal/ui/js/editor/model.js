@@ -16,7 +16,7 @@ export function setCatalog(loaded) {
   catalog = {
     kinds: loaded.kinds || [],
     functions: loaded.functions || [],
-    editable: !!loaded.editable,
+    editable: loaded.editable === true,
     project: loaded.project || '',
     byName: {},
   };

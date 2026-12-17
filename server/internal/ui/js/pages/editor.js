@@ -402,12 +402,9 @@ export async function mount(ctx) {
     changes.busy(true);
     try {
       if (deploy) {
-        await changes.prepare();
-        // The user can still edit while we look up the current update.
-        if (destroyed || incoming || !changes.checked(JSON.stringify(canvas.state.doc))) {
-          changes.invalidate(incoming ? 'The saved version changed. Reload before deploying.' : 'Draft changed. Check changes again.');
-          return;
-        }
+        changes.prepare();
+        // Moving focus can commit a pending field edit.
+        if (!changes.checked(JSON.stringify(canvas.state.doc))) return;
       } else {
         changes.invalidate('Check changes again after saving.');
       }
@@ -415,20 +412,22 @@ export async function mount(ctx) {
         document: canvas.state.doc, base_revision: revision,
       });
       if (destroyed) return;
-      if (!saved.revision || !saved.path || (deploy && saved.pipeline !== pipeline)) {
+      if (!saved.revision || !saved.path || (deploy && (saved.pipeline !== pipeline ||
+          typeof saved.update_id !== 'string' || !/^[1-9][0-9]*$/.test(saved.update_id)))) {
         throw new Error('Unexpected response. Verify the saved version before retrying.');
       }
       revision = saved.revision;
       savedText = submitted;
-      const message = deploy ? 'Deployed ' + pipeline + '. Update requested.' : 'Saved ' + saved.path;
+      const message = deploy ? 'Deployed ' + pipeline + '. Update #' + saved.update_id + '.' : 'Saved ' + saved.path;
       toast(message);
       say(dirty() ? 'Newer edits are unsaved' : message);
       if (!dirty()) showSQL(saved.sql);
-      if (deploy) changes.accepted(saved.path);
+      if (deploy) changes.accepted(saved);
     } catch (error) {
       if (destroyed) return;
       if (error.status === 412) {
         showConflict();
+        if (deploy) changes.failed(error);
         download.focus();
       } else if (deploy) {
         changes.failed(error);

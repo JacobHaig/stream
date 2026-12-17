@@ -17,8 +17,10 @@ const draft = { pipeline, revision: 'original', schema_version: 1, edges: [], no
 const saved = { pipeline, path: 'orders/orders.sql', sql: 'SELECT country FROM orders', revision: 'deployed' };
 const calls = [];
 let comparison = { changes: [{ table, decision: 'recompute', reason: 'Filter changed' }] };
-let deploy = () => Response.json(saved);
-let history = [{ pipeline, id: '9', state: 'completed' }];
+const accepted = { ...saved, update_id: '10' };
+let deploy = () => Response.json(accepted);
+let detail = { pipeline, id: '10', state: 'completed' };
+const lookups = [];
 window.fetch = async (path, options) => {
   const body = options.body && JSON.parse(options.body);
   switch (path.split('?')[0]) {
@@ -30,9 +32,10 @@ window.fetch = async (path, options) => {
     case '/api/editor/deploy':
       calls.push({ path, body });
       return path.endsWith('/save') ? Response.json({ ...saved, revision: 'saved' }) : deploy();
-    case '/api/pipelines/orders/updates': return Response.json({ updates: await history });
-    case '/api/pipelines/orders/updates/10': return Response.json({ flows: [] });
-    default: throw Error('Unexpected request ' + path);
+    default:
+      lookups.push(path);
+      if (!path.startsWith('/api/pipelines/orders/updates/')) throw Error('Unexpected request ' + path);
+      return Response.json(await detail);
   }
 };
 
@@ -55,6 +58,7 @@ async function open(deployable) {
   find('main').replaceChildren(page.el);
   await until(() => find('#ed-tab-changes'));
   calls.length = 0;
+  lookups.length = 0;
 }
 function assert(ok, message) {
   if (!ok) throw Error(message);
@@ -132,9 +136,12 @@ async function test() {
   emit('update', { pipeline: 'other', id: '10', state: 'completed' });
   emit('update', { id: '10', state: 'running' });
   emit('event', { type: 'table_decision', update_id: '10', table, decision: 'schema_grew' });
-  response.resolve(Response.json(saved));
+  assert(!lookups.length, 'No history lookup before deployment');
+  detail = { pipeline, id: '10', state: 'running', flows: [{ table, decision: { kind: 'schema_grew' } }] };
+  response.resolve(Response.json(accepted));
   await until(() => !find('#ed-check-btn').disabled);
-  assert(changes().textContent.includes('Running') && find('.ed-node .dec-schema_grew'), 'Capture fast updates');
+  await until(() => find('.ed-node .dec-schema_grew'));
+  assert(changes().textContent.includes('Running') && lookups.join() === '/api/pipelines/orders/updates/10', 'Capture fast updates');
   emit('update', { id: '10', state: 'failed', error: 'Read failed' });
   emit('update', { id: '11', state: 'completed' });
   assert(changes().textContent.includes('Read failed') && button().disabled, 'Keep the observed outcome');
@@ -159,28 +166,19 @@ async function test() {
   assert(button().disabled && find('#ed-save-btn').disabled, 'Invalidate on external save');
   await open(true);
   await check();
-  deploy = () => {
-    history = [{ pipeline, id: '10', state: 'completed' }, ...history];
-    return Response.json(saved);
-  };
+  deploy = () => Response.json(accepted);
+  detail = { pipeline, id: '10', state: 'completed' };
   button().click();
   await tick();
   await until(() => changes().textContent.includes('Completed'));
-  await check();
-  const lookup = Promise.withResolvers();
-  history = lookup.promise;
-  button().click();
-  edit('during_lookup');
-  lookup.resolve([]);
-  await until(() => !find('#ed-check-btn').disabled);
-  assert(calls.length === 1, 'Cancel when edited before sending');
   await check();
   const late = Promise.withResolvers();
   deploy = () => late.promise;
   button().click();
   await until(() => calls.length === 2);
   edit('during_post');
-  late.resolve(Response.json(saved));
+  detail = { pipeline, id: '12', state: 'running' };
+  late.resolve(Response.json({ ...saved, update_id: '12' }));
   await until(() => !find('#ed-check-btn').disabled);
   emit('update', { id: '12', state: 'running' });
   assert(changes().textContent.includes('Running') && !find('.ed-decision'), 'Follow the update without stale badges');

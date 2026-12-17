@@ -1,89 +1,84 @@
-// Deploy requests an update but returns no update ID. Follow the first
-// newer pipeline update we observe, without attributing it to a revision.
+// Deploy may finish before its response arrives. Subscribe first, then
+// read the exact update, including decisions missed on the live stream.
 import * as api from '../api.js';
 import { h } from '../util.js';
-import { pipelineLink, stateBadge, updateLink } from '../components.js';
+import { stateBadge, updateLink } from '../components.js';
 
-export async function watchNext(pipeline) {
-  const path = '/api/pipelines/' + encodeURIComponent(pipeline) + '/updates';
-  let previous;
-  try {
-    const history = await api.get(path + '?limit=1', { signal: AbortSignal.timeout(2500) });
-    previous = BigInt(history.updates[0]?.id ?? 0);
-  } catch {
-    // History is advisory. If unavailable, only follow fresh live starts.
-  }
-
+export function watchUpdate(pipeline, updateID, render) {
+  const path = '/api/pipelines/' + encodeURIComponent(pipeline) + '/updates/' + updateID;
+  const status = h('span', null, 'Checking status…');
   const el = h('div', { class: 'ed-change-head', role: 'status' },
-    previous == null ? 'History unavailable. Watching for a live update…' : 'Waiting for the next update…',
-    pipelineLink(pipeline, 'View pipeline'));
-  let current;
-  let stopped = false;
-  let finished = false;
-  let render;
-  let frame;
+    updateLink(pipeline, updateID, 'Update #' + updateID), status);
   const decisions = new Map();
+  let frame;
+  let state;
+  let finished = false;
+  let lookup;
+  let retry;
+
   function decision(table, kind, reason) {
-    if (!table || !kind || stopped) return;
+    if (!table || !kind) return;
     decisions.set(table, { table, decision: kind, reason: reason || '' });
-    if (render && !frame) frame = requestAnimationFrame(() => {
+    if (!frame) frame = requestAnimationFrame(() => {
       frame = null;
       render([...decisions.values()]);
     });
   }
 
   function observe(update) {
-    if (stopped || finished || !update?.id || !update.state) return;
-    if (current && current.id !== update.id) return;
-    if (previous != null && BigInt(update.id) <= previous) return;
-    if (!current && previous == null && !['queued', 'running'].includes(update.state)) return;
-    if (current?.state === update.state) return;
-    current = update;
-    el.replaceChildren(updateLink(pipeline, update.id, 'Pipeline update #' + update.id),
-      stateBadge(update.state));
-    if (update.error) el.append(h('div', { class: 'ed-breaking' }, update.error.message || String(update.error)));
-    else if (update.message) el.append(h('div', null, update.message));
-    if (update.ended || ['completed', 'failed', 'canceled', 'waiting'].includes(update.state)) {
-      finished = true;
-      unsubscribe();
-      // Recover decisions missed during a disconnect or a very fast run.
-      api.update(pipeline, update.id).then(detail => {
-        for (const flow of detail.flows || []) decision(flow.table, flow.decision?.kind, flow.decision?.reason);
-      }).catch(() => { /* The summary still links to the update. */ });
-    }
+    // Replayed events and slow reads must never move the run backwards.
+    if (finished || !update.state || (state === 'running' && update.state === 'queued')) return;
+    state = update.state;
+    status.replaceChildren(stateBadge(state));
+    if (update.error) status.append(h('div', { class: 'ed-breaking' }, update.error.message || String(update.error)));
+    else if (update.message) status.append(h('div', null, update.message));
+    finished = ['completed', 'failed', 'canceled', 'waiting'].includes(state);
   }
 
   async function catchUp() {
-    if (finished || stopped || (previous == null && !current)) return;
-    const before = current;
+    clearTimeout(retry);
+    lookup?.abort();
+    lookup = new AbortController();
+    const { signal } = lookup;
     try {
-      const result = await api.get(path + '?limit=20');
-      if (current !== before) return; // Live events overtook this response.
-      const next = result.updates.findLast(update =>
-        current ? current.id === update.id : BigInt(update.id) > previous);
-      observe(next);
-    } catch { /* Live delivery continues even when history is unavailable. */ }
+      // Read the wire IDs as strings, without normalization or cached state.
+      const detail = await api.get(path, { signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]) });
+      if (signal.aborted || detail.pipeline !== pipeline || detail.id !== updateID || !detail.state) return;
+      if (finished && detail.state !== state) return;
+      observe(detail);
+      if (finished) unsubscribe();
+      for (const flow of detail.flows || []) {
+        // An open snapshot may predate a decision already seen live.
+        if (finished || !decisions.has(flow.table)) {
+          decision(flow.table, flow.decision?.kind, flow.decision?.reason);
+        }
+      }
+    } catch {
+      if (!signal.aborted && !state) status.textContent = 'Status unavailable. Retrying…';
+    } finally {
+      // A lost final event need not cause a disconnect.
+      if (!signal.aborted && !finished) retry = setTimeout(catchUp, 5000);
+    }
   }
 
-  // Subscribe before POST. Even a short run can finish before the reply.
   const unsubscribe = api.onLive(({ type, data }) => {
     if (type === 'reconnected') return catchUp();
-    if (data?.pipeline !== pipeline) return;
-    if (type === 'update') observe(data);
-    if (type === 'event' && data.type === 'table_decision' && data.update_id === current?.id) {
+    if (finished || data?.pipeline !== pipeline) return;
+    if (type === 'update' && data.id === updateID) {
+      observe(data);
+      if (finished) catchUp();
+    }
+    if (type === 'event' && data.type === 'table_decision' && data.update_id === updateID) {
       decision(data.table, data.decision, data.message);
     }
   });
+  catchUp();
   return {
     el,
-    show(onDecisions) {
-      render = onDecisions;
-      render([...decisions.values()]);
-      catchUp();
-    },
     stop() {
-      stopped = true;
       unsubscribe();
+      lookup.abort();
+      clearTimeout(retry);
       cancelAnimationFrame(frame);
     },
   };

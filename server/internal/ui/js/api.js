@@ -405,17 +405,19 @@ export function startLive() {
   if (FIXTURES) return simulate();
   if (liveES) liveES.close();
   liveOn = true;
-  let es, retry = 1000;
+  let es, retry = 1000, reconnecting = false;
   const connect = () => {
     if (!liveOn) return;
     setStatus('connecting');
     const tk = token();
     es = liveES = new EventSource('/api/events' + (tk ? '?token=' + enc(tk) : ''));
     es.onopen = () => {
-      if (status === 'down') dispatch({ type: 'reconnected' }); // catch up from the API
+      if (reconnecting) dispatch({ type: 'reconnected' }); // also after replacing a closed stream
+      reconnecting = false;
       retry = 1000; setStatus('live');
     };
     es.onerror = () => {
+      reconnecting = true;
       setStatus('down');
       // EventSource retries by itself and sends Last-Event-ID, so the server
       // replays what was missed. Only a closed stream needs a new one.
