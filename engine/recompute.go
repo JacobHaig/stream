@@ -446,7 +446,8 @@ func (epoch *recomputing) sourcePieces(ctx context.Context, source dataflow.Sour
 // grown returns the rows of an older schema as rows of the one it grew
 // into: a column that was added is NULL in them, and the whole numbers of a
 // column that became Float are floats. So a row has one form whenever it
-// was read, and is taken out again by the same form. When bound is not a
+// was read, and is taken out again by the same form. Each row is still the
+// record it was read from, so it keeps its origin. When bound is not a
 // later form of the batch's schema the batch is returned as it is, for the
 // graph to refuse (ErrSchemaChanged).
 func grown(batch dataflow.RowBatch, bound *row.Schema) dataflow.RowBatch {
@@ -465,7 +466,7 @@ func grown(batch dataflow.RowBatch, bound *row.Schema) dataflow.RowBatch {
 		change.Row, _ = row.WidenInts(&builder, change.Row, floats)
 		rows[index] = change
 	}
-	return dataflow.RowBatch{Schema: bound, Rows: rows}
+	return dataflow.RowBatch{Schema: bound, Rows: rows, Origins: batch.Origins}
 }
 
 // storedRows reads what a kept table holds after this epoch, the epoch's

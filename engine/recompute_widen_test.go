@@ -9,8 +9,10 @@ import (
 
 	dyn "github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/source/files"
+	"github.com/uhstray-io/stream/table"
 	"github.com/uhstray-io/stream/zset"
 )
 
@@ -28,7 +30,11 @@ type growth struct {
 	name string
 	// first and later finish the lines of the first file and of those after
 	// it. grown finishes the first file's as if the schema were the later
-	// one from the start: the same data with nothing to grow.
+	// one from the start: the same data with nothing to grow. A held row is
+	// stored with the byte its record starts at, so a line of first has to
+	// be as long as its line of grown. The spaces at the end of first do
+	// that. Without them the two files differ in every offset but the first,
+	// and the tables would rightly differ too.
 	first, later, grown func(index int) string
 }
 
@@ -37,9 +43,9 @@ func amount(format string) func(index int) string {
 }
 
 var growths = []growth{
-	{"widened", amount(`"amount":%d`), amount(`"amount":%d.5`), amount(`"amount":%d.0`)},
-	{"appended", amount(`"amount":%d`), amount(`"amount":%d,"extra":"later"`), amount(`"amount":%d,"extra":null`)},
-	{"widened_and_appended", amount(`"amount":%d`), amount(`"amount":%d.5,"extra":7`), amount(`"amount":%d.0,"extra":null`)},
+	{"widened", amount(`"amount":%d  `), amount(`"amount":%d.5`), amount(`"amount":%d.0`)},
+	{"appended", amount(`"amount":%d             `), amount(`"amount":%d,"extra":"later"`), amount(`"amount":%d,"extra":null`)},
+	{"widened_and_appended", amount(`"amount":%d               `), amount(`"amount":%d.5,"extra":7`), amount(`"amount":%d.0,"extra":null`)},
 }
 
 // grownLines are the lines of a file. One in seven has no user.
@@ -184,6 +190,59 @@ func TestNewDataOnlyWhileTheSourceGrows(t *testing.T) {
 					})
 				}
 			}
+		}
+	}
+}
+
+// TestGrownRowsPointAtTheirBytes: the rows of an older schema are given as
+// those of the later one, and still say where their record is. Each held row
+// is looked up in the landing files by its file and offset alone, so this
+// depends on no other run. The lines of a file differ in length.
+func TestGrownRowsPointAtTheirBytes(t *testing.T) {
+	smallRecompute(t)
+	for _, grows := range growths {
+		for _, bound := range []int64{wholeBound, largeBound} {
+			t.Run(fmt.Sprintf("%s_%d", grows.name, bound), func(t *testing.T) {
+				testLake := newLake(t)
+				held := map[string]string{} // the id of each record to hold, by its file and offset
+				for day, lines := range grows.days() {
+					offset := 0
+					for index, line := range lines {
+						lines[index] = strings.Replace(line, strings.Repeat("x", 50), strings.Repeat("x", 30+index%9), 1)
+						if id, _, _ := strings.Cut(strings.TrimPrefix(line, `{"id":`), ","); strings.Contains(line, `"user":null`) {
+							held[fmt.Sprintf("day-%03d.json@%d", day+1, offset)] = id
+						}
+						offset += len(lines[index]) + 1
+					}
+					testLake.drop(lines...)
+					revised := keptRevised
+					if day == 0 {
+						revised = firstRevision
+					}
+					testLake.mustRun(silverLast(testLake, bound, revised))
+
+					_, rows, err := table.RowSnapshot(t.Context(), QuarantineLocation(plan.TableLocation(testLake.storage, "bronze")))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(rows) != len(held) {
+						t.Fatalf("after day %d %d rows are held, want %d", day+1, len(rows), len(held))
+					}
+					for _, change := range rows {
+						if change.Weight != 1 || change.Row.Get(2).IsNull() || change.Row.Get(3).IsNull() {
+							t.Fatalf("after day %d row %v has weight %d or no place", day+1, change.Row, change.Weight)
+						}
+						key, place := change.Row.Get(2).Str(), change.Row.Get(3).Int()
+						id := fmt.Sprint(change.Row.Get(len(quarantineColumns)))
+						if held[fmt.Sprintf("%s@%d", key, place)] != id {
+							t.Errorf("after day %d row %v is at %s %d, where record %q starts", day+1, change.Row, key, place, held[fmt.Sprintf("%s@%d", key, place)])
+						}
+						if rest := readFile(t, testLake.landing, key)[place:]; !strings.HasPrefix(rest, `{"id":`+id+`,"user":null`) {
+							t.Errorf("after day %d row %v points at %.40q", day+1, change.Row, rest)
+						}
+					}
+				}
+			})
 		}
 	}
 }
