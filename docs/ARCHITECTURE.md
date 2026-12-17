@@ -286,27 +286,21 @@ another limit can keep other good rows. With the schema policy `growOnce`, the
 first epoch may read fewer files. Keep the limit and the pipelines as they were
 when you replay such input.
 
-Measured on 2026-12-17 with `bench/cmd/memorylimit`: four pipelines at once, each
-with one JSON file of 24 MiB, two cores, three runs each, macOS on ARM. Every run
-wrote the same tables. "In use" is the most the collector found alive, "RSS" the
-peak of the process.
+On 2026-12-17, `bench/cmd/memorylimit` ran four pipelines, each with a
+24 MiB JSON file, on macOS ARM with `GOMAXPROCS=2 GOMEMLIMIT=768MiB`.
+Five alternating trials per setting used `-join=false` and fresh outputs.
+All ten runs matched on row counts and checksums for all eight tables.
+The table gives medians and ranges. RSS is the process peak from
+`/usr/bin/time -l`. Other work was running on the machine.
 
-| Pipeline | Limit | Counted peak | In use | RSS | Wall |
-|---|---|---|---|---|---|
-| Rows and an aggregate | none | | 140–192 MiB | 306–355 MiB | 0.5–0.6 s |
-| | 96 MiB | 96 MiB | 63–70 MiB | 139–154 MiB | 0.7–0.9 s |
-| | 48 MiB | 44 MiB | 49–52 MiB | 107–123 MiB | 0.8–1.0 s |
-| | 48 MiB, `GOMEMLIMIT` 72 MiB | 44 MiB | 42 MiB | 86–88 MiB | 0.8–0.9 s |
-| The same with a join | none | | 320–339 MiB | 525–545 MiB | 0.7–1.0 s |
-| | 320 MiB | 320 MiB | 189–219 MiB | 380–406 MiB | 1.0–1.4 s |
-| | 160 MiB, state too large | 205–227 MiB | 196–208 MiB | 389–411 MiB | 1.0–1.5 s |
-| | 160 MiB, `StateOnDisk` | 186 MiB | 159–175 MiB | 341–374 MiB | 9.1–9.3 s |
+| Engine target | Counted peak | Peak RSS | Elapsed |
+| --- | --- | --- | --- |
+| Off | Untracked | 341 MiB (289–423) | 0.77 s (0.75–0.86) |
+| 48 MiB | 44.1 MiB | 111 MiB (105–117) | 1.51 s (1.34–1.63) |
 
-An epoch holds about twice the JSON bytes of a piece as rows, for wide records
-and for records of many small numbers. The engine reckons with eight times, which
-leaves room for a second source and for what the operators and tables make of the
-rows. The last line shows the price of state on disk: it is for state that is
-many times the memory, and not for state that almost fits.
+Smaller pieces and waiting for memory cost time. Each limited run
+recorded eight waits. The test covers row ingestion and aggregation.
+Join state can exceed its share and disk-backed joins add I/O.
 
 ### Metrics, and why they live in the event log
 
