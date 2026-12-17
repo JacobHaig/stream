@@ -26,8 +26,10 @@ type memoryHolder interface {
 }
 
 // StateMemory returns about how many bytes of memory the keyed state of the
-// graph's operators holds. Call it between epochs. It costs a sample of
-// each operator's state, whatever the state's size.
+// graph's operators holds, with what they remember of the changes for the
+// next checkpoint. Call it while no node steps: between epochs, or between two
+// rounds of one. It costs a sample of each operator's state, whatever the
+// state's size.
 func (graph *Graph) StateMemory() int64 {
 	var total int64
 	for _, node := range graph.nodes {
@@ -39,18 +41,45 @@ func (graph *Graph) StateMemory() int64 {
 }
 
 func (join *JoinNode[L, R, K, O]) stateMemory() int64 {
-	return join.left.memory() + join.right.memory()
+	return join.left.memory() + join.right.memory() + join.log.memory()
 }
 
-func (join *LookupJoinNode[L, R, K, O]) stateMemory() int64 { return join.right.memory() }
+// memory is what the log holds beside the state: the changes and their
+// keys. The bytes they refer to are those of the rows in the state, and are
+// counted there.
+func (lg *joinLog[K, L, R]) memory() int64 {
+	total := sliceBytes(lg.lkeys) + sliceBytes(lg.rkeys)
+	for _, batch := range lg.left {
+		total += sliceBytes(batch)
+	}
+	for _, batch := range lg.right {
+		total += sliceBytes(batch)
+	}
+	return total
+}
+
+// sliceBytes is what the array of a slice holds, without what its elements
+// refer to.
+func sliceBytes[T any](list []T) int64 {
+	var element T
+	return int64(cap(list)) * int64(unsafe.Sizeof(element))
+}
+
+func (join *LookupJoinNode[L, R, K, O]) stateMemory() int64 {
+	return join.right.memory() + join.log.memory()
+}
 
 func (semi *SemiJoinNode[T, U, K]) stateMemory() int64 {
 	return semi.left.memory() + mapMemory(semi.right) + semi.rightRows.memory()
 }
 
-func (group *GroupNode[T, K, A, R, O]) stateMemory() int64 { return mapMemory(group.state) }
+func (group *GroupNode[T, K, A, R, O]) stateMemory() int64 {
+	return mapMemory(group.state) + keySetBytes(group.dirty)
+}
 
-func (distinct *DistinctNode[T, K]) stateMemory() int64 { return mapMemory(distinct.state) }
+func (distinct *DistinctNode[T, K]) stateMemory() int64 {
+	return mapMemory(distinct.state) + keySetBytes(distinct.dirty)
+}
 
 func (table *TableNode[I, O]) stateMemory() int64 {
 	total := table.gates.memory()
@@ -68,14 +97,16 @@ func (stage projectStage[I, M, O]) stateMemory() int64 {
 }
 
 func (stage *scd1[T, K]) stateMemory() int64 {
-	var total int64
+	total := sliceBytes(stage.dirty.keys)
 	for _, shard := range stage.state {
 		total += mapMemory(shard)
 	}
 	return total
 }
 
-func (stage *scd2[T, K, O]) stateMemory() int64 { return mapMemory(stage.state) }
+func (stage *scd2[T, K, O]) stateMemory() int64 {
+	return mapMemory(stage.state) + sliceBytes(stage.dirty.keys)
+}
 
 func (state *gateState[T]) memory() int64 {
 	if state == nil {
@@ -110,6 +141,13 @@ func mapMemory[K comparable, V any](entries map[K]V) int64 {
 	var key K
 	var value V
 	return mapSlots(len(entries), int64(unsafe.Sizeof(key)+unsafe.Sizeof(value))) + int64(len(entries))*referred/looked
+}
+
+// keySetBytes is what a set of keys holds beside the state that has the
+// same keys.
+func keySetBytes[K comparable](keys map[K]struct{}) int64 {
+	var key K
+	return mapSlots(len(keys), int64(unsafe.Sizeof(key)))
 }
 
 // mapSlots is what the table of a Go map of that many entries costs. A map

@@ -1350,7 +1350,7 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 	if r.e.cfg.taps.Watching(r.def.name) {
 		r.e.cfg.taps.publish(r.def.name, epoch, r.g, res)
 	}
-	r.measureState()
+	r.measureState(nil)
 	// The epoch is durable, so what it cost can be measured and judged
 	// without any risk to it. A budget never cuts an epoch short.
 	r.applyBudget(ctx, epoch, r.sourceRows(), took, process)
@@ -1590,7 +1590,7 @@ func (runner *runner) replaceGraph(graph *dataflow.Graph) {
 		}
 	}
 	runner.g = graph
-	runner.measureState()
+	runner.measureState(nil)
 }
 
 // logSpineStats records what the run's disk-backed operator state did,

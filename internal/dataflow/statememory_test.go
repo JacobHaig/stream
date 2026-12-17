@@ -122,12 +122,15 @@ func TestStateMemoryMatchesTheHeap(t *testing.T) {
 			if _, err := node.Step(t.Context(), inputs); err != nil {
 				t.Fatal(err)
 			}
-			graph.Snapshotted(2)
 			clear(inputs)
-			held, said := liveHeap()-before, graph.StateMemory()
-			t.Logf("heap %.1f MiB, estimate %.1f MiB, %.2fx", float64(held)/(1<<20), float64(said)/(1<<20), float64(said)/float64(held))
-			if ratio := float64(said) / float64(held); ratio < 0.65 || ratio > 1.5 {
-				t.Errorf("the state holds %d bytes of heap and is said to hold %d", held, said)
+			// Before the checkpoint an operator also holds what it changed.
+			for _, when := range []string{"in the epoch", "after it"} {
+				held, said := liveHeap()-before, graph.StateMemory()
+				t.Logf("%s: heap %.1f MiB, estimate %.1f MiB, %.2fx", when, float64(held)/(1<<20), float64(said)/(1<<20), float64(said)/float64(held))
+				if ratio := float64(said) / float64(held); ratio < 0.65 || ratio > 1.5 {
+					t.Errorf("%s the state holds %d bytes of heap and is said to hold %d", when, held, said)
+				}
+				graph.Snapshotted(2)
 			}
 			runtime.KeepAlive(graph)
 		})

@@ -147,7 +147,7 @@ func TestPipelinesShareOneMemoryLimit(t *testing.T) {
 
 	var engine atomic.Pointer[Engine]
 	var most atomic.Int64
-	var running, pieces atomic.Int64
+	var running, pieces, midway atomic.Int64
 	shared := lakes(all)
 	watched := withHook(func(_ string, point hookPoint, _ uint64) error {
 		if point == hookAfterPiece {
@@ -156,6 +156,9 @@ func TestPipelinesShareOneMemoryLimit(t *testing.T) {
 		if usage, ok := engine.Load().MemoryUsage(); ok {
 			most.Store(max(most.Load(), usage.State+usage.Epochs))
 			running.Store(max(running.Load(), int64(usage.Running)))
+			if point == hookAfterPiece {
+				midway.Store(max(midway.Load(), usage.State))
+			}
 		}
 		return nil
 	})
@@ -175,6 +178,9 @@ func TestPipelinesShareOneMemoryLimit(t *testing.T) {
 	}
 	if usage.Waits == 0 || running.Load() != 1 {
 		t.Errorf("%d epochs waited and %d ran at once, want some and 1", usage.Waits, running.Load())
+	}
+	if midway.Load() == 0 {
+		t.Error("the state was not counted before the epoch committed")
 	}
 	if pieces.Load() < int64(3*len(names)) {
 		t.Errorf("the large files were read in %d pieces, want at least 3 each", pieces.Load())

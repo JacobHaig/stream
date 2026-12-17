@@ -197,6 +197,7 @@ func (epoch *splitEpoch) round(ctx context.Context, batches map[dataflow.NodeID]
 		return err
 	}
 	run.clock.lap("write")
+	run.measureState(epoch.flow)
 	return run.hook(hookAfterPiece, epoch.epoch)
 }
 

@@ -235,7 +235,11 @@ func (memory *pipelineMemory) equip(graph *dataflow.Graph, pipeline string) erro
 // measureState counts what the state of the pipeline holds now. The state
 // is there already, so nothing is refused; when it is over the pipeline's
 // share, the log says so once, until it fits again.
-func (run *runner) measureState() {
+//
+// building is the graph of a running epoch, else nil. For a recompute it is
+// a second graph beside the pipeline's own: the epoch has set aside the
+// state of the old one, so the larger of the two is counted here.
+func (run *runner) measureState(building *dataflow.Graph) {
 	memory := run.memory
 	if memory == nil {
 		return
@@ -243,6 +247,9 @@ func (run *runner) measureState() {
 	memory.state = 0
 	if run.g != nil {
 		memory.state = run.g.StateMemory()
+	}
+	if building != nil && building != run.g {
+		memory.state = max(memory.state, building.StateMemory())
 	}
 	memory.account.SetState(memory.state)
 	share := memory.node.shares.State
