@@ -310,9 +310,36 @@ process that computed it does not survive that split, and a counter in a
 Prometheus registry does not survive a restart either. So the engine writes
 every number it measures into its event log, the JSON Lines files under
 `<checkpoints>/<pipeline>/events/`, and `engine.ReadEvents` reads them back
-from storage, in any process, long after the run ended. `observe` and the
+from storage, in any process, until the events expire. `observe` and the
 HTTP API are then one reader of that log among several, not the only place
 the numbers exist.
+
+The engine merges the small files into `.segment` files as it goes, with
+nothing left out. A run of 10,000 epochs so has about a hundred objects
+there, not 10,000. It deletes an update once all of its events are older than
+`history.retention` in `stream.yaml` (30 days by default, `0` keeps them for
+ever), for `stream run` and `stream serve` alike. These stay longer:
+
+- the newest update that ended, and an update that has not ended. Both keep
+  every event, so totals worked out from the log do not change. An update that
+  never ends, such as a continuous run, therefore keeps its whole log: few
+  objects, but their size grows for as long as it runs;
+- the usage and the pauses that a budget is worked out from.
+
+A numbered index, `index-<number>.json` beside the segments, names the segments
+that count. An index is created only if its number is free, so of two engines
+that change the log at once only one succeeds, however late a write lands.
+
+An engine that has lost its hold on the checkpoints merges and deletes nothing.
+It still writes its last events, and a reader that starts after that finds them
+in their place, before those of the engine that took over. A reader that is
+past that place already, such as the budget of an engine that is running, sees
+them only when it reads the log again.
+
+`history.max_updates` is a different limit: it is how many updates the
+dashboard lists, and deletes nothing from the event log. The offset log, the
+commit log and the operator state are separate files with their own rule
+(`engine.KeepCheckpoints`). Recovery needs those and never the event log.
 
 Each committed epoch records:
 

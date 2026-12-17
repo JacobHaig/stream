@@ -355,6 +355,7 @@ func (e *Engine) prepareLive(ctx context.Context) (*live, []driveUse, error) {
 		l.buckets[d.name] = b
 		r := newRunner(e, d, b, l.sem, l.runID)
 		r.memory = memory.pipeline()
+		r.ev.history.held = hold.held
 		r.markRefreshDone(true)
 		l.runners[d.name] = &liveRunner{r: r, turn: make(chan struct{}, 1)}
 		d.status.Upstreams = upstreams[d.name]

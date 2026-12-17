@@ -70,6 +70,8 @@ type config struct {
 	lineage       bool
 	auditors      []Auditor
 	leaseTTL      time.Duration // how long a hold on the checkpoints lasts unrenewed
+
+	eventRetention time.Duration // how long the event log keeps events, 0 for ever
 }
 
 // Option configures an Engine.
@@ -103,6 +105,24 @@ func Backoff(initial, max time.Duration) Option {
 // and commit files. Older ones are deleted. The default is 10; values below
 // 1 mean 1.
 func KeepCheckpoints(n int) Option { return func(c *config) { c.keep = n } }
+
+// EventRetention sets how long the event log keeps the events of an
+// update. The default is 30 days, and 0 keeps them for ever. It is
+// history.retention in stream.yaml.
+//
+// An update is deleted as a whole, once all of its events are older than
+// that. Events are deleted in groups, so one can stay for an eighth of the
+// retention longer. These stay with every event they have, however old they
+// are: the newest update that ended, and an update that has not ended. An
+// update that never ends so has a log that grows for as long as it runs.
+// The usage a budget is measured from stays too. What an engine needs to
+// recover is stored elsewhere (see KeepCheckpoints) and is not touched.
+//
+// A retention of events says nothing about how many updates a dashboard
+// lists: that is observe.HistoryLimit, history.max_updates in stream.yaml.
+func EventRetention(retention time.Duration) Option {
+	return func(cfg *config) { cfg.eventRetention = max(retention, 0) }
+}
 
 // OnEvent calls f with every event as it is emitted, after the logger and
 // before it is written to the event log files. f runs on the goroutine
@@ -220,6 +240,8 @@ func New(opts ...Option) *Engine {
 		keep:       10,
 		tables:     defaultTables,
 		leaseTTL:   defaultLeaseTTL,
+
+		eventRetention: defaultEventRetention,
 	}
 	for _, o := range opts {
 		o(&cfg)
@@ -515,6 +537,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	for _, d := range defs {
 		r := newRunner(e, d, buckets[d.name], sem, runID)
 		r.memory = memory.pipeline()
+		r.ev.history.held = hold.held
 		if m, ok := refresh[d.name]; ok {
 			r.refresh = &m
 		} else {

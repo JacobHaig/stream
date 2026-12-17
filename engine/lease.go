@@ -80,7 +80,7 @@ type lease struct {
 
 	stop        chan struct{}
 	done        chan struct{} // closed when the renewals end; nil before keep
-	lostMu      sync.Mutex
+	lostMu      sync.Mutex    // guards lost and confirmed; never held during a storage call
 	lost        error
 	releaseOnce sync.Once
 }
@@ -182,7 +182,10 @@ func (hold *lease) keep(onLost func(error)) {
 // the lease is lost.
 func (hold *lease) renew(ctx context.Context) error {
 	start := time.Now()
-	if start.Sub(hold.confirmed) >= hold.ttl {
+	hold.lostMu.Lock()
+	confirmed := hold.confirmed
+	hold.lostMu.Unlock()
+	if start.Sub(confirmed) >= hold.ttl {
 		return fmt.Errorf("%w: lost the hold on %s: it was not renewed for %s", ErrCheckpointsInUse, hold.location, hold.ttl)
 	}
 	renewed := hold.record
@@ -197,8 +200,26 @@ func (hold *lease) renew(ctx context.Context) error {
 	if found {
 		return fmt.Errorf("%w: lost the hold on %s: %s took it", ErrCheckpointsInUse, hold.location, newer.Owner)
 	}
-	hold.record, hold.confirmed = renewed, start
+	hold.record = renewed
+	hold.lostMu.Lock()
+	hold.confirmed = start
+	hold.lostMu.Unlock()
 	return nil
+}
+
+// held reports whether the location is still the holder's: the lease is not
+// known to be lost, and was renewed within its TTL. A renewal that is stuck
+// reports nothing, so the time decides. It is measured by the wall clock
+// too, which is the one other engines go by, and which runs on while the
+// machine sleeps.
+//
+// It is a check, not a fence: the hold can lapse right after it.
+func (hold *lease) held() bool {
+	hold.lostMu.Lock()
+	lost, confirmed := hold.lost, hold.confirmed
+	hold.lostMu.Unlock()
+	now := time.Now()
+	return lost == nil && now.Sub(confirmed) < hold.ttl && now.Round(0).Sub(confirmed.Round(0)) < hold.ttl
 }
 
 // lostErr returns why the lease was lost, or nil.

@@ -463,13 +463,15 @@ type GateEvent struct {
 
 // eventLog sends events to slog and buffers them for the JSON Lines files
 // under <checkpoints>/<pipeline>/events/. Each flush writes one new file
-// (object stores cannot append), named <run>-<seq>.jsonl.
+// (object stores cannot append), named <run>-<seq>.jsonl. The history then
+// merges the files and deletes expired ones.
 type eventLog struct {
 	pipeline string
 	log      *slog.Logger
 	run      string // run id: start time of Engine.Run
 	on       func(Event)
 	flushed  func(pipeline string) // called after a flush lands, if set
+	history  *eventHistory         // nil leaves every file where it is
 
 	// onMu serialises the calls to on. Most events come from the
 	// pipeline's own goroutine, but a managed table's maintenance runs on
@@ -482,6 +484,13 @@ type eventLog struct {
 	seq    int
 	buf    []Event
 	held   *Event // kept back by hold, nil if none
+}
+
+// newEventLog returns the event log of a pipeline whose checkpoint
+// directory is bucket.
+func newEventLog(cfg config, pipeline string, bucket storage.Bucket, runID string) *eventLog {
+	return &eventLog{pipeline: pipeline, log: cfg.log, run: runID, bucket: bucket, on: cfg.onEvent, flushed: cfg.onFlush,
+		history: newEventHistory(bucket, pipeline, cfg.log, cfg.eventRetention)}
 }
 
 // lastRun is the time, in Unix nanoseconds, of the newest run id.
@@ -639,12 +648,19 @@ const maxPendingEvents = 10000
 // be read twice; a duplicated event is plain to see, a lost one is not.
 func (l *eventLog) flush(ctx context.Context) {
 	l.mu.Lock()
+	run, pending := l.run, len(l.buf) > 0
+	l.mu.Unlock()
+	if l.history != nil && pending {
+		run = l.history.open(ctx, run)
+	}
+	l.mu.Lock()
 	b, evs := l.bucket, l.buf
 	if b == nil || len(evs) == 0 {
 		l.mu.Unlock()
 		return
 	}
 	l.buf = nil
+	l.run = run
 	l.seq++
 	key := fmt.Sprintf("%s%s-%08d.jsonl", eventsDir, l.run, l.seq)
 	l.mu.Unlock()
@@ -652,6 +668,7 @@ func (l *eventLog) flush(ctx context.Context) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	encoded := 0
+	written := eventObject{key: key, first: key, last: key, endsKnown: true}
 	for _, ev := range evs {
 		// Encode writes nothing when it fails, so an event that cannot be
 		// encoded costs only itself: the rest of the batch is still a
@@ -663,10 +680,17 @@ func (l *eventLog) flush(ctx context.Context) {
 			continue
 		}
 		encoded++
+		if ev.Type.endsUpdate() {
+			written.ends = append(written.ends, EventPosition{Key: key, Line: encoded})
+		}
+		if ev.Time.After(written.newest) {
+			written.newest = ev.Time
+		}
 	}
 	if encoded == 0 {
 		return
 	}
+	written.size = int64(buf.Len())
 	if err := b.Put(ctx, key, &buf); err != nil {
 		l.log.Warn("engine: write event log", "pipeline", l.pipeline, "key", key, "error", err)
 		l.keep(evs)
@@ -674,6 +698,9 @@ func (l *eventLog) flush(ctx context.Context) {
 	}
 	if l.flushed != nil {
 		l.flushed(l.pipeline)
+	}
+	if l.history != nil {
+		l.history.added(ctx, written)
 	}
 }
 

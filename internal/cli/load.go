@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	stream "github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/config"
@@ -35,6 +36,7 @@ type project struct {
 	pipelines   []*sqlPipeline
 	locations   map[string]string // table -> its own location, when it has one
 	opener      storage.Opener    // from the config's s3 section; nil: the default
+	retention   time.Duration     // history.retention: how long the event log keeps events
 }
 
 // sqlPipeline is one folder of .sql files.
@@ -160,7 +162,7 @@ func loadProject(dir string, o loadOptions) (*project, error) {
 // in order.
 func fromSQLProject(sp *sqlproject.Project, dirs []string) *project {
 	pr := &project{root: sp.Root, storage: sp.Storage, checkpoints: sp.Checkpoints, locations: sp.Locations,
-		opener: sp.Opener()}
+		opener: sp.Opener(), retention: config.DefaultRetention}
 	for i, p := range sp.Pipelines {
 		pr.pipelines = append(pr.pipelines, &sqlPipeline{name: p.Name(), dir: dirs[i], files: p.Files, src: p.Src,
 			tables: p.Tables, at: p.At, p: p,

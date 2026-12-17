@@ -93,7 +93,7 @@ func (run *runner) tracker(ctx context.Context) (*budget.Tracker, error) {
 		run.setBudgets(tracker)
 		return tracker, nil
 	}
-	reader := &EventReader{bucket: run.ckpt.b, pipeline: run.def.name, log: run.log}
+	reader := &EventReader{bucket: run.ckpt.b, pipeline: run.def.name, log: run.log, budgets: true}
 	if err := reader.Read(ctx, func(event Event, _ EventPosition) { replayBudget(tracker, event) }); err != nil {
 		return nil, err
 	}
@@ -387,6 +387,7 @@ func ReadBudgetState(ctx context.Context, checkpointsURL, pipeline string, decla
 	if err != nil {
 		return state, err
 	}
+	reader.budgets = true
 	if err := reader.Read(ctx, func(event Event, _ EventPosition) { replayBudget(tracker, event) }); err != nil {
 		return state, err
 	}

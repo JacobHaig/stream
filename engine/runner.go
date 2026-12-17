@@ -218,7 +218,7 @@ func newRunner(e *Engine, d *pipelineDef, b storage.Bucket, sem chan struct{}, r
 		def:         d,
 		sem:         sem,
 		ckpt:        checkpoints{b},
-		ev:          &eventLog{pipeline: d.name, log: log, run: runID, bucket: b, on: e.cfg.onEvent, flushed: e.cfg.onFlush},
+		ev:          newEventLog(e.cfg, d.name, b, runID),
 		log:         log,
 		caughtUp:    make(chan struct{}),
 		refreshDone: make(chan struct{}),

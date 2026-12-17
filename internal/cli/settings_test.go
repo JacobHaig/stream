@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/config"
+	"github.com/uhstray-io/stream/engine"
 	"github.com/uhstray-io/stream/observe"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/table"
@@ -237,6 +239,54 @@ pipelines: [{ name: kept, sql: kept, refresh_policy: new_data_only }]
 			t.Errorf("kept has %d rows, want 3: the two from before the change and the new one", got)
 		}
 	})
+}
+
+// history.retention is how long the event log keeps the events of an
+// update: both commands delete older ones, and neither deletes one that a
+// longer retention than the default covers. The update that the command runs
+// is the newest one that ended, so no older one is kept in its place.
+func TestConfigHistoryRetentionApplies(t *testing.T) {
+	for setting, want := range map[string][]string{
+		"":                               nil, // the default, 30 days
+		"history: { retention: 7d }\n":   nil,
+		"history: { retention: 365d }\n": {"old 1", "old 2"},
+		"history: { retention: 0 }\n":    {"old 1", "old 2"},
+	} {
+		t.Run(setting, func(t *testing.T) {
+			bothCommands(t, func(t *testing.T, update func(dir, table string, rows int)) {
+				dir := settingsProject(t, setting+`defaults: { trigger: { every: 50ms } }
+pipelines: [{ name: kept, sql: kept }]
+`, map[string]string{"kept": copyOf("kept")})
+				checkpoints := filepath.Join(dir, "_lake", "_checkpoints")
+				old := time.Now().Add(-40 * 24 * time.Hour).UTC()
+				stamp := old.Format(time.RFC3339Nano)
+				for _, reason := range []string{"old 1", "old 2"} {
+					file := filepath.Join(checkpoints, "kept", "events",
+						old.Format("20060102T150405.000000000Z")+"-0000000"+reason[len(reason)-1:]+".jsonl")
+					write(t, file, `{"time":"`+stamp+`","pipeline":"kept","type":"run_started","reason":"`+reason+`"}`+"\n"+
+						`{"time":"`+stamp+`","pipeline":"kept","type":"run_completed"}`+"\n")
+					if err := os.Chtimes(file, old, old); err != nil {
+						t.Fatal(err)
+					}
+				}
+				land(t, dir, "1.json", `{"id":1}`)
+				update(dir, "kept", 1)
+				events, err := engine.ReadEvents(t.Context(), checkpoints, "kept")
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got []string
+				for _, event := range events {
+					if strings.HasPrefix(event.Reason, "old ") {
+						got = append(got, event.Reason)
+					}
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("old updates kept = %v, want %v", got, want)
+				}
+			})
+		})
+	}
 }
 
 // parallelism reaches the plan that each command gives the engine, and

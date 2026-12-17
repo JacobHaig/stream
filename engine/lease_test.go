@@ -284,7 +284,12 @@ func TestLostLeaseStopsTheEngine(t *testing.T) {
 // process, waiting first until the current one is there.
 func takeOver(t *testing.T, url string) {
 	t.Helper()
-	root := openRoot(t, url)
+	takeOverLease(t, openRoot(t, url))
+}
+
+// takeOverLease is takeOver for a location that is open already.
+func takeOverLease(t *testing.T, root storage.Bucket) {
+	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		latest, _, found, err := readLatestLease(t.Context(), root)

@@ -17,11 +17,10 @@
 // drift apart in what a number means.
 //
 // Reading the whole log at every start would cost more as the lake aged:
-// the engine flushes after each committed epoch, and an object store
-// cannot append, so a run of N epochs leaves N files. The recorder
-// therefore writes, next to the update history it stores, how far that
-// history has read the log (updates/position.json), and a restart reads
-// only the events the history does not already hold. A lake written
+// it holds every event of the last 30 days, or of engine.EventRetention.
+// The recorder therefore writes, next to the update history it stores, how
+// far that history has read the log (updates/position.json), and a restart
+// reads only the events the history does not already hold. A lake written
 // before positions existed keeps its stored history and follows the log
 // from where it stands at startup; the first update to finish writes a
 // position, and from then on a restart resumes exactly.

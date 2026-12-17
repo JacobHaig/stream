@@ -105,6 +105,7 @@ func loadProjectConfig(arg string, o loadOptions) (*project, error) {
 		return nil, err
 	}
 	out := fromSQLProject(sp, dirs)
+	out.retention = cfg.History.Retention
 	for i, pipeline := range out.pipelines {
 		pipeline.trigger, pipeline.fresh = cfg.Pipelines[i].Trigger, cfg.Pipelines[i].Freshness
 	}

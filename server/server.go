@@ -191,7 +191,10 @@ func Logger(l *slog.Logger) Option { return func(c *serverConfig) { c.log = l } 
 func MaxUpdates(n int) Option { return func(c *serverConfig) { c.history = n } }
 
 // Retention drops updates that ended longer than d ago (config's
-// history.retention; default 30 days). 0 keeps them until MaxUpdates.
+// history.retention; default 30 days), from the history the dashboard
+// shows and from the event log on disk (engine.EventRetention). 0 keeps
+// events for ever, and updates until MaxUpdates, which limits the
+// dashboard's history alone.
 func Retention(d time.Duration) Option { return func(c *serverConfig) { c.retention = d } }
 
 // SampleEvery sets how often the dashboard's metric series are sampled
@@ -245,7 +248,7 @@ func New(opts ...Option) *Server {
 	// Every engine publishes to one tap set, so the inspector can show the
 	// rows going through a running pipeline. A pipeline nobody watches
 	// pays one atomic load per epoch for it and nothing else.
-	engOpts := append([]engine.Option{engine.WithTaps(s.taps)}, cfg.engOpts...)
+	engOpts := append([]engine.Option{engine.WithTaps(s.taps), engine.EventRetention(cfg.retention)}, cfg.engOpts...)
 	if cfg.opener != nil {
 		engOpts = append([]engine.Option{engine.Opener(cfg.opener)}, engOpts...)
 	}

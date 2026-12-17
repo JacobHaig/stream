@@ -55,13 +55,16 @@
 //	                                               written before it moved
 //	                                               into the commit record
 //	<checkpoints>/<pipeline>/events/<run>-<seq>.jsonl  the event log
+//	<checkpoints>/<pipeline>/events/<from>_<to>_<time>_<n>.segment  event
+//	                                               files merged into one
 //	<checkpoints>/<pipeline>/epoch_base.json       see Full refresh
 //	<checkpoints>/<pipeline>/refresh_in_progress.json  see Full refresh
 //
 // Epoch numbers in file names have 20 digits with leading zeros, so that a
 // sorted listing is in epoch order. The engine keeps the files of the last
-// KeepCheckpoints epochs and deletes older ones. Event files are not
-// deleted.
+// KeepCheckpoints epochs and deletes older ones. The event log has a rule of
+// its own, EventRetention (see Event log and status); nothing in it is
+// needed to recover.
 //
 // Operator state is saved per node, and only for the nodes an epoch
 // changed: a node whose inputs were empty keeps its files. A changed node
@@ -156,6 +159,20 @@
 // committed, failed, retried and skipped, rows per node, expectation counts,
 // durations) to its slog.Logger and to JSON Lines files under
 // <checkpoints>/<pipeline>/events/. ReadEvents reads them back.
+//
+// Each flush writes one small file, at least one an epoch. The engine
+// merges them into segments as it goes, so a pipeline has about a hundred
+// objects there and not one for every epoch it ever ran. Merging leaves
+// nothing out, and a reader's EventPosition stays good through it. Read the
+// log with ReadEvents or an EventReader, not by opening its files.
+//
+// Updates older than EventRetention, 30 days by default, are deleted, each
+// as a whole. The newest update that ended and an update that has not ended
+// keep every event whatever their age, so a history built from the log has
+// the totals it always had. What a budget is measured from stays too. An
+// update that never ends keeps its whole log: the number of objects stays
+// small, but their size grows for as long as the update runs.
+//
 // Engine.Status returns the state of every pipeline, with running totals
 // per table (rows written, expectation pass and fail counts).
 //
