@@ -16,6 +16,7 @@ import (
 	dyn "github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/internal/crashfs"
 	"github.com/uhstray-io/stream/plan"
+	"github.com/uhstray-io/stream/source/files"
 	"github.com/uhstray-io/stream/table"
 )
 
@@ -652,7 +653,7 @@ func checkCrashImage(t *testing.T, testCase acidCase, crashedLake *lake, img *cr
 	if moved {
 		last = checkMovedRecovery(t, checkpoint, events)
 	} else {
-		checkRecovery(t, checkpoint, found, crash.commit, events)
+		checkRecovery(t, crashedLake.landing, checkpoint, found, crash.commit, events)
 		// A table that had the epoch keeps the version that holds it, and
 		// no table takes the epoch twice.
 		if !checkpoint.RefreshPending {
@@ -690,7 +691,7 @@ func checkCrashImage(t *testing.T, testCase acidCase, crashedLake *lake, img *cr
 // own number with the ranges it had. An epoch that was not planned is
 // planned now, and reads up to the same offsets. In no case does the run recompute
 // a table, unless the recorded epoch did.
-func checkRecovery(t *testing.T, checkpoint Checkpoint, found crashFound, recorded Event, events []Event) {
+func checkRecovery(t *testing.T, landing string, checkpoint Checkpoint, found crashFound, recorded Event, events []Event) {
 	t.Helper()
 	commits, plans := ofType(events, EventEpochCommitted), ofType(events, EventEpochPlanned)
 	if checkpoint.Epoch >= recorded.Epoch && !checkpoint.RefreshPending {
@@ -706,7 +707,7 @@ func checkRecovery(t *testing.T, checkpoint Checkpoint, found crashFound, record
 	// An epoch planned now starts where the last commit ended. That is not
 	// where the recorded one did if it belongs to a full refresh that the
 	// crash cut off before its marker, because nothing is left of that.
-	got, want := rangesOf(commits[0], found.replays), rangesOf(recorded, found.replays)
+	got, want := rangesOf(t, landing, commits[0], found.replays), rangesOf(t, landing, recorded, found.replays)
 	if !maps.Equal(got, want) {
 		t.Fatalf("the run after the crash read %v, and the epoch it stands for read %v", got, want)
 	}
@@ -749,14 +750,22 @@ func checkMovedRecovery(t *testing.T, checkpoint Checkpoint, events []Event) uin
 	return commits[0].Epoch
 }
 
-// rangesOf returns the range of each source an epoch read, or only its end.
-func rangesOf(event Event, starts bool) map[string]string {
+// A replay must use the saved offsets verbatim. A fresh plan can move
+// files from the recent list behind the watermark, so compare the full
+// set of input files covered by each end offset in that case.
+func rangesOf(t *testing.T, landing string, event Event, replay bool) map[string]string {
+	t.Helper()
 	ranges := map[string]string{}
 	for _, source := range event.Sources {
-		ranges[source.Name] = "up to " + string(source.To)
-		if starts {
+		if replay {
 			ranges[source.Name] = fmt.Sprintf("after %s up to %s", source.From, source.To)
+			continue
 		}
+		inputs, err := files.Rows(source.Name, landing, files.JSON).Inputs(t.Context(), nil, source.To)
+		if err != nil {
+			t.Fatalf("read files covered by %s: %v", source.Name, err)
+		}
+		ranges[source.Name] = fmt.Sprintf("%#v", inputs)
 	}
 	return ranges
 }
