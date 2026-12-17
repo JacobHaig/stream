@@ -189,3 +189,32 @@ func TestPreview(t *testing.T) {
 		t.Fatalf("%+v", read)
 	}
 }
+
+// Pointed at another table, the pipeline must not go on from its offset
+// in the first one.
+func TestPipelineNoticesAnotherLocation(t *testing.T) {
+	lake := newSalesLake(t)
+	lake.commit(salesHeader, lake.add("a.parquet", sales(1, 3), true))
+	lake.run()
+	other := newSalesLake(t)
+	other.commit(strings.Replace(salesHeader, `"id":"sales"`, `"id":"other"`, 1), other.add("a.parquet", sales(50, 1), true))
+	fingerprint := func(lake *salesLake) string {
+		compiled, err := plan.Compile(t.Context(), lake.pipeline(plan.MaterializedView))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return compiled.Tables()[0].Fingerprint
+	}
+	if fingerprint(lake) == fingerprint(other) || fingerprint(lake) != fingerprint(lake) {
+		t.Fatal("the location is not part of the table's definition")
+	}
+	moved := other.pipeline(plan.MaterializedView)
+	moved.Storage = filepath.Join(lake.folder, "tables")
+	runner := engine.New(engine.Checkpoints(filepath.Join(lake.folder, "checkpoints")), engine.Retries(0))
+	if err := runner.Add(engine.FromPlan(moved), engine.Triggered()); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.Run(t.Context()); err == nil || !strings.Contains(err.Error(), "full refresh") {
+		t.Fatal(err)
+	}
+}

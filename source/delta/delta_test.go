@@ -617,6 +617,9 @@ func TestErrorsHideCredentials(t *testing.T) {
 		if _, err = src.Latest(t.Context(), nil); err == nil || strings.Contains(err.Error(), "secret") || !strings.Contains(err.Error(), want) {
 			t.Errorf("error %v, want %s", err, want)
 		}
+		if described := src.(fmt.Stringer).String(); strings.Contains(described, "secret") {
+			t.Errorf("the plan shows %s", described)
+		}
 	}
 }
 

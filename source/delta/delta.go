@@ -102,14 +102,22 @@ func (src *source) Name() string { return src.name }
 // Kind names this kind of source for the dashboard.
 func (src *source) Kind() string { return "delta" }
 
+// Path is the table's location, for the dashboard.
+func (src *source) Path() string { return shown(src.log.location) }
+
+// String describes the source in plans. It is part of the definition of
+// every table that reads the source, so reading from another location is a
+// change of the table.
+func (src *source) String() string { return fmt.Sprintf("read_delta(%q)", src.Path()) }
+
 // AppendOnly implements plan.AppendOnlySource.
 func (src *source) AppendOnly() bool { return false }
 
 func (src *source) errorf(text string, args ...any) error {
-	return fmt.Errorf("delta: source %s (%s): "+text, append([]any{src.name, shown(src.log.location)}, args...)...)
+	return fmt.Errorf("delta: source %s (%s): "+text, append([]any{src.name, src.Path()}, args...)...)
 }
 
-// shown returns a location as an error may print it: a URL without its
+// shown returns a location as errors and plans may print it: a URL without its
 // password, query and fragment, where a token can be.
 func shown(location string) string {
 	if !strings.Contains(location, "://") {
