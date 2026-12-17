@@ -459,11 +459,19 @@ full again. A manifest, `state/<epoch>.json`, lists each node's full file and
 deltas; node files are `state/nodes/<epoch>-<node>.bin`. So a checkpoint
 costs about the size of the change, not of the state. State over dynamic rows
 uses our own length-prefixed binary format (version 2); typed state uses
-`encoding/gob`. Older checkpoints are still read. Restore runs per node in
+`encoding/gob`. Compatible checkpoints are still read. Restore runs per node in
 parallel. An unknown node encoding returns an error asking for a full
 refresh. AUTO CDC uses an append-only key table because even a deleted
 key retains its sequence. Operator state stays in RAM unless
 `engine.StateOnDisk` places join state in sorted files (`internal/spine`).
+
+Built-in SUM and AVG maintain an exact total of the input values and round
+the result on output. A signed withdrawal therefore cancels the original
+contribution even if a prior result had lost precision. Integer SUM reports
+overflow at the epoch boundary. These aggregates have a version marker
+before the saved accumulator. A checkpoint containing the older rounded
+state requires a full refresh from source history. Aggregates without a
+sum keep their existing formats.
 
 A compiled plan builds the keys of a batch in blocks of memory they share
 (`row.Arena`), so looking a key up costs no allocation. State that keeps a
@@ -636,6 +644,15 @@ Still to come: event-time windows with watermarks and our own Parquet
 vacuum and time travel (phase 3); Kafka, Postgres and MySQL CDC connectors
 (phase 4); key-partitioned and distributed execution (phase 5); Iceberg and
 Delta export (phase 6).
+
+## Partitioned execution prototype
+
+`internal/partitionexec` runs the compiled operators on one machine.
+Stable key groups belong to slots. Reassigning the slots changes which
+goroutines execute them without requiring a new checkpoint layout.
+The prototype compares signed changes with one graph and tests restoring
+state across partition counts. Gates, contracts, quarantine and sinks still
+need whole-table coordination. The normal engine does not select this path.
 
 ## Local cluster simulation
 
