@@ -42,7 +42,7 @@ export function createPanel(host, handlers) {
     for (const spec of kind.fields) form.append(fieldRow(spec, found));
     host.append(form);
 
-    const general = problems.filter((problem) => problem.node === node.id && !problem.field);
+    const general = problems.filter(problem => problem.node === node.id && !kind.fields.some(field => field.name === problem.field));
     for (const problem of general) {
       host.append(h('p', { class: 'ed-problem ed-' + problem.severity }, problem.message));
     }
@@ -79,16 +79,15 @@ export function createPanel(host, handlers) {
       field: owner.getAttribute('data-field'),
       start: active.selectionStart,
       end: active.selectionEnd,
-      text: active.value,
+      owner: active.dataset.owner,
     };
   }
 
   function putTheCaretBack(typing) {
-    if (!typing) return;
+    if (typing?.owner !== node.id) return;
     const input = host.querySelector(
-      'input[data-field="' + typing.field + '"], select[data-field="' + typing.field + '"]');
+      '[data-owner][data-field="' + typing.field + '"]');
     if (!input) return;
-    if (typing.text !== undefined && input.value !== typing.text) input.value = typing.text;
     // The caret goes back before the focus, not after: focusing reopens
     // the completion list, and the list offers what is in front of the
     // caret. Focus first and it would read a caret at position zero and
@@ -154,7 +153,7 @@ export function createPanel(host, handlers) {
     let input;
     if (isCode(spec)) {
       const built = exprInput({
-        label, sigil: sigil(spec), value: node.fields[spec.name] || '',
+        label, multiline: true, sigil: sigil(spec), value: node.fields[spec.name] || '',
         placeholder: spec.placeholder || '', help: note,
         error: problem ? problem.message : null,
       });
@@ -167,7 +166,7 @@ export function createPanel(host, handlers) {
       row = fieldRowOf(label, input, { help: spec.help, error: problem && problem.message });
     } else {
       input = h('input', {
-        class: 'input', type: spec.type === 'number' ? 'number' : 'text',
+        class: 'input', type: 'text', inputmode: spec.type === 'number' ? 'numeric' : null,
         placeholder: spec.placeholder || '', autocomplete: 'off', spellcheck: 'false',
         'aria-invalid': problem ? 'true' : null,
       });
@@ -179,6 +178,16 @@ export function createPanel(host, handlers) {
     // name, and the walkthrough drives the panel the same way.
     row.setAttribute('data-field', spec.name);
     input.setAttribute('data-field', spec.name);
+    input.dataset.owner = node.id;
+    input.id = 'ed-field-' + spec.name;
+    row.querySelector('label').htmlFor = input.id;
+    input.required = spec.required;
+    if (problem) {
+      const message = row.querySelector('.error, .expr-note');
+      message.id = input.id + '-error';
+      input.setAttribute('aria-describedby', message.id);
+      input.setAttribute('aria-invalid', String(problem.severity === 'error'));
+    }
 
     input.addEventListener('input', () => handlers.onField(node.id, spec.name, input.value));
     input.addEventListener('change', () => handlers.onField(node.id, spec.name, input.value));
@@ -191,7 +200,10 @@ export function createPanel(host, handlers) {
     });
 
     if (isCode(spec)) completion = attachCompletion(row, input, spec, found);
-    if (problem) row.append(problemBox(problem, input, spec));
+    if (problem) {
+      const detail = problemBox(problem, input, spec);
+      if (detail) row.append(detail);
+    }
     return row;
   }
 
@@ -234,6 +246,7 @@ export function createPanel(host, handlers) {
       asked.listing = await api.get('/api/editor/folders?path=' + encodeURIComponent(inside));
     } catch (error) {
       // A folder that has gone (or was typed wrong) opens the top instead.
+      if (asked !== browsing) return;
       if (inside) return openFolder(spec, '');
       asked.error = error.message;
     }
@@ -304,22 +317,27 @@ export function createPanel(host, handlers) {
     const text = node.fields[spec.name] || '';
     const marked = problem.span && problem.span.length === 2 &&
       problem.span[1] > problem.span[0] && problem.span[1] <= text.length;
-    if (!marked && !problem.suggestion) return h('span', { hidden: true });
+    const context = problem.input_empty ? 'Waiting for input columns' :
+      [problem.input, problem.column].filter(Boolean).join(' · ');
+    if (!marked && !problem.suggestion && !context) return null;
     const box = h('div', { class: 'ed-problem ed-' + problem.severity, 'data-field': spec.name });
+    if (context) box.append(h('div', null, context));
     if (marked) {
       box.append(h('div', { class: 'ed-span' },
         h('span', null, text.slice(0, problem.span[0])),
         h('u', null, text.slice(problem.span[0], problem.span[1])),
         h('span', null, text.slice(problem.span[1]))));
     }
-    if (problem.suggestion) {
+    if (problem.suggestion && marked && problem.column) {
       box.append(h('button', { class: 'ed-fix', type: 'button', onclick: () => {
-        const span = marked ? problem.span : [0, text.length];
+        if (input.value !== text) return;
+        const span = problem.span;
         const fixed = text.slice(0, span[0]) + problem.suggestion + text.slice(span[1]);
         input.value = fixed;
         handlers.onField(node.id, spec.name, fixed);
       } }, 'Use ' + problem.suggestion));
     }
+    if (problem.suggestion && !(marked && problem.column)) box.append(h('div', null, problem.suggestion));
     return box;
   }
 
@@ -340,6 +358,7 @@ export function createPanel(host, handlers) {
           out.push({ value: column.name, detail: column.type, note: 'column' });
         }
       }
+      if (spec.type === 'columns') return out.slice(0, 12);
       for (const fn of functions()) {
         if (!wantAggregates && fn.class === 'aggregate') continue;
         if (fn.name.startsWith(lowered)) {
@@ -367,13 +386,17 @@ export function createPanel(host, handlers) {
 
   return {
     show(nextNode, nextResult) {
+      if (nextNode?.id !== node?.id) {
+        browsing = null;
+        host.scrollTop = 0;
+      }
       node = nextNode;
       result = nextResult;
       problems = (nextResult && nextResult.problems) || [];
       draw();
     },
     focusFirstField() {
-      const first = host.querySelector('.field input, .field select');
+      const first = host.querySelector('.ed-form [data-owner]');
       if (first) { first.focus(); if (first.select) first.select(); }
     },
     node: () => node,

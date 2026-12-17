@@ -31,7 +31,7 @@ export const editable = () => catalog.editable;
 export const projectRoot = () => catalog.project;
 
 export function newNodeId() {
-  const bytes = new Uint8Array(3);
+  const bytes = new Uint8Array(12);
   crypto.getRandomValues(bytes);
   return 'n_' + [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
@@ -146,24 +146,13 @@ export function hitTest(doc, x, y) {
   return null;
 }
 
-// summary is the line drawn under a node's title. It repeats the Go
-// registry's wording on purpose: the canvas and the saved SQL say the
-// same thing about a step.
+// Interpolate only field names from the registry. A field value is plain
+// text, even when it contains braces or looks like a replacement pattern.
 export function summary(node) {
   const kind = kindOf(node.kind);
   if (!kind) return node.kind;
-  const value = (name) => (node.fields[name] || '').trim();
-  switch (node.kind) {
-    case 'read_files': return value('folder') || '(no folder yet)';
-    case 'filter': return value('condition') || '(no condition yet)';
-    case 'with_column':
-      if (!value('name') && !value('expression')) return '(no column yet)';
-      return (value('name') || '?') + ' = ' + (value('expression') || '?');
-    case 'select': return value('columns') || '(no columns yet)';
-    case 'aggregate': return 'by ' + (value('keys') || '?');
-    case 'join': return (value('kind') || 'inner') + ' on ' + (value('on') || '?');
-    default: return value('name') || '(no name yet)';
-  }
+  const pattern = kind.summary || '{name}';
+  return pattern.replace(/\{(\w+)\}/g, (_, field) => node.fields[field]?.trim() || '?');
 }
 
 // order returns the node ids in the order rows flow through them, so that

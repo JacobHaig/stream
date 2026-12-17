@@ -1,0 +1,72 @@
+package editor
+
+import (
+	"regexp"
+	"testing"
+)
+
+// Exercise every palette control through compact SQL and back. Rebuild from
+// the parsed fields so preserving original SQL cannot hide a broken form.
+func TestRegistryRoundTrip(t *testing.T) {
+	doc := demo(landing(t))
+	doc.Lookup("n_read").Fields["max_files"] = "2"
+	doc.Lookup("n_sink").Fields["comment"] = "by region"
+	doc.Nodes = append(doc.Nodes,
+		&Node{NodeID: "raw", Kind: "streaming_table", Fields: fieldsOf("name", "orders", "comment", "source")},
+		&Node{NodeID: "added", Kind: "with_column", Fields: fieldsOf("name", "ref", "expression", "nodeID")},
+		&Node{NodeID: "picked", Kind: "select", Fields: fieldsOf("columns", "ref")},
+		&Node{NodeID: "matched", Kind: "join", Fields: fieldsOf("kind", "inner", "on", "left_rows.nodeID = right_rows.ref")},
+		&Node{NodeID: "joined", Kind: "materialized_view", Fields: fieldsOf("name", "joined", "comment", "matches")})
+	doc.Edges[0].FromNode = "raw"
+	doc.Edges = append(doc.Edges, Edge{"n_read", "rows", "raw", "rows"}, Edge{"raw", "rows", "added", "rows"}, Edge{"added", "rows", "picked", "rows"}, Edge{"raw", "rows", "matched", "left"}, Edge{"picked", "rows", "matched", "right"}, Edge{"matched", "rows", "joined", "rows"})
+	before, err := CompileDraft(t.Context(), doc, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql, err := doc.Generate(Compact, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := FromSQL("shop", sql.Text())
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed.original = nil
+	after, err := CompileDraft(t.Context(), parsed, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range before.Tables() {
+		if got := after.Table(table.Name); got == nil || got.Fingerprint != table.Fingerprint {
+			t.Errorf("plan changed for %s", table.Name)
+		}
+	}
+	token := regexp.MustCompile(`\{(\w+)\}`)
+	for _, kind := range Palette() {
+		var example *Node
+		for _, node := range parsed.Nodes {
+			if node.Kind == kind.Name {
+				example = node
+				break
+			}
+		}
+		if example == nil || kind.Summary == "" {
+			t.Fatalf("missing registry example or summary for %s", kind.Name)
+		}
+		for _, field := range kind.Fields {
+			if field.Label == "" || example.Field(field.Name) == "" {
+				t.Errorf("missing field %s.%s", kind.Name, field.Name)
+			}
+			switch field.Type {
+			case FieldChoice, FieldNumber, FieldExpression, FieldColumns, FieldAggregates, FieldText, FieldTableName, FieldFolder:
+			default:
+				t.Errorf("unhandled control %s", field.Type)
+			}
+		}
+		for _, match := range token.FindAllStringSubmatch(kind.Summary, -1) {
+			if example.Field(match[1]) == "" {
+				t.Errorf("unknown summary field %s.%s", kind.Name, match[1])
+			}
+		}
+	}
+}

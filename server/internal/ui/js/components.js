@@ -187,7 +187,9 @@ export function field(labelText, control, o = {}) {
 // and a state the caller sets from whatever parsed it. onInput receives the
 // text and returns null when it is good, or the complaint when it is not.
 export function exprInput(o = {}) {
-  const input = h('input', { class: 'expr-field', type: 'text', value: o.value || '', placeholder: o.placeholder || '', spellcheck: 'false', autocomplete: 'off' });
+  const input = h(o.multiline ? 'textarea' : 'input', { class: 'expr-field', rows: o.multiline ? 2 : null,
+    placeholder: o.placeholder || '', spellcheck: 'false', autocomplete: 'off' });
+  input.value = o.value || '';
   const box = h('div', { class: 'expr' }, h('span', { class: 'expr-sigil' }, o.sigil || 'ƒx'), input);
   const note = h('div', { class: 'expr-note' }, o.help || '');
   const setState = (complaint) => {

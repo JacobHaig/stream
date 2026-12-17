@@ -83,7 +83,7 @@ type Kind struct {
 	// does not.
 	Retracts bool `json:"retracts"`
 	// Summary is the one line drawn under the node's title on the canvas.
-	Summary func(node *Node) string `json:"-"`
+	Summary string `json:"summary"`
 	// Build returns the query this step produces, over the queries its
 	// inputs produce. A step that can add a clause to its input does, so
 	// a chain of steps reads as one query rather than as a pile of
@@ -173,7 +173,7 @@ func init() {
 			{Name: "max_files", Label: "Files per run", Type: FieldNumber,
 				Help: "At most this many new files are read in one run. Empty means no limit."},
 		},
-		Summary: func(node *Node) string { return orPlaceholder(node.Field("folder"), "no folder yet") },
+		Summary: "{folder}",
 		Build: func(node *Node, _ []relation) relation {
 			call := joinText(plain("read_files("), quoted(node, "folder"),
 				plain(", format => "), quoted(node, "format"))
@@ -192,7 +192,7 @@ func init() {
 			{Name: "condition", Label: "Keep rows where", Type: FieldExpression, Required: true,
 				Placeholder: "amount > 500"},
 		},
-		Summary: func(node *Node) string { return orPlaceholder(node.Field("condition"), "no condition yet") },
+		Summary: "{condition}",
 		Build: func(node *Node, inputs []relation) relation {
 			// A filter adds a WHERE to the step before it when that step
 			// has no select list and no grouping of its own.
@@ -211,13 +211,7 @@ func init() {
 			{Name: "expression", Label: "Computed as", Type: FieldExpression, Required: true, Placeholder: "amount * rate",
 				Help: "An expression over the columns coming in."},
 		},
-		Summary: func(node *Node) string {
-			name, expression := node.Field("name"), node.Field("expression")
-			if name == "" && expression == "" {
-				return "(no column yet)"
-			}
-			return orPlaceholder(name, "?") + " = " + orPlaceholder(expression, "?")
-		},
+		Summary: "{name} = {expression}",
 		Build: func(node *Node, inputs []relation) relation {
 			out := inputs[0].open(true)
 			out.items = joinText(plain("*, "), typed(node, "expression"), plain(" AS "),
@@ -234,7 +228,7 @@ func init() {
 			{Name: "columns", Label: "Columns", Type: FieldColumns, Required: true,
 				Placeholder: "nodeID, country, amount"},
 		},
-		Summary: func(node *Node) string { return orPlaceholder(node.Field("columns"), "no columns yet") },
+		Summary: "{columns}",
 		Build: func(node *Node, inputs []relation) relation {
 			out := inputs[0].open(true)
 			out.items = typed(node, "columns")
@@ -252,7 +246,7 @@ func init() {
 			{Name: "aggregates", Label: "Totals", Type: FieldAggregates, Required: true,
 				Placeholder: "count(*) AS orders, sum(amount) AS total"},
 		},
-		Summary: func(node *Node) string { return "by " + orPlaceholder(node.Field("keys"), "?") },
+		Summary: "by {keys}",
 		Build: func(node *Node, inputs []relation) relation {
 			out := inputs[0].open(true)
 			out.items = joinText(typed(node, "keys"), plain(", "), typed(node, "aggregates"))
@@ -267,9 +261,9 @@ func init() {
 		Retracts: true,
 		Inputs: []Port{
 			{Name: "left", Label: "Left",
-				Hint: "Drag a line from the output of the first step to the upper port on the join's left edge."},
+				Hint: "Choose the first set of rows. Use left_rows in the condition."},
 			{Name: "right", Label: "Right",
-				Hint: "Drag a line from the output of a second step to the lower port on the join's left edge. Its rows are matched against the left ones."},
+				Hint: "Choose the rows to match. Use right_rows in the condition."},
 		},
 		Outputs: rowsOut,
 		Fields: []Field{
@@ -278,9 +272,7 @@ func init() {
 			{Name: "on", Label: "Matching rows where", Type: FieldExpression, Required: true,
 				Placeholder: "left_rows.nodeID = right_rows.customer_id"},
 		},
-		Summary: func(node *Node) string {
-			return orPlaceholder(node.Field("kind"), "inner") + " on " + orPlaceholder(node.Field("on"), "?")
-		},
+		Summary: "{kind} on {on}",
 		Build: func(node *Node, inputs []relation) relation {
 			side := func(rel relation, alias string) text {
 				if rel.plainSource() && !rel.join {
@@ -311,7 +303,7 @@ func init() {
 				{Name: "name", Label: "Table name", Type: FieldTableName, Required: true, Placeholder: "gold_sales"},
 				{Name: "comment", Label: "Comment", Type: FieldText, Help: "Shown in the catalog."},
 			},
-			Summary: func(node *Node) string { return orPlaceholder(node.Field("name"), "no name yet") },
+			Summary: "{name}",
 			Build:   func(_ *Node, inputs []relation) relation { return inputs[0] },
 		})
 	}
@@ -322,16 +314,6 @@ func orPlaceholder(value, placeholder string) string {
 		return "(" + placeholder + ")"
 	}
 	return value
-}
-
-// Summary returns the line drawn under a node's title, so the canvas and
-// the saved SQL agree about what a node says it does.
-func Summary(node *Node) string {
-	kind, known := Kinds[node.Kind]
-	if !known || kind.Summary == nil {
-		return node.Kind
-	}
-	return kind.Summary(node)
 }
 
 // identField is a field written as an identifier: the span still covers
