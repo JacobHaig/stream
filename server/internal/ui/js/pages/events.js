@@ -52,6 +52,7 @@ export async function mount(ctx) {
     clear(sel).append(h('option', { value: '' }, all), ...values.map((v) => h('option', { value: v, selected: v === cur || null }, v)));
   }
 
+  let displayed = [];
   function paintRows(fresh = new Set(), refresh = false) {
     fillSelect(pipeSel, [...new Set(events.map((e) => e.pipeline))].sort(), f.pipeline, 'All pipelines');
     fillSelect(typeSel, [...new Set(events.map((e) => e.type))].sort(), f.type, 'All event types');
@@ -67,9 +68,16 @@ export async function mount(ctx) {
     const anchor = focused?.closest('tr') || (refresh && previous?.scrollTop
       ? [...previous.querySelectorAll('tbody tr')].find(row => row.offsetTop >= previous.scrollTop) : null);
     const offset = anchor ? anchor.offsetTop - previous.scrollTop : 0;
+    // New events normally arrive at the front and push old ones off the
+    // end. Verify the entire overlap since sequence numbers can be reused
+    // after a restart. Filters, gaps and corrections fall back to a full draw.
+    const added = refresh && displayed.length ? shown.findIndex(event => key(event) === key(displayed[0])) : -1;
+    const reuse = added >= 0 && shown.length - added <= displayed.length &&
+      shown.slice(added).every((event, index) => JSON.stringify(event) === JSON.stringify(displayed[index]));
+    const incoming = reuse ? shown.slice(0, added) : shown;
     const list = table([
       { label: 'Time', render: e => h('div', { title: fmtTime(e.time, true) },
-        fmtTime(e.time), h('div', { class: 'sub' }, fmtAgo(e.time))) },
+        fmtTime(e.time), h('div', { class: 'sub event-age' }, fmtAgo(e.time))) },
       { label: 'Level', render: e => h('span', { class: 'lvl lvl-' + levelOf(e) }, levelOf(e)) },
       { label: 'Pipeline', render: e => h('div', { class: 'row' },
         h('span', { class: 'name' }, pipelineLink(e.pipeline)),
@@ -80,19 +88,34 @@ export async function mount(ctx) {
         e.message, e.error && e.error !== e.message ? h('div', { class: 'text-error' }, e.error.message || e.error) : null,
         e.decision ? h('div', { class: 'sub' }, 'Decision · ' + e.decision) : null,
         e.duration_ms != null ? h('div', { class: 'sub' }, fmtDur(e.duration_ms)) : null) },
-    ], shown, { compact: true, records: true, rowClass: e => fresh.has(key(e)) && 'flash' });
-    const rows = list.querySelectorAll('tbody tr');
-    rows.forEach((row, index) => { row.dataset.event = key(shown[index]); });
-    fill(body, shown.length ? list : filtered
-      ? emptyState('No matching events', 'Change a filter or clear all filters to see the latest activity.')
-      : emptyState('No events yet', 'Pipeline activity will appear here when an update starts.',
-        h('a', { class: 'btn', href: '#/pipelines' }, 'View pipelines')),
-      h('div', { class: 'panel-foot' }, h('span', { role: 'status' }, shown.length + ' of ' + events.length + ' events'),
-        h('span', { class: 'grow' }), paused ? 'Live updates paused' : 'Newest first'));
+    ], incoming, { compact: true, records: true, rowClass: e => fresh.has(key(e)) && 'flash' });
+    const incomingRows = list.querySelectorAll('tbody tr');
+    incomingRows.forEach((row, index) => { row.dataset.event = key(incoming[index]); });
+    const footer = h('div', { class: 'panel-foot' }, h('span', { role: 'status' }, shown.length + ' of ' + events.length + ' events'),
+      h('span', { class: 'grow' }), paused ? 'Live updates paused' : 'Newest first');
+    if (reuse) {
+      const group = previous.querySelector('tbody');
+      const retained = shown.length - added;
+      while (group.childElementCount > retained) group.lastElementChild.remove();
+      group.querySelectorAll('.event-age').forEach((label, index) => {
+        const age = fmtAgo(shown[added + index].time);
+        if (label.textContent !== age) label.textContent = age;
+      });
+      group.querySelectorAll('.flash').forEach(row => row.classList.remove('flash'));
+      group.prepend(...incomingRows);
+      body.lastElementChild.replaceWith(footer);
+    } else {
+      fill(body, shown.length ? list : filtered
+        ? emptyState('No matching events', 'Change a filter or clear all filters to see the latest activity.')
+        : emptyState('No events yet', 'Pipeline activity will appear here when an update starts.',
+          h('a', { class: 'btn', href: '#/pipelines' }, 'View pipelines')), footer);
+    }
+    displayed = shown;
     if (anchor) {
+      const rows = body.querySelectorAll('tbody tr');
       const current = [...rows].find(row => row.dataset.event === anchor.dataset.event);
       if (current) {
-        list.scrollTop = current.offsetTop - offset;
+        (reuse ? previous : list).scrollTop = current.offsetTop - offset;
         if (focused) [...current.querySelectorAll('a')].find(link => link.href === focused.href)?.focus({ preventScroll: true });
       }
     }
