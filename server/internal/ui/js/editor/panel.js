@@ -184,8 +184,12 @@ export function createPanel(host, handlers) {
       input.setAttribute('aria-invalid', String(problem.severity === 'error'));
     }
 
-    input.addEventListener('input', () => handlers.onField(node.id, spec.name, input.value));
-    input.addEventListener('change', () => handlers.onField(node.id, spec.name, input.value));
+    // Dropping a step selects it before the previous input loses focus.
+    // Send even the final change to the input's owner. The canvas ignores
+    // events for steps that have since been removed.
+    const update = () => handlers.onField(input.dataset.owner, spec.name, input.value);
+    input.addEventListener('input', update);
+    input.addEventListener('change', update);
     // Escape first shuts an open suggestion list, and only from a field
     // with nothing open goes back to the canvas. This listener is added
     // before the list's own, so it sees the list as it was.
@@ -287,7 +291,7 @@ export function createPanel(host, handlers) {
         onclick: () => {
           browsing = null;
           input.value = listing.full;
-          handlers.onField(node.id, spec.name, listing.full);
+          handlers.onField(input.dataset.owner, spec.name, listing.full);
           draw();
         } }, 'Use this folder')));
     return box;
@@ -329,7 +333,7 @@ export function createPanel(host, handlers) {
         const span = problem.span;
         const fixed = text.slice(0, span[0]) + problem.suggestion + text.slice(span[1]);
         input.value = fixed;
-        handlers.onField(node.id, spec.name, fixed);
+        handlers.onField(input.dataset.owner, spec.name, fixed);
       } }, 'Use ' + problem.suggestion));
     }
     if (problem.suggestion && !(marked && problem.column)) box.append(h('div', null, problem.suggestion));
@@ -375,7 +379,7 @@ export function createPanel(host, handlers) {
         if (!word && !/[(,]\s*$/.test(before)) return null;
         return { items: candidates(word), from: caret - word.length, to: caret };
       },
-      onPick(text) { handlers.onField(node.id, spec.name, text); },
+      onPick(text) { handlers.onField(input.dataset.owner, spec.name, text); },
     });
   }
 
