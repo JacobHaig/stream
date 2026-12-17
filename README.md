@@ -56,6 +56,41 @@ CREATE OR REFRESH STREAMING TABLE page_views (
 ) AS SELECT * FROM STREAM(page_views_raw);
 ```
 
+## Choose a source
+
+In the editor, select **Add source**. Pick a **Catalog table** to follow
+changes from another pipeline. For a table in the current pipeline, connect
+its output directly to the next step. Use a materialized view when inputs
+can withdraw rows.
+
+For a small lookup, select **Manual table** and paste spreadsheet cells
+including a header. The CSV lives in the SQL file and is visible to project
+readers. Keep it under 64 KiB and leave secrets out. Empty cells are NULL.
+Duplicate rows are rejected. Identifiers with leading zeros stay text.
+
+```sql
+CREATE OR REFRESH MATERIALIZED VIEW regional_orders AS
+SELECT * FROM `/lake/orders` AS left_rows
+INNER JOIN read_manual('buyer_id,region
+1,West
+2,East
+3,North') AS right_rows
+ON left_rows.customer_id = right_rows.buyer_id;
+```
+
+Replace `/lake/orders` with the catalog location. Preview the join and save
+the pipeline. Restart the service to discover a new pipeline. Deploy can
+update a supported pipeline already loaded by the service.
+
+| Source | SQL input | Configuration |
+| --- | --- | --- |
+| Local or S3 landing files | `read_files('landing/orders', format => 'json')` | Use a server path or an `s3://` URL. CSV is also supported. |
+| Azure Data Lake Gen2 | `read_files('abfss://landing@mylake.dfs.core.windows.net/orders/', format => 'csv')` | [Read-only SAS or account key](storage/adls/README.md) on the server. |
+| Kafka | `read_kafka('sales', 'orders')` | [Named profile](source/kafka/README.md) with TLS by default. Use a contiguous, non-transactional topic with UTF-8 keys and values. |
+| Delta Lake | `read_delta('lake/orders')` | Select the folder containing `_delta_log`. A Stream catalog table uses its own storage format. |
+
+Grant server credentials access only to data that pipeline authors may read.
+
 ## Reading damaged or large files
 
 By default, a failed file or piece gets two retries. If it still fails,
@@ -840,9 +875,7 @@ Kafka and database CDC connectors, distributed execution. See
 [the handoff](plans/development/2026-12-15-handoff.md)
 for the full state and the open work.
 
-Requires Go 1.27. No third-party modules so far; one is added only with an
-explicit reason, the owner's sign-off on its full dependency list, and
-no C code (ADR-0015).
+Requires Go 1.27. The Kafka and Parquet readers use the [approved connector modules](plans/development/2026-12-17-source-modules.txt). The core uses the standard library and the build needs no C code (ADR-0015).
 
 ## Where the code starts
 

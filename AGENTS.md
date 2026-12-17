@@ -29,7 +29,8 @@ the owner works; "the handoff" below means that one. Then read the
 - Packages (see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)): the root package `stream`
   (primary struct-free API), `row/`, `plan/`, `internal/sql/...`, `zset/`, `typed/`,
   `typed/typedtest/`, `internal/dataflow/`, `storage/`, `storage/s3/`,
-  `format/`, `source/files/`, `table/`, `engine/`, `inspect/`, `lineage/`, `sqlproject/`,
+  `format/`, `source/files/`, `source/manual/`, `source/kafka/`, `source/delta/`,
+  `storage/adls/`, `table/`, `engine/`, `inspect/`, `lineage/`, `sqlproject/`,
   `examples/` (standalone
   programs, one per folder), `internal/scenario/` (test scenarios). The service
   (`stream serve`) is built from:
