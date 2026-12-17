@@ -294,6 +294,11 @@
 // is left between those rows and the new ones. If its log no longer holds
 // the version of the last committed epoch, the recompute fails.
 //
+// When one of the changed tables has new_data_only, or the state of the
+// tables to keep does not fit, every table runs over the history. A table
+// with new_data_only that did not change then still keeps its rows, and
+// takes in only the epoch's new data.
+//
 // The offset log marks the epoch as a recompute, so a crash during it
 // replays the same recompute. If the decisions change before any table
 // committed it (for example refresh_policy was set because the recompute

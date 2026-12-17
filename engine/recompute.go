@@ -93,6 +93,10 @@ type recomputing struct {
 	// runs from the beginning: it is then compared too, and has no
 	// difference if nothing about it changed.
 	partial bool
+	// keeps are the tables with new_data_only that take in only the epoch's
+	// new data though the plan does not name them, because nothing about
+	// them changed (see keptByPolicy).
+	keeps map[string]bool
 	// history is set while the graph runs over what the epoch before this
 	// one had read already, which is not for a table that takes in only
 	// new data.
@@ -103,7 +107,24 @@ type recomputing struct {
 }
 
 func (epoch *recomputing) newDataOnly(name string) bool {
-	return slices.Contains(epoch.rec.Recompute.NewDataOnly, name)
+	return epoch.keeps[name] || slices.Contains(epoch.rec.Recompute.NewDataOnly, name)
+}
+
+// keptByPolicy returns the tables with new_data_only that a recompute of
+// every table would compute again though nothing about them changed. They can
+// hold rows of an earlier definition, which the history does not give, and
+// the owner said that stored rows stay. A table whose source widened a column
+// is not one of them: its stored values have to be written again.
+func keptByPolicy(prog *program, stored map[string]tableMeta, redo map[string]bool) map[string]bool {
+	keeps := map[string]bool{}
+	for _, info := range prog.tables {
+		_, known := stored[info.Name]
+		policy := plan.RefreshPolicy(info.Properties[plan.RefreshPolicyProperty])
+		if known && policy == plan.RefreshNewDataOnly && !redo[info.Name] {
+			keeps[info.Name] = true
+		}
+	}
+	return keeps
 }
 
 // executeRecompute runs a recompute epoch up to the commit of its tables.
@@ -149,7 +170,7 @@ func (run *runner) executeRecompute(ctx context.Context, rec offsetRecord) (*dat
 	switch {
 	case epoch.partial:
 		err = epoch.runPartial(ctx)
-	case len(rec.Recompute.NewDataOnly) > 0:
+	case len(rec.Recompute.NewDataOnly) > 0 || len(epoch.keeps) > 0:
 		err = epoch.runNewDataApart(ctx)
 	default:
 		err = epoch.runPart(ctx, nil, epoch.sources(nil, fromTheStart))
@@ -201,6 +222,9 @@ func (run *runner) startRecompute(ctx context.Context, rec offsetRecord, prog *p
 		if err != nil {
 			return nil, err
 		}
+	}
+	if !epoch.partial {
+		epoch.keeps = keptByPolicy(prog, run.meta, epoch.redo)
 	}
 	epoch.splitEpoch = &splitEpoch{run: run, epoch: rec.Epoch, flow: graph,
 		recompute: func(name string) bool {

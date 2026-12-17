@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -243,5 +244,97 @@ func TestAGateOnANewColumn(t *testing.T) {
 	testLake.mustRun(build("unique(user)", "id", "user"))
 	if looked := checkStoredGates(t, testLake, "judged", "with the new column"); looked != 1 {
 		t.Fatalf("looked at %d gates", looked)
+	}
+}
+
+// TestAnUnchangedTableKeepsItsRows: two other tables change in one run, and
+// one of them has the policy, so every table runs over the history. A table
+// with the policy that nothing changed keeps the rows of its earlier
+// definition, its mark and its gates. One whose policy is gone is recomputed.
+func TestAnUnchangedTableKeepsItsRows(t *testing.T) {
+	smallRecompute(t)
+	for _, bound := range admitBounds {
+		for _, policy := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%d_policy_%v", bound, policy), func(t *testing.T) {
+				testLake := newLake(t)
+				build := func(kept, other, beside string, options ...dyn.TableOption) *dyn.Pipeline {
+					pipeline := dyn.NewPipeline("judged", dyn.Storage(testLake.storage))
+					pipeline.StreamingTable("landed", pipeline.FromSource(rawFiles(testLake, bound)))
+					landed := pipeline.ReadTable("landed")
+					pipeline.StreamingTable("kept", landed.Where(kept).Select("id"), with(storedGates("row_count() >= 0", "unique(id)"), options...)...)
+					pipeline.StreamingTable("other", landed.Where(other).Select("id"), newDataOnly)
+					pipeline.StreamingTable("beside", landed.Where(beside).Select("id"))
+					return pipeline
+				}
+				testLake.drop(`{"id":1}`, `{"id":1}`, `{"id":3}`)
+				testLake.mustRun(build("id > 0", "id > 0", "id > 0", newDataOnly))
+				testLake.drop(`{"id":4}`)
+				testLake.mustRun(build("id > 2", "id > 0", "id > 0", newDataOnly))
+				want := map[string]int64{"id=1:int": 2, "id=3:int": 1, "id=4:int": 1}
+				wantMarked := []string{"kept", "other"}
+				options := []dyn.TableOption{newDataOnly}
+				if !policy {
+					delete(want, "id=1:int")
+					wantMarked, options = []string{"other"}, nil
+				}
+				for day := range 2 {
+					testLake.drop(fmt.Sprintf(`{"id":%d}`, 5+day))
+					want[fmt.Sprintf("id=%d:int", 5+day)] = 1
+					testLake.mustRun(build("id > 2", "id > 1", "id > 1", options...))
+					if got := snap(t, testLake, []string{"kept"})["kept"]; !maps.Equal(got, want) {
+						t.Fatalf("day %d: kept holds %v, want %v", day, got, want)
+					}
+					if looked := checkStoredGates(t, testLake, "judged", fmt.Sprintf("day %d", day)); looked != 2 {
+						t.Fatalf("looked at %d gates", looked)
+					}
+					if got := marked(t, testLake, "judged"); !slices.Equal(got, wantMarked) {
+						t.Fatalf("day %d: marked %v, want %v", day, got, wantMarked)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestAnUnchangedViewKeepsItsRows: the same for a view that takes rows back.
+// From the third day on, each day changes two tables beside it, and one epoch
+// fails with its tables committed.
+func TestAnUnchangedViewKeepsItsRows(t *testing.T) {
+	smallRecompute(t)
+	rule := olderRules["expect_drop"]
+	for _, bound := range admitBounds {
+		for failing := 1; failing < 5; failing++ {
+			for _, retries := range []int{0, 1} {
+				t.Run(fmt.Sprintf("%d_day_%d_retries_%d", bound, failing+1, retries), func(t *testing.T) {
+					testLake := newLake(t)
+					for index, day := range olderDays() {
+						day.policy = true
+						pipeline := olderPipeline(testLake, bound, with(day.options(rule), storedGates("unique(total)")...), nil)
+						condition := fmt.Sprintf("total > %d", max(index, 1))
+						pipeline.MaterializedView("other", pipeline.ReadTable("users").Where(condition).Select("city"), newDataOnly)
+						pipeline.MaterializedView("beside", pipeline.ReadTable("users").Where(condition).Select("city"))
+						testLake.drop(day.lines...)
+						failed := index != failing
+						_, err := testLake.run(pipeline, Retries(retries), withHook(func(_ string, at hookPoint, _ uint64) error {
+							if failed || at != hookAfterTables {
+								return nil
+							}
+							failed = true
+							return errCrash
+						}))
+						if err != nil {
+							if index != failing {
+								t.Fatal(err)
+							}
+							testLake.mustRun(pipeline)
+						}
+						day.check(t, testLake, fmt.Sprintf("after day %d", index+1))
+						if looked := checkStoredGates(t, testLake, "older", fmt.Sprintf("after day %d", index+1)); looked != 1 {
+							t.Fatalf("looked at %d gates", looked)
+						}
+					}
+				})
+			}
+		}
 	}
 }
