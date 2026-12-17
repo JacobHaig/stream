@@ -111,7 +111,10 @@ export async function mount(ctx) {
 
   // ---- palette -------------------------------------------------------
 
-  const browse = kindOf('read_table');
+  const sourceModes = new Map([
+    ['read_table', 'catalog'], ['read_manual', 'manual'], ['read_kafka', 'kafka'], ['read_delta', 'delta'],
+  ]);
+  const browse = kinds().some(kind => sourceModes.has(kind.name));
   if (browse) palette.append(h('button', { class: 'btn primary', id: 'ed-add-source',
     onclick: () => openSources() }, icon('plus'), 'Add source'));
 
@@ -134,9 +137,9 @@ export async function mount(ctx) {
         class: 'ed-tool ed-tool-' + group, 'data-kind': kind.name, type: 'button',
         title: kind.help,
       }, icon(group), h('b', null, kind.label), h('i', null, kind.help));
-      if (kind.name === 'read_table' || kind.name === 'read_manual') {
+      if (sourceModes.has(kind.name)) {
         chip.classList.add('ed-picker-tool');
-        chip.addEventListener('click', () => openSources({ mode: kind.name === 'read_manual' ? 'manual' : 'catalog' }));
+        chip.addEventListener('click', () => openSources({ mode: sourceModes.get(kind.name) }));
         palette.append(chip);
         continue;
       }
@@ -210,7 +213,7 @@ export async function mount(ctx) {
   }
 
   const panel = createPanel(panelHost, {
-    onSource: editing => openSources({ editing }),
+    onSource: editing => openSources({ editing, mode: sourceModes.get(editing.kind) }),
     onField,
     onPreview(id) { preview(id); },
     onDelete(id) { canvas.select(id); canvas.deleteSelected(); },

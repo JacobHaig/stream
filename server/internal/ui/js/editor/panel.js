@@ -149,6 +149,10 @@ export function createPanel(host, handlers) {
     const note = resultType ? '\u2192 ' + resultType : (spec.help || '');
     const label = spec.label + (spec.required ? ' *' : '');
 
+    const picker = {
+      manual_csv: 'Edit data', catalog_table: 'Choose table', kafka_connection: 'Choose profile',
+    };
+    const choose = node.kind === 'read_delta' && spec.name === 'location' ? 'Change folder' : picker[spec.type];
     let row;
     let input;
     if (isCode(spec)) {
@@ -159,13 +163,12 @@ export function createPanel(host, handlers) {
       });
       row = built.el;
       input = built.input;
-    } else if (spec.type === 'manual_csv' || spec.type === 'catalog_table') {
+    } else if (choose) {
       const manual = spec.type === 'manual_csv';
       input = h(manual ? 'textarea' : 'input', { class: 'input', readonly: true, rows: manual ? 4 : null });
       input.value = node.fields[spec.name] || '';
       row = fieldRowOf(label, input, { help: spec.help, error: problem && problem.message });
-      row.append(h('button', { class: 'btn', onclick: () => handlers.onSource(node) },
-        manual ? 'Edit data' : 'Choose table'));
+      row.append(h('button', { class: 'btn', onclick: () => handlers.onSource(node) }, choose));
     } else if (spec.type === 'choice') {
       input = h('select', { class: 'select' },
         spec.choices.map((choice) => h('option', { value: choice }, choice)));

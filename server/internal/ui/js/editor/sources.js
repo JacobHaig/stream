@@ -7,8 +7,8 @@ import { manualData } from './manual.js';
 import { kindOf } from './model.js';
 
 export function sourcePicker(host, pipeline, actions, { mode = 'catalog', search = '', editing = null } = {}) {
-  const heading = editing?.kind === 'read_manual' ? 'Edit manual data' : editing ? 'Choose a table' : 'Add a source';
-  const title = h('h3', { id: 'ed-source-title' }, heading);
+  const headings = { manual: 'Edit manual data', catalog: 'Choose a table', kafka: 'Choose Kafka profile', delta: 'Change Delta folder' };
+  const title = h('h3', { id: 'ed-source-title' }, editing ? headings[mode] : 'Add a source');
   const body = h('div', { class: 'ed-source-body' });
   const dialog = h('dialog', { class: 'modal ed-sources', 'aria-labelledby': title.id },
     h('div', { class: 'row' }, title, h('span', { class: 'spacer' }),
@@ -33,7 +33,7 @@ export function sourcePicker(host, pipeline, actions, { mode = 'catalog', search
     try {
       const data = await api.get('/api/editor/sources?pipeline=' + encodeURIComponent(pipeline),
         { signal: controller.signal });
-      if (dialog.open && host.isConnected) render(data.tables || [], data.connectors || []);
+      if (dialog.open && host.isConnected) render(data.tables || [], data.connectors || [], data.kafka_connections || []);
     } catch (error) {
       if (!dialog.open) return;
       fill(body, h('div', { role: 'alert' }, 'Could not load sources. ', error.message),
@@ -41,7 +41,7 @@ export function sourcePicker(host, pipeline, actions, { mode = 'catalog', search
     }
   }
 
-  function render(tables, connectors) {
+  function render(tables, connectors, profiles) {
     const panes = {
       manual,
       catalog: () => tableList(tables, search, actions.output, node => {
@@ -49,8 +49,10 @@ export function sourcePicker(host, pipeline, actions, { mode = 'catalog', search
         actions.focus(node);
       }, location => use('read_table', { location })),
       local: () => h('button', { class: 'btn primary', onclick: () => use('read_files', {}) }, 'Add step and browse folders'),
-      s3: () => cloudFiles('s3://bucket/path/', use),
-      adls: () => cloudFiles('abfss://container@account.dfs.core.windows.net/path/', use),
+      s3: () => folderForm('s3://bucket/path/', use),
+      adls: () => folderForm('abfss://container@account.dfs.core.windows.net/path/', use),
+      delta: () => folderForm('lake/orders', use, true, editing),
+      kafka: () => kafkaForm(profiles, use, editing),
     };
     const choices = h('div', { class: 'ed-source-choices', role: 'group', 'aria-label': 'Source type' });
     const content = h('div');
@@ -65,18 +67,20 @@ export function sourcePicker(host, pipeline, actions, { mode = 'catalog', search
     for (const connector of connectors) {
       if (editing && connector.id !== mode) continue;
       if (!connector.available || !Object.hasOwn(panes, connector.id)) {
-        unavailable.append(h('div', null, h('b', null, connector.label + ' · '), connector.description));
+        unavailable.append(h('div', null, h('b', null, connector.label + ' · '), connector.description,
+          connector.id === 'kafka' && !profiles.length ? kafkaSetup() : null));
         continue;
       }
-      if (!first || connector.id === mode) first = connector;
+      if (connector.id === mode) first = connector;
       choices.append(h('button', { class: 'btn', 'data-connector': connector.id,
         onclick: () => choose(connector) }, connector.label));
     }
+    if (!first && mode === 'catalog' && !editing) first = connectors.find(item => item.available && Object.hasOwn(panes, item.id));
     fill(body, editing ? null : choices, content);
     if (unavailable.childElementCount) body.append(h('section', null, h('h4', null, 'Unavailable'), unavailable));
     if (first) choose(first);
     if (dialog.ownerDocument.activeElement === dialog.querySelector('button')) {
-      (content.querySelector('input, textarea, button') || choices.firstChild)?.focus();
+      (content.querySelector('input, textarea, select, button') || choices.firstChild)?.focus();
     }
   }
 }
@@ -135,16 +139,53 @@ function columnDetails(columns, expanded) {
   return details;
 }
 
-function cloudFiles(example, use) {
-  const folder = h('input', { class: 'input', placeholder: example, required: true, autocomplete: 'off',
-    pattern: example.split(':')[0] + '://[^\\/ ]+.*' });
-  const spec = kindOf('read_files').fields.find(item => item.name === 'format');
-  const format = h('select', { class: 'select' }, spec.choices.map(choice => h('option', null, choice)));
-  format.value = spec.default;
+function kafkaSetup() {
+  return h('div', null, 'No Kafka profiles configured. Set ',
+    h('code', null, 'STREAM_KAFKA_<PROFILE>_BROKERS'), ' on the server.');
+}
+
+function kafkaForm(profiles, use, editing) {
+  if (!profiles.length) return kafkaSetup();
+  const connection = h('select', { class: 'select', required: true },
+    h('option', { value: '' }, 'Choose a profile'), profiles.map(name => h('option', { value: name }, name)));
+  if (editing && profiles.includes(editing.fields.connection)) connection.value = editing.fields.connection;
+  const topic = h('input', { class: 'input', placeholder: 'orders', autocomplete: 'off', required: true, pattern: '.*\\S.*' });
   return h('form', { onsubmit(event) {
     event.preventDefault();
-    use('read_files', { folder: folder.value, format: format.value });
+    const fields = { connection: connection.value };
+    if (!editing) fields.topic = topic.value.trim();
+    use('read_kafka', fields);
   } }, h('div', { class: 'ed-source-filters' },
-    field('Folder', folder, { help: 'Use the server’s credentials. Keep keys and tokens out of the path.' }),
-    field('Format', format)), h('div', { class: 'row' }, h('button', { class: 'btn primary' }, 'Add files')));
+    field('Connection profile', connection, { help: 'Credentials stay on the server.' }),
+    editing ? null : field('Topic', topic)),
+    h('div', { class: 'row' }, h('button', { class: 'btn primary' }, editing ? 'Use profile' : 'Add Kafka topic')));
+}
+
+function folderForm(example, use, delta = false, editing = null) {
+  const folder = h('input', { class: 'input', placeholder: example, required: true, autocomplete: 'off',
+    value: editing?.fields.location || '', pattern: delta ? '.*\\S.*' : example.split(':')[0] + '://[^\\/ ]+.*' });
+  const format = h('select', { class: 'select' });
+  if (!delta) {
+    const spec = kindOf('read_files').fields.find(item => item.name === 'format');
+    for (const choice of spec.choices) format.append(h('option', null, choice));
+    format.value = spec.default;
+  }
+  folder.addEventListener('input', () => folder.setCustomValidity(''));
+  return h('form', { onsubmit(event) {
+    event.preventDefault();
+    const path = folder.value.trim();
+    // Azure's container@account is part of the storage address.
+    const url = URL.parse(path);
+    if (url?.host && (url.search || url.hash || url.password || (url.username && url.protocol !== 'abfss:'))) {
+      folder.setCustomValidity('Use a storage path without credentials, query parameters or fragments.');
+      folder.reportValidity();
+      return;
+    }
+    if (delta) use('read_delta', { location: path });
+    else use('read_files', { folder: path, format: format.value });
+  } }, h('div', { class: 'ed-source-filters' },
+    field(delta ? 'Delta table folder or URL' : 'Folder', folder,
+      { help: 'Use the server’s credentials. Keep keys and tokens out of the path.' }),
+    delta ? null : field('Format', format)),
+    h('div', { class: 'row' }, h('button', { class: 'btn primary' }, editing ? 'Use folder' : delta ? 'Add Delta table' : 'Add files')));
 }

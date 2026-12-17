@@ -14,6 +14,10 @@ const kinds = [
     fields: [{ name: 'csv', type: 'manual_csv', label: 'Data' }] },
   { name: 'read_table', group: 'source', label: 'Read table', inputs: [], outputs, summary: '{location}',
     fields: [{ name: 'location', type: 'catalog_table', label: 'Location' }] },
+  { name: 'read_kafka', group: 'source', label: 'Read Kafka', inputs: [], outputs, summary: '{connection} · {topic}',
+    fields: [{ name: 'connection', type: 'kafka_connection', label: 'Connection' }, { name: 'topic', type: 'text', label: 'Topic' }] },
+  { name: 'read_delta', group: 'source', label: 'Read Delta', inputs: [], outputs, summary: '{location}',
+    fields: [{ name: 'location', type: 'text', label: 'Folder' }] },
   { name: 'filter', group: 'transform', label: 'Filter', inputs, outputs, fields: [] },
   { name: 'materialized_view', group: 'sink', label: 'Materialized view', inputs, outputs,
     fields: [{ name: 'name', label: 'Name' }] },
@@ -34,6 +38,14 @@ const connectors = [
   ['delta', 'Delta Lake', false, 'Delta logs are not supported.'],
 ].map(([id, label, available, description]) => ({ id, label, available, description }));
 
+const kafka = connectors.find(entry => entry.id === 'kafka');
+const delta = connectors.find(entry => entry.id === 'delta');
+const azure = connectors.find(entry => entry.id === 'adls');
+function enableConnectors() {
+  Object.assign(kafka, { available: true, description: 'Read a Kafka topic.' });
+  Object.assign(delta, { available: true, description: 'Read a Delta Lake table.' });
+}
+let profiles = [];
 let draft;
 let fail = false;
 window.EventSource = class extends EventTarget { close() {} };
@@ -42,7 +54,7 @@ window.fetch = async (path, options) => {
     case '/api/editor/catalog': return Response.json({ editable: true, kinds });
     case '/api/editor/document/sales': return Response.json({ schema_version: 1, pipeline, nodes: [], edges: [] });
     case '/api/editor/sources?pipeline=sales': return fail
-      ? Response.json({ error: 'Catalog offline' }, { status: 503 }) : Response.json({ tables, connectors });
+      ? Response.json({ error: 'Catalog offline' }, { status: 503 }) : Response.json({ tables, connectors, kafka_connections: profiles });
     case '/api/editor/folders?path=': return Response.json({ top: true, folders: [], path: '' });
     case '/api/editor/validate':
       draft = JSON.parse(options.body).document;
@@ -68,7 +80,12 @@ function change(selector, value) {
 async function run() {
   const page = await mount({ args: { pipeline }, query: new URLSearchParams(location.search), setCrumbs() {} });
   find('main').append(page.el);
-  if (location.search.includes('manual')) { result.textContent = 'Ready'; return; }
+  if (location.search.includes('manual')) {
+    enableConnectors();
+    profiles = ['events', 'production'];
+    result.textContent = 'Ready';
+    return;
+  }
   const search = '.ed-sources input[type=search]';
   const add = '#ed-add-source';
   fail = true;
@@ -83,6 +100,7 @@ async function run() {
   schema.dispatchEvent(new Event('change'));
   check(!find('.ed-table-list button'), 'Do not read missing output by location');
   schema.value = '';
+  check(!find('[data-connector=delta]') && !find('[data-connector=kafka]'), 'Unavailable source selectable');
   change(search, 'CUSTOMER_ID');
   check(find('.ed-table-list details[open]').textContent.includes('amount'), 'Column search');
   find('.ed-table-list button').click();
@@ -144,6 +162,45 @@ async function run() {
   await until(() => draft.nodes.at(-1).fields.csv.startsWith('order_id'));
   find('#ed-undo-btn').click();
   await until(() => draft.nodes.at(-1).fields.csv === expected);
+  enableConnectors();
+  azure.available = false;
+  azure.description = 'Azure access is disabled.';
+  find('.ed-tool[data-kind=read_kafka]').click();
+  await until(() => find('.ed-source-body code'));
+  check(find('.ed-source-body code').textContent === 'STREAM_KAFKA_<PROFILE>_BROKERS', 'Profile setup');
+  check(!find('[data-connector=adls]') && find('.ed-source-unavailable').textContent.includes('Azure access'), 'ADLS unavailable');
+  find('.ed-sources button').click();
+  profiles = ['events', 'production'];
+  find('.ed-tool[data-kind=read_kafka]').click();
+  await until(() => find('.ed-sources form select'));
+  const profile = '.ed-sources form select';
+  const submit = '.ed-sources form button';
+  change(profile, 'events');
+  change('.ed-sources form input', 'orders');
+  find(submit).click();
+  await until(() => draft.nodes.at(-1).kind === 'read_kafka');
+  check(JSON.stringify(draft.nodes.at(-1).fields) === '{"connection":"events","topic":"orders"}', 'Kafka fields');
+  find('.ed-form button').click();
+  await until(() => find(profile));
+  check(find(profile).value === 'events', 'Current profile');
+  change(profile, 'production');
+  find(submit).click();
+  await until(() => draft.nodes.at(-1).fields.connection === 'production');
+  check(draft.nodes.at(-1).fields.topic === 'orders', 'Profile change preserves topic');
+  find('.ed-tool[data-kind=read_delta]').click();
+  await until(() => find(submit));
+  change('.ed-sources form input', 's3://bucket/table?token=example');
+  find(submit).click();
+  check(!find('.ed-sources form').checkValidity(), 'Signed URL accepted');
+  change('.ed-sources form input', 's3://bucket/table');
+  find(submit).click();
+  await until(() => draft.nodes.at(-1).kind === 'read_delta');
+  check(draft.nodes.at(-1).fields.location === 's3://bucket/table', 'Delta URL');
+  find('.ed-form button').click();
+  await until(() => find(submit));
+  change('.ed-sources form input', 'local/orders');
+  find(submit).click();
+  await until(() => draft.nodes.at(-1).fields.location === 'local/orders');
   result.textContent = 'Passed';
 }
 run().catch(error => { result.textContent = error.message; throw error; });
