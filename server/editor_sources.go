@@ -61,7 +61,11 @@ func (srv *Server) editorTables(ctx context.Context, pipeline string) ([]editorT
 		if columns == nil {
 			columns = []catalog.Column{}
 		}
-		tables = append(tables, editorTable{Catalog: entry.Catalog, Schema: entry.Schema, Name: entry.Name, Location: location, Type: entry.Type, Columns: columns, SamePipeline: entry.Pipeline != "" && entry.Pipeline == pipeline})
+		tables = append(tables, editorTable{
+			Catalog: entry.Catalog, Schema: entry.Schema, Name: entry.Name,
+			Location: location, Type: entry.Type, Columns: columns,
+			SamePipeline: entry.Pipeline != "" && entry.Pipeline == pipeline,
+		})
 	}
 	return tables, err
 }
@@ -89,6 +93,7 @@ func (srv *Server) handleEditorSources(writer http.ResponseWriter, request *http
 // selected from this catalog, and never tail an output of the same graph.
 func (srv *Server) checkEditorSources(ctx context.Context, document *editor.Document) error {
 	var allowed map[string]editorTable
+	var outputs map[string]bool
 	for _, node := range document.Nodes {
 		if node.Kind != "read_table" || node.Fields["location"] == "" {
 			continue
@@ -102,6 +107,13 @@ func (srv *Server) checkEditorSources(ctx context.Context, document *editor.Docu
 			for _, item := range tables {
 				allowed[item.Location] = item
 			}
+			outputs = make(map[string]bool)
+			for _, output := range document.Nodes {
+				if output.Kind == "streaming_table" || output.Kind == "materialized_view" {
+					location := plan.TableLocation(srv.cfg.storage, output.Field("name"))
+					outputs[catalog.LocationKey(location)] = true
+				}
+			}
 		}
 		item, found := allowed[node.Fields["location"]]
 		if !found {
@@ -110,14 +122,8 @@ func (srv *Server) checkEditorSources(ctx context.Context, document *editor.Docu
 		if item.SamePipeline {
 			return fmt.Errorf("connect the existing %s step directly instead of reading this pipeline's own table", item.Name)
 		}
-		for _, output := range document.Nodes {
-			if output.Kind != "streaming_table" && output.Kind != "materialized_view" {
-				continue
-			}
-			location := plan.TableLocation(srv.cfg.storage, output.Field("name"))
-			if catalog.LocationKey(item.Location) == catalog.LocationKey(location) {
-				return fmt.Errorf("choose a different output name: %s is also an input", item.Name)
-			}
+		if outputs[catalog.LocationKey(item.Location)] {
+			return fmt.Errorf("choose a different output name: %s is also an input", item.Name)
 		}
 	}
 	return nil
