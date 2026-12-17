@@ -1,0 +1,121 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"strings"
+	"testing"
+
+	dyn "github.com/uhstray-io/stream"
+	"github.com/uhstray-io/stream/storage"
+)
+
+type previewBucket struct{ storage.Bucket }
+
+func (previewBucket) Put(_ context.Context, key string, _ io.Reader) error {
+	return fmt.Errorf("unexpected write to %s", key)
+}
+
+func (previewBucket) PutIfAbsent(_ context.Context, key string, _ io.Reader) error {
+	return fmt.Errorf("unexpected conditional write to %s", key)
+}
+
+func (previewBucket) Delete(_ context.Context, key string) error {
+	return fmt.Errorf("unexpected delete of %s", key)
+}
+
+func TestPlanChange(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		extra          string
+		filter         string
+		projection     string
+		policy         []dyn.TableOption
+		bronze, silver Decision
+		reason         string
+	}{
+		{name: "append", extra: `{"id":2,"amount":20,"seq":1}`, bronze: DecisionSchemaGrew, silver: DecisionUnchanged, reason: "seq"},
+		{name: "widen", extra: `{"id":2,"amount":20.5}`, bronze: DecisionRecompute, silver: DecisionRecompute, reason: "amount"},
+		{name: "drop", projection: "id", bronze: DecisionUnchanged, silver: DecisionBreaking, reason: "amount"},
+		{name: "filter", filter: "amount > 3", bronze: DecisionUnchanged, silver: DecisionRecompute, reason: "definition changed"},
+		{name: "policy", filter: "amount > 3", policy: []dyn.TableOption{dyn.RefreshPolicy(dyn.RefreshNewDataOnly)}, bronze: DecisionUnchanged, silver: DecisionNewDataOnly, reason: "new_data_only"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			lake := newLake(t)
+			lake.drop(`{"id":1,"amount":10}`)
+			lake.mustRun(tiers(lake, ""))
+			if test.extra != "" {
+				lake.drop(test.extra)
+			}
+			edit := tiers(lake, test.filter, test.policy...)
+			if test.projection != "" {
+				edit = dyn.NewPipeline("tiers", dyn.Storage(lake.storage))
+				edit.StreamingTable("bronze", edit.ReadFiles("raw", lake.landing, dyn.JSON))
+				edit.StreamingTable("silver", edit.ReadTable("bronze").Select(test.projection))
+			}
+			prog, err := edit.Compile(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := storage.WithOpener(t.Context(), func(ctx context.Context, url string) (storage.Bucket, error) {
+				if url != lake.ckpt {
+					return nil, fmt.Errorf("unexpected open of %s", url)
+				}
+				bucket, err := storage.Open(ctx, url)
+				return previewBucket{bucket}, err
+			})
+			changes, err := PlanChange(ctx, lake.ckpt, "tiers", prog)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(changes) != 2 || changes[0].Table != "bronze" || changes[0].Decision != test.bronze ||
+				changes[1].Table != "silver" || changes[1].Decision != test.silver {
+				t.Fatalf("got %+v, want bronze %s, silver %s", changes, test.bronze, test.silver)
+			}
+			if !strings.Contains(changes[0].Reason, test.reason) && !strings.Contains(changes[1].Reason, test.reason) {
+				t.Errorf("missing reason %q in %+v", test.reason, changes)
+			}
+		})
+	}
+}
+
+func TestPlanChangeLatestCommit(t *testing.T) {
+	ctx := t.Context()
+	lake := newLake(t)
+	lake.drop(`{"id":1,"amount":10}`)
+	edited := tiers(lake, "amount > 3")
+	prog, err := edited.Compile(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want Decision) {
+		t.Helper()
+		changes, err := PlanChange(ctx, lake.ckpt, "tiers", prog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(changes) != 2 || changes[1].Decision != want {
+			t.Fatalf("got %+v, want silver %s", changes, want)
+		}
+	}
+	check(DecisionNew)
+	lake.mustRun(tiers(lake, ""))
+	check(DecisionRecompute)
+	lake.mustRun(edited)
+	check(DecisionUnchanged)
+
+	// An unreadable latest commit must not produce a preview from an older one.
+	bucket, err := storage.Open(ctx, lake.ckpt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	epoch := lastCommit(t, lake.ckpt, "tiers").Epoch
+	key := "tiers/" + epochKey(commitsDir, epoch, ".json")
+	if err := bucket.Put(ctx, key, strings.NewReader("{")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PlanChange(ctx, lake.ckpt, "tiers", prog); err == nil || !strings.Contains(err.Error(), "commit log") {
+		t.Fatalf("want commit log error, got %v", err)
+	}
+}
