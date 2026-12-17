@@ -345,29 +345,31 @@ func (s *suite) run() error {
 	s.check("gold tables equal the generator after the edit", l.CheckGold(s.ctx, goT, EditedWhere))
 
 	// (d) CDC state per user: a pipeline with only the users table.
+	// The last gold check is done. Drop the medallion events before
+	// generating the separate CDC workload.
+	l.Users = nil
 	cdcUsers := gen.DefaultUsers(size.CDCUsers)
 	cdcDir := filepath.Join(s.cfg.Dir, "landing", "cdc_users")
-	events, err := cdcUsers.WriteFiles(cdcDir)
+	eventCount, err := writeCDCFiles(cdcDir, cdcUsers)
 	if err != nil {
 		return err
-	}
-	n := 0
-	for _, f := range events {
-		n += len(f)
 	}
 	cdcT, err := l.NewTarget("cdc")
 	if err != nil {
 		return err
 	}
-	m, err = s.load("cdc", "AUTO CDC only", n, cdcT, CDCPipeline(cdcT, cdcDir))
+	m, err = s.load("cdc", "AUTO CDC only", eventCount, cdcT, CDCPipeline(cdcT, cdcDir))
 	if err != nil {
 		return err
 	}
 	state, tables := StateBytes(cdcT, "users_only"), DirBytes(cdcT.Storage)
 	per := func(b int64) uint64 { return uint64(float64(b) * 1e6 / float64(size.CDCUsers)) }
-	s.add("cdc", fmt.Sprintf("AUTO CDC only: %d users, %d events", size.CDCUsers, n), n, m,
+	s.add("cdc", fmt.Sprintf("AUTO CDC only: %d users, %d events", size.CDCUsers, eventCount), eventCount, m,
 		fmt.Sprintf("per 1M users: state %s, table %s", mb(per(state)), mb(per(tables))))
-	s.check("CDC users table equals the latest event per id", checkUsers(s.ctx, cdcT.Location(TUsers), events))
+	// Replay the same seed after measurement so the reference events
+	// don't stay live while the engine reads the CSV files.
+	reference := Lake{Users: cdcUsers.Events()}
+	s.check("CDC users table equals the latest event per id", reference.CheckUsers(s.ctx, cdcT.Location(TUsers)))
 	return nil
 }
 
@@ -407,9 +409,16 @@ func (s *suite) checkSchemaChange(t Target, written map[string]int) error {
 	return nil
 }
 
-func checkUsers(ctx context.Context, loc string, events [][]gen.UserEvent) error {
-	l := &Lake{Users: events}
-	return l.CheckUsers(ctx, loc)
+func writeCDCFiles(dir string, users gen.Users) (int, error) {
+	files, err := users.WriteFiles(dir)
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, events := range files {
+		count += len(events)
+	}
+	return count, nil
 }
 
 // samePlan checks that two pipelines bind to the same logical plan.

@@ -1,8 +1,12 @@
 package bench
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"maps"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -25,6 +29,17 @@ func TestSuite(t *testing.T) {
 	if err := rep.Failed(); err != nil {
 		t.Fatal(err)
 	}
+	if len(rep.Results) != len(Steps) || len(rep.Checks) != 8 {
+		t.Fatalf("got %d steps and %d checks, want %d steps and 8 checks", len(rep.Results), len(rep.Checks), len(Steps))
+	}
+	last := rep.Results[len(rep.Results)-1]
+	// Small has 20,000 inserts, 10,000 updates and 400 deletes.
+	if last.Key != "cdc" || last.Rows != 30_400 || last.M.PeakHeap == 0 {
+		t.Fatalf("want CDC with 30,400 events and peak heap, got %+v", last)
+	}
+	if lastCheck := rep.Checks[len(rep.Checks)-1]; lastCheck.Name != "CDC users table equals the latest event per id" {
+		t.Fatalf("missing CDC check, got %q", lastCheck.Name)
+	}
 }
 
 // The generator is deterministic: the same configuration gives the same
@@ -41,9 +56,38 @@ func TestGeneratorIsDeterministic(t *testing.T) {
 	if a.String() != b.String() || strings.Count(a.String(), "\n") != 500 {
 		t.Fatal("page views differ between runs")
 	}
-	u := gen.DefaultUsers(1000)
-	if f1, f2 := gen.Final(u.Events()), gen.Final(u.Events()); len(f1) != len(f2) || len(f1) == 0 {
+	users := gen.DefaultUsers(1000)
+	first, second := gen.Final(users.Events()), gen.Final(users.Events())
+	if len(first) == 0 || !maps.Equal(first, second) {
 		t.Fatal("user events differ between runs")
+	}
+}
+
+// The reference regenerated after the CDC step must reproduce every
+// input event, including updates and deletes shuffled across files.
+func TestCDCFilesMatchReplay(t *testing.T) {
+	dir := t.TempDir()
+	users := gen.Users{Seed: 42, Users: 101, Updates: 37, DeleteEvery: 10, Files: 3}
+	count, err := writeCDCFiles(dir, users)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count != 101+37+10 {
+		t.Fatalf("got %d CDC events, want 148", count)
+	}
+	for index, events := range users.Events() {
+		path := filepath.Join(dir, fmt.Sprintf("users-%04d.csv", index))
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want bytes.Buffer
+		if err := gen.WriteCSV(&want, events); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, want.Bytes()) {
+			t.Fatalf("%s differs from regenerated events", path)
+		}
 	}
 }
 
