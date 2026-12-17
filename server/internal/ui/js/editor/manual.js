@@ -52,6 +52,7 @@ export function manualData(editing, apply) {
   const grid = h('div', { class: 'ed-manual-grid' });
   const save = h('button', { class: 'btn primary', onclick: () => apply(data()) },
     editing ? 'Update data' : 'Add data');
+  const keep = h('button', { class: 'btn sm', onclick: () => validate() }, 'Keep previous rows');
   const addRow = h('button', { class: 'btn sm', onclick: () => {
     rows.push(rows[0].map(() => ''));
     render(rows.length - 1, 0);
@@ -62,6 +63,7 @@ export function manualData(editing, apply) {
   } }, 'Add column');
   let rows;
   function validate(problem) {
+    keep.hidden = true;
     const bytes = byteLength(data());
     if (bytes > byteLimit) problem = 'Data exceeds 64 KiB.';
     else if (!problem) {
@@ -72,6 +74,12 @@ export function manualData(editing, apply) {
     }
     save.disabled = !!problem;
     status.textContent = (problem || (rows.length === 2 ? '1 data row' : (rows.length - 1) + ' data rows')) + ' · ' + bytes.toLocaleString() + ' / 65,536 bytes';
+  }
+
+  function rejectPaste(reason) {
+    save.disabled = true;
+    keep.hidden = false;
+    status.textContent = 'Paste failed. Rows unchanged. ' + reason;
   }
 
   function sync() {
@@ -107,25 +115,24 @@ export function manualData(editing, apply) {
   // ordinary text (including a single comma-containing value) in one cell.
   function pasteCells(event, line, column) {
     const text = event.clipboardData?.getData('text/plain')?.replaceAll('\r\n', '\n');
-    if (!text || !/[\t\n]/.test(text)) return;
+    if (!text) return;
+    const oversized = byteLength(text) > byteLimit;
+    if (!oversized && !/[\t\n]/.test(text)) return;
     event.preventDefault();
-    if (byteLength(text) > byteLimit) {
-      status.textContent = 'Paste exceeds 64 KiB.';
-      return;
-    }
+    if (oversized) return rejectPaste('Paste exceeds 64 KiB.');
     let block;
     try { block = parse(text, text.includes('\t') ? '\t' : ','); }
-    catch (error) { status.textContent = error.message; return; }
-    if (!block.length) return;
+    catch (error) { return rejectPaste(error.message); }
+    if (!block.length) return rejectPaste('Paste at least one row.');
     const height = Math.max(line + block.length, rows.length);
     const width = Math.max(column + block[0].length, rows[0].length);
-    if (height * width > gridLimit) {
-      status.textContent = 'Paste large selections in the CSV box.';
-      return;
-    }
-    while (rows.length < height) rows.push([]);
-    for (const row of rows) while (row.length < width) row.push('');
-    block.forEach((row, index) => rows[line + index].splice(column, row.length, ...row));
+    if (height * width > gridLimit) return rejectPaste('Paste large selections in the CSV box.');
+    // The selection can fit on its own but exceed the limit with the existing rows.
+    const next = Array.from({ length: height }, (_, index) => rows[index]?.slice() || []);
+    for (const row of next) while (row.length < width) row.push('');
+    block.forEach((row, index) => next[line + index].splice(column, row.length, ...row));
+    if (byteLength(encode(next)) > byteLimit) return rejectPaste('Data would exceed 64 KiB.');
+    rows = next;
     render(line, column);
   }
 
@@ -167,5 +174,5 @@ export function manualData(editing, apply) {
       h('div', { class: 'row' }, 'Replace data with',
         example('Orders', 'order_id,customer_id,amount\n101,1,45\n102,2,30\n103,1,25'),
         example('Customers', 'id,customer_name\n1,"Lee, Ada"\n2,Lin'))),
-    status, h('div', { class: 'row' }, addRow, addColumn, save), grid);
+    status, keep, h('div', { class: 'row' }, addRow, addColumn, save), grid);
 }

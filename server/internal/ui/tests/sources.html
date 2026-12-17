@@ -12,4 +12,74 @@
     <main class="content"></main>
   </div>
 </div>
-<script type="module" src="./sources.js"></script>
+<script type="module">
+  import { manualData } from '../js/editor/manual.js';
+  import { sourcePicker } from '../js/editor/sources.js';
+
+  function check(condition, message) {
+    if (!condition) throw Error(message);
+  }
+
+  function rejectPaste(form, text, reason) {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', text);
+    const cell = form.querySelector('[aria-label="Row 1, column 1"]');
+    const paste = new ClipboardEvent('paste', { clipboardData, cancelable: true });
+    cell.dispatchEvent(paste);
+    const save = form.querySelector('button.primary');
+    save.click();
+    check(paste.defaultPrevented && save.disabled, 'Rejected paste left submission enabled');
+    check(form.querySelector('[role=status]').textContent.includes('Paste failed. Rows unchanged. ' + reason),
+      'Missing paste error for ' + reason);
+    check(form.querySelector('textarea').value === original &&
+      form.querySelector('[aria-label="Row 1, column 2"]').value === 'West', 'Rejected paste changed rows');
+  }
+
+  const original = 'id,region\n1,West';
+  const malformed = '1\tEast\n2';
+  function checkManualPaste() {
+    const submitted = [];
+    const form = manualData(null, csv => submitted.push(csv));
+    const input = form.querySelector('textarea');
+    input.value = original;
+    input.dispatchEvent(new Event('input'));
+    rejectPaste(form, malformed, 'Row 2 needs 2 fields.');
+    rejectPaste(form, '1\t' + 'é'.repeat(32768), 'Paste exceeds 64 KiB.');
+    rejectPaste(form, '1\t' + 'x'.repeat(65533), 'Data would exceed 64 KiB.');
+    rejectPaste(form, '1\tEast\n'.repeat(250), 'Paste large selections');
+    check(!submitted.length, 'Added stale rows');
+    const region = form.querySelector('[aria-label="Row 1, column 2"]');
+    region.value = 'North';
+    region.dispatchEvent(new Event('input'));
+    form.querySelector('button.primary').click();
+    check(submitted.length === 1 && submitted.pop() === 'id,region\n1,North', 'Cell edit did not recover');
+
+    const editing = { kind: 'read_manual', fields: { csv: original } };
+    function editAndReject() {
+      sourcePicker(document.body, 'sales', { apply: (kind, fields) => submitted.push(fields.csv) },
+        { mode: 'manual', editing });
+      const dialog = document.querySelector('dialog[open]');
+      rejectPaste(dialog, malformed, 'Row 2 needs 2 fields.');
+      check(!submitted.length && dialog.open, 'Updated stale rows');
+      return dialog;
+    }
+    const cancelled = editAndReject();
+    cancelled.querySelector('button').click();
+    check(!cancelled.open && !submitted.length, 'Cancel submitted rows');
+    const dialog = editAndReject();
+    const keep = [...dialog.querySelectorAll('button')].find(button => button.textContent === 'Keep previous rows');
+    check(keep && !keep.hidden, 'Missing choice to keep rows');
+    keep.click();
+    check(!submitted.length && keep.hidden, 'Keeping rows should only restore the form');
+    dialog.querySelector('button.primary').click();
+    check(submitted.length === 1 && submitted[0] === original, 'Keeping rows changed the CSV');
+  }
+
+  try {
+    if (!location.search.includes('manual')) checkManualPaste();
+    await import('./sources.js');
+  } catch (error) {
+    document.querySelector('#result').textContent = error.message;
+    throw error;
+  }
+</script>
