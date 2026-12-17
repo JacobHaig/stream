@@ -172,15 +172,12 @@ func racePause(attempt int) {
 // file system refuses that access, openDir returns nil and no error, and
 // the change is as durable as the file system makes it on its own.
 //
-// That last case is a silent downgrade, and it matters: here fsync is the
-// durability point (deviceSyncs is false), so the sync of the directory is
-// the only thing that makes an ordered write's name durable. On a network
-// share or exFAT, where this access is refused, an ordered write is no
-// longer ordered before the ones after it, and a power loss can leave a
-// commit record whose table log entries are gone. Nothing reports this
-// today. See plans/development/2026-12-10-acid.md §7.4: the fix is to
-// probe once in NewLocal and tell the caller which guarantee it is
-// getting, which is an API decision, not a local one.
+// That last case costs a guarantee: here fsync is the durability point
+// (deviceSyncs is false), so the sync of the directory is the only thing
+// that makes an ordered write's name durable. On a network share or exFAT,
+// where this access is refused, an ordered write is no longer ordered
+// before the ones after it, and a power loss can leave a commit record
+// whose table log entries are gone. DurabilityOf reports it (SyncRefused).
 func openDir(dir string) (*os.File, error) {
 	h, err := createFile(dir, syscall.GENERIC_READ|syscall.GENERIC_WRITE)
 	if errors.Is(err, errorAccessDenied) {

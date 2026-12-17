@@ -87,7 +87,7 @@ func openLocal(ctx context.Context, dir string) (Bucket, error) {
 	if errors.Is(err, fs.ErrNotExist) {
 		// Snapshot the empty bucket. If an existing root disappears later,
 		// Local.List must still report that error.
-		return NewMem(), nil
+		return missingLocal{Mem: NewMem(), root: root}, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("storage: local bucket %q: %w", dir, err)

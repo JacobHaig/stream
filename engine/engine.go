@@ -511,6 +511,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	ctx, cancelRun := context.WithCancelCause(ctx)
 	defer cancelRun(nil)
 	hold.keep(cancelRun)
+	e.warnOfDrives(ctx, root, defs)
 
 	var sem chan struct{}
 	if e.cfg.maxConcurrent > 0 {

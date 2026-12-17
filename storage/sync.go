@@ -263,7 +263,11 @@ var ErrSyncFailed = errors.New("storage: a sync of this device failed; its write
 // to start serves every caller waiting at that moment. Calls are numbered
 // rounds, one at a time.
 type device struct {
-	call func(path string, full bool) error // deviceCall; tests replace it
+	call func(path string, full bool) error // issue; tests replace it
+
+	// refusesFull says that the last full flush was refused and a weaker
+	// sync took its place (see fcntlSync).
+	refusesFull atomic.Bool
 
 	mu          sync.Mutex
 	cond        *sync.Cond
@@ -278,9 +282,40 @@ type device struct {
 }
 
 func newDevice() *device {
-	d := &device{call: deviceCall, errs: map[uint64]error{}}
+	d := &device{errs: map[uint64]error{}}
+	d.call = d.issue
 	d.cond = sync.NewCond(&d.mu)
 	return d
+}
+
+// issue makes one barrier or full flush, and remembers whether the file
+// system refused a full one.
+func (dev *device) issue(path string, full bool) error {
+	refused, err := deviceCall(path, full)
+	if full && err == nil {
+		dev.refusesFull.Store(refused)
+	}
+	return err
+}
+
+// fullSyncSeen says what the device's own full flushes have shown so far:
+// nothing before the first, and the failure after one that failed. It
+// issues none. A flush made only to find out could not be told apart from
+// one that a commit depends on: if it failed, either the device would be
+// marked as failed with no write lost (see ErrSyncFailed), or a failure that
+// the system reports once would be dropped.
+func (dev *device) fullSyncSeen() (SyncSupport, error) {
+	dev.mu.Lock()
+	defer dev.mu.Unlock()
+	switch {
+	case dev.failed != nil:
+		return SyncUnknown, dev.failed
+	case dev.fullDone == 0:
+		return SyncUnknown, nil
+	case dev.refusesFull.Load():
+		return SyncRefused, nil
+	}
+	return SyncAccepted, nil
 }
 
 // rounds returns the number of rounds started so far. A round numbered

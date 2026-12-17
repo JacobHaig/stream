@@ -18,22 +18,19 @@ const fBarrierFsync = 85
 // system does not support the call, it falls back to the next stronger one
 // that works, as os.File.Sync does.
 //
-// The fallback from F_FULLFSYNC to plain fsync is a silent downgrade, and
-// it is the one that costs a guarantee: on SMB, NFS and FUSE the epoch's
-// flush then leaves the data in the drive's cache and still returns
-// success, so a power loss can lose a committed epoch. This is the
-// condition ADR-0011 assumes away. Nothing reports it today. See
-// plans/development/2026-12-10-acid.md §7.4: the fix is to probe once in
-// NewLocal and tell the caller which guarantee it is getting, which is an
-// API decision, not a local one.
-func fcntlSync(f *os.File, full bool) error {
+// The fallback from F_FULLFSYNC to plain fsync costs a guarantee: on SMB,
+// NFS and FUSE the epoch's flush then leaves the data in the drive's cache
+// and still returns success, so a power loss can lose a committed epoch.
+// This is the condition ADR-0011 assumes away. refused reports it, the
+// device remembers it, and DurabilityOf tells the caller.
+func fcntlSync(f *os.File, full bool) (refused bool, err error) {
 	cmd := uintptr(fBarrierFsync)
 	if full {
 		cmd = syscall.F_FULLFSYNC
 	}
 	rc, err := f.SyscallConn()
 	if err != nil {
-		return err
+		return false, err
 	}
 	var errno syscall.Errno
 	if err := rc.Control(func(fd uintptr) {
@@ -44,19 +41,19 @@ func fcntlSync(f *os.File, full bool) error {
 			}
 		}
 	}); err != nil {
-		return err
+		return false, err
 	}
 	if errno == 0 {
-		return nil
+		return false, nil
 	}
 	if errors.Is(errno, syscall.ENOTSUP) || errors.Is(errno, syscall.EINVAL) || errors.Is(errno, syscall.ENOTTY) {
 		if full {
-			return plainFsync(f) // what os.File.Sync falls back to
+			return true, plainFsync(f) // what os.File.Sync falls back to
 		}
 		stats.full.Add(1)
-		return f.Sync()
+		return false, f.Sync()
 	}
-	return errno
+	return false, errno
 }
 
 // plainFsync calls fsync(2), which on macOS moves the data to the drive
@@ -82,22 +79,37 @@ func plainFsync(f *os.File) error {
 }
 
 // deviceCall issues one barrier (full: one full flush) on the device of
-// the directory path.
-func deviceCall(path string, full bool) error {
+// the directory path. refused: the file system has no full flush, and a
+// plain fsync took its place.
+func deviceCall(path string, full bool) (refused bool, err error) {
 	d, err := os.Open(path)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if full {
 		stats.full.Add(1)
 	} else {
 		stats.barriers.Add(1)
 	}
-	err = fcntlSync(d, full)
+	refused, err = fcntlSync(d, full)
 	if cerr := d.Close(); err == nil {
 		err = cerr
 	}
-	return err
+	return refused, err
+}
+
+// syncSupport reports whether the file system that holds folder takes the
+// full flush that ends an epoch, as far as the commits of this process have
+// shown. It makes no flush to find out (see fullSyncSeen).
+func syncSupport(folder string) (SyncSupport, error) {
+	if _, err := os.Stat(folder); err != nil {
+		return SyncUnknown, err
+	}
+	dev := localDevice(folder)
+	if dev == nil {
+		return SyncUnknown, errors.New("the device of the folder is not known")
+	}
+	return dev.fullSyncSeen()
 }
 
 // syncFile syncs a written file or a directory for a write of the given

@@ -315,6 +315,7 @@ func (e *Engine) prepareLive(ctx context.Context) (*live, error) {
 			hold.release(context.WithoutCancel(ctx))
 		}
 	}()
+	e.warnOfDrives(ctx, root, defs)
 	l := &live{topo: &topology{defs: defs, upstreams: upstreams}, buckets: map[string]storage.Bucket{}, runners: map[string]*liveRunner{},
 		runID: newRunID(), hold: hold}
 	l.stop, l.stopCancel = context.WithCancelCause(context.Background())

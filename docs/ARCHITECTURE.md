@@ -448,6 +448,19 @@ names them; one `F_FULLFSYNC` after the commit record makes the epoch
 durable. On other systems `fsync` is the durability point and every write is
 synced as before.
 
+Some folders accept these calls and keep less than they promise. On a
+network drive only the server knows whether a finished write is safe, and
+some file systems refuse `F_FULLFSYNC` (macOS) or the sync of a folder
+(Windows), so a weaker sync takes its place. `storage.DurabilityOf` reports
+the kind of drive (local, network, memory or unknown) and whether the sync
+was accepted. It is a report: it makes no write and no sync of its own, so
+on macOS the answer about the sync comes with the first commit. A
+file system that can be either kind, such as FUSE or a container's overlay,
+is reported as unknown. A disk that only looks local, such as iSCSI or a
+cloud volume, is reported as local, because the system does not tell them
+apart. On a network drive a file source also does not trust folder times,
+so each check for new files lists the whole folder.
+
 On Windows the local backend needs three things the other systems give for
 free. A plain rename onto a name that another process has open fails, so
 `Put` renames with POSIX semantics (`FileRenameInfoEx`), and readers open
