@@ -3,8 +3,10 @@
 An independent review of the [roadmap](2026-12-14-roadmap.md) against the
 code at `1f0b23d`, the evidence behind its "done" claims, and Databricks
 Spark Declarative Pipelines (SDP). It advises only. It changes no roadmap
-item, ADR or policy. Connector work was still landing while I wrote this, so
-notes about it name the branch I read.
+item, ADR or policy. I repeated blocker 1 at `f85f3f5`, after ADLS and manual
+CSV input landed. Notes on unmerged connectors name the branch I read. The
+[SDP comparison](2026-12-17-sdp-comparison.md) landed during this review. It
+covers the authoring workflow, and this file covers what to do first.
 
 ## Recommendation
 
@@ -30,13 +32,19 @@ Do these in order:
 **Pause** distributed execution (M7 to M9), the write-ahead commit (D4),
 columnar snapshots (D5), more recompute tuning, database change feeds (N2),
 Avro and XML (N4), and new editor features. The measurements already say D4
-and D5 do not pay for themselves. Distribution multiplies every correctness
-proof, so it should wait until the single-node proofs cover decimals.
+and D5 do not pay for themselves.
+
+The partition work (M7) and the cluster simulation (M8) started today, and I
+would stop both at a safe point. Their test is output identical to one worker,
+and float totals already depend on the order of updates on one worker. The
+comparison cannot be trusted until blocker 1 is closed. I also found no
+recorded workload that one machine cannot hold. Clusters are a stated owner
+goal, so this is a question of order (decision 2), not of whether.
 
 ## Release blockers, ranked
 
-"Blocker" means I would not tag 1.0 with it open. Items 1 to 3 should also
-stop anyone from putting money totals through stream today.
+"Blocker" means I would not tag 1.0 with it open. Until items 1 and
+2 are fixed, nobody should run money totals through stream.
 
 | # | Blocker | Why it ranks here | On the roadmap? |
 | --- | --- | --- | --- |
@@ -70,8 +78,8 @@ refresh gives 1e308.
 **The property test cannot see it.** `plan/ref_test.go:435` draws floats in
 steps of one half, which binary floats add exactly. I changed the step to one
 tenth in an overlay and `TestOperatorsMatchReference` failed, including all
-eight cases I read. Many of those are last-digit differences. The table above is not.
-A comment on `SumFloatAgg` in `internal/dataflow/aggregate.go` admits rounding
+eight cases I read. Many of those are last-digit differences. The `big` row
+above is not. A comment on `SumFloatAgg` in `internal/dataflow/aggregate.go` admits rounding
 for the typed API. No user document does.
 
 This breaks rule 5 (incremental equals from scratch), objective 1, and the
@@ -102,14 +110,14 @@ nothing, even for columns that do not exist. Refuse or warn.
 ### 3 to 5. Evidence from outside one Mac
 
 - **Platforms.** GitHub Actions stopped running the tests on 2026-12-13, and
-  472 of the 781 commits came after that. I found no Linux run recorded since.
+  more than half of all commits came after that. I found no Linux run recorded since.
   Earlier work ran on Windows by hand, but the December 17 reports are
-  macOS only, and 219 commits landed that day. A spare Linux machine on a timer satisfies K1 without reversing the
-  owner's CI decision.
+  macOS only, and over 200 commits landed that day. A spare Linux machine on
+  a timer satisfies K1 without reversing the owner's CI decision.
 - **Real services.** `docs/KICKSTART.md` says S3 integration tests run when
   `STREAM_S3_TEST_ENDPOINT` is set. No Go file reads that variable. The S3
   client has only met its own fake server, and a single object is limited to
-  5 GiB. The ADLS branch uses a simulated account and the Kafka branch
+  5 GiB. ADLS is tested on a simulated account, and the Kafka branch on
   an in-memory broker. Conditional writes are what exactly-once relies on,
   so test those first against each real service.
 - **Install.** `github.com/uhstray-io/stream` does not resolve, so
@@ -155,21 +163,21 @@ and against this build with `stream validate`.
 | Exact numbers, nested data | `DECIMAL`, arrays, maps, structs | Float, JSON text | **High** |
 | Bounded state | Watermarks on aggregates, joins and deduplication | None | **High** |
 | Everyday SQL | Temporary views, window functions, `explode`, `from_json`, subqueries, intervals | All refused, with clear errors. About 40 built-in functions | **High** |
-| Sources | Kafka, cloud files, many formats | JSON and CSV on disk and S3. Kafka, ADLS and Delta are on branches | Medium |
+| Sources | Kafka, cloud files, many formats | JSON and CSV on disk, S3 and ADLS. Kafka and Delta are on branches | Medium |
 | CDC from snapshots | `AUTO CDC FROM SNAPSHOT`, in SQL too | Missing. It suits the file sources we already have | Medium |
 | Access control | Catalog permissions, run-as identity | One bearer token for everything | Medium, before any shared use |
 | Scale out | Clusters | One process | Low for now |
 
 **Where stream is ahead.** Materialized views stay incremental under updates
 and deletes without a watermark. Databricks' stateful guide asks for
-watermarks to keep aggregations incremental. Quality gates on a whole result, budgets, freshness
-bounds and per-version lineage are declared beside the query. It is one
-binary. This is the pitch: **Lakeflow semantics on one machine, with answers
+watermarks to keep aggregations incremental. Quality gates on a whole result,
+budgets, freshness bounds and per-version lineage are declared with the
+pipeline. It is one binary. This is the pitch: **Lakeflow semantics on one machine, with answers
 you can check.** It only works once blocker 1 is closed.
 
 Objective 5 asks that a Lakeflow pipeline port "with only naming changes".
-Most real ones would stop at a temporary view, a window function or a nested
-field. Measure this: collect ten public SDP projects, count the statements
+I expect many real ones to stop at a temporary view, a window function or a
+nested field. Measure this: collect ten public SDP projects, count the statements
 that bind, and let that count order the SQL work.
 
 ## Notes for the connector work in progress
