@@ -83,10 +83,20 @@ export function layout(nodes, edges, o = {}) {
   const crossings = (ls) => {
     let c = 0;
     for (let l = 0; l < ls.length - 1; l++) {
-      const es = [];
-      for (const v of ls[l]) for (const w of vout[v]) es.push([pos[v], pos[w]]);
-      for (let i = 0; i < es.length; i++) for (let j = i + 1; j < es.length; j++) {
-        if ((es[i][0] - es[j][0]) * (es[i][1] - es[j][1]) < 0) c++;
+      // Count earlier edges landing strictly below each target with a
+      // Fenwick tree. Insert a source's edges together so shared endpoints
+      // never cross. Each sweep costs O(edges * log(layer width)).
+      const counts = new Uint32Array(ls[l + 1].length + 1);
+      let seenEdges = 0;
+      for (const source of ls[l]) {
+        for (const target of vout[source]) {
+          c += seenEdges;
+          for (let i = pos[target] + 1; i > 0; i -= i & -i) c -= counts[i];
+        }
+        for (const target of vout[source]) {
+          seenEdges++;
+          for (let i = pos[target] + 1; i < counts.length; i += i & -i) counts[i]++;
+        }
       }
     }
     return c;
