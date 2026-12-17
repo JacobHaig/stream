@@ -655,6 +655,11 @@ pre.code.ed-sql { border: 0; border-radius: 0; margin: 0; padding: var(--space-5
 .ed-input button { align-self: flex-start; }
 .ed-bottom:has(.ed-rows) { max-height: 52%; }
 .ed-rows .insp-compare { container-type: inline-size; }
+.ed-rows .insp-bar { container-type: inline-size; }
+@container (max-width: 315px) {
+  .ed-rows .insp-bar .tabs { width: 100%; gap: 0; flex-wrap: wrap; }
+  .ed-rows .insp-bar .tabs button { flex: 1 0 auto; padding-inline: var(--space-2); }
+}
 @container (max-width: 660px) {
   .ed-rows .split { display: flex; flex-direction: column; }
   .ed-rows .split-divider { display: none; }
