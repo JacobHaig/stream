@@ -76,6 +76,7 @@ there is one runtime, not one per table kind (ADR-0001).
 | `source/files/` | File source like Auto Loader: list a prefix, read each new file once |
 | `table/` | Our table format: commit log of Z-set delta files, snapshots, change feed, compaction |
 | `engine/` | Runs many pipelines: epochs, DAG scheduling, offset log, commit log, checkpoints, triggers, event log, retries |
+| `internal/membudget/` | The memory limit of an engine: how it is divided among pipelines and epochs, and the ledger of what they hold |
 | `inspect/` | The data inspector: one response shape for the rows at any node (`Rows`, with the Z-set weights and what looking cost), a bounded `Preview` that runs a draft over a prefix of its real sources and writes nothing, column profiles, and the input-versus-output comparison of one step. The live tap, the editor's preview and a table's committed rows all answer in it |
 | `observe/` | The run model the dashboard shows (pipelines, updates, flows, epochs, spans), recorded from engine events, with persisted update history and metric samples |
 | `lineage/` | Where every column comes from: the column graph derived from the bound plan (`Trace`, `Impact`), the snapshots under `<storage>/_catalog/_lineage/`, and `Versions`, the epochs and files behind a committed table version |
@@ -229,6 +230,84 @@ and sinks are idempotent. The result is exactly-once output.
   expectation results) goes to `slog` and to JSON Lines files under the
   checkpoint location.
 
+### One memory limit for the engine
+
+`engine.MemoryLimit(bytes)` is the memory that all pipelines of an engine may
+hold together. Two things grow with the data and share it: the keyed state of
+the operators, held as long as a pipeline lives, and the rows of an epoch, held
+while it runs. Without the option there is no limit, and every source reads as
+if the machine were its own.
+
+- **Fixed shares.** `internal/membudget` divides the limit by the number of
+  pipelines and by how many may run at once. Each pipeline gets a share for its
+  state and each epoch a share for its rows, at least 8 MiB. The shares do not
+  depend on what else runs, because the share of an epoch decides in how many
+  pieces a file is read, and so which data files it makes (ADR-0012).
+- **Waiting.** An epoch asks for all it needs before it plans: its rows, and the
+  room for its state to grow to its share. If that does not fit, it waits, first
+  come, first served. It gives everything back at its end, and before it waits
+  to try again after a failure. When no epoch runs, the next one always may, so
+  the limit can slow pipelines down but never stop them.
+- **State.** The engine measures the state after every piece of a file and after
+  every commit. Joins can keep theirs on disk within the share
+  (`engine.StateOnDisk`). State in Go maps has no bound. When a pipeline is over
+  its share the log says so, and fewer epochs run at a time.
+
+`Engine.MemoryUsage` reports what is held, the peak, and how long epochs waited.
+
+The limit is a target for what the engine holds. **These can exceed it:**
+
+- **The garbage collector.** The heap grows to about twice what is in use before
+  it is collected. Set `GOMEMLIMIT` too, to the limit plus a quarter and some
+  20 MiB. That also is a target and not a cap: only the operating system can
+  enforce one.
+- **State in maps**: aggregates, distinct, semi and lookup joins, AUTO CDC,
+  uniqueness gates, and joins without `StateOnDisk`. With `StateOnDisk` the
+  joins may fill the whole share, and what the other operators hold comes on
+  top.
+- **One large key** of a join on disk. All rows of a key are in memory while it
+  is joined.
+- **A source that cannot read in pieces**: a table feed, or any source of your
+  own without `ChunkedSource`. It holds the whole range it reads. `files` reads
+  in pieces, but one record has to fit in memory.
+- **Operators that answer at the end of an epoch**, typed tables, and sinks that
+  cannot stage. They hold the whole change of the epoch.
+- **An epoch larger than the limit.** A pipeline asks for 8 MiB for every source.
+  If that does not fit, it runs alone.
+- **A pipeline that starts again** after a failure. It builds its state from the
+  checkpoint beside the saved bytes it reads.
+- **What is not counted**: table maintenance, taps, events, the HTTP service,
+  and the program itself.
+
+Two things depend on the limit, and so on the number of pipelines. They are the
+same two that depend on `files.MemoryBound`. In `permissive` mode with
+`skip_mode: segment` or `file`, the piece around a damaged record is skipped, so
+another limit can keep other good rows. With the schema policy `growOnce`, the
+first epoch may read fewer files. Keep the limit and the pipelines as they were
+when you replay such input.
+
+Measured on 2026-12-17 with `bench/cmd/memorylimit`: four pipelines at once, each
+with one JSON file of 24 MiB, two cores, three runs each, macOS on ARM. Every run
+wrote the same tables. "In use" is the most the collector found alive, "RSS" the
+peak of the process.
+
+| Pipeline | Limit | Counted peak | In use | RSS | Wall |
+|---|---|---|---|---|---|
+| Rows and an aggregate | none | | 140–192 MiB | 306–355 MiB | 0.5–0.6 s |
+| | 96 MiB | 96 MiB | 63–70 MiB | 139–154 MiB | 0.7–0.9 s |
+| | 48 MiB | 44 MiB | 49–52 MiB | 107–123 MiB | 0.8–1.0 s |
+| | 48 MiB, `GOMEMLIMIT` 72 MiB | 44 MiB | 42 MiB | 86–88 MiB | 0.8–0.9 s |
+| The same with a join | none | | 320–339 MiB | 525–545 MiB | 0.7–1.0 s |
+| | 320 MiB | 320 MiB | 189–219 MiB | 380–406 MiB | 1.0–1.4 s |
+| | 160 MiB, state too large | 205–227 MiB | 196–208 MiB | 389–411 MiB | 1.0–1.5 s |
+| | 160 MiB, `StateOnDisk` | 186 MiB | 159–175 MiB | 341–374 MiB | 9.1–9.3 s |
+
+An epoch holds about twice the JSON bytes of a piece as rows, for wide records
+and for records of many small numbers. The engine reckons with eight times, which
+leaves room for a second source and for what the operators and tables make of the
+rows. The last line shows the price of state on disk: it is for state that is
+many times the memory, and not for state that almost fits.
+
 ### Metrics, and why they live in the event log
 
 `stream` will split into a control plane (workspace and dashboard) and
@@ -351,7 +430,9 @@ deltas; node files are `state/nodes/<epoch>-<node>.bin`. So a checkpoint
 costs about the size of the change, not of the state. State over dynamic rows
 uses our own length-prefixed binary format (version 2); typed state uses
 `encoding/gob`. Older checkpoints are still read. Restore runs per node in
-parallel. State is still limited by RAM; a disk-backed store is phase 3.
+parallel. State is in Go maps, and so limited by RAM, unless `engine.StateOnDisk`
+keeps that of the joins in sorted files (`internal/spine`) within the engine's
+memory limit.
 
 ## Table format
 

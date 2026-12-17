@@ -103,6 +103,16 @@
 //     in any order; it is only not up to date until its upstreams have
 //     written.
 //
+// # Memory
+//
+// MemoryLimit is one limit for what all pipelines hold: the state of their
+// operators and the rows of their running epochs. A file that does not fit
+// its share is read in pieces and is still one epoch, and an epoch there is
+// no room for waits. StateOnDisk keeps the state of joins on disk within
+// it, and Engine.MemoryUsage reports what is held. It is a target and not a
+// cap on the process: docs/ARCHITECTURE.md lists what can exceed it. Set
+// GOMEMLIMIT beside it.
+//
 // # Updates on demand
 //
 // Call Start to acquire the checkpoint lease before accessing shared

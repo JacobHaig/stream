@@ -52,8 +52,12 @@ import (
 //
 // It is a target for what the engine holds and not a limit on the process.
 // The collector lets the heap grow past what is held, so give the process a
-// GOMEMLIMIT as well, above this limit. docs/ARCHITECTURE.md lists what is
-// not counted.
+// GOMEMLIMIT as well, above this limit. docs/ARCHITECTURE.md lists what can
+// exceed the limit.
+//
+// The shares change with the number of pipelines. Where the pieces of a
+// file matter, which is for damaged input that is skipped by the piece
+// (files.SkipBad), keep both as they were for a replay.
 //
 // A limit too small for the engine's pipelines is an error when it starts.
 func MemoryLimit(bytes int64) Option { return func(cfg *config) { cfg.memoryLimit = bytes } }
@@ -61,8 +65,11 @@ func MemoryLimit(bytes int64) Option { return func(cfg *config) { cfg.memoryLimi
 // StateOnDisk makes the joins keep their state in sorted files under
 // scratch, a local directory, instead of in Go maps, so that it may be many
 // times larger than memory. It needs a MemoryLimit: each pipeline's joins
-// keep within the pipeline's share of it. Reading a key then costs a read
-// of the disk where a map costs none. The other operators stay in memory.
+// keep within the pipeline's share of it. The other operators stay in memory.
+//
+// Reading a key then costs a read of the disk where a map costs none. It is
+// for state that is many times the memory: a join whose state almost fits
+// runs several times slower for little.
 //
 // Two things change when it is turned on:
 //
@@ -115,9 +122,9 @@ func (e *Engine) MemoryUsage() (usage MemoryUsage, ok bool) {
 }
 
 // readParts is how many times its source bytes an epoch is reckoned to
-// hold: the bytes themselves, the rows decoded from them, a second piece
-// (a recompute looks one ahead) and what the operators and the tables make
-// of them. docs/ARCHITECTURE.md has the measurement behind it.
+// hold. The bytes and the rows decoded from them are about two; the rest is
+// for what the operators and the tables make of the rows.
+// docs/ARCHITECTURE.md has the measurement behind it.
 const readParts = 8
 
 // leastPiece is the least a source reads at once. Records have to fit a
