@@ -22,7 +22,7 @@ export async function mount(ctx) {
     const query = new URLSearchParams();
     if (search.value) query.set('q', search.value);
     ctx.setQuery(query);
-    showMatches();
+    showMatches?.();
   });
   let dagBox = h('div');
   let showMatches;
@@ -56,6 +56,8 @@ export async function mount(ctx) {
 
     listing.hidden = !ps.length;
     if (!ps.length) {
+      showMatches = null;
+      clear(directory);
       fill(overview, head, card(null, emptyState('No pipelines registered',
         'Open the editor to create a pipeline or check which project this server is serving.')));
       return;
@@ -80,7 +82,10 @@ export async function mount(ctx) {
         e.rows += l.rows || 0; e.tables.push(`${l.from.table} → ${l.to.table}`);
         pairs.set(k, e);
       }
-      for (const p of ps) for (const u of p.upstreams) if (![...pairs.values()].some((e) => e.from === u && e.to === p.name)) pairs.set(u + '→' + p.name, { from: u, to: p.name, tables: [] });
+      for (const pipeline of ps) for (const upstream of pipeline.upstreams) {
+        const key = upstream + '→' + pipeline.name;
+        if (!pairs.has(key)) pairs.set(key, { from: upstream, to: pipeline.name, tables: [] });
+      }
       const nodes = ps.map((p) => {
         const lu = p.current_update || p.last_update;
         const nt = typeof p.tables === 'number' ? p.tables : (p.tables || []).length;
@@ -130,24 +135,39 @@ export async function mount(ctx) {
     }
     fill(overview, head, kpis,
       card('Pipeline graph', dagBox, { hint: 'Follow the arrows from upstream pipelines to their consumers.' }));
+    // Keep the rendered rows (including sparklines) while typing. A page
+    // opened with a filter only builds the matching rows until it widens.
+    const empty = emptyState('No matching pipelines', 'Try another name or show all pipelines.',
+      h('button', { class: 'btn sm', onclick: () => {
+        search.value = '';
+        search.dispatchEvent(new Event('input'));
+        search.focus();
+      } }, 'Clear filter'));
+    let builtFor, rows;
     showMatches = () => {
       const filter = search.value.trim().toLowerCase();
-      const matches = ps.filter((pipeline) => pipeline.name.toLowerCase().includes(filter));
-      if (!matches.length) {
-        fill(directory, emptyState('No matching pipelines', 'Try another name or show all pipelines.',
-          h('button', { class: 'btn sm', onclick: () => {
-            search.value = '';
-            search.dispatchEvent(new Event('input'));
-            search.focus();
-          } }, 'Clear filter')));
-        return;
+      if (!rows || !filter.includes(builtFor)) {
+        builtFor = filter;
+        const matches = ps.filter(pipeline => pipeline.name.toLowerCase().includes(filter));
+        const scroll = directory.firstElementChild?.scrollLeft || 0;
+        const grid = table(cols, matches, {
+          records: true,
+          onRow: pipeline => { location.hash = '#/pipeline/' + encodeURIComponent(pipeline.name); },
+        });
+        rows = Array.from(grid.querySelectorAll('tbody tr'), (row, index) => ({
+          row, name: matches[index].name.toLowerCase(),
+        }));
+        fill(directory, grid, empty);
+        grid.scrollLeft = scroll;
       }
-      const scroll = directory.firstElementChild?.scrollLeft || 0;
-      fill(directory, table(cols, matches, {
-        records: true,
-        onRow: (pipeline) => { location.hash = '#/pipeline/' + encodeURIComponent(pipeline.name); },
-      }));
-      directory.firstElementChild.scrollLeft = scroll;
+      let any = false;
+      for (const { row, name } of rows) {
+        const match = name.includes(filter);
+        if (row.hidden === match) row.hidden = !match;
+        if (match) any = true;
+      }
+      directory.firstElementChild.hidden = !any;
+      empty.hidden = any;
     };
     showMatches();
   }
