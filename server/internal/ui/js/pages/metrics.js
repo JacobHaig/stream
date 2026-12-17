@@ -3,25 +3,28 @@
 import { h, fill, fmtNum, fmtBytes, fmtDur, toMs, now, clear, esc, stateClass, plural, countUnit } from '../util.js';
 import * as api from '../api.js';
 import { lineChart, barChart, color } from '../charts.js';
-import { kpi, card, segmented, table } from '../components.js';
+import { kpi, card, sectionMenu, segmented, table } from '../components.js';
 import { liveReloader } from './live.js';
 
 const RANGES = [['15m', 15 * 60e3, 'the last 15 minutes'], ['1h', 3600e3, 'the last hour'], ['6h', 6 * 3600e3, 'the last 6 hours'], ['24h', 24 * 3600e3, 'the last 24 hours']];
 
 export async function mount(ctx) {
   ctx.setCrumbs([{ label: 'Metrics' }]);
-  const el = h('div');
-  let range = ctx.query.get('range') || '1h';
+  const el = h('div', { class: 'detail-page' });
+  const jumps = sectionMenu();
+  let range = RANGES.find(([name]) => name === ctx.query.get('range'))?.[0] || '1h';
   let data = null, ups = [];
   const livePts = []; // runtime points that arrived over SSE since the last load
 
   async function load() {
-    const span = RANGES.find((r) => r[0] === range)[1];
+    const requestedRange = range;
+    const span = RANGES.find((r) => r[0] === requestedRange)[1];
     const [m, ps] = await Promise.all([api.metrics(now() - span), api.pipelines()]);
     const lists = await Promise.all(ps.pipelines.map((p) => api.updates(p.name, { limit: 50 }).then((x) => x.updates.map((u) => ({ ...u, pipeline: p.name }))).catch(() => [])));
     // the metric points carry no version count; the table stats do
     const stats = await Promise.all((m.tables || []).map((t) => (t.points.at(-1)?.version != null ? null : api.tableStats(t.pipeline, t.table).catch(() => null))));
     (m.tables || []).forEach((t, i) => { t.versions = t.points.at(-1)?.version ?? stats[i]?.versions ?? null; });
+    if (range !== requestedRange) return;
     data = m; ups = lists.flat();
     livePts.length = 0;
     paint();
@@ -40,7 +43,7 @@ export async function mount(ctx) {
     const xDomain = [Number.isFinite(firstT) && firstT > t0 ? Math.max(t0, Math.min(firstT, t1 - 60e3)) : t0, t1];
 
     const head = h('div', { class: 'page-head' },
-      h('div', null, h('h1', null, 'Metrics'), h('div', { class: 'sub' }, h('span', null, 'Process, pipelines, tables and sources. Prometheus text is at '), h('a', { href: '/metrics', target: '_blank' }, '/metrics'))),
+      h('div', null, h('h1', null, 'Metrics'), h('div', { class: 'sub' }, h('span', null, 'Process and pipeline activity'), api.FIXTURES ? null : h('a', { href: '/metrics', target: '_blank' }, 'Prometheus metrics ↗'))),
       h('div', { class: 'actions' }, segmented(RANGES.map(([id, , span]) => ({ id, label: id, title: 'Show ' + span })), range, (r) => { range = r; const q = new URLSearchParams(ctx.query); q.set('range', r); ctx.setQuery(q); load(); })));
 
     const kpis = h('div', { class: 'kpis' },
@@ -94,9 +97,11 @@ export async function mount(ctx) {
     const recomputes = upd.filter((u) => u.recomputed.length);
     const expTot = upd.reduce((a, u) => ({ p: a.p + (u.exp_passed || 0), f: a.f + (u.exp_failed || 0) }), { p: 0, f: 0 });
 
-    fill(el, head, kpis,
-      h('div', { class: 'section-title' }, 'Process resources'), resource,
-      h('div', { class: 'section-title' }, 'Operator state'),
+    const heading = (text) => h('h2', { class: 'section-title' }, text);
+    const sections = { Process: heading('Process resources'), State: heading('Operator state'), Updates: heading('Updates'), Tables: heading('Tables'), Sources: heading('Sources') };
+    fill(el, head, kpis, jumps({ Summary: head, ...sections }),
+      sections.Process, resource,
+      sections.State,
       h('div', { class: 'grid g2' },
         chart('State size per pipeline', lineChart({ series: pipeSeries, stacked: true, yFormat: fmtBytes, xDomain, empty: 'No stateful operators' }), 'joins, aggregates and CDC keep state'),
         card('Largest state, by node', table([
@@ -104,7 +109,7 @@ export async function mount(ctx) {
           { label: 'Size', num: true, render: (n) => fmtBytes(n.last) },
           { label: 'Change', num: true, render: (n) => { const d = n.last - n.first; return h('span', { style: { color: d > 0 ? 'var(--status-warning-fg)' : 'var(--status-ok-fg)' } }, (d >= 0 ? '+' : '−') + fmtBytes(Math.abs(d))); } },
         ], topNodes, { compact: true, empty: 'No stateful operators.' }), { flush: true })),
-      h('div', { class: 'section-title' }, 'Updates'),
+      sections.Updates,
       h('div', { class: 'grid g2' },
         chart('Update duration', lineChart({ series: durSeries, yFormat: (v) => fmtDur(v), xDomain, yMin: 0 }), 'per update, by pipeline'),
         chart('Rows per second', lineChart({ series: rpsSeries, yFormat: fmtNum, xDomain, yMin: 0 }), 'rows written ÷ update duration')),
@@ -124,7 +129,7 @@ export async function mount(ctx) {
             h('div', { class: 'mini-stat' }, h('span', { class: 'k' }, 'Rows failed'), h('span', { class: 'v', style: { color: expTot.f ? 'var(--status-error-fg)' : null } }, fmtNum(expTot.f))),
             h('div', { class: 'mini-stat' }, h('span', { class: 'k' }, 'Fail rate'), h('span', { class: 'v' }, expTot.p + expTot.f ? ((expTot.f / (expTot.p + expTot.f)) * 100).toFixed(2) + '%' : '—'))),
           barChart({ bars: upd.filter((u) => u.exp_passed + u.exp_failed).slice(-30).map((u) => ({ value: u.exp_failed, color: 'var(--status-error-solid)', tip: `<div class="tt-title">${esc(u.pipeline)} #${esc(u.id)}</div><div class="tt-kv"><span>Failed</span><b>${esc(fmtNum(u.exp_failed))}</b></div><div class="tt-kv"><span>Passed</span><b>${esc(fmtNum(u.exp_passed))}</b></div>` })), height: 110, empty: 'No expectations in range' })), { hint: 'failed rows per update' })),
-      h('div', { class: 'section-title' }, 'Tables'),
+      sections.Tables,
       h('div', { class: 'grid g2' },
         chart('Table size over time', lineChart({ series: topTables.map((t, i) => ({ name: `${t.pipeline}.${t.table}`, color: color(i), points: t.points.map((p) => [toMs(p.t), p.bytes]) })), yFormat: fmtBytes, xDomain }), 'largest tables'),
         card('All tables', table([
@@ -135,7 +140,7 @@ export async function mount(ctx) {
           { label: 'Versions', num: true, render: (t) => (t.versions == null ? h('span', { class: 'muted' }, '—') : fmtNum(t.versions)) },
           { label: 'Growth', num: true, render: (t) => h('span', { style: { color: t.growth > 0 ? 'var(--status-ok-fg)' : t.growth < 0 ? 'var(--status-error-fg)' : null } }, (t.growth >= 0 ? '+' : '') + fmtNum(t.growth)) },
         ], tables, { compact: true, empty: 'No tables yet.' }), { flush: true, hint: 'growth over the selected range' })),
-      h('div', { class: 'section-title' }, 'Sources'),
+      sections.Sources,
       h('div', { class: 'grid g2' },
         chart('Backlog', lineChart({ series: srcSeries, xDomain, yMin: 0 }), 'files or versions waiting to be read'),
         card('Source status', table([

@@ -4,14 +4,15 @@ import { h, fill, fmtNum, fmtBytes, fmtDur, fmtAgo, fmtIn, fmtTime, triggerText,
 import * as api from '../api.js';
 import { barChart } from '../charts.js';
 import { renderDAG, nodeTipHTML } from '../dag.js';
-import { kpi, card, table, stateBadge, causeText, controls, errorBox, pipelineLink, dot, whenCell, budgetCard, budgetBadge, budgetValue, worstLimit, freshnessBadge, worstFreshness } from '../components.js';
+import { kpi, card, sectionMenu, table, stateBadge, causeText, controls, errorBox, pipelineLink, dot, whenCell, budgetCard, budgetBadge, budgetValue, worstLimit, freshnessBadge, worstFreshness } from '../components.js';
 import { liveReloader } from './live.js';
 import { inspector } from '../inspect.js';
 
 export async function mount(ctx) {
   const name = ctx.args.pipeline;
   ctx.setCrumbs([{ label: 'Pipelines', href: '#/pipelines' }, { label: name }]);
-  const el = h('div');
+  const el = h('div', { class: 'detail-page' });
+  const jumps = sectionMenu();
   let lastSig = '', dagBox = null;
   // The data panel keeps its own live stream and its own state, so it is
   // built once and moved, never rebuilt by a repaint.
@@ -86,7 +87,7 @@ export async function mount(ctx) {
       budgetKPI(p.budget));
 
     const graph = graphOf(p, links);
-    const sig = JSON.stringify(graph.nodes.map((n) => [n.id, n.status, n.rows, n.duration_ms, n.decision?.kind]));
+    const sig = JSON.stringify(graph);
     if (sig !== lastSig || !dagBox) {
       lastSig = sig;
       dagBox = renderDAG(graph, { nodeTip: nodeTipHTML, maxHeight: 560, ariaLabel: `Table graph of ${name}` });
@@ -140,23 +141,24 @@ export async function mount(ctx) {
       { label: 'Backlog', num: true, render: (s) => (s.backlog == null || s.backlog < 0 ? h('span', { class: 'muted', title: 'unknown: the source could not be read' }, '—') : s.backlog ? h('div', null, h('b', { style: { color: 'var(--status-warning-fg)' } }, countUnit(s.backlog, s.backlog_unit)), s.backlog_bytes > 0 ? h('div', { class: 'sub' }, fmtBytes(s.backlog_bytes)) : null) : h('span', { class: 'muted' }, countUnit(0, s.backlog_unit))) },
     ];
 
-    // One vertical rhythm for the whole page: the graph full width, the
-    // rows at one of its nodes under it, then the run history beside the two
-    // charts it summarises, then the sources.
+    const graphCard = card('Pipeline graph', dagBox, { hint: lu ? `Update #${lu.id} · select a table for details` : '', tools: lu ? h('a', { class: 'btn sm', href: `#/update/${encodeURIComponent(name)}/${encodeURIComponent(lu.id)}` }, 'Open update #' + lu.id) : null });
+    const inspectorCard = panel && card('Data at a node', panel.el, { flush: true,
+      hint: 'Inspect rows without writing data.' });
+    const history = card('Run history', rail, { flush: true, hint: `${ups.length} shown` });
+    const sources = card('Sources', table(srcCols, p.sources, { empty: 'No sources.' }), { flush: true, hint: `total backlog ${fmtNum(sum(p.sources, (s) => Math.max(0, s.backlog || 0)))}${sum(p.sources, (s) => s.backlog_bytes || 0) ? ' · ' + fmtBytes(sum(p.sources, (s) => s.backlog_bytes || 0)) : ''}` });
+    const budget = budgetCard(p.budget);
+    const freshness = p.freshness && p.freshness.length ? card('Freshness', table(freshCols, p.freshness, { empty: 'No table declares a bound.' }), { flush: true, hint: 'declared bounds and what each table measures' }) : null;
+    const config = p.config ? card('Configuration', h('pre', { class: 'code' }, JSON.stringify(p.config, null, 2))) : null;
     fill(el, head,
       alerts.length ? h('div', { class: 'stack', style: { marginBottom: 'var(--space-6)' } }, alerts) : null,
       kpis,
+      jumps({ Summary: head, Graph: graphCard, Data: inspectorCard, Runs: history, Sources: sources, Budget: budget, Freshness: freshness, Configuration: config }),
       h('div', { class: 'stack' },
-        card('Pipeline graph', dagBox, { hint: lu ? `colored by update #${lu.id} · badges show each table's last recompute` : '', tools: lu ? h('a', { class: 'btn sm', href: `#/update/${encodeURIComponent(name)}/${encodeURIComponent(lu.id)}` }, 'Open update #' + lu.id) : null }),
-        panel && card('Data at a node', panel.el, { flush: true,
-          hint: 'the rows going through one step, live while the pipeline runs · looking never writes anything' }),
+        graphCard, inspectorCard,
         h('div', { class: 'grid g-side' },
           h('div', { class: 'stack' }, card('Update duration', durChart), card('Rows added and removed', rowsChart)),
-          card('Run history', rail, { flush: true, hint: `${ups.length} shown` })),
-        card('Sources', table(srcCols, p.sources, { empty: 'No sources.' }), { flush: true, hint: `total backlog ${fmtNum(sum(p.sources, (s) => Math.max(0, s.backlog || 0)))}${sum(p.sources, (s) => s.backlog_bytes || 0) ? ' · ' + fmtBytes(sum(p.sources, (s) => s.backlog_bytes || 0)) : ''}` }),
-        p.budget ? budgetCard(p.budget) : null,
-        p.freshness && p.freshness.length ? card('Freshness', table(freshCols, p.freshness, { empty: 'No table declares a bound.' }), { flush: true, hint: 'declared bounds and what each table measures' }) : null,
-        p.config ? card('Configuration', h('pre', { class: 'code' }, JSON.stringify(p.config, null, 2))) : null));
+          history),
+        sources, budget, freshness, config));
   }
 
   // budgetKPI is the tightest of a pipeline's limits, beside the rest.

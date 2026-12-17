@@ -568,12 +568,49 @@ pre.code.ed-sql { border: 0; border-radius: 0; margin: 0; padding: var(--space-5
   .ed-panel-actions { flex-wrap: wrap; }
 }
 
-/* Keep the flow name below both sticky headers when jumping from the graph. */
-.g-row[data-flow] { scroll-margin-top: calc(var(--topbar-height) + 40px); }
 @media (max-width: 760px) {
   .gantt > .g-detail {
     position: sticky; left: 0; width: 100%; min-width: 0;
     padding: var(--space-4);
   }
   .flow-detail { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Jump between detail panels without losing the graph or the data inspector. */
+.detail-page { --menu-height: 40px; }
+.section-menu {
+  position: sticky; top: var(--topbar-height); z-index: calc(var(--z-topbar) - 1);
+  display: flex; align-items: center; gap: var(--space-1);
+  margin-bottom: var(--space-5); overflow-x: auto; scrollbar-width: none;
+  height: var(--menu-height); background: var(--surface-page); border-bottom: 1px solid var(--border);
+}
+.section-menu button {
+  cursor: pointer; background: none; color: var(--text-secondary); font-weight: var(--weight-medium);
+  padding: var(--space-4) var(--space-5); border: 0; border-radius: var(--radius-sm);
+  font-size: var(--text-base); outline-offset: -2px; white-space: nowrap;
+}
+.section-menu button:hover, .section-menu button:focus-visible { background: var(--accent-soft); color: var(--accent); }
+.section-menu button:first-child { color: var(--accent); }
+.section-menu button:first-child::before { content: "↑ "; }
+.section-menu + .section-title { margin-top: var(--space-6); }
+.section-target, .detail-page :focus-visible { scroll-margin-top: calc(var(--topbar-height) + var(--menu-height) + var(--space-5)); }
+.detail-page [data-flow] { scroll-margin-top: calc(var(--topbar-height) + var(--menu-height) + 40px); }
+@media (min-width: 761px) {
+  .detail-page .g-head { top: calc(var(--topbar-height) + var(--menu-height)); }
+}
+@media (max-width: 560px) {
+  .page-head { gap: var(--space-4); margin-bottom: var(--space-5); }
+  .page-head .actions { margin-left: 0; }
+  .card-head { gap: var(--space-2) var(--space-4); padding: var(--space-4) var(--space-5); }
+  .card-head .hint { order: 1; }
+  .card-head .tools { flex-wrap: wrap; }
+  .card-body:not(.flush) { padding: var(--space-4); }
+  .kpis { margin-bottom: var(--space-4); }
+  .kpis .kpi { padding: var(--space-4) var(--space-5); }
+  .kpis .kpi .v { font-size: var(--text-xl); }
+  .kpis .kpi .d { margin-top: var(--space-1); }
+  .tabs button { min-height: var(--space-10); padding-inline: var(--space-4); }
+  .section-menu button { padding: var(--space-4) var(--space-3); font-size: var(--text-sm); }
+  .op { grid-template-columns: 68px minmax(0, 1fr); }
+  .op .m { grid-column: 2; text-align: left; white-space: normal; }
 }

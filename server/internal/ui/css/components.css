@@ -401,12 +401,26 @@ table.tbl { width: 100%; min-width: max-content; border-collapse: separate; bord
 /* ---- KPI tiles ----------------------------------------------------------------- */
 
 .kpis {
+  container-type: inline-size;
   display: flex; flex-wrap: wrap; gap: 1px; margin-bottom: var(--space-6);
   background: var(--border); border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden;
 }
 .kpi {
   flex: 1 0 138px; min-width: 0; position: relative; padding: var(--space-5);
   background: var(--surface-panel);
+}
+/* Use equal rows when a wrap would leave one statistic on its own. */
+@container (540px <= width < 840px) {
+  .kpis:has(> :nth-child(6):last-child) > .kpi { flex-basis: 32%; }
+}
+@container (540px <= width < 1040px) {
+  .kpis:has(> :nth-child(7):last-child, > :nth-child(8):last-child) > .kpi { flex-basis: 24%; }
+}
+@container (width >= 1040px) {
+  .kpis:has(> :nth-child(8):last-child) > .kpi { flex-basis: 12%; }
+}
+@container (675px <= width < 1390px) {
+  .kpis:has(> :nth-child(10):last-child) > .kpi { flex-basis: 19%; }
 }
 .kpi .k { font-size: var(--text-sm); color: var(--text-secondary); font-weight: var(--weight-medium); }
 .kpi .v {

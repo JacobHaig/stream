@@ -7,7 +7,7 @@ import * as api from '../api.js';
 import { meter } from '../charts.js';
 import { renderDAG, nodeTipHTML } from '../dag.js';
 import { gantt, buildTrace, traceGantt } from '../gantt.js';
-import { segmented, kpi, card, table, stateBadge, causeText, decisionBadge, errorBox, pipelineLink, tableLink, codeBlock, operatorList, tabs, layerChip, kindChip, confirmDialog, toast } from '../components.js';
+import { segmented, kpi, card, sectionMenu, table, stateBadge, causeText, decisionBadge, errorBox, pipelineLink, tableLink, codeBlock, operatorList, tabs, layerChip, kindChip, confirmDialog, toast } from '../components.js';
 import { liveReloader } from './live.js';
 
 async function findPipeline(id) {
@@ -22,7 +22,8 @@ export async function mount(ctx) {
   const id = ctx.args.id;
   const name = ctx.args.pipeline || (await findPipeline(id));
   ctx.setCrumbs([{ label: 'Pipelines', href: '#/pipelines' }, { label: name, href: '#/pipeline/' + encodeURIComponent(name) }, { label: `Update #${id}` }]);
-  const el = h('div');
+  const el = h('div', { class: 'detail-page' });
+  const jumps = sectionMenu();
   const expanded = new Set((ctx.query.get('flow') || '').split(',').filter(Boolean));
   const flowTab = new Map(); // flow -> tab id
   let lastSig = '', dagBox = null, currentUpdate;
@@ -254,16 +255,16 @@ export async function mount(ctx) {
       { label: 'Duration', num: true, render: (f) => (f.duration_ms == null ? (f.state === 'running' ? h('span', { class: 'live-dur' }, 'running…') : '—') : h('span', { title: overheadTitle(f) }, flowDurLabel(f))) },
     ];
 
-    fill(el, head,
-      alerts.length ? h('div', { class: 'stack', style: { marginBottom: '16px' } }, alerts) : null,
-      kpis,
-      graphCard, graphCard ? h('div', { style: { height: '16px' } }) : null,
-      card('Timeline', timelineHost, { flush: true }),
-      h('div', { style: { height: '16px' } }),
-      card('Flows', table(flowCols, flows, { onRow: (flow) => openFlow(u, flow.table) }), { flush: true }),
-      u.events && u.events.length ? h('div', { style: { marginTop: '16px' } }, card('Events', table([
+    const timeline = card('Timeline', timelineHost, { flush: true });
+    const flowTable = card('Flows', table(flowCols, flows, { onRow: (flow) => openFlow(u, flow.table) }), { flush: true });
+    const events = u.events?.length ? card('Events', table([
         { label: 'Time', render: (e) => fmtTime(e.time) }, { label: 'Type', render: (e) => h('span', { class: 'mono' }, e.type) },
-        { label: 'Table', render: (e) => e.table || '' }, { label: 'Message', render: (e) => e.message || e.error || '' }], u.events, { compact: true }), { flush: true })) : null);
+        { label: 'Table', render: (e) => e.table || '' }, { label: 'Message', render: (e) => e.message || e.error || '' }], u.events, { compact: true }), { flush: true }) : null;
+    fill(el, head,
+      alerts.length ? h('div', { class: 'stack', style: { marginBottom: 'var(--space-6)' } }, alerts) : null,
+      kpis,
+      jumps({ Summary: head, Graph: graphCard, Timeline: timeline, Flows: flowTable, Events: events }),
+      h('div', { class: 'stack' }, graphCard, timeline, flowTable, events));
   }
 
   try {

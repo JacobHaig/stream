@@ -67,6 +67,32 @@ export function card(title, body, o = {}) {
     h('div', { class: ['card-body', o.flush && 'flush'] }, body));
 }
 
+// Keep the page's hash for the router. Moving to a section also moves the
+// keyboard starting point so Tab takes the reader into that section.
+export function sectionMenu() {
+  const menu = h('nav', { class: 'section-menu', 'aria-label': 'Page sections' });
+  return (sections) => {
+    // Reuse the strip on live pages so a refresh keeps its scroll position.
+    const entries = Object.entries(sections).filter(([, target]) => target);
+    entries.forEach(([label, target], index) => {
+      let button = menu.children[index];
+      if (!button) {
+        button = h('button', { type: 'button' });
+        menu.append(button);
+      }
+      button.textContent = label;
+      button.onclick = () => {
+        target.tabIndex = -1;
+        target.focus({ preventScroll: true });
+        target.scrollIntoView({ block: 'start' });
+      };
+      target.classList.add('section-target');
+    });
+    while (menu.children.length > entries.length) menu.lastChild.remove();
+    return menu;
+  };
+}
+
 export function tabs(list, current, onChange) {
   const strip = h('div', { class: 'tabs', role: 'tablist' });
   list.forEach((item, index) => {
