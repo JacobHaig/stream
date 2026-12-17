@@ -15,14 +15,14 @@ not overlap and the medians differ by at least 10%.
 Runs BASE, HEAD, BASE, HEAD ... RUNS times each, parses each Markdown table,
 and prints per step: median and range of wall and CPU for each side, the
 wall ratio, a verdict, and whether every run passed its checks. --keep saves
-the full report of each run in DIR.
+the full report of each run in DIR, and refuses to overwrite one.
 
 It also prints the peak resident set of each process. One process runs every
 step, so that figure belongs to the largest step and to the harness; use
 bench/targets.py for the resident set of one step.
 
-It exits with 1 when a run failed, a check failed, or a step is missing on
-one side: such a comparison says nothing.
+It exits with 1 when a run failed, a check failed, or a step that any run
+reported is missing from another run: such a comparison says nothing.
 """
 import os
 import pathlib
@@ -90,7 +90,8 @@ def main():
         sys.exit(__doc__)
     base, head, n, flags = args[0], args[1], int(args[2]), args[3:]
     res = {"base": [], "head": []}
-    complete = True
+    if keep and (found := [path.name for path in keep.glob("[0-9]*-*.md")]):
+        sys.exit(f"{keep} already holds {', '.join(sorted(found))}; choose another DIR")
     for i in range(n):
         for side, binary in (("base", base), ("head", head)):
             res[side].append(run(binary, flags, keep and keep / f"{i + 1:02}-{side}.md"))
@@ -102,7 +103,11 @@ def main():
     print(f"checks passed: base {sum(r[1] for r in res['base'])}/{n}, head {sum(r[1] for r in res['head'])}/{n}")
     print(f"{'step':58} {'base wall ms':>22} {'head wall ms':>22} {'ratio':>6}  {'base cpu':>8} {'head cpu':>8}  verdict")
     heaps = []
-    for step in res["base"][0][0]:
+    # Every step of every run, in the order it was first seen: a step that only
+    # the first run left out must not go unnoticed.
+    steps = list(dict.fromkeys(step for s in res.values() for r in s for step in r[0]))
+    complete = bool(steps)
+    for step in steps:
         b = [r[0][step] for r in res["base"] if step in r[0]]
         h = [r[0][step] for r in res["head"] if step in r[0]]
         if len(b) < n or len(h) < n:
@@ -131,11 +136,6 @@ def main():
     if all(r[3] for s in res.values() for r in s):
         name = "peak resident set of the process (all steps), MiB"
         print(f"{name:58} {fmt([r[3] for r in res['base']]):>22} {fmt([r[3] for r in res['head']]):>22}")
-    for step in res["head"][0][0]:
-        if step not in res["base"][0][0]:
-            hw = [r[0][step]["wall"] for r in res["head"] if step in r[0]]
-            print(f"{step[:58]:58} {'(new step)':>22} {fmt(hw):>22}")
-            complete = False
     if not complete or not all(r[1] for s in res.values() for r in s):
         sys.exit(1)
 

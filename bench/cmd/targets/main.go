@@ -123,7 +123,12 @@ func (work workload) keepNextRow(lake *bench.Lake) error {
 	return os.WriteFile(work.nextRowFile(), []byte(strconv.Itoa(lake.NextRow)), 0o644)
 }
 
+// make writes the input into a folder that is new or empty, so that it never
+// replaces what someone else keeps there.
 func (work workload) make(context.Context) error {
+	if found, err := os.ReadDir(work.dir); err == nil && len(found) > 0 {
+		return fmt.Errorf("%s is not empty", work.dir)
+	}
 	lake, err := bench.NewLake(work.dir, work.size)
 	if err != nil {
 		return err

@@ -10,9 +10,10 @@ Build the binaries from the two commits, for example:
     go build -o /tmp/targets-head ./bench/cmd/targets
     GOMAXPROCS=8 python3 -I bench/targets.py /tmp/targets-base /tmp/targets-head 5 /tmp/trials
 
-A trial makes its own input in OUT_DIR, runs every step of bench/cmd/targets
-in order, each in a process of its own, checks the tables, and deletes the
-data. The sides alternate: BASE, HEAD, BASE, HEAD ... Nothing runs at the
+A trial makes its own input in a new temporary folder under OUT_DIR, runs
+every step of bench/cmd/targets in order, each in a process of its own,
+checks the tables, and deletes that folder. Nothing else in OUT_DIR is
+touched, and it refuses to start when OUT_DIR/trials.jsonl exists. The sides alternate: BASE, HEAD, BASE, HEAD ... Nothing runs at the
 same time. GOMAXPROCS and GOMEMLIMIT are passed on and recorded; a Go memory
 limit is a soft target, and the resident set shows what the process took.
 
@@ -20,7 +21,8 @@ For each step it prints the median and range over the runs of the time, the
 peak heap and the peak resident set of the process, and how the head compares
 with the target. The time of an incremental update in one run is the median
 of its updates, as in the report. All input files and all tables must have
-the same checksum in every trial; otherwise it exits with 1.
+the same checksum in every trial. It exits with 1 when they differ, or when a
+step did not print its measurement or the checksum of each of its tables.
 
 OUT_DIR/trials.jsonl keeps every sample, with the load average and the
 processor time other processes were using before each trial.
@@ -30,14 +32,18 @@ import hashlib
 import json
 import os
 import pathlib
-import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 
 # The commands of a trial, in the order of the report's steps.
 STEPS = [("make",), ("load",), ("sum",), ("cold",), ("warm",), ("schema",), ("recompute",), ("sum", "-edited"), ("cdc",), ("sumcdc",)]
+
+# The tables each checking step must print.
+MEDALLION = ["page_views_raw", "page_views", "views_per_page", "users", "views_per_country"]
+TABLES = {"sum": MEDALLION, "sum -edited": MEDALLION, "sumcdc": ["users"]}
 
 # step: (what it is, figure, unit, target at 1M rows). See track D of the roadmap.
 TARGETS = {
@@ -78,19 +84,25 @@ def others():
 
 
 def trial(binary, size, folder):
-    """Runs every step once and returns what it measured."""
-    shutil.rmtree(folder, ignore_errors=True)
+    """Runs every step once in the empty folder and returns what it measured."""
     out = {"load_average": os.getloadavg()[0], "other_cpu_percent": others(), "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
            "steps": {}, "sums": {}}
     for step in STEPS:
         text, rss = run([binary, "-size", size, "-dir", str(folder), "-do", *step])
-        if text.startswith("{"):
-            out["steps"][step[0]] = json.loads(text) | {"peak_rss_mib": round(rss, 1)}
-        elif text:
-            out["sums"][" ".join(step)] = text.splitlines()
-            out.setdefault("check_rss_mib", {})[" ".join(step)] = round(rss, 1)
+        name = " ".join(step)
+        if name in TARGETS:
+            if not text.startswith("{"):
+                sys.exit(f"{binary}: {name} printed no measurement")
+            out["steps"][name] = json.loads(text) | {"peak_rss_mib": round(rss, 1)}
+        elif name in TABLES:
+            lines = text.splitlines()
+            if [line.split(" ")[0] for line in lines] != TABLES[name] or any(len(line.split()) != 3 for line in lines):
+                sys.exit(f"{binary}: {name} printed no checksum for one of {', '.join(TABLES[name])}")
+            out["sums"][name] = lines
+            out.setdefault("check_rss_mib", {})[name] = round(rss, 1)
+    if not any((folder / "landing").rglob("*.json")):
+        sys.exit(f"{binary}: make wrote no input")
     out["input"] = checksum(folder / "landing")
-    shutil.rmtree(folder)
     return out
 
 
@@ -120,12 +132,16 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
 
     trials = {"base": [], "head": []}
-    with (args.out / "trials.jsonl").open("w") as log:
+    samples = args.out / "trials.jsonl"
+    if samples.exists():
+        sys.exit(f"{samples} exists; choose another OUT_DIR")
+    with samples.open("x") as log:
         for number in range(1, args.runs + 1):
             for side, binary in (("base", args.base), ("head", args.head)):
                 if any(trials.values()):
                     time.sleep(args.rest)
-                result = trial(binary, args.size, args.out / "lake")
+                with tempfile.TemporaryDirectory(prefix="trial-", dir=args.out) as folder:
+                    result = trial(binary, args.size, pathlib.Path(folder))
                 trials[side].append(result)
                 log.write(json.dumps({"side": side, "number": number, "gomaxprocs": os.environ.get("GOMAXPROCS", ""),
                                       "gomemlimit": os.environ.get("GOMEMLIMIT", "")} | result) + "\n")
