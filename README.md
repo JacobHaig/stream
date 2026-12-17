@@ -229,8 +229,16 @@ file named `name/name.sql`, choose **Deploy** after checking the draft.
 The service checks the revision again, writes the SQL, replaces the running
 definition and requests an update. Follow the linked update to see whether
 it completed. A failed update leaves the new definition in place.
-If another tab saved first, download your draft before reloading.
-Use one service to edit a project. Separate processes do not share a lock.
+
+If another tab saved first, choose **Compare edits**. Independent step
+edits combine automatically. For each conflicting step, choose **Keep
+mine** or **Take saved**. **Apply to draft** resets undo history and
+leaves the files untouched. Check the draft again before deploying.
+
+Upgrade editor servers sharing a project together. They now lock the
+project during writes and record the parent revision in the layout.
+External text editors can bypass the lock. Avoid editing the SQL on
+disk while a save or deployment is in progress.
 
 The editor preserves unchanged text in supported single-file SQL. If an
 edit would discard a comment, make that change in a text editor. If a
