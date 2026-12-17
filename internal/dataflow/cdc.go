@@ -92,6 +92,17 @@ func (d *dirtyKeys[K]) add(k K, total int) {
 	}
 }
 
+// expect says that count keys are about to be added, with total keys in the
+// state once they are. When they would make it stop recording, it stops at
+// once and returns false: a first load would otherwise record half of its
+// keys only to drop them. Otherwise the caller may append them to keys.
+func (dirty *dirtyKeys[K]) expect(count, total int) bool {
+	if after := len(dirty.keys) + count; count > 0 && after > minDirty && after > total/2 {
+		dirty.keys, dirty.all = nil, true
+	}
+	return !dirty.all
+}
+
 func (d *dirtyKeys[K]) clear() { d.keys, d.all = nil, false }
 
 // unique returns the recorded keys without repeats, in the order first

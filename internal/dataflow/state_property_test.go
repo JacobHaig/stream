@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/uhstray-io/stream/row"
@@ -263,6 +264,37 @@ func sameState(t *testing.T, epoch int, a, b *Graph) {
 // state is.
 var skipFields = map[string]bool{"log": true, "dirty": true, "last": true, "pos": true, "counts": true, "seen": true}
 
+// equalTables compares two key tables as sets of entries. Where an entry
+// lies depends on the order its key was added in, which is another after a
+// restore, and no output depends on it.
+func equalTables(live, restored reflect.Value, path string) (string, bool) {
+	entries := func(table reflect.Value) map[string]reflect.Value {
+		byKey := map[string]reflect.Value{}
+		blocks := table.FieldByName("blocks")
+		for block := range blocks.Len() {
+			for place := range blocks.Index(block).Len() {
+				entry := blocks.Index(block).Index(place)
+				byKey[fmt.Sprintf("%q", entry.FieldByName("key"))] = entry.FieldByName("value")
+			}
+		}
+		return byKey
+	}
+	one, two := entries(live), entries(restored)
+	if len(one) != len(two) {
+		return fmt.Sprintf("%s (%d keys, restored %d)", path, len(one), len(two)), false
+	}
+	for key, value := range one {
+		other, found := two[key]
+		if !found {
+			return path + "[missing key]", false
+		}
+		if where, same := equalState(value, other, path+"["+key+"]"); !same {
+			return where, false
+		}
+	}
+	return "", true
+}
+
 func equalState(x, y reflect.Value, path string) (string, bool) {
 	if x.Kind() != y.Kind() {
 		return path, false
@@ -276,6 +308,9 @@ func equalState(x, y reflect.Value, path string) (string, bool) {
 		}
 		return equalState(x.Elem(), y.Elem(), path)
 	case reflect.Struct:
+		if strings.HasPrefix(x.Type().Name(), "keyTable[") {
+			return equalTables(x, y, path)
+		}
 		for i := range x.NumField() {
 			f := x.Type().Field(i)
 			if skipFields[f.Name] {

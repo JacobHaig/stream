@@ -6,6 +6,7 @@ import (
 	"hash/maphash"
 	"io"
 	"runtime"
+	"slices"
 	"sync"
 	"unsafe"
 
@@ -14,7 +15,7 @@ import (
 )
 
 // The state of an SCD type 1 table is split by a hash of the key into
-// scd1Shards maps. A key always lives in the same shard, so the shards are
+// scd1Shards tables. A key always lives in the same shard, so the shards are
 // independent: a large batch is applied to them at the same time, and a
 // restore fills them at the same time. Their number is fixed, so it does
 // not depend on the number of cores; neither does any output, which
@@ -30,11 +31,10 @@ type scd1Entry[T any] struct {
 	Seq     int64
 	Row     T
 	Deleted bool
-	// mark is, during step, 1 + the place of the key among the keys of
-	// its shard that the batch touched, and 0 at other times. It fits in
-	// the padding after Deleted, so it costs no memory. Gob does not save
-	// it.
-	mark int32
+	// mark is set, during step, on the keys the batch has touched. It
+	// fits in the padding after Deleted, so it costs no memory. Gob does
+	// not save it.
+	mark bool
 }
 
 // changedEntry reports whether e differs from o in what is saved.
@@ -47,15 +47,13 @@ type scd1[T, K comparable] struct {
 	seq      func(T) int64
 	isDelete func(T) bool
 	hash     func(K) uint64 // for the shard of a key
-	state    [scd1Shards]map[K]scd1Entry[T]
+	state    [scd1Shards]keyTable[K, scd1Entry[T]]
 	dirty    dirtyKeys[K] // keys changed since the last snapshot
 	counts   stateCount   // what the last step did to the keys
 }
 
 func newSCD1[T, K comparable](key func(T) K, seq func(T) int64, isDelete func(T) bool) *scd1[T, K] {
-	s := &scd1[T, K]{key: key, seq: seq, isDelete: isDelete, hash: hasher[K]()}
-	s.reset(0)
-	return s
+	return &scd1[T, K]{key: key, seq: seq, isDelete: isDelete, hash: hasher[K]()}
 }
 
 // shardSeed seeds the hash that picks a key's shard. It is the same for
@@ -79,52 +77,72 @@ func hasher[K comparable]() func(K) uint64 {
 // reset empties the state, with room for about n keys.
 func (s *scd1[T, K]) reset(n int) {
 	for i := range s.state {
-		s.state[i] = make(map[K]scd1Entry[T], n/scd1Shards)
+		s.state[i] = keyTable[K, scd1Entry[T]]{}
+		if n > 0 {
+			s.state[i].reserve(n / scd1Shards)
+		}
 	}
 }
 
-// shardOf returns the shard of key k.
-func (s *scd1[T, K]) shardOf(k K) int { return int(s.hash(k) % scd1Shards) }
+// shardOf returns the shard of a key with that hash. The low bits pick the
+// shard and the high half the place in its table, so the keys of a shard
+// spread over the whole table.
+func shardOf(hash uint64) int { return int(hash % scd1Shards) }
 
-func (s *scd1[T, K]) get(k K) scd1Entry[T] { return s.state[s.shardOf(k)][k] }
+// entry returns the entry of a key, nil when the state does not have it.
+func (stage *scd1[T, K]) entry(key K) *scd1Entry[T] {
+	hash := stage.hash(key)
+	shard := &stage.state[shardOf(hash)]
+	place := shard.find(hash, key)
+	if place < 0 {
+		return nil
+	}
+	return &shard.at(place).value
+}
+
+// put sets the entry of a key.
+func (stage *scd1[T, K]) put(key K, entry scd1Entry[T]) {
+	hash := stage.hash(key)
+	stage.state[shardOf(hash)].put(hash, key, entry)
+}
 
 // len returns the number of keys.
 func (s *scd1[T, K]) len() int {
 	n := 0
-	for _, m := range s.state {
-		n += len(m)
+	for i := range s.state {
+		n += s.state[i].size()
 	}
 	return n
 }
 
 // scd1Event is one event of a chunk (a change with a positive weight): its
-// key, sequence and delete flag, the place of its row in the batch, and
-// its shard. first is set on the first event of each key.
+// key with its hash, its sequence and delete flag, and the place of its row
+// in the batch. first is set on the first event of each key.
 type scd1Event[K any] struct {
-	k     K
-	q     int64
-	i     int32
-	shard uint8
-	del   bool
-	first bool
+	key      K
+	hash     uint64
+	sequence int64
+	row      int32
+	deletes  bool
+	first    bool
 }
 
-// scd1Touched is a key a batch touched, and the place in olds of its
-// entry before the batch (-1 when it had none). Keeping only the entries
-// that existed keeps a first load small.
-type scd1Touched[K any] struct {
-	k   K
-	old int32
+// scd1Touched is a key a batch touched: its place in its shard's table, and
+// the place in olds of its entry before the batch (-1 when it had none).
+// Keeping only the entries that existed keeps a first load small.
+type scd1Touched struct {
+	place int32
+	old   int32
 }
 
 // scd1Shard is what step found in one shard: the keys the batch touched,
 // in the order of their first event, the entry each had before (olds),
-// how many changes each emits (n), whether its state changed (moved),
+// how many changes each emits (emits), whether its state changed (moved),
 // and where its changes go in the output (at, set by the merge).
-type scd1Shard[T, K any] struct {
-	keys  []scd1Touched[K]
+type scd1Shard[T any] struct {
+	keys  []scd1Touched
 	olds  []scd1Entry[T]
-	n     []uint8
+	emits []uint8
 	moved []bool
 	at    []int32
 }
@@ -168,7 +186,7 @@ func (s *scd1[T, K]) apply(in zset.Batch[T], chunk int) (zset.Batch[T], error) {
 	span := min(len(in), chunk)
 	evs := make([]scd1Event[K], 0, span)
 	order := make([]int32, span)
-	var shards [scd1Shards]scd1Shard[T, K]
+	var shards [scd1Shards]scd1Shard[T]
 	var firstShard []uint8 // the shard of each touched key, by first event
 	for from := 0; from < len(in); from += span {
 		until := min(from+span, len(in))
@@ -178,29 +196,30 @@ func (s *scd1[T, K]) apply(in zset.Batch[T], chunk int) (zset.Batch[T], error) {
 			if change.Weight <= 0 {
 				continue
 			}
-			evs = append(evs, scd1Event[K]{k: s.key(change.Row), q: s.seq(change.Row), i: int32(i),
-				del: s.isDelete != nil && s.isDelete(change.Row)})
+			evs = append(evs, scd1Event[K]{key: s.key(change.Row), sequence: s.seq(change.Row), row: int32(i),
+				deletes: s.isDelete != nil && s.isDelete(change.Row)})
 		}
 		if len(evs) == 0 {
 			continue
 		}
 		forChunks(len(evs), parts, func(_, lo, hi int) {
 			for j := lo; j < hi; j++ {
-				evs[j].shard = uint8(s.shardOf(evs[j].k))
+				evs[j].hash = s.hash(evs[j].key)
 			}
 		})
 		// The events of each shard, in arrival order.
 		var start [scd1Shards + 1]int32
 		for _, event := range evs {
-			start[event.shard+1]++
+			start[shardOf(event.hash)+1]++
 		}
 		for i := 1; i <= scd1Shards; i++ {
 			start[i] += start[i-1]
 		}
 		next := start
 		for j, event := range evs {
-			order[next[event.shard]] = int32(j)
-			next[event.shard]++
+			shard := shardOf(event.hash)
+			order[next[shard]] = int32(j)
+			next[shard]++
 		}
 		forChunks(scd1Shards, parts, func(_, lo, hi int) {
 			for shard := lo; shard < hi; shard++ {
@@ -209,7 +228,7 @@ func (s *scd1[T, K]) apply(in zset.Batch[T], chunk int) (zset.Batch[T], error) {
 		})
 		for _, event := range evs {
 			if event.first {
-				firstShard = append(firstShard, event.shard)
+				firstShard = append(firstShard, uint8(shardOf(event.hash)))
 			}
 		}
 	}
@@ -223,7 +242,18 @@ func (s *scd1[T, K]) apply(in zset.Batch[T], chunk int) (zset.Batch[T], error) {
 	})
 	// Place each key's changes in the order of its first event, then let
 	// the shards write them.
-	total := s.len()
+	changed := 0
+	for shard := range shards {
+		for _, moved := range shards[shard].moved {
+			if moved {
+				changed++
+			}
+		}
+	}
+	remember := s.dirty.expect(changed, s.len())
+	if remember {
+		s.dirty.keys = slices.Grow(s.dirty.keys, changed)
+	}
 	var nextKey [scd1Shards]int
 	size := 0
 	for _, index := range firstShard {
@@ -232,10 +262,12 @@ func (s *scd1[T, K]) apply(in zset.Batch[T], chunk int) (zset.Batch[T], error) {
 		nextKey[index]++
 		if shard.moved[key] {
 			s.counts.changed()
-			s.dirty.add(shard.keys[key].k, total)
+			if remember {
+				s.dirty.keys = append(s.dirty.keys, s.state[index].at(int(shard.keys[key].place)).key)
+			}
 		}
 		shard.at[key] = int32(size)
-		size += int(shard.n[key])
+		size += int(shard.emits[key])
 	}
 	if size == 0 {
 		return nil, nil
@@ -249,85 +281,83 @@ func (s *scd1[T, K]) apply(in zset.Batch[T], chunk int) (zset.Batch[T], error) {
 	return out, nil
 }
 
-// applyShard applies the events idx (places in evs, in arrival order) of
-// shard sh. Keys are added to found in the order of their first event;
-// only the keys that had an entry before keep a copy of it.
-func (s *scd1[T, K]) applyShard(sh int, evs []scd1Event[K], in zset.Batch[T], idx []int32, found *scd1Shard[T, K]) {
-	m := s.state[sh]
-	for _, j := range idx {
-		event := &evs[j]
-		cur, has := m[event.k]
-		mark := cur.mark
-		first := mark == 0
-		if first {
+// applyShard applies events of one shard: order holds their places in evs,
+// in arrival order. Keys are added to found in the order of their first
+// event; only the keys that had an entry before keep a copy of it.
+func (stage *scd1[T, K]) applyShard(shard int, evs []scd1Event[K], in zset.Batch[T], order []int32, found *scd1Shard[T]) {
+	table := &stage.state[shard]
+	for _, index := range order {
+		event := &evs[index]
+		place := table.find(event.hash, event.key)
+		has := place >= 0
+		if !has {
+			place = table.add(event.hash, event.key, scd1Entry[T]{})
+		}
+		current := &table.at(place).value
+		if !current.mark {
 			event.first = true
-			touched := scd1Touched[K]{k: event.k, old: -1}
+			touched := scd1Touched{place: int32(place), old: -1}
 			if has {
 				touched.old = int32(len(found.olds))
-				found.olds = append(found.olds, cur)
+				found.olds = append(found.olds, *current)
 			}
 			found.keys = append(found.keys, touched)
-			mark = int32(len(found.keys))
+			current.mark = true
 		}
-		if has && event.q <= cur.Seq {
-			if first {
-				cur.mark = mark
-				m[event.k] = cur
-			}
+		if has && event.sequence <= current.Seq {
 			continue
 		}
-		m[event.k] = scd1Entry[T]{Seq: event.q, Row: in[event.i].Row, Deleted: event.del, mark: mark}
+		current.Seq, current.Row, current.Deleted = event.sequence, in[event.row].Row, event.deletes
 	}
 }
 
-// finishShard clears the marks of shard sh, once the whole batch has
-// been applied, and works out for each key it touched whether its state
-// changed and how many changes it emits.
-func (s *scd1[T, K]) finishShard(sh int, found *scd1Shard[T, K]) {
-	m := s.state[sh]
-	found.n = make([]uint8, len(found.keys))
+// finishShard clears the marks of a shard, once the whole batch has been
+// applied, and works out for each key it touched whether its state changed
+// and how many changes it emits.
+func (stage *scd1[T, K]) finishShard(shard int, found *scd1Shard[T]) {
+	table := &stage.state[shard]
+	found.emits = make([]uint8, len(found.keys))
 	found.moved = make([]bool, len(found.keys))
 	found.at = make([]int32, len(found.keys))
-	for i, touched := range found.keys {
-		cur := m[touched.k]
-		cur.mark = 0
-		m[touched.k] = cur
+	for index, touched := range found.keys {
+		current := &table.at(int(touched.place)).value
+		current.mark = false
 		had := touched.old >= 0
 		var old scd1Entry[T]
 		if had {
 			old = found.olds[touched.old]
 		}
-		if !had || changedEntry(cur, old) {
-			found.moved[i] = true
+		if !had || changedEntry(*current, old) {
+			found.moved[index] = true
 		}
-		oldVisible, newVisible := had && !old.Deleted, !cur.Deleted
-		if oldVisible && newVisible && old.Row == cur.Row {
+		oldVisible, newVisible := had && !old.Deleted, !current.Deleted
+		if oldVisible && newVisible && old.Row == current.Row {
 			continue
 		}
 		if oldVisible {
-			found.n[i]++
+			found.emits[index]++
 		}
 		if newVisible {
-			found.n[i]++
+			found.emits[index]++
 		}
 	}
 }
 
-// writeShard writes the changes of the keys of shard sh at their places
-// in out: the old row out, then the new row in.
-func (s *scd1[T, K]) writeShard(sh int, r *scd1Shard[T, K], out zset.Batch[T]) {
-	m := s.state[sh]
-	for i, t := range r.keys {
-		if r.n[i] == 0 {
+// writeShard writes the changes of the keys of a shard at their places in
+// out: the old row out, then the new row in.
+func (stage *scd1[T, K]) writeShard(shard int, found *scd1Shard[T], out zset.Batch[T]) {
+	table := &stage.state[shard]
+	for index, touched := range found.keys {
+		if found.emits[index] == 0 {
 			continue
 		}
-		at := r.at[i]
-		if t.old >= 0 && !r.olds[t.old].Deleted {
-			out[at] = zset.Change[T]{Row: r.olds[t.old].Row, Weight: -1}
+		at := found.at[index]
+		if touched.old >= 0 && !found.olds[touched.old].Deleted {
+			out[at] = zset.Change[T]{Row: found.olds[touched.old].Row, Weight: -1}
 			at++
 		}
-		if cur := m[t.k]; !cur.Deleted {
-			out[at] = zset.Change[T]{Row: cur.Row, Weight: 1}
+		if current := &table.at(int(touched.place)).value; !current.Deleted {
+			out[at] = zset.Change[T]{Row: current.Row, Weight: 1}
 		}
 	}
 }
@@ -344,9 +374,9 @@ func (scd *scd1[T, K]) stateChanges() (updated, removed int64) { return scd.coun
 // all returns the state as one map (for the gob format).
 func (s *scd1[T, K]) all() map[K]scd1Entry[T] {
 	st := make(map[K]scd1Entry[T], s.len())
-	for _, m := range s.state {
-		for k, e := range m {
-			st[k] = e
+	for i := range s.state {
+		for entry := range s.state[i].entries() {
+			st[entry.key] = entry.value
 		}
 	}
 	return st
@@ -360,24 +390,18 @@ func (s *scd1[T, K]) snapshot(w io.Writer) error {
 	}
 	sw := newStateWriter(w)
 	sw.count(s.len())
-	// key and ent are written once per key and reused: a codec's put
-	// takes a pointer through a function value, so whatever it points at
-	// escapes to the heap. Two cells for the whole snapshot cost two
-	// allocations; the key and the entry of the loop would cost two per
-	// key, and this state has millions of keys (see putReusesItsCells).
-	var key K
-	var ent scd1Entry[T]
-	for _, m := range s.state {
-		for k, e := range m {
-			key, ent = k, e
-			putSCD1(sw, &key, &ent, kc, tc)
+	// A codec's put takes a pointer through a function value, so whatever
+	// it points at escapes to the heap. The entries are there already.
+	for i := range s.state {
+		for entry := range s.state[i].entries() {
+			putSCD1(sw, &entry.key, &entry.value, kc, tc)
 		}
 	}
 	return sw.close()
 }
 
-// putSCD1 writes one key of an SCD type 1 state. It takes pointers so
-// that the caller can reuse the cells they point at.
+// putSCD1 writes one key of an SCD type 1 state. It takes pointers, so
+// that writing the entries of a table copies none of them to the heap.
 func putSCD1[T, K any](writer *stateWriter, key *K, entry *scd1Entry[T], keyCodec codec[K], rowCodec codec[T]) {
 	keyCodec.put(writer, key)
 	writer.varint(entry.Seq)
@@ -398,7 +422,7 @@ func (s *scd1[T, K]) restore(r io.Reader) error {
 		if err = decodeState(bytes.NewReader(b), &st); err == nil {
 			s.reset(len(st))
 			for k, e := range st {
-				s.state[s.shardOf(k)][k] = e
+				s.put(k, e)
 			}
 		}
 	}
@@ -411,14 +435,15 @@ func (s *scd1[T, K]) restore(r io.Reader) error {
 
 // scd1Pair is one saved key on its way to its shard.
 type scd1Pair[T, K any] struct {
-	k K
-	e scd1Entry[T]
+	hash  uint64
+	key   K
+	entry scd1Entry[T]
 }
 
 // read reads a binary state or delta into the state; fresh says the state
-// is empty, so its maps can be sized for it. The keys are parsed in order
+// is empty, so its tables can be sized for it. The keys are parsed in order
 // on this goroutine (the format is a sequence), and for a large state each
-// shard's map is filled by its own goroutine as the keys arrive.
+// shard's table is filled by its own goroutine as the keys arrive.
 func (s *scd1[T, K]) read(b []byte, fresh bool) error {
 	kc, ok1 := codecOf[K]()
 	tc, ok2 := codecOf[T]()
@@ -445,7 +470,7 @@ func (s *scd1[T, K]) read(b []byte, fresh bool) error {
 			if !ok {
 				break
 			}
-			s.state[s.shardOf(k)][k] = e
+			s.put(k, e)
 		}
 		return sr.done()
 	}
@@ -458,11 +483,11 @@ func (s *scd1[T, K]) read(b []byte, fresh bool) error {
 	)
 	for sh := range work {
 		work[sh] = make(chan []scd1Pair[T, K], 4)
-		m := s.state[sh]
+		table := &s.state[sh]
 		wg.Go(func() {
 			for ps := range work[sh] {
 				for _, p := range ps {
-					m[p.k] = p.e
+					table.put(p.hash, p.key, p.entry)
 				}
 				select {
 				case free <- ps[:0]:
@@ -476,7 +501,8 @@ func (s *scd1[T, K]) read(b []byte, fresh bool) error {
 		if !ok {
 			break
 		}
-		sh := s.shardOf(k)
+		hash := s.hash(k)
+		sh := shardOf(hash)
 		if bufs[sh] == nil {
 			select {
 			case bufs[sh] = <-free:
@@ -484,7 +510,7 @@ func (s *scd1[T, K]) read(b []byte, fresh bool) error {
 				bufs[sh] = make([]scd1Pair[T, K], 0, chunk)
 			}
 		}
-		bufs[sh] = append(bufs[sh], scd1Pair[T, K]{k, e})
+		bufs[sh] = append(bufs[sh], scd1Pair[T, K]{hash, k, e})
 		if len(bufs[sh]) == chunk {
 			work[sh] <- bufs[sh]
 			bufs[sh] = nil
@@ -520,12 +546,8 @@ func (s *scd1[T, K]) snapshotDelta(w io.Writer) error {
 	keys := s.dirty.unique()
 	sw := newStateWriter(w)
 	sw.count(len(keys))
-	// One cell for every entry, as in snapshot. The keys are written
-	// from the slice, which is on the heap already.
-	var ent scd1Entry[T]
 	for i := range keys {
-		ent = s.get(keys[i])
-		putSCD1(sw, &keys[i], &ent, kc, tc)
+		putSCD1(sw, &keys[i], s.entry(keys[i]), kc, tc)
 	}
 	return sw.close()
 }

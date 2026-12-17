@@ -25,7 +25,7 @@ func TestSnapshotAllocationsDoNotGrowWithKeys(t *testing.T) {
 			builder.SetInt(0, int64(i))
 			builder.SetString(1, "a name long enough not to be free")
 			built := builder.Row()
-			operator.state[operator.shardOf(built)][built] = scd1Entry[row.Row]{Row: built, Seq: int64(i)}
+			operator.put(built, scd1Entry[row.Row]{Row: built, Seq: int64(i)})
 		}
 		allocs := testing.AllocsPerRun(3, func() {
 			if err := operator.snapshot(io.Discard); err != nil {

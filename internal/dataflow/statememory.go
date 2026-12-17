@@ -98,8 +98,8 @@ func (stage projectStage[I, M, O]) stateMemory() int64 {
 
 func (stage *scd1[T, K]) stateMemory() int64 {
 	total := sliceBytes(stage.dirty.keys)
-	for _, shard := range stage.state {
-		total += mapMemory(shard)
+	for index := range stage.state {
+		total += stage.state[index].memory()
 	}
 	return total
 }
