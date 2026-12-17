@@ -134,7 +134,7 @@ func checkKeptState(prog *program, graph *dataflow.Graph, stored map[string]tabl
 			maps.Copy(affected, statefulBelow(graph, own, table.ID(), nil))
 		}
 		if len(affected) > 0 {
-			unsafe = append(unsafe, fmt.Sprintf("table %s has a new definition that lets in rows the earlier one kept out, and keeps its stored rows and state (%s = %s). "+
+			unsafe = append(unsafe, fmt.Sprintf("table %s has a new definition that may let in rows the earlier one kept out, and keeps its stored rows and state (%s = %s). "+
 				"When it takes such a row back, the state of %s has never seen that row, and the result would be wrong",
 				info.Name, plan.RefreshPolicyProperty, plan.RefreshNewDataOnly, tableNames(affected)))
 		}

@@ -543,11 +543,12 @@ rows change:
 
 - Rows of the earlier definition stay. A view that groups can show an old
   row of a group beside the new one. A full refresh removes them.
-- A change that lets in more rows, such as a removed rule, is refused if a
-  table below, a gate or the view's own `GROUP BY` would keep a state that
-  never saw those rows. The run stops before it writes anything and names
-  the tables. Undo the change, remove the policy from the tables it names,
-  or run a full refresh.
+- If a view can withdraw rows, a change that might admit previously
+  excluded rows can leave a gate or grouping operation with inconsistent
+  state. The engine refuses these changes before committing. It cannot
+  prove every query edit safe, so even a change to `HAVING` alone can
+  trigger the check. Undo the edit, allow the affected tables to
+  recompute, or run a full refresh.
 - Later, a new or changed view that groups the rows of such a table is
   refused too, until a full refresh.
 

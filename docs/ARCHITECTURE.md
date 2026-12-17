@@ -462,6 +462,13 @@ parallel. State is in Go maps, and so limited by RAM, unless `engine.StateOnDisk
 keeps that of the joins in sorted files (`internal/spine`) within the engine's
 memory limit.
 
+The state manifest has its own version, separate from the node encoding.
+The engine reads manifests 2 and 3 and writes 3. A table that keeps rows
+from a previous definition can carry an `OlderRows` marker in its commit
+record. The marker survives policy removal and restart. Older readers
+cannot safely discard it, so a downgrade requires a full refresh.
+A version 2 checkpoint cannot identify past changes that need this marker.
+
 ## Table format
 
 Our own format, built on Z-sets (ADR-0004):

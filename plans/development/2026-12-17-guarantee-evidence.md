@@ -57,8 +57,9 @@ no table data.
 **ADR-0019, contracts.**
 - `FAIL` refuses the whole epoch. Changing it to `QUARANTINE` afterwards
   commits the same input, keeps the version history and holds the bad row.
-- **Defects.** `DROP` and `QUARANTINE` do not yet hold for tables
-  downstream, and `DROP` does not hold for rows already stored. See below.
+- The later `TestGuaranteesContractHoldsDownstream` checks DROP and
+  QUARANTINE both from the first epoch and after storing rows. All
+  four cases require three accepted orders in the table and its view.
 
 **ADR-0020, budgets.**
 - The overshoot is one epoch, as the ADR says: three rows used against two.
@@ -89,8 +90,3 @@ commit for each owner, so that `main` stays green until the fixes land.
    `second.jsonl`. The refused epoch's record stays beside the table, and the
    reader counts every record since the previous version. Issue #4 asks for
    the files that produced a version "and no others".
-2. **`TestGuaranteesContractHoldsDownstream`.** Four cases: `DROP` and
-   `QUARANTINE`, each declared from the start or added over stored rows. In
-   all four a view over `orders` counts the rejected row: 4 orders where the
-   table has 3. With `DROP` added later, `orders` keeps the row as well.
-   These are the two contract problems that the roadmap lists.
