@@ -205,7 +205,14 @@ reports each change’s commit epoch through the last pipeline checkpoint.
 History can expire after cleanup. A full refresh starts a new history.
 Use `--limit 0` only when all changes fit in memory.
 
-In the dashboard editor, change a filter and choose **Check changes**.
+In the dashboard editor, open **Commands** (Ctrl+K) to add or find a step.
+Select a filter, change its condition and choose **Show rows**. Open
+**Compare** to see the input and output from the same sample. The preview
+writes nothing. By default it reads up to eight whole files and 8 MiB per
+source folder and feeds up to 2,000 rows per source into the graph. A join
+can produce more rows than it reads.
+
+Choose **Check changes** to review the draft.
 The Changes tab lists what the engine would do for each output compared
 with the latest committed checkpoint. Select a table name to find its
 step on the canvas. Editing the draft clears the result. Checking leaves
