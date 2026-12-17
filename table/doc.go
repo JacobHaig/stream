@@ -96,6 +96,9 @@
 //
 // A dynamic table holds row.Row values instead of a Go type. It is written
 // with Writer.CommitRows (or RowSink) and read with RowSnapshot and Rows.
+// RowChangesAtEpoch returns one writer's signed changes through a committed
+// epoch. It needs the original log and delta files, even after compaction.
+//
 // Every commit records the schema version its rows use, and a commit that
 // changes the schema (and every checkpoint) records the schema itself, so
 // SchemaHistory can list the versions. Rows are stored by position, and
