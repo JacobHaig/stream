@@ -333,6 +333,42 @@ func TestGuaranteesRefuseAnEpoch(t *testing.T) {
 	}
 }
 
+// A file read in pieces is still one epoch. The last record of this one is a
+// second order 1000, pieces after the first, and the gate refuses them all.
+// The corrected file then commits as one version, and a record near its end
+// is held at its place in the whole file, not in its piece.
+func TestGuaranteesRefuseAFileReadInPieces(t *testing.T) {
+	root := guaranteesProject(t, "100000")
+	root.edit(t, "sql/orders.sql", "format => 'json'", "format => 'json', memoryBound => '4KiB'")
+	must(t, os.Remove(filepath.Join(root.dir, "landing", "orders.jsonl")))
+	var large strings.Builder
+	heldAt := 0
+	for number := range 600 {
+		amount := 10
+		if number == 590 {
+			amount, heldAt = -1, large.Len()
+		}
+		fmt.Fprintf(&large, "{\"order_id\":%d,\"amount\":%d}\n", 1000+number, amount)
+	}
+	root.drop(t, "large.jsonl", large.String()+`{"order_id":1000,"amount":10}`+"\n")
+	root.refuse(t, "gate one_per_order failed: unique(order_id), measured 1 (first duplicate key (1000))")
+	if after := root.committed(t); after != (committed{}) {
+		t.Errorf("a refused file left %+v", after)
+	}
+
+	root.drop(t, "large.jsonl", large.String())
+	root.succeed(t, "run", ".", "--once", "--full-refresh", "orders")
+	if after := root.committed(t); after.orders != 1 || after.quarantine != 1 {
+		t.Errorf("one file made %+v, want one version of each table", after)
+	}
+	commits, err := table.Log(t.Context(), filepath.Join(root.lake(), "orders"))
+	must(t, err)
+	if len(commits[0].Adds) < 2 || commits[0].RowsAdded != 599 {
+		t.Errorf("version 1 added %d rows in %d data files, want 599 in several", commits[0].RowsAdded, len(commits[0].Adds))
+	}
+	root.checkHeld(t, fmt.Sprintf("large.jsonl@%d positive_amount +1", heldAt))
+}
+
 // The other way out of a refused contract keeps the stored history: declare
 // that a violation goes to quarantine. The same input then commits, and the
 // record that stopped the pipeline is held with its place in the file.
