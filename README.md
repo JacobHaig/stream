@@ -16,6 +16,13 @@ offset log and a commit log.
 change. An upgrade can require a full refresh. Keep source history
 available for a rebuild. See [ADR-0023](plans/architecture/2026/2026-12.md#adr-0023--make-no-compatibility-promise-before-10-break-apis-formats-and-checkpoints-when-the-cleaner-design-needs-it).
 
+**Upgrading pipelines with SUM or AVG.** These aggregates now keep an
+exact running total and round only the result. Old rounded state cannot
+be converted. Preserve the full input history before rebuilding affected
+pipelines with `--full-refresh`. An integer SUM outside BIGINT range
+fails the epoch. DECIMAL still uses floating-point values, so avoid it
+for calculations that require exact decimal inputs.
+
 ## Quick start
 
 No Go structs and no declared types: columns are named by strings, and each

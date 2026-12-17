@@ -40,19 +40,13 @@
 //     such rows is written in that order, which is also the order in which
 //     one graph writes it.
 //   - What leaves a keyed operator has no order that all layouts share. It
-//     is sorted: before the next keyed operator, because the state of a
-//     floating-point sum depends on the order of its additions, and before
-//     it is committed. The committed order is (key group of the row, row),
-//     with equal rows added together.
+//     is sorted before the next keyed operator and before commit. The
+//     committed order is (key group of the row, row), with equal rows
+//     added together.
 //
-// Compared with the one graph of the engine, the contents of every table are
-// the same. The order inside a delta differs, and so can the last bits of a
-// floating-point sum over the output of another keyed operator.
-//
-// The tests compare integers only. Floating-point sums are still to be
-// covered: a retraction can leave such a sum with other last bits than the
-// same rows from scratch, which is a matter of the operator and not of the
-// partitions.
+// Compared with one graph, the contents of every table are the same.
+// The order inside a delta can differ. Tests check floating-point SUM
+// and AVG after a correction and a change in partition ownership.
 //
 // # What it refuses
 //

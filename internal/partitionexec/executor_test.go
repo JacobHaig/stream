@@ -140,9 +140,8 @@ func TestPartitionsMatchFromScratch(t *testing.T) {
 
 // TestRowsOfAGroupComeInOneOrder checks that an aggregate over the output of
 // another keyed operator adds up the rows of a group in the same order in
-// every layout, also with another number of slots. The sum of floating-point
-// numbers depends on it, which integers do not show, so a function in the
-// aggregate writes the order down.
+// every layout, also with another number of slots. A function in the
+// aggregate records the arrival order before the values are summed.
 func TestRowsOfAGroupComeInOneOrder(t *testing.T) {
 	sources := newWorld(12, 5, 60)
 	var mutex sync.Mutex
