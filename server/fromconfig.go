@@ -25,7 +25,7 @@ import (
 //
 // The SQL files are parsed now: syntax errors, and tables defined in two
 // pipelines, are returned here. Freshness bounds are checked against the
-// effective triggers and upstream promises before Run can write data.
+// effective triggers and upstream promises at startup and on replacement.
 // A declaration with unachievable: warn logs a warning and permits startup.
 // Binding errors are returned by Run.
 //
@@ -59,7 +59,7 @@ func FromConfig(cfg *config.Config, opts ...Option) (*Server, error) {
 			deployments[cp.Name] = spec
 		}
 	}
-	o = append(o, Project(cfg.Dir))
+	o = append(o, Project(cfg.Dir), ServiceOptions(schedule.ValidateFreshnessOnReplace()))
 	srv := New(append(o, opts...)...)
 	for _, err := range srv.addErrs {
 		if _, matched := errors.AsType[*schedule.FreshnessError](err); matched {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -368,5 +369,92 @@ func TestEditorDeployAfterExternalRewrite(t *testing.T) {
 		if err != nil || string(data) != body || before != after || result.UpdateID != "" {
 			t.Fatalf("stale deployment changed disk or live pipeline: %+v %s %v", result, data, err)
 		}
+	}
+}
+
+func chainedOrdersDraft() map[string]any {
+	document := editorDocument("landing/orders")
+	nodes := document["nodes"].([]map[string]any)
+	document["nodes"] = append(nodes, map[string]any{
+		"id": "n_report", "kind": "materialized_view", "position": map[string]any{"x": 820, "y": 40},
+		"fields": map[string]string{"name": "report"},
+	})
+	document["edges"] = append(document["edges"].([]map[string]any), map[string]any{
+		"from": "n_sink", "from_port": "rows", "to": "n_report", "to_port": "rows",
+	})
+	return document
+}
+
+func TestEditorDeployRejectsImpossibleFreshness(t *testing.T) {
+	cfg, base := deployProject(t)
+	cfg.Pipelines[0].Trigger = config.Trigger{Kind: config.TriggerEvery, Every: time.Hour}
+	cfg.Pipelines[0].Freshness.ErrorAfter = 2 * time.Hour
+	srv, url, stop := serveDeploy(t, cfg)
+	waitFor(t, "initial shop commit", func() bool {
+		updates := srv.Recorder().Updates("shop", 0, 1)
+		return len(updates) == 1 && updates[0].State == observe.UpdateCompleted
+	})
+	read := func(path string) []byte {
+		t.Helper()
+		content, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return content
+	}
+	const sqlPath, layoutPath = "shop/shop.sql", "_editor/shop.json"
+	sql, layout := read(sqlPath), read(layoutPath)
+	before, _ := srv.Service().Pipeline("shop")
+	initial := srv.Recorder().Updates("shop", 0, 1)[0]
+	document := chainedOrdersDraft()
+	document["nodes"].([]map[string]any)[1]["fields"].(map[string]string)["condition"] = "amount > 800"
+	result := deployDraft(t, url, base, document, http.StatusConflict)
+	if result.UpdateID != "" || !strings.Contains(result.Error, "table report") || !strings.Contains(result.Error, "shop.big_orders") {
+		t.Fatalf("expected refusal of the new dependency, got %+v", result)
+	}
+	if !bytes.Equal(sql, read(sqlPath)) || !bytes.Equal(layout, read(layoutPath)) {
+		t.Fatal("failed deployment changed the SQL or editor layout")
+	}
+	after, _ := srv.Service().Pipeline("shop")
+	status, _ := srv.Service().Snapshot("shop")
+	if after != before || status.Queued != nil || status.CurrentUpdate != nil || status.LastUpdate == nil || status.LastUpdate.ID != initial.ID {
+		t.Fatalf("failed deployment changed the pipeline or queued an update: %+v", status)
+	}
+	// Only the old filter accepts this order. Running it also checks that
+	// the engine and the scheduler still have the same definition.
+	if err := os.WriteFile("landing/orders/day2.json", []byte(`{"id":4,"country":"NL","amount":750,"rate":0.2}`+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Service().RunNow("shop"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "old definition to process new input", func() bool {
+		latest := srv.Recorder().Updates("shop", 0, 1)[0]
+		return latest.ID == initial.ID+1 && latest.State == observe.UpdateCompleted && latest.RowsAdded == 1
+	})
+	stop()
+	if _, err := server.FromConfig(cfg); err != nil {
+		t.Fatalf("cannot restart after refusal: %v", err)
+	}
+}
+
+func TestEditorDeployWarnsOnImpossibleFreshness(t *testing.T) {
+	cfg, base := deployProject(t)
+	cfg.Pipelines[0].Trigger = config.Trigger{Kind: config.TriggerEvery, Every: time.Hour}
+	cfg.Pipelines[0].Freshness.ErrorAfter = 2 * time.Hour
+	cfg.Pipelines[0].Freshness.Unachievable = "warn"
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	srv, url, stop := serveDeploy(t, cfg, server.Logger(logger))
+	result := deployDraft(t, url, base, chainedOrdersDraft(), http.StatusOK)
+	if update := deployUpdate(t, srv, result); update.State != observe.UpdateCompleted {
+		t.Fatalf("deploy with warning: %+v", update)
+	}
+	stop()
+	if !strings.Contains(logs.String(), "table report") || !strings.Contains(logs.String(), "shop.big_orders") {
+		t.Fatalf("missing warning: %s", logs.String())
+	}
+	if _, err := server.FromConfig(cfg, server.Logger(quiet())); err != nil {
+		t.Fatalf("cannot restart after deployment with warning: %v", err)
 	}
 }
