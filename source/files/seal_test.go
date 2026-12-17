@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"hash/fnv"
 	"iter"
+	"maps"
+	"math/rand/v2"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -31,6 +34,10 @@ type rangeBucket struct {
 	from []string
 	// deaf, when set, is the answer every RevisionBelow gives (see deafen).
 	deaf string
+	// during, when set, runs once, when a listing is about to give a key
+	// at or above duringKey.
+	during    func()
+	duringKey string
 }
 
 func newRangeBucket() *rangeBucket { return &rangeBucket{timedBucket: newTimedBucket()} }
@@ -39,7 +46,24 @@ func (bucket *rangeBucket) ListFrom(ctx context.Context, prefix, after string) i
 	bucket.mutex.Lock()
 	bucket.from = append(bucket.from, after)
 	bucket.mutex.Unlock()
-	return bucket.timedBucket.ListFrom(ctx, prefix, after)
+	return func(yield func(storage.ObjectInfo, error) bool) {
+		for info, err := range bucket.timedBucket.ListFrom(ctx, prefix, after) {
+			bucket.mutex.Lock()
+			during := bucket.during
+			if during != nil && info.Key >= bucket.duringKey {
+				bucket.during = nil
+			} else {
+				during = nil
+			}
+			bucket.mutex.Unlock()
+			if during != nil {
+				during()
+			}
+			if !yield(info, err) {
+				return
+			}
+		}
+	}
 }
 
 // deafen makes the bucket answer every later RevisionBelow with what it
@@ -445,4 +469,236 @@ func TestAChangeInPlaceIsNoticedWithinOneInterval(t *testing.T) {
 	if _, err := src.Latest(t.Context(), at); err == nil {
 		t.Errorf("a file changed in place was not noticed %s after the last listing of the whole folder", sealFor)
 	}
+}
+
+// TestAFileThatArrivesBehindAListingIsFound. The listing that confirms a
+// boundary has passed day=01 when a file lands there, and a freshness check
+// then looks at the same source, as it may at any time. The check's token
+// is from after the arrival and covers it. It must not vouch for the
+// listing that missed the file.
+func TestAFileThatArrivesBehindAListingIsFound(t *testing.T) {
+	bucket := newRangeBucket()
+	src := sourceOver(bucket)
+	old := time.Now().Add(-24 * time.Hour)
+	var at typed.Offset
+	for index, key := range []string{"day=01/b.jsonl", "day=02/a.jsonl", "day=02/b.jsonl"} {
+		bucket.write(t, key, int64(index+1), old.Add(time.Duration(index)*time.Minute))
+		at = mustLatest(t, src, at)
+	}
+	ran := false
+	bucket.duringKey, bucket.during = "day=02/", func() {
+		ran = true
+		bucket.write(t, "day=01/a.jsonl", 99, time.Now())
+		if _, err := backlogOf(t, src, at); err != nil {
+			t.Error(err)
+		}
+	}
+	if next := mustLatest(t, src, at); string(next) != string(at) {
+		t.Fatal("the listing saw the file: it did not arrive behind it")
+	}
+	if !ran {
+		t.Fatal("no file arrived during the listing")
+	}
+	next := mustLatest(t, src, at)
+	if got := mustRead(t, src, at, next); len(got) != 1 || got[0] != 99 {
+		t.Fatalf("the next epoch read %v, want the file that arrived behind the last listing", got)
+	}
+}
+
+// TestPlanningAnEpochAgainKeepsTheSeal. The service plans an epoch to see
+// whether there is work to do, and then the engine plans the same one from
+// the same offset. A check from an offset further back is another matter,
+// and must neither use the seal nor lose it.
+func TestPlanningAnEpochAgainKeepsTheSeal(t *testing.T) {
+	bucket := newRangeBucket()
+	src := sourceOver(bucket)
+	at, boundary := sealed(t, bucket, src)
+	bucket.write(t, "day=02/c.jsonl", 50, time.Now())
+	planned := mustLatest(t, src, at)
+	if got := listedFrom(t, bucket); got != boundary {
+		t.Fatalf("the first plan listed from %q, want %q", got, boundary)
+	}
+	if again := mustLatest(t, src, at); string(again) != string(planned) {
+		t.Fatalf("planned twice from one offset: %s, then %s", planned, again)
+	}
+	if got := listedFrom(t, bucket); got != boundary {
+		t.Errorf("the second plan listed from %q, want %q", got, boundary)
+	}
+	if waiting, err := backlogOf(t, src, nil); err != nil || waiting != 5 {
+		t.Fatalf("the backlog from the start is %d files, %v, want all 5", waiting, err)
+	}
+	if got := listedFrom(t, bucket); got != "" {
+		t.Errorf("the check from the start listed from %q, want the whole folder", got)
+	}
+	mustLatest(t, src, planned)
+	if got := listedFrom(t, bucket); got != boundary {
+		t.Errorf("the next epoch listed from %q, want %q still", got, boundary)
+	}
+}
+
+// checkSeal checks what a seal says against the folder as it is: the files
+// at or below the boundary are the ones that both of its offsets count in
+// their summary of what lies below the watermark, no more and no fewer.
+func checkSeal(t *testing.T, bucket *rangeBucket, src typed.Source[entry]) {
+	t.Helper()
+	cache := &src.(*source[entry]).seals
+	if cache.boundary.after == "" {
+		return
+	}
+	for _, offset := range []typed.Offset{cache.from, cache.reached} {
+		state := readOffset(t, offset)
+		var found summary
+		for info, err := range bucket.timedBucket.List(t.Context(), "") {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Key > cache.boundary.after {
+				break
+			}
+			if read := entryOf(info); !read.position().atOrBelow(state.Through) || contains(state.Recent, read.Key) {
+				t.Fatalf("%s is under the seal at %q, but the offset does not count it below its watermark: %s", info.Key, cache.boundary.after, offset)
+			}
+			found.Count++
+			found.Digest += digestOf(entryOf(info))
+		}
+		if found != cache.boundary.summary {
+			t.Fatalf("the seal at %q says %+v, the folder holds %+v", cache.boundary.after, cache.boundary.summary, found)
+		}
+	}
+}
+
+// TestSealedListingsReadWhatWholeListingsRead runs random arrivals, late
+// and back-dated ones and deletions against a source that seals and one
+// over the same files that cannot. Every epoch of the two must read the
+// same files, and a replay of the history must read each file once.
+func TestSealedListingsReadWhatWholeListingsRead(t *testing.T) {
+	skipped := 0
+	for seed := range uint64(40) {
+		random := rand.New(rand.NewPCG(seed, 1))
+		bucket := newRangeBucket()
+		opts := []Option{}
+		if seed%3 == 1 {
+			opts = append(opts, MaxFilesPerEpoch(2))
+		}
+		sealing, whole := sourceOver(bucket, opts...), sourceOver(bucket.timedBucket, opts...)
+		withReadSet(t, sealing)
+		withReadSet(t, whole)
+		start := time.Now().Add(-24 * time.Hour)
+		var sealedAt, wholeAt typed.Offset
+		var removed []string
+		live := map[string]int64{}
+		for step := range 60 {
+			id := int64(step + 1)
+			day := 1 + step/10
+			when := start.Add(time.Duration(step) * time.Minute)
+			switch choice := random.IntN(10); {
+			case choice < 5: // the folder being filled
+			case choice < 6: // late, for a day that is finished with
+				day = random.IntN(day + 1)
+			case choice < 7: // the same, with an old modification time
+				day = random.IntN(day + 1)
+				when = start.Add(-time.Duration(step) * time.Minute)
+			case choice < 8 && len(live) > 4: // a file already read is removed
+				for _, key := range slices.Sorted(maps.Keys(live)) {
+					if live[key] < 0 {
+						if err := bucket.Delete(t.Context(), key); err != nil {
+							t.Fatal(err)
+						}
+						delete(live, key)
+						removed = append(removed, key)
+						break
+					}
+				}
+				day = 0
+			default:
+				day = 0 // nothing arrives
+			}
+			if day > 0 {
+				key := fmt.Sprintf("day=%02d/%02d-%02d.jsonl", day, random.IntN(100), step)
+				bucket.write(t, key, id, when)
+				live[key] = id
+			}
+			bucket.boundaries()
+			sealedNext, wholeNext := mustLatest(t, sealing, sealedAt), mustLatest(t, whole, wholeAt)
+			for _, from := range bucket.boundaries() {
+				if from != "" {
+					skipped++
+				}
+			}
+			sealedRows, wholeRows := mustRead(t, sealing, sealedAt, sealedNext), mustRead(t, whole, wholeAt, wholeNext)
+			if !slices.Equal(sealedRows, wholeRows) {
+				t.Fatalf("seed %d step %d: sealed listings read %v, whole ones %v", seed, step, sealedRows, wholeRows)
+			}
+			for key, read := range live {
+				if slices.Contains(sealedRows, read) {
+					live[key] = -read // read, so it may be removed
+				}
+			}
+			sealedAt, wholeAt = sealedNext, wholeNext
+			checkSeal(t, bucket, sealing)
+		}
+		if got, want := readOffset(t, sealedAt), readOffset(t, wholeAt); got.Below != want.Below || got.Read != want.Read {
+			t.Fatalf("seed %d: the offsets differ: sealed %+v, whole %+v", seed, got, want)
+		}
+		if len(removed) > 0 {
+			continue // a removed file cannot be replayed
+		}
+		rows := mustRead(t, sealing, nil, sealedAt)
+		slices.Sort(rows)
+		if len(slices.Compact(slices.Clone(rows))) != len(rows) || int64(len(rows)) != readOffset(t, sealedAt).Read {
+			t.Fatalf("seed %d: the replay read %v, want each of %d files once", seed, rows, readOffset(t, sealedAt).Read)
+		}
+	}
+	if skipped < 100 {
+		t.Errorf("only %d listings started at a seal: the test compares whole listings with whole listings", skipped)
+	}
+}
+
+// TestAFileStillSettlingIsNotSealedOver. A late file inside its settle
+// window is listed and left alone. Nothing marks the moment the window
+// ends, so no boundary may pass the file before it has been read.
+func TestAFileStillSettlingIsNotSealedOver(t *testing.T) {
+	bucket := newRangeBucket()
+	src := sourceOver(bucket, SettleFor(time.Hour))
+	withReadSet(t, src)
+	at, _ := sealed(t, bucket, src)
+	bucket.write(t, "day=01/aa.jsonl", 99, time.Now())
+	for range 4 {
+		if next := mustLatest(t, src, at); string(next) != string(at) {
+			t.Fatal("a file inside its settle window was read")
+		}
+	}
+	bucket.mutex.Lock()
+	bucket.times["day=01/aa.jsonl"] = time.Now().Add(-2 * time.Hour)
+	bucket.mutex.Unlock()
+	next := mustLatest(t, src, at)
+	if got := mustRead(t, src, at, next); len(got) != 1 || got[0] != 99 {
+		t.Fatalf("after its settle window the epoch read %v, want the late file", got)
+	}
+}
+
+// TestAnUnseenFileDoesNotUpsetTheSummary. The file system shows nothing of
+// a file that landed under the seal, and a second one lands above it, where
+// the listing sees it. Looking for the second finds both. The summary the
+// offset then keeps must count neither until the watermark passes them, or
+// every later listing would disagree with it and look again.
+func TestAnUnseenFileDoesNotUpsetTheSummary(t *testing.T) {
+	bucket := newRangeBucket()
+	src := sourceOver(bucket)
+	withReadSet(t, src)
+	at, boundary := sealed(t, bucket, src)
+	before := readOffset(t, at).Below
+	bucket.deafen(t.Context(), boundary)
+	old := time.Now().Add(-48 * time.Hour)
+	bucket.write(t, "day=01/aa.jsonl", 98, old)
+	bucket.write(t, "day=02/aa.jsonl", 99, old)
+
+	next := mustLatest(t, src, at)
+	if got := mustRead(t, src, at, next); !slices.Equal(got, []int64{98, 99}) {
+		t.Fatalf("the epoch read %v, want both late files", got)
+	}
+	if after := readOffset(t, next).Below; after.Count < before.Count {
+		t.Errorf("the summary went from %+v to %+v: it lost files that are still there", before, after)
+	}
+	checkSeal(t, bucket, src)
 }

@@ -532,11 +532,6 @@ func listNewMore(ctx context.Context, bucket storage.Bucket, cfg config, state r
 	}
 	scan.complete = true
 	timings.addList(started, seen)
-	if sealed.after != "" && !scan.agrees() {
-		// Saying which file below the watermark differs takes a pass over
-		// all of them, the ones the seal skipped included.
-		return listNewMore(ctx, bucket, cfg, state, set, seal{}, errorf)
-	}
 	if err := scan.settle(ctx, bucket); err != nil {
 		return nil, false, scan, err
 	}
@@ -609,9 +604,6 @@ func backlog(ctx context.Context, bucket storage.Bucket, cfg config, state readS
 	}
 	scan.complete = true
 	timings.addList(started, seen)
-	if sealed.after != "" && !scan.agrees() {
-		return backlog(ctx, bucket, cfg, state, set, seal{}, errorf) // see listNewMore
-	}
 	if err := scan.settle(ctx, bucket); err != nil {
 		return 0, 0, time.Time{}, false, err
 	}

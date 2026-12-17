@@ -418,12 +418,6 @@ func (scan *walk) leftUnread(sortsAt position) {
 	}
 }
 
-// agrees reports whether a complete listing found the files below the
-// watermark that the offset recorded there.
-func (scan *walk) agrees() bool {
-	return scan.belowCount == scan.state.Below.Count && scan.belowDigest == scan.state.Below.Digest
-}
-
 // settle finishes a complete listing by comparing what it found at or
 // below the watermark with what the offset recorded, and, where the two
 // differ, reading the read set to say exactly which files those are.
@@ -450,7 +444,7 @@ func (scan *walk) settle(ctx context.Context, bucket storage.Bucket) error {
 	if !scan.complete {
 		return nil
 	}
-	scan.agreed = scan.agrees()
+	scan.agreed = scan.belowCount == scan.state.Below.Count && scan.belowDigest == scan.state.Below.Digest
 	if scan.agreed {
 		if scan.state.readSetCovers() || !scan.set.ready() || scan.belowCount == 0 {
 			return nil
@@ -470,18 +464,19 @@ func (scan *walk) settle(ctx context.Context, bucket storage.Bucket) error {
 		}
 		return scan.errorf("%w", err)
 	}
+	// Count again from this pass. The first one may have started at a seal,
+	// and what it took for the part it skipped may be what is wrong.
+	scan.belowCount, scan.belowDigest = 0, 0
 	err = scan.belowWatermark(ctx, bucket, func(entry fileEntry) error {
 		was, read := known[entry.Key]
 		switch {
 		case !read:
 			// A file that arrived is read, not covered by the watermark,
-			// so it comes out of the summary either way: one counted here
+			// so it stays out of the summary either way: one counted here
 			// but not read would make the next listing agree with the
 			// summary and never look again. That holds for a file a
 			// per-epoch limit leaves behind, and for one still inside its
 			// settle window, which waits as any other unsettled file does.
-			scan.belowCount--
-			scan.belowDigest -= digestOf(entry)
 			if scan.cfg.settle > 0 && scan.now.Sub(entry.ModTime) < scan.cfg.settle {
 				scan.held = true
 				return nil
@@ -489,6 +484,9 @@ func (scan *walk) settle(ctx context.Context, bucket storage.Bucket) error {
 			scan.arrivals = append(scan.arrivals, entry)
 		case was != digestOf(entry):
 			return scan.errorf("file %s, at or below the read watermark, changed after it was read: files must be immutable once visible. Rebuild the pipeline from the start of its sources (engine.FullRefresh) once the file is right", entry.Key)
+		default:
+			scan.belowCount++
+			scan.belowDigest += was
 		}
 		return nil
 	})
