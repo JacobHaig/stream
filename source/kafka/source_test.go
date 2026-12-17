@@ -1,0 +1,150 @@
+package kafka
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/twmb/franz-go/pkg/kmsg"
+	"github.com/uhstray-io/stream/plan"
+	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/zset"
+)
+
+func fixture() broker {
+	return broker{"private-cluster", [16]byte{42}, []position{{3, 5}, {8, 9}}, func(partition int32, offset int64) []byte {
+		if partition == 0 && offset == 3 {
+			return records(3, kmsg.Record{Value: []byte("abc")})
+		}
+		if partition == 0 && offset == 4 {
+			return records(4, kmsg.Record{Key: []byte("key")}, kmsg.Record{Value: []byte("future")})
+		}
+		return records(offset, kmsg.Record{Key: []byte{}, Value: []byte{}})
+	}}
+}
+
+func latest(t *testing.T, src plan.Source, from []byte) []byte {
+	t.Helper()
+	end, err := src.Latest(t.Context(), from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return end
+}
+
+func TestReplay(t *testing.T) {
+	ctx := t.Context()
+	fake := fixture()
+	src := fake.source(t)
+	end := latest(t, src, nil)
+	if len(end) == 0 || bytes.Contains(end, []byte("private")) || !bytes.Equal(end, latest(t, src, end)) {
+		t.Fatalf("wrong checkpoint %q", end)
+	}
+	want := zset.Insert(
+		row.Make(row.String("events"), row.Int(0), row.Int(3), row.Null(), row.String("abc")),
+		row.Make(row.String("events"), row.Int(0), row.Int(4), row.String("key"), row.Null()),
+		row.Make(row.String("events"), row.Int(1), row.Int(8), row.String(""), row.String("")))
+	check := func(input plan.Source) {
+		t.Helper()
+		batch, err := input.Read(ctx, nil, end)
+		if err != nil || batch.Schema != schema || !slices.Equal(batch.Rows, want) {
+			t.Fatalf("read = %v, %v", batch, err)
+		}
+	}
+	check(src)
+	fake.parts = []position{{3, 6}, {8, 9}, {12, 13}}
+	restarted := fake.source(t)
+	check(restarted)
+	next := latest(t, restarted, end)
+	delta, err := restarted.Read(ctx, end, next)
+	if err != nil || len(delta.Rows) != 2 || delta.Rows[0].Row.Get(2) != row.Int(5) || delta.Rows[1].Row.Get(2) != row.Int(12) {
+		t.Fatalf("resume = %v, %v", delta, err)
+	}
+}
+
+func TestSample(t *testing.T) {
+	src := fixture().source(t)
+	for _, test := range []struct {
+		limit     int
+		budget    int64
+		rows      int
+		size      int64
+		truncated bool
+	}{
+		{1, 10, 1, 3, true}, {3, 2, 0, 0, true}, {3, 5, 1, 3, true}, {5, 10, 3, 6, false}, {0, 10, 0, 0, true},
+	} {
+		sample, err := plan.ReadSample(t.Context(), src, test.limit, test.budget)
+		if err != nil || len(sample.Batch.Rows) != test.rows || sample.Truncated != test.truncated || sample.Bytes != test.size {
+			t.Fatalf("%+v got %+v, %v", test, sample, err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := fixture()
+	fake.fetch = func(int32, int64) []byte { cancel(); return nil }
+	if _, err := plan.ReadSample(ctx, fake.source(t), 1, 10); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel = %v", err)
+	}
+}
+
+func TestRejectLostRanges(t *testing.T) {
+	end := latest(t, fixture().source(t), nil)
+	for _, change := range []func(*broker){
+		func(fake *broker) { fake.cluster = "another" },
+		func(fake *broker) { fake.topicID[0]++ },
+		func(fake *broker) { fake.parts[0] = position{6, 7} },
+		func(fake *broker) { fake.parts[1].Next-- },
+		func(fake *broker) { fake.parts = fake.parts[:1] },
+	} {
+		fake := fixture()
+		change(&fake)
+		src := fake.source(t)
+		if _, err := src.Latest(t.Context(), end); !errors.Is(err, lostRange) {
+			t.Fatalf("resume = %v", err)
+		}
+		if batch, err := src.Read(t.Context(), nil, end); err == nil || len(batch.Rows) != 0 {
+			t.Fatalf("unsafe replay = %v, %v", batch, err)
+		}
+	}
+}
+
+func TestRejectBadData(t *testing.T) {
+	fake := fixture()
+	end := latest(t, fake.source(t), nil)
+	for _, bad := range [][]byte{nil, records(5, kmsg.Record{}), records(4, kmsg.Record{Value: []byte{0xff}}), records(4, kmsg.Record{Value: make([]byte, recordBytes+1)})} {
+		fake.fetch = func(_ int32, offset int64) []byte {
+			if offset == 3 {
+				return records(3, kmsg.Record{})
+			}
+			return bad
+		}
+		if batch, err := fake.source(t).Read(t.Context(), nil, end); err == nil || len(batch.Rows) != 0 {
+			t.Fatal("partial range accepted")
+		}
+	}
+}
+
+func TestIdentity(t *testing.T) {
+	src := fixture().source(t)
+	if src.Name() != "input" || src.Kind() != "kafka" || src.Path() != "unit/events" {
+		t.Fatal("unexpected description")
+	}
+	t.Setenv(prefix+"UNIT_TLS", "true")
+	t.Setenv(prefix+"UNIT_USERNAME", "private-user")
+	t.Setenv(prefix+"UNIT_PASSWORD", "private-password")
+	other, err := New("input", "unit", "events")
+	if err != nil || other.(*source).String() != src.String() || strings.Contains(src.String(), "private") {
+		t.Fatal("fingerprint includes connection details")
+	}
+	for _, topic := range []string{"", "..", "__consumer_offsets", "bad/topic", "host:9092", strings.Repeat("a", 250)} {
+		if _, err := New("name", "unit", topic); err == nil {
+			t.Fatal("invalid topic")
+		}
+	}
+	if _, err := src.Latest(t.Context(), []byte("{}")); !errors.Is(err, invalidOffset) {
+		t.Fatal("invalid offset accepted")
+	}
+}

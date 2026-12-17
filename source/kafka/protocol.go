@@ -1,0 +1,182 @@
+package kafka
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/kmsg"
+)
+
+type metadata struct {
+	cluster string
+	topicID [16]byte
+	leaders []int32
+}
+
+func (info metadata) identity() string {
+	return fmt.Sprintf("%x", sha256.Sum256(append(info.topicID[:], info.cluster...)))
+}
+
+func requestError(ctx context.Context, operation string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return fmt.Errorf("kafka: %s failed, check broker connectivity, TLS, credentials and topic permissions", operation)
+}
+
+func (src *source) metadata(ctx context.Context, client *kgo.Client) (metadata, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	req := kmsg.NewPtrMetadataRequest()
+	req.Topics = []kmsg.MetadataRequestTopic{{Topic: &src.topic}}
+	resp, err := req.RequestWith(ctx, client)
+	if err != nil || len(resp.Topics) != 1 {
+		return metadata{}, requestError(ctx, "metadata")
+	}
+	topic := resp.Topics[0]
+	if topic.ErrorCode != 0 || topic.Topic == nil || *topic.Topic != src.topic || topic.IsInternal {
+		return metadata{}, requestError(ctx, "topic lookup")
+	}
+	if resp.ClusterID == nil || *resp.ClusterID == "" || topic.TopicID == [16]byte{} {
+		return metadata{}, errors.New("kafka: broker must provide cluster and topic IDs")
+	}
+	if len(topic.Partitions) == 0 || len(topic.Partitions) > epochRows {
+		return metadata{}, fmt.Errorf("kafka: expected 1 to %d partitions", epochRows)
+	}
+	info := metadata{*resp.ClusterID, topic.TopicID, make([]int32, len(topic.Partitions))}
+	seen := make([]bool, len(info.leaders))
+	for _, part := range topic.Partitions {
+		index := part.Partition
+		if part.ErrorCode != 0 || index < 0 || int(index) >= len(seen) || seen[index] || part.Leader < 0 {
+			return metadata{}, requestError(ctx, "partition lookup")
+		}
+		info.leaders[index] = part.Leader
+		seen[index] = true
+	}
+	return info, nil
+}
+
+func (src *source) offsets(ctx context.Context, client *kgo.Client, count int, timestamp int64) ([]int64, error) {
+	req := kmsg.NewPtrListOffsetsRequest()
+	req.IsolationLevel = 1
+	topic := kmsg.NewListOffsetsRequestTopic()
+	topic.Topic = src.topic
+	for index := range count {
+		part := kmsg.NewListOffsetsRequestTopicPartition()
+		part.Partition = int32(index)
+		part.Timestamp = timestamp
+		topic.Partitions = append(topic.Partitions, part)
+	}
+	req.Topics = []kmsg.ListOffsetsRequestTopic{topic}
+	resp, err := req.RequestWith(ctx, client)
+	if err != nil || len(resp.Topics) != 1 || resp.Topics[0].Topic != src.topic || len(resp.Topics[0].Partitions) != count {
+		return nil, requestError(ctx, "offset lookup")
+	}
+	result := make([]int64, count)
+	seen := make([]bool, count)
+	for _, part := range resp.Topics[0].Partitions {
+		index := part.Partition
+		if part.ErrorCode != 0 || index < 0 || int(index) >= count || seen[index] || part.Offset < 0 {
+			return nil, requestError(ctx, "partition offset lookup")
+		}
+		result[index] = part.Offset
+		seen[index] = true
+	}
+	return result, nil
+}
+
+// ListOffsets addresses topics by name. Check the ID on both sides so
+// deletion and recreation during planning cannot splice two logs together.
+func (src *source) planRange(ctx context.Context, client *kgo.Client, start checkpoint) (end checkpoint, changed, more bool, err error) {
+	info, err := src.metadata(ctx, client)
+	if err != nil {
+		return checkpoint{}, false, false, err
+	}
+	count := len(info.leaders)
+	if len(start.Partitions) > count || start.Identity != "" && start.Identity != info.identity() {
+		return checkpoint{}, false, false, lostRange
+	}
+	first, err := src.offsets(ctx, client, count, -2)
+	if err != nil {
+		return checkpoint{}, false, false, err
+	}
+	limit, err := src.offsets(ctx, client, count, -1)
+	if err != nil {
+		return checkpoint{}, false, false, err
+	}
+	after, err := src.metadata(ctx, client)
+	if err != nil {
+		return checkpoint{}, false, false, err
+	}
+	if after.identity() != info.identity() || len(after.leaders) < count {
+		return checkpoint{}, false, false, lostRange
+	}
+	end = checkpoint{1, src.String(), info.identity(), make([]position, count)}
+	// Every partition gets a share even when an earlier partition stays hot.
+	share := int64(epochRows / count)
+	for index, low := range first {
+		part := position{low, low}
+		if index < len(start.Partitions) {
+			part = start.Partitions[index]
+		}
+		if part.Next < low || part.Next > limit[index] {
+			return checkpoint{}, false, false, lostRange
+		}
+		available := limit[index] - part.Next
+		changed = changed || available > 0
+		more = more || available > share
+		part.Next += min(share, available)
+		end.Partitions[index] = part
+	}
+	return end, changed, more, nil
+}
+
+// Address the leader by topic ID and fetch at an explicit offset. There is
+// no consumer group, auto commit, background prefetch or offset reset.
+func (info metadata) fetch(ctx context.Context, client *kgo.Client, partition int32, next, until, budget int64) ([]*kgo.Record, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	req := kmsg.NewPtrFetchRequest()
+	req.ClusterID = &info.cluster
+	req.IsolationLevel = 1
+	req.MaxBytes = fetchBytes
+	if budget >= 0 {
+		req.MaxBytes = int32(min(budget, fetchBytes))
+	}
+	part := kmsg.NewFetchRequestTopicPartition()
+	part.Partition = partition
+	part.FetchOffset = next
+	part.PartitionMaxBytes = req.MaxBytes
+	req.Topics = []kmsg.FetchRequestTopic{{TopicID: info.topicID, Partitions: []kmsg.FetchRequestTopicPartition{part}}}
+	resp, err := req.RequestWith(ctx, client.Broker(int(info.leaders[partition])))
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil || resp.ErrorCode != 0 || len(resp.Topics) != 1 {
+		return nil, requestError(ctx, "fetch")
+	}
+	topic := resp.Topics[0]
+	if resp.Version < 13 || topic.TopicID != info.topicID || len(topic.Partitions) != 1 {
+		return nil, errors.New("kafka: expected Fetch v13 or newer with matching topic ID")
+	}
+	data := &topic.Partitions[0]
+	if data.Partition != partition || data.ErrorCode != 0 {
+		return nil, requestError(ctx, "partition fetch")
+	}
+	if data.LogStartOffset < 0 || data.LogStartOffset > next || data.LastStableOffset < until {
+		return nil, lostRange
+	}
+	opts := kgo.ProcessFetchPartitionOpts{Offset: next, Partition: partition, IsolationLevel: kgo.ReadCommitted(), KeepControlRecords: true}
+	decoded, _ := kgo.ProcessFetchPartition(opts, data, client.OptValue(kgo.WithDecompressor).(kgo.Decompressor), nil)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if decoded.Err != nil || len(decoded.Records) == 0 {
+		return nil, fmt.Errorf("kafka: missing or invalid records at partition %d offset %d", partition, next)
+	}
+	return decoded.Records, nil
+}
