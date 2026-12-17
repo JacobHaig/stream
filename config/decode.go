@@ -233,7 +233,7 @@ func (d *decoder) config(n *node, c *Config) {
 				d.checkLocation(v, key, c.Checkpoints)
 			}
 		case "memory_limit":
-			if text, ok := d.scalar(v, key); ok {
+			if text, valid := d.scalar(v, key); valid {
 				size, err := nodemem.ParseBytes(text)
 				if err != nil {
 					d.errorf(v, "%s: %v", key, err)
