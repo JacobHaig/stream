@@ -294,7 +294,10 @@ export async function mount(ctx) {
   let tab = 'sql';
   const changes = createChanges(canvas, () => {
     show('changes');
-    bottom.scrollIntoView({ block: 'nearest' });
+    // On a phone the panel starts below the fold. Leave room for the
+    // results to grow without scrolling again when a slow check returns.
+    changes.el.focus({ preventScroll: true });
+    bottom.scrollIntoView({ block: window.matchMedia('(max-width: 1050px)').matches ? 'center' : 'nearest' });
   });
   saveButton.before(changes.button);
   const panels = { sql: sqlBox, rows: rowsBox, changes: changes.el };

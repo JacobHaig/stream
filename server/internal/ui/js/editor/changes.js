@@ -20,7 +20,7 @@ export function createChanges(canvas, open) {
   const status = h('div', { role: 'status' }, 'Compare this draft with the latest committed checkpoint without saving or running it.');
   const retry = h('button', { class: 'btn sm', onclick: check }, 'Check changes');
   const list = h('ul');
-  const el = h('div', { class: 'ed-changes', id: 'ed-changes' },
+  const el = h('div', { class: 'ed-changes', id: 'ed-changes', tabindex: '-1', role: 'region', 'aria-label': 'Table changes' },
     h('div', { class: 'ed-change-head' }, status, retry), list);
   let request;
 
@@ -70,7 +70,9 @@ export function createChanges(canvas, open) {
     const summary = broken ? 'Full refresh required' : !changes.length ? 'No tables to compare'
       : !changed ? 'No table changes' : plural(changed, 'table') + ' would change';
     status.replaceChildren(h('strong', { class: broken ? 'ed-breaking' : '' }, summary),
-      h('div', { class: 'muted' }, 'Compared with the latest committed checkpoint. Nothing was saved or run.'));
+      h('div', { class: 'muted' }, changes.length && changes.every(change => change.decision === 'new')
+        ? 'No committed checkpoint yet. Nothing was saved or run.'
+        : 'Compared with the latest committed checkpoint. Nothing was saved or run.'));
 
     for (const { table, decision, reason } of changes) {
       const output = outputs.get(table);
