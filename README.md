@@ -508,9 +508,9 @@ A contract is checked in three places:
   not declare.
 - **Before each epoch commits**, on the rows themselves: a NULL in a
   `NOT NULL` column, a value whose type does not fit, a duplicate of a
-  declared key (checked against the table's committed rows, so a duplicate
-  a later change creates is caught too), and rescued data the contract
-  does not allow.
+  declared key, and rescued data the contract does not allow. The key is
+  checked against the rows the table holds already. The first epoch of a
+  run checks all of them.
 
 A refused epoch commits nothing: the offsets, the checkpoints and the
 table versions stay where they were. `ON VIOLATION DROP` drops the
@@ -564,6 +564,24 @@ an earlier version, run a full refresh with it.
 
 A table that started under a failing contract in an earlier version, over
 rows that broke it, is not checked again until it is next recomputed.
+
+**Declared keys and the rows already stored.** Declared `KEYS` are no part of
+a table's definition, so to add them recomputes nothing. The stored rows have
+to keep them all the same: no two may share a key once an epoch commits. An
+earlier version accepted `KEYS` that the stored rows broke. With this version
+such a pipeline stops at its first epoch after the upgrade and writes nothing.
+The error names the table and a key. To go on, do one of these:
+
+- Correct the source and run a full refresh. If later data takes the rows
+  back, an epoch that leaves one row for each key goes through without it.
+- Remove `KEYS` from the contract.
+- Set `refresh_policy = new_data_only` on the table. The stored rows that share
+  a key then stay. Such a row can leave or be replaced, but no epoch can add
+  one more row to a key that has a row. If you remove the policy later, the
+  stored rows are checked again.
+
+A run with no new data checks a contract with keys once, until the catalog
+has recorded that contract.
 
 A fault of the batch rather than of one row - a duplicated declared key -
 fails the epoch whatever the mode, because no single row is the one at

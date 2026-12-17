@@ -968,6 +968,13 @@ func (r *runner) drain(ctx context.Context) error {
 			var err error
 			if rec, err = r.plan(r.sharing(ctx)); err != nil {
 				r.memory.release() // not while it waits to try again
+				return err
+			}
+			if rec == nil {
+				// A new contract is checked also when no data is.
+				if err = r.contracts.checkStored(ctx); err == nil {
+					r.writeContracts(ctx)
+				}
 			}
 			return err
 		})

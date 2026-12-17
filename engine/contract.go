@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/uhstray-io/stream/internal/catalog"
@@ -29,6 +30,12 @@ type contractAudit struct {
 	// rows. Seeding runs once, lazily, so a pipeline with no declared keys
 	// never reads a table it would not otherwise read.
 	seeded map[string]bool
+	// newDataOnly are the tables with that refresh_policy. Their owner said
+	// that the stored rows stay, so a contract is held to new rows only.
+	newDataOnly map[string]bool
+	// recorded are the tables whose contract the catalog had already when
+	// the pipeline started. A run with nothing to do does not read them.
+	recorded map[string]bool
 	// locations is where each contracted table is stored, for seeding.
 	locations map[string]string
 	// read reads the rows the named table at location held before the
@@ -45,7 +52,7 @@ func newContractAudit(prog *program) *contractAudit {
 		return nil
 	}
 	audit := &contractAudit{contracts: map[string]*plan.Contract{}, guards: map[string]*plan.KeyGuard{},
-		ingest: map[string][]string{}, seeded: map[string]bool{},
+		ingest: map[string][]string{}, seeded: map[string]bool{}, newDataOnly: map[string]bool{}, recorded: map[string]bool{},
 		locations: map[string]string{}}
 	byName := map[string]bool{}
 	for _, table := range prog.tables {
@@ -57,6 +64,9 @@ func newContractAudit(prog *program) *contractAudit {
 		}
 		audit.contracts[table.Name] = table.Contract
 		audit.locations[table.Name] = table.Location
+		if plan.RefreshPolicy(table.Properties[plan.RefreshPolicyProperty]) == plan.RefreshNewDataOnly {
+			audit.newDataOnly[table.Name] = true
+		}
 		if guard := plan.NewKeyGuard(table.Name, table.Contract); guard != nil {
 			audit.guards[table.Name] = guard
 		}
@@ -113,9 +123,15 @@ func (audit *contractAudit) Name() string { return "contract" }
 // What happens to a row that breaks the promise is the contract's failure
 // mode. FAIL refuses the epoch here. A table that is recomputed is checked
 // over all it will hold, so a new contract does not start over a row that
-// breaks it. A table with new_data_only is checked over its new rows. DROP and QUARANTINE never let the row
-// into the table in the first place (plan.Program.NewGraph), so here they have
-// nothing left to find. The declared keys are checked here in every mode.
+// breaks it. DROP and QUARANTINE never let the row into the table in the
+// first place (plan.Program.NewGraph), so here they have nothing left to find.
+//
+// The declared keys are checked here in every mode. The first check of a run
+// is about every row the table will hold, whatever the epoch changes. After it
+// no two rows share a key, so the changes are enough.
+//
+// A table with new_data_only is checked over its changes only. It can hold
+// rows that share a key, and an epoch may not make them more.
 func (audit *contractAudit) Audit(ctx context.Context, staged *Staged) error {
 	if staged.Schema == nil || !audit.audits(staged.Table) {
 		return nil // a typed table, whose rows have no columns, or nothing to check
@@ -142,7 +158,9 @@ func (audit *contractAudit) Audit(ctx context.Context, staged *Staged) error {
 		return permanent(keys.Add(schema, rows))
 	}
 	var err error
-	if staged.recomputed() {
+	stored := audit.newDataOnly[staged.Table] // whether rows that share a key may be there
+	first := !stored && !audit.seeded[staged.Table]
+	if staged.recomputed() && !stored {
 		// The contract may be new, and the rows it is about unchanged. So it
 		// is the whole table that has to keep it, not only the difference.
 		guard.Reset()
@@ -150,7 +168,7 @@ func (audit *contractAudit) Audit(ctx context.Context, staged *Staged) error {
 		keys = guard.Epoch()
 		err = staged.eachHeld(ctx, check)
 	} else {
-		if err := audit.seed(ctx, staged.Table); err != nil {
+		if err := audit.seed(ctx, staged.Table, staged.Schema); err != nil {
 			return permanent(err)
 		}
 		keys = guard.Epoch()
@@ -164,6 +182,11 @@ func (audit *contractAudit) Audit(ctx context.Context, staged *Staged) error {
 	found = append(found, keys.Violations()...)
 	if len(found) > 0 {
 		return contractFailure(found.ErrWith(unnamed))
+	}
+	if first {
+		if shared := keys.Shared(); len(shared) > 0 {
+			return contractFailure(storedKeyError(shared))
+		}
 	}
 	// Fold the rows in. A refusal above returned already. An epoch that
 	// fails after this has its guards read again (see forget).
@@ -187,7 +210,8 @@ func (audit *contractAudit) audits(name string) bool {
 // already holds, not only against the epoch in hand.
 //
 // A table whose contract declares no key has no guard and is never read.
-func (audit *contractAudit) seed(ctx context.Context, name string) error {
+// bound is the schema of the epoch's rows, nil if it has none.
+func (audit *contractAudit) seed(ctx context.Context, name string, bound *row.Schema) error {
 	if audit.seeded[name] {
 		return nil
 	}
@@ -200,7 +224,45 @@ func (audit *contractAudit) seed(ctx context.Context, name string) error {
 	if err != nil {
 		return fmt.Errorf("contract: read table %s to check its declared key: %w", name, err)
 	}
-	return guard.Seed(schema, rows)
+	// A whole number that the epoch makes a float is the same key as before.
+	stored := grown(dataflow.RowBatch{Schema: schema, Rows: rows}, bound)
+	return guard.Seed(stored.Schema, stored.Rows)
+}
+
+// unchecked reports whether the stored rows of a table still have to be
+// checked for rows that share a declared key, before the catalog may say that
+// the table is under its contract.
+func (audit *contractAudit) unchecked(name string) bool {
+	return audit != nil && audit.guards[name] != nil && !audit.newDataOnly[name] && !audit.recorded[name] && !audit.seeded[name]
+}
+
+// checkStored checks the declared keys of the stored rows in a run that has
+// nothing else to do. A table whose contract the catalog has is not read: the
+// next epoch of the pipeline checks it before it commits.
+func (audit *contractAudit) checkStored(ctx context.Context) error {
+	if audit == nil {
+		return nil
+	}
+	for _, name := range slices.Sorted(maps.Keys(audit.guards)) {
+		if !audit.unchecked(name) {
+			continue
+		}
+		if err := audit.seed(ctx, name, nil); err != nil {
+			audit.forget()
+			return err
+		}
+		if shared := audit.guards[name].Epoch().Shared(); len(shared) > 0 {
+			audit.forget()
+			return contractFailure(fmt.Errorf("table %s: %w", name, storedKeyError(shared)))
+		}
+	}
+	return nil
+}
+
+// storedKeyError says what to do about rows that shared a key before the epoch.
+func storedKeyError(shared plan.Violations) error {
+	return fmt.Errorf("%w. The table held such rows already. Nothing was written. Correct the source and run a full refresh, remove KEYS from the contract, "+
+		"or set %s = %s on the table to keep its stored rows and check only new ones", shared.Err(), plan.RefreshPolicyProperty, plan.RefreshNewDataOnly)
 }
 
 // forget drops what the guards learned. An epoch that failed after its
@@ -279,10 +341,13 @@ func (runner *runner) recordContracts(ctx context.Context) error {
 	store := catalog.Open(runner.prog.storage)
 	var notes []contractNote
 	for _, info := range runner.prog.tables {
-		if info.Contract == nil {
-			_, found, err := store.ReadContracts(ctx, lineage.TableRef(runner.def.name, info.Name))
-			if err == nil && !found {
+		if declares := info.Contract != nil; !declares || runner.contracts.unchecked(info.Name) {
+			history, found, err := store.ReadContracts(ctx, lineage.TableRef(runner.def.name, info.Name))
+			if !declares && err == nil && !found {
 				continue
+			}
+			if latest, some := history.Latest(); declares && err == nil && some && latest.ContractFingerprint == info.Contract.Fingerprint() {
+				runner.contracts.recorded[info.Name] = true
 			}
 		}
 		after, err := table.LatestVersion(ctx, info.Location)
@@ -305,7 +370,8 @@ func (runner *runner) recordContracts(ctx context.Context) error {
 }
 
 // writeContracts writes the contract records that are still to be written,
-// and keeps the ones that fail for the next epoch.
+// and keeps the ones that fail for the next epoch. A contract with keys waits
+// until the stored rows have been checked for them.
 //
 // The catalog is a description of the lake, not part of its data. Failing
 // to write it must never stop a pipeline that is otherwise sound.
@@ -316,6 +382,10 @@ func (runner *runner) writeContracts(ctx context.Context) {
 	store := catalog.Open(runner.prog.storage)
 	var failed []contractNote
 	for _, note := range runner.contractNotes {
+		if runner.contracts.unchecked(note.table.Name) {
+			failed = append(failed, note) // the check can still refuse it
+			continue
+		}
 		ref := lineage.TableRef(runner.def.name, note.table.Name)
 		record, wrote, err := store.RecordContract(ctx, ref, note.table.Contract, note.after)
 		if err != nil {

@@ -300,20 +300,51 @@ func (epoch *KeyEpoch) Add(schema *row.Schema, changes zset.Batch[row.Row]) erro
 	return nil
 }
 
-// Violations reports the keys that would hold more than one live row once
-// the epoch commits, in the order of their text.
+// Violations reports the keys to which the epoch adds rows and that hold more
+// than one live row once it commits, in the order of their text. A key that
+// gains no row is not among them: a row can take the place of another, and
+// rows that share a key can leave.
 func (epoch *KeyEpoch) Violations() Violations {
 	var violations Violations
 	for key, weight := range epoch.delta {
-		total := epoch.guard.counts[key] + weight
-		if total <= 1 {
-			continue
+		if weight > 0 {
+			violations = epoch.check(violations, key)
 		}
-		violations = append(violations, Violation{Node: epoch.guard.node, Boundary: "output", Change: -1,
-			Column:  strings.Join(epoch.guard.columns, ", "),
-			Problem: fmt.Sprintf("the declared key %s holds %d rows after this epoch, not one", key.String(), total),
-			Version: epoch.guard.version})
 	}
+	return violations.inOrder()
+}
+
+// Shared is Violations for every key of the table, also those that held more
+// than one row before the epoch.
+func (epoch *KeyEpoch) Shared() Violations {
+	if epoch.guard == nil {
+		return nil
+	}
+	var violations Violations
+	for key := range epoch.delta {
+		violations = epoch.check(violations, key)
+	}
+	for key := range epoch.guard.counts {
+		if _, checked := epoch.delta[key]; !checked {
+			violations = epoch.check(violations, key)
+		}
+	}
+	return violations.inOrder()
+}
+
+// check adds the key to the violations if more than one row has it.
+func (epoch *KeyEpoch) check(violations Violations, key row.Row) Violations {
+	total := epoch.guard.counts[key] + epoch.delta[key]
+	if total <= 1 {
+		return violations
+	}
+	return append(violations, Violation{Node: epoch.guard.node, Boundary: "output", Change: -1,
+		Column:  strings.Join(epoch.guard.columns, ", "),
+		Problem: fmt.Sprintf("the declared key %s holds %d rows after this epoch, not one", key.String(), total),
+		Version: epoch.guard.version})
+}
+
+func (violations Violations) inOrder() Violations {
 	slices.SortFunc(violations, func(left, right Violation) int { return strings.Compare(left.Problem, right.Problem) })
 	return violations
 }
