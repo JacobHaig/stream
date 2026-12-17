@@ -458,9 +458,10 @@ deltas; node files are `state/nodes/<epoch>-<node>.bin`. So a checkpoint
 costs about the size of the change, not of the state. State over dynamic rows
 uses our own length-prefixed binary format (version 2); typed state uses
 `encoding/gob`. Older checkpoints are still read. Restore runs per node in
-parallel. State is in Go maps, and so limited by RAM, unless `engine.StateOnDisk`
-keeps that of the joins in sorted files (`internal/spine`) within the engine's
-memory limit.
+parallel. An unknown node encoding returns an error asking for a full
+refresh. AUTO CDC type 1 uses an append-only key table because even a
+deleted key retains its sequence. Operator state stays in RAM unless
+`engine.StateOnDisk` places join state in sorted files (`internal/spine`).
 
 The state manifest has its own version, separate from the node encoding.
 The engine reads manifests 2 and 3 and writes 3. A table that keeps rows
