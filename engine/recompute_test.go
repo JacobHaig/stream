@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"net/url"
 	"runtime"
+	"runtime/metrics"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	dyn "github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/plan"
@@ -467,15 +471,15 @@ func TestARecomputeTriedAgainKeepsItsKeys(t *testing.T) {
 
 // TestRecomputeHoldsOnlyAPiece: the memory of a recompute does not grow
 // with the history it reads or with the tables it compares. The history
-// grows 24 times, and the peak may not grow by as much as the history does.
-// A recompute that held what it compares would hold each row of bronze
-// twice, beside what holding a row takes: it grows by two to four times as
-// much as the history.
+// grows 24 times, and the peak may grow by no more than half of the
+// difference. A recompute that held what it compares would grow by more
+// than the history does.
 func TestRecomputeHoldsOnlyAPiece(t *testing.T) {
+	registerWeighedStorage()
 	setRecompute(t, 1<<9, 512<<10)
 	measure := func(t *testing.T, records int, next revision) (peak, size int64) {
 		folder := t.TempDir()
-		testLake := &lake{t: t, landing: folder + "/landing", storage: folder + "/lake", ckpt: folder + "/ckpt"}
+		testLake := &lake{t: t, landing: folder + "/landing", storage: "weighed://" + folder + "/lake", ckpt: folder + "/ckpt"}
 		testLake.drop(largeRecords(0, records)...)
 		define := func(revised revision) *dyn.Pipeline {
 			pipeline := dyn.NewPipeline("held", dyn.Storage(testLake.storage))
@@ -486,9 +490,7 @@ func TestRecomputeHoldsOnlyAPiece(t *testing.T) {
 			return pipeline
 		}
 		testLake.mustRun(define(firstRevision))
-		runtime.GC() // what earlier tests left is not what this one starts from
-		runtime.GC()
-		peak = heapPeak(func() { testLake.mustRun(define(next)) })
+		peak = weighing.during(func() { testLake.mustRun(define(next)) })
 		event := lastCommit(t, testLake.ckpt, "held")
 		if event.Cause != CauseRecompute || event.Tables[1].Removed == 0 {
 			t.Fatalf("the second run is not the recompute: %+v", event)
@@ -502,11 +504,81 @@ func TestRecomputeHoldsOnlyAPiece(t *testing.T) {
 			largePeak, largeSize := measure(t, 120_000, next)
 			t.Logf("over a history of %d bytes the recompute peaked at %d bytes of heap, over %d at %d",
 				smallSize, smallPeak, largeSize, largePeak)
-			if grew := largeSize - smallSize; largePeak > smallPeak+grew {
+			if grew := largeSize - smallSize; largePeak > smallPeak+grew/2 {
 				t.Fatalf("the history grew by %d bytes and the peak heap by %d, so the recompute holds it", grew, largePeak-smallPeak)
 			}
 		})
 	}
+}
+
+// heapScale weighs the live heap at the storage calls of a workload. A
+// recompute does nothing but allocate while it compares tables, and a
+// collection beside it counts what is allocated meanwhile as live, which
+// can be most of what it finds (see heapPeak). Here the goroutine that
+// weighs is one of the workload's, and those that reach storage wait.
+type heapScale struct {
+	lock    sync.Mutex
+	on      bool
+	calls   int
+	last    time.Time
+	highest uint64
+}
+
+var (
+	weighing        heapScale
+	registerWeighed sync.Once
+)
+
+func liveHeap() uint64 {
+	runtime.GC()
+	sample := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
+	metrics.Read(sample)
+	return sample[0].Value.Uint64()
+}
+
+// weigh takes a reading every so many calls, and after a while without one:
+// a workload that holds everything makes few.
+func (scale *heapScale) weigh() {
+	scale.lock.Lock()
+	defer scale.lock.Unlock()
+	if scale.calls++; !scale.on || (scale.calls%25 != 0 && time.Since(scale.last) < 20*time.Millisecond) {
+		return
+	}
+	scale.highest = max(scale.highest, liveHeap())
+	scale.last = time.Now()
+}
+
+// during returns the most that was live while work ran, above what was live
+// before it.
+func (scale *heapScale) during(work func()) int64 {
+	runtime.GC() // a pool gives up what it holds at the second collection
+	idle := liveHeap()
+	scale.highest, scale.on = idle, true
+	defer func() { scale.on = false }()
+	work()
+	return int64(scale.highest - idle)
+}
+
+// weighedBucket is a local folder that weighs the heap as it is used.
+type weighedBucket struct{ storage.Bucket }
+
+func registerWeighedStorage() {
+	registerWeighed.Do(func() {
+		storage.Register("weighed", func(ctx context.Context, location *url.URL) (storage.Bucket, error) {
+			folder, err := storage.Open(ctx, location.Path)
+			return weighedBucket{folder}, err
+		})
+	})
+}
+
+func (bucket weighedBucket) Open(ctx context.Context, key string) (io.ReadCloser, error) {
+	weighing.weigh()
+	return bucket.Bucket.Open(ctx, key)
+}
+
+func (bucket weighedBucket) Put(ctx context.Context, key string, content io.Reader) error {
+	weighing.weigh()
+	return bucket.Bucket.Put(ctx, key, content)
 }
 
 // A recompute needs the state of the tables it keeps. If some of it does
