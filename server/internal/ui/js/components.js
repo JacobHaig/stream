@@ -141,12 +141,14 @@ export function segmented(options, current, onChange) {
 const TRUNCATE_OVER = 24;
 
 export function table(cols, rows, o = {}) {
+  // Opt in for dashboard summaries. Keep data grids and previews tabular.
   const grid = h('table', { class: ['tbl', o.compact && 'compact', o.zebra && 'zebra', o.data && 'data'] },
     h('thead', null, h('tr', null, cols.map((c) => h('th', { class: [c.num && 'num', c.pin && 'pin'], style: c.width ? { width: c.width } : null }, c.label)))),
     h('tbody', null, rows.map((r, i) => {
       const tr = h('tr', { class: [o.onRow && 'clickable', o.selected && o.selected(r) && 'sel', o.rowClass && o.rowClass(r)] },
         cols.map((c) => {
           const td = h('td', { class: [c.num && 'num', c.mono && 'mono', c.wide && 'wide', c.pin && 'pin'] }, c.render ? c.render(r, i) : r[c.key]);
+          if (o.records) td.dataset.label = c.label;
           // a value the column cannot show in full keeps it in its title
           if (!td.title && !td.querySelector('[title]') && td.textContent.length > TRUNCATE_OVER) td.title = td.textContent;
           return td;
@@ -161,7 +163,17 @@ export function table(cols, rows, o = {}) {
       return tr;
     })));
   if (!rows.length && o.empty) return h('div', { class: ['empty-state small', o.class] }, o.empty);
-  return h('div', { class: ['tbl-wrap', o.class], style: o.maxHeight ? { '--tbl-max': o.maxHeight } : null }, grid);
+  if (o.records) {
+    // The narrow layout uses grid. Keep row and column semantics for
+    // screen readers when CSS replaces the browser's table display.
+    grid.setAttribute('role', 'table');
+    for (const group of grid.children) group.setAttribute('role', 'rowgroup');
+    for (const row of grid.rows) {
+      row.setAttribute('role', 'row');
+      for (const cell of row.cells) cell.setAttribute('role', cell.tagName === 'TH' ? 'columnheader' : 'cell');
+    }
+  }
+  return h('div', { class: ['tbl-wrap', o.records && 'records', o.class], style: o.maxHeight ? { '--tbl-max': o.maxHeight } : null }, grid);
 }
 
 // A cell that holds no value, shown as absent rather than as the word "null".

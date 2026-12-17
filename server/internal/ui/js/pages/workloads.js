@@ -53,11 +53,11 @@ export async function mount(ctx) {
           { label: 'Pipeline', render: (q) => h('span', { class: 'name' }, pipelineLink(q.pipeline)) },
           { label: 'Why', render: (q) => h('span', { class: 'muted' }, q.reason || '') },
           { label: 'Since', render: (q) => (q.since ? fmtAgo(q.since) : '') },
-        ], queued, { compact: true, empty: 'Nothing queued.' }), { flush: true }),
+        ], queued, { records: true, compact: true, empty: 'Nothing queued.' }), { flush: true }),
         card('Waiting for input', table([
           { label: 'Pipeline', render: (q) => h('span', { class: 'name' }, pipelineLink(q.pipeline)) },
           { label: 'Reason', render: (q) => h('span', { class: 'muted' }, q.reason || '') },
-        ], waiting, { compact: true, empty: 'No pipeline is waiting.' }), { flush: true }),
+        ], waiting, { records: true, compact: true, empty: 'No pipeline is waiting.' }), { flush: true }),
         card('Scheduled next', table([
           { label: 'Pipeline', render: (q) => h('span', { class: 'name' }, pipelineLink(q.pipeline)) },
           { label: 'Trigger', render: (q) => triggerText(q.trigger) },
@@ -72,8 +72,8 @@ export async function mount(ctx) {
         { label: 'Started', render: (u) => fmtAgo(u.started) },
         { label: 'Duration', num: true, render: (u) => fmtDur(u.duration_ms) },
         { label: 'Rows', num: true, render: (u) => `+${fmtNum(u.rows_added)} −${fmtNum(u.rows_removed)}` },
-        { label: 'Notes', render: (u) => h('span', { class: 'muted' }, [u.recomputed?.length ? (u.full_refresh ? 'full refresh of ' : 'recomputed ') + u.recomputed.join(', ') : '', u.schema_changes?.length ? 'schema changed' : '', u.error || ''].filter(Boolean).join(' · ')) },
-      ], recent.map(api.normUpdate), { compact: true, empty: 'No finished updates yet.', onRow: (u) => { location.hash = `#/update/${encodeURIComponent(u.pipeline)}/${encodeURIComponent(u.id)}`; } }), { flush: true }));
+        { label: 'Notes', wide: true, render: (u) => [u.recomputed?.length ? (u.full_refresh ? 'full refresh of ' : 'recomputed ') + u.recomputed.join(', ') : '', u.schema_changes?.length ? 'schema changed' : '', u.error || ''].filter(Boolean).join(' · ') },
+      ], recent.map(api.normUpdate), { records: true, compact: true, empty: 'No finished updates yet.', onRow: (u) => { location.hash = `#/update/${encodeURIComponent(u.pipeline)}/${encodeURIComponent(u.id)}`; } }), { flush: true }));
   }
 
   await load();

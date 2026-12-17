@@ -139,7 +139,7 @@ export async function mount(ctx) {
           { label: 'Files', num: true, render: (t) => fmtNum(t.files) },
           { label: 'Versions', num: true, render: (t) => (t.versions == null ? h('span', { class: 'muted' }, '—') : fmtNum(t.versions)) },
           { label: 'Growth', num: true, render: (t) => h('span', { style: { color: t.growth > 0 ? 'var(--status-ok-fg)' : t.growth < 0 ? 'var(--status-error-fg)' : null } }, (t.growth >= 0 ? '+' : '') + fmtNum(t.growth)) },
-        ], tables, { compact: true, empty: 'No tables yet.' }), { flush: true, hint: 'growth over the selected range' })),
+        ], tables, { records: true, compact: true, empty: 'No tables yet.' }), { flush: true, hint: 'growth over the selected range' })),
       sections.Sources,
       h('div', { class: 'grid g2' },
         chart('Backlog', lineChart({ series: srcSeries, xDomain, yMin: 0 }), 'files or versions waiting to be read'),
@@ -148,7 +148,7 @@ export async function mount(ctx) {
           { label: 'Backlog', num: true, render: (s) => (s.backlog == null || s.backlog < 0 ? h('span', { class: 'muted', title: 'unknown: the source could not be read' }, '—') : s.backlog ? h('b', { style: { color: 'var(--status-warning-fg)' } }, countUnit(s.backlog, s.unit)) : h('span', { class: 'muted' }, countUnit(0, s.unit))) },
           { label: 'Since new input', num: true, render: (s) => (s.since_new_ms == null || s.since_new_ms < 0 ? h('span', { class: 'muted' }, 'none yet') : fmtDur(s.since_new_ms)) },
           { label: 'Poll latency', num: true, render: (s) => fmtDur(s.poll_ms) },
-        ], srcRows, { compact: true, empty: 'No sources.' }), { flush: true })));
+        ], srcRows, { records: true, compact: true, empty: 'No sources.' }), { flush: true })));
   }
 
   await load();

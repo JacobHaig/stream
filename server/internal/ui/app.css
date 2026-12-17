@@ -97,6 +97,19 @@ html:has(#menu[open]) { overflow: hidden; }
 .page-head .sub > span { min-width: 0; max-width: 100%; display: inline-flex; gap: var(--space-2); align-items: center; }
 .page-head .actions { margin-left: auto; display: flex; gap: var(--space-4); flex-wrap: wrap; }
 
+/* Keep source and scheduling failures readable without a hover. */
+.pipeline-reason { max-width: 32ch; white-space: normal; overflow-wrap: anywhere; }
+.timeline-controls .seg { flex: none; }
+.timeline-controls .muted { flex: 1 1 16rem; }
+@media (max-width: 1280px) {
+  .run-trends > .card { grid-row: 1; }
+}
+@media (max-width: 760px) {
+  pre.code.pipeline-config { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .timeline-controls .seg button { min-height: 36px; }
+  .detail-page .actions .btn { min-height: 36px; }
+}
+
 /* ---- DAG ------------------------------------------------------------------------- */
 
 .dag {
@@ -177,16 +190,14 @@ html:has(#menu[open]) { overflow: hidden; }
 .kind-external { --kind-color: var(--kind-external); }
 
 /* a graph wider than the card at the smallest fit: a hint that it pans */
+.dag.overflowing .dag-legend::after {
+  content: "Drag to pan"; margin-left: auto; color: var(--text-secondary);
+}
 .dag.overflowing .dag-svg { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 64px), transparent calc(100% - 8px)); mask-image: linear-gradient(to right, #000 calc(100% - 64px), transparent calc(100% - 8px)); }
 
 /* ---- Gantt ------------------------------------------------------------------------ */
 
 .gantt { font-size: var(--text-sm); }
-@media (max-width: 760px) {
-  .gantt { overflow-x: auto; }
-  .gantt .g-head { top: 0; }
-  .gantt > * { min-width: 680px; }
-}
 .g-row { display: grid; grid-template-columns: minmax(220px, 26%) 1fr 96px; align-items: center; min-height: var(--row-height); border-bottom: 1px solid var(--border-subtle); }
 .g-row.expandable, .g-row.wrappable { cursor: pointer; }
 .g-row.expandable:hover, .g-row.wrappable:hover { background: var(--surface-hover); }
@@ -591,10 +602,18 @@ pre.code.ed-sql { border: 0; border-radius: 0; margin: 0; padding: var(--space-5
 }
 
 @media (max-width: 760px) {
-  .gantt > .g-detail {
-    position: sticky; left: 0; width: 100%; min-width: 0;
-    padding: var(--space-4);
-  }
+  /* The name and duration share a line. All bars keep the same time axis. */
+  .gantt .g-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: var(--space-1); padding-top: var(--space-3); }
+  .gantt .g-head { top: calc(var(--topbar-height) + var(--menu-height)); }
+  .gantt .g-track { grid-area: 2 / 1 / 3 / -1; min-height: 20px; margin-inline: var(--space-5); }
+  .gantt .g-track:has(.g-meta) { margin-bottom: var(--space-6); height: 20px; }
+  .gantt .g-meta { inset: 100% 0 auto !important; transform: none; overflow: hidden; text-overflow: ellipsis; }
+  .gantt .g-tick:nth-child(even) { display: none; }
+  .gantt .g-tick:last-child { transform: translate(-100%, -50%); }
+  .gantt .g-label { flex-wrap: wrap; }
+  .gantt .g-name { white-space: normal; overflow-wrap: anywhere; }
+  .gantt .g-sub { max-width: 100%; }
+  .gantt > .g-detail { padding: var(--space-4); }
   .flow-detail { grid-template-columns: minmax(0, 1fr); }
 }
 

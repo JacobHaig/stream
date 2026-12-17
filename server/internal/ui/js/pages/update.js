@@ -94,7 +94,7 @@ export async function mount(ctx) {
             { label: 'Passed', num: true, render: (e) => fmtNum(e.passed) },
             { label: 'Failed', num: true, render: (e) => (e.failed ? h('b', { style: { color: 'var(--status-error-fg)' } }, fmtNum(e.failed)) : '0') },
             { label: '', render: (e) => h('div', { style: { width: '80px' } }, meter([{ value: e.passed, color: 'var(--status-ok-fg)', name: 'passed' }, { value: e.failed, color: 'var(--status-error-fg)', name: 'failed' }])) },
-          ], exps, { compact: true }) : h('p', { class: 'muted', style: { margin: 0 } }, 'This table has no expectations.'))));
+          ], exps, { records: true, compact: true }) : h('p', { class: 'muted', style: { margin: 0 } }, 'This table has no expectations.'))));
     } else if (tab === 'operators') box.append(operatorList(f.operators));
     else if (tab === 'plan') box.append(f.plan ? codeBlock(f.plan, 'plan') : h('p', { class: 'muted' }, 'No plan recorded.'));
     else box.append(f.sql ? codeBlock(f.sql) : h('p', { class: 'muted' }, 'No definition recorded.'));
@@ -107,7 +107,7 @@ export async function mount(ctx) {
     const spanEnds = (u.spans || []).map((sp) => (sp.start_ms || 0) + (sp.duration_ms || 0));
     const total = running ? Math.max(now() - u.started, ...ends, ...spanEnds) : Math.max(u.duration_ms || 0, ...ends, ...spanEnds, 1);
     const setView = (next) => showTimeline(u, next);
-    const bar = h('div', { class: 'row', style: { padding: '10px 14px', borderBottom: '1px solid var(--border)' } },
+    const bar = h('div', { class: 'toolbar timeline-controls' },
       segmented([
         { id: 'trace', label: 'Span tree', title: 'The update as a tree: each epoch with its stages, each flow with its operators' },
         { id: 'flows', label: 'Flows and details', title: 'One row per flow with its stages; click a row for its details' },
@@ -256,10 +256,10 @@ export async function mount(ctx) {
     ];
 
     const timeline = card('Timeline', timelineHost, { flush: true });
-    const flowTable = card('Flows', table(flowCols, flows, { onRow: (flow) => openFlow(u, flow.table) }), { flush: true });
+    const flowTable = card('Flows', table(flowCols, flows, { records: true, empty: 'No flows were recorded for this update.', onRow: (flow) => openFlow(u, flow.table) }), { flush: true });
     const events = u.events?.length ? card('Events', table([
         { label: 'Time', render: (e) => fmtTime(e.time) }, { label: 'Type', render: (e) => h('span', { class: 'mono' }, e.type) },
-        { label: 'Table', render: (e) => e.table || '' }, { label: 'Message', render: (e) => e.message || e.error || '' }], u.events, { compact: true }), { flush: true }) : null;
+        { label: 'Table', render: (e) => e.table || '' }, { label: 'Message', wide: true, render: (e) => e.error || e.message || '' }], u.events, { records: true, compact: true }), { flush: true }) : null;
     fill(el, head,
       alerts.length ? h('div', { class: 'stack', style: { marginBottom: 'var(--space-6)' } }, alerts) : null,
       kpis,

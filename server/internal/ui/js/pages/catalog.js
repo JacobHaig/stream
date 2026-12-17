@@ -121,7 +121,7 @@ export async function mount(ctx) {
         { label: 'Type', render: (entry) => kindChip(entry.type) },
         { label: 'Rows', num: true, render: (entry) => fmtNum(entry.stats.rows) },
         { label: 'Size', num: true, render: (entry) => fmtBytes(entry.stats.bytes) },
-      ], matches, { compact: true, zebra: true, empty: 'No tables match. Try a different name or type.' }), {
+      ], matches, { records: true, compact: true, zebra: true, empty: 'No tables match. Try a different name or type.' }), {
         flush: true, hint: plural(matches.length, 'table'),
         tools: h('button', { class: 'btn sm', onclick: () => { search.value = ''; search.dispatchEvent(new Event('input')); search.focus(); } }, 'Clear filter'),
       }));
@@ -167,7 +167,7 @@ export async function mount(ctx) {
         { label: 'Files', num: true, render: (t) => fmtNum(t.stats.files) },
         { label: 'Last commit', render: (t) => (t.stats.last_commit ? h('span', { class: 'nowrap', title: fmtTime(t.stats.last_commit, true) }, fmtAgo(t.stats.last_commit)) : h('span', { class: 'muted' }, 'never')) },
         { label: 'Comment', wide: true, render: (t) => (t.error ? h('span', { class: 'text-error' }, t.error) : h('span', { class: 'muted truncate' }, t.comment || '')) },
-      ], rows, { compact: true, zebra: true, empty: 'This schema has no tables yet.' }), { flush: true }));
+      ], rows, { records: true, compact: true, zebra: true, empty: 'This schema has no tables yet.' }), { flush: true }));
     }
 
   function summaryPane() {
@@ -188,8 +188,8 @@ export async function mount(ctx) {
         { label: 'Tables', num: true, render: (x) => String(x.tables.length) },
         { label: 'Rows', num: true, render: (x) => fmtNum(x.tables.some((t) => t.stats.rows != null) ? sum(x.tables, (t) => t.stats.rows || 0) : null) },
         { label: 'Size', num: true, render: (x) => fmtBytes(sum(x.tables, (t) => t.stats.bytes || 0)) },
-        { label: 'Comment', wide: true, render: (x) => h('span', { class: 'muted truncate' }, x.comment || '') },
-      ], schemas, { compact: true, zebra: true, empty: 'This lake holds no tables yet.' }), { flush: true, hint: 'pick one to see its tables' }));
+        schemas.some(entry => entry.comment) && { label: 'Comment', wide: true, render: (x) => h('span', { class: 'muted truncate' }, x.comment || '') },
+      ].filter(Boolean), schemas, { compact: true, zebra: true, empty: 'This lake holds no tables yet.' }), { flush: true, hint: 'pick one to see its tables' }));
   }
 
   // ---- load and paint ------------------------------------------------------

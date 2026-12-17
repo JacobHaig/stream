@@ -132,7 +132,7 @@ export async function mount(ctx) {
     ];
 
     const srcCols = [
-      { label: 'Source', render: (s) => h('div', null, h('div', { class: 'name' }, s.kind === 'table' && s.name.includes('.') ? h('a', { href: `#/table/${s.name.split('.').map(encodeURIComponent).join('/')}` }, s.name) : s.name), h('div', { class: 'sub mono' }, s.path || ''), s.error ? h('div', { class: 'sub mono', style: { color: 'var(--status-error-fg)', maxWidth: '520px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: s.error }, s.error) : null) },
+      { label: 'Source', render: (s) => h('div', null, h('div', { class: 'name' }, s.kind === 'table' && s.name.includes('.') ? h('a', { href: `#/table/${s.name.split('.').map(encodeURIComponent).join('/')}` }, s.name) : s.name), h('div', { class: 'sub mono' }, s.path || ''), s.error ? h('div', { class: 'sub text-error pipeline-reason', title: s.error }, s.error) : null) },
       { label: 'Kind', render: (s) => h('span', { class: 'chip kind kind-' + (s.kind === 'table' ? 'external' : 'source') }, s.kind === 'table' ? 'upstream table' : `files${s.format ? ' · ' + s.format : ''}`) },
       { label: 'Last check', render: (s) => whenCell(s.last_check) },
       { label: 'Last new input', render: (s) => whenCell(s.last_new_input) },
@@ -145,17 +145,17 @@ export async function mount(ctx) {
     const inspectorCard = panel && card('Data at a node', panel.el, { flush: true,
       hint: 'Inspect rows without writing data.' });
     const history = card('Run history', rail, { flush: true, hint: `${ups.length} shown` });
-    const sources = card('Sources', table(srcCols, p.sources, { empty: 'No sources.' }), { flush: true, hint: `total backlog ${fmtNum(sum(p.sources, (s) => Math.max(0, s.backlog || 0)))}${sum(p.sources, (s) => s.backlog_bytes || 0) ? ' · ' + fmtBytes(sum(p.sources, (s) => s.backlog_bytes || 0)) : ''}` });
+    const sources = card('Sources', table(srcCols, p.sources, { records: true, empty: 'No sources.' }), { flush: true, hint: `total backlog ${fmtNum(sum(p.sources, (s) => Math.max(0, s.backlog || 0)))}${sum(p.sources, (s) => s.backlog_bytes || 0) ? ' · ' + fmtBytes(sum(p.sources, (s) => s.backlog_bytes || 0)) : ''}` });
     const budget = budgetCard(p.budget);
-    const freshness = p.freshness && p.freshness.length ? card('Freshness', table(freshCols, p.freshness, { empty: 'No table declares a bound.' }), { flush: true, hint: 'declared bounds and what each table measures' }) : null;
-    const config = p.config ? card('Configuration', h('pre', { class: 'code' }, JSON.stringify(p.config, null, 2))) : null;
+    const freshness = p.freshness && p.freshness.length ? card('Freshness', table(freshCols, p.freshness, { records: true, empty: 'No table declares a bound.' }), { flush: true, hint: 'declared bounds and what each table measures' }) : null;
+    const config = p.config ? card('Configuration', h('pre', { class: 'code pipeline-config' }, JSON.stringify(p.config, null, 2))) : null;
     fill(el, head,
       alerts.length ? h('div', { class: 'stack', style: { marginBottom: 'var(--space-6)' } }, alerts) : null,
       kpis,
       jumps({ Summary: head, Graph: graphCard, Data: inspectorCard, Runs: history, Sources: sources, Budget: budget, Freshness: freshness, Configuration: config }),
       h('div', { class: 'stack' },
         graphCard, inspectorCard,
-        h('div', { class: 'grid g-side' },
+        h('div', { class: 'grid g-side run-trends' },
           h('div', { class: 'stack' }, card('Update duration', durChart), card('Rows added and removed', rowsChart)),
           history),
         sources, budget, freshness, config));

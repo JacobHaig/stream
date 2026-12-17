@@ -99,15 +99,15 @@ export async function mount(ctx) {
 
     const cols = [
       { label: 'Pipeline', render: (p) => h('div', null, h('div', { class: 'name' }, h('a', { href: '#/pipeline/' + encodeURIComponent(p.name) }, p.name)), h('div', { class: 'sub' }, p.origin === 'sql' ? p.path || 'SQL pipeline' : 'Go pipeline', p.upstreams.length ? ` · reads ${p.upstreams.join(', ')}` : '')) },
-      { label: 'State', render: (p) => h('div', null, stateBadge(p.state), p.error ? h('div', { class: 'sub', style: { color: 'var(--status-error-fg)', maxWidth: '220px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: p.error }, p.error) : p.waiting ? h('div', { class: 'sub', style: { maxWidth: '220px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: p.waiting }, p.waiting) : p.queued ? h('div', { class: 'sub', title: p.queued.reason }, 'queued ' + fmtAgo(p.queued.since)) : null) },
+      { label: 'State', render: (p) => h('div', null, stateBadge(p.state), p.error ? h('div', { class: 'sub text-error pipeline-reason', title: p.error }, p.error) : p.waiting ? h('div', { class: 'sub pipeline-reason', title: p.waiting }, p.waiting) : p.queued ? h('div', { class: 'sub', title: p.queued.reason }, 'queued ' + fmtAgo(p.queued.since)) : null) },
       { label: 'Trigger', render: (p) => h('div', null, h('div', null, triggerText(p.trigger)), h('div', { class: 'sub' }, p.current_update ? 'running now' : p.next_check ? 'next check ' + fmtIn(p.next_check) : p.trigger?.kind === 'manual' ? 'runs on demand' : '—')) },
       { label: 'Last update', render: (p) => { const u = p.current_update || p.last_update; return u ? h('div', null, h('div', { class: 'row' }, updateLink(p.name, u.id), stateBadge(u.state)), h('div', { class: 'sub' }, causeText(u.cause), ' · ', whenCell(u.started))) : h('span', { class: 'muted' }, 'never'); } },
       { label: 'Duration', num: true, render: (p) => { const u = p.current_update || p.last_update; return u ? (u.duration_ms == null && u.started ? h('span', { class: 'live-dur' }, fmtDur(now() - u.started) + '…') : fmtDur(u.duration_ms)) : '—'; } },
       { label: 'Rows per update', render: (p) => sparkline(p.history.map((u) => ({ v: u.rows ?? u.rows_added + u.rows_removed, color: stateColor(u.state), tip: `#${u.id} · ${u.state} · ${fmtNum(u.rows ?? 0)} rows · ${fmtDur(u.duration_ms)}` })), { kind: 'bar', width: 140, height: 26, slots: 20 }) },
       { label: 'Backlog', num: true, render: (p) => (p.backlog ? h('b', { style: { color: p.backlog > 5 ? 'var(--status-warning-fg)' : null } }, fmtNum(p.backlog)) : h('span', { class: 'muted' }, '0')) },
-      { label: 'Freshness', render: (p) => freshnessBadge(worstFreshness(p.freshness)) || h('span', { class: 'muted', title: 'this pipeline declares no freshness bound' }, '—') },
+      ps.some(p => p.freshness?.length) && { label: 'Freshness', render: (p) => freshnessBadge(worstFreshness(p.freshness)) || h('span', { class: 'muted', title: 'this pipeline declares no freshness bound' }, '—') },
       { label: 'Tables', num: true, render: (p) => (typeof p.tables === 'number' ? p.tables : (p.tables || []).length) },
-    ];
+    ].filter(Boolean);
     // The budget column is only there when a pipeline declares one: a
     // project with no budgets sees the dashboard it saw before.
     if (ps.some((p) => p.budget)) {
@@ -128,6 +128,7 @@ export async function mount(ctx) {
       const matches = ps.filter((pipeline) => pipeline.name.toLowerCase().includes(filter));
       const scroll = directory.firstElementChild?.scrollLeft || 0;
       fill(directory, table(cols, matches, {
+        records: true,
         onRow: (pipeline) => { location.hash = '#/pipeline/' + encodeURIComponent(pipeline.name); },
         empty: filter ? 'No pipelines match this name.' : 'No pipelines are registered.',
       }));
