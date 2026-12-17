@@ -15,8 +15,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/uhstray-io/stream/engine"
 	"github.com/uhstray-io/stream/inspect"
 	"github.com/uhstray-io/stream/internal/editor"
+	"github.com/uhstray-io/stream/internal/sqlproject"
 )
 
 // The editor endpoints serve the workspace editor: the node registry the
@@ -33,6 +35,7 @@ func (srv *Server) editorRoutes(mux *http.ServeMux, api func(string, func(http.R
 	api("GET /api/editor/pipelines", srv.handleEditorPipelines)
 	api("GET /api/editor/document/{pipeline}", srv.handleEditorDocument)
 	api("GET /api/editor/folders", srv.handleEditorFolders)
+	api("POST /api/editor/changes", srv.handleEditorChanges)
 	api("POST /api/editor/validate", srv.handleEditorValidate)
 	api("POST /api/editor/preview", srv.handleEditorPreview)
 	api("GET /api/editor/events", srv.handleEditorEvents)
@@ -49,8 +52,15 @@ func (srv *Server) editorProject() editor.Project {
 	return editor.Project{Root: srv.cfg.project}
 }
 
-func (srv *Server) editorOptions() editor.Options {
-	return editor.Options{Storage: srv.cfg.storage}
+func (srv *Server) editorOptions(name string) editor.Options {
+	options := editor.Options{Storage: srv.cfg.storage, Root: srv.cfg.project}
+	for _, spec := range srv.cfg.pipelines {
+		if pipeline, ok := spec.p.(*sqlproject.Pipeline); ok && pipeline.Name() == name {
+			options.Defaults = pipeline.Defaults
+			break
+		}
+	}
+	return options
 }
 
 // handleEditorCatalog serves the node registry and the function list. The
@@ -133,7 +143,46 @@ func (srv *Server) readEditorRequest(writer http.ResponseWriter, request *http.R
 		writeError(writer, http.StatusBadRequest, "the request has no document")
 		return nil, false
 	}
+	for _, node := range body.Document.Nodes {
+		if node == nil {
+			writeError(writer, http.StatusBadRequest, "the document contains a missing step")
+			return nil, false
+		}
+	}
 	return &body, true
+}
+
+func (srv *Server) handleEditorChanges(writer http.ResponseWriter, request *http.Request) {
+	body, valid := srv.readEditorRequest(writer, request)
+	if !valid {
+		return
+	}
+	name := body.Document.Pipeline
+	if !editor.ValidPipelineName(name) {
+		writeError(writer, http.StatusBadRequest, "choose a pipeline name before checking changes")
+		return
+	}
+	ctx := request.Context()
+	program, err := editor.CompileDraft(ctx, body.Document, srv.editorOptions(name))
+	if err != nil {
+		writeError(writer, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	changes, err := engine.PlanChange(ctx, srv.cfg.checkpoints, name, program)
+	if err != nil {
+		writeError(writer, http.StatusInternalServerError, "could not compare with the last checkpoint: "+err.Error())
+		return
+	}
+	type change struct {
+		Table    string          `json:"table"`
+		Decision engine.Decision `json:"decision"`
+		Reason   string          `json:"reason"`
+	}
+	report := make([]change, len(changes))
+	for index, item := range changes {
+		report[index] = change{item.Table, item.Decision, item.Reason}
+	}
+	writeJSON(writer, http.StatusOK, map[string]any{"changes": report})
 }
 
 func (srv *Server) handleEditorValidate(writer http.ResponseWriter, request *http.Request) {
@@ -141,7 +190,7 @@ func (srv *Server) handleEditorValidate(writer http.ResponseWriter, request *htt
 	if !valid {
 		return
 	}
-	result := editor.Validate(request.Context(), body.Document, srv.editorOptions())
+	result := editor.Validate(request.Context(), body.Document, srv.editorOptions(body.Document.Pipeline))
 	result.Generation = srv.editorNextGeneration()
 	srv.editorPublish("validated", map[string]any{
 		"pipeline": body.Document.Pipeline, "generation": result.Generation,
@@ -161,7 +210,7 @@ func (srv *Server) handleEditorPreview(writer http.ResponseWriter, request *http
 	if body.Limit > 0 && body.Limit <= maxInspectRows {
 		budget.Show = body.Limit
 	}
-	report, err := editor.PreviewNode(request.Context(), body.Document, body.Node, srv.editorOptions(), budget)
+	report, err := editor.PreviewNode(request.Context(), body.Document, body.Node, srv.editorOptions(body.Document.Pipeline), budget)
 	if err != nil {
 		writeError(writer, http.StatusBadRequest, err.Error())
 		return
@@ -204,7 +253,7 @@ func (srv *Server) handleEditorSave(writer http.ResponseWriter, request *http.Re
 	if !valid {
 		return
 	}
-	result := editor.Validate(request.Context(), body.Document, srv.editorOptions())
+	result := editor.Validate(request.Context(), body.Document, srv.editorOptions(body.Document.Pipeline))
 	if len(result.Problems) > 0 {
 		writeJSON(writer, http.StatusConflict, map[string]any{
 			"error": "this pipeline does not compile yet, so it was not saved", "problems": result.Problems})
