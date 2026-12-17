@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/uhstray-io/stream/inspect"
@@ -38,7 +39,10 @@ var DefaultPreviewBudget = PreviewBudget{Rows: 2000, Files: 8, MaxBytes: 8 << 20
 // the weights are there, and nothing was written.
 func PreviewNode(ctx context.Context, document *Document, nodeID string, options Options, budget PreviewBudget) (*inspect.Report, error) {
 	if budget.Rows <= 0 {
-		budget = DefaultPreviewBudget
+		budget.Rows = DefaultPreviewBudget.Rows
+	}
+	if budget.MaxBytes <= 0 {
+		budget.MaxBytes = DefaultPreviewBudget.MaxBytes
 	}
 	if budget.Files <= 0 {
 		budget.Files = DefaultPreviewBudget.Files
@@ -54,22 +58,14 @@ func PreviewNode(ctx context.Context, document *Document, nodeID string, options
 		return nil, fmt.Errorf("no step %s", nodeID)
 	}
 	sample := document.bounded(budget)
-	order, err := sample.Order()
-	if err != nil {
-		return nil, err
-	}
-	needed := sample.ancestorsOf(nodeID)
-	wanted := map[string]bool{}
-	for _, nodeID := range order {
-		if needed[nodeID] {
-			wanted[nodeID] = true
-		}
-	}
+	wanted := sample.ancestorsOf(nodeID)
 	generated, err := sample.Generate(Expanded, wanted)
 	if err != nil {
 		return nil, err
 	}
-	ctx = options.readContext(ctx)
+	ctx, cancel := context.WithTimeout(ctx, inspect.DefaultBudget.Timeout)
+	defer cancel()
+	ctx, sources := previewContext(options.readContext(ctx), sample, wanted, budget)
 	logical, err := options.plan(pipelineName(sample), generated)
 	if err != nil {
 		return nil, err
@@ -78,8 +74,51 @@ func PreviewNode(ctx context.Context, document *Document, nodeID string, options
 	if err != nil {
 		return nil, err
 	}
-	return inspect.Preview(ctx, logical, inspect.Options{Focus: focus, Budget: inspect.Budget{
+	report, err := inspect.Preview(ctx, logical, inspect.Options{Focus: focus, Budget: inspect.Budget{
 		Rows: budget.Rows, Bytes: budget.MaxBytes, Sample: budget.Show, Focus: budget.Show}})
+	if err != nil {
+		return nil, err
+	}
+	for index := range report.Sources {
+		read := &report.Sources[index]
+		if read.Error != "" {
+			return nil, fmt.Errorf("preview of %s: %s", read.Name, read.Error)
+		}
+		// Account for the schema sample too, even when the row limit
+		// stopped execution partway through the first file.
+		origin := report.Step(read.Node)
+		if origin == nil {
+			continue
+		}
+		node := sample.Lookup(origin.Table)
+		if node == nil {
+			continue
+		}
+		if source := sources[node.Field("folder")]; source != nil {
+			read.Files = len(source.files)
+			read.Bytes = 0
+			for _, file := range source.files {
+				read.Bytes += file.Size
+			}
+			if source.truncated {
+				read.Truncated = true
+				report.Warnings = append(report.Warnings, "The file or byte limit stopped the preview before the next file.")
+			}
+		}
+	}
+	// The inspector compares only this step and its direct inputs. Keep
+	// counts elsewhere without sending another row set per ancestor.
+	focused := report.Step(report.Focus)
+	for index := range report.Steps {
+		step := &report.Steps[index]
+		if step != focused {
+			step.Profiles = nil
+			if !slices.Contains(focused.Inputs, step.Node) {
+				step.Sample = nil
+			}
+		}
+	}
+	return report, nil
 }
 
 // focusNode is the operator a step of the document became. A step is a
