@@ -51,7 +51,9 @@ no table data.
 - **Cost to weigh.** Correcting the file in place does not recover. The
   planned epoch keeps the old size and tag, so the run retries three times
   and fails with `changed after it was planned`. Deleting the file fails
-  too. That message does not mention a full refresh, which is what works.
+  too. Both messages now explain how to retry with the original file or
+  rebuild using corrected input. Preserve input history first. A full
+  refresh rebuilds from the remaining files only.
 - Not covered: admission history after log cleanup, which is still the open
   decision in the [provenance plan](2026-12-16-quarantine-provenance.md).
 
@@ -74,7 +76,10 @@ no table data.
   now requires refusal before data or checkpoint writes and a successful
   commit with `unachievable: warn`. `server.FromConfig` also checks
   upstream declarations and effective triggers. One-shot `stream run`
-  has no schedule. Live replacements remain outside this startup check.
+  has no schedule. Configured deployments also check unchanged downstream
+  consumers. A refusal restores SQL and layout, queues no update and
+  leaves the running definition in place. Explicit warning mode permits
+  deployment and restart.
 
 **ADR-0025, one file is one epoch.**
 - A 600-row file is read in 4 KiB pieces, and its last record breaks the

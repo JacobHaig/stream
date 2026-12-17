@@ -644,6 +644,11 @@ Set `unachievable: warn` to log a warning and allow startup instead.
 Declarations still need a supported measure and a `warn_after` earlier
 than `error_after`. One-shot `stream run` has no schedule to check.
 
+When you deploy an edit, the configured service checks the proposed
+pipeline and downstream tables before swapping definitions. If the
+check fails, the editor restores the saved SQL and layout and the
+previous definition stays live.
+
 **What the service does.** A wall-clock checker measures every declared
 table on its own timer, whether or not updates run, so a stalled, paused
 or failing pipeline is still checked. Each level change writes exactly one
