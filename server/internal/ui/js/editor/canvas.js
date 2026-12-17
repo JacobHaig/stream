@@ -164,7 +164,9 @@ export function createCanvas(host, doc, handlers) {
     const kind = kindOf(node.kind) || { label: node.kind };
     parts.group.setAttribute('transform', `translate(${node.position.x} ${node.position.y})`);
     parts.title.textContent = kind.label;
-    parts.detail.textContent = clip(summary(node), 26);
+    const table = handlers.tableLabel?.(node);
+    const detail = table ?? summary(node);
+    parts.detail.textContent = table?.length > 26 ? '…' + table.slice(-25) : clip(detail, 26);
     const found = state.validation && state.validation.nodes[node.id];
     const problem = problems.get(node.id)?.[0];
     const classes = ['ed-node'];
@@ -194,11 +196,11 @@ export function createCanvas(host, doc, handlers) {
     } else {
       parts.badge.textContent = '';
     }
-    parts.group.setAttribute('aria-label', ariaLabel(node, kind, found, problem));
+    parts.group.setAttribute('aria-label', ariaLabel(node, kind, detail, found, problem));
   }
 
-  function ariaLabel(node, kind, found, problem) {
-    const parts = [kind.label, summary(node)];
+  function ariaLabel(node, kind, detail, found, problem) {
+    const parts = [kind.label, detail];
     if (problem) parts.push(...problems.get(node.id).map(issue => issue.message));
     else if (found && found.state === 'ok') parts.push(found.columns.length + ' columns out');
     else if (found?.state === 'waiting') parts.push('waiting for input');

@@ -10,7 +10,7 @@ import { h, clear, debounce } from '../util.js';
 import * as api from '../api.js';
 import { confirmDialog, highlightSQL, icon, toast } from '../components.js';
 import { NODE_WIDTH, NODE_HEIGHT, setCatalog, kinds, nodeById, kindOf, editable, summary } from '../editor/model.js';
-import { sourcePicker } from '../editor/sources.js';
+import { sourcePicker, tableInventory } from '../editor/sources.js';
 import { commands } from '../editor/commands.js';
 import { createCanvas } from '../editor/canvas.js';
 import { reviewConflict } from '../editor/conflicts.js';
@@ -194,7 +194,14 @@ export async function mount(ctx) {
 
   // ---- canvas and panel ----------------------------------------------
 
+  const tables = tableInventory(pipeline, () => {
+    for (const node of canvas.state.doc.nodes) {
+      if (node.kind === 'read_table') canvas.drawNode(node);
+    }
+    panel.refreshTableLabel();
+  });
   const canvas = createCanvas(stage, document, {
+    tableLabel: tables.label,
     onStatus: say,
     onChange(what) { say(what); schedule(); },
     onSelect(id) { panel.show(id ? nodeById(canvas.state.doc, id) : null, lastResult); },
@@ -213,6 +220,7 @@ export async function mount(ctx) {
   }
 
   const panel = createPanel(panelHost, {
+    tableLabel: tables.label,
     onSource: editing => openSources({ editing, mode: sourceModes.get(editing.kind) }),
     onField,
     onPreview(id) { preview(id); },
@@ -232,6 +240,7 @@ export async function mount(ctx) {
   function openSources(options) {
     canvas.arm(null);
     sourcePicker(el, pipeline, {
+      onTables: tables.replace,
       output: name => canvas.state.doc.nodes.find(node => kindOf(node.kind)?.group === 'sink' &&
         node.fields.name?.trim().toLowerCase() === name.toLowerCase()),
       focus(node) {
@@ -441,7 +450,7 @@ export async function mount(ctx) {
   function stepName(step) {
     const kind = step && kindOf(step.kind);
     if (!kind) return null;
-    const said = summary(step);
+    const said = tables.label(step) ?? summary(step);
     return kind.label + ': ' + (said.length > 40 ? '…' + said.slice(-39) : said);
   }
 
@@ -490,6 +499,7 @@ export async function mount(ctx) {
         lastResult = null;
         clear(sqlBox);
         canvas.setDocument(next);
+        tables.refresh(next);
         canvas.select(nodeById(next, selected)?.id || null);
         if (!canvas.state.selected) canvas.home();
         schedule();
@@ -599,6 +609,7 @@ export async function mount(ctx) {
     });
   }
 
+  tables.refresh(document);
   validate();
   const search = ctx.query?.get('source');
   if (browse && search) requestAnimationFrame(() => {
@@ -612,6 +623,7 @@ export async function mount(ctx) {
       window.removeEventListener('beforeunload', warnBeforeLeaving);
       window.removeEventListener('keydown', shortcut);
       validation?.abort();
+      tables.destroy();
       canvas.destroy();
       rows.destroy();
       changes.destroy();

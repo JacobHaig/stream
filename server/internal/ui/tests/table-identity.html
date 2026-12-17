@@ -1,0 +1,131 @@
+<!doctype html>
+<!-- Serve server/internal/ui and open /tests/table-identity.html. -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Table identity</title>
+<link rel="stylesheet" href="../app.css">
+<div class="app">
+  <div class="main">
+    <header class="topbar" id="result">Checking…</header>
+    <main class="content"></main>
+  </div>
+</div>
+<script type="module">
+import { mount } from '../js/pages/editor.js';
+
+const find = selector => document.querySelector(selector);
+const pipeline = 'daily sales';
+const root = '/a/long/storage/prefix/that/hides/the/table/';
+const tables = ['ingest', 'archive', 'sales'].map(schema => ({
+  catalog: 'main', schema, name: 'orders', location: root + schema + '/orders',
+  same_pipeline: schema === 'sales', type: 'Streaming table',
+}));
+const missing = root + 'other/orders';
+const kinds = [
+  { name: 'read_table', label: 'Read table', group: 'source', inputs: [], outputs: [{ name: 'rows' }],
+    summary: '{location}', fields: [{ name: 'location', label: 'Table', type: 'catalog_table', required: true }] },
+  { name: 'materialized_view', label: 'View', group: 'sink', inputs: [], outputs: [], fields: [] },
+];
+let saved = { schema_version: 1, pipeline, edges: [], nodes: [
+  { id: 'source', kind: 'read_table', fields: { location: tables[0].location }, position: { x: 0, y: 0 } },
+  { id: 'other', kind: 'read_table', fields: { location: missing }, position: { x: 0, y: 110 } },
+  { id: 'output', kind: 'materialized_view', fields: { name: 'orders' }, position: { x: 0, y: 220 } },
+] };
+let draft;
+let delayed;
+window.EventSource = class extends EventTarget { close() {} };
+window.fetch = async (url, options) => {
+  switch (url) {
+    case '/api/editor/catalog': return Response.json({ editable: true, kinds });
+    case '/api/editor/document/daily%20sales': return Response.json(saved);
+    case '/api/editor/sources?pipeline=daily%20sales':
+      if (delayed) return delayed;
+      return Response.json({ tables, connectors: [{ id: 'catalog', available: true, label: 'Catalog' }] });
+    case '/api/editor/validate':
+      draft = JSON.parse(options.body).document;
+      return Response.json({ nodes: {}, problems: [], sql: '', took_ms: 1 });
+    case '/api/editor/save':
+      saved = JSON.parse(options.body).document;
+      return Response.json({ revision: '2', path: 'sales.sql', sql: '' });
+    default: throw Error('Unexpected request ' + url);
+  }
+};
+
+function check(condition, message) { if (!condition) throw Error(message); }
+async function until(test) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (test()) return;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  throw Error('Timed out waiting for ' + test);
+}
+async function openEditor() {
+  const page = await mount({ args: { pipeline }, query: new URLSearchParams(), setCrumbs() {} });
+  find('main').replaceChildren(page.el);
+  await until(() => find('[data-node=source]') && find('#ed-health').textContent.includes('valid'));
+  find('[data-node=source]').focus();
+  return page;
+}
+const card = () => find('[data-node=source] .ed-detail').textContent;
+const field = () => find('#ed-field-location');
+async function choose() {
+  find('.ed-form button').click();
+  await until(() => find('dialog[open] .ed-table-list'));
+  return find('dialog[open] .ed-table-list');
+}
+
+async function run() {
+  const page = await openEditor();
+  await until(() => card() === 'main.ingest.orders');
+  check(field().value === card() && find('[data-node=source]').getAttribute('aria-label').includes(card()), 'Initial identity');
+  find('.ed-form summary').click();
+  check(find('.ed-form details[open] code').textContent === tables[0].location, 'Full path');
+  const list = await choose();
+  check(list.querySelector('[aria-current=true] b').textContent === card(), 'Wrong current table');
+  check(!list.textContent.includes('main.sales') && !list.textContent.includes('Focus output'), 'Replacement offered navigation');
+  list.querySelector('[aria-label="Use table main.archive.orders"]').click();
+  await until(() => draft.nodes[0].fields.location === tables[1].location);
+  check(card() === 'main.archive.orders' && field().value === card(), 'Replacement');
+  find('#ed-undo-btn').click();
+  check(card() === 'main.ingest.orders' && field().value === card(), 'Undo');
+  find('#ed-redo-btn').click();
+  check(card() === 'main.archive.orders' && field().value === card(), 'Redo');
+  find('.ed-form summary').click();
+  await until(() => find('#ed-health').textContent.includes('valid'));
+  check(find('.ed-form details[open] code')?.textContent === tables[1].location, 'Validation closed the path');
+  field().dispatchEvent(new Event('change'));
+  find('[data-node=other]').focus();
+  check(field().value.endsWith('other/orders') && find('[data-node=other] .ed-detail').textContent === field().value, 'Path tail');
+  check(find('.ed-form code').textContent === missing && !(await choose()).querySelector('[aria-current]'), 'Guessed identity');
+  check(find('dialog[open]').textContent.includes('other/orders'), 'Missing current path');
+  find('dialog[open]').close();
+  const expected = structuredClone(saved);
+  expected.nodes[0].fields.location = tables[1].location;
+  find('#ed-save-btn').click();
+  await until(() => find('#ed-status').textContent.includes('Saved'));
+  check(JSON.stringify(saved) === JSON.stringify(expected), 'Display data leaked into save');
+  page.destroy();
+
+  let finish;
+  delayed = new Promise(resolve => { finish = resolve; });
+  const reopened = await openEditor();
+  check(card().endsWith('archive/orders'), 'Loading fallback');
+  delayed = null;
+  tables[1].schema = 'history';
+  find('.ed-form summary').click();
+  find('.ed-form button').focus();
+  const refreshed = await choose();
+  check(refreshed.querySelector('[aria-current=true] b').textContent === 'main.history.orders', 'Stale picker');
+  find('dialog[open]').close();
+  finish(Response.json({ tables: [] }));
+  await new Promise(requestAnimationFrame);
+  check(card() === 'main.history.orders' && field().value === card(), 'Stale response replaced current name');
+  check(find('.ed-form details[open]') && document.activeElement === find('.ed-form button'), 'Lost path or focus on refresh');
+  check(JSON.stringify(draft) === JSON.stringify(expected), 'Display data leaked into validation');
+  find('#ed-add-source').click();
+  await until(() => find('dialog[open] [aria-label="Focus output main.sales.orders"]'));
+  reopened.destroy();
+}
+run().then(() => { find('#result').textContent = 'Passed'; })
+  .catch(error => { find('#result').textContent = error.message; throw error; });
+</script>

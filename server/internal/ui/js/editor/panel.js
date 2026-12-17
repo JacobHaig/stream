@@ -163,6 +163,12 @@ export function createPanel(host, handlers) {
       });
       row = built.el;
       input = built.input;
+    } else if (spec.type === 'catalog_table') {
+      const path = node.fields[spec.name] || '';
+      input = h('output', { tabindex: '0', title: path }, handlers.tableLabel(node));
+      row = fieldRowOf(label, input, { help: spec.help, error: problem && problem.message });
+      if (path) row.append(h('details', null, h('summary', null, 'Full path'), h('code', null, path)));
+      row.append(h('button', { class: 'btn', onclick: () => handlers.onSource(node) }, choose));
     } else if (choose) {
       const manual = spec.type === 'manual_csv';
       input = h(manual ? 'textarea' : 'input', { class: 'input', readonly: true, rows: manual ? 4 : null });
@@ -202,9 +208,11 @@ export function createPanel(host, handlers) {
     // Dropping a step selects it before the previous input loses focus.
     // Send even the final change to the input's owner. The canvas ignores
     // events for steps that have since been removed.
-    const update = () => handlers.onField(input.dataset.owner, spec.name, input.value);
-    input.addEventListener('input', update, { signal: fields.signal });
-    input.addEventListener('change', update, { signal: fields.signal });
+    if (spec.type !== 'catalog_table') {
+      const update = () => handlers.onField(input.dataset.owner, spec.name, input.value);
+      input.addEventListener('input', update, { signal: fields.signal });
+      input.addEventListener('change', update, { signal: fields.signal });
+    }
     // Escape first shuts an open suggestion list, and only from a field
     // with nothing open goes back to the canvas. This listener is added
     // before the list's own, so it sees the list as it was.
@@ -399,7 +407,16 @@ export function createPanel(host, handlers) {
   }
 
   return {
+    refreshTableLabel() {
+      // Keep the full path open and preserve the picker's return focus.
+      const display = host.querySelector('output#ed-field-location');
+      if (display) display.value = handlers.tableLabel(node);
+    },
     show(nextNode, nextResult) {
+      // Validation can finish while the user is inspecting a table path.
+      const keepPath = nextNode?.kind === 'read_table' && nextNode.id === node?.id &&
+        host.querySelector('output#ed-field-location')?.title === nextNode.fields.location &&
+        host.querySelector('.ed-form details[open]');
       if (nextNode?.id !== node?.id) {
         browsing = null;
         host.scrollTop = 0;
@@ -408,6 +425,7 @@ export function createPanel(host, handlers) {
       result = nextResult;
       problems = (nextResult && nextResult.problems) || [];
       draw();
+      if (keepPath) host.querySelector('.ed-form details').open = true;
     },
     focusFirstField() {
       const first = host.querySelector('.ed-form [data-owner]');

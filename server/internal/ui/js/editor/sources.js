@@ -6,6 +6,50 @@ import { field, typeTag } from '../components.js';
 import { manualData } from './manual.js';
 import { kindOf } from './model.js';
 
+const loadSources = (pipeline, signal) =>
+  api.get('/api/editor/sources?pipeline=' + encodeURIComponent(pipeline), { signal });
+const qualifiedName = table => [table.catalog, table.schema, table.name].join('.');
+const pathTail = path => path.length > 26 ? '…' + path.slice(-25) : path;
+
+// Keep names local to this editor. History and saved drafts contain only
+// the exact location checked by the server, even when the catalog changes.
+export function tableInventory(pipeline, changed) {
+  const names = new Map();
+  let pending;
+
+  function label(node) {
+    if (node.kind !== 'read_table') return;
+    const path = node.fields.location;
+    return names.get(path) || pathTail(path || '?');
+  }
+
+  function replace(tables) {
+    // A picker response supersedes a slower request from opening the draft.
+    pending?.abort();
+    names.clear();
+    for (const table of tables) {
+      if (table.location) names.set(table.location, qualifiedName(table));
+    }
+    changed();
+  }
+
+  async function refresh(doc) {
+    pending?.abort();
+    if (!doc.nodes.some(node => node.kind === 'read_table')) return;
+    pending = new AbortController();
+    const { signal } = pending;
+    let inventory;
+    try {
+      inventory = await loadSources(pipeline, signal);
+    } catch {
+      // The draft remains usable offline. The picker offers a retry.
+    }
+    if (!signal.aborted) replace(inventory?.tables || []);
+  }
+
+  return { label, replace, refresh, destroy: () => pending?.abort() };
+}
+
 export function sourcePicker(host, pipeline, actions, { mode = 'catalog', search = '', editing = null } = {}) {
   const headings = { manual: 'Edit manual data', catalog: 'Choose a table', kafka: 'Choose Kafka profile', delta: 'Change Delta folder' };
   const title = h('h3', { id: 'ed-source-title' }, editing ? headings[mode] : 'Add a source');
@@ -31,8 +75,7 @@ export function sourcePicker(host, pipeline, actions, { mode = 'catalog', search
   async function load() {
     fill(body, h('div', { role: 'status' }, 'Loading sources…'));
     try {
-      const data = await api.get('/api/editor/sources?pipeline=' + encodeURIComponent(pipeline),
-        { signal: controller.signal });
+      const data = await loadSources(pipeline, controller.signal);
       if (dialog.open && host.isConnected) render(data.tables || [], data.connectors || [], data.kafka_connections || []);
     } catch (error) {
       if (!dialog.open) return;
@@ -42,9 +85,10 @@ export function sourcePicker(host, pipeline, actions, { mode = 'catalog', search
   }
 
   function render(tables, connectors, profiles) {
+    actions.onTables(tables);
     const panes = {
       manual,
-      catalog: () => tableList(tables, search, actions.output, node => {
+      catalog: () => tableList(tables, search, editing, actions.output, node => {
         dialog.close();
         actions.focus(node);
       }, location => use('read_table', { location })),
@@ -85,7 +129,11 @@ export function sourcePicker(host, pipeline, actions, { mode = 'catalog', search
   }
 }
 
-function tableList(tables, initial, output, focus, select) {
+function tableList(inventory, initial, editing, output, focus, select) {
+  const tables = editing ? inventory.filter(table => !table.same_pipeline) : inventory;
+  const current = editing?.fields.location;
+  const unlisted = current && !tables.some(table => table.location === current);
+  const empty = editing ? 'No external tables available.' : 'No tables in this catalog yet.';
   const query = h('input', { class: 'input', type: 'search', placeholder: 'Table, schema or column', value: initial });
   const schemas = [...new Set(tables.map(table => table.catalog + '.' + table.schema))].sort();
   const schema = h('select', { class: 'select' }, h('option', { value: '' }, 'All schemas'),
@@ -100,17 +148,18 @@ function tableList(tables, initial, output, focus, select) {
         ((group + '.' + table.name).toLowerCase().includes(term) ||
           table.columns?.some(column => column.name.toLowerCase().includes(term)));
     });
-    count.textContent = !tables.length ? 'No tables in this catalog yet.' : !matches.length
+    count.textContent = !tables.length ? empty : !matches.length
       ? 'No matching tables. Try another name or schema.' : matches.length + (matches.length === 1 ? ' table' : ' tables');
     fill(list, matches.map(table => {
-      const name = [table.catalog, table.schema, table.name].join('.');
+      const name = qualifiedName(table);
       const columns = table.columns || [];
       const node = table.same_pipeline && output(table.name);
-      const action = table.same_pipeline
+      const isCurrent = current && table.location === current;
+      const action = isCurrent ? h('strong', null, 'Current table') : table.same_pipeline
         ? node && h('button', { class: 'btn sm', 'aria-label': 'Focus output ' + name, onclick: () => focus(node) }, 'Focus output')
         : table.location && h('button', { class: 'btn sm primary', 'aria-label': 'Use table ' + name,
             onclick: () => select(table.location) }, 'Use table');
-      return h('article', null,
+      return h('article', { 'aria-current': isCurrent ? 'true' : null },
         h('div', { class: 'row' }, h('div', { class: 'spacer' },
           h('b', null, name), h('div', { class: 'help' }, table.type, table.same_pipeline ? ' · This pipeline' : '')), action),
         table.same_pipeline ? h('div', { class: 'help' }, node
@@ -124,7 +173,9 @@ function tableList(tables, initial, output, focus, select) {
   query.addEventListener('input', draw);
   schema.addEventListener('change', draw);
   draw();
-  return h('div', null, h('div', { class: 'ed-source-filters' }, field('Search catalog', query), field('Schema', schema)), count, list);
+  return h('div', null,
+    unlisted ? h('p', { title: current }, 'Current path ', pathTail(current), ' is not listed.') : null,
+    h('div', { class: 'ed-source-filters' }, field('Search catalog', query), field('Schema', schema)), count, list);
 }
 
 // Search all columns but only build the chips for tables being inspected.
