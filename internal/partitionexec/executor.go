@@ -126,6 +126,10 @@ func (work Work) Busy() time.Duration { return work.Route + work.Collect + work.
 type Result struct {
 	Deltas []Delta // one for each table, in the order of Program.Tables
 	Work   []Work  // one for each partition
+	// What a Runner does around the partitions; an Executor leaves it zero.
+	Read   time.Duration // planning the epoch and reading the sources
+	Tables time.Duration // committing the deltas, one table after another
+	State  time.Duration // saving the state, and the commit record
 }
 
 // epoch is one epoch while it runs. Its slices are by node and slot: a slot's

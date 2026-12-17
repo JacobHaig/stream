@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/uhstray-io/stream/internal/crashfs"
+	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
@@ -311,7 +312,8 @@ func TestCheckpointOfAnother(t *testing.T) {
 	sources := newWorld(3, 2, 10)
 	store := crashfs.New()
 	pipeline := smaller(sources.pipeline(store.URL("lake")))
-	drain(t, openRunner(t, store, pipeline, mustEven(t, 4, 2)))
+	runner := openRunner(t, store, pipeline, mustEven(t, 4, 2))
+	drain(t, runner)
 	checkpoints, err := storage.Open(t.Context(), store.URL("checkpoints"))
 	if err != nil {
 		t.Fatal(err)
@@ -324,17 +326,34 @@ func TestCheckpointOfAnother(t *testing.T) {
 	if _, err := Open(t.Context(), other, checkpoints, mustEven(t, 4, 2)); !errors.Is(err, ErrCheckpoint) {
 		t.Errorf("another definition gave %v", err)
 	}
-	// A state file that is not whole is an error, not less state.
-	damaged := false
-	for key := range store.Objects() {
-		if name, inside := strings.CutPrefix(key, "checkpoints/"); inside && strings.HasPrefix(name, stateDir) && !damaged {
-			if err := checkpoints.Put(t.Context(), name, strings.NewReader("x")); err != nil {
-				t.Fatal(err)
+	// A state file that is not whole is an error, not less state. Only those
+	// that the last checkpoint names count: older ones are not read.
+	damaged := map[bool]int{}
+	for slot, nodes := range runner.executor.chains {
+		for node, files := range nodes {
+			for _, file := range files {
+				key := stateKey(file.Epoch, dataflow.NodeID(node), slot, file.Delta)
+				whole, err := readObject(t.Context(), checkpoints, key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := checkpoints.Put(t.Context(), key, strings.NewReader("x")); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := Open(t.Context(), pipeline, checkpoints, mustEven(t, 4, 2)); err == nil {
+					t.Errorf("the damaged state file %s was read", key)
+				}
+				if err := checkpoints.Put(t.Context(), key, bytes.NewReader(whole)); err != nil {
+					t.Fatal(err)
+				}
+				damaged[file.Delta]++
 			}
-			damaged = true
 		}
 	}
-	if _, err := Open(t.Context(), pipeline, checkpoints, mustEven(t, 4, 2)); !damaged || err == nil {
-		t.Errorf("a damaged state file gave %v", err)
+	if damaged[false] == 0 || damaged[true] == 0 {
+		t.Errorf("damaged %d full snapshots and %d changes, want some of each", damaged[false], damaged[true])
+	}
+	if _, err := Open(t.Context(), pipeline, checkpoints, mustEven(t, 4, 1)); err != nil {
+		t.Errorf("with every file whole again, Open gave %v", err)
 	}
 }

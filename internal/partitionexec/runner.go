@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/plan"
@@ -151,6 +152,7 @@ func (runner *Runner) RunEpoch(ctx context.Context) (*Result, error) {
 func (runner *Runner) runEpoch(ctx context.Context) (*Result, error) {
 	group := storage.NewSyncGroup()
 	ctx = group.Ordered(ctx)
+	began := time.Now()
 	planned, found, err := runner.plan(ctx)
 	if err != nil || !found {
 		return nil, err
@@ -177,15 +179,20 @@ func (runner *Runner) runEpoch(ctx context.Context) (*Result, error) {
 		}
 		batches[source.Name()] = batch
 	}
+	reading := time.Since(began)
 	result, err := runner.executor.Step(ctx, batches)
 	if err != nil {
 		return nil, err
 	}
+	result.Read = reading
+	began = time.Now()
 	for _, delta := range result.Deltas {
 		if _, _, err := runner.writers[delta.Table].CommitRows(ctx, planned.Epoch, delta.Schema, delta.Rows); err != nil {
 			return nil, err
 		}
 	}
+	result.Tables = time.Since(began)
+	began = time.Now()
 	if commit.State, err = runner.executor.save(ctx, runner.checkpoints, planned.Epoch); err != nil {
 		return nil, err
 	}
@@ -201,6 +208,7 @@ func (runner *Runner) runEpoch(ctx context.Context) (*Result, error) {
 	if err := group.Flush(ctx); err != nil {
 		return nil, err
 	}
+	result.State = time.Since(began)
 	runner.epoch, runner.offsets = planned.Epoch, commit.Offsets
 	return result, nil
 }
