@@ -1157,11 +1157,15 @@ func (r *runner) latest(ctx context.Context) ([][]byte, error) {
 	return ends, nil
 }
 
-func (r *runner) hook(p hookPoint, epoch uint64) error {
-	if r.e.cfg.hook == nil {
+func (run *runner) hook(point hookPoint, epoch uint64) error {
+	return run.e.hook(run.def.name, point, epoch)
+}
+
+func (engine *Engine) hook(pipeline string, point hookPoint, epoch uint64) error {
+	if engine.cfg.hook == nil {
 		return nil
 	}
-	return r.e.cfg.hook(r.def.name, p, epoch)
+	return engine.cfg.hook(pipeline, point, epoch)
 }
 
 // execute runs one attempt of an epoch with a written plan: read, run the

@@ -120,6 +120,16 @@
 // being committed. ReadCheckpoint reads a pipeline's checkpoints without
 // running it.
 //
+// Replace gives such an engine a new definition for one pipeline, without
+// a restart and without stopping the other pipelines. It waits for the
+// running update of the pipeline and of those before and after it, checks
+// the definition, and puts it in place; if anything is wrong, the old one
+// stays.
+// It runs nothing and writes nothing: the next update starts from the
+// checkpoints and decides per table, as a new process would. A crash after
+// that is recovered by a process that has the new definition. To one
+// that still has the old definition it is a change of definition back.
+//
 // A cancel (of Run's or RunPipeline's context) stops a pipeline between
 // steps: reading and computing stop at once, and the epoch is replayed
 // later; the commit of an epoch (tables, sinks, state, commit record),

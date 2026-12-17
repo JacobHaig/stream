@@ -90,7 +90,7 @@ func (run *runner) tracker(ctx context.Context) (*budget.Tracker, error) {
 	declared := run.def.budget
 	tracker := budget.NewTracker(declared)
 	if !tracker.Active() {
-		run.budgets = tracker
+		run.setBudgets(tracker)
 		return tracker, nil
 	}
 	reader := &EventReader{bucket: run.ckpt.b, pipeline: run.def.name, log: run.log}
@@ -100,8 +100,16 @@ func (run *runner) tracker(ctx context.Context) (*budget.Tracker, error) {
 	// The declaration may have been raised since the pause was written. A
 	// pipeline whose usage now fits its budget is not held by it.
 	tracker.Reconcile()
-	run.budgets = tracker
+	run.setBudgets(tracker)
 	return tracker, nil
+}
+
+// setBudgets changes the tracker under the engine's lock, because
+// BudgetStatus reads it without the pipeline's turn.
+func (run *runner) setBudgets(tracker *budget.Tracker) {
+	run.e.mu.Lock()
+	defer run.e.mu.Unlock()
+	run.budgets = tracker
 }
 
 // replayBudget folds one event of the log into a tracker being rebuilt.
@@ -398,16 +406,15 @@ func ReadBudgetState(ctx context.Context, checkpointsURL, pipeline string, decla
 // pipeline with no budget or one that has not run yet.
 func (engine *Engine) BudgetStatus(name string) []budget.Status {
 	engine.mu.Lock()
-	live := engine.live
+	var tracker *budget.Tracker
+	if engine.live != nil && engine.live.runners[name] != nil {
+		tracker = engine.live.runners[name].r.budgets
+	}
 	engine.mu.Unlock()
-	if live == nil {
+	if tracker == nil {
 		return nil
 	}
-	runner := live.runners[name]
-	if runner == nil || runner.r.budgets == nil {
-		return nil
-	}
-	return runner.r.budgets.Status(time.Now().UTC())
+	return tracker.Status(time.Now().UTC())
 }
 
 // ResumeBudget lets a pipeline a budget paused or failed run again, and

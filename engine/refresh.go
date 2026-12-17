@@ -76,13 +76,8 @@ func planRefresh(ctx context.Context, buckets map[string]storage.Bucket, defs []
 			errs = append(errs, fmt.Errorf("engine: %w", err))
 			continue
 		}
-		for _, t := range sh.tables {
-			for _, k := range t.sinks {
-				if k.reset == nil {
-					errs = append(errs, fmt.Errorf("engine: full refresh of pipeline %s (%s): table %s: sink %s cannot be reset: implement stream.ResettableSink",
-						d.name, cause[d.name], t.name, k.name))
-				}
-			}
+		for _, failure := range unresettable(d.name, cause[d.name], sh) {
+			errs = append(errs, fmt.Errorf("engine: %w", failure))
 		}
 	}
 	if len(errs) > 0 {
@@ -110,6 +105,21 @@ func planRefresh(ctx context.Context, buckets map[string]storage.Bucket, defs []
 		markers[d.name] = m
 	}
 	return markers, nil
+}
+
+// unresettable returns an error for every sink that keeps the pipeline from
+// being refreshed.
+func unresettable(name, cause string, shape shape) []error {
+	var errs []error
+	for _, table := range shape.tables {
+		for _, sink := range table.sinks {
+			if sink.reset == nil {
+				errs = append(errs, fmt.Errorf("full refresh of pipeline %s (%s): table %s: sink %s cannot be reset: implement stream.ResettableSink",
+					name, cause, table.name, sink.name))
+			}
+		}
+	}
+	return errs
 }
 
 // waitRefreshes waits until every upstream that is refreshed in this Run
@@ -186,7 +196,9 @@ func (r *runner) fullRefresh(ctx context.Context, sh shape) error {
 		return fmt.Errorf("full refresh: %w", err)
 	}
 	if r.def.fullRefresh {
+		r.e.mu.Lock()
 		r.def.refreshed = true // FullRefresh applies to one Run only
+		r.e.mu.Unlock()
 	}
 	r.refresh = nil
 	r.refreshCause, r.refreshedAt = m.Cause, m.Base

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/uhstray-io/stream/storage"
@@ -63,12 +65,11 @@ type UpdateResult struct {
 
 // live is the state of an engine that runs updates with RunPipeline.
 type live struct {
-	upstreams map[string][]string
-	order     []string // pipelines in dependency order, upstreams first
-	buckets   map[string]storage.Bucket
-	runners   map[string]*liveRunner
-	sem       chan struct{}
-	runID     string
+	topo    *topology // guarded by Engine.mu
+	buckets map[string]storage.Bucket
+	runners map[string]*liveRunner
+	sem     chan struct{}
+	runID   string
 
 	stop       context.Context // canceled by Stop
 	stopCancel context.CancelCauseFunc
@@ -83,6 +84,8 @@ type live struct {
 
 // liveRunner is a pipeline's runner kept between updates.
 type liveRunner struct {
+	// r belongs to whoever holds the turn, its definition too: Replace
+	// changes it.
 	r *runner
 	// turn is held by the running update (and briefly by others that wait
 	// for it): updates of one pipeline run one at a time.
@@ -127,8 +130,9 @@ func (e *Engine) hardContext() context.Context {
 // StateStopped and the context's error.
 //
 // The first RunPipeline checks the whole set of pipelines, as Run does;
-// after it, Add and Run return an error. It also takes the checkpoint
-// location, as Run does, and the engine holds it until Stop: if another
+// after it, Add and Run return an error, and Replace changes a pipeline.
+// It also takes the checkpoint location, as Run does, and the engine holds
+// it until Stop: if another
 // engine holds it, RunPipeline returns ErrCheckpointsInUse and the next
 // call tries again. RunPipeline returns the error of
 // a failed update; the result has the outcome either way.
@@ -139,53 +143,80 @@ func (e *Engine) RunPipeline(ctx context.Context, name string, opts RunOptions) 
 		return res, err
 	}
 	defer e.leave()
-	// The update stops when ctx is canceled or the engine is stopped, and
-	// opens storage with the pipeline's opener.
-	ctx, cancel := context.WithCancelCause(e.pipelineContext(ctx, lr.r.def))
+	// The update stops when ctx is canceled or the engine is stopped.
+	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	defer context.AfterFunc(l.stop, func() { cancel(context.Cause(l.stop)) })()
 
-	// Wait for the upstreams' running updates, without holding this
-	// pipeline: an upstream's full refresh takes the turns of its
-	// downstream pipelines.
-	for _, up := range l.upstreams[name] {
-		if err := takeTurn(ctx, l.runners[up]); err != nil {
-			return e.notRun(res, lr, err)
-		}
-		<-l.runners[up].turn
+	held, topo, err := e.updateTurns(ctx, l, name, opts.FullRefresh)
+	if err != nil {
+		return e.notRun(res, err)
 	}
-	if err := e.refreshPending(l, name); err != nil {
-		return e.notRun(res, lr, err)
-	}
-	if err := lr.r.hook(hookBeforeTurn, 0); err != nil {
-		return e.notRun(res, lr, err)
-	}
-	if err := takeTurn(ctx, lr); err != nil {
-		return e.notRun(res, lr, err)
-	}
-	defer func() { <-lr.turn }()
+	defer func() { held.release() }()
 	// Check again with the turn held: an upstream's full refresh may have
 	// been planned since. It sets the flags while it holds this
 	// pipeline's turn, and they stay set until its refresh is done, so
 	// now the check holds for the whole update.
-	if err := e.refreshPending(l, name); err != nil {
-		return e.notRun(res, lr, err)
+	if err := e.refreshPending(l, topo, name); err != nil {
+		return e.notRun(res, err)
 	}
+	// Storage is opened with the pipeline's opener, which the definition
+	// may bring.
+	ctx = e.pipelineContext(ctx, lr.r.def)
 	if opts.FullRefresh {
-		if err := e.planLiveRefresh(ctx, l, name); err != nil {
-			return e.notRun(res, lr, err)
+		if err := e.planLiveRefresh(ctx, l, topo, name); err != nil {
+			return e.notRun(res, err)
 		}
+		held = held.keep(lr)
 	}
 	return e.update(ctx, l, lr, opts)
 }
 
+// updateTurns waits until the pipeline may update and takes its turn, and
+// for a full refresh the turns of the pipelines downstream of it, so that
+// none reads a table that is dropped. It returns the topology it waited
+// for, which does not change while the turn is held.
+func (engine *Engine) updateTurns(ctx context.Context, group *live, name string, refresh bool) (turns, *topology, error) {
+	for {
+		topo := engine.topologyOf(group)
+		// Wait for the upstreams' running updates, without holding this
+		// pipeline: an upstream's full refresh takes the turns of its
+		// downstream pipelines.
+		for _, upstream := range topo.upstreams[name] {
+			if err := takeTurn(ctx, group.runners[upstream]); err != nil {
+				return nil, nil, err
+			}
+			<-group.runners[upstream].turn
+		}
+		if err := engine.refreshPending(group, topo, name); err != nil {
+			return nil, nil, err
+		}
+		if err := engine.hook(name, hookBeforeTurn, 0); err != nil {
+			return nil, nil, err
+		}
+		names := map[string]bool{name: true}
+		if refresh {
+			names = topo.downstream(name)
+		}
+		held, err := group.takeTurns(ctx, names, topo.defs)
+		if err != nil {
+			return nil, nil, err
+		}
+		now := engine.topologyOf(group)
+		if slices.Equal(topo.upstreams[name], now.upstreams[name]) && (!refresh || maps.Equal(names, now.downstream(name))) {
+			return held, now, nil
+		}
+		held.release() // a Replace changed what this pipeline waits for
+	}
+}
+
 // refreshPending returns ErrUpstreamRefreshPending if an upstream of name
 // has a full refresh that has not run.
-func (e *Engine) refreshPending(l *live, name string) error {
+func (e *Engine) refreshPending(l *live, topo *topology, name string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var pending []string
-	for _, up := range l.upstreams[name] {
+	for _, up := range topo.upstreams[name] {
 		if l.runners[up].refreshPending {
 			pending = append(pending, up)
 		}
@@ -207,7 +238,7 @@ func takeTurn(ctx context.Context, lr *liveRunner) error {
 }
 
 // notRun returns the result of an update that did not start.
-func (e *Engine) notRun(res UpdateResult, lr *liveRunner, err error) (UpdateResult, error) {
+func (e *Engine) notRun(res UpdateResult, err error) (UpdateResult, error) {
 	res.State = StateFailed
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrStopped) {
 		res.State = StateStopped
@@ -221,7 +252,7 @@ func (e *Engine) enter(ctx context.Context, name string) (*live, *liveRunner, er
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.running {
-		return nil, nil, errors.New("engine: RunPipeline: Run is running")
+		return nil, nil, errors.New("engine: Run is running: it and RunPipeline cannot serve the same engine")
 	}
 	if e.live == nil {
 		l, err := e.prepareLive(ctx)
@@ -284,7 +315,7 @@ func (e *Engine) prepareLive(ctx context.Context) (*live, error) {
 			hold.release(context.WithoutCancel(ctx))
 		}
 	}()
-	l := &live{upstreams: upstreams, buckets: map[string]storage.Bucket{}, runners: map[string]*liveRunner{},
+	l := &live{topo: &topology{defs: defs, upstreams: upstreams}, buckets: map[string]storage.Bucket{}, runners: map[string]*liveRunner{},
 		runID: newRunID(), hold: hold}
 	l.stop, l.stopCancel = context.WithCancelCause(context.Background())
 	l.hard, l.hardCancel = context.WithCancel(context.Background())
@@ -304,7 +335,6 @@ func (e *Engine) prepareLive(ctx context.Context) (*live, error) {
 		d.status.State = StatePending
 		d.status.LastError = nil
 	}
-	l.order = dependencyOrder(defs, upstreams)
 	// A FullRefresh option of Add, and markers left by a refresh that a
 	// crash interrupted, apply to the first updates.
 	markers, err := planRefresh(ctx, l.buckets, defs, upstreams, func(d *pipelineDef) bool { return d.fullRefresh && !d.refreshed })
@@ -325,71 +355,16 @@ func (e *Engine) prepareLive(ctx context.Context) (*live, error) {
 	return l, nil
 }
 
-// dependencyOrder returns the pipelines' names with every pipeline after
-// its upstreams (the DAG has no cycle).
-func dependencyOrder(defs []*pipelineDef, ups map[string][]string) []string {
-	var out []string
-	done := map[string]bool{}
-	var visit func(n string)
-	visit = func(n string) {
-		if done[n] {
-			return
-		}
-		done[n] = true
-		for _, up := range ups[n] {
-			visit(up)
-		}
-		out = append(out, n)
-	}
-	for _, d := range defs {
-		visit(d.name)
-	}
-	return out
-}
-
 // planLiveRefresh plans a full refresh of name and of the pipelines
-// downstream of it. It runs with name's turn held. It waits for the
-// running updates of the downstream pipelines (taking their turns, in
-// dependency order), so that none reads a table that is dropped.
-func (e *Engine) planLiveRefresh(ctx context.Context, l *live, name string) error {
-	downs := map[string]bool{name: true}
-	var held []*liveRunner
-	defer func() {
-		for _, lr := range held {
-			<-lr.turn
-		}
-	}()
-	for _, n := range l.order {
-		if n == name {
-			continue
-		}
-		for _, up := range l.upstreams[n] {
-			if downs[up] {
-				downs[n] = true
-			}
-		}
-		if downs[n] {
-			lr := l.runners[n]
-			if err := takeTurn(ctx, lr); err != nil {
-				return err
-			}
-			held = append(held, lr)
-		}
-	}
+// downstream of it, whose turns are all held.
+func (e *Engine) planLiveRefresh(ctx context.Context, l *live, topo *topology, name string) error {
 	// Plan over the cascade only: these are the runners whose turns are
-	// held (name's by the caller), so their fields can be written. Other
-	// pipelines with a refresh marker got it with its runner set (at
-	// prepareLive, or by the refresh that wrote it), and their updates may
-	// be running now.
-	e.mu.Lock()
-	var defs []*pipelineDef
-	for _, d := range e.defs {
-		if downs[d.name] {
-			defs = append(defs, d)
-		}
-	}
-	e.mu.Unlock()
-	markers, err := planRefresh(ctx, l.buckets, defs, l.upstreams, func(d *pipelineDef) bool { return d.name == name })
+	// held, so their fields can be written. Other pipelines with a refresh
+	// marker got it with its runner set (at prepareLive, or by the refresh
+	// that wrote it), and their updates may be running now.
+	cascade := topo.downstream(name)
+	defs := slices.DeleteFunc(slices.Clone(topo.defs), func(def *pipelineDef) bool { return !cascade[def.name] })
+	markers, err := planRefresh(ctx, l.buckets, defs, topo.upstreams, func(d *pipelineDef) bool { return d.name == name })
 	if err != nil {
 		return err
 	}

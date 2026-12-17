@@ -354,7 +354,7 @@ type pipelineDef struct {
 	fullRefresh bool
 	adoptTables bool
 	dependsOn   []string
-	refreshed   bool // the full refresh was done; only the running Run touches it
+	refreshed   bool // the full refresh was done; guarded by Engine.mu while the engine runs
 	// tablePolicies are the per-table maintenance policies set with
 	// ManageTable, over the engine's ManagedTables default.
 	tablePolicies map[string]table.Policy
@@ -387,7 +387,7 @@ func (e *Engine) Add(p Pipeline, trigger Trigger, opts ...PipelineOption) error 
 }
 
 func (e *Engine) add(p Pipeline, trigger Trigger, opts []PipelineOption) error {
-	if p == nil || reflect.ValueOf(p).Kind() == reflect.Pointer && reflect.ValueOf(p).IsNil() {
+	if isNil(p) {
 		return errors.New("engine: Add: nil pipeline")
 	}
 	d := &pipelineDef{name: p.Name(), p: p, trigger: trigger}
@@ -397,21 +397,12 @@ func (e *Engine) add(p Pipeline, trigger Trigger, opts []PipelineOption) error {
 	if trigger.continuous && trigger.interval <= 0 {
 		return fmt.Errorf("engine: pipeline %s: Continuous interval must be positive, got %s", d.name, trigger.interval)
 	}
-	if err := check(p); err != nil {
+	if err := d.resolve(e.cfg.lineage); err != nil {
 		return fmt.Errorf("engine: %w", err)
 	}
-	d.budget = budgetOf(p, d)
-	if err := d.budget.Validate(); err != nil {
-		return fmt.Errorf("engine: pipeline %s: %w", d.name, err)
-	}
-	d.lineage = lineageOf(p, d, e.cfg.lineage)
 	sh, err := shapeOf(p)
 	if err != nil {
 		return fmt.Errorf("engine: %w", err)
-	}
-	var tables []TableStatus
-	for _, t := range sh.tables {
-		tables = append(tables, TableStatus{Name: t.name, Location: t.location})
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -421,9 +412,28 @@ func (e *Engine) add(p Pipeline, trigger Trigger, opts []PipelineOption) error {
 	if _, ok := e.byName[d.name]; ok {
 		return fmt.Errorf("engine: pipeline %s added twice", d.name)
 	}
-	d.status = Status{Pipeline: d.name, Trigger: trigger.String(), State: StatePending, Tables: tables}
+	d.status = Status{Pipeline: d.name, Trigger: trigger.String(), State: StatePending}
+	d.status.describe(sh)
 	e.defs = append(e.defs, d)
 	e.byName[d.name] = d
+	return nil
+}
+
+func isNil(pipeline Pipeline) bool {
+	return pipeline == nil || reflect.ValueOf(pipeline).Kind() == reflect.Pointer && reflect.ValueOf(pipeline).IsNil()
+}
+
+// resolve checks the definition and works out the settings it may bring,
+// where no option of Add gave them.
+func (def *pipelineDef) resolve(lineageDefault bool) error {
+	if err := check(def.p); err != nil {
+		return err
+	}
+	def.budget = budgetOf(def.p, def)
+	if err := def.budget.Validate(); err != nil {
+		return fmt.Errorf("pipeline %s: %w", def.name, err)
+	}
+	def.lineage = lineageOf(def.p, def, lineageDefault)
 	return nil
 }
 
