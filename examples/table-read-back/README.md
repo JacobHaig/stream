@@ -21,7 +21,7 @@ it.
 | Call | What it returns |
 |---|---|
 | `stream.ReadSnapshot(ctx, loc)` | the rows and schema now; `Lines()` prints them |
-| `table.RowPreview(ctx, loc, n)` | the first `n` rows, the total, and the version they were read at |
+| `table.Read(ctx, loc, table.Limit(n))` | the first `n` rows, the total, and the version they were read at |
 | `table.Log(ctx, loc)` | one commit per version: rows added and removed, rows in all, the pipeline and epoch that wrote it |
 | `table.SchemaHistory(ctx, loc)` | each schema, the version it started at, and how it changed |
 | `table.Rows(name, loc)` | the change feed: `Latest` gives an offset, `Read(from, to)` the changes in between |

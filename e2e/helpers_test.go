@@ -57,17 +57,17 @@ func testLogger(t *testing.T) *slog.Logger {
 // from stream.Snapshot, so that the tests check it.
 func tableRows(t *testing.T, location string) []string {
 	t.Helper()
-	schema, batch, err := table.RowSnapshot(t.Context(), location)
+	snapshot, err := table.Read(t.Context(), location)
 	if err != nil {
 		t.Fatalf("read %s: %v", location, err)
 	}
 	var lines []string
-	for _, c := range batch {
+	for _, c := range snapshot.Rows {
 		if c.Weight < 1 {
 			t.Fatalf("%s: row with weight %d", location, c.Weight)
 		}
 		for range c.Weight {
-			lines = append(lines, rowText(schema, c.Row))
+			lines = append(lines, rowText(snapshot.Schema, c.Row))
 		}
 	}
 	slices.Sort(lines)

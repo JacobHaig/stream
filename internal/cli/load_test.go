@@ -115,12 +115,12 @@ func TestCrossPipelineNameUsesTableLocation(t *testing.T) {
 	if err := e.Run(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	_, rows, err := table.RowSnapshot(t.Context(), pr.tableLocation("archived"))
+	snapshot, err := table.Read(t.Context(), pr.tableLocation("archived"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 1 || rows[0].Row.Get(0).Int() != 3 {
-		t.Fatalf("archived = %v, want one row n=3 (read from %s)", rows, custom)
+	if len(snapshot.Rows) != 1 || snapshot.Rows[0].Row.Get(0).Int() != 3 {
+		t.Fatalf("archived = %v, want one row n=3 (read from %s)", snapshot.Rows, custom)
 	}
 }
 

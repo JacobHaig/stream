@@ -39,11 +39,11 @@ func TestRowChangesAtEpoch(t *testing.T) {
 		// A crash left a table write ahead of the pipeline's checkpoint.
 		commitRows(t, writer, last+2, stagedSchema, zset.Insert(stagedRow(4, 20)))
 
-		for change, err := range table.RowChangesAtEpoch(ctx, loc, writerA, 1) {
+		for change, err := range table.Changes[row.Row](ctx, loc, 0, table.AtEpoch(writerA, 1)) {
 			t.Fatalf("before first write: %+v, %v", change, err)
 		}
-		var got []table.RowChangeSet
-		for change, err := range table.RowChangesAtEpoch(ctx, loc, writerA, last+1) {
+		var got []table.ChangeSet[row.Row]
+		for change, err := range table.Changes[row.Row](ctx, loc, 0, table.AtEpoch(writerA, last+1)) {
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -96,7 +96,7 @@ func TestRowChangesRejectTyped(t *testing.T) {
 func wantRowHistoryError(t *testing.T, loc, message string) {
 	t.Helper()
 	count := 0
-	for change, err := range table.RowChangesAtEpoch(t.Context(), loc, writerA, 2) {
+	for change, err := range table.Changes[row.Row](t.Context(), loc, 0, table.AtEpoch(writerA, 2)) {
 		count++
 		if err == nil || !strings.Contains(err.Error(), message) || change.Commit.Version != 0 || change.Schema != nil || change.Delta != nil {
 			t.Fatalf("got %+v, %v, want only an error mentioning %q", change, err, message)
@@ -117,7 +117,7 @@ func TestRowChangesPinTableAndVersion(t *testing.T) {
 	}
 	writer := writePair()
 	count := 0
-	for _, err := range table.RowChangesAtEpoch(ctx, loc, writerA, 3) {
+	for _, err := range table.Changes[row.Row](ctx, loc, 0, table.AtEpoch(writerA, 3)) {
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -129,7 +129,7 @@ func TestRowChangesPinTableAndVersion(t *testing.T) {
 	if count != 2 {
 		t.Fatalf("got %d commits, want only the original 2", count)
 	}
-	for change, err := range table.RowChangesAtEpoch(ctx, loc, writerA, 2) {
+	for change, err := range table.Changes[row.Row](ctx, loc, 0, table.AtEpoch(writerA, 2)) {
 		if err != nil {
 			if !strings.Contains(err.Error(), "recreated") {
 				t.Fatal(err)
@@ -149,10 +149,81 @@ func TestRowChangesPinTableAndVersion(t *testing.T) {
 
 func TestHistoryDoesNotCreateMissingTable(t *testing.T) {
 	location := filepath.Join(t.TempDir(), "missing")
-	for _, err := range table.RowChangesAtEpoch(t.Context(), location, writerA, 1) {
+	for _, err := range table.Changes[row.Row](t.Context(), location, 0, table.AtEpoch(writerA, 1)) {
 		t.Fatalf("unexpected history for missing table: %v", err)
 	}
 	if _, err := os.Stat(location); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("reading missing history should leave the path absent, got %v", err)
+	}
+}
+
+func TestReadAtEpochWithLimit(t *testing.T) {
+	eachLocation(t, func(t *testing.T, loc string) {
+		ctx := t.Context()
+		writer := mustOpen(t, loc, writerA)
+		other := mustOpen(t, loc, table.WriterID{Pipeline: "other", Table: "a"})
+		first := row.MustSchema(col("id", row.KindInt))
+		held := row.Make(row.Int(1))
+		second := row.Make(row.Int(2))
+		commitRows(t, writer, 2, first, zset.Batch[row.Row]{{Row: held, Weight: 3}})
+		commitRows(t, other, 10, first, zset.Insert(second))
+		version := commitRows(t, writer, 4, first, zset.Delete(held))
+		optimizeAndCheckpoint(t, loc)
+		commitRows(t, writer, 6, stagedSchema, zset.Insert(stagedRow(3, 12)))
+
+		before, err := table.Read(ctx, loc, table.AtEpoch(writerA, 1))
+		if err != nil || before.Version != 0 || before.Schema != nil || before.Total != 0 || len(before.Rows) != 0 {
+			t.Fatalf("before first epoch = %+v, %v", before, err)
+		}
+		fence := table.AtEpoch(writerA, 5)
+		full, err := table.Read(ctx, loc, fence)
+		want := zset.Batch[row.Row]{{Row: held, Weight: 2}, {Row: second, Weight: 1}}
+		if err != nil || full.Version != version || !first.Equal(full.Schema) || full.Total != 3 || !slices.Equal(full.Rows, want) {
+			t.Fatalf("full = %+v, %v", full, err)
+		}
+		for _, limit := range []int{-1, 0, 1, 2, 3, 4} {
+			preview, err := table.Read(ctx, loc, table.Limit(limit), fence)
+			copies := max(0, min(limit, 3))
+			expected := zset.Consolidate(zset.Insert([]row.Row{held, held, second}[:copies]...))
+			if err != nil || preview.Version != version || !first.Equal(preview.Schema) || preview.Total != 3 || !slices.Equal(preview.Rows, expected) {
+				t.Fatalf("limit %d = %+v, %v", limit, preview, err)
+			}
+		}
+		// Resuming between schema changes must recover the historical schema,
+		// skip the other writer and preserve the sign of the retraction.
+		count := 0
+		for change, err := range table.Changes[row.Row](ctx, loc, 1, fence) {
+			if err != nil || change.Commit.Version != version || !first.Equal(change.Schema) || !slices.Equal(change.Delta, zset.Delete(held)) {
+				t.Fatalf("resumed feed = %+v, %v", change, err)
+			}
+			count++
+		}
+		if count != 1 {
+			t.Fatalf("resumed feed has %d commits, want 1", count)
+		}
+	})
+}
+
+func TestReadLimitStopsWithinRepeatedRow(t *testing.T) {
+	ctx, loc := t.Context(), t.TempDir()
+	writer := mustOpen(t, loc, writerA)
+	first, second := stagedRow(1, 5), stagedRow(2, 6)
+	commitRows(t, writer, 1, stagedSchema, zset.Insert(first, second))
+	commitRows(t, writer, 2, stagedSchema, zset.Batch[row.Row]{{Row: first, Weight: 5}})
+	version := commitRows(t, writer, 3, stagedSchema, zset.Insert(second))
+	log, err := table.Log(ctx, loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(loc, log[2].Adds[0].Path)); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := table.Read(ctx, loc, table.AtEpoch(writerA, 3), table.Limit(4))
+	want := zset.Batch[row.Row]{{Row: first, Weight: 3}, {Row: second, Weight: 1}}
+	if err != nil || preview.Total != 8 || preview.Version != version || !slices.Equal(preview.Rows, want) {
+		t.Fatalf("preview = %+v, %v", preview, err)
+	}
+	if _, err := table.Read(ctx, loc); err == nil {
+		t.Fatal("full read missed the missing file")
 	}
 }

@@ -8,7 +8,7 @@
 //
 //   - bytes on disk: every object under the table location, log included;
 //   - data files: the files under data/, live or not;
-//   - snapshot read: how long table.SnapshotBatch takes;
+//   - snapshot read: how long table.ReadTyped takes;
 //   - table open: how long it takes a writer that has not committed yet
 //     to open the table and read its last epoch. That walk reads the log
 //     backwards to the latest checkpoint, so it is the cost that the log
@@ -198,7 +198,7 @@ func measure(ctx context.Context, location string, repeats int) (measurement, er
 	out.LiveFiles = stats.LiveFiles
 
 	out.Snapshot, err = repeat(repeats, func() error {
-		rows, err := table.SnapshotBatch[record](ctx, location)
+		rows, err := table.ReadTyped[record](ctx, location)
 		out.Rows = len(rows)
 		return err
 	})

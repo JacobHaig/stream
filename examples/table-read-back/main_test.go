@@ -15,7 +15,7 @@ func TestRun(t *testing.T) {
 	for _, want := range []string{
 		"Schema: id int, name string, region string, email string\n",
 		"  id=2 name=Bo region=eu email=bo@example.com\n",
-		"Preview (table.RowPreview, 2 rows of 3, version 2):\n",
+		"Preview (table.Read, 2 rows of 3, version 2):\n",
 		"  version 1: +3 -0 rows, 3 rows in all (pipeline crm, epoch 1)\n",
 		"  version 2: +1 -1 rows, 3 rows in all (pipeline crm, epoch 2)\n",
 		"  from version 1: id int, name string, region string\n",

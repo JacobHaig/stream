@@ -43,13 +43,17 @@ func Example() {
 		fmt.Println(err)
 		return
 	}
-	total, _ := table.Snapshot[typed.KV[string, int64]](ctx, "mem://example/report/total")
-	fmt.Printf("%+v\n", total)
+	total, _ := table.ReadTyped[typed.KV[string, int64]](ctx, "mem://example/report/total")
+	for value, copies := range total.Rows() {
+		for range copies {
+			fmt.Printf("%+v\n", value)
+		}
+	}
 	for _, s := range e.Status() {
 		fmt.Println(s.Pipeline, s.State, s.LastEpoch, s.Upstreams)
 	}
 	// Output:
-	// [{Key:all Value:22}]
+	// {Key:all Value:22}
 	// shops completed 1 []
 	// report completed 1 [shops]
 }

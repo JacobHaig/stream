@@ -124,11 +124,11 @@ func run(t *testing.T, dir string, files []string, d Defaults) (int, error) {
 	if err := e.Run(t.Context()); err != nil {
 		return 0, err
 	}
-	_, rows, err := table.RowSnapshot(t.Context(), pr.TableLocation("checked"))
+	snapshot, err := table.Read(t.Context(), pr.TableLocation("checked"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return len(rows), nil
+	return len(snapshot.Rows), nil
 }
 
 // TestDefaultsRun checks that the engine applies the defaults.

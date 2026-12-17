@@ -202,13 +202,13 @@ func TestLargeFileOutputIsTheSameAtAnyGOMAXPROCS(t *testing.T) {
 // storedRows shows a table's rows in the order they are stored.
 func storedRows(t *testing.T, location string) string {
 	t.Helper()
-	schema, changes, err := table.RowSnapshot(t.Context(), location)
+	snapshot, err := table.Read(t.Context(), location)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var text strings.Builder
-	for _, change := range changes {
-		fmt.Fprintf(&text, "%s x%d\n", render(schema, change.Row), change.Weight)
+	for _, change := range snapshot.Rows {
+		fmt.Fprintf(&text, "%s x%d\n", render(snapshot.Schema, change.Row), change.Weight)
 	}
 	return text.String()
 }

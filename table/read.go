@@ -2,120 +2,172 @@ package table
 
 import (
 	"context"
-	"iter"
 	"slices"
 
+	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/zset"
 )
 
-// SnapshotBatch returns the current contents of the table at location as a
-// consolidated batch: each distinct row once, with its total weight. Rows
-// keep the order in which they first appear in the live files, so the result
-// is deterministic. A table with no commits is empty. A row with a negative
-// total weight means the table is corrupt: SnapshotBatch returns an error.
-func SnapshotBatch[T comparable](ctx context.Context, location string) (zset.Batch[T], error) {
-	s, err := openStore(ctx, location)
+// Snapshot holds a dynamic table at one version. Total counts every copy
+// of every live row at that version, even when Limit restricts Rows.
+type Snapshot struct {
+	Schema  *row.Schema
+	Version int64
+	Rows    zset.Batch[row.Row]
+	Total   int64
+}
+
+// ReadOption configures Read. Use Limit and AtEpoch in either order.
+type ReadOption interface{ applyRead(*readConfig) }
+
+type readConfig struct {
+	limit int
+	fence *EpochOption
+}
+
+type rowLimit int
+
+// Limit requests at most count rows, counting each copy separately.
+// Zero and negative limits return no rows. Omit Limit to read all rows.
+func Limit(count int) ReadOption { return rowLimit(max(0, count)) }
+
+func (limit rowLimit) applyRead(config *readConfig) { config.limit = int(limit) }
+
+// EpochOption selects a writer's committed epoch for Read or Changes.
+type EpochOption struct {
+	writer WriterID
+	epoch  uint64
+}
+
+// AtEpoch selects the last version committed by writer at or before epoch.
+// Read sees the entire table at that version. Changes yields only that
+// writer's deltas through that version. Both are empty before the writer's
+// first commit. Use a pipeline's committed epoch to exclude writes left
+// ahead of its checkpoint by an interrupted run.
+func AtEpoch(writer WriterID, epoch uint64) EpochOption {
+	return EpochOption{writer: writer, epoch: epoch}
+}
+
+func (fence EpochOption) applyRead(config *readConfig) { config.fence = &fence }
+
+func openReader(ctx context.Context, location string) (*store, error) {
+	bucket, err := storage.OpenReadOnly(ctx, location)
 	if err != nil {
 		return nil, err
 	}
-	v, err := s.latest(ctx)
+	return &store{loc: location, b: bucket}, nil
+}
+
+func (store *store) readState(ctx context.Context, fence *EpochOption) (state, error) {
+	if fence != nil {
+		return store.stateAtEpoch(ctx, fence.writer, fence.epoch)
+	}
+	version, err := store.latest(ctx)
+	if err != nil {
+		return state{}, err
+	}
+	return store.stateAt(ctx, version)
+}
+
+// Read returns the latest dynamic table snapshot unless AtEpoch selects
+// an earlier version. A missing table has a zero Snapshot. Reading a typed
+// table or finding a negative total weight is an error.
+//
+// Rows are consolidated in order of first appearance in the live files.
+// With Limit, a table without retractions needs only the first requested
+// copies. Otherwise Read consolidates the full table before applying Limit.
+func Read(ctx context.Context, location string, options ...ReadOption) (Snapshot, error) {
+	config := readConfig{limit: -1}
+	for _, option := range options {
+		option.applyRead(&config)
+	}
+	reader, err := openReader(ctx, location)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	current, err := reader.readState(ctx, config.fence)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if current.version == 0 {
+		return Snapshot{}, nil
+	}
+	if current.schema == nil {
+		return Snapshot{}, reader.errorf("the table is typed (it has no schema): read it with ReadTyped")
+	}
+	result := Snapshot{Schema: current.schema, Version: current.version, Total: current.rows}
+	var rows zset.Batch[row.Row]
+	if config.limit >= 0 && current.noRemovals {
+		remaining := int64(config.limit)
+		for _, file := range current.live {
+			if remaining <= 0 {
+				break
+			}
+			rows, err = readRowFileUpTo(ctx, reader, file, rows, &remaining)
+			if err != nil {
+				return Snapshot{}, err
+			}
+		}
+		rows, _ = widenInts(current.schema, rows)
+	} else {
+		rows, err = readRowFiles(ctx, reader, current.schema, current.live, nil)
+		if err != nil {
+			return Snapshot{}, err
+		}
+	}
+	result.Rows, err = consolidateSnapshot(reader, current.version, rows)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if config.limit >= 0 && !current.noRemovals {
+		remaining := int64(config.limit)
+		result.Rows = takeRows(result.Rows, &remaining)
+	}
+	return result, nil
+}
+
+// ReadTyped returns a typed table's current contents, each distinct row
+// once with its total weight, in order of first appearance in the live
+// files. A table with no commits is empty. Reading a dynamic table or
+// finding a negative total weight is an error.
+func ReadTyped[T comparable](ctx context.Context, location string) (zset.Batch[T], error) {
+	reader, err := openReader(ctx, location)
 	if err != nil {
 		return nil, err
 	}
-	st, err := s.stateAt(ctx, v)
+	current, err := reader.readState(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
-	if st.schema != nil {
-		return nil, s.errorf("the table is dynamic (it has a schema): read it with RowSnapshot")
+	if current.schema != nil {
+		return nil, reader.errorf("the table is dynamic (it has a schema): read it with Read")
 	}
-	var all zset.Batch[T]
-	for _, f := range st.live {
-		if all, err = readFile(ctx, s, f, all); err != nil {
+	var rows zset.Batch[T]
+	for _, file := range current.live {
+		rows, err = readFile(ctx, reader, file, rows)
+		if err != nil {
 			return nil, err
 		}
 	}
-	out := zset.Consolidate(all)
-	for _, c := range out {
-		if c.Weight < 0 {
-			return nil, s.errorf("version %d: row %+v has negative total weight %d (corrupt table)", v, c.Row, c.Weight)
-		}
-	}
-	return out, nil
+	return consolidateSnapshot(reader, current.version, rows)
 }
 
-// Snapshot returns the current contents of the table at location, each row
-// repeated as many times as its weight. See SnapshotBatch.
-func Snapshot[T comparable](ctx context.Context, location string) ([]T, error) {
-	b, err := SnapshotBatch[T](ctx, location)
-	if err != nil {
+func consolidateSnapshot[T comparable](reader *store, version int64, rows zset.Batch[T]) (zset.Batch[T], error) {
+	result := zset.Consolidate(rows)
+	if err := checkWeights(reader, version, result); err != nil {
 		return nil, err
 	}
-	var out []T
-	for _, c := range b {
-		for range c.Weight {
-			out = append(out, c.Row)
-		}
-	}
-	return out, nil
+	return result, nil
 }
 
-// ChangeSet is the delta of one commit.
-type ChangeSet[T any] struct {
-	Commit Commit
-	Delta  zset.Batch[T]
-}
-
-// Changes yields the change feed of the table at location: the delta of
-// each commit after fromVersion, up to the latest version when the iteration
-// starts, oldest first. Commits whose DataChange is false (compaction, empty
-// deltas) are skipped. fromVersion is a bare version: unlike Source,
-// Changes cannot tell whether the table was recreated since the caller
-// obtained it; compare Commit.TableID across calls to detect that. Deltas are returned as written, not consolidated. On
-// error, Changes yields the zero ChangeSet and the error, then stops.
-func Changes[T comparable](ctx context.Context, location string, fromVersion int64) iter.Seq2[ChangeSet[T], error] {
-	return func(yield func(ChangeSet[T], error) bool) {
-		fail := func(err error) { yield(ChangeSet[T]{}, err) }
-		s, err := openStore(ctx, location)
-		if err != nil {
-			fail(err)
-			return
-		}
-		latest, err := s.latest(ctx)
-		if err != nil {
-			fail(err)
-			return
-		}
-		tableID := ""
-		for v := max(fromVersion, 0) + 1; v <= latest; v++ {
-			c, err := s.mustReadCommit(ctx, v)
-			if err != nil {
-				fail(err)
-				return
-			}
-			if tableID == "" {
-				tableID = c.TableID
-			} else if c.TableID != tableID {
-				fail(s.errorf("the table was dropped and recreated while its change feed was read (version %d)", v))
-				return
-			}
-			if c.SchemaVersion > 0 {
-				fail(s.errorf("the table is dynamic (it has a schema): read it with table.Rows"))
-				return
-			}
-			if !c.DataChange {
-				continue
-			}
-			delta, err := readDelta[T](ctx, s, c, nil)
-			if err != nil {
-				fail(err)
-				return
-			}
-			if !yield(ChangeSet[T]{Commit: c, Delta: delta}, nil) {
-				return
-			}
+func checkWeights[T any](reader *store, version int64, rows zset.Batch[T]) error {
+	for _, change := range rows {
+		if change.Weight < 0 {
+			return reader.errorf("version %d: row %+v has negative total weight %d (corrupt table)", version, change.Row, change.Weight)
 		}
 	}
+	return nil
 }
 
 // readDelta appends the changes of every file c adds to into.

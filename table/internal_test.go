@@ -90,7 +90,7 @@ func TestCrashAfterDataFileBeforeLog(t *testing.T) {
 	if n := dataFiles(t, fb); n != 2 {
 		t.Fatalf("data files = %d, want 2 (one orphan)", n)
 	}
-	if got, err := SnapshotBatch[item](ctx, dir); err != nil || !zset.Equal(got, zset.Insert(item{1})) {
+	if got, err := ReadTyped[item](ctx, dir); err != nil || !zset.Equal(got, zset.Insert(item{1})) {
 		t.Fatalf("snapshot with orphan = %v, %v", got, err)
 	}
 	// A restarted writer replays epoch 2.
@@ -98,7 +98,7 @@ func TestCrashAfterDataFileBeforeLog(t *testing.T) {
 	if v, ok, err := w2.Commit(ctx, 2, seqOf(zset.Insert(item{2}))); err != nil || v != 2 || !ok {
 		t.Fatalf("replay = (%d, %v, %v), want (2, true)", v, ok, err)
 	}
-	if got, err := SnapshotBatch[item](ctx, dir); err != nil || !zset.Equal(got, zset.Insert(item{1}, item{2})) {
+	if got, err := ReadTyped[item](ctx, dir); err != nil || !zset.Equal(got, zset.Insert(item{1}, item{2})) {
 		t.Fatalf("snapshot = %v, %v", got, err)
 	}
 }
@@ -116,7 +116,7 @@ func TestLostCommitResponse(t *testing.T) {
 	if v, ok, err := w.Commit(ctx, 1, seqOf(zset.Insert(item{1}))); err != nil || v != 1 || ok {
 		t.Fatalf("again = (%d, %v, %v), want (1, false, nil)", v, ok, err)
 	}
-	if got, err := SnapshotBatch[item](ctx, dir); err != nil || !zset.Equal(got, zset.Insert(item{1})) {
+	if got, err := ReadTyped[item](ctx, dir); err != nil || !zset.Equal(got, zset.Insert(item{1})) {
 		t.Fatalf("snapshot = %v, %v", got, err)
 	}
 }

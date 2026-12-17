@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/uhstray-io/stream/engine"
+	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/table"
 )
@@ -73,7 +74,7 @@ func showQuarantine(ctx context.Context, env *Env, dir, name string, limit int, 
 	location := engine.QuarantineLocation(loaded.tableLocation(name))
 	writer := table.WriterID{Pipeline: owner.name, Table: engine.QuarantineName(name)}
 history:
-	for batch, err := range table.RowChangesAtEpoch(ctx, location, writer, checkpoint.Epoch) {
+	for batch, err := range table.Changes[row.Row](ctx, location, 0, table.AtEpoch(writer, checkpoint.Epoch)) {
 		if err != nil {
 			return err
 		}

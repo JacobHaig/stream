@@ -85,14 +85,11 @@ type Stats struct {
 // Delta version at mirrorLoc. Both are storage locations (a path, file://,
 // mem:// or s3://).
 func Mirror(ctx context.Context, tableLoc, mirrorLoc string, mode Mode, codec parquet.Codec) (Stats, error) {
-	schema, batch, err := table.RowSnapshot(ctx, tableLoc)
+	snapshot, err := table.Read(ctx, tableLoc)
 	if err != nil {
 		return Stats{}, fmt.Errorf("deltamirror: read %s: %w", tableLoc, err)
 	}
-	version, err := table.LatestVersion(ctx, tableLoc)
-	if err != nil {
-		return Stats{}, fmt.Errorf("deltamirror: read %s: %w", tableLoc, err)
-	}
+	version := snapshot.Version
 	bucket, err := storage.Open(ctx, mirrorLoc)
 	if err != nil {
 		return Stats{}, fmt.Errorf("deltamirror: open %s: %w", mirrorLoc, err)
@@ -106,7 +103,7 @@ func Mirror(ctx context.Context, tableLoc, mirrorLoc string, mode Mode, codec pa
 		return Stats{DeltaVersion: prev.version, TableVersion: prev.txnVersion, Skipped: true}, nil
 	}
 
-	cols, rows, weight := project(schema, batch, mode)
+	cols, rows, weight := project(snapshot.Schema, snapshot.Rows, mode)
 	name := fmt.Sprintf("part-00000-%s-c000.parquet", strings.ToLower(rand.Text()))
 	var buf bytes.Buffer
 	if _, err := parquet.Write(&buf, cols, rows, codec); err != nil {

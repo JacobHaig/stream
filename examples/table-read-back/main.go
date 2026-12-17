@@ -126,15 +126,17 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 		fmt.Fprintf(out, "  %s\n", line)
 	}
 
-	// 6. A preview: the first rows only, with the total. On a large table
+	// 6. A preview: the first rows only, with the total. On an append-only table
 	//    this reads only as many files as it needs.
-	schema, version, rows, total, err := table.RowPreview(ctx, location, 2)
+	snapshot, err := table.Read(ctx, location, table.Limit(2))
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "\nPreview (table.RowPreview, 2 rows of %d, version %d):\n", total, version)
-	for _, row := range rows {
-		fmt.Fprintf(out, "  %s\n", stream.Record{Row: row.Row, Schema: schema})
+	fmt.Fprintf(out, "\nPreview (table.Read, 2 rows of %d, version %d):\n", snapshot.Total, snapshot.Version)
+	for value, copies := range snapshot.Rows.Rows() {
+		for range copies {
+			fmt.Fprintf(out, "  %s\n", stream.Record{Row: value, Schema: snapshot.Schema})
+		}
 	}
 
 	// 7. The version history: one commit per run that changed the table.

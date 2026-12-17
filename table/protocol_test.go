@@ -124,7 +124,7 @@ func TestReadingRefusesATableThatNeedsANewerReader(t *testing.T) {
 		ahead.MinReaderVersion = table.SupportedReaderVersion + 1
 		appendRawCommit(t, loc, ahead)
 
-		_, err := table.SnapshotBatch[rec](t.Context(), loc)
+		_, err := table.ReadTyped[rec](t.Context(), loc)
 		if !errors.Is(err, table.ErrUnsupportedProtocol) {
 			t.Fatalf("reading a table that needs reader %d gave %v; want ErrUnsupportedProtocol",
 				ahead.MinReaderVersion, err)
@@ -233,15 +233,15 @@ func TestATableInAnOlderFormatIsRefused(t *testing.T) {
 						t.Fatalf("%s: the error %q does not say a full refresh is needed", what, err)
 					}
 				}
-				rows, err := table.SnapshotBatch[rec](ctx, loc)
-				refused("SnapshotBatch", err)
+				rows, err := table.ReadTyped[rec](ctx, loc)
+				refused("ReadTyped", err)
 				if len(rows) != 0 {
-					t.Fatalf("SnapshotBatch handed out %v from a refused table", rows)
+					t.Fatalf("ReadTyped handed out %v from a refused table", rows)
 				}
-				_, _, err = table.RowSnapshot(ctx, loc)
-				refused("RowSnapshot", err)
-				_, _, _, _, err = table.RowPreview(ctx, loc, 10)
-				refused("RowPreview", err)
+				_, err = table.Read(ctx, loc)
+				refused("Read", err)
+				_, err = table.Read(ctx, loc, table.Limit(10))
+				refused("Read with Limit", err)
 				_, err = table.Log(ctx, loc)
 				refused("Log", err)
 				for _, err := range table.Changes[rec](ctx, loc, 0) {

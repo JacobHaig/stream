@@ -22,11 +22,11 @@ type Snapshot struct {
 // (a path or a URL, such as Pipeline.TableLocation returns). A table that
 // does not exist yet is empty.
 func ReadSnapshot(ctx context.Context, location string) (Snapshot, error) {
-	schema, batch, err := table.RowSnapshot(ctx, location)
+	snapshot, err := table.Read(ctx, location)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	return Snapshot{Schema: schema, Rows: zset.ToMap(batch)}, nil
+	return Snapshot{Schema: snapshot.Schema, Rows: zset.ToMap(snapshot.Rows)}, nil
 }
 
 // Lines returns the rows as sorted text, one line per copy of a row, such

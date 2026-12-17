@@ -225,17 +225,17 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	// One read of one version: the rows, version and total agree, and an
 	// append-only table is read only up to the limit.
-	schema, version, batch, total, err := table.RowPreview(ctx, ti.Location, limit)
+	snapshot, err := table.Read(ctx, ti.Location, table.Limit(limit))
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "cannot preview "+ti.Name+": "+err.Error())
 		return
 	}
-	out := observe.Preview{Pipeline: p, Table: ti.Name, Version: version, Columns: observe.Columns(schema),
+	out := observe.Preview{Pipeline: p, Table: ti.Name, Version: snapshot.Version, Columns: observe.Columns(snapshot.Schema),
 		Rows: [][]any{}, Limit: limit}
-	width := schema.Len()
+	width := snapshot.Schema.Len()
 	var buf []byte
-	out.Total = total
-	for rw, weight := range batch.Rows() {
+	out.Total = snapshot.Total
+	for rw, weight := range snapshot.Rows.Rows() {
 		for n := int64(0); n < weight && len(out.Rows) < limit; n++ {
 			cells := make([]any, width)
 			for i := range width {

@@ -54,9 +54,10 @@
 //
 // # Reading
 //
-// Snapshot and SnapshotBatch return the current contents: they consolidate
-// the rows of every live file. A row whose total weight is negative means
-// the table is corrupt, and they return an error.
+// Read returns a dynamic table's schema, version, weighted rows and total
+// count. Limit caps the number of copies returned. AtEpoch reads the
+// version a writer had reached by an epoch. ReadTyped returns a typed
+// table's weighted rows. Both report negative totals as corruption.
 //
 // Changes, and Source as a stream.Source, return the change feed: the delta
 // of every commit after a given version, skipping commits whose dataChange is
@@ -95,8 +96,8 @@
 // # Dynamic tables
 //
 // A dynamic table holds row.Row values instead of a Go type. It is written
-// with Writer.CommitRows (or RowSink) and read with RowSnapshot and Rows.
-// RowChangesAtEpoch returns one writer's signed changes through a committed
+// with Writer.CommitRows (or RowSink) and read with Read and Rows.
+// Changes[row.Row] with AtEpoch yields one writer's changes through a committed
 // epoch. It needs the original log and delta files, even after compaction.
 //
 // Every commit records the schema version its rows use, and a commit that

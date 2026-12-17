@@ -315,14 +315,14 @@ func (reader *Reader) Preview(ctx context.Context, ref Ref, limit int) (Preview,
 	if entry.Location == "" {
 		return out, nil
 	}
-	schema, version, batch, total, err := table.RowPreview(ctx, entry.Location, limit)
+	snapshot, err := table.Read(ctx, entry.Location, table.Limit(limit))
 	if err != nil {
 		return Preview{}, fmt.Errorf("cannot preview %s: %w", ref, err)
 	}
-	out.Version, out.Columns, out.Total = version, Columns(schema), total
-	width := schema.Len()
+	out.Version, out.Columns, out.Total = snapshot.Version, Columns(snapshot.Schema), snapshot.Total
+	width := snapshot.Schema.Len()
 	var buf []byte
-	for rowValue, weight := range batch.Rows() {
+	for rowValue, weight := range snapshot.Rows.Rows() {
 		for n := int64(0); n < weight && len(out.Rows) < limit; n++ {
 			cells := make([]any, width)
 			for i := range width {

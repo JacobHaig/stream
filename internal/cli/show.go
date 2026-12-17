@@ -127,7 +127,7 @@ func show(ctx context.Context, env *Env, name string, o *showOptions) error {
 	case o.schema:
 		return showSchema(ctx, env, name, loc, version, o.json)
 	}
-	return showRows(ctx, env, name, loc, version, o)
+	return showRows(ctx, env, name, loc, o)
 }
 
 // tablesNear lists the tables in the local folder that holds loc.
@@ -151,15 +151,12 @@ func tablesNear(loc string) []string {
 	return out
 }
 
-func showRows(ctx context.Context, env *Env, name, loc string, version int64, o *showOptions) error {
-	schema, rows, err := table.RowSnapshot(ctx, loc)
+func showRows(ctx context.Context, env *Env, name, loc string, o *showOptions) error {
+	snapshot, err := table.Read(ctx, loc)
 	if err != nil {
 		return err
 	}
-	var total int64
-	for _, c := range rows {
-		total += c.Weight
-	}
+	total, version := snapshot.Total, snapshot.Version
 	limit := int64(o.limit)
 	if limit == 0 {
 		limit = total
@@ -167,7 +164,7 @@ func showRows(ctx context.Context, env *Env, name, loc string, version int64, o 
 	// Each row is printed as many times as its weight.
 	each := func(fn func(r row.Row)) {
 		n := int64(0)
-		for _, c := range rows {
+		for _, c := range snapshot.Rows {
 			for range c.Weight {
 				if n >= limit {
 					return
@@ -177,7 +174,7 @@ func showRows(ctx context.Context, env *Env, name, loc string, version int64, o 
 			}
 		}
 	}
-	cols := schema.Columns()
+	cols := snapshot.Schema.Columns()
 	if o.json {
 		out := struct {
 			Table    string            `json:"table"`
@@ -186,7 +183,7 @@ func showRows(ctx context.Context, env *Env, name, loc string, version int64, o 
 			Schema   []columnReport    `json:"schema"`
 			Total    int64             `json:"total_rows"`
 			Rows     []json.RawMessage `json:"rows"`
-		}{Table: name, Location: loc, Version: version, Schema: columnsOf(schema), Total: total, Rows: []json.RawMessage{}}
+		}{Table: name, Location: loc, Version: version, Schema: columnsOf(snapshot.Schema), Total: total, Rows: []json.RawMessage{}}
 		each(func(r row.Row) {
 			var b []byte
 			b = append(b, '{')

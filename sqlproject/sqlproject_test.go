@@ -71,12 +71,12 @@ func TestLoadDirRunsCrossPipelineTables(t *testing.T) {
 	if err := e.Run(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	_, rows, err := table.RowSnapshot(t.Context(), filepath.Join(lake, "totals"))
+	snapshot, err := table.Read(t.Context(), filepath.Join(lake, "totals"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 1 || rows[0].Row.Get(0).Int() != 7 || rows[0].Row.Get(1).Float() != 42 {
-		t.Fatalf("totals = %v, want one row customer_id=7 spent=42", rows)
+	if len(snapshot.Rows) != 1 || snapshot.Rows[0].Row.Get(0).Int() != 7 || snapshot.Rows[0].Row.Get(1).Float() != 42 {
+		t.Fatalf("totals = %v, want one row customer_id=7 spent=42", snapshot.Rows)
 	}
 }
 

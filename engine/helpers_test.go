@@ -52,7 +52,7 @@ func testOpts(ckpt string, more ...Option) []Option {
 // contents reads a table and returns each row with its multiplicity.
 func contents[T comparable](t testing.TB, loc string) map[T]int64 {
 	t.Helper()
-	b, err := table.SnapshotBatch[T](context.Background(), loc)
+	b, err := table.ReadTyped[T](context.Background(), loc)
 	if err != nil {
 		t.Fatalf("snapshot %s: %v", loc, err)
 	}

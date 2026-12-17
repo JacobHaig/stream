@@ -240,12 +240,12 @@ func readSource(ctx context.Context, source dataflow.Source, budget Budget) (pla
 	origin := source.Origin()
 	if located, ok := origin.(interface{ TableLocation() string }); ok {
 		if _, isSampler := origin.(plan.SampleSource); !isSampler {
-			schema, _, rows, _, err := table.RowPreview(ctx, located.TableLocation(), budget.Rows)
+			snapshot, err := table.Read(ctx, located.TableLocation(), table.Limit(budget.Rows))
 			if err != nil {
 				return plan.SampleResult{}, true, err
 			}
-			return plan.SampleResult{Batch: dataflow.RowBatch{Schema: schema, Rows: rows},
-				Truncated: len(rows) >= budget.Rows}, true, nil
+			return plan.SampleResult{Batch: dataflow.RowBatch{Schema: snapshot.Schema, Rows: snapshot.Rows},
+				Truncated: len(snapshot.Rows) >= budget.Rows}, true, nil
 		}
 	}
 	src, ok := origin.(plan.Source)

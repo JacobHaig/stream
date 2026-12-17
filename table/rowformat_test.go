@@ -110,11 +110,11 @@ func TestDataFileBytesDoNotDependOnCores(t *testing.T) {
 		// Read it back at every parallelism, not only the one that wrote it.
 		for _, reading := range procsList {
 			runtime.GOMAXPROCS(reading)
-			_, got, err := RowSnapshot(ctx, location)
+			got, err := Read(ctx, location)
 			if err != nil {
 				t.Fatalf("written at %d, read at %d: %v", procs, reading, err)
 			}
-			if !sameChanges(got, zset.Consolidate(slices.Clone(changes))) {
+			if !sameChanges(got.Rows, zset.Consolidate(slices.Clone(changes))) {
 				t.Fatalf("written at %d, read at %d: the rows differ", procs, reading)
 			}
 		}

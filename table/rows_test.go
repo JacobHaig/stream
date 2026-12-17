@@ -31,11 +31,11 @@ func commitRows(t *testing.T, w *table.Writer, epoch uint64, s *row.Schema, b zs
 
 func rowSnapshot(t *testing.T, loc string) (*row.Schema, map[row.Row]int64) {
 	t.Helper()
-	s, b, err := table.RowSnapshot(t.Context(), loc)
+	snapshot, err := table.Read(t.Context(), loc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s, zset.ToMap(b)
+	return snapshot.Schema, zset.ToMap(snapshot.Rows)
 }
 
 // Every kind of value survives a write and a read with its identity: the
@@ -226,10 +226,10 @@ func TestTypedAndDynamicDoNotMix(t *testing.T) {
 		if _, _, err := mustOpen(t, typed, writerA).CommitRows(ctx, 2, row.MustSchema(col("a", row.KindInt)), nil); err == nil {
 			t.Fatal("row commit on a typed table: want error")
 		}
-		if _, err := table.SnapshotBatch[rec](ctx, dyn); err == nil {
+		if _, err := table.ReadTyped[rec](ctx, dyn); err == nil {
 			t.Fatal("typed snapshot of a dynamic table: want error")
 		}
-		if _, _, err := table.RowSnapshot(ctx, typed); err == nil {
+		if _, err := table.Read(ctx, typed); err == nil {
 			t.Fatal("row snapshot of a typed table: want error")
 		}
 		src := table.Source[rec]("t", dyn)

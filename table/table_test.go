@@ -80,7 +80,7 @@ func mustCommit(t *testing.T, w *table.Writer, epoch uint64, b zset.Batch[rec]) 
 
 func snapshotMap(t *testing.T, loc string) map[rec]int64 {
 	t.Helper()
-	b, err := table.SnapshotBatch[rec](t.Context(), loc)
+	b, err := table.ReadTyped[rec](t.Context(), loc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,17 +290,9 @@ func TestSnapshotMatchesIntegratedDeltas(t *testing.T) {
 		if !maps.Equal(feed, want) {
 			t.Fatalf("integrated change feed = %v, want %v", feed, want)
 		}
-		// Snapshot expands weights.
-		rows, err := table.Snapshot[rec](ctx, loc)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var n int64
-		for _, w := range want {
-			n += w
-		}
-		if int64(len(rows)) != n {
-			t.Fatalf("Snapshot has %d rows, want %d", len(rows), n)
+		rows, err := table.ReadTyped[rec](ctx, loc)
+		if err != nil || len(rows) != len(want) {
+			t.Fatalf("ReadTyped has %d distinct rows, want %d: %v", len(rows), len(want), err)
 		}
 	})
 }
@@ -348,7 +340,7 @@ func TestNegativeWeightIsCorruption(t *testing.T) {
 		w := mustOpen(t, loc, writerA)
 		mustCommit(t, w, 1, zset.Insert(rec{1, "a"}))
 		mustCommit(t, w, 2, zset.Delete(rec{2, "never added"}))
-		if _, err := table.SnapshotBatch[rec](t.Context(), loc); err == nil || !strings.Contains(err.Error(), "negative") {
+		if _, err := table.ReadTyped[rec](t.Context(), loc); err == nil || !strings.Contains(err.Error(), "negative") {
 			t.Fatalf("snapshot err = %v, want negative weight error", err)
 		}
 		if _, err := table.Optimize(t.Context(), loc); err == nil || !strings.Contains(err.Error(), "negative") {
@@ -360,7 +352,7 @@ func TestNegativeWeightIsCorruption(t *testing.T) {
 func TestEmptyTable(t *testing.T) {
 	eachLocation(t, func(t *testing.T, loc string) {
 		ctx := t.Context()
-		if rows, err := table.Snapshot[rec](ctx, loc); err != nil || len(rows) != 0 {
+		if rows, err := table.ReadTyped[rec](ctx, loc); err != nil || len(rows) != 0 {
 			t.Fatalf("snapshot of missing table = %v, %v", rows, err)
 		}
 		src := table.Source[rec]("feed", loc)
@@ -608,7 +600,7 @@ func TestPipelineReadsChangeFeed(t *testing.T) {
 			t.Fatalf("epoch %d: downstream = %v, want %v", epoch, got, want)
 		}
 		// The stored table equals the upstream view.
-		snap, err := table.SnapshotBatch[typed.KV[int64, int64]](t.Context(), loc)
+		snap, err := table.ReadTyped[typed.KV[int64, int64]](t.Context(), loc)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -688,7 +680,7 @@ func TestOpenWriterValidates(t *testing.T) {
 	if _, err := table.OpenWriter(context.Background(), "", writerA); err == nil {
 		t.Fatal("want error for an empty location")
 	}
-	if _, err := table.SnapshotBatch[rec](context.Background(), "nope://x"); err == nil || errors.Is(err, storage.ErrNotExist) {
+	if _, err := table.ReadTyped[rec](context.Background(), "nope://x"); err == nil || errors.Is(err, storage.ErrNotExist) {
 		t.Fatalf("unknown scheme: err = %v", err)
 	}
 }
@@ -928,16 +920,15 @@ func TestTwoS3ConfigsInOneProcess(t *testing.T) {
 	if err := table.Sink[rec](loc, writerA).Commit(ctxB, 1, zset.Insert(rec{100, "b"})); err != nil {
 		t.Fatal(err)
 	}
-	gotA, err := table.Snapshot[rec](ctxA, loc)
+	gotA, err := table.ReadTyped[rec](ctxA, loc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	gotB, err := table.Snapshot[rec](ctxB, loc)
+	gotB, err := table.ReadTyped[rec](ctxB, loc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	slices.SortFunc(gotA, func(x, y rec) int { return x.K - y.K })
-	if !slices.Equal(gotA, []rec{{1, "a"}, {2, "a"}}) || !slices.Equal(gotB, []rec{{100, "b"}}) {
+	if !slices.Equal(gotA, zset.Insert(rec{1, "a"}, rec{2, "a"})) || !slices.Equal(gotB, zset.Insert(rec{100, "b"})) {
 		t.Fatalf("snapshots A=%v B=%v", gotA, gotB)
 	}
 

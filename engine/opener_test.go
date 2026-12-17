@@ -35,11 +35,11 @@ func TestOpeners(t *testing.T) {
 	}
 	rows := func(name string) int {
 		ctx := storage.WithOpener(t.Context(), srv[name].Opener())
-		_, b, err := table.RowSnapshot(ctx, "s3://data/"+name+"/lake/bronze")
+		snapshot, err := table.Read(ctx, "s3://data/"+name+"/lake/bronze")
 		if err != nil {
 			t.Fatalf("read %s's table: %v", name, err)
 		}
-		return len(b)
+		return len(snapshot.Rows)
 	}
 	put("a", "1.json", `{"id":1}`+"\n"+`{"id":2}`+"\n")
 	put("b", "1.json", `{"id":3}`+"\n")

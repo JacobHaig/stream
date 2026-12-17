@@ -15,12 +15,12 @@ import (
 // scanRows is the live row count by a full scan: the sum of the weights.
 func scanRows(t *testing.T, loc string) int64 {
 	t.Helper()
-	_, b, err := table.RowSnapshot(t.Context(), loc)
+	snapshot, err := table.Read(t.Context(), loc)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var n int64
-	for _, c := range b {
+	for _, c := range snapshot.Rows {
 		n += c.Weight
 	}
 	return n
@@ -146,7 +146,7 @@ func TestRowCountsTyped(t *testing.T) {
 		}
 	}
 	live := func() int64 {
-		b, err := table.SnapshotBatch[int](ctx, loc)
+		b, err := table.ReadTyped[int](ctx, loc)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -171,7 +171,7 @@ func TestRowCountsTyped(t *testing.T) {
 	}
 }
 
-func TestRowPreview(t *testing.T) {
+func TestReadLimit(t *testing.T) {
 	ctx := t.Context()
 	s := row.MustSchema(col("id", row.KindInt))
 	ids := func(from, to int64) zset.Batch[row.Row] {
@@ -196,8 +196,8 @@ func TestRowPreview(t *testing.T) {
 	}
 
 	// No table yet.
-	if sc, v, rows, total, err := table.RowPreview(ctx, fileURL(t.TempDir()), 5); err != nil || sc != nil || v != 0 || len(rows) != 0 || total != 0 {
-		t.Fatalf("empty preview = %v %d %v %d %v", sc, v, rows, total, err)
+	if preview, err := table.Read(ctx, fileURL(t.TempDir()), table.Limit(5)); err != nil || preview.Schema != nil || preview.Version != 0 || len(preview.Rows) != 0 || preview.Total != 0 {
+		t.Fatalf("empty preview = %+v %v", preview, err)
 	}
 
 	// Append-only: the preview stops after the first file. Deleting a
@@ -212,36 +212,36 @@ func TestRowPreview(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, log[2].Adds[0].Path)); err != nil {
 		t.Fatal(err)
 	}
-	sc, v, rows, total, err := table.RowPreview(ctx, loc, 5)
-	if err != nil || sc == nil || sc.Len() != 1 || v != 3 || total != 30 || !zset.Equal(rows, ids(0, 5)) {
-		t.Fatalf("append-only preview = %v %d %v %d %v", sc, v, rows, total, err)
+	preview, err := table.Read(ctx, loc, table.Limit(5))
+	if err != nil || preview.Schema == nil || preview.Schema.Len() != 1 || preview.Version != 3 || preview.Total != 30 || !zset.Equal(preview.Rows, ids(0, 5)) {
+		t.Fatalf("append-only preview = %+v %v", preview, err)
 	}
 
-	// With removals it consolidates: the rows match RowSnapshot.
+	// With removals it consolidates: the rows match a full read.
 	loc = fileURL(t.TempDir())
 	w = open(loc)
 	commitRows(t, w, 1, s, ids(0, 10))
 	commitRows(t, w, 2, s, zset.Delete(row.Make(row.Int(0)), row.Make(row.Int(1)), row.Make(row.Int(2)), row.Make(row.Int(3))))
 	extra := zset.Batch[row.Row]{{Row: row.Make(row.Int(42)), Weight: 2}}
 	commitRows(t, w, 3, s, extra)
-	_, snap, err := table.RowSnapshot(ctx, loc)
+	snap, err := table.Read(ctx, loc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, v, rows, total, err = table.RowPreview(ctx, loc, 100)
-	if err != nil || v != 3 || total != 8 || total != sum(snap) || !zset.Equal(rows, snap) {
-		t.Fatalf("preview with removals = %d %v %d %v; snapshot %v", v, rows, total, err, snap)
+	preview, err = table.Read(ctx, loc, table.Limit(100))
+	if err != nil || preview.Version != 3 || preview.Total != 8 || preview.Total != sum(snap.Rows) || !zset.Equal(preview.Rows, snap.Rows) {
+		t.Fatalf("preview with removals = %+v %v; snapshot %v", preview, err, snap)
 	}
 	// limit counts rows: the weight-2 row is cut to 1.
-	_, _, rows, total, err = table.RowPreview(ctx, loc, 7)
-	if err != nil || total != 8 || sum(rows) != 7 || rows[len(rows)-1].Weight != 1 {
-		t.Fatalf("preview limit 7 = %v %d %v", rows, total, err)
+	preview, err = table.Read(ctx, loc, table.Limit(7))
+	if err != nil || preview.Total != 8 || sum(preview.Rows) != 7 || preview.Rows[len(preview.Rows)-1].Weight != 1 {
+		t.Fatalf("preview limit 7 = %+v %v", preview, err)
 	}
 
 	// After compaction there are no removals in the live files again.
 	optimizeAndCheckpoint(t, loc)
-	_, v, rows, total, err = table.RowPreview(ctx, loc, 3)
-	if err != nil || v != 5 || total != 8 || sum(rows) != 3 {
-		t.Fatalf("preview after compaction = %d %v %d %v", v, rows, total, err)
+	preview, err = table.Read(ctx, loc, table.Limit(3))
+	if err != nil || preview.Version != 5 || preview.Total != 8 || sum(preview.Rows) != 3 {
+		t.Fatalf("preview after compaction = %+v %v", preview, err)
 	}
 }

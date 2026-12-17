@@ -63,66 +63,8 @@ func checkFits(schema *row.Schema, r row.Row) error {
 	return nil
 }
 
-// RowSnapshot returns the current schema and contents of the dynamic table
-// at location, consolidated (each distinct row once, with its total weight)
-// in the order rows first appear in the live files. A table with no commits
-// has a nil schema (which is a valid empty schema) and no rows. Reading a
-// typed table, or finding a negative total weight, is an error.
-func RowSnapshot(ctx context.Context, location string) (*row.Schema, zset.Batch[row.Row], error) {
-	s, err := openStore(ctx, location)
-	if err != nil {
-		return nil, nil, err
-	}
-	v, err := s.latest(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	st, err := s.stateAt(ctx, v)
-	if err != nil {
-		return nil, nil, err
-	}
-	if st.schema == nil && len(st.live) > 0 {
-		return nil, nil, s.errorf("the table is typed (it has no schema): read it with Snapshot")
-	}
-	all, err := readRowFiles(ctx, s, st.schema, st.live, nil)
-	if err != nil {
-		return nil, nil, err
-	}
-	out := zset.Consolidate(all)
-	for _, c := range out {
-		if c.Weight < 0 {
-			return nil, nil, s.errorf("version %d: row %v has negative total weight %d (corrupt table)", v, c.Row, c.Weight)
-		}
-	}
-	return st.schema, out, nil
-}
-
-// RowSnapshotAtEpoch returns the contents of the dynamic table at location
-// as writer id left it at the end of epoch: the table at the version of
-// id's last commit with an epoch at or before epoch. A writer that had not
-// committed by then reads as the empty table.
-//
-// It is how a pipeline sees what one of its tables held at one of its own
-// epochs when a later epoch of the same pipeline has already committed to
-// it: after a crash, a table can be ahead of the pipeline's checkpoints.
-func RowSnapshotAtEpoch(ctx context.Context, location string, writerID WriterID, epoch uint64) (*row.Schema, zset.Batch[row.Row], error) {
-	tableStore, err := openStore(ctx, location)
-	if err != nil {
-		return nil, nil, err
-	}
-	tableState, err := tableStore.stateAtEpoch(ctx, writerID, epoch)
-	if err != nil {
-		return nil, nil, err
-	}
-	rows, err := readRowFiles(ctx, tableStore, tableState.schema, tableState.live, nil)
-	if err != nil {
-		return nil, nil, err
-	}
-	return tableState.schema, zset.Consolidate(rows), nil
-}
-
 // stateAtEpoch returns the table as the writer left it at the end of epoch
-// (see RowSnapshotAtEpoch).
+// (see AtEpoch).
 func (store *store) stateAtEpoch(ctx context.Context, writerID WriterID, epoch uint64) (state, error) {
 	atEpoch, err := store.offsetAtEpoch(ctx, writerID, epoch)
 	if err != nil {
@@ -182,90 +124,34 @@ func (store *store) offsetAtEpoch(ctx context.Context, wanted WriterID, epoch ui
 	return offset{}, nil
 }
 
-// RowPreview returns up to limit rows of the dynamic table at location
-// (fewer if it has fewer), with the schema and version they were read at,
-// and total, the table's live row count at that version (the sum of the
-// weights). Everything comes from one version, read once.
-//
-// When no live data file holds a negative weight (an append-only table, or
-// one compacted since its last removal), RowPreview stops reading files as
-// soon as it has limit rows, and total comes from the log. Otherwise it
-// reads and consolidates the whole table, as RowSnapshot does. A row with
-// a weight above 1 counts as that many rows. The rows come in the order
-// they first appear in the live files.
-func RowPreview(ctx context.Context, location string, limit int) (schema *row.Schema, version int64, rows zset.Batch[row.Row], total int64, err error) {
-	s, err := openStore(ctx, location)
-	if err != nil {
-		return nil, 0, nil, 0, err
+// takeRows consumes up to remaining copies from a positive batch. It may
+// lower the weight of the last change to split a repeated row at the limit.
+func takeRows(batch zset.Batch[row.Row], remaining *int64) zset.Batch[row.Row] {
+	if *remaining == 0 {
+		return nil
 	}
-	v, err := s.latest(ctx)
-	if err != nil {
-		return nil, 0, nil, 0, err
-	}
-	st, err := s.stateAt(ctx, v)
-	if err != nil {
-		return nil, 0, nil, 0, err
-	}
-	if st.schema == nil && len(st.live) > 0 {
-		return nil, 0, nil, 0, s.errorf("the table is typed (it has no schema): read it with Snapshot")
-	}
-	limit = max(limit, 0)
-	if st.noRemovals {
-		var got zset.Batch[row.Row]
-		for _, f := range st.live {
-			if len(got) >= limit {
-				break
-			}
-			if got, err = readRowFileUpTo(ctx, s, f, got, limit); err != nil {
-				return nil, 0, nil, 0, err
-			}
+	for index, change := range batch {
+		if change.Weight >= *remaining {
+			batch[index].Weight = *remaining
+			*remaining = 0
+			return batch[: index+1 : index+1]
 		}
-		got, _ = widenInts(st.schema, got)
-		return st.schema, v, takeRows(zset.Consolidate(got), limit), st.rows, nil
+		*remaining -= change.Weight
 	}
-	all, err := readRowFiles(ctx, s, st.schema, st.live, nil)
-	if err != nil {
-		return nil, 0, nil, 0, err
-	}
-	out := zset.Consolidate(all)
-	for _, c := range out {
-		if c.Weight < 0 {
-			return nil, 0, nil, 0, s.errorf("version %d: row %v has negative total weight %d (corrupt table)", v, c.Row, c.Weight)
-		}
-		total += c.Weight
-	}
-	return st.schema, v, takeRows(out, limit), total, nil
-}
-
-// takeRows returns the first changes of b that hold limit rows in all,
-// lowering the weight of the last one if needed.
-func takeRows(b zset.Batch[row.Row], limit int) zset.Batch[row.Row] {
-	left := int64(limit)
-	for i, c := range b {
-		if c.Weight >= left {
-			out := b[: i+1 : i+1]
-			out[i].Weight = left
-			if left == 0 {
-				out = out[:i]
-			}
-			return out
-		}
-		left -= c.Weight
-	}
-	return b
+	return batch
 }
 
 // readRowFile appends the changes of one data file to into, as stored:
 // the rows of a dynamic table, or the encoded rows of a typed one.
 func readRowFile(ctx context.Context, tableStore *store, addFile AddFile, into zset.Batch[row.Row]) (zset.Batch[row.Row], error) {
-	return readRowFileUpTo(ctx, tableStore, addFile, into, -1)
+	return readRowFileUpTo(ctx, tableStore, addFile, into, nil)
 }
 
-// readRowFileUpTo is readRowFile that stops once into holds limit changes
-// (limit < 0: no limit). A read that runs to the end of the file checks
+// readRowFileUpTo stops when the remaining number of copies reaches zero.
+// A nil remaining reads the entire file. A read to the end checks
 // that the file held what addFile records (see checkAdd); one that stops
 // at the limit has not seen the whole file, so it cannot.
-func readRowFileUpTo(ctx context.Context, tableStore *store, addFile AddFile, into zset.Batch[row.Row], limit int) (zset.Batch[row.Row], error) {
+func readRowFileUpTo(ctx context.Context, tableStore *store, addFile AddFile, into zset.Batch[row.Row], remaining *int64) (zset.Batch[row.Row], error) {
 	file, err := tableStore.b.Open(ctx, addFile.Path)
 	if err != nil {
 		return nil, tableStore.errorf("data file %s: %w", addFile.Path, err)
@@ -275,8 +161,11 @@ func readRowFileUpTo(ctx context.Context, tableStore *store, addFile AddFile, in
 	var changes int64
 	err = eachRowBlock(ctx, counted, func(batch zset.Batch[row.Row]) error {
 		changes += int64(len(batch))
+		if remaining != nil {
+			batch = takeRows(batch, remaining)
+		}
 		into = append(into, batch...)
-		if limit >= 0 && len(into) >= limit {
+		if remaining != nil && *remaining == 0 {
 			return errStopEarly
 		}
 		return nil

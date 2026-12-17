@@ -25,6 +25,7 @@ import (
 	"github.com/uhstray-io/stream/source/files"
 	"github.com/uhstray-io/stream/table"
 	"github.com/uhstray-io/stream/typed"
+	"github.com/uhstray-io/stream/zset"
 )
 
 // Order is one line of an orders file. The `json` tags name the fields.
@@ -127,26 +128,30 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 		return err
 	}
 
-	// 7. Read the tables back as Go values: table.Snapshot returns a slice
-	//    of the row type.
-	stored, err := table.Snapshot[Order](ctx, filepath.Join(lake, "orders"))
+	// 7. Read the tables back as Go values: ReadTyped returns each distinct
+	//    value and its number of copies.
+	stored, err := table.ReadTyped[Order](ctx, filepath.Join(lake, "orders"))
 	if err != nil {
 		return err
 	}
-	slices.SortFunc(stored, func(left, right Order) int { return cmp.Compare(left.OrderID, right.OrderID) })
+	slices.SortFunc(stored, func(left, right zset.Change[Order]) int { return cmp.Compare(left.Row.OrderID, right.Row.OrderID) })
 	fmt.Fprintln(out, "\norders:")
-	for _, order := range stored {
-		fmt.Fprintf(out, "  order %d: customer %d, amount %d\n", order.OrderID, order.CustomerID, order.Amount)
+	for order, copies := range stored.Rows() {
+		for range copies {
+			fmt.Fprintf(out, "  order %d: customer %d, amount %d\n", order.OrderID, order.CustomerID, order.Amount)
+		}
 	}
 
-	rows, err := table.Snapshot[Spend](ctx, filepath.Join(lake, "spend_per_customer"))
+	rows, err := table.ReadTyped[Spend](ctx, filepath.Join(lake, "spend_per_customer"))
 	if err != nil {
 		return err
 	}
-	slices.SortFunc(rows, func(left, right Spend) int { return cmp.Compare(left.Key, right.Key) })
+	slices.SortFunc(rows, func(left, right zset.Change[Spend]) int { return cmp.Compare(left.Row.Key, right.Row.Key) })
 	fmt.Fprintln(out, "\nspend_per_customer:")
-	for _, row := range rows {
-		fmt.Fprintf(out, "  customer %d spent %d\n", row.Key, row.Value)
+	for row, copies := range rows.Rows() {
+		for range copies {
+			fmt.Fprintf(out, "  customer %d spent %d\n", row.Key, row.Value)
+		}
 	}
 	return nil
 }

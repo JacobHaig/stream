@@ -304,13 +304,12 @@ func collect(work, backend string, budget, memLimit, inputRows int64, wall time.
 	}
 	for _, name := range tables {
 		location := filepath.Join(work, "lake", "tables", name)
-		schema, changes, err := table.RowSnapshot(context.Background(), location)
+		snapshot, err := table.Read(context.Background(), location)
 		if err != nil {
 			return report, fmt.Errorf("snapshot %s: %w", name, err)
 		}
-		_ = schema
 		var count, sum int64
-		for _, change := range changes {
+		for _, change := range snapshot.Rows {
 			count += change.Weight
 			sum += change.Weight * int64(hashString(change.Row.Encoding()))
 		}

@@ -90,10 +90,10 @@ func epochRows(t *testing.T, ckpt, pipeline string) []int64 {
 func storedAmounts(t *testing.T, lake *lake) map[string]int64 {
 	t.Helper()
 	location := loc(lake.storage, "bronze")
-	if _, _, err := table.RowSnapshot(t.Context(), location); err == nil {
+	if _, err := table.Read(t.Context(), location); err == nil {
 		return bronzeRows(t, lake.storage)
 	}
-	batch, err := table.SnapshotBatch[amountRow](t.Context(), location)
+	batch, err := table.ReadTyped[amountRow](t.Context(), location)
 	if err != nil {
 		t.Fatal(err)
 	}

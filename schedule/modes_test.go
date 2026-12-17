@@ -28,17 +28,17 @@ const (
 // so two runs can be compared.
 func perPage(t *testing.T, storage string) []string {
 	t.Helper()
-	schema, _, rows, _, err := table.RowPreview(t.Context(), filepath.Join(storage, "per_page"), 1000)
+	snapshot, err := table.Read(t.Context(), filepath.Join(storage, "per_page"), table.Limit(1000))
 	if err != nil {
 		t.Fatalf("read per_page: %v", err)
 	}
-	page, okPage := schema.Index("page")
-	count, okCount := schema.Index("n")
+	page, okPage := snapshot.Schema.Index("page")
+	count, okCount := snapshot.Schema.Index("n")
 	if !okPage || !okCount {
-		t.Fatalf("per_page has no page or n column: %v", schema.Names())
+		t.Fatalf("per_page has no page or n column: %v", snapshot.Schema.Names())
 	}
 	var out []string
-	for value, weight := range rows.Rows() {
+	for value, weight := range snapshot.Rows.Rows() {
 		if weight <= 0 {
 			continue
 		}
@@ -185,16 +185,16 @@ func runBounded(t *testing.T, declaration freshness.Declaration) []string {
 // the page count therefore returns almost immediately and the table is
 // read mid-flight, which shows up as one mode reporting partial counts.
 func perPageTotal(storage string) int {
-	schema, _, rows, _, err := table.RowPreview(context.Background(), filepath.Join(storage, "per_page"), 1000)
+	snapshot, err := table.Read(context.Background(), filepath.Join(storage, "per_page"), table.Limit(1000))
 	if err != nil {
 		return 0
 	}
-	count, has := schema.Index("n")
+	count, has := snapshot.Schema.Index("n")
 	if !has {
 		return 0
 	}
 	total := 0
-	for value, weight := range rows.Rows() {
+	for value, weight := range snapshot.Rows.Rows() {
 		if weight <= 0 {
 			continue
 		}

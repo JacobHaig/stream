@@ -666,16 +666,16 @@ func (r *runner) compare(ctx context.Context, b int) error {
 // readTable reads the table at loc, returning its size and checksum; with
 // rows set, it also fills rows with its rows as text.
 func readTable(ctx context.Context, loc string, rows map[string]int64) (Sum, error) {
-	sch, batch, err := table.RowSnapshot(ctx, loc)
+	snapshot, err := table.Read(ctx, loc)
 	if err != nil {
 		return Sum{}, fmt.Errorf("read %s: %w", loc, err)
 	}
 	var s Sum
 	var text Row
-	for _, c := range batch {
+	for _, c := range snapshot.Rows {
 		text = text[:0]
-		for i := range sch.Len() {
-			name, v := sch.Column(i).Name, c.Row.Get(i)
+		for i := range snapshot.Schema.Len() {
+			name, v := snapshot.Schema.Column(i).Name, c.Row.Get(i)
 			switch v.Kind() {
 			case row.KindNull:
 				text = text.Null(name)

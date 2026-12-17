@@ -22,7 +22,7 @@ go run ./examples/go-typed -dir ./demo  # choose the folder (new or empty)
 - `valid.GroupBy(orderCustomer).Sum(orderAmount)` gives a stream of
   `typed.KV[int64, int64]`: a customer and the sum of their orders.
 - The engine runs a typed pipeline as it runs the others.
-- `table.Snapshot[Order]` reads a stored table back as a slice of `Order`.
+- `table.ReadTyped[Order]` returns each distinct `Order` with its number of copies.
 
 The input has four orders. The order with a negative amount is dropped by
 the rule `amount_is_positive`.

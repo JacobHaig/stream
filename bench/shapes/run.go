@@ -510,16 +510,16 @@ func (harness *shapeRun) reveal(ctx context.Context, upto int) error {
 // the same whatever GOMAXPROCS was.
 func (harness *shapeRun) checksum(ctx context.Context) (uint64, error) {
 	ctx = storage.WithOpener(ctx, harness.opener())
-	schema, batch, err := table.RowSnapshot(ctx, stream.TableLocation(harness.tableURL, "ingest"))
+	snapshot, err := table.Read(ctx, stream.TableLocation(harness.tableURL, "ingest"))
 	if err != nil {
 		return 0, fmt.Errorf("read back the table: %w", err)
 	}
 	var sum uint64
 	var text []byte
-	for _, change := range batch {
+	for _, change := range snapshot.Rows {
 		text = text[:0]
-		for i := range schema.Len() {
-			text = append(text, schema.Column(i).Name...)
+		for i := range snapshot.Schema.Len() {
+			text = append(text, snapshot.Schema.Column(i).Name...)
 			text = append(text, '=')
 			text = append(text, change.Row.Get(i).String()...)
 			text = append(text, ';')

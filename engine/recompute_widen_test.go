@@ -221,14 +221,14 @@ func TestGrownRowsPointAtTheirBytes(t *testing.T) {
 					}
 					testLake.mustRun(silverLast(testLake, bound, revised))
 
-					_, rows, err := table.RowSnapshot(t.Context(), QuarantineLocation(plan.TableLocation(testLake.storage, "bronze")))
+					snapshot, err := table.Read(t.Context(), QuarantineLocation(plan.TableLocation(testLake.storage, "bronze")))
 					if err != nil {
 						t.Fatal(err)
 					}
-					if len(rows) != len(held) {
-						t.Fatalf("after day %d %d rows are held, want %d", day+1, len(rows), len(held))
+					if len(snapshot.Rows) != len(held) {
+						t.Fatalf("after day %d %d rows are held, want %d", day+1, len(snapshot.Rows), len(held))
 					}
-					for _, change := range rows {
+					for _, change := range snapshot.Rows {
 						if change.Weight != 1 || change.Row.Get(2).IsNull() || change.Row.Get(3).IsNull() {
 							t.Fatalf("after day %d row %v has weight %d or no place", day+1, change.Row, change.Weight)
 						}

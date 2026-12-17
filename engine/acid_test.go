@@ -328,13 +328,13 @@ func snap(t *testing.T, lake *lake, names []string) map[string]map[string]int64 
 	out := map[string]map[string]int64{}
 	for _, name := range names {
 		loc := plan.TableLocation(lake.storage, name)
-		sch, changes, err := table.RowSnapshot(t.Context(), loc)
+		snapshot, err := table.Read(t.Context(), loc)
 		if err != nil {
 			t.Fatalf("snapshot %s: %v", name, err)
 		}
 		weights := map[string]int64{}
-		for _, change := range changes {
-			weights[render(sch, change.Row)] += change.Weight
+		for _, change := range snapshot.Rows {
+			weights[render(snapshot.Schema, change.Row)] += change.Weight
 		}
 		for row, weight := range weights {
 			if weight == 0 {

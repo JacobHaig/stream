@@ -21,8 +21,13 @@ var defaultTables = tableStore{
 	schema: func(ctx context.Context, location string) (*row.Schema, error) {
 		return table.Rows("", location).Schema(ctx)
 	},
-	snapshot: table.RowSnapshot,
+	snapshot: func(ctx context.Context, location string) (*row.Schema, zset.Batch[row.Row], error) {
+		snapshot, err := table.Read(ctx, location)
+		return snapshot.Schema, snapshot.Rows, err
+	},
 	snapshotAt: func(ctx context.Context, location, pipeline, name string, epoch uint64) (*row.Schema, zset.Batch[row.Row], error) {
-		return table.RowSnapshotAtEpoch(ctx, location, table.WriterID{Pipeline: pipeline, Table: name}, epoch)
+		writer := table.WriterID{Pipeline: pipeline, Table: name}
+		snapshot, err := table.Read(ctx, location, table.AtEpoch(writer, epoch))
+		return snapshot.Schema, snapshot.Rows, err
 	},
 }

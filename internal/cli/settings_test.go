@@ -50,21 +50,21 @@ func land(t *testing.T, dir, name string, rows ...string) {
 // rowCount is the number of rows of a table, 0 before it exists.
 func rowCount(t *testing.T, dir, name string) int {
 	t.Helper()
-	_, rows, err := table.RowSnapshot(t.Context(), filepath.Join(dir, "_lake", name))
+	snapshot, err := table.Read(t.Context(), filepath.Join(dir, "_lake", name))
 	if err != nil {
 		return 0
 	}
-	return len(rows)
+	return len(snapshot.Rows)
 }
 
 // tableColumns are the names of a table's columns.
 func tableColumns(t *testing.T, dir, name string) []string {
 	t.Helper()
-	schema, _, err := table.RowSnapshot(t.Context(), filepath.Join(dir, "_lake", name))
+	snapshot, err := table.Read(t.Context(), filepath.Join(dir, "_lake", name))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return schema.Names()
+	return snapshot.Schema.Names()
 }
 
 // serveUntil runs `stream serve` on the project until every named pipeline

@@ -301,14 +301,14 @@ func (srv *Server) committedRows(request *http.Request, ask rowsAsk) (inspect.Ro
 	}
 	ctx, cancel := background(request)
 	defer cancel()
-	schema, version, batch, total, err := table.RowPreview(ctx, described.Location, ask.limit)
+	snapshot, err := table.Read(ctx, described.Location, table.Limit(ask.limit))
 	if err != nil {
 		return inspect.Rows{}, fmt.Errorf("cannot read %s: %w", name, err)
 	}
-	provenance := inspect.Provenance{Version: version, ComputedAt: time.Now().UTC()}
-	rows := inspect.RowsFromSample(inspect.SampleRows(schema, batch, ask.limit, nil), inspect.FromCommitted, provenance)
-	rows.Provenance.Total = int(total)
-	rows.Provenance.Truncated = int64(rows.Provenance.Sampled) < total
+	provenance := inspect.Provenance{Version: snapshot.Version, ComputedAt: time.Now().UTC()}
+	rows := inspect.RowsFromSample(inspect.SampleRows(snapshot.Schema, snapshot.Rows, ask.limit, nil), inspect.FromCommitted, provenance)
+	rows.Provenance.Total = int(snapshot.Total)
+	rows.Provenance.Truncated = int64(rows.Provenance.Sampled) < snapshot.Total
 	rows.Node, rows.Table, rows.Kind, rows.Side = ask.asked, name, "table", inspect.SideOut
 	return rows, nil
 }

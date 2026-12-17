@@ -66,7 +66,7 @@ func TestTruncatedDataFileIsLoud(t *testing.T) {
 		}
 		key := cutToFirstBlock(t, loc)
 
-		_, err := table.SnapshotBatch[rec](t.Context(), loc)
+		_, err := table.ReadTyped[rec](t.Context(), loc)
 		if err == nil {
 			t.Fatalf("snapshot of a table whose data file %s was cut short returned no error: the rows are lost", key)
 		}
@@ -140,12 +140,12 @@ func TestTruncatedRowDataFileIsLoud(t *testing.T) {
 				if _, _, err := writer.CommitRows(ctx, 1, schema, rows); err != nil {
 					t.Fatal(err)
 				}
-				if _, got, err := table.RowSnapshot(ctx, loc); err != nil || len(got) != 3 {
+				if got, err := table.Read(ctx, loc); err != nil || len(got.Rows) != 3 {
 					t.Fatalf("snapshot before the cut = %v, %v; want 3 rows", got, err)
 				}
 				key, was := shortenDataFile(t, loc, keep)
 
-				if _, _, err := table.RowSnapshot(ctx, loc); err == nil {
+				if _, err := table.Read(ctx, loc); err == nil {
 					t.Fatalf("row snapshot of a table whose data file %s was cut from %d bytes returned no error: the rows are lost", key, was)
 				}
 			})

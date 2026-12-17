@@ -122,6 +122,6 @@ func Take(ctx context.Context, opts Options) (Sample, error) {
 }
 
 func schemaOf(ctx context.Context, pipeline *stream.Pipeline, name string) (*row.Schema, error) {
-	schema, _, err := table.RowSnapshot(ctx, pipeline.TableLocation(name))
-	return schema, err
+	snapshot, err := table.Read(ctx, pipeline.TableLocation(name))
+	return snapshot.Schema, err
 }

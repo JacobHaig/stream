@@ -48,7 +48,7 @@ func changesAt(t *testing.T, testLake *lake, pipeline, name string) map[uint64]m
 	changed := map[uint64]map[string]int64{}
 	writer := table.WriterID{Pipeline: pipeline, Table: QuarantineName(name)}
 	location := QuarantineLocation(plan.TableLocation(testLake.storage, name))
-	for batch, err := range table.RowChangesAtEpoch(t.Context(), location, writer, committedEpoch(t, testLake, pipeline)) {
+	for batch, err := range table.Changes[row.Row](t.Context(), location, 0, table.AtEpoch(writer, committedEpoch(t, testLake, pipeline))) {
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -104,12 +104,12 @@ func TestHeldRowsPointAtTheirBytes(t *testing.T) {
 					t.Fatalf("the bound %d gave %d rounds", bound, rounds.most.Load())
 				}
 
-				_, held, err := table.RowSnapshot(t.Context(), QuarantineLocation(plan.TableLocation(testLake.storage, "bronze")))
+				snapshot, err := table.Read(t.Context(), QuarantineLocation(plan.TableLocation(testLake.storage, "bronze")))
 				if err != nil {
 					t.Fatal(err)
 				}
 				var records []string
-				for _, change := range held {
+				for _, change := range snapshot.Rows {
 					if change.Weight != 1 || change.Row.Get(1).Str() != "raw" {
 						t.Errorf("held %v with weight %d, want one row of the source raw", change.Row, change.Weight)
 					}
@@ -312,11 +312,11 @@ func TestContractQuarantineSaysWhere(t *testing.T) {
 				testLake.mustRun(pipeline)
 
 				var got []int
-				_, held, err := table.RowSnapshot(t.Context(), QuarantineLocation(plan.TableLocation(testLake.storage, "bronze")))
+				snapshot, err := table.Read(t.Context(), QuarantineLocation(plan.TableLocation(testLake.storage, "bronze")))
 				if err != nil {
 					t.Fatal(err)
 				}
-				for _, change := range held {
+				for _, change := range snapshot.Rows {
 					if change.Weight != 1 || change.Row.Get(0).Str() != "contract.id" || change.Row.Get(3).IsNull() {
 						t.Fatalf("held %v with weight %d", change.Row, change.Weight)
 					}

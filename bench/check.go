@@ -19,15 +19,15 @@ type Contents map[string]int64
 
 // ReadTable reads the current contents of the table at loc.
 func ReadTable(ctx context.Context, loc string) (Contents, *row.Schema, error) {
-	sch, b, err := table.RowSnapshot(ctx, loc)
+	snapshot, err := table.Read(ctx, loc)
 	if err != nil {
 		return nil, nil, fmt.Errorf("snapshot %s: %w", loc, err)
 	}
 	out := Contents{}
 	var sb strings.Builder
-	for _, c := range b {
+	for _, c := range snapshot.Rows {
 		sb.Reset()
-		for i := range sch.Len() {
+		for i := range snapshot.Schema.Len() {
 			v := c.Row.Get(i)
 			if v.IsNull() {
 				continue
@@ -35,14 +35,14 @@ func ReadTable(ctx context.Context, loc string) (Contents, *row.Schema, error) {
 			if sb.Len() > 0 {
 				sb.WriteByte(' ')
 			}
-			fmt.Fprintf(&sb, "%s=%s:%s", sch.Column(i).Name, v, v.Kind())
+			fmt.Fprintf(&sb, "%s=%s:%s", snapshot.Schema.Column(i).Name, v, v.Kind())
 		}
 		out[sb.String()] += c.Weight
 		if out[sb.String()] == 0 {
 			delete(out, sb.String())
 		}
 	}
-	return out, sch, nil
+	return out, snapshot.Schema, nil
 }
 
 // Diff describes how two contents differ, or returns "" when they are
@@ -117,12 +117,12 @@ func (l *Lake) expected(where string) (perPage, perCountry map[string]agg, silve
 }
 
 func readAgg(ctx context.Context, loc string, k1, k2 string) (map[string]agg, error) {
-	sch, b, err := table.RowSnapshot(ctx, loc)
+	snapshot, err := table.Read(ctx, loc)
 	if err != nil {
 		return nil, err
 	}
 	idx := func(name string) int {
-		i, ok := sch.Index(name)
+		i, ok := snapshot.Schema.Index(name)
 		if !ok {
 			return -1
 		}
@@ -130,10 +130,10 @@ func readAgg(ctx context.Context, loc string, k1, k2 string) (map[string]agg, er
 	}
 	i1, i2, iv, it := idx(k1), idx(k2), idx("views"), idx("latency_total")
 	if min(i1, i2, iv, it) < 0 {
-		return nil, fmt.Errorf("%s: unexpected schema %s", loc, sch)
+		return nil, fmt.Errorf("%s: unexpected schema %s", loc, snapshot.Schema)
 	}
 	out := map[string]agg{}
-	for _, c := range b {
+	for _, c := range snapshot.Rows {
 		if c.Weight != 1 {
 			return nil, fmt.Errorf("%s: row %s has weight %d", loc, c.Row, c.Weight)
 		}
@@ -170,15 +170,15 @@ func (l *Lake) CheckGold(ctx context.Context, t Target, where string) error {
 // CheckUsers compares a users table with the final state of the events.
 func (l *Lake) CheckUsers(ctx context.Context, loc string) error {
 	want := gen.Final(l.Users)
-	sch, b, err := table.RowSnapshot(ctx, loc)
+	snapshot, err := table.Read(ctx, loc)
 	if err != nil {
 		return err
 	}
-	if got := strings.Join(sch.Names(), ","); got != "id,name,country,tier" {
-		return fmt.Errorf("users schema %s, want id, name, country, tier", sch)
+	if got := strings.Join(snapshot.Schema.Names(), ","); got != "id,name,country,tier" {
+		return fmt.Errorf("users schema %s, want id, name, country, tier", snapshot.Schema)
 	}
 	n := 0
-	for _, c := range b {
+	for _, c := range snapshot.Rows {
 		id := c.Row.Get(0).Int()
 		u, ok := want[id]
 		got := gen.User{Name: c.Row.Get(1).Str(), Country: c.Row.Get(2).Str(), Tier: c.Row.Get(3).Str()}

@@ -26,7 +26,7 @@ func benchRows(n int) (*row.Schema, zset.Batch[row.Row]) {
 	return s, b
 }
 
-func BenchmarkRowSnapshot(b *testing.B) {
+func BenchmarkRead(b *testing.B) {
 	const n = 200_000
 	loc := b.TempDir()
 	s, rows := benchRows(n)
@@ -40,8 +40,8 @@ func BenchmarkRowSnapshot(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		if _, got, err := table.RowSnapshot(b.Context(), loc); err != nil || len(got) != n {
-			b.Fatal(len(got), err)
+		if got, err := table.Read(b.Context(), loc); err != nil || len(got.Rows) != n {
+			b.Fatal(len(got.Rows), err)
 		}
 	}
 	b.ReportMetric(float64(n*b.N)/b.Elapsed().Seconds(), "rows/s")

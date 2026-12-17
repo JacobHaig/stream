@@ -91,15 +91,15 @@ func (l *lake) rows(name string) (map[string]int64, *row.Schema) {
 
 func readRows(t *testing.T, loc string) (map[string]int64, *row.Schema) {
 	t.Helper()
-	sch, b, err := table.RowSnapshot(t.Context(), loc)
+	snapshot, err := table.Read(t.Context(), loc)
 	if err != nil {
 		t.Fatalf("snapshot %s: %v", loc, err)
 	}
 	out := map[string]int64{}
-	for _, c := range b {
-		out[render(sch, c.Row)] += c.Weight
+	for _, c := range snapshot.Rows {
+		out[render(snapshot.Schema, c.Row)] += c.Weight
 	}
-	return out, sch
+	return out, snapshot.Schema
 }
 
 // render shows a row with its column names; nulls are left out, so a row

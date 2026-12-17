@@ -218,7 +218,7 @@ func TestVacuumBesideAWriterAndAReader(t *testing.T) {
 		})
 		wait.Go(func() {
 			for range 20 {
-				if _, err := table.SnapshotBatch[rec](t.Context(), loc); err != nil {
+				if _, err := table.ReadTyped[rec](t.Context(), loc); err != nil {
 					t.Errorf("snapshot beside vacuum: %v", err)
 					return
 				}
