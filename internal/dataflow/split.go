@@ -164,6 +164,7 @@ func joined(batches []any) any {
 // After an error the graph's state is undefined, as it is after Exec.
 type SplitRun struct {
 	graph *Graph
+	given map[NodeID]bool // the nodes that do not run in this epoch
 	modes []splitMode
 	once  []bool
 	ran   []bool // by node: it ran in the latest round
@@ -179,8 +180,17 @@ type SplitRun struct {
 // StartSplit plans an epoch that runs in rounds. split holds the sources
 // that are read in pieces.
 func (graph *Graph) StartSplit(split map[NodeID]bool) *SplitRun {
+	return graph.StartSplitGiven(split, nil)
+}
+
+// StartSplitGiven is StartSplit for a part of the graph, as ExecGiven is
+// Exec for a part of it: the nodes in given do not run. Round takes their
+// output as it takes the batches of the sources, and split names those
+// whose output comes in pieces. What is given adds rows and takes none out,
+// as the contents of a table do.
+func (graph *Graph) StartSplitGiven(split, given map[NodeID]bool) *SplitRun {
 	count := len(graph.nodes)
-	run := &SplitRun{graph: graph, modes: make([]splitMode, count), once: make([]bool, count), ran: make([]bool, count),
+	run := &SplitRun{graph: graph, given: given, modes: make([]splitMode, count), once: make([]bool, count), ran: make([]bool, count),
 		began: make([]bool, count), gathered: make([]Gathered, count), waiting: make([][][]any, count)}
 	appendOnly := make([]bool, count)
 	for _, node := range graph.nodes {
@@ -188,6 +198,10 @@ func (graph *Graph) StartSplit(split map[NodeID]bool) *SplitRun {
 		if node.Kind() == KindSource {
 			run.modes[nodeID], run.once[nodeID] = splitPasses, !split[nodeID]
 			appendOnly[nodeID] = addsOnly(node)
+			continue
+		}
+		if given[nodeID] {
+			run.modes[nodeID], run.once[nodeID], appendOnly[nodeID] = splitPasses, !split[nodeID], true
 			continue
 		}
 		inputs := make([]splitInput, len(node.Inputs()))
@@ -215,6 +229,15 @@ func (graph *Graph) StartSplit(split map[NodeID]bool) *SplitRun {
 	return run
 }
 
+// Continue makes the run the second part of an epoch that began with
+// another run of the same graph: what the rules of these tables measured
+// goes on from there.
+func (run *SplitRun) Continue(tables ...NodeID) {
+	for _, nodeID := range tables {
+		run.began[nodeID] = true
+	}
+}
+
 // addsOnly reports whether a source promises no negative weights.
 func addsOnly(node Node) bool {
 	source, ok := node.(Source)
@@ -227,8 +250,9 @@ func addsOnly(node Node) bool {
 
 // Round runs one round. sources holds the batches read for it: in the first
 // round those of every source that is not split, and in every round at most
-// a piece of each source that is. The last round comes after the last
-// piece, with no batches.
+// a piece of each source that is. A given node is treated as a source. The
+// last round comes after the last piece, with no batches. An epoch with
+// nothing to split can be one round, which is then the first and the last.
 //
 // The outputs in the result are what each node passed on in this round,
 // so over the rounds a table's outputs are the epoch's delta in parts.
@@ -240,16 +264,29 @@ func (run *SplitRun) Round(ctx context.Context, sources map[NodeID]any, last boo
 	clear(run.ran)
 	for _, table := range run.graph.tables {
 		if run.began[table.ID()] {
-			table.setPart(stagedPart)
+			table.continueEpoch(true)
 		}
 	}
-	result, err := run.graph.exec(ctx, sources, nil, run)
-	run.graph.resetParts()
+	var given map[NodeID]any
+	if len(run.given) > 0 {
+		given = make(map[NodeID]any, len(run.given))
+		for nodeID := range run.given {
+			given[nodeID] = sources[nodeID]
+		}
+	}
+	result, err := run.graph.exec(ctx, sources, given, run)
+	for _, table := range run.graph.tables {
+		table.continueEpoch(false)
+	}
 	if err != nil {
 		return nil, err
 	}
+	if run.round == 0 && last {
+		run.total = result // all of the epoch, with its rows
+	} else {
+		run.total = SumResults(run.total, result)
+	}
 	run.round++
-	run.total = SumResults(run.total, result)
 	return result, nil
 }
 
@@ -258,7 +295,8 @@ func (run *SplitRun) Round(ctx context.Context, sources map[NodeID]any, last boo
 func (run *SplitRun) Ran(nodeID NodeID) bool { return run.ran[nodeID] }
 
 // Result describes the whole epoch so far: the statistics of every round
-// added up, with placeholders for the outputs (see SumResults).
+// added up, with placeholders for the outputs (see SumResults). An epoch of
+// one round keeps its outputs.
 func (run *SplitRun) Result() *Result { return run.total }
 
 // before decides whether a node runs in this round, and on what. Nodes of
@@ -423,28 +461,15 @@ func (node *RowNode) gather() Gathered {
 // Gather implements Table.
 func (rowTable *RowTable) Gather() Gathered { return rowTable.gather() }
 
-// Counts span the epoch. A split run stages held rows after each part,
-// while a recompute writes them together after its last part.
-type epochPart uint8
+// continueEpoch tells a table whether its next Step is a further part of the
+// epoch of the Step before it. The counts of its rules then go on from
+// there. The rows it holds back are those of one Step either way.
+func (rowTable *RowTable) continueEpoch(continues bool) { rowTable.table.continueEpoch(continues) }
 
-const (
-	firstPart epochPart = iota
-	stagedPart
-	recomputePart
-)
-
-func (graph *Graph) resetParts() {
-	for _, table := range graph.tables {
-		table.setPart(firstPart)
-	}
-}
-
-func (rowTable *RowTable) setPart(part epochPart) { rowTable.table.setPart(part) }
-
-func (node *TableNode[I, O]) setPart(part epochPart) {
-	node.part = part
+func (node *TableNode[I, O]) continueEpoch(continues bool) {
+	node.continues = continues
 	if node.gates != nil {
-		node.gates.continues = part != firstPart
+		node.gates.continues = continues
 	}
 }
 

@@ -129,7 +129,7 @@ type TableNode[I, O comparable] struct {
 	dropped    int64 // rows the last epoch's Drop expectations kept out
 	heldBack   int64 // rows the last epoch's Quarantine expectations kept out
 	held       []Quarantined
-	part       epochPart
+	continues  bool // the next Step is a further part of the last one's epoch
 }
 
 func newTable[I, O comparable](kind TableKind, cfg TableConfig, input NodeID, expects []Expectation[I], st Stage[I, O]) *TableNode[I, O] {
@@ -323,15 +323,13 @@ func (n *TableNode[I, O]) expect(in zset.Batch[I]) (zset.Batch[I], error) {
 	for j, e := range n.expects {
 		res[j] = ExpectationResult{Name: e.Name, Policy: e.Policy}
 	}
-	if n.part != firstPart {
+	if n.continues {
 		copy(res, n.last)
 	} else {
 		n.dropped, n.heldBack = 0, 0
 	}
 	n.last = res
-	if n.part != recomputePart {
-		n.held = nil
-	}
+	n.held = nil
 	var out zset.Batch[I]
 	dropped := false
 	failed := -1 // index of the first Fail expectation that failed

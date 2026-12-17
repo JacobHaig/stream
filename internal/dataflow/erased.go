@@ -41,6 +41,9 @@ type ChunkedSource interface {
 	// ReadsInPieces reports whether the range has to be read with
 	// ReadChunked. Most do not, and those are read with Read.
 	ReadsInPieces(from, upto []byte) (bool, error)
+	// ReadChunked gives the range to each, a piece at a time. It works for
+	// every range: one that does not have to be read in pieces, or that is
+	// the history of many epochs, comes in as many as the source likes.
 	ReadChunked(ctx context.Context, from, upto []byte, each func(any) error) error
 }
 
@@ -62,9 +65,15 @@ func (reader chunkReader[B]) readsInPieces(name string, from, upto []byte) (bool
 	return split, nil
 }
 
-func (reader chunkReader[B]) readChunked(ctx context.Context, name string, from, upto []byte, each func(any) error) error {
+func (reader chunkReader[B]) readChunked(ctx context.Context, name string, from, upto []byte, each func(any) error,
+	whole func(ctx context.Context, from, upto []byte) (any, error)) error {
 	if reader.read == nil {
-		return fmt.Errorf("source %s cannot be read in pieces", name)
+		// The source does not know how, so all of it is one piece.
+		batch, err := whole(ctx, from, upto)
+		if err != nil {
+			return err
+		}
+		return each(batch)
 	}
 	if err := reader.read(ctx, from, upto, func(piece B) error { return each(piece) }); err != nil {
 		return fmt.Errorf("source %s: read in pieces: %w", name, err)
@@ -117,7 +126,7 @@ func (k TableKind) AppendOnly() bool { return k == StreamingTable }
 // commits it to each extra sink in Sinks().
 type Table interface {
 	Node
-	setPart(epochPart)
+	continueEpoch(continues bool)
 	// Name is the table name, unique inside the pipeline.
 	Name() string
 	// TableKind tells how the table is maintained.

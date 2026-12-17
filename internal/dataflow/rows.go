@@ -174,7 +174,7 @@ func (source *RowSourceNode) ReadsInPieces(from, upto []byte) (bool, error) {
 
 // ReadChunked implements ChunkedSource.
 func (source *RowSourceNode) ReadChunked(ctx context.Context, from, upto []byte, each func(any) error) error {
-	return source.chunks.readChunked(ctx, source.name, from, upto, each)
+	return source.chunks.readChunked(ctx, source.name, from, upto, each, source.Read)
 }
 
 // NewRowSource returns a dynamic source node. bound is the schema known at

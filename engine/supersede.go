@@ -165,3 +165,28 @@ func (run *runner) settleSinks(ctx context.Context) error {
 	}
 	return nil
 }
+
+// rowsOf is the rows a table of a dynamic graph produced. A table with no
+// output at all produced nothing, which is the empty batch; a table whose
+// output is of another kind means this graph was built for another sort of
+// pipeline, and reading the empty batch out of it would write the table
+// empty without a word. No graph does that today.
+func rowsOf(res *dataflow.Result, table dataflow.Table) (dataflow.RowBatch, error) {
+	out := res.Output(table.ID())
+	batch, ok := out.(dataflow.RowBatch)
+	if out != nil && !ok {
+		return batch, permanent(fmt.Errorf("table %s: the graph produced %T, not rows", table.Name(), out))
+	}
+	return batch, nil
+}
+
+// difference returns the consolidated change from stored to c (both
+// consolidated): c minus stored.
+func difference(c, stored zset.Batch[row.Row]) zset.Batch[row.Row] {
+	all := make(zset.Batch[row.Row], 0, len(c)+len(stored))
+	all = append(all, c...)
+	for _, s := range stored {
+		all = append(all, zset.Change[row.Row]{Row: s.Row, Weight: -s.Weight})
+	}
+	return zset.Consolidate(all)
+}

@@ -9,10 +9,9 @@ type rowCount int
 func (n rowCount) Len() int { return int(n) }
 
 // SumResults returns one Result for several runs of the same graph over
-// consecutive parts of one input (ExecGiven called once per part, as a
-// recompute does to bound its memory). Statistics and row counts add up,
-// the state counts included: an entry that several parts changed counts
-// once per part. The number of entries held is the last run's, the state
+// consecutive parts of one input (the rounds of a SplitRun). Statistics
+// and row counts add up, the state counts included: an entry that several
+// parts changed counts once per part. The number of entries held is the last run's, the state
 // the runs ended with.
 // The outputs and given values are replaced by placeholders that only
 // report their length (a Len method), so the result does not keep the
@@ -70,36 +69,3 @@ func SumResults(runs ...*Result) *Result {
 	}
 	return sum
 }
-
-// splitter is implemented by nodes and table stages whose output can
-// depend on how their input is split into steps.
-type splitter interface {
-	splitSensitive() bool
-}
-
-// SplitSafe reports whether node n outputs the same total change when its
-// input arrives in several steps as when it arrives in one. A lookup join
-// is not: a left row joins only the right rows that arrived before it. Nor
-// is an SCD type 2 table, whose history depends on the order it sees
-// events. Callers that split an input, such as a recompute, use one step
-// when a node downstream is not split-safe.
-func SplitSafe(n Node) bool {
-	s, ok := n.(splitter)
-	return !ok || !s.splitSensitive()
-}
-
-func (n *LookupJoinNode[L, R, K, O]) splitSensitive() bool { return true }
-
-func (n *TableNode[I, O]) splitSensitive() bool {
-	s, ok := n.stage.(splitter)
-	return ok && s.splitSensitive()
-}
-
-func (s projectStage[I, M, O]) splitSensitive() bool {
-	i, ok := s.inner.(splitter)
-	return ok && i.splitSensitive()
-}
-
-func (s *scd2[T, K, O]) splitSensitive() bool { return true }
-
-func (n *RowNode) splitSensitive() bool { return !SplitSafe(n.inner) }

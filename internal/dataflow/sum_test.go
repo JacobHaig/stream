@@ -48,27 +48,3 @@ func TestSumResults(t *testing.T) {
 		t.Error("the sum of no runs is not nil")
 	}
 }
-
-// TestSplitSafe: lookup joins and SCD type 2 tables are not split-safe,
-// also inside a row node; inner joins and SCD type 1 tables are.
-func TestSplitSafe(t *testing.T) {
-	g, l, r, j := joinGraph()
-	_, _, s1, s2 := cdcGraph()
-	gc, _, _, _ := cdcGraph()
-	lookup := NewLookupJoin(l, r, firstCol, firstCol, func(a, b row.Row) row.Row { return a })
-	for _, c := range []struct {
-		name string
-		n    Node
-		safe bool
-	}{
-		{"join", g.Node(j), true},
-		{"lookup join", lookup, false},
-		{"row lookup join", NewRowNode(lookup, nil, nil, ""), false},
-		{"scd1", gc.Node(s1), true},
-		{"scd2", gc.Node(s2), false},
-	} {
-		if got := SplitSafe(c.n); got != c.safe {
-			t.Errorf("%s: SplitSafe = %v, want %v", c.name, got, c.safe)
-		}
-	}
-}

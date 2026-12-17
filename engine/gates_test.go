@@ -689,9 +689,7 @@ func TestARefusedEpochStagesNothing(t *testing.T) {
 }
 
 func TestQuarantineAcrossRecomputeChunks(t *testing.T) {
-	old := recomputeChunk
-	recomputeChunk = 1
-	t.Cleanup(func() { recomputeChunk = old })
+	setRecompute(t, 1, 1)
 	lake := newLake(t)
 	lake.drop(`{"id":1}`, `{"id":2}`, `{"id":3}`)
 	build := func(rules ...dyn.TableOption) *dyn.Pipeline {

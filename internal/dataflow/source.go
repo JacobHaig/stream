@@ -50,7 +50,7 @@ func (source *SourceNode[T]) ReadsInPieces(from, upto []byte) (bool, error) {
 
 // ReadChunked implements ChunkedSource.
 func (source *SourceNode[T]) ReadChunked(ctx context.Context, from, upto []byte, each func(any) error) error {
-	return source.chunks.readChunked(ctx, source.name, from, upto, each)
+	return source.chunks.readChunked(ctx, source.name, from, upto, each, source.Read)
 }
 
 // Origin implements Source.

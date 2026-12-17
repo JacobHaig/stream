@@ -54,9 +54,6 @@ type tableStore struct {
 	// the end of an epoch, which is what the table held before a later
 	// epoch that a crash left half committed.
 	snapshotAt func(ctx context.Context, location, pipeline, name string, epoch uint64) (*row.Schema, zset.Batch[row.Row], error)
-	// chunks reads a dynamic table's current contents in chunks of about n
-	// rows, not necessarily consolidated. Nil means read the snapshot.
-	chunks func(ctx context.Context, location string, n int) (*row.Schema, iter.Seq2[zset.Batch[row.Row], error], error)
 }
 
 // tableLocationer is implemented by sources that read a stored table, such

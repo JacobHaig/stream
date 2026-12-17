@@ -499,14 +499,10 @@ func TestDynamicRecomputeCrash(t *testing.T) {
 				t.Errorf("last commit epoch %d cause %q, want 2 recompute", ev.Epoch, ev.Cause)
 			}
 			// silver: id 2 leaves; bronze is kept and gets its one new
-			// row, as in a normal epoch (a replay skips its commit). After
-			// the tables committed, silver's difference is already stored.
-			want := 1
-			if point == hookAfterTables || point == hookAfterNodes || point == hookAfterState {
-				want = 0
-			}
-			if got := tableRows(ev); got["silver"] != want || got["bronze"] != 1 {
-				t.Errorf("rows written %v, want silver %d, bronze 1", got, want)
+			// row, as in a normal epoch. A replay of an epoch the tables
+			// have says the same of it, and skips its commits.
+			if got := tableRows(ev); got["silver"] != 1 || got["bronze"] != 1 {
+				t.Errorf("rows written %v, want silver 1, bronze 1", got)
 			}
 		})
 	}

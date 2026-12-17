@@ -19,7 +19,6 @@ var defaultTables = tableStore{
 	},
 	drop:     table.Drop,
 	snapshot: table.RowSnapshot,
-	chunks:   table.RowChunks,
 	snapshotAt: func(ctx context.Context, location, pipeline, name string, epoch uint64) (*row.Schema, zset.Batch[row.Row], error) {
 		return table.RowSnapshotAtEpoch(ctx, location, table.WriterID{Pipeline: pipeline, Table: name}, epoch)
 	},

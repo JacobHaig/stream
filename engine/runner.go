@@ -130,25 +130,19 @@ type runner struct {
 	stopped bool // result is the context's error
 
 	// Pipeline state, owned by the run goroutine.
-	prog       *program               // the compiled definition
-	meta       map[string]tableMeta   // dynamic tables, as of epoch
-	recompute  *recomputePlan         // a recompute to plan next, nil if none
-	superseded uint64                 // a planned epoch that the next one replaces
-	decisions  []TableChange          // the decisions of the last start
-	waiting    string                 // why the pipeline waits for input
-	waitLog    waitLog                // how often the same wait is written to the event log
-	compileAt  map[string][]byte      // offsets to bind sources at, over the committed ones
-	seen       map[string]*row.Schema // schemas read from sources without SchemaAt
-	g          *dataflow.Graph
-	writers    map[string]tableWriter // by table name
-	quarantine map[string]tableWriter // quarantine table writers, by table name
-	staged     []*Staged              // what the audit of the current attempt saw
-	// recomputing names the tables this epoch rebuilds from the beginning
-	// of their sources. Their quarantine tables are rebuilt with them:
-	// the rows a recompute holds back are every row the new rules reject
-	// in the whole history, so what it writes is the difference with what
-	// is stored, not an addition to it.
-	recomputing  map[string]bool
+	prog         *program               // the compiled definition
+	meta         map[string]tableMeta   // dynamic tables, as of epoch
+	recompute    *recomputePlan         // a recompute to plan next, nil if none
+	superseded   uint64                 // a planned epoch that the next one replaces
+	decisions    []TableChange          // the decisions of the last start
+	waiting      string                 // why the pipeline waits for input
+	waitLog      waitLog                // how often the same wait is written to the event log
+	compileAt    map[string][]byte      // offsets to bind sources at, over the committed ones
+	seen         map[string]*row.Schema // schemas read from sources without SchemaAt
+	g            *dataflow.Graph
+	writers      map[string]tableWriter    // by table name
+	quarantine   map[string]tableWriter    // quarantine table writers, by table name
+	staged       []*Staged                 // what the audit of the current attempt saw
 	epoch        uint64                    // last committed epoch, 0 if none
 	offsets      map[string][]byte         // end offsets of epoch
 	manifest     *stateManifest            // the saved state of epoch; nil: a fresh graph is the state
@@ -1190,7 +1184,6 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 	r.keptRes = nil
 	r.reads = nil
 	r.staged = nil
-	r.recomputing = nil
 	r.procStart = r.proc.read()
 	r.s3Start, r.s3Epoch = r.sampleS3(), s3.Usage{}
 	// Every write of the epoch goes through its sync group: offsets (in
@@ -1205,7 +1198,7 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 	var tables []TableEvent
 	var err error
 	if rec.Recompute != nil {
-		res, tables, err = r.executeRecompute(ctx, rec, attempt)
+		res, tables, err = r.executeRecompute(ctx, rec)
 		if err != nil {
 			return err
 		}
@@ -1664,7 +1657,7 @@ func auditEvents(staged []*Staged) []TableEvent {
 // that never quarantines a row writes no quarantine table at all.
 func (r *runner) openQuarantine(ctx context.Context, tables []dataflow.Table, staged []*Staged) error {
 	for i, gated := range tables {
-		if staged[i] == nil || !r.writesQuarantine(staged[i], gated.Name()) {
+		if staged[i] == nil || !r.writesQuarantine(staged[i]) {
 			continue
 		}
 		if _, err := r.quarantineWriter(ctx, gated); err != nil {
@@ -1676,8 +1669,8 @@ func (r *runner) openQuarantine(ctx context.Context, tables []dataflow.Table, st
 
 // writesQuarantine reports whether the epoch may change the quarantine
 // table of the named table.
-func (run *runner) writesQuarantine(staged *Staged, name string) bool {
-	return len(staged.held) > 0 || run.recomputing[name] || staged.Epoch > run.epoch+1
+func (run *runner) writesQuarantine(staged *Staged) bool {
+	return len(staged.held) > 0 || staged.Epoch > run.epoch+1
 }
 
 // quarantineWriter returns the writer of a table's quarantine table,
@@ -1722,7 +1715,7 @@ func (r *runner) commitTableTimed(ctx context.Context, epoch uint64, t dataflow.
 	// of the two tables never sees an epoch's let-through rows without the
 	// rows it held back. Both commits are idempotent by epoch, and neither
 	// counts until the commit record names the epoch.
-	if r.writesQuarantine(staged, t.Name()) {
+	if r.writesQuarantine(staged) {
 		version, err := r.commitQuarantine(ctx, epoch, t, staged)
 		if err != nil {
 			return te, err
@@ -1818,27 +1811,12 @@ func (r *runner) commitQuarantine(ctx context.Context, epoch uint64, gated dataf
 		return 0, permanent(fmt.Errorf("table %s: %w", gated.Name(), err))
 	}
 	batch := quarantineBatch(staged.held)
-	if r.recomputing[gated.Name()] {
-		// The recompute re-read the whole history, so these are every row
-		// the rules reject in it. Commit the difference with what is
-		// stored, as the table itself does, or a replay of history would
-		// store each held row a second time.
-		var stored zset.Batch[row.Row]
-		if err := guard("table "+name+": snapshot", func() (err error) {
-			_, stored, err = r.e.cfg.tables.snapshot(ctx, QuarantineLocation(gated.Location()))
-			return err
-		}); err != nil {
-			return 0, fmt.Errorf("table %s: read quarantine table: %w", gated.Name(), err)
-		}
-		batch = zset.Consolidate(zset.Concat(zset.Consolidate(batch), zset.Negate(stored)))
-	} else {
-		left, err := r.leftover(ctx, writer, QuarantineLocation(gated.Location()), name, epoch)
-		if err != nil {
-			return 0, err
-		}
-		if len(left.Rows) > 0 {
-			batch = zset.Consolidate(zset.Concat(batch, left.Rows))
-		}
+	left, err := r.leftover(ctx, writer, QuarantineLocation(gated.Location()), name, epoch)
+	if err != nil {
+		return 0, err
+	}
+	if len(left.Rows) > 0 {
+		batch = zset.Consolidate(zset.Concat(batch, left.Rows))
 	}
 	if len(batch) == 0 {
 		return 0, nil

@@ -249,16 +249,16 @@ func (audit *contractAudit) forget() {
 //
 // A table can already hold that epoch: an attempt committed it and then
 // failed before the pipeline's commit record. The epoch's rows must not be
-// counted as rows it adds to, so the table is read as it was. A table that
-// is recomputed is the exception. Its delta is the difference with what the
-// table holds now, so it adds to exactly that.
+// counted as rows it adds to, so the table is read as the epoch before left
+// it. That is also what the delta of a recompute is the difference with
+// (see table.Staged.Replace), whether the table is recomputed or kept.
 func (runner *runner) rowsBefore(ctx context.Context, name, location string) (*row.Schema, zset.Batch[row.Row], error) {
-	if writer := runner.writers[name]; writer != nil && runner.pending != nil && !runner.recomputing[name] {
+	if writer := runner.writers[name]; writer != nil && runner.pending != nil {
 		last, found, err := writer.LastEpoch(ctx)
 		if err != nil {
 			return nil, nil, err
 		}
-		if found && last > runner.epoch {
+		if found && last >= runner.pending.Epoch {
 			return runner.e.cfg.tables.snapshotAt(ctx, location, runner.def.name, name, runner.pending.Epoch-1)
 		}
 	}

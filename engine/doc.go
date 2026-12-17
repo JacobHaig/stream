@@ -229,8 +229,7 @@
 // size. A file that does not fit the node goes through the graph a piece at
 // a time, each table's output is staged as data files that nothing names
 // yet, and one commit per table names them after the audit has judged the
-// whole epoch (split.go, ADR-0025). A recompute does not do this: it reads
-// its sources whole.
+// whole epoch (split.go, ADR-0025).
 //
 // Recompute by difference. The recomputed tables are those decided
 // recompute and every table downstream of one. They run in a fresh graph
@@ -242,13 +241,29 @@
 // difference with its stored contents, so tables downstream change only
 // where the recomputed rows did. The epoch is a
 // normal idempotent epoch with cause "recompute" in its commit record and
-// events; the fresh graph's state becomes the pipeline's state. The offset
-// log marks the epoch as a recompute, so a crash during it replays the same
-// recompute. If the decisions change before any table committed it (for
-// example refresh_policy was set because the recompute failed), it is
-// planned again under a new epoch number. A source that can no longer
-// replay its history (deleted files) fails the recompute with an error that
-// suggests new_data_only or a full refresh.
+// events; the fresh graph's state becomes the pipeline's state.
+//
+// A recompute runs in rounds, as an epoch with a large file does
+// (recompute.go): the history and the kept tables' contents go through the
+// graph a piece at a time, the output is staged, and the new contents are
+// compared with the stored ones in parts that share the node's memory
+// bound. The bound is a target for those parts and not a limit on the
+// process. Operator state, and what an operator can only answer at the end
+// of its input, are held as in any epoch. So are the keys of a contract.
+//
+// The difference is with the table as the epoch before left it. So when a
+// recompute is tried again after some tables committed it, their sinks and
+// rules are given the same difference as the first time. A kept table that
+// is ahead, with rows of a planned epoch this one supersedes, commits what
+// is left between those rows and the new ones. If its log no longer holds
+// the version of the last committed epoch, the recompute fails.
+//
+// The offset log marks the epoch as a recompute, so a crash during it
+// replays the same recompute. If the decisions change before any table
+// committed it (for example refresh_policy was set because the recompute
+// failed), it is planned again under a new epoch number. A source that can
+// no longer replay its history (deleted files) fails the recompute with an
+// error that suggests new_data_only or a full refresh.
 //
 // A definition that changes while an epoch is planned and not committed.
 // The offset log records the definition that planned each epoch, and only

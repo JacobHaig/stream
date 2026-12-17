@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/internal/nodemem"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/table"
 	"github.com/uhstray-io/stream/zset"
@@ -73,23 +74,36 @@ func (run *runner) splitSources(rec offsetRecord) (map[dataflow.NodeID]bool, err
 // of its pieces.
 var errPiecesStopped = errors.New("engine: the epoch stopped reading")
 
-// pieces reads a source's range a piece at a time. Only the source runs
-// inside the guard: what the epoch does with a piece is not the source's
-// failure.
+// pieces reads a source's range a piece at a time, and records what the
+// read cost once all of it is read. Only the source runs inside the guard:
+// what the epoch does with a piece is not the source's failure.
 func (run *runner) pieces(ctx context.Context, src dataflow.Source, from, upto []byte) iter.Seq2[any, error] {
 	return func(yield func(any, error) bool) {
 		stopped := false
+		var took time.Duration
+		var rows int64
+		timer := dataflow.StartTimer()
 		err := guard("source "+src.Name()+": read", func() error {
 			return src.(dataflow.ChunkedSource).ReadChunked(run.ingestion[src.Name()].Context(ctx), from, upto, func(piece any) error {
+				took += timer.Elapsed()
+				if counter, ok := piece.(interface{ Len() int }); ok {
+					rows += int64(counter.Len())
+				}
 				if stopped || !yield(piece, nil) {
 					stopped = true
 					return errPiecesStopped
 				}
+				timer = dataflow.StartTimer()
 				return nil
 			})
 		})
-		if err != nil && !stopped {
+		switch {
+		case stopped:
+		case err != nil:
 			yield(nil, err)
+		default:
+			run.readStat(src, from, upto, nil, took+timer.Elapsed())
+			run.reads[src.Name()].rows += rows
 		}
 	}
 }
@@ -99,7 +113,7 @@ func (run *runner) pieces(ctx context.Context, src dataflow.Source, from, upto [
 // sources gave.
 func (run *runner) executeSplit(ctx context.Context, rec offsetRecord, split map[dataflow.NodeID]bool,
 	batches map[dataflow.NodeID]any) (*dataflow.Result, []TableEvent, error) {
-	epoch := &splitEpoch{run: run, epoch: rec.Epoch, graph: run.g.StartSplit(split)}
+	epoch := &splitEpoch{run: run, epoch: rec.Epoch, flow: run.g, graph: run.g.StartSplit(split)}
 	defer epoch.discard(ctx)
 	if err := epoch.open(ctx); err != nil {
 		return nil, nil, err
@@ -124,9 +138,6 @@ func (run *runner) executeSplit(ctx context.Context, rec offsetRecord, split map
 	if err := run.hook(hookAfterExec, rec.Epoch); err != nil {
 		return nil, nil, err
 	}
-	if err := epoch.each(func(_ int, one *splitTable) error { return one.takeBack(ctx) }); err != nil {
-		return nil, nil, err
-	}
 	tables, err := epoch.commit(ctx)
 	return epoch.graph.Result(), tables, err
 }
@@ -135,8 +146,12 @@ func (run *runner) executeSplit(ctx context.Context, rec offsetRecord, split map
 type splitEpoch struct {
 	run    *runner
 	epoch  uint64
-	graph  *dataflow.SplitRun
+	flow   *dataflow.Graph
+	graph  *dataflow.SplitRun // the current run of flow; a recompute makes one or two
 	tables []*splitTable
+	// recompute says whether a table's pieces are its new contents, for a
+	// recompute (see piecesOf). It is nil in any other epoch.
+	recompute func(table string) bool
 	// opening guards the runner's quarantine writers, which tables open
 	// when they first hold a row back.
 	opening sync.Mutex
@@ -146,25 +161,12 @@ type splitEpoch struct {
 // other sources go with the first, and are taken out of the map.
 func (epoch *splitEpoch) readAll(ctx context.Context, src dataflow.Source, from, upto []byte, batches map[dataflow.NodeID]any) error {
 	run := epoch.run
-	next, stop := iter.Pull2(run.pieces(ctx, src, from, upto))
-	defer stop()
-	var took time.Duration
-	var rows int64
-	for {
-		timer := dataflow.StartTimer()
-		piece, err, more := next()
-		took += timer.Elapsed()
+	for piece, err := range run.pieces(ctx, src, from, upto) {
 		if err != nil {
 			return err
 		}
-		if !more {
-			break
-		}
 		if err := run.contracts.checkIngest(src.Name(), piece); err != nil {
 			return err
-		}
-		if counter, ok := piece.(interface{ Len() int }); ok {
-			rows += int64(counter.Len())
 		}
 		batches[src.ID()] = piece
 		if err := epoch.round(ctx, batches, false); err != nil {
@@ -172,8 +174,6 @@ func (epoch *splitEpoch) readAll(ctx context.Context, src dataflow.Source, from,
 		}
 		clear(batches)
 	}
-	run.readStat(src, from, upto, nil, took)
-	run.reads[src.Name()].rows += rows
 	return nil
 }
 
@@ -201,7 +201,7 @@ func (epoch *splitEpoch) round(ctx context.Context, batches map[dataflow.NodeID]
 // each calls visit for every table, at most Parallelism() at once.
 func (epoch *splitEpoch) each(visit func(index int, one *splitTable) error) error {
 	errs := make([]error, len(epoch.tables))
-	slots := make(chan struct{}, epoch.run.g.Parallelism())
+	slots := make(chan struct{}, epoch.flow.Parallelism())
 	var group sync.WaitGroup
 	for index, one := range epoch.tables {
 		group.Go(func() {
@@ -216,14 +216,15 @@ func (epoch *splitEpoch) each(visit func(index int, one *splitTable) error) erro
 
 // open prepares every table of the graph to be staged.
 func (epoch *splitEpoch) open(ctx context.Context) error {
-	for _, node := range epoch.run.g.Tables() {
+	run := epoch.run
+	for _, node := range epoch.flow.Tables() {
 		one := &splitTable{epoch: epoch, node: node}
 		epoch.tables = append(epoch.tables, one)
 		// A dynamic table's delta is read back by what judges it and by
 		// its sinks, so it is staged even when the table has it already.
-		readBack := epoch.run.audits(node.Name()) || (one.dynamic() && len(node.Sinks()) > 0)
+		readBack := run.audits(node.Name()) || (one.dynamic() && len(node.Sinks()) > 0)
 		var err error
-		if one.rows, err = stageTable(ctx, node.Name(), epoch.run.writers[node.Name()], epoch.epoch, node, readBack); err != nil {
+		if one.rows, err = one.stage(ctx, node.Name(), run.writers[node.Name()], node, readBack); err != nil {
 			return err
 		}
 		if !one.dynamic() {
@@ -232,7 +233,48 @@ func (epoch *splitEpoch) open(ctx context.Context) error {
 			}
 		}
 	}
+	// The quarantine table of a recomputed table is rebuilt with it, also
+	// when no row is held back any more. And when this epoch takes the
+	// place of one that was planned before, any quarantine table may hold
+	// rows of that one.
+	supersedes := epoch.epoch > run.epoch+1
+	for _, one := range epoch.tables {
+		if one.dynamic() && (supersedes || epoch.recomputes(one)) {
+			if err := one.openQuarantine(ctx); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
+}
+
+// stage returns the parts of the table, or of its quarantine table. node is
+// nil for the second.
+func (one *splitTable) stage(ctx context.Context, name string, writer tableWriter, node dataflow.Table, readBack bool) (tableParts, error) {
+	epoch, pieces := one.epoch, aChange
+	if one.dynamic() {
+		var err error
+		if pieces, err = epoch.run.piecesOf(ctx, epoch.epoch, name, writer, epoch.recomputes(one)); err != nil {
+			return nil, err
+		}
+	}
+	return stageTable(ctx, stagePlan{name: name, writer: writer, epoch: epoch.epoch, node: node, readBack: readBack,
+		pieces: pieces, since: epoch.run.epoch, hold: epoch.holdShare()})
+}
+
+func (epoch *splitEpoch) recomputes(one *splitTable) bool {
+	return epoch.recompute != nil && epoch.recompute(one.node.Name())
+}
+
+// holdShare is how much one table may hold while what it staged is added
+// up. The tables of an epoch do so at the same time, so each has a share of
+// the node's memory bound.
+func (epoch *splitEpoch) holdShare() int64 {
+	whole := stageHold
+	if whole == 0 {
+		whole = nodemem.Detect().Bytes
+	}
+	return max(whole/int64(len(epoch.flow.Tables())), 1)
 }
 
 // discard throws away everything that is staged and not committed.
@@ -272,7 +314,12 @@ func (epoch *splitEpoch) commit(ctx context.Context) ([]TableEvent, error) {
 	}
 	// The sinks of a dynamic table get what the audit left of the delta, so
 	// they are filled only now.
-	if err := epoch.each(func(_ int, one *splitTable) error { return one.fillSinks(ctx) }); err != nil {
+	if err := epoch.each(func(_ int, one *splitTable) error {
+		if err := one.settleQuarantine(ctx); err != nil {
+			return err
+		}
+		return one.fillSinks(ctx)
+	}); err != nil {
 		return nil, err
 	}
 	if ctx.Err() != nil {
@@ -302,6 +349,10 @@ type splitTable struct {
 	heldWeight int64
 	staged     *Staged
 	sinks      []*splitSink
+	// muted is set while the rows that pass the table are not to be staged:
+	// a recompute gives the graph rows a table holds already, and runs the
+	// history past a table that takes in only new data.
+	muted bool
 }
 
 func (one *splitTable) dynamic() bool {
@@ -312,6 +363,9 @@ func (one *splitTable) dynamic() bool {
 // take stages what the table gained in one round, and the rows its
 // expectations kept out of it.
 func (one *splitTable) take(ctx context.Context, delta any, ran bool) error {
+	if one.muted {
+		return nil
+	}
 	if ran {
 		if err := one.hold(ctx, quarantinedRows(one.node)); err != nil {
 			return err
@@ -331,32 +385,6 @@ func (one *splitTable) take(ctx context.Context, delta any, ran bool) error {
 	return nil
 }
 
-// takeBack stages the leftover of an epoch that this one supersedes, for
-// the table and its quarantine table (see supersede.go).
-func (one *splitTable) takeBack(ctx context.Context) error {
-	run, name, location := one.epoch.run, one.node.Name(), one.node.Location()
-	if one.epoch.epoch <= run.epoch+1 || !one.dynamic() {
-		return nil
-	}
-	left, err := run.leftover(ctx, run.writers[name], location, name, one.epoch.epoch)
-	if err != nil {
-		return err
-	}
-	if len(left.Rows) > 0 {
-		if err := one.take(ctx, left, false); err != nil {
-			return err
-		}
-	}
-	writer, err := one.openQuarantine(ctx)
-	if err != nil {
-		return err
-	}
-	if left, err = run.leftover(ctx, writer, QuarantineLocation(location), QuarantineName(name), one.epoch.epoch); err != nil || len(left.Rows) == 0 {
-		return err
-	}
-	return one.stageHeld(ctx, left)
-}
-
 // settle adds the parts up, so that the audit sees what would commit.
 func (one *splitTable) settle(ctx context.Context) error {
 	if err := one.rows.settle(ctx); err != nil {
@@ -370,6 +398,9 @@ func (one *splitTable) hold(ctx context.Context, held []QuarantineRow) error {
 	if len(held) == 0 {
 		return nil
 	}
+	if err := one.openQuarantine(ctx); err != nil {
+		return err
+	}
 	schema, err := quarantineSchema(inputSchemaOf(one.node))
 	if err != nil {
 		return permanent(fmt.Errorf("table %s: %w", one.node.Name(), err))
@@ -377,31 +408,38 @@ func (one *splitTable) hold(ctx context.Context, held []QuarantineRow) error {
 	for _, kept := range held {
 		one.heldWeight += kept.Weight
 	}
-	return one.stageHeld(ctx, dataflow.RowBatch{Schema: schema, Rows: quarantineBatch(held)})
-}
-
-// stageHeld stages a change of the quarantine table.
-func (one *splitTable) stageHeld(ctx context.Context, change dataflow.RowBatch) error {
-	if one.quarantine == nil {
-		writer, err := one.openQuarantine(ctx)
-		if err != nil {
-			return err
-		}
-		name := QuarantineName(one.node.Name())
-		if one.quarantine, err = stageTable(ctx, name, writer, one.epoch.epoch, nil, false); err != nil {
-			return err
-		}
-	}
-	if err := one.quarantine.add(ctx, change); err != nil {
+	if err := one.quarantine.add(ctx, dataflow.RowBatch{Schema: schema, Rows: quarantineBatch(held)}); err != nil {
 		return fmt.Errorf("table %s: quarantine stage epoch %d: %w", one.node.Name(), one.epoch.epoch, err)
 	}
 	return nil
 }
 
-func (one *splitTable) openQuarantine(ctx context.Context) (tableWriter, error) {
+// openQuarantine prepares the table's quarantine table to be staged, if it
+// is not yet.
+func (one *splitTable) openQuarantine(ctx context.Context) error {
+	if one.quarantine != nil {
+		return nil
+	}
 	one.epoch.opening.Lock()
-	defer one.epoch.opening.Unlock()
-	return one.epoch.run.quarantineWriter(ctx, one.node)
+	writer, err := one.epoch.run.quarantineWriter(ctx, one.node)
+	one.epoch.opening.Unlock()
+	if err != nil {
+		return err
+	}
+	one.quarantine, err = one.stage(ctx, QuarantineName(one.node.Name()), writer, nil, false)
+	return err
+}
+
+// settleQuarantine adds the parts of the quarantine table up, once the
+// audit has held back what it holds back.
+func (one *splitTable) settleQuarantine(ctx context.Context) error {
+	if one.quarantine == nil {
+		return nil
+	}
+	if err := one.quarantine.settle(ctx); err != nil {
+		return fmt.Errorf("table %s: merge the quarantine of epoch %d: %w", one.node.Name(), one.epoch.epoch, err)
+	}
+	return nil
 }
 
 // judged describes the table to the audit.
@@ -447,11 +485,13 @@ func (one *splitTable) commit(ctx context.Context) (TableEvent, error) {
 		Dropped: one.node.DroppedRows(), Quarantined: one.heldWeight}
 	event.Rows, event.Added, event.Removed = one.rows.counts()
 	if one.quarantine != nil {
-		version, _, err := one.quarantine.commit(ctx)
-		if err != nil {
-			return event, fmt.Errorf("table %s: quarantine commit epoch %d: %w", name, one.epoch.epoch, err)
+		if changes, _, _ := one.quarantine.counts(); changes > 0 {
+			version, _, err := one.quarantine.commit(ctx)
+			if err != nil {
+				return event, fmt.Errorf("table %s: quarantine commit epoch %d: %w", name, one.epoch.epoch, err)
+			}
+			event.QuarantineVersion = version
 		}
-		event.QuarantineVersion = version
 	}
 	event.schema = one.rows.schema()
 	if event.Rows > 0 || (event.schema != nil && !event.schema.Equal(run.meta[name].Schema)) {
@@ -485,13 +525,41 @@ type tableParts interface {
 	review(ctx context.Context, visit func(zset.Batch[row.Row]) (zset.Batch[row.Row], error)) error
 	commit(ctx context.Context) (version int64, committed bool, err error)
 	discard(ctx context.Context)
+	// contents visits what the table holds once the epoch is committed
+	// (see table.Staged.Contents), and distinct is how many different rows
+	// that is. They are for a recompute, after settle.
+	contents(ctx context.Context, count int, visit func(*row.Schema, zset.Batch[row.Row]) error) error
+	distinct() int
 }
 
-// stageTable returns the tableParts of a table. node is nil for a
-// quarantine table, which is dynamic. If the table has the epoch already
-// and nothing will read the delta back, it is counted and not written.
-func stageTable(ctx context.Context, name string, writer tableWriter, epoch uint64, node dataflow.Table, readBack bool) (tableParts, error) {
+// stagePlan says what to stage, and how.
+type stagePlan struct {
+	name   string
+	writer tableWriter
+	epoch  uint64
+	// node is nil for a quarantine table, which is dynamic.
+	node dataflow.Table
+	// readBack says that something will read the delta back.
+	readBack bool
+	// pieces is what the pieces are, and since the epoch they are a change
+	// to if they are aChangeSinceCommit.
+	pieces piecesAre
+	since  uint64
+	// hold is the most bytes of rows to keep in memory while the pieces
+	// are added up.
+	hold int64
+}
+
+// stageTable returns the tableParts of a table. If the table has the epoch
+// already and nothing will read the delta back, it is counted and not
+// written. A table that is compared with what it holds is always staged:
+// the difference is what is left to commit, which is nothing then.
+func stageTable(ctx context.Context, plan stagePlan) (tableParts, error) {
+	name, node, writer, epoch := plan.name, plan.node, plan.writer, plan.epoch
 	stager, ok := writer.(stagingWriter)
+	if !ok && plan.pieces != aChange {
+		return nil, permanent(fmt.Errorf("table %s: its storage cannot stage an epoch, which a recompute needs", name))
+	}
 	if !ok {
 		gathered := dataflow.GatherRows()
 		if node != nil {
@@ -507,7 +575,17 @@ func stageTable(ctx context.Context, name string, writer tableWriter, epoch uint
 	}); err != nil {
 		return nil, fmt.Errorf("table %s: stage epoch %d: %w", name, epoch, err)
 	}
-	parts.skip = !isNew && !readBack
+	parts.staged.HoldAtMost(plan.hold)
+	switch plan.pieces {
+	case theContents:
+		parts.staged.Replace()
+	case aChangeSinceCommit:
+		if err := parts.staged.ReplaceSince(ctx, plan.since); err != nil {
+			return nil, fmt.Errorf("table %s: epoch %d replaces one that was not finished: read the table at epoch %d: %w", name, epoch, plan.since, err)
+		}
+	default:
+		parts.skip = !isNew && !plan.readBack
+	}
 	return parts, nil
 }
 
@@ -581,6 +659,12 @@ func (parts *stagedParts) commit(ctx context.Context) (version int64, committed 
 
 func (parts *stagedParts) discard(ctx context.Context) { parts.staged.Discard(ctx) }
 
+func (parts *stagedParts) contents(ctx context.Context, count int, visit func(*row.Schema, zset.Batch[row.Row]) error) error {
+	return parts.staged.Contents(ctx, count, visit)
+}
+
+func (parts *stagedParts) distinct() int { return int(parts.staged.Distinct()) }
+
 // gatheredParts holds the delta in memory, for a writer that cannot stage.
 type gatheredParts struct {
 	name   string
@@ -636,6 +720,14 @@ func (parts *gatheredParts) commit(ctx context.Context) (version int64, committe
 }
 
 func (parts *gatheredParts) discard(context.Context) {}
+
+// A recompute stages every table, so it never asks these.
+
+func (parts *gatheredParts) contents(context.Context, int, func(*row.Schema, zset.Batch[row.Row]) error) error {
+	return fmt.Errorf("table %s: its contents cannot be read before the commit", parts.name)
+}
+
+func (parts *gatheredParts) distinct() int { return 0 }
 
 // splitSink is an extra sink of a table in a split epoch: staged if the
 // sink can, and otherwise given the whole delta at the end, because a sink

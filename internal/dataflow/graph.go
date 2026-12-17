@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"runtime/debug"
-	"slices"
 	"sync"
 	"time"
 
@@ -192,18 +191,6 @@ func (g *Graph) Exec(ctx context.Context, sources map[NodeID]any) (*Result, erro
 // given as the output of those tables' nodes.
 func (g *Graph) ExecGiven(ctx context.Context, sources map[NodeID]any, given map[NodeID]any) (*Result, error) {
 	return g.exec(ctx, sources, given, nil)
-}
-
-// ContinueRecompute keeps the audit results of earlier chunks. A table
-// applying its new definition only to fresh input starts its audit here.
-func (graph *Graph) ContinueRecompute(ctx context.Context, sources, given map[NodeID]any, newDataOnly []string) (*Result, error) {
-	for _, table := range graph.tables {
-		if !slices.Contains(newDataOnly, table.Name()) {
-			table.setPart(recomputePart)
-		}
-	}
-	defer graph.resetParts()
-	return graph.exec(ctx, sources, given, nil)
 }
 
 // exec runs the nodes once. round is the epoch they run a part of, nil

@@ -275,6 +275,180 @@ func TestRoundsAreOneEpoch(t *testing.T) {
 	}
 }
 
+// Property: running the part of a graph below some of its tables, with the
+// contents of those tables given in pieces, gives every other table what
+// one Step over the same contents gives. It is how a recompute runs the
+// tables whose definition changed.
+func TestRoundsOverStoredTables(t *testing.T) {
+	everyRow := [3]bool{true, true, true}
+	compared, judged := 0, 0
+	for seed := range uint64(60) {
+		random := rand.New(rand.NewPCG(seed, 9))
+		var sources [3]zset.Batch[splitEvent]
+		for index := range sources {
+			sources[index] = epochBatch(random, true, new(zset.Batch[splitEvent]))
+		}
+		// The contents the kept tables would have stored.
+		stored := newSplitGraph(everyRow, 1)
+		all := map[NodeID]any{}
+		for index, batch := range sources {
+			all[stored.sources[index]] = batch
+		}
+		contents, err := stored.Exec(t.Context(), all)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		atOnce, inRounds := newSplitGraph(everyRow, 1), newSplitGraph(everyRow, 1+int(seed%4))
+		whole := map[NodeID]any{}
+		given, split := map[NodeID]bool{}, map[NodeID]bool{}
+		pieces := map[NodeID][]zset.Batch[splitEvent]{}
+		cut := func(id NodeID, rows zset.Batch[splitEvent]) {
+			whole[id] = rows
+			split[id] = random.IntN(2) == 0
+			for len(rows) > 0 {
+				size := len(rows)
+				if split[id] {
+					size = 1 + random.IntN(len(rows))
+				}
+				pieces[id] = append(pieces[id], rows[:size:size])
+				rows = rows[size:]
+			}
+		}
+		for index, batch := range sources {
+			cut(atOnce.sources[index], batch)
+		}
+		givenWhole := map[NodeID]any{}
+		for _, table := range atOnce.Tables() {
+			if random.IntN(4) > 0 {
+				continue
+			}
+			rows, err := batchOf[splitEvent](contents.Output(table.ID()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			given[table.ID()] = true
+			cut(table.ID(), zset.Consolidate(rows))
+			givenWhole[table.ID()] = whole[table.ID()]
+		}
+		want, err := atOnce.ExecGiven(t.Context(), whole, givenWhole)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		outputs := map[NodeID]zset.Batch[splitEvent]{}
+		held := map[NodeID][]Quarantined{}
+		round := func(run *SplitRun, inputs map[NodeID]any, last bool) {
+			result, err := run.Round(t.Context(), inputs, last)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, table := range inRounds.Tables() {
+				if given[table.ID()] {
+					if run.Ran(table.ID()) {
+						t.Fatalf("%s was given and ran", table.Name())
+					}
+					continue
+				}
+				delta, err := batchOf[splitEvent](result.Output(table.ID()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				outputs[table.ID()] = append(outputs[table.ID()], delta...)
+				if run.Ran(table.ID()) {
+					held[table.ID()] = append(held[table.ID()], table.Quarantined()...)
+				}
+			}
+		}
+		run := inRounds.StartSplitGiven(split, given)
+		first := map[NodeID]any{}
+		for id, batches := range pieces {
+			if !split[id] {
+				first[id] = batches[0]
+			}
+		}
+		for id := range NodeID(inRounds.Len()) {
+			for _, batch := range pieces[id] {
+				if split[id] {
+					first[id] = batch
+					round(run, first, false)
+					first = map[NodeID]any{}
+				}
+			}
+		}
+		round(run, first, true)
+
+		for index, table := range atOnce.Tables() {
+			if given[table.ID()] {
+				continue
+			}
+			where := fmt.Sprintf("seed %d %s", seed, table.Name())
+			delta, err := batchOf[splitEvent](want.Output(table.ID()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := zset.Consolidate(outputs[table.ID()]), zset.Consolidate(delta); !zset.Equal(got, want) {
+				t.Fatalf("%s:\n got %v\nwant %v", where, got, want)
+			}
+			other := inRounds.Tables()[index]
+			if !slices.Equal(other.Gates(), table.Gates()) {
+				t.Fatalf("%s: gates\n got %v\nwant %v", where, other.Gates(), table.Gates())
+			}
+			compared++
+			// As in TestRoundsAreOneEpoch, rows that cancel within one Step
+			// are counted there and not in the rounds.
+			entering, err := batchOf[splitEvent](want.Output(table.Inputs()[0]))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if weightOf(entering) != weightOf(zset.Consolidate(entering)) {
+				continue
+			}
+			judged++
+			if !slices.Equal(other.Expectations(), table.Expectations()) {
+				t.Fatalf("%s: expectations\n got %v\nwant %v", where, other.Expectations(), table.Expectations())
+			}
+			if got, want := heldRows(held[table.ID()]), heldRows(table.Quarantined()); !zset.Equal(got, want) {
+				t.Fatalf("%s: rows held\n got %v\nwant %v", where, got, want)
+			}
+		}
+	}
+	if compared < 500 || judged < 300 {
+		t.Fatalf("only %d tables were compared, %d of them with their rules", compared, judged)
+	}
+}
+
+// Two runs of one graph can be one epoch: what the rules of a table count
+// goes on from the first run to the second if the table is continued, and
+// starts again if it is not.
+func TestContinueKeepsTheCounts(t *testing.T) {
+	graph := NewGraph("parts", 1)
+	source := graph.Add(NewSource[splitEvent]("events", nil, nil))
+	rules := func() []Expectation[splitEvent] {
+		return []Expectation[splitEvent]{{Name: "even", Policy: Drop, Check: func(event splitEvent) bool { return event.Value%2 == 0 }}}
+	}
+	continued := graph.Add(NewStreamingTable(TableConfig{Name: "continued"}, source, rules()))
+	afresh := graph.Add(NewStreamingTable(TableConfig{Name: "afresh"}, source, rules()))
+	for part := range 2 {
+		run := graph.StartSplit(nil)
+		if part == 1 {
+			run.Continue(continued)
+		}
+		if _, err := run.Round(t.Context(), map[NodeID]any{source: zset.Insert(splitEvent{1, 0, 1}, splitEvent{2, 0, 2})}, true); err != nil {
+			t.Fatal(err)
+		}
+		if rows := lenOf(run.Result().Output(continued)); rows != 1 {
+			t.Fatalf("an epoch of one round gives %d rows, want its one", rows)
+		}
+	}
+	for id, want := range map[NodeID]int64{continued: 2, afresh: 1} {
+		table := graph.Node(id).(Table)
+		if got := table.Expectations()[0]; got.Passed != want || got.Failed != want || table.DroppedRows() != want {
+			t.Errorf("%s counted %+v and dropped %d, want %d of each", table.Name(), got, table.DroppedRows(), want)
+		}
+	}
+}
+
 // An expectation that fails an epoch looks at what the table is given, so
 // it must not see a sum that is not finished: every group here ends at 10
 // and none of the pieces does.

@@ -130,7 +130,9 @@ engine compares them with the code (ADR-0008) and gives each table a
 decision: `new`, `unchanged`, `schema_grew` (no work), `recompute` (evaluate
 the table again, compare with what is stored, and commit only the
 difference), `new_data_only`, `breaking` (needs `--full-refresh`) or
-`full_refresh`. A recompute runs in bounded chunks so its memory stays small.
+`full_refresh`. A recompute reads the history and the stored tables a piece at
+a time and compares them in parts, so what it holds is the operators' state
+and a bounded part of each.
 
 ## Typed at the edges, erased inside
 
