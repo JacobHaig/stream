@@ -1,5 +1,9 @@
 # The four speed and memory targets, measured
 
+The [follow-up measurements](2026-12-17-recompute-cost.md) cover the
+recompute fix and the release of generated events before measuring CDC.
+The figures below describe the earlier candidate.
+
 Roadmap items: M3 (the speed targets) and M4 (bounded memory), track D. This
 is a report of results. It closes no milestone, changes no target and
 ratifies nothing.
