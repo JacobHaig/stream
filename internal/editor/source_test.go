@@ -154,7 +154,7 @@ func TestSaveRefusesUnsupportedBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(root, "shop", "shop.sql")
-	original := "CREATE STREAMING TABLE orders AS SELECT DISTINCT amount FROM read_files('x', format => 'json')"
+	original := "CREATE STREAMING TABLE orders AS SELECT amount FROM read_files('x', format => 'json') ORDER BY amount"
 	if err := os.WriteFile(path, []byte(original), 0644); err != nil {
 		t.Fatal(err)
 	}

@@ -157,8 +157,8 @@ func (reader *sqlReader) query(query *ast.Query) (*Node, error) {
 }
 
 func (reader *sqlReader) selection(selection *ast.Select) (*Node, error) {
-	if selection.Distinct || selection.Having != nil {
-		return nil, fmt.Errorf("DISTINCT or HAVING: %w", errUnsupportedShape)
+	if selection.Having != nil {
+		return nil, fmt.Errorf("HAVING: %w", errUnsupportedShape)
 	}
 	current, err := reader.from(selection.From, "")
 	if err != nil {
@@ -194,15 +194,22 @@ func (reader *sqlReader) selection(selection *ast.Select) (*Node, error) {
 			"keys", strings.Join(keys, ", "), "aggregates", strings.Join(totals, ", ")))
 		reader.aggregateRanges(selection, len(keys))
 		reader.connect(current, aggregate, "rows")
-		return aggregate, nil
+		current = aggregate
+	} else {
+		current = reader.project(current, selection)
 	}
-	return reader.project(current, selection)
+	if selection.Distinct {
+		distinct := reader.add("distinct", fieldsOf())
+		reader.connect(current, distinct, "rows")
+		current = distinct
+	}
+	return current, nil
 }
 
 // project turns a select list into the step that makes it: nothing for a
 // bare star, an added column for a star plus one named item, a column pick
 // for a list of plain names, or a projection for other expressions.
-func (reader *sqlReader) project(current *Node, selection *ast.Select) (*Node, error) {
+func (reader *sqlReader) project(current *Node, selection *ast.Select) *Node {
 	items := selection.Items
 	bareStar := func(item *ast.SelectItem) bool {
 		star, ok := item.Expr.(*ast.Star)
@@ -210,13 +217,13 @@ func (reader *sqlReader) project(current *Node, selection *ast.Select) (*Node, e
 	}
 	switch {
 	case len(items) == 1 && bareStar(items[0]):
-		return current, nil
+		return current
 	case len(items) == 2 && bareStar(items[0]) && items[1].Alias != nil:
 		added := reader.add("with_column", fieldsOf(
 			"name", items[1].Alias.Name, "expression", ast.String(items[1].Expr)))
 		reader.addColumnRanges(selection, items[1].Alias.Pos())
 		reader.connect(current, added, "rows")
-		return added, nil
+		return added
 	}
 	kind, field := "select", "columns"
 	values := make([]string, len(items))
@@ -229,7 +236,7 @@ func (reader *sqlReader) project(current *Node, selection *ast.Select) (*Node, e
 	picked := reader.add(kind, fieldsOf(field, strings.Join(values, ", ")))
 	reader.clause(selection, "SELECT", field)
 	reader.connect(current, picked, "rows")
-	return picked, nil
+	return picked
 }
 
 func (reader *sqlReader) from(ref ast.TableRef, alias string) (*Node, error) {

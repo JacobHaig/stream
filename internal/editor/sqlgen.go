@@ -29,11 +29,12 @@ const (
 // source is a WHERE, not another layer of brackets — and it is what keeps
 // the text a person typed separate from the text the generator wrote.
 type relation struct {
-	join    bool
-	from    text
-	items   text // nil means *
-	where   text
-	groupBy text
+	distinct bool
+	join     bool
+	from     text
+	items    text // nil means *
+	where    text
+	groupBy  text
 }
 
 // text is a run of SQL made of pieces.
@@ -76,13 +77,13 @@ func joinText(parts ...text) text {
 // plainSource reports whether a relation is only a FROM, so that the next
 // step can add its own clauses to it instead of nesting it.
 func (rel relation) plainSource() bool {
-	return rel.items == nil && rel.where == nil && rel.groupBy == nil
+	return !rel.distinct && rel.items == nil && rel.where == nil && rel.groupBy == nil
 }
 
 // open returns a relation the next step can add clauses to: the relation
 // itself when it has none that would be in the way, else a nested query.
 func (rel relation) open(allowWhere bool) relation {
-	if rel.items == nil && rel.groupBy == nil && (allowWhere || rel.where == nil) {
+	if !rel.distinct && rel.items == nil && rel.groupBy == nil && (allowWhere || rel.where == nil) {
 		return rel
 	}
 	return relation{from: nested(rel)}
@@ -195,6 +196,9 @@ func (emit *emitter) pieces(parts text, indent string) {
 // relation writes one SELECT, one clause per line.
 func (emit *emitter) relation(rel relation, indent string) {
 	emit.write("SELECT ")
+	if rel.distinct {
+		emit.write("DISTINCT ")
+	}
 	if rel.items == nil {
 		emit.write("*")
 	} else {

@@ -108,7 +108,7 @@ var Kinds = map[string]*Kind{}
 // PaletteOrder is the order the palette draws the kinds in. It is spelled
 // out rather than sorted, because a palette reads best in the order a
 // pipeline is built.
-var PaletteOrder = []string{"read_files", "read_table", "read_manual", "read_kafka", "read_delta", "filter", "with_column", "select", "project", "aggregate", "join", "streaming_table", "materialized_view"}
+var PaletteOrder = []string{"read_files", "read_table", "read_manual", "read_kafka", "read_delta", "filter", "with_column", "select", "project", "distinct", "aggregate", "join", "streaming_table", "materialized_view"}
 
 // Palette returns the kinds in palette order, for the browser.
 func Palette() []*Kind {
@@ -307,6 +307,21 @@ func init() {
 		Build: func(node *Node, inputs []relation) relation {
 			out := inputs[0].open(true)
 			out.items = typed(node, "projections")
+			return out
+		},
+	})
+
+	register(&Kind{
+		Name: "distinct", Label: "Remove duplicates", Group: GroupTransform,
+		Help:   "Keep one copy of each row across all columns.",
+		Inputs: rowsIn, Outputs: rowsOut,
+		Summary: "Unique rows",
+		Build: func(_ *Node, inputs []relation) relation {
+			out := inputs[0]
+			if out.distinct {
+				out = relation{from: nested(out)}
+			}
+			out.distinct = true
 			return out
 		},
 	})

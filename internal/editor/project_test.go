@@ -41,7 +41,7 @@ func TestConcurrentEditors(t *testing.T) {
 
 func TestImportRejectsLossySQL(t *testing.T) {
 	for _, statement := range []string{
-		"CREATE STREAMING TABLE orders AS SELECT DISTINCT amount FROM read_files('orders')",
+		"CREATE STREAMING TABLE orders AS SELECT amount FROM read_files('orders', format => 'json') ORDER BY amount",
 		"CREATE STREAMING TABLE orders AS SELECT * FROM read_files('orders') LIMIT 3",
 		"CREATE STREAMING TABLE orders AS SELECT * FROM read_files('orders', skipMode => 'file')",
 		"CREATE STREAMING TABLE orders (CONSTRAINT positive EXPECT (amount > 0) ON VIOLATION QUARANTINE) AS SELECT * FROM read_files('orders')",
@@ -159,7 +159,7 @@ func TestProjectRejectsAliasedLayout(t *testing.T) {
 
 func TestDeployRefusesUnsupportedBase(t *testing.T) {
 	project := Project{Root: t.TempDir()}
-	const original = "CREATE STREAMING TABLE orders AS SELECT DISTINCT amount FROM read_files('orders')"
+	const original = "CREATE STREAMING TABLE orders AS SELECT amount FROM read_files('orders', format => 'json') ORDER BY amount"
 	if err := os.Mkdir(filepath.Join(project.Root, "shop"), 0755); err != nil {
 		t.Fatal(err)
 	}

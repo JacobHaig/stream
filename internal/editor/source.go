@@ -79,6 +79,10 @@ func clauseTokens(tokens []token.Token, keyword string) []token.Token {
 			}
 			if item.Is(keyword) {
 				start = index + 1
+				// The modifier belongs to the SELECT, outside the editable list.
+				if keyword == "SELECT" && start < len(tokens) && (tokens[start].Is("DISTINCT") || tokens[start].Is("ALL")) {
+					start++
+				}
 			}
 		}
 		if item.IsPunct("(") {
