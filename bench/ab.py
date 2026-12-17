@@ -1,6 +1,6 @@
 """Alternating A/B runs of two bench report binaries.
 
-usage: python3 -I bench/ab.py BASE_BIN HEAD_BIN RUNS [report flags...]
+usage: python3 -I bench/ab.py [--keep DIR] BASE_BIN HEAD_BIN RUNS [report flags...]
 
 Build the two binaries from the two commits first, for example:
 
@@ -14,12 +14,23 @@ not overlap and the medians differ by at least 10%.
 
 Runs BASE, HEAD, BASE, HEAD ... RUNS times each, parses each Markdown table,
 and prints per step: median and range of wall and CPU for each side, the
-wall ratio, a verdict, and whether every run passed its checks.
+wall ratio, a verdict, and whether every run passed its checks. --keep saves
+the full report of each run in DIR.
+
+It also prints the peak resident set of each process. One process runs every
+step, so that figure belongs to the largest step and to the harness; use
+bench/targets.py for the resident set of one step.
+
+It exits with 1 when a run failed, a check failed, or a step is missing on
+one side: such a comparison says nothing.
 """
+import os
+import pathlib
 import re
 import statistics
 import subprocess
 import sys
+import tempfile
 
 UNITS = {"ns": 1e-6, "µs": 1e-3, "us": 1e-3, "ms": 1.0, "s": 1000.0}
 
@@ -29,17 +40,34 @@ def ms(text):
     return float(m.group(1)) * UNITS[m.group(2)] if m else None
 
 
-def run(binary, flags):
-    # The report prints UTF-8 ("µs"); do not use the console code page.
-    p = subprocess.run([binary, *flags], capture_output=True, text=True, encoding="utf-8")
+def measured(command):
+    """Runs command; returns its exit code, standard output and peak RSS in MiB."""
+    with tempfile.TemporaryFile() as out:
+        process = subprocess.Popen(command, stdout=out, stderr=subprocess.DEVNULL)
+        rss = None
+        if hasattr(os, "wait4"):
+            _, status, usage = os.wait4(process.pid, 0)
+            process.returncode = os.waitstatus_to_exitcode(status)
+            # macOS counts bytes and Linux KiB.
+            rss = usage.ru_maxrss / (1 << 20 if sys.platform == "darwin" else 1 << 10)
+        process.wait()
+        out.seek(0)
+        # The report prints UTF-8 ("µs"); do not use the console code page.
+        return process.returncode, out.read().decode("utf-8"), rss
+
+
+def run(binary, flags, keep):
+    code, text, rss = measured([binary, *flags])
+    if keep:
+        keep.write_text(text, encoding="utf-8")
     rows = {}
-    for line in p.stdout.splitlines():
+    for line in text.splitlines():
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
         if len(cells) >= 9 and ms(cells[2]) is not None:
             rows[cells[0]] = {"wall": ms(cells[2]), "cpu": ms(cells[4].split()[0]), "heap": mib(cells[7])}
-    checks_ok = p.returncode == 0 and "- [ ]" not in p.stdout
-    load = re.search(r"load average before: ([\d.]+)", p.stdout)
-    return rows, checks_ok, float(load.group(1)) if load else None
+    checks_ok = code == 0 and "- [ ]" not in text and "- [x]" in text
+    load = re.search(r"load average before: ([\d.]+)", text)
+    return rows, checks_ok, float(load.group(1)) if load else None, rss
 
 
 def mib(text):
@@ -54,11 +82,18 @@ def fmt(vals):
 def main():
     # Step names hold "→"; a redirected stdout on Windows is not UTF-8.
     sys.stdout.reconfigure(encoding="utf-8")
-    base, head, n, flags = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4:]
+    args, keep = sys.argv[1:], None
+    if args[:1] == ["--keep"]:
+        keep, args = pathlib.Path(args[1]), args[2:]
+        keep.mkdir(parents=True, exist_ok=True)
+    if len(args) < 3:
+        sys.exit(__doc__)
+    base, head, n, flags = args[0], args[1], int(args[2]), args[3:]
     res = {"base": [], "head": []}
+    complete = True
     for i in range(n):
         for side, binary in (("base", base), ("head", head)):
-            res[side].append(run(binary, flags))
+            res[side].append(run(binary, flags, keep and keep / f"{i + 1:02}-{side}.md"))
             print(f"run {i + 1} {side} done", file=sys.stderr)
     loads = [r[2] for s in res.values() for r in s if r[2] is not None]
     # Windows has no load average, so the report prints none there.
@@ -70,8 +105,9 @@ def main():
     for step in res["base"][0][0]:
         b = [r[0][step] for r in res["base"] if step in r[0]]
         h = [r[0][step] for r in res["head"] if step in r[0]]
-        if not b or not h:
-            print(f"{step[:58]:58} missing on one side")
+        if len(b) < n or len(h) < n:
+            print(f"{step[:58]:58} missing in {n - len(b)} base and {n - len(h)} head runs")
+            complete = False
             continue
         bw, hw = [x["wall"] for x in b], [x["wall"] for x in h]
         bc, hc = statistics.median(x["cpu"] for x in b), statistics.median(x["cpu"] for x in h)
@@ -92,10 +128,16 @@ def main():
     print(f"{'peak heap, MiB':58} {'base':>22} {'head':>22}")
     for line in heaps:
         print(line)
+    if all(r[3] for s in res.values() for r in s):
+        name = "peak resident set of the process (all steps), MiB"
+        print(f"{name:58} {fmt([r[3] for r in res['base']]):>22} {fmt([r[3] for r in res['head']]):>22}")
     for step in res["head"][0][0]:
         if step not in res["base"][0][0]:
             hw = [r[0][step]["wall"] for r in res["head"] if step in r[0]]
             print(f"{step[:58]:58} {'(new step)':>22} {fmt(hw):>22}")
+            complete = False
+    if not complete or not all(r[1] for s in res.values() for r in s):
+        sys.exit(1)
 
 
 main()
