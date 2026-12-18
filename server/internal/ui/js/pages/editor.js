@@ -27,9 +27,28 @@ export async function mount(ctx) {
   }
   const catalog = await api.get('/api/editor/catalog');
   setCatalog(catalog);
-  const deployable = catalog.deployable === true && editable();
+  let live = catalog.live_pipelines?.includes(pipeline) ?? !!catalog.deployable;
+  const deployable = editable() && (catalog.deploy_targets
+    ? (Object.hasOwn(catalog.deploy_targets, pipeline) || (!live && catalog.discover))
+    : catalog.deployable === true);
+  const guidance = !editable()
+    ? (catalog.project ? 'Read only. Open the service locally or ask the operator to configure an access token.' : 'Start stream serve in a project folder to save changes.')
+    : !deployable ? (!live && catalog.configured
+      ? 'Save SQL, add ' + pipeline + '/' + pipeline + '.sql to the project’s pipeline list, then restart stream serve.'
+      : 'Live deployment requires a running service and a repeatable, single-file SQL pipeline. Save SQL and restart to load it.')
+    : '';
   const documentPath = '/api/editor/document/' + encodeURIComponent(pipeline);
-  const loaded = await api.get(documentPath);
+  let loaded;
+  try {
+    loaded = await api.get(documentPath);
+  } catch (error) {
+    if (error.status !== 422) throw error;
+    return { el: h('div', { class: 'stack' },
+      h('h1', null, pipeline),
+      h('div', { class: 'warn-box', role: 'alert' }, error.message),
+      h('p', null, 'Edit the original SQL files in your project. The canvas can open a supported single file named ' + pipeline + '/' + pipeline + '.sql.'),
+      h('a', { href: '#/editor' }, 'Choose another pipeline')) };
+  }
   const { revision: opened = '', ...document } = loaded;
   let revision = opened;
   let savedText = JSON.stringify(document);
@@ -41,7 +60,7 @@ export async function mount(ctx) {
   const status = h('span', { class: 'ed-status', id: 'ed-status', role: 'status' }, '');
   const health = h('button', { class: 'badge', id: 'ed-health', disabled: true }, '');
   const trouble = h('span', { class: 'ed-trouble', id: 'ed-trouble' }, '');
-  const saveButton = h('button', { class: 'btn primary', id: 'ed-save-btn' }, icon('save'), 'Save as SQL');
+  const saveButton = h('button', { class: 'btn primary', id: 'ed-save-btn', title: 'Write the project file without starting an update' }, icon('save'), 'Save as SQL');
   const bar = h('div', { class: 'toolbar' },
     h('strong', null, pipeline),
     health, trouble, status,
@@ -235,18 +254,19 @@ export async function mount(ctx) {
     stage.scrollIntoView({ block: narrow.matches ? 'center' : 'nearest' });
   }
 
-  function onField(id, field, value) {
+  function onField(id, field, value, isolated = false) {
     const node = nodeById(canvas.state.doc, id);
     // Moving focus to Changes can fire change after the last input.
     // A duplicate notification must not cancel the check we just started.
     if (!node || node.fields[field] === value) return;
-    canvas.recordField(id, field, node.fields[field]);
+    canvas.recordField(id, field, node.fields[field], isolated);
     node.fields[field] = value;
     canvas.drawNode(node);
     schedule();
   }
 
   const panel = createPanel(panelHost, {
+    getDocument: () => canvas.state.doc,
     tableLabel: tables.label,
     onSource: editing => openSources({ editing, mode: sourceModes.get(editing.kind) }),
     onField,
@@ -306,7 +326,19 @@ export async function mount(ctx) {
   bar.querySelector('#ed-fit-btn').addEventListener('click', () => canvas.fit());
   saveButton.addEventListener('click', () => save(false));
   saveButton.disabled = !editable();
-  if (!editable()) saveButton.title = 'This server has no project folder to save into.';
+  if (!editable()) saveButton.title = guidance;
+  const nextStep = h('div', { class: 'ed-next', id: 'ed-next', role: 'status' });
+  bar.after(nextStep);
+  function guide() {
+    if (guidance) nextStep.textContent = guidance;
+    else if (!canvas.state.doc.nodes.length) nextStep.textContent = 'Add a source, connect a transformation if needed, then add a named output.';
+    else if (!canvas.state.doc.nodes.some(node => kindOf(node.kind)?.group === 'sink'))
+      nextStep.textContent = 'Connect the last step to an output. Choose a materialized view for joins or changing results.';
+    else if (!revision) nextStep.textContent = 'Save as SQL first. Review & deploy will show what changes before you run it.';
+    else nextStep.textContent = 'Save as SQL writes the project file. Review & deploy checks changes before you start an update.';
+    if (live) nextStep.append(' ', h('a', { href: '#/pipeline/' + encodeURIComponent(pipeline) }, 'View pipeline →'));
+  }
+  guide();
 
   // ---- validation ----------------------------------------------------
 
@@ -335,6 +367,7 @@ export async function mount(ctx) {
   }
   const validateSoon = debounce(validate, 180);
   function schedule() {
+    guide();
     ++generation;
     validation?.abort();
     health.disabled = true;
@@ -407,10 +440,20 @@ export async function mount(ctx) {
     bottom.scrollIntoView({ block: narrow.matches ? 'center' : 'nearest' });
   }, deployable ? {
     deploy: () => save(true),
+    savedOnce: () => !!revision,
+    saveFirst: async () => {
+      await save(false);
+      if (!destroyed && revision && !dirty() && conflict.hidden) changes.button.click();
+    },
     saved: () => JSON.parse(savedText),
     conflicted: () => !conflict.hidden,
   } : null);
-  saveButton.before(changes.button);
+  saveButton.after(changes.button);
+  if (deployable) {
+    changes.button.replaceChildren(icon('compare'), 'Review & deploy');
+    changes.button.classList.add('primary');
+    saveButton.classList.remove('primary');
+  }
   const openCommands = commands(el, canvas, {
     add: kind => palette.querySelector('[data-kind="' + kind.name + '"]').click(),
     check: () => changes.button.click(),
@@ -422,6 +465,11 @@ export async function mount(ctx) {
   function shortcut(event) {
     if (!(event.ctrlKey || event.metaKey) || event.isComposing || destroyed || el.querySelector('dialog[open]')) return;
     const key = event.key.toLowerCase();
+    if (key === 's' && editable()) {
+      event.preventDefault();
+      if (!event.repeat) saveButton.click();
+      return;
+    }
     if (key === 'k' || key === 'f') {
       event.preventDefault();
       openCommands(key === 'k' ? 'commands' : 'find');
@@ -595,7 +643,11 @@ export async function mount(ctx) {
       toast(message);
       say(dirty() ? 'Newer edits are unsaved' : message);
       if (!dirty()) showSQL(saved.sql);
-      if (deploy) changes.accepted(saved);
+      if (deploy) {
+        live = true;
+        changes.accepted(saved);
+      }
+      guide();
     } catch (error) {
       if (destroyed) return;
       if (error.status === 412) {
@@ -606,7 +658,7 @@ export async function mount(ctx) {
         changes.failed(error);
         say('Deployment not confirmed. See Changes.');
       } else if (error.status === 409) {
-        say('Fix the problems before saving.');
+        say(error.message);
         toast(error.message, true);
       } else if (!error.status || error.status >= 500) {
         showConflict('Save not confirmed. Compare with disk before retrying.');
@@ -652,6 +704,7 @@ export async function mount(ctx) {
       window.removeEventListener('keydown', shortcut);
       validation?.abort();
       tables.destroy();
+      panel.destroy?.();
       canvas.destroy();
       rows.destroy();
       changes.destroy();

@@ -15,7 +15,7 @@ export async function mount(ctx) {
   const element = h('div', { class: 'ed-index' });
   element.append(h('div', { class: 'page-head' }, h('div', null,
     h('h1', null, 'Pipeline editor'),
-    h('div', { class: 'sub' }, 'Connect steps, preview rows and save your pipeline as SQL.'))));
+    h('div', { class: 'sub' }, 'Select any step to preview its rows. Save the SQL, then review and deploy to run the pipeline.'))));
   if (api.FIXTURES) {
     element.append(card(null, emptyState('Recorded data', 'Open a project with stream serve to create and edit pipelines.')));
     return { el: element };
@@ -30,9 +30,16 @@ export async function mount(ctx) {
     class: 'input', id: 'ed-new-name', placeholder: 'orders_by_country',
     autocomplete: 'off', spellcheck: 'false',
   });
+  nameBox.addEventListener('input', () => nameBox.setCustomValidity(''));
   const open = () => {
     const name = nameBox.value.trim();
     if (!name) { nameBox.focus(); return; }
+    if (/^[._]|[/\\]/.test(name)) {
+      nameBox.setCustomValidity('Use a name without slashes that does not start with a dot or underscore.');
+      nameBox.reportValidity();
+      return;
+    }
+    nameBox.setCustomValidity('');
     window.location.hash = canvasLink(name);
   };
   // Typing the name of a pipeline that is already here offers it, so the
@@ -67,7 +74,7 @@ export async function mount(ctx) {
       for (const name of names) {
         list.append(h('a', { class: 'ed-index-item', href: canvasLink(name) },
           h('b', null, name),
-          h('span', null, 'Open canvas →')));
+          h('span', null, found.live_pipelines?.includes(name) ? 'Live · Edit →' : 'Saved SQL · Open →')));
       }
     }
   } catch (failure) {

@@ -734,12 +734,12 @@ export function createCanvas(host, doc, handlers) {
       state.redo.length = 0;
       drawAll();
     },
-    recordField(id, field, previousValue) {
+    recordField(id, field, previousValue, isolated = false) {
       const last = state.undo.at(-1);
       const now = performance.now();
-      if (last?.kind === 'field' && last.id === id && last.field === field && now - last.time < 400 && !state.redo.length) {
+      if (!isolated && !last?.isolated && last?.kind === 'field' && last.id === id && last.field === field && now - last.time < 400 && !state.redo.length) {
         last.time = now;
-      } else pushUndo({ kind: 'field', id, field, value: previousValue, time: now });
+      } else pushUndo({ kind: 'field', id, field, value: previousValue, isolated, time: now });
     },
     readSelection,
     fit: fitView,

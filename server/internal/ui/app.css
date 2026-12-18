@@ -465,6 +465,8 @@ input.search.ct-filter { width: 100%; }
 .ed-step-nav, .ed-page .ed-back { display: none; }
 .ed-middle { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; min-height: 0; }
 .ed-status { color: var(--text-muted); font-size: var(--text-xs); }
+.ed-next { font-size: var(--text-sm); color: var(--text-muted); overflow-wrap: anywhere; }
+.ed-next a { white-space: nowrap; }
 
 .ed-palette { background: var(--surface-panel); border: 1px solid var(--border); border-radius: var(--radius-md);
   padding: var(--space-4); overflow: auto; display: flex; flex-direction: column; gap: var(--space-2); }

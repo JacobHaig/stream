@@ -213,7 +213,12 @@ export function createChanges(canvas, open, deployment) {
       note.textContent = broken ? 'Deploy is blocked. It won’t run a full refresh.' : 'Add an output before deploying.';
       return;
     }
-    note.textContent = `Deploy saves ${draft.pipeline}/${draft.pipeline}.sql, replaces the running definition ` +
+    if (deployment.savedOnce && !deployment.savedOnce()) {
+      note.replaceChildren('New pipelines need a saved SQL file. ',
+        h('button', { class: 'btn sm', onclick: deployment.saveFirst }, 'Save SQL and review'));
+      return;
+    }
+    note.textContent = `Deploy saves ${draft.pipeline}/${draft.pipeline}.sql, installs the pipeline ` +
       'and requests an update.';
     checkedText = submitted;
     deploy.disabled = false;
