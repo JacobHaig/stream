@@ -245,6 +245,7 @@ export function attachCompletion(row, input, spec, columns, { expanded = false }
       columns = next;
       if (mode && changed) show(mode);
       else if (waiting && changed && document.activeElement === input) show('auto');
+      return changed;
     },
     insert(column) {
       const range = target(input, 'columns');

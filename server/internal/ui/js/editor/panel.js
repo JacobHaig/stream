@@ -7,9 +7,10 @@
 
 import { h, clear } from '../util.js';
 import * as api from '../api.js';
-import { field as fieldRowOf, exprInput, emptyState, typeTag } from '../components.js';
+import { field as fieldRowOf, exprInput, emptyState, typeTag, icon } from '../components.js';
 import { kindOf, editable, projectRoot } from './model.js';
 import { attachCompletion, columnName } from './completion.js';
+import { expandField, inputColumns } from './expanded.js';
 
 export function createPanel(host, handlers) {
   let node = null;
@@ -17,6 +18,7 @@ export function createPanel(host, handlers) {
   let problems = [];
   let fields;
   let columns = [];
+  let expanded;
   const editors = new Map();
   // browsing is the folder browser that is open, if one is: which step and
   // field it fills, and the folder it shows. It lives here and not in the
@@ -49,12 +51,7 @@ export function createPanel(host, handlers) {
     }
     const found = result && result.nodes[node.id];
     const feeders = handlers.wiredTo(node.id);
-    columns = found?.input_columns || [];
-    if (node.kind === 'join') {
-      columns = kind.inputs.flatMap(port =>
-        (result?.nodes[feeders[port.name]?.id]?.columns || []).map(column =>
-          ({ ...column, alias: port.name + '_rows' })));
-    }
+    columns = inputColumns(node, result, feeders);
     if (keep) {
       // Mixed forms (Join, Add a column) also have a plain control.
       for (const spec of kind.fields.filter(field => !isCode(field))) {
@@ -97,7 +94,7 @@ export function createPanel(host, handlers) {
     const previous = host.querySelector('.ed-columns-out');
     previous?.remove();
     if (found && found.columns && found.columns.length) {
-      host.append(h('details', { class: 'ed-columns-out', open: previous?.open },
+      host.append(h('details', { class: 'ed-columns-out', open: previous?.open ?? !kind.inputs.length },
         h('summary', null, `Columns out (${found.columns.length})`),
         columnList(found.columns)));
     }
@@ -136,7 +133,7 @@ export function createPanel(host, handlers) {
     const kind = kindOf(node.kind);
     if (!kind.inputs.length) {
       return h('div', { class: 'ed-columns-in' },
-        h('p', { class: 'ed-over' }, 'This source has no incoming columns.'));
+        h('span', { class: 'ed-over' }, guidance[node.kind] || 'Show rows to check the source before adding a step.'));
     }
     const joined = node.kind === 'join';
     const code = kind.fields.filter(isCode);
@@ -145,17 +142,20 @@ export function createPanel(host, handlers) {
       h('div', { class: 'ed-columns-label' }, 'Inputs'),
       kind.inputs.map((port) => {
         const feeder = wiredTo[port.name];
+        const source = result?.nodes[feeder?.id];
         return h('div', { class: 'ed-input' + (feeder ? '' : ' ed-input-open'), 'data-port': port.name },
           h('button', { class: 'btn sm', type: 'button', onclick: () => handlers.onConnect(port),
             'aria-label': 'Connect ' + port.label }, port.label + (feeder ? ' · Change' : ' · Connect')),
           feeder
             ? h('span', null, feeder.label)
             : h('span', { class: 'ed-input-hint' }, port.hint || 'Nothing is connected here yet.'),
+          feeder && !source?.columns?.length ? h('span', { class: 'ed-over' },
+            source?.state === 'error' || source?.state === 'blocked'
+              ? 'Check this input to unlock its columns.' : 'Waiting for columns…') : null,
           joined && feeder ? h('b', null, port.name + '_rows') : null,
           joined ? columnList(columns.filter(column => column.alias === port.name + '_rows'), target) : null);
       }),
-      joined && columns.length ? h('span', { class: 'ed-over' },
-        'Start with an empty condition. Pick a left column, then a right column to match.') : null,
+      guidance[node.kind] ? h('span', { class: 'ed-over' }, guidance[node.kind]) : null,
       !joined && columns.length ? h('div', { class: 'ed-columns-label' }, `Columns in (${columns.length})`) : null,
       !joined && columns.length ? columnList(columns, target) : null);
   }
@@ -207,6 +207,11 @@ export function createPanel(host, handlers) {
         spec.choices.map((choice) => h('option', { value: choice }, choice)));
       input.value = node.fields[spec.name] || spec.default || spec.choices[0];
       row = fieldRowOf(label, input, { help: spec.help, error: problem && problem.message });
+      if (node.kind === 'join' && spec.name === 'kind') {
+        const note = h('span', { class: 'help' }, joinHelp[input.value]);
+        input.addEventListener('change', () => { note.textContent = joinHelp[input.value] || ''; });
+        row.append(note);
+      }
     } else {
       input = h('input', {
         class: 'input', type: 'text', inputmode: spec.type === 'number' ? 'numeric' : null,
@@ -228,6 +233,26 @@ export function createPanel(host, handlers) {
     if (isCode(spec)) {
       if (spec.type === 'projections') input.rows = 4;
       const completion = attachCompletion(row, input, spec, columns);
+      const expand = h('button', { class: 'btn sm ed-expand', type: 'button', 'aria-haspopup': 'dialog',
+        'aria-label': 'Expand ' + spec.label, onclick: () => {
+          completion.close();
+          expanded = expandField({
+            host: host.closest('.ed-page') || host, doc: handlers.getDocument(), node, spec,
+            feeders: handlers.wiredTo(node.id), columns, input, guide: guidance[node.kind],
+            onClose(value) {
+              expanded = null;
+              if (value !== undefined && value !== input.value) {
+                input.value = value;
+                handlers.onField(input.dataset.owner, spec.name, value, true);
+              }
+              expand.focus();
+            },
+          });
+        } }, icon('fit'), 'Expand');
+      const title = row.querySelector('label');
+      const heading = h('div', { class: 'ed-field-heading' });
+      title.replaceWith(heading);
+      heading.append(title, expand);
       const message = row.querySelector('.expr-note');
       message.id = input.id + '-note';
       input.setAttribute('aria-describedby', message.id + ' ' + input.id + '-hint');
@@ -405,6 +430,10 @@ export function createPanel(host, handlers) {
   }
 
   return {
+    destroy() {
+      expanded?.close();
+      fields?.abort();
+    },
     refreshTableLabel() {
       // Keep the full path open and preserve the picker's return focus.
       const display = host.querySelector('output#ed-field-location');
@@ -416,6 +445,7 @@ export function createPanel(host, handlers) {
         host.querySelector('output#ed-field-location')?.title === nextNode.fields.location &&
         host.querySelector('.ed-form details[open]');
       const refresh = nextNode === node && nextResult !== result;
+      if (!refresh) expanded?.close();
       if (nextNode?.id !== node?.id) {
         browsing = null;
         host.scrollTop = 0;
@@ -441,3 +471,25 @@ export function createPanel(host, handlers) {
 function isCode(spec) {
   return spec.type === 'projections' || spec.type === 'expression' || spec.type === 'columns' || spec.type === 'aggregates';
 }
+
+const joinHelp = {
+  inner: 'Keep matching pairs only.',
+  left: 'Keep every left row. Missing right values become NULL.',
+  right: 'Keep every right row. Missing left values become NULL.',
+  full: 'Keep rows from both sides. Missing values become NULL.',
+};
+
+const guidance = {
+  read_files: 'Check the file format and column types in Show rows before filtering.',
+  read_manual: 'Use Edit data to change cells or paste a new table with headers.',
+  read_table: 'Check the full path when two tables share a name.',
+  read_delta: 'Choose the root of the Delta table, which contains _delta_log.',
+  read_kafka: 'Choose a connection profile, then enter the topic on that server.',
+  join: 'In an empty condition, pick a left column and then a right one. Use AND for another pair.',
+  filter: 'Write a condition without WHERE. Compare the result with the input or inspect dropped rows.',
+  with_column: 'Set the name in New column. Leave AS out of the calculation.',
+  select: 'Pick columns in output order. Use commas to separate their names.',
+  project: 'Write the part after SELECT. Use * to keep the input columns and AS to name a calculation.',
+  aggregate: 'Group by the columns that identify one result. Name each total with AS.',
+  distinct: 'To compare fewer columns, put Pick columns before this step.',
+};
