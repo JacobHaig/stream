@@ -89,7 +89,7 @@ export function createCanvas(host, doc, handlers) {
   let paths = [];
   // The order only changes when steps or wires change. Keep it lazy so
   // pointer edits and horizontal navigation never need a graph walk.
-  let ordered;
+  let ordered, positions;
   let depths;
   function stepOrder() { return ordered ??= order(state.doc); }
   const incident = new Map();
@@ -100,7 +100,7 @@ export function createCanvas(host, doc, handlers) {
   resize.observe(root);
 
   function drawAll() {
-    ordered = depths = null;
+    ordered = positions = depths = null;
     nodes = new Map(state.doc.nodes.map(node => [node.id, node]));
     host.classList.toggle('ed-empty', !nodes.size);
     paths = state.doc.edges.map(edge => ({ edge, points: edgePoints(nodes, edge) }));
@@ -702,6 +702,12 @@ export function createCanvas(host, doc, handlers) {
     redo,
     deleteSelected,
     focus, wire, copy, paste,
+    // Follow the same order as Tab without scanning a large graph on each click.
+    adjacent(offset) {
+      const ids = stepOrder();
+      positions ??= new Map(ids.map((id, index) => [id, index]));
+      return ids[(positions.get(state.selected) ?? -1) + offset];
+    },
     destroy() { destroyed = true; resize.disconnect(); },
     setDecisions(decisions) {
       const previous = state.decisions;

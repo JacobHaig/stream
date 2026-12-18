@@ -29,3 +29,9 @@
 @container (max-width: 355px) {
   .ed-rows .insp-bar .tabs button { padding-inline: var(--space-2); }
 }
+
+.ed-bottom > .tabs .ed-neighbor { padding-inline: var(--space-3); font-size: var(--text-lg); }
+.ed-bottom > .tabs .ed-neighbor:disabled { opacity: .45; cursor: default; }
+@media (max-width: 1050px) {
+  .ed-bottom > .tabs .ed-neighbor { display: none; }
+}

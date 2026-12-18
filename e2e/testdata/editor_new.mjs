@@ -170,6 +170,13 @@ async function workflow(test) {
   await click('a[href="#/editor"]');
   await create(test);
   await preview('read_files', input);
+  await click('#ed-tab-step');
+  await wait("find('#ed-step-sql')?.textContent.includes('read_files')");
+  assert(!await read("find('#ed-step-sql').textContent.includes('WHERE')"));
+  await click('[aria-label="Next step"]');
+  await wait("find('#ed-step-sql')?.textContent.includes('WHERE')");
+  await click('#ed-tab-rows');
+  await inspectRows('.insp-body table', output, true);
   await preview('materialized_view', output);
   await click('#ed-save-btn');
   await wait(`find('#ed-status').innerText.includes('Saved ${pipeline}/${pipeline}.sql')`);

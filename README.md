@@ -372,7 +372,9 @@ order, finish with **Pick columns**.
 
 Selecting a step shows ten rows by default. Choose 5, 10 or 100 in the
 preview. **Step SQL** shows the query through that step. **Pipeline SQL**
-shows all outputs.
+shows all outputs. On desktop the arrows next to the tabs move through
+the graph, including steps beyond the visible canvas. **Fit** shows the
+whole graph.
 Automatic samples use up to 100 input rows per source. **Read again**
 uses the larger manual budget of up to 2,000 input rows per source.
 File previews also use up to eight files and 8 MiB per source folder.

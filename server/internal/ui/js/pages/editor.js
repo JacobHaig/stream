@@ -224,6 +224,7 @@ export async function mount(ctx) {
     onChange(what) { say(what); schedule(); },
     onSelect(id) {
       const step = id ? nodeById(canvas.state.doc, id) : null;
+      syncNavigation();
       editStep.hidden = !step;
       editStep.textContent = step ? 'Edit ' + kindOf(step.kind).label : '';
       panel.show(step, lastResult);
@@ -381,6 +382,7 @@ export async function mount(ctx) {
   }
   const validateSoon = debounce(validate, 180);
   function schedule() {
+    syncNavigation();
     guide();
     ++generation;
     validation?.abort();
@@ -493,6 +495,22 @@ export async function mount(ctx) {
     event.stopPropagation();
     if (!event.repeat) changes.button.click();
   }, true);
+  function stepButton(offset, name, arrow) {
+    return h('button', { type: 'button', class: 'ed-neighbor', title: name, 'aria-label': name,
+      onclick() {
+        const id = canvas.adjacent(offset);
+        if (!id) return;
+        canvas.focus(id);
+        if (tab !== 'step' && tab !== 'rows') show('rows');
+      } }, arrow);
+  }
+  const previous = stepButton(-1, 'Previous step', '←');
+  const nextStepButton = stepButton(1, 'Next step', '→');
+  function syncNavigation() {
+    previous.disabled = !canvas.adjacent(-1);
+    nextStepButton.disabled = !canvas.adjacent(1);
+  }
+  syncNavigation();
   const panels = { sql: sqlBox, step: stepSQL, rows: rows.el, changes: changes.el };
   function show(next) {
     tab = next;
@@ -510,6 +528,7 @@ export async function mount(ctx) {
       Object.entries({ rows: 'Rows', step: 'Step SQL', sql: 'Pipeline SQL', changes: 'Changes' }).map(([key, title]) =>
         h('button', { class: tab === key && !shut ? 'on' : '', id: 'ed-tab-' + key, onclick: () => show(key) }, title)),
       h('span', { class: 'spacer' }),
+      shut ? null : previous, shut ? null : nextStepButton,
       h('button', { class: 'btn ghost sm ed-dock-toggle', type: 'button', id: 'ed-toggle-bottom',
         'aria-expanded': String(!shut), title: toggle, 'aria-label': toggle,
         onclick: () => { setFolded('bottom', !shut); drawBottom(); } }, shut ? '˄' : '˅')));
