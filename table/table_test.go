@@ -959,3 +959,14 @@ func fileURL(p string) string {
 	}
 	return (&url.URL{Scheme: "file", Path: p}).String()
 }
+
+func TestLatestVersionDoesNotCreateTable(t *testing.T) {
+	location := filepath.Join(t.TempDir(), "missing")
+	version, err := table.LatestVersion(t.Context(), location)
+	if err != nil || version != 0 {
+		t.Fatalf("latest version = %d, %v", version, err)
+	}
+	if _, err := os.Stat(location); !os.IsNotExist(err) {
+		t.Fatalf("version poll created a table directory: stat error = %v", err)
+	}
+}

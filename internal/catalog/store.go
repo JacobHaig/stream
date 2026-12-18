@@ -35,8 +35,8 @@ const (
 func entryKey(schema, name string) string { return Dir + "/" + schema + "/" + name + ".json" }
 func schemaKey(schema string) string      { return Dir + "/" + schema + "/" + schemaDoc }
 
-func (store *Store) bucket(ctx context.Context) (storage.Bucket, error) {
-	lakeBucket, err := storage.Open(ctx, store.lake)
+func (store *Store) bucket(ctx context.Context, openBucket storage.Opener) (storage.Bucket, error) {
+	lakeBucket, err := openBucket(ctx, store.lake)
 	if err != nil {
 		return nil, fmt.Errorf("catalog %s: %w", store.lake, err)
 	}
@@ -89,7 +89,7 @@ func writeJSON(ctx context.Context, bucket storage.Bucket, key string, value any
 // Info returns the catalog's own description, and whether the lake holds
 // a _catalog.json. A lake with none has a catalog named DefaultCatalog.
 func (store *Store) Info(ctx context.Context) (Info, bool, error) {
-	bucket, err := store.bucket(ctx)
+	bucket, err := store.bucket(ctx, storage.OpenReadOnly)
 	if err != nil {
 		return Info{}, false, err
 	}
@@ -108,7 +108,7 @@ func (store *Store) Info(ctx context.Context) (Info, bool, error) {
 // that do not parse are skipped and reported as an error next to the
 // entries that did parse.
 func (store *Store) Read(ctx context.Context) (schemas []SchemaInfo, entries []Entry, err error) {
-	bucket, err := store.bucket(ctx)
+	bucket, err := store.bucket(ctx, storage.OpenReadOnly)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -154,7 +154,7 @@ func (store *Store) Read(ctx context.Context) (schemas []SchemaInfo, entries []E
 
 // WriteInfo stores the catalog's description, unless it is already there.
 func (store *Store) WriteInfo(ctx context.Context, info Info) (bool, error) {
-	bucket, err := store.bucket(ctx)
+	bucket, err := store.bucket(ctx, storage.Open)
 	if err != nil {
 		return false, err
 	}
@@ -166,7 +166,7 @@ func (store *Store) WriteSchema(ctx context.Context, schemaInfo SchemaInfo) (boo
 	if !ValidName(schemaInfo.Name) {
 		return false, fmt.Errorf("catalog: %q cannot name a schema", schemaInfo.Name)
 	}
-	bucket, err := store.bucket(ctx)
+	bucket, err := store.bucket(ctx, storage.Open)
 	if err != nil {
 		return false, err
 	}
@@ -178,7 +178,7 @@ func (store *Store) WriteEntry(ctx context.Context, entry Entry) (bool, error) {
 	if !ValidName(entry.Schema) || !ValidName(entry.Name) {
 		return false, fmt.Errorf("catalog: %q cannot name a table", entry.Ref())
 	}
-	bucket, err := store.bucket(ctx)
+	bucket, err := store.bucket(ctx, storage.Open)
 	if err != nil {
 		return false, err
 	}
@@ -199,7 +199,7 @@ type Found struct {
 // It lists the lake, which can be large. Callers cache the result (see
 // Reader); a table that has a descriptor needs no scan to be found.
 func (store *Store) Scan(ctx context.Context) ([]Found, error) {
-	bucket, err := store.bucket(ctx)
+	bucket, err := store.bucket(ctx, storage.OpenReadOnly)
 	if err != nil {
 		return nil, err
 	}

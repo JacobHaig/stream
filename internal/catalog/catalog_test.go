@@ -101,7 +101,7 @@ func TestSyncAndRead(t *testing.T) {
 		Tables: []catalog.Entry{{
 			Schema: "shop", Name: "orders", Type: catalog.TypeStreamingTable, Format: catalog.FormatStream,
 			Location: filepath.Join(lake, "orders"), Pipeline: "shop", Upstream: []string{"source:files"},
-			Downstream: []string{"main.shop.daily"},
+			Downstream: []string{"main.shop.daily", "main.shop.weekly"},
 		}},
 	}
 	written, err := catalog.Sync(t.Context(), store, snap)
@@ -111,7 +111,8 @@ func TestSyncAndRead(t *testing.T) {
 	if written != 3 {
 		t.Fatalf("wrote %d files, want 3 (catalog, schema, table)", written)
 	}
-	// Running it again writes nothing: the files are already right.
+	// Map iteration may return the same consumers in a different order.
+	slices.Reverse(snap.Tables[0].Downstream)
 	if written, err := catalog.Sync(t.Context(), store, snap); err != nil || written != 0 {
 		t.Fatalf("second sync wrote %d files (err %v), want 0", written, err)
 	}
@@ -141,7 +142,7 @@ func TestSyncAndRead(t *testing.T) {
 	}
 	got := schemaView.Tables[0]
 	if got.Type != catalog.TypeStreamingTable || got.Pipeline != "shop" ||
-		!slices.Equal(got.Upstream, []string{"source:files"}) || !slices.Equal(got.Downstream, []string{"main.shop.daily"}) {
+		!slices.Equal(got.Upstream, []string{"source:files"}) || !slices.Equal(got.Downstream, []string{"main.shop.daily", "main.shop.weekly"}) {
 		t.Fatalf("entry = %+v", got.Entry)
 	}
 	if got.Stats.Rows == nil || *got.Stats.Rows != 1 {

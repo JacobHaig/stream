@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"time"
 )
 
@@ -102,6 +103,10 @@ func normalize(entry Entry) Entry {
 	}
 	if len(entry.Downstream) == 0 {
 		entry.Downstream = nil
+	} else if !slices.IsSorted(entry.Downstream) {
+		// Consumers come from a map. Their traversal order is not a lineage change.
+		entry.Downstream = slices.Clone(entry.Downstream)
+		slices.Sort(entry.Downstream)
 	}
 	if len(entry.Properties) == 0 {
 		entry.Properties = nil

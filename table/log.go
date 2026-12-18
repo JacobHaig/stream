@@ -438,9 +438,9 @@ func Log(ctx context.Context, location string) ([]Commit, error) {
 // LatestVersion returns the latest version of the table at location, or 0
 // if it has no commits.
 func LatestVersion(ctx context.Context, location string) (int64, error) {
-	s, err := openStore(ctx, location)
+	s, err := openReader(ctx, location)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("table %s: %w", location, err)
 	}
 	return s.latest(ctx)
 }

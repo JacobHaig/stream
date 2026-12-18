@@ -7,6 +7,7 @@ import (
 
 	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/plan"
+	"github.com/uhstray-io/stream/storage"
 )
 
 // ContractHistory is <lake>/_catalog/_contracts/<schema>/<table>.json:
@@ -124,7 +125,7 @@ func (store *Store) ReadContracts(ctx context.Context, table lineage.Ref) (Contr
 	if err != nil {
 		return ContractHistory{}, false, err
 	}
-	bucket, err := store.bucket(ctx)
+	bucket, err := store.bucket(ctx, storage.OpenReadOnly)
 	if err != nil {
 		return ContractHistory{}, false, err
 	}
@@ -217,7 +218,7 @@ func (store *Store) RecordContract(ctx context.Context, table lineage.Ref,
 	history.Table = table
 	history.Versions = append(history.Versions, record)
 	history.Updated = time.Now().UTC()
-	bucket, err := store.bucket(ctx)
+	bucket, err := store.bucket(ctx, storage.Open)
 	if err != nil {
 		return record, false, err
 	}
