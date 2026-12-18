@@ -135,10 +135,34 @@ function highlightLink(link, active) {
   else link.removeAttribute('aria-current');
 }
 
+function sidebarToggle(sidebar) {
+  sidebar.id = 'sidebar';
+  const root = document.documentElement;
+  const toggle = h('button', { class: 'icon-btn', id: 'sidebar-toggle', type: 'button', 'aria-controls': sidebar.id },
+    s('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' },
+      s('rect', { x: 1, y: 2, width: 14, height: 12, rx: 2 }),
+      s('path', { d: 'M6 2v12M11.5 6l-2 2 2 2' })));
+  function describe() {
+    const expanded = root.dataset.sidebar !== 'compact';
+    toggle.title = expanded ? 'Collapse sidebar' : 'Expand sidebar';
+    toggle.setAttribute('aria-label', toggle.title);
+    toggle.setAttribute('aria-expanded', String(expanded));
+  }
+  toggle.addEventListener('click', () => {
+    if (root.dataset.sidebar === 'compact') delete root.dataset.sidebar;
+    else root.dataset.sidebar = 'compact';
+    describe();
+    try { localStorage.setItem('stream.sidebar', root.dataset.sidebar || 'expanded'); } catch { /* storage disabled */ }
+  });
+  describe();
+  document.getElementById('menu-open').after(toggle);
+}
+
 function buildNav() {
   // Both layouts share one set of links, including live pipeline status.
   const menu = document.getElementById('menu');
   const sidebar = document.querySelector('.sidebar');
+  sidebarToggle(sidebar);
   const shell = sidebar.parentElement;
   const narrow = matchMedia('(max-width: 960px)');
   document.getElementById('menu-open').addEventListener('click', () => {
@@ -149,16 +173,19 @@ function buildNav() {
   menu.addEventListener('click', (event) => {
     if (event.target === menu || event.target.closest('a, #menu-close')) menu.close();
   });
-  narrow.addEventListener('change', () => menu.close());
+  narrow.addEventListener('change', () => { if (!narrow.matches) menu.close(); });
   window.addEventListener('hashchange', () => menu.close());
 
+  const guide = sidebar.querySelector('[data-id="styleguide"]');
+  guide.setAttribute('aria-label', guide.textContent.trim());
+  guide.replaceChildren(guide.querySelector('svg'), h('span', { class: 'nav-label' }, guide.textContent.trim()));
   const nav = document.getElementById('nav-main');
   for (const [id, labelText, d] of NAV) {
     if (id === 'pipelines' || id === 'workloads') {
       nav.append(h('div', { class: 'nav-head' }, id === 'pipelines' ? 'Workspace' : 'Monitoring'));
     }
-    nav.append(h('a', { href: '#/' + id, 'data-id': id },
-      s('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' }, s('path', { d })), labelText,
+    nav.append(h('a', { href: '#/' + id, 'data-id': id, 'aria-label': labelText },
+      s('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' }, s('path', { d })), h('span', { class: 'nav-label' }, labelText),
       h('span', { class: 'count', id: 'nav-count-' + id, hidden: true })));
   }
 }
