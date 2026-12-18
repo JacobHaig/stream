@@ -65,11 +65,10 @@ type UpdateResult struct {
 
 // live is the state of an engine that runs updates with RunPipeline.
 type live struct {
-	topo    *topology // guarded by Engine.mu
-	buckets map[string]storage.Bucket
-	runners map[string]*liveRunner
-	sem     chan struct{}
-	runID   string
+	topo  *topology // guarded by Engine.mu
+	root  storage.Bucket
+	sem   chan struct{}
+	runID string
 
 	stop       context.Context // canceled by Stop
 	stopCancel context.CancelCauseFunc
@@ -155,14 +154,14 @@ func (e *Engine) RunPipeline(ctx context.Context, name string, opts RunOptions) 
 	// been planned since. It sets the flags while it holds this
 	// pipeline's turn, and they stay set until its refresh is done, so
 	// now the check holds for the whole update.
-	if err := e.refreshPending(l, topo, name); err != nil {
+	if err := e.refreshPending(topo, name); err != nil {
 		return e.notRun(res, err)
 	}
 	// Storage is opened with the pipeline's opener, which the definition
 	// may bring.
 	ctx = e.pipelineContext(ctx, lr.r.def)
 	if opts.FullRefresh {
-		if err := e.planLiveRefresh(ctx, l, topo, name); err != nil {
+		if err := e.planLiveRefresh(ctx, topo, name); err != nil {
 			return e.notRun(res, err)
 		}
 		held = held.keep(lr)
@@ -181,12 +180,12 @@ func (engine *Engine) updateTurns(ctx context.Context, group *live, name string,
 		// pipeline: an upstream's full refresh takes the turns of its
 		// downstream pipelines.
 		for _, upstream := range topo.upstreams[name] {
-			if err := takeTurn(ctx, group.runners[upstream]); err != nil {
+			if err := takeTurn(ctx, topo.runners[upstream]); err != nil {
 				return nil, nil, err
 			}
-			<-group.runners[upstream].turn
+			<-topo.runners[upstream].turn
 		}
-		if err := engine.refreshPending(group, topo, name); err != nil {
+		if err := engine.refreshPending(topo, name); err != nil {
 			return nil, nil, err
 		}
 		if err := engine.hook(name, hookBeforeTurn, 0); err != nil {
@@ -196,7 +195,7 @@ func (engine *Engine) updateTurns(ctx context.Context, group *live, name string,
 		if refresh {
 			names = topo.downstream(name)
 		}
-		held, err := group.takeTurns(ctx, names, topo.defs)
+		held, err := topo.takeTurns(ctx, names)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -210,12 +209,12 @@ func (engine *Engine) updateTurns(ctx context.Context, group *live, name string,
 
 // refreshPending returns ErrUpstreamRefreshPending if an upstream of name
 // has a full refresh that has not run.
-func (e *Engine) refreshPending(l *live, topo *topology, name string) error {
+func (e *Engine) refreshPending(topo *topology, name string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var pending []string
 	for _, up := range topo.upstreams[name] {
-		if l.runners[up].refreshPending {
+		if topo.runners[up].refreshPending {
 			pending = append(pending, up)
 		}
 	}
@@ -280,6 +279,18 @@ func (engine *Engine) startLocked(ctx context.Context) (*live, []driveUse, error
 
 // enter counts an update in flight before Stop can release the lease.
 func (engine *Engine) enter(ctx context.Context, name string) (*live, *liveRunner, error) {
+	return engine.enterFor(ctx, func(group *live) (*liveRunner, error) {
+		runner := group.topo.runners[name]
+		if runner == nil {
+			return nil, fmt.Errorf("%w: %s", ErrUnknownPipeline, name)
+		}
+		return runner, nil
+	})
+}
+
+// enterFor starts the engine if it has not, and counts a call in flight
+// once pick, which runs with Engine.mu held, accepts it.
+func (engine *Engine) enterFor(ctx context.Context, pick func(*live) (*liveRunner, error)) (*live, *liveRunner, error) {
 	engine.mu.Lock()
 	group, uses, err := engine.startLocked(ctx)
 	defer engine.warnOfDrives(ctx, uses)
@@ -287,9 +298,9 @@ func (engine *Engine) enter(ctx context.Context, name string) (*live, *liveRunne
 	if err != nil {
 		return nil, nil, err
 	}
-	runner := group.runners[name]
-	if runner == nil {
-		return nil, nil, fmt.Errorf("%w: %s", ErrUnknownPipeline, name)
+	runner, err := pick(group)
+	if err != nil {
+		return nil, nil, err
 	}
 	group.inflight++
 	return group, runner, nil
@@ -336,8 +347,8 @@ func (e *Engine) prepareLive(ctx context.Context) (*live, []driveUse, error) {
 		}
 	}()
 	uses := e.driveUses(ctx, root, defs)
-	l := &live{topo: &topology{defs: defs, upstreams: upstreams}, buckets: map[string]storage.Bucket{}, runners: map[string]*liveRunner{},
-		runID: newRunID(), hold: hold}
+	topo := &topology{defs: defs, upstreams: upstreams, buckets: map[string]storage.Bucket{}, runners: map[string]*liveRunner{}}
+	l := &live{topo: topo, root: root, runID: newRunID(), hold: hold}
 	l.stop, l.stopCancel = context.WithCancelCause(context.Background())
 	l.hard, l.hardCancel = context.WithCancel(context.Background())
 	if e.cfg.maxConcurrent > 0 {
@@ -352,24 +363,24 @@ func (e *Engine) prepareLive(ctx context.Context) (*live, []driveUse, error) {
 		if err != nil {
 			return nil, uses, fmt.Errorf("engine: pipeline %s: checkpoints: %w", d.name, err)
 		}
-		l.buckets[d.name] = b
+		topo.buckets[d.name] = b
 		r := newRunner(e, d, b, l.sem, l.runID)
 		r.memory = memory.pipeline()
 		r.ev.history.held = hold.held
 		r.markRefreshDone(true)
-		l.runners[d.name] = &liveRunner{r: r, turn: make(chan struct{}, 1)}
+		topo.runners[d.name] = &liveRunner{r: r, turn: make(chan struct{}, 1)}
 		d.status.Upstreams = upstreams[d.name]
 		d.status.State = StatePending
 		d.status.LastError = nil
 	}
 	// A FullRefresh option of Add, and markers left by a refresh that a
 	// crash interrupted, apply to the first updates.
-	markers, err := planRefresh(ctx, l.buckets, defs, upstreams, func(d *pipelineDef) bool { return d.fullRefresh && !d.refreshed })
+	markers, err := planRefresh(ctx, topo.buckets, defs, upstreams, func(d *pipelineDef) bool { return d.fullRefresh && !d.refreshed })
 	if err != nil {
 		return nil, uses, err
 	}
 	for name, m := range markers {
-		lr := l.runners[name]
+		lr := topo.runners[name]
 		lr.r.refresh, lr.refreshPending = &m, true
 	}
 	prepared = true
@@ -384,19 +395,19 @@ func (e *Engine) prepareLive(ctx context.Context) (*live, []driveUse, error) {
 
 // planLiveRefresh plans a full refresh of name and of the pipelines
 // downstream of it, whose turns are all held.
-func (e *Engine) planLiveRefresh(ctx context.Context, l *live, topo *topology, name string) error {
+func (e *Engine) planLiveRefresh(ctx context.Context, topo *topology, name string) error {
 	// Plan over the cascade only: these are the runners whose turns are
 	// held, so their fields can be written. Other pipelines with a refresh
 	// marker got it with its runner set (at prepareLive, or by the refresh
 	// that wrote it), and their updates may be running now.
 	cascade := topo.downstream(name)
 	defs := slices.DeleteFunc(slices.Clone(topo.defs), func(def *pipelineDef) bool { return !cascade[def.name] })
-	markers, err := planRefresh(ctx, l.buckets, defs, topo.upstreams, func(d *pipelineDef) bool { return d.name == name })
+	markers, err := planRefresh(ctx, topo.buckets, defs, topo.upstreams, func(d *pipelineDef) bool { return d.name == name })
 	if err != nil {
 		return err
 	}
 	for n, m := range markers {
-		lr := l.runners[n]
+		lr := topo.runners[n]
 		lr.r.refresh, lr.ready = &m, false // guarded by the turn
 		e.mu.Lock()
 		lr.refreshPending = true
@@ -532,7 +543,7 @@ func (e *Engine) Stop(ctx context.Context) error {
 // checkpoints. It runs once nothing is in flight, so no runner is using its
 // graph or writing to the checkpoints.
 func (group *live) finish(ctx context.Context) {
-	for _, runner := range group.runners {
+	for _, runner := range group.topo.runners {
 		runner.r.replaceGraph(nil)
 	}
 	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), group.hold.ttl)

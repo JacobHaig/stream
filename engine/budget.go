@@ -413,10 +413,10 @@ func (engine *Engine) BudgetStatus(name string) []budget.Status {
 	// reading of the old one comes back after Replace returned.
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
-	if engine.live == nil || engine.live.runners[name] == nil {
+	if engine.live == nil || engine.live.topo.runners[name] == nil {
 		return nil
 	}
-	return engine.live.runners[name].r.budgets.Status(time.Now().UTC())
+	return engine.live.topo.runners[name].r.budgets.Status(time.Now().UTC())
 }
 
 // ResumeBudget lets a pipeline a budget paused or failed run again, and

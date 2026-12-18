@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/table"
 )
 
@@ -17,6 +18,10 @@ import (
 type topology struct {
 	defs      []*pipelineDef
 	upstreams map[string][]string
+	// runners and buckets are those of the pipelines in defs. Replace
+	// keeps them; Create gives the new topology copies with one more.
+	runners map[string]*liveRunner
+	buckets map[string]storage.Bucket
 }
 
 // downstream returns name and every pipeline that depends on it, directly
@@ -42,18 +47,19 @@ func (engine *Engine) topologyOf(group *live) *topology {
 
 // takeTurns takes the turns of the named pipelines. Every caller that
 // holds more than one turn takes them here, in the order the pipelines
-// were added, so two callers never wait for each other.
-func (group *live) takeTurns(ctx context.Context, names map[string]bool, order []*pipelineDef) (turns, error) {
+// were added, so two callers never wait for each other. Create adds a
+// pipeline at the end, so the order of the others never changes.
+func (topo *topology) takeTurns(ctx context.Context, names map[string]bool) (turns, error) {
 	var held turns
-	for _, def := range order {
+	for _, def := range topo.defs {
 		if !names[def.name] {
 			continue
 		}
-		if err := takeTurn(ctx, group.runners[def.name]); err != nil {
+		if err := takeTurn(ctx, topo.runners[def.name]); err != nil {
 			held.release()
 			return nil, err
 		}
-		held = append(held, group.runners[def.name])
+		held = append(held, topo.runners[def.name])
 	}
 	return held, nil
 }
@@ -152,7 +158,7 @@ func (engine *Engine) replace(ctx context.Context, name string, pipeline Pipelin
 		for _, upstream := range created.upstreams[name] {
 			affected[upstream] = true
 		}
-		held, err := group.takeTurns(ctx, affected, topo.defs)
+		held, err := topo.takeTurns(ctx, affected)
 		if err != nil {
 			return err
 		}
@@ -191,7 +197,7 @@ func (engine *Engine) redefined(topo *topology, name string, pipeline Pipeline) 
 	if err != nil {
 		return nil, nil, err
 	}
-	return &next, &topology{defs: defs, upstreams: upstreams}, nil
+	return &next, &topology{defs: defs, upstreams: upstreams, runners: topo.runners, buckets: topo.buckets}, nil
 }
 
 func kindOfPipeline(pipeline Pipeline) string {
@@ -202,21 +208,20 @@ func kindOfPipeline(pipeline Pipeline) string {
 }
 
 // checkCompiles compiles the definition as the next update would, against
-// what the checkpoints hold, and returns the error that update would fail
-// with. A definition that compiles only from nothing is taken too: its
-// next update has to be a full refresh. The caller holds the turns of the
-// pipeline and of its upstreams.
-func (engine *Engine) checkCompiles(ctx context.Context, group *live, refreshing bool, next *pipelineDef) error {
+// what the checkpoints in bucket hold, and returns the error that update
+// would fail with. A definition that compiles only from nothing is taken
+// too: its next update has to be a full refresh. The caller holds the turns
+// of the pipeline and of its upstreams, and so the pipeline's part of the
+// memory limit, which memory is.
+func (engine *Engine) checkCompiles(ctx context.Context, bucket storage.Bucket, memory *pipelineMemory, refreshing bool, next *pipelineDef) error {
 	ctx = engine.pipelineContext(ctx, next)
-	// The caller holds the turn, so the pipeline's part of the memory limit
-	// is free. Compiling reads samples of the sources.
-	memory := group.runners[next.name].r.memory
+	// Compiling reads samples of the sources.
 	if err := memory.admit(ctx, memory.need(1, false)); err != nil {
 		return err
 	}
 	defer memory.release()
 	ctx = memory.sharing(ctx, 1)
-	trial := &runner{e: engine, def: next, ckpt: checkpoints{group.buckets[next.name]}}
+	trial := &runner{e: engine, def: next, ckpt: checkpoints{bucket}}
 	fromNothing := func() error { return trial.compiles(ctx, checkpointState{}) }
 	if refreshing {
 		return fromNothing()
@@ -256,9 +261,9 @@ func (engine *Engine) swap(ctx context.Context, group *live, runner *liveRunner,
 	if engine.topologyOf(group) != topo {
 		return false, nil
 	}
-	if err := engine.checkCompiles(ctx, group, runner.r.refresh != nil, next); err != nil {
+	if err := engine.checkCompiles(ctx, topo.buckets[next.name], runner.r.memory, runner.r.refresh != nil, next); err != nil {
 		// The tables of an upstream whose refresh failed may be gone.
-		return false, errors.Join(err, engine.refreshPending(group, created, next.name))
+		return false, errors.Join(err, engine.refreshPending(created, next.name))
 	}
 	if ctx.Err() != nil {
 		return false, context.Cause(ctx)
@@ -294,7 +299,7 @@ func (engine *Engine) swap(ctx context.Context, group *live, runner *liveRunner,
 	for down := range created.downstream(next.name) {
 		// A pipeline with nothing committed may be compiled against the
 		// schema the old definition had for its tables.
-		if one := group.runners[down]; one.r.manifest == nil {
+		if one := created.runners[down]; one.r.manifest == nil {
 			one.ready = false
 		}
 	}
