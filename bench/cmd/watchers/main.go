@@ -84,13 +84,14 @@ func main() {
 	scratch := flag.String("scratch", "", "folder for the scratch data of each size (default: the system temp folder)")
 	out := flag.String("out", "", "folder to save results.jsonl and meta.json in, such as bench/results/2026-12-18-01")
 	keep := flag.Bool("keep", false, "keep each size's scratch folder")
+	maxUpdates := flag.Int("max-updates", 0, "limit how many updates run at once (0: the service default, no limit)")
 	flag.Parse()
 
 	if *child != "" {
 		os.Exit(runChild(*child))
 	}
 	settings := settings{layout: *layout, changed: *changed, interval: *interval, idleIntervals: *idleIntervals,
-		restart: *restart, timeout: *timeout, scratch: *scratch, out: *out, keep: *keep}
+		restart: *restart, timeout: *timeout, scratch: *scratch, out: *out, keep: *keep, maxUpdates: *maxUpdates}
 	var err error
 	if settings.sizes, err = parseSizes(*sizes); err != nil {
 		fail(err)
@@ -132,6 +133,7 @@ type settings struct {
 	scratch       string
 	out           string
 	keep          bool
+	maxUpdates    int
 }
 
 // Record is one line of results.jsonl.
@@ -192,8 +194,8 @@ func ramp(ctx context.Context, settings settings) error {
 		return err
 	}
 	bytesPer, filesPer := int64(firstBytesPerPipeline), int64(firstFilesPerPipeline)
-	fmt.Printf("layout %s, interval %v, idle %d intervals, %d cpus, GOMAXPROCS %d\n",
-		settings.layout, settings.interval, settings.idleIntervals, runtime.NumCPU(), runtime.GOMAXPROCS(0))
+	fmt.Printf("layout %s, interval %v, idle %d intervals, max updates %d, %d cpus, GOMAXPROCS %d\n",
+		settings.layout, settings.interval, settings.idleIntervals, settings.maxUpdates, runtime.NumCPU(), runtime.GOMAXPROCS(0))
 	printHeader()
 	for _, size := range settings.sizes {
 		if err := ctx.Err(); err != nil {
@@ -256,7 +258,7 @@ func runSize(ctx context.Context, executable, scratch string, settings settings,
 	}
 	trial := Trial{Pipelines: size, Layout: settings.layout, Changed: changed, Interval: settings.interval,
 		IdleIntervals: settings.idleIntervals, Dir: dir, MaxResident: settings.maxResident,
-		Timeout: settings.timeout, Restart: settings.restart}
+		Timeout: settings.timeout, Restart: settings.restart, MaxUpdates: settings.maxUpdates}
 	encoded, _ := json.Marshal(trial)
 	command := exec.CommandContext(ctx, executable, "-child", string(encoded))
 	command.Stderr = os.Stderr
@@ -359,11 +361,11 @@ func writeMeta(dir string, meta Meta) error {
 }
 
 func printHeader() {
-	fmt.Printf("%9s %8s %8s %9s | %8s %9s %9s %8s %10s %9s | %8s %8s %8s %6s | %8s %s\n",
+	fmt.Printf("%9s %8s %8s %9s | %8s %9s %9s %8s %10s %9s | %8s %8s %8s %6s | %8s %7s %s\n",
 		"pipelines", "add ms", "ready ms", "first ms",
 		"cpu/wall", "checks", "expected", "cpu/chk", "dir reads", "worst ms",
 		"p50 ms", "p99 ms", "last ms", "miss",
-		"peak MiB", "result")
+		"peak MiB", "threads", "result")
 }
 
 func printRow(record Record) {
@@ -379,11 +381,11 @@ func printRow(record Record) {
 	if record.Stopped != "" {
 		status = "stopped in " + record.Phase + ": " + record.Stopped
 	}
-	fmt.Printf("%9d %8d %8d %9d | %8.3f %9d %9d %6.0fµs %10d %9d | %8s %8s %8s %6d | %8d %s\n",
+	fmt.Printf("%9d %8d %8d %9d | %8.3f %9d %9d %6.0fµs %10d %9d | %8s %8s %8s %6d | %8d %7d %s\n",
 		record.Trial.Pipelines, record.RegisterMS, record.ReadyMS, record.FirstCommitMS,
 		idle.CPUPerWall, idle.Checks, idle.Expected, idle.CPUPerCheckUS, idle.LandingReads, idle.WorstAgeMS,
 		millis(arrival.P50MS), millis(arrival.P99MS), millis(arrival.MaxMS), arrival.Failed+arrival.Unfinished,
-		record.PeakResident>>20, status)
+		record.PeakResident>>20, record.Threads, status)
 }
 
 func millis(value *float64) string {

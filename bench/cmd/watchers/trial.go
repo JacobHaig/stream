@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
 	"runtime/metrics"
+	"runtime/pprof"
 	"slices"
 	"sync"
 	"time"
@@ -37,6 +39,9 @@ type Trial struct {
 	MaxResident   int64         `json:"max_resident_bytes"`
 	Timeout       time.Duration `json:"timeout"`
 	Restart       bool          `json:"restart"`
+	// MaxUpdates limits how many updates run at once (0: the service
+	// default, no limit).
+	MaxUpdates int `json:"max_updates"`
 }
 
 // Result is what a trial measured. A trial that stopped early keeps what
@@ -69,6 +74,8 @@ type Result struct {
 	RestartMoved   int      `json:"restart_moved"`
 	Problems       []string `json:"problems,omitempty"`
 	PeakResident   int64    `json:"peak_resident_bytes"`
+	// Threads is how many OS threads the Go runtime created in all.
+	Threads int `json:"threads_created"`
 }
 
 // Idle is the idle window: every pipeline caught up, nothing arrives.
@@ -135,6 +142,7 @@ func runTrial(parent context.Context, trial Trial) Result {
 	cancel(nil)
 	watchers.Wait()
 	result.PeakResident = peakResident()
+	result.Threads = pprof.Lookup("threadcreate").Count()
 	if err != nil {
 		if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
 			err = fmt.Errorf("%w (%v)", cause, err)
@@ -195,6 +203,7 @@ func (run *trialRun) steps(ctx context.Context) error {
 	finished, failed, unfinished, err := service.waitCommits(ctx, run.names, nil, began, 0)
 	result.FirstCommitMS = time.Since(began).Milliseconds()
 	result.FirstFailed = failed
+	result.Problems = append(result.Problems, service.failureLines(5)...)
 	if err != nil {
 		return err
 	}
@@ -283,6 +292,9 @@ type service struct {
 	met    *observe.Metrics
 	cancel context.CancelFunc
 	done   chan error
+	// failures counts the errors of failed updates by their text, so a
+	// size that fails says why.
+	failures map[string]int
 }
 
 // start builds a service, adds every pipeline and runs it until it is
@@ -292,7 +304,11 @@ func (run *trialRun) start(ctx context.Context, registerMS, readyMS *int64) (*se
 	ctx = storage.WithOpener(ctx, run.tally.open)
 	met := observe.NewMetrics()
 	rec := observe.NewRecorder(observe.WithMetrics(met), observe.Persist(run.checkpoints), observe.Logger(quiet()))
-	svc := schedule.New(rec, met, schedule.Checkpoints(run.checkpoints), schedule.Logger(quiet()))
+	options := []schedule.Option{schedule.Checkpoints(run.checkpoints), schedule.Logger(quiet())}
+	if run.trial.MaxUpdates > 0 {
+		options = append(options, schedule.MaxConcurrentUpdates(run.trial.MaxUpdates))
+	}
+	svc := schedule.New(rec, met, options...)
 	began := time.Now()
 	for _, name := range run.names {
 		pipeline := stream.NewPipeline(name, stream.Storage(filepath.Join(run.lake, name)))
@@ -305,7 +321,7 @@ func (run *trialRun) start(ctx context.Context, registerMS, readyMS *int64) (*se
 	*registerMS = time.Since(began).Milliseconds()
 	run.result.Phase = "ready"
 	runCtx, cancel := context.WithCancel(ctx)
-	running := &service{svc: svc, rec: rec, met: met, cancel: cancel, done: make(chan error, 1)}
+	running := &service{svc: svc, rec: rec, met: met, cancel: cancel, done: make(chan error, 1), failures: map[string]int{}}
 	go func() { running.done <- svc.Run(runCtx) }()
 	began = time.Now()
 	for {
@@ -358,6 +374,7 @@ func (running *service) waitCommits(ctx context.Context, names []string, after m
 				finished = append(finished, last.Ended.Sub(since))
 			default:
 				failed++
+				running.failures[fmt.Sprintf("%s (%s, kind %q): %.300s", last.State, last.Cause, last.ErrorKind, last.Error)]++
 			}
 		}
 		pending = kept
@@ -372,6 +389,19 @@ func (running *service) waitCommits(ctx context.Context, names []string, after m
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
+}
+
+// failureLines returns the most common failure texts, with their counts,
+// and forgets them.
+func (running *service) failureLines(limit int) []string {
+	texts := slices.Collect(maps.Keys(running.failures))
+	slices.SortFunc(texts, func(left, right string) int { return running.failures[right] - running.failures[left] })
+	lines := []string{}
+	for _, text := range texts[:min(limit, len(texts))] {
+		lines = append(lines, fmt.Sprintf("%d updates: %s", running.failures[text], text))
+	}
+	clear(running.failures)
+	return lines
 }
 
 // lastIDs returns the id of each pipeline's last update.
@@ -533,6 +563,7 @@ func (run *trialRun) arrive(ctx context.Context, running *service) error {
 	finished, failed, unfinished, err := running.waitCommits(ctx, changed, updates, published, 10*run.trial.Interval)
 	result.ArrivalWallMS = time.Since(published).Milliseconds()
 	result.ArrivalCalls = run.tally.snapshot().minus(calls0)
+	result.Problems = append(result.Problems, running.failureLines(5)...)
 	latency := summarize(finished, failed, unfinished)
 	result.Arrival = &latency
 	if err != nil {
