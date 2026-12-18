@@ -58,3 +58,12 @@ Deploy click. The service logged no traffic update. The driver now waits
 for a browser frame and checks that the target is under the pointer before
 clicking. It never retries a deployment. The missed click did not recur in
 the three runs. Its exact cause is unknown.
+
+## Column transformations
+
+The walkthrough also enters two manual rows, cleans the city names, fills a
+missing amount, converts date text, extracts the year, renames the amount
+and drops the spare columns. It searches for **Double value** and checks
+that the preset uses price. It checks the automatic sample, Step SQL and
+the committed table after deployment. The integrated Chromium run produced
+Berlin at 198 and Oslo at 240, with years 2024 and 2025 respectively.

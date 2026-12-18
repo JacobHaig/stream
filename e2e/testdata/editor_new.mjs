@@ -192,12 +192,61 @@ async function workflow(test) {
   assert.equal(await readFile(sqlPath, 'utf8'), saved.replace(test.condition, test.edit));
 }
 
+// Exercise the column library and verify the deployed values from the table page.
+async function columnWorkflow() {
+  await click('a[href="#/editor"]');
+  await fill('#ed-new-name', 'regional');
+  await click('#ed-new-btn');
+  const add = kind => click(`.ed-tool[data-kind=${kind}]`);
+  await add('read_manual');
+  await fill('.ed-manual .field textarea', 'city,amount,day_text,notes\nOslo,120,2025-03-04,x\nBerlin,,2024-04-01,y');
+  await click('.ed-manual button.primary');
+  async function step(kind, fields) {
+    await add(kind);
+    for (const [name, value] of Object.entries(fields)) {
+      const selector = '#ed-field-' + name;
+      if (await read(`find('${selector}')?.tagName === 'SELECT'`)) {
+        await read(`find('${selector}').focus()`);
+        for (const key of value) {
+          await call('Input.dispatchKeyEvent', { type: 'keyDown', key, text: key });
+          await call('Input.dispatchKeyEvent', { type: 'keyUp', key });
+        }
+        await wait(`find('${selector}').value === '${value}'`);
+      } else await fill(selector, value);
+    }
+    await wait("find('#ed-rows .insp-body table tbody tr')");
+  }
+  await step('clean_text', { column: 'city', operation: 'upper' });
+  await step('fill_missing', { column: 'amount', value: '99' });
+  await step('cast_column', { column: 'day_text', type: 'date' });
+  await step('date_part', { column: 'day_text', part: 'year', name: 'sale_year' });
+  await step('rename_column', { column: 'amount', name: 'price' });
+  await step('drop_columns', { columns: 'notes, day_text' });
+  const search = '#ed-palette input[type=search]';
+  await fill(search, 'Double value');
+  await click('.ed-library-preset:not([hidden])');
+  await wait("find('#ed-field-expression')?.value === 'price * 2'");
+  await fill(search, 'Materialized view');
+  await step('materialized_view', { name: 'regional_sales' });
+  const expected = [
+    { city: 'OSLO', sale_year: 2025, price: 120, doubled: 240 },
+    { city: 'BERLIN', sale_year: 2024, price: 99, doubled: 198 },
+  ];
+  await inspectRows('#ed-rows .insp-body table', expected, true);
+  await click('#ed-tab-step');
+  await wait("find('#ed-step-sql')?.textContent.includes('price * 2')");
+  await click('#ed-save-btn');
+  await wait("find('#ed-status').innerText.includes('Saved regional/regional.sql')");
+  await deploy({ pipeline: 'regional', table: 'regional_sales' }, expected, 'new');
+}
+
 try {
   const { targetId } = await call('Target.createTarget', { url: 'about:blank' });
   sessionId = (await call('Target.attachToTarget', { targetId, flatten: true })).sessionId;
   await call('Emulation.setDeviceMetricsOverride', { width: 1600, height: 1000, deviceScaleFactor: 1, mobile: false });
   await call('Page.navigate', { url: base });
   for (const test of cases) await workflow(test);
+  await columnWorkflow();
 } finally {
   sessionId = undefined;
   await call('Browser.close');

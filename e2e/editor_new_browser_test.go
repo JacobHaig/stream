@@ -25,7 +25,7 @@ func TestServeEditorNewPipelinesBrowser(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(root.dir, "stream.yaml"), []byte("name: shop\ndefaults: { trigger: manual }\n"), 0600))
 
 	server := serveEditor(t, root)
-	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 180*time.Second)
 	defer cancel()
 	runner := exec.CommandContext(ctx, "node", "testdata/editor_new.mjs", server.base, t.TempDir(), root.dir)
 	out, err := runner.CombinedOutput()
