@@ -69,19 +69,6 @@ func configFile(arg string) (string, error) {
 	return "", fmt.Errorf("%s has both %s and %s; keep one", arg, filepath.Base(found[0]), filepath.Base(found[1]))
 }
 
-// loadConfig returns the config of a command argument (a folder or a config
-// file): the config file when there is one, else the folder layout.
-func loadConfig(arg string) (*config.Config, error) {
-	file, err := configFile(arg)
-	if err != nil {
-		return nil, err
-	}
-	if file == "" {
-		return config.Discover(arg)
-	}
-	return config.Load(file)
-}
-
 // loadProjectConfig is loadProject for `stream run` and `stream validate`
 // that also reads stream.yaml: arg is a folder or a config file. Without a
 // config file it is loadProject. With one, the pipelines and memory

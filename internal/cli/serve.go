@@ -27,7 +27,8 @@ func init() {
   DIR (default: the current folder) is a project folder. Its stream.yaml
   (or stream.yml, stream.json) sets storage, checkpoints, the server and
   each pipeline's trigger; without one, every folder with .sql files is a
-  pipeline (see 'stream run -h') and every default applies. A config file
+  pipeline (see 'stream run -h') and every default applies. Start with an
+  empty folder to build your first pipeline in the editor. A config file
   can be given instead of DIR. Relative paths in the SQL are relative to
   the folder of the config.
 
@@ -65,7 +66,7 @@ Exit status: 0 after a clean stop, 1 on errors.`,
 }
 
 func serve(ctx context.Context, env *Env, arg, addr string, verbose, capture bool, memoryLimit memoryLimitFlag) error {
-	cfg, err := loadConfig(arg)
+	cfg, err := config.ForService(arg)
 	if err != nil {
 		printErrors(env, env.Stderr, splitErrors(err))
 		return failed

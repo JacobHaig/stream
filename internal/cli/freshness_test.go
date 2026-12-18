@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/uhstray-io/stream/config"
 	"github.com/uhstray-io/stream/observe"
 	"github.com/uhstray-io/stream/server"
 )
@@ -392,7 +393,7 @@ pipelines:
 	if code != 0 || !rep.OK {
 		t.Fatalf("independent tables should validate, got %v, %s", rep.Errors, stderr)
 	}
-	cfg, err := loadConfig(dir)
+	cfg, err := config.ForService(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

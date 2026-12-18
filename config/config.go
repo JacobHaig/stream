@@ -170,7 +170,8 @@ type Config struct {
 	// pipelines key is missing, Resolve finds them from the folder layout.
 	Pipelines []*Pipeline
 
-	discover bool // no pipelines key: find them from the folder layout
+	fromFolders bool // resolved by folder discovery
+	discover    bool // no pipelines key: find them from the folder layout
 }
 
 // S3 configures access to s3:// URLs: server.FromConfig and `stream serve`

@@ -81,6 +81,12 @@ func TestDiscoverLayout(t *testing.T) {
 	for i := range c.Pipelines {
 		c2.Pipelines[i].Line = 0
 	}
+	// The effective YAML lists every pipeline explicitly. Only the
+	// original folder project will pick up a new sibling on restart.
+	if !c.FolderDiscovery() || c2.FolderDiscovery() {
+		t.Fatal("lost the distinction between folders and an explicit pipeline list")
+	}
+	c.fromFolders = false
 	if !reflect.DeepEqual(c, c2) {
 		t.Errorf("YAML of a discovered config does not read back\n%s\n%s", dump(c), dump(c2))
 	}
@@ -267,5 +273,39 @@ func TestLoadJSON(t *testing.T) {
 		c.Pipeline("ingest").Parallelism != 2 || c.Pipeline("manual").Trigger.Kind != TriggerManual ||
 		c.Storage != filepath.Join(root, "lake") {
 		t.Errorf("config %s", dump(c))
+	}
+}
+
+func TestEmptyServiceDiscoversSavedPipeline(t *testing.T) {
+	root := tree(t, map[string]string{"stream.yaml": "defaults: { trigger: manual }\n"})
+	for _, path := range []string{root, filepath.Join(root, "stream.yaml")} {
+		cfg, err := ForService(path)
+		if err != nil || !cfg.FolderDiscovery() || len(cfg.Pipelines) != 0 {
+			t.Fatalf("empty: %+v %v", cfg, err)
+		}
+	}
+	if _, err := Discover(root); err == nil {
+		t.Fatal("accepted an empty batch project")
+	}
+	cfg, err := ForService(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "orders"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "orders", "orders.sql")
+	if err := os.WriteFile(file, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	pipeline, err := cfg.DiscoverPipeline("orders")
+	if err != nil || pipeline.Trigger.Kind != TriggerManual || pipeline.Files[0] != file || len(cfg.Pipelines) != 0 {
+		t.Fatalf("discovered: %+v %v", pipeline, err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "orders", "other.sql"), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.DiscoverPipeline("orders"); err == nil {
+		t.Fatal("accepted a multi-file folder")
 	}
 }

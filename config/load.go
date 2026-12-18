@@ -16,7 +16,9 @@ var FileNames = []string{"stream.yaml", "stream.yml", "stream.json"}
 // Load reads, parses and validates the config file at path, then resolves
 // it against the file's folder (see Resolve). A .json file is read as JSON,
 // which the YAML subset includes.
-func Load(path string) (*Config, error) {
+func Load(path string) (*Config, error) { return loadFile(path, false) }
+
+func loadFile(path string, allowEmpty bool) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -25,7 +27,7 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := c.resolve(filepath.Dir(path), path); err != nil {
+	if err := c.resolve(filepath.Dir(path), path, allowEmpty); err != nil {
 		return nil, err
 	}
 	return c, nil
@@ -35,7 +37,22 @@ func Load(path string) (*Config, error) {
 // (one of FileNames) if it has one, or else the defaults, with one pipeline
 // for dir and for each folder below it that holds .sql files. Folders whose
 // names start with "_" or "." are skipped.
-func Discover(dir string) (*Config, error) {
+func Discover(dir string) (*Config, error) { return discoverDir(dir, false) }
+
+// ForService accepts a folder or a config file. Folder discovery can start
+// empty so the editor can create the first pipeline.
+func ForService(path string) (*Config, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return loadFile(path, true)
+	}
+	return discoverDir(path, true)
+}
+
+func discoverDir(dir string, allowEmpty bool) (*Config, error) {
 	var found []string
 	for _, name := range FileNames {
 		p := filepath.Join(dir, name)
@@ -48,7 +65,7 @@ func Discover(dir string) (*Config, error) {
 	switch len(found) {
 	case 0:
 	case 1:
-		return Load(found[0])
+		return loadFile(found[0], allowEmpty)
 	default:
 		return nil, fmt.Errorf("%s has both %s and %s; keep one", dir, filepath.Base(found[0]), filepath.Base(found[1]))
 	}
@@ -59,7 +76,7 @@ func Discover(dir string) (*Config, error) {
 	}
 	c.Storage = DefaultStorage
 	c.Checkpoints = joinLocation(DefaultStorage, CheckpointsDir)
-	if err := c.Resolve(dir); err != nil {
+	if err := c.resolve(dir, "", allowEmpty); err != nil {
 		return nil, err
 	}
 	return c, nil
@@ -71,9 +88,9 @@ func Discover(dir string) (*Config, error) {
 // config has no pipelines key, and sets each pipeline's Files. Every sql
 // entry must name at least one file, and no file may belong to two
 // pipelines.
-func (c *Config) Resolve(dir string) error { return c.resolve(dir, "") }
+func (c *Config) Resolve(dir string) error { return c.resolve(dir, "", false) }
 
-func (c *Config) resolve(dir, file string) error {
+func (c *Config) resolve(dir, file string, allowEmpty bool) error {
 	root, err := filepath.Abs(dir)
 	if err != nil {
 		return err
@@ -91,9 +108,10 @@ func (c *Config) resolve(dir, file string) error {
 	c.Checkpoints = absLocation(root, c.Checkpoints)
 
 	if c.discover {
-		if err := c.discoverPipelines(); err != nil {
+		if err := c.discoverPipelines(allowEmpty); err != nil {
 			return err
 		}
+		c.fromFolders = true
 		c.discover = false
 		return nil
 	}
@@ -125,7 +143,7 @@ func (c *Config) resolve(dir, file string) error {
 }
 
 // discoverPipelines sets Pipelines from the folder layout under c.Dir.
-func (c *Config) discoverPipelines() error {
+func (c *Config) discoverPipelines(allowEmpty bool) error {
 	var skip []string // local storage and checkpoints are not pipelines
 	for _, loc := range []string{c.Storage, c.Checkpoints} {
 		if !isURL(loc) {
@@ -136,7 +154,7 @@ func (c *Config) discoverPipelines() error {
 	if err != nil {
 		return err
 	}
-	if len(dirs) == 0 {
+	if len(dirs) == 0 && !allowEmpty {
 		return fmt.Errorf("no .sql files in %s or its folders", c.Dir)
 	}
 	var errs []error
@@ -265,4 +283,23 @@ func rel(root, path string) string {
 		return filepath.ToSlash(r)
 	}
 	return path
+}
+
+// FolderDiscovery reports whether new SQL folders will run after restart.
+func (cfg *Config) FolderDiscovery() bool { return cfg.fromFolders }
+
+// DiscoverPipeline checks a saved folder against the same layout rules
+// and defaults as startup, without changing the running configuration.
+func (cfg Config) DiscoverPipeline(name string) (*Pipeline, error) {
+	if !cfg.fromFolders {
+		return nil, errors.New("add the pipeline to the project configuration and restart the server")
+	}
+	if err := cfg.discoverPipelines(false); err != nil {
+		return nil, err
+	}
+	pipeline := cfg.Pipeline(name)
+	if pipeline == nil || len(pipeline.Files) != 1 || pipeline.Files[0] != filepath.Join(cfg.Dir, name, name+".sql") {
+		return nil, fmt.Errorf("save the pipeline in its own project folder as %s/%s.sql before deploying", name, name)
+	}
+	return pipeline, nil
 }
