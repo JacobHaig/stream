@@ -137,7 +137,7 @@ export function createChanges(canvas, open, deployment) {
 
   function failed(error) {
     reset();
-    const title = error.status === 409 ? 'Deployment blocked. No full refresh was requested.' : 'Deployment not confirmed.';
+    const title = error.status === 409 ? 'Deployment blocked.' : 'Deployment not confirmed.';
     status.replaceChildren(h('div', { class: 'ed-breaking' }, h('strong', null, title), ' ', error.message));
   }
 
