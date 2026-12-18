@@ -16,7 +16,7 @@ import { createCanvas } from '../editor/canvas.js';
 import { reviewConflict } from '../editor/conflicts.js';
 import { createChanges } from '../editor/changes.js';
 import { createPanel } from '../editor/panel.js';
-import { inspector } from '../inspect.js';
+import { createPreview } from '../editor/preview.js';
 
 export async function mount(ctx) {
   const pipeline = ctx.args.pipeline || ctx.query.get('pipeline') || 'untitled';
@@ -234,6 +234,12 @@ export async function mount(ctx) {
       editStep.hidden = !step;
       editStep.textContent = step ? 'Edit ' + kindOf(step.kind).label : '';
       panel.show(step, lastResult);
+      // Only selection changes the open tab. Editing and late responses
+      // leave the user's SQL, Changes or folded panel alone.
+      if (rows.select(step) && step && tab === 'sql') {
+        tab = 'rows';
+        drawBottom();
+      }
     },
     onOpenPanel: editSelection,
     onTap() { if (narrow.matches) navigation.scrollIntoView({ block: 'nearest' }); },
@@ -270,7 +276,7 @@ export async function mount(ctx) {
     tableLabel: tables.label,
     onSource: editing => openSources({ editing, mode: sourceModes.get(editing.kind) }),
     onField,
-    onPreview(id) { preview(id); },
+    onPreview: preview,
     onDelete(id) { canvas.select(id); canvas.deleteSelected(); },
     onEscape: returnToStep,
     onConnect(port) { openCommands('input', port); },
@@ -375,7 +381,7 @@ export async function mount(ctx) {
     health.textContent = 'Checking…';
     health.title = '';
     clear(trouble);
-    rows.invalidate();
+    rows.edit();
     changes.invalidate();
     validateSoon();
   }
@@ -418,19 +424,8 @@ export async function mount(ctx) {
   // ---- the SQL, and the rows -----------------------------------------
 
   const sqlBox = h('pre', { class: 'ed-sql code', id: 'ed-sql' });
-  // The rows of a step are shown by the dashboard's data panel, not by a
-  // table of the editor's own: a draft on this canvas and a pipeline that
-  // is running answer in the same shape, so one panel draws both, weights
-  // and all, and says that looking wrote nothing.
-  const rows = inspector({
-    pipeline,
-    draft: {
-      fetch: (node, signal) => api.post('/api/editor/preview', {
-        document: canvas.state.doc, node, view: 'report', limit: 50,
-      }, { signal }),
-    },
-  });
-  const rowsBox = h('div', { class: 'ed-rows', id: 'ed-rows' }, rows.el);
+  const rows = createPreview({ document: () => canvas.state.doc, label: stepName });
+  rows.el.id = 'ed-rows';
   let tab = 'sql';
   const changes = createChanges(canvas, () => {
     show('changes');
@@ -485,7 +480,7 @@ export async function mount(ctx) {
     event.stopPropagation();
     if (!event.repeat) changes.button.click();
   }, true);
-  const panels = { sql: sqlBox, rows: rowsBox, changes: changes.el };
+  const panels = { sql: sqlBox, rows: rows.el, changes: changes.el };
   function show(next) {
     tab = next;
     setFolded('bottom', false);
@@ -512,10 +507,9 @@ export async function mount(ctx) {
     if (bottom.hidden) drawBottom();
   }
 
-  function preview(id) {
+  function preview() {
     show('rows');
-    const node = nodeById(canvas.state.doc, id);
-    rows.setNode(id, stepName(node) || id, kindOf(node.kind).inputs.length > 0);
+    rows.retry();
     bottom.scrollIntoView({ block: 'nearest' });
   }
 

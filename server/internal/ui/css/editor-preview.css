@@ -1,0 +1,31 @@
+/* Reserve the same space while waiting, typing and reading. A slow
+   response must not move the graph or the form below it on a phone. */
+.ed-middle .ed-bottom:has(.ed-rows) { height: 44%; flex: none; }
+@media (max-width: 1050px) {
+  .ed-middle .ed-bottom:has(.ed-rows) { height: clamp(260px, 44dvh, 440px); }
+}
+
+.ed-bottom .ed-rows { padding: 0; }
+.ed-rows .inspector { border: 0; border-radius: 0; }
+.ed-preview-controls:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-4);
+}
+.ed-preview-controls .insp-step {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ed-preview-controls select.sel { height: var(--control-height-sm); font-size: var(--text-sm); }
+.ed-rows .insp-bar .tabs button { padding: var(--space-2) var(--space-4); font-size: var(--text-sm); }
+.ed-rows .insp-head { flex-wrap: nowrap; padding: var(--space-2) var(--space-4); gap: var(--space-2); font-size: var(--text-xs); }
+@media (max-width: 1050px) {
+  .ed-preview-controls select.sel { height: 44px; font-size: 16px; }
+}
+@container (max-width: 355px) {
+  .ed-rows .insp-bar .tabs button { padding-inline: var(--space-2); }
+}

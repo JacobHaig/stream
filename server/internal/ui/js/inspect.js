@@ -39,7 +39,7 @@ const TABS = [
 // inspector builds the panel. Options:
 //   pipeline  the pipeline whose nodes it shows
 //   node      the node to open on, or null for the last table
-//   draft     a canvas that has no saved pipeline to tap: { fetch(node, signal) }
+//   draft     a canvas that has no saved pipeline to tap: { fetch(node, signal, auto) }
 //             answers in the same shape from the document being edited.
 export function inspector({ pipeline, node = null, draft = null } = {}) {
   const el = h('div', { class: 'inspector' });
@@ -47,6 +47,7 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
   const head = h('div', { class: 'insp-head' });
   const body = h('div', { class: 'insp-body' });
   el.append(bar, head, body);
+  if (draft) head.setAttribute('role', 'status');
 
   const state = {
     nodes: [], node, tab: 'rows', source: draft ? 'preview' : 'live', paused: false,
@@ -55,7 +56,7 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
     // pipeline on a short trigger runs epochs that change nothing, and a
     // panel that showed the newest of them would be empty most of the
     // time; the header always names the epoch it is showing.
-    epoch: null, live: false, frame: null, quiet: 0, error: '', busy: false, label: '',
+    epoch: null, live: false, frame: null, quiet: 0, error: '', busy: false,
   };
   let stream = null, closed = false;
   let request = 0;
@@ -64,7 +65,6 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
   // ---- data ----------------------------------------------------------
 
   async function loadNodes() {
-    if (draft) return;
     try {
       const listed = await api.get(`/api/inspect/${enc(pipeline)}/nodes`);
       state.nodes = listed.nodes || [];
@@ -83,7 +83,7 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
 
   // show fetches the current tab for the current node and source. The live
   // source never fetches: it draws the last frame the stream delivered.
-  async function show() {
+  async function show(auto = true) {
     const ticket = ++request;
     reading?.abort();
     state.busy = false;
@@ -100,14 +100,22 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
     }
     state.busy = true;
     paintBar();
-    clear(head);
-    body.replaceChildren(skeleton('rows', 5));
+    if (draft) {
+      previewStatus('Loading preview…');
+    } else {
+      clear(head);
+      body.replaceChildren(skeleton('rows', 5));
+    }
     try {
-      const answer = await ask();
+      const answer = await ask(auto);
       if (closed || request !== ticket) return;
       if (draft) {
         // One report supplies every tab and every input. Asking again on
         // tab switches would compare different files as new data lands.
+        if (!Array.isArray(answer?.sources) || !Array.isArray(answer.steps) ||
+            !answer.steps.some(step => step.node === answer.focus)) {
+          throw Error('The server returned an incomplete preview.');
+        }
         state.frame = {
           source: 'preview', focus: answer.focus, sources: answer.sources,
           took_ms: answer.took_ms, warnings: answer.warnings,
@@ -120,18 +128,21 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
       state.error = err.message;
       paint(null);
     } finally {
-      if (!closed && request === ticket) { state.busy = false; paintBar(); }
+      if (!closed && request === ticket) {
+        state.busy = false;
+        if (!draft) paintBar();
+      }
     }
   }
 
   // ask fetches the current tab from whichever side answers: the draft on
   // a canvas, or the inspector's endpoints for a pipeline the server runs.
-  function ask() {
+  function ask(auto) {
     const view = state.tab === 'dropped' ? 'rows' : state.tab;
     const side = state.tab === 'dropped' ? 'dropped' : 'out';
     if (draft) {
       reading = new AbortController();
-      return draft.fetch(state.node, reading.signal);
+      return draft.fetch(state.node, reading.signal, auto);
     }
     const query = new URLSearchParams({ limit: String(ROWS_PER_EPOCH) });
     if (state.source === 'preview') query.set('source', 'preview');
@@ -267,10 +278,7 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
 
   // ---- painting --------------------------------------------------------
 
-  // picker is the node list; a canvas names the step itself, because the
-  // steps the panel can show are the ones on the canvas.
   function picker() {
-    if (draft) return h('b', { class: 'insp-step' }, state.label || 'this step');
     if (!state.nodes.length) return h('span', { class: 'muted' }, 'no nodes');
     return h('select', { class: 'insp-node', 'aria-label': 'Node',
       onchange: (event) => { state.node = Number(event.target.value); state.quiet = 0; show(); } },
@@ -290,22 +298,19 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
   function paintBar() {
     const available = draft && !state.hasInputs
       ? TABS.filter(tab => tab.id === 'rows' || tab.id === 'profile') : TABS;
+    if (draft && !state.frame) return clear(bar);
+    const views = tabs(available, state.tab, id => { state.tab = id; show(); });
+    if (draft) return fill(bar, views);
     fill(bar, toolbar(
-      picker(),
-      draft && state.node == null ? null : tabs(available, state.tab, id => {
-        state.tab = id;
-        if (state.busy && draft) paintBar();
-        else show();
-      }),
+      picker(), views,
       h('span', { class: 'spacer' }),
-      draft ? null : sources(),
-      draft ? null : h('button', {
+      sources(),
+      h('button', {
         class: ['btn', 'sm', state.paused && 'on'],
         onclick: () => { state.paused = !state.paused; paintBar(); if (!state.paused) show(); },
         title: 'Freeze the live sample so it can be read',
       }, state.paused ? 'Paused' : 'Pause'),
-      draft && state.node != null ? h('button', { class: 'btn sm', disabled: state.busy, onclick: () => { state.frame = null; show(); } }, 'Read again') : null,
-      draft ? null : h('span', { class: ['insp-pip', state.live && !state.paused && 'on'],
+      h('span', { class: ['insp-pip', state.live && !state.paused && 'on'],
         title: state.live ? 'a run is in flight' : 'no run in flight' }),
       state.busy ? h('span', { class: 'muted' }, 'working…') : null));
   }
@@ -336,15 +341,23 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
     return parts.join(' · ');
   }
 
+  function previewStatus(message = 'Select a step to preview its rows.') {
+    clear(bar);
+    clear(body);
+    if (head.textContent !== message) head.textContent = message;
+  }
+
   function paint(answer) {
-    // A canvas names its own steps; the server's label is the planner's
-    // name for the operator, which a person editing the canvas never saw.
-    if (answer && answer.label && !draft) state.label = answer.label;
+    if (draft && !answer) {
+      if (!state.error) return previewStatus();
+      previewStatus('Preview unavailable');
+      return body.append(errorBox('Check the step and its inputs, then choose Read again.', state.error));
+    }
     paintBar();
     fill(head,
       h('span', { class: ['insp-src', 'src-' + ((answer && answer.source) || 'none')] }, (answer && answer.source) || 'none'),
       h('span', { class: 'insp-prov' }, headline(answer)),
-      answer && answer.provenance && answer.provenance.truncated
+      !draft && answer?.provenance?.truncated
         ? h('span', { class: 'insp-warn', title: 'Every count below is over the sample, not over all the data.' }, 'over a sample')
         : null,
       state.source === 'live' && state.quiet
@@ -352,8 +365,6 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
         : null);
     if (state.error) return fill(body, errorBox('The inspector could not read this pipeline', state.error));
     if (!answer) {
-      if (draft) return fill(body, emptyState(state.label || 'Preview rows',
-        'Select a step and choose Show rows to read a fresh sample.'));
       return fill(body, state.source === 'live'
         ? emptyState('No epoch has been sampled yet', 'Rows appear here when this pipeline next runs.')
         : emptyState('Nothing to show', 'Pick a step with rows in it.'));
@@ -364,13 +375,19 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
     if (state.tab === 'profile') return body.append(profileTable(answer.profiles || []));
     if (state.tab === 'dropped') return body.append(droppedTable(answer));
     if (state.tab === 'compare') return body.append(compareView(answer));
+    if (draft && !answer.rows.length) {
+      body.append(h('div', { class: 'insp-note' }, answer.provenance.sampleRows
+        ? 'No rows in this sample passed the step. Check its inputs and conditions.'
+        : 'The sample contains no source rows. Check the source and choose Read again.'));
+      return;
+    }
     body.append(rowsTable(answer));
   }
 
   el.addEventListener('inspect:node', (event) => { state.node = event.detail; show(); });
 
   (async () => {
-    await loadNodes();
+    if (!draft) await loadNodes();
     if (closed) return;
     paintBar();
     connect();
@@ -381,17 +398,15 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
   return {
     el,
     node: () => state.node,
-    invalidate() {
-      if (state.node == null) return;
+    invalidate(message) {
       ++request;
       reading?.abort();
       state.frame = state.node = null;
       state.busy = false;
       state.error = '';
-      state.label = 'Draft changed';
-      paint(null);
+      previewStatus(message);
     },
-    setNode(id, label, hasInputs) {
+    setNode(id, hasInputs, auto) {
       if (draft) {
         state.frame = null;
         state.hasInputs = hasInputs;
@@ -399,8 +414,7 @@ export function inspector({ pipeline, node = null, draft = null } = {}) {
       }
       state.node = id;
       state.quiet = 0;
-      if (label != null) state.label = label;
-      show();
+      show(auto);
     },
     destroy() { closed = true; reading?.abort(); if (stream) { stream.close(); stream = null; } },
   };
