@@ -415,3 +415,51 @@ func TestStopEndsACreateThatWaits(t *testing.T) {
 		t.Errorf("Create after Stop returned %v, want ErrStopped", err)
 	}
 }
+
+// TestCreateFinishesAnInterruptedRefresh: a full refresh that a crash
+// interrupted under the name is finished by the first update of the
+// created pipeline. While another pipeline reads its tables, the refresh
+// would have to reach that one too, so Create asks for a restart.
+func TestCreateFinishesAnInterruptedRefresh(t *testing.T) {
+	lake := newLake(t)
+	downStorage := memURL("down")
+	up, down := upDown(lake, downStorage)
+	lake.drop(redefineDays[0]...)
+	first := New(testOpts(lake.ckpt, withHook(func(name string, point hookPoint, _ uint64) error {
+		if name == "up" && point == hookRefreshAfterSinks {
+			return permanent(errCrash)
+		}
+		return nil
+	}))...)
+	if err := first.Add(up, Triggered()); err != nil {
+		t.Fatal(err)
+	}
+	mustUpdate(t, first, "up", RunOptions{})
+	if _, err := first.RunPipeline(t.Context(), "up", RunOptions{FullRefresh: true}); !errors.Is(err, errCrash) {
+		t.Fatalf("the refresh ended with %v, want the crash", err)
+	}
+	if err := first.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	reader := serving(t, lake.ckpt, []Pipeline{down})
+	if err := reader.Create(t.Context(), up); !errors.Is(err, ErrRestartNeeded) {
+		t.Fatalf("Create with a reader returned %v, want ErrRestartNeeded", err)
+	}
+	if err := reader.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	lake.drop(redefineDays[1]...)
+	engine := serving(t, lake.ckpt, nil)
+	mustCreate(t, engine, up)
+	if result := mustUpdate(t, engine, "up", RunOptions{}); !result.Started {
+		t.Error("the update did not start the pipeline")
+	}
+	sameAs(t, lake, upOnly, "bronze")
+}
+
+func upOnly(lake *lake) *dyn.Pipeline {
+	up, _ := upDown(lake, memURL("unused"))
+	return up
+}
