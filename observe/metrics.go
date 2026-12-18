@@ -10,6 +10,7 @@ import (
 
 	"github.com/uhstray-io/stream/budget"
 	m "github.com/uhstray-io/stream/internal/metrics"
+	"github.com/uhstray-io/stream/internal/processtime"
 	"github.com/uhstray-io/stream/table"
 )
 
@@ -81,7 +82,7 @@ type Metrics struct {
 }
 
 // NewMetrics registers the service's metric families in a new registry,
-// with the process metrics read from runtime/metrics.
+// with process metrics from the OS and Go runtime.
 func NewMetrics() *Metrics {
 	reg := m.NewRegistry()
 	x := &Metrics{Registry: reg, rt: newRuntimeReader()}
@@ -135,7 +136,7 @@ func NewMetrics() *Metrics {
 	x.TableFreshness = reg.Gauge("stream_table_freshness_seconds", "Measured lag of a table that declared a freshness bound.", "pipeline", "table")
 	x.TableFreshnessState = reg.Gauge("stream_table_freshness_state", "1 for the table's current freshness level, 0 for the others: ok, warn or breach.", "pipeline", "table", "state")
 
-	reg.CounterFunc("process_cpu_seconds_total", "CPU time the process used (runtime/metrics estimate).", func() float64 { return x.rt.read().cpuSeconds })
+	reg.CounterFunc("process_cpu_seconds_total", "User and system CPU seconds used by this process.", func() float64 { return x.rt.read().cpuSeconds })
 	reg.GaugeFunc("go_memstats_heap_alloc_bytes", "Bytes of live and unswept heap objects.", func() float64 { return float64(x.rt.read().heap) })
 	reg.GaugeFunc("go_memory_total_bytes", "Memory mapped by the Go runtime.", func() float64 { return float64(x.rt.read().total) })
 	reg.GaugeFunc("go_goroutines", "Goroutines that exist now.", func() float64 { return float64(x.rt.read().goroutines) })
@@ -226,7 +227,7 @@ func (metrics *Metrics) forgetOldBudgetSeries(pipeline string, current [][]strin
 // runtimeSample is one reading of runtime/metrics.
 type runtimeSample struct {
 	at         time.Time
-	cpuSeconds float64 // used: total minus idle
+	cpuSeconds float64 // user plus system
 	heap       int64
 	total      int64
 	goroutines int64
@@ -242,8 +243,6 @@ type runtimeReader struct {
 }
 
 var runtimeNames = []string{
-	"/cpu/classes/total:cpu-seconds",
-	"/cpu/classes/idle:cpu-seconds",
 	"/memory/classes/heap/objects:bytes",
 	"/memory/classes/total:bytes",
 	"/sched/goroutines:goroutines",
@@ -274,13 +273,11 @@ func (rr *runtimeReader) read() runtimeSample {
 	}
 	metrics.Read(rr.samples)
 	s := runtimeSample{at: now}
-	var total, idle float64
+	// The Go runtime CPU counters update at GC boundaries, which can
+	// put many intervals of work into a single sample on idle servers.
+	s.cpuSeconds = max(rr.last.cpuSeconds, processtime.CPU().Seconds())
 	for _, x := range rr.samples {
 		switch x.Name {
-		case "/cpu/classes/total:cpu-seconds":
-			total = floatOf(x.Value)
-		case "/cpu/classes/idle:cpu-seconds":
-			idle = floatOf(x.Value)
 		case "/memory/classes/heap/objects:bytes":
 			s.heap = int64(uintOf(x.Value))
 		case "/memory/classes/total:bytes":
@@ -306,16 +303,9 @@ func (rr *runtimeReader) read() runtimeSample {
 			}
 		}
 	}
-	s.cpuSeconds = max(total-idle, 0)
+
 	rr.last = s
 	return s
-}
-
-func floatOf(v metrics.Value) float64 {
-	if v.Kind() == metrics.KindFloat64 {
-		return v.Float64()
-	}
-	return 0
 }
 
 func uintOf(v metrics.Value) uint64 {

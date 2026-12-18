@@ -50,7 +50,7 @@ export async function mount(ctx) {
       h('div', { class: 'actions' }, segmented(RANGES.map(([id, , span]) => ({ id, label: id, title: 'Show ' + span })), range, (r) => { requested = r; const q = new URLSearchParams(ctx.query); q.set('range', r); ctx.setQuery(q); live.now(); })));
 
     const kpis = h('div', { class: 'kpis' },
-      kpi('CPU', last.cpu_pct != null ? last.cpu_pct.toFixed(1) : '—', { unit: '%', d: 'process, all cores' }),
+      kpi('CPU', last.cpu_pct != null ? last.cpu_pct.toFixed(last.cpu_pct < 1 ? 2 : 1) : '—', { unit: '%', d: '100% = one core' }),
       kpi('Heap', fmtBytes(last.heap_bytes), { d: 'live Go heap' }),
       kpi('RSS', fmtBytes(last.rss_bytes), { d: 'resident memory' }),
       kpi('Goroutines', fmtNum(last.goroutines)),
@@ -59,7 +59,7 @@ export async function mount(ctx) {
 
     const chart = (title, c, hint) => card(title, c, { hint });
     const resource = h('div', { class: 'grid g2' },
-      chart('CPU', lineChart({ series: [ser('cpu_pct', 'CPU %', 'var(--series-1)', { area: true })], yFormat: (v) => v.toFixed(0) + '%', xDomain, yMin: 0 }), 'percent of one core × cores'),
+      chart('CPU', lineChart({ series: [ser('cpu_pct', 'CPU %', 'var(--series-1)', { area: true })], yFormat: (v) => Number(v.toFixed(2)) + '%', xDomain, yMin: 0 }), 'Process CPU · 100% per core'),
       chart('Memory', lineChart({ series: [ser('rss_bytes', 'RSS', 'var(--series-5)'), ser('heap_bytes', 'Heap', 'var(--series-2)', { area: true })], yFormat: fmtBytes, xDomain, yMin: 0 })),
       chart('Goroutines', lineChart({ series: [ser('goroutines', 'Goroutines', 'var(--series-3)')], xDomain })),
       chart('GC pause', lineChart({ series: [ser('gc_pause_ns', 'Pause', 'var(--series-4)', { f: (v) => (v == null ? null : v / 1e6) })], yFormat: (v) => fmtDur(v, { precise: true }), xDomain, yMin: 0 })));

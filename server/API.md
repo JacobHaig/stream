@@ -555,6 +555,11 @@ cannot be applied to versions already written.
 
 ## GET /api/metrics?since=
 
+`cpu_pct` measures process user and system CPU time over the sample interval.
+One fully occupied core is 100%. It includes background source checks and
+dashboard requests even when no pipeline is running. The first sample has
+no preceding interval and reports zero.
+
 ```json
 {
   "now": "2026-12-07T15:41:58Z", "interval_ms": 5000,

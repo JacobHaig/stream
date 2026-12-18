@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/engine"
+	"github.com/uhstray-io/stream/internal/processtime"
 )
 
 // Measure is what one measured step cost.
@@ -75,9 +76,9 @@ func Run(f func() error) (Measure, error) {
 			}
 		}
 	})
-	cpu0, t0 := cpuTime(), time.Now()
+	cpu0, t0 := CPUTime(), time.Now()
 	err := f()
-	wall, cpu := time.Since(t0), cpuTime()-cpu0
+	wall, cpu := time.Since(t0), CPUTime()-cpu0
 	close(done)
 	wg.Wait()
 	after := readMetrics()
@@ -288,4 +289,4 @@ func CPUModel() string {
 }
 
 // CPUTime is the user and system CPU time this process has used so far.
-func CPUTime() time.Duration { return cpuTime() }
+func CPUTime() time.Duration { return processtime.CPU() }
