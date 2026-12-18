@@ -24,7 +24,6 @@ export function createCanvas(host, doc, handlers) {
     dragging: null,
     connecting: null,
     panning: null,
-    placing: null,
     undo: [],
     redo: [],
     validation: null,
@@ -257,7 +256,6 @@ export function createCanvas(host, doc, handlers) {
     const pan = space || event.button === 1;
     root.focus({ preventScroll: true });
     const point = docPoint(event);
-    if (!pan && state.placing) { place(state.placing, point.x - NODE_WIDTH / 2, point.y - NODE_HEIGHT / 2); return; }
     pointer = event.pointerId;
     try { root.setPointerCapture(pointer); } catch { /* synthetic event */ }
     const hit = !pan && hitTest(state.doc, point.x, point.y);
@@ -365,7 +363,6 @@ export function createCanvas(host, doc, handlers) {
     if (previous && port && hasOutput(previous)) {
       connect(state.doc, previous.id, outputPorts(previous)[0].name, node.id, port);
     }
-    state.placing = null;
     drawAll();
     select(node.id);
     handlers.onChange('Added ' + kindOf(kindName).label);
@@ -686,7 +683,7 @@ export function createCanvas(host, doc, handlers) {
     if (event.code === 'Space') { event.preventDefault(); space = true; return; }
     if (event.key === 'Tab' || event.key.startsWith('Arrow')) return navigate(event);
     if (event.key === 'Enter') { event.preventDefault(); handlers.onOpenPanel(state.selected); return; }
-    if (event.key === 'Escape') { state.placing = null; select(null); focus(); return; }
+    if (event.key === 'Escape') { select(null); focus(); return; }
     if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); deleteSelected(); return; }
     if (event.ctrlKey || event.metaKey) {
       const command = { c: copy, v: paste, z: event.shiftKey ? redo : undo }[event.key.toLowerCase()];
@@ -700,7 +697,6 @@ export function createCanvas(host, doc, handlers) {
     draw: drawAll,
     drawNode, drawEdgesOf, applyView,
     select,
-    arm(kindName) { state.placing = kindName; },
     place,
     undo,
     redo,

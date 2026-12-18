@@ -169,21 +169,13 @@ export async function mount(ctx) {
         continue;
       }
       chip.addEventListener('pointerdown', (event) => startPaletteDrag(event, kind.name));
-      chip.addEventListener('click', (event) => {
-        if (!event.detail || event.pointerType === 'touch') {
-          placeStep(kind.name);
-          return;
-        }
-        canvas.arm(kind.name);
-        say('Click the canvas to place a ' + kind.label + '.');
-      });
+      chip.addEventListener('click', () => placeStep(kind.name));
       palette.append(chip);
     }
   }
 
   // A step is dragged out of the palette and dropped where it belongs.
-  // Clicking the tool and then the canvas does the same thing, for anyone
-  // who would rather not drag.
+  // A click places it beside the selection, just like Enter or a tap.
   let ghost = null;
   function startPaletteDrag(event, kindName) {
     if (event.pointerType === 'touch') return;
@@ -291,7 +283,6 @@ export async function mount(ctx) {
   });
 
   function openSources(options) {
-    canvas.arm(null);
     sourcePicker(el, pipeline, {
       onTables: tables.replace,
       output: name => canvas.state.doc.nodes.find(node => kindOf(node.kind)?.group === 'sink' &&
