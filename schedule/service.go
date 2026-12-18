@@ -53,8 +53,9 @@ var (
 	ErrStopped         = errors.New("schedule: the service is not running")
 )
 
-// Service runs pipelines on their triggers. Create it with New, add
-// pipelines with Add, then call Run.
+// Service runs pipelines on their triggers. Make it with New, add
+// pipelines with Add, then call Run. While it runs, Create adds a pipeline
+// and Replace changes one.
 type Service struct {
 	cfg config
 	rec *observe.Recorder
@@ -86,6 +87,9 @@ type Service struct {
 	runCtx    context.Context
 	replacing *pipe         // reserves one definition and serializes topology changes
 	swapDone  chan struct{} // closed when Engine.Replace and publication finish
+	hard      context.Context
+	loops     int        // pipeline loops running
+	loopsDone *sync.Cond // on s.mu: a loop ended or Run's context did
 	hooks     *http.Client
 }
 
@@ -314,37 +318,9 @@ func (s *Service) Add(ctx context.Context, p engine.Pipeline, t Trigger, opts ..
 	if p == nil {
 		return errors.New("schedule: Add: nil pipeline")
 	}
-	if t.kind == "every" && t.interval <= 0 {
-		return fmt.Errorf("schedule: pipeline %s: every needs a positive interval", p.Name())
-	}
-	// A cron that matches no time gives the pipeline no next check and no
-	// error: it would sit idle for the life of the service. ParseCron
-	// refuses those, so this catches a Cron built another way.
-	if t.kind == "cron" && (t.cron == nil || t.cron.Next(time.Now()).IsZero()) {
-		return fmt.Errorf("schedule: pipeline %s: the cron trigger matches no time in the next five years, so it would never run", p.Name())
-	}
-	info, err := observe.Describe(ctx, p)
+	pp, err := s.newPipe(ctx, p, t, opts)
 	if err != nil {
-		return fmt.Errorf("schedule: pipeline %s: %w", p.Name(), err)
-	}
-	pp := &pipe{s: s, name: p.Name(), p: p, trig: t, configured: t, info: info, wake: make(chan struct{}, 1),
-		firstDone: make(chan struct{}), state: observe.PipelineIdle, sources: map[string]*observe.SourceStatus{},
-		budget: engine.BudgetOf(p), budgetState: budget.StateOK}
-	if err := pp.budget.Validate(); err != nil {
-		return fmt.Errorf("schedule: pipeline %s: %w", pp.name, err)
-	}
-	for _, o := range opts {
-		o(pp)
-	}
-	if pp.origin == "" {
-		pp.origin = info.Origin
-	}
-	if err := pp.applyFreshness(); err != nil {
 		return err
-	}
-	info.Origin, info.Path = pp.origin, pp.path
-	for _, src := range info.Sources {
-		pp.sources[src.Name] = &observe.SourceStatus{Name: src.Name, Kind: src.Kind, Path: src.Path}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -356,8 +332,46 @@ func (s *Service) Add(ctx context.Context, p engine.Pipeline, t Trigger, opts ..
 	}
 	s.pipes = append(s.pipes, pp)
 	s.byName[pp.name] = pp
-	s.rec.Register(info, t.String())
+	s.rec.Register(pp.info, pp.configured.String())
 	return nil
+}
+
+// newPipe checks the trigger, describes the pipeline and applies the
+// options, for Add and Create.
+func (s *Service) newPipe(ctx context.Context, p engine.Pipeline, t Trigger, opts []PipelineOption) (*pipe, error) {
+	if t.kind == "every" && t.interval <= 0 {
+		return nil, fmt.Errorf("schedule: pipeline %s: every needs a positive interval", p.Name())
+	}
+	// A cron that matches no time gives the pipeline no next check and no
+	// error: it would sit idle for the life of the service. ParseCron
+	// refuses those, so this catches a Cron built another way.
+	if t.kind == "cron" && (t.cron == nil || t.cron.Next(time.Now()).IsZero()) {
+		return nil, fmt.Errorf("schedule: pipeline %s: the cron trigger matches no time in the next five years, so it would never run", p.Name())
+	}
+	info, err := observe.Describe(ctx, p)
+	if err != nil {
+		return nil, fmt.Errorf("schedule: pipeline %s: %w", p.Name(), err)
+	}
+	pp := &pipe{s: s, name: p.Name(), p: p, trig: t, configured: t, info: info, wake: make(chan struct{}, 1),
+		firstDone: make(chan struct{}), state: observe.PipelineIdle, sources: map[string]*observe.SourceStatus{},
+		budget: engine.BudgetOf(p), budgetState: budget.StateOK}
+	if err := pp.budget.Validate(); err != nil {
+		return nil, fmt.Errorf("schedule: pipeline %s: %w", pp.name, err)
+	}
+	for _, o := range opts {
+		o(pp)
+	}
+	if pp.origin == "" {
+		pp.origin = info.Origin
+	}
+	if err := pp.applyFreshness(); err != nil {
+		return nil, err
+	}
+	info.Origin, info.Path = pp.origin, pp.path
+	for _, src := range info.Sources {
+		pp.sources[src.Name] = &observe.SourceStatus{Name: src.Name, Kind: src.Kind, Path: src.Path}
+	}
+	return pp, nil
 }
 
 // Names returns the pipeline names in the order they were added.
@@ -505,7 +519,8 @@ func (s *Service) setLayers(owner map[string]string) {
 }
 
 // Run runs the service until ctx is canceled (or, when every pipeline is
-// Once, until they all ran). It returns nil on a clean shutdown. All
+// Once, until they all ran). A service with no pipelines serves until ctx
+// is canceled, so that Create can add them. It returns nil on a clean shutdown. All
 // updates run on one long-lived engine, which keeps each pipeline's graph
 // and state in memory between updates. Run takes the checkpoint lease
 // before loading history, even for manual pipelines. If another engine
@@ -662,14 +677,22 @@ func (s *Service) Run(ctx context.Context) error {
 		s.setState(p, observe.PipelineIdle)
 	}
 	s.startFreshness()
-	var wg sync.WaitGroup
+	s.loopsDone = sync.NewCond(&s.mu)
+	s.hard = hard
 	for _, p := range pipes {
-		manual := p.trig.Kind() == "manual"
-		wg.Go(func() { p.loop(ctx, hard, manual) })
+		s.startLoop(p, p.trig.Kind() == "manual")
 	}
-	s.mu.Unlock()
-	wg.Wait()
-	s.mu.Lock()
+	// Serve until ctx ends, or until every pipeline is a Once that ran.
+	// Create adds loops meanwhile, so count them here rather than in a
+	// WaitGroup that may not grow once it waits.
+	defer context.AfterFunc(ctx, func() {
+		s.mu.Lock()
+		s.loopsDone.Broadcast()
+		s.mu.Unlock()
+	})()
+	for s.loops > 0 || ctx.Err() == nil && !s.onlyOnceLocked() {
+		s.loopsDone.Wait()
+	}
 	s.stopped = true
 	if s.fresh != nil {
 		s.fresh.stop()
@@ -681,6 +704,7 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 	s.freshWG.Wait()
 	s.mu.Lock()
+	pipes = slices.Clone(s.pipes)
 	for _, p := range pipes {
 		if p.request != nil && p.request.updateID != 0 {
 			s.rec.Cancel(p.name, observe.UpdateCanceled, "the service stopped")
@@ -703,6 +727,26 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 	s.mu.Unlock()
 	return errors.Join(errs...)
+}
+
+// startLoop runs the loop of a pipeline until it ends (with s.mu held).
+func (s *Service) startLoop(p *pipe, firstClosed bool) {
+	s.loops++
+	go func() {
+		defer func() {
+			s.mu.Lock()
+			s.loops--
+			s.loopsDone.Broadcast()
+			s.mu.Unlock()
+		}()
+		p.loop(s.runCtx, s.hard, firstClosed)
+	}()
+}
+
+// onlyOnceLocked reports whether the service has pipelines and all of them
+// are Once (with s.mu held). Their loops end when they ran, and so does Run.
+func (s *Service) onlyOnceLocked() bool {
+	return len(s.pipes) > 0 && !slices.ContainsFunc(s.pipes, func(p *pipe) bool { return p.trig.Kind() != "once" })
 }
 
 // loop is the life of one pipeline in the service.

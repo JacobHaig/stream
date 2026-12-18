@@ -132,7 +132,7 @@ func (e *Engine) hardContext() context.Context {
 // and takes the checkpoint location until Stop. A failed start can be
 // retried. RunPipeline returns the error of a failed update and the result
 // has the outcome either way. After startup Add and Run return errors.
-// Use Replace to change a pipeline between updates.
+// Use Replace to change a pipeline between updates, and Create to add one.
 func (e *Engine) RunPipeline(ctx context.Context, name string, opts RunOptions) (UpdateResult, error) {
 	res := UpdateResult{Pipeline: name}
 	l, lr, err := e.enter(ctx, name)

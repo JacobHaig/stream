@@ -167,8 +167,9 @@ func (service *Service) reserve(name string) (*pipe, error) {
 }
 
 // replan copies the dependencies and freshness settings needed for
-// validation. It cannot publish speculative layers or leave the running
-// graph half changed on a cycle.
+// validation, with next in place of the pipeline of its name or, for
+// Create, added at the end. It cannot publish speculative layers or leave
+// the running graph half changed on a cycle.
 func (service *Service) replan(next *pipe) (*Service, map[string]string, error) {
 	graph := &Service{byName: make(map[string]*pipe), cfg: config{idle: service.cfg.idle}}
 	for _, current := range service.pipes {
@@ -179,6 +180,10 @@ func (service *Service) replan(next *pipe) (*Service, map[string]string, error) 
 		}
 		graph.pipes = append(graph.pipes, node)
 		graph.byName[node.name] = node
+	}
+	if graph.byName[next.name] == nil {
+		graph.pipes = append(graph.pipes, next)
+		graph.byName[next.name] = next
 	}
 	owner, err := graph.plan()
 	return graph, owner, err
