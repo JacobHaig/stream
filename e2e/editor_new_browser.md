@@ -40,7 +40,7 @@ The missing-column badge listed the available columns and focused the
 filter when clicked. The save status only said “Fix the problems before
 saving.” A first-time user had to find the badge to learn which field to fix.
 
-## Live deployment on b85c709
+## Live deployment on bde52fc
 
 On December 18, 2026 the race-enabled walkthrough passed three consecutive
 runs in headless Chromium at 1600 × 1000 with `-count=3 -failfast`. Each run
