@@ -1,0 +1,85 @@
+# Experiment 01: many pipelines watch one folder
+
+December 18, 2026. First run. The results are exploratory. They are not a
+benchmark result, because each size ran once and the machine was loaded.
+
+## Setup
+
+- Harness: `go run ./bench/cmd/watchers -layout shared` (see its package
+  comment). Each size runs in its own child process.
+- Each pipeline has its own name, output table and checkpoint. All
+  pipelines read the same folder, which holds one seed file with id 1.
+  Trigger: every 10s. Idle window: 30 intervals. No dashboard client.
+- Host: Apple silicon, 10 cores, darwin/arm64, Go 1.27.4, GOMAXPROCS 10,
+  default GOGC. Scratch on the system disk (255 GiB free).
+- Revision: `62856c8`, which is the first harness commit on this branch.
+  `meta.json` says `modified: true` because the results folder was
+  untracked when the binary was built. No Go file was changed.
+- Load: other work ran on the machine. The 1-minute load average was
+  between 7 and 124 during the runs. Do not compare the timings of the
+  1,000 size with a later run.
+
+## Results
+
+Raw data: `results.jsonl` (the ramp), `diag-*.jsonl` and
+`diag-10000-default-console.txt` (the diagnostic runs).
+
+| Pipelines | Idle CPU (cores) | Checks done / asked | CPU per check | p50 / p99 arrival | Restart to ready | Peak RSS | Result |
+|---:|---:|---:|---:|---:|---:|---:|---|
+| 10 | 0.007 | 300 / 300 | 7.2 ms | 5.1 s / 5.1 s | 21 ms | 30 MiB | pass |
+| 100 | 0.053 | 3,000 / 3,000 | 5.3 ms | 6.1 s / 6.2 s | 75 ms | 71 MiB | pass |
+| 1,000 | 0.87 | 29,620 / 30,000 | 8.8 ms | 17.0 s / 18.0 s | 4.6 s | 482 MiB | pass, falls behind |
+| 10,000 | — | — | — | — | — | 2.4 GiB | fail at first commits |
+
+At each size that passed, every destination held ids 1 and 2 exactly
+once. No update ran and no version moved in the idle window. After the
+restart every output was the same at the same version.
+
+Largest size that passed: **1,000**. First size that failed: **10,000**.
+
+## What limits it
+
+1. **The event log is read for every pipeline every second.** The
+   service follows each pipeline's event log to update the run model.
+   It reads every log once per second, and again each time any engine
+   flushes. The idle calls show this. Checkpoint listings run at about
+   11 per pipeline per second at 10 and 100 pipelines, and at about 23
+   per pipeline per second at 1,000. The rate does not depend on the
+   trigger interval. At 1,000 pipelines that is about 23,000 listings a
+   second while nothing happens. The watched folder costs only 2
+   revision checks per check. At startup each commit wakes a read of
+   every log, so the startup work grows with the square of the number of
+   pipelines: first commits took 0.8s at 100 and 15s at 1,000.
+
+2. **There is no default limit on how many updates run at once.** At
+   startup all first updates start together. Each update that waits on
+   a file call holds an OS thread. At 1,000 pipelines the runtime made
+   1,012 threads. macOS allows 6,144 threads in one process
+   (`kern.num_taskthreads`). At 10,000 pipelines one run crashed with
+   `runtime: failed to create new OS thread`. In another run, 9,996 of
+   10,000 first updates failed. That run did not record why.
+
+3. **When the checkpoints are overloaded, the service loses its lease.**
+   With `-max-updates 64` the thread count stayed at 1,317. But the run
+   did not finish its first commits in 30 minutes. 640 updates failed
+   with `the checkpoint location is in use by another engine: lost the
+   hold ... it was not renewed for 30s`. The lease is renewed by a write
+   to the same checkpoint storage that the log reads load. All
+   pipelines in the service share one lease, so losing it stops all of
+   them. This is the likely cause, not a proven one.
+
+Shared folder listing did not limit this run. The step-4 change (one
+listing for each compatible source in each cycle) is not the next thing
+to test.
+
+## Next steps
+
+- Profile the idle 1,000 size, to confirm that the event-log reads use
+  most of the idle CPU.
+- Test a candidate that reads only the logs of pipelines that wrote
+  since the last read. Measure it with five alternating runs on a quiet
+  machine.
+- Test a default limit on concurrent updates, and make sure the lease
+  renewal cannot be delayed by other checkpoint work.
+- Then run the separate-folder control and experiment 02
+  (`-layout separate -changed 100`).
