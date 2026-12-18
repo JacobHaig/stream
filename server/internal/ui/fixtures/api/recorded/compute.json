@@ -1,0 +1,8 @@
+{
+  "now": "2026-12-11T15:18:52.6787451Z",
+  "heap_bytes": 2143528,
+  "memory_limit_bytes": null,
+  "engine_limit_bytes": null,
+  "goroutines": 26,
+  "gc_cycles": 46
+}

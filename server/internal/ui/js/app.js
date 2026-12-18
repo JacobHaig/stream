@@ -11,6 +11,7 @@ import * as updatePage from './pages/update.js';
 import * as tablePage from './pages/table.js';
 import * as catalogPage from './pages/catalog.js';
 import * as catalogTablePage from './pages/catalogtable.js';
+import * as computePage from './pages/compute.js';
 import * as workloadsPage from './pages/workloads.js';
 import * as metricsPage from './pages/metrics.js';
 import * as eventsPage from './pages/events.js';
@@ -25,6 +26,7 @@ const NAV = [
   ['pipelines', 'Pipelines', 'M1.5 6h4v4h-4zM10.5 1.5h4v4h-4zM10.5 10.5h4v4h-4zM5.5 8H8M10.5 3.5H8v9h2.5'],
   ['catalog', 'Catalog', 'M3 4c0-1.1 2.2-2 5-2s5 .9 5 2-2.2 2-5 2-5-.9-5-2zM3 8c0 1.1 2.2 2 5 2s5-.9 5-2M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4'],
   ['editor', 'Editor', 'M2 4.5h4M10 4.5h4M2 11.5h4M10 11.5h4M8 2.5v4M8 9.5v4M6 4.5a2 2 0 1 0 4 0 2 2 0 1 0-4 0M6 11.5a2 2 0 1 0 4 0 2 2 0 1 0-4 0'],
+  ['compute', 'Compute', 'M3.5 3.5h9v9h-9zM6.5 6.5h3v3h-3zM6 1v2.5M10 1v2.5M6 12.5V15M10 12.5V15M1 6h2.5M1 10h2.5M12.5 6H15M12.5 10H15'],
   ['workloads', 'Workloads', 'M2 13V8m4 5V4m4 9V6m4 7V2'],
   ['metrics', 'Metrics', 'M1 8h3l2-6 3.5 12L12 8h3'],
   ['events', 'Event log', 'M3 1.5h10v13H3zM5.5 5h5M5.5 8h5M5.5 11h3'],
@@ -40,6 +42,7 @@ const ROUTES = [
   [/^\/table\/([^/]+)$/, (m) => ({ page: tablePage, nav: 'pipelines', args: { table: m[1] } })],
   [/^\/catalog$/, () => ({ page: catalogPage, nav: 'catalog' })],
   [/^\/catalog\/([^/]+)\/([^/]+)\/([^/]+)$/, (m) => ({ page: catalogTablePage, nav: 'catalog', args: { catalog: m[1], schema: m[2], table: m[3] } })],
+  [/^\/compute$/, () => ({ page: computePage, nav: 'compute' })],
   [/^\/workloads$/, () => ({ page: workloadsPage, nav: 'workloads' })],
   [/^\/metrics$/, () => ({ page: metricsPage, nav: 'metrics' })],
   [/^\/events$/, () => ({ page: eventsPage, nav: 'events' })],

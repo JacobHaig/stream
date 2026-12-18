@@ -1,0 +1,82 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Compute and sidebar checks</title>
+<link rel="stylesheet" href="../app.css">
+<output id="result">Checking…</output>
+<script type="module">
+const result = document.querySelector('#result');
+function check(condition, message) {
+  if (!condition) throw Error(message);
+}
+async function until(ready) {
+  const deadline = performance.now() + 5000;
+  while (!ready()) {
+    check(performance.now() < deadline, 'Timed out waiting for ' + ready);
+    await new Promise(requestAnimationFrame);
+  }
+}
+
+async function run() {
+  history.replaceState(null, '', '#/compute');
+  const html = await fetch('../index.html').then(response => response.text());
+  const shell = new DOMParser().parseFromString(html, 'text/html');
+  document.body.append(shell.querySelector('#menu'), shell.querySelector('.app'));
+  const data = new Map();
+  for (const name of ['compute', 'info', 'pipelines']) {
+    data.set('/api/' + name, await fetch('../fixtures/api/' + name + '.json').then(response => response.json()));
+  }
+  window.EventSource = class extends EventTarget {};
+  let offline = false;
+  window.fetch = async url => {
+    const path = url.split('?')[0];
+    check(data.has(path), 'Unexpected request ' + url);
+    if (offline && path === '/api/compute') return Response.json({ error: 'Offline' }, { status: 503 });
+    return Response.json(data.get(path));
+  };
+  await import('../js/app.js');
+  const content = document.querySelector('#content');
+  await until(() => content.querySelector('.compute .kpis'));
+  check(document.querySelector('[data-id=compute][aria-current=page]'), 'Missing current link');
+  check(content.textContent.includes('512 MB') && content.textContent.includes('2h 15m'), 'Missing server details');
+  const toggle = document.querySelector('#sidebar-toggle');
+  const link = document.querySelector('[data-id=compute]');
+  if (matchMedia('(max-width: 960px)').matches) {
+    document.querySelector('#menu-open').click();
+    check(link.offsetWidth && link.querySelector('.nav-label').offsetWidth, 'Missing mobile link');
+    link.click();
+    check(!document.querySelector('#menu').open, 'Menu did not close');
+  } else {
+    toggle.focus();
+    toggle.click();
+    check(document.activeElement === toggle && toggle.getAttribute('aria-expanded') === 'false', 'Toggle lost focus or state');
+    check(localStorage.getItem('stream.sidebar') === 'compact', 'Preference lost');
+    check(link.offsetWidth && !link.querySelector('.nav-label').offsetWidth && link.getAttribute('aria-label') === 'Compute', 'Missing rail link');
+    toggle.click();
+    check(link.querySelector('.nav-label').offsetWidth, 'Missing expanded label');
+  }
+  const refresh = content.querySelector('button');
+  offline = true;
+  refresh.click();
+  await until(() => content.querySelector('.refresh-warning'));
+  check(content.textContent.includes('512 MB'), 'Refresh lost last sample');
+  offline = false;
+  delete data.get('/api/compute').engine_limit_bytes;
+  content.querySelector('.refresh-warning button').click();
+  await until(() => !content.querySelector('.refresh-warning'));
+  check(!content.textContent.includes('512 MB') && content.textContent.includes('Not set'), 'Retry lost new sample');
+  check(document.documentElement.scrollWidth <= innerWidth, 'Horizontal overflow');
+}
+
+const saved = localStorage.getItem('stream.sidebar');
+try {
+  await run();
+  result.textContent = 'PASS';
+} catch (error) {
+  result.textContent = 'FAIL ' + error.message;
+  throw error;
+} finally {
+  if (saved == null) localStorage.removeItem('stream.sidebar');
+  else localStorage.setItem('stream.sidebar', saved);
+}
+</script>

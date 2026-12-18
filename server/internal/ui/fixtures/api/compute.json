@@ -1,0 +1,13 @@
+{
+  "now": "2026-12-07T15:42:00.000Z",
+  "os": "linux",
+  "arch": "amd64",
+  "logical_cpus": 8,
+  "gomaxprocs": 4,
+  "heap_bytes": 90000000,
+  "mapped_bytes": 150000000,
+  "goroutines": 540,
+  "gc_cycles": 4960,
+  "memory_limit_bytes": 1073741824,
+  "engine_limit_bytes": 536870912
+}
