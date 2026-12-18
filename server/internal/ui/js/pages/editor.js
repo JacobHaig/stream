@@ -11,6 +11,7 @@ import * as api from '../api.js';
 import { confirmDialog, highlightSQL, icon, toast } from '../components.js';
 import { NODE_WIDTH, NODE_HEIGHT, setCatalog, kinds, nodeById, kindOf, editable, summary } from '../editor/model.js';
 import { sourcePicker, tableInventory } from '../editor/sources.js';
+import { attachLibrary } from "../editor/library.js";
 import { commands } from '../editor/commands.js';
 import { createCanvas } from '../editor/canvas.js';
 import { reviewConflict } from '../editor/conflicts.js';
@@ -341,6 +342,7 @@ export async function mount(ctx) {
   // ---- validation ----------------------------------------------------
 
   let lastResult = null;
+  attachLibrary(palette, { add: placeStep, columns: () => lastResult?.nodes?.[canvas.state.selected]?.columns || [] });
   let validation;
   let generation = 0;
 
