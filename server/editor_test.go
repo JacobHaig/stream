@@ -3,6 +3,7 @@ package server_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -580,5 +581,31 @@ func TestEditorPreservesOriginalSQLThroughRequests(t *testing.T) {
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != want {
 		t.Fatalf("disk SQL %s, %v", data, err)
+	}
+}
+
+func TestEditorAutoPreviewCapsInputAndDisplay(t *testing.T) {
+	live, root := editorServer(t)
+	folder := filepath.Join(root, "sample")
+	if err := os.Mkdir(folder, 0755); err != nil {
+		t.Fatal(err)
+	}
+	var input strings.Builder
+	for index := range 150 {
+		fmt.Fprintf(&input, "{\"amount\":%d}\n", index)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "input.jsonl"), []byte(input.String()), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, automatic := range []bool{true, false} {
+		response := postEditor(t, live.URL, "/api/editor/preview", map[string]any{"auto": automatic, "document": editorDocument(folder), "node": "n_read", "limit": 5})
+		preview := decodeEditor[inspect.Rows](t, response)
+		want := 150
+		if automatic {
+			want = 100
+		}
+		if response.StatusCode != 200 || len(preview.Rows) != 5 || int(preview.Provenance.Total) != want || preview.Provenance.WroteAnything {
+			t.Fatalf("auto %v: %s, %d rows, %+v", automatic, response.Status, len(preview.Rows), preview.Provenance)
+		}
 	}
 }

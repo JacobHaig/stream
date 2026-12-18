@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
@@ -128,6 +129,7 @@ type editorRequest struct {
 	BaseRevision string           `json:"base_revision,omitempty"`
 	Document     *editor.Document `json:"document"`
 	Node         string           `json:"node,omitempty"`
+	Auto         bool             `json:"auto,omitempty"`
 	Limit        int              `json:"limit,omitempty"`
 	// View picks which part of the preview to answer with: the rows of
 	// the step (the default), the comparison with its input, its column
@@ -235,7 +237,19 @@ func (srv *Server) handleEditorPreview(writer http.ResponseWriter, request *http
 	if body.Limit > 0 && body.Limit <= maxInspectRows {
 		budget.Show = body.Limit
 	}
-	report, err := editor.PreviewNode(request.Context(), body.Document, body.Node, srv.editorOptions(body.Document.Pipeline), budget)
+	ctx := request.Context()
+	if body.Auto {
+		budget.Rows = min(budget.Rows, 100)
+		budget.Show = min(budget.Show, 100)
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+	}
+	report, err := editor.PreviewNode(ctx, body.Document, body.Node, srv.editorOptions(body.Document.Pipeline), budget)
+	if body.Auto && ctx.Err() == context.DeadlineExceeded {
+		writeError(writer, http.StatusRequestTimeout, "Preview took longer than 10 seconds. Check the source connection or request rows manually.")
+		return
+	}
 	if err != nil {
 		writeError(writer, http.StatusBadRequest, err.Error())
 		return
