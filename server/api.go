@@ -32,6 +32,7 @@ func (s *Server) routes() *http.ServeMux {
 		mux.Handle(pattern, s.guard(http.HandlerFunc(h), false))
 	}
 	api("GET /api/info", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, s.info(r)) })
+	api("GET /api/compute", s.handleCompute)
 	api("GET /api/pipelines", s.handlePipelines)
 	api("GET /api/pipelines/{p}", s.handlePipeline)
 	api("GET /api/pipelines/{p}/updates", s.handleUpdates)

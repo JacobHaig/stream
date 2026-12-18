@@ -61,6 +61,7 @@ func FromConfig(cfg *config.Config, opts ...Option) (*Server, error) {
 	}
 	o = append(o, Project(cfg.Dir), ServiceOptions(schedule.ValidateFreshnessOnReplace()))
 	srv := New(append(o, opts...)...)
+	srv.cfg.engineLimit = cfg.MemoryLimit
 	for _, err := range srv.addErrs {
 		if _, matched := errors.AsType[*schedule.FreshnessError](err); matched {
 			return nil, err
