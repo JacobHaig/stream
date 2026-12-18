@@ -125,8 +125,8 @@ func (srv *Server) checkDeployment(ctx context.Context, document *editor.Documen
 	name := document.Pipeline
 	options := srv.editorOptions(name)
 	result := editor.Validate(ctx, document, options)
-	if len(result.Problems) > 0 {
-		return "", errors.New(result.Problems[0].Message)
+	if failures := result.Errors(); len(failures) > 0 {
+		return "", errors.New(failures[0].Message)
 	}
 	program, err := editor.CompileDraft(ctx, document, options)
 	if err != nil {

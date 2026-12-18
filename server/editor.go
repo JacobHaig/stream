@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -301,9 +302,9 @@ func (srv *Server) handleEditorSave(writer http.ResponseWriter, request *http.Re
 	}
 	options := srv.editorOptions(body.Document.Pipeline)
 	result := editor.Validate(request.Context(), body.Document, options)
-	if len(result.Problems) > 0 {
+	if failures := result.Errors(); len(failures) > 0 {
 		writeJSON(writer, http.StatusConflict, map[string]any{
-			"error": "this pipeline does not compile yet, so it was not saved", "problems": result.Problems})
+			"error": "Could not save. " + failures[0].Message, "problems": result.Problems})
 		return
 	}
 	if srv.editorEnabled() && editor.ValidPipelineName(body.Document.Pipeline) {
@@ -314,9 +315,25 @@ func (srv *Server) handleEditorSave(writer http.ResponseWriter, request *http.Re
 	}
 	// Per-step validation also accepts unfinished graphs. Check the exact
 	// output SQL before replacing a working pipeline.
-	if _, err := editor.CompileDraft(request.Context(), body.Document, options); err != nil {
+	program, err := editor.CompileDraft(request.Context(), body.Document, options)
+	if err != nil {
 		writeError(writer, http.StatusConflict, err.Error())
 		return
+	}
+	// A duplicate output would make the next service startup fail even if
+	// the user never presses Deploy. Catch known owners before writing SQL.
+	for _, name := range srv.svc.Names() {
+		current, _ := srv.svc.Pipeline(name)
+		owner, ok := current.(*sqlproject.Pipeline)
+		if !ok || name == body.Document.Pipeline {
+			continue
+		}
+		for _, output := range program.Tables() {
+			if slices.Contains(owner.Tables, output.Name) {
+				writeError(writer, http.StatusConflict, fmt.Sprintf("Pipeline %q already writes %q. Choose a different output table name before saving.", name, output.Name))
+				return
+			}
+		}
 	}
 	saved, err := srv.editorProject().Save(body.Document, body.BaseRevision)
 	if errors.Is(err, editor.ErrChanged) {

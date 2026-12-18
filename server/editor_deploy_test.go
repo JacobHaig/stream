@@ -458,3 +458,18 @@ func TestEditorDeployWarnsOnImpossibleFreshness(t *testing.T) {
 		t.Fatalf("cannot restart after deployment with warning: %v", err)
 	}
 }
+
+func TestEditorSaveRefusesLiveOutputCollision(t *testing.T) {
+	cfg, _ := deployProject(t)
+	_, address, _ := serveDeploy(t, cfg)
+	draft := editorDocument("landing/orders")
+	draft["pipeline"] = "second"
+	response := postEditor(t, address, "/api/editor/save", map[string]any{"document": draft})
+	failure := decodeEditor[deployment](t, response)
+	if response.StatusCode != 409 || !strings.Contains(failure.Error, "big_orders") || !strings.Contains(failure.Error, "shop") {
+		t.Fatalf("%s: %+v", response.Status, failure)
+	}
+	if _, err := os.Stat("second/second.sql"); !os.IsNotExist(err) {
+		t.Fatalf("unexpected file: %v", err)
+	}
+}
