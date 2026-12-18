@@ -217,9 +217,12 @@ func Validate(ctx context.Context, document *Document, options Options) *Result 
 		state.FieldTypes = fieldTypes(node, state)
 	}
 	document.sharpen(result, wired)
+	document.warnRenamed(result, wired)
 
-	// Never present a partial file as the SQL that Save would write.
-	if len(result.Problems) == 0 && len(document.Sinks()) > 0 {
+	// Never present a partial file as the SQL that Save would write. A
+	// warning describes a file that is complete.
+	complete := !slices.ContainsFunc(result.Problems, func(problem Problem) bool { return problem.Severity != SeverityWarning })
+	if complete && len(document.Sinks()) > 0 {
 		compact, err := document.Generate(Compact, nil)
 		if err != nil {
 			result.fail(err)
@@ -229,6 +232,19 @@ func Validate(ctx context.Context, document *Document, options Options) *Result 
 	}
 	result.TookMs = msSince(started)
 	return result
+}
+
+// Errors returns the problems that make the document wrong. Warnings and
+// waiting inputs are not among them. A caller that saves or deploys still
+// compiles the exact file with CompileDraft, which refuses an incomplete one.
+func (result *Result) Errors() []Problem {
+	errs := []Problem{}
+	for _, problem := range result.Problems {
+		if problem.Severity == SeverityError {
+			errs = append(errs, problem)
+		}
+	}
+	return errs
 }
 
 func msSince(started time.Time) float64 {

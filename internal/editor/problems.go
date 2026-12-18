@@ -58,6 +58,61 @@ func (document *Document) sharpen(result *Result, wired map[string][]string) {
 	}
 }
 
+// warnRenamed warns where a step gives two columns one name. A stored
+// table renames the second, such as amount_2, which nobody asked for, and
+// a later step that names either one is refused as ambiguous.
+func (document *Document) warnRenamed(result *Result, wired map[string][]string) {
+	for _, node := range document.Nodes {
+		state := result.Nodes[node.NodeID]
+		if state == nil || state.State != StateOK {
+			continue
+		}
+		inputs := make([][]Column, 0, len(wired[node.NodeID]))
+		for _, input := range wired[node.NodeID] {
+			if upstream := result.Nodes[input]; upstream != nil {
+				inputs = append(inputs, upstream.Columns)
+			}
+		}
+		switch {
+		case node.Kind == "with_column" && len(inputs) == 1 && len(state.Columns) == len(inputs[0])+1:
+			name := node.Field("name")
+			given := state.Columns[len(state.Columns)-1].Name
+			if given == name {
+				continue
+			}
+			result.Problems = append(result.Problems, Problem{Severity: SeverityWarning, Phase: PhaseBind,
+				Node: node.NodeID, Field: "name", Span: []int{0, units(node.Fields["name"])}, Column: name,
+				Message:    "a column called " + name + " already reaches this step, so there are two; a table stores the new one as " + given,
+				Suggestion: "choose another name, or use SQL expressions to change " + name})
+		case node.Kind == "join" && len(inputs) == 2 && len(state.Columns) == len(inputs[0])+len(inputs[1]):
+			var shared, given []string
+			for index, column := range inputs[1] {
+				if renamed := state.Columns[len(inputs[0])+index].Name; renamed != column.Name {
+					shared, given = append(shared, column.Name), append(given, renamed)
+				}
+			}
+			if len(shared) == 0 {
+				continue
+			}
+			twice := "two of each"
+			if len(shared) == 1 {
+				twice = "two"
+			}
+			result.Problems = append(result.Problems, Problem{Severity: SeverityWarning, Phase: PhaseBind, Node: node.NodeID,
+				Message: "both inputs have " + andList(shared) + ", so the result has " + twice +
+					"; a table stores the right input's as " + andList(given),
+				Suggestion: "keep or rename the columns you need with Pick columns or SQL expressions after the join"})
+		}
+	}
+}
+
+func andList(names []string) string {
+	if len(names) == 1 {
+		return names[0]
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
+}
+
 // joinSide suggests the qualified name of a column that a join condition
 // named with an unknown qualifier, such as l.country, when the inputs
 // make clear which side it means.

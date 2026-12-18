@@ -208,7 +208,11 @@ func TestValidateSuggestsTheJoinInput(t *testing.T) {
 func TestValidateSuggestsAMaterializedViewOverAJoin(t *testing.T) {
 	document := joinDemo(landing(t))
 	document.Lookup("n_sink").Kind = "streaming_table"
-	problem := onlyProblem(t, document)
+	result := Validate(t.Context(), document, Options{Storage: t.TempDir()})
+	if len(result.Errors()) != 1 {
+		t.Fatalf("want one error, got %+v", result.Problems)
+	}
+	problem := result.Errors()[0]
 	if problem.Node != "n_sink" || !strings.Contains(problem.Suggestion, "materialized view") ||
 		!strings.Contains(problem.Message, "append-only") {
 		t.Errorf("problem is %+v", problem)
@@ -231,5 +235,101 @@ func TestWordUnitsCountsUTF16(t *testing.T) {
 		if got := wordUnits(step.text, step.offset); got != step.want {
 			t.Errorf("%q at %d: %d units, want %d", step.text, step.offset, got, step.want)
 		}
+	}
+}
+
+// A step that gives two columns one name still compiles, so it is a
+// warning: it says what a stored table calls the second one, and it does
+// not stop Save or hide the SQL.
+func TestValidateWarnsWhenAColumnIsRenamed(t *testing.T) {
+	folder := landing(t)
+	added := demo(folder)
+	added.Lookup("n_with").Fields["name"] = "amount"
+	added.Lookup("n_aggr").Fields["aggregates"] = "sum(rate) AS total"
+	joined := joinDemo(folder)
+	single := joinDemo(folder)
+	single.Lookup("n_land").Fields["csv"] = "country,name\nNO,Norway"
+	for _, step := range []struct {
+		name        string
+		document    *Document
+		node, field string
+		message     string
+	}{
+		{"a new column with a taken name", added, "n_with", "name",
+			"a column called amount already reaches this step, so there are two; a table stores the new one as amount_2"},
+		{"a join of inputs that share names", joined, "n_join", "",
+			"both inputs have country and amount, so the result has two of each; a table stores the right input's as country_2 and amount_2"},
+		{"a join that shares one name", single, "n_join", "",
+			"both inputs have country, so the result has two; a table stores the right input's as country_2"},
+	} {
+		result := Validate(t.Context(), step.document, Options{Storage: t.TempDir()})
+		if len(result.Problems) != 1 {
+			t.Fatalf("%s: want one problem, got %+v", step.name, result.Problems)
+		}
+		problem := result.Problems[0]
+		if problem.Severity != SeverityWarning || problem.Node != step.node || problem.Field != step.field ||
+			problem.Message != step.message || problem.Suggestion == "" {
+			t.Errorf("%s: problem is %+v", step.name, problem)
+		}
+		if len(result.Errors()) != 0 || result.SQL == "" {
+			t.Errorf("%s: a warning counts as an error (%d) or hides the SQL (%q)", step.name, len(result.Errors()), result.SQL)
+		}
+		if state := result.Nodes[step.node].State; state != StateOK {
+			t.Errorf("%s: the step is %s, want ok", step.name, state)
+		}
+		if _, err := CompileDraft(t.Context(), step.document, Options{Storage: t.TempDir()}); err != nil {
+			t.Errorf("%s: the draft does not compile: %v", step.name, err)
+		}
+	}
+	if problem := onlyProblem(t, added); underlined(t, added, problem) != "amount" {
+		t.Errorf("the warning does not underline the name: %v", problem.Span)
+	}
+	// A later step that names the column is refused, and the warning
+	// still says where the second one came from.
+	added.Lookup("n_aggr").Fields["aggregates"] = "sum(amount) AS total"
+	result := Validate(t.Context(), added, Options{Storage: t.TempDir()})
+	if len(result.Problems) != 2 || result.Problems[0].Node != "n_aggr" || !strings.Contains(result.Problems[0].Message, "ambiguous") ||
+		result.Problems[1].Node != "n_with" || result.Problems[1].Severity != SeverityWarning {
+		t.Errorf("a later reference: %+v", result.Problems)
+	}
+	// A join on inputs with no name in common says nothing.
+	apart := joinDemo(folder)
+	apart.Lookup("n_land").Fields["csv"] = "land,label\nNO,Norway"
+	apart.Lookup("n_join").Fields["on"] = "left_rows.country = right_rows.land"
+	if result := Validate(t.Context(), apart, Options{Storage: t.TempDir()}); len(result.Problems) != 0 {
+		t.Errorf("a join with no shared names warns: %+v", result.Problems)
+	}
+}
+
+// Errors leaves out what does not make a document wrong, and an
+// incomplete document is still refused by CompileDraft, which Save and
+// deploy run on the exact file.
+func TestErrorsLeavesOutWarningsAndWaiting(t *testing.T) {
+	folder := landing(t)
+	waiting := demo(t.TempDir())
+	result := Validate(t.Context(), waiting, Options{Storage: t.TempDir()})
+	if len(result.Problems) == 0 || len(result.Errors()) != 0 || result.SQL != "" {
+		t.Fatalf("waiting: problems %+v, errors %+v, SQL %q", result.Problems, result.Errors(), result.SQL)
+	}
+	if _, err := CompileDraft(t.Context(), waiting, Options{Storage: t.TempDir()}); err == nil {
+		t.Error("a draft that waits for its input columns compiles")
+	}
+	unfinished := demo(folder)
+	unfinished.Lookup("n_filt").Fields["condition"] = ""
+	result = Validate(t.Context(), unfinished, Options{Storage: t.TempDir()})
+	if errs := result.Errors(); len(errs) != 1 || errs[0].Field != "condition" {
+		t.Errorf("unfinished: errors are %+v", errs)
+	}
+	if _, err := CompileDraft(t.Context(), unfinished, Options{Storage: t.TempDir()}); err == nil {
+		t.Error("an unfinished draft compiles")
+	}
+	dangling := demo(folder)
+	dangling.Nodes = append(dangling.Nodes, &Node{NodeID: "n_more", Kind: "filter", Fields: map[string]string{"condition": "amount > 1"}})
+	dangling.Edges = append(dangling.Edges, Edge{FromNode: "n_read", FromPort: "rows", ToNode: "n_more", ToPort: "rows"})
+	if _, err := CompileDraft(t.Context(), dangling, Options{Storage: t.TempDir()}); err == nil {
+		t.Error("a draft with a step that reaches no output compiles")
+	}
+	if result := (&Result{Problems: []Problem{}}); result.Errors() == nil {
+		t.Error("Errors is null in JSON when there are none")
 	}
 }

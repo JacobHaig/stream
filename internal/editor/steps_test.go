@@ -152,7 +152,9 @@ CREATE MATERIALIZED VIEW joined AS SELECT * FROM orders AS left_rows INNER JOIN 
 		t.Fatal(err)
 	}
 	result := Validate(t.Context(), doc, Options{})
-	if len(result.Problems) != 0 || result.SQL != body {
+	// Both inputs read orders, so every column is in both: that is a
+	// warning about the stored names, not an error.
+	if len(result.Errors()) != 0 || len(result.Problems) != 1 || result.Problems[0].Severity != SeverityWarning || result.SQL != body {
 		t.Fatalf("%+v SQL %q", result.Problems, result.SQL)
 	}
 	if _, err := CompileDraft(t.Context(), doc, Options{}); err != nil {
