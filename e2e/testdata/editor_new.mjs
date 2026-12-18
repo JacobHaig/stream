@@ -1,0 +1,198 @@
+// TestServeEditorNewPipelinesBrowser supplies a disposable project and browser profile.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const [, , base, profile, project, phase] = process.argv;
+assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
+assert(Number(new URL(base).port) > 8081 && profile && project);
+const browser = spawn(process.env.STREAM_CHROMIUM, [
+  '--headless', '--remote-debugging-pipe', '--no-first-run', '--disable-background-networking',
+  '--user-data-dir=' + profile, 'about:blank',
+], { stdio: ['ignore', 'ignore', 'inherit', 'pipe', 'pipe'] });
+
+// One tab, one command at a time over Chromium's debugging pipe.
+let serial = 0, sessionId;
+async function* replies() {
+  let buffer = '';
+  for await (const data of browser.stdio[4].setEncoding('utf8')) {
+    const messages = (buffer + data).split('\0');
+    buffer = messages.pop();
+    for (const message of messages) {
+      const reply = JSON.parse(message);
+      if (reply.id) yield reply;
+    }
+  }
+}
+const responses = replies();
+async function call(method, params = {}) {
+  browser.stdio[3].write(JSON.stringify({ id: ++serial, method, params, sessionId }) + '\0');
+  const { value } = await responses.next();
+  assert.equal(value?.id, serial, method);
+  if (value.error) throw Error(value.error.message);
+  return value.result;
+}
+
+async function read(expression) {
+  const { result, exceptionDetails } = await call('Runtime.evaluate', {
+    expression: '((find) => (' + expression + '))(selector => document.querySelector(selector))',
+    returnByValue: true,
+  });
+  if (exceptionDetails) throw Error(exceptionDetails.exception.description);
+  return result.value;
+}
+
+async function wait(expression) {
+  const end = Date.now() + 10000;
+  do {
+    const result = await read(expression);
+    if (result) return result;
+    await delay(40);
+  } while (Date.now() < end);
+  throw Error(expression + '\n' + await read('document.body.innerText'));
+}
+
+async function click(selector, fraction = 0.5) {
+  const point = await wait(`(() => {
+    const element = find(${JSON.stringify(selector)});
+    if (!element?.getClientRects().length || element.disabled) return;
+    element.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const box = element.getBoundingClientRect();
+    return { x: box.left + box.width * ${fraction}, y: box.top + box.height / 2 };
+  })()`);
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await call('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
+  }
+}
+
+async function fill(selector, text) {
+  await click(selector);
+  await read(`find('${selector}').select()`);
+  await call('Input.insertText', { text });
+  await wait(`find('${selector}')?.value === ${JSON.stringify(text)}`);
+}
+
+const cases = [
+  { pipeline: 'sales', folder: 'orders', table: 'large_orders',
+    condition: 'amount >= 50', keep: row => row.amount >= 50,
+    edit: 'amount > 80', revised: row => row.amount > 80 },
+  { pipeline: 'traffic', folder: 'views', table: 'selected_views',
+    condition: "page = '/cart'", keep: row => row.page === '/cart',
+    edit: "page = '/home'", revised: row => row.page === '/home' },
+];
+
+async function create({ pipeline, folder, table, condition }) {
+  await fill('#ed-new-name', pipeline);
+  await click('#ed-new-btn');
+  await click('#ed-add-source');
+  await click('[data-connector=local]');
+  await click('dialog[open] .primary');
+  await click(`.ed-folder-item[data-path="${folder}"]`);
+  await click('#ed-folder-use');
+  await click('.ed-tool[data-kind=filter]');
+  await click('#ed-canvas', 0.77);
+  await fill('#ed-field-condition', 'missing_amount > 0');
+  await click('.ed-tool[data-kind=materialized_view]');
+  await click('#ed-canvas', 0.15);
+  await fill('#ed-field-name', table);
+  await click('#ed-tidy-btn');
+  await wait("find('#ed-health')?.title.includes('missing_amount')");
+  console.log(pipeline, await read("find('#ed-health').title"));
+  await click('#ed-save-btn');
+  await wait("find('#ed-status').innerText.includes('Fix')");
+  await assert.rejects(readFile(join(project, pipeline, pipeline + '.sql')), { code: 'ENOENT' });
+  await click('#ed-health');
+  await wait("find('#ed-field-condition:focus')");
+  await fill('#ed-field-condition', condition);
+  await wait("find('#ed-health').textContent === '3 valid steps'");
+}
+
+async function inspectRows(selector, expected, draft) {
+  await wait(`find('${selector} tbody tr')`);
+  const { columns, rows } = await read(`(() => {
+    const table = find('${selector}');
+    const columns = ${draft}
+      ? [...table.querySelectorAll('.insp-col > span:first-child')].map(cell => cell.textContent)
+      : [...table.querySelectorAll('th')].map(cell => cell.firstChild.textContent);
+    const rows = [...table.tBodies[0].rows].map(row =>
+      [...row.cells].slice(${draft ? 2 : 0}).map(cell => cell.textContent));
+    return { columns, rows };
+  })()`);
+  assert.deepEqual([...columns].sort(), [...new Set(expected.flatMap(Object.keys))].sort());
+  assert.deepEqual(rows.sort(), expected.map(row => columns.map(name => String(row[name] ?? null))).sort());
+  console.log(draft ? 'Preview' : 'Committed', columns, rows);
+}
+
+async function preview(kind, expected) {
+  await click('#ed-fit-btn');
+  await click(`.ed-node[data-kind=${kind}]`);
+  await click('#ed-preview-btn');
+  await wait("find('.insp-prov')?.innerText.includes('nothing written')");
+  await inspectRows('.insp-body table', expected, true);
+}
+
+async function reopen(pipeline) {
+  await click(`#ed-index-list a[href="#/editor/${pipeline}"]`);
+  await wait("find('#ed-health')?.textContent === '3 valid steps'");
+}
+
+async function deploy({ pipeline, table }, output, decision) {
+  await click('#ed-check-btn');
+  await wait(`find('#ed-changes .dec-${decision}')`);
+  await click('#ed-deploy-btn:enabled');
+  if (phase === 'create') {
+    const message = await wait("find('#ed-changes .ed-breaking')?.innerText");
+    console.log(message);
+    assert.match(message, /requires a running SQL pipeline/);
+    return;
+  }
+  await wait("find('#ed-changes')?.innerText.includes('Completed')");
+  const link = `#ed-changes a[href^="#/update/${pipeline}/"]`;
+  console.log(await read(`find('${link}').hash`), decision);
+  await click(link);
+  await click(`a[href="#/table/${pipeline}/${table}"]`);
+  await click('.tabs button:nth-child(2)');
+  await inspectRows('.preview-grid table', output, false);
+}
+
+async function workflow(test) {
+  const { pipeline, folder, keep } = test;
+  const input = (await readFile(join(project, folder, 'data.json'), 'utf8')).trim().split('\n').map(JSON.parse);
+  const output = input.filter(keep);
+  await click('a[href="#/editor"]');
+  if (phase === 'create') {
+    await create(test);
+    await preview('read_files', input);
+    await preview('materialized_view', output);
+    await click('#ed-save-btn');
+    await wait(`find('#ed-status').innerText.includes('Saved ${pipeline}/${pipeline}.sql')`);
+  } else {
+    await reopen(pipeline);
+  }
+  await deploy(test, output, 'new');
+  if (phase === 'create') return;
+
+  await click('a[href="#/editor"]');
+  await reopen(pipeline);
+  await click('#ed-fit-btn');
+  await click('.ed-node[data-kind=filter]');
+  assert.equal(await read("find('#ed-field-condition').value"), test.condition);
+  await fill('#ed-field-condition', test.edit);
+  await wait("find('#ed-health').textContent === '3 valid steps'");
+  const revised = input.filter(test.revised);
+  await preview('materialized_view', revised);
+  await deploy(test, revised, 'recompute');
+}
+
+try {
+  const { targetId } = await call('Target.createTarget', { url: 'about:blank' });
+  sessionId = (await call('Target.attachToTarget', { targetId, flatten: true })).sessionId;
+  await call('Emulation.setDeviceMetricsOverride', { width: 1600, height: 1000, deviceScaleFactor: 1, mobile: false });
+  await call('Page.navigate', { url: base });
+  for (const test of cases) await workflow(test);
+} finally {
+  sessionId = undefined;
+  await call('Browser.close');
+}
