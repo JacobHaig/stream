@@ -88,9 +88,9 @@ func discoverDir(dir string, allowEmpty bool) (*Config, error) {
 // config has no pipelines key, and sets each pipeline's Files. Every sql
 // entry must name at least one file, and no file may belong to two
 // pipelines.
-func (c *Config) Resolve(dir string) error { return c.resolve(dir, "", false) }
+func (cfg *Config) Resolve(dir string) error { return cfg.resolve(dir, "", false) }
 
-func (c *Config) resolve(dir, file string, allowEmpty bool) error {
+func (cfg *Config) resolve(dir, file string, allowEmpty bool) error {
 	root, err := filepath.Abs(dir)
 	if err != nil {
 		return err
@@ -100,25 +100,25 @@ func (c *Config) resolve(dir, file string, allowEmpty bool) error {
 	} else if !fi.IsDir() {
 		return fmt.Errorf("%s is not a folder", dir)
 	}
-	c.Dir = root
-	if c.Name == "" {
-		c.Name = filepath.Base(root)
+	cfg.Dir = root
+	if cfg.Name == "" {
+		cfg.Name = filepath.Base(root)
 	}
-	c.Storage = absLocation(root, c.Storage)
-	c.Checkpoints = absLocation(root, c.Checkpoints)
+	cfg.Storage = absLocation(root, cfg.Storage)
+	cfg.Checkpoints = absLocation(root, cfg.Checkpoints)
 
-	if c.discover {
-		if err := c.discoverPipelines(allowEmpty); err != nil {
+	if cfg.discover {
+		if err := cfg.discoverPipelines(allowEmpty); err != nil {
 			return err
 		}
-		c.fromFolders = true
-		c.discover = false
+		cfg.fromFolders = true
+		cfg.discover = false
 		return nil
 	}
 
 	var errs []error
 	owner := map[string]*Pipeline{}
-	for _, p := range c.Pipelines {
+	for _, p := range cfg.Pipelines {
 		p.Files = nil
 		for _, entry := range p.SQL {
 			files, err := sqlFiles(root, entry)
@@ -143,29 +143,29 @@ func (c *Config) resolve(dir, file string, allowEmpty bool) error {
 }
 
 // discoverPipelines sets Pipelines from the folder layout under c.Dir.
-func (c *Config) discoverPipelines(allowEmpty bool) error {
+func (cfg *Config) discoverPipelines(allowEmpty bool) error {
 	var skip []string // local storage and checkpoints are not pipelines
-	for _, loc := range []string{c.Storage, c.Checkpoints} {
+	for _, loc := range []string{cfg.Storage, cfg.Checkpoints} {
 		if !isURL(loc) {
 			skip = append(skip, filepath.Clean(loc))
 		}
 	}
-	dirs, err := sqlDirs(c.Dir, skip)
+	dirs, err := sqlDirs(cfg.Dir, skip)
 	if err != nil {
 		return err
 	}
 	if len(dirs) == 0 && !allowEmpty {
-		return fmt.Errorf("no .sql files in %s or its folders", c.Dir)
+		return fmt.Errorf("no .sql files in %s or its folders", cfg.Dir)
 	}
 	var errs []error
 	byName := map[string]*Pipeline{}
-	c.Pipelines = nil
+	cfg.Pipelines = nil
 	for _, d := range dirs {
 		p := &Pipeline{
 			Name:     filepath.Base(d.dir),
-			SQL:      []string{filepath.ToSlash(rel(c.Dir, d.dir))},
+			SQL:      []string{filepath.ToSlash(rel(cfg.Dir, d.dir))},
 			Files:    d.files,
-			Settings: c.Defaults.inherit(),
+			Settings: cfg.Defaults.inherit(),
 		}
 		if prev, ok := byName[p.Name]; ok {
 			errs = append(errs, fmt.Errorf("two pipelines are named %s: %s and %s; rename one folder",
@@ -173,7 +173,7 @@ func (c *Config) discoverPipelines(allowEmpty bool) error {
 			continue
 		}
 		byName[p.Name] = p
-		c.Pipelines = append(c.Pipelines, p)
+		cfg.Pipelines = append(cfg.Pipelines, p)
 	}
 	return errors.Join(errs...)
 }

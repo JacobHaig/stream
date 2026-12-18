@@ -476,6 +476,33 @@ type Pipeline struct {
 	// Freshness is the freshness of each table that declared a bound. It
 	// is absent for a pipeline that declared none.
 	Freshness []FreshnessStatus `json:"freshness,omitempty"`
+	// Compute is the compute pool the pipeline runs in.
+	Compute string `json:"compute"`
+	// RunOverride is set while the definition in use is one given for a
+	// single run (a run with its own parameters or compute). The next
+	// update goes back to the pipeline's saved settings first.
+	RunOverride *RunOverride `json:"run_override,omitempty"`
+}
+
+// RunOverride describes a definition given for one run.
+type RunOverride struct {
+	// UpdateID is the update the definition was given for.
+	UpdateID string `json:"update_id"`
+	// Reason says what the run changed, such as "parameters region=eu".
+	Reason string    `json:"reason"`
+	Since  time.Time `json:"since"`
+}
+
+// ComputePool is a compute pool and the updates it runs, for the API.
+type ComputePool struct {
+	Name string `json:"name"`
+	// MaxConcurrentUpdates is how many of its updates may run at once; 0
+	// sets no limit beyond the service's own.
+	MaxConcurrentUpdates int `json:"max_concurrent_updates"`
+	// Running counts its updates that hold a slot now.
+	Running int `json:"running"`
+	// Pipelines are the pipelines in the pool, in the service's order.
+	Pipelines []string `json:"pipelines"`
 }
 
 // Budget is where a pipeline's cost budget stands, for the API and the

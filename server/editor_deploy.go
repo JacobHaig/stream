@@ -17,10 +17,6 @@ import (
 	"github.com/uhstray-io/stream/schedule"
 )
 
-func editorSpec(pipeline *config.Pipeline) sqlproject.Spec {
-	return sqlproject.SpecsOf(&config.Config{Pipelines: []*config.Pipeline{pipeline}})[0]
-}
-
 // The catalog describes the whole workspace. Check the requested pipeline
 // again on POST, including changes to the folder since the page opened.
 func (srv *Server) canDeploy(targets map[string]bool) bool {
@@ -73,11 +69,13 @@ func (srv *Server) handleEditorDeploy(writer http.ResponseWriter, request *http.
 		if err == nil {
 			trigger, err = Trigger(fresh.Trigger)
 		}
+		if err == nil {
+			spec, err = sqlproject.SpecOf(srv.cfg.discovery, fresh, srv.settings.get(fresh.Name))
+		}
 		if err != nil {
 			writeError(writer, http.StatusConflict, err.Error())
 			return
 		}
-		spec = editorSpec(fresh)
 	}
 	ctx := request.Context()
 	var updateID int64

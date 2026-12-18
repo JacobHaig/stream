@@ -36,6 +36,9 @@ func (s *Server) routes() *http.ServeMux {
 	api("GET /api/pipelines", s.handlePipelines)
 	api("GET /api/pipelines/{p}", s.handlePipeline)
 	api("GET /api/pipelines/{p}/updates", s.handleUpdates)
+	api("GET /api/pipelines/{p}/settings", s.handleSettingsGet)
+	mux.Handle("PUT /api/pipelines/{p}/settings", s.guard(http.HandlerFunc(s.handleSettingsPut), true))
+	mux.Handle("DELETE /api/pipelines/{p}/settings", s.guard(http.HandlerFunc(s.handleSettingsDelete), true))
 	api("GET /api/pipelines/{p}/updates/{id}", s.handleUpdate)
 	api("GET /api/tables/{p}/{t}", s.handleTable)
 	api("GET /api/tables/{p}/{t}/preview", s.handlePreview)
@@ -419,6 +422,19 @@ func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
 	name, action := r.PathValue("p"), r.PathValue("action")
 	if _, ok := s.pipelineOr404(w, name); !ok {
 		return
+	}
+	if action == "run" {
+		var body runRequest
+		if !readBody(w, r, &body) {
+			return
+		}
+		if !body.Overrides.IsZero() || body.DryRun {
+			s.handleRunWith(w, r, body)
+			return
+		}
+		if body.FullRefresh {
+			action = "full-refresh"
+		}
 	}
 	res := observe.ControlResult{OK: true, Pipeline: name, Action: action}
 	var err error

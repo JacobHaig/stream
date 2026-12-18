@@ -7,6 +7,7 @@ import { renderDAG, nodeTipHTML } from '../dag.js';
 import { kpi, card, sectionMenu, table, stateBadge, causeText, controls, errorBox, pipelineLink, whenCell, budgetCard, budgetBadge, budgetValue, worstLimit, freshnessBadge, worstFreshness } from '../components.js';
 import { liveReloader, repaint } from './live.js';
 import { inspector } from '../inspect.js';
+import { runWithDialog } from './settings.js';
 
 export async function mount(ctx) {
   const name = ctx.args.pipeline;
@@ -55,16 +56,22 @@ export async function mount(ctx) {
         h('h1', null, name, stateBadge(p.state, { lg: true }), p.budget ? budgetBadge(p.budget, { lg: true }) : null),
         h('div', { class: 'sub' },
           h('span', null, triggerText(p.trigger)),
+          p.compute ? h('span', null, 'compute ', h('b', null, p.compute)) : null,
           h('span', null, cur ? `update #${cur.id} running` : p.next_check ? 'next check ' + fmtIn(p.next_check) : 'no check scheduled'),
           h('span', null, p.origin === 'sql' ? p.path || 'SQL pipeline' : 'Go pipeline'),
           p.upstreams.length ? h('span', null, 'reads from ', p.upstreams.flatMap((u, i) => [i ? ', ' : '', pipelineLink(u)])) : null)),
       h('div', { class: 'actions' },
+        api.FIXTURES ? null : h('a', { class: 'btn', href: '#/pipeline/' + encodeURIComponent(name) + '/settings' }, 'Settings'),
+        api.FIXTURES || api.INFO.read_only ? null : h('button', { class: 'btn', type: 'button', onclick: () => runWithDialog(name, null, () => live.now()) }, 'Run with…'),
         !api.FIXTURES && p.origin === 'sql' && [name, name + '/' + name + '.sql'].includes(p.path)
           ? h('a', { class: 'btn', href: '#/editor/' + encodeURIComponent(name) }, 'Edit pipeline') : null,
         controls(p, () => live.now())));
 
     const alerts = [];
     if (p.state === 'failed' && (p.error || last?.error)) alerts.push(errorBox(`Update #${last?.id ?? ''} failed`, p.error || last.error));
+    if (p.run_override) alerts.push(h('div', { class: 'warn-box' }, h('b', null, 'Run with its own settings. '),
+      `Update #${p.run_override.update_id} ran with ${p.run_override.reason.replace(/^run with /, '')}. The next update goes back to the saved settings.`,
+      ' ', h('a', { href: '#/pipeline/' + encodeURIComponent(name) + '/settings' }, 'Settings')));
     if (p.state === 'waiting' && p.waiting) alerts.push(h('div', { class: 'warn-box' }, h('b', null, 'Waiting for input. '), p.waiting));
     if (p.budget && p.budget.held) {
       const limit = (p.budget.limits || []).find((l) => l.dimension === p.budget.held_by);

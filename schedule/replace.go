@@ -37,7 +37,14 @@ func ValidateFreshnessOnReplace() Option {
 // caller can roll back any files prepare wrote. On success the definition
 // stays installed even if the update fails, is canceled or the service stops.
 // Canceling ctx after the swap does not cancel the update. Use Cancel for that.
-func (service *Service) Replace(ctx context.Context, name string, prepare func() (engine.Pipeline, string, error)) (int64, error) {
+//
+// With RefreshAfterReplace, the queued update is a full refresh, which
+// cascades downstream as FullRefresh does.
+func (service *Service) Replace(ctx context.Context, name string, prepare func() (engine.Pipeline, string, error), opts ...ReplaceOption) (int64, error) {
+	var options replaceOptions
+	for _, option := range opts {
+		option(&options)
+	}
 	target, err := service.reserve(name)
 	if err != nil {
 		return 0, err
@@ -127,12 +134,41 @@ func (service *Service) Replace(ctx context.Context, name string, prepare func()
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	service.install(target, next, graph, owner)
-	req := &request{cause: observe.CauseManual, reason: "deploy revision " + revision, since: time.Now()}
-	req.updateID = service.rec.Begin(name, req.cause, req.reason, false)
+	reason := "deploy revision " + revision
+	if options.reason != "" {
+		reason = options.reason
+	}
+	req := &request{cause: observe.CauseManual, reason: reason, since: time.Now()}
+	if options.fullRefresh {
+		req.cause, req.fullRefresh = observe.CauseFullRefresh, true
+	}
+	req.updateID = service.rec.Begin(name, req.cause, req.reason, req.fullRefresh)
 	target.request = req
 	target.queued = &observe.Queued{Reason: req.reason, Since: req.since.UTC()}
 	service.setState(target, observe.PipelineQueued)
+	if req.fullRefresh {
+		service.refreshDownstream(target)
+	}
 	return req.updateID, nil
+}
+
+// ReplaceOption changes what Replace queues.
+type ReplaceOption func(*replaceOptions)
+
+type replaceOptions struct {
+	fullRefresh bool
+	reason      string
+}
+
+// RefreshAfterReplace makes the update that Replace queues a full refresh.
+func RefreshAfterReplace() ReplaceOption {
+	return func(options *replaceOptions) { options.fullRefresh = true }
+}
+
+// ReplaceReason sets the reason of the update that Replace queues. The
+// default reason names the revision: "deploy revision <revision>".
+func ReplaceReason(reason string) ReplaceOption {
+	return func(options *replaceOptions) { options.reason = reason }
 }
 
 func (service *Service) reserve(name string) (*pipe, error) {
@@ -193,21 +229,10 @@ func (service *Service) replan(next *pipe) (*Service, map[string]string, error) 
 // to the old sources. An upstream wake during prepare is covered by the
 // manual update. On refusal the loop instead handles that wake as usual.
 func (service *Service) install(target, next *pipe, graph *Service, owner map[string]string) {
-	target.p, target.info = next.p, next.info
-	target.trig, target.deferred = next.trig, next.deferred
-	target.generation++
-	target.forgetArrival()
-	target.waiting, target.lastErr, target.failures = "", "", 0
-	target.planned, target.next = nil, time.Time{}
-	if service.met != nil {
-		for name := range target.sources {
-			service.met.SourceBacklog.Delete(target.name, name)
-		}
-	}
-	target.sources = make(map[string]*observe.SourceStatus)
-	for _, source := range next.info.Sources {
-		target.sources[source.Name] = &observe.SourceStatus{Name: source.Name, Kind: source.Kind, Path: source.Path}
-	}
+	// The new definition is the pipeline's own: a run with its own
+	// settings that installed another one has nothing left to put back.
+	target.base, target.override = nil, nil
+	service.swapDefinition(target, &definition{pipeline: next.p, info: next.info, trigger: next.trig, deferred: next.deferred})
 	for _, node := range graph.pipes {
 		current := service.byName[node.name]
 		if !slices.Equal(current.upstreams, node.upstreams) || !slices.Equal(current.downstreams, node.downstreams) {
@@ -216,6 +241,5 @@ func (service *Service) install(target, next *pipe, graph *Service, owner map[st
 		}
 	}
 	service.setLayers(owner)
-	service.rec.Register(target.info, target.trig.String())
-	service.replaceFreshness(target)
+	service.announce(target)
 }

@@ -70,8 +70,12 @@ type Service struct {
 	started time.Time
 	ready   bool
 	sem     chan struct{}
-	runs    int // updates running now
-	rows    int64
+	// poolSlots holds a semaphore per compute pool with a limit, and
+	// poolRunning counts the running updates of each pool.
+	poolSlots   map[string]chan struct{}
+	poolRunning map[string]int
+	runs        int // updates running now
+	rows        int64
 	// eng runs every update: one long-lived engine for the service's
 	// pipelines, built by Run. Between updates it keeps each pipeline's
 	// compiled graph and state in memory.
@@ -100,6 +104,10 @@ type config struct {
 	idle        time.Duration
 	grace       time.Duration
 	maxRunning  int
+	// pools are the declared compute pools and their limits (0: none),
+	// poolOrder the order they were declared in.
+	pools       map[string]int
+	poolOrder   []string
 	failBackoff time.Duration
 	unready     int
 	// Apply the startup check to live replacements in configured services.
@@ -195,6 +203,12 @@ func New(rec *observe.Recorder, m *observe.Metrics, opts ...Option) *Service {
 	if cfg.maxRunning > 0 {
 		s.sem = make(chan struct{}, cfg.maxRunning)
 	}
+	s.poolSlots, s.poolRunning = map[string]chan struct{}{}, map[string]int{}
+	for name, limit := range cfg.pools {
+		if limit > 0 {
+			s.poolSlots[name] = make(chan struct{}, limit)
+		}
+	}
 	return s
 }
 
@@ -218,6 +232,7 @@ type pipe struct {
 	measuring  bool    // freshness checker is reading this definition
 	origin     string
 	path       string
+	compute    string // the compute pool; "" is DefaultPool
 	dependsOn  []string
 	info       *observe.PipelineInfo
 	wake       chan struct{}
@@ -255,6 +270,11 @@ type pipe struct {
 	nodeState   []observe.NodeState // per node, at the last checkpoint read
 	done        bool                // a once pipeline that ran
 	refreshing  bool                // a full refresh is pending or running
+	// base is the pipeline's own definition while a run with its own
+	// settings (RunWith) has another one installed; override describes
+	// that run. Both are nil otherwise.
+	base     *definition
+	override *observe.RunOverride
 
 	// The pipeline's cost budget (see budget.go). budget is what it
 	// declared; the rest is where it stands, read from the event log at
@@ -280,6 +300,13 @@ type request struct {
 	reason      string
 	fullRefresh bool
 	since       time.Time
+	// temporary marks the update of RunWith, which runs under the
+	// definition given for it. Any other update first puts back the
+	// pipeline's own.
+	temporary bool
+	// pool, when set, is the compute pool this update takes a slot of
+	// instead of the pipeline's own.
+	pool string
 }
 
 // PipelineOption configures a pipeline added with Add.
@@ -1134,32 +1161,47 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 	}
 	s.rec.ServiceEvent(p.name, "update_queued", "info", fmt.Sprintf("update %d queued: %s", id, orText(req.reason, req.cause)))
 
-	// Wait for a slot.
-	if s.sem != nil {
-		s.mu.Lock()
-		p.queued = &observe.Queued{Reason: "waiting for a free slot", Since: time.Now().UTC()}
-		s.setState(p, observe.PipelineQueued)
-		s.mu.Unlock()
-		select {
-		case s.sem <- struct{}{}:
-			defer func() { <-s.sem }()
-		case <-uctx.Done():
+	// A run with its own settings left its definition installed: put
+	// the pipeline's own back before any other update.
+	if !req.temporary {
+		if err := s.restore(uctx, p); err != nil {
+			s.cfg.log.Error("schedule: restore settings", "pipeline", p.name, "error", err)
 			s.release(p)
-			s.rec.Cancel(p.name, observe.UpdateCanceled, "canceled before it started")
-			s.endUpdate(p, req, nil)
+			s.rec.Cancel(p.name, observe.UpdateFailed, err.Error())
+			s.endUpdate(p, req, err)
 			return
-		case <-ctx.Done():
-			s.release(p)
-			s.rec.Cancel(p.name, observe.UpdateCanceled, "the service stopped")
+		}
+	}
+
+	// Wait for a slot of the compute pool, then one of the service. In
+	// that order, a full pool holds back only its own pipelines.
+	s.mu.Lock()
+	pool := p.pool()
+	if req.pool != "" {
+		pool = req.pool
+	}
+	poolSlots := s.poolSlots[pool]
+	s.mu.Unlock()
+	if poolSlots != nil {
+		if !s.waitSlot(ctx, uctx, p, poolSlots, "waiting for a free slot in compute pool "+pool) {
 			s.endUpdate(p, req, nil)
 			return
 		}
+		defer func() { <-poolSlots }()
+	}
+	if s.sem != nil {
+		if !s.waitSlot(ctx, uctx, p, s.sem, "waiting for a free slot") {
+			s.endUpdate(p, req, nil)
+			return
+		}
+		defer func() { <-s.sem }()
 	}
 
 	s.mu.Lock()
 	p.queued = nil
 	p.planned = nil
 	s.runs++
+	s.poolRunning[pool]++
 	s.setState(p, observe.PipelineRunning)
 	eng := s.eng
 	s.mu.Unlock()
@@ -1203,6 +1245,7 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 	}
 	s.mu.Lock()
 	s.runs--
+	s.poolRunning[pool]--
 	switch {
 	case refreshPending:
 		p.waiting = "waiting for the full refresh of an upstream pipeline"
@@ -1954,8 +1997,9 @@ func (s *Service) Trigger(name string) (Trigger, bool) {
 
 // snapshot builds the API view of a pipeline (with s.mu held).
 func (s *Service) snapshot(p *pipe) observe.Pipeline {
-	out := observe.Pipeline{Name: p.name, State: p.state, Paused: p.paused, Trigger: p.trig.API(),
-		Origin: p.origin, Path: p.path, Upstreams: nonNil(p.upstreams), Downstreams: nonNil(p.downstreams),
+	out := observe.Pipeline{Name: p.name, State: p.state, Paused: p.paused, Trigger: p.trig.API(), Compute: p.pool(),
+		RunOverride: p.override,
+		Origin:      p.origin, Path: p.path, Upstreams: nonNil(p.upstreams), Downstreams: nonNil(p.downstreams),
 		Tables: len(p.info.Tables), Sources: len(p.info.Sources), Queued: p.queued, StateBytes: p.stateBytes,
 		History: []observe.UpdatePoint{}, Budget: p.budgetView()}
 	if !p.next.IsZero() {

@@ -1,0 +1,423 @@
+// #/pipeline/NAME/settings — when a pipeline runs, on what compute, with
+// which parameters, and the defaults its tables and file sources take.
+//
+// The page edits the pipeline's saved settings: overrides on top of
+// stream.yaml, kept by the server until they are reset. Nothing is saved
+// until the reader reviews what the change does (a dry run), and a change
+// that would rebuild a table says so first.
+
+import { h, fill, fmtAgo, fmtTime, triggerText } from '../util.js';
+import * as api from '../api.js';
+import { card, table, toast, confirmDialog, field, emptyState } from '../components.js';
+
+const SOURCE_TEXT = {
+  default: 'default', 'stream.yaml': 'stream.yaml', compute: 'compute pool', saved: 'saved', code: 'Go code', unsaved: 'not saved',
+};
+
+const TRIGGER_HELP = {
+  every: 'Look at the sources at a fixed interval and run when one has new input. Upstream commits also wake the pipeline.',
+  on_arrival: 'Look at the sources a few times a second (a cheap change check) and start once new files stop changing for the settle window.',
+  cron: 'Look at the sources at the times of a cron expression and run when one has new input.',
+  continuous: 'Run updates back to back; when nothing is new, wait a moment and look again.',
+  manual: 'Run only when asked (Run now, the API), or when an upstream pipeline commits a table this one reads.',
+};
+
+const TRIGGER_DEFAULTS = { every: { every: '30s' }, on_arrival: {}, cron: { cron: '@hourly' }, continuous: {}, manual: {} };
+
+const clone = (value) => (value == null ? value : JSON.parse(JSON.stringify(value)));
+const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+// Remove empty objects so that the draft compares equal to what the server
+// saved.
+function tidy(overrides) {
+  const out = clone(overrides) || {};
+  if (out.ingestion && !Object.keys(out.ingestion).length) delete out.ingestion;
+  if (out.parameters && !Object.keys(out.parameters).length) delete out.parameters;
+  return out;
+}
+
+export async function mount(ctx) {
+  const name = ctx.args.pipeline;
+  ctx.setCrumbs([{ label: 'Pipelines', href: '#/pipelines' }, { label: name, href: '#/pipeline/' + encodeURIComponent(name) }, { label: 'Settings' }]);
+  const el = h('div', { class: 'detail-page settings-page' });
+  let view = null;
+  let draft = {};
+  let adding = { name: '', value: '' };
+
+  async function load() {
+    view = await api.settings(name);
+    draft = tidy(view.saved);
+    paint();
+  }
+
+  const editable = (key) => (view.editable || []).includes(key.split('.')[0]);
+
+  // The value stream.yaml (or the code) gives a field, and the one in effect
+  // with the draft applied.
+  function fileValue(key) {
+    const [head, tail] = key.split('.');
+    return tail ? view.file[head]?.[tail] : view.file[head];
+  }
+  function draftValue(key) {
+    const [head, tail] = key.split('.');
+    return tail ? draft[head]?.[tail] : draft[head];
+  }
+  function shown(key) {
+    const value = draftValue(key);
+    if (value !== undefined) return value;
+    // An effective value the file does not set (a pool's parallelism)
+    // shows as what is in effect today.
+    const [head, tail] = key.split('.');
+    return tail ? view.effective[head]?.[tail] : view.effective[head];
+  }
+  function savedValue(key) {
+    const [head, tail] = key.split('.');
+    return tail ? view.saved[head]?.[tail] : view.saved[head];
+  }
+  // set writes one field of the draft. The file's own value removes the
+  // override, so the field goes back to following stream.yaml.
+  function set(key, value) {
+    const [head, tail] = key.split('.');
+    const unset = value === undefined || same(value, fileValue(key));
+    if (tail) {
+      draft[head] = draft[head] || {};
+      if (unset) delete draft[head][tail]; else draft[head][tail] = value;
+    } else if (unset) delete draft[head];
+    else draft[head] = value;
+    draft = tidy(draft);
+    paint();
+  }
+  function sourceOf(key) {
+    const value = draftValue(key);
+    if (!same(value, savedValue(key))) return 'unsaved';
+    if (value !== undefined) return 'saved';
+    return view.sources[key] || 'default';
+  }
+  function sourceTag(key) {
+    const source = sourceOf(key);
+    return h('span', { class: ['source-tag', 'source-' + source.replace('.', '-')], title: 'Where this value comes from' }, SOURCE_TEXT[source] || source);
+  }
+  function resetLink(key) {
+    if (draftValue(key) === undefined) return null;
+    return h('button', { class: 'btn ghost sm', type: 'button', onclick: () => set(key, undefined) }, 'Use stream.yaml');
+  }
+  function row(label, key, control, help) {
+    return h('div', { class: 'setting-row' },
+      field(label, control, { help }),
+      h('div', { class: 'setting-meta' }, sourceTag(key), resetLink(key)));
+  }
+  function select(key, options, { labels = {}, allowEmpty = null } = {}) {
+    const current = shown(key) ?? '';
+    const choices = allowEmpty != null ? ['', ...options] : options;
+    return h('select', { class: 'sel', disabled: !editable(key) || null, onchange: (event) => set(key, event.target.value === '' ? undefined : event.target.value) },
+      choices.map((option) => h('option', { value: option, selected: option === current || null }, option === '' ? allowEmpty : labels[option] || option)));
+  }
+  function text(key, { placeholder = '', numeric = false } = {}) {
+    const current = shown(key);
+    return h('input', { class: 'input', value: current ?? '', placeholder, inputmode: numeric ? 'numeric' : null, disabled: !editable(key) || null,
+      onchange: (event) => {
+        const raw = event.target.value.trim();
+        if (raw === '') return set(key, undefined);
+        if (numeric) {
+          const number = Number(raw);
+          if (!Number.isInteger(number) || number < 0) { toast('Enter a whole number of 0 or more', true); event.target.value = current ?? ''; return; }
+          return set(key, number);
+        }
+        set(key, raw);
+      } });
+  }
+
+  // ---- trigger ----
+  function triggerCard() {
+    const trigger = shown('trigger') || { kind: 'manual' };
+    const update = (patch) => set('trigger', { ...trigger, ...patch });
+    const input = (fieldName, placeholder) => h('input', { class: 'input', value: trigger[fieldName] || '', placeholder, disabled: !editable('trigger') || null,
+      onchange: (event) => update({ [fieldName]: event.target.value.trim() || undefined }) });
+    const kind = h('select', { class: 'sel', disabled: !editable('trigger') || null, onchange: (event) => set('trigger', { kind: event.target.value, ...TRIGGER_DEFAULTS[event.target.value] }) },
+      (view.choices.trigger || []).map((option) => h('option', { value: option, selected: option === trigger.kind || null }, triggerLabel(option))));
+    const details = [];
+    if (trigger.kind === 'every') details.push(field('Check every', input('every', '30s'), { help: 'A duration: 500ms, 30s, 5m, 2h, 1d.' }));
+    if (trigger.kind === 'on_arrival') {
+      details.push(field('Look for new files every', input('every', '250ms'), { help: 'Blank: 250ms. Each look asks the folder for a change token, not a full listing.' }));
+      details.push(field('Settle window', input('settle', '1s'), { help: 'Blank: 1s. New input must stop changing this long before an update starts.' }));
+    }
+    if (trigger.kind === 'cron') {
+      details.push(field('Cron expression', input('cron', '0 * * * *'), { help: '5 fields (minute hour day month weekday) or @hourly, @daily, @weekly, @monthly.' }));
+      details.push(field('Time zone', input('timezone', 'server local time'), { help: 'An IANA zone such as Europe/Paris. Blank: the server\'s zone.' }));
+    }
+    return card('Trigger', h('div', { class: 'stack' },
+      row('When the pipeline runs', 'trigger', kind, TRIGGER_HELP[trigger.kind]),
+      details.length ? h('div', { class: 'grid g2' }, details) : null,
+      h('div', { class: 'sub muted' }, 'In effect now: ', triggerText(view.effective.trigger))),
+    { hint: 'applies at once, no update needed' });
+  }
+
+  // ---- compute ----
+  function computeCard() {
+    const pools = view.pools || [];
+    const pool = select('compute', pools.map((option) => option.name), {
+      labels: Object.fromEntries(pools.map((option) => [option.name, poolLabel(option)])) });
+    const poolCols = [
+      { label: 'Pool', render: (option) => h('div', null, h('div', { class: 'name' }, option.name), option.description ? h('div', { class: 'sub' }, option.description) : null) },
+      { label: 'Parallelism', num: true, render: (option) => option.parallelism || h('span', { class: 'muted' }, 'engine default') },
+      { label: 'Memory per source', num: true, render: (option) => option.memory_bound || h('span', { class: 'muted' }, 'automatic') },
+      { label: 'Updates at once', num: true, render: (option) => `${option.running} running / ${option.max_concurrent_updates || 'no limit'}` },
+      { label: 'Pipelines', render: (option) => option.pipelines.length ? option.pipelines.join(', ') : h('span', { class: 'muted' }, 'none') },
+    ];
+    return card('Compute', h('div', { class: 'stack' },
+      h('div', { class: 'grid g2' },
+        row('Compute pool', 'compute', pool, 'A pool sets the default parallelism and memory of its pipelines, and how many of their updates run at once.'),
+        editable('parallelism') ? row('Parallelism', 'parallelism', text('parallelism', { placeholder: 'from the pool', numeric: true }), 'Operators run at once in each update. Blank or 0: the pool\'s value, else the engine default (one per CPU).') : null),
+      table(poolCols, pools, { records: true, compact: true, empty: 'No pools.' }),
+      h('div', { class: 'sub muted' }, 'Pools are declared under compute: in stream.yaml. Every pool runs in this server\'s engine today; a pool is where a remote cluster will attach when distributed execution lands.')),
+    { hint: 'pool changes apply to the next update' });
+  }
+
+  // ---- parameters ----
+  function parametersCard() {
+    if (!editable('parameters')) return null;
+    const parameters = view.parameters.map((item) => item.name);
+    for (const extra of Object.keys(draft.parameters || {})) if (!parameters.includes(extra)) parameters.push(extra);
+    parameters.sort();
+    const fileParams = view.file.parameters || {};
+    const draftParams = draft.parameters || {};
+    const savedParams = view.saved.parameters || {};
+    const info = Object.fromEntries(view.parameters.map((item) => [item.name, item]));
+    const setParam = (key, value) => {
+      const next = { ...draftParams };
+      if (value === undefined || (key in fileParams && value === fileParams[key])) delete next[key]; else next[key] = value;
+      draft.parameters = next;
+      draft = tidy(draft);
+      paint();
+    };
+    const rows = parameters.map((key) => ({ key, item: info[key] }));
+    const cols = [
+      { label: 'Name', render: ({ key, item }) => h('div', null, h('div', { class: 'name mono' }, `{{${key}}}`),
+        item && !item.referenced ? h('div', { class: 'sub muted' }, 'not used by the SQL') : null) },
+      { label: 'Value', wide: true, render: ({ key }) => h('input', { class: ['input', 'mono', view.missing.includes(key) && !(key in draftParams) && 'invalid'],
+        value: draftParams[key] ?? fileParams[key] ?? '', placeholder: key in fileParams ? '' : 'no value',
+        'aria-label': 'Value of ' + key, onchange: (event) => setParam(key, event.target.value) }) },
+      { label: 'stream.yaml', render: ({ key }) => key in fileParams ? h('span', { class: 'mono' }, fileParams[key] || '""') : h('span', { class: 'muted' }, 'not set') },
+      { label: 'Source', render: ({ key }) => {
+        const source = !same(draftParams[key], savedParams[key]) ? 'unsaved' : key in draftParams ? 'saved' : key in fileParams ? 'stream.yaml' : 'default';
+        return h('span', { class: ['source-tag', 'source-' + source.replace('.', '-')] }, SOURCE_TEXT[source]);
+      } },
+      { label: '', render: ({ key }) => key in draftParams ? h('button', { class: 'btn ghost sm', type: 'button', onclick: () => setParam(key, undefined) },
+        key in fileParams ? 'Use stream.yaml' : 'Remove') : null },
+    ];
+    const newName = h('input', { class: 'input mono', placeholder: 'name', value: adding.name, 'aria-label': 'New parameter name', oninput: (event) => { adding.name = event.target.value; } });
+    const newValue = h('input', { class: 'input mono', placeholder: 'value', value: adding.value, 'aria-label': 'New parameter value', oninput: (event) => { adding.value = event.target.value; } });
+    const add = h('button', { class: 'btn', type: 'button', onclick: () => {
+      const key = adding.name.trim();
+      if (!/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(key) || key.startsWith('pipeline.')) { toast('A name starts with a letter or _ and holds letters, digits, _, - and .', true); return; }
+      adding = { name: '', value: '' };
+      setParam(key, newValue.value);
+    } }, 'Add parameter');
+    return card('Parameters', h('div', { class: 'stack' },
+      view.missing.length ? h('div', { class: 'warn-box' }, h('b', null, 'Missing values. '),
+        `The SQL refers to ${view.missing.map((key) => '{{' + key + '}}').join(', ')} with no value, so the pipeline cannot be built until each has one.`) : null,
+      rows.length ? table(cols, rows, { records: true }) : emptyState('No parameters', 'Write {{name}} in the SQL, then give it a value here or under parameters: in stream.yaml.'),
+      h('div', { class: 'row param-add' }, newName, newValue, add),
+      h('div', { class: 'sub muted' }, 'A value replaces {{name}} as text before the SQL is parsed, so quote strings in the SQL: WHERE region = \'{{region}}\'. {{pipeline.name}} is always the pipeline\'s name. A changed value is a changed definition: tables follow their refresh policy.')),
+    { hint: 'changes run one update' });
+  }
+
+  // ---- file sources and tables ----
+  function readingCard() {
+    if (!editable('ingestion')) return null;
+    const choices = view.choices;
+    return card('Reading files', h('div', { class: 'grid g2' },
+      row('Schema evolution', 'schema_evolution', select('schema_evolution', choices.schema_evolution), 'What a new column in the files does, for read_files calls that do not say.'),
+      row('Mode', 'ingestion.mode', select('ingestion.mode', choices['ingestion.mode'], { allowEmpty: 'source default (strict)' }), 'Permissive skips input it cannot read instead of failing.'),
+      row('Skip', 'ingestion.skip_mode', select('ingestion.skip_mode', choices['ingestion.skip'], { allowEmpty: 'source default (record)' }), 'In permissive mode: a bad record, its segment, or the whole file.'),
+      row('Retries per piece', 'ingestion.chunk_retries', text('ingestion.chunk_retries', { placeholder: 'source default (2)', numeric: true }), '0 turns retries off.'),
+      row('Schema policy', 'ingestion.schema_policy', select('ingestion.schema_policy', choices['ingestion.schema'], { allowEmpty: 'source default (evolve)' }), 'Whether the inferred schema may change after the first read.'),
+      row('Memory bound per source', 'ingestion.memory_bound', text('ingestion.memory_bound', { placeholder: 'automatic' }), 'A size such as 64MiB. Blank: the pool\'s, else automatic.')),
+    { hint: 'defaults for read_files; SQL options win' });
+  }
+  function tablesCard() {
+    if (!editable('refresh_policy')) return null;
+    const lineage = draftValue('lineage_capture') ?? view.effective.lineage_capture;
+    const lineageSelect = h('select', { class: 'sel', onchange: (event) => set('lineage_capture', event.target.value === '' ? undefined : event.target.value === 'true') },
+      [['', 'engine default'], ['true', 'record files read'], ['false', 'do not record']].map(([value, label]) =>
+        h('option', { value, selected: String(lineage ?? '') === value || null }, label)));
+    return card('Tables', h('div', { class: 'grid g2' },
+      row('Refresh policy', 'refresh_policy', select('refresh_policy', view.choices.refresh_policy), 'What a changed definition does to rows already in a table: compute them again, or apply only to new data.'),
+      row('Failed expectations', 'on_violation', select('on_violation', view.choices.on_violation), 'For expectations with no ON VIOLATION: keep and count, drop the row, or fail the update.'),
+      row('File lineage', 'lineage_capture', lineageSelect, 'Record which files each epoch read, for stream lineage TABLE --version N.')),
+    { hint: 'defaults for tables that set none' });
+  }
+
+  // ---- saving ----
+  async function review() {
+    let result;
+    try {
+      result = await api.saveSettings(name, draft, { dryRun: true });
+    } catch (error) {
+      toast(error.message, true);
+      return;
+    }
+    const decision = await changeDialog('Save settings', result, { okLabel: 'Save' });
+    if (!decision) return;
+    try {
+      const saved = await api.saveSettings(name, draft, { fullRefresh: decision.fullRefresh });
+      toast(saved.update_id ? `${name}: saved; update #${saved.update_id} applies it` : `${name}: saved`);
+      api.invalidate('/api/');
+      await load();
+    } catch (error) {
+      toast(error.message, true);
+    }
+  }
+  async function resetAll() {
+    if (!(await confirmDialog('Reset every setting?', `${name} goes back to stream.yaml. Changes that touch the definition run one update.`, 'Reset'))) return;
+    try {
+      const result = await api.resetSettings(name);
+      toast(result.update_id ? `${name}: reset; update #${result.update_id} applies it` : `${name}: reset`);
+      api.invalidate('/api/');
+      await load();
+    } catch (error) {
+      toast(error.message, true);
+    }
+  }
+
+  function paint() {
+    const dirty = !same(tidy(draft), tidy(view.saved));
+    const readOnly = api.INFO.read_only;
+    const head = h('div', { class: 'page-head' },
+      h('div', null,
+        h('h1', null, 'Settings'),
+        h('div', { class: 'sub' },
+          h('span', null, (view.editable || []).length > 2 ? 'Saved settings win over stream.yaml until they are reset.' : 'A Go pipeline: its code fixes everything but when and where it runs.'),
+          view.updated_at ? h('span', { title: fmtTime(view.updated_at, true) }, 'last saved ' + fmtAgo(view.updated_at)) : h('span', null, 'nothing saved'))),
+      h('div', { class: 'actions' },
+        h('a', { class: 'btn', href: '#/pipeline/' + encodeURIComponent(name) }, 'Back to pipeline'),
+        readOnly ? null : h('button', { class: 'btn', type: 'button', onclick: () => runWithDialog(name, view, () => load()) }, 'Run with…'),
+        readOnly || !view.updated_at ? null : h('button', { class: 'btn danger', type: 'button', onclick: resetAll }, 'Reset all')));
+    const banner = view.run_override ? h('div', { class: 'warn-box' }, h('b', null, 'A run with its own settings is installed. '),
+      `Update #${view.run_override.update_id} ran with ${view.run_override.reason.replace(/^run with /, '')}. The next update goes back to these settings first.`) : null;
+    const footer = readOnly ? null : h('div', { class: ['settings-footer', dirty && 'dirty'] },
+      h('span', { class: 'sub' }, dirty ? 'You have changes that are not saved.' : 'No changes.'),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn', type: 'button', disabled: !dirty || null, onclick: () => { draft = tidy(view.saved); paint(); } }, 'Discard'),
+        h('button', { class: 'btn primary', type: 'button', disabled: !dirty || null, onclick: review }, 'Review and save')));
+    fill(el, head, banner,
+      h('div', { class: 'stack' }, triggerCard(), computeCard(), parametersCard(), readingCard(), tablesCard()),
+      footer);
+  }
+
+  await load();
+  return { el };
+}
+
+const triggerLabel = (kind) => ({ every: 'Every interval', on_arrival: 'When files arrive', cron: 'On a cron schedule', continuous: 'Continuously', manual: 'Manually' }[kind] || kind);
+
+function poolLabel(pool) {
+  const parts = [];
+  if (pool.parallelism) parts.push(`parallelism ${pool.parallelism}`);
+  if (pool.max_concurrent_updates) parts.push(`${pool.max_concurrent_updates} at once`);
+  return pool.name + (pool.description ? ` — ${pool.description}` : '') + (parts.length ? ` (${parts.join(', ')})` : '');
+}
+
+// changeDialog shows what a change does (from a dry run) and asks to go
+// on. It resolves to null, or to { fullRefresh }.
+function changeDialog(title, result, { okLabel }) {
+  return new Promise((resolve) => {
+    const lines = [];
+    if (result.trigger_changed) lines.push('The trigger changes at once.');
+    if (result.compute_changed) lines.push('The next update runs in the new compute pool.');
+    if (!result.definition_changed) lines.push(result.trigger_changed || result.compute_changed ? 'The definition stays the same: no update is needed.' : 'Nothing changes the definition.');
+    else lines.push('The definition changes: one update applies it.');
+    const rows = (result.changes || []).map((change) => h('li', null, h('b', null, change.table), ': ', decisionText(change.decision), change.reason ? h('span', { class: 'muted' }, ' — ' + change.reason) : null));
+    const refresh = h('input', { type: 'checkbox', id: 'change-refresh' });
+    const dialog = h('dialog', { class: 'modal settings-dialog', 'aria-label': title },
+      h('h3', null, title),
+      lines.map((line) => h('p', null, line)),
+      rows.length ? h('ul', { class: 'change-list' }, rows) : null,
+      result.changes_unknown ? h('p', { class: 'muted' }, 'What each table does is not known yet: ' + result.changes_unknown) : null,
+      result.needs_full_refresh ? h('div', { class: 'warn-box' }, h('label', { class: 'row', for: 'change-refresh' }, refresh,
+        'A change is breaking. Rebuild the pipeline and the pipelines downstream with a full refresh.')) : null,
+      h('div', { class: 'row' },
+        h('button', { class: 'btn', type: 'button', onclick: () => dialog.close() }, 'Cancel'),
+        h('button', { class: 'btn primary', type: 'button', onclick: () => {
+          if (result.needs_full_refresh && !refresh.checked) { toast('A breaking change needs a full refresh: tick the box, or change the setting back', true); return; }
+          dialog.close('confirm');
+        } }, okLabel)));
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      resolve(dialog.returnValue === 'confirm' ? { fullRefresh: refresh.checked } : null);
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
+
+const decisionText = (decision) => ({
+  new: 'new table', unchanged: 'unchanged', schema_grew: 'new columns', recompute: 'computed again from its sources',
+  new_data_only: 'applies to new data only', breaking: 'breaking: needs a full refresh', full_refresh: 'full refresh',
+}[decision] || decision);
+
+// runWithDialog runs one update with settings of its own: parameter values,
+// compute, parallelism. The pipeline's saved settings come back at the
+// next update. view is the pipeline's settings, or null to fetch them.
+export async function runWithDialog(name, view, after) {
+  if (!view) {
+    try { view = await api.settings(name); } catch (error) { toast(error.message, true); return; }
+  }
+  const sqlPipeline = (view.editable || []).includes('parameters');
+  const inputs = new Map();
+  const paramRows = sqlPipeline ? view.parameters.map((item) => {
+    const input = h('input', { class: 'input mono', value: item.value, 'aria-label': 'Value of ' + item.name });
+    inputs.set(item.name, { input, value: item.value });
+    return field(`{{${item.name}}}`, input);
+  }) : [];
+  const pool = h('select', { class: 'sel' }, (view.pools || []).map((option) => h('option', { value: option.name, selected: option.name === view.effective.compute || null }, poolLabel(option))));
+  const parallelism = sqlPipeline ? h('input', { class: 'input', inputmode: 'numeric', placeholder: String(view.effective.parallelism || 'pool or engine default') }) : null;
+  const refresh = h('input', { type: 'checkbox', id: 'run-refresh' });
+  const preview = h('div', { class: 'run-preview' });
+  const body = () => {
+    const out = {};
+    const parameters = {};
+    for (const [key, { input, value }] of inputs) if (input.value !== value) parameters[key] = input.value;
+    if (Object.keys(parameters).length) out.parameters = parameters;
+    if (pool.value !== view.effective.compute) out.compute = pool.value;
+    if (parallelism && parallelism.value.trim() !== '') out.parallelism = Number(parallelism.value.trim());
+    if (refresh.checked) out.full_refresh = true;
+    return out;
+  };
+  const describe = (result) => {
+    const parts = [];
+    parts.push(h('p', null, result.definition_changed ? 'This run uses its own definition; the next update goes back to the saved one.' : 'The definition stays the same.'));
+    if (result.compute_changed) parts.push(h('p', null, 'This run waits for a slot in the chosen pool.'));
+    if ((result.changes || []).length) parts.push(h('ul', { class: 'change-list' }, result.changes.map((change) => h('li', null, h('b', null, change.table), ': ', decisionText(change.decision)))));
+    if (result.changes_unknown) parts.push(h('p', { class: 'muted' }, 'What each table does is not known yet: ' + result.changes_unknown));
+    if (result.needs_full_refresh) parts.push(h('div', { class: 'warn-box' }, 'A change is breaking: tick full refresh to run it.'));
+    fill(preview, parts);
+  };
+  const dialog = h('dialog', { class: 'modal settings-dialog', 'aria-label': 'Run with settings' },
+    h('h3', null, `Run ${name} with…`),
+    h('p', null, 'Settings for this run alone. The saved settings stay as they are and apply again at the next update.'),
+    paramRows.length ? h('div', { class: 'stack run-params' }, paramRows) : null,
+    h('div', { class: 'grid g2' }, field('Compute pool', pool), parallelism ? field('Parallelism', parallelism) : null),
+    h('label', { class: 'row', for: 'run-refresh' }, refresh, 'Full refresh (rebuild the tables, and the pipelines downstream)'),
+    preview,
+    h('div', { class: 'row' },
+      h('button', { class: 'btn', type: 'button', onclick: () => dialog.close() }, 'Cancel'),
+      h('button', { class: 'btn', type: 'button', onclick: async () => {
+        try { describe(await api.runWith(name, { ...body(), dry_run: true })); } catch (error) { toast(error.message, true); }
+      } }, 'Preview'),
+      h('button', { class: 'btn primary', type: 'button', onclick: async () => {
+        try {
+          const result = await api.runWith(name, body());
+          toast(`${name}: update ${result.update_id ? '#' + result.update_id + ' ' : ''}queued`);
+          api.invalidate('/api/');
+          dialog.close();
+          after && after();
+        } catch (error) {
+          if (error.body && error.body.needs_full_refresh) describe(error.body);
+          toast(error.message, true);
+        }
+      } }, 'Run')));
+  dialog.addEventListener('close', () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+}
