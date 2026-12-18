@@ -10,19 +10,21 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/uhstray-io/stream/config"
 	"github.com/uhstray-io/stream/engine"
 	"github.com/uhstray-io/stream/internal/editor"
 	"github.com/uhstray-io/stream/internal/sqlproject"
 	"github.com/uhstray-io/stream/schedule"
 )
 
+func editorSpec(pipeline *config.Pipeline) sqlproject.Spec {
+	return sqlproject.SpecsOf(&config.Config{Pipelines: []*config.Pipeline{pipeline}})[0]
+}
+
 // The catalog describes the whole workspace. Check the requested pipeline
 // again on POST, including changes to the folder since the page opened.
-func (srv *Server) canDeploy() bool {
-	if !srv.svc.Healthy() {
-		return false
-	}
-	for name := range srv.cfg.deployments {
+func (srv *Server) canDeploy(targets map[string]bool) bool {
+	for name := range targets {
 		if _, _, err := srv.editorProject().Load(name); err == nil {
 			return true
 		}
@@ -45,11 +47,6 @@ func (srv *Server) handleEditorDeploy(writer http.ResponseWriter, request *http.
 		writeError(writer, http.StatusBadRequest, "invalid pipeline name or document version")
 		return
 	}
-	spec, ok := srv.cfg.deployments[name]
-	if !ok {
-		writeError(writer, http.StatusConflict, "deploy requires a running SQL pipeline with one file named "+name+"/"+name+".sql")
-		return
-	}
 	// Do not queue a second deployment behind the project lock. Even a
 	// repeated request for identical SQL would start another update.
 	if !srv.editor.deploy.TryLock() {
@@ -57,12 +54,37 @@ func (srv *Server) handleEditorDeploy(writer http.ResponseWriter, request *http.
 		return
 	}
 	defer srv.editor.deploy.Unlock()
+	srv.editor.mutex.Lock()
+	spec, known := srv.cfg.deployments[name]
+	srv.editor.mutex.Unlock()
+	var fresh *config.Pipeline
+	var trigger schedule.Trigger
+	if !known {
+		if _, exists := srv.svc.Pipeline(name); exists || srv.cfg.discovery == nil {
+			writeError(writer, http.StatusConflict, "Live deployment requires a repeatable SQL pipeline in "+name+"/"+name+".sql. If your project lists pipelines explicitly, add it to the configuration and restart stream serve.")
+			return
+		}
+		if body.BaseRevision == "" {
+			writeError(writer, http.StatusConflict, "Save the new pipeline as SQL before deploying.")
+			return
+		}
+		var err error
+		fresh, err = srv.cfg.discovery.DiscoverPipeline(name)
+		if err == nil {
+			trigger, err = Trigger(fresh.Trigger)
+		}
+		if err != nil {
+			writeError(writer, http.StatusConflict, err.Error())
+			return
+		}
+		spec = editorSpec(fresh)
+	}
 	ctx := request.Context()
 	var updateID int64
 	var sql string
 	saved, err := srv.editorProject().Deploy(document, body.BaseRevision, func(draft *editor.Document, persist func() (editor.Saved, error)) error {
 		var err error
-		updateID, err = srv.svc.Replace(ctx, name, func() (engine.Pipeline, string, error) {
+		prepare := func() (engine.Pipeline, string, error) {
 			checked, err := srv.checkDeployment(ctx, draft)
 			if err != nil {
 				return nil, "", err
@@ -83,7 +105,17 @@ func (srv *Server) handleEditorDeploy(writer http.ResponseWriter, request *http.
 				return nil, "", editor.ErrChanged
 			}
 			return definition, revision.Revision, nil
-		})
+		}
+		if fresh != nil {
+			updateID, err = srv.svc.Create(ctx, name, trigger, prepare, schedule.Origin("sql", originPath(srv.cfg.project, fresh)), schedule.Freshness(fresh.Freshness))
+			if err == nil {
+				srv.editor.mutex.Lock()
+				srv.cfg.deployments[name] = spec
+				srv.editor.mutex.Unlock()
+			}
+		} else {
+			updateID, err = srv.svc.Replace(ctx, name, prepare)
+		}
 		return err
 	})
 	if err != nil {

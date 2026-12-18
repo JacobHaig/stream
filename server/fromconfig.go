@@ -76,6 +76,10 @@ func FromConfig(cfg *config.Config, opts ...Option) (*Server, error) {
 	}
 	if srv.cfg.project == cfg.Dir && srv.cfg.storage == cfg.Storage && srv.svc.Checkpoints() == cfg.Checkpoints {
 		srv.cfg.deployments = deployments
+		if cfg.FolderDiscovery() {
+			snapshot := *cfg
+			srv.cfg.discovery = &snapshot
+		}
 	}
 	return srv, nil
 }

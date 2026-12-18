@@ -108,8 +108,9 @@ type serverConfig struct {
 	svcOpts     []schedule.Option
 	engOpts     []engine.Option
 	pipelines   []pipelineSpec
-	engineLimit int64
 	deployments map[string]sqlproject.Spec
+	engineLimit int64
+	discovery   *config.Config
 }
 
 type pipelineSpec struct {

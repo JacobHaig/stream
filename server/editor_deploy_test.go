@@ -459,6 +459,84 @@ func TestEditorDeployWarnsOnImpossibleFreshness(t *testing.T) {
 	}
 }
 
+func TestEditorDeployFirstPipeline(t *testing.T) {
+	_, root := editorServer(t)
+	t.Chdir(root)
+	if err := os.WriteFile("stream.yaml", []byte("defaults: { trigger: manual, parallelism: 1 }\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.ForService(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, address, stop := serveDeploy(t, cfg)
+	var catalog struct{ Discover bool }
+	(&client{t: t, base: address}).get("/api/editor/catalog", &catalog)
+	if !catalog.Discover {
+		t.Fatal("cannot create the first pipeline")
+	}
+	draft := editorDocument("landing/orders")
+	refused := deployDraft(t, address, "", draft, http.StatusConflict)
+	if !strings.Contains(refused.Error, "Save") {
+		t.Fatalf("missing next step: %+v", refused)
+	}
+	saved := decodeEditor[deployment](t, postEditor(t, address, "/api/editor/save", map[string]any{"document": draft}))
+	if saved.Revision == "" || len(srv.Service().Names()) != 0 {
+		t.Fatalf("save: %+v", saved)
+	}
+	deployDraft(t, address, "stale", draft, http.StatusPreconditionFailed)
+	first := deployDraft(t, address, saved.Revision, draft, http.StatusOK)
+	if update := deployUpdate(t, srv, first); update.State != observe.UpdateCompleted || update.RowsAdded != 2 {
+		t.Fatalf("new pipeline: %+v", update)
+	}
+	live, found := srv.Service().Pipeline("shop")
+	if !found {
+		t.Fatal("pipeline missing after deploy")
+	}
+	logical, err := live.(*sqlproject.Pipeline).Plan()
+	if err != nil || logical.Parallelism != 1 {
+		t.Fatalf("lost project settings: %+v %v", logical, err)
+	}
+	draft["nodes"].([]map[string]any)[1]["fields"].(map[string]string)["condition"] = "amount > 800"
+	next := deployDraft(t, address, first.Revision, draft, http.StatusOK)
+	if update := deployUpdate(t, srv, next); update.State != observe.UpdateCompleted || update.RowsRemoved != 1 {
+		t.Fatalf("replacement: %+v", update)
+	}
+	stop()
+	fresh, err := config.Discover(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted, _, _ := serveDeploy(t, fresh)
+	loaded, ok := restarted.Service().Pipeline("shop")
+	if !ok || loaded.(*sqlproject.Pipeline).Src[0] != next.SQL {
+		t.Fatal("restart lost the new pipeline")
+	}
+}
+
+func TestEditorExplicitListCannotAddUndeclaredPipeline(t *testing.T) {
+	cfg, _ := deployProject(t)
+	if err := os.WriteFile("stream.yaml", cfg.YAML(), 0644); err != nil {
+		t.Fatal(err)
+	}
+	declared, err := config.Discover(cfg.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, address, _ := serveDeploy(t, declared)
+	draft := editorDocument("landing/orders")
+	draft["pipeline"] = "second"
+	draft["nodes"].([]map[string]any)[2]["fields"].(map[string]string)["name"] = "other_orders"
+	saved := decodeEditor[deployment](t, postEditor(t, address, "/api/editor/save", map[string]any{"document": draft}))
+	if saved.Revision == "" {
+		t.Fatal(saved.Error)
+	}
+	refused := deployDraft(t, address, saved.Revision, draft, http.StatusConflict)
+	if !strings.Contains(refused.Error, "configuration") || len(srv.Service().Names()) != 1 {
+		t.Fatalf("refusal: %+v", refused)
+	}
+}
+
 func TestEditorSaveRefusesLiveOutputCollision(t *testing.T) {
 	cfg, _ := deployProject(t)
 	_, address, _ := serveDeploy(t, cfg)

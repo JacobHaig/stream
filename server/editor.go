@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/uhstray-io/stream/config"
 	"github.com/uhstray-io/stream/engine"
 	"github.com/uhstray-io/stream/inspect"
 	"github.com/uhstray-io/stream/internal/editor"
@@ -59,6 +60,9 @@ func (srv *Server) editorProject() editor.Project {
 
 func (srv *Server) editorOptions(name string) editor.Options {
 	options := editor.Options{Storage: srv.cfg.storage, Root: srv.cfg.project}
+	if discovery := srv.cfg.discovery; discovery != nil {
+		options.Defaults = editorSpec(&config.Pipeline{Settings: discovery.Defaults}).Defaults
+	}
 	for _, spec := range srv.cfg.pipelines {
 		if pipeline, ok := spec.p.(*sqlproject.Pipeline); ok && pipeline.Name() == name {
 			options.Defaults = pipeline.Defaults
@@ -73,12 +77,24 @@ func (srv *Server) editorOptions(name string) editor.Options {
 // node kind is a Go change and a reload.
 func (srv *Server) handleEditorCatalog(writer http.ResponseWriter, request *http.Request) {
 	editable := srv.editorEnabled() && !srv.readOnly(request)
+	targets := make(map[string]bool)
+	if editable && srv.svc.Healthy() {
+		srv.editor.mutex.Lock()
+		for name := range srv.cfg.deployments {
+			targets[name] = true
+		}
+		srv.editor.mutex.Unlock()
+	}
 	writeJSON(writer, http.StatusOK, map[string]any{
-		"kinds":      editor.Palette(),
-		"functions":  editor.Functions(),
-		"editable":   editable,
-		"deployable": editable && srv.canDeploy(),
-		"project":    srv.cfg.project,
+		"kinds":          editor.Palette(),
+		"functions":      editor.Functions(),
+		"editable":       editable,
+		"deployable":     srv.canDeploy(targets),
+		"deploy_targets": targets,
+		"live_pipelines": srv.svc.Names(),
+		"discover":       editable && srv.cfg.discovery != nil && srv.svc.Healthy(),
+		"configured":     srv.cfg.deployments != nil,
+		"project":        srv.cfg.project,
 	})
 }
 
@@ -95,7 +111,7 @@ func (srv *Server) handleEditorPipelines(writer http.ResponseWriter, request *ht
 	if names == nil {
 		names = []string{}
 	}
-	writeJSON(writer, http.StatusOK, map[string]any{"pipelines": names})
+	writeJSON(writer, http.StatusOK, map[string]any{"pipelines": names, "live_pipelines": srv.svc.Names()})
 }
 
 // handleEditorDocument loads a pipeline's SQL into a document. A pipeline
