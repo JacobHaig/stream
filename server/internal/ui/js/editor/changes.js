@@ -1,5 +1,5 @@
-// An explicit comparison with the latest committed checkpoint. Validation
-// runs on every edit, but only a click here asks the server to read storage.
+// An explicit comparison with the latest committed checkpoint. A sample
+// never approves a deployment. Only this check can enable Deploy.
 import { h, plural } from '../util.js';
 import { decisionBadge, icon } from '../components.js';
 import { post } from '../api.js';

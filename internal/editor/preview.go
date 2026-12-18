@@ -11,9 +11,8 @@ import (
 	"github.com/uhstray-io/stream/plan"
 )
 
-// PreviewBudget bounds what a preview reads and shows. A preview is a
-// button, not something that runs while a person types, so the budget can
-// be generous without competing with validation.
+// PreviewBudget bounds what a preview reads and shows. The editor uses
+// a smaller input budget for automatic samples than for explicit reads.
 type PreviewBudget struct {
 	Rows     int
 	Files    int

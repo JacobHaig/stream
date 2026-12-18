@@ -143,7 +143,7 @@ func TestValidateReportsAnEmptyRequiredFieldWithoutTheParser(t *testing.T) {
 	if problem.Phase != PhaseDocument || problem.Node != "n_filt" || problem.Field != "condition" {
 		t.Errorf("problem is %+v, want a document problem at n_filt.condition", problem)
 	}
-	if problem.Message != "Keep rows where is required" {
+	if problem.Message != "Complete “Keep rows where” using your input columns. For example, amount > 500" {
 		t.Errorf("message is %q", problem.Message)
 	}
 	// The source before it still reports its columns, so a half-built

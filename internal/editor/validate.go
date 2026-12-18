@@ -291,7 +291,7 @@ func (document *Document) check(result *Result) {
 		for _, field := range kind.Fields {
 			if field.Required && strings.TrimSpace(node.Fields[field.Name]) == "" {
 				result.Problems = append(result.Problems, Problem{Severity: SeverityError, Phase: PhaseDocument,
-					Node: node.NodeID, Field: field.Name, Message: field.Label + " is required"})
+					Node: node.NodeID, Field: field.Name, Message: missingField(field)})
 				unfinished[node.NodeID] = true
 			} else if value := node.Fields[field.Name]; value != "" {
 				if err := field.validate(value); err != nil {
@@ -495,4 +495,18 @@ func flatten(err error) []error {
 	// Keep single-error wrappers. They carry the table name when a
 	// source fails, and errors.As still reaches position-bearing errors.
 	return []error{err}
+}
+
+func missingField(field Field) string {
+	switch field.Type {
+	case FieldChoice:
+		return "Choose a value for “" + field.Label + "”."
+	case FieldProjections:
+		return "Enter columns or expressions separated by commas. Use AS to name each calculated column."
+	case FieldExpression, FieldColumns, FieldAggregates:
+		if field.Placeholder != "" {
+			return "Complete “" + field.Label + "” using your input columns. For example, " + field.Placeholder
+		}
+	}
+	return "Fill in “" + field.Label + "” to continue."
 }

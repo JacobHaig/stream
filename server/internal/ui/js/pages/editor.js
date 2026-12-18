@@ -11,7 +11,7 @@ import * as api from '../api.js';
 import { confirmDialog, highlightSQL, icon, toast } from '../components.js';
 import { NODE_WIDTH, NODE_HEIGHT, setCatalog, kinds, nodeById, kindOf, editable, summary } from '../editor/model.js';
 import { sourcePicker, tableInventory } from '../editor/sources.js';
-import { attachLibrary } from "../editor/library.js";
+import { attachLibrary } from '../editor/library.js';
 import { commands } from '../editor/commands.js';
 import { createCanvas } from '../editor/canvas.js';
 import { reviewConflict } from '../editor/conflicts.js';
@@ -235,7 +235,10 @@ export async function mount(ctx) {
       }
     },
     onOpenPanel: editSelection,
-    onTap() { if (narrow.matches) navigation.scrollIntoView({ block: 'nearest' }); },
+    onTap(pointer) {
+      if (!folded.bottom && tab === 'changes') show('rows');
+      if (pointer === 'touch' && narrow.matches) navigation.scrollIntoView({ block: 'nearest' });
+    },
   });
 
   function editSelection() {
