@@ -609,3 +609,18 @@ func TestEditorAutoPreviewCapsInputAndDisplay(t *testing.T) {
 		}
 	}
 }
+
+func TestEditorSelectedStepSQL(t *testing.T) {
+	live, root := editorServer(t)
+	draft := editorDocument(filepath.Join(root, "landing", "orders"))
+	for _, node := range []string{"n_read", "n_filt", "n_sink"} {
+		response := postEditor(t, live.URL, "/api/editor/preview", map[string]any{"document": draft, "node": node, "auto": true, "view": "report"})
+		result := decodeEditor[struct {
+			StepSQL string `json:"step_sql"`
+			Steps   []any  `json:"steps"`
+		}](t, response)
+		if len(result.Steps) == 0 || !strings.Contains(result.StepSQL, "read_files") || strings.Contains(result.StepSQL, "WHERE amount > 500") != (node != "n_read") || strings.Contains(result.StepSQL, "CREATE") {
+			t.Fatalf("%s: %#v", node, result)
+		}
+	}
+}

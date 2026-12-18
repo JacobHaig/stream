@@ -269,6 +269,7 @@ export async function mount(ctx) {
     onSource: editing => openSources({ editing, mode: sourceModes.get(editing.kind) }),
     onField,
     onPreview: preview,
+    onOutput: canvas.changeOutput,
     onDelete(id) { canvas.select(id); canvas.deleteSelected(); },
     onEscape: returnToStep,
     onConnect(port) { openCommands('input', port); },
@@ -351,6 +352,17 @@ export async function mount(ctx) {
     try {
       const result = await api.post('/api/editor/validate', { document: canvas.state.doc }, { signal: validation.signal });
       if (destroyed || checking !== generation) return;
+      for (const issue of result.problems) {
+        const input = issue.input && nodeById(canvas.state.doc, issue.input);
+        if (input) issue.input = stepName(input);
+        // Only translate generated operator references. Column names,
+        // quoted values and replacement text must stay verbatim.
+        issue.message = issue.message.replace(/(materialized view|streaming table) (n_[a-zA-Z0-9_]+)\b/g,
+          (text, prefix, id) => {
+            const step = nodeById(canvas.state.doc, id);
+            return step && kindOf(step.kind)?.group === 'transform' ? stepName(step) : text;
+          });
+      }
       lastResult = result;
       canvas.setValidation(result);
       panel.show(canvas.state.selected ? nodeById(canvas.state.doc, canvas.state.selected) : null, result);
@@ -378,13 +390,15 @@ export async function mount(ctx) {
   }
 
   function showHealth(result) {
-    const wrong = result.problems.filter((problem) => problem.severity === 'error');
+    const errors = result.problems.filter(problem => problem.severity === 'error');
+    const warnings = result.problems.filter(problem => problem.severity === 'warning');
+    const wrong = errors.length ? errors : warnings;
     const waiting = Object.keys(result.nodes).filter(id => result.nodes[id].state === 'waiting');
     clear(health);
     health.hidden = !canvas.state.doc.nodes.length && !wrong.length;
-    health.className = 'badge ' + (wrong.length ? 'sem-error' : waiting.length ? 'sem-waiting' : 'sem-ok');
+    health.className = 'badge ' + (errors.length ? 'sem-error' : warnings.length ? 'sem-warning' : waiting.length ? 'sem-waiting' : 'sem-ok');
     health.append(wrong.length
-      ? `${wrong.length} problem${wrong.length === 1 ? '' : 's'}`
+      ? `${wrong.length} ${errors.length ? 'problem' : 'warning'}${wrong.length === 1 ? '' : 's'}`
       : waiting.length ? 'Waiting for input' : `${canvas.state.doc.nodes.length} valid step${canvas.state.doc.nodes.length === 1 ? '' : 's'}`);
     health.title = wrong.length
       ? wrong.map((problem) => problem.message).join('\n')
@@ -415,7 +429,10 @@ export async function mount(ctx) {
   // ---- the SQL, and the rows -----------------------------------------
 
   const sqlBox = h('pre', { class: 'ed-sql code', id: 'ed-sql' });
-  const rows = createPreview({ document: () => canvas.state.doc, label: stepName });
+  const stepSQL = h('pre', { class: 'ed-sql code', id: 'ed-step-sql' }, '-- Select a step to see its query');
+  const rows = createPreview({ document: () => canvas.state.doc, label: stepName,
+    onSQL(text) { stepSQL.innerHTML = highlightSQL(text); },
+  });
   rows.el.id = 'ed-rows';
   let tab = 'sql';
   const changes = createChanges(canvas, () => {
@@ -471,7 +488,7 @@ export async function mount(ctx) {
     event.stopPropagation();
     if (!event.repeat) changes.button.click();
   }, true);
-  const panels = { sql: sqlBox, rows: rows.el, changes: changes.el };
+  const panels = { sql: sqlBox, step: stepSQL, rows: rows.el, changes: changes.el };
   function show(next) {
     tab = next;
     setFolded('bottom', false);
@@ -485,7 +502,7 @@ export async function mount(ctx) {
     el.classList.toggle('ed-folded-bottom', shut);
     const toggle = shut ? 'Show the SQL, rows and changes' : 'Hide the SQL, rows and changes';
     bottom.append(h('div', { class: 'tabs' },
-      Object.entries({ sql: 'SQL', rows: 'Rows', changes: 'Changes' }).map(([key, title]) =>
+      Object.entries({ rows: 'Rows', step: 'Step SQL', sql: 'Pipeline SQL', changes: 'Changes' }).map(([key, title]) =>
         h('button', { class: tab === key && !shut ? 'on' : '', id: 'ed-tab-' + key, onclick: () => show(key) }, title)),
       h('span', { class: 'spacer' }),
       h('button', { class: 'btn ghost sm ed-dock-toggle', type: 'button', id: 'ed-toggle-bottom',

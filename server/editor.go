@@ -270,7 +270,14 @@ func (srv *Server) handleEditorPreview(writer http.ResponseWriter, request *http
 	case "profile":
 		writeJSON(writer, http.StatusOK, previewProfileSet(report, step, ask))
 	case "report":
-		writeJSON(writer, http.StatusOK, report)
+		query, queryErr := body.Document.StepSQL(body.Node)
+		if queryErr != nil {
+			query = "-- " + queryErr.Error()
+		}
+		writeJSON(writer, http.StatusOK, struct {
+			*inspect.Report
+			StepSQL string `json:"step_sql"`
+		}{report, query})
 	default:
 		writeJSON(writer, http.StatusOK, previewRows(report, step, ask))
 	}

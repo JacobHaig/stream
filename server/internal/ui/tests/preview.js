@@ -32,7 +32,7 @@ window.fetch = async (path, options) => {
 
 function sample(count, value) {
   const rows = Array.from({ length: count }, () => ({ values: [value], weight: 1 }));
-  return Response.json({ focus: 2, sources: [{ files: 1, rows: 100 }], steps: [{ node: 2, rows_out: count,
+  return Response.json({ step_sql: 'SELECT ' + value, focus: 2, sources: [{ files: 1, rows: 100 }], steps: [{ node: 2, rows_out: count,
     sample: { total: count, shown: count, columns: [{ name: 'cost', type: 'int' }], rows } }] });
 }
 function assert(ok, message) { if (!ok) throw Error(message); }
@@ -84,6 +84,11 @@ async function run() {
     window.scrollY === scroll && find('#ed-panel').scrollTop === panelScroll, 'Keep focus, caret and scroll');
   assert(content().includes('100 source rows') && content().includes('nothing written'), 'Show sample provenance');
   assert(find('#ed-bottom').scrollWidth <= find('#ed-bottom').clientWidth, 'Keep controls within the preview');
+  find('#ed-tab-step').click();
+  assert(find('#ed-step-sql').textContent === 'SELECT 123', 'Only show the current step query');
+  find('#ed-tab-sql').click();
+  assert(find('#ed-sql').textContent === 'SELECT cost FROM orders', 'Keep the pipeline SQL separate');
+  find('#ed-tab-rows').click();
   const limit = find('#ed-rows select');
   assert([...limit.options].map(option => option.value).join() === '5,10,100', 'Offer three row limits');
   limit.focus();

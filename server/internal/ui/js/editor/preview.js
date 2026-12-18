@@ -6,17 +6,22 @@ import { post } from '../api.js';
 import { inspector } from '../inspect.js';
 import { inputPorts, nodeById } from './model.js';
 
-export function createPreview({ document, label }) {
+export function createPreview({ document, label, onSQL }) {
   let selected = null;
   let timer;
   const limit = h('select', { class: 'sel', 'aria-label': 'Preview row limit', onchange: () => refresh() },
     [5, 10, 100].map(count => h('option', { value: count, selected: count === 10 }, count + ' rows')));
   const rows = inspector({
     draft: {
-      fetch(node, signal, auto) {
-        return post('/api/editor/preview', {
+      async fetch(node, signal, auto) {
+        const report = await post('/api/editor/preview', {
           document: document(), node, view: 'report', limit: Number(limit.value), auto: auto || undefined,
-        }, { signal });
+        }, { signal }).catch(error => {
+          if (!signal.aborted && node === selected) onSQL?.('-- ' + error.message);
+          throw error;
+        });
+        if (!signal.aborted && node === selected) onSQL?.(report.step_sql || '-- No step SQL available');
+        return report;
       },
     },
   });
@@ -29,6 +34,7 @@ export function createPreview({ document, label }) {
     clearTimeout(timer);
     const step = selected && nodeById(document(), selected);
     controls.hidden = !step;
+    onSQL?.(step ? '-- Loading step query…' : '-- Select a step to see its query');
     if (!step) return rows.invalidate();
     title.textContent = title.title = label(step) || step.id;
     const read = () => rows.setNode(step.id, inputPorts(step).length > 0, auto);
