@@ -8,6 +8,10 @@ the current state, the open work and the known problems.
 
 The current roadmap, tying every plan together: [2026-12-14-roadmap.md](2026-12-14-roadmap.md).
 
+## December 18
+
+- [Output choices and recovery requirements](2026-12-18-outputs.md)
+
 ## December 17 reviews and experiments
 
 - [Roadmap and release risks](2026-12-17-direction-review.md)
