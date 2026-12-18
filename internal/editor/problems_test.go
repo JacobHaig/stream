@@ -333,3 +333,57 @@ func TestErrorsLeavesOutWarningsAndWaiting(t *testing.T) {
 		t.Error("Errors is null in JSON when there are none")
 	}
 }
+
+// A mistake in a column step is placed on the field the person typed.
+func TestColumnStepProblems(t *testing.T) {
+	for _, test := range []struct{ step, field, value string }{
+		{"renamed", "column", "ordr"},
+		{"typed", "column", "placd"},
+		{"filled", "value", "amont"},
+		{"dropped", "columns", "rat"},
+		{"dated", "column", "placd"},
+	} {
+		document := columnChain()
+		document.Lookup(test.step).Fields[test.field] = test.value
+		result := Validate(t.Context(), document, Options{})
+		if len(result.Problems) == 0 {
+			t.Fatalf("%s.%s: no problem", test.step, test.field)
+		}
+		problem := result.Problems[0]
+		if problem.Node != test.step || problem.Field != test.field || result.Nodes[test.step].State != StateError {
+			t.Errorf("%s.%s: problem %+v", test.step, test.field, problem)
+		}
+		if len(problem.Span) == 2 && underlined(t, document, problem) != test.value || len(problem.Span) != 2 && test.field != "columns" {
+			t.Errorf("%s.%s: underlines %v", test.step, test.field, problem.Span)
+		}
+	}
+}
+
+// A column step that names its result after a column that already
+// reaches it says so at that name, as Add a column does.
+func TestValidateWarnsWhenAColumnStepTakesAName(t *testing.T) {
+	for _, test := range []struct{ step, field, value, given string }{
+		{"renamed", "name", "amount", "amount_2"},
+		{"dated", "name", "id", "id_2"},
+	} {
+		document := columnChain()
+		step := document.Lookup(test.step)
+		step.Fields[test.field] = test.value
+		// Alone, so that no later step names the column twice.
+		document.Nodes = []*Node{document.Nodes[0], step, document.Lookup("orders")}
+		document.Edges = []Edge{{"source", "rows", test.step, "rows"}, {test.step, "rows", "orders", "rows"}}
+		result := Validate(t.Context(), document, Options{})
+		if len(result.Problems) != 1 {
+			t.Fatalf("%s: want one problem, got %+v", test.step, result.Problems)
+		}
+		problem := result.Problems[0]
+		if problem.Severity != SeverityWarning || problem.Node != test.step || problem.Field != test.field ||
+			!strings.HasSuffix(problem.Message, "stores the new one as "+test.given) || problem.Suggestion == "" ||
+			underlined(t, document, problem) != test.value {
+			t.Errorf("%s: problem is %+v", test.step, problem)
+		}
+		if len(result.Errors()) != 0 || result.SQL == "" {
+			t.Errorf("%s: a warning blocks saving: %+v", test.step, result.Errors())
+		}
+	}
+}

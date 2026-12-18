@@ -19,7 +19,7 @@ func (kind *Kind) onlyCodeField() string {
 	found := ""
 	for _, field := range kind.Fields {
 		switch field.Type {
-		case FieldExpression, FieldColumns, FieldProjections, FieldAggregates:
+		case FieldExpression, FieldColumn, FieldColumns, FieldProjections, FieldAggregates:
 			if found != "" {
 				return ""
 			}
@@ -42,6 +42,11 @@ func (document *Document) sharpen(result *Result, wired map[string][]string) {
 		if node == nil {
 			continue
 		}
+		// The planner places a column named in generated text, such as
+		// * EXCEPT (c), on that text. Underline the field that named it.
+		if field := columnFieldNaming(node, problem.Column); field != "" && len(problem.Span) == 0 {
+			problem.Field, problem.Span = field, []int{0, units(node.Fields[field])}
+		}
 		text := node.Fields[problem.Field]
 		if problem.Field != "" && len(problem.Span) == 2 && problem.Span[0] == problem.Span[1] {
 			problem.Span[1] += wordUnits(text, problem.Span[0])
@@ -56,6 +61,20 @@ func (document *Document) sharpen(result *Result, wired map[string][]string) {
 			problem.Suggestion = "change this output to a materialized view, which can take rows back"
 		}
 	}
+}
+
+// columnFieldNaming returns the one-column field of a step that names
+// this column, or "".
+func columnFieldNaming(node *Node, column string) string {
+	if column == "" {
+		return ""
+	}
+	for _, field := range Kinds[node.Kind].Fields {
+		if field.Type == FieldColumn && strings.EqualFold(node.Field(field.Name), column) {
+			return field.Name
+		}
+	}
+	return ""
 }
 
 // warnRenamed warns where a step gives two columns one name. A stored
@@ -74,14 +93,17 @@ func (document *Document) warnRenamed(result *Result, wired map[string][]string)
 			}
 		}
 		switch {
-		case node.Kind == "with_column" && len(inputs) == 1 && len(state.Columns) == len(inputs[0])+1:
-			name := node.Field("name")
+		case Kinds[node.Kind].names != "" && len(inputs) == 1 && len(state.Columns) > 0:
+			// The step writes the column it names last, so a stored
+			// table gives that column another name if the name is taken.
+			field := Kinds[node.Kind].names
+			name := node.Field(field)
 			given := state.Columns[len(state.Columns)-1].Name
 			if given == name {
 				continue
 			}
 			result.Problems = append(result.Problems, Problem{Severity: SeverityWarning, Phase: PhaseBind,
-				Node: node.NodeID, Field: "name", Span: []int{0, units(node.Fields["name"])}, Column: name,
+				Node: node.NodeID, Field: field, Span: []int{0, units(node.Fields[field])}, Column: name,
 				Message:    "a column called " + name + " already reaches this step, so there are two; a table stores the new one as " + given,
 				Suggestion: "choose another name, or use SQL expressions to change " + name})
 		case node.Kind == "join" && len(inputs) == 2 && len(state.Columns) == len(inputs[0])+len(inputs[1]):
