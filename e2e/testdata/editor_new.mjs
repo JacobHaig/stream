@@ -38,7 +38,7 @@ async function call(method, params = {}) {
 async function read(expression) {
   const { result, exceptionDetails } = await call('Runtime.evaluate', {
     expression: '((find) => (' + expression + '))(selector => document.querySelector(selector))',
-    returnByValue: true,
+    returnByValue: true, awaitPromise: true,
   });
   if (exceptionDetails) throw Error(exceptionDetails.exception.description);
   return result.value;
@@ -55,12 +55,15 @@ async function wait(expression) {
 }
 
 async function click(selector) {
-  const point = await wait(`(() => {
+  // Let layout settle and wait for any toast covering the target to clear.
+  const point = await wait(`(async () => {
     const element = find(${JSON.stringify(selector)});
     if (!element?.getClientRects().length || element.disabled) return;
     element.scrollIntoView({ block: 'center', behavior: 'instant' });
+    await new Promise(requestAnimationFrame);
     const box = element.getBoundingClientRect();
-    return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    const point = { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    if (element.contains(document.elementFromPoint(point.x, point.y))) return point;
   })()`);
   for (const type of ['mousePressed', 'mouseReleased']) {
     await call('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
@@ -102,6 +105,7 @@ async function create({ pipeline, folder, table, condition }) {
   await click('#ed-save-btn');
   const failure = await wait(`find('#ed-save-btn:enabled') && find('#ed-status').innerText !== ${JSON.stringify(before)}
     && find('#ed-status').innerText`);
+  assert.match(failure, /missing_amount/);
   console.log('Save rejected:', failure);
   await assert.rejects(readFile(join(project, pipeline, pipeline + '.sql')), { code: 'ENOENT' });
   await click('#ed-health');

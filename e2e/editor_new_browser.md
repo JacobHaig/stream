@@ -39,3 +39,22 @@ service and reopening each draft worked. Both pipelines completed update
 The missing-column badge listed the available columns and focused the
 filter when clicked. The save status only said “Fix the problems before
 saving.” A first-time user had to find the badge to learn which field to fix.
+
+## Live deployment on b85c709
+
+On December 18, 2026 the race-enabled walkthrough passed three consecutive
+runs in headless Chromium at 1600 × 1000 with `-count=3 -failfast`. Each run
+started without SQL files. In the same service, both pipelines completed
+update 1 as new tables and update 2 as recomputations. The automatic samples,
+Show rows and committed table previews all matched the expected rows above.
+The saved SQL changed only at the edited filter.
+
+Save now names the invalid column and the available alternatives. For sales
+it said “Could not save. column missing_amount does not exist (columns:
+order_id, customer_id, amount)”. No SQL file appeared for either invalid draft.
+
+On the first attempt the traffic review stayed open after the automated
+Deploy click. The service logged no traffic update. The driver now waits
+for a browser frame and checks that the target is under the pointer before
+clicking. It never retries a deployment. The missed click did not recur in
+the three runs. Its exact cause is unknown.
