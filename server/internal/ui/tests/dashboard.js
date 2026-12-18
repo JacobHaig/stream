@@ -159,6 +159,34 @@ async function run() {
   pause.click();
   await until(() => content.querySelector('[data-event="501"]')?.textContent.includes('Reused sequence number'));
   check(count('[data-event]') === 500, 'Correction duplicated rows');
+  // The scheduler emits an idle status even when only next_check changed.
+  // Only actual updates should refresh history before the periodic timer.
+  const { mount } = await import('../js/pages/metrics.js');
+  let reads = 0;
+  const previousFetch = window.fetch;
+  window.fetch = async url => {
+    if (url.startsWith('/api/metrics?')) {
+      reads++;
+      return Response.json({ runtime: [{ t: new Date().toISOString(), cpu_pct: reads / 10 }] });
+    }
+    if (url.split('?')[0] === '/api/pipelines') return Response.json({ pipelines: [] });
+    return previousFetch(url);
+  };
+  const page = await mount({ setCrumbs() {}, query: new URLSearchParams() });
+  try {
+    page.onLive({ type: 'pipeline', data: { state: 'idle', name: 'ingest' } });
+    await new Promise(resolve => setTimeout(resolve, 25));
+    check(reads === 1, 'Idle check reloaded metrics history');
+    page.onLive({ type: 'update', data: { state: 'completed' } });
+    document.body.append(page.el);
+    await until(() => page.el.textContent.includes('0.20'));
+    check(reads === 2, 'Update did not reload metrics once');
+  } finally {
+    page.destroy();
+    page.el.remove();
+    window.fetch = previousFetch;
+  }
+
 }
 
 try {

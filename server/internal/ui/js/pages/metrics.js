@@ -172,6 +172,9 @@ export async function mount(ctx) {
         timer = setTimeout(() => repaint(el, paint), 300);
         return;
       }
+      // Scheduled checks advance next_check even when no update ran.
+      // The timer covers idle samples. Update events still refresh immediately.
+      if (ev.type === 'pipeline' && ev.data?.state === 'idle') return;
       live.onLive(ev);
     },
     destroy() { clearTimeout(timer); live.destroy(); },

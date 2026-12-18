@@ -283,7 +283,10 @@ function liveStatus() {
   const settle = debounce(refreshSidebar, 3000);
   api.onLive((ev) => {
     if (ev.type === 'pipeline' && ev.data && ev.data.name) setSidebarState(api.normPipelineSummary(ev.data));
-    if (ev.type !== 'metrics') { refresh(); settle(); }
+    // A known idle pipeline already updated its dot above. Its next check
+    // changing does not require two more requests for the pipeline list.
+    const idle = ev.type === 'pipeline' && ev.data?.state === 'idle' && pipelineNames.includes(ev.data.name);
+    if (ev.type !== 'metrics' && !idle) { refresh(); settle(); }
     if (current && !current.inst && ev.type !== 'metrics') current.dirty = true;
     current?.inst?.onLive?.(ev);
   });
