@@ -229,14 +229,30 @@ func projectOp(p Project, in *op) (*op, error) {
 		}
 		return &fused, nil
 	}
+	stage := &rowStage[row.Row]{fork: project, volatile: volatile, text: detail, feed: in}
+	if lower := in.mapper; lower != nil && mergeStages {
+		// A projection over a projection: one node computes the lower
+		// row and then this one from it, the same expressions over the
+		// same rows as two nodes. Its schema is this projection's
+		// schema of the lower one's.
+		stage = lower.then(o, in, stage, func(first, second func(row.Row) row.Row) func(row.Row) row.Row {
+			return func(value row.Row) row.Row { return second(first(value)) }
+		})
+		below, above := in.mapper.schema, schema
+		schema = func(inputs []*row.Schema) *row.Schema {
+			return above([]*row.Schema{below(inputs)})
+		}
+	}
+	stage.schema = schema
+	o.mapper = stage
 	o.add = func(g *gctx, ids []dataflow.NodeID) dataflow.NodeID {
-		m := dataflow.NewMap(ids[0], project())
-		if !volatile {
+		mapper := dataflow.NewMap(ids[0], stage.fork())
+		if !stage.volatile {
 			// A volatile expression (such as now()) is left on one
 			// goroutine: it gives no repeatable result anyway.
-			m.Parallel(project)
+			mapper.Parallel(stage.fork)
 		}
-		return g.node(o.explain, rowNode(m, o.inputs, schema, detail))
+		return stage.node(g, o.explain, rowNode(mapper, []*op{stage.feed}, schema, stage.text))
 	}
 	return o, nil
 }

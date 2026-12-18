@@ -403,6 +403,13 @@ func (c *compiler) compile(n Node) (*op, error) {
 		if j, ok := deref(n.Input).(Join); ok {
 			return c.joinOp(j, conjuncts(n.Cond))
 		}
+		if projection, ok := deref(n.Input).(Project); ok && mergeStages {
+			input, err := c.compile(projection.Input)
+			if err != nil {
+				return nil, err
+			}
+			return filterOverProject(n.Cond, projection, input)
+		}
 		in, err := c.compile(n.Input)
 		if err != nil {
 			return nil, err

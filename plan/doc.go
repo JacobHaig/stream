@@ -42,4 +42,16 @@
 // join, the preserved side of an outer join), and so are ON conjuncts of
 // one side where that is safe. Columns that no operator above a join reads
 // are set to NULL before the join, so its state holds less.
+//
+// A WHERE over a SELECT list is split at its ANDs too, and a conjunct that
+// reads only columns the list passes through unchanged is applied below the
+// list, so the list is computed only for the rows that pass. Nothing is
+// moved when an expression involved calls a user function, which could fail
+// on a row that would no longer reach it, or when a moved conjunct is
+// volatile, or when the list is folded into a join below it.
+//
+// Filters in a row run as one filter node, and projections in a row as one
+// map node: each row meets the same conditions and expressions, in the same
+// order, as in separate nodes, without a batch between them. The explain
+// tree keeps every operator, pointing at the node that runs it.
 package plan

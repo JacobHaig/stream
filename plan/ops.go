@@ -2,6 +2,7 @@ package plan
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
@@ -28,6 +29,13 @@ type op struct {
 	// projection to throw away is then never built. It reports whether
 	// it took the projection; the caller keeps its own node when not.
 	fuse func(pick []int) bool
+	// filter and mapper, when one is set, are the per-row work of a
+	// filter or a projection, kept so that an op of the same kind
+	// directly above can run it in its own node: two filters in a row
+	// become one filter node, two projections one map node. See
+	// rowStage.
+	filter *rowStage[bool]
+	mapper *rowStage[row.Row]
 	// provenance[i] is where output column i comes from, for lineage. nil
 	// means the op does not change its rows: column i is column i of
 	// input 0. See lineage.go.
@@ -235,16 +243,108 @@ func filterOp(in *op, cond Expr) (*op, error) {
 	o.explain = newExplain("filter", text, in.schema, in)
 	o.explain.checks = conjunctChecks(cond, in.rel)
 	o.needIn = func(need []bool) [][]bool { return [][]bool{needWith(need, cols)} }
-	keep := b.pred()
+	pred := b.pred()
+	stage := &rowStage[bool]{
+		fork:     func() func(row.Row) bool { return pred },
+		volatile: b.volatile,
+		text:     text,
+		feed:     in,
+	}
+	if lower := in.filter; lower != nil && mergeStages {
+		// A filter over a filter: one node tests the lower condition and
+		// then, for the rows it keeps, this one. That is the order and
+		// the set of rows each condition met in two nodes, so the same
+		// rows pass. The preview asks the topmost operator of a node
+		// which condition kept a row out, so this one answers for both.
+		stage = lower.then(o, in, stage, func(first, second func(row.Row) bool) func(row.Row) bool {
+			return func(value row.Row) bool { return first(value) && second(value) }
+		})
+		o.explain.checks = append(slices.Clone(in.explain.checks), o.explain.checks...)
+		stage.text = lower.text + " AND " + text
+	}
+	o.filter = stage
 	o.add = func(g *gctx, ids []dataflow.NodeID) dataflow.NodeID {
-		f := dataflow.NewFilter(ids[0], keep)
-		if !b.volatile {
+		filter := dataflow.NewFilter(ids[0], stage.fork())
+		if !stage.volatile {
 			// A bound predicate keeps no scratch state: the parts share it.
-			f.Parallel(func() func(row.Row) bool { return keep })
+			filter.Parallel(stage.fork)
 		}
-		return g.node(o.explain, rowNode(f, o.inputs, passThrough, text))
+		return stage.node(g, o.explain, rowNode(filter, []*op{stage.feed}, passThrough, stage.text))
 	}
 	return o, nil
+}
+
+// mergeStages turns on the rewrites of chains of filters and projections:
+// merging them (rowStage) and applying a WHERE below a projection
+// (filterOverProject). Only a test turns it off, to run a plan as it is
+// written beside the plan that runs.
+var mergeStages = true
+
+// rowStage is the per-row work of a filter (Out is bool: keep the row) or
+// a projection (Out is row.Row: the row it becomes), as the op that does it
+// would run it in a node of its own.
+//
+// An op of the same kind directly above takes it over with then: the two
+// become one node, which runs the lower stage on each row and then the
+// upper one on the result, the same functions on the same rows as two
+// nodes would. That saves a batch, and its copy of every change, at each
+// step of the chain. Only stateless nodes are merged, so no operator state
+// changes; but the graph has fewer nodes, and the IDs of the nodes after
+// them move.
+type rowStage[Out any] struct {
+	// fork returns a copy of the stage's function. A copy may keep
+	// scratch state, so parts of a batch that run at the same time each
+	// get their own.
+	fork func() func(row.Row) Out
+	// volatile is set when some expression in the stage gives no
+	// repeatable result (now()): the node then runs on one goroutine.
+	volatile bool
+	// text describes the node.
+	text string
+	// feed is the op whose node is the input of the stage's node: the
+	// input of the lowest op of the chain.
+	feed *op
+	// merged are the explain operators of the ops merged into this one,
+	// lowest first. They point at the node that now runs them.
+	merged []*Explain
+	// schema, for a projection, gives the schema of the node's output for
+	// the schema of its input.
+	schema func([]*row.Schema) *row.Schema
+}
+
+// then merges lower, the stage of op below, into upper, the stage of op
+// above, directly over it, and returns the merged stage: combine gets the
+// lower function and the upper one, and returns the function of one node
+// that runs both. The op below builds no node of its own any more;
+// above.inputs holds a copy of it that passes its input's node through, so
+// that the plan tree, and with it lineage, narrowing and the explain tree,
+// stays as it was.
+func (lower *rowStage[Out]) then(above, below *op, upper *rowStage[Out], combine func(first, second func(row.Row) Out) func(row.Row) Out) *rowStage[Out] {
+	merged := &rowStage[Out]{
+		fork: func() func(row.Row) Out {
+			return combine(lower.fork(), upper.fork())
+		},
+		volatile: lower.volatile || upper.volatile,
+		text:     upper.text,
+		feed:     lower.feed,
+		merged:   append(slices.Clone(lower.merged), below.explain),
+	}
+	passed := *below
+	passed.add = func(_ *gctx, ids []dataflow.NodeID) dataflow.NodeID { return ids[0] }
+	above.inputs = []*op{&passed}
+	return merged
+}
+
+// node adds the node that runs the stage, for operator explain and the ops
+// merged into it.
+func (stage *rowStage[Out]) node(graph *gctx, explain *Explain, runs dataflow.Node) dataflow.NodeID {
+	nodeID := graph.node(explain, runs)
+	if graph.record {
+		for _, merged := range stage.merged {
+			merged.NodeID = int(nodeID)
+		}
+	}
+	return nodeID
 }
 
 // conjuncts splits e at its top-level ANDs.
