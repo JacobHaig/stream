@@ -105,14 +105,19 @@ func deployDraft(t *testing.T, base, revision string, document map[string]any, s
 
 func deployUpdate(t *testing.T, srv *server.Server, result deployment) observe.Update {
 	t.Helper()
+	return deployedPipelineUpdate(t, srv, "shop", result)
+}
+
+func deployedPipelineUpdate(t *testing.T, srv *server.Server, name string, result deployment) observe.Update {
+	t.Helper()
 	updateID, err := strconv.ParseInt(result.UpdateID, 10, 64)
-	if err != nil || updateID <= 0 || result.Pipeline != "shop" || result.Path != "shop/shop.sql" || result.Revision == "" {
+	if err != nil || updateID <= 0 || result.Pipeline != name || result.Path != name+"/"+name+".sql" || result.Revision == "" {
 		t.Fatalf("response: %+v", result)
 	}
 	var update observe.Update
 	waitFor(t, "deployed update", func() bool {
 		var found bool
-		update, found = srv.Recorder().Update("shop", updateID)
+		update, found = srv.Recorder().Update(name, updateID)
 		return found && update.Ended != nil
 	})
 	if update.Cause != observe.CauseManual || update.Reason != "deploy revision "+result.Revision {

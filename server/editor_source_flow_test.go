@@ -64,9 +64,13 @@ func catalogFlow(t *testing.T, lookup bool) {
 	if response.StatusCode != http.StatusOK || result.Revision == "" {
 		t.Fatalf("save: %+v", result)
 	}
+	created := deployDraft(t, address, result.Revision, document, http.StatusOK)
+	if update := deployedPipelineUpdate(t, srv, "report", created); update.State != observe.UpdateCompleted || update.RowsAdded != 2 {
+		t.Fatalf("live catalog deployment: %+v", update)
+	}
 	stop()
 	loaded, revision, err := (editor.Project{Root: cfg.Dir}).Load("report")
-	if err != nil || revision != result.Revision || len(loaded.Nodes) != nodes {
+	if err != nil || revision != created.Revision || len(loaded.Nodes) != nodes {
 		t.Fatalf("reload: %+v %s %v", loaded, revision, err)
 	}
 	fresh, err := config.Discover(cfg.Dir)
