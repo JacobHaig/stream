@@ -370,6 +370,15 @@ add a year column. Invalid conversions stop the update. Renaming, casting,
 filling or cleaning a column moves it to the end. For a particular output
 order, finish with **Pick columns**.
 
+The deployed pipeline uses the SQL planner. Consecutive filters can run
+in one node, as can consecutive projections. A filter on unchanged input
+columns can run before a calculation when that preserves its meaning and
+errors. The planner keeps filters on computed values after the calculation.
+This optimization takes place in the engine. It does not promise fewer
+bytes read from Kafka or storage. Combining steps can change node numbers.
+If an older checkpoint no longer matches, preserve the input history before
+the requested full refresh.
+
 Selecting a step shows ten rows by default. Choose 5, 10 or 100 in the
 preview. **Step SQL** shows the query through that step. **Pipeline SQL**
 shows all outputs. On desktop the arrows next to the tabs move through
