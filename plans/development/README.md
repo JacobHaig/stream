@@ -10,6 +10,7 @@ The current roadmap, tying every plan together: [2026-12-14-roadmap.md](2026-12-
 
 ## December 18
 
+- [25 extreme workloads for long-running deployments](2026-12-18-extreme-benchmarks.md)
 - [Output choices and recovery requirements](2026-12-18-outputs.md)
 
 ## December 17 reviews and experiments
