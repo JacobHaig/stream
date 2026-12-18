@@ -11,6 +11,25 @@ of idle polling, scheduling, monitoring, retained state and recovery. Track
 each experiment in a PR and put raw samples in `bench/results/<date>-<id>/`.
 Link its report here once measured. Use the same IDs on subsequent runs.
 
+## Safe defaults for future runs
+
+Keep all 25 targets on the list. Start with small fixtures on a developer
+machine. Full-scale runs are opt-in. Defer a case if the harness cannot
+bound its resource use or the required infrastructure is unavailable.
+
+- Before generating data, budget for inputs, outputs, checkpoints, spill,
+  logs and temporary copies. Check free space on each affected volume and
+  reserve room for the operating system and other work.
+- Use a quota on disposable storage for large writes. Stop generation and
+  workers before the reserve is reached. Include file counts in the budget
+  because millions of tiny files can exhaust filesystem resources.
+- Stream generated input for parser tests. Record which disk operations
+  this skips. Use a small isolated volume to simulate disk-full failures.
+  Never fill the host drive to test recovery.
+- Keep reports and checksums. Clean up only the scratch data created by
+  that run, including after cancellation. Record the largest scale actually
+  tested and why a run stopped.
+
 ## Workload inventory
 
 | ID | Exercise | Potential bottleneck and primary measurement | Correctness check |
