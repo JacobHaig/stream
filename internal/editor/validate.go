@@ -198,6 +198,10 @@ func Validate(ctx context.Context, document *Document, options Options) *Result 
 				}
 				if kind := Kinds[document.Lookup(problem.Node).Kind]; problem.Field == "" && kind.Group == GroupSource {
 					problem.Field = kind.Fields[0].Name
+				} else if problem.Field == "" {
+					// The rest of a step's statement is generated, so an
+					// error without a position is about what was typed.
+					problem.Field = kind.onlyCodeField()
 				}
 			}
 			result.Problems = append(result.Problems, problem)
@@ -212,6 +216,7 @@ func Validate(ctx context.Context, document *Document, options Options) *Result 
 		}
 		state.FieldTypes = fieldTypes(node, state)
 	}
+	document.sharpen(result, wired)
 
 	// Never present a partial file as the SQL that Save would write.
 	if len(result.Problems) == 0 && len(document.Sinks()) > 0 {

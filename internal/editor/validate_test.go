@@ -179,6 +179,9 @@ func TestValidateRefusesAStreamingTableOverAnAggregate(t *testing.T) {
 	if !strings.Contains(result.Problems[0].Message, "append-only") {
 		t.Errorf("message is %q", result.Problems[0].Message)
 	}
+	if !strings.Contains(result.Problems[0].Suggestion, "materialized view") {
+		t.Errorf("suggestion is %q", result.Problems[0].Suggestion)
+	}
 }
 
 func TestCompactSQLCompiles(t *testing.T) {
