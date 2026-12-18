@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 )
 
@@ -69,6 +70,10 @@ var dirRetryPause = racePause
 //     listed).
 //   - Delete removes directories that become empty.
 type Local struct {
+	// Writers may place siblings concurrently. Keep directory pruning
+	// out of the interval from creating the parent through syncing it.
+	// Other processes and bucket handles still need the retries in place.
+	parents           sync.RWMutex
 	root              string
 	caseInsensitive   bool
 	normalizesUnicode bool
@@ -539,6 +544,8 @@ func (l *Local) Put(ctx context.Context, key string, r io.Reader) error {
 		os.Remove(tmp)
 		return fmt.Errorf("storage: local put %q: %w", key, err)
 	}
+	l.parents.RLock()
+	defer l.parents.RUnlock()
 	if err := l.place(tmp, p, false, mode); err != nil {
 		os.Remove(tmp)
 		return l.wrapPlaceErr(key, err)
@@ -573,6 +580,8 @@ func (l *Local) PutIfAbsent(ctx context.Context, key string, r io.Reader) error 
 		return fmt.Errorf("storage: local put %q: %w", key, err)
 	}
 
+	l.parents.RLock()
+	defer l.parents.RUnlock()
 	err = l.place(tmp, p, true, mode)
 	if errors.Is(err, errLinkUnsupported) {
 		err = l.copyExclusive(tmp, p, mode)
@@ -639,6 +648,8 @@ func (l *Local) Delete(ctx context.Context, key string) error {
 	if err := os.Remove(p); err != nil && !isNotExist(err) {
 		return l.wrapErr("delete", key, err)
 	}
+	l.parents.Lock()
+	defer l.parents.Unlock()
 	for dir := filepath.Dir(p); dir != l.root && strings.HasPrefix(dir, l.root); dir = filepath.Dir(dir) {
 		if os.Remove(dir) != nil {
 			break // not empty, or already gone
