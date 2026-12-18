@@ -228,3 +228,23 @@ func TestColumnStepQuoting(t *testing.T) {
 		}
 	}
 }
+
+// A typed field that ends in a line comment, in the middle of a line,
+// cannot swallow what the editor writes after it.
+func TestTrailingCommentEndsItsLine(t *testing.T) {
+	document := demo(landing(t))
+	document.Lookup("n_with").Fields["expression"] = "amount * rate -- in dollars"
+	result := Validate(t.Context(), document, Options{})
+	if len(result.Problems) != 0 || columnText(result.Nodes["n_with"].Columns) != "nodeID:int country:string amount:int rate:float amount_usd:float" {
+		t.Fatalf("columns %+v, problems %+v", result.Nodes["n_with"].Columns, result.Problems)
+	}
+	reopened, err := FromSQL("shop", result.SQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range reopened.Nodes {
+		if step.Kind == "with_column" && (step.Field("name") != "amount_usd" || step.Field("expression") != "amount * rate") {
+			t.Errorf("reopened as %+v", step)
+		}
+	}
+}

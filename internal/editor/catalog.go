@@ -279,7 +279,7 @@ func init() {
 		names:   "name",
 		Build: func(node *Node, inputs []relation) relation {
 			out := inputs[0].open(true)
-			out.items = joinText(plain("*, "), typed(node, "expression"), plain(" AS "),
+			out.items = joinText(plain("*, "), inlineExpression(node, "expression"), plain(" AS "),
 				identField(node, "name"))
 			return out
 		},
