@@ -112,4 +112,4 @@ verification outside timed intervals and record their own resource use.
 
 | Case and scale | Baseline and candidate | Median and range | Work and errors | Limiter | Verdict and evidence |
 |---|---|---|---|---|---|
-| Pending first run | — | — | — | — | — |
+| [01](../../bench/results/2026-12-18-01/REPORT.md), shared folder, 10 to 10,000 | `62856c8`, one exploratory run per size, no candidate | 1,000 passes with 0.87 idle cores and 18.0s p99. 10,000 fails | 10,000: thread limit crash, failed first updates, lost lease | Event log read for each pipeline every second. No limit on concurrent updates | Exploratory. Raw data in `results.jsonl` and `diag-*.jsonl` |

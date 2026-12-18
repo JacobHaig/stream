@@ -1,0 +1,7 @@
+layout shared, interval 10s, idle 30 intervals, 10 cpus, GOMAXPROCS 10
+pipelines   add ms ready ms  first ms | cpu/wall    checks  expected  cpu/chk  dir reads  worst ms |   p50 ms   p99 ms  last ms   miss | peak MiB result
+       10        2       20       123 |    0.007       300       300   7155µs        700      4983 |     5129     5130     5130      0 |       30 ok
+      100       14       32       844 |    0.053      3000      3000   5337µs       6991      5030 |     6141     6230     6235      0 |       71 ok
+     1000      107      171     15005 |    0.868     29620     30000   8791µs      69386     10001 |    16998    18027    18050      0 |      482 ok
+    10000     2592     4372    550557 |    0.000         0         0      0µs          0         0 |        -        -        -      0 |     2405 stopped in first commits: 9996 first updates failed and 0 did not finish (of 10000)
+largest size that finished: 1000; stopped: size 10000: 9996 first updates failed and 0 did not finish (of 10000) (phase first commits)

@@ -1,0 +1,8 @@
+layout shared, interval 10s, idle 3 intervals, 10 cpus, GOMAXPROCS 10
+pipelines   add ms ready ms  first ms | cpu/wall    checks  expected  cpu/chk  dir reads  worst ms |   p50 ms   p99 ms  last ms   miss | peak MiB result
+runtime: failed to create new OS thread
+    10000        0        0         0 |    0.000         0         0      0µs          0         0 |        -        -        -      0 |        0 stopped in : the child process gave no result (exit status 1)
+largest size that finished: 0; stopped: size 10000: the child process gave no result (exit status 1) (phase )
+ the child process gave no result (exit status 1)
+
+[exited with code 0]
