@@ -86,8 +86,9 @@ function presets(available, add, columns) {
   const date = input => columnName(dates(input)[0] || { name: 'start_date' });
   function number(input) {
     const numeric = input.filter(column => /^(float|double|real|int|bigint|long|integer)$/i.test(column.type));
-    return columnName(numeric.find(column => /^(float|double|real)$/i.test(column.type)) ||
-      numeric.find(column => !/(^|_)id$/i.test(column.name)) || numeric[0] || { name: 'amount' });
+    const values = numeric.filter(column => !/(^|[ _])(id|year|month|day|hour|minute|second)$/i.test(column.name));
+    return columnName(values.find(column => /^(float|double|real)$/i.test(column.type)) ||
+      values[0] || numeric[0] || { name: 'amount' });
   }
 
   computed('fill_missing', 'Flag missing', 'Add a conditional flag with CASE for null values.', 'is_missing',

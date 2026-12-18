@@ -105,6 +105,10 @@ function run() {
   query('round number');
   key(search, 'Enter');
   check(actions.at(-1).fields.expression === 'round(`cost``price`, 2)', 'Use current selection and quote its name');
+  columns = [{ name: 'sale_year', type: 'bigint' }, { name: 'price', type: 'bigint' }];
+  query('double value');
+  key(search, 'Enter');
+  check(actions.at(-1).fields.expression === 'price * 2', 'Prefer measures to calendar parts');
   columns = [];
   for (const button of buttons) button.click();
   check(actions.slice(-12).every(step => Object.values(step.fields).every(value => value && !value.includes('undefined'))),
