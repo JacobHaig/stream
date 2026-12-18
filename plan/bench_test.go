@@ -97,3 +97,29 @@ func BenchmarkEquiJoin(b *testing.B) {
 		}
 	})
 }
+
+// BenchmarkChainedSteps runs chains of editor steps as the compiler plans
+// them (merged) and as they are written (written), one node per operator.
+func BenchmarkChainedSteps(b *testing.B) {
+	source := Scan{Source: benchSrc}
+	withGross := Project{Input: source, Items: []Item{{Star: true}, {Expr: Mul(C("amount"), V(1.21)), Name: "gross"}}}
+	chains := []struct {
+		name  string
+		query Node
+	}{
+		{"filters", Filter{Input: Filter{Input: Filter{Input: source, Cond: Gt(C("amount"), V(10))},
+			Cond: Ne(C("kind"), V("refund"))}, Cond: IsNotNull(C("note"))}},
+		{"projections", Project{Input: withGross, Items: []Item{{Star: true}, {Expr: Sub(C("gross"), C("amount")), Name: "tax"}}}},
+		{"where_over_column", Filter{Input: withGross, Cond: Eq(C("kind"), V("buy"))}},
+	}
+	for _, chain := range chains {
+		b.Run(chain.name+"/merged", func(b *testing.B) {
+			b.ReportAllocs()
+			runBench(b, chain.query, nil)
+		})
+		b.Run(chain.name+"/written", func(b *testing.B) {
+			b.ReportAllocs()
+			withoutMerging(func() { runBench(b, chain.query, nil) })
+		})
+	}
+}
