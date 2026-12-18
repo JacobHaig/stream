@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const [, , base, profile, project, phase] = process.argv;
+const [, , base, profile, project] = process.argv;
 assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
 assert(Number(new URL(base).port) > 8081 && profile && project);
 const browser = spawn(process.env.STREAM_CHROMIUM, [
@@ -54,13 +54,13 @@ async function wait(expression) {
   throw Error(expression + '\n' + await read('document.body.innerText'));
 }
 
-async function click(selector, fraction = 0.5) {
+async function click(selector) {
   const point = await wait(`(() => {
     const element = find(${JSON.stringify(selector)});
     if (!element?.getClientRects().length || element.disabled) return;
     element.scrollIntoView({ block: 'center', behavior: 'instant' });
     const box = element.getBoundingClientRect();
-    return { x: box.left + box.width * ${fraction}, y: box.top + box.height / 2 };
+    return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
   })()`);
   for (const type of ['mousePressed', 'mouseReleased']) {
     await call('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
@@ -92,16 +92,17 @@ async function create({ pipeline, folder, table, condition }) {
   await click(`.ed-folder-item[data-path="${folder}"]`);
   await click('#ed-folder-use');
   await click('.ed-tool[data-kind=filter]');
-  await click('#ed-canvas', 0.77);
   await fill('#ed-field-condition', 'missing_amount > 0');
   await click('.ed-tool[data-kind=materialized_view]');
-  await click('#ed-canvas', 0.15);
   await fill('#ed-field-name', table);
   await click('#ed-tidy-btn');
   await wait("find('#ed-health')?.title.includes('missing_amount')");
   console.log(pipeline, await read("find('#ed-health').title"));
+  const before = await read("find('#ed-status').innerText");
   await click('#ed-save-btn');
-  await wait("find('#ed-status').innerText.includes('Fix')");
+  const failure = await wait(`find('#ed-save-btn:enabled') && find('#ed-status').innerText !== ${JSON.stringify(before)}
+    && find('#ed-status').innerText`);
+  console.log('Save rejected:', failure);
   await assert.rejects(readFile(join(project, pipeline, pipeline + '.sql')), { code: 'ENOENT' });
   await click('#ed-health');
   await wait("find('#ed-field-condition:focus')");
@@ -122,12 +123,15 @@ async function inspectRows(selector, expected, draft) {
   })()`);
   assert.deepEqual([...columns].sort(), [...new Set(expected.flatMap(Object.keys))].sort());
   assert.deepEqual(rows.sort(), expected.map(row => columns.map(name => String(row[name] ?? null))).sort());
-  console.log(draft ? 'Preview' : 'Committed', columns, rows);
+  if (!draft) console.log('Committed', columns, rows);
 }
 
 async function preview(kind, expected) {
   await click('#ed-fit-btn');
   await click(`.ed-node[data-kind=${kind}]`);
+  // Read the automatic sample on selection, then request a fresh one.
+  await wait("find('.insp-prov')?.innerText.includes('nothing written')");
+  await inspectRows('.insp-body table', expected, true);
   await click('#ed-preview-btn');
   await wait("find('.insp-prov')?.innerText.includes('nothing written')");
   await inspectRows('.insp-body table', expected, true);
@@ -142,19 +146,17 @@ async function deploy({ pipeline, table }, output, decision) {
   await click('#ed-check-btn');
   await wait(`find('#ed-changes .dec-${decision}')`);
   await click('#ed-deploy-btn:enabled');
-  if (phase === 'create') {
-    const message = await wait("find('#ed-changes .ed-breaking')?.innerText");
-    console.log(message);
-    assert.match(message, /requires a running SQL pipeline/);
-    return;
-  }
-  await wait("find('#ed-changes')?.innerText.includes('Completed')");
+  const result = await wait("find('#ed-changes .ed-breaking')?.innerText || (find('#ed-changes')?.innerText.includes('Completed') && 'Completed')");
+  assert.equal(result, 'Completed');
   const link = `#ed-changes a[href^="#/update/${pipeline}/"]`;
-  console.log(await read(`find('${link}').hash`), decision);
+  const update = await wait(`find('${link}')?.hash`);
+  console.log(update, decision);
   await click(link);
   await click(`a[href="#/table/${pipeline}/${table}"]`);
+  await wait("find('.tabs button:nth-child(2)')?.innerText === 'Data preview'");
   await click('.tabs button:nth-child(2)');
   await inspectRows('.preview-grid table', output, false);
+  return BigInt(update.split('/').pop());
 }
 
 async function workflow(test) {
@@ -162,17 +164,15 @@ async function workflow(test) {
   const input = (await readFile(join(project, folder, 'data.json'), 'utf8')).trim().split('\n').map(JSON.parse);
   const output = input.filter(keep);
   await click('a[href="#/editor"]');
-  if (phase === 'create') {
-    await create(test);
-    await preview('read_files', input);
-    await preview('materialized_view', output);
-    await click('#ed-save-btn');
-    await wait(`find('#ed-status').innerText.includes('Saved ${pipeline}/${pipeline}.sql')`);
-  } else {
-    await reopen(pipeline);
-  }
-  await deploy(test, output, 'new');
-  if (phase === 'create') return;
+  await create(test);
+  await preview('read_files', input);
+  await preview('materialized_view', output);
+  await click('#ed-save-btn');
+  await wait(`find('#ed-status').innerText.includes('Saved ${pipeline}/${pipeline}.sql')`);
+  const sqlPath = join(project, pipeline, pipeline + '.sql');
+  const saved = await readFile(sqlPath, 'utf8');
+  assert(saved.includes(test.condition), saved);
+  const first = await deploy(test, output, 'new');
 
   await click('a[href="#/editor"]');
   await reopen(pipeline);
@@ -183,7 +183,9 @@ async function workflow(test) {
   await wait("find('#ed-health').textContent === '3 valid steps'");
   const revised = input.filter(test.revised);
   await preview('materialized_view', revised);
-  await deploy(test, revised, 'recompute');
+  const next = await deploy(test, revised, 'recompute');
+  assert(next > first, 'replacement must link to a new update');
+  assert.equal(await readFile(sqlPath, 'utf8'), saved.replace(test.condition, test.edit));
 }
 
 try {
