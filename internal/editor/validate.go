@@ -281,6 +281,15 @@ func (document *Document) check(result *Result) {
 				}
 			}
 		}
+		if !unfinished[node.NodeID] {
+			for _, problem := range duplicateNames(node) {
+				result.Problems = append(result.Problems, problem)
+				unfinished[node.NodeID] = true
+				if state := result.Nodes[node.NodeID]; state != nil {
+					state.State = StateError
+				}
+			}
+		}
 		for index, port := range kind.Inputs {
 			if wired[node.NodeID][index] == "" {
 				result.Problems = append(result.Problems, Problem{Severity: SeverityError, Phase: PhaseDocument,

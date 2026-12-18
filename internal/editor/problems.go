@@ -147,3 +147,57 @@ func byteOffset(text string, position int) int {
 	}
 	return -1
 }
+
+// duplicateNames finds two columns with one name in a step's own lists.
+// The planner would quietly call the second one name_2, which nobody asked
+// for and which makes a later step's reference ambiguous.
+func duplicateNames(node *Node) []Problem {
+	var fields []string
+	hint := "give one of them another name with AS"
+	switch node.Kind {
+	case "select":
+		fields, hint = []string{"columns"}, "pick each column once"
+	case "project":
+		fields = []string{"projections"}
+	case "aggregate":
+		fields = []string{"keys", "aggregates"}
+	default:
+		return nil
+	}
+	seen := map[string]string{} // a name, and the field it was first seen in
+	var problems []Problem
+	for _, fieldName := range fields {
+		value := node.Fields[fieldName]
+		tokens, err := lexer.Tokenize(fieldName, value)
+		if err != nil {
+			return nil
+		}
+		items, err := listItems(fieldName, value, tokens)
+		if err != nil {
+			return nil
+		}
+		for _, entry := range items {
+			name := entry.item.Alias
+			if name == nil {
+				column, isColumn := entry.item.Expr.(*ast.ColumnRef)
+				if !isColumn || len(column.Parts) == 0 {
+					continue
+				}
+				name = column.Parts[len(column.Parts)-1]
+			}
+			first, repeated := seen[name.Name]
+			if !repeated {
+				seen[name.Name] = fieldName
+				continue
+			}
+			start := units(value[:entry.start+name.NamePos.Offset])
+			problem := Problem{Severity: SeverityError, Phase: PhaseDocument, Node: node.NodeID, Field: fieldName,
+				Span: []int{start, start + wordUnits(value, start)}, Message: "two columns are called " + name.Name, Suggestion: hint}
+			if node.Kind == "aggregate" && first == "keys" {
+				problem.Suggestion = "give the total another name with AS"
+			}
+			problems = append(problems, problem)
+		}
+	}
+	return problems
+}

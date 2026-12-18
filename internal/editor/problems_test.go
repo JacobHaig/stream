@@ -115,6 +115,64 @@ func TestValidateRefusesAnAggregateInARowByRowField(t *testing.T) {
 	}
 }
 
+// Two columns with one name in a step's own list would quietly become
+// name and name_2, and the next step that reads the name would fail with
+// a complaint about ambiguity that names no step the person knows.
+func TestValidateFindsTwoColumnsWithOneName(t *testing.T) {
+	folder := landing(t)
+	for _, step := range []struct {
+		name, kind  string
+		fields      map[string]string
+		field, want string
+		suggestion  string
+	}{
+		{"picked twice", "select", map[string]string{"columns": "country, amount, country"},
+			"columns", "country", "pick each column once"},
+		{"renamed onto a column", "project", map[string]string{"projections": "country, amount, amount * rate AS amount"},
+			"projections", "amount", "give one of them another name with AS"},
+		{"a total named like its key", "aggregate", map[string]string{"keys": "country", "aggregates": "sum(amount) AS country"},
+			"aggregates", "country", "give the total another name with AS"},
+		{"two totals with one name", "aggregate", map[string]string{"keys": "country", "aggregates": "sum(amount) AS total, count(*) AS total"},
+			"aggregates", "total", "give one of them another name with AS"},
+	} {
+		document := demo(folder)
+		step.fields["name"], step.fields["expression"] = "", ""
+		node := document.Lookup("n_with")
+		node.Kind, node.Fields = step.kind, step.fields
+		delete(node.Fields, "name")
+		delete(node.Fields, "expression")
+		document.Lookup("n_aggr").Fields["aggregates"] = "count(*) AS orders"
+		result := Validate(t.Context(), document, Options{Storage: t.TempDir()})
+		if len(result.Problems) != 1 {
+			t.Fatalf("%s: want one problem, got %+v", step.name, result.Problems)
+		}
+		problem := result.Problems[0]
+		if problem.Node != "n_with" || problem.Field != step.field || problem.Severity != SeverityError {
+			t.Errorf("%s: problem is %+v", step.name, problem)
+		}
+		if problem.Message != "two columns are called "+step.want || problem.Suggestion != step.suggestion {
+			t.Errorf("%s: problem says %q, suggests %q", step.name, problem.Message, problem.Suggestion)
+		}
+		// The second one is underlined: the first is the one kept.
+		text := node.Fields[step.field]
+		if got := underlined(t, document, problem); got != step.want || problem.Span[0] != strings.LastIndex(text, step.want) {
+			t.Errorf("%s: span %v covers %q", step.name, problem.Span, got)
+		}
+		if state := result.Nodes["n_aggr"]; state.State != StateBlocked || state.BlockedBy != "n_with" {
+			t.Errorf("%s: the next step is %+v, want blocked by n_with", step.name, state)
+		}
+	}
+	// One name in two cases is two columns, and a qualified name counts
+	// by its last part only when it is the output name.
+	document := demo(folder)
+	node := document.Lookup("n_with")
+	node.Kind, node.Fields = "project", map[string]string{"projections": "country, amount AS Country, amount * 2"}
+	document.Lookup("n_aggr").Fields["aggregates"] = "count(*) AS orders"
+	if result := Validate(t.Context(), document, Options{Storage: t.TempDir()}); len(result.Problems) != 0 {
+		t.Errorf("distinct names are refused: %+v", result.Problems)
+	}
+}
+
 // A join condition written with the wrong name for an input, such as l or
 // orders, gets the right one offered when the column tells which input.
 func TestValidateSuggestsTheJoinInput(t *testing.T) {
