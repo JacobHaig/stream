@@ -327,25 +327,64 @@ reports each change’s commit epoch through the last pipeline checkpoint.
 History can expire after cleanup. A full refresh starts a new history.
 Use `--limit 0` only when all changes fit in memory.
 
-In the dashboard editor, open **Commands** (Ctrl+K) to add or find a step.
-Select a filter, change its condition and choose **Show rows**. Open
-**Compare** to see the input and output from the same sample. The preview
-writes nothing. By default it reads up to eight whole files and 8 MiB per
-source folder and feeds up to 2,000 rows per source into the graph. A join
-can produce more rows than it reads.
+### Build and run a pipeline in the editor
 
-Choose **Check changes** to review the draft.
-The Changes tab lists what the engine would do for each output compared
-with the latest committed checkpoint. Select a table name to find its
-step on the canvas. Editing the draft clears the result. Checking leaves
-the project and running service unchanged. **Save as SQL** writes the
-project files. Restart the service to load a save made this way.
+Start `stream serve DIR` in a project directory. An empty folder works
+for a first pipeline. Open **Editor**, enter a name such as
+`regional_sales` and choose **Open canvas**.
 
-For a running SQL pipeline with a repeating trigger and one editable
-file named `name/name.sql`, choose **Deploy** after checking the draft.
-The service checks the revision again, writes the SQL, replaces the running
-definition and requests an update. Follow the linked update to see whether
-it completed. A failed update leaves the new definition in place.
+1. Choose **Add source**. To try this without credentials, use a manual
+   table with the CSV below. Select the source to see its rows.
+2. Click **Filter** and enter `amount >= 100`. Select the filter and check that
+   only Oslo and Lima remain. Choose **SQL expressions** and enter
+   `city, amount * 2 AS doubled`. Expect 240 and 300.
+3. Connect a **Materialized view** named `sales_by_city`. Use a view
+   when an answer can change, for example after a join or a correction.
+   A streaming table is for an append-only result.
+4. **Save as SQL** writes the project file. **Review & deploy** (Ctrl+Enter)
+   compares the draft with committed tables. Check the affected outputs,
+   then choose **Deploy** to install the definition and start an update.
+   Open the numbered update for its result or **View pipeline** for the
+   dashboard. A failed update leaves the deployed definition in place.
+5. Choose **Edit pipeline** on the dashboard. Change the filter to
+   `amount >= 140`, review and deploy again. After the update the view
+   should contain only Lima.
+
+```csv
+city,amount
+Oslo,120
+Berlin,80
+Lima,150
+```
+
+Use **Find steps** to search the palette. Open **Presets** to start from
+an editable join, a missing-value check, text combination, rounding or
+date arithmetic. Select the input first so the example can use its columns.
+Check the suggested names and join keys before deploying. The preset
+uses example names when the input lacks a matching type.
+
+Selecting a step shows ten rows by default. Choose 5, 10 or 100 in the
+preview. **Step SQL** shows the query through that step. **Pipeline SQL**
+shows all outputs.
+Automatic samples use up to 100 input rows per source. **Read again**
+uses the larger manual budget of up to 2,000 input rows per source.
+File previews also use up to eight files and 8 MiB per source folder.
+**Compare** shows input and output from the same sample. Sampling writes
+nothing. Joins can produce more rows than they read. A sample can miss
+matches and cannot establish the final result of a join or an aggregate.
+
+Choose **Expand** beside a SQL field for a larger editor. Insert a column
+or function and watch the sample change as you type. **Apply** puts the
+edit on the canvas as one undo step. **Cancel** leaves the original field
+alone. **Commands** (Ctrl+K) finds steps and actions. Edits invalidate the last
+deployment review. Saving alone leaves the running definition unchanged.
+On restart the service loads the saved SQL. Projects using folder discovery
+can register a new single-file pipeline at deployment. Projects with an
+explicit `pipelines` list must add the new file to that configuration and
+restart. A live replacement requires a repeatable trigger and a supported
+SQL file at `name/name.sql`. If the engine reserves memory shares at
+startup, save and restart to add another pipeline. Deploy never requests
+a destructive full refresh.
 
 If another tab saved first, choose **Compare edits**. Independent step
 edits combine automatically. For each conflicting step, choose **Keep

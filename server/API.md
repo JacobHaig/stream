@@ -57,6 +57,7 @@ Conventions:
 | Method and path | Returns (Go type) |
 |---|---|
 | `GET /api/info` | `ServerInfo` |
+| `GET /api/compute` | Serving process and CPU capacity |
 | `GET /api/pipelines` | `PipelineList`: every pipeline plus the links between pipelines |
 | `GET /api/pipelines/{p}` | `PipelineDetail`: graph, sources, config |
 | `GET /api/pipelines/{p}/updates?before=&limit=` | `UpdateList`, newest first, without flows (limit default 50, max 500) |
@@ -93,6 +94,16 @@ Conventions:
 | `GET /healthz` | `200 ok` while the process serves |
 | `GET /readyz` | `200 ready`, or `503` with the reason: checkpoints not loaded yet, or a pipeline failing |
 | `GET /` and other paths | the dashboard (`server/internal/ui`), `index.html` for client routes |
+
+## GET /api/compute
+
+This read uses the same authentication as `/api/info`. It describes the
+process that answered, including `now`, `os`, `arch`, `logical_cpus`,
+`gomaxprocs`, `goroutines`, `gc_cycles`, `heap_bytes` and `mapped_bytes`.
+The last figure includes space the Go runtime reserved. It does not
+measure physical RAM or process RSS. Optional `memory_limit_bytes` is the
+Go runtime soft target. Optional `engine_limit_bytes` is the configured
+pipeline memory target from the project.
 
 ## GET /api/info
 
@@ -746,6 +757,36 @@ whole `inspect.Report`). `node` is the step's id in the document, and the
 answer carries that id back, not the operator number the planner gave it.
 Nothing is written: the document is copied with its sources capped, and one
 epoch is computed in memory and dropped.
+
+The report includes `step_sql`, the SELECT feeding the chosen step,
+with its upstream transformations folded in. This is a read-only view
+of the query. Use the saved SQL for the complete pipeline definition.
+
+Use `"auto": true` for a selection or edit. This caps the input at 100
+rows per source and requests cancellation after ten seconds. `limit` sets
+the displayed row count. Omit `auto` for an explicit larger sample.
+Intermediate results, especially joins, can exceed the input row count.
+
+### Saving and deploying editor pipelines
+
+`GET /api/editor/catalog` returns `editable`, the `deploy_targets` map of
+eligible names, `live_pipelines` and `discover`. When discovery is enabled,
+a new project folder can join the service using its default trigger and
+settings. A configured pipeline list remains authoritative.
+
+Send `document` and `base_revision` to `POST /api/editor/save`. Use an
+empty base for a new SQL file. The returned `revision` identifies the saved
+file and layout. Save does not start an update. Check the document with
+`POST /api/editor/changes` and review the decisions before sending it and
+its saved base revision to `POST /api/editor/deploy`. The response includes
+the new revision and a decimal string `update_id`. Keep the string intact
+when reading `GET /api/pipelines/{pipeline}/updates/{update_id}`.
+Acceptance starts an update whose final outcome is reported separately.
+
+A 412 means the saved revision changed. Reload or compare edits before
+retrying. A 409 means the server refused the change. Read the error before
+retrying. A refused deployment preserves the previous live definition.
+A separate earlier save remains on disk.
 
 ### GET /api/inspect/{p}/tap (SSE)
 
