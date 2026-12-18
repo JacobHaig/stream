@@ -142,9 +142,7 @@ func (service *Service) Create(ctx context.Context, name string, trigger Trigger
 	if err := events.Sync(load); err != nil {
 		service.cfg.log.Warn("schedule: read the event log", "error", err)
 	}
-	if _, open := service.rec.CurrentSummary(name); open {
-		service.rec.Cancel(name, observe.UpdateCanceled, "the service stopped before this update finished")
-	}
+	service.rec.CloseInterrupted("the service stopped before this update finished", name)
 	if checkpoint, err := engine.ReadCheckpoint(load, service.cfg.checkpoints, name); err == nil {
 		service.setStateBytes(next, checkpoint)
 	}

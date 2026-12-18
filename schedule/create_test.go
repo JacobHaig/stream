@@ -365,3 +365,26 @@ func TestCreateManyAtOnce(t *testing.T) {
 		t.Errorf("Names = %v", names)
 	}
 }
+
+func TestCreateClosesInterruptedUpdate(t *testing.T) {
+	lake := newLake(t)
+	lake.drop(t, 2)
+	first := start(t, lake, func(ctx context.Context, service *schedule.Service) {
+		mustAdd(t, ctx, service, lake.ingest(), schedule.Every(time.Hour))
+	})
+	first.waitUpdate("ingest", func(update *observe.Update) bool { return update.State == observe.UpdateCompleted }, "startup")
+	first.shutdown()
+	lastEvent := crashedRun(t, lake.checkpoints, "ingest")
+
+	second := start(t, lake, func(context.Context, *schedule.Service) {})
+	updateID := createIdle(t, second.svc, "ingest", schedule.Manual(), revision(lake.ingest(), "r2"))
+	second.waitUpdate("ingest", func(update *observe.Update) bool { return update.ID == updateID && update.State.Done() }, "deployment")
+	history := second.updates("ingest")
+	if len(history) != 3 || updateID != 3 || history[2].State != observe.UpdateCompleted {
+		t.Fatalf("unexpected history %v", summaries(history))
+	}
+	interrupted := history[1]
+	if interrupted.State != observe.UpdateCanceled || interrupted.Rows != 1 || interrupted.Ended == nil || !interrupted.Ended.Equal(lastEvent) {
+		t.Fatalf("interrupted update %+v, want cancellation at %v", interrupted.Summary(), lastEvent)
+	}
+}

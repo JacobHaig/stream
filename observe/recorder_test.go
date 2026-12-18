@@ -490,3 +490,16 @@ func TestRecorderKeepsTheCountersOfAFlowThatHasAPlan(t *testing.T) {
 		t.Errorf("the operators lost their counters: rows in = %d, want 4", rowsIn)
 	}
 }
+
+func TestCloseInterruptedLeavesOtherPipelinesRunning(t *testing.T) {
+	recorder := NewRecorder()
+	recovered := recorder.Begin("recovered", CauseManual, "old run", false)
+	active := recorder.Begin("active", CauseNewData, "new rows", false)
+	recorder.CloseInterrupted("interrupted", "recovered")
+	if update, found := recorder.Update("recovered", recovered); !found || update.State != UpdateCanceled {
+		t.Fatalf("recovered update = %+v", update)
+	}
+	if update, open := recorder.Current("active"); !open || update.ID != active {
+		t.Fatalf("active update = %+v", update)
+	}
+}

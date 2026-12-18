@@ -1596,16 +1596,17 @@ func (recorder *Recorder) Resume(pipeline string) ResumePoint {
 	return ResumePoint{Mode: ResumeFromStart}
 }
 
-// CloseInterrupted ends every update the event log leaves open. A process
+// CloseInterrupted ends updates left open in the named pipelines.
+// With no names it covers every pipeline during service startup. A process
 // that died in the middle of an update wrote no run_completed, so without
 // this the dashboard would show an update that runs for ever. Call it
 // once, after the log has been read for the first time and before any new
 // update starts.
-func (recorder *Recorder) CloseInterrupted(message string) {
+func (recorder *Recorder) CloseInterrupted(message string, names ...string) {
 	recorder.mu.Lock()
 	defer recorder.mu.Unlock()
-	for _, pipe := range recorder.pipes {
-		if pipe.cur == nil {
+	for name, pipe := range recorder.pipes {
+		if pipe.cur == nil || (len(names) > 0 && !slices.Contains(names, name)) {
 			continue
 		}
 		pipe.cur.u.Message = message

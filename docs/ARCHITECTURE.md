@@ -82,7 +82,7 @@ there is one runtime, not one per table kind (ADR-0001).
 | `lineage/` | Where every column comes from: the column graph derived from the bound plan (`Trace`, `Impact`), the snapshots under `<storage>/_catalog/_lineage/`, and `Versions`, the epochs and files behind a committed table version |
 | `internal/metrics/` | Our own metrics library: counters, gauges, histograms, and the Prometheus text format |
 | `internal/catalog/` | The three-level namespace over a lake (`catalog.schema.table`): its files under `<storage>/_catalog/`, the reader that joins them with the tables themselves, and the registration a running service does |
-| `schedule/` | The long-lived service: triggers (every, on_arrival, continuous, cron, manual, once), cheap source checks, upstream wake-ups, control (pause, resume, run now, full refresh, cancel) |
+| `schedule/` | The long-lived service: triggers (every, on_arrival, continuous, cron, manual, once), cheap source checks, upstream wake-ups, live creation and replacement with a tracked update ID, control (pause, resume, run now, full refresh, cancel) |
 | `server/` | `stream serve` as a library: HTTP API, SSE, `/metrics`, health checks, auth; `server.New` (Go pipelines) and `server.FromConfig` (`stream.yaml`) |
 | `server/internal/ui/` | The embedded dashboard: plain HTML, CSS and JavaScript with no build step |
 | `config/` | Reads `stream.yaml` with our own strict YAML-subset parser: defaults, validation with line numbers, `${VAR}` expansion |
