@@ -363,6 +363,13 @@ date arithmetic. Select the input first so the example can use its columns.
 Check the suggested names and join keys before deploying. The preset
 uses example names when the input lacks a matching type.
 
+Use **Rename a column**, **Drop columns**, **Change type**, **Fill missing
+values**, **Clean text** and **Date part** for common column edits. To prepare
+a date stored as text, change its type to `date`, then use **Date part** to
+add a year column. Invalid conversions stop the update. Renaming, casting,
+filling or cleaning a column moves it to the end. For a particular output
+order, finish with **Pick columns**.
+
 Selecting a step shows ten rows by default. Choose 5, 10 or 100 in the
 preview. **Step SQL** shows the query through that step. **Pipeline SQL**
 shows all outputs.
