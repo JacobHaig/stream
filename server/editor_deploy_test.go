@@ -513,8 +513,8 @@ func TestEditorDeployFirstPipeline(t *testing.T) {
 		t.Fatal(err)
 	}
 	restarted, _, _ := serveDeploy(t, fresh)
-	loaded, ok := restarted.Service().Pipeline("shop")
-	if !ok || loaded.(*sqlproject.Pipeline).Src[0] != next.SQL {
+	loaded, exists := restarted.Service().Pipeline("shop")
+	if !exists || loaded.(*sqlproject.Pipeline).Src[0] != next.SQL {
 		t.Fatal("restart lost the new pipeline")
 	}
 }
