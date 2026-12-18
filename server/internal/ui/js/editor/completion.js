@@ -61,7 +61,12 @@ function target(input, mode) {
   return { from: start - word.length, to: end + suffix.length, word: word.toLowerCase(), alias };
 }
 
-export function attachCompletion(row, input, spec, columns) {
+export function functionsFor(spec) {
+  return spec.type === 'columns' ? [] :
+    functions().filter(entry => spec.type === 'aggregates' || entry.class !== 'aggregate');
+}
+
+export function attachCompletion(row, input, spec, columns, { expanded = false } = {}) {
   const list = h('div', { class: 'typeahead-list', id: input.id + '-options',
     role: 'listbox', 'aria-label': 'SQL suggestions', hidden: true });
   const hint = h('span', { id: input.id + '-hint' }, 'Ctrl+Space');
@@ -74,8 +79,7 @@ export function attachCompletion(row, input, spec, columns) {
   let inserting = false;
   let active;
   let items;
-  const available = spec.type === 'columns' ? [] :
-    functions().filter(entry => spec.type === 'aggregates' || entry.class !== 'aggregate');
+  const available = functionsFor(spec);
 
   function button(label, group) {
     return h('button', { type: 'button', class: 'btn sm', 'aria-controls': list.id,
@@ -88,8 +92,10 @@ export function attachCompletion(row, input, spec, columns) {
         if (!search.hidden) search.focus();
       } }, label);
   }
-  tools.append(button('Columns', 'columns'));
-  if (available.length) tools.append(button('Functions', 'functions'));
+  if (!expanded) {
+    tools.append(button('Columns', 'columns'));
+    if (available.length) tools.append(button('Functions', 'functions'));
+  }
   tools.append(hint);
   row.querySelector('.expr').after(tools, search, list);
   input.setAttribute('aria-controls', list.id);
@@ -215,7 +221,7 @@ export function attachCompletion(row, input, spec, columns) {
     } else if (mode && items.length && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
       event.preventDefault();
       move((active + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length);
-    } else if (mode && items.length && !event.shiftKey && ['Enter', 'Tab'].includes(event.key)) {
+    } else if (mode && items.length && !event.shiftKey && !event.ctrlKey && !event.metaKey && ['Enter', 'Tab'].includes(event.key)) {
       event.preventDefault();
       pick(active);
     } else if (event.key === 'Tab') close();
@@ -226,6 +232,13 @@ export function attachCompletion(row, input, spec, columns) {
   });
   row.addEventListener('focusout', event => { if (!row.contains(event.relatedTarget)) close(); });
   return {
+    close,
+    insertFunction(entry) {
+      const range = target(input, 'functions');
+      if (!range || range.alias) return false;
+      apply(entry.name + '(', range);
+      return true;
+    },
     update(next) {
       const changed = next.length !== columns.length || next.some((column, index) =>
         column.name !== columns[index].name || column.type !== columns[index].type || column.alias !== columns[index].alias);
@@ -235,17 +248,19 @@ export function attachCompletion(row, input, spec, columns) {
     },
     insert(column) {
       const range = target(input, 'columns');
-      if (!range) return;
+      if (!range) return false;
       const atEnd = input.selectionStart === input.value.length;
       const append = value => apply(value, { from: input.value.length, to: input.value.length });
       if (atEnd && column.alias === 'right_rows' && columns.some(left =>
-        left.alias === 'left_rows' && columnName(left) === input.value.trim())) {
-        return append(' = ' + columnName(column));
-      }
-      if (atEnd && ['columns', 'projections'].includes(spec.type) && /[\w`)]$/.test(input.value)) {
-        return append(', ' + columnName(column));
-      }
-      if (!range.alias || column.alias === range.alias) apply(columnName(column, range.alias), range);
+        left.alias === 'left_rows' && input.value.trimEnd().endsWith(columnName(left)) &&
+          /(?:^|\band)\s*$/i.test(input.value.trimEnd().slice(0, -columnName(left).length)))) {
+        append(' = ' + columnName(column));
+      } else if (range.alias && column.alias !== range.alias) {
+        return false;
+      } else if (atEnd && ['columns', 'projections'].includes(spec.type) && /[\w`)]$/.test(input.value)) {
+        append(', ' + columnName(column));
+      } else apply(columnName(column, range.alias), range);
+      return true;
     },
   };
 }
