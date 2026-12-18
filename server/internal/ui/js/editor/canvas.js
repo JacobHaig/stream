@@ -730,6 +730,16 @@ export function createCanvas(host, doc, handlers) {
       state.redo.length = 0;
       drawAll();
     },
+    changeOutput(id, kind) {
+      const current = nodes.get(id);
+      const outputs = ['streaming_table', 'materialized_view'];
+      if (!outputs.includes(current?.kind) || !outputs.includes(kind) || current.kind === kind || !kindOf(kind)) return;
+      pushUndo(topology());
+      state.doc.nodes = state.doc.nodes.map(step => step === current ? { ...current, kind } : step);
+      drawAll();
+      select(id);
+      handlers.onChange('Changed output to ' + kindOf(kind).label);
+    },
     recordField(id, field, previousValue, isolated = false) {
       const last = state.undo.at(-1);
       const now = performance.now();

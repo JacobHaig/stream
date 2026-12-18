@@ -89,6 +89,12 @@ func fieldTypes(node *Node, result *NodeResult) map[string]string {
 	switch node.Kind {
 	case "filter":
 		return map[string]string{"condition": "boolean"}
+	case "fill_missing":
+		for _, column := range result.Columns {
+			if column.Name == node.Field("column") {
+				return map[string]string{"value": column.Type}
+			}
+		}
 	case "with_column":
 		for _, column := range result.Columns {
 			if column.Name == node.Field("name") {

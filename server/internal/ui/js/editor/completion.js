@@ -62,7 +62,7 @@ function target(input, mode) {
 }
 
 export function functionsFor(spec) {
-  return spec.type === 'columns' ? [] :
+  return ['column', 'columns'].includes(spec.type) ? [] :
     functions().filter(entry => spec.type === 'aggregates' || entry.class !== 'aggregate');
 }
 
@@ -109,7 +109,7 @@ export function attachCompletion(row, input, spec, columns, { expanded = false }
     if (group !== 'functions') {
       for (const column of columns) {
         if (range.alias && range.alias !== column.alias) continue;
-        const name = columnName(column, range.alias);
+        const name = spec.type === 'column' ? column.name : columnName(column, range.alias);
         const matchesName = browsing ? name.toLowerCase().includes(prefix) :
           column.name.toLowerCase().startsWith(prefix) || name.toLowerCase().startsWith(prefix);
         if (matchesName) {
@@ -191,7 +191,8 @@ export function attachCompletion(row, input, spec, columns, { expanded = false }
   }
 
   function apply(value, range) {
-    const call = value.endsWith('(');
+    if (spec.type === 'column') range = { from: 0, to: input.value.length };
+    const call = spec.type !== 'column' && value.endsWith('(');
     if (call && input.value[range.to] === '(') range.to++;
     close();
     input.setRangeText(value, range.from, range.to, 'end');
@@ -248,6 +249,10 @@ export function attachCompletion(row, input, spec, columns, { expanded = false }
       return changed;
     },
     insert(column) {
+      if (spec.type === 'column') {
+        apply(column.name);
+        return true;
+      }
       const range = target(input, 'columns');
       if (!range) return false;
       const atEnd = input.selectionStart === input.value.length;

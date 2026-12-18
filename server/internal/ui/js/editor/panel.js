@@ -71,12 +71,19 @@ export function createPanel(host, handlers) {
         h('p', null, kind.help)), columnsIn(feeders));
       const form = h('div', { class: 'ed-form' });
       for (const spec of kind.fields) form.append(fieldRow(spec, found));
+      if (handlers.onOutput && ['streaming_table', 'materialized_view'].includes(node.kind) &&
+          kindOf('streaming_table') && kindOf('materialized_view')) {
+        const target = node.kind === 'streaming_table' ? 'materialized_view' : 'streaming_table';
+        const owner = node.id;
+        form.append(h('button', { class: 'btn sm', id: 'ed-switch-output', type: 'button',
+          onclick: () => handlers.onOutput(owner, target) }, 'Change to ' + kindOf(target).label.toLowerCase()));
+      }
       host.append(form);
     }
     const form = host.querySelector('.ed-form');
     const general = problems.filter(problem => problem.node === node.id && !kind.fields.some(field => field.name === problem.field));
     for (const problem of general) {
-      form.after(h('p', { class: 'ed-problem ed-' + problem.severity }, problem.message));
+      form.after(h('p', { class: 'ed-problem ed-' + problem.severity }, problem.message, problem.suggestion ? h('span', null, ' · ' + problem.suggestion) : null));
     }
     if (found?.state === 'waiting' && !problems.some(problem => problem.node === node.id)) {
       form.after(h('p', { class: 'ed-problem ed-info' }, 'Waiting for input rows to determine the columns.'));
@@ -260,10 +267,10 @@ export function createPanel(host, handlers) {
         const issue = problems.find(entry => entry.node === node.id && entry.field === spec.name);
         const type = current?.field_types?.[spec.name];
         message.textContent = issue?.message || (type ? '→ ' + type : spec.help || '');
-        message.classList.toggle('invalid', !!issue);
+        message.classList.toggle('invalid', issue?.severity === 'error');
         input.setAttribute('aria-invalid', String(issue?.severity === 'error'));
         const box = row.querySelector('.expr');
-        box.classList.toggle('invalid', !!issue);
+        box.classList.toggle('invalid', issue?.severity === 'error');
         box.classList.toggle('ok', !issue && !!input.value);
         row.querySelector('.ed-problem')?.remove();
         const detail = issue && problemBox(issue, input, spec);
@@ -274,6 +281,8 @@ export function createPanel(host, handlers) {
       updateCode(found);
     } else if (problem) {
       const message = row.querySelector('.error');
+      if (problem.severity !== 'error') message.className = 'ed-problem ed-' + problem.severity;
+      if (problem.suggestion) message.append(' · ' + problem.suggestion);
       message.id = input.id + '-error';
       input.setAttribute('aria-describedby', message.id);
       input.setAttribute('aria-invalid', String(problem.severity === 'error'));
@@ -469,7 +478,7 @@ export function createPanel(host, handlers) {
 }
 
 function isCode(spec) {
-  return spec.type === 'projections' || spec.type === 'expression' || spec.type === 'columns' || spec.type === 'aggregates';
+  return spec.type === 'projections' || spec.type === 'expression' || spec.type === 'column' || spec.type === 'columns' || spec.type === 'aggregates';
 }
 
 const joinHelp = {
