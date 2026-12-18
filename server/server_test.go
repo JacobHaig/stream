@@ -204,9 +204,11 @@ func TestEndToEnd(t *testing.T) {
 	if code, _ := anon.do("GET", "/api/pipelines", nil); code != http.StatusUnauthorized {
 		t.Errorf("no token: %d, want 401", code)
 	}
-	if code, _ := anon.do("GET", "/healthz", nil); code != http.StatusOK {
-		t.Errorf("healthz: %d", code)
-	}
+	// The HTTP test server starts before the service goroutine runs.
+	waitFor(t, "healthy", func() bool {
+		code, _ := anon.do("GET", "/healthz", nil)
+		return code == http.StatusOK
+	})
 	waitFor(t, "ready", func() bool { code, _ := anon.do("GET", "/readyz", nil); return code == http.StatusOK })
 
 	// The first update shows over the API with its flow.
