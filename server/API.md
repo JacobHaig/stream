@@ -565,7 +565,7 @@ no preceding interval and reports zero.
   "now": "2026-12-07T15:41:58Z", "interval_ms": 5000,
   "runtime": [{"t": "2026-12-07T15:41:55Z", "cpu_pct": 54.1, "heap_bytes": 117289210, "rss_bytes": 210069355,
                "goroutines": 66, "gc_count": 4000, "gc_pause_ns": 595059, "updates_running": 1, "rows_per_sec": 6391}],
-  "tables": [{"pipeline": "ingest", "table": "page_views", "points": [{"t": "2026-12-07T15:41:55Z", "rows": 1817, "bytes": 245295, "files": 1}]}],
+  "tables": [{"pipeline": "ingest", "table": "page_views", "points": [{"t": "2026-12-07T15:41:55Z", "rows": 1817, "bytes": 245295, "files": 1, "version": 35}]}],
   "state": [{"pipeline": "analytics", "node": "", "points": [{"t": "2026-12-07T15:41:55Z", "bytes": 8192}]},
             {"pipeline": "analytics", "node": "4 aggregate", "table": "daily_views", "points": [{"t": "2026-12-07T15:41:55Z", "bytes": 8000}]}],
   "sources": [{"pipeline": "ingest", "source": "page_view_files", "unit": "files",

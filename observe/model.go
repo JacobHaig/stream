@@ -830,10 +830,11 @@ type TableSeries struct {
 
 // TablePoint is one sample of a table's size.
 type TablePoint struct {
-	T     time.Time `json:"t"`
-	Rows  *int64    `json:"rows"` // live rows; null when unknown
-	Bytes int64     `json:"bytes"`
-	Files int64     `json:"files"`
+	Version int64     `json:"version"`
+	T       time.Time `json:"t"`
+	Rows    *int64    `json:"rows"` // live rows; null when unknown
+	Bytes   int64     `json:"bytes"`
+	Files   int64     `json:"files"`
 }
 
 // StateSeries is the operator state size of a pipeline (Node "") or of one

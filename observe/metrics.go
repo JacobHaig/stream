@@ -405,7 +405,7 @@ func (s *Sampler) SampleTable(now time.Time, pipeline, tbl string, st TableStats
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := TableRef{pipeline, tbl}
-	s.tables[k] = trim(append(s.tables[k], TablePoint{T: now.UTC(), Rows: st.Rows, Bytes: st.Bytes, Files: st.Files}), s.keep)
+	s.tables[k] = trim(append(s.tables[k], TablePoint{T: now.UTC(), Version: st.Versions, Rows: st.Rows, Bytes: st.Bytes, Files: st.Files}), s.keep)
 }
 
 // SampleState adds a state size sample; node is "" for the whole pipeline,
@@ -441,43 +441,39 @@ func (s *Sampler) SampleSource(now time.Time, pipeline string, st SourceStatus) 
 	ss.Points = trim(append(ss.Points, SourcePoint{T: now.UTC(), Backlog: st.Backlog, PollMS: st.PollMS, SinceNewMS: since}), s.keep)
 }
 
+// snapshotPoints allocates once for the requested window. Check each
+// timestamp because the wall clock can move backwards between samples.
+func snapshotPoints[Point any](points []Point, since time.Time, timestamp func(Point) time.Time) []Point {
+	result := []Point{}
+	for index, point := range points {
+		if !since.IsZero() && timestamp(point).Before(since) {
+			continue
+		}
+		if len(result) == 0 {
+			result = make([]Point, 0, len(points)-index)
+		}
+		result = append(result, point)
+	}
+	return result
+}
+
 // Snapshot returns the series with points at or after since (zero: all).
 func (s *Sampler) Snapshot(now, since time.Time) MetricSeries {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	keep := func(t time.Time) bool { return since.IsZero() || !t.Before(since) }
-	out := MetricSeries{Now: now.UTC(), IntervalMS: s.interval.Milliseconds(), Runtime: []RuntimePoint{},
+
+	out := MetricSeries{Now: now.UTC(), IntervalMS: s.interval.Milliseconds(), Runtime: snapshotPoints(s.runtime, since, func(point RuntimePoint) time.Time { return point.T }),
 		Tables: []TableSeries{}, State: []StateSeries{}, Sources: []SourceSeries{}}
-	for _, p := range s.runtime {
-		if keep(p.T) {
-			out.Runtime = append(out.Runtime, p)
-		}
-	}
 	for k, pts := range s.tables {
-		ts := TableSeries{Pipeline: k.Pipeline, Table: k.Table, Points: []TablePoint{}}
-		for _, p := range pts {
-			if keep(p.T) {
-				ts.Points = append(ts.Points, p)
-			}
-		}
+		ts := TableSeries{Pipeline: k.Pipeline, Table: k.Table, Points: snapshotPoints(pts, since, func(point TablePoint) time.Time { return point.T })}
 		out.Tables = append(out.Tables, ts)
 	}
 	for k, pts := range s.state {
-		ss := StateSeries{Pipeline: k.Pipeline, Node: k.Table, Table: s.stateOf[k], Points: []StatePoint{}}
-		for _, p := range pts {
-			if keep(p.T) {
-				ss.Points = append(ss.Points, p)
-			}
-		}
+		ss := StateSeries{Pipeline: k.Pipeline, Node: k.Table, Table: s.stateOf[k], Points: snapshotPoints(pts, since, func(point StatePoint) time.Time { return point.T })}
 		out.State = append(out.State, ss)
 	}
 	for _, src := range s.sources {
-		ss := SourceSeries{Pipeline: src.Pipeline, Source: src.Source, Unit: src.Unit, Points: []SourcePoint{}}
-		for _, p := range src.Points {
-			if keep(p.T) {
-				ss.Points = append(ss.Points, p)
-			}
-		}
+		ss := SourceSeries{Pipeline: src.Pipeline, Source: src.Source, Unit: src.Unit, Points: snapshotPoints(src.Points, since, func(point SourcePoint) time.Time { return point.T })}
 		out.Sources = append(out.Sources, ss)
 	}
 	slices.SortFunc(out.Tables, func(a, b TableSeries) int { return cmp2(a.Pipeline, b.Pipeline, a.Table, b.Table) })

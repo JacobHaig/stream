@@ -22,7 +22,7 @@ export async function mount(ctx) {
     const span = RANGES.find((r) => r[0] === requestedRange)[1];
     const [m, ps] = await Promise.all([api.metrics(now() - span), api.pipelines()]);
     const lists = await Promise.all(ps.pipelines.map((p) => api.updates(p.name, { limit: 50 }).then((x) => x.updates.map((u) => ({ ...u, pipeline: p.name }))).catch(() => null)));
-    // the metric points carry no version count; the table stats do
+    // Older recordings may lack version counts.
     const stats = await Promise.all((m.tables || []).map((t) => (t.points.at(-1)?.version != null ? null : api.tableStats(t.pipeline, t.table).catch(() => null))));
     (m.tables || []).forEach((t, i) => { t.versions = t.points.at(-1)?.version ?? stats[i]?.versions ?? null; });
     if (requested !== requestedRange) return;
