@@ -51,55 +51,89 @@ func (field Field) validate(value string) error {
 			}
 		}
 		if field.Type == FieldExpression {
-			_, err := parser.ParseExpr(field.Name, value)
+			expr, err := parser.ParseExpr(field.Name, value)
+			if err != nil {
+				return err
+			}
+			// Leave a table function to the binder, which says where it belongs.
+			if call, class := nonScalar(expr); call != nil && class == funcs.Aggregate {
+				return token.NewError(field.Name, value, call.Pos(),
+					"aggregate function "+strings.ToLower(call.Name)+" is not allowed here",
+					"total the rows in a Group and total step, then use its result")
+			}
+			return nil
+		}
+		items, err := listItems(field.Name, value, tokens)
+		if err != nil {
 			return err
 		}
-		// Split only at top-level commas. Functions and quoted identifiers
-		// may contain commas themselves.
-		start, depth := 0, 0
-		for _, part := range tokens {
-			switch {
-			case part.IsPunct("("), part.IsPunct("["):
-				depth++
-			case part.IsPunct(")"), part.IsPunct("]"):
-				depth--
-			case part.Kind == token.EOF || depth == 0 && part.IsPunct(","):
-				fragment := value[start:part.Pos.Offset]
-				item, err := parser.ParseSelectItem(field.Name, fragment)
-				if err == nil && field.Type == FieldProjections {
-					err = scalarProjection(field.Name, fragment, item.Expr)
+		for _, entry := range items {
+			if field.Type == FieldProjections {
+				if call, _ := nonScalar(entry.item.Expr); call != nil {
+					syntax := token.NewError(field.Name, entry.text, call.Pos(), "use only scalar functions in a projection", "")
+					syntax.Pos.Offset += entry.start
+					return syntax
 				}
-				if syntax, ok := err.(*token.Error); ok {
-					syntax.Pos.Offset += start
+			}
+			if field.Type == FieldColumns {
+				if _, column := entry.item.Expr.(*ast.ColumnRef); !column || entry.item.Alias != nil {
+					return errors.New("enter a list of column names")
 				}
-				if err != nil {
-					return err
-				}
-				if field.Type == FieldColumns {
-					if _, column := item.Expr.(*ast.ColumnRef); !column || item.Alias != nil {
-						return errors.New("enter a list of column names")
-					}
-				}
-				start = part.End
 			}
 		}
 	}
 	return nil
 }
 
-// An aggregate would turn a row-by-row projection into a grouping step.
-// Leave unknown names to the binder so it can suggest the right function.
-func scalarProjection(field, fragment string, expr ast.Expr) error {
-	var err error
+// listItem is one item of a list field, with the byte offset of its text.
+type listItem struct {
+	item  *ast.SelectItem
+	text  string
+	start int
+}
+
+// listItems splits a list field at its top-level commas and parses each
+// item. Functions and quoted identifiers may contain commas themselves.
+func listItems(name, value string, tokens []token.Token) ([]listItem, error) {
+	var items []listItem
+	start, depth := 0, 0
+	for _, part := range tokens {
+		switch {
+		case part.IsPunct("("), part.IsPunct("["):
+			depth++
+		case part.IsPunct(")"), part.IsPunct("]"):
+			depth--
+		case part.Kind == token.EOF || depth == 0 && part.IsPunct(","):
+			fragment := value[start:part.Pos.Offset]
+			item, err := parser.ParseSelectItem(name, fragment)
+			if syntax, ok := err.(*token.Error); ok {
+				syntax.Pos.Offset += start
+			}
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, listItem{item: item, text: fragment, start: start})
+			start = part.End
+		}
+	}
+	return items, nil
+}
+
+// nonScalar returns the first call of a known function that is not scalar,
+// and its class. An aggregate would turn a row-by-row step into a grouping
+// step. Unknown names are left to the binder, which suggests the right one.
+func nonScalar(expr ast.Expr) (*ast.FuncCall, funcs.Class) {
+	var found *ast.FuncCall
+	var class funcs.Class
 	ast.Inspect(expr, func(node ast.Node) bool {
-		if call, ok := node.(*ast.FuncCall); ok && err == nil {
+		if call, ok := node.(*ast.FuncCall); ok && found == nil {
 			if function, known := funcs.Lookup(call.Name); known && function.Class != funcs.Scalar {
-				err = token.NewError(field, fragment, call.Pos(), "use only scalar functions in a projection", "")
+				found, class = call, function.Class
 			}
 		}
-		return err == nil
+		return found == nil
 	})
-	return err
+	return found, class
 }
 
 // Browser selections and String.slice use UTF-16 code units.

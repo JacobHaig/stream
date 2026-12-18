@@ -92,6 +92,29 @@ func TestValidateUnderlinesTheNameAnErrorPointsAt(t *testing.T) {
 	}
 }
 
+// An aggregate in a row-by-row field once surfaced as a complaint about a
+// * the person never typed, or as advice to use HAVING, which no step has.
+func TestValidateRefusesAnAggregateInARowByRowField(t *testing.T) {
+	folder := landing(t)
+	for _, step := range []struct{ node, field, value string }{
+		{"n_with", "expression", "sum(amount)"},
+		{"n_filt", "condition", "amount > 1 AND SUM(rate) > 1"},
+	} {
+		document := demo(folder)
+		document.Lookup(step.node).Fields[step.field] = step.value
+		problem := onlyProblem(t, document)
+		if problem.Node != step.node || problem.Field != step.field {
+			t.Errorf("%q: problem is at %s.%s", step.value, problem.Node, problem.Field)
+		}
+		if problem.Message != "aggregate function sum is not allowed here" || !strings.Contains(problem.Suggestion, "Group and total") {
+			t.Errorf("%q: %+v", step.value, problem)
+		}
+		if got := underlined(t, document, problem); !strings.EqualFold(got, "sum") {
+			t.Errorf("%q: the span covers %q", step.value, got)
+		}
+	}
+}
+
 // A join condition written with the wrong name for an input, such as l or
 // orders, gets the right one offered when the column tells which input.
 func TestValidateSuggestsTheJoinInput(t *testing.T) {
