@@ -2,6 +2,7 @@ package editor
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -245,6 +246,43 @@ func TestTrailingCommentEndsItsLine(t *testing.T) {
 	for _, step := range reopened.Nodes {
 		if step.Kind == "with_column" && (step.Field("name") != "amount_usd" || step.Field("expression") != "amount * rate") {
 			t.Errorf("reopened as %+v", step)
+		}
+	}
+}
+
+// A column step folds into the query around it like any other step, and
+// the folded SQL reopens to the same plan.
+func TestColumnStepFolding(t *testing.T) {
+	source := "read_files('" + landing(t) + "', format => 'json')"
+	for _, query := range []string{
+		"SELECT * EXCEPT (country), country AS region FROM " + source + " WHERE amount > 500",
+		"SELECT * FROM (SELECT * EXCEPT (rate) FROM " + source + ") WHERE amount > 500",
+		"SELECT DISTINCT * EXCEPT (rate, nodeID) FROM " + source,
+		"SELECT * EXCEPT (amount), CAST(amount AS DOUBLE) AS amount FROM (SELECT * EXCEPT (country), lower(country) AS country FROM " + source + ")",
+		"SELECT region, sum(amount) AS total FROM (SELECT * EXCEPT (country), country AS region FROM " + source + ") GROUP BY region",
+	} {
+		document, err := FromSQL("shop", "CREATE MATERIALIZED VIEW orders AS "+query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		original, err := CompileDraft(t.Context(), document, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		document.original = nil
+		generated, err := document.Generate(Compact, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reopened, err := FromSQL("shop", generated.Text())
+		if err != nil || !slices.ContainsFunc(reopened.Nodes, func(step *Node) bool {
+			return step.Kind == "rename_column" || step.Kind == "drop_columns" || step.Kind == "cast_column"
+		}) {
+			t.Errorf("no column step in %s: %v", generated.Text(), err)
+		}
+		recompiled, err := CompileDraft(t.Context(), document, Options{})
+		if err != nil || original.Table("orders").Fingerprint != recompiled.Table("orders").Fingerprint {
+			t.Errorf("changed plan for %s: %v", query, err)
 		}
 	}
 }
