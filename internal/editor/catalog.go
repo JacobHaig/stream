@@ -34,6 +34,9 @@ const (
 	// the node. The browser autocompletes columns and functions in it and
 	// shows its result type and its errors under the exact span.
 	FieldExpression FieldType = "expression"
+	// FieldColumn is one column name, as the column is called rather than
+	// as SQL quotes it: the editor quotes it where it writes it.
+	FieldColumn FieldType = "column"
 	// FieldColumns is a comma-separated list of column names.
 	FieldColumns FieldType = "columns"
 	// FieldProjections holds a select list of columns and scalar expressions.
@@ -100,6 +103,9 @@ type Kind struct {
 	// TableKind is the SQL table kind a sink writes ("STREAMING TABLE" or
 	// "MATERIALIZED VIEW"); it is empty for a source or a transform.
 	TableKind string `json:"table_kind,omitempty"`
+	// names is the field that names the column this step writes last,
+	// when the step lets a person choose that name.
+	names string
 }
 
 // Kinds is the registry, by kind name.
@@ -108,7 +114,7 @@ var Kinds = map[string]*Kind{}
 // PaletteOrder is the order the palette draws the kinds in. It is spelled
 // out rather than sorted, because a palette reads best in the order a
 // pipeline is built.
-var PaletteOrder = []string{"read_files", "read_table", "read_manual", "read_kafka", "read_delta", "filter", "with_column", "select", "project", "distinct", "aggregate", "join", "streaming_table", "materialized_view"}
+var PaletteOrder = []string{"read_files", "read_table", "read_manual", "read_kafka", "read_delta", "filter", "with_column", "rename_column", "drop_columns", "cast_column", "fill_missing", "clean_text", "date_part", "select", "project", "distinct", "aggregate", "join", "streaming_table", "materialized_view"}
 
 // Palette returns the kinds in palette order, for the browser.
 func Palette() []*Kind {
@@ -270,6 +276,7 @@ func init() {
 				Help: "An expression over the columns coming in."},
 		},
 		Summary: "{name} = {expression}",
+		names:   "name",
 		Build: func(node *Node, inputs []relation) relation {
 			out := inputs[0].open(true)
 			out.items = joinText(plain("*, "), typed(node, "expression"), plain(" AS "),

@@ -211,6 +211,9 @@ func (reader *sqlReader) selection(selection *ast.Select) (*Node, error) {
 // for a list of plain names, or a projection for other expressions.
 func (reader *sqlReader) project(current *Node, selection *ast.Select) *Node {
 	items := selection.Items
+	if step := reader.columnStep(current, items); step != nil {
+		return step
+	}
 	bareStar := func(item *ast.SelectItem) bool {
 		star, ok := item.Expr.(*ast.Star)
 		return ok && item.Alias == nil && len(star.Qualifier) == 0 && len(star.Except) == 0
