@@ -80,6 +80,11 @@ type Result struct {
 	RestartMoved   int      `json:"restart_moved"`
 	Problems       []string `json:"problems,omitempty"`
 	PeakResident   int64    `json:"peak_resident_bytes"`
+	// LeaseWrites counts the engine's lease writes, and SlowestLeaseMS
+	// is the longest one took. The lease is lost when renewals fail for
+	// its whole time to live (30s).
+	LeaseWrites    int64   `json:"lease_writes"`
+	SlowestLeaseMS float64 `json:"slowest_lease_ms"`
 	// Threads is how many OS threads the Go runtime created in all.
 	Threads int `json:"threads_created"`
 }
@@ -149,6 +154,10 @@ func runTrial(parent context.Context, trial Trial) Result {
 	cancel(nil)
 	watchers.Wait()
 	result.PeakResident = peakResident()
+	if run.tally != nil {
+		result.LeaseWrites = run.tally.leaseWrites.Load()
+		result.SlowestLeaseMS = float64(run.tally.slowestLease.Load()) / 1e6
+	}
 	result.Threads = pprof.Lookup("threadcreate").Count()
 	if err != nil {
 		if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
