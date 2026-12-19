@@ -59,6 +59,10 @@ type counter struct {
 	// can lose the lease, so the slowest one is kept.
 	leaseWrites  atomic.Int64
 	slowestLease atomic.Int64 // nanoseconds
+	// The engine lists the lease's generations after each renewal, to
+	// check that no other engine took it.
+	leaseLists       atomic.Int64
+	slowestLeaseList atomic.Int64 // nanoseconds
 }
 
 // leasePrefix is where the engine keeps its lease, under the checkpoints.
@@ -66,9 +70,19 @@ const leasePrefix = "_lease/"
 
 func (tally *counter) leaseWrite(took time.Duration) {
 	tally.leaseWrites.Add(1)
+	keepLongest(&tally.slowestLease, took)
+}
+
+func (tally *counter) leaseList(took time.Duration) {
+	tally.leaseLists.Add(1)
+	keepLongest(&tally.slowestLeaseList, took)
+}
+
+// keepLongest stores took in longest if it is longer.
+func keepLongest(longest *atomic.Int64, took time.Duration) {
 	for {
-		slowest := tally.slowestLease.Load()
-		if int64(took) <= slowest || tally.slowestLease.CompareAndSwap(slowest, int64(took)) {
+		current := longest.Load()
+		if int64(took) <= current || longest.CompareAndSwap(current, int64(took)) {
 			return
 		}
 	}
@@ -175,7 +189,18 @@ type countedBucket struct {
 
 func (bucket *countedBucket) List(ctx context.Context, prefix string) iter.Seq2[storage.ObjectInfo, error] {
 	bucket.calls[opList].Add(1)
-	return bucket.Local.List(ctx, prefix)
+	if !strings.HasPrefix(prefix, leasePrefix) {
+		return bucket.Local.List(ctx, prefix)
+	}
+	return func(yield func(storage.ObjectInfo, error) bool) {
+		began := time.Now()
+		defer func() { bucket.tally.leaseList(time.Since(began)) }()
+		for info, err := range bucket.Local.List(ctx, prefix) {
+			if !yield(info, err) {
+				return
+			}
+		}
+	}
 }
 
 func (bucket *countedBucket) ListFrom(ctx context.Context, prefix, after string) iter.Seq2[storage.ObjectInfo, error] {
