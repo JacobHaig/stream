@@ -2,6 +2,7 @@ package plan
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -145,12 +146,15 @@ func bindAbs(e Call, args []bexpr) (bexpr, error) {
 	if err := need(e, args, 0, "a number", numericKind); err != nil {
 		return bexpr{}, err
 	}
-	f := args[0].eval
+	f, text := args[0].eval, str(e)
 	return bexpr{kind: args[0].kind, eval: func(r row.Row) row.Value {
 		v := f(r)
 		switch v.Kind() {
 		case row.KindInt:
 			if x := v.Int(); x < 0 {
+				if x == math.MinInt64 {
+					outOfRange(text, fmt.Sprintf("BIGINT cannot hold abs(%s)", v))
+				}
 				return row.Int(-x)
 			}
 		case row.KindFloat:
@@ -651,7 +655,7 @@ func bindRound(e Call, args []bexpr) (bexpr, error) {
 		}
 		digits = dv.Int()
 	}
-	f := args[0].eval
+	f, text := args[0].eval, str(e)
 	scale := math.Pow(10, float64(digits))
 	return bexpr{kind: args[0].kind, eval: func(r row.Row) row.Value {
 		v := f(r)
@@ -660,20 +664,49 @@ func bindRound(e Call, args []bexpr) (bexpr, error) {
 			if digits >= 0 {
 				return v
 			}
-			p := int64(math.Pow(10, float64(-digits)))
-			x := v.Int()
-			q := x / p
-			if rem := x % p; rem*2 >= p {
-				q++
-			} else if rem*2 <= -p {
-				q--
+			rounded, fits := roundInteger(v.Int(), -digits)
+			if !fits {
+				outOfRange(text, fmt.Sprintf("BIGINT cannot hold %s rounded to %d digits", v, digits))
 			}
-			return row.Int(q * p)
+			return row.Int(rounded)
 		case row.KindFloat:
 			return row.Float(math.Round(v.Float()*scale) / scale)
 		}
 		return vNull
 	}}, nil
+}
+
+// roundInteger rounds value half away from zero to a multiple of 10^places,
+// and reports false when BIGINT cannot hold the result.
+func roundInteger(value, places int64) (int64, bool) {
+	if places > 18 {
+		// 10^19 is beyond BIGINT: only a value of at least half of it does
+		// not round to zero, and the result of that does not fit.
+		limit := uint64(5_000_000_000_000_000_000)
+		if places > 19 || absolute(value) < limit {
+			return 0, true
+		}
+		return 0, false
+	}
+	unit := int64(1)
+	for range places {
+		unit *= 10
+	}
+	quotient := value / unit
+	if rest := value % unit; rest*2 >= unit {
+		quotient++
+	} else if rest*2 <= -unit {
+		quotient--
+	}
+	return multiply(quotient, unit)
+}
+
+// absolute returns the absolute value, which fits a uint64 for every int64.
+func absolute(value int64) uint64 {
+	if value < 0 {
+		return uint64(-value) // -MinInt64 wraps to itself, which is right as a uint64
+	}
+	return uint64(value)
 }
 
 func bindSubstring(e Call, args []bexpr) (bexpr, error) {

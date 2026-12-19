@@ -3,10 +3,12 @@ package plan
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sort"
 	"strings"
 
+	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/row"
 )
 
@@ -321,7 +323,25 @@ func folded(b bexpr, args ...bexpr) bexpr {
 			return b
 		}
 	}
-	return typedConstant(b.eval(row.Row{}), b.kind, b.text)
+	value, inRange := constantValue(b)
+	if !inRange {
+		return b // it fails for every row, and says so when it runs
+	}
+	return typedConstant(value, b.kind, b.text)
+}
+
+// constantValue evaluates an expression of constants, and reports false when
+// its arithmetic is out of range.
+func constantValue(b bexpr) (value row.Value, inRange bool) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if _, raised := dataflow.Raised(recovered); !raised {
+				panic(recovered)
+			}
+			inRange = false
+		}
+	}()
+	return b.eval(row.Row{}), true
 }
 
 // pred returns a compiled predicate: TRUE passes, FALSE and NULL do not.
@@ -440,10 +460,14 @@ func (b exprBinder) unary(e Unary) (bexpr, error) {
 			return bexpr{}, bindErr("%s: cannot negate %s, which is %s", e, e.X, x.kind)
 		}
 		out.kind = x.kind
+		text := str(e)
 		out.eval = func(r row.Row) row.Value {
 			v := f(r)
 			switch v.Kind() {
 			case row.KindInt:
+				if v.Int() == math.MinInt64 {
+					outOfRange(text, fmt.Sprintf("BIGINT cannot hold -(%s)", v))
+				}
 				return row.Int(-v.Int())
 			case row.KindFloat:
 				return row.Float(-v.Float())
@@ -531,7 +555,7 @@ func (b exprBinder) binary(e Binary) (bexpr, error) {
 			return bexpr{}, err
 		}
 		out.kind = k
-		op := e.Op
+		op, text := e.Op, str(e)
 		out.eval = func(rw row.Row) row.Value {
 			a := lf(rw)
 			if a.IsNull() {
@@ -541,7 +565,11 @@ func (b exprBinder) binary(e Binary) (bexpr, error) {
 			if c.IsNull() {
 				return vNull
 			}
-			return arith(op, a, c)
+			result, fits := arith(op, a, c)
+			if !fits {
+				outOfRange(text, fmt.Sprintf("BIGINT cannot hold %s %s %s; CAST an argument to DOUBLE for a rounded result", a, op, c))
+			}
+			return result
 		}
 	case OpConcat:
 		out.kind = row.KindString

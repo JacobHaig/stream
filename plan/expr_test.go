@@ -1,8 +1,13 @@
 package plan
 
 import (
+	"errors"
+	"math"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/uhstray-io/stream/internal/dataflow"
 
 	"github.com/uhstray-io/stream/row"
 )
@@ -226,5 +231,90 @@ func TestUDF(t *testing.T) {
 	}
 	if _, err := bindExpr(UDF{Fn: f, Args: []Expr{C("s")}}, r); err == nil {
 		t.Error("twice(string) bound")
+	}
+}
+
+// TestIntegerOverflowIsAnError: BIGINT arithmetic that leaves the range of
+// an int64 stops the run with ErrOverflow and names the expression. It never
+// wraps around, and the largest results that fit are still exact.
+func TestIntegerOverflowIsAnError(t *testing.T) {
+	const top, bottom = math.MaxInt64, math.MinInt64
+	relation := relOf(exprSchema, "e")
+	given := exprRow()
+	for _, testCase := range []struct {
+		expr Expr
+		want any // nil: out of range
+	}{
+		{Add(V(int64(top)), V(1)), nil},
+		{Add(V(int64(top)), V(0)), int64(top)},
+		{Add(V(int64(bottom)), V(-1)), nil},
+		{Sub(V(int64(bottom)), V(1)), nil},
+		{Sub(V(-1), V(int64(top))), int64(bottom)},
+		{Sub(V(0), V(int64(bottom))), nil},
+		{Mul(V(int64(top)), V(2)), nil},
+		{Mul(V(int64(bottom)), V(-1)), nil},
+		{Mul(V(-1), V(int64(bottom))), nil},
+		{Mul(V(int64(1)<<31), V(int64(1)<<31)), int64(1) << 62},
+		{Mul(V(int64(1)<<31), V(int64(1)<<32)), nil},
+		{Mul(V(int64(1)<<32), V(int64(1)<<32)), nil},
+		{Unary{Op: OpNeg, X: V(int64(bottom))}, nil},
+		{Unary{Op: OpNeg, X: V(int64(top))}, -int64(top)},
+		{Fn("abs", V(int64(bottom))), nil},
+		{Fn("round", V(int64(top)), V(-1)), nil},
+		{Fn("round", V(int64(top)), V(-19)), nil},
+		{Fn("round", V(int64(4_999_999_999_999_999_999)), V(-19)), int64(0)},
+		{Fn("round", V(int64(top)), V(-20)), int64(0)},
+		{Fn("round", V(int64(-15)), V(-1)), int64(-20)},
+		{Binary{Op: OpMod, L: V(int64(bottom)), R: V(-1)}, int64(0)},
+		{Mul(V(int64(top)), C("j")), nil},
+	} {
+		bound, err := bindExpr(testCase.expr, relation)
+		if err != nil {
+			t.Errorf("%s: %v", testCase.expr, err)
+			continue
+		}
+		got, err := evalRaised(bound, given)
+		if testCase.want == nil {
+			if !errors.Is(err, dataflow.ErrOverflow) || !strings.Contains(err.Error(), str(testCase.expr)) {
+				t.Errorf("%s = %v, %v; want an overflow error that names it", testCase.expr, got, err)
+			}
+			if bound.konst {
+				t.Errorf("%s was folded, so it fails when it is bound, not when it runs", testCase.expr)
+			}
+			continue
+		}
+		if want := mustValue(testCase.want); err != nil || got != want {
+			t.Errorf("%s = %v, %v; want %v", testCase.expr, got, err, want)
+		}
+	}
+}
+
+// evalRaised evaluates bound for given, and returns the error it raised.
+func evalRaised(bound bexpr, given row.Row) (value row.Value, err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			cause, ok := dataflow.Raised(recovered)
+			if !ok {
+				panic(recovered)
+			}
+			err = cause
+		}
+	}()
+	return bound.eval(given), nil
+}
+
+// TestIntegerOverflowFailsTheRun: an overflow in a projection fails the
+// epoch with ErrOverflow, wrapped with the expression.
+func TestIntegerOverflowFailsTheRun(t *testing.T) {
+	source := schema("id int, amount int")
+	program := compileT(t, pipe(mv("doubled", Project{
+		Input: Scan{Source: &memSource{name: "src", schema: source}},
+		Items: []Item{{Expr: C("id")}, {Expr: Add(C("amount"), C("amount")), Name: "twice"}},
+	})))
+	runner := newRunner(t, program)
+	runner.mustStep(map[string]Batch{"src": ins(source, R(1, 4))})
+	err := runner.step(map[string]Batch{"src": ins(source, R(2, int64(math.MaxInt64)))})
+	if !errors.Is(err, dataflow.ErrOverflow) || !strings.Contains(err.Error(), "amount + amount") {
+		t.Fatalf("error = %v, want an overflow that names amount + amount", err)
 	}
 }

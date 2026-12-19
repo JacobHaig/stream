@@ -182,7 +182,7 @@ func slotValue(sp *aggSpec, s *aggSlot) (row.Value, error) {
 		total, fits := s.Integers.Int64()
 		if !fits {
 			return vNull, fmt.Errorf("%s: %w: it is %s, which BIGINT cannot hold; CAST the argument to DOUBLE for a rounded sum",
-				sp.text, dataflow.ErrSumOverflow, s.Integers)
+				sp.text, dataflow.ErrOverflow, s.Integers)
 		}
 		return row.Int(total), nil
 	}

@@ -2,6 +2,8 @@ package dataflow
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"math/rand/v2"
 	"runtime"
 	"slices"
@@ -122,6 +124,32 @@ func TestMapParallelPanic(t *testing.T) {
 	_, err := g.Exec(context.Background(), map[NodeID]any{src: in})
 	if err == nil || !strings.Contains(err.Error(), "panic: boom") {
 		t.Fatalf("got %v, want the panic as an error", err)
+	}
+}
+
+// An error raised in a part, or on the node's own goroutine, is returned by
+// the graph as that error, so errors.Is finds it, and with no stack: it is
+// about the data, not a bug.
+func TestRaisedErrorIsReturned(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(8))
+	for _, size := range []int{10, 100_000} {
+		graph := NewGraph("p", 4)
+		source := graph.Add(sourceNode("src"))
+		raising := func(number int) int {
+			if number == size-3 {
+				Raise(fmt.Errorf("row %d: %w", number, ErrOverflow))
+			}
+			return number
+		}
+		graph.Add(NewMap(source, raising).Parallel(func() func(int) int { return raising }))
+		given := make(zset.Batch[int], size)
+		for index := range given {
+			given[index] = zset.Change[int]{Row: index, Weight: 1}
+		}
+		_, err := graph.Exec(context.Background(), map[NodeID]any{source: given})
+		if !errors.Is(err, ErrOverflow) || strings.Contains(err.Error(), "panic") || !strings.Contains(err.Error(), fmt.Sprintf("row %d", size-3)) {
+			t.Fatalf("%d rows: got %v, want the raised error", size, err)
+		}
 	}
 }
 

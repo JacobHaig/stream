@@ -229,7 +229,7 @@ func TestIntegerSumOverflowNamesTheGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := node.Step(t.Context(), []any{zset.Batch[integerRow]{added(8, 1), added(7, 1)}})
-	if !errors.Is(err, ErrSumOverflow) {
+	if !errors.Is(err, ErrOverflow) {
 		t.Fatalf("the sum passed the largest int64 and gave %v", err)
 	}
 	for _, part := range []string{"group 7", "9223372036854775808"} {
@@ -304,7 +304,7 @@ func TestIntegerSumOverflowInPieces(t *testing.T) {
 			}
 			result, err = run.Round(t.Context(), nil, true)
 			if strings.HasPrefix(testCase.want, "group") {
-				if !errors.Is(err, ErrSumOverflow) || !strings.Contains(err.Error(), testCase.want) {
+				if !errors.Is(err, ErrOverflow) || !strings.Contains(err.Error(), testCase.want) {
 					t.Fatalf("the epoch gave %v, want an overflow of %s", err, testCase.want)
 				}
 				return
@@ -326,7 +326,7 @@ func TestIntegerSumOverflowInPieces(t *testing.T) {
 			}
 
 			// A later epoch that is one Step judges its sums again.
-			if _, err := graph.Exec(t.Context(), map[NodeID]any{source: batch([]integerRow{{1, top}, {1, top}})}); !errors.Is(err, ErrSumOverflow) {
+			if _, err := graph.Exec(t.Context(), map[NodeID]any{source: batch([]integerRow{{1, top}, {1, top}})}); !errors.Is(err, ErrOverflow) {
 				t.Errorf("the next epoch gave %v, want an overflow", err)
 			}
 		})
