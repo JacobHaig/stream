@@ -522,7 +522,56 @@ export function controls(p, after) {
 
 export function updateLink(p, id, text) { return h('a', { href: `#/update/${encodeURIComponent(p)}/${encodeURIComponent(id)}` }, text ?? `#${id}`); }
 export function tableLink(p, t, text) { return h('a', { href: `#/table/${encodeURIComponent(p)}/${encodeURIComponent(t)}` }, text ?? t); }
-export function pipelineLink(p, text) { return h('a', { href: `#/pipeline/${encodeURIComponent(p)}` }, text ?? p); }
+// A pipeline link carries the pipeline icon, so a pipeline name never reads
+// like a table name or plain text.
+export function pipelineLink(pipeline, text) {
+  return h('a', { class: 'level-link', href: `#/pipeline/${encodeURIComponent(pipeline)}` }, levelIcon('pipeline'), text ?? pipeline);
+}
+
+// ---- levels -------------------------------------------------------------------------
+
+// A level is the kind of object a page is about: the workspace, a pipeline,
+// a table, a column, a source, an update, or a pipeline open in the editor.
+// "Layer" stays the word for bronze, silver and gold. A level is shown by
+// an icon and a word, never by colour alone.
+const LEVEL_ICONS = {
+  workspace: 'M1.5 7 8 1.5 14.5 7M3.5 5.5V9h9V5.5M2 11.5h12M2 14.5h12',
+  pipeline: 'M1.5 6h4v4h-4zM10.5 1.5h4v4h-4zM10.5 10.5h4v4h-4zM5.5 8H8M10.5 3.5H8v9h2.5',
+  table: 'M2 2.5h12v11H2zM2 6h12M2 9.75h12M6.5 6v7.5',
+  column: 'M5.5 1.5h5v13h-5zM5.5 5h5',
+  source: 'M8 1.5v7M5 5.5l3 3 3-3M1.5 9.5v4h13v-4',
+  update: 'M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM6.5 5.25v5.5L11 8z',
+  editor: 'M10.5 2.5l3 3-8 8H2.5v-3zM8.5 4.5l3 3',
+};
+export const LEVEL_LABEL = { workspace: 'Workspace', pipeline: 'Pipeline', table: 'Table', column: 'Column', source: 'Source', update: 'Update', editor: 'Editing' };
+export const LEVELS = Object.keys(LEVEL_ICONS);
+
+export function levelIcon(level) {
+  return s('svg', { class: 'level-icon', viewBox: '0 0 16 16', 'aria-hidden': 'true', 'data-level': level }, s('path', { d: LEVEL_ICONS[level] }));
+}
+
+// eyebrow names the level above a heading: "TABLE · Streaming table · in
+// pipeline ingest". The level word is the part a reader scans for, so it
+// comes first and in capitals; detail is any text or nodes after it.
+export function eyebrow(level, detail) {
+  const rest = [detail].flat(Infinity).filter((part) => part != null && part !== false && part !== '');
+  return h('div', { class: 'eyebrow', 'data-level': level },
+    levelIcon(level), h('b', null, LEVEL_LABEL[level]),
+    rest.length ? h('span', null, ' · ', rest) : null);
+}
+
+// pageHead is the heading of every page: the eyebrow, the h1 with its chips,
+// a line of facts, and the page's actions on the right.
+export function pageHead({ level, detail, title, chips, sub, actions, class: extra }) {
+  const facts = [sub].flat(Infinity).filter(Boolean);
+  const buttons = [actions].flat(Infinity).filter(Boolean);
+  return h('div', { class: ['page-head', extra], 'data-level': level },
+    h('div', null,
+      eyebrow(level, detail),
+      h('h1', null, title, chips),
+      facts.length ? h('div', { class: 'sub' }, facts) : null),
+    buttons.length ? h('div', { class: 'actions' }, buttons) : null);
+}
 
 export function whenCell(t) {
   const el = h('span', { class: 'nowrap', title: fmtTime(t, true) }, fmtAgo(t));

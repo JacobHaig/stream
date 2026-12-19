@@ -3,7 +3,7 @@
 import { h, fill, fmtNum, fmtDur, fmtAgo, fmtIn, toMs, triggerText, now, clear, sum, plural } from '../util.js';
 import * as api from '../api.js';
 import { progress } from '../charts.js';
-import { kpi, card, table, stateBadge, causeText, pipelineLink, updateLink, tableLink } from '../components.js';
+import { kpi, card, table, eyebrow, stateBadge, causeText, pipelineLink, updateLink, tableLink } from '../components.js';
 import { liveReloader, repaint } from './live.js';
 
 export async function mount(ctx) {
@@ -26,7 +26,7 @@ export async function mount(ctx) {
     const running = d.running || [], queued = d.queued || [], waiting = d.waiting || [], sched = (d.scheduled || []).slice().sort((a, b) => toMs(a.next_check) - toMs(b.next_check)), recent = d.recent || [];
     const runFlows = sum(running, (r) => (r.flows || []).filter((f) => f.state === 'running').length);
     const next = sched[0];
-    const head = h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'Workloads'), h('div', { class: 'sub' }, h('span', null, running.length || queued.length || waiting.length ? 'Current activity and upcoming checks' : 'No updates running, queued or waiting for input.'))));
+    const head = h('div', { class: 'page-head' }, h('div', null, eyebrow('workspace', 'every run of every pipeline'), h('h1', null, 'Workloads'), h('div', { class: 'sub' }, h('span', null, running.length || queued.length || waiting.length ? 'Current activity and upcoming checks' : 'No updates running, queued or waiting for input.'))));
     const kpis = running.length || queued.length || waiting.length ? h('div', { class: 'kpis' },
       kpi('Running updates', String(running.length), { accent: running.length ? 'running' : null, d: running.map((r) => r.pipeline).join(', ') || 'idle' }),
       kpi('Running flows', String(runFlows), { d: `${plural(sum(running, (r) => (r.flows || []).filter((f) => f.state === 'queued').length), 'flow')} queued inside updates` }),

@@ -4,14 +4,14 @@ import { h, fill, fmtNum, fmtBytes, fmtDur, fmtAgo, fmtIn, fmtTime, triggerText,
 import * as api from '../api.js';
 import { barChart } from '../charts.js';
 import { renderDAG, nodeTipHTML } from '../dag.js';
-import { kpi, card, sectionMenu, table, stateBadge, causeText, controls, errorBox, pipelineLink, whenCell, budgetCard, budgetBadge, budgetValue, worstLimit, freshnessBadge, worstFreshness } from '../components.js';
+import { kpi, card, pageHead, sectionMenu, table, stateBadge, causeText, controls, errorBox, pipelineLink, whenCell, budgetCard, budgetBadge, budgetValue, worstLimit, freshnessBadge, worstFreshness } from '../components.js';
 import { liveReloader, repaint } from './live.js';
 import { inspector } from '../inspect.js';
 import { runWithDialog } from './settings.js';
 
 export async function mount(ctx) {
   const name = ctx.args.pipeline;
-  ctx.setCrumbs([{ label: 'Pipelines', href: '#/pipelines' }, { label: name }]);
+  ctx.setCrumbs([{ label: 'Pipelines', href: '#/pipelines' }, { label: name, level: 'pipeline' }]);
   const el = h('div', { class: 'detail-page' });
   const jumps = sectionMenu();
   let lastSig = '', dagBox = null;
@@ -51,21 +51,22 @@ export async function mount(ctx) {
     // success counts completed against failed; waiting, canceled and open updates count as neither
     const done = ups.filter((u) => u.state === 'completed' || u.state === 'failed');
     const okRate = done.length ? done.filter((u) => u.state === 'completed').length / done.length : null;
-    const head = h('div', { class: 'page-head' },
-      h('div', null,
-        h('h1', null, name, stateBadge(p.state, { lg: true }), p.budget ? budgetBadge(p.budget, { lg: true }) : null),
-        h('div', { class: 'sub' },
-          h('span', null, triggerText(p.trigger)),
-          p.compute ? h('span', null, 'compute ', h('b', null, p.compute)) : null,
-          h('span', null, cur ? `update #${cur.id} running` : p.next_check ? 'next check ' + fmtIn(p.next_check) : 'no check scheduled'),
-          h('span', null, p.origin === 'sql' ? p.path || 'SQL pipeline' : 'Go pipeline'),
-          p.upstreams.length ? h('span', null, 'reads from ', p.upstreams.flatMap((u, i) => [i ? ', ' : '', pipelineLink(u)])) : null)),
-      h('div', { class: 'actions' },
+    const head = pageHead({
+      level: 'pipeline', detail: p.origin === 'sql' ? 'SQL' : 'Go',
+      title: name, chips: [stateBadge(p.state, { lg: true }), p.budget ? budgetBadge(p.budget, { lg: true }) : null],
+      sub: [
+        h('span', null, triggerText(p.trigger)),
+        p.compute ? h('span', null, 'compute ', h('b', null, p.compute)) : null,
+        h('span', null, cur ? `update #${cur.id} running` : p.next_check ? 'next check ' + fmtIn(p.next_check) : 'no check scheduled'),
+        h('span', null, p.origin === 'sql' ? p.path || 'SQL pipeline' : 'Go pipeline'),
+        p.upstreams.length ? h('span', null, 'reads from ', p.upstreams.flatMap((u, i) => [i ? ', ' : '', pipelineLink(u)])) : null],
+      actions: [
         api.FIXTURES ? null : h('a', { class: 'btn', href: '#/pipeline/' + encodeURIComponent(name) + '/settings' }, 'Settings'),
         api.FIXTURES || api.INFO.read_only ? null : h('button', { class: 'btn', type: 'button', onclick: () => runWithDialog(name, null, () => live.now()) }, 'Run with…'),
         !api.FIXTURES && p.origin === 'sql' && [name, name + '/' + name + '.sql'].includes(p.path)
           ? h('a', { class: 'btn', href: '#/editor/' + encodeURIComponent(name) }, 'Edit pipeline') : null,
-        controls(p, () => live.now())));
+        controls(p, () => live.now())],
+    });
 
     const alerts = [];
     if (p.state === 'failed' && (p.error || last?.error)) alerts.push(errorBox(`Update #${last?.id ?? ''} failed`, p.error || last.error));
@@ -152,7 +153,7 @@ export async function mount(ctx) {
       { label: 'Backlog', num: true, render: (s) => (s.backlog == null || s.backlog < 0 ? h('span', { class: 'muted', title: 'unknown: the source could not be read' }, '—') : s.backlog ? h('div', null, h('b', { style: { color: 'var(--status-warning-fg)' } }, countUnit(s.backlog, s.backlog_unit)), s.backlog_bytes > 0 ? h('div', { class: 'sub' }, fmtBytes(s.backlog_bytes)) : null) : h('span', { class: 'muted' }, countUnit(0, s.backlog_unit))) },
     ];
 
-    const graphCard = card('Pipeline graph', dagBox, { hint: lu ? `Update #${lu.id} · select a table for details` : '', tools: lu ? h('a', { class: 'btn sm', href: `#/update/${encodeURIComponent(name)}/${encodeURIComponent(lu.id)}` }, 'Open update #' + lu.id) : null });
+    const graphCard = card(`Tables in ${name}`, dagBox, { hint: lu ? `Update #${lu.id} · select a table for details` : '', tools: lu ? h('a', { class: 'btn sm', href: `#/update/${encodeURIComponent(name)}/${encodeURIComponent(lu.id)}` }, 'Open update #' + lu.id) : null });
     const inspectorCard = panel && card('Data at a node', panel.el, { flush: true,
       hint: 'Inspect rows without writing data.' });
     const history = card('Run history', rail, { flush: true, hint: `${ups.length} shown`,

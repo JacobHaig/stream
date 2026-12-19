@@ -7,7 +7,7 @@
 
 import { h, s, fill, fmtNum, fmtBytes, fmtAgo, fmtTime, plural, sum } from '../util.js';
 import * as api from '../api.js';
-import { kpi, card, emptyState, table, kindChip, pipelineLink } from '../components.js';
+import { kpi, card, emptyState, table, kindChip, pipelineLink, eyebrow } from '../components.js';
 import { liveReloader, repaint } from './live.js';
 
 const CARET = 'M6 4l4 4-4 4';
@@ -218,6 +218,7 @@ export async function mount(ctx) {
     fill(headHost,
       h('div', { class: 'page-head' },
         h('div', null,
+          eyebrow('workspace', 'tables by catalog and schema'),
           h('h1', null, 'Catalog'),
           h('div', { class: 'sub' },
             h('span', null, plural(cats.length, 'catalog')),

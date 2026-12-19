@@ -3,7 +3,7 @@
 import { h, fill, fmtNum, fmtBytes, fmtDur, toMs, now, clear, esc, stateClass, plural, countUnit } from '../util.js';
 import * as api from '../api.js';
 import { lineChart, barChart, color } from '../charts.js';
-import { kpi, card, sectionMenu, segmented, table } from '../components.js';
+import { kpi, card, sectionMenu, segmented, table, eyebrow } from '../components.js';
 import { liveReloader, repaint } from './live.js';
 
 const RANGES = [['15m', 15 * 60e3, 'the last 15 minutes'], ['1h', 3600e3, 'the last hour'], ['6h', 6 * 3600e3, 'the last 6 hours'], ['24h', 24 * 3600e3, 'the last 24 hours']];
@@ -46,7 +46,7 @@ export async function mount(ctx) {
     const xDomain = [Number.isFinite(firstT) && firstT > t0 ? Math.max(t0, Math.min(firstT, t1 - 60e3)) : t0, t1];
 
     const head = h('div', { class: 'page-head' },
-      h('div', null, h('h1', null, 'Metrics'), h('div', { class: 'sub' }, h('span', null, 'Process and pipeline activity'), api.FIXTURES ? null : h('a', { href: '/metrics', target: '_blank' }, 'Prometheus metrics ↗'))),
+      h('div', null, eyebrow('workspace'), h('h1', null, 'Metrics'), h('div', { class: 'sub' }, h('span', null, 'Process and pipeline activity'), api.FIXTURES ? null : h('a', { href: '/metrics', target: '_blank' }, 'Prometheus metrics ↗'))),
       h('div', { class: 'actions' }, segmented(RANGES.map(([id, , span]) => ({ id, label: id, title: 'Show ' + span })), range, (r) => { requested = r; const q = new URLSearchParams(ctx.query); q.set('range', r); ctx.setQuery(q); live.now(); })));
 
     const kpis = h('div', { class: 'kpis' },

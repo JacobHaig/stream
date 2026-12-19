@@ -7,7 +7,7 @@ import * as api from '../api.js';
 import { meter } from '../charts.js';
 import { renderDAG, nodeTipHTML } from '../dag.js';
 import { gantt, buildTrace, traceGantt } from '../gantt.js';
-import { segmented, kpi, card, sectionMenu, table, stateBadge, causeText, decisionBadge, errorBox, pipelineLink, tableLink, codeBlock, operatorList, tabs, layerChip, kindChip, confirmDialog, toast } from '../components.js';
+import { segmented, kpi, card, eyebrow, sectionMenu, table, stateBadge, causeText, decisionBadge, errorBox, pipelineLink, tableLink, codeBlock, operatorList, tabs, layerChip, kindChip, confirmDialog, toast } from '../components.js';
 import { liveReloader, repaint } from './live.js';
 
 async function findPipeline(id) {
@@ -21,7 +21,7 @@ async function findPipeline(id) {
 export async function mount(ctx) {
   const id = ctx.args.id;
   const name = ctx.args.pipeline || (await findPipeline(id));
-  ctx.setCrumbs([{ label: 'Pipelines', href: '#/pipelines' }, { label: name, href: '#/pipeline/' + encodeURIComponent(name) }, { label: `Update #${id}` }]);
+  ctx.setCrumbs([{ label: 'Pipelines', href: '#/pipelines' }, { label: name, href: '#/pipeline/' + encodeURIComponent(name), level: 'pipeline' }, { label: `Update #${id}`, level: 'update' }]);
   const el = h('div', { class: 'detail-page' });
   const jumps = sectionMenu();
   const expanded = new Set((ctx.query.get('flow') || '').split(',').filter(Boolean));
@@ -165,9 +165,9 @@ export async function mount(ctx) {
     const nav = (x, t) => (x ? h('a', { class: 'btn sm', href: `#/update/${encodeURIComponent(name)}/${encodeURIComponent(x.id)}` }, t) : h('button', { class: 'btn sm', disabled: true }, t));
     const head = h('div', { class: 'page-head' },
       h('div', null,
+        eyebrow('update', ['of pipeline ', pipelineLink(name)]),
         h('h1', null, `Update #${u.id}`, stateBadge(u.state, { lg: true })),
         h('div', { class: 'sub' },
-          h('span', null, 'Pipeline ', pipelineLink(name)),
           h('span', null, 'Cause: ', causeText(u.cause), u.reason ? h('span', { class: 'muted' }, ' · ' + u.reason) : null),
           h('span', { title: fmtTime(u.started, true) }, 'Started ', fmtTime(u.started, true), ` (${fmtAgo(u.started)})`),
           u.retries ? h('span', { style: { color: 'var(--status-warning-fg)' } }, `${u.retries} retr${u.retries === 1 ? 'y' : 'ies'}`) : null)),
@@ -239,7 +239,7 @@ export async function mount(ctx) {
           },
         });
       }
-      graphCard = card('Flow graph', dagBox, { hint: 'Select a table to see its flow. Arrows show row changes.' });
+      graphCard = card(`What update #${u.id} did`, dagBox, { hint: `Recorded when the update ran, not the tables now. Select a table to see its flow. Arrows show row changes.` });
     }
 
     paintTimeline(u);

@@ -4,7 +4,7 @@ import { h, fill, fmtNum, fmtDur, fmtAgo, fmtIn, triggerText, stateClass, stateC
 import * as api from '../api.js';
 import { sparkline } from '../charts.js';
 import { renderDAG, drawPipelineNode } from '../dag.js';
-import { kpi, icon, card, emptyState, table, stateBadge, causeText, updateLink, whenCell, budgetBadge, budgetValue, worstLimit, freshnessBadge, worstFreshness } from '../components.js';
+import { kpi, icon, card, emptyState, table, pageHead, stateBadge, causeText, updateLink, whenCell, budgetBadge, budgetValue, worstLimit, freshnessBadge, worstFreshness } from '../components.js';
 import { liveReloader, repaint } from './live.js';
 
 export async function mount(ctx) {
@@ -47,12 +47,13 @@ export async function mount(ctx) {
     const heldByBudget = budgeted.filter((p) => p.budget.held);
     const okRate = (() => { const done = ps.flatMap((p) => p.history).filter((u) => u.state === 'completed' || u.state === 'failed'); return done.length ? done.filter((u) => u.state === 'completed').length / done.length : null; })();
 
-    const head = h('div', { class: 'page-head' },
-      h('div', null, h('h1', null, 'Pipelines'),
-        h('div', { class: 'sub' }, h('span', null, plural(ps.length, 'pipeline')), h('span', null, plural(tables, 'table')), h('span', null, plural(links.length, 'dependency', 'dependencies')))),
-      h('div', { class: 'actions' }, h('a', { class: 'btn', href: '#/workloads' }, icon('activity'), 'Workloads'),
+    const head = pageHead({
+      level: 'workspace', title: 'Pipelines',
+      sub: [h('span', null, plural(ps.length, 'pipeline')), h('span', null, plural(tables, 'table')), h('span', null, plural(links.length, 'dependency', 'dependencies'))],
+      actions: [h('a', { class: 'btn', href: '#/workloads' }, icon('activity'), 'Workloads'),
         api.FIXTURES ? h('a', { class: 'btn', href: '#/metrics' }, icon('chart'), 'Metrics')
-          : h('a', { class: 'btn primary', href: '#/editor' }, icon('arrow'), 'Open editor')));
+          : h('a', { class: 'btn primary', href: '#/editor' }, icon('arrow'), 'Open editor')],
+    });
 
     listing.hidden = !ps.length;
     if (!ps.length) {
@@ -134,7 +135,7 @@ export async function mount(ctx) {
       });
     }
     fill(overview, head, kpis,
-      card('Pipeline graph', dagBox, { hint: 'Follow the arrows from upstream pipelines to their consumers.' }));
+      card('Pipeline dependencies', dagBox, { hint: 'Each box is a pipeline. Follow the arrows from upstream pipelines to the pipelines that read them.' }));
     // Keep the rendered rows (including sparklines) while typing. A page
     // opened with a filter only builds the matching rows until it widens.
     const empty = emptyState('No matching pipelines', 'Try another name or show all pipelines.',
