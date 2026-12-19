@@ -1,0 +1,6 @@
+size 3000, max updates 64, max checks 64, load 29.09 64.43 61.70
+     3000      395      419     33657 |    1.808     18000     18000   6026µs      41432      9963 |    31272    45559    45883      0 |      799     143 ok
+  first 33657 ms, threads 143, lease writes 22 slowest 82 ms, lease lists 26 slowest 363 ms, restart ready 17750 ms
+size 10000, max updates 64, max checks 64, load 12.21 35.47 49.47
+    10000     1283     1574    533469 |    5.455      8680     60000  37704µs      26043     69403 |        -        -        -   8868 |     1207     145 stopped in arrival: 0 pipelines failed and 8868 did not commit the new file in time
+  first 533469 ms, threads 145, lease writes 74 slowest 430 ms, lease lists 76 slowest 3434 ms, restart ready None ms
