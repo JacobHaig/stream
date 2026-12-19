@@ -90,7 +90,7 @@ difference), 2 for a usage error.`,
 				action, pipeline := args[0], args[1]
 				options.project = "."
 				if len(args) == 3 {
-					options.project = args[2]
+					options.project, options.projectGiven = args[2], true
 				}
 				if !slices.Contains([]string{"show", "diff", "set", "reset", "export"}, action) {
 					return usageError("unknown action %q: want show, diff, set, reset or export", action)
@@ -105,14 +105,15 @@ difference), 2 for a usage error.`,
 }
 
 type settingsOptions struct {
-	server      serverOptions
-	project     string
-	checkpoints string
-	asJSON      bool
-	dryRun      bool
-	fullRefresh bool
-	exitCode    bool
-	change      settingsChange
+	server       serverOptions
+	project      string
+	projectGiven bool
+	checkpoints  string
+	asJSON       bool
+	dryRun       bool
+	fullRefresh  bool
+	exitCode     bool
+	change       settingsChange
 }
 
 // settingsDocument is a pipeline's settings, as GET
@@ -174,6 +175,10 @@ type settingsResult struct {
 
 func settingsCommand(ctx context.Context, env *Env, action, pipeline string, options *settingsOptions) error {
 	remote := strings.TrimSpace(options.server.address) != ""
+	if remote && options.projectGiven {
+		fmt.Fprintf(env.Stderr, "stream settings: %s is not read: the settings come from the server at %s\n",
+			options.project, strings.TrimSpace(options.server.address))
+	}
 	switch action {
 	case "set", "reset":
 		if !remote {
