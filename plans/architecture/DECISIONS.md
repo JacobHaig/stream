@@ -83,6 +83,7 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 |-----|----------|--------|--------|
 | [ADR-0004](2026/2026-12.md#adr-0004--store-tables-in-our-own-format-a-commit-log-of-z-set-delta-files) | Our own table format: commit log of Z-set delta files, JSON Lines data | Accepted | 2026-12 |
 | [ADR-0011](2026/2026-12.md#adr-0011--make-an-epoch-durable-with-one-full-device-flush-with-ordering-barriers-for-the-writes-before-it) | One full device flush per epoch; ordering barriers before it | Accepted | 2026-12 |
+| [ADR-0026](2026/2026-12.md#adr-0026--store-decimal-as-an-exact-128-bit-scaled-integer-with-its-type-on-the-column) | DECIMAL is an exact 128-bit scaled integer, its precision and scale on the column; overflow is an error | Proposed | 2026-12 |
 
 ### API design
 
@@ -111,4 +112,4 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 
 | Year | Decisions | Index |
 |------|-----------|-------|
-| 2026 | 24 | [2026/INDEX.md](2026/INDEX.md) |
+| 2026 | 25 | [2026/INDEX.md](2026/INDEX.md) |
