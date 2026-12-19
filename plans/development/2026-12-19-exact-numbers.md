@@ -157,15 +157,16 @@ Each is a commit that builds and passes.
 
 1. Integer overflow is an error. **Done.**
 2. `internal/decimal`: 128-bit arithmetic, with property tests against
-   `math/big`.
+   `math/big`. **Done.**
 3. `row`: `KindDecimal`, the Value form, the row encoding, text and JSON,
-   Compare, `Column.Precision` and `Scale`, schema changes.
+   Compare, `Column.Precision` and `Scale`, schema changes. **Done.**
 4. Table files: the rowblock decimal payload. Readers of JSON and CSV
-   leave numbers as they are.
+   leave numbers as they are. **Done.**
 5. `plan` and the SQL binder: types, CAST, arithmetic, comparison,
-   functions, SUM, AVG, MIN, MAX, literals.
-6. Refuse bare FLOAT.
-7. README and the docs that list types.
+   functions, SUM, AVG, MIN, MAX, literals. **Done**, with
+   `Expr.CastDecimal` in the Go API.
+6. Refuse bare FLOAT. **Done.**
+7. README and the docs that list types. **Done.**
 
 ## 9. What remains after this branch
 

@@ -20,8 +20,19 @@ available for a rebuild. See [ADR-0023](plans/architecture/2026/2026-12.md#adr-0
 exact running total and round only the result. Old rounded state cannot
 be converted. Preserve the full input history before rebuilding affected
 pipelines with `--full-refresh`. An integer SUM outside BIGINT range
-fails the epoch. DECIMAL still uses floating-point values, so avoid it
-for calculations that require exact decimal inputs.
+fails the epoch.
+
+**Exact numbers.** Use `DECIMAL(p, s)` for money and other values that
+must add up exactly: `CAST(amount AS DECIMAL(12, 2))`, or the Go
+`Col("amount").CastDecimal(12, 2)`. A literal with a point, such as
+`1.10`, is a decimal too. Decimals keep up to 38 digits and follow the
+Spark type rules: `SUM` of a `DECIMAL(p, s)` is `DECIMAL(p + 10, s)`, and
+`AVG` is `DECIMAL(p + 4, s + 4)`. The API and the dashboard show a
+decimal as a string of its exact digits. A number that leaves the range
+of its type fails the run with "number out of range"; it never wraps
+around and never becomes NULL. This includes BIGINT `+`, `-`, `*`,
+unary minus and `abs`. Write `DOUBLE` for an 8-byte float: bare `FLOAT`
+and `REAL` are refused, because Spark reads them as 4-byte floats.
 
 ## Quick start
 
