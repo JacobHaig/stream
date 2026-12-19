@@ -42,6 +42,9 @@ import (
 //	Float                     8 bytes, little-endian IEEE 754 bits, canonical
 //	                          (+0 for -0, one NaN bit pattern)
 //	String, Bytes             the raw bytes
+//	Decimal                   1 byte of scale (0 to 38), then the unscaled
+//	                          number in two's complement little-endian,
+//	                          minimal length (0 to 16 bytes)
 //
 // Every choice above is forced, so the encoding of a value sequence is
 // unique, and string equality of enc is value equality. FromEncoding rejects
@@ -125,6 +128,8 @@ func decodeValue(k Kind, p string) Value {
 	case KindFloat:
 		return Value{kind: KindFloat, n: uint64(p[0]) | uint64(p[1])<<8 | uint64(p[2])<<16 | uint64(p[3])<<24 |
 			uint64(p[4])<<32 | uint64(p[5])<<40 | uint64(p[6])<<48 | uint64(p[7])<<56}
+	case KindDecimal:
+		return decodeDecimal(p)
 	default:
 		return Value{kind: k, s: p}
 	}
@@ -267,6 +272,10 @@ func FromEncoding(s string) (Row, error) {
 			bits := decodeValue(KindFloat, p).n
 			if canonicalFloatBits(math.Float64frombits(bits)) != bits {
 				return bad("column %d: non-canonical float", i)
+			}
+		case KindDecimal:
+			if !validDecimalPayload(p) {
+				return bad("column %d: bad decimal", i)
 			}
 		case KindString, KindBytes:
 		default:
