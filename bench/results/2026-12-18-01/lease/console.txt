@@ -1,0 +1,13 @@
+size 1000, max updates 64, load 7.81 28.22 36.83
+     1000      123      178      8974 |    0.327      5999      6000   3271µs      13892      9995 |    11090    14167    14178      0 |      327     161 ok
+  first 8974 ms, lease writes 14, slowest 13 ms, threads 161
+size 3000, max updates 64, load 12.39 20.88 32.44
+     3000      328      478     32925 |    2.005     18000     18000   6683µs      41532      9945 |        -        -        -   2991 |     1030    2377 stopped in arrival: 2991 pipelines failed and 0 did not commit the new file in time
+  first 32925 ms, lease writes 14, slowest 788 ms, threads 2377
+   2935 updates: failed (new_data, kind ""): engine: the checkpoint location is in use by another engine: lost the hold on /var/folders/2w/hlm8sbsj5ps4w96_w79lvr1h0000gn/T/watchers-shared-3000-1207751643/checkpoints: it was not renewed for 30s
+   56 updates: canceled (new_data, kind ""): 
+size 5000, max updates 64, load 96.56 45.28 39.33
+     5000      573      753   1322183 |    0.000         0         0      0µs          0         0 |        -        -        -      0 |     2142    3553 stopped in first commits: 1505 first updates failed and 0 did not finish (of 5000)
+  first 1322183 ms, lease writes 10, slowest 683 ms, threads 3553
+   1472 updates: failed (startup, kind ""): engine: the checkpoint location is in use by another engine: lost the hold on /var/folders/2w/hlm8sbsj5ps4w96_w79lvr1h0000gn/T/watchers-shared-5000-782600503/checkpoints: it was not renewed for 30s
+   33 updates: canceled (startup, kind ""): 
