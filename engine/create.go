@@ -190,7 +190,7 @@ func (engine *Engine) place(ctx context.Context, group *live, topo, created *top
 		if err != nil {
 			return false, err
 		}
-		if err := errors.Join(unresettable(def.name, refresh.Cause, shape)...); err != nil {
+		if err := errors.Join(unresettable(def.name, refresh.Cause, shape, true)...); err != nil {
 			return false, err
 		}
 	}

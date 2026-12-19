@@ -7,8 +7,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/storage"
 )
+
+// ErrRefreshRefused is returned (wrapped) when a full refresh would drop a
+// table that sets pipelines.reset.allowed = false. Nothing is dropped.
+var ErrRefreshRefused = errors.New("engine: full refresh refused")
 
 // planRefresh decides which pipelines are refreshed in this Run, checks that
 // they can be, and writes their refresh markers. It returns the marker of
@@ -65,7 +70,10 @@ func planRefresh(ctx context.Context, buckets map[string]storage.Bucket, defs []
 		return nil, nil
 	}
 
-	// Validate first: every extra sink must be able to reset.
+	// Validate first: every extra sink must be able to reset, and no table
+	// may be protected from a refresh. A pipeline whose refresh already
+	// started (it has a marker) must finish it, whatever its tables say
+	// now: some of its data may already be gone.
 	var errs []error
 	for _, d := range defs {
 		if _, ok := cause[d.name]; !ok {
@@ -76,7 +84,8 @@ func planRefresh(ctx context.Context, buckets map[string]storage.Bucket, defs []
 			errs = append(errs, fmt.Errorf("engine: %w", err))
 			continue
 		}
-		for _, failure := range unresettable(d.name, cause[d.name], sh) {
+		_, resuming := markers[d.name]
+		for _, failure := range unresettable(d.name, cause[d.name], sh, resuming) {
 			errs = append(errs, fmt.Errorf("engine: %w", failure))
 		}
 	}
@@ -107,11 +116,17 @@ func planRefresh(ctx context.Context, buckets map[string]storage.Bucket, defs []
 	return markers, nil
 }
 
-// unresettable returns an error for every sink that keeps the pipeline from
-// being refreshed.
-func unresettable(name, cause string, shape shape) []error {
+// unresettable returns an error for every sink, and every protected table,
+// that keeps the pipeline from being refreshed. A refresh that is resuming
+// ignores protection: it has already started to drop data.
+func unresettable(name, cause string, shape shape, resuming bool) []error {
 	var errs []error
 	for _, table := range shape.tables {
+		if table.protected && !resuming {
+			errs = append(errs, fmt.Errorf("%w: full refresh of pipeline %s (%s): table %s sets %s = false, and a full refresh would drop "+
+				"the history it keeps; remove the property from the table's definition to allow a full refresh",
+				ErrRefreshRefused, name, cause, table.name, plan.ResetAllowedProperty))
+		}
 		for _, sink := range table.sinks {
 			if sink.reset == nil {
 				errs = append(errs, fmt.Errorf("full refresh of pipeline %s (%s): table %s: sink %s cannot be reset: implement stream.ResettableSink",

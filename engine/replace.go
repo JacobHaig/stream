@@ -274,7 +274,7 @@ func (engine *Engine) swap(ctx context.Context, group *live, runner *liveRunner,
 	}
 	if refresh := runner.r.refresh; refresh != nil {
 		// A full refresh is due, and every sink has to take part in it.
-		if err := errors.Join(unresettable(next.name, refresh.Cause, shape)...); err != nil {
+		if err := errors.Join(unresettable(next.name, refresh.Cause, shape, true)...); err != nil {
 			return false, err
 		}
 	}
