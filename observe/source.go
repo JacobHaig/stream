@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -24,8 +26,14 @@ import (
 // The cost is a little lag: an event is in the model once the engine has
 // flushed it, which it does after each committed epoch, on the first
 // skipped epoch of a quiet stretch, and at the end of a run. Wake, which
-// the engine's flush hook calls, makes the source read at once rather
-// than wait for its poll.
+// the engine's flush hook calls with the pipeline that flushed, makes the
+// source read that pipeline's log at once.
+//
+// Follow reads only the logs it was woken for. Every write to an event
+// log is followed by the flush hook, so a log nobody woke has nothing new,
+// and a service with many quiet pipelines reads none of them. Reading
+// every log on each poll cost a listing of each pipeline's log every
+// second, which grew with the number of pipelines whatever their triggers.
 type LogSource struct {
 	recorder    *Recorder
 	checkpoints string
@@ -33,6 +41,10 @@ type LogSource struct {
 	log         *slog.Logger
 	metrics     *Metrics
 	wake        chan struct{}
+
+	// woken holds the pipelines whose logs Follow must read next.
+	marking sync.Mutex
+	woken   map[string]bool
 
 	reading sync.Mutex
 	readers map[string]*engine.EventReader
@@ -45,8 +57,8 @@ type LogSource struct {
 // LogSourceOption configures a LogSource.
 type LogSourceOption func(*LogSource)
 
-// PollInterval sets how often the source reads the logs when nothing
-// wakes it. The default is one second.
+// PollInterval sets how often Follow tries again to read a log whose read
+// failed. The default is one second.
 func PollInterval(interval time.Duration) LogSourceOption {
 	return func(source *LogSource) { source.poll = max(interval, time.Millisecond) }
 }
@@ -62,7 +74,7 @@ func SourceMetrics(metrics *Metrics) LogSourceOption {
 // with the same opener and the same logger.
 func NewLogSource(rec *Recorder, checkpointsURL string, opts ...LogSourceOption) *LogSource {
 	source := &LogSource{recorder: rec, checkpoints: checkpointsURL, poll: time.Second, log: rec.log,
-		metrics: rec.metrics, wake: make(chan struct{}, 1),
+		metrics: rec.metrics, wake: make(chan struct{}, 1), woken: map[string]bool{},
 		readers: map[string]*engine.EventReader{}, dropped: map[string]int64{}}
 	for _, opt := range opts {
 		opt(source)
@@ -98,16 +110,38 @@ func (source *LogSource) Add(ctx context.Context, pipeline string) error {
 }
 
 // Sync reads everything the logs hold now into the recorder. A caller
-// that has just made the engine write (an update that returned, a
-// shutdown) calls it to put the model in step with the log before it
-// looks at the model.
+// that has just made the engine write (a shutdown, a start) calls it to
+// put the model in step with the log before it looks at the model.
 func (source *LogSource) Sync(ctx context.Context) error {
+	source.reading.Lock()
+	names := slices.Clone(source.names)
+	source.reading.Unlock()
+	return source.SyncPipeline(ctx, names...)
+}
+
+// SyncPipeline reads what the logs of the named pipelines hold now into
+// the recorder. A caller whose update of one pipeline just returned calls
+// it for that pipeline alone. A name the source does not follow is
+// skipped.
+func (source *LogSource) SyncPipeline(ctx context.Context, names ...string) error {
+	var errs []error
+	for _, err := range source.read(ctx, names) {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// read reads the logs of the named pipelines and returns the error of each
+// whose read failed.
+func (source *LogSource) read(ctx context.Context, names []string) (failed map[string]error) {
 	source.reading.Lock()
 	defer source.reading.Unlock()
 	ctx = source.withOpener(ctx)
-	var errs []error
-	for _, name := range source.names {
+	for _, name := range names {
 		reader := source.readers[name]
+		if reader == nil {
+			continue
+		}
 		err := reader.Read(ctx, func(event engine.Event, position engine.EventPosition) {
 			// The log of a pipeline holds that pipeline's events; an old
 			// file that does not name it would otherwise open a pipeline
@@ -116,26 +150,32 @@ func (source *LogSource) Sync(ctx context.Context) error {
 			source.recorder.HandleAt(event, position)
 		})
 		if err != nil {
-			errs = append(errs, err)
+			if failed == nil {
+				failed = map[string]error{}
+			}
+			failed[name] = err
 		}
 		source.countDropped(name, reader)
 	}
-	return errors.Join(errs...)
+	return failed
 }
 
-// Wake makes the following loop read the logs now instead of at its next
-// poll. It never blocks, so the engine's flush hook can call it.
-func (source *LogSource) Wake() {
+// Wake makes Follow read the log of a pipeline now. It never blocks, so
+// the engine's flush hook can call it.
+func (source *LogSource) Wake(pipeline string) {
+	source.marking.Lock()
+	source.woken[pipeline] = true
+	source.marking.Unlock()
 	select {
 	case source.wake <- struct{}{}:
 	default:
 	}
 }
 
-// Follow reads the logs until ctx is done, on every Wake and at least
-// once per poll interval. The caller does the last read itself, after the
-// engine has stopped, so that nothing the engine flushed on its way out
-// is missed.
+// Follow reads the log of each pipeline it is woken for until ctx is
+// done. A log whose read failed is read again at the next poll. The
+// caller does the last read itself, after the engine has stopped, so that
+// nothing the engine flushed on its way out is missed.
 func (source *LogSource) Follow(ctx context.Context) {
 	ticker := time.NewTicker(source.poll)
 	defer ticker.Stop()
@@ -146,8 +186,28 @@ func (source *LogSource) Follow(ctx context.Context) {
 		case <-source.wake:
 		case <-ticker.C:
 		}
-		if err := source.Sync(ctx); err != nil && ctx.Err() == nil {
-			source.log.Warn("observe: read the event log", "error", err)
+		source.marking.Lock()
+		woken := source.woken
+		if len(woken) == 0 {
+			source.marking.Unlock()
+			continue
+		}
+		source.woken = map[string]bool{}
+		source.marking.Unlock()
+		failed := source.read(ctx, slices.Collect(maps.Keys(woken)))
+		if len(failed) == 0 {
+			continue
+		}
+		source.marking.Lock()
+		for name := range failed {
+			source.woken[name] = true
+		}
+		source.marking.Unlock()
+		if ctx.Err() == nil {
+			for name, err := range failed {
+				source.log.Warn("observe: read the event log", "pipeline", name, "failed", len(failed), "error", err)
+				break // one line per poll, however many failed
+			}
 		}
 	}
 }
