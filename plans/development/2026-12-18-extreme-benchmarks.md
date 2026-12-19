@@ -113,3 +113,4 @@ verification outside timed intervals and record their own resource use.
 | Case and scale | Baseline and candidate | Median and range | Work and errors | Limiter | Verdict and evidence |
 |---|---|---|---|---|---|
 | [01](../../bench/results/2026-12-18-01/REPORT.md), shared folder, 10 to 10,000 | `62856c8`, one exploratory run per size, no candidate | 1,000 passes with 0.87 idle cores and 18.0s p99. 10,000 fails | 10,000: thread limit crash, failed first updates, lost lease | Event log read for each pipeline every second. No limit on concurrent updates | Exploratory. Raw data in `results.jsonl` and `diag-*.jsonl` |
+| 01 after fixes `7ff1161`, `694bfbf`, `2a8f7a7`, `c41af8a`, 3,000 and 10,000 | One run per size, limits of 64 checks and 64 updates | 3,000 passes with 0.29 idle cores. 10,000 idle at 0.53 cores | 10,000: 5,884 of 10,000 did not commit the new file in 100 s | File system work of each update, about one at a time | Exploratory. See the report |

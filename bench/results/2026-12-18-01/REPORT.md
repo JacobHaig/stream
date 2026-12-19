@@ -36,6 +36,8 @@ once. No update ran and no version moved in the idle window. After the
 restart every output was the same at the same version.
 
 Largest size that passed: **1,000**. First size that failed: **10,000**.
+After candidates 1 to 4 below: largest size that passed **3,000**, with
+the limits set. 10,000 is still the first size that fails.
 
 ## What limits it
 
@@ -134,12 +136,51 @@ on one APFS volume, which runs at about one core. That is about 15 ms
 for each update. This is a hypothesis: the profile does not show where
 in the kernel the calls wait.
 
+## Candidate 3: limits on concurrent checks and updates
+
+Commit `2a8f7a7` adds `MaxConcurrentChecks` to the scheduler. The default
+is no limit, as for `MaxConcurrentUpdates`. Raw data in `lease/` and
+`check-limit/`.
+
+At 3,000 pipelines with 64 updates at most and no check limit, the
+service lost its lease. Its lease writes took at most 3.1 s, but the
+listing of its lease folder took up to 20.5 s. A renewal must finish in
+10 s. The listing reads one small folder; it waited behind the file calls
+of thousands of concurrent checks, which also held 2,542 OS threads.
+
+With 64 checks and 64 updates at most, 3,000 pipelines pass every check,
+including the restart, with 143 threads and a slowest lease listing of
+363 ms. 10,000 pipelines no longer crash or lose the lease, but each idle
+check cost 38 ms of CPU and only 14% of the checks ran.
+
+## Candidate 4: keep the entries of large directories
+
+Commit `c41af8a`. An idle profile at 3,000 pipelines showed 81% of the
+CPU in the listing that reads each pipeline's latest commit. It walked
+the checkpoints from the top, a directory with one folder per pipeline,
+on every check. A local directory of 1,024 entries or more now keeps its
+sorted entries until its modification time moves. Raw data in
+`dir-cache/`. One run per size, 64 checks and 64 updates at most:
+
+| Pipelines | Idle CPU, cores | CPU per check | Checks done / asked | First commits | Arrival p99 | Result |
+|---:|---:|---:|---:|---:|---:|---|
+| 3,000 | 1.81 before, 0.29 after | 6.0 ms before, 0.96 ms after | 17,989 / 18,000 | 32 s | 37 s | pass, with restart |
+| 10,000 | 5.46 before, 0.53 after | 38 ms before, 0.53 ms after | 60,000 / 60,000 | 480 s | — | fail: 5,884 did not commit the new file in 100 s |
+
+The idle cost of 10,000 pipelines is now 0.53 cores. They fail on
+throughput: about 48 ms of file system work per update, done about one
+at a time, as measured at 1,000 pipelines above. 10,000 new files need
+far more than ten intervals.
+
 ## Next steps
 
 - Find why concurrent updates share so few flushes, and count the file
   operations of one update. Fewer operations per update is the lever.
   Any change must keep exactly-once output and durability (ADR-0011).
-- Test a default limit on concurrent updates, and make sure the lease
-  renewal cannot be delayed by other checkpoint work.
+- Choose defaults for `MaxConcurrentChecks` and `MaxConcurrentUpdates`.
+  Without them a service of 10,000 pipelines passes the macOS thread
+  limit.
+- Make the lease renewal independent of other checkpoint work, so that
+  a busy disk cannot make it lapse.
 - Then run the separate-folder control and experiment 02
   (`-layout separate -changed 100`).
