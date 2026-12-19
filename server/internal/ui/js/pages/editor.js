@@ -50,7 +50,7 @@ export async function mount(ctx) {
       h('p', null, 'Edit the original SQL files in your project. The canvas can open a supported single file named ' + pipeline + '/' + pipeline + '.sql.'),
       h('a', { href: '#/editor' }, 'Choose another pipeline')) };
   }
-  const { revision: opened = '', ...document } = loaded;
+  const { revision: opened = '', path: filePath = pipeline + '/' + pipeline + '.sql', ...document } = loaded;
   let revision = opened;
   let savedText = JSON.stringify(document);
   let saving = false;
@@ -581,7 +581,7 @@ export async function mount(ctx) {
     try {
       const response = await api.get(documentPath);
       if (destroyed) return;
-      const { revision: latest = '', ...saved } = response;
+      const { revision: latest = '', path: _path, ...saved } = response;
       if (saved.pipeline !== pipeline || saved.schema_version !== document.schema_version ||
           !Array.isArray(saved.nodes) || !Array.isArray(saved.edges) || (!latest && saved.nodes.length)) {
         throw Error('Could not verify the saved document.');

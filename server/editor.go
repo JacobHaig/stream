@@ -54,8 +54,25 @@ func (srv *Server) editorRoutes(mux *http.ServeMux, api func(string, func(http.R
 // editorEnabled reports whether the server has a project folder to edit.
 func (srv *Server) editorEnabled() bool { return srv.cfg.project != "" }
 
+// editorProject is the project folder with the pipelines the service runs
+// now, so the editor opens and saves each one where it runs from.
 func (srv *Server) editorProject() editor.Project {
-	return editor.Project{Root: srv.cfg.project}
+	running := map[string]editor.Running{}
+	for _, name := range srv.svc.Names() {
+		current, found := srv.svc.Pipeline(name)
+		if !found {
+			continue
+		}
+		var entry editor.Running
+		if pipeline, ok := current.(*sqlproject.Pipeline); ok {
+			entry.Files = pipeline.Files
+			if len(pipeline.Files) == 1 && len(pipeline.Parameters) == 0 && len(pipeline.Src) == 1 {
+				entry.Text = pipeline.Src[0]
+			}
+		}
+		running[name] = entry
+	}
+	return editor.Project{Root: srv.cfg.project, Running: running}
 }
 
 func (srv *Server) editorOptions(name string) editor.Options {
@@ -100,46 +117,63 @@ func (srv *Server) handleEditorCatalog(writer http.ResponseWriter, request *http
 	})
 }
 
+// handleEditorPipelines lists the pipelines of the project for the
+// editor's index: each one the service runs, wherever its SQL is, and each
+// saved one that does not run yet, with whether the editor can open it.
 func (srv *Server) handleEditorPipelines(writer http.ResponseWriter, request *http.Request) {
 	if !srv.editorEnabled() {
-		writeJSON(writer, http.StatusOK, map[string]any{"pipelines": []string{}})
+		listed := []editor.Listed{}
+		for _, name := range srv.svc.Names() {
+			listed = append(listed, editor.Listed{Name: name, Deployed: true,
+				Reason: "This server has no project folder. Start stream serve in the project folder to edit pipelines."})
+		}
+		writeJSON(writer, http.StatusOK, map[string]any{"pipelines": listed})
 		return
 	}
-	names, err := srv.editorProject().Pipelines()
+	listed, err := srv.editorProject().Pipelines()
 	if err != nil {
 		writeError(writer, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if names == nil {
-		names = []string{}
-	}
-	writeJSON(writer, http.StatusOK, map[string]any{"pipelines": names, "live_pipelines": srv.svc.Names()})
+	writeJSON(writer, http.StatusOK, map[string]any{"pipelines": listed})
 }
 
 // handleEditorDocument loads a pipeline's SQL into a document. A pipeline
 // that is not there yet is an empty canvas, not a 404: starting a new
-// pipeline is the first thing a person does.
+// pipeline is the first thing a person does. A pipeline that runs but that
+// the editor cannot open is a 422 that says why, never an empty canvas:
+// a save from that canvas would make a second copy of the pipeline.
 func (srv *Server) handleEditorDocument(writer http.ResponseWriter, request *http.Request) {
 	name := request.PathValue("pipeline")
+	type loaded struct {
+		*editor.Document
+		Revision string `json:"revision,omitempty"`
+		// Path is the SQL file the editor reads and saves, inside the
+		// project and with forward slashes.
+		Path string `json:"path,omitempty"`
+	}
 	empty := &editor.Document{SchemaVersion: editor.DocumentVersion, Pipeline: name,
 		Nodes: []*editor.Node{}, Edges: []editor.Edge{}}
 	if !srv.editorEnabled() {
-		writeJSON(writer, http.StatusOK, empty)
+		writeJSON(writer, http.StatusOK, loaded{Document: empty})
 		return
 	}
-	document, revision, err := srv.editorProject().Load(name)
+	project := srv.editorProject()
+	path, err := project.File(name)
+	if err != nil {
+		writeError(writer, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	document, revision, err := project.Load(name)
 	if errors.Is(err, os.ErrNotExist) {
-		writeJSON(writer, http.StatusOK, empty)
+		writeJSON(writer, http.StatusOK, loaded{Document: empty, Path: path})
 		return
 	}
 	if err != nil {
 		writeError(writer, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	writeJSON(writer, http.StatusOK, struct {
-		*editor.Document
-		Revision string `json:"revision"`
-	}{document, revision})
+	writeJSON(writer, http.StatusOK, loaded{document, revision, path})
 }
 
 // editorRequest is the body of every editor POST: the document, and what
@@ -318,6 +352,14 @@ func (srv *Server) handleEditorSave(writer http.ResponseWriter, request *http.Re
 	if !valid {
 		return
 	}
+	// A name the editor cannot open must not become a second copy of a
+	// running pipeline in a new folder.
+	if _, err := srv.editorProject().File(body.Document.Pipeline); err != nil {
+		if _, refused := errors.AsType[*editor.NotEditableError](err); refused {
+			writeError(writer, http.StatusConflict, "Could not save. "+err.Error())
+			return
+		}
+	}
 	options := srv.editorOptions(body.Document.Pipeline)
 	result := editor.Validate(request.Context(), body.Document, options)
 	if failures := result.Errors(); len(failures) > 0 {
@@ -356,6 +398,10 @@ func (srv *Server) handleEditorSave(writer http.ResponseWriter, request *http.Re
 	saved, err := srv.editorProject().Save(body.Document, body.BaseRevision)
 	if errors.Is(err, editor.ErrChanged) {
 		writeError(writer, http.StatusPreconditionFailed, err.Error())
+		return
+	}
+	if _, refused := errors.AsType[*editor.NotEditableError](err); refused {
+		writeError(writer, http.StatusConflict, "Could not save. "+err.Error())
 		return
 	}
 	if err != nil {

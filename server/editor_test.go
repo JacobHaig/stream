@@ -13,7 +13,10 @@ import (
 	"strings"
 	"testing"
 
+	stream "github.com/uhstray-io/stream"
+	"github.com/uhstray-io/stream/config"
 	"github.com/uhstray-io/stream/inspect"
+	"github.com/uhstray-io/stream/schedule"
 	"github.com/uhstray-io/stream/server"
 )
 
@@ -564,7 +567,11 @@ func TestEditorPreservesOriginalSQLThroughRequests(t *testing.T) {
 	defer response.Body.Close()
 	doc := decodeEditor[map[string]any](t, response)
 	revision := doc["revision"]
+	if doc["path"] != "shop/shop.sql" {
+		t.Fatalf("the document's file is %v", doc["path"])
+	}
 	delete(doc, "revision")
+	delete(doc, "path")
 	for _, item := range doc["nodes"].([]any) {
 		node := item.(map[string]any)
 		if node["kind"] == "filter" {
@@ -622,5 +629,127 @@ func TestEditorSelectedStepSQL(t *testing.T) {
 		if len(result.Steps) == 0 || !strings.Contains(result.StepSQL, "read_files") || strings.Contains(result.StepSQL, "WHERE amount > 500") != (node != "n_read") || strings.Contains(result.StepSQL, "CREATE") {
 			t.Fatalf("%s: %#v", node, result)
 		}
+	}
+}
+
+// editorListing is one pipeline of GET /api/editor/pipelines.
+type editorListing struct {
+	Name     string `json:"name"`
+	Path     string `json:"path"`
+	Editable bool   `json:"editable"`
+	Reason   string `json:"reason"`
+	Deployed bool   `json:"deployed"`
+	Changed  bool   `json:"changed"`
+	Saved    string `json:"saved"`
+}
+
+// manyPipelinesServer serves a copy of examples/sql-many-pipelines, whose
+// pipelines are in pipelines/<name>/ and not directly under the project,
+// with a Go pipeline next to them.
+func manyPipelinesServer(t *testing.T) (*httptest.Server, string) {
+	t.Helper()
+	project := t.TempDir()
+	example := filepath.Join("..", "examples", "sql-many-pipelines")
+	for _, folder := range []string{"pipelines", "landing"} {
+		if err := os.CopyFS(filepath.Join(project, folder), os.DirFS(filepath.Join(example, folder))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(project)
+	cfg, err := config.Discover(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	golang := stream.NewPipeline("golang", stream.Storage(cfg.Storage))
+	golang.SQLFile("golang.sql", "CREATE MATERIALIZED VIEW go_orders AS SELECT * FROM read_files('landing/orders', format => 'json');")
+	srv, err := server.FromConfig(cfg, server.NoSignals(), server.Logger(quiet()), server.Token(""),
+		server.Pipeline(golang, schedule.Manual()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testServer := httptest.NewServer(srv.Handler())
+	t.Cleanup(testServer.Close)
+	return testServer, project
+}
+
+// The editor lists every pipeline the service runs, wherever its SQL is,
+// and says why it cannot open the ones it cannot. It once looked only at
+// the folders directly under the project and said "No saved pipelines"
+// while three ran.
+func TestEditorListsEveryRunningPipeline(t *testing.T) {
+	testServer, _ := manyPipelinesServer(t)
+	browser := client{t: t, base: testServer.URL}
+	var found struct {
+		Pipelines []editorListing `json:"pipelines"`
+	}
+	browser.get("/api/editor/pipelines", &found)
+	byName := map[string]editorListing{}
+	for _, item := range found.Pipelines {
+		byName[item.Name] = item
+	}
+	if len(found.Pipelines) != 4 {
+		t.Fatalf("listed %+v, want audit, golang, ingest and reports", found.Pipelines)
+	}
+	for _, name := range []string{"audit", "ingest", "reports"} {
+		item := byName[name]
+		if !item.Deployed || item.Path != "pipelines/"+name+"/"+name+".sql" {
+			t.Errorf("%s: %+v", name, item)
+		}
+		if item.Editable == (item.Reason != "") {
+			t.Errorf("%s: editable %v with reason %q", name, item.Editable, item.Reason)
+		}
+		if item.Editable && (item.Changed || item.Saved == "") {
+			t.Errorf("%s: %+v", name, item)
+		}
+	}
+	golang := byName["golang"]
+	if golang.Editable || !golang.Deployed || !strings.Contains(golang.Reason, "built in Go") {
+		t.Errorf("golang: %+v", golang)
+	}
+}
+
+// Opening a running pipeline loads its real file, or says why it cannot.
+// It never opens an empty canvas with the name of a running pipeline,
+// because a save from there would make a second copy of it.
+func TestEditorOpensRunningPipelinesWhereTheyRun(t *testing.T) {
+	testServer, project := manyPipelinesServer(t)
+	browser := client{t: t, base: testServer.URL}
+	var found struct {
+		Pipelines []editorListing `json:"pipelines"`
+	}
+	browser.get("/api/editor/pipelines", &found)
+	for _, item := range found.Pipelines {
+		status, body := browser.do("GET", "/api/editor/document/"+item.Name, nil)
+		if !item.Editable {
+			if status != http.StatusUnprocessableEntity || !strings.Contains(string(body), item.Reason) {
+				t.Errorf("open %s: %d %s, want 422 with %q", item.Name, status, body, item.Reason)
+			}
+			continue
+		}
+		var document struct {
+			Pipeline string           `json:"pipeline"`
+			Revision string           `json:"revision"`
+			Path     string           `json:"path"`
+			Nodes    []map[string]any `json:"nodes"`
+		}
+		if err := json.Unmarshal(body, &document); err != nil || status != http.StatusOK {
+			t.Fatalf("open %s: %d %s", item.Name, status, body)
+		}
+		if document.Revision == "" || len(document.Nodes) == 0 || document.Path != item.Path {
+			t.Errorf("open %s: an empty or wrong canvas: %s", item.Name, body)
+		}
+	}
+
+	// A save under the name of the Go pipeline is refused and writes no
+	// folder for it.
+	draft := editorDocument("landing/orders")
+	draft["pipeline"] = "golang"
+	response := postEditor(t, testServer.URL, "/api/editor/save", map[string]any{"document": draft})
+	failure := decodeEditor[map[string]string](t, response)
+	if response.StatusCode != http.StatusConflict || !strings.Contains(failure["error"], "built in Go") {
+		t.Fatalf("save golang: %s %v", response.Status, failure)
+	}
+	if _, err := os.Stat(filepath.Join(project, "golang")); !os.IsNotExist(err) {
+		t.Fatalf("the refused save wrote a folder: %v", err)
 	}
 }
