@@ -3,6 +3,7 @@
  * Tokens and components come first and own everything reusable:
  *   css/tokens.css      every colour, size, radius and shadow
  *   css/components.css  buttons, tables, badges, tabs, panels, forms, …
+ *   css/graph.css       the dependency graphs, in their two styles
  * Nothing below repeats them. System fonts only; no external resources.
  */
 
@@ -10,6 +11,7 @@
 @import url("css/components.css");
 @import url("css/compute.css");
 @import url("css/settings.css");
+@import url("css/graph.css");
 @import url("css/library.css");
 @import url("css/editor-preview.css");
 @import url("css/expanded.css");
@@ -120,70 +122,6 @@ html:has(#menu[open]) { overflow: hidden; }
   .detail-page .actions .btn { min-height: 36px; }
 }
 
-/* ---- DAG ------------------------------------------------------------------------- */
-
-.dag {
-  position: relative; overflow: hidden; border-radius: var(--radius-sm); min-height: 120px;
-  background: radial-gradient(circle, var(--border-strong) .75px, transparent 1px) 0 0 / 18px 18px, var(--surface-raised);
-  border: 1px solid var(--border);
-}
-.dag-svg { touch-action: none; display: block; width: 100%; cursor: grab; user-select: none; }
-.dag-svg.panning { cursor: grabbing; }
-.dag-controls { position: absolute; right: var(--space-5); top: var(--space-5); display: flex; flex-direction: column; gap: var(--space-2); z-index: 2; }
-.dag-controls .icon-btn { width: 26px; height: 26px; font-size: var(--text-md); box-shadow: var(--shadow-sm); }
-.dag-legend { position: relative; display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-6); background: var(--surface-panel); border-top: 1px solid var(--border); padding: var(--space-4) var(--space-5); font-size: var(--text-xs); color: var(--text-muted); }
-.dag-legend .lg { display: inline-flex; align-items: center; gap: var(--space-3); }
-.dag-legend .lg i { width: 9px; height: 9px; border-radius: 2px; background: var(--state-color); }
-.dag-legend .lg b { font-size: var(--text-2xs); font-weight: var(--weight-bold); padding: 1px 4px; border-radius: var(--radius-xs); background: color-mix(in srgb, var(--kind-color) 10%, var(--surface-panel)); color: var(--kind-color); }
-.dag-legend .lg-sep { width: 1px; background: var(--border); align-self: stretch; }
-
-.edge { fill: none; stroke: var(--border-strong); stroke-width: 1.6; transition: opacity var(--duration-fast); }
-.edge-active { stroke: var(--status-running-solid); stroke-dasharray: 6 5; animation: flow .9s linear infinite; }
-.edge-failed { stroke: color-mix(in srgb, var(--status-error-solid) 60%, var(--border-strong)); }
-.edge-cross { stroke: var(--text-muted); stroke-dasharray: 2 4; }
-.edge.hl { stroke: var(--accent-solid); stroke-width: 2.2; }
-.edge.dim { opacity: .28; }
-@keyframes flow { to { stroke-dashoffset: -22; } }
-.arrow { fill: var(--border-strong); }
-.arrow-active { fill: var(--status-running-solid); }
-.arrow-failed { fill: var(--status-error-solid); }
-.arrow-cross { fill: var(--text-muted); }
-.edge-label rect { fill: var(--surface-panel); stroke: var(--border); }
-.edge-label text { fill: var(--text-muted); font-size: var(--text-xs); font-weight: var(--weight-medium); font-family: var(--font-sans); }
-
-.node { --state-color: var(--status-blocked-solid); }
-.node.clickable { cursor: pointer; }
-.node .node-bg { fill: var(--surface-panel); stroke: var(--border-strong); filter: drop-shadow(0 2px 2px var(--shadow-color)); stroke-width: 1; transition: stroke var(--duration-fast); }
-.node:hover .node-bg, .node:focus .node-bg { stroke: var(--accent-solid); }
-.node:focus { outline: none; }
-.node:focus-visible .node-bg { stroke: var(--focus-ring-color); stroke-width: 2; }
-.node.selected .node-bg { stroke: var(--accent-solid); stroke-width: 2; }
-.node .node-strip { fill: var(--state-color); }
-.node .node-pulse { fill: none; stroke: var(--state-color); stroke-width: 2; stroke-dasharray: 10 6; animation: flow 1.2s linear infinite; }
-.node.st-failed .node-bg { stroke: var(--status-error-solid); }
-.node.kind-external .node-bg { stroke-dasharray: 4 3; fill: var(--surface-raised); }
-.node-title { fill: var(--text-primary); font-size: var(--text-base); font-weight: var(--weight-semibold); font-family: var(--font-sans); }
-.node-sub { fill: var(--text-muted); font-size: var(--text-xs); font-family: var(--font-sans); }
-.node-meta { fill: var(--text-secondary); font-size: var(--text-xs); font-family: var(--font-sans); font-variant-numeric: tabular-nums; }
-.node-icon rect { fill: color-mix(in srgb, var(--kind-color, var(--kind-view)) 10%, var(--surface-panel)); }
-.node-icon text { fill: var(--kind-color, var(--kind-view)); font-size: 9.5px; font-weight: var(--weight-bold); font-family: var(--font-sans); letter-spacing: .02em; }
-.nbadge rect { fill: color-mix(in srgb, var(--badge-color, var(--text-muted)) 16%, transparent); }
-.nbadge text { fill: var(--badge-color, var(--text-muted)); font-size: 9.5px; font-weight: var(--weight-bold); font-family: var(--font-sans); }
-.nbadge.layer-bronze { --badge-color: var(--layer-bronze); }
-.nbadge.layer-silver { --badge-color: var(--layer-silver); }
-.nbadge.layer-gold { --badge-color: var(--layer-gold); }
-.nbadge.dec-new { --badge-color: var(--status-running-fg); }
-.nbadge.dec-schema_grew, .nbadge.dec-grow { --badge-color: var(--kind-source); }
-.nbadge.dec-recompute { --badge-color: var(--status-recompute-fg); }
-.nbadge.dec-full_refresh { --badge-color: var(--kind-sink); }
-.nbadge.dec-breaking { --badge-color: var(--status-error-fg); }
-.nbadge.dec-waiting { --badge-color: var(--status-warning-fg); }
-.nbadge.state.st-ok { --badge-color: var(--status-ok-fg); }
-.nbadge.state.st-running { --badge-color: var(--status-running-fg); }
-.nbadge.state.st-failed { --badge-color: var(--status-error-fg); }
-.nbadge.state.st-queued { --badge-color: var(--status-waiting-fg); }
-.nbadge.state.st-waiting { --badge-color: var(--status-warning-fg); }
-
 /* state and kind, as the DAG and the Gantt read them off a node's classes */
 .st-ok { --state-color: var(--status-ok-solid); }
 .st-running { --state-color: var(--status-running-solid); }
@@ -198,12 +136,6 @@ html:has(#menu[open]) { overflow: hidden; }
 .kind-view { --kind-color: var(--kind-view); }
 .kind-sink { --kind-color: var(--kind-sink); }
 .kind-external { --kind-color: var(--kind-external); }
-
-/* a graph wider than the card at the smallest fit: a hint that it pans */
-.dag.overflowing .dag-legend::after {
-  content: "Drag to pan"; margin-left: auto; color: var(--text-secondary);
-}
-.dag.overflowing .dag-svg { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 64px), transparent calc(100% - 8px)); mask-image: linear-gradient(to right, #000 calc(100% - 64px), transparent calc(100% - 8px)); }
 
 /* ---- Gantt ------------------------------------------------------------------------ */
 
