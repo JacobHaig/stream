@@ -26,6 +26,11 @@ const aggregateMagic = 0xB4
 // FloatSum. Raise it when the saved form of either changes.
 const ExactSums = 1
 
+// DecimalSums is the Format of the aggregates that also keep a DecimalSum.
+// A binary that does not know it refuses the state; gob alone would load
+// the sums as zero.
+const DecimalSums = 2
+
 // writeFormat starts the state of an aggregate node.
 func writeFormat(dst io.Writer, format byte) error {
 	if format == 0 {

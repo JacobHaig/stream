@@ -390,7 +390,7 @@ func columnsOf(schema *row.Schema) []Column {
 	out := make([]Column, 0, schema.Len())
 	for index := range schema.Len() {
 		column := schema.Column(index)
-		out = append(out, Column{Name: column.Name, Type: column.Kind.String()})
+		out = append(out, Column{Name: column.Name, Type: column.TypeName()})
 	}
 	return out
 }

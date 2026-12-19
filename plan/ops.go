@@ -387,12 +387,12 @@ func unionOp(ins []*op) (*op, error) {
 			retracts = in.rel.retracts
 		}
 		for j, c := range in.rel.cols {
-			k, ok := commonKind(cols[j].kind, c.kind)
+			common, ok := commonType(cols[j].typ(), c.typ())
 			if !ok {
 				return nil, bindErr("UNION ALL: column %d (%s) is %s in input 1 and %s in input %d; CAST one of them",
-					j+1, quoteIdent(cols[j].name), sqlType(cols[j].kind), sqlType(c.kind), i+1)
+					j+1, quoteIdent(cols[j].name), cols[j].typ(), c.typ(), i+1)
 			}
-			cols[j].kind = k
+			cols[j].kind, cols[j].decimal = common.kind, common.decimal
 		}
 	}
 	for j := range cols {
@@ -440,7 +440,7 @@ func unionOp(ins []*op) (*op, error) {
 func conform(r rel, cols []relCol) func(row.Row) row.Row {
 	var casts []int
 	for j, c := range r.cols {
-		if c.kind != cols[j].kind && c.kind != row.KindNull {
+		if c.typ() != cols[j].typ() && c.kind != row.KindNull {
 			casts = append(casts, j)
 		}
 	}
@@ -459,7 +459,7 @@ func conform(r rel, cols []relCol) func(row.Row) row.Row {
 			b.Set(j, x.Get(j))
 		}
 		for _, j := range casts {
-			b.Set(j, castValue(x.Get(j), cols[j].kind))
+			b.Set(j, castValueTo(x.Get(j), cols[j].kind, cols[j].decimal, quoteIdent(cols[j].name)))
 		}
 		return b.Row()
 	}
@@ -484,19 +484,20 @@ func unionByNameOp(ins []*op, columns []string, stored *row.Schema) (*op, error)
 	}
 	var cols []relCol
 	index := map[string]int{}
-	add := func(name string, k row.Kind) {
+	add := func(name string, k row.Kind, decimal decimalType) {
 		index[name] = len(cols)
-		cols = append(cols, relCol{name: name, kind: k})
+		cols = append(cols, relCol{name: name, kind: k, decimal: decimal})
 	}
 	for _, name := range columns {
 		if _, dup := index[name]; dup {
 			return nil, bindErr("UNION ALL BY NAME: column %s is listed twice", quoteIdent(name))
 		}
-		add(name, row.KindNull)
+		add(name, row.KindNull, decimalType{})
 	}
 	if stored != nil {
 		for j := range stored.Len() {
-			add(stored.Column(j).Name, stored.Column(j).Kind)
+			column := stored.Column(j)
+			add(column.Name, column.Kind, decimalType{precision: column.Precision, scale: column.Scale})
 		}
 	}
 	fixedCols := len(columns) > 0
@@ -523,18 +524,26 @@ func unionByNameOp(ins []*op, columns []string, stored *row.Schema) (*op, error)
 					}
 					return nil, bindErr("%s", msg)
 				}
-				add(c.name, c.kind)
+				add(c.name, c.kind, c.decimal)
 				continue
 			}
 			k, ok := commonKind(cols[j].kind, c.kind)
 			if cols[j].kind == row.KindNull {
 				k, ok = c.kind, true
 			}
+			// The inputs are matched by name when they run, and cast by kind
+			// alone, so a decimal must have one type in every input.
+			if k == row.KindDecimal && cols[j].kind != row.KindNull && cols[j].typ() != c.typ() {
+				ok = false
+			}
 			if !ok {
 				return nil, bindErr("UNION ALL BY NAME: column %s is %s in one input and %s in input %d; CAST one of them",
-					quoteIdent(c.name), sqlType(cols[j].kind), sqlType(c.kind), i+1)
+					quoteIdent(c.name), cols[j].typ(), c.typ(), i+1)
 			}
 			cols[j].kind = k
+			if k == row.KindDecimal {
+				cols[j].decimal = c.decimal
+			}
 		}
 	}
 	fixedOut := fixedCols || !live

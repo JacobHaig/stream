@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/uhstray-io/stream/internal/decimal"
 )
 
 // Kind is the type of a Value or of a schema column.
@@ -34,10 +36,11 @@ const (
 	KindBytes     Kind = 5
 	KindTimestamp Kind = 6 // microseconds since the Unix epoch, UTC
 	KindDate      Kind = 7 // days since the Unix epoch
-	numKinds           = 8
+	KindDecimal   Kind = 8 // an exact number: a 128-bit integer and a scale (see Decimal)
+	numKinds           = 9
 )
 
-var kindNames = [numKinds]string{"null", "bool", "int", "float", "string", "bytes", "timestamp", "date"}
+var kindNames = [numKinds]string{"null", "bool", "int", "float", "string", "bytes", "timestamp", "date", "decimal"}
 
 // String returns the lower-case kind name, such as "int".
 func (k Kind) String() string {
@@ -52,7 +55,8 @@ func (k Kind) Valid() bool { return k < numKinds }
 
 // ParseKind parses a kind name. Besides the names that Kind.String returns,
 // it accepts common SQL names, case-insensitively: boolean, bigint, long,
-// integer, double, real, varchar, text, binary, void.
+// integer, double, real, varchar, text, binary, numeric, void. A decimal's
+// precision and scale are not part of its kind (see Column).
 func ParseKind(s string) (Kind, error) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "null", "void":
@@ -71,6 +75,8 @@ func ParseKind(s string) (Kind, error) {
 		return KindTimestamp, nil
 	case "date":
 		return KindDate, nil
+	case "decimal", "numeric":
+		return KindDecimal, nil
 	}
 	return 0, fmt.Errorf("row: unknown kind %q", s)
 }
@@ -100,11 +106,14 @@ func (k *Kind) UnmarshalText(b []byte) error {
 //
 // Value is comparable, and == is the same as Equal: it compares kind and
 // value. Float values are stored canonically (-0 becomes +0 and every NaN is
-// the same NaN), so equal floats are == and hash the same.
+// the same NaN), so equal floats are == and hash the same. Two decimals are
+// == when their number and their scale are: 1.50 and 1.5 are not, which
+// does not arise within one column, whose values all have its scale.
 type Value struct {
-	s    string // String and Bytes payload; empty otherwise
-	n    uint64 // Bool (0/1), Int, Timestamp, Date (int64 bits), Float (canonical bits)
-	kind Kind
+	s     string // String and Bytes payload; a Decimal's number when an int64 cannot hold it; empty otherwise
+	n     uint64 // Bool (0/1), Int, Timestamp, Date (int64 bits), Float (canonical bits), Decimal (low 64 bits)
+	kind  Kind
+	scale uint8 // Decimal only
 }
 
 const canonicalNaN = 0x7FF8000000000001
@@ -240,8 +249,8 @@ func (v Value) Hash(seed maphash.Seed) uint64 { return maphash.Comparable(seed, 
 
 // rank groups kinds for Compare: Int and Float compare as numbers, and Date
 // and Timestamp compare as instants.
-var rank = [numKinds]uint8{
-	KindNull: 0, KindBool: 1, KindInt: 2, KindFloat: 2, KindString: 3,
+var rank = [16]uint8{
+	KindNull: 0, KindBool: 1, KindInt: 2, KindFloat: 2, KindDecimal: 2, KindString: 3,
 	KindBytes: 4, KindDate: 5, KindTimestamp: 5,
 }
 
@@ -249,8 +258,9 @@ var rank = [numKinds]uint8{
 // or +1.
 //
 //   - NULL sorts before every other value and equals NULL.
-//   - Int and Float compare as numbers, exactly (no rounding of large ints).
-//     NaN sorts after every other number and equals NaN.
+//   - Int, Float and Decimal compare as numbers, exactly (no rounding of
+//     large ints, and decimals of any scale). NaN sorts after every other
+//     number and equals NaN.
 //   - Date and Timestamp compare as instants (a date is its midnight UTC).
 //   - Bool: false < true. String and Bytes: byte-wise.
 //   - Values of unrelated kinds sort by kind: Bool, numbers, String, Bytes,
@@ -266,13 +276,18 @@ func Compare(a, b Value) int {
 			return cmpI(int64(a.n), int64(b.n))
 		case KindFloat:
 			return cmpF(math.Float64frombits(a.n), math.Float64frombits(b.n))
+		case KindDecimal:
+			return compareDecimals(a, b)
 		default:
 			return strings.Compare(a.s, b.s)
 		}
 	}
-	ra, rb := rank[a.kind&7], rank[b.kind&7]
+	ra, rb := rank[a.kind&15], rank[b.kind&15]
 	if ra != rb {
 		return cmpU(uint64(ra), uint64(rb))
+	}
+	if a.kind == KindDecimal || b.kind == KindDecimal {
+		return compareWithDecimal(a, b)
 	}
 	switch a.kind {
 	case KindInt: // b is Float
@@ -386,6 +401,8 @@ func (v Value) AppendText(dst []byte) []byte {
 		return v.Time().AppendFormat(dst, timestampLayout)
 	case KindDate:
 		return v.Time().AppendFormat(dst, time.DateOnly)
+	case KindDecimal:
+		return decimal.Append(dst, v.unscaled(), int(v.scale))
 	}
 	return append(dst, "?"...)
 }
@@ -414,8 +431,10 @@ func appendFloat(dst []byte, f float64) []byte {
 // AppendJSON appends v as a JSON value to dst: null, true/false, a number,
 // or a string. Bytes are base64 strings, timestamps RFC 3339 strings, dates
 // 2006-01-02 strings, and NaN and infinities the strings "NaN", "Infinity"
-// and "-Infinity". A String value is always written as a JSON string, even
-// when it holds nested JSON text.
+// and "-Infinity". A decimal is a string of its exact digits, such as
+// "12.50": most JSON readers, JavaScript's among them, would read a number
+// as a float and lose digits. A String value is always written as a JSON
+// string, even when it holds nested JSON text.
 func (v Value) AppendJSON(dst []byte) []byte {
 	switch v.kind {
 	case KindNull:
@@ -438,7 +457,7 @@ func (v Value) AppendJSON(dst []byte) []byte {
 		dst = append(dst, '"')
 		dst = base64.StdEncoding.AppendEncode(dst, []byte(v.s))
 		return append(dst, '"')
-	case KindTimestamp, KindDate:
+	case KindTimestamp, KindDate, KindDecimal:
 		dst = append(dst, '"')
 		dst = v.AppendText(dst)
 		return append(dst, '"')

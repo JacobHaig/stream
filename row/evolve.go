@@ -109,6 +109,9 @@ type Change struct {
 	Column   string // column name (the new name for RenameColumn)
 	OldName  string // RenameColumn only
 	From, To Kind   // WidenColumn and RetypeColumn; To is also set for AddColumn
+	// FromType and ToType are the column types as text when a decimal's
+	// precision or scale changes, which From and To do not show.
+	FromType, ToType string
 }
 
 func (c Change) String() string {
@@ -116,6 +119,9 @@ func (c Change) String() string {
 	case AddColumn:
 		return fmt.Sprintf("%s: add column %q %s at %d", c.Impact, c.Column, c.To, c.Position)
 	case WidenColumn, RetypeColumn:
+		if c.FromType != "" {
+			return fmt.Sprintf("%s: %s %q %s -> %s", c.Impact, c.Op, c.Column, c.FromType, c.ToType)
+		}
 		return fmt.Sprintf("%s: %s %q %s -> %s", c.Impact, c.Op, c.Column, c.From, c.To)
 	case RenameColumn:
 		return fmt.Sprintf("%s: rename column %q to %q at %d", c.Impact, c.OldName, c.Column, c.Position)
@@ -215,16 +221,16 @@ func (s *Schema) Evolve(observed *Schema, mode Evolution, opts ...EvolveOption) 
 		}
 		return cols
 	}
-	appendCol := func(name string, k Kind) {
+	appendCol := func(name string, observed Column) {
 		c := write()
 		pos := len(c)
-		cols = append(c, Column{ID: nextID, Name: name, Kind: k, Nullable: true})
+		cols = append(c, Column{ID: nextID, Name: name, Kind: observed.Kind, Precision: observed.Precision, Scale: observed.Scale, Nullable: true})
 		nextID++
 		if added == nil {
 			added = make(map[string]int)
 		}
 		added[key(name)] = pos
-		changes = append(changes, Change{Op: AddColumn, Impact: ImpactAppend, Position: pos, Column: name, To: k})
+		changes = append(changes, Change{Op: AddColumn, Impact: ImpactAppend, Position: pos, Column: name, To: observed.Kind})
 	}
 	rescue := func() error {
 		if i, ok := lookup(RescuedColumn); ok {
@@ -233,7 +239,7 @@ func (s *Schema) Evolve(observed *Schema, mode Evolution, opts ...EvolveOption) 
 			}
 			return nil
 		}
-		appendCol(RescuedColumn, KindString)
+		appendCol(RescuedColumn, Column{Kind: KindString})
 		return nil
 	}
 
@@ -243,7 +249,7 @@ func (s *Schema) Evolve(observed *Schema, mode Evolution, opts ...EvolveOption) 
 		if !ok {
 			switch mode {
 			case AddNewColumns:
-				appendCol(oc.Name, oc.Kind)
+				appendCol(oc.Name, oc)
 			case Rescue:
 				if err := rescue(); err != nil {
 					return nil, nil, err
@@ -254,12 +260,12 @@ func (s *Schema) Evolve(observed *Schema, mode Evolution, opts ...EvolveOption) 
 			continue
 		}
 		col := current(s, cols, pos)
-		if Fits(col.Kind, oc.Kind) {
+		if Fits(col.Kind, oc.Kind) && (col.Kind != KindDecimal || oc.Kind != KindDecimal || col.SameType(oc)) {
 			continue
 		}
 		if impact, ok := widenable(col.Kind, oc.Kind); ok && mode != NoEvolution {
 			c := write()
-			c[pos].Kind = oc.Kind
+			c[pos].Kind, c[pos].Precision, c[pos].Scale = oc.Kind, oc.Precision, oc.Scale
 			changes = append(changes, Change{Op: WidenColumn, Impact: impact, Position: pos,
 				Column: col.Name, From: col.Kind, To: oc.Kind})
 			continue
@@ -270,7 +276,7 @@ func (s *Schema) Evolve(observed *Schema, mode Evolution, opts ...EvolveOption) 
 			}
 			continue
 		}
-		return nil, nil, fmt.Errorf("row: column %q: %s value in %s column: %w", col.Name, oc.Kind, col.Kind, ErrTypeConflict)
+		return nil, nil, fmt.Errorf("row: column %q: %s value in %s column: %w", col.Name, oc.TypeName(), col.TypeName(), ErrTypeConflict)
 	}
 	if cols == nil {
 		return s, nil, nil
@@ -318,7 +324,14 @@ func Diff(old, new *Schema) []Change {
 					Column: n.Name, OldName: o.Name, From: o.Kind, To: n.Kind})
 				continue
 			}
+			if o.Kind == n.Kind && o.SameType(n) {
+				continue
+			}
 			if o.Kind == n.Kind {
+				// A decimal whose precision or scale changed: its values
+				// are stored at the old scale.
+				changes = append(changes, Change{Op: RetypeColumn, Impact: ImpactBreaking, Position: i, Column: n.Name,
+					From: o.Kind, To: n.Kind, FromType: o.TypeName(), ToType: n.TypeName()})
 				continue
 			}
 			if impact, ok := widenable(o.Kind, n.Kind); ok {

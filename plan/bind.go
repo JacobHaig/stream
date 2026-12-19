@@ -3,10 +3,12 @@ package plan
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sort"
 	"strings"
 
+	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/row"
 )
 
@@ -14,9 +16,10 @@ import (
 // it. Names may repeat (a join of two tables with an id column each); a
 // qualifier tells them apart.
 type relCol struct {
-	table string
-	name  string
-	kind  row.Kind
+	table   string
+	name    string
+	kind    row.Kind
+	decimal decimalType // for a decimal column
 }
 
 // rel is the bound output of a node.
@@ -64,19 +67,23 @@ func (r rel) schema() *row.Schema {
 func schemaOf(cols []relCol, extra []row.Column) *row.Schema {
 	out := make([]row.Column, 0, len(cols)+len(extra))
 	used := make(map[string]bool, len(cols)+len(extra))
-	add := func(name string, k row.Kind) {
+	add := func(name string, k row.Kind, decimal decimalType) {
 		n := name
 		for i := 2; used[n]; i++ {
 			n = fmt.Sprintf("%s_%d", name, i)
 		}
 		used[n] = true
-		out = append(out, row.Column{ID: len(out) + 1, Name: n, Kind: k, Nullable: true})
+		column := row.Column{ID: len(out) + 1, Name: n, Kind: k, Nullable: true}
+		if k == row.KindDecimal {
+			column.Precision, column.Scale = decimal.precision, decimal.scale
+		}
+		out = append(out, column)
 	}
 	for _, c := range cols {
-		add(c.name, c.kind)
+		add(c.name, c.kind, c.decimal)
 	}
 	for _, c := range extra {
-		add(c.Name, c.Kind)
+		add(c.Name, c.Kind, decimalType{precision: c.Precision, scale: c.Scale})
 	}
 	return row.MustSchema(out...)
 }
@@ -87,7 +94,7 @@ func relOf(s *row.Schema, table string) rel {
 	r := rel{cols: make([]relCol, s.Len())}
 	for i := range s.Len() {
 		c := s.Column(i)
-		r.cols[i] = relCol{table: table, name: c.Name, kind: c.Kind}
+		r.cols[i] = relCol{table: table, name: c.Name, kind: c.Kind, decimal: decimalType{precision: c.Precision, scale: c.Scale}}
 	}
 	return r
 }
@@ -290,6 +297,7 @@ func editDistance(a, b string) int {
 // bexpr is a bound, compiled expression.
 type bexpr struct {
 	kind     row.Kind
+	decimal  decimalType // the precision and scale of a decimal
 	eval     func(row.Row) row.Value
 	konst    bool      // a constant; val holds it
 	val      row.Value // the constant
@@ -299,8 +307,12 @@ type bexpr struct {
 }
 
 func constant(v row.Value, text string) bexpr {
-	return bexpr{kind: v.Kind(), konst: true, val: v, col: -1, text: text,
+	constant := bexpr{kind: v.Kind(), konst: true, val: v, col: -1, text: text,
 		eval: func(row.Row) row.Value { return v }}
+	if v.Kind() == row.KindDecimal {
+		constant.decimal = literalType(v)
+	}
+	return constant
 }
 
 // typedConstant is a constant whose kind is k even when the value is NULL.
@@ -321,7 +333,27 @@ func folded(b bexpr, args ...bexpr) bexpr {
 			return b
 		}
 	}
-	return typedConstant(b.eval(row.Row{}), b.kind, b.text)
+	value, inRange := constantValue(b)
+	if !inRange {
+		return b // it fails for every row, and says so when it runs
+	}
+	folded := typedConstant(value, b.kind, b.text)
+	folded.decimal = b.decimal
+	return folded
+}
+
+// constantValue evaluates an expression of constants, and reports false when
+// its arithmetic is out of range.
+func constantValue(b bexpr) (value row.Value, inRange bool) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if _, raised := dataflow.Raised(recovered); !raised {
+				panic(recovered)
+			}
+			inRange = false
+		}
+	}()
+	return b.eval(row.Row{}), true
 }
 
 // pred returns a compiled predicate: TRUE passes, FALSE and NULL do not.
@@ -367,7 +399,7 @@ func (b exprBinder) bind(e Expr) (bexpr, error) {
 		if err != nil {
 			return bexpr{}, at(err, e.Pos)
 		}
-		return bexpr{kind: b.r.cols[p].kind, col: p, text: e.String(),
+		return bexpr{kind: b.r.cols[p].kind, decimal: b.r.cols[p].decimal, col: p, text: e.String(),
 			eval: func(r row.Row) row.Value { return r.Get(p) }}, nil
 	case *Col:
 		return b.bind(*e)
@@ -381,13 +413,17 @@ func (b exprBinder) bind(e Expr) (bexpr, error) {
 		if !e.To.Valid() {
 			return bexpr{}, bindErr("%s: invalid type", e)
 		}
-		to, f := e.To, x.eval
-		if x.kind == to {
-			x.text = e.String()
+		to, f, text := e.To, x.eval, e.String()
+		target := decimalType{precision: e.Precision, scale: e.Scale}
+		if to == row.KindDecimal && !target.valid() {
+			return bexpr{}, bindErr("%s: %s is not a type: the precision is 1 to %d and the scale 0 to the precision", e, target, MaxDecimalPrecision)
+		}
+		if x.kind == to && x.decimal == target {
+			x.text = text
 			return x, nil
 		}
-		return folded(bexpr{kind: to, col: -1, text: e.String(), volatile: x.volatile,
-			eval: func(r row.Row) row.Value { return castValue(f(r), to) }}, x), nil
+		return folded(bexpr{kind: to, decimal: target, col: -1, text: text, volatile: x.volatile,
+			eval: func(r row.Row) row.Value { return castValueTo(f(r), to, target, text) }}, x), nil
 	case Unary:
 		return b.unary(e)
 	case Binary:
@@ -439,14 +475,20 @@ func (b exprBinder) unary(e Unary) (bexpr, error) {
 		if !isNumeric(x.kind) && x.kind != row.KindNull {
 			return bexpr{}, bindErr("%s: cannot negate %s, which is %s", e, e.X, x.kind)
 		}
-		out.kind = x.kind
+		out.kind, out.decimal = x.kind, x.decimal
+		text := str(e)
 		out.eval = func(r row.Row) row.Value {
 			v := f(r)
 			switch v.Kind() {
 			case row.KindInt:
+				if v.Int() == math.MinInt64 {
+					outOfRange(text, fmt.Sprintf("BIGINT cannot hold -(%s)", v))
+				}
 				return row.Int(-v.Int())
 			case row.KindFloat:
 				return row.Float(-v.Float())
+			case row.KindDecimal:
+				return negated(v)
 			}
 			return vNull
 		}
@@ -531,7 +573,27 @@ func (b exprBinder) binary(e Binary) (bexpr, error) {
 			return bexpr{}, err
 		}
 		out.kind = k
-		op := e.Op
+		op, text := e.Op, str(e)
+		if k == row.KindDecimal {
+			target := arithDecimalType(op, operandType(l.kind, l.decimal), operandType(r.kind, r.decimal))
+			out.decimal = target
+			out.eval = func(rw row.Row) row.Value {
+				a := lf(rw)
+				if a.IsNull() {
+					return vNull
+				}
+				c := rf(rw)
+				if c.IsNull() {
+					return vNull
+				}
+				result, fits := arithDecimal(op, a, c, target)
+				if !fits {
+					outOfRange(text, fmt.Sprintf("%s cannot hold %s %s %s", target, a, op, c))
+				}
+				return result
+			}
+			break
+		}
 		out.eval = func(rw row.Row) row.Value {
 			a := lf(rw)
 			if a.IsNull() {
@@ -541,7 +603,11 @@ func (b exprBinder) binary(e Binary) (bexpr, error) {
 			if c.IsNull() {
 				return vNull
 			}
-			return arith(op, a, c)
+			result, fits := arith(op, a, c)
+			if !fits {
+				outOfRange(text, fmt.Sprintf("BIGINT cannot hold %s %s %s; CAST an argument to DOUBLE or DECIMAL(38, 0) for a wider result", a, op, c))
+			}
+			return result
 		}
 	case OpConcat:
 		out.kind = row.KindString
@@ -575,9 +641,11 @@ func arithKind(e Binary, l, r bexpr) (row.Kind, error) {
 		}
 	}
 	switch {
-	case e.Op == OpDiv:
-		return row.KindFloat, nil
 	case l.kind == row.KindFloat || r.kind == row.KindFloat:
+		return row.KindFloat, nil
+	case l.kind == row.KindDecimal || r.kind == row.KindDecimal:
+		return row.KindDecimal, nil
+	case e.Op == OpDiv:
 		return row.KindFloat, nil
 	case l.kind == row.KindNull && r.kind == row.KindNull:
 		return row.KindNull, nil
@@ -668,9 +736,13 @@ func cmpInt(a, b int64) int {
 	return 0
 }
 
-// normNum maps an integral float to the equal int, so that IN lists match
-// numbers of either kind with one map lookup.
+// normNum maps an integral float to the equal int, and a decimal to the
+// int, float or decimal of the fewest digits that equals it, so that IN
+// lists match numbers of any kind with one map lookup.
 func normNum(v row.Value) row.Value {
+	if v.Kind() == row.KindDecimal {
+		return canonicalDecimal(v)
+	}
 	if v.Kind() == row.KindFloat {
 		f := v.Float()
 		if f == float64(int64(f)) && f >= -0x1p63 && f < 0x1p63 {
@@ -807,26 +879,14 @@ func commonKind(a, b row.Kind) (row.Kind, bool) {
 	case a == row.KindNull:
 		return b, true
 	case isNumeric(a) && isNumeric(b):
-		return row.KindFloat, true
+		if a == row.KindFloat || b == row.KindFloat {
+			return row.KindFloat, true
+		}
+		return row.KindDecimal, true // a decimal and an int
 	case isTemporal(a) && isTemporal(b):
 		return row.KindTimestamp, true
 	}
 	return 0, false
-}
-
-// widenTo returns f converting its results to kind k when that is a
-// widening (int to float, date to timestamp).
-func widenTo(f func(row.Row) row.Value, from, k row.Kind) func(row.Row) row.Value {
-	if from == k || from == row.KindNull {
-		return f
-	}
-	return func(r row.Row) row.Value {
-		v := f(r)
-		if v.Kind() != k && !v.IsNull() {
-			return castValue(v, k)
-		}
-		return v
-	}
 }
 
 func (b exprBinder) caseExpr(e Case) (bexpr, error) {
@@ -859,11 +919,11 @@ func (b exprBinder) caseExpr(e Case) (bexpr, error) {
 			return bexpr{}, err
 		}
 	}
-	k := els.kind
+	common := els.typ()
 	for i, t := range thens {
 		var ok bool
-		if k, ok = commonKind(k, t.kind); !ok {
-			return bexpr{}, bindErr("%s: THEN %s is %s, which does not fit %s", e, e.Whens[i].Then, t.kind, k)
+		if common, ok = commonType(common, t.typ()); !ok {
+			return bexpr{}, bindErr("%s: THEN %s is %s, which does not fit %s", e, e.Whens[i].Then, t.typ(), common)
 		}
 	}
 	cf := make([]func(row.Row) bool, len(conds))
@@ -872,12 +932,12 @@ func (b exprBinder) caseExpr(e Case) (bexpr, error) {
 	volatile := els.volatile
 	for i := range conds {
 		cf[i] = conds[i].pred()
-		tf[i] = widenTo(thens[i].eval, thens[i].kind, k)
+		tf[i] = widenTo(thens[i], common)
 		all = append(all, conds[i], thens[i])
 		volatile = volatile || conds[i].volatile || thens[i].volatile
 	}
-	ef := widenTo(els.eval, els.kind, k)
-	out := bexpr{kind: k, col: -1, text: e.String(), volatile: volatile,
+	ef := widenTo(els, common)
+	out := bexpr{kind: common.kind, decimal: common.decimal, col: -1, text: e.String(), volatile: volatile,
 		eval: func(r row.Row) row.Value {
 			for i, c := range cf {
 				if c(r) {

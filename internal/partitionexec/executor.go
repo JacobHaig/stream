@@ -276,6 +276,10 @@ func (worker *worker) wait(ctx context.Context, passed *gate) error {
 func (worker *worker) walk(ctx context.Context) (err error) {
 	defer func() {
 		if value := recover(); value != nil {
+			if cause, isRaised := dataflow.Raised(value); isRaised {
+				err = fmt.Errorf("%s: %w", worker.label, cause)
+				return
+			}
 			err = fmt.Errorf("partitionexec: %s: panic: %v\n%s", worker.label, value, debug.Stack())
 		}
 	}()

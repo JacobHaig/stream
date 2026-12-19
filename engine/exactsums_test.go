@@ -133,7 +133,7 @@ func TestIntegerSumOverflowStopsThePipeline(t *testing.T) {
 
 	lake.drop(`{"team":"a","amount":9000000000000000000}`)
 	_, err := lake.run(totals(dyn.Sum("amount")), Retries(3))
-	if !errors.Is(err, dataflow.ErrSumOverflow) || retryable(err) {
+	if !errors.Is(err, dataflow.ErrOverflow) || retryable(err) {
 		t.Fatalf("the run gave %v, want an overflow that is not retried", err)
 	}
 	for _, part := range []string{"sum(amount)", "18000000000000000000", "DOUBLE"} {

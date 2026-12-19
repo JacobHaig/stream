@@ -36,7 +36,7 @@ func contractOf(ctx context.Context, proj *project, pipeline string, info *plan.
 		report.Version = ""
 	}
 	for _, column := range contract.Columns {
-		entry := columnReport{Name: column.Name, Type: column.Kind.String()}
+		entry := columnReport{Name: column.Name, Type: column.TypeName()}
 		if !column.Nullable {
 			entry.Type += " NOT NULL"
 		}

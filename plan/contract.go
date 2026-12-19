@@ -70,9 +70,40 @@ func (mode *ContractMode) UnmarshalText(text []byte) error {
 // because a contract has no column IDs: it states a promise, it does not
 // describe stored data.
 type ContractColumn struct {
-	Name     string   `json:"name"`
-	Kind     row.Kind `json:"type"`
-	Nullable bool     `json:"nullable"`
+	Name string   `json:"name"`
+	Kind row.Kind `json:"type"`
+	// Precision and Scale make a decimal column DECIMAL(Precision, Scale);
+	// they are 0 for the other kinds.
+	Precision int  `json:"precision,omitzero"`
+	Scale     int  `json:"scale,omitzero"`
+	Nullable  bool `json:"nullable"`
+}
+
+// column returns the contract column as a row column, without an ID.
+func (column ContractColumn) column() row.Column {
+	return row.Column{Name: column.Name, Kind: column.Kind, Precision: column.Precision, Scale: column.Scale, Nullable: column.Nullable}
+}
+
+// typeFits reports whether a value of the type of got fits a column of the
+// type of want: row.Fits for the kinds, and for two decimals the same scale
+// and no more digits.
+func typeFits(want, got row.Column) bool {
+	if !row.Fits(want.Kind, got.Kind) {
+		return false
+	}
+	if want.Kind == row.KindDecimal && got.Kind == row.KindDecimal {
+		return got.Scale == want.Scale && got.Precision <= want.Precision
+	}
+	return true
+}
+
+// typeProblem says that a type does not fit, naming both types when the
+// kinds alone do not show the difference.
+func typeProblem(problem string, want, got row.Column) string {
+	if want.Kind == got.Kind {
+		return problem + ": " + got.TypeName() + " in " + want.TypeName()
+	}
+	return problem
 }
 
 // NotNull returns the column with nullability turned off: the contract
@@ -82,9 +113,15 @@ func (column ContractColumn) NotNull() ContractColumn {
 	return column
 }
 
+// TypeName is the column's type as it is written in SQL, such as "int" or
+// "decimal(10,2)".
+func (column ContractColumn) TypeName() string {
+	return column.column().TypeName()
+}
+
 // String formats the column as it is written in SQL, such as "id int NOT NULL".
 func (column ContractColumn) String() string {
-	text := column.Name + " " + column.Kind.String()
+	text := column.Name + " " + column.TypeName()
 	if !column.Nullable {
 		text += " NOT NULL"
 	}
@@ -221,7 +258,8 @@ func (contract *Contract) Schema() *row.Schema {
 	}
 	cols := make([]row.Column, len(contract.Columns))
 	for index, column := range contract.Columns {
-		cols[index] = row.Column{ID: index + 1, Name: column.Name, Kind: column.Kind, Nullable: column.Nullable}
+		cols[index] = column.column()
+		cols[index].ID = index + 1
 	}
 	schema, err := row.NewSchema(cols...)
 	if err != nil {
@@ -358,6 +396,8 @@ func (contract *Contract) Validate() []error {
 			errs = append(errs, fmt.Errorf("contract: duplicate column %q", column.Name))
 		case !column.Kind.Valid():
 			errs = append(errs, fmt.Errorf("contract: column %q has an invalid type", column.Name))
+		case column.Kind == row.KindDecimal && !(decimalType{precision: column.Precision, scale: column.Scale}).valid():
+			errs = append(errs, fmt.Errorf("contract: column %q is DECIMAL(%d, %d), which is not a type", column.Name, column.Precision, column.Scale))
 		}
 		seen[column.Name] = true
 	}
@@ -553,7 +593,8 @@ func outputPromise(node string, contract *Contract, schema *row.Schema) nodeProm
 	promise := nodePromise{Node: node}
 	for index := range schema.Len() {
 		column := schema.Column(index)
-		promise.Columns = append(promise.Columns, ContractColumn{Name: column.Name, Kind: column.Kind, Nullable: true})
+		promise.Columns = append(promise.Columns, ContractColumn{Name: column.Name, Kind: column.Kind,
+			Precision: column.Precision, Scale: column.Scale, Nullable: true})
 	}
 	return promise
 }
@@ -586,10 +627,11 @@ func unmetRequirements(consumer string, promise nodePromise, requirement Require
 				ProducerVersion: promise.Version})
 			continue
 		}
-		if !row.Fits(required.Kind, promised.Kind) {
+		if !typeFits(required.column(), promised.column()) {
 			errs = append(errs, &ContractError{Consumer: consumer, Producer: promise.Node,
 				Column: required.Name, Want: required.Kind, Got: promised.Kind,
-				Problem: "the promised type does not fit", ProducerVersion: promise.Version})
+				Problem:         typeProblem("the promised type does not fit", required.column(), promised.column()),
+				ProducerVersion: promise.Version})
 			continue
 		}
 		if !required.Nullable && promised.Nullable {
@@ -688,10 +730,11 @@ func (contract *Contract) missingColumns(node string, schema *row.Schema) []erro
 				Problem: "the node's output does not have it", ProducerVersion: contract.Version})
 			continue
 		}
-		got := schema.Column(index).Kind
-		if !row.Fits(declared.Kind, got) {
-			errs = append(errs, &ContractError{Producer: node, Column: declared.Name, Want: declared.Kind, Got: got,
-				Problem: "the node's output type does not fit the promise", ProducerVersion: contract.Version})
+		got := schema.Column(index)
+		if !typeFits(declared.column(), got) {
+			errs = append(errs, &ContractError{Producer: node, Column: declared.Name, Want: declared.Kind, Got: got.Kind,
+				Problem:         typeProblem("the node's output type does not fit the promise", declared.column(), got),
+				ProducerVersion: contract.Version})
 		}
 	}
 	return errs

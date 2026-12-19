@@ -28,10 +28,11 @@ type Agg[T, A, R any] struct {
 	Format byte
 }
 
-// ErrSumOverflow is returned (wrapped) by Graph.Exec when the sum of a
-// group's integers does not fit an int64. The rows are the cause, so
-// running the epoch again gives it again.
-var ErrSumOverflow = errors.New("integer sum out of range")
+// ErrOverflow is returned (wrapped) by Graph.Exec when a number leaves the
+// range of its type: the sum of a group's integers that does not fit an
+// int64, or integer arithmetic in an expression. The rows are the cause, so
+// running the epoch again gives it again. A number never wraps around.
+var ErrOverflow = errors.New("number out of range")
 
 // GroupNode keeps an accumulator per group and emits, for every group that a
 // batch changed, -old +new output rows. When a group becomes empty it emits
@@ -258,7 +259,7 @@ func CountAgg[T any]() Agg[T, int64, int64] {
 }
 
 // SumAgg adds up an integer value of the rows of a group. A sum that does
-// not fit an int64 at the end of an epoch is ErrSumOverflow.
+// not fit an int64 at the end of an epoch is ErrOverflow.
 func SumAgg[T any](value func(T) int64) Agg[T, IntegerSum, int64] {
 	return Agg[T, IntegerSum, int64]{
 		Add: func(sum IntegerSum, changed T, weight int64) IntegerSum {
@@ -268,7 +269,7 @@ func SumAgg[T any](value func(T) int64) Agg[T, IntegerSum, int64] {
 		Result: func(sum IntegerSum, _ int64) (int64, error) {
 			total, fits := sum.Int64()
 			if !fits {
-				return 0, fmt.Errorf("%w: it is %s, and an int64 holds no more than %d", ErrSumOverflow, sum, int64(math.MaxInt64))
+				return 0, fmt.Errorf("%w: it is %s, and an int64 holds no more than %d", ErrOverflow, sum, int64(math.MaxInt64))
 			}
 			return total, nil
 		},

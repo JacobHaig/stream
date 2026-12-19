@@ -85,10 +85,19 @@ func (encoder *Encoder) load(changes zset.Batch[row.Row], width int) {
 			case payloadFloat:
 				column.floats[index] = floatBits(value)
 			case payloadText:
-				column.texts[index] = value.Str()
+				column.texts[index] = textOf(value)
 			}
 		}
 	}
+}
+
+// textOf is the bytes a value of a text-like kind is written as: a decimal
+// is written as its payload in an encoded row.
+func textOf(value row.Value) string {
+	if value.Kind() == row.KindDecimal {
+		return string(value.AppendDecimalPayload(nil))
+	}
+	return value.Str()
 }
 
 // intOf is the integer a value of an integer-like kind holds.

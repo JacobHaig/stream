@@ -300,6 +300,16 @@ func (x Expr) Cast(to Kind) Expr {
 	return Expr{e: plan.Cast{X: x.e, To: to}}
 }
 
+// CastDecimal converts x to an exact DECIMAL(precision, scale):
+// Col("price").CastDecimal(10, 2). A value with more digits than the type
+// holds fails the run; text that is not a number becomes NULL.
+func (x Expr) CastDecimal(precision, scale int) Expr {
+	if x.err != nil {
+		return x
+	}
+	return Expr{e: plan.Cast{X: x.e, To: row.KindDecimal, Precision: precision, Scale: scale}}
+}
+
 // Not returns NOT x.
 func Not(x Expr) Expr { return x.Not() }
 

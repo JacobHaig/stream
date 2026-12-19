@@ -59,11 +59,12 @@ func (binder *binder) contract(clause *ast.Contract, tableColumns []*ast.ColumnD
 func (binder *binder) contractColumns(defs []*ast.ColumnDef) []plan.ContractColumn {
 	var columns []plan.ContractColumn
 	for _, def := range defs {
-		kind, valid := binder.kind(def.Type)
+		typ, valid := binder.typeOf(def.Type)
 		if !valid {
 			continue
 		}
-		columns = append(columns, plan.ContractColumn{Name: def.Name.Name, Kind: kind, Nullable: !def.NotNull})
+		columns = append(columns, plan.ContractColumn{Name: def.Name.Name, Kind: typ.kind,
+			Precision: typ.precision, Scale: typ.scale, Nullable: !def.NotNull})
 	}
 	return columns
 }

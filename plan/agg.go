@@ -2,8 +2,10 @@ package plan
 
 import (
 	"fmt"
+	"math/big"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/internal/decimal"
 	"github.com/uhstray-io/stream/row"
 )
 
@@ -12,8 +14,10 @@ type aggSpec struct {
 	fn       AggFunc
 	args     []func(row.Row) row.Value
 	distinct bool
-	kind     row.Kind // result kind
-	text     string   // the call as written, for an error
+	kind     row.Kind    // result kind
+	decimal  decimalType // result type of a decimal
+	argument exprType    // type of the (first) argument
+	text     string      // the call as written, for an error
 }
 
 // aggAcc is the accumulator of one group: one slot per aggregate. Its
@@ -24,12 +28,13 @@ type aggAcc struct {
 
 // aggSlot holds the state of one aggregate of one group.
 type aggSlot struct {
-	N        int64               // rows counted (count), or non-null values (sum, avg)
-	Integers dataflow.IntegerSum // exact sum of the Int values
-	Floats   *dataflow.FloatSum  // exact sum of the Float values; nil before the first
-	NF       int64               // number of Float values in the sum
-	Vals     []row.Value         // sorted distinct values (min, max, DISTINCT)
-	Cnts     []int64             // weight of each value in Vals
+	N        int64                // rows counted (count), or non-null values (sum, avg)
+	Integers dataflow.IntegerSum  // exact sum of the Int values
+	Floats   *dataflow.FloatSum   // exact sum of the Float values; nil before the first
+	NF       int64                // number of Float values in the sum
+	Decimals *dataflow.DecimalSum // exact sum of the unscaled Decimal values; nil before the first
+	Vals     []row.Value          // sorted distinct values (min, max, DISTINCT)
+	Cnts     []int64              // weight of each value in Vals
 }
 
 // addVal changes the weight of v by w in the sorted multiset.
@@ -114,7 +119,7 @@ func addToAcc(specs []aggSpec, acc *aggAcc, r row.Row, w int64) *aggAcc {
 				s.addVal(v, w)
 				continue
 			}
-			s.addNumber(v, w)
+			s.addNumber(v, w, sp.argument.decimal.scale)
 		case AggMin, AggMax:
 			if v := sp.args[0](r); !v.IsNull() {
 				s.addVal(v, w)
@@ -124,10 +129,20 @@ func addToAcc(specs []aggSpec, acc *aggAcc, r row.Row, w int64) *aggAcc {
 	return acc
 }
 
-// addNumber adds v to the sum w times.
-func (s *aggSlot) addNumber(v row.Value, w int64) {
+// addNumber adds v to the sum w times. A decimal is added at scale, the
+// scale of the argument's type.
+func (s *aggSlot) addNumber(v row.Value, w int64, scale int) {
 	s.N += w
 	switch v.Kind() {
+	case row.KindDecimal:
+		if s.Decimals == nil {
+			s.Decimals = &dataflow.DecimalSum{}
+		}
+		number, from, _ := unscaledOf(v)
+		if from != scale {
+			number, _ = decimal.Rescale(number, from, scale) // a wider scale always fits 128 bits at 38 digits
+		}
+		s.Decimals.Add(number.High, number.Low, w)
 	case row.KindInt:
 		s.Integers.Add(v.Int(), w)
 	case row.KindFloat:
@@ -170,7 +185,7 @@ func slotValue(sp *aggSpec, s *aggSlot) (row.Value, error) {
 		var once aggSlot
 		for place, value := range s.Vals {
 			if s.Cnts[place] > 0 {
-				once.addNumber(value, 1)
+				once.addNumber(value, 1, sp.argument.decimal.scale)
 			}
 		}
 		s = &once
@@ -178,11 +193,14 @@ func slotValue(sp *aggSpec, s *aggSlot) (row.Value, error) {
 	if s.N <= 0 {
 		return vNull, nil
 	}
+	if sp.kind == row.KindDecimal {
+		return decimalResult(sp, s)
+	}
 	if sp.fn == AggSum && s.NF == 0 && sp.kind == row.KindInt {
 		total, fits := s.Integers.Int64()
 		if !fits {
 			return vNull, fmt.Errorf("%s: %w: it is %s, which BIGINT cannot hold; CAST the argument to DOUBLE for a rounded sum",
-				sp.text, dataflow.ErrSumOverflow, s.Integers)
+				sp.text, dataflow.ErrOverflow, s.Integers)
 		}
 		return row.Int(total), nil
 	}
@@ -198,12 +216,49 @@ func slotValue(sp *aggSpec, s *aggSlot) (row.Value, error) {
 // DISTINCT sum keeps the values it always kept, but the result saved beside
 // them was rounded another way, so its older state is refused as well.
 func sumsFormat(specs []aggSpec) byte {
+	format := byte(0)
 	for index := range specs {
 		if specs[index].fn == AggSum || specs[index].fn == AggAvg {
-			return dataflow.ExactSums
+			if specs[index].argument.kind == row.KindDecimal {
+				return dataflow.DecimalSums
+			}
+			format = dataflow.ExactSums
 		}
 	}
-	return 0
+	return format
+}
+
+// decimalResult returns the SUM or AVG of a group's decimals. It fails when
+// the result does not fit its type.
+func decimalResult(sp *aggSpec, s *aggSlot) (row.Value, error) {
+	total, from := s.Decimals.Big(), sp.argument.decimal.scale
+	if sp.fn == AggAvg {
+		// The mean at the result's scale, rounded once.
+		total = decimal.RoundQuotient(decimal.RescaleBig(total, from, sp.decimal.scale), big.NewInt(s.N))
+		from = sp.decimal.scale
+	}
+	value, fits := fittedBig(total, from, sp.decimal)
+	if !fits {
+		return vNull, fmt.Errorf("%s: %w: it is %s, which %s cannot hold", sp.text, dataflow.ErrOverflow,
+			decimalText(total, from), sp.decimal)
+	}
+	return value, nil
+}
+
+// decimalText returns a whole number at a scale as text.
+func decimalText(whole *big.Int, scale int) string {
+	digits := new(big.Int).Abs(whole).String()
+	sign := ""
+	if whole.Sign() < 0 {
+		sign = "-"
+	}
+	if scale <= 0 {
+		return sign + digits
+	}
+	for len(digits) <= scale {
+		digits = "0" + digits
+	}
+	return sign + digits[:len(digits)-scale] + "." + digits[len(digits)-scale:]
 }
 
 func positive(s *aggSlot) int {
@@ -216,19 +271,25 @@ func positive(s *aggSlot) int {
 	return n
 }
 
-// aggKind returns the result kind of an aggregate whose (first) argument
-// has kind k.
-func aggKind(f AggFunc, k row.Kind) row.Kind {
+// aggType returns the result type of an aggregate whose (first) argument
+// has the type argument.
+func aggType(f AggFunc, argument exprType) exprType {
 	switch f {
 	case AggCount, AggCountIf:
-		return row.KindInt
+		return exprType{kind: row.KindInt}
 	case AggAvg:
-		return row.KindFloat
-	case AggSum:
-		if k == row.KindFloat {
-			return row.KindFloat
+		if argument.kind == row.KindDecimal {
+			return exprType{kind: row.KindDecimal, decimal: avgType(argument.decimal)}
 		}
-		return row.KindInt
+		return exprType{kind: row.KindFloat}
+	case AggSum:
+		switch argument.kind {
+		case row.KindFloat:
+			return exprType{kind: row.KindFloat}
+		case row.KindDecimal:
+			return exprType{kind: row.KindDecimal, decimal: sumType(argument.decimal)}
+		}
+		return exprType{kind: row.KindInt}
 	}
-	return k
+	return argument
 }

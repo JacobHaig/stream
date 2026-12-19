@@ -59,8 +59,8 @@
 //	                           round trips)
 //	Float                 8 bytes per value, little-endian, the canonical
 //	                      bits row.Value already stores
-//	String, Bytes         a mode byte, then
-//	                        0: per value a uvarint length and the bytes
+//	String, Bytes,        a mode byte, then
+//	Decimal                 0: per value a uvarint length and the bytes
 //	                        1: a dictionary: a uvarint count, then each
 //	                           distinct value once as a uvarint length
 //	                           and its bytes, in the order they first
@@ -69,7 +69,13 @@
 // With mixed kinds (mode 2) each value is written on its own in change
 // order, in the one-value form of its kind: a byte for Bool, a zigzag
 // varint for Int, Timestamp and Date, 8 bytes for Float, and a uvarint
-// length with the bytes for String and Bytes.
+// length with the bytes for String, Bytes and Decimal.
+//
+// The bytes of a Decimal are its payload in an encoded row (see row.Row):
+// a byte of scale and the unscaled number in two's complement,
+// little-endian, in the fewest bytes. Kind 8, Decimal, came after the
+// first files of version 2 were written; a reader that does not know it
+// refuses the file with ErrFormat rather than misreading it.
 //
 // Every choice above — the weight mode, each kind mode, the integer mode
 // and the string mode — is decided from the values alone, by size, with
