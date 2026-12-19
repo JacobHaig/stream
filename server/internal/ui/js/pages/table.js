@@ -1,11 +1,11 @@
 // #/table/PIPELINE/TABLE — a table: size and growth, schema and its history,
 // versions, expectations over time, recompute decisions, plan, preview.
 
-import { h, fill, fmtNum, fmtBytes, fmtTime, fmtAgo, toMs, esc, clear, sum, plural } from '../util.js';
+import { h, fill, fmtNum, fmtBytes, fmtTime, fmtAgo, toMs, esc, clear, sum, plural, KIND_LABEL } from '../util.js';
 import * as api from '../api.js';
 import { lineChart, barChart, meter } from '../charts.js';
 import { renderDAG } from '../dag.js';
-import { kpi, card, table, tabs, decisionBadge, layerChip, kindChip, pipelineLink, updateLink, codeBlock, operatorList } from '../components.js';
+import { kpi, card, table, tabs, decisionBadge, layerChip, kindChip, pipelineLink, eyebrow, updateLink, codeBlock, operatorList } from '../components.js';
 import { liveReloader } from './live.js';
 
 async function resolve(args) {
@@ -21,7 +21,7 @@ async function resolve(args) {
 
 export async function mount(ctx) {
   const [pname, tname] = await resolve(ctx.args);
-  ctx.setCrumbs([{ label: 'Pipelines', href: '#/pipelines' }, { label: pname, href: '#/pipeline/' + encodeURIComponent(pname) }, { label: tname }]);
+  ctx.setCrumbs([{ label: 'Pipelines', href: '#/pipelines' }, { label: pname, href: '#/pipeline/' + encodeURIComponent(pname), level: 'pipeline' }, { label: tname, level: 'table' }]);
   const el = h('div');
   let tab = ctx.query.get('tab') || 'overview';
   let previewData = null;
@@ -83,9 +83,9 @@ export async function mount(ctx) {
     const lastDec = (t.decisions || [])[0];
     const head = h('div', { class: 'page-head' },
       h('div', null,
+        eyebrow('table', [KIND_LABEL[t.kind] || t.kind, t.kind ? ' · ' : null, 'in pipeline ', pipelineLink(pname)]),
         h('h1', null, t.name, kindChip(t.kind), layerChip(t.layer)),
         h('div', { class: 'sub' },
-          h('span', null, 'Pipeline ', pipelineLink(pname)),
           h('span', null, st.last_commit ? `last commit ${fmtAgo(st.last_commit)}` : 'never committed'),
           (t.upstream || []).length ? h('span', null, 'reads ', (t.upstream || []).map((u) => u.replace(/^source:/, '')).join(', ')) : null)));
 

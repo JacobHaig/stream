@@ -1,7 +1,7 @@
 // #/compute — one snapshot of the machine running this server.
 import { h, fmtBytes, fmtDur, fmtInt, fmtTime, toMs } from '../util.js';
 import * as api from '../api.js';
-import { card, kpi, table } from '../components.js';
+import { card, kpi, table, eyebrow } from '../components.js';
 import { liveReloader } from './live.js';
 
 export async function mount(ctx) {
@@ -11,7 +11,7 @@ export async function mount(ctx) {
   const refresh = h('button', { class: 'btn', type: 'button', onclick: () => live.now() }, 'Refresh');
   const el = h('div', { class: 'compute' },
     h('div', { class: 'page-head' },
-      h('div', null, h('h1', null, 'Compute'),
+      h('div', null, eyebrow('workspace', 'the machine this server runs on'), h('h1', null, 'Compute'),
         h('div', { class: 'sub' }, sampled, api.FIXTURES ? null : 'Updates every 5 seconds')),
       h('div', { class: 'actions' }, h('a', { class: 'btn', href: '#/metrics' }, 'View metrics'), api.FIXTURES ? null : refresh)),
     snapshot);

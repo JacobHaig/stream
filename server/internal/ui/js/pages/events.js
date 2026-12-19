@@ -2,7 +2,7 @@
 
 import { h, fill, fmtTime, fmtAgo, fmtDur, clear, debounce } from '../util.js';
 import * as api from '../api.js';
-import { card, toolbar, table, emptyState, pipelineLink, updateLink, tableLink } from '../components.js';
+import { card, toolbar, table, emptyState, pipelineLink, updateLink, tableLink, eyebrow } from '../components.js';
 import { liveReloader } from './live.js';
 
 const LEVEL_OF = { epoch_failed: 'error', run_failed: 'error', epoch_retry: 'warn', waiting: 'warn', epoch_skipped: 'debug', epoch_started: 'debug', epoch_planned: 'debug' };
@@ -122,7 +122,7 @@ export async function mount(ctx) {
   }
 
   el.append(
-    h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'Event log'),
+    h('div', { class: 'page-head' }, h('div', null, eyebrow('workspace'), h('h1', null, 'Event log'),
       h('div', { class: 'sub' }, 'Latest activity across pipelines')),
       h('div', { class: 'actions' }, reset, pauseBtn)),
     card(null, h('div', null, toolbar(search, pipeSel, typeSel, lvlSel), body), { flush: true }));

@@ -8,7 +8,7 @@
 
 import { h, fill, fmtAgo, fmtTime, triggerText } from '../util.js';
 import * as api from '../api.js';
-import { card, table, toast, confirmDialog, field, emptyState } from '../components.js';
+import { card, table, toast, confirmDialog, field, emptyState, eyebrow } from '../components.js';
 
 const SOURCE_TEXT = {
   default: 'default', 'stream.yaml': 'stream.yaml', compute: 'compute pool', saved: 'saved', code: 'Go code', unsaved: 'not saved',
@@ -38,7 +38,7 @@ function tidy(overrides) {
 
 export async function mount(ctx) {
   const name = ctx.args.pipeline;
-  ctx.setCrumbs([{ label: 'Pipelines', href: '#/pipelines' }, { label: name, href: '#/pipeline/' + encodeURIComponent(name) }, { label: 'Settings' }]);
+  ctx.setCrumbs([{ label: 'Pipelines', href: '#/pipelines' }, { label: name, href: '#/pipeline/' + encodeURIComponent(name), level: 'pipeline' }, { label: 'Settings' }]);
   const el = h('div', { class: 'detail-page settings-page' });
   let view = null;
   let draft = {};
@@ -285,6 +285,7 @@ export async function mount(ctx) {
     const readOnly = api.INFO.read_only;
     const head = h('div', { class: 'page-head' },
       h('div', null,
+        eyebrow('pipeline', h('a', { href: '#/pipeline/' + encodeURIComponent(name) }, name)),
         h('h1', null, 'Settings'),
         h('div', { class: 'sub' },
           h('span', null, (view.editable || []).length > 2 ? 'Saved settings win over stream.yaml until they are reset.' : 'A Go pipeline: its code fixes everything but when and where it runs.'),
