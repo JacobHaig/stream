@@ -39,7 +39,7 @@ func TestEditorProcessLock(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		files, err := readProject(root, "shop")
+		files, err := readProject(root, "shop", "shop")
 		if err != nil {
 			t.Fatal(err)
 		}

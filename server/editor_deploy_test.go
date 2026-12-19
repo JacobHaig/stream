@@ -556,3 +556,52 @@ func TestEditorSaveRefusesLiveOutputCollision(t *testing.T) {
 		t.Fatalf("unexpected file: %v", err)
 	}
 }
+
+// A pipeline in pipelines/<name>/<name>.sql deploys from that file, the
+// way it runs, and the editor writes no second copy of it.
+func TestEditorDeploysAPipelineInASubfolder(t *testing.T) {
+	project := t.TempDir()
+	example := filepath.Join("..", "examples", "sql-many-pipelines")
+	for _, folder := range []string{"pipelines", "landing"} {
+		if err := os.CopyFS(filepath.Join(project, folder), os.DirFS(filepath.Join(example, folder))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(project)
+	cfg, err := config.Discover(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pipeline := range cfg.Pipelines {
+		pipeline.Trigger = config.Trigger{Kind: config.TriggerManual}
+	}
+	_, address, _ := serveDeploy(t, cfg)
+	response, err := http.Get(address + "/api/editor/document/audit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	document := decodeEditor[map[string]any](t, response)
+	revision := document["revision"].(string)
+	if document["path"] != "pipelines/audit/audit.sql" {
+		t.Fatalf("path %v", document["path"])
+	}
+	delete(document, "revision")
+	delete(document, "path")
+	for _, item := range document["nodes"].([]any) {
+		node := item.(map[string]any)
+		if node["kind"] == "filter" {
+			node["fields"].(map[string]any)["condition"] = "amount >= 200"
+		}
+	}
+	deployed := deployDraft(t, address, revision, document, http.StatusOK)
+	if deployed.Path != "pipelines/audit/audit.sql" || !strings.Contains(deployed.SQL, "amount >= 200") {
+		t.Fatalf("deployed: %+v", deployed)
+	}
+	if _, err := os.Stat(filepath.Join(project, "audit")); !os.IsNotExist(err) {
+		t.Fatalf("the deployment wrote a second copy: %v", err)
+	}
+	written, err := os.ReadFile(filepath.Join(project, "pipelines", "audit", "audit.sql"))
+	if err != nil || !strings.Contains(string(written), "amount >= 200") {
+		t.Fatalf("file: %s %v", written, err)
+	}
+}

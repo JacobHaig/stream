@@ -3,8 +3,10 @@ package editor
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -209,4 +211,123 @@ func TestEditorRevisionAfterRevert(t *testing.T) {
 	if !errors.Is(err, ErrChanged) {
 		t.Fatal(err)
 	}
+}
+
+// A pipeline that runs from pipelines/<name>/<name>.sql is listed, opened
+// and saved there. The editor must not write a second copy of it in a new
+// folder under the project.
+func TestProjectOpensARunningPipelineWhereItRuns(t *testing.T) {
+	root := t.TempDir()
+	folder := filepath.Join(root, "pipelines", "shop")
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	first, err := Project{Root: t.TempDir()}.Save(demo(landing(t)), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql := filepath.Join(folder, "shop.sql")
+	if err := os.WriteFile(sql, []byte(first.SQL), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	project := Project{Root: root, Running: map[string]Running{"shop": {Files: []string{sql}, Text: first.SQL}}}
+
+	listed, err := project.Pipelines()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 1 || listed[0].Name != "shop" || !listed[0].Editable || listed[0].Path != "pipelines/shop/shop.sql" ||
+		!listed[0].Deployed || listed[0].Changed || listed[0].Saved == nil {
+		t.Fatalf("listed: %+v", listed)
+	}
+	document, revision, err := project.Load("shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path, err := project.File("shop"); err != nil || path != "pipelines/shop/shop.sql" {
+		t.Fatalf("File = %q, %v", path, err)
+	}
+	for _, node := range document.Nodes {
+		if node.Kind == "filter" {
+			node.Fields["condition"] = "amount > 600"
+		}
+	}
+	saved, err := project.Save(document, revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Path != sql {
+		t.Fatalf("saved to %s, want %s", saved.Path, sql)
+	}
+	if _, err := os.Stat(filepath.Join(root, "shop")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the save made a second folder: %v", err)
+	}
+	listed, err = project.Pipelines()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !listed[0].Changed {
+		t.Fatalf("a saved change that is not deployed: %+v", listed[0])
+	}
+}
+
+// A running pipeline the editor cannot open is listed with the reason, and
+// neither Load nor Save treats it as a new, empty pipeline.
+func TestProjectRefusesPipelinesItCannotOpen(t *testing.T) {
+	root := t.TempDir()
+	write := func(path, text string) string {
+		t.Helper()
+		full := filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return full
+	}
+	table := "CREATE MATERIALIZED VIEW %s AS SELECT 1 AS one;\n"
+	project := Project{Root: root, Running: map[string]Running{
+		"golang": {},
+		"split":  {Files: []string{write("split/one.sql", fmt.Sprintf(table, "one")), write("split/two.sql", fmt.Sprintf(table, "two"))}},
+		"other":  {Files: []string{write("sql/main.sql", fmt.Sprintf(table, "three"))}},
+		"sales":  {Files: []string{write("shop/shop.sql", fmt.Sprintf(table, "four"))}},
+	}}
+	listed, err := project.Pipelines()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reasons := map[string]string{}
+	for _, item := range listed {
+		if item.Editable && item.Name != "sales" {
+			t.Errorf("%s is editable: %+v", item.Name, item)
+		}
+		reasons[item.Name] = item.Reason
+	}
+	for name, want := range map[string]string{"golang": "built in Go", "split": "2 SQL files", "other": "sql/main.sql"} {
+		if !strings.Contains(reasons[name], want) {
+			t.Errorf("%s: reason %q does not say %q", name, reasons[name], want)
+		}
+	}
+	if _, found := reasons["shop"]; found {
+		t.Errorf("the folder shop is listed although pipeline sales runs it: %+v", listed)
+	}
+	for _, name := range []string{"golang", "split", "other", "shop"} {
+		if _, _, err := project.Load(name); !isNotEditable(err) {
+			t.Errorf("Load(%s) = %v, want a reason", name, err)
+		}
+		document := demo(landing(t))
+		document.Pipeline = name
+		if _, err := project.Save(document, ""); !isNotEditable(err) {
+			t.Errorf("Save(%s) = %v, want a refusal", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "golang")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a refused save wrote a folder: %v", err)
+	}
+}
+
+func isNotEditable(err error) bool {
+	_, refused := errors.AsType[*NotEditableError](err)
+	return refused
 }
