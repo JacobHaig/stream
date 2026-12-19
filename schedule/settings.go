@@ -48,11 +48,107 @@ type definition struct {
 	deferred bool
 }
 
-// SetTrigger changes when the pipeline runs, while the service runs. The
-// pipeline's next check is planned again from its last one with the new
-// trigger. A freshness mode that takes the triggering over still does, as
-// it does at start. A once trigger can neither be given nor replaced.
-func (service *Service) SetTrigger(name string, trigger Trigger) error {
+// Change is a change of a pipeline's settings while the service runs. A
+// field left at its zero value keeps that setting.
+type Change struct {
+	// Trigger is the pipeline's new trigger as configured. A freshness
+	// mode that takes the triggering over still does, as it does at
+	// start. A once trigger can neither be given nor replaced.
+	Trigger *Trigger
+	// Compute moves the pipeline to another compute pool. A running or
+	// queued update keeps the slot it holds; the next one waits for a slot
+	// of the new pool.
+	Compute string
+	// Definition replaces the pipeline's definition, as Replace does,
+	// and queues one update with Reason, a full refresh with FullRefresh.
+	// It needs the pipeline idle: see Wait.
+	Definition  engine.Pipeline
+	Reason      string
+	FullRefresh bool
+	// Settings is the content hash of the pipeline's effective settings
+	// after the change. Every later update records it
+	// (observe.Update.SettingsHash), except a run with its own settings.
+	Settings string
+	// Commit persists the change, such as the file of saved settings.
+	// Change calls it when every check passed and, for a definition, the
+	// engine has the new one, but before anything of the change is used
+	// or shown. An error from Commit cancels the whole change. With a
+	// definition, Commit runs under the reservation: no update can start
+	// before it returns.
+	Commit func() error
+	// Wait makes a change of definition wait for the pipeline's next
+	// idle point, until ctx ends, instead of returning ErrBusy at once.
+	// While it waits, the pipeline starts no update of its own; a full
+	// refresh, or an update a person queued, still goes first.
+	Wait bool
+}
+
+// Change applies a change of a pipeline's settings: all of it or nothing.
+// It returns the id of the update that applies a new definition, or 0.
+// The trigger, the pool and the settings hash change together, after
+// Commit, so a failure at any step leaves the pipeline as it was.
+func (service *Service) Change(ctx context.Context, name string, change Change) (int64, error) {
+	if change.Trigger != nil {
+		if err := checkTrigger(name, *change.Trigger); err != nil {
+			return 0, err
+		}
+	}
+	if change.Definition == nil || reflect.ValueOf(change.Definition).Kind() == reflect.Pointer && reflect.ValueOf(change.Definition).IsNil() {
+		return 0, service.changeSettings(name, change)
+	}
+	if change.Definition.Name() != name {
+		return 0, fmt.Errorf("schedule: expected pipeline %q, got %q", name, change.Definition.Name())
+	}
+	var target *pipe
+	var err error
+	if change.Wait {
+		target, err = service.reserveWait(ctx, name)
+	} else {
+		target, err = service.reserve(name, false)
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer service.unreserve(target)
+	if err := context.Cause(ctx); err != nil {
+		return 0, err
+	}
+	service.mu.Lock()
+	configured := target.configured
+	service.mu.Unlock()
+	if configured.Kind() == "once" {
+		return 0, errors.New("schedule: cannot change the trigger of a once pipeline")
+	}
+	if change.Trigger != nil {
+		configured = *change.Trigger
+	}
+	swapped, err := service.swapReserved(ctx, target, change.Definition, configured, change.Commit)
+	if err != nil {
+		return 0, err
+	}
+	service.mu.Lock()
+	service.install(target, swapped.next, swapped.graph, swapped.owner)
+	target.configured = configured
+	moved := change.Compute != "" && change.Compute != target.pool()
+	if change.Compute != "" {
+		target.compute = change.Compute
+	}
+	if change.Settings != "" {
+		target.settings = change.Settings
+	}
+	reason := change.Reason
+	if reason == "" {
+		reason = "settings changed"
+	}
+	updateID := service.queueReserved(target, reason, change.FullRefresh)
+	service.rec.Register(target.info, target.trig.String())
+	service.mu.Unlock()
+	service.changed(name, change, moved)
+	return updateID, nil
+}
+
+// checkTrigger checks a trigger given to a running pipeline.
+func checkTrigger(name string, trigger Trigger) error {
 	switch {
 	case trigger.Kind() == "once":
 		return errors.New("schedule: a once trigger cannot be set on a running pipeline")
@@ -61,28 +157,43 @@ func (service *Service) SetTrigger(name string, trigger Trigger) error {
 	case trigger.kind == "cron" && (trigger.cron == nil || trigger.cron.Next(time.Now()).IsZero()):
 		return fmt.Errorf("schedule: pipeline %s: the cron trigger matches no time in the next five years, so it would never run", name)
 	}
+	return nil
+}
+
+// changeSettings applies a change that keeps the definition: no update
+// needs to run, so the pipeline need not be idle.
+func (service *Service) changeSettings(name string, change Change) error {
+	// adjust gives the trigger its freshness adjustment against the
+	// definition installed now (with Service.mu held).
+	adjust := func(target *pipe) (*pipe, error) {
+		next := &pipe{name: name, info: target.info, configured: *change.Trigger, trig: *change.Trigger,
+			fresh: target.fresh, dependsOn: target.dependsOn}
+		return next, next.applyFreshness()
+	}
 	service.mu.Lock()
 	target, err := service.get(name)
 	if err != nil {
 		service.mu.Unlock()
 		return err
 	}
-	if target.configured.Kind() == "once" {
-		service.mu.Unlock()
-		return errors.New("schedule: cannot change the trigger of a once pipeline")
+	var graph *Service
+	if change.Trigger != nil {
+		if target.configured.Kind() == "once" {
+			service.mu.Unlock()
+			return errors.New("schedule: cannot change the trigger of a once pipeline")
+		}
+		next, err := adjust(target)
+		if err == nil {
+			graph, _, err = service.replan(next)
+		}
+		if err != nil {
+			service.mu.Unlock()
+			return err
+		}
 	}
-	next := &pipe{name: name, info: target.info, configured: trigger, trig: trigger, fresh: target.fresh,
-		dependsOn: target.dependsOn}
-	if err := next.applyFreshness(); err != nil {
-		service.mu.Unlock()
-		return err
-	}
-	graph, _, err := service.replan(next)
+	generation := target.generation
 	service.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	if service.cfg.validateFreshnessOnReplace {
+	if graph != nil && service.cfg.validateFreshnessOnReplace {
 		warnings, err := graph.CheckFreshness()
 		for _, warning := range warnings {
 			service.cfg.log.Warn(warning)
@@ -91,44 +202,96 @@ func (service *Service) SetTrigger(name string, trigger Trigger) error {
 			return err
 		}
 	}
+	if change.Commit != nil {
+		if err := change.Commit(); err != nil {
+			return err
+		}
+	}
 
 	service.mu.Lock()
-	target.configured = trigger
-	target.trig, target.deferred = next.trig, next.deferred
-	if target.base != nil {
-		// The definition a run uses for itself keeps the new trigger when
-		// the saved one comes back.
-		target.base.trigger, target.base.deferred = next.trig, next.deferred
+	if change.Trigger != nil {
+		next, err := adjust(target)
+		if err != nil && target.generation != generation {
+			// A deploy installed another definition since the check, and
+			// its freshness declarations refuse the trigger.
+			service.mu.Unlock()
+			return err
+		}
+		target.configured = *change.Trigger
+		target.trig, target.deferred = next.trig, next.deferred
+		if target.base != nil {
+			// The definition a run uses for itself keeps the new trigger
+			// when the pipeline's own comes back.
+			target.base.trigger, target.base.deferred = next.trig, next.deferred
+		}
+		service.rec.Register(target.info, target.trig.String())
 	}
-	info := target.info
-	service.rec.Register(info, target.trig.String())
+	moved := change.Compute != "" && change.Compute != target.pool()
+	if change.Compute != "" {
+		target.compute = change.Compute
+	}
+	if change.Settings != "" {
+		target.settings = change.Settings
+	}
 	service.wakeLocked(target)
 	service.mu.Unlock()
-	service.rec.ServiceEvent(name, "settings_changed", "info", "trigger set to "+trigger.String())
+	service.changed(name, change, moved)
 	return nil
 }
 
-// SetCompute moves the pipeline to another compute pool. A running or
-// queued update keeps the slot it holds; the next one waits for a slot of
-// the new pool.
-func (service *Service) SetCompute(name, pool string) error {
-	if pool == "" {
-		pool = DefaultPool
+// changed records the events of a change.
+func (service *Service) changed(name string, change Change, moved bool) {
+	if change.Trigger != nil {
+		service.rec.ServiceEvent(name, "settings_changed", "info", "trigger set to "+change.Trigger.String())
 	}
+	if moved {
+		service.rec.ServiceEvent(name, "settings_changed", "info", "compute pool set to "+change.Compute)
+	}
+}
+
+// reserveWait takes the reservation of the pipeline at its next idle
+// point, or returns ErrBusy when ctx ends first. While it waits, the
+// pipeline starts no update of its own (see pipe.yielding).
+func (service *Service) reserveWait(ctx context.Context, name string) (*pipe, error) {
 	service.mu.Lock()
 	target, err := service.get(name)
 	if err != nil {
 		service.mu.Unlock()
-		return err
+		return nil, err
 	}
-	changed := target.compute != pool
-	target.compute = pool
-	service.wakeLocked(target)
+	target.wanted++
+	if target.yield != nil {
+		// An update of its own runs: end it at the next epoch boundary.
+		close(target.yield)
+		target.yield = nil
+	}
 	service.mu.Unlock()
-	if changed {
-		service.rec.ServiceEvent(name, "settings_changed", "info", "compute pool set to "+pool)
+	defer func() {
+		service.mu.Lock()
+		target.wanted--
+		service.wakeLocked(target)
+		service.mu.Unlock()
+	}()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		reserved, err := service.reserve(name, true)
+		if !errors.Is(err, ErrBusy) {
+			return reserved, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("%w: %w", err, context.Cause(ctx))
+		case <-ticker.C:
+		}
 	}
-	return nil
+}
+
+// yielding reports whether the pipeline holds back its next update for a
+// change that waits for its idle point (with Service.mu held). A full
+// refresh and an update a person queued go first.
+func (pipeline *pipe) yielding() bool {
+	return pipeline.wanted > 0 && (pipeline.request == nil || pipeline.request.updateID == 0 && !pipeline.request.fullRefresh)
 }
 
 // Pools returns each compute pool with the pipelines in it: the declared
@@ -183,6 +346,10 @@ type RunOptions struct {
 	// Compute runs the update in another compute pool: it waits for a
 	// slot of that pool. Empty keeps the pipeline's own.
 	Compute string
+	// Settings is the content hash of the run's effective settings, which
+	// its update records (observe.Update.SettingsHash). Empty records the
+	// pipeline's own.
+	Settings string
 }
 
 // RunWith runs one update of the pipeline with settings given for that
@@ -208,16 +375,11 @@ type RunOptions struct {
 // feeds: a run cannot change the dependency graph.
 // The reservation rules are those of Replace.
 func (service *Service) RunWith(ctx context.Context, name string, run RunOptions, prepare func() (engine.Pipeline, error)) (int64, error) {
-	target, err := service.reserve(name)
+	target, err := service.reserve(name, false)
 	if err != nil {
 		return 0, err
 	}
-	defer func() {
-		service.mu.Lock()
-		service.replacing = nil
-		service.wakeLocked(target)
-		service.mu.Unlock()
-	}()
+	defer service.unreserve(target)
 	if err := context.Cause(ctx); err != nil {
 		return 0, err
 	}
@@ -261,7 +423,7 @@ func (service *Service) RunWith(ctx context.Context, name string, run RunOptions
 		reason = "run with its own settings"
 	}
 	req := &request{cause: observe.CauseManual, reason: reason, since: time.Now(), definition: candidate,
-		generation: target.generation, pool: run.Compute}
+		generation: target.generation, pool: run.Compute, settings: run.Settings}
 	if run.FullRefresh {
 		req.cause, req.fullRefresh = observe.CauseFullRefresh, true
 	}
@@ -296,7 +458,8 @@ func (service *Service) installRun(ctx context.Context, target *pipe, req *reque
 	service.swapDefinition(target, req.definition)
 	service.announce(target)
 	target.base = own
-	target.override = &observe.RunOverride{UpdateID: strconv.FormatInt(req.updateID, 10), Reason: req.reason, Since: req.since.UTC()}
+	target.override = &observe.RunOverride{UpdateID: strconv.FormatInt(req.updateID, 10), Reason: req.reason, Since: req.since.UTC(),
+		SettingsHash: req.settings}
 	service.mu.Unlock()
 	return nil
 }

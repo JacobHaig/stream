@@ -279,6 +279,17 @@ type pipe struct {
 	// own settings calls when it ends and the next update calls again in
 	// case that one failed.
 	restoring sync.Mutex
+	// settings is the content hash of the pipeline's effective settings,
+	// which each update records (see Change). wanted counts
+	// the changes that wait for the pipeline's idle point (reserveWait).
+	// refreshAtStart, when set, is the reason of a full refresh the
+	// pipeline runs first when the service starts.
+	settings       string
+	wanted         int
+	refreshAtStart string
+	// yield, while an update of the pipeline's own runs, is closed to end
+	// it between two epochs when a change waits (engine.RunOptions.Yield).
+	yield chan struct{}
 
 	// The pipeline's cost budget (see budget.go). budget is what it
 	// declared; the rest is where it stands, read from the event log at
@@ -315,6 +326,10 @@ type request struct {
 	// pool, when set, is the compute pool this update takes a slot of
 	// instead of the pipeline's own.
 	pool string
+	// settings, when set, is the content hash of the settings of a run
+	// with its own (RunOptions.Settings), recorded instead of the
+	// pipeline's.
+	settings string
 }
 
 // PipelineOption configures a pipeline added with Add.
@@ -337,6 +352,14 @@ func DependsOn(names ...string) PipelineOption {
 // user declares the trait and the mode; the service does the triggering.
 func Freshness(declaration freshness.Declaration) PipelineOption {
 	return func(pipeline *pipe) { pipeline.fresh = declaration }
+}
+
+// RefreshAtStart makes the pipeline's first update a full refresh, with
+// reason as its reason, which cascades downstream as FullRefresh does. A
+// settings change that needed a full refresh uses it when the service
+// stopped before the refresh completed.
+func RefreshAtStart(reason string) PipelineOption {
+	return func(pipeline *pipe) { pipeline.refreshAtStart = reason }
 }
 
 // Origin describes where the pipeline comes from, for the dashboard:
@@ -711,6 +734,12 @@ func (s *Service) Run(ctx context.Context) error {
 		}
 		s.setState(p, observe.PipelineIdle)
 	}
+	for _, p := range pipes {
+		if p.refreshAtStart != "" {
+			p.request = &request{cause: observe.CauseFullRefresh, reason: p.refreshAtStart, fullRefresh: true, since: time.Now()}
+			s.refreshDownstream(p)
+		}
+	}
 	s.startFreshness()
 	s.loopsDone = sync.NewCond(&s.mu)
 	s.hard = hard
@@ -818,7 +847,7 @@ func (p *pipe) loop(ctx, hard context.Context, firstClosed bool) {
 			p.next = budgetWake
 			t = time.NewTimer(time.Until(budgetWake))
 			timer = t.C
-		case p.request == nil && !p.paused:
+		case p.request == nil && !p.paused && p.wanted == 0:
 			if next, ok := p.trig.next(lastCheck, s.cfg.idle); ok {
 				if p.failures > 0 {
 					next = laterOf(next, p.lastFail.Add(backoff(s.cfg.failBackoff, p.failures)))
@@ -841,7 +870,7 @@ func (p *pipe) loop(ctx, hard context.Context, firstClosed bool) {
 		}
 		s.publish(p)
 		generation := p.generation
-		ready := p.request != nil && !p.held()
+		ready := p.request != nil && !p.held() && !p.yielding()
 		s.mu.Unlock()
 
 		scheduled := false
@@ -866,7 +895,7 @@ func (p *pipe) loop(ctx, hard context.Context, firstClosed bool) {
 		s.mu.Lock()
 		// A timer armed for a previous definition no longer applies,
 		// even if the deployment request was canceled before this wake.
-		if s.replacing == p || p.generation != generation || p.held() || p.request == nil && !scheduled {
+		if s.replacing == p || p.generation != generation || p.held() || p.yielding() || p.request == nil && !scheduled {
 			s.mu.Unlock()
 			continue
 		}
@@ -1146,6 +1175,29 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 	p.request = nil
 	p.canceled = false
 	info := p.info
+	settings := p.settings
+	if req.settings != "" {
+		settings = req.settings
+	}
+	// An update gives way to a change that waits for the idle point,
+	// between two epochs, unless it is a full refresh or a run with its
+	// own settings: those run to the end.
+	var yield chan struct{}
+	if !req.fullRefresh && req.definition == nil {
+		yield = make(chan struct{})
+		if p.wanted > 0 {
+			close(yield)
+		} else {
+			p.yield = yield
+		}
+		defer func() {
+			s.mu.Lock()
+			if p.yield == yield {
+				p.yield = nil
+			}
+			s.mu.Unlock()
+		}()
+	}
 	uctx, cancel := context.WithCancel(hard)
 	defer cancel()
 	p.cancel, p.updateCtx = cancel, uctx
@@ -1220,7 +1272,8 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 	s.setState(p, observe.PipelineRunning)
 	eng := s.eng
 	s.mu.Unlock()
-	res, err := eng.RunPipeline(uctx, p.name, engine.RunOptions{FullRefresh: req.fullRefresh, Cause: req.cause, Reason: req.reason})
+	res, err := eng.RunPipeline(uctx, p.name, engine.RunOptions{FullRefresh: req.fullRefresh, Cause: req.cause, Reason: req.reason,
+		Settings: settings, Yield: yield})
 	if req.definition != nil {
 		// Back to the pipeline's own definition at once, whatever the
 		// outcome, even when the update was canceled: the service's
@@ -2022,8 +2075,8 @@ func (s *Service) Trigger(name string) (Trigger, bool) {
 // snapshot builds the API view of a pipeline (with s.mu held).
 func (s *Service) snapshot(p *pipe) observe.Pipeline {
 	out := observe.Pipeline{Name: p.name, State: p.state, Paused: p.paused, Trigger: p.trig.API(), Compute: p.pool(),
-		RunOverride: p.override,
-		Origin:      p.origin, Path: p.path, Upstreams: nonNil(p.upstreams), Downstreams: nonNil(p.downstreams),
+		RunOverride: p.override, SettingsHash: p.settings,
+		Origin: p.origin, Path: p.path, Upstreams: nonNil(p.upstreams), Downstreams: nonNil(p.downstreams),
 		Tables: len(p.info.Tables), Sources: len(p.info.Sources), Queued: p.queued, StateBytes: p.stateBytes,
 		History: []observe.UpdatePoint{}, Budget: p.budgetView()}
 	if !p.next.IsZero() {

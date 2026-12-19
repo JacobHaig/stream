@@ -68,6 +68,10 @@ type changeReply struct {
 	RevertChanges     []struct{ Table, Decision string } `json:"revert_changes"`
 	Warnings          []string
 	UpdateID          string `json:"update_id"`
+	Pending           bool
+	Version           string
+	SettingsHash      string `json:"settings_hash"`
+	Message           string
 	Error             string
 }
 
@@ -239,7 +243,7 @@ func TestPipelineSettingsAPI(t *testing.T) {
 	// and the update after it recompute, and the saved settings are back
 	// as soon as it ends.
 	var planned changeReply
-	if status := sendJSON(t, http.MethodPost, base+"/api/pipelines/shop/run", map[string]any{"parameters": map[string]string{"smallest": "250"}, "dry_run": true}, &planned); status != http.StatusOK ||
+	if status := sendJSON(t, http.MethodPost, base+"/api/pipelines/shop/run?dry_run=true", map[string]any{"parameters": map[string]string{"smallest": "250"}}, &planned); status != http.StatusOK ||
 		len(planned.Changes) != 1 || planned.Changes[0].Decision != "recompute" ||
 		len(planned.RevertChanges) != 1 || planned.RevertChanges[0].Table != "picked" || planned.RevertChanges[0].Decision != "recompute" ||
 		len(planned.Warnings) != 2 {
@@ -257,8 +261,8 @@ func TestPipelineSettingsAPI(t *testing.T) {
 		return snapshot.RunOverride == nil
 	})
 	update, _ := srv.Recorder().Update("shop", mustInt(t, override.UpdateID))
-	if !strings.Contains(update.Reason, "smallest=250") {
-		t.Fatalf("the run's reason: %q", update.Reason)
+	if update.Reason != "run with parameters smallest" || update.SettingsHash != override.SettingsHash || override.SettingsHash == "" {
+		t.Fatalf("the run's reason %q and settings %q, want %q", update.Reason, update.SettingsHash, override.SettingsHash)
 	}
 	runAndWait(t, srv, base, nil)
 	if got := rowsOf(t, dir, "picked"); got != 2 {

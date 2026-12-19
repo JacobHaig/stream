@@ -68,9 +68,14 @@ type Server struct {
 	editor editorHub
 
 	// settings are the saved pipeline settings; settingsMu serializes
-	// changes to them and the runs with their own settings.
+	// changes to them and the runs with their own settings, and guards
+	// pending and skipped. pending holds the changes of definition that
+	// wait for their pipeline's idle point; skipped the pipelines that do
+	// not run because their saved settings could not be used, with why.
 	settings   *settingsStore
 	settingsMu sync.Mutex
+	pending    map[string]*pendingChange
+	skipped    map[string]string
 
 	// lineageWritten is the lineage snapshots this process has already
 	// put in the lake, keyed by pipeline, table and fingerprint, so a
@@ -83,6 +88,11 @@ type Server struct {
 	tables  map[string]tableSample
 	cat     *catalog.Reader
 	started time.Time
+	// runCtx is the context RunService runs the service with, for the
+	// work that outlives a request; watching names the pipelines whose
+	// pending full refresh is watched (watchRefresh).
+	runCtx   context.Context
+	watching map[string]bool
 }
 
 type tableSample struct {
@@ -125,6 +135,9 @@ type serverConfig struct {
 	// declaredTriggers are the triggers the pipelines were added with,
 	// before saved settings: what "reset" goes back to.
 	declaredTriggers map[string]schedule.Trigger
+	// settingsWait is how long a settings change waits for its pipeline
+	// to be idle before the API answers that it is pending.
+	settingsWait time.Duration
 }
 
 type pipelineSpec struct {
@@ -241,10 +254,19 @@ func OnListen(f func(addr string)) Option { return func(c *serverConfig) { c.onL
 // NoSignals makes Run ignore SIGINT and SIGTERM (stop it with its context).
 func NoSignals() Option { return func(c *serverConfig) { c.signals = false } }
 
+// SettingsWait sets how long a settings change that replaces the
+// pipeline's definition waits for the pipeline to be idle before the API
+// answers 202 with the change pending (default 3s). The change still
+// applies at the pipeline's next idle point.
+func SettingsWait(wait time.Duration) Option {
+	return func(cfg *serverConfig) { cfg.settingsWait = max(wait, 0) }
+}
+
 // New returns a server. Errors in the pipelines are reported by Run.
 func New(opts ...Option) *Server {
 	cfg := serverConfig{name: "stream", address: config.DefaultAddress, token: os.Getenv(config.AuthTokenEnv), signals: true,
-		log: slog.Default(), history: config.DefaultMaxUpdates, retention: config.DefaultRetention, interval: 5 * time.Second, keep: 720}
+		log: slog.Default(), history: config.DefaultMaxUpdates, retention: config.DefaultRetention, interval: 5 * time.Second, keep: 720,
+		settingsWait: 3 * time.Second}
 	for _, o := range opts {
 		o(&cfg)
 	}
@@ -261,7 +283,8 @@ func New(opts ...Option) *Server {
 	for _, spec := range cfg.pipelines {
 		cfg.declaredTriggers[spec.p.Name()] = spec.t
 	}
-	s := &Server{cfg: cfg, tables: map[string]tableSample{}, settings: cfg.settings}
+	s := &Server{cfg: cfg, tables: map[string]tableSample{}, settings: cfg.settings, pending: map[string]*pendingChange{},
+		skipped: map[string]string{}, watching: map[string]bool{}}
 	s.taps = engine.NewTaps()
 	s.met = observe.NewMetrics()
 	s.rec = observe.NewRecorder(observe.WithMetrics(s.met), observe.Persist(cfg.checkpoints),
@@ -396,7 +419,7 @@ func (s *Server) RunService(ctx context.Context) error {
 	s.mu.Lock()
 	s.started = time.Now()
 	s.mu.Unlock()
-	if err := s.applySavedSettings(ctx); err != nil {
+	if err := s.startSettings(ctx); err != nil {
 		return err
 	}
 	sctx, cancel := context.WithCancel(ctx)

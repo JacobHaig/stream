@@ -528,3 +528,29 @@ func TestTypedDecisions(t *testing.T) {
 		}
 	}
 }
+
+// TestRunPipelineYield: an update whose Yield is closed ends between two
+// epochs, as completed, and the next update reads the rest. A Yield that
+// is never closed changes nothing.
+func TestRunPipelineYield(t *testing.T) {
+	l := newLake(t)
+	l.drop(`{"id":1,"amount":10}`)
+	e := serving(t, l.ckpt, []Pipeline{tiers(l, "")})
+	open := make(chan struct{})
+	if res := mustUpdate(t, e, "tiers", RunOptions{Yield: open}); res.State != StateCompleted || res.Epochs != 1 {
+		t.Fatalf("update with an open Yield %+v", res)
+	}
+	l.drop(`{"id":2,"amount":3}`)
+	closed := make(chan struct{})
+	close(closed)
+	if res := mustUpdate(t, e, "tiers", RunOptions{Yield: closed}); res.State != StateCompleted || res.Epochs != 0 {
+		t.Fatalf("update that yields at once %+v: want no epoch", res)
+	}
+	if res := mustUpdate(t, e, "tiers", RunOptions{Settings: "settings-hash"}); res.State != StateCompleted || res.Epochs != 1 || res.FirstEpoch != 2 {
+		t.Fatalf("the update after it %+v: want the waiting file", res)
+	}
+	sameAs(t, l, tiersAt(""), "bronze", "silver")
+	if !hasEvent(t, l.ckpt, "tiers", func(ev Event) bool { return ev.Type == EventRunStarted && ev.Settings == "settings-hash" }) {
+		t.Error("no run_started event with the settings")
+	}
+}

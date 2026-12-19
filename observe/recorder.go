@@ -483,6 +483,12 @@ func (r *Recorder) HandleAt(ev engine.Event, position engine.EventPosition) {
 	m := r.metrics
 
 	switch ev.Type {
+	case engine.EventRunStarted:
+		// An update the scheduler opened with Begin learns its settings
+		// here; one opened from the event (openFrom) already has them.
+		if ev.Settings != "" {
+			u.SettingsHash = ev.Settings
+		}
 	case engine.EventFullRefresh:
 		u.FullRefresh = true
 		ur.mark = now
@@ -593,7 +599,7 @@ func (recorder *Recorder) openFrom(pipe *pipeRec, event engine.Event) *updateRec
 		cause = CauseRun
 	}
 	update := recorder.open(pipe, cause)
-	update.u.Reason, update.u.FullRefresh = event.Reason, event.FullRefresh
+	update.u.Reason, update.u.FullRefresh, update.u.SettingsHash = event.Reason, event.FullRefresh, event.Settings
 	return update
 }
 
