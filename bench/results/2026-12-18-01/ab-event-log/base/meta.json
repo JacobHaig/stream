@@ -1,0 +1,29 @@
+{
+  "command": [
+    "/tmp/watchers-base",
+    "-sizes",
+    "1000",
+    "-interval",
+    "10s",
+    "-idle-intervals",
+    "6",
+    "-restart=false",
+    "-out",
+    "bench/results/2026-12-18-01/ab-event-log/base"
+  ],
+  "started": "2026-12-19T01:50:40.153351Z",
+  "revision": "6f2b3ad1259a02d01317762971db313439baf457",
+  "modified": false,
+  "go_version": "go1.27.4",
+  "os": "darwin",
+  "arch": "arm64",
+  "cpus": 10,
+  "gomaxprocs": 10,
+  "gogc": "",
+  "gomemlimit": "",
+  "scratch": "/var/folders/2w/hlm8sbsj5ps4w96_w79lvr1h0000gn/T/",
+  "scratch_free_bytes": 269649719296,
+  "largest_finished": 1000,
+  "stopped_by": "every size finished",
+  "finished": "2026-12-19T01:53:08Z"
+}

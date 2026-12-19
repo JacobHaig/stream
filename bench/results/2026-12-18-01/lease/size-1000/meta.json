@@ -1,0 +1,32 @@
+{
+  "command": [
+    "/tmp/watchers-fix2",
+    "-sizes",
+    "1000",
+    "-interval",
+    "10s",
+    "-idle-intervals",
+    "6",
+    "-max-updates",
+    "64",
+    "-timeout",
+    "30m",
+    "-out",
+    "bench/results/2026-12-18-01/lease/size-1000"
+  ],
+  "started": "2026-12-19T02:48:01.483515Z",
+  "revision": "22c8be3ebfbc204ea6c0b0d9e2e2c653ca8b6972",
+  "modified": true,
+  "go_version": "go1.27.4",
+  "os": "darwin",
+  "arch": "arm64",
+  "cpus": 10,
+  "gomaxprocs": 10,
+  "gogc": "",
+  "gomemlimit": "",
+  "scratch": "/var/folders/2w/hlm8sbsj5ps4w96_w79lvr1h0000gn/T/",
+  "scratch_free_bytes": 269316780032,
+  "largest_finished": 1000,
+  "stopped_by": "every size finished",
+  "finished": "2026-12-19T02:50:22Z"
+}

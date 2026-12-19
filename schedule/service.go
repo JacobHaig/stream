@@ -70,8 +70,11 @@ type Service struct {
 	started time.Time
 	ready   bool
 	sem     chan struct{}
-	runs    int // updates running now
-	rows    int64
+	// checking holds a slot for each source check that runs; nil is no
+	// limit (MaxConcurrentChecks).
+	checking chan struct{}
+	runs     int // updates running now
+	rows     int64
 	// eng runs every update: one long-lived engine for the service's
 	// pipelines, built by Run. Between updates it keeps each pipeline's
 	// compiled graph and state in memory.
@@ -100,6 +103,7 @@ type config struct {
 	idle        time.Duration
 	grace       time.Duration
 	maxRunning  int
+	maxChecks   int
 	failBackoff time.Duration
 	unready     int
 	// Apply the startup check to live replacements in configured services.
@@ -143,6 +147,16 @@ func ShutdownGrace(d time.Duration) Option { return func(c *config) { c.grace = 
 // MaxConcurrentUpdates limits how many updates run at once; 0 (the
 // default) is no limit.
 func MaxConcurrentUpdates(n int) Option { return func(c *config) { c.maxRunning = n } }
+
+// MaxConcurrentChecks limits how many source checks run at once; 0 (the
+// default) is no limit. Each check reads a checkpoint and asks each source
+// for its latest offset, which waits on storage. Without a limit, every
+// pipeline whose trigger fires checks at once, and a service of thousands
+// of pipelines sends thousands of file calls to one disk together. Those
+// calls hold an OS thread each, and they delay the engine's own lease
+// renewal until it lapses. A pipeline whose check waits for a slot checks
+// late; its trigger is counted from when the check was due.
+func MaxConcurrentChecks(limit int) Option { return func(cfg *config) { cfg.maxChecks = limit } }
 
 // FailureBackoff sets the first delay before a failed pipeline is tried
 // again without new input; it doubles up to 10 minutes. The default is 30s.
@@ -194,6 +208,9 @@ func New(rec *observe.Recorder, m *observe.Metrics, opts ...Option) *Service {
 	s := &Service{cfg: cfg, rec: rec, met: m, byName: map[string]*pipe{}}
 	if cfg.maxRunning > 0 {
 		s.sem = make(chan struct{}, cfg.maxRunning)
+	}
+	if cfg.maxChecks > 0 {
+		s.checking = make(chan struct{}, cfg.maxChecks)
 	}
 	return s
 }
@@ -562,7 +579,7 @@ func (s *Service) Run(ctx context.Context) error {
 	// Take the lease first so a second service cannot close a live run.
 	events := observe.NewLogSource(s.rec, s.cfg.checkpoints)
 	opts := append([]engine.Option{engine.Logger(s.cfg.log),
-		engine.OnEvent(s.handleEvent), engine.OnEventsFlushed(func(string) { events.Wake() })}, s.cfg.engineOpts...)
+		engine.OnEvent(s.handleEvent), engine.OnEventsFlushed(events.Wake)}, s.cfg.engineOpts...)
 	// The engine must lease the location whose history we read.
 	eng := engine.New(append(opts, engine.Checkpoints(s.cfg.checkpoints))...)
 	for _, p := range pipes {
@@ -841,7 +858,11 @@ func (p *pipe) loop(ctx, hard context.Context, firstClosed bool) {
 		if req == nil {
 			// A scheduled check: run only when a source has new input.
 			lastCheck = time.Now()
+			if !s.checkSlot(ctx) {
+				return
+			}
 			newData, reason, forced := p.check(ctx)
+			s.releaseCheckSlot()
 			if !newData && !forced {
 				continue
 			}
@@ -1060,6 +1081,27 @@ func (p *pipe) check(ctx context.Context) (newData bool, reason string, forced b
 	return false, "", forced
 }
 
+// checkSlot waits for a free check slot (MaxConcurrentChecks). It returns
+// false when ctx ends first.
+func (service *Service) checkSlot(ctx context.Context) bool {
+	if service.checking == nil {
+		return true
+	}
+	select {
+	case service.checking <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// releaseCheckSlot frees the slot checkSlot took.
+func (service *Service) releaseCheckSlot() {
+	if service.checking != nil {
+		<-service.checking
+	}
+}
+
 // settled reports whether a trigger with a settle window may start an
 // epoch now. offsets are the latest offsets this check read.
 //
@@ -1180,7 +1222,7 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 	// reading the log now puts the model in step with the update that
 	// just ended. Without it the next update of this pipeline could open
 	// while the model still shows the last one running.
-	s.syncEvents(hard)
+	s.syncEvents(hard, p.name)
 	// The engine may stop before it starts the update (a bad definition,
 	// a refresh it cannot do, a cancel while waiting).
 	s.release(p)
@@ -1406,10 +1448,13 @@ func (service *Service) describeLate(pipeline *pipe) {
 	}
 }
 
-// syncEvents reads what the event log holds now into the run model, so
-// that a caller about to look at the model sees the update that just
-// ended. A read that fails is logged: the following loop tries again.
-func (service *Service) syncEvents(ctx context.Context) {
+// syncEvents reads what a pipeline's event log holds now into the run
+// model, so that a caller about to look at the model sees the update that
+// just ended. It reads that pipeline's log alone: reading every log after
+// every update made a service's work grow with the square of its
+// pipelines. A read that fails is logged: the engine's flush already woke
+// the reader for this log, and it tries again.
+func (service *Service) syncEvents(ctx context.Context, pipeline string) {
 	service.mu.Lock()
 	events := service.events
 	service.mu.Unlock()
@@ -1418,8 +1463,8 @@ func (service *Service) syncEvents(ctx context.Context) {
 	}
 	read, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	if err := events.Sync(read); err != nil {
-		service.cfg.log.Warn("schedule: read the event log", "error", err)
+	if err := events.SyncPipeline(read, pipeline); err != nil {
+		service.cfg.log.Warn("schedule: read the event log", "pipeline", pipeline, "error", err)
 	}
 }
 

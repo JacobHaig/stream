@@ -1,0 +1,6 @@
+size 3000, max updates 64, max checks 64, load 4.51 9.26 21.13
+     3000      361      414     32437 |    0.289     17989     18000    964µs      41841      9981 |    27661    37386    37472      0 |      901     140 ok
+  first 32437 ms, threads 140, slowest lease list 2 ms, restart ready 2420 ms, idle cpu/check 964.2389793762856 us
+size 10000, max updates 64, max checks 64, load 6.68 8.17 18.26
+    10000     1077     1435    479559 |    0.532     60000     60000    532µs     139537      9963 |        -        -        -   5884 |     1454     145 stopped in arrival: 0 pipelines failed and 5884 did not commit the new file in time
+  first 479559 ms, threads 145, slowest lease list 1746 ms, restart ready None ms, idle cpu/check 531.7146166666666 us
