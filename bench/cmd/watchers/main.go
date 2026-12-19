@@ -85,6 +85,7 @@ func main() {
 	out := flag.String("out", "", "folder to save results.jsonl and meta.json in, such as bench/results/2026-12-18-01")
 	keep := flag.Bool("keep", false, "keep each size's scratch folder")
 	profile := flag.String("profile", "", "write CPU, lock and blocking profiles of each size's first commits under this folder")
+	maxChecks := flag.Int("max-checks", 0, "limit how many source checks run at once (0: the service default, no limit)")
 	maxUpdates := flag.Int("max-updates", 0, "limit how many updates run at once (0: the service default, no limit)")
 	flag.Parse()
 
@@ -92,7 +93,7 @@ func main() {
 		os.Exit(runChild(*child))
 	}
 	settings := settings{layout: *layout, changed: *changed, interval: *interval, idleIntervals: *idleIntervals,
-		restart: *restart, timeout: *timeout, scratch: *scratch, out: *out, keep: *keep, maxUpdates: *maxUpdates, profile: *profile}
+		restart: *restart, timeout: *timeout, scratch: *scratch, out: *out, keep: *keep, maxUpdates: *maxUpdates, maxChecks: *maxChecks, profile: *profile}
 	var err error
 	if settings.sizes, err = parseSizes(*sizes); err != nil {
 		fail(err)
@@ -135,6 +136,7 @@ type settings struct {
 	out           string
 	keep          bool
 	maxUpdates    int
+	maxChecks     int
 	profile       string
 }
 
@@ -196,8 +198,8 @@ func ramp(ctx context.Context, settings settings) error {
 		return err
 	}
 	bytesPer, filesPer := int64(firstBytesPerPipeline), int64(firstFilesPerPipeline)
-	fmt.Printf("layout %s, interval %v, idle %d intervals, max updates %d, %d cpus, GOMAXPROCS %d\n",
-		settings.layout, settings.interval, settings.idleIntervals, settings.maxUpdates, runtime.NumCPU(), runtime.GOMAXPROCS(0))
+	fmt.Printf("layout %s, interval %v, idle %d intervals, max updates %d, max checks %d, %d cpus, GOMAXPROCS %d\n",
+		settings.layout, settings.interval, settings.idleIntervals, settings.maxUpdates, settings.maxChecks, runtime.NumCPU(), runtime.GOMAXPROCS(0))
 	printHeader()
 	for _, size := range settings.sizes {
 		if err := ctx.Err(); err != nil {
@@ -260,7 +262,7 @@ func runSize(ctx context.Context, executable, scratch string, settings settings,
 	}
 	trial := Trial{Pipelines: size, Layout: settings.layout, Changed: changed, Interval: settings.interval,
 		IdleIntervals: settings.idleIntervals, Dir: dir, MaxResident: settings.maxResident,
-		Timeout: settings.timeout, Restart: settings.restart, MaxUpdates: settings.maxUpdates}
+		Timeout: settings.timeout, Restart: settings.restart, MaxUpdates: settings.maxUpdates, MaxChecks: settings.maxChecks}
 	if settings.profile != "" {
 		trial.Profile = filepath.Join(settings.profile, fmt.Sprintf("%s-%d", settings.layout, size))
 	}
