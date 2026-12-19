@@ -359,6 +359,15 @@ func (s *Server) Run(ctx context.Context) error {
 		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
 	}
+	// The service stops with ctx, or when the HTTP server fails. Its
+	// saved settings are ready before the server listens, so the first
+	// request sees the service as it starts.
+	svcCtx, stopSvc := context.WithCancel(ctx)
+	defer stopSvc()
+	records, err := s.startService(svcCtx)
+	if err != nil {
+		return err
+	}
 	ln := s.cfg.listener
 	if ln == nil {
 		var err error
@@ -379,11 +388,8 @@ func (s *Server) Run(ctx context.Context) error {
 
 	httpErr := make(chan error, 1)
 	go func() { httpErr <- hs.Serve(ln) }()
-	// The service stops with ctx, or when the HTTP server fails.
-	svcCtx, stopSvc := context.WithCancel(ctx)
-	defer stopSvc()
 	svcErr := make(chan error, 1)
-	go func() { svcErr <- s.RunService(svcCtx) }()
+	go func() { svcErr <- s.runService(svcCtx, records) }()
 
 	var errs []error
 	select {
@@ -416,15 +422,28 @@ func (s *Server) RunService(ctx context.Context) error {
 		return errors.Join(s.addErrs...)
 	}
 	ctx = s.withOpener(ctx)
+	records, err := s.startService(ctx)
+	if err != nil {
+		return err
+	}
+	return s.runService(ctx, records)
+}
+
+// startService notes the start time and gets the saved settings ready.
+func (s *Server) startService(ctx context.Context) ([]settingsRecord, error) {
 	s.mu.Lock()
 	s.started = time.Now()
 	s.mu.Unlock()
-	if err := s.startSettings(ctx); err != nil {
-		return err
-	}
+	return s.startSettings(ctx)
+}
+
+// runService runs the scheduler and the metrics sampler, and writes the
+// records of the settings the pipelines start with.
+func (s *Server) runService(ctx context.Context, records []settingsRecord) error {
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var wg sync.WaitGroup
+	wg.Go(func() { s.writeRecords(ctx, records) })
 	wg.Go(func() { s.sample(sctx) })
 	wg.Go(func() { s.syncCatalog(sctx) })
 	err := s.svc.Run(ctx)

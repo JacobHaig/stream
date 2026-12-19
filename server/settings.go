@@ -1313,11 +1313,13 @@ func runReason(overrides config.Overrides, compute string) string {
 // startSettings gets the saved settings ready before the service starts:
 // it gives the pipelines that are not SQL pipelines of stream.yaml their
 // saved trigger and compute pool (FromConfig built the others with theirs
-// already), records each pipeline's effective settings, and watches the
-// full refreshes that saved changes still wait for. A pipeline whose
-// saved settings cannot be used does not run, with an error event that
-// names the file.
-func (srv *Server) startSettings(ctx context.Context) error {
+// already), gives each pipeline the hash of its effective settings, and
+// watches the full refreshes that saved changes still wait for. It
+// returns the records of those settings, for writeRecords: writing them
+// takes a while, and the service need not wait. A pipeline whose saved
+// settings cannot be used does not run, with an error event that names
+// the file.
+func (srv *Server) startSettings(ctx context.Context) ([]settingsRecord, error) {
 	srv.settingsMu.Lock()
 	defer srv.settingsMu.Unlock()
 	srv.mu.Lock()
@@ -1331,7 +1333,7 @@ func (srv *Server) startSettings(ctx context.Context) error {
 	}
 	failed := srv.settings.load(ctx, code)
 	if err := failed[""]; err != nil {
-		return err
+		return nil, err
 	}
 	for _, name := range code {
 		err := failed[name]
@@ -1351,27 +1353,37 @@ func (srv *Server) startSettings(ctx context.Context) error {
 		srv.rec.ServiceEvent(name, "settings_invalid", "error", srv.skipped[name])
 	}
 	started := time.Now()
+	var records []settingsRecord
 	for _, name := range srv.svc.Names() {
 		record, err := srv.recordOf(name, srv.settings.get(name))
 		if err != nil {
 			srv.cfg.log.Warn("server: effective settings", "pipeline", name, "error", err)
 			continue
 		}
-		hash, err := srv.settings.putRecord(ctx, record)
+		hash, _, err := record.hash()
 		if err != nil {
-			srv.cfg.log.Warn("server: record the effective settings", "pipeline", name, "error", err)
-			if hash, _, err = record.hash(); err != nil {
-				continue
-			}
+			srv.cfg.log.Warn("server: effective settings", "pipeline", name, "error", err)
+			continue
 		}
+		records = append(records, record)
 		if _, err := srv.svc.Change(ctx, name, schedule.Change{Settings: hash}); err != nil {
-			return err
+			return nil, err
 		}
 		if srv.settings.refreshPending(name) {
 			srv.watchRefresh(name, started)
 		}
 	}
-	return nil
+	return records, nil
+}
+
+// writeRecords writes the effective settings records of the pipelines as
+// the service starts.
+func (srv *Server) writeRecords(ctx context.Context, records []settingsRecord) {
+	for _, record := range records {
+		if _, err := srv.settings.putRecord(ctx, record); err != nil && ctx.Err() == nil {
+			srv.cfg.log.Warn("server: record the effective settings", "pipeline", record.Pipeline, "error", err)
+		}
+	}
 }
 
 // applyCodeSettings gives a Go pipeline its saved trigger and pool.
