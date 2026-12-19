@@ -2,10 +2,14 @@ package schedule_test
 
 import (
 	"context"
+	"errors"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	stream "github.com/uhstray-io/stream"
+	"github.com/uhstray-io/stream/engine"
 	"github.com/uhstray-io/stream/observe"
 	"github.com/uhstray-io/stream/schedule"
 )
@@ -114,5 +118,113 @@ func TestSetTrigger(t *testing.T) {
 	}
 	if err := harness.svc.SetTrigger("nowhere", schedule.Manual()); err == nil {
 		t.Fatal("an unknown pipeline took a trigger")
+	}
+}
+
+// filtered is the copier of name that keeps only the rows with a user_id
+// above zero: the definition of a run with its own settings.
+func filtered(lake *lake, name string) func() (engine.Pipeline, error) {
+	return func() (engine.Pipeline, error) {
+		pipeline := stream.NewPipeline(name, stream.Storage(lake.storage))
+		pipeline.StreamingTable(name+"_rows", pipeline.ReadFiles(name+"_files", lake.landing+"/", stream.JSON).Where("user_id > 0"))
+		return pipeline, nil
+	}
+}
+
+// elsewhere is the copier of name over another folder, under the same
+// source name.
+func elsewhere(lake *lake, name string) func() (engine.Pipeline, error) {
+	return func() (engine.Pipeline, error) {
+		pipeline := stream.NewPipeline(name, stream.Storage(lake.storage))
+		pipeline.StreamingTable(name+"_rows", pipeline.ReadFiles(name+"_files", filepath.Dir(lake.landing)+"/other/", stream.JSON))
+		return pipeline, nil
+	}
+}
+
+// A run with its own definition puts the pipeline's own back as soon as it
+// ends: the next update runs the pipeline's own definition again.
+func TestRunWithPutsTheOwnDefinitionBack(t *testing.T) {
+	lake := newLake(t)
+	lake.drop(t, 2)
+	harness := start(t, lake, func(ctx context.Context, service *schedule.Service) {
+		mustAdd(t, ctx, service, lake.copier("ingest"), schedule.Every(20*time.Millisecond))
+	})
+	harness.waitUpdate("ingest", func(update *observe.Update) bool { return update.State == observe.UpdateCompleted && update.Rows == 2 }, "the first rows")
+	own, _ := harness.svc.Pipeline("ingest")
+
+	var id int64
+	waitFor(t, "the run to be taken", func() bool {
+		var err error
+		id, err = harness.svc.RunWith(t.Context(), "ingest", schedule.RunOptions{Reason: "only known users"}, filtered(lake, "ingest"))
+		return err == nil
+	})
+	run := harness.waitUpdate("ingest", func(update *observe.Update) bool {
+		return update.ID == id && update.Ended != nil
+	}, "the run with its own settings")
+	if run.State != observe.UpdateCompleted || run.Reason != "only known users" {
+		t.Fatalf("the run: %+v", run)
+	}
+	waitFor(t, "the own definition to be back", func() bool {
+		snapshot, _ := harness.svc.Snapshot("ingest")
+		current, _ := harness.svc.Pipeline("ingest")
+		return snapshot.RunOverride == nil && current == own
+	})
+
+	lake.drop(t, 4)
+	harness.waitUpdate("ingest", func(update *observe.Update) bool {
+		return update.ID > id && update.State == observe.UpdateCompleted && update.Rows >= 4
+	}, "an update that keeps every row again")
+}
+
+// A run cannot read a source from another place under the same name: the
+// engine keeps the source's progress under that name.
+func TestRunWithRefusesAnotherSourcePlace(t *testing.T) {
+	lake := newLake(t)
+	lake.drop(t, 1)
+	harness := start(t, lake, func(ctx context.Context, service *schedule.Service) {
+		mustAdd(t, ctx, service, lake.copier("ingest"), schedule.Manual())
+	})
+	var err error
+	waitFor(t, "the run to be refused", func() bool {
+		_, err = harness.svc.RunWith(t.Context(), "ingest", schedule.RunOptions{}, elsewhere(lake, "ingest"))
+		return err != nil && !errors.Is(err, schedule.ErrBusy)
+	})
+	if !strings.Contains(err.Error(), "another place") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// A queued run with its own settings that is canceled never installs its
+// definition.
+func TestCanceledRunWithInstallsNothing(t *testing.T) {
+	lake := newLake(t)
+	lake.drop(t, 1)
+	harness := start(t, lake, func(ctx context.Context, service *schedule.Service) {
+		mustAdd(t, ctx, service, lake.copier("ingest"), schedule.Every(20*time.Millisecond))
+	})
+	harness.waitUpdate("ingest", func(update *observe.Update) bool { return update.State == observe.UpdateCompleted }, "the first update")
+	own, _ := harness.svc.Pipeline("ingest")
+	if err := harness.svc.Pause("ingest"); err != nil {
+		t.Fatal(err)
+	}
+	var id int64
+	waitFor(t, "the run to be taken", func() bool {
+		var err error
+		id, err = harness.svc.RunWith(t.Context(), "ingest", schedule.RunOptions{}, filtered(lake, "ingest"))
+		return err == nil
+	})
+	if current, _ := harness.svc.Pipeline("ingest"); current != own {
+		t.Fatal("a queued run installed its definition")
+	}
+	if canceled, err := harness.svc.Cancel("ingest"); err != nil || canceled != id {
+		t.Fatalf("cancel = %d, %v; want %d", canceled, err, id)
+	}
+	if err := harness.svc.Resume("ingest"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	snapshot, _ := harness.svc.Snapshot("ingest")
+	if current, _ := harness.svc.Pipeline("ingest"); snapshot.RunOverride != nil || current != own {
+		t.Fatalf("after the cancel: override %+v, own definition %v", snapshot.RunOverride, current == own)
 	}
 }

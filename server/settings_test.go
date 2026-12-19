@@ -65,6 +65,8 @@ type changeReply struct {
 	ComputeChanged    bool `json:"compute_changed"`
 	NeedsFullRefresh  bool `json:"needs_full_refresh"`
 	Changes           []struct{ Table, Decision string }
+	RevertChanges     []struct{ Table, Decision string } `json:"revert_changes"`
+	Warnings          []string
 	UpdateID          string `json:"update_id"`
 	Error             string
 }
@@ -203,6 +205,14 @@ func TestPipelineSettingsAPI(t *testing.T) {
 	if status := sendJSON(t, http.MethodPut, settingsURL, map[string]any{"compute": "huge"}, nil); status != http.StatusBadRequest {
 		t.Fatalf("an unknown pool: %d, want 400", status)
 	}
+	var typo changeReply
+	if status := sendJSON(t, http.MethodPut, settingsURL, map[string]any{"parameters": map[string]string{"smalest": "1"}}, &typo); status != http.StatusBadRequest ||
+		!strings.Contains(typo.Error, "{{smalest}}") || !strings.Contains(typo.Error, "{{smallest}}") {
+		t.Fatalf("a parameter no SQL uses: %d %+v", status, typo)
+	}
+	if status := sendJSON(t, http.MethodPost, base+"/api/pipelines/shop/run", map[string]any{"parameters": map[string]string{"smalest": "1"}}, nil); status != http.StatusBadRequest {
+		t.Fatalf("a run with a parameter no SQL uses: %d, want 400", status)
+	}
 
 	// Saving changes the definition through one update, and the file.
 	var saved changeReply
@@ -225,8 +235,16 @@ func TestPipelineSettingsAPI(t *testing.T) {
 		t.Fatalf("saved settings file: %v", err)
 	}
 
-	// A run with its own parameters uses them once; the next run puts the
-	// saved ones back.
+	// A run with its own parameters uses them once: it says what the run
+	// and the update after it recompute, and the saved settings are back
+	// as soon as it ends.
+	var planned changeReply
+	if status := sendJSON(t, http.MethodPost, base+"/api/pipelines/shop/run", map[string]any{"parameters": map[string]string{"smallest": "250"}, "dry_run": true}, &planned); status != http.StatusOK ||
+		len(planned.Changes) != 1 || planned.Changes[0].Decision != "recompute" ||
+		len(planned.RevertChanges) != 1 || planned.RevertChanges[0].Table != "picked" || planned.RevertChanges[0].Decision != "recompute" ||
+		len(planned.Warnings) != 2 {
+		t.Fatalf("a dry run with parameters: %d %+v", status, planned)
+	}
 	override := runAndWait(t, srv, base, map[string]any{"parameters": map[string]string{"smallest": "250"}})
 	if !override.DefinitionChanged {
 		t.Fatalf("run with parameters: %+v", override)
@@ -234,9 +252,10 @@ func TestPipelineSettingsAPI(t *testing.T) {
 	if got := rowsOf(t, dir, "picked"); got != 1 {
 		t.Fatalf("picked has %d rows, want 1 after a run with smallest 250", got)
 	}
-	if snapshot, _ := srv.Service().Snapshot("shop"); snapshot.RunOverride == nil || snapshot.RunOverride.UpdateID != override.UpdateID {
-		t.Fatalf("the run's own definition is not shown: %+v", snapshot.RunOverride)
-	}
+	waitFor(t, "the saved settings to be back", func() bool {
+		snapshot, _ := srv.Service().Snapshot("shop")
+		return snapshot.RunOverride == nil
+	})
 	update, _ := srv.Recorder().Update("shop", mustInt(t, override.UpdateID))
 	if !strings.Contains(update.Reason, "smallest=250") {
 		t.Fatalf("the run's reason: %q", update.Reason)
@@ -244,9 +263,6 @@ func TestPipelineSettingsAPI(t *testing.T) {
 	runAndWait(t, srv, base, nil)
 	if got := rowsOf(t, dir, "picked"); got != 2 {
 		t.Fatalf("picked has %d rows, want 2 once the saved settings are back", got)
-	}
-	if snapshot, _ := srv.Service().Snapshot("shop"); snapshot.RunOverride != nil {
-		t.Fatalf("the run's own definition is still installed: %+v", snapshot.RunOverride)
 	}
 
 	// The trigger changes at once. The pool changes where updates wait,

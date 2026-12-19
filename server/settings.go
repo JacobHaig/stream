@@ -120,6 +120,14 @@ type changeResult struct {
 	// be compiled yet (no input): ChangesUnknown then says why.
 	Changes        []tableChangeView `json:"changes"`
 	ChangesUnknown string            `json:"changes_unknown,omitempty"`
+	// RevertChanges are, for a run with its own settings, the decisions
+	// of the update after the run, which puts the pipeline's own
+	// definition back. A breaking one refuses the run: no full refresh of
+	// the run would make the way back possible.
+	RevertChanges []tableChangeView `json:"revert_changes,omitempty"`
+	// Warnings say what a run with its own settings leaves behind, such as
+	// rows that stay in a table after the run.
+	Warnings []string `json:"warnings,omitempty"`
 	// NeedsFullRefresh is set when a table's change is breaking: it is
 	// applied only with full_refresh.
 	NeedsFullRefresh bool              `json:"needs_full_refresh"`
@@ -264,6 +272,31 @@ func (srv *Server) referencedParameters(declared *config.Pipeline) []string {
 		}
 	}
 	return out
+}
+
+// unusedParameters refuses a parameter name that no SQL file of the
+// pipeline refers to, so that a typo is an error and not a setting that
+// does nothing. Names that stream.yaml declares, or that are already saved,
+// stay allowed: a SQL edit that drops a reference must not block every
+// later save.
+func (srv *Server) unusedParameters(name string, declared *config.Pipeline, previous config.Overrides, overrides config.Overrides) error {
+	if len(overrides.Parameters) == 0 {
+		return nil
+	}
+	referenced := srv.referencedParameters(declared)
+	for _, parameter := range slices.Sorted(maps.Keys(overrides.Parameters)) {
+		_, declaredHere := declared.Parameters[parameter]
+		_, savedBefore := previous.Parameters[parameter]
+		if slices.Contains(referenced, parameter) || declaredHere || savedBefore {
+			continue
+		}
+		used := "no parameters"
+		if len(referenced) > 0 {
+			used = "{{" + strings.Join(referenced, "}}, {{") + "}}"
+		}
+		return fmt.Errorf("parameters: no SQL file of %s uses {{%s}} (it uses %s)", name, parameter, used)
+	}
+	return nil
 }
 
 func (srv *Server) poolViews() []poolView {
@@ -441,6 +474,13 @@ func (srv *Server) changeSettings(writer http.ResponseWriter, request *http.Requ
 	if overrides.Trigger != nil && strings.EqualFold(overrides.Trigger.Kind, string(config.TriggerOnce)) {
 		writeError(writer, http.StatusBadRequest, "trigger: once is for stream run --once")
 		return
+	}
+
+	if declared != nil {
+		if err := srv.unusedParameters(name, declared, previous, overrides); err != nil {
+			writeError(writer, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 
 	// What changes.
@@ -630,26 +670,85 @@ func (srv *Server) buildPipeline(name string, spec sqlproject.Spec) (*sqlproject
 	return nil, fmt.Errorf("pipeline %s is not in the project", name)
 }
 
+// compile compiles a pipeline's plan for change planning.
+func compile(ctx context.Context, pipeline *sqlproject.Pipeline) (*plan.Program, error) {
+	logical, err := pipeline.Plan()
+	if err != nil {
+		return nil, err
+	}
+	return plan.Compile(ctx, logical)
+}
+
+// viewsOf turns the engine's decisions into the API's, and says whether one
+// is breaking.
+func viewsOf(changes []engine.TableChange) (views []tableChangeView, breaking bool) {
+	views = []tableChangeView{}
+	for _, change := range changes {
+		views = append(views, tableChangeView{Table: change.Table, Decision: string(change.Decision), Reason: change.Reason})
+		breaking = breaking || change.Decision == engine.DecisionBreaking
+	}
+	return views, breaking
+}
+
 // planChanges fills the result with what the definition does to each
 // table, compared with the pipeline's last commit.
 func (srv *Server) planChanges(ctx context.Context, name string, candidate *sqlproject.Pipeline, result *changeResult) {
-	logical, err := candidate.Plan()
+	program, err := compile(ctx, candidate)
 	if err == nil {
-		var program *plan.Program
-		if program, err = plan.Compile(ctx, logical); err == nil {
-			var changes []engine.TableChange
-			if changes, err = engine.PlanChange(ctx, srv.svc.Checkpoints(), name, program); err == nil {
-				for _, change := range changes {
-					result.Changes = append(result.Changes, tableChangeView{Table: change.Table, Decision: string(change.Decision), Reason: change.Reason})
-					if change.Decision == engine.DecisionBreaking {
-						result.NeedsFullRefresh = true
-					}
-				}
-				return
-			}
+		var changes []engine.TableChange
+		if changes, err = engine.PlanChange(ctx, srv.svc.Checkpoints(), name, program); err == nil {
+			result.Changes, result.NeedsFullRefresh = viewsOf(changes)
+			return
 		}
 	}
 	result.ChangesUnknown = err.Error()
+}
+
+// planRoundTrip fills the result with what a run with its own definition
+// does to each table, and what the update after it does when it puts the
+// pipeline's own definition back. It returns an error, for a 409, when the
+// way back is breaking.
+func (srv *Server) planRoundTrip(ctx context.Context, name string, candidate, own *sqlproject.Pipeline, result *changeResult) error {
+	there, err := compile(ctx, candidate)
+	var back *plan.Program
+	if err == nil {
+		back, err = compile(ctx, own)
+	}
+	var forward, backward []engine.TableChange
+	if err == nil {
+		forward, backward, err = engine.PlanRoundTrip(ctx, srv.svc.Checkpoints(), name, there, back)
+	}
+	if err != nil {
+		result.ChangesUnknown = err.Error()
+		return nil
+	}
+	var revertBreaking bool
+	result.Changes, result.NeedsFullRefresh = viewsOf(forward)
+	result.RevertChanges, revertBreaking = viewsOf(backward)
+	for _, change := range forward {
+		switch change.Decision {
+		case engine.DecisionNewDataOnly:
+			result.Warnings = append(result.Warnings, fmt.Sprintf("table %s keeps the rows this run writes after the run ends", change.Table))
+		case engine.DecisionRecompute:
+			result.Warnings = append(result.Warnings, fmt.Sprintf("table %s is computed again from its history for this run", change.Table))
+		}
+	}
+	for _, change := range backward {
+		switch change.Decision {
+		case engine.DecisionNewDataOnly:
+			result.Warnings = append(result.Warnings, fmt.Sprintf("table %s keeps the rows of this run after the pipeline's own settings are back", change.Table))
+		case engine.DecisionRecompute:
+			result.Warnings = append(result.Warnings, fmt.Sprintf("table %s is computed again from its history by the update after this run", change.Table))
+		}
+	}
+	if revertBreaking {
+		for _, change := range backward {
+			if change.Decision == engine.DecisionBreaking {
+				return fmt.Errorf("after this run, the pipeline's own settings could not be put back without a full refresh: table %s: %s; change the pipeline's settings instead", change.Table, change.Reason)
+			}
+		}
+	}
+	return nil
 }
 
 // runRequest is the optional body of POST /api/pipelines/{p}/run: settings
@@ -680,6 +779,7 @@ func (srv *Server) handleRunWith(writer http.ResponseWriter, request *http.Reque
 	snapshot, _ := srv.svc.Snapshot(name)
 	compute := ""
 	var candidate *sqlproject.Pipeline
+	var revertErr error
 	source, declared := srv.declared(name)
 	if declared == nil {
 		if extra := codeOnly(body.Overrides); extra != "" {
@@ -690,6 +790,10 @@ func (srv *Server) handleRunWith(writer http.ResponseWriter, request *http.Reque
 			compute = *body.Compute
 		}
 	} else {
+		if err := srv.unusedParameters(name, declared, saved, body.Overrides); err != nil {
+			writeError(writer, http.StatusBadRequest, err.Error())
+			return
+		}
 		base, err := sqlproject.SpecOf(source, declared, saved)
 		if err != nil {
 			writeError(writer, http.StatusInternalServerError, err.Error())
@@ -703,20 +807,32 @@ func (srv *Server) handleRunWith(writer http.ResponseWriter, request *http.Reque
 		if run.Compute != snapshot.Compute {
 			compute = run.Compute
 		}
-		// A run with its own settings may still be installed: the
-		// comparison is with the definition the next update would use.
+		// The comparison is with the saved definition, which the
+		// scheduler puts back as soon as the run ends.
 		if specChanged(base, run) {
 			result.DefinitionChanged = true
 			if candidate, err = srv.buildPipeline(name, run); err != nil {
 				writeError(writer, http.StatusBadRequest, err.Error())
 				return
 			}
-			srv.planChanges(ctx, name, candidate, result)
+			own, err := srv.buildPipeline(name, base)
+			if err != nil {
+				writeError(writer, http.StatusInternalServerError, err.Error())
+				return
+			}
+			revertErr = srv.planRoundTrip(ctx, name, candidate, own, result)
 		}
 	}
 	result.ComputeChanged = compute != ""
+	if revertErr != nil {
+		result.Message = revertErr.Error()
+	}
 	if body.DryRun {
 		writeJSON(writer, http.StatusOK, result)
+		return
+	}
+	if revertErr != nil {
+		writeJSON(writer, http.StatusConflict, result)
 		return
 	}
 	if result.NeedsFullRefresh && !body.FullRefresh {

@@ -188,17 +188,24 @@ type RunOptions struct {
 // RunWith runs one update of the pipeline with settings given for that
 // update alone: another definition, such as the same SQL with other
 // parameter values (prepare builds it; nil keeps the definition), and
-// another compute pool. The update after it first puts back the definition
-// the pipeline had (or the one a Replace installed meanwhile), so the next
-// scheduled or requested update runs as configured again.
+// another compute pool.
+//
+// The definition is installed only when the update has its slots, and the
+// pipeline's own is put back as soon as the update ends, whatever its
+// outcome. While the run waits, and after it, the pipeline checks its own
+// sources. A queued run that is canceled, or that the service drops when
+// it stops, never installs anything. A run whose pipeline got another
+// definition while it waited (a deploy or a settings change) fails
+// without running.
 //
 // Each change of definition is a change the engine sees: a table whose
 // definition differs is handled by its refresh policy, on the way in and
-// again on the way back. Call engine.PlanChange first to know what the
-// run will recompute.
+// again on the way back. Call engine.PlanRoundTrip first to know what the
+// run and the update after it will recompute.
 //
-// The definition must keep the pipeline's name and budget, and the
-// pipelines it reads and feeds: a run cannot change the dependency graph.
+// The definition must keep the pipeline's name and budget, its sources (each
+// under its name, from the same place), and the pipelines it reads and
+// feeds: a run cannot change the dependency graph.
 // The reservation rules are those of Replace.
 func (service *Service) RunWith(ctx context.Context, name string, run RunOptions, prepare func() (engine.Pipeline, error)) (int64, error) {
 	target, err := service.reserve(name)
@@ -208,10 +215,6 @@ func (service *Service) RunWith(ctx context.Context, name string, run RunOptions
 	defer func() {
 		service.mu.Lock()
 		service.replacing = nil
-		if service.swapDone != nil {
-			close(service.swapDone)
-			service.swapDone = nil
-		}
 		service.wakeLocked(target)
 		service.mu.Unlock()
 	}()
@@ -223,11 +226,17 @@ func (service *Service) RunWith(ctx context.Context, name string, run RunOptions
 		if candidate, err = service.runDefinition(ctx, target, prepare); err != nil {
 			return 0, err
 		}
+		service.mu.Lock()
+		own := target.info
+		service.mu.Unlock()
+		if err := sameSources(name, own, candidate.info); err != nil {
+			return 0, err
+		}
 	}
 
 	service.mu.Lock()
+	defer service.mu.Unlock()
 	if service.stopped || service.runCtx.Err() != nil {
-		service.mu.Unlock()
 		return 0, ErrStopped
 	}
 	if candidate != nil {
@@ -244,43 +253,19 @@ func (service *Service) RunWith(ctx context.Context, name string, run RunOptions
 			}
 		}
 		if err != nil {
-			service.mu.Unlock()
-			return 0, err
-		}
-		service.swapDone = make(chan struct{})
-	}
-	service.mu.Unlock()
-
-	if candidate != nil {
-		swap, cancel := context.WithCancel(ctx)
-		defer cancel()
-		defer context.AfterFunc(service.runCtx, cancel)()
-		if err := service.eng.Replace(swap, name, candidate.pipeline); err != nil {
 			return 0, err
 		}
 	}
-
-	service.mu.Lock()
-	defer service.mu.Unlock()
 	reason := run.Reason
 	if reason == "" {
 		reason = "run with its own settings"
 	}
-	req := &request{cause: observe.CauseManual, reason: reason, since: time.Now(), temporary: candidate != nil, pool: run.Compute}
+	req := &request{cause: observe.CauseManual, reason: reason, since: time.Now(), definition: candidate,
+		generation: target.generation, pool: run.Compute}
 	if run.FullRefresh {
 		req.cause, req.fullRefresh = observe.CauseFullRefresh, true
 	}
 	req.updateID = service.rec.Begin(name, req.cause, req.reason, req.fullRefresh)
-	if candidate != nil {
-		base := target.base
-		if base == nil {
-			base = &definition{pipeline: target.p, info: target.info, trigger: target.trig, deferred: target.deferred}
-		}
-		service.swapDefinition(target, candidate)
-		service.announce(target)
-		target.base = base
-		target.override = &observe.RunOverride{UpdateID: strconv.FormatInt(req.updateID, 10), Reason: reason, Since: req.since.UTC()}
-	}
 	target.request = req
 	target.queued = &observe.Queued{Reason: req.reason, Since: req.since.UTC()}
 	service.setState(target, observe.PipelineQueued)
@@ -288,6 +273,32 @@ func (service *Service) RunWith(ctx context.Context, name string, run RunOptions
 		service.refreshDownstream(target)
 	}
 	return req.updateID, nil
+}
+
+// installRun installs the definition of a run with its own settings, for
+// its update, which holds its slots. It keeps the pipeline's own
+// definition to put back.
+func (service *Service) installRun(ctx context.Context, target *pipe, req *request) error {
+	target.restoring.Lock()
+	defer target.restoring.Unlock()
+	service.mu.Lock()
+	if target.generation != req.generation {
+		service.mu.Unlock()
+		return errors.New("the pipeline's definition changed while this run waited (a deploy or a settings change); ask for the run again")
+	}
+	own := &definition{pipeline: target.p, info: target.info, trigger: target.trig, deferred: target.deferred}
+	eng := service.eng
+	service.mu.Unlock()
+	if err := eng.Replace(ctx, target.name, req.definition.pipeline); err != nil {
+		return fmt.Errorf("install the run's own settings: %w", err)
+	}
+	service.mu.Lock()
+	service.swapDefinition(target, req.definition)
+	service.announce(target)
+	target.base = own
+	target.override = &observe.RunOverride{UpdateID: strconv.FormatInt(req.updateID, 10), Reason: req.reason, Since: req.since.UTC()}
+	service.mu.Unlock()
+	return nil
 }
 
 // runDefinition builds and checks the definition of a run with its own
@@ -321,6 +332,36 @@ func (service *Service) runDefinition(ctx context.Context, target *pipe, prepare
 	return &definition{pipeline: candidate, info: info, trigger: next.trig, deferred: next.deferred}, nil
 }
 
+// sameSources refuses a run definition that reads other sources than the
+// pipeline's own. The engine keeps a source's progress under its name: a
+// run that read another folder under the same name would start from the
+// offsets of the pipeline's folder, and the tables it feeds would have to
+// replay a history that the other folder does not have. To read another
+// folder, change the pipeline's settings, or add a pipeline.
+func sameSources(name string, own, run *observe.PipelineInfo) error {
+	where := func(info *observe.PipelineInfo) map[string]string {
+		found := make(map[string]string, len(info.Sources))
+		for _, source := range info.Sources {
+			found[source.Name] = source.Kind + " " + source.Path + " " + source.TableLocation
+		}
+		return found
+	}
+	before, after := where(own), where(run)
+	for source, place := range after {
+		if was, ok := before[source]; !ok {
+			return fmt.Errorf("schedule: a run of %s with its own settings cannot add the source %s; change the pipeline's settings instead", name, source)
+		} else if was != place {
+			return fmt.Errorf("schedule: a run of %s with its own settings cannot read source %s from another place; change the pipeline's settings instead", name, source)
+		}
+	}
+	for source := range before {
+		if _, ok := after[source]; !ok {
+			return fmt.Errorf("schedule: a run of %s with its own settings cannot drop the source %s; change the pipeline's settings instead", name, source)
+		}
+	}
+	return nil
+}
+
 // refreshDownstream marks the target's queued full refresh and queues one
 // for every pipeline downstream of it (with Service.mu held), as
 // FullRefresh does. A pipeline with a deployment of its own queued keeps
@@ -347,8 +388,12 @@ func (service *Service) refreshDownstream(target *pipe) {
 }
 
 // restore puts back the definition a run with its own settings replaced.
-// The loop calls it before an update that is not that run.
+// That run's update calls it when it ends, and every update calls it before
+// it starts, in case the first call failed. It does nothing when the
+// pipeline's own definition is installed.
 func (service *Service) restore(ctx context.Context, target *pipe) error {
+	target.restoring.Lock()
+	defer target.restoring.Unlock()
 	service.mu.Lock()
 	base := target.base
 	eng := service.eng

@@ -136,23 +136,65 @@ func PlanChange(ctx context.Context, url, pipeline string, prog *plan.Program) (
 	if prog == nil {
 		return nil, fmt.Errorf("engine: pipeline %s: missing compiled program", pipeline)
 	}
-	log, err := openCheckpoints(ctx, url, pipeline)
+	stored, found, err := storedTables(ctx, url, pipeline)
 	if err != nil {
 		return nil, err
-	}
-	epoch, found, err := log.latestCommit(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var stored map[string]tableMeta
-	if found {
-		commit, err := log.readCommit(ctx, epoch)
-		if err != nil {
-			return nil, fmt.Errorf("engine: pipeline %s: %w", pipeline, err)
-		}
-		stored = commit.dynamicTables()
 	}
 	// The only error from decide summarizes the breaking changes for Run.
 	changes, _, _ := decide(&program{tables: prog.Tables()}, stored, found)
 	return changes, nil
+}
+
+// PlanRoundTrip plans a run under another definition and the return to the
+// pipeline's own: there is the program of the run, back the program of the
+// update after it. forward is what PlanChange says of there; backward is
+// what the update after the run will decide, given the tables as the run
+// leaves them. A table the run widens is narrowed on the way back, which
+// is breaking, so a caller can refuse such a run before it starts.
+//
+// The tables as the run leaves them are an estimate: each takes the
+// definition and compiled schema of there, except that a table the run does
+// not change keeps its stored schema. A table that grows columns while the
+// run reads its input can end wider than estimated.
+func PlanRoundTrip(ctx context.Context, url, pipeline string, there, back *plan.Program) (forward, backward []TableChange, err error) {
+	if there == nil || back == nil {
+		return nil, nil, fmt.Errorf("engine: pipeline %s: missing compiled program", pipeline)
+	}
+	stored, found, err := storedTables(ctx, url, pipeline)
+	if err != nil {
+		return nil, nil, err
+	}
+	forward, _, _ = decide(&program{tables: there.Tables()}, stored, found)
+	unchanged := map[string]bool{}
+	for _, change := range forward {
+		unchanged[change.Table] = change.Decision == DecisionUnchanged
+	}
+	after := map[string]tableMeta{}
+	for _, table := range there.Tables() {
+		meta := tableMeta{Fingerprint: table.Fingerprint, Definition: table.Definition, Schema: table.Schema}
+		if previous, ok := stored[table.Name]; ok && unchanged[table.Name] && previous.Schema != nil {
+			meta.Schema = previous.Schema
+		}
+		after[table.Name] = meta
+	}
+	backward, _, _ = decide(&program{tables: back.Tables()}, after, true)
+	return forward, backward, nil
+}
+
+// storedTables returns the table metadata of the pipeline's latest commit,
+// and whether it has one.
+func storedTables(ctx context.Context, url, pipeline string) (map[string]tableMeta, bool, error) {
+	log, err := openCheckpoints(ctx, url, pipeline)
+	if err != nil {
+		return nil, false, err
+	}
+	epoch, found, err := log.latestCommit(ctx)
+	if err != nil || !found {
+		return nil, false, err
+	}
+	commit, err := log.readCommit(ctx, epoch)
+	if err != nil {
+		return nil, false, fmt.Errorf("engine: pipeline %s: %w", pipeline, err)
+	}
+	return commit.dynamicTables(), true, nil
 }

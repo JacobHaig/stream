@@ -155,8 +155,9 @@ The pool `default` is always there.
 
 `compute` is the name of the pipeline's compute pool. `run_override` is
 `{"update_id": "3", "reason": "...", "since": "..."}` while the pipeline
-runs with the settings of one run (`POST .../run` with a body); it is
-absent otherwise, and the next update goes back to the saved settings.
+runs the update of a run with its own settings (`POST .../run` with a
+body); it is absent otherwise. The saved settings come back as soon as
+that update ends.
 
 `links[].to.table` is the name of the reading source (for SQL pipelines,
 the table name it reads). `queued` is `{"reason": "...", "since": "..."}`
@@ -926,7 +927,8 @@ parallelism, compute, table settings) replaces the running pipeline and
 queues an update; `changes` says what each table will do. With
 `dry_run=true` nothing is saved. A change whose `changes` has a
 `breaking` decision returns 409 unless `full_refresh=true`. A bad value
-returns 400. `DELETE` takes the same query and returns the same result.
+returns 400, and so does a parameter name that no SQL file of the
+pipeline uses, unless `stream.yaml` declares it or it is already saved. `DELETE` takes the same query and returns the same result.
 
 `POST /api/pipelines/{p}/run` with a body runs one update with other
 settings:
@@ -936,12 +938,25 @@ settings:
 ```
 
 The body takes the fields of the PUT body except `trigger`, plus
-`full_refresh` and `dry_run`. Only that update uses them; the update after
-it goes back to the saved settings. The update's reason names what
-changed (`run with parameters min_amount=20`). A dry run returns the
-result above without running. The run cannot change which pipelines the
-pipeline reads or feeds: that returns 409. An empty body, or a body with
-`full_refresh` alone, is the plain `run` or `full-refresh` action.
+`full_refresh` and `dry_run`. Only that update uses them. The scheduler
+installs the run's definition when the update gets its slots, and puts
+the saved one back as soon as the update ends, whatever its outcome. A
+queued run that is canceled installs nothing. A run whose pipeline got
+another definition while it waited fails without running. The update's
+reason names what changed (`run with parameters min_amount=20`).
+
+A dry run returns the result above without running. When the run changes
+the definition, the result also has `revert_changes`, the decision of each
+table at the update after the run, when the saved definition comes back,
+and `warnings`, such as a table that is computed again from its history
+twice, or rows of the run that stay in a table. A run whose way back is
+`breaking` returns 409 with that result, even with `full_refresh`: change
+the pipeline's settings instead.
+
+The run cannot change which pipelines the pipeline reads or feeds, nor
+add, drop or move a source (a source keeps its progress under its name):
+those return 409. An empty body, or a body with `full_refresh` alone, is
+the plain `run` or `full-refresh` action.
 
 ## Monitoring
 

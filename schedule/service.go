@@ -275,6 +275,10 @@ type pipe struct {
 	// that run. Both are nil otherwise.
 	base     *definition
 	override *observe.RunOverride
+	// restoring serializes restore, which the update of a run with its
+	// own settings calls when it ends and the next update calls again in
+	// case that one failed.
+	restoring sync.Mutex
 
 	// The pipeline's cost budget (see budget.go). budget is what it
 	// declared; the rest is where it stands, read from the event log at
@@ -300,10 +304,14 @@ type request struct {
 	reason      string
 	fullRefresh bool
 	since       time.Time
-	// temporary marks the update of RunWith, which runs under the
-	// definition given for it. Any other update first puts back the
-	// pipeline's own.
-	temporary bool
+	// definition, when set, is the definition RunWith gave this update
+	// alone. The update installs it once it has its slots and puts the
+	// pipeline's own back as soon as it ends, so while it waits, and after
+	// it, the pipeline checks its own sources. generation is the
+	// pipeline's generation when the run was asked for: a definition
+	// installed since then makes the run refuse to start.
+	definition *definition
+	generation uint64
 	// pool, when set, is the compute pool this update takes a slot of
 	// instead of the pipeline's own.
 	pool string
@@ -1161,16 +1169,14 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 	}
 	s.rec.ServiceEvent(p.name, "update_queued", "info", fmt.Sprintf("update %d queued: %s", id, orText(req.reason, req.cause)))
 
-	// A run with its own settings left its definition installed: put
-	// the pipeline's own back before any other update.
-	if !req.temporary {
-		if err := s.restore(uctx, p); err != nil {
-			s.cfg.log.Error("schedule: restore settings", "pipeline", p.name, "error", err)
-			s.release(p)
-			s.rec.Cancel(p.name, observe.UpdateFailed, err.Error())
-			s.endUpdate(p, req, err)
-			return
-		}
+	// A run with its own settings puts the pipeline's own definition back
+	// when it ends. If that failed, put it back now, before this update.
+	if err := s.restore(uctx, p); err != nil {
+		s.cfg.log.Error("schedule: restore settings", "pipeline", p.name, "error", err)
+		s.release(p)
+		s.rec.Cancel(p.name, observe.UpdateFailed, err.Error())
+		s.endUpdate(p, req, err)
+		return
 	}
 
 	// Wait for a slot of the compute pool, then one of the service. In
@@ -1197,6 +1203,15 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 		defer func() { <-s.sem }()
 	}
 
+	if req.definition != nil {
+		if err := s.installRun(uctx, p, req); err != nil {
+			s.release(p)
+			s.rec.Cancel(p.name, observe.UpdateFailed, err.Error())
+			s.endUpdate(p, req, err)
+			return
+		}
+	}
+
 	s.mu.Lock()
 	p.queued = nil
 	p.planned = nil
@@ -1206,6 +1221,15 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 	eng := s.eng
 	s.mu.Unlock()
 	res, err := eng.RunPipeline(uctx, p.name, engine.RunOptions{FullRefresh: req.fullRefresh, Cause: req.cause, Reason: req.reason})
+	if req.definition != nil {
+		// Back to the pipeline's own definition at once, whatever the
+		// outcome, even when the update was canceled: the service's
+		// context, not the update's. A failure here is retried by the
+		// next update.
+		if restoreErr := s.restore(hard, p); restoreErr != nil {
+			s.cfg.log.Error("schedule: restore settings", "pipeline", p.name, "error", restoreErr)
+		}
+	}
 	refreshPending := errors.Is(err, engine.ErrUpstreamRefreshPending)
 	if errors.Is(err, engine.ErrStopped) {
 		err = nil // the service is shutting down

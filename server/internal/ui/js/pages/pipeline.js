@@ -69,8 +69,8 @@ export async function mount(ctx) {
 
     const alerts = [];
     if (p.state === 'failed' && (p.error || last?.error)) alerts.push(errorBox(`Update #${last?.id ?? ''} failed`, p.error || last.error));
-    if (p.run_override) alerts.push(h('div', { class: 'warn-box' }, h('b', null, 'Run with its own settings. '),
-      `Update #${p.run_override.update_id} ran with ${p.run_override.reason.replace(/^run with /, '')}. The next update goes back to the saved settings.`,
+    if (p.run_override) alerts.push(h('div', { class: 'warn-box' }, h('b', null, 'Running with its own settings. '),
+      `Update #${p.run_override.update_id} runs with ${p.run_override.reason.replace(/^run with /, '')}. The saved settings come back when it ends.`,
       ' ', h('a', { href: '#/pipeline/' + encodeURIComponent(name) + '/settings' }, 'Settings')));
     if (p.state === 'waiting' && p.waiting) alerts.push(h('div', { class: 'warn-box' }, h('b', null, 'Waiting for input. '), p.waiting));
     if (p.budget && p.budget.held) {

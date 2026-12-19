@@ -294,7 +294,7 @@ export async function mount(ctx) {
         readOnly ? null : h('button', { class: 'btn', type: 'button', onclick: () => runWithDialog(name, view, () => load()) }, 'Run with…'),
         readOnly || !view.updated_at ? null : h('button', { class: 'btn danger', type: 'button', onclick: resetAll }, 'Reset all')));
     const banner = view.run_override ? h('div', { class: 'warn-box' }, h('b', null, 'A run with its own settings is installed. '),
-      `Update #${view.run_override.update_id} ran with ${view.run_override.reason.replace(/^run with /, '')}. The next update goes back to these settings first.`) : null;
+      `Update #${view.run_override.update_id} runs with ${view.run_override.reason.replace(/^run with /, '')}. These settings come back when it ends.`) : null;
     const footer = readOnly ? null : h('div', { class: ['settings-footer', dirty && 'dirty'] },
       h('span', { class: 'sub' }, dirty ? 'You have changes that are not saved.' : 'No changes.'),
       h('div', { class: 'row' },
@@ -357,8 +357,8 @@ const decisionText = (decision) => ({
 }[decision] || decision);
 
 // runWithDialog runs one update with settings of its own: parameter values,
-// compute, parallelism. The pipeline's saved settings come back at the
-// next update. view is the pipeline's settings, or null to fetch them.
+// compute, parallelism. The pipeline's saved settings come back as soon as
+// the run ends. view is the pipeline's settings, or null to fetch them.
 export async function runWithDialog(name, view, after) {
   if (!view) {
     try { view = await api.settings(name); } catch (error) { toast(error.message, true); return; }
@@ -386,16 +386,21 @@ export async function runWithDialog(name, view, after) {
   };
   const describe = (result) => {
     const parts = [];
-    parts.push(h('p', null, result.definition_changed ? 'This run uses its own definition; the next update goes back to the saved one.' : 'The definition stays the same.'));
+    const changeList = (changes) => h('ul', { class: 'change-list' }, changes.map((change) => h('li', null, h('b', null, change.table), ': ', decisionText(change.decision),
+      change.reason ? h('span', { class: 'muted' }, ' — ' + change.reason) : null)));
+    parts.push(h('p', null, result.definition_changed ? 'This run uses its own definition. The saved one is back as soon as the run ends.' : 'The definition stays the same.'));
     if (result.compute_changed) parts.push(h('p', null, 'This run waits for a slot in the chosen pool.'));
-    if ((result.changes || []).length) parts.push(h('ul', { class: 'change-list' }, result.changes.map((change) => h('li', null, h('b', null, change.table), ': ', decisionText(change.decision)))));
+    if ((result.changes || []).length) parts.push(h('p', { class: 'sub' }, 'During this run'), changeList(result.changes));
+    if ((result.revert_changes || []).length) parts.push(h('p', { class: 'sub' }, 'At the next update, with the saved settings'), changeList(result.revert_changes));
+    if ((result.warnings || []).length) parts.push(h('ul', { class: 'muted' }, result.warnings.map((warning) => h('li', null, warning))));
     if (result.changes_unknown) parts.push(h('p', { class: 'muted' }, 'What each table does is not known yet: ' + result.changes_unknown));
     if (result.needs_full_refresh) parts.push(h('div', { class: 'warn-box' }, 'A change is breaking: tick full refresh to run it.'));
+    if ((result.revert_changes || []).some((change) => change.decision === 'breaking')) parts.push(h('div', { class: 'warn-box' }, h('b', null, 'This run is refused. '), result.message || 'The saved settings could not come back without a full refresh.'));
     fill(preview, parts);
   };
   const dialog = h('dialog', { class: 'modal settings-dialog', 'aria-label': 'Run with settings' },
     h('h3', null, `Run ${name} with…`),
-    h('p', null, 'Settings for this run alone. The saved settings stay as they are and apply again at the next update.'),
+    h('p', null, 'Settings for this run alone. The saved settings stay as they are and come back as soon as the run ends.'),
     paramRows.length ? h('div', { class: 'stack run-params' }, paramRows) : null,
     h('div', { class: 'grid g2' }, field('Compute pool', pool), parallelism ? field('Parallelism', parallelism) : null),
     h('label', { class: 'row', for: 'run-refresh' }, refresh, 'Full refresh (rebuild the tables, and the pipelines downstream)'),
@@ -413,7 +418,7 @@ export async function runWithDialog(name, view, after) {
           dialog.close();
           after && after();
         } catch (error) {
-          if (error.body && error.body.needs_full_refresh) describe(error.body);
+          if (error.body && (error.body.needs_full_refresh || error.body.revert_changes)) describe(error.body);
           toast(error.message, true);
         }
       } }, 'Run')));
