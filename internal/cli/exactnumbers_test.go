@@ -91,3 +91,89 @@ func TestSQLBigintArithmeticOverflowFails(t *testing.T) {
 		})
 	}
 }
+
+// TestSQLDecimalMoneyIsExact: amounts cast to DECIMAL sum and average
+// exactly through updates, show every digit of their scale, are strings in
+// JSON, and match a full refresh.
+func TestSQLDecimalMoneyIsExact(t *testing.T) {
+	dir := exactProject(t, "CREATE MATERIALIZED VIEW totals AS SELECT team, sum(CAST(amt AS DECIMAL(16, 2))) AS total,\n"+
+		"  avg(CAST(amt AS DECIMAL(16, 2))) AS mean, sum(CAST(amt AS DECIMAL(16, 2)) * 1.10) AS taxed FROM accounts GROUP BY team;")
+	write(t, filepath.Join(dir, "landing", "a.jsonl"),
+		`{"id":1,"seq":1,"team":"a","amt":"0.10"}`+"\n"+`{"id":2,"seq":1,"team":"a","amt":"0.20"}`+"\n"+
+			`{"id":3,"seq":1,"team":"b","amt":"10000000000.01"}`+"\n"+`{"id":4,"seq":1,"team":"b","amt":"1.25"}`+"\n")
+	runCLI(t, "run", dir, "--once")
+	write(t, filepath.Join(dir, "landing", "b.jsonl"),
+		`{"id":1,"seq":2,"team":"a","amt":"0.15"}`+"\n"+`{"id":3,"seq":2,"team":"b","amt":"0.5"}`+"\n")
+	runCLI(t, "run", dir, "--once")
+	shown := runCLI(t, "show", "totals", "--dir", dir, "--json")
+	for _, want := range []string{`"0.35"`, `"0.175000"`, `"0.3850"`, `"1.75"`, `"0.875000"`, `"1.9250"`} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("the view does not show %s:\n%s", want, shown)
+		}
+	}
+	schema := runCLI(t, "show", "totals", "--dir", dir, "--schema")
+	for _, want := range []string{"decimal(26,2)", "decimal(20,6)", "decimal(30,4)"} {
+		if !strings.Contains(schema, want) {
+			t.Errorf("the schema does not show %s:\n%s", want, schema)
+		}
+	}
+	incremental := shownRows(runCLI(t, "show", "totals", "--dir", dir))
+	runCLI(t, "run", dir, "--once", "--full-refresh", "all")
+	if refreshed := shownRows(runCLI(t, "show", "totals", "--dir", dir)); refreshed != incremental {
+		t.Errorf("the incremental view differs from a full refresh:\n%s\nfull refresh:\n%s", incremental, refreshed)
+	}
+}
+
+// TestSQLDecimalOverflowFails: an amount too large for its DECIMAL fails
+// the run and names the cast. It never becomes NULL or wraps.
+func TestSQLDecimalOverflowFails(t *testing.T) {
+	dir := exactProject(t, "CREATE MATERIALIZED VIEW totals AS SELECT sum(CAST(amt AS DECIMAL(4, 2))) AS total FROM accounts;")
+	write(t, filepath.Join(dir, "landing", "a.jsonl"), `{"id":1,"seq":1,"amt":"123.45"}`+"\n")
+	code, out := runStream(t, "run", dir, "--once")
+	if code == 0 || !strings.Contains(out, "out of range") || !strings.Contains(out, "DECIMAL(4,2)") {
+		t.Fatalf("an amount too large for DECIMAL(4, 2) did not fail the run (exit %d):\n%s", code, out)
+	}
+}
+
+// TestSQLDeclaredDecimalColumn: a declared DECIMAL column is a decimal in
+// the stored table, and a later change of its type is refused until a full
+// refresh.
+func TestSQLDeclaredDecimalColumn(t *testing.T) {
+	dir := t.TempDir()
+	sql := func(columnType string) {
+		write(t, filepath.Join(dir, "shop", "shop.sql"),
+			"CREATE STREAMING TABLE payments (id BIGINT, amount "+columnType+") AS\n"+
+				"SELECT * FROM STREAM read_files('landing/', format => 'json');\n")
+	}
+	sql("DECIMAL(10, 2)")
+	t.Chdir(dir)
+	write(t, filepath.Join(dir, "landing", "a.jsonl"), `{"id":1,"amount":"12.5"}`+"\n"+`{"id":2,"amount":"0.1"}`+"\n")
+	runCLI(t, "run", dir, "--once")
+	if schema := runCLI(t, "show", "payments", "--dir", dir, "--schema"); !strings.Contains(schema, "decimal(10,2)") {
+		t.Errorf("the declared column is not stored as decimal(10,2):\n%s", schema)
+	}
+	if shown := runCLI(t, "show", "payments", "--dir", dir); !strings.Contains(shown, "12.50") || !strings.Contains(shown, "0.10") {
+		t.Errorf("the amounts are not shown with two places:\n%s", shown)
+	}
+	sql("DECIMAL(12, 3)")
+	write(t, filepath.Join(dir, "landing", "b.jsonl"), `{"id":3,"amount":"1"}`+"\n")
+	code, out := runStream(t, "run", dir, "--once")
+	if code == 0 {
+		t.Fatalf("the stored decimal(10,2) column took decimal(12,3) values:\n%s", out)
+	}
+	if !strings.Contains(out, "decimal(10,2)") || !strings.Contains(strings.ToLower(out), "full refresh") {
+		t.Errorf("the refusal does not name the types and the way out:\n%s", out)
+	}
+}
+
+// TestSQLFloatIsRefused: FLOAT and REAL are refused with a hint, because
+// dialects disagree on their size.
+func TestSQLFloatIsRefused(t *testing.T) {
+	for _, typeName := range []string{"FLOAT", "REAL"} {
+		dir := exactProject(t, "CREATE MATERIALIZED VIEW totals AS SELECT CAST(amt AS "+typeName+") AS amount FROM accounts;")
+		code, out := runStream(t, "validate", dir)
+		if code == 0 || !strings.Contains(out, "FLOAT") || !strings.Contains(out, "DOUBLE") {
+			t.Errorf("CAST(... AS %s) was not refused with a hint to write DOUBLE (exit %d):\n%s", typeName, code, out)
+		}
+	}
+}

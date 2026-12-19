@@ -33,11 +33,20 @@ func schema(spec string) *row.Schema {
 	var cols []row.Column
 	for i, f := range strings.Split(spec, ",") {
 		name, kind, _ := strings.Cut(strings.TrimSpace(f), " ")
+		column := row.Column{ID: i + 1, Name: name, Nullable: true}
+		// decimal(p;s): a comma would split the spec.
+		if digits, isDecimal := strings.CutPrefix(kind, "decimal("); isDecimal {
+			if _, err := fmt.Sscanf(digits, "%d;%d)", &column.Precision, &column.Scale); err != nil {
+				panic(err)
+			}
+			kind = "decimal"
+		}
 		k, err := row.ParseKind(kind)
 		if err != nil {
 			panic(err)
 		}
-		cols = append(cols, row.Column{ID: i + 1, Name: name, Kind: k, Nullable: true})
+		column.Kind = k
+		cols = append(cols, column)
 	}
 	return row.MustSchema(cols...)
 }

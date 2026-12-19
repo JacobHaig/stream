@@ -428,3 +428,33 @@ func (sum *FloatSum) GobDecode(encoded []byte) error {
 	sum.settle()
 	return nil
 }
+
+// DecimalSum is an exact sum of 128-bit integers, the unscaled numbers of
+// decimals of one scale. It adds the high 64 bits of each number, and the
+// two 32-bit halves of the low 64 bits, each into an IntegerSum of its own.
+// Each of those is exact for up to 2^63 rows, so the total is exact however
+// large it grows on the way, and taking a number out undoes adding it. Its
+// fields are exported only so that encoding/gob can save it.
+type DecimalSum struct {
+	High, Middle, Low IntegerSum
+}
+
+// Add adds the number high × 2^64 + low weight times. A negative weight
+// takes it out.
+func (sum *DecimalSum) Add(high int64, low uint64, weight int64) {
+	sum.High.Add(high, weight)
+	sum.Middle.Add(int64(low>>32), weight)
+	sum.Low.Add(int64(low&(1<<32-1)), weight)
+}
+
+// Big returns the sum as a new big.Int. A nil sum is zero.
+func (sum *DecimalSum) Big() *big.Int {
+	if sum == nil {
+		return new(big.Int)
+	}
+	total := sum.High.wide()
+	total.Lsh(total, 32)
+	total.Add(total, sum.Middle.wide())
+	total.Lsh(total, 32)
+	return total.Add(total, sum.Low.wide())
+}

@@ -48,7 +48,7 @@ func columnsOf(schema *row.Schema) []Column {
 	out := make([]Column, schema.Len())
 	for position := range schema.Len() {
 		column := schema.Column(position)
-		out[position] = Column{Name: column.Name, Type: column.Kind.String(), Nullable: column.Nullable}
+		out[position] = Column{Name: column.Name, Type: column.TypeName(), Nullable: column.Nullable}
 	}
 	return out
 }

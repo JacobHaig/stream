@@ -171,13 +171,13 @@ func diffSchemas(input, output *row.Schema) []ColumnDiff {
 	kept := map[string]bool{}
 	for position := range outWidth {
 		column := output.Column(position)
-		diff := ColumnDiff{Name: column.Name, Change: ColumnAdded, ToType: column.Kind.String(), Position: position}
+		diff := ColumnDiff{Name: column.Name, Change: ColumnAdded, ToType: column.TypeName(), Position: position}
 		if input != nil {
 			if found, exists := input.Index(column.Name); exists {
 				kept[column.Name] = true
-				was := input.Column(found).Kind
-				diff.FromType, diff.Change = was.String(), ColumnSame
-				if was != column.Kind {
+				was := input.Column(found)
+				diff.FromType, diff.Change = was.TypeName(), ColumnSame
+				if !was.SameType(column) {
 					diff.Change = ColumnRetyped
 				}
 			}
@@ -187,7 +187,7 @@ func diffSchemas(input, output *row.Schema) []ColumnDiff {
 	for position := range inWidth {
 		column := input.Column(position)
 		if !kept[column.Name] {
-			diffs = append(diffs, ColumnDiff{Name: column.Name, Change: ColumnRemoved, FromType: column.Kind.String(), Position: -1})
+			diffs = append(diffs, ColumnDiff{Name: column.Name, Change: ColumnRemoved, FromType: column.TypeName(), Position: -1})
 		}
 	}
 	if diffs == nil {

@@ -36,7 +36,9 @@ func boolValue(b bool) row.Value {
 // isTrue reports whether v is the boolean TRUE.
 func isTrue(v row.Value) bool { return v.Kind() == row.KindBool && v.Bool() }
 
-func isNumeric(k row.Kind) bool { return k == row.KindInt || k == row.KindFloat }
+func isNumeric(k row.Kind) bool {
+	return k == row.KindInt || k == row.KindFloat || k == row.KindDecimal
+}
 
 func isTemporal(k row.Kind) bool { return k == row.KindDate || k == row.KindTimestamp }
 
@@ -45,6 +47,8 @@ func toFloat(v row.Value) (float64, bool) {
 	switch v.Kind() {
 	case row.KindInt, row.KindFloat:
 		return v.Float(), true
+	case row.KindDecimal:
+		return decimalFloat(v), true
 	}
 	return 0, false
 }
@@ -61,7 +65,8 @@ func toText(v row.Value) (string, bool) {
 	return v.String(), true
 }
 
-// castValue converts v to kind k, or returns NULL when it cannot.
+// castValue converts v to kind k, or returns NULL when it cannot. A
+// conversion to a decimal needs its precision and scale: castValueTo does it.
 func castValue(v row.Value, k row.Kind) row.Value {
 	if v.Kind() == k || v.IsNull() {
 		return v
@@ -71,6 +76,9 @@ func castValue(v row.Value, k row.Kind) row.Value {
 		return vNull
 	case row.KindBool:
 		switch v.Kind() {
+		case row.KindDecimal:
+			high, low, _ := v.Decimal()
+			return boolValue(high != 0 || low != 0)
 		case row.KindInt:
 			return boolValue(v.Int() != 0)
 		case row.KindFloat:
@@ -85,6 +93,9 @@ func castValue(v row.Value, k row.Kind) row.Value {
 		}
 	case row.KindInt:
 		switch v.Kind() {
+		case row.KindDecimal:
+			value, _ := decimalToInt(v) // NULL when BIGINT cannot hold it
+			return value
 		case row.KindBool:
 			if v.Bool() {
 				return row.Int(1)
@@ -109,6 +120,8 @@ func castValue(v row.Value, k row.Kind) row.Value {
 		}
 	case row.KindFloat:
 		switch v.Kind() {
+		case row.KindDecimal:
+			return row.Float(decimalFloat(v))
 		case row.KindBool:
 			if v.Bool() {
 				return row.Float(1)

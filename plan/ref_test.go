@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/uhstray-io/stream/row"
@@ -81,7 +82,7 @@ func (env *refEnv) eval(n Node) refRel {
 			replace:
 				for _, rp := range it.Replace {
 					b := must(bindExpr(rp.Expr, in.r))
-					c := relCol{name: rp.Name, kind: b.kind}
+					c := relCol{name: rp.Name, kind: b.kind, decimal: b.decimal}
 					if b.col >= 0 {
 						c.table = in.r.cols[b.col].table
 					}
@@ -97,7 +98,7 @@ func (env *refEnv) eval(n Node) refRel {
 				continue
 			}
 			b := must(bindExpr(it.Expr, in.r))
-			c := relCol{name: outName(it), kind: b.kind}
+			c := relCol{name: outName(it), kind: b.kind, decimal: b.decimal}
 			if b.col >= 0 && !b.konst {
 				c.table = in.r.cols[b.col].table
 			}
@@ -138,7 +139,8 @@ func (env *refEnv) eval(n Node) refRel {
 				}
 			}
 			for j, c := range in.r.cols {
-				r.cols[j].kind, _ = commonKind(r.cols[j].kind, c.kind)
+				common, _ := commonType(r.cols[j].typ(), c.typ())
+				r.cols[j].kind, r.cols[j].decimal = common.kind, common.decimal
 			}
 		}
 		out := bag{}
@@ -146,7 +148,7 @@ func (env *refEnv) eval(n Node) refRel {
 			for x, w := range in.rows {
 				vals := make([]row.Value, len(r.cols))
 				for j, c := range r.cols {
-					vals[j] = castValue(x.Get(j), c.kind)
+					vals[j] = castValueTo(x.Get(j), c.kind, c.decimal, c.name)
 				}
 				out[row.Make(vals...)] += w
 			}
@@ -226,7 +228,7 @@ func (env *refEnv) aggregate(n Aggregate) refRel {
 	var keys []func(row.Row) row.Value
 	for _, it := range n.Keys {
 		b := must(bindExpr(it.Expr, in.r))
-		c := relCol{name: outName(it), kind: b.kind}
+		c := relCol{name: outName(it), kind: b.kind, decimal: b.decimal}
 		if b.col >= 0 {
 			c.table = in.r.cols[b.col].table
 		}
@@ -257,7 +259,7 @@ func (env *refEnv) aggregate(n Aggregate) refRel {
 		if name == "" {
 			name = a.call()
 		}
-		cols = append(cols, relCol{name: name, kind: sp.kind})
+		cols = append(cols, relCol{name: name, kind: sp.kind, decimal: sp.decimal})
 	}
 	out := bag{}
 	for _, g := range groups {
@@ -364,6 +366,12 @@ func refAgg(sp aggSpec, rows []zset.Change[row.Row]) row.Value {
 		term := new(big.Rat)
 		if value.Kind() == row.KindInt {
 			term.SetInt64(value.Int())
+		} else if value.Kind() == row.KindDecimal {
+			exact, ok := new(big.Rat).SetString(value.String())
+			if !ok {
+				panic(value)
+			}
+			term.Set(exact)
 		} else {
 			isFloat = true
 			switch number := value.Float(); {
@@ -387,6 +395,12 @@ func refAgg(sp aggSpec, rows []zset.Change[row.Row]) row.Value {
 		return row.Float(math.Inf(1))
 	case minusInf:
 		return row.Float(math.Inf(-1))
+	}
+	if sp.kind == row.KindDecimal {
+		if sp.fn == AggAvg {
+			total.Quo(total, new(big.Rat).SetInt64(count))
+		}
+		return refDecimal(total, sp.decimal.scale)
 	}
 	if sp.fn == AggSum && !isFloat {
 		return row.Int(total.Num().Int64())
@@ -443,7 +457,7 @@ func (env *refEnv) join(j Join) refRel {
 
 // Random data.
 
-var testA = &memSource{name: "a", schema: schema("k int, v int, f double, s string"), retracting: true}
+var testA = &memSource{name: "a", schema: schema("k int, v int, f double, s string, m decimal(12;2)"), retracting: true}
 var testB = &memSource{name: "b", schema: schema("k int, w int, s string"), retracting: true}
 
 func pick[T any](rng *rand.Rand, xs ...T) T { return xs[rng.IntN(len(xs))] }
@@ -465,6 +479,14 @@ func randValue(rng *rand.Rand, k row.Kind) row.Value {
 		return row.Float(float64(rng.IntN(120)-40) / 10)
 	case row.KindString:
 		return row.String(pick(rng, "a", "b", "c", "B", "ab"))
+	case row.KindDecimal:
+		// Cents, at the scale of the test column, and the largest that
+		// DECIMAL(12, 2) holds.
+		if rng.IntN(5) == 0 {
+			return row.Decimal(0, 999_999_999_999, 2)
+		}
+		cents := int64(rng.IntN(2001) - 1000)
+		return row.Decimal(cents>>63, uint64(cents), 2)
 	}
 	panic(k)
 }
@@ -532,6 +554,33 @@ func cmpStr(a, b string) int {
 
 // refQueries are the queries checked against the reference. Every operator
 // kind appears, over sources that retract.
+// refDecimal returns an exact fraction rounded half away from zero to
+// scale, as a decimal value.
+func refDecimal(exact *big.Rat, scale int) row.Value {
+	scaled := new(big.Rat).Mul(exact, new(big.Rat).SetInt(new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(scale)), nil)))
+	whole, rest := new(big.Int).QuoRem(scaled.Num(), scaled.Denom(), new(big.Int))
+	if twice := new(big.Int).Lsh(rest.Abs(rest), 1); twice.Cmp(scaled.Denom()) >= 0 {
+		whole.Add(whole, big.NewInt(int64(scaled.Sign())))
+	}
+	text := whole.String()
+	negative := strings.HasPrefix(text, "-")
+	text = strings.TrimPrefix(text, "-")
+	for len(text) <= scale {
+		text = "0" + text
+	}
+	if scale > 0 {
+		text = text[:len(text)-scale] + "." + text[len(text)-scale:]
+	}
+	if negative {
+		text = "-" + text
+	}
+	value, err := row.ParseDecimal(text, MaxDecimalPrecision, scale)
+	if err != nil {
+		panic(err)
+	}
+	return value
+}
+
 func refQueries() map[string]Node {
 	a := Scan{Source: testA}
 	b := Scan{Source: testB}
@@ -634,6 +683,40 @@ func refQueries() map[string]Node {
 		"union_by_name_cols": Union{ByName: true, Columns: []string{"s", "missing", "k"}, Inputs: []Node{
 			Project{Input: b, Items: []Item{{Expr: C("k")}, {Expr: C("s")}}},
 			Project{Input: a, Items: []Item{{Expr: C("s")}, {Expr: C("f"), Name: "k"}}},
+		}},
+		// Exact decimals: sums and means under retractions, type rules,
+		// and a column that widens in a union.
+		"decimal_group": Aggregate{Input: a, Keys: []Item{{Expr: C("k")}}, Aggs: []Agg{
+			{Func: AggSum, Args: []Expr{C("m")}},
+			{Func: AggAvg, Args: []Expr{C("m")}},
+			{Func: AggSum, Args: []Expr{C("m")}, Distinct: true},
+			{Func: AggAvg, Args: []Expr{C("m")}, Distinct: true},
+			{Func: AggMin, Args: []Expr{C("m")}},
+			{Func: AggMax, Args: []Expr{C("m")}},
+			{Func: AggSum, Args: []Expr{Mul(C("m"), C("v"))}, Name: "mv"},
+			{Func: AggSum, Args: []Expr{Div(C("m"), V(3))}, Name: "third"},
+		}},
+		"decimal_by_value": Aggregate{Input: a, Keys: []Item{{Expr: C("m")}}, Aggs: []Agg{{Func: AggCount}}},
+		"decimal_project": Project{Input: a, Items: []Item{
+			{Expr: C("k")},
+			{Expr: Add(C("m"), C("v")), Name: "plus"},
+			{Expr: Sub(C("m"), V(row.Decimal(0, 5, 3))), Name: "minus"},
+			{Expr: Mul(C("m"), C("m")), Name: "square"},
+			{Expr: Div(C("m"), C("v")), Name: "per"},
+			{Expr: Binary{Op: OpMod, L: C("m"), R: C("v")}, Name: "rest"},
+			{Expr: Add(C("m"), C("f")), Name: "float"},
+			{Expr: Unary{Op: OpNeg, X: C("m")}, Name: "neg"},
+			{Expr: Fn("abs", C("m")), Name: "abs"},
+			{Expr: Fn("round", C("m"), V(1)), Name: "round1"},
+			{Expr: Fn("round", C("m"), V(-2)), Name: "round_hundreds"},
+			{Expr: Cast{X: C("m"), To: row.KindInt}, Name: "whole"},
+			{Expr: Fn("coalesce", C("m"), C("v")), Name: "either"},
+			{Expr: Case{Whens: []When{{Cond: Gt(C("m"), V(0)), Then: C("m")}}, Else: V(row.Decimal(0, 1, 4))}, Name: "positive"},
+			{Expr: In{X: C("m"), List: []Expr{V(0), V(row.Decimal(0, 150, 2)), V(-2.5)}}, Name: "listed"},
+		}},
+		"decimal_union": Union{Inputs: []Node{
+			Project{Input: a, Items: []Item{{Expr: C("m")}}},
+			Project{Input: b, Items: []Item{{Expr: C("w")}}},
 		}},
 		"distinct": Distinct{Input: Project{Input: a, Items: []Item{{Expr: C("k")}, {Expr: C("s")}}}},
 		"having": Filter{Input: Aggregate{Input: b, Keys: []Item{{Expr: C("s")}}, Aggs: []Agg{{Func: AggCount, Name: "n"}}},

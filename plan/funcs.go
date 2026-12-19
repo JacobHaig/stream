@@ -147,9 +147,13 @@ func bindAbs(e Call, args []bexpr) (bexpr, error) {
 		return bexpr{}, err
 	}
 	f, text := args[0].eval, str(e)
-	return bexpr{kind: args[0].kind, eval: func(r row.Row) row.Value {
+	return bexpr{kind: args[0].kind, decimal: args[0].decimal, eval: func(r row.Row) row.Value {
 		v := f(r)
 		switch v.Kind() {
+		case row.KindDecimal:
+			if number, _, _ := unscaledOf(v); number.Sign() < 0 {
+				return negated(v)
+			}
 		case row.KindInt:
 			if x := v.Int(); x < 0 {
 				if x == math.MinInt64 {
@@ -164,27 +168,27 @@ func bindAbs(e Call, args []bexpr) (bexpr, error) {
 	}}, nil
 }
 
-func commonOf(e Call, args []bexpr) (row.Kind, error) {
-	k := row.KindNull
+func commonOf(e Call, args []bexpr) (exprType, error) {
+	common := exprType{kind: row.KindNull}
 	for i, a := range args {
 		var ok bool
-		if k, ok = commonKind(k, a.kind); !ok {
-			return 0, bindErr("%s: argument %d (%s) is %s, which does not fit %s", e, i+1, e.Args[i], a.kind, k)
+		if common, ok = commonType(common, a.typ()); !ok {
+			return exprType{}, bindErr("%s: argument %d (%s) is %s, which does not fit %s", e, i+1, e.Args[i], a.typ(), common)
 		}
 	}
-	return k, nil
+	return common, nil
 }
 
 func bindCoalesce(e Call, args []bexpr) (bexpr, error) {
-	k, err := commonOf(e, args)
+	common, err := commonOf(e, args)
 	if err != nil {
 		return bexpr{}, err
 	}
 	fs := make([]func(row.Row) row.Value, len(args))
 	for i, a := range args {
-		fs[i] = widenTo(a.eval, a.kind, k)
+		fs[i] = widenTo(a, common)
 	}
-	return bexpr{kind: k, eval: func(r row.Row) row.Value {
+	return bexpr{kind: common.kind, decimal: common.decimal, eval: func(r row.Row) row.Value {
 		for _, f := range fs {
 			if v := f(r); !v.IsNull() {
 				return v
@@ -513,15 +517,15 @@ func parseJSONPath(p string) ([]jsonStep, bool) {
 
 func bindExtreme(sign int) func(Call, []bexpr) (bexpr, error) {
 	return func(e Call, args []bexpr) (bexpr, error) {
-		k, err := commonOf(e, args)
+		common, err := commonOf(e, args)
 		if err != nil {
 			return bexpr{}, err
 		}
 		fs := make([]func(row.Row) row.Value, len(args))
 		for i, a := range args {
-			fs[i] = widenTo(a.eval, a.kind, k)
+			fs[i] = widenTo(a, common)
 		}
-		return bexpr{kind: k, eval: func(r row.Row) row.Value {
+		return bexpr{kind: common.kind, decimal: common.decimal, eval: func(r row.Row) row.Value {
 			best := vNull
 			for _, f := range fs {
 				v := f(r)
@@ -541,13 +545,13 @@ func bindIf(e Call, args []bexpr) (bexpr, error) {
 	if err := need(e, args, 0, "a boolean", boolKind); err != nil {
 		return bexpr{}, err
 	}
-	k, err := commonOf(Call{Name: e.Name, Args: e.Args[1:]}, args[1:])
+	common, err := commonOf(Call{Name: e.Name, Args: e.Args[1:]}, args[1:])
 	if err != nil {
 		return bexpr{}, err
 	}
 	c := args[0].pred()
-	a, b := widenTo(args[1].eval, args[1].kind, k), widenTo(args[2].eval, args[2].kind, k)
-	return bexpr{kind: k, eval: func(r row.Row) row.Value {
+	a, b := widenTo(args[1], common), widenTo(args[2], common)
+	return bexpr{kind: common.kind, decimal: common.decimal, eval: func(r row.Row) row.Value {
 		if c(r) {
 			return a(r)
 		}
@@ -612,7 +616,7 @@ func bindNullIf(e Call, args []bexpr) (bexpr, error) {
 		return bexpr{}, bindErr("%s: cannot compare %s with %s", e, args[0].kind, args[1].kind)
 	}
 	a, b := args[0].eval, args[1].eval
-	return bexpr{kind: args[0].kind, eval: func(r row.Row) row.Value {
+	return bexpr{kind: args[0].kind, decimal: args[0].decimal, eval: func(r row.Row) row.Value {
 		x, y := a(r), b(r)
 		if !x.IsNull() && !y.IsNull() && row.Compare(x, y) == 0 {
 			return vNull
@@ -656,6 +660,9 @@ func bindRound(e Call, args []bexpr) (bexpr, error) {
 		digits = dv.Int()
 	}
 	f, text := args[0].eval, str(e)
+	if args[0].kind == row.KindDecimal {
+		return roundDecimal(f, args[0].decimal, digits, text), nil
+	}
 	scale := math.Pow(10, float64(digits))
 	return bexpr{kind: args[0].kind, eval: func(r row.Row) row.Value {
 		v := f(r)

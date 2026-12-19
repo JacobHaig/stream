@@ -67,6 +67,8 @@ func sqlType(k row.Kind) string {
 		return "TIMESTAMP"
 	case row.KindDate:
 		return "DATE"
+	case row.KindDecimal:
+		return "DECIMAL"
 	}
 	return strings.ToUpper(k.String())
 }
@@ -97,6 +99,13 @@ func literal(v row.Value) string {
 		return "TIMESTAMP " + quoteString(v.String())
 	case row.KindDate:
 		return "DATE " + quoteString(v.String())
+	case row.KindDecimal:
+		// SQL reads digits with a point as a DECIMAL with that scale. A
+		// whole number needs a CAST, or it would be read as a BIGINT.
+		if _, _, scale := v.Decimal(); scale > 0 {
+			return v.String()
+		}
+		return "CAST(" + v.String() + " AS " + literalType(v).String() + ")"
 	}
 	return "NULL"
 }
@@ -131,7 +140,12 @@ func (l Lit) String() string { return literal(l.Value) }
 func (c Call) String() string { return canonicalFunc(c.Name) + "(" + joinExprs(c.Args) + ")" }
 
 // String implements Expr.
-func (c Cast) String() string { return "CAST(" + str(c.X) + " AS " + sqlType(c.To) + ")" }
+func (c Cast) String() string {
+	if c.To == row.KindDecimal {
+		return "CAST(" + str(c.X) + " AS " + decimalType{precision: c.Precision, scale: c.Scale}.String() + ")"
+	}
+	return "CAST(" + str(c.X) + " AS " + sqlType(c.To) + ")"
+}
 
 // String implements Expr.
 func (c Case) String() string {

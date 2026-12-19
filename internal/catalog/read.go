@@ -402,7 +402,7 @@ func version(commit table.Commit) Version {
 func Columns(schema *row.Schema) []Column {
 	out := []Column{}
 	for _, column := range schema.Columns() {
-		out = append(out, Column{Name: column.Name, Type: column.Kind.String(), Nullable: column.Nullable})
+		out = append(out, Column{Name: column.Name, Type: column.TypeName(), Nullable: column.Nullable})
 	}
 	return out
 }
