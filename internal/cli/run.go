@@ -63,23 +63,7 @@ Exit status: 0 on success (and after a clean stop), 1 when a pipeline failed.`,
 			fs.IntVar(&o.parallelism, "parallelism", 0, "operators run at once per pipeline (default: number of CPUs)")
 			fs.BoolVar(&o.verbose, "v", false, "verbose: print initial schemas, skipped checks and the engine log")
 			fs.BoolVar(&o.lineage, "lineage", false, lineageUsage)
-			fs.Func("param", "set the parameter {{`NAME`}} of the SQL for this run, as NAME=VALUE; may repeat", func(value string) error {
-				name, text, found := strings.Cut(value, "=")
-				if !found {
-					return fmt.Errorf("want NAME=VALUE, got %q", value)
-				}
-				if err := config.CheckParameterName(name); err != nil {
-					return err
-				}
-				if err := config.CheckParameterValue(text); err != nil {
-					return err
-				}
-				if o.overrides.Parameters == nil {
-					o.overrides.Parameters = map[string]string{}
-				}
-				o.overrides.Parameters[name] = text
-				return nil
-			})
+			paramFlag(fs, &o.overrides)
 			fs.Func("compute", "run every pipeline in compute `POOL` of stream.yaml", func(value string) error {
 				o.overrides.Compute = &value
 				return nil
@@ -312,4 +296,26 @@ func refreshSet(pr *project, values []string) (map[string]bool, error) {
 		out[sp.name] = true
 	}
 	return out, nil
+}
+
+// paramFlag declares --param NAME=VALUE, which may repeat, and stores each
+// value in overrides.Parameters.
+func paramFlag(fs *flag.FlagSet, overrides *config.Overrides) {
+	fs.Func("param", "set the parameter {{`NAME`}} of the SQL for this run, as NAME=VALUE; may repeat", func(value string) error {
+		name, text, found := strings.Cut(value, "=")
+		if !found {
+			return fmt.Errorf("want NAME=VALUE, got %q", value)
+		}
+		if err := config.CheckParameterName(name); err != nil {
+			return err
+		}
+		if err := config.CheckParameterValue(text); err != nil {
+			return err
+		}
+		if overrides.Parameters == nil {
+			overrides.Parameters = map[string]string{}
+		}
+		overrides.Parameters[name] = text
+		return nil
+	})
 }
