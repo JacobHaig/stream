@@ -9,7 +9,6 @@ import (
 	"iter"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -703,7 +702,9 @@ func (l *Local) walk(ctx context.Context, dir, keyPrefix, rest, after string, yi
 		yield(ObjectInfo{}, err)
 		return false
 	}
-	des, err := retryTransient(func() ([]fs.DirEntry, error) { return os.ReadDir(dir) })
+	// Keep entries that can hold keys starting with rest: either the
+	// entry's key is under rest, or rest continues inside the entry.
+	entries, err := readEntries(dir, rest)
 	if err != nil {
 		if isNotExist(err) {
 			return true // missing, or removed concurrently
@@ -711,30 +712,6 @@ func (l *Local) walk(ctx context.Context, dir, keyPrefix, rest, after string, yi
 		yield(ObjectInfo{}, fmt.Errorf("storage: local list: %w", err))
 		return false
 	}
-	entries := make([]walkEntry, 0, len(des))
-	for _, de := range des {
-		name := de.Name()
-		if name == tmpDirName {
-			continue
-		}
-		e := walkEntry{name: name, sortKey: name, path: filepath.Join(dir, name), isDir: de.IsDir()}
-		if de.Type()&fs.ModeSymlink != 0 {
-			fi, err := os.Stat(e.path)
-			if err != nil || fi.IsDir() {
-				continue // dangling, or a link to a directory: not followed
-			}
-		}
-		if e.isDir {
-			e.sortKey += "/"
-		}
-		// Keep entries that can hold keys starting with rest: either the
-		// entry's key is under rest, or rest continues inside the entry.
-		if !strings.HasPrefix(e.sortKey, rest) && !(e.isDir && strings.HasPrefix(rest, e.sortKey)) {
-			continue
-		}
-		entries = append(entries, e)
-	}
-	slices.SortFunc(entries, func(a, b walkEntry) int { return strings.Compare(a.sortKey, b.sortKey) })
 	for _, e := range entries {
 		key := keyPrefix + e.name
 		if e.isDir {
