@@ -39,7 +39,10 @@
 .nav a.pl { font-weight: var(--weight-regular); padding: var(--space-3) var(--space-5); font-size: var(--text-base); }
 .nav a.pl .dot { margin-inline: var(--space-2); }
 .nav a.pl .pl-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#nav-pipelines { padding-bottom: var(--space-6); }
+/* The pipeline links sit inside the Pipelines item, indented under it. */
+#nav-pipelines { display: flex; flex-direction: column; gap: var(--space-1); margin-left: var(--space-7); padding-left: var(--space-2); border-left: 1px solid var(--border); }
+#nav-pipelines:empty { display: none; }
+.nav a.pl-more .pl-name { color: var(--text-muted); font-size: var(--text-sm); }
 .sidebar-foot { margin-top: auto; padding: var(--space-5) var(--space-4) 0; font-size: var(--text-xs); color: var(--text-muted); border-top: 1px solid var(--border); overflow-wrap: anywhere; display: grid; gap: var(--space-2); }
 .sidebar-foot a { color: var(--text-secondary); font-size: var(--text-base); display: flex; gap: var(--space-4); align-items: center; padding-block: var(--space-3); }
 .sidebar-foot a.active { color: var(--accent); }
@@ -818,3 +821,42 @@ pre.code.ed-sql { border: 0; border-radius: 0; margin: 0; padding: var(--space-5
   .ed-manual .row { gap: var(--space-2); }
   .ed-manual-grid textarea.input { min-height: 44px; }
 }
+
+/* ---- overview ------------------------------------------------------------------
+   The home page: jobs and health, never a graph of pipelines. */
+.health-tiles .health-tile { color: inherit; text-decoration: none; }
+.health-tiles .health-tile:hover { background: var(--surface-hover); text-decoration: none; }
+.health-tiles .health-tile:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring-color); outline-offset: calc(-1 * var(--focus-ring-width)); }
+.health-tiles .health-tile .d { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.overview-grid > .card { min-width: 0; }
+.attention-list, .ov-waits { list-style: none; margin: 0; padding: 0; }
+.attention-item { padding: var(--space-4) var(--space-6); border-bottom: 1px solid var(--border-subtle); }
+.attention-item:last-child { border-bottom: 0; }
+.attention-top { display: flex; align-items: center; gap: var(--space-2) var(--space-4); flex-wrap: wrap; }
+.attention-top .name { font-weight: var(--weight-semibold); }
+.attention-open { margin-left: auto; }
+.attention-detail { margin-top: var(--space-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); }
+.ov-activity { padding: var(--space-2) 0; }
+.ov-activity .section-title { margin: var(--space-5) var(--space-6) var(--space-2); }
+.ov-run { padding: var(--space-4) var(--space-6); }
+.ov-run-top { display: flex; align-items: center; gap: var(--space-4); margin-bottom: var(--space-3); flex-wrap: wrap; }
+.ov-run-top .name { font-weight: var(--weight-semibold); }
+.ov-waits li { display: flex; gap: var(--space-4); padding: var(--space-2) var(--space-6); flex-wrap: wrap; }
+.ov-waits .name { font-weight: var(--weight-semibold); }
+.ov-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: var(--space-5); margin: 0; }
+.ov-facts dt { font-size: var(--text-sm); color: var(--text-secondary); }
+.ov-facts dd { margin: var(--space-1) 0 0; font-size: var(--text-xl); font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums; }
+.outcome-strip { display: flex; gap: 2px; flex-wrap: wrap; margin-bottom: var(--space-2); }
+.outcome-strip i { width: 8px; height: 16px; border-radius: 2px; }
+.ov-process { padding: var(--space-4) var(--space-6); }
+
+/* ---- state chips on the pipeline list --------------------------------------- */
+.state-chips { display: flex; flex-wrap: wrap; gap: var(--space-3); padding: var(--space-4) var(--space-6); border-bottom: 1px solid var(--border-subtle); }
+.state-chip {
+  display: inline-flex; align-items: center; gap: var(--space-3); height: var(--control-height-sm); padding: 0 var(--space-5);
+  border: 1px solid var(--border-control); border-radius: var(--radius-pill); background: var(--surface-panel);
+  color: var(--text-secondary); font: inherit; font-size: var(--text-sm); cursor: pointer;
+}
+.state-chip:hover { background: var(--surface-hover); color: var(--text-primary); }
+.state-chip[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); font-weight: var(--weight-semibold); }
+.state-chip .count { font-variant-numeric: tabular-nums; color: inherit; opacity: .85; }

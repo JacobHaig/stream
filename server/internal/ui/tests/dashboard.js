@@ -40,7 +40,7 @@ async function run() {
   document.body.append(shell.querySelector('#menu'), shell.querySelector('.app'));
   const data = new Map();
   await Promise.all(['info', 'pipelines', 'pipelines/ingest', 'pipelines/ingest/updates',
-    'pipelines/ingest/updates/23', 'tables/ingest/bronze_events', 'log', 'workloads'].map(async path => {
+    'pipelines/ingest/updates/23', 'tables/ingest/bronze_events', 'log', 'workloads', 'compute'].map(async path => {
     const response = await fetch('../fixtures/api/' + path + '.json');
     data.set('/api/' + path, await response.json());
   }));
@@ -106,11 +106,22 @@ async function run() {
     check(document.activeElement.closest('tr')?.dataset.event === '490', 'Live focus moved');
     check(count('[data-event]') === 500 && !count('[data-event="1"]'), 'Wrong live window');
   });
-  await measure('workloads', async () => {
-    document.querySelector('#nav-main a[href="#/workloads"]').click();
-    await until(() => content.querySelector('h1')?.textContent === 'Workloads');
-    check(count('tbody tr') >= 10 && !count('[data-event]'), 'Wrong workload results');
+  await measure('updates', async () => {
+    document.querySelector('#nav-main a[href="#/updates"]').click();
+    await until(() => content.querySelector('h1')?.textContent === 'Updates');
+    check(count('tbody tr') >= 10 && !count('[data-event]'), 'Wrong update results');
   });
+  await measure('overview', async () => {
+    document.querySelector('#nav-main a[href="#/"]').click();
+    await until(() => count('.health-tile') && content.querySelector('h1')?.textContent === 'Overview');
+    const tiles = content.querySelectorAll('.health-tile');
+    const total = [...tiles].find(tile => tile.dataset.health === 'running');
+    check(total && !count('.dag'), 'Overview is missing its tiles or draws a graph');
+  });
+  // The sidebar shows at most ten pipelines, failed and running first.
+  const sidebar = document.querySelectorAll('#nav-pipelines a.pl[data-p]');
+  check(sidebar.length === 10, 'Sidebar lists ' + sidebar.length + ' pipelines');
+  check(document.querySelector('#nav-pipelines .pl-more')?.textContent === 'All 100 pipelines', 'Sidebar has no link to all pipelines');
 
   // A fan-out with shared consumers. Include edges with common endpoints.
   const nodes = Array.from({ length: 160 }, (_, index) => ({ id: index }));

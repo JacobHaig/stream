@@ -9,5 +9,30 @@
   "goroutines": 540,
   "gc_cycles": 4960,
   "memory_limit_bytes": 1073741824,
-  "engine_limit_bytes": 536870912
+  "engine_limit_bytes": 536870912,
+  "pools": [
+    {
+      "name": "default",
+      "description": "the engine's own settings",
+      "max_concurrent_updates": 0,
+      "running": 1,
+      "pipelines": [
+        "analytics",
+        "customer_360",
+        "ingest"
+      ]
+    },
+    {
+      "name": "batch",
+      "description": "nightly and slow jobs",
+      "parallelism": 2,
+      "memory_bound": "512MiB",
+      "max_concurrent_updates": 2,
+      "running": 0,
+      "pipelines": [
+        "billing",
+        "payments"
+      ]
+    }
+  ]
 }

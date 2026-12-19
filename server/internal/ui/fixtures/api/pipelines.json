@@ -268,7 +268,8 @@
     "held": false,
     "throttled": false,
     "auto_resume": false
-   }
+   },
+   "compute": "default"
   },
   {
    "name": "analytics",
@@ -492,7 +493,29 @@
     "held": false,
     "throttled": true,
     "auto_resume": false
-   }
+   },
+   "compute": "default",
+   "freshness": [
+    {
+     "table": "views_per_day",
+     "measure": "backlog_age",
+     "level": "breach",
+     "age_seconds": 780,
+     "since": "2026-12-07T15:39:10.000Z",
+     "warn_after_seconds": 300,
+     "error_after_seconds": 600,
+     "cause": "ingest.events_clean has not committed new rows for 13m"
+    },
+    {
+     "table": "page_views",
+     "measure": "processing",
+     "level": "ok",
+     "age_seconds": 42,
+     "since": "2026-12-07T15:20:00.000Z",
+     "warn_after_seconds": 300,
+     "error_after_seconds": 900
+    }
+   ]
   },
   {
    "name": "billing",
@@ -678,7 +701,8 @@
     "throttled": false,
     "auto_resume": true,
     "resumes_at": "2027-01-01T00:00:00Z"
-   }
+   },
+   "compute": "batch"
   },
   {
    "name": "customer_360",
@@ -748,7 +772,110 @@
      "duration_ms": 153,
      "rows": 0
     }
-   ]
+   ],
+   "compute": "default"
+  },
+  {
+   "name": "payments",
+   "state": "failed",
+   "paused": false,
+   "trigger": {
+    "kind": "every",
+    "every": "5m"
+   },
+   "next_check": "2026-12-07T15:44:02.000Z",
+   "origin": "sql",
+   "path": "pipelines/payments",
+   "upstreams": [],
+   "tables": 2,
+   "sources": 1,
+   "backlog": 2,
+   "last_update": {
+    "id": "7",
+    "pipeline": "payments",
+    "cause": "schedule",
+    "state": "failed",
+    "started": "2026-12-07T15:39:02.000Z",
+    "ended": "2026-12-07T15:39:03.212Z",
+    "duration_ms": 1212,
+    "rows_read": 0,
+    "rows_added": 0,
+    "rows_removed": 0,
+    "bytes_written": 0,
+    "expectations": {
+     "passed": 0,
+     "failed": 0
+    },
+    "recomputed": [],
+    "schema_changes": [],
+    "flows_total": 2,
+    "flows_done": 0,
+    "retries": 2,
+    "error": "column fee not found in source payments_raw: the files have amount, currency and paid_at"
+   },
+   "current_update": null,
+   "queued": null,
+   "waiting": null,
+   "error": "column fee not found in source payments_raw: the files have amount, currency and paid_at",
+   "history": [
+    {
+     "id": "1",
+     "state": "completed",
+     "cause": "schedule",
+     "started": "2026-12-07T15:06:00.000Z",
+     "duration_ms": 937,
+     "rows": 1290
+    },
+    {
+     "id": "2",
+     "state": "completed",
+     "cause": "schedule",
+     "started": "2026-12-07T15:11:00.000Z",
+     "duration_ms": 974,
+     "rows": 1380
+    },
+    {
+     "id": "3",
+     "state": "completed",
+     "cause": "schedule",
+     "started": "2026-12-07T15:16:00.000Z",
+     "duration_ms": 1011,
+     "rows": 1470
+    },
+    {
+     "id": "4",
+     "state": "completed",
+     "cause": "schedule",
+     "started": "2026-12-07T15:21:00.000Z",
+     "duration_ms": 1048,
+     "rows": 1560
+    },
+    {
+     "id": "5",
+     "state": "failed",
+     "cause": "schedule",
+     "started": "2026-12-07T15:26:00.000Z",
+     "duration_ms": 1085,
+     "rows": 0
+    },
+    {
+     "id": "6",
+     "state": "completed",
+     "cause": "schedule",
+     "started": "2026-12-07T15:31:00.000Z",
+     "duration_ms": 1122,
+     "rows": 1740
+    },
+    {
+     "id": "7",
+     "state": "failed",
+     "cause": "schedule",
+     "started": "2026-12-07T15:39:02.000Z",
+     "duration_ms": 1159,
+     "rows": 0
+    }
+   ],
+   "compute": "batch"
   }
  ],
  "links": [

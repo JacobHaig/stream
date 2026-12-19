@@ -1,11 +1,14 @@
-// #/pipelines — every pipeline, the all-pipelines graph and headline numbers.
+// #/pipelines — every pipeline: the graph of pipeline dependencies and the
+// list, filtered by name and by health. The workspace numbers are on the
+// Overview; this page is about pipelines only.
 
 import { h, fill, fmtNum, fmtDur, fmtAgo, fmtIn, triggerText, stateClass, stateColor, sum, now, clear, esc, plural, OPEN } from '../util.js';
 import * as api from '../api.js';
 import { sparkline } from '../charts.js';
 import { renderDAG, drawPipelineNode } from '../dag.js';
-import { kpi, icon, card, emptyState, table, pageHead, stateBadge, causeText, updateLink, whenCell, budgetBadge, budgetValue, worstLimit, freshnessBadge, worstFreshness } from '../components.js';
+import { icon, card, emptyState, table, pageHead, stateBadge, causeText, updateLink, whenCell, budgetBadge, budgetValue, worstLimit, freshnessBadge, worstFreshness } from '../components.js';
 import { liveReloader, repaint } from './live.js';
+import { healthGroups, healthById } from '../health.js';
 
 export async function mount(ctx) {
   ctx.setCrumbs([{ label: 'Pipelines' }]);
@@ -18,15 +21,38 @@ export async function mount(ctx) {
     type: 'search', class: 'search', placeholder: 'Filter pipelines…', 'aria-label': 'Filter pipelines by name',
     value: ctx.query.get('q') || '',
   });
-  search.addEventListener('input', () => {
+  // state is a health group from the Overview tiles: running, failed, late…
+  let state = healthById(ctx.query.get('state'))?.id || '';
+  const syncQuery = () => {
     const query = new URLSearchParams();
     if (search.value) query.set('q', search.value);
+    if (state) query.set('state', state);
     ctx.setQuery(query);
+  };
+  search.addEventListener('input', () => {
+    syncQuery();
     showMatches?.();
   });
+  const chips = h('div', { class: 'state-chips', role: 'group', 'aria-label': 'Show pipelines in one state' });
   let dagBox = h('div');
   let showMatches;
-  const listing = card('All pipelines', directory, { flush: true, tools: search });
+  const listing = card('All pipelines', [chips, directory], { flush: true, tools: search });
+
+  // paintChips draws one toggle per health group with its count. The
+  // current one is pressed; pressing it again shows all pipelines.
+  function paintChips(pipelines) {
+    const groups = healthGroups(pipelines);
+    const chip = (id, labelText, count) => h('button', {
+      type: 'button', class: ['state-chip', id && 'st-' + id], 'aria-pressed': String(state === id), 'data-state': id,
+      onclick: () => {
+        state = state === id ? '' : id;
+        syncQuery();
+        paintChips(pipelines);
+        showMatches?.();
+      },
+    }, labelText, h('span', { class: 'count' }, String(count)));
+    fill(chips, chip('', 'All', pipelines.length), groups.map((group) => chip(group.id, group.label, group.pipelines.length)));
+  }
   el.append(overview, listing);
 
   async function load() {
@@ -35,22 +61,12 @@ export async function mount(ctx) {
   }
 
   function paint({ pipelines: ps, links }) {
-    const running = ps.filter((p) => p.current_update || p.state === 'running');
-    const failed = ps.filter((p) => p.state === 'failed');
-    const hourAgo = now() - 3600e3;
-    const recent = ps.flatMap((p) => p.history).filter((u) => u.started >= hourAgo);
-    const rowsHour = sum(recent, (u) => u.rows ?? (u.rows_added + u.rows_removed));
     const tables = sum(ps, (p) => (typeof p.tables === 'number' ? p.tables : (p.tables || []).length));
-    const backlog = sum(ps, (p) => p.backlog);
-    const expFailed = sum(ps, (p) => p.last_update?.exp_failed);
-    const budgeted = ps.filter((p) => p.budget);
-    const heldByBudget = budgeted.filter((p) => p.budget.held);
-    const okRate = (() => { const done = ps.flatMap((p) => p.history).filter((u) => u.state === 'completed' || u.state === 'failed'); return done.length ? done.filter((u) => u.state === 'completed').length / done.length : null; })();
 
     const head = pageHead({
       level: 'workspace', title: 'Pipelines',
       sub: [h('span', null, plural(ps.length, 'pipeline')), h('span', null, plural(tables, 'table')), h('span', null, plural(links.length, 'dependency', 'dependencies'))],
-      actions: [h('a', { class: 'btn', href: '#/workloads' }, icon('activity'), 'Workloads'),
+      actions: [h('a', { class: 'btn', href: '#/updates' }, icon('activity'), 'Updates'),
         api.FIXTURES ? h('a', { class: 'btn', href: '#/metrics' }, icon('chart'), 'Metrics')
           : h('a', { class: 'btn primary', href: '#/editor' }, icon('arrow'), 'Open editor')],
     });
@@ -63,14 +79,7 @@ export async function mount(ctx) {
         'Open the editor to create a pipeline or check which project this server is serving.')));
       return;
     }
-    const kpis = h('div', { class: 'kpis' },
-      kpi('Running now', String(running.length), { accent: running.length ? 'running' : null, d: running.map((p) => p.name).join(', ') || 'nothing running' }),
-      kpi('Failed', String(failed.length), { accent: failed.length ? 'failed' : 'ok', d: failed.map((p) => p.name).join(', ') || 'no failed pipelines' }),
-      kpi('Rows changed', fmtNum(rowsHour), { d: `${plural(recent.length, 'update')} in 1h` }),
-      kpi('Update success', okRate == null ? '—' : (okRate * 100).toFixed(1) + '%', { d: 'recent updates', accent: okRate != null && okRate < 0.9 ? 'failed' : null }),
-      kpi('Source backlog', fmtNum(backlog), { d: backlog ? 'pending inputs' : 'all caught up', accent: backlog > 5 ? 'waiting' : null }),
-      kpi('Expectation failures', fmtNum(expFailed), { d: 'latest updates', accent: expFailed ? 'failed' : null }),
-      budgeted.length ? kpi('Held by budget', String(heldByBudget.length), { accent: heldByBudget.length ? 'failed' : 'ok', d: heldByBudget.map((p) => p.name).join(', ') || `${plural(budgeted.length, 'pipeline')} within budget` }) : null);
+    paintChips(ps);
 
     // all-pipelines graph: one node per pipeline, edges from cross-pipeline links
     const sig = JSON.stringify([links, ps.map((p) => [p.name, p.state, p.last_update?.id, p.current_update?.id, p.upstreams])]);
@@ -134,16 +143,18 @@ export async function mount(ctx) {
         },
       });
     }
-    fill(overview, head, kpis,
+    fill(overview, head,
       card('Pipeline dependencies', dagBox, { hint: 'Each box is a pipeline. Follow the arrows from upstream pipelines to the pipelines that read them.' }));
     // Keep the rendered rows (including sparklines) while typing. A page
     // opened with a filter only builds the matching rows until it widens.
     const empty = emptyState('No matching pipelines', 'Try another name or show all pipelines.',
       h('button', { class: 'btn sm', onclick: () => {
         search.value = '';
+        state = '';
+        paintChips(ps);
         search.dispatchEvent(new Event('input'));
         search.focus();
-      } }, 'Clear filter'));
+      } }, 'Clear filters'));
     let builtFor, rows;
     showMatches = () => {
       const filter = search.value.trim().toLowerCase();
@@ -156,14 +167,15 @@ export async function mount(ctx) {
           onRow: pipeline => { location.hash = '#/pipeline/' + encodeURIComponent(pipeline.name); },
         });
         rows = Array.from(grid.querySelectorAll('tbody tr'), (row, index) => ({
-          row, name: matches[index].name.toLowerCase(),
+          row, pipeline: matches[index], name: matches[index].name.toLowerCase(),
         }));
         fill(directory, grid, empty);
         grid.scrollLeft = scroll;
       }
       let any = false;
-      for (const { row, name } of rows) {
-        const match = name.includes(filter);
+      const inState = healthById(state)?.test;
+      for (const { row, pipeline, name } of rows) {
+        const match = name.includes(filter) && (!inState || inState(pipeline));
         if (row.hidden === match) row.hidden = !match;
         if (match) any = true;
       }
