@@ -5,7 +5,7 @@
 import { h, fill, fmtNum, fmtDur, fmtBytes, fmtTime, fmtAgo, esc, now, clear, sum, stateClass, KIND_LABEL, ORIGIN_LABEL, plural, isRecompute } from '../util.js';
 import * as api from '../api.js';
 import { meter } from '../charts.js';
-import { renderDAG, nodeTipHTML } from '../dag.js';
+import { renderDAG, nodeTipHTML, framePipelines } from '../dag.js';
 import { gantt, buildTrace, traceGantt } from '../gantt.js';
 import { segmented, kpi, card, sectionMenu, table, stateBadge, causeText, decisionBadge, errorBox, pipelineLink, tableLink, codeBlock, operatorList, tabs, layerChip, kindChip, confirmDialog, toast } from '../components.js';
 import { liveReloader, repaint } from './live.js';
@@ -231,8 +231,9 @@ export async function mount(ctx) {
       const sig = JSON.stringify([nodes, edges]);
       if (sig !== lastSig || !dagBox) {
         lastSig = sig;
-        dagBox = renderDAG({ nodes, edges }, {
-          nodeTip: nodeTipHTML, maxHeight: 420,
+        // the same frames as the pipeline page, on the canvas of a recorded run
+        dagBox = renderDAG(framePipelines(name, { nodes, edges }, { selfHref: '#/pipeline/' + encodeURIComponent(name) }), {
+          nodeTip: nodeTipHTML, maxHeight: 420, recorded: true, pipeline: name,
           onNodeClick: (n) => {
             if (['source', 'external'].includes(n.kind) || !byTable.has(n.name)) { if (n.kind === 'external' && n.pipeline) location.hash = `#/table/${encodeURIComponent(n.pipeline)}/${encodeURIComponent(n.name)}`; return; }
             openFlow(currentUpdate, n.name);
