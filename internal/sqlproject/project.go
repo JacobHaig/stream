@@ -144,11 +144,13 @@ type Pipeline struct {
 	// Parameters are the parameters the files refer to, each once, in
 	// the order of their first reference.
 	Parameters []string
-	Tables     []string          // tables it defines, in order
-	At         map[string]string // SQL table -> "file.sql:line"
-	P          *stream.Pipeline
-	Defaults   Defaults
-	name       string
+	// Values holds the value each name in Parameters was expanded with.
+	Values   map[string]string
+	Tables   []string          // tables it defines, in order
+	At       map[string]string // SQL table -> "file.sql:line"
+	P        *stream.Pipeline
+	Defaults Defaults
+	name     string
 }
 
 // FromConfig loads the pipelines of a resolved config (see
@@ -246,6 +248,14 @@ func Load(o Options, specs []Spec) (*Project, error) {
 				continue
 			}
 			sp.Src = append(sp.Src, src)
+			for _, name := range sp.Parameters {
+				if value, ok := values[name]; ok {
+					if sp.Values == nil {
+						sp.Values = map[string]string{}
+					}
+					sp.Values[name] = value
+				}
+			}
 			f, err := parser.ParseFile(pr.rel(path), src)
 			if err != nil {
 				errs = append(errs, err)

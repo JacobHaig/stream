@@ -79,9 +79,8 @@ func check(p Pipeline) error {
 			return fmt.Errorf("pipeline %s: Plan returned nil", p.Name())
 		}
 		for _, t := range pp.Tables {
-			if policy := plan.RefreshPolicy(t.Properties[plan.RefreshPolicyProperty]); policy != "" && !policy.Known() {
-				return fmt.Errorf("pipeline %s: table %s: %s = %q: want %q or %q", p.Name(), t.Name,
-					plan.RefreshPolicyProperty, policy, plan.RefreshRecompute, plan.RefreshNewDataOnly)
+			if err := plan.CheckProperties(t); err != nil {
+				return fmt.Errorf("pipeline %s: %w", p.Name(), err)
 			}
 		}
 		return nil
@@ -129,6 +128,9 @@ type shape struct {
 type shapeTable struct {
 	name, location string
 	sinks          []shapeSink
+	// protected is true when the table sets pipelines.reset.allowed to
+	// false: a full refresh must not drop it.
+	protected bool
 }
 
 type shapeSink struct {
@@ -177,7 +179,8 @@ func shapeOfPlan(pp *plan.Pipeline) shape {
 		if loc == "" {
 			loc = plan.TableLocation(pp.Storage, t.Name)
 		}
-		st := shapeTable{name: t.Name, location: loc}
+		allowed, _ := plan.ResetAllowed(t.Properties) // a bad value fails check
+		st := shapeTable{name: t.Name, location: loc, protected: !allowed}
 		for _, k := range t.Sinks {
 			st.sinks = append(st.sinks, sinkOf(k.Name(), k))
 		}

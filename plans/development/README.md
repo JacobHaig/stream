@@ -18,6 +18,7 @@ The current roadmap, tying every plan together: [2026-12-14-roadmap.md](2026-12-
 - [Output choices and recovery requirements](2026-12-18-outputs.md)
 - [Pipeline settings, parameters, per-run overrides and compute pools](2026-12-18-pipeline-settings.md)
   and its [review and roadmap](2026-12-18-pipeline-settings-roadmap.md)
+- [Features to take from trending and peer projects](2026-12-18-peer-features.md)
 
 ## December 17 reviews and experiments
 
