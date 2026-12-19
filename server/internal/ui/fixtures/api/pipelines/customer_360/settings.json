@@ -1,0 +1,110 @@
+{
+ "pipeline": "customer_360",
+ "editable": [
+  "trigger",
+  "compute"
+ ],
+ "file": {
+  "trigger": {
+   "kind": "manual"
+  },
+  "compute": "default",
+  "parallelism": 0,
+  "refresh_policy": "recompute",
+  "schema_evolution": "addNewColumns",
+  "on_violation": "warn",
+  "lineage_capture": null,
+  "ingestion": {
+   "chunk_retries": null
+  },
+  "parameters": {}
+ },
+ "saved": {
+  "compute": "large"
+ },
+ "effective": {
+  "trigger": {
+   "kind": "manual"
+  },
+  "compute": "large",
+  "parallelism": 0,
+  "refresh_policy": "recompute",
+  "schema_evolution": "addNewColumns",
+  "on_violation": "warn",
+  "lineage_capture": null,
+  "ingestion": {
+   "chunk_retries": null
+  },
+  "parameters": {}
+ },
+ "sources": {
+  "trigger": "code",
+  "compute": "saved"
+ },
+ "parameters": [],
+ "missing": [],
+ "pools": [
+  {
+   "name": "default",
+   "parallelism": 0,
+   "max_concurrent_updates": 0,
+   "running": 1,
+   "pipelines": [
+    "analytics",
+    "billing",
+    "ingest"
+   ]
+  },
+  {
+   "name": "large",
+   "description": "four cores, one update at a time",
+   "parallelism": 4,
+   "max_concurrent_updates": 1,
+   "running": 0,
+   "pipelines": [
+    "customer_360"
+   ]
+  }
+ ],
+ "choices": {
+  "ingestion.mode": [
+   "strict",
+   "permissive"
+  ],
+  "ingestion.schema": [
+   "evolve",
+   "growOnce",
+   "locked"
+  ],
+  "ingestion.skip": [
+   "record",
+   "segment",
+   "file"
+  ],
+  "on_violation": [
+   "warn",
+   "drop",
+   "fail"
+  ],
+  "refresh_policy": [
+   "recompute",
+   "new_data_only"
+  ],
+  "schema_evolution": [
+   "addNewColumns",
+   "rescue",
+   "failOnNewColumns",
+   "none"
+  ],
+  "trigger": [
+   "every",
+   "on_arrival",
+   "cron",
+   "continuous",
+   "manual"
+  ]
+ },
+ "updated_at": "2026-12-06T09:30:00.000Z",
+ "version": "91d0c4e7a25b38f6",
+ "settings_hash": "0b3d5f7a9c1e2b4d6f8a0c2e4b6d8f1a3c5e7092b4d6f8a1c3e5079b2d4f6a8c"
+}

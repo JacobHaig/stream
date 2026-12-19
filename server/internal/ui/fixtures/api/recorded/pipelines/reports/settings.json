@@ -1,0 +1,92 @@
+{
+ "pipeline": "reports",
+ "editable": [
+  "trigger",
+  "compute"
+ ],
+ "file": {
+  "trigger": {
+   "kind": "every",
+   "every": "1h0m0s"
+  },
+  "compute": "default",
+  "parallelism": 0,
+  "lineage_capture": null,
+  "ingestion": {
+   "chunk_retries": null
+  },
+  "parameters": {}
+ },
+ "saved": {},
+ "effective": {
+  "trigger": {
+   "kind": "every",
+   "every": "1h0m0s"
+  },
+  "compute": "default",
+  "parallelism": 0,
+  "lineage_capture": null,
+  "ingestion": {
+   "chunk_retries": null
+  },
+  "parameters": {}
+ },
+ "sources": {
+  "compute": "default",
+  "trigger": "code"
+ },
+ "parameters": [],
+ "missing": [],
+ "pools": [
+  {
+   "name": "default",
+   "parallelism": 0,
+   "max_concurrent_updates": 0,
+   "running": 0,
+   "pipelines": [
+    "medallion",
+    "reports"
+   ]
+  }
+ ],
+ "choices": {
+  "ingestion.mode": [
+   "strict",
+   "permissive"
+  ],
+  "ingestion.schema": [
+   "evolve",
+   "growOnce",
+   "locked"
+  ],
+  "ingestion.skip": [
+   "record",
+   "segment",
+   "file"
+  ],
+  "on_violation": [
+   "warn",
+   "drop",
+   "fail"
+  ],
+  "refresh_policy": [
+   "recompute",
+   "new_data_only"
+  ],
+  "schema_evolution": [
+   "addNewColumns",
+   "rescue",
+   "failOnNewColumns",
+   "none"
+  ],
+  "trigger": [
+   "every",
+   "on_arrival",
+   "cron",
+   "continuous",
+   "manual"
+  ]
+ },
+ "version": "44136fa355b3678a",
+ "settings_hash": "0faa43269bd8d62e5a4e887c7d22e1f7c8acdae196f4642e28587341c1e62b3a"
+}
