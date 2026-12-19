@@ -446,7 +446,16 @@ input.search.ct-filter { width: 100%; }
 .ed-page { display: flex; flex-direction: column; gap: var(--space-5); min-height: 500px; height: calc(100dvh - var(--topbar-height) - var(--space-9)); }
 .ed-page > .toolbar { background: var(--surface-panel); border: 1px solid var(--border); border-radius: var(--radius-md); overflow-wrap: anywhere; }
 .ed-page > .toolbar strong { font-size: var(--text-md); }
-.ed-page > .toolbar :empty:not(.spacer) { display: none; }
+/* The heading says this is the writing tool, not the pipeline view. */
+.ed-title { display: flex; align-items: center; gap: var(--space-3); margin: 0; font-size: var(--text-md); font-weight: var(--weight-regular); }
+.ed-level { color: var(--text-muted); font-size: var(--text-sm); }
+.ed-file { color: var(--text-muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.ed-mark { display: inline-flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--accent);
+  font-size: var(--text-xs); font-weight: var(--weight-semibold); letter-spacing: 0.06em; text-transform: uppercase; }
+.ed-mark svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
+.ed-eyebrow { margin-bottom: var(--space-3); }
+.ed-page > .toolbar :empty:not(.spacer, path) { display: none; }
 .ed-page > .toolbar .badge { font-family: inherit; }
 .ed-body { display: grid; grid-template-columns: var(--ed-left, 190px) minmax(0, 1fr) var(--ed-right, 348px);
   gap: var(--space-5); flex: 1; min-height: 0; }
@@ -635,6 +644,12 @@ pre.code.ed-sql { border: 0; border-radius: 0; margin: 0; padding: var(--space-5
 .ed-index-item b { overflow-wrap: anywhere; }
 .ed-index-item:hover { background: var(--surface-hover); }
 .ed-index-item span { font-size: var(--text-xs); color: var(--text-muted); }
+.ed-index-item.ed-blocked { align-items: center; }
+.ed-blocked b a { color: var(--text-primary); }
+.ed-reason { margin: var(--space-2) 0 0; font-size: var(--text-sm); color: var(--text-secondary); }
+.ed-change { color: var(--status-warning-fg); font-weight: var(--weight-medium); }
+.ed-blocked-page { display: flex; flex-direction: column; gap: var(--space-6); max-width: 820px; }
+.ed-blocked-page .page-head { margin: 0; }
 
 @media (max-width: 1200px) {
   .ed-body { grid-template-columns: var(--ed-left, 160px) minmax(0, 1fr) var(--ed-right, 300px); }

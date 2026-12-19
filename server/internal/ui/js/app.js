@@ -98,7 +98,7 @@ async function route() {
     highlightLink(link, link.dataset.id === r?.nav);
   }
   window.scrollTo(0, 0);
-  highlightPipelineNav(r && r.args && r.args.pipeline);
+  highlightPipelineNav(r?.nav === 'editor' ? null : r?.args?.pipeline);
   clear(content);
   if (!r) {
     ctx.setCrumbs([{ label: 'Not found' }]);
@@ -223,7 +223,7 @@ async function refreshSidebar() {
       }
     }
     pipelines.forEach((pipeline, index) => setSidebarState(pipeline, nav.children[index]));
-    highlightPipelineNav(current && current.route && current.route.args && current.route.args.pipeline);
+    highlightPipelineNav(current?.route?.nav === 'editor' ? null : current?.route?.args?.pipeline);
     const running = pipelines.filter((p) => p.current_update || p.state === 'running').length;
     const wl = document.getElementById('nav-count-workloads');
     wl.hidden = !running; wl.textContent = running;

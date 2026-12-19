@@ -18,11 +18,14 @@ export async function mount(ctx) {
   // The data panel keeps its own live stream and its own state, so it is
   // built once and moved, never rebuilt by a repaint.
   const panel = api.FIXTURES ? null : inspector({ pipeline: name });
+  // Whether the editor can open this pipeline, asked once per visit.
+  const editing = api.FIXTURES ? Promise.resolve(null) : api.get('/api/editor/pipelines')
+    .then((found) => (found.pipelines || []).find((item) => item.name === name) || null, () => null);
 
   async function load() {
-    const [p, ups, all] = await Promise.all([api.pipeline(name), api.updates(name, { limit: 50 }), api.pipelines().catch(() => ({ links: [] }))]);
+    const [p, ups, all, edit] = await Promise.all([api.pipeline(name), api.updates(name, { limit: 50 }), api.pipelines().catch(() => ({ links: [] })), editing]);
     const r = reconcile(p, ups.updates);
-    repaint(el, () => paint(r.p, r.ups, all.links || []));
+    repaint(el, () => paint(r.p, r.ups, all.links || [], edit));
   }
 
   function graphOf(p, links) {
@@ -44,7 +47,7 @@ export async function mount(ctx) {
     return { nodes, edges };
   }
 
-  function paint(p, ups, links) {
+  function paint(p, ups, links, edit) {
     const cur = p.current_update;
     const last = p.last_update;
     const lu = cur || last;
@@ -63,8 +66,7 @@ export async function mount(ctx) {
       h('div', { class: 'actions' },
         api.FIXTURES ? null : h('a', { class: 'btn', href: '#/pipeline/' + encodeURIComponent(name) + '/settings' }, 'Settings'),
         api.FIXTURES || api.INFO.read_only ? null : h('button', { class: 'btn', type: 'button', onclick: () => runWithDialog(name, null, () => live.now()) }, 'Run with…'),
-        !api.FIXTURES && p.origin === 'sql' && [name, name + '/' + name + '.sql'].includes(p.path)
-          ? h('a', { class: 'btn', href: '#/editor/' + encodeURIComponent(name) }, 'Edit pipeline') : null,
+        editButton(name, edit),
         controls(p, () => live.now())));
 
     const alerts = [];
@@ -218,4 +220,13 @@ export function reconcile(p, ups) {
     else if (!cur && BUSY.has(state)) state = last?.state === 'failed' ? 'failed' : 'idle';
   }
   return { p: { ...p, state, current_update: cur, last_update: last }, ups: list };
+}
+
+// editButton is always on the pipeline page: a link to the editor, or a
+// disabled button whose title says why the editor cannot open it.
+function editButton(name, edit) {
+  if (api.FIXTURES) return null;
+  if (edit?.editable) return h('a', { class: 'btn', id: 'pl-edit', href: '#/editor/' + encodeURIComponent(name) }, 'Edit pipeline');
+  const reason = edit?.reason || 'The editor cannot open this pipeline.';
+  return h('button', { class: 'btn', id: 'pl-edit', type: 'button', disabled: true, title: reason }, 'Edit pipeline');
 }
