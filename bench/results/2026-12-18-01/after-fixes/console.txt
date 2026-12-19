@@ -1,0 +1,13 @@
+max updates 0, load 4.26 6.95 7.57
+runtime: failed to create new OS thread
+    10000        0        0         0 |    0.000         0         0      0µs          0         0 |        -        -        -      0 |        0       0 stopped in : the child process gave no result (exit status 1)
+largest size that finished: 0; stopped: size 10000: the child process gave no result (exit status 1) (phase )
+  phase  first_syncs {'Writes': 0, 'FullSyncs': 0, 'Barriers': 0, 'PlainSyncs': 0}
+max updates 64, load 433.72 140.78 58.46
+    10000     1169     1499   2417224 |    0.000         0         0      0µs          0         0 |        -        -        -      0 |     2142    3483 stopped in first commits: the trial timed out (context deadline exceeded)
+   2704 updates: failed (startup, kind ""): engine: the checkpoint location is in use by another engine: lost the hold on /var/folders/2w/hlm8sbsj5ps4w96_w79lvr1h0000gn/T/watchers-shared-10000-3444115960/checkpoints: it was not renewed for 30s
+   28 updates: canceled (startup, kind ""): 
+largest size that finished: 0; stopped: size 10000: the trial timed out (context deadline exceeded) (phase first commits)
+  phase first commits first_syncs {'Writes': 41066, 'FullSyncs': 4722, 'Barriers': 13113, 'PlainSyncs': 104964}
+   2704 updates: failed (startup, kind ""): engine: the checkpoint location is in use by another engine: lost the hold on /var/folders/2w/hlm8sbsj5ps4w96_w79lvr1h0000gn/T/watchers-shared-10000-3444115960/checkpoints: it was not renewed for 30s
+   28 updates: canceled (startup, kind ""): 
