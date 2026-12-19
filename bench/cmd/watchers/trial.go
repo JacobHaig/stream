@@ -62,6 +62,8 @@ type Result struct {
 	ReadyMS       int64 `json:"ready_ms"`
 	FirstCommitMS int64 `json:"first_commit_ms"`
 	FirstFailed   int   `json:"first_failed"`
+	// FirstSyncs are the local sync calls the first commits made.
+	FirstSyncs storage.SyncStats `json:"first_syncs"`
 
 	Idle    *Idle    `json:"idle,omitempty"`
 	Arrival *Latency `json:"arrival,omitempty"`
@@ -89,21 +91,22 @@ type Idle struct {
 	CPUPerWall float64 `json:"cpu_per_wall"` // cores busy on average
 	// Checks is how many source checks finished in the window, Expected
 	// how many the triggers asked for.
-	Checks        int64   `json:"checks"`
-	Expected      int64   `json:"expected_checks"`
-	CPUPerCheckUS float64 `json:"cpu_per_check_us"`
-	GCs           uint64  `json:"gcs"`
-	GCPauseMS     float64 `json:"gc_pause_ms"`
-	HeapBytes     uint64  `json:"heap_bytes"`     // live heap objects at the end
-	GoBytes       uint64  `json:"go_bytes"`       // all memory the Go runtime mapped, at the end
-	Goroutines    uint64  `json:"goroutines"`     // at the end
-	WorstAgeMS    int64   `json:"worst_check_ms"` // oldest last check at the end of the window
-	Calls         Counts  `json:"calls"`
-	LandingReads  int64   `json:"landing_reads"`  // listings and revision checks of the watched folders
-	DistinctDirs  int     `json:"distinct_dirs"`  // folders the pipelines watch
-	Writes        int64   `json:"writes"`         // any write, in any area
-	Updates       int     `json:"updates"`        // updates that ran in the window; must be 0
-	VersionsMoved int     `json:"versions_moved"` // output versions that moved; must be 0
+	Checks        int64             `json:"checks"`
+	Expected      int64             `json:"expected_checks"`
+	CPUPerCheckUS float64           `json:"cpu_per_check_us"`
+	GCs           uint64            `json:"gcs"`
+	GCPauseMS     float64           `json:"gc_pause_ms"`
+	HeapBytes     uint64            `json:"heap_bytes"`     // live heap objects at the end
+	GoBytes       uint64            `json:"go_bytes"`       // all memory the Go runtime mapped, at the end
+	Goroutines    uint64            `json:"goroutines"`     // at the end
+	WorstAgeMS    int64             `json:"worst_check_ms"` // oldest last check at the end of the window
+	Calls         Counts            `json:"calls"`
+	Syncs         storage.SyncStats `json:"syncs"`
+	LandingReads  int64             `json:"landing_reads"`  // listings and revision checks of the watched folders
+	DistinctDirs  int               `json:"distinct_dirs"`  // folders the pipelines watch
+	Writes        int64             `json:"writes"`         // any write, in any area
+	Updates       int               `json:"updates"`        // updates that ran in the window; must be 0
+	VersionsMoved int               `json:"versions_moved"` // output versions that moved; must be 0
 }
 
 // trialRun holds the moving parts of one trial.
@@ -207,8 +210,10 @@ func (run *trialRun) steps(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	syncs0 := storage.LocalSyncStats()
 	began = time.Now()
 	finished, failed, unfinished, err := service.waitCommits(ctx, run.names, nil, began, 0)
+	result.FirstSyncs = subtractSyncs(storage.LocalSyncStats(), syncs0)
 	if profileErr := stopProfile(); profileErr != nil && err == nil {
 		err = profileErr
 	}
@@ -286,6 +291,12 @@ func startProfile(dir string) (func() error, error) {
 		}
 		return errors.Join(errs...)
 	}, nil
+}
+
+// subtractSyncs returns the sync calls made between two readings.
+func subtractSyncs(later, earlier storage.SyncStats) storage.SyncStats {
+	return storage.SyncStats{Writes: later.Writes - earlier.Writes, FullSyncs: later.FullSyncs - earlier.FullSyncs,
+		Barriers: later.Barriers - earlier.Barriers, PlainSyncs: later.PlainSyncs - earlier.PlainSyncs}
 }
 
 // seed writes one file holding id 1 into each watched folder.
@@ -522,12 +533,14 @@ func (run *trialRun) idle(ctx context.Context, running *service) error {
 	updates := running.lastIDs(run.names)
 	runtime.GC()
 	calls0, checks0, samples0 := run.tally.snapshot(), running.checks(run.names), readRuntime()
+	syncs0 := storage.LocalSyncStats()
 	cpu0, wall0 := processtime.CPU(), time.Now()
 	if err := sleep(ctx, time.Duration(trial.IdleIntervals)*trial.Interval); err != nil {
 		return err
 	}
 	wall, cpu := time.Since(wall0), processtime.CPU()-cpu0
 	calls, checks, samples := run.tally.snapshot().minus(calls0), running.checks(run.names)-checks0, readRuntime()
+	syncs := subtractSyncs(storage.LocalSyncStats(), syncs0)
 	now := time.Now()
 
 	idle := &Idle{
@@ -538,7 +551,7 @@ func (run *trialRun) idle(ctx context.Context, running *service) error {
 		HeapBytes:  samples[2].Value.Uint64(),
 		GoBytes:    samples[3].Value.Uint64(),
 		Goroutines: samples[4].Value.Uint64(),
-		Calls:      calls, LandingReads: calls.reads("landing"),
+		Calls:      calls, LandingReads: calls.reads("landing"), Syncs: syncs,
 		Writes: calls.writes("landing") + calls.writes("lake") + calls.writes("checkpoints") + calls.writes("other"),
 	}
 	if checks > 0 {
