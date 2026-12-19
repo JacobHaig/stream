@@ -8,6 +8,10 @@ the current state, the open work and the known problems.
 
 The current roadmap, tying every plan together: [2026-12-14-roadmap.md](2026-12-14-roadmap.md).
 
+## December 19
+
+- [Dashboard information architecture: an overview of jobs, and clear levels](2026-12-19-dashboard-information-architecture.md)
+
 ## December 18
 
 - [25 extreme workloads for long-running deployments](2026-12-18-extreme-benchmarks.md)
