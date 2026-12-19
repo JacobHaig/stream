@@ -1,7 +1,9 @@
 package observe_test
 
 import (
+	"context"
 	"fmt"
+	"iter"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/observe"
+	"github.com/uhstray-io/stream/storage"
 )
 
 // writePipelineLog writes the old shop runs as the event log of another
@@ -92,5 +95,59 @@ func TestSyncPipelineReadsOnlyThatLog(t *testing.T) {
 	}
 	if second := len(recorder.History("second")); second != len(oldHistory) {
 		t.Fatalf("after Sync: second has %d updates, want %d", second, len(oldHistory))
+	}
+}
+
+// blockingBucket holds every listing until release is closed.
+type blockingBucket struct {
+	storage.Bucket
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (bucket *blockingBucket) List(ctx context.Context, prefix string) iter.Seq2[storage.ObjectInfo, error] {
+	select {
+	case bucket.entered <- struct{}{}:
+	default:
+	}
+	<-bucket.release
+	return bucket.Bucket.List(ctx, prefix)
+}
+
+// A slow read of one log does not hold up the read of another. Pipelines
+// whose updates end together each read their own log after the update,
+// and one lock for every log made a thousand of them wait in line.
+func TestSlowLogDoesNotDelayAnother(t *testing.T) {
+	checkpoints := t.TempDir()
+	recorder := observe.NewRecorder(observe.Logger(quietLog()))
+	source := observe.NewLogSource(recorder, checkpoints)
+	slow := &blockingBucket{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	defer close(slow.release)
+	blocking := storage.WithOpener(t.Context(), func(ctx context.Context, url string) (storage.Bucket, error) {
+		bucket, err := storage.OpenDefault(ctx, url)
+		slow.Bucket = bucket
+		return slow, err
+	})
+	if err := source.Add(blocking, "slow"); err != nil {
+		t.Fatal(err)
+	}
+	if err := source.Add(t.Context(), "fast"); err != nil {
+		t.Fatal(err)
+	}
+	writePipelineLog(t, checkpoints, "fast")
+	go source.SyncPipeline(t.Context(), "slow")
+	<-slow.entered
+	done := make(chan error, 1)
+	go func() { done <- source.SyncPipeline(t.Context(), "fast") }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("reading one log waited for a slow read of another")
+	}
+	if got := len(recorder.History("fast")); got != len(oldHistory) {
+		t.Errorf("fast has %d updates, want %d", got, len(oldHistory))
 	}
 }
