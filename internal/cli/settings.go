@@ -1078,6 +1078,11 @@ func checkSavedSettings(ctx context.Context, project, checkpoints string) (errs,
 	if open := server.S3Opener(cfg); open != nil {
 		ctx = storage.WithOpener(ctx, open)
 	}
+	// validate needs the checkpoints only for --changes: a location it
+	// cannot open skips this check instead of failing it.
+	if _, err := storage.OpenReadOnly(ctx, checkpoints); err != nil {
+		return nil, []string{"the saved settings were not checked: " + err.Error()}
+	}
 	for _, declared := range cfg.Pipelines {
 		where := joinURL(checkpoints, config.SettingsDir+"/"+declared.Name+".json")
 		savedAll, err := server.SavedSettings(ctx, checkpoints, []string{declared.Name})
