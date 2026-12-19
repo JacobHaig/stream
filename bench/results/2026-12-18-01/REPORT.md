@@ -99,10 +99,46 @@ the arrival latency did not improve. 1,000 updates still take about 15s
 to finish, about 15 ms each, so something serializes the updates. That is
 the next limiter to find.
 
+## Candidate 2: one lock for each event log
+
+Commit `694bfbf`. A profile of the first commits of 1,000 pipelines with
+candidate 1 showed half the blocked time on the one lock that covered
+every event log, and about one core busy. Each log now has its own lock.
+A regression test checks that a slow read of one log does not delay
+another. The lock no longer shows in the profile, but one run of the
+first commits still took 16 to 18 s, so another limit remains (one run,
+not an A/B).
+
+## What limits the first commits now
+
+The profile of 1,000 first commits with both candidates (one run with
+`-profile`) shows about 1.1 cores busy, 85% of it in system calls: file
+writes, renames, directory listings and syncs. `first_syncs` in the
+results counts the sync calls. Each update made about 11 writes, 27
+plain fsyncs, 2 barriers and 1 full flush:
+
+| Pipelines | First commits | Writes | Plain fsyncs | Barriers | Full flushes |
+|---:|---:|---:|---:|---:|---:|
+| 100 | 0.74 s | 1,094 | 2,664 | 262 | 128 |
+| 1,000 | 16.2 s | 11,001 | 27,000 | 2,187 | 1,140 |
+
+A separate probe on the same disk made 4,000 small writes, each followed
+by a sync. With plain fsync it ran 11,000 to 33,000 a second. With a full
+flush (F_FULLFSYNC) it ran 210 a second from one goroutine and 324 a
+second from 64. So full flushes barely run in parallel on this disk.
+
+The storage layer already lets concurrent callers share one barrier or
+full flush. But there were about as many flushes as updates, so few
+were shared. The likely limiter is the file system work of each update
+on one APFS volume, which runs at about one core. That is about 15 ms
+for each update. This is a hypothesis: the profile does not show where
+in the kernel the calls wait.
+
 ## Next steps
 
-- Profile the first commits of 1,000 pipelines, to find what runs the
-  updates one at a time.
+- Find why concurrent updates share so few flushes, and count the file
+  operations of one update. Fewer operations per update is the lever.
+  Any change must keep exactly-once output and durability (ADR-0011).
 - Test a default limit on concurrent updates, and make sure the lease
   renewal cannot be delayed by other checkpoint work.
 - Then run the separate-folder control and experiment 02
