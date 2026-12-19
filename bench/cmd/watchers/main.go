@@ -84,6 +84,7 @@ func main() {
 	scratch := flag.String("scratch", "", "folder for the scratch data of each size (default: the system temp folder)")
 	out := flag.String("out", "", "folder to save results.jsonl and meta.json in, such as bench/results/2026-12-18-01")
 	keep := flag.Bool("keep", false, "keep each size's scratch folder")
+	profile := flag.String("profile", "", "write CPU, lock and blocking profiles of each size's first commits under this folder")
 	maxUpdates := flag.Int("max-updates", 0, "limit how many updates run at once (0: the service default, no limit)")
 	flag.Parse()
 
@@ -91,7 +92,7 @@ func main() {
 		os.Exit(runChild(*child))
 	}
 	settings := settings{layout: *layout, changed: *changed, interval: *interval, idleIntervals: *idleIntervals,
-		restart: *restart, timeout: *timeout, scratch: *scratch, out: *out, keep: *keep, maxUpdates: *maxUpdates}
+		restart: *restart, timeout: *timeout, scratch: *scratch, out: *out, keep: *keep, maxUpdates: *maxUpdates, profile: *profile}
 	var err error
 	if settings.sizes, err = parseSizes(*sizes); err != nil {
 		fail(err)
@@ -134,6 +135,7 @@ type settings struct {
 	out           string
 	keep          bool
 	maxUpdates    int
+	profile       string
 }
 
 // Record is one line of results.jsonl.
@@ -259,6 +261,9 @@ func runSize(ctx context.Context, executable, scratch string, settings settings,
 	trial := Trial{Pipelines: size, Layout: settings.layout, Changed: changed, Interval: settings.interval,
 		IdleIntervals: settings.idleIntervals, Dir: dir, MaxResident: settings.maxResident,
 		Timeout: settings.timeout, Restart: settings.restart, MaxUpdates: settings.maxUpdates}
+	if settings.profile != "" {
+		trial.Profile = filepath.Join(settings.profile, fmt.Sprintf("%s-%d", settings.layout, size))
+	}
 	encoded, _ := json.Marshal(trial)
 	command := exec.CommandContext(ctx, executable, "-child", string(encoded))
 	command.Stderr = os.Stderr

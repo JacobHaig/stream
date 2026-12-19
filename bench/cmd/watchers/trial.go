@@ -42,6 +42,10 @@ type Trial struct {
 	// MaxUpdates limits how many updates run at once (0: the service
 	// default, no limit).
 	MaxUpdates int `json:"max_updates"`
+	// Profile, when set, is a folder to write CPU, lock and blocking
+	// profiles of the first commits to. Profiling slows the run: a
+	// profiled run measures where the time goes, not how much there is.
+	Profile string `json:"profile,omitempty"`
 }
 
 // Result is what a trial measured. A trial that stopped early keeps what
@@ -199,8 +203,15 @@ func (run *trialRun) steps(ctx context.Context) error {
 	defer service.stop()
 
 	result.Phase = "first commits"
+	stopProfile, err := startProfile(trial.Profile)
+	if err != nil {
+		return err
+	}
 	began = time.Now()
 	finished, failed, unfinished, err := service.waitCommits(ctx, run.names, nil, began, 0)
+	if profileErr := stopProfile(); profileErr != nil && err == nil {
+		err = profileErr
+	}
 	result.FirstCommitMS = time.Since(began).Milliseconds()
 	result.FirstFailed = failed
 	result.Problems = append(result.Problems, service.failureLines(5)...)
@@ -238,6 +249,43 @@ func (run *trialRun) steps(ctx context.Context) error {
 		return nil
 	}
 	return run.restart(ctx, service, after)
+}
+
+// startProfile starts a CPU profile and samples lock contention and
+// blocking into dir. The returned function stops them and writes the
+// profiles. An empty dir profiles nothing.
+func startProfile(dir string) (func() error, error) {
+	if dir == "" {
+		return func() error { return nil }, nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	cpuFile, err := os.Create(filepath.Join(dir, "cpu.pprof"))
+	if err != nil {
+		return nil, err
+	}
+	if err := pprof.StartCPUProfile(cpuFile); err != nil {
+		cpuFile.Close()
+		return nil, err
+	}
+	runtime.SetMutexProfileFraction(10)
+	runtime.SetBlockProfileRate(int(time.Millisecond))
+	return func() error {
+		pprof.StopCPUProfile()
+		runtime.SetMutexProfileFraction(0)
+		runtime.SetBlockProfileRate(0)
+		errs := []error{cpuFile.Close()}
+		for _, name := range []string{"mutex", "block", "goroutine"} {
+			file, err := os.Create(filepath.Join(dir, name+".pprof"))
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			errs = append(errs, pprof.Lookup(name).WriteTo(file, 0), file.Close())
+		}
+		return errors.Join(errs...)
+	}, nil
 }
 
 // seed writes one file holding id 1 into each watched folder.
