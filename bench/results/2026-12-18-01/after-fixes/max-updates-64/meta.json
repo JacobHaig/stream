@@ -1,0 +1,32 @@
+{
+  "command": [
+    "/tmp/watchers-fix2",
+    "-sizes",
+    "10000",
+    "-interval",
+    "10s",
+    "-idle-intervals",
+    "6",
+    "-max-updates",
+    "64",
+    "-timeout",
+    "40m",
+    "-out",
+    "bench/results/2026-12-18-01/after-fixes/max-updates-64"
+  ],
+  "started": "2026-12-19T02:05:53.638455Z",
+  "revision": "4acfd5085959058465b9b9b7506b477c6c2d1d1f",
+  "modified": true,
+  "go_version": "go1.27.4",
+  "os": "darwin",
+  "arch": "arm64",
+  "cpus": 10,
+  "gomaxprocs": 10,
+  "gogc": "",
+  "gomemlimit": "",
+  "scratch": "/var/folders/2w/hlm8sbsj5ps4w96_w79lvr1h0000gn/T/",
+  "scratch_free_bytes": 269709156352,
+  "largest_finished": 0,
+  "stopped_by": "size 10000: the trial timed out (context deadline exceeded) (phase first commits)",
+  "finished": "2026-12-19T02:47:09Z"
+}
