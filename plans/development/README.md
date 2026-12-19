@@ -13,6 +13,7 @@ The current roadmap, tying every plan together: [2026-12-14-roadmap.md](2026-12-
 - [25 extreme workloads for long-running deployments](2026-12-18-extreme-benchmarks.md)
 - [Output choices and recovery requirements](2026-12-18-outputs.md)
 - [Pipeline settings, parameters, per-run overrides and compute pools](2026-12-18-pipeline-settings.md)
+  and its [review and roadmap](2026-12-18-pipeline-settings-roadmap.md)
 
 ## December 17 reviews and experiments
 
