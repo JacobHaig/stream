@@ -14,6 +14,9 @@
  ],
  "downstreams": [],
  "tables": 1,
+ "table_kinds": {
+  "materialized_view": 1
+ },
  "backlog": 0,
  "last_update": {
   "pipeline": "reports",

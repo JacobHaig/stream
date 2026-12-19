@@ -303,6 +303,16 @@ func TestEndToEnd(t *testing.T) {
 	if ids["ingest.views"] != observe.KindExternal || ids["per_page"] != observe.KindMaterializedView || len(pd.Graph.Edges) != 1 {
 		t.Errorf("graph = %+v", pd.Graph)
 	}
+	// The summary counts tables by kind, so the pipelines graph can show
+	// what each pipeline holds.
+	for _, summary := range pl.Pipelines {
+		if summary.Name == "analytics" && (len(summary.TableKinds) != 1 || summary.TableKinds[observe.KindMaterializedView] != 1) {
+			t.Errorf("analytics table kinds = %v, want one materialized view", summary.TableKinds)
+		}
+	}
+	if pd.TableKinds[observe.KindMaterializedView] != 1 {
+		t.Errorf("detail table kinds = %v, want one materialized view", pd.TableKinds)
+	}
 	if len(pd.Sources) != 1 || pd.Sources[0].Kind != "table" {
 		t.Errorf("sources = %+v", pd.Sources)
 	}
