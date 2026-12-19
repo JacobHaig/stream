@@ -890,7 +890,13 @@ earlier one, field by field (parameters key by key):
  "pools": [{"name": "small", "description": "shared laptop cores", "parallelism": 2,
             "max_concurrent_updates": 2, "running": 0, "pipelines": ["shop"]}],
  "choices": {"trigger": ["every", "on_arrival", "cron", "continuous", "manual"], "...": "one list per enum field"},
- "updated_at": "2026-12-18T23:19:24Z"}
+ "updated_at": "2026-12-18T23:19:24Z",
+ "version": "3d00beacd9760b66",
+ "settings_hash": "559e4fc033483748e63c636f45c0aad6fa8be9f5fa5e994c0810118ae16d2ce1",
+ "pending": {"since": "2026-12-18T23:20:02Z", "overrides": {"...": "as PUT"}, "full_refresh": false},
+ "refresh_pending": false,
+ "run_override": {"update_id": "7", "reason": "run with parameters region", "since": "2026-12-18T23:19:30Z",
+                  "settings_hash": "7c1f..."}}
 ```
 
 `file` is what stream.yaml gives, `saved` the saved layer (only the
@@ -898,6 +904,15 @@ fields it sets), `effective` the result. A source is `default`,
 `stream.yaml`, `compute`, `saved` or `code`. `missing` names the
 parameters the SQL uses that have no value. A pipeline built in Go, or
 one that is not in stream.yaml, can change only `trigger` and `compute`.
+
+`version` is the version of the saved layer; the `ETag` header gives the
+same value. While a change waits (see below), it is the version of that
+change. `settings_hash` is the content hash of the effective settings
+that the next update records (see "Settings records"). `pending` is a
+saved change that waits for the pipeline to be idle; it is absent when
+there is none. `refresh_pending` is true when a saved change needs a full
+refresh that has not completed yet. `run_override` is set while a run
+with its own settings is installed.
 
 `PUT /api/pipelines/{p}/settings` takes the saved layer, all of it
 (fields left out are no longer saved):
@@ -930,20 +945,89 @@ queues an update; `changes` says what each table will do. With
 returns 400, and so does a parameter name that no SQL file of the
 pipeline uses, unless `stream.yaml` declares it or it is already saved. `DELETE` takes the same query and returns the same result.
 
+**Stale writes.** Send the `version` you read in an `If-Match` header on
+`PUT` and `DELETE` (`If-Match: "3d00beacd9760b66"`). When the settings
+changed since, the server changes nothing and returns 412 with the
+current version:
+
+```json
+{"error": "the settings changed since this page read them (version 5b4a1b612a4fd10a); load them again, then make the change",
+ "version": "5b4a1b612a4fd10a"}
+```
+
+Without `If-Match` the change is made whatever the version (the last
+writer wins). A dry run checks `If-Match` too.
+
+**All or nothing.** A change applies to the saved file, the trigger and
+the running definition together, or to none of them. The server first
+replaces the definition in the scheduler, then writes the file; if the
+write fails, the scheduler gets the old definition and trigger back and
+the result is 500. A change that also needs a full refresh writes
+`refresh_pending` into the saved file, and the flag is cleared only when
+the full refresh completes. If the server stops before that, the full
+refresh runs when it starts again.
+
+**A busy pipeline.** A change that replaces the definition waits for the
+pipeline's next idle point: the end of the running update, or for a
+continuous pipeline the end of the current epoch. The server waits up to
+3 seconds (the Go option `server.SettingsWait` changes this). When the change applies in that time, the result is as above.
+If not, the result is 202 with `"pending": true`, and the change is kept
+and applies at the idle point; `GET` shows it as `pending`. A second
+change replaces a pending one. While a change is pending, a run with its
+own settings returns 409. A pending change is kept in memory only: if the
+server stops before it applies, it is lost and the saved file is as
+before.
+
+**Saved files that cannot be used.** At start-up, the server reads every
+saved file. When a file cannot be read, or its settings do not build
+(an unknown compute pool, SQL that does not parse with its parameters),
+only that pipeline is held back: an SQL pipeline does not run, and a
+pipeline built in Go is paused. The log and a `settings_invalid` event
+name the file and the error. `GET` and `PUT` on its settings return 409
+with the same message; `DELETE` removes the file, and the pipeline runs
+again after a restart.
+
+The event log has a `settings_saved` event for each change that applied
+(with the first 12 digits of its settings hash) and a `settings_failed`
+event for a pending change that could not apply.
+
+### Settings records
+
+Every update records the content hash of the settings it ran with, in
+the update's `settings_hash` (`GET /api/pipelines/{p}/updates/{id}`).
+The hash is the SHA-256 of the effective settings: trigger, compute,
+parallelism, table and ingestion settings, and every parameter value.
+`GET /api/pipelines/{p}/settings/records/{hash}` returns the record:
+
+```json
+{"hash": "559e4fc0...", "version": 1, "pipeline": "shop",
+ "settings": {"trigger": {"kind": "every", "every": "30s"}, "compute": "default", "parameters": {"smallest": "100"},
+              "...": "every field, as effective in GET"}}
+```
+
+An unknown hash returns 404, and a hash that is not 64 hex digits 400.
+The records are files under `<checkpoints>/_settings/records/<pipeline>/`;
+the server writes one for each set of settings it runs with, and never
+removes one.
+
 `POST /api/pipelines/{p}/run` with a body runs one update with other
 settings:
 
 ```json
-{"parameters": {"min_amount": "20"}, "compute": "large", "parallelism": 8, "full_refresh": false, "dry_run": false}
+{"parameters": {"min_amount": "20"}, "compute": "large", "parallelism": 8}
 ```
 
-The body takes the fields of the PUT body except `trigger`, plus
-`full_refresh` and `dry_run`. Only that update uses them. The scheduler
+The body takes the fields of the PUT body except `trigger`.
+`full_refresh=true` and `dry_run=true` are query flags, as on `PUT`. Only
+that update uses the body. The scheduler
 installs the run's definition when the update gets its slots, and puts
 the saved one back as soon as the update ends, whatever its outcome. A
 queued run that is canceled installs nothing. A run whose pipeline got
 another definition while it waited fails without running. The update's
-reason names what changed (`run with parameters min_amount=20`).
+reason names what changed, but not the values (`run with parameters
+min_amount`); the values are in the update's settings record. The result
+has the run's `settings_hash`, and `update_id` when the update has
+already opened.
 
 A dry run returns the result above without running. When the run changes
 the definition, the result also has `revert_changes`, the decision of each
@@ -955,8 +1039,9 @@ the pipeline's settings instead.
 
 The run cannot change which pipelines the pipeline reads or feeds, nor
 add, drop or move a source (a source keeps its progress under its name):
-those return 409. An empty body, or a body with `full_refresh` alone, is
-the plain `run` or `full-refresh` action.
+those return 409. An empty body is the plain `run` action, or with
+`full_refresh=true` the `full-refresh` action. A body that changes
+nothing (the values in effect already) is the plain action too.
 
 ## Monitoring
 
