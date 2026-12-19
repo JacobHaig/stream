@@ -11,3 +11,6 @@ size 5000, max updates 64, load 96.56 45.28 39.33
   first 1322183 ms, lease writes 10, slowest 683 ms, threads 3553
    1472 updates: failed (startup, kind ""): engine: the checkpoint location is in use by another engine: lost the hold on /var/folders/2w/hlm8sbsj5ps4w96_w79lvr1h0000gn/T/watchers-shared-5000-782600503/checkpoints: it was not renewed for 30s
    33 updates: canceled (startup, kind ""): 
+size 3000 again, load 19.15 37.70 53.00
+     3000      371      446     34230 |    1.898     18000     18000   6327µs      41508      9915 |    57777    74997        -     11 |     1338    2542 stopped in arrival: 0 pipelines failed and 11 did not commit the new file in time
+  lease writes 22 slowest 3135 ms; lease lists 24 slowest 20481 ms

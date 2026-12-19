@@ -1,0 +1,32 @@
+{
+  "command": [
+    "/tmp/watchers-fix2",
+    "-sizes",
+    "3000",
+    "-interval",
+    "10s",
+    "-idle-intervals",
+    "6",
+    "-max-updates",
+    "64",
+    "-timeout",
+    "30m",
+    "-out",
+    "bench/results/2026-12-18-01/lease/size-3000-lists"
+  ],
+  "started": "2026-12-19T03:16:27.454645Z",
+  "revision": "c8239dcaa49f9f6be8cf57518deec6bfd948c349",
+  "modified": true,
+  "go_version": "go1.27.4",
+  "os": "darwin",
+  "arch": "arm64",
+  "cpus": 10,
+  "gomaxprocs": 10,
+  "gogc": "",
+  "gomemlimit": "",
+  "scratch": "/var/folders/2w/hlm8sbsj5ps4w96_w79lvr1h0000gn/T/",
+  "scratch_free_bytes": 268632973312,
+  "largest_finished": 0,
+  "stopped_by": "size 3000: 0 pipelines failed and 11 did not commit the new file in time (phase arrival)",
+  "finished": "2026-12-19T03:20:42Z"
+}
