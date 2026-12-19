@@ -113,6 +113,16 @@ var Pairs = []Pair{
 	{"kind-view", "surface-panel", LevelText, "the View chip"},
 	{"kind-sink", "surface-panel", LevelText, "the Sink chip"},
 	{"kind-external", "surface-panel", LevelText, "the External table chip"},
+	{"kind-auto-cdc", "surface-panel", LevelText, "the AUTO CDC table chip"},
+	// A kind chip is drawn on --surface-raised, and a graph node's kind code
+	// on a faint tint of the panel. Each kind has to read on the chip too.
+	{"kind-source", "surface-raised", LevelText, "the Source chip's own background"},
+	{"kind-streaming-table", "surface-raised", LevelText, "the Streaming table chip's own background"},
+	{"kind-materialized-view", "surface-raised", LevelText, "the Materialized view chip's own background"},
+	{"kind-auto-cdc", "surface-raised", LevelText, "the AUTO CDC table chip's own background"},
+	{"kind-view", "surface-raised", LevelText, "the View chip's own background"},
+	{"kind-sink", "surface-raised", LevelText, "the Sink chip's own background"},
+	{"kind-external", "surface-raised", LevelText, "the External table chip's own background"},
 	{"layer-bronze", "surface-panel", LevelText, "the Bronze chip"},
 	{"layer-silver", "surface-panel", LevelText, "the Silver chip"},
 	{"layer-gold", "surface-panel", LevelText, "the Gold chip"},
