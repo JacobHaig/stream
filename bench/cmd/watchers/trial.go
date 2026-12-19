@@ -46,7 +46,7 @@ type Trial struct {
 	// service default, no limit).
 	MaxChecks int `json:"max_checks"`
 	// Profile, when set, is a folder to write CPU, lock and blocking
-	// profiles of the first commits to. Profiling slows the run: a
+	// profiles of the first commits and of the idle window to. Profiling slows the run: a
 	// profiled run measures where the time goes, not how much there is.
 	Profile string `json:"profile,omitempty"`
 }
@@ -224,7 +224,7 @@ func (run *trialRun) steps(ctx context.Context) error {
 	defer service.stop()
 
 	result.Phase = "first commits"
-	stopProfile, err := startProfile(trial.Profile)
+	stopProfile, err := startProfile(profileFolder(trial.Profile, "first-commits"))
 	if err != nil {
 		return err
 	}
@@ -272,6 +272,15 @@ func (run *trialRun) steps(ctx context.Context) error {
 		return nil
 	}
 	return run.restart(ctx, service, after)
+}
+
+// profileFolder returns the folder for the profiles of one phase, or ""
+// when the trial is not profiled.
+func profileFolder(root, phase string) string {
+	if root == "" {
+		return ""
+	}
+	return filepath.Join(root, phase)
 }
 
 // startProfile starts a CPU profile and samples lock contention and
@@ -555,8 +564,16 @@ func (run *trialRun) idle(ctx context.Context, running *service) error {
 	runtime.GC()
 	calls0, checks0, samples0 := run.tally.snapshot(), running.checks(run.names), readRuntime()
 	syncs0 := storage.LocalSyncStats()
+	stopProfile, err := startProfile(profileFolder(trial.Profile, "idle"))
+	if err != nil {
+		return err
+	}
 	cpu0, wall0 := processtime.CPU(), time.Now()
-	if err := sleep(ctx, time.Duration(trial.IdleIntervals)*trial.Interval); err != nil {
+	err = sleep(ctx, time.Duration(trial.IdleIntervals)*trial.Interval)
+	if profileErr := stopProfile(); err == nil {
+		err = profileErr
+	}
+	if err != nil {
 		return err
 	}
 	wall, cpu := time.Since(wall0), processtime.CPU()-cpu0
