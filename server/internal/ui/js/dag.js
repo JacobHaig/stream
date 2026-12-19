@@ -598,8 +598,11 @@ function tableLegend(nodes, frames) {
 
 // ---- accessible names ------------------------------------------------------------------------
 
+// spoken turns the dots between the parts of a line into commas.
+const spoken = (text) => String(text ?? '').replace(/\s+·\s+/g, ', ');
+
 function pipelineNodeLabel(node) {
-  return [`Pipeline ${node.name}`, node.status, node.sub, node.meta].filter(Boolean).join(', ');
+  return [`Pipeline ${node.name}`, node.status, spoken(node.sub), spoken(node.meta)].filter(Boolean).join(', ');
 }
 
 function tableNodeLabel(node, pipeline) {
@@ -607,7 +610,7 @@ function tableNodeLabel(node, pipeline) {
   const kind = KIND_LABEL[node.kind] || 'Table';
   const owner = node.pipeline || pipeline;
   const where = node.kind === 'source' ? null : owner ? `in pipeline ${owner}` : null;
-  return [`${kind} ${node.name}`, where, node.status, nodeMeta(node)].filter(Boolean).join(', ');
+  return [`${kind} ${node.name}`, where, node.status, spoken(nodeMeta(node))].filter(Boolean).join(', ');
 }
 
 // ---- node drawers ------------------------------------------------------------------------------
