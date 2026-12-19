@@ -13,6 +13,10 @@
   "ingest"
  ],
  "tables": 4,
+ "table_kinds": {
+  "materialized_view": 3,
+  "view": 1
+ },
  "sources": [
   {
    "name": "ingest.events_clean",

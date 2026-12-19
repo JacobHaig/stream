@@ -131,7 +131,8 @@ The pool `default` is always there.
       "name": "ingest", "state": "running", "paused": false,
       "trigger": {"kind": "every", "every": "30s"},
       "next_check": null, "origin": "sql", "path": "pipelines/ingest",
-      "upstreams": [], "downstreams": ["analytics"], "tables": 2, "sources": 1, "backlog": 3,
+      "upstreams": [], "downstreams": ["analytics"], "tables": 2,
+      "table_kinds": {"streaming_table": 1, "auto_cdc": 1}, "sources": 1, "backlog": 3,
       "last_update": {
         "pipeline": "ingest", "id": "23", "cause": "new_data", "trigger": "every 30s", "state": "completed",
         "queued": "2026-12-07T15:41:12.800Z", "started": "2026-12-07T15:41:12.822Z", "ended": "2026-12-07T15:41:14.391Z",
@@ -152,6 +153,10 @@ The pool `default` is always there.
   ]
 }
 ```
+
+`table_kinds` counts the pipeline's tables by kind: `streaming_table`,
+`materialized_view`, `auto_cdc` and `auto_cdc_history`. It is `{}` for a
+pipeline with no tables, and its counts add up to `tables`.
 
 `compute` is the name of the pipeline's compute pool. `run_override` is
 `{"update_id": "3", "reason": "...", "since": "..."}` while the pipeline

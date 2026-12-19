@@ -14,6 +14,11 @@
   "reports"
  ],
  "tables": 6,
+ "table_kinds": {
+  "auto_cdc": 1,
+  "materialized_view": 2,
+  "streaming_table": 3
+ },
  "backlog": 1,
  "last_update": {
   "pipeline": "medallion",

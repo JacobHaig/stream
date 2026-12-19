@@ -11,6 +11,11 @@
  "path": "pipelines/billing",
  "upstreams": [],
  "tables": 4,
+ "table_kinds": {
+  "materialized_view": 1,
+  "sink": 1,
+  "streaming_table": 2
+ },
  "sources": [
   {
    "name": "raw_invoices",

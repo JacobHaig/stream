@@ -2024,7 +2024,7 @@ func (s *Service) snapshot(p *pipe) observe.Pipeline {
 	out := observe.Pipeline{Name: p.name, State: p.state, Paused: p.paused, Trigger: p.trig.API(), Compute: p.pool(),
 		RunOverride: p.override,
 		Origin:      p.origin, Path: p.path, Upstreams: nonNil(p.upstreams), Downstreams: nonNil(p.downstreams),
-		Tables: len(p.info.Tables), Sources: len(p.info.Sources), Queued: p.queued, StateBytes: p.stateBytes,
+		Tables: len(p.info.Tables), TableKinds: p.info.TableKinds(), Sources: len(p.info.Sources), Queued: p.queued, StateBytes: p.stateBytes,
 		History: []observe.UpdatePoint{}, Budget: p.budgetView()}
 	if !p.next.IsZero() {
 		n := p.next.UTC()

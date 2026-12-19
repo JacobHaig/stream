@@ -11,6 +11,9 @@
  "path": "pipelines/ingest",
  "upstreams": [],
  "tables": 3,
+ "table_kinds": {
+  "streaming_table": 3
+ },
  "sources": [
   {
    "name": "raw_events",
