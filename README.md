@@ -588,6 +588,32 @@ See [examples/run-budgets](examples/run-budgets/).
 The same server runs inside a Go program with `server.New` (Go pipelines)
 or `server.FromConfig` (a loaded `stream.yaml`).
 
+### Collect a support bundle
+
+`stream support-bundle` puts the state of a running server into one
+archive that you can attach to a bug report:
+
+```sh
+stream support-bundle my-lake --server 127.0.0.1:8081 --log serve.log
+stream support-bundle --no-sql --no-graph --output bundle.tar.gz
+```
+
+The archive holds the server's info, its compute and pools, every
+pipeline with its recent updates, settings and tables, the event log, a
+snapshot of `/metrics` with the metric series of the last hour, and the
+lineage. With a project folder it also holds the effective `stream.yaml`
+and the SQL files. `--log` adds a log file, such as the captured output of
+`stream serve`. `manifest.json` lists each file and what it holds, and says
+what was left out and why.
+
+Secrets are redacted everywhere: the values of keys such as tokens,
+passwords, access keys and connection strings, the user and password of a
+URL, signatures in a URL query, bearer tokens, AWS key ids, the token the
+command used, and the secrets of `stream.yaml`. `--no-sql` leaves out the
+SQL files and the SQL and plan text of the API, and `--no-graph` leaves out
+the pipeline graphs and the lineage. Look at the bundle before you share
+it. The file is readable by its owner only.
+
 ## Data contracts
 
 A table can state what it promises on its output, and what it needs from
