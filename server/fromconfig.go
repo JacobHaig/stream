@@ -1,11 +1,13 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/uhstray-io/stream/config"
@@ -37,19 +39,46 @@ func FromConfig(cfg *config.Config, opts ...Option) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	pr, err := sqlproject.FromConfig(cfg, open, nil)
+	// The settings saved while the service last ran apply on top of the
+	// file. They live under the checkpoints the server will use, which
+	// opts may change.
+	var probe serverConfig
+	for _, option := range append(slices.Clone(o), opts...) {
+		option(&probe)
+	}
+	ctx := context.Background()
+	if open != nil {
+		ctx = storage.WithOpener(ctx, open)
+	}
+	store := newSettingsStore(probe.checkpoints)
+	names := make([]string, len(cfg.Pipelines))
+	for i, declared := range cfg.Pipelines {
+		names[i] = declared.Name
+	}
+	if err := store.load(ctx, names); err != nil {
+		return nil, err
+	}
+	specs, err := sqlproject.SpecsOf(cfg, store.all())
 	if err != nil {
 		return nil, err
 	}
-	specs := sqlproject.SpecsOf(cfg)
+	pr, err := sqlproject.Load(sqlproject.Options{Root: cfg.Dir, Storage: cfg.Storage, Checkpoints: cfg.Checkpoints, Opener: open}, specs)
+	if err != nil {
+		return nil, err
+	}
 	deployments := make(map[string]sqlproject.Spec)
 	for i, sp := range pr.Pipelines {
 		cp := cfg.Pipelines[i]
-		t, err := Trigger(cp.Trigger)
+		effective, err := cfg.Effective(cp, store.get(cp.Name))
+		if err != nil {
+			return nil, err
+		}
+		t, err := Trigger(effective.Trigger)
 		if err != nil {
 			return nil, fmt.Errorf("pipeline %s: %w", cp.Name, err)
 		}
-		o = append(o, Pipeline(sp, t, schedule.Origin("sql", originPath(cfg.Dir, cp)), schedule.Freshness(cp.Freshness)))
+		o = append(o, Pipeline(sp, t, schedule.Origin("sql", originPath(cfg.Dir, cp)), schedule.Freshness(cp.Freshness),
+			schedule.Compute(specs[i].Compute)))
 		// A Go pipeline or a different file layout cannot be rebuilt from
 		// the editor's single SQL file. Once triggers cannot be replaced.
 		if cp.Trigger.Kind != config.TriggerOnce && len(sp.Files) == 1 &&
@@ -59,7 +88,12 @@ func FromConfig(cfg *config.Config, opts ...Option) (*Server, error) {
 			deployments[cp.Name] = spec
 		}
 	}
-	o = append(o, Project(cfg.Dir), ServiceOptions(schedule.ValidateFreshnessOnReplace()))
+	var pools []schedule.Option
+	for _, pool := range cfg.Pools() {
+		pools = append(pools, schedule.ComputePool(pool.Name, pool.MaxConcurrentUpdates))
+	}
+	o = append(o, Project(cfg.Dir), ServiceOptions(append(pools, schedule.ValidateFreshnessOnReplace())...),
+		withSettings(store))
 	srv := New(append(o, opts...)...)
 	srv.cfg.engineLimit = cfg.MemoryLimit
 	for _, err := range srv.addErrs {
@@ -74,14 +108,22 @@ func FromConfig(cfg *config.Config, opts ...Option) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The settings API rebuilds SQL pipelines the way they were built here,
+	// so it may only when the server kept the config's locations.
 	if srv.cfg.project == cfg.Dir && srv.cfg.storage == cfg.Storage && srv.svc.Checkpoints() == cfg.Checkpoints {
 		srv.cfg.deployments = deployments
+		srv.cfg.source = cfg
 		if cfg.FolderDiscovery() {
 			snapshot := *cfg
 			srv.cfg.discovery = &snapshot
 		}
 	}
 	return srv, nil
+}
+
+// withSettings gives the server the settings FromConfig read.
+func withSettings(store *settingsStore) Option {
+	return func(cfg *serverConfig) { cfg.settings = store }
 }
 
 // ConfigOptions returns the server options for the settings of a config,

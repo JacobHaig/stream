@@ -67,6 +67,11 @@ type Server struct {
 
 	editor editorHub
 
+	// settings are the saved pipeline settings; settingsMu serializes
+	// changes to them and the runs with their own settings.
+	settings   *settingsStore
+	settingsMu sync.Mutex
+
 	// lineageWritten is the lineage snapshots this process has already
 	// put in the lake, keyed by pipeline, table and fingerprint, so a
 	// catalog tick that changes nothing costs no reads. Only the catalog
@@ -111,6 +116,15 @@ type serverConfig struct {
 	deployments map[string]sqlproject.Spec
 	engineLimit int64
 	discovery   *config.Config
+	// source is the config of the SQL pipelines whose settings the
+	// settings API can change (FromConfig); nil for other servers.
+	source *config.Config
+	// settings are the saved settings, read by FromConfig; New makes an
+	// empty store for other servers.
+	settings *settingsStore
+	// declaredTriggers are the triggers the pipelines were added with,
+	// before saved settings: what "reset" goes back to.
+	declaredTriggers map[string]schedule.Trigger
 }
 
 type pipelineSpec struct {
@@ -240,7 +254,14 @@ func New(opts ...Option) *Server {
 			cfg.version = bi.Main.Version
 		}
 	}
-	s := &Server{cfg: cfg, tables: map[string]tableSample{}}
+	if cfg.settings == nil {
+		cfg.settings = newSettingsStore(cfg.checkpoints)
+	}
+	cfg.declaredTriggers = map[string]schedule.Trigger{}
+	for _, spec := range cfg.pipelines {
+		cfg.declaredTriggers[spec.p.Name()] = spec.t
+	}
+	s := &Server{cfg: cfg, tables: map[string]tableSample{}, settings: cfg.settings}
 	s.taps = engine.NewTaps()
 	s.met = observe.NewMetrics()
 	s.rec = observe.NewRecorder(observe.WithMetrics(s.met), observe.Persist(cfg.checkpoints),
@@ -375,6 +396,9 @@ func (s *Server) RunService(ctx context.Context) error {
 	s.mu.Lock()
 	s.started = time.Now()
 	s.mu.Unlock()
+	if err := s.applySavedSettings(ctx); err != nil {
+		return err
+	}
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var wg sync.WaitGroup

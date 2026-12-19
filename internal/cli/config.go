@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"github.com/uhstray-io/stream/internal/nodemem"
 	"github.com/uhstray-io/stream/internal/sqlproject"
 	"github.com/uhstray-io/stream/server"
+	"github.com/uhstray-io/stream/storage"
 )
 
 // A missing flag inherits memory_limit. An explicit zero turns it off.
@@ -99,7 +101,31 @@ func loadProjectConfig(arg string, o loadOptions) (*project, error) {
 			return nil, err
 		}
 	}
-	specs := sqlproject.SpecsOf(cfg)
+	layers := map[string]config.Overrides{}
+	if err := cfg.CheckOverrides(o.overrides); err != nil {
+		return nil, fmt.Errorf("flags: %w", err)
+	}
+	var saved map[string]config.Overrides
+	if o.saved {
+		names := make([]string, len(cfg.Pipelines))
+		for i, pipeline := range cfg.Pipelines {
+			names[i] = pipeline.Name
+		}
+		ctx := context.Background()
+		if open := server.S3Opener(cfg); open != nil {
+			ctx = storage.WithOpener(ctx, open)
+		}
+		if saved, err = server.SavedSettings(ctx, checkpoints, names); err != nil {
+			return nil, err
+		}
+	}
+	for _, pipeline := range cfg.Pipelines {
+		layers[pipeline.Name] = saved[pipeline.Name].On(o.overrides)
+	}
+	specs, err := sqlproject.SpecsOf(cfg, layers)
+	if err != nil {
+		return nil, err
+	}
 	dirs := make([]string, len(cfg.Pipelines))
 	for i, p := range cfg.Pipelines {
 		if o.parallelism > 0 {
@@ -122,7 +148,11 @@ func loadProjectConfig(arg string, o loadOptions) (*project, error) {
 	out := fromSQLProject(sp, dirs)
 	out.retention = cfg.History.Retention
 	for i, pipeline := range out.pipelines {
-		pipeline.trigger, pipeline.fresh = cfg.Pipelines[i].Trigger, cfg.Pipelines[i].Freshness
+		effective, err := cfg.Effective(cfg.Pipelines[i], layers[cfg.Pipelines[i].Name])
+		if err != nil {
+			return nil, err
+		}
+		pipeline.trigger, pipeline.fresh = effective.Trigger, cfg.Pipelines[i].Freshness
 	}
 	out.memoryLimit = cfg.MemoryLimit
 	return out, nil

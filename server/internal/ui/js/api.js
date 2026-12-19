@@ -32,7 +32,7 @@ export function onUnauthorized(fn) { unauthorized = fn; }
 function denied() { setToken(''); if (unauthorized) unauthorized(); }
 
 export class APIError extends Error {
-  constructor(status, msg, path) { super(msg); this.status = status; this.path = path; }
+  constructor(status, msg, path, body) { super(msg); this.status = status; this.path = path; this.body = body; }
 }
 
 // fixturePath maps an API path to the recorded file: the URL tree is mirrored
@@ -93,7 +93,12 @@ async function read(path, signal) {
   return data;
 }
 
-export async function post(path, body, { signal } = {}) {
+export async function post(path, body, { signal } = {}) { return send('POST', path, body, { signal }); }
+
+// send makes a control request. A refusal that explains itself in JSON
+// (such as a settings change that needs a full refresh) keeps that body
+// on the error.
+export async function send(method, path, body, { signal } = {}) {
   if (FIXTURES) {
     await new Promise((r) => setTimeout(r, 300));
     return { ok: true, fixture: true };
@@ -101,12 +106,12 @@ export async function post(path, body, { signal } = {}) {
   const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
   const tk = token();
   if (tk) headers.Authorization = 'Bearer ' + tk;
-  const res = await fetch(path, { method: 'POST', headers, signal, body: body ? JSON.stringify(body) : undefined });
+  const res = await fetch(path, { method, headers, signal, body: body ? JSON.stringify(body) : undefined });
   if (!res.ok) {
-    let msg = res.statusText;
-    try { const j = await res.json(); msg = j.error || j.message || msg; } catch { /* not JSON */ }
+    let msg = res.statusText, json;
+    try { json = await res.json(); msg = json.error || json.message || msg; } catch { /* not JSON */ }
     if (res.status === 401) denied();
-    throw new APIError(res.status, msg, path);
+    throw new APIError(res.status, msg, path, json);
   }
   try { return await res.json(); } catch { return { ok: true }; }
 }
@@ -388,6 +393,22 @@ export async function eventLog({ pipeline: p, limit = 300 } = {}) {
 }
 
 export const control = (name, action) => post(`/api/pipelines/${enc(name)}/${action}`);
+
+// ---- pipeline settings ----------------------------------------------------------
+
+export const settings = (name) => get(`/api/pipelines/${enc(name)}/settings`);
+const settingsQuery = ({ dryRun, fullRefresh } = {}) => {
+  const q = new URLSearchParams();
+  if (dryRun) q.set('dry_run', 'true');
+  if (fullRefresh) q.set('full_refresh', 'true');
+  const text = q.toString();
+  return text ? '?' + text : '';
+};
+// saveSettings replaces the pipeline's saved settings with overrides.
+export const saveSettings = (name, overrides, options) => send('PUT', `/api/pipelines/${enc(name)}/settings${settingsQuery(options)}`, overrides);
+export const resetSettings = (name) => send('DELETE', `/api/pipelines/${enc(name)}/settings`);
+// runWith runs one update with settings of its own (parameters, compute...).
+export const runWith = (name, body) => post(`/api/pipelines/${enc(name)}/run`, body);
 
 // Server facts (name, version, read_only); empty when the server has none.
 export let INFO = {};

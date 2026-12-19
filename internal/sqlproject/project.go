@@ -64,6 +64,12 @@ type Spec struct {
 	// Lineage says whether the pipeline's epochs record which files they
 	// read (stream.CaptureLineage). The zero value leaves it to the engine.
 	Lineage config.Lineage
+	// Parameters are the values of the {{name}} references in the SQL
+	// (see Expand). {{pipeline.name}} is always set.
+	Parameters map[string]string
+	// Compute names the compute pool the pipeline runs in. The loader does
+	// not use it; it is kept for the service that schedules the pipeline.
+	Compute string
 }
 
 // Defaults are pipeline-wide defaults for the tables that do not set their
@@ -133,13 +139,16 @@ func (pr *Project) Opener() storage.Opener { return pr.opener }
 // are the ones of P, with Defaults applied to the plan, so give the
 // Pipeline (not P) to the engine, the scheduler or the server.
 type Pipeline struct {
-	Files    []string          // absolute, in order
-	Src      []string          // the text of each file
-	Tables   []string          // tables it defines, in order
-	At       map[string]string // SQL table -> "file.sql:line"
-	P        *stream.Pipeline
-	Defaults Defaults
-	name     string
+	Files []string // absolute, in order
+	Src   []string // the text of each file, with its parameters expanded
+	// Parameters are the parameters the files refer to, each once, in
+	// the order of their first reference.
+	Parameters []string
+	Tables     []string          // tables it defines, in order
+	At         map[string]string // SQL table -> "file.sql:line"
+	P          *stream.Pipeline
+	Defaults   Defaults
+	name       string
 }
 
 // FromConfig loads the pipelines of a resolved config (see
@@ -148,7 +157,11 @@ func FromConfig(c *config.Config, open storage.Opener, configure func(*stream.Pi
 	if c.Dir == "" {
 		return nil, errors.New("sqlproject: the config is not resolved: use config.Load or config.Discover")
 	}
-	return Load(Options{Root: c.Dir, Storage: c.Storage, Checkpoints: c.Checkpoints, Opener: open, Configure: configure}, SpecsOf(c))
+	specs, err := SpecsOf(c, nil)
+	if err != nil {
+		return nil, err
+	}
+	return Load(Options{Root: c.Dir, Storage: c.Storage, Checkpoints: c.Checkpoints, Opener: open, Configure: configure}, specs)
 }
 
 // SpecsOf returns one spec per pipeline of a config, with every setting a
@@ -156,15 +169,34 @@ func FromConfig(c *config.Config, open storage.Opener, configure func(*stream.Pi
 // copied the settings by itself would drop the next one that is added, and
 // nothing would say so. The trigger and the freshness bound are not here,
 // because the service applies them and not the pipeline.
-func SpecsOf(cfg *config.Config) []Spec {
+//
+// overrides, when given, maps a pipeline name to the overrides applied on
+// top of the file for it (see config.Config.Effective).
+func SpecsOf(cfg *config.Config, overrides map[string]config.Overrides) ([]Spec, error) {
 	specs := make([]Spec, len(cfg.Pipelines))
+	var errs []error
 	for i, declared := range cfg.Pipelines {
-		specs[i] = Spec{Name: declared.Name, Files: declared.Files, Parallelism: declared.Parallelism,
-			Budget: declared.Budget, Lineage: declared.Lineage,
-			Defaults: Defaults{RefreshPolicy: declared.RefreshPolicy, OnViolation: declared.Expectations.OnViolation,
-				SchemaEvolution: declared.SchemaEvolution, Ingestion: declared.Ingestion}}
+		spec, err := SpecOf(cfg, declared, overrides[declared.Name])
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		specs[i] = spec
 	}
-	return specs
+	return specs, errors.Join(errs...)
+}
+
+// SpecOf returns the spec of one pipeline of a config with the layers of
+// overrides applied in order.
+func SpecOf(cfg *config.Config, declared *config.Pipeline, layers ...config.Overrides) (Spec, error) {
+	effective, err := cfg.Effective(declared, layers...)
+	if err != nil {
+		return Spec{}, err
+	}
+	return Spec{Name: effective.Name, Files: effective.Files, Parallelism: effective.Parallelism,
+		Budget: effective.Budget, Lineage: effective.Lineage, Parameters: effective.Parameters, Compute: effective.Compute,
+		Defaults: Defaults{RefreshPolicy: effective.RefreshPolicy, OnViolation: effective.Expectations.OnViolation,
+			SchemaEvolution: effective.SchemaEvolution, Ingestion: effective.Ingestion}}, nil
 }
 
 // Load parses every file and builds one stream.Pipeline per spec. A table
@@ -192,14 +224,29 @@ func Load(o Options, specs []Spec) (*Project, error) {
 			continue
 		}
 		byName[s.Name] = true
+		values := maps.Clone(s.Parameters)
+		if values == nil {
+			values = map[string]string{}
+		}
+		values[PipelineNameParameter] = s.Name
 		for _, path := range sp.Files {
-			src, err := os.ReadFile(path)
+			raw, err := os.ReadFile(path)
 			if err != nil {
 				errs = append(errs, err)
 				continue
 			}
-			sp.Src = append(sp.Src, string(src))
-			f, err := parser.ParseFile(pr.rel(path), string(src))
+			for _, name := range References(string(raw)) {
+				if !slices.Contains(sp.Parameters, name) {
+					sp.Parameters = append(sp.Parameters, name)
+				}
+			}
+			src, err := Expand(pr.rel(path), string(raw), values)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			sp.Src = append(sp.Src, src)
+			f, err := parser.ParseFile(pr.rel(path), src)
 			if err != nil {
 				errs = append(errs, err)
 				continue

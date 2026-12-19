@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/uhstray-io/stream/config"
 	"github.com/uhstray-io/stream/engine"
 	"github.com/uhstray-io/stream/storage"
 )
@@ -62,6 +63,27 @@ Exit status: 0 on success (and after a clean stop), 1 when a pipeline failed.`,
 			fs.IntVar(&o.parallelism, "parallelism", 0, "operators run at once per pipeline (default: number of CPUs)")
 			fs.BoolVar(&o.verbose, "v", false, "verbose: print initial schemas, skipped checks and the engine log")
 			fs.BoolVar(&o.lineage, "lineage", false, lineageUsage)
+			fs.Func("param", "set the parameter {{`NAME`}} of the SQL for this run, as NAME=VALUE; may repeat", func(value string) error {
+				name, text, found := strings.Cut(value, "=")
+				if !found {
+					return fmt.Errorf("want NAME=VALUE, got %q", value)
+				}
+				if err := config.CheckParameterName(name); err != nil {
+					return err
+				}
+				if err := config.CheckParameterValue(text); err != nil {
+					return err
+				}
+				if o.overrides.Parameters == nil {
+					o.overrides.Parameters = map[string]string{}
+				}
+				o.overrides.Parameters[name] = text
+				return nil
+			})
+			fs.Func("compute", "run every pipeline in compute `POOL` of stream.yaml", func(value string) error {
+				o.overrides.Compute = &value
+				return nil
+			})
 			return func(ctx context.Context, env *Env, args []string) error {
 				if len(args) != 1 {
 					return usageError("want one folder or stream.yaml, got %d arguments", len(args))
@@ -91,6 +113,7 @@ type runOptions struct {
 	memoryLimit   memoryLimitFlag
 	verbose       bool
 	lineage       bool
+	overrides     config.Overrides
 }
 
 // continuousFlag is --continuous or --continuous=30s.
@@ -138,7 +161,8 @@ func (f *listFlag) Set(s string) error {
 }
 
 func run(ctx context.Context, env *Env, dir string, o *runOptions) error {
-	pr, err := loadProjectConfig(dir, loadOptions{storage: o.storage, checkpoints: o.checkpoints, parallelism: o.parallelism})
+	pr, err := loadProjectConfig(dir, loadOptions{storage: o.storage, checkpoints: o.checkpoints, parallelism: o.parallelism,
+		overrides: o.overrides, saved: true})
 	if err != nil {
 		printErrors(env, env.Stderr, splitErrors(err))
 		return failed

@@ -61,7 +61,9 @@ func (srv *Server) editorProject() editor.Project {
 func (srv *Server) editorOptions(name string) editor.Options {
 	options := editor.Options{Storage: srv.cfg.storage, Root: srv.cfg.project}
 	if discovery := srv.cfg.discovery; discovery != nil {
-		options.Defaults = editorSpec(&config.Pipeline{Settings: discovery.Defaults}).Defaults
+		if spec, err := sqlproject.SpecOf(discovery, &config.Pipeline{Settings: discovery.Defaults}); err == nil {
+			options.Defaults = spec.Defaults
+		}
 	}
 	for _, spec := range srv.cfg.pipelines {
 		if pipeline, ok := spec.p.(*sqlproject.Pipeline); ok && pipeline.Name() == name {

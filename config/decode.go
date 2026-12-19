@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -213,7 +214,7 @@ func (d *decoder) list(n *node, what string) []string {
 }
 
 func (d *decoder) config(n *node, c *Config) {
-	known := []string{"name", "storage", "checkpoints", "memory_limit", "s3", "server", "history", "log", "freshness", "defaults", "pipelines"}
+	known := []string{"name", "storage", "checkpoints", "memory_limit", "s3", "server", "history", "log", "freshness", "compute", "defaults", "pipelines"}
 	// defaults is decoded first: pipelines inherit it wherever it is.
 	if n.kind == mapNode {
 		if v := n.get("defaults"); v != nil {
@@ -278,11 +279,133 @@ func (d *decoder) config(n *node, c *Config) {
 					}
 				}
 			})
+		case "compute":
+			d.computePools(v, c)
 		case "pipelines":
 			c.discover = false
 			d.pipelines(v, c)
 		}
 	})
+	d.checkPools(n, c)
+}
+
+// computePools decodes the compute key: one mapping per pool, by name.
+func (dec *decoder) computePools(block *node, cfg *Config) {
+	if block.null {
+		return
+	}
+	if block.kind != mapNode {
+		dec.errorf(block, "compute must be a mapping of pool names to pools, not %s", block.describe())
+		return
+	}
+	for i, key := range block.keys {
+		name := key.value
+		if err := CheckPoolName(name); err != nil {
+			dec.errorf(key, "compute: %v", err)
+			continue
+		}
+		what := "compute." + name
+		pool := &ComputePool{Name: name, Line: key.line}
+		dec.mapping(block.vals[i], what, []string{"description", "parallelism", "memory_bound", "max_concurrent_updates"}, func(field string, value *node) {
+			switch field {
+			case "description":
+				dec.str(value, what+"."+field, &pool.Description)
+			case "parallelism":
+				dec.integer(value, what+"."+field, 0, &pool.Parallelism)
+			case "memory_bound":
+				if text, present := dec.scalar(value, what+"."+field); present {
+					size, err := nodemem.ParseBound(text)
+					if err != nil {
+						dec.errorf(value, "%s.%s: %v", what, field, err)
+						return
+					}
+					pool.MemoryBound = size
+				}
+			case "max_concurrent_updates":
+				dec.integer(value, what+"."+field, 0, &pool.MaxConcurrentUpdates)
+			}
+		})
+		cfg.Compute = append(cfg.Compute, pool)
+	}
+}
+
+// checkPools reports a pipeline, or the defaults, that names a compute
+// pool the file does not define.
+func (dec *decoder) checkPools(root *node, cfg *Config) {
+	check := func(place *node, what, name string) {
+		if name != "" && cfg.Pool(name) == nil {
+			dec.errorf(place, "%s.compute: unknown compute pool %q (pools: %s)", what, name, strings.Join(poolNames(cfg), ", "))
+		}
+	}
+	if root.kind == mapNode {
+		if defaults := root.get("defaults"); defaults != nil && defaults.kind == mapNode {
+			if value := defaults.get("compute"); value != nil {
+				check(value, "defaults", cfg.Defaults.Compute)
+			}
+		}
+	}
+	for _, pipeline := range cfg.Pipelines {
+		check(&node{line: pipeline.Line, col: 1}, "pipeline "+pipeline.Name, pipeline.Compute)
+	}
+}
+
+func poolNames(cfg *Config) []string {
+	var names []string
+	for _, pool := range cfg.Pools() {
+		names = append(names, pool.Name)
+	}
+	return names
+}
+
+// CheckPoolName checks the name of a compute pool: letters, digits, "_"
+// and "-", starting with a letter.
+func CheckPoolName(name string) error {
+	if name == "" {
+		return errors.New("a compute pool needs a name")
+	}
+	for i, char := range name {
+		letter := char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z'
+		if !letter && (i == 0 || !(char >= '0' && char <= '9' || char == '_' || char == '-')) {
+			return fmt.Errorf("compute pool name %q must start with a letter and hold only letters, digits, _ and -", name)
+		}
+	}
+	return nil
+}
+
+// parameters decodes a parameters mapping into out, adding to or
+// replacing the values it already holds.
+func (dec *decoder) parameters(block *node, what string, out *map[string]string) {
+	if block.null {
+		return
+	}
+	if block.kind != mapNode {
+		dec.errorf(block, "%s must be a mapping (name: value), not %s", what, block.describe())
+		return
+	}
+	merged := maps.Clone(*out)
+	if merged == nil {
+		merged = map[string]string{}
+	}
+	for i, key := range block.keys {
+		name, value := key.value, block.vals[i]
+		if err := CheckParameterName(name); err != nil {
+			dec.errorf(key, "%s: %v", what, err)
+			continue
+		}
+		text := ""
+		if !value.null {
+			var present bool
+			if text, present = dec.scalar(value, what+"."+name); !present {
+				continue
+			}
+		}
+		if err := CheckParameterValue(text); err != nil {
+			dec.errorf(value, "%s.%s: %v", what, name, err)
+			continue
+		}
+		merged[name] = text
+	}
+	*out = merged
 }
 
 // freshnessBlock decodes a pipeline's (or the defaults') freshness block.
@@ -479,11 +602,19 @@ func (d *decoder) settings(n *node, what string, s *Settings) {
 	d.mapping(n, what, settingKeys, func(key string, v *node) { d.setting(key, v, what, s) })
 }
 
-var settingKeys = []string{"trigger", "parallelism", "refresh_policy", "schema_evolution", "ingestion", "expectations", "budget", "freshness", "lineage"}
+var settingKeys = []string{"compute", "parameters", "trigger", "parallelism", "refresh_policy", "schema_evolution", "ingestion", "expectations", "budget", "freshness", "lineage"}
 
 func (d *decoder) setting(key string, v *node, what string, s *Settings) {
 	what += "." + key
 	switch key {
+	case "compute":
+		if d.str(v, what, &s.Compute); s.Compute != "" {
+			if err := CheckPoolName(s.Compute); err != nil {
+				d.errorf(v, "%s: %v", what, err)
+			}
+		}
+	case "parameters":
+		d.parameters(v, what, &s.Parameters)
 	case "trigger":
 		d.trigger(v, what, &s.Trigger)
 	case "parallelism":
@@ -831,6 +962,8 @@ func checkName(name string) error {
 		return errors.New("the pipeline has no name")
 	case name == "." || name == "..":
 		return fmt.Errorf("%q is not a valid pipeline name", name)
+	case name == SettingsDir:
+		return fmt.Errorf("%q is reserved: saved settings are kept under <checkpoints>/%s", name, SettingsDir)
 	case strings.ContainsAny(name, "/\\"):
 		return fmt.Errorf("pipeline name %q cannot contain / or \\", name)
 	}

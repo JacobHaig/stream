@@ -1,0 +1,30 @@
+/* The pipeline settings page and its dialogs. */
+
+.settings-page .setting-row { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.settings-page .setting-meta { display: flex; align-items: center; gap: var(--space-4); min-height: var(--control-height-sm); }
+.settings-page .param-add .input { width: min(220px, 100%); }
+.settings-page .param-add .input:nth-child(2) { width: min(320px, 100%); }
+
+.source-tag {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 var(--space-4);
+  border: 1px solid var(--border-control); border-radius: var(--radius-pill);
+  font-size: var(--text-2xs); font-weight: var(--weight-medium); color: var(--text-secondary); background: var(--surface-panel);
+}
+.source-tag.source-saved { color: var(--status-running-fg); background: var(--status-running-soft); border-color: var(--status-running-border); }
+.source-tag.source-unsaved { color: var(--status-warning-fg); background: var(--status-warning-soft); border-color: var(--status-warning-border); }
+.source-tag.source-compute { color: var(--status-ok-fg); background: var(--status-ok-soft); border-color: var(--status-ok-border); }
+
+.settings-footer {
+  position: sticky; bottom: 0; z-index: 1; margin-top: var(--space-7);
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-5); flex-wrap: wrap;
+  padding: var(--space-5) var(--space-6); background: var(--surface-panel);
+  border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-lg);
+}
+.settings-footer.dirty { border-color: var(--status-warning-border); }
+
+.settings-dialog { width: min(620px, 94vw); }
+.settings-dialog .stack, .settings-dialog .grid { margin-bottom: var(--space-6); }
+.settings-dialog .change-list { margin: 0 0 var(--space-6); padding-left: var(--space-7); color: var(--text-secondary); }
+.settings-dialog .warn-box { margin-bottom: var(--space-6); }
+.settings-dialog label.row { margin-bottom: var(--space-6); color: var(--text-secondary); }
+.settings-dialog .run-params { max-height: 40vh; overflow-y: auto; }

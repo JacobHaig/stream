@@ -12,6 +12,7 @@ import (
 	"time"
 
 	dyn "github.com/uhstray-io/stream"
+	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/storage"
 )
 
@@ -163,5 +164,42 @@ func TestCheckpointInspectionLeavesLocalStorageAlone(t *testing.T) {
 	}
 	if !info.ModTime().Equal(before) {
 		t.Error("inspection changed the temporary directory")
+	}
+}
+
+// A run under another definition is planned both ways: a filter change
+// recomputes going in and coming back, while a column the run widens is
+// narrowed on the way back, which is breaking.
+func TestPlanRoundTrip(t *testing.T) {
+	lake := newLake(t)
+	lake.drop(`{"id":1,"amount":10}`)
+	lake.mustRun(tiers(lake, ""))
+	compile := func(pipeline *dyn.Pipeline) *plan.Program {
+		t.Helper()
+		prog, err := pipeline.Compile(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return prog
+	}
+	own := compile(tiers(lake, ""))
+
+	forward, backward, err := PlanRoundTrip(t.Context(), lake.ckpt, "tiers", compile(tiers(lake, "amount > 3")), own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if forward[1].Decision != DecisionRecompute || backward[1].Decision != DecisionRecompute || backward[0].Decision != DecisionUnchanged {
+		t.Errorf("filter: forward %+v, backward %+v; want silver recomputed both ways", forward, backward)
+	}
+
+	widened := dyn.NewPipeline("tiers", dyn.Storage(lake.storage))
+	widened.StreamingTable("bronze", widened.ReadFiles("raw", lake.landing, dyn.JSON))
+	widened.StreamingTable("silver", widened.ReadTable("bronze").SelectExpr("id", "amount * 1.5 AS amount"))
+	forward, backward, err = PlanRoundTrip(t.Context(), lake.ckpt, "tiers", compile(widened), own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if forward[1].Decision != DecisionRecompute || backward[1].Decision != DecisionBreaking || !strings.Contains(backward[1].Reason, "amount") {
+		t.Errorf("widen: forward %+v, backward %+v; want silver recomputed going in and breaking coming back", forward, backward)
 	}
 }

@@ -85,7 +85,10 @@ Conventions:
 | `GET /api/inspect/{p}/tap?nodes=&rows=&profiles=` | Server-Sent Events, one frame per epoch, see below |
 | `POST /api/inspect/{p}/preview` | `inspect.Report`: every step of a bounded run that writes nothing |
 | `POST /api/editor/preview` | the same shapes, over the document on the editor's canvas |
-| `POST /api/pipelines/{p}/run` | `ControlResult`: queue an update now (cause `manual`) |
+| `GET /api/pipelines/{p}/settings` | the pipeline's settings: from stream.yaml, saved, and in effect, with the source of each, see below |
+| `PUT /api/pipelines/{p}/settings?dry_run=&full_refresh=` | save settings (a control action); returns what changes, see below |
+| `DELETE /api/pipelines/{p}/settings?dry_run=&full_refresh=` | forget the saved settings, so stream.yaml applies again (a control action) |
+| `POST /api/pipelines/{p}/run` | `ControlResult`: queue an update now (cause `manual`); an optional body runs once with other settings, see below |
 | `POST /api/pipelines/{p}/full-refresh` | `ControlResult`: queue a full refresh (and of its downstreams) |
 | `POST /api/pipelines/{p}/pause` | `ControlResult`: no new updates; a running one finishes |
 | `POST /api/pipelines/{p}/resume` | `ControlResult` |
@@ -104,6 +107,11 @@ The last figure includes space the Go runtime reserved. It does not
 measure physical RAM or process RSS. Optional `memory_limit_bytes` is the
 Go runtime soft target. Optional `engine_limit_bytes` is the configured
 pipeline memory target from the project.
+
+`pools` lists the compute pools (see "Pipeline settings"): `name`,
+`description`, `parallelism`, `memory_bound`, `max_concurrent_updates`
+(0: no limit), `running` (updates that hold a slot now) and `pipelines`.
+The pool `default` is always there.
 
 ## GET /api/info
 
@@ -144,6 +152,12 @@ pipeline memory target from the project.
   ]
 }
 ```
+
+`compute` is the name of the pipeline's compute pool. `run_override` is
+`{"update_id": "3", "reason": "...", "since": "..."}` while the pipeline
+runs the update of a run with its own settings (`POST .../run` with a
+body); it is absent otherwise. The saved settings come back as soon as
+that update ends.
 
 `links[].to.table` is the name of the reading source (for SQL pipelines,
 the table name it reads). `queued` is `{"reason": "...", "since": "..."}`
@@ -844,6 +858,105 @@ full refresh that has not started yet lets the pipelines downstream of it
 go on with their own refresh. `cancel` stops the running update
 between steps; the exactly-once protocol makes the stop safe, and the next
 update continues from the last checkpoint.
+
+## Pipeline settings
+
+The settings of a pipeline come in layers. A later layer wins over an
+earlier one, field by field (parameters key by key):
+
+1. the built-in defaults;
+2. the compute pool: its `parallelism` and `memory_bound` fill the
+   pipeline's when the pipeline does not set them;
+3. `stream.yaml`: `defaults:`, then the pipeline's own entry;
+4. the saved settings, in `<checkpoints>/_settings/<pipeline>.json`.
+   The server writes this file; `stream.yaml` is never changed. `stream
+   run` reads it too;
+5. for one run only: the body of `POST .../run`.
+
+`GET /api/pipelines/{p}/settings`:
+
+```json
+{"pipeline": "shop",
+ "editable": ["trigger", "compute", "parallelism", "refresh_policy", "schema_evolution", "on_violation",
+              "lineage_capture", "ingestion", "parameters"],
+ "file":      {"trigger": {"kind": "on_arrival", "every": "250ms", "settle": "1s"}, "compute": "small",
+               "parallelism": 2, "parameters": {"min_amount": "10", "region": "us"}, "...": "every field"},
+ "saved":     {"trigger": {"kind": "every", "every": "30s"}, "parameters": {"min_amount": "100"}},
+ "effective": {"trigger": {"kind": "every", "every": "30s"}, "compute": "small",
+               "parameters": {"min_amount": "100", "region": "us"}, "...": "every field"},
+ "sources": {"trigger": "saved", "compute": "stream.yaml", "parallelism": "compute", "refresh_policy": "default"},
+ "parameters": [{"name": "min_amount", "value": "100", "file": "10", "saved": "100", "source": "saved", "referenced": true}],
+ "missing": [],
+ "pools": [{"name": "small", "description": "shared laptop cores", "parallelism": 2,
+            "max_concurrent_updates": 2, "running": 0, "pipelines": ["shop"]}],
+ "choices": {"trigger": ["every", "on_arrival", "cron", "continuous", "manual"], "...": "one list per enum field"},
+ "updated_at": "2026-12-18T23:19:24Z"}
+```
+
+`file` is what stream.yaml gives, `saved` the saved layer (only the
+fields it sets), `effective` the result. A source is `default`,
+`stream.yaml`, `compute`, `saved` or `code`. `missing` names the
+parameters the SQL uses that have no value. A pipeline built in Go, or
+one that is not in stream.yaml, can change only `trigger` and `compute`.
+
+`PUT /api/pipelines/{p}/settings` takes the saved layer, all of it
+(fields left out are no longer saved):
+
+```json
+{"trigger": {"kind": "on_arrival", "every": "5s", "settle": "30s"},
+ "compute": "large", "parallelism": 4, "refresh_policy": "new_data_only",
+ "schema_evolution": "rescue", "on_violation": "drop", "lineage_capture": false,
+ "ingestion": {"mode": "permissive", "skip_mode": "file", "chunk_retries": 5,
+               "schema_policy": "evolve", "memory_bound": "256MiB"},
+ "parameters": {"min_amount": "100"}}
+```
+
+The trigger kinds are `every` (`every`), `on_arrival` (`every` is how
+often to look for files, `settle` how long a file must be unchanged),
+`cron` (`cron`, `timezone`), `continuous` and `manual`. `once` cannot be
+saved. The result:
+
+```json
+{"dry_run": false, "definition_changed": true, "trigger_changed": true, "compute_changed": false,
+ "changes": [{"table": "orders", "decision": "recompute", "reason": "definition changed"}],
+ "needs_full_refresh": false, "update_id": "4", "settings": {"...": "as GET"}, "message": "saved"}
+```
+
+A trigger change applies at once. A change to the definition (parameters,
+parallelism, compute, table settings) replaces the running pipeline and
+queues an update; `changes` says what each table will do. With
+`dry_run=true` nothing is saved. A change whose `changes` has a
+`breaking` decision returns 409 unless `full_refresh=true`. A bad value
+returns 400, and so does a parameter name that no SQL file of the
+pipeline uses, unless `stream.yaml` declares it or it is already saved. `DELETE` takes the same query and returns the same result.
+
+`POST /api/pipelines/{p}/run` with a body runs one update with other
+settings:
+
+```json
+{"parameters": {"min_amount": "20"}, "compute": "large", "parallelism": 8, "full_refresh": false, "dry_run": false}
+```
+
+The body takes the fields of the PUT body except `trigger`, plus
+`full_refresh` and `dry_run`. Only that update uses them. The scheduler
+installs the run's definition when the update gets its slots, and puts
+the saved one back as soon as the update ends, whatever its outcome. A
+queued run that is canceled installs nothing. A run whose pipeline got
+another definition while it waited fails without running. The update's
+reason names what changed (`run with parameters min_amount=20`).
+
+A dry run returns the result above without running. When the run changes
+the definition, the result also has `revert_changes`, the decision of each
+table at the update after the run, when the saved definition comes back,
+and `warnings`, such as a table that is computed again from its history
+twice, or rows of the run that stay in a table. A run whose way back is
+`breaking` returns 409 with that result, even with `full_refresh`: change
+the pipeline's settings instead.
+
+The run cannot change which pipelines the pipeline reads or feeds, nor
+add, drop or move a source (a source keeps its progress under its name):
+those return 409. An empty body, or a body with `full_refresh` alone, is
+the plain `run` or `full-refresh` action.
 
 ## Monitoring
 

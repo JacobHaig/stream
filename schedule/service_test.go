@@ -38,18 +38,18 @@ func newLake(t testing.TB) *lake {
 }
 
 // drop writes a JSON Lines file with n rows into the landing folder.
-func (l *lake) drop(t testing.TB, rows int) {
+func (lake *lake) drop(t testing.TB, rows int) {
 	t.Helper()
-	l.n++
+	lake.n++
 	var b strings.Builder
 	for i := range rows {
 		fmt.Fprintf(&b, `{"user_id": %d, "page": "p%d"}`+"\n", i, i%3)
 	}
-	tmp := filepath.Join(l.landing, fmt.Sprintf(".tmp-%03d", l.n))
+	tmp := filepath.Join(lake.landing, fmt.Sprintf(".tmp-%03d", lake.n))
 	if err := os.WriteFile(tmp, []byte(b.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(tmp, filepath.Join(l.landing, fmt.Sprintf("part-%03d.json", l.n))); err != nil {
+	if err := os.Rename(tmp, filepath.Join(lake.landing, fmt.Sprintf("part-%03d.json", lake.n))); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -57,17 +57,17 @@ func (l *lake) drop(t testing.TB, rows int) {
 // ingest reads the landing folder into a streaming table "views". The
 // options go to the folder it reads, such as SettleFor for a writer that
 // appends to a file under its final name.
-func (l *lake) ingest(opts ...stream.ReadOption) *stream.Pipeline {
-	p := stream.NewPipeline("ingest", stream.Storage(l.storage))
-	raw := p.ReadFiles("view_files", l.landing+"/", stream.JSON, opts...)
+func (lake *lake) ingest(opts ...stream.ReadOption) *stream.Pipeline {
+	p := stream.NewPipeline("ingest", stream.Storage(lake.storage))
+	raw := p.ReadFiles("view_files", lake.landing+"/", stream.JSON, opts...)
 	p.StreamingTable("views", raw)
 	return p
 }
 
 // analytics counts views per page from the change feed of "views".
-func (l *lake) analytics() *stream.Pipeline {
-	p := stream.NewPipeline("analytics", stream.Storage(l.storage))
-	feed := p.ReadTableFeed("views_feed", filepath.Join(l.storage, "views"))
+func (lake *lake) analytics() *stream.Pipeline {
+	p := stream.NewPipeline("analytics", stream.Storage(lake.storage))
+	feed := p.ReadTableFeed("views_feed", filepath.Join(lake.storage, "views"))
 	p.MaterializedView("per_page", feed.GroupBy("page").Agg(stream.Count().As("n")))
 	return p
 }
