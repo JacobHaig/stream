@@ -46,12 +46,23 @@ type LogSource struct {
 	marking sync.Mutex
 	woken   map[string]bool
 
-	reading sync.Mutex
-	readers map[string]*engine.EventReader
-	names   []string
+	// registry guards readers and names. Each log has its own lock, so
+	// that pipelines whose updates end together read their own logs at the
+	// same time rather than one after another.
+	registry sync.Mutex
+	readers  map[string]*followedLog
+	names    []string
 	// dropped is the unreadable-line count already counted per pipeline,
 	// so that the metric counts each line once.
-	dropped map[string]int64
+	counting sync.Mutex
+	dropped  map[string]int64
+}
+
+// followedLog is the reader of one pipeline's log. An EventReader is not
+// safe for concurrent use, so one read of it runs at a time.
+type followedLog struct {
+	reading sync.Mutex
+	reader  *engine.EventReader
 }
 
 // LogSourceOption configures a LogSource.
@@ -75,7 +86,7 @@ func SourceMetrics(metrics *Metrics) LogSourceOption {
 func NewLogSource(rec *Recorder, checkpointsURL string, opts ...LogSourceOption) *LogSource {
 	source := &LogSource{recorder: rec, checkpoints: checkpointsURL, poll: time.Second, log: rec.log,
 		metrics: rec.metrics, wake: make(chan struct{}, 1), woken: map[string]bool{},
-		readers: map[string]*engine.EventReader{}, dropped: map[string]int64{}}
+		readers: map[string]*followedLog{}, dropped: map[string]int64{}}
 	for _, opt := range opts {
 		opt(source)
 	}
@@ -100,12 +111,12 @@ func (source *LogSource) Add(ctx context.Context, pipeline string) error {
 		source.log.Info("observe: the stored history of this pipeline does not say how far it read the event log; following the log from here on",
 			"pipeline", pipeline)
 	}
-	source.reading.Lock()
-	defer source.reading.Unlock()
+	source.registry.Lock()
+	defer source.registry.Unlock()
 	if _, ok := source.readers[pipeline]; !ok {
 		source.names = append(source.names, pipeline)
 	}
-	source.readers[pipeline] = reader
+	source.readers[pipeline] = &followedLog{reader: reader}
 	return nil
 }
 
@@ -113,9 +124,9 @@ func (source *LogSource) Add(ctx context.Context, pipeline string) error {
 // that has just made the engine write (a shutdown, a start) calls it to
 // put the model in step with the log before it looks at the model.
 func (source *LogSource) Sync(ctx context.Context) error {
-	source.reading.Lock()
+	source.registry.Lock()
 	names := slices.Clone(source.names)
-	source.reading.Unlock()
+	source.registry.Unlock()
 	return source.SyncPipeline(ctx, names...)
 }
 
@@ -134,28 +145,31 @@ func (source *LogSource) SyncPipeline(ctx context.Context, names ...string) erro
 // read reads the logs of the named pipelines and returns the error of each
 // whose read failed.
 func (source *LogSource) read(ctx context.Context, names []string) (failed map[string]error) {
-	source.reading.Lock()
-	defer source.reading.Unlock()
 	ctx = source.withOpener(ctx)
 	for _, name := range names {
-		reader := source.readers[name]
-		if reader == nil {
+		source.registry.Lock()
+		followed := source.readers[name]
+		source.registry.Unlock()
+		if followed == nil {
 			continue
 		}
-		err := reader.Read(ctx, func(event engine.Event, position engine.EventPosition) {
+		followed.reading.Lock()
+		err := followed.reader.Read(ctx, func(event engine.Event, position engine.EventPosition) {
 			// The log of a pipeline holds that pipeline's events; an old
 			// file that does not name it would otherwise open a pipeline
 			// with an empty name.
 			event.Pipeline = name
 			source.recorder.HandleAt(event, position)
 		})
+		total := followed.reader.Dropped()
+		followed.reading.Unlock()
 		if err != nil {
 			if failed == nil {
 				failed = map[string]error{}
 			}
 			failed[name] = err
 		}
-		source.countDropped(name, reader)
+		source.countDropped(name, total)
 	}
 	return failed
 }
@@ -213,8 +227,10 @@ func (source *LogSource) Follow(ctx context.Context) {
 }
 
 // countDropped reports the lines a reader could not decode.
-func (source *LogSource) countDropped(pipeline string, reader *engine.EventReader) {
-	total := reader.Dropped()
+// total is what the pipeline's reader has dropped so far.
+func (source *LogSource) countDropped(pipeline string, total int64) {
+	source.counting.Lock()
+	defer source.counting.Unlock()
 	seen := source.dropped[pipeline]
 	if total == seen {
 		return
@@ -228,11 +244,14 @@ func (source *LogSource) countDropped(pipeline string, reader *engine.EventReade
 // Dropped counts the event-log lines the source could not decode, over
 // every pipeline it reads.
 func (source *LogSource) Dropped() int64 {
-	source.reading.Lock()
-	defer source.reading.Unlock()
+	source.registry.Lock()
+	followed := slices.Collect(maps.Values(source.readers))
+	source.registry.Unlock()
 	var total int64
-	for _, reader := range source.readers {
-		total += reader.Dropped()
+	for _, one := range followed {
+		one.reading.Lock()
+		total += one.reader.Dropped()
+		one.reading.Unlock()
 	}
 	return total
 }
