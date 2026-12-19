@@ -23,7 +23,7 @@
   "gomemlimit": "",
   "scratch": "/var/folders/2w/hlm8sbsj5ps4w96_w79lvr1h0000gn/T/",
   "scratch_free_bytes": 269649719296,
-  "largest_finished": 0,
-  "stopped_by": "",
-  "finished": ""
+  "largest_finished": 1000,
+  "stopped_by": "every size finished",
+  "finished": "2026-12-19T01:53:08Z"
 }

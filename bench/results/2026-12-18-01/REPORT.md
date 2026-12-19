@@ -72,13 +72,37 @@ Shared folder listing did not limit this run. The step-4 change (one
 listing for each compatible source in each cycle) is not the next thing
 to test.
 
+## Candidate 1: read only the event logs that changed
+
+Commit `7ff1161`. The engine's flush hook names the pipeline that wrote,
+and every write to a log is followed by it. The service now reads only
+the woken logs. After an update it reads only that pipeline's log.
+
+Five alternating runs of each build at 1,000 pipelines, shared folder,
+10s trigger, 6 idle intervals, no restart. Baseline `6f2b3ad`. Raw data in
+`ab-event-log/`. The load average was between 3 and 12.
+
+| Measure | Baseline, median [range] | Candidate, median [range] | Verdict |
+|---|---|---|---|
+| Idle CPU, cores | 0.87 [0.82–0.89] | 0.20 [0.13–0.29] | 4.4x less |
+| CPU per check | 9.7 ms [8.2–10.5] | 2.0 ms [1.3–2.9] | 4.9x less |
+| Checkpoint listings per second | 11,400 [1,100–16,900] | 100 [100–100] | 114x fewer |
+| Checks done / asked | 90% [84–100] | 100% [100–100] | all checks run |
+| Oldest check at end of window | 9.9 s [9.7–10.0] | 6.5 s [5.1–8.8] | better |
+| First commits | 15.0 s [14.9–24.5] | 15.7 s [15.0–18.0] | no difference |
+| Arrival p50 | 8.4 s [7.4–16.1] | 13.4 s [11.3–15.0] | inconclusive (ranges overlap) |
+| Arrival p99 | 11.9 s [9.8–16.7] | 15.1 s [13.1–16.7] | inconclusive (ranges overlap) |
+| Peak RSS | 301 MiB [263–304] | 319 MiB [268–396] | no difference |
+
+The idle cost no longer grows with the event logs. The first commits and
+the arrival latency did not improve. 1,000 updates still take about 15s
+to finish, about 15 ms each, so something serializes the updates. That is
+the next limiter to find.
+
 ## Next steps
 
-- Profile the idle 1,000 size, to confirm that the event-log reads use
-  most of the idle CPU.
-- Test a candidate that reads only the logs of pipelines that wrote
-  since the last read. Measure it with five alternating runs on a quiet
-  machine.
+- Profile the first commits of 1,000 pipelines, to find what runs the
+  updates one at a time.
 - Test a default limit on concurrent updates, and make sure the lease
   renewal cannot be delayed by other checkpoint work.
 - Then run the separate-folder control and experiment 02
