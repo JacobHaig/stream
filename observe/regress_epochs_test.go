@@ -31,10 +31,21 @@ func feed(r *Recorder, epochs int) time.Duration {
 }
 
 func TestReviewManyEpochsQuadratic(t *testing.T) {
-	small := feed(NewRecorder(), 250)
-	big := feed(NewRecorder(), 2000)
-	u, _ := func() (Update, bool) { r := NewRecorder(); feed(r, 300); return r.Last("p") }()
-	t.Logf("250 epochs: %s, 2000 epochs: %s (ratio %.1f, linear would be 8); spans kept for 300 epochs: %d", small, big, float64(big)/float64(small), len(u.Spans))
+	// One timing of a short run is noisy when the machine is busy (other
+	// test packages run at the same time). The fastest of several runs is
+	// close to the real cost; quadratic cost gives a ratio near 64, linear
+	// cost near 8.
+	fastest := func(epochs int) time.Duration {
+		best := feed(NewRecorder(), epochs)
+		for range 4 {
+			best = min(best, feed(NewRecorder(), epochs))
+		}
+		return best
+	}
+	small := fastest(250)
+	big := fastest(2000)
+	last, _ := func() (Update, bool) { recorder := NewRecorder(); feed(recorder, 300); return recorder.Last("p") }()
+	t.Logf("250 epochs: %s, 2000 epochs: %s (ratio %.1f, linear would be 8); spans kept for 300 epochs: %d", small, big, float64(big)/float64(small), len(last.Spans))
 	if float64(big)/float64(small) > 20 {
 		t.Errorf("recording cost is superlinear in epochs per update: 8x epochs took %.0fx time", float64(big)/float64(small))
 	}
