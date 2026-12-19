@@ -562,7 +562,7 @@ func (s *Service) Run(ctx context.Context) error {
 	// Take the lease first so a second service cannot close a live run.
 	events := observe.NewLogSource(s.rec, s.cfg.checkpoints)
 	opts := append([]engine.Option{engine.Logger(s.cfg.log),
-		engine.OnEvent(s.handleEvent), engine.OnEventsFlushed(func(string) { events.Wake() })}, s.cfg.engineOpts...)
+		engine.OnEvent(s.handleEvent), engine.OnEventsFlushed(events.Wake)}, s.cfg.engineOpts...)
 	// The engine must lease the location whose history we read.
 	eng := engine.New(append(opts, engine.Checkpoints(s.cfg.checkpoints))...)
 	for _, p := range pipes {
@@ -1180,7 +1180,7 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 	// reading the log now puts the model in step with the update that
 	// just ended. Without it the next update of this pipeline could open
 	// while the model still shows the last one running.
-	s.syncEvents(hard)
+	s.syncEvents(hard, p.name)
 	// The engine may stop before it starts the update (a bad definition,
 	// a refresh it cannot do, a cancel while waiting).
 	s.release(p)
@@ -1406,10 +1406,13 @@ func (service *Service) describeLate(pipeline *pipe) {
 	}
 }
 
-// syncEvents reads what the event log holds now into the run model, so
-// that a caller about to look at the model sees the update that just
-// ended. A read that fails is logged: the following loop tries again.
-func (service *Service) syncEvents(ctx context.Context) {
+// syncEvents reads what a pipeline's event log holds now into the run
+// model, so that a caller about to look at the model sees the update that
+// just ended. It reads that pipeline's log alone: reading every log after
+// every update made a service's work grow with the square of its
+// pipelines. A read that fails is logged: the engine's flush already woke
+// the reader for this log, and it tries again.
+func (service *Service) syncEvents(ctx context.Context, pipeline string) {
 	service.mu.Lock()
 	events := service.events
 	service.mu.Unlock()
@@ -1418,8 +1421,8 @@ func (service *Service) syncEvents(ctx context.Context) {
 	}
 	read, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	if err := events.Sync(read); err != nil {
-		service.cfg.log.Warn("schedule: read the event log", "error", err)
+	if err := events.SyncPipeline(read, pipeline); err != nil {
+		service.cfg.log.Warn("schedule: read the event log", "pipeline", pipeline, "error", err)
 	}
 }
 

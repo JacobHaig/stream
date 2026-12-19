@@ -139,7 +139,7 @@ func (service *Service) Create(ctx context.Context, name string, trigger Trigger
 	if err := events.Add(load, name); err != nil {
 		service.cfg.log.Warn("schedule: open the event log", "pipeline", name, "error", err)
 	}
-	if err := events.Sync(load); err != nil {
+	if err := events.SyncPipeline(load, name); err != nil {
 		service.cfg.log.Warn("schedule: read the event log", "error", err)
 	}
 	service.rec.CloseInterrupted("the service stopped before this update finished", name)
