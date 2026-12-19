@@ -5,11 +5,13 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	stream "github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/engine"
+	"github.com/uhstray-io/stream/freshness"
 	"github.com/uhstray-io/stream/observe"
 	"github.com/uhstray-io/stream/schedule"
 )
@@ -62,7 +64,7 @@ func TestComputePoolLimitsItsUpdates(t *testing.T) {
 	if finished < 3 {
 		t.Fatalf("only %d updates ran", finished)
 	}
-	if err := harness.svc.SetCompute("three", "wide"); err != nil {
+	if _, err := harness.svc.Change(t.Context(), "three", schedule.Change{Compute: "wide"}); err != nil {
 		t.Fatal(err)
 	}
 	if snapshot, _ := harness.svc.Snapshot("three"); snapshot.Compute != "wide" {
@@ -90,8 +92,8 @@ func TestComputePoolRunningCount(t *testing.T) {
 	}
 }
 
-// SetTrigger changes when a running pipeline checks its sources.
-func TestSetTrigger(t *testing.T) {
+// A trigger change applies to a running pipeline at once.
+func TestChangeTrigger(t *testing.T) {
 	lake := newLake(t)
 	lake.drop(t, 2)
 	harness := start(t, lake, func(ctx context.Context, service *schedule.Service) {
@@ -106,17 +108,17 @@ func TestSetTrigger(t *testing.T) {
 			t.Fatal("a manual pipeline ran on new data")
 		}
 	}
-	if err := harness.svc.SetTrigger("ingest", schedule.Every(20*time.Millisecond)); err != nil {
+	if _, err := harness.svc.Change(t.Context(), "ingest", schedule.Change{Trigger: new(schedule.Every(20 * time.Millisecond))}); err != nil {
 		t.Fatal(err)
 	}
 	harness.waitUpdate("ingest", func(update *observe.Update) bool { return update.Cause == observe.CauseNewData && update.Rows == 3 }, "an update on new data")
 	if snapshot, _ := harness.svc.Snapshot("ingest"); snapshot.Trigger.Kind != "every" || snapshot.Trigger.Every != "20ms" {
 		t.Fatalf("trigger: %+v", snapshot.Trigger)
 	}
-	if err := harness.svc.SetTrigger("ingest", schedule.Once()); err == nil {
+	if _, err := harness.svc.Change(t.Context(), "ingest", schedule.Change{Trigger: new(schedule.Once())}); err == nil {
 		t.Fatal("a once trigger was set on a running pipeline")
 	}
-	if err := harness.svc.SetTrigger("nowhere", schedule.Manual()); err == nil {
+	if _, err := harness.svc.Change(t.Context(), "nowhere", schedule.Change{Trigger: new(schedule.Manual())}); err == nil {
 		t.Fatal("an unknown pipeline took a trigger")
 	}
 }
@@ -226,5 +228,248 @@ func TestCanceledRunWithInstallsNothing(t *testing.T) {
 	snapshot, _ := harness.svc.Snapshot("ingest")
 	if current, _ := harness.svc.Pipeline("ingest"); snapshot.RunOverride != nil || current != own {
 		t.Fatalf("after the cancel: override %+v, own definition %v", snapshot.RunOverride, current == own)
+	}
+}
+
+// strict is the copier of name that fails its update on any row with a
+// user_id of 100 or less: the definition of a run that fails.
+func strict(lake *lake, name string) func() (engine.Pipeline, error) {
+	return func() (engine.Pipeline, error) {
+		pipeline := stream.NewPipeline(name, stream.Storage(lake.storage))
+		pipeline.StreamingTable(name+"_rows", pipeline.ReadFiles(name+"_files", lake.landing+"/", stream.JSON),
+			stream.Expect("big_users", "user_id > 100", stream.Fail))
+		return pipeline, nil
+	}
+}
+
+// A run with its own definition that fails puts the pipeline's own back
+// too, and the next update runs the pipeline's own definition.
+func TestFailedRunWithPutsTheOwnDefinitionBack(t *testing.T) {
+	lake := newLake(t)
+	lake.drop(t, 2)
+	harness := start(t, lake, func(ctx context.Context, service *schedule.Service) {
+		mustAdd(t, ctx, service, lake.copier("ingest"), schedule.Manual())
+	})
+	own, _ := harness.svc.Pipeline("ingest")
+	var id int64
+	waitFor(t, "the run to be taken", func() bool {
+		var err error
+		id, err = harness.svc.RunWith(t.Context(), "ingest", schedule.RunOptions{Reason: "strict", Settings: "run-settings"}, strict(lake, "ingest"))
+		return err == nil
+	})
+	run := harness.waitUpdate("ingest", func(update *observe.Update) bool { return update.ID == id && update.Ended != nil }, "the failing run")
+	if run.State != observe.UpdateFailed || run.SettingsHash != "run-settings" {
+		t.Fatalf("the run: %+v", run.Summary())
+	}
+	waitFor(t, "the own definition to be back", func() bool {
+		snapshot, _ := harness.svc.Snapshot("ingest")
+		current, _ := harness.svc.Pipeline("ingest")
+		return snapshot.RunOverride == nil && current == own
+	})
+	waitFor(t, "a run to be taken", func() bool { return harness.svc.RunNow("ingest") == nil })
+	harness.waitUpdate("ingest", func(update *observe.Update) bool {
+		return update.ID > id && update.State == observe.UpdateCompleted && update.Rows == 2
+	}, "an update of the own definition")
+}
+
+// A pause does not hold a run a person asked for, with or without its own
+// settings: the run goes on, its definition is put back after it, and the
+// pipeline stays paused.
+func TestPauseWhileRunWithIsQueued(t *testing.T) {
+	lake := newLake(t)
+	lake.drop(t, 2)
+	harness := start(t, lake, func(ctx context.Context, service *schedule.Service) {
+		mustAdd(t, ctx, service, lake.copier("ingest"), schedule.Every(20*time.Millisecond))
+	})
+	harness.waitUpdate("ingest", func(update *observe.Update) bool { return update.State == observe.UpdateCompleted }, "the first update")
+	own, _ := harness.svc.Pipeline("ingest")
+	var id int64
+	waitFor(t, "the run to be taken", func() bool {
+		var err error
+		id, err = harness.svc.RunWith(t.Context(), "ingest", schedule.RunOptions{Reason: "only known users"}, filtered(lake, "ingest"))
+		return err == nil
+	})
+	if err := harness.svc.Pause("ingest"); err != nil {
+		t.Fatal(err)
+	}
+	run := harness.waitUpdate("ingest", func(update *observe.Update) bool { return update.ID == id && update.Ended != nil }, "the run")
+	if run.State != observe.UpdateCompleted {
+		t.Fatalf("the run: %+v", run.Summary())
+	}
+	waitFor(t, "the own definition to be back", func() bool {
+		snapshot, _ := harness.svc.Snapshot("ingest")
+		current, _ := harness.svc.Pipeline("ingest")
+		return snapshot.RunOverride == nil && current == own && snapshot.Paused
+	})
+	lake.drop(t, 3)
+	time.Sleep(150 * time.Millisecond)
+	for _, update := range harness.updates("ingest") {
+		if update.ID > id {
+			t.Fatalf("a paused pipeline ran update %d", update.ID)
+		}
+	}
+}
+
+// deferred is the copier of name whose table batches its upstream changes
+// every 5 minutes: its freshness mode takes the triggering over.
+func deferred(lake *lake, name string) *stream.Pipeline {
+	pipeline := stream.NewPipeline(name, stream.Storage(lake.storage))
+	pipeline.StreamingTable(name+"_rows", pipeline.ReadFiles(name+"_files", lake.landing+"/", stream.JSON),
+		stream.Property(freshness.PropMode, "deferred"), stream.Property(freshness.PropEvery, "5m"))
+	return pipeline
+}
+
+// A change whose definition the engine refuses changes nothing, not even
+// the trigger it came with. The configured trigger is the one the
+// pipeline was given, not the one its freshness mode set: once a later
+// definition drops the freshness mode, the pipeline runs on the trigger it
+// was given (S2).
+func TestFailedChangeKeepsTheConfiguredTrigger(t *testing.T) {
+	lake := newLake(t)
+	lake.drop(t, 1)
+	harness := start(t, lake, func(ctx context.Context, service *schedule.Service) {
+		mustAdd(t, ctx, service, deferred(lake, "ingest"), schedule.Manual())
+	})
+	if trigger, _ := harness.svc.Trigger("ingest"); trigger.String() != "every 5m0s" {
+		t.Fatalf("the freshness mode did not set the trigger: %s", trigger)
+	}
+	broken := stream.NewPipeline("ingest", stream.Storage(lake.storage))
+	broken.StreamingTable("ingest_rows", broken.ReadFiles("ingest_files", lake.landing+"/", stream.JSON).Where("missing_column > 1"))
+	var err error
+	waitFor(t, "the change to be refused", func() bool {
+		_, err = harness.svc.Change(t.Context(), "ingest", schedule.Change{Trigger: new(schedule.Every(time.Hour)), Definition: broken})
+		return !errors.Is(err, schedule.ErrBusy)
+	})
+	if err == nil || !strings.Contains(err.Error(), "missing_column") {
+		t.Fatalf("the broken change: %v", err)
+	}
+	if trigger, _ := harness.svc.Trigger("ingest"); trigger.String() != "every 5m0s" {
+		t.Fatalf("a refused change moved the trigger to %s", trigger)
+	}
+	waitFor(t, "the plain definition", func() bool {
+		_, err = harness.svc.Change(t.Context(), "ingest", schedule.Change{Definition: lake.copier("ingest")})
+		return !errors.Is(err, schedule.ErrBusy)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if trigger, _ := harness.svc.Trigger("ingest"); trigger.String() != "manual" {
+		t.Fatalf("without the freshness mode the trigger is %s, want the configured manual", trigger)
+	}
+}
+
+// A change that fails to commit leaves everything as it was: the engine
+// takes the old definition back and no update is queued.
+func TestChangeCommitFailureChangesNothing(t *testing.T) {
+	lake := newLake(t)
+	lake.drop(t, 2)
+	harness := start(t, lake, func(ctx context.Context, service *schedule.Service) {
+		mustAdd(t, ctx, service, lake.copier("ingest"), schedule.Manual())
+	})
+	own, _ := harness.svc.Pipeline("ingest")
+	full := errors.New("disk full")
+	next, _ := filtered(lake, "ingest")()
+	var err error
+	waitFor(t, "the change to be tried", func() bool {
+		_, err = harness.svc.Change(t.Context(), "ingest", schedule.Change{Definition: next, Trigger: new(schedule.Every(time.Hour)),
+			Compute: "other", Settings: "next", Commit: func() error { return full }})
+		return !errors.Is(err, schedule.ErrBusy)
+	})
+	if !errors.Is(err, full) {
+		t.Fatalf("err = %v", err)
+	}
+	snapshot, _ := harness.svc.Snapshot("ingest")
+	current, _ := harness.svc.Pipeline("ingest")
+	if current != own || snapshot.Trigger.Kind != "manual" || snapshot.Compute != schedule.DefaultPool || snapshot.SettingsHash != "" ||
+		snapshot.Queued != nil || len(harness.updates("ingest")) != 0 {
+		t.Fatalf("a failed commit changed the pipeline: %+v", snapshot)
+	}
+	// The engine runs the old definition: both rows.
+	waitFor(t, "a run to be taken", func() bool { return harness.svc.RunNow("ingest") == nil })
+	update := harness.waitUpdate("ingest", func(update *observe.Update) bool { return update.Ended != nil }, "an update")
+	if update.State != observe.UpdateCompleted || update.Rows != 2 {
+		t.Fatalf("after a failed commit: %+v", update.Summary())
+	}
+}
+
+// A change of definition with Wait gets a pipeline whose input never
+// stops: the update that runs ends at an epoch boundary for it. The
+// updates after the change record its settings.
+func TestChangeWaitsForTheIdlePoint(t *testing.T) {
+	lake := newLake(t)
+	lake.drop(t, 1)
+	harness := start(t, lake, func(ctx context.Context, service *schedule.Service) {
+		mustAdd(t, ctx, service, lake.copier("ingest"), schedule.Continuous())
+	})
+	stop := make(chan struct{})
+	dropped := make(chan struct{})
+	go func() {
+		defer close(dropped)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(5 * time.Millisecond):
+				lake.drop(t, 1)
+			}
+		}
+	}()
+	stopped := sync.OnceFunc(func() { close(stop); <-dropped })
+	defer stopped()
+	next, _ := filtered(lake, "ingest")()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	committed := false
+	id, err := harness.svc.Change(ctx, "ingest", schedule.Change{Definition: next, Settings: "filtered", Wait: true,
+		Commit: func() error {
+			if snapshot, _ := harness.svc.Snapshot("ingest"); snapshot.State == observe.PipelineRunning {
+				t.Error("the commit ran while an update ran")
+			}
+			committed = true
+			return nil
+		}})
+	if err != nil || id == 0 || !committed {
+		t.Fatalf("Change = %d, %v (committed %v)", id, err, committed)
+	}
+	// The change's update drains the input like any other: stop it
+	// coming so the update can end.
+	stopped()
+	update := harness.waitUpdate("ingest", func(update *observe.Update) bool { return update.ID == id && update.Ended != nil }, "the change's update")
+	if update.SettingsHash != "filtered" || update.State != observe.UpdateCompleted {
+		t.Fatalf("the change's update: %+v", update.Summary())
+	}
+	lake.drop(t, 2)
+	harness.waitUpdate("ingest", func(update *observe.Update) bool {
+		return update.ID > id && update.Ended != nil && update.SettingsHash == "filtered"
+	}, "a later update with the same settings")
+}
+
+// A change that waits gives up with ErrBusy when its context ends: here a
+// run a person queued holds the pipeline. Once that run is canceled, the
+// change goes through.
+func TestChangeWaitGivesUp(t *testing.T) {
+	lake := newLake(t)
+	lake.drop(t, 1)
+	harness := start(t, lake, func(ctx context.Context, service *schedule.Service) {
+		mustAdd(t, ctx, service, lake.copier("ingest"), schedule.Manual())
+	}, schedule.ComputePool("closed", 1))
+	// A run that waits for a slot of a pool that another run holds.
+	if _, err := harness.svc.Change(t.Context(), "ingest", schedule.Change{Compute: "closed"}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "a run to be taken", func() bool {
+		_, err := harness.svc.RunWith(t.Context(), "ingest", schedule.RunOptions{}, filtered(lake, "ingest"))
+		return err == nil
+	})
+	if err := harness.svc.Pause("ingest"); err != nil {
+		t.Fatal(err)
+	}
+	next, _ := filtered(lake, "ingest")()
+	short, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	_, err := harness.svc.Change(short, "ingest", schedule.Change{Definition: next, Wait: true})
+	// The queued run may already have run: then the change goes through.
+	if err != nil && (!errors.Is(err, schedule.ErrBusy) || !errors.Is(err, context.DeadlineExceeded)) {
+		t.Fatalf("err = %v, want busy after the deadline", err)
 	}
 }

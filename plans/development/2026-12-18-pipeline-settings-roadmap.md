@@ -22,10 +22,16 @@ information architecture (section 9).
 | Item | Status | Where |
 | --- | --- | --- |
 | Settings, `{{name}}` parameters, one-off runs, compute pools | Done | PR #9 (`JacobHaig/Features`) |
-| B1: a one-off run's definition outlives its update | Fixed | `JacobHaig/Features`, not yet pushed |
-| B2: the dry run does not plan the way back | Fixed | `JacobHaig/Features`, not yet pushed |
-| S6: a parameter name no SQL uses is accepted | Fixed | `JacobHaig/Features`, not yet pushed |
-| S1, S2, S3, S5, settings fixtures, effective-settings record | Open | Phase 0 |
+| B1: a one-off run's definition outlives its update | Fixed | `JacobHaig/Features` |
+| B2: the dry run does not plan the way back | Fixed | `JacobHaig/Features` |
+| S6: a parameter name no SQL uses is accepted | Fixed | `JacobHaig/Features` |
+| S1: save order, crash safety, a bad saved file stops the server | Fixed | `feat/settings-hardening` |
+| S2: a failed swap restores the adjusted trigger | Fixed | `feat/settings-hardening` |
+| S3: a busy or continuous pipeline refuses a change (409) | Fixed: the change waits for the idle point | `feat/settings-hardening` |
+| S5: no version check on PUT and DELETE | Fixed: `If-Match`, 412 | `feat/settings-hardening` |
+| Settings fixtures, a fixture of a one-off run | Done | `feat/settings-hardening` |
+| Effective-settings record and hash per update | Done | `feat/settings-hardening` |
+| L1, L2, L3 | Fixed | `feat/settings-hardening` |
 | S4: parameters pasted as text | Open | Phase 1, item 1 |
 | Protect a table from a full refresh (`pipelines.reset.allowed`) | Done | `feat/peer-features`, stacked on PR #9 |
 | Operator state and unbounded-state warnings in `stream validate` | Done | `feat/peer-features` |
@@ -71,9 +77,9 @@ expectations. "Have" means the first change gives it.
 | Pick a compute size per pipeline | SDP clusters and serverless, Airflow and Dagster pools | Have, inside one process |
 | Typed parameters, safe in SQL | Databricks named parameter markers, dbt typed vars | Missing: values are pasted as text |
 | Secrets that never show in the UI or logs | Databricks secret scopes, Airflow connections | Missing |
-| Each run records the exact settings it used | Dagster run config, Airflow `conf` on the DAG run | Missing: only the reason text |
+| Each run records the exact settings it used | Dagster run config, Airflow `conf` on the DAG run | Have: a content hash per update, and its record |
 | Who changed what, and when; roll back | Databricks pipeline event log, Git history | Partly: an event says what changed, not who; no history |
-| Two editors cannot overwrite each other silently | ETags on every config API | Missing |
+| Two editors cannot overwrite each other silently | ETags on every config API | Have: `If-Match` on the settings |
 | Environments (dev, staging, prod) | Databricks Asset Bundle targets, dbt targets | Missing |
 | Settings as code: export to the repo, review in a PR | Bundles, dbt, Dagster definitions | Missing: saved settings stay outside the repo |
 | Retries, timeouts, alerts on failure | Every scheduler | Partly: retries exist; no per-pipeline timeout; no alerts |
@@ -138,15 +144,20 @@ Ordered. Each phase is a set of PRs, and each PR is one deliverable.
 
 ### Phase 0. Make the first change trustworthy (before merge)
 
-B1 and B2 are fixed (section 0). Still to do before PR #9 merges:
+B1, B2 and S6 are fixed (section 0). Items 1 to 3 are done on
+`feat/settings-hardening`:
 
 1. **S1, S2, S3, S5** from section 5, each with the missing test that
-   section names. S6 is fixed: a name that no SQL file uses is a 400,
-   unless `stream.yaml` declares it or it is already saved.
+   section names. Done. A change applies to the saved file, the trigger
+   and the definition together or not at all; a pending full refresh
+   survives a restart; a bad saved file holds back only its pipeline; a
+   change to a busy pipeline waits for its idle point (202, `pending`);
+   `If-Match` guards PUT and DELETE (412).
 2. **Fixtures** for the settings endpoints so `?fixtures=1` works, and a
-   fixture of a pipeline during a one-off run.
+   fixture of a pipeline during a one-off run. Done.
 3. **A per-update record** of the effective settings and their hash
-   (rule 1). Without it, a one-off run cannot be audited later.
+   (rule 1). Done: each update has `settings_hash`, and
+   `GET .../settings/records/{hash}` returns the record.
 4. **The local check must pass as written.** Done: `scripts/check.sh`
    ran `go test -race ./...` with Go's 10-minute default, and the engine
    suite alone takes 9 to 10 minutes under `-race`, so the pre-push hook
@@ -162,7 +173,7 @@ B1 and B2 are fixed (section 0). Still to do before PR #9 merges:
    `parameters: {min_amount: {type: decimal, default: 10}}`, with the
    short form kept for strings. The editor can then open SQL that uses
    parameters, because a typed placeholder parses.
-2. **Optimistic concurrency and history** (rule 3): `If-Match`, a
+2. **History** (rule 3; `If-Match` is done in Phase 0): a
    `GET .../settings/history`, a diff between any two versions, and a
    one-click rollback in the UI.
 3. **Actor identity in events.** Tokens get a name, and every change and
@@ -223,15 +234,15 @@ checked the two blockers against the code myself. B1 and B2 are fixed
 | --- | --- | --- | --- |
 | B1 | Blocker (fixed) | The saved definition comes back only when the *next* update starts. Until then the scheduled checks look at the sources of the one-off run's definition. A run with another source path leaves the pipeline watching the wrong folder, so the next update may never come. A canceled or paused one-off run leaves the override installed. | Restore at once when the one-off update ends, with any outcome, and when its request is canceled. |
 | B2 | Blocker (fixed) | The dry run plans the way in, not the way back. A value that widens a column (Int to Float) is allowed going in; narrowing it back is breaking, so every later update fails until a full refresh. `new_data_only` tables keep the one-off output forever. | Plan the revert too; refuse or ask for consent when it is breaking or touches a `new_data_only` table. Document that a one-off run writes to production tables. |
-| S1 | Should fix | The saved file is written before the definition is replaced. A crash between the two, or a restart before a queued full refresh runs, starts the new definition without its refresh. A saved file that names a removed pool stops the whole server, and the error does not name the file. | Write the file last, or persist a pending refresh. Name the file in load errors; skip only that pipeline. |
-| S2 | Should fix | When the definition swap fails, the rollback restores the trigger *after* freshness adjustment as if it were the configured one. | Keep and restore the configured trigger. |
-| S3 | Should fix | Any definition change needs the pipeline idle, and no refresh running anywhere. A busy or continuous pipeline gets 409 nearly every time. | Queue the change and apply it at the next idle point. |
+| S1 | Should fix (fixed) | The saved file is written before the definition is replaced. A crash between the two, or a restart before a queued full refresh runs, starts the new definition without its refresh. A saved file that names a removed pool stops the whole server, and the error does not name the file. | Write the file last, or persist a pending refresh. Name the file in load errors; skip only that pipeline. |
+| S2 | Should fix (fixed) | When the definition swap fails, the rollback restores the trigger *after* freshness adjustment as if it were the configured one. | Keep and restore the configured trigger. |
+| S3 | Should fix (fixed) | Any definition change needs the pipeline idle, and no refresh running anywhere. A busy or continuous pipeline gets 409 nearly every time. | Queue the change and apply it at the next idle point. |
 | S4 | Should fix | `{{name}}` is pasted as text. `O'Brien` breaks the SQL and a crafted value rewrites it. | Typed parameters (roadmap Phase 1, item 1). |
-| S5 | Should fix | PUT replaces the whole saved layer with no version check. Two tabs overwrite each other silently. | `If-Match` on PUT and DELETE. |
+| S5 | Should fix (fixed) | PUT replaces the whole saved layer with no version check. Two tabs overwrite each other silently. | `If-Match` on PUT and DELETE. |
 | S6 | Should fix (fixed) | A parameter name that no SQL uses is accepted, so a typo is silently a no-op. | Reject unreferenced names. |
-| L1 | Later | An editor deploy reads the pipeline spec outside the reservation, so it can reinstall settings from before a save. | Read the spec inside the reservation. |
-| L2 | Later | The parameter scanner does not honour backslash escapes in strings, but the SQL lexer does, so `'it\'s -- {{x}}'` leaves `{{x}}` unexpanded. | Share the lexer's string rules. |
-| L3 | Later | A run body equal to the saved settings reports the wrong update id. `dry_run` is a query flag on PUT but a body field on run. Parameter values show in reasons and responses. | Tidy the API before it is documented as stable. |
+| L1 | Later (fixed) | An editor deploy reads the pipeline spec outside the reservation, so it can reinstall settings from before a save. | Read the spec inside the reservation. |
+| L2 | Later (fixed) | The parameter scanner does not honour backslash escapes in strings, but the SQL lexer does, so `'it\'s -- {{x}}'` leaves `{{x}}` unexpanded. | Share the lexer's string rules. |
+| L3 | Later (fixed) | A run body equal to the saved settings reports the wrong update id. `dry_run` is a query flag on PUT but a body field on run. Parameter values show in reasons and responses. | Tidy the API before it is documented as stable. |
 
 What the review found sound: pool slots are always taken in the same order
 (pool, then global), so they cannot deadlock; settings names cannot escape

@@ -170,6 +170,7 @@ func TestRecordFixtures(t *testing.T) {
 	for _, p := range []string{"medallion", "reports"} {
 		save("/api/pipelines/" + p)
 		save("/api/pipelines/" + p + "/updates")
+		save("/api/pipelines/" + p + "/settings")
 		for _, u := range svc.updates(p) {
 			save(fmt.Sprintf("/api/pipelines/%s/updates/%d", p, u.ID))
 		}

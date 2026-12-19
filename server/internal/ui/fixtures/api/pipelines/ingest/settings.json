@@ -1,0 +1,173 @@
+{
+ "pipeline": "ingest",
+ "editable": [
+  "trigger",
+  "compute",
+  "parallelism",
+  "refresh_policy",
+  "schema_evolution",
+  "on_violation",
+  "lineage_capture",
+  "ingestion",
+  "parameters"
+ ],
+ "file": {
+  "trigger": {
+   "kind": "every",
+   "every": "30s"
+  },
+  "compute": "default",
+  "parallelism": 0,
+  "refresh_policy": "recompute",
+  "schema_evolution": "addNewColumns",
+  "on_violation": "warn",
+  "lineage_capture": null,
+  "ingestion": {
+   "chunk_retries": null
+  },
+  "parameters": {
+   "region": "eu",
+   "since_days": "7"
+  }
+ },
+ "saved": {
+  "on_violation": "drop",
+  "parameters": {
+   "since_days": "30"
+  }
+ },
+ "effective": {
+  "trigger": {
+   "kind": "every",
+   "every": "30s"
+  },
+  "compute": "default",
+  "parallelism": 0,
+  "refresh_policy": "recompute",
+  "schema_evolution": "addNewColumns",
+  "on_violation": "drop",
+  "lineage_capture": null,
+  "ingestion": {
+   "chunk_retries": null
+  },
+  "parameters": {
+   "region": "eu",
+   "since_days": "30"
+  }
+ },
+ "sources": {
+  "compute": "default",
+  "ingestion.chunk_retries": "default",
+  "ingestion.memory_bound": "default",
+  "ingestion.mode": "default",
+  "ingestion.schema_policy": "default",
+  "ingestion.skip_mode": "default",
+  "lineage_capture": "default",
+  "on_violation": "saved",
+  "parallelism": "default",
+  "refresh_policy": "default",
+  "schema_evolution": "default",
+  "trigger": "stream.yaml"
+ },
+ "parameters": [
+  {
+   "name": "region",
+   "value": "eu",
+   "file": "eu",
+   "source": "stream.yaml",
+   "referenced": true
+  },
+  {
+   "name": "since_days",
+   "value": "30",
+   "file": "7",
+   "source": "saved",
+   "saved": "30",
+   "referenced": true
+  }
+ ],
+ "missing": [],
+ "run_override": {
+  "update_id": "24",
+  "reason": "run with parameters region",
+  "since": "2026-12-07T15:41:40.100Z",
+  "settings_hash": "7c1f9e2a4b6d8013f5e7a9c2b4d6e8f01a3c5e7092b4d6f8a1c3e5079b2d4f6a"
+ },
+ "pools": [
+  {
+   "name": "default",
+   "parallelism": 0,
+   "max_concurrent_updates": 0,
+   "running": 1,
+   "pipelines": [
+    "analytics",
+    "billing",
+    "ingest"
+   ]
+  },
+  {
+   "name": "large",
+   "description": "four cores, one update at a time",
+   "parallelism": 4,
+   "max_concurrent_updates": 1,
+   "running": 0,
+   "pipelines": [
+    "customer_360"
+   ]
+  }
+ ],
+ "choices": {
+  "ingestion.mode": [
+   "strict",
+   "permissive"
+  ],
+  "ingestion.schema": [
+   "evolve",
+   "growOnce",
+   "locked"
+  ],
+  "ingestion.skip": [
+   "record",
+   "segment",
+   "file"
+  ],
+  "on_violation": [
+   "warn",
+   "drop",
+   "fail"
+  ],
+  "refresh_policy": [
+   "recompute",
+   "new_data_only"
+  ],
+  "schema_evolution": [
+   "addNewColumns",
+   "rescue",
+   "failOnNewColumns",
+   "none"
+  ],
+  "trigger": [
+   "every",
+   "on_arrival",
+   "cron",
+   "continuous",
+   "manual"
+  ]
+ },
+ "updated_at": "2026-12-07T15:12:04.000Z",
+ "version": "5be0c7d21f9a3e64",
+ "settings_hash": "2f8d41c6a07e9b35d2c4f6a8e1b3d5f7092a4c6e8b1d3f5a7c9e0b2d4f6a8c1e",
+ "pending": {
+  "since": "2026-12-07T15:41:52.000Z",
+  "overrides": {
+   "trigger": {
+    "kind": "every",
+    "every": "1m"
+   },
+   "on_violation": "drop",
+   "parameters": {
+    "since_days": "30"
+   }
+  }
+ }
+}

@@ -503,3 +503,31 @@ func TestCloseInterruptedLeavesOtherPipelinesRunning(t *testing.T) {
 		t.Fatalf("active update = %+v", update)
 	}
 }
+
+// An update records the settings hash its run_started event names, both
+// when the scheduler opened it with Begin and when the event log alone
+// opens it.
+func TestRecorderSettingsHash(t *testing.T) {
+	recorder := NewRecorder()
+	recorder.now = func() time.Time { return at(60) }
+	recorder.Register(info(), "manual")
+	settled := func(settings string, epoch uint64) {
+		recorder.Handle(engine.Event{Time: at(0), Pipeline: "shop", Type: engine.EventRunStarted, Settings: settings})
+		recorder.Handle(engine.Event{Time: at(2), Pipeline: "shop", Type: engine.EventEpochPlanned, Epoch: epoch})
+		recorder.Handle(engine.Event{Time: at(4), Pipeline: "shop", Type: engine.EventEpochCommitted, Epoch: epoch,
+			Tables: []engine.TableEvent{{Name: "bronze", Rows: 1, Added: 1, Version: int64(epoch), Committed: true}}})
+		recorder.Handle(engine.Event{Time: at(5), Pipeline: "shop", Type: engine.EventRunCompleted})
+	}
+	begun := recorder.Begin("shop", CauseManual, "settings changed", false)
+	settled("a3f9", 1)
+	settled("b7c2", 2) // no Begin: as a replay of the log opens it
+	first, _ := recorder.Update("shop", begun)
+	second, _ := recorder.Update("shop", begun+1)
+	if first.SettingsHash != "a3f9" || second.SettingsHash != "b7c2" {
+		t.Fatalf("settings hashes %q and %q, want a3f9 and b7c2", first.SettingsHash, second.SettingsHash)
+	}
+	data, err := json.Marshal(first.Summary())
+	if err != nil || !strings.Contains(string(data), `"settings_hash":"a3f9"`) {
+		t.Fatalf("summary JSON %s: %v", data, err)
+	}
+}

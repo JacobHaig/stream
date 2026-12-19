@@ -40,6 +40,15 @@ type RunOptions struct {
 	// is the Reason of the update's run_started event, so that a reader
 	// of the event log alone can tell why the update ran.
 	Reason string
+	// Settings names the settings the update runs with, such as the
+	// content hash of a service's effective settings. It is the Settings
+	// of the update's run_started event; the engine does not read it.
+	Settings string
+	// Yield, when it is closed, ends the update between two epochs, as
+	// completed, even when more input waits: the next update reads on
+	// from there. A scheduler closes it to get the pipeline idle, such as
+	// for a settings change, without waiting for the input to stop.
+	Yield <-chan struct{}
 }
 
 // UpdateResult is the outcome of one update.
@@ -435,7 +444,7 @@ func (e *Engine) update(ctx context.Context, l *live, lr *liveRunner, opts RunOp
 			msg = "update with full refresh"
 		}
 		started := Event{Type: EventRunStarted, Cause: opts.Cause, Reason: opts.Reason,
-			FullRefresh: opts.FullRefresh, Message: msg}
+			FullRefresh: opts.FullRefresh, Settings: opts.Settings, Message: msg}
 		if r.waitLog.quiet(r.waiting) {
 			// An update of a pipeline that waits may write nothing at
 			// all. Hold the event until the update has something to say.
@@ -447,6 +456,8 @@ func (e *Engine) update(ctx context.Context, l *live, lr *liveRunner, opts RunOp
 			// and the first epoch of a slow update can be minutes away.
 			r.ev.flush(r.eventContext(ctx))
 		}
+		r.yield = opts.Yield
+		defer func() { r.yield = nil }()
 		if !lr.ready {
 			res.Started = true
 			err := r.retry(ctx, 0, r.start)

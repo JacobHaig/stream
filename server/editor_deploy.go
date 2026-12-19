@@ -92,6 +92,14 @@ func (srv *Server) handleEditorDeploy(writer http.ResponseWriter, request *http.
 			if err != nil {
 				return nil, "", err
 			}
+			if known {
+				// Read the spec under the reservation: a settings change
+				// updates it under the same reservation, so a deploy
+				// never reinstalls settings from before a save.
+				srv.editor.mutex.Lock()
+				spec = srv.cfg.deployments[name]
+				srv.editor.mutex.Unlock()
+			}
 			// Use the startup loader so the immutable definition carries the
 			// same defaults, budget, lineage and parallelism after a restart.
 			loaded, err := sqlproject.Load(sqlproject.Options{Root: srv.cfg.project, Storage: srv.cfg.storage, Opener: srv.cfg.opener}, []sqlproject.Spec{spec})

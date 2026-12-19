@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/uhstray-io/stream/config"
 )
@@ -64,6 +66,11 @@ func References(src string) []string {
 // each {{name}} outside a comment, with its 1-based line and column. It
 // follows quotes only to know where comments are: references inside
 // strings and quoted names are expanded too.
+//
+// It reads strings and comments as the SQL lexer does: a backslash in a
+// '...' or "..." string escapes the next character, an r'...' string has
+// no escapes, and block comments nest. Otherwise 'it\'s -- {{x}}' would
+// look like a string that ends after "it\" and a comment after it.
 func scan(src string, text func(string), reference func(name string, line, col int)) error {
 	const (
 		plain = iota
@@ -74,6 +81,8 @@ func scan(src string, text func(string), reference func(name string, line, col i
 		blockComment
 	)
 	state := plain
+	raw := false // the string being read is an r'...' string
+	depth := 0   // how many block comments are open
 	line, lineStart, start := 1, 0, 0
 	for index := 0; index < len(src); {
 		char := src[index]
@@ -88,12 +97,19 @@ func scan(src string, text func(string), reference func(name string, line, col i
 			index++
 			continue
 		case blockComment:
-			if strings.HasPrefix(src[index:], "*/") {
-				state = plain
+			switch {
+			case strings.HasPrefix(src[index:], "/*"):
+				depth++
 				index += 2
-				continue
+			case strings.HasPrefix(src[index:], "*/"):
+				depth--
+				if depth == 0 {
+					state = plain
+				}
+				index += 2
+			default:
+				index++
 			}
-			index++
 			continue
 		}
 		switch {
@@ -120,17 +136,28 @@ func scan(src string, text func(string), reference func(name string, line, col i
 			start = index
 			continue
 		}
+		if (state == single || state == double) && char == '\\' && !raw && index+1 < len(src) {
+			// An escape: the next character is part of the string, even a
+			// quote. A line break stays a line break.
+			if src[index+1] == '\n' {
+				line, lineStart = line+1, index+2
+			}
+			index += 2
+			continue
+		}
 		switch state {
 		case plain:
 			switch {
 			case strings.HasPrefix(src[index:], "--"):
 				state = lineComment
 			case strings.HasPrefix(src[index:], "/*"):
-				state = blockComment
+				state, depth = blockComment, 1
+				index += 2
+				continue
 			case char == '\'':
-				state = single
+				state, raw = single, rawPrefix(src, index)
 			case char == '"':
-				state = double
+				state, raw = double, rawPrefix(src, index)
 			case char == '`':
 				state = backtick
 			}
@@ -151,6 +178,19 @@ func scan(src string, text func(string), reference func(name string, line, col i
 	}
 	text(src[start:])
 	return nil
+}
+
+// rawPrefix reports whether the quote at index opens an r'...' string: an
+// r or R just before it that starts a token, as the lexer reads it.
+func rawPrefix(src string, index int) bool {
+	if index == 0 || src[index-1] != 'r' && src[index-1] != 'R' {
+		return false
+	}
+	if index == 1 {
+		return true
+	}
+	before, _ := utf8.DecodeLastRuneInString(src[:index-1])
+	return !(before == '_' || unicode.IsLetter(before) || unicode.IsDigit(before))
 }
 
 // checkReference checks the name inside {{ }}: a parameter name, or one of
