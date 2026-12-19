@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/uhstray-io/stream/storage"
 )
@@ -53,6 +54,24 @@ var opNames = [opCount]string{"list", "list_from", "revision", "revision_below",
 type counter struct {
 	roots [areaLake + 2]string // landing, lake and checkpoints folders
 	calls [areaCount][opCount]atomic.Int64
+	// The engine renews its lease on the checkpoints by writing it. A
+	// renewal that takes longer than a third of the lease's time to live
+	// can lose the lease, so the slowest one is kept.
+	leaseWrites  atomic.Int64
+	slowestLease atomic.Int64 // nanoseconds
+}
+
+// leasePrefix is where the engine keeps its lease, under the checkpoints.
+const leasePrefix = "_lease/"
+
+func (tally *counter) leaseWrite(took time.Duration) {
+	tally.leaseWrites.Add(1)
+	for {
+		slowest := tally.slowestLease.Load()
+		if int64(took) <= slowest || tally.slowestLease.CompareAndSwap(slowest, int64(took)) {
+			return
+		}
+	}
 }
 
 func newCounter(landing, lake, checkpoints string) *counter {
@@ -93,7 +112,7 @@ func (tally *counter) open(ctx context.Context, url string) (storage.Bucket, err
 		tally.calls[area][opUncounted].Add(1)
 		return bucket, nil
 	}
-	return &countedBucket{Local: local, calls: &tally.calls[area]}, nil
+	return &countedBucket{Local: local, calls: &tally.calls[area], tally: tally}, nil
 }
 
 // snapshot returns the counts so far.
@@ -151,6 +170,7 @@ func (counts Counts) writes(area string) int64 {
 type countedBucket struct {
 	*storage.Local
 	calls *[opCount]atomic.Int64
+	tally *counter
 }
 
 func (bucket *countedBucket) List(ctx context.Context, prefix string) iter.Seq2[storage.ObjectInfo, error] {
@@ -190,7 +210,13 @@ func (bucket *countedBucket) OpenRange(ctx context.Context, key string, offset, 
 
 func (bucket *countedBucket) Put(ctx context.Context, key string, reader io.Reader) error {
 	bucket.calls[opPut].Add(1)
-	return bucket.Local.Put(ctx, key, reader)
+	if !strings.HasPrefix(key, leasePrefix) {
+		return bucket.Local.Put(ctx, key, reader)
+	}
+	began := time.Now()
+	err := bucket.Local.Put(ctx, key, reader)
+	bucket.tally.leaseWrite(time.Since(began))
+	return err
 }
 
 func (bucket *countedBucket) PutIfAbsent(ctx context.Context, key string, reader io.Reader) error {
