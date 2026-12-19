@@ -11,7 +11,7 @@
     "-out",
     "bench/results/2026-12-18-01/ab-event-log/fix"
   ],
-  "started": "2026-12-19T01:48:33.417824Z",
+  "started": "2026-12-19T01:53:08.66599Z",
   "revision": "7ff1161cab89d1c22adf3b2dda41f877224f9644",
   "modified": true,
   "go_version": "go1.27.4",
@@ -22,8 +22,8 @@
   "gogc": "",
   "gomemlimit": "",
   "scratch": "/var/folders/2w/hlm8sbsj5ps4w96_w79lvr1h0000gn/T/",
-  "scratch_free_bytes": 269643821056,
+  "scratch_free_bytes": 269648584704,
   "largest_finished": 1000,
   "stopped_by": "every size finished",
-  "finished": "2026-12-19T01:50:40Z"
+  "finished": "2026-12-19T01:55:13Z"
 }
