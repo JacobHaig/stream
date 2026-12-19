@@ -263,9 +263,17 @@ func TestSettingsAgainstServer(t *testing.T) {
 	base := startServe(t, dir, "shop")
 	savedFile := filepath.Join(dir, "_lake", "_checkpoints", config.SettingsDir, "shop.json")
 	remote := []string{"--server", strings.TrimPrefix(base, "http://"), "--token", "settings-test-token"}
+	// A definition change needs the pipeline idle, and its trigger looks
+	// at the source every 50ms: try again while the server says busy.
 	settings := func(args ...string) (int, string, string) {
 		t.Helper()
-		return runCommand(t, append(append([]string{"settings"}, args...), remote...)...)
+		for attempt := 0; ; attempt++ {
+			code, out, errText := runCommand(t, append(append([]string{"settings"}, args...), remote...)...)
+			if code != 1 || !strings.Contains(errText, "pipeline busy") || attempt == 200 {
+				return code, out, errText
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
 	}
 
 	if code, _, errText := runCommand(t, "settings", "show", "shop", "--server", base); code != 1 || !strings.Contains(errText, "401") ||
