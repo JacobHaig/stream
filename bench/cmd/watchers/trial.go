@@ -42,6 +42,9 @@ type Trial struct {
 	// MaxUpdates limits how many updates run at once (0: the service
 	// default, no limit).
 	MaxUpdates int `json:"max_updates"`
+	// MaxChecks limits how many source checks run at once (0: the
+	// service default, no limit).
+	MaxChecks int `json:"max_checks"`
 	// Profile, when set, is a folder to write CPU, lock and blocking
 	// profiles of the first commits to. Profiling slows the run: a
 	// profiled run measures where the time goes, not how much there is.
@@ -381,6 +384,9 @@ func (run *trialRun) start(ctx context.Context, registerMS, readyMS *int64) (*se
 	options := []schedule.Option{schedule.Checkpoints(run.checkpoints), schedule.Logger(quiet())}
 	if run.trial.MaxUpdates > 0 {
 		options = append(options, schedule.MaxConcurrentUpdates(run.trial.MaxUpdates))
+	}
+	if run.trial.MaxChecks > 0 {
+		options = append(options, schedule.MaxConcurrentChecks(run.trial.MaxChecks))
 	}
 	svc := schedule.New(rec, met, options...)
 	began := time.Now()
