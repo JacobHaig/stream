@@ -85,6 +85,10 @@ type Result struct {
 	// its whole time to live (30s).
 	LeaseWrites    int64   `json:"lease_writes"`
 	SlowestLeaseMS float64 `json:"slowest_lease_ms"`
+	// LeaseLists counts the listings of the lease after each renewal, and
+	// SlowestLeaseListMS is the longest one took.
+	LeaseLists         int64   `json:"lease_lists"`
+	SlowestLeaseListMS float64 `json:"slowest_lease_list_ms"`
 	// Threads is how many OS threads the Go runtime created in all.
 	Threads int `json:"threads_created"`
 }
@@ -157,6 +161,8 @@ func runTrial(parent context.Context, trial Trial) Result {
 	if run.tally != nil {
 		result.LeaseWrites = run.tally.leaseWrites.Load()
 		result.SlowestLeaseMS = float64(run.tally.slowestLease.Load()) / 1e6
+		result.LeaseLists = run.tally.leaseLists.Load()
+		result.SlowestLeaseListMS = float64(run.tally.slowestLeaseList.Load()) / 1e6
 	}
 	result.Threads = pprof.Lookup("threadcreate").Count()
 	if err != nil {
