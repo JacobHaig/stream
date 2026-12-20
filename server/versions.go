@@ -84,7 +84,7 @@ func (server *Server) handleTagCreate(writer http.ResponseWriter, request *http.
 	defer cancel()
 	created, err := table.CreateTag(ctx, info.Location, table.Tag{Name: body.Name, Version: body.Version, CreatedBy: actorOf(request), Note: body.Note})
 	switch {
-	case errors.Is(err, table.ErrTagExists):
+	case errors.Is(err, table.ErrTagExists), errors.Is(err, table.ErrCleanUpRunning):
 		writeError(writer, http.StatusConflict, err.Error())
 		return
 	case err != nil:

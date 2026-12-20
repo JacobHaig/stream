@@ -496,6 +496,31 @@ uses when the request names none: the `KEYS` of the table's contract
 (`"contract keys"`), else of its AUTO CDC flow (`"auto cdc keys"`, with
 `__START_AT` for SCD type 2); empty when the table declares none.
 
+`maintenance` is the history the table keeps and its maintenance tiers,
+from its table properties (ADR-0036), with the last run of each tier:
+
+```json
+"maintenance": {"keep_versions": 10, "keep_for": "2 days",
+  "keeps": "the latest 10 versions, and every version of the last 2 days", "after_writes": true,
+  "tiers": [
+    {"tier": "compact_light", "schedule": "6 hours",
+     "last": {"started": "2026-12-20T15:00:00Z", "ended": "2026-12-20T15:00:02Z", "summary": "packed 14 files into 1; wrote a checkpoint of 3 files"}},
+    {"tier": "compact_full", "schedule": "window"},
+    {"tier": "expire_snapshots", "schedule": "off",
+     "last": {"started": "2026-12-20T15:41:00Z", "ended": "2026-12-20T15:41:01Z", "summary": "deleted 4 log entries; …"}},
+    {"tier": "remove_orphans", "schedule": "off"}]}
+```
+
+`keep_versions` and `keep_for` are `pipelines.retention.versions` and
+`pipelines.retention.duration` (absent when not set); `after_writes` is
+true when one is set, and the engine then drops older history after the
+table's writes. Each tier's `schedule` is `pipelines.maintenance.<tier>`:
+`off`, `window` (once in each maintenance window that holds the pipeline)
+or an interval (at the first idle point after it). `last` is the last run,
+by the service or after a write, with `error` when it failed; absent when
+the tier never ran. `error` on `maintenance` names a property value the
+server cannot read.
+
 ## GET /api/tables/{p}/{t}/preview?limit=
 
 ```json
@@ -529,8 +554,9 @@ Needs the editor role. The body is `{"name": "before_migration", "version": 12,
 and `note` is optional (one line). The name is 1 to 64 letters, digits,
 `_`, `-` and `.`, not starting with `.` or `-`. The actor is recorded as
 `created_by`. It returns 201 with the tag; 400 for a bad name or body, 409
-when the name is taken, 422 when the version does not exist or clean-up
-has already deleted it.
+when the name is taken or when a clean-up that may delete the version is
+running (try again when it ends; ADR-0036), 422 when the version does not
+exist or clean-up has already deleted it.
 
 ### DELETE /api/tables/{p}/{t}/tags/{name}
 

@@ -87,6 +87,7 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0011](2026/2026-12.md#adr-0011--make-an-epoch-durable-with-one-full-device-flush-with-ordering-barriers-for-the-writes-before-it) | One full device flush per epoch; ordering barriers before it | Accepted | 2026-12 |
 | [ADR-0026](2026/2026-12.md#adr-0026--store-decimal-as-an-exact-128-bit-scaled-integer-with-its-type-on-the-column) | DECIMAL is an exact 128-bit scaled integer, its precision and scale on the column; overflow is an error | Proposed | 2026-12 |
 | [ADR-0033](2026/2026-12.md#adr-0033--read-older-versions-in-sql-with-at--and-table_changes-and-pin-versions-with-tags-stored-beside-the-table) | `FROM t AT (VERSION, TIMESTAMP or TAG => …)` and `table_changes('t', from, to)` read older versions; a tag in `_tags/<name>.json` keeps its version from clean-up | Proposed | 2026-12 |
+| [ADR-0036](2026/2026-12.md#adr-0036--keep-history-by-count-or-time-with-table-properties-run-maintenance-per-tier-on-a-schedule-and-make-tags-and-clean-up-safe-against-each-other) | `pipelines.retention.versions` / `.duration` keep history by count or time; `pipelines.maintenance.<tier>` runs a tier at idle points or in a window; a clean-up claim under `_cleanup/` and a tag write cannot miss each other | Proposed | 2026-12 |
 
 ### API design
 
@@ -119,4 +120,4 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 
 | Year | Decisions | Index |
 |------|-----------|-------|
-| 2026 | 32 | [2026/INDEX.md](2026/INDEX.md) |
+| 2026 | 33 | [2026/INDEX.md](2026/INDEX.md) |
