@@ -108,13 +108,20 @@ type binder struct {
 	// bound, empty otherwise. A streaming table cannot read an older
 	// version of a table (see timeTravel).
 	streaming string
+
+	// shared holds the temporary views of the files being bound, and
+	// where window functions are written.
+	shared *shared
+	// subqueries counts the subqueries of conditions bound so far, to
+	// name each one.
+	subqueries int
 }
 
 func newBinder(cfg *Config, file *ast.File) *binder {
 	if cfg == nil {
 		cfg = &Config{}
 	}
-	b := &binder{cfg: cfg, file: file, tables: map[string]bool{}, srcSeen: map[string]int{}}
+	b := &binder{cfg: cfg, file: file, tables: map[string]bool{}, srcSeen: map[string]int{}, shared: newShared(cfg)}
 	for _, t := range cfg.Tables {
 		b.tables[t] = true
 	}

@@ -25,6 +25,9 @@ type exprCtx struct {
 	// (plan.IsGateRule) are about the whole table, so they are not scalar
 	// functions and are left for plan to read.
 	gate bool
+	// windows maps the text of each window function the clause may use
+	// to the column that holds its value.
+	windows map[string]string
 }
 
 var null = plan.Lit{Value: row.Null()}
@@ -122,6 +125,10 @@ func (c *exprCtx) node(e ast.Expr) plan.Expr {
 		return plan.Cast{X: c.expr(e.X), To: typ.kind, Precision: typ.precision, Scale: typ.scale}
 	case *ast.FuncCall:
 		return c.call(e)
+	case *ast.InSubquery, *ast.Exists:
+		b.fail(e.Pos(), "a subquery in a condition is supported only in WHERE, as a condition joined to the others with AND",
+			"write WHERE x IN (SELECT ...) AND ..., or a join")
+		return null
 	case *ast.NamedArg:
 		b.fail(e.Pos(), "a named argument (name => value) is valid only in read_files", "")
 		return null
@@ -299,6 +306,15 @@ func (b *binder) typeOf(t *ast.DataType) (sqlType, bool) {
 // call binds a function call.
 func (c *exprCtx) call(e *ast.FuncCall) plan.Expr {
 	b := c.b
+	if e.Over != nil {
+		if column, found := c.windows[ast.String(e)]; found {
+			return plan.Col{Name: column, Pos: b.pos(e.Pos())}
+		}
+		if c.windows == nil {
+			b.fail(e.Pos(), "a window function is not allowed in "+c.clause, "use it in the select list or in QUALIFY")
+		}
+		return null
+	}
 	if c.gate && plan.IsGateRule(e.Name) {
 		if e.Star || e.Distinct {
 			b.fail(e.Pos(), e.Name+" is a gate rule; it takes neither * nor DISTINCT", "")
@@ -410,13 +426,14 @@ func plural(n int) string {
 
 // aggScope collects the aggregates and group keys of one SELECT block.
 type aggScope struct {
-	keys     []plan.Item
-	keyNames []string          // output name of each key
-	keyText  map[string]string // bound key expression text -> output name
-	aggs     []plan.Agg
-	aggText  map[string]string // aggregate call text -> output name
-	alias    string            // alias of the select item being bound, for its top-level aggregate
-	top      ast.Expr          // the select item expression being bound
+	keys       []plan.Item
+	keyNames   []string          // output name of each key
+	keyText    map[string]string // bound key expression text -> output name
+	aggs       []plan.Agg
+	aggText    map[string]string // aggregate call text -> output name
+	timeWindow bool              // GROUP BY has window(), so window.start and window.end are keys
+	alias      string            // alias of the select item being bound, for its top-level aggregate
+	top        ast.Expr          // the select item expression being bound
 }
 
 func newAggScope() *aggScope {
@@ -474,13 +491,17 @@ func (c *exprCtx) post(e ast.Expr) plan.Expr {
 		if _, isLit := e.(*ast.Literal); isLit {
 			return c.node(e)
 		}
-		probe := &binder{cfg: c.b.cfg, file: c.b.file, tables: c.b.tables, srcSeen: map[string]int{}}
+		probe := &binder{cfg: c.b.cfg, file: c.b.file, tables: c.b.tables, srcSeen: map[string]int{}, shared: c.b.shared}
 		pc := &exprCtx{b: probe, clause: c.clause}
 		bound := pc.node(e)
 		if len(probe.errs) == 0 {
 			if name, ok := c.agg.keyText[bound.String()]; ok {
 				return plan.Col{Name: name}
 			}
+		}
+		if col, ok := e.(*ast.ColumnRef); ok && c.agg.timeWindow && len(col.Parts) == 1 && strings.EqualFold(col.Parts[0].Name, "window") {
+			c.b.fail(col.Pos(), "a window is two columns", "select window.start and window.end")
+			return null
 		}
 		if col, ok := e.(*ast.ColumnRef); ok {
 			c.b.fail(col.Pos(), "column "+ast.String(col)+" must be in GROUP BY or inside an aggregate function",
@@ -495,7 +516,7 @@ func (c *exprCtx) post(e ast.Expr) plan.Expr {
 func containsAgg(e ast.Expr) bool {
 	found := false
 	ast.Inspect(e, func(n ast.Node) bool {
-		if f, ok := n.(*ast.FuncCall); ok {
+		if f, ok := n.(*ast.FuncCall); ok && f.Over == nil {
 			if fn, ok := funcs.Lookup(f.Name); ok && fn.Class == funcs.Aggregate {
 				found = true
 			}

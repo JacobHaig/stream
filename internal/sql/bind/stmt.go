@@ -3,6 +3,7 @@ package bind
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -26,7 +27,9 @@ type def struct {
 
 // Files binds the statements of a pipeline's files into table definitions,
 // in the order the tables are created. Tables may read each other across
-// files by name, in any order. All errors are reported together.
+// files by name, in any order. A temporary view (CREATE TEMPORARY VIEW)
+// is a named query of the files: it is inlined into each query that reads
+// it, and is not a table. All errors are reported together.
 func Files(cfg *Config, files ...*ast.File) ([]*plan.Table, error) {
 	if cfg == nil {
 		cfg = &Config{}
@@ -44,6 +47,36 @@ func Files(cfg *Config, files ...*ast.File) ([]*plan.Table, error) {
 	c.Tables = known
 
 	var errs []error
+	// The temporary views first: a table may read a view defined after it.
+	views := newShared(&c)
+	for _, file := range files {
+		viewBinder := newBinder(&c, file)
+		for _, statement := range file.Statements {
+			create, isView := statement.(*ast.CreateView)
+			if !isView {
+				continue
+			}
+			name := create.Name.Last()
+			switch {
+			case len(create.Name) != 1:
+				viewBinder.fail(create.Name.Pos(), "qualified view names such as "+create.Name.String()+" are not supported", "use the view name")
+			case slices.Contains(known, name):
+				viewBinder.fail(create.Name.Pos(), "temporary view "+name+" has the name of a table", "give the view or the table another name")
+			case !views.add(file, create):
+				first := views.views[name]
+				viewBinder.fail(create.Name.Pos(), "temporary view "+name+" is defined twice", "the first definition is at "+where(first.file, first.create.Pos()))
+			}
+		}
+		if err := viewBinder.err(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	newFileBinder := func(file *ast.File) *binder {
+		fileBinder := newBinder(&c, file)
+		fileBinder.shared = views
+		return fileBinder
+	}
+
 	defs := map[string]*def{}
 	var order []*def
 	type flow struct {
@@ -52,9 +85,10 @@ func Files(cfg *Config, files ...*ast.File) ([]*plan.Table, error) {
 	}
 	var flows []flow
 	for _, f := range files {
-		b := newBinder(&c, f)
+		b := newFileBinder(f)
 		for _, st := range f.Statements {
 			switch st := st.(type) {
+			case *ast.CreateView: // bound when something reads it
 			case *ast.CreateTable:
 				name := st.Name.Last()
 				if len(st.Name) != 1 {
@@ -82,7 +116,7 @@ func Files(cfg *Config, files ...*ast.File) ([]*plan.Table, error) {
 		}
 	}
 	for _, fl := range flows {
-		b := newBinder(&c, fl.file)
+		b := newFileBinder(fl.file)
 		b.flow(fl.st, defs)
 		if err := b.err(); err != nil {
 			errs = append(errs, err)
@@ -90,14 +124,17 @@ func Files(cfg *Config, files ...*ast.File) ([]*plan.Table, error) {
 	}
 	var out []*plan.Table
 	for _, d := range order {
-		b := newBinder(&c, d.file)
+		b := newFileBinder(d.file)
 		if t := b.finish(d); t != nil {
+			t.Query = b.firstRows(t.Query)
 			out = append(out, t)
 		}
 		if err := b.err(); err != nil {
 			errs = append(errs, err)
 		}
 	}
+	views.bindRest()
+	errs = append(errs, views.errs...)
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
@@ -478,7 +515,7 @@ func Query(cfg *Config, name string, src string) (plan.Node, error) {
 	}
 	b := newBinder(cfg, fragment(name, src))
 	b.srcCtx = name
-	n := b.query(q, nil)
+	n := b.firstRows(b.query(q, nil))
 	return n, b.err()
 }
 
@@ -544,5 +581,5 @@ func SelectList(cfg *Config, name string, n plan.Node, srcs []string) (plan.Node
 	} else {
 		out = b.project(n, items, name)
 	}
-	return out, b.err()
+	return b.firstRows(out), b.err()
 }

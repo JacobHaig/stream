@@ -90,6 +90,10 @@ func (queryBinder *binder) storedTable(pos ast.Pos, name string, scope *scope, w
 		queryBinder.fail(pos, what+" reads a stored table, and "+name+" is a common table expression", "")
 		return "", false
 	}
+	if _, isTemporary := queryBinder.shared.views[name]; isTemporary {
+		queryBinder.fail(pos, what+" reads a stored table, and "+name+" is a temporary view, which is not stored", "")
+		return "", false
+	}
 	if view, isView := queryBinder.cfg.Views[name]; isView {
 		if scan, isScan := view.(plan.Scan); isScan {
 			if stored, isStored := scan.Source.(tableLocationer); isStored && stored.TableLocation() != "" {

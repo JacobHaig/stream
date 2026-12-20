@@ -46,7 +46,7 @@ func (b *binder) query(q *ast.Query, sc *scope) plan.Node {
 		for _, cte := range q.With {
 			n := b.query(cte.Query, sc)
 			if len(cte.Columns) > 0 {
-				n = b.renameColumns(n, cte)
+				n = b.renameColumns(n, cte.Name.Pos(), cte.Columns, "a CTE")
 			}
 			if _, dup := sc.ctes[cte.Name.Name]; dup {
 				b.fail(cte.Name.Pos(), "CTE "+cte.Name.Name+" is defined twice", "")
@@ -57,9 +57,10 @@ func (b *binder) query(q *ast.Query, sc *scope) plan.Node {
 	return b.setExpr(q.Body, sc)
 }
 
-// renameColumns applies the column list of WITH name (a, b) AS (...). It
-// works when the query ends in a select list without *.
-func (b *binder) renameColumns(n plan.Node, cte *ast.CTE) plan.Node {
+// renameColumns applies the column list of WITH name (a, b) AS (...) or
+// CREATE TEMPORARY VIEW name (a, b) AS ...; what names which, for errors.
+// It works when the query ends in a select list without *.
+func (b *binder) renameColumns(n plan.Node, pos ast.Pos, columns []*ast.Ident, what string) plan.Node {
 	p, ok := n.(plan.Project)
 	if ok {
 		for _, it := range p.Items {
@@ -68,13 +69,13 @@ func (b *binder) renameColumns(n plan.Node, cte *ast.CTE) plan.Node {
 			}
 		}
 	}
-	if !ok || len(p.Items) != len(cte.Columns) {
-		b.fail(cte.Name.Pos(), "a CTE column list needs a select list of the same length without *", "alias the select items instead: SELECT x AS a, ...")
+	if !ok || len(p.Items) != len(columns) {
+		b.fail(pos, what+" column list needs a select list of the same length without *", "alias the select items instead: SELECT x AS a, ...")
 		return n
 	}
 	items := make([]plan.Item, len(p.Items))
 	copy(items, p.Items)
-	for i, c := range cte.Columns {
+	for i, c := range columns {
 		items[i].Name = c.Name
 	}
 	return plan.Project{Input: p.Input, Items: items}
@@ -117,8 +118,7 @@ func (b *binder) selectBlock(s *ast.Select, sc *scope) plan.Node {
 	}
 	n := b.from(s.From, sc)
 	if s.Where != nil {
-		c := &exprCtx{b: b, clause: "WHERE"}
-		n = plan.Filter{Input: n, Cond: c.expr(s.Where)}
+		n = b.where(n, s, sc)
 	}
 	grouped := len(s.GroupBy) > 0 || s.GroupByAll || s.Having != nil
 	if !grouped {
@@ -129,9 +129,23 @@ func (b *binder) selectBlock(s *ast.Select, sc *scope) plan.Node {
 			}
 		}
 	}
-	if grouped {
+	windows, windowed := b.windowCalls(s)
+	switch {
+	case grouped && windowed:
+		if len(windows) > 0 {
+			b.fail(windows[0].call.Pos(), "a window function in a query with GROUP BY or aggregates is not supported", "group in a subquery, and number its rows in the query around it")
+		}
+	case grouped:
+		if s.Qualify != nil {
+			b.fail(s.Qualify.Pos(), "QUALIFY needs a window function, such as QUALIFY row_number() OVER (PARTITION BY k ORDER BY t DESC) = 1", "filter groups with HAVING")
+		}
 		n = b.aggregate(s, n)
-	} else {
+	case windowed:
+		n = b.windowSelect(s, n, windows)
+	default:
+		if s.Qualify != nil {
+			b.fail(s.Qualify.Pos(), "QUALIFY needs a window function, such as QUALIFY row_number() OVER (PARTITION BY k ORDER BY t DESC) = 1", "filter rows with WHERE")
+		}
 		n = b.project(n, s.Items, "the select list")
 	}
 	if s.Distinct {
@@ -211,6 +225,12 @@ func (b *binder) aggregate(s *ast.Select, n plan.Node) plan.Node {
 		}
 	}
 	for _, k := range keyExprs {
+		if call, isWindow := isTimeWindow(k); isWindow {
+			if moment := b.addTimeWindow(call, plain, sc); moment != nil {
+				n = plan.Filter{Input: n, Cond: plan.IsNotNull(moment)}
+			}
+			continue
+		}
 		ke, alias := b.groupKey(k, s.Items)
 		if ke == nil {
 			continue
@@ -372,6 +392,8 @@ func (b *binder) tableName(r *ast.TableName, sc *scope) plan.Node {
 	var n plan.Node
 	if cte, ok := sc.lookup(name); ok {
 		n = Alias(cte, name)
+	} else if view, ok := b.tempView(r.Name.Pos(), name); ok {
+		n = Alias(view, name)
 	} else if v, ok := b.cfg.Views[name]; ok {
 		n = Alias(v, name)
 	} else if isLocation(name) {
@@ -380,6 +402,7 @@ func (b *binder) tableName(r *ast.TableName, sc *scope) plan.Node {
 		if b.cfg.CheckTables && !b.tables[name] {
 			cands := append(sortedKeys(b.tables), sc.names()...)
 			cands = append(cands, sortedKeys(b.cfg.Views)...)
+			cands = append(cands, sortedKeys(b.shared.views)...)
 			b.fail(r.Name.Pos(), "unknown table "+name, DidYouMean(name, cands))
 		}
 		n = plan.Scan{Table: name}
@@ -436,6 +459,9 @@ func (queryBinder *binder) resolve(objectName ast.ObjectName) (string, bool) {
 // known reports whether a name is a table or a view the binder can bind.
 func (queryBinder *binder) known(name string) bool {
 	if queryBinder.tables[name] {
+		return true
+	}
+	if _, ok := queryBinder.shared.views[name]; ok {
 		return true
 	}
 	_, ok := queryBinder.cfg.Views[name]
