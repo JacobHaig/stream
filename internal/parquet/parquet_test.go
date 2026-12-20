@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -157,6 +158,19 @@ func TestNoColumns(t *testing.T) {
 	var buf bytes.Buffer
 	if _, err := Write(&buf, nil, sampleRows(2), None); err == nil {
 		t.Error("writing with no columns should fail")
+	}
+}
+
+// A kind the writer has no Parquet type for is refused before a byte is
+// written, never written as text.
+func TestAnUnknownKindIsRefused(t *testing.T) {
+	var buf bytes.Buffer
+	cols := append(sampleColumns(), Column{Name: "tags", Kind: row.Kind(99)})
+	if _, err := Write(&buf, cols, sampleRows(2), None); err == nil || !strings.Contains(err.Error(), `column "tags": cannot write kind kind(99)`) {
+		t.Fatalf("got %v", err)
+	}
+	if buf.Len() != 0 {
+		t.Errorf("%d bytes written", buf.Len())
 	}
 }
 

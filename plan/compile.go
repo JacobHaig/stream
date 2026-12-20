@@ -734,7 +734,7 @@ func (c *compiler) table(ts *tableState) error {
 	}
 	root.explain.checks = checks
 	if copySettings, _ := DeltaCopyOf(t.Properties, cfg.Location); copySettings.On() {
-		if err := deltacopy.CheckSchema(root.schema.Names(), copySettings.Weights); err != nil {
+		if err := deltacopy.CheckSchema(root.schema, copySettings.Weights); err != nil {
 			return bindErr("%s: %v", DeltaCopyProperty, err)
 		}
 	}

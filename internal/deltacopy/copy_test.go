@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/internal/parquet"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/table"
@@ -182,13 +183,29 @@ func TestCheckColumns(t *testing.T) {
 		{[]string{"id", "_weight"}, Column, "keeps weights"},
 		{[]string{"id", "_weight"}, Rows, ""},
 	} {
-		err := CheckSchema(test.names, test.weights)
+		err := checkNames(test.names, test.weights)
 		switch {
 		case test.problem == "" && err != nil:
 			t.Errorf("%v: %v", test.names, err)
 		case test.problem != "" && (err == nil || !strings.Contains(err.Error(), test.problem)):
 			t.Errorf("%v: got %v, want an error with %q", test.names, err, test.problem)
 		}
+	}
+}
+
+// A kind without a Delta type is refused, never written as another type:
+// a reader would read the wrong type and not know it.
+func TestAKindWithoutADeltaTypeIsRefused(t *testing.T) {
+	known := []parquet.Column{{Name: "id", Kind: row.KindInt}, {Name: "nothing", Kind: row.KindNull}, {Name: "price", Kind: row.KindDecimal, Precision: 10, Scale: 2}}
+	if _, err := schemaString(known); err != nil {
+		t.Fatal(err)
+	}
+	unknown := append(known, parquet.Column{Name: "tags", Kind: row.Kind(99)})
+	if _, err := schemaString(unknown); err == nil || !strings.Contains(err.Error(), `column "tags" is of type kind(99), which a Delta copy cannot hold`) {
+		t.Fatalf("got %v", err)
+	}
+	if name, hasType := DeltaType(row.Kind(99), 0, 0); hasType || name != "" {
+		t.Fatalf("DeltaType of an unknown kind: %q %v", name, hasType)
 	}
 }
 

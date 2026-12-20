@@ -281,6 +281,16 @@ func (sink *Sink) load(ctx context.Context, bucket storage.Bucket) (copyState, e
 // copyEpoch brings the copy to the table as of epoch. changed says
 // whether the epoch changed the table's rows, and schema is the table's
 // schema after it (nil when not known).
+// sameSchema reports whether the copy's latest commit has the schema the
+// table has now; a nil schema is the one the table had.
+func (sink *Sink) sameSchema(current copyState, schema *row.Schema) bool {
+	if schema == nil {
+		return true
+	}
+	text, err := schemaString(columnsOf(schema, sink.config.Weights))
+	return err == nil && current.schema == schemaHash(text)
+}
+
 func (sink *Sink) copyEpoch(ctx context.Context, epoch uint64, changed bool, schema *row.Schema) error {
 	sink.guard.Lock()
 	defer sink.guard.Unlock()
@@ -296,8 +306,7 @@ func (sink *Sink) copyEpoch(ctx context.Context, epoch uint64, changed bool, sch
 		if current.found && current.epoch >= epoch {
 			return nil // a replay of an epoch the copy holds
 		}
-		if current.found && !changed && current.weights == sink.config.Weights &&
-			(schema == nil || current.schema == schemaHash(schemaString(columnsOf(schema, sink.config.Weights)))) {
+		if current.found && !changed && current.weights == sink.config.Weights && sink.sameSchema(current, schema) {
 			return nil // the epoch did not change the table
 		}
 		next, done, err := sink.write(ctx, bucket, epoch, current)
@@ -324,10 +333,13 @@ func (sink *Sink) write(ctx context.Context, bucket storage.Bucket, epoch uint64
 		return 0, true, nil // the table has no commit yet
 	}
 	cols := columnsOf(snapshot.Schema, sink.config.Weights)
-	if err := CheckSchema(columnNames(parquet.ColumnsOf(snapshot.Schema)), sink.config.Weights); err != nil {
+	if err := CheckSchema(snapshot.Schema, sink.config.Weights); err != nil {
 		return 0, false, fmt.Errorf("%s: table %s: %w", SinkName, sink.config.Writer, err)
 	}
-	schemaText := schemaString(cols)
+	schemaText, err := schemaString(cols)
+	if err != nil {
+		return 0, false, fmt.Errorf("%s: table %s: %w", SinkName, sink.config.Writer, err)
+	}
 	next := copyState{
 		found:        true,
 		writer:       sink.config.Writer,

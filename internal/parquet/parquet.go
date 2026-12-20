@@ -90,6 +90,11 @@ func Write(writer io.Writer, cols []Column, rows []row.Row, codec Codec) (int64,
 	if len(cols) == 0 {
 		return 0, fmt.Errorf("parquet: no columns")
 	}
+	for _, column := range cols {
+		if !writable(column.Kind) {
+			return 0, fmt.Errorf("parquet: column %q: cannot write kind %v", column.Name, column.Kind)
+		}
+	}
 	out := &countWriter{writer: writer}
 	if _, err := out.Write([]byte("PAR1")); err != nil {
 		return out.written, err
@@ -371,7 +376,18 @@ func physical(column Column) (typ, conv int32, hasConv bool) {
 	case row.KindDate:
 		return pInt32, convDate, true
 	}
-	return pByteArray, convUTF8, true // KindNull
+	return pByteArray, convUTF8, true // KindNull; Write refuses other kinds
+}
+
+// writable reports whether Write can write a column of kind: every kind
+// physical has a Parquet type for. A nested kind is not one of them.
+func writable(kind row.Kind) bool {
+	switch kind {
+	case row.KindNull, row.KindBool, row.KindInt, row.KindFloat, row.KindString, row.KindBytes,
+		row.KindTimestamp, row.KindDate, row.KindDecimal:
+		return true
+	}
+	return false
 }
 
 // fileMetadata is the FileMetaData footer: the schema as a flat
