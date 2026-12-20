@@ -69,6 +69,7 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0024](2026/2026-12.md#adr-0024--hold-the-checkpoint-location-with-a-lease-of-write-once-generations-so-a-second-engine-is-refused) | A lease of write-once generations on the checkpoint location; a second engine is refused | Proposed | 2026-12 |
 | [ADR-0025](2026/2026-12.md#adr-0025--ingest-a-source-file-of-any-size-as-one-epoch-run-it-through-the-graph-in-pieces-stage-every-tables-files-and-name-them-in-one-commit) | A source file of any size is one epoch: it runs through the graph in pieces, each table stages its files, one commit names them | Proposed | 2026-12 |
 | [ADR-0029](2026/2026-12.md#adr-0029--bound-operator-state-with-a-watermark-declared-on-a-streaming-table) | A streaming table declares a watermark; aggregates, inner joins and DISTINCT drop state below it; late rows are dropped and counted | Proposed | 2026-12 |
+| [ADR-0031](2026/2026-12.md#adr-0031--run-a-backfill-value-as-an-update-of-the-pipeline-that-reads-its-own-input-and-keeps-the-tables-stored-definitions) | A backfill value is an update of the pipeline: moved sources read under names of their place, the rest held, tables keep their stored definitions; nothing is recomputed | Proposed | 2026-12 |
 
 ### Dependencies
 
