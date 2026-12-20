@@ -609,8 +609,8 @@ Ctrl-C to stop.
   role ever sees a secret's value). An **operator** also runs, pauses,
   resumes and cancels pipelines, and runs once on another compute pool.
   An **editor** also changes, resets and rolls back settings, asks for a
-  full refresh, saves and deploys from the editor, and runs once with
-  other parameters. An **admin** can do everything. Give a role with the
+  full refresh, saves and deploys from the editor, runs once with
+  other parameters, and starts, cancels and resumes backfills. An **admin** can do everything. Give a role with the
   long form of a token, and optionally the pipelines it applies to (the
   token is a viewer on the others):
 
