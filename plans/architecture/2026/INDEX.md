@@ -53,4 +53,4 @@ Template: [../TEMPLATE.md](../TEMPLATE.md).
 
 ## Months
 
-- [2026-12](2026-12.md) — ADR-0001 to ADR-0046
+- [2026-12](2026-12.md) — ADR-0001 to ADR-0041, ADR-0044, ADR-0046
