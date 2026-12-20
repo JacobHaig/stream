@@ -747,9 +747,8 @@ stream lineage DIR              # where every column comes from, and the files b
 stream config show DIR          # the effective stream.yaml, every default filled in
 ```
 
-Most commands that load a project take `--target NAME` to apply a
+Every command that loads a project takes `--target NAME` to apply a
 target of `stream.yaml` (see [Environments](#environments-targets)).
-`check`, `diff`, `tag` and `contract` do not take it yet.
 
 A valid definition can still require a full refresh. Check the decisions
 in `stream validate DIR --changes --json` before deploying. A checkpoint

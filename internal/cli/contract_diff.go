@@ -59,6 +59,7 @@ announced or a file does not load, 2 for a usage error.`,
 			flags.BoolVar(&options.asJSON, "json", false, "print the report as JSON")
 			flags.StringVar(&options.storage, "storage", "", "diff DIR: table storage URL, where the catalog is (default DIR/_lake)")
 			flags.StringVar(&options.server.address, "server", "", "quality: `URL` of a running stream serve to read the measured status from")
+			options.target.register(flags)
 			options.server.token = os.Getenv(config.AuthTokenEnv)
 			return func(ctx context.Context, env *Env, args []string) error {
 				if len(args) == 0 {
@@ -102,6 +103,7 @@ type contractOptions struct {
 	asJSON  bool
 	storage string
 	server  serverOptions
+	target  targetFlag // --target: the target of stream.yaml to apply
 }
 
 // diffReport is what stream contract diff prints as JSON.
@@ -123,11 +125,11 @@ func contractDiffFiles(ctx context.Context, env *Env, oldPath, newPath string, o
 	if err != nil {
 		return err
 	}
-	oldPromises, err := promisesOf(oldAbsolute)
+	oldPromises, err := promisesOf(oldAbsolute, options.target)
 	if err != nil {
 		return loadFailure(env, oldPath, err)
 	}
-	newPromises, err := promisesOf(newAbsolute)
+	newPromises, err := promisesOf(newAbsolute, options.target)
 	if err != nil {
 		return loadFailure(env, newPath, err)
 	}
@@ -146,7 +148,7 @@ func loadFailure(env *Env, path string, err error) error {
 // returns what each of its tables promises, by table name. Table names are
 // unique across the pipelines of a project, so the name alone matches a
 // table on both sides, also when one side is a single file.
-func promisesOf(path string) ([]contracts.Promise, error) {
+func promisesOf(path string, target targetFlag) ([]contracts.Promise, error) {
 	info, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("no file or folder at %s", path)
@@ -169,7 +171,7 @@ func promisesOf(path string) ([]contracts.Promise, error) {
 		}
 		pipelines = loaded.Pipelines
 	} else {
-		loaded, err := loadProjectConfig(path, loadOptions{placeholders: true})
+		loaded, err := loadProjectConfig(path, loadOptions{placeholders: true, target: target})
 		if err != nil {
 			return nil, err
 		}
@@ -195,7 +197,7 @@ func promisesOf(path string) ([]contracts.Promise, error) {
 // contractDiffRecorded compares the contracts of a project's code with the
 // versions its catalog recorded.
 func contractDiffRecorded(ctx context.Context, env *Env, dir string, options contractOptions) error {
-	loaded, err := loadProjectConfig(dir, loadOptions{storage: options.storage, placeholders: true})
+	loaded, err := loadProjectConfig(dir, loadOptions{storage: options.storage, placeholders: true, target: options.target})
 	if err != nil {
 		return loadFailure(env, dir, err)
 	}

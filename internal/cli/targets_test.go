@@ -66,6 +66,30 @@ func TestTargetCommands(t *testing.T) {
 	}
 }
 
+// TestTargetOnEveryProjectCommand checks that check, diff, tag and
+// contract take --target, as the other commands that load a project do:
+// an unknown target is the error, not the flag.
+func TestTargetOnEveryProjectCommand(t *testing.T) {
+	isolateServerEnv(t)
+	t.Setenv(config.TargetEnv, "")
+	settingsProject(t, targetsCommandYAML, map[string]string{"shop": settingsCommandSQL})
+	for _, command := range [][]string{
+		{"check", "."},
+		{"diff", "orders", ".", "--from", "1"},
+		{"tag", "list", "orders", "."},
+		{"contract", "diff", "."},
+		{"contract", "quality", "."},
+	} {
+		code, out, errText := runCommand(t, append(command, "--target", "staging")...)
+		if code != 1 || !strings.Contains(errText+out, `unknown target "staging" (targets: dev, prod)`) {
+			t.Errorf("%s --target staging: exit %d\n%s%s", strings.Join(command, " "), code, out, errText)
+		}
+	}
+	if code, out, errText := runCommand(t, "contract", "diff", ".", "--target", "prod"); code != 0 {
+		t.Errorf("contract diff --target prod: exit %d\n%s%s", code, out, errText)
+	}
+}
+
 // TestTargetSettingsFromFiles checks drift and export without a server:
 // each target reads the saved settings under its own checkpoints, and a
 // target that refuses them lists them as not applied.

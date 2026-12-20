@@ -43,6 +43,7 @@ Exit status: 0 when no gate reached the --fail-on level (default error),
 			flags.BoolVar(&options.asJSON, "json", false, "print the result as JSON")
 			flags.StringVar(&options.storage, "storage", "", "table storage `URL` (default DIR/_lake)")
 			flags.StringVar(&options.checkpoints, "checkpoints", "", "checkpoint `URL` (default DIR/_lake/_checkpoints, or <storage>/_checkpoints)")
+			options.target.register(flags)
 			paramFlag(flags, &options.overrides)
 			return func(ctx context.Context, env *Env, args []string) error {
 				if len(args) != 1 {

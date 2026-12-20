@@ -40,7 +40,7 @@ func contractQuality(ctx context.Context, env *Env, target string, options contr
 		}
 		report = qualityReport{Measured: true, Pipelines: []PipelineQuality{answer}}
 	} else {
-		loaded, err := loadProjectConfig(target, loadOptions{placeholders: true})
+		loaded, err := loadProjectConfig(target, loadOptions{placeholders: true, target: options.target})
 		if err != nil {
 			fmt.Fprintf(env.Stderr, "stream contract quality: %s:\n", target)
 			printErrors(env, env.Stderr, splitErrors(err))

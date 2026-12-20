@@ -54,6 +54,8 @@ Exit status: 0 on success, 1 on errors, 2 for a usage error.`,
 			note := flags.String("note", "", "create: why the tag is there (one line)")
 			creatorFlag := flags.String("by", "", "create: who creates the tag (default: $USER)")
 			asJSON := flags.Bool("json", false, "print JSON")
+			var target targetFlag
+			target.register(flags)
 			return func(ctx context.Context, env *Env, args []string) error {
 				if len(args) < 2 {
 					return usageError("want an action (create, list or delete) and a table")
@@ -83,7 +85,7 @@ Exit status: 0 on success, 1 on errors, 2 for a usage error.`,
 				if len(rest) == 1 {
 					dir = rest[0]
 				}
-				located, err := locateTable(ctx, dir, ref)
+				located, err := locateTable(ctx, dir, ref, target)
 				if err != nil {
 					return err
 				}
@@ -172,6 +174,8 @@ error.`,
 			sample := flags.Int("sample", 10, "show at most `N` rows of each group (at most 100)")
 			asJSON := flags.Bool("json", false, "print JSON")
 			exitCode := flags.Bool("exit-code", false, "exit 1 when the versions differ")
+			var target targetFlag
+			target.register(flags)
 			return func(ctx context.Context, env *Env, args []string) error {
 				if len(args) < 1 || len(args) > 2 {
 					return usageError("want a table and at most one folder or stream.yaml, got %d arguments", len(args))
@@ -183,7 +187,7 @@ error.`,
 				if len(args) == 2 {
 					dir = args[1]
 				}
-				located, err := locateTable(ctx, dir, args[0])
+				located, err := locateTable(ctx, dir, args[0], target)
 				if err != nil {
 					return err
 				}
@@ -250,10 +254,10 @@ func (located locatedTable) key() ([]string, string) {
 	return nil, ""
 }
 
-// locateTable loads the project in dir and finds a table named TABLE or
-// PIPELINE.TABLE.
-func locateTable(ctx context.Context, dir, ref string) (locatedTable, error) {
-	loaded, err := loadProjectConfig(dir, loadOptions{placeholders: true})
+// locateTable loads the project in dir, with the target of stream.yaml
+// that target names, and finds a table named TABLE or PIPELINE.TABLE.
+func locateTable(ctx context.Context, dir, ref string, target targetFlag) (locatedTable, error) {
+	loaded, err := loadProjectConfig(dir, loadOptions{placeholders: true, target: target})
 	if err != nil {
 		return locatedTable{}, err
 	}
