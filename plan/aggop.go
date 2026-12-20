@@ -53,7 +53,7 @@ func aggregateOp(a Aggregate, in *op) (*op, error) {
 		if err != nil {
 			return nil, err
 		}
-		c := relCol{name: outName(it), kind: b.kind, decimal: b.decimal, floor: floorOf(it.Expr, b, in.rel)}
+		c := relCol{name: outName(it), kind: b.kind, decimal: b.decimal, nested: b.nested, floor: floorOf(it.Expr, b, in.rel)}
 		if b.col >= 0 {
 			c.table = in.rel.cols[b.col].table
 		}
@@ -75,7 +75,7 @@ func aggregateOp(a Aggregate, in *op) (*op, error) {
 		if name == "" {
 			name = ag.call()
 		}
-		cols = append(cols, relCol{name: name, kind: sp.kind, decimal: sp.decimal})
+		cols = append(cols, relCol{name: name, kind: sp.kind, decimal: sp.decimal, nested: sp.nested})
 		specs = append(specs, sp)
 		from = append(from, aggFrom(ag, in.rel, 0))
 		for _, x := range ag.Args {
@@ -186,7 +186,7 @@ func bindAgg(a Agg, r rel) (aggSpec, error) {
 		}
 	}
 	result := aggType(a.Func, sp.argument)
-	sp.kind, sp.decimal = result.kind, result.decimal
+	sp.kind, sp.decimal, sp.nested = result.kind, result.decimal, result.nested
 	return sp, nil
 }
 

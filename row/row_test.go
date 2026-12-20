@@ -368,6 +368,7 @@ func FuzzFromEncoding(f *testing.F) {
 	f.Add(Make(Int(1), String("abc"), Null(), Float(2.5)).Encoding())
 	f.Add(Make(Bool(true), Bytes([]byte{1, 2}), Date(-3), TimestampMicros(1<<40)).Encoding())
 	f.Add(Make(Decimal(0, 1250, 2), Decimal(-1, 0, 0), Decimal(0, 1<<63, 38)).Encoding())
+	f.Add(Make(Array(Int(1), Null()), Struct(Field{"a", String("x")}), Map([]Value{String("k")}, []Value{Array()})).Encoding())
 	f.Fuzz(func(t *testing.T, s string) {
 		r, err := FromEncoding(s)
 		if err != nil {

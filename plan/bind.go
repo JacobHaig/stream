@@ -20,6 +20,7 @@ type relCol struct {
 	name    string
 	kind    row.Kind
 	decimal decimalType // for a decimal column
+	nested  string      // the type of an array, struct or map column (row.Column.Nested)
 	// floor, when it is set, bounds the values of the changes that can
 	// still reach the column: see timeFloor.
 	floor *timeFloor
@@ -70,7 +71,7 @@ func (r rel) schema() *row.Schema {
 func schemaOf(cols []relCol, extra []row.Column) *row.Schema {
 	out := make([]row.Column, 0, len(cols)+len(extra))
 	used := make(map[string]bool, len(cols)+len(extra))
-	add := func(name string, k row.Kind, decimal decimalType) {
+	add := func(name string, k row.Kind, decimal decimalType, nested string) {
 		n := name
 		for i := 2; used[n]; i++ {
 			n = fmt.Sprintf("%s_%d", name, i)
@@ -80,13 +81,16 @@ func schemaOf(cols []relCol, extra []row.Column) *row.Schema {
 		if k == row.KindDecimal {
 			column.Precision, column.Scale = decimal.precision, decimal.scale
 		}
+		if k.Nested() {
+			column.Nested = nested
+		}
 		out = append(out, column)
 	}
 	for _, c := range cols {
-		add(c.name, c.kind, c.decimal)
+		add(c.name, c.kind, c.decimal, c.nested)
 	}
 	for _, c := range extra {
-		add(c.Name, c.Kind, decimalType{precision: c.Precision, scale: c.Scale})
+		add(c.Name, c.Kind, decimalType{precision: c.Precision, scale: c.Scale}, c.Nested)
 	}
 	return row.MustSchema(out...)
 }
@@ -97,7 +101,7 @@ func relOf(s *row.Schema, table string) rel {
 	r := rel{cols: make([]relCol, s.Len())}
 	for i := range s.Len() {
 		c := s.Column(i)
-		r.cols[i] = relCol{table: table, name: c.Name, kind: c.Kind, decimal: decimalType{precision: c.Precision, scale: c.Scale}}
+		r.cols[i] = relCol{table: table, name: c.Name, kind: c.Kind, decimal: decimalType{precision: c.Precision, scale: c.Scale}, nested: c.Nested}
 	}
 	return r
 }
@@ -203,6 +207,13 @@ func (r rel) lookup(c Col) (int, error) {
 	case 1:
 		return found[0], nil
 	case 0:
+		if c.Table != "" {
+			// t.f, where no input is t but a struct column is: field f
+			// of that column, which is what the reference reads.
+			if position, err := r.lookup(Col{Name: c.Table}); err == nil && r.cols[position].kind == row.KindStruct {
+				return position, nil
+			}
+		}
 		return -1, r.notFound(c)
 	}
 	var tables []string
@@ -211,6 +222,13 @@ func (r rel) lookup(c Col) (int, error) {
 	}
 	return -1, bindErr("column %s is ambiguous: it is in %s; qualify it, such as %s.%s",
 		c, strings.Join(tables, " and "), quoteIdent(tables[0]), quoteIdent(c.Name))
+}
+
+// names reports whether the column at position is the column c names, and
+// not a struct column that c reads a field of (see lookup).
+func (relation rel) names(position int, reference Col) bool {
+	column := relation.cols[position]
+	return column.name == reference.Name && (reference.Table == "" || reference.Table == column.table)
 }
 
 func (r rel) notFound(c Col) error {
@@ -301,6 +319,7 @@ func editDistance(a, b string) int {
 type bexpr struct {
 	kind     row.Kind
 	decimal  decimalType // the precision and scale of a decimal
+	nested   string      // the type of an array, struct or map (row.Type.String)
 	eval     func(row.Row) row.Value
 	konst    bool      // a constant; val holds it
 	val      row.Value // the constant
@@ -341,7 +360,7 @@ func folded(b bexpr, args ...bexpr) bexpr {
 		return b // it fails for every row, and says so when it runs
 	}
 	folded := typedConstant(value, b.kind, b.text)
-	folded.decimal = b.decimal
+	folded.decimal, folded.nested = b.decimal, b.nested
 	return folded
 }
 
@@ -402,8 +421,15 @@ func (b exprBinder) bind(e Expr) (bexpr, error) {
 		if err != nil {
 			return bexpr{}, at(err, e.Pos)
 		}
-		return bexpr{kind: b.r.cols[p].kind, decimal: b.r.cols[p].decimal, col: p, text: e.String(),
-			eval: func(r row.Row) row.Value { return r.Get(p) }}, nil
+		column := bexpr{kind: b.r.cols[p].kind, decimal: b.r.cols[p].decimal, nested: b.r.cols[p].nested, col: p, text: e.String(),
+			eval: func(r row.Row) row.Value { return r.Get(p) }}
+		if !b.r.names(p, e) {
+			// t.f where t is a struct column, not a table: a field.
+			column.text = quoteIdent(b.r.cols[p].name)
+			field, err := fieldOf(column, e.Name, e.String())
+			return field, at(err, e.Pos)
+		}
+		return column, nil
 	case *Col:
 		return b.bind(*e)
 	case Lit:
@@ -415,6 +441,9 @@ func (b exprBinder) bind(e Expr) (bexpr, error) {
 		}
 		if !e.To.Valid() {
 			return bexpr{}, bindErr("%s: invalid type", e)
+		}
+		if e.To.Nested() {
+			return bexpr{}, bindErr("%s: CAST to %s is not supported; use from_json to read JSON text into a nested type", e, sqlType(e.To))
 		}
 		to, f, text := e.To, x.eval, e.String()
 		target := decimalType{precision: e.Precision, scale: e.Scale}
@@ -445,6 +474,10 @@ func (b exprBinder) bind(e Expr) (bexpr, error) {
 		return b.like(e)
 	case Case:
 		return b.caseExpr(e)
+	case Field:
+		return b.field(e)
+	case Subscript:
+		return b.subscript(e)
 	case Call:
 		x, err := b.call(e)
 		return x, at(err, e.Pos)
@@ -948,7 +981,7 @@ func (b exprBinder) caseExpr(e Case) (bexpr, error) {
 		volatile = volatile || conds[i].volatile || thens[i].volatile
 	}
 	ef := widenTo(els, common)
-	out := bexpr{kind: common.kind, decimal: common.decimal, col: -1, text: e.String(), volatile: volatile,
+	out := bexpr{kind: common.kind, decimal: common.decimal, nested: common.nested, col: -1, text: e.String(), volatile: volatile,
 		eval: func(r row.Row) row.Value {
 			for i, c := range cf {
 				if c(r) {
@@ -1077,6 +1110,11 @@ func walkExpr(e Expr, f func(Expr)) {
 		for _, x := range e.Args {
 			walkExpr(x, f)
 		}
+	case Field:
+		walkExpr(e.Struct, f)
+	case Subscript:
+		walkExpr(e.Collection, f)
+		walkExpr(e.Key, f)
 	case UDF:
 		for _, x := range e.Args {
 			walkExpr(x, f)
