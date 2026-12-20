@@ -95,6 +95,16 @@ func (loaded *project) masked(env *Env) *Env {
 	return &Env{Stdout: loaded.secrets.Writer(env.Stdout), Stderr: loaded.secrets.Writer(env.Stderr), Color: env.Color, ErrColor: env.ErrColor}
 }
 
+// mask masks the values of the project's secrets in a text, or is nil
+// when the project uses none. The engine's event log and the lineage
+// records go through it before they are written.
+func (loaded *project) mask() func(string) string {
+	if loaded.secrets.Empty() {
+		return nil
+	}
+	return loaded.secrets.Redact
+}
+
 // secretsOf returns the secrets of the environment and of the secrets
 // file (empty: none).
 func (options loadOptions) secretsOf(file string) (*secrets.Store, error) {

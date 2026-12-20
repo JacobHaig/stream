@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -415,6 +416,70 @@ pipelines: [{ name: bounded, sql: bounded, priority: 3 }]
 	}, "bounded")
 }
 
+// run_as limits what a pipeline reads in run and serve: the identity's
+// secrets and storage. Neither writes the secret's value to a file.
+func TestConfigRunAsApplies(t *testing.T) {
+	const value = "run-as-secret-5821"
+	t.Setenv("STREAM_SECRET_RUN_KEY", value)
+	query := "CREATE STREAMING TABLE guarded AS SELECT id FROM STREAM read_files('landing/', format => 'json') WHERE '{{secret:run_key}}' <> 'x';\n"
+	project := func(runAs string) string {
+		return `defaults: { trigger: { every: 50ms } }
+identities:
+  reader: { secrets: [run_key], storage: [landing] }
+  no_secret: { storage: [landing] }
+  no_storage: { secrets: ["run_*"] }
+pipelines: [{ name: guarded, sql: guarded, run_as: ` + runAs + ` }, { name: broken, sql: broken, run_as: reader }]
+`
+	}
+	// broken fails with the secret's value in the engine's error, which
+	// the event log must not keep.
+	broken := "CREATE STREAMING TABLE broken AS SELECT id FROM STREAM read_files('landing/', format => 'json') WHERE id > {{secret:run_key}};\n"
+	dir := settingsProject(t, project("reader"), map[string]string{"guarded": query, "broken": broken})
+	land(t, dir, "1.json", `{"id":1}`)
+	var stdout, stderr bytes.Buffer
+	code := Main(t.Context(), []string{"run", dir, "--once"}, &stdout, &stderr)
+	if code == 0 || rowCount(t, dir, "guarded") != 1 || !strings.Contains(stdout.String()+stderr.String(), "<secret:run_key>") {
+		t.Fatalf("run as reader: exit %d, %d rows\n%s\n%s", code, rowCount(t, dir, "guarded"), stdout.String(), stderr.String())
+	}
+	serveUntil(t, dir, "an update as reader", func(snapshot observe.Pipeline) bool {
+		return snapshot.RunAs == "reader" && snapshot.LastUpdate != nil && snapshot.LastUpdate.RunAs == "reader"
+	}, "guarded")
+	masked := 0
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err == nil && bytes.Contains(data, []byte(value)) {
+			t.Errorf("%s holds the secret's value", path)
+		}
+		if strings.Contains(filepath.ToSlash(path), "/events/") && bytes.Contains(data, []byte("secret:run_key")) {
+			masked++
+		}
+		return err
+	})
+	if err != nil || masked == 0 {
+		t.Fatalf("no event file holds the masked error (%v)", err)
+	}
+
+	for runAs, want := range map[string]string{
+		"no_secret":  "runs as identity no_secret",
+		"no_storage": "the identity may not use this storage location",
+	} {
+		write(t, filepath.Join(dir, "stream.yaml"), "log: { level: error }\n"+project(runAs))
+		land(t, dir, runAs+".json", `{"id":2}`)
+		stdout.Reset()
+		stderr.Reset()
+		code := Main(t.Context(), []string{"run", dir, "--once"}, &stdout, &stderr)
+		if code == 0 || !strings.Contains(stdout.String()+stderr.String(), want) {
+			t.Errorf("run as %s: exit %d, want %q\n%s\n%s", runAs, code, want, stdout.String(), stderr.String())
+		}
+		if strings.Contains(stdout.String()+stderr.String(), value) {
+			t.Errorf("run as %s printed the secret's value", runAs)
+		}
+	}
+}
+
 // freshness is watched by the service. `stream run` has no service to watch
 // with, and `stream validate` checks the declaration.
 func TestServeAppliesTheConfigFreshness(t *testing.T) {
@@ -447,6 +512,7 @@ func TestEverySettingIsCovered(t *testing.T) {
 		"Timeout",         // TestConfigPolicyApplies
 		"Retries",         // serve only: TestConfigPolicyApplies; run runs one update
 		"Priority",        // serve only: TestConfigPolicyApplies; run has no pools to wait in
+		"RunAs",           // TestConfigRunAsApplies
 	}
 	for _, field := range reflect.VisibleFields(reflect.TypeFor[config.Settings]()) {
 		if !slices.Contains(covered, field.Name) {

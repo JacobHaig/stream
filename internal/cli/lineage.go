@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/uhstray-io/stream/internal/catalog"
+	"github.com/uhstray-io/stream/internal/masking"
 	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
@@ -107,7 +108,8 @@ func showLineage(ctx context.Context, env *Env, dir string, options loadOptions,
 		store := lineage.Open(loaded.storage)
 		written := 0
 		for _, table := range graph.Tables {
-			wrote, err := store.Write(ctx, table)
+			// A column's expression may hold a secret's literal.
+			wrote, err := store.Write(ctx, masking.Strings(table, loaded.mask()))
 			if err != nil {
 				return err
 			}

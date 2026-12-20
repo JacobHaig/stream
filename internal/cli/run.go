@@ -185,6 +185,10 @@ func run(ctx context.Context, env *Env, dir string, o *runOptions) error {
 	if o.lineage {
 		eopts = append(eopts, engine.CaptureLineage())
 	}
+	if mask := pr.mask(); mask != nil {
+		// No secret value reaches the event log on disk.
+		eopts = append(eopts, engine.Mask(mask))
+	}
 	eopts = append(eopts, engine.MemoryLimit(o.memoryLimit.resolve(pr.memoryLimit)))
 	e := engine.New(eopts...)
 	trigger := engine.Triggered()
