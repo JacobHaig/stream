@@ -230,6 +230,15 @@ func SettleFor(duration time.Duration) ReadOption {
 	return func(options map[string]string) { options["settlefor"] = duration.String() }
 }
 
+// SchemaHints gives the type of some columns instead of the type their
+// values would infer, as Spark's schemaHints do, such as
+// "amount DECIMAL(12, 2), id BIGINT". A DECIMAL column is read from the
+// digits in the file, so a value of up to 38 digits is exact; through a
+// DOUBLE it would keep about 15. In SQL: schemaHints => 'amount DECIMAL(12, 2)'.
+func SchemaHints(hints string) ReadOption {
+	return func(options map[string]string) { options["schemahints"] = hints }
+}
+
 // FileOption sets a read_files option by name, as in SQL: FileOption("sep", ";").
 func FileOption(name, value string) ReadOption {
 	return func(o map[string]string) { o[strings.ToLower(name)] = value }

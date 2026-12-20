@@ -57,7 +57,7 @@ var readFilesOptions = map[string]bool{
 	"format": true, "schemaevolutionmode": true, "pathglobfilter": true, "header": true,
 	"delimiter": true, "sep": true, "maxfilesperepoch": true, "maxbytesperepoch": true, "inferschema": true,
 	"settlefor": true, "ingestmode": true, "skipmode": true, "chunkretries": true,
-	"schemapolicy": true, "memorybound": true,
+	"schemapolicy": true, "memorybound": true, "schemahints": true,
 }
 
 // noOpReadOptions maps a read_files option to the value that is already the

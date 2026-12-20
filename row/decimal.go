@@ -36,6 +36,13 @@ func ParseDecimal(text string, precision, scale int) (Value, error) {
 	if precision < 1 || precision > MaxDecimalPrecision || scale < 0 || scale > precision {
 		return Value{}, fmt.Errorf("row: DECIMAL(%d, %d) is not a type: the precision is 1 to %d and the scale 0 to the precision", precision, scale, MaxDecimalPrecision)
 	}
+	if number, from, short := decimal.ParseShort(text); short {
+		number, fits := decimal.Rescale(number, from, scale)
+		if !fits || !number.Fits(precision) {
+			return Value{}, fmt.Errorf("row: decimal %q does not fit DECIMAL(%d, %d)", text, precision, scale)
+		}
+		return Decimal(number.High, number.Low, scale), nil
+	}
 	whole, from, err := decimal.Parse(text)
 	if err != nil {
 		return Value{}, fmt.Errorf("row: decimal %q: %w", text, ErrSyntax)

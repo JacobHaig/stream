@@ -177,3 +177,32 @@ func TestSQLFloatIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// TestDeclaredDecimalsAreReadExactly: a column declared DECIMAL that the
+// query takes straight from read_files is read from the digits in the
+// file. Through a DOUBLE, 1234567890123456789.25 would come out as
+// 1234567890123456768.00, and the sum would be wrong too.
+func TestDeclaredDecimalsAreReadExactly(t *testing.T) {
+	for _, source := range []struct{ format, name, content string }{
+		{"json", "a.jsonl", `{"id":1,"amount":1234567890123456789.25}` + "\n" + `{"id":2,"amount":"0.10"}` + "\n"},
+		{"csv", "a.csv", "id,amount\n1,1234567890123456789.25\n2,0.10\n"},
+	} {
+		t.Run(source.format, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, filepath.Join(dir, "shop", "shop.sql"),
+				"CREATE STREAMING TABLE payments (id BIGINT, amount DECIMAL(30, 2)) AS\n"+
+					"  SELECT * FROM STREAM read_files('landing/', format => '"+source.format+"');\n"+
+					"CREATE MATERIALIZED VIEW totals AS SELECT sum(amount) AS total FROM payments;\n")
+			t.Chdir(dir)
+			write(t, filepath.Join(dir, "landing", source.name), source.content)
+			runCLI(t, "run", dir, "--once")
+			payments := runCLI(t, "show", "payments", "--dir", dir)
+			if !strings.Contains(payments, "1234567890123456789.25") || !strings.Contains(payments, "0.10") {
+				t.Errorf("the amounts are not exact:\n%s", payments)
+			}
+			if totals := runCLI(t, "show", "totals", "--dir", dir); !strings.Contains(totals, "1234567890123456789.35") {
+				t.Errorf("the total is not exact:\n%s", totals)
+			}
+		})
+	}
+}

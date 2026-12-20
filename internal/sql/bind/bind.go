@@ -87,6 +87,10 @@ type binder struct {
 	// read_files, then _files2, ..., and <srcCtx>_manual for read_manual.
 	srcCtx  string
 	srcSeen map[string]int
+
+	// fileHints are schema hints for read_files calls of the table being
+	// bound, from its declared DECIMAL columns (see declaredDecimalHints).
+	fileHints map[*ast.TableFunc]string
 }
 
 func newBinder(cfg *Config, file *ast.File) *binder {

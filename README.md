@@ -200,6 +200,13 @@ defaults:
   allows them only during the initial load, and `locked` keeps the
   schema inferred from the sample. A forbidden change fails the epoch
   even in permissive mode.
+- `schemaHints => 'amount DECIMAL(12, 2), id BIGINT'` gives some columns
+  a type instead of the inferred one, as in Spark. A `DECIMAL` column is
+  read from the digits in the file (a JSON number, a JSON string or a CSV
+  cell), so 38 digits stay exact; through a `DOUBLE` only about 15 do.
+  A table that declares a `DECIMAL` column and selects it unchanged from
+  `read_files` (`SELECT *` or `SELECT amount`) gets this hint without
+  asking. A value with more digits than the type allows is a bad record.
 
 The dashboard flags skipped input and read retries on the update page.
 In `/metrics`, filter `stream_source_retries_total` and

@@ -2,9 +2,12 @@ package bind
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 
 	"github.com/uhstray-io/stream/internal/sql/ast"
 	"github.com/uhstray-io/stream/plan"
+	"github.com/uhstray-io/stream/row"
 )
 
 // def is one table being assembled from a CREATE and the flows into it.
@@ -139,9 +142,67 @@ func (b *binder) createTable(st *ast.CreateTable) *plan.Table {
 	}
 	if st.Query != nil {
 		b.srcCtx = t.Name
+		if call, hints := declaredDecimalHints(st.Columns, st.Query); call != nil {
+			b.fileHints = map[*ast.TableFunc]string{call: hints}
+		}
 		t.Query = b.query(st.Query, nil)
+		b.fileHints = nil
 	}
 	return t
+}
+
+// declaredDecimalHints returns schema hints for the declared DECIMAL
+// columns that a table's query takes straight from one read_files call:
+// SELECT * or SELECT amount, with no grouping. The file source then reads
+// those columns from the digits in the files (format.WithHints), so a
+// 38-digit amount is exact. Without the hints a number is read as a
+// DOUBLE, which keeps about 15 digits, and only then cast to the declared
+// type. It returns nil when no declared decimal passes through.
+func declaredDecimalHints(columns []*ast.ColumnDef, query *ast.Query) (*ast.TableFunc, string) {
+	selection, simple := query.Body.(*ast.Select)
+	if !simple || len(query.With) > 0 || len(selection.GroupBy) > 0 || selection.GroupByAll || selection.Having != nil {
+		return nil, ""
+	}
+	call, fromFiles := selection.From.(*ast.TableFunc)
+	if !fromFiles || call.Name != "read_files" {
+		return nil, ""
+	}
+	var hints []string
+	for _, column := range columns {
+		kind, known := KindOf(column.Type.Name)
+		if !known || kind != row.KindDecimal || len(column.Type.Params) != 2 || !passesThrough(selection.Items, column.Name.Name) {
+			continue
+		}
+		quoted := "`" + strings.ReplaceAll(column.Name.Name, "`", "``") + "`"
+		hints = append(hints, fmt.Sprintf("%s DECIMAL(%d,%d)", quoted, column.Type.Params[0], column.Type.Params[1]))
+	}
+	if len(hints) == 0 {
+		return nil, ""
+	}
+	return call, strings.Join(hints, ", ")
+}
+
+// passesThrough reports whether a select list gives the input column name
+// unchanged under the same name: through *, or as the bare column.
+func passesThrough(items []*ast.SelectItem, name string) bool {
+	for _, item := range items {
+		switch expression := item.Expr.(type) {
+		case *ast.Star:
+			excepted := false
+			for _, except := range expression.Except {
+				excepted = excepted || strings.EqualFold(except.Parts[len(except.Parts)-1].Name, name)
+			}
+			if !excepted {
+				return true
+			}
+		case *ast.ColumnRef:
+			last := expression.Parts[len(expression.Parts)-1].Name
+			if strings.EqualFold(last, name) && (item.Alias == nil || strings.EqualFold(item.Alias.Name, name)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func policy(v ast.Violation) plan.Policy {
