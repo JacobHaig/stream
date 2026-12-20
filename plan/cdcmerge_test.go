@@ -201,3 +201,17 @@ func TestMergeRulesInDefinition(t *testing.T) {
 		t.Errorf("state %+v, want the events of each key, growing with the input", states)
 	}
 }
+
+// TestLineageOfMergeRules checks that a column with a rule traces to its
+// own event column and to every event column its rule reads, a target
+// column counting as the event column it is stored from.
+func TestLineageOfMergeRules(t *testing.T) {
+	table := playerTable("players", AutoCDC, CDC{OnUpdate: playerRules})
+	players := lineageOf(t, &Pipeline{Name: "league", Tables: []*Table{table}})["players"]
+	indirect := []string{"group_by source:player_events.id", "sort source:player_events.seq",
+		"conditional source:player_events.op"}
+	wantEdges(t, players, "joined", append([]string{"transform source:player_events.joined"}, indirect...)...)
+	wantEdges(t, players, "best", append([]string{"transform source:player_events.best",
+		"transform source:player_events.score"}, indirect...)...)
+	wantEdges(t, players, "seq", append([]string{"identity source:player_events.seq"}, indirect...)...)
+}
