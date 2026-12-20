@@ -794,7 +794,7 @@ func (p *printer) expr(e Expr, min int) {
 		p.exprList(e.List)
 		p.s(")")
 	case *InSubquery:
-		p.expr(e.X, PrecCompare)
+		p.expr(e.Value, PrecCompare)
 		p.not(e.Not)
 		p.s(" IN (")
 		p.query(e.Query)

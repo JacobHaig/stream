@@ -12,7 +12,7 @@ import (
 // worked out by hand: aligned to the Unix epoch, moved by the start
 // argument, before 1970 too, and NULL for NULL.
 func TestWindowBounds(t *testing.T) {
-	at := func(text string) row.Value {
+	timestamp := func(text string) row.Value {
 		moment, err := time.Parse(time.DateTime, text)
 		if err != nil {
 			t.Fatal(err)
@@ -26,15 +26,15 @@ func TestWindowBounds(t *testing.T) {
 		want      row.Value
 		wantFails string
 	}{
-		{Fn("window_start", C("t"), V("10 minutes")), at("2026-03-04 05:16:07"), at("2026-03-04 05:10:00"), ""},
-		{Fn("window_end", C("t"), V("10 minutes")), at("2026-03-04 05:16:07"), at("2026-03-04 05:20:00"), ""},
-		{Fn("window_start", C("t"), V("10 minutes")), at("2026-03-04 05:10:00"), at("2026-03-04 05:10:00"), ""},
-		{Fn("window_end", C("t"), V("1 hour")), at("2026-03-04 05:00:00"), at("2026-03-04 06:00:00"), ""},
-		{Fn("window_start", C("t"), V("1 day"), V("6 hours")), at("2026-03-04 05:16:07"), at("2026-03-03 06:00:00"), ""},
-		{Fn("window_start", C("t"), V("1 day"), V("6 hours")), at("2026-03-04 06:00:00"), at("2026-03-04 06:00:00"), ""},
-		{Fn("window_start", C("t"), V("1 day"), V("-18 hours")), at("2026-03-04 05:16:07"), at("2026-03-03 06:00:00"), ""},
-		{Fn("window_start", C("t"), V("7 days")), at("1969-12-31 23:00:00"), at("1969-12-25 00:00:00"), ""},
-		{Fn("window_start", C("t"), V("1 hour 30 minutes")), at("1969-12-31 23:00:00"), at("1969-12-31 22:30:00"), ""},
+		{Fn("window_start", C("t"), V("10 minutes")), timestamp("2026-03-04 05:16:07"), timestamp("2026-03-04 05:10:00"), ""},
+		{Fn("window_end", C("t"), V("10 minutes")), timestamp("2026-03-04 05:16:07"), timestamp("2026-03-04 05:20:00"), ""},
+		{Fn("window_start", C("t"), V("10 minutes")), timestamp("2026-03-04 05:10:00"), timestamp("2026-03-04 05:10:00"), ""},
+		{Fn("window_end", C("t"), V("1 hour")), timestamp("2026-03-04 05:00:00"), timestamp("2026-03-04 06:00:00"), ""},
+		{Fn("window_start", C("t"), V("1 day"), V("6 hours")), timestamp("2026-03-04 05:16:07"), timestamp("2026-03-03 06:00:00"), ""},
+		{Fn("window_start", C("t"), V("1 day"), V("6 hours")), timestamp("2026-03-04 06:00:00"), timestamp("2026-03-04 06:00:00"), ""},
+		{Fn("window_start", C("t"), V("1 day"), V("-18 hours")), timestamp("2026-03-04 05:16:07"), timestamp("2026-03-03 06:00:00"), ""},
+		{Fn("window_start", C("t"), V("7 days")), timestamp("1969-12-31 23:00:00"), timestamp("1969-12-25 00:00:00"), ""},
+		{Fn("window_start", C("t"), V("1 hour 30 minutes")), timestamp("1969-12-31 23:00:00"), timestamp("1969-12-31 22:30:00"), ""},
 		{Fn("window_start", C("t"), V("10 minutes")), row.Null(), row.Null(), ""},
 		{Fn("window_start", C("d"), V("1 hour")), row.Null(), row.Null(), ""},
 		{Fn("window_start", C("t"), V("0 minutes")), row.Null(), row.Null(), "more than zero"},
@@ -63,7 +63,7 @@ func TestWindowBounds(t *testing.T) {
 		}
 	}
 	dateCall := must(bindExpr(Fn("window_end", C("d"), V("12 hours")), relOf(input, "x")))
-	if got, want := dateCall.eval(row.Make(row.Null(), date(2026, 3, 4))), at("2026-03-04 12:00:00"); row.Compare(got, want) != 0 {
+	if got, want := dateCall.eval(row.Make(row.Null(), date(2026, 3, 4))), timestamp("2026-03-04 12:00:00"); row.Compare(got, want) != 0 {
 		t.Errorf("window_end of a date: got %v, want %v", got, want)
 	}
 }

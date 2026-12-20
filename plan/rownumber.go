@@ -85,10 +85,10 @@ func (number RowNumber) text() string {
 	return builder.String()
 }
 
-// rowNumberOp compiles a RowNumber with Limit 1 over in: the top row of
+// rowNumberOp compiles a RowNumber with Limit 1 over child: the top row of
 // each partition. A time to live applies when no watermark bounds the
 // partition keys.
-func rowNumberOp(number RowNumber, in *op, ttl *stateTTL) (*op, error) {
+func rowNumberOp(number RowNumber, child *op, ttl *stateTTL) (*op, error) {
 	switch {
 	case number.Limit == 0:
 		return nil, at(bindErr("%s keeps every row; only the first row of each partition is supported, with a filter %s = 1",
@@ -101,94 +101,94 @@ func rowNumberOp(number RowNumber, in *op, ttl *stateTTL) (*op, error) {
 	case number.Name == "":
 		return nil, at(bindErr("%s needs a name for its column", number.text()), number.Pos)
 	}
-	width := in.rel.width()
+	width := child.rel.width()
 	partition := make([]bexpr, len(number.Partition))
 	var indirect []colDep
 	for index, expression := range number.Partition {
-		bound, err := bindExpr(expression, in.rel)
+		bound, err := bindExpr(expression, child.rel)
 		if err != nil {
 			return nil, at(err, number.Pos)
 		}
 		partition[index] = bound
-		indirect = append(indirect, condDeps(expression, in.rel, 0, lineage.GroupBy)...)
+		indirect = append(indirect, condDeps(expression, child.rel, 0, lineage.GroupBy)...)
 	}
 	order := make([]bexpr, len(number.Order))
 	for index, key := range number.Order {
-		bound, err := bindExpr(key.Expr, in.rel)
+		bound, err := bindExpr(key.Expr, child.rel)
 		if err != nil {
 			return nil, at(err, number.Pos)
 		}
 		order[index] = bound
-		indirect = append(indirect, condDeps(key.Expr, in.rel, 0, lineage.Sort)...)
+		indirect = append(indirect, condDeps(key.Expr, child.rel, 0, lineage.Sort)...)
 	}
 	// A partition key that is a plain column keeps its floor: every
 	// change of a partition, the retraction of its old first row too,
 	// comes from a row of that partition. The other columns of a
 	// retraction can be older than any watermark.
-	cols := clearFloors(in.rel.cols)
+	cols := clearFloors(child.rel.cols)
 	keyCols := make([]relCol, len(partition))
 	for index, bound := range partition {
-		keyCols[index] = relCol{name: bound.text, kind: bound.kind, floor: floorOf(number.Partition[index], bound, in.rel)}
+		keyCols[index] = relCol{name: bound.text, kind: bound.kind, floor: floorOf(number.Partition[index], bound, child.rel)}
 		if bound.col >= 0 {
-			cols[bound.col].floor = in.rel.cols[bound.col].floor
+			cols[bound.col].floor = child.rel.cols[bound.col].floor
 		}
 	}
 	cols = append(cols, relCol{name: number.Name, kind: row.KindInt})
-	out := rel{cols: cols, retracts: "row_number() = 1 replaces the first row of a partition when a row that sorts before it arrives"}.withEmpty(in.rel)
-	o := &op{rel: out, schema: out.schema(), inputs: []*op{in}, indirect: indirect,
+	out := rel{cols: cols, retracts: "row_number() = 1 replaces the first row of a partition when a row that sorts before it arrives"}.withEmpty(child.rel)
+	operator := &op{rel: out, schema: out.schema(), inputs: []*op{child}, indirect: indirect,
 		keeps: &stateNote{bound: floorsText(keyCols)}}
-	if o.keeps.bound != "" {
+	if operator.keeps.bound != "" {
 		ttl = nil
 	}
 	if ttl != nil {
-		o.keeps.ttl = ttl.text()
+		operator.keeps.ttl = ttl.text()
 	}
-	o.provenance = make([]colFrom, width+1)
+	operator.provenance = make([]colFrom, width+1)
 	for position := range width {
-		o.provenance[position] = identityFrom(0, position)
+		operator.provenance[position] = identityFrom(0, position)
 	}
-	o.provenance[width] = colFrom{origin: lineage.Generated}
+	operator.provenance[width] = colFrom{origin: lineage.Generated}
 	detail := number.text() + " = 1"
-	o.explain = newExplain("row number", detail, o.schema, in)
+	operator.explain = newExplain("row number", detail, operator.schema, child)
 	// Ties are broken on every column, so the parent's need does not
 	// narrow the input: a column set to NULL below would change which of
 	// two tied rows is first.
-	o.needIn = func([]bool) [][]bool { return nil }
-	onlyInserts := in.rel.retracts == ""
-	live, inSchema := in.rel.live, in.schema
+	operator.needIn = func([]bool) [][]bool { return nil }
+	onlyInserts := child.rel.retracts == ""
+	live, inSchema := child.rel.live, child.schema
 	descending := make([]bool, len(number.Order))
 	nullsLast := make([]bool, len(number.Order))
 	for index, key := range number.Order {
 		descending[index], nullsLast[index] = key.Desc, key.NullsLast
 	}
-	o.add = func(g *gctx, ids []dataflow.NodeID) dataflow.NodeID {
+	operator.add = func(graph *gctx, ids []dataflow.NodeID) dataflow.NodeID {
 		input := ids[0]
 		if live {
 			cut := truncator(width)
 			trim := dataflow.NewMap(input, cut).Parallel(func() func(row.Row) row.Row { return truncator(width) })
-			input = g.node(nil, rowNode(trim, o.inputs, fixed(inSchema), "keep the bound columns"))
+			input = graph.node(nil, rowNode(trim, operator.inputs, fixed(inSchema), "keep the bound columns"))
 		}
 		top := dataflow.NewTopOne(input, partitionKey(partition), sortOrder(order, descending, nullsLast))
 		if onlyInserts {
 			top.OnlyInserts()
 		}
-		if test := expiryTest(g, keyBounds(keyCols)); test != nil {
+		if test := expiryTest(graph, keyBounds(keyCols)); test != nil {
 			top.ExpireWith(test)
 		}
 		if ttl != nil {
-			top.ExpireAfter(ttl.in(g))
+			top.ExpireAfter(ttl.in(graph))
 		}
-		first := g.node(o.explain, dataflow.NewRowNode(top, []*row.Schema{inSchema}, fixed(inSchema), detail))
+		first := graph.node(operator.explain, dataflow.NewRowNode(top, []*row.Schema{inSchema}, fixed(inSchema), detail))
 		one := row.Make(row.Int(1))
 		numbered := func(value row.Row) row.Row { return row.Concat(value, width, one) }
 		number := dataflow.NewMap(first, numbered).Parallel(func() func(row.Row) row.Row { return numbered })
-		return g.node(nil, dataflow.NewRowNode(number, []*row.Schema{inSchema}, fixed(o.schema), "number "+quoteIdent(numberName(o.schema))))
+		return graph.node(nil, dataflow.NewRowNode(number, []*row.Schema{inSchema}, fixed(operator.schema), "number "+quoteIdent(numberName(operator.schema))))
 	}
-	return o, nil
+	return operator, nil
 }
 
-// numberName returns the name of the last column of s.
-func numberName(s *row.Schema) string { return s.Column(s.Len() - 1).Name }
+// numberName returns the name of the last column of schema.
+func numberName(schema *row.Schema) string { return schema.Column(schema.Len() - 1).Name }
 
 // partitionKey returns the key of a row's partition. Each key is a row of
 // its own, because the node keeps it.

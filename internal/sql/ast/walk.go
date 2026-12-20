@@ -196,7 +196,7 @@ func Walk(v Visitor, n Node) {
 			Walk(v, e)
 		}
 	case *InSubquery:
-		Walk(v, n.X)
+		Walk(v, n.Value)
 		walkQuery(v, n.Query)
 	case *Exists:
 		walkQuery(v, n.Query)

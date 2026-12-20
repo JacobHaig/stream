@@ -172,62 +172,64 @@ func (env *refEnv) eval(n Node) refRel {
 // rowNumber keeps, for each partition, the present row that sorts first:
 // by the order keys, then by its values column by column, then by its
 // encoding.
-func (env *refEnv) rowNumber(n RowNumber) refRel {
-	in := env.eval(n.Input)
-	partition := make([]bexpr, len(n.Partition))
-	for i, x := range n.Partition {
-		partition[i] = must(bindExpr(x, in.r))
+func (env *refEnv) rowNumber(number RowNumber) refRel {
+	input := env.eval(number.Input)
+	partition := make([]bexpr, len(number.Partition))
+	for index, expression := range number.Partition {
+		partition[index] = must(bindExpr(expression, input.r))
 	}
-	order := make([]bexpr, len(n.Order))
-	for i, key := range n.Order {
-		order[i] = must(bindExpr(key.Expr, in.r))
+	order := make([]bexpr, len(number.Order))
+	for index, key := range number.Order {
+		order[index] = must(bindExpr(key.Expr, input.r))
 	}
-	before := func(a, b row.Row) bool {
-		for i, key := range n.Order {
-			x, y := order[i].eval(a), order[i].eval(b)
+	before := func(first, second row.Row) bool {
+		for index, key := range number.Order {
+			left, right := order[index].eval(first), order[index].eval(second)
 			switch {
-			case x.IsNull() && y.IsNull():
+			case left.IsNull() && right.IsNull():
 				continue
-			case x.IsNull():
+			case left.IsNull():
 				return !key.NullsLast
-			case y.IsNull():
+			case right.IsNull():
 				return key.NullsLast
 			}
-			c := row.Compare(x, y)
+			result := row.Compare(left, right)
 			if key.Desc {
-				c = -c
+				result = -result
 			}
-			if c != 0 {
-				return c < 0
-			}
-		}
-		for i := range a.Len() {
-			if c := row.Compare(a.Get(i), b.Get(i)); c != 0 {
-				return c < 0
+			if result != 0 {
+				return result < 0
 			}
 		}
-		return a.Encoding() < b.Encoding()
+		// A row does not store the NULLs at its end: past its last
+		// value, Get returns NULL, which sorts first.
+		for index := range max(first.Len(), second.Len()) {
+			if result := row.Compare(first.Get(index), second.Get(index)); result != 0 {
+				return result < 0
+			}
+		}
+		return first.Encoding() < second.Encoding()
 	}
-	first := map[row.Row]row.Row{}
-	for x, w := range in.rows {
-		if w <= 0 {
+	kept := map[row.Row]row.Row{}
+	for record, weight := range input.rows {
+		if weight <= 0 {
 			continue
 		}
-		vals := make([]row.Value, len(partition))
-		for i, p := range partition {
-			vals[i] = p.eval(x)
+		values := make([]row.Value, len(partition))
+		for index, expression := range partition {
+			values[index] = expression.eval(record)
 		}
-		key := row.Make(vals...)
-		if kept, ok := first[key]; !ok || before(x, kept) {
-			first[key] = x
+		key := row.Make(values...)
+		if best, seen := kept[key]; !seen || before(record, best) {
+			kept[key] = record
 		}
 	}
 	out := bag{}
-	for _, x := range first {
-		out[row.Concat(x, in.r.width(), row.Make(row.Int(1)))] = 1
+	for _, record := range kept {
+		out[row.Concat(record, input.r.width(), row.Make(row.Int(1)))] = 1
 	}
-	cols := append(slices.Clone(in.r.cols), relCol{name: n.Name, kind: row.KindInt})
-	return refRel{r: rel{cols: cols}, rows: out}
+	columns := append(slices.Clone(input.r.cols), relCol{name: number.Name, kind: row.KindInt})
+	return refRel{r: rel{cols: columns}, rows: out}
 }
 
 func (env *refEnv) unionByName(n Union) refRel {

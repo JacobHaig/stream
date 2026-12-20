@@ -117,9 +117,9 @@ func (p *parser) parsePredicate(x ast.Expr) ast.Expr {
 	case t.Is("IN"):
 		lp := p.expectPunct("(")
 		if p.isKw("SELECT") || p.isKw("WITH") {
-			in := &ast.InSubquery{X: x, Not: not, Lparen: lp.Pos, Query: p.parseQuery()}
+			test := &ast.InSubquery{Value: x, Not: not, Lparen: lp.Pos, Query: p.parseQuery()}
 			p.expectPunct(")")
-			return in
+			return test
 		}
 		if p.isPunct(")") {
 			p.failAt(lp, "IN needs at least one value", "")

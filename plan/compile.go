@@ -506,11 +506,11 @@ func (c *compiler) compile(n Node) (*op, error) {
 		}
 		return distinctOp(in, c.cur.ttl), nil
 	case RowNumber:
-		in, err := c.compile(n.Input)
+		input, err := c.compile(n.Input)
 		if err != nil {
 			return nil, err
 		}
-		return rowNumberOp(n, in, c.cur.ttl)
+		return rowNumberOp(n, input, c.cur.ttl)
 	default:
 		return nil, bindErr("unsupported plan node %T", n)
 	}
