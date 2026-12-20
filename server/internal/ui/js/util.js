@@ -161,7 +161,21 @@ export const KIND_SHORT = { source: 'SRC', streaming_table: 'ST', materialized_v
 export const DECISION_LABEL = {
   new: 'New', new_data: 'New data', unchanged: 'No-op', none: 'No-op', schema_grew: 'Schema grew', grow: 'Schema grew',
   recompute: 'Recompute', full_refresh: 'Full refresh', breaking: 'Breaking change', new_data_only: 'New data only',
-  waiting: 'Waiting', skipped: 'Skipped',
+  waiting: 'Waiting', skipped: 'Skipped', keep: 'Kept',
+};
+
+// CATEGORY_LABEL names the category of a planned change (ADR-0035).
+export const CATEGORY_LABEL = {
+  directly_breaking: 'Directly breaking', directly_non_breaking: 'Directly non-breaking',
+  indirectly_breaking: 'Indirectly breaking', indirectly_non_breaking: 'Indirectly non-breaking',
+};
+
+// CATEGORY_HELP says what a category means, in plain words.
+export const CATEGORY_HELP = {
+  directly_breaking: 'The table’s own definition changed, and its rows can change.',
+  directly_non_breaking: 'The table’s own definition changed, but only by new columns or checks. Its rows stay.',
+  indirectly_breaking: 'A table or source above it changed, and its rows can change.',
+  indirectly_non_breaking: 'A table or source above it changed, but not the rows it reads. It is kept unless the reason says otherwise.',
 };
 
 export const CAUSE_LABEL = {

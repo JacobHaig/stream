@@ -19,7 +19,7 @@
 
 import { h, fill, fmtAgo, fmtTime, triggerText } from '../util.js';
 import * as api from '../api.js';
-import { card, table, toast, confirmDialog, field, emptyState } from '../components.js';
+import { card, table, toast, confirmDialog, field, emptyState, categoryChip } from '../components.js';
 
 const SOURCE_TEXT = {
   default: 'default', 'stream.yaml': 'stream.yaml', compute: 'compute pool', saved: 'saved', code: 'Go code', unsaved: 'not saved',
@@ -493,7 +493,7 @@ function changeDialog(title, result, { okLabel, reasonHint = 'Optional: why, for
     if (result.compute_changed) lines.push('The next update runs in the new compute pool.');
     if (!result.definition_changed) lines.push(result.trigger_changed || result.compute_changed ? 'The definition stays the same: no update is needed.' : 'Nothing changes the definition.');
     else lines.push('The definition changes: one update applies it.');
-    const rows = (result.changes || []).map((change) => h('li', null, h('b', null, change.table), ': ', decisionText(change.decision), change.reason ? h('span', { class: 'muted' }, ' — ' + change.reason) : null));
+    const rows = (result.changes || []).map(changeItem);
     const refresh = h('input', { type: 'checkbox', id: 'change-refresh' });
     const reason = h('input', { class: 'input change-reason', maxlength: 500, placeholder: reasonHint });
     const dialog = h('dialog', { class: 'modal settings-dialog', 'aria-label': title },
@@ -634,7 +634,15 @@ function valueCell(value) {
 const decisionText = (decision) => ({
   new: 'new table', unchanged: 'unchanged', schema_grew: 'new columns', recompute: 'computed again from its sources',
   new_data_only: 'applies to new data only', breaking: 'breaking: needs a full refresh', full_refresh: 'full refresh',
+  keep: 'kept: not computed again',
 }[decision] || decision);
+
+// changeItem lists what a planned change does to one table: the decision,
+// the category of the change (ADR-0035) and the reason.
+function changeItem(change) {
+  return h('li', null, h('b', null, change.table), ': ', decisionText(change.decision), ' ', categoryChip(change.category),
+    change.reason ? h('span', { class: 'muted' }, ' — ' + change.reason) : null);
+}
 
 // runWithDialog runs one update with settings of its own: parameter values,
 // compute, parallelism. The pipeline's saved settings come back as soon as
@@ -679,8 +687,7 @@ export async function runWithDialog(name, view, after) {
   };
   const describe = (result) => {
     const parts = [];
-    const changeList = (changes) => h('ul', { class: 'change-list' }, changes.map((change) => h('li', null, h('b', null, change.table), ': ', decisionText(change.decision),
-      change.reason ? h('span', { class: 'muted' }, ' — ' + change.reason) : null)));
+    const changeList = (changes) => h('ul', { class: 'change-list' }, changes.map(changeItem));
     parts.push(h('p', null, result.definition_changed ? 'This run uses its own definition. The saved one is back as soon as the run ends.' : 'The definition stays the same.'));
     if (result.compute_changed) parts.push(h('p', null, 'This run waits for a slot in the chosen pool.'));
     if ((result.changes || []).length) parts.push(h('p', { class: 'sub' }, 'During this run'), changeList(result.changes));

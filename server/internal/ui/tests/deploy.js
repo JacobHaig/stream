@@ -124,6 +124,19 @@ async function outcomes() {
   }
 }
 
+// A kept table (an indirectly non-breaking change) is accepted, shows its
+// category, and does not count as a table that changes.
+async function categories() {
+  await open(true);
+  comparison = { changes: [{ table, decision: 'keep', category: 'indirectly_non_breaking', reason: 'An input changed (orders), but not the rows this table reads' }] };
+  await check();
+  const chip = find('#ed-changes .chip.category');
+  assert(chip && chip.textContent === 'Indirectly non-breaking' && chip.title.includes('not the rows it reads'), 'Show the category of the change');
+  assert(changes().textContent.includes('No table changes'), 'A kept table does not change');
+  assert(!changes().textContent.includes('incomplete'), 'Accept the keep decision');
+  comparison = { changes: [{ table, decision: 'recompute', reason: 'Filter changed' }] };
+}
+
 async function recovery() {
   await open(true);
   const id = '9007199254740993';
@@ -441,6 +454,7 @@ async function test() {
   assert(calls.at(-1).body.document.nodes[0].fields.name === 'during_post', 'Keep edits made during deployment');
   assert(button().disabled && changes().textContent.includes('Offline'), 'Report an uncertain outcome');
   await outcomes();
+  await categories();
   await recovery();
   mergeChecks();
   await replacedDraft();
