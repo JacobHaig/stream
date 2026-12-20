@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"iter"
 	"slices"
+	"strings"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/plan"
@@ -105,6 +106,9 @@ type recomputing struct {
 	// bound are the schemas the graph's sources were compiled for, by
 	// source name.
 	bound map[string]*row.Schema
+	// skips are the tables below a recomputed one that keep their rows
+	// and state (recomputePlan.Keep), when their state could be restored.
+	skips map[string]bool
 }
 
 func (epoch *recomputing) newDataOnly(name string) bool {
@@ -169,6 +173,8 @@ func (run *runner) executeRecompute(ctx context.Context, rec offsetRecord) (*dat
 		return nil, nil, err
 	}
 	switch {
+	case epoch.partial && len(epoch.skips) > 0:
+		err = epoch.runSkipping(ctx)
 	case epoch.partial:
 		err = epoch.runPartial(ctx)
 	case len(rec.Recompute.NewDataOnly) > 0 || len(epoch.keeps) > 0:
@@ -224,8 +230,14 @@ func (run *runner) startRecompute(ctx context.Context, rec offsetRecord, prog *p
 			return nil, err
 		}
 	}
-	if !epoch.partial {
+	if epoch.partial {
+		epoch.skips = skipped(graph, rec.Recompute)
+	} else {
+		for name := range skipped(graph, rec.Recompute) {
+			epoch.redo[name] = true
+		}
 		epoch.keeps = keptByPolicy(prog, run.meta, epoch.redo)
+		run.recomputedAfterAll(rec.Recompute)
 	}
 	epoch.splitEpoch = &splitEpoch{run: run, epoch: rec.Epoch, flow: graph,
 		recompute: func(name string) bool {
@@ -305,6 +317,58 @@ func (epoch *recomputing) runPartial(ctx context.Context) error {
 		}
 	}
 	return epoch.runPart(ctx, epoch.without(again), history)
+}
+
+// runSkipping runs a recompute that keeps tables below a recomputed one
+// (the skips): their state stays, and they must not see the history again.
+// So the recomputed tables run first over the history before the epoch,
+// with the stored contents of the kept tables they read; then every table
+// takes in the epoch's new data, the kept ones with the state they were
+// committed with and the recomputed ones from where the first run left
+// them. A kept table below a recomputed one thus gets that table's change
+// over the new data, which on the columns it reads is the change the old
+// definition would have given.
+func (epoch *recomputing) runSkipping(ctx context.Context) error {
+	again := func(table string) bool { return epoch.redo[table] }
+	history := epoch.sources(again, beforeTheEpoch)
+	var counted []dataflow.NodeID
+	for index, table := range epoch.flow.Tables() {
+		if again(table.Name()) {
+			counted = append(counted, table.ID())
+		} else if epoch.reads(again, table.ID()) {
+			history = append(history, epoch.storedRows(epoch.tables[index]))
+		}
+	}
+	if err := epoch.runPart(ctx, epoch.without(again), history); err != nil {
+		return err
+	}
+	return epoch.runPart(ctx, nil, epoch.sources(nil, theNewData), counted...)
+}
+
+// skipped returns the tables of the graph that the plan keeps.
+func skipped(graph *dataflow.Graph, plan *recomputePlan) map[string]bool {
+	skips := map[string]bool{}
+	for _, name := range plan.Keep {
+		if graph.Table(name) != nil {
+			skips[name] = true
+		}
+	}
+	return skips
+}
+
+// recomputedAfterAll records that the tables the plan keeps are computed
+// again: their state could not be restored, so every table runs from the
+// beginning. Their rows come out the same.
+func (run *runner) recomputedAfterAll(plan *recomputePlan) {
+	var changed []TableChange
+	for index, decision := range run.decisions {
+		if decision.Decision == DecisionKeep && slices.Contains(plan.Keep, decision.Table) {
+			run.decisions[index].Decision, run.decisions[index].Action = DecisionRecompute, ActionRecompute
+			run.decisions[index].Reason = strings.TrimSuffix(decision.Reason, keptNote) + "; it is computed again all the same, because the saved operator state does not fit the new graph"
+			changed = append(changed, run.decisions[index])
+		}
+	}
+	run.emitDecisions(changed)
 }
 
 // runNewDataApart runs a recompute with tables that take in only the

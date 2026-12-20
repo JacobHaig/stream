@@ -171,7 +171,7 @@ func PlanRoundTrip(ctx context.Context, url, pipeline string, there, back *plan.
 	}
 	after := map[string]tableMeta{}
 	for _, table := range there.Tables() {
-		meta := tableMeta{Fingerprint: table.Fingerprint, Definition: table.Definition, Schema: table.Schema}
+		meta := tableMeta{Fingerprint: table.Fingerprint, Definition: table.Definition, Schema: table.Schema, Shape: table.Shape}
 		if previous, ok := stored[table.Name]; ok && unchanged[table.Name] && previous.Schema != nil {
 			meta.Schema = previous.Schema
 		}

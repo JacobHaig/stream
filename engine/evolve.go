@@ -24,6 +24,11 @@ type tableMeta struct {
 	// OlderRows says that the table holds rows of an earlier definition, so
 	// what its query takes back may not be in it (see olderrows.go).
 	OlderRows bool `json:"older_rows,omitempty"`
+	// Shape is the definition taken apart (plan.Shape), to tell a change
+	// that keeps the stored rows from one that does not. Commits written
+	// before it existed have none, and every change to such a table
+	// counts as one that changes rows.
+	Shape *plan.Shape `json:"shape,omitempty"`
 }
 
 // recomputePlan marks an epoch as a recompute by difference in the offset
@@ -36,6 +41,10 @@ type recomputePlan struct {
 	// only (refresh_policy = 'new_data_only'): they get the new rows of the
 	// epoch, not a recomputed history.
 	NewDataOnly []string `json:"new_data_only,omitempty"`
+	// Keep are tables below a recomputed one that keep their rows and
+	// state: what changed above them leaves the rows they read as they
+	// were (DecisionKeep). They take in the epoch's new data only.
+	Keep []string `json:"keep,omitempty"`
 }
 
 func (p *recomputePlan) String() string {
@@ -72,13 +81,81 @@ const (
 	// beginning of its sources by a full refresh, requested for its
 	// pipeline or for an upstream pipeline (the reason says which).
 	DecisionFullRefresh Decision = "full_refresh"
+	// DecisionKeep: an input changed, but not the rows this table reads,
+	// and the table's own definition is the same. It keeps its rows and
+	// state, and is not computed again (an indirectly non-breaking
+	// change).
+	DecisionKeep Decision = "keep"
 )
 
-// TableChange is the decision for one table, with its reason.
+// Action is what an update does with a table, in the words of a plan.
+type Action string
+
+// The actions.
+const (
+	// ActionCreate: a new table, computed from the history of its inputs.
+	ActionCreate Action = "create"
+	// ActionRecompute: computed again from the history of its inputs;
+	// only the difference with its stored rows is written.
+	ActionRecompute Action = "recompute"
+	// ActionFullRefresh: dropped and rebuilt from the beginning of its
+	// sources. A breaking change needs one before it can run.
+	ActionFullRefresh Action = "full_refresh"
+	// ActionKeep: the stored rows and state stay; the table takes in new
+	// data only.
+	ActionKeep Action = "keep"
+	// ActionCheckOnly: only checks that report changed (expectations ON
+	// VIOLATION WARN). The rows stay; the table is computed again to run
+	// the checks over them, and no row changes.
+	ActionCheckOnly Action = "check_only"
+	// ActionRemove: the table left the pipeline; its stored data stays.
+	ActionRemove Action = "remove"
+)
+
+// Category says where a table's change comes from and whether its stored
+// rows stay, as SQLMesh names it. A table that nothing changed has none.
+type Category string
+
+// The categories.
+const (
+	// CategoryDirectlyBreaking: the table's own definition changed, and
+	// its rows can change.
+	CategoryDirectlyBreaking Category = "directly_breaking"
+	// CategoryDirectlyNonBreaking: the table's own definition changed,
+	// but only by added columns or changed checks: the rows of its other
+	// columns stay as they are.
+	CategoryDirectlyNonBreaking Category = "directly_non_breaking"
+	// CategoryIndirectlyBreaking: the table's own definition is the same,
+	// and a table or source upstream changed in a way that can change
+	// its rows.
+	CategoryIndirectlyBreaking Category = "indirectly_breaking"
+	// CategoryIndirectlyNonBreaking: the table's own definition is the
+	// same, and what changed upstream leaves the rows it reads as they
+	// were.
+	CategoryIndirectlyNonBreaking Category = "indirectly_non_breaking"
+)
+
+// TableChange is the decision for one table, with its reason, the action
+// a plan shows for it and the category of its change.
 type TableChange struct {
 	Table    string
 	Decision Decision
 	Reason   string
+	Action   Action
+	Category Category
+}
+
+// actionOf is the action of a decision when nothing more is known.
+func actionOf(decision Decision) Action {
+	switch decision {
+	case DecisionNew:
+		return ActionCreate
+	case DecisionRecompute:
+		return ActionRecompute
+	case DecisionBreaking, DecisionFullRefresh:
+		return ActionFullRefresh
+	}
+	return ActionKeep
 }
 
 // decide compares the compiled tables of a dynamic pipeline with the stored
@@ -89,26 +166,38 @@ func decide(prog *program, stored map[string]tableMeta, committed bool) ([]Table
 	var out []TableChange
 	rc := &recomputePlan{Reasons: map[string]string{}}
 	var breaking []string
+	rowsStay := map[string]bool{}
 	for _, t := range prog.tables {
 		policy := plan.RefreshPolicy(t.Properties[plan.RefreshPolicyProperty])
 		d := decideTable(t, stored, committed, policy, changedInputs(prog, stored, t))
 		if d.Decision == DecisionRecompute {
 			d.Reason += lookupNote(t)
 		}
+		if committed {
+			rowsStay[t.Name] = classify(&d, t, prog, stored, rowsStay)
+		} else {
+			d.Action = ActionCreate
+		}
 		out = append(out, d)
+	}
+	keepAllTheSame(prog, out)
+	for index, d := range out {
 		switch d.Decision {
 		case DecisionRecompute:
-			rc.Reasons[t.Name] = d.Reason
+			rc.Reasons[d.Table] = d.Reason
 		case DecisionNewDataOnly:
-			rc.NewDataOnly = append(rc.NewDataOnly, t.Name)
+			rc.NewDataOnly = append(rc.NewDataOnly, d.Table)
 		case DecisionBreaking:
-			breaking = append(breaking, fmt.Sprintf("table %s: %s", t.Name, d.Reason))
+			breaking = append(breaking, fmt.Sprintf("table %s: %s", d.Table, out[index].Reason))
+		case DecisionKeep:
+			rc.Keep = append(rc.Keep, d.Table)
 		}
 	}
 	if committed {
 		for _, name := range slices.Sorted(maps.Keys(stored)) {
 			if prog.table(name) == nil {
-				out = append(out, TableChange{name, DecisionRecompute, "table removed from the pipeline; its stored data is left in place"})
+				out = append(out, TableChange{Table: name, Decision: DecisionRecompute, Reason: "table removed from the pipeline; its stored data is left in place",
+					Action: ActionRemove, Category: CategoryDirectlyBreaking})
 				rc.Reasons[name] = "table removed"
 			}
 		}
@@ -369,7 +458,7 @@ func (r *runner) updateDecisions() {
 	}
 	ds := make([]TableChange, 0, len(r.prog.tables))
 	for _, t := range r.prog.tables {
-		ds = append(ds, TableChange{t.Name, DecisionUnchanged, "same definition and schema"})
+		ds = append(ds, TableChange{Table: t.Name, Decision: DecisionUnchanged, Reason: "same definition and schema", Action: ActionKeep})
 	}
 	r.decisions = ds
 	r.emitDecisions(ds)
@@ -382,9 +471,9 @@ func (r *runner) typedDecisions(first bool) ([]TableChange, error) {
 	if err != nil {
 		return nil, permanent(err)
 	}
-	d := TableChange{Decision: DecisionUnchanged, Reason: "same definition"}
+	d := TableChange{Decision: DecisionUnchanged, Reason: "same definition", Action: ActionKeep}
 	if first {
-		d.Decision, d.Reason = DecisionNew, "first run"
+		d.Decision, d.Reason, d.Action = DecisionNew, "first run", ActionCreate
 	}
 	ds := make([]TableChange, 0, len(sh.tables))
 	for _, t := range sh.tables {
@@ -406,7 +495,7 @@ func (r *runner) grewAtRunTime(epoch uint64, grew map[string][]row.Change) {
 		if len(changes) == 0 || (d.Decision != DecisionUnchanged && d.Decision != DecisionNew) {
 			continue
 		}
-		r.decisions[i] = TableChange{d.Table, DecisionSchemaGrew, describeUpstream(changes)}
+		r.decisions[i] = TableChange{Table: d.Table, Decision: DecisionSchemaGrew, Reason: describeUpstream(changes), Action: ActionKeep}
 		ds = append(ds, r.decisions[i])
 	}
 	for _, d := range ds {
@@ -437,9 +526,14 @@ func describeUpstream(changes []row.Change) string {
 
 // recomputedTables returns the tables a recompute recomputes: those the
 // plan names, those that read a source whose column widened, and every
-// table downstream of one. own is owners(g).
+// table downstream of one, except the tables the plan keeps. own is
+// owners(g).
 func recomputedTables(g *dataflow.Graph, own []string, rc *recomputePlan) map[string]bool {
 	redo := map[string]bool{}
+	kept := map[string]bool{}
+	for _, name := range rc.Keep {
+		kept[name] = true
+	}
 	for key := range rc.Reasons {
 		if src, ok := strings.CutPrefix(key, "source "); ok {
 			for _, n := range g.Nodes() {
@@ -459,7 +553,7 @@ func recomputedTables(g *dataflow.Graph, own []string, rc *recomputePlan) map[st
 				continue
 			}
 			for _, in := range n.Inputs() {
-				if u, ok := g.Node(in).(dataflow.Table); ok && g.Node(in).Kind() == dataflow.KindTable && in != t.ID() && redo[u.Name()] {
+				if u, ok := g.Node(in).(dataflow.Table); ok && g.Node(in).Kind() == dataflow.KindTable && in != t.ID() && redo[u.Name()] && !kept[t.Name()] {
 					redo[t.Name()] = true
 				}
 			}
