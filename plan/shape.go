@@ -99,6 +99,12 @@ func (compiling *compiler) sourceText(state *tableState) string {
 			if stringer, ok := described.src.(fmt.Stringer); ok {
 				fmt.Fprintf(&text, " %s", stringer.String())
 			}
+			// The watermark of another pipeline's table decides which rows
+			// the source lets through (ADR-0041), so a change to it does
+			// not keep rows.
+			if described.mark != nil {
+				fmt.Fprintf(&text, " watermark %s", described.mark.part.column)
+			}
 		}
 		text.WriteString("\n")
 	}

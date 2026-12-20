@@ -159,6 +159,27 @@ func TestFeedWatermarkInTheFingerprint(t *testing.T) {
 	}
 }
 
+// The watermark decides which rows the feed lets through, so adding,
+// moving or dropping it does not keep the rows of the table that reads
+// it: the plan recomputes the table instead of keeping it (ADR-0035).
+func TestFeedWatermarkChangeDoesNotKeepRows(t *testing.T) {
+	shape := func(source Source) *Shape { return compileT(t, hourlyOverFeed(source)).Tables()[0].Shape }
+	plain := &memSource{name: "clicks", schema: schema("ts timestamp, page string, n int, other timestamp")}
+	marked := &markedSource{memSource: *plain, declared: DeclaredWatermark{Pipeline: "ingest", Table: "clicks", Column: "ts"}}
+	moved := &markedSource{memSource: *plain, declared: DeclaredWatermark{Pipeline: "ingest", Table: "clicks", Column: "other"}}
+	for _, change := range []struct {
+		name          string
+		before, after Source
+	}{{"added", plain, marked}, {"moved", marked, moved}, {"dropped", marked, plain}} {
+		if shape(change.after).KeepsRows(shape(change.before)) {
+			t.Errorf("a watermark %s keeps the rows of the reading table", change.name)
+		}
+	}
+	if !shape(marked).KeepsRows(shape(marked)) {
+		t.Error("the same watermark does not keep rows")
+	}
+}
+
 // A time to live may be measured on the watermark of another pipeline's
 // table: without one the table is refused.
 func TestFeedWatermarkClocksATimeToLive(t *testing.T) {
