@@ -38,7 +38,9 @@ Tools that read
   table_info         a table's schema, versions, stats and plan
   event_log          the newest lines of the event log
   get_settings       a pipeline's settings and where each comes from
-  dry_run_settings   what a settings change would do to each table; saves nothing
+  dry_run_settings   what a settings change would do to each table; saves nothing.
+                     Give it the version get_settings showed: a dry run of
+                     settings that changed since is reported as stale
 
 Tools that change things, listed only with --allow-writes
   run_pipeline       queue an update now
@@ -406,7 +408,10 @@ var (
 	changesArgument  = map[string]any{"type": "object", "description": "the settings to change, as the body of PUT " +
 		"/api/pipelines/{p}/settings writes them: trigger ({kind, every, settle, cron, timezone}), compute, parallelism, " +
 		"refresh_policy, schema_evolution, on_violation, lineage_capture, ingestion ({mode, skip_mode, chunk_retries, " +
-		"schema_policy, memory_bound}) and parameters ({name: value}). They go on top of the saved settings."}
+		"schema_policy, memory_bound}), parameters ({name: value}), timeout, retries, priority and run_as (the identity the " +
+		"pipeline runs as; a change of it needs the admin role). They go on top of the saved settings."}
+	versionArgument = map[string]any{"type": "string", "description": "the settings version (the version field of get_settings) " +
+		"that the changes are for; when the settings changed since, the dry run is reported as stale"}
 )
 
 // toolGet returns a tool body that GETs a path built from the arguments.
@@ -520,8 +525,10 @@ var mcpTools = []mcpTool{
 			return pipelinePath(pipeline, "settings"), nil, err
 		})},
 	{name: "dry_run_settings", title: "Dry-run a settings change", role: config.RoleEditor,
-		description: "What a change of a pipeline's saved settings would do, without saving it: whether the definition, trigger or compute changes, and each table's decision (recompute, new_data_only, breaking and so on). breaking means the change would need a full refresh.",
-		properties:  map[string]any{"pipeline": pipelineArgument, "changes": changesArgument}, required: []string{"pipeline", "changes"},
+		description: "What a change of a pipeline's saved settings would do, without saving it: whether the definition, trigger or compute changes, and each table's decision (recompute, new_data_only, breaking and so on). breaking means the change would need a full refresh. " +
+			"Give the version that get_settings showed: when the settings changed since, the tool says the dry run is stale instead of answering for settings you did not read. The answer's version is the one the dry run planned against.",
+		properties: map[string]any{"pipeline": pipelineArgument, "changes": changesArgument, "version": versionArgument},
+		required:   []string{"pipeline", "changes"},
 		run: func(ctx context.Context, client *apiClient, arguments toolArguments) ([]byte, error) {
 			pipeline, err := arguments.text("pipeline", true)
 			if err != nil {
@@ -535,24 +542,47 @@ var mcpTools = []mcpTool{
 			if err := strictJSON(raw, &changes); err != nil {
 				return nil, fmt.Errorf("the argument \"changes\": %w", err)
 			}
+			read, err := arguments.text("version", false)
+			if err != nil {
+				return nil, err
+			}
 			path := pipelinePath(pipeline, "settings")
 			var current struct {
-				Saved config.Overrides `json:"saved"`
+				Saved   config.Overrides `json:"saved"`
+				Version string           `json:"version"`
 			}
 			if err := client.getJSON(ctx, path, nil, &current); err != nil {
 				return nil, err
+			}
+			if read != "" && read != current.Version {
+				return nil, staleSettings(pipeline, read, current.Version)
 			}
 			body, err := json.Marshal(current.Saved.On(changes))
 			if err != nil {
 				return nil, err
 			}
-			answer, err := client.request(ctx, http.MethodPut, path, url.Values{"dry_run": {"true"}}, body)
+			// The changes go on top of the saved layer this tool read, so
+			// the server must plan against that layer: If-Match makes a
+			// change between the read and the dry run a 412, as for the
+			// HTTP API.
+			answer, err := client.requestWith(ctx, http.MethodPut, path, url.Values{"dry_run": {"true"}}, body,
+				map[string]string{"If-Match": strconv.Quote(current.Version)})
 			var failure *apiError
+			if errors.As(err, &failure) && failure.Status == http.StatusPreconditionFailed {
+				var now struct {
+					Version string `json:"version"`
+				}
+				_ = json.Unmarshal(failure.Body, &now)
+				return nil, staleSettings(pipeline, current.Version, now.Version)
+			}
 			if errors.As(err, &failure) && failure.Status == http.StatusConflict && json.Valid(failure.Body) {
 				// A refused change still says what each table would do.
-				return failure.Body, nil
+				return withVersion(failure.Body, current.Version), nil
 			}
-			return answer, err
+			if err != nil {
+				return nil, err
+			}
+			return withVersion(answer, current.Version), nil
 		}},
 	{name: "run_pipeline", title: "Run a pipeline", write: true,
 		description: "Queue an update of a pipeline now (cause manual). Returns the control result with the update id once it has opened.",
@@ -562,6 +592,32 @@ var mcpTools = []mcpTool{
 		properties:  map[string]any{"pipeline": pipelineArgument}, required: []string{"pipeline"}, run: toolControl("pause")},
 	{name: "resume_pipeline", title: "Resume a pipeline", write: true, description: "Resume a paused pipeline.",
 		properties: map[string]any{"pipeline": pipelineArgument}, required: []string{"pipeline"}, run: toolControl("resume")},
+}
+
+// staleSettings is the error of a dry run planned for settings that
+// changed since the caller read them.
+func staleSettings(pipeline, read, now string) error {
+	return fmt.Errorf("stale: the settings of %s changed since version %s (now %s); read them again with get_settings, then dry-run the change on the new version",
+		pipeline, read, now)
+}
+
+// withVersion adds the settings version a dry run planned against to its
+// answer, as "version", when the answer is a JSON object.
+func withVersion(answer []byte, version string) []byte {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(answer, &fields) != nil || fields == nil {
+		return answer
+	}
+	encoded, err := json.Marshal(version)
+	if err != nil {
+		return answer
+	}
+	fields["version"] = encoded
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return answer
+	}
+	return out
 }
 
 // strictJSON decodes data into out and refuses members out does not have.

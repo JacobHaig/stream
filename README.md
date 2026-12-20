@@ -1599,7 +1599,11 @@ the agent's MCP config:
 The tools read: `server_info`, `list_pipelines`, `get_pipeline`,
 `recent_updates`, `get_update`, `table_info`, `event_log`,
 `get_settings`, and `dry_run_settings`, which says what a settings change
-would do to each table and saves nothing. The tools that change the
+would do to each table and saves nothing. Give `dry_run_settings` the
+`version` that `get_settings` showed: when the settings changed since,
+it reports the dry run as stale, as the HTTP API answers 412 to an
+`If-Match` that does not match. Its answer names the version it planned
+against. The tools that change the
 service, `run_pipeline`, `pause_pipeline` and `resume_pipeline`, are
 offered only when you start it with `stream mcp --allow-writes`. Put the
 server's token in `STREAM_TOKEN` when it has one. The tools also follow
