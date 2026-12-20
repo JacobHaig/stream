@@ -1398,21 +1398,32 @@ func (r *Recorder) TableRows(pipeline string) map[string]int64 {
 	return out
 }
 
-// Recent returns the last finished updates of all pipelines, newest first.
-func (r *Recorder) Recent(limit int) []Update {
+// Finished returns the finished updates of all pipelines that ended inside
+// the window, newest first, at most window.Limit of them. more is true when
+// more updates matched than the limit let through.
+func (r *Recorder) Finished(window FinishedWindow) (updates []Update, more bool) {
 	r.mu.Lock()
-	var all []Update
-	for _, p := range r.pipes {
-		for _, u := range p.history {
-			all = append(all, u.Summary())
+	all := []Update{}
+	for _, pipe := range r.pipes {
+		for _, update := range pipe.history {
+			if update.Ended == nil {
+				continue
+			}
+			if !window.Since.IsZero() && update.Ended.Before(window.Since) {
+				continue
+			}
+			if !window.Before.IsZero() && !update.Ended.Before(window.Before) {
+				continue
+			}
+			all = append(all, update.Summary())
 		}
 	}
 	r.mu.Unlock()
-	slices.SortFunc(all, func(a, b Update) int { return b.Ended.Compare(*a.Ended) })
-	if len(all) > limit {
-		all = all[:limit]
+	slices.SortFunc(all, func(first, second Update) int { return second.Ended.Compare(*first.Ended) })
+	if len(all) > window.Limit {
+		return all[:max(window.Limit, 0)], true
 	}
-	return all
+	return all, false
 }
 
 // ---- persistence ----

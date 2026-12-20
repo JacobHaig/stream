@@ -2087,6 +2087,9 @@ func (s *Service) snapshot(p *pipe) observe.Pipeline {
 		if st.Backlog != nil {
 			out.Backlog += *st.Backlog
 		}
+		if st.Error != "" {
+			out.SourceErrors++
+		}
 	}
 	if len(p.freshness) > 0 {
 		out.Freshness = slices.Clone(p.freshness)

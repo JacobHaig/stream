@@ -360,9 +360,27 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, u)
 }
 
+// handleWorkloads answers what runs now, what comes next and the finished
+// updates of a window: since and before bound when they ended, and limit
+// caps how many come back (20 by default).
 func (s *Server) handleWorkloads(w http.ResponseWriter, r *http.Request) {
+	window := observe.FinishedWindow{}
+	var err error
+	if window.Since, err = timeParam(r, "since"); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if window.Before, err = timeParam(r, "before"); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if window.Limit, err = intParam(r, "limit", 20, maxFinished); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	out := observe.Workloads{Now: time.Now().UTC(), Running: []observe.Workload{}, Queued: []observe.QueuedPipeline{},
-		Waiting: []observe.WaitingPipeline{}, Scheduled: []observe.ScheduledCheck{}, Recent: s.rec.Recent(20)}
+		Waiting: []observe.WaitingPipeline{}, Scheduled: []observe.ScheduledCheck{}}
+	out.Recent, out.RecentMore = s.rec.Finished(window)
 	for _, p := range s.svc.Pipelines() {
 		if u, ok := s.rec.Current(p.Name); ok && u.State == observe.UpdateRunning {
 			flows := u.Flows
@@ -382,23 +400,33 @@ func (s *Server) handleWorkloads(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	slices.SortFunc(out.Scheduled, func(a, b observe.ScheduledCheck) int { return a.NextCheck.Compare(b.NextCheck) })
-	if out.Recent == nil {
-		out.Recent = []observe.Update{}
-	}
 	writeJSON(w, http.StatusOK, out)
 }
 
+// maxFinished is the most finished updates one workloads answer holds.
+const maxFinished = 1000
+
+// timeParam reads a time query parameter, written in RFC 3339 or in unix
+// milliseconds. A missing one is the zero time.
+func timeParam(request *http.Request, name string) (time.Time, error) {
+	text := request.URL.Query().Get(name)
+	if text == "" {
+		return time.Time{}, nil
+	}
+	if millis, err := strconv.ParseInt(text, 10, 64); err == nil {
+		return time.UnixMilli(millis), nil
+	}
+	if parsed, err := time.Parse(time.RFC3339Nano, text); err == nil {
+		return parsed, nil
+	}
+	return time.Time{}, fmt.Errorf("%s must be RFC 3339 or unix milliseconds", name)
+}
+
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
-	var since time.Time
-	if v := r.URL.Query().Get("since"); v != "" {
-		if ms, err := strconv.ParseInt(v, 10, 64); err == nil {
-			since = time.UnixMilli(ms)
-		} else if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
-			since = t
-		} else {
-			writeError(w, http.StatusBadRequest, "since must be RFC 3339 or unix milliseconds")
-			return
-		}
+	since, err := timeParam(r, "since")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	writeJSON(w, http.StatusOK, s.sampler.Snapshot(time.Now(), since))
 }

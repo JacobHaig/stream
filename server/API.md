@@ -74,7 +74,7 @@ Conventions:
 | `GET /api/lineage/{p}/{t}/trace?column=` | `server.LineageTrace`: one column followed back to its sources |
 | `GET /api/lineage/{p}/{t}/impact?column=` | `server.LineageImpact`: every column that depends on one; `{t}` is a table or a source of the pipeline |
 | `GET /api/lineage/{p}/{t}/versions/{n}` | `lineage.Version`: the epochs and files behind version `n`, and its contract |
-| `GET /api/workloads` | `Workloads`: running, queued, waiting, scheduled, recent |
+| `GET /api/workloads?since=&before=&limit=` | `Workloads`: running, queued, waiting, scheduled, recent |
 | `GET /api/metrics?since=` | `MetricSeries`: runtime, table, state and source series (`since` is RFC 3339 or unix ms) |
 | `GET /api/log?pipeline=&type=&level=&update=&limit=` | `Log`: event log, newest last (limit default 200, max 2000) |
 | `GET /api/events` | Server-Sent Events, see below |
@@ -132,7 +132,7 @@ The pool `default` is always there.
       "trigger": {"kind": "every", "every": "30s"},
       "next_check": null, "origin": "sql", "path": "pipelines/ingest",
       "upstreams": [], "downstreams": ["analytics"], "tables": 2,
-      "table_kinds": {"streaming_table": 1, "auto_cdc": 1}, "sources": 1, "backlog": 3,
+      "table_kinds": {"streaming_table": 1, "auto_cdc": 1}, "sources": 1, "backlog": 3, "source_errors": 0,
       "last_update": {
         "pipeline": "ingest", "id": "23", "cause": "new_data", "trigger": "every 30s", "state": "completed",
         "queued": "2026-12-07T15:41:12.800Z", "started": "2026-12-07T15:41:12.822Z", "ended": "2026-12-07T15:41:14.391Z",
@@ -157,6 +157,10 @@ The pool `default` is always there.
 `table_kinds` counts the pipeline's tables by kind: `streaming_table`,
 `materialized_view`, `auto_cdc` and `auto_cdc_history`. It is `{}` for a
 pipeline with no tables, and its counts add up to `tables`.
+
+`source_errors` counts the pipeline's sources whose last check or read
+failed (the sources with an `error` in `GET /api/pipelines/{p}`). It goes
+back to 0 when a read of the source succeeds.
 
 `compute` is the name of the pipeline's compute pool. `run_override` is
 `{"update_id": "3", "reason": "...", "since": "..."}` while the pipeline
@@ -558,7 +562,7 @@ null when lineage capture was off when the version was written: turn it on with
 `lineage: { capture: true }` in `stream.yaml` or `stream serve --lineage`. It
 cannot be applied to versions already written.
 
-## GET /api/workloads
+## GET /api/workloads?since=&before=&limit=
 
 ```json
 {
@@ -568,9 +572,28 @@ cannot be applied to versions already written.
   "queued": [{"pipeline": "analytics", "reason": "woken by ingest (page_views version 35)", "since": "2026-12-07T15:41:56Z"}],
   "waiting": [{"pipeline": "billing", "reason": "waiting for column user_id from source raw (table silver)"}],
   "scheduled": [{"pipeline": "analytics", "trigger": {"kind": "every", "every": "1m0s"}, "next_check": "2026-12-07T15:42:49Z"}],
-  "recent": [{"pipeline": "ingest", "id": "23", "state": "completed", "...": "Update summary"}]
+  "recent": [{"pipeline": "ingest", "id": "23", "state": "completed", "...": "Update summary"}],
+  "recent_more": true
 }
 ```
+
+`recent` lists the finished updates of every pipeline, newest first by the
+time they ended. The query picks a window of them:
+
+| Parameter | Meaning |
+|---|---|
+| `since` | only updates that ended at or after this time |
+| `before` | only updates that ended before this time |
+| `limit` | the most updates to return: 1 to 1000, 20 by default |
+
+`since` and `before` are RFC 3339 times or unix milliseconds; anything
+else is a 400, as is a `limit` out of range. `recent_more` is true when
+more updates match than `limit` let through. To read older updates, ask
+again with `before` set to the `ended` time of the last update in
+`recent`. "Every update of the last hour" is `since` an hour ago with a
+large `limit`. The server keeps the updates of each pipeline that
+`history.max_updates` and `history.retention` allow, so a window can only
+hold those.
 
 ## GET /api/metrics?since=
 

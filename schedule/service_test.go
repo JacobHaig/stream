@@ -413,6 +413,11 @@ func TestSourceErrorFails(t *testing.T) {
 	if src := h.svc.Sources("ingest"); len(src) != 1 || src[0].Error == "" {
 		t.Errorf("sources = %+v, want the read error", src)
 	}
+	// The summary counts the source with the error, so a list of
+	// pipelines can show it.
+	if summary, _ := h.svc.Snapshot("ingest"); summary.SourceErrors != 1 {
+		t.Errorf("source errors = %d, want 1", summary.SourceErrors)
+	}
 
 	// Once the bad file is gone, a successful update clears the error.
 	if err := os.Remove(filepath.Join(l.landing, "part-bad.json")); err != nil {
@@ -429,4 +434,7 @@ func TestSourceErrorFails(t *testing.T) {
 		src := h.svc.Sources("ingest")
 		return len(src) == 1 && src[0].Error == ""
 	})
+	if summary, _ := h.svc.Snapshot("ingest"); summary.SourceErrors != 0 {
+		t.Errorf("source errors = %d after the recovery, want 0", summary.SourceErrors)
+	}
 }
