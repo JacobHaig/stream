@@ -40,6 +40,9 @@ func Walk(v Visitor, n Node) {
 		for _, gate := range n.Gates {
 			Walk(v, gate)
 		}
+		if n.Watermark != nil {
+			Walk(v, n.Watermark)
+		}
 		walkLit(v, n.Comment)
 		walkIdents(v, n.PartitionBy)
 		walkIdents(v, n.ClusterBy)
@@ -75,6 +78,9 @@ func Walk(v Visitor, n Node) {
 	case *Gate:
 		Walk(v, n.Name)
 		Walk(v, n.Rule)
+	case *Watermark:
+		Walk(v, n.Column)
+		Walk(v, n.Delay)
 	case *Property:
 		walkLit(v, n.Value)
 	case *CreateFlow:

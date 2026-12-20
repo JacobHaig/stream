@@ -171,6 +171,7 @@ type CreateTable struct {
 	Columns     []*ColumnDef  // in source order
 	Constraints []*Constraint // in source order
 	Gates       []*Gate       // in source order
+	Watermark   *Watermark    // the WATERMARK FOR declaration, or nil
 	Comment     *Literal      // a string literal, or nil
 	PartitionBy []*Ident
 	ClusterBy   []*Ident
@@ -286,6 +287,15 @@ type Gate struct {
 	Name        *Ident
 	Rule        Expr
 	OnViolation Violation
+}
+
+// Watermark is WATERMARK FOR column AS expression, in the column list of a
+// streaming table. The expression is the column, or the column minus an
+// interval: the delay after the newest row before a row counts as late.
+type Watermark struct {
+	Start  Pos // position of WATERMARK
+	Column *Ident
+	Delay  Expr
 }
 
 // Property is one TBLPROPERTIES entry. Key is the key text: a string literal's
@@ -761,6 +771,7 @@ func (n *CreateTable) Pos() Pos            { return n.Create }
 func (n *ColumnDef) Pos() Pos              { return n.Name.NamePos }
 func (n *Constraint) Pos() Pos             { return n.Constraint }
 func (gate *Gate) Pos() Pos                { return gate.Constraint }
+func (mark *Watermark) Pos() Pos           { return mark.Start }
 func (node *Contract) Pos() Pos            { return node.ContractPos }
 func (node *ContractRequirement) Pos() Pos { return node.RequiresPos }
 func (n *Property) Pos() Pos               { return n.KeyPos }

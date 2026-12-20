@@ -526,6 +526,11 @@ func (p *parser) parseTableElements(ct *ast.CreateTable) {
 			ct.Constraints = append(ct.Constraints, p.parseConstraint())
 		} else if p.isKw("CONSTRAINT") && p.peek(2).Is("GATE") {
 			ct.Gates = append(ct.Gates, p.parseGate())
+		} else if p.isKw("WATERMARK") && p.peek(1).Is("FOR") {
+			if ct.Watermark != nil {
+				p.failAt(p.tok(), "a table has at most one WATERMARK", "")
+			}
+			ct.Watermark = p.parseWatermark()
 		} else if p.isKw("CONSTRAINT") && isName(p.peek(1)) && (p.peek(2).Is("CHECK") || p.peek(2).Is("PRIMARY") || p.peek(2).Is("FOREIGN")) {
 			p.failAt(p.peek(2), strings.ToUpper(p.peek(2).Text)+" constraints are not supported", "use CONSTRAINT name EXPECT (condition)")
 		} else {
@@ -724,6 +729,16 @@ func (parse *parser) parseGateViolation() ast.Violation {
 	}
 	parse.errExpected("FAIL UPDATE; a gate measures the whole table, so it cannot drop or quarantine a row", "FAIL")
 	return ast.ViolationWarn
+}
+
+// parseWatermark parses WATERMARK FOR column AS expression.
+func (parser *parser) parseWatermark() *ast.Watermark {
+	start := parser.expectKw("WATERMARK")
+	parser.expectKw("FOR")
+	mark := &ast.Watermark{Start: start.Pos, Column: parser.parseIdent("watermark column")}
+	parser.expectKw("AS")
+	mark.Delay = parser.parseExpr()
+	return mark
 }
 
 // parseProperties parses "(key = value, ...)" after TBLPROPERTIES.

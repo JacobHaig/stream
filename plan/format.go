@@ -40,6 +40,9 @@ func FormatTable(t *Table) string {
 	for _, gate := range t.Gates {
 		fmt.Fprintf(&b, "  gate %s %s on violation %s\n", gate.Name, formatExpr(gate.Cond), policyText(gate.Policy))
 	}
+	if t.Watermark != nil {
+		fmt.Fprintf(&b, "  watermark for %s delay %s\n", t.Watermark.Column, t.Watermark.Delay)
+	}
 	if c := t.CDC; c != nil {
 		fmt.Fprintf(&b, "  keys (%s) sequence by %s", strings.Join(c.Keys, ", "), formatExpr(c.Sequence))
 		if c.DeleteWhen != nil {

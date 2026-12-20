@@ -110,6 +110,7 @@ func TestErrors(t *testing.T) {
 		{"SELECT count(*) FILTER (WHERE a)", "1:17: aggregate FILTER (WHERE ...) is not supported", "use count_if or CASE WHEN inside the aggregate"},
 		{"SELECT a[0]", "1:9: subscripts ([...]) are not supported", "arrays and maps are not supported yet; to read a field of JSON text, use get_json_object(column, '$.path')"},
 		{"SELECT raw:a.b", "1:11: the : JSON path operator is not supported", "use get_json_object(column, '$.path')"},
+		{"CREATE STREAMING TABLE s (WATERMARK FOR ts AS ts, WATERMARK FOR ts AS ts) AS SELECT * FROM a", "1:51: a table has at most one WATERMARK", ""},
 		{"SELECT INTERVAL 1 FROM t", "1:19: expected an interval unit such as SECOND, MINUTE, HOUR or DAY, found \"FROM\"", ""},
 		{"SELECT 1 + t.*", "1:14: t.* is only allowed in a select list", ""},
 		{"SELECT a FROM t GROUP BY a ORDR", `1:28: expected ORDER, found "ORDR"`, "did you mean ORDER?"},

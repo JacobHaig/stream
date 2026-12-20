@@ -140,6 +140,9 @@ func (b *binder) createTable(st *ast.CreateTable) *plan.Table {
 			Name: gate.Name.Name, Cond: gateCtx.expr(gate.Rule), Policy: policy(gate.OnViolation),
 		})
 	}
+	if st.Watermark != nil {
+		t.Watermark = b.watermark(st, t)
+	}
 	if st.Query != nil {
 		b.srcCtx = t.Name
 		if call, hints := declaredDecimalHints(st.Columns, st.Query); call != nil {
@@ -203,6 +206,42 @@ func passesThrough(items []*ast.SelectItem, name string) bool {
 		}
 	}
 	return false
+}
+
+// watermark binds WATERMARK FOR column AS column [- INTERVAL ...].
+func (binder *binder) watermark(create *ast.CreateTable, table *plan.Table) *plan.Watermark {
+	mark := create.Watermark
+	if table.Kind != plan.StreamingTable {
+		binder.fail(mark.Pos(), "WATERMARK needs a streaming table", "a watermark bounds an append-only input; declare it on the streaming table this view reads")
+		return nil
+	}
+	column := mark.Column.Name
+	hint := "write the column, or the column minus an interval, such as " + column + " - INTERVAL '5' MINUTE"
+	bound := &plan.Watermark{Column: column, Pos: binder.pos(mark.Pos())}
+	ctx := &exprCtx{b: binder, clause: "a watermark"}
+	switch delay := ctx.expr(mark.Delay).(type) {
+	case plan.Col:
+		if !strings.EqualFold(delay.Name, column) || delay.Table != "" {
+			binder.fail(mark.Delay.Pos(), "WATERMARK FOR "+column+" must be computed from "+column, hint)
+			return nil
+		}
+	case plan.Binary:
+		left, isColumn := delay.L.(plan.Col)
+		length, isInterval := delay.R.(plan.Interval)
+		if delay.Op != plan.OpSub || !isColumn || !isInterval || !strings.EqualFold(left.Name, column) || left.Table != "" {
+			binder.fail(mark.Delay.Pos(), "WATERMARK FOR "+column+" must be the column minus an interval", hint)
+			return nil
+		}
+		if length.Length < 0 {
+			binder.fail(mark.Delay.Pos(), "the delay of a watermark cannot be negative", hint)
+			return nil
+		}
+		bound.Delay = length.Length
+	default:
+		binder.fail(mark.Delay.Pos(), "WATERMARK FOR "+column+" must be the column minus an interval", hint)
+		return nil
+	}
+	return bound
 }
 
 func policy(v ast.Violation) plan.Policy {

@@ -61,6 +61,8 @@ func (p *printer) node(n Node) {
 		p.columnDef(n)
 	case *Gate:
 		p.gate(n)
+	case *Watermark:
+		p.watermark(n)
 
 	case *Constraint:
 		p.constraint(n)
@@ -239,7 +241,7 @@ func (p *printer) createTable(n *CreateTable) {
 	p.s(n.Kind.String())
 	p.s(" ")
 	p.dotted(n.Name)
-	if len(n.Columns)+len(n.Constraints)+len(n.Gates) > 0 {
+	if len(n.Columns)+len(n.Constraints)+len(n.Gates) > 0 || n.Watermark != nil {
 		p.s(" (")
 		first := true
 		for _, c := range n.Columns {
@@ -262,6 +264,12 @@ func (p *printer) createTable(n *CreateTable) {
 			}
 			first = false
 			p.gate(gate)
+		}
+		if n.Watermark != nil {
+			if !first {
+				p.s(", ")
+			}
+			p.watermark(n.Watermark)
 		}
 		p.s(")")
 	}
@@ -380,6 +388,13 @@ func (p *printer) constraint(c *Constraint) {
 		p.s(" ON VIOLATION ")
 		p.s(c.OnViolation.String())
 	}
+}
+
+func (print *printer) watermark(mark *Watermark) {
+	print.s("WATERMARK FOR ")
+	print.ident(mark.Column.Name)
+	print.s(" AS ")
+	print.expr(mark.Delay, 0)
 }
 
 func (print *printer) gate(gate *Gate) {

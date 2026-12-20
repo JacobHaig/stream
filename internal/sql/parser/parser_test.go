@@ -521,3 +521,15 @@ func TestQuoteHelpers(t *testing.T) {
 		}
 	}
 }
+
+func TestWatermarkAndInterval(t *testing.T) {
+	file := mustParse(t, `CREATE STREAMING TABLE clicks (
+  page STRING,
+  WATERMARK FOR event_time AS event_time - INTERVAL '10' MINUTE
+) AS SELECT *, event_time + INTERVAL '1 hour' AS later FROM STREAM(raw)`)
+	want := "CREATE STREAMING TABLE clicks (page STRING, WATERMARK FOR event_time AS event_time - INTERVAL '10 MINUTE') AS SELECT *, event_time + INTERVAL '1 hour' AS later FROM STREAM(raw);\n"
+	if got := ast.String(file); got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+	roundTrip(t, file)
+}

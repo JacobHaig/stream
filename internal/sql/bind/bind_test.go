@@ -139,6 +139,29 @@ func TestQueries(t *testing.T) {
 	}
 }
 
+func TestWatermarkStatement(t *testing.T) {
+	got := bindFile(t, `
+CREATE STREAMING TABLE clicks (
+  CONSTRAINT has_page EXPECT (page IS NOT NULL),
+  WATERMARK FOR event_time AS event_time - INTERVAL '10' MINUTE
+) AS SELECT * FROM STREAM read_files('mem://clicks/', format => 'json');
+
+CREATE STREAMING TABLE exact (WATERMARK FOR ts AS ts) AS SELECT * FROM STREAM(clicks);
+`)
+	want := lines(
+		"table clicks STREAMING TABLE",
+		"  expect has_page (page IS NOT NULL) on violation WARN",
+		"  watermark for event_time delay 10m0s",
+		"  scan source clicks_files = files(mem://clicks/, json)",
+		"table exact STREAMING TABLE",
+		"  watermark for ts delay 0s",
+		"  scan clicks",
+	)
+	if got != want {
+		t.Fatalf("got\n%swant\n%s", got, want)
+	}
+}
+
 func TestStatements(t *testing.T) {
 	got := bindFile(t, `
 CREATE OR REFRESH STREAMING TABLE raw
@@ -246,6 +269,11 @@ func TestFileErrors(t *testing.T) {
 		{"CREATE FLOW f AS INSERT INTO nope BY NAME SELECT * FROM a2;", "unknown target table nope"},
 		{"CREATE STREAMING TABLE u AS SELECT * FROM a2; CREATE FLOW f AS AUTO CDC INTO u FROM a2 KEYS (id) SEQUENCE BY s;", "must be a streaming table with no query"},
 		{"CREATE STREAMING TABLE u; CREATE FLOW f AS AUTO CDC INTO u FROM a2 KEYS (id) APPLY AS TRUNCATE WHEN x SEQUENCE BY s;", "TRUNCATE WHEN is not supported"},
+		{"CREATE MATERIALIZED VIEW m (WATERMARK FOR ts AS ts) AS SELECT * FROM a2;", "WATERMARK needs a streaming table"},
+		{"CREATE STREAMING TABLE s (WATERMARK FOR ts AS other - INTERVAL '1' MINUTE) AS SELECT * FROM a2;", "must be the column minus an interval"},
+		{"CREATE STREAMING TABLE s (WATERMARK FOR ts AS ts + INTERVAL '1' MINUTE) AS SELECT * FROM a2;", "must be the column minus an interval"},
+		{"CREATE STREAMING TABLE s (WATERMARK FOR ts AS other) AS SELECT * FROM a2;", "must be computed from ts"},
+		{"CREATE STREAMING TABLE s (WATERMARK FOR ts AS ts - INTERVAL '-1' MINUTE) AS SELECT * FROM a2;", "cannot be negative"},
 	}
 	for _, c := range cases {
 		t.Run(c.sql, func(t *testing.T) {
