@@ -354,9 +354,69 @@ A join keeps every row of both its inputs, `SELECT DISTINCT` every distinct
 row, and `min`, `max` and `count(DISTINCT ...)` every value of their group,
 so that a deleted row can be taken out again. This state is held in memory
 and grows while the inputs grow. `stream validate` lists each operator that
-keeps state and warns about state that grows with every input row. When you
-know the inputs stay small, for example a join with a list of a few
-thousand stores, say so and the warning goes:
+keeps state and warns about state that grows with every input row.
+
+### Bound state with a watermark
+
+A streaming table of events can declare a watermark on its time column
+(ADR-0027, proposed):
+
+```sql
+CREATE STREAMING TABLE clicks (
+  WATERMARK FOR event_time AS event_time - INTERVAL '10' MINUTE
+) AS SELECT * FROM STREAM read_files('landing/clicks', format => 'json');
+```
+
+The watermark is the newest `event_time` the table has accepted, less the
+delay. A row older than the watermark, or with no time, is late: the table
+drops it and counts it. The watermark moves at the end of each epoch, is
+saved with the checkpoint and goes on after a restart. A full refresh
+starts without one.
+
+Since no row older than the watermark can arrive, the operators downstream
+drop the state that only such rows could change, and emit nothing when they
+do:
+
+- an aggregate grouped by the time, or by `date_trunc`, `to_date` or
+  `CAST(... AS DATE)` of it, closes the groups the watermark has passed.
+  The table keeps their last row.
+- an inner join on a time condition drops a row once no row of the other
+  side can match it. Both sides need a watermark.
+- `SELECT DISTINCT` over rows with the time column drops the rows the
+  watermark has passed.
+
+```sql
+CREATE MATERIALIZED VIEW clicks_per_hour AS
+SELECT date_trunc('hour', event_time) AS hour, page, count(*) AS clicks
+FROM clicks GROUP BY 1, 2;
+
+CREATE MATERIALIZED VIEW paid_orders AS
+SELECT o.id, p.amount
+FROM orders o JOIN payments p
+  ON o.id = p.order_id
+ AND p.paid_at BETWEEN o.ordered_at AND o.ordered_at + INTERVAL '1' HOUR;
+```
+
+`stream validate` shows which state a watermark bounds, for example
+`aggregate GROUP BY hour, page: keeps one running value per aggregate in
+each group (bounded by the watermark on clicks.event_time)`, and no longer
+warns about it. `/metrics` counts the dropped entries in
+`stream_state_rows_expired_total` and the late rows in
+`stream_late_rows_total`.
+
+`INTERVAL '10' MINUTE`, `INTERVAL '10 minutes'` and `INTERVAL 10 MINUTES` are
+fixed lengths from microseconds to weeks. A TIMESTAMP or DATE plus or minus
+one is a TIMESTAMP. Months and years are refused: their length depends on
+the date.
+
+Not bounded yet: outer, semi and anti joins, AUTO CDC tables, `DISTINCT`
+and aggregates without the time in their key, a watermark from another
+pipeline, and join state on disk (`engine.StateOnDisk`). A late row is dropped,
+not sent to the quarantine table. In the Go API the option is
+`stream.Watermark("event_time", 10*time.Minute)`.
+
+When you know the inputs of unbounded state stay small, for example a join
+with a list of a few thousand stores, say so and the warning goes:
 
 ```sql
 CREATE MATERIALIZED VIEW sales_by_store
@@ -1190,7 +1250,8 @@ Speed at 1M rows (median of 5 runs on a laptop):
 | Initial load, bronze, silver and gold | 0.64 s |
 | Recompute after a query edit | 0.65 s |
 
-Not yet built: event-time windows, Parquet, state larger than memory,
+Not yet built: window functions (group by `date_trunc` of a watermarked
+time instead), Parquet, state larger than memory,
 Kafka and database CDC connectors, distributed execution. See
 [the handoff](plans/development/2026-12-15-handoff.md)
 for the full state and the open work.
