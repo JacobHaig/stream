@@ -5,6 +5,7 @@ import { h, s, clear, debounce, stateClass } from './util.js';
 import * as api from './api.js';
 import { hideTip } from './charts.js';
 import { pageError, levelIcon, LEVEL_LABEL } from './components.js';
+import * as overviewPage from './pages/overview.js';
 import * as pipelinesPage from './pages/pipelines.js';
 import * as pipelinePage from './pages/pipeline.js';
 import * as settingsPage from './pages/settings.js';
@@ -13,7 +14,7 @@ import * as tablePage from './pages/table.js';
 import * as catalogPage from './pages/catalog.js';
 import * as catalogTablePage from './pages/catalogtable.js';
 import * as computePage from './pages/compute.js';
-import * as workloadsPage from './pages/workloads.js';
+import * as updatesPage from './pages/updates.js';
 import * as metricsPage from './pages/metrics.js';
 import * as eventsPage from './pages/events.js';
 import * as editorPage from './pages/editor.js';
@@ -23,18 +24,29 @@ import * as styleguidePage from './pages/styleguide.js';
 const content = document.getElementById('content');
 const crumbsEl = document.getElementById('crumbs');
 
+// The sidebar: the Overview, then one group per job. Operate is where
+// pipelines run, Build where they are written, System the machine. The
+// pipeline links sit under the Pipelines item, inside it.
 const NAV = [
-  ['pipelines', 'Pipelines', 'M1.5 6h4v4h-4zM10.5 1.5h4v4h-4zM10.5 10.5h4v4h-4zM5.5 8H8M10.5 3.5H8v9h2.5'],
-  ['catalog', 'Catalog', 'M3 4c0-1.1 2.2-2 5-2s5 .9 5 2-2.2 2-5 2-5-.9-5-2zM3 8c0 1.1 2.2 2 5 2s5-.9 5-2M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4'],
-  ['editor', 'Editor', 'M2 4.5h4M10 4.5h4M2 11.5h4M10 11.5h4M8 2.5v4M8 9.5v4M6 4.5a2 2 0 1 0 4 0 2 2 0 1 0-4 0M6 11.5a2 2 0 1 0 4 0 2 2 0 1 0-4 0'],
-  ['compute', 'Compute', 'M3.5 3.5h9v9h-9zM6.5 6.5h3v3h-3zM6 1v2.5M10 1v2.5M6 12.5V15M10 12.5V15M1 6h2.5M1 10h2.5M12.5 6H15M12.5 10H15'],
-  ['workloads', 'Workloads', 'M2 13V8m4 5V4m4 9V6m4 7V2'],
-  ['metrics', 'Metrics', 'M1 8h3l2-6 3.5 12L12 8h3'],
-  ['events', 'Event log', 'M3 1.5h10v13H3zM5.5 5h5M5.5 8h5M5.5 11h3'],
+  [null, [['overview', 'Overview', '#/', 'M1.5 7 8 1.5 14.5 7M3.5 5.5V9h9V5.5M2 11.5h12M2 14.5h12']]],
+  ['Operate', [
+    ['pipelines', 'Pipelines', '#/pipelines', 'M1.5 6h4v4h-4zM10.5 1.5h4v4h-4zM10.5 10.5h4v4h-4zM5.5 8H8M10.5 3.5H8v9h2.5'],
+    ['updates', 'Updates', '#/updates', 'M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM6.5 5.25v5.5L11 8z'],
+    ['catalog', 'Catalog', '#/catalog', 'M3 4c0-1.1 2.2-2 5-2s5 .9 5 2-2.2 2-5 2-5-.9-5-2zM3 8c0 1.1 2.2 2 5 2s5-.9 5-2M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4']]],
+  ['Build', [
+    ['editor', 'Editor', '#/editor', 'M2 4.5h4M10 4.5h4M2 11.5h4M10 11.5h4M8 2.5v4M8 9.5v4M6 4.5a2 2 0 1 0 4 0 2 2 0 1 0-4 0M6 11.5a2 2 0 1 0 4 0 2 2 0 1 0-4 0']]],
+  ['System', [
+    ['compute', 'Compute', '#/compute', 'M3.5 3.5h9v9h-9zM6.5 6.5h3v3h-3zM6 1v2.5M10 1v2.5M6 12.5V15M10 12.5V15M1 6h2.5M1 10h2.5M12.5 6H15M12.5 10H15'],
+    ['metrics', 'Metrics', '#/metrics', 'M1 8h3l2-6 3.5 12L12 8h3'],
+    ['events', 'Event log', '#/events', 'M3 1.5h10v13H3zM5.5 5h5M5.5 8h5M5.5 11h3']]],
 ];
 
+// The sidebar lists at most this many pipelines: the failed and running
+// ones first, then the rest by name order. "All pipelines" opens the list.
+const NAV_PIPELINES = 10;
+
 const ROUTES = [
-  [/^\/?$/, () => ({ page: pipelinesPage, nav: 'pipelines' })],
+  [/^\/?$/, () => ({ page: overviewPage, nav: 'overview' })],
   [/^\/pipelines$/, () => ({ page: pipelinesPage, nav: 'pipelines' })],
   [/^\/pipeline\/([^/]+)$/, (m) => ({ page: pipelinePage, nav: 'pipelines', args: { pipeline: m[1] } })],
   [/^\/pipeline\/([^/]+)\/settings$/, (m) => ({ page: settingsPage, nav: 'pipelines', args: { pipeline: m[1] } })],
@@ -45,7 +57,7 @@ const ROUTES = [
   [/^\/catalog$/, () => ({ page: catalogPage, nav: 'catalog' })],
   [/^\/catalog\/([^/]+)\/([^/]+)\/([^/]+)$/, (m) => ({ page: catalogTablePage, nav: 'catalog', args: { catalog: m[1], schema: m[2], table: m[3] } })],
   [/^\/compute$/, () => ({ page: computePage, nav: 'compute' })],
-  [/^\/workloads$/, () => ({ page: workloadsPage, nav: 'workloads' })],
+  [/^\/updates$/, () => ({ page: updatesPage, nav: 'updates' })],
   [/^\/metrics$/, () => ({ page: metricsPage, nav: 'metrics' })],
   [/^\/events$/, () => ({ page: eventsPage, nav: 'events' })],
   [/^\/editor$/, () => ({ page: editorIndexPage, nav: 'editor' })],
@@ -73,7 +85,7 @@ function levelWord(crumb) {
 }
 
 function parse() {
-  const raw = location.hash.replace(/^#/, '') || '/pipelines';
+  const raw = location.hash.replace(/^#/, '') || '/';
   const [path, qs] = raw.split('?');
   for (const [re, f] of ROUTES) {
     const m = path.match(re);
@@ -108,7 +120,7 @@ const ctx = {
   },
   // setQuery updates the query part of the hash without re-mounting the page
   setQuery(q) {
-    const path = location.hash.replace(/^#/, '').split('?')[0] || '/pipelines';
+    const path = location.hash.replace(/^#/, '').split('?')[0] || '/';
     const str = q.toString();
     history.replaceState(null, '', '#' + path + (str ? '?' + str : ''));
   },
@@ -124,11 +136,12 @@ async function route() {
     highlightLink(link, link.dataset.id === r?.nav);
   }
   window.scrollTo(0, 0);
-  highlightPipelineNav(r && r.args && r.args.pipeline);
+  // The editor canvas is not the pipeline's page, so it does not light the pipeline up.
+  highlightPipelineNav(r?.nav === 'pipelines' ? r.args?.pipeline : null);
   clear(content);
   if (!r) {
     ctx.setCrumbs([{ label: 'Not found' }]);
-    content.append(h('div', { class: 'empty-state' }, h('h3', null, 'Page not found'), h('p', null, h('a', { href: '#/pipelines' }, 'Go to pipelines'))));
+    content.append(h('div', { class: 'empty-state' }, h('h3', null, 'Page not found'), h('p', null, h('a', { href: '#/' }, 'Go to the Overview'))));
     return;
   }
   const holder = h('div');
@@ -211,14 +224,24 @@ function buildNav() {
   guide.setAttribute('aria-label', guide.textContent.trim());
   guide.replaceChildren(guide.querySelector('svg'), h('span', { class: 'nav-label' }, guide.textContent.trim()));
   const nav = document.getElementById('nav-main');
-  for (const [id, labelText, d] of NAV) {
-    if (id === 'pipelines' || id === 'workloads') {
-      nav.append(h('div', { class: 'nav-head' }, id === 'pipelines' ? 'Workspace' : 'Monitoring'));
+  for (const [group, links] of NAV) {
+    if (group) nav.append(h('div', { class: 'nav-head' }, group));
+    for (const [id, labelText, href, path] of links) {
+      nav.append(h('a', { href, 'data-id': id, 'aria-label': labelText },
+        s('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' }, s('path', { d: path })), h('span', { class: 'nav-label' }, labelText),
+        h('span', { class: 'count', id: 'nav-count-' + id, hidden: true })));
+      if (id === 'pipelines') nav.append(h('div', { class: 'nav-sub', id: 'nav-pipelines', role: 'group', 'aria-label': 'Pipelines' }));
     }
-    nav.append(h('a', { href: '#/' + id, 'data-id': id, 'aria-label': labelText },
-      s('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' }, s('path', { d })), h('span', { class: 'nav-label' }, labelText),
-      h('span', { class: 'count', id: 'nav-count-' + id, hidden: true })));
   }
+}
+
+// sidebarPipelines picks the pipelines the sidebar shows: failed first,
+// then running, then the rest, keeping the server's order inside each.
+function sidebarPipelines(pipelines) {
+  const rank = (pipeline) => (pipeline.state === 'failed' ? 0 : pipeline.current_update || pipeline.state === 'running' ? 1 : 2);
+  return pipelines.map((pipeline, index) => ({ pipeline, index }))
+    .sort((first, second) => rank(first.pipeline) - rank(second.pipeline) || first.index - second.index)
+    .slice(0, NAV_PIPELINES).map((entry) => entry.pipeline);
 }
 
 let pipelineNames = [];
@@ -239,19 +262,23 @@ async function refreshSidebar() {
     const { pipelines } = await api.pipelines();
     if (locked || request !== sidebarRequest) return;
     pipelineNames = pipelines.map((p) => p.name);
+    const shown = sidebarPipelines(pipelines);
     const nav = document.getElementById('nav-pipelines');
-    const links = Array.from(nav.children);
-    if (links.length !== pipelines.length || links.some((link, index) => link.dataset.p !== pipelineNames[index])) {
+    const links = Array.from(nav.querySelectorAll('a.pl'));
+    if (links.length !== shown.length || links.some((link, index) => link.dataset.p !== shown[index].name) || !!nav.querySelector('.pl-more') !== shown.length < pipelines.length) {
       clear(nav);
-      for (const name of pipelineNames) {
+      for (const { name } of shown) {
         nav.append(h('a', { class: 'pl', href: '#/pipeline/' + encodeURIComponent(name), 'data-p': name },
           h('span', { class: 'dot' }), h('span', { class: 'pl-name' }, name)));
       }
+      if (shown.length < pipelines.length) nav.append(h('a', { class: 'pl pl-more', href: '#/pipelines' }, h('span', { class: 'pl-name' }, 'All pipelines')));
     }
-    pipelines.forEach((pipeline, index) => setSidebarState(pipeline, nav.children[index]));
-    highlightPipelineNav(current && current.route && current.route.args && current.route.args.pipeline);
+    shown.forEach((pipeline, index) => setSidebarState(pipeline, nav.children[index]));
+    const more = nav.querySelector('.pl-more .pl-name');
+    if (more) more.textContent = `All ${pipelines.length} pipelines`;
+    highlightPipelineNav(current?.route?.nav === 'pipelines' ? current.route.args?.pipeline : null);
     const running = pipelines.filter((p) => p.current_update || p.state === 'running').length;
-    const wl = document.getElementById('nav-count-workloads');
+    const wl = document.getElementById('nav-count-updates');
     wl.hidden = !running; wl.textContent = running;
     const failed = pipelines.filter((p) => p.state === 'failed').length;
     const pc = document.getElementById('nav-count-pipelines');

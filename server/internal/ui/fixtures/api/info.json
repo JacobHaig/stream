@@ -1,1 +1,1 @@
-{"name":"shop","version":"fixtures","now":"2026-12-07T15:42:00.000Z","started_at":"2026-12-07T13:27:00.000Z","address":"127.0.0.1:8081","read_only":false,"auth":false,"checkpoints":"s3://lake/_checkpoints","go_version":"go1.27","pipelines":4}
+{"name":"shop","version":"fixtures","now":"2026-12-07T15:42:00.000Z","started_at":"2026-12-07T13:27:00.000Z","address":"127.0.0.1:8081","read_only":false,"auth":false,"checkpoints":"s3://lake/_checkpoints","go_version":"go1.27","pipelines":5}

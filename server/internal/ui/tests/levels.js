@@ -28,6 +28,7 @@ function until(ready, what) {
 // Each route, the level its eyebrow names, words the eyebrow must hold, and
 // the crumbs after the workspace as "level:label" ("" when a part has no level).
 const ROUTES = [
+  { route: '#/', level: 'workspace', words: ['shop'], crumbs: [':Overview'] },
   { route: '#/pipelines', level: 'workspace', crumbs: [':Pipelines'], card: 'Pipeline dependencies' },
   { route: '#/pipeline/ingest', level: 'pipeline', crumbs: [':Pipelines', 'pipeline:ingest'], card: 'Tables in ingest', title: 'ingest · Pipeline' },
   { route: '#/table/ingest/bronze_events', level: 'table', words: ['Streaming table', 'in pipeline', 'ingest'],
@@ -37,14 +38,14 @@ const ROUTES = [
   { route: '#/catalog', level: 'workspace', crumbs: [':Catalog'] },
   { route: '#/catalog/main/ingest/users', level: 'table', words: ['in catalog'], crumbs: [':Catalog', ':main.ingest', 'table:users'] },
   { route: '#/compute', level: 'workspace', crumbs: [':Compute'] },
-  { route: '#/workloads', level: 'workspace', crumbs: [':Workloads'] },
+  { route: '#/updates', level: 'workspace', words: ['every run of every pipeline'], crumbs: [':Updates'] },
   { route: '#/metrics', level: 'workspace', crumbs: [':Metrics'] },
   { route: '#/events', level: 'workspace', crumbs: [':Event log'] },
   { route: '#/styleguide?s=levels', level: 'workspace', crumbs: [':Style guide'] },
 ];
 
 async function run() {
-  history.replaceState(null, '', ROUTES[0].route);
+  history.replaceState(null, '', ROUTES[1].route);
   const html = await fetch('../index.html').then(response => response.text());
   const shell = new DOMParser().parseFromString(html, 'text/html');
   document.body.append(shell.querySelector('#menu'), shell.querySelector('.app'));

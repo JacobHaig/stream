@@ -185,7 +185,7 @@ export async function mount(ctx) {
             h('span', null, 'css/tokens.css'),
             h('span', null, 'css/components.css'))),
         h('div', { class: 'actions' },
-          h('a', { class: 'btn', href: '#/pipelines' }, 'Back to the dashboard'))),
+          h('a', { class: 'btn', href: '#/' }, 'Back to the dashboard'))),
       tabs(SECTIONS, section, setSection),
       body);
   }
