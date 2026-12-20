@@ -85,6 +85,6 @@ async function run() {
   check(find('.maintenance-pane .error-box')?.textContent.includes('no such maintenance tier'), 'the settings error is shown');
 }
 
-run().then(() => { find('#result').textContent = 'Passed'; })
-  .catch((error) => { find('#result').textContent = error.message; throw error; });
+run().then(() => { find('#result').textContent = 'PASS'; })
+  .catch((error) => { find('#result').textContent = 'FAIL ' + error.message; throw error; });
 </script>

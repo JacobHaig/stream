@@ -201,6 +201,6 @@ async function run() {
   change('.ed-sources form input', 'local/orders');
   find(submit).click();
   await until(() => draft.nodes.at(-1).fields.location === 'local/orders');
-  result.textContent = 'Passed';
+  result.textContent = 'PASS';
 }
-run().catch(error => { result.textContent = error.message; throw error; });
+run().catch(error => { result.textContent = 'FAIL ' + error.message; throw error; });
