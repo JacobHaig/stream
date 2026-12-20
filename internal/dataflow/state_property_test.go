@@ -20,8 +20,8 @@ const maxChain = 32
 // allGraph is a graph with every stateful node kind and path: joins (inner,
 // left, full; plain and residual), a lookup join, semi and anti joins
 // (plain and residual), every aggregate, a distinct, and AUTO CDC tables
-// (SCD1, SCD1 projected, SCD2). l and r get inserts and retractions; c
-// (the CDC events) gets inserts only.
+// (SCD1, SCD1 projected, SCD2, and SCD1 and SCD2 with merge rules). l and
+// r get inserts and retractions; c (the CDC events) gets inserts only.
 type allGraph struct {
 	g       *Graph
 	l, r, c NodeID
@@ -78,6 +78,11 @@ func buildAll[T, K comparable](ks kinds[T, K]) func() allGraph {
 		g.Add(NewCDCTable(AutoCDC, TableConfig{Name: "scd1p"}, c, nil,
 			Project(SCD1Stage(key, seq, del, nil), func(x T) T { return ks.mk(ks.k(x), 0) })))
 		g.Add(NewCDCTable(AutoCDCHistory, TableConfig{Name: "scd2"}, c, nil, SCD2Stage(key, seq, del, ks.version)))
+		// With merge rules: an order-sensitive rule, so that a restore
+		// that folds the events in another order shows.
+		merge := func(target, source T) T { return ks.mk(ks.k(source), (ks.v(target)*7+ks.v(source))%1000) }
+		g.Add(NewCDCTable(AutoCDC, TableConfig{Name: "scd1merge"}, c, nil, SCD1MergeStage(key, seq, del, merge, only)))
+		g.Add(NewCDCTable(AutoCDCHistory, TableConfig{Name: "scd2merge"}, c, nil, SCD2MergeStage(key, seq, del, merge, ks.version)))
 		if ks.sharedKey != nil {
 			for _, node := range g.Nodes() {
 				if sharing, ok := node.(interface{ SharedKeys() }); ok {
