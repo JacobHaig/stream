@@ -30,6 +30,18 @@ import (
 type Watermark struct {
 	micros atomic.Int64
 	set    atomic.Bool
+	// judged and judgedSet are the watermark the rows of the epoch now
+	// running are judged against: the one it began with.
+	judged    atomic.Int64
+	judgedSet atomic.Bool
+}
+
+// Late reports whether a row with a time of micros (hasTime false: NULL)
+// is late in the epoch now running: below the watermark the epoch began
+// with, or without a time. The table that quarantines late rows asks it,
+// after the watermark node has passed the rows on (PassLate).
+func (mark *Watermark) Late(micros int64, hasTime bool) bool {
+	return !hasTime || mark.judgedSet.Load() && micros < mark.judged.Load()
 }
 
 // Load returns the watermark, and false while there is none: before the
@@ -75,12 +87,23 @@ type WatermarkNode[T any] struct {
 	seen    bool
 	partial bool
 	late    int64
+	// passLate passes late rows on, for the table to hold them back in its
+	// quarantine table, instead of dropping them.
+	passLate bool
 }
 
 // NewWatermark returns a watermark node over input that keeps mark. delay
 // is in microseconds and is not negative.
 func NewWatermark[T any](input NodeID, mark *Watermark, timeOf func(T) (int64, bool), delay int64) *WatermarkNode[T] {
 	return &WatermarkNode[T]{nodeBase: newBase("watermark", input), mark: mark, timeOf: timeOf, delay: delay}
+}
+
+// PassLate makes the node pass late rows on, still counted as late, instead
+// of dropping them: the table holds them back in its quarantine table
+// (TableNode.QuarantineLate). It returns the node.
+func (node *WatermarkNode[T]) PassLate() *WatermarkNode[T] {
+	node.passLate = true
+	return node
 }
 
 // Stateful implements Node: the state is the watermark.
@@ -116,12 +139,17 @@ func (node *WatermarkNode[T]) Step(_ context.Context, inputs []any) (any, error)
 func (node *WatermarkNode[T]) keep(batch zset.Batch[T]) []int {
 	node.late = 0
 	limit, bounded := node.mark.Load()
+	node.mark.judged.Store(limit)
+	node.mark.judgedSet.Store(bounded)
 	kept := make([]int, 0, len(batch))
 	for index, change := range batch {
 		micros, hasTime := node.timeOf(change.Row)
 		if !hasTime || (bounded && micros < limit) {
 			if change.Weight > 0 {
 				node.late += change.Weight
+			}
+			if node.passLate {
+				kept = append(kept, index)
 			}
 			continue
 		}

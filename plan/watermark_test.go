@@ -440,3 +440,57 @@ func TestWatermarkErrors(t *testing.T) {
 		}
 	}
 }
+
+// TestLateRowsQuarantined holds the late rows of a table back for its
+// quarantine table, judged against the watermark the epoch began with,
+// before any expectation sees them.
+func TestLateRowsQuarantined(t *testing.T) {
+	source := &memSource{name: "events", schema: schema("ts timestamp, page string, n int")}
+	clicks := &Table{Name: "clicks", Kind: StreamingTable, Query: Scan{Source: source},
+		Watermark:    &Watermark{Column: "ts", Delay: 10 * time.Minute},
+		Properties:   map[string]string{LateRowsProperty: "quarantine"},
+		Expectations: []Expectation{{Name: "small", Cond: Lt(C("n"), V(int64(100))), Policy: dataflow.Fail}}}
+	run := newRunner(t, compileT(t, pipe(clicks)))
+	timeAt := func(minutes int) row.Value {
+		return row.Timestamp(watermarkStart.Add(time.Duration(minutes) * time.Minute))
+	}
+	run.mustStep(map[string]Batch{"events": ins(source.schema, row.Make(timeAt(60), row.String("a"), row.Int(1)))})
+	run.mustStep(map[string]Batch{"events": ins(source.schema,
+		row.Make(timeAt(70), row.String("b"), row.Int(2)),
+		row.Make(timeAt(49), row.String("late"), row.Int(500)),
+		row.Make(row.Null(), row.String("null"), row.Int(4)))})
+	var held []string
+	for _, table := range run.g.Tables() {
+		for _, heldRow := range table.Quarantined() {
+			held = append(held, fmt.Sprint(heldRow.Rules))
+		}
+	}
+	if !slices.Equal(held, []string{"[watermark]", "[watermark]"}) {
+		t.Errorf("held back %v, want the two late rows under the rule watermark", held)
+	}
+	if got := run.rows("clicks"); len(got) != 2 {
+		t.Errorf("clicks = %v, want the two rows in time", got)
+	}
+}
+
+func TestLateRowsErrors(t *testing.T) {
+	source := &memSource{name: "events", schema: schema("ts timestamp, page string, n int")}
+	cases := []struct {
+		table *Table
+		want  string
+	}{
+		{&Table{Name: "t", Kind: StreamingTable, Query: Scan{Source: source},
+			Properties: map[string]string{LateRowsProperty: "quarantine"}}, "needs a WATERMARK FOR"},
+		{&Table{Name: "t", Kind: StreamingTable, Query: Scan{Source: source}, Watermark: &Watermark{Column: "ts"},
+			Properties: map[string]string{LateRowsProperty: "keep"}}, "want drop or quarantine"},
+		{&Table{Name: "t", Kind: StreamingTable, Query: Scan{Source: source}, Watermark: &Watermark{Column: "ts"},
+			Properties:   map[string]string{LateRowsProperty: "quarantine"},
+			Expectations: []Expectation{{Name: "watermark", Cond: IsNotNull(C("page")), Policy: dataflow.Drop}}}, "choose another"},
+	}
+	for _, testCase := range cases {
+		_, err := Compile(context.Background(), pipe(testCase.table))
+		if err == nil || !strings.Contains(err.Error(), testCase.want) {
+			t.Errorf("got %v, want an error with %q", err, testCase.want)
+		}
+	}
+}

@@ -646,6 +646,8 @@ func (c *compiler) table(ts *tableState) error {
 		if q, err = c.watermarkOp(t, q); err != nil {
 			return err
 		}
+	} else if quarantine, _ := QuarantineLate(t.Properties); quarantine {
+		return bindErr("%s = quarantine needs a WATERMARK FOR on the table: without one no row is late", LateRowsProperty)
 	}
 	if (t.Kind == AutoCDC || t.Kind == AutoCDCHistory) && q.rel.retracts != "" {
 		return bindErr("AUTO CDC reads a stream of change events, which must be append-only, but %s", q.rel.retracts)
@@ -654,6 +656,14 @@ func (c *compiler) table(ts *tableState) error {
 		return bindErr("a streaming table needs an append-only input, but %s; use a materialized view, or a lookup join for a stream-static join", q.rel.retracts)
 	}
 	named := map[string]bool{}
+	if quarantine, _ := QuarantineLate(t.Properties); quarantine {
+		for _, rule := range t.Expectations {
+			if rule.Name == dataflow.LateRule {
+				return bindErr("expectation %s: the name is the rule late rows are quarantined under (%s = quarantine); choose another", rule.Name, LateRowsProperty)
+			}
+		}
+		named[dataflow.LateRule] = true
+	}
 	expects, texts, checks, err := bindExpectations(t.Expectations, q.rel, named)
 	if err != nil {
 		return err
@@ -791,6 +801,9 @@ func plainTableOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.
 			n = dataflow.NewMaterializedView(cfg, ids[0], expects)
 		} else {
 			n = dataflow.NewStreamingTable(cfg, ids[0], expects)
+		}
+		if late := lateTest(t, q.rel, g); late != nil {
+			n.QuarantineLate(late)
 		}
 		n.SetGates(*gates)
 		return g.node(o.explain, dataflow.NewRowTable(n, []*row.Schema{q.schema}, o.schema, passThrough, detail))

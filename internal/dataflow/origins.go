@@ -59,6 +59,9 @@ func (graph *Graph) TrackOrigins() {
 		if slices.ContainsFunc(rowTable.RowChecks(), func(rule Expectation[row.Row]) bool { return rule.Policy == Quarantine }) {
 			rowTable.holds = true
 		}
+		if late, ok := rowTable.table.(interface{ HoldsLate() bool }); ok && late.HoldsLate() {
+			rowTable.holds = true
+		}
 		if rowTable.holds {
 			graph.trackTo(table.Inputs()[0])
 		}

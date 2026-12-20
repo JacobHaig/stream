@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -27,6 +28,63 @@ func (mark *Watermark) String() string {
 		text += " - " + Interval{Length: mark.Delay}.String()
 	}
 	return text
+}
+
+// LateRowsProperty is the table property (SQL TBLPROPERTIES) that says
+// what a streaming table with a watermark does with a late row: "drop" it
+// (the default) or "quarantine" it, which writes it to the table's
+// quarantine table under the rule "watermark", as an expectation with ON
+// VIOLATION QUARANTINE does. Either way the row stays out of the table and
+// out of every table downstream, and is counted as late. A row without a
+// time (NULL) is late too.
+const LateRowsProperty = "pipelines.watermark.late"
+
+// QuarantineLate reports whether a table's LateRowsProperty is
+// "quarantine". A value other than "drop" or "quarantine" is an error.
+func QuarantineLate(properties map[string]string) (bool, error) {
+	text, ok := properties[LateRowsProperty]
+	if !ok {
+		return false, nil
+	}
+	switch lower(strings.TrimSpace(text)) {
+	case "drop":
+		return false, nil
+	case "quarantine":
+		return true, nil
+	}
+	return false, fmt.Errorf("%s = %q: want drop or quarantine", LateRowsProperty, text)
+}
+
+// watermarkTime returns the time of a row's watermark column, at position,
+// in microseconds, and false when it is NULL.
+func watermarkTime(position int) func(row.Row) (int64, bool) {
+	return func(input row.Row) (int64, bool) {
+		value := input.Get(position)
+		switch value.Kind() {
+		case row.KindTimestamp:
+			return value.Micros(), true
+		case row.KindDate:
+			return value.Time().UnixMicro(), true
+		}
+		return 0, false
+	}
+}
+
+// lateTest returns the test of the rows a table holds back as late, in
+// the graph being built, or nil when the table drops them.
+func lateTest(table *Table, input rel, build *gctx) func(row.Row) bool {
+	if table.Watermark == nil {
+		return nil
+	}
+	if quarantine, _ := QuarantineLate(table.Properties); !quarantine {
+		return nil
+	}
+	position, err := input.lookup(Col{Name: table.Watermark.Column})
+	if err != nil {
+		return nil
+	}
+	timeOf, mark := watermarkTime(position), build.watermark(table.Name)
+	return func(input row.Row) bool { return mark.Late(timeOf(input)) }
 }
 
 // timeFloor says that every change that can still reach a column from now
@@ -279,19 +337,19 @@ func (comp *compiler) watermarkOp(table *Table, input *op) (*op, error) {
 	detail := mark.String()
 	out.explain = newExplain("watermark", detail, input.schema, input)
 	out.needIn = func(need []bool) [][]bool { return [][]bool{needWith(need, []int{position})} }
+	quarantine, err := QuarantineLate(table.Properties)
+	if err != nil {
+		return nil, bindErr("%v", err)
+	}
+	if quarantine {
+		out.explain.Detail += " (late rows to the quarantine table)"
+	}
 	name, delay := table.Name, int64(mark.Delay/time.Microsecond)
 	out.add = func(build *gctx, ids []dataflow.NodeID) dataflow.NodeID {
-		timeOf := func(input row.Row) (int64, bool) {
-			value := input.Get(position)
-			switch value.Kind() {
-			case row.KindTimestamp:
-				return value.Micros(), true
-			case row.KindDate:
-				return value.Time().UnixMicro(), true
-			}
-			return 0, false
+		node := dataflow.NewWatermark(ids[0], build.watermark(name), watermarkTime(position), delay)
+		if quarantine {
+			node.PassLate()
 		}
-		node := dataflow.NewWatermark(ids[0], build.watermark(name), timeOf, delay)
 		return build.node(out.explain, rowNode(node, out.inputs, passThrough, detail))
 	}
 	return out, nil

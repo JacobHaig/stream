@@ -1,10 +1,12 @@
 package engine
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	dyn "github.com/uhstray-io/stream"
+	"github.com/uhstray-io/stream/plan"
 )
 
 // clickCounts is a streaming table of clicks with a watermark ten minutes
@@ -48,6 +50,55 @@ func TestWatermarkAcrossRuns(t *testing.T) {
 	perHour, _ := testLake.rows("per_hour")
 	if len(perHour) != 2 {
 		t.Errorf("per_hour = %v, want the 10:00 and 12:00 hours", perHour)
+	}
+}
+
+// TestLateRowsToQuarantine routes the rows that come too late, and a row
+// with no time, to the table's quarantine table under the rule
+// "watermark", where a run with the default would drop them. They stay
+// out of the table and of the tables downstream, and are counted as late.
+func TestLateRowsToQuarantine(t *testing.T) {
+	testLake := newLake(t)
+	clicks := func() *dyn.Pipeline {
+		pipeline := dyn.NewPipeline("clicks", dyn.Storage(testLake.storage))
+		pipeline.StreamingTable("clicks", pipeline.ReadFiles("raw", testLake.landing, dyn.JSON).
+			SelectExpr("CAST(ts AS TIMESTAMP) AS ts", "page"),
+			dyn.Watermark("ts", 10*time.Minute), dyn.Property(plan.LateRowsProperty, "quarantine"),
+			dyn.Expect("has_page", "page IS NOT NULL", dyn.Fail))
+		pipeline.MaterializedView("per_page", pipeline.ReadTable("clicks").GroupBy("page").Agg(dyn.Count().As("clicks")))
+		return pipeline
+	}
+	testLake.drop(`{"ts":"2026-12-01T12:30:00Z","page":"a"}`)
+	testLake.mustRun(clicks())
+	// The late row has no page either: it goes to the quarantine table
+	// before the expectation that would fail the epoch sees it.
+	testLake.drop(`{"ts":"2026-12-01T10:40:00Z"}`, `{"ts":null,"page":"b"}`, `{"ts":"2026-12-01T12:25:00Z","page":"c"}`)
+	testLake.mustRun(clicks())
+
+	rows, _ := testLake.rows("clicks")
+	if total := sumCounts(rows); total != 2 {
+		t.Errorf("clicks holds %d rows, want 2: %v", total, rows)
+	}
+	held := quarantineRows(t, testLake, "clicks")
+	if total := sumCounts(held); total != 2 {
+		t.Fatalf("the quarantine table holds %v, want the two late rows", held)
+	}
+	for text := range held {
+		if !strings.Contains(text, "watermark") {
+			t.Errorf("quarantined row %q does not name the watermark", text)
+		}
+	}
+	committed := lastCommit(t, testLake.ckpt, "clicks")
+	var late int64
+	for _, node := range committed.Nodes {
+		late += node.LateRows
+	}
+	if late != 2 {
+		t.Errorf("the last epoch counted %d late rows, want 2", late)
+	}
+	perPage, _ := testLake.rows("per_page")
+	if len(perPage) != 2 {
+		t.Errorf("per_page = %v, want pages a and c", perPage)
 	}
 }
 

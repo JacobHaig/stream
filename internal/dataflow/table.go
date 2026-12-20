@@ -144,7 +144,30 @@ type TableNode[I, O comparable] struct {
 	// passedAt is the position in the input of each row the expectations
 	// let through, for judgeEntering. It is nil when all of them were.
 	passedAt []int
+	// late, when it is set, says which rows came too late for the table's
+	// watermark: they are held back under LateRule before any expectation
+	// sees them (QuarantineLate).
+	late func(I) bool
 }
+
+// LateRule is the rule a row that came too late for its table's watermark
+// is held back under, in the table's quarantine table.
+const LateRule = "watermark"
+
+// lateRules is the rules of a late row.
+var lateRules = []string{LateRule}
+
+// QuarantineLate makes the table hold back the rows late says came too
+// late for its watermark, and write them to its quarantine table under
+// LateRule. Such a row does not reach the expectations, as a late row the
+// watermark drops does not. The watermark node must pass late rows on
+// (WatermarkNode.PassLate).
+func (tableNode *TableNode[I, O]) QuarantineLate(late func(I) bool) {
+	tableNode.late = late
+}
+
+// HoldsLate reports whether the table holds back late rows.
+func (tableNode *TableNode[I, O]) HoldsLate() bool { return tableNode.late != nil }
 
 func newTable[I, O comparable](kind TableKind, cfg TableConfig, input NodeID, expects []Expectation[I], st Stage[I, O]) *TableNode[I, O] {
 	return &TableNode[I, O]{
@@ -348,7 +371,7 @@ func (n *TableNode[I, O]) Step(_ context.Context, inputs []any) (any, error) {
 
 // expect applies the expectations to in and records their counts.
 func (n *TableNode[I, O]) expect(in zset.Batch[I]) (zset.Batch[I], error) {
-	if len(n.expects) == 0 {
+	if len(n.expects) == 0 && n.late == nil {
 		return in, nil
 	}
 	res := make([]ExpectationResult, len(n.expects))
@@ -368,7 +391,14 @@ func (n *TableNode[I, O]) expect(in zset.Batch[I]) (zset.Batch[I], error) {
 	for i, c := range in {
 		keep := true
 		var broke []string
+		late := n.late != nil && n.late(c.Row)
+		if late {
+			keep, broke = false, lateRules
+		}
 		for j, e := range n.expects {
+			if late {
+				break
+			}
 			ok := e.Check(c.Row)
 			if c.Weight > 0 {
 				if ok {
