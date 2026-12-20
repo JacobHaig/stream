@@ -91,6 +91,11 @@ func Walk(v Visitor, n Node) {
 		Walk(v, n.Name)
 		walkLit(v, n.Comment)
 		Walk(v, n.Body)
+	case *CreateView:
+		Walk(v, n.Name)
+		walkIdents(v, n.Columns)
+		walkLit(v, n.Comment)
+		walkQuery(v, n.Query)
 	case *AutoCDC:
 		Walk(v, n.Target)
 		Walk(v, n.Source)
@@ -145,6 +150,7 @@ func Walk(v Visitor, n Node) {
 			Walk(v, g)
 		}
 		walkExpr(v, n.Having)
+		walkExpr(v, n.Qualify)
 	case *SelectItem:
 		Walk(v, n.Expr)
 		walkIdent(v, n.Alias)
@@ -189,6 +195,11 @@ func Walk(v Visitor, n Node) {
 		for _, e := range n.List {
 			Walk(v, e)
 		}
+	case *InSubquery:
+		Walk(v, n.Value)
+		walkQuery(v, n.Query)
+	case *Exists:
+		walkQuery(v, n.Query)
 	case *Between:
 		Walk(v, n.X)
 		Walk(v, n.Lo)
@@ -218,6 +229,16 @@ func Walk(v Visitor, n Node) {
 	case *FuncCall:
 		for _, a := range n.Args {
 			Walk(v, a)
+		}
+		if n.Over != nil {
+			Walk(v, n.Over)
+		}
+	case *Window:
+		for _, partition := range n.PartitionBy {
+			Walk(v, partition)
+		}
+		for _, item := range n.OrderBy {
+			Walk(v, item)
 		}
 	case *NamedArg:
 		Walk(v, n.Name)

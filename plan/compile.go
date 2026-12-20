@@ -391,6 +391,8 @@ func walkNodes(n Node, f func(Node)) {
 		}
 	case Distinct:
 		walkNodes(n.Input, f)
+	case RowNumber:
+		walkNodes(n.Input, f)
 	}
 }
 
@@ -410,6 +412,8 @@ func deref(n Node) Node {
 	case *Union:
 		return *n
 	case *Distinct:
+		return *n
+	case *RowNumber:
 		return *n
 	}
 	return n
@@ -501,6 +505,12 @@ func (c *compiler) compile(n Node) (*op, error) {
 			return nil, err
 		}
 		return distinctOp(in, c.cur.ttl), nil
+	case RowNumber:
+		input, err := c.compile(n.Input)
+		if err != nil {
+			return nil, err
+		}
+		return rowNumberOp(n, input, c.cur.ttl)
 	default:
 		return nil, bindErr("unsupported plan node %T", n)
 	}

@@ -145,6 +145,8 @@ func statementName(text string) string {
 		return statement.Name.String()
 	case *ast.CreateFlow:
 		return "flow " + statement.Name.String()
+	case *ast.CreateView:
+		return "view " + statement.Name.String()
 	}
 	return ""
 }

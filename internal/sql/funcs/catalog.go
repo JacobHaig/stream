@@ -259,6 +259,16 @@ var catalog = []*Func{
 		Doc: "var_samp(x): the sample variance of the non-null values; NULL for a group of fewer than two. DOUBLE, worked out from exact sums and rounded once.",
 	},
 	{
+		Name: "window_end", Class: Scalar, Params: []Param{p("ts", Of(Date, Timestamp, String)), constant("length", Text), constant("start", Text)}, MinArgs: 2,
+		Rule: Fixed, Returns: Timestamp, Deterministic: true,
+		Doc: "window_end(ts, length[, start]): the end of the tumbling window of length (such as '10 minutes') that holds ts; the end is not in the window. Windows follow each other from 1970-01-01 00:00:00 UTC, moved by start. window(ts, length) in GROUP BY gives it as window.end.",
+	},
+	{
+		Name: "window_start", Class: Scalar, Params: []Param{p("ts", Of(Date, Timestamp, String)), constant("length", Text), constant("start", Text)}, MinArgs: 2,
+		Rule: Fixed, Returns: Timestamp, Deterministic: true,
+		Doc: "window_start(ts, length[, start]): the start of the tumbling window of length (such as '10 minutes') that holds ts. Windows follow each other from 1970-01-01 00:00:00 UTC, moved by start. window(ts, length) in GROUP BY gives it as window.start.",
+	},
+	{
 		Name: "year", Class: Scalar, Params: []Param{p("d", Temporal)}, MinArgs: 1,
 		Rule: Fixed, Returns: Int, Deterministic: true,
 		Doc: "year(d): the year.",
@@ -275,9 +285,13 @@ var unsupported = func() map[string]string {
 			m[n] = hint
 		}
 	}
-	add("time windows are not supported yet: group by date_trunc of the time column, and bound the state with a watermark (WATERMARK FOR)",
-		"window", "session_window", "window_time")
-	add("window functions (OVER ...) are not supported yet",
+	add("group by a time window: GROUP BY window(ts, '10 minutes'), and select window.start and window.end",
+		"window")
+	add("session windows are not supported; group by a tumbling window: GROUP BY window(ts, '10 minutes')",
+		"session_window")
+	add("select window.end, the end of the window",
+		"window_time")
+	add("only row_number() OVER (PARTITION BY ... ORDER BY ...) is supported, with a filter that keeps row 1",
 		"row_number", "rank", "dense_rank", "percent_rank", "cume_dist", "ntile",
 		"lag", "lead", "first_value", "last_value", "nth_value")
 	add("arrays, maps and structs come only from from_json for now; read a part with x.field, x[0] or m['key']",

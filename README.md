@@ -425,6 +425,64 @@ table is computed again. `pipelines.state.ttl` is not supported with rules
 yet. See [ADR-0037](plans/architecture/2026/2026-12.md#adr-0037--give-auto-cdc-per-column-merge-rules-with-on-update-set-applied-in-sequence-order)
 and [examples/cdc-merge-rules](examples/cdc-merge-rules/).
 
+## Port SQL from Spark or Databricks
+
+These forms work as they do in Spark. Each one runs incrementally, and
+gives what a full recompute of the same input gives.
+
+A temporary view is a named query. It is not stored. Each table that
+reads it gets the view's query in its place. The SDP form
+`CREATE TEMPORARY LIVE VIEW` works too.
+
+```sql
+CREATE TEMPORARY VIEW paid AS
+SELECT * FROM STREAM(orders) WHERE status = 'paid';
+```
+
+`IN` and `EXISTS` with a subquery are conditions of WHERE. Join them to
+the other conditions with AND. A subquery can read the outer query's
+columns in its own WHERE. `x NOT IN (SELECT v ...)` follows the SQL rule
+for NULL: if a `v` is NULL, or `x` is NULL, the row is not kept, unless
+the subquery has no rows.
+
+```sql
+CREATE MATERIALIZED VIEW known_customers AS
+SELECT * FROM paid WHERE customer_id IN (SELECT id FROM customers);
+
+CREATE MATERIALIZED VIEW no_refund AS
+SELECT * FROM paid AS o
+WHERE NOT EXISTS (SELECT 1 FROM refunds AS r WHERE r.order_id = o.order_id);
+```
+
+To keep one row per key, number the rows with `row_number()` and keep
+row 1. Write the filter in the query around it, or in QUALIFY. When two
+rows tie on the ORDER BY keys, the row with the smaller values, column
+by column, comes first, so the result does not depend on the order rows
+arrive in. A row that sorts first replaces the kept row, and when the
+kept row is deleted, the next row takes its place.
+
+```sql
+CREATE MATERIALIZED VIEW latest_order AS
+SELECT * FROM paid
+QUALIFY row_number() OVER (PARTITION BY customer_id ORDER BY ordered_at DESC) = 1;
+```
+
+`GROUP BY window(ts, '1 hour')` groups rows by tumbling windows of time.
+Select `window.start` and `window.end`; the output columns are named
+`window_start` and `window_end`. A row whose time is NULL is in no window.
+A watermark on `ts` bounds the state of the aggregate.
+
+```sql
+CREATE MATERIALIZED VIEW orders_per_hour AS
+SELECT window.start, window.end, count(*) AS orders
+FROM paid GROUP BY window(ordered_at, '1 hour');
+```
+
+Still refused, each with a hint: window functions other than
+`row_number()`, a filter that keeps more than row 1, sliding windows, a
+subquery in the select list or under OR, and a `NOT IN` subquery that
+reads the outer query (write `NOT EXISTS`). See ADR-0043.
+
 ## Read and maintain tables
 
 `stream.ReadSnapshot` still returns a snapshot whose `Rows` field maps
@@ -1985,8 +2043,8 @@ the machine (see the
 | Initial load, bronze, silver and gold (SQL) | 0.60 s |
 | Recompute after a query edit | 0.46 s |
 
-Not yet built: window functions (group by `date_trunc` of a watermarked
-time instead), Parquet as a `read_files` format, state larger than memory
+Not yet built: window functions other than `row_number() = 1` and
+tumbling `window()` buckets, Parquet as a `read_files` format, state larger than memory
 for operators other than joins, database CDC connectors, and distributed
 execution. Kafka (`read_kafka`) and Delta Lake (`read_delta`) sources are
 built. See [the MVP milestone](plans/development/2026-12-20-mvp-milestone.md)

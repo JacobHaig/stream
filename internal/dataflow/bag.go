@@ -78,6 +78,17 @@ func (b *bag[T]) add(r T, w int64) {
 	b.rows = b.rows[:last]
 }
 
+// keepOnly removes every row but r, which keeps its weight.
+func (b *bag[T]) keepOnly(r T) {
+	if len(b.rows) == 1 {
+		return
+	}
+	weight := b.weight(r)
+	b.rows = []zset.Change[T]{{Row: r, Weight: weight}}
+	b.pos = nil
+	b.total = weight
+}
+
 // weight returns the weight of r.
 func (b *bag[T]) weight(r T) int64 {
 	if i := b.find(r); i >= 0 {

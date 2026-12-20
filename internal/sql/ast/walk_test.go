@@ -18,10 +18,11 @@ CREATE OR REFRESH STREAMING TABLE t (
 AS WITH w (x) AS (SELECT 1)
 SELECT DISTINCT a AS b, s.*, * EXCEPT (z), -a, CASE a WHEN 1 THEN 2 ELSE 3 END,
   CAST(a AS INT), count(*), f(k => 1), a IS NULL, a IN (1), a BETWEEN 1 AND 2,
-  a LIKE 'x' ESCAPE '!'
+  a LIKE 'x' ESCAPE '!', row_number() OVER (PARTITION BY a ORDER BY b DESC) AS rn
 FROM STREAM(src) s JOIN read_files('/p') r ON s.k = r.k LEFT JOIN (SELECT 1) q USING (k)
-WHERE a > 1 GROUP BY a HAVING count(*) > 1
+WHERE a > 1 AND a IN (SELECT 1) AND EXISTS (SELECT 1) GROUP BY a HAVING count(*) > 1 QUALIFY rn = 1
 UNION ALL SELECT 1 ORDER BY 1 LIMIT 1;
+CREATE TEMPORARY VIEW v (x) COMMENT 'v' AS SELECT 1;
 CREATE FLOW f COMMENT 'c' AS AUTO CDC INTO t FROM STREAM(s) KEYS (id)
   APPLY AS DELETE WHEN op = 'D' SEQUENCE BY seq COLUMNS * EXCEPT (op)
   ON UPDATE SET a = target.a STORED AS SCD TYPE 2 TRACK HISTORY ON (a);
@@ -45,7 +46,7 @@ func TestInspectVisitsEveryNodeType(t *testing.T) {
 		"AutoCDC", "ColumnSelection", "MergeRule", "InsertInto", "Query", "CTE", "OrderBy",
 		"OrderItem", "Limit", "Select", "SelectItem", "SetOp", "TableName",
 		"TableFunc", "Subquery", "Join", "ColumnRef", "Star", "Literal", "Unary",
-		"Binary", "IsNull", "InList", "Between", "Like", "Case", "When", "Cast",
+		"Binary", "IsNull", "InList", "InSubquery", "Exists", "Window", "CreateView", "Between", "Like", "Case", "When", "Cast",
 		"FuncCall", "NamedArg", "DataType", "StructField", "Ident", "ast.ObjectName",
 	}
 	for _, w := range want {

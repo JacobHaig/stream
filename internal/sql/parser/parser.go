@@ -350,6 +350,12 @@ func (p *parser) implicitAlias(candidates []string) bool {
 	if up == "OVER" || up == "FILTER" && nx.IsPunct("(") {
 		return false
 	}
+	// QUALIFY is an alias only where an alias can end: FROM t qualify.
+	// Followed by anything else it starts the clause.
+	if up == "QUALIFY" && nx.Kind != token.EOF && !nx.IsPunct(",") && !nx.IsPunct(")") && !nx.IsPunct(";") &&
+		!(nx.Kind == token.Word && aliasFollowers[strings.ToUpper(nx.Text)]) {
+		return false
+	}
 	// What may follow an alias: a comma, a closing parenthesis, a
 	// semicolon, the end, a word that starts a clause or a join, or a
 	// context word.
@@ -370,8 +376,7 @@ func (p *parser) implicitAlias(candidates []string) bool {
 // is about to report an error, or where an alias could go but the word is
 // followed by something an alias cannot be followed by.
 var unsupported = map[string]struct{ msg, hint string }{
-	"QUALIFY":     {"QUALIFY is not supported", "QUALIFY filters on window functions, which are not supported yet"},
-	"WINDOW":      {"WINDOW clauses are not supported", "window functions (OVER ...) are not supported yet"},
+	"WINDOW":      {"WINDOW clauses are not supported", "write the window in the OVER clause: row_number() OVER (PARTITION BY k ORDER BY t DESC)"},
 	"LATERAL":     {"LATERAL VIEW is not supported", "write the generator as a select item instead: SELECT a, explode(xs) AS x FROM t"},
 	"PIVOT":       {"PIVOT is not supported", "write one aggregate per value: sum(CASE WHEN k = 'a' THEN v END) AS a"},
 	"UNPIVOT":     {"UNPIVOT is not supported", "UNION ALL one SELECT per column"},
@@ -432,9 +437,17 @@ func (p *parser) parseStatement() ast.Statement {
 	}
 	create := p.next()
 	orRefresh := false
+	if p.isKw("OR") && p.peek(1).Is("REPLACE") && (p.peek(2).Is("TEMPORARY") || p.peek(2).Is("TEMP")) {
+		p.next()
+		p.next()
+		return p.parseCreateView(create)
+	}
 	if p.acceptKw("OR") {
 		p.expectKw("REFRESH")
 		orRefresh = true
+	}
+	if (p.isKw("TEMPORARY") || p.isKw("TEMP")) && !orRefresh {
+		return p.parseCreateView(create)
 	}
 	private := p.acceptKw("PRIVATE")
 	switch {
@@ -457,12 +470,38 @@ func (p *parser) parseStatement() ast.Statement {
 		}
 		p.next()
 		return p.parseCreateFlow(create)
-	case p.isKw("TABLE") || p.isKw("VIEW") || p.isKw("TEMPORARY") || p.isKw("TEMP"):
-		p.failAt(p.tok(), "CREATE "+strings.ToUpper(p.tok().Text)+" is not supported in a pipeline",
+	case p.isKw("TEMPORARY") || p.isKw("TEMP"):
+		p.failAt(p.tok(), "a temporary view takes neither OR REFRESH nor PRIVATE", "write CREATE TEMPORARY VIEW name AS ...")
+	case p.isKw("VIEW"):
+		p.failAt(p.tok(), "CREATE VIEW is not supported in a pipeline",
+			"write CREATE TEMPORARY VIEW for a named query that is not stored, or CREATE MATERIALIZED VIEW for one that is")
+	case p.isKw("TABLE"):
+		p.failAt(p.tok(), "CREATE TABLE is not supported in a pipeline",
 			"use CREATE STREAMING TABLE or CREATE MATERIALIZED VIEW")
 	}
-	p.errExpected("STREAMING TABLE, MATERIALIZED VIEW or FLOW", "STREAMING", "MATERIALIZED", "FLOW", "PRIVATE", "OR")
+	p.errExpected("STREAMING TABLE, MATERIALIZED VIEW, TEMPORARY VIEW or FLOW", "STREAMING", "MATERIALIZED", "TEMPORARY", "FLOW", "PRIVATE", "OR")
 	return nil
+}
+
+// parseCreateView parses the rest of CREATE [OR REPLACE] TEMPORARY [LIVE]
+// VIEW from TEMPORARY (or TEMP) on.
+func (parser *parser) parseCreateView(create token.Token) *ast.CreateView {
+	parser.next() // TEMPORARY or TEMP
+	parser.acceptKw("LIVE")
+	parser.expectKw("VIEW")
+	view := &ast.CreateView{Create: create.Pos, Name: parser.parseObjectName("view name")}
+	if parser.isPunct("(") {
+		view.Columns = parser.parseIdentList("column name")
+	}
+	if parser.acceptKw("COMMENT") {
+		view.Comment = parser.parseStringLit("comment string")
+	}
+	if !parser.isKw("AS") {
+		parser.errExpected("AS", "AS", "COMMENT")
+	}
+	parser.next()
+	view.Query = parser.parseQuery()
+	return view
 }
 
 func (p *parser) parseCreateTable(create token.Token, kind ast.TableKind, orRefresh, private bool) *ast.CreateTable {
@@ -1137,10 +1176,10 @@ func (p *parser) parseSetPrimary() ast.SetExpr {
 	return nil
 }
 
-var selectListEnd = []string{"FROM", "WHERE", "GROUP", "HAVING", "ORDER", "LIMIT", "UNION"}
+var selectListEnd = []string{"FROM", "WHERE", "GROUP", "HAVING", "QUALIFY", "ORDER", "LIMIT", "UNION"}
 
 var afterTableWords = []string{
-	"WHERE", "GROUP", "HAVING", "ORDER", "LIMIT", "UNION", "JOIN", "INNER",
+	"WHERE", "GROUP", "HAVING", "QUALIFY", "ORDER", "LIMIT", "UNION", "JOIN", "INNER",
 	"LEFT", "RIGHT", "FULL", "CROSS", "ON", "USING",
 }
 
@@ -1183,6 +1222,10 @@ func (p *parser) parseSelect() *ast.Select {
 	}
 	if p.acceptKw("HAVING") {
 		s.Having = p.parseExpr()
+	}
+	if p.isKw("QUALIFY") {
+		p.next()
+		s.Qualify = p.parseExpr()
 	}
 	return s
 }

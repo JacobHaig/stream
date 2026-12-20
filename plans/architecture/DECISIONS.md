@@ -105,6 +105,7 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0027](2026/2026-12.md#adr-0027--bind-each-parameter-value-as-one-literal-of-its-declared-type) | A parameter declares a type; each value is checked and goes into the SQL as one literal of it; the short form is a string; no raw form | Proposed | 2026-12 |
 | [ADR-0037](2026/2026-12.md#adr-0037--give-auto-cdc-per-column-merge-rules-with-on-update-set-applied-in-sequence-order) | AUTO CDC takes `ON UPDATE SET col = expr` over `target.c` and `source.c`; rules apply in sequence order, so late events give the same table; `IGNORE NULL UPDATES` is the COALESCE rule | Proposed | 2026-12 |
 | [ADR-0038](2026/2026-12.md#adr-0038--compare-contracts-from-the-readers-side-refuse-an-unannounced-break-and-sort-declared-rules-into-four-quality-dimensions) | `stream contract diff` classifies each contract change as breaking or compatible for readers; a break passes only with a new major `VERSION`, also in validate and deploy; declared rules sorted into completeness, uniqueness, timeliness and validity | Proposed | 2026-12 |
+| [ADR-0043](2026/2026-12.md#adr-0043--bind-temporary-views-in-and-exists-subqueries-row_number--1-and-window-as-rewrites-onto-the-operators-we-have-with-one-new-top-one-operator) | `CREATE TEMPORARY VIEW` is inlined; `IN`/`EXISTS` in WHERE are semi joins and `NOT IN`/`NOT EXISTS` anti joins, with the SQL NULL rule for `NOT IN`; `row_number() = 1` per partition runs on a top-one operator with a fixed tie order; `GROUP BY window(ts, len)` is two keys, `window.start` and `window.end` | Proposed | 2026-12 |
 | [ADR-0046](2026/2026-12.md#adr-0046--from-10-keep-the-public-surface-and-the-stored-formats-compatible-within-a-major-version-and-deprecate-before-removing) | Semantic versions from 1.0: within a major version the Go API, SQL, `stream.yaml` and saved settings, the HTTP API, the CLI and every stored format stay compatible, and a newer release reads what an older one wrote; removal only after a deprecation; `internal/` and experimental features are not covered; replaces ADR-0023 at the tag | Proposed | 2026-12 |
 
 ### Observability and lineage
@@ -130,4 +131,4 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 
 | Year | Decisions | Index |
 |------|-----------|-------|
-| 2026 | 43 | [2026/INDEX.md](2026/INDEX.md) |
+| 2026 | 44 | [2026/INDEX.md](2026/INDEX.md) |

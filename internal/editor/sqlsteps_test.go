@@ -416,3 +416,36 @@ func TestAnOlderJoinKeepsItsNames(t *testing.T) {
 		t.Fatalf("%+v", problems)
 	}
 }
+
+// The SQL that people port first opens: a temporary view is a SQL
+// statement step, and a query with IN or EXISTS, a window function or
+// GROUP BY window() is a SQL query step, or a SQL query step inside drawn
+// steps. Each validates, and the document alone writes the same plans.
+func TestThePortedSQLOpens(t *testing.T) {
+	sql := shop(t) + "CREATE TEMPORARY VIEW timed AS SELECT *, to_timestamp('2026-01-01 10:20:00') AS ts FROM orders;\n" +
+		"CREATE MATERIALIZED VIEW known AS SELECT * FROM orders WHERE country IN (SELECT country FROM countries);\n" +
+		"CREATE MATERIALIZED VIEW unknown AS SELECT * FROM orders AS o WHERE NOT EXISTS (SELECT 1 FROM countries AS c WHERE c.country = o.country);\n" +
+		"CREATE MATERIALIZED VIEW biggest AS SELECT * FROM orders QUALIFY row_number() OVER (PARTITION BY country ORDER BY amount DESC) = 1;\n" +
+		"CREATE MATERIALIZED VIEW smallest AS SELECT nodeID, country FROM (SELECT *, row_number() OVER (PARTITION BY country ORDER BY amount) AS rn FROM orders) WHERE rn = 1;\n" +
+		"CREATE MATERIALIZED VIEW hourly AS SELECT window.start, count(*) AS orders FROM timed GROUP BY window(ts, '1 hour');\n"
+	document := roundTrips(t, sql)
+	if got := stepOf(t, document, "sql_statement").Fields["statement"]; !strings.HasPrefix(got, "CREATE TEMPORARY VIEW timed") {
+		t.Fatalf("statement %q", got)
+	}
+	if problems := errorsOf(t, document); len(problems) > 0 {
+		t.Fatalf("%+v", problems)
+	}
+	before, err := CompileDraft(t.Context(), document, Options{Storage: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := CompileDraft(t.Context(), fresh(document), Options{Storage: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"known", "unknown", "biggest", "smallest", "hourly"} {
+		if before.Table(name) == nil || before.Table(name).Fingerprint != after.Table(name).Fingerprint {
+			t.Errorf("table %s: the document alone writes another plan", name)
+		}
+	}
+}

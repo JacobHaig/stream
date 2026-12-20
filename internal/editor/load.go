@@ -249,6 +249,12 @@ func (reader *sqlReader) selection(selection *ast.Select) (*Node, error) {
 	if selection.Having != nil {
 		return nil, fmt.Errorf("HAVING: %w", errUnsupportedShape)
 	}
+	if selection.Qualify != nil {
+		return nil, fmt.Errorf("QUALIFY: %w", errUnsupportedShape)
+	}
+	if reason := undrawnExpression(selection); reason != "" {
+		return nil, fmt.Errorf("%s: %w", reason, errUnsupportedShape)
+	}
 	current, err := reader.from(selection.From, "")
 	if err != nil {
 		return nil, err
@@ -415,6 +421,11 @@ func (reader *sqlReader) from(ref ast.TableRef, alias string) (*Node, error) {
 		if !matches(source.Alias) {
 			break
 		}
+		if numbersRows(source.Query) {
+			// row_number() binds only with the filter of the query around
+			// it, so the two stay in one SQL query step.
+			return nil, fmt.Errorf("a window function in a subquery: %w", errUnsupportedShape)
+		}
 		saved := reader.checkpoint()
 		node, err := reader.query(source.Query)
 		if err == nil && reader.drawable(saved) {
@@ -506,4 +517,41 @@ func itemText(item *ast.SelectItem) string {
 		text += " AS " + ast.QuoteIdent(item.Alias.Name)
 	}
 	return text
+}
+
+// undrawnExpression names an expression of a SELECT that the steps cannot
+// hold, or returns "": a subquery in a condition (IN or EXISTS), whose
+// table the canvas would not draw a line from, and a window function,
+// whose filter must stay beside it.
+func undrawnExpression(selection *ast.Select) string {
+	reason := ""
+	check := func(expression ast.Expr) {
+		ast.Inspect(expression, func(node ast.Node) bool {
+			switch typed := node.(type) {
+			case *ast.InSubquery:
+				reason = "IN (subquery)"
+			case *ast.Exists:
+				reason = "EXISTS"
+			case *ast.FuncCall:
+				if typed.Over != nil {
+					reason = "a window function"
+				}
+			}
+			return reason == ""
+		})
+	}
+	for _, item := range selection.Items {
+		check(item.Expr)
+	}
+	if selection.Where != nil {
+		check(selection.Where)
+	}
+	return reason
+}
+
+// numbersRows reports whether a subquery's select list has a window
+// function.
+func numbersRows(query *ast.Query) bool {
+	selection, isSelect := query.Body.(*ast.Select)
+	return isSelect && undrawnExpression(&ast.Select{Items: selection.Items}) != ""
 }

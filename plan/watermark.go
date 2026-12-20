@@ -132,8 +132,8 @@ func lowerOf(first, second *timeFloor) *timeFloor {
 
 // floorOf returns the floor of a bound expression over r: the floor of a
 // column, or of a monotonic function of one floored column, such as
-// date_trunc('hour', ts), to_date(ts), CAST(ts AS DATE) or ts - INTERVAL
-// '5' MINUTE. Anything else has none.
+// date_trunc('hour', ts), window_start(ts, '1 hour'), to_date(ts), CAST(ts
+// AS DATE) or ts - INTERVAL '5' MINUTE. Anything else has none.
 func floorOf(expr Expr, bound bexpr, input rel) *timeFloor {
 	if bound.konst {
 		return nil
@@ -184,6 +184,8 @@ func monotonic(expr Expr) bool {
 			return len(expr.Args) == 2 && constant && monotonic(expr.Args[1])
 		case "to_date", "to_timestamp":
 			return len(expr.Args) == 1 && monotonic(expr.Args[0])
+		case "window_start", "window_end":
+			return len(expr.Args) >= 2 && monotonic(expr.Args[0])
 		}
 	case Binary:
 		if _, shifted := interval(expr.R); shifted && (expr.Op == OpAdd || expr.Op == OpSub) {

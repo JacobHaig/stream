@@ -202,6 +202,9 @@ func stubOutside(node plan.Node, keep map[string]bool, schemas map[string]*row.S
 	case plan.Distinct:
 		typed.Input = stubOutside(typed.Input, keep, schemas, stubs)
 		return typed
+	case plan.RowNumber:
+		typed.Input = stubOutside(typed.Input, keep, schemas, stubs)
+		return typed
 	case plan.Join:
 		typed.Left = stubOutside(typed.Left, keep, schemas, stubs)
 		typed.Right = stubOutside(typed.Right, keep, schemas, stubs)

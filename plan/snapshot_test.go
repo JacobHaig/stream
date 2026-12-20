@@ -48,6 +48,9 @@ func TestSnapshotRestore(t *testing.T) {
 			return &Table{Name: name, Kind: kind, Query: Scan{Source: events},
 				CDC: &CDC{Keys: []string{"id"}, Sequence: C("seq"), DeleteWhen: C("del"), Except: []string{"del"}}}
 		}
+		// The first row of each key of an input that only inserts.
+		tables = append(tables, mv("latest_event", RowNumber{Input: Scan{Source: events}, Partition: []Expr{C("id")},
+			Order: []SortKey{{Expr: C("seq"), Desc: true, NullsLast: true}}, Name: "rn", Limit: 1}))
 		tables = append(tables, cdc("scd1", AutoCDC), cdc("scd2", AutoCDCHistory),
 			&Table{Name: "lookup", Kind: StreamingTable, Query: Join{Left: Scan{Source: events, Alias: "e"},
 				Right: Scan{Source: testB, Alias: "y"}, Kind: InnerJoin, Lookup: true, On: Eq(C("e.id"), C("y.k"))}})

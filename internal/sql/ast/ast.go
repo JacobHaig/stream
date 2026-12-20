@@ -3,9 +3,10 @@
 //
 // # Shape
 //
-// A file is a list of Statements. There are two kinds:
+// A file is a list of Statements. There are three kinds:
 //
 //	*CreateTable  CREATE [OR REFRESH] STREAMING TABLE | MATERIALIZED VIEW
+//	*CreateView   CREATE TEMPORARY VIEW name AS query
 //	*CreateFlow   CREATE FLOW ... AS AUTO CDC INTO ... | INSERT INTO ... BY NAME
 //
 // A Query (WITH, a body, ORDER BY, LIMIT) has a body that is a SetExpr: a
@@ -36,6 +37,8 @@
 //     its body.
 //   - APPLY CHANGES INTO is stored as AUTO CDC INTO; a missing STORED AS is
 //     SCD TYPE 1; COLUMNS * (with no EXCEPT) is the same as no COLUMNS clause.
+//   - CREATE TEMP VIEW, CREATE TEMPORARY LIVE VIEW and CREATE OR REPLACE
+//     TEMPORARY VIEW are stored as CREATE TEMPORARY VIEW.
 //
 // Identifiers keep their case: matching names to columns is the binder's
 // job.
@@ -331,6 +334,21 @@ type Property struct {
 	Value  *Literal
 }
 
+// CreateView is
+//
+//	CREATE [OR REPLACE] {TEMPORARY | TEMP} [LIVE] VIEW name [(columns)]
+//	  [COMMENT '...'] AS query
+//
+// A temporary view is a named query of the pipeline. It is not stored: the
+// tables and flows that read it read its query in its place.
+type CreateView struct {
+	Create  Pos // position of CREATE
+	Name    ObjectName
+	Columns []*Ident // optional column names
+	Comment *Literal // a string literal, or nil
+	Query   *Query
+}
+
 // CreateFlow is CREATE FLOW name [COMMENT '...'] AS body.
 type CreateFlow struct {
 	Create  Pos // position of CREATE
@@ -458,6 +476,7 @@ type Select struct {
 	GroupBy    []Expr   // expressions; an integer literal is a 1-based ordinal of the select list
 	GroupByAll bool     // GROUP BY ALL
 	Having     Expr     // nil if absent
+	Qualify    Expr     // nil if absent: a filter on window functions
 }
 
 // SelectItem is one item of a select list: an expression with an optional
@@ -711,6 +730,20 @@ type IsNull struct {
 	Not bool
 }
 
+// InSubquery is Value [NOT] IN (query): the query gives one column.
+type InSubquery struct {
+	Value  Expr
+	Not    bool
+	Lparen Pos // position of the "(" before the query
+	Query  *Query
+}
+
+// Exists is EXISTS (query). NOT EXISTS is a Unary NOT over it.
+type Exists struct {
+	ExistsPos Pos
+	Query     *Query
+}
+
 // InList is X [NOT] IN (list).
 type InList struct {
 	X    Expr
@@ -798,8 +831,18 @@ type FuncCall struct {
 	NamePos  Pos
 	Name     string
 	Args     []Expr
-	Star     bool // count(*): Args is empty
-	Distinct bool // name(DISTINCT ...)
+	Star     bool    // count(*): Args is empty
+	Distinct bool    // name(DISTINCT ...)
+	Over     *Window // the window of a window function, or nil
+}
+
+// Window is the OVER clause of a window function:
+// OVER ([PARTITION BY exprs] [ORDER BY items]). Window frames (ROWS
+// BETWEEN ...) and named windows are not part of the grammar.
+type Window struct {
+	OverPos     Pos
+	PartitionBy []Expr
+	OrderBy     []*OrderItem
 }
 
 // NamedArg is name => value in a function argument list.
@@ -837,6 +880,7 @@ func (node *Contract) Pos() Pos            { return node.ContractPos }
 func (node *ContractRequirement) Pos() Pos { return node.RequiresPos }
 func (n *Property) Pos() Pos               { return n.KeyPos }
 func (n *CreateFlow) Pos() Pos             { return n.Create }
+func (view *CreateView) Pos() Pos          { return view.Create }
 func (n *AutoCDC) Pos() Pos                { return n.Auto }
 func (n *ColumnSelection) Pos() Pos        { return n.SelPos }
 func (rule *MergeRule) Pos() Pos           { return rule.Column.NamePos }
@@ -850,36 +894,37 @@ func (n *Query) Pos() Pos {
 	}
 	return n.Body.Pos()
 }
-func (n *CTE) Pos() Pos          { return n.Name.NamePos }
-func (n *OrderBy) Pos() Pos      { return n.Order }
-func (n *OrderItem) Pos() Pos    { return n.Expr.Pos() }
-func (n *Limit) Pos() Pos        { return n.Limit }
-func (n *Select) Pos() Pos       { return n.Select }
-func (n *SelectItem) Pos() Pos   { return n.Expr.Pos() }
-func (n *SetOp) Pos() Pos        { return n.Left.Pos() }
-func (n *TableName) Pos() Pos    { return n.StartPos }
-func (n *TableFunc) Pos() Pos    { return n.StartPos }
-func (n *Subquery) Pos() Pos     { return n.Lparen }
-func (n *Join) Pos() Pos         { return n.Left.Pos() }
-func (n *ColumnRef) Pos() Pos    { return n.Parts[0].NamePos }
-func (n *Star) Pos() Pos         { return n.StarPos }
-func (n *Literal) Pos() Pos      { return n.ValuePos }
-func (n *Unary) Pos() Pos        { return n.OpPos }
-func (n *Binary) Pos() Pos       { return n.X.Pos() }
-func (n *IsNull) Pos() Pos       { return n.X.Pos() }
-func (n *InList) Pos() Pos       { return n.X.Pos() }
-func (n *Between) Pos() Pos      { return n.X.Pos() }
-func (n *Like) Pos() Pos         { return n.X.Pos() }
-func (n *Case) Pos() Pos         { return n.Case }
-func (n *When) Pos() Pos         { return n.When }
-func (n *Cast) Pos() Pos         { return n.CastPos }
-func (node *Subscript) Pos() Pos { return node.Collection.Pos() }
-func (node *FieldAccess) Pos() Pos {
-	return node.Struct.Pos()
-}
-func (n *FuncCall) Pos() Pos { return n.NamePos }
-func (n *NamedArg) Pos() Pos { return n.Name.NamePos }
-func (n *DataType) Pos() Pos { return n.TypePos }
+func (n *CTE) Pos() Pos            { return n.Name.NamePos }
+func (n *OrderBy) Pos() Pos        { return n.Order }
+func (n *OrderItem) Pos() Pos      { return n.Expr.Pos() }
+func (n *Limit) Pos() Pos          { return n.Limit }
+func (n *Select) Pos() Pos         { return n.Select }
+func (n *SelectItem) Pos() Pos     { return n.Expr.Pos() }
+func (n *SetOp) Pos() Pos          { return n.Left.Pos() }
+func (n *TableName) Pos() Pos      { return n.StartPos }
+func (n *TableFunc) Pos() Pos      { return n.StartPos }
+func (n *Subquery) Pos() Pos       { return n.Lparen }
+func (n *Join) Pos() Pos           { return n.Left.Pos() }
+func (n *ColumnRef) Pos() Pos      { return n.Parts[0].NamePos }
+func (n *Star) Pos() Pos           { return n.StarPos }
+func (n *Literal) Pos() Pos        { return n.ValuePos }
+func (n *Unary) Pos() Pos          { return n.OpPos }
+func (n *Binary) Pos() Pos         { return n.X.Pos() }
+func (n *IsNull) Pos() Pos         { return n.X.Pos() }
+func (n *InList) Pos() Pos         { return n.X.Pos() }
+func (test *InSubquery) Pos() Pos  { return test.Value.Pos() }
+func (exists *Exists) Pos() Pos    { return exists.ExistsPos }
+func (window *Window) Pos() Pos    { return window.OverPos }
+func (n *Between) Pos() Pos        { return n.X.Pos() }
+func (n *Like) Pos() Pos           { return n.X.Pos() }
+func (n *Case) Pos() Pos           { return n.Case }
+func (n *When) Pos() Pos           { return n.When }
+func (n *Cast) Pos() Pos           { return n.CastPos }
+func (node *Subscript) Pos() Pos   { return node.Collection.Pos() }
+func (node *FieldAccess) Pos() Pos { return node.Struct.Pos() }
+func (n *FuncCall) Pos() Pos       { return n.NamePos }
+func (n *NamedArg) Pos() Pos       { return n.Name.NamePos }
+func (n *DataType) Pos() Pos       { return n.TypePos }
 func (n *StructField) Pos() Pos {
 	return n.Name.NamePos
 }
@@ -888,6 +933,7 @@ func (n *StructField) Pos() Pos {
 
 func (*CreateTable) stmtNode() {}
 func (*CreateFlow) stmtNode()  {}
+func (*CreateView) stmtNode()  {}
 
 func (*AutoCDC) flowBodyNode()    {}
 func (*InsertInto) flowBodyNode() {}
@@ -901,19 +947,20 @@ func (*TableFunc) tableRefNode() {}
 func (*Subquery) tableRefNode()  {}
 func (*Join) tableRefNode()      {}
 
-func (*ColumnRef) exprNode() {}
-func (*Star) exprNode()      {}
-func (*Literal) exprNode()   {}
-func (*Unary) exprNode()     {}
-func (*Binary) exprNode()    {}
-func (*IsNull) exprNode()    {}
-func (*InList) exprNode()    {}
-func (*Between) exprNode()   {}
-func (*Like) exprNode()      {}
-func (*Case) exprNode()      {}
-func (*Cast) exprNode()      {}
-func (*Subscript) exprNode() {}
-func (*FieldAccess) exprNode() {
-}
-func (*FuncCall) exprNode() {}
-func (*NamedArg) exprNode() {}
+func (*ColumnRef) exprNode()   {}
+func (*Star) exprNode()        {}
+func (*Literal) exprNode()     {}
+func (*Unary) exprNode()       {}
+func (*Binary) exprNode()      {}
+func (*IsNull) exprNode()      {}
+func (*InList) exprNode()      {}
+func (*Between) exprNode()     {}
+func (*Like) exprNode()        {}
+func (*Case) exprNode()        {}
+func (*Cast) exprNode()        {}
+func (*Subscript) exprNode()   {}
+func (*FieldAccess) exprNode() {}
+func (*FuncCall) exprNode()    {}
+func (*NamedArg) exprNode()    {}
+func (*InSubquery) exprNode()  {}
+func (*Exists) exprNode()      {}

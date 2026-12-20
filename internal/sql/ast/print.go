@@ -57,6 +57,8 @@ func (p *printer) node(n Node) {
 		p.dotted(n)
 	case *CreateTable:
 		p.createTable(n)
+	case *CreateView:
+		p.createView(n)
 	case *ColumnDef:
 		p.columnDef(n)
 	case *Gate:
@@ -97,6 +99,8 @@ func (p *printer) node(n Node) {
 		p.tableRef(n, false)
 	case *When:
 		p.when(n)
+	case *Window:
+		p.window(n)
 	case *DataType:
 		p.dataType(n)
 	case *StructField:
@@ -618,6 +622,10 @@ func (p *printer) selectBlock(s *Select) {
 		p.s(" HAVING ")
 		p.expr(s.Having, 0)
 	}
+	if s.Qualify != nil {
+		p.s(" QUALIFY ")
+		p.expr(s.Qualify, 0)
+	}
 }
 
 func (p *printer) selectItem(it *SelectItem) {
@@ -715,7 +723,7 @@ func precOf(e Expr) int {
 			return PrecNot
 		}
 		return PrecUnary
-	case *IsNull, *InList, *Between, *Like:
+	case *IsNull, *InList, *InSubquery, *Between, *Like:
 		return PrecCompare
 	}
 	return PrecAtom
@@ -802,6 +810,16 @@ func (p *printer) expr(e Expr, min int) {
 		p.s(" IN (")
 		p.exprList(e.List)
 		p.s(")")
+	case *InSubquery:
+		p.expr(e.Value, PrecCompare)
+		p.not(e.Not)
+		p.s(" IN (")
+		p.query(e.Query)
+		p.s(")")
+	case *Exists:
+		p.s("EXISTS (")
+		p.query(e.Query)
+		p.s(")")
 	case *Between:
 		p.expr(e.X, PrecCompare)
 		p.not(e.Not)
@@ -869,6 +887,9 @@ func (p *printer) expr(e Expr, min int) {
 			p.exprList(e.Args)
 		}
 		p.s(")")
+		if e.Over != nil {
+			p.window(e.Over)
+		}
 	case *NamedArg:
 		p.ident(e.Name.Name)
 		p.s(" => ")
@@ -876,6 +897,44 @@ func (p *printer) expr(e Expr, min int) {
 	default:
 		panic("ast.String: unexpected expression type " + typeName(e))
 	}
+}
+
+// window prints the OVER clause of a window function.
+func (printer *printer) window(window *Window) {
+	printer.s(" OVER (")
+	if len(window.PartitionBy) > 0 {
+		printer.s("PARTITION BY ")
+		printer.exprList(window.PartitionBy)
+	}
+	if len(window.OrderBy) > 0 {
+		if len(window.PartitionBy) > 0 {
+			printer.s(" ")
+		}
+		printer.s("ORDER BY ")
+		for index, item := range window.OrderBy {
+			if index > 0 {
+				printer.s(", ")
+			}
+			printer.orderItem(item)
+		}
+	}
+	printer.s(")")
+}
+
+// createView prints CREATE TEMPORARY VIEW.
+func (printer *printer) createView(view *CreateView) {
+	printer.s("CREATE TEMPORARY VIEW ")
+	printer.dotted(view.Name)
+	if len(view.Columns) > 0 {
+		printer.s(" ")
+		printer.identList(view.Columns)
+	}
+	if view.Comment != nil {
+		printer.s(" COMMENT ")
+		printer.literal(view.Comment)
+	}
+	printer.s(" AS ")
+	printer.query(view.Query)
 }
 
 func isNamed(e Expr) bool {

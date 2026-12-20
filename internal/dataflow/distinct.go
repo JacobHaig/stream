@@ -13,15 +13,27 @@ import (
 // is present for that key. When that row is removed while other rows with
 // the same key remain, the node switches to another one with -old +new. When
 // no row is left for a key, the node retracts its row.
+//
+// A top-one node (NewTopOne) keeps, for each key, the row that sorts first
+// by its order instead: when a row that sorts before it arrives, or the
+// kept row is removed, the node switches with -old +new.
 type DistinctNode[T, K comparable] struct {
 	nodeBase
-	key    func(T) K
-	state  map[K]*distinctGroup[T]
-	dirty  map[K]struct{} // keys changed since the last snapshot
-	counts stateCount     // what the last Step did to the keys
-	expiry expiry[K]
-	ttl    *StateTTL // nil: keys live until no row is left (see ExpireAfter)
-	sweep  ttlSweep
+	key func(T) K
+	// order, when it is set, picks the row a key keeps: the present row
+	// that sorts first. It must be a total order, so that the kept row
+	// does not depend on the order in which rows arrived.
+	order func(first, second T) int
+	// onlyInserts, with order set, says the input never removes a row.
+	// A row that does not sort first then never will, so a key keeps
+	// only its kept row.
+	onlyInserts bool
+	state       map[K]*distinctGroup[T]
+	dirty       map[K]struct{} // keys changed since the last snapshot
+	counts      stateCount     // what the last Step did to the keys
+	expiry      expiry[K]
+	ttl         *StateTTL // nil: keys live until no row is left (see ExpireAfter)
+	sweep       ttlSweep
 }
 
 type distinctGroup[T comparable] struct {
@@ -34,6 +46,22 @@ type distinctGroup[T comparable] struct {
 // NewDistinct returns a distinct-by-key node over input.
 func NewDistinct[T, K comparable](input NodeID, key func(T) K) *DistinctNode[T, K] {
 	return &DistinctNode[T, K]{nodeBase: newBase("distinct", input), key: key, state: map[K]*distinctGroup[T]{}}
+}
+
+// NewTopOne returns a node that keeps, for each key, the present row that
+// sorts first by order: the row that row_number() over the key, in that
+// order, numbers 1. order must be a total order on the rows.
+func NewTopOne[T, K comparable](input NodeID, key func(T) K, order func(first, second T) int) *DistinctNode[T, K] {
+	node := &DistinctNode[T, K]{nodeBase: newBase("top one", input), key: key, order: order, state: map[K]*distinctGroup[T]{}}
+	return node
+}
+
+// OnlyInserts tells a top-one node that its input never removes a row, so
+// that each key keeps one row instead of every row it has seen. A change
+// with a negative weight is then an error. It returns the node.
+func (node *DistinctNode[T, K]) OnlyInserts() *DistinctNode[T, K] {
+	node.onlyInserts = true
+	return node
 }
 
 // Stateful implements Node.
@@ -57,6 +85,9 @@ func (n *DistinctNode[T, K]) Step(_ context.Context, inputs []any) (any, error) 
 	}
 	var touched keyOrder[K]
 	for _, c := range in {
+		if n.onlyInserts && c.Weight < 0 {
+			return nil, fmt.Errorf("%s: a row was removed from an input that only inserts", n.label)
+		}
 		k := n.key(c.Row)
 		g := n.state[k]
 		if g == nil {
@@ -87,10 +118,19 @@ func (n *DistinctNode[T, K]) Step(_ context.Context, inputs []any) (any, error) 
 		}
 		n.counts.changed()
 		n.touch(g)
-		if g.hasRep && g.rows.weight(g.rep) > 0 {
-			continue
+		var rep T
+		var ok bool
+		if n.order != nil {
+			rep, ok = firstInOrder(g.rows.rows, n.order)
+			if ok && n.onlyInserts {
+				g.rows.keepOnly(rep)
+			}
+		} else {
+			if g.hasRep && g.rows.weight(g.rep) > 0 {
+				continue
+			}
+			rep, ok = firstPositive(g.rows.rows)
 		}
-		rep, ok := firstPositive(g.rows.rows)
 		if !ok {
 			continue
 		}
@@ -120,6 +160,19 @@ func firstPositive[T any](rows []zset.Change[T]) (T, bool) {
 	}
 	var zero T
 	return zero, false
+}
+
+// firstInOrder returns the row of positive weight that sorts first by
+// order.
+func firstInOrder[T any](rows []zset.Change[T], order func(first, second T) int) (T, bool) {
+	var best T
+	found := false
+	for _, change := range rows {
+		if change.Weight > 0 && (!found || order(change.Row, best) < 0) {
+			best, found = change.Row, true
+		}
+	}
+	return best, found
 }
 
 type distinctEntry[T, K comparable] struct {

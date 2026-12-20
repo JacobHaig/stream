@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"strconv"
 	"strings"
 )
 
@@ -108,6 +109,15 @@ func writeNode(b *strings.Builder, n Node) {
 		writeNode(b, n.Input)
 		b.WriteString(")")
 	case *Distinct:
+		writeNode(b, *n)
+	case RowNumber:
+		b.WriteString("(SELECT *, " + n.text() + " AS " + quoteIdent(n.Name) + " FROM ")
+		writeNode(b, n.Input)
+		if n.Limit > 0 {
+			b.WriteString(" QUALIFY " + quoteIdent(n.Name) + " <= " + strconv.Itoa(n.Limit))
+		}
+		b.WriteString(")")
+	case *RowNumber:
 		writeNode(b, *n)
 	default:
 		b.WriteString("<unknown node>")

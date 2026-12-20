@@ -163,8 +163,73 @@ func (env *refEnv) eval(n Node) refRel {
 			}
 		}
 		return refRel{r: in.r, rows: out}
+	case RowNumber:
+		return env.rowNumber(n)
 	}
 	panic(fmt.Sprintf("ref: %T", n))
+}
+
+// rowNumber keeps, for each partition, the present row that sorts first:
+// by the order keys, then by its values column by column, then by its
+// encoding.
+func (env *refEnv) rowNumber(number RowNumber) refRel {
+	input := env.eval(number.Input)
+	partition := make([]bexpr, len(number.Partition))
+	for index, expression := range number.Partition {
+		partition[index] = must(bindExpr(expression, input.r))
+	}
+	order := make([]bexpr, len(number.Order))
+	for index, key := range number.Order {
+		order[index] = must(bindExpr(key.Expr, input.r))
+	}
+	before := func(first, second row.Row) bool {
+		for index, key := range number.Order {
+			left, right := order[index].eval(first), order[index].eval(second)
+			switch {
+			case left.IsNull() && right.IsNull():
+				continue
+			case left.IsNull():
+				return !key.NullsLast
+			case right.IsNull():
+				return key.NullsLast
+			}
+			result := row.Compare(left, right)
+			if key.Desc {
+				result = -result
+			}
+			if result != 0 {
+				return result < 0
+			}
+		}
+		// A row does not store the NULLs at its end: past its last
+		// value, Get returns NULL, which sorts first.
+		for index := range max(first.Len(), second.Len()) {
+			if result := row.Compare(first.Get(index), second.Get(index)); result != 0 {
+				return result < 0
+			}
+		}
+		return first.Encoding() < second.Encoding()
+	}
+	kept := map[row.Row]row.Row{}
+	for record, weight := range input.rows {
+		if weight <= 0 {
+			continue
+		}
+		values := make([]row.Value, len(partition))
+		for index, expression := range partition {
+			values[index] = expression.eval(record)
+		}
+		key := row.Make(values...)
+		if best, seen := kept[key]; !seen || before(record, best) {
+			kept[key] = record
+		}
+	}
+	out := bag{}
+	for _, record := range kept {
+		out[row.Concat(record, input.r.width(), row.Make(row.Int(1)))] = 1
+	}
+	columns := append(slices.Clone(input.r.cols), relCol{name: number.Name, kind: row.KindInt})
+	return refRel{r: rel{cols: columns}, rows: out}
 }
 
 func (env *refEnv) unionByName(n Union) refRel {
@@ -801,6 +866,18 @@ func refQueries() map[string]Node {
 			Project{Input: b, Items: []Item{{Expr: C("w")}}},
 		}},
 		"distinct": Distinct{Input: Project{Input: a, Items: []Item{{Expr: C("k")}, {Expr: C("s")}}}},
+		// row_number() = 1: by a column, an expression, ties on every
+		// column, NULL first and last, and no partition at all.
+		"row_number": RowNumber{Input: a, Partition: []Expr{C("k")}, Name: "rn", Limit: 1,
+			Order: []SortKey{{Expr: C("v"), Desc: true, NullsLast: true}}},
+		"row_number_expr": RowNumber{Input: a, Partition: []Expr{Fn("lower", C("s")), IsNull(C("v"))}, Name: "n", Limit: 1,
+			Order: []SortKey{{Expr: Add(C("v"), C("k"))}, {Expr: C("f"), Desc: true}}},
+		"row_number_nulls": RowNumber{Input: b, Partition: []Expr{C("s")}, Name: "rn", Limit: 1,
+			Order: []SortKey{{Expr: C("w"), NullsLast: true}}},
+		"row_number_whole": RowNumber{Input: Project{Input: a, Items: []Item{{Expr: C("k")}, {Expr: C("s")}}}, Name: "rn", Limit: 1,
+			Order: []SortKey{{Expr: C("s"), Desc: true}}},
+		"row_number_join": RowNumber{Input: Join{Left: aa, Right: bb, Kind: InnerJoin, On: on}, Partition: []Expr{C("x.k")},
+			Name: "rn", Limit: 1, Order: []SortKey{{Expr: C("y.w"), Desc: true, NullsLast: true}}},
 		"having": Filter{Input: Aggregate{Input: b, Keys: []Item{{Expr: C("s")}}, Aggs: []Agg{{Func: AggCount, Name: "n"}}},
 			Cond: Gt(C("n"), V(1))},
 	}
