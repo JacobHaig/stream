@@ -121,6 +121,12 @@ type tableReport struct {
 	// Freshness is the table's freshness declaration, with the trigger it
 	// is checked against. Absent when the table declares none.
 	Freshness *freshnessReport `json:"freshness,omitempty"`
+	// State lists the operators of the table's query that keep state
+	// between epochs, and what that state grows with.
+	State []plan.State `json:"state,omitempty"`
+	// ExpectedStateRows is the table's state.expected_rows property: the
+	// author's statement that its state stays small.
+	ExpectedStateRows int64 `json:"expected_state_rows,omitempty"`
 	// The plan keeps table reads distinct from file sources of the same
 	// name when checking upstream freshness promises.
 	logical *plan.Table
@@ -189,7 +195,7 @@ func validate(ctx context.Context, env *Env, dir string, opts validateOptions) e
 		rep.Errors = append(rep.Errors, freshErrs...)
 		rep.OK = false
 	}
-	rep.Warnings = sortedWarnings(freshWarnings)
+	rep.Warnings = sortedWarnings(append(freshWarnings, stateWarnings(rep)...))
 	if opts.asJSON {
 		if err := writeJSON(env.Stdout, rep); err != nil {
 			return err
@@ -254,6 +260,12 @@ func describe(ctx context.Context, pr *project, changes bool) report {
 		defs := map[string]*plan.Table{}
 		for _, t := range pl.Tables {
 			defs[t.Name] = t
+			if err := plan.CheckProperties(t); err != nil {
+				plain, caret := pr.describeError(err)
+				p.Errors = append(p.Errors, plain)
+				p.carets = append(p.carets, caret)
+				rep.OK = false
+			}
 		}
 		prog, err := plan.Compile(ctx, pl, plan.SourceSchema(schemaOf))
 		if err == nil {
@@ -371,6 +383,8 @@ func tableOf(sp *sqlPipeline, pr *project, t *plan.Table) tableReport {
 	}
 	tr.logical = t
 	tr.Definition = plan.FormatTable(t)
+	tr.State = plan.StateOf(t)
+	tr.ExpectedStateRows, _, _ = plan.ExpectedRows(t.Properties) // checked in describe
 	return tr
 }
 
@@ -597,6 +611,7 @@ func printTable(env *Env, t tableReport) {
 		fmt.Fprintf(w, "    schema\n")
 		g.write(w, env, "      ")
 	}
+	printState(env, t)
 	if t.Lineage != nil {
 		// Lineage is large and has its own shape, so the text report says
 		// where to read it rather than printing it. --json carries it.

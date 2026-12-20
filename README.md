@@ -310,6 +310,47 @@ In place of `table.Compact`, run `table.Optimize` to pack small files and
 then `table.Checkpoint` to record the live file set. Each operation can
 commit a separate version. Check the error after each call.
 
+### Protect a table from a full refresh
+
+A full refresh drops a table and rebuilds it from its sources. When the
+sources no longer hold the whole history, for example an `AUTO CDC` type 2
+table over a change feed that keeps one week, the rebuild loses rows that
+cannot come back. Protect such a table with the property Databricks
+pipelines use:
+
+```sql
+CREATE STREAMING TABLE customer_history
+TBLPROPERTIES ('pipelines.reset.allowed' = 'false')
+AS ...
+```
+
+A full refresh that would drop the table is then refused before anything
+is dropped, whether it was asked for the table's pipeline or comes from a
+pipeline upstream. The error names the table. Remove the property to allow
+the refresh. A breaking change to the table needs a full refresh, so it is
+refused too. Databricks keeps such a table and refreshes the others; stream
+refuses the whole refresh, because keeping one table's state while its
+sources start again is not supported yet. A full refresh that had already
+started before the property was added still finishes.
+
+### State that grows
+
+A join keeps every row of both its inputs, `SELECT DISTINCT` every distinct
+row, and `min`, `max` and `count(DISTINCT ...)` every value of their group,
+so that a deleted row can be taken out again. This state is held in memory
+and grows while the inputs grow. `stream validate` lists each operator that
+keeps state and warns about state that grows with every input row. When you
+know the inputs stay small, for example a join with a list of a few
+thousand stores, say so and the warning goes:
+
+```sql
+CREATE MATERIALIZED VIEW sales_by_store
+TBLPROPERTIES ('state.expected_rows' = '5000')
+AS ...
+```
+
+The value is a promise you make, not a limit the engine enforces.
+
 ## Command line
 
 Install the `stream` command with `go install ./cmd/stream`. The commands
@@ -319,6 +360,7 @@ take a project folder (every folder with `.sql` files is a pipeline) or its
 ```sh
 stream validate DIR             # parse and bind every SQL file; print each table's schema and plan
 stream validate DIR --changes   # compare with the last committed pipeline, including removed tables
+stream render DIR               # print the SQL with its {{name}} parameters filled in
 stream quarantine DIR orders    # show the first 20 retained changes, oldest first
 stream run DIR                  # keep checking for new input until stopped
 stream run DIR --once           # process available input and stop
