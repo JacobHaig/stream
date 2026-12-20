@@ -23,6 +23,7 @@ type SemiJoinNode[T, U, K comparable] struct {
 	match     func(T, U) bool // residual predicate; nil means none
 	rightRows index[K, U]     // the right rows, kept only with a residual
 	counts    stateCount      // what the last Step did to the three maps
+	expiry    joinExpiry[T, U]
 }
 
 // WithMatch sets a residual predicate: a left row matches a right row with
@@ -74,7 +75,9 @@ func (n *SemiJoinNode[T, U, K]) Step(_ context.Context, inputs []any) (any, erro
 		return nil, err
 	}
 	if n.match != nil {
-		return n.stepResidual(dl, dr), nil
+		out := n.stepResidual(dl, dr)
+		n.dropExpired()
+		return out, nil
 	}
 	var keys keyOrder[K]
 	dR := map[K]int64{}

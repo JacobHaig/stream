@@ -2,7 +2,7 @@ package plan
 
 import "github.com/uhstray-io/stream/row"
 
-// Bounds of an inner join's state.
+// Bounds of a join's state.
 //
 // A row of one side can be dropped once no row the other side can still
 // send can match it. Every condition of the join is necessary for a pair,
@@ -14,6 +14,17 @@ import "github.com/uhstray-io/stream/row"
 // directions, and so do the comparisons and BETWEEN, turned around as
 // needed. Conditions of the WHERE directly above an inner join count too:
 // a pair they reject never reaches the table either.
+//
+// Outer, semi and anti joins take their bounds from ON alone: a WHERE above
+// them filters the null-padded rows too, so it does not say which rows
+// match. Such a join emits a row with no match at once, as it always has,
+// and takes it back when a match comes; once the watermark rules out every
+// later match, the row is final and its state can go. A row of the side
+// whose rows are not kept unmatched (the right side of a left join, either
+// side of a full join, the right side of a semi or anti join) is kept until
+// every row it matches on the other side is dropped too: whether those rows
+// count as matched is worked out again from the state when their key
+// changes, so the state must still hold their match.
 
 // timeFacts returns the conditions of e of the form A >= B, as pairs.
 func timeFacts(expr Expr) [][2]Expr {
@@ -118,18 +129,34 @@ func (joining *joinPlan) joinFloors(out []relCol) []relCol {
 }
 
 // expiry returns the join's test in the graph being built, or nil when no
-// condition bounds either side.
+// condition bounds either side. An inner join is given the test of a side
+// only when that side's bound has moved. An outer, semi or anti join keeps
+// a row whose partner on the other side it may not drop yet, so it needs
+// the tests of both sides whenever either bound has moved.
 func (joining *joinPlan) expiry(build *gctx) func() (func(row.Row) bool, func(row.Row) bool) {
-	leftTest, rightTest := expiryTest(build, joining.leftBounds), expiryTest(build, joining.rightBounds)
-	if leftTest == nil && rightTest == nil {
+	leftNow, rightNow := boundTest(build, joining.leftBounds), boundTest(build, joining.rightBounds)
+	if leftNow == nil && rightNow == nil {
 		return nil
 	}
+	inner := joining.kind == InnerJoin
 	return func() (left func(row.Row) bool, right func(row.Row) bool) {
-		if leftTest != nil {
-			left = leftTest()
+		var leftMoved, rightMoved bool
+		if leftNow != nil {
+			left, leftMoved = leftNow()
 		}
-		if rightTest != nil {
-			right = rightTest()
+		if rightNow != nil {
+			right, rightMoved = rightNow()
+		}
+		switch {
+		case inner:
+			if !leftMoved {
+				left = nil
+			}
+			if !rightMoved {
+				right = nil
+			}
+		case !leftMoved && !rightMoved:
+			left, right = nil, nil
 		}
 		return left, right
 	}

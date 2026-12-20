@@ -62,7 +62,7 @@ type joinPlan struct {
 	// joined row is then never built.
 	pick []int
 	// leftBounds and rightBounds say when a row of each side can no longer
-	// match: see joinbound.go. An inner join only.
+	// match: see joinbound.go. Not for a lookup join.
 	leftBounds, rightBounds []entryBound
 }
 
@@ -146,8 +146,12 @@ func (c *compiler) joinOp(j Join, above []Expr) (*op, error) {
 		}
 		jp.residB = &b
 	}
-	if jp.kind == InnerJoin && !jp.lookup {
-		for _, condition := range append(conjuncts(j.On), rest...) {
+	if !jp.lookup {
+		conditions := conjuncts(j.On)
+		if jp.kind == InnerJoin {
+			conditions = append(conditions, rest...)
+		}
+		for _, condition := range conditions {
 			for _, fact := range timeFacts(condition) {
 				jp.addBound(fact[0], fact[1])
 			}
@@ -416,8 +420,16 @@ func (jp *joinPlan) node(li, ri dataflow.NodeID, expire func() (func(row.Row) bo
 	case SemiJoin, AntiJoin:
 		n := dataflow.NewSemiJoin(jp.kind == AntiJoin, li, ri, lk, rk)
 		n.SharedKeys()
-		if resid != nil {
+		switch {
+		case resid != nil:
 			n.WithMatch(match)
+		case expire != nil:
+			// Dropping rows of the right side needs the rows, which a
+			// semi join without a residual does not keep.
+			n.WithMatch(func(row.Row, row.Row) bool { return true })
+		}
+		if expire != nil {
+			n.ExpireWith(expire)
 		}
 		return n, nil
 	}
@@ -441,6 +453,12 @@ func (jp *joinPlan) node(li, ri dataflow.NodeID, expire func() (func(row.Row) bo
 		n.SharedKeys()
 		if resid != nil {
 			n.WithMatch(func(r, l row.Row) bool { return match(l, r) })
+		}
+		if expire != nil {
+			n.ExpireWith(func() (func(row.Row) bool, func(row.Row) bool) {
+				leftTest, rightTest := expire()
+				return rightTest, leftTest
+			})
 		}
 		if parallel {
 			n.Parallel(func() dataflow.JoinFuncs[row.Row, row.Row, row.Row, row.Row] {

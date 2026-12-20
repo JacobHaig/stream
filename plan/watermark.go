@@ -198,6 +198,24 @@ type entryBound struct {
 // is true for an entry that some bound has passed. It must be called once
 // per graph.
 func expiryTest(build *gctx, bounds []entryBound) func() func(row.Row) bool {
+	current := boundTest(build, bounds)
+	if current == nil {
+		return nil
+	}
+	return func() func(row.Row) bool {
+		test, moved := current()
+		if !moved {
+			return nil
+		}
+		return test
+	}
+}
+
+// boundTest returns a function that gives the test of the bounds now, true
+// for an entry that some bound has passed, and whether a bound has moved
+// since the last call. It returns nil when there are no bounds. It must be
+// called once per graph.
+func boundTest(build *gctx, bounds []entryBound) func() (func(row.Row) bool, bool) {
 	if len(bounds) == 0 {
 		return nil
 	}
@@ -206,16 +224,14 @@ func expiryTest(build *gctx, bounds []entryBound) func() func(row.Row) bool {
 		nows[index] = bound.floor.in(build)
 	}
 	var last []row.Value
-	return func() func(row.Row) bool {
+	return func() (func(row.Row) bool, bool) {
 		current := make([]row.Value, len(bounds))
 		for index, now := range nows {
 			if value, known := now(); known {
 				current[index] = value
 			}
 		}
-		if slices.Equal(current, last) {
-			return nil
-		}
+		moved := !slices.Equal(current, last)
 		last = current
 		return func(entry row.Row) bool {
 			for index, bound := range bounds {
@@ -235,7 +251,7 @@ func expiryTest(build *gctx, bounds []entryBound) func() func(row.Row) bool {
 				}
 			}
 			return false
-		}
+		}, moved
 	}
 }
 
