@@ -33,6 +33,7 @@ func buildRows() incGraph[row.Row] {
 	g.Add(NewLookupJoin(l, r, key, key, cat))
 	g.Add(NewGroup(j, key, CountAgg[row.Row](), func(k row.Row, n int64) row.Row { return row.Make(k.Get(0), row.Int(n)) }))
 	g.Add(NewDistinct(l, key))
+	g.Add(NewTopOne(l, key, func(first, second row.Row) int { return cmpRows(second, first) }))
 	return incGraph[row.Row]{g, l, r}
 }
 
@@ -47,6 +48,7 @@ func buildTyped() incGraph[pair] {
 	g.Add(NewLookupJoin(l, r, key, key, cat))
 	g.Add(NewGroup(j, key, CountAgg[pair](), func(k int64, n int64) pair { return pair{k, n} }))
 	g.Add(NewDistinct(l, key))
+	g.Add(NewTopOne(l, key, func(first, second pair) int { return int(second.V - first.V) }))
 	return incGraph[pair]{g, l, r}
 }
 
