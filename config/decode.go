@@ -268,7 +268,9 @@ func (d *decoder) config(n *node, c *Config) {
 				}
 			})
 		case "freshness":
-			d.mapping(v, "freshness", freshnessServiceKeys, func(key string, value *node) {
+			// webhook is not a key any more; it is taken only to say what
+			// replaced it.
+			d.mapping(v, "freshness", append(slices.Clone(freshnessServiceKeys), "webhook"), func(key string, value *node) {
 				switch key {
 				case "check":
 					if d.duration(value, "freshness.check", &c.Freshness.Check); c.Freshness.Check <= 0 {
@@ -746,8 +748,13 @@ var (
 	serverKeys           = []string{"address", "dashboard", "metrics", "auth_token", "tokens", "allow_unauthenticated"}
 	historyKeys          = []string{"max_updates", "retention", "settings_versions"}
 	logKeys              = []string{"level", "format"}
-	freshnessServiceKeys = []string{"check", "webhook"}
+	freshnessServiceKeys = []string{"check"}
 	secretsKeys          = []string{"file"}
+	notificationsKeys    = []string{"targets", "rules"}
+	notifyTargetKeys     = []string{"url", "url_file", "secret", "secret_file", "format", "timeout", "retries"}
+	notifyRuleKeys       = []string{"on", "targets", "pipelines"}
+	maintenanceKeys      = []string{"pool", "pipeline", "cron", "timezone", "duration", "reason"}
+	retriesKeys          = []string{"count", "backoff", "max_backoff", "on"}
 	poolKeys             = []string{"description", "parallelism", "memory_bound", "max_concurrent_updates"}
 	pipelineKeys         = append([]string{"name", "sql"}, settingKeys...)
 	parameterKeys        = []string{"type", "default"}

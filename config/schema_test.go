@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/uhstray-io/stream/notify"
 )
 
 // schemaNode is the part of a JSON Schema the tests read.
@@ -97,6 +99,8 @@ func TestStreamSchema(t *testing.T) {
 		"secrets": secretsKeys, "computePool": poolKeys, "settings": settingKeys, "pipeline": pipelineKeys,
 		"parameter": parameterKeys, "trigger": triggerKeys, "ingestion": ingestionKeys, "expectations": expectationKeys,
 		"lineage": lineageKeys, "budget": budgetKeys, "limit": limitKeys, "freshness": freshnessKeys,
+		"retries": retriesKeys, "notifications": notificationsKeys, "notifyTarget": notifyTargetKeys,
+		"notifyRule": notifyRuleKeys, "maintenanceWindow": maintenanceKeys,
 	} {
 		if defs[where] == nil {
 			t.Errorf("the schema has no $defs/%s", where)
@@ -112,6 +116,10 @@ func TestStreamSchema(t *testing.T) {
 	}
 	root.keysOf(t, "compute pools", root.Properties["compute"].additional(t), poolKeys)
 	root.keysOf(t, "pipelines", root.Properties["pipelines"].Items, pipelineKeys)
+	root.keysOf(t, "maintenance", root.Properties["maintenance"].Items, maintenanceKeys)
+	root.enumOf(t, "retries.on", defs["failureKind"], FailureKinds)
+	root.enumOf(t, "notification events", defs["notifyEvent"], notify.Events)
+	root.enumOf(t, "notification formats", defs["notifyTarget"].Properties["format"], notify.Formats)
 	root.enumOf(t, "parameter types", defs["parameterType"], ParameterTypes)
 	root.enumOf(t, "refresh_policy", defs["refreshPolicy"], RefreshPolicies)
 	root.enumOf(t, "schema_evolution", defs["schemaEvolution"], EvolutionModes)
@@ -144,6 +152,8 @@ func TestSettingsSchema(t *testing.T) {
 	if got := slices.Sorted(slices.Values(OverridableFields)); !slices.Equal(got, jsonFields(reflect.TypeFor[Overrides]())) {
 		t.Errorf("OverridableFields %v are not the fields of Overrides", got)
 	}
+	root.keysOf(t, "retries", root.Properties["retries"], jsonFields(reflect.TypeFor[RetrySpec]()))
+	root.enumOf(t, "retries.on", root.Properties["retries"].Properties["on"].Items, FailureKinds)
 	root.enumOf(t, "refresh_policy", root.Properties["refresh_policy"], RefreshPolicies)
 	root.enumOf(t, "schema_evolution", root.Properties["schema_evolution"], EvolutionModes)
 	root.enumOf(t, "on_violation", root.Properties["on_violation"], ViolationActions)

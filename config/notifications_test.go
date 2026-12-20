@@ -24,6 +24,9 @@ const notificationsYAML = `notifications:
     chat:
       url_file: secrets/chat_url
       format: slack
+    vaulted:
+      url: "{{secret:pager_url}}"
+      secret: "{{ secret:pager_key }}"
 `
 
 func TestNotifications(t *testing.T) {
@@ -44,7 +47,7 @@ func TestNotifications(t *testing.T) {
 	}
 	cfg.resolveNotifications(dir)
 	notifications := cfg.Notifications
-	if len(notifications.Targets) != 2 || len(notifications.Rules) != 2 {
+	if len(notifications.Targets) != 3 || len(notifications.Rules) != 2 {
 		t.Fatalf("notifications: %+v", notifications)
 	}
 	ops, chat := notifications.Targets[0], notifications.Targets[1]
@@ -55,6 +58,10 @@ func TestNotifications(t *testing.T) {
 	target, err := chat.Notifier()
 	if err != nil || target.URL != "https://hooks.example.com/T1/B2" || target.Format != "slack" || target.Retries != -1 {
 		t.Fatalf("chat: %+v %v", target, err)
+	}
+	// A secret reference is kept as written: the server resolves it.
+	if vaulted := notifications.Targets[2]; string(vaulted.URL) != "{{secret:pager_url}}" || string(vaulted.Secret) != "{{ secret:pager_key }}" {
+		t.Fatalf("vaulted: %+v", vaulted)
 	}
 	rules := notifications.NotifyRules()
 	if strings.Join(rules[0].Events, ",") != "update_failed,freshness_breach" || strings.Join(rules[0].Targets, ",") != "ops,chat" ||

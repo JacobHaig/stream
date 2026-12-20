@@ -103,7 +103,7 @@ func FromConfig(cfg *config.Config, opts ...Option) (*Server, error) {
 	for _, spec := range probe.pipelines {
 		names = append(names, spec.p.Name())
 	}
-	targets, rules, err := notificationsOf(cfg, names)
+	targets, rules, err := notificationsOf(cfg, names, probe.secrets)
 	if err != nil {
 		return nil, err
 	}

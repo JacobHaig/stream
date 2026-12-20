@@ -27,13 +27,14 @@ type Notifications struct {
 // NotifyTarget is one webhook.
 type NotifyTarget struct {
 	Name string
-	// URL is the webhook's address, usually ${VAR}: a Slack webhook's URL
+	// URL is the webhook's address, usually ${VAR} or {{secret:name}} (the
+	// server resolves a secret reference at start): a Slack webhook's URL
 	// is itself a secret, so it is never printed. URLFile names a file
 	// that holds it instead (a mounted secret). Exactly one is set.
 	URL     Secret
 	URLFile string
-	// Secret signs each request with HMAC-SHA256; SecretFile names a file
-	// that holds it. At most one is set; with neither, requests are not
+	// Secret signs each request with HMAC-SHA256; it may be {{secret:name}}
+	// too. SecretFile names a file that holds it. At most one is set; with neither, requests are not
 	// signed.
 	Secret     Secret
 	SecretFile string
@@ -123,7 +124,7 @@ func checkWebhookURL(address string) error {
 
 // notifications decodes the notifications block.
 func (dec *decoder) notifications(block *node, out *Notifications) {
-	dec.mapping(block, "notifications", []string{"targets", "rules"}, func(key string, value *node) {
+	dec.mapping(block, "notifications", notificationsKeys, func(key string, value *node) {
 		switch key {
 		case "targets":
 			dec.notifyTargets(value, out)
@@ -168,7 +169,6 @@ func (dec *decoder) notifyTargets(block *node, out *Notifications) {
 		dec.errorf(block, "notifications.targets must be a mapping of target names to targets, not %s", block.describe())
 		return
 	}
-	known := []string{"url", "url_file", "secret", "secret_file", "format", "timeout", "retries"}
 	for i, key := range block.keys {
 		name := key.value
 		if err := CheckPoolName(name); err != nil {
@@ -178,7 +178,7 @@ func (dec *decoder) notifyTargets(block *node, out *Notifications) {
 		what := "notifications.targets." + name
 		target := &NotifyTarget{Name: name, Line: key.line}
 		var address string
-		dec.mapping(block.vals[i], what, known, func(field string, value *node) {
+		dec.mapping(block.vals[i], what, notifyTargetKeys, func(field string, value *node) {
 			if value.null {
 				return
 			}
@@ -186,6 +186,9 @@ func (dec *decoder) notifyTargets(block *node, out *Notifications) {
 			switch field {
 			case "url":
 				if dec.str(value, place, &address); address != "" {
+					if _, reference := SecretReference(address); reference {
+						break // {{secret:name}}: the server resolves it at start
+					}
 					if err := checkWebhookURL(address); err != nil {
 						dec.errorf(value, "%s %v", place, err)
 					}
@@ -235,7 +238,7 @@ func (dec *decoder) notifyRules(block *node, out *Notifications) {
 	for i, item := range block.items {
 		what := "notifications.rules[" + strconv.Itoa(i) + "]"
 		rule := &NotifyRule{Line: item.line}
-		dec.mapping(item, what, []string{"on", "targets", "pipelines"}, func(field string, value *node) {
+		dec.mapping(item, what, notifyRuleKeys, func(field string, value *node) {
 			place := what + "." + field
 			switch field {
 			case "on":

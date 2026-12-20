@@ -115,7 +115,7 @@
 //	notifications:                     # webhooks; nothing is sent without them
 //	  targets:
 //	    ops:
-//	      url: ${OPS_WEBHOOK}          # or url_file: /run/secrets/ops_webhook
+//	      url: ${OPS_WEBHOOK}          # or "{{secret:ops_webhook}}", or url_file: /run/secrets/ops_webhook
 //	      secret: ${OPS_HMAC:-}        # or secret_file; signs X-Stream-Signature
 //	      format: json                 # or slack, for a Slack incoming webhook
 //	      timeout: 5s                  # one attempt

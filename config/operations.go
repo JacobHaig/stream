@@ -162,7 +162,7 @@ func (dec *decoder) retries(block *node, what string, out *Retries) {
 	}
 	var spec RetrySpec
 	fields := map[string]*node{}
-	dec.mapping(block, what, []string{"count", "backoff", "max_backoff", "on"}, func(key string, value *node) {
+	dec.mapping(block, what, retriesKeys, func(key string, value *node) {
 		if value.null {
 			return
 		}

@@ -3,12 +3,14 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"time"
 
 	"github.com/uhstray-io/stream/config"
+	"github.com/uhstray-io/stream/internal/secrets"
 	"github.com/uhstray-io/stream/notify"
 )
 
@@ -122,13 +124,29 @@ func changedFields(before, after config.Overrides) []string {
 }
 
 // notificationsOf converts a config's notifications for the server,
-// reading the files that hold URLs and secrets. A rule that names a
-// pipeline the config does not run is an error.
-func notificationsOf(cfg *config.Config, names []string) ([]notify.Target, []notify.Rule, error) {
+// reading the files that hold URLs and secrets, and the values of
+// {{secret:name}} references from vault. A rule that names a pipeline the
+// config does not run is an error.
+func notificationsOf(cfg *config.Config, names []string, vault *secrets.Store) ([]notify.Target, []notify.Rule, error) {
 	var targets []notify.Target
 	for _, declared := range cfg.Notifications.Targets {
 		target, err := declared.Notifier()
 		if err != nil {
+			return nil, nil, err
+		}
+		resolve := func(text *string, field string) error {
+			name, reference := config.SecretReference(*text)
+			if !reference {
+				return nil
+			}
+			value, err := vault.Value(name)
+			if err != nil {
+				return fmt.Errorf("notifications.targets.%s.%s: %w", declared.Name, field, err)
+			}
+			*text = value
+			return nil
+		}
+		if err := errors.Join(resolve(&target.URL, "url"), resolve(&target.Secret, "secret")); err != nil {
 			return nil, nil, err
 		}
 		targets = append(targets, target)

@@ -24,6 +24,19 @@
     "schema_evolution": {"enum": ["addNewColumns", "rescue", "failOnNewColumns", "none"]},
     "on_violation": {"enum": ["warn", "drop", "fail"]},
     "lineage_capture": {"type": "boolean"},
+    "timeout": {"type": "string", "description": "How long one update may run, such as 30m; \"0\": no limit. Not in the body of a run."},
+    "retries": {
+      "type": "object",
+      "description": "How a failed update is tried again; it replaces the one of stream.yaml whole. Not in the body of a run.",
+      "additionalProperties": false,
+      "properties": {
+        "count": {"type": "integer", "minimum": 0, "description": "How many times; absent: no limit."},
+        "backoff": {"type": "string", "description": "The first delay, such as 30s; it doubles after each failure."},
+        "max_backoff": {"type": "string", "description": "The largest delay."},
+        "on": {"type": "array", "items": {"enum": ["source", "compute", "table", "sink", "state", "checkpoint", "expectation", "gate", "schema", "contract", "upstream", "timeout", "budget_exceeded", "other"]}, "description": "The failure kinds to try again; absent: every kind."}
+      }
+    },
+    "priority": {"type": "integer", "description": "Orders the pipeline's updates in a full compute pool: higher first. Not in the body of a run."},
     "ingestion": {
       "type": "object",
       "additionalProperties": false,

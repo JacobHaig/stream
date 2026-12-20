@@ -881,8 +881,8 @@ and a maintenance window that opens or closes.
 notifications:
   targets:
     ops:
-      url: ${OPS_WEBHOOK}           # or url_file: /run/secrets/ops_webhook
-      secret: ${OPS_HMAC}           # optional; or secret_file; signs each request
+      url: "{{secret:ops_webhook}}" # or ${OPS_WEBHOOK}, or url_file: /run/secrets/ops_webhook
+      secret: ${OPS_HMAC}           # optional; or secret_file, or {{secret:name}}; signs each request
       timeout: 5s
       retries: 3                    # on no answer, a 5xx or a 429
     chat:
@@ -902,7 +902,9 @@ The events are `update_failed`, `freshness_warn`, `freshness_breach`,
 queue, so a slow webhook never holds a pipeline up. When a queue is full,
 a notice is dropped. A delivery that fails or is dropped is an event in
 the event log and a count in `stream_notifications_total`. A webhook URL
-is never printed: a Slack URL is itself a secret. The body and the
+is never printed: a Slack URL is itself a secret. A `{{secret:name}}`
+reference takes its value from the secrets of the project, as in the SQL,
+and the value is masked in the logs. The body and the
 signature are in [server/API.md](server/API.md#notifications).
 
 ### Maintenance windows

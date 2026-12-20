@@ -49,7 +49,7 @@ func (dec *decoder) maintenance(block *node, cfg *Config) {
 	for i, item := range block.items {
 		what := "maintenance[" + strconv.Itoa(i) + "]"
 		window := &MaintenanceWindow{Line: item.line}
-		dec.mapping(item, what, []string{"pool", "pipeline", "cron", "timezone", "duration", "reason"}, func(field string, value *node) {
+		dec.mapping(item, what, maintenanceKeys, func(field string, value *node) {
 			place := what + "." + field
 			switch field {
 			case "pool":

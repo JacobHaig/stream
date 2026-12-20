@@ -16,11 +16,17 @@
     "log": {"$ref": "#/$defs/log"},
     "freshness": {"$ref": "#/$defs/freshnessService"},
     "secrets": {"$ref": "#/$defs/secrets"},
+    "notifications": {"$ref": "#/$defs/notifications"},
     "compute": {
       "type": ["object", "null"],
       "description": "Named compute pools. The pool default always exists.",
       "propertyNames": {"pattern": "^[A-Za-z][A-Za-z0-9_-]*$"},
       "additionalProperties": {"$ref": "#/$defs/computePool"}
+    },
+    "maintenance": {
+      "type": ["array", "null"],
+      "description": "Windows that hold a compute pool or one pipeline on a schedule: while one is open, the pipelines it holds start no update by themselves.",
+      "items": {"$ref": "#/$defs/maintenanceWindow"}
     },
     "defaults": {"$ref": "#/$defs/settings"},
     "pipelines": {
@@ -87,8 +93,7 @@
       "type": ["object", "null"],
       "additionalProperties": false,
       "properties": {
-        "check": {"$ref": "#/$defs/duration"},
-        "webhook": {"type": "string", "description": "An http:// or https:// URL that gets one POST per warn, breach or recovery."}
+        "check": {"$ref": "#/$defs/duration"}
       }
     },
     "secrets": {
@@ -109,6 +114,72 @@
         "max_concurrent_updates": {"$ref": "#/$defs/integer"}
       }
     },
+    "timeout": {"type": ["string", "integer"], "description": "How long one update may run, such as 30m; 0: no limit."},
+    "retries": {
+      "type": ["object", "null"],
+      "description": "How a failed update is tried again. A pipeline's own block replaces the defaults' whole.",
+      "additionalProperties": false,
+      "properties": {
+        "count": {"$ref": "#/$defs/integer", "description": "How many times; default: no limit; 0: never by itself."},
+        "backoff": {"$ref": "#/$defs/duration", "description": "The first delay; it doubles after each failure."},
+        "max_backoff": {"$ref": "#/$defs/duration", "description": "The largest delay."},
+        "on": {
+          "description": "The failure kinds to try again; default: every kind.",
+          "oneOf": [{"$ref": "#/$defs/failureKind"}, {"type": "array", "items": {"$ref": "#/$defs/failureKind"}}]
+        }
+      }
+    },
+    "failureKind": {"enum": ["source", "compute", "table", "sink", "state", "checkpoint", "expectation", "gate", "schema", "contract", "upstream", "budget_exceeded", "timeout", "other"]},
+    "notifications": {
+      "type": ["object", "null"],
+      "description": "Webhooks that get what happens to the pipelines, and rules that pick the events each one gets.",
+      "additionalProperties": false,
+      "properties": {
+        "targets": {
+          "type": ["object", "null"],
+          "propertyNames": {"pattern": "^[A-Za-z][A-Za-z0-9_-]*$"},
+          "additionalProperties": {"$ref": "#/$defs/notifyTarget"}
+        },
+        "rules": {"type": ["array", "null"], "items": {"$ref": "#/$defs/notifyRule"}}
+      }
+    },
+    "notifyTarget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "url": {"type": "string", "description": "An http:// or https:// URL, usually ${VAR} or {{secret:name}}. Or give url_file."},
+        "url_file": {"type": "string", "description": "A file that holds the URL, such as a mounted secret."},
+        "secret": {"type": "string", "description": "Signs each request with HMAC-SHA256 (X-Stream-Signature); ${VAR} or {{secret:name}}."},
+        "secret_file": {"type": "string", "description": "A file that holds the signing secret."},
+        "format": {"enum": ["json", "slack"]},
+        "timeout": {"$ref": "#/$defs/duration", "description": "One attempt. Default: 5s."},
+        "retries": {"$ref": "#/$defs/integer", "description": "Attempts after the first, on no answer, a 5xx or a 429. Default: 3."}
+      }
+    },
+    "notifyRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["on", "targets"],
+      "properties": {
+        "on": {"oneOf": [{"$ref": "#/$defs/notifyEvent"}, {"type": "array", "items": {"$ref": "#/$defs/notifyEvent"}}]},
+        "targets": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
+        "pipelines": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}], "description": "Default: every pipeline."}
+      }
+    },
+    "notifyEvent": {"enum": ["update_failed", "freshness_warn", "freshness_breach", "freshness_recovered", "settings_changed", "budget_held", "maintenance_started", "maintenance_ended"]},
+    "maintenanceWindow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cron", "duration"],
+      "properties": {
+        "pool": {"type": "string", "description": "The compute pool the window holds. Give pool or pipeline."},
+        "pipeline": {"type": "string", "description": "The pipeline the window holds."},
+        "cron": {"type": "string", "description": "When each window opens: five fields, or a macro such as @daily."},
+        "timezone": {"type": "string", "description": "An IANA time zone; default: the local zone."},
+        "duration": {"$ref": "#/$defs/duration", "description": "How long each window stays open."},
+        "reason": {"type": "string", "description": "Why, for the dashboard and the notices."}
+      }
+    },
     "poolName": {"type": "string", "description": "The compute pool the pipeline runs in."},
     "refreshPolicy": {"enum": ["recompute", "new_data_only"]},
     "schemaEvolution": {"enum": ["addNewColumns", "rescue", "failOnNewColumns", "none"]},
@@ -127,7 +198,10 @@
         "expectations": {"$ref": "#/$defs/expectations"},
         "budget": {"$ref": "#/$defs/budget"},
         "freshness": {"$ref": "#/$defs/freshness"},
-        "lineage": {"$ref": "#/$defs/lineage"}
+        "lineage": {"$ref": "#/$defs/lineage"},
+        "timeout": {"$ref": "#/$defs/timeout"},
+        "retries": {"$ref": "#/$defs/retries"},
+        "priority": {"$ref": "#/$defs/integer", "description": "Orders the pipeline's updates in a full compute pool: higher first."}
       }
     },
     "pipeline": {
@@ -150,7 +224,10 @@
         "expectations": {"$ref": "#/$defs/expectations"},
         "budget": {"$ref": "#/$defs/budget"},
         "freshness": {"$ref": "#/$defs/freshness"},
-        "lineage": {"$ref": "#/$defs/lineage"}
+        "lineage": {"$ref": "#/$defs/lineage"},
+        "timeout": {"$ref": "#/$defs/timeout"},
+        "retries": {"$ref": "#/$defs/retries"},
+        "priority": {"$ref": "#/$defs/integer", "description": "Orders the pipeline's updates in a full compute pool: higher first."}
       }
     },
     "parameterType": {
