@@ -336,6 +336,8 @@ func (d *decoder) config(n *node, c *Config, chosen *chosenTarget) {
 			d.mapping(v, "secrets", secretsKeys, func(key string, value *node) {
 				d.str(value, "secrets.file", &c.Secrets.File)
 			})
+		case "identities":
+			d.identities(v, c)
 		case "notifications":
 			d.notifications(v, &c.Notifications)
 		case "compute":
@@ -353,6 +355,7 @@ func (d *decoder) config(n *node, c *Config, chosen *chosenTarget) {
 	})
 	d.targetPipelines(chosen, c)
 	d.checkPools(n, c, chosen)
+	d.checkIdentities(n, c, chosen)
 	d.checkMaintenance(n, c)
 }
 
@@ -854,7 +857,7 @@ func (d *decoder) settings(n *node, what string, s *Settings) {
 // JSON Schema of the file (StreamSchema) against them.
 var (
 	configKeys = []string{"name", "storage", "checkpoints", "memory_limit", "s3", "server", "history", "log",
-		"freshness", "secrets", "notifications", "compute", "maintenance", "saved_settings", "defaults", "pipelines", "targets"}
+		"freshness", "secrets", "identities", "notifications", "compute", "maintenance", "saved_settings", "defaults", "pipelines", "targets"}
 	s3Keys               = []string{"endpoint", "region", "path_style", "access_key_id", "secret_access_key", "session_token"}
 	serverKeys           = []string{"address", "dashboard", "metrics", "auth_token", "tokens", "allow_unauthenticated"}
 	tokenKeys            = []string{"token", "role", "pipelines"}
@@ -862,6 +865,7 @@ var (
 	logKeys              = []string{"level", "format"}
 	freshnessServiceKeys = []string{"check"}
 	secretsKeys          = []string{"file"}
+	identityKeys         = []string{"description", "secrets", "storage"}
 	notificationsKeys    = []string{"targets", "rules"}
 	notifyTargetKeys     = []string{"url", "url_file", "secret", "secret_file", "format", "timeout", "retries"}
 	notifyRuleKeys       = []string{"on", "targets", "pipelines"}
@@ -877,7 +881,7 @@ var (
 	freshnessKeys        = []string{"measure", "warn_after", "error_after", "event_column", "mode", "every", "unachievable"}
 )
 
-var settingKeys = []string{"compute", "parameters", "trigger", "parallelism", "refresh_policy", "schema_evolution", "ingestion", "expectations", "budget", "freshness", "lineage", "timeout", "retries", "priority"}
+var settingKeys = []string{"compute", "parameters", "trigger", "parallelism", "refresh_policy", "schema_evolution", "ingestion", "expectations", "budget", "freshness", "lineage", "timeout", "retries", "priority", "run_as"}
 
 func (d *decoder) setting(key string, v *node, what string, s *Settings) {
 	what += "." + key
@@ -930,6 +934,12 @@ func (d *decoder) setting(key string, v *node, what string, s *Settings) {
 		d.retries(v, what, &s.Retries)
 	case "priority":
 		d.integer(v, what, math.MinInt32, &s.Priority)
+	case "run_as":
+		if d.str(v, what, &s.RunAs); s.RunAs != "" {
+			if err := CheckIdentityName(s.RunAs); err != nil {
+				d.errorf(v, "%s: %v", what, err)
+			}
+		}
 	}
 }
 

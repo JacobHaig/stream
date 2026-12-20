@@ -223,4 +223,7 @@ func writeOperations(out *strings.Builder, pad string, settings Settings) {
 	if settings.Priority != 0 {
 		fmt.Fprintf(out, "%spriority: %d\n", pad, settings.Priority)
 	}
+	if settings.RunAs != "" {
+		fmt.Fprintf(out, "%srun_as: %s\n", pad, settings.RunAs)
+	}
 }

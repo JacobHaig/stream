@@ -91,6 +91,25 @@ func (cfg *Config) YAML() []byte {
 		section("secrets")
 		w(1, "file", quote(cfg.Secrets.File))
 	}
+	if len(cfg.Identities) > 0 {
+		section("identities")
+		for _, identity := range cfg.Identities {
+			fmt.Fprintf(&b, "  %s:\n", identity.Name)
+			if identity.Description != "" {
+				w(2, "description", quote(identity.Description))
+			}
+			for _, list := range []struct {
+				key     string
+				entries []string
+			}{{"secrets", identity.Secrets}, {"storage", identity.Storage}} {
+				quoted := make([]string, len(list.entries))
+				for index, entry := range list.entries {
+					quoted[index] = quote(entry)
+				}
+				w(2, list.key, "["+strings.Join(quoted, ", ")+"]")
+			}
+		}
+	}
 	writeNotifications(&b, cfg.Notifications)
 	if len(cfg.Compute) > 0 {
 		section("compute")

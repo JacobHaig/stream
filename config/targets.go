@@ -50,7 +50,7 @@ var SavedSettingsPolicies = []string{SavedSettingsAllow, SavedSettingsRefuse}
 // settings of the pipelines the file has, and cannot add, remove or
 // re-point one.
 var targetKeys = []string{"storage", "checkpoints", "memory_limit", "s3", "server", "history", "log",
-	"freshness", "secrets", "notifications", "compute", "maintenance", "saved_settings", "defaults", "pipelines"}
+	"freshness", "secrets", "identities", "notifications", "compute", "maintenance", "saved_settings", "defaults", "pipelines"}
 
 // Option changes how Load, Discover, ForService and Parse read a config.
 type Option func(*loadOptions)

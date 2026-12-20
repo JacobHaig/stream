@@ -16,6 +16,7 @@
     "log": {"$ref": "#/$defs/log"},
     "freshness": {"$ref": "#/$defs/freshnessService"},
     "secrets": {"$ref": "#/$defs/secrets"},
+    "identities": {"$ref": "#/$defs/identities"},
     "notifications": {"$ref": "#/$defs/notifications"},
     "compute": {
       "type": ["object", "null"],
@@ -59,6 +60,7 @@
         "log": {"$ref": "#/$defs/log"},
         "freshness": {"$ref": "#/$defs/freshnessService"},
         "secrets": {"$ref": "#/$defs/secrets"},
+        "identities": {"$ref": "#/$defs/identities"},
         "notifications": {"$ref": "#/$defs/notifications"},
         "compute": {
           "type": ["object", "null"],
@@ -170,6 +172,25 @@
         "file": {"type": "string", "description": "A file of name=value lines. Relative to the project folder."}
       }
     },
+    "identities": {
+      "type": ["object", "null"],
+      "description": "Service identities that pipelines run as (run_as). The identity default exists always: undeclared, it may read every secret and every location.",
+      "propertyNames": {"pattern": "^[A-Za-z][A-Za-z0-9_-]*$"},
+      "additionalProperties": {"$ref": "#/$defs/identity"}
+    },
+    "identity": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "description": {"type": "string", "description": "Shown in the dashboard."},
+        "secrets": {"$ref": "#/$defs/identityEntries", "description": "The secrets its pipelines may read, by name; * stands for any text. Default: none."},
+        "storage": {"$ref": "#/$defs/identityEntries", "description": "The storage locations its pipelines may read outside the project's tables, and everything under each; * allows every location. Default: none."}
+      }
+    },
+    "identityEntries": {
+      "oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]
+    },
+    "identityName": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]*$", "description": "The identity the pipeline runs as. Default: default."},
     "computePool": {
       "type": ["object", "null"],
       "additionalProperties": false,
@@ -267,7 +288,8 @@
         "lineage": {"$ref": "#/$defs/lineage"},
         "timeout": {"$ref": "#/$defs/timeout"},
         "retries": {"$ref": "#/$defs/retries"},
-        "priority": {"$ref": "#/$defs/integer", "description": "Orders the pipeline's updates in a full compute pool: higher first."}
+        "priority": {"$ref": "#/$defs/integer", "description": "Orders the pipeline's updates in a full compute pool: higher first."},
+        "run_as": {"$ref": "#/$defs/identityName"}
       }
     },
     "pipeline": {
@@ -293,7 +315,8 @@
         "lineage": {"$ref": "#/$defs/lineage"},
         "timeout": {"$ref": "#/$defs/timeout"},
         "retries": {"$ref": "#/$defs/retries"},
-        "priority": {"$ref": "#/$defs/integer", "description": "Orders the pipeline's updates in a full compute pool: higher first."}
+        "priority": {"$ref": "#/$defs/integer", "description": "Orders the pipeline's updates in a full compute pool: higher first."},
+        "run_as": {"$ref": "#/$defs/identityName"}
       }
     },
     "parameterType": {
