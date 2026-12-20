@@ -69,10 +69,11 @@ type Service struct {
 	stopped bool // Run's context was canceled: no new updates
 	started time.Time
 	ready   bool
-	sem     chan struct{}
-	// poolSlots holds a semaphore per compute pool with a limit, and
-	// poolRunning counts the running updates of each pool.
-	poolSlots   map[string]chan struct{}
+	// slots are the slots of MaxConcurrentUpdates, nil without a limit;
+	// poolSlots those of each compute pool with a limit, and poolRunning
+	// counts the running updates of each pool.
+	slots       *slotQueue
+	poolSlots   map[string]*slotQueue
 	poolRunning map[string]int
 	runs        int // updates running now
 	rows        int64
@@ -200,12 +201,16 @@ func New(rec *observe.Recorder, m *observe.Metrics, opts ...Option) *Service {
 	}
 	s := &Service{cfg: cfg, rec: rec, met: m, byName: map[string]*pipe{}}
 	if cfg.maxRunning > 0 {
-		s.sem = make(chan struct{}, cfg.maxRunning)
+		s.slots = newSlotQueue("", cfg.maxRunning)
 	}
-	s.poolSlots, s.poolRunning = map[string]chan struct{}{}, map[string]int{}
+	s.poolSlots, s.poolRunning = map[string]*slotQueue{}, map[string]int{}
 	for name, limit := range cfg.pools {
 		if limit > 0 {
-			s.poolSlots[name] = make(chan struct{}, limit)
+			s.poolSlots[name] = newSlotQueue(name, limit)
+		}
+		if m != nil {
+			m.PoolSlots.With(name).Set(float64(limit))
+			m.PoolSlotsInUse.With(name).Set(0)
 		}
 	}
 	return s
@@ -1247,19 +1252,23 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 	}
 	poolSlots := s.poolSlots[pool]
 	s.mu.Unlock()
+	waitStart := time.Now()
 	if poolSlots != nil {
-		if !s.waitSlot(ctx, uctx, p, poolSlots, "waiting for a free slot in compute pool "+pool) {
+		if !s.waitSlot(ctx, uctx, p, poolSlots) {
 			s.endUpdate(p, req, nil)
 			return
 		}
-		defer func() { <-poolSlots }()
+		defer s.releaseSlot(poolSlots)
 	}
-	if s.sem != nil {
-		if !s.waitSlot(ctx, uctx, p, s.sem, "waiting for a free slot") {
+	if s.slots != nil {
+		if !s.waitSlot(ctx, uctx, p, s.slots) {
 			s.endUpdate(p, req, nil)
 			return
 		}
-		defer func() { <-s.sem }()
+		defer s.releaseSlot(s.slots)
+	}
+	if s.met != nil {
+		s.met.PoolQueueTime.With(pool).Observe(time.Since(waitStart).Seconds())
 	}
 
 	if req.definition != nil {
@@ -1276,6 +1285,7 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 	p.planned = nil
 	s.runs++
 	s.poolRunning[pool]++
+	s.setPoolInUse(pool)
 	s.setState(p, observe.PipelineRunning)
 	eng := s.eng
 	s.mu.Unlock()
@@ -1330,6 +1340,7 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 	s.mu.Lock()
 	s.runs--
 	s.poolRunning[pool]--
+	s.setPoolInUse(pool)
 	switch {
 	case refreshPending:
 		p.waiting = "waiting for the full refresh of an upstream pipeline"

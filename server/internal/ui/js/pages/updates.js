@@ -99,8 +99,9 @@ export async function mount(ctx) {
         queued.length ? card('Queued', table([
           { label: 'Pipeline', render: (q) => h('span', { class: 'name' }, pipelineLink(q.pipeline)) },
           { label: 'Why', render: (q) => h('span', { class: 'muted' }, q.reason || '') },
-          { label: 'Since', render: (q) => (q.since ? clock(() => fmtAgo(q.since)) : '') },
-        ], queued, { records: true, compact: true }), { flush: true }) : null,
+          { label: 'Queued for', num: true, render: (q) => (q.since ? clock(() => fmtDur(Math.max(0, now() - toMs(q.since)))) : '') },
+          queued.some((q) => q.priority) ? { label: 'Priority', num: true, render: (q) => String(q.priority || 0) } : null,
+        ].filter(Boolean), queued, { records: true, compact: true }), { flush: true }) : null,
         waiting.length ? card('Waiting for input', table([
           { label: 'Pipeline', render: (q) => h('span', { class: 'name' }, pipelineLink(q.pipeline)) },
           { label: 'Reason', render: (q) => h('span', { class: 'muted' }, q.reason || '') },

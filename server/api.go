@@ -401,7 +401,8 @@ func (s *Server) handleWorkloads(w http.ResponseWriter, r *http.Request) {
 			out.Running = append(out.Running, observe.Workload{Pipeline: p.Name, Update: u.Summary(), Flows: flows})
 		}
 		if p.Queued != nil {
-			out.Queued = append(out.Queued, observe.QueuedPipeline{Pipeline: p.Name, Reason: p.Queued.Reason, Since: p.Queued.Since})
+			out.Queued = append(out.Queued, observe.QueuedPipeline{Pipeline: p.Name, Reason: p.Queued.Reason, Since: p.Queued.Since,
+				Pool: p.Queued.Pool, Priority: p.Priority})
 		}
 		if p.Waiting != nil {
 			out.Waiting = append(out.Waiting, observe.WaitingPipeline{Pipeline: p.Name, Reason: *p.Waiting})

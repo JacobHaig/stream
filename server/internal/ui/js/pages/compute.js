@@ -76,6 +76,7 @@ function pools(list) {
     { label: 'Parallelism', num: true, render: (pool) => pool.parallelism || h('span', { class: 'muted' }, 'engine default') },
     { label: 'Memory per source', num: true, render: (pool) => pool.memory_bound || h('span', { class: 'muted' }, 'automatic') },
     { label: 'Running', num: true, render: (pool) => `${pool.running} / ${pool.max_concurrent_updates || 'no limit'}` },
+    { label: 'Queued', num: true, render: (pool) => (pool.queued ? String(pool.queued) : h('span', { class: 'muted' }, '0')) },
     { label: 'Pipelines', render: (pool) => pool.pipelines.length
       ? pool.pipelines.flatMap((name, index) => [index ? ', ' : '', h('a', { href: pipelineHref(name, 'settings') }, name)])
       : h('span', { class: 'muted' }, 'none') },

@@ -234,7 +234,7 @@ func TestCreateQueuedUpdateCancels(t *testing.T) {
 	updateID := createIdle(t, runner.svc, "second", schedule.Every(time.Hour), revision(ownIngest(t, lake, "second"), "r1"))
 	waitFor(t, "the deployment to wait for a slot", func() bool {
 		snapshot, _ := runner.svc.Snapshot("second")
-		return snapshot.State == observe.PipelineQueued && snapshot.Queued != nil && snapshot.Queued.Reason == "waiting for a free slot"
+		return snapshot.State == observe.PipelineQueued && snapshot.Queued != nil && snapshot.Queued.Reason == "waiting for a slot of the service (1 of 1 in use)"
 	})
 	canceled, err := runner.svc.Cancel("second")
 	if err != nil || canceled != updateID {

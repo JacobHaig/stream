@@ -80,6 +80,13 @@ type Metrics struct {
 	TableFreshness      *m.GaugeVec // pipeline, table
 	TableFreshnessState *m.GaugeVec // pipeline, table, state
 
+	// The compute pools: how long updates waited for a slot, and how
+	// many slots are in use and waited for now.
+	PoolQueueTime  *m.HistogramVec // pool
+	PoolSlotsInUse *m.GaugeVec     // pool
+	PoolSlots      *m.GaugeVec     // pool
+	PoolQueued     *m.GaugeVec     // pool
+
 	// Notifications counts the notices sent to webhook targets, by
 	// outcome: delivered, failed or dropped.
 	Notifications *m.CounterVec // target, event, outcome
@@ -142,6 +149,10 @@ func NewMetrics() *Metrics {
 	x.BudgetBreaches = reg.Counter("stream_budget_breaches_total", "Limits passed, by what the engine did: warn, throttle, pause or fail.", "pipeline", "dimension", "action")
 
 	x.TableFreshness = reg.Gauge("stream_table_freshness_seconds", "Measured lag of a table that declared a freshness bound.", "pipeline", "table")
+	x.PoolQueueTime = reg.Histogram("stream_pool_queue_seconds", "How long an update waited for a slot of its compute pool (and of the service) before it ran.", []float64{0.01, 0.1, 1, 5, 15, 60, 300, 900, 3600}, "pool")
+	x.PoolSlotsInUse = reg.Gauge("stream_pool_slots_in_use", "Updates of a compute pool that hold a slot now.", "pool")
+	x.PoolSlots = reg.Gauge("stream_pool_slots", "How many updates of a compute pool may run at once (max_concurrent_updates); 0 is no limit.", "pool")
+	x.PoolQueued = reg.Gauge("stream_pool_queued", "Updates of a compute pool that wait for a slot now.", "pool")
 	x.Notifications = reg.Counter("stream_notifications_total", "Notices sent to webhook targets, by outcome: delivered, failed (after its retries) or dropped (the target's queue was full, or the service stopped).", "target", "event", "outcome")
 	x.TableFreshnessState = reg.Gauge("stream_table_freshness_state", "1 for the table's current freshness level, 0 for the others: ok, warn or breach.", "pipeline", "table", "state")
 

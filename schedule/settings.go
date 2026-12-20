@@ -331,6 +331,9 @@ func (service *Service) Pools() []observe.ComputePool {
 		}
 		pool := &observe.ComputePool{Name: name, MaxConcurrentUpdates: service.cfg.pools[name], Running: service.poolRunning[name],
 			Pipelines: []string{}}
+		if queue := service.poolSlots[name]; queue != nil {
+			pool.Queued = len(queue.waiters)
+		}
 		byName[name] = pool
 		out = append(out, pool)
 		return pool
@@ -631,25 +634,4 @@ func (service *Service) swapDefinition(target *pipe, next *definition) {
 func (service *Service) announce(target *pipe) {
 	service.rec.Register(target.info, target.trig.String())
 	service.replaceFreshness(target)
-}
-
-// waitSlot takes a slot of slots for the update, or reports false when the
-// update or the service stopped first; the caller then ends the update.
-func (service *Service) waitSlot(ctx, update context.Context, target *pipe, slots chan struct{}, reason string) bool {
-	service.mu.Lock()
-	target.queued = &observe.Queued{Reason: reason, Since: time.Now().UTC()}
-	service.setState(target, observe.PipelineQueued)
-	service.mu.Unlock()
-	select {
-	case slots <- struct{}{}:
-		return true
-	case <-update.Done():
-		service.release(target)
-		service.rec.Cancel(target.name, observe.UpdateCanceled, "canceled before it started")
-		return false
-	case <-ctx.Done():
-		service.release(target)
-		service.rec.Cancel(target.name, observe.UpdateCanceled, "the service stopped")
-		return false
-	}
 }

@@ -91,6 +91,7 @@ type poolView struct {
 	MemoryBound          string   `json:"memory_bound,omitempty"`
 	MaxConcurrentUpdates int      `json:"max_concurrent_updates"`
 	Running              int      `json:"running"`
+	Queued               int      `json:"queued"`
 	Pipelines            []string `json:"pipelines"`
 }
 
@@ -444,13 +445,13 @@ func (srv *Server) poolViews() []poolView {
 			view.MemoryBound = formatSize(pool.MemoryBound)
 		}
 		if live, ok := running[pool.Name]; ok {
-			view.Running, view.Pipelines = live.Running, live.Pipelines
+			view.Running, view.Queued, view.Pipelines = live.Running, live.Queued, live.Pipelines
 		}
 		out = append(out, view)
 	}
 	for _, pool := range extra {
 		out = append(out, poolView{Name: pool.Name, MaxConcurrentUpdates: pool.MaxConcurrentUpdates, Running: pool.Running,
-			Pipelines: pool.Pipelines})
+			Queued: pool.Queued, Pipelines: pool.Pipelines})
 	}
 	return out
 }

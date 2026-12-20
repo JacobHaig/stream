@@ -131,7 +131,9 @@ export async function mount(ctx) {
       alerts.push(errorBox('Held by its cost budget',
         limit ? `${limit.dimension} used ${budgetValue(limit.used, limit.unit)} of ${budgetValue(limit.limit, limit.unit)} ${limit.window === 'epoch' ? 'in one epoch' : 'in the current ' + limit.window}.` : ''));
     }
-    if (p.state === 'queued' && p.queued) alerts.push(h('div', { class: 'warn-box', style: { borderColor: 'var(--border-strong)', background: 'var(--surface-panel)' } }, h('b', { style: { color: 'var(--status-waiting-fg)' } }, 'Queued. '), p.queued.reason || ''));
+    if (p.state === 'queued' && p.queued) alerts.push(h('div', { class: 'warn-box', style: { borderColor: 'var(--border-strong)', background: 'var(--surface-panel)' } }, h('b', { style: { color: 'var(--status-waiting-fg)' } }, 'Queued. '), p.queued.reason || '',
+      p.queued.since ? h('span', { class: 'muted' }, ` · queued for ${fmtDur(Math.max(0, now() - Date.parse(p.queued.since)))}`) : null));
+    if (p.retries_stopped) alerts.push(errorBox('Not tried again by itself', `${p.retries_stopped}. Run it, fully refresh it, resume it or change its settings to start it again.`));
     const late = worstFreshness(p.freshness);
     if (late && late.level !== 'ok') {
       alerts.push(h('div', { class: 'warn-box' },

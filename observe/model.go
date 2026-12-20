@@ -453,6 +453,9 @@ func (t Trigger) String() string {
 type Queued struct {
 	Reason string    `json:"reason"`
 	Since  time.Time `json:"since"`
+	// Pool is the compute pool whose slot the update waits for; empty
+	// when it waits for something else.
+	Pool string `json:"pool,omitempty"`
 }
 
 // Pipeline is one pipeline in the service, as GET /api/pipelines lists it.
@@ -537,8 +540,10 @@ type ComputePool struct {
 	// MaxConcurrentUpdates is how many of its updates may run at once; 0
 	// sets no limit beyond the service's own.
 	MaxConcurrentUpdates int `json:"max_concurrent_updates"`
-	// Running counts its updates that hold a slot now.
+	// Running counts its updates that hold a slot now, and Queued the
+	// updates that wait for one.
 	Running int `json:"running"`
+	Queued  int `json:"queued"`
 	// Pipelines are the pipelines in the pool, in the service's order.
 	Pipelines []string `json:"pipelines"`
 }
@@ -862,6 +867,10 @@ type QueuedPipeline struct {
 	Pipeline string    `json:"pipeline"`
 	Reason   string    `json:"reason"`
 	Since    time.Time `json:"since"`
+	// Pool is the compute pool whose slot it waits for, and Priority its
+	// priority there: higher goes first.
+	Pool     string `json:"pool,omitempty"`
+	Priority int    `json:"priority,omitempty"`
 }
 
 // WaitingPipeline is a pipeline that waits for its input.
