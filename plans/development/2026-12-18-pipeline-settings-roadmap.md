@@ -19,25 +19,31 @@ Three tracks share this roadmap: pipeline settings (sections 1 to 5), the
 features taken from peer projects (section 8) and the dashboard's
 information architecture (section 9).
 
+Everything below marked "On main" merged on 2026-12-19 (PRs #9, #11 to
+#21). Wave 2 streams are listed with their branch; each opens its own PR.
+
 | Item | Status | Where |
 | --- | --- | --- |
-| Settings, `{{name}}` parameters, one-off runs, compute pools | Done | PR #9 (`JacobHaig/Features`) |
-| B1: a one-off run's definition outlives its update | Fixed | `JacobHaig/Features` |
-| B2: the dry run does not plan the way back | Fixed | `JacobHaig/Features` |
-| S6: a parameter name no SQL uses is accepted | Fixed | `JacobHaig/Features` |
-| S1: save order, crash safety, a bad saved file stops the server | Fixed | `feat/settings-hardening` |
-| S2: a failed swap restores the adjusted trigger | Fixed | `feat/settings-hardening` |
-| S3: a busy or continuous pipeline refuses a change (409) | Fixed: the change waits for the idle point | `feat/settings-hardening` |
-| S5: no version check on PUT and DELETE | Fixed: `If-Match`, 412 | `feat/settings-hardening` |
-| Settings fixtures, a fixture of a one-off run | Done | `feat/settings-hardening` |
-| Effective-settings record and hash per update | Done | `feat/settings-hardening` |
-| L1, L2, L3 | Fixed | `feat/settings-hardening` |
-| S4: parameters pasted as text | Open | Phase 1, item 1 |
-| Protect a table from a full refresh (`pipelines.reset.allowed`) | Done | `feat/peer-features`, stacked on PR #9 |
-| Operator state and unbounded-state warnings in `stream validate` | Done | `feat/peer-features` |
-| `stream render` | Done | `feat/peer-features` |
-| Dashboard levels, Overview, pipeline graph, nested routes, editor role | Proposed | Section 9 |
-| The check script times out on the engine suite | Fixed | `scripts/check.sh` |
+| Settings, `{{name}}` parameters, one-off runs, compute pools | On main | #9 |
+| B1, B2, S6 | On main | #9 |
+| S1, S2, S3, S5, L1, L2, L3, settings fixtures, settings record per update | On main | #21 |
+| Protected tables, operator-state warnings, `stream render` | On main | #11 |
+| Exact integer maths and `DECIMAL(p, s)` (direction review blockers 1 and 2) | On main; ADR-0026 is Proposed | #14 |
+| Dashboard levels and the Overview (IA phases 1 and 2) | On main | #15, #18 |
+| Pipeline and table graph styles, `table_kinds` (IA phases 3 and 4, G3) | On main | #12 |
+| The editor's role and discovery (IA phase 6, G4) | On main | #13 |
+| `stream settings`, `stream support-bundle`, `stream mcp` | On main | #16, #17, #19 |
+| The check script's engine timeout; a steady epochs timing test | On main | #20 |
+| S4: typed parameters; secret references; JSON Schema (Phase 1 items 1, 4, 6) | In progress | `feat/typed-parameters` |
+| Settings history, diff, rollback; named tokens and actors (Phase 1 items 2, 3) | In progress | `feat/settings-history` |
+| Timeouts, retry policy, webhooks, pool priority and visibility, maintenance windows (Phase 2) | In progress | `feat/ops-policies` |
+| Nested routes, pipeline tabs, G1, G2 (IA phase 5) | In progress | `feat/ui-routes` |
+| The editor opens every example's SQL | In progress | `feat/editor-sql` |
+| DECIMAL in Delta, exact JSON and CSV decimals, exact VAR and STDDEV | In progress | `feat/decimal-followups` |
+| State bounds: watermarks and state TTL (direction review blocker 7) | In progress | `feat/state-bounds` |
+| Backfills over parameter values (Phase 2 item 4) | Open | needs a design for one source per folder |
+| Environments, drift, roles, run-as (Phase 3) | Open | |
+| Compute on separate machines (Phase 4) | Open | with M8, M9 |
 
 ### What B1 and B2 now do
 
