@@ -27,6 +27,18 @@ type Options struct {
 	// Shared are the tables of the project's other pipelines, which this
 	// pipeline may read by their names.
 	Shared []Shared
+	// Bind binds the {{name}} and {{secret:name}} references of a file
+	// the draft generates, as the SQL project loader does when it builds
+	// the pipeline: the server gives it the pipeline's parameter values
+	// and the secrets its identity may read. It returns the text to plan,
+	// and whether that text holds a secret's value. The document keeps
+	// the references: a secret's value is never in it, nor in what the
+	// editor saves. Nil: the text is planned as it is.
+	Bind func(file, text string) (bound string, secret bool, err error)
+	// Mask puts <secret:name> in place of each secret value in a text,
+	// so that a draft that binds a secret has the definitions, and so the
+	// change decisions, of the pipeline the loader builds. Nil: no mask.
+	Mask func(string) string
 }
 
 // Shared is a table another pipeline of the project writes.
@@ -104,10 +116,30 @@ func (options Options) plan(name string, generated *SQL) (*plan.Pipeline, error)
 		pipeline.View(shared.Pipeline+"."+shared.Name, feed)
 		pipeline.View(catalog.DefaultCatalog+"."+shared.Pipeline+"."+shared.Name, feed)
 	}
+	secret := false
 	for _, file := range generated.Files {
-		pipeline.SQLFile(file.Name, file.Text)
+		text := file.Text
+		if options.Bind != nil {
+			bound, holds, err := options.Bind(file.Name, text)
+			if err != nil {
+				return nil, err
+			}
+			text, secret = bound, secret || holds
+		}
+		pipeline.SQLFile(file.Name, text)
 	}
-	return (&sqlproject.Pipeline{P: pipeline, Defaults: options.Defaults}).Plan()
+	logical, err := (&sqlproject.Pipeline{P: pipeline, Defaults: options.Defaults}).Plan()
+	if options.Mask == nil || !secret {
+		return logical, err
+	}
+	if err != nil {
+		if masked := options.Mask(err.Error()); masked != err.Error() {
+			return nil, errors.New(masked)
+		}
+		return nil, err
+	}
+	logical.Mask = options.Mask
+	return logical, nil
 }
 
 // CompileDraft compiles the single SQL file Save would write. Only sinks

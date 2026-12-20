@@ -257,12 +257,8 @@ func Load(o Options, specs []Spec) (*Project, error) {
 			continue
 		}
 		byName[s.Name] = true
-		values := maps.Clone(s.Parameters)
-		if values == nil {
-			values = map[string]string{}
-		}
-		values[PipelineNameParameter] = s.Name
-		bindings := Bindings{Values: values, Types: s.ParameterTypes, Secrets: scopedSecrets(o.Secrets, s)}
+		bindings := BindingsOf(s, o.Secrets)
+		values := bindings.Values
 		for _, path := range sp.Files {
 			raw, err := os.ReadFile(path)
 			if err != nil {

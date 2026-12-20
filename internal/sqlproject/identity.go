@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 
 	"github.com/uhstray-io/stream/config"
 	"github.com/uhstray-io/stream/internal/secrets"
@@ -13,6 +14,19 @@ import (
 // ErrLocationRefused is returned (wrapped) when a pipeline opens a
 // storage location that the identity it runs as may not use.
 var ErrLocationRefused = errors.New("the identity may not use this storage location")
+
+// BindingsOf returns what the references of a spec's SQL are bound to:
+// its parameters, {{pipeline.name}}, and the secrets of store that its
+// identity may read. The editor binds a draft with it, as Load binds the
+// files.
+func BindingsOf(spec Spec, store *secrets.Store) Bindings {
+	values := maps.Clone(spec.Parameters)
+	if values == nil {
+		values = map[string]string{}
+	}
+	values[PipelineNameParameter] = spec.Name
+	return Bindings{Values: values, Types: spec.ParameterTypes, Secrets: scopedSecrets(store, spec)}
+}
 
 // scopedSecrets is the secret store a spec's SQL binds with: the
 // project's store, limited to what the spec's identity may read.

@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"encoding/json"
 	"io/fs"
 	"net/http"
 	"os"
@@ -264,5 +265,113 @@ func TestSecretsNeverReachDisk(t *testing.T) {
 	}
 	if events == 0 {
 		t.Error("no event log file holds the masked error")
+	}
+}
+
+// TestEditorBindsSecretReferences opens, validates, compares and deploys
+// a pipeline whose SQL uses a secret reference. The editor shows the
+// reference and never the value; the server binds the value, with only
+// the secrets the pipeline's identity may read; the saved file keeps the
+// reference.
+func TestEditorBindsSecretReferences(t *testing.T) {
+	const allowed, refused = "api-value-1234", "admin-value-5678"
+	t.Setenv("STREAM_SECRET_API_TOKEN", allowed)
+	t.Setenv("STREAM_SECRET_ADMIN_TOKEN", refused)
+	const sql = "CREATE MATERIALIZED VIEW big_orders AS SELECT id, amount FROM read_files('landing/', format => 'json') " +
+		"WHERE {{secret:api_token}} <> 'x' AND amount > 500;\n"
+	dir := settingsProject(t, map[string]string{
+		"stream.yaml": "log: { level: error }\nidentities:\n  reader: { secrets: [api_*], storage: [./landing] }\n" +
+			"defaults: { trigger: manual, run_as: reader }\npipelines:\n  - name: shop\n    sql: shop\n",
+		"shop/shop.sql":  sql,
+		"landing/1.json": "{\"id\":1,\"amount\":900}\n{\"id\":2,\"amount\":100}\n",
+	})
+	srv, base, _ := serveProject(t, dir)
+	if err := srv.Service().RunNow("shop"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the first update", func() bool {
+		updates := srv.Recorder().Updates("shop", 0, 1)
+		return len(updates) == 1 && updates[0].Ended != nil
+	})
+
+	status, body := (&client{t: t, base: base}).do("GET", "/api/editor/document/shop", nil)
+	if status != http.StatusOK || !strings.Contains(string(body), "{{secret:api_token}}") || strings.Contains(string(body), allowed) {
+		t.Fatalf("open: %d %s", status, body)
+	}
+	document, steps := openEditorDocument(t, base, "shop")
+	revision := document["revision"].(string)
+	delete(document, "revision")
+	delete(document, "path")
+	statement := slices.IndexFunc(steps, func(step editorStep) bool { return strings.Contains(step.Fields["statement"], "{{secret:api_token}}") })
+	if statement < 0 {
+		t.Fatalf("no step holds the reference: %+v", steps)
+	}
+	fields := document["nodes"].([]any)[statement].(map[string]any)["fields"].(map[string]any)
+
+	post := func(path string, out any) int {
+		t.Helper()
+		response := postEditor(t, base, path, map[string]any{"base_revision": revision, "document": document})
+		defer response.Body.Close()
+		var raw json.RawMessage
+		if err := json.NewDecoder(response.Body).Decode(&raw); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), allowed) || strings.Contains(string(raw), refused) {
+			t.Errorf("%s answers with a secret value: %s", path, raw)
+		}
+		if out != nil {
+			if err := json.Unmarshal(raw, out); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return response.StatusCode
+	}
+	var validated struct {
+		Problems []struct{ Severity, Message string }
+	}
+	if status := post("/api/editor/validate", &validated); status != http.StatusOK || slices.ContainsFunc(validated.Problems,
+		func(problem struct{ Severity, Message string }) bool { return problem.Severity == "error" }) {
+		t.Fatalf("validate: %d %+v", status, validated.Problems)
+	}
+	// The draft as it runs is the deployed pipeline: the masked
+	// definitions match, so no table changes.
+	var compared struct {
+		Changes []struct{ Table, Decision string }
+	}
+	if status := post("/api/editor/changes", &compared); status != http.StatusOK || len(compared.Changes) != 1 || compared.Changes[0].Decision != "unchanged" {
+		t.Fatalf("changes: %d %+v", status, compared.Changes)
+	}
+
+	// A secret outside the identity's scope is refused, and its value
+	// never shows.
+	fields["statement"] = strings.Replace(fields["statement"].(string), "{{secret:api_token}}", "{{secret:admin_token}}", 1)
+	validated.Problems = nil
+	post("/api/editor/validate", &validated)
+	if !slices.ContainsFunc(validated.Problems, func(problem struct{ Severity, Message string }) bool {
+		return strings.Contains(problem.Message, "identity reader")
+	}) {
+		t.Errorf("validate a secret out of scope: %+v", validated.Problems)
+	}
+	var failed deployment
+	if status := post("/api/editor/deploy", &failed); status == http.StatusOK || !strings.Contains(failed.Error, "identity reader") {
+		t.Errorf("deploy a secret out of scope: %d %+v", status, failed)
+	}
+
+	// Deploy a change: the server binds the value, the file keeps the
+	// reference.
+	fields["statement"] = strings.Replace(strings.Replace(fields["statement"].(string), "{{secret:admin_token}}", "{{secret:api_token}}", 1),
+		"amount > 500", "amount > 50", 1)
+	result := deployDraft(t, base, revision, document, http.StatusOK)
+	update := deployedUpdateOf(t, srv.Recorder(), "shop", result)
+	if update.State != observe.UpdateCompleted || update.RunAs != "reader" {
+		t.Fatalf("deployed update: %+v", update)
+	}
+	written, err := os.ReadFile(filepath.Join(dir, "shop", "shop.sql"))
+	if err != nil || !strings.Contains(string(written), "{{secret:api_token}}") || strings.Contains(string(written), allowed) ||
+		!strings.Contains(string(written), "amount > 50") {
+		t.Fatalf("the saved SQL:\n%s\n%v", written, err)
+	}
+	if rows := rowsOf(t, dir, "big_orders"); rows != 2 {
+		t.Fatalf("big_orders has %d rows, want 2", rows)
 	}
 }

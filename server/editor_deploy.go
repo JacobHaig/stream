@@ -123,7 +123,13 @@ func (srv *Server) handleEditorDeploy(writer http.ResponseWriter, request *http.
 			if err != nil {
 				return nil, "", err
 			}
-			if definition.Src[0] != sql {
+			// The definition holds the SQL with its references bound;
+			// the draft holds them as written.
+			bound, err := sqlproject.Expand(name+".sql", sql, sqlproject.BindingsOf(spec, srv.cfg.secrets))
+			if err != nil {
+				return nil, "", err
+			}
+			if definition.Src[0] != bound.SQL {
 				return nil, "", editor.ErrChanged
 			}
 			return definition, revision.Revision, nil
