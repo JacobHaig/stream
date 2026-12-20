@@ -51,6 +51,12 @@ func TestExamplesRoundTrip(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// The Kafka example names a connection profile that its
+			// program sets. Compiling it does not dial the broker.
+			if entry.Name() == "kafka-raw-first" {
+				t.Setenv("STREAM_KAFKA_DEMO_BROKERS", "kafka.invalid:9092")
+				t.Setenv("STREAM_KAFKA_DEMO_TLS", "false")
+			}
 			// Sources name their folders relative to the example.
 			t.Chdir(project)
 			pipelines = sqlFolders(t, project)
