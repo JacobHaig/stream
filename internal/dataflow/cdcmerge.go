@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/zset"
@@ -113,11 +114,12 @@ func (stage *cdcMerge[T, K, O]) versionOf(events []scd2Event[T], index int, fold
 }
 
 // fromLastDelete returns the events from the last delete on (all of them
-// when there is none): what an SCD type 1 table keeps.
+// when there is none): what an SCD type 1 table keeps. The events before
+// the delete are copied out, so that their memory is let go.
 func fromLastDelete[T any](events []scd2Event[T]) []scd2Event[T] {
 	for index := len(events) - 1; index > 0; index-- {
 		if events[index].Delete {
-			return events[index:]
+			return slices.Clone(events[index:])
 		}
 	}
 	return events
@@ -138,7 +140,15 @@ func (stage *cdcMerge[T, K, O]) step(in zset.Batch[T]) (zset.Batch[O], error) {
 		if len(fresh) == 0 {
 			continue
 		}
-		merged := mergeEvents(old.events, fresh)
+		var merged []scd2Event[T]
+		if count := len(old.events); count > 0 && fresh[0].Seq > old.events[count-1].Seq {
+			// In order: append in place, so that a key's events grow at
+			// an amortized cost. The old events stay as they are below
+			// their length, which is all the step reads of them.
+			merged = append(old.events, fresh...)
+		} else {
+			merged = mergeEvents(old.events, fresh)
+		}
 		var next mergeKey[T]
 		if stage.history {
 			next, out = stage.stepHistory(out, old, merged, fresh)
