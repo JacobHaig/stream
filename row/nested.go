@@ -33,7 +33,7 @@ const MaxNestedDepth = 64
 const maxNestedCount = 1 << 31
 
 // Nested reports whether k is an array, struct or map kind.
-func (k Kind) Nested() bool { return k == KindArray || k == KindStruct || k == KindMap }
+func (kind Kind) Nested() bool { return kind == KindArray || kind == KindStruct || kind == KindMap }
 
 // Field is one field of a struct value: a name and a value.
 type Field struct {
@@ -121,49 +121,49 @@ func uvarint(text string) (uint64, int) {
 	return 0, 0
 }
 
-func (v Value) mustBeNested(kind Kind) {
-	if v.kind != kind {
-		panic("row: " + kind.String() + " accessor called on " + v.kind.String() + " value")
+func (value Value) mustBeNested(kind Kind) {
+	if value.kind != kind {
+		panic("row: " + kind.String() + " accessor called on " + value.kind.String() + " value")
 	}
 }
 
 // Len returns the number of elements of an Array, of fields of a Struct or
 // of entries of a Map. It panics for other kinds.
-func (v Value) Len() int {
-	if !v.kind.Nested() {
-		panic("row: Len called on " + v.kind.String() + " value")
+func (value Value) Len() int {
+	if !value.kind.Nested() {
+		panic("row: Len called on " + value.kind.String() + " value")
 	}
-	count, _ := parts(v.s)
+	count, _ := parts(value.s)
 	return count
 }
 
-// Element returns element i of an Array, from 0. It panics for other kinds
-// and for i out of range.
-func (v Value) Element(i int) Value {
-	v.mustBeNested(KindArray)
-	count, items := parts(v.s)
-	if i < 0 || i >= count {
-		panic(fmt.Sprintf("row: element %d of an array of %d", i, count))
+// Element returns element index of an Array, from 0. It panics for other kinds
+// and for index out of range.
+func (value Value) Element(index int) Value {
+	value.mustBeNested(KindArray)
+	count, items := parts(value.s)
+	if index < 0 || index >= count {
+		panic(fmt.Sprintf("row: element %d of an array of %d", index, count))
 	}
-	return items.Get(i)
+	return items.Get(index)
 }
 
-// FieldAt returns the name and the value of field i of a Struct. It panics
-// for other kinds and for i out of range.
-func (v Value) FieldAt(i int) (string, Value) {
-	v.mustBeNested(KindStruct)
-	count, items := parts(v.s)
-	if i < 0 || i >= count {
-		panic(fmt.Sprintf("row: field %d of a struct of %d", i, count))
+// FieldAt returns the name and the value of field index of a Struct. It panics
+// for other kinds and for index out of range.
+func (value Value) FieldAt(index int) (string, Value) {
+	value.mustBeNested(KindStruct)
+	count, items := parts(value.s)
+	if index < 0 || index >= count {
+		panic(fmt.Sprintf("row: field %d of a struct of %d", index, count))
 	}
-	return items.Get(2 * i).s, items.Get(2*i + 1)
+	return items.Get(2 * index).s, items.Get(2*index + 1)
 }
 
 // Field returns the value of the field of a Struct with exactly this name,
 // and false when it has none. It panics for other kinds.
-func (v Value) Field(name string) (Value, bool) {
-	v.mustBeNested(KindStruct)
-	count, items := parts(v.s)
+func (value Value) Field(name string) (Value, bool) {
+	value.mustBeNested(KindStruct)
+	count, items := parts(value.s)
 	for index := range count {
 		if items.Get(2*index).s == name {
 			return items.Get(2*index + 1), true
@@ -172,22 +172,22 @@ func (v Value) Field(name string) (Value, bool) {
 	return Value{}, false
 }
 
-// EntryAt returns entry i of a Map, in key order. It panics for other kinds
-// and for i out of range.
-func (v Value) EntryAt(i int) (key, value Value) {
-	v.mustBeNested(KindMap)
-	count, items := parts(v.s)
-	if i < 0 || i >= count {
-		panic(fmt.Sprintf("row: entry %d of a map of %d", i, count))
+// EntryAt returns entry index of a Map, in key order. It panics for other kinds
+// and for index out of range.
+func (nested Value) EntryAt(index int) (key, value Value) {
+	nested.mustBeNested(KindMap)
+	count, items := parts(nested.s)
+	if index < 0 || index >= count {
+		panic(fmt.Sprintf("row: entry %d of a map of %d", index, count))
 	}
-	return items.Get(2 * i), items.Get(2*i + 1)
+	return items.Get(2 * index), items.Get(2*index + 1)
 }
 
 // Lookup returns the value of a Map for key, and false when the map has no
 // entry whose key Compare finds equal to it. It panics for other kinds.
-func (v Value) Lookup(key Value) (Value, bool) {
-	v.mustBeNested(KindMap)
-	count, items := parts(v.s)
+func (value Value) Lookup(key Value) (Value, bool) {
+	value.mustBeNested(KindMap)
+	count, items := parts(value.s)
 	low, high := 0, count
 	for low < high {
 		middle := (low + high) / 2
@@ -205,11 +205,11 @@ func (v Value) Lookup(key Value) (Value, bool) {
 
 // NestedPayload returns the bytes an Array, Struct or Map value is stored
 // as in an encoded row, without a copy. It panics for other kinds.
-func (v Value) NestedPayload() string {
-	if !v.kind.Nested() {
-		panic("row: NestedPayload called on " + v.kind.String() + " value")
+func (value Value) NestedPayload() string {
+	if !value.kind.Nested() {
+		panic("row: NestedPayload called on " + value.kind.String() + " value")
 	}
-	return v.s
+	return value.s
 }
 
 // NestedFromPayload returns the value of a nested kind stored as payload,

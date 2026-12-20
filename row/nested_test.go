@@ -87,13 +87,13 @@ func TestNestedAccessors(t *testing.T) {
 	if record.Len() != 3 {
 		t.Fatalf("struct len %d", record.Len())
 	}
-	if value, ok := record.Field("tags"); !ok || value != Array(String("a")) {
-		t.Fatalf("field tags: %v %v", value, ok)
+	if value, found := record.Field("tags"); !found || value != Array(String("a")) {
+		t.Fatalf("field tags: %v %v", value, found)
 	}
-	if value, ok := record.Field("note"); !ok || !value.IsNull() {
-		t.Fatalf("a NULL last field: %v %v", value, ok)
+	if value, found := record.Field("note"); !found || !value.IsNull() {
+		t.Fatalf("a NULL last field: %v %v", value, found)
 	}
-	if _, ok := record.Field("nope"); ok {
+	if _, found := record.Field("nope"); found {
 		t.Fatal("a missing field was found")
 	}
 	if name, value := record.FieldAt(0); name != "id" || value != Int(7) {
@@ -113,10 +113,10 @@ func TestNestedAccessors(t *testing.T) {
 	if key, value := first.EntryAt(0); key != String("a") || value != Int(1) {
 		t.Fatalf("entry 0: %v %v", key, value)
 	}
-	if value, ok := first.Lookup(String("b")); !ok || value != Int(2) {
-		t.Fatalf("lookup b: %v %v", value, ok)
+	if value, found := first.Lookup(String("b")); !found || value != Int(2) {
+		t.Fatalf("lookup b: %v %v", value, found)
 	}
-	if _, ok := first.Lookup(String("c")); ok {
+	if _, found := first.Lookup(String("c")); found {
 		t.Fatal("a missing key was found")
 	}
 	if got := first.String(); got != `{"a":1,"b":2}` {

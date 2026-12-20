@@ -156,10 +156,10 @@ func ParseDDL(text string) (Type, error) {
 
 // typeReader reads a type from text, and keeps the first error.
 type typeReader struct {
-	text string
-	at   int
-	sql  bool // SQL names (ParseDDL), not kind names (ParseType)
-	err  error
+	text   string
+	offset int
+	sql    bool // SQL names (ParseDDL), not kind names (ParseType)
+	err    error
 }
 
 func (reader *typeReader) fail(format string, args ...any) {
@@ -169,23 +169,23 @@ func (reader *typeReader) fail(format string, args ...any) {
 }
 
 func (reader *typeReader) space() {
-	for reader.at < len(reader.text) && unicode.IsSpace(rune(reader.text[reader.at])) {
-		reader.at++
+	for reader.offset < len(reader.text) && unicode.IsSpace(rune(reader.text[reader.offset])) {
+		reader.offset++
 	}
 }
 
 // peek returns the next character after spaces, or 0 at the end.
 func (reader *typeReader) peek() byte {
 	reader.space()
-	if reader.at >= len(reader.text) {
+	if reader.offset >= len(reader.text) {
 		return 0
 	}
-	return reader.text[reader.at]
+	return reader.text[reader.offset]
 }
 
 func (reader *typeReader) accept(char byte) bool {
 	if reader.peek() == char {
-		reader.at++
+		reader.offset++
 		return true
 	}
 	return false
@@ -199,10 +199,10 @@ func (reader *typeReader) expect(char byte) {
 
 // where describes the place the reader is at, for errors.
 func (reader *typeReader) where() string {
-	if reader.at >= len(reader.text) {
+	if reader.offset >= len(reader.text) {
 		return "the end"
 	}
-	rest := reader.text[reader.at:]
+	rest := reader.text[reader.offset:]
 	if len(rest) > 20 {
 		rest = rest[:20] + "..."
 	}
@@ -218,15 +218,15 @@ func (reader *typeReader) end() {
 // word reads a plain word, or "" when there is none.
 func (reader *typeReader) word() string {
 	reader.space()
-	start := reader.at
-	for reader.at < len(reader.text) {
-		char := rune(reader.text[reader.at])
+	start := reader.offset
+	for reader.offset < len(reader.text) {
+		char := rune(reader.text[reader.offset])
 		if char != '_' && !unicode.IsLetter(char) && !unicode.IsDigit(char) && char < 0x80 {
 			break
 		}
-		reader.at++
+		reader.offset++
 	}
-	return reader.text[start:reader.at]
+	return reader.text[start:reader.offset]
 }
 
 // name reads a field name: a word, or text in backquotes, where two
@@ -240,16 +240,16 @@ func (reader *typeReader) name() string {
 		return name
 	}
 	var name strings.Builder
-	for reader.at < len(reader.text) {
-		char := reader.text[reader.at]
-		reader.at++
+	for reader.offset < len(reader.text) {
+		char := reader.text[reader.offset]
+		reader.offset++
 		if char != '`' {
 			name.WriteByte(char)
 			continue
 		}
-		if reader.at < len(reader.text) && reader.text[reader.at] == '`' {
+		if reader.offset < len(reader.text) && reader.text[reader.offset] == '`' {
 			name.WriteByte('`')
-			reader.at++
+			reader.offset++
 			continue
 		}
 		if name.Len() == 0 {
