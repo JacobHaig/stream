@@ -69,6 +69,7 @@ func (distinct *DistinctNode[T, K]) StateExpired() int64 { return distinct.expir
 type joinExpiry[L, R any] struct {
 	test    func() (left func(L) bool, right func(R) bool)
 	dropped int64
+	epochs  int // since the state went on disk, for sweepDue
 }
 
 // ExpireWith gives the join a watermark test over the rows of each side;
@@ -97,7 +98,7 @@ func (join *JoinNode[L, R, K, O]) StateExpired() int64 { return join.expiry.drop
 // with the last row it matches. The rows of both sides are chosen before
 // either side drops any.
 func (join *JoinNode[L, R, K, O]) dropExpired() {
-	if join.expiry.test == nil {
+	if join.expiry.test == nil || !join.sweepDue() {
 		return
 	}
 	leftTest, rightTest := join.expiry.test()
@@ -128,24 +129,27 @@ func (join *JoinNode[L, R, K, O]) dropExpired() {
 	join.expiry.dropped += int64(len(leftRows) + len(rightRows))
 }
 
-// expiredRows returns the rows of an index in memory that test accepts,
-// with their keys. A row's weight is as the index holds it.
+// expiredRows returns the rows of an index that test accepts, with their
+// keys. A row's weight is as the index holds it.
 func expiredRows[K, T comparable](rows keyIndex[K, T], test func(T) bool) ([]K, zset.Batch[T]) {
-	mapped, ok := rows.(index[K, T])
-	if !ok {
-		return nil, nil
+	return rows.matching(test)
+}
+
+// diskSweepEvery is how many epochs a join whose state is on disk lets
+// pass between two looks for rows to drop. A look reads every run of the
+// join's spines, so it is not done every epoch; when it is done does not
+// change any output, as dropping a row never does.
+const diskSweepEvery = 16
+
+// sweepDue reports whether the join looks for rows to drop this epoch.
+func (join *JoinNode[L, R, K, O]) sweepDue() bool {
+	_, leftOnDisk := join.left.(*spineIndex[K, L])
+	_, rightOnDisk := join.right.(*spineIndex[K, R])
+	if !leftOnDisk && !rightOnDisk {
+		return true
 	}
-	var keys []K
-	var found zset.Batch[T]
-	for key, held := range mapped {
-		for _, change := range held.rows {
-			if change.Weight != 0 && test(change.Row) {
-				keys = append(keys, key)
-				found = append(found, change)
-			}
-		}
-	}
-	return keys, found
+	join.expiry.epochs++
+	return join.expiry.epochs%diskSweepEvery == 0
 }
 
 // withoutKeptPartners returns the rows of one side, with their keys, less

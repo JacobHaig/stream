@@ -3,6 +3,7 @@ package dataflow
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"unsafe"
 
 	"github.com/uhstray-io/stream/internal/spine"
@@ -301,6 +302,42 @@ func (backend *spineIndex[K, T]) load(key K) *diskBag[T] {
 	}
 	backend.keep(key, bag)
 	return bag
+}
+
+// matching implements keyIndex: it reads every entry of the spine, write
+// buffer and runs. An entry is decoded from the spine's memory for the
+// test, and once more from a copy when the test accepts it, as the
+// spine's memory is good only until the scan moves on.
+func (backend *spineIndex[K, T]) matching(test func(T) bool) ([]K, zset.Batch[T]) {
+	var keys []K
+	var found zset.Batch[T]
+	for entry, err := range backend.store.ScanAll() {
+		if err != nil {
+			backend.fail(err)
+			return nil, nil
+		}
+		value, err := backend.rowCodec.decode(entry.Row)
+		if err != nil {
+			backend.fail(fmt.Errorf("spine state of a key: %w", err))
+			return nil, nil
+		}
+		if !test(value) {
+			continue
+		}
+		value, err = backend.rowCodec.decode(strings.Clone(entry.Row))
+		if err != nil {
+			backend.fail(fmt.Errorf("spine state of a key: %w", err))
+			return nil, nil
+		}
+		key, err := backend.keyCodec.decode(strings.Clone(entry.Key))
+		if err != nil {
+			backend.fail(fmt.Errorf("spine key: %w", err))
+			return nil, nil
+		}
+		keys = append(keys, key)
+		found = append(found, zset.Change[T]{Row: value, Weight: entry.Weight})
+	}
+	return keys, found
 }
 
 // rows implements keyIndex.

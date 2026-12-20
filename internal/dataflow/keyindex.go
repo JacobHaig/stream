@@ -49,6 +49,9 @@ type keyIndex[K, T comparable] interface {
 	err() error
 	// close releases what the index holds open. A map holds nothing.
 	close() error
+	// matching returns the rows that test accepts, with their keys and
+	// their weights, for a watermark to drop. A spine reads every run.
+	matching(test func(T) bool) ([]K, zset.Batch[T])
 }
 
 // index implements keyIndex with a Go map. These are the methods of the
@@ -63,3 +66,17 @@ func (mapped index[K, T]) keyCount() int { return len(mapped) }
 func (mapped index[K, T]) err() error { return nil }
 
 func (mapped index[K, T]) close() error { return nil }
+
+func (mapped index[K, T]) matching(test func(T) bool) ([]K, zset.Batch[T]) {
+	var keys []K
+	var found zset.Batch[T]
+	for key, held := range mapped {
+		for _, change := range held.rows {
+			if change.Weight != 0 && test(change.Row) {
+				keys = append(keys, key)
+				found = append(found, change)
+			}
+		}
+	}
+	return keys, found
+}

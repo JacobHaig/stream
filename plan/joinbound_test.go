@@ -216,3 +216,45 @@ func TestOuterJoinTakesNoBoundFromWhere(t *testing.T) {
 		t.Errorf("the join's state is %+v, want it unbounded", states)
 	}
 }
+
+// TestWatermarkBoundsJoinsOnDisk runs an inner and a full join with their
+// state on disk: they drop the rows the watermark has passed as the
+// in-memory joins do, now and then rather than every epoch, and give the
+// same rows.
+func TestWatermarkBoundsJoinsOnDisk(t *testing.T) {
+	for _, joining := range []boundedJoin{{"inner", InnerJoin, true}, {"full", FullJoin, true}, {"left in the same minute", LeftJoin, false}} {
+		t.Run(joining.name, func(t *testing.T) {
+			prog, orderSource, paymentSource := joining.pipeline(t)
+			run := newRunner(t, prog)
+			if err := run.g.UseSpine(t.TempDir(), 64<<20); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { run.g.Close() })
+			random := rand.New(rand.NewPCG(25, 26))
+			var expired int64
+			largest := 0
+			for epoch := range 240 {
+				run.mustStep(boundedJoinBatch(orderSource, paymentSource, random, epoch))
+				for _, node := range run.g.Nodes() {
+					expired += run.last.Stats(node.ID()).State.Expired
+				}
+				if epoch > 100 {
+					largest = max(largest, stateOf(run.g, "join")+stateOf(run.g, "full_join")+stateOf(run.g, "left_join"))
+				}
+			}
+			t.Logf("largest %d keys after the first 100 epochs, %d rows dropped", largest, expired)
+			if run.g.SpineStats().Adds == 0 {
+				t.Fatal("the join did not keep its state on disk")
+			}
+			if expired == 0 {
+				t.Fatal("the join on disk dropped no rows")
+			}
+			if largest > 600 {
+				t.Errorf("the join on disk held up to %d keys, want it bounded", largest)
+			}
+			if got, want := run.rows("joined"), joining.recompute(run.state["orders"], run.state["payments"]); !slices.Equal(got, want) {
+				t.Fatalf("the join on disk differs from a full recompute (%d rows, want %d)", len(got), len(want))
+			}
+		})
+	}
+}
