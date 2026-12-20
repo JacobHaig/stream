@@ -245,7 +245,7 @@ var unsupported = func() map[string]string {
 			m[n] = hint
 		}
 	}
-	add("event-time windows and watermarks are planned but not built",
+	add("time windows are not supported yet: group by date_trunc of the time column, and bound the state with a watermark (WATERMARK FOR)",
 		"window", "session_window", "window_time")
 	add("window functions (OVER ...) are not supported yet",
 		"row_number", "rank", "dense_rank", "percent_rank", "cume_dist", "ntile",

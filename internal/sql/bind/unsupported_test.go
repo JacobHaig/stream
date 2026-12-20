@@ -29,7 +29,7 @@ func TestUnsupportedSQL(t *testing.T) {
 		{"SELECT a, count(*) FROM t GROUP BY GROUPING SETS ((a), ())", "GROUPING SETS is not supported", "write one GROUP BY per grouping and UNION ALL the results"},
 
 		// Functions.
-		{"SELECT window(ts, '5 minutes'), count(*) FROM t GROUP BY 1", "function window is not supported", "event-time windows and watermarks are planned but not built"},
+		{"SELECT window(ts, '5 minutes'), count(*) FROM t GROUP BY 1", "function window is not supported", "time windows are not supported yet: group by date_trunc of the time column, and bound the state with a watermark (WATERMARK FOR)"},
 		{"SELECT explode(xs) FROM t", "function explode is not supported", "generator functions are not supported yet"},
 		{"SELECT collect_list(a) FROM t", "function collect_list is not supported", "arrays, maps and structs are not supported yet"},
 		{"SELECT approx_count_distinct(a) FROM t", "function approx_count_distinct is not supported", "use count(DISTINCT x) for an exact count"},
