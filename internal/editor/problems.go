@@ -143,7 +143,7 @@ func andList(names []string) string {
 // make clear which side it means.
 func joinSide(join *Node, column string, result *Result, inputs []string) string {
 	dot := strings.LastIndexByte(column, '.')
-	aliases := []string{join.Field("left_alias"), join.Field("right_alias")}
+	aliases := []string{join.alias("left_alias"), join.alias("right_alias")}
 	if dot < 0 || len(inputs) != 2 || aliases[0] == "" || aliases[1] == "" {
 		return ""
 	}

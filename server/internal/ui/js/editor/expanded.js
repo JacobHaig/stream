@@ -11,7 +11,18 @@ export function inputColumns(node, result, feeders) {
   if (node.kind !== 'join') return result?.nodes[node.id]?.input_columns || [];
   return kindOf(node.kind).inputs.flatMap(port =>
     (result?.nodes[feeders[port.name]?.id]?.columns || []).map(column =>
-      ({ ...column, alias: port.name + '_rows' })));
+      ({ ...column, side: port.name, alias: sideName(node, port, feeders) })));
+}
+
+// sideName is the name a join's condition uses for one input: the name the
+// join gives it, or else the name of the table it reads. A step that is not
+// a table has no name of its own, so its columns are not qualified. A join
+// saved before a side could be left without a name has no such field, and
+// named its inputs left_rows and right_rows.
+export function sideName(node, port, feeders) {
+  const field = port.name + '_alias';
+  if (!(field in node.fields)) return port.name + '_rows';
+  return node.fields[field].trim() || feeders[port.name]?.table || '';
 }
 
 export function expandField({ host, doc, node, spec, feeders, columns, input, guide, onClose }) {
@@ -32,7 +43,7 @@ export function expandField({ host, doc, node, spec, feeders, columns, input, gu
   note.setAttribute('role', 'status');
   const tools = row.querySelector('.ed-insert');
   tools.prepend(...fieldHistory(editor, changed, completion));
-  const library = references(kind, spec, feeders, columns, completion);
+  const library = references(step, kind, spec, feeders, columns, completion);
   const title = h('h3', { id: 'ed-expanded-title' }, spec.label);
   const context = step.kind === 'join' ? (step.fields.kind || 'inner') + ' join' : kind.label;
   const dialog = h('dialog', { class: 'modal ed-expanded', 'aria-labelledby': title.id },
@@ -187,7 +198,7 @@ function fieldHistory(editor, changed, completion) {
 }
 
 // Keep the input names visible even when the expression contains an error.
-function references(kind, spec, feeders, columns, completion) {
+function references(step, kind, spec, feeders, columns, completion) {
   const functions = functionsFor(spec);
   let group = spec.type === 'aggregates' && functions.length ? 'functions' : 'columns';
   const toggle = functions.length ? segmented([
@@ -219,11 +230,12 @@ function references(kind, spec, feeders, columns, completion) {
     hint.textContent = '';
     list.replaceChildren();
     for (const port of group === 'columns' ? kind.inputs : []) {
-      const alias = kind.name === 'join' ? port.name + '_rows' : '';
+      const joined = kind.name === 'join';
+      const alias = joined ? sideName(step, port, feeders) : '';
       const feeder = feeders[port.name];
-      const entries = columns.filter(column => (!alias || column.alias === alias) && matches(columnName(column)));
+      const entries = columns.filter(column => (!joined || column.side === port.name) && matches(columnName(column)));
       if (!entries.length && query) continue;
-      list.append(h('b', null, [alias || 'Columns', feeder?.label].filter(Boolean).join(' · ')));
+      list.append(h('b', null, [alias || (joined ? port.label : 'Columns'), feeder?.label].filter(Boolean).join(' · ')));
       if (!entries.length) list.append(h('span', null, feeder ? 'Waiting for columns…' : 'Connect this input in Step settings.'));
       for (const column of entries) {
         list.append(h('button', { type: 'button', title: columnName(column),

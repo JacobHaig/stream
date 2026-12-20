@@ -407,6 +407,8 @@ func init() {
 				switch {
 				case node.Field(field) != "":
 					named = joinText(plain(" AS "), identField(node, field))
+				case node.alias(field) != "":
+					named = plain(" AS " + ast.QuoteIdent(node.alias(field)))
 				case rel.name != "":
 					named = plain(" AS " + ast.QuoteIdent(rel.name))
 				}

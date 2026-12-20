@@ -77,6 +77,17 @@ func (node *Node) Field(name string) string {
 	return strings.TrimSpace(node.Fields[name])
 }
 
+// alias is the name a join gives one of its inputs, or "" when the join
+// uses the name of the table it reads. A join saved before a side could be
+// left without a name has no such field, and named its inputs left_rows
+// and right_rows.
+func (node *Node) alias(field string) string {
+	if _, set := node.Fields[field]; !set {
+		return strings.TrimSuffix(field, "_alias") + "_rows"
+	}
+	return node.Field(field)
+}
+
 // Lookup returns the node with this nodeID, or nil.
 func (document *Document) Lookup(nodeID string) *Node {
 	for _, node := range document.Nodes {

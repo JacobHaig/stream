@@ -325,7 +325,7 @@ func (document *Document) Generate(mode Mode, only map[string]bool) (*SQL, error
 			// as one flat chain, a JOIN b ON ... JOIN c ON ..., and any
 			// other step adds its clauses to it.
 			readsJoin := false
-			if len(inputs) > 0 && kind.Group != GroupSink && (node.Kind != "join" || node.Field("left_alias") == "") {
+			if len(inputs) > 0 && kind.Group != GroupSink && (node.Kind != "join" || node.alias("left_alias") == "") {
 				if left, known := folded[wired[nodeID][0]]; known {
 					inputs[0], readsJoin = left, true
 				}
@@ -344,7 +344,7 @@ func (document *Document) Generate(mode Mode, only map[string]bool) (*SQL, error
 			}
 			emit.write(" AS\n")
 			built := kind.Build(node, inputs)
-			if readsJoin || node.Kind == "join" && (node.Field("left_alias") == "" || node.Field("right_alias") == "") {
+			if readsJoin || node.Kind == "join" && (node.alias("left_alias") == "" || node.alias("right_alias") == "") {
 				folded[nodeID] = built
 			}
 			emit.relation(built, "")

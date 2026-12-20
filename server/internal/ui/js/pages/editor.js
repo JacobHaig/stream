@@ -9,7 +9,7 @@
 import { h, clear, debounce } from '../util.js';
 import * as api from '../api.js';
 import { confirmDialog, highlightSQL, icon, toast } from '../components.js';
-import { NODE_WIDTH, NODE_HEIGHT, setCatalog, kinds, nodeById, kindOf, editable, summary } from '../editor/model.js';
+import { NODE_WIDTH, NODE_HEIGHT, setCatalog, kinds, nodeById, kindOf, editable, summary, tableName } from '../editor/model.js';
 import { sourcePicker, tableInventory } from '../editor/sources.js';
 import { attachLibrary } from '../editor/library.js';
 import { commands } from '../editor/commands.js';
@@ -278,11 +278,15 @@ export async function mount(ctx) {
     onDelete(id) { canvas.select(id); canvas.deleteSelected(); },
     onEscape: returnToStep,
     onConnect(port) { openCommands('input', port); },
-    // wiredTo names, per input port, the step wired to it.
+    // wiredTo names, per input port, the step wired to it, and the name
+    // of the table it is when SQL can name it: an output, or a table
+    // read by name.
     wiredTo(id) {
       const named = {};
       for (const edge of canvas.state.doc.edges) {
-        if (edge.to === id) named[edge.to_port] = { id: edge.from, label: stepName(nodeById(canvas.state.doc, edge.from)) };
+        if (edge.to !== id) continue;
+        const from = nodeById(canvas.state.doc, edge.from);
+        named[edge.to_port] = { id: edge.from, label: stepName(from), table: tableName(from) };
       }
       return named;
     },

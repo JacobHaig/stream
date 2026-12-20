@@ -8,9 +8,9 @@
 import { h, clear } from '../util.js';
 import * as api from '../api.js';
 import { field as fieldRowOf, exprInput, emptyState, typeTag, icon } from '../components.js';
-import { kindOf, editable, projectRoot } from './model.js';
+import { kindOf, editable, projectRoot, expectationRules } from './model.js';
 import { attachCompletion, columnName } from './completion.js';
-import { expandField, inputColumns } from './expanded.js';
+import { expandField, inputColumns, sideName } from './expanded.js';
 
 export function createPanel(host, handlers) {
   let node = null;
@@ -159,8 +159,8 @@ export function createPanel(host, handlers) {
           feeder && !source?.columns?.length ? h('span', { class: 'ed-over' },
             source?.state === 'error' || source?.state === 'blocked'
               ? 'Check this input to unlock its columns.' : 'Waiting for columns…') : null,
-          joined && feeder ? h('b', null, port.name + '_rows') : null,
-          joined ? columnList(columns.filter(column => column.alias === port.name + '_rows'), target) : null);
+          joined && feeder && sideName(node, port, wiredTo) ? h('b', null, sideName(node, port, wiredTo)) : null,
+          joined ? columnList(columns.filter(column => column.side === port.name), target) : null);
       }),
       guidance[node.kind] ? h('span', { class: 'ed-over' }, guidance[node.kind]) : null,
       !joined && columns.length ? h('div', { class: 'ed-columns-label' }, `Columns in (${columns.length})`) : null,
@@ -238,7 +238,7 @@ export function createPanel(host, handlers) {
     row.querySelector('label').htmlFor = input.id;
     input.required = spec.required;
     if (isCode(spec)) {
-      if (spec.type === 'projections') input.rows = 4;
+      input.rows = codeRows[spec.type] || input.rows;
       const completion = attachCompletion(row, input, spec, columns);
       const expand = h('button', { class: 'btn sm ed-expand', type: 'button', 'aria-haspopup': 'dialog',
         'aria-label': 'Expand ' + spec.label, onclick: () => {
@@ -279,6 +279,14 @@ export function createPanel(host, handlers) {
       }
       editors.set(spec.name, { update: updateCode, insert: completion.insert });
       updateCode(found);
+      if (spec.type === 'expectations') {
+        const list = h('ul', { class: 'ed-rule-list', 'aria-label': 'Rules' });
+        const listRules = () => list.replaceChildren(...expectationRules(input.value).map(rule =>
+          h('li', null, h('code', null, rule.name), ' ' + [rule.check, rule.action || 'keep the row and count it'].join(' · '))));
+        listRules();
+        input.addEventListener('input', listRules, { signal: fields.signal });
+        row.append(list);
+      }
     } else if (problem) {
       const message = row.querySelector('.error');
       if (problem.severity !== 'error') message.className = 'ed-problem ed-' + problem.severity;
@@ -399,7 +407,7 @@ export function createPanel(host, handlers) {
   // sigil marks what kind of text a field holds, so an expression box
   // never looks like a plain name box.
   function sigil(spec) {
-    if (spec.type === 'projections') return 'SQL';
+    if (['projections', 'sql', 'expectations', 'table_options', 'read_options'].includes(spec.type)) return 'SQL';
     if (spec.type === 'expression') return 'fx';
     if (spec.type === 'aggregates') return '\u03a3';
     return 'col';
@@ -478,14 +486,21 @@ export function createPanel(host, handlers) {
 }
 
 function isCode(spec) {
-  return spec.type === 'projections' || spec.type === 'expression' || spec.type === 'column' || spec.type === 'columns' || spec.type === 'aggregates';
+  return ['projections', 'expression', 'column', 'columns', 'aggregates',
+    'sql', 'expectations', 'table_options', 'read_options'].includes(spec.type);
 }
+
+// codeRows is the height of a text box that holds more than one line.
+const codeRows = { projections: 4, sql: 8, expectations: 4, table_options: 3 };
 
 const joinHelp = {
   inner: 'Keep matching pairs only.',
   left: 'Keep every left row. Missing right values become NULL.',
   right: 'Keep every right row. Missing left values become NULL.',
   full: 'Keep rows from both sides. Missing values become NULL.',
+  semi: 'Keep left rows that have a match. Only the left columns come out.',
+  anti: 'Keep left rows that have no match. Only the left columns come out.',
+  cross: 'Pair every left row with every right row. Give no condition.',
 };
 
 const guidance = {
@@ -501,4 +516,6 @@ const guidance = {
   project: 'Write the part after SELECT. Use * to keep the input columns and AS to name a calculation.',
   aggregate: 'Group by the columns that identify one result. Name each total with AS.',
   distinct: 'To compare fewer columns, put Pick columns before this step.',
+  sql: 'Name the tables the query reads in the query itself. The editor keeps the query as you write it.',
+  sql_statement: 'The editor keeps this statement as you write it and runs it with the rest of the pipeline.',
 };

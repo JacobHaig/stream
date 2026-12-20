@@ -378,3 +378,22 @@ func TestStillRefused(t *testing.T) {
 		t.Errorf("two outputs with one name: %v", err)
 	}
 }
+
+// A join saved before a side could be left without a name has no fields
+// for the names, and still names its inputs left_rows and right_rows.
+func TestAnOlderJoinKeepsItsNames(t *testing.T) {
+	document := joinDemo(landing(t))
+	for _, node := range document.Nodes {
+		if node.Kind == "join" {
+			delete(node.Fields, "left_alias")
+			delete(node.Fields, "right_alias")
+		}
+	}
+	generated, err := document.Generate(Compact, nil)
+	if err != nil || !strings.Contains(generated.Text(), " AS left_rows ") || !strings.Contains(generated.Text(), " AS right_rows") {
+		t.Fatalf("%s\n%v", generated.Text(), err)
+	}
+	if problems := errorsOf(t, document); len(problems) > 0 {
+		t.Fatalf("%+v", problems)
+	}
+}

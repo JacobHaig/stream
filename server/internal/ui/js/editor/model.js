@@ -150,6 +150,30 @@ export function hitTest(doc, x, y) {
   return null;
 }
 
+// expectationRules lists the rules in an output's expectations, each with
+// its name, its check (expect or gate) and what happens to a row that
+// fails it, such as "drop row". An empty action keeps the row and counts it.
+export function expectationRules(text) {
+  const clean = (text || '').replace(/'(?:[^']|'')*'/g, "''")
+    .replace(/--[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = [];
+  for (const match of clean.matchAll(/\bCONSTRAINT\s+(`[^`]+`|\w+)\s+(\w+)([\s\S]*?)(?=\bCONSTRAINT\b|$)/gi)) {
+    const violation = match[3].match(/\bON\s+VIOLATION\s+(\w+(?:\s+(?:ROW|UPDATE))?)/i);
+    rules.push({ name: match[1].replace(/`/g, ''), check: match[2].toLowerCase(),
+      action: violation ? violation[1].toLowerCase() : '' });
+  }
+  return rules;
+}
+
+// tableName is the name SQL uses for the rows of a step: the name of an
+// output, or the name a read_table step reads. Other steps have none.
+export function tableName(node) {
+  if (!node) return '';
+  if (kindOf(node.kind)?.group === 'sink') return node.fields.name || '';
+  const location = node.fields.location || '';
+  return node.kind === 'read_table' && /^[^\s./\\]+$/.test(location) ? location : '';
+}
+
 // Interpolate only field names from the registry. A field value is plain
 // text, even when it contains braces or looks like a replacement pattern.
 export function summary(node) {
