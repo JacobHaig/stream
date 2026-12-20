@@ -78,6 +78,10 @@ func Walk(v Visitor, n Node) {
 	case *Gate:
 		Walk(v, n.Name)
 		Walk(v, n.Rule)
+		for _, level := range n.Levels {
+			walkLit(v, level.Threshold)
+		}
+		walkLit(v, n.Retries)
 	case *Watermark:
 		Walk(v, n.Column)
 		Walk(v, n.Delay)

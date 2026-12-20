@@ -8,7 +8,8 @@ import * as api from '../api.js';
 import { lineChart, barChart, meter } from '../charts.js';
 import { renderDAG, framePipelines } from '../dag.js';
 import { maintenancePane } from './maintenance.js';
-import { kpi, card, table, tabs, decisionBadge, layerChip, kindChip, pipelineLink, eyebrow, updateLink, codeBlock, operatorList } from '../components.js';
+import { kpi, card, table, tabs, decisionBadge, layerChip, kindChip, pipelineLink, eyebrow, updateLink, codeBlock, operatorList, toast } from '../components.js';
+import { gatesTable, checkRunsTable, gateResult, resultBadge } from '../checks.js';
 import { liveReloader } from './live.js';
 import { versionTools } from './versions.js';
 
@@ -80,6 +81,44 @@ export async function mount(ctx) {
     return renderDAG(graph, { maxHeight: 320, legend: false, selected: t.name, nodeW: 200, gapX: 80, ariaLabel: 'Lineage of ' + t.name, pipeline: pname });
   }
 
+  // checksPane shows the table's gates as last measured, every recent
+  // check run, and a button that measures the gates again over the stored
+  // table without running the pipeline.
+  let checking = false;
+  function checksPane(t) {
+    const runs = t.checks || [];
+    const latest = runs[0];
+    // A role below operator keeps the button in its place, off, with a
+    // tooltip naming the role it needs (server/API.md, "Roles").
+    const allowed = api.can('operator', pname) && !api.INFO.read_only;
+    const runNow = h('button', {
+      class: 'btn sm', 'data-focus': 'run-checks', disabled: checking || !allowed || null,
+      'data-needs-role': allowed ? null : 'operator',
+      title: allowed ? 'Measure the gates again over the stored table. Nothing is recomputed and no action is taken.' : api.whyNot('operator', pname),
+      onclick: async () => {
+        checking = true;
+        paint(t);
+        try {
+          const run = await api.runChecks(pname, tname);
+          const worst = (run.summary && run.summary.worst) || 'passed';
+          toast(`${tname}: checks ${run.fixture ? 'requested (fixture mode: no server)' : worst === 'passed' ? 'passed' : 'reached ' + worst}`, worst === 'error' || worst === 'critical');
+          api.invalidate('/api/');
+          await load();
+        } catch (error) { toast(`${tname}: ${error.message}`, true); }
+        finally { checking = false; if (shown) paint(shown); }
+      },
+    }, checking ? 'Checking…' : 'Run checks now');
+    if (!latest) {
+      return card('Checks', h('div', { class: 'empty-state small' }, 'No gate has measured this table yet. A table has checks when its SQL declares CONSTRAINT name GATE (rule).'), { tools: runNow });
+    }
+    const worst = latest.gates.map(gateResult).find((result) => ['critical', 'error', 'unmeasured', 'warn'].includes(result));
+    return h('div', { class: 'stack' },
+      card('Gates as last measured', gatesTable(latest.gates), { flush: true,
+        hint: h('span', null, resultBadge(worst || 'passed'), ' ', latest.source === 'rerun' ? 'checks-only run ' : 'update ', latest.update_id ? updateLink(pname, latest.update_id, '#' + latest.update_id) : null, ' · ', fmtAgo(latest.time)),
+        tools: runNow }),
+      card('Check runs', checkRunsTable(pname, runs), { flush: true, hint: plural(runs.length, 'run') + ', newest first' }));
+  }
+
   function paint(t) {
     const st = t.stats || {};
     const versions = t.versions || [];
@@ -107,13 +146,14 @@ export async function mount(ctx) {
       { id: 'schema', label: 'Schema', count: (t.schema || []).length },
       { id: 'history', label: 'Versions', count: versions.length },
       { id: 'expectations', label: 'Expectations', count: (t.expectations || []).length },
+      { id: 'checks', label: 'Checks', count: (t.checks || [])[0]?.gates.length || 0 },
       { id: 'decisions', label: 'Recompute decisions' },
       { id: 'plan', label: 'Plan' },
       { id: 'maintenance', label: 'Maintenance' },
     ];
     // the URL may name a tab by its label or an old name; anything unknown
     // falls back to the first tab rather than an empty pane
-    const alias = { retention: 'maintenance', versions: 'history', 'version-history': 'history', expectation: 'expectations', recompute: 'decisions', 'recompute-decisions': 'decisions', explain: 'plan', data: 'preview', rows: 'preview', columns: 'schema' };
+    const alias = { gates: 'checks', check: 'checks', retention: 'maintenance', versions: 'history', 'version-history': 'history', expectation: 'expectations', recompute: 'decisions', 'recompute-decisions': 'decisions', explain: 'plan', data: 'preview', rows: 'preview', columns: 'schema' };
     if (!tabList.some((x) => x.id === tab)) tab = alias[String(tab).toLowerCase()] || tabList[0].id;
     const body = h('div');
     if (tab === 'overview') {
@@ -178,6 +218,8 @@ export async function mount(ctx) {
           height: 150, xLabel: (i) => '#' + expHist[i].update_id,
         }), { hint: e.policy }))));
       }
+    } else if (tab === 'checks') {
+      body.append(checksPane(t));
     } else if (tab === 'decisions') {
       body.append(card('What the engine decided for this table, per update', table([
         { label: 'Update', render: (d) => (d.update_id ? updateLink(pname, d.update_id) : '—') },

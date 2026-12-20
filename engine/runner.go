@@ -211,6 +211,10 @@ type runner struct {
 	// epoch, nil when none did. An update reports it so that the service
 	// can pause the pipeline.
 	budgetHeld *budget.Breach
+	// gatePaused says why a gate paused the pipeline, "" when none did. The
+	// runner plans no epoch while it is set (see afterCommitGates and
+	// Engine.ResumeGates).
+	gatePaused string
 	// contractNotes are the contract records the catalog could not take
 	// yet. writeContracts tries them again after each epoch.
 	contractNotes []contractNote
@@ -1017,6 +1021,12 @@ func (r *runner) drain(ctx context.Context) error {
 			r.ev.flush(r.eventContext(ctx))
 			return failure
 		}
+		// A gate paused the pipeline after the epoch before: it stays
+		// paused until it is resumed, as a person's pause does.
+		if r.gatePaused != "" {
+			r.ev.flush(r.eventContext(ctx))
+			return nil
+		}
 		// Back of the queue: the pipelines that wait for memory go before
 		// another epoch of this one.
 		r.memory.release()
@@ -1121,8 +1131,9 @@ func (r *runner) failed(ctx context.Context, epoch uint64, err error) {
 	if ctx.Err() != nil || r.draining() && errors.Is(err, ErrStopped) {
 		return // stopped, not failed
 	}
+	table, operator := r.failureAt(err)
 	r.ev.emit(Event{Type: EventEpochFailed, Epoch: epoch, Error: err.Error(), ErrorKind: kindOf(err),
-		Stages: r.clock.events(), Sources: r.reached(epoch), Tables: auditEvents(r.staged)})
+		Stages: r.clock.events(), Sources: r.reached(epoch), Tables: auditEvents(r.staged), Table: table, Operator: operator})
 }
 
 // reached returns what the attempt that just failed had read from each
@@ -1456,6 +1467,7 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 	process := r.epochMetrics(sources, rec.Time, took, attempt)
 	r.lastTrigger = rec.Time
 	r.s3Epoch = r.sampleS3().Sub(r.s3Start)
+	r.afterCommitGates(ctx, epoch, tables)
 	done := Event{Type: EventEpochCommitted, Epoch: epoch, Attempt: attempt,
 		DurationMS: took.Milliseconds(), Nodes: nodes, Tables: tables, Stages: r.clock.events(),
 		Sources: sources, Metrics: process}

@@ -48,7 +48,7 @@ their branch; each opens its own PR.
 | Linux test runs and tests against real S3, ADLS and Kafka services; checkpoint on SIGTERM (direction review blockers 3, 5; peer item 22) | On main | #29 |
 | Contract diff for readers, the announce rule, quality dimensions (peer item 20) | On main; ADR-0038 Proposed | #38 |
 | Hardening: one-off run tests, Delta copy replay (peer item 5), restart after a kill on the same machine, `server.shutdown_grace` | On main; ADR-0040 Proposed | #39 |
-| Quality checks: blocking and graded checks, a check library, checks-only re-run, failure view with compiled SQL (peer items 14, 17, 18, 23) | Wave 3, in review; ADR-0034 Proposed | `feat/quality-checks` |
+| Quality checks: blocking and graded checks, a check library, checks-only re-run, failure view with compiled SQL (peer items 14, 17, 18, 23) | Wave 3, in review; ADR-0034 Proposed | `feat/quality-checks`, #35 |
 | Indirect change categories, `stream plan --explain` (peer item 10) | Wave 4; ADR-0035 | `feat/plan-explain` |
 | Tag and clean-up race, a per-write history limit, per-table maintenance (peer items 7, 8) | Wave 4; ADR-0036 | `feat/retention` |
 | AUTO CDC merge rules per column (peer item 15) | Wave 4; ADR-0037 | `feat/cdc-merge-rules` |

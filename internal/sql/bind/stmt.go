@@ -3,8 +3,10 @@ package bind
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
+	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/internal/sql/ast"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
@@ -137,7 +139,7 @@ func (b *binder) createTable(st *ast.CreateTable) *plan.Table {
 	gateCtx := &exprCtx{b: b, clause: "a gate", gate: true}
 	for _, gate := range st.Gates {
 		t.Gates = append(t.Gates, plan.Gate{
-			Name: gate.Name.Name, Cond: gateCtx.expr(gate.Rule), Policy: policy(gate.OnViolation),
+			Name: gate.Name.Name, Cond: gateCtx.expr(gate.Rule), Grading: b.grading(gate),
 		})
 	}
 	if st.Watermark != nil {
@@ -257,6 +259,59 @@ func policy(v ast.Violation) plan.Policy {
 		return plan.Fail
 	}
 	return plan.Warn
+}
+
+// grading reads the levels of a gate, or its simple form: no clause warns,
+// and ON VIOLATION FAIL UPDATE refuses the update.
+func (binding *binder) grading(gate *ast.Gate) plan.Grading {
+	grading := plan.Grading{NonBlocking: gate.NonBlocking}
+	if gate.Retries != nil {
+		retries, err := strconv.Atoi(gate.Retries.Value)
+		if err != nil || gate.Retries.Kind != ast.LitInt {
+			binding.fail(gate.Retries.Pos(), "RETRIES takes a whole number, such as RETRIES 2", "")
+		}
+		grading.Retries = retries
+	}
+	if len(gate.Levels) == 0 {
+		if gate.OnViolation == ast.ViolationFailUpdate {
+			grading.Levels = dataflow.FailOnly().Levels
+		} else {
+			grading.Levels = dataflow.WarnOnly().Levels
+		}
+		return grading
+	}
+	if gate.OnViolation != ast.ViolationWarn {
+		binding.fail(gate.Levels[0].Start, "a gate takes either ON VIOLATION or levels, not both", "write ERROR AT 1 THEN FAIL UPDATE")
+	}
+	for _, written := range gate.Levels {
+		severity, _ := dataflow.ParseSeverity(written.Severity)
+		level := plan.Level{Severity: severity, Action: plan.ActionLog}
+		switch written.Action {
+		case "FAIL UPDATE":
+			level.Action = plan.ActionFailUpdate
+		case "QUARANTINE":
+			level.Action = plan.ActionQuarantine
+		case "PAUSE PIPELINE":
+			level.Action = plan.ActionPausePipeline
+		}
+		threshold := written.Threshold
+		switch threshold.Kind {
+		case ast.LitInt:
+			count, err := strconv.ParseInt(threshold.Value, 10, 64)
+			if err != nil || count < 1 {
+				binding.fail(threshold.Pos(), "a count must be a whole number of 1 or more", "")
+			}
+			level.Count = count
+		default:
+			fraction, err := strconv.ParseFloat(strings.TrimRight(threshold.Value, "BDFbdf"), 64)
+			if err != nil || fraction <= 0 || fraction >= 1 {
+				binding.fail(threshold.Pos(), "a fraction must be above 0 and below 1, such as 0.05", "write a whole number for a count of failures")
+			}
+			level.Fraction = fraction
+		}
+		grading.Levels = append(grading.Levels, level)
+	}
+	return grading
 }
 
 // castColumns applies a declared schema: the output is the declared

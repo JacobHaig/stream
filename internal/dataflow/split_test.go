@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -47,8 +48,8 @@ func newSplitGraph(appendOnly [3]bool, parallelism int) splitGraph {
 		number++
 		table := NewMaterializedView(TableConfig{Name: fmt.Sprintf("view_%d_%s", number, graph.Node(input).Label())}, input, expects())
 		table.SetGates([]Gate[splitEvent]{
-			RowCountGate[splitEvent]("rows", Warn, 1, 20, true, true),
-			UniqueGate("one", Warn, []string{"key"}, func(event splitEvent) (string, bool) { return fmt.Sprintf("%04d", event.Key), true }, nil),
+			RowCountGate[splitEvent]("rows", WarnOnly(), 1, 20, true, true),
+			UniqueGate("one", WarnOnly(), []string{"key"}, func(event splitEvent) (string, bool) { return fmt.Sprintf("%04d", event.Key), true }, nil),
 		})
 		return graph.Add(table)
 	}
@@ -239,7 +240,7 @@ func TestRoundsAreOneEpoch(t *testing.T) {
 					t.Fatalf("%s:\n got %v\nwant %v", where, zset.Consolidate(got[table.Name()]), zset.Consolidate(delta))
 				}
 				other := inRounds.Tables()[index]
-				if !slices.Equal(other.Gates(), table.Gates()) {
+				if !reflect.DeepEqual(other.Gates(), table.Gates()) {
 					t.Fatalf("%s: gates\n got %v\nwant %v", where, other.Gates(), table.Gates())
 				}
 				// One Step of a join over changing inputs can say +x and -x
@@ -391,7 +392,7 @@ func TestRoundsOverStoredTables(t *testing.T) {
 				t.Fatalf("%s:\n got %v\nwant %v", where, got, want)
 			}
 			other := inRounds.Tables()[index]
-			if !slices.Equal(other.Gates(), table.Gates()) {
+			if !reflect.DeepEqual(other.Gates(), table.Gates()) {
 				t.Fatalf("%s: gates\n got %v\nwant %v", where, other.Gates(), table.Gates())
 			}
 			compared++

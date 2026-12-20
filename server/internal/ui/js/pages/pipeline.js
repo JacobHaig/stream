@@ -9,6 +9,7 @@ import { barChart } from '../charts.js';
 import { renderDAG, nodeTipHTML, framePipelines } from '../dag.js';
 import { kpi, card, pageHead, table, stateBadge, causeText, controls, errorBox, pipelineLink, whenCell, budgetCard, budgetBadge, budgetValue, worstLimit, freshnessBadge, worstFreshness, linkTabs, kindChip, layerChip, decisionBadge, codeBlock, pageError, updateLink } from '../components.js';
 import { liveReloader, repaint } from './live.js';
+import { checksBadge } from '../checks.js';
 import { inspector } from '../inspect.js';
 import * as settingsPage from './settings.js';
 import { backfillsPanel } from './backfills.js';
@@ -220,8 +221,9 @@ export async function mount(ctx) {
       { label: 'Started', render: (u) => (u.started ? h('span', { title: fmtTime(u.started, true) }, fmtAgo(u.started)) : '—') },
       { label: 'Duration', num: true, render: (u) => (u.state === 'running' ? h('span', { class: 'live-dur' }, fmtDur(now() - u.started) + '…') : fmtDur(u.duration_ms)) },
       { label: 'Rows', num: true, render: (u) => `+${fmtNum(u.rows_added)} −${fmtNum(u.rows_removed)}` },
+      ups.some((u) => u.checks) && { label: 'Checks', render: (u) => checksBadge(u.checks) || h('span', { class: 'muted' }, '—') },
       { label: 'Notes', wide: true, render: (u) => notes(u) && h('span', { class: u.error && 'text-error' }, notes(u)) },
-    ], ups, { records: true, compact: true, empty: 'No updates yet.', onRow: (u) => { location.hash = updateHref(name, u.id); } });
+    ].filter(Boolean), ups, { records: true, compact: true, empty: 'No updates yet.', onRow: (u) => { location.hash = updateHref(name, u.id); } });
     const more = olderFrom ? h('div', { class: 'load-more' }, h('button', { class: 'btn', type: 'button', 'data-focus': 'older', disabled: olderBusy || null, onclick: loadOlder }, olderBusy ? 'Loading…' : 'Load older updates')) : null;
     return h('div', { class: 'stack' },
       h('div', { class: 'grid g2' }, card('Update duration', durChart, { hint: `last ${plural(chrono.length, 'update')}` }), card('Rows added and removed', rowsChart)),

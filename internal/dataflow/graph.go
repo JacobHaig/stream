@@ -255,6 +255,25 @@ func (g *Graph) exec(ctx context.Context, sources, given map[NodeID]any, round *
 	return res, nil
 }
 
+// NodeError is a failure of one node's step: it says which node failed,
+// so that a reader can be shown the operator and the table it belongs to.
+// Its text is the node's label before the cause.
+type NodeError struct {
+	Node  NodeID
+	Label string
+	Err   error
+	// prefix goes before the label, for a panic.
+	prefix string
+}
+
+// Error implements error.
+func (nodeError *NodeError) Error() string {
+	return nodeError.prefix + nodeError.Label + ": " + nodeError.Err.Error()
+}
+
+// Unwrap returns the cause.
+func (nodeError *NodeError) Unwrap() error { return nodeError.Err }
+
 // step runs one node and turns a panic into an error.
 func (g *Graph) step(ctx context.Context, n Node, res *Result, sources map[NodeID]any, round *SplitRun) (out any, err error) {
 	if v, ok := res.given[n.ID()]; ok {
@@ -264,10 +283,10 @@ func (g *Graph) step(ctx context.Context, n Node, res *Result, sources map[NodeI
 	defer func() {
 		if p := recover(); p != nil {
 			if cause, isRaised := Raised(p); isRaised {
-				err = fmt.Errorf("%s: %w", n.Label(), cause)
+				err = &NodeError{Node: n.ID(), Label: n.Label(), Err: cause}
 				return
 			}
-			err = fmt.Errorf("dataflow: %s: panic: %v\n%s", n.Label(), p, debug.Stack())
+			err = &NodeError{Node: n.ID(), Label: n.Label(), Err: fmt.Errorf("panic: %v\n%s", p, debug.Stack()), prefix: "dataflow: "}
 		}
 	}()
 	var inputs []any
@@ -292,12 +311,12 @@ func (g *Graph) step(ctx context.Context, n Node, res *Result, sources map[NodeI
 	sw := startStopwatch()
 	out, err = n.Step(ctx, inputs)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", n.Label(), err)
+		return nil, &NodeError{Node: n.ID(), Label: n.Label(), Err: err}
 	}
 	g.stepped(n, inputs, out)
 	if round != nil {
 		if out, err = round.after(n.ID(), out); err != nil {
-			return nil, fmt.Errorf("%s: %w", n.Label(), err)
+			return nil, &NodeError{Node: n.ID(), Label: n.Label(), Err: err}
 		}
 	}
 	st := NodeStats{RowsOut: lenOf(out), Duration: sw.elapsed()}

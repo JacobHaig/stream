@@ -88,14 +88,14 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	//
 	//    stream.Gate is about the table the epoch leaves behind. Its rule
 	//    is unique(columns) or a bound on row_count(). The engine measures
-	//    it before committing, so a gate that fails under stream.Fail leaves
+	//    it before committing, so a gate that fails with stream.FailUpdate leaves
 	//    every table at the version it already had.
 	pipeline := stream.NewPipeline("shop", stream.Storage(lake))
 	orders := pipeline.ReadFiles("order_files", landing, stream.JSON)
 	pipeline.StreamingTable("orders", orders,
 		stream.Expect("has_customer", "customer_id IS NOT NULL", stream.Quarantine),
-		stream.Gate("one_per_order", "unique(order_id)", stream.Fail),
-		stream.Gate("not_empty", "row_count() >= 1", stream.Warn))
+		stream.Gate("one_per_order", "unique(order_id)", stream.FailUpdate),
+		stream.Gate("not_empty", "row_count() >= 1"))
 
 	// 3. Run the first batch. The order with no customer is held back.
 	if err := writeFile(filepath.Join(landing, "1.jsonl"), firstBatch); err != nil {

@@ -55,7 +55,14 @@ Stopping
   Ctrl-C quits at once; that is safe too, and the next run does the cut
   update again.
 
-Exit status: 0 on success (and after a clean stop), 1 when a pipeline failed.`,
+Gates
+  A failed update prints where it failed: the table and the operator,
+  the table's SQL as it ran, its plan and the error. --fail-on LEVEL
+  makes the run exit 1 when any gate reached LEVEL (warn, error or
+  critical) in an update of this run, even one that committed.
+
+Exit status: 0 on success (and after a clean stop), 1 when a pipeline
+failed or a gate reached the --fail-on level.`,
 		Flags: func(fs *flag.FlagSet) func(context.Context, *Env, []string) error {
 			o := &runOptions{interval: defaultInterval}
 			o.memoryLimit.register(fs)
@@ -69,6 +76,7 @@ Exit status: 0 on success (and after a clean stop), 1 when a pipeline failed.`,
 			fs.IntVar(&o.parallelism, "parallelism", 0, "operators run at once per pipeline (default: number of CPUs)")
 			fs.BoolVar(&o.verbose, "v", false, "verbose: print initial schemas, skipped checks and the engine log")
 			fs.BoolVar(&o.lineage, "lineage", false, lineageUsage)
+			fs.Var(&o.failOn, "fail-on", "exit 1 when a gate reaches `LEVEL` in this run: warn, error, critical or none (default none)")
 			paramFlag(fs, &o.overrides)
 			fs.Func("compute", "run every pipeline in compute `POOL` of stream.yaml", func(value string) error {
 				o.overrides.Compute = &value
@@ -104,6 +112,7 @@ type runOptions struct {
 	target        targetFlag
 	verbose       bool
 	lineage       bool
+	failOn        failOnFlag
 	overrides     config.Overrides
 }
 
@@ -257,16 +266,38 @@ func run(ctx context.Context, env *Env, dir string, o *runOptions) error {
 	close(runDone)
 
 	sum.final(e.Status(), time.Since(start))
+	failures, gates := sum.failuresAndGates()
 	if runErr != nil {
 		if ctx.Err() != nil && errors.Is(runErr, context.Canceled) && !hasFailure(e.Status()) {
-			return nil // stopped by a signal: a clean stop
+			return failedGates(env, o.failOn, gates) // stopped by a signal: a clean stop
+		}
+		for _, failure := range failures {
+			printFailure(context.WithoutCancel(ctx), env, pr, failure)
 		}
 		fmt.Fprintln(env.Stderr)
 		_, carets := pr.describeErrors(runErr)
 		printErrors(env, env.Stderr, carets)
 		return failed
 	}
-	return nil
+	return failedGates(env, o.failOn, gates)
+}
+
+// failedGates is the error of a run in which a gate reached the --fail-on
+// level, nil when none did.
+func failedGates(env *Env, failOn failOnFlag, gates []engine.TableEvent) error {
+	reached := failOn.reached(gates)
+	if len(reached) == 0 {
+		return nil
+	}
+	var names []string
+	for _, gate := range reached {
+		if !slices.Contains(names, gate.Name) {
+			names = append(names, gate.Name)
+		}
+	}
+	fmt.Fprintf(env.Stderr, "\n%s %s reached %s or worse in this run: %s\n", env.style(ansiRed, "gates failed:"),
+		plural(int64(len(names)), "gate", "gates"), failOn.severity, strings.Join(names, ", "))
+	return failed
 }
 
 // printHeld names the pipelines that an earlier run left held by a budget.

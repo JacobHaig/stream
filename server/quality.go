@@ -61,8 +61,9 @@ func (srv *Server) tableQuality(pipeline, name string) []contracts.Dimension {
 }
 
 // measureQuality sorts what a table declares into the quality dimensions
-// and sets their status from the last update that completed the table and
-// from its freshness reading.
+// and sets their status from the last update that completed the table (its
+// expectation counts and the gates that failed) and from its freshness
+// reading.
 func measureQuality(table *plan.Table, history []*observe.Update, fresh []observe.FreshnessStatus) []contracts.Dimension {
 	dimensions := contracts.Declared(contracts.PromiseOf(table.Name, table), table.Properties)
 	var measured contracts.Measurement
@@ -77,6 +78,12 @@ func measureQuality(table *plan.Table, history []*observe.Update, fresh []observ
 			measured.Expectations = map[string]contracts.Counts{}
 			for _, result := range flow.Expectations {
 				measured.Expectations[result.Name] = contracts.Counts{Passed: result.Passed, Failed: result.Failed}
+			}
+			measured.FailedGates = map[string]string{}
+			for _, gate := range flow.Gates {
+				if !gate.Passed && gate.Severity != "" {
+					measured.FailedGates[gate.Name] = gate.Severity
+				}
 			}
 			break
 		}

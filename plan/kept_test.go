@@ -15,7 +15,7 @@ func TestQuotedDefinitionLines(t *testing.T) {
 	source := "input`s\nGATE embedded\nname"
 	value := "it's a\nGATE literal\nEXPECT rule\nCONTRACT term\nend"
 	before := makeText(source, value)
-	after := makeText(source, value, Gate{Name: "check\nGATE nested", Cond: Call{Name: "row_count"}, Policy: Warn})
+	after := makeText(source, value, Gate{Name: "check\nGATE nested", Cond: Call{Name: "row_count"}, Grading: WarnOnly()})
 	if GateCount(before) != 0 || GateCount(after) != 1 || QueryChanged(before, after) {
 		t.Errorf("quoted text mistaken for a rule in %q or %q", before, after)
 	}

@@ -34,15 +34,15 @@ func infoOf(t testing.TB, prog *Program, name string) *TableInfo {
 
 func TestGateBinds(t *testing.T) {
 	prog := compileT(t, gatedPipeline(
-		Gate{Name: "one_per_id", Cond: Fn("unique", C("id")), Policy: Fail},
-		Gate{Name: "not_empty", Cond: Ge(Fn("row_count"), V(1)), Policy: Warn},
-		Gate{Name: "small", Cond: Between{X: Fn("row_count"), Lo: V(0), Hi: V(10)}, Policy: Warn},
+		Gate{Name: "one_per_id", Cond: Fn("unique", C("id")), Grading: dataflow.FailOnly()},
+		Gate{Name: "not_empty", Cond: Ge(Fn("row_count"), V(1)), Grading: dataflow.WarnOnly()},
+		Gate{Name: "small", Cond: Between{X: Fn("row_count"), Lo: V(0), Hi: V(10)}, Grading: dataflow.WarnOnly()},
 	))
 	detail := infoOf(t, prog, "bronze").Explain.Detail
 	for _, want := range []string{
-		"GATE one_per_id: unique(id) ON VIOLATION fail",
-		"not_empty: row_count() >= 1 ON VIOLATION warn",
-		"small: row_count() BETWEEN 0 AND 10 ON VIOLATION warn",
+		"GATE one_per_id: unique(id) ERROR AT 1 THEN FAIL UPDATE",
+		"not_empty: row_count() >= 1 WARN AT 1 THEN LOG",
+		"small: row_count() BETWEEN 0 AND 10 WARN AT 1 THEN LOG",
 	} {
 		if !strings.Contains(detail, want) {
 			t.Errorf("explain detail %q does not contain %q", detail, want)
@@ -56,18 +56,20 @@ func TestGateBindErrors(t *testing.T) {
 		gate Gate
 		want string
 	}{
-		{"no name", Gate{Cond: Fn("unique", C("id")), Policy: Fail}, "has no name"},
-		{"drop policy", Gate{Name: "g", Cond: Fn("unique", C("id")), Policy: Drop}, "a gate takes warn or fail"},
-		{"quarantine policy", Gate{Name: "g", Cond: Fn("unique", C("id")), Policy: Quarantine}, "a gate takes warn or fail"},
-		{"unknown column", Gate{Name: "g", Cond: Fn("unique", C("nope")), Policy: Fail}, "nope"},
-		{"unknown rule", Gate{Name: "g", Cond: Fn("median", C("id")), Policy: Fail}, "unknown table-level rule median"},
-		{"no columns", Gate{Name: "g", Cond: Fn("unique"), Policy: Fail}, "needs at least one column"},
-		{"row_count with an argument", Gate{Name: "g", Cond: Ge(Fn("row_count", C("id")), V(1)), Policy: Fail}, "takes no arguments"},
-		{"bound is not a number", Gate{Name: "g", Cond: Ge(Fn("row_count"), V("x")), Policy: Fail}, "not a whole number"},
-		{"negative bound", Gate{Name: "g", Cond: Ge(Fn("row_count"), V(-1)), Policy: Fail}, "is negative"},
-		{"empty range", Gate{Name: "g", Cond: Between{X: Fn("row_count"), Lo: V(5), Hi: V(1)}, Policy: Fail}, "can never hold"},
-		{"not a rule", Gate{Name: "g", Cond: C("id"), Policy: Fail}, "is not a table-level rule"},
-		{"bad operator", Gate{Name: "g", Cond: Add(Fn("row_count"), V(1)), Policy: Fail}, "row_count() takes =, <, <=, > or >="},
+		{"no name", Gate{Cond: Fn("unique", C("id")), Grading: dataflow.FailOnly()}, "has no name"},
+		{"quarantine a key", Gate{Name: "g", Cond: Fn("unique", C("id")),
+			Grading: Grading{Levels: []Level{{Severity: SeverityError, Count: 1, Action: ActionQuarantine}}}}, "cannot QUARANTINE"},
+		{"a fraction of a row count", Gate{Name: "g", Cond: Ge(Fn("row_count"), V(1)),
+			Grading: Grading{Levels: []Level{{Severity: SeverityWarn, Fraction: 0.5, Action: ActionLog}}}}, "only threshold is AT 1"},
+		{"unknown column", Gate{Name: "g", Cond: Fn("unique", C("nope")), Grading: dataflow.FailOnly()}, "nope"},
+		{"unknown rule", Gate{Name: "g", Cond: Fn("median", C("id")), Grading: dataflow.FailOnly()}, "unknown table-level rule median"},
+		{"no columns", Gate{Name: "g", Cond: Fn("unique"), Grading: dataflow.FailOnly()}, "needs at least one column"},
+		{"row_count with an argument", Gate{Name: "g", Cond: Ge(Fn("row_count", C("id")), V(1)), Grading: dataflow.FailOnly()}, "takes no arguments"},
+		{"bound is not a number", Gate{Name: "g", Cond: Ge(Fn("row_count"), V("x")), Grading: dataflow.FailOnly()}, "not a whole number"},
+		{"negative bound", Gate{Name: "g", Cond: Ge(Fn("row_count"), V(-1)), Grading: dataflow.FailOnly()}, "is negative"},
+		{"empty range", Gate{Name: "g", Cond: Between{X: Fn("row_count"), Lo: V(5), Hi: V(1)}, Grading: dataflow.FailOnly()}, "can never hold"},
+		{"not a rule", Gate{Name: "g", Cond: C("id"), Grading: dataflow.FailOnly()}, "is not a table-level rule"},
+		{"bad operator", Gate{Name: "g", Cond: Add(Fn("row_count"), V(1)), Grading: dataflow.FailOnly()}, "row_count() takes =, <, <=, > or >="},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -85,7 +87,7 @@ func TestGateBindErrors(t *testing.T) {
 // TestGateNameIsUniqueAcrossRules proves a gate cannot take the name of an
 // expectation: a rule name identifies one rule in the metrics.
 func TestGateNameIsUniqueAcrossRules(t *testing.T) {
-	pipeline := gatedPipeline(Gate{Name: "same", Cond: Fn("unique", C("id")), Policy: Fail})
+	pipeline := gatedPipeline(Gate{Name: "same", Cond: Fn("unique", C("id")), Grading: dataflow.FailOnly()})
 	pipeline.Tables[0].Expectations = []Expectation{{Name: "same", Cond: IsNotNull(C("user")), Policy: Warn}}
 	_, err := Compile(context.Background(), pipeline)
 	if err == nil || !strings.Contains(err.Error(), "defined twice") {
@@ -101,10 +103,10 @@ func TestGateChangesTheFingerprint(t *testing.T) {
 		return infoOf(t, compileT(t, gatedPipeline(gates...)), "bronze").Fingerprint
 	}
 	none := fingerprint()
-	unique := fingerprint(Gate{Name: "g", Cond: Fn("unique", C("id")), Policy: Fail})
-	otherColumn := fingerprint(Gate{Name: "g", Cond: Fn("unique", C("user")), Policy: Fail})
-	otherPolicy := fingerprint(Gate{Name: "g", Cond: Fn("unique", C("id")), Policy: Warn})
-	otherName := fingerprint(Gate{Name: "h", Cond: Fn("unique", C("id")), Policy: Fail})
+	unique := fingerprint(Gate{Name: "g", Cond: Fn("unique", C("id")), Grading: dataflow.FailOnly()})
+	otherColumn := fingerprint(Gate{Name: "g", Cond: Fn("unique", C("user")), Grading: dataflow.FailOnly()})
+	otherPolicy := fingerprint(Gate{Name: "g", Cond: Fn("unique", C("id")), Grading: dataflow.WarnOnly()})
+	otherName := fingerprint(Gate{Name: "h", Cond: Fn("unique", C("id")), Grading: dataflow.FailOnly()})
 	all := map[string]string{"none": none, "unique": unique, "other column": otherColumn,
 		"other policy": otherPolicy, "other name": otherName}
 	seen := map[string]string{}
@@ -114,7 +116,7 @@ func TestGateChangesTheFingerprint(t *testing.T) {
 		}
 		seen[value] = what
 	}
-	if again := fingerprint(Gate{Name: "g", Cond: Fn("unique", C("id")), Policy: Fail}); again != unique {
+	if again := fingerprint(Gate{Name: "g", Cond: Fn("unique", C("id")), Grading: dataflow.FailOnly()}); again != unique {
 		t.Errorf("the same definition gave two fingerprints: %s and %s", unique, again)
 	}
 }
@@ -136,8 +138,8 @@ func TestQuarantinePolicyChangesTheFingerprint(t *testing.T) {
 // measured after each epoch.
 func TestGateMeasuresTheTable(t *testing.T) {
 	prog := compileT(t, gatedPipeline(
-		Gate{Name: "one_per_id", Cond: Fn("unique", C("id")), Policy: Fail},
-		Gate{Name: "size", Cond: Between{X: Fn("row_count"), Lo: V(1), Hi: V(2)}, Policy: Warn},
+		Gate{Name: "one_per_id", Cond: Fn("unique", C("id")), Grading: dataflow.FailOnly()},
+		Gate{Name: "size", Cond: Between{X: Fn("row_count"), Lo: V(1), Hi: V(2)}, Grading: dataflow.WarnOnly()},
 	))
 	run := newRunner(t, prog)
 	source := schema("id int, user string")
@@ -188,7 +190,7 @@ func TestGateMeasuresTheTable(t *testing.T) {
 // TestUniqueGateIgnoresNullKeys follows SQL: a null key is not a
 // duplicate of another null key.
 func TestUniqueGateIgnoresNullKeys(t *testing.T) {
-	prog := compileT(t, gatedPipeline(Gate{Name: "one_per_id", Cond: Fn("unique", C("id")), Policy: Fail}))
+	prog := compileT(t, gatedPipeline(Gate{Name: "one_per_id", Cond: Fn("unique", C("id")), Grading: dataflow.FailOnly()}))
 	run := newRunner(t, prog)
 	source := schema("id int, user string")
 	run.mustStep(map[string]Batch{"orders": ins(source,

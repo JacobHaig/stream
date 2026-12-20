@@ -243,30 +243,59 @@ is a condition on one row:
 | `stream.Fail` | stops the update before the epoch commits | `... ON VIOLATION FAIL UPDATE` |
 
 **A table-level gate** (`stream.Gate`, SQL `CONSTRAINT name GATE (...)`) is
-a rule about the table the epoch leaves behind, not about one row:
+a check of the table the epoch leaves behind, not of one row:
 
-| Rule | Holds while |
-|---|---|
-| `unique(col, ...)` | no key is in the table twice (null keys are ignored, as in SQL) |
-| `row_count() >= n` | the table has at least n rows; also `<=`, `<`, `>`, `=` |
-| `row_count() BETWEEN a AND b` | the row count is inside the bounds |
+| Rule | Fails for | Measured |
+|---|---|---|
+| `unique(col, ...)` | each key that is in the table more than once (null keys are ignored, as in SQL) | per epoch, from a running count |
+| `row_count() >= n` | the table, when the count is out of bounds; also `<=`, `<`, `>`, `=`, `BETWEEN a AND b` | per epoch |
+| `range(col, lo, hi)` | each row whose value is below `lo` or above `hi`; a `NULL` bound leaves that side open, a `NULL` value passes | per epoch |
+| `outliers_iqr(col [, factor])` | each row more than `factor` (default 1.5) times the interquartile range outside the quartiles (Tukey's rule) | per epoch, from a running count of each value |
+| `schema_matches(contract)` or `schema_matches('id BIGINT, ...')` | the table, when a listed column is missing or has a type that does not fit | per epoch, on the staged schema |
+| `reconcile(sum(col), other_table, sum(col) [, tolerance => 0.01])` | the table, when its total and the other table's differ by more than the tolerance (a share of the larger); `count`, `avg`, `min` and `max` work too | after each commit, on both stored tables |
 
-A gate takes `stream.Warn` or `stream.Fail` only: one number about the
-whole table names no row to drop or quarantine. In SQL, no `ON VIOLATION`
-clause is the warn form.
+**Levels.** A gate grades its result. Each level has a threshold and an
+action, and the highest level the result reaches decides what happens. A
+whole-number threshold is a count of failing rows or keys; a threshold
+between 0 and 1 is a share of them. A rule that passes or fails as a whole
+(`row_count`, `schema_matches`, `reconcile`) has only `AT 1`.
 
-```go
-pipeline.StreamingTable("orders", orders,
-    stream.Expect("has_customer", "customer_id IS NOT NULL", stream.Quarantine),
-    stream.Gate("one_per_order", "unique(order_id)", stream.Fail))
-```
+| Action | What happens when the level is reached | SQL | Go |
+|---|---|---|---|
+| log (the default) | the level is recorded on the epoch, nothing else | `THEN LOG` | `stream.LogOnly` |
+| fail update | the epoch does not commit; the update fails | `THEN FAIL UPDATE` | `stream.FailUpdate` |
+| quarantine | the epoch's failing rows go to the quarantine table instead, with the gate's name in `_rules` (`range` and `outliers_iqr` on a streaming table without AUTO CDC) | `THEN QUARANTINE` | `stream.QuarantineRows` |
+| pause pipeline | the epoch commits, then the pipeline is paused until someone resumes it | `THEN PAUSE PIPELINE` | `stream.PausePipeline` |
 
 ```sql
 CREATE OR REFRESH STREAMING TABLE orders (
   CONSTRAINT has_customer EXPECT (customer_id IS NOT NULL) ON VIOLATION QUARANTINE,
-  CONSTRAINT one_per_order GATE (unique(order_id)) ON VIOLATION FAIL UPDATE
-) AS SELECT * FROM STREAM(orders_raw);
+  CONSTRAINT one_per_order GATE (unique(order_id)) ON VIOLATION FAIL UPDATE,
+  CONSTRAINT sane_amounts GATE (range(amount, 0, 10000))
+    WARN AT 1 ERROR AT 0.01 THEN QUARANTINE CRITICAL AT 0.2 THEN FAIL UPDATE,
+  CONSTRAINT matches_bronze GATE (reconcile(sum(amount), bronze_orders, sum(amount), tolerance => 0.001))
+    ERROR AT 1 THEN PAUSE PIPELINE NON BLOCKING RETRIES 3
+) AS SELECT * FROM STREAM(bronze_orders);
 ```
+
+```go
+pipeline.StreamingTable("orders", orders,
+    stream.Expect("has_customer", "customer_id IS NOT NULL", stream.Quarantine),
+    stream.Gate("one_per_order", "unique(order_id)", stream.FailUpdate),
+    stream.Gate("sane_amounts", "range(amount, 0, 10000)",
+        stream.WarnAt(1), stream.ErrorAt(0.01).Then(stream.QuarantineRows),
+        stream.CriticalAt(0.2).Then(stream.FailUpdate)))
+```
+
+A gate with no levels is `WARN AT 1 THEN LOG`. `ON VIOLATION FAIL UPDATE`
+is short for `ERROR AT 1 THEN FAIL UPDATE`, and an action given alone in Go
+(`stream.FailUpdate`) means the same. Levels go from warn to critical, each
+threshold above the last. A gate is blocking by default: the epoch waits for
+it. `NON BLOCKING` (`stream.NonBlocking()`) lets the epoch commit first, so
+it cannot fail the update or quarantine rows. `reconcile` reads another
+table, so it must be `NON BLOCKING`; `RETRIES n` (`stream.Retries(n)`) reads
+that table again when it is not there yet or cannot be read.
+`stream validate` refuses a level that the rule cannot have.
 
 The **quarantine table** of a table is a sibling of it, at the table's
 location with `_quarantine` after it
@@ -291,10 +320,32 @@ recomputed and the new rule applies to the rows already stored. A table with
 the stored rows once to measure the gates again.
 
 Every epoch records, per rule, the rows that passed, failed, were dropped
-and were quarantined, and for a gate the measured value and the rule it
-was measured against. A refused epoch records them too, so a stopped
-pipeline explains itself from the event log alone. `stream validate` binds
-every rule before any data is read and prints them in the Explain tree.
+and were quarantined, and for a gate the measured value, the failing count,
+the level it reached and the action taken. A refused epoch records them too,
+so a stopped pipeline explains itself from the event log alone. `stream
+validate` binds every rule before any data is read and prints them in the
+Explain tree. The dashboard shows the gates of each update on the update
+page, the worst level in the update lists, and every check run of a table
+on its Checks tab.
+
+**Check without running.** `stream check DIR` measures every gate again
+over the tables as they are stored: nothing is read from the sources,
+nothing is recomputed and no action is taken. It uses the SQL as it is now,
+so a stricter rule can be tried on the stored rows before the next run. It
+exits 1 when a gate reaches `--fail-on` (`warn`, `error` (the default) or
+`critical`). A running service does the same with
+`POST /api/pipelines/{pipeline}/checks/run`, or the **Run checks now**
+button on a table's Checks tab. `stream run --fail-on LEVEL` makes a run
+exit 1 when any gate of the run reached that level, even in an update that
+committed, for a CI job.
+
+**Where an update failed.** A failed update names the table and the
+operator that failed: the gate, the expectation, or the operator of the plan
+(an overflow in an aggregate, for example). `stream run` prints it with the
+table's SQL as it ran (parameters bound, secrets masked, as `stream render`
+prints it) and its plan. The update page of the dashboard shows the same
+side by side: the SQL, the plan with the failed operator marked, and the
+error.
 
 See [examples/table-quality-gates](examples/table-quality-gates/) and
 [examples/table-expectations](examples/table-expectations/).
@@ -669,6 +720,7 @@ stream render DIR               # print the SQL with its {{name}} parameters bou
 stream quarantine DIR orders    # show the first 20 retained changes, oldest first
 stream run DIR                  # keep checking for new input until stopped
 stream run DIR --once           # process available input and stop
+stream check DIR                # measure every gate again over the stored tables, without a run
 stream show TABLE --dir DIR     # print a table's rows, schema, or version history
 stream tag create T NAME        # pin a version of a table so clean-up keeps it
 stream diff T --from N --to M   # compare two versions of a table by key
@@ -1645,8 +1697,9 @@ In CI, compare the file before and after the change, for example with
 must stand on its own; when it reads a table of another file, compare the
 folders. The quality report sorts what a table declares into four
 dimensions: completeness (`NOT NULL` columns, `x IS NOT NULL`
-expectations, `row_count()` gates), uniqueness (`KEYS`, `unique()` gates),
-timeliness (the freshness bound) and validity (column types and every
+expectations, `row_count()` and `reconcile()` gates), uniqueness (`KEYS`,
+`unique()` gates), timeliness (the freshness bound) and validity (column
+types, `range()`, `outliers_iqr()` and `schema_matches()` gates, and every
 other rule). The server adds a status from the last update and the
 freshness reading. See
 [ADR-0038](plans/architecture/2026/2026-12.md#adr-0038--compare-contracts-from-the-readers-side-refuse-an-unannounced-break-and-sort-declared-rules-into-four-quality-dimensions).

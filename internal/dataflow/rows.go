@@ -421,6 +421,34 @@ func (rowTable *RowTable) LeftOut(changes zset.Batch[row.Row]) {
 	figures.continues = continues
 }
 
+// GateRules returns the table's gates as they were declared, nil when it
+// has none. The engine measures from them the kinds this package does not
+// (GateSchema, GateReconcile).
+func (rowTable *RowTable) GateRules() []Gate[row.Row] {
+	figures := rowTable.gateFigures()
+	if figures == nil {
+		return nil
+	}
+	return figures.gates
+}
+
+// GateBreaks returns the test of a row against the named gate, as the
+// gate's last measure left it: for a range gate whether the value is out
+// of range, for an outliers gate whether it is past the fences. It is nil
+// for a gate that does not name the rows that break it.
+func (rowTable *RowTable) GateBreaks(name string) func(row.Row) bool {
+	figures := rowTable.gateFigures()
+	if figures == nil {
+		return nil
+	}
+	for at, gate := range figures.gates {
+		if gate.Name == name {
+			return figures.breaks(at)
+		}
+	}
+	return nil
+}
+
 // Gates forwards what the wrapped table's gates measured.
 func (rowTable *RowTable) Gates() []GateResult { return rowTable.table.Gates() }
 

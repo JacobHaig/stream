@@ -9,6 +9,7 @@ import { renderDAG, nodeTipHTML, framePipelines } from '../dag.js';
 import { gantt, buildTrace, traceGantt } from '../gantt.js';
 import { segmented, kpi, card, eyebrow, sectionMenu, table, stateBadge, causeText, decisionBadge, errorBox, pipelineLink, tableLink, codeBlock, operatorList, tabs, layerChip, kindChip, confirmDialog, toast } from '../components.js';
 import { liveReloader, repaint } from './live.js';
+import { gatesTable, updateGates, checksBadge, checksText, failureView } from '../checks.js';
 
 export async function mount(ctx) {
   const id = ctx.args.id;
@@ -91,7 +92,8 @@ export async function mount(ctx) {
             { label: 'Passed', num: true, render: (e) => fmtNum(e.passed) },
             { label: 'Failed', num: true, render: (e) => (e.failed ? h('b', { style: { color: 'var(--status-error-fg)' } }, fmtNum(e.failed)) : '0') },
             { label: '', render: (e) => h('div', { style: { width: '80px' } }, meter([{ value: e.passed, color: 'var(--status-ok-fg)', name: 'passed' }, { value: e.failed, color: 'var(--status-error-fg)', name: 'failed' }])) },
-          ], exps, { records: true, compact: true }) : h('p', { class: 'muted', style: { margin: 0 } }, 'This table has no expectations.'))));
+          ], exps, { records: true, compact: true }) : h('p', { class: 'muted', style: { margin: 0 } }, 'This table has no expectations.'),
+          f.gates?.length ? [h('h4', { style: { marginTop: '14px' } }, 'Gates'), gatesTable(f.gates)] : null)));
     } else if (tab === 'operators') box.append(operatorList(f.operators));
     else if (tab === 'plan') box.append(f.plan ? codeBlock(f.plan, 'plan') : h('p', { class: 'muted' }, 'No plan recorded.'));
     else box.append(f.sql ? codeBlock(f.sql) : h('p', { class: 'muted' }, 'No definition recorded.'));
@@ -184,10 +186,11 @@ export async function mount(ctx) {
       kpi('Bytes written', (u.bytes_written || sum(flows, (f) => f.bytes)) ? fmtBytes(u.bytes_written || sum(flows, (f) => f.bytes)) : '—', { d: (u.bytes_written || sum(flows, (f) => f.bytes)) ? '' : 'not reported' }),
       totalExpPassed + totalExpFailed ? kpi('Expectations', fmtNum(totalExpFailed) + ' failed', { d: `${plural(totalExpPassed, 'row')} passed`, accent: totalExpFailed ? 'failed' : null }) : kpi('Expectations', '—', { d: 'none checked' }),
       kpi('Schema changes', String(u.schema_changes.length), { d: u.schema_changes.length ? u.schema_changes.join('; ') : 'none' }),
+      u.checks ? kpi('Checks', checksBadge(u.checks) || '—', { d: checksText(u.checks), accent: u.checks.worst === 'error' || u.checks.worst === 'critical' ? 'failed' : null }) : null,
       kpi('Recomputed', String(u.recomputed.length), { d: u.recomputed.length ? (u.full_refresh ? 'full refresh: ' : '') + u.recomputed.join(', ') : 'no recompute', accent: u.recomputed.length ? 'recomputing' : null }));
 
     const alerts = [];
-    if (u.error) alerts.push(errorBox(u.state === 'canceled' ? 'Canceled' : 'Update failed', u.error));
+    if (u.error && !u.failure) alerts.push(errorBox(u.state === 'canceled' ? 'Canceled' : 'Update failed', u.error));
     for (const source of u.sources || []) {
       const skipped = ['record', 'segment', 'file'].flatMap((unit) => {
         const count = source[`skipped_${unit}s`];
@@ -257,6 +260,9 @@ export async function mount(ctx) {
       { label: 'Duration', num: true, render: (f) => (f.duration_ms == null ? (f.state === 'running' ? h('span', { class: 'live-dur' }, 'running…') : '—') : h('span', { title: overheadTitle(f) }, flowDurLabel(f))) },
     ];
 
+    const failureCard = u.failure ? card('Where it failed', failureView(name, u.failure), { class: 'failure-card' }) : null;
+    const gates = updateGates(u);
+    const checksCard = gates.length ? card('Checks', gatesTable(gates, { withTable: true }), { flush: true, hint: checksText(u.checks) }) : null;
     const timeline = card('Timeline', timelineHost, { flush: true });
     const flowTable = card('Flows', table(flowCols, flows, { records: true, empty: 'No flows were recorded for this update.', onRow: (flow) => openFlow(u, flow.table) }), { flush: true });
     const events = u.events?.length ? card('Events', table([
@@ -268,8 +274,8 @@ export async function mount(ctx) {
     fill(el, head,
       alerts.length ? h('div', { class: 'stack', style: { marginBottom: 'var(--space-6)' } }, alerts) : null,
       kpis,
-      jumps({ Summary: head, Graph: graphCard, Timeline: timeline, Flows: flowTable, Events: events, Settings: settingsCard }),
-      h('div', { class: 'stack' }, graphCard, timeline, flowTable, events, settingsCard));
+      jumps({ Summary: head, Failure: failureCard, Graph: graphCard, Checks: checksCard, Timeline: timeline, Flows: flowTable, Events: events, Settings: settingsCard }),
+      h('div', { class: 'stack' }, failureCard, graphCard, checksCard, timeline, flowTable, events, settingsCard));
   }
 
   // settingsRecord shows the settings record of a hash. A record never

@@ -729,3 +729,13 @@ pre.code .p-br { color: var(--text-muted); }
 .maintenance-pane .tier-does { font-size: var(--text-xs); }
 .maintenance-pane .tier-schedule.off { color: var(--text-muted); }
 .maintenance-pane .tier-error { color: var(--status-error-fg); }
+
+/* Failure view: where an update failed, then its SQL, plan and error side
+   by side; one column on a narrow screen. */
+.failure-where { margin: 0 0 var(--space-5); display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: baseline; }
+.failure-parts { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: var(--space-6); align-items: start; }
+.failure-part { min-width: 0; }
+.failure-part h3 { margin: 0 0 var(--space-3); font-size: var(--text-xs); text-transform: uppercase; letter-spacing: var(--tracking-wide); color: var(--text-muted); }
+.failure-part pre.code { max-height: 360px; }
+.failure-gates { margin-top: var(--space-5); overflow-x: auto; }
+.checks-badge { cursor: default; }

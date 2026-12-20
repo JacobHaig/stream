@@ -320,7 +320,7 @@ func TestUnknownStateFormatIsTold(t *testing.T) {
 		source := graph.Add(NewSource[row.Row]("c", nil, nil))
 		node := NewCDCTable(AutoCDC, TableConfig{Name: "gated"}, source, nil,
 			SCD1Stage(firstCol, func(event row.Row) int64 { return event.Get(1).Int() }, nil, nil))
-		node.SetGates([]Gate[row.Row]{{Name: "unique", Kind: GateUnique, Policy: Warn, Key: func(kept row.Row) (string, bool) { return kept.Encoding(), true }}})
+		node.SetGates([]Gate[row.Row]{{Name: "unique", Kind: GateUnique, Grading: WarnOnly(), Key: func(kept row.Row) (string, bool) { return kept.Encoding(), true }}})
 		return graph, source, graph.Add(node)
 	}
 	for keys := range 80 {

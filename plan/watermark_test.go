@@ -486,6 +486,9 @@ func TestLateRowsErrors(t *testing.T) {
 		{&Table{Name: "t", Kind: StreamingTable, Query: Scan{Source: source}, Watermark: &Watermark{Column: "ts"},
 			Properties:   map[string]string{LateRowsProperty: "quarantine"},
 			Expectations: []Expectation{{Name: "watermark", Cond: IsNotNull(C("page")), Policy: dataflow.Drop}}}, "choose another"},
+		{&Table{Name: "t", Kind: StreamingTable, Query: Scan{Source: source}, Watermark: &Watermark{Column: "ts"},
+			Properties: map[string]string{LateRowsProperty: "quarantine"},
+			Gates:      []Gate{{Name: "watermark", Cond: Call{Name: "range", Args: []Expr{C("n"), Lit{Value: row.Int(0)}, Lit{Value: row.Int(9)}}}, Grading: FailOnly()}}}, "choose another"},
 	}
 	for _, testCase := range cases {
 		_, err := Compile(context.Background(), pipe(testCase.table))

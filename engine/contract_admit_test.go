@@ -39,7 +39,7 @@ func admitPipeline(testLake *lake, bound int64, admits admission) *dyn.Pipeline 
 	bronze := promises(admits.mode, dyn.Contract(dyn.Column("id", dyn.Int).NotNull(), dyn.Column("user", dyn.String),
 		dyn.Column("amount", dyn.Int), dyn.Column("city", dyn.String)), dyn.ContractKeys("id"))
 	if admits.on {
-		bronze = append(bronze, dyn.Gate("rows", "row_count() >= 1", dyn.Fail)) // of the rows let in
+		bronze = append(bronze, dyn.Gate("rows", "row_count() >= 1", dyn.FailUpdate)) // of the rows let in
 	}
 	pipeline.StreamingTable("bronze", raw, bronze...)
 	pipeline.StreamingTable("silver", pipeline.ReadTable("bronze").Select("*"))

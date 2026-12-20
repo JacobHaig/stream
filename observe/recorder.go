@@ -138,6 +138,9 @@ type pipeRec struct {
 	logAt  engine.EventPosition
 	seen   time.Time
 	resume ResumePoint
+	// reruns are the pipeline's checks-only runs, oldest first, at most
+	// keepReruns. The checks of updates are read from history.
+	reruns []CheckRun
 }
 
 // ResumeMode says where a pipeline's event log must be read from for a
@@ -482,6 +485,17 @@ func (r *Recorder) HandleAt(ev engine.Event, position engine.EventPosition) {
 	p.seen = now
 	r.eventTime = now
 	defer func() { r.eventTime = time.Time{} }()
+	if ev.Type == engine.EventChecksRun {
+		// A checks-only run is not an update: it computes nothing.
+		run := rerunOf(ev, now)
+		run.Pipeline = p.name
+		p.reruns = append(p.reruns, run)
+		if len(p.reruns) > keepReruns {
+			p.reruns = slices.Delete(p.reruns, 0, len(p.reruns)-keepReruns)
+		}
+		r.publish("checks", func(int64) any { return run })
+		return
+	}
 	ur := p.cur
 	if ur == nil {
 		ur = r.openFrom(p, ev)
@@ -574,6 +588,13 @@ func (r *Recorder) HandleAt(ev engine.Event, position engine.EventPosition) {
 			er.stages = ev.Stages
 		}
 		u.Error, u.ErrorKind = ev.Error, ev.ErrorKind
+		u.Failure = failureOf(ev, p.info)
+		for _, measured := range ev.Tables {
+			if len(measured.Gates) > 0 {
+				ur.flow(measured.Name, p.info).Gates = gatesOf(measured.Gates)
+			}
+		}
+		u.Checks = summarize(u.Flows)
 		u.Failures++
 		if m != nil {
 			m.Failures.With(p.name, failureKind(ev.ErrorKind)).Inc()
@@ -598,6 +619,9 @@ func (r *Recorder) HandleAt(ev engine.Event, position engine.EventPosition) {
 		u.Error = ev.Error
 		if ev.ErrorKind != "" {
 			u.ErrorKind = ev.ErrorKind
+		}
+		if u.Failure == nil || u.Failure.Error != ev.Error {
+			u.Failure = failureOf(ev, p.info)
 		}
 		r.finish(p, UpdateFailed)
 		return
@@ -754,6 +778,9 @@ func (r *Recorder) committed(p *pipeRec, ur *updateRec, ev engine.Event, now tim
 		// row that broke two rules look like two rows kept out.
 		f.Dropped += te.Dropped
 		u.Expectations.Dropped += te.Dropped
+		if len(te.Gates) > 0 {
+			f.Gates = gatesOf(te.Gates)
+		}
 		u.Rows += int64(te.Rows)
 		u.RowsAdded += te.Added
 		u.RowsRemoved += te.Removed
@@ -766,6 +793,7 @@ func (r *Recorder) committed(p *pipeRec, ur *updateRec, ev engine.Event, now tim
 			m.RowsWritten.With(p.name, te.Name, "removed").Add(float64(te.Removed))
 		}
 	}
+	u.Checks = summarize(u.Flows)
 	// Operators and per-flow timings.
 	for i := range u.Flows {
 		f := &u.Flows[i]
@@ -1258,7 +1286,7 @@ func levelOf(t engine.EventType) string {
 		return "error"
 	case engine.EventBudgetFailed:
 		return "error"
-	case engine.EventEpochRetry, engine.EventBudgetWarned, engine.EventBudgetThrottled, engine.EventBudgetPaused:
+	case engine.EventEpochRetry, engine.EventBudgetWarned, engine.EventBudgetThrottled, engine.EventBudgetPaused, engine.EventGatePaused:
 		return "warn"
 	case engine.EventEpochSkipped, engine.EventEpochStarted, engine.EventEpochPlanned, engine.EventBudgetUsage:
 		return "debug"

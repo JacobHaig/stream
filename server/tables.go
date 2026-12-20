@@ -56,7 +56,7 @@ func (s *Server) handleTable(w http.ResponseWriter, r *http.Request) {
 		SQL: ti.Definition, Plan: observe.PlanText(ti.Explain), Operators: observe.Operators(ti.Explain),
 		Fingerprint: ti.Fingerprint, Properties: ti.Properties, Upstream: []string{}, Decisions: []observe.Decision{},
 		History: []observe.TableFlowPoint{}, Tags: []observe.TableTag{}, Key: ti.Key, KeySource: ti.KeySource,
-		Watermarks: []observe.WatermarkView{}}
+		Watermarks: []observe.WatermarkView{}, Checks: s.rec.TableChecks(p, ti.Name, 20)}
 	if out.Key == nil {
 		out.Key = []string{}
 	}

@@ -438,7 +438,7 @@ func tableOf(sp *sqlPipeline, pr *project, t *plan.Table) tableReport {
 		tr.Expectations = append(tr.Expectations, fmt.Sprintf("%s: %s (on violation %s)", e.Name, e.Cond, e.Policy))
 	}
 	for _, gate := range t.Gates {
-		tr.Gates = append(tr.Gates, fmt.Sprintf("%s: %s (on violation %s)", gate.Name, gate.Cond, gate.Policy))
+		tr.Gates = append(tr.Gates, fmt.Sprintf("%s: %s (%s)", gate.Name, gate.Cond, strings.ToLower(plan.GradingText(gate.Grading))))
 	}
 	tr.logical = t
 	tr.Definition = plan.FormatTable(t)

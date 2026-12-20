@@ -204,7 +204,7 @@ func TestAnAddedGateJudgesTheStoredRows(t *testing.T) {
 			before, epoch := snap(t, testLake, promiseTables), committedEpoch(t, testLake, "promise")
 			testLake.drop(`{"id":3,"user":"c","amount":1}`)
 			for range 2 {
-				_, err := testLake.run(build(dyn.Gate("few", "row_count() <= 2", dyn.Fail)))
+				_, err := testLake.run(build(dyn.Gate("few", "row_count() <= 2", dyn.FailUpdate)))
 				wants(t, errorText(t, err, "a gate that the stored rows break"), "table "+name, "few", "measured 3")
 				if got := snap(t, testLake, promiseTables); !sameTables(got, before) || committedEpoch(t, testLake, "promise") != epoch {
 					t.Fatalf("the refused run left:%s\nwant:%s", showTables(got), showTables(before))

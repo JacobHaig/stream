@@ -59,7 +59,7 @@ func TestAdmissionIsAFilterOverAnyChanges(t *testing.T) {
 				expects = []Expectation[row.Row]{{Name: "not_three", Policy: Drop, Check: expected}}
 			}
 			inner := NewMaterializedView(TableConfig{Name: "judged"}, source, expects)
-			inner.SetGates([]Gate[row.Row]{{Name: "some", Policy: Warn, Kind: GateRowCount, Min: 0, HasMin: true}})
+			inner.SetGates([]Gate[row.Row]{{Name: "some", Grading: WarnOnly(), Kind: GateRowCount, Min: 0, HasMin: true}})
 			table := NewRowTable(inner, []*row.Schema{originSchema}, originSchema, sameSchema, "")
 			graph.Add(table)
 			reader := NewRowTable(NewMaterializedView[row.Row](TableConfig{Name: "reader"}, table.ID(), nil),

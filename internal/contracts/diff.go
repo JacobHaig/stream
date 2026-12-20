@@ -48,12 +48,19 @@ func (promise Promise) promises() bool {
 		return true
 	}
 	return slices.ContainsFunc(promise.Expectations, func(rule plan.Expectation) bool { return enforced(rule.Policy) }) ||
-		slices.ContainsFunc(promise.Gates, func(rule plan.Gate) bool { return enforced(rule.Policy) })
+		slices.ContainsFunc(promise.Gates, func(rule plan.Gate) bool { return gateEnforced(rule.Grading) })
 }
 
 // enforced reports whether a rule with the policy keeps the rows that break
 // it from readers: every policy but warn.
 func enforced(policy plan.Policy) bool { return policy != plan.Warn }
+
+// gateEnforced reports whether a gate with the grading keeps the rows that
+// break it from readers: a level that fails the update or quarantines the
+// rows. A gate that only logs or pauses the pipeline lets the rows in.
+func gateEnforced(grading plan.Grading) bool {
+	return grading.Has(plan.ActionFailUpdate) || grading.Has(plan.ActionQuarantine)
+}
 
 // The kinds of change. They are the stable part of the JSON report.
 const (
@@ -430,10 +437,15 @@ func sameRequirement(left, right plan.Requirement) bool {
 
 // rule is an expectation or a gate, as the diff compares it.
 type rule struct {
-	name   string
-	cond   plan.Expr
-	policy plan.Policy
-	kind   string // "expectation" or "gate"
+	name     string
+	cond     plan.Expr
+	enforced bool
+	// handling is what is done on a violation, as SQL writes it: the
+	// policy of an expectation, or the levels of a gate. lead goes before
+	// it in a sentence.
+	handling string
+	lead     string
+	kind     string // "expectation" or "gate"
 }
 
 func diffExpectations(old, new []plan.Expectation) []Change {
@@ -447,7 +459,8 @@ func diffGates(old, new []plan.Gate) []Change {
 func expectationRules(expectations []plan.Expectation) []rule {
 	rules := make([]rule, len(expectations))
 	for index, expectation := range expectations {
-		rules[index] = rule{name: expectation.Name, cond: expectation.Cond, policy: expectation.Policy, kind: "expectation"}
+		rules[index] = rule{name: expectation.Name, cond: expectation.Cond, enforced: enforced(expectation.Policy),
+			handling: policyText(expectation.Policy), lead: "on violation ", kind: "expectation"}
 	}
 	return rules
 }
@@ -455,7 +468,8 @@ func expectationRules(expectations []plan.Expectation) []rule {
 func gateRules(gates []plan.Gate) []rule {
 	rules := make([]rule, len(gates))
 	for index, gate := range gates {
-		rules[index] = rule{name: gate.Name, cond: gate.Cond, policy: gate.Policy, kind: "gate"}
+		rules[index] = rule{name: gate.Name, cond: gate.Cond, enforced: gateEnforced(gate.Grading),
+			handling: plan.GradingText(gate.Grading), kind: "gate"}
 	}
 	return rules
 }
@@ -474,7 +488,7 @@ func diffRules(old, new []rule) []Change {
 		oldNames[oldRule.name] = true
 		newRule, kept := newByName[oldRule.name]
 		if !kept {
-			changes = append(changes, Change{Kind: RuleRemoved, Rule: oldRule.name, Breaking: enforced(oldRule.policy),
+			changes = append(changes, Change{Kind: RuleRemoved, Rule: oldRule.name, Breaking: oldRule.enforced,
 				Detail: fmt.Sprintf("%s %s (%s) is removed", oldRule.kind, oldRule.name, condText(oldRule.cond))})
 			continue
 		}
@@ -483,7 +497,7 @@ func diffRules(old, new []rule) []Change {
 	for _, newRule := range new {
 		if !oldNames[newRule.name] {
 			changes = append(changes, Change{Kind: RuleAdded, Rule: newRule.name,
-				Detail: fmt.Sprintf("%s %s (%s) is added, on violation %s", newRule.kind, newRule.name, condText(newRule.cond), policyText(newRule.policy))})
+				Detail: fmt.Sprintf("%s %s (%s) is added, %s%s", newRule.kind, newRule.name, condText(newRule.cond), newRule.lead, newRule.handling)})
 		}
 	}
 	return changes
@@ -492,17 +506,17 @@ func diffRules(old, new []rule) []Change {
 // diffRule compares two versions of one named rule.
 func diffRule(old, new rule) []Change {
 	var changes []Change
-	oldEnforced, newEnforced := enforced(old.policy), enforced(new.policy)
+	oldEnforced, newEnforced := old.enforced, new.enforced
 	switch {
 	case oldEnforced && !newEnforced:
 		changes = append(changes, Change{Kind: RuleNoLongerEnforced, Rule: new.name, Breaking: true,
 			Detail: fmt.Sprintf("%s %s now only warns, so rows that break it reach readers", new.kind, new.name)})
 	case !oldEnforced && newEnforced:
 		changes = append(changes, Change{Kind: RuleEnforced, Rule: new.name,
-			Detail: fmt.Sprintf("%s %s is now enforced, on violation %s", new.kind, new.name, policyText(new.policy))})
-	case old.policy != new.policy:
+			Detail: fmt.Sprintf("%s %s is now enforced, %s%s", new.kind, new.name, new.lead, new.handling)})
+	case old.handling != new.handling:
 		changes = append(changes, Change{Kind: RuleActionChanged, Rule: new.name,
-			Detail: fmt.Sprintf("%s %s: on violation %s becomes %s", new.kind, new.name, policyText(old.policy), policyText(new.policy))})
+			Detail: fmt.Sprintf("%s %s: %s%s becomes %s", new.kind, new.name, new.lead, old.handling, new.handling)})
 	}
 	oldText, newText := condText(old.cond), condText(new.cond)
 	if oldText == newText {

@@ -78,6 +78,8 @@ Conventions:
 | `GET /api/pipelines/{p}/updates?before=&limit=` | `UpdateList`, newest first, without flows (limit default 50, max 500) |
 | `GET /api/pipelines/{p}/updates/{id}` | `Update` with `flows`, `spans` and `events` |
 | `GET /api/pipelines/{p}/quality` | the quality dimensions of every table, see "Quality dimensions" |
+| `GET /api/pipelines/{p}/checks?limit=` | `Checks`: the pipeline's check runs, newest first (limit default 20, max 200) |
+| `POST /api/pipelines/{p}/checks/run?table=` | `CheckRun`: the gates measured again over the stored tables (role: operator) |
 | `GET /api/tables/{p}/{t}` | `Table`: schema, schema history, versions, stats, plan, decisions, history |
 | `GET /api/tables/{p}/{t}/preview?limit=` | `Preview` (limit default 100, max 1000) |
 | `GET /api/tables/{p}/{t}/tags` | the table's tags: names for versions that clean-up keeps, see "Tags and diffs" |
@@ -462,6 +464,81 @@ text of `error`: `source`, `compute`, `table`, `sink`, `state`,
 so a pipeline that dies in `write` is told apart from one that dies in
 `read`.
 
+## Checks and failures
+
+Gates (`CONSTRAINT name GATE (...)`, `stream.Gate`) are graded per update.
+A flow of `GET /api/pipelines/{p}/updates/{id}` lists its table's gates in
+`gates`, the update (and each entry of the update lists) sums them in
+`checks`, and a failed update says where it failed in `failure`:
+
+```json
+{
+  "checks": {"passed": 1, "warn": 1, "error": 0, "critical": 0, "worst": "warn"},
+  "failure": {
+    "epoch": 12, "table": "invoices", "operator": "gate amounts", "error_kind": "gate",
+    "error": "table invoices: gate amounts failed at level error: range(amount, 0, 50000), measured 40",
+    "location": "table invoices, operator gate amounts, epoch 12",
+    "sql": "streaming_table invoices\nAS (SELECT ...)\nGATE amounts: range(amount, 0, 50000) ERROR AT 0.01 THEN FAIL UPDATE",
+    "plan": "table  [streaming_table invoices ...]\n└─ project  [...]",
+    "gates": [{"name": "amounts", "kind": "range", "rule": "range(amount, 0, 50000)",
+               "levels": "ERROR AT 0.01 THEN FAIL UPDATE", "blocking": true, "passed": false,
+               "value": 40, "failing": 40, "units": 1200, "severity": "error", "action": "fail_update"}]
+  }
+}
+```
+
+A gate: `kind` is `unique`, `row_count`, `range`, `outliers_iqr`,
+`schema_matches` or `reconcile`; `levels` its grading as written;
+`failing` of `units` failed (rows or keys; 0 or 1 of 1 for a rule that
+passes or fails as a whole); `severity` is the highest level reached
+(`warn`, `error`, `critical`; absent when none was) and `action` what it
+did (`log`, `fail_update`, `quarantine`, `pause_pipeline`). `detail` says
+more (the first duplicate key, the quartile fences, the two totals of a
+reconcile), `quarantined` counts the rows a quarantine level held, and
+`error` is set instead when the gate could not be measured. `checks`
+counts the gates by the level they reached (`unmeasured` for those with
+an `error`); `worst` is the highest.
+
+`failure` names the table and the operator that failed: `gate NAME`,
+`expect NAME`, or the operator of the plan (such as `aggregate team;
+sum(amount)` for an overflow); both are absent when the error names no
+table (a source that could not be read). `sql` is the table's compiled
+definition with its parameters bound and its secrets masked, and `plan` its
+plan, as `GET /api/tables/{p}/{t}` gives them. `gates` are the failed
+table's gates as the failed epoch measured them. `failure` is not in the
+update lists.
+
+`GET /api/pipelines/{p}/checks` lists the check runs: one per finished
+update that measured a gate (`source: "update"`, with its `update_id`) and
+one per checks-only run (`source: "rerun"`, with the `version` and `rows`
+of each table it read). The checks-only runs are kept in memory, the last
+50 per pipeline, and rebuilt from the event log at start.
+
+```json
+{"pipeline": "billing", "runs": [
+  {"pipeline": "billing", "source": "rerun", "time": "2026-12-07T15:42:00Z", "actor": "ops",
+   "summary": {"passed": 2, "warn": 0, "error": 0, "critical": 0},
+   "tables": [{"table": "invoices", "version": 12, "rows": 7074, "gates": [{"name": "amounts", "...": "..."}]}]}
+]}
+```
+
+`POST /api/pipelines/{p}/checks/run` measures every gate again over the
+tables as they are stored, with the SQL as it is now: nothing is read
+from the sources, nothing is recomputed and no action is taken. It waits
+for a running update of the pipeline to end, and answers the `CheckRun`
+(200). `table` (repeated, or comma-separated) limits it to some tables (an
+unknown one: 404). A typed (Go) pipeline answers 409: its gates are Go code
+over its own row types, so only a run measures them. It needs the
+`operator` role, as the other control actions do.
+
+`GET /api/tables/{p}/{t}` lists the table's recent check runs in `checks`
+(newest first, at most 20): each with `source`, `update_id` or `version`,
+`time` and `gates`.
+
+A gate whose level has the action `pause_pipeline` pauses the pipeline
+after the epoch commits; the pipeline's event log has a `gate_paused`
+event, and `POST /api/pipelines/{p}/resume` lets it run again.
+
 ## GET /api/tables/{p}/{t}
 
 ```json
@@ -521,10 +598,10 @@ update that completed the table and from its freshness reading:
 
 | Dimension | Declared by |
 |---|---|
-| `completeness` | `NOT NULL` contract columns, expectations of the form `x IS NOT NULL` (or several joined by `AND`), `row_count()` gates |
+| `completeness` | `NOT NULL` contract columns, expectations of the form `x IS NOT NULL` (or several joined by `AND`), `row_count()` and `reconcile()` gates |
 | `uniqueness` | contract `KEYS`, `unique()` gates |
 | `timeliness` | the freshness bound of the contract, else the `freshness.*` table properties, else the pipeline's `freshness` block |
-| `validity` | the contract's column types, every other expectation and gate |
+| `validity` | the contract's column types, `range()`, `outliers_iqr()` and `schema_matches()` gates, every other expectation |
 
 ```json
 {
@@ -548,12 +625,13 @@ update that completed the table and from its freshness reading:
 
 `status` is `none` (nothing declared), `unmeasured` (no update of the
 table has completed, or no freshness reading yet), `ok`, `warn` (rows broke
-a rule of the dimension in the last completed update, or the table passed
-its freshness warning) or `breach` (the table is later than its bound).
+a rule of the dimension in the last completed update, a gate of the
+dimension failed in it, or the table passed its freshness warning) or `breach` (the table is later than its bound).
 `passed` and `failed` count the rows the dimension's expectations checked
 in that update. A rule is `enforced` when rows that break it never reach
-readers or fail the update; a rule that only warns is not. Contract rules,
-keys and failing gates are enforced every epoch, so an update that
+readers or fail the update; a rule that only warns is not, nor a gate
+that only logs or pauses the pipeline. Contract rules, keys and gates that
+fail the update are enforced every epoch, so an update that
 completed met them. `source` is `contract`, `expectation`, `gate`,
 `freshness` (a table property) or `pipeline` (the pipeline's block). A
 pipeline built in Go code has no plan to read rules from, and the answer
@@ -1234,6 +1312,7 @@ another test fails when a route is not in it.
 | `GET /api/pipelines/{p}` | viewer |  |
 | `GET /api/pipelines/{p}/backfills` | viewer |  |
 | `GET /api/pipelines/{p}/backfills/{id}` | viewer |  |
+| `GET /api/pipelines/{p}/checks` | viewer |  |
 | `GET /api/pipelines/{p}/settings` | viewer |  |
 | `GET /api/pipelines/{p}/settings/diff` | viewer |  |
 | `GET /api/pipelines/{p}/settings/history` | viewer |  |
@@ -1258,6 +1337,7 @@ another test fails when a route is not in it.
 | `POST /api/inspect/{p}/preview` | viewer |  |
 | `POST /api/pipelines/{p}/{action}` | viewer | any other action: 404 |
 | `POST /api/pipelines/{p}/cancel` | operator |  |
+| `POST /api/pipelines/{p}/checks/run` | operator | measures the gates again; takes no action |
 | `POST /api/pipelines/{p}/pause` | operator |  |
 | `POST /api/pipelines/{p}/resume` | operator |  |
 | `POST /api/pipelines/{p}/run` | operator | editor with `full_refresh=true`, or with a body that changes the definition (parameters and the like); a body that changes only `compute` or `parallelism`, and a `dry_run`, need operator |

@@ -29,10 +29,10 @@ func TestValidateShowsGates(t *testing.T) {
 	text := out.String()
 	for _, want := range []string{
 		"expect    has_user: (user_id IS NOT NULL) (on violation quarantine)",
-		"gate      one_per_user: unique(user_id) (on violation fail)",
-		"gate      not_empty: (row_count() >= 1) (on violation warn)",
-		"GATE one_per_user: unique(user_id) ON VIOLATION fail",
-		"not_empty: row_count() >= 1 ON VIOLATION warn",
+		"gate      one_per_user: unique(user_id) (error at 1 then fail update)",
+		"gate      not_empty: (row_count() >= 1) (warn at 1 then log)",
+		"GATE one_per_user: unique(user_id) ERROR AT 1 THEN FAIL UPDATE",
+		"not_empty: row_count() >= 1 WARN AT 1 THEN LOG",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("validate output does not contain %q:\n%s", want, text)

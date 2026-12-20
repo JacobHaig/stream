@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/plan"
 )
 
 // Classifying failures. An event log is read by a dashboard in another
@@ -111,4 +112,63 @@ func stepKind(what string) string {
 		return ErrorKindState
 	}
 	return ErrorKindOther
+}
+
+// tableFailure is a refusal of one table's output by the audit: it names
+// the table, so that the failure can be shown beside the table's plan.
+type tableFailure struct {
+	table string
+	err   error
+}
+
+func (failure *tableFailure) Error() string {
+	return "table " + failure.table + ": " + failure.err.Error()
+}
+func (failure *tableFailure) Unwrap() error { return failure.err }
+
+// failureAt says where an epoch failed: the table whose rule or operator
+// failed, and the operator, as far as the error tells. Both are "" when
+// it does not, such as for a source that could not be read.
+func (run *runner) failureAt(err error) (table, operator string) {
+	var gateErr *dataflow.GateError
+	if errors.As(err, &gateErr) {
+		return gateErr.Table, "gate " + gateErr.Gate
+	}
+	var expectationErr *dataflow.ExpectationError
+	if errors.As(err, &expectationErr) {
+		return expectationErr.Table, "expect " + expectationErr.Expectation
+	}
+	var audited *tableFailure
+	if errors.As(err, &audited) {
+		return audited.table, ""
+	}
+	var nodeErr *dataflow.NodeError
+	if !errors.As(err, &nodeErr) {
+		return "", ""
+	}
+	if run.prog != nil {
+		for _, info := range run.prog.tables {
+			if found := explainOf(info.Explain, int(nodeErr.Node)); found != nil {
+				return info.Name, strings.TrimSpace(found.Op + " " + found.Detail)
+			}
+		}
+	}
+	return "", nodeErr.Label
+}
+
+// explainOf finds the operator a node runs in a table's operator tree, nil
+// when the table has none that it runs.
+func explainOf(tree *plan.Explain, node int) *plan.Explain {
+	if tree == nil {
+		return nil
+	}
+	if tree.NodeID == node {
+		return tree
+	}
+	for _, child := range tree.Children {
+		if found := explainOf(child, node); found != nil {
+			return found
+		}
+	}
+	return nil
 }

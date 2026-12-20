@@ -120,7 +120,7 @@ async function run() {
   document.querySelector('#nav-main a[href="#/updates"]').click();
   await until(() => content.querySelector('h1')?.textContent === 'Updates', 'the Updates page');
   content.querySelector('.updates-filters [data-option="failed"]').click();
-  const states = [...content.querySelectorAll('tbody .badge')].map(badge => badge.textContent);
+  const states = [...content.querySelectorAll('tbody .badge:not(.checks-badge)')].map(badge => badge.textContent);
   check(states.length && states.every(state => state === 'Failed'), 'Failed filter shows ' + states);
   check(location.hash === '#/updates?state=failed', 'Filter not in the address: ' + location.hash);
 

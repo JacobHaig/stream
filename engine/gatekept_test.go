@@ -19,7 +19,7 @@ import (
 func storedGates(rules ...string) []dyn.TableOption {
 	var options []dyn.TableOption
 	for _, rule := range rules {
-		options = append(options, dyn.Gate("gate "+rule, rule, dyn.Warn))
+		options = append(options, dyn.Gate("gate "+rule, rule))
 	}
 	return options
 }
@@ -211,7 +211,7 @@ func TestAGateJudgesTheStoredRows(t *testing.T) {
 				testLake.mustRun(build(testLake, "id > 0", storedGates("row_count() >= 0")...))
 				before := snap(t, testLake, []string{"kept", "beside"})
 				testLake.drop(`{"id":4}`)
-				_, err := testLake.run(build(testLake, beside, rule, dyn.Gate("rule", testCase.gate, dyn.Fail)))
+				_, err := testLake.run(build(testLake, beside, rule, dyn.Gate("rule", testCase.gate, dyn.FailUpdate)))
 				if testCase.refused == "" {
 					if err != nil {
 						t.Fatal(err)

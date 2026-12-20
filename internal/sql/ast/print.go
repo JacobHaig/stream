@@ -407,6 +407,20 @@ func (print *printer) gate(gate *Gate) {
 		print.s(" ON VIOLATION ")
 		print.s(gate.OnViolation.String())
 	}
+	for _, level := range gate.Levels {
+		print.s(" " + level.Severity + " AT ")
+		print.literal(level.Threshold)
+		if level.Action != "" {
+			print.s(" THEN " + level.Action)
+		}
+	}
+	if gate.NonBlocking {
+		print.s(" NON BLOCKING")
+	}
+	if gate.Retries != nil {
+		print.s(" RETRIES ")
+		print.literal(gate.Retries)
+	}
 }
 
 func (p *printer) property(pr *Property) {

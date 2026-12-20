@@ -90,7 +90,7 @@ These map onto the [settings roadmap](2026-12-18-pipeline-settings-roadmap.md).
 | 11 | **Environments as views over versioned tables.** A dev environment points at its own table versions; promoting it to prod swaps pointers with no recompute. | SQLMesh | Phase 3 targets; stream's versioned tables make this cheap |
 | 12 | **`stream render`**: print the exact SQL after `{{name}}` expansion, including the full-refresh form. | Bruin | Parameters: users can see what will run |
 | 13 | **Protect history from full refresh**: an AUTO CDC type 2 table can refuse a full refresh unless forced, because a rebuild loses history the source no longer has. | Bruin | Safety of full refresh and of one-off runs |
-| 14 | **Blocking versus non-blocking checks**, retries per check, and a checks-only re-run that does not recompute. | Bruin | Expectations UX |
+| 14 | **Blocking versus non-blocking checks**, retries per check, and a checks-only re-run that does not recompute. **Done** (`feat/quality-checks`): `NON BLOCKING`, `RETRIES n`, `stream check` and `POST /api/pipelines/{p}/checks/run`. | Bruin | Expectations UX |
 | 15 | **Merge rules per column** in AUTO CDC: overwrite on update, or a custom expression such as `GREATEST(target.x, source.x)`. **Done** (PR #36, ADR-0037): `ON UPDATE SET`, and `IGNORE NULL UPDATES`. | Bruin, Fluss | AUTO CDC beyond type 1 and 2 |
 | 16 | **Rule ids that fail on typos**: running a check id that does not exist is an error. | datacontract-cli | Same lesson as review finding S6 |
 
@@ -98,13 +98,13 @@ These map onto the [settings roadmap](2026-12-18-pipeline-settings-roadmap.md).
 
 | # | Feature | From | Serves |
 | --- | --- | --- | --- |
-| 17 | **A named check library** next to SQL expectations: uniqueness on a column set, value ranges, outliers (IQR), schema match, aggregate totals, reconcile with another table. | pointblank | Expectations that are not one-row predicates |
-| 18 | **Graded thresholds**: warning, error and critical as counts or fractions, each with its own action, and `--fail-on critical` for CI. | pointblank | Connects row expectations and whole-result gates |
+| 17 | **A named check library** next to SQL expectations: uniqueness on a column set, value ranges, outliers (IQR), schema match, aggregate totals, reconcile with another table. **Done** (`feat/quality-checks`): gate rules `unique`, `range`, `outliers_iqr`, `schema_matches` and `reconcile` (with sum, count, avg, min or max totals); see ADR-0034. | pointblank | Expectations that are not one-row predicates |
+| 18 | **Graded thresholds**: warning, error and critical as counts or fractions, each with its own action, and `--fail-on critical` for CI. **Done** (`feat/quality-checks`): `WARN/ERROR/CRITICAL AT n THEN LOG/FAIL UPDATE/QUARANTINE/PAUSE PIPELINE`, `stream run --fail-on` and `stream check --fail-on`. | pointblank | Connects row expectations and whole-result gates |
 | 19 | **Keyed diff of two versions**: match, changed, missing, extra and duplicate-key counts by primary key. **Done** (PR #31). | pointblank, Duckle | The data inspector; review of one-off runs |
 | 20 | **Contract diff between two files** that fails on a breaking change, and quality dimensions (completeness, uniqueness, timeliness...). | datacontract-cli | Extends stream's existing contracts to consumers |
 | 21 | **Support bundle**: one command collects logs, config, metrics and the graph, with flags to leave out the SQL and the graph, and with secrets redacted. | Feldera | Support and bug reports |
 | 22 | **Checkpoint on SIGTERM**, so a normal stop resumes with no replay. Done on `feat/platform-tests` (PR #29): `Engine.Drain` finishes the epoch in progress. | Feldera | Restart time |
-| 23 | **Failure view with the compiled SQL** and the engine error side by side. | Duckle | Debugging, especially with parameters |
+| 23 | **Failure view with the compiled SQL** and the engine error side by side. **Done** (`feat/quality-checks`): the update page and `stream run` show the failed table and operator, its SQL, its plan and the error. | Duckle | Debugging, especially with parameters |
 | 24 | **An agent interface** (MCP tools over the existing HTTP API). | RisingWave | Cheap; the API already exists |
 
 ### Parked: database CDC sources

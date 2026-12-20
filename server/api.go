@@ -51,6 +51,8 @@ func (s *Server) routes() *http.ServeMux {
 	api("GET /api/identities", s.handleIdentities)
 	api("DELETE /api/pipelines/{p}/settings", s.handleSettingsDelete)
 	api("GET /api/pipelines/{p}/updates/{id}", s.handleUpdate)
+	api("GET /api/pipelines/{p}/checks", s.handleChecks)
+	api("POST /api/pipelines/{p}/checks/run", s.handleChecksRun)
 	api("GET /api/tables/{p}/{t}", s.handleTable)
 	api("GET /api/tables/{p}/{t}/preview", s.handlePreview)
 	api("GET /api/catalog", s.handleCatalogTree)

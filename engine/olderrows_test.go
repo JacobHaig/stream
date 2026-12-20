@@ -394,7 +394,7 @@ func guardCases() []guardCase {
 	build := func(totals, below []dyn.TableOption, more func(*dyn.Pipeline)) func(*lake) *dyn.Pipeline {
 		return func(testLake *lake) *dyn.Pipeline { return guardPipeline(testLake, totals, below, more) }
 	}
-	gate := dyn.Gate("rows", "row_count() >= 0", dyn.Warn)
+	gate := dyn.Gate("rows", "row_count() >= 0")
 	busy := func(condition, from string) func(*dyn.Pipeline) {
 		return func(pipeline *dyn.Pipeline) {
 			pipeline.MaterializedView("busy", pipeline.ReadTable(from).Where(condition).GroupBy("city").Agg(dyn.Count().As("n")), newDataOnly)

@@ -294,7 +294,7 @@ func TestGuaranteesAreCheckedBeforeData(t *testing.T) {
 func TestGuaranteesRefuseAnEpoch(t *testing.T) {
 	for _, test := range []struct{ name, bad, reason string }{
 		{"contract", orderNoID, `column "order_id": the value is NULL and the column is declared NOT NULL`},
-		{"gate", order101Again, "gate one_per_order failed: unique(order_id), measured 1 (first duplicate key (101))"},
+		{"gate", order101Again, "gate one_per_order failed at level error: unique(order_id), measured 1 (first duplicate key (101))"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := guaranteesProject(t, "100")
@@ -365,7 +365,7 @@ func TestGuaranteesRefuseAFileReadInPieces(t *testing.T) {
 		fmt.Fprintf(&large, "{\"order_id\":%d,\"amount\":%d}\n", 1000+number, amount)
 	}
 	root.drop(t, "large.jsonl", large.String()+`{"order_id":1000,"amount":10}`+"\n")
-	root.refuse(t, "gate one_per_order failed: unique(order_id), measured 1 (first duplicate key (1000))")
+	root.refuse(t, "gate one_per_order failed at level error: unique(order_id), measured 1 (first duplicate key (1000))")
 	if after := root.committed(t); after != (committed{}) {
 		t.Errorf("a refused file left %+v", after)
 	}

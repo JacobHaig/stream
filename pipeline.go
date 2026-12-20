@@ -402,25 +402,122 @@ func Expect(name string, cond any, policy Policy) TableOption {
 }
 
 // Gate adds a named rule about the table's resulting contents, checked
-// after the epoch is computed and before anything of it is committed. A
-// gate that does not hold under Fail stops the epoch: no table version and
-// no commit record are written, and the offsets stay where they were, so
-// the next run reads the same input again.
+// after the epoch is computed and before anything of it is committed.
 //
-// rule is an Expr or SQL text, and must be one of:
+// rule is an Expr or SQL text, and must be one of the gate rules:
 //
-//	stream.Gate("one_per_order", "unique(order_id)", stream.Fail)
-//	stream.Gate("not_empty", "row_count() >= 1", stream.Fail)
-//	stream.Gate("in_range", "row_count() BETWEEN 1 AND 1000", stream.Warn)
+//	stream.Gate("one_per_order", "unique(order_id)", stream.FailUpdate)
+//	stream.Gate("not_empty", "row_count() >= 1", stream.FailUpdate)
+//	stream.Gate("sizes", "row_count() BETWEEN 1 AND 1000")
+//	stream.Gate("amounts", "range(amount, 0, 10000)",
+//	    stream.WarnAt(1), stream.ErrorAt(0.01).Then(stream.QuarantineRows),
+//	    stream.CriticalAt(0.1).Then(stream.FailUpdate))
+//	stream.Gate("spikes", "outliers_iqr(amount, 3)", stream.WarnAt(1))
+//	stream.Gate("shape", "schema_matches(contract)", stream.FailUpdate)
+//	stream.Gate("totals", "reconcile(sum(amount), orders_raw, sum(amount), tolerance => 0.001)",
+//	    stream.NonBlocking(), stream.ErrorAt(1).Then(stream.PausePipeline))
 //
-// policy must be Warn or Fail: a number about the whole table names no row
-// to drop or quarantine.
-func Gate(name string, rule any, policy Policy) TableOption {
+// With no options a failure is a warning, logged. An Action alone, such
+// as stream.FailUpdate, is the action of an error at the first failure.
+// WarnAt, ErrorAt and CriticalAt grade the failures instead: a threshold
+// of 1 or more is a count of failing units (rows, or keys for unique), and
+// one between 0 and 1 is a fraction of them. The highest level reached
+// decides the action.
+func Gate(name string, rule any, options ...GateOption) TableOption {
 	return func(config *tableConfig) {
 		bound, err := config.p.gateRule("Gate("+name+")", rule)
 		config.errs = append(config.errs, err)
-		config.gates = append(config.gates, plan.Gate{Name: name, Cond: bound, Policy: policy})
+		var grading plan.Grading
+		for _, option := range options {
+			option.grade(&grading)
+		}
+		config.gates = append(config.gates, plan.Gate{Name: name, Cond: bound, Grading: grading})
 	}
+}
+
+// GateOption grades a gate: an Action, a level (WarnAt, ErrorAt,
+// CriticalAt), NonBlocking or Retries.
+type GateOption interface {
+	grade(grading *plan.Grading)
+}
+
+// Action is what the engine does when a gate reaches a level.
+type Action struct{ action plan.GateAction }
+
+// The actions of a gate's levels.
+var (
+	// LogOnly records the level and does nothing else.
+	LogOnly = Action{plan.ActionLog}
+	// FailUpdate refuses the epoch: no table version and no commit record
+	// are written, and the offsets stay where they were.
+	FailUpdate = Action{plan.ActionFailUpdate}
+	// QuarantineRows keeps the epoch's rows that break the rule out of the
+	// table and writes them to its quarantine table. It is for range() and
+	// outliers_iqr() on a streaming table.
+	QuarantineRows = Action{plan.ActionQuarantine}
+	// PausePipeline commits the epoch and then pauses the pipeline until
+	// it is resumed.
+	PausePipeline = Action{plan.ActionPausePipeline}
+)
+
+func (action Action) grade(grading *plan.Grading) {
+	grading.Levels = append(grading.Levels, plan.Level{Severity: plan.SeverityError, Count: 1, Action: action.action})
+}
+
+// GateLevel is one graded threshold of a gate. Build one with WarnAt,
+// ErrorAt or CriticalAt.
+type GateLevel struct{ level plan.Level }
+
+// WarnAt is the warn level of a gate: reached at threshold failing units,
+// a count when it is 1 or more and a fraction when it is below 1. Its
+// action is to log, unless Then says otherwise.
+func WarnAt(threshold float64) GateLevel { return levelAt(plan.SeverityWarn, threshold) }
+
+// ErrorAt is the error level of a gate. See WarnAt.
+func ErrorAt(threshold float64) GateLevel { return levelAt(plan.SeverityError, threshold) }
+
+// CriticalAt is the critical level of a gate. See WarnAt.
+func CriticalAt(threshold float64) GateLevel { return levelAt(plan.SeverityCritical, threshold) }
+
+func levelAt(severity plan.Severity, threshold float64) GateLevel {
+	level := plan.Level{Severity: severity, Action: plan.ActionLog}
+	if threshold > 0 && threshold < 1 {
+		level.Fraction = threshold
+	} else {
+		level.Count = int64(threshold)
+		if float64(level.Count) != threshold {
+			level.Count = 0 // refused when the gate binds
+		}
+	}
+	return GateLevel{level}
+}
+
+// Then sets the action of the level.
+func (level GateLevel) Then(action Action) GateLevel {
+	level.level.Action = action.action
+	return level
+}
+
+func (level GateLevel) grade(grading *plan.Grading) {
+	grading.Levels = append(grading.Levels, level.level)
+}
+
+// gateFlag is a GateOption that sets something other than a level.
+type gateFlag func(grading *plan.Grading)
+
+func (flag gateFlag) grade(grading *plan.Grading) { flag(grading) }
+
+// NonBlocking makes a gate that never stops an epoch: its levels may only
+// log or pause the pipeline, and a reconcile() is measured after the
+// epoch has committed.
+func NonBlocking() GateOption {
+	return gateFlag(func(grading *plan.Grading) { grading.NonBlocking = true })
+}
+
+// Retries is how many more times a gate that reads another table tries a
+// read that failed before it reports the gate as not measured.
+func Retries(count int) GateOption {
+	return gateFlag(func(grading *plan.Grading) { grading.Retries = count })
 }
 
 // Watermark declares a streaming table's watermark on a TIMESTAMP or DATE
