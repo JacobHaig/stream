@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
@@ -468,4 +469,79 @@ func (engine *Engine) checkTable(ctx context.Context, declared *plan.Table, loca
 	}
 	event.Gates = orderGates(compiled, event.Gates)
 	return event
+}
+
+// measureCheckOnly measures, over the stored rows, the checks that report
+// of each table the decisions keep because only those checks changed
+// (ActionCheckOnly), and records them in the event log as EventChecksRun.
+// Nothing is computed again, and nothing is written to the tables. A
+// table that cannot be read is named in the event's message.
+func (run *runner) measureCheckOnly(ctx context.Context) {
+	var names []string
+	for _, decision := range run.decisions {
+		if decision.Decision == DecisionKeep && decision.Action == ActionCheckOnly {
+			names = append(names, decision.Table)
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	planned, ok := run.def.p.(planPipeline)
+	if !ok {
+		return
+	}
+	pipeline, err := planned.Plan()
+	if err != nil {
+		return
+	}
+	ctx = run.e.pipelineContext(ctx, run.def)
+	checks := ChecksRun{Pipeline: run.def.name, Time: time.Now().UTC()}
+	var failed []string
+	for _, declared := range pipeline.Tables {
+		if !slices.Contains(names, declared.Name) {
+			continue
+		}
+		location := cmpLocation(declared.Location, plan.TableLocation(pipeline.Storage, declared.Name))
+		measured, err := measureReportChecks(ctx, declared, location)
+		if err != nil {
+			failed = append(failed, err.Error())
+			continue
+		}
+		checks.Tables = append(checks.Tables, measured)
+	}
+	message := fmt.Sprintf("only the checks that report changed in %s: measured over the stored rows", strings.Join(names, ", "))
+	if len(failed) > 0 {
+		message += "; not measured: " + strings.Join(failed, "; ")
+	}
+	run.ev.emit(Event{Type: EventChecksRun, Time: checks.Time, Tables: checks.Tables, Actor: "plan", Message: message})
+}
+
+// measureReportChecks measures the checks that report (expectations with
+// the warn policy) of a stored table over its rows: each row counts as
+// passed or failed by its weight.
+func measureReportChecks(ctx context.Context, declared *plan.Table, location string) (TableEvent, error) {
+	snapshot, err := table.Read(ctx, location)
+	if err != nil {
+		return TableEvent{}, fmt.Errorf("read table %s: %w", declared.Name, err)
+	}
+	compiled, err := plan.BindReportChecks(declared, orEmpty(snapshot.Schema))
+	if err != nil {
+		return TableEvent{}, err
+	}
+	event := TableEvent{Name: declared.Name, Version: snapshot.Version}
+	for _, change := range snapshot.Rows {
+		event.RowsTotal += change.Weight
+	}
+	for _, check := range compiled {
+		result := ExpectationEvent{Name: check.Name, Policy: check.Policy.String()}
+		for _, change := range snapshot.Rows {
+			if check.Check(change.Row) {
+				result.Passed += change.Weight
+			} else {
+				result.Failed += change.Weight
+			}
+		}
+		event.Expectations = append(event.Expectations, result)
+	}
+	return event, nil
 }

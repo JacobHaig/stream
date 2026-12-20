@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	dyn "github.com/uhstray-io/stream"
+	"github.com/uhstray-io/stream/plan"
+	"github.com/uhstray-io/stream/table"
 )
 
 // orderTables is a pipeline of eight tables over the landing files: orders
@@ -18,7 +20,14 @@ import (
 func orderTables(silver string, extra ...string) func(*lake) *dyn.Pipeline {
 	return func(lake *lake) *dyn.Pipeline {
 		pipeline := dyn.NewPipeline("shop", dyn.Storage(lake.storage))
-		text := fmt.Sprintf(`
+		pipeline.SQLFile("shop.sql", orderText(lake, silver, extra...))
+		return pipeline
+	}
+}
+
+// orderText is the SQL of orderTables.
+func orderText(lake *lake, silver string, extra ...string) string {
+	text := fmt.Sprintf(`
 CREATE STREAMING TABLE orders AS SELECT * FROM STREAM read_files('%s', format => 'json');
 CREATE MATERIALIZED VIEW latest AS SELECT id, region, MAX(amount) AS amount FROM orders GROUP BY id, region;
 CREATE MATERIALIZED VIEW silver AS %s;
@@ -28,12 +37,10 @@ CREATE MATERIALIZED VIEW big AS SELECT id, amount FROM silver WHERE amount > 5;
 CREATE MATERIALIZED VIEW wide AS SELECT one.id, one.region, one.amount, two.id AS other FROM silver one JOIN silver two ON one.region = two.region;
 CREATE MATERIALIZED VIEW once AS SELECT DISTINCT region, amount FROM silver;
 `, lake.landing, silver)
-		for _, statement := range extra {
-			text += statement + "\n"
-		}
-		pipeline.SQLFile("shop.sql", text)
-		return pipeline
+	for _, statement := range extra {
+		text += statement + "\n"
 	}
+	return text
 }
 
 // TestIndirectlyNonBreakingTablesAreKept adds a column to silver. Silver
@@ -72,6 +79,82 @@ func TestIndirectlyNonBreakingTablesAreKept(t *testing.T) {
 	sameAs(t, lake, edited, "orders", "latest", "silver", "totals", "pairs", "big", "wide", "once")
 	if rows, _ := lake.rows("pairs"); len(rows) == 0 {
 		t.Fatal("pairs is empty: the test compares nothing")
+	}
+}
+
+// TestCheckOnlyMeasuresTheStoredRows changes only a check that reports on
+// silver. Silver is not computed again and no table gets a new version:
+// the check is measured over the rows silver holds, and the event log has
+// what it measured. New data afterwards goes on from the kept state.
+func TestCheckOnlyMeasuresTheStoredRows(t *testing.T) {
+	lake := newLake(t)
+	lake.drop(`{"id":1,"region":"eu","amount":10}`, `{"id":2,"region":"us","amount":3}`)
+	lake.drop(`{"id":3,"region":"eu","amount":4}`, `{"id":1,"region":"eu","amount":12}`)
+	lake.mustRun(orderTables("SELECT id, region, amount FROM latest")(lake))
+	versions := func() map[string]int {
+		counts := map[string]int{}
+		for _, name := range []string{"orders", "latest", "silver", "totals", "pairs", "big", "wide", "once"} {
+			commits, err := table.Log(t.Context(), plan.TableLocation(lake.storage, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			counts[name] = len(commits)
+		}
+		return counts
+	}
+	before := versions()
+
+	silverChecked := withSilverCheck("CONSTRAINT big_amount EXPECT (amount > 4)")
+	engine := lake.mustRun(silverChecked(lake))
+	got := decisions(t, engine, "shop")
+	for name, decision := range got {
+		if decision != DecisionKeep && decision != DecisionUnchanged || name == "silver" && decision != DecisionKeep {
+			t.Fatalf("decisions %v, want silver kept and no table computed again", got)
+		}
+	}
+	if after := versions(); !maps.Equal(after, before) {
+		t.Fatalf("table versions went from %v to %v: a table was written", before, after)
+	}
+	events, err := ReadEvents(t.Context(), lake.ckpt, "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var measured []string
+	for _, event := range events {
+		if event.Type == EventChecksRun {
+			for _, checkedTable := range event.Tables {
+				for _, result := range checkedTable.Expectations {
+					measured = append(measured, fmt.Sprintf("%s %s passed %d failed %d", checkedTable.Name, result.Name, result.Passed, result.Failed))
+				}
+			}
+		}
+		if event.Type == EventEpochCommitted {
+			for _, committed := range event.Tables {
+				if committed.Recomputed {
+					t.Errorf("epoch %d recomputed %s", event.Epoch, committed.Name)
+				}
+			}
+		}
+	}
+	// silver holds orders 1 (12), 2 (3) and 3 (4): one amount above 4.
+	if got := strings.Join(measured, "; "); got != "silver big_amount passed 1 failed 2" {
+		t.Fatalf("the checks measured %q, want silver big_amount passed 1 failed 2", got)
+	}
+
+	// New data goes on from the kept state, and is checked as it comes.
+	lake.drop(`{"id":4,"region":"us","amount":8}`, `{"id":2,"region":"us","amount":9}`)
+	lake.mustRun(silverChecked(lake))
+	sameAs(t, lake, silverChecked, "orders", "latest", "silver", "totals", "pairs", "big", "wide", "once")
+}
+
+// withSilverCheck gives silver of an orderTables pipeline a constraint.
+func withSilverCheck(constraint string) func(*lake) *dyn.Pipeline {
+	return func(lake *lake) *dyn.Pipeline {
+		text := strings.Replace(orderText(lake, "SELECT id, region, amount FROM latest"), "CREATE MATERIALIZED VIEW silver AS",
+			"CREATE MATERIALIZED VIEW silver ("+constraint+") AS", 1)
+		pipeline := dyn.NewPipeline("shop", dyn.Storage(lake.storage))
+		pipeline.SQLFile("shop.sql", text)
+		return pipeline
 	}
 }
 
@@ -146,7 +229,7 @@ func TestPlanCategories(t *testing.T) {
 		recomputedAllSame  = want{DecisionRecompute, ActionRecompute, CategoryIndirectlyNonBreaking}
 		needsRefresh       = want{DecisionBreaking, ActionFullRefresh, CategoryDirectlyBreaking}
 		needsRefreshBelow  = want{DecisionBreaking, ActionFullRefresh, CategoryIndirectlyBreaking}
-		checksOnly         = want{DecisionRecompute, ActionCheckOnly, CategoryDirectlyNonBreaking}
+		checksOnly         = want{DecisionKeep, ActionCheckOnly, CategoryDirectlyNonBreaking}
 		created            = want{DecisionRecompute, ActionCreate, ""}
 		removed            = want{DecisionRecompute, ActionRemove, CategoryDirectlyBreaking}
 		keptByPolicyChange = want{DecisionNewDataOnly, ActionKeep, CategoryDirectlyBreaking}

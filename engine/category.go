@@ -20,7 +20,9 @@ import (
 //
 // An indirectly non-breaking table whose schema is the same gets
 // DecisionKeep: it is not computed again, and keeps its rows and operator
-// state. Its inputs give it the same rows as before on the columns it
+// state. So does a table whose own change is only in checks that report
+// (ActionCheckOnly), unless it is an AUTO CDC table: the engine measures
+// those checks over its stored rows instead. Its inputs give it the same rows as before on the columns it
 // reads, so its state still fits, and in the recompute it takes in the
 // epoch's new data only (runSkipping).
 
@@ -55,9 +57,12 @@ func classify(change *TableChange, table *plan.TableInfo, prog *program, stored 
 		return stay
 	}
 	switch {
+	case direct && !schemaChanged && table.Shape.OnlyChecks(meta.Shape) && !isCDC(table.Kind):
+		change.Decision, change.Action = DecisionKeep, ActionCheckOnly
+		change.Reason = checkOnlyReason
 	case direct && !schemaChanged && table.Shape.OnlyChecks(meta.Shape):
 		change.Action = ActionCheckOnly
-		change.Reason = "only checks that report changed: the rows stay, and the table is computed again to check them"
+		change.Reason = "only checks that report changed: the rows stay; the checks of an AUTO CDC table read its change events, so the table is computed again to check them"
 	case direct:
 		change.Reason = "definition changed, but it only adds columns: the other columns keep their values"
 	case !schemaChanged:
@@ -69,6 +74,15 @@ func classify(change *TableChange, table *plan.TableInfo, prog *program, stored 
 	}
 	return true
 }
+
+// checkOnlyReason is the reason of a table whose checks that only report
+// changed, and nothing else: it keeps its rows and state, and the engine
+// measures those checks over its stored rows (measureCheckOnly).
+const checkOnlyReason = "only checks that report changed: the rows and state stay, and the checks are measured over the stored rows" + keptNote
+
+// isCDC reports whether a table is an AUTO CDC table, whose expectations
+// read the change events and not the stored rows.
+func isCDC(kind plan.TableKind) bool { return kind == plan.AutoCDC || kind == plan.AutoCDCHistory }
 
 // keptNote ends the reason of DecisionKeep.
 const keptNote = ": it keeps its rows and is not computed again"
@@ -119,7 +133,10 @@ func keepAllTheSame(prog *program, changes []TableChange) {
 	}
 	for index, change := range changes {
 		if change.Decision == DecisionKeep {
-			changes[index].Decision, changes[index].Action = DecisionRecompute, ActionRecompute
+			changes[index].Decision = DecisionRecompute
+			if change.Action != ActionCheckOnly {
+				changes[index].Action = ActionRecompute
+			}
 			changes[index].Reason = strings.TrimSuffix(change.Reason, keptNote) + "; it is computed again all the same, because " + why
 		}
 	}

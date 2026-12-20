@@ -31,7 +31,9 @@ For each table a definition change touches, the plan gives:
 A change is non-breaking when it only adds columns (to a SELECT list or to
 a grouping's aggregates) or only changes expectations that report (no `ON
 VIOLATION` clause). `check_only` is the action of a table whose only change
-is such a check: the rows stay, and the table is computed again to run it.
+is such a check: the rows and state stay (decision `keep`), and the
+checks are measured over the stored rows (ADR-0048). An AUTO CDC table,
+whose checks read its change events, is computed again to run them.
 
 ## 3. How it decides
 
@@ -96,9 +98,8 @@ not fit the new graph.
 
 ## 7. Left open
 
-- `check_only` still computes the table again. Measuring the changed
-  checks over the stored rows needs the checks-only run of the quality
-  checks work.
+- ~~`check_only` still computes the table again.~~ Done (ADR-0048): the
+  checks are measured over the stored rows, and the table is kept.
 - The test is per table, not per column: a table that reads only
   unchanged columns of a breaking input is still recomputed.
 - Engine events and `GET /api/tables/...` decisions do not carry the

@@ -382,7 +382,10 @@ func (run *runner) recomputedAfterAll(plan *recomputePlan, why string) {
 	var changed []TableChange
 	for index, decision := range run.decisions {
 		if decision.Decision == DecisionKeep && slices.Contains(plan.Keep, decision.Table) {
-			run.decisions[index].Decision, run.decisions[index].Action = DecisionRecompute, ActionRecompute
+			run.decisions[index].Decision = DecisionRecompute
+			if decision.Action != ActionCheckOnly {
+				run.decisions[index].Action = ActionRecompute
+			}
 			run.decisions[index].Reason = strings.TrimSuffix(decision.Reason, keptNote) + "; it is computed again all the same, because " + why
 			changed = append(changed, run.decisions[index])
 		}

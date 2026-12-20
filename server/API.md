@@ -1813,7 +1813,7 @@ its `reason`, an `action` and a `category` (ADR-0035):
 | `recompute` | computed again from the history of its inputs; only the difference is written |
 | `full_refresh` | dropped and rebuilt from its sources; a `breaking` decision needs `full_refresh=true` |
 | `keep` | its rows and state stay; it takes in new data only |
-| `check_only` | only checks that report changed (expectations with no `ON VIOLATION` clause): the rows stay, and the table is computed again to check them |
+| `check_only` | only checks that report changed (expectations with no `ON VIOLATION` clause): the rows and state stay, the table is not computed again, and the checks are measured over the stored rows (a `checks_run` event). An AUTO CDC table is computed again instead, because its checks read the change events |
 | `remove` | the table left the pipeline; its stored data stays |
 
 | `category` | Meaning |

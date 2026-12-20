@@ -800,6 +800,7 @@ func (r *runner) start(ctx context.Context, _ int) error {
 	if err := r.settleSinks(ctx); err != nil {
 		return err
 	}
+	r.measureCheckOnly(ctx)
 	r.refreshCause = "" // the decisions of the refresh are out
 	return nil
 }

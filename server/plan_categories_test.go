@@ -43,7 +43,7 @@ func TestPlanCategoriesInTheAPI(t *testing.T) {
 
 	want := map[string]tableChange{
 		"orders":  {Table: "orders", Decision: "unchanged", Action: "keep"},
-		"checked": {Table: "checked", Decision: "recompute", Action: "check_only", Category: "directly_non_breaking"},
+		"checked": {Table: "checked", Decision: "keep", Action: "check_only", Category: "directly_non_breaking"},
 		"total":   {Table: "total", Decision: "keep", Action: "keep", Category: "indirectly_non_breaking"},
 	}
 	same := func(what string, changes []tableChange) {

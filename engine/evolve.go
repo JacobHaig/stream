@@ -82,9 +82,10 @@ const (
 	// pipeline or for an upstream pipeline (the reason says which).
 	DecisionFullRefresh Decision = "full_refresh"
 	// DecisionKeep: an input changed, but not the rows this table reads,
-	// and the table's own definition is the same. It keeps its rows and
-	// state, and is not computed again (an indirectly non-breaking
-	// change).
+	// and the table's own definition is the same (an indirectly
+	// non-breaking change), or only its checks that report changed
+	// (ActionCheckOnly). It keeps its rows and state, and is not computed
+	// again.
 	DecisionKeep Decision = "keep"
 )
 
@@ -105,8 +106,11 @@ const (
 	// data only.
 	ActionKeep Action = "keep"
 	// ActionCheckOnly: only checks that report changed (expectations with
-	// the warn policy: in SQL, no ON VIOLATION clause). The rows stay; the
-	// table is computed again to run the checks over them, and no row
+	// the warn policy: in SQL, no ON VIOLATION clause). The rows and state
+	// stay (DecisionKeep), and the engine measures the checks over the
+	// stored rows, with no recompute and no write to the table: the event
+	// is EventChecksRun. The checks of an AUTO CDC table read its change
+	// events, so such a table is computed again to check them, and no row
 	// changes.
 	ActionCheckOnly Action = "check_only"
 	// ActionRemove: the table left the pipeline; its stored data stays.

@@ -423,3 +423,22 @@ func wantCount(side Expr, out rel) (int64, error) {
 	}
 	return bound.val.Int(), nil
 }
+
+// BindReportChecks compiles the expectations of a table that only report
+// (the warn policy) against the schema of its stored rows, so that they
+// can be measured over those rows without computing the table again. It
+// is an error for an AUTO CDC table, whose expectations read the change
+// events, not the stored rows.
+func BindReportChecks(table *Table, stored *row.Schema) ([]dataflow.Expectation[row.Row], error) {
+	if table.Kind == AutoCDC || table.Kind == AutoCDCHistory {
+		return nil, bindErr("table %s: the expectations of an AUTO CDC table read its change events, not its stored rows", table.Name)
+	}
+	var reporting []Expectation
+	for _, expectation := range table.Expectations {
+		if expectation.Policy == Warn {
+			reporting = append(reporting, expectation)
+		}
+	}
+	compiled, _, _, err := bindExpectations(reporting, relOf(stored, table.Name), map[string]bool{})
+	return compiled, err
+}
