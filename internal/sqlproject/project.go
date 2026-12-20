@@ -81,6 +81,11 @@ type Spec struct {
 	// Options are applied to this pipeline after every other option, such
 	// as stream.Backfill for the definition of a backfill.
 	Options []stream.PipelineOption
+	// Identity is the identity the pipeline runs as (ADR-0039): its SQL
+	// may read only the secrets the identity allows, and its sources may
+	// open only the locations the identity allows, besides the project's
+	// own tables. Nil, or an open identity, restricts nothing.
+	Identity *config.Identity
 }
 
 // Defaults are pipeline-wide defaults for the tables that do not set their
@@ -222,7 +227,7 @@ func SpecOf(cfg *config.Config, declared *config.Pipeline, layers ...config.Over
 	}
 	return Spec{Name: effective.Name, Files: effective.Files, Parallelism: effective.Parallelism,
 		Budget: effective.Budget, Lineage: effective.Lineage, Parameters: effective.Parameters,
-		ParameterTypes: effective.ParameterTypes, Compute: effective.Compute,
+		ParameterTypes: effective.ParameterTypes, Compute: effective.Compute, Identity: cfg.Identity(effective.RunAs),
 		Defaults: Defaults{RefreshPolicy: effective.RefreshPolicy, OnViolation: effective.Expectations.OnViolation,
 			SchemaEvolution: effective.SchemaEvolution, Ingestion: effective.Ingestion}}, nil
 }
@@ -252,12 +257,8 @@ func Load(o Options, specs []Spec) (*Project, error) {
 			continue
 		}
 		byName[s.Name] = true
-		values := maps.Clone(s.Parameters)
-		if values == nil {
-			values = map[string]string{}
-		}
-		values[PipelineNameParameter] = s.Name
-		bindings := Bindings{Values: values, Types: s.ParameterTypes, Secrets: o.Secrets}
+		bindings := BindingsOf(s, o.Secrets)
+		values := bindings.Values
 		for _, path := range sp.Files {
 			raw, err := os.ReadFile(path)
 			if err != nil {
@@ -327,11 +328,13 @@ func Load(o Options, specs []Spec) (*Project, error) {
 	}
 
 	parallelism := map[string]int{}
+	identities := map[string]*config.Identity{}
 	budgets := map[string]budget.Budget{}
 	capture := map[string]config.Lineage{}
 	extra := map[string][]stream.PipelineOption{}
 	for _, s := range specs {
 		parallelism[s.Name] = s.Parallelism
+		identities[s.Name] = s.Identity
 		capture[s.Name] = s.Lineage
 		extra[s.Name] = s.Options
 		if !s.Budget.IsZero() {
@@ -349,7 +352,9 @@ func Load(o Options, specs []Spec) (*Project, error) {
 	pr.opener = o.Opener
 	opts := func(sp *Pipeline) []stream.PipelineOption {
 		out := []stream.PipelineOption{stream.Storage(pr.Storage)}
-		if o.Opener != nil {
+		if identity := identities[sp.name]; identity != nil && !identity.Open {
+			out = append(out, stream.Opener(pr.guard(o.Opener, sp.name, identity)))
+		} else if o.Opener != nil {
 			out = append(out, stream.Opener(o.Opener))
 		}
 		if options := reads[sp.name]; len(options) > 0 {

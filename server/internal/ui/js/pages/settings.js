@@ -110,13 +110,16 @@ export async function mount(ctx) {
   // history is the History section, made once per load: a paint for an
   // edit of the draft keeps it as it is.
   let history = null;
+  // identities are the service identities of /api/identities, for the
+  // Runs as card.
+  let identities = [];
 
   // base is what the draft starts from: a change that waits for the
   // pipeline to be idle, else the saved settings.
   const base = () => (view.pending ? view.pending.overrides : view.saved) || {};
 
   async function load() {
-    view = await api.settings(name);
+    [view, identities] = await Promise.all([api.settings(name), api.identities().catch(() => [])]);
     patch = (view.drift || []).length ? await api.settingsPatch(name).catch(() => null) : null;
     draft = tidy(base());
     stale = false;
@@ -350,6 +353,33 @@ export async function mount(ctx) {
       row('Memory bound per source', 'ingestion.memory_bound', text('ingestion.memory_bound', { placeholder: 'automatic' }), 'A size such as 64MiB. Blank: the pool\'s, else automatic.')),
     { hint: 'defaults for read_files; SQL options win' });
   }
+  // ---- run as ----
+  // identityCard shows the identity the pipeline runs as: it decides which
+  // secrets and storage locations the pipeline's SQL may use. Only an
+  // admin changes it; the change goes through Review and save.
+  function identityCard() {
+    if (!allowed('run_as')) return null;
+    const fromFile = fileValue('run_as') || 'default';
+    const current = shown('run_as') || fromFile;
+    const names = identities.map((identity) => identity.name);
+    if (!names.includes(current)) names.push(current);
+    const admin = api.can('admin', name);
+    const control = h('select', { class: 'sel', id: 'settings-run-as', disabled: !editable('run_as') || !admin || null,
+      title: admin ? null : api.whyNot('admin', name), 'data-needs-role': admin ? null : 'admin',
+      onchange: (event) => set('run_as', event.target.value === fromFile ? undefined : event.target.value) },
+    names.map((option) => h('option', { value: option, selected: option === current || null }, option)));
+    const identity = identities.find((each) => each.name === current);
+    const list = (items, none) => (items.length ? h('span', { class: 'mono' }, items.join(', ')) : h('span', { class: 'muted' }, none));
+    const allows = !identity ? h('div', { class: 'sub muted' }, 'This identity is not in the list of identities.')
+      : identity.open ? h('div', { class: 'sub', id: 'settings-run-as-allows' }, 'It may read every secret and every storage location: stream.yaml declares no identities.')
+        : h('div', { class: 'sub', id: 'settings-run-as-allows' },
+          h('div', null, 'Secrets: ', list(identity.secrets, 'none')),
+          h('div', null, 'Storage: ', list(identity.storage, 'only the project\'s own')));
+    return card('Runs as', h('div', { class: 'stack' },
+      row('Identity', 'run_as', control, 'The service identity the pipeline runs as, whoever starts the update. It decides which secrets and storage locations the SQL may use. Only an admin changes it.'),
+      allows),
+    { hint: 'applies to the next update' });
+  }
   function tablesCard() {
     if (!allowed('refresh_policy')) return null;
     const lineage = draftValue('lineage_capture') ?? view.effective.lineage_capture;
@@ -466,7 +496,7 @@ export async function mount(ctx) {
         h('button', { class: 'btn', type: 'button', disabled: !dirty || null, onclick: () => { draft = tidy(base()); paint(); } }, 'Discard'),
         h('button', { class: 'btn primary', type: 'button', disabled: !dirty || stale || null, onclick: review }, 'Review and save')));
     fill(el, head, banners,
-      h('div', { class: 'stack' }, driftCard(), triggerCard(), computeCard(), parametersCard(), readingCard(), tablesCard(), history),
+      h('div', { class: 'stack' }, driftCard(), triggerCard(), computeCard(), identityCard(), parametersCard(), readingCard(), tablesCard(), history),
       footer);
   }
 
@@ -491,6 +521,7 @@ function changeDialog(title, result, { okLabel, reasonHint = 'Optional: why, for
     const lines = [];
     if (result.trigger_changed) lines.push('The trigger changes at once.');
     if (result.compute_changed) lines.push('The next update runs in the new compute pool.');
+    if (result.run_as_changed) lines.push(`The next update runs as ${result.run_as || 'default'}. Only an admin can make this change.`);
     if (!result.definition_changed) lines.push(result.trigger_changed || result.compute_changed ? 'The definition stays the same: no update is needed.' : 'Nothing changes the definition.');
     else lines.push('The definition changes: one update applies it.');
     const rows = (result.changes || []).map((change) => h('li', null, h('b', null, change.table), ': ', decisionText(change.decision), change.reason ? h('span', { class: 'muted' }, ' — ' + change.reason) : null));

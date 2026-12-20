@@ -22,8 +22,10 @@ import (
 // whose pipeline is in the request body (bodyScope) checks the role on
 // any pipeline first, and its handler checks the pipeline with permit.
 // A few requests need more than their route: a run with full_refresh=true
-// and a one-off run that changes the definition need the editor role.
-// Their handlers check that with permit too.
+// and a one-off run that changes the definition need the editor role,
+// and a settings change that changes the identity a pipeline runs as
+// (run_as) needs the admin role. Their handlers check that with permit
+// too.
 
 // routeRule is what a route needs.
 type routeRule struct {
@@ -39,6 +41,7 @@ var (
 	readRoute    = routeRule{role: config.RoleViewer}
 	operateRoute = routeRule{role: config.RoleOperator}
 	editRoute    = routeRule{role: config.RoleEditor}
+	adminRoute   = routeRule{role: config.RoleAdmin}
 	publicRoute  = routeRule{}
 )
 
@@ -69,6 +72,7 @@ var routeAccess = map[string]routeRule{
 	"GET /api/pipelines/{p}/settings/diff":              readRoute,
 	"GET /api/pipelines/{p}/settings/patch":             readRoute,
 	"GET /api/settings/drift":                           readRoute,
+	"GET /api/identities":                               readRoute,
 	"GET /api/tables/{p}/{t}":                           readRoute,
 	"GET /api/tables/{p}/{t}/preview":                   readRoute,
 	"GET /api/tables/{p}/{t}/tags":                      readRoute,
@@ -113,6 +117,7 @@ var routeAccess = map[string]routeRule{
 	"POST /api/pipelines/{p}/backfills/{id}/cancel":     editRoute,
 	"POST /api/pipelines/{p}/backfills/{id}/resume":     editRoute,
 	"POST /api/tables/{p}/{t}/tags":                     editRoute,
+	"PUT /api/pipelines/{p}/run-as":                     adminRoute,
 	"DELETE /api/tables/{p}/{t}/tags/{name}":            editRoute,
 	"POST /api/editor/save":                             {role: config.RoleEditor, bodyScope: true},
 	"POST /api/editor/deploy":                           {role: config.RoleEditor, bodyScope: true},

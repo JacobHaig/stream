@@ -107,9 +107,18 @@
 //	    max_backoff: 10m               # the largest delay
 //	    on: [source, timeout]          # failure kinds to try again; default: every kind
 //	  priority: 0                      # higher goes first in a full compute pool
+//	  run_as: default                  # the identity the pipeline runs as
 //
 //	secrets:                           # where {{secret:name}} values come from
 //	  file: ./secrets.env              # name=value lines; STREAM_SECRET_<NAME> wins
+//
+//	identities:                        # service identities that pipelines run as
+//	  ingest:
+//	    description: reads the landing zone
+//	    secrets: [landing_sas, api_*]  # the secrets it may read; * stands for any text
+//	    storage: [./landing, s3://raw/shop]  # where its sources may read, and under it
+//	                                   # "default" is the identity of a pipeline that sets
+//	                                   # no run_as; undeclared, it may read everything
 //
 //	freshness:                         # how the service checks declared bounds
 //	  check: 5s                        # how often the wall-clock checker runs
@@ -274,6 +283,11 @@ type Config struct {
 	Freshness FreshnessService
 	Secrets   Secrets
 	Defaults  Settings
+
+	// Identities are the service identities pipelines run as, in the
+	// file's order (ADR-0039). DefaultIdentity always exists: when the
+	// file does not declare it, it may read every secret and location.
+	Identities []*Identity
 
 	// Notifications are the webhooks the service posts events to.
 	Notifications Notifications
@@ -506,6 +520,10 @@ type Settings struct {
 	// in the order they started to wait. The default is 0; a priority may
 	// be negative.
 	Priority int
+	// RunAs names the identity the pipeline runs as (see Identity). Empty
+	// means DefaultIdentity. Changing it on a running server needs the
+	// admin role.
+	RunAs string
 }
 
 // Lineage is what a pipeline records about where its data came from, beyond

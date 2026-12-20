@@ -43,6 +43,7 @@ Template: [../TEMPLATE.md](../TEMPLATE.md).
 | ADR-0036 | 2026-12-20 | Keep history by count or time with table properties, run maintenance per tier on a schedule, and make tags and clean-up safe against each other | Storage and table format | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0037 | 2026-12-20 | Give AUTO CDC per-column merge rules with ON UPDATE SET, applied in sequence order | API design | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0038 | 2026-12-20 | Compare contracts from the reader's side, refuse an unannounced break, and sort declared rules into four quality dimensions | API design | Proposed | Medium | [2026-12.md](2026-12.md) |
+| ADR-0039 | 2026-12-20 | Run each pipeline as a named service identity that limits its secrets and storage, and record it beside the actor | Operations | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0040 | 2026-12-20 | Free the checkpoint lease of a stopped process on the same machine at once, and make the shutdown grace a server setting | Operations | Proposed | Medium | [2026-12.md](2026-12.md) |
 
 ## Months

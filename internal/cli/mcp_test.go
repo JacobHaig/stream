@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -263,6 +264,7 @@ func TestMCPReadTools(t *testing.T) {
 	if detail := mcpPipeline(t, base, "shop"); detail == nil || detail.Config == nil {
 		t.Fatal("the pipeline is gone")
 	}
+	mcpStaleDryRun(t, session, base)
 
 	// Errors are tool results the agent can read, not protocol errors.
 	if text, failed := session.callTool(t, "get_pipeline", map[string]any{"pipeline": "nope"}); !failed || !strings.Contains(text, "404") {
@@ -432,5 +434,50 @@ func TestMCPToolsFollowTheRole(t *testing.T) {
 	_, err = client.request(t.Context(), http.MethodPost, pipelinePath("shop", "pause"), nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "needs the operator role") || !strings.Contains(err.Error(), "ask an admin of the server for a token with the operator role") {
 		t.Errorf("a 403 for a role: %v", err)
+	}
+}
+
+// mcpStaleDryRun checks that dry_run_settings takes the settings version
+// that get_settings showed, answers with the version it planned against,
+// and reports a dry run of a version that is no longer current as stale,
+// as the HTTP API answers 412 to an If-Match that does not match.
+func mcpStaleDryRun(t *testing.T, session *mcpSession, base string) {
+	t.Helper()
+	text, failed := session.callTool(t, "get_settings", map[string]any{"pipeline": "shop"})
+	var read struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal([]byte(text), &read); failed || err != nil || read.Version == "" {
+		t.Fatalf("get_settings: %s", text)
+	}
+	changes := map[string]any{"parameters": map[string]string{"min_amount": "100"}}
+	text, failed = session.callTool(t, "dry_run_settings", map[string]any{"pipeline": "shop", "changes": changes, "version": read.Version})
+	if failed || !strings.Contains(text, `"dry_run":true`) || !strings.Contains(text, `"version":"`+read.Version+`"`) {
+		t.Fatalf("dry_run_settings on the current version: %s", text)
+	}
+	// Someone else saves a change: the version moves on.
+	body := strings.NewReader(`{"trigger": {"kind": "every", "every": "1s"}}`)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPut, base+"/api/pipelines/shop/settings", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("If-Match", strconv.Quote(read.Version))
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("save a change: %d", response.StatusCode)
+	}
+	text, failed = session.callTool(t, "dry_run_settings", map[string]any{"pipeline": "shop", "changes": changes, "version": read.Version})
+	if !failed || !strings.Contains(text, "stale") || !strings.Contains(text, read.Version) {
+		t.Errorf("dry_run_settings on a stale version: %v %s", failed, text)
+	}
+	// Without a version, it plans against the version it reads, and says
+	// which.
+	text, failed = session.callTool(t, "dry_run_settings", map[string]any{"pipeline": "shop", "changes": changes})
+	if failed || strings.Contains(text, `"version":"`+read.Version+`"`) || !strings.Contains(text, `"version":"`) {
+		t.Errorf("dry_run_settings without a version: %v %s", failed, text)
 	}
 }

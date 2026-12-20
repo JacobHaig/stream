@@ -27,6 +27,10 @@ type Policy struct {
 	// pool: higher first, and in the order they started to wait within
 	// one priority.
 	Priority int
+	// RunAs names the identity the pipeline's updates run as (ADR-0039).
+	// The service gives it to the engine (engine.RunOptions.RunAs), so
+	// that each update records it beside its actor.
+	RunAs string
 }
 
 // Retries is how a failed update is tried again without new input. The
@@ -64,7 +68,7 @@ func (policy Policy) clone() Policy {
 
 // Equal reports whether two policies say the same thing.
 func (policy Policy) Equal(other Policy) bool {
-	return policy.Timeout == other.Timeout && policy.Priority == other.Priority &&
+	return policy.Timeout == other.Timeout && policy.Priority == other.Priority && policy.RunAs == other.RunAs &&
 		policy.Retries.Limited == other.Retries.Limited && policy.Retries.Count == other.Retries.Count &&
 		policy.Retries.Backoff == other.Retries.Backoff && policy.Retries.MaxBackoff == other.Retries.MaxBackoff &&
 		slices.Equal(policy.Retries.Kinds, other.Retries.Kinds)
@@ -87,6 +91,9 @@ func (policy Policy) String() string {
 		retries += " on " + strings.Join(policy.Retries.Kinds, ", ")
 	}
 	parts = append(parts, retries, fmt.Sprintf("priority %d", policy.Priority))
+	if policy.RunAs != "" {
+		parts = append(parts, "runs as "+policy.RunAs)
+	}
 	return strings.Join(parts, ", ")
 }
 

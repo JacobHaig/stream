@@ -453,6 +453,9 @@ export const settingsHistory = (name) => get(`/api/pipelines/${enc(name)}/settin
 export const settingsDiff = (name, from, to) => get(`/api/pipelines/${enc(name)}/settings/diff?from=${enc(from)}&to=${enc(to)}`);
 export const rollbackSettings = (name, version, options = {}) => send('POST', `/api/pipelines/${enc(name)}/settings/rollback${settingsQuery({ dryRun: options.dryRun, fullRefresh: options.fullRefresh })}`,
   { version, reason: options.reason || undefined }, { headers: ifMatch(options.version) });
+// identities lists the service identities that pipelines run as: the
+// secrets and storage each allows, by name, never a secret's value.
+export const identities = () => get('/api/identities', { maxAge: 5000 }).then((reply) => reply.identities || []);
 // runWith runs one update with settings of its own (parameters, compute...).
 export const runWith = (name, body, options) => post(`/api/pipelines/${enc(name)}/run${settingsQuery(options)}`, body);
 

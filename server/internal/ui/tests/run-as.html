@@ -1,0 +1,129 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Run-as checks</title>
+<link rel="stylesheet" href="../app.css">
+<output id="result">Checking…</output>
+<main id="stage"></main>
+<script type="module">
+// A pipeline runs as a service identity, not as whoever started the update
+// (ADR-0039). The update page shows both: who asked (the actor) and the
+// identity it ran as. The settings page shows the identity, what it
+// allows, and lets only an admin change it, through Review and save.
+const result = document.querySelector('#result');
+const stage = document.querySelector('#stage');
+function check(condition, message) {
+  if (!condition) throw Error(message);
+}
+async function until(ready, what) {
+  const deadline = performance.now() + 5000;
+  while (!ready()) {
+    check(performance.now() < deadline, 'Timed out waiting for ' + (what || ready));
+    await new Promise(requestAnimationFrame);
+  }
+}
+
+async function run() {
+  const fixture = (path) => fetch('../fixtures/api/' + path).then((response) => response.json());
+  const info = await fixture('info.json');
+  const update = await fixture('pipelines/ingest/updates/24.json');
+  const pipeline = await fixture('pipelines/ingest.json');
+  const updates = await fixture('pipelines/ingest/updates.json');
+  const base = await fixture('pipelines/ingest/settings.json');
+  const settings = {
+    ...base,
+    editable: [...base.editable, 'run_as'],
+    saved: { ...base.saved, run_as: 'ingest-bot' },
+    effective: { ...base.effective, run_as: 'ingest-bot' },
+    sources: { ...base.sources, run_as: 'saved' },
+    version: 'v3',
+  };
+  const identities = [
+    { name: 'default', open: false, secrets: [], storage: [], pipelines: [] },
+    { name: 'ingest-bot', description: 'Reads the landing bucket', open: false, secrets: ['api_token'], storage: ['s3://landing/'], pipelines: ['ingest'] },
+    { name: 'loader', open: false, secrets: ['warehouse_*'], storage: [], pipelines: [] },
+  ];
+  let caller = null;
+  const requests = [];
+  const realFetch = window.fetch;
+  window.fetch = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    const [path, query = ''] = url.split('?');
+    requests.push({ method, path, query, headers: init.headers || {}, body: init.body ? JSON.parse(init.body) : null });
+    if (method === 'GET' && path === '/api/info') return Response.json({ ...info, auth: true, caller });
+    if (method === 'GET' && path === '/api/pipelines/ingest/updates/24') return Response.json({ ...update, actor: 'alice', run_as: 'ingest-bot' });
+    if (method === 'GET' && path === '/api/pipelines/ingest/updates') return Response.json(updates);
+    if (method === 'GET' && path === '/api/pipelines/ingest') return Response.json(pipeline);
+    if (method === 'GET' && path === '/api/pipelines/ingest/settings') return Response.json(settings);
+    if (method === 'GET' && path === '/api/identities') return Response.json({ identities });
+    if (method === 'PUT' && path === '/api/pipelines/ingest/settings') {
+      const dryRun = new URLSearchParams(query).get('dry_run') === 'true';
+      return Response.json({ pipeline: 'ingest', dry_run: dryRun, definition_changed: false, compute_changed: false, changes: [],
+        run_as: 'loader', run_as_changed: true, message: dryRun ? '' : 'saved' });
+    }
+    if (path.startsWith('/api/')) return Response.json({ error: 'not in this test' }, { status: 404 });
+    return realFetch(url, init);
+  };
+  const api = await import('../js/api.js');
+  const as = async (who) => {
+    caller = who;
+    api.invalidate('/api/');
+    await api.info();
+  };
+
+  // The update page names who asked and the identity the update ran as.
+  await as({ name: 'alice', role: 'admin' });
+  const updatePage = await import('../js/pages/update.js');
+  const page = await updatePage.mount({ args: { pipeline: 'ingest', id: '24' }, query: new URLSearchParams(), setCrumbs() {}, setQuery() {} });
+  stage.replaceChildren(page.el);
+  await until(() => page.el.querySelector('.page-head .sub'), 'the update head');
+  const sub = page.el.querySelector('.page-head .sub').textContent;
+  check(sub.includes('Asked by alice'), `The update page does not name the actor: "${sub}"`);
+  check(sub.includes('Ran as ingest-bot'), `The update page does not name the identity: "${sub}"`);
+  page.destroy();
+
+  // The settings page shows the identity and what it allows. An admin
+  // changes it with Review and save, which sends the version it read.
+  const settingsPage = await import('../js/pages/settings.js');
+  let settingsView = await settingsPage.mount({ args: { pipeline: 'ingest' }, setCrumbs() {} });
+  stage.replaceChildren(settingsView.el);
+  let select = settingsView.el.querySelector('#settings-run-as');
+  check(select, 'The settings page has no Runs as control');
+  check(select.value === 'ingest-bot' && !select.disabled, `An admin cannot change the identity: ${select.value}, disabled ${select.disabled}`);
+  const allows = settingsView.el.querySelector('#settings-run-as-allows').textContent;
+  check(allows.includes('api_token') && allows.includes('s3://landing/'), `The identity's secrets and storage are missing: "${allows}"`);
+  check(!settingsView.el.textContent.includes('tok-'), 'The settings page shows a secret value');
+  select.value = 'loader';
+  select.dispatchEvent(new Event('change'));
+  select = settingsView.el.querySelector('#settings-run-as');
+  check(select.value === 'loader', 'The change of identity is not in the draft');
+  const allowsNow = settingsView.el.querySelector('#settings-run-as-allows').textContent;
+  check(allowsNow.includes('warehouse_*') && allowsNow.includes("only the project's own"), `The new identity's secrets are missing: "${allowsNow}"`);
+  [...settingsView.el.querySelectorAll('button')].find((button) => button.textContent === 'Review and save').click();
+  await until(() => document.querySelector('dialog.settings-dialog'), 'the change dialog');
+  const dialog = document.querySelector('dialog.settings-dialog');
+  check(dialog.textContent.includes('The next update runs as loader. Only an admin can make this change.'), `The dialog does not say the identity changes: "${dialog.textContent}"`);
+  [...dialog.querySelectorAll('button')].find((button) => button.textContent === 'Save').click();
+  await until(() => requests.some((request) => request.method === 'PUT' && !request.query.includes('dry_run')), 'the save');
+  const save = requests.find((request) => request.method === 'PUT' && !request.query.includes('dry_run'));
+  check(save.body.run_as === 'loader' && save.body.on_violation === 'drop', `The save does not carry the identity and the other saved settings: ${JSON.stringify(save.body)}`);
+  check(save.headers['If-Match'] === '"v3"', `The save does not send the version it read: ${JSON.stringify(save.headers)}`);
+
+  // An editor reads the identity, but its control is off and says that an
+  // admin changes it.
+  await as({ name: 'eddie', role: 'editor' });
+  settingsView = await settingsPage.mount({ args: { pipeline: 'ingest' }, setCrumbs() {} });
+  stage.replaceChildren(settingsView.el);
+  select = settingsView.el.querySelector('#settings-run-as');
+  check(select.disabled && select.dataset.needsRole === 'admin', 'An editor can change the identity');
+  check(select.title.includes('Needs the admin role on ingest.') && select.title.includes('eddie'), `The tooltip does not say why: "${select.title}"`);
+}
+
+try {
+  await run();
+  result.textContent = 'PASS';
+} catch (error) {
+  result.textContent = 'FAIL ' + error.message;
+  throw error;
+}
+</script>

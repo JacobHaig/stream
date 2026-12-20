@@ -170,6 +170,9 @@ type Overrides struct {
 	// Retries replaces the retry policy whole.
 	Retries  *RetrySpec `json:"retries,omitempty"`
 	Priority *int       `json:"priority,omitempty"`
+	// RunAs names the identity the pipeline runs as. Changing it needs
+	// the admin role.
+	RunAs *string `json:"run_as,omitempty"`
 }
 
 // IngestionOverrides change the ingestion defaults of a pipeline's
@@ -191,7 +194,7 @@ var (
 	SkipModes         = []string{"record", "segment", "file"}
 	SchemaPolicies    = []string{"evolve", "growOnce", "locked"}
 	OverridableFields = []string{"trigger", "compute", "parallelism", "refresh_policy", "schema_evolution",
-		"on_violation", "lineage_capture", "ingestion", "parameters", "timeout", "retries", "priority"}
+		"on_violation", "lineage_capture", "ingestion", "parameters", "timeout", "retries", "priority", "run_as"}
 )
 
 // IsZero reports whether the overrides change nothing.
@@ -199,7 +202,8 @@ func (overrides Overrides) IsZero() bool {
 	return overrides.Trigger == nil && overrides.Compute == nil && overrides.Parallelism == nil &&
 		overrides.RefreshPolicy == nil && overrides.SchemaEvolution == nil && overrides.OnViolation == nil &&
 		overrides.LineageCapture == nil && (overrides.Ingestion == nil || *overrides.Ingestion == IngestionOverrides{}) &&
-		len(overrides.Parameters) == 0 && overrides.Timeout == nil && overrides.Retries == nil && overrides.Priority == nil
+		len(overrides.Parameters) == 0 && overrides.Timeout == nil && overrides.Retries == nil && overrides.Priority == nil &&
+		overrides.RunAs == nil
 }
 
 // On returns the overrides with next on top: each field next sets
@@ -236,6 +240,9 @@ func (overrides Overrides) On(next Overrides) Overrides {
 	}
 	if next.Priority != nil {
 		out.Priority = next.Priority
+	}
+	if next.RunAs != nil {
+		out.RunAs = next.RunAs
 	}
 	if next.Ingestion != nil {
 		merged := IngestionOverrides{}
@@ -287,6 +294,9 @@ func (cfg *Config) CheckOverrides(overrides Overrides) error {
 	if overrides.Trigger != nil {
 		_, err := overrides.Trigger.Trigger()
 		add("trigger", err)
+	}
+	if overrides.RunAs != nil && cfg.Identity(*overrides.RunAs) == nil {
+		add("run_as", fmt.Errorf("unknown identity %q (identities: %s)", *overrides.RunAs, strings.Join(identityNames(cfg), ", ")))
 	}
 	if overrides.Compute != nil && cfg.Pool(*overrides.Compute) == nil {
 		add("compute", fmt.Errorf("unknown compute pool %q (pools: %s)", *overrides.Compute, strings.Join(poolNames(cfg), ", ")))
@@ -346,6 +356,11 @@ func (cfg *Config) Effective(pipeline *Pipeline, layers ...Overrides) (*Pipeline
 		return nil, fmt.Errorf("pipeline %s: unknown compute pool %q (pools: %s)", pipeline.Name, out.Compute, strings.Join(poolNames(cfg), ", "))
 	}
 	out.Compute = pool.Name
+	identity := cfg.Identity(out.RunAs)
+	if identity == nil {
+		return nil, fmt.Errorf("pipeline %s: unknown identity %q (identities: %s)", pipeline.Name, out.RunAs, strings.Join(identityNames(cfg), ", "))
+	}
+	out.RunAs = identity.Name
 	if out.Parallelism == 0 {
 		out.Parallelism = pool.Parallelism
 	}
@@ -386,6 +401,9 @@ func (overrides Overrides) apply(settings *Settings) {
 	}
 	if overrides.Priority != nil {
 		settings.Priority = *overrides.Priority
+	}
+	if overrides.RunAs != nil {
+		settings.RunAs = *overrides.RunAs
 	}
 	if ingestion := overrides.Ingestion; ingestion != nil {
 		if ingestion.Mode != nil {

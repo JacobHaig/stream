@@ -22,6 +22,7 @@ const calls = [];
 let comparison = { changes: [{ table, decision: 'recompute', reason: 'Filter changed' }] };
 const accepted = { ...saved, update_id: '10' };
 let deploy = () => Response.json(accepted);
+let validatedSQL = null;
 let detail = { pipeline, id: '10', state: 'completed' };
 const lookups = [];
 const withheld = new Map();
@@ -35,7 +36,7 @@ window.fetch = async (path, options) => {
   switch (path.split('?')[0]) {
     case '/api/editor/catalog': return Response.json(catalog);
     case '/api/editor/document/orders': return onDisk instanceof Response ? onDisk : Response.json(onDisk);
-    case '/api/editor/validate': return Response.json({ nodes: {}, problems: [], took_ms: 1, sql: saved.sql });
+    case '/api/editor/validate': return Response.json({ nodes: {}, problems: [], took_ms: 1, sql: validatedSQL ?? saved.sql });
     case '/api/editor/changes': return Response.json(await comparison);
     case '/api/editor/save':
     case '/api/editor/deploy':
@@ -122,6 +123,25 @@ async function outcomes() {
     assert(changes().textContent.includes('Deployed ' + saved.path), 'Keep deployment separate from run status');
     assert(lookups.at(-1) === '/api/pipelines/orders/updates/' + id, 'Read the returned update directly');
   }
+}
+
+// references: SQL with a secret reference opens, checks and deploys with
+// the reference as it is. The server binds the value; the page never
+// holds it.
+async function references() {
+  validatedSQL = "SELECT country FROM orders WHERE token = '{{secret:api_token}}'";
+  await open(true);
+  await check();
+  find('#ed-tab-sql').click();
+  const shown = find('#ed-sql').textContent;
+  assert(shown.includes('{{secret:api_token}}'), 'Show the secret reference: ' + shown);
+  find('#ed-tab-changes').click();
+  await submit({ ...saved, sql: validatedSQL, update_id: '30' }, { pipeline, id: '30', state: 'completed', flows: [] });
+  assert(calls.at(-1).path === '/api/editor/deploy' && !JSON.stringify(calls.at(-1).body).includes('tok-'), 'Send no secret value');
+  find('#ed-tab-sql').click();
+  assert(find('#ed-sql').textContent.includes('{{secret:api_token}}'), 'Keep the reference after deploy');
+  assert(!document.body.textContent.includes('tok-'), 'Show no secret value');
+  validatedSQL = null;
 }
 
 async function recovery() {
@@ -441,6 +461,7 @@ async function test() {
   assert(calls.at(-1).body.document.nodes[0].fields.name === 'during_post', 'Keep edits made during deployment');
   assert(button().disabled && changes().textContent.includes('Offline'), 'Report an uncertain outcome');
   await outcomes();
+  await references();
   await recovery();
   mergeChecks();
   await replacedDraft();

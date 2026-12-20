@@ -6,4 +6,4 @@ unknown_keys.yaml:7:12: unknown key "max_update" in history; did you mean "max_u
 unknown_keys.yaml:10:3: unknown key "refresh-policy" in defaults; did you mean "refresh_policy"?
 unknown_keys.yaml:11:19: unknown key "onviolation" in defaults.expectations; did you mean "on_violation"?
 unknown_keys.yaml:15:5: unknown key "paralelism" in pipelines[0]; did you mean "parallelism"?
-unknown_keys.yaml:16:5: unknown key "colour" in pipelines[0] (known keys: name, sql, compute, parameters, trigger, parallelism, refresh_policy, schema_evolution, ingestion, expectations, budget, freshness, lineage, timeout, retries, priority)
+unknown_keys.yaml:16:5: unknown key "colour" in pipelines[0] (known keys: name, sql, compute, parameters, trigger, parallelism, refresh_policy, schema_evolution, ingestion, expectations, budget, freshness, lineage, timeout, retries, priority, run_as)

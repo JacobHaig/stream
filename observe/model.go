@@ -128,6 +128,10 @@ type Update struct {
 	// token a person used to run it. Empty when the service started it on
 	// its own (a schedule, new data, an upstream).
 	Actor string `json:"actor,omitempty"`
+	// RunAs names the identity the update ran as (ADR-0039): what its
+	// SQL could read, whoever the Actor was. Empty when the update named
+	// none (an engine run without a service).
+	RunAs string `json:"run_as,omitempty"`
 
 	Queued     time.Time  `json:"queued"`
 	Started    *time.Time `json:"started"`
@@ -513,6 +517,8 @@ type Pipeline struct {
 	// single run (a run with its own parameters or compute). The next
 	// update goes back to the pipeline's saved settings first.
 	RunOverride *RunOverride `json:"run_override,omitempty"`
+	// RunAs names the identity the pipeline's updates run as (ADR-0039).
+	RunAs string `json:"run_as,omitempty"`
 	// Priority orders the pipeline's updates among those that wait for a
 	// slot of its compute pool: higher first.
 	Priority int `json:"priority,omitempty"`

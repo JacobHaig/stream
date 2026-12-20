@@ -52,6 +52,37 @@ type Store struct {
 	// placeholders makes Value give a placeholder for a secret that is
 	// not set, instead of an error.
 	placeholders bool
+	// scope, when set, is the identity whose secrets Value gives: a
+	// secret outside it is an error, set or not.
+	scope *Scope
+}
+
+// Scope is what one identity may read (ADR-0039).
+type Scope struct {
+	// Pipeline and Identity name who reads: the pipeline, and the
+	// identity it runs as. They are only for the error.
+	Pipeline, Identity string
+	// Allows reports whether the identity may read the secret name.
+	Allows func(name string) bool
+}
+
+// ErrOutOfScope is returned (wrapped) for a secret that the identity a
+// pipeline runs as may not read.
+var ErrOutOfScope = errors.New("the identity may not read this secret")
+
+// Scoped returns a store with the same secrets whose Value refuses every
+// secret that scope does not allow. Masking is the same: a scoped store
+// still masks every secret value it knows.
+func (store *Store) Scoped(scope Scope) *Store {
+	out := &Store{values: map[string]entry{}, scope: &scope}
+	if store != nil {
+		store.lock.RLock()
+		maps.Copy(out.values, store.values)
+		out.replacer = store.replacer
+		out.placeholders = store.placeholders
+		store.lock.RUnlock()
+	}
+	return out
 }
 
 type entry struct {
@@ -162,6 +193,10 @@ func (store *Store) Value(name string) (string, error) {
 	if store == nil {
 		return "", fmt.Errorf("{{secret:%s}}: secrets are not available here", name)
 	}
+	if scope := store.scope; scope != nil && scope.Allows != nil && !scope.Allows(name) {
+		return "", fmt.Errorf("{{secret:%s}}: pipeline %s runs as identity %s: %w; add the secret to identities.%s.secrets in stream.yaml, or run the pipeline as another identity",
+			name, scope.Pipeline, scope.Identity, ErrOutOfScope, scope.Identity)
+	}
 	store.lock.RLock()
 	item, found := store.values[strings.ToUpper(name)]
 	store.lock.RUnlock()
@@ -192,6 +227,7 @@ func (store *Store) WithPlaceholders() *Store {
 		store.lock.RLock()
 		maps.Copy(out.values, store.values)
 		out.replacer = store.replacer
+		out.scope = store.scope
 		store.lock.RUnlock()
 	}
 	return out

@@ -37,6 +37,7 @@
       }
     },
     "priority": {"type": "integer", "description": "Orders the pipeline's updates in a full compute pool: higher first. Not in the body of a run."},
+    "run_as": {"type": "string", "description": "The identity the pipeline runs as. Changing it needs the admin role. Not in the body of a run."},
     "ingestion": {
       "type": "object",
       "additionalProperties": false,

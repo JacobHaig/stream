@@ -360,7 +360,7 @@ func New(opts ...Option) *Server {
 	s.met = observe.NewMetrics()
 	s.rec = observe.NewRecorder(observe.WithMetrics(s.met), observe.Persist(cfg.checkpoints),
 		observe.HistoryLimit(cfg.history), observe.Retention(cfg.retention), observe.Logger(cfg.log),
-		observe.Opener(cfg.opener))
+		observe.Opener(cfg.opener), observe.Mask(maskOf(cfg.secrets)))
 	s.sampler = observe.NewSampler(s.met, cfg.interval, cfg.keep)
 	notifier, err := s.startNotifier()
 	if err != nil {
@@ -373,6 +373,10 @@ func New(opts ...Option) *Server {
 	engOpts := append([]engine.Option{engine.WithTaps(s.taps), engine.EventRetention(cfg.retention)}, cfg.engOpts...)
 	if cfg.opener != nil {
 		engOpts = append([]engine.Option{engine.Opener(cfg.opener)}, engOpts...)
+	}
+	if mask := maskOf(cfg.secrets); mask != nil {
+		// No secret value reaches a file the engine writes (ADR-0039).
+		engOpts = append([]engine.Option{engine.Mask(mask)}, engOpts...)
 	}
 	svcOpts := append([]schedule.Option{schedule.Checkpoints(cfg.checkpoints), schedule.Logger(cfg.log),
 		schedule.EngineOptions(engOpts...), schedule.Notifications(notifier)}, cfg.svcOpts...)

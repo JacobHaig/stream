@@ -835,7 +835,8 @@ Ctrl-C to stop.
   resumes and cancels pipelines, and runs once on another compute pool.
   An **editor** also changes, resets and rolls back settings, asks for a
   full refresh, saves and deploys from the editor, runs once with
-  other parameters, and starts, cancels and resumes backfills. An **admin** can do everything. Give a role with the
+  other parameters, and starts, cancels and resumes backfills. An **admin** can do everything, and only an admin
+  changes the identity a pipeline runs as (see "Run-as identities"). Give a role with the
   long form of a token, and optionally the pipelines it applies to (the
   token is a viewer on the others):
 
@@ -1072,7 +1073,57 @@ render`, the settings records and the support bundle show
 take the reference `{{secret:name}}`. A secret is a string; a new value is
 not a change to a table's definition. `stream validate` and `stream
 render` work when a secret is not set, and `validate` warns that a run
-needs it.
+needs it. No file that stream writes holds a secret's value either: the
+engine's event log, the saved updates and the lineage records keep
+`<secret:name>`. Only a table can hold one, when its SQL selects it into
+a column. The editor opens, checks and deploys SQL with
+`{{secret:name}}`: it shows the reference and the server binds the value.
+
+### Run-as identities
+
+A pipeline runs as a service identity, not as the person who started the
+update. The identity decides which secrets the SQL may read and which
+storage locations its sources may open. Declare identities in
+`stream.yaml` and give each pipeline one with `run_as`:
+
+```yaml
+identities:
+  ingest-bot:
+    description: Reads the landing bucket
+    secrets: [shop_api, "warehouse_*"]   # names; * stands for any text
+    storage: [s3://landing/, ./imports]  # a location and all under it
+  reporter:
+    secrets: []                          # no secret
+defaults:
+  run_as: reporter
+pipelines:
+  - name: orders
+    sql: pipelines/orders
+    run_as: ingest-bot
+```
+
+- A pipeline without `run_as` runs as `default`. When `stream.yaml`
+  declares no `default` identity, `default` may read every secret and
+  every location, as before identities existed. Declare `default` to
+  limit it too.
+- `storage` lists the locations an identity may read outside the
+  project's own storage: `read_files` folders, Delta tables and tables
+  read by their path. A relative path is relative to the project folder.
+  The project's own tables and checkpoints are always allowed. `*` alone
+  allows every location or every secret.
+- A secret outside the identity's list fails the load with a message
+  that names the identity and the secret, never the value. A location
+  outside the list fails the source that opens it.
+- Each update records who asked for it (`actor`, the name of the token)
+  and the identity it ran as (`run_as`). The update page, the events
+  page and `GET /api/pipelines/{p}/updates/{id}` show both.
+- Only an **admin** changes the identity a pipeline runs as: in its
+  settings (`run_as`), on the settings page, or with `PUT
+  /api/pipelines/{p}/run-as`. A one-off run cannot set another identity.
+  `GET /api/identities` lists the identities, what each allows (secret
+  names, never values) and the pipelines that run as it.
+
+The decision is ADR-0039 (Proposed).
 
 **JSON Schemas.** `GET /api/schema/stream.yaml` and `GET
 /api/schema/settings` serve JSON Schemas (draft 2020-12) of `stream.yaml`
@@ -1740,7 +1791,11 @@ the agent's MCP config:
 The tools read: `server_info`, `list_pipelines`, `get_pipeline`,
 `recent_updates`, `get_update`, `table_info`, `event_log`,
 `get_settings`, and `dry_run_settings`, which says what a settings change
-would do to each table and saves nothing. The tools that change the
+would do to each table and saves nothing. Give `dry_run_settings` the
+`version` that `get_settings` showed: when the settings changed since,
+it reports the dry run as stale, as the HTTP API answers 412 to an
+`If-Match` that does not match. Its answer names the version it planned
+against. The tools that change the
 service, `run_pipeline`, `pause_pipeline` and `resume_pipeline`, are
 offered only when you start it with `stream mcp --allow-writes`. Put the
 server's token in `STREAM_TOKEN` when it has one. The tools also follow

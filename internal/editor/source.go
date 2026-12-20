@@ -435,17 +435,27 @@ var fieldRank = map[string]int{"expectations": 1, "max_files": 1, "comment": 2, 
 
 // Narrow a changed field to its differing tokens, keeping comments and
 // whitespace around unchanged tokens. Never silently discard a comment.
+// A {{name}} or {{secret:name}} reference is read as one token, and
+// compared by its text as written.
 func (edit replacement) apply(original string) (string, error) {
-	before, err := lexer.Tokenize("", original)
+	tokens := func(text string) ([]token.Token, error) {
+		masked, _, err := maskReferences("", text)
+		if err != nil {
+			return nil, err
+		}
+		return lexer.Tokenize("", masked)
+	}
+	before, err := tokens(original)
 	if err != nil {
 		return "", err
 	}
-	after, err := lexer.Tokenize("", edit.value)
+	after, err := tokens(edit.value)
 	if err != nil {
 		return "", err
 	}
 	same := func(left, right token.Token) bool {
-		return left.Kind == right.Kind && (left.Text == right.Text || left.Kind == token.Word && token.IsReserved(left.Text) && strings.EqualFold(left.Text, right.Text))
+		leftText, rightText := original[left.Pos.Offset:left.End], edit.value[right.Pos.Offset:right.End]
+		return left.Kind == right.Kind && (leftText == rightText || left.Kind == token.Word && token.IsReserved(leftText) && strings.EqualFold(leftText, rightText))
 	}
 	first := 0
 	last, end := len(before)-2, len(after)-2

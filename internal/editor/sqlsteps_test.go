@@ -368,6 +368,25 @@ func TestReferencesStayIntact(t *testing.T) {
 	}
 }
 
+// A statement kept as text because it holds a reference can be edited:
+// the edit is narrowed to the tokens that changed, a reference is one
+// token, and two references of the same length are told apart by their
+// text.
+func TestEditStatementWithReferences(t *testing.T) {
+	sql := "CREATE MATERIALIZED VIEW big AS SELECT id FROM read_files('landing/', format => 'json') -- kept\n" +
+		"WHERE {{secret:api_token}} <> 'x' AND amount > 500;\n"
+	document := roundTrips(t, sql)
+	statement := document.Nodes[len(document.Nodes)-1]
+	if !strings.Contains(statement.Fields["statement"], "{{secret:api_token}}") {
+		t.Fatalf("steps %s: %q", kindsOf(document), statement.Fields)
+	}
+	statement.Fields["statement"] = strings.Replace(statement.Fields["statement"], "{{secret:api_token}}", "{{secret:adm_token}}", 1)
+	generated, err := document.Generate(Compact, nil)
+	if err != nil || generated.Text() != strings.Replace(sql, "api_token", "adm_token", 1) {
+		t.Fatalf("edited:\n%s\n%v", generated.Text(), err)
+	}
+}
+
 // The editor still refuses SQL it could not give back: a file that does
 // not parse, and two outputs with one name.
 func TestStillRefused(t *testing.T) {

@@ -120,6 +120,7 @@ func (cfg *Config) resolve(dir, file string, allowEmpty bool) error {
 		cfg.Secrets.File = filepath.Join(root, cfg.Secrets.File)
 	}
 	cfg.resolveNotifications(root)
+	cfg.resolveIdentities(root)
 
 	if cfg.discover {
 		if err := cfg.discoverPipelines(allowEmpty); err != nil {

@@ -11,12 +11,13 @@ import (
 
 // TestActorIsRecorded checks that a control action records who asked for
 // it in its event, and that the update it queues records it too, from the
-// engine's run_started event, so a replay of the log keeps it.
+// engine's run_started event, so a replay of the log keeps it. Every
+// update, the service's own too, records the identity it ran as.
 func TestActorIsRecorded(t *testing.T) {
 	lake := newLake(t)
 	lake.drop(t, 1)
 	harness := start(t, lake, func(ctx context.Context, service *schedule.Service) {
-		mustAdd(t, ctx, service, lake.ingest(), schedule.Manual())
+		mustAdd(t, ctx, service, lake.ingest(), schedule.Manual(), schedule.WithPolicy(schedule.Policy{RunAs: "ingest-bot"}))
 	})
 	actorOf := func(kind string) string {
 		events := harness.rec.Events(observe.EventFilter{Pipeline: "ingest", Type: kind, Limit: 100})
@@ -45,8 +46,11 @@ func TestActorIsRecorded(t *testing.T) {
 	update := harness.waitUpdate("ingest", func(update *observe.Update) bool {
 		return update.Cause == observe.CauseManual && update.State == observe.UpdateCompleted
 	}, "the manual run")
-	if update.Actor != "carol" {
-		t.Errorf("update actor = %q, want carol", update.Actor)
+	if update.Actor != "carol" || update.RunAs != "ingest-bot" {
+		t.Errorf("update actor = %q, run as %q; want carol, ingest-bot", update.Actor, update.RunAs)
+	}
+	if snapshot, _ := harness.svc.Snapshot("ingest"); snapshot.RunAs != "ingest-bot" {
+		t.Errorf("pipeline runs as %q, want ingest-bot", snapshot.RunAs)
 	}
 	waitFor(t, "the queued event", func() bool { return actorOf("update_queued") == "carol" })
 	if got := actorOf("run_started"); got != "carol" {
@@ -74,7 +78,7 @@ func TestActorIsRecorded(t *testing.T) {
 	scheduled := harness.waitUpdate("ingest", func(update *observe.Update) bool {
 		return update.Cause != observe.CauseManual && !update.FullRefresh && update.Rows > 0
 	}, "a scheduled update")
-	if scheduled.Actor != "" {
-		t.Errorf("scheduled update actor = %q, want none", scheduled.Actor)
+	if scheduled.Actor != "" || scheduled.RunAs != "ingest-bot" {
+		t.Errorf("scheduled update actor = %q, run as %q; want none, ingest-bot", scheduled.Actor, scheduled.RunAs)
 	}
 }

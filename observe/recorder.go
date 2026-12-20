@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/engine"
+	"github.com/uhstray-io/stream/internal/masking"
 	"github.com/uhstray-io/stream/storage"
 )
 
@@ -57,8 +58,9 @@ type Recorder struct {
 	seq       int64
 	ring      []Message // the last ringCap messages, oldest first
 	subs      map[*Subscription]struct{}
-	root      storage.Bucket // opened lazily from persist
-	opener    storage.Opener // opens the persist location; nil: storage.Open's default
+	root      storage.Bucket      // opened lazily from persist
+	opener    storage.Opener      // opens the persist location; nil: storage.Open's default
+	mask      func(string) string // applied to every string of a saved update; nil: none
 	// sync orders the writes of the history; it is never flushed (see
 	// save).
 	sync *storage.SyncGroup
@@ -87,6 +89,14 @@ func EventBuffer(n int) RecorderOption { return func(r *Recorder) { r.ringCap = 
 // storage URL), in <url>/<pipeline>/updates/.
 func Persist(checkpointsURL string) RecorderOption {
 	return func(r *Recorder) { r.persist = checkpointsURL }
+}
+
+// Mask rewrites every string of an update before Persist writes it, such
+// as to put <secret:name> in place of a secret's value, so that no saved
+// update holds a secret in clear (ADR-0039). mask must be safe to call
+// from several goroutines.
+func Mask(mask func(string) string) RecorderOption {
+	return func(r *Recorder) { r.mask = mask }
 }
 
 // WithMetrics makes the recorder update the metric families of m.
@@ -495,6 +505,9 @@ func (r *Recorder) HandleAt(ev engine.Event, position engine.EventPosition) {
 		if ev.Actor != "" {
 			u.Actor = ev.Actor
 		}
+		if ev.RunAs != "" {
+			u.RunAs = ev.RunAs
+		}
 	case engine.EventFullRefresh:
 		u.FullRefresh = true
 		ur.mark = now
@@ -606,7 +619,7 @@ func (recorder *Recorder) openFrom(pipe *pipeRec, event engine.Event) *updateRec
 	}
 	update := recorder.open(pipe, cause)
 	update.u.Reason, update.u.FullRefresh, update.u.SettingsHash = event.Reason, event.FullRefresh, event.Settings
-	update.u.Actor = event.Actor
+	update.u.Actor, update.u.RunAs = event.Actor, event.RunAs
 	return update
 }
 
@@ -1492,7 +1505,7 @@ func (r *Recorder) save(u *Update, expired []int64, position engine.EventPositio
 		r.log.Warn("observe: save update", "pipeline", u.Pipeline, "update_id", u.ID, "error", err)
 		return
 	}
-	if err := b.Put(r.sync.Ordered(ctx), fmt.Sprintf("%020d.json", u.ID), bytes.NewReader(mustJSON(u))); err != nil {
+	if err := b.Put(r.sync.Ordered(ctx), fmt.Sprintf("%020d.json", u.ID), bytes.NewReader(mustJSON(masking.Strings(*u, r.mask)))); err != nil {
 		r.log.Warn("observe: save update", "pipeline", u.Pipeline, "update_id", u.ID, "error", err)
 	}
 	// The position goes in after the update, so a crash between the two

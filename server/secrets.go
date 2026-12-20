@@ -6,6 +6,16 @@ import (
 	"github.com/uhstray-io/stream/internal/secrets"
 )
 
+// maskOf is the function that masks every secret value of store, or nil
+// when it has none: the files the engine, the update history and the
+// lineage snapshots write go through it (ADR-0039).
+func maskOf(store *secrets.Store) func(string) string {
+	if store.Empty() {
+		return nil
+	}
+	return store.Redact
+}
+
 // maskSecrets masks every secret value in the answers of next, as
 // <secret:name>. A secret reaches an answer only by accident (an error
 // message that quotes a value, a plan that shows a literal), so this is

@@ -47,6 +47,8 @@ func (s *Server) routes() *http.ServeMux {
 	api("GET /api/settings/drift", s.handleDrift)
 	api("POST /api/pipelines/{p}/settings/rollback", s.handleSettingsRollback)
 	api("PUT /api/pipelines/{p}/settings", s.handleSettingsPut)
+	api("PUT /api/pipelines/{p}/run-as", s.handleRunAsPut)
+	api("GET /api/identities", s.handleIdentities)
 	api("DELETE /api/pipelines/{p}/settings", s.handleSettingsDelete)
 	api("GET /api/pipelines/{p}/updates/{id}", s.handleUpdate)
 	api("GET /api/tables/{p}/{t}", s.handleTable)

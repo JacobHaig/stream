@@ -79,6 +79,7 @@ func savedFields(saved Overrides) []string {
 	add("timeout", saved.Timeout != nil)
 	add("retries", saved.Retries != nil)
 	add("priority", saved.Priority != nil)
+	add("run_as", saved.RunAs != nil)
 	return out
 }
 
@@ -98,6 +99,7 @@ func settingTexts(pipeline *Pipeline) map[string]string {
 		"timeout":                 FormatTimeout(pipeline.Timeout),
 		"retries":                 retriesText(pipeline.Retries.Spec()),
 		"priority":                strconv.Itoa(pipeline.Priority),
+		"run_as":                  pipeline.RunAs,
 	}
 	if pipeline.Lineage.Set {
 		out["lineage_capture"] = strconv.FormatBool(pipeline.Lineage.Capture)
@@ -343,6 +345,9 @@ func patchKeys(saved Overrides, drifted map[string]bool, file *Pipeline, wholePa
 	}
 	if drifted["priority"] {
 		line("priority: %d", *saved.Priority)
+	}
+	if drifted["run_as"] {
+		line("run_as: %s", *saved.RunAs)
 	}
 	return text.String()
 }

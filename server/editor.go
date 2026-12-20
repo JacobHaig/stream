@@ -90,7 +90,42 @@ func (srv *Server) editorOptions(name string) editor.Options {
 		}
 	}
 	options.Shared = srv.editorShared(name)
+	// The editor shows {{name}} and {{secret:name}} as written; the server
+	// binds them here, with the values the pipeline runs with and only
+	// the secrets its identity may read. The value of a secret never
+	// goes back to the browser (ADR-0039).
+	bindings := sqlproject.BindingsOf(srv.editorSpec(name), srv.cfg.secrets)
+	options.Bind = func(file, text string) (string, bool, error) {
+		expanded, err := sqlproject.Expand(file, text, bindings)
+		return expanded.SQL, len(expanded.Secrets) > 0, err
+	}
+	options.Mask = maskOf(srv.cfg.secrets)
 	return options
+}
+
+// editorSpec is the spec a pipeline of the editor is built with: the one
+// it is deployed with, its entry of stream.yaml with its saved settings,
+// or the defaults of folder discovery for a new one. A server without a
+// config has none: its pipelines run as the default identity with no
+// parameters.
+func (srv *Server) editorSpec(name string) sqlproject.Spec {
+	srv.editor.mutex.Lock()
+	spec, deployed := srv.cfg.deployments[name]
+	srv.editor.mutex.Unlock()
+	if deployed {
+		return spec
+	}
+	if source, declared := srv.declared(name); declared != nil {
+		if spec, err := sqlproject.SpecOf(source, declared, srv.settings.get(name)); err == nil {
+			return spec
+		}
+	}
+	if discovery := srv.cfg.discovery; discovery != nil {
+		if spec, err := sqlproject.SpecOf(discovery, &config.Pipeline{Name: name, Settings: discovery.Defaults}); err == nil {
+			return spec
+		}
+	}
+	return sqlproject.Spec{Name: name}
 }
 
 // editorShared lists the tables of the other SQL pipelines the service
