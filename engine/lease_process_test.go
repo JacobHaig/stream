@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -39,9 +38,6 @@ func TestLeaseHolderChild(t *testing.T) {
 // record with another machine in it, or with no machine, as an older
 // engine writes it, still holds until it expires.
 func TestHoldOfAKilledProcessIsFreeAtOnce(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the engine does not check processes on Windows")
-	}
 	if thisMachine() == "" {
 		t.Skip("this machine has no identity the lease can use")
 	}
@@ -135,7 +131,7 @@ func TestHoldOfAKilledProcessIsFreeAtOnce(t *testing.T) {
 // process under another process id of the lease, is not gone.
 func TestHolderGoneNeedsAStoppedProcess(t *testing.T) {
 	machine := thisMachine()
-	if machine == "" || runtime.GOOS == "windows" {
+	if machine == "" {
 		t.Skip("this machine has no identity the lease can use")
 	}
 	for _, test := range []struct {
@@ -143,7 +139,7 @@ func TestHolderGoneNeedsAStoppedProcess(t *testing.T) {
 		record leaseRecord
 		gone   bool
 	}{
-		{"this process", leaseRecord{Machine: machine, PID: os.Getpid()}, false},
+		{"this process", leaseRecord{Machine: machine, PID: os.Getpid(), Started: processStart()}, false},
 		{"the parent process", leaseRecord{Machine: machine, PID: os.Getppid()}, false},
 		{"no process id", leaseRecord{Machine: machine}, false},
 		{"another machine", leaseRecord{Machine: machine + "x", PID: 1 << 30}, false},

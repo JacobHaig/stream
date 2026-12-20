@@ -60,6 +60,11 @@ type leaseRecord struct {
 	// name its machine, and then only the expiry ends the hold.
 	Machine string `json:"machine,omitempty"`
 	PID     int    `json:"pid,omitempty"`
+	// Started is when the holder's process started, in nanoseconds since
+	// the Unix epoch, on systems that give a freed process id to a new
+	// process soon (Windows). A process with the holder's id and another
+	// start time is not the holder. It is 0 on other systems.
+	Started int64 `json:"started,omitempty"`
 }
 
 // thisProcess identifies this process in the lease records it writes.
@@ -68,14 +73,16 @@ var thisProcess = randomID()
 // thisMachine names this machine for the lease records: its host name,
 // this boot of it, and on Linux the PID namespace. Two machines with one
 // host name differ in their boots, and a reboot ends every process of the
-// boot before it. It is empty when a part cannot be read.
+// boot before it. On Windows it is the host name and the machine GUID,
+// and the start time in the record stands in for the boot. It is empty
+// when a part cannot be read.
 var thisMachine = sync.OnceValue(func() string {
 	host, err := os.Hostname()
-	boot := bootIdentity()
-	if err != nil || host == "" || boot == "" {
+	system := systemIdentity()
+	if err != nil || host == "" || system == "" {
 		return ""
 	}
-	return host + " " + boot
+	return host + " " + system
 })
 
 // heldHere holds the IDs of the holds this process has now. A record that
@@ -126,7 +133,7 @@ func acquireLease(ctx context.Context, bucket storage.Bucket, location string, t
 		}
 		hold := &lease{bucket: bucket, location: location, ttl: ttl, generation: latest + 1, confirmed: now,
 			record: leaseRecord{Owner: fmt.Sprintf("%s pid %d", host, os.Getpid()), Process: process, Hold: randomID(),
-				Expires: now.Add(ttl), Machine: thisMachine(), PID: os.Getpid()}}
+				Expires: now.Add(ttl), Machine: thisMachine(), PID: os.Getpid(), Started: processStart()}}
 		// Registered before it is written, so that another engine of this
 		// process that reads the record sees a live hold.
 		heldHere.Store(hold.record.Hold, true)
@@ -171,12 +178,13 @@ func leaseLapsed(record leaseRecord, now time.Time, ttl time.Duration) bool {
 }
 
 // holderGone reports whether the process that wrote the record ran on
-// this machine, in this boot and process id space, and runs no more. A
+// this machine, in this boot and process id space, and runs no more (on
+// Windows: no process with its id and start time runs). A
 // holder on another machine, or one whose record does not name its
 // machine, is never gone by this test: only its expiry ends its hold.
 func holderGone(record leaseRecord) bool {
 	machine := thisMachine()
-	return machine != "" && record.Machine == machine && record.PID != os.Getpid() && processGone(record.PID)
+	return machine != "" && record.Machine == machine && record.PID != os.Getpid() && processGone(record.PID, record.Started)
 }
 
 // keep renews the lease every third of its TTL until release. If the

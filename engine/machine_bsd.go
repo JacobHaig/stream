@@ -7,10 +7,10 @@ import (
 	"syscall"
 )
 
-// bootIdentity names this boot of the machine by its boot time. These
+// systemIdentity names this boot of the machine by its boot time. These
 // systems have no PID namespaces. It is empty when the time cannot be
 // read.
-func bootIdentity() string {
+func systemIdentity() string {
 	boot, err := syscall.Sysctl("kern.boottime")
 	if err != nil || boot == "" {
 		return ""
