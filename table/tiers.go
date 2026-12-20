@@ -157,7 +157,11 @@ func (run *MaintenanceRun) do(ctx context.Context, location string, history Hist
 			}
 			run.Version = max(run.Version, optimized.Version)
 			run.FilesWritten += optimized.FilesWritten
-			parts = append(parts, fmt.Sprintf("packed %d files into %d", optimized.FilesRewritten, optimized.FilesWritten))
+			if optimized.FilesRewritten > 0 {
+				parts = append(parts, fmt.Sprintf("packed %d files into %d", optimized.FilesRewritten, optimized.FilesWritten))
+			} else {
+				parts = append(parts, "no small files to pack")
+			}
 			written, err := Checkpoint(ctx, location)
 			if err != nil {
 				return err
@@ -165,6 +169,8 @@ func (run *MaintenanceRun) do(ctx context.Context, location string, history Hist
 			run.Version = max(run.Version, written.Version)
 			if written.Version > 0 {
 				parts = append(parts, fmt.Sprintf("wrote a checkpoint of %d files", written.Files))
+			} else {
+				parts = append(parts, "the latest version is a checkpoint already")
 			}
 			return nil
 		}

@@ -92,6 +92,10 @@ type Service struct {
 	// windows are the maintenance windows; maintStop ends their watch.
 	windows   []*window
 	maintStop context.CancelFunc
+	// tableStop ends the table maintenance watch, and tableWake wakes it
+	// when a pipeline goes idle.
+	tableStop context.CancelFunc
+	tableWake chan struct{}
 	runCtx    context.Context
 	// backfills are the running backfills, by pipeline (backfill.go).
 	backfills map[string]*backfillRun
@@ -128,6 +132,9 @@ type config struct {
 	// maintCheck.
 	windows    []MaintenanceWindow
 	maintCheck time.Duration
+	// tableCheck is how often the table maintenance watch looks for due
+	// tiers (tablemaint.go).
+	tableCheck time.Duration
 }
 
 // Option configures a Service.
@@ -202,7 +209,7 @@ func Clock(now func() time.Time) Option {
 func New(rec *observe.Recorder, m *observe.Metrics, opts ...Option) *Service {
 	cfg := config{log: slog.Default(), idle: time.Second, grace: 10 * time.Second, failBackoff: 30 * time.Second,
 		unready: 3, freshCheck: DefaultFreshnessCheck, now: time.Now,
-		maintCheck: DefaultMaintenanceCheck}
+		maintCheck: DefaultMaintenanceCheck, tableCheck: DefaultTableMaintenanceCheck}
 	for _, o := range opts {
 		o(&cfg)
 	}
@@ -783,6 +790,7 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 	s.startFreshness()
 	s.startMaintenance()
+	s.startTableMaintenance()
 	s.loopsDone = sync.NewCond(&s.mu)
 	s.hard = hard
 	for _, p := range pipes {
@@ -805,6 +813,9 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 	if s.maintStop != nil {
 		s.maintStop()
+	}
+	if s.tableStop != nil {
+		s.tableStop()
 	}
 	swapping := s.swapDone
 	s.mu.Unlock()
@@ -871,6 +882,7 @@ func (p *pipe) loop(ctx, hard context.Context, firstClosed bool) {
 	for {
 		s.mu.Lock()
 		p.working = false
+		s.wakeTableMaintenance()
 		if s.replacing == p {
 			s.mu.Unlock()
 			select {
