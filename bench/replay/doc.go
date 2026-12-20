@@ -122,4 +122,16 @@
 // The golden file testdata/<size>.golden.json holds the final row counts,
 // checksums and totals of a run with seed 1; it is a fixed point that
 // catches a change in the generator, the oracle or the engine.
+//
+// # The decimal measure
+//
+// The small-money size (Size.Money) gives every view but one in eleven an
+// exact price of up to 99,999,999.99, and a correction a price of its own.
+// The bronze table reads it as a DECIMAL(10, 2) through a schema hint,
+// from the digits in the file, and the gold view revenue_per_page counts,
+// sums and averages the prices per page as corrections and resent files
+// update the events. The oracle writes the expected sums and means in
+// whole cents and millionths, so a total that went through a float would
+// differ. Its golden file is its own: the other sizes write and check the
+// same bytes as before prices existed.
 package replay

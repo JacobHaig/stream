@@ -70,7 +70,7 @@ func main() { os.Exit(run()) }
 // run runs the suite and returns the exit code. It returns instead of
 // exiting, so that its deferred cleanup always removes the run's folder.
 func run() int {
-	sizeName := flag.String("size", "small", "small, medium or 1g")
+	sizeName := flag.String("size", "small", "small, medium, 1g or small-money")
 	dir := flag.String("dir", "", "run folder, empty or new (default: a new temporary folder)")
 	keep := flag.Bool("keep", false, "keep the run folder")
 	update := flag.Bool("update", false, "rewrite the golden file of the size")
@@ -90,7 +90,7 @@ func run() int {
 
 	size, ok := replay.Sizes[*sizeName]
 	if !ok {
-		fmt.Fprintf(os.Stderr, "replay: unknown size %q (small, medium or 1g)\n", *sizeName)
+		fmt.Fprintf(os.Stderr, "replay: unknown size %q (small, medium, 1g or small-money)\n", *sizeName)
 		return 2
 	}
 	if *update && (*full || *continuous) {
