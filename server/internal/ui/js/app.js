@@ -387,7 +387,9 @@ let locked = false, booted = false;
 function applyInfo(inf) {
   if (api.FIXTURES) return;
   if (inf.name) document.getElementById('brand-sub').textContent = inf.name;
-  if (inf.version) document.getElementById('sidebar-foot').textContent = `${inf.address || location.host} · ${inf.version}${inf.read_only ? ' · read-only' : ''}`;
+  // With tokens, the foot also says whose token this is and its role.
+  const caller = inf.auth && inf.caller?.role ? ` · ${inf.caller.name} (${inf.caller.role}${inf.caller.pipelines?.length ? ' on ' + inf.caller.pipelines.join(', ') : ''})` : '';
+  if (inf.version) document.getElementById('sidebar-foot').textContent = `${inf.address || location.host} · ${inf.version}${inf.read_only ? ' · read-only' : ''}${caller}`;
 }
 
 async function boot() {

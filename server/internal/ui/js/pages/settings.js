@@ -123,6 +123,7 @@ export async function mount(ctx) {
     history = historySection(name, {
       current: () => view,
       readOnly: api.INFO.read_only || refuses(),
+      locked: api.can('editor', name) ? '' : api.whyNot('editor', name),
       onRefused: refused,
       onChange: () => load().catch((error) => toast(error.message, true)),
     });
@@ -428,7 +429,10 @@ export async function mount(ctx) {
 
   function paint() {
     const dirty = !same(tidy(draft), tidy(base()));
-    const readOnly = api.INFO.read_only;
+    // A caller whose role cannot change settings reads them as on a
+    // read-only server, with a note that says which role it needs.
+    const readOnly = api.INFO.read_only || !api.can('editor', name);
+    const mayRun = api.can('operator', name);
     const head = h('div', { class: 'page-head' },
       h('div', null,
         h('h2', null, 'Settings'),
@@ -438,10 +442,13 @@ export async function mount(ctx) {
           view.updated_at ? h('span', { title: fmtTime(view.updated_at, true) }, 'last saved ' + fmtAgo(view.updated_at)) : h('span', null, 'nothing saved'),
           view.settings_hash ? h('span', { class: 'mono', title: 'Content hash of the settings the next update records: ' + view.settings_hash }, 'settings ' + view.settings_hash.slice(0, 12)) : null)),
       h('div', { class: 'actions' },
-        readOnly ? null : h('button', { class: 'btn', type: 'button', onclick: () => runWithDialog(name, view, () => load()) }, 'Run with…'),
+        api.INFO.read_only ? null : h('button', { class: 'btn', type: 'button', ...(mayRun ? {} : { disabled: true, title: api.whyNot('operator', name), 'data-needs-role': 'operator' }),
+          onclick: () => runWithDialog(name, view, () => load()) }, 'Run with…'),
         readOnly || !(view.updated_at || view.pending || view.ignored) ? null : h('button', { class: 'btn danger', type: 'button', onclick: resetAll },
           view.ignored ? 'Delete the saved file' : 'Reset all')));
     const banners = [];
+    if (readOnly && !api.INFO.read_only) banners.push(h('div', { class: 'note-box info', id: 'settings-role-note' }, h('b', null, 'You can read these settings, but not change them. '),
+      api.whyNot('editor', name)));
     if (refuses()) banners.push(h('div', { class: 'note-box info refuse-note', role: 'note' }, h('b', null, 'Settings come from stream.yaml only. '),
       `${view.target ? 'Target ' + view.target : 'This project'} sets saved_settings: refuse, so the server does not save settings here. Change stream.yaml and restart the server. To try values once, use Run with…`));
     if (stale) banners.push(h('div', { class: 'error-box' }, h('b', null, 'The settings changed since this page read them. '),
@@ -523,8 +530,10 @@ const ACTION_TEXT = { set: 'saved', reset: 'reset to stream.yaml', rollback: 'ro
 // does (a dry run), then sends the version the page read in If-Match, as a
 // save does. current() returns the settings the page shows (version,
 // history_version); onChange runs after a rollback; onRefused gets an
-// error and returns true when it handled it (a 412).
-export function historySection(name, { current, readOnly = false, onChange, onRefused = () => false }) {
+// error and returns true when it handled it (a 412). locked, when set,
+// says why the caller's role cannot roll back: the buttons are off, with
+// it as their tooltip.
+export function historySection(name, { current, readOnly = false, locked = '', onChange, onRefused = () => false }) {
   const body = h('div', { class: 'stack settings-history' }, h('div', { class: 'muted' }, 'Loading the history…'));
   const section = card('History', body, { hint: 'every saved version, newest first' });
   let versions = [];
@@ -600,8 +609,8 @@ export function historySection(name, { current, readOnly = false, onChange, onRe
       { label: '', render: (entry) => h('div', { class: 'row history-actions' },
         h('button', { class: 'btn sm', type: 'button', 'aria-pressed': String(entry.version === selected),
           'aria-label': `Show the changes of version ${entry.version}`, onclick: () => showDiff(entry) }, 'Changes'),
-        readOnly || entry.version === inEffect ? null : h('button', { class: 'btn sm', type: 'button',
-          'aria-label': `Roll back to version ${entry.version}`, onclick: () => rollBack(entry) }, 'Roll back')) },
+        readOnly || entry.version === inEffect ? null : h('button', { class: 'btn sm', type: 'button', disabled: !!locked || null, title: locked || null,
+          'data-needs-role': locked ? 'editor' : null, 'aria-label': `Roll back to version ${entry.version}`, onclick: () => rollBack(entry) }, 'Roll back')) },
     ];
     fill(body, table(cols, versions, { records: true, compact: true, selected: (entry) => entry.version === selected }), diffBox);
   }

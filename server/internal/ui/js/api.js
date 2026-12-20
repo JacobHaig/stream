@@ -440,8 +440,42 @@ export const rollbackSettings = (name, version, options = {}) => send('POST', `/
 // runWith runs one update with settings of its own (parameters, compute...).
 export const runWith = (name, body, options) => post(`/api/pipelines/${enc(name)}/run${settingsQuery(options)}`, body);
 
-// Server facts (name, version, read_only); empty when the server has none.
+// Server facts (name, version, read_only, caller); empty when the server
+// has none.
 export let INFO = {};
+
+// ---- roles -----------------------------------------------------------------
+// Each token has a role, and each role can do what the ones before it can
+// (server/API.md, "Roles"). INFO.caller says who the token is: its name,
+// its role and, when the role applies to some pipelines only, those
+// pipelines; on the others the caller is a viewer. The server checks every
+// request; the dashboard only turns off what would be refused.
+export const ROLES = ['viewer', 'operator', 'editor', 'admin'];
+
+// roleOn is the caller's role on a pipeline. With no pipeline it is the
+// token's role, as the server checks a route that names none.
+export function roleOn(pipeline) {
+  const caller = INFO.caller || {};
+  if (INFO.read_only) return 'viewer';
+  if (!caller.role) return 'admin'; // fixtures, or a server before roles: it decides
+  const scoped = (caller.pipelines || []).length > 0;
+  return scoped && pipeline !== undefined && !caller.pipelines.includes(pipeline) ? 'viewer' : caller.role;
+}
+
+// can reports whether the caller may do what needs role, on a pipeline
+// when one is given.
+export function can(role, pipeline) { return ROLES.indexOf(roleOn(pipeline)) >= ROLES.indexOf(role); }
+
+// whyNot says why the caller may not do what needs role: the text of the
+// tooltip of a control that is off.
+export function whyNot(role, pipeline) {
+  if (INFO.read_only) return 'This server listens on a network address without a token, so control actions are off.';
+  const caller = INFO.caller || {};
+  const have = roleOn(pipeline);
+  let text = `Needs the ${role} role${pipeline ? ' on ' + pipeline : ''}. Your token, ${caller.name}, has the ${have} role`;
+  if (have !== caller.role) text += ` here: its ${caller.role} role applies only to ${(caller.pipelines || []).join(', ')}`;
+  return text + '.';
+}
 // info loads /api/info. A 401 is thrown so the app can ask for a token;
 // any other failure gives empty info and the pages report their own errors.
 export async function info() {

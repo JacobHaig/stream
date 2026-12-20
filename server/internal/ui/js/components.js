@@ -555,11 +555,14 @@ export function controls(p, after) {
   const running = p.state === 'running' || !!p.current_update;
   const paused = p.state === 'paused' || p.paused;
   if (api.INFO.read_only) return [h('span', { class: 'badge outline', title: 'This server listens on a network address without a token, so control actions are off.' }, 'Read-only server')];
+  // A control the caller's role does not allow stays in its place, off,
+  // with a tooltip that says which role it needs.
+  const allowed = (role) => (api.can(role, p.name) ? {} : { disabled: true, title: api.whyNot(role, p.name), 'data-needs-role': role });
   return [
-    running ? h('button', { 'data-focus': 'cancel', class: 'btn danger', onclick: async () => { if (await confirmDialog('Cancel the running update?', `The update of ${p.name} stops between steps. Committed tables stay exactly-once correct.`, 'Cancel update', true)) run('cancel', 'cancel requested'); } }, icon('stop'), 'Cancel') : null,
-    paused ? h('button', { 'data-focus': 'resume', class: 'btn', onclick: () => run('resume', 'resumed') }, icon('resume'), 'Resume') : h('button', { 'data-focus': 'pause', class: 'btn', onclick: () => run('pause', 'paused') }, icon('pause'), 'Pause'),
-    h('button', { 'data-focus': 'refresh', class: 'btn', onclick: async () => { if (await confirmDialog('Full refresh?', `This drops every table of ${p.name}, deletes its checkpoints and recomputes everything from the sources. Downstream pipelines refresh too.`, 'Full refresh', true)) run('full-refresh', 'full refresh started'); } }, icon('refresh'), 'Full refresh'),
-    h('button', { 'data-focus': 'run', class: 'btn primary', disabled: running || null, onclick: () => run('run', 'update requested') }, icon('play'), 'Run now'),
+    running ? h('button', { 'data-focus': 'cancel', class: 'btn danger', ...allowed('operator'), onclick: async () => { if (await confirmDialog('Cancel the running update?', `The update of ${p.name} stops between steps. Committed tables stay exactly-once correct.`, 'Cancel update', true)) run('cancel', 'cancel requested'); } }, icon('stop'), 'Cancel') : null,
+    paused ? h('button', { 'data-focus': 'resume', class: 'btn', ...allowed('operator'), onclick: () => run('resume', 'resumed') }, icon('resume'), 'Resume') : h('button', { 'data-focus': 'pause', class: 'btn', ...allowed('operator'), onclick: () => run('pause', 'paused') }, icon('pause'), 'Pause'),
+    h('button', { 'data-focus': 'refresh', class: 'btn', ...allowed('editor'), onclick: async () => { if (await confirmDialog('Full refresh?', `This drops every table of ${p.name}, deletes its checkpoints and recomputes everything from the sources. Downstream pipelines refresh too.`, 'Full refresh', true)) run('full-refresh', 'full refresh started'); } }, icon('refresh'), 'Full refresh'),
+    h('button', { 'data-focus': 'run', class: 'btn primary', disabled: running || null, ...allowed('operator'), onclick: () => run('run', 'update requested') }, icon('play'), 'Run now'),
   ];
 }
 

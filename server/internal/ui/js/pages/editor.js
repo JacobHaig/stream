@@ -30,7 +30,11 @@ export async function mount(ctx) {
   const catalog = await api.get('/api/editor/catalog');
   setCatalog(catalog);
   let live = catalog.live_pipelines?.includes(pipeline) ?? !!catalog.deployable;
-  const deployable = editable() && (catalog.deploy_targets
+  // Saving and deploying need the editor role on this pipeline; a caller
+  // without it can still look, validate and preview.
+  const mayEdit = api.can('editor', pipeline);
+  const writable = () => editable() && mayEdit;
+  const deployable = writable() && (catalog.deploy_targets
     ? (Object.hasOwn(catalog.deploy_targets, pipeline) || (!live && catalog.discover))
     : catalog.deployable === true);
   const documentPath = '/api/editor/document/' + encodeURIComponent(pipeline);
@@ -44,6 +48,7 @@ export async function mount(ctx) {
   const { revision: opened = '', path: filePath = pipeline + '/' + pipeline + '.sql', ...document } = loaded;
   const guidance = !editable()
     ? (catalog.project ? 'Read only. Open the service locally or ask the operator to configure an access token.' : 'Start stream serve in a project folder to save changes.')
+    : !mayEdit ? 'Read only. ' + api.whyNot('editor', pipeline)
     : !deployable ? (!live && catalog.configured
       ? 'Save SQL, add ' + filePath + ' to the project’s pipeline list, then restart stream serve.'
       : 'Live deployment requires a running service and a repeatable, single-file SQL pipeline. Save SQL and restart to load it.')
@@ -332,8 +337,9 @@ export async function mount(ctx) {
   bar.querySelector('#ed-tidy-btn').addEventListener('click', () => canvas.tidy());
   bar.querySelector('#ed-fit-btn').addEventListener('click', () => canvas.fit());
   saveButton.addEventListener('click', () => save(false));
-  saveButton.disabled = !editable();
-  if (!editable()) saveButton.title = guidance;
+  saveButton.disabled = !writable();
+  if (!writable()) saveButton.title = guidance;
+  if (!mayEdit) saveButton.dataset.needsRole = 'editor';
   const nextStep = h('div', { class: 'ed-next', id: 'ed-next', role: 'status' });
   bar.after(nextStep);
   function guide() {
@@ -479,7 +485,7 @@ export async function mount(ctx) {
   function shortcut(event) {
     if (!(event.ctrlKey || event.metaKey) || event.isComposing || destroyed || el.querySelector('dialog[open]')) return;
     const key = event.key.toLowerCase();
-    if (key === 's' && editable()) {
+    if (key === 's' && writable()) {
       event.preventDefault();
       if (!event.repeat) saveButton.click();
       return;
@@ -645,7 +651,7 @@ export async function mount(ctx) {
   }
 
   async function save(deploy) {
-    if (destroyed || saving || !conflict.hidden || !editable()) return;
+    if (destroyed || saving || !conflict.hidden || !writable()) return;
     const submitted = JSON.stringify(canvas.state.doc);
     if (deploy && (!deployable || !changes.checked(submitted))) return;
     saving = true;

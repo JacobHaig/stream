@@ -115,7 +115,8 @@ export async function mount(ctx) {
         p.upstreams.length ? h('span', null, 'reads from ', p.upstreams.flatMap((u, i) => [i ? ', ' : '', pipelineLink(u)])) : null,
         downstreams.length ? h('span', null, 'read by ', downstreams.flatMap((u, i) => [i ? ', ' : '', pipelineLink(u)])) : null],
       actions: [
-        api.FIXTURES || api.INFO.read_only ? null : h('button', { class: 'btn', type: 'button', onclick: () => settingsPage.runWithDialog(name, null, () => live.now()) }, 'Run with…'),
+        api.FIXTURES || api.INFO.read_only ? null : h('button', { class: 'btn', type: 'button', ...(api.can('operator', name) ? {} : { disabled: true, title: api.whyNot('operator', name), 'data-needs-role': 'operator' }),
+          onclick: () => settingsPage.runWithDialog(name, null, () => live.now()) }, 'Run with…'),
         editButton(name, edit),
         controls(p, () => live.now())],
     });

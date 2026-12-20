@@ -1,0 +1,127 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Role checks</title>
+<link rel="stylesheet" href="../app.css">
+<output id="result">Checking…</output>
+<main id="stage"></main>
+<script type="module">
+// The dashboard turns off what the caller's role cannot do, and says why:
+// GET /api/info names the caller and its role, and each control that needs
+// more stays in its place, disabled, with a tooltip naming the role.
+const result = document.querySelector('#result');
+const stage = document.querySelector('#stage');
+function check(condition, message) {
+  if (!condition) throw Error(message);
+}
+async function until(ready, what) {
+  const deadline = performance.now() + 5000;
+  while (!ready()) {
+    check(performance.now() < deadline, 'Timed out waiting for ' + (what || ready));
+    await new Promise(requestAnimationFrame);
+  }
+}
+
+async function run() {
+  const fixture = (path) => fetch('../fixtures/api/' + path).then((response) => response.json());
+  const info = await fixture('info.json');
+  const settings = await fixture('pipelines/ingest/settings.json');
+  const history = await fixture('pipelines/ingest/settings/history.json');
+  let caller = null;
+  const realFetch = window.fetch;
+  window.fetch = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    const path = url.split('?')[0];
+    if (method === 'GET' && path === '/api/info') return Response.json({ ...info, auth: true, caller });
+    if (method === 'GET' && path === '/api/pipelines/ingest/settings') return Response.json(settings);
+    if (method === 'GET' && path === '/api/pipelines/ingest/settings/history') return Response.json(history);
+    if (path.startsWith('/api/')) return Response.json({ error: 'not in this test' }, { status: 404 });
+    return realFetch(url, init);
+  };
+  const api = await import('../js/api.js');
+  const { controls } = await import('../js/components.js');
+  const settingsPage = await import('../js/pages/settings.js');
+  const as = async (who) => {
+    caller = who;
+    api.invalidate('/api/');
+    await api.info();
+  };
+  const pipeline = { name: 'ingest', state: 'running', current_update: { id: 7 } };
+  const buttons = () => {
+    stage.replaceChildren(...controls(pipeline).filter(Boolean));
+    return Object.fromEntries([...stage.querySelectorAll('button')].map((button) => [button.dataset.focus, button]));
+  };
+  const off = (button, role, ...says) => {
+    check(button.disabled, `${button.textContent} is on`);
+    check(button.dataset.needsRole === role, `${button.textContent} does not need ${role}: ${button.dataset.needsRole}`);
+    for (const text of [`Needs the ${role} role on ingest.`, ...says]) {
+      check(button.title.includes(text), `${button.textContent}'s tooltip "${button.title}" does not say "${text}"`);
+    }
+  };
+
+  // A viewer sees every control, each off, with the role it needs.
+  await as({ name: 'vera', role: 'viewer' });
+  let controlsOf = buttons();
+  check(controlsOf.cancel && controlsOf.pause && controlsOf.refresh && controlsOf.run, 'A control is missing');
+  off(controlsOf.cancel, 'operator', 'Your token, vera, has the viewer role.');
+  off(controlsOf.pause, 'operator');
+  off(controlsOf.refresh, 'editor');
+  off(controlsOf.run, 'operator');
+
+  // An operator runs, pauses and cancels; a full refresh needs an editor.
+  await as({ name: 'otto', role: 'operator' });
+  controlsOf = buttons();
+  check(!controlsOf.cancel.disabled && !controlsOf.pause.disabled && !controlsOf.cancel.title, 'An operator cannot cancel or pause');
+  check(controlsOf.run.disabled && !controlsOf.run.title, 'Run now is not off for the running update alone');
+  off(controlsOf.refresh, 'editor', 'Your token, otto, has the operator role.');
+
+  // An editor of other pipelines is a viewer here.
+  await as({ name: 'scoped', role: 'editor', pipelines: ['reports'] });
+  controlsOf = buttons();
+  off(controlsOf.pause, 'operator', 'its editor role applies only to reports');
+  off(controlsOf.refresh, 'editor');
+
+  // An admin has every control on.
+  await as({ name: 'ada', role: 'admin' });
+  controlsOf = buttons();
+  check(!controlsOf.pause.disabled && !controlsOf.refresh.disabled && !controlsOf.cancel.disabled, 'An admin has a control off');
+
+  // The settings page: an operator reads, runs with other settings, and
+  // cannot save, reset or roll back.
+  const settingsAs = async (who) => {
+    await as(who);
+    const page = await settingsPage.mount({ args: { pipeline: 'ingest' }, setCrumbs() {} });
+    stage.replaceChildren(page.el);
+    await until(() => page.el.querySelectorAll('.settings-history tbody tr').length === 3, 'the history');
+    return page.el;
+  };
+  let page = await settingsAs({ name: 'otto', role: 'operator' });
+  const note = page.querySelector('#settings-role-note');
+  check(note && note.textContent.includes('Needs the editor role on ingest. Your token, otto, has the operator role.'), 'No note says why the settings cannot change');
+  check(!page.querySelector('.settings-footer'), 'An operator can save settings');
+  check(![...page.querySelectorAll('button')].some((button) => button.textContent === 'Reset all'), 'An operator can reset the settings');
+  const runWith = [...page.querySelectorAll('button')].find((button) => button.textContent === 'Run with…');
+  check(runWith && !runWith.disabled, 'An operator cannot run with other settings');
+  const rollBack = page.querySelector('[aria-label="Roll back to version 2"]');
+  check(rollBack && rollBack.disabled && rollBack.title.includes('Needs the editor role on ingest.'), 'Roll back is not off with a reason');
+
+  // A viewer cannot even run with other settings.
+  page = await settingsAs({ name: 'vera', role: 'viewer' });
+  const viewerRun = [...page.querySelectorAll('button')].find((button) => button.textContent === 'Run with…');
+  check(viewerRun && viewerRun.disabled && viewerRun.title.includes('Needs the operator role on ingest.'), 'Run with… is not off for a viewer');
+
+  // An editor changes the settings.
+  page = await settingsAs({ name: 'eddie', role: 'editor' });
+  check(!page.querySelector('#settings-role-note') && page.querySelector('.settings-footer'), 'An editor cannot save settings');
+  check(!page.querySelector('[aria-label="Roll back to version 2"]').disabled, 'An editor cannot roll back');
+  check(document.documentElement.scrollWidth <= innerWidth, 'Horizontal overflow');
+}
+
+try {
+  await run();
+  result.textContent = 'PASS';
+} catch (error) {
+  result.textContent = 'FAIL ' + error.message;
+  throw error;
+}
+</script>
