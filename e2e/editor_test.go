@@ -199,7 +199,9 @@ func TestServeEditorWorkflow(t *testing.T) {
 	draft["base_revision"] = deployed.Revision
 	var refused editorResult
 	submitEditor(t, server, "deploy", draft, 409, &refused)
-	if !strings.Contains(refused.Error, "both write") || server.lastUpdateID(t) != update.ID {
+	// The project loader refuses a table name another pipeline writes
+	// before the running service is asked to swap.
+	if !strings.Contains(refused.Error, "table names must be unique") || server.lastUpdateID(t) != update.ID {
 		t.Fatalf("refused swap: %+v", refused)
 	}
 	checkSaved(t, root, server, deployed)
