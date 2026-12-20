@@ -375,3 +375,46 @@ func TestGateGradingIsBound(t *testing.T) {
 		})
 	}
 }
+
+// TestFailureSaysWhere proves a failed epoch names the table and the
+// operator that failed, for a failure inside an operator and for a gate.
+func TestFailureSaysWhere(t *testing.T) {
+	lake := newLake(t)
+	totals := dyn.NewPipeline("shop", dyn.Storage(lake.storage))
+	changes := totals.ReadFiles("raw", lake.landing, dyn.JSON)
+	totals.MaterializedView("totals", changes.GroupBy("team").Agg(dyn.Sum("amount").As("total")))
+	lake.drop(`{"team":"a","amount":9000000000000000000}`, `{"team":"a","amount":9000000000000000000}`)
+	if _, err := lake.run(totals); !errors.Is(err, dataflow.ErrOverflow) {
+		t.Fatalf("the run gave %v, want an overflow", err)
+	}
+	failed := lastEvent(t, lake, EventEpochFailed)
+	if failed.Table != "totals" || !strings.Contains(strings.ToLower(failed.Operator), "aggregate") {
+		t.Errorf("the failure is at table %q operator %q, want the aggregate of totals", failed.Table, failed.Operator)
+	}
+
+	gated := newLake(t)
+	gated.drop(amountLines(1, 5, 500)...)
+	if _, err := gated.run(rangeGated(gated, dyn.FailUpdate)); err == nil {
+		t.Fatal("the gate did not fail the update")
+	}
+	failed = lastEvent(t, gated, EventEpochFailed)
+	if failed.Table != "orders" || failed.Operator != "gate amounts" {
+		t.Errorf("the failure is at table %q operator %q, want gate amounts of orders", failed.Table, failed.Operator)
+	}
+}
+
+// lastEvent returns the last event of a type in the shop pipeline's log.
+func lastEvent(t *testing.T, lake *lake, kind EventType) Event {
+	t.Helper()
+	events, err := ReadEvents(t.Context(), lake.ckpt, "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i].Type == kind {
+			return events[i]
+		}
+	}
+	t.Fatalf("no %s event in %d events", kind, len(events))
+	return Event{}
+}

@@ -333,6 +333,14 @@ func (engine *Engine) GatePaused(name string) string {
 	}
 }
 
+// ErrTypedChecks is the error of CheckPipeline for a typed pipeline: its
+// gates are Go code over its own row types, so only a run measures them.
+var ErrTypedChecks = errors.New("engine: the pipeline is typed: its gates are Go code over its own types, so run it to measure them")
+
+// ErrUnknownTable is the error of CheckPipeline for a table the pipeline
+// does not declare.
+var ErrUnknownTable = errors.New("engine: unknown table")
+
 // ChecksRun is what a check of the stored tables measured: one TableEvent
 // per table with gates, holding the version read and the gates' results.
 type ChecksRun struct {
@@ -387,11 +395,16 @@ func (engine *Engine) CheckPipeline(ctx context.Context, name string, options Ch
 	run := runner.r
 	planned, ok := run.def.p.(planPipeline)
 	if !ok {
-		return ChecksRun{}, fmt.Errorf("pipeline %s is typed: its gates are Go code over its own types, so run it to measure them", name)
+		return ChecksRun{}, fmt.Errorf("pipeline %s: %w", name, ErrTypedChecks)
 	}
 	pipeline, err := planned.Plan()
 	if err != nil {
 		return ChecksRun{}, err
+	}
+	for _, name := range options.Tables {
+		if !slices.ContainsFunc(pipeline.Tables, func(declared *plan.Table) bool { return declared.Name == name }) {
+			return ChecksRun{}, fmt.Errorf("%w %s in pipeline %s", ErrUnknownTable, name, pipeline.Name)
+		}
 	}
 	ctx = engine.pipelineContext(ctx, run.def)
 	checks := ChecksRun{Pipeline: name, Time: time.Now().UTC()}

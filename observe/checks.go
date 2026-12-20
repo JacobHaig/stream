@@ -215,8 +215,18 @@ func checkRunOf(update *Update) *CheckRun {
 
 // rerunOf turns a checks_run event into a check run.
 func rerunOf(event engine.Event, now time.Time) CheckRun {
-	run := CheckRun{Pipeline: event.Pipeline, Source: ChecksRerun, Time: now, Actor: event.Actor, Tables: []TableChecks{}}
-	for _, measured := range event.Tables {
+	return rerun(event.Pipeline, event.Actor, now, event.Tables)
+}
+
+// CheckRunOf turns what engine.CheckPipeline measured into a check run,
+// as the API answers a checks-only run.
+func CheckRunOf(checks engine.ChecksRun, actor string) CheckRun {
+	return rerun(checks.Pipeline, actor, checks.Time, checks.Tables)
+}
+
+func rerun(pipeline, actor string, at time.Time, tables []engine.TableEvent) CheckRun {
+	run := CheckRun{Pipeline: pipeline, Source: ChecksRerun, Time: at, Actor: actor, Tables: []TableChecks{}}
+	for _, measured := range tables {
 		checks := TableChecks{Table: measured.Name, Version: measured.Version, Rows: measured.RowsTotal, Gates: gatesOf(measured.Gates)}
 		for _, gate := range checks.Gates {
 			run.Summary.add(gate)

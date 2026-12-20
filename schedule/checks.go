@@ -53,7 +53,7 @@ func (service *Service) RunChecks(ctx context.Context, name string, opts ...Cont
 	if !running || eng == nil {
 		return engine.ChecksRun{}, ErrStopped
 	}
-	checks, err := eng.CheckPipeline(ctx, name, engine.CheckOptions{Actor: actorOf(opts)})
+	checks, err := eng.CheckPipeline(ctx, name, engine.CheckOptions{Actor: actorOf(opts), Tables: tablesOf(opts)})
 	if err != nil {
 		return checks, err
 	}
