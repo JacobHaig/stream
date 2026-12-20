@@ -1,0 +1,5 @@
+{"id":1,"seq":1,"name":"Ada","joined":"2026-01","best":10,"games":1,"email":"ada@old","op":"upsert"}
+{"id":1,"seq":3,"name":"Ada","joined":"2026-03","best":7,"games":1,"email":null,"op":"upsert"}
+{"id":2,"seq":1,"name":"Bo","joined":"2026-02","best":5,"games":1,"email":"bo@mail","op":"upsert"}
+{"id":3,"seq":1,"name":"Cy","joined":"2026-02","best":3,"games":1,"email":"cy@mail","op":"upsert"}
+{"id":3,"seq":2,"name":"Cy","joined":"2026-02","best":0,"games":0,"email":null,"op":"delete"}

@@ -24,19 +24,13 @@ import (
 	"github.com/uhstray-io/stream/engine"
 )
 
-// project is this folder's pipeline, built into the program.
+// project is this folder's pipeline (players.sql) and the first batch of
+// events (landing/1.json), built into the program. In the first batch Ada
+// plays twice (seq 1 and 3; the seq 3 event has no email), Bo plays once,
+// and Cy plays once and is then deleted.
 //
-//go:embed players.sql
+//go:embed players.sql landing
 var project embed.FS
-
-// firstBatch: Ada plays twice (seq 1 and 3; the seq 3 event has no
-// email). Bo plays once. Cy plays once and is then deleted.
-const firstBatch = `{"id":1,"seq":1,"name":"Ada","joined":"2026-01","best":10,"games":1,"email":"ada@old","op":"upsert"}
-{"id":1,"seq":3,"name":"Ada","joined":"2026-03","best":7,"games":1,"email":null,"op":"upsert"}
-{"id":2,"seq":1,"name":"Bo","joined":"2026-02","best":5,"games":1,"email":"bo@mail","op":"upsert"}
-{"id":3,"seq":1,"name":"Cy","joined":"2026-02","best":3,"games":1,"email":"cy@mail","op":"upsert"}
-{"id":3,"seq":2,"name":"Cy","joined":"2026-02","best":0,"games":0,"email":null,"op":"delete"}
-`
 
 // secondBatch: Ada's game with seq 2 arrives late, with her best score
 // and a new email. Cy comes back after the delete.
@@ -86,8 +80,9 @@ func start(out io.Writer, dir string, keep bool) int {
 
 // run is the whole example. The test calls it.
 func run(ctx context.Context, out io.Writer, dir string) error {
-	// 1. Make the project folder with players.sql. The SQL names the
-	//    input folder with a relative path, so work inside the folder.
+	// 1. Make the project folder: players.sql and landing/1.json, copied
+	//    from this example. The SQL names the input folder with a
+	//    relative path, so work inside the folder.
 	dir, err := newFolder(dir)
 	if err != nil {
 		return err
@@ -108,9 +103,6 @@ func run(ctx context.Context, out io.Writer, dir string) error {
 	// 2. The first batch. Ada: joined stays 2026-01, best is 10, games
 	//    is 2, and the email of seq 1 stays, since seq 3 has none. Cy is
 	//    deleted.
-	if err := writeFile(filepath.Join(dir, "landing", "1.json"), firstBatch); err != nil {
-		return err
-	}
 	if err := runOnce(ctx, pipeline, lake); err != nil {
 		return err
 	}
