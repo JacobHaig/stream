@@ -1,7 +1,9 @@
 package typed_test
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/uhstray-io/stream/typed"
@@ -219,4 +221,114 @@ func TestAutoCDCAsSkipsUnchangedProjection(t *testing.T) {
 		t.Fatalf("delta = %v, want none", d)
 	}
 	assertMultiset(t, "current", typedtest.Contents(h, current), map[customer]int64{{ID: 1, Name: "a"}: 1})
+}
+
+// joinNames is a merge rule whose result depends on the order of the
+// events, so a fold in the wrong order shows: the name becomes the names
+// of the row's events, in sequence order.
+func joinNames(target, source event) event {
+	source.Name = target.Name + "+" + source.Name
+	return source
+}
+
+// mergeReference folds the events of each key as ADR-0037 says: by
+// sequence, the first to arrive counting among equal sequences; the first
+// event after a delete (or of all) as it is, each later one merged onto
+// the row so far, a delete ending the row. It returns the SCD type 1 and
+// the SCD type 2 tables.
+func mergeReference(events []event, merge func(target, source event) event) (map[event]int64, map[typed.Versioned[event]]int64) {
+	byKey := map[int64][]event{}
+	for _, arrived := range events {
+		if slices.ContainsFunc(byKey[arrived.ID], func(seen event) bool { return seen.Seq == arrived.Seq }) {
+			continue
+		}
+		byKey[arrived.ID] = append(byKey[arrived.ID], arrived)
+	}
+	current, history := map[event]int64{}, map[typed.Versioned[event]]int64{}
+	for _, list := range byKey {
+		slices.SortFunc(list, func(left, right event) int { return cmp.Compare(left.Seq, right.Seq) })
+		var folded event
+		live := false
+		for index, item := range list {
+			if item.Deleted {
+				live = false
+				continue
+			}
+			if live {
+				folded = merge(folded, item)
+			} else {
+				folded, live = item, true
+			}
+			version := typed.Versioned[event]{Row: folded, ValidFrom: item.Seq, Current: index == len(list)-1}
+			if !version.Current {
+				version.ValidTo = list[index+1].Seq
+			}
+			history[version]++
+		}
+		if live {
+			current[folded]++
+		}
+	}
+	return current, history
+}
+
+// The merge rule of the typed API: over random events in random order,
+// split at random into epochs, the SCD type 1 and type 2 tables with a
+// rule, and their projections, equal the events folded in sequence order.
+func TestAutoCDCOnUpdateProperty(t *testing.T) {
+	for seed := range 60 {
+		events := randomEvents(seed)
+		// Some sequences twice: the first to arrive counts.
+		for index := range len(events) / 3 {
+			repeat := events[index*2]
+			repeat.Name += "again"
+			events = append(events, repeat)
+		}
+		source := typedtest.NewSource[event]("events")
+		pipeline := typed.NewPipeline("cdc")
+		read := pipeline.Read(source)
+		options := []typed.Option{typed.Key(eventID), typed.SequenceBy(eventSeq), typed.DeleteWhen(eventDeleted), typed.OnUpdate(joinNames)}
+		current := pipeline.AutoCDC("current", read, options...)
+		history := pipeline.AutoCDCHistory("history", read, options...)
+		projected := pipeline.AutoCDCAs("projected", read, toCustomer, options...)
+		projectedHistory := pipeline.AutoCDCHistoryAs("projected_history", read, toCustomer, options...)
+		harness := typedtest.MustNew(t, pipeline)
+		rng := rngFor(seed + 3000)
+		for sent := 0; sent < len(events); {
+			count := min(1+rng.IntN(4), len(events)-sent)
+			source.Insert(events[sent : sent+count]...)
+			sent += count
+			harness.MustStep(t)
+			where := fmt.Sprintf("seed %d after %d events", seed, sent)
+			wantCurrent, wantHistory := mergeReference(events[:sent], joinNames)
+			assertMultiset(t, where+" SCD1", typedtest.Contents(harness, current), wantCurrent)
+			assertMultiset(t, where+" SCD2", typedtest.Contents(harness, history), wantHistory)
+			assertMultiset(t, where+" SCD1 projected", typedtest.Contents(harness, projected), ref.Map(wantCurrent, toCustomer))
+			assertMultiset(t, where+" SCD2 projected", typedtest.Contents(harness, projectedHistory), ref.Map(wantHistory, projectVersion))
+		}
+	}
+}
+
+// A keep rule: the row keeps the name of its first event, and takes the
+// rest from the latest one. A late event older than the first takes over
+// the name.
+func TestAutoCDCOnUpdateKeep(t *testing.T) {
+	source := typedtest.NewSource[event]("events")
+	pipeline := typed.NewPipeline("cdc")
+	keep := func(target, source event) event {
+		source.Name = target.Name
+		return source
+	}
+	current := pipeline.AutoCDC("current", pipeline.Read(source),
+		typed.Key(eventID), typed.SequenceBy(eventSeq), typed.DeleteWhen(eventDeleted), typed.OnUpdate(keep))
+	harness := typedtest.MustNew(t, pipeline)
+	source.Insert(upsert(1, 5, "first"), upsert(1, 7, "second"))
+	harness.MustStep(t)
+	assertMultiset(t, "in order", typedtest.Contents(harness, current), map[event]int64{{ID: 1, Seq: 7, Name: "first"}: 1})
+	source.Insert(upsert(1, 2, "late"))
+	harness.MustStep(t)
+	assertMultiset(t, "after a late event", typedtest.Contents(harness, current), map[event]int64{{ID: 1, Seq: 7, Name: "late"}: 1})
+	source.Insert(del(1, 8), upsert(1, 9, "again"))
+	harness.MustStep(t)
+	assertMultiset(t, "after a delete", typedtest.Contents(harness, current), map[event]int64{{ID: 1, Seq: 9, Name: "again"}: 1})
 }

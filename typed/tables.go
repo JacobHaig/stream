@@ -91,8 +91,8 @@ func (p *Pipeline) MaterializedView[T comparable](name string, s Stream[T], opts
 // delete (DeleteWhen) removes the row but keeps a tombstone with its
 // sequence, so a late, older update cannot bring the row back.
 //
-// Options: Key and SequenceBy (required), DeleteWhen, Expect (applied to the
-// events), Location, ExportTo. s must be append-only.
+// Options: Key and SequenceBy (required), DeleteWhen, OnUpdate, Expect
+// (applied to the events), Location, ExportTo. s must be append-only.
 func (p *Pipeline) AutoCDC[T comparable](name string, s Stream[T], opts ...Option) Stream[T] {
 	return p.AutoCDCAs(name, s, identity[T], opts...)
 }
@@ -111,8 +111,11 @@ func (p *Pipeline) AutoCDCAs[T, U comparable](name string, s Stream[T], project 
 	in := s.id
 	return p.table[U](name, spec.cfg.Location, nodeDef{
 		build: func() dataflow.Node {
-			st := dataflow.Project(spec.key.scd1(spec.seq, spec.del), project)
-			return dataflow.NewCDCTable(dataflow.AutoCDC, spec.cfg, in, spec.expects, st)
+			stage := spec.key.scd1(spec.seq, spec.del)
+			if spec.merge != nil {
+				stage = spec.key.scd1Merge(spec.seq, spec.del, spec.merge)
+			}
+			return dataflow.NewCDCTable(dataflow.AutoCDC, spec.cfg, in, spec.expects, dataflow.Project(stage, project))
 		},
 		retracts: "AUTO CDC table " + name + " updates rows",
 	})
@@ -126,9 +129,9 @@ func (p *Pipeline) AutoCDCAs[T, U comparable](name string, s Stream[T], project 
 // A late event is inserted into the history at its place, and the versions
 // next to it are fixed. A delete closes the current version.
 //
-// Options: Key and SequenceBy (required), DeleteWhen, Expect (applied to the
-// events), Location, ExportTo (with a Sink[Versioned[T]]). s must be
-// append-only.
+// Options: Key and SequenceBy (required), DeleteWhen, OnUpdate, Expect
+// (applied to the events), Location, ExportTo (with a Sink[Versioned[T]]).
+// s must be append-only.
 func (p *Pipeline) AutoCDCHistory[T comparable](name string, s Stream[T], opts ...Option) Stream[Versioned[T]] {
 	return p.AutoCDCHistoryAs(name, s, identity[T], opts...)
 }
@@ -147,8 +150,11 @@ func (p *Pipeline) AutoCDCHistoryAs[T, U comparable](name string, s Stream[T], p
 	}
 	return p.table[Versioned[U]](name, spec.cfg.Location, nodeDef{
 		build: func() dataflow.Node {
-			st := dataflow.Project(spec.key.scd2(spec.seq, spec.del), projectVersion)
-			return dataflow.NewCDCTable(dataflow.AutoCDCHistory, spec.cfg, in, spec.expects, st)
+			stage := spec.key.scd2(spec.seq, spec.del)
+			if spec.merge != nil {
+				stage = spec.key.scd2Merge(spec.seq, spec.del, spec.merge)
+			}
+			return dataflow.NewCDCTable(dataflow.AutoCDCHistory, spec.cfg, in, spec.expects, dataflow.Project(stage, projectVersion))
 		},
 		retracts: "AUTO CDC history table " + name + " updates versions",
 	})

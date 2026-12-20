@@ -260,6 +260,21 @@ func TestBuildValidation(t *testing.T) {
 			p.AutoCDCAs("t", p.Read(typedtest.NewSource[event]("e")), toCustomer,
 				typed.Key(eventID), typed.SequenceBy(eventSeq), typed.ExportTo[event](typedtest.NewSink[event]("s")))
 		}, "ExportTo for rows of type typed_test.event does not match"},
+		{"merge rule on streaming table", func(pipeline *typed.Pipeline) {
+			pipeline.StreamingTable("t", pipeline.Read(appendOnly()), typed.OnUpdate(func(target, _ item) item { return target }))
+		}, "OnUpdate applies only to AutoCDC"},
+		{"merge rule given twice", func(pipeline *typed.Pipeline) {
+			rule := typed.OnUpdate(joinNames)
+			pipeline.AutoCDC("t", pipeline.Read(typedtest.NewSource[event]("e")), typed.Key(eventID), typed.SequenceBy(eventSeq), rule, rule)
+		}, "OnUpdate is given twice"},
+		{"nil merge rule", func(pipeline *typed.Pipeline) {
+			pipeline.AutoCDC("t", pipeline.Read(typedtest.NewSource[event]("e")), typed.Key(eventID), typed.SequenceBy(eventSeq),
+				typed.OnUpdate[event](nil))
+		}, "OnUpdate has a nil function"},
+		{"merge rule for another row type", func(pipeline *typed.Pipeline) {
+			pipeline.AutoCDC("t", pipeline.Read(typedtest.NewSource[event]("e")), typed.Key(eventID), typed.SequenceBy(eventSeq),
+				typed.OnUpdate(func(target, _ item) item { return target }))
+		}, "OnUpdate for rows of type typed_test.item does not match"},
 		{"key on streaming table", func(p *typed.Pipeline) {
 			p.StreamingTable("t", p.Read(appendOnly()), typed.Key(itemKey))
 		}, "Key applies only to AutoCDC"},

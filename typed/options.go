@@ -11,7 +11,7 @@ import (
 // the table's kind, is reported there.
 //
 // Table options: Expect, Location, ExportTo. AUTO CDC options (AutoCDC and
-// AutoCDCHistory only): Key, SequenceBy, DeleteWhen.
+// AutoCDCHistory only): Key, SequenceBy, DeleteWhen, OnUpdate.
 type Option interface {
 	describe() string
 }
@@ -88,6 +88,8 @@ type cdcKey[T comparable] interface {
 	valid() bool
 	scd1(seq func(T) int64, del func(T) bool) dataflow.Stage[T, T]
 	scd2(seq func(T) int64, del func(T) bool) dataflow.Stage[T, Versioned[T]]
+	scd1Merge(seq func(T) int64, del func(T) bool, merge func(target, source T) T) dataflow.Stage[T, T]
+	scd2Merge(seq func(T) int64, del func(T) bool, merge func(target, source T) T) dataflow.Stage[T, Versioned[T]]
 }
 
 func (o keyOption[T, K]) valid() bool { return o.key != nil }
@@ -98,6 +100,14 @@ func (o keyOption[T, K]) scd1(seq func(T) int64, del func(T) bool) dataflow.Stag
 
 func (o keyOption[T, K]) scd2(seq func(T) int64, del func(T) bool) dataflow.Stage[T, Versioned[T]] {
 	return dataflow.SCD2Stage(o.key, seq, del, newVersion[T])
+}
+
+func (o keyOption[T, K]) scd1Merge(seq func(T) int64, del func(T) bool, merge func(target, source T) T) dataflow.Stage[T, T] {
+	return dataflow.SCD1MergeStage(o.key, seq, del, merge, identity[T])
+}
+
+func (o keyOption[T, K]) scd2Merge(seq func(T) int64, del func(T) bool, merge func(target, source T) T) dataflow.Stage[T, Versioned[T]] {
+	return dataflow.SCD2MergeStage(o.key, seq, del, merge, newVersion[T])
 }
 
 func newVersion[T any](row T, from, to int64, current bool) Versioned[T] {
@@ -125,6 +135,33 @@ func (o deleteOption[T]) describe() string {
 	return fmt.Sprintf("DeleteWhen for rows of type %s", typeName[T]())
 }
 
+// OnUpdate gives an AUTO CDC table a merge rule (SQL ON UPDATE SET,
+// ADR-0037): when an event updates a key that has a row, the row becomes
+// merge(target, source), where target is the row so far and source is
+// the event. Without it the row is the event. merge must be a pure
+// function: it runs again when a late event comes, and on a replay.
+//
+//	typed.OnUpdate(func(target, source Customer) Customer {
+//		source.Joined = target.Joined                     // keep
+//		source.Best = max(target.Best, source.Best)       // greatest
+//		return source
+//	})
+//
+// The first event of a key's row (the first of all, or the first after a
+// delete) is stored as it is. The rule runs in the order of the events'
+// sequence values, so a late event gives the same table as one in order:
+// the table keeps the events of each key (for AutoCDC, those since its
+// last delete) to fold them again. With AutoCDCAs and AutoCDCHistoryAs
+// the rule merges whole events, and the projection is applied to the
+// result. With AutoCDCHistory each version holds the merged row.
+func OnUpdate[T any](merge func(target, source T) T) Option { return mergeOption[T]{merge: merge} }
+
+type mergeOption[T any] struct{ merge func(target, source T) T }
+
+func (o mergeOption[T]) describe() string {
+	return fmt.Sprintf("OnUpdate for rows of type %s", typeName[T]())
+}
+
 // typeName returns the name of type T, for error messages.
 func typeName[T any]() string {
 	var z T
@@ -139,6 +176,7 @@ type tableSpec[I, O comparable] struct {
 	key     cdcKey[I]
 	seq     func(I) int64
 	del     func(I) bool
+	merge   func(target, source I) I
 }
 
 // parseTable registers a table name and checks its options. Problems are
@@ -215,6 +253,16 @@ func parseTable[I, O comparable](p *Pipeline, kind dataflow.TableKind, name stri
 				p.errorf("%s: DeleteWhen has a nil function", op)
 			}
 			spec.del = o.isDelete
+		case mergeOption[I]:
+			switch {
+			case !cdc:
+				p.errorf("%s: OnUpdate applies only to AutoCDC and AutoCDCHistory tables", op)
+			case spec.merge != nil:
+				p.errorf("%s: OnUpdate is given twice", op)
+			case o.merge == nil:
+				p.errorf("%s: OnUpdate has a nil function", op)
+			}
+			spec.merge = o.merge
 		default:
 			if typeName[I]() == typeName[O]() {
 				p.errorf("%s: %s does not match this table, whose rows have type %s", op, o.describe(), typeName[I]())
