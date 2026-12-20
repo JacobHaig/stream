@@ -69,7 +69,9 @@ func TestSecretsNeverLeave(t *testing.T) {
 	if got := rowsOf(t, dir, "picked"); got != 1 {
 		t.Fatalf("picked has %d rows, want the one row of O'Brien", got)
 	}
-	var started struct{ UpdateID string `json:"update_id"` }
+	var started struct {
+		UpdateID string `json:"update_id"`
+	}
 	if status := sendJSON(t, http.MethodPost, base+"/api/pipelines/broken/run", nil, &started); status != http.StatusAccepted {
 		t.Fatalf("run broken: %d", status)
 	}
