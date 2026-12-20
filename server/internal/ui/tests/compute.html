@@ -39,6 +39,9 @@ async function run() {
   await until(() => content.querySelector('.compute .kpis'));
   check(document.querySelector('[data-id=compute][aria-current=page]'), 'Missing current link');
   check(content.textContent.includes('512 MB') && content.textContent.includes('2h 15m'), 'Missing server details');
+  check(content.textContent.includes('Maintenance windows') && content.textContent.includes('database backup') &&
+    content.textContent.includes('open until') && content.textContent.includes('next opens'), 'Missing maintenance windows');
+  check(content.textContent.includes('in maintenance until'), 'Missing the pool in maintenance');
   const toggle = document.querySelector('#sidebar-toggle');
   const link = document.querySelector('[data-id=compute]');
   if (matchMedia('(max-width: 960px)').matches) {

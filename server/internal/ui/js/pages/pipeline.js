@@ -133,6 +133,8 @@ export async function mount(ctx) {
     }
     if (p.state === 'queued' && p.queued) alerts.push(h('div', { class: 'warn-box', style: { borderColor: 'var(--border-strong)', background: 'var(--surface-panel)' } }, h('b', { style: { color: 'var(--status-waiting-fg)' } }, 'Queued. '), p.queued.reason || '',
       p.queued.since ? h('span', { class: 'muted' }, ` · queued for ${fmtDur(Math.max(0, now() - Date.parse(p.queued.since)))}`) : null));
+    if (p.maintenance) alerts.push(h('div', { class: 'warn-box' }, h('b', null, 'In maintenance. '),
+      `The maintenance window of ${p.maintenance.pool ? 'pool ' + p.maintenance.pool : 'this pipeline'}${p.maintenance.reason ? ' (' + p.maintenance.reason + ')' : ''} holds it until ${fmtTime(p.maintenance.until, true)} (${fmtIn(p.maintenance.until)}). It starts no update by itself until then; a run you start still runs.`));
     if (p.retries_stopped) alerts.push(errorBox('Not tried again by itself', `${p.retries_stopped}. Run it, fully refresh it, resume it or change its settings to start it again.`));
     const late = worstFreshness(p.freshness);
     if (late && late.level !== 'ok') {

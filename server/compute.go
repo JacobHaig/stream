@@ -28,5 +28,6 @@ func (srv *Server) handleCompute(writer http.ResponseWriter, request *http.Reque
 		stats["engine_limit_bytes"] = srv.cfg.engineLimit
 	}
 	stats["pools"] = srv.poolViews()
+	stats["maintenance"] = srv.svc.Maintenance()
 	writeJSON(writer, http.StatusOK, stats)
 }

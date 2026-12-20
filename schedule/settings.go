@@ -334,6 +334,7 @@ func (service *Service) Pools() []observe.ComputePool {
 		if queue := service.poolSlots[name]; queue != nil {
 			pool.Queued = len(queue.waiters)
 		}
+		pool.Maintenance = service.poolMaintenance(name)
 		byName[name] = pool
 		out = append(out, pool)
 		return pool

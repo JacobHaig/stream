@@ -93,6 +93,8 @@ type poolView struct {
 	Running              int      `json:"running"`
 	Queued               int      `json:"queued"`
 	Pipelines            []string `json:"pipelines"`
+	// Maintenance is the maintenance window that holds the pool now.
+	Maintenance *observe.Maintenance `json:"maintenance,omitempty"`
 }
 
 type settingsResponse struct {
@@ -445,13 +447,13 @@ func (srv *Server) poolViews() []poolView {
 			view.MemoryBound = formatSize(pool.MemoryBound)
 		}
 		if live, ok := running[pool.Name]; ok {
-			view.Running, view.Queued, view.Pipelines = live.Running, live.Queued, live.Pipelines
+			view.Running, view.Queued, view.Pipelines, view.Maintenance = live.Running, live.Queued, live.Pipelines, live.Maintenance
 		}
 		out = append(out, view)
 	}
 	for _, pool := range extra {
 		out = append(out, poolView{Name: pool.Name, MaxConcurrentUpdates: pool.MaxConcurrentUpdates, Running: pool.Running,
-			Queued: pool.Queued, Pipelines: pool.Pipelines})
+			Queued: pool.Queued, Pipelines: pool.Pipelines, Maintenance: pool.Maintenance})
 	}
 	return out
 }

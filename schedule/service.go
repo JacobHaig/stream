@@ -87,8 +87,11 @@ type Service struct {
 	events *observe.LogSource
 	// fresh measures the tables that declared a freshness bound; nil when
 	// none did.
-	fresh     *freshChecker
-	freshWG   sync.WaitGroup
+	fresh   *freshChecker
+	freshWG sync.WaitGroup
+	// windows are the maintenance windows; maintStop ends their watch.
+	windows   []*window
+	maintStop context.CancelFunc
 	runCtx    context.Context
 	replacing *pipe         // reserves one definition and serializes topology changes
 	swapDone  chan struct{} // closed when Engine.Replace and publication finish
@@ -119,6 +122,10 @@ type config struct {
 	freshCheck time.Duration
 	now        func() time.Time
 	notifier   *notify.Notifier
+	// windows are the maintenance windows, checked at least every
+	// maintCheck.
+	windows    []MaintenanceWindow
+	maintCheck time.Duration
 }
 
 // Option configures a Service.
@@ -192,7 +199,8 @@ func Clock(now func() time.Time) Option {
 // one.
 func New(rec *observe.Recorder, m *observe.Metrics, opts ...Option) *Service {
 	cfg := config{log: slog.Default(), idle: time.Second, grace: 10 * time.Second, failBackoff: 30 * time.Second,
-		unready: 3, freshCheck: DefaultFreshnessCheck, now: time.Now}
+		unready: 3, freshCheck: DefaultFreshnessCheck, now: time.Now,
+		maintCheck: DefaultMaintenanceCheck}
 	for _, o := range opts {
 		o(&cfg)
 	}
@@ -212,6 +220,9 @@ func New(rec *observe.Recorder, m *observe.Metrics, opts ...Option) *Service {
 			m.PoolSlots.With(name).Set(float64(limit))
 			m.PoolSlotsInUse.With(name).Set(0)
 		}
+	}
+	for _, win := range cfg.windows {
+		s.windows = append(s.windows, &window{MaintenanceWindow: win})
 	}
 	return s
 }
@@ -317,6 +328,9 @@ type pipe struct {
 	// settings change starts it again.
 	policy Policy
 	gaveUp string
+	// maintenance is the open maintenance window that holds the pipeline,
+	// or nil.
+	maintenance *window
 }
 
 // request is an update asked for by a person, an upstream or the start.
@@ -614,6 +628,10 @@ func (s *Service) Run(ctx context.Context) error {
 		s.mu.Unlock()
 		return errors.New("schedule: no checkpoint location: use schedule.Checkpoints(url)")
 	}
+	if err := s.checkWindows(); err != nil {
+		s.mu.Unlock()
+		return err
+	}
 	owner, err := s.plan()
 	if err != nil {
 		s.mu.Unlock()
@@ -734,6 +752,13 @@ func (s *Service) Run(ctx context.Context) error {
 		}
 	}()
 
+	// A pipeline that a maintenance window holds now does not run its
+	// first update until the window closes.
+	s.mu.Lock()
+	held, _ := s.checkMaintenance()
+	s.mu.Unlock()
+	s.sendMaintenance(held)
+
 	s.mu.Lock()
 	s.ready = true
 	for _, p := range pipes {
@@ -755,6 +780,7 @@ func (s *Service) Run(ctx context.Context) error {
 		}
 	}
 	s.startFreshness()
+	s.startMaintenance()
 	s.loopsDone = sync.NewCond(&s.mu)
 	s.hard = hard
 	for _, p := range pipes {
@@ -774,6 +800,9 @@ func (s *Service) Run(ctx context.Context) error {
 	s.stopped = true
 	if s.fresh != nil {
 		s.fresh.stop()
+	}
+	if s.maintStop != nil {
+		s.maintStop()
 	}
 	swapping := s.swapDone
 	s.mu.Unlock()
@@ -810,6 +839,7 @@ func (s *Service) Run(ctx context.Context) error {
 // startLoop runs the loop of a pipeline until it ends (with s.mu held).
 func (s *Service) startLoop(p *pipe, firstClosed bool) {
 	s.loops++
+	p.maintenance = s.holder(p)
 	go func() {
 		defer func() {
 			s.mu.Lock()
@@ -861,7 +891,7 @@ func (p *pipe) loop(ctx, hard context.Context, firstClosed bool) {
 			p.next = budgetWake
 			t = time.NewTimer(time.Until(budgetWake))
 			timer = t.C
-		case p.request == nil && !p.paused && p.wanted == 0 && p.gaveUp == "":
+		case p.request == nil && p.wanted == 0 && !p.held():
 			if next, ok := p.trig.next(lastCheck, s.cfg.idle); ok {
 				if p.failures > 0 {
 					next = laterOf(next, p.lastFail.Add(p.retryDelay(s.cfg.failBackoff)))
@@ -964,13 +994,14 @@ func stopTimer(t *time.Timer) {
 }
 
 // held reports whether the current request waits (with s.mu held): for
-// Resume, or for a person after the pipeline stopped retrying a failure.
-// A person's run and a full refresh are never held.
+// Resume, for a person after the pipeline stopped retrying a failure, or
+// for the end of a maintenance window. A person's run and a full refresh
+// are never held.
 func (pipeline *pipe) held() bool {
 	if pipeline.request != nil && (pipeline.request.cause == observe.CauseManual || pipeline.request.fullRefresh) {
 		return false
 	}
-	return pipeline.paused || pipeline.gaveUp != ""
+	return pipeline.paused || pipeline.gaveUp != "" || pipeline.maintenance != nil
 }
 
 // waitUpstreams waits, queued, until the upstreams finished their first
@@ -2143,6 +2174,9 @@ func (s *Service) snapshot(p *pipe) observe.Pipeline {
 		Origin: p.origin, Path: p.path, Upstreams: nonNil(p.upstreams), Downstreams: nonNil(p.downstreams),
 		Tables: len(p.info.Tables), TableKinds: p.info.TableKinds(), Sources: len(p.info.Sources), Queued: p.queued, StateBytes: p.stateBytes,
 		History: []observe.UpdatePoint{}, Budget: p.budgetView()}
+	if p.maintenance != nil {
+		out.Maintenance = p.maintenance.view()
+	}
 	if !p.next.IsZero() {
 		n := p.next.UTC()
 		out.NextCheck = &n

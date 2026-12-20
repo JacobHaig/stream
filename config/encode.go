@@ -82,6 +82,7 @@ func (cfg *Config) YAML() []byte {
 			w(2, "max_concurrent_updates", strconv.Itoa(pool.MaxConcurrentUpdates))
 		}
 	}
+	writeMaintenance(&b, cfg.Maintenance)
 	section("defaults")
 	writeSettings(&b, 1, cfg.Defaults)
 	if len(cfg.Pipelines) > 0 {

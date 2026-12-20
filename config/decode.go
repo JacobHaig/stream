@@ -286,12 +286,15 @@ func (d *decoder) config(n *node, c *Config) {
 			d.notifications(v, &c.Notifications)
 		case "compute":
 			d.computePools(v, c)
+		case "maintenance":
+			d.maintenance(v, c)
 		case "pipelines":
 			c.discover = false
 			d.pipelines(v, c)
 		}
 	})
 	d.checkPools(n, c)
+	d.checkMaintenance(n, c)
 }
 
 // computePools decodes the compute key: one mapping per pool, by name.
@@ -738,7 +741,7 @@ func (d *decoder) settings(n *node, what string, s *Settings) {
 // JSON Schema of the file (StreamSchema) against them.
 var (
 	configKeys = []string{"name", "storage", "checkpoints", "memory_limit", "s3", "server", "history", "log",
-		"freshness", "secrets", "notifications", "compute", "defaults", "pipelines"}
+		"freshness", "secrets", "notifications", "compute", "maintenance", "defaults", "pipelines"}
 	s3Keys               = []string{"endpoint", "region", "path_style", "access_key_id", "secret_access_key", "session_token"}
 	serverKeys           = []string{"address", "dashboard", "metrics", "auth_token", "tokens", "allow_unauthenticated"}
 	historyKeys          = []string{"max_updates", "retention", "settings_versions"}

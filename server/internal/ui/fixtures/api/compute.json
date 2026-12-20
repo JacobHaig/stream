@@ -32,7 +32,39 @@
       "pipelines": [
         "billing",
         "payments"
-      ]
+      ],
+      "queued": 1,
+      "maintenance": {
+        "pool": "batch",
+        "cron": "0 15 * * MON",
+        "timezone": "UTC",
+        "duration_seconds": 7200,
+        "reason": "database backup",
+        "open": true,
+        "since": "2026-12-07T15:00:00Z",
+        "until": "2026-12-07T17:00:00Z",
+        "next": "2026-12-14T15:00:00Z"
+      }
+    }
+  ],
+  "maintenance": [
+    {
+      "pool": "batch",
+      "cron": "0 15 * * MON",
+      "timezone": "UTC",
+      "duration_seconds": 7200,
+      "reason": "database backup",
+      "open": true,
+      "since": "2026-12-07T15:00:00Z",
+      "until": "2026-12-07T17:00:00Z",
+      "next": "2026-12-14T15:00:00Z"
+    },
+    {
+      "pipeline": "ingest",
+      "cron": "@daily",
+      "duration_seconds": 900,
+      "open": false,
+      "next": "2026-12-08T00:00:00Z"
     }
   ]
 }

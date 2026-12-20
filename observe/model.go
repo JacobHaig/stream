@@ -520,6 +520,28 @@ type Pipeline struct {
 	// by itself (its retry policy). A run, a full refresh, Resume or a
 	// settings change starts it again.
 	RetriesStopped string `json:"retries_stopped,omitempty"`
+	// Maintenance is the maintenance window that holds the pipeline now,
+	// if one does: it starts no update by itself until the window closes.
+	Maintenance *Maintenance `json:"maintenance,omitempty"`
+}
+
+// Maintenance is a maintenance window: it holds a compute pool or one
+// pipeline on a schedule. A window opens each time Cron matches and stays
+// open for DurationSeconds.
+type Maintenance struct {
+	// Pool or Pipeline names what the window holds.
+	Pool            string  `json:"pool,omitempty"`
+	Pipeline        string  `json:"pipeline,omitempty"`
+	Cron            string  `json:"cron"`
+	Timezone        string  `json:"timezone,omitempty"`
+	DurationSeconds float64 `json:"duration_seconds"`
+	Reason          string  `json:"reason,omitempty"`
+	// Open is set while a window is open, from Since to Until.
+	Open  bool       `json:"open"`
+	Since *time.Time `json:"since,omitempty"`
+	Until *time.Time `json:"until,omitempty"`
+	// Next is when the next window opens.
+	Next *time.Time `json:"next,omitempty"`
 }
 
 // RunOverride describes a definition given for one run.
@@ -546,6 +568,9 @@ type ComputePool struct {
 	Queued  int `json:"queued"`
 	// Pipelines are the pipelines in the pool, in the service's order.
 	Pipelines []string `json:"pipelines"`
+	// Maintenance is the maintenance window that holds the pool now, if
+	// one does.
+	Maintenance *Maintenance `json:"maintenance,omitempty"`
 }
 
 // Budget is where a pipeline's cost budget stands, for the API and the

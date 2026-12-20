@@ -58,6 +58,7 @@ function overview(data, info) {
         ['Engine memory target', target(data.engine_limit_bytes)],
       ], 'The engine shares its memory target across pipelines. Both targets can be exceeded.')),
     data.pools ? pools(data.pools) : null,
+    data.maintenance?.length ? maintenance(data.maintenance) : null,
   ];
 }
 
@@ -72,7 +73,8 @@ function details(title, rows, note) {
 // pools lists the compute pools of stream.yaml and the pipelines in each.
 function pools(list) {
   const cols = [
-    { label: 'Pool', render: (pool) => h('div', null, h('div', { class: 'name' }, pool.name), pool.description ? h('div', { class: 'sub' }, pool.description) : null) },
+    { label: 'Pool', render: (pool) => h('div', null, h('div', { class: 'name' }, pool.name), pool.description ? h('div', { class: 'sub' }, pool.description) : null,
+      pool.maintenance ? h('div', { class: 'sub text-warning' }, `in maintenance until ${fmtTime(pool.maintenance.until, true)}`) : null) },
     { label: 'Parallelism', num: true, render: (pool) => pool.parallelism || h('span', { class: 'muted' }, 'engine default') },
     { label: 'Memory per source', num: true, render: (pool) => pool.memory_bound || h('span', { class: 'muted' }, 'automatic') },
     { label: 'Running', num: true, render: (pool) => `${pool.running} / ${pool.max_concurrent_updates || 'no limit'}` },
@@ -83,4 +85,20 @@ function pools(list) {
   ];
   return card('Compute pools', table(cols, list, { records: true, empty: 'No pools.' }), { flush: true,
     hint: 'declared under compute: in stream.yaml; a pipeline picks its pool in its settings' });
+}
+
+// maintenance lists the maintenance windows of stream.yaml and where each
+// stands.
+function maintenance(list) {
+  const cols = [
+    { label: 'Holds', render: (win) => h('div', null, h('div', { class: 'name' }, win.pool ? 'pool ' + win.pool : 'pipeline ' + win.pipeline),
+      win.reason ? h('div', { class: 'sub' }, win.reason) : null) },
+    { label: 'Opens', render: (win) => h('div', null, h('code', null, win.cron), win.timezone ? h('div', { class: 'sub' }, win.timezone) : null) },
+    { label: 'For', num: true, render: (win) => fmtDur(win.duration_seconds * 1000) },
+    { label: 'Now', render: (win) => (win.open
+      ? h('b', { class: 'text-warning' }, `open until ${fmtTime(win.until, true)}`)
+      : h('span', { class: 'muted' }, win.next ? `next opens ${fmtTime(win.next, true)}` : 'never opens again')) },
+  ];
+  return card('Maintenance windows', table(cols, list, { records: true }), { flush: true,
+    hint: 'declared under maintenance: in stream.yaml; while one is open, the pipelines it holds start no update by themselves' });
 }

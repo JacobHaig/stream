@@ -125,6 +125,13 @@
 //	      targets: [ops]
 //	      pipelines: [ingest]          # default: every pipeline
 //
+//	maintenance:                       # hold a pool or a pipeline on a schedule
+//	  - pool: large                    # or pipeline: ingest
+//	    cron: "0 2 * * SUN"            # when each window opens
+//	    timezone: Europe/Berlin        # default: the local zone
+//	    duration: 2h                   # how long it stays open
+//	    reason: database backup        # optional, for the dashboard and notices
+//
 //	pipelines:                         # default: one per folder of .sql files
 //	  - name: ingest                   # default: the name of the first sql entry
 //	    sql: pipelines/ingest          # a folder, a .sql file, a glob, or a list of them
@@ -243,6 +250,10 @@ type Config struct {
 	// DefaultPool always exists, with no limits, unless the file defines
 	// it.
 	Compute []*ComputePool
+
+	// Maintenance are the windows that hold a pool or a pipeline on a
+	// schedule, in the file's order.
+	Maintenance []*MaintenanceWindow
 
 	// Pipelines are the pipelines to run, in the file's order. If the
 	// pipelines key is missing, Resolve finds them from the folder layout.
