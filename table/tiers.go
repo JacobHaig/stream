@@ -89,12 +89,31 @@ func (history History) String() string {
 		parts = append(parts, fmt.Sprintf("the latest %d versions", history.Versions))
 	}
 	if history.Period > 0 {
-		parts = append(parts, history.Period.String())
+		parts = append(parts, "every version of the last "+lengthText(history.Period))
 	}
 	if len(parts) == 0 {
-		return DefaultRetention.String()
+		return "every version of the last " + lengthText(DefaultRetention)
 	}
 	return strings.Join(parts, " and ")
+}
+
+// lengthText writes a length of time in the largest whole unit, such as
+// "2 days" or "90 minutes".
+func lengthText(length time.Duration) string {
+	for _, unit := range []struct {
+		name   string
+		length time.Duration
+	}{{"day", 24 * time.Hour}, {"hour", time.Hour}, {"minute", time.Minute}, {"second", time.Second}} {
+		if length%unit.length != 0 {
+			continue
+		}
+		count := int64(length / unit.length)
+		if count == 1 {
+			return "1 " + unit.name
+		}
+		return fmt.Sprintf("%d %ss", count, unit.name)
+	}
+	return length.String()
 }
 
 // maintenancePrefix is where a table records the last run of each tier.

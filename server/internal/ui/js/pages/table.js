@@ -7,6 +7,7 @@ import { h, fill, fmtNum, fmtBytes, fmtTime, fmtAgo, toMs, esc, clear, sum, plur
 import * as api from '../api.js';
 import { lineChart, barChart, meter } from '../charts.js';
 import { renderDAG, framePipelines } from '../dag.js';
+import { maintenancePane } from './maintenance.js';
 import { kpi, card, table, tabs, decisionBadge, layerChip, kindChip, pipelineLink, eyebrow, updateLink, codeBlock, operatorList } from '../components.js';
 import { liveReloader } from './live.js';
 import { versionTools } from './versions.js';
@@ -108,10 +109,11 @@ export async function mount(ctx) {
       { id: 'expectations', label: 'Expectations', count: (t.expectations || []).length },
       { id: 'decisions', label: 'Recompute decisions' },
       { id: 'plan', label: 'Plan' },
+      { id: 'maintenance', label: 'Maintenance' },
     ];
     // the URL may name a tab by its label or an old name; anything unknown
     // falls back to the first tab rather than an empty pane
-    const alias = { versions: 'history', 'version-history': 'history', expectation: 'expectations', recompute: 'decisions', 'recompute-decisions': 'decisions', explain: 'plan', data: 'preview', rows: 'preview', columns: 'schema' };
+    const alias = { retention: 'maintenance', versions: 'history', 'version-history': 'history', expectation: 'expectations', recompute: 'decisions', 'recompute-decisions': 'decisions', explain: 'plan', data: 'preview', rows: 'preview', columns: 'schema' };
     if (!tabList.some((x) => x.id === tab)) tab = alias[String(tab).toLowerCase()] || tabList[0].id;
     const body = h('div');
     if (tab === 'overview') {
@@ -188,6 +190,8 @@ export async function mount(ctx) {
         hint: t.operators_update ? `rows and times from update #${t.operators_update}` : 'no update has run this table yet',
         tools: t.operators_update ? h('a', { class: 'btn sm', href: updateHref(pname, t.operators_update) }, 'Open update #' + t.operators_update) : null,
       }));
+    } else if (tab === 'maintenance') {
+      body.append(maintenancePane(t));
     } else if (tab === 'preview') {
       const host = h('div', null, h('div', { class: 'loading' }, 'Reading a snapshot…'));
       body.append(card('Current rows', host, { flush: true, hint: 'snapshot read, capped', tools: h('button', { class: 'btn sm', onclick: () => { previewData = null; paint(t); } }, 'Refresh') }));

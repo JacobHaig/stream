@@ -1,0 +1,90 @@
+<!doctype html>
+<!-- Serve server/internal/ui and open /tests/maintenance.html. -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Maintenance tab checks</title>
+<link rel="stylesheet" href="../app.css">
+<output id="result">Checking…</output>
+<main class="content"></main>
+<script type="module">
+// The Maintenance tab of a table: the history it keeps, when each tier
+// runs, the last run of each tier with its result or its error, a tier
+// that runs after writes because of the retention, and a table that sets
+// nothing, which says how to opt in.
+const find = (selector, root = document) => root.querySelector(selector);
+const findAll = (selector, root = document) => [...root.querySelectorAll(selector)];
+function check(condition, message) { if (!condition) throw Error(message); }
+async function until(ready, what) {
+  const deadline = performance.now() + 5000;
+  while (!ready()) {
+    check(performance.now() < deadline, 'Timed out waiting for ' + (what || ready));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+async function run() {
+  const detail = await fetch('../fixtures/api/tables/analytics/views_per_day.json').then((response) => response.json());
+  let served = detail;
+  window.EventSource = class extends EventTarget { close() {} };
+  const realFetch = window.fetch;
+  window.fetch = async (url, init = {}) => {
+    const path = String(url).split('?')[0];
+    if (!path.startsWith('/api/')) return realFetch(url, init);
+    if (path === '/api/tables/analytics/views_per_day') return Response.json(served);
+    return Response.json({ error: 'not found' }, { status: 404 });
+  };
+  const api = await import('../js/api.js');
+  const { mount } = await import('../js/pages/table.js');
+  const open = async (query) => {
+    api.invalidate();
+    const page = await mount({ args: { pipeline: 'analytics', table: 'views_per_day' }, query: new URLSearchParams(query), setCrumbs() {}, setQuery() {} });
+    find('main').replaceChildren(page.el);
+    await until(() => find('.maintenance-pane'), 'the maintenance pane');
+    return page;
+  };
+  await open('tab=maintenance');
+
+  // The tab is there and on.
+  check(find('.tabs .on')?.textContent.startsWith('Maintenance'), 'the Maintenance tab is on: ' + find('.tabs .on')?.textContent);
+
+  // The history card says what is kept.
+  const facts = Object.fromEntries(findAll('.maintenance-facts > div').map((fact) => [find('dt', fact).textContent, find('dd', fact).textContent]));
+  check(facts.Keeps === 'the latest 10 versions, and every version of the last 2 days', 'keeps: ' + facts.Keeps);
+  check(facts['Latest versions'] === '10' && facts['Time span'] === '2 days', 'the two settings: ' + JSON.stringify(facts));
+  check(facts['After writes'] === 'old history is dropped', 'after writes: ' + facts['After writes']);
+
+  // One row per tier, in order, with when it runs.
+  const rows = findAll('.maintenance-pane tbody tr');
+  check(rows.length === 4, 'four tiers, found ' + rows.length);
+  const cells = (tier) => [...find('.tier-' + tier).cells].map((cell) => cell.textContent);
+  check(cells('compact_light')[0].startsWith('Light compaction'), 'the light tier is named: ' + cells('compact_light')[0]);
+  check(cells('compact_light')[1] === 'every 6 hours, when the pipeline is idle', 'the light schedule: ' + cells('compact_light')[1]);
+  check(cells('compact_full')[1] === 'once in each maintenance window', 'the full schedule: ' + cells('compact_full')[1]);
+  check(cells('expire_snapshots')[1] === 'after writes (retention)', 'the expiry runs after writes: ' + cells('expire_snapshots')[1]);
+  check(cells('remove_orphans')[1] === 'after writes (retention)', 'the clean-up runs after writes: ' + cells('remove_orphans')[1]);
+
+  // The last run of each tier, its summary, or its error.
+  check(cells('compact_light')[3].includes('packed 14 files into 1'), 'the light summary: ' + cells('compact_light')[3]);
+  check(find('.tier-compact_full .tier-error')?.textContent === 'storage: object does not exist', 'the full compaction error is shown');
+  check(cells('remove_orphans')[2] === 'never' && cells('remove_orphans')[3] === '', 'a tier that never ran: ' + cells('remove_orphans'));
+  check(find('.tier-compact_light td:nth-child(3) span').title.length > 0, 'the last run has its time as a title');
+
+  // A table that sets nothing: every tier is off, and the hint says how
+  // to opt in.
+  served = { ...detail, maintenance: { keeps: 'every version of the last 7 days (the default)', after_writes: false,
+    tiers: ['compact_light', 'compact_full', 'expire_snapshots', 'remove_orphans'].map((tier) => ({ tier, schedule: 'off' })) } };
+  await open('tab=retention');
+  check(find('.tabs .on')?.textContent.startsWith('Maintenance'), 'the retention alias opens the Maintenance tab');
+  check(findAll('.maintenance-pane .tier-schedule.off').length === 4, 'every tier is off');
+  check(cells('expire_snapshots')[1] === 'off', 'with no retention the expiry is off: ' + cells('expire_snapshots')[1]);
+  check(find('.maintenance-pane .card-head .hint:last-of-type') && findAll('.maintenance-pane .hint').some((hint) => hint.textContent.includes("'pipelines.maintenance.compact_light' = '1 hour'")), 'the hint says how to opt in');
+
+  // A property the server cannot read shows as an error box.
+  served = { ...detail, maintenance: { ...detail.maintenance, error: 'pipelines.maintenance.compact_lite: no such maintenance tier' } };
+  await open('tab=maintenance');
+  check(find('.maintenance-pane .error-box')?.textContent.includes('no such maintenance tier'), 'the settings error is shown');
+}
+
+run().then(() => { find('#result').textContent = 'Passed'; })
+  .catch((error) => { find('#result').textContent = error.message; throw error; });
+</script>

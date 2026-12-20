@@ -723,3 +723,8 @@ pre.code .p-br { color: var(--text-muted); }
 .typeahead-item i { font-style: normal; font-size: var(--text-2xs); color: var(--text-muted); flex: 1; }
 .typeahead-item em { font-style: normal; font-size: var(--text-2xs); color: var(--text-faint); }
 .typeahead-item:hover, .typeahead-item.on { background: var(--accent-soft); }
+
+/* ---- table maintenance ------------------------------------------------------- */
+.maintenance-pane .tier-does { font-size: var(--text-xs); }
+.maintenance-pane .tier-schedule.off { color: var(--text-muted); }
+.maintenance-pane .tier-error { color: var(--status-error-fg); }
