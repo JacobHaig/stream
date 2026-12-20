@@ -158,10 +158,12 @@ func EngineOptions(opts ...engine.Option) Option {
 func ContinuousIdle(d time.Duration) Option { return func(c *config) { c.idle = d } }
 
 // ShutdownGrace sets how long Run waits, after its context is canceled,
-// for running updates to stop: they stop between steps, and an epoch whose
-// commit has started finishes first. After the grace the commits are cut
-// too. The default is 10s; 0 cuts at once. Either is safe: the next start
-// resumes from the last checkpoint and replays an unfinished epoch.
+// for running updates to stop: each finishes the epoch it is in, commits
+// it and starts no other (engine.Engine.Stop), so the next start has
+// nothing to replay. After the grace they are cut between steps, and
+// their commits too. The default is 10s; 0 cuts at once. Either is safe:
+// the next start resumes from the last checkpoint and replays an
+// unfinished epoch.
 func ShutdownGrace(d time.Duration) Option { return func(c *config) { c.grace = d } }
 
 // MaxConcurrentUpdates limits how many updates run at once; 0 (the
@@ -620,8 +622,8 @@ func (s *Service) setLayers(owner map[string]string) {
 // and state in memory between updates. Run takes the checkpoint lease
 // before loading history, even for manual pipelines. If another engine
 // holds it, Run returns engine.ErrCheckpointsInUse wrapped with context.
-// On cancellation, running updates stop between steps (a started commit
-// gets ShutdownGrace to finish). The tables stay exactly-once correct.
+// On cancellation, running updates finish the epoch they are in, for up
+// to ShutdownGrace, and are then cut. The tables stay exactly-once correct.
 // Run may be called once: a second call returns an error.
 func (s *Service) Run(ctx context.Context) error {
 	s.mu.Lock()

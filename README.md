@@ -799,8 +799,11 @@ Ctrl-C to stop.
   controls off and says why in their tooltip, and `stream settings` and
   `stream mcp` say which role to ask for. `server/API.md` ("Roles") lists
   every route with its role.
-- **Stop:** Ctrl-C or SIGTERM stops cleanly. Running updates resume from
-  their checkpoints at the next start.
+- **Stop:** Ctrl-C or SIGTERM stops cleanly. Each running update finishes
+  the epoch it is in, saves it and starts no other, so the next start has
+  nothing to do again. An epoch that is not done within 10 seconds is
+  cut, and the next start does it again. A second Ctrl-C quits at once;
+  that is safe too. `stream run` stops the same way, with no time limit.
 
 ### Change settings from the command line
 
@@ -1690,6 +1693,42 @@ Kafka and database CDC connectors, distributed execution. See
 for the full state and the open work.
 
 Requires Go 1.27. The Kafka and Parquet readers use the [approved connector modules](plans/development/2026-12-17-source-modules.txt). The core uses the standard library and the build needs no C code (ADR-0015).
+
+### Test on Linux, Windows and real services
+
+`make check` (`scripts/check.sh`) runs every test on your own machine. It
+also builds and vets the code for Windows and Linux, but that does not run
+anything there. Two scripts run the rest. Both need podman or docker.
+
+```sh
+bash scripts/test-linux.sh            # the checks and go test -race ./... in a golang Linux container
+bash scripts/test-linux.sh ./engine/  # the checks, then some packages only
+bash scripts/test-services.sh         # the connector tests against MinIO, Azurite and Redpanda
+```
+
+`test-linux.sh` mounts the repository read-only, runs the tests as a user
+that is not root, and keeps the Go caches in the volumes
+`stream-linux-gomod` and `stream-linux-gocache`. The whole run takes about
+15 minutes on a laptop.
+
+`test-services.sh` starts MinIO (S3), Azurite (Azure Blob storage) and
+Redpanda (the Kafka API) in containers on `127.0.0.1`, runs the
+`TestService*` tests (build tag `integration`), and removes the containers.
+Choose services with `STREAM_SERVICES=minio,redpanda`. The tests check the
+storage contract, conditional writes and a lost answer to a commit write on
+MinIO; reads, ranges and errors of the ADLS client on Azurite; epochs,
+replays, the epoch limit and a replaced topic on Redpanda; and the engine's
+crash and restart cases with tables and checkpoints in MinIO and input from
+Redpanda. Azurite has no Data Lake (DFS) endpoint, so the ADLS listing is
+not tested on it. Without the containers, `go test -tags integration`
+skips these tests.
+
+No script runs the tests on Windows yet. A Windows run needs a Windows
+machine or virtual machine with Go 1.27 and Git for Windows (for `bash` and
+the Unix tools of `make`), then `go test -race ./...`, which needs a C
+compiler for the race detector (for example `scoop install mingw`).
+Without one, run `go test ./...`. The tests that send a stop signal use a
+Ctrl-Break event there (`e2e/stop_windows_test.go`).
 
 ## Where the code starts
 

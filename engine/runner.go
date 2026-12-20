@@ -363,7 +363,9 @@ func (r *runner) finish(ctx context.Context, start time.Time, err error) State {
 		// error that is the pipeline's verdict on its data keeps its kind.
 		err = timeout
 	}
-	r.stopped = err != nil && ctx.Err() != nil && !timedOut && (retryable(err) || isContextError(err))
+	// A drain (Engine.Drain) stops a pipeline between epochs: a stop too.
+	interrupted := ctx.Err() != nil || r.draining()
+	r.stopped = err != nil && interrupted && !timedOut && (retryable(err) || isContextError(err))
 	r.result = err
 	r.markRefreshDone(false)
 	r.markCaughtUp(err == nil)
@@ -438,6 +440,9 @@ func (r *runner) loop(ctx context.Context) error {
 	r.setState(StateRunning)
 	r.ev.emit(Event{Type: EventRunStarted, Message: r.def.trigger.String()})
 	for {
+		if r.draining() {
+			return ErrStopped
+		}
 		err := r.retry(ctx, 0, r.start)
 		var we *waitingError
 		if !errors.As(err, &we) {
@@ -516,6 +521,9 @@ func (r *runner) pause(ctx context.Context, held *bool) error {
 	case <-ctx.Done():
 		t.Stop()
 		return context.Cause(ctx)
+	case <-r.drained():
+		t.Stop()
+		return ErrStopped
 	case <-t.C:
 	}
 	if r.waiting == "" {
@@ -537,10 +545,15 @@ func (r *runner) waitUpstreams(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return context.Cause(ctx)
+		case <-r.drained():
+			return ErrStopped
 		case <-up.caughtUp:
 		}
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
+		}
+		if r.draining() {
+			return ErrStopped // the upstream stopped for the drain, it did not fail
 		}
 		if !up.ok {
 			return permanent(fmt.Errorf("%w: %s", ErrUpstreamFailed, up.def.name))
@@ -558,6 +571,8 @@ func (r *runner) acquire(ctx context.Context) error {
 		return nil
 	case <-ctx.Done():
 		return context.Cause(ctx)
+	case <-r.drained():
+		return ErrStopped
 	}
 }
 
@@ -607,6 +622,11 @@ func (r *runner) retry(ctx context.Context, epoch uint64, f func(ctx context.Con
 		case <-ctx.Done():
 			t.Stop()
 			return context.Cause(ctx)
+		case <-r.drained():
+			// The epoch failed and is not committed: the next run
+			// replays it, as it would after a cancel.
+			t.Stop()
+			return ErrStopped
 		case <-t.C:
 		}
 		delay = min(delay*2, r.e.cfg.backoffMax)
@@ -974,6 +994,11 @@ func (r *runner) drain(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
 		}
+		// The engine drains (Engine.Drain): the last epoch is committed,
+		// and no other starts.
+		if r.draining() {
+			return ErrStopped
+		}
 		// The caller wants the pipeline idle (RunOptions.Yield): end the
 		// update here, between epochs. The next update reads on.
 		select {
@@ -993,7 +1018,13 @@ func (r *runner) drain(ctx context.Context) error {
 		// Back of the queue: the pipelines that wait for memory go before
 		// another epoch of this one.
 		r.memory.release()
-		if err := r.memory.admit(ctx, r.epochNeed()); err != nil {
+		waitCtx, stopWait := r.untilDrained(ctx)
+		err := r.memory.admit(waitCtx, r.epochNeed())
+		stopWait()
+		if err != nil {
+			if r.draining() && ctx.Err() == nil {
+				return ErrStopped
+			}
 			return err
 		}
 		next := r.epoch + 1
@@ -1005,7 +1036,7 @@ func (r *runner) drain(ctx context.Context) error {
 		var planAlloc memstat.Counter
 		planAlloc.Start()
 		planTimer := dataflow.StartTimer()
-		err := r.retry(ctx, next, func(ctx context.Context, _ int) error {
+		err = r.retry(ctx, next, func(ctx context.Context, _ int) error {
 			if err := r.memory.admit(ctx, r.epochNeed()); err != nil {
 				return err
 			}
@@ -1085,7 +1116,7 @@ func (r *runner) drain(ctx context.Context) error {
 // failed records the failure of an epoch, with how far the last attempt
 // got: the stages it finished and what it had read.
 func (r *runner) failed(ctx context.Context, epoch uint64, err error) {
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || r.draining() && errors.Is(err, ErrStopped) {
 		return // stopped, not failed
 	}
 	r.ev.emit(Event{Type: EventEpochFailed, Epoch: epoch, Error: err.Error(), ErrorKind: kindOf(err),

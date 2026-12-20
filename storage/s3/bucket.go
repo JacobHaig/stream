@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/uhstray-io/stream/storage"
 )
@@ -259,6 +260,12 @@ func (b *Bucket) List(ctx context.Context, prefix string) iter.Seq2[storage.Obje
 // the skipped keys too, and they are dropped here.
 func (bucket *Bucket) ListFrom(ctx context.Context, prefix, after string) iter.Seq2[storage.ObjectInfo, error] {
 	return func(yield func(storage.ObjectInfo, error) bool) {
+		if !keysCanStartWith(prefix) {
+			// No valid key starts with it, so nothing is listed. MinIO
+			// refuses such a prefix (a ".." segment) with 400, which
+			// would make an empty answer an error.
+			return
+		}
 		token := ""
 		for {
 			q := url.Values{"list-type": {"2"}, "encoding-type": {"url"}}
@@ -299,6 +306,25 @@ func (bucket *Bucket) ListFrom(ctx context.Context, prefix, after string) iter.S
 			token = page.NextContinuationToken
 		}
 	}
+}
+
+// keysCanStartWith reports whether a key that storage.ValidateKey accepts
+// can start with prefix: every segment that a '/' ends in prefix must be
+// one that a valid key can have.
+func keysCanStartWith(prefix string) bool {
+	if strings.ContainsAny(prefix, "\\\x00") || !utf8.ValidString(prefix) {
+		return false
+	}
+	end := strings.LastIndexByte(prefix, '/')
+	if end < 0 {
+		return true
+	}
+	for segment := range strings.SplitSeq(prefix[:end], "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 func (b *Bucket) listPage(ctx context.Context, q url.Values) (*listResult, error) {
