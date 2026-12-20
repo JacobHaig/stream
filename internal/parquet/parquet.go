@@ -1,5 +1,6 @@
 // Package parquet writes Parquet files for the Delta copy of a table
-// (internal/deltacopy, ADR-0042). It covers every row kind, uses only the
+// (internal/deltacopy, ADR-0042). It covers every row kind but arrays,
+// structs and maps, which it refuses (ADR-0044). It uses only the
 // standard library, and writes one dialect: one row group, one data page
 // per column, PLAIN encoding and RLE definition levels. Every column is
 // optional, so a NULL needs no sentinel value. Compression is none or

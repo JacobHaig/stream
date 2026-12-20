@@ -66,8 +66,9 @@ and a column of a type with no Delta type.
    string, BINARY → binary, TIMESTAMP → timestamp (INT64 micros, UTC),
    DATE → date, DECIMAL(p, s) → decimal(p,s) (INT32, INT64 or
    FIXED_LEN_BYTE_ARRAY by precision, as Spark writes it). A column that
-   is only NULL is a string column. Any other kind is refused, never
-   written as text.
+   is only NULL is a string column. Any other kind, such as an ARRAY,
+   STRUCT or MAP column (ADR-0044), is refused when the plan is compiled,
+   never written as text.
 
 ## Code
 
@@ -140,9 +141,10 @@ Every reader got an exact `Decimal` for each DECIMAL column, not a float.
 - No column statistics in the Parquet files or the `add` actions, only
   `numRecords`.
 - No column mapping: a name Delta does not allow is refused.
-- Nested types (ARRAY, STRUCT, MAP, ADR-0044 on its own branch): refused
-  for now. Delta has array, struct and map; the writer needs repetition
-  levels for them.
+- Nested types (ARRAY, STRUCT, MAP, ADR-0044): refused when the plan is
+  compiled, with an error that names `to_json(column)` as the way to copy
+  the value as JSON text. Delta has array, struct and map; the Parquet
+  writer needs repetition levels and nested groups for them.
 - Removing the property leaves the copy, stale. The dashboard stops
   showing it.
 - Spark and Databricks have not been run against a copy. S3 has not been

@@ -165,8 +165,8 @@ func TestNoColumns(t *testing.T) {
 // written, never written as text.
 func TestAnUnknownKindIsRefused(t *testing.T) {
 	var buf bytes.Buffer
-	cols := append(sampleColumns(), Column{Name: "tags", Kind: row.Kind(99)})
-	if _, err := Write(&buf, cols, sampleRows(2), None); err == nil || !strings.Contains(err.Error(), `column "tags": cannot write kind kind(99)`) {
+	cols := append(sampleColumns(), Column{Name: "tags", Kind: row.KindArray})
+	if _, err := Write(&buf, cols, sampleRows(2), None); err == nil || !strings.Contains(err.Error(), `column "tags": cannot write kind array`) {
 		t.Fatalf("got %v", err)
 	}
 	if buf.Len() != 0 {

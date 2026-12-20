@@ -69,14 +69,24 @@ func checkNames(names []string, weights Weights) error {
 	return CheckColumns(names)
 }
 
+// nestedNames names the nested kinds in an error.
+var nestedNames = map[row.Kind]string{row.KindArray: "an ARRAY", row.KindStruct: "a STRUCT", row.KindMap: "a MAP"}
+
 // checkKinds refuses a column of a kind the copy has no Delta type for.
 // The copy never writes such a column as another type: a reader would
-// read the wrong type and not know it.
+// read the wrong type and not know it. Arrays, structs and maps
+// (ADR-0044) are refused until the Parquet writer writes nested columns.
 func checkKinds(cols []parquet.Column) error {
 	for _, column := range cols {
-		if _, hasType := DeltaType(column.Kind, column.Precision, column.Scale); !hasType {
-			return fmt.Errorf("column %q is of type %s, which a Delta copy cannot hold: cast it to STRING, leave it out, or turn the copy off", column.Name, column.Kind)
+		if _, hasType := DeltaType(column.Kind, column.Precision, column.Scale); hasType {
+			continue
 		}
+		switch column.Kind {
+		case row.KindArray, row.KindStruct, row.KindMap:
+			return fmt.Errorf("column %q is %s, and a Delta copy cannot hold arrays, structs or maps yet: write it as JSON text with to_json(%s), select its fields, or turn the copy off",
+				column.Name, nestedNames[column.Kind], column.Name)
+		}
+		return fmt.Errorf("column %q is of type %s, which a Delta copy cannot hold: cast it to STRING, leave it out, or turn the copy off", column.Name, column.Kind)
 	}
 	return nil
 }

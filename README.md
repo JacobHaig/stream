@@ -589,7 +589,9 @@ A row with weight 3 is three rows in the copy. With
 `'delta.copy.weights' = 'column'` each row is there once, with its weight
 in a `_weight` column. A `DECIMAL(p, s)` column is a Delta `decimal(p,s)`,
 a `TIMESTAMP` a Delta `timestamp` in UTC, a `DATE` a `date` and a
-`BINARY` a `binary`. Delta does not allow some characters in a column
+`BINARY` a `binary`. An `ARRAY`, `STRUCT` or `MAP` column cannot be
+copied yet: validate refuses it, and `to_json(column)` copies it as JSON
+text. Delta does not allow some characters in a column
 name, so a column named by its expression, such as `sum(amount)`, needs a
 name with `AS`; `stream validate` says so. The table page of the dashboard
 shows the copy and the table version it holds.
