@@ -9,7 +9,8 @@
 <script type="module">
 // The Versions tab of a table: the tags beside each version, creating and
 // deleting a tag, comparing two versions by key, a refused comparison, a
-// form that survives a repaint, and a read-only server that hides the forms.
+// form that survives a repaint, and the tag controls turned off for a
+// caller whose role cannot change tags.
 const find = (selector, root = document) => root.querySelector(selector);
 const findAll = (selector, root = document) => [...root.querySelectorAll(selector)];
 function check(condition, message) { if (!condition) throw Error(message); }
@@ -136,14 +137,34 @@ async function run() {
   check(requests.some((request) => request.method === 'DELETE' && request.path === base + '/tags/nightly'), 'the delete request');
   page.destroy();
 
-  // A read-only server shows the tags but no forms.
-  api.INFO.read_only = true;
-  const readOnly = await open();
-  await until(() => tools(), 'the read-only tools');
-  check(tagRows().length === 2, 'the tags are listed when read-only');
-  check(!find('.tag-form') && !find('[aria-label^="Delete tag"]'), 'no tag form or delete when read-only');
-  check(find('.compare-form'), 'comparing still works when read-only');
-  readOnly.destroy();
+  // A caller below the editor role sees the tags and the form, but its
+  // controls are off and say which role they need; comparing still works.
+  const lowerRoles = [
+    ['a viewer', { caller: { name: 'vera', role: 'viewer' } }, 'Needs the editor role on analytics'],
+    ['an operator', { caller: { name: 'otto', role: 'operator' } }, 'has the operator role'],
+    ['an editor of another pipeline', { caller: { name: 'scoped', role: 'editor', pipelines: ['ingest'] } }, 'applies only to ingest'],
+    ['a read-only server', { read_only: true }, 'control actions are off'],
+  ];
+  for (const [who, facts, says] of lowerRoles) {
+    for (const name of Object.keys(api.INFO)) delete api.INFO[name];
+    Object.assign(api.INFO, facts);
+    const lower = await open();
+    await until(() => tools(), 'the tools for ' + who);
+    check(tagRows().length === 2, `the tags are listed for ${who}`);
+    const controls = [find('[name=tag-name]'), find('[name=tag-version]'), find('.tag-form button[type=submit]'), ...findAll('[aria-label^="Delete tag"]')];
+    check(controls.length === 5 && controls.every((control) => control.disabled && control.dataset.needsRole === 'editor'), `the tag controls are off for ${who}`);
+    check(find('.tag-form button[type=submit]').title.includes(says), `the tooltip for ${who} says why: ${find('.tag-form button[type=submit]').title}`);
+    check(!find('.compare-form button[type=submit]').disabled, `comparing works for ${who}`);
+    lower.destroy();
+  }
+
+  // An editor of this pipeline has the controls on.
+  for (const name of Object.keys(api.INFO)) delete api.INFO[name];
+  Object.assign(api.INFO, { caller: { name: 'eddie', role: 'editor', pipelines: ['analytics'] } });
+  const editor = await open();
+  await until(() => tools(), 'the editor tools');
+  check(!find('.tag-form button[type=submit]').disabled && !find('[aria-label^="Delete tag"]').disabled, 'an editor can create and delete tags');
+  editor.destroy();
 }
 
 run().then(() => { find('#result').textContent = 'Passed'; })

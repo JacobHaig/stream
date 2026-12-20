@@ -27,7 +27,12 @@ const keyText = (key) => (key || []).map(cellText).join(', ');
 // detail each time the page loads it. reload makes the page read the table
 // again after a tag changes.
 export function versionTools(pname, tname, { reload } = {}) {
-  const canWrite = () => !api.FIXTURES && !api.INFO.read_only;
+  // Fixtures cannot save a tag, so the form is not shown. A caller whose
+  // role cannot create or delete a tag (the editor role, server/API.md
+  // "Roles") sees the controls off, with a tooltip naming the role.
+  const showForm = !api.FIXTURES;
+  const allowed = () => api.can('editor', pname);
+  const access = () => (allowed() ? {} : { disabled: true, title: api.whyNot('editor', pname), 'data-needs-role': 'editor' });
 
   // ---- tags ----
   const tagList = h('div');
@@ -57,7 +62,7 @@ export function versionTools(pname, tname, { reload } = {}) {
     } catch (error) {
       tagProblem.textContent = error.message;
     } finally {
-      createButton.disabled = false;
+      createButton.disabled = !allowed();
     }
   }
 
@@ -83,8 +88,8 @@ export function versionTools(pname, tname, { reload } = {}) {
       { label: 'By', render: (tag) => tag.created_by || '—' },
       { label: 'Note', render: (tag) => h('span', { class: 'muted' }, tag.note || '') },
     ];
-    if (canWrite()) {
-      columns.push({ label: '', render: (tag) => h('button', { class: 'btn', type: 'button', 'aria-label': `Delete tag ${tag.name}`, onclick: () => deleteTag(tag) }, 'Delete') });
+    if (showForm) {
+      columns.push({ label: '', render: (tag) => h('button', { class: 'btn', type: 'button', 'aria-label': `Delete tag ${tag.name}`, ...access(), onclick: () => deleteTag(tag) }, 'Delete') });
     }
     tagList.replaceChildren(table(columns, tags, { compact: true, empty: 'No tags. A tag keeps a version readable after clean-up.' }));
   }
@@ -131,13 +136,19 @@ export function versionTools(pname, tname, { reload } = {}) {
     select.value = values.includes(kept) ? kept : fallback;
   }
 
-  const tagsCard = card('Tags', h('div', null, tagList, canWrite() ? tagForm : null), { hint: 'clean-up keeps a tagged version' });
+  const tagsCard = card('Tags', h('div', null, tagList, showForm ? tagForm : null), { hint: 'clean-up keeps a tagged version' });
   const compareCard = card('Compare two versions', h('div', null, compareForm, result), { hint: 'a keyed diff: matched, changed, missing and extra keys' });
   const el = h('div', { class: 'version-tools' }, h('div', { style: { height: '16px' } }), tagsCard, h('div', { style: { height: '16px' } }), compareCard);
 
   function update(detail) {
     const versions = detail.versions || [];
     paintTags(detail.tags || []);
+    // The role can change between loads (another token), so check it each time.
+    const off = access();
+    for (const control of [tagName, tagVersion, tagNote, createButton]) {
+      control.disabled = !!off.disabled;
+      if (off.disabled) { control.title = off.title; control.dataset.needsRole = 'editor'; } else { control.removeAttribute('title'); delete control.dataset.needsRole; }
+    }
     fillVersions(tagVersion, versions, '0', true);
     fillVersions(fromSelect, versions, String((versions[1] || versions[0] || {}).version ?? ''), false);
     fillVersions(toSelect, versions, String((versions[0] || {}).version ?? ''), false);

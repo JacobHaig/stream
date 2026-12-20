@@ -378,7 +378,9 @@ Without `--key`, the diff uses the table's contract primary key, then the
 keys of `AUTO CDC`, then the whole row. `--exit-code` exits with 1 when
 the versions differ. The dashboard's Versions tab shows the same tags and
 a **Compare two versions** form, and the API has the same calls
-([server/API.md](server/API.md#tags-and-diffs)).
+([server/API.md](server/API.md#tags-and-diffs)). Through the API and the
+dashboard, reading tags and diffs needs the viewer role, and creating or
+deleting a tag the editor role.
 
 ### Protect a table from a full refresh
 
