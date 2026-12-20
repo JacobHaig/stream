@@ -161,6 +161,7 @@ export async function mount(ctx) {
         h('h1', null, `Update #${u.id}`, stateBadge(u.state, { lg: true })),
         h('div', { class: 'sub' },
           h('span', null, 'Cause: ', causeText(u.cause), u.reason ? h('span', { class: 'muted' }, ' · ' + u.reason) : null),
+          u.actor ? h('span', { title: 'The name of the token used to ask for this update' }, 'Asked by ', h('b', null, u.actor)) : null,
           h('span', { title: fmtTime(u.started, true) }, 'Started ', fmtTime(u.started, true), ` (${fmtAgo(u.started)})`),
           u.retries ? h('span', { style: { color: 'var(--status-warning-fg)' } }, `${u.retries} retr${u.retries === 1 ? 'y' : 'ies'}`) : null,
           u.settings_hash ? h('span', null, 'settings ', h('a', { class: 'mono', href: '#settings-record', title: 'The settings this update ran with: ' + u.settings_hash,

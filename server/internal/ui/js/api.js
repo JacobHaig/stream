@@ -411,10 +411,11 @@ export const control = (name, action) => post(`/api/pipelines/${enc(name)}/${act
 // ---- pipeline settings ----------------------------------------------------------
 
 export const settings = (name) => get(`/api/pipelines/${enc(name)}/settings`);
-const settingsQuery = ({ dryRun, fullRefresh } = {}) => {
+const settingsQuery = ({ dryRun, fullRefresh, reason } = {}) => {
   const q = new URLSearchParams();
   if (dryRun) q.set('dry_run', 'true');
   if (fullRefresh) q.set('full_refresh', 'true');
+  if (reason) q.set('reason', reason);
   const text = q.toString();
   return text ? '?' + text : '';
 };
@@ -423,7 +424,15 @@ const settingsQuery = ({ dryRun, fullRefresh } = {}) => {
 const ifMatch = (version) => (version ? { 'If-Match': JSON.stringify(version) } : {});
 // saveSettings replaces the pipeline's saved settings with overrides.
 export const saveSettings = (name, overrides, options = {}) => send('PUT', `/api/pipelines/${enc(name)}/settings${settingsQuery(options)}`, overrides, { headers: ifMatch(options.version) });
-export const resetSettings = (name, { version } = {}) => send('DELETE', `/api/pipelines/${enc(name)}/settings`, null, { headers: ifMatch(version) });
+export const resetSettings = (name, { version, reason } = {}) => send('DELETE', `/api/pipelines/${enc(name)}/settings${settingsQuery({ reason })}`, null, { headers: ifMatch(version) });
+// The settings history: every saved version, newest first, with who saved
+// it, when and why; the field-level changes between two versions (0 is
+// stream.yaml alone); and a rollback, which saves an old version again
+// through the same checks as a save (dry run, full refresh, If-Match).
+export const settingsHistory = (name) => get(`/api/pipelines/${enc(name)}/settings/history`);
+export const settingsDiff = (name, from, to) => get(`/api/pipelines/${enc(name)}/settings/diff?from=${enc(from)}&to=${enc(to)}`);
+export const rollbackSettings = (name, version, options = {}) => send('POST', `/api/pipelines/${enc(name)}/settings/rollback${settingsQuery({ dryRun: options.dryRun, fullRefresh: options.fullRefresh })}`,
+  { version, reason: options.reason || undefined }, { headers: ifMatch(options.version) });
 // runWith runs one update with settings of its own (parameters, compute...).
 export const runWith = (name, body, options) => post(`/api/pipelines/${enc(name)}/run${settingsQuery(options)}`, body);
 

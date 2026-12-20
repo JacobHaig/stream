@@ -8,7 +8,9 @@
 // that would rebuild a table says so first. Every change sends the version
 // of the settings the page read; the server refuses it (412) when someone
 // else changed them first. A change to a busy pipeline waits for its next
-// idle point, and the page shows it as pending.
+// idle point, and the page shows it as pending. The History section lists
+// every saved version with who saved it and why, shows what each changed,
+// and rolls back to one.
 
 import { h, fill, fmtAgo, fmtTime, triggerText } from '../util.js';
 import * as api from '../api.js';
@@ -49,6 +51,9 @@ export async function mount(ctx) {
   // stale is set when the server refused a change because the settings
   // changed since the page read them.
   let stale = false;
+  // history is the History section, made once per load: a paint for an
+  // edit of the draft keeps it as it is.
+  let history = null;
 
   // base is what the draft starts from: a change that waits for the
   // pipeline to be idle, else the saved settings.
@@ -58,6 +63,12 @@ export async function mount(ctx) {
     view = await api.settings(name);
     draft = tidy(base());
     stale = false;
+    history = historySection(name, {
+      current: () => view,
+      readOnly: api.INFO.read_only,
+      onRefused: refused,
+      onChange: () => load().catch((error) => toast(error.message, true)),
+    });
     paint();
   }
 
@@ -286,7 +297,7 @@ export async function mount(ctx) {
     const decision = await changeDialog('Save settings', result, { okLabel: 'Save' });
     if (!decision) return;
     try {
-      const saved = await api.saveSettings(name, draft, { fullRefresh: decision.fullRefresh, version: view.version });
+      const saved = await api.saveSettings(name, draft, { fullRefresh: decision.fullRefresh, reason: decision.reason, version: view.version });
       toast(savedText(saved, 'saved'));
       api.invalidate('/api/');
       await load();
@@ -335,7 +346,7 @@ export async function mount(ctx) {
         h('button', { class: 'btn', type: 'button', disabled: !dirty || null, onclick: () => { draft = tidy(base()); paint(); } }, 'Discard'),
         h('button', { class: 'btn primary', type: 'button', disabled: !dirty || stale || null, onclick: review }, 'Review and save')));
     fill(el, head, banners,
-      h('div', { class: 'stack' }, triggerCard(), computeCard(), parametersCard(), readingCard(), tablesCard()),
+      h('div', { class: 'stack' }, triggerCard(), computeCard(), parametersCard(), readingCard(), tablesCard(), history),
       footer);
   }
 
@@ -353,8 +364,9 @@ function poolLabel(pool) {
 }
 
 // changeDialog shows what a change does (from a dry run) and asks to go
-// on. It resolves to null, or to { fullRefresh }.
-function changeDialog(title, result, { okLabel }) {
+// on, with an optional reason for the settings history. It resolves to
+// null, or to { fullRefresh, reason }.
+function changeDialog(title, result, { okLabel, reasonHint = 'Optional: why, for the settings history' }) {
   return new Promise((resolve) => {
     const lines = [];
     if (result.trigger_changed) lines.push('The trigger changes at once.');
@@ -363,6 +375,7 @@ function changeDialog(title, result, { okLabel }) {
     else lines.push('The definition changes: one update applies it.');
     const rows = (result.changes || []).map((change) => h('li', null, h('b', null, change.table), ': ', decisionText(change.decision), change.reason ? h('span', { class: 'muted' }, ' — ' + change.reason) : null));
     const refresh = h('input', { type: 'checkbox', id: 'change-refresh' });
+    const reason = h('input', { class: 'input change-reason', maxlength: 500, placeholder: reasonHint });
     const dialog = h('dialog', { class: 'modal settings-dialog', 'aria-label': title },
       h('h3', null, title),
       lines.map((line) => h('p', null, line)),
@@ -370,6 +383,7 @@ function changeDialog(title, result, { okLabel }) {
       result.changes_unknown ? h('p', { class: 'muted' }, 'What each table does is not known yet: ' + result.changes_unknown) : null,
       result.needs_full_refresh ? h('div', { class: 'warn-box' }, h('label', { class: 'row', for: 'change-refresh' }, refresh,
         'A change is breaking. Rebuild the pipeline and the pipelines downstream with a full refresh.')) : null,
+      h('div', { class: 'change-reason-field' }, field('Reason', reason)),
       h('div', { class: 'row' },
         h('button', { class: 'btn', type: 'button', onclick: () => dialog.close() }, 'Cancel'),
         h('button', { class: 'btn primary', type: 'button', onclick: () => {
@@ -378,11 +392,121 @@ function changeDialog(title, result, { okLabel }) {
         } }, okLabel)));
     dialog.addEventListener('close', () => {
       dialog.remove();
-      resolve(dialog.returnValue === 'confirm' ? { fullRefresh: refresh.checked } : null);
+      resolve(dialog.returnValue === 'confirm' ? { fullRefresh: refresh.checked, reason: reason.value.trim() } : null);
     });
     document.body.append(dialog);
     dialog.showModal();
   });
+}
+
+// ---- history ----------------------------------------------------------------
+
+const ACTION_TEXT = { set: 'saved', reset: 'reset to stream.yaml', rollback: 'rolled back', imported: 'found at start' };
+
+// historySection lists the saved versions of a pipeline's settings, newest
+// first: who saved each (the name of the token used), when, why, and what
+// it changed. Any two versions can be compared field by field. Roll back
+// saves an old version again as a new one: it first shows what the change
+// does (a dry run), then sends the version the page read in If-Match, as a
+// save does. current() returns the settings the page shows (version,
+// history_version); onChange runs after a rollback; onRefused gets an
+// error and returns true when it handled it (a 412).
+export function historySection(name, { current, readOnly = false, onChange, onRefused = () => false }) {
+  const body = h('div', { class: 'stack settings-history' }, h('div', { class: 'muted' }, 'Loading the history…'));
+  const section = card('History', body, { hint: 'every saved version, newest first' });
+  let versions = [];
+  let selected = null;
+  const diffBox = h('div', { class: 'history-diff', 'aria-live': 'polite' });
+  const label = (version) => (version === 0 ? 'stream.yaml' : '#' + version);
+
+  async function showDiff(entry, against = entry.previous) {
+    selected = entry.version;
+    paintList();
+    const compare = h('select', { class: 'sel', 'aria-label': 'Compare with', onchange: (event) => showDiff(entry, Number(event.target.value)) },
+      [0, ...versions.map((other) => other.version)].filter((other) => other !== entry.version).map((other) =>
+        h('option', { value: other, selected: other === against || null }, other === 0 ? 'stream.yaml alone (no saved settings)' : 'version ' + other)));
+    fill(diffBox, h('div', { class: 'muted' }, 'Loading the changes…'));
+    let diff;
+    try {
+      diff = await api.settingsDiff(name, against, entry.version);
+    } catch (error) {
+      fill(diffBox, h('div', { class: 'error-box' }, error.message));
+      return;
+    }
+    const changeTable = (changes) => table([
+      { label: 'Setting', render: (change) => h('span', { class: 'mono' }, change.field) },
+      { label: label(against), render: (change) => valueCell(change.from) },
+      { label: label(entry.version), wide: true, render: (change) => valueCell(change.to) },
+    ], changes, { compact: true, records: true });
+    const effective = diff.effective || [], saved = diff.saved || [];
+    fill(diffBox,
+      h('div', { class: 'row history-diff-head' }, h('h3', null, `Version ${entry.version} compared with`), compare),
+      effective.length || saved.length ? null : h('p', { class: 'muted' }, 'No setting differs.'),
+      effective.length ? [h('p', { class: 'sub' }, 'In effect'), changeTable(effective)] : null,
+      saved.length && !same(saved, effective) ? [h('p', { class: 'sub' }, 'Saved layer (what was saved over stream.yaml)'), changeTable(saved)] : null);
+  }
+
+  async function rollBack(entry) {
+    const view = current();
+    let result;
+    try {
+      result = await api.rollbackSettings(name, entry.version, { dryRun: true, version: view.version });
+    } catch (error) {
+      if (!onRefused(error)) toast(error.message, true);
+      return;
+    }
+    const decision = await changeDialog(`Roll back to version ${entry.version}`, result,
+      { okLabel: 'Roll back', reasonHint: `Optional: why (default: roll back to version ${entry.version})` });
+    if (!decision) return;
+    try {
+      const saved = await api.rollbackSettings(name, entry.version, { fullRefresh: decision.fullRefresh, reason: decision.reason, version: view.version });
+      const what = saved.history_version ? `rolled back to version ${entry.version} as version ${saved.history_version}` : `rolled back to version ${entry.version}`;
+      toast(saved.pending ? `${name}: ${what}; it applies when the pipeline is idle` : `${name}: ${what}`);
+      api.invalidate('/api/');
+      onChange && onChange();
+    } catch (error) {
+      if (!onRefused(error)) toast(error.message, true);
+    }
+  }
+
+  function paintList() {
+    const inEffect = current().history_version;
+    if (!versions.length) {
+      fill(body, emptyState('No saved versions yet', 'Each save, reset or rollback is kept here, with who made it and why.'));
+      return;
+    }
+    const cols = [
+      { label: 'Version', render: (entry) => h('div', null, h('span', { class: 'name' }, '#' + entry.version),
+        entry.version === inEffect ? h('span', { class: 'source-tag source-saved history-current' }, 'in effect') : null) },
+      { label: 'Saved', render: (entry) => h('div', { title: fmtTime(entry.time, true) }, fmtTime(entry.time), h('div', { class: 'sub' }, fmtAgo(entry.time))) },
+      { label: 'By', render: (entry) => entry.actor ? h('span', { class: 'history-actor' }, entry.actor) : h('span', { class: 'muted' }, '—') },
+      { label: 'Change', render: (entry) => h('div', null, ACTION_TEXT[entry.action] || entry.action,
+        entry.action === 'rollback' ? ' to ' + label(entry.restores || 0) : null,
+        entry.full_refresh ? h('div', { class: 'sub' }, 'with a full refresh') : null) },
+      { label: 'Reason', wide: true, render: (entry) => entry.reason ? entry.reason : h('span', { class: 'muted' }, 'none given') },
+      { label: '', render: (entry) => h('div', { class: 'row history-actions' },
+        h('button', { class: 'btn sm', type: 'button', 'aria-pressed': String(entry.version === selected),
+          'aria-label': `Show the changes of version ${entry.version}`, onclick: () => showDiff(entry) }, 'Changes'),
+        readOnly || entry.version === inEffect ? null : h('button', { class: 'btn sm', type: 'button',
+          'aria-label': `Roll back to version ${entry.version}`, onclick: () => rollBack(entry) }, 'Roll back')) },
+    ];
+    fill(body, table(cols, versions, { records: true, compact: true, selected: (entry) => entry.version === selected }), diffBox);
+  }
+
+  api.settingsHistory(name).then((history) => {
+    versions = history.versions || [];
+    paintList();
+    if (history.keep && versions.length >= history.keep) {
+      body.append(h('div', { class: 'sub muted' }, `The history keeps the last ${history.keep} versions (history.settings_versions in stream.yaml).`));
+    }
+  }).catch((error) => fill(body, h('div', { class: 'error-box' }, 'The history could not be read: ' + error.message)));
+  return section;
+}
+
+// valueCell shows one value of a diff; a value that is not set is a dash.
+function valueCell(value) {
+  if (value === undefined || value === null) return h('span', { class: 'muted', title: 'not set' }, '—');
+  return h('span', { class: 'mono' }, typeof value === 'string' ? value : JSON.stringify(value));
 }
 
 const decisionText = (decision) => ({
