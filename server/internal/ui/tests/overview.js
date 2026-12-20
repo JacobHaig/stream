@@ -79,8 +79,11 @@ async function run() {
   check(items[0].textContent.includes('payments') && items[0].textContent.includes('column fee not found'), 'Failed pipeline is not first');
   check(items.some(item => item.textContent.includes('views_per_day') && item.textContent.includes('Stale')), 'Late table missing');
   check(items.some(item => item.textContent.includes('billing') && item.textContent.includes('held by its budget')), 'Held budget missing');
-  for (const item of items) check(item.querySelector('a.level-link[href^="#/pipeline/"]'), 'An item has no pipeline link');
-  check(content.querySelector('.ov-run a[href="#/update/ingest/24"]'), 'Running update missing');
+  // A source that cannot be read is listed from the summary's count, and
+  // links to the pipeline's Sources tab.
+  check(items.some(item => item.textContent.includes('Source error') && item.querySelector('a[href="#/pipelines/billing/sources"]')), 'Source error missing');
+  for (const item of items) check(item.querySelector('a.level-link[href^="#/pipelines/"]'), 'An item has no pipeline link');
+  check(content.querySelector('.ov-run a[href="#/pipelines/ingest/updates/24"]'), 'Running update missing');
   check(content.textContent.includes('batch') && content.textContent.includes('0 of 2'), 'Compute pools missing');
 
   // The sidebar nests the pipelines inside the main navigation, failed first.

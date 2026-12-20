@@ -1,6 +1,7 @@
 # Exact numbers: no integer wrap, and a real DECIMAL
 
-- **Status:** In progress on branch `fix/exact-numbers` (PR #14).
+- **Status:** Done. The core landed with PR #14; the follow-on work of §9
+  landed on branch `feat/decimal-followups` (PR #22).
 - **Written:** 2026-12-19.
 - **Why:** release blockers 1 and 2 of the
   [direction review](2026-12-17-direction-review.md). Until they are
@@ -31,9 +32,8 @@ the mathematical total of the group's values, so the result depends only
 on the rows in the group, which is exactly what a recompute gives. It
 needs no group contents kept in state, and it costs one 128-bit addition
 per row in the common case. So this work does not add a recompute path.
-The only aggregates are COUNT, COUNT_IF, SUM, AVG, MIN and MAX; there is
-no VAR or STDDEV yet. When they come, they must use the same exact sums
-(of the values and of their squares), not running floats.
+VAR and STDDEV came later (§9) and use the same exact sums, of the values
+and of their squares, not running floats.
 
 ## 2. Integer overflow is an error
 
@@ -88,20 +88,24 @@ to 38 and `0 <= s <= p`. A value of the type has `|unscaled| < 10^p`.
 | JSON (API, `stream show --json`, JSON output) | A JSON **string** with the exact digits, `"12.50"`, like timestamps and bytes. A JSON number would be read as a float by JavaScript and by most JSON libraries, so the dashboard would show 12.5, or round 38 digits. |
 | Text (`stream show`, the dashboard) | The exact digits with the scale: `12.50`, `-0.05`, `100`. |
 | CSV output | The same text. |
+| Aggregate state of VAR and STDDEV (§9) | The count, the exact sum as for SUM, and the exact sum of squares: a `SquareSum` of eight 32-bit parts for integers and decimals, a `FloatSum` for floats. A sum of squares of floats reaches from 2^-2148 to 2^2048, so the saved form of a `FloatSum` now allows exponents to ±8192 and 1,024 bytes of digits. The state version does not change: no older state holds a VAR or a sum of squares. |
+| Delta copy (§9) | Delta `decimal(p,s)`; Parquet `DECIMAL` on `INT32` (p ≤ 9), `INT64` (p ≤ 18) or a `FIXED_LEN_BYTE_ARRAY` of the fewest bytes for p digits, as Spark writes it. |
 
 Reading: a JSON or CSV source does not infer decimals; a number is BIGINT
 or DOUBLE as before. A decimal comes from `CAST`, from a declared column
 (`CREATE STREAMING TABLE t (amount DECIMAL(10, 2)) AS ...`, which is a
-CAST of each column), or from a decimal literal. `CAST` of a string reads
+CAST of each column), from a decimal literal, or from a schema hint of a
+file source (§9), which reads the column from the digits in the file. `CAST` of a string reads
 its digits exactly, so `CAST(amount_text AS DECIMAL(10,2))` loses nothing.
 `CAST` of a DOUBLE rounds the double's exact binary value to the scale,
 so `CAST(0.1 AS DECIMAL(10,2))` is `0.10`.
 
-The Delta copy (G1, G2) is not on `main` yet. When it lands, a decimal
-column maps to Delta's `decimal(p,s)` and Parquet's `DECIMAL` logical type
-on a `FIXED_LEN_BYTE_ARRAY` of 16 bytes (or `INT64` for `p <= 18`). The
-Delta source (`source/delta`) refuses decimal columns today; reading them
-into `KindDecimal` is follow-on work.
+Delta (§9): the Delta copy prototype (`internal/proto/deltamirror`) maps a
+decimal column to Delta's `decimal(p,s)` and Parquet's `DECIMAL` logical
+type in Spark's layout: `INT32` for `p <= 9`, `INT64` for `p <= 18`, and a
+`FIXED_LEN_BYTE_ARRAY` of the fewest bytes that hold `p` digits above
+that. The Delta source reads `decimal(p,s)` into `KindDecimal` from any of
+those, and from `BYTE_ARRAY`.
 
 ## 5. DECIMAL: the type rules
 
@@ -168,17 +172,51 @@ Each is a commit that builds and passes.
 6. Refuse bare FLOAT. **Done.**
 7. README and the docs that list types. **Done.**
 
-## 9. What remains after this branch
+## 9. Follow-on work (done)
 
-- Read Delta `decimal` columns (source/delta) into `KindDecimal`, and map
-  decimals in the Delta copy when it lands.
-- A JSON or CSV source with a declared decimal schema, read from the
-  number's digits instead of through a double. Today a declared column
-  is a CAST after reading, so a JSON number passes through a DOUBLE; the
-  CAST rounds it to the scale, which is exact for up to 15 significant
-  digits but not beyond.
-- VAR and STDDEV, with exact sums of values and squares.
-- The replay oracle has integer measures only. The property test and the
-  engine test above cover float and decimal sums; a float or decimal
-  measure in the replay would cover them at scale, but it changes every
-  golden file, including the 1 GiB one.
+This was the list of what remained after PR #14. All of it is done on
+`feat/decimal-followups` (PR #22).
+
+- **Delta.** **Done.** `source/delta` reads `decimal(p,s)` columns into
+  `KindDecimal`, from `INT32`, `INT64`, `FIXED_LEN_BYTE_ARRAY` and
+  `BYTE_ARRAY`, and from partition values. A file written before Delta's
+  type widening made the column wider is rescaled exactly; a file whose
+  type has a larger scale or more whole digits than the column is refused.
+  The Delta copy prototype writes decimals in Spark's layout (§4). Tests:
+  golden files written by pyarrow in both layouts, a round trip through
+  the Delta copy, and one test per stored type.
+- **Exact reading of JSON and CSV.** **Done.** A file source takes schema
+  hints, as Spark's `schemaHints` option does:
+  `read_files(..., schemaHints => 'amount DECIMAL(38, 10)')`, or
+  `stream.SchemaHints` in Go. A hinted DECIMAL column is read from the
+  text as written: a JSON number, a JSON string (which is how stream's own
+  JSON writes a decimal) or a CSV cell, rounded half away from zero to the
+  scale. A value with more digits than the precision allows is a bad
+  record, as other type conflicts are. A table that declares a DECIMAL
+  column and selects it unchanged from `read_files` (`SELECT *` or
+  `SELECT amount`, with no grouping) gets the hint without asking; a column
+  the query computes or renames does not, because its input may be of
+  another type. Tests: 38-digit values and values past 15 significant
+  digits, through JSON and CSV, end to end with `stream run`.
+- **VAR and STDDEV.** **Done.** `var_pop`, `var_samp` (`variance`),
+  `stddev_pop` and `stddev_samp` (`stddev`, `std`). The result is a DOUBLE
+  for every argument type, as in Spark. A group keeps its count, the exact
+  sum of its values and the exact sum of their squares: of integers and
+  decimals in a `dataflow.SquareSum` (eight 32-bit parts, each an
+  `IntegerSum`), of floats in a `FloatSum` that adds squares exactly. The
+  result is the exact fraction `(n Σx² − (Σx)²) / (n²)` or
+  `/ (n (n − 1))`, rounded once; the standard deviation is its square root
+  to 256 bits, then rounded. A sample of fewer than two values is NULL, a
+  NaN or an infinity among the values gives NaN. Tests: the reference
+  property test with retractions over many epochs, and an AUTO CDC update
+  end to end against a full refresh.
+- **Replay oracle.** **Done**, without touching the existing golden
+  files. A new size, `small-money`, gives each view an exact price, read
+  as `DECIMAL(10, 2)` through a schema hint, and adds the gold view
+  `revenue_per_page` (count, sum and mean of the prices). It has its own
+  small golden file, `bench/replay/testdata/small-money.golden.json`. The
+  other sizes write and check the same bytes as before.
+
+What is still open: the Delta copy is a prototype and not yet wired into
+the engine (G2), so the decimal mapping is ready for it but not yet used
+by a running pipeline.

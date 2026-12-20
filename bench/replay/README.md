@@ -27,7 +27,13 @@ go run ./bench/cmd/replay -size medium -update                  # rewrite the go
 go run ./bench/cmd/replay -size 1g -full                        # the whole input in one load
 go run ./bench/cmd/replay -size 1g -measure                     # what each step and layer allocates
 go run ./bench/cmd/replay -size 1g -input disk                  # input as real files
+go run ./bench/cmd/replay -size small-money                     # with exact DECIMAL prices
 ```
+
+`small-money` is the small size with a decimal measure: every view has an
+exact price, read as `DECIMAL(10, 2)`, and the gold view
+`revenue_per_page` sums and averages it per page. It has a golden file of
+its own; the other sizes are as before.
 
 ## The data
 

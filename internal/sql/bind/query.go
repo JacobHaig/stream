@@ -549,6 +549,11 @@ func (b *binder) readFiles(r *ast.TableFunc) plan.Node {
 		b.fail(r.Pos(), "read_files needs a source factory (bind.Config.Sources)", "")
 		return plan.Union{}
 	}
+	if hints, found := b.fileHints[r]; found {
+		if _, given := opts["schemahints"]; !given {
+			opts["schemahints"] = hints
+		}
+	}
 	name := b.sourceName("_files")
 	src, err := b.cfg.Sources.ReadFiles(name, url, opts)
 	if err != nil {

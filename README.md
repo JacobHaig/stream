@@ -33,6 +33,13 @@ of its type fails the run with "number out of range"; it never wraps
 around and never becomes NULL. This includes BIGINT `+`, `-`, `*`,
 unary minus and `abs`. Write `DOUBLE` for an 8-byte float: bare `FLOAT`
 and `REAL` are refused, because Spark reads them as 4-byte floats.
+A file source reads a `DECIMAL` column from the digits in the file when
+the table declares it and selects it unchanged, or when `schemaHints`
+names it (see below), so 38 digits survive the read.
+`var_pop`, `var_samp` (`variance`), `stddev_pop` and `stddev_samp`
+(`stddev`, `std`) return a `DOUBLE`, as in Spark. They keep exact sums of
+the values and of their squares, so an update or a delete gives what a
+full recompute gives.
 
 ## Quick start
 
@@ -110,8 +117,9 @@ update a supported pipeline already loaded by the service.
 Delta reads start with a snapshot and track added and removed files.
 Use a materialized view for this input. Keep all JSON commits from version
 zero and any files needed by pending updates. This reader cannot start
-from a Delta checkpoint, and it refuses nested types, DECIMAL columns,
-deletion vectors and column mapping. A large overwrite with retractions
+from a Delta checkpoint, and it refuses nested types, deletion vectors and
+column mapping. A Delta `decimal(p,s)` column reads as an exact
+`DECIMAL(p, s)`. A large overwrite with retractions
 must fit in memory. See [the reader limitations](source/delta/delta.go).
 
 Grant server credentials access only to data that pipeline authors may read.
@@ -199,6 +207,13 @@ defaults:
   allows them only during the initial load, and `locked` keeps the
   schema inferred from the sample. A forbidden change fails the epoch
   even in permissive mode.
+- `schemaHints => 'amount DECIMAL(12, 2), id BIGINT'` gives some columns
+  a type instead of the inferred one, as in Spark. A `DECIMAL` column is
+  read from the digits in the file (a JSON number, a JSON string or a CSV
+  cell), so 38 digits stay exact; through a `DOUBLE` only about 15 do.
+  A table that declares a `DECIMAL` column and selects it unchanged from
+  `read_files` (`SELECT *` or `SELECT amount`) gets this hint without
+  asking. A value with more digits than the type allows is a bad record.
 
 The dashboard flags skipped input and read retries on the update page.
 In `/metrics`, filter `stream_source_retries_total` and
@@ -520,7 +535,12 @@ Ctrl-C to stop.
   machine only, and needs no token. To listen on another address
   (`--addr` or `server.address`), set a token in `STREAM_TOKEN`. The API
   and `/metrics` then need `Authorization: Bearer <token>`, and the
-  dashboard asks for the token.
+  dashboard asks for the token. To tell people apart, give each one a
+  token with a name under `server.tokens` (`alice: ${ALICE_TOKEN}`); the
+  `STREAM_TOKEN` token is named `default`. Each run, pause, resume,
+  cancel, full refresh, deploy and settings change records the name of
+  the token used, and the dashboard shows it in the event log and the
+  settings history.
 - **Stop:** Ctrl-C or SIGTERM stops cleanly. Running updates resume from
   their checkpoints at the next start.
 
@@ -540,11 +560,24 @@ stream settings set shop --compute large --trigger every --every 30s
 stream settings set shop --unset parameters.region          # stream.yaml applies to that field again
 stream settings reset shop                      # forget the saved settings
 stream settings export shop                     # the saved settings as stream.yaml keys
+stream settings history shop                    # every saved version: who, when, why
+stream settings diff shop --from 3 --to 5       # what changed between two versions
+stream settings rollback shop --version 3 --reason "bad parameter"   # save version 3 again
 ```
 
-`set` and `reset` need a running server: give `--server 127.0.0.1:8081`
+The server keeps every saved version of a pipeline's settings (the last
+100; `history.settings_versions` changes this), with the name of the token
+that saved it, the time, the reason given with `--reason`, and the
+content hash of the settings it put in effect. `rollback` saves an old
+version again as a new one, with the same checks as `set`. The settings
+page of the dashboard has the same history, with the changes of each
+version and a Roll back button.
+
+`set`, `reset`, `history`, `rollback` and `diff --from --to` need a running server: give `--server 127.0.0.1:8081`
 or set `STREAM_SERVER`, and the token in `STREAM_TOKEN` when the server
-has one. `set` keeps the saved settings it does not change. A change that
+has one. `set` keeps the saved settings it does not change. `set`, `reset`
+and `rollback` send the version they read, so a change that someone else
+saved in between is refused, not overwritten: run the command again. A change that
 a table cannot take without a full refresh is refused until you add
 `--full-refresh`. Without a server, `show`, `diff` and `export` read
 `stream.yaml` and the saved file. To make saved settings permanent, paste

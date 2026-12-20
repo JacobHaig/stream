@@ -40,6 +40,43 @@ func Parse(text string) (whole *big.Int, scale int, err error) {
 	return whole, len(fraction) - exponent, nil
 }
 
+// ParseShort reads the common short form of a decimal number without
+// allocating: an optional sign, then digits with an optional point, and no
+// exponent, with at most 18 digits in all. It returns the number as an
+// Int128 and its scale, and false for any other text, which Parse reads.
+func ParseShort(text string) (number Int128, scale int, short bool) {
+	index, negative := 0, false
+	if index < len(text) && (text[index] == '+' || text[index] == '-') {
+		negative = text[index] == '-'
+		index++
+	}
+	var whole int64
+	digits, point := 0, -1
+	for ; index < len(text); index++ {
+		switch character := text[index]; {
+		case character >= '0' && character <= '9':
+			if digits++; digits > 18 {
+				return Int128{}, 0, false
+			}
+			whole = whole*10 + int64(character-'0')
+		case character == '.' && point < 0:
+			point = digits
+		default:
+			return Int128{}, 0, false
+		}
+	}
+	if digits == 0 {
+		return Int128{}, 0, false
+	}
+	if point >= 0 {
+		scale = digits - point
+	}
+	if negative {
+		whole = -whole
+	}
+	return FromInt64(whole), scale, true
+}
+
 func allDigits(text string) bool {
 	for index := range len(text) {
 		if text[index] < '0' || text[index] > '9' {

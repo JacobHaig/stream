@@ -489,6 +489,9 @@ func (r *Recorder) HandleAt(ev engine.Event, position engine.EventPosition) {
 		if ev.Settings != "" {
 			u.SettingsHash = ev.Settings
 		}
+		if ev.Actor != "" {
+			u.Actor = ev.Actor
+		}
 	case engine.EventFullRefresh:
 		u.FullRefresh = true
 		ur.mark = now
@@ -600,6 +603,7 @@ func (recorder *Recorder) openFrom(pipe *pipeRec, event engine.Event) *updateRec
 	}
 	update := recorder.open(pipe, cause)
 	update.u.Reason, update.u.FullRefresh, update.u.SettingsHash = event.Reason, event.FullRefresh, event.Settings
+	update.u.Actor = event.Actor
 	return update
 }
 
@@ -1177,7 +1181,7 @@ func (r *Recorder) event(p *pipeRec, ur *updateRec, ev engine.Event) {
 	oe := Event{Time: ev.Time.UTC(), Pipeline: ev.Pipeline, UpdateID: ur.u.ID, Type: string(ev.Type), Level: levelOf(ev.Type),
 		Epoch: ev.Epoch, Attempt: ev.Attempt, DurationMS: ev.DurationMS, Table: ev.Table, Source: ev.Source,
 		Decision: string(ev.Decision), Cause: ev.Cause, Changes: ev.Changes, Message: ev.Message,
-		Error: ev.Error, ErrorKind: ev.ErrorKind}
+		Error: ev.Error, ErrorKind: ev.ErrorKind, Actor: ev.Actor}
 	for _, t := range ev.Tables {
 		oe.Rows += int64(t.Rows)
 	}
@@ -1191,13 +1195,21 @@ func (r *Recorder) event(p *pipeRec, ur *updateRec, ev engine.Event) {
 // ServiceEvent records an event of the service itself (update_queued,
 // paused, resumed, update_canceled ...).
 func (r *Recorder) ServiceEvent(pipeline, typ, level, msg string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	oe := Event{Time: r.now().UTC(), Pipeline: pipeline, Type: typ, Level: level, Message: msg}
-	if p, ok := r.pipes[pipeline]; ok && p.cur != nil {
-		oe.UpdateID = p.cur.u.ID
+	r.ActionEvent(pipeline, "", typ, level, msg)
+}
+
+// ActionEvent records an event of the service that someone asked for:
+// actor names who, such as the name of the API token used to pause the
+// pipeline. An empty actor is the service acting on its own, as
+// ServiceEvent records.
+func (recorder *Recorder) ActionEvent(pipeline, actor, kind, level, message string) {
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	event := Event{Time: recorder.now().UTC(), Pipeline: pipeline, Type: kind, Level: level, Message: message, Actor: actor}
+	if pipe, ok := recorder.pipes[pipeline]; ok && pipe.cur != nil {
+		event.UpdateID = pipe.cur.u.ID
 	}
-	r.publish("event", func(seq int64) any { oe.Seq = seq; return oe })
+	recorder.publish("event", func(seq int64) any { event.Seq = seq; return event })
 }
 
 // failureKind is the label for a failure counter: the kind the engine
@@ -1398,21 +1410,32 @@ func (r *Recorder) TableRows(pipeline string) map[string]int64 {
 	return out
 }
 
-// Recent returns the last finished updates of all pipelines, newest first.
-func (r *Recorder) Recent(limit int) []Update {
+// Finished returns the finished updates of all pipelines that ended inside
+// the window, newest first, at most window.Limit of them. more is true when
+// more updates matched than the limit let through.
+func (r *Recorder) Finished(window FinishedWindow) (updates []Update, more bool) {
 	r.mu.Lock()
-	var all []Update
-	for _, p := range r.pipes {
-		for _, u := range p.history {
-			all = append(all, u.Summary())
+	all := []Update{}
+	for _, pipe := range r.pipes {
+		for _, update := range pipe.history {
+			if update.Ended == nil {
+				continue
+			}
+			if !window.Since.IsZero() && update.Ended.Before(window.Since) {
+				continue
+			}
+			if !window.Before.IsZero() && !update.Ended.Before(window.Before) {
+				continue
+			}
+			all = append(all, update.Summary())
 		}
 	}
 	r.mu.Unlock()
-	slices.SortFunc(all, func(a, b Update) int { return b.Ended.Compare(*a.Ended) })
-	if len(all) > limit {
-		all = all[:limit]
+	slices.SortFunc(all, func(first, second Update) int { return second.Ended.Compare(*first.Ended) })
+	if len(all) > window.Limit {
+		return all[:max(window.Limit, 0)], true
 	}
-	return all
+	return all, false
 }
 
 // ---- persistence ----

@@ -27,8 +27,8 @@ import (
 func init() {
 	Register(&Command{
 		Name:    "settings",
-		Summary: "show, compare, change, reset or export the saved settings of a pipeline",
-		Usage:   "stream settings show|diff|set|reset|export PIPELINE [DIR|stream.yaml] [flags]",
+		Summary: "show, compare, change, reset, export or roll back the saved settings of a pipeline",
+		Usage:   "stream settings show|diff|set|reset|export|history|rollback PIPELINE [DIR|stream.yaml] [flags]",
 		Help: `Settings come in layers: stream's defaults, the compute pool, stream.yaml,
 and the settings saved while 'stream serve' runs (from the dashboard, the
 API or this command), in <checkpoints>/_settings/<pipeline>.json. A saved
@@ -46,6 +46,25 @@ Actions
           needs a running server.
   export  print the saved settings as stream.yaml keys, to paste into the
           pipeline's entry. Then run 'stream settings reset PIPELINE'.
+  history every saved version, newest first: who saved it, when, why,
+          and the settings hash. It needs a running server.
+  rollback --version N
+          save the settings of version N again, as a new version. It
+          needs a running server, and takes --dry-run and --full-refresh
+          as set does. Version 0 is no saved settings (stream.yaml).
+
+Comparing two versions
+  diff --from N --to M compares two versions of the history, field by
+  field, in effect and in the saved layer. It needs a running server.
+  Without --from, the version before --to; without --to, the current one.
+  Version 0 is no saved settings (stream.yaml as it is now).
+
+Who and why
+  The server records the name of the token the command sends as the
+  actor of each change. --reason says why, for set, reset and rollback.
+  set, reset and rollback send the version they read in If-Match: if
+  someone else saved a change in between, the server refuses (412) and
+  nothing changes; run the command again.
 
 Where the settings come from
   With --server (or $STREAM_SERVER), the command asks the running server.
@@ -71,6 +90,9 @@ Examples
   stream settings set shop --server 127.0.0.1:8081 --param min_amount=100 --dry-run
   stream settings set shop --trigger every --every 30s --unset parameters.region
   stream settings export shop >> notes.yaml
+  stream settings history shop --server 127.0.0.1:8081
+  stream settings diff shop --server 127.0.0.1:8081 --from 3 --to 5
+  stream settings rollback shop --server 127.0.0.1:8081 --version 3 --reason "bad parameter"
 
 Exit status: 0 on success, 1 on errors (and for diff --exit-code with a
 difference), 2 for a usage error.`,
@@ -81,7 +103,11 @@ difference), 2 for a usage error.`,
 			flags.BoolVar(&options.asJSON, "json", false, "print JSON")
 			flags.BoolVar(&options.dryRun, "dry-run", false, "set and reset: say what would change, and save nothing")
 			flags.BoolVar(&options.fullRefresh, "full-refresh", false, "set and reset: accept a change that rebuilds the pipeline's tables")
-			flags.BoolVar(&options.exitCode, "exit-code", false, "diff: exit 1 when the saved settings differ from stream.yaml")
+			flags.BoolVar(&options.exitCode, "exit-code", false, "diff: exit 1 when the saved settings differ from stream.yaml, or the two versions differ")
+			flags.StringVar(&options.reason, "reason", "", "set, reset and rollback: why, for the settings history (one line)")
+			flags.StringVar(&options.fromVersion, "from", "", "diff: the older `version` of the history to compare (needs --server)")
+			flags.StringVar(&options.toVersion, "to", "", "diff: the newer `version` of the history to compare (needs --server)")
+			flags.StringVar(&options.version, "version", "", "rollback: the `version` of the history to save again")
 			options.change.register(flags)
 			return func(ctx context.Context, env *Env, args []string) error {
 				if len(args) < 2 || len(args) > 3 {
@@ -92,11 +118,20 @@ difference), 2 for a usage error.`,
 				if len(args) == 3 {
 					options.project, options.projectGiven = args[2], true
 				}
-				if !slices.Contains([]string{"show", "diff", "set", "reset", "export"}, action) {
-					return usageError("unknown action %q: want show, diff, set, reset or export", action)
+				if !slices.Contains([]string{"show", "diff", "set", "reset", "export", "history", "rollback"}, action) {
+					return usageError("unknown action %q: want show, diff, set, reset, export, history or rollback", action)
 				}
 				if action != "set" && options.change.given() {
 					return usageError("only set takes the flags that change a setting")
+				}
+				if action != "diff" && (options.fromVersion != "" || options.toVersion != "") {
+					return usageError("only diff takes --from and --to")
+				}
+				if (action == "rollback") != (options.version != "") {
+					return usageError("rollback needs --version N, and only rollback takes it")
+				}
+				if options.reason != "" && !slices.Contains([]string{"set", "reset", "rollback"}, action) {
+					return usageError("only set, reset and rollback take --reason")
 				}
 				return settingsCommand(ctx, env, action, pipeline, options)
 			}
@@ -114,6 +149,13 @@ type settingsOptions struct {
 	fullRefresh  bool
 	exitCode     bool
 	change       settingsChange
+	// reason says why, for the history; from and to are the versions diff
+	// compares, version the one rollback saves again (as text: empty is
+	// not given).
+	reason      string
+	fromVersion string
+	toVersion   string
+	version     string
 }
 
 // settingsDocument is a pipeline's settings, as GET
@@ -139,6 +181,11 @@ type settingsDocument struct {
 		Name string `json:"name"`
 	} `json:"pools,omitempty"`
 	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+	// Version is the version of the saved layer that a change sends back
+	// in If-Match; HistoryVersion its number in the settings history.
+	// Both are the server's only.
+	Version        string `json:"version,omitempty"`
+	HistoryVersion int64  `json:"history_version,omitempty"`
 	// Problems are the reasons the saved settings cannot apply, found
 	// without a server.
 	Problems []string `json:"problems,omitempty"`
@@ -170,6 +217,8 @@ type settingsResult struct {
 	Warnings         []string `json:"warnings"`
 	NeedsFullRefresh bool     `json:"needs_full_refresh"`
 	UpdateID         string   `json:"update_id"`
+	Pending          bool     `json:"pending"`
+	HistoryVersion   int64    `json:"history_version"`
 	Message          string   `json:"message"`
 }
 
@@ -179,10 +228,15 @@ func settingsCommand(ctx context.Context, env *Env, action, pipeline string, opt
 		fmt.Fprintf(env.Stderr, "stream settings: %s is not read: the settings come from the server at %s\n",
 			options.project, strings.TrimSpace(options.server.address))
 	}
-	switch action {
-	case "set", "reset":
+	versions := action == "diff" && (options.fromVersion != "" || options.toVersion != "")
+	switch {
+	case action == "set" || action == "reset" || action == "rollback" || action == "history" || versions:
 		if !remote {
-			return usageError("%s needs a running server: give --server URL or set %s", action, ServerEnv)
+			what := action
+			if versions {
+				what = "diff --from --to"
+			}
+			return usageError("%s needs a running server: give --server URL or set %s", what, ServerEnv)
 		}
 		if action == "set" && !options.change.given() {
 			return usageError("set needs a change, such as --param NAME=VALUE, --compute POOL or --unset FIELD")
@@ -190,6 +244,12 @@ func settingsCommand(ctx context.Context, env *Env, action, pipeline string, opt
 		client, err := options.server.client(defaultServer)
 		if err != nil {
 			return usageError("%v", err)
+		}
+		switch action {
+		case "history":
+			return settingsHistory(ctx, env, client, pipeline, options)
+		case "diff":
+			return diffVersions(ctx, env, client, pipeline, options)
 		}
 		return changeSettings(ctx, env, client, action, pipeline, options)
 	}
@@ -769,12 +829,19 @@ func changeSettings(ctx context.Context, env *Env, client *apiClient, action, pi
 		query.Set("full_refresh", "true")
 	}
 	path := pipelinePath(pipeline, "settings")
-	method, body := http.MethodDelete, []byte(nil)
-	if action == "set" {
-		var current settingsDocument
-		if err := client.getJSON(ctx, path, nil, &current); err != nil {
-			return err
-		}
+	// The version read now goes back in If-Match, so a change someone
+	// else saved in between is not overwritten unseen.
+	var current settingsDocument
+	if err := client.getJSON(ctx, path, nil, &current); err != nil {
+		return err
+	}
+	header := map[string]string{}
+	if current.Version != "" {
+		header["If-Match"] = strconv.Quote(current.Version)
+	}
+	target, method, body := path, http.MethodDelete, []byte(nil)
+	switch action {
+	case "set":
 		next, err := options.change.apply(current.Saved)
 		if err != nil {
 			return usageError("%v", err)
@@ -783,8 +850,20 @@ func changeSettings(ctx context.Context, env *Env, client *apiClient, action, pi
 			return err
 		}
 		method = http.MethodPut
+	case "rollback":
+		version, err := strconv.ParseInt(options.version, 10, 64)
+		if err != nil || version < 0 {
+			return usageError("--version %q: want a version number of the history, such as 3", options.version)
+		}
+		if body, err = json.Marshal(map[string]any{"version": version, "reason": options.reason}); err != nil {
+			return err
+		}
+		target, method = pipelinePath(pipeline, "settings", "rollback"), http.MethodPost
 	}
-	answer, err := client.request(ctx, method, path, query, body)
+	if options.reason != "" && action != "rollback" {
+		query.Set("reason", options.reason)
+	}
+	answer, err := client.requestWith(ctx, method, target, query, body, header)
 	refused := false
 	if err != nil {
 		// A breaking change is refused with the result: print it.
@@ -839,6 +918,9 @@ func printSettingsResult(env *Env, out io.Writer, action string, result *setting
 		yesNo(result.DefinitionChanged), yesNo(result.TriggerChanged), yesNo(result.ComputeChanged))
 	if result.UpdateID != "" {
 		fmt.Fprintf(out, "  queued update       %s\n", result.UpdateID)
+	}
+	if result.HistoryVersion > 0 {
+		fmt.Fprintf(out, "  history version     %d\n", result.HistoryVersion)
 	}
 	if result.ChangesUnknown != "" {
 		fmt.Fprintf(out, "  table changes not known yet: %s\n", result.ChangesUnknown)

@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -39,6 +38,10 @@ func (s *Server) routes() *http.ServeMux {
 	api("GET /api/pipelines/{p}/updates", s.handleUpdates)
 	api("GET /api/pipelines/{p}/settings", s.handleSettingsGet)
 	api("GET /api/pipelines/{p}/settings/records/{hash}", s.handleSettingsRecord)
+	api("GET /api/pipelines/{p}/settings/history", s.handleSettingsHistory)
+	api("GET /api/pipelines/{p}/settings/history/{version}", s.handleSettingsVersion)
+	api("GET /api/pipelines/{p}/settings/diff", s.handleSettingsDiff)
+	mux.Handle("POST /api/pipelines/{p}/settings/rollback", s.guard(http.HandlerFunc(s.handleSettingsRollback), true))
 	mux.Handle("PUT /api/pipelines/{p}/settings", s.guard(http.HandlerFunc(s.handleSettingsPut), true))
 	mux.Handle("DELETE /api/pipelines/{p}/settings", s.guard(http.HandlerFunc(s.handleSettingsDelete), true))
 	api("GET /api/pipelines/{p}/updates/{id}", s.handleUpdate)
@@ -110,11 +113,17 @@ func (s *Server) guard(h http.Handler, control bool) http.Handler {
 		if !s.hostOK(w, r) {
 			return
 		}
-		if s.cfg.token != "" && !s.authorized(r) {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="stream"`)
-			writeError(w, http.StatusUnauthorized, "a bearer token is required")
-			return
+		actor := anonymousActor
+		if s.authEnabled() {
+			name, authenticated := s.authenticate(r)
+			if !authenticated {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="stream"`)
+				writeError(w, http.StatusUnauthorized, "a bearer token is required")
+				return
+			}
+			actor = name
 		}
+		r = withActor(r, actor)
 		if control {
 			if s.readOnly(r) {
 				writeError(w, http.StatusForbidden, "control actions are disabled: the server listens on a non-loopback address without a token")
@@ -170,14 +179,6 @@ func uiETags(fsys fs.FS) map[string]string {
 		return nil
 	})
 	return tags
-}
-
-func (s *Server) authorized(r *http.Request) bool {
-	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok && eventStream(r.URL.Path) {
-		tok, ok = r.URL.Query().Get("token"), true
-	}
-	return ok && subtle.ConstantTimeCompare([]byte(strings.TrimSpace(tok)), []byte(s.cfg.token)) == 1
 }
 
 // eventStream reports whether a path is read with EventSource, which
@@ -360,9 +361,27 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, u)
 }
 
+// handleWorkloads answers what runs now, what comes next and the finished
+// updates of a window: since and before bound when they ended, and limit
+// caps how many come back (20 by default).
 func (s *Server) handleWorkloads(w http.ResponseWriter, r *http.Request) {
+	window := observe.FinishedWindow{}
+	var err error
+	if window.Since, err = timeParam(r, "since"); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if window.Before, err = timeParam(r, "before"); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if window.Limit, err = intParam(r, "limit", 20, maxFinished); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	out := observe.Workloads{Now: time.Now().UTC(), Running: []observe.Workload{}, Queued: []observe.QueuedPipeline{},
-		Waiting: []observe.WaitingPipeline{}, Scheduled: []observe.ScheduledCheck{}, Recent: s.rec.Recent(20)}
+		Waiting: []observe.WaitingPipeline{}, Scheduled: []observe.ScheduledCheck{}}
+	out.Recent, out.RecentMore = s.rec.Finished(window)
 	for _, p := range s.svc.Pipelines() {
 		if u, ok := s.rec.Current(p.Name); ok && u.State == observe.UpdateRunning {
 			flows := u.Flows
@@ -382,23 +401,33 @@ func (s *Server) handleWorkloads(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	slices.SortFunc(out.Scheduled, func(a, b observe.ScheduledCheck) int { return a.NextCheck.Compare(b.NextCheck) })
-	if out.Recent == nil {
-		out.Recent = []observe.Update{}
-	}
 	writeJSON(w, http.StatusOK, out)
 }
 
+// maxFinished is the most finished updates one workloads answer holds.
+const maxFinished = 1000
+
+// timeParam reads a time query parameter, written in RFC 3339 or in unix
+// milliseconds. A missing one is the zero time.
+func timeParam(request *http.Request, name string) (time.Time, error) {
+	text := request.URL.Query().Get(name)
+	if text == "" {
+		return time.Time{}, nil
+	}
+	if millis, err := strconv.ParseInt(text, 10, 64); err == nil {
+		return time.UnixMilli(millis), nil
+	}
+	if parsed, err := time.Parse(time.RFC3339Nano, text); err == nil {
+		return parsed, nil
+	}
+	return time.Time{}, fmt.Errorf("%s must be RFC 3339 or unix milliseconds", name)
+}
+
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
-	var since time.Time
-	if v := r.URL.Query().Get("since"); v != "" {
-		if ms, err := strconv.ParseInt(v, 10, 64); err == nil {
-			since = time.UnixMilli(ms)
-		} else if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
-			since = t
-		} else {
-			writeError(w, http.StatusBadRequest, "since must be RFC 3339 or unix milliseconds")
-			return
-		}
+	since, err := timeParam(r, "since")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	writeJSON(w, http.StatusOK, s.sampler.Snapshot(time.Now(), since))
 }
@@ -443,21 +472,22 @@ func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
 	}
 	res := observe.ControlResult{OK: true, Pipeline: name, Action: action}
 	var err error
+	actor := schedule.By(actorOf(r))
 	switch action {
 	case "run":
-		err = s.svc.RunNow(name)
+		err = s.svc.RunNow(name, actor)
 		res.Message = "queued"
 	case "full-refresh":
-		err = s.svc.FullRefresh(name)
+		err = s.svc.FullRefresh(name, actor)
 		res.Message = "full refresh queued for the pipeline and its downstream pipelines"
 	case "pause":
-		err = s.svc.Pause(name)
+		err = s.svc.Pause(name, actor)
 		res.Message = "paused"
 	case "resume":
-		err = s.svc.Resume(name)
+		err = s.svc.Resume(name, actor)
 		res.Message = "resumed"
 	case "cancel":
-		res.UpdateID, err = s.svc.Cancel(name)
+		res.UpdateID, err = s.svc.Cancel(name, actor)
 		res.Message = "canceled"
 	default:
 		writeError(w, http.StatusNotFound, "unknown action "+strconv.Quote(action)+": want run, full-refresh, pause, resume or cancel")

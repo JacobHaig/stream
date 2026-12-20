@@ -108,7 +108,9 @@ type serverConfig struct {
 	project     string
 	opener      storage.Opener
 	address     string
-	token       string
+	// tokens are the bearer tokens, each with the name events record as
+	// the actor (Token is the one named "default").
+	tokens      []config.NamedToken
 	allowAnon   bool
 	dashboard   bool
 	metrics     bool
@@ -138,6 +140,9 @@ type serverConfig struct {
 	// settingsWait is how long a settings change waits for its pipeline
 	// to be idle before the API answers that it is pending.
 	settingsWait time.Duration
+	// settingsVersions is how many versions of each pipeline's saved
+	// settings the history keeps.
+	settingsVersions int
 }
 
 type pipelineSpec struct {
@@ -183,9 +188,10 @@ func Project(dir string) Option { return func(settings *serverConfig) { settings
 // (127.0.0.1:8081).
 func Address(addr string) Option { return func(c *serverConfig) { c.address = addr } }
 
-// Token sets the bearer token (config's server.auth_token). The default is
-// $STREAM_TOKEN; empty means no token.
-func Token(t string) Option { return func(c *serverConfig) { c.token = t } }
+// Token sets the bearer token named "default" (config's
+// server.auth_token). The default is $STREAM_TOKEN; empty means no such
+// token. NamedToken adds others.
+func Token(token string) Option { return func(cfg *serverConfig) { cfg.setDefaultToken(token) } }
 
 // Opener makes every storage access of the server use open (such as an
 // s3.Opener built from stream.yaml): describing the pipelines, the engine
@@ -262,11 +268,25 @@ func SettingsWait(wait time.Duration) Option {
 	return func(cfg *serverConfig) { cfg.settingsWait = max(wait, 0) }
 }
 
+// SettingsHistory sets how many versions of each pipeline's saved
+// settings the settings history keeps (config's
+// history.settings_versions; default 100; 0 is the default). The oldest
+// go first.
+func SettingsHistory(versions int) Option {
+	return func(cfg *serverConfig) {
+		if versions <= 0 {
+			versions = config.DefaultSettingsVersions
+		}
+		cfg.settingsVersions = versions
+	}
+}
+
 // New returns a server. Errors in the pipelines are reported by Run.
 func New(opts ...Option) *Server {
-	cfg := serverConfig{name: "stream", address: config.DefaultAddress, token: os.Getenv(config.AuthTokenEnv), signals: true,
+	cfg := serverConfig{name: "stream", address: config.DefaultAddress, signals: true,
 		log: slog.Default(), history: config.DefaultMaxUpdates, retention: config.DefaultRetention, interval: 5 * time.Second, keep: 720,
-		settingsWait: 3 * time.Second}
+		settingsWait: 3 * time.Second, settingsVersions: config.DefaultSettingsVersions}
+	cfg.setDefaultToken(os.Getenv(config.AuthTokenEnv))
 	for _, o := range opts {
 		o(&cfg)
 	}
@@ -285,6 +305,10 @@ func New(opts ...Option) *Server {
 	}
 	s := &Server{cfg: cfg, tables: map[string]tableSample{}, settings: cfg.settings, pending: map[string]*pendingChange{},
 		skipped: map[string]string{}, watching: map[string]bool{}}
+	if err := config.CheckTokens(config.Server{Tokens: cfg.tokens}); err != nil {
+		s.addErrs = append(s.addErrs, fmt.Errorf("server: %w", err))
+	}
+	cfg.settings.keep = cfg.settingsVersions
 	s.taps = engine.NewTaps()
 	s.met = observe.NewMetrics()
 	s.rec = observe.NewRecorder(observe.WithMetrics(s.met), observe.Persist(cfg.checkpoints),
@@ -384,7 +408,7 @@ func (s *Server) Run(ctx context.Context) error {
 	hs := &http.Server{Handler: s.handler, ReadHeaderTimeout: 10 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx }}
 	s.cfg.log.Info("server: listening", "address", "http://"+s.addr, "dashboard", s.cfg.dashboard, "metrics", s.cfg.metrics,
-		"auth", s.cfg.token != "")
+		"auth", s.authEnabled())
 
 	httpErr := make(chan error, 1)
 	go func() { httpErr <- hs.Serve(ln) }()
@@ -538,7 +562,7 @@ func (s *Server) info(r *http.Request) observe.ServerInfo {
 	}
 	ready, why := s.svc.Ready()
 	return observe.ServerInfo{Name: s.cfg.name, Version: s.cfg.version, Now: time.Now().UTC(), StartedAt: started.UTC(),
-		Address: addr, ReadOnly: s.readOnly(r), Auth: s.cfg.token != "", Checkpoints: s.cfg.checkpoints,
+		Address: addr, ReadOnly: s.readOnly(r), Auth: s.authEnabled(), Checkpoints: s.cfg.checkpoints,
 		GoVersion: runtime.Version(), Pipelines: len(s.svc.Names()), Ready: ready, NotReady: why}
 }
 
@@ -563,7 +587,7 @@ func (s *Server) loopback() bool {
 // readOnly reports whether control actions are refused for r: the server
 // listens beyond loopback and has no token.
 func (s *Server) readOnly(*http.Request) bool {
-	return s.cfg.token == "" && !s.cfg.allowAnon && !s.loopback()
+	return !s.authEnabled() && !s.cfg.allowAnon && !s.loopback()
 }
 
 // loopbackHost reports whether a Host header names a loopback host.

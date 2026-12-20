@@ -1,6 +1,6 @@
 // Shared UI pieces used by several pages.
 
-import { h, s, clear, esc, fmtNum, fmtDur, fmtAgo, fmtTime, fmtBytes, fmtPct, fmtIn, stateClass, typeFamily, label, DECISION_LABEL, CAUSE_LABEL, KIND_LABEL, ORIGIN_LABEL, plural } from './util.js';
+import { h, s, clear, esc, fmtNum, fmtDur, fmtAgo, fmtTime, fmtBytes, fmtPct, fmtIn, stateClass, typeFamily, label, DECISION_LABEL, CAUSE_LABEL, KIND_LABEL, ORIGIN_LABEL, plural, pipelineHref, tableHref, updateHref } from './util.js';
 import { tip } from './charts.js';
 import * as api from './api.js';
 
@@ -122,6 +122,49 @@ export function tabs(list, current, onChange) {
     });
   });
   return strip;
+}
+
+// linkTabs is a tab strip whose tabs are links, for a tab that is part of
+// the address: the back button and a shared link open the same tab. It
+// follows the ARIA tabs pattern with manual activation: the arrow keys,
+// Home and End move the focus, and Enter, Space or a click opens the tab.
+// The page calls select when the address changes; the strip stays in place,
+// so the focus stays on the tab.
+export function linkTabs(list, current, { hrefOf, panel, label }) {
+  const strip = h('div', { class: 'tabs', role: 'tablist', 'aria-label': label });
+  const items = list.map((item, index) => {
+    const tab = h('a', {
+      role: 'tab', id: panel.id + '-' + item.id, href: hrefOf(item.id), 'aria-controls': panel.id, 'data-tab': item.id,
+      onkeydown: (event) => {
+        if (event.key === ' ') { event.preventDefault(); tab.click(); return; }
+        const next = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: list.length - 1 }[event.key];
+        if (next == null) return;
+        event.preventDefault();
+        items[(next + list.length) % list.length].focus();
+      },
+    }, item.label, h('span', { class: 'count', hidden: true }));
+    return tab;
+  });
+  strip.append(...items);
+  panel.setAttribute('role', 'tabpanel');
+  function select(id) {
+    for (const tab of items) {
+      const on = tab.dataset.tab === id;
+      tab.classList.toggle('on', on);
+      tab.setAttribute('aria-selected', String(on));
+      tab.tabIndex = on ? 0 : -1;
+      if (on) panel.setAttribute('aria-labelledby', tab.id);
+    }
+  }
+  // count shows a number beside a tab's name; null hides it.
+  function count(id, value) {
+    const badge = items.find((tab) => tab.dataset.tab === id)?.querySelector('.count');
+    if (!badge) return;
+    badge.hidden = value == null;
+    badge.textContent = value == null ? '' : String(value);
+  }
+  select(current);
+  return { el: strip, select, count };
 }
 
 // segmented is a row of options where exactly one is on. Each option is
@@ -520,12 +563,12 @@ export function controls(p, after) {
   ];
 }
 
-export function updateLink(p, id, text) { return h('a', { href: `#/update/${encodeURIComponent(p)}/${encodeURIComponent(id)}` }, text ?? `#${id}`); }
-export function tableLink(p, t, text) { return h('a', { href: `#/table/${encodeURIComponent(p)}/${encodeURIComponent(t)}` }, text ?? t); }
+export function updateLink(pipeline, id, text) { return h('a', { href: updateHref(pipeline, id) }, text ?? `#${id}`); }
+export function tableLink(pipeline, table, text) { return h('a', { href: tableHref(pipeline, table) }, text ?? table); }
 // A pipeline link carries the pipeline icon, so a pipeline name never reads
 // like a table name or plain text.
 export function pipelineLink(pipeline, text) {
-  return h('a', { class: 'level-link', href: `#/pipeline/${encodeURIComponent(pipeline)}` }, levelIcon('pipeline'), text ?? pipeline);
+  return h('a', { class: 'level-link', href: pipelineHref(pipeline) }, levelIcon('pipeline'), text ?? pipeline);
 }
 
 // ---- levels -------------------------------------------------------------------------

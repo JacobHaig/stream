@@ -2,6 +2,7 @@ package plan
 
 import (
 	"fmt"
+	"math"
 	"math/big"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
@@ -33,8 +34,13 @@ type aggSlot struct {
 	Floats   *dataflow.FloatSum   // exact sum of the Float values; nil before the first
 	NF       int64                // number of Float values in the sum
 	Decimals *dataflow.DecimalSum // exact sum of the unscaled Decimal values; nil before the first
-	Vals     []row.Value          // sorted distinct values (min, max, DISTINCT)
-	Cnts     []int64              // weight of each value in Vals
+	// The exact sums of the squares, for a variance: of the Int values and
+	// the unscaled Decimal values in Squares, of the Float values in
+	// FloatSquares. Each is nil before the first.
+	Squares      *dataflow.SquareSum
+	FloatSquares *dataflow.FloatSum
+	Vals         []row.Value // sorted distinct values (min, max, DISTINCT)
+	Cnts         []int64     // weight of each value in Vals
 }
 
 // addVal changes the weight of v by w in the sorted multiset.
@@ -124,9 +130,116 @@ func addToAcc(specs []aggSpec, acc *aggAcc, r row.Row, w int64) *aggAcc {
 			if v := sp.args[0](r); !v.IsNull() {
 				s.addVal(v, w)
 			}
+		case AggVarPop, AggVarSamp, AggStddevPop, AggStddevSamp:
+			value := sp.args[0](r)
+			if value.IsNull() {
+				continue
+			}
+			if sp.distinct {
+				s.addVal(value, w)
+				continue
+			}
+			s.addMoments(value, w, sp.argument)
 		}
 	}
 	return acc
+}
+
+// addMoments adds value to the count, the sum and the sum of squares,
+// weight times, for a variance. A decimal argument is added as its
+// unscaled number at the scale of the argument's type.
+func (slot *aggSlot) addMoments(value row.Value, weight int64, argument exprType) {
+	if argument.kind == row.KindDecimal {
+		number, from, isNumber := unscaledOf(value)
+		if !isNumber {
+			return
+		}
+		if from != argument.decimal.scale {
+			number, _ = decimal.Rescale(number, from, argument.decimal.scale)
+		}
+		slot.N += weight
+		if slot.Decimals == nil {
+			slot.Decimals, slot.Squares = &dataflow.DecimalSum{}, &dataflow.SquareSum{}
+		}
+		slot.Decimals.Add(number.High, number.Low, weight)
+		slot.Squares.Add(number.High, number.Low, weight)
+		return
+	}
+	switch value.Kind() {
+	case row.KindInt:
+		slot.N += weight
+		if slot.Squares == nil {
+			slot.Squares = &dataflow.SquareSum{}
+		}
+		slot.Integers.Add(value.Int(), weight)
+		slot.Squares.Add(value.Int()>>63, uint64(value.Int()), weight)
+	case row.KindFloat:
+		slot.N += weight
+		if slot.Floats == nil {
+			slot.Floats, slot.FloatSquares = &dataflow.FloatSum{}, &dataflow.FloatSum{}
+		}
+		slot.Floats.Add(value.Float(), weight)
+		slot.FloatSquares.AddSquare(value.Float(), weight)
+	}
+}
+
+// spreadValue returns a variance or a standard deviation of a group, as a
+// DOUBLE. It is worked out exactly from the count, the sum and the sum of
+// squares, and rounded once: n × Σx² − (Σx)² is never below zero, and
+// does not lose the digits that a running mean would. A sample needs two
+// values; with fewer it is NULL, as in Spark.
+func spreadValue(spec *aggSpec, slot *aggSlot) row.Value {
+	if spec.distinct {
+		var once aggSlot
+		for place, value := range slot.Vals {
+			if slot.Cnts[place] > 0 {
+				once.addMoments(value, 1, spec.argument)
+			}
+		}
+		slot = &once
+	}
+	sample := spec.fn == AggVarSamp || spec.fn == AggStddevSamp
+	if slot.N <= 0 || sample && slot.N < 2 {
+		return vNull
+	}
+	var values, squares *big.Rat
+	if spec.argument.kind == row.KindDecimal {
+		scale := spec.argument.decimal.scale
+		values = new(big.Rat).SetFrac(slot.Decimals.Big(), decimalPower(scale))
+		squares = new(big.Rat).SetFrac(slot.Squares.Big(), decimalPower(2*scale))
+	} else {
+		var finite, squaresFinite bool
+		values, finite = slot.Floats.Exact()
+		squares, squaresFinite = slot.FloatSquares.Exact()
+		if !finite || !squaresFinite {
+			return row.Float(math.NaN()) // as Spark gives for an infinity
+		}
+		values.Add(values, new(big.Rat).SetInt(slot.Integers.Big()))
+		squares.Add(squares, new(big.Rat).SetInt(slot.Squares.Big()))
+	}
+	count := new(big.Rat).SetInt64(slot.N)
+	// (n × Σx² − (Σx)²) / (n × n) or / (n × (n − 1)).
+	spread := new(big.Rat).Mul(count, squares)
+	spread.Sub(spread, new(big.Rat).Mul(values, values))
+	divisor := new(big.Rat).Mul(count, count)
+	if sample {
+		divisor.Mul(count, new(big.Rat).SetInt64(slot.N-1))
+	}
+	spread.Quo(spread, divisor)
+	if spec.fn == AggVarPop || spec.fn == AggVarSamp {
+		variance, _ := spread.Float64()
+		return row.Float(variance)
+	}
+	// The square root to 256 bits, then rounded to 53: it is wrong in the
+	// last place only if those 256 bits lie within 2^-200 of a midpoint.
+	root := new(big.Float).SetPrec(256).SetRat(spread)
+	deviation, _ := root.Sqrt(root).Float64()
+	return row.Float(deviation)
+}
+
+// decimalPower returns 10^exponent as a new big.Int.
+func decimalPower(exponent int) *big.Int {
+	return new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(exponent)), nil)
 }
 
 // addNumber adds v to the sum w times. A decimal is added at scale, the
@@ -179,6 +292,8 @@ func slotValue(sp *aggSpec, s *aggSlot) (row.Value, error) {
 			}
 		}
 		return vNull, nil
+	case AggVarPop, AggVarSamp, AggStddevPop, AggStddevSamp:
+		return spreadValue(sp, s), nil
 	}
 	// sum and avg
 	if sp.distinct {
@@ -218,7 +333,7 @@ func slotValue(sp *aggSpec, s *aggSlot) (row.Value, error) {
 func sumsFormat(specs []aggSpec) byte {
 	format := byte(0)
 	for index := range specs {
-		if specs[index].fn == AggSum || specs[index].fn == AggAvg {
+		if specs[index].fn == AggSum || specs[index].fn == AggAvg || specs[index].fn.isSpread() {
 			if specs[index].argument.kind == row.KindDecimal {
 				return dataflow.DecimalSums
 			}
@@ -277,6 +392,8 @@ func aggType(f AggFunc, argument exprType) exprType {
 	switch f {
 	case AggCount, AggCountIf:
 		return exprType{kind: row.KindInt}
+	case AggVarPop, AggVarSamp, AggStddevPop, AggStddevSamp:
+		return exprType{kind: row.KindFloat} // as in Spark, for every argument
 	case AggAvg:
 		if argument.kind == row.KindDecimal {
 			return exprType{kind: row.KindDecimal, decimal: avgType(argument.decimal)}

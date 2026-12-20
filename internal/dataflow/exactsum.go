@@ -414,7 +414,9 @@ func (sum *FloatSum) GobDecode(encoded []byte) error {
 		numbers[index], rest = number, rest[size:]
 	}
 	// Far more than any sum has, and far less than would hurt to shift by.
-	const limit = 1 << 12
+	// A sum of squares (AddSquare) reaches from 2^-2148 to 2^2048, times
+	// the rows: about 4,300 bits.
+	const limit = 1 << 13
 	if numbers[0] < -limit || numbers[0] > limit || len(rest) > limit/8 {
 		return fmt.Errorf("%w: float sum out of range", errState)
 	}
@@ -457,4 +459,112 @@ func (sum *DecimalSum) Big() *big.Int {
 	total.Add(total, sum.Middle.wide())
 	total.Lsh(total, 32)
 	return total.Add(total, sum.Low.wide())
+}
+
+// Big returns the sum as a new big.Int.
+func (sum IntegerSum) Big() *big.Int { return sum.wide() }
+
+// AddSquare adds the square of value weight times, exactly. The square of
+// NaN is NaN, and that of an infinity is +Inf.
+func (sum *FloatSum) AddSquare(value float64, weight int64) {
+	switch {
+	case math.IsNaN(value):
+		sum.addSpecial(value, weight)
+		return
+	case math.IsInf(value, 0):
+		sum.addSpecial(math.Inf(1), weight)
+		return
+	case value == 0 || weight == 0:
+		return
+	}
+	whole, exp := math.Frexp(math.Abs(value))
+	// whole is in [0.5, 1): 53 bits above the point hold it.
+	mantissa := uint64(math.Ldexp(whole, 53))
+	exp -= 53
+	high, low := bits.Mul64(mantissa, mantissa)
+	// The square has up to 106 bits. Each half of 53 bits, times a weight
+	// of up to 63 bits, fits an IntegerSum.
+	const half = 53
+	top := high<<(64-half) | low>>half
+	bottom := low & (1<<half - 1)
+	var part IntegerSum
+	part.Add(int64(top), weight)
+	sum.add(part, 2*exp+half)
+	part = IntegerSum{}
+	part.Add(int64(bottom), weight)
+	sum.add(part, 2*exp)
+}
+
+// Exact returns the sum as an exact fraction, and false when a value in
+// it is NaN or an infinity. A nil sum is zero.
+func (sum *FloatSum) Exact() (*big.Rat, bool) {
+	if sum == nil {
+		return new(big.Rat), true
+	}
+	if sum.special != nil {
+		return nil, false
+	}
+	whole := sum.big
+	if whole == nil {
+		whole = sum.narrow.wide()
+	}
+	value := new(big.Rat).SetInt(whole)
+	power := new(big.Int).Lsh(big.NewInt(1), uint(max(sum.exp, -sum.exp)))
+	if sum.exp >= 0 {
+		return value.Mul(value, new(big.Rat).SetInt(power)), true
+	}
+	return value.Quo(value, new(big.Rat).SetInt(power)), true
+}
+
+// SquareSum is an exact sum of the squares of 128-bit integers: of
+// integers, or of the unscaled numbers of decimals of one scale. A square
+// has up to 254 bits. It is added in eight parts of 32 bits, each into an
+// IntegerSum of its own, which is exact for up to 2^63 rows, so taking a
+// square out undoes adding it. Its fields are exported only so that
+// encoding/gob can save it.
+type SquareSum struct {
+	Parts [8]IntegerSum
+}
+
+// Add adds the square of the number high × 2^64 + low weight times. A
+// negative weight takes it out.
+func (sum *SquareSum) Add(high int64, low uint64, weight int64) {
+	if high < 0 {
+		var borrow uint64
+		low, borrow = bits.Sub64(0, low, 0)
+		high = -high - int64(borrow)
+	}
+	upper := uint64(high)
+	// (upper × 2^64 + low)^2 in four words, the lowest first.
+	var words [4]uint64
+	var carry uint64
+	words[1], words[0] = bits.Mul64(low, low)
+	crossHigh, crossLow := bits.Mul64(upper, low)
+	// Twice the cross product, at 2^64.
+	crossTop := crossHigh >> 63
+	crossHigh, crossLow = crossHigh<<1|crossLow>>63, crossLow<<1
+	words[1], carry = bits.Add64(words[1], crossLow, 0)
+	words[2], carry = bits.Add64(crossHigh, 0, carry)
+	words[3] = crossTop + carry
+	squareHigh, squareLow := bits.Mul64(upper, upper)
+	words[2], carry = bits.Add64(words[2], squareLow, 0)
+	words[3] += squareHigh + carry
+	for index := range sum.Parts {
+		if part := words[index/2] >> (32 * (index % 2)) & (1<<32 - 1); part != 0 {
+			sum.Parts[index].Add(int64(part), weight)
+		}
+	}
+}
+
+// Big returns the sum as a new big.Int. A nil sum is zero.
+func (sum *SquareSum) Big() *big.Int {
+	total := new(big.Int)
+	if sum == nil {
+		return total
+	}
+	for index := len(sum.Parts) - 1; index >= 0; index-- {
+		total.Lsh(total, 32)
+		total.Add(total, sum.Parts[index].wide())
+	}
+	return total
 }

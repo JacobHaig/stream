@@ -237,3 +237,31 @@ func TestFloatConversions(t *testing.T) {
 		}
 	}
 }
+
+// TestParseShortAgreesWithParse: the short form gives what Parse gives for
+// every text it takes, and leaves the rest to Parse.
+func TestParseShortAgreesWithParse(t *testing.T) {
+	random := rand.New(rand.NewPCG(5, 8))
+	pieces := []string{"", "-", "+", "0", "7", "9", "12", ".", "999999999", "000", "e3", "x"}
+	texts := []string{"999999999999999999", "-999999999999999999", "9999999999999999999", "1.", ".5", "-.5", "+", "-", "."}
+	for range 20000 {
+		var text string
+		for range 1 + random.IntN(5) {
+			text += pieces[random.IntN(len(pieces))]
+		}
+		texts = append(texts, text)
+	}
+	for _, text := range texts {
+		number, scale, short := ParseShort(text)
+		whole, wantScale, err := Parse(text)
+		if !short {
+			continue
+		}
+		if err != nil || whole.Cmp(number.Big()) != 0 || scale != wantScale {
+			t.Fatalf("ParseShort(%q) = %s at scale %d; Parse gives %v at scale %d, %v", text, String(number, 0), scale, whole, wantScale, err)
+		}
+	}
+	if _, _, short := ParseShort("9999999999999999999"); short {
+		t.Error("ParseShort took 19 digits")
+	}
+}

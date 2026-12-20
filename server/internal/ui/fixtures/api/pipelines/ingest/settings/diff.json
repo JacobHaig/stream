@@ -1,0 +1,11 @@
+{
+ "pipeline": "ingest",
+ "from": 2,
+ "to": 3,
+ "saved": [
+  {"field": "on_violation", "to": "drop"}
+ ],
+ "effective": [
+  {"field": "on_violation", "from": "warn", "to": "drop"}
+ ]
+}

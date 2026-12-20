@@ -1,0 +1,20 @@
+{
+ "kind": "table",
+ "schema": "ingest",
+ "name": "events_clean",
+ "column": "user_id",
+ "columns": [
+  {
+   "kind": "table",
+   "schema": "analytics",
+   "name": "page_views",
+   "column": "user_id"
+  },
+  {
+   "kind": "table",
+   "schema": "analytics",
+   "name": "top_users",
+   "column": "user_id"
+  }
+ ]
+}

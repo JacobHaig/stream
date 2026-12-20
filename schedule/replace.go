@@ -83,7 +83,7 @@ func (service *Service) Replace(ctx context.Context, name string, prepare func()
 	if options.reason != "" {
 		reason = options.reason
 	}
-	return service.queueReserved(target, reason, options.fullRefresh), nil
+	return service.queueReserved(target, reason, options.fullRefresh, options.actor), nil
 }
 
 // swapped is a definition the engine runs now, with the graph checked for
@@ -170,8 +170,8 @@ func (service *Service) swapReserved(ctx context.Context, target *pipe, definiti
 // queueReserved queues the manual update that applies a new definition on
 // the reserved target (with Service.mu held) and returns its id. A full
 // refresh cascades downstream as FullRefresh does.
-func (service *Service) queueReserved(target *pipe, reason string, fullRefresh bool) int64 {
-	req := &request{cause: observe.CauseManual, reason: reason, since: time.Now()}
+func (service *Service) queueReserved(target *pipe, reason string, fullRefresh bool, actor string) int64 {
+	req := &request{cause: observe.CauseManual, reason: reason, since: time.Now(), actor: actor}
 	if fullRefresh {
 		req.cause, req.fullRefresh = observe.CauseFullRefresh, true
 	}
@@ -203,6 +203,13 @@ type ReplaceOption func(*replaceOptions)
 type replaceOptions struct {
 	fullRefresh bool
 	reason      string
+	actor       string
+}
+
+// ReplacedBy names who asked for the replacement, such as the name of the
+// API token used to deploy. The update Replace queues records it.
+func ReplacedBy(actor string) ReplaceOption {
+	return func(options *replaceOptions) { options.actor = actor }
 }
 
 // RefreshAfterReplace makes the update that Replace queues a full refresh.

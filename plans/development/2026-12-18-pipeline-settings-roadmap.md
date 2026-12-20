@@ -19,25 +19,31 @@ Three tracks share this roadmap: pipeline settings (sections 1 to 5), the
 features taken from peer projects (section 8) and the dashboard's
 information architecture (section 9).
 
+Everything below marked "On main" merged on 2026-12-19 (PRs #9, #11 to
+#21). Wave 2 streams are listed with their branch; each opens its own PR.
+
 | Item | Status | Where |
 | --- | --- | --- |
-| Settings, `{{name}}` parameters, one-off runs, compute pools | Done | PR #9 (`JacobHaig/Features`) |
-| B1: a one-off run's definition outlives its update | Fixed | `JacobHaig/Features` |
-| B2: the dry run does not plan the way back | Fixed | `JacobHaig/Features` |
-| S6: a parameter name no SQL uses is accepted | Fixed | `JacobHaig/Features` |
-| S1: save order, crash safety, a bad saved file stops the server | Fixed | `feat/settings-hardening` |
-| S2: a failed swap restores the adjusted trigger | Fixed | `feat/settings-hardening` |
-| S3: a busy or continuous pipeline refuses a change (409) | Fixed: the change waits for the idle point | `feat/settings-hardening` |
-| S5: no version check on PUT and DELETE | Fixed: `If-Match`, 412 | `feat/settings-hardening` |
-| Settings fixtures, a fixture of a one-off run | Done | `feat/settings-hardening` |
-| Effective-settings record and hash per update | Done | `feat/settings-hardening` |
-| L1, L2, L3 | Fixed | `feat/settings-hardening` |
-| S4: parameters pasted as text | Open | Phase 1, item 1 |
-| Protect a table from a full refresh (`pipelines.reset.allowed`) | Done | `feat/peer-features`, stacked on PR #9 |
-| Operator state and unbounded-state warnings in `stream validate` | Done | `feat/peer-features` |
-| `stream render` | Done | `feat/peer-features` |
-| Dashboard levels, Overview, pipeline graph, nested routes, editor role | Proposed | Section 9 |
-| The check script times out on the engine suite | Fixed | `scripts/check.sh` |
+| Settings, `{{name}}` parameters, one-off runs, compute pools | On main | #9 |
+| B1, B2, S6 | On main | #9 |
+| S1, S2, S3, S5, L1, L2, L3, settings fixtures, settings record per update | On main | #21 |
+| Protected tables, operator-state warnings, `stream render` | On main | #11 |
+| Exact integer maths and `DECIMAL(p, s)` (direction review blockers 1 and 2) | On main; ADR-0026 is Proposed | #14 |
+| Dashboard levels and the Overview (IA phases 1 and 2) | On main | #15, #18 |
+| Pipeline and table graph styles, `table_kinds` (IA phases 3 and 4, G3) | On main | #12 |
+| The editor's role and discovery (IA phase 6, G4) | On main | #13 |
+| `stream settings`, `stream support-bundle`, `stream mcp` | On main | #16, #17, #19 |
+| The check script's engine timeout; a steady epochs timing test | On main | #20 |
+| S4: typed parameters; secret references; JSON Schema (Phase 1 items 1, 4, 6) | In progress | `feat/typed-parameters` |
+| Settings history, diff, rollback; named tokens and actors (Phase 1 items 2, 3); `stream settings history`, `diff --from --to`, `rollback`, `If-Match` on `set` and `reset` | Done, in review | `feat/settings-history`, PR #24 |
+| Timeouts, retry policy, webhooks, pool priority and visibility, maintenance windows (Phase 2) | In progress | `feat/ops-policies` |
+| Nested routes, pipeline tabs, G1, G2 (IA phase 5) | In progress | `feat/ui-routes` |
+| The editor opens every example's SQL | In progress | `feat/editor-sql` |
+| DECIMAL in Delta, exact JSON and CSV decimals, exact VAR and STDDEV | In progress | `feat/decimal-followups` |
+| State bounds: watermarks and state TTL (direction review blocker 7) | In progress | `feat/state-bounds` |
+| Backfills over parameter values (Phase 2 item 4) | Open | needs a design for one source per folder |
+| Environments, drift, roles, run-as (Phase 3) | Open | |
+| Compute on separate machines (Phase 4) | Open | with M8, M9 |
 
 ### What B1 and B2 now do
 
@@ -78,7 +84,7 @@ expectations. "Have" means the first change gives it.
 | Typed parameters, safe in SQL | Databricks named parameter markers, dbt typed vars | Missing: values are pasted as text |
 | Secrets that never show in the UI or logs | Databricks secret scopes, Airflow connections | Missing |
 | Each run records the exact settings it used | Dagster run config, Airflow `conf` on the DAG run | Have: a content hash per update, and its record |
-| Who changed what, and when; roll back | Databricks pipeline event log, Git history | Partly: an event says what changed, not who; no history |
+| Who changed what, and when; roll back | Databricks pipeline event log, Git history | Have: every version with its actor and reason, diffs, rollback |
 | Two editors cannot overwrite each other silently | ETags on every config API | Have: `If-Match` on the settings |
 | Environments (dev, staging, prod) | Databricks Asset Bundle targets, dbt targets | Missing |
 | Settings as code: export to the repo, review in a PR | Bundles, dbt, Dagster definitions | Missing: saved settings stay outside the repo |
@@ -175,9 +181,12 @@ B1, B2 and S6 are fixed (section 0). Items 1 to 3 are done on
    parameters, because a typed placeholder parses.
 2. **History** (rule 3; `If-Match` is done in Phase 0): a
    `GET .../settings/history`, a diff between any two versions, and a
-   one-click rollback in the UI.
+   one-click rollback in the UI. Done: each version keeps who, when,
+   why, the version before and the content hash;
+   `history.settings_versions` bounds it.
 3. **Actor identity in events.** Tokens get a name, and every change and
-   run records it.
+   run records it. Done: `server.tokens` names tokens (`auth_token` is
+   `default`), and events, updates and the settings history record it.
 4. **Secret references**: `{{secret:name}}` resolved from environment
    variables or a secret file at run time, masked everywhere, and refused
    in the saved layer as a plain value.

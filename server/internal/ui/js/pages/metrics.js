@@ -1,6 +1,6 @@
 // #/metrics — resource use, state size, table growth, sources, updates.
 
-import { h, fill, fmtNum, fmtBytes, fmtDur, toMs, now, clear, esc, stateClass, plural, countUnit } from '../util.js';
+import { h, fill, fmtNum, fmtBytes, fmtDur, toMs, now, clear, esc, stateClass, plural, countUnit, updateHref, tableHref } from '../util.js';
 import * as api from '../api.js';
 import { lineChart, barChart, color } from '../charts.js';
 import { kpi, card, sectionMenu, segmented, table, eyebrow } from '../components.js';
@@ -126,7 +126,7 @@ export async function mount(ctx) {
           xLabel: (i) => pipes[i], height: 170, legend: [{ name: 'Completed', color: 'var(--status-ok-solid)' }, { name: 'Failed', color: 'var(--status-error-solid)' }, { name: 'Canceled', color: 'var(--status-blocked-solid)' }],
         }), { hint: 'in range' }),
         card('Recomputes and schema changes', table([
-          { label: 'Update', render: (u) => h('a', { href: `#/update/${encodeURIComponent(u.pipeline)}/${encodeURIComponent(u.id)}` }, `${u.pipeline} #${u.id}`) },
+          { label: 'Update', render: (u) => h('a', { href: updateHref(u.pipeline, u.id) }, `${u.pipeline} #${u.id}`) },
           { label: 'What', render: (u) => h('div', null, u.recomputed.length ? h('div', { style: { color: u.full_refresh ? 'var(--kind-sink)' : 'var(--status-recompute-fg)' } }, (u.full_refresh ? 'full refresh of ' : 'recomputed ') + u.recomputed.join(', ')) : null, u.schema_changes.map((c) => h('div', { class: 'schema-change' }, c))) },
         ], upd.filter((u) => u.recomputed.length || u.schema_changes.length).reverse(), { compact: true, empty: 'None in this range.' }), { flush: true, hint: plural(recomputes.length, 'recompute') }),
         card('Expectations', expTot.p + expTot.f === 0
@@ -141,7 +141,7 @@ export async function mount(ctx) {
       h('div', { class: 'grid g2' },
         chart('Table size over time', lineChart({ series: topTables.map((t, i) => ({ name: `${t.pipeline}.${t.table}`, color: color(i), points: t.points.map((p) => [toMs(p.t), p.bytes]) })), yFormat: fmtBytes, xDomain }), 'largest tables'),
         card('All tables', table([
-          { label: 'Table', render: (t) => h('a', { class: 'name', href: `#/table/${encodeURIComponent(t.pipeline)}/${encodeURIComponent(t.table)}` }, `${t.pipeline}.${t.table}`) },
+          { label: 'Table', render: (t) => h('a', { class: 'name', href: tableHref(t.pipeline, t.table) }, `${t.pipeline}.${t.table}`) },
           { label: 'Rows', num: true, render: (t) => fmtNum(t.rows) },
           { label: 'Size', num: true, render: (t) => fmtBytes(t.bytes) },
           { label: 'Files', num: true, render: (t) => fmtNum(t.files) },

@@ -28,7 +28,8 @@
    "backlog_unit": "files",
    "poll_ms": 73,
    "offset": "raw/invoices/2026-12-07/part-00114.json",
-   "backlog_bytes": 337477
+   "backlog_bytes": 337477,
+   "error": "list s3://lake/shop/raw/invoices/: AccessDenied: the role cannot list this prefix"
   }
  ],
  "backlog": 7,

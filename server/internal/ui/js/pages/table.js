@@ -1,46 +1,44 @@
-// #/table/PIPELINE/TABLE — a table: size and growth, schema and its history,
+// #/pipelines/PIPELINE/tables/TABLE — a table: size and growth, schema and its history,
 // versions, expectations over time, recompute decisions, plan, preview.
+// ?column=NAME opens the column panel beside the Schema tab: the column's
+// type and where its values come from and go to.
 
-import { h, fill, fmtNum, fmtBytes, fmtTime, fmtAgo, toMs, esc, clear, sum, plural, KIND_LABEL } from '../util.js';
+import { h, fill, fmtNum, fmtBytes, fmtTime, fmtAgo, toMs, esc, clear, sum, plural, KIND_LABEL, pipelineHref, tableHref, updateHref } from '../util.js';
 import * as api from '../api.js';
 import { lineChart, barChart, meter } from '../charts.js';
 import { renderDAG, framePipelines } from '../dag.js';
 import { kpi, card, table, tabs, decisionBadge, layerChip, kindChip, pipelineLink, eyebrow, updateLink, codeBlock, operatorList } from '../components.js';
 import { liveReloader } from './live.js';
 
-async function resolve(args) {
-  if (args.pipeline) return [args.pipeline, args.table];
-  if (args.table.includes('.')) { const i = args.table.indexOf('.'); return [args.table.slice(0, i), args.table.slice(i + 1)]; }
-  const { pipelines } = await api.pipelines();
-  for (const p of pipelines) {
-    const d = await api.pipeline(p.name);
-    if (d.graph.nodes.some((n) => n.name === args.table && !['source', 'external'].includes(n.kind))) return [p.name, args.table];
-  }
-  throw new Error(`table ${args.table} was not found`);
-}
-
 export async function mount(ctx) {
-  const [pname, tname] = await resolve(ctx.args);
-  ctx.setCrumbs([{ label: 'Pipelines', href: '#/pipelines' }, { label: pname, href: '#/pipeline/' + encodeURIComponent(pname), level: 'pipeline' }, { label: tname, level: 'table' }]);
+  const { pipeline: pname, table: tname } = ctx.args;
+  ctx.setCrumbs([{ label: 'Pipelines', href: '#/pipelines' }, { label: pname, href: pipelineHref(pname), level: 'pipeline' }, { label: tname, level: 'table' }]);
   const el = h('div');
   let tab = ctx.query.get('tab') || 'overview';
+  let column = ctx.query.get('column') || '';
+  if (column) tab = 'schema';
   let previewData = null;
+  let shown = null; // the table detail on screen
+  // The column panel's lineage, read once per column.
+  const lineage = new Map();
 
   let pdet = null, links = [];
   async function load() {
     const [t, p, all] = await Promise.all([api.table(pname, tname), api.pipeline(pname).catch(() => null), api.pipelines().catch(() => ({ links: [] }))]);
     pdet = p; links = all.links || [];
+    shown = t;
     paint(t);
   }
 
   const setTab = (t, data) => {
     tab = t;
-    const q = new URLSearchParams(ctx.query); q.set('tab', t); ctx.setQuery(q);
+    if (t !== 'schema') column = '';
+    const q = new URLSearchParams(); q.set('tab', t); if (column) q.set('column', column); ctx.setQuery(q);
     paint(data);
     el.querySelector('.tabs .on')?.focus({ preventScroll: true });
   };
 
-  function lineage(t) {
+  function lineageGraph(t) {
     const gnodes = pdet ? pdet.graph.nodes : [];
     const kindOf = (name) => gnodes.find((n) => n.name === name && !['source', 'external'].includes(n.kind))?.kind || 'table';
     const nodes = [{ id: t.name, name: t.name, kind: t.kind, layer: t.layer, status: 'completed', rows: t.stats?.rows }];
@@ -53,10 +51,10 @@ export async function mount(ctx) {
     const ref = (r) => {
       if (r.startsWith('source:')) return srcNode(r.slice(7));
       const i = r.indexOf('.');
-      if (i > 0) return { name: r.slice(i + 1), kind: 'external', pipeline: r.slice(0, i), href: `#/table/${encodeURIComponent(r.slice(0, i))}/${encodeURIComponent(r.slice(i + 1))}` };
+      if (i > 0) return { name: r.slice(i + 1), kind: 'external', pipeline: r.slice(0, i), href: tableHref(r.slice(0, i), r.slice(i + 1)) };
       const src = gnodes.find((n) => n.name === r && n.kind === 'source');
       if (src) return srcNode(r);
-      return { name: r, kind: kindOf(r), href: `#/table/${encodeURIComponent(pname)}/${encodeURIComponent(r)}` };
+      return { name: r, kind: kindOf(r), href: tableHref(pname, r) };
     };
     let ups = t.upstream || [];
     if (!ups.length && pdet) ups = pdet.graph.edges.filter((e) => e.to === t.name).map((e) => e.from);
@@ -71,10 +69,10 @@ export async function mount(ctx) {
     }
     for (const d of [...new Set(downs)]) {
       const r = ref(d);
-      nodes.push({ id: 'd:' + d, status: 'idle', ...r, direction: 'down', href: r.kind === 'external' ? `#/pipeline/${encodeURIComponent(r.pipeline)}` : r.href });
+      nodes.push({ id: 'd:' + d, status: 'idle', ...r, direction: 'down', href: r.kind === 'external' ? pipelineHref(r.pipeline) : r.href });
       edges.push({ from: t.name, to: 'd:' + d });
     }
-    const graph = framePipelines(pname, { nodes, edges }, { selfHref: '#/pipeline/' + encodeURIComponent(pname) });
+    const graph = framePipelines(pname, { nodes, edges }, { selfHref: pipelineHref(pname) });
     return renderDAG(graph, { maxHeight: 320, legend: false, selected: t.name, nodeW: 200, gapX: 80, ariaLabel: 'Lineage of ' + t.name, pipeline: pname });
   }
 
@@ -116,7 +114,7 @@ export async function mount(ctx) {
     if (tab === 'overview') {
       const chrono = versions.slice().reverse();
       body.append(
-        card('Lineage', lineage(t), { hint: 'upstream sources and tables, and who reads this table' }),
+        card('Lineage', lineageGraph(t), { hint: 'upstream sources and tables, and who reads this table' }),
         h('div', { style: { height: '16px' } }),
         h('div', { class: 'grid g2' },
           card('Row count', lineChart({ series: [{ name: 'Rows', color: 'var(--series-1)', area: true, points: chrono.map((v) => [toMs(v.time), v.rows]) }], height: 180, empty: 'No versions yet' }), { hint: 'per version' }),
@@ -126,15 +124,16 @@ export async function mount(ctx) {
           card('Rows written per version', barChart({ bars: chrono.slice(-40).map((v) => ({ stack: [{ value: v.rows_added, color: 'var(--status-ok-solid)' }, { neg: -(v.rows_removed || 0), color: 'var(--status-error-solid)' }], tip: `<div class="tt-title">v${esc(v.version)} · ${esc(v.operation || '')}</div><div class="tt-kv"><span>Added</span><b>+${esc(fmtNum(v.rows_added))}</b></div><div class="tt-kv"><span>Removed</span><b>−${esc(fmtNum(v.rows_removed))}</b></div>` })), height: 170, legend: [{ name: 'Added', color: 'var(--status-ok-solid)' }, { name: 'Removed', color: 'var(--status-error-solid)' }], xLabel: (i) => 'v' + chrono.slice(-40)[i].version })),
           card('Schema history', schemaTimeline(t))));
     } else if (tab === 'schema') {
+      const open = column ? (t.schema || []).find((c) => c.name === column) || { name: column, missing: true } : null;
       body.append(h('div', { class: 'grid g-side' },
         card('Columns', table([
           { label: '#', render: (_, i) => h('span', { class: 'muted' }, i + 1) },
-          { label: 'Column', render: (c) => h('span', { class: 'name mono' }, c.name) },
+          { label: 'Column', render: (c) => h('a', { class: 'name mono', href: tableHref(pname, tname, { tab: 'schema', column: c.name }), 'aria-current': c.name === column ? 'true' : null, title: 'Open the column ' + c.name }, c.name) },
           { label: 'Type', render: (c) => h('span', { class: 'mono', style: { color: 'var(--kind-materialized-view)' } }, c.type) },
           { label: 'Nullable', render: (c) => (c.nullable ? 'yes' : h('span', { class: 'muted' }, 'NOT NULL')) },
           { label: 'Added', render: (c) => (c.added_in ? h('span', { class: 'schema-change' }, 'in update ', updateLink(pname, c.added_in)) : h('span', { class: 'muted' }, 'initial')) },
-        ], t.schema || [], { compact: true }), { flush: true }),
-        card('Schema history', schemaTimeline(t))));
+        ], t.schema || [], { compact: true, selected: (c) => c.name === column }), { flush: true, hint: column ? null : 'open a column to see where its values come from' }),
+        open ? columnPanel(t, open) : card('Schema history', schemaTimeline(t))));
     } else if (tab === 'history') {
       body.append(card('Versions', table([
         { label: 'Version', render: (v) => h('b', null, 'v' + v.version) },
@@ -162,7 +161,7 @@ export async function mount(ctx) {
           { label: '', render: (e) => h('div', { style: { width: '120px' } }, meter([{ value: e.passed, color: 'var(--status-ok-fg)', name: 'passed' }, { value: e.failed, color: 'var(--status-error-fg)', name: 'failed' }])) },
         ], totals, { compact: true }), { flush: true, hint: `over the last ${plural(expHist.length, 'update')}` }));
         body.append(h('div', { style: { height: '16px' } }), h('div', { class: 'grid g2' }, exps.map((e) => card(`${e.name}: failed rows per update`, barChart({
-          bars: expHist.map((u) => { const r = u.results.find((x) => x.name === e.name) || { passed: 0, failed: 0 }; return { value: r.failed, color: r.failed ? 'var(--status-error-solid)' : 'var(--status-ok-solid)', tip: `<div class="tt-title">Update #${esc(u.update_id)}</div><div class="tt-kv"><span>Passed</span><b>${esc(fmtNum(r.passed))}</b></div><div class="tt-kv"><span>Failed</span><b>${esc(fmtNum(r.failed))}</b></div>`, onClick: () => { location.hash = `#/update/${encodeURIComponent(pname)}/${encodeURIComponent(u.update_id)}`; } }; }),
+          bars: expHist.map((u) => { const r = u.results.find((x) => x.name === e.name) || { passed: 0, failed: 0 }; return { value: r.failed, color: r.failed ? 'var(--status-error-solid)' : 'var(--status-ok-solid)', tip: `<div class="tt-title">Update #${esc(u.update_id)}</div><div class="tt-kv"><span>Passed</span><b>${esc(fmtNum(r.passed))}</b></div><div class="tt-kv"><span>Failed</span><b>${esc(fmtNum(r.failed))}</b></div>`, onClick: () => { location.hash = updateHref(pname, u.update_id); } }; }),
           height: 150, xLabel: (i) => '#' + expHist[i].update_id,
         }), { hint: e.policy }))));
       }
@@ -181,7 +180,7 @@ export async function mount(ctx) {
       card('Operators and expressions', operatorList(t.operators), {
         // the counts and times are from the last update that ran the table
         hint: t.operators_update ? `rows and times from update #${t.operators_update}` : 'no update has run this table yet',
-        tools: t.operators_update ? h('a', { class: 'btn sm', href: `#/update/${encodeURIComponent(pname)}/${encodeURIComponent(t.operators_update)}` }, 'Open update #' + t.operators_update) : null,
+        tools: t.operators_update ? h('a', { class: 'btn sm', href: updateHref(pname, t.operators_update) }, 'Open update #' + t.operators_update) : null,
       }));
     } else if (tab === 'preview') {
       const host = h('div', null, h('div', { class: 'loading' }, 'Reading a snapshot…'));
@@ -193,9 +192,88 @@ export async function mount(ctx) {
     fill(el, head, kpis, tabs(tabList, tab, (x) => setTab(x, t)), body);
   }
 
+  // columnPanel is the lowest level: one column of this table, with the
+  // columns it reads (one step), its trace back to the sources, and the
+  // columns of other tables that read it.
+  function columnPanel(t, col) {
+    const body = h('div', { class: 'column-body' });
+    const panel = h('aside', { class: 'card column-panel', 'aria-label': 'Column ' + col.name },
+      h('div', { class: 'column-head' },
+        h('div', null,
+          eyebrow('column', ['of table ', h('span', { class: 'mono' }, tname)]),
+          h('h2', { class: 'mono', tabindex: -1 }, col.name)),
+        h('a', { class: 'btn sm', href: tableHref(pname, tname, { tab: 'schema' }), 'aria-label': 'Close the column ' + col.name }, 'Close')),
+      col.missing ? h('div', { class: 'note-box info' }, `This table has no column ${col.name}.`) : h('dl', { class: 'ov-facts column-facts' },
+        h('div', null, h('dt', null, 'Type'), h('dd', { class: 'mono' }, col.type || '—')),
+        h('div', null, h('dt', null, 'Nullable'), h('dd', null, col.nullable ? 'yes' : 'NOT NULL')),
+        h('div', null, h('dt', null, 'Added'), h('dd', null, col.added_in ? ['in update ', updateLink(pname, col.added_in)] : 'initial'))),
+      body);
+    if (col.missing) return panel;
+    const known = lineage.get(col.name);
+    if (known) fill(body, columnLineage(known));
+    else {
+      body.append(h('div', { class: 'loading' }, 'Reading the lineage…'));
+      readLineage(col.name).then((found) => { lineage.set(col.name, found); if (column === col.name && body.isConnected) fill(body, columnLineage(found)); });
+    }
+    return panel;
+  }
+
+  // readLineage reads the three lineage answers for one column. Each one
+  // can fail on its own: a table whose pipeline has not compiled has none.
+  async function readLineage(name) {
+    const settle = (promise) => promise.then((value) => ({ value }), (error) => ({ error: error.message || String(error) }));
+    const [graph, trace, impact] = await Promise.all([settle(api.lineageTable(pname, tname)), settle(api.lineageTrace(pname, tname, name)), settle(api.lineageImpact(pname, tname, name))]);
+    const entry = graph.value ? (graph.value.columns || []).find((item) => item.name === name) : null;
+    return {
+      name,
+      inputs: graph.error ? { error: graph.error } : { origin: entry?.origin || '', edges: entry?.edges || [] },
+      // The answer names its column; one about another column is not this one's.
+      trace: trace.error ? { error: trace.error } : trace.value.column === name ? { steps: trace.value.steps || [] } : { error: 'No lineage is recorded for this column.' },
+      impact: impact.error ? { error: impact.error } : impact.value.column === name ? { columns: impact.value.columns || [] } : { error: 'No lineage is recorded for this column.' },
+    };
+  }
+
+  function columnLineage(found) {
+    const ref = (item, name) => (item.kind === 'source'
+      ? h('span', null, h('span', { class: 'chip kind kind-source' }, 'source'), ' ', h('span', { class: 'mono' }, item.name), name ? h('span', { class: 'mono' }, '.' + name) : null)
+      : h('a', { class: 'mono', href: tableHref(item.schema || pname, item.name, name && name !== '*' ? { tab: 'schema', column: name } : null) },
+        (item.schema && item.schema !== pname ? item.schema + '.' : '') + item.name + (name ? '.' + name : '')));
+    const failed = (part) => h('p', { class: 'muted' }, part.error);
+    const derivation = (word) => h('span', { class: 'chip derivation' }, String(word).replace(/_/g, ' '));
+    const inputs = found.inputs.error ? failed(found.inputs)
+      : found.inputs.edges.length ? h('ul', { class: 'column-list' }, found.inputs.edges.map((edge) => h('li', null, derivation(edge.derivation), ' ', ref(edge.from, edge.column),
+        edge.expression ? h('div', { class: 'sub mono' }, edge.expression) : null)))
+        : h('p', { class: 'muted' }, found.inputs.origin ? `No input column: the value is ${found.inputs.origin}.` : 'No input column.');
+    const trace = found.trace.error ? failed(found.trace)
+      : found.trace.steps.length ? h('ol', { class: 'column-list column-trace' }, found.trace.steps.map((step) => h('li', { style: { paddingLeft: `calc(${step.depth} * var(--space-5))` } },
+        derivation(step.derivation), ' ', ref(step, step.column), step.terminal ? h('span', { class: 'muted' }, ' · origin') : null)))
+        : h('p', { class: 'muted' }, 'Nothing upstream.');
+    const impact = found.impact.error ? failed(found.impact)
+      : found.impact.columns.length ? h('ul', { class: 'column-list' }, found.impact.columns.map((item) => h('li', null, ref(item, item.column))))
+        : h('p', { class: 'muted' }, 'No other column reads it.');
+    return h('div', { class: 'stack' },
+      h('section', null, h('h3', null, 'Comes from'), inputs),
+      h('section', null, h('h3', null, 'Traced to its sources'), trace),
+      h('section', null, h('h3', null, 'Read by'), impact));
+  }
+
   await load();
   const live = liveReloader(async () => { if (tab !== 'preview') await load(); }, { filter: (ev) => !ev.data || !ev.data.pipeline || ev.data.pipeline === pname });
-  return { el, onLive: live.onLive, destroy: live.destroy };
+  return {
+    el, onLive: live.onLive, destroy: live.destroy,
+    // navigate opens another tab or column without mounting the page again.
+    navigate({ query }) {
+      const closed = column;
+      column = query.get('column') || '';
+      tab = column ? 'schema' : query.get('tab') || 'overview';
+      if (shown) paint(shown);
+      // The focus follows the panel: into it when it opens, back to the
+      // column's link when it closes.
+      if (column) el.querySelector('.column-panel h2')?.focus({ preventScroll: true });
+      else if (closed) [...el.querySelectorAll('a[aria-current]'), ...el.querySelectorAll('.tbl a.name')].find((link) => link.textContent === closed)?.focus({ preventScroll: true });
+      return true;
+    },
+  };
 }
 
 function schemaTimeline(t) {

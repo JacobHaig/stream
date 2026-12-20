@@ -12,7 +12,7 @@ import (
 	"github.com/uhstray-io/stream/storage"
 )
 
-var update = flag.Bool("update", false, "rewrite the golden file of the small size")
+var update = flag.Bool("update", false, "rewrite the golden files of the sizes the tests run")
 
 // runSmall runs a small replay in a temporary folder and fails the test if
 // it could not finish. onEvent, if not nil, sees every engine event.
@@ -32,7 +32,15 @@ func runSmall(t *testing.T, cfg Config, onEvent func(engine.Event)) *Result {
 // TestSmall runs the small replay: every check after every batch, and the
 // final numbers against the golden file.
 func TestSmall(t *testing.T) {
-	smallAgainstGolden(t, 0)
+	smallAgainstGolden(t, Small, 0)
+}
+
+// TestSmallMoney runs the small replay with a decimal measure: every view
+// has an exact price, read as a DECIMAL(10, 2) from its digits, and a gold
+// view sums and averages them per page while corrections and resent files
+// update the events. Its golden file is its own, so the others hold.
+func TestSmallMoney(t *testing.T) {
+	smallAgainstGolden(t, SmallMoney, 0)
 }
 
 // spineMemoryLimit is the memory limit of a spine-backed replay, of which a
@@ -48,19 +56,19 @@ const spineMemoryLimit = 48 << 20
 // written in. The two backends differ in that order and in nothing the
 // golden records.
 func TestSmallOnTheSpine(t *testing.T) {
-	smallAgainstGolden(t, spineMemoryLimit)
+	smallAgainstGolden(t, Small, spineMemoryLimit)
 }
 
-func smallAgainstGolden(t *testing.T, limit int64) {
+func smallAgainstGolden(t *testing.T, size Size, limit int64) {
 	t.Helper()
-	res, err := Run(context.Background(), Config{Size: Small, Seed: 1, Dir: t.TempDir(), MemoryLimit: limit})
+	res, err := Run(context.Background(), Config{Size: size, Seed: 1, Dir: t.TempDir(), MemoryLimit: limit})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, f := range res.Failures {
 		t.Error(f)
 	}
-	path := GoldenPath(".", Small.Name)
+	path := GoldenPath(".", size.Name)
 	if *update {
 		if limit > 0 {
 			return // the in-memory run writes the golden

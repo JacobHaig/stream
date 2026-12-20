@@ -1,8 +1,8 @@
-// #/update/PIPELINE/ID — one update: graph, Gantt timeline of flows and
+// #/pipelines/PIPELINE/updates/ID — one update: graph, Gantt timeline of flows and
 // stages, and per-flow details (decision, schema changes, expectations,
 // operators with their expressions, SQL and the explained plan).
 
-import { h, fill, fmtNum, fmtDur, fmtBytes, fmtTime, fmtAgo, esc, now, clear, sum, stateClass, KIND_LABEL, ORIGIN_LABEL, plural, isRecompute } from '../util.js';
+import { h, fill, fmtNum, fmtDur, fmtBytes, fmtTime, fmtAgo, esc, now, clear, sum, stateClass, KIND_LABEL, ORIGIN_LABEL, plural, isRecompute, triggerText, pipelineHref, tableHref, updateHref } from '../util.js';
 import * as api from '../api.js';
 import { meter } from '../charts.js';
 import { renderDAG, nodeTipHTML, framePipelines } from '../dag.js';
@@ -10,18 +10,10 @@ import { gantt, buildTrace, traceGantt } from '../gantt.js';
 import { segmented, kpi, card, eyebrow, sectionMenu, table, stateBadge, causeText, decisionBadge, errorBox, pipelineLink, tableLink, codeBlock, operatorList, tabs, layerChip, kindChip, confirmDialog, toast } from '../components.js';
 import { liveReloader, repaint } from './live.js';
 
-async function findPipeline(id) {
-  const { pipelines } = await api.pipelines();
-  for (const p of pipelines) {
-    try { await api.update(p.name, id); return p.name; } catch { /* not this one */ }
-  }
-  throw new Error(`update ${id} was not found in any pipeline`);
-}
-
 export async function mount(ctx) {
   const id = ctx.args.id;
-  const name = ctx.args.pipeline || (await findPipeline(id));
-  ctx.setCrumbs([{ label: 'Pipelines', href: '#/pipelines' }, { label: name, href: '#/pipeline/' + encodeURIComponent(name), level: 'pipeline' }, { label: `Update #${id}`, level: 'update' }]);
+  const name = ctx.args.pipeline;
+  ctx.setCrumbs([{ label: 'Pipelines', href: '#/pipelines' }, { label: name, href: pipelineHref(name), level: 'pipeline' }, { label: `Update #${id}`, level: 'update' }]);
   const el = h('div', { class: 'detail-page' });
   const jumps = sectionMenu();
   const expanded = new Set((ctx.query.get('flow') || '').split(',').filter(Boolean));
@@ -162,15 +154,18 @@ export async function mount(ctx) {
     const idx = ups.findIndex((x) => x.id === u.id);
     const newer = idx > 0 ? ups[idx - 1] : null, older = idx >= 0 && idx < ups.length - 1 ? ups[idx + 1] : null;
     const flows = u.flows || [];
-    const nav = (x, t) => (x ? h('a', { class: 'btn sm', href: `#/update/${encodeURIComponent(name)}/${encodeURIComponent(x.id)}` }, t) : h('button', { class: 'btn sm', disabled: true }, t));
+    const nav = (x, t) => (x ? h('a', { class: 'btn sm', href: updateHref(name, x.id) }, t) : h('button', { class: 'btn sm', disabled: true }, t));
     const head = h('div', { class: 'page-head' },
       h('div', null,
         eyebrow('update', ['of pipeline ', pipelineLink(name)]),
         h('h1', null, `Update #${u.id}`, stateBadge(u.state, { lg: true })),
         h('div', { class: 'sub' },
           h('span', null, 'Cause: ', causeText(u.cause), u.reason ? h('span', { class: 'muted' }, ' · ' + u.reason) : null),
+          u.actor ? h('span', { title: 'The name of the token used to ask for this update' }, 'Asked by ', h('b', null, u.actor)) : null,
           h('span', { title: fmtTime(u.started, true) }, 'Started ', fmtTime(u.started, true), ` (${fmtAgo(u.started)})`),
-          u.retries ? h('span', { style: { color: 'var(--status-warning-fg)' } }, `${u.retries} retr${u.retries === 1 ? 'y' : 'ies'}`) : null)),
+          u.retries ? h('span', { style: { color: 'var(--status-warning-fg)' } }, `${u.retries} retr${u.retries === 1 ? 'y' : 'ies'}`) : null,
+          u.settings_hash ? h('span', null, 'settings ', h('a', { class: 'mono', href: '#settings-record', title: 'The settings this update ran with: ' + u.settings_hash,
+            onclick: (event) => { event.preventDefault(); const target = el.querySelector('#settings-record'); target?.scrollIntoView({ block: 'start' }); target?.focus({ preventScroll: true }); } }, u.settings_hash.slice(0, 12))) : null)),
       h('div', { class: 'actions' },
         nav(older, '← Older'), nav(newer, 'Newer →'),
         running ? h('button', { class: 'btn danger', onclick: async () => { if (await confirmDialog('Cancel this update?', 'It stops between steps; committed tables stay correct.', 'Cancel update', true)) { try { await api.control(name, 'cancel'); toast('Cancel requested'); } catch (e) { toast(e.message, true); } } } }, 'Cancel') : null));
@@ -232,10 +227,10 @@ export async function mount(ctx) {
       if (sig !== lastSig || !dagBox) {
         lastSig = sig;
         // the same frames as the pipeline page, on the canvas of a recorded run
-        dagBox = renderDAG(framePipelines(name, { nodes, edges }, { selfHref: '#/pipeline/' + encodeURIComponent(name) }), {
+        dagBox = renderDAG(framePipelines(name, { nodes, edges }, { selfHref: pipelineHref(name) }), {
           nodeTip: nodeTipHTML, maxHeight: 420, recorded: true, pipeline: name,
           onNodeClick: (n) => {
-            if (['source', 'external'].includes(n.kind) || !byTable.has(n.name)) { if (n.kind === 'external' && n.pipeline) location.hash = `#/table/${encodeURIComponent(n.pipeline)}/${encodeURIComponent(n.name)}`; return; }
+            if (['source', 'external'].includes(n.kind) || !byTable.has(n.name)) { if (n.kind === 'external' && n.pipeline) location.hash = tableHref(n.pipeline, n.name); return; }
             openFlow(currentUpdate, n.name);
           },
         });
@@ -266,11 +261,26 @@ export async function mount(ctx) {
     const events = u.events?.length ? card('Events', table([
         { label: 'Time', render: (e) => fmtTime(e.time) }, { label: 'Type', render: (e) => h('span', { class: 'mono' }, e.type) },
         { label: 'Table', render: (e) => e.table || '' }, { label: 'Message', wide: true, render: (e) => e.error || e.message || '' }], u.events, { records: true, compact: true }), { flush: true }) : null;
+    const settingsCard = u.settings_hash ? card('Settings it ran with', settingsRecord(u.settings_hash),
+      { hint: h('span', { class: 'mono', title: u.settings_hash }, u.settings_hash.slice(0, 12)), tools: h('a', { href: pipelineHref(name, 'settings') }, 'Settings now') }) : null;
+    if (settingsCard) { settingsCard.id = 'settings-record'; settingsCard.tabIndex = -1; }
     fill(el, head,
       alerts.length ? h('div', { class: 'stack', style: { marginBottom: 'var(--space-6)' } }, alerts) : null,
       kpis,
-      jumps({ Summary: head, Graph: graphCard, Timeline: timeline, Flows: flowTable, Events: events }),
-      h('div', { class: 'stack' }, graphCard, timeline, flowTable, events));
+      jumps({ Summary: head, Graph: graphCard, Timeline: timeline, Flows: flowTable, Events: events, Settings: settingsCard }),
+      h('div', { class: 'stack' }, graphCard, timeline, flowTable, events, settingsCard));
+  }
+
+  // settingsRecord shows the settings record of a hash. A record never
+  // changes, so it is read once.
+  const records = new Map();
+  function settingsRecord(hash) {
+    const host = h('div');
+    if (!records.has(hash)) records.set(hash, api.get(`/api/pipelines/${encodeURIComponent(name)}/settings/records/${hash}`));
+    records.get(hash).then((record) => fill(host, settingsList(record.settings || {})),
+      (error) => fill(host, h('p', { class: 'muted' }, error.status === 404 ? 'The server has no record of these settings.' : error.message)));
+    if (!host.firstChild) host.append(h('div', { class: 'loading' }, 'Reading the settings record…'));
+    return host;
   }
 
   try {
@@ -314,13 +324,40 @@ function flowDurLabel(f, long) {
 }
 const overheadTitle = (f) => (f.overhead_ms ? `the flow's own work, from its read to its table commit; the epoch adds ${fmtDur(f.overhead_ms)} of shared plan, offset log and checkpoint` : '');
 
+// SETTING_LABEL names the fields of a settings record.
+const SETTING_LABEL = {
+  trigger: 'Trigger', compute: 'Compute pool', parallelism: 'Parallelism', refresh_policy: 'Refresh policy',
+  schema_evolution: 'Schema evolution', on_violation: 'On violation', lineage_capture: 'Lineage capture', ingestion: 'Reading files', parameters: 'Parameters',
+};
+
+// settingsList shows a settings record as names and values: the trigger in
+// words, a value left to its default as "default", and each parameter and
+// nested field on its own line.
+function settingsList(settings) {
+  const rows = [];
+  const value = (item) => (item == null ? h('span', { class: 'muted' }, 'default') : typeof item === 'object' ? h('span', { class: 'mono' }, JSON.stringify(item)) : h('span', { class: 'mono' }, String(item)));
+  for (const [key, item] of Object.entries(settings)) {
+    const named = SETTING_LABEL[key] || key.replace(/_/g, ' ');
+    if (key === 'trigger' && item) rows.push([named, h('span', null, triggerText(item))]);
+    else if (key === 'parallelism') rows.push([named, item ? value(item) : h('span', { class: 'muted' }, 'automatic')]);
+    else if (key === 'parameters') {
+      const names = Object.keys(item || {});
+      if (!names.length) rows.push([named, h('span', { class: 'muted' }, 'none')]);
+      for (const parameter of names) rows.push([named + ' · ' + parameter, value(item[parameter])]);
+    } else if (item && typeof item === 'object' && !Array.isArray(item)) {
+      for (const [field, inner] of Object.entries(item)) rows.push([named + ' · ' + field.replace(/_/g, ' '), value(inner)]);
+    } else rows.push([named, value(item)]);
+  }
+  return h('dl', { class: 'settings-record' }, rows.map(([term, detail]) => h('div', null, h('dt', null, term), h('dd', null, detail))));
+}
+
 // notRecorded is the page for an update id the server did not keep.
 function notRecorded(name, id) {
   return h('div', { class: 'empty-state' },
     h('h3', null, 'No update recorded'),
     h('p', null, `Update #${id} is unavailable for ${name}. Check the event log or choose another update from run history.`),
     h('div', { class: 'empty-actions' },
-      h('a', { class: 'btn', href: '#/pipeline/' + encodeURIComponent(name) }, 'Open pipeline'),
+      h('a', { class: 'btn', href: pipelineHref(name) }, 'Open pipeline'),
       h('a', { class: 'btn', href: '#/events?pipeline=' + encodeURIComponent(name) }, 'Event log')));
 }
 

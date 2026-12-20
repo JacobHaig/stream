@@ -47,10 +47,17 @@ func (cfg *Config) YAML() []byte {
 	w(1, "dashboard", strconv.FormatBool(cfg.Server.Dashboard))
 	w(1, "metrics", strconv.FormatBool(cfg.Server.Metrics))
 	w(1, "auth_token", secret(cfg.Server.AuthToken))
+	if len(cfg.Server.Tokens) > 0 {
+		fmt.Fprintf(&b, "  tokens:\n")
+		for _, named := range cfg.Server.Tokens {
+			w(2, named.Name, secret(named.Token))
+		}
+	}
 	w(1, "allow_unauthenticated", strconv.FormatBool(cfg.Server.AllowUnauthenticated))
 	section("history")
 	w(1, "max_updates", strconv.Itoa(cfg.History.MaxUpdates))
 	w(1, "retention", formatDuration(cfg.History.Retention))
+	w(1, "settings_versions", strconv.Itoa(cfg.History.SettingsVersions))
 	section("log")
 	w(1, "level", cfg.Log.Level)
 	w(1, "format", cfg.Log.Format)

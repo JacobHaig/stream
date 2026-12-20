@@ -34,10 +34,16 @@
 //     timestampNtz, typeWidening and variantType, and column mapping when it
 //     is switched on;
 //   - column types other than string, boolean, binary, byte, short, integer,
-//     long, float, double, date and timestamp, so no decimal and no struct,
-//     array or map;
+//     long, float, double, decimal, date and timestamp, so no struct, array
+//     or map;
 //   - a data file outside the table's folder, as a shallow clone has;
 //   - a data file that VACUUM removed while a range still needed it.
+//
+// A decimal(p,s) column reads into an exact DECIMAL(p, s), whichever way the
+// file stores it: as an INT32, an INT64 or two's-complement bytes. A file
+// written before the column was widened to a larger precision or scale is
+// read rescaled; one with a larger scale or more whole digits than the
+// column is refused.
 //
 // A change of the table's schema that only adds columns is followed. New
 // columns go to the end, whatever place Delta gives them. Any other change

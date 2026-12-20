@@ -278,7 +278,7 @@ func TestSettingsFaultInjection(t *testing.T) {
 	runAndWait(t, srv, base, nil)
 	own, _ := srv.Service().Pipeline("shop")
 	updates := len(srv.Recorder().Updates("shop", 0, 50))
-	for _, step := range []string{"commit", "record", "file"} {
+	for _, step := range []string{"commit", "record", "history", "file"} {
 		server.SettingsFault(srv, func(at string) error {
 			if at == step {
 				return errors.New("injected at " + step)
@@ -301,6 +301,9 @@ func TestSettingsFaultInjection(t *testing.T) {
 		}
 		if _, err := os.Stat(savedFile(dir)); !os.IsNotExist(err) {
 			t.Fatalf("a change that failed at %s left the file: %v", step, err)
+		}
+		if history := readHistory(t, base, nil); len(history.Versions) != 0 {
+			t.Fatalf("a change that failed at %s is in the history: %+v", step, history)
 		}
 	}
 	// The trigger alone, which needs no update, fails the same way.

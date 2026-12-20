@@ -246,7 +246,7 @@ export async function updates(name, { before, limit = 50 } = {}) {
   if (before) q.set('before', before);
   const d = await get(`/api/pipelines/${enc(name)}/updates?${q}`, { maxAge: 1500 });
   const list = Array.isArray(d) ? d : d.updates || [];
-  return { updates: list.map(normUpdate), next_before: d.next_before };
+  return { updates: list.map(normUpdate), before: d.before || null };
 }
 
 export async function update(name, id) {
@@ -300,6 +300,14 @@ export async function table(p, t) {
 export async function preview(p, t, limit = 100) {
   return get(`/api/tables/${enc(p)}/${enc(t)}/preview?limit=${limit}`);
 }
+
+// ---- lineage ---------------------------------------------------------------
+// Column lineage of one table: its columns with their direct inputs, and
+// for one column the trace back to the sources and the columns it feeds.
+
+export const lineageTable = (p, t) => get(`/api/lineage/${enc(p)}/${enc(t)}`, { maxAge: 5000 });
+export const lineageTrace = (p, t, column) => get(`/api/lineage/${enc(p)}/${enc(t)}/trace?column=${enc(column)}`, { maxAge: 5000 });
+export const lineageImpact = (p, t, column) => get(`/api/lineage/${enc(p)}/${enc(t)}/impact?column=${enc(column)}`, { maxAge: 5000 });
 
 // ---- catalog ---------------------------------------------------------------
 // catalog.schema.table over the lake. Every field is optional on the wire, so
@@ -361,10 +369,15 @@ export async function catalogPreview(c, s, t, limit = 100) {
 }
 
 // Workloads: the dedicated endpoint, or derived from the pipeline list when
-// the server does not offer one.
-export async function workloads() {
+// the server does not offer one. since and before (times) bound when the
+// finished updates in recent ended; limit caps how many come back.
+export async function workloads({ since, before, limit } = {}) {
+  const query = new URLSearchParams();
+  if (since != null) query.set('since', new Date(toMs(since)).toISOString());
+  if (before != null) query.set('before', typeof before === 'string' ? before : new Date(toMs(before)).toISOString());
+  if (limit) query.set('limit', limit);
   try {
-    return await get('/api/workloads', { maxAge: 1000 });
+    return await get('/api/workloads' + (query.size ? '?' + query : ''), { maxAge: 1000 });
   } catch (e) {
     if (e.status !== 404) throw e;
     const { pipelines: ps } = await pipelines();
@@ -374,6 +387,7 @@ export async function workloads() {
       waiting: ps.filter((p) => p.state === 'waiting').map((p) => ({ pipeline: p.name, reason: p.waiting || '' })),
       scheduled: ps.filter((p) => p.next_check).map((p) => ({ pipeline: p.name, trigger: p.trigger, next_check: p.next_check })),
       recent: ps.map((p) => p.last_update).filter(Boolean),
+      recent_more: false,
     };
   }
 }
@@ -397,10 +411,11 @@ export const control = (name, action) => post(`/api/pipelines/${enc(name)}/${act
 // ---- pipeline settings ----------------------------------------------------------
 
 export const settings = (name) => get(`/api/pipelines/${enc(name)}/settings`);
-const settingsQuery = ({ dryRun, fullRefresh } = {}) => {
+const settingsQuery = ({ dryRun, fullRefresh, reason } = {}) => {
   const q = new URLSearchParams();
   if (dryRun) q.set('dry_run', 'true');
   if (fullRefresh) q.set('full_refresh', 'true');
+  if (reason) q.set('reason', reason);
   const text = q.toString();
   return text ? '?' + text : '';
 };
@@ -409,7 +424,15 @@ const settingsQuery = ({ dryRun, fullRefresh } = {}) => {
 const ifMatch = (version) => (version ? { 'If-Match': JSON.stringify(version) } : {});
 // saveSettings replaces the pipeline's saved settings with overrides.
 export const saveSettings = (name, overrides, options = {}) => send('PUT', `/api/pipelines/${enc(name)}/settings${settingsQuery(options)}`, overrides, { headers: ifMatch(options.version) });
-export const resetSettings = (name, { version } = {}) => send('DELETE', `/api/pipelines/${enc(name)}/settings`, null, { headers: ifMatch(version) });
+export const resetSettings = (name, { version, reason } = {}) => send('DELETE', `/api/pipelines/${enc(name)}/settings${settingsQuery({ reason })}`, null, { headers: ifMatch(version) });
+// The settings history: every saved version, newest first, with who saved
+// it, when and why; the field-level changes between two versions (0 is
+// stream.yaml alone); and a rollback, which saves an old version again
+// through the same checks as a save (dry run, full refresh, If-Match).
+export const settingsHistory = (name) => get(`/api/pipelines/${enc(name)}/settings/history`);
+export const settingsDiff = (name, from, to) => get(`/api/pipelines/${enc(name)}/settings/diff?from=${enc(from)}&to=${enc(to)}`);
+export const rollbackSettings = (name, version, options = {}) => send('POST', `/api/pipelines/${enc(name)}/settings/rollback${settingsQuery({ dryRun: options.dryRun, fullRefresh: options.fullRefresh })}`,
+  { version, reason: options.reason || undefined }, { headers: ifMatch(options.version) });
 // runWith runs one update with settings of its own (parameters, compute...).
 export const runWith = (name, body, options) => post(`/api/pipelines/${enc(name)}/run${settingsQuery(options)}`, body);
 

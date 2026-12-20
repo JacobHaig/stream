@@ -6,13 +6,14 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/uhstray-io/stream/row"
 )
 
-// kinds maps the Delta types this package reads to row kinds. The rest are
-// refused: a decimal as a float would lose digits, and rows have no nested
+// kinds maps the Delta types this package reads to row kinds, besides
+// decimal(p,s) (see deltaColumn). The rest are refused: rows have no nested
 // values.
 var kinds = map[string]row.Kind{
 	"string": row.KindString, "boolean": row.KindBool, "binary": row.KindBytes,
@@ -73,13 +74,33 @@ func parseSchema(text string) (*row.Schema, error) {
 		if json.Unmarshal(field.Type, &name) != nil {
 			return nil, fmt.Errorf("column %q has a nested type, which is not supported", field.Name)
 		}
-		kind, known := kinds[name]
-		if !known {
-			return nil, fmt.Errorf("column %q has type %s, which is not supported", field.Name, name)
+		column, err := deltaColumn(field.Name, name)
+		if err != nil {
+			return nil, err
 		}
-		columns[index] = row.Column{Name: field.Name, Kind: kind, Nullable: true}
+		columns[index] = column
 	}
 	return row.NewSchema(columns...)
+}
+
+// deltaColumn returns the column of a Delta type that is not nested. A
+// decimal is written decimal(p,s), as Spark names it.
+func deltaColumn(name, typeName string) (row.Column, error) {
+	if kind, known := kinds[typeName]; known {
+		return row.Column{Name: name, Kind: kind, Nullable: true}, nil
+	}
+	if arguments, isDecimal := strings.CutPrefix(typeName, "decimal("); isDecimal {
+		precisionText, scaleText, _ := strings.Cut(strings.TrimSuffix(arguments, ")"), ",")
+		precision, precisionErr := strconv.Atoi(strings.TrimSpace(precisionText))
+		scale, scaleErr := strconv.Atoi(strings.TrimSpace(scaleText))
+		if !strings.HasSuffix(arguments, ")") || precisionErr != nil || scaleErr != nil ||
+			precision < 1 || precision > row.MaxDecimalPrecision || scale < 0 || scale > precision {
+			return row.Column{}, fmt.Errorf("column %q has type %s, which is not a decimal stream reads: "+
+				"the precision must be 1 to %d and the scale 0 to the precision", name, typeName, row.MaxDecimalPrecision)
+		}
+		return row.Column{Name: name, Kind: row.KindDecimal, Precision: precision, Scale: scale, Nullable: true}, nil
+	}
+	return row.Column{}, fmt.Errorf("column %q has type %s, which is not supported", name, typeName)
 }
 
 // follow returns the schema that comes after previous when the table's
@@ -110,7 +131,7 @@ func (snap *snapshot) partitionValues(file dataFile) (map[int]row.Value, error) 
 			return nil, fmt.Errorf("the log gives no value for partition column %q", name)
 		}
 		position, _ := snap.schema.Index(name)
-		value, err := partitionValue(snap.schema.Column(position).Kind, text)
+		value, err := partitionValue(snap.schema.Column(position), text)
 		if err != nil {
 			return nil, fmt.Errorf("partition column %q: %w", name, err)
 		}
@@ -122,12 +143,12 @@ func (snap *snapshot) partitionValues(file dataFile) (map[int]row.Value, error) 
 // partitionValue reads a partition value, which the log holds as text. NULL
 // is written as null or as the empty string. A timestamp without a zone is
 // taken as UTC.
-func partitionValue(kind row.Kind, given *string) (row.Value, error) {
+func partitionValue(column row.Column, given *string) (row.Value, error) {
 	if given == nil || *given == "" {
 		return row.Null(), nil
 	}
 	text := *given
-	switch kind {
+	switch column.Kind {
 	case row.KindString:
 		return row.String(text), nil
 	case row.KindBool:
@@ -142,6 +163,10 @@ func partitionValue(kind row.Kind, given *string) (row.Value, error) {
 		if number, err := strconv.ParseFloat(text, 64); err == nil {
 			return row.Float(number), nil
 		}
+	case row.KindDecimal:
+		if number, err := row.ParseDecimal(text, column.Precision, column.Scale); err == nil {
+			return number, nil
+		}
 	case row.KindDate:
 		if day, err := time.Parse(time.DateOnly, text); err == nil {
 			return row.DateOf(day), nil
@@ -153,7 +178,7 @@ func partitionValue(kind row.Kind, given *string) (row.Value, error) {
 			}
 		}
 	}
-	return row.Null(), fmt.Errorf("%q is not a %s", text, kind)
+	return row.Null(), fmt.Errorf("%q is not a %s", text, column.TypeName())
 }
 
 // isPartition reports whether the column's values come from the log.

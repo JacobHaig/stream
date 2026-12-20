@@ -131,7 +131,7 @@ async function recovery() {
   const slow = Promise.withResolvers();
   await submit({ ...saved, update_id: id }, slow.promise);
   assert(lookups.join() === '/api/pipelines/orders/updates/' + id, 'Do not round the detail URL');
-  assert(find('#ed-changes a').hash === '#/update/orders/' + id, 'Link the exact update before detail arrives');
+  assert(find('#ed-changes a').hash === '#/pipelines/orders/updates/' + id, 'Link the exact update before detail arrives');
   emit('update', { id, state: 'running' });
   emit('update', { id, state: 'queued' });
   emit('event', { type: 'table_decision', update_id: id, table, decision: 'schema_grew' });
@@ -316,7 +316,7 @@ async function conflicts() {
   emit('saved', { revision: 'later' });
   emit('update', { id: '10', state: 'failed', error: 'Original update failed' });
   await until(() => changes().textContent.includes('Original update failed'));
-  assert(find('#ed-changes a').hash === '#/update/orders/10', 'A disk conflict preserves the exact accepted update');
+  assert(find('#ed-changes a').hash === '#/pipelines/orders/updates/10', 'A disk conflict preserves the exact accepted update');
   onDisk = draft;
 }
 

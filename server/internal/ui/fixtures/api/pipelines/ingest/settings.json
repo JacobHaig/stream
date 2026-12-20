@@ -156,6 +156,7 @@
  },
  "updated_at": "2026-12-07T15:12:04.000Z",
  "version": "5be0c7d21f9a3e64",
+ "history_version": 3,
  "settings_hash": "2f8d41c6a07e9b35d2c4f6a8e1b3d5f7092a4c6e8b1d3f5a7c9e0b2d4f6a8c1e",
  "pending": {
   "since": "2026-12-07T15:41:52.000Z",

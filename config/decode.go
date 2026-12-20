@@ -247,10 +247,12 @@ func (d *decoder) config(n *node, c *Config) {
 		case "server":
 			d.server(v, &c.Server)
 		case "history":
-			d.mapping(v, "history", []string{"max_updates", "retention"}, func(key string, v *node) {
+			d.mapping(v, "history", []string{"max_updates", "retention", "settings_versions"}, func(key string, v *node) {
 				switch key {
 				case "max_updates":
 					d.integer(v, "history.max_updates", 1, &c.History.MaxUpdates)
+				case "settings_versions":
+					d.integer(v, "history.settings_versions", 1, &c.History.SettingsVersions)
 				case "retention":
 					d.duration(v, "history.retention", &c.History.Retention)
 				}
@@ -512,7 +514,7 @@ func (d *decoder) s3(n *node, s *S3) {
 }
 
 func (d *decoder) server(n *node, s *Server) {
-	known := []string{"address", "dashboard", "metrics", "auth_token", "allow_unauthenticated"}
+	known := []string{"address", "dashboard", "metrics", "auth_token", "tokens", "allow_unauthenticated"}
 	d.mapping(n, "server", known, func(key string, v *node) {
 		what := "server." + key
 		switch key {
@@ -533,10 +535,92 @@ func (d *decoder) server(n *node, s *Server) {
 				return
 			}
 			s.AuthToken = Secret(x)
+		case "tokens":
+			d.tokens(v, s)
 		case "allow_unauthenticated":
 			d.boolean(v, what, &s.AllowUnauthenticated)
 		}
 	})
+}
+
+// tokens decodes server.tokens: a mapping of names to bearer tokens.
+func (dec *decoder) tokens(block *node, server *Server) {
+	if block.null {
+		return
+	}
+	if block.kind != mapNode {
+		dec.errorf(block, "server.tokens must be a mapping of names to tokens, such as alice: ${ALICE_TOKEN}, not %s", block.describe())
+		return
+	}
+	for i, key := range block.keys {
+		name := key.value
+		what := "server.tokens." + name
+		if err := CheckTokenName(name); err != nil {
+			dec.errorf(key, "%s: %v", what, err)
+			continue
+		}
+		var value string
+		dec.str(block.vals[i], what, &value)
+		if value == "" {
+			dec.errorf(block.vals[i], "%s is empty; give the token, such as %s: ${%s_TOKEN}", what, name, strings.ToUpper(strings.ReplaceAll(name, "-", "_")))
+			continue
+		}
+		if placeholder(value) {
+			dec.errorf(block.vals[i], "%s is %q, which is a placeholder, not a token (a printed config shows secrets that way); write ${VARIABLE} and set the variable", what, value)
+			continue
+		}
+		server.Tokens = append(server.Tokens, NamedToken{Name: name, Token: Secret(value)})
+	}
+}
+
+// CheckTokenName checks the name of a token: it starts with a letter and
+// holds letters, digits, _, - and . (an email-like name such as
+// ops.alice works).
+func CheckTokenName(name string) error {
+	if name == "" {
+		return errors.New("a token needs a name")
+	}
+	for i, char := range name {
+		letter := char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z'
+		if !letter && (i == 0 || !(char >= '0' && char <= '9' || char == '_' || char == '-' || char == '.')) {
+			return fmt.Errorf("token name %q must start with a letter and hold only letters, digits, _, - and .", name)
+		}
+	}
+	if len(name) > 64 {
+		return fmt.Errorf("token name %q is longer than 64 characters", name)
+	}
+	return nil
+}
+
+// CheckTokens checks the bearer tokens of a server: every name once,
+// every token once (two names with one token could not be told apart),
+// and auth_token's name, DefaultTokenName, not used again.
+func CheckTokens(server Server) error {
+	names := map[string]bool{}
+	tokens := map[Secret]string{}
+	if server.AuthToken != "" {
+		names[DefaultTokenName] = true
+		tokens[server.AuthToken] = DefaultTokenName
+	}
+	for _, named := range server.Tokens {
+		if err := CheckTokenName(named.Name); err != nil {
+			return err
+		}
+		if named.Token == "" {
+			return fmt.Errorf("server.tokens.%s is empty", named.Name)
+		}
+		if names[named.Name] {
+			if named.Name == DefaultTokenName {
+				return fmt.Errorf("server.tokens.%s: the name %q is auth_token's (and %s's); give this token another name", named.Name, DefaultTokenName, AuthTokenEnv)
+			}
+			return fmt.Errorf("server.tokens.%s is given twice", named.Name)
+		}
+		if other, taken := tokens[named.Token]; taken {
+			return fmt.Errorf("server.tokens.%s has the same token as %s; give each name its own token, so that the events can tell them apart", named.Name, other)
+		}
+		names[named.Name], tokens[named.Token] = true, named.Name
+	}
+	return nil
 }
 
 // placeholder reports whether a secret is a placeholder that was copied
@@ -575,7 +659,10 @@ func CheckServer(s Server) error {
 	if p, err := strconv.Atoi(port); err != nil || p < 0 || p > 65535 {
 		return fmt.Errorf("server.address %q has a bad port %q", s.Address, port)
 	}
-	if !IsLoopback(host) && s.AuthToken == "" && !s.AllowUnauthenticated {
+	if err := CheckTokens(s); err != nil {
+		return err
+	}
+	if !IsLoopback(host) && s.AuthToken == "" && len(s.Tokens) == 0 && !s.AllowUnauthenticated {
 		return fmt.Errorf("server.address %q can be reached from other machines, and the API can pause, refresh and cancel pipelines, "+
 			"so it needs an auth token. Fix it in one of these ways: "+
 			"(1) set the %s environment variable to a secret token, or add auth_token: ${MY_TOKEN} under server; "+

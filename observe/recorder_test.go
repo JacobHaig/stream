@@ -531,3 +531,42 @@ func TestRecorderSettingsHash(t *testing.T) {
 		t.Fatalf("summary JSON %s: %v", data, err)
 	}
 }
+
+// TestRecorderFinishedWindow checks that the finished updates of a window
+// come newest first, that since and before bound them by the time they
+// ended, and that more says when the limit cut the list.
+func TestRecorderFinishedWindow(t *testing.T) {
+	recorder := NewRecorder()
+	recorder.Register(info(), "manual")
+	for index := range 5 {
+		recorder.Begin("shop", CauseManual, "", false)
+		runFrom(recorder, t0.Add(time.Duration(index)*time.Minute), uint64(index+1), 1)
+	}
+	// Update n ends at (n-1) minutes and 60 ms.
+	ids := func(updates []Update) []int64 {
+		out := []int64{}
+		for _, update := range updates {
+			out = append(out, update.ID)
+		}
+		return out
+	}
+	cases := []struct {
+		name   string
+		window FinishedWindow
+		want   []int64
+		more   bool
+	}{
+		{"all", FinishedWindow{Limit: 20}, []int64{5, 4, 3, 2, 1}, false},
+		{"limit", FinishedWindow{Limit: 2}, []int64{5, 4}, true},
+		{"since", FinishedWindow{Since: t0.Add(2 * time.Minute), Limit: 20}, []int64{5, 4, 3}, false},
+		{"before", FinishedWindow{Before: t0.Add(3*time.Minute + 60*time.Millisecond), Limit: 20}, []int64{3, 2, 1}, false},
+		{"before and limit", FinishedWindow{Before: t0.Add(3*time.Minute + 60*time.Millisecond), Limit: 1}, []int64{3}, true},
+		{"both", FinishedWindow{Since: t0.Add(time.Minute), Before: t0.Add(3 * time.Minute), Limit: 20}, []int64{3, 2}, false},
+	}
+	for _, test := range cases {
+		got, more := recorder.Finished(test.window)
+		if fmt.Sprint(ids(got)) != fmt.Sprint(test.want) || more != test.more {
+			t.Errorf("%s: got %v more %v, want %v more %v", test.name, ids(got), more, test.want, test.more)
+		}
+	}
+}

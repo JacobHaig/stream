@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -337,6 +338,32 @@ func TestEndToEnd(t *testing.T) {
 	c.get("/api/workloads", &wl)
 	if len(wl.Recent) == 0 || len(wl.Scheduled) == 0 {
 		t.Errorf("workloads = %+v", wl)
+	}
+	// A window of finished updates: one at a time, then the ones before it.
+	var newest, older, window observe.Workloads
+	c.get("/api/workloads?limit=1", &newest)
+	if len(newest.Recent) != 1 || newest.RecentMore != (len(wl.Recent) > 1) {
+		t.Errorf("limit=1: %d updates, more %v", len(newest.Recent), newest.RecentMore)
+	}
+	if len(newest.Recent) == 1 && len(wl.Recent) > 1 {
+		c.get("/api/workloads?before="+url.QueryEscape(newest.Recent[0].Ended.Format(time.RFC3339Nano)), &older)
+		if len(older.Recent) == 0 {
+			t.Error("before: no older updates")
+		}
+		for _, update := range older.Recent {
+			if !update.Ended.Before(*newest.Recent[0].Ended) {
+				t.Errorf("before: update %d ended at %s, not before %s", update.ID, update.Ended, newest.Recent[0].Ended)
+			}
+		}
+	}
+	c.get(fmt.Sprintf("/api/workloads?since=%d", time.Now().Add(time.Hour).UnixMilli()), &window)
+	if len(window.Recent) != 0 || window.RecentMore {
+		t.Errorf("since the future: %+v", window.Recent)
+	}
+	for _, bad := range []string{"since=yesterday", "before=soon", "limit=0", "limit=1001"} {
+		if code, _ := c.do("GET", "/api/workloads?"+bad, nil); code != http.StatusBadRequest {
+			t.Errorf("workloads?%s: %d, want 400", bad, code)
+		}
 	}
 	var ms observe.MetricSeries
 	waitFor(t, "metric samples", func() bool {

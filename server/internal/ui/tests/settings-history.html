@@ -1,0 +1,112 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings history checks</title>
+<link rel="stylesheet" href="../app.css">
+<output id="result">Checking…</output>
+<script type="module">
+// The History section of the settings page: the saved versions with who
+// saved them and why, the changes of a version, and a rollback that shows
+// its dry run first and sends the version the page read in If-Match.
+const result = document.querySelector('#result');
+function check(condition, message) {
+  if (!condition) throw Error(message);
+}
+async function until(ready, what) {
+  const deadline = performance.now() + 5000;
+  while (!ready()) {
+    check(performance.now() < deadline, 'Timed out waiting for ' + (what || ready));
+    await new Promise(requestAnimationFrame);
+  }
+}
+
+async function run() {
+  const fixture = (path) => fetch('../fixtures/api/' + path).then((response) => response.json());
+  const settings = await fixture('pipelines/ingest/settings.json');
+  const history = await fixture('pipelines/ingest/settings/history.json');
+  const diff = await fixture('pipelines/ingest/settings/diff.json');
+  const requests = [];
+  let rolledBack = false;
+  const realFetch = window.fetch;
+  window.fetch = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    requests.push({ method, url, ifMatch: init.headers?.['If-Match'], body: init.body ? JSON.parse(init.body) : null });
+    const [path, query] = url.split('?');
+    if (method === 'GET' && path === '/api/pipelines/ingest/settings') {
+      return Response.json(rolledBack ? { ...settings, version: '91c4e2a07b3d5f68', history_version: 4 } : settings);
+    }
+    if (method === 'GET' && path === '/api/pipelines/ingest/settings/history') {
+      if (!rolledBack) return Response.json(history);
+      const versions = [{ ...history.versions[1], version: 4, previous: 3, action: 'rollback', restores: 2, actor: 'carol', reason: 'drop was too strict', time: '2026-12-07T15:41:00Z' }, ...history.versions];
+      return Response.json({ ...history, current: 4, versions });
+    }
+    if (method === 'GET' && path === '/api/pipelines/ingest/settings/diff') {
+      const params = new URLSearchParams(query);
+      if (params.get('from') === '0') return Response.json({ pipeline: 'ingest', from: 0, to: 3, saved: [{ field: 'parameters.since_days', to: '30' }], effective: [{ field: 'parameters.since_days', from: '7', to: '30' }] });
+      return Response.json(diff);
+    }
+    if (method === 'POST' && path === '/api/pipelines/ingest/settings/rollback') {
+      const dryRun = new URLSearchParams(query).get('dry_run') === 'true';
+      if (!dryRun) rolledBack = true;
+      return Response.json({ pipeline: 'ingest', dry_run: dryRun, definition_changed: false, compute_changed: false,
+        changes: [], needs_full_refresh: false, restores: 2, history_version: dryRun ? undefined : 4, message: dryRun ? '' : 'saved' });
+    }
+    return realFetch(url, init);
+  };
+  const { mount } = await import('../js/pages/settings.js');
+  const page = await mount({ args: { pipeline: 'ingest' }, setCrumbs() {} });
+  document.body.append(page.el);
+
+  const section = () => page.el.querySelector('.settings-history');
+  await until(() => section()?.querySelectorAll('tbody tr').length === 3, 'the three versions');
+  const rows = [...section().querySelectorAll('tbody tr')];
+  check(rows[0].textContent.includes('#3') && rows[0].textContent.includes('in effect'), 'Version 3 is not marked in effect');
+  check(rows[0].textContent.includes('alice') && rows[0].textContent.includes('too many failed rows'), 'Missing the actor or reason of version 3');
+  check(rows[1].textContent.includes('deploy-bot') && rows[1].textContent.includes('none given'), 'Missing the actor of version 2');
+  check(rows[2].textContent.includes('with a full refresh'), 'Missing the full refresh of version 1');
+  check(!rows[0].querySelector('[aria-label="Roll back to version 3"]'), 'The version in effect offers a rollback');
+  check(rows[1].querySelector('[aria-label="Roll back to version 2"]'), 'Version 2 offers no rollback');
+
+  // The changes of a version, against the one before it and any other.
+  rows[0].querySelector('[aria-label="Show the changes of version 3"]').click();
+  await until(() => section().querySelector('.history-diff tbody'), 'the diff');
+  const diffBox = section().querySelector('.history-diff');
+  check(diffBox.textContent.includes('on_violation') && diffBox.textContent.includes('warn') && diffBox.textContent.includes('drop'), 'The diff misses on_violation');
+  check(requests.some((request) => request.url.includes('/settings/diff?from=2&to=3')), 'The diff did not compare with version 2');
+  const compare = diffBox.querySelector('select');
+  check(compare && compare.getAttribute('aria-label') === 'Compare with', 'Missing the compare control');
+  compare.value = '0';
+  compare.dispatchEvent(new Event('change'));
+  await until(() => section().querySelector('.history-diff')?.textContent.includes('since_days'), 'the diff with stream.yaml');
+  check(requests.some((request) => request.url.includes('/settings/diff?from=0&to=3')), 'The diff did not compare with stream.yaml');
+
+  // Roll back: a dry run first, then the change with the version read.
+  section().querySelector('[aria-label="Roll back to version 2"]').click();
+  await until(() => document.querySelector('dialog.settings-dialog[open]'), 'the rollback dialog');
+  const dialog = document.querySelector('dialog.settings-dialog[open]');
+  check(dialog.textContent.includes('Roll back to version 2'), 'The dialog has no title');
+  const dry = requests.find((request) => request.method === 'POST');
+  check(dry.url.includes('dry_run=true') && dry.ifMatch === '"5be0c7d21f9a3e64"' && dry.body.version === 2, 'The dry run is wrong: ' + JSON.stringify(dry));
+  const reason = dialog.querySelector('.change-reason');
+  check(reason && dialog.querySelector(`label[for="${reason.id}"]`), 'The reason has no label');
+  reason.value = 'drop was too strict';
+  [...dialog.querySelectorAll('button')].find((button) => button.textContent === 'Roll back').click();
+  await until(() => requests.filter((request) => request.method === 'POST').length === 2, 'the rollback');
+  const rollback = requests.filter((request) => request.method === 'POST')[1];
+  check(!rollback.url.includes('dry_run') && rollback.ifMatch === '"5be0c7d21f9a3e64"' && rollback.body.reason === 'drop was too strict',
+    'The rollback is wrong: ' + JSON.stringify(rollback));
+  await until(() => section()?.querySelectorAll('tbody tr').length === 4, 'the history after the rollback');
+  const newest = section().querySelector('tbody tr');
+  check(newest.textContent.includes('#4') && newest.textContent.includes('rolled back to #2') && newest.textContent.includes('carol'), 'The rollback is not in the history');
+  check(document.querySelector('.toast')?.textContent.includes('as version 4'), 'No toast names the new version');
+  check(document.documentElement.scrollWidth <= innerWidth, 'Horizontal overflow');
+}
+
+try {
+  await run();
+  result.textContent = 'PASS';
+} catch (error) {
+  result.textContent = 'FAIL ' + error.message;
+  throw error;
+}
+</script>

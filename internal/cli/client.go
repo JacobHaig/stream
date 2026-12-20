@@ -100,6 +100,8 @@ func (failure *apiError) Error() string {
 		text += " (set " + config.AuthTokenEnv + " or --token)"
 	case http.StatusForbidden:
 		text += " (the server refuses control actions: it needs a token)"
+	case http.StatusPreconditionFailed:
+		text += " (someone else changed them while this command ran: run it again)"
 	}
 	return fmt.Sprintf("server answered %d: %s", failure.Status, text)
 }
@@ -108,6 +110,11 @@ func (failure *apiError) Error() string {
 // the API path, such as "/api/pipelines"; query may be nil; body, when
 // not nil, is sent as JSON. Any other status is an *apiError.
 func (client *apiClient) request(ctx context.Context, method, path string, query url.Values, body []byte) ([]byte, error) {
+	return client.requestWith(ctx, method, path, query, body, nil)
+}
+
+// requestWith is request with more request headers, such as If-Match.
+func (client *apiClient) requestWith(ctx context.Context, method, path string, query url.Values, body []byte, header map[string]string) ([]byte, error) {
 	// path is already escaped (see pipelinePath), so it is joined as text.
 	target := client.base.String() + path
 	if encoded := query.Encode(); encoded != "" {
@@ -125,6 +132,9 @@ func (client *apiClient) request(ctx context.Context, method, path string, query
 		httpRequest.Header.Set("Content-Type", "application/json")
 	}
 	httpRequest.Header.Set("Accept", "application/json")
+	for key, value := range header {
+		httpRequest.Header.Set(key, value)
+	}
 	if client.token != "" {
 		httpRequest.Header.Set("Authorization", "Bearer "+client.token)
 	}

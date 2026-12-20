@@ -106,6 +106,9 @@ type settingsResponse struct {
 	// SettingsHash is the content hash of the effective settings that
 	// the pipeline's next update records.
 	SettingsHash string `json:"settings_hash,omitempty"`
+	// HistoryVersion is the number of the saved version in effect in the
+	// settings history; 0 when the history has none.
+	HistoryVersion int64 `json:"history_version"`
 	// Pending is a saved change that waits for the pipeline's next idle
 	// point; null when there is none.
 	Pending *pendingView `json:"pending,omitempty"`
@@ -162,10 +165,14 @@ type changeResult struct {
 	// Version is the version of the saved layer after the change (the
 	// ETag), and SettingsHash the content hash of the effective settings
 	// the change or the run leads to.
-	Version      string            `json:"version,omitempty"`
-	SettingsHash string            `json:"settings_hash,omitempty"`
-	Settings     *settingsResponse `json:"settings,omitempty"`
-	Message      string            `json:"message,omitempty"`
+	Version      string `json:"version,omitempty"`
+	SettingsHash string `json:"settings_hash,omitempty"`
+	// HistoryVersion is the number the change got in the settings history;
+	// Restores, for a rollback, the version it brings back.
+	HistoryVersion int64             `json:"history_version,omitempty"`
+	Restores       int64             `json:"restores,omitempty"`
+	Settings       *settingsResponse `json:"settings,omitempty"`
+	Message        string            `json:"message,omitempty"`
 }
 
 // declared returns the config and the stream.yaml entry of a SQL pipeline
@@ -272,6 +279,7 @@ func (srv *Server) settingsLocked(name string) (*settingsResponse, error) {
 		out.SettingsHash, _, _ = record.hash()
 	}
 	out.Version = srv.versionLocked(name)
+	out.HistoryVersion = srv.settings.cachedHead(name)
 	if pending := srv.pending[name]; pending != nil {
 		out.Pending = &pendingView{Since: pending.since, Overrides: pending.plan.overrides, FullRefresh: pending.plan.fullRefresh}
 	}
@@ -523,18 +531,31 @@ func (srv *Server) handleSettingsPut(writer http.ResponseWriter, request *http.R
 	if !readBody(writer, request, &overrides) {
 		return
 	}
-	srv.changeSettings(writer, request, overrides)
+	reason, valid := reasonOf(writer, request.URL.Query().Get("reason"))
+	if !valid {
+		return
+	}
+	srv.changeSettings(writer, request, overrides, changeMeta{action: actionSet, reason: reason})
 }
 
 func (srv *Server) handleSettingsDelete(writer http.ResponseWriter, request *http.Request) {
 	name := request.PathValue("p")
+	reason, valid := reasonOf(writer, request.URL.Query().Get("reason"))
+	if !valid {
+		return
+	}
 	srv.settingsMu.Lock()
 	_, skipped := srv.skipped[name]
-	srv.settingsMu.Unlock()
 	if skipped {
+		defer srv.settingsMu.Unlock()
 		// The pipeline does not run because its file could not be used:
 		// deleting the file is the way back to stream.yaml.
-		if err := srv.settings.remove(request.Context(), name); err != nil {
+		ctx := request.Context()
+		record, err := srv.recordOf(name)
+		if err == nil {
+			err = srv.removeSkipped(ctx, name, record, changeMeta{action: actionReset, reason: reason, actor: actorOf(request)})
+		}
+		if err != nil {
 			writeError(writer, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -542,7 +563,55 @@ func (srv *Server) handleSettingsDelete(writer http.ResponseWriter, request *htt
 			Message: "the saved settings file is deleted; restart the server to run the pipeline with stream.yaml"})
 		return
 	}
-	srv.changeSettings(writer, request, config.Overrides{})
+	srv.settingsMu.Unlock()
+	srv.changeSettings(writer, request, config.Overrides{}, changeMeta{action: actionReset, reason: reason})
+}
+
+// removeSkipped deletes the saved file of a pipeline that does not run
+// because the file could not be used, and records the reset in the
+// history (with settingsMu held).
+func (srv *Server) removeSkipped(ctx context.Context, name string, record settingsRecord, meta changeMeta) error {
+	hash, _, err := record.hash()
+	if err != nil {
+		return err
+	}
+	entry, err := srv.settings.appendEntry(ctx, name, settingsEntry{Actor: meta.actor, Action: meta.action, Reason: meta.reason,
+		ETag: overridesVersion(config.Overrides{}), SettingsHash: hash, Effective: record.Settings})
+	if err != nil {
+		return err
+	}
+	if err := srv.settings.remove(ctx, name); err != nil {
+		if undo := srv.settings.dropEntry(context.WithoutCancel(ctx), name, entry.Version); undo != nil {
+			err = errors.Join(err, undo)
+		}
+		return err
+	}
+	return nil
+}
+
+// changeMeta is what a change records besides the settings: its action
+// (set, reset, rollback), the reason given, who asked, and for a
+// rollback the version it brings back.
+type changeMeta struct {
+	action   string
+	reason   string
+	actor    string
+	restores int64
+}
+
+// reasonOf checks the reason a change gives; it writes a 400 and returns
+// false for one that is too long.
+func reasonOf(writer http.ResponseWriter, reason string) (string, bool) {
+	reason = strings.TrimSpace(reason)
+	if len(reason) > maxReason {
+		writeError(writer, http.StatusBadRequest, fmt.Sprintf("reason: at most %d bytes, got %d", maxReason, len(reason)))
+		return "", false
+	}
+	if strings.ContainsAny(reason, "\r\n\x00") {
+		writeError(writer, http.StatusBadRequest, "reason: one line, without line breaks")
+		return "", false
+	}
+	return reason, true
 }
 
 // versionLocked is the version of a pipeline's saved layer, or of the
@@ -584,6 +653,10 @@ type settingsPlan struct {
 	spec      sqlproject.Spec
 	record    settingsRecord
 	result    *changeResult
+	// meta is what the history records about the change; entry is the
+	// version it got there, once committed.
+	meta  changeMeta
+	entry int64
 }
 
 // pendingChange is a change of definition that waits for the pipeline's
@@ -617,8 +690,9 @@ var errSuperseded = errors.New("a newer settings change replaced this one before
 // queues its update. A failure before the file leaves the old settings
 // everywhere. A crash after it restarts with the new settings, and a
 // pending full refresh is in the file, so it runs at the next start.
-func (srv *Server) changeSettings(writer http.ResponseWriter, request *http.Request, overrides config.Overrides) {
+func (srv *Server) changeSettings(writer http.ResponseWriter, request *http.Request, overrides config.Overrides, meta changeMeta) {
 	name := request.PathValue("p")
+	meta.actor = actorOf(request)
 	if srv.refuseSkipped(writer, name) {
 		return
 	}
@@ -645,7 +719,9 @@ func (srv *Server) changeSettings(writer http.ResponseWriter, request *http.Requ
 		writeError(writer, status, err.Error())
 		return
 	}
+	plan.meta = meta
 	result := plan.result
+	result.Restores = meta.restores
 	result.DryRun = dryRun
 	if dryRun {
 		writeJSON(writer, http.StatusOK, result)
@@ -801,9 +877,21 @@ func (srv *Server) commitSettings(ctx context.Context, plan *settingsPlan) error
 	if _, err := srv.settings.putRecord(ctx, plan.record); err != nil {
 		return &commitError{err}
 	}
-	if err := srv.settings.put(ctx, plan.name, plan.overrides, plan.fullRefresh && plan.result.DefinitionChanged); err != nil {
+	// The history first: a change in effect is always in the history.
+	refresh := plan.fullRefresh && plan.result.DefinitionChanged
+	entry, err := srv.settings.appendEntry(ctx, plan.name, settingsEntry{Actor: plan.meta.actor, Action: plan.meta.action,
+		Reason: plan.meta.reason, Restores: plan.meta.restores, FullRefresh: refresh, ETag: overridesVersion(plan.overrides),
+		SettingsHash: plan.result.SettingsHash, Saved: plan.overrides, Effective: plan.record.Settings})
+	if err != nil {
 		return &commitError{err}
 	}
+	if err := srv.settings.put(ctx, plan.name, plan.overrides, refresh); err != nil {
+		if undo := srv.settings.dropEntry(context.WithoutCancel(ctx), plan.name, entry.Version); undo != nil {
+			err = errors.Join(err, fmt.Errorf("and the history entry could not be taken out (it is when the server starts): %w", undo))
+		}
+		return &commitError{err}
+	}
+	plan.entry = entry.Version
 	if plan.result.DefinitionChanged {
 		srv.redeployable(plan.name, plan.spec)
 	}
@@ -815,7 +903,7 @@ func (srv *Server) commitSettings(ctx context.Context, plan *settingsPlan) error
 func (srv *Server) applyNow(ctx context.Context, plan *settingsPlan) settingsOutcome {
 	committed := false
 	_, err := srv.svc.Change(ctx, plan.name, schedule.Change{Trigger: plan.trigger, Compute: plan.compute,
-		Settings: plan.result.SettingsHash, Commit: func() error {
+		Settings: plan.result.SettingsHash, Actor: plan.meta.actor, Commit: func() error {
 			if err := srv.commitSettings(ctx, plan); err != nil {
 				return err
 			}
@@ -828,6 +916,8 @@ func (srv *Server) applyNow(ctx context.Context, plan *settingsPlan) settingsOut
 			// written: put the old file back.
 			if undo := srv.settings.put(context.WithoutCancel(ctx), plan.name, plan.previous, false); undo != nil {
 				err = errors.Join(err, fmt.Errorf("and the saved settings could not be put back: %w", undo))
+			} else if undo := srv.settings.dropEntry(context.WithoutCancel(ctx), plan.name, plan.entry); undo != nil {
+				err = errors.Join(err, fmt.Errorf("and the history entry could not be taken out: %w", undo))
 			}
 		}
 		return settingsOutcome{status: changeStatus(err), err: err}
@@ -843,7 +933,7 @@ func (srv *Server) applyPending(ctx context.Context, pending *pendingChange) {
 	defer pending.cancel()
 	updateID, err := srv.svc.Change(ctx, name, schedule.Change{Trigger: plan.trigger, Compute: plan.compute,
 		Definition: plan.candidate, Reason: "settings changed", FullRefresh: plan.fullRefresh,
-		Settings: plan.result.SettingsHash, Wait: true, Commit: func() error {
+		Settings: plan.result.SettingsHash, Actor: plan.meta.actor, Wait: true, Commit: func() error {
 			if err := srv.settings.check("commit"); err != nil {
 				return &commitError{err}
 			}
@@ -875,7 +965,7 @@ func (srv *Server) applyPending(ctx context.Context, pending *pendingChange) {
 	srv.settingsMu.Unlock()
 	if err != nil {
 		if !errors.Is(err, errSuperseded) && !errors.Is(err, context.Canceled) {
-			srv.rec.ServiceEvent(name, "settings_failed", "error", "a settings change was not applied: "+err.Error())
+			srv.rec.ActionEvent(name, plan.meta.actor, "settings_failed", "error", "a settings change was not applied: "+err.Error())
 		}
 		pending.done <- settingsOutcome{status: changeStatus(err), err: err}
 		return
@@ -896,11 +986,23 @@ func (srv *Server) saved(plan *settingsPlan, updateID int64) settingsOutcome {
 	if updateID > 0 {
 		result.UpdateID = strconv.FormatInt(updateID, 10)
 	}
+	result.HistoryVersion = plan.entry
 	message := "settings saved"
+	switch plan.meta.action {
+	case actionReset:
+		message = "settings reset to stream.yaml"
+	case actionRollback:
+		message = fmt.Sprintf("settings rolled back to version %d", plan.meta.restores)
+	}
+	message += fmt.Sprintf(" as version %d", plan.entry)
 	if result.UpdateID != "" {
 		message += "; update " + result.UpdateID + " applies them"
 	}
-	srv.rec.ServiceEvent(plan.name, "settings_saved", "info", message+" (settings "+shortHash(result.SettingsHash)+")")
+	message += " (settings " + shortHash(result.SettingsHash) + ")"
+	if plan.meta.reason != "" {
+		message += ": " + plan.meta.reason
+	}
+	srv.rec.ActionEvent(plan.name, plan.meta.actor, "settings_saved", "info", message)
 	settings, err := srv.settingsLocked(plan.name)
 	if err != nil {
 		return settingsOutcome{status: http.StatusInternalServerError, err: err}
@@ -1247,9 +1349,9 @@ func (srv *Server) handleRunWith(writer http.ResponseWriter, request *http.Reque
 		// pipeline's own definition if a run with its own left another.
 		// It gets its update id when it starts.
 		if fullRefresh {
-			err = srv.svc.FullRefresh(name)
+			err = srv.svc.FullRefresh(name, schedule.By(actorOf(request)))
 		} else {
-			err = srv.svc.RunNow(name)
+			err = srv.svc.RunNow(name, schedule.By(actorOf(request)))
 		}
 	} else {
 		if _, err := srv.settings.putRecord(ctx, record); err != nil {
@@ -1261,7 +1363,7 @@ func (srv *Server) handleRunWith(writer http.ResponseWriter, request *http.Reque
 			prepare = func() (engine.Pipeline, error) { return candidate, nil }
 		}
 		updateID, err = srv.svc.RunWith(ctx, name, schedule.RunOptions{Reason: runReason(body, compute),
-			FullRefresh: fullRefresh, Compute: compute, Settings: result.SettingsHash}, prepare)
+			FullRefresh: fullRefresh, Compute: compute, Settings: result.SettingsHash, Actor: actorOf(request)}, prepare)
 	}
 	switch {
 	case errors.Is(err, schedule.ErrStopped):
@@ -1366,6 +1468,14 @@ func (srv *Server) startSettings(ctx context.Context) ([]settingsRecord, error) 
 			continue
 		}
 		records = append(records, record)
+		if _, skipped := srv.skipped[name]; !skipped {
+			done, err := srv.settings.reconcile(ctx, name, srv.settings.get(name), record)
+			if err != nil {
+				srv.cfg.log.Warn("server: settings history", "pipeline", name, "error", err)
+			} else if done != "" {
+				srv.cfg.log.Info("server: settings history", "pipeline", name, "done", done)
+			}
+		}
 		if _, err := srv.svc.Change(ctx, name, schedule.Change{Settings: hash}); err != nil {
 			return nil, err
 		}

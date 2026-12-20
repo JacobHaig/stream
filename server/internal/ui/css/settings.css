@@ -28,3 +28,12 @@
 .settings-dialog .warn-box { margin-bottom: var(--space-6); }
 .settings-dialog label.row { margin-bottom: var(--space-6); color: var(--text-secondary); }
 .settings-dialog .run-params { max-height: 40vh; overflow-y: auto; }
+.settings-dialog .change-reason-field { margin-bottom: var(--space-6); }
+
+/* The History section: saved versions, the changes of one, rollback. */
+.settings-history .history-current { margin-left: var(--space-4); }
+.settings-history .history-actor { font-weight: var(--weight-medium); }
+.settings-history .history-actions { flex-wrap: nowrap; gap: var(--space-3); }
+.settings-history .history-diff:empty { display: none; }
+.settings-history .history-diff-head { flex-wrap: wrap; gap: var(--space-4); align-items: center; }
+.settings-history .history-diff-head h3 { margin: 0; font-size: var(--text-sm); }

@@ -241,6 +241,7 @@ a.level-link .level-icon { width: 13px; height: 13px; vertical-align: -2px; marg
 
 /* the rail sits beside two charts: it keeps to about their height */
 .update-list { max-height: 520px; overflow-y: auto; }
+.load-more { display: flex; justify-content: center; padding: var(--space-5); border-top: 1px solid var(--border-subtle); }
 .uitem { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--space-2) var(--space-5); padding: var(--space-4) var(--space-5); border-bottom: 1px solid var(--border-subtle); cursor: pointer; color: inherit; text-decoration: none; align-items: center; }
 .uitem:hover { background: var(--surface-hover); text-decoration: none; }
 .uitem.sel { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent-solid); }
@@ -810,3 +811,18 @@ pre.code.ed-sql { border: 0; border-radius: 0; margin: 0; padding: var(--space-5
 .state-chip:hover { background: var(--surface-hover); color: var(--text-primary); }
 .state-chip[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); font-weight: var(--weight-semibold); }
 .state-chip .count { font-variant-numeric: tabular-nums; color: inherit; opacity: .85; }
+
+/* ---- the column panel on the table page ------------------------------------ */
+.column-panel { padding: var(--space-6); display: flex; flex-direction: column; gap: var(--space-5); min-width: 0; }
+.column-head { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--space-4); }
+.column-head h2 { margin: 0; overflow-wrap: anywhere; }
+.column-head h2:focus { outline: none; }
+.column-panel h3 { font-size: var(--text-sm); margin: 0 0 var(--space-3); color: var(--text-secondary); }
+.column-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-3); }
+.column-list li { overflow-wrap: anywhere; }
+.definition-table { font-size: var(--text-base); margin: 0 0 var(--space-3); }
+.column-facts dd { font-size: var(--text-base); }
+.settings-record { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-3) var(--space-6); margin: 0; }
+.settings-record > div { display: contents; }
+.settings-record dt { color: var(--text-muted); }
+.settings-record dd { margin: 0; overflow-wrap: anywhere; }

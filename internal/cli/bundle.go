@@ -259,6 +259,9 @@ func collectProject(collected *bundle, project string, options *bundleOptions) {
 		collected.redact.addLiteral(string(secret))
 	}
 	collected.redact.addLiteral(cfg.S3.AccessKeyID)
+	for _, named := range cfg.Server.Tokens {
+		collected.redact.addLiteral(string(named.Token))
+	}
 	for _, pipeline := range cfg.Pipelines {
 		for name, value := range pipeline.Parameters {
 			if isSecretKey(name) {

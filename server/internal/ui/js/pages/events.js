@@ -60,7 +60,7 @@ export async function mount(ctx) {
     const q = f.q.trim().toLowerCase();
     const shown = events.filter((e) => (!f.pipeline || e.pipeline === f.pipeline) && (!f.type || e.type === f.type)
       && (!f.level || rank[levelOf(e)] >= rank[f.level])
-      && (!q || [e.message, e.error?.message || e.error, e.table, e.source, e.type, e.pipeline, (e.changes || []).join(' ')].some((x) => x && String(x).toLowerCase().includes(q))));
+      && (!q || [e.message, e.error?.message || e.error, e.table, e.source, e.type, e.pipeline, e.actor, (e.changes || []).join(' ')].some((x) => x && String(x).toLowerCase().includes(q))));
     const filtered = Object.values(f).some(Boolean);
     reset.hidden = !filtered;
     const previous = body.querySelector('.tbl-wrap');
@@ -87,6 +87,7 @@ export async function mount(ctx) {
       { label: 'Message', wide: true, render: e => h('div', null,
         e.message, e.error && e.error !== e.message ? h('div', { class: 'text-error' }, e.error.message || e.error) : null,
         e.decision ? h('div', { class: 'sub' }, 'Decision · ' + e.decision) : null,
+        e.actor ? h('div', { class: 'sub event-actor', title: 'The name of the token used' }, 'By ' + e.actor) : null,
         e.duration_ms != null ? h('div', { class: 'sub' }, fmtDur(e.duration_ms)) : null) },
     ], incoming, { compact: true, records: true, rowClass: e => fresh.has(key(e)) && 'flash' });
     const incomingRows = list.querySelectorAll('tbody tr');

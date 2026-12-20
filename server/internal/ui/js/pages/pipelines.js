@@ -2,7 +2,7 @@
 // list, filtered by name and by health. The workspace numbers are on the
 // Overview; this page is about pipelines only.
 
-import { h, fill, fmtNum, fmtDur, fmtAgo, fmtIn, triggerText, stateClass, stateColor, sum, now, clear, esc, plural, OPEN } from '../util.js';
+import { h, fill, fmtNum, fmtDur, fmtAgo, fmtIn, triggerText, stateClass, stateColor, sum, now, clear, esc, plural, OPEN, pipelineHref } from '../util.js';
 import * as api from '../api.js';
 import { sparkline } from '../charts.js';
 import { renderDAG } from '../dag.js';
@@ -101,7 +101,7 @@ export async function mount(ctx) {
         const lu = p.current_update || p.last_update;
         const nt = typeof p.tables === 'number' ? p.tables : (p.tables || []).length;
         return {
-          id: p.name, name: p.name, status: p.state, href: '#/pipeline/' + encodeURIComponent(p.name),
+          id: p.name, name: p.name, status: p.state, href: pipelineHref(p.name),
           table_kinds: p.table_kinds, trigger: triggerText(p.trigger),
           sub: `${plural(nt, 'table')} · ${triggerText(p.trigger)}`,
           meta: p.current_update ? `update #${p.current_update.id} running · ${fmtDur(now() - p.current_update.started)}`
@@ -123,7 +123,7 @@ export async function mount(ctx) {
     }
 
     const cols = [
-      { label: 'Pipeline', render: (p) => h('div', null, h('div', { class: 'name' }, h('a', { href: '#/pipeline/' + encodeURIComponent(p.name) }, p.name)), h('div', { class: 'sub' }, p.origin === 'sql' ? p.path || 'SQL pipeline' : 'Go pipeline', p.upstreams.length ? ` · reads ${p.upstreams.join(', ')}` : '')) },
+      { label: 'Pipeline', render: (p) => h('div', null, h('div', { class: 'name' }, h('a', { href: pipelineHref(p.name) }, p.name)), h('div', { class: 'sub' }, p.origin === 'sql' ? p.path || 'SQL pipeline' : 'Go pipeline', p.upstreams.length ? ` · reads ${p.upstreams.join(', ')}` : '')) },
       { label: 'State', render: (p) => h('div', null, stateBadge(p.state), p.error ? h('div', { class: 'sub text-error pipeline-reason', title: p.error }, p.error) : p.waiting ? h('div', { class: 'sub pipeline-reason', title: p.waiting }, p.waiting) : p.queued ? h('div', { class: 'sub', title: p.queued.reason }, 'queued ' + fmtAgo(p.queued.since)) : null) },
       { label: 'Trigger', render: (p) => h('div', null, h('div', null, triggerText(p.trigger)), h('div', { class: 'sub' }, p.current_update ? 'running now' : p.next_check ? 'next check ' + fmtIn(p.next_check) : p.trigger?.kind === 'manual' ? 'runs on demand' : '—')) },
       { label: 'Last update', render: (p) => { const u = p.current_update || p.last_update; return u ? h('div', null, h('div', { class: 'row' }, updateLink(p.name, u.id), stateBadge(u.state)), h('div', { class: 'sub' }, causeText(u.cause), ' · ', whenCell(u.started))) : h('span', { class: 'muted' }, 'never'); } },
@@ -167,7 +167,7 @@ export async function mount(ctx) {
         const scroll = directory.firstElementChild?.scrollLeft || 0;
         const grid = table(cols, matches, {
           records: true,
-          onRow: pipeline => { location.hash = '#/pipeline/' + encodeURIComponent(pipeline.name); },
+          onRow: pipeline => { location.hash = pipelineHref(pipeline.name); },
         });
         rows = Array.from(grid.querySelectorAll('tbody tr'), (row, index) => ({
           row, pipeline: matches[index], name: matches[index].name.toLowerCase(),

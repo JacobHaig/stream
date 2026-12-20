@@ -162,16 +162,19 @@ func (r *Result) Worst() BatchStat {
 // Summary is the golden record of a run: the final numbers, which depend
 // only on the size and the seed.
 type Summary struct {
-	Size       string              `json:"size"`
-	Seed       uint64              `json:"seed"`
-	Batches    int                 `json:"batches"`
-	Files      int                 `json:"files"`
-	InputBytes int64               `json:"input_bytes"`
-	InputRows  int64               `json:"input_rows"`
-	Views      int64               `json:"views"`         // sum of views_per_hour.views
-	Latency    int64               `json:"latency_total"` // sum of views_per_hour.latency_total
-	Joined     int64               `json:"joined_views"`  // sum of views_per_country.views
-	Tables     map[string]TableSum `json:"tables"`
+	Size       string `json:"size"`
+	Seed       uint64 `json:"seed"`
+	Batches    int    `json:"batches"`
+	Files      int    `json:"files"`
+	InputBytes int64  `json:"input_bytes"`
+	InputRows  int64  `json:"input_rows"`
+	Views      int64  `json:"views"`         // sum of views_per_hour.views
+	Latency    int64  `json:"latency_total"` // sum of views_per_hour.latency_total
+	Joined     int64  `json:"joined_views"`  // sum of views_per_country.views
+	// Revenue is the sum of revenue_per_page.revenue, exactly; only a
+	// Money run has it.
+	Revenue string              `json:"revenue_total,omitempty"`
+	Tables  map[string]TableSum `json:"tables"`
 }
 
 // TableSum is a table's row count and checksum.
@@ -284,7 +287,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		return nil, fmt.Errorf("replay: landing %s: %w", landing, err)
 	}
 	r := &runner{
-		cfg: cfg, gen: g, oracle: NewOracle(g), sql: SQL(landing),
+		cfg: cfg, gen: g, oracle: NewOracle(g), sql: SQL(landing, cfg.Size),
 		tables: filepath.Join(cfg.Dir, "lake", "tables"), ckpt: filepath.Join(cfg.Dir, "lake", "checkpoints"),
 		landURL: landing, land: land, sizes: map[string]int64{},
 		res: &Result{InputOn: landing},
@@ -496,6 +499,13 @@ func (r *runner) summarize(sum Summary) {
 	for _, n := range r.oracle.country.m {
 		sum.Joined += n
 	}
+	if r.gen.Size.Money {
+		var cents int64
+		for _, total := range r.oracle.revenue.m {
+			cents += total.cents
+		}
+		sum.Revenue = string(AppendCents(nil, cents))
+	}
 	r.res.Summary = sum
 }
 
@@ -562,7 +572,7 @@ func (r *runner) checkBatch(b int, batch Batch, eff Effect, evs []engine.Event, 
 	}
 
 	// Each table committed exactly the oracle's difference.
-	for _, name := range Tables {
+	for _, name := range r.gen.Tables() {
 		if got[name] != eff.Tables[name] {
 			r.failf("batch %d: table %s committed +%d -%d, the oracle's difference is +%d -%d",
 				b, name, got[name].Added, got[name].Removed, eff.Tables[name].Added, eff.Tables[name].Removed)
@@ -639,7 +649,7 @@ func (r *runner) compare(ctx context.Context, b int) error {
 	}
 	sums := r.oracle.Sums()
 	r.read = map[string]Sum{}
-	for _, name := range Tables {
+	for _, name := range r.gen.Tables() {
 		want, isGold := gold[name]
 		var rows map[string]int64
 		if isGold {
@@ -685,6 +695,8 @@ func readTable(ctx context.Context, loc string, rows map[string]int64) (Sum, err
 				text = text.Str(name, v.Str())
 			case row.KindTimestamp:
 				text = text.Int(name, v.Micros())
+			case row.KindDecimal:
+				text = text.Text(name, v.String()) // its digits, as the oracle writes them
 			default:
 				return Sum{}, fmt.Errorf("read %s: column %s has unexpected kind %s", loc, name, v.Kind())
 			}

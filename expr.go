@@ -426,6 +426,22 @@ func Max(x any) Agg { return newAgg(plan.AggMax, false, x) }
 // Avg is the mean of the non-NULL values.
 func Avg(x any) Agg { return newAgg(plan.AggAvg, false, x) }
 
+// VarPop is the population variance of the non-NULL values, a DOUBLE. It
+// is worked out from exact sums, so updates and deletes give what a full
+// recompute gives.
+func VarPop(x any) Agg { return newAgg(plan.AggVarPop, false, x) }
+
+// VarSamp is the sample variance of the non-NULL values, a DOUBLE; NULL
+// for fewer than two. SQL's variance is the same.
+func VarSamp(x any) Agg { return newAgg(plan.AggVarSamp, false, x) }
+
+// StddevPop is the population standard deviation, a DOUBLE.
+func StddevPop(x any) Agg { return newAgg(plan.AggStddevPop, false, x) }
+
+// StddevSamp is the sample standard deviation, a DOUBLE; NULL for fewer
+// than two values. SQL's stddev and std are the same.
+func StddevSamp(x any) Agg { return newAgg(plan.AggStddevSamp, false, x) }
+
 // As names the aggregate's output column.
 func (a Agg) As(name string) Agg {
 	a.a.Name = name

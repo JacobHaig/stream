@@ -142,6 +142,14 @@ format that an older build refuses. Every overflow, of a decimal or of a
 `BIGINT` expression, fails the run with an error that wraps
 `dataflow.ErrOverflow`. The runner does not retry it.
 
+`VAR` and `STDDEV` (population and sample) keep, per group, the count, the
+exact sum of the values and the exact sum of their squares: a
+`dataflow.SquareSum` for integers and decimals, a `FloatSum` for floats.
+The result is a `DOUBLE` worked out as an exact fraction and rounded once,
+so it, too, depends only on the rows in the group. A file source reads a
+column with a `DECIMAL` schema hint from the text as written, and the Delta
+source reads Delta `decimal(p,s)` columns into exact decimals.
+
 Each table stores a definition fingerprint and its schema. At each start the
 engine compares them with the code (ADR-0008) and gives each table a
 decision: `new`, `unchanged`, `schema_grew` (no work), `recompute` (evaluate

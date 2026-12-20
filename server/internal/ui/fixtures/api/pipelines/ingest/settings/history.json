@@ -1,0 +1,49 @@
+{
+ "pipeline": "ingest",
+ "current": 3,
+ "keep": 100,
+ "versions": [
+  {
+   "version": 3,
+   "previous": 2,
+   "time": "2026-12-07T15:12:04.000Z",
+   "actor": "alice",
+   "action": "set",
+   "reason": "too many failed rows in the gold table",
+   "etag": "5be0c7d21f9a3e64",
+   "settings_hash": "2f8d41c6a07e9b35d2c4f6a8e1b3d5f7092a4c6e8b1d3f5a7c9e0b2d4f6a8c1e",
+   "saved": {"on_violation": "drop", "parameters": {"since_days": "30"}},
+   "effective": {"trigger": {"kind": "every", "every": "30s"}, "compute": "default", "parallelism": 0, "refresh_policy": "recompute",
+                 "schema_evolution": "addNewColumns", "on_violation": "drop", "lineage_capture": null, "ingestion": {"chunk_retries": null},
+                 "parameters": {"region": "eu", "since_days": "30"}}
+  },
+  {
+   "version": 2,
+   "previous": 1,
+   "time": "2026-12-06T09:30:00.000Z",
+   "actor": "deploy-bot",
+   "action": "set",
+   "etag": "91c4e2a07b3d5f68",
+   "settings_hash": "8a1c3e5f7092b4d6f8a1c3e5079b2d4f6a8c1e2f8d41c6a07e9b35d2c4f6a8e1",
+   "saved": {"parameters": {"since_days": "30"}},
+   "effective": {"trigger": {"kind": "every", "every": "30s"}, "compute": "default", "parallelism": 0, "refresh_policy": "recompute",
+                 "schema_evolution": "addNewColumns", "on_violation": "warn", "lineage_capture": null, "ingestion": {"chunk_retries": null},
+                 "parameters": {"region": "eu", "since_days": "30"}}
+  },
+  {
+   "version": 1,
+   "previous": 0,
+   "time": "2026-12-05T17:02:41.000Z",
+   "actor": "default",
+   "action": "set",
+   "reason": "backfill two weeks",
+   "full_refresh": true,
+   "etag": "0d3f6a8c1e2b4d57",
+   "settings_hash": "c6a07e9b35d2c4f6a8e1b3d5f7092a4c6e8b1d3f5a7c9e0b2d4f6a8c1e2f8d41",
+   "saved": {"parameters": {"since_days": "14"}},
+   "effective": {"trigger": {"kind": "every", "every": "30s"}, "compute": "default", "parallelism": 0, "refresh_policy": "recompute",
+                 "schema_evolution": "addNewColumns", "on_violation": "warn", "lineage_capture": null, "ingestion": {"chunk_retries": null},
+                 "parameters": {"region": "eu", "since_days": "14"}}
+  }
+ ]
+}

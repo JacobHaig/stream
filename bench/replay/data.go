@@ -28,6 +28,11 @@ type Size struct {
 	// KeepCheckpoints is the engine's KeepCheckpoints, or 0 for its
 	// default. The 1g size keeps fewer, to fit on a smaller disk.
 	KeepCheckpoints int
+	// Money gives views an exact price, read as a DECIMAL(10, 2), and adds
+	// the gold view revenue_per_page with its count, sum and mean. A run
+	// without it writes, reads and checks the same bytes as before prices
+	// existed, so its golden file holds.
+	Money bool
 }
 
 // The sizes. Large delivers about 1 GiB of input.
@@ -35,10 +40,13 @@ var (
 	Small  = Size{Name: "small", Slots: 24, Events: 2_000, Users: 500, NewUsers: 20, Changes: 60, RestartEvery: 5, CheckEvery: 1}
 	Medium = Size{Name: "medium", Slots: 96, Events: 5_000, Users: 5_000, NewUsers: 50, Changes: 300, RestartEvery: 10, CheckEvery: 8}
 	Large  = Size{Name: "1g", Slots: 192, Events: 42_000, Users: 50_000, NewUsers: 200, Changes: 1_500, RestartEvery: 20, CheckEvery: 24, KeepCheckpoints: 3}
+	// SmallMoney is Small with prices: the decimal measure, checked
+	// against a golden file of its own.
+	SmallMoney = Size{Name: "small-money", Slots: 24, Events: 2_000, Users: 500, NewUsers: 20, Changes: 60, RestartEvery: 5, CheckEvery: 1, Money: true}
 )
 
 // Sizes lists the sizes by name.
-var Sizes = map[string]Size{Small.Name: Small, Medium.Name: Medium, Large.Name: Large}
+var Sizes = map[string]Size{Small.Name: Small, Medium.Name: Medium, Large.Name: Large, SmallMoney.Name: SmallMoney}
 
 // Start is the beginning of slot 0, and SlotMS the length of a slot.
 var Start = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
@@ -53,9 +61,11 @@ var (
 	Tiers     = []string{"free", "pro", "team"}
 )
 
-// A view is one page-view record. User 0 is a null user_id.
+// A view is one page-view record. User 0 is a null user_id, and Price 0 a
+// null price.
 type View struct {
 	ID      int64
+	Price   int64  // in cents; only a Money run has prices
 	TS      uint32 // milliseconds since Start
 	User    int32
 	Latency int32
@@ -186,7 +196,37 @@ func (g *Gen) View(id int64, version uint8) View {
 			v.User = int32(1 + f.IntN(g.UsersBy(slot)))
 		}
 	}
+	if g.Size.Money {
+		v.Price = price(g.Seed, id, v.Version)
+	}
 	return v
+}
+
+// PricelessEvery: in a Money run, views with id % PricelessEvery == 0
+// have a null price.
+const PricelessEvery = 11
+
+// price draws the price of a view, in cents, up to 99,999,999.99. A
+// correction has a price of its own. It comes from a random source of its
+// own, so every other field is what it is in a run without prices.
+func price(seed uint64, viewID int64, version uint8) int64 {
+	if viewID%PricelessEvery == 0 {
+		return 0
+	}
+	source := rand.New(rand.NewPCG(seed^0x5bd1e995c6a4a793+uint64(version), uint64(viewID)))
+	return 1 + source.Int64N(9_999_999_999)
+}
+
+// AppendCents appends an amount in cents as a decimal with two places,
+// such as 1234.05.
+func AppendCents(buffer []byte, cents int64) []byte {
+	if cents < 0 {
+		buffer = append(buffer, '-')
+		cents = -cents
+	}
+	buffer = strconv.AppendInt(buffer, cents/100, 10)
+	buffer = append(buffer, '.', byte('0'+cents%100/10), byte('0'+cents%10))
+	return buffer
 }
 
 // Records calls f with every record of d, in file order: views and fixes
@@ -344,7 +384,12 @@ func AppendView(b []byte, v View) []byte {
 	b = strconv.AppendInt(b, int64(v.Latency), 10)
 	b = append(b, `,"ts":"`...)
 	b = append(b, TSText(v.TS)...)
-	return append(b, "\"}\n"...)
+	b = append(b, '"')
+	if v.Price != 0 {
+		b = append(b, `,"price":`...)
+		b = AppendCents(b, v.Price)
+	}
+	return append(b, "}\n"...)
 }
 
 // TSText is the text of a timestamp, as written in ts.

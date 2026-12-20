@@ -1,8 +1,9 @@
 // #/updates — every run of every pipeline: what runs now, what is queued or
 // waits for input, what is scheduled next and what finished. The pipeline
 // and state filters live in the address, so a filtered view can be shared.
+// "Load older updates" reads the finished updates before the oldest shown.
 
-import { h, fill, fmtNum, fmtDur, fmtAgo, fmtIn, toMs, triggerText, now, clear, sum, plural } from '../util.js';
+import { h, fill, fmtNum, fmtDur, fmtAgo, fmtIn, toMs, triggerText, now, clear, sum, plural, updateHref } from '../util.js';
 import * as api from '../api.js';
 import { progress } from '../charts.js';
 import { kpi, card, table, eyebrow, stateBadge, causeText, pipelineLink, updateLink, tableLink, segmented } from '../components.js';
@@ -13,6 +14,9 @@ export async function mount(ctx) {
   const el = h('div');
   const filter = { pipeline: ctx.query.get('pipeline') || '', state: ctx.query.get('state') || '' };
   let latest = null;
+  // Finished updates read with "Load older", as the server sent them, and
+  // whether the server has more before the oldest of them.
+  let older = [], olderMore = null, olderBusy = false;
   const sync = () => {
     const query = new URLSearchParams();
     for (const [key, value] of Object.entries(filter)) if (value) query.set(key, value);
@@ -45,7 +49,10 @@ export async function mount(ctx) {
     const finishedOnly = filter.state && filter.state !== 'open';
     const running = open ? mine(d.running) : [], queued = open ? mine(d.queued) : [], waiting = open ? mine(d.waiting) : [];
     const sched = open ? mine(d.scheduled).slice().sort((a, b) => toMs(a.next_check) - toMs(b.next_check)) : [];
-    const recent = mine(d.recent).filter((update) => !finishedOnly || update.state === filter.state);
+    const seen = new Set((d.recent || []).map((update) => update.pipeline + '#' + update.id));
+    const all = (d.recent || []).concat(older.filter((update) => !seen.has(update.pipeline + '#' + update.id)));
+    const recent = mine(all).filter((update) => !finishedOnly || update.state === filter.state);
+    const more = olderMore ?? d.recent_more;
     const runFlows = sum(running, (r) => (r.flows || []).filter((f) => f.state === 'running').length);
     const next = sched[0];
     const head = h('div', { class: 'page-head' }, h('div', null, eyebrow('workspace', 'every run of every pipeline'), h('h1', null, 'Updates'), h('div', { class: 'sub' }, h('span', null, running.length || queued.length || waiting.length ? 'Current activity and upcoming checks' : open ? 'No updates running, queued or waiting for input.' : 'Finished updates only.'))));
@@ -103,7 +110,7 @@ export async function mount(ctx) {
           { label: 'Trigger', render: (q) => triggerText(q.trigger) },
           { label: 'Next check', num: true, render: (q) => h('b', null, clock(() => fmtIn(q.next_check))) },
         ], sched, { compact: true, empty: 'No checks are scheduled. See Pipelines for each trigger.' }), { flush: true })),
-      filter.state === 'open' ? null : card('Recently finished', table([
+      filter.state === 'open' ? null : card('Recently finished', h('div', null, table([
         { label: 'Pipeline', render: (u) => h('span', { class: 'name' }, pipelineLink(u.pipeline)) },
         { label: 'Update', render: (u) => updateLink(u.pipeline, u.id) },
         { label: 'State', render: (u) => stateBadge(u.state) },
@@ -112,8 +119,30 @@ export async function mount(ctx) {
         { label: 'Duration', num: true, render: (u) => fmtDur(u.duration_ms) },
         { label: 'Rows', num: true, render: (u) => `+${fmtNum(u.rows_added)} −${fmtNum(u.rows_removed)}` },
         finished.some(notes) && { label: 'Notes', wide: true, render: update => notes(update) && h('span', { class: update.error && 'text-error' }, notes(update)) },
-      ].filter(Boolean), finished, { records: true, compact: true, empty: filter.pipeline || filter.state ? 'No finished updates match these filters.' : 'No finished updates yet.', onRow: (u) => { location.hash = `#/update/${encodeURIComponent(u.pipeline)}/${encodeURIComponent(u.id)}`; } }), { flush: true, tools: h('a', { href: '#/events' }, 'Event log') }));
+      ].filter(Boolean), finished, { records: true, compact: true, empty: filter.pipeline || filter.state ? 'No finished updates match these filters.' : 'No finished updates yet.', onRow: (u) => { location.hash = updateHref(u.pipeline, u.id); } }),
+      more ? h('div', { class: 'load-more' }, h('button', { class: 'btn', type: 'button', 'data-focus': 'older', disabled: olderBusy || null, onclick: () => loadOlder(all) }, olderBusy ? 'Loading…' : 'Load older updates')) : null),
+      { flush: true, hint: plural(all.length, 'finished update') + ' read', tools: h('a', { href: '#/events' }, 'Event log') }));
     fill(el, head, filters, kpis, activity);
+  }
+
+  // loadOlder reads the finished updates that ended before the oldest one
+  // shown. The cursor is the ended time as the server wrote it, so no
+  // update is lost to rounding.
+  async function loadOlder(shown) {
+    const oldest = shown[shown.length - 1];
+    if (!oldest?.ended || olderBusy) return;
+    olderBusy = true;
+    repaint(el, () => paint(latest));
+    try {
+      const page = await api.workloads({ before: oldest.ended, limit: 50 });
+      older = older.concat(page.recent || []);
+      olderMore = !!page.recent_more;
+    } catch (error) {
+      console.warn('older updates', error);
+    } finally {
+      olderBusy = false;
+      repaint(el, () => paint(latest));
+    }
   }
 
   await load();

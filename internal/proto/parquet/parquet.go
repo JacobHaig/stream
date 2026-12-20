@@ -23,7 +23,9 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 
+	"github.com/uhstray-io/stream/internal/decimal"
 	"github.com/uhstray-io/stream/row"
 )
 
@@ -46,6 +48,7 @@ const (
 	pInt64     int32 = 2
 	pDouble    int32 = 5
 	pByteArray int32 = 6
+	pFixed     int32 = 7 // FIXED_LEN_BYTE_ARRAY
 )
 
 // Parquet repetition, encoding and page enums.
@@ -55,14 +58,18 @@ const (
 	encRLE       int32 = 3
 	pageDataV1   int32 = 0
 	convUTF8     int32 = 0
+	convDecimal  int32 = 5
 	convDate     int32 = 6
 	convTSMicros int32 = 10
 )
 
-// Column is one column of the file: a name and one of the row kinds.
+// Column is one column of the file: a name and one of the row kinds, with
+// the precision and scale of a decimal.
 type Column struct {
-	Name string
-	Kind row.Kind
+	Name      string
+	Kind      row.Kind
+	Precision int
+	Scale     int
 }
 
 // ColumnsOf returns the columns of a schema, in position order.
@@ -70,7 +77,7 @@ func ColumnsOf(schema *row.Schema) []Column {
 	cols := make([]Column, schema.Len())
 	for i := range cols {
 		column := schema.Column(i)
-		cols[i] = Column{Name: column.Name, Kind: column.Kind}
+		cols[i] = Column{Name: column.Name, Kind: column.Kind, Precision: column.Precision, Scale: column.Scale}
 	}
 	return cols
 }
@@ -175,7 +182,7 @@ func encodeColumn(column Column, rows []row.Row, pos int) (page, error) {
 	body = binary.LittleEndian.AppendUint32(body, uint32(len(levels)))
 	body = append(body, levels...)
 
-	values, err := plain(column.Kind, present)
+	values, err := plain(column, present)
 	if err != nil {
 		return page{}, fmt.Errorf("parquet: column %q: %w", column.Name, err)
 	}
@@ -201,9 +208,11 @@ func rleLevels(defs []byte) []byte {
 
 // plain writes the values in Parquet's PLAIN encoding. NULLs are already
 // gone: the definition levels carry them.
-func plain(kind row.Kind, vals []row.Value) ([]byte, error) {
+func plain(column Column, vals []row.Value) ([]byte, error) {
 	out := make([]byte, 0, 8*len(vals))
-	switch kind {
+	switch column.Kind {
+	case row.KindDecimal:
+		return plainDecimals(column, vals)
 	case row.KindNull:
 		return out, nil
 	case row.KindBool:
@@ -243,7 +252,56 @@ func plain(kind row.Kind, vals []row.Value) ([]byte, error) {
 		}
 		return out, nil
 	}
-	return nil, fmt.Errorf("cannot write kind %v", kind)
+	return nil, fmt.Errorf("cannot write kind %v", column.Kind)
+}
+
+// plainDecimals writes the unscaled numbers of a decimal column at the
+// column's scale, in the physical type that physical chooses: a
+// little-endian INT32 or INT64, or big-endian two's complement in
+// decimalBytes bytes.
+func plainDecimals(column Column, vals []row.Value) ([]byte, error) {
+	typ, _, _ := physical(column)
+	size := decimalBytes(column.Precision)
+	out := make([]byte, 0, size*len(vals))
+	for _, value := range vals {
+		var number decimal.Int128
+		scale := 0
+		switch value.Kind() {
+		case row.KindDecimal:
+			high, low, valueScale := value.Decimal()
+			number, scale = decimal.Int128{High: high, Low: low}, valueScale
+		case row.KindInt:
+			number = decimal.FromInt64(value.Int())
+		default:
+			return nil, fmt.Errorf("a %v value in a decimal column", value.Kind())
+		}
+		rescaled, fits := decimal.Rescale(number, scale, column.Scale)
+		if !fits || !rescaled.Fits(column.Precision) || scale > column.Scale {
+			return nil, fmt.Errorf("the decimal %s does not fit decimal(%d,%d)", decimal.String(number, scale), column.Precision, column.Scale)
+		}
+		switch typ {
+		case pInt32:
+			out = binary.LittleEndian.AppendUint32(out, uint32(int32(rescaled.Low)))
+		case pInt64:
+			out = binary.LittleEndian.AppendUint64(out, rescaled.Low)
+		default:
+			var whole [16]byte
+			binary.BigEndian.PutUint64(whole[:8], uint64(rescaled.High))
+			binary.BigEndian.PutUint64(whole[8:], rescaled.Low)
+			out = append(out, whole[16-size:]...)
+		}
+	}
+	return out, nil
+}
+
+// decimalBytes is the fewest bytes that hold every unscaled number of a
+// precision in two's complement: the size of a FIXED_LEN_BYTE_ARRAY
+// decimal, as Spark chooses it.
+func decimalBytes(precision int) int {
+	limit := decimal.Pow10(precision).Big()
+	limit.Sub(limit, big.NewInt(1))
+	// One bit more than the magnitude needs carries the sign.
+	return (limit.BitLen() + 1 + 7) / 8
 }
 
 func compress(body []byte, codec Codec) ([]byte, error) {
@@ -277,11 +335,23 @@ func pageHeader(values, raw, stored int) []byte {
 	return encoder.buf
 }
 
-// physical maps a row kind to its Parquet physical type, and to the
+// physical maps a column to its Parquet physical type, and to the
 // converted type that tells a reader what the bits mean. A column of
 // KindNull has only ever held NULLs, so its physical type is arbitrary.
-func physical(kind row.Kind) (typ, conv int32, hasConv bool) {
-	switch kind {
+//
+// A decimal is stored as Spark and Delta store it: as an INT32 up to
+// precision 9, an INT64 up to 18, and as a FIXED_LEN_BYTE_ARRAY of
+// decimalBytes bytes above that.
+func physical(column Column) (typ, conv int32, hasConv bool) {
+	switch column.Kind {
+	case row.KindDecimal:
+		switch {
+		case column.Precision <= 9:
+			return pInt32, convDecimal, true
+		case column.Precision <= 18:
+			return pInt64, convDecimal, true
+		}
+		return pFixed, convDecimal, true
 	case row.KindBool:
 		return pBoolean, 0, false
 	case row.KindInt:
@@ -312,15 +382,22 @@ func fileMetadata(cols []Column, chunks []chunk, rows int64, codec Codec) []byte
 	encoder.i32(5, int32(len(cols)))
 	encoder.end()
 	for _, column := range cols {
-		typ, conv, hasConv := physical(column.Kind)
+		typ, conv, hasConv := physical(column)
 		encoder.begin()
 		encoder.i32(1, typ)
+		if typ == pFixed {
+			encoder.i32(2, int32(decimalBytes(column.Precision))) // type_length
+		}
 		encoder.i32(3, optional)
 		encoder.str(4, column.Name)
 		if hasConv {
 			encoder.i32(6, conv)
 		}
-		logicalType(&encoder, column.Kind)
+		if column.Kind == row.KindDecimal {
+			encoder.i32(7, int32(column.Scale))
+			encoder.i32(8, int32(column.Precision))
+		}
+		logicalType(&encoder, column)
 		encoder.end()
 	}
 
@@ -336,7 +413,7 @@ func fileMetadata(cols []Column, chunks []chunk, rows int64, codec Codec) []byte
 		encoder.begin() // ColumnChunk
 		encoder.i64(2, columnChunk.offset)
 		encoder.structField(3) // meta_data
-		typ, _, _ := physical(columnChunk.col.Kind)
+		typ, _, _ := physical(columnChunk.col)
 		encoder.i32(1, typ)
 		encoder.list(2, tI32, 2) // encodings
 		encoder.elemI32(encRLE)
@@ -364,8 +441,15 @@ func fileMetadata(cols []Column, chunks []chunk, rows int64, codec Codec) []byte
 
 // logicalType writes the LogicalType union for the kinds that need one.
 // It is the modern form of the converted type, and newer readers prefer it.
-func logicalType(encoder *thrift, kind row.Kind) {
-	switch kind {
+func logicalType(encoder *thrift, column Column) {
+	switch column.Kind {
+	case row.KindDecimal:
+		encoder.structField(10)
+		encoder.structField(5) // DecimalType
+		encoder.i32(1, int32(column.Scale))
+		encoder.i32(2, int32(column.Precision))
+		encoder.end()
+		encoder.end()
 	case row.KindString:
 		encoder.structField(10)
 		encoder.structField(1) // StringType

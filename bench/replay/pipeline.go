@@ -22,14 +22,29 @@ const PipelineName = "replay"
 // type 1, where a delete leaves a tombstone) and as history (SCD type 2).
 // The gold views aggregate per hour, per page and device, and per country
 // of the current user.
-func SQL(landing string) string {
+//
+// A Money size reads each view's price as an exact DECIMAL(10, 2), through
+// a schema hint, and adds the gold view revenue_per_page: the count, the
+// sum and the mean of the prices per page.
+func SQL(landing string, size Size) string {
 	q := ast.QuoteString
 	landing = strings.TrimSuffix(strings.ReplaceAll(landing, `\`, "/"), "/")
 	views := q(landing + "/views")
 	users := q(landing + "/users")
+	hints, revenue := "", ""
+	if size.Money {
+		hints = ", schemaHints => 'price DECIMAL(10, 2)'"
+		revenue = `
+-- Gold: the count, sum and mean of the exact prices per page.
+CREATE OR REFRESH MATERIALIZED VIEW revenue_per_page AS
+SELECT page, count(price) AS priced, sum(price) AS revenue, avg(price) AS mean_price
+FROM events
+GROUP BY page;
+`
+	}
 	return fmt.Sprintf(`-- Bronze: every view record, as delivered.
 CREATE OR REFRESH STREAMING TABLE events_raw AS
-SELECT * FROM STREAM read_files(%[1]s, format => 'json');
+SELECT * FROM STREAM read_files(%[1]s, format => 'json'%[3]s);
 
 -- Silver: the latest version of each view that has a user.
 CREATE OR REFRESH STREAMING TABLE events (
@@ -81,7 +96,7 @@ CREATE OR REFRESH MATERIALIZED VIEW views_per_country AS
 SELECT country, count(*) AS views
 FROM events JOIN users ON user_id = id
 GROUP BY country;
-`, views, users)
+%[4]s`, views, users, hints, revenue)
 }
 
 // ProjectYAML is the stream.yaml written into the run folder: it points

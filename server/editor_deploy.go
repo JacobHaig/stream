@@ -133,7 +133,7 @@ func (srv *Server) handleEditorDeploy(writer http.ResponseWriter, request *http.
 				srv.editor.mutex.Unlock()
 			}
 		} else {
-			updateID, err = srv.svc.Replace(ctx, name, prepare)
+			updateID, err = srv.svc.Replace(ctx, name, prepare, schedule.ReplacedBy(actorOf(request)))
 		}
 		return err
 	})
@@ -149,6 +149,8 @@ func (srv *Server) handleEditorDeploy(writer http.ResponseWriter, request *http.
 		return
 	}
 	path := srv.projectRelative(saved.Path)
+	srv.rec.ActionEvent(name, actorOf(request), "deployed", "info",
+		fmt.Sprintf("revision %s of %s deployed; update %d applies it", saved.Revision, path, updateID))
 	srv.editorPublish("saved", map[string]any{"pipeline": name, "path": path, "revision": saved.Revision})
 	writeJSON(writer, http.StatusOK, map[string]any{"pipeline": name, "path": path, "revision": saved.Revision, "sql": sql, "update_id": strconv.FormatInt(updateID, 10)})
 }

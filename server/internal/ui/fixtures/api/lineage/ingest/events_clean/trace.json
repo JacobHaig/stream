@@ -1,0 +1,50 @@
+{
+ "kind": "table",
+ "schema": "ingest",
+ "name": "events_clean",
+ "column": "user_id",
+ "steps": [
+  {
+   "kind": "table",
+   "schema": "ingest",
+   "name": "bronze_events",
+   "column": "user_id",
+   "derivation": "identity",
+   "depth": 0
+  },
+  {
+   "kind": "table",
+   "schema": "ingest",
+   "name": "bronze_events",
+   "column": "user_id",
+   "derivation": "conditional",
+   "expression": "(user_id IS NOT NULL)",
+   "depth": 0
+  },
+  {
+   "kind": "table",
+   "schema": "ingest",
+   "name": "bronze_events",
+   "column": "event_type",
+   "derivation": "filter",
+   "expression": "(event_type IS NOT NULL)",
+   "depth": 0
+  },
+  {
+   "kind": "source",
+   "name": "raw_events",
+   "column": "user_id",
+   "derivation": "identity",
+   "depth": 1,
+   "terminal": true
+  },
+  {
+   "kind": "source",
+   "name": "raw_events",
+   "column": "event_type",
+   "derivation": "identity",
+   "depth": 1,
+   "terminal": true
+  }
+ ]
+}

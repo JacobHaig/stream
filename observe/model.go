@@ -124,6 +124,10 @@ type Update struct {
 	// under its hash (GET /api/pipelines/{p}/settings/records/{hash}).
 	// Empty when the update named none (an engine run without a service).
 	SettingsHash string `json:"settings_hash,omitempty"`
+	// Actor names who asked for the update, such as the name of the API
+	// token a person used to run it. Empty when the service started it on
+	// its own (a schedule, new data, an upstream).
+	Actor string `json:"actor,omitempty"`
 
 	Queued     time.Time  `json:"queued"`
 	Started    *time.Time `json:"started"`
@@ -387,6 +391,10 @@ type Event struct {
 	// on the text of Error: source, compute, table, sink, state,
 	// checkpoint, expectation, schema, upstream, waiting, canceled, other.
 	ErrorKind string `json:"error_kind,omitempty"`
+	// Actor names who asked for what the event reports, such as the name
+	// of the API token used to pause a pipeline or save its settings.
+	// Empty when the service acted on its own.
+	Actor string `json:"actor,omitempty"`
 }
 
 // PipelineState is the state of a pipeline in the service.
@@ -467,7 +475,10 @@ type Pipeline struct {
 	// dashboard can show what a pipeline holds without asking for each one.
 	TableKinds map[string]int `json:"table_kinds"`
 	// Backlog sums the backlog of its sources (files or versions waiting).
-	Backlog       int64   `json:"backlog"`
+	Backlog int64 `json:"backlog"`
+	// SourceErrors counts its sources whose last check or read failed, so
+	// a list of pipelines shows them without asking for each pipeline.
+	SourceErrors  int     `json:"source_errors"`
 	LastUpdate    *Update `json:"last_update"`
 	CurrentUpdate *Update `json:"current_update"`
 	Queued        *Queued `json:"queued"`
@@ -807,9 +818,24 @@ type Workloads struct {
 	Waiting []WaitingPipeline `json:"waiting"`
 	// Scheduled lists the next scheduled checks, soonest first.
 	Scheduled []ScheduledCheck `json:"scheduled"`
-	// Recent lists the last finished updates of all pipelines, newest
-	// first (at most 20).
+	// Recent lists the finished updates of all pipelines, newest first:
+	// the last 20, or those in the window that the since, before and limit
+	// query parameters ask for.
 	Recent []Update `json:"recent"`
+	// RecentMore is true when more finished updates match the window than
+	// Recent holds. Ask again with before set to the last one's ended time.
+	RecentMore bool `json:"recent_more"`
+}
+
+// FinishedWindow picks finished updates by the time they ended.
+type FinishedWindow struct {
+	// Since keeps the updates that ended at or after it; zero: no bound.
+	Since time.Time
+	// Before keeps the updates that ended strictly before it; zero: no
+	// bound.
+	Before time.Time
+	// Limit is the most updates to return.
+	Limit int
 }
 
 // Workload is one running update with its flows.

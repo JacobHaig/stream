@@ -3,7 +3,7 @@
 // last hour went. It draws no pipeline graph and no table of pipelines:
 // every name on it is a link one level down.
 
-import { h, fill, fmtNum, fmtDur, fmtAgo, fmtIn, fmtBytes, fmtInt, fmtTime, toMs, triggerText, stateClass, stateColor, now, sum, plural } from '../util.js';
+import { h, fill, fmtNum, fmtDur, fmtAgo, fmtIn, fmtBytes, fmtInt, fmtTime, toMs, triggerText, stateClass, stateColor, now, sum, plural, pipelineHref } from '../util.js';
 import * as api from '../api.js';
 import { progress } from '../charts.js';
 import { pageHead, card, table, stateBadge, causeText, pipelineLink, updateLink, tableLink, worstFreshness, freshnessBadge, budgetBadge, budgetValue, emptyState, icon } from '../components.js';
@@ -12,6 +12,8 @@ import { liveReloader, repaint } from './live.js';
 
 const RECENT_SHOWN = 8;
 const COMING_SHOWN = 6;
+// HOUR_LIMIT is the most finished updates "Last hour" reads.
+const HOUR_LIMIT = 1000;
 
 export async function mount(ctx) {
   ctx.setCrumbs([{ label: 'Overview' }]);
@@ -24,12 +26,12 @@ export async function mount(ctx) {
   }
 
   async function load() {
-    const [info, list, work, compute] = await Promise.all([
-      api.info(), api.pipelines(), api.workloads(), api.get('/api/compute').catch(() => null)]);
-    repaint(el, () => paint(info, list.pipelines, work, compute));
+    const [info, list, work, hour, compute] = await Promise.all([
+      api.info(), api.pipelines(), api.workloads(), api.workloads({ since: now() - 3600e3, limit: HOUR_LIMIT }), api.get('/api/compute').catch(() => null)]);
+    repaint(el, () => paint(info, list.pipelines, work, hour, compute));
   }
 
-  function paint(info, pipelines, work, compute) {
+  function paint(info, pipelines, work, hour, compute) {
     clocks = [];
     const tables = sum(pipelines, (pipeline) => (typeof pipeline.tables === 'number' ? pipeline.tables : (pipeline.tables || []).length));
     const started = toMs(info.started_at);
@@ -52,7 +54,7 @@ export async function mount(ctx) {
         activity(work),
         comingUp(work),
         recentUpdates(work),
-        lastHour(pipelines),
+        lastHour(pipelines, hour),
         pools(compute)));
   }
 
@@ -74,7 +76,8 @@ export async function mount(ctx) {
 
   // attention lists what a person must act on, the worst first: failed
   // pipelines, late tables, budgets that hold a pipeline, and a last update
-  // that failed on a pipeline that is not failed now.
+  // that failed on a pipeline that is not failed now, and sources that
+  // cannot be read.
   function attention(pipelines) {
     const items = [];
     for (const pipeline of pipelines) {
@@ -101,12 +104,16 @@ export async function mount(ctx) {
         items.push({ rank: 2, pipeline, badge: stateBadge('failed'),
           text: ['last update ', updateLink(pipeline.name, last.id), ' failed ', whenAgo(last.ended || last.started)], detail: last.error || pipeline.error });
       }
+      if (pipeline.source_errors) {
+        items.push({ rank: 2, pipeline, badge: h('span', { class: 'badge st-failed' }, h('span', { class: 'dot' }), 'Source error'),
+          text: [h('a', { href: pipelineHref(pipeline.name, 'sources') }, plural(pipeline.source_errors, 'source')), ' cannot be read'] });
+      }
     }
     items.sort((first, second) => first.rank - second.rank);
     const body = items.length
       ? h('ul', { class: 'attention-list' }, items.map((item) => h('li', { class: 'attention-item' },
         h('div', { class: 'attention-top' }, item.badge, h('span', { class: 'name' }, pipelineLink(item.pipeline.name)), h('span', null, item.text),
-          h('a', { class: 'btn sm attention-open', href: '#/pipeline/' + encodeURIComponent(item.pipeline.name), 'aria-label': 'Open pipeline ' + item.pipeline.name }, 'Open')),
+          h('a', { class: 'btn sm attention-open', href: pipelineHref(item.pipeline.name), 'aria-label': 'Open pipeline ' + item.pipeline.name }, 'Open')),
         item.detail ? h('div', { class: 'sub attention-detail', title: item.detail }, item.detail) : null)))
       : h('div', { class: 'empty-state small' }, 'Nothing needs attention. No pipeline failed, is late or is held.');
     return card('Needs attention', body, { flush: true, hint: items.length ? plural(items.length, 'item') : null });
@@ -157,18 +164,17 @@ export async function mount(ctx) {
       tools: h('a', { href: '#/updates' }, 'All updates →') });
   }
 
-  // lastHour sums the updates that started in the last hour. The server
-  // keeps the last 30 updates of each pipeline in the list, so a pipeline
-  // that runs more than every two minutes shows only part of its hour.
-  function lastHour(pipelines) {
+  // lastHour sums the updates that finished in the last hour, read with
+  // since from the server, so a pipeline that runs often counts in full.
+  function lastHour(pipelines, hour) {
     const hourAgo = now() - 3600e3;
-    const updates = pipelines.flatMap((pipeline) => pipeline.history.map((update) => ({ ...update, pipeline: pipeline.name })))
-      .filter((update) => update.started >= hourAgo).sort((first, second) => first.started - second.started);
+    const updates = (hour.recent || []).map(api.normUpdate)
+      .filter((update) => update.ended >= hourAgo).sort((first, second) => first.ended - second.ended);
     const finished = updates.filter((update) => update.state === 'completed' || update.state === 'failed');
     const failedCount = finished.filter((update) => update.state === 'failed').length;
     const rows = sum(updates, (update) => update.rows ?? (update.rows_added + update.rows_removed));
     const backlog = sum(pipelines, (pipeline) => pipeline.backlog);
-    const capped = pipelines.some((pipeline) => pipeline.history.length >= 30 && pipeline.history[0]?.started >= hourAgo);
+    const capped = !!hour.recent_more;
     const strip = h('div', { class: 'outcome-strip', role: 'img', 'aria-label': `Outcomes of ${plural(updates.length, 'update')}, oldest first: ${finished.length - failedCount} completed, ${failedCount} failed` },
       updates.slice(-60).map((update) => h('i', { class: 'st-' + stateClass(update.state), style: { background: stateColor(update.state) }, title: `${update.pipeline} #${update.id} · ${update.state}` })));
     return card('Last hour', h('div', { class: 'stack' },
@@ -178,8 +184,8 @@ export async function mount(ctx) {
         fact('Failed', fmtInt(failedCount), failedCount ? 'text-error' : null),
         fact('Rows changed', fmtNum(rows)),
         fact('Source backlog', fmtNum(backlog))),
-      updates.length ? h('div', null, strip, h('div', { class: 'sub' }, 'outcomes, oldest to newest')) : h('div', { class: 'muted' }, 'No updates started in the last hour.')),
-    { hint: capped ? 'from the last 30 updates of each pipeline' : null });
+      updates.length ? h('div', null, strip, h('div', { class: 'sub' }, 'outcomes, oldest to newest')) : h('div', { class: 'muted' }, 'No updates finished in the last hour.')),
+    { hint: capped ? `the last ${fmtInt(HOUR_LIMIT)} updates of the hour` : null });
   }
 
   function pools(compute) {

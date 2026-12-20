@@ -4,7 +4,7 @@
 // Everything but the sample comes from one request; the sample is read only
 // when its tab is opened, because it reads the table's files.
 
-import { h, fill, fmtNum, fmtBytes, fmtTime, fmtAgo, plural, typeFamily, KIND_LABEL } from '../util.js';
+import { h, fill, fmtNum, fmtBytes, fmtTime, fmtAgo, plural, typeFamily, KIND_LABEL, pipelineHref, tableHref } from '../util.js';
 import * as api from '../api.js';
 import { renderDAG } from '../dag.js';
 import { kpi, card, table, tabs, kindChip, typeTag, pipelineLink, eyebrow, errorBox, skeleton } from '../components.js';
@@ -60,7 +60,7 @@ export async function mount(ctx) {
         !api.FIXTURES && h('a', { class: 'btn primary',
           href: '#/editor?source=' + enc([d.catalog, d.schema, d.name].join('.')) }, 'Use in editor'),
         h('a', { class: 'btn', href: `#/catalog?c=${enc(d.catalog)}&s=${enc(d.schema)}` }, 'Schema ' + d.schema),
-        d.pipeline ? h('a', { class: 'btn', href: `#/table/${enc(d.pipeline)}/${enc(d.name)}` }, 'Pipeline view') : null));
+        d.pipeline ? h('a', { class: 'btn', href: tableHref(d.pipeline, d.name) }, 'Pipeline view') : null));
 
     const kpis = h('div', { class: 'kpis' },
       kpi('Rows', fmtNum(st.rows), { d: st.rows != null ? plural(st.rows, 'row') : 'the log does not say' }),
@@ -195,8 +195,8 @@ export async function mount(ctx) {
         ])),
         card('Properties', props.length ? kv(props) : h('p', { class: 'muted' }, 'No properties set.')),
         d.pipeline ? card('Elsewhere in the dashboard', h('div', { class: 'row' },
-          h('a', { class: 'btn', href: `#/pipeline/${enc(d.pipeline)}` }, 'Pipeline ' + d.pipeline),
-          h('a', { class: 'btn', href: `#/table/${enc(d.pipeline)}/${enc(d.name)}` }, 'Table ' + d.name))) : null));
+          h('a', { class: 'btn', href: pipelineHref(d.pipeline) }, 'Pipeline ' + d.pipeline),
+          h('a', { class: 'btn', href: tableHref(d.pipeline, d.name) }, 'Table ' + d.name))) : null));
   }
 
   // The tree is what the lineage needs to draw a neighbour as itself: the
