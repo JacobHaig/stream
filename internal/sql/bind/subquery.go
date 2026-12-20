@@ -398,6 +398,14 @@ func qualify(expression ast.Expr, qualifier string) ast.Expr {
 		copied := *typed
 		copied.X = qualify(typed.X, qualifier)
 		return &copied
+	case *ast.Subscript:
+		copied := *typed
+		copied.Collection, copied.Index = qualify(typed.Collection, qualifier), qualify(typed.Index, qualifier)
+		return &copied
+	case *ast.FieldAccess:
+		copied := *typed
+		copied.Struct = qualify(typed.Struct, qualifier)
+		return &copied
 	case *ast.FuncCall:
 		copied := *typed
 		copied.Args = qualifyAll(typed.Args, qualifier)
