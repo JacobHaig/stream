@@ -53,6 +53,9 @@ func F(name string, args ...any) Expr {
 		if ok && f.Class == funcs.Aggregate {
 			return Expr{err: fmt.Errorf("F(%q): %s is an aggregate; use GroupBy(...).Agg(%s(...))", name, f.Name, aggHelper(f.Name))}
 		}
+		if ok && f.Class == funcs.Generator {
+			return Expr{err: fmt.Errorf("F(%q): %s is a generator, which makes rows; write it in SQL as a whole select item", name, f.Name)}
+		}
 		hint := ""
 		var names []string
 		for _, f := range funcs.All() {

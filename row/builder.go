@@ -156,7 +156,7 @@ func (b *Builder) Get(i int) Value {
 		return Value{}
 	}
 	v := decodeValue(s.kind, unsafe.String(unsafe.SliceData(b.data[s.start:s.end]), int(s.end-s.start)))
-	if v.kind == KindString || v.kind == KindBytes || v.kind == KindDecimal {
+	if v.kind == KindString || v.kind == KindBytes || v.kind == KindDecimal || v.kind.Nested() {
 		v.s = string([]byte(v.s))
 	}
 	return v

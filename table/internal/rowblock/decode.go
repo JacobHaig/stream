@@ -387,6 +387,15 @@ func (decoder *Decoder) build(body []byte, into zset.Batch[row.Row], count, colu
 					return into, fmt.Errorf("%w: %w", ErrFormat, err)
 				}
 				decoder.builder.Set(position, value)
+			case row.KindArray, row.KindStruct, row.KindMap:
+				text := column.texts[index]
+				payload := body[text.start : text.start+text.length]
+				// The builder copies the value, so it may share the body.
+				value, err := row.NestedFromPayload(kind, unsafe.String(unsafe.SliceData(payload), len(payload)))
+				if err != nil {
+					return into, fmt.Errorf("%w: %w", ErrFormat, err)
+				}
+				decoder.builder.Set(position, value)
 			default:
 				return into, fmt.Errorf("%w: kind %d", ErrFormat, kind)
 			}

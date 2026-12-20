@@ -351,8 +351,11 @@ func diffColumn(old, new plan.ContractColumn) []Change {
 // the same, TypeWidened when every old value still fits, TypeNarrowed when
 // it is the other way round, and TypeChanged otherwise.
 func typeChange(old, new plan.ContractColumn) string {
-	if old.Kind == new.Kind && old.Precision == new.Precision && old.Scale == new.Scale {
+	if old.Kind == new.Kind && old.Precision == new.Precision && old.Scale == new.Scale && old.Nested == new.Nested {
 		return ""
+	}
+	if old.Kind == new.Kind && old.Kind.Nested() {
+		return TypeChanged
 	}
 	if old.Kind == row.KindDecimal && new.Kind == row.KindDecimal {
 		switch {

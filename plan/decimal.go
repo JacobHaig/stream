@@ -304,18 +304,24 @@ func castValueTo(value row.Value, kind row.Kind, target decimalType, text string
 type exprType struct {
 	kind    row.Kind
 	decimal decimalType
+	nested  string // the type of an array, struct or map (row.Type.String)
 }
 
 // typ returns the type of a bound expression.
-func (b bexpr) typ() exprType { return exprType{kind: b.kind, decimal: b.decimal} }
+func (b bexpr) typ() exprType { return exprType{kind: b.kind, decimal: b.decimal, nested: b.nested} }
 
 // typ returns the type of a column of a relation.
-func (column relCol) typ() exprType { return exprType{kind: column.kind, decimal: column.decimal} }
+func (column relCol) typ() exprType {
+	return exprType{kind: column.kind, decimal: column.decimal, nested: column.nested}
+}
 
 // String returns the type as SQL.
 func (typ exprType) String() string {
 	if typ.kind == row.KindDecimal {
 		return typ.decimal.String()
+	}
+	if typ.kind.Nested() {
+		return typ.rowType().SQL()
 	}
 	return sqlType(typ.kind)
 }
@@ -324,6 +330,15 @@ func (typ exprType) String() string {
 // loss of meaning: the wider decimal for two decimals, or a decimal and a
 // BIGINT, and DOUBLE for a decimal and a DOUBLE.
 func commonType(left, right exprType) (exprType, bool) {
+	if left.kind.Nested() || right.kind.Nested() {
+		switch {
+		case left == right, right.kind == row.KindNull:
+			return left, true
+		case left.kind == row.KindNull:
+			return right, true
+		}
+		return exprType{}, false
+	}
 	kind, ok := commonKind(left.kind, right.kind)
 	if !ok || kind != row.KindDecimal {
 		return exprType{kind: kind}, ok

@@ -1,0 +1,221 @@
+package plan
+
+import (
+	"strings"
+
+	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/row"
+)
+
+// A generator in a select list turns each input row into one output row per
+// element of an array, or per entry of a map (ADR-0044):
+//
+//	explode(xs)            col
+//	explode(m)             key, value
+//	posexplode(xs)         pos, col
+//	posexplode(m)          pos, key, value
+//
+// The _outer forms also give one row of NULLs for a NULL or empty input.
+// It is a flat map with no state: each output row has the weight of its
+// input row, so an update of the input retracts all of its old rows.
+
+// generator says what a generator function gives.
+type generator struct {
+	outer    bool // a row of NULLs for a NULL or empty input
+	position bool // a pos column first
+}
+
+var generators = map[string]generator{
+	"explode":          {},
+	"explode_outer":    {outer: true},
+	"posexplode":       {position: true},
+	"posexplode_outer": {outer: true, position: true},
+}
+
+// generatorOf returns the generator an item calls, if it calls one at its
+// top.
+func generatorOf(item Item) (Call, generator, bool) {
+	if item.Star {
+		return Call{}, generator{}, false
+	}
+	call, ok := item.Expr.(Call)
+	if !ok {
+		return Call{}, generator{}, false
+	}
+	found, ok := generators[canonicalFunc(call.Name)]
+	return call, found, ok
+}
+
+// generateOp computes a select list with a generator in item gen.
+func generateOp(project Project, input *op, gen int) (*op, error) {
+	call, kind, _ := generatorOf(project.Items[gen])
+	name := canonicalFunc(call.Name)
+	for index, item := range project.Items {
+		if _, _, other := generatorOf(item); other && index != gen {
+			return nil, at(bindErr("%s: a select list may have only one generator, but it also has %s", item.Expr, call), firstPos(item.Expr))
+		}
+	}
+	if len(call.Args) != 1 {
+		return nil, at(bindErr("%s: %s takes 1 argument, got %d", call, name, len(call.Args)), call.Pos)
+	}
+	source, err := bindExpr(call.Args[0], input.rel)
+	if err != nil {
+		return nil, err
+	}
+	if source.kind != row.KindArray && source.kind != row.KindMap {
+		return nil, at(bindErr("%s: %s needs an ARRAY or a MAP, but %s is %s", call, name, call.Args[0], source.typ()), call.Pos)
+	}
+	// The generated columns, and their types.
+	parts := source.typ().rowType()
+	var made []relCol
+	if kind.position {
+		made = append(made, relCol{name: "pos", kind: row.KindInt})
+	}
+	elem := typeOf(*parts.Elem)
+	if source.kind == row.KindMap {
+		made = append(made, relCol{name: "key", kind: row.KindString})
+		made = append(made, relCol{name: "value", kind: elem.kind, decimal: elem.decimal, nested: elem.nested})
+	} else {
+		made = append(made, relCol{name: "col", kind: elem.kind, decimal: elem.decimal, nested: elem.nested})
+	}
+	if alias := project.Items[gen].Name; alias != "" {
+		if len(made) > 1 {
+			names := make([]string, len(made))
+			for index, column := range made {
+				names[index] = column.name
+			}
+			return nil, at(bindErr("%s: %s gives %d columns (%s), and an alias names only one; rename them in an outer SELECT",
+				call, name, len(made), strings.Join(names, ", ")), call.Pos)
+		}
+		made[0].name = alias
+	}
+
+	var (
+		cols  []relCol
+		exprs []bexpr // nil eval at the generated columns
+		from  []colFrom
+		reads = exprCols(call.Args[0], input.rel)
+		star  bool
+	)
+	first := 0 // the position of the first generated column
+	for index, item := range project.Items {
+		if index == gen {
+			first = len(cols)
+			cols = append(cols, made...)
+			for range made {
+				exprs = append(exprs, bexpr{col: -1})
+				from = append(from, exprFrom(source, call.Args[0], input.rel, 0))
+			}
+			continue
+		}
+		if item.Star {
+			star = true
+			simple := true
+			if err := starItems(item, input.rel, &cols, &exprs, &from, &reads, &simple); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if item.Expr == nil {
+			return nil, bindErr("SELECT item %d has no expression", index+1)
+		}
+		bound, err := bindExpr(item.Expr, input.rel)
+		if err != nil {
+			return nil, err
+		}
+		column := relCol{name: outName(item), kind: bound.kind, decimal: bound.decimal, nested: bound.nested, floor: floorOf(item.Expr, bound, input.rel)}
+		if bound.col >= 0 && !bound.konst {
+			column.table = input.rel.cols[bound.col].table
+		}
+		cols = append(cols, column)
+		exprs = append(exprs, bound)
+		from = append(from, exprFrom(bound, item.Expr, input.rel, 0))
+		reads = append(reads, exprCols(item.Expr, input.rel)...)
+	}
+	if project.Alias != "" {
+		for index := range cols {
+			cols[index].table = project.Alias
+		}
+	}
+	live := star && input.rel.live
+	widthIn, widthOut := input.rel.width(), len(cols)
+	out := &op{rel: rel{cols: cols, live: live, retracts: input.rel.retracts}.withEmpty(input.rel), inputs: []*op{input}, provenance: from}
+	out.schema = out.rel.schema()
+	items := make([]string, len(project.Items))
+	for index, item := range project.Items {
+		items[index] = item.String()
+	}
+	detail := strings.Join(items, ", ")
+	out.explain = newExplain("project", detail, out.schema, input)
+	out.needIn = func([]bool) [][]bool {
+		if star {
+			return [][]bool{nil}
+		}
+		return [][]bool{needOf(widthIn, reads)}
+	}
+	schema := fixed(out.schema)
+	if live {
+		schema = liveSchema(out.schema, cols, widthIn)
+	}
+
+	evals := make([]func(row.Row) row.Value, len(exprs))
+	for index, bound := range exprs {
+		evals[index] = bound.eval
+	}
+	elements, generated := source.eval, len(made)
+	isMap := source.kind == row.KindMap
+	rows := func(input row.Row) []row.Row {
+		value := elements(input)
+		count := 0
+		if !value.IsNull() {
+			count = value.Len()
+		}
+		if count == 0 && !kind.outer {
+			return nil
+		}
+		var builder row.Builder
+		fixed := make([]row.Value, widthOut)
+		for index, evaluate := range evals {
+			if evaluate != nil {
+				fixed[index] = evaluate(input)
+			}
+		}
+		out := make([]row.Row, 0, max(count, 1))
+		emit := func(made ...row.Value) {
+			for index, value := range fixed {
+				builder.Set(index, value)
+			}
+			for index, value := range made {
+				builder.Set(first+index, value)
+			}
+			result := builder.Row()
+			if extra := input.Len(); live && extra > widthIn {
+				result = row.Concat(result, widthOut, row.Project(input, span(widthIn, extra)))
+			}
+			out = append(out, result)
+		}
+		if count == 0 {
+			emit(make([]row.Value, generated)...)
+			return out
+		}
+		parts := make([]row.Value, 0, 3)
+		for index := range count {
+			parts = parts[:0]
+			if kind.position {
+				parts = append(parts, row.Int(int64(index)))
+			}
+			if isMap {
+				key, entry := value.EntryAt(index)
+				parts = append(parts, key, entry)
+			} else {
+				parts = append(parts, value.Element(index))
+			}
+			emit(parts...)
+		}
+		return out
+	}
+	out.add = func(graph *gctx, ids []dataflow.NodeID) dataflow.NodeID {
+		return graph.node(out.explain, rowNode(dataflow.NewFlatMap(ids[0], rows), out.inputs, schema, detail))
+	}
+	return out, nil
+}

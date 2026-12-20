@@ -25,14 +25,22 @@ type Column struct {
 	// the other kinds.
 	Precision int `json:"precision,omitzero"`
 	Scale     int `json:"scale,omitzero"`
+	// Nested is the full type of a KindArray, KindStruct or KindMap
+	// column, as the canonical text Type.String writes, such as
+	// "struct<id:int,tags:array<string>>". It is "" for the other kinds.
+	Nested string `json:"nested,omitzero"`
 	// Nullable is informational: inferred columns are always nullable, and
 	// readers do not enforce it (use an expectation for NOT NULL checks).
 	Nullable bool `json:"nullable"`
 }
 
 // TypeName returns the column's type as text: the kind name, such as "int",
-// or "decimal(10,2)" for a decimal.
+// "decimal(10,2)" for a decimal, or the nested type, such as
+// "array<string>".
 func (column Column) TypeName() string {
+	if column.Kind.Nested() {
+		return column.Nested
+	}
 	if column.Kind == KindDecimal {
 		return fmt.Sprintf("decimal(%d,%d)", column.Precision, column.Scale)
 	}
@@ -40,9 +48,10 @@ func (column Column) TypeName() string {
 }
 
 // SameType reports whether two columns have the same type: the same kind,
-// and for decimals the same precision and scale.
+// for decimals the same precision and scale, and for nested kinds the same
+// nested type.
 func (column Column) SameType(other Column) bool {
-	return column.Kind == other.Kind && column.Precision == other.Precision && column.Scale == other.Scale
+	return column.Kind == other.Kind && column.Precision == other.Precision && column.Scale == other.Scale && column.Nested == other.Nested
 }
 
 // RescuedColumn is the name of the String column that holds, as a JSON
@@ -111,6 +120,10 @@ func build(cols []Column, nextID int) (*Schema, error) {
 			return nil, fmt.Errorf("row: schema: column %q is DECIMAL(%d, %d): the precision must be 1 to %d and the scale 0 to the precision", c.Name, c.Precision, c.Scale, MaxDecimalPrecision)
 		case c.Kind != KindDecimal && (c.Precision != 0 || c.Scale != 0):
 			return nil, fmt.Errorf("row: schema: column %q is %s and has a precision or a scale", c.Name, c.Kind)
+		case !c.Kind.Nested() && c.Nested != "":
+			return nil, fmt.Errorf("row: schema: column %q is %s and has a nested type", c.Name, c.Kind)
+		case c.Kind.Nested() && !canonicalNested(c):
+			return nil, fmt.Errorf("row: schema: column %q is %s and its nested type %q is not the canonical text of a %s type", c.Name, c.Kind, c.Nested, c.Kind)
 		case ids[c.ID]:
 			return nil, fmt.Errorf("row: schema: duplicate column ID %d", c.ID)
 		}
@@ -127,6 +140,13 @@ func build(cols []Column, nextID int) (*Schema, error) {
 	s.nextID = nextID
 	s.fp = fingerprint(cols)
 	return s, nil
+}
+
+// canonicalNested reports whether a nested column's type text is the
+// canonical text of a type of its kind.
+func canonicalNested(column Column) bool {
+	typ, err := ParseType(column.Nested)
+	return err == nil && typ.Kind == column.Kind && typ.String() == column.Nested
 }
 
 func fingerprint(cols []Column) string {

@@ -48,9 +48,10 @@ Template: [../TEMPLATE.md](../TEMPLATE.md).
 | ADR-0039 | 2026-12-20 | Run each pipeline as a named service identity that limits its secrets and storage, and record it beside the actor | Operations | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0040 | 2026-12-20 | Free the checkpoint lease of a stopped process on the same machine at once, and make the shutdown grace a server setting | Operations | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0041 | 2026-12-20 | Carry a streaming table's watermark in each commit, so a pipeline that reads the table bounds its state with it | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
+| ADR-0044 | 2026-12-20 | Give arrays, structs and maps value kinds of their own, with the full type on the column | Storage and table format | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0046 | 2026-12-20 | From 1.0, keep the public surface and the stored formats compatible within a major version, and deprecate before removing | API design | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0048 | 2026-12-20 | Measure a checks-only change on the stored rows, keep one row per key for order-free merge rules, and close three API gaps | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
 
 ## Months
 
-- [2026-12](2026-12.md) — ADR-0001 to ADR-0048
+- [2026-12](2026-12.md) — ADR-0001 to ADR-0041, ADR-0044, ADR-0046, ADR-0048
