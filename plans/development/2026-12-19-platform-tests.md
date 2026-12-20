@@ -34,7 +34,8 @@ unseen. Nothing runs the tests on Windows. A real run needs:
 - a Windows 11 machine or virtual machine (arm64 or amd64) with Go 1.27;
 - Git for Windows, for `bash` and the Unix tools that `make` and the scripts use;
 - a C compiler for `-race` (`scoop install mingw`), or a run without `-race`;
-- Chromium only for the opt-in browser tests (`STREAM_CHROMIUM`).
+- Chromium only for the browser tests (`STREAM_CHROMIUM`, which
+  `check.sh` sets when it finds a Playwright headless shell).
 
 The stop tests use a Ctrl-Break event on Windows
 (`e2e/stop_windows_test.go`), because Windows has no SIGTERM.
@@ -99,7 +100,11 @@ run replays it and every row is in bronze once.
 ## Left open
 
 - Nothing runs `test-linux.sh` or `test-services.sh` on a timer. A spare
-  Linux machine with a cron job would satisfy K1 without CI.
+  Linux machine with a cron job would satisfy K1 without CI. **Done** on
+  `feat/nightly-evidence` ([nightly evidence](2026-12-20-nightly-evidence.md)):
+  `scripts/nightly.sh` runs both on the latest `origin/main` and keeps a
+  dated log of each run; `deploy/launchd` and `deploy/systemd` run it at
+  03:00. The owner still chooses the machine and installs a unit.
 - No Windows run.
 - After a process is killed, its hold on the checkpoints lasts 35 seconds,
   even when the next run is on the same machine and the old process is
