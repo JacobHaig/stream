@@ -78,6 +78,7 @@ func (cfg *Config) YAML() []byte {
 		}
 	}
 	w(1, "allow_unauthenticated", strconv.FormatBool(cfg.Server.AllowUnauthenticated))
+	w(1, "shutdown_grace", formatDuration(cfg.Server.ShutdownGrace))
 	section("history")
 	w(1, "max_updates", strconv.Itoa(cfg.History.MaxUpdates))
 	w(1, "retention", formatDuration(cfg.History.Retention))
