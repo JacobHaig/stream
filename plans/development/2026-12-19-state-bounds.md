@@ -136,8 +136,11 @@ Done in part 2 (branch `feat/state-ttl`), except where it says otherwise:
   `pipelines.watermark.late = 'quarantine'`, under the rule `watermark`.
 - **Done: joins whose state is on disk** drop rows too, every 16 epochs,
   because a look reads every run.
-- A watermark from a table of another pipeline: the watermark lives in the
-  graph of the pipeline that declares it. Not done.
+- **Done (2026-12-20, ADR-0041): a watermark from a table of another
+  pipeline.** Each commit of the table records its watermark, and the
+  pipeline that reads the table's change feed bounds its state with the
+  watermark as of the version it has read. See
+  [the plan](2026-12-20-cross-pipeline-watermarks.md).
 - **Not done: a YAML default for watermarks.** ADR-0029 puts the watermark
   in SQL, on the streaming table, where the data enters and where its
   column is named; a pipeline-wide default in `stream.yaml` has no column
