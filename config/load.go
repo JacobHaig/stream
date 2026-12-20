@@ -15,15 +15,18 @@ var FileNames = []string{"stream.yaml", "stream.yml", "stream.json"}
 
 // Load reads, parses and validates the config file at path, then resolves
 // it against the file's folder (see Resolve). A .json file is read as JSON,
-// which the YAML subset includes.
-func Load(path string) (*Config, error) { return loadFile(path, false) }
+// which the YAML subset includes. The target is the one WithTarget names,
+// or else STREAM_TARGET's.
+func Load(path string, options ...Option) (*Config, error) {
+	return loadFile(path, false, optionsOf(options))
+}
 
-func loadFile(path string, allowEmpty bool) (*Config, error) {
+func loadFile(path string, allowEmpty bool, options loadOptions) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	c, err := parse(data, path, os.LookupEnv)
+	c, err := parse(data, path, os.LookupEnv, options.targetName(os.LookupEnv, true))
 	if err != nil {
 		return nil, err
 	}
@@ -36,23 +39,27 @@ func loadFile(path string, allowEmpty bool) (*Config, error) {
 // Discover returns the config of the project folder dir: its config file
 // (one of FileNames) if it has one, or else the defaults, with one pipeline
 // for dir and for each folder below it that holds .sql files. Folders whose
-// names start with "_" or "." are skipped.
-func Discover(dir string) (*Config, error) { return discoverDir(dir, false) }
+// names start with "_" or "." are skipped. The target is the one
+// WithTarget names, or else STREAM_TARGET's; a folder with no config file
+// has no targets.
+func Discover(dir string, options ...Option) (*Config, error) {
+	return discoverDir(dir, false, optionsOf(options))
+}
 
 // ForService accepts a folder or a config file. Folder discovery can start
 // empty so the editor can create the first pipeline.
-func ForService(path string) (*Config, error) {
+func ForService(path string, options ...Option) (*Config, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
 	if !info.IsDir() {
-		return loadFile(path, true)
+		return loadFile(path, true, optionsOf(options))
 	}
-	return discoverDir(path, true)
+	return discoverDir(path, true, optionsOf(options))
 }
 
-func discoverDir(dir string, allowEmpty bool) (*Config, error) {
+func discoverDir(dir string, allowEmpty bool, options loadOptions) (*Config, error) {
 	var found []string
 	for _, name := range FileNames {
 		p := filepath.Join(dir, name)
@@ -65,9 +72,12 @@ func discoverDir(dir string, allowEmpty bool) (*Config, error) {
 	switch len(found) {
 	case 0:
 	case 1:
-		return loadFile(found[0], allowEmpty)
+		return loadFile(found[0], allowEmpty, options)
 	default:
 		return nil, fmt.Errorf("%s has both %s and %s; keep one", dir, filepath.Base(found[0]), filepath.Base(found[1]))
+	}
+	if target := options.targetName(os.LookupEnv, true); target != "" {
+		return nil, fmt.Errorf("target %q: %s has no stream.yaml, so it has no targets; add one with a targets key, or unset %s and --target", target, dir, TargetEnv)
 	}
 	c := defaults()
 	c.discover = true
@@ -178,6 +188,9 @@ func (cfg *Config) discoverPipelines(allowEmpty bool) error {
 		}
 		byName[p.Name] = p
 		cfg.Pipelines = append(cfg.Pipelines, p)
+	}
+	if len(errs) == 0 {
+		return cfg.applyOverlay()
 	}
 	return errors.Join(errs...)
 }

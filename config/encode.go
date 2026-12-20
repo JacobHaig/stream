@@ -14,7 +14,9 @@ import (
 // YAML writes the effective config, with every default filled in, in the
 // format Parse reads. Secrets are written as "<redacted>", which Parse
 // rejects, so the output is for display; everything else round-trips. Pipelines found from the
-// folder layout are written as a pipelines list.
+// folder layout are written as a pipelines list. The chosen target is
+// already merged in: a comment names it, and the output has no targets
+// key.
 func (cfg *Config) YAML() []byte {
 	var b strings.Builder
 	w := func(indent int, key, value string) {
@@ -23,12 +25,22 @@ func (cfg *Config) YAML() []byte {
 	section := func(key string) { fmt.Fprintf(&b, "%s:\n", key) }
 	secret := func(s Secret) string { return quote(s.String()) }
 
+	switch {
+	case cfg.Target != "":
+		fmt.Fprintf(&b, "# The file with target %s merged in (targets: %s).\n", cfg.Target, strings.Join(cfg.Targets, ", "))
+	case len(cfg.Targets) > 0:
+		fmt.Fprintf(&b, "# The file with no target (targets: %s).\n", strings.Join(cfg.Targets, ", "))
+	}
+
 	if cfg.Name != "" {
 		w(0, "name", quote(cfg.Name))
 	}
 	w(0, "storage", quote(cfg.Storage))
 	w(0, "checkpoints", quote(cfg.Checkpoints))
 	w(0, "memory_limit", strconv.FormatInt(cfg.MemoryLimit, 10))
+	if cfg.SavedSettings != "" {
+		w(0, "saved_settings", cfg.SavedSettings)
+	}
 	if !cfg.S3.IsZero() {
 		section("s3")
 		w(1, "endpoint", quote(cfg.S3.Endpoint))

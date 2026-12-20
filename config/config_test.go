@@ -28,7 +28,7 @@ func env(kv ...string) func(string) (string, bool) {
 
 func mustParse(t *testing.T, src string, lookup func(string) (string, bool)) *Config {
 	t.Helper()
-	c, err := parse([]byte(src), "stream.yaml", lookup)
+	c, err := parse([]byte(src), "stream.yaml", lookup, "")
 	if err != nil {
 		t.Fatalf("parse:\n%s\nerror: %v", src, err)
 	}
@@ -75,6 +75,7 @@ func TestPlanExample(t *testing.T) {
 			{Name: "ingest", SQL: []string{"pipelines/ingest"}, Line: 7, Settings: ingest},
 			{Name: "analytics", SQL: []string{"pipelines/analytics"}, Line: 10, Settings: analytics},
 		},
+		SavedSettings: SavedSettingsAllow,
 	}
 	if !reflect.DeepEqual(c, want) {
 		t.Errorf("got\n%s\nwant\n%s", dump(c), dump(want))
@@ -95,7 +96,7 @@ func TestTokenPlaceholder(t *testing.T) {
 	if !strings.Contains(string(out), "<redacted>") || strings.Contains(string(out), "s3cret") {
 		t.Fatalf("YAML shows the token:\n%s", out)
 	}
-	if _, err := parse(out, "out.yaml", env()); err == nil || !strings.Contains(err.Error(), "placeholder") {
+	if _, err := parse(out, "out.yaml", env(), ""); err == nil || !strings.Contains(err.Error(), "placeholder") {
 		t.Errorf("reparse = %v, want a placeholder error", err)
 	}
 	for _, s := range []string{"<redacted>", "<token>", "REDACTED", "[Redacted]", "****", " <x> "} {
@@ -174,7 +175,7 @@ pipelines:
 	for _, src := range []string{planExample, full, lineageExample, ""} {
 		c1 := mustParse(t, src, env())
 		out := c1.YAML()
-		c2, err := parse(out, "out.yaml", env())
+		c2, err := parse(out, "out.yaml", env(), "")
 		if err != nil {
 			t.Fatalf("reparse:\n%s\nerror: %v", out, err)
 		}
@@ -287,7 +288,7 @@ func TestTriggers(t *testing.T) {
 		{"{ evry: 1m }", `stream.yaml:2:14: unknown key "evry" in defaults.trigger; did you mean "every"?`},
 	}
 	for _, tt := range bad {
-		_, err := parse([]byte("defaults:\n  trigger: "+tt.in+"\n"), "stream.yaml", env())
+		_, err := parse([]byte("defaults:\n  trigger: "+tt.in+"\n"), "stream.yaml", env(), "")
 		if err == nil || err.Error() != tt.want {
 			t.Errorf("trigger %s:\n got %v\nwant %s", tt.in, err, tt.want)
 		}
@@ -336,7 +337,7 @@ s3: { access_key_id: "${TOKEN}", secret_access_key: "${TOKEN}-secret", session_t
 		{"name: ${A:-${B}}", `stream.yaml:1:7: name: ${A:-${B}: nested ${...} is not supported`},
 	}
 	for _, tt := range bad {
-		_, err := parse([]byte(tt.in), "stream.yaml", lookup)
+		_, err := parse([]byte(tt.in), "stream.yaml", lookup, "")
 		if err == nil || err.Error() != tt.want {
 			t.Errorf("%s:\n got %v\nwant %s", tt.in, err, tt.want)
 		}
@@ -360,7 +361,7 @@ func TestServerAddress(t *testing.T) {
 		{"server: { address: 'localhost:99999' }", `stream.yaml:1:20: server.address "localhost:99999" has a bad port "99999"`},
 	}
 	for _, tt := range bad {
-		_, err := parse([]byte(tt.in), "stream.yaml", env())
+		_, err := parse([]byte(tt.in), "stream.yaml", env(), "")
 		if err == nil || err.Error() != tt.want {
 			t.Errorf("%s:\n got %v\nwant %s", tt.in, err, tt.want)
 		}
@@ -459,7 +460,7 @@ func TestGoldenErrors(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, perr := parse(data, filepath.Base(f), env("PRESENT", "yes"))
+			_, perr := parse(data, filepath.Base(f), env("PRESENT", "yes"), "")
 			if perr == nil {
 				t.Fatalf("no error")
 			}
@@ -609,7 +610,7 @@ pipelines:
 
 func TestInvalidIngestionSettings(t *testing.T) {
 	for field, value := range map[string]string{"mode": "lenient", "skip_mode": "page", "schema_policy": "never", "memory_bound": "0", "chunk_retries": "-1", "typo": "false"} {
-		_, err := parse([]byte("defaults: { ingestion: { "+field+": "+value+" } }\n"), "stream.yaml", env())
+		_, err := parse([]byte("defaults: { ingestion: { "+field+": "+value+" } }\n"), "stream.yaml", env(), "")
 		if err == nil || !strings.Contains(err.Error(), field) {
 			t.Errorf("%s: got %v", field, err)
 		}

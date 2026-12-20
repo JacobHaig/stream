@@ -137,6 +137,30 @@
 //	    sql: pipelines/ingest          # a folder, a .sql file, a glob, or a list of them
 //	    trigger: { every: 30s }        # and any other key of defaults
 //
+//	saved_settings: allow              # or refuse: only this file counts (see below)
+//
+//	targets:                           # environments, chosen with --target or STREAM_TARGET
+//	  prod:
+//	    storage: s3://lake/shop        # any key above but name, pipelines and targets
+//	    saved_settings: refuse
+//	    compute:
+//	      large: { max_concurrent_updates: 4 }   # merges with the pool above
+//	    defaults:
+//	      trigger: { every: 1m }
+//	    pipelines:                     # settings of the pipelines above, by name
+//	      ingest:
+//	        parameters: { region: eu }
+//
+// A target changes the file in place. Its keys go over the same keys of
+// the file: two mappings merge key by key, and any other value (a list,
+// a scalar) replaces the file's. server.tokens replaces whole. Under
+// defaults and pipelines, the target's settings go over the file's as a
+// pipeline's settings go over the defaults: trigger, retries and each
+// budget dimension replace whole, parameters merge name by name, and a
+// short value keeps the type the file declares. A target cannot rename
+// the project, nor add, remove, rename or re-point a pipeline. Without a
+// target the file applies as written. See Target and ADR-0031.
+//
 // A pipeline's SQL refers to a parameter as {{name}} (spaces inside the
 // braces are allowed). Each value is checked against the parameter's type
 // and goes into the SQL as one literal of that type: WHERE region =
@@ -156,7 +180,10 @@
 // updates run at once. Settings changed while `stream serve` runs (from the
 // dashboard or the API) are saved apart from this file, under
 // <checkpoints>/_settings/, and win over it until they are reset; see
-// Overrides.
+// Overrides. With saved_settings: refuse the server refuses to save them,
+// and saved settings it finds do not apply: only the file counts. Give
+// each target its own checkpoints, so that each keeps its own saved
+// settings.
 //
 // Paths are relative to the folder of the config file. Scalars may use
 // ${VAR} and ${VAR:-default}: an unset VAR with no default is an error, and
@@ -259,8 +286,25 @@ type Config struct {
 	// pipelines key is missing, Resolve finds them from the folder layout.
 	Pipelines []*Pipeline
 
+	// Target is the target of the file that this config applies: its
+	// keys are already merged into every other field. Empty means the
+	// file as written, with no target.
+	Target string
+
+	// Targets are the names of the targets the file declares, in the
+	// file's order.
+	Targets []string
+
+	// SavedSettings says whether the settings saved while `stream serve`
+	// runs apply: SavedSettingsAllow (the default) or SavedSettingsRefuse,
+	// for a target where only the file counts.
+	SavedSettings string
+
 	fromFolders bool // resolved by folder discovery
 	discover    bool // no pipelines key: find them from the folder layout
+	// overlay holds the pipelines key of the target, for pipelines that
+	// folder discovery finds later.
+	overlay *pipelineOverlay
 }
 
 // S3 configures access to s3:// URLs: server.FromConfig and `stream serve`
@@ -625,9 +669,10 @@ func defaults() *Config {
 			Retention:        DefaultRetention,
 			SettingsVersions: DefaultSettingsVersions,
 		},
-		Log:       Log{Level: DefaultLogLevel, Format: DefaultLogFormat},
-		Freshness: FreshnessService{Check: DefaultFreshCheck},
-		Defaults:  defaultSettings(),
+		Log:           Log{Level: DefaultLogLevel, Format: DefaultLogFormat},
+		Freshness:     FreshnessService{Check: DefaultFreshCheck},
+		Defaults:      defaultSettings(),
+		SavedSettings: SavedSettingsAllow,
 	}
 }
 

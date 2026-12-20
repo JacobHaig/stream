@@ -71,7 +71,7 @@ func TestDiscoverLayout(t *testing.T) {
 		t.Errorf("ingest files %v", in.Files)
 	}
 	// The effective config reads back the same.
-	c2, err := parse(c.YAML(), "", env())
+	c2, err := parse(c.YAML(), "", env(), "")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, c.YAML())
 	}

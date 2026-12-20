@@ -43,7 +43,7 @@ func TestNamedTokensRefused(t *testing.T) {
 		{"server: { tokens: [alice] }", "server.tokens must be a mapping"},
 		{"history: { settings_versions: 0 }", "history.settings_versions"},
 	} {
-		_, err := parse([]byte(test.src), "stream.yaml", env())
+		_, err := parse([]byte(test.src), "stream.yaml", env(), "")
 		if err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Errorf("%s: error %v, want it to say %q", test.src, err, test.want)
 		}

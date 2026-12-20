@@ -23,14 +23,16 @@ import (
 // Parse parses and validates a config file's contents. It does not touch
 // the file system: paths stay as written, Dir and Name stay empty when the
 // file does not set them, and Pipelines is empty when the file has no
-// pipelines key. Resolve does the rest; Load is Parse plus Resolve.
+// pipelines key. Resolve does the rest; Load is Parse plus Resolve. Parse
+// applies a target only when WithTarget names one; it does not read
+// STREAM_TARGET.
 //
 // Errors carry line:col positions; several errors are joined.
-func Parse(data []byte) (*Config, error) {
-	return parse(data, "", os.LookupEnv)
+func Parse(data []byte, options ...Option) (*Config, error) {
+	return parse(data, "", os.LookupEnv, optionsOf(options).targetName(os.LookupEnv, false))
 }
 
-func parse(data []byte, file string, lookup func(string) (string, bool)) (*Config, error) {
+func parse(data []byte, file string, lookup func(string) (string, bool), target string) (*Config, error) {
 	root, err := parseYAML(data)
 	if err != nil {
 		var e *Error
@@ -43,7 +45,11 @@ func parse(data []byte, file string, lookup func(string) (string, bool)) (*Confi
 	c := defaults()
 	c.discover = true
 	if root != nil {
-		d.config(root, c)
+		merged, chosen := d.targets(root, c, target)
+		d.config(merged, c, chosen)
+		d.otherTargets(root, c.Targets, target)
+	} else if target != "" {
+		d.errorf(nil, "target %q: the file is empty, so it has no targets; unset %s and --target", target, TargetEnv)
 	}
 	if c.Storage == "" {
 		c.Storage = DefaultStorage
@@ -58,7 +64,9 @@ func parse(data []byte, file string, lookup func(string) (string, bool)) (*Confi
 	}
 	d.checkServer(c)
 	if len(d.errs) > 0 {
-		// In file order: defaults is decoded first, wherever it is.
+		// In file order: defaults is decoded first, wherever it is. The
+		// other targets are checked for unknown keys too, and an unknown
+		// key of the file is found once per target: each is kept once.
 		slices.SortStableFunc(d.errs, func(a, b error) int {
 			ea, eb := a.(*Error), b.(*Error)
 			if ea.Line != eb.Line {
@@ -66,9 +74,32 @@ func parse(data []byte, file string, lookup func(string) (string, bool)) (*Confi
 			}
 			return ea.Col - eb.Col
 		})
+		d.errs = slices.CompactFunc(d.errs, func(left, right error) bool { return *left.(*Error) == *right.(*Error) })
 		return nil, errors.Join(d.errs...)
 	}
 	return c, nil
+}
+
+// otherTargets decodes each target but the chosen one for unknown keys
+// only: their values may name environment variables that are set only
+// where the target runs. `stream validate --target NAME` checks a
+// target's values.
+func (dec *decoder) otherTargets(root *node, names []string, chosen string) {
+	block := root.get("targets")
+	if root.kind != mapNode || block == nil || block.kind != mapNode {
+		return
+	}
+	for i, key := range block.keys {
+		entry := block.vals[i]
+		if key.value == chosen || !slices.Contains(names, key.value) || entry.kind != mapNode {
+			continue
+		}
+		check := &decoder{file: dec.file, keysOnly: true, lookup: func(string) (string, bool) { return "", true }}
+		scratch := defaults()
+		scratch.discover = true
+		check.config(overlayRoot(root, entry), scratch, &chosenTarget{name: key.value, block: entry, pipelines: entry.get("pipelines")})
+		dec.errs = append(dec.errs, check.errs...)
+	}
 }
 
 type decoder struct {
@@ -78,14 +109,26 @@ type decoder struct {
 	// addressNode is the node of server.address, for checkServer, which
 	// runs after decoding (it needs the auth token too).
 	addressNode *node
+	// keysOnly keeps only the errors of unknown keys: it checks a target
+	// that is not chosen, whose values are not read.
+	keysOnly bool
 }
 
 func (d *decoder) errorf(n *node, format string, args ...any) {
-	e := &Error{File: d.file, Msg: fmt.Sprintf(format, args...)}
-	if n != nil {
-		e.Line, e.Col = n.line, n.col
+	if d.keysOnly {
+		return
 	}
-	d.errs = append(d.errs, e)
+	d.report(n, fmt.Sprintf(format, args...))
+}
+
+// report records an error at place, also when only unknown keys are
+// checked.
+func (dec *decoder) report(place *node, msg string) {
+	failure := &Error{File: dec.file, Msg: msg}
+	if place != nil {
+		failure.Line, failure.Col = place.line, place.col
+	}
+	dec.errs = append(dec.errs, failure)
 }
 
 // mapping calls fn for each key of the mapping n, which must be one of
@@ -106,7 +149,7 @@ func (d *decoder) mapping(n *node, what string, known []string, fn func(key stri
 			} else {
 				msg += fmt.Sprintf(" (known keys: %s)", strings.Join(known, ", "))
 			}
-			d.errorf(k, "%s", msg)
+			d.report(k, msg)
 			continue
 		}
 		fn(k.value, n.vals[i])
@@ -214,12 +257,21 @@ func (d *decoder) list(n *node, what string) []string {
 	return out
 }
 
-func (d *decoder) config(n *node, c *Config) {
+// config decodes the root of the file into c, with the chosen target (or
+// nil) over it: the root already holds the target's keys but defaults and
+// pipelines, which are put over the file's own as a pipeline's settings
+// go over the defaults.
+func (d *decoder) config(n *node, c *Config, chosen *chosenTarget) {
 	known := configKeys
 	// defaults is decoded first: pipelines inherit it wherever it is.
 	if n.kind == mapNode {
 		if v := n.get("defaults"); v != nil {
 			d.settings(v, "defaults", &c.Defaults)
+		}
+	}
+	if chosen != nil && chosen.block.kind == mapNode {
+		if v := chosen.block.get("defaults"); v != nil {
+			d.settings(v, "targets."+chosen.name+".defaults", &c.Defaults)
 		}
 	}
 	d.mapping(n, "the config", known, func(key string, v *node) {
@@ -293,9 +345,14 @@ func (d *decoder) config(n *node, c *Config) {
 		case "pipelines":
 			c.discover = false
 			d.pipelines(v, c)
+		case "saved_settings":
+			d.oneOf(v, key, SavedSettingsPolicies, &c.SavedSettings)
+		case "targets":
+			// targets put the chosen one over the file before this.
 		}
 	})
-	d.checkPools(n, c)
+	d.targetPipelines(chosen, c)
+	d.checkPools(n, c, chosen)
 	d.checkMaintenance(n, c)
 }
 
@@ -340,17 +397,22 @@ func (dec *decoder) computePools(block *node, cfg *Config) {
 }
 
 // checkPools reports a pipeline, or the defaults, that names a compute
-// pool the file does not define.
-func (dec *decoder) checkPools(root *node, cfg *Config) {
+// pool the file (with its chosen target) does not define.
+func (dec *decoder) checkPools(root *node, cfg *Config, chosen *chosenTarget) {
 	check := func(place *node, what, name string) {
 		if name != "" && cfg.Pool(name) == nil {
 			dec.errorf(place, "%s.compute: unknown compute pool %q (pools: %s)", what, name, strings.Join(poolNames(cfg), ", "))
 		}
 	}
-	if root.kind == mapNode {
-		if defaults := root.get("defaults"); defaults != nil && defaults.kind == mapNode {
-			if value := defaults.get("compute"); value != nil {
+	// The place of the defaults' pool: the target's when it sets one.
+	for _, block := range []*node{targetBlock(chosen), root} {
+		if block == nil || block.kind != mapNode {
+			continue
+		}
+		if defaults := block.get("defaults"); defaults != nil && defaults.kind == mapNode {
+			if value := defaults.get("compute"); value != nil && !value.null {
 				check(value, "defaults", cfg.Defaults.Compute)
+				break
 			}
 		}
 	}
@@ -743,7 +805,7 @@ func (d *decoder) settings(n *node, what string, s *Settings) {
 // JSON Schema of the file (StreamSchema) against them.
 var (
 	configKeys = []string{"name", "storage", "checkpoints", "memory_limit", "s3", "server", "history", "log",
-		"freshness", "secrets", "notifications", "compute", "maintenance", "defaults", "pipelines"}
+		"freshness", "secrets", "notifications", "compute", "maintenance", "saved_settings", "defaults", "pipelines", "targets"}
 	s3Keys               = []string{"endpoint", "region", "path_style", "access_key_id", "secret_access_key", "session_token"}
 	serverKeys           = []string{"address", "dashboard", "metrics", "auth_token", "tokens", "allow_unauthenticated"}
 	historyKeys          = []string{"max_updates", "retention", "settings_versions"}

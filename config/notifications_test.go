@@ -41,7 +41,7 @@ func TestNotifications(t *testing.T) {
 	cfg, err := parse([]byte(notificationsYAML), "stream.yaml", func(name string) (string, bool) {
 		value, found := env[name]
 		return value, found
-	})
+	}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

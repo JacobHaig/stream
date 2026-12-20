@@ -28,15 +28,58 @@
       "description": "Windows that hold a compute pool or one pipeline on a schedule: while one is open, the pipelines it holds start no update by themselves.",
       "items": {"$ref": "#/$defs/maintenanceWindow"}
     },
+    "saved_settings": {"$ref": "#/$defs/savedSettings"},
     "defaults": {"$ref": "#/$defs/settings"},
     "pipelines": {
       "type": "array",
       "description": "The pipelines to run. Without this key, every folder of .sql files is one pipeline.",
       "minItems": 1,
       "items": {"$ref": "#/$defs/pipeline"}
+    },
+    "targets": {
+      "type": ["object", "null"],
+      "description": "Environments of the project, such as dev and prod, chosen with --target or STREAM_TARGET. A target's keys go over the same keys of the file: a mapping merges key by key, and any other value replaces the file's.",
+      "propertyNames": {"pattern": "^[A-Za-z][A-Za-z0-9_-]*$"},
+      "additionalProperties": {"$ref": "#/$defs/target"}
     }
   },
   "$defs": {
+    "savedSettings": {"enum": ["allow", "refuse"], "description": "allow (the default): settings saved while stream serve runs win over the file. refuse: only the file counts; the server refuses to save settings."},
+    "target": {
+      "type": ["object", "null"],
+      "description": "One environment: the keys of the file it changes. It cannot rename the project, nor add, remove or re-point a pipeline.",
+      "additionalProperties": false,
+      "properties": {
+        "storage": {"type": "string", "description": "Where the target's tables live."},
+        "checkpoints": {"type": "string", "description": "Where the target's checkpoints, event logs and saved settings live."},
+        "memory_limit": {"$ref": "#/$defs/size"},
+        "s3": {"$ref": "#/$defs/s3"},
+        "server": {"$ref": "#/$defs/server"},
+        "history": {"$ref": "#/$defs/history"},
+        "log": {"$ref": "#/$defs/log"},
+        "freshness": {"$ref": "#/$defs/freshnessService"},
+        "secrets": {"$ref": "#/$defs/secrets"},
+        "notifications": {"$ref": "#/$defs/notifications"},
+        "compute": {
+          "type": ["object", "null"],
+          "description": "Compute pools: a pool of the file merges key by key; a new name adds a pool.",
+          "propertyNames": {"pattern": "^[A-Za-z][A-Za-z0-9_-]*$"},
+          "additionalProperties": {"$ref": "#/$defs/computePool"}
+        },
+        "maintenance": {
+          "type": ["array", "null"],
+          "description": "Replaces the file's maintenance windows.",
+          "items": {"$ref": "#/$defs/maintenanceWindow"}
+        },
+        "saved_settings": {"$ref": "#/$defs/savedSettings"},
+        "defaults": {"$ref": "#/$defs/settings"},
+        "pipelines": {
+          "type": ["object", "null"],
+          "description": "Settings of the file's pipelines, by name. They go over the pipeline's own as its settings go over the defaults.",
+          "additionalProperties": {"$ref": "#/$defs/settings"}
+        }
+      }
+    },
     "scalar": {"type": ["string", "number", "boolean", "null"]},
     "integer": {"type": ["integer", "string"]},
     "boolean": {"type": ["boolean", "string"]},
