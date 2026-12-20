@@ -1,16 +1,21 @@
 # plans/development
 
 Implementation plans, one dated Markdown file each: `YYYY-MM-DD-<slug>.md`.
-Work status lives in the work tracker and the PRs, not in a file here.
+There is no work tracker for this repo yet, so status lives in the MVP
+milestone plan, the roadmap and the PRs.
 
-Start with [2026-12-15-handoff.md](2026-12-15-handoff.md):
-the current state, the open work and the known problems.
+Start with [2026-12-20-mvp-milestone.md](2026-12-20-mvp-milestone.md):
+the current goal, what is done, the work left and the owner's decisions.
+Then read [2026-12-20-release-candidate.md](2026-12-20-release-candidate.md)
+for the latest replay and benchmark evidence. The
+[2026-12-15 handoff](2026-12-15-handoff.md) is superseded.
 
 The current roadmap, tying every plan together: [2026-12-14-roadmap.md](2026-12-14-roadmap.md).
 
 ## December 20
 
 - [The MVP milestone: a single-machine 1.0 release candidate](2026-12-20-mvp-milestone.md)
+- [Release-candidate evidence, the docs check and the draft 1.0 promise](2026-12-20-release-candidate.md)
 - [Run-as identities, and no secret on disk](2026-12-20-run-as.md)
 
 ## December 19

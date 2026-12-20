@@ -5,8 +5,9 @@ Onboarding for humans and agents.
 ## Setup
 
 1. Install Go 1.27 or later (`go version` should print `go1.27` or higher).
-   There is nothing else to install: the module has no third-party
-   dependencies so far.
+   There is nothing else to install. Go downloads the two approved
+   third-party modules (`franz-go` for Kafka and `parquet-go` for Delta
+   data files) when it first builds; no C compiler is needed.
 2. Clone the repo and turn on its git hooks (once per clone):
 
    ```sh
@@ -18,9 +19,9 @@ Onboarding for humans and agents.
 `make help` lists every target. The ones used most:
 
 ```sh
-make check      # every check, before you push: gofmt, vet, names, contrast, build, race tests
+make check      # every check, before you push: gofmt, vet, names, contrast, no-C build, approved modules, race tests
 make hooks      # run make check automatically on every git push
-make test-fast  # the tests without the race detector (it needs a C compiler)
+make test-fast  # the tests without the race detector (the race detector needs a C compiler)
 make demo       # build the demo project, then serve it at http://127.0.0.1:8081/
 make build      # bin/stream; make release builds it for every platform into dist/
 make bench-save # run the benchmarks 5 times and save a record in bench/results
@@ -98,8 +99,9 @@ To compare two commits, build `./bench/cmd/report` at each and run
 
 ## Develop here
 
-- Read the **[handoff](../plans/development/2026-12-15-handoff.md)**
-  for the state of the project and the open work.
+- Read the **[MVP milestone](../plans/development/2026-12-20-mvp-milestone.md)**
+  for the state of the project and the open work, then the
+  [release-candidate results](../plans/development/2026-12-20-release-candidate.md).
 - Read **AGENTS.md** first (ground rules: stdlib by default, the generic-method rule,
   reference-evaluator tests, `-race`), then **[ARCHITECTURE.md](ARCHITECTURE.md)**.
 - **Names say what the thing is.** No name of one or two characters, anywhere
@@ -112,7 +114,8 @@ To compare two commits, build `./bench/cmd/report` at each and run
   the comma-ok idiom, and `t`/`b`/`f` for the testing types in test files.
   `make names` lists violations, `make names-check` is the gate inside `make
   check`, and `internal/tools/shortnames/README.md` has the rule in full.
-- Plans live in `plans/development/`; work status lives in the work tracker
-  and the PRs, not in a file.
+- Plans live in `plans/development/`. There is no work tracker for this
+  repo yet, so the status lives in the MVP milestone plan, the roadmap and
+  the PRs.
 - Decisions live in `plans/architecture/` (start at `DECISIONS.md`).
 - Branch → PR → CodeRabbit + cross-review → human review.

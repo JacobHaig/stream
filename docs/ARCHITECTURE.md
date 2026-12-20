@@ -4,11 +4,10 @@ Current-state architecture. Decisions and their trade-offs live in
 **[plans/architecture/](../plans/architecture/)** (start at
 [DECISIONS.md](../plans/architecture/DECISIONS.md)).
 
-> **State (2026-12-08):** this describes the code as built. Four plans are
-> complete: the foundation, dynamic rows and SQL, the service and
-> dashboard, and the performance work. Update this file when the code and
-> this description differ. For project status and the next steps, read
-> [the handoff](../plans/development/2026-12-15-handoff.md).
+> **State (2026-12-20):** this describes the code as built. Update this
+> file when the code and this description differ. For project status and
+> the next steps, read
+> [the MVP milestone](../plans/development/2026-12-20-mvp-milestone.md).
 
 ## Overview
 
@@ -32,7 +31,7 @@ flowchart LR
     subgraph runtime["Runtime (erased)"]
         G["dataflow graph of Nodes"]
     end
-    SRC["Sources: files, table change feed, memory"] --> G
+    SRC["Sources: files, Kafka, Delta, manual rows, table change feed"] --> G
     P -- "compile" --> G
     TY -- "Build()" --> G
     G --> T["Tables (our table format)"]
@@ -72,10 +71,17 @@ there is one runtime, not one per table kind (ADR-0001).
 | `internal/dataflow/` | Erased graph: `Node` interface, typed operator nodes, topological order, plan validation |
 | `storage/` | `Bucket` interface, URL opener, local disk and in-memory backends |
 | `storage/s3/` | Our own S3 client: SigV4 signing, List/Get/Put, conditional Put, Delete |
+| `storage/adls/` | A read-only bucket for Azure Data Lake Storage Gen2 (`abfss://`) |
+| `storage/storagetest/`, `storage/s3/s3test/`, `storage/adls/adlstest/` | Test helpers: a storage contract test, and fake S3 and ADLS servers |
 | `format/` | Typed row codecs: JSON Lines, CSV |
 | `source/files/` | File source like Auto Loader: list a prefix, read each new file once |
+| `source/kafka/` | Reads one Kafka topic. The engine owns the offsets. Uses the approved module `franz-go` |
+| `source/delta/` | Reads a Delta Lake table as a source. It never writes to the table. Uses the approved module `parquet-go` |
+| `source/manual/` | Rows written in the pipeline itself |
 | `table/` | Our table format: commit log of Z-set delta files, snapshots, change feed, compaction |
 | `engine/` | Runs many pipelines: epochs, DAG scheduling, offset log, commit log, checkpoints, triggers, event log, retries |
+| `internal/decimal/` | Exact 128-bit decimal arithmetic for `DECIMAL(p, s)` (ADR-0026) |
+| `internal/spine/` | Sorted files on disk, used for join state on disk |
 | `internal/membudget/` | The memory limit of an engine: how it is divided among pipelines and epochs, and the ledger of what they hold |
 | `inspect/` | The data inspector: one response shape for the rows at any node (`Rows`, with the Z-set weights and what looking cost), a bounded `Preview` that runs a draft over a prefix of its real sources and writes nothing, column profiles, and the input-versus-output comparison of one step. The live tap, the editor's preview and a table's committed rows all answer in it |
 | `observe/` | The run model the dashboard shows (pipelines, updates, flows, epochs, spans), recorded from engine events, with persisted update history and metric samples |
@@ -85,10 +91,13 @@ there is one runtime, not one per table kind (ADR-0001).
 | `schedule/` | The long-lived service: triggers (every, on_arrival, continuous, cron, manual, once), cheap source checks, upstream wake-ups, live creation and replacement with a tracked update ID, control (pause, resume, run now, full refresh, cancel) |
 | `server/` | `stream serve` as a library: HTTP API, SSE, `/metrics`, health checks, auth; `server.New` (Go pipelines) and `server.FromConfig` (`stream.yaml`) |
 | `server/internal/ui/` | The embedded dashboard: plain HTML, CSS and JavaScript with no build step |
+| `budget/` | What one pipeline may spend, and what to do when it spends more (ADR-0020) |
+| `freshness/` | How far behind its sources a table may fall (ADR-0021) |
+| `notify/` | Posts pipeline events to webhooks |
 | `config/` | Reads `stream.yaml` with our own strict YAML-subset parser: defaults, validation with line numbers, `${VAR}` expansion |
 | `internal/sqlproject/` | Builds the pipelines of a SQL project (folders of `.sql` files and their defaults), shared by the CLI and `server.FromConfig` |
 | `sqlproject/` | One function, `LoadDir`: the pipelines of a project folder, wired to read each other's tables by name, for a program that runs them itself |
-| `internal/cli/` | The `stream` commands, including `run`, `validate`, `show`, `serve`, `lineage` and `quarantine` |
+| `internal/cli/` | The `stream` commands; `stream --help` lists them |
 | `cmd/stream/` | The `stream` binary: a thin `main` over `internal/cli` |
 | `internal/scenario/` | Test scenarios (a medallion over four days, three shop pipelines) for the e2e and server tests |
 | `examples/` | Standalone runnable examples, one way to use stream per folder |
@@ -100,14 +109,17 @@ they import it, or a public signature names its types (for example
 in `server.Pipeline`). Everything else lives under `internal/`.
 
 Dependencies point inward: `zset` depends on nothing; `stream` and
-`internal/dataflow` depend on `zset`; `storage` and `format` stand alone;
-`table` and `source/files` build on `stream`, `storage` and `format`; `engine`
-uses all of them. The service is layered on top: `config` names the values of `plan`, `budget` and `freshness`;
+`internal/dataflow` depend on `zset`; `format` uses only `row`, and
+`storage` uses only `internal/drive`; `table` and `source/files` build on
+`typed`, `row`, `internal/dataflow` and `storage`, and `source/files` also
+uses `format`; `engine` uses all of them. The service is layered on top: `config` names the values of `plan`, `budget` and `freshness`;
 `observe` records `engine` events; `schedule` drives `engine` and reports to
 `observe`; `server` puts `schedule`, `observe` and `internal/sqlproject`
 behind HTTP; `internal/cli` uses `server`; `cmd/stream` is `internal/cli`.
-The engine does not import any of them. No package imports a third-party
-module so far; the core never may (ADR-0015).
+The engine does not import any of them. Only `source/kafka` (franz-go) and
+`source/delta` (parquet-go) import a third-party module. Package `stream`
+and the service reach them through these two sources. The core (`zset`,
+`row`, `plan`, the dataflow, the engine) never imports one (ADR-0015).
 
 ## Dynamic rows and the logical plan
 
@@ -416,7 +428,8 @@ Each committed epoch records:
   was slow because the process was busy.
 - **Failures.** Every failure event carries an `ErrorKind` (`source`,
   `compute`, `table`, `sink`, `state`, `checkpoint`, `expectation`,
-  `schema`, `upstream`, `waiting`, `canceled`, `other`) decided where the
+  `gate`, `schema`, `contract`, `upstream`, `waiting`, `canceled`,
+  `timeout`, `budget_exceeded`, `other`) decided where the
   failure happened, so failures can be counted by cause without matching on
   the text of an error message.
 
@@ -481,8 +494,9 @@ delta (the rows a join integrated, the groups an aggregate touched). After
 32 deltas, or when the deltas add up to the full size, a node is written in
 full again. A manifest, `state/<epoch>.json`, lists each node's full file and
 deltas; node files are `state/nodes/<epoch>-<node>.bin`. So a checkpoint
-costs about the size of the change, not of the state. State over dynamic rows
-uses our own length-prefixed binary format (version 2); typed state uses
+costs about the size of the change, not of the state. Joins, `DISTINCT`
+and AUTO CDC over dynamic rows use our own length-prefixed binary format
+(version 3; it reads versions 1 to 3). Aggregates and typed state use
 `encoding/gob`. Compatible checkpoints are still read. Restore runs per node in
 parallel. An unknown node encoding returns an error asking for a full
 refresh. AUTO CDC uses an append-only key table because even a deleted
@@ -518,8 +532,9 @@ late rows on, still counted, and the table node holds them back under the
 rule `watermark` before its expectations run, judged against the
 watermark the epoch began with (`Watermark.Late`).
 
-The built-in SUM and AVG aggregates carry a version marker before
-the saved accumulator. Other aggregates keep their existing formats.
+SUM, AVG, VAR and STDDEV put a format mark before their saved groups: one
+for exact sums, another when they keep a decimal sum (`plan/agg.go`). An
+aggregate with no sum has no mark.
 
 A compiled plan builds the keys of a batch in blocks of memory they share
 (`row.Arena`), so looking a key up costs no allocation. State that keeps a
@@ -543,6 +558,7 @@ Our own format, built on Z-sets (ADR-0004):
 <table>/_log/_last                       hint: the latest version
 <table>/data/<version>-<random>.srb      a delta file: blocks of rows and their weights
 <table>/_staging/<writer>.<random>       an epoch is staging files that no commit names yet
+<table>/_tags/<name>.json                a tag: a name for one version
 ```
 
 Every data file is in one columnar block format, `table/internal/rowblock`: a
@@ -617,9 +633,10 @@ qualified name through the same namespace: `main.ingest.orders` and
 
 `storage.Bucket` is the one interface for object storage: list (sorted),
 open, stat, put (atomic replace), put-if-absent, delete. Backends: local disk
-(temp file + rename; `os.Link` or `O_EXCL` for put-if-absent), in-memory, and
-our own S3 client (SigV4; `If-None-Match: *` for put-if-absent). URLs pick the
-backend: a path or `file://`, `mem://`, `s3://`.
+(temp file + rename; `os.Link` or `O_EXCL` for put-if-absent), in-memory,
+our own S3 client (SigV4; `If-None-Match: *` for put-if-absent), and a
+read-only Azure Data Lake Storage Gen2 client. URLs pick the backend: a path
+or `file://`, `mem://`, `s3://`, `abfss://`.
 
 A local write is durable when it returns. On macOS that costs two
 `F_FULLFSYNC` calls (file and directory), about 4 ms each, so the engine puts
@@ -666,7 +683,7 @@ since then.
 | ADR-0001 | One Z-set change model (DBSP) runs streaming tables, MVs and CDC |
 | ADR-0002 | Zero external dependencies: standard library only (superseded by ADR-0014) |
 | ADR-0003 | Micro-batch epochs with an offset log and a commit log for exactly-once |
-| ADR-0004 | Our own table format: commit log of Z-set delta files, JSON Lines data |
+| ADR-0004 | Our own table format: commit log of Z-set delta files (data files are now in the rowblock format, table protocol 4) |
 | ADR-0005 | Generic methods where allowed; package functions for type-wrapping operators; typed API over an erased graph |
 | ADR-0006 | State store v1: in-memory state with full snapshots per checkpoint (superseded by ADR-0009) |
 | ADR-0007 | Dynamic rows are primary; Go and SQL bind into one logical plan; the struct API is optional |
@@ -679,6 +696,9 @@ since then.
 | ADR-0014 | A third-party module only with an explicit reason and a small tree (superseded by ADR-0015) |
 | ADR-0015 | Each third-party module signed off with its full dependency list; never in the core; no C code |
 | ADR-0023 | No compatibility promise before 1.0. Refuse unreadable formats with recovery guidance |
+| ADR-0046 | Proposed: the 1.0 compatibility promise that replaces ADR-0023 when the owner accepts it |
+
+Later ADRs (0017 to 0041) are listed in [DECISIONS.md](../plans/architecture/DECISIONS.md).
 
 Full records: [plans/architecture/2026/2026-12.md](../plans/architecture/2026/2026-12.md).
 
@@ -687,11 +707,15 @@ Full records: [plans/architecture/2026/2026-12.md](../plans/architecture/2026/20
 Done ahead of plan: the SQL front end (was phase 6), schema evolution for
 the table format (phase 2), and incremental state snapshots (phase 3).
 
-Still to come: event-time windows with watermarks and our own Parquet
-(phase 2); a disk-backed state store, file-source offset compaction, table
-vacuum and time travel (phase 3); Kafka, Postgres and MySQL CDC connectors
-(phase 4); key-partitioned and distributed execution (phase 5); Iceberg and
-Delta export (phase 6).
+Done since: watermarks that drop old state, state TTL, join state on disk,
+file-source offset compaction, table vacuum and retention, reading older
+versions (`AT (...)`, `table_changes` and tags), and the Kafka and Delta
+sources.
+
+Still to come: event-time windows and our own Parquet writer (phase 2);
+state on disk for operators other than joins (phase 3); Postgres and MySQL
+CDC connectors (phase 4); key-partitioned and distributed execution, which
+are prototypes only (phase 5); Iceberg and Delta export (phase 6).
 
 ## Partitioned execution prototype
 
