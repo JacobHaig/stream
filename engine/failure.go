@@ -121,7 +121,9 @@ type tableFailure struct {
 	err   error
 }
 
-func (failure *tableFailure) Error() string { return "table " + failure.table + ": " + failure.err.Error() }
+func (failure *tableFailure) Error() string {
+	return "table " + failure.table + ": " + failure.err.Error()
+}
 func (failure *tableFailure) Unwrap() error { return failure.err }
 
 // failureAt says where an epoch failed: the table whose rule or operator

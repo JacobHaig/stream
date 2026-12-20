@@ -313,13 +313,13 @@ type pipe struct {
 	// The pipeline's cost budget (see budget.go). budget is what it
 	// declared; the rest is where it stands, read from the event log at
 	// start and followed from the engine's events after that.
-	budget        budget.Budget
-	budgetStatus  []budget.Status
-	budgetState   budget.State
-	budgetHeld    bool // a limit holds the pipeline: it is paused for budget
+	budget       budget.Budget
+	budgetStatus []budget.Status
+	budgetState  budget.State
+	budgetHeld   bool // a limit holds the pipeline: it is paused for budget
 	// gatePaused says why a gate paused the pipeline (a PAUSE PIPELINE
 	// level), "" when none did. Resume clears it.
-	gatePaused string
+	gatePaused    string
 	budgetLimit   budget.Limit
 	budgetAuto    bool      // the holding limit resumes by itself at the window reset
 	budgetUntil   time.Time // when that window resets
