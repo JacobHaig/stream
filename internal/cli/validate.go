@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -170,6 +171,11 @@ type explainReport struct {
 }
 
 func validate(ctx context.Context, env *Env, dir string, opts validateOptions) error {
+	// Loading the project changes into its folder.
+	project, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
 	pr, err := loadProjectConfig(dir, opts.loadOptions)
 	if err != nil {
 		if opts.asJSON {
@@ -195,7 +201,13 @@ func validate(ctx context.Context, env *Env, dir string, opts validateOptions) e
 		rep.Errors = append(rep.Errors, freshErrs...)
 		rep.OK = false
 	}
-	rep.Warnings = sortedWarnings(append(freshWarnings, stateWarnings(rep)...))
+	savedErrs, savedWarnings := checkSavedSettings(ctx, project, pr.checkpoints)
+	if len(savedErrs) > 0 {
+		rep.Errors = append(rep.Errors, savedErrs...)
+		rep.OK = false
+	}
+	warnings := append(freshWarnings, stateWarnings(rep)...)
+	rep.Warnings = sortedWarnings(append(warnings, savedWarnings...))
 	if opts.asJSON {
 		if err := writeJSON(env.Stdout, rep); err != nil {
 			return err

@@ -524,6 +524,35 @@ Ctrl-C to stop.
 - **Stop:** Ctrl-C or SIGTERM stops cleanly. Running updates resume from
   their checkpoints at the next start.
 
+### Change settings from the command line
+
+The dashboard can change a pipeline's settings while the service runs: its
+trigger, compute pool, parallelism, parameters and more. The server saves
+them in `<checkpoints>/_settings/<pipeline>.json`, and they win over
+`stream.yaml` until they are reset. `stream settings` does the same from a
+terminal or a script:
+
+```sh
+stream settings show shop                       # every setting, where it comes from, and the value in stream.yaml
+stream settings diff shop --exit-code           # only what the saved settings change; exit 1 if anything
+stream settings set shop --param min_amount=100 --dry-run   # what each table would do; nothing is saved
+stream settings set shop --compute large --trigger every --every 30s
+stream settings set shop --unset parameters.region          # stream.yaml applies to that field again
+stream settings reset shop                      # forget the saved settings
+stream settings export shop                     # the saved settings as stream.yaml keys
+```
+
+`set` and `reset` need a running server: give `--server 127.0.0.1:8081`
+or set `STREAM_SERVER`, and the token in `STREAM_TOKEN` when the server
+has one. `set` keeps the saved settings it does not change. A change that
+a table cannot take without a full refresh is refused until you add
+`--full-refresh`. Without a server, `show`, `diff` and `export` read
+`stream.yaml` and the saved file. To make saved settings permanent, paste
+the output of `export` into the pipeline's entry in `stream.yaml`, then run
+`reset`. `stream validate` checks the saved file too: a compute pool that
+is gone is an error, and a saved parameter that no SQL file uses is a
+warning.
+
 ### Triggers
 
 A trigger says when the service looks at a pipeline's sources. It runs an
