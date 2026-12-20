@@ -51,6 +51,21 @@ func TestExamplesRoundTrip(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// The Delta copy example's program puts each day's file in
+			// landing/ while it runs; give the editor the first day.
+			if entry.Name() == "table-delta-copy" {
+				first, err := os.ReadFile(filepath.Join(project, "days", "1", "orders.jsonl"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				landing := filepath.Join(project, "landing")
+				if err := os.MkdirAll(landing, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(landing, "day-1.jsonl"), first, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
 			// The Kafka example names a connection profile that its
 			// program sets. Compiling it does not dial the broker.
 			if entry.Name() == "kafka-raw-first" {
