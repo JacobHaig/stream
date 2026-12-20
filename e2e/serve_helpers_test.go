@@ -223,8 +223,14 @@ func (b *outputBuffer) String() string {
 // passed on. t.Cleanup kills the process if the test has not stopped it.
 func startServe(t *testing.T, p project, token string, env ...string) *serveProc {
 	t.Helper()
+	return startServeWith(t, p, token, nil, env...)
+}
+
+// startServeWith is startServe with more flags for stream serve.
+func startServeWith(t *testing.T, p project, token string, flags []string, env ...string) *serveProc {
+	t.Helper()
 	bin := streamBinary(t)
-	cmd := exec.Command(bin, "serve", p.dir, "--addr", "127.0.0.1:0")
+	cmd := exec.Command(bin, append([]string{"serve", p.dir, "--addr", "127.0.0.1:0"}, flags...)...)
 	cmd.Dir = p.dir
 	newGroup(cmd)
 	for _, kv := range os.Environ() {

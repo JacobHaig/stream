@@ -765,9 +765,28 @@ Ctrl-C to stop.
   every route with its role.
 - **Stop:** Ctrl-C or SIGTERM stops cleanly. Each running update finishes
   the epoch it is in, saves it and starts no other, so the next start has
-  nothing to do again. An epoch that is not done within 10 seconds is
-  cut, and the next start does it again. A second Ctrl-C quits at once;
-  that is safe too. `stream run` stops the same way, with no time limit.
+  nothing to do again. An epoch that is not done within the shutdown
+  grace is cut, and the next start does it again. The grace is 10 seconds
+  by default. Give a large backfill more time with
+  `server.shutdown_grace` in `stream.yaml` or with `--shutdown-grace`,
+  which wins over the file; `0` cuts at once:
+
+  ```yaml
+  server:
+    shutdown_grace: 5m
+  ```
+
+  ```sh
+  stream serve DIR --shutdown-grace 5m
+  ```
+
+  A second Ctrl-C quits at once; that is safe too. `stream run` stops the
+  same way, with no time limit.
+- **Restart after a crash:** a service or `stream run` holds the
+  checkpoints while it runs. A process that was killed cannot let go, so
+  its hold stays until it expires, about 35 seconds later. When the next
+  start is on the same machine and the old process is gone, it takes the
+  checkpoints at once. A start on another machine waits for the expiry.
 
 ### Change settings from the command line
 
