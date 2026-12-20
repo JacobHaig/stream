@@ -109,6 +109,9 @@ func bindGates(table *Table, out rel, seen map[string]bool, locate func(string) 
 		if gate.Name == "" {
 			return nil, nil, bindErr("gate %s has no name", str(gate.Cond))
 		}
+		if seen[gate.Name] && gate.Name == dataflow.LateRule {
+			return nil, nil, bindErr("gate %s: the name is the rule late rows are quarantined under (%s = quarantine); choose another", gate.Name, LateRowsProperty)
+		}
 		if seen[gate.Name] {
 			return nil, nil, bindErr("gate %s is defined twice", gate.Name)
 		}

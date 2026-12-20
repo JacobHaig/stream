@@ -264,7 +264,7 @@ between 0 and 1 is a share of them. A rule that passes or fails as a whole
 |---|---|---|---|
 | log (the default) | the level is recorded on the epoch, nothing else | `THEN LOG` | `stream.LogOnly` |
 | fail update | the epoch does not commit; the update fails | `THEN FAIL UPDATE` | `stream.FailUpdate` |
-| quarantine | the epoch's failing rows go to the quarantine table instead (`range` and `outliers_iqr` on a streaming table without AUTO CDC) | `THEN QUARANTINE` | `stream.QuarantineRows` |
+| quarantine | the epoch's failing rows go to the quarantine table instead, with the gate's name in `_rules` (`range` and `outliers_iqr` on a streaming table without AUTO CDC) | `THEN QUARANTINE` | `stream.QuarantineRows` |
 | pause pipeline | the epoch commits, then the pipeline is paused until someone resumes it | `THEN PAUSE PIPELINE` | `stream.PausePipeline` |
 
 ```sql
