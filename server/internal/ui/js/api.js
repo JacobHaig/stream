@@ -424,6 +424,11 @@ export async function eventLog({ pipeline: p, limit = 300 } = {}) {
 
 export const control = (name, action) => post(`/api/pipelines/${enc(name)}/${action}`);
 
+// checks lists a pipeline's check runs, newest first; runChecks measures
+// its gates again over the stored tables (one table when given).
+export const checks = (name, limit = 20) => get(`/api/pipelines/${enc(name)}/checks?limit=${limit}`, { maxAge: 1500 });
+export const runChecks = (name, tableName) => post(`/api/pipelines/${enc(name)}/checks/run${tableName ? '?table=' + enc(tableName) : ''}`);
+
 // ---- pipeline settings ----------------------------------------------------------
 
 export const settings = (name) => get(`/api/pipelines/${enc(name)}/settings`);

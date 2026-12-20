@@ -8,6 +8,7 @@ import * as api from '../api.js';
 import { progress } from '../charts.js';
 import { kpi, card, table, eyebrow, stateBadge, causeText, pipelineLink, updateLink, tableLink, segmented } from '../components.js';
 import { liveReloader, repaint } from './live.js';
+import { checksBadge } from '../checks.js';
 
 export async function mount(ctx) {
   ctx.setCrumbs([{ label: 'Updates' }]);
@@ -119,6 +120,7 @@ export async function mount(ctx) {
         { label: 'Started', render: (u) => clock(() => fmtAgo(u.started)) },
         { label: 'Duration', num: true, render: (u) => fmtDur(u.duration_ms) },
         { label: 'Rows', num: true, render: (u) => `+${fmtNum(u.rows_added)} −${fmtNum(u.rows_removed)}` },
+        finished.some((u) => u.checks) && { label: 'Checks', render: (u) => checksBadge(u.checks) || h('span', { class: 'muted' }, '—') },
         finished.some(notes) && { label: 'Notes', wide: true, render: update => notes(update) && h('span', { class: update.error && 'text-error' }, notes(update)) },
       ].filter(Boolean), finished, { records: true, compact: true, empty: filter.pipeline || filter.state ? 'No finished updates match these filters.' : 'No finished updates yet.', onRow: (u) => { location.hash = updateHref(u.pipeline, u.id); } }),
       more ? h('div', { class: 'load-more' }, h('button', { class: 'btn', type: 'button', 'data-focus': 'older', disabled: olderBusy || null, onclick: () => loadOlder(all) }, olderBusy ? 'Loading…' : 'Load older updates')) : null),
