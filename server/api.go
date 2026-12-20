@@ -68,6 +68,7 @@ func (s *Server) routes() *http.ServeMux {
 	api("GET /api/schema/settings", schemaHandler(config.SettingsSchema))
 	s.inspectRoutes(api)
 	s.editorRoutes(api)
+	s.backfillRoutes(api)
 	// Each control action is its own route, so the access table gives
 	// each its role. Any other action is a 404.
 	for _, action := range controlActions {

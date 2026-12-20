@@ -107,6 +107,11 @@ Conventions:
 | `POST /api/pipelines/{p}/pause` | `ControlResult`: no new updates; a running one finishes |
 | `POST /api/pipelines/{p}/resume` | `ControlResult` |
 | `POST /api/pipelines/{p}/cancel` | `ControlResult`: stop the running update (it resumes safely from its checkpoint) |
+| `GET /api/pipelines/{p}/backfills` | the pipeline's backfills, newest first, see "Backfills" |
+| `GET /api/pipelines/{p}/backfills/{id}` | one backfill, with one row per value |
+| `POST /api/pipelines/{p}/backfills` | start a backfill over parameter values, or a dry run (role editor), see "Backfills" |
+| `POST /api/pipelines/{p}/backfills/{id}/cancel` | cancel a running backfill (role editor) |
+| `POST /api/pipelines/{p}/backfills/{id}/resume` | run the values of a stopped backfill that did not complete (role editor) |
 | `GET /metrics` | Prometheus text format 0.0.4 |
 | `GET /healthz` | `200 ok` while the process serves |
 | `GET /readyz` | `200 ready`, or `503` with the reason: checkpoints not loaded yet, or a pipeline failing |
@@ -1049,6 +1054,8 @@ another test fails when a route is not in it.
 | `GET /api/metrics` | viewer |  |
 | `GET /api/pipelines` | viewer |  |
 | `GET /api/pipelines/{p}` | viewer |  |
+| `GET /api/pipelines/{p}/backfills` | viewer |  |
+| `GET /api/pipelines/{p}/backfills/{id}` | viewer |  |
 | `GET /api/pipelines/{p}/settings` | viewer |  |
 | `GET /api/pipelines/{p}/settings/diff` | viewer |  |
 | `GET /api/pipelines/{p}/settings/history` | viewer |  |
@@ -1076,6 +1083,9 @@ another test fails when a route is not in it.
 | `DELETE /api/pipelines/{p}/settings` | editor |  |
 | `POST /api/editor/deploy` | editor | checked on the pipeline in the body |
 | `POST /api/editor/save` | editor | checked on the pipeline in the body |
+| `POST /api/pipelines/{p}/backfills` | editor | a dry run too |
+| `POST /api/pipelines/{p}/backfills/{id}/cancel` | editor |  |
+| `POST /api/pipelines/{p}/backfills/{id}/resume` | editor |  |
 | `POST /api/pipelines/{p}/full-refresh` | editor |  |
 | `POST /api/pipelines/{p}/settings/rollback` | editor |  |
 | `PUT /api/pipelines/{p}/settings` | editor |  |
@@ -1465,6 +1475,99 @@ add, drop or move a source (a source keeps its progress under its name):
 those return 409. An empty body is the plain `run` action, or with
 `full_refresh=true` the `full-refresh` action. A body that changes
 nothing (the values in effect already) is the plain action too.
+
+### Backfills
+
+A backfill runs a SQL pipeline of `stream.yaml` once for each value of
+one parameter, one value after the other (ADR-0031). Each value is a
+recorded update of the pipeline with its own settings record, and its
+reason names the value: `backfill 3: day=2026-12-01 (1 of 3)`.
+
+A value reads its own input, and never moves the pipeline's own place in
+its sources. A source whose path or table changes with the value is read
+under a name of its own, `<source>__backfill_<12 hex digits of the
+place>`, and keeps its progress under that name. The other sources and
+every table stay as the pipeline has them. So a value adds the rows of
+its input to the tables, as new data, and the next update of the
+pipeline reads only what is new in its own sources. The same place always
+gets the same name, so a value that runs again reads nothing new.
+
+`POST /api/pipelines/{p}/backfills` starts one:
+
+```json
+{"parameter": "day", "values": ["2026-12-01", "2026-12-02"], "reason": "late files"}
+{"parameter": "day", "from": "2026-12-01", "to": "2026-12-07", "step": "1", "dry_run": true}
+```
+
+Give `values`, or `from` and `to`, not both. A range takes a `date`
+parameter (`step` is a number of days, such as `1` or `7d`; 1 when not
+given), a `timestamp` parameter (`step` is a duration, such as `1h`), or
+an `int` parameter (`step` is a whole number; 1 when not given). A
+backfill has at most 1000 values. A value is checked against the
+parameter's type, and cannot be a secret reference. The parameter must be
+one that a SQL file of the pipeline uses, and not an identifier.
+`reason` follows the rules of the settings reason.
+
+The result has the plan of each value: the sources it reads under their
+own names (`sources`: `source`, `reads`, `as`), the decision of each
+table (`changes`: `new_data` for a table the backfill feeds, `unchanged`
+for the others), and `refused` when the value cannot run:
+
+```json
+{"dry_run": false, "plan": [{"value": "2026-12-01",
+   "sources": [{"source": "orders_files", "reads": "landing/2026-12-01/", "as": "orders_files__backfill_1a2b3c4d5e6f"}],
+   "changes": [{"table": "orders", "decision": "new_data", "reason": "adds the rows of day=2026-12-01 as new data"}]}],
+ "backfill": {"id": "3", "state": "running", "...": "as in GET"}}
+```
+
+A dry run returns 200 with the plan and starts nothing. A start returns
+202 with the backfill. When a value is refused, the start returns 409
+with the plan, and an `error` and a `message` that name each refused
+value. A value is
+refused when:
+
+- with that value, every source reads the same place as the pipeline's
+  own (the backfill would read nothing);
+- with that value, the pipeline reads a source it does not have;
+- a table would not stay as the pipeline defines it, for example a new
+  column (`schema_grew`) or a `breaking` change: a backfill never changes
+  a table's definition, and never fully refreshes one.
+
+Other answers: 400 for a bad body; 409 for a Go pipeline, for a pipeline
+that has not committed an update yet (run it first), for a settings
+change that waits for the pipeline to be idle, and while another backfill
+of the pipeline runs.
+
+`GET /api/pipelines/{p}/backfills` lists the pipeline's backfills,
+newest first (the last 50). `GET /api/pipelines/{p}/backfills/{id}`
+returns one:
+
+```json
+{"id": "3", "pipeline": "shop", "parameter": "day", "state": "running",
+ "actor": "alice", "reason": "late files", "created": "2026-12-19T10:00:00Z", "ended": null,
+ "values": [{"value": "2026-12-01", "state": "completed", "update_id": "41", "rows": 1840,
+             "rows_read": 1840, "duration_ms": 4200, "settings_hash": "559e4fc0..."},
+            {"value": "2026-12-02", "state": "running", "update_id": "42", "rows": 0, "rows_read": 0, "duration_ms": 0},
+            {"value": "2026-12-03", "state": "pending", "rows": 0, "rows_read": 0, "duration_ms": 0}]}
+```
+
+A backfill is `running`, `completed`, `failed`, `canceled` or
+`interrupted`; a value is `pending`, `running`, `completed`, `failed`,
+`canceled` or `interrupted`. A backfill stops at the first value that
+does not complete. `POST .../backfills/{id}/cancel` cancels a running
+backfill and its running update (409 when it is not running).
+`POST .../backfills/{id}/resume` runs the values of a failed, canceled
+or interrupted backfill that did not complete, and returns 202.
+
+The backfills are saved in `<checkpoints>/_settings/backfills/<pipeline>.json`.
+A backfill that was running when the server stopped is `interrupted`
+when the server starts again; resume it to run the rest. A value that
+had completed is not run again.
+
+The trade-off: the rows of a backfill are in the tables, but not in the
+history of the pipeline's own sources. A later recompute or full refresh
+of a table computes it again from the pipeline's own sources only, so it
+drops the rows of every backfill; run the backfill again after it.
 
 ### JSON Schemas
 

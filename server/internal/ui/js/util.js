@@ -194,7 +194,7 @@ export function stateClass(st) {
     case 'failed': case 'error': return 'failed';
     case 'queued': case 'pending': return 'queued';
     case 'waiting': return 'waiting';
-    case 'canceled': case 'cancelled': case 'stopped': return 'canceled';
+    case 'canceled': case 'cancelled': case 'stopped': case 'interrupted': return 'canceled';
     case 'paused': return 'paused';
     case 'skipped': return 'skipped';
     default: return 'idle';
@@ -262,7 +262,7 @@ export const isRecompute = (d) => !!d && RECOMPUTE_KINDS.has(typeof d === 'strin
 // #/pipelines/{p}/tables/{t} a table, #/pipelines/{p}/updates/{id} an update.
 // PIPELINE_TABS are the tabs of the pipeline page; the first is its default
 // and has no part of its own.
-export const PIPELINE_TABS = ['graph', 'updates', 'tables', 'sources', 'settings', 'definition'];
+export const PIPELINE_TABS = ['graph', 'updates', 'tables', 'sources', 'backfills', 'settings', 'definition'];
 const part = (text) => encodeURIComponent(String(text));
 export function pipelineHref(pipeline, tab) {
   return '#/pipelines/' + part(pipeline) + (tab && tab !== PIPELINE_TABS[0] ? '/' + tab : '');

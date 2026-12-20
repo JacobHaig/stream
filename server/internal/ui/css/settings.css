@@ -43,3 +43,8 @@
 /* Drift from stream.yaml: the settings that differ, and the keys to commit. */
 .drift-card .patch-head { justify-content: space-between; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
 .drift-card .patch-yaml { white-space: pre; font-size: var(--text-xs); }
+
+/* The Backfills tab of a pipeline: the facts above each backfill's values. */
+.backfill .backfill-head { padding: var(--space-5) var(--space-6); }
+.backfill .backfill-facts { flex-wrap: wrap; gap: var(--space-3) var(--space-5); }
+.backfill .backfill-head .error-box { margin-top: var(--space-4); }

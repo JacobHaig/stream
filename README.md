@@ -684,8 +684,8 @@ Ctrl-C to stop.
   role ever sees a secret's value). An **operator** also runs, pauses,
   resumes and cancels pipelines, and runs once on another compute pool.
   An **editor** also changes, resets and rolls back settings, asks for a
-  full refresh, saves and deploys from the editor, and runs once with
-  other parameters. An **admin** can do everything. Give a role with the
+  full refresh, saves and deploys from the editor, runs once with
+  other parameters, and starts, cancels and resumes backfills. An **admin** can do everything. Give a role with the
   long form of a token, and optionally the pipelines it applies to (the
   token is a viewer on the others):
 
@@ -909,6 +909,55 @@ YAML editor can use the first with
 `# yaml-language-server: $schema=http://127.0.0.1:8081/api/schema/stream.yaml`.
 The decision is ADR-0027 for the types and ADR-0028 for secrets, both
 Proposed.
+
+### Backfills
+
+A backfill runs a pipeline once for each value of one parameter, one
+value after the other: for example once per day, to read folders of
+files that came late. Each value is an update of the pipeline, with the
+value in its reason and its settings record:
+
+```yaml
+pipelines:
+  - name: shop
+    sql: pipelines/shop
+    parameters:
+      day: { type: date, default: 2026-12-19 }
+```
+
+```sql
+CREATE STREAMING TABLE orders AS
+SELECT * FROM STREAM read_files('landing/{{day}}/', format => 'json');
+```
+
+```sh
+stream backfill start shop --param day --from 2026-12-01 --to 2026-12-03 --dry-run
+stream backfill start shop --param day --values 2026-12-01,2026-12-05 --reason "late files" --wait
+stream backfill list shop
+stream backfill show shop 2       # one row per value: state, update, rows read, rows, duration
+stream backfill cancel shop 2
+stream backfill resume shop 2     # run the values that did not complete
+```
+
+A value reads its own input and adds its rows to the tables as new data.
+The pipeline's own place in its sources does not move: the source whose
+path changes with the value is read under a name of its own, and the
+next update of the pipeline reads only what is new in `landing/2026-12-19/`.
+A folder that a backfill read once is not read again, so running a value
+twice adds nothing twice. The dry run lists, for each value, the folder
+it reads and what each table does. A value is refused when it reads
+nothing of its own, or when it would change a table's schema; a
+backfill never changes a table's definition and never fully refreshes
+one. A backfill that was running when the server stopped shows as
+interrupted; resume it to run the rest. The pipeline page of the
+dashboard has a Backfills tab with the same view, and a form with a dry
+run.
+
+The rows of a backfill are not in the history of the pipeline's own
+sources, so a later recompute or full refresh of a table drops them: run
+the backfill again after it. The values run one at a time, not in
+parallel. The design is ADR-0031, Proposed; the API is in
+[`server/API.md`](server/API.md#backfills).
 
 ### Triggers
 

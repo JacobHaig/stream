@@ -281,6 +281,9 @@ func (run *runner) sourceEvents(rec offsetRecord) []SourceEvent {
 	out := make([]SourceEvent, 0, len(rec.Sources))
 	for _, name := range slices.Sorted(maps.Keys(rec.Sources)) {
 		rng := rec.Sources[name]
+		if run.carried(name, rng) {
+			continue
+		}
 		event := SourceEvent{Name: name, From: rng.From, To: rng.To}
 		if stat := run.reads[name]; stat != nil {
 			event.Rows, event.Bytes = stat.rows, stat.bytes
@@ -295,6 +298,15 @@ func (run *runner) sourceEvents(rec offsetRecord) []SourceEvent {
 		out = append(out, event)
 	}
 	return out
+}
+
+// carried reports whether an epoch only carries a source's offsets: the
+// running definition does not have the source (see plan).
+func (run *runner) carried(name string, planned sourceRange) bool {
+	if !bytes.Equal(planned.From, planned.To) || run.g == nil {
+		return false
+	}
+	return !slices.ContainsFunc(run.g.Sources(), func(source dataflow.Source) bool { return source.Name() == name })
 }
 
 // markCaughtUp releases the pipelines that wait for this one.
@@ -606,6 +618,9 @@ func (r *runner) start(ctx context.Context, _ int) error {
 	}
 	defer r.memory.release()
 	ctx = r.memory.sharing(ctx, 1)
+	if r.refresh != nil && backfillOf(r.def.p) != nil {
+		return permanent(fmt.Errorf("pipeline %s: a full refresh cannot run with a backfill's definition; it runs with the pipeline's own", r.def.name))
+	}
 	if r.refresh != nil {
 		sh, err := shapeOf(r.def.p)
 		if err != nil {
@@ -1116,6 +1131,15 @@ func (r *runner) plan(ctx context.Context) (*offsetRecord, error) {
 		if !changed && r.recompute == nil && r.superseded <= r.epoch {
 			return nil, nil
 		}
+		// A source this definition does not have keeps its offsets, so it
+		// goes on from them when a definition has it again: the pipeline's
+		// own sources while a backfill runs, and a backfill's sources after
+		// it (ADR-0031).
+		for name, offset := range r.offsets {
+			if _, ok := rec.Sources[name]; !ok {
+				rec.Sources[name] = sourceRange{From: offset, To: offset}
+			}
+		}
 		widen, breaking, err := r.sourceSchemaEvents(ctx, rec)
 		if err != nil {
 			return nil, err
@@ -1123,6 +1147,10 @@ func (r *runner) plan(ctx context.Context) (*offsetRecord, error) {
 		if len(breaking) > 0 {
 			rc := recomputePlan{Reasons: breaking}
 			return nil, permanent(fmt.Errorf("full refresh needed: %s", rc.String()))
+		}
+		if len(widen) > 0 && r.prog.backfill != nil {
+			rc := recomputePlan{Reasons: widen}
+			return nil, permanent(fmt.Errorf("a backfill cannot recompute a table, and its input widens a column: %s; run the pipeline's own update with this input first", rc.String()))
 		}
 		rec.Recompute = r.recompute
 		if len(widen) > 0 {
@@ -1146,6 +1174,9 @@ func (r *runner) plan(ctx context.Context) (*offsetRecord, error) {
 		srcs := make([]SourceEvent, 0, len(stored.Sources))
 		for _, name := range slices.Sorted(maps.Keys(stored.Sources)) {
 			s := stored.Sources[name]
+			if r.carried(name, s) {
+				continue
+			}
 			srcs = append(srcs, SourceEvent{Name: name, From: s.From, To: s.To})
 		}
 		ev := Event{Type: EventEpochPlanned, Epoch: stored.Epoch, Sources: srcs}
@@ -1213,6 +1244,10 @@ func (r *runner) latest(ctx context.Context) ([][]byte, error) {
 	one := func(i int) {
 		src := srcs[i]
 		ctx := originsOf(src).planning(r.ingestion[src.Name()].Context(ctx))
+		if r.prog.holds(src.Name()) {
+			ends[i] = r.offsets[src.Name()] // a backfill reads nothing new from it
+			return
+		}
 		errs[i] = guard("source "+src.Name()+": latest", func() (err error) {
 			if throttled {
 				if bounded, ok := src.Origin().(boundedSource); ok {
