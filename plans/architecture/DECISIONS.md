@@ -110,7 +110,7 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0020](2026/2026-12.md#adr-0020--enforce-a-pipelines-cost-budget-only-at-an-epoch-boundary-and-label-cpu-and-memory-as-estimates) | A cost budget acts only between epochs; cpu and memory are estimates | Proposed | 2026-12 |
 | [ADR-0021](2026/2026-12.md#adr-0021--define-freshness-as-backlog-age-check-it-on-a-wall-clock-and-let-a-declared-mode-do-the-triggering) | Freshness is backlog age by default, checked on the service's own wall clock; a declared eager or deferred mode does the triggering | Proposed | 2026-12 |
 | [ADR-0028](2026/2026-12.md#adr-0028--resolve-secretname-from-the-environment-or-a-secrets-file-and-mask-secret-values-by-their-text) | `{{secret:name}}` from `STREAM_SECRET_<NAME>` or a secrets file; values masked by their text in every answer, log line, render and bundle | Proposed | 2026-12 |
-| [ADR-0031](2026/2026-12.md#adr-0031--describe-each-environment-as-a-target-that-overlays-streamyaml-and-let-a-target-refuse-saved-settings) | One `stream.yaml` with `targets:` that overlay the file, chosen with `--target` or `STREAM_TARGET`; `saved_settings: refuse` makes a target run from the file only; drift and a patch to commit | Proposed | 2026-12 |
+| [ADR-0032](2026/2026-12.md#adr-0032--describe-each-environment-as-a-target-that-overlays-streamyaml-and-let-a-target-refuse-saved-settings) | One `stream.yaml` with `targets:` that overlay the file, chosen with `--target` or `STREAM_TARGET`; `saved_settings: refuse` makes a target run from the file only; drift and a patch to commit | Proposed | 2026-12 |
 
 ## Years
 

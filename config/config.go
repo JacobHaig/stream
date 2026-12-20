@@ -159,7 +159,7 @@
 // budget dimension replace whole, parameters merge name by name, and a
 // short value keeps the type the file declares. A target cannot rename
 // the project, nor add, remove, rename or re-point a pipeline. Without a
-// target the file applies as written. See Target and ADR-0031.
+// target the file applies as written. See Target and ADR-0032.
 //
 // A pipeline's SQL refers to a parameter as {{name}} (spaces inside the
 // braces are allowed). Each value is checked against the parameter's type

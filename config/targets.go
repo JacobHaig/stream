@@ -24,7 +24,7 @@ import (
 //	        parameters: { region: eu }
 //
 // A target changes the file in place: its keys are put over the same keys
-// of the file. See ADR-0031 for the rules, and Option for how a command
+// of the file. See ADR-0032 for the rules, and Option for how a command
 // chooses a target.
 
 // TargetEnv is the environment variable that chooses a target when the

@@ -40,7 +40,7 @@ streams are listed with their branch; each opens its own PR.
 | The editor's role and discovery (IA phase 6, G4); the editor opens every example's SQL | On main | #13, #28 |
 | The check script's engine timeout; epochs regression test counts allocations | On main | #20, `221e8ae` |
 | Backfills over parameter values (Phase 2 item 4) | Wave 3 | `feat/backfills` |
-| Environments (targets), drift and promotion, `saved_settings: refuse` (Phase 3 items 1, 2; decision 2) | Wave 3; ADR-0031 Proposed | `feat/environments`, #33 |
+| Environments (targets), drift and promotion, `saved_settings: refuse` (Phase 3 items 1, 2; decision 2) | Wave 3; ADR-0032 Proposed | `feat/environments`, #33 |
 | Roles and permissions (Phase 3 item 3) | Wave 3 | `feat/roles` |
 | State bounds part 2: state TTL, outer, semi and anti joins, late-row quarantine, joins on disk | Wave 3 | `feat/state-ttl` |
 | Time travel in SQL, keyed diff of two versions, retention tags (peer items 4, 7, 19) | Wave 3 | `feat/time-travel` |
@@ -233,7 +233,7 @@ replaces it. Item 4 is still open.
 1. **Targets**: `targets: {dev: {...}, prod: {...}}` overlays in
    `stream.yaml`, chosen with `--target`. The same project runs in each
    environment with its own storage, pools and parameters. *Done on
-   `feat/environments` (ADR-0031, Proposed): also `STREAM_TARGET`,
+   `feat/environments` (ADR-0032, Proposed): also `STREAM_TARGET`,
    `stream config show --target`, and the JSON Schema.*
 2. **Drift and promotion**: the UI shows when saved settings differ from
    the file and offers the YAML patch to commit (rule 4). *Done on
@@ -311,7 +311,7 @@ this roadmap:
    migration is in the ADR and the README.
 2. Should saved settings ever win over `stream.yaml` in production, or
    should a production target refuse a saved layer and accept only the
-   file (settings as code only)? Proposed in ADR-0031: each target
+   file (settings as code only)? Proposed in ADR-0032: each target
    chooses with `saved_settings: allow | refuse` (default `allow`); under
    `refuse` a one-off run with its own settings is still allowed.
 3. Is a webhook enough for alerts in the first version?
@@ -332,7 +332,7 @@ this roadmap or the direction review as below.
 | 10 | Indirect change categories in the plan | After B2: the round-trip plan is the base |
 | 16 | Unknown names are errors | Same fix as S6 |
 | 23 | Failure view with the compiled SQL | Phase 1, with `stream render` and typed parameters |
-| 11 | Environments as views over versioned tables | Deferred: targets overlay the settings only (ADR-0031) |
+| 11 | Environments as views over versioned tables | Deferred: targets overlay the settings only (ADR-0032) |
 | 14, 17, 18 | Blocking checks, a check library, graded thresholds | An expectations track after Phase 1 |
 | 19 | Keyed diff of two versions | Phase 2: review a one-off run or a backfill |
 | 5 to 9 | Outside readers and retention | The table-format track, not this roadmap |
