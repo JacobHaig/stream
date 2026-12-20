@@ -297,6 +297,22 @@ export async function table(p, t) {
   return { ...d, schema, versions, expectations: exps, expectation_history: expHist, schema_history: sh.slice().sort((a, b) => toMs(b.time) - toMs(a.time)), decisions: arr(d.decisions).map((x) => ({ ...x, ...normDecision(x) })) };
 }
 
+// A table's tags: versions pinned by name, which clean-up keeps. version 0
+// (or none) tags the latest version.
+export const tags = (p, t) => get(`/api/tables/${enc(p)}/${enc(t)}/tags`);
+export const createTag = (p, t, { name, version = 0, note = '' }) => post(`/api/tables/${enc(p)}/${enc(t)}/tags`, { name, version, note });
+export const deleteTag = (p, t, name) => send('DELETE', `/api/tables/${enc(p)}/${enc(t)}/tags/${enc(name)}`);
+
+// diffVersions compares two versions of a table by key. With no key the
+// server uses the table's own key, or the whole row.
+export function diffVersions(p, t, { from, to, key = [], sample } = {}) {
+  const query = new URLSearchParams({ from: String(from) });
+  if (to) query.set('to', String(to));
+  if (key.length) query.set('key', key.join(','));
+  if (sample) query.set('sample', String(sample));
+  return get(`/api/tables/${enc(p)}/${enc(t)}/diff?${query}`);
+}
+
 export async function preview(p, t, limit = 100) {
   return get(`/api/tables/${enc(p)}/${enc(t)}/preview?limit=${limit}`);
 }

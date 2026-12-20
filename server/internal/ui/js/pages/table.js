@@ -9,6 +9,7 @@ import { lineChart, barChart, meter } from '../charts.js';
 import { renderDAG, framePipelines } from '../dag.js';
 import { kpi, card, table, tabs, decisionBadge, layerChip, kindChip, pipelineLink, eyebrow, updateLink, codeBlock, operatorList } from '../components.js';
 import { liveReloader } from './live.js';
+import { versionTools } from './versions.js';
 
 export async function mount(ctx) {
   const { pipeline: pname, table: tname } = ctx.args;
@@ -23,6 +24,8 @@ export async function mount(ctx) {
   const lineage = new Map();
 
   let pdet = null, links = [];
+  // The Versions tab's tags and comparison keep their inputs across repaints.
+  const tools = versionTools(pname, tname, { reload: () => load() });
   async function load() {
     const [t, p, all] = await Promise.all([api.table(pname, tname), api.pipeline(pname).catch(() => null), api.pipelines().catch(() => ({ links: [] }))]);
     pdet = p; links = all.links || [];
@@ -145,7 +148,10 @@ export async function mount(ctx) {
         { label: 'Rows after', num: true, render: (v) => fmtNum(v.rows) },
         { label: 'Size', num: true, render: (v) => fmtBytes(v.bytes) },
         { label: 'Files', num: true, render: (v) => fmtNum(v.files) },
+        { label: 'Tags', render: (v) => (v.tags || []).map((name) => h('span', { class: 'chip mono', title: 'clean-up keeps this version' }, name)) },
       ], versions, { compact: true, empty: 'No versions committed yet.' }), { flush: true }));
+      tools.update(t);
+      body.append(tools.el);
     } else if (tab === 'expectations') {
       const exps = t.expectations || [];
       if (!exps.length) body.append(card(null, h('div', { class: 'empty-state small' }, 'This table has no expectations.')));
