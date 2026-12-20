@@ -53,6 +53,11 @@ type Config struct {
 	// to, with a description of each input of its by-name union, in order:
 	// "the table's query" or "flow <name>".
 	Inputs func(table string, inputs []string)
+	// SourceNames renames sources: a source that would be named by a key
+	// is named by its value instead. The engine keeps a source's progress
+	// under its name, so a backfill reads another place under another name
+	// (ADR-0031).
+	SourceNames map[string]string
 }
 
 func (c *Config) udf(name string) (*plan.Func, bool) {
@@ -138,10 +143,14 @@ func (b *binder) sourceName(suffix string) string {
 	}
 	base += suffix
 	b.srcSeen[base]++
+	name := base
 	if n := b.srcSeen[base]; n > 1 {
-		return base + itoa(n)
+		name = base + itoa(n)
 	}
-	return base
+	if renamed, ok := b.cfg.SourceNames[name]; ok {
+		return renamed
+	}
+	return name
 }
 
 func itoa(n int) string {

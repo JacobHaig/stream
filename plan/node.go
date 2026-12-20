@@ -397,4 +397,25 @@ type Pipeline struct {
 	// the text the engine stores and shows, and a new value of a secret
 	// is not a new definition.
 	Mask func(string) string
+	// Backfill, when set, makes the pipeline a backfill of the pipeline
+	// of the same name: one update that adds the input of other parameter
+	// values to the pipeline's tables (see Backfill).
+	Backfill *Backfill
+}
+
+// Backfill marks a pipeline definition as a backfill (ADR-0031). The
+// engine runs it with the tables and state of the pipeline of the same
+// name, and with three rules: only the sources named in Reads read new
+// input; every other source is held where the pipeline's own updates
+// left it; and every table keeps the definition its checkpoint holds, so
+// a backfill whose tables would need a recompute or a new schema is
+// refused.
+type Backfill struct {
+	// Key names the backfill and its value, such as "backfill 3 value 2".
+	// It is part of the digest of the definition that plans an epoch, so
+	// an epoch a backfill planned and did not commit is never run again
+	// by another definition.
+	Key string
+	// Reads are the names of the sources that read the backfill's input.
+	Reads []string
 }

@@ -48,6 +48,11 @@ func (p *program) definition() string {
 	for _, info := range p.tables {
 		fmt.Fprintf(digest, "%q %s\n", info.Name, info.Fingerprint)
 	}
+	if p.backfill != nil {
+		// A backfill keeps the tables' fingerprints, so its key is what
+		// sets its epochs apart from the pipeline's own.
+		fmt.Fprintf(digest, "backfill %q\n", p.backfill.Key)
+	}
 	return hex.EncodeToString(digest.Sum(nil))
 }
 

@@ -1,6 +1,6 @@
 # Backfills over parameter values
 
-- **Status:** Proposal, built on `feat/backfills`. ADR-0030 (Proposed)
+- **Status:** Proposal, built on `feat/backfills`. ADR-0031 (Proposed)
   holds the decision; this file holds the design and the API.
 - **Written:** 2026-12-19, for Phase 2 item 4 of the
   [pipeline settings roadmap](2026-12-18-pipeline-settings-roadmap.md).
