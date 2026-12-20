@@ -4,12 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
+	"regexp"
 	"runtime"
 	"runtime/metrics"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	dyn "github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/plan"
@@ -330,7 +332,15 @@ func TestVacuumDuringALargeEpoch(t *testing.T) {
 // stored twice, read back by a contract, and changes a total. Its rows
 // alone would take more than the file does, so an epoch that held them
 // would be several times over the limit.
+//
+// The test measures in a process of its own (runAlone), and only where the
+// epoch waits (heapPeak). Live heap counts every goroutine of the process,
+// and in a run of the whole package that includes the work earlier tests
+// leave behind.
 func TestLargeEpochHoldsOnlyAPiece(t *testing.T) {
+	if !runAlone(t) {
+		return
+	}
 	measure := func(records int) (peak, size int64) {
 		folder := t.TempDir()
 		testLake := &lake{t: t, landing: folder + "/landing", storage: folder + "/lake", ckpt: folder + "/ckpt"}
@@ -342,7 +352,12 @@ func TestLargeEpochHoldsOnlyAPiece(t *testing.T) {
 				dyn.Column("amount", dyn.Float), dyn.Column("note", dyn.String)))
 		pipeline.StreamingTable("silver", pipeline.ReadTable("bronze").Select("id", "user", "amount"))
 		pipeline.MaterializedView("gold", pipeline.ReadTable("silver").GroupBy("user").Agg(dyn.Sum("amount").As("total")))
-		peak = heapPeak(func() { testLake.mustRun(pipeline) })
+		peak = heapPeak(func(sample func()) {
+			testLake.mustRun(pipeline, withHook(func(string, hookPoint, uint64) error {
+				sample()
+				return nil
+			}))
+		})
 		return peak, commitEvents(t, testLake, "held")[0].Sources[0].Bytes
 	}
 	smallPeak, smallSize := measure(20_000)
@@ -353,33 +368,54 @@ func TestLargeEpochHoldsOnlyAPiece(t *testing.T) {
 	}
 }
 
-// heapPeak is the most heap that was held while work ran, above what was
-// held before. It collects over and over meanwhile and reads what each
-// collection found live. Heap in use would not do: that counts garbage too,
-// and how much of it there is depends on what earlier tests left behind.
-func heapPeak(work func()) int64 {
+// aloneEnv names the test that runAlone runs in a child process.
+const aloneEnv = "STREAM_TEST_ALONE"
+
+// runAlone runs the calling test again in a child process of its own, from
+// the same test binary, and reports whether this is that child. It is for
+// a test that measures the whole process, as a heap measurement does. The
+// parent shows the child's output, and fails if the child fails or does not
+// run the test. Only a top-level test can use it.
+func runAlone(t *testing.T) bool {
+	t.Helper()
+	if os.Getenv(aloneEnv) == t.Name() {
+		return true
+	}
+	child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+regexp.QuoteMeta(t.Name())+"$",
+		"-test.count=1", "-test.v", "-test.timeout=10m")
+	child.Env = append(os.Environ(), aloneEnv+"="+t.Name())
+	output, err := child.CombinedOutput()
+	t.Logf("in a process of its own:\n%s", output)
+	if err != nil {
+		t.Fatalf("the test failed in its own process: %v", err)
+	}
+	if !strings.Contains(string(output), "--- PASS: "+t.Name()+" ") {
+		t.Fatal("the test did not run in its own process")
+	}
+	return false
+}
+
+// heapPeak is the most heap held at any of the engine's hook points while
+// work ran, above what was held before. Work passes sample to the engine
+// as a hook. At a hook point the epoch waits, with its piece, its staged
+// output and its state still held, and nothing else of the pipeline runs.
+// There sample collects and reads what the collection found live.
+//
+// It samples only there, on purpose. A collection that runs beside the
+// work counts what the work allocates while the collection marks as live,
+// even when it is garbage at once. On a busy machine the marking takes
+// longer, so more is counted: a sampler on a timer measured up to 10 MB
+// for a 2 MB epoch when several suites ran at once. Heap in use would not
+// do either: that counts all garbage.
+func heapPeak(work func(sample func())) int64 {
 	held := func() uint64 {
 		runtime.GC()
-		sample := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
-		metrics.Read(sample)
-		return sample[0].Value.Uint64()
+		measured := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
+		metrics.Read(measured)
+		return measured[0].Value.Uint64()
 	}
 	idle := held()
 	highest := idle
-	stop, done := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			select {
-			case <-stop:
-				return
-			case <-time.After(2 * time.Millisecond):
-				highest = max(highest, held())
-			}
-		}
-	}()
-	work()
-	close(stop)
-	<-done
+	work(func() { highest = max(highest, held()) })
 	return int64(highest - idle)
 }
