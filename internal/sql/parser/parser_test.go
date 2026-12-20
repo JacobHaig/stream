@@ -186,6 +186,15 @@ func TestQueries(t *testing.T) {
 		{"SELECT * FROM ((SELECT a FROM t)) AS sub", "SELECT * FROM (SELECT a FROM t) AS sub"},
 		{"SELECT * FROM (SELECT a FROM t)", "SELECT * FROM (SELECT a FROM t)"},
 
+		// Time travel.
+		{"SELECT * FROM t AT (VERSION => 2)", "SELECT * FROM t AT (VERSION => 2)"},
+		{"SELECT * FROM s.t at (version => 2) o", "SELECT * FROM s.t AT (VERSION => 2) AS o"},
+		{"SELECT * FROM t AT (TIMESTAMP => '2026-12-01 10:00:00') AS o", "SELECT * FROM t AT (TIMESTAMP => '2026-12-01 10:00:00') AS o"},
+		{"SELECT * FROM t AT (Tag => 'release')", "SELECT * FROM t AT (TAG => 'release')"},
+		{"SELECT * FROM t at", "SELECT * FROM t AS at"},
+		{"SELECT * FROM t AT JOIN u ON x", "SELECT * FROM t AS AT INNER JOIN u ON x"},
+		{"SELECT * FROM table_changes('t', 2, 5) c", "SELECT * FROM table_changes('t', 2, 5) AS c"},
+
 		// Joins.
 		{"SELECT * FROM a JOIN b ON a.id = b.id", "SELECT * FROM a INNER JOIN b ON a.id = b.id"},
 		{"SELECT * FROM a INNER JOIN b ON a.id = b.id AND a.x > 1", "SELECT * FROM a INNER JOIN b ON a.id = b.id AND a.x > 1"},

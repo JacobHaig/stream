@@ -168,8 +168,8 @@ func (store *store) tags(ctx context.Context) ([]Tag, error) {
 		if err != nil {
 			return nil, store.errorf("list tags: %w", err)
 		}
-		name, ok := strings.CutSuffix(strings.TrimPrefix(info.Key, tagPrefix), ".json")
-		if !ok || CheckTagName(name) != nil {
+		name, isTag := strings.CutSuffix(strings.TrimPrefix(info.Key, tagPrefix), ".json")
+		if !isTag || CheckTagName(name) != nil {
 			continue
 		}
 		tag, err := store.readTag(ctx, name)

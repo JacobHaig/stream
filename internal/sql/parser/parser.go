@@ -1269,9 +1269,11 @@ func (p *parser) parseTableFactor(candidates []string) ast.TableRef {
 		switch in := inner.(type) {
 		case *ast.TableName:
 			in.Stream, in.StartPos = true, t.Pos
+			in.Travel = p.parseTimeTravel()
 			in.Alias = p.parseAlias(candidates)
 		case *ast.TableFunc:
 			in.Stream, in.StartPos = true, t.Pos
+			p.refuseTimeTravel()
 			in.Alias = p.parseAlias(candidates)
 		}
 		return inner
@@ -1292,11 +1294,49 @@ func (p *parser) parseTableFactor(candidates []string) ast.TableRef {
 	ref := p.parseTableNameOrFunc()
 	switch r := ref.(type) {
 	case *ast.TableName:
+		r.Travel = p.parseTimeTravel()
 		r.Alias = p.parseAlias(candidates)
 	case *ast.TableFunc:
+		p.refuseTimeTravel()
 		r.Alias = p.parseAlias(candidates)
 	}
 	return ref
+}
+
+// timeTravelHint shows the forms of the AT clause.
+const timeTravelHint = "AT (VERSION => 2), AT (TIMESTAMP => '2026-12-01 10:00:00') or AT (TAG => 'name')"
+
+// atTimeTravel reports whether the current token starts an AT clause: AT
+// followed by "(". AT alone is an alias.
+func (parse *parser) atTimeTravel() bool { return parse.tok().Is("AT") && parse.peek(1).IsPunct("(") }
+
+// parseTimeTravel parses AT (VERSION | TIMESTAMP | TAG => value) after a
+// table name, or returns nil when there is none.
+func (parse *parser) parseTimeTravel() *ast.TimeTravel {
+	if !parse.atTimeTravel() {
+		return nil
+	}
+	atWord := parse.tok()
+	parse.next()
+	parse.expectPunct("(")
+	word := parse.tok()
+	kind := strings.ToUpper(word.Text)
+	if word.Kind != token.Word || kind != "VERSION" && kind != "TIMESTAMP" && kind != "TAG" {
+		parse.failAt(word, "expected VERSION, TIMESTAMP or TAG after AT (, found "+describe(word), timeTravelHint)
+	}
+	parse.next()
+	parse.expectPunct("=>")
+	travel := &ast.TimeTravel{AtPos: atWord.Pos, Kind: kind, Value: parse.parseExpr()}
+	parse.expectPunct(")")
+	return travel
+}
+
+// refuseTimeTravel reports an AT clause after a table function.
+func (parse *parser) refuseTimeTravel() {
+	if parse.atTimeTravel() {
+		parse.failAt(parse.tok(), "AT (...) reads an older version of a stored table; a table function has no versions",
+			"for the changes of a range of versions, use table_changes('table', first, last)")
+	}
 }
 
 // startsSubquery reports whether the "(" at the current token opens a query

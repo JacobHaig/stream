@@ -107,52 +107,52 @@ type At struct {
 }
 
 // String returns the clause as SQL writes it, such as "VERSION => 2".
-func (at At) String() string {
+func (travel At) String() string {
 	switch {
-	case at.Tag != "":
-		return "TAG => " + strconv.Quote(at.Tag)
-	case !at.Timestamp.IsZero():
-		return "TIMESTAMP => '" + at.Timestamp.UTC().Format(time.RFC3339Nano) + "'"
+	case travel.Tag != "":
+		return "TAG => " + strconv.Quote(travel.Tag)
+	case !travel.Timestamp.IsZero():
+		return "TIMESTAMP => '" + travel.Timestamp.UTC().Format(time.RFC3339Nano) + "'"
 	}
-	return "VERSION => " + strconv.FormatInt(at.Version, 10)
+	return "VERSION => " + strconv.FormatInt(travel.Version, 10)
 }
 
 // check reports an At that does not name exactly one version.
-func (at At) check() error {
+func (travel At) check() error {
 	set := 0
-	if at.Version != 0 {
+	if travel.Version != 0 {
 		set++
 	}
-	if !at.Timestamp.IsZero() {
+	if !travel.Timestamp.IsZero() {
 		set++
 	}
-	if at.Tag != "" {
+	if travel.Tag != "" {
 		set++
 	}
 	switch {
 	case set != 1:
 		return errors.New("a time-travel read needs exactly one of a version, a timestamp or a tag")
-	case at.Version < 0:
-		return fmt.Errorf("version %d does not exist: versions start at 1", at.Version)
+	case travel.Version < 0:
+		return fmt.Errorf("version %d does not exist: versions start at 1", travel.Version)
 	}
 	return nil
 }
 
-// resolve returns the version at names now. A version, and a timestamp in
+// resolve returns the version travel names now. A version, and a timestamp in
 // the past, always name the same version. A tag names the version it
 // pins now, which changes when the tag is deleted and created again.
-func (at At) resolve(ctx context.Context, store *store) (int64, error) {
+func (travel At) resolve(ctx context.Context, store *store) (int64, error) {
 	switch {
-	case at.Tag != "":
-		tag, err := store.tag(ctx, at.Tag)
+	case travel.Tag != "":
+		tag, err := store.tag(ctx, travel.Tag)
 		if err != nil {
 			return 0, err
 		}
 		return tag.Version, nil
-	case !at.Timestamp.IsZero():
-		return store.versionAt(ctx, at.Timestamp)
+	case !travel.Timestamp.IsZero():
+		return store.versionAt(ctx, travel.Timestamp)
 	}
-	return at.Version, nil
+	return travel.Version, nil
 }
 
 // readVersion returns the rows of a dynamic table at one version,
@@ -180,7 +180,7 @@ type travelSource struct {
 	location string
 	cfg      sourceConfig
 
-	mu     sync.Mutex
+	lock   sync.Mutex
 	opened *store
 }
 
@@ -198,8 +198,8 @@ func (source *travelSource) AppendOnly() bool { return false }
 func (source *travelSource) TableLocation() string { return NormalizeLocation(source.location) }
 
 func (source *travelSource) store(ctx context.Context) (*store, error) {
-	source.mu.Lock()
-	defer source.mu.Unlock()
+	source.lock.Lock()
+	defer source.lock.Unlock()
 	if source.opened == nil {
 		if source.cfg.open != nil {
 			ctx = storage.WithOpener(ctx, source.cfg.open)
@@ -233,31 +233,31 @@ func (source *travelSource) recreated(store *store, earlier offset) error {
 //
 // The source never reports that it is append-only, so it cannot feed a
 // streaming table. name keys its offsets; see Source.
-func RowsAt(name, location string, at At, opts ...SourceOption) *SnapshotSource {
+func RowsAt(name, location string, travel At, opts ...SourceOption) *SnapshotSource {
 	var cfg sourceConfig
 	for _, option := range opts {
 		option(&cfg)
 	}
-	return &SnapshotSource{travelSource: travelSource{name: name, location: location, cfg: cfg}, at: at}
+	return &SnapshotSource{travelSource: travelSource{name: name, location: location, cfg: cfg}, travel: travel}
 }
 
 // SnapshotSource is the source of RowsAt.
 type SnapshotSource struct {
 	travelSource
-	at At
+	travel At
 }
 
 // Kind returns "table", the kind of this source.
 func (source *SnapshotSource) Kind() string { return "table" }
 
 // At returns the version the source reads, as it was given.
-func (source *SnapshotSource) At() At { return source.at }
+func (source *SnapshotSource) At() At { return source.travel }
 
 // Schema returns the schema in force at the version the source reads, or
 // nil when the table has no versions yet (the query waits for it, as
 // for the change feed of a table that was never written).
 func (source *SnapshotSource) Schema(ctx context.Context) (*row.Schema, error) {
-	if err := source.at.check(); err != nil {
+	if err := source.travel.check(); err != nil {
 		return nil, err
 	}
 	store, err := source.store(ctx)
@@ -268,7 +268,7 @@ func (source *SnapshotSource) Schema(ctx context.Context) (*row.Schema, error) {
 	if err != nil || latest == 0 {
 		return nil, err
 	}
-	version, err := source.at.resolve(ctx, store)
+	version, err := source.travel.resolve(ctx, store)
 	if err != nil {
 		return nil, err
 	}
@@ -285,7 +285,7 @@ func (source *SnapshotSource) Schema(ctx context.Context) (*row.Schema, error) {
 // Latest implements plan.Source: the version the source reads now, or
 // from when that is the version it read already.
 func (source *SnapshotSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
-	if err := source.at.check(); err != nil {
+	if err := source.travel.check(); err != nil {
 		return nil, err
 	}
 	store, err := source.store(ctx)
@@ -299,7 +299,7 @@ func (source *SnapshotSource) Latest(ctx context.Context, from []byte) ([]byte, 
 	if latest == 0 {
 		return from, nil
 	}
-	version, err := source.at.resolve(ctx, store)
+	version, err := source.travel.resolve(ctx, store)
 	if err != nil {
 		return nil, err
 	}
@@ -320,9 +320,9 @@ func (source *SnapshotSource) Latest(ctx context.Context, from []byte) ([]byte, 
 	return encodeOffset(offset{Table: current.tableID, Version: version})
 }
 
-// Read implements plan.Source: the rows of the version at to, less the
-// rows of the version at from when there is one.
-func (source *SnapshotSource) Read(ctx context.Context, from, to []byte) (dataflow.RowBatch, error) {
+// Read implements plan.Source: the rows of the version at until, less
+// the rows of the version at from when there is one.
+func (source *SnapshotSource) Read(ctx context.Context, from, until []byte) (dataflow.RowBatch, error) {
 	store, err := source.store(ctx)
 	if err != nil {
 		return dataflow.RowBatch{}, err
@@ -331,7 +331,7 @@ func (source *SnapshotSource) Read(ctx context.Context, from, to []byte) (datafl
 	if err != nil {
 		return dataflow.RowBatch{}, store.errorf("source %s: %w", source.name, err)
 	}
-	later, err := decodeOffset(to)
+	later, err := decodeOffset(until)
 	if err != nil {
 		return dataflow.RowBatch{}, store.errorf("source %s: %w", source.name, err)
 	}
@@ -400,9 +400,9 @@ const (
 	ChangeDelete = "delete"
 )
 
-// ChangeRows returns a source of the changes that the versions from to
-// to (both included) made to the dynamic table at location: one row per
-// change, with the table's columns (as of version to) followed by
+// ChangeRows returns a source of the changes that the versions first to
+// last (both included) made to the dynamic table at location: one row
+// per change, with the table's columns (as of version last) followed by
 // CommitVersionColumn, CommitTimestampColumn and ChangeTypeColumn. A row
 // added twice in one commit is two rows. An update is a delete of the
 // old row and an insert of the new one, in the same version. Versions
@@ -412,41 +412,41 @@ const (
 // must still be in the table's history: a change feed is kept only for
 // the retention period, and a tag does not keep it. name keys its
 // offsets; see Source.
-func ChangeRows(name, location string, from, to int64, opts ...SourceOption) *ChangesSource {
+func ChangeRows(name, location string, first, last int64, opts ...SourceOption) *ChangesSource {
 	var cfg sourceConfig
 	for _, option := range opts {
 		option(&cfg)
 	}
-	return &ChangesSource{travelSource: travelSource{name: name, location: location, cfg: cfg}, from: from, to: to}
+	return &ChangesSource{travelSource: travelSource{name: name, location: location, cfg: cfg}, first: first, last: last}
 }
 
 // ChangesSource is the source of ChangeRows.
 type ChangesSource struct {
 	travelSource
-	from, to int64
+	first, last int64
 }
 
 // Kind returns "table", the kind of this source.
 func (source *ChangesSource) Kind() string { return "table" }
 
 // Range returns the first and last version the source reads.
-func (source *ChangesSource) Range() (from, to int64) { return source.from, source.to }
+func (source *ChangesSource) Range() (first, last int64) { return source.first, source.last }
 
 // check reports a range that is empty or reversed, or that the table has
 // not reached yet.
 func (source *ChangesSource) check(ctx context.Context, store *store) (latest int64, err error) {
-	if source.from < 1 {
-		return 0, store.errorf("table_changes: the first version is %d, but versions start at 1", source.from)
+	if source.first < 1 {
+		return 0, store.errorf("table_changes: the first version is %d, but versions start at 1", source.first)
 	}
-	if source.to < source.from {
-		return 0, store.errorf("table_changes: the last version (%d) is before the first (%d)", source.to, source.from)
+	if source.last < source.first {
+		return 0, store.errorf("table_changes: the last version (%d) is before the first (%d)", source.last, source.first)
 	}
 	latest, err = store.latest(ctx)
 	if err != nil {
 		return 0, err
 	}
-	if latest != 0 && source.to > latest {
-		return 0, store.errorf("table_changes: version %d does not exist: the latest version is %d", source.to, latest)
+	if latest != 0 && source.last > latest {
+		return 0, store.errorf("table_changes: version %d does not exist: the latest version is %d", source.last, latest)
 	}
 	return latest, nil
 }
@@ -466,7 +466,7 @@ func changeSchema(schema *row.Schema) (*row.Schema, error) {
 	return row.NewSchema(columns...)
 }
 
-// Schema returns the table's schema at the last version of the range with
+// Schema returns the table's schema at the last version of the range, with
 // the change columns appended, or nil when the table has no versions yet.
 func (source *ChangesSource) Schema(ctx context.Context) (*row.Schema, error) {
 	store, err := source.store(ctx)
@@ -477,7 +477,7 @@ func (source *ChangesSource) Schema(ctx context.Context) (*row.Schema, error) {
 	if err != nil || latest == 0 {
 		return nil, err
 	}
-	current, err := store.stateAtVersion(ctx, source.to)
+	current, err := store.stateAtVersion(ctx, source.last)
 	if err != nil {
 		return nil, err
 	}
@@ -500,27 +500,27 @@ func (source *ChangesSource) Latest(ctx context.Context, from []byte) ([]byte, e
 	if latest == 0 || len(from) > 0 {
 		return from, nil
 	}
-	current, err := store.stateAtVersion(ctx, source.to)
+	current, err := store.stateAtVersion(ctx, source.last)
 	if err != nil {
 		return nil, err
 	}
-	return encodeOffset(offset{Table: current.tableID, Version: source.to})
+	return encodeOffset(offset{Table: current.tableID, Version: source.last})
 }
 
 // Read implements plan.Source: every change of the range, read once.
-func (source *ChangesSource) Read(ctx context.Context, from, to []byte) (dataflow.RowBatch, error) {
+func (source *ChangesSource) Read(ctx context.Context, from, until []byte) (dataflow.RowBatch, error) {
 	store, err := source.store(ctx)
 	if err != nil {
 		return dataflow.RowBatch{}, err
 	}
-	later, err := decodeOffset(to)
+	later, err := decodeOffset(until)
 	if err != nil {
 		return dataflow.RowBatch{}, store.errorf("source %s: %w", source.name, err)
 	}
 	if len(from) > 0 || later.Version == 0 {
 		return dataflow.RowBatch{}, nil
 	}
-	current, err := store.stateAtVersion(ctx, source.to)
+	current, err := store.stateAtVersion(ctx, source.last)
 	if err != nil {
 		return dataflow.RowBatch{}, err
 	}
@@ -533,7 +533,7 @@ func (source *ChangesSource) Read(ctx context.Context, from, to []byte) (dataflo
 	}
 	width := current.schema.Len()
 	var out zset.Batch[row.Row]
-	for version := source.from; version <= source.to; version++ {
+	for version := source.first; version <= source.last; version++ {
 		commit, err := store.readCommit(ctx, version)
 		if errors.Is(err, storage.ErrNotExist) {
 			oldest, _ := store.logStart(ctx)

@@ -362,6 +362,13 @@ func (b *binder) tableName(r *ast.TableName, sc *scope) plan.Node {
 	if !resolved {
 		return plan.Union{}
 	}
+	if r.Travel != nil {
+		older := b.timeTravel(r, name, sc)
+		if r.Alias != nil {
+			older = b.alias(older, r.Alias)
+		}
+		return older
+	}
 	var n plan.Node
 	if cte, ok := sc.lookup(name); ok {
 		n = Alias(cte, name)
@@ -491,8 +498,10 @@ func (queryBinder *binder) tableFunc(call *ast.TableFunc) plan.Node {
 		return queryBinder.connector(call)
 	case "read_manual":
 		return queryBinder.readManual(call)
+	case "table_changes":
+		return queryBinder.tableChanges(call)
 	}
-	queryBinder.fail(call.Pos(), "unknown table function "+call.Name, DidYouMean(call.Name, []string{"read_files", "read_manual", "read_delta", "read_kafka"}))
+	queryBinder.fail(call.Pos(), "unknown table function "+call.Name, DidYouMean(call.Name, []string{"read_files", "read_manual", "read_delta", "read_kafka", "table_changes"}))
 	return plan.Union{}
 }
 

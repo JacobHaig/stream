@@ -14,7 +14,7 @@ import (
 
 var travelSchema = row.MustSchema(col("id", row.KindInt), col("name", row.KindString))
 
-func travelRow(id int64, name string) row.Row { return row.Make(row.Int(id), row.String(name)) }
+func travelRow(key int64, name string) row.Row { return row.Make(row.Int(key), row.String(name)) }
 
 // travelTable writes three versions: v1 inserts 1 and 2, v2 updates 2 and
 // inserts 3, v3 deletes 1.
@@ -319,16 +319,16 @@ func TestChangeRows(t *testing.T) {
 		if got := strings.Join(schema.Names(), ","); got != "id,name,_commit_version,_commit_timestamp,_change_type" {
 			t.Fatalf("columns = %s", got)
 		}
-		to, err := source.Latest(ctx, nil)
+		end, err := source.Latest(ctx, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		batch, err := source.Read(ctx, nil, to)
+		batch, err := source.Read(ctx, nil, end)
 		if err != nil {
 			t.Fatal(err)
 		}
 		type change struct {
-			id      int64
+			key     int64
 			name    string
 			version int64
 			kind    string
@@ -344,7 +344,7 @@ func TestChangeRows(t *testing.T) {
 		if !maps.Equal(got, want) {
 			t.Fatalf("changes = %v, want %v", got, want)
 		}
-		if again, err := source.Latest(ctx, to); err != nil || string(again) != string(to) {
+		if again, err := source.Latest(ctx, end); err != nil || string(again) != string(end) {
 			t.Fatalf("a second latest = %s, %v", again, err)
 		}
 		for _, bad := range [][2]int64{{0, 2}, {3, 2}, {2, 9}} {

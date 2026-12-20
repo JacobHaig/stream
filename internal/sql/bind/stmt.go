@@ -148,8 +148,11 @@ func (b *binder) createTable(st *ast.CreateTable) *plan.Table {
 		if call, hints := declaredDecimalHints(st.Columns, st.Query); call != nil {
 			b.fileHints = map[*ast.TableFunc]string{call: hints}
 		}
+		if t.Kind == plan.StreamingTable {
+			b.streaming = t.Name
+		}
 		t.Query = b.query(st.Query, nil)
-		b.fileHints = nil
+		b.fileHints, b.streaming = nil, ""
 	}
 	return t
 }
@@ -274,6 +277,14 @@ func (b *binder) castColumns(n plan.Node, cols []*ast.ColumnDef) plan.Node {
 // flow binds CREATE FLOW into its target.
 func (b *binder) flow(st *ast.CreateFlow, defs map[string]*def) {
 	b.srcCtx = st.Name.Last()
+	// Every flow writes into a streaming table.
+	switch body := st.Body.(type) {
+	case *ast.AutoCDC:
+		b.streaming = body.Target.Last()
+	case *ast.InsertInto:
+		b.streaming = body.Target.Last()
+	}
+	defer func() { b.streaming = "" }()
 	switch body := st.Body.(type) {
 	case *ast.AutoCDC:
 		d := b.target(body.Target, defs)
