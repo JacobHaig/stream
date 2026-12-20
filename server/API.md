@@ -1305,7 +1305,7 @@ them to some pipelines:
 |---|---|---|
 | `update_failed` | an update failed | `failures_in_a_row`, and `retry_in_seconds` or `retries_stopped` |
 | `freshness_warn`, `freshness_breach`, `freshness_recovered` | a table's freshness level changed | `measure`, `age_seconds`, `previous`, `bound_seconds`, `cause` |
-| `settings_changed` | a pipeline's saved settings changed | `fields` (names, not values), `settings_hash`, `definition_changed`, `full_refresh` |
+| `settings_changed` | a pipeline's saved settings changed | `fields` (names, not values), `settings_hash`, `definition_changed`, `full_refresh`, `history_version`, `action` (`set`, `reset`, `rollback`), `actor`, `restores` (a rollback), `reason` |
 | `budget_held` | a budget limit paused or failed a pipeline | `dimension`, `action`, `used`, `limit`, `window_end`, `auto_resume` |
 | `maintenance_started`, `maintenance_ended` | a maintenance window opened or closed | `cron`, `duration_seconds`, `pipelines`, `reason`, `until` |
 

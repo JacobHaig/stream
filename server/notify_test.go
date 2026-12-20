@@ -75,7 +75,8 @@ func TestSettingsChangeNotifies(t *testing.T) {
 	notice := got[0]
 	fields, _ := notice.Details["fields"].([]any)
 	if notice.Event != notify.SettingsChanged || notice.Pipeline != "shop" || notice.Service == "" ||
-		!slices.Equal(fields, []any{"parameters.smallest", "priority"}) || notice.Details["settings_hash"] == "" {
+		!slices.Equal(fields, []any{"parameters.smallest", "priority"}) || notice.Details["settings_hash"] == "" ||
+		notice.Details["history_version"] != float64(1) || notice.Details["action"] != "set" || notice.Details["actor"] == nil {
 		t.Fatalf("notice %+v", notice)
 	}
 	if body, _ := json.Marshal(notice); strings.Contains(string(body), "424242") {

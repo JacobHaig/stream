@@ -70,9 +70,20 @@ func (srv *Server) notifySettings(plan *settingsPlan, message string) {
 		return
 	}
 	fields := changedFields(plan.previous, plan.overrides)
+	details := map[string]any{"settings_hash": plan.result.SettingsHash, "fields": fields,
+		"definition_changed": plan.result.DefinitionChanged, "full_refresh": plan.fullRefresh,
+		"history_version": plan.entry, "action": plan.meta.action}
+	if plan.meta.actor != "" {
+		details["actor"] = plan.meta.actor
+	}
+	if plan.meta.restores > 0 {
+		details["restores"] = plan.meta.restores
+	}
+	if plan.meta.reason != "" {
+		details["reason"] = plan.meta.reason
+	}
 	srv.notifier.Send(notify.Notice{Event: notify.SettingsChanged, Level: "info", Pipeline: plan.name, Message: message,
-		Details: map[string]any{"settings_hash": plan.result.SettingsHash, "fields": fields,
-			"definition_changed": plan.result.DefinitionChanged, "full_refresh": plan.fullRefresh}})
+		Details: details})
 }
 
 // changedFields lists the fields of the saved layer that differ between
