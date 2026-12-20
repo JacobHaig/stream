@@ -85,7 +85,7 @@ func TestRunInABrowser(t *testing.T) {
 		"PASS pass.html ",
 		"FAIL fail.html ",
 		"): FAIL two is not three\n",
-		"the page said: Uncaught Error: two is not three",
+		"the page said: Error: two is not three",
 		"FAIL passed.html ",
 		"FAIL silent.html ",
 		`no result in 3s (it says "Checking…")`,
