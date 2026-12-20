@@ -185,12 +185,20 @@ func Validate(ctx context.Context, document *Document, options Options) *Result 
 		}
 		if program != nil {
 			for _, info := range program.Tables() {
-				state := result.Nodes[info.Name]
-				state.Columns = columnsOf(info.Schema)
-				operator := info.Explain.NodeID
-				state.Operator = &operator
-				if len(state.Columns) == 0 {
-					state.State = StateWaiting
+				// A step's table is named after the step. A SQL statement
+				// step's table has its own name, and so has the copy of an
+				// output that SQL written by a person reads by name.
+				for _, nodeID := range slices.Sorted(maps.Keys(generated.Tables)) {
+					state := result.Nodes[nodeID]
+					if generated.Tables[nodeID] != info.Name || state == nil {
+						continue
+					}
+					state.Columns = columnsOf(info.Schema)
+					operator := info.Explain.NodeID
+					state.Operator = &operator
+					if len(state.Columns) == 0 {
+						state.State = StateWaiting
+					}
 				}
 			}
 			break
@@ -207,7 +215,7 @@ func Validate(ctx context.Context, document *Document, options Options) *Result 
 				} else if problem.Field == "" {
 					// The rest of a step's statement is generated, so an
 					// error without a position is about what was typed.
-					problem.Field = kind.onlyCodeField()
+					problem.Field = document.Lookup(problem.Node).onlyCodeField()
 				}
 			}
 			result.Problems = append(result.Problems, problem)
@@ -324,6 +332,25 @@ func (document *Document) check(result *Result) {
 				sinkNames[name] = append(sinkNames[name], node.NodeID)
 			}
 		}
+		if node.Kind == "join" && !unfinished[node.NodeID] {
+			if problem := joinCondition(node); problem != nil {
+				result.Problems = append(result.Problems, *problem)
+				unfinished[node.NodeID] = true
+			}
+		}
+	}
+	// A table this pipeline writes is read through its output step, so
+	// that the canvas shows the line and the runtime the order.
+	for _, node := range document.Nodes {
+		if node.Kind != "read_table" || !TableName(node.Field("location")) {
+			continue
+		}
+		if writers := sinkNames[strings.ToLower(node.Field("location"))]; len(writers) > 0 {
+			result.Problems = append(result.Problems, Problem{Severity: SeverityError, Phase: PhaseDocument, Node: node.NodeID,
+				Field: "location", Message: "this pipeline writes " + node.Field("location") + " itself",
+				Suggestion: "connect its output step to the steps that read it"})
+			unfinished[node.NodeID] = true
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(sinkNames)) {
 		ids := sinkNames[name]
@@ -341,6 +368,28 @@ func (document *Document) check(result *Result) {
 			node.State = StateUnfinished
 		}
 	}
+}
+
+// joinCondition checks that a join has what its type needs: a condition
+// or matching columns, and neither for a cross join.
+func joinCondition(node *Node) *Problem {
+	condition, using := node.Field("on") != "", node.Field("using") != ""
+	problem := &Problem{Severity: SeverityError, Phase: PhaseDocument, Node: node.NodeID, Field: "on"}
+	switch {
+	case node.Field("kind") == "cross" && (condition || using):
+		problem.Message = "a cross join pairs every row, so it has no condition"
+		if !condition {
+			problem.Field = "using"
+		}
+	case node.Field("kind") != "cross" && !condition && !using:
+		problem.Message = missingField(Kinds["join"].Fields[1])
+	case condition && using:
+		problem.Field = "using"
+		problem.Message = "give a condition or matching columns, not both"
+	default:
+		return nil
+	}
+	return problem
 }
 
 func (result *Result) fail(err error) {
@@ -434,11 +483,13 @@ func locateOne(generated *SQL, err error, phase string) Problem {
 	}
 
 	// Anything else: an error about one table still names it, because the
-	// expanded shape names each table after its node.
-	for node := range generated.Tables {
-		if strings.HasPrefix(err.Error(), "plan: table "+node+":") {
+	// expanded shape names each table after its node, or a SQL statement
+	// step's table by its own name.
+	for _, node := range slices.Sorted(maps.Keys(generated.Tables)) {
+		table := generated.Tables[node]
+		if table != "" && strings.HasPrefix(err.Error(), "plan: table "+table+":") {
 			problem.Node = node
-			problem.Message = trimTablePrefix(err.Error(), node)
+			problem.Message = trimTablePrefix(err.Error(), table)
 			break
 		}
 	}

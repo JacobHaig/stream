@@ -18,7 +18,7 @@ func lookupDraft(location string) map[string]any {
 	document := tableDraft("report", location, "regional_orders")
 	nodes := document["nodes"].([]map[string]any)
 	nodes[1]["kind"] = "join"
-	nodes[1]["fields"] = map[string]string{"kind": "inner", "on": "left_rows.country = right_rows.market"}
+	nodes[1]["fields"] = map[string]string{"kind": "inner", "on": "left_rows.country = right_rows.market", "left_alias": "left_rows", "right_alias": "right_rows"}
 	document["nodes"] = append(nodes, map[string]any{"id": "n_lookup", "kind": "read_manual", "fields": map[string]string{"csv": "market,region\nNorway,North\nSweden,North\n"}})
 	edges := document["edges"].([]map[string]any)
 	edges[0]["to_port"] = "left"

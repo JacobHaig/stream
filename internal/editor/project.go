@@ -619,11 +619,14 @@ func (document *Document) restoreIDs(saved *Document) {
 	current := document.Sinks()
 	byName := map[string]string{}
 	names := map[string]bool{}
+	key := func(node *Node) string { return sinkKey(node.Kind, node.Fields) }
 	for _, sink := range previous {
-		byName[saved.Lookup(sink).Field("name")] = sink
+		if name := key(saved.Lookup(sink)); name != "" {
+			byName[name] = sink
+		}
 	}
 	for _, sink := range current {
-		names[document.Lookup(sink).Field("name")] = true
+		names[key(document.Lookup(sink))] = true
 	}
 
 	oldInputs, inputs := saved.inputsOf(), document.inputsOf()
@@ -647,8 +650,8 @@ func (document *Document) restoreIDs(saved *Document) {
 		}
 	}
 	for index, sink := range current {
-		prior := byName[document.Lookup(sink).Field("name")]
-		if prior == "" && index < len(previous) && !names[saved.Lookup(previous[index]).Field("name")] {
+		prior := byName[key(document.Lookup(sink))]
+		if prior == "" && index < len(previous) && !names[key(saved.Lookup(previous[index]))] {
 			prior = previous[index]
 		}
 		match(sink, prior)

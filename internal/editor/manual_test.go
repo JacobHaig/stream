@@ -1,7 +1,6 @@
 package editor
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -38,8 +37,9 @@ func TestManualRoundTrip(t *testing.T) {
 
 func TestManualShape(t *testing.T) {
 	for _, call := range []string{"read_manual()", "read_manual(123)", "read_manual(customer)", "read_manual('name', 'row')", "read_manual(csv => 'name')", "read_manual('')", "read_manual('name') AS something"} {
-		if _, err := FromSQL("shop", "CREATE STREAMING TABLE customers AS SELECT * FROM "+call); !errors.Is(err, errUnsupportedShape) {
-			t.Errorf("%s: %v", call, err)
+		document := roundTrips(t, "CREATE STREAMING TABLE customers AS SELECT * FROM "+call)
+		if got := kindsOf(document); got != "sql streaming_table" {
+			t.Errorf("%s: steps %s", call, got)
 		}
 	}
 }

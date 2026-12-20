@@ -59,8 +59,170 @@ func (reader *sqlReader) optional(field string, pos ast.Pos, prefix int) {
 }
 
 func (reader *sqlReader) insertAfter(field string, pos ast.Pos) {
-	offset := reader.at(pos)[0].End
+	reader.insertAt(field, reader.at(pos)[0].End)
+}
+
+// insertAt is where an optional field that is not there is added.
+func (reader *sqlReader) insertAt(field string, offset int) {
 	reader.part.steps[len(reader.part.steps)-1].ranges[field+" clause"] = []byteRange{{offset, offset}}
+}
+
+func (reader *sqlReader) markRange(field string, written byteRange) {
+	ranges := reader.part.steps[len(reader.part.steps)-1].ranges
+	ranges[field] = append(ranges[field], written)
+}
+
+// bracketed returns what is between a bracket and the one that closes it.
+func (reader *sqlReader) bracketed(open ast.Pos) (byteRange, bool) {
+	tokens := reader.at(open)
+	depth := 0
+	for index, item := range tokens {
+		switch {
+		case item.Kind == token.EOF:
+			return byteRange{}, false
+		case item.IsPunct("("):
+			depth++
+		case item.IsPunct(")"):
+			depth--
+			if depth == 0 {
+				if index < 2 {
+					return byteRange{}, false
+				}
+				return byteRange{tokens[1].Pos.Offset, tokens[index-1].End}, true
+			}
+		}
+	}
+	return byteRange{}, false
+}
+
+// outputShape is where the parts of a CREATE that the output step holds
+// are in the text. A range that is not there is zero.
+type outputShape struct {
+	create             *ast.CreateTable
+	sink               *Node
+	nameEnd            int
+	brackets, elements byteRange // the brackets after the name, and what is in them
+	comment            byteRange // COMMENT and its string
+	options            byteRange // the other clauses before AS
+	query              int       // where the query starts
+}
+
+func (shape *outputShape) afterBrackets() int {
+	if shape.brackets.end > 0 {
+		return shape.brackets.end
+	}
+	return shape.nameEnd
+}
+
+// declarations finds the parts of a CREATE between the table's name and
+// AS. It returns nil when the comment comes between two table options,
+// because the output step could not write them back in that order.
+func (reader *sqlReader) declarations(create *ast.CreateTable) *outputShape {
+	items := reader.at(create.Name.Pos())
+	shape := &outputShape{create: create, nameEnd: items[0].End}
+	rest := items[1:]
+	if len(rest) > 0 && rest[0].IsPunct("(") {
+		inside, closed := reader.bracketed(rest[0].Pos)
+		if !closed {
+			return nil
+		}
+		open := rest[0].Pos.Offset
+		for rest[0].Pos.Offset < inside.end {
+			rest = rest[1:]
+		}
+		// rest[0] is the bracket that closes the list.
+		shape.elements = inside
+		shape.brackets = byteRange{open, rest[0].End}
+		rest = rest[1:]
+	}
+	start, end, depth := -1, -1, 0
+	for index := 0; index < len(rest); index++ {
+		item := rest[index]
+		switch {
+		case item.Kind == token.EOF || item.IsPunct(";"):
+			return nil
+		case depth == 0 && item.Is("AS"):
+			if rest[index+1].Kind == token.EOF {
+				return nil
+			}
+			shape.query = rest[index+1].Pos.Offset
+			if start >= 0 {
+				shape.options = byteRange{start, end}
+			}
+			if shape.comment.end > 0 && start >= 0 && start < shape.comment.start && end > shape.comment.end {
+				return nil
+			}
+			return shape
+		case depth == 0 && item.Is("COMMENT") && index+1 < len(rest):
+			shape.comment = byteRange{item.Pos.Offset, rest[index+1].End}
+			index++
+			continue
+		case item.IsPunct("("):
+			depth++
+		case item.IsPunct(")"):
+			depth--
+		}
+		if start < 0 {
+			start = item.Pos.Offset
+		}
+		end = item.End
+	}
+	return nil
+}
+
+// declared records where the output's own fields are, and where each one
+// that is not there would be added.
+func (reader *sqlReader) declared(shape *outputShape) {
+	if shape.create.Comment == nil {
+		reader.insertAt("comment", shape.afterBrackets())
+	} else {
+		reader.optional("comment", shape.create.Comment.Pos(), 1)
+	}
+	if shape.elements.end > 0 {
+		reader.markRange("expectations", shape.elements)
+		reader.markRange("expectations clause", shape.brackets)
+	} else {
+		reader.insertAt("expectations", shape.nameEnd)
+	}
+	if shape.options.end > 0 {
+		reader.markRange("options", shape.options)
+		reader.markRange("options clause", shape.options)
+	} else if shape.comment.end > 0 {
+		reader.insertAt("options", shape.comment.end)
+	} else {
+		reader.insertAt("options", shape.afterBrackets())
+	}
+}
+
+// readOptionRanges records where the other read_files options are. They
+// can be changed in place when they are the last arguments, which is
+// where the editor writes them; elsewhere a change writes the statement
+// again.
+func (reader *sqlReader) readOptionRanges(call *ast.TableFunc, written [][]token.Token) {
+	last := argumentTokens(reader.at(call.Args[len(call.Args)-1].Pos()))
+	if len(last) == 0 {
+		return
+	}
+	if len(written) == 0 {
+		reader.insertAt("options", last[len(last)-1].End)
+		return
+	}
+	if written[len(written)-1][0] != last[0] {
+		return
+	}
+	for index := 1; index < len(written); index++ {
+		between := reader.tokens[len(reader.tokens)-len(reader.at(written[index-1][0].Pos))+len(written[index-1])]
+		if !between.IsPunct(",") || between.End > written[index][0].Pos.Offset {
+			return
+		}
+	}
+	first := len(reader.tokens) - len(reader.at(written[0][0].Pos))
+	if first == 0 || !reader.tokens[first-1].IsPunct(",") {
+		return
+	}
+	end := written[len(written)-1][len(written[len(written)-1])-1].End
+	reader.markRange("options", byteRange{written[0][0].Pos.Offset, end})
+	reader.markRange("options clause", byteRange{reader.tokens[first-1].Pos.Offset, end})
 }
 
 // AST positions point at first tokens. Find the other end of a clause at
@@ -128,16 +290,80 @@ func (reader *sqlReader) aggregateRanges(selection *ast.Select, keys int) {
 	reader.mark("keys", clauseTokens(tokens, "BY"))
 }
 
-func (reader *sqlReader) joinRanges(join *ast.Join) {
-	reader.mark("on", clauseTokens(reader.at(join.Right.Pos()), "ON"))
-	for _, item := range reader.at(join.Left.Pos()) {
-		if item.Pos.Offset >= join.Right.Pos().Offset {
-			break
+func (reader *sqlReader) joinRanges(join *ast.Join, leftAlias, rightAlias *ast.Ident) {
+	if join.On != nil {
+		reader.mark("on", onTokens(reader.at(join.Right.Pos())))
+	}
+	if len(join.Using) > 0 {
+		first := reader.at(join.Using[0].Pos())
+		reader.mark("using", first[:len(first)-len(reader.at(join.Using[len(join.Using)-1].Pos()))+1])
+	}
+	if leftAlias != nil {
+		reader.single("left_alias", leftAlias.Pos())
+	}
+	if rightAlias != nil {
+		reader.single("right_alias", rightAlias.Pos())
+	}
+	// The join type is the words between the left side and JOIN.
+	index := len(reader.tokens) - len(reader.at(join.Right.Pos())) - 1
+	if index < 1 || !reader.tokens[index].Is("JOIN") {
+		return
+	}
+	first := index
+	for first > 0 && slices.ContainsFunc(joinTypeWords, reader.tokens[first-1].Is) {
+		first--
+	}
+	if first < index {
+		reader.mark("kind", reader.tokens[first:index])
+	}
+}
+
+// joinTypeWords are the words that can stand before JOIN.
+var joinTypeWords = []string{"INNER", "LEFT", "RIGHT", "FULL", "OUTER", "SEMI", "ANTI", "CROSS"}
+
+// onTokens returns the condition after the first ON at its own depth. It
+// ends where the next join or clause starts, so that a chain of joins
+// gives each join its own condition.
+func onTokens(tokens []token.Token) []token.Token {
+	start, depth := -1, 0
+	for index, item := range tokens {
+		if depth == 0 {
+			ends := item.Kind == token.EOF || item.IsPunct(";") || item.IsPunct(")") || item.IsPunct(",") ||
+				slices.ContainsFunc(clauseWords, item.Is) ||
+				slices.ContainsFunc(joinTypeWords, item.Is) && !(index+1 < len(tokens) && tokens[index+1].IsPunct("("))
+			switch {
+			case start >= 0 && ends:
+				return tokens[start:index]
+			case ends && (item.Kind == token.EOF || item.IsPunct(";") || item.IsPunct(")")):
+				return nil
+			case start < 0 && item.Is("ON"):
+				start = index + 1
+			}
 		}
-		if item.Is("LEFT") || item.Is("RIGHT") || item.Is("FULL") || item.Is("INNER") {
-			reader.single("kind", item.Pos)
+		if item.IsPunct("(") {
+			depth++
+		}
+		if item.IsPunct(")") {
+			depth--
 		}
 	}
+	return nil
+}
+
+// clauseWords start a clause that ends a join condition.
+var clauseWords = []string{"JOIN", "NATURAL", "WHERE", "GROUP", "HAVING", "ORDER", "LIMIT", "UNION", "WINDOW", "QUALIFY"}
+
+// sinkKey names an output across edits: an output step by its table's
+// name, a SQL statement step by what it defines. It is "" when there is
+// nothing to go by.
+func sinkKey(kind string, fields map[string]string) string {
+	if kind != "sql_statement" {
+		return fields["name"]
+	}
+	if name := statementName(fields["statement"]); name != "" {
+		return "statement:" + name
+	}
+	return ""
 }
 
 func (source *sourceFile) sameSteps(other *sourceFile) bool {
@@ -151,12 +377,13 @@ func (source *sourceFile) sameSteps(other *sourceFile) bool {
 type replacement struct {
 	byteRange
 	value string
+	rank  int
 }
 
 // A change in topology needs a new statement. Otherwise replace just the
 // changed fields, including both copies of an aggregate key.
 func replacements(old, next *sourceStatement, fresh string) []replacement {
-	reprint := []replacement{{byteRange{old.start, old.end}, fresh[next.start:next.end]}}
+	reprint := []replacement{{byteRange{old.start, old.end}, fresh[next.start:next.end], 0}}
 	if len(old.steps) != len(next.steps) {
 		return reprint
 	}
@@ -180,10 +407,10 @@ func replacements(old, next *sourceStatement, fresh string) []replacement {
 			for pos, span := range spans {
 				target := updated[pos]
 				value := fresh[target.start:target.end]
-				if field == "comment" && span.start == span.end {
-					value = " " + value
+				if span.start == span.end {
+					value = insertPrefix[field] + value
 				}
-				edits = append(edits, replacement{span, value})
+				edits = append(edits, replacement{span, value, fieldRank[field]})
 			}
 		}
 		for field := range before.fields {
@@ -192,9 +419,19 @@ func replacements(old, next *sourceStatement, fresh string) []replacement {
 			}
 		}
 	}
-	slices.SortFunc(edits, func(left, right replacement) int { return cmp.Compare(left.start, right.start) })
+	slices.SortFunc(edits, func(left, right replacement) int {
+		return cmp.Or(cmp.Compare(left.start, right.start), cmp.Compare(left.rank, right.rank))
+	})
 	return edits
 }
+
+// insertPrefix separates an added clause from the text before it.
+var insertPrefix = map[string]string{"comment": " ", "expectations": " ", "options": "\n"}
+
+// fieldRank orders clauses added at one place in the order SQL wants
+// them: the table's brackets, its comment, its options; and the read_files
+// limit before its other options.
+var fieldRank = map[string]int{"expectations": 1, "max_files": 1, "comment": 2, "options": 3}
 
 // Narrow a changed field to its differing tokens, keeping comments and
 // whitespace around unchanged tokens. Never silently discard a comment.
@@ -237,7 +474,8 @@ func (source *sourceFile) render(pipeline string, sinks []string, fresh *sourceF
 	// Without the saved layout, a reload can assign different IDs. Match
 	// by the unique output name only after reserving every exact ID.
 	name := func(part *sourceStatement) string {
-		return part.steps[len(part.steps)-1].fields["name"]
+		step := part.steps[len(part.steps)-1]
+		return sinkKey(step.kind, step.fields)
 	}
 	originalIDs := make(map[string]bool, len(source.statements))
 	for _, part := range source.statements {
@@ -247,8 +485,8 @@ func (source *sourceFile) render(pipeline string, sinks []string, fresh *sourceF
 	unmatched := make(map[string]string)
 	for index, sink := range sinks {
 		retained[sink] = true
-		if !originalIDs[sink] {
-			unmatched[name(fresh.statements[index])] = sink
+		if key := name(fresh.statements[index]); !originalIDs[sink] && key != "" {
+			unmatched[key] = sink
 		}
 	}
 	byID := map[string]*sourceStatement{}
@@ -257,7 +495,10 @@ func (source *sourceFile) render(pipeline string, sinks []string, fresh *sourceF
 	for _, part := range source.statements {
 		sink := part.sink
 		if !retained[sink] {
-			sink = unmatched[name(part)]
+			sink = ""
+			if key := name(part); key != "" {
+				sink = unmatched[key]
+			}
 		}
 		// Deleted statements never reach the field replacement checks.
 		// Include the leading text that would disappear with the output.

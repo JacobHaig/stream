@@ -13,13 +13,16 @@ import (
 // points at and adds a suggestion the editor can offer. It never changes
 // a message (§6, rule 3).
 
-// onlyCodeField returns the kind's one field of typed SQL, or "" when it
-// has none or several.
-func (kind *Kind) onlyCodeField() string {
+// onlyCodeField returns the step's one filled-in field of typed SQL, or ""
+// when it has none or several.
+func (node *Node) onlyCodeField() string {
 	found := ""
-	for _, field := range kind.Fields {
+	for _, field := range Kinds[node.Kind].Fields {
+		if node.Field(field.Name) == "" {
+			continue
+		}
 		switch field.Type {
-		case FieldExpression, FieldColumn, FieldColumns, FieldProjections, FieldAggregates:
+		case FieldExpression, FieldColumn, FieldColumns, FieldProjections, FieldAggregates, FieldSQL, FieldExpectations, FieldTableOptions:
 			if found != "" {
 				return ""
 			}
@@ -56,7 +59,7 @@ func (document *Document) sharpen(result *Result, wired map[string][]string) {
 		}
 		switch {
 		case node.Kind == "join" && problem.Field == "on" && problem.Column != "":
-			problem.Suggestion = joinSide(problem.Column, result, wired[node.NodeID])
+			problem.Suggestion = joinSide(node, problem.Column, result, wired[node.NodeID])
 		case node.Kind == "streaming_table" && problem.Phase == PhaseBind && len(wired[node.NodeID]) == 1 && retracts[wired[node.NodeID][0]]:
 			problem.Suggestion = "change this output to a materialized view, which can take rows back"
 		}
@@ -138,13 +141,13 @@ func andList(names []string) string {
 // joinSide suggests the qualified name of a column that a join condition
 // named with an unknown qualifier, such as l.country, when the inputs
 // make clear which side it means.
-func joinSide(column string, result *Result, inputs []string) string {
+func joinSide(join *Node, column string, result *Result, inputs []string) string {
 	dot := strings.LastIndexByte(column, '.')
-	if dot < 0 || len(inputs) != 2 {
+	aliases := []string{join.Field("left_alias"), join.Field("right_alias")}
+	if dot < 0 || len(inputs) != 2 || aliases[0] == "" || aliases[1] == "" {
 		return ""
 	}
 	qualifier, name := column[:dot], column[dot+1:]
-	aliases := []string{"left_rows", "right_rows"}
 	var sides []int
 	for side, input := range inputs {
 		if strings.EqualFold(qualifier, aliases[side]) {
@@ -161,11 +164,11 @@ func joinSide(column string, result *Result, inputs []string) string {
 	}
 	switch {
 	case len(sides) == 1:
-		return aliases[sides[0]] + "." + ast.QuoteIdent(name)
+		return ast.QuoteIdent(aliases[sides[0]]) + "." + ast.QuoteIdent(name)
 	case len(sides) == 2 && strings.HasPrefix(strings.ToLower(qualifier), "l"):
-		return aliases[0] + "." + ast.QuoteIdent(name)
+		return ast.QuoteIdent(aliases[0]) + "." + ast.QuoteIdent(name)
 	case len(sides) == 2 && strings.HasPrefix(strings.ToLower(qualifier), "r"):
-		return aliases[1] + "." + ast.QuoteIdent(name)
+		return ast.QuoteIdent(aliases[1]) + "." + ast.QuoteIdent(name)
 	}
 	return ""
 }
