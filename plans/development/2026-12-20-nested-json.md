@@ -1,6 +1,7 @@
 # Nested JSON: from_json, field access, explode and to_json
 
-- **Status:** In progress on branch `feat/nested-json`.
+- **Status:** Built on branch `feat/nested-json` (draft PR #44). It waits
+  for the owner to accept ADR-0044.
 - **Written:** 2026-12-20.
 - **Why:** row E3 of the [MVP milestone](2026-12-20-mvp-milestone.md).
   Nested values were JSON text, and `from_json` and `explode` were
@@ -97,7 +98,22 @@ state. Equal output rows add their weights, as in any Z-set.
   state or file can hold the new kinds, and an older binary refuses them
   with a format error (the ADR-0026 rule).
 
-## 6. Left for later
+## 6. Tests
+
+- `plan/nested_test.go`: random JSON documents, with inserts, updates
+  and deletes over 15 seeds of 10 steps. After each step every view
+  (`from_json`, `explode`, `posexplode_outer`, `explode` of a map, an
+  aggregate, a group by a struct, `DISTINCT`) equals a full recompute.
+- `internal/sql/bind/nested_test.go`: the schemas of the new forms, and
+  errors that name the file, the line and the column.
+- `row/nested_test.go`: the encoding, the order, the accessors and the
+  type parser. The `FromEncoding` fuzz seeds include nested values.
+- `internal/cli/nested_test.go`: `stream run`, `stream show` and
+  `stream validate` end to end, with an update, a delete and a full
+  refresh.
+- `examples/sql-nested-json`: a runnable example with its test.
+
+## 7. Left for later
 
 - The Delta copy maps the nested kinds (ADR-0044 says how). Until then it
   must refuse a nested column.

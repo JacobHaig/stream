@@ -683,6 +683,12 @@ its own bound can be behind this `time` (ADR-0041).
 
 A row with weight `n > 1` appears `n` times (capped by `limit`).
 
+A cell is the JSON of its value. A decimal is a string of its exact
+digits. An array, struct or map value (ADR-0044) is a JSON array, a JSON
+object, or a JSON object of its entries. The column `type` of a nested
+column is its full type, such as `struct<sku:string,qty:int>` or
+`array<decimal(10,2)>`.
+
 ## Tags and diffs
 
 A **tag** names one version of a table. Clean-up (vacuum and log clean-up)
