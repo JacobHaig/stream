@@ -19,9 +19,8 @@ Three tracks share this roadmap: pipeline settings (sections 1 to 5), the
 features taken from peer projects (section 8) and the dashboard's
 information architecture (section 9).
 
-Waves 1 to 3 merged to `main` on 2026-12-19 and 2026-12-20, except
-quality checks, which is still in review. Wave 4 streams are listed with
-their branch; each opens its own PR.
+Waves 1 to 4 merged to `main` on 2026-12-19 and 2026-12-20. Every
+ADR they add is Proposed until the owner ratifies it.
 
 | Item | Status | Where |
 | --- | --- | --- |
@@ -48,12 +47,12 @@ their branch; each opens its own PR.
 | Linux test runs and tests against real S3, ADLS and Kafka services; checkpoint on SIGTERM (direction review blockers 3, 5; peer item 22) | On main | #29 |
 | Contract diff for readers, the announce rule, quality dimensions (peer item 20) | On main; ADR-0038 Proposed | #38 |
 | Hardening: one-off run tests, Delta copy replay (peer item 5), restart after a kill on the same machine, `server.shutdown_grace` | On main; ADR-0040 Proposed | #39 |
-| Quality checks: blocking and graded checks, a check library, checks-only re-run, failure view with compiled SQL (peer items 14, 17, 18, 23) | Wave 3, in review; ADR-0034 Proposed | `feat/quality-checks`, #35 |
-| Indirect change categories, `stream plan --explain` (peer item 10) | Wave 4; ADR-0035 | `feat/plan-explain` |
-| Tag and clean-up race, a per-write history limit, per-table maintenance (peer items 7, 8) | Wave 4; ADR-0036 | `feat/retention` |
-| AUTO CDC merge rules per column (peer item 15) | Wave 4; ADR-0037 | `feat/cdc-merge-rules` |
-| Run-as identity (Phase 3 item 4); secrets masked on disk; MCP settings dry run with the version; secret references in the editor | Wave 4; ADR-0039 | `feat/run-as` |
-| Watermarks from a table of another pipeline | Wave 4; ADR-0041 | `feat/cross-pipeline-watermarks` |
+| Quality checks: blocking and graded checks, a check library, checks-only re-run, failure view with compiled SQL (peer items 14, 17, 18, 23) | On main; ADR-0034 Proposed | #35 (squashed) |
+| Indirect change categories, `stream validate --explain` (peer item 10) | On main; ADR-0035 Proposed | #41 |
+| Tag and clean-up race, a per-write history limit, per-table maintenance (peer items 7, 8) | On main; ADR-0036 Proposed | #42 |
+| AUTO CDC merge rules per column (peer item 15) | On main; ADR-0037 Proposed | #36 |
+| Run-as identity (Phase 3 item 4); secrets masked on disk; MCP settings dry run with the version; secret references in the editor | On main; ADR-0039 Proposed | #37 |
+| Watermarks from a table of another pipeline | On main; ADR-0041 Proposed | #40 |
 | Compute on separate machines (Phase 4) | Open | M8, M9 |
 | Licence, module path, 1.0 scope, ratifying the Proposed ADRs (direction review blockers 4, 6, 8) | Owner decisions | |
 
