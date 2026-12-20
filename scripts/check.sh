@@ -3,9 +3,10 @@
 #
 # GitHub Actions only builds the code once a day (issue #1), so this is the
 # gate: formatting, vet, the short-name ratchet, the colour-contrast gate,
-# a build with no C code, approved connector modules, and every test with the
-# race detector. `make check` and the pre-push hook (.githooks/pre-push) run
-# it, and so does scripts/land.sh before it moves main.
+# a build with no C code, Windows and Linux cross-builds, approved connector
+# modules, and every test with the race detector. `make check` and the
+# pre-push hook (.githooks/pre-push) run it, and so does scripts/land.sh
+# before it moves main.
 #
 # Run it from anywhere in the repository. It checks the files on disk.
 set -euo pipefail
@@ -32,6 +33,15 @@ go run ./internal/tools/contrast -gate
 
 step "build with no C code"
 CGO_ENABLED=0 go build ./...
+
+step "Windows and Linux builds"
+# Cross-compile the code and vet it, tests included, for the other two
+# systems, so that code behind a build tag for one system still compiles.
+# This does not run anything: scripts/test-linux.sh runs the tests on
+# Linux, and README.md lists what a Windows test run needs.
+GOOS=windows GOARCH=amd64 go build ./...
+GOOS=windows GOARCH=amd64 go vet ./...
+GOOS=linux GOARCH=amd64 go vet ./...
 
 step "approved connector dependencies"
 bash scripts/check-modules.sh

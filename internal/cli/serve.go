@@ -40,9 +40,11 @@ Server
   /api/ and Prometheus metrics at /metrics.
 
 Stopping
-  SIGINT (Ctrl-C) or SIGTERM stops serve cleanly: running updates finish
-  or stop at a safe point and resume from their checkpoints next time. A
-  second Ctrl-C quits at once (that is safe too).
+  SIGINT (Ctrl-C) or SIGTERM stops serve cleanly: each running update
+  finishes the epoch it is in, saves it and starts no other, so the next
+  start has nothing to do again. An epoch that is not done within 10
+  seconds is cut, and the next start does it again. A second Ctrl-C quits
+  at once (that is safe too).
 
 Exit status: 0 after a clean stop, 1 on errors.`,
 		Flags: func(fs *flag.FlagSet) func(context.Context, *Env, []string) error {
@@ -114,7 +116,7 @@ func serve(ctx context.Context, env *Env, arg, addr string, verbose, capture boo
 		select {
 		case <-ctx.Done():
 			stop()
-			fmt.Fprintln(env.Stderr, "stream serve: stopping; running updates finish or stop at a safe point (press Ctrl-C again to quit at once)")
+			fmt.Fprintln(env.Stderr, "stream serve: stopping; running updates finish their epoch and save it (press Ctrl-C again to quit at once)")
 		case <-runDone:
 		}
 	}()
