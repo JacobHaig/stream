@@ -134,6 +134,7 @@ func (s *Server) handleTable(w http.ResponseWriter, r *http.Request) {
 	}
 
 	out.Maintenance = observe.MaintenanceOf(ctx, ti.Location, ti.Properties)
+	out.DeltaCopy = observe.DeltaCopyOf(ctx, ti.Location, ti.Properties)
 	out.Watermarks = watermarkViews(ctx, p, info, ti)
 
 	stats, commits, err := observe.TableSize(ctx, ti.Location)

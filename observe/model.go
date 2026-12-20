@@ -801,6 +801,9 @@ type Table struct {
 	// Maintenance is the history the table keeps and its maintenance
 	// tiers, from its properties, with the last run of each tier.
 	Maintenance TableMaintenance `json:"maintenance"`
+	// DeltaCopy is the table's Delta copy (delta.copy, ADR-0042) and what
+	// its latest commit holds; nil when the table has none.
+	DeltaCopy *TableDeltaCopy `json:"delta_copy,omitempty"`
 	// Watermark is the table's own watermark, as the newest commit of its
 	// writer records it; absent when that commit records none.
 	Watermark *TableWatermark `json:"watermark,omitempty"`
@@ -831,6 +834,31 @@ type TableMaintenance struct {
 	// Tiers holds every tier, in the order a run of several does them.
 	Tiers []MaintenanceTier `json:"tiers"`
 	// Error is a property value that cannot be read.
+	Error string `json:"error,omitempty"`
+}
+
+// TableDeltaCopy is a table's Delta copy: where it is, and the table
+// version its latest Delta commit holds.
+type TableDeltaCopy struct {
+	Location string `json:"location"`
+	// Weights is "rows" (a row of weight n is n rows) or "column" (the
+	// weight is in _weight).
+	Weights string `json:"weights"`
+	// Written is false while the copy has no commit yet: the table has
+	// not committed since the copy was turned on.
+	Written bool `json:"written"`
+	// DeltaVersion is the Delta version of the latest commit of the copy,
+	// and TableVersion and Epoch the table version and the epoch it holds.
+	DeltaVersion int64      `json:"delta_version"`
+	TableVersion int64      `json:"table_version"`
+	Epoch        uint64     `json:"epoch"`
+	Time         *time.Time `json:"time,omitempty"`
+	// Files, Rows and Bytes are the live data files of the copy, the
+	// Parquet rows in them and their size.
+	Files int   `json:"files"`
+	Rows  int64 `json:"rows"`
+	Bytes int64 `json:"bytes"`
+	// Error is a property value or a copy that cannot be read.
 	Error string `json:"error,omitempty"`
 }
 

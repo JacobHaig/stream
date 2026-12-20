@@ -1,0 +1,91 @@
+<!doctype html>
+<!-- Serve server/internal/ui and open /tests/delta-copy.html. -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Delta copy checks</title>
+<link rel="stylesheet" href="../app.css">
+<output id="result">Checking…</output>
+<main class="content"></main>
+<script type="module">
+// The Delta copy of a table page (ADR-0042): a table with a copy shows
+// where it is and the table version its latest Delta commit holds; a copy
+// with no commit yet says so; a copy that cannot be read shows the error;
+// a table without a copy says how to turn one on.
+const find = (selector, root = document) => root.querySelector(selector);
+const findAll = (selector, root = document) => [...root.querySelectorAll(selector)];
+function check(condition, message) { if (!condition) throw Error(message); }
+async function until(ready, what) {
+  const deadline = performance.now() + 5000;
+  while (!ready()) {
+    check(performance.now() < deadline, 'Timed out waiting for ' + (what || ready));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+const base = { pipeline: 'ingest', kind: 'streaming_table', schema: [], schema_history: [], operators: [], upstream: [], decisions: [], history: [], tags: [], key: [], versions: [], stats: { rows: 2, bytes: 10, files: 1, versions: 2 } };
+const details = {
+  '/api/tables/ingest/plain': { ...base, name: 'plain' },
+  '/api/tables/ingest/waiting': { ...base, name: 'waiting', delta_copy: { location: '/lake/waiting_delta', weights: 'column', written: false, delta_version: 0, table_version: 0, epoch: 0, files: 0, rows: 0, bytes: 0 } },
+  '/api/tables/ingest/broken': { ...base, name: 'broken', delta_copy: { location: '/lake/broken_delta', weights: 'rows', written: false, delta_version: 0, table_version: 0, epoch: 0, files: 0, rows: 0, bytes: 0, error: 'delta copy: the log entry 00000000000000000003.json is not written by stream' } },
+};
+
+async function run() {
+  window.EventSource = class extends EventTarget { close() {} };
+  const realFetch = window.fetch;
+  window.fetch = async (url, init = {}) => {
+    const [path] = String(url).split('?');
+    if (!path.startsWith('/api/')) return realFetch(url, init);
+    if (details[path]) return Response.json(details[path]);
+    if (path === '/api/tables/analytics/views_per_day') return realFetch('../fixtures/api/tables/analytics/views_per_day.json');
+    if (path.endsWith('/tags')) return Response.json([]);
+    return Response.json({ error: 'not found' }, { status: 404 });
+  };
+  const { mount } = await import('../js/pages/table.js');
+  const open = async (pipeline, table) => {
+    const page = await mount({ args: { pipeline, table }, query: new URLSearchParams('tab=overview'), setCrumbs() {}, setQuery() {} });
+    find('main').replaceChildren(page.el);
+    return page;
+  };
+  const cardOf = (title) => findAll('.card').find((card) => find('h2', card)?.textContent === title);
+  const factOf = (card, label) => findAll('.delta-copy-facts > div', card).find((fact) => find('dt', fact).textContent === label)?.querySelector('dd');
+
+  // A table with a copy names its location and the version it holds.
+  let page = await open('analytics', 'views_per_day');
+  await until(() => cardOf('Delta copy'), 'the views_per_day copy');
+  let copy = cardOf('Delta copy');
+  check(factOf(copy, 'Location').textContent.endsWith('/analytics/views_per_day_delta'), 'it shows the location: ' + factOf(copy, 'Location').textContent);
+  check(factOf(copy, 'Copied version').textContent === 'v18 · Delta version 11', 'it shows the copied version: ' + factOf(copy, 'Copied version').textContent);
+  check(find('[title]', factOf(copy, 'Copied'))?.title, 'the copy time has the full time as a title');
+  check(factOf(copy, 'Files').textContent.startsWith('4 files · 3,907 rows'), 'it shows the files and rows: ' + factOf(copy, 'Files').textContent);
+  check(factOf(copy, 'Weights').textContent.includes('weight n is n rows'), 'it says how weights reach the copy');
+  check(!find('.error-box', copy), 'a readable copy shows no error');
+  page.destroy();
+
+  // A copy with no commit yet says the next commit writes it.
+  page = await open('ingest', 'waiting');
+  await until(() => cardOf('Delta copy'), 'the waiting copy');
+  copy = cardOf('Delta copy');
+  check(factOf(copy, 'Copied version').textContent.startsWith('none yet'), 'a copy not written yet says so: ' + factOf(copy, 'Copied version').textContent);
+  check(!factOf(copy, 'Files'), 'it shows no files');
+  check(factOf(copy, 'Weights').textContent.includes('_weight'), 'column weights name the _weight column');
+  page.destroy();
+
+  // A copy that cannot be read shows why.
+  page = await open('ingest', 'broken');
+  await until(() => cardOf('Delta copy'), 'the broken copy');
+  const error = find('.error-box', cardOf('Delta copy'));
+  check(error && error.textContent.includes('not written by stream'), 'the error shows: ' + error?.textContent);
+  page.destroy();
+
+  // A table without a copy says how to turn one on.
+  page = await open('ingest', 'plain');
+  await until(() => cardOf('Delta copy'), 'the plain overview');
+  const off = find('.delta-copy-off', cardOf('Delta copy'));
+  check(off && off.textContent.includes("'delta.copy' = 'true'"), 'a table without a copy names the property: ' + off?.textContent);
+  check(!find('.delta-copy-facts', cardOf('Delta copy')), 'it shows no facts');
+  page.destroy();
+}
+
+run().then(() => { find('#result').textContent = 'Passed'; })
+  .catch((error) => { find('#result').textContent = error.message; throw error; });
+</script>
