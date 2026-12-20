@@ -21,6 +21,7 @@ import (
 	"github.com/uhstray-io/stream/budget"
 	"github.com/uhstray-io/stream/config"
 	"github.com/uhstray-io/stream/internal/catalog"
+	"github.com/uhstray-io/stream/internal/secrets"
 	"github.com/uhstray-io/stream/internal/sql/ast"
 	"github.com/uhstray-io/stream/internal/sql/parser"
 	"github.com/uhstray-io/stream/plan"
@@ -50,6 +51,10 @@ type Options struct {
 	// Configure, when set, is called on each pipeline before its SQL files
 	// are added, so Go code can add tables, functions and sources.
 	Configure func(*stream.Pipeline)
+	// Secrets resolve the {{secret:name}} references of the SQL, and mask
+	// their values in errors and in the definitions the engine stores.
+	// Nil: a secret reference is an error.
+	Secrets *secrets.Store
 }
 
 // Spec is one pipeline to load.
@@ -67,6 +72,9 @@ type Spec struct {
 	// Parameters are the values of the {{name}} references in the SQL
 	// (see Expand). {{pipeline.name}} is always set.
 	Parameters map[string]string
+	// ParameterTypes are the declared types of the parameters; a
+	// parameter with none is a string.
+	ParameterTypes map[string]config.ParameterType
 	// Compute names the compute pool the pipeline runs in. The loader does
 	// not use it; it is kept for the service that schedules the pipeline.
 	Compute string
@@ -140,17 +148,31 @@ func (pr *Project) Opener() storage.Opener { return pr.opener }
 // Pipeline (not P) to the engine, the scheduler or the server.
 type Pipeline struct {
 	Files []string // absolute, in order
-	Src   []string // the text of each file, with its parameters expanded
+	Src   []string // the text of each file, with its parameters bound
+	// Shown is the text of each file as Src has it, with each secret as
+	// <secret:name>: the text to show people.
+	Shown []string
 	// Parameters are the parameters the files refer to, each once, in
 	// the order of their first reference.
 	Parameters []string
-	// Values holds the value each name in Parameters was expanded with.
-	Values   map[string]string
+	// Values holds the value each name in Parameters was bound with, as
+	// text. A secret's value is not in it: a parameter that refers to a
+	// secret holds the reference.
+	Values map[string]string
+	// Literals holds what each name in Parameters stands for in the SQL:
+	// a literal of its type, such as 'us' or 10.50BD, or an identifier.
+	// A secret shows as <secret:name>.
+	Literals map[string]string
+	// Types holds the type of each name in Parameters.
+	Types map[string]config.ParameterType
+	// Secrets are the secrets the files use, by name, each once.
+	Secrets  []string
 	Tables   []string          // tables it defines, in order
 	At       map[string]string // SQL table -> "file.sql:line"
 	P        *stream.Pipeline
 	Defaults Defaults
 	name     string
+	store    *secrets.Store
 }
 
 // FromConfig loads the pipelines of a resolved config (see
@@ -196,7 +218,8 @@ func SpecOf(cfg *config.Config, declared *config.Pipeline, layers ...config.Over
 		return Spec{}, err
 	}
 	return Spec{Name: effective.Name, Files: effective.Files, Parallelism: effective.Parallelism,
-		Budget: effective.Budget, Lineage: effective.Lineage, Parameters: effective.Parameters, Compute: effective.Compute,
+		Budget: effective.Budget, Lineage: effective.Lineage, Parameters: effective.Parameters,
+		ParameterTypes: effective.ParameterTypes, Compute: effective.Compute,
 		Defaults: Defaults{RefreshPolicy: effective.RefreshPolicy, OnViolation: effective.Expectations.OnViolation,
 			SchemaEvolution: effective.SchemaEvolution, Ingestion: effective.Ingestion}}, nil
 }
@@ -220,7 +243,7 @@ func Load(o Options, specs []Spec) (*Project, error) {
 	owner := map[string]*Pipeline{} // table -> pipeline that defines it
 	changing := map[string]bool{}   // tables whose rows can be updated or deleted
 	for _, s := range specs {
-		sp := &Pipeline{name: s.Name, Files: s.Files, At: map[string]string{}, Defaults: s.Defaults}
+		sp := &Pipeline{name: s.Name, Files: s.Files, At: map[string]string{}, Defaults: s.Defaults, store: o.Secrets}
 		if byName[s.Name] {
 			errs = append(errs, fmt.Errorf("two pipelines are named %s", s.Name))
 			continue
@@ -231,6 +254,7 @@ func Load(o Options, specs []Spec) (*Project, error) {
 			values = map[string]string{}
 		}
 		values[PipelineNameParameter] = s.Name
+		bindings := Bindings{Values: values, Types: s.ParameterTypes, Secrets: o.Secrets}
 		for _, path := range sp.Files {
 			raw, err := os.ReadFile(path)
 			if err != nil {
@@ -242,18 +266,27 @@ func Load(o Options, specs []Spec) (*Project, error) {
 					sp.Parameters = append(sp.Parameters, name)
 				}
 			}
-			src, err := Expand(pr.rel(path), string(raw), values)
+			expanded, err := Expand(pr.rel(path), string(raw), bindings)
 			if err != nil {
 				errs = append(errs, err)
 				continue
 			}
+			src := expanded.SQL
 			sp.Src = append(sp.Src, src)
-			for _, name := range sp.Parameters {
-				if value, ok := values[name]; ok {
-					if sp.Values == nil {
-						sp.Values = map[string]string{}
-					}
-					sp.Values[name] = value
+			sp.Shown = append(sp.Shown, expanded.Shown)
+			for _, name := range expanded.Secrets {
+				if !slices.Contains(sp.Secrets, name) {
+					sp.Secrets = append(sp.Secrets, name)
+				}
+			}
+			for name, literal := range expanded.Literals {
+				if sp.Values == nil {
+					sp.Values, sp.Literals, sp.Types = map[string]string{}, map[string]string{}, map[string]config.ParameterType{}
+				}
+				sp.Values[name], sp.Literals[name] = values[name], literal
+				sp.Types[name] = config.TypeString
+				if declared := s.ParameterTypes[name]; declared != "" {
+					sp.Types[name] = declared
 				}
 			}
 			f, err := parser.ParseFile(pr.rel(path), src)
@@ -287,7 +320,7 @@ func Load(o Options, specs []Spec) (*Project, error) {
 		pr.Pipelines = append(pr.Pipelines, sp)
 	}
 	if len(errs) > 0 {
-		return nil, errors.Join(errs...)
+		return nil, redactErrors(o.Secrets, errs)
 	}
 
 	parallelism := map[string]int{}
@@ -389,8 +422,12 @@ func (pipeline *Pipeline) LineageCapture() (capture, declared bool) {
 func (sp *Pipeline) Plan() (*plan.Pipeline, error) {
 	pl, err := sp.P.Plan()
 	if err != nil || pl == nil {
+		if err != nil && !sp.store.Empty() {
+			err = redactErrors(sp.store, []error{err})
+		}
 		return pl, err
 	}
+	sp.redactDefinitions(pl)
 	d := sp.Defaults
 	violation, hasViolation := map[string]plan.Policy{"drop": plan.Drop, "fail": plan.Fail}[d.OnViolation]
 	for i, t := range pl.Tables {
@@ -496,4 +533,30 @@ func (pr *Project) rel(path string) string {
 		return filepath.ToSlash(r)
 	}
 	return path
+}
+
+// redactDefinitions masks the secrets in the definition text of each
+// table, which the engine stores in its checkpoints and the dashboard
+// shows (see plan.Pipeline.Mask).
+func (sp *Pipeline) redactDefinitions(pl *plan.Pipeline) {
+	if sp.store.Empty() || len(sp.Secrets) == 0 {
+		return
+	}
+	pl.Mask = sp.store.Redact
+}
+
+// redactErrors joins errs with every secret value masked. An error whose
+// text holds no secret is kept as it is.
+func redactErrors(store *secrets.Store, errs []error) error {
+	if store.Empty() {
+		return errors.Join(errs...)
+	}
+	out := make([]error, len(errs))
+	for i, err := range errs {
+		out[i] = err
+		if masked := store.Redact(err.Error()); masked != err.Error() {
+			out[i] = errors.New(masked)
+		}
+	}
+	return errors.Join(out...)
 }

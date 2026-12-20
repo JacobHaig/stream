@@ -66,6 +66,10 @@ func (cfg *Config) YAML() []byte {
 	if cfg.Freshness.Webhook != "" {
 		w(1, "webhook", quote(cfg.Freshness.Webhook))
 	}
+	if cfg.Secrets.File != "" {
+		section("secrets")
+		w(1, "file", quote(cfg.Secrets.File))
+	}
 	if len(cfg.Compute) > 0 {
 		section("compute")
 		for _, pool := range cfg.Compute {
@@ -121,10 +125,19 @@ func writeSettings(b *strings.Builder, indent int, s Settings) {
 	if s.Compute != "" {
 		fmt.Fprintf(b, "%scompute: %s\n", pad, s.Compute)
 	}
-	if len(s.Parameters) > 0 {
+	if names := parameterNames(s); len(names) > 0 {
 		fmt.Fprintf(b, "%sparameters:\n", pad)
-		for _, name := range slices.Sorted(maps.Keys(s.Parameters)) {
-			fmt.Fprintf(b, "%s  %s: %s\n", pad, name, quote(s.Parameters[name]))
+		for _, name := range names {
+			value, set := s.Parameters[name]
+			kind, typed := s.ParameterTypes[name]
+			switch {
+			case typed && set:
+				fmt.Fprintf(b, "%s  %s: { type: %s, default: %s }\n", pad, name, kind, quote(value))
+			case typed:
+				fmt.Fprintf(b, "%s  %s: { type: %s }\n", pad, name, kind)
+			default:
+				fmt.Fprintf(b, "%s  %s: %s\n", pad, name, quote(value))
+			}
 		}
 	}
 	fmt.Fprintf(b, "%strigger: %s\n", pad, trig)
@@ -231,4 +244,17 @@ func quote(s string) string {
 	}
 	b.WriteByte('"')
 	return strings.ReplaceAll(b.String(), "${", "$${")
+}
+
+// parameterNames returns the parameters that have a value or a declared
+// type, sorted.
+func parameterNames(settings Settings) []string {
+	names := slices.Collect(maps.Keys(settings.Parameters))
+	for name := range settings.ParameterTypes {
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
 }

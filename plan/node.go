@@ -368,4 +368,10 @@ type Pipeline struct {
 	Storage     string // default table location; a table is at Storage/Name
 	Parallelism int    // nodes run at once; 0 means GOMAXPROCS
 	Tables      []*Table
+	// Mask, when set, rewrites the definition text of each table before
+	// its fingerprint is computed. The SQL loader uses it to put
+	// <secret:name> in place of a secret's value, so the value is not in
+	// the text the engine stores and shows, and a new value of a secret
+	// is not a new definition.
+	Mask func(string) string
 }

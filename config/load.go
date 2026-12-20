@@ -106,6 +106,9 @@ func (cfg *Config) resolve(dir, file string, allowEmpty bool) error {
 	}
 	cfg.Storage = absLocation(root, cfg.Storage)
 	cfg.Checkpoints = absLocation(root, cfg.Checkpoints)
+	if cfg.Secrets.File != "" && !filepath.IsAbs(cfg.Secrets.File) {
+		cfg.Secrets.File = filepath.Join(root, cfg.Secrets.File)
+	}
 
 	if cfg.discover {
 		if err := cfg.discoverPipelines(allowEmpty); err != nil {

@@ -214,7 +214,7 @@ func (d *decoder) list(n *node, what string) []string {
 }
 
 func (d *decoder) config(n *node, c *Config) {
-	known := []string{"name", "storage", "checkpoints", "memory_limit", "s3", "server", "history", "log", "freshness", "compute", "defaults", "pipelines"}
+	known := []string{"name", "storage", "checkpoints", "memory_limit", "s3", "server", "history", "log", "freshness", "secrets", "compute", "defaults", "pipelines"}
 	// defaults is decoded first: pipelines inherit it wherever it is.
 	if n.kind == mapNode {
 		if v := n.get("defaults"); v != nil {
@@ -280,6 +280,10 @@ func (d *decoder) config(n *node, c *Config) {
 						}
 					}
 				}
+			})
+		case "secrets":
+			d.mapping(v, "secrets", []string{"file"}, func(key string, value *node) {
+				d.str(value, "secrets.file", &c.Secrets.File)
 			})
 		case "compute":
 			d.computePools(v, c)
@@ -374,40 +378,82 @@ func CheckPoolName(name string) error {
 	return nil
 }
 
-// parameters decodes a parameters mapping into out, adding to or
-// replacing the values it already holds.
-func (dec *decoder) parameters(block *node, what string, out *map[string]string) {
+// parameters decodes a parameters mapping into settings, adding to or
+// replacing the values and types it already holds. A parameter is written
+// in the short form, name: value, or in the long form, name: {type: int,
+// default: 10}. The short form keeps the type declared for the name
+// before (in the defaults), and is a string when there is none.
+func (dec *decoder) parameters(block *node, what string, settings *Settings) {
 	if block.null {
 		return
 	}
 	if block.kind != mapNode {
-		dec.errorf(block, "%s must be a mapping (name: value), not %s", what, block.describe())
+		dec.errorf(block, "%s must be a mapping (name: value, or name: {type: int, default: 10}), not %s", what, block.describe())
 		return
 	}
-	merged := maps.Clone(*out)
-	if merged == nil {
-		merged = map[string]string{}
+	values := maps.Clone(settings.Parameters)
+	if values == nil {
+		values = map[string]string{}
+	}
+	types := maps.Clone(settings.ParameterTypes)
+	if types == nil {
+		types = map[string]ParameterType{}
 	}
 	for i, key := range block.keys {
 		name, value := key.value, block.vals[i]
+		field := what + "." + name
 		if err := CheckParameterName(name); err != nil {
 			dec.errorf(key, "%s: %v", what, err)
 			continue
 		}
-		text := ""
-		if !value.null {
+		kind := types[name]
+		text, hasValue := "", true
+		valueNode, valueField := value, field
+		switch {
+		case value.kind == mapNode:
+			hasValue = false
+			dec.mapping(value, field, []string{"type", "default"}, func(entry string, given *node) {
+				switch entry {
+				case "type":
+					if typeText, present := dec.scalar(given, field+".type"); present {
+						parsed, err := ParseParameterType(typeText)
+						if err != nil {
+							dec.errorf(given, "%s.type: %v", field, err)
+							return
+						}
+						kind = parsed
+					}
+				case "default":
+					valueNode, valueField = given, field+".default"
+					if !given.null {
+						text, hasValue = dec.scalar(given, field+".default")
+					}
+				}
+			})
+			if value.get("type") == nil {
+				dec.errorf(value, "%s needs a type (types: %s)", field, strings.Join(ParameterTypes, ", "))
+				continue
+			}
+			types[name] = kind
+		case !value.null:
 			var present bool
-			if text, present = dec.scalar(value, what+"."+name); !present {
+			if text, present = dec.scalar(value, field); !present {
 				continue
 			}
 		}
-		if err := CheckParameterValue(text); err != nil {
-			dec.errorf(value, "%s.%s: %v", what, name, err)
+		if !hasValue {
+			// A declared parameter with no default: the saved settings or
+			// the run give its value. A default inherited from the
+			// defaults stays.
 			continue
 		}
-		merged[name] = text
+		if _, err := kind.Check(text); err != nil {
+			dec.errorf(valueNode, "%s: %v", valueField, err)
+			continue
+		}
+		values[name] = text
 	}
-	*out = merged
+	settings.Parameters, settings.ParameterTypes = values, types
 }
 
 // freshnessBlock decodes a pipeline's (or the defaults') freshness block.
@@ -701,7 +747,7 @@ func (d *decoder) setting(key string, v *node, what string, s *Settings) {
 			}
 		}
 	case "parameters":
-		d.parameters(v, what, &s.Parameters)
+		d.parameters(v, what, s)
 	case "trigger":
 		d.trigger(v, what, &s.Trigger)
 	case "parallelism":

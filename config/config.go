@@ -56,7 +56,11 @@
 //	defaults:                          # settings every pipeline inherits
 //	  compute: default                 # the compute pool the pipeline runs in
 //	  parameters:                      # values for {{name}} in the pipeline's SQL
-//	    region: us                     # a pipeline's own parameters add to these
+//	    region: us                     # the short form: a string
+//	    min_amount: { type: decimal, default: "10.50" }
+//	                                   # types: string, int, decimal, double, date,
+//	                                   # timestamp, bool, identifier
+//	    api_key: "{{secret:api_key}}"  # a secret reference, resolved at run time
 //	  trigger: { every: 10s }          # or on_arrival, continuous, manual,
 //	                                   # { on_arrival: 250ms, settle: 1s },
 //	                                   # { cron: "0 * * * *" },
@@ -95,6 +99,9 @@
 //	                                   # 'stream lineage TABLE --version N'. Versions
 //	                                   # already written cannot be given them later.
 //
+//	secrets:                           # where {{secret:name}} values come from
+//	  file: ./secrets.env              # name=value lines; STREAM_SECRET_<NAME> wins
+//
 //	freshness:                         # how the service checks declared bounds
 //	  check: 5s                        # how often the wall-clock checker runs
 //	  webhook: ${FRESHNESS_WEBHOOK:-}  # one POST per warn, breach or recovery
@@ -105,12 +112,18 @@
 //	    trigger: { every: 30s }        # and any other key of defaults
 //
 // A pipeline's SQL refers to a parameter as {{name}} (spaces inside the
-// braces are allowed): the value replaces the reference as text before
-// the SQL is parsed, so a string value is written in quotes,
-// WHERE region = '{{region}}'. References in comments are left alone,
-// \{{ writes a literal {{, and a reference to a parameter that is not
-// set is an error. {{pipeline.name}} is the pipeline's own name. See
-// package internal/sqlproject.
+// braces are allowed). Each value is checked against the parameter's type
+// and goes into the SQL as one literal of that type: WHERE region =
+// {{region}} compares with the string 'us', and amount > {{min_amount}}
+// with the DECIMAL 10.50. Only an identifier goes in as text, after it
+// passes the identifier grammar. Inside a quoted string the value is
+// part of the string, escaped, so read_files('{{landing}}/') still works.
+// References in comments are left alone, \{{ writes a literal {{, and a
+// reference to a parameter that is not set is an error.
+// {{pipeline.name}} is the pipeline's own name, a string. {{secret:name}}
+// is the value of a secret, read from STREAM_SECRET_<NAME> or the secrets
+// file when the pipeline is built, and masked wherever stream shows it.
+// See package internal/sqlproject and ADR-0027.
 //
 // A compute pool fills parallelism and ingestion.memory_bound for the
 // pipelines in it that do not set them, and limits how many of their
@@ -201,6 +214,7 @@ type Config struct {
 	History   History
 	Log       Log
 	Freshness FreshnessService
+	Secrets   Secrets
 	Defaults  Settings
 
 	// Compute are the named compute pools, in the file's order. The pool
@@ -284,6 +298,15 @@ type FreshnessService struct {
 	Webhook string
 }
 
+// Secrets says where the values of {{secret:name}} references come from,
+// besides the environment variables STREAM_SECRET_<NAME>, which win.
+type Secrets struct {
+	// File is a file of name=value lines, one secret per line, with #
+	// comments. A relative path is relative to the project folder. Empty:
+	// secrets come from the environment only.
+	File string
+}
+
 // Log configures the service's log.
 type Log struct {
 	Level  string // debug, info, warn or error. Default info.
@@ -347,9 +370,15 @@ type Settings struct {
 	// DefaultPool.
 	Compute string
 	// Parameters are the values of the {{name}} references in the
-	// pipeline's SQL. A pipeline's own parameters are added to the
-	// defaults' parameters key by key.
+	// pipeline's SQL, as text. A pipeline's own parameters are added to
+	// the defaults' parameters key by key. A value may be a secret
+	// reference, {{secret:name}}.
 	Parameters map[string]string
+	// ParameterTypes are the types the file declares for parameters, key
+	// by key as Parameters. A parameter with no declared type is a
+	// string. Each value is checked against its type, and goes into the
+	// SQL as one literal of that type.
+	ParameterTypes map[string]ParameterType
 	// Trigger says when the pipeline runs. Default: every 10s.
 	Trigger Trigger
 	// Parallelism is how many workers run the pipeline's operators. 0 means
@@ -414,6 +443,7 @@ type Ingestion struct {
 func (settings Settings) inherit() Settings {
 	settings.Budget = settings.Budget.Clone()
 	settings.Parameters = maps.Clone(settings.Parameters)
+	settings.ParameterTypes = maps.Clone(settings.ParameterTypes)
 	if count := settings.Ingestion.ChunkRetries; count != nil {
 		settings.Ingestion.ChunkRetries = new(*count)
 	}

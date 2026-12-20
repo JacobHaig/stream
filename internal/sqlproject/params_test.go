@@ -4,13 +4,23 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/uhstray-io/stream/config"
 )
+
+// expandText expands src with values (rows is an int) and returns the
+// text that runs.
+func expandText(src string, values map[string]string) (string, error) {
+	expanded, err := Expand("f.sql", src, Bindings{Values: values, Types: map[string]config.ParameterType{"rows": config.TypeInt}})
+	return expanded.SQL, err
+}
 
 func TestExpand(t *testing.T) {
 	values := map[string]string{"region": "eu", "rows": "10", "pipeline.name": "shop"}
 	for _, testCase := range []struct{ name, src, want string }{
 		{"plain", "SELECT {{rows}}", "SELECT 10"},
 		{"spaces", "SELECT {{ rows }}", "SELECT 10"},
+		{"a string outside quotes", "WHERE r = {{region}}", "WHERE r = 'eu'"},
 		{"in a string", "WHERE r = '{{region}}'", "WHERE r = 'eu'"},
 		{"in a quoted name", `SELECT "{{region}}_x"`, `SELECT "eu_x"`},
 		{"line comment", "-- {{nowhere}}\nSELECT {{rows}}", "-- {{nowhere}}\nSELECT 10"},
@@ -20,7 +30,7 @@ func TestExpand(t *testing.T) {
 		{"built in", "SELECT '{{pipeline.name}}'", "SELECT 'shop'"},
 		{"doubled quote", "SELECT 'it''s {{region}}'", "SELECT 'it''s eu'"},
 	} {
-		got, err := Expand("f.sql", testCase.src, values)
+		got, err := expandText(testCase.src, values)
 		if err != nil || got != testCase.want {
 			t.Errorf("%s: Expand(%q) = %q, %v; want %q", testCase.name, testCase.src, got, err, testCase.want)
 		}
@@ -34,12 +44,12 @@ func TestExpandErrors(t *testing.T) {
 		{"SELECT {{}}", "names no parameter"},
 		{"SELECT {{a b}}", "must start with a letter"},
 	} {
-		_, err := Expand("f.sql", testCase.src, map[string]string{})
+		_, err := expandText(testCase.src, map[string]string{})
 		if err == nil || !strings.Contains(err.Error(), testCase.want) {
 			t.Errorf("Expand(%q): %v, want %q", testCase.src, err, testCase.want)
 		}
 	}
-	_, err := Expand("f.sql", "SELECT {{a}}, {{b}}", map[string]string{})
+	_, err := expandText("SELECT {{a}}, {{b}}", map[string]string{})
 	if err == nil || !strings.Contains(err.Error(), "{{a}}") || !strings.Contains(err.Error(), "{{b}}") {
 		t.Errorf("every missing parameter is reported: %v", err)
 	}
@@ -62,17 +72,18 @@ func TestExpandReadsStringsAsTheLexer(t *testing.T) {
 		{"escaped double quote", `SELECT "a\" -- {{region}}"`, `SELECT "a\" -- eu"`},
 		{"escaped backslash", `SELECT '\\' -- {{region}}`, `SELECT '\\' -- {{region}}`},
 		{"raw string", `SELECT r'\' -- {{region}}`, `SELECT r'\' -- {{region}}`},
-		{"a name that ends in r", `SELECT bar'\'' {{region}}'`, `SELECT bar'\'' eu'`},
+		// bar is a name, '\'' a string and {{region}} is outside it.
+		{"a name that ends in r", `SELECT bar'\'' {{region}}'`, `SELECT bar'\'' 'eu' '`},
 		{"nested comment", "/* a /* b */ {{region}} */ SELECT 1", "/* a /* b */ {{region}} */ SELECT 1"},
 		{"escaped line break", "SELECT 'a\\\n{{region}}'", "SELECT 'a\\\neu'"},
 	} {
-		got, err := Expand("f.sql", testCase.src, values)
+		got, err := expandText(testCase.src, values)
 		if err != nil || got != testCase.want {
 			t.Errorf("%s: Expand(%q) = %q, %v; want %q", testCase.name, testCase.src, got, err, testCase.want)
 		}
 	}
 	// The line of an error counts a line break inside an escape.
-	_, err := Expand("f.sql", "SELECT 'a\\\nb', {{missing}}", values)
+	_, err := expandText("SELECT 'a\\\nb', {{missing}}", values)
 	if err == nil || !strings.Contains(err.Error(), "f.sql:2:5:") {
 		t.Errorf("error after an escaped line break: %v", err)
 	}

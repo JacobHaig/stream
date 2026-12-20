@@ -40,9 +40,10 @@ func CheckParameterName(name string) error {
 	return nil
 }
 
-// CheckParameterValue checks a parameter value. A value replaces its
-// reference as text, so a line break in it would move every SQL error
-// below it to the wrong line; such values are refused.
+// CheckParameterValue checks what every parameter value must be,
+// whatever its type: one line with no NUL byte. A string with a line break
+// would still be a safe literal, but it would move every SQL error below
+// it to the wrong line; such values are refused.
 func CheckParameterValue(value string) error {
 	if strings.ContainsAny(value, "\r\n\x00") {
 		return errors.New("a parameter value cannot hold a line break or a NUL byte")
@@ -314,6 +315,9 @@ func (cfg *Config) Effective(pipeline *Pipeline, layers ...Overrides) (*Pipeline
 			return nil, fmt.Errorf("pipeline %s: %w", pipeline.Name, err)
 		}
 		layer.apply(&out.Settings)
+	}
+	if err := CheckParameterValues(out.Parameters, out.ParameterTypes); err != nil {
+		return nil, fmt.Errorf("pipeline %s: %w", pipeline.Name, err)
 	}
 	pool := cfg.Pool(out.Compute)
 	if pool == nil {

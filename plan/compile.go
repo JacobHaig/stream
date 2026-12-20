@@ -664,6 +664,9 @@ func (c *compiler) table(ts *tableState) error {
 		ts.info.Properties = maps.Clone(t.Properties)
 	}
 	ts.info.Definition = definition(t)
+	if c.p.Mask != nil {
+		ts.info.Definition = c.p.Mask(ts.info.Definition)
+	}
 	ts.info.Fingerprint = c.fingerprint(ts)
 	ts.info.Lineage = tableLineage(c.p.Name, ts.info, root)
 	return nil
