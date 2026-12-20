@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"os"
@@ -48,6 +49,9 @@ type Store struct {
 	values map[string]entry
 	// replacer masks every value; nil when there are none.
 	replacer *strings.Replacer
+	// placeholders makes Value give a placeholder for a secret that is
+	// not set, instead of an error.
+	placeholders bool
 }
 
 type entry struct {
@@ -161,6 +165,9 @@ func (store *Store) Value(name string) (string, error) {
 	store.lock.RLock()
 	item, found := store.values[strings.ToUpper(name)]
 	store.lock.RUnlock()
+	if !found && store.placeholders {
+		return Placeholder(name), nil
+	}
 	if !found {
 		return "", fmt.Errorf("{{secret:%s}}: %w: set the environment variable %s%s or add it to the secrets file named in stream.yaml (secrets: {file: ...})",
 			name, ErrNotSet, EnvPrefix, strings.ToUpper(name))
@@ -169,6 +176,57 @@ func (store *Store) Value(name string) (string, error) {
 		return "", fmt.Errorf("{{secret:%s}}: the value is shorter than %d characters; stream masks secrets by their text and cannot mask one this short", name, MinLength)
 	}
 	return item.value, nil
+}
+
+// Placeholder is the text a secret that is not set stands for in a store
+// made with WithPlaceholders.
+func Placeholder(name string) string { return "<secret:" + name + ">" }
+
+// WithPlaceholders returns a store with the same secrets that gives
+// Placeholder(name) for a secret that is not set, instead of an error.
+// `stream validate` and `stream render` use it, so that they work where
+// the secrets are not set, such as a build machine.
+func (store *Store) WithPlaceholders() *Store {
+	out := &Store{values: map[string]entry{}, placeholders: true}
+	if store != nil {
+		store.lock.RLock()
+		maps.Copy(out.values, store.values)
+		out.replacer = store.replacer
+		store.lock.RUnlock()
+	}
+	return out
+}
+
+// Has reports whether the secret name is set.
+func (store *Store) Has(name string) bool {
+	if store == nil {
+		return false
+	}
+	store.lock.RLock()
+	defer store.lock.RUnlock()
+	_, found := store.values[strings.ToUpper(name)]
+	return found
+}
+
+// Writer returns a writer that masks every secret value in what goes
+// through it, one write at a time: the CLI writes each line in one write.
+func (store *Store) Writer(out io.Writer) io.Writer {
+	if store.Empty() {
+		return out
+	}
+	return &maskingWriter{out: out, store: store}
+}
+
+type maskingWriter struct {
+	out   io.Writer
+	store *Store
+}
+
+func (masking *maskingWriter) Write(data []byte) (int, error) {
+	if _, err := masking.out.Write(masking.store.RedactBytes(data)); err != nil {
+		return 0, err
+	}
+	return len(data), nil
 }
 
 // Match returns the name of the secret whose value is value, if there is

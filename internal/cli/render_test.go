@@ -9,23 +9,24 @@ import (
 )
 
 const renderQuery = "-- keeps rows over {{smallest}}\n" +
-	"CREATE STREAMING TABLE picked AS SELECT *, '{{pipeline.name}}' AS source FROM STREAM read_files('landing/', format => 'json')\n" +
-	"WHERE id > {{smallest}} AND region = '{{region}}';\n"
+	"CREATE STREAMING TABLE picked AS SELECT *, '{{pipeline.name}}' AS source, {{token}} AS token FROM STREAM read_files('landing/', format => 'json')\n" +
+	"WHERE id > {{smallest}} AND region = {{region}} AND who <> {{secret:render_key}};\n"
 
-// render prints each file with its parameters filled in from stream.yaml,
-// the saved settings and --param, last one winning, and leaves comments
-// alone.
+// render prints each file with its parameters bound to literals of their
+// types from stream.yaml, the saved settings and --param, last one
+// winning, masks secrets, and leaves comments alone.
 func TestRender(t *testing.T) {
-	dir := settingsProject(t, "defaults: { parameters: { region: us } }\n"+
-		"pipelines: [{ name: picked, sql: picked, parameters: { smallest: \"10\" } }]\n",
+	t.Setenv("STREAM_SECRET_RENDER_KEY", "render-key-value")
+	dir := settingsProject(t, "defaults: { parameters: { region: \"O'Neil\", token: \"{{secret:unset_here}}\" } }\n"+
+		"pipelines: [{ name: picked, sql: picked, parameters: { smallest: { type: int, default: 10 } } }]\n",
 		map[string]string{"picked": renderQuery})
 
 	out := runCLI(t, "render", dir)
 	for _, want := range []string{
-		"-- pipeline picked: picked/picked.sql (pipeline.name=picked, region=us, smallest=10)",
+		"-- pipeline picked: picked/picked.sql (pipeline.name='picked', region='O''Neil', smallest=10, token=<secret:unset_here>)",
 		"-- keeps rows over {{smallest}}",
-		"'picked' AS source",
-		"WHERE id > 10 AND region = 'us';",
+		"'picked' AS source, <secret:unset_here> AS token",
+		"WHERE id > 10 AND region = 'O''Neil' AND who <> <secret:render_key>;",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("render output lacks %q:\n%s", want, out)
@@ -45,6 +46,14 @@ func TestRender(t *testing.T) {
 	if len(files) != 1 || files[0].Parameters["smallest"] != "30" || !strings.Contains(files[0].SQL, "WHERE id > 30 AND") {
 		t.Errorf("render --json --param smallest=30: %+v", files)
 	}
+	if strings.Contains(out, "render-key-value") {
+		t.Errorf("render shows a secret:\n%s", out)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := Main(t.Context(), []string{"render", dir, "--param", "smallest=ten"}, &stdout, &stderr); code != 1 ||
+		!strings.Contains(stderr.String(), `"ten" is not an int`) {
+		t.Errorf("render with a value that is not an int exited %d, stderr:\n%s", code, &stderr)
+	}
 }
 
 func TestRenderErrors(t *testing.T) {
@@ -55,7 +64,7 @@ func TestRenderErrors(t *testing.T) {
 		t.Errorf("render with unset parameters exited %d, stderr:\n%s", code, &stderr)
 	}
 	stderr.Reset()
-	if code := Main(t.Context(), []string{"render", dir, "--param", "smallest=1", "--param", "region=eu", "--pipeline", "other"},
+	if code := Main(t.Context(), []string{"render", dir, "--param", "smallest=1", "--param", "region=eu", "--param", "token=t", "--pipeline", "other"},
 		&stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), `no pipeline is named "other"`) {
 		t.Errorf("render of an unknown pipeline exited %d, stderr:\n%s", code, &stderr)
 	}

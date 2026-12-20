@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/uhstray-io/stream/internal/secrets"
 	"regexp"
 	"slices"
 	"strings"
@@ -19,6 +20,9 @@ const redacted = "<redacted>"
 // with, the secrets of stream.yaml).
 type redactor struct {
 	literals []string
+	// vault holds the values of the {{secret:name}} references, from the
+	// environment and the secrets file; each shows as <secret:name>.
+	vault *secrets.Store
 }
 
 // addLiteral makes the redactor replace every occurrence of a secret
@@ -69,7 +73,7 @@ var secretQueryName = []string{"sig", "x_amz_signature", "x_amz_credential", "x_
 
 // text redacts free text: one value, a line of a log, a YAML file.
 func (redact *redactor) text(input string) string {
-	out := input
+	out := redact.vault.Redact(input)
 	for _, secret := range redact.literals {
 		out = strings.ReplaceAll(out, secret, redacted)
 	}

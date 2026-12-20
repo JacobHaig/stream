@@ -326,7 +326,7 @@ func TestConfigParametersApply(t *testing.T) {
 	bothCommands(t, func(t *testing.T, update func(dir, table string, rows int)) {
 		dir := settingsProject(t, `defaults:
   trigger: { every: 50ms }
-  parameters: { folder: elsewhere, smallest: "100" }
+  parameters: { folder: elsewhere, smallest: { type: int, default: 100 } }
 pipelines: [{ name: picked, sql: picked, parameters: { folder: landing } }]
 `, map[string]string{"picked": "-- reads {{folder}}, keeps ids over {{smallest}}\n" +
 			"CREATE STREAMING TABLE picked AS SELECT * FROM STREAM read_files('{{ folder }}/', format => 'json') WHERE id > {{smallest}};\n"})
@@ -341,7 +341,7 @@ pipelines: [{ name: picked, sql: picked, parameters: { folder: landing } }]
 // --param sets a parameter for one `stream run`, over stream.yaml; a
 // reference to a parameter nobody set is an error that names its place.
 func TestRunParamFlag(t *testing.T) {
-	dir := settingsProject(t, "pipelines: [{ name: picked, sql: picked, parameters: { smallest: \"100\" } }]\n",
+	dir := settingsProject(t, "pipelines: [{ name: picked, sql: picked, parameters: { smallest: { type: int, default: 100 } } }]\n",
 		map[string]string{"picked": "CREATE STREAMING TABLE picked AS SELECT * FROM STREAM read_files('landing/', format => 'json') WHERE id > {{smallest}};\n"})
 	land(t, dir, "1.json", `{"id":1}`, `{"id":200}`, `{"id":300}`)
 	var stdout, stderr syncBuffer
@@ -424,6 +424,7 @@ func TestEverySettingIsCovered(t *testing.T) {
 		"Lineage",         // TestRunTakesCaptureFromTheConfig, server.TestLineageCaptureFromConfig
 		"Compute",         // TestConfigComputeApplies
 		"Parameters",      // TestConfigParametersApply, TestRunParamFlag
+		"ParameterTypes",  // TestConfigParametersApply (an int), TestRunParamFlag
 	}
 	for _, field := range reflect.VisibleFields(reflect.TypeFor[config.Settings]()) {
 		if !slices.Contains(covered, field.Name) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/uhstray-io/stream/internal/secrets"
 	"io"
 	"path/filepath"
 	"slices"
@@ -176,6 +177,7 @@ func validate(ctx context.Context, env *Env, dir string, opts validateOptions) e
 	if err != nil {
 		return err
 	}
+	opts.placeholders = true
 	pr, err := loadProjectConfig(dir, opts.loadOptions)
 	if err != nil {
 		if opts.asJSON {
@@ -185,6 +187,7 @@ func validate(ctx context.Context, env *Env, dir string, opts validateOptions) e
 		}
 		return failed
 	}
+	env = pr.masked(env)
 	if pr.opener != nil {
 		ctx = storage.WithOpener(ctx, pr.opener)
 	}
@@ -206,7 +209,7 @@ func validate(ctx context.Context, env *Env, dir string, opts validateOptions) e
 		rep.Errors = append(rep.Errors, savedErrs...)
 		rep.OK = false
 	}
-	warnings := append(freshWarnings, stateWarnings(rep)...)
+	warnings := append(append(freshWarnings, stateWarnings(rep)...), secretWarnings(pr)...)
 	rep.Warnings = sortedWarnings(append(warnings, savedWarnings...))
 	if opts.asJSON {
 		if err := writeJSON(env.Stdout, rep); err != nil {
@@ -664,4 +667,23 @@ func orNone(s string) string {
 		return "(none)"
 	}
 	return s
+}
+
+// secretWarnings names the secrets the SQL uses that are not set where
+// validate runs. Validate checks the SQL with a placeholder for them; a run
+// needs them.
+func secretWarnings(pr *project) []string {
+	var warnings []string
+	for _, pipeline := range pr.pipelines {
+		if pipeline.p == nil {
+			continue
+		}
+		for _, name := range pipeline.p.Secrets {
+			if !pr.secrets.Has(name) {
+				warnings = append(warnings, fmt.Sprintf("pipeline %s: the secret %s is not set here (%s%s or the secrets file); it was checked with a placeholder, and a run needs it",
+					pipeline.name, name, secrets.EnvPrefix, strings.ToUpper(name)))
+			}
+		}
+	}
+	return warnings
 }

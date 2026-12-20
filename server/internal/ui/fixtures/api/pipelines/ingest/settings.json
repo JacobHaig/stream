@@ -26,6 +26,7 @@
    "chunk_retries": null
   },
   "parameters": {
+   "api_token": "{{secret:api_token}}",
    "region": "eu",
    "since_days": "7"
   }
@@ -51,6 +52,7 @@
    "chunk_retries": null
   },
   "parameters": {
+   "api_token": "{{secret:api_token}}",
    "region": "eu",
    "since_days": "30"
   }
@@ -71,7 +73,17 @@
  },
  "parameters": [
   {
+   "name": "api_token",
+   "type": "string",
+   "value": "{{secret:api_token}}",
+   "secret": "api_token",
+   "file": "{{secret:api_token}}",
+   "source": "stream.yaml",
+   "referenced": true
+  },
+  {
    "name": "region",
+   "type": "string",
    "value": "eu",
    "file": "eu",
    "source": "stream.yaml",
@@ -79,6 +91,7 @@
   },
   {
    "name": "since_days",
+   "type": "int",
    "value": "30",
    "file": "7",
    "source": "saved",
@@ -152,6 +165,16 @@
    "cron",
    "continuous",
    "manual"
+  ],
+  "parameter_type": [
+   "string",
+   "int",
+   "decimal",
+   "double",
+   "date",
+   "timestamp",
+   "bool",
+   "identifier"
   ]
  },
  "updated_at": "2026-12-07T15:12:04.000Z",

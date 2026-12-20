@@ -28,7 +28,7 @@ pipelines:
     sql: shop
     compute: small
     trigger: { every: 50ms }
-    parameters: { min_amount: "10", region: us }
+    parameters: { min_amount: { type: int, default: 10 }, region: us }
 `
 
 const settingsCommandSQL = "CREATE STREAMING TABLE orders AS SELECT * FROM STREAM read_files('landing/', format => 'json') WHERE amount > {{min_amount}};\n"
@@ -79,8 +79,8 @@ func TestSettingsFromFiles(t *testing.T) {
 		regexp.MustCompile(`compute\s+large\s+saved\s+small`),
 		regexp.MustCompile(`parallelism\s+4\s+compute\s+2`),
 		regexp.MustCompile(`ingestion.mode\s+permissive\s+saved`),
-		regexp.MustCompile(`parameters.min_amount\s+100\s+saved\s+10`),
-		regexp.MustCompile(`parameters.region \(unused\)\s+us\s+stream.yaml`),
+		regexp.MustCompile(`parameters.min_amount \(int\)\s+100\s+saved\s+10`),
+		regexp.MustCompile(`parameters.region \(string\) \(unused\)\s+us\s+stream.yaml`),
 	} {
 		if !want.MatchString(out) {
 			t.Errorf("show has no line like %s:\n%s", want, out)
@@ -126,7 +126,7 @@ func TestSettingsExportRoundTrip(t *testing.T) {
 	saveSettings(t, dir, "shop", `{"trigger":{"kind":"cron","cron":"0 6 * * *","timezone":"Europe/Paris"},"compute":"large",`+
 		`"parallelism":3,"refresh_policy":"new_data_only","schema_evolution":"rescue","on_violation":"drop","lineage_capture":true,`+
 		`"ingestion":{"mode":"permissive","skip_mode":"file","chunk_retries":5,"schema_policy":"evolve","memory_bound":"256MiB"},`+
-		`"parameters":{"min_amount":"it's \"${odd}\""}}`)
+		`"parameters":{"min_amount":"25","region":"it's \"${odd}\""}}`)
 	code, exported, errText := runCommand(t, "settings", "export", "shop")
 	if code != 0 {
 		t.Fatalf("export: exit %d\n%s%s", code, exported, errText)
@@ -321,7 +321,7 @@ func TestSettingsAgainstServer(t *testing.T) {
 		t.Errorf("diff: exit %d\n%s", code, out)
 	}
 	code, out, _ = settings("export", "shop")
-	if code != 0 || !strings.Contains(out, "trigger: { every: 1h }") || !strings.Contains(out, `min_amount: "100"`) {
+	if code != 0 || !strings.Contains(out, "trigger: { every: 1h }") || !strings.Contains(out, `min_amount: { type: int, default: "100" }`) {
 		t.Errorf("export: exit %d\n%s", code, out)
 	}
 	// The files tell the same story as the server.

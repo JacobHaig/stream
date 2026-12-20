@@ -69,6 +69,7 @@
  "parameters": [
   {
    "name": "min_views",
+   "type": "int",
    "value": "5",
    "file": "1",
    "source": "saved",
@@ -136,6 +137,16 @@
    "cron",
    "continuous",
    "manual"
+  ],
+  "parameter_type": [
+   "string",
+   "int",
+   "decimal",
+   "double",
+   "date",
+   "timestamp",
+   "bool",
+   "identifier"
   ]
  },
  "updated_at": "2026-12-07T15:41:55.000Z",

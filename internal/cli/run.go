@@ -151,6 +151,9 @@ func run(ctx context.Context, env *Env, dir string, o *runOptions) error {
 		printErrors(env, env.Stderr, splitErrors(err))
 		return failed
 	}
+	// Whatever the run prints (its summary, the log, an error) masks the
+	// secrets the SQL uses.
+	env = pr.masked(env)
 	refresh, err := refreshSet(pr, o.refresh)
 	if err != nil {
 		return &ExitError{Code: 2, Err: err}

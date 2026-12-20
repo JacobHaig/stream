@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/uhstray-io/stream/internal/secrets"
 	"io"
 	"net/http"
 	"net/url"
@@ -171,7 +172,8 @@ func supportBundle(ctx context.Context, env *Env, options *bundleOptions) error 
 	collected := &bundle{files: map[string][]byte{}, redact: &redactor{}, manifest: bundleManifest{
 		CreatedAt: now, StreamVersion: version(), SQL: !options.noSQL, Graph: !options.noGraph, Files: []bundleEntry{}, LeftOut: []string{},
 		Redaction: "values of secret keys, URL user info, credentials in URL queries and connection strings, bearer tokens, " +
-			"AWS key ids, the token used, and the secrets of stream.yaml are replaced with " + redacted}}
+			"AWS key ids, the token used, and the secrets of stream.yaml are replaced with " + redacted +
+			"; the values of {{secret:name}} references with <secret:name>"}}
 	collected.redact.addLiteral(options.server.token)
 	collected.redact.addLiteral(os.Getenv(config.AuthTokenEnv))
 	collected.drop = func(key string, value any) bool {
@@ -261,6 +263,11 @@ func collectProject(collected *bundle, project string, options *bundleOptions) {
 	collected.redact.addLiteral(cfg.S3.AccessKeyID)
 	for _, named := range cfg.Server.Tokens {
 		collected.redact.addLiteral(string(named.Token))
+	}
+	if vault, err := secrets.FromEnvironment(cfg.Secrets.File); err == nil {
+		collected.redact.vault = vault
+	} else {
+		collected.leaveOut("the values of {{secret:name}}", err)
 	}
 	for _, pipeline := range cfg.Pipelines {
 		for name, value := range pipeline.Parameters {

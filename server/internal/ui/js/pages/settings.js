@@ -30,6 +30,55 @@ const TRIGGER_HELP = {
 
 const TRIGGER_DEFAULTS = { every: { every: '30s' }, on_arrival: {}, cron: { cron: '@hourly' }, continuous: {}, manual: {} };
 
+// What a value of each parameter type looks like, for the input's
+// placeholder.
+const TYPE_EXAMPLE = {
+  string: 'any text', int: '42', decimal: '10.50', double: '0.25', date: '2026-12-31',
+  timestamp: '2026-12-31 23:59:00', bool: 'true or false', identifier: 'schema.table',
+};
+
+const RESERVED = new Set(['ALL', 'AND', 'AS', 'BETWEEN', 'BY', 'CASE', 'CAST', 'CREATE', 'CROSS', 'DISTINCT', 'ELSE', 'END', 'EXCEPT',
+  'FALSE', 'FROM', 'FULL', 'GROUP', 'HAVING', 'ILIKE', 'IN', 'INNER', 'INTERSECT', 'IS', 'JOIN', 'LEFT', 'LIKE', 'LIMIT', 'NATURAL',
+  'NOT', 'NULL', 'ON', 'OR', 'ORDER', 'OUTER', 'RIGHT', 'SELECT', 'THEN', 'TRUE', 'UNION', 'USING', 'WHEN', 'WHERE', 'WITH']);
+
+const SECRET_REFERENCE = /^\s*\{\{\s*secret:\s*[A-Za-z_][A-Za-z0-9_]*\s*\}\}\s*$/;
+
+// checkValue says why a value does not fit a parameter's type, or returns
+// ''. The server checks again; this only says it sooner.
+export function checkValue(type, value) {
+  const text = String(value ?? '');
+  if (/[\r\n\0]/.test(text)) return 'A value cannot hold a line break.';
+  if (SECRET_REFERENCE.test(text)) return type === 'string' || !type ? '' : 'Only a string parameter can refer to a secret.';
+  const trimmed = text.trim();
+  switch (type) {
+    case 'int': {
+      if (!/^[+-]?\d+$/.test(trimmed)) return 'Want a whole number, such as 42 or -7.';
+      const number = BigInt(trimmed.replace(/^\+/, ''));
+      return number > 9223372036854775807n || number < -9223372036854775808n ? 'The number does not fit in 64 bits.' : '';
+    }
+    case 'decimal':
+      if (!/^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(trimmed)) return 'Want a number such as 10.50 or -3, with no exponent.';
+      return trimmed.replace(/[^0-9]/g, '').replace(/^0+/, '').length > 38 ? 'A decimal has at most 38 digits.' : '';
+    case 'double':
+      return /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(trimmed) && Number.isFinite(Number(trimmed)) ? '' : 'Want a number such as 0.25 or 1e-3.';
+    case 'date': {
+      const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+      if (!match) return 'Want a date as YYYY-MM-DD, such as 2026-12-31.';
+      const day = new Date(Date.UTC(+match[1], +match[2] - 1, +match[3]));
+      return day.getUTCMonth() === +match[2] - 1 && day.getUTCDate() === +match[3] ? '' : 'That day is not in the calendar.';
+    }
+    case 'timestamp':
+      return /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})?)?$/.test(trimmed) ? '' : 'Want a timestamp such as 2026-12-31 23:59:00 or 2026-12-31T23:59:00Z.';
+    case 'bool':
+      return /^(true|false)$/i.test(trimmed) ? '' : 'Want true or false.';
+    case 'identifier':
+      if (!/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(trimmed)) return 'Want a name such as orders or sales.orders: letters, digits and _, joined by dots.';
+      return trimmed.split('.').some((part) => RESERVED.has(part.toUpperCase())) ? 'A reserved word of the SQL cannot be a name.' : '';
+    default:
+      return '';
+  }
+}
+
 const clone = (value) => (value == null ? value : JSON.parse(JSON.stringify(value)));
 const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
@@ -228,12 +277,25 @@ export async function mount(ctx) {
       paint();
     };
     const rows = parameters.map((key) => ({ key, item: info[key] }));
+    const typeOf = (key) => (info[key] && info[key].type) || 'string';
+    const valueInput = (key) => {
+      const item = info[key];
+      const current = draftParams[key] ?? fileParams[key] ?? '';
+      const problem = key in draftParams ? checkValue(typeOf(key), draftParams[key]) : '';
+      const missing = view.missing.includes(key) && !(key in draftParams);
+      const message = h('div', { class: 'sub field-error', id: 'param-error-' + key, role: problem ? 'alert' : null }, problem);
+      const input = h('input', { class: ['input', 'mono', (missing || problem) && 'invalid'], value: current,
+        placeholder: key in fileParams ? '' : TYPE_EXAMPLE[typeOf(key)] || 'no value',
+        inputmode: ['int', 'decimal', 'double'].includes(typeOf(key)) ? 'decimal' : null,
+        'aria-label': `Value of ${key} (${typeOf(key)})`, 'aria-invalid': problem ? 'true' : null,
+        'aria-describedby': 'param-error-' + key, onchange: (event) => setParam(key, event.target.value) });
+      return h('div', null, input, item && item.secret ? h('div', { class: 'sub muted' }, `the value of the secret ${item.secret}; it never shows here`) : null, message);
+    };
     const cols = [
       { label: 'Name', render: ({ key, item }) => h('div', null, h('div', { class: 'name mono' }, `{{${key}}}`),
         item && !item.referenced ? h('div', { class: 'sub muted' }, 'not used by the SQL') : null) },
-      { label: 'Value', wide: true, render: ({ key }) => h('input', { class: ['input', 'mono', view.missing.includes(key) && !(key in draftParams) && 'invalid'],
-        value: draftParams[key] ?? fileParams[key] ?? '', placeholder: key in fileParams ? '' : 'no value',
-        'aria-label': 'Value of ' + key, onchange: (event) => setParam(key, event.target.value) }) },
+      { label: 'Type', render: ({ key }) => h('span', { class: 'mono' }, typeOf(key)) },
+      { label: 'Value', wide: true, render: ({ key }) => valueInput(key) },
       { label: 'stream.yaml', render: ({ key }) => key in fileParams ? h('span', { class: 'mono' }, fileParams[key] || '""') : h('span', { class: 'muted' }, 'not set') },
       { label: 'Source', render: ({ key }) => {
         const source = !same(draftParams[key], savedParams[key]) ? 'unsaved' : key in draftParams ? 'saved' : key in fileParams ? 'stream.yaml' : 'default';
@@ -255,7 +317,7 @@ export async function mount(ctx) {
         `The SQL refers to ${view.missing.map((key) => '{{' + key + '}}').join(', ')} with no value, so the pipeline cannot be built until each has one.`) : null,
       rows.length ? table(cols, rows, { records: true }) : emptyState('No parameters', 'Write {{name}} in the SQL, then give it a value here or under parameters: in stream.yaml.'),
       h('div', { class: 'row param-add' }, newName, newValue, add),
-      h('div', { class: 'sub muted' }, 'A value replaces {{name}} as text before the SQL is parsed, so quote strings in the SQL: WHERE region = \'{{region}}\'. {{pipeline.name}} is always the pipeline\'s name. A changed value is a changed definition: tables follow their refresh policy.')),
+      h('div', { class: 'sub muted' }, 'Each value goes into the SQL as one literal of its type, declared in stream.yaml (string when none): WHERE region = {{region}} compares with the string \'eu\'. Inside a quoted string the value is part of the string. A secret is written {{secret:name}} and its value never shows. {{pipeline.name}} is always the pipeline\'s name. A changed value is a changed definition: tables follow their refresh policy.')),
     { hint: 'changes run one update' });
   }
 
@@ -524,10 +586,24 @@ export async function runWithDialog(name, view, after) {
   const sqlPipeline = (view.editable || []).includes('parameters');
   const inputs = new Map();
   const paramRows = sqlPipeline ? view.parameters.map((item) => {
-    const input = h('input', { class: 'input mono', value: item.value, 'aria-label': 'Value of ' + item.name });
-    inputs.set(item.name, { input, value: item.value });
-    return field(`{{${item.name}}}`, input);
+    const type = item.type || 'string';
+    const input = h('input', { class: 'input mono', value: item.value, placeholder: TYPE_EXAMPLE[type] || '',
+      'aria-label': `Value of ${item.name} (${type})` });
+    inputs.set(item.name, { input, value: item.value, type });
+    return field(`{{${item.name}}} (${type})`, input);
   }) : [];
+  // problems lists the values that do not fit their types, and marks
+  // their inputs.
+  const problems = () => {
+    const out = [];
+    for (const [key, { input, value, type }] of inputs) {
+      const problem = input.value === value ? '' : checkValue(type, input.value);
+      input.classList.toggle('invalid', Boolean(problem));
+      input.setAttribute('aria-invalid', problem ? 'true' : 'false');
+      if (problem) out.push(`{{${key}}}: ${problem}`);
+    }
+    return out;
+  };
   const pool = h('select', { class: 'sel' }, (view.pools || []).map((option) => h('option', { value: option.name, selected: option.name === view.effective.compute || null }, poolLabel(option))));
   const parallelism = sqlPipeline ? h('input', { class: 'input', inputmode: 'numeric', placeholder: String(view.effective.parallelism || 'pool or engine default') }) : null;
   const refresh = h('input', { type: 'checkbox', id: 'run-refresh' });
@@ -565,9 +641,13 @@ export async function runWithDialog(name, view, after) {
     h('div', { class: 'row' },
       h('button', { class: 'btn', type: 'button', onclick: () => dialog.close() }, 'Cancel'),
       h('button', { class: 'btn', type: 'button', onclick: async () => {
+        const refused = problems();
+        if (refused.length) { toast(refused.join(' '), true); return; }
         try { describe(await api.runWith(name, body(), { dryRun: true, fullRefresh: refresh.checked })); } catch (error) { toast(error.message, true); }
       } }, 'Preview'),
       h('button', { class: 'btn primary', type: 'button', onclick: async () => {
+        const refused = problems();
+        if (refused.length) { toast(refused.join(' '), true); return; }
         try {
           const result = await api.runWith(name, body(), { fullRefresh: refresh.checked });
           toast(`${name}: update ${result.update_id ? '#' + result.update_id + ' ' : ''}queued`);

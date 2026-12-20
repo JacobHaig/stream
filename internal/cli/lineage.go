@@ -91,6 +91,7 @@ func showLineage(ctx context.Context, env *Env, dir, storage string, ask lineage
 		printErrors(env, env.Stderr, splitErrors(err))
 		return failed
 	}
+	env = loaded.masked(env)
 	if ask.version != 0 {
 		// Only a column query needs the current plan.
 		return showVersionLineage(ctx, env, loaded, ask)

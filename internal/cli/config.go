@@ -136,8 +136,12 @@ func loadProjectConfig(arg string, o loadOptions) (*project, error) {
 			dirs[i] = filepath.Dir(p.Files[0])
 		}
 	}
+	vault, err := o.secretsOf(cfg.Secrets.File)
+	if err != nil {
+		return nil, err
+	}
 	sp, err := sqlproject.Load(sqlproject.Options{Root: cfg.Dir, Storage: lake, Checkpoints: checkpoints,
-		Opener: server.S3Opener(cfg), Configure: o.configure}, specs)
+		Opener: server.S3Opener(cfg), Configure: o.configure, Secrets: vault}, specs)
 	if err != nil {
 		return nil, err
 	}
@@ -146,6 +150,7 @@ func loadProjectConfig(arg string, o loadOptions) (*project, error) {
 		return nil, err
 	}
 	out := fromSQLProject(sp, dirs)
+	out.secrets = vault
 	out.retention = cfg.History.Retention
 	for i, pipeline := range out.pipelines {
 		effective, err := cfg.Effective(cfg.Pipelines[i], layers[cfg.Pipelines[i].Name])

@@ -37,3 +37,5 @@
 .settings-history .history-diff:empty { display: none; }
 .settings-history .history-diff-head { flex-wrap: wrap; gap: var(--space-4); align-items: center; }
 .settings-history .history-diff-head h3 { margin: 0; font-size: var(--text-sm); }
+.settings-page .field-error { color: var(--status-error-fg); }
+.settings-page .field-error:empty { display: none; }

@@ -192,20 +192,23 @@ func TestSupportBundle(t *testing.T) {
 	t.Setenv(config.AuthTokenEnv, "")
 	const token = "bundle-test-token-1234"
 	t.Setenv("BUNDLE_TEST_S3_SECRET", "s3-secret-value-5678")
-	secrets := []string{token, "AKIAABCDEFGHIJKLMNOP", "s3-secret-value-5678", "param-secret-9999", "sql-secret-4242", "log-secret-7777"}
+	secrets := []string{token, "AKIAABCDEFGHIJKLMNOP", "s3-secret-value-5678", "param-secret-9999", "sql-secret-4242", "log-secret-7777",
+		"bundle-secret-3141"}
+	t.Setenv("STREAM_SECRET_BUNDLE_KEY", "bundle-secret-3141")
 	dir := settingsProject(t, `server: { auth_token: `+token+` }
 s3: { region: eu-west-1, access_key_id: AKIAABCDEFGHIJKLMNOP, secret_access_key: ${BUNDLE_TEST_S3_SECRET} }
 pipelines:
   - name: shop
     sql: shop
     trigger: { every: 50ms }
-    parameters: { api_key: "param-secret-9999", min_amount: "10" }
+    parameters: { api_key: "param-secret-9999", min_amount: { type: int, default: 10 } }
 `, map[string]string{"shop": "-- loaded with Password=sql-secret-4242;\n" +
-		"CREATE STREAMING TABLE orders AS SELECT * FROM STREAM read_files('landing/', format => 'json') WHERE amount > {{min_amount}};\n"})
+		"CREATE STREAMING TABLE orders AS SELECT *, {{secret:bundle_key}} AS key FROM STREAM read_files('landing/', format => 'json') WHERE amount > {{min_amount}};\n"})
 	land(t, dir, "1.json", `{"id":1,"amount":5}`, `{"id":2,"amount":50}`)
 	base := bundleServe(t, dir, "shop", token)
 	logFile := filepath.Join(t.TempDir(), "serve.log")
-	write(t, logFile, "GET /api/info Authorization: Bearer "+token+"\nconnect s3://AKIAABCDEFGHIJKLMNOP:s3-secret-value-5678@lake/x token=log-secret-7777\n")
+	write(t, logFile, "GET /api/info Authorization: Bearer "+token+"\nconnect s3://AKIAABCDEFGHIJKLMNOP:s3-secret-value-5678@lake/x token=log-secret-7777\n"+
+		"read with bundle-secret-3141\n")
 
 	output := filepath.Join(t.TempDir(), "bundle.zip")
 	var stdout, stderr bytes.Buffer

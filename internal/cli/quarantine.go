@@ -49,6 +49,7 @@ func showQuarantine(ctx context.Context, env *Env, dir, name string, limit int, 
 	if err != nil {
 		return err
 	}
+	env = loaded.masked(env)
 	owner := loaded.pipelineOf(name)
 	if owner == nil {
 		return fmt.Errorf("no table named %s in %s", name, loaded.root)

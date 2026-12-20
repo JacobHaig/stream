@@ -167,7 +167,7 @@ const mcpSQL = "CREATE STREAMING TABLE orders AS SELECT * FROM STREAM read_files
 func TestMCPReadTools(t *testing.T) {
 	t.Setenv(ServerEnv, "")
 	t.Setenv(config.AuthTokenEnv, "")
-	dir := settingsProject(t, "pipelines:\n  - { name: shop, sql: shop, trigger: { every: 50ms }, parameters: { min_amount: \"10\" } }\n",
+	dir := settingsProject(t, "pipelines:\n  - { name: shop, sql: shop, trigger: { every: 50ms }, parameters: { min_amount: { type: int, default: 10 } } }\n",
 		map[string]string{"shop": mcpSQL})
 	land(t, dir, "1.json", `{"id":1,"amount":5}`, `{"id":2,"amount":50}`)
 	base := mcpServe(t, dir, "shop")
@@ -295,7 +295,7 @@ func TestMCPReadTools(t *testing.T) {
 func TestMCPWriteTools(t *testing.T) {
 	t.Setenv(ServerEnv, "")
 	t.Setenv(config.AuthTokenEnv, "")
-	dir := settingsProject(t, "pipelines:\n  - { name: shop, sql: shop, trigger: { every: 1h }, parameters: { min_amount: \"10\" } }\n",
+	dir := settingsProject(t, "pipelines:\n  - { name: shop, sql: shop, trigger: { every: 1h }, parameters: { min_amount: { type: int, default: 10 } } }\n",
 		map[string]string{"shop": mcpSQL})
 	land(t, dir, "1.json", `{"id":1,"amount":50}`)
 	base := mcpServe(t, dir, "shop")

@@ -192,8 +192,12 @@ type settingsDocument struct {
 }
 
 type settingsParameter struct {
-	Name       string  `json:"name"`
+	Name string `json:"name"`
+	// Type is the parameter's type (string when stream.yaml declares
+	// none); Secret names the secret its value refers to.
+	Type       string  `json:"type"`
 	Value      string  `json:"value"`
+	Secret     string  `json:"secret,omitempty"`
 	File       *string `json:"file,omitempty"`
 	Saved      *string `json:"saved,omitempty"`
 	Source     string  `json:"source"`
@@ -363,9 +367,13 @@ func localSettings(ctx context.Context, project, name, checkpoints string) (*set
 		if parameter == sqlproject.PipelineNameParameter {
 			continue
 		}
-		item := settingsParameter{Name: parameter, Referenced: slices.Contains(referenced, parameter)}
+		item := settingsParameter{Name: parameter, Type: string(config.TypeString), Referenced: slices.Contains(referenced, parameter)}
+		if declaredType := effective.ParameterTypes[parameter]; declaredType != "" {
+			item.Type = string(declaredType)
+		}
 		value, set := effective.Parameters[parameter]
 		item.Value = value
+		item.Secret, _ = config.SecretReference(value)
 		if fileValue, ok := file.Parameters[parameter]; ok {
 			item.File, item.Source = &fileValue, "stream.yaml"
 		}
@@ -595,7 +603,7 @@ func showSettings(env *Env, document *settingsDocument, raw []byte, asJSON, remo
 		if parameter.File != nil && *parameter.File != parameter.Value {
 			fileValue = *parameter.File
 		}
-		name := "parameters." + parameter.Name
+		name := "parameters." + parameter.Name + " (" + parameter.Type + ")"
 		if !parameter.Referenced {
 			name += " (unused)"
 		}
@@ -782,15 +790,22 @@ func exportYAML(document *settingsDocument) string {
 		}
 	}
 	if len(saved.Parameters) > 0 {
-		values := map[string]string{}
+		values, types := map[string]string{}, map[string]string{}
 		for _, parameter := range document.Parameters {
 			if parameter.File != nil {
 				values[parameter.Name] = *parameter.File
 			}
+			types[parameter.Name] = parameter.Type
 		}
 		maps.Copy(values, saved.Parameters)
 		line("parameters:")
 		for _, name := range slices.Sorted(maps.Keys(values)) {
+			// The entry's parameters mapping replaces the one it has, so a
+			// declared type is written again with its value.
+			if kind := types[name]; kind != "" && kind != string(config.TypeString) {
+				line("  %s: { type: %s, default: %s }", name, kind, yamlQuote(values[name]))
+				continue
+			}
 			line("  %s: %s", name, yamlQuote(values[name]))
 		}
 	}
@@ -1182,6 +1197,17 @@ func checkSavedSettings(ctx context.Context, project, checkpoints string) (errs,
 			continue
 		}
 		if err := cfg.CheckOverrides(saved); err != nil {
+			for _, problem := range unjoin(err) {
+				errs = append(errs, fmt.Sprintf("pipeline %s: saved settings (%s): %v; fix or delete the file, or change it with 'stream settings set' or 'reset' on a running server",
+					declared.Name, where, problem))
+			}
+		}
+		values := maps.Clone(declared.Parameters)
+		if values == nil {
+			values = map[string]string{}
+		}
+		maps.Copy(values, saved.Parameters)
+		if err := config.CheckParameterValues(values, declared.ParameterTypes); err != nil {
 			for _, problem := range unjoin(err) {
 				errs = append(errs, fmt.Sprintf("pipeline %s: saved settings (%s): %v; fix or delete the file, or change it with 'stream settings set' or 'reset' on a running server",
 					declared.Name, where, problem))

@@ -14,6 +14,7 @@ import (
 	stream "github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/config"
 	"github.com/uhstray-io/stream/freshness"
+	"github.com/uhstray-io/stream/internal/secrets"
 	"github.com/uhstray-io/stream/internal/sqlproject"
 	"github.com/uhstray-io/stream/storage"
 )
@@ -38,6 +39,9 @@ type project struct {
 	locations   map[string]string // table -> its own location, when it has one
 	opener      storage.Opener    // from the config's s3 section; nil: the default
 	retention   time.Duration     // history.retention: how long the event log keeps events
+	// secrets resolve the SQL's {{secret:name}} references; the commands
+	// mask their values in what they print.
+	secrets *secrets.Store
 }
 
 // sqlPipeline is one folder of .sql files.
@@ -45,7 +49,7 @@ type sqlPipeline struct {
 	name   string
 	dir    string            // absolute
 	files  []string          // absolute, in name order
-	src    []string          // the text of each file
+	src    []string          // the text of each file, with each secret as <secret:name>
 	tables []string          // tables its files define, in order
 	at     map[string]string // table -> "file.sql:line"
 	p      *sqlproject.Pipeline
@@ -70,6 +74,33 @@ type loadOptions struct {
 	// are added, so Go code can add tables, functions and sources (a hook
 	// for programs that embed the CLI, and for tests).
 	configure func(*stream.Pipeline)
+	// placeholders lets a secret that is not set stand for a placeholder
+	// (secrets.Placeholder), for the commands that check or show the SQL
+	// and do not run it.
+	placeholders bool
+}
+
+// masked returns env with output that masks the secrets the project's SQL
+// uses: whatever a command prints (a plan, a row, an error) shows
+// <secret:name> in place of a value.
+func (loaded *project) masked(env *Env) *Env {
+	if loaded.secrets.Empty() {
+		return env
+	}
+	return &Env{Stdout: loaded.secrets.Writer(env.Stdout), Stderr: loaded.secrets.Writer(env.Stderr), Color: env.Color, ErrColor: env.ErrColor}
+}
+
+// secretsOf returns the secrets of the environment and of the secrets
+// file (empty: none).
+func (options loadOptions) secretsOf(file string) (*secrets.Store, error) {
+	store, err := secrets.FromEnvironment(file)
+	if err != nil {
+		return nil, err
+	}
+	if options.placeholders {
+		store = store.WithPlaceholders()
+	}
+	return store, nil
 }
 
 // defaultLake returns the default storage and checkpoint locations of a
@@ -154,8 +185,12 @@ func loadProject(dir string, o loadOptions) (*project, error) {
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
+	vault, err := o.secretsOf("")
+	if err != nil {
+		return nil, err
+	}
 	sp, err := sqlproject.Load(sqlproject.Options{Root: root, Storage: storage, Checkpoints: checkpoints,
-		Parallelism: o.parallelism, Configure: o.configure}, specs)
+		Parallelism: o.parallelism, Configure: o.configure, Secrets: vault}, specs)
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +199,9 @@ func loadProject(dir string, o loadOptions) (*project, error) {
 	if err := os.Chdir(root); err != nil {
 		return nil, err
 	}
-	return fromSQLProject(sp, folders), nil
+	out := fromSQLProject(sp, folders)
+	out.secrets = vault
+	return out, nil
 }
 
 // fromSQLProject wraps a loaded project; dirs are the pipelines' folders,
@@ -173,7 +210,7 @@ func fromSQLProject(sp *sqlproject.Project, dirs []string) *project {
 	pr := &project{root: sp.Root, storage: sp.Storage, checkpoints: sp.Checkpoints, locations: sp.Locations,
 		opener: sp.Opener(), retention: config.DefaultRetention}
 	for i, p := range sp.Pipelines {
-		pr.pipelines = append(pr.pipelines, &sqlPipeline{name: p.Name(), dir: dirs[i], files: p.Files, src: p.Src,
+		pr.pipelines = append(pr.pipelines, &sqlPipeline{name: p.Name(), dir: dirs[i], files: p.Files, src: p.Shown,
 			tables: p.Tables, at: p.At, p: p,
 			trigger: config.Trigger{Kind: config.TriggerEvery, Every: config.DefaultEvery}})
 	}
