@@ -35,6 +35,10 @@ func TestBackfillCommand(t *testing.T) {
 	if code, _, errText := backfill("start", "shop"); code != 2 || !strings.Contains(errText, "--param") {
 		t.Fatalf("start without --param: exit %d\n%s", code, errText)
 	}
+	// The server runs no target, so a command for target prod stops.
+	if code, _, errText := backfill("list", "shop", "--target", "prod"); code != 1 || !strings.Contains(errText, "the server runs no target") {
+		t.Fatalf("list --target prod: exit %d\n%s", code, errText)
+	}
 	code, out, errText := backfill("start", "shop", "--param", "day", "--from", "2026-12-01", "--to", "2026-12-02", "--dry-run")
 	if code != 0 || !strings.Contains(out, "dry run: nothing started") || !regexp.MustCompile(`orders\s+new_data`).MatchString(out) ||
 		!strings.Contains(out, "as orders_files__backfill_") {

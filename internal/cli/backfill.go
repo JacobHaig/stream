@@ -54,6 +54,10 @@ the same place as the pipeline's), or when its input would change a
 table's schema. The rows a backfill adds are not part of a table's
 history: a later recompute or full refresh of the table drops them.
 
+--target NAME checks that the server runs that target of stream.yaml, and
+stops before anything else when it does not. A backfill always runs with
+the server's own target.
+
 Examples
   stream backfill start shop --param day --from 2026-12-01 --to 2026-12-03 --dry-run
   stream backfill start shop --param day --values 2026-12-01,2026-12-05 --reason "late files" --wait
@@ -74,6 +78,7 @@ backfill does not complete), 2 for a usage error.`,
 			flags.BoolVar(&options.dryRun, "dry-run", false, "start: list what each value would do, and start nothing")
 			flags.BoolVar(&options.wait, "wait", false, "start and resume: wait for the backfill to end, and show it")
 			flags.BoolVar(&options.asJSON, "json", false, "print JSON")
+			options.target.register(flags)
 			return func(ctx context.Context, env *Env, args []string) error {
 				if len(args) < 2 {
 					return usageError("want an action and a pipeline")
@@ -100,6 +105,11 @@ backfill does not complete), 2 for a usage error.`,
 				if err != nil {
 					return usageError("%v", err)
 				}
+				if options.target.set {
+					if err := serverRunsTarget(ctx, client, options.target); err != nil {
+						return err
+					}
+				}
 				return backfillCommand(ctx, env, client, action, pipeline, options)
 			}
 		},
@@ -111,6 +121,18 @@ type backfillOptions struct {
 	parameter, values, from, until, step string
 	reason, backfillID                   string
 	dryRun, wait, asJSON                 bool
+	target                               targetFlag
+}
+
+// serverRunsTarget checks that the server runs the target --target names.
+func serverRunsTarget(ctx context.Context, client *apiClient, target targetFlag) error {
+	var info struct {
+		Target string `json:"target"`
+	}
+	if err := client.getJSON(ctx, "/api/info", nil, &info); err != nil {
+		return err
+	}
+	return sameTarget(target, info.Target)
 }
 
 // backfillAnswer is the answer of POST .../backfills.
