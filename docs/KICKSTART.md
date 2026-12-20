@@ -80,9 +80,11 @@ there, so that the pipeline never reads half a file. If port 8081 is
 taken, `serve` fails; pick another port with `--addr 127.0.0.1:8090`.
 Do not use port 8080 on the owner's machine.
 
-Optional: S3 integration tests run against MinIO or LocalStack when
-`STREAM_S3_TEST_ENDPOINT` is set. Without it they are skipped, and the S3 client
-is tested against an in-process fake server.
+Optional: `bash scripts/test-services.sh` runs the S3, ADLS and Kafka
+tests against MinIO, Azurite and Redpanda in containers, and
+`bash scripts/test-linux.sh` runs every test on Linux in a container (see
+README.md, "Test on Linux, Windows and real services"). Without them the
+S3 client is tested against an in-process fake server.
 
 ## Measure speed
 

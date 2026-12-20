@@ -45,7 +45,7 @@ streams are listed with their branch; each opens its own PR.
 | State bounds part 2: state TTL, outer, semi and anti joins, late-row quarantine, joins on disk | Wave 3 | `feat/state-ttl` |
 | Time travel in SQL, keyed diff of two versions, retention tags (peer items 4, 7, 19) | Wave 3 | `feat/time-travel` |
 | Quality checks: blocking and graded checks, a check library, checks-only re-run, failure view with compiled SQL (peer items 14, 17, 18, 23) | Wave 3 | `feat/quality-checks` |
-| Linux test runs and tests against real S3, ADLS and Kafka services; checkpoint on SIGTERM (direction review blockers 3, 5; peer item 22) | Wave 3 | `feat/platform-tests` |
+| Linux test runs and tests against real S3, ADLS and Kafka services; checkpoint on SIGTERM (direction review blockers 3, 5; peer item 22) | Done, in review: `scripts/test-linux.sh`, `scripts/test-services.sh`, `Engine.Drain` | `feat/platform-tests`, PR #29 |
 | Run-as identity (Phase 3 item 4); compute on separate machines (Phase 4) | Open | with the access-control work, M8, M9 |
 | Licence, module path, 1.0 scope, ratifying the Proposed ADRs (direction review blockers 4, 6, 8) | Owner decisions | |
 

@@ -120,6 +120,21 @@ nothing, even for columns that do not exist. Refuse or warn.
   5 GiB. ADLS is tested on a simulated account, and the Kafka branch on
   an in-memory broker. Conditional writes are what exactly-once relies on,
   so test those first against each real service.
+- **Status, 2026-12-19** (`feat/platform-tests`, PR #29). Platforms:
+  `scripts/test-linux.sh` runs the static checks and `go test -race ./...`
+  in a golang Linux container (podman or docker). It passed on Linux
+  arm64 at `3a9dee0`, with no Linux-only failure. `check.sh` now builds
+  and vets the code, tests included, for Windows and Linux. No Windows run
+  yet; README.md lists what one needs. Nothing runs these on a timer.
+  Real services: `scripts/test-services.sh` runs the `TestService*` tests
+  (build tag `integration`) against MinIO, Azurite and Redpanda in
+  containers, including the engine's crash and restart cases with S3
+  tables and Kafka input. MinIO refused a listing prefix with a `..`
+  segment, which the S3 client turned into an error instead of an empty
+  listing; fixed. Azurite has no DFS endpoint, so the ADLS listing (List
+  Paths) still needs a real account. Large objects and real AWS and Azure
+  are not tested. See the
+  [follow-up](2026-12-19-platform-tests.md).
 - **Install.** `github.com/uhstray-io/stream` does not resolve, so
   `go install` from the module path cannot work. Moving the repo needs Joe
   (#2). Choosing a licence does not, and neither does deciding whether the
