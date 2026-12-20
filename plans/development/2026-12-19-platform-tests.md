@@ -103,8 +103,12 @@ run replays it and every row is in bronze once.
 - No Windows run.
 - After a process is killed, its hold on the checkpoints lasts 35 seconds,
   even when the next run is on the same machine and the old process is
-  gone. The next run fails with "in use by another engine" until then. The
-  stop test waits for it. Checking whether the holder's process still runs
-  on the same host would remove the wait.
+  gone. **Done** on `feat/hardening` (ADR-0040): the lease record names
+  the holder's machine and process, and a start on the same machine takes
+  the hold at once when that process is gone. The stop test no longer
+  waits. A start on another machine, and any start on Windows, still waits
+  for the expiry.
 - `stream serve` cuts an epoch after 10 s. A longer epoch is replayed after
-  a normal stop. A setting for the grace would help large backfills.
+  a normal stop. **Done** on `feat/hardening` (ADR-0040):
+  `server.shutdown_grace` in `stream.yaml` and `stream serve
+  --shutdown-grace` set the grace.

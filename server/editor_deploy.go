@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,8 +14,11 @@ import (
 
 	"github.com/uhstray-io/stream/config"
 	"github.com/uhstray-io/stream/engine"
+	"github.com/uhstray-io/stream/internal/catalog"
+	"github.com/uhstray-io/stream/internal/contracts"
 	"github.com/uhstray-io/stream/internal/editor"
 	"github.com/uhstray-io/stream/internal/sqlproject"
+	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/schedule"
 )
 
@@ -197,5 +201,29 @@ func (srv *Server) checkDeployment(ctx context.Context, document *editor.Documen
 			return "", fmt.Errorf("table %s needs a full refresh: %s", change.Table, change.Reason)
 		}
 	}
+	if err := srv.checkReaders(ctx, name, program); err != nil {
+		return "", err
+	}
 	return result.SQL, nil
+}
+
+// checkReaders refuses a contract change that breaks a table's readers and
+// that no new major version announces, as stream validate does (ADR-0038).
+// The contracts in force are the ones the catalog recorded last.
+func (srv *Server) checkReaders(ctx context.Context, pipeline string, program *plan.Program) error {
+	lake := cmp.Or(program.Storage(), srv.cfg.storage)
+	if lake == "" {
+		return nil
+	}
+	store := catalog.Open(lake)
+	for _, table := range program.Tables() {
+		diff, found, err := contracts.AgainstRecord(ctx, store, pipeline, table.Name, table.Contract)
+		if err != nil {
+			return err
+		}
+		if refusal := diff.Refusal(); found && refusal != "" {
+			return errors.New(refusal)
+		}
+	}
+	return nil
 }

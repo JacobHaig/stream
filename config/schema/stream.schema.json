@@ -117,7 +117,8 @@
             ]
           }
         },
-        "allow_unauthenticated": {"$ref": "#/$defs/boolean"}
+        "allow_unauthenticated": {"$ref": "#/$defs/boolean"},
+        "shutdown_grace": {"$ref": "#/$defs/duration", "description": "On a stop, how long running updates may take to finish the epoch they are in. 0 cuts at once. Default 10s."}
       }
     },
     "token": {

@@ -52,6 +52,7 @@ var routeAccess = map[string]routeRule{
 	"GET /api/pipelines":                                readRoute,
 	"GET /api/pipelines/{p}":                            readRoute,
 	"GET /api/pipelines/{p}/updates":                    readRoute,
+	"GET /api/pipelines/{p}/quality":                    readRoute,
 	"GET /api/pipelines/{p}/updates/{id}":               readRoute,
 	"GET /api/workloads":                                readRoute,
 	"GET /api/metrics":                                  readRoute,

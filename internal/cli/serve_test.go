@@ -201,6 +201,22 @@ func TestServeErrors(t *testing.T) {
 		t.Errorf("open address: %s", stderr.String())
 	}
 
+	// --shutdown-grace takes a duration of 0 or more.
+	for value, want := range map[string]string{
+		"-1s": "want 0 or more, not -1s",
+		"10":  "want a duration such as 30s or 5m",
+		"x":   "want a duration such as 30s or 5m",
+	} {
+		stdout.Reset()
+		stderr.Reset()
+		if code := Main(t.Context(), []string{"serve", dir, "--shutdown-grace", value}, &stdout, &stderr); code != 2 {
+			t.Errorf("--shutdown-grace %s: exit %d", value, code)
+		}
+		if !strings.Contains(stderr.String(), want) {
+			t.Errorf("--shutdown-grace %s: %s", value, stderr.String())
+		}
+	}
+
 	// Config errors are reported with their position.
 	stdout.Reset()
 	stderr.Reset()
