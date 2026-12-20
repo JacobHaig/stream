@@ -24,6 +24,15 @@
 // table.WriterEpoch. Mirroring a version that is already there does
 // nothing.
 //
+// A replay of a commit that was already accepted succeeds too. The data
+// file's name comes from the table version and the file's bytes, so a
+// second run of the same table version writes the same file and the same
+// commit. When that run finds its Delta version taken by a commit with the
+// same table version and the same file (a run that crashed before its
+// caller saw the result, or two runs at once), it reports that commit as
+// its own. A commit with other contents at that version is still a
+// conflict.
+//
 // It is not wired into the engine. It writes one Parquet file per commit
 // and keeps no checkpoints, so a long-lived mirror would grow a long log.
 package deltamirror
@@ -31,7 +40,8 @@ package deltamirror
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -85,15 +95,20 @@ type Stats struct {
 // Delta version at mirrorLoc. Both are storage locations (a path, file://,
 // mem:// or s3://).
 func Mirror(ctx context.Context, tableLoc, mirrorLoc string, mode Mode, codec parquet.Codec) (Stats, error) {
+	bucket, err := storage.Open(ctx, mirrorLoc)
+	if err != nil {
+		return Stats{}, fmt.Errorf("deltamirror: open %s: %w", mirrorLoc, err)
+	}
+	return mirrorInto(ctx, tableLoc, bucket, mode, codec)
+}
+
+// mirrorInto is Mirror into an open bucket.
+func mirrorInto(ctx context.Context, tableLoc string, bucket storage.Bucket, mode Mode, codec parquet.Codec) (Stats, error) {
 	snapshot, err := table.Read(ctx, tableLoc)
 	if err != nil {
 		return Stats{}, fmt.Errorf("deltamirror: read %s: %w", tableLoc, err)
 	}
 	version := snapshot.Version
-	bucket, err := storage.Open(ctx, mirrorLoc)
-	if err != nil {
-		return Stats{}, fmt.Errorf("deltamirror: open %s: %w", mirrorLoc, err)
-	}
 
 	prev, err := latestCommit(ctx, bucket)
 	if err != nil {
@@ -104,11 +119,11 @@ func Mirror(ctx context.Context, tableLoc, mirrorLoc string, mode Mode, codec pa
 	}
 
 	cols, rows, weight := project(snapshot.Schema, snapshot.Rows, mode)
-	name := fmt.Sprintf("part-00000-%s-c000.parquet", strings.ToLower(rand.Text()))
 	var buf bytes.Buffer
 	if _, err := parquet.Write(&buf, cols, rows, codec); err != nil {
 		return Stats{}, fmt.Errorf("deltamirror: %w", err)
 	}
+	name := dataFileName(version, buf.Bytes())
 	if err := bucket.Put(ctx, name, bytes.NewReader(buf.Bytes())); err != nil {
 		return Stats{}, fmt.Errorf("deltamirror: write %s: %w", name, err)
 	}
@@ -129,7 +144,16 @@ func Mirror(ctx context.Context, tableLoc, mirrorLoc string, mode Mode, codec pa
 	})
 	err = bucket.PutIfAbsent(ctx, logKey(next), bytes.NewReader(entry))
 	if errors.Is(err, storage.ErrExists) {
-		return Stats{}, fmt.Errorf("deltamirror: another writer took Delta version %d; run again", next)
+		taken, readErr := readCommit(ctx, bucket, next)
+		if readErr != nil {
+			return Stats{}, readErr
+		}
+		if !taken.sameCommit(appID(tableLoc), version, name) {
+			return Stats{}, fmt.Errorf("deltamirror: another writer took Delta version %d; run again", next)
+		}
+		// The same commit is already there: a replay of a run that was
+		// accepted. It succeeds as that run did.
+		err = nil
 	}
 	if err != nil {
 		return Stats{}, fmt.Errorf("deltamirror: commit %s: %w", logKey(next), err)
@@ -167,12 +191,33 @@ func project(schema *row.Schema, batch zset.Batch[row.Row], mode Mode) ([]parque
 	return cols, rows, weight
 }
 
+// dataFileName names the data file of a commit from the table version it
+// holds and its bytes. A replay of the same table version writes the same
+// name, so a run that crashed before its commit leaves no extra file, and
+// a replayed commit can be known as the same one. The table version keeps
+// the name of a later commit with the same contents apart from the file it
+// removes.
+func dataFileName(tableVersion int64, data []byte) string {
+	sum := sha256.Sum256(data)
+	return fmt.Sprintf("part-00000-%020d-%s-c000.parquet", tableVersion, hex.EncodeToString(sum[:16]))
+}
+
+// appID is the appId of the txn action of the mirror of a table.
+func appID(tableLoc string) string { return "stream-mirror:" + tableLoc }
+
 // state is what the mirror's latest log entry says.
 type state struct {
 	found      bool
 	version    int64    // the Delta version of that entry
+	txnApp     string   // the appId of its txn action
 	txnVersion int64    // the table version it mirrored
 	adds       []string // the files it added, which are the live files
+}
+
+// sameCommit reports whether the entry is the commit of the given table
+// version of the given table, adding only the given file.
+func (entry state) sameCommit(app string, tableVersion int64, file string) bool {
+	return entry.txnApp == app && entry.txnVersion == tableVersion && len(entry.adds) == 1 && entry.adds[0] == file
 }
 
 // latestCommit reads the mirror's highest Delta version. Every commit this
@@ -192,39 +237,45 @@ func latestCommit(ctx context.Context, bucket storage.Bucket) (state, error) {
 	if !latest.found {
 		return latest, nil
 	}
-	reader, err := bucket.Open(ctx, logKey(latest.version))
+	return readCommit(ctx, bucket, latest.version)
+}
+
+// readCommit reads the log entry of one Delta version.
+func readCommit(ctx context.Context, bucket storage.Bucket, version int64) (state, error) {
+	entry := state{found: true, version: version, txnVersion: -1}
+	reader, err := bucket.Open(ctx, logKey(version))
 	if err != nil {
-		return state{}, fmt.Errorf("deltamirror: read %s: %w", logKey(latest.version), err)
+		return state{}, fmt.Errorf("deltamirror: read %s: %w", logKey(version), err)
 	}
 	defer reader.Close()
 	data, err := io.ReadAll(reader)
 	if err != nil {
-		return state{}, fmt.Errorf("deltamirror: read %s: %w", logKey(latest.version), err)
+		return state{}, fmt.Errorf("deltamirror: read %s: %w", logKey(version), err)
 	}
-	latest.txnVersion = -1
 	for line := range strings.Lines(string(data)) {
 		var action struct {
 			Add *struct {
 				Path string `json:"path"`
 			} `json:"add"`
 			Txn *struct {
-				Version int64 `json:"version"`
+				AppID   string `json:"appId"`
+				Version int64  `json:"version"`
 			} `json:"txn"`
 		}
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
 		if err := json.Unmarshal([]byte(line), &action); err != nil {
-			return state{}, fmt.Errorf("deltamirror: %s: %w", logKey(latest.version), err)
+			return state{}, fmt.Errorf("deltamirror: %s: %w", logKey(version), err)
 		}
 		if action.Add != nil {
-			latest.adds = append(latest.adds, action.Add.Path)
+			entry.adds = append(entry.adds, action.Add.Path)
 		}
 		if action.Txn != nil {
-			latest.txnVersion = action.Txn.Version
+			entry.txnApp, entry.txnVersion = action.Txn.AppID, action.Txn.Version
 		}
 	}
-	return latest, nil
+	return entry, nil
 }
 
 func logKey(version int64) string { return fmt.Sprintf("%s%020d.json", logPrefix, version) }
@@ -285,7 +336,7 @@ func commitEntry(input commitInput) []byte {
 	// takes the highest version per appId, so replaying a mirror run that
 	// already landed changes nothing.
 	add(map[string]any{"txn": map[string]any{
-		"appId":       "stream-mirror:" + input.tableLoc,
+		"appId":       appID(input.tableLoc),
 		"version":     input.tableVersion,
 		"lastUpdated": now,
 	}})
