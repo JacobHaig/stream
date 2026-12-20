@@ -55,37 +55,45 @@ func FromConfig(cfg *config.Config, opts ...Option) (*Server, error) {
 	for i, declared := range cfg.Pipelines {
 		names[i] = declared.Name
 	}
-	if err := store.load(ctx, names); err != nil {
+	failed := store.load(ctx, names)
+	if err := failed[""]; err != nil {
 		return nil, err
 	}
-	specs, err := sqlproject.SpecsOf(cfg, store.all())
-	if err != nil {
-		return nil, err
+	skipped := map[string]string{}
+	for name, err := range failed {
+		skipped[name] = skipMessage(name, err)
 	}
-	pr, err := sqlproject.Load(sqlproject.Options{Root: cfg.Dir, Storage: cfg.Storage, Checkpoints: cfg.Checkpoints, Opener: open}, specs)
+	loaded, specs, err := loadWithSettings(cfg, open, store, skipped)
 	if err != nil {
 		return nil, err
 	}
 	deployments := make(map[string]sqlproject.Spec)
-	for i, sp := range pr.Pipelines {
-		cp := cfg.Pipelines[i]
-		effective, err := cfg.Effective(cp, store.get(cp.Name))
+	for i, built := range loaded.Pipelines {
+		declared := cfg.Pipelines[i]
+		if _, skip := skipped[declared.Name]; skip {
+			continue
+		}
+		effective, err := cfg.Effective(declared, store.get(declared.Name))
 		if err != nil {
 			return nil, err
 		}
-		t, err := Trigger(effective.Trigger)
+		trigger, err := Trigger(effective.Trigger)
 		if err != nil {
-			return nil, fmt.Errorf("pipeline %s: %w", cp.Name, err)
+			return nil, fmt.Errorf("pipeline %s: %w", declared.Name, err)
 		}
-		o = append(o, Pipeline(sp, t, schedule.Origin("sql", originPath(cfg.Dir, cp)), schedule.Freshness(cp.Freshness),
-			schedule.Compute(specs[i].Compute)))
+		options := []schedule.PipelineOption{schedule.Origin("sql", originPath(cfg.Dir, declared)), schedule.Freshness(declared.Freshness),
+			schedule.Compute(specs[i].Compute)}
+		if store.refreshPending(declared.Name) {
+			options = append(options, schedule.RefreshAtStart("a full refresh for saved settings that the service stopped before"))
+		}
+		o = append(o, Pipeline(built, trigger, options...))
 		// A Go pipeline or a different file layout cannot be rebuilt from
 		// the editor's single SQL file. Once triggers cannot be replaced.
-		if cp.Trigger.Kind != config.TriggerOnce && len(sp.Files) == 1 &&
-			sp.Files[0] == filepath.Join(cfg.Dir, cp.Name, cp.Name+".sql") {
+		if declared.Trigger.Kind != config.TriggerOnce && len(built.Files) == 1 &&
+			built.Files[0] == filepath.Join(cfg.Dir, declared.Name, declared.Name+".sql") {
 			spec := specs[i]
-			spec.Files = []string{sp.Files[0]}
-			deployments[cp.Name] = spec
+			spec.Files = []string{built.Files[0]}
+			deployments[declared.Name] = spec
 		}
 	}
 	var pools []schedule.Option
@@ -96,6 +104,7 @@ func FromConfig(cfg *config.Config, opts ...Option) (*Server, error) {
 		withSettings(store))
 	srv := New(append(o, opts...)...)
 	srv.cfg.engineLimit = cfg.MemoryLimit
+	srv.skipped = skipped
 	for _, err := range srv.addErrs {
 		if _, matched := errors.AsType[*schedule.FreshnessError](err); matched {
 			return nil, err
@@ -119,6 +128,64 @@ func FromConfig(cfg *config.Config, opts ...Option) (*Server, error) {
 		}
 	}
 	return srv, nil
+}
+
+// loadWithSettings loads the SQL project of cfg with the saved settings
+// of each pipeline on top of the file. A pipeline whose saved settings the
+// config cannot take (a removed pool, a value the SQL cannot parse) is
+// added to skipped and loaded with the file's settings alone: it does not
+// run, but the pipelines that read its tables still find them. It returns
+// the project and each pipeline's spec, in the order of cfg.Pipelines. An
+// error that the file's settings alone also give is returned.
+func loadWithSettings(cfg *config.Config, open storage.Opener, store *settingsStore, skipped map[string]string) (*sqlproject.Project, []sqlproject.Spec, error) {
+	file, err := sqlproject.SpecsOf(cfg, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	options := sqlproject.Options{Root: cfg.Dir, Storage: cfg.Storage, Checkpoints: cfg.Checkpoints, Opener: open}
+	specs := slices.Clone(file)
+	var saved []int // the pipelines that load with saved settings
+	for i, declared := range cfg.Pipelines {
+		if _, skip := skipped[declared.Name]; skip {
+			continue
+		}
+		overrides := store.get(declared.Name)
+		if overrides.IsZero() {
+			continue
+		}
+		spec, err := sqlproject.SpecOf(cfg, declared, overrides)
+		if err != nil {
+			skipped[declared.Name] = skipMessage(declared.Name, err)
+			continue
+		}
+		specs[i] = spec
+		saved = append(saved, i)
+	}
+	project, err := sqlproject.Load(options, specs)
+	if err != nil && len(saved) > 0 {
+		// Find the saved settings that break the load: each on top of the
+		// file's settings alone.
+		if _, fileErr := sqlproject.Load(options, file); fileErr != nil {
+			return nil, nil, err
+		}
+		for _, index := range saved {
+			trial := slices.Clone(file)
+			trial[index] = specs[index]
+			if _, trialErr := sqlproject.Load(options, trial); trialErr != nil {
+				name := cfg.Pipelines[index].Name
+				skipped[name] = skipMessage(name, trialErr)
+				specs[index] = file[index]
+			}
+		}
+		project, err = sqlproject.Load(options, specs)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	for name := range skipped {
+		store.forget(name)
+	}
+	return project, specs, nil
 }
 
 // withSettings gives the server the settings FromConfig read.

@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/uhstray-io/stream/config"
 	"github.com/uhstray-io/stream/internal/metrics"
 	"github.com/uhstray-io/stream/observe"
 	"github.com/uhstray-io/stream/schedule"
@@ -37,6 +38,7 @@ func (s *Server) routes() *http.ServeMux {
 	api("GET /api/pipelines/{p}", s.handlePipeline)
 	api("GET /api/pipelines/{p}/updates", s.handleUpdates)
 	api("GET /api/pipelines/{p}/settings", s.handleSettingsGet)
+	api("GET /api/pipelines/{p}/settings/records/{hash}", s.handleSettingsRecord)
 	mux.Handle("PUT /api/pipelines/{p}/settings", s.guard(http.HandlerFunc(s.handleSettingsPut), true))
 	mux.Handle("DELETE /api/pipelines/{p}/settings", s.guard(http.HandlerFunc(s.handleSettingsDelete), true))
 	api("GET /api/pipelines/{p}/updates/{id}", s.handleUpdate)
@@ -424,15 +426,18 @@ func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if action == "run" {
-		var body runRequest
+		// The body is settings for this run alone; dry_run and
+		// full_refresh are query flags, as on PUT .../settings.
+		var body config.Overrides
 		if !readBody(w, r, &body) {
 			return
 		}
-		if !body.Overrides.IsZero() || body.DryRun {
-			s.handleRunWith(w, r, body)
+		dryRun, fullRefresh := queryFlag(r, "dry_run"), queryFlag(r, "full_refresh")
+		if !body.IsZero() || dryRun {
+			s.handleRunWith(w, r, body, dryRun, fullRefresh)
 			return
 		}
-		if body.FullRefresh {
+		if fullRefresh {
 			action = "full-refresh"
 		}
 	}

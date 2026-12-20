@@ -45,20 +45,11 @@ func (service *Service) Replace(ctx context.Context, name string, prepare func()
 	for _, option := range opts {
 		option(&options)
 	}
-	target, err := service.reserve(name)
+	target, err := service.reserve(name, false)
 	if err != nil {
 		return 0, err
 	}
-	defer func() {
-		service.mu.Lock()
-		service.replacing = nil
-		if service.swapDone != nil {
-			close(service.swapDone)
-			service.swapDone = nil
-		}
-		service.wakeLocked(target)
-		service.mu.Unlock()
-	}()
+	defer service.unreserve(target)
 	if err := context.Cause(ctx); err != nil {
 		return 0, err
 	}
@@ -78,24 +69,56 @@ func (service *Service) Replace(ctx context.Context, name string, prepare func()
 	if definition.Name() != name || revision == "" {
 		return 0, fmt.Errorf("schedule: expected pipeline %q with a revision", name)
 	}
-	if !target.budget.Equal(engine.BudgetOf(definition)) {
-		return 0, fmt.Errorf("schedule: replacing %s cannot change its budget", name)
-	}
-	info, err := observe.Describe(ctx, definition)
+	service.mu.Lock()
+	configured := target.configured
+	service.mu.Unlock()
+	swapped, err := service.swapReserved(ctx, target, definition, configured, nil)
 	if err != nil {
 		return 0, err
 	}
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	service.install(target, swapped.next, swapped.graph, swapped.owner)
+	reason := "deploy revision " + revision
+	if options.reason != "" {
+		reason = options.reason
+	}
+	return service.queueReserved(target, reason, options.fullRefresh), nil
+}
+
+// swapped is a definition the engine runs now, with the graph checked for
+// it, for the caller to install.
+type swapped struct {
+	next  *pipe
+	graph *Service
+	owner map[string]string
+}
+
+// swapReserved checks definition for the reserved target, with configured
+// as its trigger, and gives it to the engine. commit, when set, runs after
+// the engine took the definition: when it fails, the engine gets the old
+// definition back and nothing is changed. The caller installs the result
+// with Service.mu held, before it releases the reservation.
+func (service *Service) swapReserved(ctx context.Context, target *pipe, definition engine.Pipeline, configured Trigger, commit func() error) (*swapped, error) {
+	name := target.name
+	if !target.budget.Equal(engine.BudgetOf(definition)) {
+		return nil, fmt.Errorf("schedule: replacing %s cannot change its budget", name)
+	}
+	info, err := observe.Describe(ctx, definition)
+	if err != nil {
+		return nil, err
+	}
 	if info.Name != name {
-		return 0, fmt.Errorf("schedule: replacement plan is named %q, expected %q", info.Name, name)
+		return nil, fmt.Errorf("schedule: replacement plan is named %q, expected %q", info.Name, name)
 	}
 	info.Origin, info.Path = target.origin, target.path
-	next := &pipe{name: name, p: definition, info: info, configured: target.configured,
-		trig: target.configured, fresh: target.fresh, dependsOn: target.dependsOn}
+	next := &pipe{name: name, p: definition, info: info, configured: configured,
+		trig: configured, fresh: target.fresh, dependsOn: target.dependsOn}
 	if err := next.applyFreshness(); err != nil {
-		return 0, err
+		return nil, err
 	}
 	if next.trig.Kind() == "once" {
-		return 0, errors.New("schedule: cannot replace with a once trigger")
+		return nil, errors.New("schedule: cannot replace with a once trigger")
 	}
 
 	// Check the scheduler's own edges (including DependsOn) before the
@@ -104,14 +127,15 @@ func (service *Service) Replace(ctx context.Context, name string, prepare func()
 	service.mu.Lock()
 	if service.stopped || service.runCtx.Err() != nil {
 		service.mu.Unlock()
-		return 0, ErrStopped
+		return nil, ErrStopped
 	}
 	graph, owner, err := service.replan(next)
 	if err != nil {
 		service.mu.Unlock()
-		return 0, err
+		return nil, err
 	}
 	service.swapDone = make(chan struct{})
+	own := target.p
 	service.mu.Unlock()
 	// The snapshot includes unchanged consumers. Their promises may no
 	// longer hold after this pipeline changes its bound or adds a table.
@@ -121,35 +145,56 @@ func (service *Service) Replace(ctx context.Context, name string, prepare func()
 			service.cfg.log.Warn(warning)
 		}
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 	}
 	swap, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(service.runCtx, cancel)()
 	if err := service.eng.Replace(swap, name, definition); err != nil {
-		return 0, err
+		return nil, err
 	}
+	if commit != nil {
+		if err := commit(); err != nil {
+			// Nothing else saw the new definition: the reservation kept
+			// every update away. Give the engine the old one back.
+			if back := service.eng.Replace(context.WithoutCancel(ctx), name, own); back != nil {
+				err = errors.Join(err, fmt.Errorf("and the engine could not take the old definition back: %w", back))
+			}
+			return nil, err
+		}
+	}
+	return &swapped{next: next, graph: graph, owner: owner}, nil
+}
 
-	service.mu.Lock()
-	defer service.mu.Unlock()
-	service.install(target, next, graph, owner)
-	reason := "deploy revision " + revision
-	if options.reason != "" {
-		reason = options.reason
-	}
+// queueReserved queues the manual update that applies a new definition on
+// the reserved target (with Service.mu held) and returns its id. A full
+// refresh cascades downstream as FullRefresh does.
+func (service *Service) queueReserved(target *pipe, reason string, fullRefresh bool) int64 {
 	req := &request{cause: observe.CauseManual, reason: reason, since: time.Now()}
-	if options.fullRefresh {
+	if fullRefresh {
 		req.cause, req.fullRefresh = observe.CauseFullRefresh, true
 	}
-	req.updateID = service.rec.Begin(name, req.cause, req.reason, req.fullRefresh)
+	req.updateID = service.rec.Begin(target.name, req.cause, req.reason, req.fullRefresh)
 	target.request = req
 	target.queued = &observe.Queued{Reason: req.reason, Since: req.since.UTC()}
 	service.setState(target, observe.PipelineQueued)
 	if req.fullRefresh {
 		service.refreshDownstream(target)
 	}
-	return req.updateID, nil
+	return req.updateID
+}
+
+// unreserve ends a reservation that reserve took.
+func (service *Service) unreserve(target *pipe) {
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	service.replacing = nil
+	if service.swapDone != nil {
+		close(service.swapDone)
+		service.swapDone = nil
+	}
+	service.wakeLocked(target)
 }
 
 // ReplaceOption changes what Replace queues.
@@ -171,7 +216,12 @@ func ReplaceReason(reason string) ReplaceOption {
 	return func(options *replaceOptions) { options.reason = reason }
 }
 
-func (service *Service) reserve(name string) (*pipe, error) {
+// reserve takes the reservation of an idle pipeline, or returns ErrBusy.
+// waiting is set for a caller that waits for the pipeline's idle point
+// (reserveWait): the pipeline then holds back the request it would run
+// next, unless it is a full refresh or an update a person queued, and the
+// reservation takes the pipeline with that request still queued.
+func (service *Service) reserve(name string, waiting bool) (*pipe, error) {
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	if !service.ready || service.stopped || service.runCtx.Err() != nil {
@@ -187,7 +237,8 @@ func (service *Service) reserve(name string) (*pipe, error) {
 	if target.budgetHeld {
 		return nil, fmt.Errorf("%w: %s is held by its budget", ErrBusy, name)
 	}
-	if service.replacing != nil || target.working || target.measuring || target.request != nil {
+	queued := target.request != nil && (!waiting || target.request.updateID != 0 || target.request.fullRefresh)
+	if service.replacing != nil || target.working || target.measuring || queued {
 		return nil, ErrBusy
 	}
 	for _, pipeline := range service.pipes {

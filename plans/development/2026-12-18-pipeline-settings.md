@@ -73,12 +73,18 @@ then one run.
   changed parameter is a changed definition, and the usual change
   decisions (recompute, new data only, breaking) apply.
 - The scheduler holds a slot pool per compute pool, next to the global
-  limit on concurrent updates. `SetTrigger` and `SetCompute` change a
-  running pipeline without a restart. `RunWith` replaces the definition
-  for one update; the update after it puts the saved definition back
-  first.
-- The server keeps the saved settings, plans each change before it
-  applies it, and undoes the saved file when a later step fails.
+  limit on concurrent updates. `Change` changes the trigger, the pool
+  and the definition of a running pipeline together, at its next idle
+  point, without a restart. `RunWith` replaces the definition for one
+  update, and puts the saved definition back as soon as that update
+  ends.
+- The server keeps the saved settings and plans each change before it
+  applies it. It writes the saved file last, under the same reservation
+  as the swap, and swaps the old definition back when the write fails. A
+  change that needs a full refresh marks the file until the refresh
+  completes, so a restart runs it.
+- Every update records the content hash of its effective settings, and
+  the server keeps a record of each hash (`.../settings/records/{hash}`).
 
 ## 4. Limits
 
@@ -96,5 +102,6 @@ then one run.
 5. The editor cannot open a SQL file that uses `{{name}}` as a graph,
    because it parses the text without the values.
 6. A trigger cannot be set to `once` at run time.
-7. The UI fixtures (`?fixtures=1`) have no settings responses yet, so the
-   Settings page shows an error in fixture mode.
+7. A change that waits for a busy pipeline is kept in memory. If the
+   server stops before it applies, the change is lost and the saved file
+   is as before.

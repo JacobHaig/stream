@@ -21,6 +21,7 @@ import (
 	"github.com/uhstray-io/stream/observe"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/schedule"
+	"github.com/uhstray-io/stream/storage"
 )
 
 // The settings API: GET, PUT and DELETE /api/pipelines/{p}/settings, and a
@@ -98,6 +99,27 @@ type settingsResponse struct {
 	Pools       []poolView           `json:"pools"`
 	Choices     map[string][]string  `json:"choices"`
 	UpdatedAt   *time.Time           `json:"updated_at,omitempty"`
+	// Version is the version of the saved layer, as the ETag header
+	// gives it: send it back in If-Match. While a change is pending it is
+	// the version of that change.
+	Version string `json:"version"`
+	// SettingsHash is the content hash of the effective settings that
+	// the pipeline's next update records.
+	SettingsHash string `json:"settings_hash,omitempty"`
+	// Pending is a saved change that waits for the pipeline's next idle
+	// point; null when there is none.
+	Pending *pendingView `json:"pending,omitempty"`
+	// RefreshPending is set when a saved change needs a full refresh that
+	// has not completed yet.
+	RefreshPending bool `json:"refresh_pending,omitempty"`
+}
+
+// pendingView is a settings change that waits for the pipeline to be
+// idle.
+type pendingView struct {
+	Since       time.Time        `json:"since"`
+	Overrides   config.Overrides `json:"overrides"`
+	FullRefresh bool             `json:"full_refresh,omitempty"`
 }
 
 // tableChangeView is one table's decision for a proposed definition.
@@ -130,10 +152,20 @@ type changeResult struct {
 	Warnings []string `json:"warnings,omitempty"`
 	// NeedsFullRefresh is set when a table's change is breaking: it is
 	// applied only with full_refresh.
-	NeedsFullRefresh bool              `json:"needs_full_refresh"`
-	UpdateID         string            `json:"update_id,omitempty"`
-	Settings         *settingsResponse `json:"settings,omitempty"`
-	Message          string            `json:"message,omitempty"`
+	NeedsFullRefresh bool `json:"needs_full_refresh"`
+	// UpdateID is the update that applies the change or runs the run. A
+	// plain run has none until it starts.
+	UpdateID string `json:"update_id,omitempty"`
+	// Pending is set when the pipeline was busy: the change is saved
+	// once the pipeline is idle, and applies then (202 Accepted).
+	Pending bool `json:"pending,omitempty"`
+	// Version is the version of the saved layer after the change (the
+	// ETag), and SettingsHash the content hash of the effective settings
+	// the change or the run leads to.
+	Version      string            `json:"version,omitempty"`
+	SettingsHash string            `json:"settings_hash,omitempty"`
+	Settings     *settingsResponse `json:"settings,omitempty"`
+	Message      string            `json:"message,omitempty"`
 }
 
 // declared returns the config and the stream.yaml entry of a SQL pipeline
@@ -161,6 +193,9 @@ func (srv *Server) pools() *config.Config {
 
 func (srv *Server) handleSettingsGet(writer http.ResponseWriter, request *http.Request) {
 	name := request.PathValue("p")
+	if srv.refuseSkipped(writer, name) {
+		return
+	}
 	if _, found := srv.pipelineOr404(writer, name); !found {
 		return
 	}
@@ -169,11 +204,53 @@ func (srv *Server) handleSettingsGet(writer http.ResponseWriter, request *http.R
 		writeError(writer, http.StatusInternalServerError, err.Error())
 		return
 	}
+	writer.Header().Set("ETag", strconv.Quote(view.Version))
 	writeJSON(writer, http.StatusOK, view)
+}
+
+// refuseSkipped answers for a pipeline that does not run because its
+// saved settings could not be used, and reports whether it did.
+func (srv *Server) refuseSkipped(writer http.ResponseWriter, name string) bool {
+	srv.settingsMu.Lock()
+	reason, skipped := srv.skipped[name]
+	srv.settingsMu.Unlock()
+	if skipped {
+		writeError(writer, http.StatusConflict, reason)
+	}
+	return skipped
+}
+
+// handleSettingsRecord returns an effective settings record by its hash.
+func (srv *Server) handleSettingsRecord(writer http.ResponseWriter, request *http.Request) {
+	name, hash := request.PathValue("p"), request.PathValue("hash")
+	if len(hash) != 64 || strings.Trim(hash, "0123456789abcdef") != "" {
+		writeError(writer, http.StatusBadRequest, "a settings hash is 64 hex digits")
+		return
+	}
+	record, err := srv.settings.record(request.Context(), name, hash)
+	if errors.Is(err, storage.ErrNotExist) {
+		writeError(writer, http.StatusNotFound, "pipeline "+name+" has no settings record "+hash)
+		return
+	}
+	if err != nil {
+		writeError(writer, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(writer, http.StatusOK, struct {
+		Hash string `json:"hash"`
+		settingsRecord
+	}{hash, record})
 }
 
 // settingsOf describes the settings of a pipeline.
 func (srv *Server) settingsOf(name string) (*settingsResponse, error) {
+	srv.settingsMu.Lock()
+	defer srv.settingsMu.Unlock()
+	return srv.settingsLocked(name)
+}
+
+// settingsLocked is settingsOf with settingsMu held.
+func (srv *Server) settingsLocked(name string) (*settingsResponse, error) {
 	saved := srv.settings.get(name)
 	out := &settingsResponse{Pipeline: name, Saved: saved, Sources: map[string]string{}, Parameters: []parameterView{},
 		Missing: []string{}, Choices: map[string][]string{
@@ -191,6 +268,14 @@ func (srv *Server) settingsOf(name string) (*settingsResponse, error) {
 	if snapshot, running := srv.svc.Snapshot(name); running {
 		out.RunOverride = snapshot.RunOverride
 	}
+	if record, err := srv.recordOf(name, saved); err == nil {
+		out.SettingsHash, _, _ = record.hash()
+	}
+	out.Version = srv.versionLocked(name)
+	if pending := srv.pending[name]; pending != nil {
+		out.Pending = &pendingView{Since: pending.since, Overrides: pending.plan.overrides, FullRefresh: pending.plan.fullRefresh}
+	}
+	out.RefreshPending = srv.settings.refreshPending(name)
 	out.Pools = srv.poolViews()
 	source, declared := srv.declared(name)
 	if declared == nil {
@@ -442,103 +527,126 @@ func (srv *Server) handleSettingsPut(writer http.ResponseWriter, request *http.R
 }
 
 func (srv *Server) handleSettingsDelete(writer http.ResponseWriter, request *http.Request) {
+	name := request.PathValue("p")
+	srv.settingsMu.Lock()
+	_, skipped := srv.skipped[name]
+	srv.settingsMu.Unlock()
+	if skipped {
+		// The pipeline does not run because its file could not be used:
+		// deleting the file is the way back to stream.yaml.
+		if err := srv.settings.remove(request.Context(), name); err != nil {
+			writeError(writer, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(writer, http.StatusOK, changeResult{Pipeline: name, Changes: []tableChangeView{},
+			Message: "the saved settings file is deleted; restart the server to run the pipeline with stream.yaml"})
+		return
+	}
 	srv.changeSettings(writer, request, config.Overrides{})
 }
 
+// versionLocked is the version of a pipeline's saved layer, or of the
+// change that waits to replace it (with settingsMu held).
+func (srv *Server) versionLocked(name string) string {
+	if pending := srv.pending[name]; pending != nil {
+		return overridesVersion(pending.plan.overrides)
+	}
+	return overridesVersion(srv.settings.get(name))
+}
+
+// ifMatch reports whether the request's If-Match header, if it has one,
+// names version.
+func ifMatch(request *http.Request, version string) bool {
+	header := request.Header.Get("If-Match")
+	if strings.TrimSpace(header) == "" {
+		return true
+	}
+	for _, tag := range strings.Split(header, ",") {
+		tag = strings.TrimPrefix(strings.TrimSpace(tag), "W/")
+		if tag == "*" || strings.Trim(tag, `"`) == version {
+			return true
+		}
+	}
+	return false
+}
+
+// settingsPlan is a settings change, checked and planned.
+type settingsPlan struct {
+	name                string
+	previous, overrides config.Overrides
+	fullRefresh         bool
+	// trigger and compute are the new trigger and pool; nil and "" keep
+	// them. candidate is the new definition when it changes, built from
+	// spec.
+	trigger   *schedule.Trigger
+	compute   string
+	candidate *sqlproject.Pipeline
+	spec      sqlproject.Spec
+	record    settingsRecord
+	result    *changeResult
+}
+
+// pendingChange is a change of definition that waits for the pipeline's
+// next idle point. A newer change replaces it.
+type pendingChange struct {
+	plan   *settingsPlan
+	since  time.Time
+	cancel context.CancelFunc
+	done   chan settingsOutcome // gets one outcome
+}
+
+// settingsOutcome is how a change ended, for its HTTP answer.
+type settingsOutcome struct {
+	status int
+	result *changeResult
+	err    error
+}
+
+// errSuperseded ends a pending change that a newer one replaced.
+var errSuperseded = errors.New("a newer settings change replaced this one before it applied")
+
 // changeSettings saves a pipeline's whole set of overrides and applies
-// them: the trigger and the compute pool at once, anything that changes
-// the definition through a live replacement and one update.
+// them, all or nothing. A change that keeps the definition (trigger,
+// compute) applies at once. One that changes it waits for the pipeline's
+// next idle point: up to SettingsWait for the answer, and after that in
+// the background, with 202 and "pending" in the answer.
+//
+// Order: every check, then the engine takes the new definition (under the
+// scheduler's reservation, so nothing runs it yet), then the settings
+// record and the saved file, then the scheduler shows the change and
+// queues its update. A failure before the file leaves the old settings
+// everywhere. A crash after it restarts with the new settings, and a
+// pending full refresh is in the file, so it runs at the next start.
 func (srv *Server) changeSettings(writer http.ResponseWriter, request *http.Request, overrides config.Overrides) {
 	name := request.PathValue("p")
+	if srv.refuseSkipped(writer, name) {
+		return
+	}
 	if _, found := srv.pipelineOr404(writer, name); !found {
 		return
 	}
 	dryRun, fullRefresh := queryFlag(request, "dry_run"), queryFlag(request, "full_refresh")
 	ctx := request.Context()
 	srv.settingsMu.Lock()
-	defer srv.settingsMu.Unlock()
-
-	result := &changeResult{Pipeline: name, DryRun: dryRun, Changes: []tableChangeView{}}
-	previous := srv.settings.get(name)
-	source, declared := srv.declared(name)
-	if declared == nil {
-		if extra := codeOnly(overrides); extra != "" {
-			writeError(writer, http.StatusConflict, "pipeline "+name+" is built in Go: only its trigger and compute can change here, not "+extra)
-			return
+	locked := true
+	defer func() {
+		if locked {
+			srv.settingsMu.Unlock()
 		}
-	}
-	if err := srv.pools().CheckOverrides(overrides); err != nil {
-		writeError(writer, http.StatusBadRequest, err.Error())
+	}()
+	if version := srv.versionLocked(name); !ifMatch(request, version) {
+		writer.Header().Set("ETag", strconv.Quote(version))
+		writeJSON(writer, http.StatusPreconditionFailed, map[string]string{"version": version,
+			"error": "the settings changed since this page read them (version " + version + "); load them again, then make the change"})
 		return
 	}
-	if overrides.Trigger != nil && strings.EqualFold(overrides.Trigger.Kind, string(config.TriggerOnce)) {
-		writeError(writer, http.StatusBadRequest, "trigger: once is for stream run --once")
+	plan, status, err := srv.planSettings(ctx, name, overrides, fullRefresh)
+	if err != nil {
+		writeError(writer, status, err.Error())
 		return
 	}
-
-	if declared != nil {
-		if err := srv.unusedParameters(name, declared, previous, overrides); err != nil {
-			writeError(writer, http.StatusBadRequest, err.Error())
-			return
-		}
-	}
-
-	// What changes.
-	var trigger *schedule.Trigger
-	nextCompute := schedule.DefaultPool
-	var candidate *sqlproject.Pipeline
-	var nextSpec sqlproject.Spec
-	if declared != nil {
-		before, err := sqlproject.SpecOf(source, declared, previous)
-		if err != nil {
-			writeError(writer, http.StatusInternalServerError, err.Error())
-			return
-		}
-		nextSpec, err = sqlproject.SpecOf(source, declared, overrides)
-		if err != nil {
-			writeError(writer, http.StatusBadRequest, err.Error())
-			return
-		}
-		nextCompute = nextSpec.Compute
-		result.DefinitionChanged = specChanged(before, nextSpec)
-		beforeEffective, _ := source.Effective(declared, previous)
-		afterEffective, _ := source.Effective(declared, overrides)
-		if beforeEffective.Trigger != afterEffective.Trigger {
-			converted, err := Trigger(afterEffective.Trigger)
-			if err != nil {
-				writeError(writer, http.StatusBadRequest, "trigger: "+err.Error())
-				return
-			}
-			trigger, result.TriggerChanged = &converted, true
-		}
-		if result.DefinitionChanged {
-			if candidate, err = srv.buildPipeline(name, nextSpec); err != nil {
-				writeError(writer, http.StatusBadRequest, err.Error())
-				return
-			}
-			srv.planChanges(ctx, name, candidate, result)
-		}
-	} else {
-		code := srv.cfg.declaredTriggers[name]
-		converted := code
-		if overrides.Trigger != nil {
-			spec, _ := overrides.Trigger.Trigger()
-			var err error
-			if converted, err = Trigger(spec); err != nil {
-				writeError(writer, http.StatusBadRequest, "trigger: "+err.Error())
-				return
-			}
-		}
-		if current, known := srv.svc.Trigger(name); !known || current.String() != converted.String() {
-			trigger, result.TriggerChanged = &converted, true
-		}
-		if overrides.Compute != nil {
-			nextCompute = *overrides.Compute
-		}
-	}
-	if snapshot, running := srv.svc.Snapshot(name); running && snapshot.Compute != nextCompute {
-		result.ComputeChanged = true
-	}
+	result := plan.result
+	result.DryRun = dryRun
 	if dryRun {
 		writeJSON(writer, http.StatusOK, result)
 		return
@@ -548,62 +656,344 @@ func (srv *Server) changeSettings(writer http.ResponseWriter, request *http.Requ
 		writeJSON(writer, http.StatusConflict, result)
 		return
 	}
+	// A new change replaces one that waits.
+	if pending := srv.pending[name]; pending != nil {
+		pending.cancel()
+		delete(srv.pending, name)
+	}
+	if !result.DefinitionChanged {
+		srv.respond(writer, srv.applyNow(ctx, plan))
+		return
+	}
+	srv.mu.Lock()
+	runCtx := srv.runCtx
+	srv.mu.Unlock()
+	if runCtx == nil {
+		writeError(writer, http.StatusServiceUnavailable, "the service is not running")
+		return
+	}
+	applyCtx, cancel := context.WithCancel(runCtx)
+	pending := &pendingChange{plan: plan, since: time.Now().UTC(), cancel: cancel, done: make(chan settingsOutcome, 1)}
+	srv.pending[name] = pending
+	go srv.applyPending(applyCtx, pending)
+	srv.settingsMu.Unlock()
+	locked = false
 
-	// Apply, in an order that can be undone: the file, the trigger, then
-	// the definition, which is the one step that cannot be taken back.
-	if err := srv.settings.put(ctx, name, overrides); err != nil {
-		writeError(writer, http.StatusInternalServerError, err.Error())
+	timer := time.NewTimer(srv.cfg.settingsWait)
+	defer timer.Stop()
+	select {
+	case outcome := <-pending.done:
+		srv.respond(writer, outcome)
+	case <-timer.C:
+		srv.settingsMu.Lock()
+		result.Version = srv.versionLocked(name)
+		srv.settingsMu.Unlock()
+		result.Pending = true
+		result.Message = "pending: the pipeline is busy, so the change is saved and applies at its next idle point"
+		writer.Header().Set("ETag", strconv.Quote(result.Version))
+		writeJSON(writer, http.StatusAccepted, result)
+	case <-ctx.Done():
+	}
+}
+
+// respond writes the answer of a change.
+func (srv *Server) respond(writer http.ResponseWriter, outcome settingsOutcome) {
+	if outcome.err != nil {
+		writeError(writer, outcome.status, outcome.err.Error())
 		return
 	}
-	undo := func(cause error, status int) {
-		if err := srv.settings.put(context.WithoutCancel(ctx), name, previous); err != nil {
-			cause = errors.Join(cause, fmt.Errorf("and the saved settings could not be put back: %w", err))
-		}
-		writeError(writer, status, cause.Error())
+	if outcome.result.Version != "" {
+		writer.Header().Set("ETag", strconv.Quote(outcome.result.Version))
 	}
-	var oldTrigger schedule.Trigger
-	if trigger != nil {
-		oldTrigger, _ = srv.svc.Trigger(name)
-		if err := srv.svc.SetTrigger(name, *trigger); err != nil {
-			undo(err, http.StatusConflict)
-			return
-		}
-	}
-	if result.DefinitionChanged {
-		opts := []schedule.ReplaceOption{schedule.ReplaceReason("settings changed")}
-		if fullRefresh {
-			opts = append(opts, schedule.RefreshAfterReplace())
-		}
-		revision := "settings " + time.Now().UTC().Format(time.RFC3339)
-		updateID, err := srv.svc.Replace(ctx, name, func() (engine.Pipeline, string, error) { return candidate, revision, nil }, opts...)
-		if err != nil {
-			if trigger != nil {
-				_ = srv.svc.SetTrigger(name, oldTrigger)
-			}
-			status := http.StatusConflict
-			if errors.Is(err, schedule.ErrStopped) {
-				status = http.StatusServiceUnavailable
-			}
-			undo(err, status)
-			return
-		}
-		result.UpdateID = strconv.FormatInt(updateID, 10)
-		srv.redeployable(name, nextSpec)
-	}
-	if result.ComputeChanged {
-		if err := srv.svc.SetCompute(name, nextCompute); err != nil {
-			writeError(writer, http.StatusInternalServerError, err.Error())
-			return
+	writeJSON(writer, outcome.status, outcome.result)
+}
+
+// planSettings checks a change of a pipeline's saved layer and says what
+// it does. The error comes with its HTTP status.
+func (srv *Server) planSettings(ctx context.Context, name string, overrides config.Overrides, fullRefresh bool) (*settingsPlan, int, error) {
+	plan := &settingsPlan{name: name, previous: srv.settings.get(name), overrides: overrides, fullRefresh: fullRefresh,
+		result: &changeResult{Pipeline: name, Changes: []tableChangeView{}}}
+	result := plan.result
+	source, declared := srv.declared(name)
+	if declared == nil {
+		if extra := codeOnly(overrides); extra != "" {
+			return nil, http.StatusConflict, errors.New("pipeline " + name + " is built in Go: only its trigger and compute can change here, not " + extra)
 		}
 	}
-	settings, err := srv.settingsOf(name)
+	if err := srv.pools().CheckOverrides(overrides); err != nil {
+		return nil, http.StatusBadRequest, err
+	}
+	if overrides.Trigger != nil && strings.EqualFold(overrides.Trigger.Kind, string(config.TriggerOnce)) {
+		return nil, http.StatusBadRequest, errors.New("trigger: once is for stream run --once")
+	}
+	if declared != nil {
+		if err := srv.unusedParameters(name, declared, plan.previous, overrides); err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+	}
+	record, err := srv.recordOf(name, overrides)
 	if err != nil {
-		writeError(writer, http.StatusInternalServerError, err.Error())
+		return nil, http.StatusBadRequest, err
+	}
+	plan.record = record
+	if result.SettingsHash, _, err = record.hash(); err != nil {
+		return nil, http.StatusInternalServerError, err
+	}
+
+	nextCompute := schedule.DefaultPool
+	if declared != nil {
+		before, err := sqlproject.SpecOf(source, declared, plan.previous)
+		if err != nil {
+			return nil, http.StatusInternalServerError, err
+		}
+		if plan.spec, err = sqlproject.SpecOf(source, declared, overrides); err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		nextCompute = plan.spec.Compute
+		result.DefinitionChanged = specChanged(before, plan.spec)
+		beforeEffective, _ := source.Effective(declared, plan.previous)
+		afterEffective, _ := source.Effective(declared, overrides)
+		if beforeEffective.Trigger != afterEffective.Trigger {
+			converted, err := Trigger(afterEffective.Trigger)
+			if err != nil {
+				return nil, http.StatusBadRequest, fmt.Errorf("trigger: %w", err)
+			}
+			plan.trigger, result.TriggerChanged = &converted, true
+		}
+		if result.DefinitionChanged {
+			if plan.candidate, err = srv.buildPipeline(name, plan.spec); err != nil {
+				return nil, http.StatusBadRequest, err
+			}
+			srv.planChanges(ctx, name, plan.candidate, result)
+		}
+	} else {
+		converted := srv.cfg.declaredTriggers[name]
+		if overrides.Trigger != nil {
+			spec, _ := overrides.Trigger.Trigger()
+			var err error
+			if converted, err = Trigger(spec); err != nil {
+				return nil, http.StatusBadRequest, fmt.Errorf("trigger: %w", err)
+			}
+		}
+		if current, known := srv.svc.Trigger(name); !known || current.String() != converted.String() {
+			plan.trigger, result.TriggerChanged = &converted, true
+		}
+		if overrides.Compute != nil {
+			nextCompute = *overrides.Compute
+		}
+	}
+	if snapshot, running := srv.svc.Snapshot(name); running && snapshot.Compute != nextCompute {
+		plan.compute, result.ComputeChanged = nextCompute, true
+	}
+	return plan, http.StatusOK, nil
+}
+
+// commitError is a change that could not be persisted.
+type commitError struct{ err error }
+
+func (failure *commitError) Error() string { return failure.err.Error() }
+func (failure *commitError) Unwrap() error { return failure.err }
+
+// commitSettings persists a planned change: its record, then the saved
+// file, then the editor's deployment spec (with settingsMu held). It is
+// the step after which the change survives a restart.
+func (srv *Server) commitSettings(ctx context.Context, plan *settingsPlan) error {
+	if _, err := srv.settings.putRecord(ctx, plan.record); err != nil {
+		return &commitError{err}
+	}
+	if err := srv.settings.put(ctx, plan.name, plan.overrides, plan.fullRefresh && plan.result.DefinitionChanged); err != nil {
+		return &commitError{err}
+	}
+	if plan.result.DefinitionChanged {
+		srv.redeployable(plan.name, plan.spec)
+	}
+	return nil
+}
+
+// applyNow applies a change that keeps the definition (with settingsMu
+// held).
+func (srv *Server) applyNow(ctx context.Context, plan *settingsPlan) settingsOutcome {
+	committed := false
+	_, err := srv.svc.Change(ctx, plan.name, schedule.Change{Trigger: plan.trigger, Compute: plan.compute,
+		Settings: plan.result.SettingsHash, Commit: func() error {
+			if err := srv.commitSettings(ctx, plan); err != nil {
+				return err
+			}
+			committed = true
+			return nil
+		}})
+	if err != nil {
+		if committed {
+			// The scheduler refused the change after the file was
+			// written: put the old file back.
+			if undo := srv.settings.put(context.WithoutCancel(ctx), plan.name, plan.previous, false); undo != nil {
+				err = errors.Join(err, fmt.Errorf("and the saved settings could not be put back: %w", undo))
+			}
+		}
+		return settingsOutcome{status: changeStatus(err), err: err}
+	}
+	return srv.saved(plan, 0)
+}
+
+// applyPending applies a change of definition at the pipeline's next idle
+// point, and sends its outcome to pending.done.
+func (srv *Server) applyPending(ctx context.Context, pending *pendingChange) {
+	plan := pending.plan
+	name := plan.name
+	defer pending.cancel()
+	updateID, err := srv.svc.Change(ctx, name, schedule.Change{Trigger: plan.trigger, Compute: plan.compute,
+		Definition: plan.candidate, Reason: "settings changed", FullRefresh: plan.fullRefresh,
+		Settings: plan.result.SettingsHash, Wait: true, Commit: func() error {
+			if err := srv.settings.check("commit"); err != nil {
+				return &commitError{err}
+			}
+			srv.settingsMu.Lock()
+			defer srv.settingsMu.Unlock()
+			if srv.pending[name] != pending {
+				return errSuperseded
+			}
+			// The tables may have moved on while the change waited: plan
+			// it again now that nothing runs.
+			check := &changeResult{}
+			srv.planChanges(ctx, name, plan.candidate, check)
+			if check.ChangesUnknown == "" {
+				plan.result.Changes, plan.result.NeedsFullRefresh = check.Changes, check.NeedsFullRefresh
+				if check.NeedsFullRefresh && !plan.fullRefresh {
+					return errors.New("a table's change became breaking while the change waited: save it again with full_refresh=true")
+				}
+			}
+			if err := srv.commitSettings(ctx, plan); err != nil {
+				return err
+			}
+			delete(srv.pending, name)
+			return nil
+		}})
+	srv.settingsMu.Lock()
+	if srv.pending[name] == pending {
+		delete(srv.pending, name)
+	}
+	srv.settingsMu.Unlock()
+	if err != nil {
+		if !errors.Is(err, errSuperseded) && !errors.Is(err, context.Canceled) {
+			srv.rec.ServiceEvent(name, "settings_failed", "error", "a settings change was not applied: "+err.Error())
+		}
+		pending.done <- settingsOutcome{status: changeStatus(err), err: err}
 		return
 	}
-	result.Settings = settings
+	if plan.fullRefresh {
+		srv.watchRefresh(name, pending.since)
+	}
+	srv.settingsMu.Lock()
+	outcome := srv.saved(plan, updateID)
+	srv.settingsMu.Unlock()
+	pending.done <- outcome
+}
+
+// saved completes the answer of a change that applied (with settingsMu
+// held).
+func (srv *Server) saved(plan *settingsPlan, updateID int64) settingsOutcome {
+	result := plan.result
+	if updateID > 0 {
+		result.UpdateID = strconv.FormatInt(updateID, 10)
+	}
+	message := "settings saved"
+	if result.UpdateID != "" {
+		message += "; update " + result.UpdateID + " applies them"
+	}
+	srv.rec.ServiceEvent(plan.name, "settings_saved", "info", message+" (settings "+shortHash(result.SettingsHash)+")")
+	settings, err := srv.settingsLocked(plan.name)
+	if err != nil {
+		return settingsOutcome{status: http.StatusInternalServerError, err: err}
+	}
+	result.Settings, result.Version = settings, settings.Version
 	result.Message = "saved"
-	writeJSON(writer, http.StatusOK, result)
+	return settingsOutcome{status: http.StatusOK, result: result}
+}
+
+// changeStatus is the HTTP status of a change that failed.
+func changeStatus(err error) int {
+	if errors.Is(err, schedule.ErrStopped) {
+		return http.StatusServiceUnavailable
+	}
+	if _, failed := errors.AsType[*commitError](err); failed {
+		return http.StatusInternalServerError
+	}
+	return http.StatusConflict
+}
+
+// shortHash is the start of a settings hash, as people read it.
+func shortHash(hash string) string {
+	if len(hash) > 12 {
+		return hash[:12]
+	}
+	return hash
+}
+
+// watchRefresh clears the pipeline's pending full refresh once a full
+// refresh queued after since completes.
+func (srv *Server) watchRefresh(name string, since time.Time) {
+	srv.mu.Lock()
+	ctx := srv.runCtx
+	if ctx == nil || srv.watching[name] {
+		srv.mu.Unlock()
+		return
+	}
+	srv.watching[name] = true
+	srv.mu.Unlock()
+	go func() {
+		defer func() {
+			srv.mu.Lock()
+			delete(srv.watching, name)
+			srv.mu.Unlock()
+		}()
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			for _, update := range srv.rec.Updates(name, 0, 20) {
+				if update.FullRefresh && update.State == observe.UpdateCompleted && !update.Queued.Before(since.Add(-time.Second)) {
+					srv.settingsMu.Lock()
+					err := srv.settings.clearRefresh(ctx, name)
+					srv.settingsMu.Unlock()
+					if err != nil {
+						srv.cfg.log.Warn("server: clear the pending full refresh", "pipeline", name, "error", err)
+					}
+					return
+				}
+			}
+		}
+	}()
+}
+
+// recordOf resolves the settings of a pipeline with the layers on top of
+// stream.yaml (or its code) into one record.
+func (srv *Server) recordOf(name string, layers ...config.Overrides) (settingsRecord, error) {
+	record := settingsRecord{Version: recordVersion, Pipeline: name}
+	source, declared := srv.declared(name)
+	if declared != nil {
+		effective, err := source.Effective(declared, layers...)
+		if err != nil {
+			return record, err
+		}
+		record.Settings = viewOf(effective)
+		return record, nil
+	}
+	view := settingsView{Trigger: specOfSchedule(srv.cfg.declaredTriggers[name]), Compute: schedule.DefaultPool,
+		Parameters: map[string]string{}}
+	for _, layer := range layers {
+		if layer.Trigger != nil {
+			view.Trigger = *layer.Trigger
+		}
+		if layer.Compute != nil {
+			view.Compute = *layer.Compute
+		}
+	}
+	record.Settings = view
+	return record, nil
 }
 
 // codeOnly names the first override a Go pipeline cannot take, or "".
@@ -751,30 +1141,27 @@ func (srv *Server) planRoundTrip(ctx context.Context, name string, candidate, ow
 	return nil
 }
 
-// runRequest is the optional body of POST /api/pipelines/{p}/run: settings
-// for this run alone, on top of the saved ones.
-type runRequest struct {
-	config.Overrides `json:",inline"`
-	FullRefresh      bool `json:"full_refresh"`
-	DryRun           bool `json:"dry_run"`
-}
-
-// handleRunWith runs one update with its own settings. A body that changes
+// handleRunWith runs one update with its own settings: body is a layer
+// on top of the saved settings for that update alone. A body that changes
 // nothing is a plain run (or full refresh).
-func (srv *Server) handleRunWith(writer http.ResponseWriter, request *http.Request, body runRequest) {
+func (srv *Server) handleRunWith(writer http.ResponseWriter, request *http.Request, body config.Overrides, dryRun, fullRefresh bool) {
 	name := request.PathValue("p")
 	ctx := request.Context()
 	if body.Trigger != nil {
 		writeError(writer, http.StatusBadRequest, "trigger: a run has no trigger of its own; change the pipeline's settings instead")
 		return
 	}
-	if err := srv.pools().CheckOverrides(body.Overrides); err != nil {
+	if err := srv.pools().CheckOverrides(body); err != nil {
 		writeError(writer, http.StatusBadRequest, err.Error())
 		return
 	}
 	srv.settingsMu.Lock()
 	defer srv.settingsMu.Unlock()
-	result := &changeResult{Pipeline: name, DryRun: body.DryRun, Changes: []tableChangeView{}}
+	if srv.pending[name] != nil {
+		writeError(writer, http.StatusConflict, "a settings change of "+name+" waits for the pipeline to be idle; run once it applies")
+		return
+	}
+	result := &changeResult{Pipeline: name, DryRun: dryRun, Changes: []tableChangeView{}}
 	saved := srv.settings.get(name)
 	snapshot, _ := srv.svc.Snapshot(name)
 	compute := ""
@@ -782,7 +1169,7 @@ func (srv *Server) handleRunWith(writer http.ResponseWriter, request *http.Reque
 	var revertErr error
 	source, declared := srv.declared(name)
 	if declared == nil {
-		if extra := codeOnly(body.Overrides); extra != "" {
+		if extra := codeOnly(body); extra != "" {
 			writeError(writer, http.StatusConflict, "pipeline "+name+" is built in Go: a run can change only its compute, not "+extra)
 			return
 		}
@@ -790,7 +1177,7 @@ func (srv *Server) handleRunWith(writer http.ResponseWriter, request *http.Reque
 			compute = *body.Compute
 		}
 	} else {
-		if err := srv.unusedParameters(name, declared, saved, body.Overrides); err != nil {
+		if err := srv.unusedParameters(name, declared, saved, body); err != nil {
 			writeError(writer, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -799,7 +1186,7 @@ func (srv *Server) handleRunWith(writer http.ResponseWriter, request *http.Reque
 			writeError(writer, http.StatusInternalServerError, err.Error())
 			return
 		}
-		run, err := sqlproject.SpecOf(source, declared, saved, body.Overrides)
+		run, err := sqlproject.SpecOf(source, declared, saved, body)
 		if err != nil {
 			writeError(writer, http.StatusBadRequest, err.Error())
 			return
@@ -827,7 +1214,20 @@ func (srv *Server) handleRunWith(writer http.ResponseWriter, request *http.Reque
 	if revertErr != nil {
 		result.Message = revertErr.Error()
 	}
-	if body.DryRun {
+	own := !result.DefinitionChanged && !result.ComputeChanged
+	var record settingsRecord
+	if !own {
+		var err error
+		if record, err = srv.recordOf(name, saved, body); err != nil {
+			writeError(writer, http.StatusBadRequest, err.Error())
+			return
+		}
+		if result.SettingsHash, _, err = record.hash(); err != nil {
+			writeError(writer, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	if dryRun {
 		writeJSON(writer, http.StatusOK, result)
 		return
 	}
@@ -835,34 +1235,33 @@ func (srv *Server) handleRunWith(writer http.ResponseWriter, request *http.Reque
 		writeJSON(writer, http.StatusConflict, result)
 		return
 	}
-	if result.NeedsFullRefresh && !body.FullRefresh {
-		result.Message = "a table's change is breaking: run with full_refresh to rebuild the pipeline's tables"
+	if result.NeedsFullRefresh && !fullRefresh {
+		result.Message = "a table's change is breaking: run with full_refresh=true to rebuild the pipeline's tables"
 		writeJSON(writer, http.StatusConflict, result)
 		return
 	}
 	var err error
 	var updateID int64
-	switch {
-	case !result.DefinitionChanged && !result.ComputeChanged:
+	if own {
 		// Nothing of its own: the usual run, which also puts back the
 		// pipeline's own definition if a run with its own left another.
-		if body.FullRefresh {
+		// It gets its update id when it starts.
+		if fullRefresh {
 			err = srv.svc.FullRefresh(name)
 		} else {
 			err = srv.svc.RunNow(name)
 		}
-		if err == nil {
-			if current, found := srv.rec.CurrentSummary(name); found {
-				updateID = current.ID
-			}
+	} else {
+		if _, err := srv.settings.putRecord(ctx, record); err != nil {
+			writeError(writer, http.StatusInternalServerError, err.Error())
+			return
 		}
-	default:
 		var prepare func() (engine.Pipeline, error)
 		if candidate != nil {
 			prepare = func() (engine.Pipeline, error) { return candidate, nil }
 		}
-		updateID, err = srv.svc.RunWith(ctx, name, schedule.RunOptions{Reason: runReason(body.Overrides, compute),
-			FullRefresh: body.FullRefresh, Compute: compute}, prepare)
+		updateID, err = srv.svc.RunWith(ctx, name, schedule.RunOptions{Reason: runReason(body, compute),
+			FullRefresh: fullRefresh, Compute: compute, Settings: result.SettingsHash}, prepare)
 	}
 	switch {
 	case errors.Is(err, schedule.ErrStopped):
@@ -882,15 +1281,13 @@ func (srv *Server) handleRunWith(writer http.ResponseWriter, request *http.Reque
 	writeJSON(writer, http.StatusAccepted, result)
 }
 
-// runReason says what a run changes, for its history entry.
+// runReason says what a run changes, for its history entry. It names the
+// parameters, not their values: the values are in the run's settings
+// record.
 func runReason(overrides config.Overrides, compute string) string {
 	var parts []string
 	if len(overrides.Parameters) > 0 {
-		var pairs []string
-		for _, name := range slices.Sorted(maps.Keys(overrides.Parameters)) {
-			pairs = append(pairs, name+"="+overrides.Parameters[name])
-		}
-		parts = append(parts, "parameters "+strings.Join(pairs, ", "))
+		parts = append(parts, "parameters "+strings.Join(slices.Sorted(maps.Keys(overrides.Parameters)), ", "))
 	}
 	if compute != "" {
 		parts = append(parts, "compute "+compute)
@@ -913,42 +1310,114 @@ func runReason(overrides config.Overrides, compute string) string {
 	return text
 }
 
-// applySavedSettings gives the pipelines that are not SQL pipelines of
-// stream.yaml their saved trigger and compute pool, before the service
-// starts. FromConfig built the others with their saved settings already.
-func (srv *Server) applySavedSettings(ctx context.Context) error {
-	var names []string
+// startSettings gets the saved settings ready before the service starts:
+// it gives the pipelines that are not SQL pipelines of stream.yaml their
+// saved trigger and compute pool (FromConfig built the others with theirs
+// already), gives each pipeline the hash of its effective settings, and
+// watches the full refreshes that saved changes still wait for. It
+// returns the records of those settings, for writeRecords: writing them
+// takes a while, and the service need not wait. A pipeline whose saved
+// settings cannot be used does not run, with an error event that names
+// the file.
+func (srv *Server) startSettings(ctx context.Context) ([]settingsRecord, error) {
+	srv.settingsMu.Lock()
+	defer srv.settingsMu.Unlock()
+	srv.mu.Lock()
+	srv.runCtx = ctx
+	srv.mu.Unlock()
+	var code []string
 	for _, name := range srv.svc.Names() {
 		if _, declared := srv.declared(name); declared == nil {
-			names = append(names, name)
+			code = append(code, name)
 		}
 	}
-	if len(names) == 0 {
-		return nil
+	failed := srv.settings.load(ctx, code)
+	if err := failed[""]; err != nil {
+		return nil, err
 	}
-	if err := srv.settings.load(ctx, names); err != nil {
-		return err
+	for _, name := range code {
+		err := failed[name]
+		if err == nil {
+			err = srv.applyCodeSettings(ctx, name)
+		}
+		if err != nil {
+			// A Go pipeline cannot be taken out of the service: it is
+			// paused instead, so it runs only when a person asks.
+			srv.settings.forget(name)
+			srv.skipped[name] = skipMessage(name, err) + "; the pipeline is paused"
+			_ = srv.svc.Pause(name)
+		}
 	}
-	for _, name := range names {
-		saved := srv.settings.get(name)
-		if saved.Trigger != nil {
-			spec, err := saved.Trigger.Trigger()
-			if err != nil {
-				return fmt.Errorf("saved settings of pipeline %s: %w", name, err)
-			}
-			trigger, err := Trigger(spec)
-			if err == nil {
-				err = srv.svc.SetTrigger(name, trigger)
-			}
-			if err != nil {
-				return fmt.Errorf("saved settings of pipeline %s: %w", name, err)
-			}
+	for _, name := range slices.Sorted(maps.Keys(srv.skipped)) {
+		srv.cfg.log.Error("server: pipeline not started", "pipeline", name, "error", srv.skipped[name])
+		srv.rec.ServiceEvent(name, "settings_invalid", "error", srv.skipped[name])
+	}
+	started := time.Now()
+	var records []settingsRecord
+	for _, name := range srv.svc.Names() {
+		record, err := srv.recordOf(name, srv.settings.get(name))
+		if err != nil {
+			srv.cfg.log.Warn("server: effective settings", "pipeline", name, "error", err)
+			continue
 		}
-		if saved.Compute != nil {
-			if err := srv.svc.SetCompute(name, *saved.Compute); err != nil {
-				return err
-			}
+		hash, _, err := record.hash()
+		if err != nil {
+			srv.cfg.log.Warn("server: effective settings", "pipeline", name, "error", err)
+			continue
 		}
+		records = append(records, record)
+		if _, err := srv.svc.Change(ctx, name, schedule.Change{Settings: hash}); err != nil {
+			return nil, err
+		}
+		if srv.settings.refreshPending(name) {
+			srv.watchRefresh(name, started)
+		}
+	}
+	return records, nil
+}
+
+// writeRecords writes the effective settings records of the pipelines as
+// the service starts.
+func (srv *Server) writeRecords(ctx context.Context, records []settingsRecord) {
+	for _, record := range records {
+		if _, err := srv.settings.putRecord(ctx, record); err != nil && ctx.Err() == nil {
+			srv.cfg.log.Warn("server: record the effective settings", "pipeline", record.Pipeline, "error", err)
+		}
+	}
+}
+
+// applyCodeSettings gives a Go pipeline its saved trigger and pool.
+func (srv *Server) applyCodeSettings(ctx context.Context, name string) error {
+	saved := srv.settings.get(name)
+	var change schedule.Change
+	if saved.Trigger != nil {
+		spec, err := saved.Trigger.Trigger()
+		if err != nil {
+			return fmt.Errorf("saved settings of pipeline %s (%s): %w", name, settingsKey(name), err)
+		}
+		trigger, err := Trigger(spec)
+		if err != nil {
+			return fmt.Errorf("saved settings of pipeline %s (%s): %w", name, settingsKey(name), err)
+		}
+		change.Trigger = &trigger
+	}
+	if saved.Compute != nil {
+		change.Compute = *saved.Compute
+	}
+	if _, err := srv.svc.Change(ctx, name, change); err != nil {
+		return fmt.Errorf("saved settings of pipeline %s (%s): %w", name, settingsKey(name), err)
 	}
 	return nil
+}
+
+// skipMessage says why a pipeline does not run and how to go on.
+func skipMessage(name string, err error) string {
+	text := err.Error()
+	if !strings.Contains(text, settingsKey(name)) {
+		text = "saved settings of pipeline " + name + " (" + settingsKey(name) + " under the checkpoints): " + text
+	}
+	if !strings.Contains(text, "delete") {
+		text += "; fix the file, or reset the settings (DELETE /api/pipelines/" + name + "/settings) to go back to stream.yaml, and restart"
+	}
+	return text
 }

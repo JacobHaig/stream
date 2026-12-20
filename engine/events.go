@@ -128,6 +128,9 @@ type Event struct {
 	// the event so that a reader of the log alone can tell why an update
 	// ran, without being in the process that asked for it.
 	Reason string `json:"reason,omitempty"`
+	// Settings is, on a run_started event, what RunOptions.Settings
+	// named: the settings the update ran with.
+	Settings string `json:"settings,omitempty"`
 	// FullRefresh is set on a run_started event of an update that was
 	// asked to rebuild the pipeline from the start of its sources
 	// (RunOptions.FullRefresh). The full_refresh event reports the

@@ -64,7 +64,7 @@
  "current_update": {
   "id": "24",
   "pipeline": "ingest",
-  "cause": "schedule",
+  "cause": "manual",
   "state": "running",
   "started": "2026-12-07T15:41:40.100Z",
   "ended": null,
@@ -88,6 +88,12 @@
  "queued": null,
  "waiting": null,
  "error": null,
+ "run_override": {
+  "update_id": "24",
+  "reason": "run with parameters region",
+  "since": "2026-12-07T15:41:40.100Z",
+  "settings_hash": "7c1f9e2a4b6d8013f5e7a9c2b4d6e8f01a3c5e7092b4d6f8a1c3e5079b2d4f6a"
+ },
  "history": [
   {
    "id": "5",
@@ -244,7 +250,7 @@
   {
    "id": "24",
    "state": "running",
-   "cause": "schedule",
+   "cause": "manual",
    "started": "2026-12-07T15:41:40.100Z",
    "duration_ms": null,
    "rows": 19554

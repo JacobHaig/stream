@@ -51,3 +51,29 @@ func TestReferences(t *testing.T) {
 		t.Errorf("References = %v, want %v", got, want)
 	}
 }
+
+// TestExpandReadsStringsAsTheLexer checks that strings and comments end
+// where the SQL lexer ends them, so that a reference the lexer sees as SQL
+// is expanded and one it sees in a comment is not.
+func TestExpandReadsStringsAsTheLexer(t *testing.T) {
+	values := map[string]string{"region": "eu"}
+	for _, testCase := range []struct{ name, src, want string }{
+		{"escaped quote", `SELECT 'it\'s -- {{region}}'`, `SELECT 'it\'s -- eu'`},
+		{"escaped double quote", `SELECT "a\" -- {{region}}"`, `SELECT "a\" -- eu"`},
+		{"escaped backslash", `SELECT '\\' -- {{region}}`, `SELECT '\\' -- {{region}}`},
+		{"raw string", `SELECT r'\' -- {{region}}`, `SELECT r'\' -- {{region}}`},
+		{"a name that ends in r", `SELECT bar'\'' {{region}}'`, `SELECT bar'\'' eu'`},
+		{"nested comment", "/* a /* b */ {{region}} */ SELECT 1", "/* a /* b */ {{region}} */ SELECT 1"},
+		{"escaped line break", "SELECT 'a\\\n{{region}}'", "SELECT 'a\\\neu'"},
+	} {
+		got, err := Expand("f.sql", testCase.src, values)
+		if err != nil || got != testCase.want {
+			t.Errorf("%s: Expand(%q) = %q, %v; want %q", testCase.name, testCase.src, got, err, testCase.want)
+		}
+	}
+	// The line of an error counts a line break inside an escape.
+	_, err := Expand("f.sql", "SELECT 'a\\\nb', {{missing}}", values)
+	if err == nil || !strings.Contains(err.Error(), "f.sql:2:5:") {
+		t.Errorf("error after an escaped line break: %v", err)
+	}
+}

@@ -98,12 +98,12 @@ export async function post(path, body, { signal } = {}) { return send('POST', pa
 // send makes a control request. A refusal that explains itself in JSON
 // (such as a settings change that needs a full refresh) keeps that body
 // on the error.
-export async function send(method, path, body, { signal } = {}) {
+export async function send(method, path, body, { signal, headers: extra } = {}) {
   if (FIXTURES) {
     await new Promise((r) => setTimeout(r, 300));
     return { ok: true, fixture: true };
   }
-  const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+  const headers = { 'Content-Type': 'application/json', Accept: 'application/json', ...extra };
   const tk = token();
   if (tk) headers.Authorization = 'Bearer ' + tk;
   const res = await fetch(path, { method, headers, signal, body: body ? JSON.stringify(body) : undefined });
@@ -404,11 +404,14 @@ const settingsQuery = ({ dryRun, fullRefresh } = {}) => {
   const text = q.toString();
   return text ? '?' + text : '';
 };
+// The version of the settings that a page read goes back in If-Match, so
+// that the server refuses (412) a change made over a newer one.
+const ifMatch = (version) => (version ? { 'If-Match': JSON.stringify(version) } : {});
 // saveSettings replaces the pipeline's saved settings with overrides.
-export const saveSettings = (name, overrides, options) => send('PUT', `/api/pipelines/${enc(name)}/settings${settingsQuery(options)}`, overrides);
-export const resetSettings = (name) => send('DELETE', `/api/pipelines/${enc(name)}/settings`);
+export const saveSettings = (name, overrides, options = {}) => send('PUT', `/api/pipelines/${enc(name)}/settings${settingsQuery(options)}`, overrides, { headers: ifMatch(options.version) });
+export const resetSettings = (name, { version } = {}) => send('DELETE', `/api/pipelines/${enc(name)}/settings`, null, { headers: ifMatch(version) });
 // runWith runs one update with settings of its own (parameters, compute...).
-export const runWith = (name, body) => post(`/api/pipelines/${enc(name)}/run`, body);
+export const runWith = (name, body, options) => post(`/api/pipelines/${enc(name)}/run${settingsQuery(options)}`, body);
 
 // Server facts (name, version, read_only); empty when the server has none.
 export let INFO = {};

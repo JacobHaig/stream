@@ -119,6 +119,11 @@ type Update struct {
 	// FullRefresh is set when the update rebuilt the pipeline from the
 	// beginning of its sources.
 	FullRefresh bool `json:"full_refresh,omitempty"`
+	// SettingsHash is the content hash of the effective settings the update
+	// ran with, such as "a3f9…": `stream serve` keeps each such record
+	// under its hash (GET /api/pipelines/{p}/settings/records/{hash}).
+	// Empty when the update named none (an engine run without a service).
+	SettingsHash string `json:"settings_hash,omitempty"`
 
 	Queued     time.Time  `json:"queued"`
 	Started    *time.Time `json:"started"`
@@ -478,6 +483,9 @@ type Pipeline struct {
 	Freshness []FreshnessStatus `json:"freshness,omitempty"`
 	// Compute is the compute pool the pipeline runs in.
 	Compute string `json:"compute"`
+	// SettingsHash is the content hash of the pipeline's effective settings,
+	// which its next update records; empty when the service has none.
+	SettingsHash string `json:"settings_hash,omitempty"`
 	// RunOverride is set while the definition in use is one given for a
 	// single run (a run with its own parameters or compute). The next
 	// update goes back to the pipeline's saved settings first.
@@ -488,9 +496,12 @@ type Pipeline struct {
 type RunOverride struct {
 	// UpdateID is the update the definition was given for.
 	UpdateID string `json:"update_id"`
-	// Reason says what the run changed, such as "parameters region=eu".
+	// Reason says what the run changed, such as "run with parameters
+	// region". It names the parameters, not their values.
 	Reason string    `json:"reason"`
 	Since  time.Time `json:"since"`
+	// SettingsHash is the content hash of the run's effective settings.
+	SettingsHash string `json:"settings_hash,omitempty"`
 }
 
 // ComputePool is a compute pool and the updates it runs, for the API.

@@ -120,6 +120,10 @@ type runner struct {
 	caught    sync.Once
 	ok        bool // the first pass succeeded; written before caughtUp closes
 
+	// yield is the Yield of the update that runs (RunOptions), nil when
+	// it has none. Only the update's own turn reads or writes it.
+	yield <-chan struct{}
+
 	// refresh is the full refresh to do before processing, nil if none.
 	// refreshDone closes when it is done (at once if there is none), or on
 	// exit; refreshOK is written before it closes.
@@ -936,6 +940,13 @@ func (r *runner) drain(ctx context.Context) error {
 	for {
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
+		}
+		// The caller wants the pipeline idle (RunOptions.Yield): end the
+		// update here, between epochs. The next update reads on.
+		select {
+		case <-r.yield:
+			return nil
+		default:
 		}
 		// A declared budget decides before anything of the next epoch runs,
 		// so a pipeline it holds spends nothing more. The epoch that

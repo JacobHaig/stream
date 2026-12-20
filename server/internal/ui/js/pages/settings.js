@@ -4,7 +4,10 @@
 // The page edits the pipeline's saved settings: overrides on top of
 // stream.yaml, kept by the server until they are reset. Nothing is saved
 // until the reader reviews what the change does (a dry run), and a change
-// that would rebuild a table says so first.
+// that would rebuild a table says so first. Every change sends the version
+// of the settings the page read; the server refuses it (412) when someone
+// else changed them first. A change to a busy pipeline waits for its next
+// idle point, and the page shows it as pending.
 
 import { h, fill, fmtAgo, fmtTime, triggerText } from '../util.js';
 import * as api from '../api.js';
@@ -43,11 +46,34 @@ export async function mount(ctx) {
   let view = null;
   let draft = {};
   let adding = { name: '', value: '' };
+  // stale is set when the server refused a change because the settings
+  // changed since the page read them.
+  let stale = false;
+
+  // base is what the draft starts from: a change that waits for the
+  // pipeline to be idle, else the saved settings.
+  const base = () => (view.pending ? view.pending.overrides : view.saved) || {};
 
   async function load() {
     view = await api.settings(name);
-    draft = tidy(view.saved);
+    draft = tidy(base());
+    stale = false;
     paint();
+  }
+
+  // refused reports a change the server did not make. It returns true when
+  // the reason is that the settings changed since the page read them.
+  function refused(error) {
+    if (error.status !== 412) return false;
+    stale = true;
+    paint();
+    toast('The settings changed since this page read them. Load them again, then make the change.', true);
+    return true;
+  }
+  // savedText says what a change that was saved does next.
+  function savedText(result, verb) {
+    if (result.pending) return `${name}: ${verb}; the pipeline is busy, so the change applies at its next idle point`;
+    return result.update_id ? `${name}: ${verb}; update #${result.update_id} applies it` : `${name}: ${verb}`;
   }
 
   const editable = (key) => (view.editable || []).includes(key.split('.')[0]);
@@ -72,7 +98,7 @@ export async function mount(ctx) {
   }
   function savedValue(key) {
     const [head, tail] = key.split('.');
-    return tail ? view.saved[head]?.[tail] : view.saved[head];
+    return tail ? base()[head]?.[tail] : base()[head];
   }
   // set writes one field of the draft. The file's own value removes the
   // override, so the field goes back to following stream.yaml.
@@ -181,7 +207,7 @@ export async function mount(ctx) {
     parameters.sort();
     const fileParams = view.file.parameters || {};
     const draftParams = draft.parameters || {};
-    const savedParams = view.saved.parameters || {};
+    const savedParams = base().parameters || {};
     const info = Object.fromEntries(view.parameters.map((item) => [item.name, item]));
     const setParam = (key, value) => {
       const next = { ...draftParams };
@@ -252,55 +278,64 @@ export async function mount(ctx) {
   async function review() {
     let result;
     try {
-      result = await api.saveSettings(name, draft, { dryRun: true });
+      result = await api.saveSettings(name, draft, { dryRun: true, version: view.version });
     } catch (error) {
-      toast(error.message, true);
+      if (!refused(error)) toast(error.message, true);
       return;
     }
     const decision = await changeDialog('Save settings', result, { okLabel: 'Save' });
     if (!decision) return;
     try {
-      const saved = await api.saveSettings(name, draft, { fullRefresh: decision.fullRefresh });
-      toast(saved.update_id ? `${name}: saved; update #${saved.update_id} applies it` : `${name}: saved`);
+      const saved = await api.saveSettings(name, draft, { fullRefresh: decision.fullRefresh, version: view.version });
+      toast(savedText(saved, 'saved'));
       api.invalidate('/api/');
       await load();
     } catch (error) {
-      toast(error.message, true);
+      if (!refused(error)) toast(error.message, true);
     }
   }
   async function resetAll() {
     if (!(await confirmDialog('Reset every setting?', `${name} goes back to stream.yaml. Changes that touch the definition run one update.`, 'Reset'))) return;
     try {
-      const result = await api.resetSettings(name);
-      toast(result.update_id ? `${name}: reset; update #${result.update_id} applies it` : `${name}: reset`);
+      const result = await api.resetSettings(name, { version: view.version });
+      toast(savedText(result, 'reset'));
       api.invalidate('/api/');
       await load();
     } catch (error) {
-      toast(error.message, true);
+      if (!refused(error)) toast(error.message, true);
     }
   }
 
   function paint() {
-    const dirty = !same(tidy(draft), tidy(view.saved));
+    const dirty = !same(tidy(draft), tidy(base()));
     const readOnly = api.INFO.read_only;
     const head = h('div', { class: 'page-head' },
       h('div', null,
         h('h1', null, 'Settings'),
         h('div', { class: 'sub' },
           h('span', null, (view.editable || []).length > 2 ? 'Saved settings win over stream.yaml until they are reset.' : 'A Go pipeline: its code fixes everything but when and where it runs.'),
-          view.updated_at ? h('span', { title: fmtTime(view.updated_at, true) }, 'last saved ' + fmtAgo(view.updated_at)) : h('span', null, 'nothing saved'))),
+          view.updated_at ? h('span', { title: fmtTime(view.updated_at, true) }, 'last saved ' + fmtAgo(view.updated_at)) : h('span', null, 'nothing saved'),
+          view.settings_hash ? h('span', { class: 'mono', title: 'Content hash of the settings the next update records: ' + view.settings_hash }, 'settings ' + view.settings_hash.slice(0, 12)) : null)),
       h('div', { class: 'actions' },
         h('a', { class: 'btn', href: '#/pipeline/' + encodeURIComponent(name) }, 'Back to pipeline'),
         readOnly ? null : h('button', { class: 'btn', type: 'button', onclick: () => runWithDialog(name, view, () => load()) }, 'Run with…'),
-        readOnly || !view.updated_at ? null : h('button', { class: 'btn danger', type: 'button', onclick: resetAll }, 'Reset all')));
-    const banner = view.run_override ? h('div', { class: 'warn-box' }, h('b', null, 'A run with its own settings is installed. '),
-      `Update #${view.run_override.update_id} runs with ${view.run_override.reason.replace(/^run with /, '')}. These settings come back when it ends.`) : null;
+        readOnly || !(view.updated_at || view.pending) ? null : h('button', { class: 'btn danger', type: 'button', onclick: resetAll }, 'Reset all')));
+    const banners = [];
+    if (stale) banners.push(h('div', { class: 'error-box' }, h('b', null, 'The settings changed since this page read them. '),
+      h('span', null, 'Someone else saved a change, so yours was not saved. Load the new settings (your changes on this page are lost), then make the change again. '),
+      h('button', { class: 'btn sm', type: 'button', onclick: () => load().catch((error) => toast(error.message, true)) }, 'Load the new settings')));
+    if (view.pending) banners.push(h('div', { class: 'note-box info' }, h('b', null, 'A change waits for the pipeline to be idle. '),
+      `It was saved ${fmtAgo(view.pending.since)} and applies when the running update ends${view.pending.full_refresh ? ', with a full refresh' : ''}. Until then the settings in effect are the ones before it.`));
+    if (view.refresh_pending) banners.push(h('div', { class: 'warn-box' }, h('b', null, 'A full refresh is pending. '),
+      'A saved change needs a full refresh that has not completed yet. It runs at the next update, also after a restart.'));
+    if (view.run_override) banners.push(h('div', { class: 'warn-box' }, h('b', null, 'A run with its own settings is installed. '),
+      `Update #${view.run_override.update_id} runs with ${view.run_override.reason.replace(/^run with /, '')}. These settings come back when it ends.`));
     const footer = readOnly ? null : h('div', { class: ['settings-footer', dirty && 'dirty'] },
       h('span', { class: 'sub' }, dirty ? 'You have changes that are not saved.' : 'No changes.'),
       h('div', { class: 'row' },
-        h('button', { class: 'btn', type: 'button', disabled: !dirty || null, onclick: () => { draft = tidy(view.saved); paint(); } }, 'Discard'),
-        h('button', { class: 'btn primary', type: 'button', disabled: !dirty || null, onclick: review }, 'Review and save')));
-    fill(el, head, banner,
+        h('button', { class: 'btn', type: 'button', disabled: !dirty || null, onclick: () => { draft = tidy(base()); paint(); } }, 'Discard'),
+        h('button', { class: 'btn primary', type: 'button', disabled: !dirty || stale || null, onclick: review }, 'Review and save')));
+    fill(el, head, banners,
       h('div', { class: 'stack' }, triggerCard(), computeCard(), parametersCard(), readingCard(), tablesCard()),
       footer);
   }
@@ -381,7 +416,6 @@ export async function runWithDialog(name, view, after) {
     if (Object.keys(parameters).length) out.parameters = parameters;
     if (pool.value !== view.effective.compute) out.compute = pool.value;
     if (parallelism && parallelism.value.trim() !== '') out.parallelism = Number(parallelism.value.trim());
-    if (refresh.checked) out.full_refresh = true;
     return out;
   };
   const describe = (result) => {
@@ -408,11 +442,11 @@ export async function runWithDialog(name, view, after) {
     h('div', { class: 'row' },
       h('button', { class: 'btn', type: 'button', onclick: () => dialog.close() }, 'Cancel'),
       h('button', { class: 'btn', type: 'button', onclick: async () => {
-        try { describe(await api.runWith(name, { ...body(), dry_run: true })); } catch (error) { toast(error.message, true); }
+        try { describe(await api.runWith(name, body(), { dryRun: true, fullRefresh: refresh.checked })); } catch (error) { toast(error.message, true); }
       } }, 'Preview'),
       h('button', { class: 'btn primary', type: 'button', onclick: async () => {
         try {
-          const result = await api.runWith(name, body());
+          const result = await api.runWith(name, body(), { fullRefresh: refresh.checked });
           toast(`${name}: update ${result.update_id ? '#' + result.update_id + ' ' : ''}queued`);
           api.invalidate('/api/');
           dialog.close();
