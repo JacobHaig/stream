@@ -34,6 +34,14 @@ func TestFormattingOnlyEditsPrintTheSame(t *testing.T) {
 			"create streaming table s ( constraint one_per_id gate ( Unique(id) ) on violation fail update, constraint not_empty gate ( Row_Count() >= 1 ) ) as (select * from stream(src))",
 		},
 		{
+			"CREATE STREAMING TABLE s (CONSTRAINT amounts GATE (range(amount, 0, 100)) WARN AT 1 ERROR AT 0.05 THEN QUARANTINE CRITICAL AT 0.5 THEN FAIL UPDATE) AS SELECT * FROM STREAM(src)",
+			"create streaming table s ( constraint amounts gate (Range(amount, 0, 100)) warn at 1 error at 0.05 then quarantine critical at 0.5 then fail update ) as select * from stream src",
+		},
+		{
+			"CREATE STREAMING TABLE s (CONSTRAINT totals GATE (reconcile(sum(amount), raw, count(*), tolerance => 0.01)) ERROR AT 1 THEN PAUSE PIPELINE NON BLOCKING RETRIES 2) AS SELECT * FROM STREAM(src)",
+			"CREATE STREAMING TABLE s (CONSTRAINT totals GATE (reconcile(SUM(amount), raw, COUNT(*), tolerance => 0.01)) BLOCKING ERROR AT 1 THEN PAUSE PIPELINE NON BLOCKING RETRIES 2) AS SELECT * FROM STREAM(src)",
+		},
+		{
 			"CREATE STREAMING TABLE s (CONSTRAINT ok EXPECT (a IS NOT NULL AND b > 0) ON VIOLATION DROP ROW) AS SELECT * FROM STREAM(src)",
 			"CREATE STREAMING TABLE s (\n  CONSTRAINT ok EXPECT ((a IS NOT NULL) AND (b > 0)) ON VIOLATION DROP ROW\n) AS SELECT * FROM STREAM src",
 			"create streaming table s ( constraint ok expect ( (a is not null) and b>0 ) on violation drop row ) as (select * from stream(src))",
@@ -143,6 +151,9 @@ func TestSemanticEditsPrintDifferently(t *testing.T) {
 		{"CREATE STREAMING TABLE t (CONSTRAINT c EXPECT (a) ON VIOLATION DROP ROW)", "CREATE STREAMING TABLE t (CONSTRAINT c EXPECT (a) ON VIOLATION QUARANTINE)"},
 		{"CREATE STREAMING TABLE t (CONSTRAINT c GATE (unique(a)))", "CREATE STREAMING TABLE t (CONSTRAINT c GATE (unique(a)) ON VIOLATION FAIL UPDATE)"},
 		{"CREATE STREAMING TABLE t (CONSTRAINT c GATE (unique(a)))", "CREATE STREAMING TABLE t (CONSTRAINT c GATE (unique(b)))"},
+		{"CREATE STREAMING TABLE t (CONSTRAINT c GATE (unique(a)) WARN AT 1)", "CREATE STREAMING TABLE t (CONSTRAINT c GATE (unique(a)) WARN AT 2)"},
+		{"CREATE STREAMING TABLE t (CONSTRAINT c GATE (unique(a)) ERROR AT 1)", "CREATE STREAMING TABLE t (CONSTRAINT c GATE (unique(a)) ERROR AT 1 THEN PAUSE PIPELINE)"},
+		{"CREATE STREAMING TABLE t (CONSTRAINT c GATE (unique(a)) WARN AT 1)", "CREATE STREAMING TABLE t (CONSTRAINT c GATE (unique(a)) WARN AT 1 NON BLOCKING)"},
 		{"CREATE STREAMING TABLE t (CONSTRAINT c GATE (row_count() >= 1))", "CREATE STREAMING TABLE t (CONSTRAINT c GATE (row_count() >= 2))"},
 		{"CREATE STREAMING TABLE t (CONSTRAINT c EXPECT (a))", "CREATE STREAMING TABLE t (CONSTRAINT c GATE (unique(a)))"},
 		{"CREATE STREAMING TABLE t (a INT)", "CREATE STREAMING TABLE t (a INT NOT NULL)"},
