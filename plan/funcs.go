@@ -44,6 +44,8 @@ func init() {
 		"second":            {1, 1, bindPart("SECOND"), false},
 		"year":              {1, 1, bindPart("YEAR"), false},
 		"get_json_object":   {2, 2, bindJSONObject, false},
+		"from_json":         {2, 2, bindFromJSON, false},
+		"to_json":           {1, 1, bindToJSON, false},
 		"greatest":          {2, -1, bindExtreme(1), false},
 		"least":             {2, -1, bindExtreme(-1), false},
 		"if":                {3, 3, bindIf, false},
@@ -78,6 +80,9 @@ func (b exprBinder) call(e Call) (bexpr, error) {
 	name := canonicalFunc(e.Name)
 	if _, ok := ParseAggFunc(name); ok {
 		return bexpr{}, bindErr("%s: the aggregate %s is not allowed here; aggregates go in an Aggregate (GROUP BY)", e, name)
+	}
+	if _, ok := generators[name]; ok {
+		return bexpr{}, bindErr("%s: %s is a generator: it makes rows, so it can only be a whole item of a select list, such as SELECT id, %s(xs) AS x FROM t", e, name, name)
 	}
 	fn, ok := builtins[name]
 	if !ok {

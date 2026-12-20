@@ -175,7 +175,9 @@ func (b *binder) item(c *exprCtx, it *ast.SelectItem) plan.Item {
 	if st, ok := it.Expr.(*ast.Star); ok {
 		return b.star(st)
 	}
+	c.top = it.Expr
 	out := plan.Item{Expr: c.expr(it.Expr)}
+	c.top = nil
 	if it.Alias != nil {
 		out.Name = it.Alias.Name
 		if col, ok := out.Expr.(plan.Col); ok && col.Name == out.Name {

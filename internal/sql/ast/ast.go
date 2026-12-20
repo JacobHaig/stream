@@ -802,6 +802,22 @@ type Cast struct {
 	Try     bool // TRY_CAST: a failed cast gives NULL instead of an error
 }
 
+// Subscript is Collection[Index]: an element of an array, from 0, or the value of a
+// key of a map.
+type Subscript struct {
+	Collection Expr
+	Lbrack     Pos
+	Index      Expr
+}
+
+// FieldAccess is Struct.Name after an expression that is not a column reference,
+// such as from_json(raw, 'a INT').a or xs[0].a. A column reference with a
+// field (t.col.field) is a ColumnRef with more parts.
+type FieldAccess struct {
+	Struct Expr
+	Name   *Ident
+}
+
 // FuncCall is a call of a scalar or aggregate function: name(args),
 // count(*), or name(DISTINCT args). Name is lower case. Args may contain
 // *NamedArg values (name => value).
@@ -878,35 +894,37 @@ func (n *Query) Pos() Pos {
 	}
 	return n.Body.Pos()
 }
-func (n *CTE) Pos() Pos           { return n.Name.NamePos }
-func (n *OrderBy) Pos() Pos       { return n.Order }
-func (n *OrderItem) Pos() Pos     { return n.Expr.Pos() }
-func (n *Limit) Pos() Pos         { return n.Limit }
-func (n *Select) Pos() Pos        { return n.Select }
-func (n *SelectItem) Pos() Pos    { return n.Expr.Pos() }
-func (n *SetOp) Pos() Pos         { return n.Left.Pos() }
-func (n *TableName) Pos() Pos     { return n.StartPos }
-func (n *TableFunc) Pos() Pos     { return n.StartPos }
-func (n *Subquery) Pos() Pos      { return n.Lparen }
-func (n *Join) Pos() Pos          { return n.Left.Pos() }
-func (n *ColumnRef) Pos() Pos     { return n.Parts[0].NamePos }
-func (n *Star) Pos() Pos          { return n.StarPos }
-func (n *Literal) Pos() Pos       { return n.ValuePos }
-func (n *Unary) Pos() Pos         { return n.OpPos }
-func (n *Binary) Pos() Pos        { return n.X.Pos() }
-func (n *IsNull) Pos() Pos        { return n.X.Pos() }
-func (n *InList) Pos() Pos        { return n.X.Pos() }
-func (test *InSubquery) Pos() Pos { return test.Value.Pos() }
-func (exists *Exists) Pos() Pos   { return exists.ExistsPos }
-func (window *Window) Pos() Pos   { return window.OverPos }
-func (n *Between) Pos() Pos       { return n.X.Pos() }
-func (n *Like) Pos() Pos          { return n.X.Pos() }
-func (n *Case) Pos() Pos          { return n.Case }
-func (n *When) Pos() Pos          { return n.When }
-func (n *Cast) Pos() Pos          { return n.CastPos }
-func (n *FuncCall) Pos() Pos      { return n.NamePos }
-func (n *NamedArg) Pos() Pos      { return n.Name.NamePos }
-func (n *DataType) Pos() Pos      { return n.TypePos }
+func (n *CTE) Pos() Pos            { return n.Name.NamePos }
+func (n *OrderBy) Pos() Pos        { return n.Order }
+func (n *OrderItem) Pos() Pos      { return n.Expr.Pos() }
+func (n *Limit) Pos() Pos          { return n.Limit }
+func (n *Select) Pos() Pos         { return n.Select }
+func (n *SelectItem) Pos() Pos     { return n.Expr.Pos() }
+func (n *SetOp) Pos() Pos          { return n.Left.Pos() }
+func (n *TableName) Pos() Pos      { return n.StartPos }
+func (n *TableFunc) Pos() Pos      { return n.StartPos }
+func (n *Subquery) Pos() Pos       { return n.Lparen }
+func (n *Join) Pos() Pos           { return n.Left.Pos() }
+func (n *ColumnRef) Pos() Pos      { return n.Parts[0].NamePos }
+func (n *Star) Pos() Pos           { return n.StarPos }
+func (n *Literal) Pos() Pos        { return n.ValuePos }
+func (n *Unary) Pos() Pos          { return n.OpPos }
+func (n *Binary) Pos() Pos         { return n.X.Pos() }
+func (n *IsNull) Pos() Pos         { return n.X.Pos() }
+func (n *InList) Pos() Pos         { return n.X.Pos() }
+func (test *InSubquery) Pos() Pos  { return test.Value.Pos() }
+func (exists *Exists) Pos() Pos    { return exists.ExistsPos }
+func (window *Window) Pos() Pos    { return window.OverPos }
+func (n *Between) Pos() Pos        { return n.X.Pos() }
+func (n *Like) Pos() Pos           { return n.X.Pos() }
+func (n *Case) Pos() Pos           { return n.Case }
+func (n *When) Pos() Pos           { return n.When }
+func (n *Cast) Pos() Pos           { return n.CastPos }
+func (node *Subscript) Pos() Pos   { return node.Collection.Pos() }
+func (node *FieldAccess) Pos() Pos { return node.Struct.Pos() }
+func (n *FuncCall) Pos() Pos       { return n.NamePos }
+func (n *NamedArg) Pos() Pos       { return n.Name.NamePos }
+func (n *DataType) Pos() Pos       { return n.TypePos }
 func (n *StructField) Pos() Pos {
 	return n.Name.NamePos
 }
@@ -929,18 +947,20 @@ func (*TableFunc) tableRefNode() {}
 func (*Subquery) tableRefNode()  {}
 func (*Join) tableRefNode()      {}
 
-func (*ColumnRef) exprNode()  {}
-func (*Star) exprNode()       {}
-func (*Literal) exprNode()    {}
-func (*Unary) exprNode()      {}
-func (*Binary) exprNode()     {}
-func (*IsNull) exprNode()     {}
-func (*InList) exprNode()     {}
-func (*Between) exprNode()    {}
-func (*Like) exprNode()       {}
-func (*Case) exprNode()       {}
-func (*Cast) exprNode()       {}
-func (*FuncCall) exprNode()   {}
-func (*NamedArg) exprNode()   {}
-func (*InSubquery) exprNode() {}
-func (*Exists) exprNode()     {}
+func (*ColumnRef) exprNode()   {}
+func (*Star) exprNode()        {}
+func (*Literal) exprNode()     {}
+func (*Unary) exprNode()       {}
+func (*Binary) exprNode()      {}
+func (*IsNull) exprNode()      {}
+func (*InList) exprNode()      {}
+func (*Between) exprNode()     {}
+func (*Like) exprNode()        {}
+func (*Case) exprNode()        {}
+func (*Cast) exprNode()        {}
+func (*Subscript) exprNode()   {}
+func (*FieldAccess) exprNode() {}
+func (*FuncCall) exprNode()    {}
+func (*NamedArg) exprNode()    {}
+func (*InSubquery) exprNode()  {}
+func (*Exists) exprNode()      {}

@@ -91,11 +91,14 @@ func (encoder *Encoder) load(changes zset.Batch[row.Row], width int) {
 	}
 }
 
-// textOf is the bytes a value of a text-like kind is written as: a decimal
-// is written as its payload in an encoded row.
+// textOf is the bytes a value of a text-like kind is written as: a decimal,
+// an array, a struct or a map is written as its payload in an encoded row.
 func textOf(value row.Value) string {
 	if value.Kind() == row.KindDecimal {
 		return string(value.AppendDecimalPayload(nil))
+	}
+	if value.Kind().Nested() {
+		return value.NestedPayload()
 	}
 	return value.Str()
 }

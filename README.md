@@ -41,6 +41,21 @@ names it (see below), so 38 digits survive the read.
 the values and of their squares, so an update or a delete gives what a
 full recompute gives.
 
+**Nested JSON.** `from_json(body, 'customer STRING, items
+ARRAY<STRUCT<sku: STRING, qty: INT>>')` reads JSON text into a struct, an
+array or a `MAP<STRING, T>` (ADR-0044). Text that is not JSON gives NULL.
+Read a field with `doc.customer`, an array item with `doc.items[0]` (from
+0; NULL when out of range) and a map entry with `m['key']`. `explode(xs)`,
+`explode_outer`, `posexplode` and `posexplode_outer` make one row for each
+item, as a whole item of the select list:
+`SELECT id, explode(doc.items) AS item FROM parsed`. When an input row
+changes, the rows it made are replaced. `to_json(x)` writes a nested
+value as JSON text. Tables store nested values, `stream show` and the API
+show them as JSON, and a schema names the full type, such as
+`struct<sku:string,qty:int>`. A table with a nested column cannot yet be
+copied to Delta, and a `CREATE TABLE` column list cannot yet declare a
+nested type. See [`examples/sql-nested-json`](examples/sql-nested-json/).
+
 ## Quick start
 
 No Go structs and no declared types: columns are named by strings, and each

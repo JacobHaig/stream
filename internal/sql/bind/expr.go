@@ -28,6 +28,9 @@ type exprCtx struct {
 	// windows maps the text of each window function the clause may use
 	// to the column that holds its value.
 	windows map[string]string
+	// top is the select item being bound, where a generator such as
+	// explode may be written; nil elsewhere.
+	top ast.Expr
 }
 
 var null = plan.Lit{Value: row.Null()}
@@ -129,6 +132,10 @@ func (c *exprCtx) node(e ast.Expr) plan.Expr {
 		b.fail(e.Pos(), "a subquery in a condition is supported only in WHERE, as a condition joined to the others with AND",
 			"write WHERE x IN (SELECT ...) AND ..., or a join")
 		return null
+	case *ast.Subscript:
+		return plan.Subscript{Collection: c.expr(e.Collection), Key: c.expr(e.Index)}
+	case *ast.FieldAccess:
+		return plan.Field{Struct: c.expr(e.Struct), Name: e.Name.Name}
 	case *ast.NamedArg:
 		b.fail(e.Pos(), "a named argument (name => value) is valid only in read_files", "")
 		return null
@@ -148,11 +155,14 @@ func (c *exprCtx) column(e *ast.ColumnRef) plan.Expr {
 	switch len(e.Parts) {
 	case 1:
 		return plan.Col{Name: e.Parts[0].Name, Pos: c.b.pos(e.Pos())}
-	case 2:
-		return plan.Col{Table: e.Parts[0].Name, Name: e.Parts[1].Name, Pos: c.b.pos(e.Pos())}
 	}
-	c.b.fail(e.Pos(), "nested names such as "+ast.String(e)+" are not supported", "use table.column")
-	return null
+	// a.b is a column of table a, or field b of struct column a: the
+	// planner, which knows the inputs, decides. More parts are fields.
+	var out plan.Expr = plan.Col{Table: e.Parts[0].Name, Name: e.Parts[1].Name, Pos: c.b.pos(e.Pos())}
+	for _, part := range e.Parts[2:] {
+		out = plan.Field{Struct: out, Name: part.Name}
+	}
+	return out
 }
 
 func negate(e plan.Expr) plan.Expr {
@@ -343,6 +353,15 @@ func (c *exprCtx) call(e *ast.FuncCall) plan.Expr {
 	case funcs.Table:
 		b.fail(e.Pos(), f.Name+" is a table function", "use it in FROM: SELECT * FROM STREAM "+f.Name+"(...)")
 		return null
+	case funcs.Generator:
+		switch {
+		case c.agg != nil:
+			b.fail(e.Pos(), f.Name+" cannot be used with GROUP BY or aggregates in the same SELECT", "explode in a subquery or a table first, and aggregate over that")
+			return null
+		case c.top != ast.Expr(e):
+			b.fail(e.Pos(), f.Name+" is a generator: it makes rows, so it can only be a whole item of a select list", "write SELECT ..., "+f.Name+"(...) AS name FROM ..., and use name in an outer query")
+			return null
+		}
 	case funcs.Aggregate:
 		if c.agg == nil {
 			b.fail(e.Pos(), "aggregate function "+f.Name+" is not allowed in "+c.clause, aggHint(c.clause))

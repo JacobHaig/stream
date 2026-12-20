@@ -740,6 +740,23 @@ func (p *printer) expr(e Expr, min int) {
 	switch e := e.(type) {
 	case *ColumnRef:
 		p.dotted(e.Parts)
+	case *Subscript:
+		p.expr(e.Collection, PrecAtom)
+		p.s("[")
+		p.expr(e.Index, 0)
+		p.s("]")
+	case *FieldAccess:
+		if _, column := e.Struct.(*ColumnRef); column {
+			// (a).b: without the parentheses it would read as a
+			// two-part column reference.
+			p.s("(")
+			p.expr(e.Struct, 0)
+			p.s(")")
+		} else {
+			p.expr(e.Struct, PrecAtom)
+		}
+		p.s(".")
+		p.dotted([]*Ident{e.Name})
 	case *Star:
 		if len(e.Qualifier) > 0 {
 			p.dotted(e.Qualifier)

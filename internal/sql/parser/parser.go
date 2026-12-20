@@ -377,7 +377,7 @@ func (p *parser) implicitAlias(candidates []string) bool {
 // followed by something an alias cannot be followed by.
 var unsupported = map[string]struct{ msg, hint string }{
 	"WINDOW":      {"WINDOW clauses are not supported", "write the window in the OVER clause: row_number() OVER (PARTITION BY k ORDER BY t DESC)"},
-	"LATERAL":     {"LATERAL VIEW is not supported", "generator functions such as explode are not supported yet"},
+	"LATERAL":     {"LATERAL VIEW is not supported", "write the generator as a select item instead: SELECT a, explode(xs) AS x FROM t"},
 	"PIVOT":       {"PIVOT is not supported", "write one aggregate per value: sum(CASE WHEN k = 'a' THEN v END) AS a"},
 	"UNPIVOT":     {"UNPIVOT is not supported", "UNION ALL one SELECT per column"},
 	"TABLESAMPLE": {"TABLESAMPLE is not supported", "a pipeline table keeps every row; filter with WHERE"},

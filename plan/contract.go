@@ -74,14 +74,17 @@ type ContractColumn struct {
 	Kind row.Kind `json:"type"`
 	// Precision and Scale make a decimal column DECIMAL(Precision, Scale);
 	// they are 0 for the other kinds.
-	Precision int  `json:"precision,omitzero"`
-	Scale     int  `json:"scale,omitzero"`
-	Nullable  bool `json:"nullable"`
+	Precision int `json:"precision,omitzero"`
+	Scale     int `json:"scale,omitzero"`
+	// Nested is the full type of an array, struct or map column, as
+	// row.Column.Nested holds it; "" for the other kinds.
+	Nested   string `json:"nested,omitzero"`
+	Nullable bool   `json:"nullable"`
 }
 
 // column returns the contract column as a row column, without an ID.
 func (column ContractColumn) column() row.Column {
-	return row.Column{Name: column.Name, Kind: column.Kind, Precision: column.Precision, Scale: column.Scale, Nullable: column.Nullable}
+	return row.Column{Name: column.Name, Kind: column.Kind, Precision: column.Precision, Scale: column.Scale, Nested: column.Nested, Nullable: column.Nullable}
 }
 
 // typeFits reports whether a value of the type of got fits a column of the
@@ -93,6 +96,9 @@ func typeFits(want, got row.Column) bool {
 	}
 	if want.Kind == row.KindDecimal && got.Kind == row.KindDecimal {
 		return got.Scale == want.Scale && got.Precision <= want.Precision
+	}
+	if want.Kind.Nested() && got.Kind == want.Kind {
+		return got.Nested == want.Nested
 	}
 	return true
 }
@@ -398,6 +404,10 @@ func (contract *Contract) Validate() []error {
 			errs = append(errs, fmt.Errorf("contract: column %q has an invalid type", column.Name))
 		case column.Kind == row.KindDecimal && !(decimalType{precision: column.Precision, scale: column.Scale}).valid():
 			errs = append(errs, fmt.Errorf("contract: column %q is DECIMAL(%d, %d), which is not a type", column.Name, column.Precision, column.Scale))
+		case column.Kind.Nested() || column.Nested != "":
+			if _, err := row.NewSchema(column.column()); err != nil {
+				errs = append(errs, fmt.Errorf("contract: column %q: %v", column.Name, err))
+			}
 		}
 		seen[column.Name] = true
 	}
@@ -594,7 +604,7 @@ func outputPromise(node string, contract *Contract, schema *row.Schema) nodeProm
 	for index := range schema.Len() {
 		column := schema.Column(index)
 		promise.Columns = append(promise.Columns, ContractColumn{Name: column.Name, Kind: column.Kind,
-			Precision: column.Precision, Scale: column.Scale, Nullable: true})
+			Precision: column.Precision, Scale: column.Scale, Nested: column.Nested, Nullable: true})
 	}
 	return promise
 }
