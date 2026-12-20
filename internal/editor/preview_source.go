@@ -29,7 +29,7 @@ type previewInputs struct {
 	tables  map[string]*previewTable
 }
 
-func previewContext(ctx context.Context, doc *Document, budget PreviewBudget) (context.Context, previewInputs, error) {
+func previewContext(ctx context.Context, doc *Document, budget PreviewBudget, shared []Shared) (context.Context, previewInputs, error) {
 	sources := previewInputs{folders: map[string]*previewSource{}, tables: map[string]*previewTable{}}
 	open := storage.OpenerFrom(ctx)
 	limits := map[string]int{}
@@ -45,6 +45,13 @@ func previewContext(ctx context.Context, doc *Document, budget PreviewBudget) (c
 			// the original for both so ./ paths resolve against the project,
 			// and #, ? and % in local names never become URL syntax.
 			location := node.Field("location")
+			// A table read by name is where the pipeline that writes it
+			// keeps it.
+			for _, table := range shared {
+				if TableName(location) && table.Name == location {
+					location = table.Location
+				}
+			}
 			source := &previewTable{location: location, limit: budget.MaxBytes}
 			for _, key := range []string{location, table.NormalizeLocation(location)} {
 				if previous := sources.tables[key]; previous != nil && previous.location != location {

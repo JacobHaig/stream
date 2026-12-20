@@ -103,7 +103,10 @@ func (srv *Server) checkEditorSources(ctx context.Context, document *editor.Docu
 	var allowed map[string]editorTable
 	var outputs map[string]bool
 	for _, node := range document.Nodes {
-		if node.Kind != "read_table" || node.Fields["location"] == "" {
+		// A table read by its name is one the pipeline may read when it
+		// runs: the planner looks it up among the project's tables and
+		// never opens a path for it.
+		if node.Kind != "read_table" || node.Fields["location"] == "" || editor.TableName(node.Fields["location"]) {
 			continue
 		}
 		if allowed == nil {

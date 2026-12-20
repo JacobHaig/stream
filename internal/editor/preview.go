@@ -66,7 +66,7 @@ func PreviewNode(ctx context.Context, document *Document, nodeID string, options
 	}
 	ctx, cancel := context.WithTimeout(ctx, inspect.DefaultBudget.Timeout)
 	defer cancel()
-	ctx, sources, err := previewContext(options.readContext(ctx), sample, budget)
+	ctx, sources, err := previewContext(options.readContext(ctx), sample, budget, options.Shared)
 	if err != nil {
 		return nil, err
 	}

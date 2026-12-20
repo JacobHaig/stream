@@ -9,9 +9,14 @@ import (
 	"strings"
 
 	stream "github.com/uhstray-io/stream"
+	"github.com/uhstray-io/stream/internal/catalog"
+	"github.com/uhstray-io/stream/internal/sql/ast"
+	"github.com/uhstray-io/stream/internal/sql/parser"
 	"github.com/uhstray-io/stream/internal/sqlproject"
 	"github.com/uhstray-io/stream/plan"
+	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
+	"github.com/uhstray-io/stream/table"
 )
 
 // Options describe the project in which a draft would run.
@@ -19,7 +24,37 @@ type Options struct {
 	Root     string // Base folder for relative source paths.
 	Storage  string // Table location, part of the table's identity.
 	Defaults sqlproject.Defaults
+	// Shared are the tables of the project's other pipelines, which this
+	// pipeline may read by their names.
+	Shared []Shared
 }
+
+// Shared is a table another pipeline of the project writes.
+type Shared struct {
+	Name, Pipeline, Location string
+	// AppendOnly is true for a streaming table that only ever adds rows,
+	// which a streaming table may then read.
+	AppendOnly bool
+}
+
+// sharedRows is a table of another pipeline. Until that pipeline writes
+// it, it has no columns, as an empty landing folder has none: the steps
+// that read it wait rather than fail.
+type sharedRows struct{ *table.RowsSource }
+
+func (rows sharedRows) Schema(ctx context.Context) (*row.Schema, error) {
+	schema, err := rows.RowsSource.Schema(ctx)
+	if err == nil && schema == nil {
+		return row.NewSchema()
+	}
+	return schema, err
+}
+
+// appendOnlyRows tells the planner that a shared streaming table only
+// adds rows, as the SQL project loader does.
+type appendOnlyRows struct{ sharedRows }
+
+func (appendOnlyRows) AppendOnly() bool { return true }
 
 // Resolve paths only when opening a source. Rewriting the SQL to use
 // absolute paths would change the fingerprints stored in checkpoints.
@@ -39,6 +74,36 @@ func (options Options) plan(name string, generated *SQL) (*plan.Pipeline, error)
 		return nil, err
 	}
 	pipeline := stream.NewPipeline(name, stream.Storage(options.Storage), stream.DefaultReadOptions(reads...))
+	// Offer the other pipelines' tables under the names the SQL project
+	// loader gives them, except where this pipeline writes the name.
+	defined := map[string]bool{}
+	for _, file := range generated.Files {
+		masked, _, err := maskReferences(file.Name, file.Text)
+		if err != nil {
+			continue
+		}
+		if parsed, err := parser.ParseFile(file.Name, masked); err == nil {
+			for _, statement := range parsed.Statements {
+				if create, isTable := statement.(*ast.CreateTable); isTable {
+					defined[create.Name.Last()] = true
+				}
+			}
+		}
+	}
+	for _, shared := range options.Shared {
+		if defined[shared.Name] {
+			continue
+		}
+		rows := sharedRows{table.Rows(stream.FeedName(shared.Location), shared.Location)}
+		var source plan.Source = rows
+		if shared.AppendOnly {
+			source = appendOnlyRows{rows}
+		}
+		feed := pipeline.FromSource(source)
+		pipeline.View(shared.Name, feed)
+		pipeline.View(shared.Pipeline+"."+shared.Name, feed)
+		pipeline.View(catalog.DefaultCatalog+"."+shared.Pipeline+"."+shared.Name, feed)
+	}
 	for _, file := range generated.Files {
 		pipeline.SQLFile(file.Name, file.Text)
 	}
