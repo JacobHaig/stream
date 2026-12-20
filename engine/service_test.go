@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -359,4 +360,68 @@ func TestServiceKafkaRecomputeInPieces(t *testing.T) {
 	if got, want := eventsOf(t, loc(lake, "events")), wantEvents(3000); !slices.Equal(got, want) {
 		t.Errorf("the events table has %d events, want %d once each", len(got), len(want))
 	}
+}
+
+// TestServiceKafkaThroughput measures the whole path: a backlog of small
+// records read from Kafka into a streaming table on local disk, as many
+// epochs as the source's bounds make. Set STREAM_KAFKA_THROUGHPUT to the
+// record count, such as 1000000, and optionally
+// STREAM_KAFKA_THROUGHPUT_OPTIONS to read_kafka options, such as
+// maxRecordsPerEpoch=100000,maxBytesPerEpoch=32MiB.
+func TestServiceKafkaThroughput(t *testing.T) {
+	count, err := strconv.Atoi(os.Getenv("STREAM_KAFKA_THROUGHPUT"))
+	if err != nil || count <= 0 {
+		t.Skip("set STREAM_KAFKA_THROUGHPUT to a record count to measure throughput")
+	}
+	client, topic := kafkaTopic(t)
+	started := time.Now()
+	for first := 0; first < count; first += 100_000 {
+		var records []*kgo.Record
+		for index := first; index < min(count, first+100_000); index++ {
+			records = append(records, &kgo.Record{Topic: topic, Key: fmt.Appendf(nil, "user-%d", index%1000),
+				Value: fmt.Appendf(nil, `{"n":%d,"kind":"click","page":"/p/%d"}`, index, index%50)})
+		}
+		if err := client.ProduceSync(t.Context(), records...).FirstErr(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Logf("produced %d records in %v", count, time.Since(started).Round(time.Millisecond))
+	options := map[string]string{}
+	for _, pair := range strings.Split(os.Getenv("STREAM_KAFKA_THROUGHPUT_OPTIONS"), ",") {
+		if key, value, found := strings.Cut(pair, "="); found {
+			options[strings.ToLower(key)] = value
+		}
+	}
+	settings, err := kafka.ParseOptions(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := kafka.New("events_input", "it", topic, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	tables, ckpt := dir+"/tables", dir+"/checkpoints"
+	pipeline := FromPlan(&plan.Pipeline{Name: "events", Storage: tables, Tables: []*plan.Table{
+		{Name: "events", Kind: plan.StreamingTable, Query: plan.Scan{Source: source}},
+	}})
+	engine := New(testOpts(ckpt)...)
+	if err := engine.Add(pipeline, Triggered()); err != nil {
+		t.Fatal(err)
+	}
+	started = time.Now()
+	if err := engine.Run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	took := time.Since(started)
+	history, err := table.Log(t.Context(), loc(tables, "events"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := table.Read(t.Context(), loc(tables, "events"))
+	if err != nil || len(snapshot.Rows) != count {
+		t.Fatalf("the table has %d rows, %v; want %d", len(snapshot.Rows), err, count)
+	}
+	t.Logf("engine: %d records into a streaming table in %d versions (maxRecordsPerEpoch %d, maxBytesPerEpoch %d) in %v: %.0f records/s",
+		count, len(history), settings.MaxRecords, settings.MaxBytes, took.Round(time.Millisecond), float64(count)/took.Seconds())
 }
