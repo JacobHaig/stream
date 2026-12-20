@@ -4,7 +4,7 @@ import { h, s, clear, esc, fmtNum, fmtDur, fmtAgo, fmtTime, fmtBytes, fmtPct, fm
 import { tip } from './charts.js';
 import * as api from './api.js';
 
-const STATE_TEXT = { completed: 'Completed', running: 'Running', failed: 'Failed', queued: 'Queued', waiting: 'Waiting', idle: 'Idle', canceled: 'Canceled', paused: 'Paused', pending: 'Pending', stopped: 'Stopped', skipped: 'Skipped', recomputing: 'Recomputing' };
+const STATE_TEXT = { completed: 'Completed', running: 'Running', failed: 'Failed', queued: 'Queued', waiting: 'Waiting', idle: 'Idle', canceled: 'Canceled', paused: 'Paused', pending: 'Pending', stopped: 'Stopped', skipped: 'Skipped', recomputing: 'Recomputing', interrupted: 'Interrupted' };
 
 export function stateBadge(st, o = {}) {
   const c = stateClass(st);

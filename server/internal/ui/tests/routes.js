@@ -36,6 +36,7 @@ const ROUTES = [
   { route: '#/pipelines/ingest/updates', page: 'pipeline', level: 'pipeline', tab: 'updates' },
   { route: '#/pipelines/ingest/tables', page: 'pipeline', level: 'pipeline', tab: 'tables' },
   { route: '#/pipelines/ingest/sources', page: 'pipeline', level: 'pipeline', tab: 'sources' },
+  { route: '#/pipelines/ingest/backfills', page: 'pipeline', level: 'pipeline', tab: 'backfills' },
   { route: '#/pipelines/ingest/settings', page: 'pipeline', level: 'pipeline', tab: 'settings' },
   { route: '#/pipelines/ingest/definition', page: 'pipeline', level: 'pipeline', tab: 'definition' },
   { route: '#/pipelines/ingest/updates/23', page: 'update', level: 'update' },
@@ -130,7 +131,7 @@ async function run() {
   await until(() => holder()?.dataset.route === '/pipelines/ingest' && holder().querySelector('[role="tablist"]'), 'the pipeline page');
   const page = holder();
   const tabs = [...page.querySelector('[role="tablist"]').querySelectorAll('[role="tab"]')];
-  check(JSON.stringify(tabs.map(tab => tab.textContent.replace(/\d+$/, ''))) === '["Graph","Updates","Tables","Sources","Settings","Definition"]', 'Tabs ' + tabs.map(tab => tab.textContent));
+  check(JSON.stringify(tabs.map(tab => tab.textContent.replace(/\d+$/, ''))) === '["Graph","Updates","Tables","Sources","Backfills","Settings","Definition"]', 'Tabs ' + tabs.map(tab => tab.textContent));
   check(tabs.filter(tab => tab.tabIndex === 0).length === 1 && tabs[0].tabIndex === 0, 'More than one tab stop');
   check(tabs.every(tab => tab.getAttribute('aria-controls') === 'pipeline-panel'), 'A tab does not control the panel');
   check(tabs.every(tab => tab.getAttribute('href') === (tab.dataset.tab === 'graph' ? '#/pipelines/ingest' : '#/pipelines/ingest/' + tab.dataset.tab)), 'A tab link is not its address');
@@ -139,20 +140,20 @@ async function run() {
   check(document.activeElement === tabs[1], 'ArrowRight does not move to the next tab');
   check(tabs[0].getAttribute('aria-selected') === 'true' && location.hash === '#/pipelines/ingest', 'An arrow opened a tab');
   key(tabs[1], 'End');
-  check(document.activeElement === tabs[5], 'End does not move to the last tab');
-  key(tabs[5], 'ArrowRight');
+  check(document.activeElement === tabs[tabs.length - 1], 'End does not move to the last tab');
+  key(tabs[tabs.length - 1], 'ArrowRight');
   check(document.activeElement === tabs[0], 'ArrowRight does not wrap to the first tab');
   key(tabs[0], 'ArrowLeft');
-  check(document.activeElement === tabs[5], 'ArrowLeft does not wrap to the last tab');
-  key(tabs[5], 'Home');
+  check(document.activeElement === tabs[tabs.length - 1], 'ArrowLeft does not wrap to the last tab');
+  key(tabs[tabs.length - 1], 'Home');
   check(document.activeElement === tabs[0], 'Home does not move to the first tab');
   key(tabs[0], 'End');
-  key(tabs[5], ' ');
-  await until(() => location.hash === '#/pipelines/ingest/definition' && tabs[5].getAttribute('aria-selected') === 'true', 'Space to open Definition');
+  key(tabs[tabs.length - 1], ' ');
+  await until(() => location.hash === '#/pipelines/ingest/definition' && tabs[tabs.length - 1].getAttribute('aria-selected') === 'true', 'Space to open Definition');
   await until(() => [...page.querySelectorAll('#pipeline-panel .card-head h2')].some(head => head.textContent === 'Definition'), 'the Definition tab');
   check(holder() === page, 'Opening a tab mounted the page again');
-  check(document.activeElement === tabs[5], 'The focus left the tab');
-  check(tabs[5].tabIndex === 0 && tabs[0].tabIndex === -1, 'The tab stop did not move');
+  check(document.activeElement === tabs[tabs.length - 1], 'The focus left the tab');
+  check(tabs[tabs.length - 1].tabIndex === 0 && tabs[0].tabIndex === -1, 'The tab stop did not move');
   check(page.querySelector('#pipeline-panel').textContent.includes('SQL'), 'Definition does not say the pipeline is SQL');
   check(page.querySelector('#pipeline-panel code, #pipeline-panel pre'), 'Definition shows no SQL');
   history.back();
@@ -162,7 +163,11 @@ async function run() {
   await until(() => page.querySelectorAll('#pipeline-panel tbody tr').length === 3, 'the Tables tab');
   check(page.querySelector('#pipeline-panel a[href="#/pipelines/ingest/tables/events_clean"]'), 'The Tables tab does not link its tables');
   await until(() => /\d/.test(page.querySelector('#pipeline-panel tbody tr td:nth-child(4)')?.textContent), 'the sizes from the catalog');
-  tabs[4].click();
+  const tabOf = (id) => tabs.find((tab) => tab.dataset.tab === id);
+  tabOf('backfills').click();
+  await until(() => [...page.querySelectorAll('#pipeline-panel h2')].some((head) => head.textContent === 'Backfill #2'), 'the Backfills tab');
+  check(page.querySelectorAll('#pipeline-panel .card.backfill tbody tr').length === 5, 'The Backfills tab does not list each value');
+  tabOf('settings').click();
   await until(() => page.querySelector('#pipeline-panel h2')?.textContent === 'Settings', 'the Settings tab');
   check(!page.querySelector('#pipeline-panel h1'), 'The Settings tab has a second h1');
 

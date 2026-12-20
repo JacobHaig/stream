@@ -1,7 +1,7 @@
 // #/pipelines/NAME[/TAB] — one pipeline. Its header, alerts and numbers
 // stay above the tabs, and each tab holds one level: Graph (its tables as a
-// graph, and the data at a node), Updates, Tables, Sources, Settings and
-// Definition. The tab is the last part of the address.
+// graph, and the data at a node), Updates, Tables, Sources, Backfills,
+// Settings and Definition. The tab is the last part of the address.
 
 import { h, fill, fmtNum, fmtBytes, fmtDur, fmtAgo, fmtIn, fmtTime, triggerText, stateColor, esc, now, sum, plural, OPEN, countUnit, PIPELINE_TABS, pipelineHref, tableHref, updateHref } from '../util.js';
 import * as api from '../api.js';
@@ -11,8 +11,9 @@ import { kpi, card, pageHead, table, stateBadge, causeText, controls, errorBox, 
 import { liveReloader, repaint } from './live.js';
 import { inspector } from '../inspect.js';
 import * as settingsPage from './settings.js';
+import { backfillsPanel } from './backfills.js';
 
-const TAB_LABEL = { graph: 'Graph', updates: 'Updates', tables: 'Tables', sources: 'Sources', settings: 'Settings', definition: 'Definition' };
+const TAB_LABEL = { graph: 'Graph', updates: 'Updates', tables: 'Tables', sources: 'Sources', backfills: 'Backfills', settings: 'Settings', definition: 'Definition' };
 const UPDATES_SHOWN = 50;
 const isTable = (node) => !['source', 'external'].includes(node.kind);
 
@@ -37,6 +38,8 @@ export async function mount(ctx) {
   let catalog = null, definitions = null;
   // The Settings tab is the settings page, mounted once and kept.
   let settings = null;
+  // The Backfills tab is built once, so its form keeps what was typed.
+  let backfills = null;
   // The data panel keeps its own live stream and its own state, so it is
   // built once and moved, never rebuilt by a repaint.
   const dataPanel = api.FIXTURES ? null : inspector({ pipeline: name });
@@ -172,6 +175,7 @@ export async function mount(ctx) {
     if (tab === 'sources') return fill(panel, sourcesTab(p));
     if (tab === 'definition') return fill(panel, definitionTab(p));
     if (tab === 'settings') return settingsTab();
+    if (tab === 'backfills') return backfillsTab();
   }
 
   function graphTab(p) {
@@ -305,6 +309,14 @@ export async function mount(ctx) {
     settingsPage.mount({ args: { pipeline: name }, query: new URLSearchParams(), setCrumbs() {}, setQuery() {} })
       .then((mounted) => { settings = mounted; if (tab === 'settings') fill(panel, settings.el); },
         (error) => { settings = null; if (tab === 'settings') fill(panel, pageError(error, () => settingsTab())); });
+  }
+
+  // backfillsTab reads the backfills again each time the page does, so the
+  // state of each value follows a running backfill.
+  function backfillsTab() {
+    if (!backfills) backfills = backfillsPanel(name);
+    if (!panel.contains(backfills.el)) fill(panel, backfills.el);
+    backfills.load();
   }
 
   // budgetKPI is the tightest of a pipeline's limits, beside the rest.
