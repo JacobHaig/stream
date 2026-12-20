@@ -13,7 +13,7 @@ import (
 )
 
 // Outside engines are what really decide whether this writer works, and
-// the prototype was checked against pyarrow, DuckDB and delta-rs (see
+// this writer was checked against pyarrow, DuckDB and delta-rs (see
 // plans/development/2026-12-10-table-format.md). These tests hold the
 // structure those readers depend on, so a change that breaks them is
 // caught without Python.

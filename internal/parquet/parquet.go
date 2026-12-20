@@ -1,19 +1,17 @@
-// Package parquet is a prototype: the smallest Parquet writer that covers
-// the engine's row kinds, built on the standard library alone. It exists to
-// answer one question for the table-format decision (see
-// plans/development/2026-12-10-table-format.md): can we hand our rows to
-// Spark, Databricks, DuckDB, Polars and Trino without taking on a
-// third-party Parquet module?
+// Package parquet writes Parquet files for the Delta copy of a table
+// (internal/deltacopy, ADR-0042). It covers every row kind, uses only the
+// standard library, and writes one dialect: one row group, one data page
+// per column, PLAIN encoding and RLE definition levels. Every column is
+// optional, so a NULL needs no sentinel value. Compression is none or
+// gzip, because those are the two codecs the standard library has;
+// Parquet's usual snappy and zstd are not in it.
 //
-// It is not wired into the engine and it is not a general Parquet writer.
-// It writes one row group, one data page per column, PLAIN encoding, and
-// RLE definition levels. Every column is optional, so a NULL needs no
-// sentinel. Compression is none or gzip, because those are the two codecs
-// the standard library has; Parquet's usual snappy and zstd are not in it.
-//
-// What it leaves out, and would need before production: more than one row
-// group, more than one page per column, dictionary encoding, column
-// statistics, bloom filters, and nested types.
+// It does not write more than one row group or page per column,
+// dictionary encoding, column statistics, bloom filters or nested types.
+// The Delta copy keeps each file to a bounded number of rows, so one row
+// group per file is enough. The owner chose this writer over a
+// third-party module in ADR-0042: the engine calls the Delta copy, and
+// the core may not depend on a module (ADR-0015).
 package parquet
 
 import (
@@ -87,8 +85,7 @@ func ColumnsOf(schema *row.Schema) []Column {
 // from there on, which is how the engine stores a row written under an
 // older schema. It returns the number of bytes written.
 //
-// The whole file is built in memory, because one row group is the point of
-// the prototype.
+// The whole file is built in memory: a file is one row group.
 func Write(writer io.Writer, cols []Column, rows []row.Row, codec Codec) (int64, error) {
 	if len(cols) == 0 {
 		return 0, fmt.Errorf("parquet: no columns")
@@ -309,7 +306,12 @@ func compress(body []byte, codec Codec) ([]byte, error) {
 		return body, nil
 	}
 	var buf bytes.Buffer
-	gzipWriter := gzip.NewWriter(&buf)
+	// The fastest level: the copy is written inside the epoch, and the
+	// bytes of a level are the same on every run, which a replay needs.
+	gzipWriter, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		return nil, err
+	}
 	if _, err := gzipWriter.Write(body); err != nil {
 		return nil, err
 	}
@@ -337,7 +339,9 @@ func pageHeader(values, raw, stored int) []byte {
 
 // physical maps a column to its Parquet physical type, and to the
 // converted type that tells a reader what the bits mean. A column of
-// KindNull has only ever held NULLs, so its physical type is arbitrary.
+// KindNull has only ever held NULLs. It is written as a string column,
+// because the Delta schema names it a string, and a reader checks that
+// the two agree.
 //
 // A decimal is stored as Spark and Delta store it: as an INT32 up to
 // precision 9, an INT64 up to 18, and as a FIXED_LEN_BYTE_ARRAY of
@@ -367,7 +371,7 @@ func physical(column Column) (typ, conv int32, hasConv bool) {
 	case row.KindDate:
 		return pInt32, convDate, true
 	}
-	return pInt32, 0, false // KindNull
+	return pByteArray, convUTF8, true // KindNull
 }
 
 // fileMetadata is the FileMetaData footer: the schema as a flat
@@ -434,7 +438,7 @@ func fileMetadata(cols []Column, chunks []chunk, rows int64, codec Codec) []byte
 	encoder.i64(6, stored)
 	encoder.end() // RowGroup
 
-	encoder.str(6, "stream table-format prototype")
+	encoder.str(6, "stream")
 	encoder.buf = append(encoder.buf, 0) // end of FileMetaData
 	return encoder.buf
 }
@@ -450,7 +454,7 @@ func logicalType(encoder *thrift, column Column) {
 		encoder.i32(2, int32(column.Precision))
 		encoder.end()
 		encoder.end()
-	case row.KindString:
+	case row.KindString, row.KindNull:
 		encoder.structField(10)
 		encoder.structField(1) // StringType
 		encoder.end()
