@@ -538,11 +538,11 @@ func Columns(cols ...string) TableOption {
 // the order of the events' sequence values, so a late event gives the
 // same table as one in order. See ADR-0037.
 func OnUpdate(column string, value any) TableOption {
-	return func(c *tableConfig) {
-		c.cdcOpt("OnUpdate")
-		e, err := c.p.condition("OnUpdate("+column+")", value)
-		c.errs = append(c.errs, err)
-		c.cdc.OnUpdate = append(c.cdc.OnUpdate, plan.MergeRule{Column: column, Value: e})
+	return func(config *tableConfig) {
+		config.cdcOpt("OnUpdate")
+		rule, err := config.p.condition("OnUpdate("+column+")", value)
+		config.errs = append(config.errs, err)
+		config.cdc.OnUpdate = append(config.cdc.OnUpdate, plan.MergeRule{Column: column, Value: rule})
 	}
 }
 
@@ -551,7 +551,10 @@ func OnUpdate(column string, value any) TableOption {
 // COALESCE(source.c, target.c) on each stored column that is not a key and
 // has no OnUpdate rule.
 func IgnoreNullUpdates() TableOption {
-	return func(c *tableConfig) { c.cdcOpt("IgnoreNullUpdates"); c.cdc.IgnoreNullUpdates = true }
+	return func(config *tableConfig) {
+		config.cdcOpt("IgnoreNullUpdates")
+		config.cdc.IgnoreNullUpdates = true
+	}
 }
 
 // SCD2 keeps the history of every key in an AutoCDC table (SCD type 2),

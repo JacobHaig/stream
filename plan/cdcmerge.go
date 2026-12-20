@@ -31,7 +31,7 @@ type boundRule struct {
 }
 
 // bindMergeRules binds and checks the merge rules of an AUTO CDC table
-// whose events have the columns of in and whose stored columns are the
+// whose events have the columns of events and whose stored columns are the
 // event columns at stored. It returns nil when the table has no rule.
 //
 // A rule is bound against the rule row: the event's columns as source.c,
@@ -39,19 +39,19 @@ type boundRule struct {
 // that is not a key, at most once; it must say source or target for every
 // column it reads; it must be a function of its inputs, so that a replay
 // gives the same rows; and its type must be the column's.
-func bindMergeRules(cdc *CDC, in rel, stored []int) (*mergeRules, error) {
+func bindMergeRules(cdc *CDC, events rel, stored []int) (*mergeRules, error) {
 	if len(cdc.OnUpdate) == 0 && !cdc.IgnoreNullUpdates {
 		return nil, nil
 	}
-	width := in.width()
+	width := events.width()
 	ruleRel := rel{cols: make([]relCol, 0, width+len(stored))}
-	for _, column := range in.cols {
+	for _, column := range events.cols {
 		column.table, column.floor = MergeSource, nil
 		ruleRel.cols = append(ruleRel.cols, column)
 	}
 	storedRel := rel{}
 	for _, place := range stored {
-		column := in.cols[place]
+		column := events.cols[place]
 		column.table, column.floor = MergeTarget, nil
 		ruleRel.cols = append(ruleRel.cols, column)
 		storedRel.cols = append(storedRel.cols, column)
@@ -67,7 +67,7 @@ func bindMergeRules(cdc *CDC, in rel, stored []int) (*mergeRules, error) {
 		prefix := "ON UPDATE SET " + quoteIdent(rule.Column)
 		index, err := storedRel.lookup(Col{Name: rule.Column})
 		if err != nil {
-			if _, inEvent := in.lookup(Col{Name: rule.Column}); inEvent == nil {
+			if _, inEvent := events.lookup(Col{Name: rule.Column}); inEvent == nil {
 				err = bindErr("column %s is not stored in the table (see COLUMNS); a rule can only set a stored column", quoteIdent(rule.Column))
 			}
 			return nil, at(prefixed("ON UPDATE SET", err), rule.Pos)
@@ -80,8 +80,8 @@ func bindMergeRules(cdc *CDC, in rel, stored []int) (*mergeRules, error) {
 		}
 		ruled[index] = true
 		var unqualified error
-		walkExpr(rule.Value, func(x Expr) {
-			if column, ok := x.(Col); ok && unqualified == nil && column.Table != MergeSource && column.Table != MergeTarget {
+		walkExpr(rule.Value, func(part Expr) {
+			if column, ok := part.(Col); ok && unqualified == nil && column.Table != MergeSource && column.Table != MergeTarget {
 				unqualified = at(bindErr("%s: column %s: say which row it is from, %s.%s (the row before the event) or %s.%s (the event)",
 					prefix, column, MergeTarget, quoteIdent(column.Name), MergeSource, quoteIdent(column.Name)), column.Pos)
 			}
@@ -106,7 +106,7 @@ func bindMergeRules(cdc *CDC, in rel, stored []int) (*mergeRules, error) {
 	}
 	if cdc.IgnoreNullUpdates {
 		for index, place := range stored {
-			if !ruled[index] && !isKey[in.cols[place].name] {
+			if !ruled[index] && !isKey[events.cols[place].name] {
 				bound = append(bound, boundRule{place: place, coerce: true, target: width + index})
 			}
 		}

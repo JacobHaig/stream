@@ -921,18 +921,18 @@ func (p *parser) parseAutoCDC(start token.Token) *ast.AutoCDC {
 }
 
 // parseMergeRules parses the list after ON UPDATE SET: "col = expr, ...".
-func (p *parser) parseMergeRules() []*ast.MergeRule {
+func (parser *parser) parseMergeRules() []*ast.MergeRule {
 	var rules []*ast.MergeRule
 	for {
-		rule := &ast.MergeRule{Column: p.parseIdent("column name")}
-		if p.isPunct(".") {
-			p.failAt(p.tok(), "expected \"=\", found \".\"",
+		rule := &ast.MergeRule{Column: parser.parseIdent("column name")}
+		if parser.isPunct(".") {
+			parser.failAt(parser.tok(), "expected \"=\", found \".\"",
 				"name the column alone on the left of =; use target.c and source.c on the right")
 		}
-		p.expectPunct("=")
-		rule.Value = p.parseExpr()
+		parser.expectPunct("=")
+		rule.Value = parser.parseExpr()
 		rules = append(rules, rule)
-		if !p.acceptPunct(",") {
+		if !parser.acceptPunct(",") {
 			return rules
 		}
 	}

@@ -47,6 +47,7 @@ and contracts can declare column types in SQL.
 |---|---|---|
 | [`cdc-scd1`](cdc-scd1/) | AUTO CDC, SCD type 1: the latest row per key, deletes, an out-of-order change ignored | `go run ./examples/cdc-scd1` |
 | [`cdc-scd2`](cdc-scd2/) | AUTO CDC, SCD type 2: every version with `__START_AT` and `__END_AT`, a late change put in its place | `go run ./examples/cdc-scd2` |
+| [`cdc-merge-rules`](cdc-merge-rules/) | AUTO CDC with a merge rule per column (`ON UPDATE SET`): keep, highest, count, ignore NULLs; a late event gives the same table as a full refresh | `go run ./examples/cdc-merge-rules` |
 
 ## Tables
 

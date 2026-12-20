@@ -38,20 +38,20 @@ var playerRules = []MergeRule{
 // keep, an expression over a column that is not stored, and ignore
 // nulls, on both SCD types, with a late event and a delete.
 func TestMergeRulesRun(t *testing.T) {
-	p := pipe(
+	pipeline := pipe(
 		playerTable("players", AutoCDC, CDC{OnUpdate: playerRules}),
 		playerTable("history", AutoCDCHistory, CDC{OnUpdate: playerRules}),
 		playerTable("plain", AutoCDC, CDC{}),
 	)
-	r := newRunner(t, compileT(t, p))
-	r.mustStep(map[string]Batch{"player_events": ins(playerEvents.schema,
+	run := newRunner(t, compileT(t, pipeline))
+	run.mustStep(map[string]Batch{"player_events": ins(playerEvents.schema,
 		R(1, 1, "jan", 0, 10, "a@x", "upsert"),
 		R(2, 1, "feb", 0, 5, "b@x", "upsert"),
 		R(1, 3, "mar", 0, 7, nil, "upsert"),
 	)})
 	// A late event for player 1 (seq 2) with the highest score, and a
 	// delete and a new row for player 2.
-	r.mustStep(map[string]Batch{"player_events": ins(playerEvents.schema,
+	run.mustStep(map[string]Batch{"player_events": ins(playerEvents.schema,
 		R(1, 2, "feb", 0, 40, "c@x", "upsert"),
 		R(2, 2, "feb", 0, 0, nil, "delete"),
 		R(2, 3, "apr", 3, 1, nil, "upsert"),
@@ -69,7 +69,7 @@ func TestMergeRulesRun(t *testing.T) {
 		"plain": {"(1, 3, mar, 0)", "(2, 3, apr, 3)"},
 	}
 	for table, rows := range want {
-		if got := r.rows(table); !slices.Equal(got, rows) {
+		if got := run.rows(table); !slices.Equal(got, rows) {
 			t.Errorf("%s = %v, want %v", table, got, rows)
 		}
 	}
@@ -79,12 +79,12 @@ func TestMergeRulesRun(t *testing.T) {
 // with no rule keeps its value when the event has NULL, and a rule of its
 // own wins over it.
 func TestIgnoreNullUpdates(t *testing.T) {
-	p := pipe(playerTable("players", AutoCDC, CDC{IgnoreNullUpdates: true,
+	pipeline := pipe(playerTable("players", AutoCDC, CDC{IgnoreNullUpdates: true,
 		OnUpdate: []MergeRule{{Column: "joined", Value: source("joined")}}}))
-	r := newRunner(t, compileT(t, p))
-	r.mustStep(map[string]Batch{"player_events": ins(playerEvents.schema, R(1, 1, "jan", 5, 0, "a@x", "upsert"))})
-	r.mustStep(map[string]Batch{"player_events": ins(playerEvents.schema, R(1, 2, nil, nil, 0, nil, "upsert"))})
-	if got, want := r.rows("players"), []string{"(1, 2, NULL, 5, a@x)"}; !slices.Equal(got, want) {
+	run := newRunner(t, compileT(t, pipeline))
+	run.mustStep(map[string]Batch{"player_events": ins(playerEvents.schema, R(1, 1, "jan", 5, 0, "a@x", "upsert"))})
+	run.mustStep(map[string]Batch{"player_events": ins(playerEvents.schema, R(1, 2, nil, nil, 0, nil, "upsert"))})
+	if got, want := run.rows("players"), []string{"(1, 2, NULL, 5, a@x)"}; !slices.Equal(got, want) {
 		t.Errorf("players = %v, want %v", got, want)
 	}
 }
@@ -155,7 +155,7 @@ func TestMergeRuleDecimal(t *testing.T) {
 		Keys: []string{"id"}, Sequence: C("seq"), Columns: []string{"id", "total"},
 		OnUpdate: []MergeRule{{Column: "total", Value: Add(target("total"), source("amount"))}},
 	}}
-	r := newRunner(t, compileT(t, pipe(table)))
+	run := newRunner(t, compileT(t, pipe(table)))
 	decimal := func(text string) row.Value {
 		value, err := row.ParseDecimal(text, 5, 2)
 		if err != nil {
@@ -166,11 +166,11 @@ func TestMergeRuleDecimal(t *testing.T) {
 	event := func(seq int64, total, amount string) row.Row {
 		return row.Make(row.Int(1), row.Int(seq), decimal(total), decimal(amount))
 	}
-	r.mustStep(map[string]Batch{"events": ins(events.schema, event(1, "100.50", "0"), event(2, "0", "200.25"))})
-	if got, want := r.rows("totals"), []string{"(1, 300.75)"}; !slices.Equal(got, want) {
+	run.mustStep(map[string]Batch{"events": ins(events.schema, event(1, "100.50", "0"), event(2, "0", "200.25"))})
+	if got, want := run.rows("totals"), []string{"(1, 300.75)"}; !slices.Equal(got, want) {
 		t.Errorf("totals = %v, want %v", got, want)
 	}
-	err := r.step(map[string]Batch{"events": ins(events.schema, event(3, "0", "999.99"))})
+	err := run.step(map[string]Batch{"events": ins(events.schema, event(3, "0", "999.99"))})
 	if !errors.Is(err, dataflow.ErrOverflow) {
 		t.Fatalf("step error %v, want an overflow", err)
 	}
