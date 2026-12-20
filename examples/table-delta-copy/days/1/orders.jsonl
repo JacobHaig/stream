@@ -1,0 +1,4 @@
+{"order_id":1,"seq":1,"op":"place","customer":"ada","status":"placed","amount":"19.99","placed_at":"2026-12-18T09:15:00.123456Z","ship_on":"2026-12-20","express":true,"weight_kg":1.25,"note":"gift wrap"}
+{"order_id":2,"seq":1,"op":"place","customer":"bo","status":"placed","amount":"5.00","placed_at":"2026-12-18T10:00:00Z","ship_on":"2026-12-20","express":false,"weight_kg":0.5,"note":"ünïcode ☃"}
+{"order_id":3,"seq":1,"op":"place","customer":"cy","status":"placed","amount":"12345678.90","placed_at":"2026-12-19T23:59:59.999999Z","ship_on":"2026-12-21","express":false,"weight_kg":12,"note":null}
+{"order_id":4,"seq":1,"op":"place","customer":"di","status":"placed","amount":"0.01","placed_at":"1999-12-31T23:59:59Z","ship_on":"2026-12-21","express":null,"weight_kg":null,"note":"call first"}

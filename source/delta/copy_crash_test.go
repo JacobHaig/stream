@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/uhstray-io/stream/internal/crashfs"
 	"github.com/uhstray-io/stream/internal/dataflow"
@@ -27,8 +29,16 @@ import (
 // deletes another, over rows spread across several files, so the commit
 // removes files and adds others.
 func TestTheDeltaCopySurvivesACrashAtEveryWrite(t *testing.T) {
-	schema := row.MustSchema(row.Column{Name: "id", Kind: row.KindInt}, row.Column{Name: "name", Kind: row.KindString})
-	line := func(key int64, name string) row.Row { return row.Make(row.Int(key), row.String(name)) }
+	schema := row.MustSchema(row.Column{Name: "id", Kind: row.KindInt}, row.Column{Name: "name", Kind: row.KindString},
+		row.Column{Name: "amount", Kind: row.KindDecimal, Precision: 12, Scale: 2},
+		row.Column{Name: "placed_at", Kind: row.KindTimestamp})
+	line := func(key int64, name string) row.Row {
+		amount, err := row.ParseDecimal(fmt.Sprintf("%d.%02d", key*1000, key), 12, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return row.Make(row.Int(key), row.String(name), amount, row.Timestamp(time.Date(2026, 12, 20, 9, int(key), 0, 1000, time.UTC)))
+	}
 	writerID := table.WriterID{Pipeline: "shop", Table: "orders"}
 	location := filepath.Join(t.TempDir(), "table")
 	writer, err := table.OpenWriter(t.Context(), location, writerID)
@@ -60,6 +70,14 @@ func TestTheDeltaCopySurvivesACrashAtEveryWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := zset.ToMap(snapshot.Rows)
+	older, err := table.Read(t.Context(), location, table.AtEpoch(writerID, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// With STREAM_DELTA_CRASH_IMAGES set, each copy is also written to
+	// disk with the rows it must hold, for the outside readers of
+	// scripts/test-delta-readers.sh.
+	images := os.Getenv("STREAM_DELTA_CRASH_IMAGES")
 
 	mark := store.Mark()
 	if err := deltacopy.New(config).Commit(t.Context(), 2, dataflow.RowBatch{Schema: schema, Rows: second}); err != nil {
@@ -82,9 +100,16 @@ func TestTheDeltaCopySurvivesACrashAtEveryWrite(t *testing.T) {
 				name += "_torn"
 			}
 			t.Run(name, func(t *testing.T) {
-				image := recoverCopy(t, store.Image(at, variant.model, variant.tear), config, schema, second)
+				crashed := store.Image(at, variant.model, variant.tear)
+				if images != "" {
+					saveImage(t, filepath.Join(images, name+"_crashed"), crashed.URL("copy"), schema, older.Rows, snapshot.Rows)
+				}
+				image := recoverCopy(t, crashed, config, schema, second)
 				if got := copyContents(t, image); !maps.Equal(got, want) {
 					t.Fatalf("the copy after the restart:\n got %v\nwant %v", got, want)
+				}
+				if images != "" {
+					saveImage(t, filepath.Join(images, name+"_recovered"), image, schema, snapshot.Rows)
 				}
 			})
 		}
@@ -176,4 +201,73 @@ func readCopyLog(t *testing.T, copied string) (versions []int64, added map[strin
 		}
 	}
 	return versions, added
+}
+
+// saveImage writes the copy at copied to folder/copy, and to
+// folder/expected.json the rows it may hold: one of accept, each as
+// `stream show --json` writes rows.
+func saveImage(t *testing.T, folder, copied string, schema *row.Schema, accept ...zset.Batch[row.Row]) {
+	t.Helper()
+	bucket, err := storage.Open(t.Context(), copied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for info, err := range bucket.List(t.Context(), "") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader, err := bucket.Open(t.Context(), info.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(reader)
+		reader.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(folder, "copy", filepath.FromSlash(info.Key))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type column struct {
+		Name string `json:"name"`
+		Type string `json:"type"`
+	}
+	expected := struct {
+		Schema []column            `json:"schema"`
+		Accept [][]json.RawMessage `json:"accept"`
+	}{}
+	for _, entry := range schema.Columns() {
+		expected.Schema = append(expected.Schema, column{Name: entry.Name, Type: entry.TypeName()})
+	}
+	for _, rows := range accept {
+		shown := []json.RawMessage{}
+		for _, change := range rows {
+			for range change.Weight {
+				var text []byte
+				text = append(text, '{')
+				for index, entry := range schema.Columns() {
+					if index > 0 {
+						text = append(text, ',')
+					}
+					name, _ := json.Marshal(entry.Name)
+					text = append(append(text, name...), ':')
+					text = change.Row.Get(index).AppendJSON(text)
+				}
+				shown = append(shown, append(text, '}'))
+			}
+		}
+		expected.Accept = append(expected.Accept, shown)
+	}
+	data, err := json.Marshal(expected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "expected.json"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
 }

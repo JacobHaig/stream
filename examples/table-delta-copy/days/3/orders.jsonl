@@ -1,0 +1,3 @@
+{"order_id":3,"seq":2,"op":"update","customer":"cy","status":"shipped","amount":"12345678.95","placed_at":"2026-12-19T23:59:59.999999Z","ship_on":"2026-12-22","express":false,"weight_kg":12,"note":null}
+{"order_id":4,"seq":2,"op":"cancel","customer":"di","status":"cancelled","amount":"0.01","placed_at":"1999-12-31T23:59:59Z","ship_on":"2026-12-21","express":null,"weight_kg":null,"note":null}
+{"order_id":6,"seq":1,"op":"place","customer":"fa","status":"placed","amount":"100.00","placed_at":"2026-12-20T12:00:00Z","ship_on":"2026-12-22","express":true,"weight_kg":3,"note":"fragile"}
