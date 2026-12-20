@@ -59,6 +59,9 @@ type crossLake struct {
 	lagging bool
 	// undeclared builds analytics as if clicks declared no watermark.
 	undeclared bool
+	// goFeed builds analytics with the Go API's ReadTableFeed and
+	// WriterWatermark, not with a table.Rows source.
+	goFeed bool
 }
 
 func newCrossLake(t *testing.T, seed uint64) *crossLake {
@@ -81,6 +84,15 @@ func (cross *crossLake) ingest() *dyn.Pipeline {
 // analytics reads clicks as pipeline name, with its tables in storage.
 func (cross *crossLake) analytics(name, storage string, declared bool) *dyn.Pipeline {
 	pipeline := dyn.NewPipeline(name, dyn.Storage(storage))
+	if cross.goFeed {
+		var options []dyn.FeedOption
+		if declared {
+			options = append(options, dyn.WriterWatermark("ingest", "clicks", "ts"))
+		}
+		pipeline.View("clicks", pipeline.ReadTableFeed("clicks", cross.clicksLocation(), options...))
+		pipeline.SQLFile("analytics.sql", crossAnalyticsSQL)
+		return pipeline
+	}
 	options := []table.SourceOption{table.AppendOnly()}
 	if declared {
 		options = append(options, table.DeclaredWatermark("ingest", "clicks", "ts"))
@@ -238,6 +250,48 @@ func TestCrossPipelineWatermarkMatchesRecompute(t *testing.T) {
 				t.Errorf("analytics dropped %d state entries and %d late rows; want some entries and no rows", expired, late)
 			}
 		})
+	}
+}
+
+// A Go pipeline that reads clicks with ReadTableFeed and WriterWatermark
+// bounds its state with the watermark of clicks as a SQL project does,
+// and still equals a full recompute. Validate names the watermark and
+// the pipeline that declares it.
+func TestReadTableFeedTakesTheWriterWatermark(t *testing.T) {
+	cross := newCrossLake(t, 7)
+	cross.goFeed = true
+	for round := range 8 {
+		cross.land(4 + cross.rng.IntN(6))
+		cross.mustRun(cross.both()...)
+		cross.check(fmt.Sprintf("round %d", round))
+	}
+	if expired, late := cross.expired("analytics"); expired == 0 || late != 0 {
+		t.Errorf("analytics dropped %d state entries and %d late rows; want some entries and no rows", expired, late)
+	}
+	program, err := cross.analytics("analytics", cross.storage, true).Compile(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var marks []string
+	for _, table := range program.Tables() {
+		for _, mark := range table.Watermarks {
+			marks = append(marks, table.Name+" "+mark.Name+" from "+mark.Source)
+		}
+	}
+	if got := strings.Join(marks, "; "); !strings.Contains(got, "per_hour ingest.clicks.ts from clicks") {
+		t.Errorf("the watermarks that reach the tables are %q, want ingest.clicks.ts on per_hour", got)
+	}
+
+	// The option is for a stored table only, and needs its three names.
+	pipeline := dyn.NewPipeline("bad", dyn.Storage(cross.storage))
+	pipeline.MaterializedView("copy", pipeline.ReadTable("clicks", dyn.WriterWatermark("ingest", "clicks", "ts")))
+	if _, err := pipeline.Compile(t.Context()); err == nil || !strings.Contains(err.Error(), "takes no feed options") {
+		t.Errorf("ReadTable of a table of the pipeline with a feed option: %v, want an error", err)
+	}
+	pipeline = dyn.NewPipeline("bad", dyn.Storage(cross.storage))
+	pipeline.MaterializedView("copy", pipeline.ReadTable(cross.clicksLocation(), dyn.WriterWatermark("ingest", "", "ts")))
+	if _, err := pipeline.Compile(t.Context()); err == nil || !strings.Contains(err.Error(), "needs the pipeline, the table and the column") {
+		t.Errorf("WriterWatermark with no table: %v, want an error", err)
 	}
 }
 

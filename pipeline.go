@@ -22,6 +22,7 @@ import (
 	"github.com/uhstray-io/stream/internal/sql/parser"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/storage"
+	"github.com/uhstray-io/stream/table"
 )
 
 // Pipeline is a set of tables that read sources and each other. Build one
@@ -290,36 +291,77 @@ func (p *Pipeline) ReadFiles(name, url string, format Format, opts ...ReadOption
 // ReadTable reads a table. A plain name is a table of this pipeline (which
 // may be defined later); a location (a URL or a path) is a table stored
 // there by another pipeline, read as its change feed, with the source name
-// FeedName(location). Use ReadTableFeed to choose the source name.
-func (p *Pipeline) ReadTable(nameOrLocation string) *DataFrame {
+// FeedName(location). Use ReadTableFeed to choose the source name. The
+// options apply to a change feed only.
+func (p *Pipeline) ReadTable(nameOrLocation string, opts ...FeedOption) *DataFrame {
 	d := &DataFrame{p: p}
 	if nameOrLocation == "" {
 		d.err = errors.New("ReadTable: empty name")
 		return d
 	}
 	if !isLocation(nameOrLocation) {
+		if len(opts) > 0 {
+			d.err = fmt.Errorf("ReadTable(%q): a table of this pipeline takes no feed options; they are for a table that another pipeline stores at a location", nameOrLocation)
+			return d
+		}
 		d.node = plan.Scan{Table: nameOrLocation}
 		return d
 	}
-	src, err := p.sources().ReadTable(nameOrLocation)
-	if err != nil {
-		d.err = fmt.Errorf("ReadTable(%q): %w", nameOrLocation, err)
-		return d
-	}
-	d.node = plan.Scan{Source: src}
-	return d
+	return p.ReadTableFeed(FeedName(nameOrLocation), nameOrLocation, opts...)
 }
 
 // ReadTableFeed reads the change feed of the table stored at location
 // under the source name name, which keys its progress and must be stable.
-func (p *Pipeline) ReadTableFeed(name, location string) *DataFrame {
+func (p *Pipeline) ReadTableFeed(name, location string, opts ...FeedOption) *DataFrame {
 	d := &DataFrame{p: p}
 	if name == "" || location == "" {
 		d.err = errors.New("ReadTableFeed: empty name or location")
 		return d
 	}
-	d.node = plan.Scan{Source: pipelineSources{open: p.opener}.tableFeed(name, location)}
+	var config feedConfig
+	for _, option := range opts {
+		if option == nil {
+			d.err = fmt.Errorf("ReadTableFeed(%q): nil option", name)
+			return d
+		}
+		option(&config)
+	}
+	if config.err != nil {
+		d.err = fmt.Errorf("ReadTableFeed(%q): %w", name, config.err)
+		return d
+	}
+	d.node = plan.Scan{Source: pipelineSources{open: p.opener}.tableFeed(name, location, config.options...)}
 	return d
+}
+
+// FeedOption configures the change feed of a table that another pipeline
+// stores (ReadTable with a location, and ReadTableFeed).
+type FeedOption func(*feedConfig)
+
+type feedConfig struct {
+	options []table.SourceOption
+	err     error
+}
+
+// WriterWatermark says that the table is a streaming table of pipeline
+// pipelineName that declares a watermark on column, as a SQL project
+// knows of the tables of its other pipelines (ADR-0041). The pipeline
+// that reads the feed then bounds its joins, aggregates, DISTINCT and
+// state time to live with the watermark that each version of the table
+// records. The value always comes from the table's commits, so a version
+// committed without one bounds nothing new. Give the names as the writer
+// declares them; they name the watermark in validate and the API.
+//
+//	clicks := p.ReadTableFeed("clicks", "s3://lake/ingest/clicks",
+//		stream.WriterWatermark("ingest", "clicks", "event_time"))
+func WriterWatermark(pipelineName, tableName, column string) FeedOption {
+	return func(config *feedConfig) {
+		if pipelineName == "" || tableName == "" || column == "" {
+			config.err = errors.New("WriterWatermark needs the pipeline, the table and the column")
+			return
+		}
+		config.options = append(config.options, table.DeclaredWatermark(pipelineName, tableName, column))
+	}
 }
 
 // isLocation reports whether s is a location (a URL or a path) rather than

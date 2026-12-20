@@ -91,7 +91,9 @@ Watermark column in its versions.
 - A Go pipeline that reads a table by location (`ReadTable`,
   `ReadTableFeed`) gets no declaration; `table.DeclaredWatermark` is the
   option to give one. Reading it from the table's latest commit would make
-  the plan change when the writer first commits.
+  the plan change when the writer first commits. (Done since: the
+  `stream.WriterWatermark` option of `ReadTable` and `ReadTableFeed`,
+  ADR-0048.)
 - The service does not plan the readers again by itself when a writer's
   declaration changes; until it is, the reader keeps the last watermark.
 - A version that changes no data does not move the reader's watermark.

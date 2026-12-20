@@ -168,11 +168,8 @@ func (sources pipelineSources) tableOptions() []table.SourceOption {
 	return nil
 }
 
-func (ps pipelineSources) tableFeed(name, location string) *table.RowsSource {
-	if ps.open != nil {
-		return table.Rows(name, location, table.Opener(ps.open))
-	}
-	return table.Rows(name, location)
+func (ps pipelineSources) tableFeed(name, location string, options ...table.SourceOption) *table.RowsSource {
+	return table.Rows(name, location, append(ps.tableOptions(), options...)...)
 }
 
 // FeedName returns the default source name for the change feed of the table

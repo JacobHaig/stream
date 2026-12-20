@@ -618,6 +618,14 @@ watermark comes from, for example `watermark ingest.clicks.ts (declared on
 clicks.ts by pipeline ingest; read with each version of that table (source
 clicks))`.
 
+A SQL project knows the watermarks of its other pipelines' tables. A Go
+pipeline that reads a table by its location must say it:
+
+```go
+clicks := p.ReadTableFeed("clicks", "s3://lake/ingest/clicks",
+	stream.WriterWatermark("ingest", "clicks", "ts"))
+```
+
 `INTERVAL '10' MINUTE`, `INTERVAL '10 minutes'` and `INTERVAL 10 MINUTES` are
 fixed lengths from microseconds to weeks. A TIMESTAMP or DATE plus or minus
 one is a TIMESTAMP. Months and years are refused: their length depends on
