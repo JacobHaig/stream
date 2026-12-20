@@ -74,7 +74,7 @@ outside readers, bounded state, SQL coverage and operations.
 
 | # | Feature | From | Serves |
 | --- | --- | --- | --- |
-| 5 | **Idempotent commit replay** for the Delta copy: replaying a commit that was already accepted (same version and file) succeeds instead of failing. | Unity Catalog | The Delta copy (G1, G2), exactly-once |
+| 5 | **Idempotent commit replay** for the Delta copy: replaying a commit that was already accepted (same version and file) succeeds instead of failing. **Done** on `feat/hardening`: the data file's name comes from the table version and its bytes, so a replay writes the same commit, and a run that finds that commit at its Delta version takes it as its own. A crash test covers every write of a copy run. | Unity Catalog | The Delta copy (G1, G2), exactly-once |
 | 6 | **Catalog REST API with short-lived credentials**: tables addressed by `catalog.schema.table`, and a call that returns temporary storage access for one table, so an outside engine can read without bucket keys. | Unity Catalog | Outside readers, access control |
 | 7 | **Retention model**: named snapshots or tags pin versions so clean-up cannot delete them, and a per-write option drops old history. **Tags done** (PR #31, ADR-0033); the per-write option is not built. | ArcticDB, Lance | Retention UX, time travel |
 | 8 | **Per-table maintenance settings**: opt-in, with a schedule per tier (light compaction, full compaction, snapshot expiry, orphan-file clean-up). | olake-fusion | Fits the new settings page; extends retention |
@@ -176,6 +176,17 @@ Wave 3 built items 4, 7 and 19 on branch `feat/time-travel` (PR #31):
 - **Keyed diff** (item 19). `stream diff`, `GET .../diff` and **Compare
   two versions** on the Versions tab. The key is the one given, else the
   contract key, else the AUTO CDC keys, else the whole row.
+
+Wave 4 built item 20 on branch `feat/contract-diff`:
+
+- **Contract diff and quality dimensions** (item 20). `stream contract
+  diff OLD NEW` (and `DIR` against the catalog) classifies each change as
+  breaking or compatible for readers and exits 1 on a break that no new
+  major `VERSION` announces; validate and a deploy make the same check.
+  `stream contract quality`, `GET /api/pipelines/{p}/quality` and the
+  table page sort declared rules into completeness, uniqueness, timeliness
+  and validity. See ADR-0038 (Proposed) and
+  [the plan](2026-12-20-contract-diff.md).
 
 ## 7. Recommended next steps
 

@@ -118,7 +118,9 @@ export async function mount(ctx) {
       const chrono = versions.slice().reverse();
       body.append(
         card('Lineage', lineageGraph(t), { hint: 'upstream sources and tables, and who reads this table' }),
-        h('div', { style: { height: '16px' } }),
+        h('div', { style: { height: '16px' } }));
+      if ((t.quality || []).length) body.append(qualityCard(t.quality), h('div', { style: { height: '16px' } }));
+      body.append(
         h('div', { class: 'grid g2' },
           card('Row count', lineChart({ series: [{ name: 'Rows', color: 'var(--series-1)', area: true, points: chrono.map((v) => [toMs(v.time), v.rows]) }], height: 180, empty: 'No versions yet' }), { hint: 'per version' }),
           card('Size on disk', lineChart({ series: [{ name: 'Bytes', color: 'var(--series-5)', area: true, points: chrono.map((v) => [toMs(v.time), v.bytes]) }], yFormat: fmtBytes, height: 180, empty: 'No versions yet' }), { hint: plural(st.files || 0, 'file') })),
@@ -280,6 +282,19 @@ export async function mount(ctx) {
       return true;
     },
   };
+}
+
+// The four quality dimensions of the table (ADR-0038): what it declares for
+// each one, and the status the last update and the freshness reading gave.
+const QUALITY_BADGE = { ok: 'sem-ok', warn: 'sem-warning', breach: 'sem-error' };
+function qualityCard(dimensions) {
+  const ruleText = (rule) => (rule.name ? rule.name + ': ' : '') + rule.rule + (rule.source === 'expectation' || rule.source === 'gate' ? (rule.enforced ? '' : ' (warns only)') : '');
+  return card('Quality', table([
+    { label: 'Dimension', render: (d) => h('span', { class: 'name' }, d.name) },
+    { label: 'Status', render: (d) => h('span', { class: 'badge ' + (QUALITY_BADGE[d.status] || 'outline'), title: d.detail || null }, d.status) },
+    { label: 'Declared by', render: (d) => (d.rules.length ? h('div', null, d.rules.map((rule) => h('div', { class: 'mono', title: rule.source }, ruleText(rule)))) : h('span', { class: 'muted' }, 'nothing declared')) },
+    { label: 'Last measured', render: (d) => (d.detail ? d.detail : h('span', { class: 'muted' }, '—')) },
+  ], dimensions, { compact: true }), { flush: true, hint: 'from the contract, expectations, gates and freshness bound' });
 }
 
 function schemaTimeline(t) {

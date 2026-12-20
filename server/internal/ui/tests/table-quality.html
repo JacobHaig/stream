@@ -1,0 +1,80 @@
+<!doctype html>
+<!-- Serve server/internal/ui and open /tests/table-quality.html. -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Table quality checks</title>
+<link rel="stylesheet" href="../app.css">
+<output id="result">Checking…</output>
+<main class="content"></main>
+<script type="module">
+// The Quality card on a table's overview (ADR-0038): one row per quality
+// dimension, with its status, the rules that declare it and the last
+// measurement; no card when the server sends no quality.
+const find = (selector, root = document) => root.querySelector(selector);
+const findAll = (selector, root = document) => [...root.querySelectorAll(selector)];
+function check(condition, message) { if (!condition) throw Error(message); }
+async function until(ready, what) {
+  const deadline = performance.now() + 5000;
+  while (!ready()) {
+    check(performance.now() < deadline, 'Timed out waiting for ' + (what || ready));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+async function run() {
+  const detail = await fetch('../fixtures/api/tables/analytics/views_per_day.json').then((response) => response.json());
+  let answer = detail;
+  window.EventSource = class extends EventTarget { close() {} };
+  const realFetch = window.fetch;
+  window.fetch = async (url, init = {}) => {
+    const path = String(url).split('?')[0];
+    if (!path.startsWith('/api/')) return realFetch(url, init);
+    if (path === '/api/tables/analytics/views_per_day') return Response.json(answer);
+    return Response.json({ error: 'not found' }, { status: 404 });
+  };
+  const api = await import('../js/api.js');
+  const { mount } = await import('../js/pages/table.js');
+  const open = async () => {
+    api.invalidate(); // each case answers differently; do not reuse the last answer
+    const page = await mount({ args: { pipeline: 'analytics', table: 'views_per_day' }, query: new URLSearchParams(), setCrumbs() {}, setQuery() {} });
+    find('main').replaceChildren(page.el);
+    return page;
+  };
+  const qualityCard = () => findAll('.card').find((card) => find('h2', card)?.textContent === 'Quality');
+
+  const page = await open();
+  await until(() => qualityCard(), 'the Quality card');
+  const rows = findAll('tbody tr', qualityCard());
+  check(rows.length === 4, 'four dimensions, found ' + rows.length);
+  const byName = Object.fromEntries(rows.map((row) => [row.cells[0].textContent, row]));
+  check(['completeness', 'uniqueness', 'timeliness', 'validity'].every((name) => byName[name]), 'every dimension has a row: ' + Object.keys(byName));
+  const badge = (name) => find('.badge', byName[name]);
+  check(badge('completeness').textContent === 'ok' && badge('completeness').classList.contains('sem-ok'), 'completeness is ok');
+  check(badge('timeliness').textContent === 'warn' && badge('timeliness').classList.contains('sem-warning'), 'timeliness warns');
+  check(badge('validity').textContent === 'none' && badge('validity').classList.contains('outline'), 'validity declares nothing');
+  check(byName.uniqueness.cells[2].textContent === 'KEYS (day, page)', 'the uniqueness rule: ' + byName.uniqueness.cells[2].textContent);
+  check(byName.validity.cells[2].textContent === 'nothing declared', 'an empty dimension says so');
+  check(byName.timeliness.cells[3].textContent === '14m0s behind, may be 30m0s', 'the last measurement: ' + byName.timeliness.cells[3].textContent);
+  page.destroy();
+
+  // A rule that only warns says so.
+  answer = { ...detail, quality: detail.quality.map((dimension) => dimension.name !== 'validity' ? dimension
+    : { ...dimension, status: 'warn', detail: '1 of 2 rows broke known_page in update 18',
+        rules: [{ name: 'known_page', source: 'expectation', rule: "page IN ('/', '/blog')", enforced: false }] }) };
+  const warned = await open();
+  await until(() => qualityCard(), 'the Quality card again');
+  const validity = findAll('tbody tr', qualityCard()).find((row) => row.cells[0].textContent === 'validity');
+  check(validity.cells[2].textContent === "known_page: page IN ('/', '/blog') (warns only)", 'the warning rule: ' + validity.cells[2].textContent);
+  warned.destroy();
+
+  // A table of a pipeline built in Go code has no quality, and no card.
+  answer = { ...detail, quality: undefined };
+  const plain = await open();
+  await until(() => findAll('.card').some((card) => find('h2', card)?.textContent === 'Lineage'), 'the overview');
+  check(!qualityCard(), 'no Quality card without quality');
+  plain.destroy();
+}
+
+run().then(() => { find('#result').textContent = 'Passed'; })
+  .catch((error) => { find('#result').textContent = error.message; throw error; });
+</script>

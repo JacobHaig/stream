@@ -37,6 +37,7 @@ func (s *Server) routes() *http.ServeMux {
 	api("GET /api/pipelines", s.handlePipelines)
 	api("GET /api/pipelines/{p}", s.handlePipeline)
 	api("GET /api/pipelines/{p}/updates", s.handleUpdates)
+	api("GET /api/pipelines/{p}/quality", s.handleQuality)
 	api("GET /api/pipelines/{p}/settings", s.handleSettingsGet)
 	api("GET /api/pipelines/{p}/settings/records/{hash}", s.handleSettingsRecord)
 	api("GET /api/pipelines/{p}/settings/history", s.handleSettingsHistory)

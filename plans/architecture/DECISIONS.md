@@ -98,6 +98,7 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0023](2026/2026-12.md#adr-0023--make-no-compatibility-promise-before-10-break-apis-formats-and-checkpoints-when-the-cleaner-design-needs-it) | No compatibility promise before 1.0; break APIs, formats and checkpoints when the cleaner design needs it | Accepted | 2026-12 |
 | [ADR-0027](2026/2026-12.md#adr-0027--bind-each-parameter-value-as-one-literal-of-its-declared-type) | A parameter declares a type; each value is checked and goes into the SQL as one literal of it; the short form is a string; no raw form | Proposed | 2026-12 |
 | [ADR-0037](2026/2026-12.md#adr-0037--give-auto-cdc-per-column-merge-rules-with-on-update-set-applied-in-sequence-order) | AUTO CDC takes `ON UPDATE SET col = expr` over `target.c` and `source.c`; rules apply in sequence order, so late events give the same table; `IGNORE NULL UPDATES` is the COALESCE rule | Proposed | 2026-12 |
+| [ADR-0038](2026/2026-12.md#adr-0038--compare-contracts-from-the-readers-side-refuse-an-unannounced-break-and-sort-declared-rules-into-four-quality-dimensions) | `stream contract diff` classifies each contract change as breaking or compatible for readers; a break passes only with a new major `VERSION`, also in validate and deploy; declared rules sorted into completeness, uniqueness, timeliness and validity | Proposed | 2026-12 |
 
 ### Observability and lineage
 
@@ -115,9 +116,10 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0028](2026/2026-12.md#adr-0028--resolve-secretname-from-the-environment-or-a-secrets-file-and-mask-secret-values-by-their-text) | `{{secret:name}}` from `STREAM_SECRET_<NAME>` or a secrets file; values masked by their text in every answer, log line, render and bundle | Proposed | 2026-12 |
 | [ADR-0030](2026/2026-12.md#adr-0030--give-each-bearer-token-one-of-four-ordered-roles-checked-per-route-from-one-table) | Each token has one role (viewer, operator, editor, admin; the short form is admin) and optionally pipelines; one table gives every route its role, and a test checks it is complete | Proposed | 2026-12 |
 | [ADR-0032](2026/2026-12.md#adr-0032--describe-each-environment-as-a-target-that-overlays-streamyaml-and-let-a-target-refuse-saved-settings) | One `stream.yaml` with `targets:` that overlay the file, chosen with `--target` or `STREAM_TARGET`; `saved_settings: refuse` makes a target run from the file only; drift and a patch to commit | Proposed | 2026-12 |
+| [ADR-0040](2026/2026-12.md#adr-0040--free-the-checkpoint-lease-of-a-stopped-process-on-the-same-machine-at-once-and-make-the-shutdown-grace-a-server-setting) | A lease record names its machine and process; a start on that machine takes the hold of a process that is gone at once; `server.shutdown_grace` and `--shutdown-grace` set the stop grace | Proposed | 2026-12 |
 
 ## Years
 
 | Year | Decisions | Index |
 |------|-----------|-------|
-| 2026 | 33 | [2026/INDEX.md](2026/INDEX.md) |
+| 2026 | 35 | [2026/INDEX.md](2026/INDEX.md) |
