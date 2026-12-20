@@ -139,10 +139,18 @@ func waitDone(t *testing.T, srv *server.Server, name, updateID string) observe.U
 
 // runAndWait asks for a run (with a body, or none) until the pipeline is
 // free to take it, and waits for that update.
+//
+// A plain run answers with the control result, not an update id. Its
+// update is the first one newer than the newest before the request,
+// found in the update history, which keeps it once it ended. A run can
+// open and end between two looks, so a wait for an open update could miss
+// it.
 func runAndWait(t *testing.T, srv *server.Server, base string, body any) changeReply {
 	t.Helper()
 	var reply changeReply
+	var before int64
 	waitFor(t, "a run to be taken", func() bool {
+		before = newestUpdate(srv, "shop")
 		reply = changeReply{}
 		status := sendJSON(t, http.MethodPost, base+"/api/pipelines/shop/run", body, &reply)
 		if status == http.StatusConflict && strings.Contains(reply.Error, "busy") {
@@ -154,17 +162,25 @@ func runAndWait(t *testing.T, srv *server.Server, base string, body any) changeR
 		return true
 	})
 	if reply.UpdateID == "" {
-		// A plain run answers with the control result.
-		waitFor(t, "the run to open", func() bool {
-			current, open := srv.Recorder().CurrentSummary("shop")
-			if open {
-				reply.UpdateID = strconv.FormatInt(current.ID, 10)
+		waitFor(t, "the run's update", func() bool {
+			newest := newestUpdate(srv, "shop")
+			if newest > before {
+				reply.UpdateID = strconv.FormatInt(newest, 10)
 			}
-			return open
+			return newest > before
 		})
 	}
 	waitDone(t, srv, "shop", reply.UpdateID)
 	return reply
+}
+
+// newestUpdate is the id of the pipeline's newest update, open or ended,
+// or 0 when it has none.
+func newestUpdate(srv *server.Server, name string) int64 {
+	if updates := srv.Recorder().Updates(name, 0, 1); len(updates) > 0 {
+		return updates[0].ID
+	}
+	return 0
 }
 
 func TestPipelineSettingsAPI(t *testing.T) {
