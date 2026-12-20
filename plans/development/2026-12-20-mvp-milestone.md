@@ -24,12 +24,12 @@ machine that is not the owner's Mac.
 | --- | --- | --- |
 | 1 | Sums and averages go wrong after an update or delete | **Done.** Exact integer and decimal maths (#14, #22, ADR-0026) |
 | 2 | `DECIMAL` is a float; `BIGINT` sums wrap | **Done.** `DECIMAL(p, s)` and overflow errors (#14, #22) |
-| 3 | No automated test run on Linux or Windows | **Part done.** `scripts/test-linux.sh` passes in a Linux container (#29). Nothing runs it on a timer. No Windows run |
+| 3 | No automated test run on Linux or Windows | **Part done.** `scripts/test-linux.sh` passes in a Linux container (#29). `scripts/nightly.sh` and its launchd and systemd units run it and the service tests every night (#49); they are not installed on any machine yet. No Windows run |
 | 4 | It cannot be installed or legally reused | **Open, owner.** No licence; the module path does not resolve |
 | 5 | No test against a real S3, ADLS or Kafka service | **Done, except ADLS listing.** MinIO, Azurite and Redpanda (#29). ADLS List Paths needs a real account |
 | 6 | No written 1.0 scope or compatibility promise | **Open, owner.** This file proposes the scope |
 | 7 | State has no bound in SQL or YAML | **Done.** Watermarks, state TTL, joins on disk, cross-pipeline watermarks (#23, #32, #40) |
-| 8 | ADRs Proposed while their code ships | **Open, owner, and larger.** 23 ADRs are Proposed: 0017 to 0021, 0024, and 0025 to 0041 |
+| 8 | ADRs Proposed while their code ships | **Open, owner, and larger.** 29 ADRs are Proposed: 0017 to 0021, 0024, 0025 to 0046, and 0048 |
 
 ## What is left: engineering
 
@@ -45,6 +45,23 @@ Each row is one work stream. "Done when" is the test.
 | E6 | **Follow-ups from waves 3 and 4** | A checks-only run measures changed checks on the stored rows; simple merge rules keep only the row; Go `ReadTable` takes a writer's watermark; merge rules in the typed API; the fast restart works on Windows |
 | E7 | **Release-candidate evidence and docs** | `make replay-medium` matches on the candidate; `bench/ab.py` reruns the M3 targets; README, KICKSTART and AGENTS.md match the code; a draft ADR replaces ADR-0023 with a compatibility promise for the owner to accept or change |
 
+### Status of the engineering work, 2026-12-20
+
+Every row above is built and on `main`, and the full race suite passes
+there (`0996228`).
+
+| # | PR | ADR | What is still open after it |
+| --- | --- | --- | --- |
+| E1 | #46 | 0042 | Nested columns are refused in a copy. No Delta checkpoints or clean-up of removed files. Spark, Databricks and S3 not tested |
+| E2 | #48 | 0043 | `rn <= N` for N above 1, sliding windows, subqueries in the select list, HAVING or under OR, other window functions |
+| E3 | #44 | 0044 | Nested types in column lists, contracts and CAST; array and map constructors; `size`, `element_at`, `LATERAL VIEW` |
+| E4 | #50 | 0045 | Compacted and transactional topics; the editor's Kafka step has no fields for the new options |
+| E5 | #49 | none | The nightly units are installed on no machine |
+| E6 | #47 | 0048 | A Windows run of the fast restart; bounded state for merge rules with deletes |
+| E7 | #45 | 0046 | Repeat the replay and `bench/ab.py` on the tagged commit; `bench/targets.py` on a quiet machine |
+
+None of these blocks the MVP. They go to the roadmap after 1.0.
+
 ## What is left: owner decisions
 
 Only the owner can close these. The MVP cannot be tagged without them.
@@ -54,7 +71,7 @@ Only the owner can close these. The MVP cannot be tagged without them.
    needs Joe's OK (#2).
 3. **The 1.0 scope and compatibility promise** (blocker 6). E7 drafts the
    ADR; the owner accepts or changes it.
-4. **Ratify or change the 23 Proposed ADRs** (blocker 8). Each lists its
+4. **Ratify or change the 29 Proposed ADRs** (blocker 8). Each lists its
    open questions.
 5. **A Windows machine** for one full run, or a decision that 1.0 supports
    Linux and macOS only.
@@ -62,6 +79,11 @@ Only the owner can close these. The MVP cannot be tagged without them.
    decision 5), or must it use the prototype writer? E1 proposes our own
    writer in ADR-0042: the engine calls the copy, and the core may import
    no module.
+7. **Which machine runs the nightly tests**, and install its unit there
+   (`deploy/launchd` or `deploy/systemd`). A Linux machine is the better
+   evidence.
+8. **32-bit platforms.** `row/row.go` does not build for 32-bit targets
+   (an offset constant overflows `int`). Support 64-bit only, or fix it.
 
 ## Out of the MVP
 
