@@ -122,6 +122,8 @@ export async function mount(ctx) {
         card('Lineage', lineageGraph(t), { hint: 'upstream sources and tables, and who reads this table' }),
         h('div', { style: { height: '16px' } }));
       if ((t.quality || []).length) body.append(qualityCard(t.quality), h('div', { style: { height: '16px' } }));
+      const marks = watermarksCard(pname, t);
+      if (marks) body.append(marks, h('div', { style: { height: '16px' } }));
       body.append(
         h('div', { class: 'grid g2' },
           card('Row count', lineChart({ series: [{ name: 'Rows', color: 'var(--series-1)', area: true, points: chrono.map((v) => [toMs(v.time), v.rows]) }], height: 180, empty: 'No versions yet' }), { hint: 'per version' }),
@@ -152,6 +154,7 @@ export async function mount(ctx) {
         { label: 'Rows after', num: true, render: (v) => fmtNum(v.rows) },
         { label: 'Size', num: true, render: (v) => fmtBytes(v.bytes) },
         { label: 'Files', num: true, render: (v) => fmtNum(v.files) },
+        { label: 'Watermark', render: (v) => (v.watermark ? h('span', { class: 'mono', title: v.watermark }, fmtTime(v.watermark, true)) : h('span', { class: 'muted' }, '—')) },
         { label: 'Tags', render: (v) => (v.tags || []).map((name) => h('span', { class: 'chip mono', title: 'clean-up keeps this version' }, name)) },
       ], versions, { compact: true, empty: 'No versions committed yet.' }), { flush: true }));
       tools.update(t);
@@ -286,6 +289,31 @@ export async function mount(ctx) {
       return true;
     },
   };
+}
+
+// watermarksCard lists the watermarks that reach a table: its own, those
+// of the tables of its pipeline it reads, and those of another pipeline's
+// tables whose change feed it reads, each with the pipeline that declares
+// it and its latest value. It is null when none does.
+function watermarksCard(pname, t) {
+  const marks = t.watermarks || [];
+  if (!marks.length && !t.watermark) return null;
+  const from = (m) => {
+    if (m.source) return h('span', null, 'pipeline ', pipelineLink(m.pipeline), ', through its table ', h('a', { href: tableHref(m.pipeline, m.table) }, m.table));
+    if (m.table === t.name) return h('span', null, 'this table');
+    return h('span', null, 'table ', h('a', { href: tableHref(pname, m.table) }, m.table), ' of this pipeline');
+  };
+  const own = t.watermark
+    ? h('p', { class: 'watermark-own' }, 'This table commits its watermark on ', h('b', { class: 'mono' }, t.watermark.column), ': ',
+      h('b', { title: t.watermark.time }, fmtTime(t.watermark.time, true)), ` as of v${t.watermark.version}.`)
+    : null;
+  const list = marks.length ? table([
+    { label: 'Watermark', render: (m) => h('span', { class: 'name mono' }, m.name) },
+    { label: 'Declared by', render: from },
+    { label: 'Now', render: (m) => (m.time ? h('span', { title: m.time }, fmtTime(m.time, true)) : h('span', { class: 'muted' }, 'none yet')) },
+    { label: 'Version', num: true, render: (m) => (m.version ? 'v' + m.version : '—') },
+  ], marks, { compact: true }) : null;
+  return card('Watermarks', h('div', { class: 'watermarks' }, own, list), { flush: !own, hint: 'rows below a watermark are late, and state below it is dropped' });
 }
 
 // The four quality dimensions of the table (ADR-0038): what it declares for

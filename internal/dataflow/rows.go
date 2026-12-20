@@ -23,6 +23,10 @@ type RowBatch struct {
 	// Origins says where each change of Rows was read from, one for each.
 	// It is nil unless something below needs it (see Graph.TrackOrigins).
 	Origins []Origin
+	// Watermarks are the watermarks that the change feed of another
+	// pipeline's table read with the batch, nil from other sources. Only
+	// the source node uses them (RowSourceNode.WithWatermark).
+	Watermarks *FeedWatermarks
 }
 
 // Len returns the number of changes, so Result.Rows works for row batches.
@@ -195,6 +199,10 @@ type RowSourceNode struct {
 	bound  *row.Schema
 	last   *row.Schema
 	tracks bool // its batches need Origins; see TrackOrigins
+	// upstream is the watermark of another pipeline's table that the
+	// source carries, nil when it carries none; see WithWatermark.
+	upstream *feedMark
+	late     int64
 }
 
 // WithChunks records how the source reads a range in pieces (see
@@ -275,6 +283,11 @@ func (n *RowSourceNode) Step(_ context.Context, inputs []any) (any, error) {
 	if !n.tracks {
 		b.Origins = nil
 	}
+	n.late = 0
+	if n.upstream != nil {
+		b = n.upstream.pass(b, &n.late)
+	}
+	b.Watermarks = nil
 	return b, checkOrigins(b)
 }
 
@@ -329,6 +342,14 @@ func (t *RowTable) Expectations() []ExpectationResult { return t.table.Expectati
 // DroppedRows forwards the wrapped table's count of the rows its Drop
 // expectations kept out, so the engine sees it through the wrapper.
 func (rowTable *RowTable) DroppedRows() int64 { return rowTable.table.DroppedRows() }
+
+// Watermark forwards the wrapped table's watermark (WatermarkKeeper).
+func (rowTable *RowTable) Watermark() (column string, micros int64, known bool) {
+	if keeper, ok := rowTable.table.(WatermarkKeeper); ok {
+		return keeper.Watermark()
+	}
+	return "", 0, false
+}
 
 // QuarantinedRows forwards the wrapped table's count of the rows its
 // Quarantine expectations kept out.

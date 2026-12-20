@@ -4,6 +4,7 @@ import (
 	"context"
 	"iter"
 
+	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/table"
 	"github.com/uhstray-io/stream/zset"
@@ -20,6 +21,30 @@ type tableWriter interface {
 	LastEpoch(ctx context.Context) (epoch uint64, ok bool, err error)
 	// CommitRows is Commit for a dynamic table, with the rows' schema.
 	CommitRows(ctx context.Context, epoch uint64, schema *row.Schema, changes zset.Batch[row.Row]) (version int64, committed bool, err error)
+}
+
+// watermarkWriter is implemented by table writers that record the table's
+// watermark in each commit (table.Writer.SetWatermark).
+type watermarkWriter interface {
+	SetWatermark(mark *table.Watermark)
+}
+
+// markCommit gives writer the watermark that node, the table about to be
+// committed, holds now that its epoch is over, or none. A pipeline that
+// reads the table bounds its state with it (ADR-0041). It runs before
+// every commit of a table, so the writer never records a stale one.
+func markCommit(writer tableWriter, node dataflow.Table) {
+	marked, ok := writer.(watermarkWriter)
+	if !ok {
+		return
+	}
+	var mark *table.Watermark
+	if keeper, ok := node.(dataflow.WatermarkKeeper); ok {
+		if column, micros, known := keeper.Watermark(); known {
+			mark = &table.Watermark{Column: column, Micros: micros}
+		}
+	}
+	marked.SetWatermark(mark)
 }
 
 // statsWriter is implemented by table writers that report their last

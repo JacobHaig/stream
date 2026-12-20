@@ -63,6 +63,9 @@ type TableInfo struct {
 	// KeySource where it comes from (see inspect.TableKey).
 	Key       []string
 	KeySource string
+	// Watermarks are the watermarks that reach the table, from its own
+	// pipeline or another (plan.TableInfo.Watermarks).
+	Watermarks []plan.WatermarkSource
 }
 
 // trimParens drops one pair of parentheses around a whole expression:
@@ -238,6 +241,7 @@ func describePlan(ctx context.Context, pp *plan.Pipeline) *PipelineInfo {
 			}
 			ti.Schema, ti.Fingerprint, ti.Definition, ti.Explain = ct.Schema, ct.Fingerprint, ct.Definition, ct.Explain
 			ti.Lineage = ct.Lineage
+			ti.Watermarks = ct.Watermarks
 			if ct.Location != "" {
 				ti.Location = ct.Location
 			}

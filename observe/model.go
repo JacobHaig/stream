@@ -791,7 +791,15 @@ type Table struct {
 	// Maintenance is the history the table keeps and its maintenance
 	// tiers, from its properties, with the last run of each tier.
 	Maintenance TableMaintenance `json:"maintenance"`
-	Error       string           `json:"error,omitempty"` // when the table could not be read
+	// Watermark is the table's own watermark, as the newest commit of its
+	// writer records it; absent when that commit records none.
+	Watermark *TableWatermark `json:"watermark,omitempty"`
+	// Watermarks are the watermarks that reach the table: its own, those
+	// of the tables of its pipeline it reads, and those of the tables of
+	// other pipelines whose change feed it reads, each with the pipeline
+	// that declares it (ADR-0041).
+	Watermarks []WatermarkView `json:"watermarks"`
+	Error      string          `json:"error,omitempty"` // when the table could not be read
 }
 
 // TableMaintenance is the history a table keeps and when each tier of
@@ -829,6 +837,35 @@ type MaintenanceRun struct {
 	Ended   time.Time `json:"ended"`
 	Summary string    `json:"summary"`
 	Error   string    `json:"error,omitempty"`
+}
+
+// TableWatermark is the watermark a table's commit records.
+type TableWatermark struct {
+	Column string    `json:"column"`
+	Time   time.Time `json:"time"`
+	// Version is the table version that records it, and Pipeline the
+	// pipeline that wrote that version.
+	Version  int64  `json:"version"`
+	Pipeline string `json:"pipeline,omitempty"`
+}
+
+// WatermarkView is one watermark that reaches a table.
+type WatermarkView struct {
+	// Name is how the plan names it, as in a state's bound_by:
+	// "clicks.event_time", or "ingest.clicks.event_time" for a table of
+	// pipeline ingest.
+	Name   string `json:"name"`
+	Table  string `json:"table"`
+	Column string `json:"column"`
+	// Pipeline is the pipeline that declares it, also when it is the
+	// table's own; Source the change feed it comes through from another
+	// pipeline, empty for one of the table's own pipeline.
+	Pipeline string `json:"pipeline"`
+	Source   string `json:"source,omitempty"`
+	// Time and Version are the watermark as the declaring table's latest
+	// commit records it, absent when none does yet.
+	Time    *time.Time `json:"time,omitempty"`
+	Version int64      `json:"version,omitempty"`
 }
 
 // TableTag is a name for one version of a table (see table.Tag).
@@ -877,6 +914,9 @@ type TableVersion struct {
 	DataChange   bool   `json:"data_change"`
 	// Tags are the names of the tags that pin this version.
 	Tags []string `json:"tags,omitempty"`
+	// Watermark is the table's watermark this version records, absent
+	// when it records none.
+	Watermark *time.Time `json:"watermark,omitempty"`
 }
 
 // TableStats is the size of a table at its latest version.

@@ -132,6 +132,10 @@ type tableReport struct {
 	// State lists the operators of the table's query that keep state
 	// between epochs, and what that state grows with.
 	State []plan.State `json:"state,omitempty"`
+	// Watermarks are the watermarks that reach the table, and where each
+	// is declared: on the table, on a table of its pipeline, or on a
+	// table of another pipeline whose change feed it reads.
+	Watermarks []plan.WatermarkSource `json:"watermarks,omitempty"`
 	// ExpectedStateRows is the table's state.expected_rows property: the
 	// author's statement that its state stays small.
 	ExpectedStateRows int64 `json:"expected_state_rows,omitempty"`
@@ -323,6 +327,7 @@ func describe(ctx context.Context, pr *project, changes bool) report {
 				if ti.State != nil {
 					tr.State = ti.State // with what bounds each operator
 				}
+				tr.Watermarks = ti.Watermarks
 				setSchema(&tr, ti.Schema)
 				p.Tables = append(p.Tables, tr)
 				hints[table.NormalizeLocation(ti.Location)] = ti.Schema
@@ -648,6 +653,7 @@ func printTable(env *Env, t tableReport) {
 		fmt.Fprintf(w, "    schema\n")
 		g.write(w, env, "      ")
 	}
+	printWatermarks(env, t)
 	printState(env, t)
 	if t.Lineage != nil {
 		// Lineage is large and has its own shape, so the text report says

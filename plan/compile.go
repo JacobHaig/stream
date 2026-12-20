@@ -55,6 +55,10 @@ type TableInfo struct {
 	// bound plan. It needs no data, so it is here before the table has
 	// ever run. See the lineage package.
 	Lineage *lineage.Table
+	// Watermarks are the watermarks that reach the table, from its own
+	// pipeline or another: the clock of its time to live, and what its
+	// State may be bounded by.
+	Watermarks []WatermarkSource
 }
 
 // Explain is one operator of a compiled table, as the dashboard shows it.
@@ -266,6 +270,9 @@ type sourceInfo struct {
 	src    Source
 	schema *row.Schema
 	err    error
+	// mark is the watermark the source carries from a table of another
+	// pipeline, nil when it carries none.
+	mark *sourceMark
 }
 
 type tableState struct {
@@ -524,6 +531,10 @@ func (c *compiler) scan(s Scan) (*op, error) {
 		if s.Alias != "" {
 			detail += " AS " + quoteIdent(s.Alias)
 		}
+		if mark := si.mark; mark != nil {
+			o.rel.cols[mark.position].floor = &timeFloor{parts: []floorPart{mark.part}}
+			detail += " WATERMARK FOR " + quoteIdent(mark.declared.Column) + " FROM PIPELINE " + quoteIdent(mark.declared.Pipeline)
+		}
 		o.explain = newExplain("scan", detail, si.schema)
 		src := si.src
 		o.add = func(g *gctx, _ []dataflow.NodeID) dataflow.NodeID {
@@ -536,6 +547,9 @@ func (c *compiler) scan(s Scan) (*op, error) {
 			n := dataflow.NewRowSource(name, si.schema, src, src.Latest, src.Read)
 			if chunked, ok := src.(ChunkedSource); ok {
 				n = n.WithChunks(chunked.ReadsInPieces, chunked.ReadChunked)
+			}
+			if mark := si.mark; mark != nil {
+				n = n.WithWatermark(mark.declared.Column, mark.position, g.watermark(mark.part.table))
 			}
 			id := g.node(o.explain, n)
 			g.sources[name] = id
@@ -611,6 +625,8 @@ func (c *compiler) source(src Source) (*sourceInfo, error) {
 	}
 	if si.err != nil {
 		si.err = fmt.Errorf("source %s: %w", name, si.err)
+	} else {
+		si.mark = markOf(name, src, si.schema)
 	}
 	c.sources[name] = si
 	return si, si.err
@@ -721,6 +737,7 @@ func (c *compiler) table(ts *tableState) error {
 		ts.info.Properties = maps.Clone(t.Properties)
 	}
 	ts.info.State = boundState(StateOf(t), root)
+	ts.info.Watermarks = watermarksOf(ts.clock)
 	ts.info.Definition = definition(t)
 	if c.p.Mask != nil {
 		ts.info.Definition = c.p.Mask(ts.info.Definition)
@@ -804,6 +821,9 @@ func plainTableOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.
 		}
 		if late := lateTest(t, q.rel, g); late != nil {
 			n.QuarantineLate(late)
+		}
+		if t.Watermark != nil && kind == StreamingTable {
+			n.KeepWatermark(t.Watermark.Column, g.watermark(t.Name))
 		}
 		n.SetGates(*gates)
 		return g.node(o.explain, dataflow.NewRowTable(n, []*row.Schema{q.schema}, o.schema, passThrough, detail))
@@ -891,6 +911,14 @@ func (c *compiler) fingerprint(ts *tableState) string {
 			if si := c.sources[name]; si != nil {
 				if s, ok := si.src.(fmt.Stringer); ok {
 					fmt.Fprintf(h, " %s", s.String())
+				}
+				// So is the watermark of another pipeline's table: the
+				// source drops what comes below it, and the operators
+				// drop state with it. When the other pipeline adds,
+				// moves or drops it, the table is planned anew and
+				// recomputed under its refresh policy.
+				if si.mark != nil {
+					fmt.Fprintf(h, " watermark %s", si.mark.part.column)
 				}
 			}
 		}

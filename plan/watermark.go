@@ -97,8 +97,13 @@ type timeFloor struct {
 
 // floorPart is the bound one watermark gives a column.
 type floorPart struct {
-	table  string // the table that declares the watermark
-	column string // its column, such as "clicks.event_time", for messages
+	// table keys the watermark in the graph being built (gctx.watermark):
+	// the table that declares it, or "source <name>" for the change feed
+	// of a table of another pipeline.
+	table  string
+	column string // its name, such as "clicks.event_time", for messages
+	// origin says where the watermark is declared.
+	origin WatermarkSource
 	// lowest maps the watermark, in microseconds, to the smallest value
 	// the column can still take.
 	lowest func(watermark int64) row.Value
@@ -110,7 +115,7 @@ func (floor *timeFloor) through(apply func(row.Value) row.Value) *timeFloor {
 	out := &timeFloor{}
 	for _, part := range floor.parts {
 		lowest := part.lowest
-		out.parts = append(out.parts, floorPart{table: part.table, column: part.column,
+		out.parts = append(out.parts, floorPart{table: part.table, column: part.column, origin: part.origin,
 			lowest: func(watermark int64) row.Value { return apply(lowest(watermark)) }})
 	}
 	return out

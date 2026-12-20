@@ -37,6 +37,22 @@ type AppendOnlySource interface {
 	AppendOnly() bool
 }
 
+// DeclaredWatermark names the watermark a streaming table of another
+// pipeline declares: WATERMARK FOR Column on Table, in Pipeline.
+type DeclaredWatermark = dataflow.DeclaredWatermark
+
+// WatermarkedSource is an optional interface of a Source that is the change
+// feed of a streaming table of another pipeline that declares a watermark
+// (table.DeclaredWatermark). The planner bounds the column with it as it
+// bounds the column of a watermark table of the pipeline itself: joins,
+// aggregates, DISTINCT and a time to live downstream drop the state it
+// has passed. Its value comes with each batch (Batch.Watermarks), as the
+// table's commits record it, so a reader at version N uses the watermark
+// as of N (ADR-0041).
+type WatermarkedSource interface {
+	DeclaredWatermark() (DeclaredWatermark, bool)
+}
+
 // ChunkedSource is an optional interface of a Source whose epoch may hold
 // more data than the node can keep in memory at once: a file of 50 GB is
 // one epoch, and this is how the engine reads it without holding it.

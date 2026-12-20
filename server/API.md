@@ -471,7 +471,13 @@ so a pipeline that dies in `write` is told apart from one that dies in
   ],
   "versions": [
     {"version": 7, "time": "2026-12-07T10:00:01Z", "operation": "WRITE", "writer": "analytics/daily_views", "epoch": 3,
-     "update_id": "3", "rows": 3907, "rows_added": 30, "rows_removed": 16, "files": 1, "files_removed": 0, "bytes": 2210, "data_change": true}
+     "update_id": "3", "rows": 3907, "rows_added": 30, "rows_removed": 16, "files": 1, "files_removed": 0, "bytes": 2210, "data_change": true,
+     "watermark": "2026-12-07T09:00:00Z"}
+  ],
+  "watermark": {"column": "day", "time": "2026-12-07T09:00:00Z", "version": 7, "pipeline": "analytics"},
+  "watermarks": [
+    {"name": "ingest.page_views.ts", "table": "page_views", "column": "ts", "pipeline": "ingest",
+     "source": "page_views", "time": "2026-12-07T09:58:00Z", "version": 41}
   ],
   "stats": {"rows": 3907, "bytes": 1233431, "files": 36, "versions": 7, "last_commit": "2026-12-07T10:00:01Z"},
   "sql": "CREATE MATERIALIZED VIEW daily_views AS ...", "plan": "table daily_views\n└─ ...",
@@ -573,6 +579,17 @@ or an interval (at the first idle point after it). `last` is the last run,
 by the service or after a write, with `error` when it failed; absent when
 the tier never ran. `error` on `maintenance` names a property value the
 server cannot read.
+
+Watermarks: `watermark` is the watermark the table commits with its latest
+version that a pipeline wrote, as of that version; absent when the table
+declares none. A version's `watermark` is the one it recorded. `watermarks`
+lists every watermark that reaches the table's plan and so bounds its
+state: `pipeline` is the pipeline that declares it, and `source` the change
+feed it comes through when that is another pipeline (empty for one of the
+table's own pipeline). `time` and `version` are the declaring table's latest
+committed watermark (absent when it has none yet). A reader of another
+pipeline's table moves its watermark only as far as the version it read, so
+its own bound can be behind this `time` (ADR-0041).
 
 ## GET /api/tables/{p}/{t}/preview?limit=
 

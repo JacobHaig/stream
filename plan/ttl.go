@@ -72,6 +72,7 @@ func (ttl *stateTTL) in(build *gctx) dataflow.StateTTL {
 // column: the watermark itself.
 func watermarkPart(table, column string) floorPart {
 	return floorPart{table: table, column: table + "." + column,
+		origin: WatermarkSource{Name: table + "." + column, Table: table, Column: column},
 		lowest: func(watermark int64) row.Value { return row.TimestampMicros(watermark) }}
 }
 
@@ -96,6 +97,11 @@ func (comp *compiler) clockOf(table *Table) *timeFloor {
 			for _, part := range upstream.clock.parts {
 				add(part)
 			}
+		}
+	}
+	for _, source := range sourceRefs(table.Query) {
+		if info, err := comp.source(source); err == nil && info.mark != nil {
+			add(info.mark.part)
 		}
 	}
 	if len(parts) == 0 {

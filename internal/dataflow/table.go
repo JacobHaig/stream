@@ -148,6 +148,33 @@ type TableNode[I, O comparable] struct {
 	// watermark: they are held back under LateRule before any expectation
 	// sees them (QuarantineLate).
 	late func(I) bool
+	// mark is the table's watermark on markColumn, nil when the table
+	// declares none (KeepWatermark).
+	mark       *Watermark
+	markColumn string
+}
+
+// KeepWatermark says that the table declares a watermark on column, which
+// mark holds. The engine records it with each commit of the table, so a
+// pipeline that reads the table can bound its state with it (ADR-0041).
+func (tableNode *TableNode[I, O]) KeepWatermark(column string, mark *Watermark) {
+	tableNode.mark, tableNode.markColumn = mark, column
+}
+
+// Watermark returns the column and the value, in microseconds, of the
+// table's watermark, and false when it declares none or has none yet.
+func (tableNode *TableNode[I, O]) Watermark() (column string, micros int64, known bool) {
+	if tableNode.mark == nil {
+		return "", 0, false
+	}
+	micros, known = tableNode.mark.Load()
+	return tableNode.markColumn, micros, known
+}
+
+// WatermarkKeeper is implemented by the table nodes whose table may
+// declare a watermark: TableNode.Watermark.
+type WatermarkKeeper interface {
+	Watermark() (column string, micros int64, known bool)
 }
 
 // LateRule is the rule a row that came too late for its table's watermark

@@ -169,3 +169,33 @@ STORED AS SCD TYPE 1;
 		t.Errorf("users has %d rows, want 2", got)
 	}
 }
+
+// validate in a pipeline that reads another pipeline's watermarked table
+// says the watermark bounds its state and where it is declared, before
+// either pipeline has run.
+func TestValidateShowsAWatermarkOfAnotherPipeline(t *testing.T) {
+	dir := settingsProject(t, "pipelines: [{ name: web, sql: web }, { name: reports, sql: reports }]\n", map[string]string{
+		"web": `CREATE STREAMING TABLE clicks (
+  WATERMARK FOR ts AS ts - INTERVAL '10' MINUTE
+) AS SELECT CAST(ts AS TIMESTAMP) AS ts, page FROM STREAM read_files('landing/', format => 'json');
+`,
+		"reports": `CREATE MATERIALIZED VIEW per_hour AS
+  SELECT date_trunc('hour', ts) AS hour, page, count(*) AS n FROM clicks GROUP BY 1, 2;
+CREATE MATERIALIZED VIEW per_minute AS SELECT DISTINCT date_trunc('minute', ts) AS minute, page FROM clicks;
+`})
+	land(t, dir, "1.json", `{"ts":"2026-12-01T10:30:00Z","page":"a"}`)
+
+	out := runCLI(t, "validate", dir)
+	for _, want := range []string{
+		"watermark clicks.ts (declared on this table)",
+		"watermark web.clicks.ts (declared on clicks.ts by pipeline web; read with each version of that table (source clicks))",
+		"(bounded by the watermark on web.clicks.ts)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("validate output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "table per_minute keeps state") {
+		t.Errorf("state bounded by another pipeline's watermark got a warning:\n%s", out)
+	}
+}
