@@ -17,9 +17,10 @@ pipelines:
 `
 
 // qualitySQL promises NOT NULL ids, unique by id, no later than an hour,
-// and checks the status with a rule that only warns.
+// and checks the status and the ids with rules that only warn.
 const qualitySQL = `CREATE STREAMING TABLE orders (
-  CONSTRAINT known_status EXPECT (status IN ('new', 'paid'))
+  CONSTRAINT known_status EXPECT (status IN ('new', 'paid')),
+  CONSTRAINT first_id GATE (range(id, 1, 1))
 )
 CONTRACT (id BIGINT NOT NULL, status STRING, KEYS (id), FRESHNESS (error_after = '1h', unachievable = 'warn'))
 AS SELECT * FROM STREAM read_files('landing/', format => 'json');
@@ -76,6 +77,9 @@ func TestQualityAPI(t *testing.T) {
 	if rules := orders["uniqueness"].Rules; len(rules) != 1 || rules[0].Source != "contract" || rules[0].Rule != "KEYS (id)" {
 		t.Errorf("uniqueness rules: %+v", rules)
 	}
+	if rules := orders["validity"].Rules; len(rules) != 3 || rules[2].Source != "gate" || rules[2].Name != "first_id" || rules[2].Enforced {
+		t.Errorf("validity rules: %+v", rules)
+	}
 	if rules := orders["timeliness"].Rules; len(rules) != 1 || !strings.Contains(rules[0].Rule, "error after 1h0m0s") {
 		t.Errorf("timeliness rules: %+v", rules)
 	}
@@ -98,7 +102,7 @@ func TestQualityAPI(t *testing.T) {
 	}
 	validity := orders["validity"]
 	if validity.Status != "warn" || validity.Passed != 1 || validity.Failed != 1 ||
-		validity.Detail != "1 of 2 rows broke known_status in update "+strconv.FormatInt(update.ID, 10) {
+		validity.Detail != "1 of 2 rows broke known_status; gate first_id (warn) failed in update "+strconv.FormatInt(update.ID, 10) {
 		t.Errorf("validity: %+v", validity)
 	}
 	if status := orders["timeliness"].Status; status != "ok" && status != "unmeasured" {

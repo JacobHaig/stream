@@ -121,7 +121,7 @@ func Declared(promise Promise, properties map[string]string) []Dimension {
 	}
 	for _, gate := range promise.Gates {
 		add(gateDimension(gate.Cond), Rule{Name: gate.Name, Source: SourceGate, Text: condText(gate.Cond),
-			Enforced: enforced(gate.Policy)})
+			Enforced: gateEnforced(gate.Grading)})
 	}
 	if bound, source := freshnessBound(promise.Contract, properties); bound.Bounded() {
 		add(Timeliness, Rule{Source: source, Text: bound.String(), Enforced: false})
@@ -173,13 +173,14 @@ func notNullRule(cond plan.Expr) bool {
 }
 
 // gateDimension is the dimension a gate measures: unique() measures
-// uniqueness, row_count() completeness (whether the rows are all there),
-// and any other rule validity.
+// uniqueness; row_count() and reconcile() completeness (whether the rows
+// are all there); range(), outliers_iqr(), schema_matches() and any other
+// rule validity.
 func gateDimension(cond plan.Expr) string {
 	switch strings.ToLower(ruleFunction(cond)) {
 	case "unique":
 		return Uniqueness
-	case "row_count":
+	case "row_count", "reconcile":
 		return Completeness
 	}
 	return Validity
@@ -218,6 +219,9 @@ type Measurement struct {
 	// Expectations are the counts of the last update that completed, by
 	// expectation name.
 	Expectations map[string]Counts
+	// FailedGates are the gates that failed in that update, by name, with
+	// the level each reached: "warn", "error" or "critical".
+	FailedGates map[string]string
 	// Freshness is the table's freshness level: "ok", "warn" or "breach";
 	// empty when there is no reading.
 	Freshness string
@@ -252,8 +256,11 @@ func measureOne(dimension Dimension, measured Measurement) Dimension {
 		dimension.Status, dimension.Detail = StatusUnmeasured, "no update of the table has completed"
 		return dimension
 	}
-	var broken []string
+	var broken, failedGates []string
 	for _, declared := range dimension.Rules {
+		if severity, failed := measured.FailedGates[declared.Name]; failed && declared.Source == SourceGate {
+			failedGates = append(failedGates, fmt.Sprintf("%s (%s)", declared.Name, severity))
+		}
 		if declared.Source != SourceExpectation {
 			continue
 		}
@@ -266,10 +273,17 @@ func measureOne(dimension Dimension, measured Measurement) Dimension {
 	}
 	dimension.Status = StatusOK
 	dimension.Detail = "met in update " + measured.Update
+	var problems []string
 	if len(broken) > 0 {
+		problems = append(problems, fmt.Sprintf("%d of %d rows broke %s", dimension.Failed,
+			dimension.Passed+dimension.Failed, strings.Join(broken, ", ")))
+	}
+	if len(failedGates) > 0 {
+		problems = append(problems, "gate "+strings.Join(failedGates, ", ")+" failed")
+	}
+	if len(problems) > 0 {
 		dimension.Status = StatusWarn
-		dimension.Detail = fmt.Sprintf("%d of %d rows broke %s in update %s", dimension.Failed,
-			dimension.Passed+dimension.Failed, strings.Join(broken, ", "), measured.Update)
+		dimension.Detail = strings.Join(problems, "; ") + " in update " + measured.Update
 	}
 	return dimension
 }

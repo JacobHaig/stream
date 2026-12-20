@@ -1502,8 +1502,9 @@ In CI, compare the file before and after the change, for example with
 must stand on its own; when it reads a table of another file, compare the
 folders. The quality report sorts what a table declares into four
 dimensions: completeness (`NOT NULL` columns, `x IS NOT NULL`
-expectations, `row_count()` gates), uniqueness (`KEYS`, `unique()` gates),
-timeliness (the freshness bound) and validity (column types and every
+expectations, `row_count()` and `reconcile()` gates), uniqueness (`KEYS`,
+`unique()` gates), timeliness (the freshness bound) and validity (column
+types, `range()`, `outliers_iqr()` and `schema_matches()` gates, and every
 other rule). The server adds a status from the last update and the
 freshness reading. See
 [ADR-0038](plans/architecture/2026/2026-12.md#adr-0038--compare-contracts-from-the-readers-side-refuse-an-unannounced-break-and-sort-declared-rules-into-four-quality-dimensions).

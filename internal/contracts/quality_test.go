@@ -20,8 +20,8 @@ func qualityPromise() Promise {
 			expect("known_status", inList("status", "new", "paid"), plan.Warn),
 		},
 		Gates: []plan.Gate{
-			{Name: "one_per_id", Cond: plan.Fn("unique", plan.C("id")), Policy: plan.Fail},
-			{Name: "enough", Cond: plan.Binary{Op: plan.OpGe, L: plan.Fn("row_count"), R: plan.V(1)}, Policy: plan.Warn},
+			{Name: "one_per_id", Cond: plan.Fn("unique", plan.C("id")), Grading: plan.FailOnly()},
+			{Name: "enough", Cond: plan.Binary{Op: plan.OpGe, L: plan.Fn("row_count"), R: plan.V(1)}, Grading: plan.WarnOnly()},
 		}}
 }
 
@@ -84,6 +84,34 @@ func TestDeclaredSortsRulesIntoDimensions(t *testing.T) {
 	}
 }
 
+// TestGateRulesInDimensions: each rule of the check library lands in the
+// dimension it measures, and only a gate that fails the update or
+// quarantines rows is enforced.
+func TestGateRulesInDimensions(t *testing.T) {
+	quarantine := plan.Grading{Levels: []plan.Level{{Severity: plan.SeverityError, Count: 1, Action: plan.ActionQuarantine}}}
+	pause := plan.Grading{Levels: []plan.Level{{Severity: plan.SeverityCritical, Count: 1, Action: plan.ActionPausePipeline}}}
+	cases := []struct {
+		rule      plan.Expr
+		grading   plan.Grading
+		dimension string
+		enforced  bool
+	}{
+		{plan.Fn("unique", plan.C("id")), plan.FailOnly(), Uniqueness, true},
+		{plan.Fn("range", plan.C("amount"), plan.V(0), plan.V(100)), quarantine, Validity, true},
+		{plan.Binary{Op: plan.OpLe, L: plan.Fn("outliers_iqr", plan.C("amount")), R: plan.V(0.01)}, plan.WarnOnly(), Validity, false},
+		{plan.Fn("reconcile", plan.Fn("count"), plan.C("bronze"), plan.Fn("count")), pause, Completeness, false},
+		{plan.Fn("schema_matches", plan.V("bronze")), plan.FailOnly(), Validity, true},
+	}
+	for _, testCase := range cases {
+		promise := Promise{Table: "orders", RulesKnown: true,
+			Gates: []plan.Gate{{Name: "rule", Cond: testCase.rule, Grading: testCase.grading}}}
+		found := byDimension(Declared(promise, nil))[testCase.dimension]
+		if len(found.Rules) != 1 || found.Rules[0].Enforced != testCase.enforced {
+			t.Errorf("%s: %s has rules %v, want one with enforced %v", condText(testCase.rule), testCase.dimension, found.Rules, testCase.enforced)
+		}
+	}
+}
+
 // TestDeclaredWithNothing: a table with no contract and no rules has four
 // dimensions with status none.
 func TestDeclaredWithNothing(t *testing.T) {
@@ -134,6 +162,12 @@ func TestMeasure(t *testing.T) {
 	broken := byDimension(Measure(declared, cases[2].measured))[Completeness]
 	if broken.Passed != 8 || broken.Failed != 2 || broken.Detail != "2 of 10 rows broke has_status in update 4" {
 		t.Errorf("completeness: %d passed, %d failed, %q", broken.Passed, broken.Failed, broken.Detail)
+	}
+	gateFailed := cases[1].measured
+	gateFailed.FailedGates = map[string]string{"one_per_id": "warn"}
+	uniqueness := byDimension(Measure(declared, gateFailed))[Uniqueness]
+	if uniqueness.Status != StatusWarn || uniqueness.Detail != "gate one_per_id (warn) failed in update 3" {
+		t.Errorf("uniqueness after a failed gate: %s, %q", uniqueness.Status, uniqueness.Detail)
 	}
 	if none := Measure(Declared(Promise{Table: "plain"}, nil), cases[1].measured); none[0].Status != StatusNone {
 		t.Errorf("a dimension with no rules is %s after a measurement, want none", none[0].Status)

@@ -585,10 +585,10 @@ update that completed the table and from its freshness reading:
 
 | Dimension | Declared by |
 |---|---|
-| `completeness` | `NOT NULL` contract columns, expectations of the form `x IS NOT NULL` (or several joined by `AND`), `row_count()` gates |
+| `completeness` | `NOT NULL` contract columns, expectations of the form `x IS NOT NULL` (or several joined by `AND`), `row_count()` and `reconcile()` gates |
 | `uniqueness` | contract `KEYS`, `unique()` gates |
 | `timeliness` | the freshness bound of the contract, else the `freshness.*` table properties, else the pipeline's `freshness` block |
-| `validity` | the contract's column types, every other expectation and gate |
+| `validity` | the contract's column types, `range()`, `outliers_iqr()` and `schema_matches()` gates, every other expectation |
 
 ```json
 {
@@ -612,12 +612,13 @@ update that completed the table and from its freshness reading:
 
 `status` is `none` (nothing declared), `unmeasured` (no update of the
 table has completed, or no freshness reading yet), `ok`, `warn` (rows broke
-a rule of the dimension in the last completed update, or the table passed
-its freshness warning) or `breach` (the table is later than its bound).
+a rule of the dimension in the last completed update, a gate of the
+dimension failed in it, or the table passed its freshness warning) or `breach` (the table is later than its bound).
 `passed` and `failed` count the rows the dimension's expectations checked
 in that update. A rule is `enforced` when rows that break it never reach
-readers or fail the update; a rule that only warns is not. Contract rules,
-keys and failing gates are enforced every epoch, so an update that
+readers or fail the update; a rule that only warns is not, nor a gate
+that only logs or pauses the pipeline. Contract rules, keys and gates that
+fail the update are enforced every epoch, so an update that
 completed met them. `source` is `contract`, `expectation`, `gate`,
 `freshness` (a table property) or `pipeline` (the pipeline's block). A
 pipeline built in Go code has no plan to read rules from, and the answer

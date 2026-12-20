@@ -221,16 +221,25 @@ func TestDiffRulesClassifiesEveryChange(t *testing.T) {
 
 // TestDiffGates: a gate is compared like an expectation, by name.
 func TestDiffGates(t *testing.T) {
-	unique := plan.Gate{Name: "one_per_id", Cond: plan.Fn("unique", plan.C("id")), Policy: plan.Fail}
+	unique := plan.Gate{Name: "one_per_id", Cond: plan.Fn("unique", plan.C("id")), Grading: plan.FailOnly()}
 	changes := diffGates([]plan.Gate{unique}, nil)
 	if len(changes) != 1 || changes[0].Kind != RuleRemoved || !changes[0].Breaking {
 		t.Errorf("removing a failing gate: got %v", changes)
 	}
 	warning := unique
-	warning.Policy = plan.Warn
+	warning.Grading = plan.WarnOnly()
 	changes = diffGates([]plan.Gate{unique}, []plan.Gate{warning})
 	if len(changes) != 1 || changes[0].Kind != RuleNoLongerEnforced || !changes[0].Breaking {
 		t.Errorf("a gate that only warns now: got %v", changes)
+	}
+	graded := unique
+	graded.Grading = plan.Grading{Levels: []plan.Level{
+		{Severity: plan.SeverityWarn, Count: 1, Action: plan.ActionLog},
+		{Severity: plan.SeverityError, Count: 10, Action: plan.ActionFailUpdate}}}
+	changes = diffGates([]plan.Gate{unique}, []plan.Gate{graded})
+	want := "gate one_per_id: ERROR AT 1 THEN FAIL UPDATE becomes WARN AT 1 THEN LOG ERROR AT 10 THEN FAIL UPDATE"
+	if len(changes) != 1 || changes[0].Kind != RuleActionChanged || changes[0].Detail != want {
+		t.Errorf("new levels for a gate: got %v", changes)
 	}
 }
 
