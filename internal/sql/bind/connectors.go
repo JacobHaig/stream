@@ -8,23 +8,39 @@ import (
 )
 
 // ConnectorSources binds external inputs at the application boundary. SQL
-// carries a profile name, never Kafka broker credentials.
+// carries a profile name, never Kafka broker credentials. The options of
+// read_kafka come by lower-case name.
 type ConnectorSources interface {
-	ReadKafka(name, connection, topic string) (plan.Source, error)
+	ReadKafka(name, connection, topic string, options map[string]string) (plan.Source, error)
 	ReadDelta(name, location string) (plan.Source, error)
 }
 
 func (binder *binder) connector(call *ast.TableFunc) plan.Node {
 	count, example := 1, "read_delta('landing/orders')"
 	if call.Name == "read_kafka" {
-		count, example = 2, "read_kafka('production', 'orders')"
+		count, example = 2, "read_kafka('production', 'orders', maxRecordsPerEpoch => 100000)"
 	}
-	if len(call.Args) != count {
+	options := map[string]string{}
+	positional := call.Args
+	for len(positional) > 0 && call.Name == "read_kafka" {
+		named, ok := positional[len(positional)-1].(*ast.NamedArg)
+		if !ok {
+			break
+		}
+		literal, ok := named.Value.(*ast.Literal)
+		if !ok {
+			binder.fail(named.Value.Pos(), "the option "+named.Name.Name+" must be a constant", "")
+			return plan.Union{}
+		}
+		options[strings.ToLower(named.Name.Name)] = literal.Value
+		positional = positional[:len(positional)-1]
+	}
+	if len(positional) != count {
 		binder.fail(call.Pos(), "invalid arguments to "+call.Name, example)
 		return plan.Union{}
 	}
 	args := make([]string, count)
-	for index, argument := range call.Args {
+	for index, argument := range positional {
 		literal, ok := argument.(*ast.Literal)
 		if !ok || literal.Kind != ast.LitString || strings.TrimSpace(literal.Value) == "" {
 			binder.fail(argument.Pos(), call.Name+" needs non-empty string literals", example)
@@ -41,7 +57,7 @@ func (binder *binder) connector(call *ast.TableFunc) plan.Node {
 	var source plan.Source
 	var err error
 	if call.Name == "read_kafka" {
-		source, err = factory.ReadKafka(name, args[0], args[1])
+		source, err = factory.ReadKafka(name, args[0], args[1], options)
 	} else {
 		source, err = factory.ReadDelta(name, args[0])
 	}

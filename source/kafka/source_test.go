@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
@@ -17,7 +18,7 @@ import (
 )
 
 func fixture() broker {
-	return broker{"private-cluster", [16]byte{42}, []position{{3, 5}, {8, 9}}, func(partition int32, offset int64) []byte {
+	return broker{cluster: "private-cluster", topicID: [16]byte{42}, parts: []position{{3, 5}, {8, 9}}, fetch: func(partition int32, offset int64) []byte {
 		if partition == 0 && offset == 3 {
 			return records(3, kmsg.Record{Value: []byte("abc")})
 		}
@@ -37,6 +38,9 @@ func latest(t *testing.T, src plan.Source, from []byte) []byte {
 	return end
 }
 
+// epochStart is the record timestamp the fake broker gives every record.
+var epochStart = row.Timestamp(time.UnixMilli(0))
+
 func TestReplay(t *testing.T) {
 	ctx := t.Context()
 	fake := fixture()
@@ -46,9 +50,9 @@ func TestReplay(t *testing.T) {
 		t.Fatalf("wrong checkpoint %q", end)
 	}
 	want := zset.Insert(
-		row.Make(row.String("events"), row.Int(0), row.Int(3), row.Null(), row.String("abc")),
-		row.Make(row.String("events"), row.Int(0), row.Int(4), row.String("key"), row.Null()),
-		row.Make(row.String("events"), row.Int(1), row.Int(8), row.String(""), row.String("")))
+		row.Make(row.String("events"), row.Int(0), row.Int(3), row.Null(), row.String("abc"), epochStart),
+		row.Make(row.String("events"), row.Int(0), row.Int(4), row.String("key"), row.Null(), epochStart),
+		row.Make(row.String("events"), row.Int(1), row.Int(8), row.String(""), row.String(""), epochStart))
 	check := func(input plan.Source) {
 		t.Helper()
 		batch, err := input.Read(ctx, nil, end)
@@ -137,12 +141,12 @@ func TestIdentity(t *testing.T) {
 	t.Setenv(prefix+"UNIT_TLS", "true")
 	t.Setenv(prefix+"UNIT_USERNAME", "private-user")
 	t.Setenv(prefix+"UNIT_PASSWORD", "private-password")
-	other, err := New("input", "unit", "events")
+	other, err := New("input", "unit", "events", Settings{})
 	if err != nil || other.(*source).String() != src.String() || strings.Contains(src.String(), "private") {
 		t.Fatal("fingerprint includes connection details")
 	}
 	for _, topic := range []string{"", "..", "__consumer_offsets", "bad/topic", "host:9092", strings.Repeat("a", 250)} {
-		if _, err := New("name", "unit", topic); err == nil {
+		if _, err := New("name", "unit", topic, Settings{}); err == nil {
 			t.Fatal("invalid topic")
 		}
 	}
@@ -163,17 +167,23 @@ func TestEpochLimits(t *testing.T) {
 	if end := latest(t, fake.source(t), nil); end != nil {
 		t.Fatal("empty input advanced offsets")
 	}
-	fake.parts = []position{{11, 11 + epochRows}, {2, 3}}
-	src := fake.source(t)
+	// A hot partition takes what the quiet one leaves of the bound.
+	fake.parts = []position{{11, 11 + 2*maxPartitions}, {2, 3}}
+	src := fake.sourceWith(t, Settings{MaxRecords: maxPartitions})
 	first := latest(t, src, nil)
 	saved, err := src.decode(first)
-	if err != nil || !slices.Equal(saved.Partitions, []position{{11, 11 + epochRows/2}, {2, 3}}) {
+	if err != nil || !slices.Equal(saved.Partitions, []position{{11, 11 + maxPartitions - 1}, {2, 3}}) {
 		t.Fatalf("first range = %v, %v", saved, err)
 	}
 	second := latest(t, src, first)
 	saved, err = src.decode(second)
-	if err != nil || !slices.Equal(saved.Partitions, fake.parts) {
+	if err != nil || !slices.Equal(saved.Partitions, []position{{11, 11 + 2*maxPartitions - 1}, {2, 3}}) {
 		t.Fatalf("second range = %v, %v", saved, err)
+	}
+	third := latest(t, src, second)
+	saved, err = src.decode(third)
+	if err != nil || !slices.Equal(saved.Partitions, fake.parts) {
+		t.Fatalf("third range = %v, %v", saved, err)
 	}
 	if _, err := src.Read(t.Context(), second, first); !errors.Is(err, invalidOffset) {
 		t.Fatal("reversed range accepted")
@@ -188,9 +198,12 @@ func TestFetchBoundaries(t *testing.T) {
 	fake.parts = []position{{0, 3}}
 	bad := compressedRecord(1)
 	bad[len(bad)-1] ^= 1
+	end := latest(t, fake.source(t), nil)
 	fake.fetch = func(int32, int64) []byte { return append(records(0, kmsg.Record{}), bad...) }
 	src := fake.source(t)
-	end := latest(t, src, nil)
+	if _, err := src.Latest(t.Context(), nil); err == nil {
+		t.Fatal("measuring the epoch accepted a corrupt second batch")
+	}
 	sample, err := plan.ReadSample(t.Context(), src, 1, 10)
 	if err != nil || !sample.Truncated || len(sample.Batch.Rows) != 1 {
 		t.Fatalf("preview decoded past budget: %v, %v", sample, err)

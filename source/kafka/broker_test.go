@@ -8,6 +8,7 @@ import (
 	"hash/crc32"
 	"io"
 	"net"
+	"sync/atomic"
 	"testing"
 
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -21,20 +22,30 @@ type broker struct {
 	topicID [16]byte
 	parts   []position
 	fetch   func(partition int32, offset int64) []byte
+	// dials and fetches, when set, count the connections and fetches.
+	dials, fetches *atomic.Int64
 }
 
 func (fake broker) source(t *testing.T) *source {
+	t.Helper()
+	return fake.sourceWith(t, Settings{})
+}
+
+func (fake broker) sourceWith(t *testing.T, settings Settings) *source {
 	t.Helper()
 	t.Setenv(prefix+"UNIT_BROKERS", "private.invalid:9092")
 	t.Setenv(prefix+"UNIT_TLS", "false")
 	t.Setenv(prefix+"UNIT_USERNAME", "")
 	t.Setenv(prefix+"UNIT_PASSWORD", "")
-	input, err := New("input", "Unit", "events")
+	input, err := New("input", "Unit", "events", settings)
 	if err != nil {
 		t.Fatal(err)
 	}
 	src := input.(*source)
 	src.opts = append(src.opts, kgo.Dialer(func(context.Context, string, string) (net.Conn, error) {
+		if fake.dials != nil {
+			fake.dials.Add(1)
+		}
 		local, remote := net.Pipe()
 		go fake.serve(t, remote)
 		return local, nil
@@ -115,6 +126,9 @@ func (fake broker) respond(t *testing.T, req kmsg.Request) kmsg.Response {
 	case *kmsg.FetchRequest:
 		if request.IsolationLevel != 1 || request.Topics[0].TopicID != fake.topicID || request.ClusterID == nil || *request.ClusterID != fake.cluster {
 			t.Error("wrong fetch identity or isolation")
+		}
+		if fake.fetches != nil {
+			fake.fetches.Add(1)
 		}
 		part := request.Topics[0].Partitions[0]
 		bounds := fake.parts[part.Partition]
