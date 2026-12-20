@@ -72,6 +72,9 @@ announced or a file does not load, 2 for a usage error.`,
 					}
 					switch len(rest) {
 					case 1:
+						if strings.EqualFold(filepath.Ext(rest[0]), ".sql") {
+							return usageError("diff with one argument compares a folder with its catalog; to compare a file, give OLD and NEW")
+						}
 						return contractDiffRecorded(ctx, env, rest[0], options)
 					case 2:
 						if options.storage != "" {
