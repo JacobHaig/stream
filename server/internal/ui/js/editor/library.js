@@ -23,6 +23,8 @@ const paths = {
   aggregate: 'M13 4V2H3l5 6-5 6h10v-2',
   join: 'M10 8a4.5 4.5 0 1 1-9 0 4.5 4.5 0 1 1 9 0M15 8a4.5 4.5 0 1 1-9 0 4.5 4.5 0 1 1 9 0',
   materialized_view: 'M1 6l7-4 7 4-7 4zM1 10l7 4 7-4',
+  sql: 'M2 2h12v12H2zM5 6 3.5 8 5 10M11 6l1.5 2-1.5 2M9 5 7 11',
+  sql_statement: 'M2 2h12v12H2zM4 5h8M4 8h8M4 11h5',
   info: 'M15 8A7 7 0 1 1 1 8a7 7 0 1 1 14 0M8 7v4M8 4.5v.1',
   math: 'M2 5h5M4.5 2.5v5M9 9l5 5M9 14l5-5',
 };

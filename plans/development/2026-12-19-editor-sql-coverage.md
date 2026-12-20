@@ -40,7 +40,10 @@ We ran `FromSQL` over every `.sql` file in the repo (`examples/`,
   chain `a JOIN b ON … JOIN c ON …` is drawn as two join steps, and it is
   written back without brackets, so the qualifiers keep their meaning. The
   planner still refuses `USING` and `CROSS JOIN`, and validation shows its
-  message.
+  message. A side with no alias is named by the table it reads, both in
+  validation and in the browser's column lists. A join saved before this
+  change has no alias fields, and still names its inputs `left_rows` and
+  `right_rows`.
 - **Tables read by name.** A *Read table* step accepts the name of a table
   that another pipeline of the project writes, or that a SQL statement
   step of this pipeline writes. The server gives validation the tables of
