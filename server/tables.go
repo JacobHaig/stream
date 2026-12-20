@@ -1,6 +1,8 @@
 package server
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -53,7 +55,8 @@ func (s *Server) handleTable(w http.ResponseWriter, r *http.Request) {
 		Schema: observe.Columns(ti.Schema), SchemaHistory: []observe.SchemaVersion{}, Versions: []observe.TableVersion{},
 		SQL: ti.Definition, Plan: observe.PlanText(ti.Explain), Operators: observe.Operators(ti.Explain),
 		Fingerprint: ti.Fingerprint, Properties: ti.Properties, Upstream: []string{}, Decisions: []observe.Decision{},
-		History: []observe.TableFlowPoint{}, Tags: []observe.TableTag{}, Key: ti.Key, KeySource: ti.KeySource}
+		History: []observe.TableFlowPoint{}, Tags: []observe.TableTag{}, Key: ti.Key, KeySource: ti.KeySource,
+		Watermarks: []observe.WatermarkView{}}
 	if out.Key == nil {
 		out.Key = []string{}
 	}
@@ -130,6 +133,8 @@ func (s *Server) handleTable(w http.ResponseWriter, r *http.Request) {
 		out.History = out.History[n:]
 	}
 
+	out.Watermarks = watermarkViews(ctx, p, info, ti)
+
 	stats, commits, err := observe.TableSize(ctx, ti.Location)
 	if err != nil {
 		out.Error = err.Error()
@@ -137,6 +142,10 @@ func (s *Server) handleTable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out.Stats = stats
+	if mark, commit, found := table.WatermarkOf(commits); found {
+		out.Watermark = &observe.TableWatermark{Column: mark.Column, Time: mark.Time(), Version: commit.Version,
+			Pipeline: commit.Writer.Pipeline}
+	}
 	tagged := map[int64][]string{}
 	if tags, err := table.Tags(ctx, ti.Location); err == nil {
 		out.Tags = tagsOf(tags)
@@ -165,6 +174,10 @@ func (s *Server) handleTable(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		tv.Rows, tv.RowsAdded, tv.RowsRemoved = c.Rows, c.RowsAdded, c.RowsRemoved
+		if c.Watermark != nil {
+			marked := c.Watermark.Time()
+			tv.Watermark = &marked
+		}
 		for _, a := range c.Adds {
 			tv.Bytes += a.Bytes
 		}
@@ -194,6 +207,34 @@ func (s *Server) handleTable(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// watermarkViews lists the watermarks that reach a table of pipeline p,
+// each with the pipeline that declares it and its value as the declaring
+// table's latest commit records it. A table that cannot be read leaves
+// the value out.
+func watermarkViews(ctx context.Context, pipeline string, info *observe.PipelineInfo, described *observe.TableInfo) []observe.WatermarkView {
+	views := []observe.WatermarkView{}
+	for _, source := range described.Watermarks {
+		view := observe.WatermarkView{Name: source.Name, Table: source.Table, Column: source.Column,
+			Pipeline: cmp.Or(source.Pipeline, pipeline), Source: source.Source}
+		location := ""
+		if source.Source != "" {
+			if src := info.Source(source.Source); src != nil {
+				location = src.TableLocation
+			}
+		} else if declaring := info.Table(source.Table); declaring != nil {
+			location = declaring.Location
+		}
+		if location != "" {
+			if mark, commit, found, err := table.LatestWatermark(ctx, location); err == nil && found {
+				marked := mark.Time()
+				view.Time, view.Version = &marked, commit.Version
+			}
+		}
+		views = append(views, view)
+	}
+	return views
 }
 
 func trimSource(in string) string {

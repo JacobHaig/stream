@@ -60,3 +60,21 @@ func printState(env *Env, table tableReport) {
 		fmt.Fprintf(env.Stdout, "    state     %s\n", line)
 	}
 }
+
+// printWatermarks prints where each watermark that reaches a table comes
+// from, one line each.
+func printWatermarks(env *Env, table tableReport) {
+	for _, mark := range table.Watermarks {
+		var from string
+		switch {
+		case mark.Pipeline != "":
+			from = fmt.Sprintf("declared on %s.%s by pipeline %s; read with each version of that table (source %s)",
+				mark.Table, mark.Column, mark.Pipeline, mark.Source)
+		case mark.Table == table.Name:
+			from = "declared on this table"
+		default:
+			from = "declared on table " + mark.Table + " of this pipeline"
+		}
+		fmt.Fprintf(env.Stdout, "    watermark %s %s\n", mark.Name, env.style(ansiDim, "("+from+")"))
+	}
+}
