@@ -662,6 +662,24 @@ by the service or after a write, with `error` when it failed; absent when
 the tier never ran. `error` on `maintenance` names a property value the
 server cannot read.
 
+`delta_copy` is the table's Delta copy (`'delta.copy'`, ADR-0042), absent
+when the table has none:
+
+```json
+"delta_copy": {"location": "file:///data/lake/analytics/orders_delta", "weights": "rows",
+  "written": true, "delta_version": 11, "table_version": 18, "epoch": 18,
+  "time": "2026-12-20T15:41:44Z", "files": 4, "rows": 3907, "bytes": 612204}
+```
+
+`weights` is `rows` or `column` (`'delta.copy.weights'`). `written` is
+false until the table commits after the copy was turned on; the numbers
+are then 0. `delta_version` is the Delta version of the copy's latest
+commit, and `table_version` and `epoch` the table version and the epoch it
+holds. `files`, `rows` and `bytes` are the copy's live data files, the
+rows in them (with weights as rows, a row of weight n counts n times) and
+their size. `error` names a property value or a copy the server cannot
+read.
+
 Watermarks: `watermark` is the watermark the table commits with its latest
 version that a pipeline wrote, as of that version; absent when the table
 declares none. A version's `watermark` is the one it recorded. `watermarks`

@@ -2,8 +2,8 @@
 
 A SQL pipeline whose tables other tools can read. Each table sets
 `'delta.copy' = 'true'`, so stream writes a Delta Lake table beside it in
-every commit. Spark, Databricks, DuckDB, Polars and delta-rs read that
-copy like any Delta table. The program runs three days of order events
+every commit. DuckDB and delta-rs read that copy like any Delta table
+(tested); Spark and Polars read Delta tables too, but are not tested yet. The program runs three days of order events
 and, after each day, reads every copy back and checks it against its
 table.
 
