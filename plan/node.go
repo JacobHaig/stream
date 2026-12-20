@@ -158,15 +158,20 @@ type AggFunc uint8
 
 // The aggregate functions.
 const (
-	AggCount   AggFunc = iota + 1 // count(*) when Args is empty, else count(x, ...)
-	AggSum                        // sum(x)
-	AggMin                        // min(x)
-	AggMax                        // max(x)
-	AggAvg                        // avg(x)
-	AggCountIf                    // count_if(cond)
+	AggCount      AggFunc = iota + 1 // count(*) when Args is empty, else count(x, ...)
+	AggSum                           // sum(x)
+	AggMin                           // min(x)
+	AggMax                           // max(x)
+	AggAvg                           // avg(x)
+	AggCountIf                       // count_if(cond)
+	AggVarPop                        // var_pop(x)
+	AggVarSamp                       // var_samp(x), variance(x)
+	AggStddevPop                     // stddev_pop(x)
+	AggStddevSamp                    // stddev_samp(x), stddev(x), std(x)
 )
 
-var aggNames = [...]string{AggCount: "count", AggSum: "sum", AggMin: "min", AggMax: "max", AggAvg: "avg", AggCountIf: "count_if"}
+var aggNames = [...]string{AggCount: "count", AggSum: "sum", AggMin: "min", AggMax: "max", AggAvg: "avg", AggCountIf: "count_if",
+	AggVarPop: "var_pop", AggVarSamp: "var_samp", AggStddevPop: "stddev_pop", AggStddevSamp: "stddev_samp"}
 
 // String returns the SQL name.
 func (f AggFunc) String() string {
@@ -177,7 +182,8 @@ func (f AggFunc) String() string {
 }
 
 // ParseAggFunc returns the aggregate with the given SQL name (case
-// insensitive; "mean" is avg).
+// insensitive; "mean" is avg, "variance" is var_samp, and "stddev" and
+// "std" are stddev_samp).
 func ParseAggFunc(name string) (AggFunc, bool) {
 	switch lower(name) {
 	case "count":
@@ -192,8 +198,22 @@ func ParseAggFunc(name string) (AggFunc, bool) {
 		return AggAvg, true
 	case "count_if":
 		return AggCountIf, true
+	case "var_pop":
+		return AggVarPop, true
+	case "var_samp", "variance":
+		return AggVarSamp, true
+	case "stddev_pop":
+		return AggStddevPop, true
+	case "stddev_samp", "stddev", "std":
+		return AggStddevSamp, true
 	}
 	return 0, false
+}
+
+// isSpread reports whether f is one of the variances or standard
+// deviations.
+func (function AggFunc) isSpread() bool {
+	return function == AggVarPop || function == AggVarSamp || function == AggStddevPop || function == AggStddevSamp
 }
 
 // Agg is one aggregate output column, such as count(DISTINCT x) AS n.

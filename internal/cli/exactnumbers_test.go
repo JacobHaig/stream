@@ -206,3 +206,27 @@ func TestDeclaredDecimalsAreReadExactly(t *testing.T) {
 		})
 	}
 }
+
+// TestSQLVarianceAfterUpdateIsExact: VAR and STDDEV keep exact sums of the
+// values and of their squares, so an update takes the old value out
+// exactly. Running floats would have lost 1.25 next to 1e16 for good.
+func TestSQLVarianceAfterUpdateIsExact(t *testing.T) {
+	dir := exactProject(t, "CREATE MATERIALIZED VIEW spread AS SELECT var_samp(amt) AS v, variance(amt) AS v2, "+
+		"var_pop(amt) AS vp, stddev_pop(amt) AS sp, stddev(amt) AS ss, std(amt) AS ss2 FROM accounts;")
+	write(t, filepath.Join(dir, "landing", "a.jsonl"),
+		`{"id":3,"seq":1,"amt":10000000000000000}`+"\n"+`{"id":4,"seq":1,"amt":1.25}`+"\n")
+	runCLI(t, "run", dir, "--once")
+	write(t, filepath.Join(dir, "landing", "b.jsonl"), `{"id":3,"seq":2,"amt":0.5}`+"\n")
+	runCLI(t, "run", dir, "--once")
+	incremental := shownRows(runCLI(t, "show", "spread", "--dir", dir))
+	// Of 0.5 and 1.25: the mean is 0.875, each is 0.375 from it.
+	for _, want := range []string{"0.28125", "0.140625", "0.375", "0.5303300858899106"} {
+		if !strings.Contains(incremental, want) {
+			t.Errorf("after the update the view does not show %s:\n%s", want, incremental)
+		}
+	}
+	runCLI(t, "run", dir, "--once", "--full-refresh", "all")
+	if refreshed := shownRows(runCLI(t, "show", "spread", "--dir", dir)); refreshed != incremental {
+		t.Errorf("the incremental view differs from a full refresh:\n%s\nfull refresh:\n%s", incremental, refreshed)
+	}
+}

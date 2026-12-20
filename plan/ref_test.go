@@ -338,6 +338,8 @@ func refAgg(sp aggSpec, rows []zset.Change[row.Row]) row.Value {
 			}
 		}
 		return best
+	case AggVarPop, AggVarSamp, AggStddevPop, AggStddevSamp:
+		return refSpread(sp, rows)
 	}
 	// sum, avg
 	vals := map[row.Value]int64{}
@@ -410,6 +412,76 @@ func refAgg(sp aggSpec, rows []zset.Change[row.Row]) row.Value {
 	}
 	nearest, _ := total.Float64()
 	return row.Float(nearest)
+}
+
+// refSpread is a variance or a standard deviation worked out from scratch:
+// the mean first, then the squares of the distances from it, all in
+// big.Rat, which is another way to the same exact number.
+func refSpread(sp aggSpec, rows []zset.Change[row.Row]) row.Value {
+	weights := map[row.Value]int64{}
+	for _, change := range rows {
+		if value := sp.args[0](change.Row); !value.IsNull() {
+			weights[value] += change.Weight
+		}
+	}
+	exact := map[row.Value]*big.Rat{}
+	count, total, special := int64(0), new(big.Rat), false
+	for value, weight := range weights {
+		if sp.distinct {
+			if weight <= 0 {
+				continue
+			}
+			weight = 1
+		}
+		if weight == 0 {
+			continue
+		}
+		count += weight
+		term := new(big.Rat)
+		switch value.Kind() {
+		case row.KindFloat:
+			if number := value.Float(); math.IsNaN(number) || math.IsInf(number, 0) {
+				special = true
+				continue
+			}
+			term.SetFloat64(value.Float())
+		case row.KindInt:
+			term.SetInt64(value.Int())
+		default:
+			term.SetString(value.String())
+		}
+		exact[value] = term
+		total.Add(total, new(big.Rat).Mul(term, big.NewRat(weight, 1)))
+	}
+	sample := sp.fn == AggVarSamp || sp.fn == AggStddevSamp
+	if count <= 0 || sample && count < 2 {
+		return row.Null()
+	}
+	if special {
+		return row.Float(math.NaN())
+	}
+	mean := new(big.Rat).Quo(total, big.NewRat(count, 1))
+	spread := new(big.Rat)
+	for value, term := range exact {
+		weight := weights[value]
+		if sp.distinct {
+			weight = 1
+		}
+		distance := new(big.Rat).Sub(term, mean)
+		spread.Add(spread, distance.Mul(distance, distance).Mul(distance, big.NewRat(weight, 1)))
+	}
+	if sample {
+		spread.Quo(spread, big.NewRat(count-1, 1))
+	} else {
+		spread.Quo(spread, big.NewRat(count, 1))
+	}
+	if sp.fn == AggVarPop || sp.fn == AggVarSamp {
+		variance, _ := spread.Float64()
+		return row.Float(variance)
+	}
+	root := new(big.Float).SetPrec(256).SetRat(spread)
+	deviation, _ := root.Sqrt(root).Float64()
+	return row.Float(deviation)
 }
 
 func (env *refEnv) join(j Join) refRel {
@@ -617,6 +689,12 @@ func refQueries() map[string]Node {
 			{Func: AggMin, Args: []Expr{C("s")}},
 			{Func: AggMax, Args: []Expr{C("f")}},
 			{Func: AggCountIf, Args: []Expr{Gt(C("v"), V(2))}},
+			{Func: AggVarPop, Args: []Expr{C("v")}},
+			{Func: AggVarSamp, Args: []Expr{C("v")}},
+			{Func: AggStddevPop, Args: []Expr{C("f")}},
+			{Func: AggStddevSamp, Args: []Expr{C("f")}},
+			{Func: AggVarSamp, Args: []Expr{C("f")}},
+			{Func: AggStddevSamp, Args: []Expr{C("v")}, Distinct: true},
 		}},
 		"group_expr": Aggregate{Input: a, Keys: []Item{{Expr: Fn("lower", C("s")), Name: "ls"}, {Expr: IsNull(C("v")), Name: "nv"}},
 			Aggs: []Agg{{Func: AggSum, Args: []Expr{Add(C("v"), C("f"))}}, {Func: AggCount, Args: []Expr{C("k"), C("v")}, Distinct: true}}},
@@ -695,6 +773,10 @@ func refQueries() map[string]Node {
 			{Func: AggMax, Args: []Expr{C("m")}},
 			{Func: AggSum, Args: []Expr{Mul(C("m"), C("v"))}, Name: "mv"},
 			{Func: AggSum, Args: []Expr{Div(C("m"), V(3))}, Name: "third"},
+			{Func: AggVarPop, Args: []Expr{C("m")}},
+			{Func: AggVarSamp, Args: []Expr{C("m")}},
+			{Func: AggStddevSamp, Args: []Expr{C("m")}},
+			{Func: AggStddevPop, Args: []Expr{C("m")}, Distinct: true},
 		}},
 		"decimal_by_value": Aggregate{Input: a, Keys: []Item{{Expr: C("m")}}, Aggs: []Agg{{Func: AggCount}}},
 		"decimal_project": Project{Input: a, Items: []Item{

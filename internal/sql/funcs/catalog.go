@@ -179,6 +179,16 @@ var catalog = []*Func{
 		Doc: "second(ts): the second, 0 to 59.",
 	},
 	{
+		Name: "stddev_pop", Class: Aggregate, Params: []Param{p("x", Numeric)}, MinArgs: 1,
+		Rule: Fixed, Returns: Float, Deterministic: true, Distinct: true,
+		Doc: "stddev_pop(x): the population standard deviation of the non-null values; NULL for an empty group. DOUBLE, worked out from exact sums and rounded once.",
+	},
+	{
+		Name: "stddev_samp", Aliases: []string{"stddev", "std"}, Class: Aggregate, Params: []Param{p("x", Numeric)}, MinArgs: 1,
+		Rule: Fixed, Returns: Float, Deterministic: true, Distinct: true,
+		Doc: "stddev_samp(x): the sample standard deviation of the non-null values; NULL for a group of fewer than two. DOUBLE, worked out from exact sums and rounded once.",
+	},
+	{
 		Name: "substring", Aliases: []string{"substr"}, Class: Scalar, Params: []Param{p("s", Text), p("pos", Integer), p("len", Integer)}, MinArgs: 2,
 		Rule: Fixed, Returns: String, Deterministic: true,
 		Doc: "substring(s, pos [, len]): the part of s from the 1-based position pos (negative counts from the end), of at most len characters. substring(s FROM pos FOR len) is parsed as this function.",
@@ -207,6 +217,16 @@ var catalog = []*Func{
 		Name: "upper", Aliases: []string{"ucase"}, Class: Scalar, Params: []Param{p("s", Text)}, MinArgs: 1,
 		Rule: Fixed, Returns: String, Deterministic: true,
 		Doc: "upper(s): s in upper case.",
+	},
+	{
+		Name: "var_pop", Class: Aggregate, Params: []Param{p("x", Numeric)}, MinArgs: 1,
+		Rule: Fixed, Returns: Float, Deterministic: true, Distinct: true,
+		Doc: "var_pop(x): the population variance of the non-null values; NULL for an empty group. DOUBLE, worked out from exact sums and rounded once.",
+	},
+	{
+		Name: "var_samp", Aliases: []string{"variance"}, Class: Aggregate, Params: []Param{p("x", Numeric)}, MinArgs: 1,
+		Rule: Fixed, Returns: Float, Deterministic: true, Distinct: true,
+		Doc: "var_samp(x): the sample variance of the non-null values; NULL for a group of fewer than two. DOUBLE, worked out from exact sums and rounded once.",
 	},
 	{
 		Name: "year", Class: Scalar, Params: []Param{p("d", Temporal)}, MinArgs: 1,
