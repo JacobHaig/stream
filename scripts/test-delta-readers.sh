@@ -31,18 +31,21 @@ fi
 # The versions read on 2026-12-18 (plans/development/2026-12-18-outputs.md).
 readers=(deltalake==1.7.0 duckdb==2.0.1 pyarrow)
 
+# work holds what the readers read; bin holds the stream command.
 work=$(mktemp -d /tmp/stream-delta-readers.XXXXXX)
+bin=$(mktemp -d /tmp/stream-delta-readers-bin.XXXXXX)
 started_machine=
 container=
 cleanup() {
   if [[ -n $container ]]; then podman rm -f "$container" >/dev/null 2>&1 || true; fi
   if [[ -n $started_machine ]]; then podman machine stop >/dev/null 2>&1 || true; fi
+  rm -rf "$bin"
   if [[ -z ${KEEP:-} ]]; then rm -rf "$work"; else echo "kept: $work"; fi
 }
 trap cleanup EXIT
 
 echo "== building stream"
-CGO_ENABLED=0 go build -o "$work/stream" ./cmd/stream
+CGO_ENABLED=0 go build -o "$bin/stream" ./cmd/stream
 cp scripts/delta-readers.py "$work/delta-readers.py"
 
 echo "== setting up the readers ($mode)"
@@ -59,9 +62,15 @@ else
     started_machine=1
   fi
   container=stream-delta-readers-$$
-  podman run -d --name "$container" -v "$work:$work" docker.io/library/python:3.12-slim sleep infinity >/dev/null
-  podman exec "$container" pip install -q --root-user-action=ignore "${readers[@]}"
-  check() { podman exec -e HOME="$work/home" "$container" python -I "$work/delta-readers.py" "$@"; }
+  podman run -d --name "$container" docker.io/library/python:3.12-slim sleep infinity >/dev/null
+  podman exec "$container" pip install -q --disable-pip-version-check --root-user-action=ignore "${readers[@]}"
+  # The podman machine does not share /tmp, so each check copies the work
+  # folder into the container first, to the same path.
+  check() {
+    podman exec "$container" rm -rf "$work"
+    podman cp "$work" "$container:$(dirname "$work")"
+    podman exec -e HOME="$work/home" "$container" python -I "$work/delta-readers.py" "$@"
+  }
 fi
 mkdir -p "$work/home"
 
@@ -75,7 +84,7 @@ compare() {
   local label=$1 expected="$work/expected/$1"
   mkdir -p "$expected"
   for table in "${tables[@]}"; do
-    "$work/stream" show "$table" --dir "$project" --json --limit 0 >"$expected/$table.json"
+    "$bin/stream" show "$table" --dir "$project" --json --limit 0 >"$expected/$table.json"
   done
   echo "== $label"
   check project "$project/_lake" "$expected" "${tables[@]}"
@@ -83,10 +92,10 @@ compare() {
 
 for day in 1 2 3; do
   cp "examples/table-delta-copy/days/$day/orders.jsonl" "$project/landing/day-$day.jsonl"
-  (cd "$project" && "$work/stream" run . --once --color never >"$work/run-$day.log")
+  (cd "$project" && "$bin/stream" run . --once --color never >"$work/run-$day.log")
   compare "day $day"
 done
-(cd "$project" && "$work/stream" run . --once --full-refresh all --color never >"$work/run-refresh.log")
+(cd "$project" && "$bin/stream" run . --once --full-refresh all --color never >"$work/run-refresh.log")
 compare "after a full refresh"
 
 echo "== crash images of a copy commit"
