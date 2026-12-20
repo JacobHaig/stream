@@ -181,8 +181,9 @@ B1, B2 and S6 are fixed (section 0). Items 1 to 3 are done on
    parameters, because a typed placeholder parses.
 2. **History** (rule 3; `If-Match` is done in Phase 0): a
    `GET .../settings/history`, a diff between any two versions, and a
-   one-click rollback in the UI. Done: each version keeps who, when, why, the version
-   before and the content hash; `history.settings_versions` bounds it.
+   one-click rollback in the UI. Done: each version keeps who, when,
+   why, the version before and the content hash;
+   `history.settings_versions` bounds it.
 3. **Actor identity in events.** Tokens get a name, and every change and
    run records it. Done: `server.tokens` names tokens (`auth_token` is
    `default`), and events, updates and the settings history record it.
