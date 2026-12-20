@@ -58,6 +58,25 @@ type Writer struct {
 	// has read records. The next commit is refused when this build may
 	// not write it (see claim).
 	versions protocolVersions
+
+	// watermark is what the next commits record as the table's
+	// watermark; nil records none. See SetWatermark.
+	watermark *Watermark
+}
+
+// SetWatermark sets the watermark the writer's next commits record (nil:
+// none), until it is set again. The engine sets it before it commits an
+// epoch of a streaming table that declares a watermark: the watermark the
+// table has when the epoch is over. See Commit.Watermark.
+func (writer *Writer) SetWatermark(mark *Watermark) {
+	writer.mu.Lock()
+	defer writer.mu.Unlock()
+	if mark == nil {
+		writer.watermark = nil
+		return
+	}
+	held := *mark
+	writer.watermark = &held
 }
 
 // OpenWriter returns a Writer for the table at location. The table does not
@@ -241,6 +260,7 @@ func (writer *Writer) claimVersion(ctx context.Context, epoch uint64, schema *ro
 			Rows:          &total,
 			SchemaVersion: schemaVersion,
 			Schema:        newSchema,
+			Watermark:     writer.watermark,
 		}
 		claimed, logBytes, err := writer.s.claim(ctx, c, writer.versions)
 		if err == nil {

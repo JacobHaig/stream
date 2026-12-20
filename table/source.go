@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"path"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/internal/readsize"
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/typed"
@@ -26,6 +28,19 @@ type sourceConfig struct {
 	appendOnly bool
 	maxCommits int
 	open       storage.Opener
+	watermark  *dataflow.DeclaredWatermark
+}
+
+// DeclaredWatermark says that the table is a streaming table of pipeline
+// pipelineName that declares WATERMARK FOR column. Rows then tells the
+// planner (RowsSource.DeclaredWatermark), and the pipeline that reads the
+// feed bounds its state with the watermark each version records
+// (Commit.Watermark). The watermark itself always comes from the commits,
+// so a version the writer committed without one bounds nothing new.
+func DeclaredWatermark(pipelineName, tableName, column string) SourceOption {
+	return func(config *sourceConfig) {
+		config.watermark = &dataflow.DeclaredWatermark{Pipeline: pipelineName, Table: tableName, Column: column}
+	}
 }
 
 // Opener makes the source open its table with open (for example one
@@ -132,8 +147,12 @@ func (t *feed) latestWithin(ctx context.Context, from []byte, parts int) ([]byte
 	}
 	var to offset
 	n := 0
+	var marks []versionMark
 	f, err := t.after(ctx, from, func(v int64, c Commit) bool {
 		to.Table = c.TableID
+		if c.Watermark != nil {
+			marks = append(marks, versionMark{version: v, mark: *c.Watermark})
+		}
 		if !c.DataChange {
 			return true
 		}
@@ -146,7 +165,25 @@ func (t *feed) latestWithin(ctx context.Context, from []byte, parts int) ([]byte
 	if to.Version == 0 || to.Version == f.Version {
 		return from, nil
 	}
+	to.Watermarks = maps.Clone(f.Watermarks)
+	for _, held := range marks {
+		if held.version > to.Version {
+			break
+		}
+		if current, seen := to.Watermarks[held.mark.Column]; !seen || held.mark.Micros > current {
+			if to.Watermarks == nil {
+				to.Watermarks = map[string]int64{}
+			}
+			to.Watermarks[held.mark.Column] = held.mark.Micros
+		}
+	}
 	return encodeOffset(to)
+}
+
+// versionMark is the watermark one version of a table records.
+type versionMark struct {
+	version int64
+	mark    Watermark
 }
 
 // Backlog returns how many data-changing versions of the table come after
@@ -321,9 +358,19 @@ func (t *tableSource[T]) Read(ctx context.Context, from, to typed.Offset) (zset.
 }
 
 // offset is the position of a table source: a version of one table.
+//
+// Watermarks holds, by column, the largest watermark the commits up to
+// Version recorded that the source has read (see Commit.Watermark): the
+// bound the reader has applied to its state by the time it reaches
+// Version. It never goes down, also when a later commit records no
+// watermark (the writer dropped its declaration), so a reader that
+// restarts from the offset keeps judging rows against the bound its state
+// was cut to. An offset written before watermarks travelled has none,
+// which bounds nothing.
 type offset struct {
-	Table   string `json:"table"`
-	Version int64  `json:"version"`
+	Table      string           `json:"table"`
+	Version    int64            `json:"version"`
+	Watermarks map[string]int64 `json:"watermarks,omitempty"`
 }
 
 func encodeOffset(o offset) ([]byte, error) { return json.Marshal(o) }

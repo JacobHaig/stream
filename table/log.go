@@ -122,7 +122,23 @@ type Commit struct {
 	// and on every checkpoint of a dynamic table: the schema in force from
 	// this commit on.
 	Schema *row.Schema `json:"schema,omitempty"`
+	// Watermark is set on a commit of a streaming table that declares a
+	// watermark, once the table has one: the watermark when the epoch
+	// was over. Every change a later commit of the same writer adds has
+	// a time at or above it. A pipeline that reads the table uses it to
+	// bound its state (ADR-0041). Commits without one say nothing.
+	Watermark *Watermark `json:"watermark,omitempty"`
 }
+
+// Watermark is the watermark of a streaming table, as a commit records it:
+// WATERMARK FOR Column, at Micros microseconds since the Unix epoch.
+type Watermark struct {
+	Column string `json:"column"`
+	Micros int64  `json:"micros"`
+}
+
+// Time returns the watermark as a time in UTC.
+func (mark Watermark) Time() time.Time { return time.UnixMicro(mark.Micros).UTC() }
 
 // store is a table location opened as a bucket.
 type store struct {

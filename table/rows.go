@@ -409,7 +409,22 @@ func (t *RowsSource) Read(ctx context.Context, from, to []byte) (dataflow.RowBat
 		t.cacheMu.Unlock()
 	}
 	out, _ = widenInts(schema, out)
-	return dataflow.RowBatch{Schema: schema, Rows: zset.Consolidate(out)}, nil
+	batch := dataflow.RowBatch{Schema: schema, Rows: zset.Consolidate(out)}
+	if len(f.Watermarks) > 0 || len(e.Watermarks) > 0 {
+		batch.Watermarks = &dataflow.FeedWatermarks{Judged: f.Watermarks, Next: e.Watermarks}
+	}
+	return batch, nil
+}
+
+// DeclaredWatermark returns the watermark that the table's definition
+// declares, as the DeclaredWatermark option gave it, and false when it
+// gave none. It implements plan.WatermarkedSource: the planner bounds the
+// column with the watermark each batch carries (ADR-0041).
+func (rowsSource *RowsSource) DeclaredWatermark() (dataflow.DeclaredWatermark, bool) {
+	if rowsSource.cfg.watermark == nil {
+		return dataflow.DeclaredWatermark{}, false
+	}
+	return *rowsSource.cfg.watermark, true
 }
 
 // RowSink returns a plan.Sink that commits each epoch's row batch to the

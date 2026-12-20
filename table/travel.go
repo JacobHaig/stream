@@ -335,7 +335,7 @@ func (source *SnapshotSource) Read(ctx context.Context, from, until []byte) (dat
 	if err != nil {
 		return dataflow.RowBatch{}, store.errorf("source %s: %w", source.name, err)
 	}
-	if later.Version == 0 || later == earlier {
+	if later.Version == 0 || (later.Table == earlier.Table && later.Version == earlier.Version) {
 		schema, _ := source.schemaOf(ctx, store, earlier)
 		return dataflow.RowBatch{Schema: schema}, nil
 	}
