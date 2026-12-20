@@ -243,19 +243,11 @@ func TestRunSecondSignalQuitsAtOnce(t *testing.T) {
 		t.Error("stream run exited 0 although the second signal cut the epoch")
 	}
 
-	// The killed process could not let go of the checkpoints, so the next
-	// run waits until its hold lapses (35 seconds).
-	deadline = time.Now().Add(2 * time.Minute)
-	for {
-		again := startRun(t, proj, "--once")
-		code := again.wait(t, 5*time.Minute)
-		if code == 0 {
-			break
-		}
-		if !strings.Contains(again.out.String(), "in use by another engine") || time.Now().After(deadline) {
-			t.Fatalf("stream run --once after the second signal: status %d\n%s", code, again.out.String())
-		}
-		time.Sleep(time.Second)
+	// The killed process could not let go of the checkpoints, but it ran
+	// on this machine and is gone, so the next run takes them at once.
+	again := startRun(t, proj, "--once")
+	if code := again.wait(t, 5*time.Minute); code != 0 {
+		t.Fatalf("stream run --once after the second signal: status %d\n%s", code, again.out.String())
 	}
 	if cut && !replays(proj.events(t)) {
 		t.Error("the epoch the second signal cut was not replayed")
