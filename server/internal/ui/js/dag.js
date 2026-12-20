@@ -12,7 +12,7 @@
 // frames of two groups in one column keep a gap. A node may set its own
 // width and height; the column width stays o.nodeW.
 
-import { s, h, clear, esc, fmtNum, fmtDur, fmtBytes, KIND_LABEL, KIND_SHORT, DECISION_LABEL, label, stateClass, plural, countUnit } from './util.js';
+import { s, h, clear, esc, fmtNum, fmtDur, fmtBytes, KIND_LABEL, KIND_SHORT, DECISION_LABEL, label, stateClass, plural, countUnit, pipelineHref } from './util.js';
 import { showTip, hideTip } from './charts.js';
 
 const SIDE_RANK = { up: 0, self: 1, down: 2 };
@@ -286,7 +286,7 @@ export function framePipelines(pipeline, graph, { links = [], selfHref = null } 
   const nodes = [];
   const reader = (name) => {
     if (!readers.has(name)) {
-      const chip = { id: 'reader:' + name, name, kind: 'pipeline', status: 'idle', href: '#/pipeline/' + encodeURIComponent(name), group: 'readers', reads: [] };
+      const chip = { id: 'reader:' + name, name, kind: 'pipeline', status: 'idle', href: pipelineHref(name), group: 'readers', reads: [] };
       readers.set(name, chip);
       nodes.push(chip);
     }
@@ -303,7 +303,7 @@ export function framePipelines(pipeline, graph, { links = [], selfHref = null } 
     } else if (node.kind === 'external') {
       const owner = node.pipeline || 'another pipeline';
       const id = 'up:' + owner;
-      if (!upstream.has(owner)) upstream.set(owner, { id, side: 'up', label: owner, href: node.pipeline ? '#/pipeline/' + encodeURIComponent(node.pipeline) : null, ariaLabel: `Pipeline ${owner}` });
+      if (!upstream.has(owner)) upstream.set(owner, { id, side: 'up', label: owner, href: node.pipeline ? pipelineHref(node.pipeline) : null, ariaLabel: `Pipeline ${owner}` });
       nodes.push({ ...node, group: id, framed: true });
     } else {
       nodes.push({ ...node, group: 'self' });

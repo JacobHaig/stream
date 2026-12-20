@@ -6,7 +6,7 @@
 // draws what comes back on the step it belongs to: the columns that step
 // produces, and any problem at the field and the characters it is about.
 
-import { h, clear, debounce } from '../util.js';
+import { h, clear, debounce, pipelineHref } from '../util.js';
 import * as api from '../api.js';
 import { confirmDialog, highlightSQL, icon, toast } from '../components.js';
 import { NODE_WIDTH, NODE_HEIGHT, setCatalog, kinds, nodeById, kindOf, editable, summary } from '../editor/model.js';
@@ -339,7 +339,7 @@ export async function mount(ctx) {
       nextStep.textContent = 'Connect the last step to an output. Choose a materialized view for joins or changing results.';
     else if (!revision) nextStep.textContent = 'Save as SQL first. Review & deploy will show what changes before you run it.';
     else nextStep.textContent = 'Save as SQL writes the project file. Review & deploy checks changes before you start an update.';
-    if (live) nextStep.append(' ', h('a', { href: '#/pipeline/' + encodeURIComponent(pipeline) }, 'View pipeline →'));
+    if (live) nextStep.append(' ', h('a', { href: pipelineHref(pipeline) }, 'View pipeline →'));
   }
   guide();
 
@@ -752,6 +752,6 @@ function cannotOpen(pipeline, reason, live) {
       h('div', null, h('b', null, 'The editor cannot open this pipeline. '), reason)),
     h('p', null, 'Change it in its own files. The canvas opens a pipeline that has one SQL file, named after the pipeline, that it can draw.'),
     h('div', { class: 'row' },
-      live ? h('a', { class: 'btn primary', href: '#/pipeline/' + encodeURIComponent(pipeline) }, 'View pipeline') : null,
+      live ? h('a', { class: 'btn primary', href: pipelineHref(pipeline) }, 'View pipeline') : null,
       h('a', { class: 'btn', href: '#/editor' }, 'All pipeline files')));
 }

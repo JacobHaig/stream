@@ -7,7 +7,7 @@
 // listed with the reason and a link to its page, so nothing that runs is
 // missing here.
 
-import { h, clear } from '../util.js';
+import { h, clear, pipelineHref } from '../util.js';
 import * as api from '../api.js';
 import { icon, card, emptyState, typeahead, suggestFrom, table, pipelineLink, whenCell } from '../components.js';
 import { editingMark } from '../editor/mark.js';
@@ -109,7 +109,7 @@ export async function mount(ctx) {
           h('b', null, item.deployed ? pipelineLink(item.name) : item.name),
           item.path ? h('span', { class: 'mono' }, ' ', item.path) : null,
           h('p', { class: 'ed-reason' }, item.reason)),
-        item.deployed ? h('a', { class: 'btn sm', href: '#/pipeline/' + encodeURIComponent(item.name) }, 'View pipeline') : null));
+        item.deployed ? h('a', { class: 'btn sm', href: pipelineHref(item.name) }, 'View pipeline') : null));
     }
   }
 

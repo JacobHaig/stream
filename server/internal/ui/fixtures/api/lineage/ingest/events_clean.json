@@ -1,0 +1,277 @@
+{
+ "schema": "ingest",
+ "name": "events_clean",
+ "kind": "streaming_table",
+ "location": "/srv/demo/_lake/events_clean",
+ "definition_fingerprint": "5d1c0b8e3a4f",
+ "inputs": [
+  {
+   "kind": "table",
+   "schema": "ingest",
+   "name": "bronze_events"
+  }
+ ],
+ "columns": [
+  {
+   "name": "event_id",
+   "type": "STRING",
+   "edges": [
+    {
+     "from": {
+      "kind": "table",
+      "schema": "ingest",
+      "name": "bronze_events"
+     },
+     "column": "event_id",
+     "derivation": "identity"
+    },
+    {
+     "from": {
+      "kind": "table",
+      "schema": "ingest",
+      "name": "bronze_events"
+     },
+     "column": "event_type",
+     "derivation": "filter",
+     "expression": "(event_type IS NOT NULL)"
+    },
+    {
+     "from": {
+      "kind": "table",
+      "schema": "ingest",
+      "name": "bronze_events"
+     },
+     "column": "user_id",
+     "derivation": "conditional",
+     "expression": "(user_id IS NOT NULL)"
+    }
+   ]
+  },
+  {
+   "name": "user_id",
+   "type": "BIGINT",
+   "edges": [
+    {
+     "from": {
+      "kind": "table",
+      "schema": "ingest",
+      "name": "bronze_events"
+     },
+     "column": "user_id",
+     "derivation": "identity"
+    },
+    {
+     "from": {
+      "kind": "table",
+      "schema": "ingest",
+      "name": "bronze_events"
+     },
+     "column": "event_type",
+     "derivation": "filter",
+     "expression": "(event_type IS NOT NULL)"
+    },
+    {
+     "from": {
+      "kind": "table",
+      "schema": "ingest",
+      "name": "bronze_events"
+     },
+     "column": "user_id",
+     "derivation": "conditional",
+     "expression": "(user_id IS NOT NULL)"
+    }
+   ]
+  },
+  {
+   "name": "event_type",
+   "type": "STRING",
+   "edges": [
+    {
+     "from": {
+      "kind": "table",
+      "schema": "ingest",
+      "name": "bronze_events"
+     },
+     "column": "event_type",
+     "derivation": "transform",
+     "expression": "lower(event_type) AS event_type"
+    },
+    {
+     "from": {
+      "kind": "table",
+      "schema": "ingest",
+      "name": "bronze_events"
+     },
+     "column": "event_type",
+     "derivation": "filter",
+     "expression": "(event_type IS NOT NULL)"
+    },
+    {
+     "from": {
+      "kind": "table",
+      "schema": "ingest",
+      "name": "bronze_events"
+     },
+     "column": "user_id",
+     "derivation": "conditional",
+     "expression": "(user_id IS NOT NULL)"
+    }
+   ]
+  },
+  {
+   "name": "page",
+   "type": "STRING",
+   "edges": [
+    {
+     "from": {
+      "kind": "table",
+      "schema": "ingest",
+      "name": "bronze_events"
+     },
+     "column": "page",
+     "derivation": "identity"
+    },
+    {
+     "from": {
+      "kind": "table",
+      "schema": "ingest",
+      "name": "bronze_events"
+     },
+     "column": "event_type",
+     "derivation": "filter",
+     "expression": "(event_type IS NOT NULL)"
+    },
+    {
+     "from": {
+      "kind": "table",
+      "schema": "ingest",
+      "name": "bronze_events"
+     },
+     "column": "user_id",
+     "derivation": "conditional",
+     "expression": "(user_id IS NOT NULL)"
+    }
+   ]
+  },
+  {
+   "name": "ts",
+   "type": "TIMESTAMP",
+   "edges": [
+    {
+     "from": {
+      "kind": "table",
+      "schema": "ingest",
+      "name": "bronze_events"
+     },
+     "column": "ts",
+     "derivation": "identity"
+    },
+    {
+     "from": {
+      "kind": "table",
+      "schema": "ingest",
+      "name": "bronze_events"
+     },
+     "column": "event_type",
+     "derivation": "filter",
+     "expression": "(event_type IS NOT NULL)"
+    },
+    {
+     "from": {
+      "kind": "table",
+      "schema": "ingest",
+      "name": "bronze_events"
+     },
+     "column": "user_id",
+     "derivation": "conditional",
+     "expression": "(user_id IS NOT NULL)"
+    }
+   ]
+  },
+  {
+   "name": "seq",
+   "type": "BIGINT",
+   "edges": [
+    {
+     "from": {
+      "kind": "table",
+      "schema": "ingest",
+      "name": "bronze_events"
+     },
+     "column": "seq",
+     "derivation": "identity"
+    },
+    {
+     "from": {
+      "kind": "table",
+      "schema": "ingest",
+      "name": "bronze_events"
+     },
+     "column": "event_type",
+     "derivation": "filter",
+     "expression": "(event_type IS NOT NULL)"
+    },
+    {
+     "from": {
+      "kind": "table",
+      "schema": "ingest",
+      "name": "bronze_events"
+     },
+     "column": "user_id",
+     "derivation": "conditional",
+     "expression": "(user_id IS NOT NULL)"
+    }
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "op": "table",
+   "detail": "streaming_table events_clean",
+   "inputs": [
+    1
+   ],
+   "columns": [
+    "event_id",
+    "user_id",
+    "event_type",
+    "page",
+    "ts",
+    "seq"
+   ]
+  },
+  {
+   "op": "filter",
+   "detail": "(event_type IS NOT NULL)",
+   "inputs": [
+    2
+   ],
+   "columns": [
+    "event_id",
+    "user_id",
+    "event_type",
+    "page",
+    "ts",
+    "seq"
+   ]
+  },
+  {
+   "op": "scan",
+   "detail": "table ingest.bronze_events",
+   "columns": [
+    "event_id",
+    "user_id",
+    "event_type",
+    "page",
+    "ts",
+    "seq",
+    "src_file"
+   ],
+   "reads": {
+    "kind": "table",
+    "schema": "ingest",
+    "name": "bronze_events"
+   }
+  }
+ ]
+}

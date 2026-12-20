@@ -1,5 +1,5 @@
 // #/compute — one snapshot of the machine running this server.
-import { h, fmtBytes, fmtDur, fmtInt, fmtTime, toMs } from '../util.js';
+import { h, fmtBytes, fmtDur, fmtInt, fmtTime, toMs, pipelineHref } from '../util.js';
 import * as api from '../api.js';
 import { card, kpi, table, eyebrow } from '../components.js';
 import { liveReloader } from './live.js';
@@ -77,7 +77,7 @@ function pools(list) {
     { label: 'Memory per source', num: true, render: (pool) => pool.memory_bound || h('span', { class: 'muted' }, 'automatic') },
     { label: 'Running', num: true, render: (pool) => `${pool.running} / ${pool.max_concurrent_updates || 'no limit'}` },
     { label: 'Pipelines', render: (pool) => pool.pipelines.length
-      ? pool.pipelines.flatMap((name, index) => [index ? ', ' : '', h('a', { href: '#/pipeline/' + encodeURIComponent(name) + '/settings' }, name)])
+      ? pool.pipelines.flatMap((name, index) => [index ? ', ' : '', h('a', { href: pipelineHref(name, 'settings') }, name)])
       : h('span', { class: 'muted' }, 'none') },
   ];
   return card('Compute pools', table(cols, list, { records: true, empty: 'No pools.' }), { flush: true,

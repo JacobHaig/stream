@@ -1,14 +1,13 @@
 // App shell: hash router, sidebar, top bar, theme, live status.
 // Pages are modules exporting mount(ctx) → {el, onLive?(ev), destroy?()}.
 
-import { h, s, clear, debounce, stateClass } from './util.js';
+import { h, s, clear, debounce, stateClass, pipelineHref, PIPELINE_TABS } from './util.js';
 import * as api from './api.js';
 import { hideTip } from './charts.js';
 import { pageError, levelIcon, LEVEL_LABEL } from './components.js';
 import * as overviewPage from './pages/overview.js';
 import * as pipelinesPage from './pages/pipelines.js';
 import * as pipelinePage from './pages/pipeline.js';
-import * as settingsPage from './pages/settings.js';
 import * as updatePage from './pages/update.js';
 import * as tablePage from './pages/table.js';
 import * as catalogPage from './pages/catalog.js';
@@ -45,24 +44,26 @@ const NAV = [
 // ones first, then the rest by name order. "All pipelines" opens the list.
 const NAV_PIPELINES = 10;
 
+// ROUTES maps each address to its page. Every page below a pipeline has the
+// pipeline in its path (#/pipelines/{p}/tables/{t}), and the pipeline page's
+// tab is the last part of its path. Each route has a name, which the content
+// holder carries as data-page.
+const TAB_PART = PIPELINE_TABS.slice(1).join('|');
 const ROUTES = [
-  [/^\/?$/, () => ({ page: overviewPage, nav: 'overview' })],
-  [/^\/pipelines$/, () => ({ page: pipelinesPage, nav: 'pipelines' })],
-  [/^\/pipeline\/([^/]+)$/, (m) => ({ page: pipelinePage, nav: 'pipelines', args: { pipeline: m[1] } })],
-  [/^\/pipeline\/([^/]+)\/settings$/, (m) => ({ page: settingsPage, nav: 'pipelines', args: { pipeline: m[1] } })],
-  [/^\/update\/([^/]+)\/([^/]+)$/, (m) => ({ page: updatePage, nav: 'pipelines', args: { pipeline: m[1], id: m[2] } })],
-  [/^\/update\/([^/]+)$/, (m) => ({ page: updatePage, nav: 'pipelines', args: { id: m[1] } })],
-  [/^\/table\/([^/]+)\/([^/]+)$/, (m) => ({ page: tablePage, nav: 'pipelines', args: { pipeline: m[1], table: m[2] } })],
-  [/^\/table\/([^/]+)$/, (m) => ({ page: tablePage, nav: 'pipelines', args: { table: m[1] } })],
-  [/^\/catalog$/, () => ({ page: catalogPage, nav: 'catalog' })],
-  [/^\/catalog\/([^/]+)\/([^/]+)\/([^/]+)$/, (m) => ({ page: catalogTablePage, nav: 'catalog', args: { catalog: m[1], schema: m[2], table: m[3] } })],
-  [/^\/compute$/, () => ({ page: computePage, nav: 'compute' })],
-  [/^\/updates$/, () => ({ page: updatesPage, nav: 'updates' })],
-  [/^\/metrics$/, () => ({ page: metricsPage, nav: 'metrics' })],
-  [/^\/events$/, () => ({ page: eventsPage, nav: 'events' })],
-  [/^\/editor$/, () => ({ page: editorIndexPage, nav: 'editor' })],
-  [/^\/editor\/([^/]+)$/, (m) => ({ page: editorPage, nav: 'editor', args: { pipeline: m[1] } })],
-  [/^\/styleguide$/, () => ({ page: styleguidePage, nav: 'styleguide' })],
+  [/^\/?$/, () => ({ name: 'overview', page: overviewPage, nav: 'overview' })],
+  [/^\/pipelines$/, () => ({ name: 'pipelines', page: pipelinesPage, nav: 'pipelines' })],
+  [new RegExp(`^/pipelines/([^/]+)(?:/(${TAB_PART}))?$`), (m) => ({ name: 'pipeline', page: pipelinePage, nav: 'pipelines', args: { pipeline: m[1], tab: m[2] || PIPELINE_TABS[0] } })],
+  [/^\/pipelines\/([^/]+)\/updates\/([^/]+)$/, (m) => ({ name: 'update', page: updatePage, nav: 'pipelines', args: { pipeline: m[1], id: m[2] } })],
+  [/^\/pipelines\/([^/]+)\/tables\/([^/]+)$/, (m) => ({ name: 'table', page: tablePage, nav: 'pipelines', args: { pipeline: m[1], table: m[2] } })],
+  [/^\/catalog$/, () => ({ name: 'catalog', page: catalogPage, nav: 'catalog' })],
+  [/^\/catalog\/([^/]+)\/([^/]+)\/([^/]+)$/, (m) => ({ name: 'catalog-table', page: catalogTablePage, nav: 'catalog', args: { catalog: m[1], schema: m[2], table: m[3] } })],
+  [/^\/compute$/, () => ({ name: 'compute', page: computePage, nav: 'compute' })],
+  [/^\/updates$/, () => ({ name: 'updates', page: updatesPage, nav: 'updates' })],
+  [/^\/metrics$/, () => ({ name: 'metrics', page: metricsPage, nav: 'metrics' })],
+  [/^\/events$/, () => ({ name: 'events', page: eventsPage, nav: 'events' })],
+  [/^\/editor$/, () => ({ name: 'editor-index', page: editorIndexPage, nav: 'editor' })],
+  [/^\/editor\/([^/]+)$/, (m) => ({ name: 'editor', page: editorPage, nav: 'editor', args: { pipeline: m[1] } })],
+  [/^\/styleguide$/, () => ({ name: 'styleguide', page: styleguidePage, nav: 'styleguide' })],
 ];
 
 let current = null; // {page, inst, route}
@@ -126,10 +127,26 @@ const ctx = {
   },
 };
 
+// sameObject reports whether two routes show the same object: the same
+// page for the same arguments, apart from the pipeline page's tab.
+function sameObject(first, second) {
+  if (!first || !second || first.page !== second.page) return false;
+  const { tab: firstTab, ...firstArgs } = first.args || {};
+  const { tab: secondTab, ...secondArgs } = second.args || {};
+  return JSON.stringify(firstArgs) === JSON.stringify(secondArgs);
+}
+
 async function route() {
   if (locked) return; // the token form is up: no page renders behind it
   hideTip();
   const r = parse();
+  // A new tab or query on the same object goes to the mounted page, which
+  // keeps its data, its scroll and the focus. The back button works the same.
+  if (current?.inst?.navigate && sameObject(current.route, r) && current.inst.navigate({ args: r.args || {}, query: r.query })) {
+    current.route = r;
+    content.firstElementChild?.setAttribute('data-route', r.path);
+    return;
+  }
   if (current && current.inst && current.inst.destroy) current.inst.destroy();
   current = null;
   for (const link of document.querySelectorAll('.sidebar a[data-id]')) {
@@ -141,10 +158,12 @@ async function route() {
   clear(content);
   if (!r) {
     ctx.setCrumbs([{ label: 'Not found' }]);
-    content.append(h('div', { class: 'empty-state' }, h('h3', null, 'Page not found'), h('p', null, h('a', { href: '#/' }, 'Go to the Overview'))));
+    content.append(h('div', { class: 'empty-state', 'data-page': 'not-found' }, h('h3', null, 'Page not found'),
+      h('p', null, 'Nothing is at this address. The address of a pipeline, a table or an update starts with #/pipelines/.'),
+      h('p', null, h('a', { href: '#/' }, 'Go to the Overview'))));
     return;
   }
-  const holder = h('div');
+  const holder = h('div', { 'data-page': r.name, 'data-route': r.path });
   content.append(holder);
   holder.append(h('div', { class: 'loading' }, 'Loading…'));
   const token = {};
@@ -268,7 +287,7 @@ async function refreshSidebar() {
     if (links.length !== shown.length || links.some((link, index) => link.dataset.p !== shown[index].name) || !!nav.querySelector('.pl-more') !== shown.length < pipelines.length) {
       clear(nav);
       for (const { name } of shown) {
-        nav.append(h('a', { class: 'pl', href: '#/pipeline/' + encodeURIComponent(name), 'data-p': name },
+        nav.append(h('a', { class: 'pl', href: pipelineHref(name), 'data-p': name },
           h('span', { class: 'dot' }), h('span', { class: 'pl-name' }, name)));
       }
       if (shown.length < pipelines.length) nav.append(h('a', { class: 'pl pl-more', href: '#/pipelines' }, h('span', { class: 'pl-name' }, 'All pipelines')));

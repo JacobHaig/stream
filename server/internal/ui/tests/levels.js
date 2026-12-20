@@ -30,10 +30,10 @@ function until(ready, what) {
 const ROUTES = [
   { route: '#/', level: 'workspace', words: ['shop'], crumbs: [':Overview'] },
   { route: '#/pipelines', level: 'workspace', crumbs: [':Pipelines'], card: 'Pipeline dependencies' },
-  { route: '#/pipeline/ingest', level: 'pipeline', crumbs: [':Pipelines', 'pipeline:ingest'], card: 'Tables in ingest', title: 'ingest · Pipeline' },
-  { route: '#/table/ingest/bronze_events', level: 'table', words: ['Streaming table', 'in pipeline', 'ingest'],
+  { route: '#/pipelines/ingest', level: 'pipeline', crumbs: [':Pipelines', 'pipeline:ingest'], card: 'Tables in ingest', title: 'ingest · Pipeline' },
+  { route: '#/pipelines/ingest/tables/bronze_events', level: 'table', words: ['Streaming table', 'in pipeline', 'ingest'],
     crumbs: [':Pipelines', 'pipeline:ingest', 'table:bronze_events'], title: 'bronze_events · Table · ingest · stream' },
-  { route: '#/update/ingest/23', level: 'update', words: ['of pipeline', 'ingest'],
+  { route: '#/pipelines/ingest/updates/23', level: 'update', words: ['of pipeline', 'ingest'],
     crumbs: [':Pipelines', 'pipeline:ingest', 'update:Update #23'], card: 'What update #23 did' },
   { route: '#/catalog', level: 'workspace', crumbs: [':Catalog'] },
   { route: '#/catalog/main/ingest/users', level: 'table', words: ['in catalog'], crumbs: [':Catalog', ':main.ingest', 'table:users'] },
@@ -90,7 +90,7 @@ async function run() {
   }
 
   // A pipeline and a table with the same name must not share a heading.
-  location.hash = '#/table/ingest/bronze_events';
+  location.hash = '#/pipelines/ingest/tables/bronze_events';
   await until(() => content.querySelector('.eyebrow[data-level="table"]'), 'table page');
   check(content.querySelector('.page-head .sub a.level-link, .page-head .eyebrow a.level-link'), 'Table page has no pipeline link with its icon');
 

@@ -254,3 +254,22 @@ export function countUnit(n, unit) {
 // new data: a recompute by difference, and a full refresh.
 export const RECOMPUTE_KINDS = new Set(['recompute', 'full_refresh']);
 export const isRecompute = (d) => !!d && RECOMPUTE_KINDS.has(typeof d === 'string' ? d : d.kind);
+
+// ---- addresses --------------------------------------------------------------------
+
+// The address of each level. Every page below a pipeline has the pipeline in
+// its path, so the address says the level: #/pipelines/{p} is a pipeline,
+// #/pipelines/{p}/tables/{t} a table, #/pipelines/{p}/updates/{id} an update.
+// PIPELINE_TABS are the tabs of the pipeline page; the first is its default
+// and has no part of its own.
+export const PIPELINE_TABS = ['graph', 'updates', 'tables', 'sources', 'settings', 'definition'];
+const part = (text) => encodeURIComponent(String(text));
+export function pipelineHref(pipeline, tab) {
+  return '#/pipelines/' + part(pipeline) + (tab && tab !== PIPELINE_TABS[0] ? '/' + tab : '');
+}
+// tableHref takes the table page's query, such as { tab: 'schema', column: 'amount' }.
+export function tableHref(pipeline, table, query) {
+  const search = new URLSearchParams(Object.entries(query || {}).filter(([, value]) => value != null && value !== '')).toString();
+  return pipelineHref(pipeline) + '/tables/' + part(table) + (search ? '?' + search : '');
+}
+export function updateHref(pipeline, id) { return pipelineHref(pipeline) + '/updates/' + part(id); }

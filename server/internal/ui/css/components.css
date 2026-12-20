@@ -386,16 +386,16 @@ table.tbl { width: 100%; min-width: max-content; border-collapse: separate; bord
 /* ---- tabs ------------------------------------------------------------------- */
 
 .tabs { display: flex; gap: var(--space-1); border-bottom: 1px solid var(--border); margin-bottom: var(--space-6); overflow-x: auto; }
-.tabs button {
-  border: 0; background: none; padding: var(--space-4) var(--space-5); cursor: pointer;
+.tabs button, .tabs a {
+  border: 0; background: none; padding: var(--space-4) var(--space-5); cursor: pointer; text-decoration: none;
   color: var(--text-muted); font-weight: var(--weight-medium); font-size: var(--text-base);
   border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap;
 }
-.tabs button:focus-visible, .seg button:focus-visible, .tbl tr:focus-visible {
+.tabs button:focus-visible, .tabs a:focus-visible, .seg button:focus-visible, .tbl tr:focus-visible {
   outline-offset: calc(-1 * var(--focus-ring-width));
 }
-.tabs button:hover { color: var(--text-primary); }
-.tabs button.on { color: var(--accent); border-bottom-color: var(--accent-solid); font-weight: var(--weight-semibold); }
+.tabs button:hover, .tabs a:hover { color: var(--text-primary); }
+.tabs button.on, .tabs a.on { color: var(--accent); border-bottom-color: var(--accent-solid); font-weight: var(--weight-semibold); }
 .count {
   font-size: var(--text-xs); color: var(--text-muted); background: var(--surface-raised);
   border: 1px solid var(--border); border-radius: var(--radius-pill); padding: 0 var(--space-3); margin-left: var(--space-3);

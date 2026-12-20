@@ -49,7 +49,7 @@ async function index() {
   const blocked = find('#ed-index-blocked');
   assert(!blocked.closest('.card').hidden, 'Show the pipelines it cannot open');
   assert(blocked.textContent.includes('built in Go') && blocked.textContent.includes('cannot draw this SQL'), 'Give each reason');
-  assert(blocked.querySelector('a[href="#/pipeline/golang"]'), 'Link a pipeline it cannot open to its page');
+  assert(blocked.querySelector('a[href="#/pipelines/golang"]'), 'Link a pipeline it cannot open to its page');
   // No run state: no state badge or dot, no trigger, no last update.
   assert(!main.querySelector('.badge, .dot, .state, [class*="state-"]'), 'Show no state badge or dot');
   for (const word of ['Running', 'Failed', 'Idle', 'Paused', 'Queued', 'Live', 'trigger', 'Last update', 'update #']) {
@@ -63,7 +63,7 @@ async function cannotOpen() {
   main.replaceChildren(page.el);
   assert(!main.querySelector('.ed-canvas'), 'Open no canvas for a pipeline the editor cannot open');
   assert(find('[role="alert"]').textContent.includes('built in Go'), 'Say why the editor cannot open it');
-  assert(main.querySelector('a[href="#/pipeline/golang"]'), 'Link to the pipeline page');
+  assert(main.querySelector('a[href="#/pipelines/golang"]'), 'Link to the pipeline page');
   assert(find('.ed-mark'), 'Mark the page as the editor');
   page.destroy?.();
 }

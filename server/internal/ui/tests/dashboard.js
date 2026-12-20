@@ -86,12 +86,12 @@ async function run() {
     check(document.activeElement === search, 'Filter lost focus');
   });
   await measure('versions', async () => {
-    location.hash = '#/table/ingest/bronze_events?tab=history';
+    location.hash = '#/pipelines/ingest/tables/bronze_events?tab=history';
     await until(() => content.querySelector('tbody tr b')?.textContent === 'v100');
     check(count('tbody tr') === 100, 'Missing history');
   });
   await measure('run', async () => {
-    location.hash = '#/update/ingest/23';
+    location.hash = '#/pipelines/ingest/updates/23';
     await until(() => count('[aria-label^="Show flow details"]') && count('tbody tr') >= 100);
     check(count('.dag .nodes > g') === 5, 'Missing flow graph');
   });
@@ -141,7 +141,7 @@ async function run() {
   }
   detail.graph = wide;
   await measure('pipeline100', async () => {
-    location.hash = '#/pipeline/ingest';
+    location.hash = '#/pipelines/ingest';
     await until(() => count('.dag .nodes > g') >= 100 + graphNodes.length);
   });
   const frames = count('.dag .frames > g');

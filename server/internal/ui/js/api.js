@@ -246,7 +246,7 @@ export async function updates(name, { before, limit = 50 } = {}) {
   if (before) q.set('before', before);
   const d = await get(`/api/pipelines/${enc(name)}/updates?${q}`, { maxAge: 1500 });
   const list = Array.isArray(d) ? d : d.updates || [];
-  return { updates: list.map(normUpdate), next_before: d.next_before };
+  return { updates: list.map(normUpdate), before: d.before || null };
 }
 
 export async function update(name, id) {
@@ -300,6 +300,14 @@ export async function table(p, t) {
 export async function preview(p, t, limit = 100) {
   return get(`/api/tables/${enc(p)}/${enc(t)}/preview?limit=${limit}`);
 }
+
+// ---- lineage ---------------------------------------------------------------
+// Column lineage of one table: its columns with their direct inputs, and
+// for one column the trace back to the sources and the columns it feeds.
+
+export const lineageTable = (p, t) => get(`/api/lineage/${enc(p)}/${enc(t)}`, { maxAge: 5000 });
+export const lineageTrace = (p, t, column) => get(`/api/lineage/${enc(p)}/${enc(t)}/trace?column=${enc(column)}`, { maxAge: 5000 });
+export const lineageImpact = (p, t, column) => get(`/api/lineage/${enc(p)}/${enc(t)}/impact?column=${enc(column)}`, { maxAge: 5000 });
 
 // ---- catalog ---------------------------------------------------------------
 // catalog.schema.table over the lake. Every field is optional on the wire, so
@@ -361,10 +369,15 @@ export async function catalogPreview(c, s, t, limit = 100) {
 }
 
 // Workloads: the dedicated endpoint, or derived from the pipeline list when
-// the server does not offer one.
-export async function workloads() {
+// the server does not offer one. since and before (times) bound when the
+// finished updates in recent ended; limit caps how many come back.
+export async function workloads({ since, before, limit } = {}) {
+  const query = new URLSearchParams();
+  if (since != null) query.set('since', new Date(toMs(since)).toISOString());
+  if (before != null) query.set('before', typeof before === 'string' ? before : new Date(toMs(before)).toISOString());
+  if (limit) query.set('limit', limit);
   try {
-    return await get('/api/workloads', { maxAge: 1000 });
+    return await get('/api/workloads' + (query.size ? '?' + query : ''), { maxAge: 1000 });
   } catch (e) {
     if (e.status !== 404) throw e;
     const { pipelines: ps } = await pipelines();
@@ -374,6 +387,7 @@ export async function workloads() {
       waiting: ps.filter((p) => p.state === 'waiting').map((p) => ({ pipeline: p.name, reason: p.waiting || '' })),
       scheduled: ps.filter((p) => p.next_check).map((p) => ({ pipeline: p.name, trigger: p.trigger, next_check: p.next_check })),
       recent: ps.map((p) => p.last_update).filter(Boolean),
+      recent_more: false,
     };
   }
 }
