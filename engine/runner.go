@@ -21,6 +21,7 @@ import (
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/storage/s3"
+	"github.com/uhstray-io/stream/table"
 	"github.com/uhstray-io/stream/zset"
 )
 
@@ -186,6 +187,13 @@ type runner struct {
 	proc        *processReader         // runtime/metrics, read once at each end of an epoch
 	procStart   processSample          // the reading at the start of the current epoch
 	maint       *maintainer            // table maintenance, off the commit path; nil when no table is managed
+	// maintTimes keeps when each table was last maintained, and last
+	// dropped its old history, across the maintainers of a run's updates.
+	maintTimes maintenanceTimes
+	// histories is the history each table of historyDef keeps (see
+	// tableHistories), worked out once per definition.
+	histories  map[string]table.History
+	historyDef *pipelineDef
 	// contracts checks the declared data contracts before each epoch
 	// commits. It is nil when no table of the pipeline declares one, so a
 	// pipeline without contracts runs exactly as it did before.
@@ -404,9 +412,7 @@ func (r *runner) finish(ctx context.Context, start time.Time, err error) State {
 // loop is the body of run.
 func (r *runner) loop(ctx context.Context) error {
 	r.setState(StateWaiting)
-	if history := r.tableHistories(); r.managesAnyTable() || len(history) > 0 {
-		r.maint = newMaintainer(ctx, r, history)
-	}
+	r.startMaintainer(ctx)
 	if r.refresh != nil {
 		if err := r.waitRefreshes(ctx); err != nil {
 			return err

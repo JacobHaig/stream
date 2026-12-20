@@ -466,6 +466,9 @@ func (e *Engine) update(ctx context.Context, l *live, lr *liveRunner, opts RunOp
 		}
 		defer r.release()
 		r.setState(StateRunning)
+		// Table maintenance of the update's writes runs beside it, and
+		// finish waits for it.
+		r.startMaintainer(ctx)
 		msg := "update"
 		if opts.FullRefresh {
 			msg = "update with full refresh"

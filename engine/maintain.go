@@ -54,37 +54,64 @@ type maintainer struct {
 	// tables that set one.
 	history map[string]table.History
 
-	lock     sync.Mutex
-	cond     *sync.Cond
-	pending  map[string]string    // table name -> location
-	last     map[string]time.Time // when each table was last maintained
-	lastDrop map[string]time.Time // when each table last dropped its old history
-	busy     bool
-	closed   bool
-	working  bool
+	lock    sync.Mutex
+	cond    *sync.Cond
+	pending map[string]string // table name -> location
+	times   maintenanceTimes
+	busy    bool
+	closed  bool
+	working bool
+}
+
+// maintenanceTimes keeps, for each table, when it was last maintained
+// and when it last dropped its old history. A run keeps one across its
+// updates, so that the intervals hold between updates too.
+type maintenanceTimes struct {
+	last     map[string]time.Time
+	lastDrop map[string]time.Time
 }
 
 func newMaintainer(ctx context.Context, run *runner, history map[string]table.History) *maintainer {
-	maint := &maintainer{run: run, ctx: ctx, history: history, pending: map[string]string{},
-		last: map[string]time.Time{}, lastDrop: map[string]time.Time{}}
+	if run.maintTimes.last == nil {
+		run.maintTimes = maintenanceTimes{last: map[string]time.Time{}, lastDrop: map[string]time.Time{}}
+	}
+	maint := &maintainer{run: run, ctx: ctx, history: history, pending: map[string]string{}, times: run.maintTimes}
 	maint.cond = sync.NewCond(&maint.lock)
 	return maint
 }
 
+// startMaintainer starts the maintainer of a run or an update, when a
+// table of the pipeline is managed or keeps a history of its own. The
+// maintainer before it, if any, was closed by finish.
+func (run *runner) startMaintainer(ctx context.Context) {
+	run.maint = nil
+	if history := run.tableHistories(); run.managesAnyTable() || len(history) > 0 {
+		run.maint = newMaintainer(ctx, run, history)
+	}
+}
+
 // tableHistories returns the history that each table of the pipeline
-// keeps, for the tables whose properties set one.
+// keeps, for the tables whose properties set one. It works it out once
+// per definition.
 func (run *runner) tableHistories() map[string]table.History {
+	if run.historyDef == run.def {
+		return run.histories
+	}
+	run.histories, run.historyDef = nil, run.def
 	shape, err := shapeOf(run.def.p)
 	if err != nil {
 		return nil // the run reports the error itself
 	}
-	out := map[string]table.History{}
 	for _, one := range shape.tables {
-		if !one.history.IsZero() {
-			out[one.name] = one.history
+		if one.history.IsZero() {
+			continue
 		}
+		if run.histories == nil {
+			run.histories = map[string]table.History{}
+		}
+		run.histories[one.name] = one.history
 	}
-	return out
+	return run.histories
 }
 
 // managesAnyTable reports whether a policy is on for any table the
@@ -153,11 +180,11 @@ func (maint *maintainer) work() {
 		// Too soon since the last run: the measurement costs a listing,
 		// so it stays off the path of a pipeline that commits often.
 		policy := maint.policyFor(name)
-		if wait := policy.MinInterval; !policy.Enabled || wait > 0 && time.Since(maint.last[name]) < wait {
+		if wait := policy.MinInterval; !policy.Enabled || wait > 0 && time.Since(maint.times.last[name]) < wait {
 			policy = table.Policy{}
 		}
 		history := maint.history[name]
-		if history.IsZero() || time.Since(maint.lastDrop[name]) < maint.run.e.cfg.historyEvery {
+		if history.IsZero() || time.Since(maint.times.lastDrop[name]) < maint.run.e.cfg.historyEvery {
 			history = table.History{}
 		}
 		if !policy.Enabled && history.IsZero() {
@@ -166,10 +193,10 @@ func (maint *maintainer) work() {
 			continue
 		}
 		if policy.Enabled {
-			maint.last[name] = time.Now()
+			maint.times.last[name] = time.Now()
 		}
 		if !history.IsZero() {
-			maint.lastDrop[name] = time.Now()
+			maint.times.lastDrop[name] = time.Now()
 		}
 		maint.busy = true
 		maint.lock.Unlock()
