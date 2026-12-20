@@ -79,10 +79,14 @@ type settingsStore struct {
 
 	lock  sync.Mutex
 	saved map[string]savedSettings
+	// histories are the settings histories read so far, by pipeline
+	// (settings_history.go); keep is how many versions each keeps.
+	histories map[string]*settingsHistory
+	keep      int
 
 	// fail, when set, is asked before each step of a change ("commit",
-	// "record", "file"): a test injects a failure or a wait there. It is
-	// guarded by lock.
+	// "record", "history", "file"): a test injects a failure or a wait
+	// there. It is guarded by lock.
 	fail func(step string) error
 }
 
@@ -98,7 +102,8 @@ func (store *settingsStore) check(step string) error {
 }
 
 func newSettingsStore(checkpoints string) *settingsStore {
-	return &settingsStore{checkpoints: checkpoints, saved: map[string]savedSettings{}}
+	return &settingsStore{checkpoints: checkpoints, saved: map[string]savedSettings{}, histories: map[string]*settingsHistory{},
+		keep: config.DefaultSettingsVersions}
 }
 
 func settingsKey(pipeline string) string { return config.SettingsDir + "/" + pipeline + ".json" }

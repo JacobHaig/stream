@@ -222,9 +222,13 @@ func configOptions(cfg *config.Config, open storage.Opener) ([]Option, error) {
 		Address(cfg.Server.Address),
 		Token(string(cfg.Server.AuthToken)),
 		MaxUpdates(cfg.History.MaxUpdates),
+		SettingsHistory(cfg.History.SettingsVersions),
 		Retention(cfg.History.Retention),
 		EngineOptions(engine.MemoryLimit(cfg.MemoryLimit)),
 		Logger(logger),
+	}
+	for _, named := range cfg.Server.Tokens {
+		o = append(o, NamedToken(named.Name, string(named.Token)))
 	}
 	if cfg.Server.AllowUnauthenticated {
 		o = append(o, AllowUnauthenticated())

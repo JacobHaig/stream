@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -39,6 +38,10 @@ func (s *Server) routes() *http.ServeMux {
 	api("GET /api/pipelines/{p}/updates", s.handleUpdates)
 	api("GET /api/pipelines/{p}/settings", s.handleSettingsGet)
 	api("GET /api/pipelines/{p}/settings/records/{hash}", s.handleSettingsRecord)
+	api("GET /api/pipelines/{p}/settings/history", s.handleSettingsHistory)
+	api("GET /api/pipelines/{p}/settings/history/{version}", s.handleSettingsVersion)
+	api("GET /api/pipelines/{p}/settings/diff", s.handleSettingsDiff)
+	mux.Handle("POST /api/pipelines/{p}/settings/rollback", s.guard(http.HandlerFunc(s.handleSettingsRollback), true))
 	mux.Handle("PUT /api/pipelines/{p}/settings", s.guard(http.HandlerFunc(s.handleSettingsPut), true))
 	mux.Handle("DELETE /api/pipelines/{p}/settings", s.guard(http.HandlerFunc(s.handleSettingsDelete), true))
 	api("GET /api/pipelines/{p}/updates/{id}", s.handleUpdate)
@@ -110,11 +113,17 @@ func (s *Server) guard(h http.Handler, control bool) http.Handler {
 		if !s.hostOK(w, r) {
 			return
 		}
-		if s.cfg.token != "" && !s.authorized(r) {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="stream"`)
-			writeError(w, http.StatusUnauthorized, "a bearer token is required")
-			return
+		actor := anonymousActor
+		if s.authEnabled() {
+			name, authenticated := s.authenticate(r)
+			if !authenticated {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="stream"`)
+				writeError(w, http.StatusUnauthorized, "a bearer token is required")
+				return
+			}
+			actor = name
 		}
+		r = withActor(r, actor)
 		if control {
 			if s.readOnly(r) {
 				writeError(w, http.StatusForbidden, "control actions are disabled: the server listens on a non-loopback address without a token")
@@ -170,14 +179,6 @@ func uiETags(fsys fs.FS) map[string]string {
 		return nil
 	})
 	return tags
-}
-
-func (s *Server) authorized(r *http.Request) bool {
-	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok && eventStream(r.URL.Path) {
-		tok, ok = r.URL.Query().Get("token"), true
-	}
-	return ok && subtle.ConstantTimeCompare([]byte(strings.TrimSpace(tok)), []byte(s.cfg.token)) == 1
 }
 
 // eventStream reports whether a path is read with EventSource, which
@@ -471,21 +472,22 @@ func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
 	}
 	res := observe.ControlResult{OK: true, Pipeline: name, Action: action}
 	var err error
+	actor := schedule.By(actorOf(r))
 	switch action {
 	case "run":
-		err = s.svc.RunNow(name)
+		err = s.svc.RunNow(name, actor)
 		res.Message = "queued"
 	case "full-refresh":
-		err = s.svc.FullRefresh(name)
+		err = s.svc.FullRefresh(name, actor)
 		res.Message = "full refresh queued for the pipeline and its downstream pipelines"
 	case "pause":
-		err = s.svc.Pause(name)
+		err = s.svc.Pause(name, actor)
 		res.Message = "paused"
 	case "resume":
-		err = s.svc.Resume(name)
+		err = s.svc.Resume(name, actor)
 		res.Message = "resumed"
 	case "cancel":
-		res.UpdateID, err = s.svc.Cancel(name)
+		res.UpdateID, err = s.svc.Cancel(name, actor)
 		res.Message = "canceled"
 	default:
 		writeError(w, http.StatusNotFound, "unknown action "+strconv.Quote(action)+": want run, full-refresh, pause, resume or cancel")
