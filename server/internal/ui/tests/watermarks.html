@@ -1,0 +1,103 @@
+<!doctype html>
+<!-- Serve server/internal/ui and open /tests/watermarks.html. -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Watermark checks</title>
+<link rel="stylesheet" href="../app.css">
+<output id="result">Checking…</output>
+<main class="content"></main>
+<script type="module">
+// The watermarks of a table page (ADR-0041): a table that reads another
+// pipeline's table names that watermark with the pipeline that declares
+// it; a table that declares one shows its committed value and the
+// watermark of each version; a table without any shows no card.
+const find = (selector, root = document) => root.querySelector(selector);
+const findAll = (selector, root = document) => [...root.querySelectorAll(selector)];
+function check(condition, message) { if (!condition) throw Error(message); }
+async function until(ready, what) {
+  const deadline = performance.now() + 5000;
+  while (!ready()) {
+    check(performance.now() < deadline, 'Timed out waiting for ' + (what || ready));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+const base = { schema: [], schema_history: [], operators: [], upstream: [], decisions: [], history: [], tags: [], key: [], stats: { rows: 2, bytes: 10, files: 1, versions: 2 } };
+const details = {
+  '/api/tables/analytics/per_hour': {
+    ...base, pipeline: 'analytics', name: 'per_hour', kind: 'materialized_view', upstream: ['ingest.clicks'], versions: [],
+    watermarks: [{ name: 'ingest.clicks.ts', table: 'clicks', column: 'ts', pipeline: 'ingest', source: 'clicks', time: '2026-12-01T12:20:00Z', version: 7 }],
+  },
+  '/api/tables/ingest/clicks': {
+    ...base, pipeline: 'ingest', name: 'clicks', kind: 'streaming_table',
+    watermark: { column: 'ts', time: '2026-12-01T12:20:00Z', version: 7, pipeline: 'ingest' },
+    watermarks: [{ name: 'clicks.ts', table: 'clicks', column: 'ts', pipeline: 'ingest', time: '2026-12-01T12:20:00Z', version: 7 }],
+    versions: [
+      { version: 7, time: '2026-12-01T12:31:00Z', operation: 'WRITE', rows: 2, rows_added: 1, rows_removed: 0, files: 1, bytes: 5, data_change: true, watermark: '2026-12-01T12:20:00Z' },
+      { version: 6, time: '2026-12-01T10:31:00Z', operation: 'CHECKPOINT', rows: 1, rows_added: 0, rows_removed: 0, files: 0, bytes: 0, data_change: false },
+    ],
+  },
+  '/api/tables/ingest/plain': { ...base, pipeline: 'ingest', name: 'plain', kind: 'streaming_table', versions: [], watermarks: [] },
+};
+
+async function run() {
+  window.EventSource = class extends EventTarget { close() {} };
+  const realFetch = window.fetch;
+  window.fetch = async (url, init = {}) => {
+    const [path] = String(url).split('?');
+    if (!path.startsWith('/api/')) return realFetch(url, init);
+    if (details[path]) return Response.json(details[path]);
+    if (path.endsWith('/tags')) return Response.json([]);
+    return Response.json({ error: 'not found' }, { status: 404 });
+  };
+  const { mount } = await import('../js/pages/table.js');
+  const open = async (pipeline, table, tab) => {
+    const page = await mount({ args: { pipeline, table }, query: new URLSearchParams('tab=' + tab), setCrumbs() {}, setQuery() {} });
+    find('main').replaceChildren(page.el);
+    return page;
+  };
+  const cardOf = (title) => findAll('.card').find((card) => find('h2', card)?.textContent === title);
+
+  // A table that reads another pipeline's table names its watermark, the
+  // pipeline that declares it, and its value.
+  let page = await open('analytics', 'per_hour', 'overview');
+  await until(() => cardOf('Lineage'), 'the overview');
+  const marks = cardOf('Watermarks');
+  check(marks, 'per_hour shows a Watermarks card');
+  const row = find('tbody tr', marks);
+  check(row.cells[0].textContent === 'ingest.clicks.ts', 'the watermark is named with its pipeline: ' + row.cells[0].textContent);
+  check(row.cells[1].textContent.includes('pipeline ingest') && row.cells[1].textContent.includes('clicks'), 'it says where it is declared: ' + row.cells[1].textContent);
+  check(find('a[href="#/pipelines/ingest"]', row), 'the declaring pipeline is a link');
+  check(row.cells[2].textContent !== 'none yet' && row.cells[2].querySelector('[title="2026-12-01T12:20:00Z"]'), 'it shows the value');
+  check(row.cells[3].textContent === 'v7', 'it names the version: ' + row.cells[3].textContent);
+  check(!find('.watermark-own', marks), 'per_hour commits no watermark of its own');
+  page.destroy();
+
+  // A table that declares one shows the value it commits, and each
+  // version shows the watermark it records.
+  page = await open('ingest', 'clicks', 'overview');
+  await until(() => cardOf('Watermarks'), 'the clicks watermarks');
+  const own = find('.watermark-own', cardOf('Watermarks'));
+  check(own && own.textContent.includes('ts') && own.textContent.includes('v7'), 'clicks says what it commits: ' + own?.textContent);
+  check(find('tbody tr', cardOf('Watermarks')).cells[1].textContent === 'this table', 'its own watermark is declared on this table');
+  page.destroy();
+  page = await open('ingest', 'clicks', 'versions');
+  await until(() => cardOf('Versions'), 'the versions');
+  const headers = findAll('th', cardOf('Versions')).map((cell) => cell.textContent);
+  const column = headers.indexOf('Watermark');
+  check(column >= 0, 'the versions have a Watermark column: ' + headers);
+  const versions = findAll('tbody tr', cardOf('Versions'));
+  check(versions[0].cells[column].querySelector('[title="2026-12-01T12:20:00Z"]'), 'v7 shows its watermark');
+  check(versions[1].cells[column].textContent === '—', 'a checkpoint records none');
+  page.destroy();
+
+  // A table without a watermark has no card.
+  page = await open('ingest', 'plain', 'overview');
+  await until(() => cardOf('Lineage'), 'the plain overview');
+  check(!cardOf('Watermarks'), 'a table without watermarks shows no card');
+  page.destroy();
+}
+
+run().then(() => { find('#result').textContent = 'Passed'; })
+  .catch((error) => { find('#result').textContent = error.message; throw error; });
+</script>
