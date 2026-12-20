@@ -109,6 +109,7 @@ func (cfg *Config) resolve(dir, file string, allowEmpty bool) error {
 	if cfg.Secrets.File != "" && !filepath.IsAbs(cfg.Secrets.File) {
 		cfg.Secrets.File = filepath.Join(root, cfg.Secrets.File)
 	}
+	cfg.resolveNotifications(root)
 
 	if cfg.discover {
 		if err := cfg.discoverPipelines(allowEmpty); err != nil {

@@ -1,18 +1,16 @@
 package schedule
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/uhstray-io/stream/engine"
 	"github.com/uhstray-io/stream/freshness"
+	"github.com/uhstray-io/stream/notify"
 	"github.com/uhstray-io/stream/observe"
 )
 
@@ -459,7 +457,7 @@ func (checker *freshChecker) report(ctx context.Context, table *freshTable, chan
 	service.rec.ServiceEvent(table.pipeline.name, change.Event(), change.Level.Severity(), message)
 	service.cfg.log.Log(ctx, levelOfChange(change.Level), "schedule: "+change.Event(),
 		"pipeline", table.pipeline.name, "table", table.name, "age", change.Age, "cause", change.Cause)
-	checker.notify(ctx, table, change)
+	checker.notify(table, change, message)
 }
 
 // levelOfChange is the log level a freshness change is written at.
@@ -471,17 +469,6 @@ func levelOfChange(level freshness.Level) slog.Level {
 		return slog.LevelWarn
 	}
 	return slog.LevelInfo
-}
-
-// webhookClient is the HTTP client the freshness webhook uses. It is built
-// once, so that several deliveries share its connections.
-func (service *Service) webhookClient() *http.Client {
-	service.mu.Lock()
-	defer service.mu.Unlock()
-	if service.hooks == nil {
-		service.hooks = &http.Client{Timeout: service.cfg.webhookTimeout}
-	}
-	return service.hooks
 }
 
 func levelText(level freshness.Level) string {
@@ -542,54 +529,19 @@ func (checker *freshChecker) publish(table *freshTable) {
 	}
 }
 
-// freshnessPayload is the JSON a webhook receives, one per level change.
-type freshnessPayload struct {
-	Pipeline   string    `json:"pipeline"`
-	Table      string    `json:"table"`
-	Level      string    `json:"level"`
-	Previous   string    `json:"previous"`
-	Measure    string    `json:"measure"`
-	AgeSeconds float64   `json:"age_seconds"`
-	BoundSecs  float64   `json:"bound_seconds"`
-	Cause      string    `json:"cause,omitempty"`
-	Seen       time.Time `json:"at"`
-}
-
-// notify posts one payload per level change to the configured webhook.
-// Delivery is best effort: a webhook that is slow or down is logged and
-// does not hold the checker up for more than its timeout, and it never
-// changes what a pipeline commits.
-func (checker *freshChecker) notify(ctx context.Context, table *freshTable, change freshness.Change) {
-	service := checker.service
-	if service.cfg.webhook == "" {
-		return
+// notify sends the notice of a level change: freshness_warn,
+// freshness_breach or freshness_recovered.
+func (checker *freshChecker) notify(table *freshTable, change freshness.Change, message string) {
+	details := map[string]any{"measure": string(table.declaration.Of()), "age_seconds": change.Age.Seconds(),
+		"previous": string(change.Previous)}
+	if change.Level != freshness.Fresh {
+		details["bound_seconds"] = boundOf(table.declaration, change.Level).Seconds()
 	}
-	payload := freshnessPayload{
-		Pipeline: table.pipeline.name, Table: table.name, Level: string(change.Level), Previous: string(change.Previous),
-		Measure: string(table.declaration.Of()), AgeSeconds: change.Age.Seconds(),
-		BoundSecs: boundOf(table.declaration, change.Level).Seconds(), Cause: change.Cause, Seen: change.Seen.UTC(),
+	if change.Cause != "" {
+		details["cause"] = change.Cause
 	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return
-	}
-	post, cancel := context.WithTimeout(context.WithoutCancel(ctx), service.cfg.webhookTimeout)
-	defer cancel()
-	request, err := http.NewRequestWithContext(post, http.MethodPost, service.cfg.webhook, bytes.NewReader(body))
-	if err != nil {
-		service.cfg.log.Warn("schedule: freshness webhook", "error", err)
-		return
-	}
-	request.Header.Set("Content-Type", "application/json")
-	response, err := service.webhookClient().Do(request)
-	if err != nil {
-		service.cfg.log.Warn("schedule: freshness webhook", "url", service.cfg.webhook, "error", err)
-		return
-	}
-	response.Body.Close()
-	if response.StatusCode >= 300 {
-		service.cfg.log.Warn("schedule: freshness webhook", "url", service.cfg.webhook, "status", response.Status)
-	}
+	checker.service.cfg.notifier.Send(notify.Notice{Event: change.Event(), Level: change.Level.Severity(),
+		Pipeline: table.pipeline.name, Table: table.name, Message: message, Time: change.Seen, Details: details})
 }
 
 // Freshness returns the freshness of every declared table of a pipeline.

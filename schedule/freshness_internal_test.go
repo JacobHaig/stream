@@ -19,6 +19,7 @@ import (
 	stream "github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/engine"
 	"github.com/uhstray-io/stream/freshness"
+	"github.com/uhstray-io/stream/notify"
 	"github.com/uhstray-io/stream/observe"
 )
 
@@ -677,9 +678,9 @@ func TestAddRejectsABadDeclaration(t *testing.T) {
 // breach lasts.
 func TestWebhookGetsOnePayloadPerLevelChange(t *testing.T) {
 	var guard sync.Mutex
-	var got []freshnessPayload
+	var got []notify.Payload
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		var payload freshnessPayload
+		var payload notify.Payload
 		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
 			t.Errorf("webhook body: %v", err)
 		}
@@ -688,10 +689,15 @@ func TestWebhookGetsOnePayloadPerLevelChange(t *testing.T) {
 		guard.Unlock()
 	}))
 	defer server.Close()
+	notifier, err := notify.New("shop", []notify.Target{{Name: "ops", URL: server.URL}},
+		[]notify.Rule{{Events: []string{notify.FreshnessWarn, notify.FreshnessBreach, notify.FreshnessRecovered}, Targets: []string{"ops"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	lake := newFreshLake(t)
 	lake.drop(t)
-	fixture := newFreshFixture(t, lake, bound(), FreshnessWebhook(server.URL))
+	fixture := newFreshFixture(t, lake, bound(), Notifications(notifier))
 	fixture.check()
 	fixture.clock.Add(3 * time.Minute)
 	fixture.check()
@@ -704,19 +710,24 @@ func TestWebhookGetsOnePayloadPerLevelChange(t *testing.T) {
 	readTheLanding(t, lake)
 	fixture.clock.Add(time.Minute)
 	fixture.check()
+	if err := notifier.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 
 	guard.Lock()
 	defer guard.Unlock()
 	if len(got) != 3 {
 		t.Fatalf("want one payload per level change, got %d: %+v", len(got), got)
 	}
-	want := []string{"warn", "breach", "ok"}
-	for i, level := range want {
-		if got[i].Level != level || got[i].Pipeline != "ingest" || got[i].Table != "views" {
-			t.Fatalf("payload %d = %+v, want level %q", i, got[i], level)
+	want := []string{notify.FreshnessWarn, notify.FreshnessBreach, notify.FreshnessRecovered}
+	for i, event := range want {
+		if got[i].Event != event || got[i].Pipeline != "ingest" || got[i].Table != "views" {
+			t.Fatalf("payload %d = %+v, want event %q", i, got[i], event)
 		}
 	}
-	if got[1].BoundSecs != 300 || got[1].Measure != "backlog_age" || got[1].Cause == "" {
-		t.Fatalf("the breach payload must carry the bound, the measure and the cause: %+v", got[1])
+	breach := got[1]
+	if breach.Level != "error" || breach.Details["bound_seconds"] != float64(300) || breach.Details["measure"] != "backlog_age" ||
+		breach.Details["cause"] == nil || breach.Details["previous"] != "warn" {
+		t.Fatalf("the breach payload must carry the bound, the measure and the cause: %+v", breach)
 	}
 }

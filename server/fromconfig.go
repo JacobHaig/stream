@@ -100,8 +100,15 @@ func FromConfig(cfg *config.Config, opts ...Option) (*Server, error) {
 	for _, pool := range cfg.Pools() {
 		pools = append(pools, schedule.ComputePool(pool.Name, pool.MaxConcurrentUpdates))
 	}
+	for _, spec := range probe.pipelines {
+		names = append(names, spec.p.Name())
+	}
+	targets, rules, err := notificationsOf(cfg, names)
+	if err != nil {
+		return nil, err
+	}
 	o = append(o, Project(cfg.Dir), ServiceOptions(append(pools, schedule.ValidateFreshnessOnReplace())...),
-		withSettings(store))
+		withSettings(store), Notifications(targets, rules))
 	srv := New(append(o, opts...)...)
 	srv.cfg.engineLimit = cfg.MemoryLimit
 	srv.skipped = skipped
@@ -248,11 +255,7 @@ func configOptions(cfg *config.Config, open storage.Opener) ([]Option, error) {
 	if open != nil {
 		o = append(o, Opener(open))
 	}
-	freshOpts := []schedule.Option{schedule.FreshnessCheck(cfg.Freshness.Check)}
-	if cfg.Freshness.Webhook != "" {
-		freshOpts = append(freshOpts, schedule.FreshnessWebhook(cfg.Freshness.Webhook))
-	}
-	o = append(o, ServiceOptions(freshOpts...))
+	o = append(o, ServiceOptions(schedule.FreshnessCheck(cfg.Freshness.Check)))
 	return o, nil
 }
 

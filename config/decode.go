@@ -275,17 +275,15 @@ func (d *decoder) config(n *node, c *Config) {
 						d.errorf(value, "freshness.check must be more than 0")
 					}
 				case "webhook":
-					if d.str(value, "freshness.webhook", &c.Freshness.Webhook); c.Freshness.Webhook != "" {
-						if link, err := url.Parse(c.Freshness.Webhook); err != nil || link.Scheme != "http" && link.Scheme != "https" {
-							d.errorf(value, "freshness.webhook %q must be an http:// or https:// URL", c.Freshness.Webhook)
-						}
-					}
+					d.errorf(value, "freshness.webhook is replaced by notifications: add a target and a rule on freshness_warn, freshness_breach and freshness_recovered")
 				}
 			})
 		case "secrets":
 			d.mapping(v, "secrets", secretsKeys, func(key string, value *node) {
 				d.str(value, "secrets.file", &c.Secrets.File)
 			})
+		case "notifications":
+			d.notifications(v, &c.Notifications)
 		case "compute":
 			d.computePools(v, c)
 		case "pipelines":
@@ -740,7 +738,7 @@ func (d *decoder) settings(n *node, what string, s *Settings) {
 // JSON Schema of the file (StreamSchema) against them.
 var (
 	configKeys = []string{"name", "storage", "checkpoints", "memory_limit", "s3", "server", "history", "log",
-		"freshness", "secrets", "compute", "defaults", "pipelines"}
+		"freshness", "secrets", "notifications", "compute", "defaults", "pipelines"}
 	s3Keys               = []string{"endpoint", "region", "path_style", "access_key_id", "secret_access_key", "session_token"}
 	serverKeys           = []string{"address", "dashboard", "metrics", "auth_token", "tokens", "allow_unauthenticated"}
 	historyKeys          = []string{"max_updates", "retention", "settings_versions"}

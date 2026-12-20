@@ -44,6 +44,7 @@ import (
 	"github.com/uhstray-io/stream/internal/catalog"
 	"github.com/uhstray-io/stream/internal/secrets"
 	"github.com/uhstray-io/stream/internal/sqlproject"
+	"github.com/uhstray-io/stream/notify"
 	"github.com/uhstray-io/stream/observe"
 	"github.com/uhstray-io/stream/schedule"
 	"github.com/uhstray-io/stream/storage"
@@ -61,10 +62,12 @@ type Server struct {
 	rec     *observe.Recorder
 	met     *observe.Metrics
 	sampler *observe.Sampler
-	taps    *engine.Taps
-	mux     *http.ServeMux
-	handler http.Handler // mux, with the Opener option in each request
-	addErrs []error
+	// notifier posts notices to the webhooks; nil without any.
+	notifier *notify.Notifier
+	taps     *engine.Taps
+	mux      *http.ServeMux
+	handler  http.Handler // mux, with the Opener option in each request
+	addErrs  []error
 
 	editor editorHub
 
@@ -147,6 +150,9 @@ type serverConfig struct {
 	// secrets resolve the {{secret:name}} references of the SQL, and mask
 	// their values in every API answer and log line. Nil: no secrets.
 	secrets *secrets.Store
+	// notifyTargets and notifyRules are the webhooks (Notifications).
+	notifyTargets []notify.Target
+	notifyRules   []notify.Rule
 }
 
 type pipelineSpec struct {
@@ -330,6 +336,11 @@ func New(opts ...Option) *Server {
 		observe.HistoryLimit(cfg.history), observe.Retention(cfg.retention), observe.Logger(cfg.log),
 		observe.Opener(cfg.opener))
 	s.sampler = observe.NewSampler(s.met, cfg.interval, cfg.keep)
+	notifier, err := s.startNotifier()
+	if err != nil {
+		s.addErrs = append(s.addErrs, err)
+	}
+	s.notifier = notifier
 	// Every engine publishes to one tap set, so the inspector can show the
 	// rows going through a running pipeline. A pipeline nobody watches
 	// pays one atomic load per epoch for it and nothing else.
@@ -338,7 +349,7 @@ func New(opts ...Option) *Server {
 		engOpts = append([]engine.Option{engine.Opener(cfg.opener)}, engOpts...)
 	}
 	svcOpts := append([]schedule.Option{schedule.Checkpoints(cfg.checkpoints), schedule.Logger(cfg.log),
-		schedule.EngineOptions(engOpts...)}, cfg.svcOpts...)
+		schedule.EngineOptions(engOpts...), schedule.Notifications(notifier)}, cfg.svcOpts...)
 	s.svc = schedule.New(s.rec, s.met, svcOpts...)
 	ctx := s.withOpener(context.Background())
 	for _, ps := range cfg.pipelines {
@@ -491,6 +502,7 @@ func (s *Server) runService(ctx context.Context, records []settingsRecord) error
 	err := s.svc.Run(ctx)
 	cancel()
 	wg.Wait()
+	s.closeNotifier(ctx)
 	return err
 }
 

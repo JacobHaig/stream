@@ -62,16 +62,16 @@ func TestFreshnessBlockErrors(t *testing.T) {
 }
 
 func TestFreshnessServiceBlock(t *testing.T) {
-	cfg, err := Parse([]byte("freshness:\n  check: 2s\n  webhook: http://localhost:9999/hook\n"))
+	cfg, err := Parse([]byte("freshness:\n  check: 2s\n"))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	if cfg.Freshness.Check != 2*time.Second || cfg.Freshness.Webhook != "http://localhost:9999/hook" {
+	if cfg.Freshness.Check != 2*time.Second {
 		t.Fatalf("freshness service block = %#v", cfg.Freshness)
 	}
-	if _, err := Parse([]byte("freshness:\n  webhook: ftp://nope\n")); err == nil ||
-		!strings.Contains(err.Error(), "http:// or https://") {
-		t.Fatalf("a non-HTTP webhook must be rejected, got %v", err)
+	if _, err := Parse([]byte("freshness:\n  webhook: http://localhost:9999/hook\n")); err == nil ||
+		!strings.Contains(err.Error(), "replaced by notifications") {
+		t.Fatalf("freshness.webhook must point to notifications, got %v", err)
 	}
 	if _, err := Parse([]byte("freshness:\n  check: 0\n")); err == nil {
 		t.Fatal("a zero check interval must be rejected")

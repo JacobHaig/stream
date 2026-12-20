@@ -63,13 +63,11 @@ func (cfg *Config) YAML() []byte {
 	w(1, "format", cfg.Log.Format)
 	section("freshness")
 	w(1, "check", formatDuration(cfg.Freshness.Check))
-	if cfg.Freshness.Webhook != "" {
-		w(1, "webhook", quote(cfg.Freshness.Webhook))
-	}
 	if cfg.Secrets.File != "" {
 		section("secrets")
 		w(1, "file", quote(cfg.Secrets.File))
 	}
+	writeNotifications(&b, cfg.Notifications)
 	if len(cfg.Compute) > 0 {
 		section("compute")
 		for _, pool := range cfg.Compute {

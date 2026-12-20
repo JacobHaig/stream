@@ -7,6 +7,7 @@ import (
 
 	"github.com/uhstray-io/stream/budget"
 	"github.com/uhstray-io/stream/engine"
+	"github.com/uhstray-io/stream/notify"
 	"github.com/uhstray-io/stream/observe"
 )
 
@@ -130,6 +131,10 @@ func (service *Service) handleBudgetEvent(pipeline *pipe, event engine.Event) {
 			level = "error"
 		}
 		service.rec.ServiceEvent(pipeline.name, string(event.Type), level, event.Message)
+		service.cfg.notifier.Send(notify.Notice{Event: notify.BudgetHeld, Level: level, Pipeline: pipeline.name,
+			Message: event.Message, Details: map[string]any{"dimension": string(limit.Dimension), "action": string(event.Budget.Action),
+				"used": event.Budget.Used, "limit": limit.Value, "window_end": event.Budget.WindowEnd,
+				"auto_resume": limit.AutoResume && event.Type == engine.EventBudgetPaused}})
 		service.wake(pipeline)
 	}
 }

@@ -111,7 +111,19 @@
 //
 //	freshness:                         # how the service checks declared bounds
 //	  check: 5s                        # how often the wall-clock checker runs
-//	  webhook: ${FRESHNESS_WEBHOOK:-}  # one POST per warn, breach or recovery
+//
+//	notifications:                     # webhooks; nothing is sent without them
+//	  targets:
+//	    ops:
+//	      url: ${OPS_WEBHOOK}          # or url_file: /run/secrets/ops_webhook
+//	      secret: ${OPS_HMAC:-}        # or secret_file; signs X-Stream-Signature
+//	      format: json                 # or slack, for a Slack incoming webhook
+//	      timeout: 5s                  # one attempt
+//	      retries: 3                   # attempts after the first, on 5xx, 429 or no answer
+//	  rules:
+//	    - on: [update_failed, freshness_breach, settings_changed, budget_held]
+//	      targets: [ops]
+//	      pipelines: [ingest]          # default: every pipeline
 //
 //	pipelines:                         # default: one per folder of .sql files
 //	  - name: ingest                   # default: the name of the first sql entry
@@ -224,6 +236,9 @@ type Config struct {
 	Secrets   Secrets
 	Defaults  Settings
 
+	// Notifications are the webhooks the service posts events to.
+	Notifications Notifications
+
 	// Compute are the named compute pools, in the file's order. The pool
 	// DefaultPool always exists, with no limits, unless the file defines
 	// it.
@@ -298,11 +313,10 @@ type NamedToken struct {
 type FreshnessService struct {
 	// Check is how often the checker measures every declared table.
 	// Default 5s. It runs on its own timer, so a stalled, paused or
-	// failing pipeline is still checked.
+	// failing pipeline is still checked. A level change is a
+	// notification (freshness_warn, freshness_breach,
+	// freshness_recovered): see Notifications.
 	Check time.Duration
-	// Webhook, when set, is a URL that gets one JSON POST per warn,
-	// breach or recovery.
-	Webhook string
 }
 
 // Secrets says where the values of {{secret:name}} references come from,

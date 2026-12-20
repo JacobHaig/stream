@@ -32,7 +32,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,6 +41,7 @@ import (
 	"github.com/uhstray-io/stream/budget"
 	"github.com/uhstray-io/stream/engine"
 	"github.com/uhstray-io/stream/freshness"
+	"github.com/uhstray-io/stream/notify"
 	"github.com/uhstray-io/stream/observe"
 	"github.com/uhstray-io/stream/table"
 )
@@ -85,7 +85,7 @@ type Service struct {
 	// projection of what is stored, not of what this process remembers.
 	events *observe.LogSource
 	// fresh measures the tables that declared a freshness bound; nil when
-	// none did. hooks delivers the freshness webhook.
+	// none did.
 	fresh     *freshChecker
 	freshWG   sync.WaitGroup
 	runCtx    context.Context
@@ -94,7 +94,6 @@ type Service struct {
 	hard      context.Context
 	loops     int        // pipeline loops running
 	loopsDone *sync.Cond // on s.mu: a loop ended or Run's context did
-	hooks     *http.Client
 }
 
 type config struct {
@@ -113,12 +112,12 @@ type config struct {
 	// Apply the startup check to live replacements in configured services.
 	validateFreshnessOnReplace bool
 	// freshCheck is how often the freshness checker measures the declared
-	// tables; webhook is where it posts a level change, and now is the
-	// clock it reads (the tests give it a fake one).
-	freshCheck     time.Duration
-	webhook        string
-	webhookTimeout time.Duration
-	now            func() time.Time
+	// tables, and now is the clock it reads (the tests give it a fake
+	// one). notifier gets the notices of failures, freshness changes and
+	// budget holds.
+	freshCheck time.Duration
+	now        func() time.Time
+	notifier   *notify.Notifier
 }
 
 // Option configures a Service.
@@ -167,14 +166,14 @@ func FreshnessCheck(interval time.Duration) Option {
 	return func(cfg *config) { cfg.freshCheck = max(interval, time.Millisecond) }
 }
 
-// FreshnessWebhook sets a URL that gets one JSON POST per freshness warn,
-// breach or recovery. Delivery is best effort: it never changes what a
-// pipeline commits.
-func FreshnessWebhook(url string) Option { return func(cfg *config) { cfg.webhook = url } }
-
-// WebhookTimeout bounds one webhook delivery. The default is 5s.
-func WebhookTimeout(timeout time.Duration) Option {
-	return func(cfg *config) { cfg.webhookTimeout = max(timeout, time.Millisecond) }
+// Notifications gives the service a notifier: it sends a notice for every
+// failed update (update_failed), freshness level change (freshness_warn,
+// freshness_breach, freshness_recovered), budget hold (budget_held) and
+// maintenance window (maintenance_started, maintenance_ended). Sending
+// never blocks the service, and never changes what a pipeline commits.
+// The caller closes the notifier after Run returns.
+func Notifications(notifier *notify.Notifier) Option {
+	return func(cfg *config) { cfg.notifier = notifier }
 }
 
 // Clock replaces the wall clock the freshness checker reads. It is for
@@ -192,7 +191,7 @@ func Clock(now func() time.Time) Option {
 // one.
 func New(rec *observe.Recorder, m *observe.Metrics, opts ...Option) *Service {
 	cfg := config{log: slog.Default(), idle: time.Second, grace: 10 * time.Second, failBackoff: 30 * time.Second,
-		unready: 3, freshCheck: DefaultFreshnessCheck, webhookTimeout: 5 * time.Second, now: time.Now}
+		unready: 3, freshCheck: DefaultFreshnessCheck, now: time.Now}
 	for _, o := range opts {
 		o(&cfg)
 	}
@@ -1570,12 +1569,42 @@ func (s *Service) release(p *pipe) {
 func (s *Service) endUpdate(p *pipe, req *request, err error) {
 	s.mu.Lock()
 	s.endUpdateLocked(p, req, err)
-	gaveUp := p.gaveUp
+	gaveUp, delay, failures := p.gaveUp, p.retryDelay(s.cfg.failBackoff), p.failures
 	s.mu.Unlock()
-	if err != nil && gaveUp != "" {
+	if err == nil {
+		return
+	}
+	if gaveUp != "" {
 		s.rec.ServiceEvent(p.name, "retries_stopped", "warn",
 			"the pipeline stops trying by itself: "+gaveUp+"; run it, fully refresh it or change its settings to start it again")
 	}
+	s.notifyFailure(p, err, gaveUp, delay, failures)
+}
+
+// notifyFailure sends the update_failed notice of an update that failed.
+func (service *Service) notifyFailure(pipeline *pipe, err error, gaveUp string, delay time.Duration, failures int) {
+	if service.cfg.notifier == nil {
+		return
+	}
+	notice := notify.Notice{Event: notify.UpdateFailed, Level: "error", Pipeline: pipeline.name,
+		ErrorKind: engine.ErrorKindOf(err), Details: map[string]any{"failures_in_a_row": failures}}
+	subject := "an update"
+	if update, found := service.rec.Last(pipeline.name); found && update.State == observe.UpdateFailed {
+		notice.UpdateID = update.ID
+		subject = "update " + strconv.FormatInt(update.ID, 10)
+		if update.ErrorKind != "" {
+			notice.ErrorKind = update.ErrorKind
+		}
+	}
+	notice.Message = fmt.Sprintf("%s failed (%s): %s", subject, notice.ErrorKind, err.Error())
+	if gaveUp != "" {
+		notice.Message += "; it is not tried again by itself: " + gaveUp
+		notice.Details["retries_stopped"] = gaveUp
+	} else if pipeline.trig.Kind() != "once" {
+		notice.Message += "; it is tried again in " + delay.String()
+		notice.Details["retry_in_seconds"] = delay.Seconds()
+	}
+	service.cfg.notifier.Send(notice)
 }
 
 // endUpdateLocked is endUpdate with s.mu held.

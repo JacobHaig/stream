@@ -1053,6 +1053,7 @@ func (srv *Server) saved(plan *settingsPlan, updateID int64) settingsOutcome {
 		message += ": " + plan.meta.reason
 	}
 	srv.rec.ActionEvent(plan.name, plan.meta.actor, "settings_saved", "info", message)
+	srv.notifySettings(plan, message)
 	settings, err := srv.settingsLocked(plan.name)
 	if err != nil {
 		return settingsOutcome{status: http.StatusInternalServerError, err: err}

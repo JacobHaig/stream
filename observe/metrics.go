@@ -80,6 +80,10 @@ type Metrics struct {
 	TableFreshness      *m.GaugeVec // pipeline, table
 	TableFreshnessState *m.GaugeVec // pipeline, table, state
 
+	// Notifications counts the notices sent to webhook targets, by
+	// outcome: delivered, failed or dropped.
+	Notifications *m.CounterVec // target, event, outcome
+
 	rt *runtimeReader
 }
 
@@ -138,6 +142,7 @@ func NewMetrics() *Metrics {
 	x.BudgetBreaches = reg.Counter("stream_budget_breaches_total", "Limits passed, by what the engine did: warn, throttle, pause or fail.", "pipeline", "dimension", "action")
 
 	x.TableFreshness = reg.Gauge("stream_table_freshness_seconds", "Measured lag of a table that declared a freshness bound.", "pipeline", "table")
+	x.Notifications = reg.Counter("stream_notifications_total", "Notices sent to webhook targets, by outcome: delivered, failed (after its retries) or dropped (the target's queue was full, or the service stopped).", "target", "event", "outcome")
 	x.TableFreshnessState = reg.Gauge("stream_table_freshness_state", "1 for the table's current freshness level, 0 for the others: ok, warn or breach.", "pipeline", "table", "state")
 
 	reg.CounterFunc("process_cpu_seconds_total", "User and system CPU seconds used by this process.", func() float64 { return x.rt.read().cpuSeconds })

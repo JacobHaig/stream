@@ -2,10 +2,14 @@ package schedule_test
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,6 +17,7 @@ import (
 	stream "github.com/uhstray-io/stream"
 	"github.com/uhstray-io/stream/config"
 	"github.com/uhstray-io/stream/engine"
+	"github.com/uhstray-io/stream/notify"
 	"github.com/uhstray-io/stream/observe"
 	"github.com/uhstray-io/stream/schedule"
 )
@@ -170,5 +175,51 @@ func TestFailureKindsMatchTheEngine(t *testing.T) {
 		engine.ErrorKindBudget, engine.ErrorKindOther}
 	if !slices.Equal(config.FailureKinds, engineKinds) {
 		t.Fatalf("config.FailureKinds = %v, want %v", config.FailureKinds, engineKinds)
+	}
+}
+
+// TestAFailedUpdateIsANotice: a failed update posts update_failed with
+// its update, its error kind and what the retry policy does next.
+func TestAFailedUpdateIsANotice(t *testing.T) {
+	var guard sync.Mutex
+	var got []notify.Payload
+	receiver := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		var payload notify.Payload
+		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+			t.Errorf("body: %v", err)
+		}
+		guard.Lock()
+		got = append(got, payload)
+		guard.Unlock()
+	}))
+	defer receiver.Close()
+	notifier, err := notify.New("shop", []notify.Target{{Name: "ops", URL: receiver.URL}},
+		[]notify.Rule{{Events: []string{notify.UpdateFailed}, Targets: []string{"ops"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer notifier.Close(t.Context())
+
+	lake := newLake(t)
+	lake.drop(t, 2)
+	lake.dropBadFile(t)
+	policy := schedule.Policy{Retries: schedule.Retries{Limited: true, Count: 1, Backoff: 5 * time.Millisecond}}
+	harness := start(t, lake, func(ctx context.Context, svc *schedule.Service) {
+		mustAdd(t, ctx, svc, lake.ingest(), schedule.Every(5*time.Millisecond), schedule.WithPolicy(policy))
+	}, schedule.EngineOptions(engine.Retries(0)), schedule.Notifications(notifier))
+	received := func() []notify.Payload {
+		guard.Lock()
+		defer guard.Unlock()
+		return slices.Clone(got)
+	}
+	waitFor(t, "two notices", func() bool { return len(received()) == 2 })
+	failed := failedUpdates(harness.rec, "ingest")
+	first, second := received()[0], received()[1]
+	if first.Event != notify.UpdateFailed || first.Pipeline != "ingest" || first.UpdateID != failed[0].ID ||
+		first.ErrorKind != failed[0].ErrorKind || first.ErrorKind == "" || !strings.Contains(first.Message, "it is tried again in 5ms") {
+		t.Fatalf("first notice %+v, update %+v", first, failed[0])
+	}
+	if !strings.Contains(second.Message, "it is not tried again by itself") || second.Details["retries_stopped"] == nil {
+		t.Fatalf("second notice %+v", second)
 	}
 }
