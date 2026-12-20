@@ -60,10 +60,19 @@ async function run() {
   document.body.append(shell.querySelector('#menu'), shell.querySelector('.app'));
   const read = window.fetch;
   window.EventSource = class extends EventTarget { close() {} };
+  // When older is set, the workloads answer says more updates are older,
+  // and a request with before answers that one older update.
+  let older = null, olderAsked = '';
   window.fetch = async (url, options) => {
     const path = url.split('?')[0];
     check(!options?.method || options.method === 'GET', 'Unexpected write ' + url);
     if (!path.startsWith('/api/')) return read(url, options);
+    if (older && path === '/api/workloads') {
+      const answer = await read('../fixtures/api/workloads.json').then(response => response.json());
+      const before = new URL(url, location.href).searchParams.get('before');
+      if (before) olderAsked = before;
+      return new Response(JSON.stringify(before ? { ...answer, recent: [older], recent_more: false } : { ...answer, recent_more: true }));
+    }
     return read('../fixtures/api/' + path.slice(5).replace(/\/$/, '') + '.json');
   };
   await import('../js/app.js');
@@ -101,6 +110,19 @@ async function run() {
   const stale = [...document.querySelectorAll('a[href]')].map(link => link.getAttribute('href')).filter(href => /^#\/(pipeline|table|update)\//.test(href));
   check(!stale.length, 'Old links: ' + stale.slice(0, 3));
   check(holder().querySelector('#pipeline-panel a[href="#/pipelines/ingest/updates/23"]'), 'The Updates tab does not link an update');
+
+  // The Updates page reads older updates from the oldest one shown.
+  older = { pipeline: 'ingest', id: '2', state: 'completed', cause: 'schedule', started: '2026-12-07T13:00:00Z', ended: '2026-12-07T13:00:01.123456789Z', duration_ms: 1123 };
+  // The client keeps a workloads answer for a second; let it expire.
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  location.hash = '#/updates';
+  await until(() => holder()?.dataset.page === 'updates' && holder().querySelector('[data-focus="older"]'), 'Load older updates');
+  const shown = holder().querySelectorAll('tbody tr').length;
+  holder().querySelector('[data-focus="older"]').click();
+  await until(() => holder().querySelector('a[href="#/pipelines/ingest/updates/2"]') && !holder().querySelector('[data-focus="older"]'), 'the older update');
+  check(holder().querySelectorAll('tbody tr').length > shown, 'No older update was added');
+  check(/^2026-12-07T15:/.test(olderAsked), 'The cursor is not the oldest update shown: ' + olderAsked);
+  older = null;
 
   // The pipeline tabs: one tab stop, arrows move the focus only, the
   // address opens the tab without mounting the page again.

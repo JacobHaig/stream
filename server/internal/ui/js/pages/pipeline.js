@@ -274,7 +274,7 @@ export async function mount(ctx) {
         h('a', { class: 'btn primary', href: '#/editor/' + encodeURIComponent(name) }, 'Open in editor'))
         : h('div', { class: 'note-box info' }, h('b', null, 'The editor cannot open this pipeline. '), edit?.reason || 'The editor did not list it.');
     const sql = p.origin !== 'sql' ? h('p', { class: 'muted' }, 'A Go pipeline: its definition is Go code, which the dashboard does not show.')
-      : !definitions ? h('div', { class: 'loading' }, 'Reading the SQL of each table…')
+      : !definitions ? h('div', { class: 'loading' }, 'Reading the definition of each table…')
         : h('div', { class: 'stack' }, [...definitions].map(([table, text]) => h('div', null,
           h('h3', { class: 'definition-table mono' }, h('a', { href: tableHref(name, table, { tab: 'plan' }) }, table)),
           text ? codeBlock(text) : h('p', { class: 'muted' }, 'The server sent no SQL for this table.'))));
@@ -285,7 +285,7 @@ export async function mount(ctx) {
           p.path ? h('div', null, h('dt', null, 'Path'), h('dd', { class: 'mono' }, p.path)) : null,
           h('div', null, h('dt', null, 'Tables'), h('dd', null, String(p.graph.nodes.filter(isTable).length)))),
         editor), { hint: 'what the pipeline is, and whether the editor can change it' }),
-      card(p.origin === 'sql' ? 'SQL of each table' : 'Code', sql),
+      card(p.origin === 'sql' ? 'Definition of each table' : 'Code', sql, p.origin === 'sql' ? { hint: 'as the server compiled it' } : {}),
       p.config ? card('Configuration', h('pre', { class: 'code pipeline-config' }, JSON.stringify(p.config, null, 2)), { hint: 'as the server reads it' }) : null);
   }
 

@@ -239,7 +239,7 @@ export async function mount(ctx) {
       : h('a', { class: 'mono', href: tableHref(item.schema || pname, item.name, name && name !== '*' ? { tab: 'schema', column: name } : null) },
         (item.schema && item.schema !== pname ? item.schema + '.' : '') + item.name + (name ? '.' + name : '')));
     const failed = (part) => h('p', { class: 'muted' }, part.error);
-    const derivation = (word) => h('span', { class: 'chip derivation' }, word);
+    const derivation = (word) => h('span', { class: 'chip derivation' }, String(word).replace(/_/g, ' '));
     const inputs = found.inputs.error ? failed(found.inputs)
       : found.inputs.edges.length ? h('ul', { class: 'column-list' }, found.inputs.edges.map((edge) => h('li', null, derivation(edge.derivation), ' ', ref(edge.from, edge.column),
         edge.expression ? h('div', { class: 'sub mono' }, edge.expression) : null)))
