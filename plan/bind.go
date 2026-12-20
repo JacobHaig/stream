@@ -513,10 +513,10 @@ func (b exprBinder) unary(e Unary) (bexpr, error) {
 }
 
 func (b exprBinder) binary(e Binary) (bexpr, error) {
-	if length, ok := interval(e.R); ok && (e.Op == OpAdd || e.Op == OpSub) {
+	if length, isInterval := interval(e.R); isInterval && (e.Op == OpAdd || e.Op == OpSub) {
 		return b.shiftTime(e, e.L, length)
 	}
-	if length, ok := interval(e.L); ok && e.Op == OpAdd {
+	if length, isInterval := interval(e.L); isInterval && e.Op == OpAdd {
 		return b.shiftTime(e, e.R, length)
 	}
 	l, err := b.bind(e.L)
