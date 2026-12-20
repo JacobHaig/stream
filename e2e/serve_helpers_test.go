@@ -227,11 +227,11 @@ func startServe(t *testing.T, p project, token string, env ...string) *serveProc
 }
 
 // startServeWith is startServe with more flags for stream serve.
-func startServeWith(t *testing.T, p project, token string, flags []string, env ...string) *serveProc {
+func startServeWith(t *testing.T, proj project, token string, flags []string, env ...string) *serveProc {
 	t.Helper()
 	bin := streamBinary(t)
-	cmd := exec.Command(bin, append([]string{"serve", p.dir, "--addr", "127.0.0.1:0"}, flags...)...)
-	cmd.Dir = p.dir
+	cmd := exec.Command(bin, append([]string{"serve", proj.dir, "--addr", "127.0.0.1:0"}, flags...)...)
+	cmd.Dir = proj.dir
 	newGroup(cmd)
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "STREAM_TOKEN=") {

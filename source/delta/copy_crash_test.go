@@ -27,7 +27,7 @@ import (
 // table's contents.
 func TestTheDeltaCopySurvivesACrashAtEveryWrite(t *testing.T) {
 	schema := row.MustSchema(row.Column{Name: "id", Kind: row.KindInt}, row.Column{Name: "name", Kind: row.KindString})
-	line := func(id int64, name string) row.Row { return row.Make(row.Int(id), row.String(name)) }
+	line := func(key int64, name string) row.Row { return row.Make(row.Int(key), row.String(name)) }
 	location := filepath.Join(t.TempDir(), "table")
 	writer, err := table.OpenWriter(t.Context(), location, table.WriterID{Pipeline: "shop", Table: "orders"})
 	if err != nil {

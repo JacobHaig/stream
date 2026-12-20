@@ -209,8 +209,8 @@ func TestServeErrors(t *testing.T) {
 	} {
 		stdout.Reset()
 		stderr.Reset()
-		if c := Main(t.Context(), []string{"serve", dir, "--shutdown-grace", value}, &stdout, &stderr); c != 2 {
-			t.Errorf("--shutdown-grace %s: exit %d", value, c)
+		if code := Main(t.Context(), []string{"serve", dir, "--shutdown-grace", value}, &stdout, &stderr); code != 2 {
+			t.Errorf("--shutdown-grace %s: exit %d", value, code)
 		}
 		if !strings.Contains(stderr.String(), want) {
 			t.Errorf("--shutdown-grace %s: %s", value, stderr.String())
