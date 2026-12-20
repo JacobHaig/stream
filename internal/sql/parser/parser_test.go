@@ -152,6 +152,13 @@ func TestStatements(t *testing.T) {
 		{"CREATE FLOW f AS INSERT INTO once BY NAME SELECT 1",
 			"CREATE FLOW f AS INSERT INTO once BY NAME SELECT 1"},
 
+		// Temporary views.
+		{"CREATE TEMPORARY VIEW v AS SELECT a FROM t", "CREATE TEMPORARY VIEW v AS SELECT a FROM t"},
+		{"create temp view v (x, y) comment 'c' as select a, b from t",
+			"CREATE TEMPORARY VIEW v (x, y) COMMENT 'c' AS SELECT a, b FROM t"},
+		{"CREATE TEMPORARY LIVE VIEW v AS SELECT a FROM t", "CREATE TEMPORARY VIEW v AS SELECT a FROM t"},
+		{"CREATE OR REPLACE TEMPORARY VIEW v AS SELECT a FROM t", "CREATE TEMPORARY VIEW v AS SELECT a FROM t"},
+
 		// Several statements, empty statements, no final semicolon.
 		{";; CREATE STREAMING TABLE a ;; CREATE STREAMING TABLE b",
 			"CREATE STREAMING TABLE a;\nCREATE STREAMING TABLE b"},
@@ -231,6 +238,24 @@ func TestQueries(t *testing.T) {
 		{"SELECT a FROM t ORDER BY a DESC, b ASC NULLS LAST, c NULLS FIRST, d DESC NULLS LAST, e DESC NULLS FIRST LIMIT 10",
 			"SELECT a FROM t ORDER BY a DESC, b NULLS LAST, c, d DESC, e DESC NULLS FIRST LIMIT 10"},
 		{"SELECT a FROM t LIMIT 5", "SELECT a FROM t LIMIT 5"},
+		{"SELECT a FROM t QUALIFY row_number() OVER (PARTITION BY a ORDER BY b DESC) = 1",
+			"SELECT a FROM t QUALIFY row_number() OVER (PARTITION BY a ORDER BY b DESC) = 1"},
+		{"SELECT a FROM t x QUALIFY rn = 1", "SELECT a FROM t AS x QUALIFY rn = 1"},
+		{"SELECT a FROM t WHERE b GROUP BY a HAVING c qualify d", "SELECT a FROM t WHERE b GROUP BY a HAVING c QUALIFY d"},
+		{"SELECT a FROM t qualify", "SELECT a FROM t AS qualify"},
+
+		// Window functions.
+		{"SELECT *, row_number() over (partition by a, b order by c desc nulls first, d) rn FROM t",
+			"SELECT *, row_number() OVER (PARTITION BY a, b ORDER BY c DESC NULLS FIRST, d) AS rn FROM t"},
+		{"SELECT row_number() OVER (ORDER BY c) FROM t", "SELECT row_number() OVER (ORDER BY c) FROM t"},
+		{"SELECT rank() OVER () FROM t", "SELECT rank() OVER () FROM t"},
+
+		// Subqueries in conditions.
+		{"SELECT a FROM t WHERE a IN (SELECT b FROM u) AND c NOT IN (WITH w AS (SELECT 1) SELECT * FROM w)",
+			"SELECT a FROM t WHERE a IN (SELECT b FROM u) AND c NOT IN (WITH w AS (SELECT 1) SELECT * FROM w)"},
+		{"SELECT a FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.k = t.k) OR NOT exists (select 2 from v)",
+			"SELECT a FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.k = t.k) OR NOT EXISTS (SELECT 2 FROM v)"},
+		{"SELECT exists FROM t", "SELECT exists FROM t"},
 
 		// Set operations and CTEs.
 		{"SELECT a FROM t UNION ALL SELECT a FROM u", "SELECT a FROM t UNION ALL SELECT a FROM u"},

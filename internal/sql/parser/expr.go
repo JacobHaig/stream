@@ -117,7 +117,9 @@ func (p *parser) parsePredicate(x ast.Expr) ast.Expr {
 	case t.Is("IN"):
 		lp := p.expectPunct("(")
 		if p.isKw("SELECT") || p.isKw("WITH") {
-			p.failAt(p.tok(), "IN (subquery) is not supported", "use a LEFT SEMI JOIN or LEFT ANTI JOIN")
+			in := &ast.InSubquery{X: x, Not: not, Lparen: lp.Pos, Query: p.parseQuery()}
+			p.expectPunct(")")
+			return in
 		}
 		if p.isPunct(")") {
 			p.failAt(lp, "IN needs at least one value", "")
@@ -251,8 +253,12 @@ func (p *parser) parseWordExpr() ast.Expr {
 		return &ast.Literal{ValuePos: t.Pos, Kind: kind, Value: nx.Text}
 	case t.Is("INTERVAL") && (nx.Kind == token.String || nx.Kind == token.Number):
 		return p.parseInterval()
-	case t.Is("EXISTS") && nx.IsPunct("("):
-		p.failAt(t, "EXISTS (subquery) is not supported", "use a LEFT SEMI JOIN")
+	case t.Is("EXISTS") && nx.IsPunct("(") && (p.peek(2).Is("SELECT") || p.peek(2).Is("WITH")):
+		p.next()
+		p.next()
+		exists := &ast.Exists{ExistsPos: t.Pos, Query: p.parseQuery()}
+		p.expectPunct(")")
+		return exists
 	case (t.Is("CURRENT_DATE") || t.Is("CURRENT_TIMESTAMP")) && !nx.IsPunct("("):
 		p.next()
 		return &ast.FuncCall{NamePos: t.Pos, Name: strings.ToLower(t.Text)}
@@ -451,17 +457,56 @@ func (p *parser) hasFromBeforeClose() bool {
 	}
 }
 
-// finishCall rejects window and filter clauses after a call.
+// finishCall parses the OVER clause of a window function after a call,
+// and rejects the clauses the grammar does not have.
 func (p *parser) finishCall(f *ast.FuncCall) ast.Expr {
 	switch {
 	case p.isKw("OVER"):
-		p.failAt(p.tok(), "window functions (OVER ...) are not supported", "")
+		f.Over = p.parseWindow()
 	case p.isKw("FILTER") && p.peek(1).IsPunct("("):
 		p.failAt(p.tok(), "aggregate FILTER (WHERE ...) is not supported", "use count_if or CASE WHEN inside the aggregate")
 	case p.isKw("WITHIN") && p.peek(1).Is("GROUP"):
 		p.failAt(p.tok(), "WITHIN GROUP is not supported", "")
 	}
 	return f
+}
+
+// parseWindow parses OVER ([PARTITION BY exprs] [ORDER BY items]).
+func (parser *parser) parseWindow() *ast.Window {
+	over := parser.next()
+	window := &ast.Window{OverPos: over.Pos}
+	if !parser.isPunct("(") {
+		parser.failAt(parser.tok(), "named windows (OVER name) are not supported", "write the window in the OVER clause: OVER (PARTITION BY k ORDER BY t DESC)")
+	}
+	parser.next()
+	if parser.isKw("PARTITION") || parser.isKw("DISTRIBUTE") {
+		parser.next()
+		parser.expectKw("BY")
+		for {
+			window.PartitionBy = append(window.PartitionBy, parser.parseExpr())
+			if !parser.acceptPunct(",") {
+				break
+			}
+		}
+	}
+	if parser.isKw("ORDER") || parser.isKw("SORT") {
+		parser.next()
+		parser.expectKw("BY")
+		for {
+			window.OrderBy = append(window.OrderBy, parser.parseOrderItem())
+			if !parser.acceptPunct(",") {
+				break
+			}
+		}
+	}
+	if parser.isKw("ROWS") || parser.isKw("RANGE") {
+		parser.failAt(parser.tok(), "window frames ("+strings.ToUpper(parser.tok().Text)+" BETWEEN ...) are not supported", "")
+	}
+	if !parser.isPunct(")") {
+		parser.errExpected(`PARTITION BY, ORDER BY or ")"`, "PARTITION", "ORDER")
+	}
+	parser.next()
+	return window
 }
 
 // parseExtract parses "field FROM source)" after "extract(" and returns
