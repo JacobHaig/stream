@@ -194,7 +194,7 @@ func TestPlanRoundTrip(t *testing.T) {
 
 	widened := dyn.NewPipeline("tiers", dyn.Storage(lake.storage))
 	widened.StreamingTable("bronze", widened.ReadFiles("raw", lake.landing, dyn.JSON))
-	widened.StreamingTable("silver", widened.ReadTable("bronze").SelectExpr("id", "amount * 1.5 AS amount"))
+	widened.StreamingTable("silver", widened.ReadTable("bronze").SelectExpr("id", "CAST(amount AS DOUBLE) * 1.5 AS amount"))
 	forward, backward, err = PlanRoundTrip(t.Context(), lake.ckpt, "tiers", compile(widened), own)
 	if err != nil {
 		t.Fatal(err)
