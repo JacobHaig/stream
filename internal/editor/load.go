@@ -427,7 +427,9 @@ func (reader *sqlReader) from(ref ast.TableRef, alias string) (*Node, error) {
 		}
 		return reader.sqlStep(inside), nil
 	case *ast.TableName:
-		if len(source.Name) == 1 && matches(source.Alias) {
+		// A read at an older version (AT ...) has no step of its own, so
+		// it stays SQL rather than lose the clause.
+		if len(source.Name) == 1 && source.Travel == nil && matches(source.Alias) {
 			name := source.Name.Last()
 			if sink := reader.tables[name]; sink != nil {
 				reader.part.steps = append(reader.part.steps, sourceStep{kind: "reference", fields: fieldsOf("name", name), ranges: map[string][]byteRange{}})

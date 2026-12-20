@@ -1,0 +1,172 @@
+<!doctype html>
+<!-- Serve server/internal/ui and open /tests/versions.html. -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Versions tab checks</title>
+<link rel="stylesheet" href="../app.css">
+<output id="result">Checking…</output>
+<main class="content"></main>
+<script type="module">
+// The Versions tab of a table: the tags beside each version, creating and
+// deleting a tag, comparing two versions by key, a refused comparison, a
+// form that survives a repaint, and the tag controls turned off for a
+// caller whose role cannot change tags.
+const find = (selector, root = document) => root.querySelector(selector);
+const findAll = (selector, root = document) => [...root.querySelectorAll(selector)];
+function check(condition, message) { if (!condition) throw Error(message); }
+async function until(ready, what) {
+  const deadline = performance.now() + 5000;
+  while (!ready()) {
+    check(performance.now() < deadline, 'Timed out waiting for ' + (what || ready));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+async function run() {
+  const fixture = (path) => fetch('../fixtures/api/' + path).then((response) => response.json());
+  const detail = await fixture('tables/analytics/views_per_day.json');
+  const diff = await fixture('tables/analytics/views_per_day/diff.json');
+  let tags = detail.tags.slice();
+  const requests = [];
+  const base = '/api/tables/analytics/views_per_day';
+  window.EventSource = class extends EventTarget { close() {} };
+  const realFetch = window.fetch;
+  window.fetch = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    const [path, query] = String(url).split('?');
+    if (!path.startsWith('/api/')) return realFetch(url, init);
+    requests.push({ method, path, query: new URLSearchParams(query), body: init.body ? JSON.parse(init.body) : null });
+    if (method === 'GET' && path === base) {
+      const versions = detail.versions.map((version) => {
+        const names = tags.filter((tag) => tag.version === version.version).map((tag) => tag.name);
+        return { ...version, tags: names.length ? names : undefined };
+      });
+      return Response.json({ ...detail, versions, tags });
+    }
+    if (method === 'POST' && path === base + '/tags') {
+      const body = JSON.parse(init.body);
+      if (tags.some((tag) => tag.name === body.name)) return Response.json({ error: `tag ${body.name} already exists` }, { status: 409 });
+      const created = { name: body.name, version: body.version || 18, created: '2026-12-07T15:42:00Z', created_by: 'dana', note: body.note };
+      tags = [...tags, created];
+      return Response.json(created, { status: 201 });
+    }
+    if (method === 'DELETE' && path.startsWith(base + '/tags/')) {
+      const name = decodeURIComponent(path.slice((base + '/tags/').length));
+      tags = tags.filter((tag) => tag.name !== name);
+      return Response.json({ deleted: name });
+    }
+    if (method === 'GET' && path === base + '/diff') {
+      const params = new URLSearchParams(query);
+      if (params.get('key') === 'nope') return Response.json({ error: 'the key column nope is not a column of the table (day, page, views, users)' }, { status: 422 });
+      return Response.json({ ...diff, from: Number(params.get('from')), to: Number(params.get('to')) });
+    }
+    return Response.json({ error: 'not found' }, { status: 404 });
+  };
+
+  const api = await import('../js/api.js');
+  const { mount } = await import('../js/pages/table.js');
+  const open = async () => {
+    const page = await mount({ args: { pipeline: 'analytics', table: 'views_per_day' }, query: new URLSearchParams('tab=versions'), setCrumbs() {}, setQuery() {} });
+    find('main').replaceChildren(page.el);
+    return page;
+  };
+  const page = await open();
+  const tools = () => find('.version-tools');
+  await until(() => tools(), 'the version tools');
+
+  // The versions table names the tags of each version.
+  const rowOf = (version) => findAll('.tbl tbody tr').find((row) => row.cells[0].textContent === 'v' + version);
+  check(rowOf(17)?.textContent.includes('release-2026-12'), 'v17 shows its tag');
+  check(rowOf(12)?.textContent.includes('before-backfill'), 'v12 shows its tag');
+  check(!rowOf(18)?.querySelector('.chip.mono'), 'v18 has no tag');
+
+  // The Tags card lists the tags, and the form defaults to the latest version.
+  const tagRows = () => findAll('tbody tr', tools()).filter((row) => row.closest('.card').querySelector('h2').textContent === 'Tags');
+  check(tagRows().length === 2, 'two tags listed, found ' + tagRows().length);
+  const tagName = find('[name=tag-name]'), tagVersion = find('[name=tag-version]');
+  check(tagVersion.value === '0' && tagVersion.options[0].textContent === 'latest (v18)', 'the tag form defaults to the latest version');
+
+  // A key typed into the comparison survives the repaint after a new tag.
+  const keyInput = find('[name=diff-key]');
+  check(keyInput.placeholder === 'day, page', 'the key defaults to the table key, found ' + keyInput.placeholder);
+  keyInput.value = 'page';
+  tagName.value = 'nightly';
+  tagVersion.value = '16';
+  find('.tag-form button[type=submit]').click();
+  await until(() => tagRows().length === 3, 'the new tag');
+  const created = requests.find((request) => request.method === 'POST');
+  check(created.body.name === 'nightly' && created.body.version === 16 && created.body.note === '', 'the create request: ' + JSON.stringify(created.body));
+  check(rowOf(16)?.textContent.includes('nightly'), 'v16 shows the new tag');
+  check(find('[name=diff-key]') === keyInput && keyInput.value === 'page', 'the typed key survived the repaint');
+  check(tagName.value === '', 'the tag name is cleared after it is created');
+
+  // A tag that exists already is refused with the server's message.
+  tagName.value = 'nightly';
+  find('.tag-form button[type=submit]').click();
+  await until(() => find('.tag-form .error').textContent, 'the refusal');
+  check(find('.tag-form .error').textContent.includes('already exists'), 'the refusal says why');
+
+  // Compare two versions by the table key.
+  keyInput.value = '';
+  find('[name=diff-from]').value = '17';
+  find('[name=diff-to]').value = '18';
+  find('.compare-form button[type=submit]').click();
+  await until(() => find('.diff-counts'), 'the diff counts');
+  const asked = requests.filter((request) => request.path === base + '/diff').at(-1);
+  check(asked.query.get('from') === '17' && asked.query.get('to') === '18' && !asked.query.has('key'), 'the diff request: ' + asked.query);
+  const counts = Object.fromEntries(findAll('.diff-counts .kpi').map((tile) => [find('.k', tile).textContent, find('.v', tile).textContent]));
+  check(counts.Changed === '218' && counts.Extra === '145' && counts.Match === '3,544', 'the counts: ' + JSON.stringify(counts));
+  const shownDiff = find('.diff-result').textContent;
+  check(shownDiff.includes('views: 1204 → 1311') && shownDiff.includes('users: 388 → 402'), 'the changed sample shows each changed column');
+  check(shownDiff.includes('/blog/time-travel'), 'the extra sample shows its row');
+  check(shownDiff.includes('first 2 of 218'), 'the sample says it is partial');
+
+  // A key the table does not have is refused in place.
+  keyInput.value = 'nope';
+  find('.compare-form button[type=submit]').click();
+  await until(() => find('.diff-result .error'), 'the refused diff');
+  check(find('.diff-result .error').textContent.includes('not a column'), 'the refusal names the problem');
+  check(requests.filter((request) => request.path === base + '/diff').at(-1).query.get('key') === 'nope', 'the key was sent');
+
+  // Delete a tag after a confirmation.
+  const deleteButton = find('[aria-label="Delete tag nightly"]');
+  deleteButton.click();
+  await until(() => find('dialog[open]'), 'the confirmation');
+  findAll('dialog[open] button').find((button) => button.textContent === 'Delete tag').click();
+  await until(() => tagRows().length === 2, 'the deleted tag');
+  check(requests.some((request) => request.method === 'DELETE' && request.path === base + '/tags/nightly'), 'the delete request');
+  page.destroy();
+
+  // A caller below the editor role sees the tags and the form, but its
+  // controls are off and say which role they need; comparing still works.
+  const lowerRoles = [
+    ['a viewer', { caller: { name: 'vera', role: 'viewer' } }, 'Needs the editor role on analytics'],
+    ['an operator', { caller: { name: 'otto', role: 'operator' } }, 'has the operator role'],
+    ['an editor of another pipeline', { caller: { name: 'scoped', role: 'editor', pipelines: ['ingest'] } }, 'applies only to ingest'],
+    ['a read-only server', { read_only: true }, 'control actions are off'],
+  ];
+  for (const [who, facts, says] of lowerRoles) {
+    for (const name of Object.keys(api.INFO)) delete api.INFO[name];
+    Object.assign(api.INFO, facts);
+    const lower = await open();
+    await until(() => tools(), 'the tools for ' + who);
+    check(tagRows().length === 2, `the tags are listed for ${who}`);
+    const controls = [find('[name=tag-name]'), find('[name=tag-version]'), find('.tag-form button[type=submit]'), ...findAll('[aria-label^="Delete tag"]')];
+    check(controls.length === 5 && controls.every((control) => control.disabled && control.dataset.needsRole === 'editor'), `the tag controls are off for ${who}`);
+    check(find('.tag-form button[type=submit]').title.includes(says), `the tooltip for ${who} says why: ${find('.tag-form button[type=submit]').title}`);
+    check(!find('.compare-form button[type=submit]').disabled, `comparing works for ${who}`);
+    lower.destroy();
+  }
+
+  // An editor of this pipeline has the controls on.
+  for (const name of Object.keys(api.INFO)) delete api.INFO[name];
+  Object.assign(api.INFO, { caller: { name: 'eddie', role: 'editor', pipelines: ['analytics'] } });
+  const editor = await open();
+  await until(() => tools(), 'the editor tools');
+  check(!find('.tag-form button[type=submit]').disabled && !find('[aria-label^="Delete tag"]').disabled, 'an editor can create and delete tags');
+  editor.destroy();
+}
+
+run().then(() => { find('#result').textContent = 'Passed'; })
+  .catch((error) => { find('#result').textContent = error.message; throw error; });
+</script>

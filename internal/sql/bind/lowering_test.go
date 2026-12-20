@@ -27,7 +27,7 @@ func (shapeSource) Read(context.Context, []byte, []byte) (plan.Batch, error) {
 	return plan.Batch{}, nil
 }
 
-type shapeSources struct{}
+type shapeSources struct{ noTravel }
 
 func (shapeSources) ReadFiles(name, url string, _ map[string]string) (plan.Source, error) {
 	columns := []row.Column{{ID: 1, Name: "k", Kind: row.KindInt, Nullable: true},

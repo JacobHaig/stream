@@ -2,6 +2,7 @@ package table
 
 import (
 	"context"
+	"errors"
 	"slices"
 
 	"github.com/uhstray-io/stream/row"
@@ -18,12 +19,14 @@ type Snapshot struct {
 	Total   int64
 }
 
-// ReadOption configures Read. Use Limit and AtEpoch in either order.
+// ReadOption configures Read. Use Limit with AtEpoch or AtVersion, in
+// either order.
 type ReadOption interface{ applyRead(*readConfig) }
 
 type readConfig struct {
-	limit int
-	fence *EpochOption
+	limit   int
+	fence   *EpochOption
+	version int64 // AtVersion; 0: the latest version
 }
 
 type rowLimit int
@@ -59,7 +62,10 @@ func openReader(ctx context.Context, location string) (*store, error) {
 	return &store{loc: location, b: bucket}, nil
 }
 
-func (store *store) readState(ctx context.Context, fence *EpochOption) (state, error) {
+func (store *store) readState(ctx context.Context, fence *EpochOption, version int64) (state, error) {
+	if version != 0 {
+		return store.stateAtVersion(ctx, version)
+	}
 	if fence != nil {
 		return store.stateAtEpoch(ctx, fence.writer, fence.epoch)
 	}
@@ -70,8 +76,8 @@ func (store *store) readState(ctx context.Context, fence *EpochOption) (state, e
 	return store.stateAt(ctx, version)
 }
 
-// Read returns the latest dynamic table snapshot unless AtEpoch selects
-// an earlier version. A missing table has a zero Snapshot. Reading a typed
+// Read returns the latest dynamic table snapshot unless AtEpoch or
+// AtVersion selects an earlier version. A missing table has a zero Snapshot. Reading a typed
 // table or finding a negative total weight is an error.
 //
 // Rows are consolidated in order of first appearance in the live files.
@@ -86,7 +92,7 @@ func Read(ctx context.Context, location string, options ...ReadOption) (Snapshot
 	if err != nil {
 		return Snapshot{}, err
 	}
-	current, err := reader.readState(ctx, config.fence)
+	current, err := reader.readState(ctx, config.fence, config.version)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -112,6 +118,9 @@ func Read(ctx context.Context, location string, options ...ReadOption) (Snapshot
 		rows, _ = widenInts(current.schema, rows)
 	} else {
 		rows, err = readRowFiles(ctx, reader, current.schema, current.live, nil)
+		if errors.Is(err, storage.ErrNotExist) && config.version != 0 {
+			return Snapshot{}, reader.errorf("version %d has missing data: clean-up deleted its files; tag a version to keep it: %w", current.version, err)
+		}
 		if err != nil {
 			return Snapshot{}, err
 		}
@@ -136,7 +145,7 @@ func ReadTyped[T comparable](ctx context.Context, location string) (zset.Batch[T
 	if err != nil {
 		return nil, err
 	}
-	current, err := reader.readState(ctx, nil)
+	current, err := reader.readState(ctx, nil, 0)
 	if err != nil {
 		return nil, err
 	}

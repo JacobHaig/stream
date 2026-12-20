@@ -25,6 +25,7 @@
 //   - == is stored as =, and != as <>.
 //   - x::T is stored as CAST(x AS T).
 //   - STREAM(t) and STREAM t are the same TableName with Stream set.
+//   - The word of an AT clause (VERSION, TIMESTAMP, TAG) is upper case.
 //   - A JOIN with no type is an INNER join; OUTER is dropped.
 //   - A comma in FROM is a CROSS join.
 //   - Type names are upper case, and aliases are resolved: INTEGER -> INT,
@@ -450,12 +451,22 @@ type SetOp struct {
 }
 
 // TableName is a table, view or CTE named in FROM, possibly read as a stream:
-// t, STREAM(t) or STREAM t.
+// t, STREAM(t) or STREAM t, and possibly at an older version: t AT (...).
 type TableName struct {
 	StartPos Pos // position of the name, or of STREAM
 	Stream   bool
 	Name     ObjectName
+	Travel   *TimeTravel // nil: the table as it is
 	Alias    *Ident
+}
+
+// TimeTravel is the clause AT (VERSION => 2), AT (TIMESTAMP => '...') or
+// AT (TAG => 'name') after a table name: the version of the table to
+// read.
+type TimeTravel struct {
+	AtPos Pos    // position of AT
+	Kind  string // VERSION, TIMESTAMP or TAG, upper case
+	Value Expr
 }
 
 // TableFunc is a table-valued function in FROM, such as

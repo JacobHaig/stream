@@ -143,6 +143,9 @@ func Walk(v Visitor, n Node) {
 		Walk(v, n.Right)
 	case *TableName:
 		Walk(v, n.Name)
+		if n.Travel != nil {
+			walkExpr(v, n.Travel.Value)
+		}
 		walkIdent(v, n.Alias)
 	case *TableFunc:
 		for _, a := range n.Args {

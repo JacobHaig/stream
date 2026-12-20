@@ -99,8 +99,8 @@ type VacuumResult struct {
 // retention period, and orphans left by a writer or an Optimize that was
 // interrupted between writing a file and committing it.
 //
-// A version is retained when it is the latest one, or when its commit is no
-// older than the retention period. Every file any retained version reads —
+// A version is retained when it is the latest one, when its commit is no
+// older than the retention period, or when a tag pins it (see CreateTag). Every file any retained version reads —
 // the live files of each one, and the files each of their commits added for
 // the change feed — is kept. Reading a version older than the window fails
 // after a Vacuum, which is what the window is for: pick a retention longer
@@ -171,7 +171,8 @@ func Vacuum(ctx context.Context, location string, opts ...VacuumOption) (VacuumR
 }
 
 // neededFiles returns the paths of every data file a version at or after
-// cutoff reads, and the oldest version it looked at. It walks the log back
+// cutoff or a tagged version reads, and the oldest version it looked at
+// inside the window. It walks the log back
 // from the latest version until it reaches a commit older than cutoff, or
 // the start of the log, and keeps:
 //
@@ -198,6 +199,23 @@ func (store *store) neededFiles(ctx context.Context, cutoff time.Time) (map[stri
 	}
 	for _, file := range current.live {
 		needed[file.Path] = struct{}{}
+	}
+	// A tagged version keeps its live files, however old it is.
+	pinned, err := store.pinned(ctx, current.tableID, latest)
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, version := range pinned {
+		then, err := store.stateAt(ctx, version)
+		if errors.Is(err, storage.ErrNotExist) {
+			continue // its log entry is gone: nothing reads it any more
+		}
+		if err != nil {
+			return nil, 0, err
+		}
+		for _, file := range then.live {
+			needed[file.Path] = struct{}{}
+		}
 	}
 	oldest := latest
 	var removedByNewer []string

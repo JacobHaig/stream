@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -130,6 +131,41 @@ func (ps pipelineSources) ReadFiles(name, url string, opts map[string]string) (p
 
 func (ps pipelineSources) ReadTable(location string) (plan.Source, error) {
 	return ps.tableFeed(FeedName(location), location), nil
+}
+
+// ReadTableAt returns the rows of the table at location at one version
+// (FROM t AT (...)). Its name is the feed's name with the version after
+// it, so that two versions of one table are two sources.
+func (sources pipelineSources) ReadTableAt(location string, travelAt bind.At) (plan.Source, error) {
+	travel := table.At{Version: travelAt.Version, Timestamp: travelAt.Timestamp, Tag: travelAt.Tag}
+	var suffix string
+	switch {
+	case travelAt.Tag != "":
+		if err := table.CheckTagName(travelAt.Tag); err != nil {
+			return nil, err
+		}
+		suffix = "tag_" + travelAt.Tag
+	case !travelAt.Timestamp.IsZero():
+		suffix = "ts_" + strconv.FormatInt(travelAt.Timestamp.UnixMicro(), 10)
+	default:
+		suffix = "v" + strconv.FormatInt(travelAt.Version, 10)
+	}
+	return table.RowsAt(FeedName(location)+"_at_"+suffix, location, travel, sources.tableOptions()...), nil
+}
+
+// TableChanges returns the changes of versions first to last of the table
+// at location (table_changes).
+func (sources pipelineSources) TableChanges(location string, first, last int64) (plan.Source, error) {
+	name := fmt.Sprintf("%s_changes_%d_%d", FeedName(location), first, last)
+	return table.ChangeRows(name, location, first, last, sources.tableOptions()...), nil
+}
+
+// tableOptions are the options of a source over a stored table.
+func (sources pipelineSources) tableOptions() []table.SourceOption {
+	if sources.open != nil {
+		return []table.SourceOption{table.Opener(sources.open)}
+	}
+	return nil
 }
 
 func (ps pipelineSources) tableFeed(name, location string) *table.RowsSource {

@@ -325,6 +325,63 @@ In place of `table.Compact`, run `table.Optimize` to pack small files and
 then `table.Checkpoint` to record the live file set. Each operation can
 commit a separate version. Check the error after each call.
 
+### Read an older version
+
+Every commit makes a new version of a table. A materialized view can read
+an older version of a table of another pipeline with `AT (...)` after the
+table name, in the Snowflake form ([ADR-0033](plans/architecture/2026/2026-12.md)):
+
+```sql
+CREATE MATERIALIZED VIEW orders_at_release AS
+SELECT * FROM shop.orders AT (TAG => 'release-2026-12');
+
+SELECT * FROM shop.orders AT (VERSION => 12);
+SELECT * FROM shop.orders AT (TIMESTAMP => '2026-12-19T10:00:00Z');
+```
+
+`TIMESTAMP` reads the newest version committed at or before that moment.
+`table_changes` returns the row changes of a range of versions, with three
+more columns: `_commit_version`, `_commit_timestamp` and `_change_type`
+(`insert` or `delete`; an update is a delete and an insert):
+
+```sql
+CREATE MATERIALIZED VIEW order_changes AS
+SELECT * FROM table_changes('shop.orders', 2, 5);
+```
+
+A streaming table cannot use either: it reads its input once, and an older
+version does not change. Read the older version in a materialized view.
+A table of the same pipeline cannot be read at an older version either.
+
+Clean-up (`table.CleanLog` and `table.Vacuum`) deletes old versions. A tag
+pins a version by name, so clean-up keeps its log entry and data files.
+A tag is one small file under `_tags/` beside the table. A full refresh
+drops the table and its tags.
+
+```sh
+stream tag create shop.orders release-2026-12 --version 12 --note "kept for the audit"
+stream tag list shop.orders
+stream tag delete shop.orders release-2026-12
+stream show orders --dir . --tag release-2026-12   # or --version 12, or --at 2026-12-19T10:00:00Z
+```
+
+`stream diff` compares two versions by key and counts the keys that match,
+changed, are missing (in `--from` only), are extra (in `--to` only), or
+belong to more than one row. It prints a sample of each group:
+
+```sh
+stream diff shop.orders --from 12 --to 15              # by the table's key
+stream diff shop.orders --from 12 --key order_id --json
+```
+
+Without `--key`, the diff uses the table's contract primary key, then the
+keys of `AUTO CDC`, then the whole row. `--exit-code` exits with 1 when
+the versions differ. The dashboard's Versions tab shows the same tags and
+a **Compare two versions** form, and the API has the same calls
+([server/API.md](server/API.md#tags-and-diffs)). Through the API and the
+dashboard, reading tags and diffs needs the viewer role, and creating or
+deleting a tag the editor role.
+
 ### Protect a table from a full refresh
 
 A full refresh drops a table and rebuilds it from its sources. When the
@@ -515,6 +572,8 @@ stream quarantine DIR orders    # show the first 20 retained changes, oldest fir
 stream run DIR                  # keep checking for new input until stopped
 stream run DIR --once           # process available input and stop
 stream show TABLE --dir DIR     # print a table's rows, schema, or version history
+stream tag create T NAME        # pin a version of a table so clean-up keeps it
+stream diff T --from N --to M   # compare two versions of a table by key
 stream serve DIR                # run as a service, with a dashboard, an API and metrics
 stream lineage DIR              # where every column comes from, and the files behind a version
 stream config show DIR          # the effective stream.yaml, every default filled in

@@ -68,7 +68,7 @@ outside readers, bounded state, SQL coverage and operations.
 | 1 | **Exact aggregates by type.** `SUM`, `AVG`, `COUNT`, `VAR` over integers and `DECIMAL(p, s)` (up to 38 digits) keep exact running values. Over `DOUBLE`, the same aggregates recompute the changed groups instead of keeping a running float. Integer and decimal overflow is a runtime error, never a wrap. Bare `FLOAT` is refused because dialects disagree on its size. | Feldera | Blockers 1 and 2 (totals drift, `DECIMAL` is a float) |
 | 2 | **An unbounded-state lint.** At validate time, flag every join, aggregate, `DISTINCT` and key index whose state can grow without limit, when the input is a stream. A small dimension table can carry an `expected_size` hint so a join on its key counts as bounded. | Feldera | Blocker 7 (unbounded state); cheap, and useful before watermarks exist |
 | 3 | **Lateness and watermark declarations.** Feldera: `LATENESS` on a column plus `append_only` tables. RisingWave: `WATERMARK FOR col AS col - INTERVAL '5' SECOND [WITH TTL]`, where TTL drops late changes and cleans table state. Pick one syntax for S1. | Feldera, RisingWave | Blocker 7, roadmap S1 |
-| 4 | **Time travel in SQL.** `FROM t AT (VERSION => 2)`, and `table_changes('t', 2, 5)` returning the row changes with their version and kind. | DuckLake | Lineage and debugging; reuses stream's existing versions |
+| 4 | **Time travel in SQL.** `FROM t AT (VERSION => 2)`, and `table_changes('t', 2, 5)` returning the row changes with their version and kind. **Done** (PR #31, ADR-0033). | DuckLake | Lineage and debugging; reuses stream's existing versions |
 
 ### Tier 2: outside readers and the table format
 
@@ -76,7 +76,7 @@ outside readers, bounded state, SQL coverage and operations.
 | --- | --- | --- | --- |
 | 5 | **Idempotent commit replay** for the Delta copy: replaying a commit that was already accepted (same version and file) succeeds instead of failing. | Unity Catalog | The Delta copy (G1, G2), exactly-once |
 | 6 | **Catalog REST API with short-lived credentials**: tables addressed by `catalog.schema.table`, and a call that returns temporary storage access for one table, so an outside engine can read without bucket keys. | Unity Catalog | Outside readers, access control |
-| 7 | **Retention model**: named snapshots or tags pin versions so clean-up cannot delete them, and a per-write option drops old history. | ArcticDB, Lance | Retention UX, time travel |
+| 7 | **Retention model**: named snapshots or tags pin versions so clean-up cannot delete them, and a per-write option drops old history. **Tags done** (PR #31, ADR-0033); the per-write option is not built. | ArcticDB, Lance | Retention UX, time travel |
 | 8 | **Per-table maintenance settings**: opt-in, with a schedule per tier (light compaction, full compaction, snapshot expiry, orphan-file clean-up). | olake-fusion | Fits the new settings page; extends retention |
 | 9 | **Postgres wire protocol** for reading tables, so psql, BI tools and JDBC work unchanged. | RisingWave | Outside readers; larger effort, consider after the Delta copy |
 
@@ -100,7 +100,7 @@ These map onto the [settings roadmap](2026-12-18-pipeline-settings-roadmap.md).
 | --- | --- | --- | --- |
 | 17 | **A named check library** next to SQL expectations: uniqueness on a column set, value ranges, outliers (IQR), schema match, aggregate totals, reconcile with another table. | pointblank | Expectations that are not one-row predicates |
 | 18 | **Graded thresholds**: warning, error and critical as counts or fractions, each with its own action, and `--fail-on critical` for CI. | pointblank | Connects row expectations and whole-result gates |
-| 19 | **Keyed diff of two versions**: match, changed, missing, extra and duplicate-key counts by primary key. | pointblank, Duckle | The data inspector; review of one-off runs |
+| 19 | **Keyed diff of two versions**: match, changed, missing, extra and duplicate-key counts by primary key. **Done** (PR #31). | pointblank, Duckle | The data inspector; review of one-off runs |
 | 20 | **Contract diff between two files** that fails on a breaking change, and quality dimensions (completeness, uniqueness, timeliness...). | datacontract-cli | Extends stream's existing contracts to consumers |
 | 21 | **Support bundle**: one command collects logs, config, metrics and the graph, with flags to leave out the SQL and the graph, and with secrets redacted. | Feldera | Support and bug reports |
 | 22 | **Checkpoint on SIGTERM**, so a normal stop resumes with no replay. | Feldera | Restart time |
@@ -162,6 +162,20 @@ ADR first. The three built on branch `feat/peer-features`:
    table is refused before anything is dropped, including a cascade from
    an upstream pipeline. Databricks keeps the table and refreshes the rest;
    stream refuses the whole refresh for now.
+
+Wave 3 built items 4, 7 and 19 on branch `feat/time-travel` (PR #31):
+
+- **Time travel in SQL** (item 4). `FROM t AT (VERSION => n)`,
+  `AT (TIMESTAMP => '...')` and `AT (TAG => 'name')` in a materialized
+  view, and `table_changes('t', first, last)` with `_commit_version`,
+  `_commit_timestamp` and `_change_type`. A streaming table refuses both.
+  `stream show` reads an older version with `--version`, `--tag` or `--at`.
+- **Tags** (item 7). `stream tag create|list|delete`, the API and the
+  dashboard's Versions tab. Clean-up keeps a tagged version's log entry
+  and data files. The stored format is in ADR-0033 (Proposed).
+- **Keyed diff** (item 19). `stream diff`, `GET .../diff` and **Compare
+  two versions** on the Versions tab. The key is the one given, else the
+  contract key, else the AUTO CDC keys, else the whole row.
 
 ## 7. Recommended next steps
 

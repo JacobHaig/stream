@@ -72,6 +72,10 @@ Conventions:
 | `GET /api/pipelines/{p}/updates/{id}` | `Update` with `flows`, `spans` and `events` |
 | `GET /api/tables/{p}/{t}` | `Table`: schema, schema history, versions, stats, plan, decisions, history |
 | `GET /api/tables/{p}/{t}/preview?limit=` | `Preview` (limit default 100, max 1000) |
+| `GET /api/tables/{p}/{t}/tags` | the table's tags: names for versions that clean-up keeps, see "Tags and diffs" |
+| `POST /api/tables/{p}/{t}/tags` | create a tag (role editor); returns the tag, see below |
+| `DELETE /api/tables/{p}/{t}/tags/{name}` | delete a tag (role editor) |
+| `GET /api/tables/{p}/{t}/diff?from=&to=&key=&sample=` | a keyed diff of two versions: counts and a sample of each group, see below |
 | `GET /api/catalog` | `catalog.Tree`: every catalog with its schemas and tables |
 | `GET /api/catalog/{c}` | `catalog.CatalogView`: one catalog with its schemas |
 | `GET /api/catalog/{c}/{s}` | `catalog.SchemaView`: one schema with its tables |
@@ -485,6 +489,12 @@ updated row counts once in each). `operation` is `WRITE`, `COMPACT` or
 `operators_update`, the last one that ran the table with the current plan
 (absent when none did: the numbers are then 0). `decisions` lists the
 table's decision in every recent update that ran it, newest first.
+`tags` lists the table's tags, oldest version first, as
+`GET /api/tables/{p}/{t}/tags` does, and a version that a tag pins lists
+the tag names in its own `tags`. `key` and `key_source` are the key a diff
+uses when the request names none: the `KEYS` of the table's contract
+(`"contract keys"`), else of its AUTO CDC flow (`"auto cdc keys"`, with
+`__START_AT` for SCD type 2); empty when the table declares none.
 
 ## GET /api/tables/{p}/{t}/preview?limit=
 
@@ -495,6 +505,67 @@ table's decision in every recent update that ran it, newest first.
 ```
 
 A row with weight `n > 1` appears `n` times (capped by `limit`).
+
+## Tags and diffs
+
+A **tag** names one version of a table. Clean-up (vacuum and log clean-up)
+never deletes what a tagged version needs, so the version stays readable
+until the tag is deleted: SQL reads it with `FROM t AT (TAG => 'name')`,
+and a diff can compare it. A tag is stored beside the table
+(`_tags/<name>.json`, ADR-0033) and never changed: to move one, delete it
+and create it again. A full refresh deletes the table's tags.
+
+### GET /api/tables/{p}/{t}/tags
+
+```json
+{"pipeline": "crm", "table": "customers",
+ "tags": [{"name": "before_migration", "version": 12, "created": "2026-12-19T10:00:00Z", "created_by": "alice", "note": "monthly close"}]}
+```
+
+### POST /api/tables/{p}/{t}/tags
+
+Needs the editor role. The body is `{"name": "before_migration", "version": 12,
+"note": "monthly close"}`; `version` 0 or absent tags the latest version,
+and `note` is optional (one line). The name is 1 to 64 letters, digits,
+`_`, `-` and `.`, not starting with `.` or `-`. The actor is recorded as
+`created_by`. It returns 201 with the tag; 400 for a bad name or body, 409
+when the name is taken, 422 when the version does not exist or clean-up
+has already deleted it.
+
+### DELETE /api/tables/{p}/{t}/tags/{name}
+
+Needs the editor role. It returns `{"deleted": "before_migration"}`, or 404 when
+the table has no such tag. Clean-up may then delete the version.
+
+### GET /api/tables/{p}/{t}/diff?from=&to=&key=&sample=
+
+Compares two versions of the table by key. `from` is required; `to`
+defaults to the latest version; `key` is a comma-separated list of columns
+and defaults to the table's `key` (see `GET /api/tables/{p}/{t}`), else
+whole rows; `sample` is the most rows of each group (default 10, max 100).
+Both versions must still be readable, and the server holds both in memory.
+
+```json
+{"pipeline": "crm", "table": "customers", "from": 1, "to": 2,
+ "key": ["id"], "key_source": "auto cdc keys", "columns": ["id", "seq", "city"],
+ "from_rows": 3, "to_rows": 3,
+ "counts": {"match": 1, "changed": 1, "missing": 1, "extra": 1, "duplicate": 0, "duplicate_from": 0, "duplicate_to": 0},
+ "samples": {
+   "changed": [{"key": [1], "before": [1, 1, "Oslo"], "after": [1, 2, "Bergen"], "columns": ["seq", "city"]}],
+   "missing": [{"key": [3], "values": [3, 1, "Oslo"]}],
+   "extra": [{"key": [4], "values": [4, 1, "Bodø"]}],
+   "duplicate": []},
+ "sample_limit": 10}
+```
+
+Every key is in one group: `match` (the same row in both), `changed`
+(another value in some column, named in `columns`), `missing` (only in
+`from`), `extra` (only in `to`), or `duplicate` (more than one row has the
+key in a version; `from_rows` and `to_rows` in its sample say how many).
+`key_source` is `given`, `contract keys`, `auto cdc keys` or `whole row`.
+Values follow `columns`, the columns of the `to` version. 400 for a bad
+parameter; 422 when a version cannot be read or a key column does not
+exist.
 
 ## The catalog
 
@@ -993,8 +1064,9 @@ this list can:
   starts a one-off run that does not change the definition (another
   compute pool or parallelism, or a dry run).
 - **editor** also changes, resets and rolls back settings, asks for a
-  full refresh, saves and deploys from the editor, and starts a one-off
-  run that changes the definition (other parameters, for example).
+  full refresh, saves and deploys from the editor, creates and deletes
+  table tags, and starts a one-off run that changes the definition (other
+  parameters, for example).
 - **admin** can do everything. No route needs more than editor today;
   admin is the role for what only an admin may do later.
 
@@ -1068,7 +1140,9 @@ another test fails when a route is not in it.
 | `GET /api/schema/stream.yaml` | viewer |  |
 | `GET /api/settings/drift` | viewer |  |
 | `GET /api/tables/{p}/{t}` | viewer |  |
+| `GET /api/tables/{p}/{t}/diff` | viewer |  |
 | `GET /api/tables/{p}/{t}/preview` | viewer |  |
+| `GET /api/tables/{p}/{t}/tags` | viewer |  |
 | `GET /api/workloads` | viewer |  |
 | `GET /metrics` | viewer |  |
 | `POST /api/editor/changes` | viewer |  |
@@ -1081,6 +1155,7 @@ another test fails when a route is not in it.
 | `POST /api/pipelines/{p}/resume` | operator |  |
 | `POST /api/pipelines/{p}/run` | operator | editor with `full_refresh=true`, or with a body that changes the definition (parameters and the like); a body that changes only `compute` or `parallelism`, and a `dry_run`, need operator |
 | `DELETE /api/pipelines/{p}/settings` | editor |  |
+| `DELETE /api/tables/{p}/{t}/tags/{name}` | editor |  |
 | `POST /api/editor/deploy` | editor | checked on the pipeline in the body |
 | `POST /api/editor/save` | editor | checked on the pipeline in the body |
 | `POST /api/pipelines/{p}/backfills` | editor | a dry run too |
@@ -1088,6 +1163,7 @@ another test fails when a route is not in it.
 | `POST /api/pipelines/{p}/backfills/{id}/resume` | editor |  |
 | `POST /api/pipelines/{p}/full-refresh` | editor |  |
 | `POST /api/pipelines/{p}/settings/rollback` | editor |  |
+| `POST /api/tables/{p}/{t}/tags` | editor |  |
 | `PUT /api/pipelines/{p}/settings` | editor |  |
 | `/` | none | the dashboard's files; they hold no data |
 | `GET /healthz` | none | no token |
