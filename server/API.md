@@ -42,7 +42,10 @@ Conventions:
   changes and deploys record it in their events (`actor`), in the update
   they queue (`Update.actor`) and in the settings history. A server
   without tokens records the actor `anonymous`; what the service does on
-  its own (a schedule, new data, an upstream) has no actor. The
+  its own (a schedule, new data, an upstream) has no actor. Each update
+  also records the **identity** it ran as (`Update.run_as`, and
+  `run_as` on its `run_started` event): what its SQL could read,
+  whoever asked for it (see "Identities"). The
   SSE endpoints (`/api/events` and `/api/inspect/{p}/tap`) also accept
   `?token=` because `EventSource` cannot send headers. Without a token, a server that listens on a non-loopback address
   is read-only: control POSTs return 403, unless `server.AllowUnauthenticated()`
@@ -1067,8 +1070,10 @@ this list can:
   full refresh, saves and deploys from the editor, creates and deletes
   table tags, and starts a one-off run that changes the definition (other
   parameters, for example).
-- **admin** can do everything. No route needs more than editor today;
-  admin is the role for what only an admin may do later.
+- **admin** can do everything, and is the only role that changes the
+  identity a pipeline runs as (`run_as`, see "Identities"): with
+  `PUT /api/pipelines/{p}/run-as`, or with any settings change, reset or
+  rollback that changes `run_as`.
 
 Config: `server.tokens` takes the short form `alice: ${ALICE_TOKEN}`,
 which is the role **admin** on every pipeline (so a config written
@@ -1111,6 +1116,7 @@ another test fails when a route is not in it.
 | `GET /api/editor/pipelines` | viewer |  |
 | `GET /api/editor/sources` | viewer |  |
 | `GET /api/events` | viewer |  |
+| `GET /api/identities` | viewer |  |
 | `GET /api/info` | viewer |  |
 | `GET /api/inspect/{p}/nodes` | viewer |  |
 | `GET /api/inspect/{p}/nodes/{node}/compare` | viewer |  |
@@ -1164,10 +1170,55 @@ another test fails when a route is not in it.
 | `POST /api/pipelines/{p}/full-refresh` | editor |  |
 | `POST /api/pipelines/{p}/settings/rollback` | editor |  |
 | `POST /api/tables/{p}/{t}/tags` | editor |  |
-| `PUT /api/pipelines/{p}/settings` | editor |  |
+| `PUT /api/pipelines/{p}/settings` | editor | admin when it changes `run_as` (also `DELETE` and `rollback`) |
+| `PUT /api/pipelines/{p}/run-as` | admin |  |
 | `/` | none | the dashboard's files; they hold no data |
 | `GET /healthz` | none | no token |
 | `GET /readyz` | none | no token |
+
+## Identities
+
+A pipeline runs as a service identity, not as the person who asked for
+the update (ADR-0039). The identity decides which secrets the pipeline's
+SQL may read and which storage locations its sources may open, besides
+the project's own tables and checkpoints. stream.yaml declares them:
+
+```yaml
+identities:
+  ingest:
+    description: reads the landing zone
+    secrets: [landing_sas, api_*]     # * stands for any text
+    storage: [./landing, s3://raw/shop]
+defaults:
+  run_as: ingest
+```
+
+The identity `default` is the one of a pipeline with no `run_as`. When
+the file does not declare it, it may read every secret and every
+location, as before identities. A secret outside the identity's list is
+an error when the pipeline is built (at start, on a settings change, for
+a run), and the message names the identity and never the value. A
+location outside its list is refused when a source opens it, so the
+update fails with the error kind `source`.
+
+`GET /api/identities` lists them, with the pipelines that run as each
+now. It names secrets, never their values:
+
+```json
+{"identities": [
+  {"name": "default", "open": true, "secrets": [], "storage": [], "pipelines": ["reports"]},
+  {"name": "ingest", "description": "reads the landing zone", "open": false,
+   "secrets": ["landing_sas", "api_*"], "storage": ["/srv/shop/landing", "s3://raw/shop"], "pipelines": ["shop"]}]}
+```
+
+`PUT /api/pipelines/{p}/run-as?reason=` with `{"run_as": "ingest"}` sets
+the identity in the pipeline's saved settings and keeps its other saved
+settings; `{"run_as": null}` takes it away, so stream.yaml's applies
+again. It needs the admin role, and so does any settings change, reset or
+rollback that changes `run_as`. It takes `If-Match` and `dry_run=true`
+and answers as `PUT .../settings` does, with `run_as` (the identity after
+the change) and `run_as_changed`. A run's body cannot set `run_as` (400):
+a run runs as the pipeline's identity.
 
 ## Control
 
@@ -1281,8 +1332,13 @@ with its own settings is installed.
                "schema_policy": "evolve", "memory_bound": "256MiB"},
  "parameters": {"min_amount": "100"},
  "timeout": "30m", "retries": {"count": 3, "backoff": "30s", "max_backoff": "10m", "on": ["source", "timeout"]},
- "priority": 10}
+ "priority": 10, "run_as": "ingest"}
 ```
+
+`run_as` is the identity the pipeline runs as (see "Identities"). A
+change of it needs the admin role, rebuilds the pipeline with the new
+identity's secrets and storage at its next idle point, and the result has
+`"run_as_changed": true`.
 
 `timeout`, `retries` and `priority` are the pipeline's update policy, as
 in `stream.yaml`. `timeout` is how long one update may run (`"0"`: no

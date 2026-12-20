@@ -1,18 +1,23 @@
-package engine
+// Package masking rewrites every string a value holds, at any depth, such
+// as to put <secret:name> in place of a secret's value before the value
+// is written to a file (ADR-0028, ADR-0039).
+package masking
 
-import (
-	"reflect"
-)
+import "reflect"
 
-// maskEvent returns the event with mask applied to every string it holds,
-// at any depth: its own fields, and those of its sources, nodes, tables,
-// expectations, gates and budget. The event's slices and pointers are
-// copied before a change, so the caller's values stay as they were. A
-// []byte (a source offset) is data, not text, and stays as it is.
-func maskEvent(event Event, mask func(string) string) Event {
-	value := reflect.ValueOf(&event).Elem()
-	maskValue(value, mask)
-	return event
+// Strings returns a copy of value with mask applied to every string it
+// holds: its own, and those of the structs, pointers, slices, arrays and
+// string-keyed maps it reaches through exported fields. A slice, pointer
+// or map is copied before a change, so the caller's value stays as it
+// was. A []byte is data, not text, and stays as it is; so do unexported
+// fields and interfaces.
+func Strings[T any](value T, mask func(string) string) T {
+	if mask == nil {
+		return value
+	}
+	out := value
+	maskValue(reflect.ValueOf(&out).Elem(), mask)
+	return out
 }
 
 // maskValue masks the strings of a settable value in place.
@@ -29,6 +34,10 @@ func maskValue(value reflect.Value, mask func(string) string) {
 			if field := value.Field(index); field.CanSet() {
 				maskValue(field, mask)
 			}
+		}
+	case reflect.Array:
+		for index := range value.Len() {
+			maskValue(value.Index(index), mask)
 		}
 	case reflect.Pointer:
 		if value.IsNil() {

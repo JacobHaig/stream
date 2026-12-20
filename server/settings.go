@@ -54,6 +54,9 @@ type settingsView struct {
 	Timeout  string            `json:"timeout,omitempty"`
 	Retries  *config.RetrySpec `json:"retries,omitempty"`
 	Priority int               `json:"priority,omitempty"`
+	// RunAs is the identity the pipeline runs as, left out when it is
+	// the default identity, for the same reason.
+	RunAs string `json:"run_as,omitempty"`
 }
 
 type ingestionView struct {
@@ -170,6 +173,10 @@ type changeResult struct {
 	// PolicyChanged says that the timeout, the retries or the priority
 	// change. They apply at once, with no update.
 	PolicyChanged bool `json:"policy_changed,omitempty"`
+	// RunAs is the identity the pipeline runs as after the change, and
+	// RunAsChanged says that it changes, which needs the admin role.
+	RunAs        string `json:"run_as,omitempty"`
+	RunAsChanged bool   `json:"run_as_changed,omitempty"`
 	// Changes are the decisions per table for the new definition. They
 	// are absent when the definition does not change, and when it cannot
 	// be compiled yet (no input): ChangesUnknown then says why.
@@ -493,6 +500,9 @@ func viewOf(pipeline *config.Pipeline) settingsView {
 		out.Ingestion.MemoryBound = config.FormatSize(pipeline.Ingestion.MemoryBound)
 	}
 	out.Timeout, out.Priority = config.FormatTimeout(pipeline.Timeout), pipeline.Priority
+	if pipeline.RunAs != config.DefaultIdentity {
+		out.RunAs = pipeline.RunAs
+	}
 	if !pipeline.Retries.IsZero() {
 		spec := pipeline.Retries.Spec()
 		out.Retries = &spec
@@ -538,6 +548,7 @@ func sourcesOf(source *config.Config, declared *config.Pipeline, saved config.Ov
 		"timeout":                 pick(saved.Timeout != nil, raw.Timeout != 0),
 		"retries":                 pick(saved.Retries != nil, !raw.Retries.IsZero()),
 		"priority":                pick(saved.Priority != nil, raw.Priority != 0),
+		"run_as":                  pick(saved.RunAs != nil, raw.RunAs != ""),
 	}
 	if out["parallelism"] == fromDefault && pool != nil && pool.Parallelism != 0 {
 		out["parallelism"] = fromPool
@@ -646,6 +657,10 @@ type changeMeta struct {
 	reason   string
 	actor    string
 	restores int64
+	// merge, when set, makes the change from the saved layer as it is
+	// when the change takes the lock, instead of from a whole new layer:
+	// a route that changes one setting keeps the others.
+	merge func(current config.Overrides) config.Overrides
 }
 
 // reasonOf checks the reason a change gives; it writes a 400 and returns
@@ -667,10 +682,16 @@ func (srv *Server) reasonOf(writer http.ResponseWriter, reason string) (string, 
 // versionLocked is the version of a pipeline's saved layer, or of the
 // change that waits to replace it (with settingsMu held).
 func (srv *Server) versionLocked(name string) string {
+	return overridesVersion(srv.currentLocked(name))
+}
+
+// currentLocked is a pipeline's saved layer, or the change that waits to
+// replace it (with settingsMu held).
+func (srv *Server) currentLocked(name string) config.Overrides {
 	if pending := srv.pending[name]; pending != nil {
-		return overridesVersion(pending.plan.overrides)
+		return pending.plan.overrides
 	}
-	return overridesVersion(srv.settings.get(name))
+	return srv.settings.get(name)
 }
 
 // ifMatch reports whether the request's If-Match header, if it has one,
@@ -773,9 +794,17 @@ func (srv *Server) changeSettings(writer http.ResponseWriter, request *http.Requ
 			"error": "the settings changed since this page read them (version " + version + "); load them again, then make the change"})
 		return
 	}
+	if meta.merge != nil {
+		overrides = meta.merge(srv.currentLocked(name))
+	}
 	plan, status, err := srv.planSettings(ctx, name, overrides, fullRefresh)
 	if err != nil {
 		writeError(writer, status, err.Error())
+		return
+	}
+	// The identity decides what the pipeline may read: only an admin
+	// changes it, by any route (ADR-0039).
+	if plan.result.RunAsChanged && !srv.permit(writer, request, config.RoleAdmin, name, "changing the identity a pipeline runs as") {
 		return
 	}
 	plan.meta = meta
@@ -893,6 +922,9 @@ func (srv *Server) planSettings(ctx context.Context, name string, overrides conf
 		afterEffective, _ := source.Effective(declared, overrides)
 		if before, after := PolicyOf(beforeEffective.Settings), PolicyOf(afterEffective.Settings); !before.Equal(after) {
 			plan.policy, result.PolicyChanged = &after, true
+		}
+		if beforeEffective != nil && afterEffective != nil {
+			result.RunAs, result.RunAsChanged = afterEffective.RunAs, beforeEffective.RunAs != afterEffective.RunAs
 		}
 		if beforeEffective.Trigger != afterEffective.Trigger {
 			converted, err := Trigger(afterEffective.Trigger)
@@ -1328,6 +1360,10 @@ func (srv *Server) handleRunWith(writer http.ResponseWriter, request *http.Reque
 	}
 	if body.Timeout != nil || body.Retries != nil || body.Priority != nil {
 		writeError(writer, http.StatusBadRequest, "timeout, retries and priority are settings of the pipeline, not of one run; change the pipeline's settings instead")
+		return
+	}
+	if body.RunAs != nil {
+		writeError(writer, http.StatusBadRequest, "run_as: a run runs as the pipeline's identity; an admin changes it in the pipeline's settings")
 		return
 	}
 	if err := srv.pools().CheckOverrides(body); err != nil {

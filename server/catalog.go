@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/internal/catalog"
+	"github.com/uhstray-io/stream/internal/masking"
 	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/observe"
 )
@@ -250,7 +251,8 @@ func (server *Server) syncLineage(ctx context.Context) bool {
 			if server.lineageWritten[key] {
 				continue
 			}
-			wrote, err := store.Write(ctx, *table.Lineage)
+			// A column's expression may hold a secret's literal.
+			wrote, err := store.Write(ctx, masking.Strings(*table.Lineage, maskOf(server.cfg.secrets)))
 			if err != nil {
 				complete = false
 				server.cfg.log.Warn("catalog: cannot write lineage", "table", table.Name, "error", err)

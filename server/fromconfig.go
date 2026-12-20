@@ -306,15 +306,15 @@ func Trigger(t config.Trigger) (schedule.Trigger, error) {
 	return schedule.Trigger{}, fmt.Errorf("unknown trigger %q", t.Kind)
 }
 
-// PolicyOf converts the timeout, retries and priority of a pipeline's
-// settings to a scheduler policy.
+// PolicyOf converts the timeout, retries, priority and run-as identity of
+// a pipeline's settings to a scheduler policy.
 func PolicyOf(settings config.Settings) schedule.Policy {
 	retries := schedule.Retries{Backoff: settings.Retries.Backoff, MaxBackoff: settings.Retries.MaxBackoff,
 		Kinds: slices.Clone(settings.Retries.Kinds)}
 	if settings.Retries.Count != nil {
 		retries.Limited, retries.Count = true, *settings.Retries.Count
 	}
-	return schedule.Policy{Timeout: settings.Timeout, Retries: retries, Priority: settings.Priority}
+	return schedule.Policy{Timeout: settings.Timeout, Retries: retries, Priority: settings.Priority, RunAs: settings.RunAs}
 }
 
 // configLogger returns a logger to stderr with the config's level and

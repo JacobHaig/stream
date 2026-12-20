@@ -175,6 +175,16 @@ func TestRoles(t *testing.T) {
 	refused(http.MethodPost, tags, "operator-token", map[string]any{"name": "kept"}, "editor")
 	refused(http.MethodDelete, tags+"/kept", "operator-token", nil, "editor")
 
+	// A viewer lists the identities; only an admin changes the one a
+	// pipeline runs as, also on a dry run.
+	allowed(http.MethodGet, base+"/api/identities", "viewer-token", nil, http.StatusOK)
+	for _, token := range []string{"viewer-token", "operator-token", "editor-token"} {
+		refused(http.MethodPut, shop+"/run-as?dry_run=true", token, map[string]any{"run_as": "default"}, "admin",
+			"PUT /api/pipelines/shop/run-as needs the admin role on pipeline shop")
+	}
+	allowed(http.MethodPut, shop+"/run-as?dry_run=true", "admin-token", map[string]any{"run_as": "default"}, http.StatusOK)
+	refused(http.MethodPut, shop+"/run-as?dry_run=true", "scoped-token", map[string]any{"run_as": "default"}, "admin")
+
 	// A role on other pipelines is a viewer here.
 	allowed(http.MethodGet, shop+"/settings", "scoped-token", nil, http.StatusOK)
 	refused(http.MethodPost, shop+"/pause", "scoped-token", nil, "operator", "on pipeline shop", "applies only to reports")

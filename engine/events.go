@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/budget"
+	"github.com/uhstray-io/stream/internal/masking"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/table"
@@ -487,7 +488,7 @@ type eventLog struct {
 	log      *slog.Logger
 	run      string // run id: start time of Engine.Run
 	on       func(Event)
-	mask     func(string) string // nil leaves the text as it is
+	mask     func(string) string   // nil leaves the text as it is
 	flushed  func(pipeline string) // called after a flush lands, if set
 	history  *eventHistory         // nil leaves every file where it is
 
@@ -570,9 +571,7 @@ func (events *eventLog) record(event Event) {
 	if event.Time.IsZero() {
 		event.Time = time.Now().UTC()
 	}
-	if events.mask != nil {
-		event = maskEvent(event, events.mask)
-	}
+	event = masking.Strings(event, events.mask)
 	events.slog(event)
 	if events.on != nil {
 		events.onMu.Lock()
