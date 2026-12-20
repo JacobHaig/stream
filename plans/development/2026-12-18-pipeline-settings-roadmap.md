@@ -19,31 +19,35 @@ Three tracks share this roadmap: pipeline settings (sections 1 to 5), the
 features taken from peer projects (section 8) and the dashboard's
 information architecture (section 9).
 
-Everything below marked "On main" merged on 2026-12-19 (PRs #9, #11 to
-#21). Wave 2 streams are listed with their branch; each opens its own PR.
+Waves 1 and 2 merged to `main` on 2026-12-19: PRs #9, #11 to #28. Wave 3
+streams are listed with their branch; each opens its own PR.
 
 | Item | Status | Where |
 | --- | --- | --- |
-| Settings, `{{name}}` parameters, one-off runs, compute pools | On main | #9 |
-| B1, B2, S6 | On main | #9 |
+| Settings, `{{name}}` parameters, one-off runs, compute pools; B1, B2, S6 | On main | #9 |
 | S1, S2, S3, S5, L1, L2, L3, settings fixtures, settings record per update | On main | #21 |
 | Protected tables, operator-state warnings, `stream render` | On main | #11 |
-| Exact integer maths and `DECIMAL(p, s)` (direction review blockers 1 and 2) | On main; ADR-0026 is Proposed | #14 |
-| Dashboard levels and the Overview (IA phases 1 and 2) | On main | #15, #18 |
-| Pipeline and table graph styles, `table_kinds` (IA phases 3 and 4, G3) | On main | #12 |
-| The editor's role and discovery (IA phase 6, G4) | On main | #13 |
+| Exact integer maths and `DECIMAL(p, s)` (direction review blockers 1 and 2) | On main; ADR-0026 Proposed | #14 |
+| DECIMAL in Delta, exact JSON and CSV decimals, exact VAR and STDDEV, a decimal oracle measure | On main | #22 |
+| Watermarks; state bounds for aggregates, inner joins, DISTINCT (blocker 7, first part) | On main; ADR-0029 Proposed | #23 |
+| S4: typed parameters; secret references; JSON Schemas (Phase 1 items 1, 4, 6) | On main; ADR-0027, ADR-0028 Proposed | #27 |
+| Settings history, diff, rollback; named tokens and actors (Phase 1 items 2, 3) | On main | #24 |
 | `stream settings`, `stream support-bundle`, `stream mcp` | On main | #16, #17, #19 |
-| The check script's engine timeout; a steady epochs timing test | On main | #20 |
-| S4: typed parameters; secret references; JSON Schema (Phase 1 items 1, 4, 6) | Done; ADR-0027 and ADR-0028 are Proposed | #27 (`feat/typed-parameters`) |
-| Settings history, diff, rollback; named tokens and actors (Phase 1 items 2, 3); `stream settings history`, `diff --from --to`, `rollback`, `If-Match` on `set` and `reset` | Done, in review | `feat/settings-history`, PR #24 |
-| Timeouts, retry policy, webhooks, pool priority and visibility, maintenance windows (Phase 2 items 1, 2, 3, 5) | Done, in review | `feat/ops-policies`, PR #26 |
-| Nested routes, pipeline tabs, G1, G2 (IA phase 5) | In progress | `feat/ui-routes` |
-| The editor opens every example's SQL | In progress | `feat/editor-sql` |
-| DECIMAL in Delta, exact JSON and CSV decimals, exact VAR and STDDEV | In progress | `feat/decimal-followups` |
-| State bounds: watermarks and state TTL (direction review blocker 7) | In progress | `feat/state-bounds` |
-| Backfills over parameter values (Phase 2 item 4) | Open | needs a design for one source per folder |
-| Environments, drift, roles, run-as (Phase 3) | Open | |
-| Compute on separate machines (Phase 4) | Open | with M8, M9 |
+| Timeouts, retry policy, webhooks, pool priority and visibility, maintenance windows (Phase 2 items 1, 2, 3, 5) | On main | #26 |
+| Dashboard levels and the Overview (IA phases 1, 2) | On main | #15, #18 |
+| Pipeline and table graph styles, `table_kinds` (IA phases 3, 4, G3) | On main | #12 |
+| Nested routes, pipeline tabs, column panel, G1, G2 (IA phase 5) | On main | #25 |
+| The editor's role and discovery (IA phase 6, G4); the editor opens every example's SQL | On main | #13, #28 |
+| The check script's engine timeout; epochs regression test counts allocations | On main | #20, `221e8ae` |
+| Backfills over parameter values (Phase 2 item 4) | Wave 3 | `feat/backfills` |
+| Environments (targets), drift and promotion (Phase 3 items 1, 2) | Wave 3 | `feat/environments` |
+| Roles and permissions (Phase 3 item 3) | Wave 3 | `feat/roles` |
+| State bounds part 2: state TTL, outer, semi and anti joins, late-row quarantine, joins on disk | Wave 3 | `feat/state-ttl` |
+| Time travel in SQL, keyed diff of two versions, retention tags (peer items 4, 7, 19) | Wave 3 | `feat/time-travel` |
+| Quality checks: blocking and graded checks, a check library, checks-only re-run, failure view with compiled SQL (peer items 14, 17, 18, 23) | Wave 3 | `feat/quality-checks` |
+| Linux test runs and tests against real S3, ADLS and Kafka services; checkpoint on SIGTERM (direction review blockers 3, 5; peer item 22) | Wave 3 | `feat/platform-tests` |
+| Run-as identity (Phase 3 item 4); compute on separate machines (Phase 4) | Open | with the access-control work, M8, M9 |
+| Licence, module path, 1.0 scope, ratifying the Proposed ADRs (direction review blockers 4, 6, 8) | Owner decisions | |
 
 ### What B1 and B2 now do
 
