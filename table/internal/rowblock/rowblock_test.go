@@ -63,6 +63,31 @@ func TestRoundTripDecimals(t *testing.T) {
 	roundTrip(t, mixed)
 }
 
+// TestRoundTripNested: arrays, structs and maps, nested in each other,
+// mixed with NULLs and other kinds in one column, read back as written.
+func TestRoundTripNested(t *testing.T) {
+	random := rand.New(rand.NewPCG(9, 10))
+	var changes zset.Batch[row.Row]
+	for index := range 2000 {
+		var value row.Value
+		switch random.IntN(5) {
+		case 0:
+		case 1:
+			value = row.Array(row.Int(int64(random.IntN(3))), row.Null()) // repeats
+		case 2:
+			value = row.Struct(row.Field{Name: "id", Value: row.Int(int64(index))},
+				row.Field{Name: "tags", Value: row.Array(row.String("a"), row.String("b"))})
+		case 3:
+			value = row.Map([]row.Value{row.String("k"), row.String("j")},
+				[]row.Value{row.Decimal(0, uint64(index), 2), row.Array()})
+		default:
+			value = row.String("text in the same column")
+		}
+		changes = append(changes, zset.Change[row.Row]{Row: row.Make(row.Int(int64(index)), value), Weight: 1})
+	}
+	roundTrip(t, changes)
+}
+
 func TestRoundTripKinds(t *testing.T) {
 	builder := &row.Builder{}
 	values := []row.Value{

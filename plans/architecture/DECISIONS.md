@@ -91,6 +91,7 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0026](2026/2026-12.md#adr-0026--store-decimal-as-an-exact-128-bit-scaled-integer-with-its-type-on-the-column) | DECIMAL is an exact 128-bit scaled integer, its precision and scale on the column; overflow is an error | Proposed | 2026-12 |
 | [ADR-0033](2026/2026-12.md#adr-0033--read-older-versions-in-sql-with-at--and-table_changes-and-pin-versions-with-tags-stored-beside-the-table) | `FROM t AT (VERSION, TIMESTAMP or TAG => …)` and `table_changes('t', from, to)` read older versions; a tag in `_tags/<name>.json` keeps its version from clean-up | Proposed | 2026-12 |
 | [ADR-0036](2026/2026-12.md#adr-0036--keep-history-by-count-or-time-with-table-properties-run-maintenance-per-tier-on-a-schedule-and-make-tags-and-clean-up-safe-against-each-other) | `pipelines.retention.versions` / `.duration` keep history by count or time; `pipelines.maintenance.<tier>` runs a tier at idle points or in a window; a clean-up claim under `_cleanup/` and a tag write cannot miss each other | Proposed | 2026-12 |
+| [ADR-0044](2026/2026-12.md#adr-0044--give-arrays-structs-and-maps-value-kinds-of-their-own-with-the-full-type-on-the-column) | Arrays, structs and maps are value kinds of their own: canonical bytes that carry field names, the full type as text on the column; `from_json`, `to_json`, field access and `explode` | Proposed | 2026-12 |
 
 ### API design
 
@@ -103,6 +104,7 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0027](2026/2026-12.md#adr-0027--bind-each-parameter-value-as-one-literal-of-its-declared-type) | A parameter declares a type; each value is checked and goes into the SQL as one literal of it; the short form is a string; no raw form | Proposed | 2026-12 |
 | [ADR-0037](2026/2026-12.md#adr-0037--give-auto-cdc-per-column-merge-rules-with-on-update-set-applied-in-sequence-order) | AUTO CDC takes `ON UPDATE SET col = expr` over `target.c` and `source.c`; rules apply in sequence order, so late events give the same table; `IGNORE NULL UPDATES` is the COALESCE rule | Proposed | 2026-12 |
 | [ADR-0038](2026/2026-12.md#adr-0038--compare-contracts-from-the-readers-side-refuse-an-unannounced-break-and-sort-declared-rules-into-four-quality-dimensions) | `stream contract diff` classifies each contract change as breaking or compatible for readers; a break passes only with a new major `VERSION`, also in validate and deploy; declared rules sorted into completeness, uniqueness, timeliness and validity | Proposed | 2026-12 |
+| [ADR-0046](2026/2026-12.md#adr-0046--from-10-keep-the-public-surface-and-the-stored-formats-compatible-within-a-major-version-and-deprecate-before-removing) | Semantic versions from 1.0: within a major version the Go API, SQL, `stream.yaml` and saved settings, the HTTP API, the CLI and every stored format stay compatible, and a newer release reads what an older one wrote; removal only after a deprecation; `internal/` and experimental features are not covered; replaces ADR-0023 at the tag | Proposed | 2026-12 |
 
 ### Observability and lineage
 
@@ -127,4 +129,4 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 
 | Year | Decisions | Index |
 |------|-----------|-------|
-| 2026 | 40 | [2026/INDEX.md](2026/INDEX.md) |
+| 2026 | 42 | [2026/INDEX.md](2026/INDEX.md) |

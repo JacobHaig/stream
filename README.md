@@ -41,6 +41,21 @@ names it (see below), so 38 digits survive the read.
 the values and of their squares, so an update or a delete gives what a
 full recompute gives.
 
+**Nested JSON.** `from_json(body, 'customer STRING, items
+ARRAY<STRUCT<sku: STRING, qty: INT>>')` reads JSON text into a struct, an
+array or a `MAP<STRING, T>` (ADR-0044). Text that is not JSON gives NULL.
+Read a field with `doc.customer`, an array item with `doc.items[0]` (from
+0; NULL when out of range) and a map entry with `m['key']`. `explode(xs)`,
+`explode_outer`, `posexplode` and `posexplode_outer` make one row for each
+item, as a whole item of the select list:
+`SELECT id, explode(doc.items) AS item FROM parsed`. When an input row
+changes, the rows it made are replaced. `to_json(x)` writes a nested
+value as JSON text. Tables store nested values, `stream show` and the API
+show them as JSON, and a schema names the full type, such as
+`struct<sku:string,qty:int>`. A table with a nested column cannot yet be
+copied to Delta, and a `CREATE TABLE` column list cannot yet declare a
+nested type. See [`examples/sql-nested-json`](examples/sql-nested-json/).
+
 ## Quick start
 
 No Go structs and no declared types: columns are named by strings, and each
@@ -550,7 +565,8 @@ started before the property was added still finishes.
 A join keeps every row of both its inputs, `SELECT DISTINCT` every distinct
 row, and `min`, `max` and `count(DISTINCT ...)` every value of their group,
 so that a deleted row can be taken out again. This state is held in memory
-and grows while the inputs grow. `stream validate` lists each operator that
+and grows while the inputs grow. In Go, `engine.StateOnDisk` keeps the
+state of joins on disk. `stream validate` lists each operator that
 keeps state and warns about state that grows with every input row.
 
 ### Bound state with a watermark
@@ -731,8 +747,9 @@ stream lineage DIR              # where every column comes from, and the files b
 stream config show DIR          # the effective stream.yaml, every default filled in
 ```
 
-Every command that loads a project takes `--target NAME` to apply a
+Most commands that load a project take `--target NAME` to apply a
 target of `stream.yaml` (see [Environments](#environments-targets)).
+`check`, `diff`, `tag` and `contract` do not take it yet.
 
 A valid definition can still require a full refresh. Check the decisions
 in `stream validate DIR --changes --json` before deploying. A checkpoint
@@ -741,7 +758,8 @@ can still pass SQL validation.
 
 `stream validate DIR --explain` prints the plan in full. For each table it
 gives the action (create, recompute, full refresh, keep, check only or
-remove), the category of its change and the reason:
+remove), the category of its change and the reason. The output below is
+shortened:
 
 ```
   plan since the last commit
@@ -888,7 +906,7 @@ pipelines:
 
 ```sh
 $ stream serve my-lake
-stream serve shop: ingest (on_arrival 250ms settle 1s), analytics (cron "@hourly")
+stream serve shop: ingest (on_arrival 0), analytics (cron "@hourly")
   dashboard    http://127.0.0.1:8081/
   metrics      http://127.0.0.1:8081/metrics
   ...
@@ -1751,7 +1769,8 @@ their inputs. An hourly schedule cannot guarantee a two-second bound.
 By default the service refuses to start before writing any data.
 Set `unachievable: warn` to log a warning and allow startup instead.
 Declarations still need a supported measure and a `warn_after` earlier
-than `error_after`. One-shot `stream run` has no schedule to check.
+than `error_after`. `stream run` does not make this check, with or
+without `--once`.
 
 When you deploy an edit, the configured service checks the proposed
 pipeline and downstream tables before swapping definitions. If the
@@ -1798,7 +1817,7 @@ stream lineage DIR sales.total             # trace one column back to the source
 stream lineage DIR orders.amount --impact  # every column that depends on it, across pipelines
 stream lineage DIR sales --version 7       # the contract version 7 was written under, its epochs, and the files each read
 stream lineage DIR orders.amount --version 1  # current column trace and recorded reads for version 1
-stream lineage DIR --write                 # write a snapshot per table under <storage>/_catalog/
+stream lineage DIR --write                 # write a snapshot per table under <storage>/_catalog/_lineage/
 
 stream run DIR --lineage                   # record what each epoch reads, for --version above
 stream serve DIR --lineage                 # the same for the service
@@ -1914,31 +1933,53 @@ go run ./examples/table-lineage           # where each column comes from, and th
 
 ## What this combination makes possible
 
-You can delete a pipeline's code entirely, rewrite it from scratch, point it at the same raw files, and get byte-identical output. That's not a feature of any single component — it only exists because replay, exactly-once, and source-as-truth all hold at once. You can run two versions of the same pipeline side by side on identical inputs and know any difference is in the logic, not the infrastructure. You can answer "what did this table contain on March third" without a time machine, because the version history plus the raw files give you that directly. You can take a pipeline that ran for a year, change one node's type, and the system tells you exactly which downstream rows moved and which didn't — without a full recompute unless you ask for one. None of those four things are possible if even one of those guarantees is missing.
+Replay, exactly-once output and the raw files as the source of truth work
+together. Four things follow from that:
+
+- You can delete a pipeline's code, write it again, point it at the same
+  raw files, and get the same rows. Sums and averages are exact, so the
+  order of the input does not change them. The raw files must still be
+  there.
+- You can run two versions of a pipeline side by side on the same input.
+  Any difference in their tables comes from the logic.
+- You can read a table as it was at an earlier time with
+  `AT (TIMESTAMP => ...)` or `stream show --at`, while clean-up still
+  keeps that version. By default clean-up keeps every version of the
+  last week. A tag keeps a version for longer. For an older date, run
+  the old definition on the raw files again.
+- When you edit a definition, stream recomputes the tables it changes
+  and writes only the rows that differ. `stream validate --changes` shows
+  which tables change before you run it.
 
 ## Status
 
 A working single-process engine. Pipelines are written in Go or SQL with
 no structs. The engine supports schema evolution, recompute by difference,
-exactly-once output, local and S3 storage, and a service with a dashboard.
+exactly-once output, local and S3 storage, reads from Azure Data Lake
+Gen2, and a service with a dashboard.
 Everything above runs today and is covered by tests (`make check`).
 
-Speed at 1M rows (median of 5 runs on a laptop):
+Speed at 1M rows: the median of 5 alternating runs with `bench/ab.py` on
+an Apple M5 laptop with 8 cores, on 2026-12-20, while other work loaded
+the machine (see the
+[release-candidate results](plans/development/2026-12-20-release-candidate.md)):
 
 | Step | Time |
 |---|---:|
 | Add 1 row to a running pipeline | 12 ms |
-| Add 10k rows to a running pipeline | 28 ms |
-| Initial load, bronze, silver and gold | 0.64 s |
-| Recompute after a query edit | 0.65 s |
+| Add 10k rows to a running pipeline | 25 ms |
+| Initial load, bronze, silver and gold (SQL) | 0.60 s |
+| Recompute after a query edit | 0.46 s |
 
 Not yet built: window functions (group by `date_trunc` of a watermarked
-time instead), Parquet, state larger than memory,
-Kafka and database CDC connectors, distributed execution. See
-[the handoff](plans/development/2026-12-15-handoff.md)
+time instead), Parquet as a `read_files` format, state larger than memory
+for operators other than joins, database CDC connectors, and distributed
+execution. Kafka (`read_kafka`) and Delta Lake (`read_delta`) sources are
+built. See [the MVP milestone](plans/development/2026-12-20-mvp-milestone.md)
 for the full state and the open work.
 
-Requires Go 1.27. The Kafka and Parquet readers use the [approved connector modules](plans/development/2026-12-17-source-modules.txt). The core uses the standard library and the build needs no C code (ADR-0015).
+Requires Go 1.27. The Kafka reader and the Delta reader (which reads
+Parquet data files) use the [approved connector modules](plans/development/2026-12-17-source-modules.txt). The core uses the standard library and the build needs no C code (ADR-0015).
 
 ### Test on Linux, Windows and real services
 
@@ -2049,6 +2090,6 @@ maps them, and [examples/](examples/) has one runnable program per feature.
 - **[AGENTS.md](AGENTS.md)** — canonical operating instructions for AI agents.
 - **[docs/KICKSTART.md](docs/KICKSTART.md)** — set up, run, and develop here.
 - **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — current-state architecture.
-- **[Handoff](plans/development/2026-12-15-handoff.md)** — the current state, the open work
-  and the known problems. Start here to continue.
+- **[MVP milestone](plans/development/2026-12-20-mvp-milestone.md)**: the current state, the
+  open work and the owner's decisions. Start here to continue.
 - **[plans/](plans/)** — development plans and architecture decision records.

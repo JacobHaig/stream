@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # check.sh: every check a change must pass before it is pushed.
 #
-# GitHub Actions only builds the code once a day (issue #1), so this is the
-# gate: formatting, vet, the short-name ratchet, the colour-contrast gate,
-# a build with no C code, Windows and Linux cross-builds, approved connector
+# Nothing runs on GitHub Actions (issue #1), so this is the gate:
+# formatting, vet, the short-name ratchet, the colour-contrast gate, a
+# build with no C code, Windows and Linux cross-builds, approved connector
 # modules, the browser checks when a headless Chromium is found, and every
 # test with the race detector. `make check` and the
 # pre-push hook (.githooks/pre-push) run it, and so does scripts/land.sh

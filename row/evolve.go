@@ -224,7 +224,7 @@ func (s *Schema) Evolve(observed *Schema, mode Evolution, opts ...EvolveOption) 
 	appendCol := func(name string, observed Column) {
 		c := write()
 		pos := len(c)
-		cols = append(c, Column{ID: nextID, Name: name, Kind: observed.Kind, Precision: observed.Precision, Scale: observed.Scale, Nullable: true})
+		cols = append(c, Column{ID: nextID, Name: name, Kind: observed.Kind, Precision: observed.Precision, Scale: observed.Scale, Nested: observed.Nested, Nullable: true})
 		nextID++
 		if added == nil {
 			added = make(map[string]int)
@@ -260,12 +260,12 @@ func (s *Schema) Evolve(observed *Schema, mode Evolution, opts ...EvolveOption) 
 			continue
 		}
 		col := current(s, cols, pos)
-		if Fits(col.Kind, oc.Kind) && (col.Kind != KindDecimal || oc.Kind != KindDecimal || col.SameType(oc)) {
+		if Fits(col.Kind, oc.Kind) && (col.Kind != oc.Kind || (col.Kind != KindDecimal && !col.Kind.Nested()) || col.SameType(oc)) {
 			continue
 		}
 		if impact, ok := widenable(col.Kind, oc.Kind); ok && mode != NoEvolution {
 			c := write()
-			c[pos].Kind, c[pos].Precision, c[pos].Scale = oc.Kind, oc.Precision, oc.Scale
+			c[pos].Kind, c[pos].Precision, c[pos].Scale, c[pos].Nested = oc.Kind, oc.Precision, oc.Scale, oc.Nested
 			changes = append(changes, Change{Op: WidenColumn, Impact: impact, Position: pos,
 				Column: col.Name, From: col.Kind, To: oc.Kind})
 			continue
@@ -328,8 +328,9 @@ func Diff(old, new *Schema) []Change {
 				continue
 			}
 			if o.Kind == n.Kind {
-				// A decimal whose precision or scale changed: its values
-				// are stored at the old scale.
+				// A decimal whose precision or scale changed (its values
+				// are stored at the old scale), or a nested type that
+				// changed.
 				changes = append(changes, Change{Op: RetypeColumn, Impact: ImpactBreaking, Position: i, Column: n.Name,
 					From: o.Kind, To: n.Kind, FromType: o.TypeName(), ToType: n.TypeName()})
 				continue

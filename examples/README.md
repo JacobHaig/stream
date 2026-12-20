@@ -28,6 +28,7 @@ and contracts can declare column types in SQL.
 | [`sql-many-files`](sql-many-files/) | `bronze.sql`, `silver.sql` and `gold.sql` chained into one pipeline | `go run ./examples/sql-many-files` |
 | [`sql-many-pipelines`](sql-many-pipelines/) | Three pipeline folders in one engine: one reads another's tables, one runs at the same time | `go run ./examples/sql-many-pipelines` |
 | [`sql-medallion`](sql-medallion/) | The full medallion: JSON and CSV bronze, silver rules, AUTO CDC, gold aggregate and join | `go run ./examples/sql-medallion` |
+| [`sql-nested-json`](sql-nested-json/) | `from_json` into structs and lists, field access, and `explode` into rows; an update replaces an order's item rows | `go run ./examples/sql-nested-json` |
 
 ## Go front end
 

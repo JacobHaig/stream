@@ -15,12 +15,16 @@ weights), and the engine runs in micro-batch epochs with exactly-once output.
 ## Start here
 
 To continue this project, read
-[plans/development/2026-12-15-handoff.md](plans/development/2026-12-15-handoff.md)
-first. It holds the current state, what each unfinished piece must do, the
-open decisions and the known problems. The
+[plans/development/2026-12-20-mvp-milestone.md](plans/development/2026-12-20-mvp-milestone.md)
+first. It holds the current goal (a single-machine 1.0 release candidate),
+what is done, the work left and the decisions only the owner can make. The
+[release-candidate results](plans/development/2026-12-20-release-candidate.md)
+hold the latest replay and benchmark evidence and the draft compatibility
+promise (ADR-0046). The
 [2026-12-08 handoff](plans/development/2026-12-08-project-state-and-handoff.md)
 has the artifacts, how to measure, the invariants a change must keep and how
-the owner works; "the handoff" below means that one. Then read the
+the owner works; "the handoff" below means that one. The 2026-12-15 handoff
+is superseded. Then read the
 [roadmap](plans/development/2026-12-14-roadmap.md), docs/ARCHITECTURE.md and `plans/architecture/DECISIONS.md`.
 
 ## Stack & layout
@@ -30,7 +34,8 @@ the owner works; "the handoff" below means that one. Then read the
   (primary struct-free API), `row/`, `plan/`, `internal/sql/...`, `zset/`, `typed/`,
   `typed/typedtest/`, `internal/dataflow/`, `storage/`, `storage/s3/`,
   `format/`, `source/files/`, `source/manual/`, `source/kafka/`, `source/delta/`,
-  `storage/adls/`, `internal/partitionexec/` (local execution experiment),
+  `storage/adls/`, `budget/`, `freshness/`, `notify/`, `e2e/` (end-to-end
+  tests), `internal/partitionexec/` (local execution experiment),
   `internal/swarm/` (local simulation), `table/`, `engine/`, `inspect/`, `lineage/`, `sqlproject/`,
   `examples/` (standalone
   programs, one per folder), `internal/scenario/` (test scenarios). The service
@@ -45,8 +50,7 @@ the owner works; "the handoff" below means that one. Then read the
   - `config/`: `stream.yaml`, read by our own strict YAML-subset parser;
   - `internal/sqlproject/`: builds the pipelines of a SQL project, for the
     CLI and `server.FromConfig`;
-  - `internal/cli/`: the `stream` commands (`run`, `validate`, `show`,
-    `serve`);
+  - `internal/cli/`: the `stream` commands (`stream --help` lists them);
   - `cmd/stream/`: the `stream` binary, a thin `main` over `internal/cli`.
 - Tests: `_test.go` files next to the code. Docs: `plans/`.
 - Build and check: `make check`, which runs `scripts/check.sh`: the gofmt
@@ -129,7 +133,8 @@ These come from the foundation plan (§2) and apply to every change.
     path; add no shims, duplicate methods or "keep the bytes identical"
     tricks. A binary that meets data it cannot read refuses it with a clear
     error asking for a full refresh, never misreads it, so keep version
-    numbers on formats.
+    numbers on formats. ADR-0046 (Proposed) drafts the promise that
+    replaces this rule at 1.0. Until the owner accepts it, this rule holds.
 12. **Measure before you claim.** A performance claim needs alternating runs
     (5 or more per side), medians with ranges, and the limiting cost named.
     `bench/ab.py` does this.
@@ -171,8 +176,9 @@ parent, declare it, parents merge first) → human-authorized merge.
 Plans are dated Markdown files in `plans/development/`. There is no Plane
 project for this repo yet.
 
-The repo is on GitHub at `github.com/JacobHaig/stream` (private, under the
-owner's personal account since 2026-12-08). The Go module path is still
+The repo is on GitHub at `github.com/JacobHaig/stream`, under the owner's
+personal account since 2026-12-08. It is public and has no licence file
+yet (MVP owner decision 1). The Go module path is still
 `github.com/uhstray-io/stream`; do not change it without asking the owner
 (handoff §8).
 
