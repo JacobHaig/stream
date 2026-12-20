@@ -93,6 +93,7 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0007](2026/2026-12.md#adr-0007--make-struct-free-dynamic-rows-the-primary-data-model-with-go-and-sql-binding-into-one-logical-plan) | Dynamic rows are primary; Go and SQL bind into one logical plan | Accepted | 2026-12 |
 | [ADR-0013](2026/2026-12.md#adr-0013--keep-a-package-public-only-when-users-need-it-put-the-rest-under-internal) | A package is public only when users need it; the rest lives under `internal/` | Accepted | 2026-12 |
 | [ADR-0023](2026/2026-12.md#adr-0023--make-no-compatibility-promise-before-10-break-apis-formats-and-checkpoints-when-the-cleaner-design-needs-it) | No compatibility promise before 1.0; break APIs, formats and checkpoints when the cleaner design needs it | Accepted | 2026-12 |
+| [ADR-0027](2026/2026-12.md#adr-0027--bind-each-parameter-value-as-one-literal-of-its-declared-type) | A parameter declares a type; each value is checked and goes into the SQL as one literal of it; the short form is a string; no raw form | Proposed | 2026-12 |
 
 ### Observability and lineage
 
@@ -107,9 +108,10 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0010](2026/2026-12.md#adr-0010--run-pipelines-as-one-long-lived-process-with-an-embedded-dashboard-api-and-metrics) | One long-lived process: scheduler, dashboard, API and metrics | Accepted | 2026-12 |
 | [ADR-0020](2026/2026-12.md#adr-0020--enforce-a-pipelines-cost-budget-only-at-an-epoch-boundary-and-label-cpu-and-memory-as-estimates) | A cost budget acts only between epochs; cpu and memory are estimates | Proposed | 2026-12 |
 | [ADR-0021](2026/2026-12.md#adr-0021--define-freshness-as-backlog-age-check-it-on-a-wall-clock-and-let-a-declared-mode-do-the-triggering) | Freshness is backlog age by default, checked on the service's own wall clock; a declared eager or deferred mode does the triggering | Proposed | 2026-12 |
+| [ADR-0028](2026/2026-12.md#adr-0028--resolve-secretname-from-the-environment-or-a-secrets-file-and-mask-secret-values-by-their-text) | `{{secret:name}}` from `STREAM_SECRET_<NAME>` or a secrets file; values masked by their text in every answer, log line, render and bundle | Proposed | 2026-12 |
 
 ## Years
 
 | Year | Decisions | Index |
 |------|-----------|-------|
-| 2026 | 25 | [2026/INDEX.md](2026/INDEX.md) |
+| 2026 | 27 | [2026/INDEX.md](2026/INDEX.md) |

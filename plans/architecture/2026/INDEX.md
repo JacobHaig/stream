@@ -33,7 +33,9 @@ Template: [../TEMPLATE.md](../TEMPLATE.md).
 | ADR-0024 | 2026-12-14 | Hold the checkpoint location with a lease of write-once generations, so a second engine is refused | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0025 | 2026-12-15 | Ingest a source file of any size as one epoch: run it through the graph in pieces, stage every table's files, and name them in one commit | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0026 | 2026-12-19 | Store DECIMAL as an exact 128-bit scaled integer, with its type on the column | Storage and table format | Proposed | Medium | [2026-12.md](2026-12.md) |
+| ADR-0027 | 2026-12-19 | Bind each parameter value as one literal of its declared type | API design | Proposed | Medium | [2026-12.md](2026-12.md) |
+| ADR-0028 | 2026-12-19 | Resolve {{secret:name}} from the environment or a secrets file, and mask secret values by their text | Operations | Proposed | Medium | [2026-12.md](2026-12.md) |
 
 ## Months
 
-- [2026-12](2026-12.md) — ADR-0001 to ADR-0026
+- [2026-12](2026-12.md) — ADR-0001 to ADR-0028

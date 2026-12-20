@@ -34,7 +34,7 @@ Everything below marked "On main" merged on 2026-12-19 (PRs #9, #11 to
 | The editor's role and discovery (IA phase 6, G4) | On main | #13 |
 | `stream settings`, `stream support-bundle`, `stream mcp` | On main | #16, #17, #19 |
 | The check script's engine timeout; a steady epochs timing test | On main | #20 |
-| S4: typed parameters; secret references; JSON Schema (Phase 1 items 1, 4, 6) | In progress | `feat/typed-parameters` |
+| S4: typed parameters; secret references; JSON Schema (Phase 1 items 1, 4, 6) | Done on the branch; ADR-0027 and ADR-0028 are Proposed | `feat/typed-parameters` |
 | Settings history, diff, rollback; named tokens and actors (Phase 1 items 2, 3); `stream settings history`, `diff --from --to`, `rollback`, `If-Match` on `set` and `reset` | Done, in review | `feat/settings-history`, PR #24 |
 | Timeouts, retry policy, webhooks, pool priority and visibility, maintenance windows (Phase 2) | In progress | `feat/ops-policies` |
 | Nested routes, pipeline tabs, G1, G2 (IA phase 5) | In progress | `feat/ui-routes` |
@@ -178,7 +178,9 @@ B1, B2 and S6 are fixed (section 0). Items 1 to 3 are done on
 1. **Typed parameters with bound values** (rule 2). A declaration such as
    `parameters: {min_amount: {type: decimal, default: 10}}`, with the
    short form kept for strings. The editor can then open SQL that uses
-   parameters, because a typed placeholder parses.
+   parameters, because a typed placeholder parses. *Done on
+   `feat/typed-parameters` (ADR-0027, Proposed), except the editor:
+   it still opens only SQL without secrets, with the values bound.*
 2. **History** (rule 3; `If-Match` is done in Phase 0): a
    `GET .../settings/history`, a diff between any two versions, and a
    one-click rollback in the UI. Done: each version keeps who, when,
@@ -189,12 +191,16 @@ B1, B2 and S6 are fixed (section 0). Items 1 to 3 are done on
    `default`), and events, updates and the settings history record it.
 4. **Secret references**: `{{secret:name}}` resolved from environment
    variables or a secret file at run time, masked everywhere, and refused
-   in the saved layer as a plain value.
+   in the saved layer as a plain value. *Done on `feat/typed-parameters`
+   (ADR-0028, Proposed).*
 5. **`stream settings` CLI**: `show`, `diff`, `set`, `reset` and `export`
    (prints the YAML to paste into `stream.yaml`). `stream validate` checks
    the saved settings too.
 6. **A JSON Schema** for `stream.yaml` and the settings body, served by the
-   API and used by the UI form and editors.
+   API and used by the UI form and editors. *Done on
+   `feat/typed-parameters`: served at `/api/schema/stream.yaml` and
+   `/api/schema/settings`. The settings form checks each value by its
+   type in the browser; it does not read the schema.*
 
 ### Phase 2. Operate it day to day
 
@@ -246,7 +252,7 @@ checked the two blockers against the code myself. B1 and B2 are fixed
 | S1 | Should fix (fixed) | The saved file is written before the definition is replaced. A crash between the two, or a restart before a queued full refresh runs, starts the new definition without its refresh. A saved file that names a removed pool stops the whole server, and the error does not name the file. | Write the file last, or persist a pending refresh. Name the file in load errors; skip only that pipeline. |
 | S2 | Should fix (fixed) | When the definition swap fails, the rollback restores the trigger *after* freshness adjustment as if it were the configured one. | Keep and restore the configured trigger. |
 | S3 | Should fix (fixed) | Any definition change needs the pipeline idle, and no refresh running anywhere. A busy or continuous pipeline gets 409 nearly every time. | Queue the change and apply it at the next idle point. |
-| S4 | Should fix | `{{name}}` is pasted as text. `O'Brien` breaks the SQL and a crafted value rewrites it. | Typed parameters (roadmap Phase 1, item 1). |
+| S4 | Should fix (fixed on `feat/typed-parameters`) | `{{name}}` is pasted as text. `O'Brien` breaks the SQL and a crafted value rewrites it. | Typed parameters (roadmap Phase 1, item 1). |
 | S5 | Should fix (fixed) | PUT replaces the whole saved layer with no version check. Two tabs overwrite each other silently. | `If-Match` on PUT and DELETE. |
 | S6 | Should fix (fixed) | A parameter name that no SQL uses is accepted, so a typo is silently a no-op. | Reject unreferenced names. |
 | L1 | Later (fixed) | An editor deploy reads the pipeline spec outside the reservation, so it can reinstall settings from before a save. | Read the spec inside the reservation. |
@@ -284,6 +290,8 @@ this roadmap:
 1. Typed parameters (rule 2) change the meaning of `{{name}}` for values:
    a string becomes a quoted literal. Make that change before anyone
    depends on the text form, or keep both with `{{raw:name}}`?
+   Proposed in ADR-0027: change it now, with no `{{raw:name}}`; the
+   migration is in the ADR and the README.
 2. Should saved settings ever win over `stream.yaml` in production, or
    should a production target refuse a saved layer and accept only the
    file (settings as code only)?

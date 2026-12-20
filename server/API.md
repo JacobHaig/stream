@@ -968,11 +968,15 @@ earlier one, field by field (parameters key by key):
  "effective": {"trigger": {"kind": "every", "every": "30s"}, "compute": "small",
                "parameters": {"min_amount": "100", "region": "us"}, "...": "every field"},
  "sources": {"trigger": "saved", "compute": "stream.yaml", "parallelism": "compute", "refresh_policy": "default"},
- "parameters": [{"name": "min_amount", "value": "100", "file": "10", "saved": "100", "source": "saved", "referenced": true}],
+ "parameters": [{"name": "min_amount", "type": "decimal", "value": "100", "file": "10.50", "saved": "100", "source": "saved", "referenced": true},
+                {"name": "api_key", "type": "string", "value": "{{secret:api_key}}", "secret": "api_key", "file": "{{secret:api_key}}",
+                 "source": "stream.yaml", "referenced": true}],
  "missing": [],
  "pools": [{"name": "small", "description": "shared laptop cores", "parallelism": 2,
             "max_concurrent_updates": 2, "running": 0, "pipelines": ["shop"]}],
- "choices": {"trigger": ["every", "on_arrival", "cron", "continuous", "manual"], "...": "one list per enum field"},
+ "choices": {"trigger": ["every", "on_arrival", "cron", "continuous", "manual"],
+             "parameter_type": ["string", "int", "decimal", "double", "date", "timestamp", "bool", "identifier"],
+             "...": "one list per enum field"},
  "updated_at": "2026-12-18T23:19:24Z",
  "version": "3d00beacd9760b66",
  "settings_hash": "559e4fc033483748e63c636f45c0aad6fa8be9f5fa5e994c0810118ae16d2ce1",
@@ -988,6 +992,23 @@ fields it sets), `effective` the result. A source is `default`,
 `stream.yaml`, `compute`, `saved` or `code`. `missing` names the
 parameters the SQL uses that have no value. A pipeline built in Go, or
 one that is not in stream.yaml, can change only `trigger` and `compute`.
+
+**Parameter types.** Each parameter has a `type`: the one stream.yaml
+declares (`min_amount: {type: decimal, default: "10.50"}`), or `string`
+when it declares none. The types are `string`, `int`, `decimal`,
+`double`, `date`, `timestamp`, `bool` and `identifier`. A value is
+always sent as text, and the server checks it against the type: a value
+that does not fit returns 400 and names the field
+(`parameters.min_amount: "ten" is not a decimal: ...`). The value goes
+into the SQL as one literal of its type, so it can never change the
+shape of a query (ADR-0027).
+
+**Secrets.** A parameter's value may be a secret reference,
+`"{{secret:name}}"`. Its `secret` field names the secret; the value of a
+secret is never in any answer of the API. A value that is the value of a
+known secret is refused with 400, on PUT and on a run: save the
+reference instead. The server masks every secret value it knows in every
+answer, event and log line, as `<secret:name>`.
 
 `version` is the version of the saved layer; the `ETag` header gives the
 same value. While a change waits (see below), it is the version of that
@@ -1027,7 +1048,10 @@ queues an update; `changes` says what each table will do. With
 `dry_run=true` nothing is saved. A change whose `changes` has a
 `breaking` decision returns 409 unless `full_refresh=true`. A bad value
 returns 400, and so does a parameter name that no SQL file of the
-pipeline uses, unless `stream.yaml` declares it or it is already saved. `DELETE` takes the same query and returns the same result.
+pipeline uses, unless `stream.yaml` declares it or it is already saved,
+a parameter value that does not fit its type, and a secret's value
+written as plain text. `DELETE` takes the same query and returns the same
+result.
 
 **Stale writes.** Send the `version` you read in an `If-Match` header on
 `PUT` and `DELETE` (`If-Match: "3d00beacd9760b66"`). When the settings
@@ -1064,7 +1088,7 @@ before.
 
 **Saved files that cannot be used.** At start-up, the server reads every
 saved file. When a file cannot be read, or its settings do not build
-(an unknown compute pool, SQL that does not parse with its parameters),
+(an unknown compute pool, a parameter value that does not fit its type),
 only that pipeline is held back: an SQL pipeline does not run, and a
 pipeline built in Go is paused. The log and a `settings_invalid` event
 name the file and the error. `GET` and `PUT` on its settings return 409
@@ -1144,7 +1168,9 @@ starts. A version number is never given twice.
 Every update records the content hash of the settings it ran with, in
 the update's `settings_hash` (`GET /api/pipelines/{p}/updates/{id}`).
 The hash is the SHA-256 of the effective settings: trigger, compute,
-parallelism, table and ingestion settings, and every parameter value.
+parallelism, table and ingestion settings, and every parameter value. A
+parameter that refers to a secret is recorded as its reference
+(`{{secret:name}}`), never as the secret's value.
 `GET /api/pipelines/{p}/settings/records/{hash}` returns the record:
 
 ```json
@@ -1190,6 +1216,24 @@ add, drop or move a source (a source keeps its progress under its name):
 those return 409. An empty body is the plain `run` action, or with
 `full_refresh=true` the `full-refresh` action. A body that changes
 nothing (the values in effect already) is the plain action too.
+
+### JSON Schemas
+
+`GET /api/schema/stream.yaml` returns the JSON Schema (draft 2020-12) of
+`stream.yaml`: every key the file takes, the values of each enumerated
+key, and the two forms of a parameter. `GET /api/schema/settings`
+returns the JSON Schema of the body of `PUT .../settings` and of a run
+with its own settings. Both answer with `Content-Type:
+application/schema+json`. Editors use them to complete and check the
+file; for example, in VS Code with the YAML extension:
+
+```yaml
+# yaml-language-server: $schema=http://127.0.0.1:8081/api/schema/stream.yaml
+```
+
+The schemas are also in the repository, under `config/schema/`. Tests
+keep them equal to the keys the parser takes and to the fields of the
+settings body.
 
 ## Monitoring
 

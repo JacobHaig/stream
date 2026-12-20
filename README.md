@@ -360,7 +360,7 @@ take a project folder (every folder with `.sql` files is a pipeline) or its
 ```sh
 stream validate DIR             # parse and bind every SQL file; print each table's schema and plan
 stream validate DIR --changes   # compare with the last committed pipeline, including removed tables
-stream render DIR               # print the SQL with its {{name}} parameters filled in
+stream render DIR               # print the SQL with its {{name}} parameters bound as literals
 stream quarantine DIR orders    # show the first 20 retained changes, oldest first
 stream run DIR                  # keep checking for new input until stopped
 stream run DIR --once           # process available input and stop
@@ -570,6 +570,78 @@ the output of `export` into the pipeline's entry in `stream.yaml`, then run
 `reset`. `stream validate` checks the saved file too: a compute pool that
 is gone is an error, and a saved parameter that no SQL file uses is a
 warning.
+
+### Parameters and secrets
+
+A pipeline's SQL can use `{{name}}` for a value set in `stream.yaml`, in the
+saved settings, for one run, or with `--param name=value`. Each parameter
+has a type, and its value goes into the SQL as one literal of that type, so
+a value can never change the shape of a query:
+
+```yaml
+pipelines:
+  - name: analytics
+    sql: pipelines/analytics
+    parameters:
+      region: eu                                  # short form: a string
+      min_amount: { type: decimal, default: "10.50" }
+      since: { type: date, default: 2026-12-01 }
+      source_table: { type: identifier, default: orders }
+      api_token: "{{secret:shop_api}}"
+```
+
+```sql
+SELECT * FROM {{source_table}}
+WHERE region = {{region}} AND amount > {{min_amount}} AND day >= {{since}}
+```
+
+binds to `SELECT * FROM orders WHERE region = 'eu' AND amount > 10.50BD
+AND day >= DATE '2026-12-01'`. The types are `string`, `int`, `decimal`,
+`double`, `date`, `timestamp`, `bool` and `identifier`. A string value
+`O'Brien` becomes `'O''Brien'`. An `identifier` (a table or column name)
+must be letters, digits and `_`, joined by dots, and not a reserved word.
+Inside quotes in the SQL, `'{{region}}'`, the value becomes part of the
+string. A value that does not fit its type is an error from `stream
+validate`, the settings API and `--param`; `stream render` prints the SQL
+with the bound literals.
+
+**Moving an existing project.** Before, `{{name}}` pasted its value as
+text. Now the short form is a string, so:
+
+- a number used in a comparison or `LIMIT` must declare its type:
+  `min_amount: { type: int, default: 10 }`. Without it, the plan says
+  `cannot compare amount (int) with '10' (string)`;
+- a table or column name must be `{ type: identifier }`;
+- a value already inside quotes, `'{{region}}'`, works as before;
+- a piece of SQL (`WHERE {{filter}}`) is no longer possible. Write it in
+  the SQL file.
+
+**Secrets.** `{{secret:name}}`, in the SQL or as a parameter's value, is
+read when the pipeline is built from the environment variable
+`STREAM_SECRET_<NAME>` (`STREAM_SECRET_SHOP_API` above), or else from a
+file of `name=value` lines that `stream.yaml` names:
+
+```yaml
+secrets:
+  file: ./secrets.env      # relative to the project folder; # starts a comment
+```
+
+A secret value must be at least 8 characters. The value never shows: the
+dashboard, every API answer, the server's log, the CLI's output, `stream
+render`, the settings records and the support bundle show
+`<secret:name>` instead. The saved settings refuse a secret's value and
+take the reference `{{secret:name}}`. A secret is a string; a new value is
+not a change to a table's definition. `stream validate` and `stream
+render` work when a secret is not set, and `validate` warns that a run
+needs it.
+
+**JSON Schemas.** `GET /api/schema/stream.yaml` and `GET
+/api/schema/settings` serve JSON Schemas (draft 2020-12) of `stream.yaml`
+and of the body of a settings change, for editors and checks in CI. A
+YAML editor can use the first with
+`# yaml-language-server: $schema=http://127.0.0.1:8081/api/schema/stream.yaml`.
+The decision is ADR-0027 for the types and ADR-0028 for secrets, both
+Proposed.
 
 ### Triggers
 
