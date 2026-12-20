@@ -204,7 +204,8 @@ CREATE FLOW b AS INSERT INTO all_events BY NAME SELECT * FROM STREAM read_files(
 
 CREATE STREAMING TABLE hist;
 CREATE FLOW hist_cdc AS AUTO CDC INTO hist FROM STREAM(raw)
-KEYS (id, region) SEQUENCE BY ts COLUMNS (id, region, v) STORED AS SCD TYPE 2;
+KEYS (id, region) SEQUENCE BY ts COLUMNS (id, region, v) IGNORE NULL UPDATES
+ON UPDATE SET v = GREATEST(target.v, source.v) STORED AS SCD TYPE 2;
 `)
 	want := lines(
 		"table all_events STREAMING TABLE",
@@ -212,7 +213,7 @@ KEYS (id, region) SEQUENCE BY ts COLUMNS (id, region, v) STORED AS SCD TYPE 2;
 		"    scan raw",
 		"    scan source b_files = files(mem://more/, csv)",
 		"table hist AUTO CDC SCD2",
-		"  keys (id, region) sequence by ts columns (id, region, v)",
+		"  keys (id, region) sequence by ts columns (id, region, v) ignore null updates on update set v = greatest(target.v, source.v)",
 		"  scan raw",
 		"table raw STREAMING TABLE",
 		`  comment "raw rows"`,
