@@ -782,7 +782,47 @@ type Table struct {
 	// table declares none and a diff compares whole rows.
 	Key       []string `json:"key"`
 	KeySource string   `json:"key_source,omitempty"`
-	Error     string   `json:"error,omitempty"` // when the table could not be read
+	// Maintenance is the history the table keeps and its maintenance
+	// tiers, from its properties, with the last run of each tier.
+	Maintenance TableMaintenance `json:"maintenance"`
+	Error       string           `json:"error,omitempty"` // when the table could not be read
+}
+
+// TableMaintenance is the history a table keeps and when each tier of
+// its maintenance runs (see plan.Maintenance), with the last run of each.
+type TableMaintenance struct {
+	// KeepVersions and KeepFor are the pipelines.retention.* properties as
+	// read: the latest versions kept by count (0: no count), and the
+	// period kept by time ("": the default).
+	KeepVersions int    `json:"keep_versions,omitempty"`
+	KeepFor      string `json:"keep_for,omitempty"`
+	// Keeps says in words what history the table keeps.
+	Keeps string `json:"keeps"`
+	// AfterWrites is true when the engine drops older history after the
+	// table's writes: when a retention property is set.
+	AfterWrites bool `json:"after_writes"`
+	// Tiers holds every tier, in the order a run of several does them.
+	Tiers []MaintenanceTier `json:"tiers"`
+	// Error is a property value that cannot be read.
+	Error string `json:"error,omitempty"`
+}
+
+// MaintenanceTier is one tier of a table's maintenance.
+type MaintenanceTier struct {
+	Tier string `json:"tier"`
+	// Schedule is "off", "window" or an interval such as "6 hours".
+	Schedule string `json:"schedule"`
+	// Last is the tier's last run, by the service or after a write; nil
+	// when it never ran.
+	Last *MaintenanceRun `json:"last,omitempty"`
+}
+
+// MaintenanceRun is one run of a tier (see table.MaintenanceRun).
+type MaintenanceRun struct {
+	Started time.Time `json:"started"`
+	Ended   time.Time `json:"ended"`
+	Summary string    `json:"summary"`
+	Error   string    `json:"error,omitempty"`
 }
 
 // TableTag is a name for one version of a table (see table.Tag).

@@ -130,6 +130,7 @@ func (s *Server) handleTable(w http.ResponseWriter, r *http.Request) {
 		out.History = out.History[n:]
 	}
 
+	out.Maintenance = observe.MaintenanceOf(ctx, ti.Location, ti.Properties)
 	stats, commits, err := observe.TableSize(ctx, ti.Location)
 	if err != nil {
 		out.Error = err.Error()
