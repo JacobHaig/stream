@@ -363,7 +363,7 @@ func TestSettingsRestartRunsThePendingRefresh(t *testing.T) {
 func TestSettingsBadSavedFileSkipsOnlyItsPipeline(t *testing.T) {
 	for _, testCase := range []struct{ name, overrides, want string }{
 		{"a removed pool", `{"compute":"gone"}`, `unknown compute pool "gone"`},
-		{"SQL that does not parse", `{"parameters":{"smallest":"1 AND"}}`, "shop.sql"},
+		{"a value that is not an int", `{"parameters":{"smallest":"1 AND"}}`, `parameters.smallest: "1 AND" is not an int`},
 		{"a broken file", `{"compute":`, "fix the file or delete it"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -444,7 +444,7 @@ func TestSettingsRecords(t *testing.T) {
 // refresh: the saved settings could not come back after it.
 func TestRunWithBreakingWayBackIsRefused(t *testing.T) {
 	dir := settingsProject(t, map[string]string{
-		"stream.yaml": strings.Replace(settingsYAML, `parameters: { smallest: "0" }`, `parameters: { factor: "2" }`, 1),
+		"stream.yaml": strings.Replace(settingsYAML, `parameters: { smallest: { type: int, default: 0 } }`, `parameters: { factor: { type: decimal, default: "2" } }`, 1),
 		"shop/shop.sql": "CREATE STREAMING TABLE picked AS SELECT id, id * {{factor}} AS scaled " +
 			"FROM STREAM read_files('landing/', format => 'json');\n",
 		"landing/1.json": "{\"id\":1}\n{\"id\":2}\n",

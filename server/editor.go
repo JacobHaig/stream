@@ -66,7 +66,7 @@ func (srv *Server) editorProject() editor.Project {
 		var entry editor.Running
 		if pipeline, ok := current.(*sqlproject.Pipeline); ok {
 			entry.Files = pipeline.Files
-			if len(pipeline.Files) == 1 && len(pipeline.Parameters) == 0 && len(pipeline.Src) == 1 {
+			if len(pipeline.Files) == 1 && len(pipeline.Parameters) == 0 && len(pipeline.Secrets) == 0 && len(pipeline.Src) == 1 {
 				entry.Text = pipeline.Src[0]
 			}
 		}

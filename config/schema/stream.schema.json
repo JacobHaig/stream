@@ -1,0 +1,268 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/uhstray-io/stream/schema/stream.yaml",
+  "title": "stream.yaml",
+  "description": "The configuration of a stream project: storage, the service, compute pools, defaults and pipelines. Every key is optional. Any scalar may be written as ${VAR} or ${VAR:-default}, so scalars also accept a string.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "name": {"type": "string", "description": "The name of the service. Default: the name of the project folder."},
+    "storage": {"type": "string", "description": "Where tables live: a local path or a URL such as s3://bucket/prefix. Default: _lake."},
+    "checkpoints": {"type": "string", "description": "Where checkpoints and event logs live. Default: <storage>/_checkpoints."},
+    "memory_limit": {"$ref": "#/$defs/size", "description": "The engine's shared memory target, such as 256MiB. 0 turns it off."},
+    "s3": {"$ref": "#/$defs/s3"},
+    "server": {"$ref": "#/$defs/server"},
+    "history": {"$ref": "#/$defs/history"},
+    "log": {"$ref": "#/$defs/log"},
+    "freshness": {"$ref": "#/$defs/freshnessService"},
+    "secrets": {"$ref": "#/$defs/secrets"},
+    "compute": {
+      "type": ["object", "null"],
+      "description": "Named compute pools. The pool default always exists.",
+      "propertyNames": {"pattern": "^[A-Za-z][A-Za-z0-9_-]*$"},
+      "additionalProperties": {"$ref": "#/$defs/computePool"}
+    },
+    "defaults": {"$ref": "#/$defs/settings"},
+    "pipelines": {
+      "type": "array",
+      "description": "The pipelines to run. Without this key, every folder of .sql files is one pipeline.",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/pipeline"}
+    }
+  },
+  "$defs": {
+    "scalar": {"type": ["string", "number", "boolean", "null"]},
+    "integer": {"type": ["integer", "string"]},
+    "boolean": {"type": ["boolean", "string"]},
+    "duration": {"type": "string", "description": "A duration such as 500ms, 10s, 5m, 2h, 7d or 1h30m."},
+    "size": {"type": ["integer", "string"], "description": "A size in bytes, or with a unit such as 64MiB."},
+    "s3": {
+      "type": ["object", "null"],
+      "description": "Access to s3:// storage. Write credentials as ${VAR}, never as text in the file.",
+      "additionalProperties": false,
+      "properties": {
+        "endpoint": {"type": "string"},
+        "region": {"type": "string"},
+        "path_style": {"$ref": "#/$defs/boolean"},
+        "access_key_id": {"type": "string"},
+        "secret_access_key": {"type": "string"},
+        "session_token": {"type": "string"}
+      }
+    },
+    "server": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "address": {"type": "string", "description": "The listen address. Default 127.0.0.1:8081."},
+        "dashboard": {"$ref": "#/$defs/boolean"},
+        "metrics": {"$ref": "#/$defs/boolean"},
+        "auth_token": {"type": "string", "description": "The bearer token. Default: STREAM_TOKEN."},
+        "tokens": {
+          "type": ["object", "null"],
+          "description": "More bearer tokens, each with a name that events and the settings history record.",
+          "propertyNames": {"pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"},
+          "additionalProperties": {"type": "string", "minLength": 1}
+        },
+        "allow_unauthenticated": {"$ref": "#/$defs/boolean"}
+      }
+    },
+    "history": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "max_updates": {"$ref": "#/$defs/integer"},
+        "retention": {"$ref": "#/$defs/duration"},
+        "settings_versions": {"$ref": "#/$defs/integer", "description": "Versions of each pipeline's saved settings the history keeps. Default 100."}
+      }
+    },
+    "log": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "level": {"enum": ["debug", "info", "warn", "error"]},
+        "format": {"enum": ["text", "json"]}
+      }
+    },
+    "freshnessService": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "check": {"$ref": "#/$defs/duration"},
+        "webhook": {"type": "string", "description": "An http:// or https:// URL that gets one POST per warn, breach or recovery."}
+      }
+    },
+    "secrets": {
+      "type": ["object", "null"],
+      "description": "Where the values of {{secret:name}} come from, besides STREAM_SECRET_<NAME>, which wins.",
+      "additionalProperties": false,
+      "properties": {
+        "file": {"type": "string", "description": "A file of name=value lines. Relative to the project folder."}
+      }
+    },
+    "computePool": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "description": {"type": "string"},
+        "parallelism": {"$ref": "#/$defs/integer"},
+        "memory_bound": {"$ref": "#/$defs/size"},
+        "max_concurrent_updates": {"$ref": "#/$defs/integer"}
+      }
+    },
+    "poolName": {"type": "string", "description": "The compute pool the pipeline runs in."},
+    "refreshPolicy": {"enum": ["recompute", "new_data_only"]},
+    "schemaEvolution": {"enum": ["addNewColumns", "rescue", "failOnNewColumns", "none"]},
+    "settings": {
+      "type": ["object", "null"],
+      "description": "Settings every pipeline inherits.",
+      "additionalProperties": false,
+      "properties": {
+        "compute": {"$ref": "#/$defs/poolName"},
+        "parameters": {"$ref": "#/$defs/parameters"},
+        "trigger": {"$ref": "#/$defs/trigger"},
+        "parallelism": {"$ref": "#/$defs/integer"},
+        "refresh_policy": {"$ref": "#/$defs/refreshPolicy"},
+        "schema_evolution": {"$ref": "#/$defs/schemaEvolution"},
+        "ingestion": {"$ref": "#/$defs/ingestion"},
+        "expectations": {"$ref": "#/$defs/expectations"},
+        "budget": {"$ref": "#/$defs/budget"},
+        "freshness": {"$ref": "#/$defs/freshness"},
+        "lineage": {"$ref": "#/$defs/lineage"}
+      }
+    },
+    "pipeline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sql"],
+      "properties": {
+        "name": {"type": "string", "description": "Default: the name of the first sql entry."},
+        "sql": {
+          "description": "A folder of .sql files, a .sql file, a glob, or a list of them.",
+          "oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}, "minItems": 1}]
+        },
+        "compute": {"$ref": "#/$defs/poolName"},
+        "parameters": {"$ref": "#/$defs/parameters"},
+        "trigger": {"$ref": "#/$defs/trigger"},
+        "parallelism": {"$ref": "#/$defs/integer"},
+        "refresh_policy": {"$ref": "#/$defs/refreshPolicy"},
+        "schema_evolution": {"$ref": "#/$defs/schemaEvolution"},
+        "ingestion": {"$ref": "#/$defs/ingestion"},
+        "expectations": {"$ref": "#/$defs/expectations"},
+        "budget": {"$ref": "#/$defs/budget"},
+        "freshness": {"$ref": "#/$defs/freshness"},
+        "lineage": {"$ref": "#/$defs/lineage"}
+      }
+    },
+    "parameterType": {
+      "enum": ["string", "int", "decimal", "double", "date", "timestamp", "bool", "identifier"],
+      "description": "A value is checked against its type and goes into the SQL as one literal of that type. Only an identifier goes in as text, after it passes the identifier grammar."
+    },
+    "parameters": {
+      "type": ["object", "null"],
+      "description": "Values for {{name}} in the pipeline's SQL. The short form name: value is a string unless the defaults declare another type. The long form declares a type.",
+      "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$", "not": {"pattern": "^pipeline\\."}},
+      "additionalProperties": {
+        "oneOf": [
+          {"$ref": "#/$defs/scalar"},
+          {"$ref": "#/$defs/parameter"}
+        ]
+      }
+    },
+    "parameter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": {"$ref": "#/$defs/parameterType"},
+        "default": {"$ref": "#/$defs/scalar", "description": "The value when no saved setting or run gives one. A string value may be a secret reference, \"{{secret:name}}\"."}
+      }
+    },
+    "trigger": {
+      "description": "When the pipeline runs.",
+      "oneOf": [
+        {"enum": ["continuous", "manual", "on_arrival"]},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "every": {"$ref": "#/$defs/duration"},
+            "on_arrival": {"$ref": "#/$defs/duration"},
+            "settle": {"$ref": "#/$defs/duration"},
+            "cron": {"type": "string", "description": "Five fields, or @hourly, @daily, @weekly, @monthly or @yearly."},
+            "timezone": {"type": "string"},
+            "continuous": {"type": "null"},
+            "manual": {"type": "null"}
+          }
+        }
+      ]
+    },
+    "ingestion": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "mode": {"enum": ["strict", "permissive"]},
+        "skip_mode": {"enum": ["record", "segment", "file"]},
+        "chunk_retries": {"$ref": "#/$defs/integer"},
+        "schema_policy": {"enum": ["evolve", "growOnce", "locked"]},
+        "memory_bound": {"$ref": "#/$defs/size"}
+      }
+    },
+    "expectations": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "on_violation": {"enum": ["warn", "drop", "fail"]}
+      }
+    },
+    "lineage": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "capture": {"$ref": "#/$defs/boolean"}
+      }
+    },
+    "limit": {
+      "oneOf": [
+        {"type": ["string", "number"], "description": "A bare limit, such as 10m or 5_000_000."},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "limit": {"type": ["string", "number"]},
+            "window": {"enum": ["epoch", "hour", "day", "month"]},
+            "action": {"enum": ["warn", "throttle", "pause", "fail"]},
+            "warn_at": {"type": ["string", "number"]},
+            "auto_resume": {"$ref": "#/$defs/boolean"}
+          }
+        }
+      ]
+    },
+    "budget": {
+      "type": ["object", "null"],
+      "description": "What a pipeline may spend. A pipeline's entry for a dimension replaces the default for it whole.",
+      "additionalProperties": false,
+      "properties": {
+        "cpu": {"$ref": "#/$defs/limit"},
+        "memory": {"$ref": "#/$defs/limit"},
+        "storage": {"$ref": "#/$defs/limit"},
+        "epoch_duration": {"$ref": "#/$defs/limit"},
+        "rows_per_epoch": {"$ref": "#/$defs/limit"},
+        "s3_requests": {"$ref": "#/$defs/limit"},
+        "egress_bytes": {"$ref": "#/$defs/limit"}
+      }
+    },
+    "freshness": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "measure": {"type": "string", "description": "backlog_age (the default) or processing."},
+        "warn_after": {"$ref": "#/$defs/duration"},
+        "error_after": {"$ref": "#/$defs/duration"},
+        "event_column": {"type": "string"},
+        "mode": {"type": "string", "description": "eager, or deferred with every."},
+        "every": {"$ref": "#/$defs/duration"},
+        "unachievable": {"enum": ["error", "warn"]}
+      }
+    }
+  }
+}

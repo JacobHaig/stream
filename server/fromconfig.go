@@ -12,6 +12,7 @@ import (
 
 	"github.com/uhstray-io/stream/config"
 	"github.com/uhstray-io/stream/engine"
+	"github.com/uhstray-io/stream/internal/secrets"
 	"github.com/uhstray-io/stream/internal/sqlproject"
 	"github.com/uhstray-io/stream/schedule"
 	"github.com/uhstray-io/stream/storage"
@@ -63,7 +64,7 @@ func FromConfig(cfg *config.Config, opts ...Option) (*Server, error) {
 	for name, err := range failed {
 		skipped[name] = skipMessage(name, err)
 	}
-	loaded, specs, err := loadWithSettings(cfg, open, store, skipped)
+	loaded, specs, err := loadWithSettings(cfg, open, probe.secrets, store, skipped)
 	if err != nil {
 		return nil, err
 	}
@@ -136,12 +137,12 @@ func FromConfig(cfg *config.Config, opts ...Option) (*Server, error) {
 // run, but the pipelines that read its tables still find them. It returns
 // the project and each pipeline's spec, in the order of cfg.Pipelines. An
 // error that the file's settings alone also give is returned.
-func loadWithSettings(cfg *config.Config, open storage.Opener, store *settingsStore, skipped map[string]string) (*sqlproject.Project, []sqlproject.Spec, error) {
+func loadWithSettings(cfg *config.Config, open storage.Opener, vault *secrets.Store, store *settingsStore, skipped map[string]string) (*sqlproject.Project, []sqlproject.Spec, error) {
 	file, err := sqlproject.SpecsOf(cfg, nil)
 	if err != nil {
 		return nil, nil, err
 	}
-	options := sqlproject.Options{Root: cfg.Dir, Storage: cfg.Storage, Checkpoints: cfg.Checkpoints, Opener: open}
+	options := sqlproject.Options{Root: cfg.Dir, Storage: cfg.Storage, Checkpoints: cfg.Checkpoints, Opener: open, Secrets: vault}
 	specs := slices.Clone(file)
 	var saved []int // the pipelines that load with saved settings
 	for i, declared := range cfg.Pipelines {
@@ -215,6 +216,10 @@ func configOptions(cfg *config.Config, open storage.Opener) ([]Option, error) {
 	if err != nil {
 		return nil, err
 	}
+	vault, err := secrets.FromEnvironment(cfg.Secrets.File)
+	if err != nil {
+		return nil, err
+	}
 	o := []Option{
 		Name(cfg.Name),
 		Checkpoints(cfg.Checkpoints),
@@ -226,6 +231,7 @@ func configOptions(cfg *config.Config, open storage.Opener) ([]Option, error) {
 		Retention(cfg.History.Retention),
 		EngineOptions(engine.MemoryLimit(cfg.MemoryLimit)),
 		Logger(logger),
+		Secrets(vault),
 	}
 	for _, named := range cfg.Server.Tokens {
 		o = append(o, NamedToken(named.Name, string(named.Token)))

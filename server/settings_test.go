@@ -26,7 +26,7 @@ defaults: { trigger: manual }
 pipelines:
   - name: shop
     sql: shop
-    parameters: { smallest: "0" }
+    parameters: { smallest: { type: int, default: 0 } }
 `
 
 const settingsSQL = "-- keeps ids over {{smallest}}\n" +

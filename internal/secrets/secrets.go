@@ -112,7 +112,8 @@ func (store *Store) readFile(path string) error {
 }
 
 // build makes the replacer that masks every value long enough to mask.
-// It masks the value as written and as JSON, SQL and Go quoting write it,
+// It masks the value as written and as JSON, SQL (with and without
+// escaped backslashes) and Go quoting write it,
 // longest first, so that no form leaves a piece of the value behind.
 func (store *Store) build() {
 	type pair struct{ form, mask string }
@@ -128,7 +129,8 @@ func (store *Store) build() {
 		}
 		quoted := strconv.Quote(item.value)
 		forms = append(forms, quoted[1:len(quoted)-1],
-			strings.ReplaceAll(strings.ReplaceAll(item.value, `\`, `\\`), "'", "''"))
+			strings.ReplaceAll(strings.ReplaceAll(item.value, `\`, `\\`), "'", "''"),
+			strings.ReplaceAll(item.value, "'", "''"))
 		for _, form := range forms {
 			if !slices.ContainsFunc(pairs, func(known pair) bool { return known.form == form }) {
 				pairs = append(pairs, pair{form, mask})

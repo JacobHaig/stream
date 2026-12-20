@@ -61,6 +61,8 @@ func (s *Server) routes() *http.ServeMux {
 	api("GET /api/metrics", s.handleMetrics)
 	api("GET /api/log", s.handleLog)
 	api("GET /api/events", s.handleEvents)
+	api("GET /api/schema/stream.yaml", schemaHandler(config.StreamSchema))
+	api("GET /api/schema/settings", schemaHandler(config.SettingsSchema))
 	s.inspectRoutes(mux, api)
 	s.editorRoutes(mux, api)
 	mux.Handle("POST /api/pipelines/{p}/{action}", s.guard(http.HandlerFunc(s.handleControl), true))
@@ -224,6 +226,14 @@ func (s *Server) dashboardHandler() http.Handler {
 }
 
 // ---- helpers ----
+
+// schemaHandler serves a JSON Schema.
+func schemaHandler(schema []byte) func(http.ResponseWriter, *http.Request) {
+	return func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("Content-Type", "application/schema+json")
+		writer.Write(schema)
+	}
+}
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")

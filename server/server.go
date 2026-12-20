@@ -42,6 +42,7 @@ import (
 	"github.com/uhstray-io/stream/config"
 	"github.com/uhstray-io/stream/engine"
 	"github.com/uhstray-io/stream/internal/catalog"
+	"github.com/uhstray-io/stream/internal/secrets"
 	"github.com/uhstray-io/stream/internal/sqlproject"
 	"github.com/uhstray-io/stream/observe"
 	"github.com/uhstray-io/stream/schedule"
@@ -143,6 +144,9 @@ type serverConfig struct {
 	// settingsVersions is how many versions of each pipeline's saved
 	// settings the history keeps.
 	settingsVersions int
+	// secrets resolve the {{secret:name}} references of the SQL, and mask
+	// their values in every API answer and log line. Nil: no secrets.
+	secrets *secrets.Store
 }
 
 type pipelineSpec struct {
@@ -281,6 +285,14 @@ func SettingsHistory(versions int) Option {
 	}
 }
 
+// Secrets gives the server the secrets that the SQL's {{secret:name}}
+// references resolve to. The server masks their values in every API
+// answer, event and log line, as <secret:name>. FromConfig reads them from
+// the environment and the config's secrets file.
+func Secrets(store *secrets.Store) Option {
+	return func(cfg *serverConfig) { cfg.secrets = store }
+}
+
 // New returns a server. Errors in the pipelines are reported by Run.
 func New(opts ...Option) *Server {
 	cfg := serverConfig{name: "stream", address: config.DefaultAddress, signals: true,
@@ -289,6 +301,9 @@ func New(opts ...Option) *Server {
 	cfg.setDefaultToken(os.Getenv(config.AuthTokenEnv))
 	for _, o := range opts {
 		o(&cfg)
+	}
+	if !cfg.secrets.Empty() {
+		cfg.log = slog.New(cfg.secrets.Handler(cfg.log.Handler()))
 	}
 	if cfg.version == "" {
 		cfg.version = "devel"
@@ -337,6 +352,9 @@ func New(opts ...Option) *Server {
 		s.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			s.mux.ServeHTTP(w, r.WithContext(s.withOpener(r.Context())))
 		})
+	}
+	if !cfg.secrets.Empty() {
+		s.handler = maskSecrets(s.handler, cfg.secrets)
 	}
 	return s
 }

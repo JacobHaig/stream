@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/uhstray-io/stream/schema/settings",
+  "title": "Pipeline settings",
+  "description": "The body of PUT /api/pipelines/{p}/settings (the saved layer) and of POST /api/pipelines/{p}/run (one run). A field that is absent leaves the setting as stream.yaml has it. Parameters are added key by key.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "trigger": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": {"enum": ["every", "on_arrival", "cron", "continuous", "manual"]},
+        "every": {"type": "string", "description": "A duration, such as 30s. Needed for every; optional for on_arrival."},
+        "settle": {"type": "string", "description": "on_arrival only: how long a file must be unchanged."},
+        "cron": {"type": "string", "description": "cron only: five fields, or a macro such as @daily."},
+        "timezone": {"type": "string", "description": "cron only: an IANA time zone."}
+      }
+    },
+    "compute": {"type": "string", "description": "A compute pool of stream.yaml."},
+    "parallelism": {"type": "integer", "minimum": 0},
+    "refresh_policy": {"enum": ["recompute", "new_data_only"]},
+    "schema_evolution": {"enum": ["addNewColumns", "rescue", "failOnNewColumns", "none"]},
+    "on_violation": {"enum": ["warn", "drop", "fail"]},
+    "lineage_capture": {"type": "boolean"},
+    "ingestion": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {"enum": ["strict", "permissive"]},
+        "skip_mode": {"enum": ["record", "segment", "file"]},
+        "chunk_retries": {"type": "integer", "minimum": 0},
+        "schema_policy": {"enum": ["evolve", "growOnce", "locked"]},
+        "memory_bound": {"type": "string", "description": "A size such as 64MiB; empty for automatic sizing."}
+      }
+    },
+    "parameters": {
+      "type": "object",
+      "description": "Values for {{name}}, as text. Each is checked against the type stream.yaml declares (string when none). A secret goes in as a reference, \"{{secret:name}}\": the value of a secret as plain text is refused.",
+      "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$", "not": {"pattern": "^pipeline\\."}},
+      "additionalProperties": {"type": "string", "pattern": "^[^\\r\\n\\u0000]*$"}
+    }
+  }
+}

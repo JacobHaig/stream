@@ -214,7 +214,7 @@ func (d *decoder) list(n *node, what string) []string {
 }
 
 func (d *decoder) config(n *node, c *Config) {
-	known := []string{"name", "storage", "checkpoints", "memory_limit", "s3", "server", "history", "log", "freshness", "secrets", "compute", "defaults", "pipelines"}
+	known := configKeys
 	// defaults is decoded first: pipelines inherit it wherever it is.
 	if n.kind == mapNode {
 		if v := n.get("defaults"); v != nil {
@@ -247,7 +247,7 @@ func (d *decoder) config(n *node, c *Config) {
 		case "server":
 			d.server(v, &c.Server)
 		case "history":
-			d.mapping(v, "history", []string{"max_updates", "retention", "settings_versions"}, func(key string, v *node) {
+			d.mapping(v, "history", historyKeys, func(key string, v *node) {
 				switch key {
 				case "max_updates":
 					d.integer(v, "history.max_updates", 1, &c.History.MaxUpdates)
@@ -258,7 +258,7 @@ func (d *decoder) config(n *node, c *Config) {
 				}
 			})
 		case "log":
-			d.mapping(v, "log", []string{"level", "format"}, func(key string, v *node) {
+			d.mapping(v, "log", logKeys, func(key string, v *node) {
 				switch key {
 				case "level":
 					d.oneOf(v, "log.level", []string{"debug", "info", "warn", "error"}, &c.Log.Level)
@@ -267,7 +267,7 @@ func (d *decoder) config(n *node, c *Config) {
 				}
 			})
 		case "freshness":
-			d.mapping(v, "freshness", []string{"check", "webhook"}, func(key string, value *node) {
+			d.mapping(v, "freshness", freshnessServiceKeys, func(key string, value *node) {
 				switch key {
 				case "check":
 					if d.duration(value, "freshness.check", &c.Freshness.Check); c.Freshness.Check <= 0 {
@@ -282,7 +282,7 @@ func (d *decoder) config(n *node, c *Config) {
 				}
 			})
 		case "secrets":
-			d.mapping(v, "secrets", []string{"file"}, func(key string, value *node) {
+			d.mapping(v, "secrets", secretsKeys, func(key string, value *node) {
 				d.str(value, "secrets.file", &c.Secrets.File)
 			})
 		case "compute":
@@ -312,7 +312,7 @@ func (dec *decoder) computePools(block *node, cfg *Config) {
 		}
 		what := "compute." + name
 		pool := &ComputePool{Name: name, Line: key.line}
-		dec.mapping(block.vals[i], what, []string{"description", "parallelism", "memory_bound", "max_concurrent_updates"}, func(field string, value *node) {
+		dec.mapping(block.vals[i], what, poolKeys, func(field string, value *node) {
 			switch field {
 			case "description":
 				dec.str(value, what+"."+field, &pool.Description)
@@ -412,7 +412,7 @@ func (dec *decoder) parameters(block *node, what string, settings *Settings) {
 		switch {
 		case value.kind == mapNode:
 			hasValue = false
-			dec.mapping(value, field, []string{"type", "default"}, func(entry string, given *node) {
+			dec.mapping(value, field, parameterKeys, func(entry string, given *node) {
 				switch entry {
 				case "type":
 					if typeText, present := dec.scalar(given, field+".type"); present {
@@ -461,7 +461,7 @@ func (dec *decoder) parameters(block *node, what string, settings *Settings) {
 // prefix, so a bound written in stream.yaml and one written in SQL say the
 // same thing.
 func (dec *decoder) freshnessBlock(block *node, what string, declaration *freshness.Declaration) {
-	known := []string{"measure", "warn_after", "error_after", "event_column", "mode", "every", "unachievable"}
+	known := freshnessKeys
 	out := *declaration
 	before := len(dec.errs)
 	dec.mapping(block, what, known, func(key string, value *node) {
@@ -517,7 +517,7 @@ func splitJoined(err error) []string {
 // (${VAR}), so that they are never written in the file; the access key ID
 // and the secret are given together or not at all.
 func (d *decoder) s3(n *node, s *S3) {
-	known := []string{"endpoint", "region", "path_style", "access_key_id", "secret_access_key", "session_token"}
+	known := s3Keys
 	nodes := map[string]*node{}
 	d.mapping(n, "s3", known, func(key string, v *node) {
 		what := "s3." + key
@@ -560,7 +560,7 @@ func (d *decoder) s3(n *node, s *S3) {
 }
 
 func (d *decoder) server(n *node, s *Server) {
-	known := []string{"address", "dashboard", "metrics", "auth_token", "tokens", "allow_unauthenticated"}
+	known := serverKeys
 	d.mapping(n, "server", known, func(key string, v *node) {
 		what := "server." + key
 		switch key {
@@ -735,6 +735,27 @@ func (d *decoder) settings(n *node, what string, s *Settings) {
 	d.mapping(n, what, settingKeys, func(key string, v *node) { d.setting(key, v, what, s) })
 }
 
+// The keys of each mapping of stream.yaml. TestStreamSchema checks the
+// JSON Schema of the file (StreamSchema) against them.
+var (
+	configKeys = []string{"name", "storage", "checkpoints", "memory_limit", "s3", "server", "history", "log",
+		"freshness", "secrets", "compute", "defaults", "pipelines"}
+	s3Keys               = []string{"endpoint", "region", "path_style", "access_key_id", "secret_access_key", "session_token"}
+	serverKeys           = []string{"address", "dashboard", "metrics", "auth_token", "tokens", "allow_unauthenticated"}
+	historyKeys          = []string{"max_updates", "retention", "settings_versions"}
+	logKeys              = []string{"level", "format"}
+	freshnessServiceKeys = []string{"check", "webhook"}
+	secretsKeys          = []string{"file"}
+	poolKeys             = []string{"description", "parallelism", "memory_bound", "max_concurrent_updates"}
+	pipelineKeys         = append([]string{"name", "sql"}, settingKeys...)
+	parameterKeys        = []string{"type", "default"}
+	triggerKeys          = []string{"every", "on_arrival", "settle", "cron", "timezone", "continuous", "manual"}
+	ingestionKeys        = []string{"mode", "skip_mode", "chunk_retries", "schema_policy", "memory_bound"}
+	expectationKeys      = []string{"on_violation"}
+	lineageKeys          = []string{"capture"}
+	freshnessKeys        = []string{"measure", "warn_after", "error_after", "event_column", "mode", "every", "unachievable"}
+)
+
 var settingKeys = []string{"compute", "parameters", "trigger", "parallelism", "refresh_policy", "schema_evolution", "ingestion", "expectations", "budget", "freshness", "lineage"}
 
 func (d *decoder) setting(key string, v *node, what string, s *Settings) {
@@ -759,7 +780,7 @@ func (d *decoder) setting(key string, v *node, what string, s *Settings) {
 	case "ingestion":
 		d.ingestion(v, what, &s.Ingestion)
 	case "expectations":
-		d.mapping(v, what, []string{"on_violation"}, func(key string, v *node) {
+		d.mapping(v, what, expectationKeys, func(key string, v *node) {
 			d.oneOf(v, what+"."+key, []string{ViolationWarn, ViolationDrop, ViolationFail}, &s.Expectations.OnViolation)
 		})
 	case "budget":
@@ -767,7 +788,7 @@ func (d *decoder) setting(key string, v *node, what string, s *Settings) {
 	case "freshness":
 		d.freshnessBlock(v, what, &s.Freshness)
 	case "lineage":
-		d.mapping(v, what, []string{"capture"}, func(key string, value *node) {
+		d.mapping(v, what, lineageKeys, func(key string, value *node) {
 			if value.null {
 				return // an empty value sets nothing, as everywhere in the file
 			}
@@ -778,7 +799,7 @@ func (d *decoder) setting(key string, v *node, what string, s *Settings) {
 }
 
 func (dec *decoder) ingestion(block *node, what string, out *Ingestion) {
-	keys := []string{"mode", "skip_mode", "chunk_retries", "schema_policy", "memory_bound"}
+	keys := ingestionKeys
 	dec.mapping(block, what, keys, func(key string, value *node) {
 		if value.null {
 			return
@@ -952,7 +973,7 @@ func (d *decoder) trigger(n *node, what string, t *Trigger) {
 	var out Trigger
 	var kinds []string
 	var tzNode, settleNode *node
-	d.mapping(n, what, []string{"every", "on_arrival", "settle", "cron", "timezone", "continuous", "manual"}, func(key string, v *node) {
+	d.mapping(n, what, triggerKeys, func(key string, v *node) {
 		w := what + "." + key
 		switch key {
 		case "every":
@@ -1041,7 +1062,7 @@ func (d *decoder) pipelines(n *node, c *Config) {
 		before := len(d.errs)
 		p := &Pipeline{Line: it.line, Settings: c.Defaults.inherit()}
 		var sqlNode *node
-		d.mapping(it, what, append([]string{"name", "sql"}, settingKeys...), func(key string, v *node) {
+		d.mapping(it, what, pipelineKeys, func(key string, v *node) {
 			switch key {
 			case "name":
 				d.str(v, what+".name", &p.Name)

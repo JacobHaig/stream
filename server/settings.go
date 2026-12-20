@@ -60,8 +60,15 @@ type ingestionView struct {
 }
 
 type parameterView struct {
-	Name  string `json:"name"`
+	Name string `json:"name"`
+	// Type is the parameter's type: string, int, decimal, double, date,
+	// timestamp, bool or identifier. A value that does not fit it is
+	// refused.
+	Type  string `json:"type"`
 	Value string `json:"value"`
+	// Secret names the secret the value refers to ({{secret:name}}); the
+	// value itself is never in the API.
+	Secret string `json:"secret,omitempty"`
 	// File and Saved are the values stream.yaml and the saved settings
 	// give, when they give one.
 	File   *string `json:"file,omitempty"`
@@ -268,6 +275,7 @@ func (srv *Server) settingsLocked(name string) (*settingsResponse, error) {
 			"ingestion.mode":   config.IngestionModes,
 			"ingestion.skip":   config.SkipModes,
 			"ingestion.schema": config.SchemaPolicies,
+			"parameter_type":   config.ParameterTypes,
 		}}
 	if savedAt, dated := srv.settings.updatedAt(name); dated {
 		out.UpdatedAt = &savedAt
@@ -332,9 +340,13 @@ func (srv *Server) settingsLocked(name string) (*settingsResponse, error) {
 		if parameter == sqlproject.PipelineNameParameter {
 			continue
 		}
-		item := parameterView{Name: parameter, Referenced: slices.Contains(referenced, parameter)}
+		item := parameterView{Name: parameter, Type: string(config.TypeString), Referenced: slices.Contains(referenced, parameter)}
+		if declared := effective.ParameterTypes[parameter]; declared != "" {
+			item.Type = string(declared)
+		}
 		value, set := effective.Parameters[parameter]
 		item.Value = value
+		item.Secret, _ = config.SecretReference(value)
 		if fileValue, ok := file.Parameters[parameter]; ok {
 			item.File, item.Source = &fileValue, fromFile
 		}
@@ -388,6 +400,18 @@ func (srv *Server) unusedParameters(name string, declared *config.Pipeline, prev
 			used = "{{" + strings.Join(referenced, "}}, {{") + "}}"
 		}
 		return fmt.Errorf("parameters: no SQL file of %s uses {{%s}} (it uses %s)", name, parameter, used)
+	}
+	return nil
+}
+
+// plainSecrets refuses a parameter value that is the value of a secret:
+// the saved settings and the records would hold it as plain text. The
+// error names the secret, never the value.
+func (srv *Server) plainSecrets(overrides config.Overrides) error {
+	for _, parameter := range slices.Sorted(maps.Keys(overrides.Parameters)) {
+		if secret, found := srv.cfg.secrets.Match(overrides.Parameters[parameter]); found {
+			return fmt.Errorf("parameters.%s: the value is the value of the secret %s; save the reference {{secret:%s}} instead, so the value stays out of the saved settings", parameter, secret, secret)
+		}
 	}
 	return nil
 }
@@ -807,6 +831,9 @@ func (srv *Server) planSettings(ctx context.Context, name string, overrides conf
 			return nil, http.StatusBadRequest, err
 		}
 	}
+	if err := srv.plainSecrets(overrides); err != nil {
+		return nil, http.StatusBadRequest, err
+	}
 	record, err := srv.recordOf(name, overrides)
 	if err != nil {
 		return nil, http.StatusBadRequest, err
@@ -1150,7 +1177,7 @@ func (srv *Server) buildPipeline(name string, spec sqlproject.Spec) (*sqlproject
 		}
 	}
 	project, err := sqlproject.Load(sqlproject.Options{Root: source.Dir, Storage: source.Storage,
-		Checkpoints: source.Checkpoints, Opener: srv.cfg.opener}, specs)
+		Checkpoints: source.Checkpoints, Opener: srv.cfg.opener, Secrets: srv.cfg.secrets}, specs)
 	if err != nil {
 		return nil, err
 	}
@@ -1254,6 +1281,10 @@ func (srv *Server) handleRunWith(writer http.ResponseWriter, request *http.Reque
 		return
 	}
 	if err := srv.pools().CheckOverrides(body); err != nil {
+		writeError(writer, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := srv.plainSecrets(body); err != nil {
 		writeError(writer, http.StatusBadRequest, err.Error())
 		return
 	}

@@ -102,7 +102,7 @@ func (srv *Server) handleEditorDeploy(writer http.ResponseWriter, request *http.
 			}
 			// Use the startup loader so the immutable definition carries the
 			// same defaults, budget, lineage and parallelism after a restart.
-			loaded, err := sqlproject.Load(sqlproject.Options{Root: srv.cfg.project, Storage: srv.cfg.storage, Opener: srv.cfg.opener}, []sqlproject.Spec{spec})
+			loaded, err := sqlproject.Load(sqlproject.Options{Root: srv.cfg.project, Storage: srv.cfg.storage, Opener: srv.cfg.opener, Secrets: srv.cfg.secrets}, []sqlproject.Spec{spec})
 			if err != nil {
 				return nil, "", err
 			}

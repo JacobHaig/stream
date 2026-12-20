@@ -148,6 +148,7 @@ func Compile(ctx context.Context, p *Pipeline, opts ...CompileOption) (*Program,
 	}
 	if len(errs) > 0 {
 		markMixed(errs)
+		maskErrors(errs, p.Mask)
 		return nil, errors.Join(errs...)
 	}
 	prog := &Program{name: p.Name, storage: p.Storage}
@@ -214,6 +215,34 @@ func markMixed(errs []error) {
 		}
 	}
 }
+
+// maskErrors applies the pipeline's Mask to the text of each error, so an
+// error that quotes a literal does not show a secret's value. A BindError
+// keeps its type, with its message masked.
+func maskErrors(errs []error, mask func(string) string) {
+	if mask == nil {
+		return
+	}
+	for index, err := range errs {
+		if bindError := (*BindError)(nil); errors.As(err, &bindError) {
+			bindError.Msg = mask(bindError.Msg)
+		}
+		if text := err.Error(); mask(text) != text {
+			errs[index] = maskedError{text: mask(text), err: err}
+		}
+	}
+}
+
+// maskedError is an error whose text is masked. Unwrap still reaches the
+// error below, for errors.Is and errors.As, whose own text may not be
+// masked.
+type maskedError struct {
+	text string
+	err  error
+}
+
+func (masked maskedError) Error() string { return masked.text }
+func (masked maskedError) Unwrap() error { return masked.err }
 
 // errUpstream marks a table that reads a table with errors.
 var errUpstream = errors.New("plan: an input table has errors")
