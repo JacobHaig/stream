@@ -133,8 +133,9 @@ one. Sources infer the schema from the data and evolve it by mode
 
 Both front ends bind into package `plan`: scans, filters, projections (with
 a live `*` that follows new columns), joins (inner, outer, semi, anti,
-lookup), aggregates, distinct, union (also by name), AUTO CDC, expectations
-and sinks. Names and types are checked when the pipeline is built, so a typo
+lookup), aggregates, distinct, the first row of each partition
+(`row_number() = 1`), union (also by name), AUTO CDC, expectations and
+sinks. Names and types are checked when the pipeline is built, so a typo
 fails before any data is read, with a position and a suggestion. Expressions
 compile to closures over column positions. Each compiled table has an `Explain` tree, which `stream validate` prints.
 

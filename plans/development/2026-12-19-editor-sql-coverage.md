@@ -80,3 +80,22 @@ fingerprint of every table with the fingerprints of the original project.
   is still drawn, but validation asks for a materialized view.
 - A `{{name}}` reference outside a string is kept in a SQL statement step.
   Validation does not fill in the parameter, so it reports the braces.
+
+## The SQL people port first (2026-12-20)
+
+The binder now takes four more forms ([ADR-0043](../architecture/2026/2026-12.md#adr-0043--bind-temporary-views-in-and-exists-subqueries-row_number--1-and-window-as-rewrites-onto-the-operators-we-have-with-one-new-top-one-operator)).
+The editor opens each of them, with the steps it has:
+
+- `CREATE TEMPORARY VIEW` is a *SQL statement* step. A query reads the
+  view by name, as it reads a table of a SQL statement step.
+- A query with `IN (SELECT ...)` or `EXISTS` in WHERE, with `QUALIFY`, or
+  with a window function in its select list is a *SQL query* step. A
+  subquery that numbers rows with `row_number()` stays in one SQL query
+  step with the query around it, because the number binds only with the
+  filter `rn = 1` of that query.
+- `GROUP BY window(ts, '1 hour')` with `window.start` in the select list
+  is a *SQL query* step, because the select list does not repeat the
+  group key.
+
+The test `TestThePortedSQLOpens` opens a file with every form, validates
+it, and checks that the document alone writes the same plans.
