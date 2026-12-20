@@ -343,6 +343,15 @@ func DependsOn(names ...string) PipelineOption {
 	return func(d *pipelineDef) { d.dependsOn = append(d.dependsOn, names...) }
 }
 
+// UpdateTimeout stops a Triggered pipeline's run that takes longer than
+// d, from when Run starts it, and fails it with a *TimeoutError (error
+// kind timeout). Its committed epochs stay; the next run resumes from the
+// last checkpoint. A Continuous pipeline has no single update to bound,
+// so it ignores the option. RunPipeline takes RunOptions.Timeout instead.
+func UpdateTimeout(d time.Duration) PipelineOption {
+	return func(def *pipelineDef) { def.timeout = max(d, 0) }
+}
+
 // pipelineDef is one added pipeline.
 type pipelineDef struct {
 	name        string
@@ -351,7 +360,9 @@ type pipelineDef struct {
 	fullRefresh bool
 	adoptTables bool
 	dependsOn   []string
-	refreshed   bool // the full refresh was done; guarded by Engine.mu while the engine runs
+	// timeout bounds a triggered run of the pipeline (UpdateTimeout).
+	timeout   time.Duration
+	refreshed bool // the full refresh was done; guarded by Engine.mu while the engine runs
 	// tablePolicies are the per-table maintenance policies set with
 	// ManageTable, over the engine's ManagedTables default.
 	tablePolicies map[string]table.Policy

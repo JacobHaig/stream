@@ -308,6 +308,11 @@ func (r *runner) markCaughtUp(ok bool) {
 // run runs the pipeline until it completes, fails or ctx is canceled, and
 // records the outcome.
 func (r *runner) run(ctx context.Context) {
+	if timeout := r.def.timeout; timeout > 0 && !r.def.trigger.continuous {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeoutCause(ctx, timeout, &TimeoutError{Pipeline: r.def.name, Timeout: timeout})
+		defer cancel()
+	}
 	start := time.Now()
 	r.finish(ctx, start, r.loop(ctx))
 	r.logSpineStats()

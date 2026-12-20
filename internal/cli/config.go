@@ -157,7 +157,7 @@ func loadProjectConfig(arg string, o loadOptions) (*project, error) {
 		if err != nil {
 			return nil, err
 		}
-		pipeline.trigger, pipeline.fresh = effective.Trigger, cfg.Pipelines[i].Freshness
+		pipeline.trigger, pipeline.fresh, pipeline.timeout = effective.Trigger, cfg.Pipelines[i].Freshness, effective.Timeout
 	}
 	out.memoryLimit = cfg.MemoryLimit
 	return out, nil

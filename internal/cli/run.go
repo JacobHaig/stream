@@ -191,6 +191,9 @@ func run(ctx context.Context, env *Env, dir string, o *runOptions) error {
 		if o.adopt {
 			opts = append(opts, engine.AdoptTables())
 		}
+		if sp.timeout > 0 {
+			opts = append(opts, engine.UpdateTimeout(sp.timeout))
+		}
 		if err := e.Add(sp.p, trigger, opts...); err != nil {
 			_, carets := pr.describeErrors(err)
 			addErrs = append(addErrs, carets...)

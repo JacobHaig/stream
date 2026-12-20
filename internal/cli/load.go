@@ -58,6 +58,9 @@ type sqlPipeline struct {
 	// the defaults.
 	trigger config.Trigger
 	fresh   freshness.Declaration
+	// timeout bounds one update of `stream run --once` (the timeout
+	// setting); 0 is no limit.
+	timeout time.Duration
 }
 
 // loadOptions say where tables and checkpoints go.

@@ -857,8 +857,9 @@ pipelines:
 ```
 
 An update that runs past its timeout stops and fails with the error kind
-`timeout`. Its epochs are safe: the next update resumes from the last
-checkpoint. When a pipeline has used its retries, or fails with a kind
+`timeout`, in `stream serve` and in `stream run --once`. Its epochs are
+safe: the next update resumes from the last checkpoint. Retries and
+priority are the service's: `stream run` tries nothing again. When a pipeline has used its retries, or fails with a kind
 that is not in `on`, it stops trying by itself. The dashboard and the API
 (`retries_stopped`) say why. A run you start, a full refresh, a resume or
 a settings change starts it again. A pipeline's own `retries` block

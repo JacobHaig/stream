@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -396,6 +397,24 @@ pipelines: [{ name: one, sql: one }, { name: two, sql: two, compute: large }, { 
 	}, "two")
 }
 
+// timeout bounds an update of run and serve; retries and priority are
+// the service's: run tries nothing again, and has no pool to wait in.
+func TestConfigPolicyApplies(t *testing.T) {
+	dir := settingsProject(t, `defaults: { trigger: { every: 50ms }, timeout: 1ms, retries: { count: 0 } }
+pipelines: [{ name: bounded, sql: bounded, priority: 3 }]
+`, map[string]string{"bounded": copyOf("bounded")})
+	land(t, dir, "1.json", `{"id":1}`)
+	var stdout, stderr bytes.Buffer
+	if code := Main(t.Context(), []string{"run", dir, "--once"}, &stdout, &stderr); code == 0 ||
+		!strings.Contains(stderr.String(), "longer than its timeout of 1ms") {
+		t.Fatalf("run: exit %d, want the timeout\n%s\n%s", code, stdout.String(), stderr.String())
+	}
+	serveUntil(t, dir, "a timed-out update and no retry", func(snapshot observe.Pipeline) bool {
+		return snapshot.LastUpdate != nil && snapshot.LastUpdate.ErrorKind == "timeout" && snapshot.RetriesStopped != "" &&
+			snapshot.Priority == 3
+	}, "bounded")
+}
+
 // freshness is watched by the service. `stream run` has no service to watch
 // with, and `stream validate` checks the declaration.
 func TestServeAppliesTheConfigFreshness(t *testing.T) {
@@ -425,6 +444,9 @@ func TestEverySettingIsCovered(t *testing.T) {
 		"Compute",         // TestConfigComputeApplies
 		"Parameters",      // TestConfigParametersApply, TestRunParamFlag
 		"ParameterTypes",  // TestConfigParametersApply (an int), TestRunParamFlag
+		"Timeout",         // TestConfigPolicyApplies
+		"Retries",         // serve only: TestConfigPolicyApplies; run runs one update
+		"Priority",        // serve only: TestConfigPolicyApplies; run has no pools to wait in
 	}
 	for _, field := range reflect.VisibleFields(reflect.TypeFor[config.Settings]()) {
 		if !slices.Contains(covered, field.Name) {
