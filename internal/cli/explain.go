@@ -22,7 +22,7 @@ func printPlan(env *Env, changes []changeReport) {
 	}
 	table.write(out, env, "    ")
 	fmt.Fprintln(out, "    direct: the table's own definition changed; indirect: only a table or source above it did.")
-	fmt.Fprintln(out, "    breaking: the rows it holds can change; non-breaking: they stay. An indirect non-breaking table is kept.")
+	fmt.Fprintln(out, "    breaking: the rows it holds can change; non-breaking: they stay. An indirect non-breaking table is kept unless its reason says otherwise.")
 }
 
 // actionText is an action in plain words.
