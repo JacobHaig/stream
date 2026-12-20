@@ -42,7 +42,8 @@ Template: [../TEMPLATE.md](../TEMPLATE.md).
 | ADR-0033 | 2026-12-19 | Read older versions in SQL with AT (...) and table_changes, and pin versions with tags stored beside the table | Storage and table format | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0038 | 2026-12-20 | Compare contracts from the reader's side, refuse an unannounced break, and sort declared rules into four quality dimensions | API design | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0039 | 2026-12-20 | Run each pipeline as a named service identity that limits its secrets and storage, and record it beside the actor | Operations | Proposed | Medium | [2026-12.md](2026-12.md) |
+| ADR-0040 | 2026-12-20 | Free the checkpoint lease of a stopped process on the same machine at once, and make the shutdown grace a server setting | Operations | Proposed | Medium | [2026-12.md](2026-12.md) |
 
 ## Months
 
-- [2026-12](2026-12.md) — ADR-0001 to ADR-0033, ADR-0038, ADR-0039
+- [2026-12](2026-12.md) — ADR-0001 to ADR-0033, ADR-0038 to ADR-0040

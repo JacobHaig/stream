@@ -116,9 +116,10 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0030](2026/2026-12.md#adr-0030--give-each-bearer-token-one-of-four-ordered-roles-checked-per-route-from-one-table) | Each token has one role (viewer, operator, editor, admin; the short form is admin) and optionally pipelines; one table gives every route its role, and a test checks it is complete | Proposed | 2026-12 |
 | [ADR-0032](2026/2026-12.md#adr-0032--describe-each-environment-as-a-target-that-overlays-streamyaml-and-let-a-target-refuse-saved-settings) | One `stream.yaml` with `targets:` that overlay the file, chosen with `--target` or `STREAM_TARGET`; `saved_settings: refuse` makes a target run from the file only; drift and a patch to commit | Proposed | 2026-12 |
 | [ADR-0039](2026/2026-12.md#adr-0039--run-each-pipeline-as-a-named-service-identity-that-limits-its-secrets-and-storage-and-record-it-beside-the-actor) | A pipeline runs as an identity from `identities:` (`run_as`); the identity limits the secrets its SQL binds and the storage its sources open; each update records the actor and the identity; only an admin changes `run_as`; no file written holds a secret in clear | Proposed | 2026-12 |
+| [ADR-0040](2026/2026-12.md#adr-0040--free-the-checkpoint-lease-of-a-stopped-process-on-the-same-machine-at-once-and-make-the-shutdown-grace-a-server-setting) | A lease record names its machine and process; a start on that machine takes the hold of a process that is gone at once; `server.shutdown_grace` and `--shutdown-grace` set the stop grace | Proposed | 2026-12 |
 
 ## Years
 
 | Year | Decisions | Index |
 |------|-----------|-------|
-| 2026 | 34 | [2026/INDEX.md](2026/INDEX.md) |
+| 2026 | 35 | [2026/INDEX.md](2026/INDEX.md) |

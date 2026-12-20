@@ -29,8 +29,9 @@ var ErrCheckpointsInUse = errors.New("engine: the checkpoint location is in use 
 // hold is a new generation, created with PutIfAbsent, so of two engines
 // that start at once exactly one gets it. Only the holder of a generation
 // rewrites it, to push its expiry on. An engine may take the next
-// generation only when the latest one has lapsed: released, expired, or
-// left by a hold of this very process that has ended.
+// generation only when the latest one has lapsed: released, expired, left
+// by a hold of this very process that has ended, or left by a process of
+// this machine that no longer runs (ADR-0040).
 const (
 	leaseDir = "_lease/"
 
@@ -52,10 +53,30 @@ type leaseRecord struct {
 	// Expires is when the hold lapses, by the holder's clock. It is zero
 	// once the holder has let go.
 	Expires time.Time `json:"expires"`
+	// Machine names the holder's machine, this boot of it and its process
+	// id space; PID is the holder's process id in that space. An engine
+	// on the same machine whose check finds no process with that id may
+	// take the hold at once. Machine is empty when the holder could not
+	// name its machine, and then only the expiry ends the hold.
+	Machine string `json:"machine,omitempty"`
+	PID     int    `json:"pid,omitempty"`
 }
 
 // thisProcess identifies this process in the lease records it writes.
 var thisProcess = randomID()
+
+// thisMachine names this machine for the lease records: its host name,
+// this boot of it, and on Linux the PID namespace. Two machines with one
+// host name differ in their boots, and a reboot ends every process of the
+// boot before it. It is empty when a part cannot be read.
+var thisMachine = sync.OnceValue(func() string {
+	host, err := os.Hostname()
+	boot := bootIdentity()
+	if err != nil || host == "" || boot == "" {
+		return ""
+	}
+	return host + " " + boot
+})
 
 // heldHere holds the IDs of the holds this process has now. A record that
 // names this process and an ID not in it was left by an engine of this
@@ -105,7 +126,7 @@ func acquireLease(ctx context.Context, bucket storage.Bucket, location string, t
 		}
 		hold := &lease{bucket: bucket, location: location, ttl: ttl, generation: latest + 1, confirmed: now,
 			record: leaseRecord{Owner: fmt.Sprintf("%s pid %d", host, os.Getpid()), Process: process, Hold: randomID(),
-				Expires: now.Add(ttl)}}
+				Expires: now.Add(ttl), Machine: thisMachine(), PID: os.Getpid()}}
 		// Registered before it is written, so that another engine of this
 		// process that reads the record sees a live hold.
 		heldHere.Store(hold.record.Hold, true)
@@ -132,8 +153,8 @@ func acquireLease(ctx context.Context, bucket storage.Bucket, location string, t
 }
 
 // leaseLapsed reports whether a hold is over: let go, ended with an
-// engine of this process, or past its expiry by more than the clock
-// allowance.
+// engine of this process, left by a process of this machine that no
+// longer runs, or past its expiry by more than the clock allowance.
 func leaseLapsed(record leaseRecord, now time.Time, ttl time.Duration) bool {
 	if record.Expires.IsZero() {
 		return true
@@ -143,7 +164,19 @@ func leaseLapsed(record leaseRecord, now time.Time, ttl time.Duration) bool {
 			return true
 		}
 	}
+	if holderGone(record) {
+		return true
+	}
 	return now.After(record.Expires.Add(clockAllowance(ttl)))
+}
+
+// holderGone reports whether the process that wrote the record ran on
+// this machine, in this boot and process id space, and runs no more. A
+// holder on another machine, or one whose record does not name its
+// machine, is never gone by this test: only its expiry ends its hold.
+func holderGone(record leaseRecord) bool {
+	machine := thisMachine()
+	return machine != "" && record.Machine == machine && record.PID != os.Getpid() && processGone(record.PID)
 }
 
 // keep renews the lease every third of its TTL until release. If the

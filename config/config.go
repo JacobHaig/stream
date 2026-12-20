@@ -36,6 +36,8 @@
 //	    deploy-bot: ${CI_TOKEN}        # history say made a change
 //	  allow_unauthenticated: false     # needed to listen on a non-loopback
 //	                                   # address without a token
+//	  shutdown_grace: 10s              # on a stop, how long running updates may
+//	                                   # take to finish their epoch; 0 cuts at once
 //
 //	history:
 //	  max_updates: 1000                # updates per pipeline kept in memory
@@ -229,10 +231,13 @@ import (
 
 // Default values.
 const (
-	DefaultAddress    = "127.0.0.1:8081"
-	DefaultStorage    = "_lake"        // relative to the project folder
-	CheckpointsDir    = "_checkpoints" // default checkpoints: <storage>/_checkpoints
-	DefaultMaxUpdates = 1000
+	DefaultAddress = "127.0.0.1:8081"
+	// DefaultShutdownGrace is how long a stopping service lets its
+	// running updates finish the epoch they are in.
+	DefaultShutdownGrace = 10 * time.Second
+	DefaultStorage       = "_lake"        // relative to the project folder
+	CheckpointsDir       = "_checkpoints" // default checkpoints: <storage>/_checkpoints
+	DefaultMaxUpdates    = 1000
 	// DefaultSettingsVersions is how many versions of a pipeline's saved
 	// settings the history keeps.
 	DefaultSettingsVersions = 100
@@ -360,6 +365,11 @@ type Server struct {
 	// token, and lets anyone who can reach it control the pipelines.
 	// Default false: such a config is an error.
 	AllowUnauthenticated bool
+	// ShutdownGrace is how long a stopping service waits for its running
+	// updates to finish the epoch they are in and save it. An epoch that
+	// is not done then is cut, and the next start does it again. Zero
+	// cuts at once. Default DefaultShutdownGrace.
+	ShutdownGrace time.Duration
 }
 
 // History bounds what the service remembers about past updates.
@@ -678,7 +688,7 @@ func (s Secret) MarshalText() ([]byte, error) { return []byte(s.String()), nil }
 // project folder.
 func defaults() *Config {
 	return &Config{
-		Server: Server{Address: DefaultAddress, Dashboard: true, Metrics: true},
+		Server: Server{Address: DefaultAddress, Dashboard: true, Metrics: true, ShutdownGrace: DefaultShutdownGrace},
 		History: History{
 			MaxUpdates:       DefaultMaxUpdates,
 			Retention:        DefaultRetention,

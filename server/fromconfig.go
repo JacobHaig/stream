@@ -119,7 +119,8 @@ func FromConfig(cfg *config.Config, opts ...Option) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	o = append(o, Project(cfg.Dir), ServiceOptions(append(pools, schedule.ValidateFreshnessOnReplace(), schedule.Maintenance(windows...))...),
+	o = append(o, Project(cfg.Dir), ServiceOptions(append(pools, schedule.ValidateFreshnessOnReplace(), schedule.Maintenance(windows...),
+		schedule.ShutdownGrace(cfg.Server.ShutdownGrace))...),
 		withSettings(store), Notifications(targets, rules))
 	srv := New(append(o, opts...)...)
 	srv.cfg.engineLimit = cfg.MemoryLimit

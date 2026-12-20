@@ -74,7 +74,7 @@ outside readers, bounded state, SQL coverage and operations.
 
 | # | Feature | From | Serves |
 | --- | --- | --- | --- |
-| 5 | **Idempotent commit replay** for the Delta copy: replaying a commit that was already accepted (same version and file) succeeds instead of failing. | Unity Catalog | The Delta copy (G1, G2), exactly-once |
+| 5 | **Idempotent commit replay** for the Delta copy: replaying a commit that was already accepted (same version and file) succeeds instead of failing. **Done** on `feat/hardening`: the data file's name comes from the table version and its bytes, so a replay writes the same commit, and a run that finds that commit at its Delta version takes it as its own. A crash test covers every write of a copy run. | Unity Catalog | The Delta copy (G1, G2), exactly-once |
 | 6 | **Catalog REST API with short-lived credentials**: tables addressed by `catalog.schema.table`, and a call that returns temporary storage access for one table, so an outside engine can read without bucket keys. | Unity Catalog | Outside readers, access control |
 | 7 | **Retention model**: named snapshots or tags pin versions so clean-up cannot delete them, and a per-write option drops old history. **Tags done** (PR #31, ADR-0033); the per-write option is not built. | ArcticDB, Lance | Retention UX, time travel |
 | 8 | **Per-table maintenance settings**: opt-in, with a schedule per tier (light compaction, full compaction, snapshot expiry, orphan-file clean-up). | olake-fusion | Fits the new settings page; extends retention |

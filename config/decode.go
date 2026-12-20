@@ -654,6 +654,8 @@ func (d *decoder) server(n *node, s *Server) {
 			d.tokens(v, s)
 		case "allow_unauthenticated":
 			d.boolean(v, what, &s.AllowUnauthenticated)
+		case "shutdown_grace":
+			d.duration(v, what, &s.ShutdownGrace)
 		}
 	})
 }
@@ -859,7 +861,7 @@ var (
 	configKeys = []string{"name", "storage", "checkpoints", "memory_limit", "s3", "server", "history", "log",
 		"freshness", "secrets", "identities", "notifications", "compute", "maintenance", "saved_settings", "defaults", "pipelines", "targets"}
 	s3Keys               = []string{"endpoint", "region", "path_style", "access_key_id", "secret_access_key", "session_token"}
-	serverKeys           = []string{"address", "dashboard", "metrics", "auth_token", "tokens", "allow_unauthenticated"}
+	serverKeys           = []string{"address", "dashboard", "metrics", "auth_token", "tokens", "allow_unauthenticated", "shutdown_grace"}
 	tokenKeys            = []string{"token", "role", "pipelines"}
 	historyKeys          = []string{"max_updates", "retention", "settings_versions"}
 	logKeys              = []string{"level", "format"}

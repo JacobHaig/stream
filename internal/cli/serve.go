@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/uhstray-io/stream/config"
 	"github.com/uhstray-io/stream/engine"
@@ -22,7 +23,7 @@ func init() {
 	Register(&Command{
 		Name:    "serve",
 		Summary: "run the pipelines as a service with a dashboard, an HTTP API and metrics, until stopped",
-		Usage:   "stream serve [DIR|stream.yaml] [--addr host:port] [flags]",
+		Usage:   "stream serve [DIR|stream.yaml] [--addr host:port] [--shutdown-grace duration] [flags]",
 		Help: `Config
   DIR (default: the current folder) is a project folder. Its stream.yaml
   (or stream.yml, stream.json) sets storage, checkpoints, the server and
@@ -42,15 +43,19 @@ Server
 Stopping
   SIGINT (Ctrl-C) or SIGTERM stops serve cleanly: each running update
   finishes the epoch it is in, saves it and starts no other, so the next
-  start has nothing to do again. An epoch that is not done within 10
-  seconds is cut, and the next start does it again. A second Ctrl-C quits
-  at once (that is safe too).
+  start has nothing to do again. An epoch that is not done within the
+  shutdown grace (--shutdown-grace or server.shutdown_grace, default 10s)
+  is cut, and the next start does it again. A second Ctrl-C quits at once
+  (that is safe too).
 
 Exit status: 0 after a clean stop, 1 on errors.`,
 		Flags: func(fs *flag.FlagSet) func(context.Context, *Env, []string) error {
 			addr := fs.String("addr", "", "listen `address` (default: server.address of stream.yaml, else 127.0.0.1:8081)")
 			verbose := fs.Bool("v", false, "verbose: log at debug level")
 			capture := fs.Bool("lineage", false, lineageUsage)
+			var grace graceFlag
+			fs.Func("shutdown-grace", "on a stop, how long running updates may take to finish their epoch, such as 30s or 5m; "+
+				"0 cuts at once (default: server.shutdown_grace of stream.yaml, else 10s)", grace.set)
 			var memoryLimit memoryLimitFlag
 			memoryLimit.register(fs)
 			var target targetFlag
@@ -63,25 +68,57 @@ Exit status: 0 after a clean stop, 1 on errors.`,
 				if len(args) == 1 {
 					arg = args[0]
 				}
-				return serve(ctx, env, arg, *addr, *verbose, *capture, memoryLimit, target)
+				return serve(ctx, env, arg, serveFlags{addr: *addr, verbose: *verbose, capture: *capture, grace: grace,
+					memoryLimit: memoryLimit, target: target})
 			}
 		},
 	})
 }
 
-func serve(ctx context.Context, env *Env, arg, addr string, verbose, capture bool, memoryLimit memoryLimitFlag, target targetFlag) error {
-	cfg, err := config.ForService(arg, target.options()...)
+// serveFlags are the flags of stream serve.
+type serveFlags struct {
+	addr             string
+	verbose, capture bool
+	grace            graceFlag
+	memoryLimit      memoryLimitFlag
+	target           targetFlag
+}
+
+// graceFlag is --shutdown-grace. It wins over server.shutdown_grace.
+type graceFlag struct {
+	grace time.Duration
+	given bool
+}
+
+func (option *graceFlag) set(value string) error {
+	grace, err := time.ParseDuration(strings.TrimSpace(value))
+	if err != nil {
+		return fmt.Errorf("want a duration such as 30s or 5m: %w", err)
+	}
+	if grace < 0 {
+		return fmt.Errorf("want 0 or more, not %s", value)
+	}
+	option.grace, option.given = grace, true
+	return nil
+}
+
+func serve(ctx context.Context, env *Env, arg string, flags serveFlags) error {
+	cfg, err := config.ForService(arg, flags.target.options()...)
 	if err != nil {
 		printErrors(env, env.Stderr, splitErrors(err))
 		return failed
 	}
-	cfg.MemoryLimit = memoryLimit.resolve(cfg.MemoryLimit)
-	if addr != "" {
-		cfg.Server.Address = addr
+	cfg.MemoryLimit = flags.memoryLimit.resolve(cfg.MemoryLimit)
+	if flags.addr != "" {
+		cfg.Server.Address = flags.addr
 		if err := config.CheckServer(cfg.Server); err != nil {
 			return usageError("--addr: %v", err)
 		}
 	}
+	if flags.grace.given {
+		cfg.Server.ShutdownGrace = flags.grace.grace
+	}
+	capture, verbose := flags.capture, flags.verbose
 	if verbose {
 		cfg.Log.Level = "debug"
 	}
