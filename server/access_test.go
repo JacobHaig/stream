@@ -168,6 +168,13 @@ func TestRoles(t *testing.T) {
 	// An editor changes settings.
 	allowed(http.MethodPut, shop+"/settings?dry_run=true", "editor-token", map[string]any{"parallelism": 2}, http.StatusOK)
 
+	// A viewer reads a table's tags; creating and deleting one needs an
+	// editor.
+	tags := base + "/api/tables/shop/picked/tags"
+	allowed(http.MethodGet, tags, "viewer-token", nil, http.StatusOK)
+	refused(http.MethodPost, tags, "operator-token", map[string]any{"name": "kept"}, "editor")
+	refused(http.MethodDelete, tags+"/kept", "operator-token", nil, "editor")
+
 	// A role on other pipelines is a viewer here.
 	allowed(http.MethodGet, shop+"/settings", "scoped-token", nil, http.StatusOK)
 	refused(http.MethodPost, shop+"/pause", "scoped-token", nil, "operator", "on pipeline shop", "applies only to reports")

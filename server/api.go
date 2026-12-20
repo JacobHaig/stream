@@ -67,6 +67,7 @@ func (s *Server) routes() *http.ServeMux {
 	api("GET /api/schema/stream.yaml", schemaHandler(config.StreamSchema))
 	api("GET /api/schema/settings", schemaHandler(config.SettingsSchema))
 	s.inspectRoutes(api)
+	s.versionRoutes(api)
 	s.editorRoutes(api)
 	// Each control action is its own route, so the access table gives
 	// each its role. Any other action is a 404.

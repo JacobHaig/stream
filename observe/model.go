@@ -775,7 +775,23 @@ type Table struct {
 	// History is the table's flow in recent updates, oldest first (at most
 	// 50), for charts: rows, expectations, durations, recomputes.
 	History []TableFlowPoint `json:"history"`
-	Error   string           `json:"error,omitempty"` // when the table could not be read
+	// Tags name versions that clean-up keeps, oldest version first.
+	Tags []TableTag `json:"tags"`
+	// Key is the key a diff of two versions uses by default, and
+	// KeySource where it comes from (see inspect.TableKey); empty when the
+	// table declares none and a diff compares whole rows.
+	Key       []string `json:"key"`
+	KeySource string   `json:"key_source,omitempty"`
+	Error     string   `json:"error,omitempty"` // when the table could not be read
+}
+
+// TableTag is a name for one version of a table (see table.Tag).
+type TableTag struct {
+	Name      string    `json:"name"`
+	Version   int64     `json:"version"`
+	Created   time.Time `json:"created"`
+	CreatedBy string    `json:"created_by,omitempty"`
+	Note      string    `json:"note,omitempty"`
 }
 
 // Column is one column of a schema.
@@ -813,6 +829,8 @@ type TableVersion struct {
 	FilesRemoved int    `json:"files_removed"`
 	Bytes        int64  `json:"bytes"` // bytes added
 	DataChange   bool   `json:"data_change"`
+	// Tags are the names of the tags that pin this version.
+	Tags []string `json:"tags,omitempty"`
 }
 
 // TableStats is the size of a table at its latest version.
