@@ -127,6 +127,8 @@ func TestQueries(t *testing.T) {
 		{"SELECT * FROM STREAM read_files('s3://b/p/', format => 'json')",
 			lines("scan source q_files = files(s3://b/p/, json)")},
 		{"SELECT * FROM `s3://lake/users`", lines("scan source s3://lake/users = table(s3://lake/users)")},
+		{"SELECT ts + INTERVAL '90' MINUTE AS a, ts - INTERVAL '1 hour 30 minutes' AS b, ts + INTERVAL 2 DAYS AS c FROM t",
+			lines("project (ts + INTERVAL '90' MINUTE) AS a, (ts - INTERVAL '90' MINUTE) AS b, (ts + INTERVAL '2' DAY) AS c", "  scan t")},
 	}
 	for _, c := range cases {
 		t.Run(c.sql, func(t *testing.T) {
@@ -199,6 +201,7 @@ func TestErrors(t *testing.T) {
 		{"SELECT a <=> b FROM t", "operator <=> is not supported"},
 		{"SELECT CAST(a AS ARRAY<INT>) FROM t", "type ARRAY is not supported"},
 		{"SELECT *, count(*) FROM t", "* is not valid in a query with GROUP BY"},
+		{"SELECT ts + INTERVAL '1' MONTH FROM t", "a month has no fixed length"},
 	}
 	for _, c := range cases {
 		t.Run(c.sql, func(t *testing.T) {

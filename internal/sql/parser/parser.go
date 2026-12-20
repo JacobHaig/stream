@@ -376,7 +376,7 @@ var unsupported = map[string]struct{ msg, hint string }{
 	"PIVOT":       {"PIVOT is not supported", "write one aggregate per value: sum(CASE WHEN k = 'a' THEN v END) AS a"},
 	"UNPIVOT":     {"UNPIVOT is not supported", "UNION ALL one SELECT per column"},
 	"TABLESAMPLE": {"TABLESAMPLE is not supported", "a pipeline table keeps every row; filter with WHERE"},
-	"WATERMARK":   {"WATERMARK is not supported yet", "event-time windows and watermarks are planned but not built"},
+	"WATERMARK":   {"WATERMARK in a query is not supported", "declare it on the streaming table: CREATE STREAMING TABLE t (WATERMARK FOR ts AS ts - INTERVAL '5' MINUTE) AS ..."},
 	"DISTRIBUTE":  {"DISTRIBUTE BY is not supported", "a table is an unordered set of rows; remove it"},
 	"SORT":        {"SORT BY is not supported", "a table is an unordered set of rows; remove it"},
 	"ROLLUP":      {"GROUP BY ROLLUP is not supported", "write one GROUP BY per grouping and UNION ALL the results"},

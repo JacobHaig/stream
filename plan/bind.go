@@ -447,6 +447,8 @@ func (b exprBinder) bind(e Expr) (bexpr, error) {
 		return x, at(err, e.Pos)
 	case UDF:
 		return b.udf(e)
+	case Interval, *Interval:
+		return bexpr{}, bindErr("%s: an INTERVAL can only be added to or subtracted from a TIMESTAMP or DATE", e)
 	}
 	return bexpr{}, bindErr("unsupported expression %T", e)
 }
@@ -508,6 +510,12 @@ func (b exprBinder) unary(e Unary) (bexpr, error) {
 }
 
 func (b exprBinder) binary(e Binary) (bexpr, error) {
+	if length, ok := interval(e.R); ok && (e.Op == OpAdd || e.Op == OpSub) {
+		return b.shiftTime(e, e.L, length)
+	}
+	if length, ok := interval(e.L); ok && e.Op == OpAdd {
+		return b.shiftTime(e, e.R, length)
+	}
 	l, err := b.bind(e.L)
 	if err != nil {
 		return bexpr{}, err

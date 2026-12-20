@@ -166,8 +166,17 @@ func negate(e plan.Expr) plan.Expr {
 	return plan.Unary{Op: plan.OpNeg, X: e}
 }
 
-// literal converts a literal to a value.
+// literal converts a literal to a value, or an interval literal to its
+// length.
 func (b *binder) literal(l *ast.Literal) plan.Expr {
+	if l.Kind == ast.LitInterval {
+		length, err := plan.ParseInterval(l.Value)
+		if err != nil {
+			b.fail(l.Pos(), err.Error(), "")
+			return null
+		}
+		return plan.Interval{Length: length}
+	}
 	v, err := literalValue(l)
 	if err != nil {
 		b.fail(l.Pos(), err.Error(), "")

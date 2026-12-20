@@ -21,7 +21,7 @@ func TestUnsupportedSQL(t *testing.T) {
 		{"SELECT * FROM t PIVOT (sum(v) FOR k IN ('a', 'b'))", "PIVOT is not supported", "write one aggregate per value: sum(CASE WHEN k = 'a' THEN v END) AS a"},
 		{"SELECT * FROM t UNPIVOT (v FOR k IN (a, b))", "UNPIVOT is not supported", "UNION ALL one SELECT per column"},
 		{"SELECT * FROM t TABLESAMPLE (10 PERCENT)", "TABLESAMPLE is not supported", "a pipeline table keeps every row; filter with WHERE"},
-		{"SELECT * FROM STREAM(t) WATERMARK ts DELAY OF INTERVAL 5 MINUTES", "WATERMARK is not supported yet", "event-time windows and watermarks are planned but not built"},
+		{"SELECT * FROM STREAM(t) WATERMARK ts DELAY OF INTERVAL 5 MINUTES", "WATERMARK in a query is not supported", "declare it on the streaming table: CREATE STREAMING TABLE t (WATERMARK FOR ts AS ts - INTERVAL '5' MINUTE) AS ..."},
 		{"SELECT a FROM t DISTRIBUTE BY a", "DISTRIBUTE BY is not supported", "a table is an unordered set of rows; remove it"},
 		{"SELECT a FROM t SORT BY a", "SORT BY is not supported", "a table is an unordered set of rows; remove it"},
 		{"SELECT a, b, count(*) FROM t GROUP BY ROLLUP (a, b)", "GROUP BY ROLLUP is not supported", "write one GROUP BY per grouping and UNION ALL the results"},

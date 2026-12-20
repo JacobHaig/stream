@@ -250,7 +250,7 @@ func (p *parser) parseWordExpr() ast.Expr {
 		}
 		return &ast.Literal{ValuePos: t.Pos, Kind: kind, Value: nx.Text}
 	case t.Is("INTERVAL") && (nx.Kind == token.String || nx.Kind == token.Number):
-		p.failAt(t, "INTERVAL literals are not supported", "")
+		return p.parseInterval()
 	case t.Is("EXISTS") && nx.IsPunct("("):
 		p.failAt(t, "EXISTS (subquery) is not supported", "use a LEFT SEMI JOIN")
 	case (t.Is("CURRENT_DATE") || t.Is("CURRENT_TIMESTAMP")) && !nx.IsPunct("("):
@@ -615,4 +615,35 @@ func (p *parser) parseTypeInt() int {
 	}
 	p.next()
 	return n
+}
+
+// parseInterval parses an interval literal: INTERVAL '10 minutes', INTERVAL
+// '10' MINUTE or INTERVAL 10 MINUTES. The binder reads the length from
+// Value, which is the quoted text, or the number and the unit word.
+func (parser *parser) parseInterval() ast.Expr {
+	start := parser.next()
+	value := parser.next()
+	text := value.Text
+	if value.Kind == token.Number || isIntervalUnit(parser.tok()) {
+		unit := parser.tok()
+		if !isIntervalUnit(unit) {
+			parser.errExpected("an interval unit such as SECOND, MINUTE, HOUR or DAY", "SECOND", "MINUTE", "HOUR", "DAY")
+		}
+		parser.next()
+		text += " " + strings.ToUpper(unit.Text)
+	}
+	return &ast.Literal{ValuePos: start.Pos, Kind: ast.LitInterval, Value: text}
+}
+
+// isIntervalUnit reports whether t is a unit word of an interval literal.
+// Months and years are words too, so that the binder can say why it
+// refuses them.
+func isIntervalUnit(word token.Token) bool {
+	switch strings.ToUpper(word.Text) {
+	case "MICROSECOND", "MICROSECONDS", "MILLISECOND", "MILLISECONDS", "SECOND", "SECONDS",
+		"MINUTE", "MINUTES", "HOUR", "HOURS", "DAY", "DAYS", "WEEK", "WEEKS",
+		"MONTH", "MONTHS", "YEAR", "YEARS":
+		return word.Kind != token.String && word.Kind != token.Number
+	}
+	return false
 }

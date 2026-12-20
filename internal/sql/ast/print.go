@@ -217,6 +217,9 @@ func (p *printer) literal(l *Literal) {
 	case LitTimestampNTZ:
 		p.s("TIMESTAMP_NTZ ")
 		p.str(l.Value)
+	case LitInterval:
+		p.s("INTERVAL ")
+		p.str(l.Value)
 	default:
 		p.s(l.Value)
 	}

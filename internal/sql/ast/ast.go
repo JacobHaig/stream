@@ -537,10 +537,11 @@ const (
 	LitDate                        // DATE '...'; Value is the text in the quotes
 	LitTimestamp                   // TIMESTAMP '...'
 	LitTimestampNTZ                // TIMESTAMP_NTZ '...'
+	LitInterval                    // INTERVAL '...'; Value is the length, such as "10 MINUTE" or "1 hour 30 minutes"
 )
 
 func (k LitKind) String() string {
-	return [...]string{"NULL", "BOOL", "INT", "DECIMAL", "FLOAT", "STRING", "DATE", "TIMESTAMP", "TIMESTAMP_NTZ"}[k]
+	return [...]string{"NULL", "BOOL", "INT", "DECIMAL", "FLOAT", "STRING", "DATE", "TIMESTAMP", "TIMESTAMP_NTZ", "INTERVAL"}[k]
 }
 
 // Literal is a constant. For numbers, Value is the source text in canonical
