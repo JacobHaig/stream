@@ -70,6 +70,7 @@ Conventions:
 | `GET /api/pipelines/{p}` | `PipelineDetail`: graph, sources, config |
 | `GET /api/pipelines/{p}/updates?before=&limit=` | `UpdateList`, newest first, without flows (limit default 50, max 500) |
 | `GET /api/pipelines/{p}/updates/{id}` | `Update` with `flows`, `spans` and `events` |
+| `GET /api/pipelines/{p}/quality` | the quality dimensions of every table, see "Quality dimensions" |
 | `GET /api/tables/{p}/{t}` | `Table`: schema, schema history, versions, stats, plan, decisions, history |
 | `GET /api/tables/{p}/{t}/preview?limit=` | `Preview` (limit default 100, max 1000) |
 | `GET /api/tables/{p}/{t}/tags` | the table's tags: names for versions that clean-up keeps, see "Tags and diffs" |
@@ -495,6 +496,55 @@ the tag names in its own `tags`. `key` and `key_source` are the key a diff
 uses when the request names none: the `KEYS` of the table's contract
 (`"contract keys"`), else of its AUTO CDC flow (`"auto cdc keys"`, with
 `__START_AT` for SCD type 2); empty when the table declares none.
+`quality` is the table's four quality dimensions, as
+`GET /api/pipelines/{p}/quality` gives them; it is absent for a pipeline
+built in Go code.
+
+## Quality dimensions
+
+`GET /api/pipelines/{p}/quality` sorts what each table declares into four
+quality dimensions (ADR-0038), and gives each one a status from the last
+update that completed the table and from its freshness reading:
+
+| Dimension | Declared by |
+|---|---|
+| `completeness` | `NOT NULL` contract columns, expectations of the form `x IS NOT NULL` (or several joined by `AND`), `row_count()` gates |
+| `uniqueness` | contract `KEYS`, `unique()` gates |
+| `timeliness` | the freshness bound of the contract, else the `freshness.*` table properties, else the pipeline's `freshness` block |
+| `validity` | the contract's column types, every other expectation and gate |
+
+```json
+{
+  "pipeline": "shop",
+  "tables": [
+    {"table": "orders", "dimensions": [
+      {"name": "completeness", "status": "ok", "rules": [{"source": "contract", "rule": "id NOT NULL", "enforced": true}],
+       "detail": "met in update 7"},
+      {"name": "uniqueness", "status": "ok", "rules": [{"source": "contract", "rule": "KEYS (id)", "enforced": true}],
+       "detail": "met in update 7"},
+      {"name": "timeliness", "status": "ok", "rules": [{"source": "contract", "rule": "backlog_age, error after 1h0m0s", "enforced": false}],
+       "detail": "12s behind, may be 1h0m0s"},
+      {"name": "validity", "status": "warn",
+       "rules": [{"source": "contract", "rule": "id int, status string", "enforced": true},
+                 {"name": "known_status", "source": "expectation", "rule": "status IN ('new', 'paid')", "enforced": false}],
+       "passed": 1, "failed": 1, "detail": "1 of 2 rows broke known_status in update 7"}
+    ]}
+  ]
+}
+```
+
+`status` is `none` (nothing declared), `unmeasured` (no update of the
+table has completed, or no freshness reading yet), `ok`, `warn` (rows broke
+a rule of the dimension in the last completed update, or the table passed
+its freshness warning) or `breach` (the table is later than its bound).
+`passed` and `failed` count the rows the dimension's expectations checked
+in that update. A rule is `enforced` when rows that break it never reach
+readers or fail the update; a rule that only warns is not. Contract rules,
+keys and failing gates are enforced every epoch, so an update that
+completed met them. `source` is `contract`, `expectation`, `gate`,
+`freshness` (a table property) or `pipeline` (the pipeline's block). A
+pipeline built in Go code has no plan to read rules from, and the answer
+is 422.
 
 ## GET /api/tables/{p}/{t}/preview?limit=
 
@@ -1010,7 +1060,10 @@ Send `document` and `base_revision` to `POST /api/editor/save`. Use an
 empty base for a new SQL file. The returned `revision` identifies the saved
 file and layout. Save does not start an update. Check the document with
 `POST /api/editor/changes` and review the decisions before sending it and
-its saved base revision to `POST /api/editor/deploy`. The response includes
+its saved base revision to `POST /api/editor/deploy`. A deploy is refused
+with 409 when a table's contract changes in a way that breaks its readers
+and does not declare a new major `VERSION`, compared with the contract the
+catalog recorded last (ADR-0038; see `stream contract diff`). The response includes
 the new revision and a decimal string `update_id`. Keep the string intact
 when reading `GET /api/pipelines/{pipeline}/updates/{update_id}`.
 Acceptance starts an update whose final outcome is reported separately.
@@ -1136,6 +1189,7 @@ another test fails when a route is not in it.
 | `GET /api/pipelines/{p}/settings/records/{hash}` | viewer |  |
 | `GET /api/pipelines/{p}/updates` | viewer |  |
 | `GET /api/pipelines/{p}/updates/{id}` | viewer |  |
+| `GET /api/pipelines/{p}/quality` | viewer |  |
 | `GET /api/schema/settings` | viewer |  |
 | `GET /api/schema/stream.yaml` | viewer |  |
 | `GET /api/settings/drift` | viewer |  |
