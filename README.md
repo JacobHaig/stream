@@ -470,6 +470,14 @@ warns about it. `/metrics` counts the dropped entries in
 `stream_state_rows_expired_total` and the late rows in
 `stream_late_rows_total`.
 
+A watermark also reaches a pipeline that reads the table from another
+pipeline: each version of the table records its watermark, and the reader
+uses the watermark of the version it read. Late rows of the feed are
+dropped and counted the same way. `stream validate` names where each
+watermark comes from, for example `watermark ingest.clicks.ts (declared on
+clicks.ts by pipeline ingest; read with each version of that table (source
+clicks))`.
+
 `INTERVAL '10' MINUTE`, `INTERVAL '10 minutes'` and `INTERVAL 10 MINUTES` are
 fixed lengths from microseconds to weeks. A TIMESTAMP or DATE plus or minus
 one is a TIMESTAMP. Months and years are refused: their length depends on
