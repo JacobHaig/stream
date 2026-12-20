@@ -477,7 +477,7 @@ func quarantineSchema(stored *row.Schema) (*row.Schema, error) {
 			if slices.ContainsFunc(quarantineColumns, func(added row.Column) bool { return added.Name == column.Name }) {
 				return nil, fmt.Errorf("a table that quarantines rows may not have a column named %s, because its quarantine table adds one: rename it", column.Name)
 			}
-			columns = append(columns, row.Column{Name: column.Name, Kind: column.Kind})
+			columns = append(columns, row.Column{Name: column.Name, Kind: column.Kind, Precision: column.Precision, Scale: column.Scale})
 		}
 	}
 	return row.NewSchema(columns...)
