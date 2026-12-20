@@ -21,13 +21,19 @@ func init() {
 	Register(&Command{
 		Name:    "show",
 		Summary: "print a table's rows, schema, or schema and version history",
-		Usage:   "stream show TABLE [--dir DIR | --storage URL] [--limit 20] [--schema] [--history] [--json]",
+		Usage:   "stream show TABLE [--dir DIR | --storage URL] [--limit 20] [--version N | --tag NAME | --at TIME] [--schema] [--history] [--json]",
 		Help: `TABLE is a table name, looked up under the storage, or a table location
 (a path or URL). The table is resolved as 'stream run' resolves it: the
 storage is --storage, else the storage of the project's stream.yaml, else
 DIR/_lake. The project folder is --dir, else the working folder, and --dir
 may name the stream.yaml itself. The config's s3 settings are used to read
-the table, so a lake on S3 needs no extra flags.`,
+the table, so a lake on S3 needs no extra flags.
+
+--version, --tag and --at print the rows of an older version: the version
+of that number, the version a tag names (stream tag), or the latest version
+committed at or before a time ('2026-12-01 10:00:00', UTC unless it names a
+zone). The version must still be readable: clean-up deletes untagged
+versions after the retention period.`,
 		Flags: func(fs *flag.FlagSet) func(context.Context, *Env, []string) error {
 			o := &showOptions{}
 			fs.StringVar(&o.dir, "dir", "", "the pipeline folder or its stream.yaml (default: the working folder)")
@@ -37,9 +43,24 @@ the table, so a lake on S3 needs no extra flags.`,
 			fs.BoolVar(&o.schema, "schema", false, "print the schema instead of the rows")
 			fs.BoolVar(&o.history, "history", false, "print the schema versions and the table versions")
 			fs.BoolVar(&o.json, "json", false, "print JSON")
+			fs.Int64Var(&o.version, "version", 0, "print the rows of this `version`")
+			fs.StringVar(&o.tag, "tag", "", "print the rows of the version this tag `name` names")
+			fs.StringVar(&o.moment, "at", "", "print the rows of the latest version committed at or before this `time`")
 			return func(ctx context.Context, env *Env, args []string) error {
 				if len(args) != 1 {
 					return usageError("want one table, got %d arguments", len(args))
+				}
+				older := 0
+				for _, given := range []bool{o.version != 0, o.tag != "", o.moment != ""} {
+					if given {
+						older++
+					}
+				}
+				if older > 1 {
+					return usageError("give one of --version, --tag and --at")
+				}
+				if older > 0 && (o.schema || o.history) {
+					return usageError("--version, --tag and --at print rows; they cannot be combined with --schema or --history")
 				}
 				if o.limit < 0 {
 					return usageError("--limit must not be negative")
@@ -55,6 +76,36 @@ type showOptions struct {
 	target                targetFlag
 	limit                 int
 	schema, history, json bool
+	// version, tag and at name an older version to print; at most one
+	// is set.
+	version     int64
+	tag, moment string
+}
+
+// readOptions returns the read options of an older version, when one is
+// asked for.
+func (options *showOptions) readOptions(ctx context.Context, loc string) ([]table.ReadOption, error) {
+	version := options.version
+	switch {
+	case options.tag != "":
+		tag, err := table.ReadTag(ctx, loc, options.tag)
+		if err != nil {
+			return nil, err
+		}
+		version = tag.Version
+	case options.moment != "":
+		parsed, err := row.ParseTimestamp(options.moment)
+		if err != nil {
+			return nil, usageError("--at: %v", err)
+		}
+		if version, err = table.VersionAt(ctx, loc, parsed.Time()); err != nil {
+			return nil, err
+		}
+	}
+	if version == 0 {
+		return nil, nil
+	}
+	return []table.ReadOption{table.AtVersion(version)}, nil
 }
 
 // resolve returns the location of the TABLE argument and the opener that
@@ -158,7 +209,11 @@ func tablesNear(loc string) []string {
 }
 
 func showRows(ctx context.Context, env *Env, name, loc string, o *showOptions) error {
-	snapshot, err := table.Read(ctx, loc)
+	options, err := o.readOptions(ctx, loc)
+	if err != nil {
+		return err
+	}
+	snapshot, err := table.Read(ctx, loc, options...)
 	if err != nil {
 		return err
 	}
