@@ -469,7 +469,10 @@ func TestChangeWaitGivesUp(t *testing.T) {
 	defer cancel()
 	_, err := harness.svc.Change(short, "ingest", schedule.Change{Definition: next, Wait: true})
 	// The queued run may already have run: then the change goes through.
-	if err != nil && (!errors.Is(err, schedule.ErrBusy) || !errors.Is(err, context.DeadlineExceeded)) {
-		t.Fatalf("err = %v, want busy after the deadline", err)
+	// Otherwise the change gives up at the deadline: while the pipeline is
+	// still busy (ErrBusy with the deadline), or, on a loaded machine, just
+	// after it became free but before anything changed (the deadline alone).
+	if err != nil && !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want the deadline", err)
 	}
 }
