@@ -272,38 +272,77 @@ func TestFailedRunWithPutsTheOwnDefinitionBack(t *testing.T) {
 	}, "an update of the own definition")
 }
 
+// someViews is the analytics pipeline that counts only the views of page
+// p1: the definition of a run with its own settings downstream of ingest.
+func someViews(lake *lake) func() (engine.Pipeline, error) {
+	return func() (engine.Pipeline, error) {
+		pipeline := stream.NewPipeline("analytics", stream.Storage(lake.storage))
+		feed := pipeline.ReadTableFeed("views_feed", filepath.Join(lake.storage, "views"))
+		pipeline.MaterializedView("per_page", feed.Where("page = 'p1'").GroupBy("page").Agg(stream.Count().As("n")))
+		return pipeline, nil
+	}
+}
+
 // A pause does not hold a run a person asked for, with or without its own
-// settings: the run goes on, its definition is put back after it, and the
+// settings. While the run is queued, paused or not, nothing is installed:
+// the pipeline keeps its own definition and shows no override. When the
+// run can go, it runs, its definition is put back after it, and the
 // pipeline stays paused.
+//
+// The run is held queued for certain: analytics waits for its upstream
+// ingest to run first, and ingest is paused from the start, so it runs
+// only when the test resumes it.
 func TestPauseWhileRunWithIsQueued(t *testing.T) {
 	lake := newLake(t)
 	lake.drop(t, 2)
 	harness := start(t, lake, func(ctx context.Context, service *schedule.Service) {
-		mustAdd(t, ctx, service, lake.copier("ingest"), schedule.Every(20*time.Millisecond))
+		mustAdd(t, ctx, service, lake.ingest(), schedule.Every(time.Hour))
+		mustAdd(t, ctx, service, lake.analytics(), schedule.Manual())
+		if err := service.Pause("ingest"); err != nil {
+			t.Fatal(err)
+		}
 	})
-	harness.waitUpdate("ingest", func(update *observe.Update) bool { return update.State == observe.UpdateCompleted }, "the first update")
-	own, _ := harness.svc.Pipeline("ingest")
+	own, _ := harness.svc.Pipeline("analytics")
 	var id int64
 	waitFor(t, "the run to be taken", func() bool {
 		var err error
-		id, err = harness.svc.RunWith(t.Context(), "ingest", schedule.RunOptions{Reason: "only known users"}, filtered(lake, "ingest"))
+		id, err = harness.svc.RunWith(t.Context(), "analytics", schedule.RunOptions{Reason: "page p1 only"}, someViews(lake))
 		return err == nil
 	})
-	if err := harness.svc.Pause("ingest"); err != nil {
+	waitFor(t, "the run to wait for ingest", func() bool {
+		snapshot, _ := harness.svc.Snapshot("analytics")
+		return snapshot.Queued != nil && strings.Contains(snapshot.Queued.Reason, "upstream ingest")
+	})
+	if err := harness.svc.Pause("analytics"); err != nil {
 		t.Fatal(err)
 	}
-	run := harness.waitUpdate("ingest", func(update *observe.Update) bool { return update.ID == id && update.Ended != nil }, "the run")
-	if run.State != observe.UpdateCompleted {
+	// Give a wrong install time to happen before the check.
+	time.Sleep(100 * time.Millisecond)
+	snapshot, _ := harness.svc.Snapshot("analytics")
+	if current, _ := harness.svc.Pipeline("analytics"); current != own || snapshot.RunOverride != nil || snapshot.Queued == nil {
+		t.Fatalf("a queued, paused run: own definition %v, override %+v, queued %+v", current == own, snapshot.RunOverride, snapshot.Queued)
+	}
+	if updates := harness.updates("analytics"); len(updates) != 0 {
+		t.Fatalf("a queued run ended: %+v", updates[0].Summary())
+	}
+
+	if err := harness.svc.Resume("ingest"); err != nil {
+		t.Fatal(err)
+	}
+	run := harness.waitUpdate("analytics", func(update *observe.Update) bool { return update.ID == id && update.Ended != nil }, "the run")
+	if run.State != observe.UpdateCompleted || run.Reason != "page p1 only" {
 		t.Fatalf("the run: %+v", run.Summary())
 	}
 	waitFor(t, "the own definition to be back", func() bool {
-		snapshot, _ := harness.svc.Snapshot("ingest")
-		current, _ := harness.svc.Pipeline("ingest")
+		snapshot, _ := harness.svc.Snapshot("analytics")
+		current, _ := harness.svc.Pipeline("analytics")
 		return snapshot.RunOverride == nil && current == own && snapshot.Paused
 	})
 	lake.drop(t, 3)
+	waitFor(t, "ingest to be asked again", func() bool { return harness.svc.RunNow("ingest") == nil })
+	harness.waitUpdate("ingest", func(update *observe.Update) bool { return update.State == observe.UpdateCompleted && update.Rows == 3 }, "the second ingest")
 	time.Sleep(150 * time.Millisecond)
-	for _, update := range harness.updates("ingest") {
+	for _, update := range harness.updates("analytics") {
 		if update.ID > id {
 			t.Fatalf("a paused pipeline ran update %d", update.ID)
 		}
