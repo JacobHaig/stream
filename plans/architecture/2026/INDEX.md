@@ -40,7 +40,8 @@ Template: [../TEMPLATE.md](../TEMPLATE.md).
 | ADR-0031 | 2026-12-19 | Run a backfill value as an update of the pipeline that reads its own input and keeps the tables' stored definitions | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0032 | 2026-12-19 | Describe each environment as a target that overlays stream.yaml, and let a target refuse saved settings | Operations | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0033 | 2026-12-19 | Read older versions in SQL with AT (...) and table_changes, and pin versions with tags stored beside the table | Storage and table format | Proposed | Medium | [2026-12.md](2026-12.md) |
+| ADR-0038 | 2026-12-20 | Compare contracts from the reader's side, refuse an unannounced break, and sort declared rules into four quality dimensions | API design | Proposed | Medium | [2026-12.md](2026-12.md) |
 
 ## Months
 
-- [2026-12](2026-12.md) — ADR-0001 to ADR-0033
+- [2026-12](2026-12.md) — ADR-0001 to ADR-0033, ADR-0038

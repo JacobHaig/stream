@@ -574,6 +574,8 @@ stream run DIR --once           # process available input and stop
 stream show TABLE --dir DIR     # print a table's rows, schema, or version history
 stream tag create T NAME        # pin a version of a table so clean-up keeps it
 stream diff T --from N --to M   # compare two versions of a table by key
+stream contract diff OLD NEW    # what a contract change breaks for readers (exit 1 on a break)
+stream contract quality DIR     # each table's completeness, uniqueness, timeliness and validity rules
 stream serve DIR                # run as a service, with a dashboard, an API and metrics
 stream lineage DIR              # where every column comes from, and the files behind a version
 stream config show DIR          # the effective stream.yaml, every default filled in
@@ -1422,6 +1424,34 @@ Unlike the structural promise a service level is never failed: late data
 is still correct data, so a breach is reported and the table keeps
 committing. Tightening a bound costs no recompute either, because nothing
 in it can change a row.
+
+**Changes that break readers.** `stream validate` also compares each
+contract with the newest version in the catalog from the side of the
+tables and people that read the table. Removing a column, key, freshness
+bound or enforced rule, narrowing or changing a type, letting a column be
+NULL, or removing a value from an `x IN (...)` expectation that drops or
+fails breaks a reader. Adding a column, widening a type, making a column
+NOT NULL and adding a rule do not. A breaking change fails validate, and a
+deploy from the editor, unless the contract declares a new major version
+(`VERSION '2.0'` after 1.x); then it is announced and goes through.
+
+```sh
+stream contract diff old/orders.sql orders.sql   # two files or folders; exit 1 on an unannounced break
+stream contract diff . --json                    # the code against the versions the catalog recorded
+stream contract quality .                        # completeness, uniqueness, timeliness, validity per table
+stream contract quality shop --server http://127.0.0.1:8081   # with the status of the last update
+```
+
+In CI, compare the file before and after the change, for example with
+`git show origin/main:shop/orders.sql > /tmp/orders.sql`. A single file
+must stand on its own; when it reads a table of another file, compare the
+folders. The quality report sorts what a table declares into four
+dimensions: completeness (`NOT NULL` columns, `x IS NOT NULL`
+expectations, `row_count()` gates), uniqueness (`KEYS`, `unique()` gates),
+timeliness (the freshness bound) and validity (column types and every
+other rule). The server adds a status from the last update and the
+freshness reading. See
+[ADR-0038](plans/architecture/2026/2026-12.md#adr-0038--compare-contracts-from-the-readers-side-refuse-an-unannounced-break-and-sort-declared-rules-into-four-quality-dimensions).
 
 A table that declares no contract behaves exactly as it did before
 contracts existed. See [examples/contracts](examples/contracts/README.md)
