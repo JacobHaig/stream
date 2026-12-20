@@ -278,7 +278,7 @@ func (run *runner) auditAll(ctx context.Context, staged []*Staged) error {
 			return withKind(ErrorKindTable, fmt.Errorf("table %s: audit: %w", one.Table, one.failed))
 		}
 		if err != nil {
-			refusals = append(refusals, fmt.Errorf("table %s: %w", one.Table, err))
+			refusals = append(refusals, &tableFailure{table: one.Table, err: err})
 		}
 	}
 	if len(refusals) == 0 {

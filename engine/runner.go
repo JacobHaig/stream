@@ -1123,8 +1123,9 @@ func (r *runner) failed(ctx context.Context, epoch uint64, err error) {
 	if ctx.Err() != nil || r.draining() && errors.Is(err, ErrStopped) {
 		return // stopped, not failed
 	}
+	table, operator := r.failureAt(err)
 	r.ev.emit(Event{Type: EventEpochFailed, Epoch: epoch, Error: err.Error(), ErrorKind: kindOf(err),
-		Stages: r.clock.events(), Sources: r.reached(epoch), Tables: auditEvents(r.staged)})
+		Stages: r.clock.events(), Sources: r.reached(epoch), Tables: auditEvents(r.staged), Table: table, Operator: operator})
 }
 
 // reached returns what the attempt that just failed had read from each

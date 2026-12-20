@@ -149,9 +149,13 @@ type Event struct {
 	// a refresh that ends up waiting never reaches.
 	FullRefresh bool `json:"full_refresh,omitempty"`
 	// Table and Source name what a table_decision or schema_changed event
-	// is about.
-	Table  string `json:"table,omitempty"`
-	Source string `json:"source,omitempty"`
+	// is about. On an epoch_failed event, Table is the table whose rule
+	// or operator failed, when the engine can tell, and Operator is the
+	// operator, such as "project (amount / quantity) AS price" or
+	// "gate amounts".
+	Table    string `json:"table,omitempty"`
+	Source   string `json:"source,omitempty"`
+	Operator string `json:"operator,omitempty"`
 	// Decision is the decision of a table_decision event.
 	Decision Decision `json:"decision,omitempty"`
 	// Schema is the schema after a schema_changed event, as text.

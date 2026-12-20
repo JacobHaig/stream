@@ -171,6 +171,12 @@ type Update struct {
 
 	Message string `json:"message,omitempty"` // waiting reason, recompute reasons
 	Error   string `json:"error,omitempty"`
+	// Checks counts the update's gates by the level they reached, as its
+	// last epoch measured them; absent when no table has a gate.
+	Checks *CheckSummary `json:"checks,omitempty"`
+	// Failure says where a failed update failed, with the failing table's
+	// compiled SQL and plan beside the engine's error. Detail only.
+	Failure *Failure `json:"failure,omitempty"`
 
 	// Detail only.
 	Flows  []Flow  `json:"flows,omitempty"`
@@ -181,9 +187,9 @@ type Update struct {
 	EventsElided int `json:"events_elided,omitempty"`
 }
 
-// Summary returns u without Flows, Spans and Events.
+// Summary returns u without Flows, Spans, Events and Failure.
 func (u Update) Summary() Update {
-	u.Flows, u.Spans, u.Events = nil, nil, nil
+	u.Flows, u.Spans, u.Events, u.Failure = nil, nil, nil, nil
 	return u
 }
 
@@ -253,7 +259,11 @@ type Flow struct {
 	// rejected, so their counts can add up to more than this.
 	Dropped int64 `json:"dropped"`
 
-	Expectations  []Expectation  `json:"expectations"`
+	Expectations []Expectation `json:"expectations"`
+	// Gates are the table's gates as the update's last epoch measured
+	// them: a gate is about the whole table, so the latest replaces the
+	// one before.
+	Gates         []Gate         `json:"gates,omitempty"`
 	SchemaChanges []SchemaChange `json:"schema_changes"`
 	Operators     []Operator     `json:"operators"`
 	// Plan is the operator tree as indented text; SQL is the table's
@@ -782,7 +792,10 @@ type Table struct {
 	// table declares none and a diff compares whole rows.
 	Key       []string `json:"key"`
 	KeySource string   `json:"key_source,omitempty"`
-	Error     string   `json:"error,omitempty"` // when the table could not be read
+	// Checks are the table's gates in its recent check runs, newest first
+	// (at most 20): those of updates and of checks-only runs.
+	Checks []TableCheck `json:"checks"`
+	Error  string       `json:"error,omitempty"` // when the table could not be read
 }
 
 // TableTag is a name for one version of a table (see table.Tag).

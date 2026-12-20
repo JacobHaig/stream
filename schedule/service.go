@@ -317,6 +317,9 @@ type pipe struct {
 	budgetStatus  []budget.Status
 	budgetState   budget.State
 	budgetHeld    bool // a limit holds the pipeline: it is paused for budget
+	// gatePaused says why a gate paused the pipeline (a PAUSE PIPELINE
+	// level), "" when none did. Resume clears it.
+	gatePaused string
 	budgetLimit   budget.Limit
 	budgetAuto    bool      // the holding limit resumes by itself at the window reset
 	budgetUntil   time.Time // when that window resets
@@ -1550,6 +1553,8 @@ func (s *Service) handleEvent(ev engine.Event) {
 	case engine.EventBudgetUsage, engine.EventBudgetWarned, engine.EventBudgetThrottled,
 		engine.EventBudgetPaused, engine.EventBudgetFailed, engine.EventBudgetResumed:
 		s.handleBudgetEvent(p, ev)
+	case engine.EventGatePaused:
+		s.handleGatePause(p, ev)
 	}
 }
 
@@ -1942,6 +1947,9 @@ func (s *Service) Resume(name string, opts ...ControlOption) error {
 		p.gaveUp = "" // Resume starts a pipeline that stopped retrying too
 		s.wakeLocked(p)
 	}
+	if err == nil {
+		p.gatePaused = ""
+	}
 	if err == nil && !held {
 		p.paused = false
 		if p.state == observe.PipelinePaused {
@@ -1957,6 +1965,9 @@ func (s *Service) Resume(name string, opts ...ControlOption) error {
 		if err := s.resumeBudget(context.Background(), p); err != nil {
 			return err
 		}
+	}
+	if err := s.resumeGates(context.Background(), name); err != nil {
+		return err
 	}
 	s.rec.ActionEvent(name, actorOf(opts), "resumed", "info", "resumed")
 	return nil
